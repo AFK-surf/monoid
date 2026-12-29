@@ -22,7 +22,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "windowZoom" || f == "terminalZoom" || f == "motion" ||
   f == "glass" || f == "haptics" || f == "swipeArchive" || f == "dht" || f == "meshDscp" || f == "otherWorkspaces" || f == "appUpdate" ||
   f == "rowPicture" || f == "absoluteTime" || f == "language" || f == "keys" ||
-  f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" ||
+  f == "workspace" || f == "lastChat" || f == "chatTabs" || f == "dropFiles" || f == "agyFileInputChats" ||
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
   f == "screenBitrate" || f == "screenChroma444" || f == "screenGamepadMouse" || f == "screenHoldMenu" || f == "screenAutoFit" || f == "screenBrowserDesktop" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
@@ -52,7 +52,7 @@ fn is_valid_lone_windows(value : base_codec::Json) -> Bool {
 fn is_map_pref_field(f : String) -> Bool {
   f == "listFilter" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
   f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
-  f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
+  f == "dropFiles" || f == "agyFileInputChats" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "gardenAsksClosed" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
@@ -844,6 +844,12 @@ pub fn apply_prefs_patch_checked(
           match entry {
             base_codec::Json::Bool(false) => ()
             _ => return Err("invalid:boardShowEmpty." + sk)
+          }
+        }
+        if field == "agyFileInputChats" {
+          match entry {
+            base_codec::Json::Bool(_) => ()
+            _ => return Err("invalid:agyFileInputChats." + sk)
           }
         }
         if field == "barsBy" {

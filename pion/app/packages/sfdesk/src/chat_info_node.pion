@@ -34,6 +34,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   sfpages::chat_info_pin_node(v, src, r, view, in_sheet=false)
   let agents = fn() { match chat() { Some(s) => s.agents.to_array(); _ => [] } }
   v.show(fn() { agents().length() > 0 }, fn(a) { info_agents_node(a, agents) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+  sfpages::chat_info_agy_file_input_node(v, src, r, chat, in_sheet=false)
   let opened = signals::computed(fn(_) {
     match view() {
       Some(cv) if cv.opened_count() > 0 => Some(cv.opened_text)

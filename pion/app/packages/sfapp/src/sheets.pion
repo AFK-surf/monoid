@@ -148,6 +148,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   // its cards, each there while it has a row to show (agents', the chats its agents made, what is done in the chat,
   // what is in it): 16 between two of them, none under the last
   let agents = fn() { match chat() { Some(s) => s.agents.to_array(); _ => [] } }
+  let agy_toggle = fn() { !src.read_only && r.session != "" && sfpages::chat_has_agy_agent(chat()) }
   let opened_any = fn() {
     match view() {
       Some(v) => v.opened_count() > 0
@@ -182,6 +183,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     }
     (
       agents().length(),
+      agy_toggle(),
       opened_any(),
       (projects, opener, finds(), outlines(), remote()),
       (h.pulls.length(), h.said, h.files, h.letters, bg_count(), gpus_val.get().items.length()),
@@ -287,6 +289,10 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
           })
         }, loc="src/sfapp/sheets.pion@stillfail")
       })
+    }, loc="src/sfapp/sheets.pion@stillfail")
+    col.show(agy_toggle, at_once=true, fn(p) {
+      info_rule_node(p, fn() { agents().length() > 0 })
+      sfpages::chat_info_agy_file_input_node(p, src, r, chat, in_sheet=true)
     }, loc="src/sfapp/sheets.pion@stillfail")
     // the chats its agent made (after who works in it): one row, 创建了 N 个对话, each of them in the menu it opens
     col.pick(fn() {

@@ -356,3 +356,102 @@ test "agy: a station answering a part with no file and no headway (or past the e
   let _ = rt.run_ready()
   ag_must(st.count("POST", "/uploads/parts?id=") == 2, "a headway backwards: stopped")
 }
+
+test "agy: per-chat prefs.agyFileInputChats override enables file input when workspace default is off and ignores non-agy chats" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "agy", false)
+  let _ = core.events.apply_snapshot(base_codec::json_obj([
+    ("chats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-2")),
+        ("session", base_codec::json_str("s-2")),
+        ("thread", base_codec::json_int(5)),
+        ("title", base_codec::json_str("Other agy")),
+        ("lastActiveAt", base_codec::json_int64(2000L)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s-2")), ("runtime", base_codec::json_str("agy")), ("workspace", base_codec::json_str("/srv/w"))])])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-3")),
+        ("session", base_codec::json_str("s-claude")),
+        ("thread", base_codec::json_int(6)),
+        ("title", base_codec::json_str("Claude chat")),
+        ("lastActiveAt", base_codec::json_int64(2000L)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s-claude")), ("runtime", base_codec::json_str("claude")), ("workspace", base_codec::json_str("/srv/w"))])])),
+      ]),
+    ])),
+  ]))
+  // 1. Default off: sends plain text
+  ag_send(core, 1, "plain first", more=",\"clientKey\":\"ck-1\"")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 0 && st.count("POST", "/threads/4/messages") == 1, "default off sends plain text")
+  st.answer("POST", "/threads/4/messages", 200, "{\"n\":1,\"clientKey\":\"ck-1\"}")
+  let _ = rt.run_ready()
+  // 2. Invalid non-bool override is refused
+  let bad = ch_call(core, 2, "prefs.set", "{\"agyFileInputChats\":{\"" + ch_st("st1") + ":s-1\":\"yes\"}}")
+  ag_must(base_codec::json_get(bad.unwrap_or(base_codec::json_null()), "error").is_some(), "non-bool agyFileInputChats rejected: " + base_codec::json_stringify(bad.unwrap_or(base_codec::json_null())))
+  // 3. Enable per-chat override for s-1 and s-claude
+  let set_ok = ch_call(core, 3, "prefs.set", "{\"agyFileInputChats\":{\"" + ch_st("st1") + ":s-1\":true,\"" + ch_st("st1") + ":s-claude\":true}}")
+  ag_must(base_codec::json_get(set_ok.unwrap_or(base_codec::json_null()), "ok").is_some(), "per-chat override saved")
+  // s-1 (agy, sent by thread alone): now uploads as pasted-text file
+  ag_send(core, 4, "per chat on", more=",\"clientKey\":\"ck-4\"")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 1 && st.count("POST", "/threads/4/messages") == 1, "s-1 with override true sends as file")
+  st.answer("POST", "/uploads/parts?id=", 200, "{\"have\":11,\"file\":" + AG_FILE + "}")
+  let _ = rt.run_ready()
+  st.answer("POST", "/threads/4/messages", 200, "{\"n\":2,\"clientKey\":\"ck-4\"}")
+  let _ = rt.run_ready()
+  // s-2 (another agy chat without override): stays plain text
+  let s2 = ch_call(core, 5, "chat.send", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":5,\"text\":\"other agy\",\"clientKey\":\"ck-5\"}")
+  ag_must(base_codec::json_stringify(s2.unwrap_or(base_codec::json_null())).contains("\"ok\""), "s-2 sent")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 1 && st.count("POST", "/threads/5/messages") == 1, "s-2 without override stays plain text")
+  // s-claude (non-agy chat even with override true): still plain text
+  let sc = ch_call(core, 6, "chat.send", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":6,\"text\":\"claude plain\",\"clientKey\":\"ck-6\"}")
+  ag_must(base_codec::json_stringify(sc.unwrap_or(base_codec::json_null())).contains("\"ok\""), "s-claude sent")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 1 && st.count("POST", "/threads/6/messages") == 1, "non-agy chat stays plain text even with override")
+  // 4. Clearing override with null falls back to workspace default (off)
+  let clr = ch_call(core, 7, "prefs.set", "{\"agyFileInputChats\":{\"" + ch_st("st1") + ":s-1\":null}}")
+  ag_must(base_codec::json_stringify(clr.unwrap_or(base_codec::json_null())).contains("\"ok\""), "override cleared")
+  ag_send(core, 8, "back to default")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 1 && st.count("POST", "/threads/4/messages") == 3, "cleared override falls back to workspace off")
+}
+
+test "agy: per-chat prefs.agyFileInputChats false disables file input when workspace default is on and workspaces view carries agyFileInput" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let core = ag_core(rt, sim_db, st, "agy", true)
+  // workspaces view reports agyFileInput: true when workspace default is on
+  let ws_on_view = core.ws_features_list(core_bus::TypedWorkspacesView::{
+    accounts: core_bus::Rows::of([
+      core_bus::TypedWorkspaceAccount::{
+        account: core_bus::TypedWorkspaceAccountInfo::{ sub: "u-alice", email: "lin@example.com", name: "Lin", picture: "" },
+        workspaces: core_bus::Rows::of([
+          core_bus::TypedWorkspaceSummary::{
+            id: CH_WS, name: "Core", role: "owner", stations: Some(1), members: None, emoji: None, icon: None, locked: None, org: None, ui_config: None, features: None, agy_file_input: None, garden: None, device_blocked: None, no_download: None,
+          },
+        ]),
+        owned_workspaces: None, invitations: core_bus::Rows::of([]), loaded: true, own_picture: None, beta: None, blocked: None, error: None,
+      },
+    ]),
+  })
+  ag_must(ws_on_view.accounts.items[0].workspaces.items[0].agy_file_input == Some(true), "workspaces summary reports agyFileInput: true")
+  // Override s-1 to false while workspace default is on
+  let set_off = ch_call(core, 1, "prefs.set", "{\"agyFileInputChats\":{\"" + ch_st("st1") + ":s-1\":false}}")
+  ag_must(base_codec::json_stringify(set_off.unwrap_or(base_codec::json_null())).contains("\"ok\""), "per-chat false saved")
+  ag_send(core, 2, "override off", more=",\"clientKey\":\"ck-2\"")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 0 && st.count("POST", "/threads/4/messages") == 1, "override false sends plain text even when workspace is on")
+  st.answer("POST", "/threads/4/messages", 200, "{\"n\":1,\"clientKey\":\"ck-2\"}")
+  let _ = rt.run_ready()
+  // Clearing override restores workspace default (on)
+  let clr = ch_call(core, 3, "prefs.set", "{\"agyFileInputChats\":{\"" + ch_st("st1") + ":s-1\":null}}")
+  ag_must(base_codec::json_get(clr.unwrap_or(base_codec::json_null()), "ok").is_some(), "override cleared")
+  ag_send(core, 4, "restored on", more=",\"clientKey\":\"ck-4\"")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads/parts?id=") == 1, "cleared override restores workspace default on")
+}

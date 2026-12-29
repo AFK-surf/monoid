@@ -4,6 +4,8 @@ import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
+import "view"
 
 // What a chat's info says of it, worked out once for every screen: 小屏's sheet (sfapp sheets.mbt chat_info_node) and
 // 中屏's and 大屏's panel (sfdesk chat_info_node.mbt) each lay it out their way over the same reading of the chat's
@@ -95,4 +97,105 @@ pub fn chat_rename_call(src : sfbase::Source, station : String, session : String
     _ => ()
   }
   sfbase::act(src, sf::t("android-chat.rename.verb"), "", "chat.rename", codec::Json::Object(p))
+}
+
+///|
+/// Whether chat `chat` has at least one Antigravity (`agy`) agent.
+pub fn chat_has_agy_agent(chat : Option[core_bus::TypedChatView]) -> Bool {
+  match chat {
+    Some(s) => collections::arr_any(s.agents.to_array(), fn(a) { a.session.runtime == "agy" })
+    Option::None => false
+  }
+}
+
+///|
+/// Per-chat override for Antigravity file input (`prefs.agyFileInputChats`), none when following the workspace default.
+pub fn chat_agy_file_input_override(src : sfbase::Source, r : sfbase::ChatRef) -> Option[Bool] {
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  let map = settings::field(prefs, "agyFileInputChats")
+  let live_st = sfbase::chat_live_station(src, r)
+  match settings::field(map, live_st + ":" + r.session) {
+    Some(codec::Json::True) => Some(true)
+    Some(codec::Json::False) => Some(false)
+    _ =>
+    if live_st != r.station {
+      match settings::field(map, r.station + ":" + r.session) {
+        Some(codec::Json::True) => Some(true)
+        Some(codec::Json::False) => Some(false)
+        _ => Option::None
+      }
+    } else {
+      Option::None
+    }
+  }
+}
+
+///|
+/// Whether messages sent to Antigravity chat `r` go as temporary files (per-chat override else workspace default).
+pub fn chat_agy_file_input_on(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
+  match chat_agy_file_input_override(src, r) {
+    Some(on) => on
+    Option::None => sfbase::workspace_agy_file_input(settings::workspace_of(sfbase::chat_live_station(src, r)))
+  }
+}
+
+///|
+/// Sets the per-chat Antigravity file input mode for `r`; clears the override when matching the workspace default.
+pub fn set_chat_agy_file_input(src : sfbase::Source, r : sfbase::ChatRef, on : Bool) -> Unit {
+  let live_st = signals::untracked(fn() { sfbase::chat_live_station(src, r) })
+  let ws_on = signals::untracked(fn() { sfbase::workspace_agy_file_input(settings::workspace_of(live_st)) })
+  let own : codec::Json = if on == ws_on {
+    codec::Json::Null
+  } else if on {
+    codec::Json::True
+  } else {
+    codec::Json::False
+  }
+  let entries : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  entries.set(live_st + ":" + r.session, own)
+  if live_st != r.station {
+    entries.set(r.station + ":" + r.session, codec::Json::Null)
+  }
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("agyFileInputChats", codec::Json::Object(entries))])), sfbase::answer_unread)
+}
+
+///|
+/// Per-chat Antigravity file input toggle row for Chat Info (popover on desktop, sheet on mobile), shown only for
+/// chats with an Antigravity agent and writable sessions.
+pub fn chat_info_agy_file_input_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, chat : () -> Option[core_bus::TypedChatView], in_sheet? : Bool) -> Unit {
+  let in_sheet = match in_sheet { Some(v) => v, None => false }
+  let show = fn() { !src.read_only && r.session != "" && chat_has_agy_agent(chat()) }
+  parent.show(show, at_once=true, fn(sec) {
+    sec.box(fn(box) {
+      let sheet_sides = sf::panel_sides_at_node(box)
+      let sheet_in_panel = in_sheet && sheet_sides > 0.0
+      sf::style_node(box, fn() {
+        if in_sheet {
+          if sheet_in_panel { proj_info_sheet_pad() } else { proj_info_sheet_standalone_pad() }
+        } else {
+          proj_info_panel_pad()
+        }
+      }, loc="src/sfpages/chat_info_shared_node.pion@stillfail")
+      if !in_sheet {
+        proj_rule_node(box)
+      }
+      sf::switch_row_node(
+        box,
+        fn() { sf::t("web-pages.agyFileInput.chatTitle") },
+        fn() { chat_agy_file_input_on(src, r) },
+        fn(next) { set_chat_agy_file_input(src, r, next) },
+        note=fn() {
+          let ws_on = sfbase::workspace_agy_file_input(settings::workspace_of(sfbase::chat_live_station(src, r)))
+          match chat_agy_file_input_override(src, r) {
+            Some(true) => sf::t("web-pages.agyFileInput.chatOverrideOn")
+            Some(false) => sf::t("web-pages.agyFileInput.chatOverrideOff")
+            Option::None => sf::t(if ws_on { "web-pages.agyFileInput.chatDefaultOn" } else { "web-pages.agyFileInput.chatDefaultOff" })
+          }
+        },
+        in_words=true,
+        loc="src/sfpages/chat_info_shared_node.pion@stillfail",
+      )
+    }, loc="src/sfpages/chat_info_shared_node.pion@stillfail")
+    |> ignore
+  }, loc="src/sfpages/chat_info_shared_node.pion@stillfail")
 }
