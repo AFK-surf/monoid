@@ -676,6 +676,7 @@ test "history_sidecar: verify_full rejects non-minimal varints, bid 0, empty bit
   // Cold vs delta thresholds remain decoupled.
   hsc_expect(HISTORY_COLD_STAGE_FLUSH_POSTINGS == 100000 && HISTORY_DELTA_MAX_POSTINGS == 250000, "posting thresholds decoupled")
   hsc_expect(HISTORY_COLD_STAGE_FLUSH_BLOCKS == 256 && HISTORY_DELTA_MAX_BLOCKS == 1024, "block thresholds decoupled")
+  hsc_expect(HISTORY_SELECTIVITY_PROBE_CHUNKS == 16L, "selectivity probe bounded to tail 16 sealed chunks")
 }
 
 test "history_sidecar: reason codes preserved" {

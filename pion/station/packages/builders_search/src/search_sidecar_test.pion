@@ -240,6 +240,55 @@ test "search_sidecar: attachment name extraction and representative gram samplin
   expect_bs(pw_total == ug2.length(), "per_word total equals unique_all count")
 }
 
+test "search_sidecar: choose_intersect_grams prioritizes missing/rare word beyond index 8 and dedups shared best" {
+  // 10 words: first 8 have large sizes, 9th (index 8) is missing (size 0L), 10th is medium.
+  let pw10 : Array[Array[Int]] = []
+  let sz10 : Map[Int, Int64] = Map::new()
+  for i in 0..<10 {
+    let g = 0x616100 + i
+    pw10.push([g])
+    if i == 8 {
+      sz10.set(g, 0L)
+    } else if i == 9 {
+      sz10.set(g, 50L)
+    } else {
+      sz10.set(g, (1000 + i * 100).to_int64())
+    }
+  }
+  let chosen10 = choose_intersect_grams(pw10, sz10)
+  expect_bs(chosen10.length() == SIDECAR_QUERY_INTERSECT_LIMIT, "10-word query picks exactly 8 grams")
+  expect_bs(chosen10[0] == 0x616108, "9th word (size 0L) must be selected as g0")
+  expect_bs(chosen10[1] == 0x616109, "10th word (size 50L) must be selected as g1")
+
+  // Multiple words sharing the same rarest gram deduplicate and still backfill to 8.
+  let shared = 0x626200
+  let sz_dup : Map[Int, Int64] = Map::new()
+  sz_dup.set(shared, 10L)
+  let pw_dup : Array[Array[Int]] = [
+    [shared, 0x626211, 0x626212],
+    [shared, 0x626213, 0x626214],
+    [shared, 0x626215, 0x626216],
+    [0x626217],
+    [0x626218],
+  ]
+  for k in 1..<9 {
+    sz_dup.set(0x626210 + k, (100 + k * 10).to_int64())
+  }
+  let chosen_dup = choose_intersect_grams(pw_dup, sz_dup)
+  expect_bs(chosen_dup.length() == SIDECAR_QUERY_INTERSECT_LIMIT, "deduped shared best still backfills to 8")
+  expect_bs(chosen_dup[0] == shared, "shared rarest gram is g0")
+  let seen : Map[Int, Bool] = Map::new()
+  for g in chosen_dup {
+    expect_bs(!seen.contains(g), "no duplicate gram in chosen")
+    seen.set(g, true)
+  }
+  for i in 1..<chosen_dup.length() {
+    let prev = match sz_dup.get(chosen_dup[i - 1]) { Some(v) => v; None => 0L }
+    let cur = match sz_dup.get(chosen_dup[i]) { Some(v) => v; None => 0L }
+    expect_bs(prev < cur || (prev == cur && chosen_dup[i - 1] < chosen_dup[i]), "chosen sorted by (size ASC, gram ASC)")
+  }
+}
+
 test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch overflow rollback, epoch v2 constants, and reason codes" {
   expect_bs(SIDECAR_FORMAT_VERSION == "2", "format version bumped to 2")
   expect_bs(SIDECAR_DELTA_WAKE_ROWS == 128, "delta wake threshold")
