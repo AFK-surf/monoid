@@ -1,0 +1,176 @@
+// Wave 10J-11 regression tests: skip redundant `BEGIN IMMEDIATE` transactions
+// in `sync_pending_tx` and `clear_deferred_pending_if_pin_tx` on no-op or
+// pin-mismatch paths while keeping `db.tx` protection for real state changes.
+import "station_replica"
+import "station_sys"
+
+fn w10j11_open_locker(db_path : String) -> sqlite_ffi::Db {
+  match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) {
+    Ok(d) => d
+    Err(e) => panic("open locker db: " + e.message)
+  }
+}
+
+fn w10j11_is_locked_err(msg : String) -> Bool {
+  msg.contains("database is locked") || msg.contains("SQLITE_BUSY") || msg.contains("busy")
+}
+
+fn w10j11_seed_clean_pin(rig : CaRig) -> (station_replica::NormalizedS3Target, station_replica::FencePin, station_replica::S3Client, () -> station_replica::NormalizedBackupConfig) {
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let cloud = rig.cloud()
+  let c0 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let dirty = live_ok(c0.entries("d:"))
+  debug_assert(dirty.length() == 1, "fixture seeds one dirty row")
+  live_ok(c0.set(dirty[0].0, None))
+  live_ok(c0.commit([], 1L))
+  let c1 = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let pin = match c1.state {
+    Some(s) => s.pin
+    None => panic("expected committed fence state")
+  }
+  c1.release_caches()
+  let send = rig.bucket.send("kept")
+  let client = station_replica::S3Client::new(t, cloud.cfg.now, send)
+  (t, pin, client, cloud.cfg.backup)
+}
+
+test "s3 wave10j11: steady-state no-op sync_pending, catalog_open_plan_unlocked, and clear_deferred skip BEGIN IMMEDIATE" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new()
+  let (t, pin, client, backup) = w10j11_seed_clean_pin(rig)
+  let db_path = rig.root + "/stillfail.db"
+  debug_assert(rig.db.exec("PRAGMA busy_timeout = 250;").is_ok(), "set busy_timeout=250")
+  let (pl0, pc0, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl0 == 0L && pc0 == 0L, "seeded pin starts clean")
+
+  let locker = w10j11_open_locker(db_path)
+  debug_assert(locker.exec("BEGIN IMMEDIATE;").is_ok(), "locker acquires BEGIN IMMEDIATE")
+
+  // 1a) catalog_open_plan_unlocked (live_publish_plan production path) succeeds without waiting for write lock.
+  let t_plan = host_shim::wall_ms()
+  let plan_res = catalog_open_plan_unlocked(
+    client, None, rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup,
+    fn() { false }, fn() { false },
+    fn() { Err("must not enter fallback_open") },
+    op="w10j11_plan",
+  )
+  let plan_ms = host_shim::wall_ms() - t_plan
+  debug_assert(plan_res.is_ok(), "catalog_open_plan_unlocked must succeed on no-op under BEGIN IMMEDIATE: " + match plan_res { Ok(_) => ""; Err(e) => e })
+  debug_assert(plan_ms < 200L, "catalog_open_plan_unlocked must return <200ms, got " + plan_ms.to_string() + "ms")
+  if let Ok((cat, _, _)) = plan_res { cat.release_caches() }
+
+  // 1b) sync_pending no-op for reserve=false and reserve=true.
+  let acc = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  let batch = (acc.replay)(t, "ws", CA_ORIGIN)
+  let clean = CatalogPending::{ legacy: false, compaction: false }
+  let t_sync1 = host_shim::wall_ms()
+  let s1 = (batch.sync)(pin, clean, false)
+  let s1_ms = host_shim::wall_ms() - t_sync1
+  debug_assert(s1.is_ok(), "sync_pending(reserve=false) no-op must succeed under lock: " + match s1 { Ok(()) => ""; Err(e) => e })
+  debug_assert(s1_ms < 200L, "sync_pending(reserve=false) must return <200ms, got " + s1_ms.to_string() + "ms")
+
+  let t_sync2 = host_shim::wall_ms()
+  let s2 = (batch.sync)(pin, clean, true)
+  let s2_ms = host_shim::wall_ms() - t_sync2
+  debug_assert(s2.is_ok(), "sync_pending(reserve=true) no-op must succeed under lock: " + match s2 { Ok(()) => ""; Err(e) => e })
+  debug_assert(s2_ms < 200L, "sync_pending(reserve=true) must return <200ms, got " + s2_ms.to_string() + "ms")
+
+  // 2) clear_deferred_pending_if_pin: wrong pin hash returns Ok(false), matching no-op returns Ok(true), both <200ms.
+  let epoch = catalog_pending_epoch(t, "ws", CA_ORIGIN)
+  let t_clr_miss = host_shim::wall_ms()
+  let clr_miss = clear_deferred_pending_if_pin(rig.db, t, "ws", CA_ORIGIN, "0000000000000000000000000000000000000000000000000000000000000000", epoch, clean)
+  let clr_miss_ms = host_shim::wall_ms() - t_clr_miss
+  debug_assert(clr_miss == Ok(false), "clear_deferred mismatch must return Ok(false)")
+  debug_assert(clr_miss_ms < 200L, "clear_deferred mismatch must return <200ms, got " + clr_miss_ms.to_string() + "ms")
+
+  let t_clr_noop = host_shim::wall_ms()
+  let clr_noop = clear_deferred_pending_if_pin(rig.db, t, "ws", CA_ORIGIN, pin.hash, epoch, clean)
+  let clr_noop_ms = host_shim::wall_ms() - t_clr_noop
+  debug_assert(clr_noop == Ok(true), "clear_deferred matching no-op must return Ok(true)")
+  debug_assert(clr_noop_ms < 200L, "clear_deferred matching no-op must return <200ms, got " + clr_noop_ms.to_string() + "ms")
+
+  // 3) Pin mismatch in sync_pending returns exact error without waiting on BEGIN IMMEDIATE.
+  let wrong_pin = station_replica::FencePin::{
+    ..pin,
+    revision: pin.revision + 1L,
+  }
+  let t_bad_pin = host_shim::wall_ms()
+  let bad_pin_res = (batch.sync)(wrong_pin, clean, false)
+  let bad_pin_ms = host_shim::wall_ms() - t_bad_pin
+  debug_assert(
+    bad_pin_res == Err("The backup pin changed. Open the catalog again."),
+    "sync_pending pin mismatch must return exact error",
+  )
+  debug_assert(bad_pin_ms < 200L, "sync_pending pin mismatch must return <200ms, got " + bad_pin_ms.to_string() + "ms")
+
+  let _ = locker.exec("ROLLBACK;")
+  locker.close()
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "s3 wave10j11: real pending writes still enter db.tx and persist correctly after lock release" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new()
+  let (t, pin, _, backup) = w10j11_seed_clean_pin(rig)
+  let db_path = rig.root + "/stillfail.db"
+  debug_assert(rig.db.exec("PRAGMA busy_timeout = 250;").is_ok(), "set busy_timeout=250")
+  let locker = w10j11_open_locker(db_path)
+
+  let acc = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  let batch = (acc.replay)(t, "ws", CA_ORIGIN)
+  let clean = CatalogPending::{ legacy: false, compaction: false }
+  let legacy_only = CatalogPending::{ legacy: true, compaction: false }
+  let compact_only = CatalogPending::{ legacy: false, compaction: true }
+
+  // 4a) Real change (false,false) -> (true,false) must contend with BEGIN IMMEDIATE.
+  debug_assert(locker.exec("BEGIN IMMEDIATE;").is_ok(), "locker lock 1")
+  let blocked_sync = (batch.sync)(pin, legacy_only, false)
+  debug_assert(
+    match blocked_sync { Err(e) => w10j11_is_locked_err(e); Ok(()) => false },
+    "real sync_pending write must wait/fail under BEGIN IMMEDIATE",
+  )
+  let _ = locker.exec("ROLLBACK;")
+
+  // After lock release, write persists.
+  live_ok((batch.sync)(pin, legacy_only, false))
+  let (pl1, pc1, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl1 == 1L && pc1 == 0L, "sync_pending persisted (true,false)")
+
+  // 4b) reserve=true no-op when legacy is already true skips BEGIN IMMEDIATE.
+  debug_assert(locker.exec("BEGIN IMMEDIATE;").is_ok(), "locker lock 2")
+  let t_res_noop = host_shim::wall_ms()
+  let res_noop = (batch.sync)(pin, clean, true)
+  let res_noop_ms = host_shim::wall_ms() - t_res_noop
+  debug_assert(res_noop.is_ok(), "sync_pending(reserve=true) keeping existing true bit must skip tx")
+  debug_assert(res_noop_ms < 200L, "reserve=true no-op must return <200ms, got " + res_noop_ms.to_string() + "ms")
+
+  // 4c) clear_deferred_pending_if_pin real change (true,false) -> (false,false) must contend with BEGIN IMMEDIATE.
+  let epoch = catalog_pending_epoch(t, "ws", CA_ORIGIN)
+  let blocked_clr = clear_deferred_pending_if_pin(rig.db, t, "ws", CA_ORIGIN, pin.hash, epoch, clean)
+  debug_assert(
+    match blocked_clr { Ok(_) => false; Err(e) => w10j11_is_locked_err(e) },
+    "real clear_deferred write must wait/fail under BEGIN IMMEDIATE",
+  )
+  let _ = locker.exec("ROLLBACK;")
+
+  // After lock release, reserve=true with (false,true) preserves legacy=true and sets compaction=true.
+  live_ok((batch.sync)(pin, compact_only, true))
+  let (pl2, pc2, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl2 == 1L && pc2 == 1L, "reserve=true merged (true,false) + (false,true) -> (true,true)")
+
+  // clear_deferred_pending_if_pin clears both bits back to (false,false).
+  let epoch2 = catalog_pending_epoch(t, "ws", CA_ORIGIN)
+  let cleared = live_ok(clear_deferred_pending_if_pin(rig.db, t, "ws", CA_ORIGIN, pin.hash, epoch2, clean))
+  debug_assert(cleared, "clear_deferred returned true")
+  let (pl3, pc3, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl3 == 0L && pc3 == 0L, "clear_deferred persisted (false,false)")
+
+  locker.close()
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
