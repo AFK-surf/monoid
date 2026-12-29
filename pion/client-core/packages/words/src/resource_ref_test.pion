@@ -1,6 +1,12 @@
 test "plugin resource references survive draft restore and never notify a member" {
   let link = "plugin-resource://monoid.example.directory/search-oncall"
   let draft = "看[手册](" + link + ")"
+  for marks in [false, true] {
+    let runs = words_runs_of(draft, marks~)
+    mn_must(runs.length() == 2 && runs[0].text == "看", "split resource")
+    let r = runs[1]
+    mn_must(r.ref_ && r.text == "手册" && r.link == Some(link) && r.to is None, "resource without a preview")
+  }
   let shown = parse_mentions(draft)
   mn_must(shown.text == "看@手册" && shown.mentions.length() == 1, "atomic")
   mn_must(serialize_mentions(shown) == draft, "round trip")

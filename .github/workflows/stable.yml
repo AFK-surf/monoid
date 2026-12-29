@@ -7,6 +7,11 @@ on:
         description: 'Optional full SHA (a main commit, or a release branch''s newest its notes name); empty selects the latest reviewed release notes'
         required: false
         type: string
+      skip_station_deltas:
+        description: 'Skip station delta generation (publish full signed station packages + keep earlier rollback chain)'
+        required: false
+        default: false
+        type: boolean
 concurrency:
   group: publish-stable
   cancel-in-progress: false
@@ -1748,7 +1753,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
-    continue-on-error: true
+    continue-on-error: ${{ !inputs.skip_station_deltas }}
     strategy:
       fail-fast: false
       matrix:
@@ -1777,7 +1782,56 @@ jobs:
           STILLFAIL_UNSTAGE_MATCH="${PLATFORM:-}" sh scripts/release-put.sh --unstage "$RUNNER_TEMP/release"
       # (a deadline of its own, inside the job's: what is not made by then is left out, the job green)
       - name: Its deltas
-        run: node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --deadline 200 --platform "$PLATFORM"
+        env:
+          SKIP_STATION_DELTAS: ${{ inputs.skip_station_deltas }}
+        run: |
+          args=()
+          if [ "${SKIP_STATION_DELTAS:-}" = "true" ]; then
+            args+=(--no-deltas)
+          fi
+          node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --deadline 200 --platform "$PLATFORM" "${args[@]}"
+      - name: Verify empty station delta output before upload when skipping station deltas
+        if: ${{ inputs.skip_station_deltas }}
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = path.join(process.env.RUNNER_TEMP, "deltas");
+            const platform = process.env.PLATFORM;
+            const file = path.join(dir, `station.deltas.${platform}.json`);
+            if (!fs.existsSync(file)) {
+              console.error(`missing station delta fragment for ${platform}: ${file}`);
+              process.exit(1);
+            }
+            const f = JSON.parse(fs.readFileSync(file, "utf8"));
+            if (f.platform !== platform) {
+              console.error(`fragment platform mismatch in ${file}: expected ${platform}, got ${JSON.stringify(f.platform)}`);
+              process.exit(1);
+            }
+            if (!Array.isArray(f.deltas) || f.deltas.length !== 0) {
+              console.error(`expected empty deltas array in ${file}, got ${JSON.stringify(f.deltas)}`);
+              process.exit(1);
+            }
+            if (!Array.isArray(f.earlier) || f.earlier.length === 0) {
+              console.error(`expected non-empty earlier array in ${file}`);
+              process.exit(1);
+            }
+            const bad = [];
+            const walk = (d) => {
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                const p = path.join(d, e.name);
+                if (e.isDirectory()) walk(p);
+                else if (e.isFile() && (e.name.endsWith(".delta") || e.name.endsWith(".delta.staged"))) bad.push(p);
+              }
+            };
+            walk(dir);
+            if (bad.length > 0) {
+              console.error(`expected zero .delta/.delta.staged files under ${dir}, found: ${bad.join(", ")}`);
+              process.exit(1);
+            }
+          '
       - name: Put them (nothing points at them until station-put writes the feed)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -1789,7 +1843,7 @@ jobs:
   # packages side by side and station.json last (release-put.sh: files, then feeds), seconds apart.
   station-put:
     needs: [plan, station, deltas-station]
-    if: ${{ !cancelled() && needs.station.result == 'success' }}
+    if: ${{ !cancelled() && needs.station.result == 'success' && (!inputs.skip_station_deltas || needs.deltas-station.result == 'success') }}
     runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
@@ -1814,10 +1868,82 @@ jobs:
           sh scripts/release-put.sh --unhand "$RUNNER_TEMP/release" $HANDED
       # (each platform's deltas, its job's; none, and the feed goes out as it was handed)
       - uses: actions/download-artifact@v8
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.skip_station_deltas }}
         with: { pattern: "deltas-station-stable-*-${{ needs.plan.outputs.sha }}", path: "${{ runner.temp }}/release", merge-multiple: true }
+      - name: Verify empty station delta fragments when skipping station deltas
+        if: ${{ inputs.skip_station_deltas }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = path.join(process.env.RUNNER_TEMP, "release");
+            const platforms = ["darwin-arm64", "linux-x64", "linux-arm64", "win32-x64", "win32-arm64"];
+            for (const p of platforms) {
+              const file = path.join(dir, `station.deltas.${p}.json`);
+              if (!fs.existsSync(file)) {
+                console.error(`missing station delta fragment for ${p}: ${file}`);
+                process.exit(1);
+              }
+              const f = JSON.parse(fs.readFileSync(file, "utf8"));
+              if (f.platform !== p) {
+                console.error(`fragment platform mismatch in ${file}: expected ${p}, got ${JSON.stringify(f.platform)}`);
+                process.exit(1);
+              }
+              if (!Array.isArray(f.deltas) || f.deltas.length !== 0) {
+                console.error(`expected empty deltas array in ${file}, got ${JSON.stringify(f.deltas)}`);
+                process.exit(1);
+              }
+              if (!Array.isArray(f.earlier) || f.earlier.length === 0) {
+                console.error(`expected non-empty earlier array in ${file}`);
+                process.exit(1);
+              }
+            }
+          '
       - name: The station's deltas in its feed
-        run: node scripts/release-deltas.ts --merge "$RUNNER_TEMP/release"
+        env:
+          SKIP_STATION_DELTAS: ${{ inputs.skip_station_deltas }}
+        run: |
+          if [ "${SKIP_STATION_DELTAS:-}" = "true" ]; then
+            err_file="$RUNNER_TEMP/merge-deltas.stderr"
+            node scripts/release-deltas.ts --merge "$RUNNER_TEMP/release" 2>"$err_file"
+            if [ -s "$err_file" ]; then
+              cat "$err_file" >&2
+              echo "merge produced warnings while skip_station_deltas=true" >&2
+              exit 1
+            fi
+          else
+            node scripts/release-deltas.ts --merge "$RUNNER_TEMP/release"
+          fi
+      - name: Verify station feed after merge when skipping station deltas
+        if: ${{ inputs.skip_station_deltas }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = path.join(process.env.RUNNER_TEMP, "release");
+            const feed = JSON.parse(fs.readFileSync(path.join(dir, "station.json"), "utf8"));
+            if ("deltas" in feed) {
+              console.error(`expected station.json to omit deltas key, got ${JSON.stringify(feed.deltas)}`);
+              process.exit(1);
+            }
+            if (!Array.isArray(feed.earlier) || feed.earlier.length === 0) {
+              console.error("expected station.json to preserve non-empty earlier rollback chain");
+              process.exit(1);
+            }
+            const bad = [];
+            const walk = (d) => {
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                const p = path.join(d, e.name);
+                if (e.isDirectory()) walk(p);
+                else if (e.isFile() && (e.name.endsWith(".delta") || e.name.endsWith(".delta.staged") || /^station\.deltas\.[^.]+\.json$/.test(e.name))) bad.push(p);
+              }
+            };
+            walk(dir);
+            if (bad.length > 0) {
+              console.error(`expected zero .delta/.delta.staged/station.deltas.*.json files under ${dir}, found: ${bad.join(", ")}`);
+              process.exit(1);
+            }
+          '
       - name: Put the stable station (its files, then station.json)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

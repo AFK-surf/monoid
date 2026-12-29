@@ -76,6 +76,7 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
   let s = if on_primary { 14.0 / 15.0 } else { 1.0 }
   let station_addr = words::station_of_ref(link, origin=cloud_origin())
   let station = station_addr.is_some()
+  let resource = words::is_resource_ref(link)
   let member = !station && words::is_member_link(link)
   let led = match station_addr {
     Some(address) => {
@@ -83,7 +84,7 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
       sf::station_lead_runs(out, link, accent, emoji, icon, is_this, bold=bold && !on_primary, italic=italic, strike=strike, scale=s, bg=bg, ground=ground, on_primary=on_primary)
     }
     Option::None =>
-    !member &&
+    !member && !resource &&
     (link != "" || !on_primary) &&
     sf::mention_lead_runs(out, link, accent, agents.unwrap_or([]), bold=bold && !on_primary, strike=strike, scale=s, bg=bg, ground=ground, on_primary=on_primary)
   }
@@ -94,7 +95,7 @@ pub fn ref_mention_runs(out : Array[text::Run], title : String, link : String, a
     } else {
       title
     }
-    let span_link = if member { "" } else { link }
+    let span_link = if member || resource { "" } else { link }
     if on_primary {
       out.push(text::span(prefix + shown_title, link=span_link, weight=if bold { 700 } else { 500 }, scale=s, color=accent, bg=bg, ground=ground, italic=italic, strike=strike))
     } else {
@@ -203,6 +204,10 @@ pub fn words_runs(parts : Array[codec::Json], accent : Int64, chat_title? : (Str
     }
     match settings::field(Some(p), "ref") {
       Some(codec::Json::True) => {
+        if words::is_resource_ref(link) {
+          ref_mention_runs(out, words, link, accent, bold=bold, italic=italic, strike=strike, on_primary=on_primary)
+          continue
+        }
         let title = if words == link { chat_title(link).unwrap_or(link) } else { words }
         let st_mark = match (station_mark, words::station_of_ref(link, origin=cloud_origin())) {
           (Some(f), Some(addr)) => Some(f(addr))

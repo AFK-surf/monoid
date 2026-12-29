@@ -5,6 +5,7 @@ import "station_drivers"
 let AUTH_REOPEN_MOST : Int = 32
 // (a disk that refuses each new process too is told to people soon)
 let UNHEARD_REOPEN_MOST : Int = 3
+let AGY_BARE_400_REOPEN_MOST : Int = 2
 
 fn auth_reopen_message(error : String) -> String {
   for mark in [ACP_LENT_REOPEN, CODEX_REOPEN] { if error.starts_with(mark) { return error.slice(mark.length(), error.length()) } }
@@ -16,7 +17,8 @@ fn next_auth_reopen(count : Int, most~ : Int = AUTH_REOPEN_MOST) -> Option[Int] 
 }
 
 // A turn cut off by what a new process of the same account mends goes on in one: a borrowed sign-in that ran out
-// (`ACP_LENT_REOPEN`), an agent its runner hears no more (`AGENT_UNHEARD`).
+// (`ACP_LENT_REOPEN`), an agent its runner hears no more (`AGENT_UNHEARD`), or a bare agy INVALID_ARGUMENT 400
+// (`TurnFailKind::AgyTransient400`).
 fn auth_reopened(
   w_opt : Option[World],
   s_opt : Option[Scope],
@@ -27,17 +29,20 @@ fn auth_reopened(
   run : Running,
   error : String,
   now_ms : Int64,
+  fail_kind~ : TurnFailKind = TurnFailKind::Other,
   on_start~ : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]] = None,
 ) -> Bool {
   if error.starts_with(CODEX_REOPEN) { return codex_reopened(w_opt, s_opt, engine, db, owner, key, run, now_ms, on_start) }
   let unheard = agent_unheard(error)
-  if !unheard && !error.starts_with(ACP_LENT_REOPEN) {
+  let agy_400 = fail_kind is TurnFailKind::AgyTransient400
+  if !unheard && !agy_400 && !error.starts_with(ACP_LENT_REOPEN) {
     let _ = owner.failover.auth_reopens.remove(key)
     return false
   }
   // (nothing begins beside a process that may act on what it was written: that begins the next turn, written_held.pion)
   if owner.failover.held_runners.contains(key) { return false }
-  let next = match next_auth_reopen(owner.failover.auth_reopens.get(key).unwrap_or(0), most=if unheard { UNHEARD_REOPEN_MOST } else { AUTH_REOPEN_MOST }) { Some(n) => n; None => return false }
+  let most = if agy_400 { AGY_BARE_400_REOPEN_MOST } else if unheard { UNHEARD_REOPEN_MOST } else { AUTH_REOPEN_MOST }
+  let next = match next_auth_reopen(owner.failover.auth_reopens.get(key).unwrap_or(0), most=most) { Some(n) => n; None => return false }
   let declared = match db.first("SELECT declared,thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
     Ok(Some(r)) => Some((text_column(r, "declared"), sql_db::row_val(r, "thread")))
     _ => None
@@ -47,11 +52,13 @@ fn auth_reopened(
     _ => return false
   }
   // Written acknowledges the input attached to this prompt. A continuation cannot stand in for it.
+  let go_on = if agy_400 { station_drivers::GO_ON_AFTER_TRANSIENT_400 } else if unheard { station_drivers::GO_ON_AFTER_UNHEARD } else { station_drivers::GO_ON_AFTER_AUTH }
   let prompt = if run.opening && run.prompt != "" { run.prompt }
   else if run.opening { return false }
-  else { user_line(with_unread_words(if unheard { station_drivers::GO_ON_AFTER_UNHEARD } else { station_drivers::GO_ON_AFTER_AUTH }, words_unread(owner, key, run))) }
+  else { user_line(with_unread_words(go_on, words_unread(owner, key, run))) }
   owner.failover.auth_reopens.set(key, next)
   // (its process ended before the turn after it opens one anew: warm.pion `warm_start` waits for it)
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-  start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, thread, run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start, pending=run.relaunch_pending(), kind=if unheard { "resume" } else { "auth_retry" }, prompt=prompt) is Ok(true)
+  let kind = if unheard || agy_400 { "resume" } else { "auth_retry" }
+  start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, thread, run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start, pending=run.relaunch_pending(), kind=kind, prompt=prompt) is Ok(true)
 }

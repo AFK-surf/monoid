@@ -1131,7 +1131,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     _ => ()
   }
   let _ = owner.failover.allowance_reset_turns.remove(key)
-  let body = if own is Some((_, words)) { words } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+  let body = if own is Some((_, words)) { words } else if refill { after_allowance_words(last, srow) } else if retrying && text_column(last, "detail").starts_with("exited_retry:") { station_drivers::GO_ON_AFTER_EXITED } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
     // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
     let now_wall = owner.wall_ms(w)
     match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {
@@ -1149,6 +1149,9 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       }
       if borrow_open_failed(Some(w), e, db, owner, key, turn, None, err, owner.wall_ms(w), now_mono_ms) {
         emit_zero_output_failed_log(Some(w), owner, key, turn, text_column(srow, "profile"), "borrow_not_lent", err, false, 0, 0, 0, 0)
+        return false
+      }
+      if exited_open_failed(Some(w), e, db, owner, key, turn, None, err, owner.wall_ms(w), now_mono_ms, kept=again) {
         return false
       }
       borrow_forget(owner, key)

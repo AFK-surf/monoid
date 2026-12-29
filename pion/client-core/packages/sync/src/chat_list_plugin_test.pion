@@ -1,0 +1,479 @@
+// Unit tests for `chatListPluginData` topic and `chatListViews` metadata in `plugins_view.pion`.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn clpt_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("chat_list_plugin_test: " + what)
+  }
+}
+
+fn clpt_open(rt : effect::Runtime, name : String, st : LwStation) -> ClientCore {
+  LW_NOW.clear()
+  let shell = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(shell, name)
+  let db = match store::open_account_db(shell.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="member")
+  core.membership.set_role(LW_WS, "member")
+  let _ = core.db.run(
+    sql_workspace_put(),
+    params=[
+      base_codec::json_str(LW_WS),
+      base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Willow\"}]}"),
+      base_codec::json_int64(1L),
+    ],
+  )
+  core
+}
+
+fn clpt_seed_chat(
+  core : ClientCore,
+  id : String,
+  mine : Int,
+  unread : Int,
+  watched : Int,
+  archived : Int,
+  last_active : Int64,
+  created_at : Int64,
+  tags : Array[String],
+  title : String,
+  asks~ : Int = 0,
+  running~ : Int = 0,
+  pinned~ : Bool = false,
+) -> Unit {
+  let st = LW_WS + "/" + LW_ST
+  let tag_vals : Array[base_codec::Json] = []
+  for t in tags {
+    tag_vals.push(base_codec::json_str(t))
+  }
+  let doc = base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str(title)),
+    ("createdAt", base_codec::json_int64(created_at)),
+    ("lastActiveAt", base_codec::json_int64(last_active)),
+    ("tags", base_codec::json_arr(tag_vals)),
+    ("creator", base_codec::json_obj([("id", base_codec::json_str(if mine == 1 { "u1" } else { "u2" })), ("email", base_codec::json_str(if mine == 1 { "lin@example.com" } else { "kai@example.com" }))])),
+  ])
+  let pin_sql = if pinned { "1000" } else { "NULL" }
+  let _ = core.db.run(
+    "INSERT OR REPLACE INTO chat (station, archived, id, ord, session, last_active, pinned_at, unread, mine, running, asks, watched, led, json) VALUES (?, ?, ?, ?, ?, ?, " + pin_sql + ", ?, ?, ?, ?, ?, 0, ?)",
+    params=[
+      base_codec::json_str(st),
+      base_codec::json_int(archived),
+      base_codec::json_str(id),
+      base_codec::json_int64(-last_active),
+      base_codec::json_str(id),
+      base_codec::json_int64(last_active),
+      base_codec::json_int(unread),
+      base_codec::json_int(mine),
+      base_codec::json_int(running),
+      base_codec::json_int(asks),
+      base_codec::json_int(watched),
+      base_codec::json_str(base_codec::json_stringify(doc)),
+    ],
+  )
+  for t in tags {
+    let _ = core.db.run(
+      "INSERT OR REPLACE INTO chat_tag (station, archived, id, tag, pinned_at, last_active, ord, mine, hidden, led, watched, unread) VALUES (?, ?, ?, ?, " + pin_sql + ", ?, ?, ?, 0, 0, ?, ?)",
+      params=[
+        base_codec::json_str(st),
+        base_codec::json_int(archived),
+        base_codec::json_str(id),
+        base_codec::json_str(t),
+        base_codec::json_int64(last_active),
+        base_codec::json_int64(-last_active),
+        base_codec::json_int(mine),
+        base_codec::json_int(watched),
+        base_codec::json_int(unread),
+      ],
+    )
+  }
+}
+
+fn clpt_eval(core : ClientCore, params : Array[(String, base_codec::Json)]) -> String {
+  match core.evaluate_chat_list_plugin_topic(1L, protocol::Topic::{ name: "chatListPluginData", params }) {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+    Some(protocol::CoreEvent::Err(_, e)) => "ERR:" + e.code + ":" + e.message
+    _ => "OTHER"
+  }
+}
+
+test "chat_list_plugin: enforces chats_mine_only regardless of query.scope" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-mine", st)
+  clpt_seed_chat(core, "c1", 1, 1, 0, 0, 2000L, 1000L, ["ui"], "Mine chat")
+  clpt_seed_chat(core, "c2", 0, 1, 0, 0, 3000L, 1500L, ["ui"], "Other chat")
+  let _ = core.membership.note_ui_config(LW_WS, base_codec::json_obj([("ui_config", base_codec::json_obj([("chats_mine_only", base_codec::json_bool(true))]))]))
+  let out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("all"))])),
+    ("includeTitle", base_codec::json_bool(true)),
+  ])
+  clpt_must(out.contains("\"mineOnly\":true"), "policy.mineOnly true: " + out)
+  clpt_must(out.contains("c1"), "includes own chat: " + out)
+  clpt_must(!out.contains("c2"), "must exclude other chat: " + out)
+  core.stop()
+}
+
+test "chat_list_plugin: includeTitle off by default and truncates UTF-8 titles at 48 bytes" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-title", st)
+  let long_zh = "这是一个非常非常非常非常非常非常非常非常非常长的中文标题测试"
+  clpt_seed_chat(core, "c1", 1, 0, 0, 0, 2000L, 1000L, ["ops"], long_zh)
+  let no_title = clpt_eval(core, [("scope", base_codec::json_str(LW_WS))])
+  match base_codec::json_parse(no_title) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "chats") {
+      Some(base_codec::Json::Arr(cs)) if cs.length() == 1 =>
+      clpt_must(j_str(cs[0], "title") == "", "Wasm chats[] title omitted by default: " + no_title)
+      _ => panic("unexpected chats array: " + no_title)
+    }
+    _ => panic("invalid json: " + no_title)
+  }
+  clpt_must(no_title.contains("\"hostRows\":[") && no_title.contains("\"title\":\"" + long_zh + "\""), "hostRows retains full title: " + no_title)
+  let with_title = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("includeTitle", base_codec::json_bool(true)),
+  ])
+  clpt_must(with_title.contains("\"title\""), "title present when enabled: " + with_title)
+  match base_codec::json_parse(with_title) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "chats") {
+      Some(base_codec::Json::Arr(cs)) if cs.length() == 1 => {
+        let t = j_str(cs[0], "title")
+        clpt_must(t.to_bytes().length() <= 48, "title <= 48 bytes, got " + t.to_bytes().length().to_string())
+        clpt_must(long_zh.starts_with(t), "UTF-8 boundary preserved")
+      }
+      _ => panic("unexpected chats array: " + with_title)
+    }
+    _ => panic("invalid json: " + with_title)
+  }
+  core.stop()
+}
+
+test "chat_list_plugin: filters, sort, limit, cursor, and byte budget truncation" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-page", st)
+  for i in 0..<8 {
+    let id = "c" + i.to_string()
+    let at = 1000L + i.to_int64() * 100L
+    let ca = 5000L - i.to_int64() * 100L
+    clpt_seed_chat(core, id, 1, if i % 2 == 0 { 1 } else { 0 }, if i == 3 { 1 } else { 0 }, 0, at, ca, if i < 4 { ["alpha", "beta"] } else { ["beta"] }, "Chat " + id, asks=if i == 0 { 1 } else { 0 }, running=if i == 1 { 1 } else { 0 })
+  }
+  let tagged_all = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("tags", base_codec::json_arr([base_codec::json_str("alpha"), base_codec::json_str("beta")])),
+      ("tagMode", base_codec::json_str("all")),
+    ])),
+  ])
+  clpt_must(tagged_all.contains("\"total\":4"), "tagMode all total 4: " + tagged_all)
+  let unread = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("unread", base_codec::json_bool(true))])),
+  ])
+  clpt_must(unread.contains("\"total\":4"), "unread total 4: " + unread)
+  let watching = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("watching"))])),
+  ])
+  clpt_must(watching.contains("c3") && !watching.contains("c2"), "watching filter: " + watching)
+  let time_range = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sinceMs", base_codec::json_int64(1300L)), ("untilMs", base_codec::json_int64(1500L))])),
+  ])
+  clpt_must(time_range.contains("\"total\":3"), "sinceMs/untilMs total 3: " + time_range)
+  let by_created = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("created")), ("limit", base_codec::json_int(2))])),
+  ])
+  clpt_must(by_created.contains("\"truncated\":true") && by_created.contains("\"cursor\":\"c1:"), "limit+snapshot cursor: " + by_created)
+  clpt_must(by_created.contains("c0") && by_created.contains("c1"), "created sort first 2: " + by_created)
+  let next_cursor = match base_codec::json_parse(by_created) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "page") {
+      Some(p) => j_str(p, "cursor")
+      None => ""
+    }
+    _ => ""
+  }
+  clpt_must(next_cursor != "", "page.cursor extracted")
+  let page2 = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("created")), ("limit", base_codec::json_int(2)), ("cursor", base_codec::json_str(next_cursor))])),
+  ])
+  clpt_must(page2.contains("c2") && page2.contains("c3") && !page2.contains("c0"), "page 2 follows cursor: " + page2)
+  let budget = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("maxBytes", base_codec::json_int(520)),
+  ])
+  match base_codec::json_parse(budget) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+      let wire_fs : Array[(String, base_codec::Json)] = []
+      for pair in fs {
+        if pair.0 != "hostRows" && pair.0 != "qfp" && pair.0 != "snapVer" && pair.0 != "startOffset" {
+          wire_fs.push(pair)
+        }
+      }
+      let wire_bytes = base_codec::json_stringify(base_codec::Json::Obj(wire_fs)).to_bytes().length()
+      clpt_must(wire_bytes <= 520 && budget.contains("\"truncated\":true") && !budget.contains("\"chats\":[]"), "byte budget respected (wire=" + wire_bytes.to_string() + "): " + budget)
+    }
+    _ => panic("invalid budget json: " + budget)
+  }
+  clpt_must(protocol::is_sensitive_topic(protocol::Topic::{ name: "chatListPluginData", params: [("scope", base_codec::json_str(LW_WS))] }), "sensitive topic")
+  core.stop()
+}
+
+test "chat_list_plugin: rejects unknown scope/sort, hides hidden=1, and guards tiny byte budget" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-guard", st)
+  clpt_seed_chat(core, "vis", 1, 0, 0, 0, 2000L, 1000L, ["ui"], "Visible")
+  clpt_seed_chat(core, "hid", 1, 0, 0, 0, 3000L, 1500L, ["ui"], "Hidden")
+  let _ = core.db.run("UPDATE chat SET hidden = 1 WHERE id = 'hid'", params=[])
+  let _ = core.db.run("UPDATE chat_tag SET hidden = 1 WHERE id = 'hid'", params=[])
+  let all_out = clpt_eval(core, [("scope", base_codec::json_str(LW_WS))])
+  clpt_must(all_out.contains("vis") && !all_out.contains("hid"), "hidden excluded from all: " + all_out)
+  let tag_out = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("tags", base_codec::json_arr([base_codec::json_str("ui")]))])),
+  ])
+  clpt_must(tag_out.contains("vis") && !tag_out.contains("hid"), "hidden excluded from tag index: " + tag_out)
+  let bad_scope = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("hidden"))])),
+  ])
+  clpt_must(bad_scope.starts_with("ERR:bad_params:"), "unknown scope rejected: " + bad_scope)
+  let bad_sort = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("bogus"))])),
+  ])
+  clpt_must(bad_sort.starts_with("ERR:bad_params:"), "unknown sort rejected: " + bad_sort)
+  let tiny = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("maxBytes", base_codec::json_int(256)),
+  ])
+  clpt_must(tiny.starts_with("ERR:payload_too_large:"), "tiny budget refuses no-progress cursor: " + tiny)
+  // Exact boundary check across cursor transitions (no off-by-one overflow).
+  // Wasm-bound size (excluding host-only `hostRows`/`qfp`/`snapVer`/`startOffset`) stays <= maxBytes.
+  for i in 0..<14 {
+    clpt_seed_chat(core, "b" + i.to_string(), 1, 0, 0, 0, 5000L - i.to_int64(), 1000L, ["ui"], "Row " + i.to_string())
+  }
+  let mut lim = 400
+  while lim <= 2400 {
+    let out = clpt_eval(core, [("scope", base_codec::json_str(LW_WS)), ("maxBytes", base_codec::json_int(lim))])
+    if !out.starts_with("ERR:payload_too_large:") {
+      match base_codec::json_parse(out) {
+        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => {
+          let wire_fs : Array[(String, base_codec::Json)] = []
+          for pair in fs {
+            if pair.0 != "hostRows" && pair.0 != "qfp" && pair.0 != "snapVer" && pair.0 != "startOffset" {
+              wire_fs.push(pair)
+            }
+          }
+          let wire_bytes = base_codec::json_stringify(base_codec::Json::Obj(wire_fs)).to_bytes().length()
+          clpt_must(wire_bytes <= lim, "maxBytes=" + lim.to_string() + " wire exceeded: " + wire_bytes.to_string())
+        }
+        _ => panic("invalid json output")
+      }
+    }
+    lim += 17
+  }
+  core.stop()
+}
+
+test "chat_list_plugin: archived hidden excluded (tagged & untagged), hostRows present without eating budget, reset flag on stale cursor" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-r3", st)
+  clpt_seed_chat(core, "a-vis", 1, 0, 0, 1, 3000L, 1000L, ["rel"], "Archived Visible")
+  clpt_seed_chat(core, "a-hid", 1, 0, 0, 1, 4000L, 1500L, ["rel"], "Archived Hidden")
+  let before_all = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("archived"))])),
+  ])
+  clpt_must(before_all.contains("\"total\":2") && before_all.contains("a-hid") && before_all.contains("a-vis"), "before hide: " + before_all)
+  // Hide archived row (1,0 -> 1,1)
+  let _ = core.db.run("UPDATE chat SET hidden = 1 WHERE id = 'a-hid'", params=[])
+  let _ = core.db.run("UPDATE chat_tag SET hidden = 1 WHERE id = 'a-hid'", params=[])
+  let after_all = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("scope", base_codec::json_str("archived"))])),
+  ])
+  clpt_must(after_all.contains("\"total\":1") && after_all.contains("a-vis") && !after_all.contains("\"k\":\"" + LW_WS + "/" + LW_ST + "/a-hid\""), "archived untagged excludes hidden: " + after_all)
+  let after_tag = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("scope", base_codec::json_str("archived")),
+      ("tags", base_codec::json_arr([base_codec::json_str("rel")])),
+    ])),
+  ])
+  clpt_must(after_tag.contains("\"total\":1") && after_tag.contains("a-vis") && !after_tag.contains("\"k\":\"" + LW_WS + "/" + LW_ST + "/a-hid\""), "archived tagged excludes hidden: " + after_tag)
+  // hostRows carries title for host even when includeTitle=false, while chats[] omits title.
+  clpt_must(after_all.contains("\"hostRows\":[") && after_all.contains("\"title\":\"Archived Visible\""), "hostRows carries title: " + after_all)
+  match base_codec::json_parse(after_all) {
+    base_codec::JsonParseResult::Ok(j) => {
+      for c in present::cj_arr(j, "chats") {
+        clpt_must(j_str(c, "title") == "", "Wasm chats[] omits title when includeTitle=false")
+      }
+      clpt_must(j_str(j, "qfp") != "", "last page still carries qfp")
+      clpt_must(base_codec::json_get(j, "snapVer") is Some(_), "last page still carries snapVer")
+      clpt_must(base_codec::json_get(j, "startOffset") is Some(_), "last page still carries startOffset")
+    }
+    _ => panic("invalid archived json")
+  }
+  // Invalidated cursor sets page.reset=true
+  let stale = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("scope", base_codec::json_str("archived")),
+      ("cursor", base_codec::json_str("c1:00000000:999:1")),
+    ])),
+  ])
+  clpt_must(stale.contains("\"reset\":true"), "stale cursor must emit reset:true: " + stale)
+  core.stop()
+}
+
+test "chat_list_plugin: scans past 400 rows, sorts unread/created, and invalidates cursor on pin reorder" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-401", st)
+  for i in 0..<401 {
+    let id = "r" + i.to_string()
+    let at = if i == 400 { 1001L } else { 2000L + i.to_int64() * 10L }
+    let ca = if i == 400 { 999999L } else { 1000L + i.to_int64() }
+    let tags = if i == 400 { ["ui", "test"] } else { ["ui"] }
+    let unread = if i == 400 { 1 } else { 0 }
+    clpt_seed_chat(core, id, 1, unread, 0, 0, at, ca, tags, "Row " + id)
+  }
+  let full = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("limit", base_codec::json_int(1))])),
+  ])
+  clpt_must(full.contains("\"total\":401"), "total must be 401 (no LIMIT 400): " + full)
+  let oldest = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("untilMs", base_codec::json_int64(1001L))])),
+  ])
+  clpt_must(oldest.contains("\"total\":1") && oldest.contains("r400"), "untilMs finds row 401: " + oldest)
+  let dual = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([
+      ("tags", base_codec::json_arr([base_codec::json_str("ui"), base_codec::json_str("test")])),
+      ("tagMode", base_codec::json_str("all")),
+    ])),
+  ])
+  clpt_must(dual.contains("\"total\":1") && dual.contains("r400"), "dual tagMode all finds row 401: " + dual)
+  let created = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("created_desc")), ("limit", base_codec::json_int(1))])),
+  ])
+  clpt_must(created.contains("r400"), "created_desc puts r400 first: " + created)
+  let unread_first = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("unread_first")), ("limit", base_codec::json_int(1))])),
+  ])
+  clpt_must(unread_first.contains("r400"), "unread_first puts r400 first: " + unread_first)
+  // Pinning a row between pages invalidates snapshot cursor and restarts page 0 cleanly.
+  let p1 = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("active_desc")), ("limit", base_codec::json_int(1))])),
+  ])
+  let cur1 = match base_codec::json_parse(p1) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "page") {
+      Some(p) => j_str(p, "cursor")
+      None => ""
+    }
+    _ => ""
+  }
+  clpt_must(cur1.starts_with("c1:") && p1.contains("r399"), "page 1 has r399: " + p1)
+  let _ = core.db.run("UPDATE chat SET pinned_at = 999999 WHERE id = 'r0'", params=[])
+  let p2 = clpt_eval(core, [
+    ("scope", base_codec::json_str(LW_WS)),
+    ("query", base_codec::json_obj([("sort", base_codec::json_str("active_desc")), ("limit", base_codec::json_int(1)), ("cursor", base_codec::json_str(cur1))])),
+  ])
+  clpt_must(p2.contains("r0"), "stale cursor after pin restarts from page 0 with pinned r0: " + p2)
+  core.stop()
+}
+
+test "chat_list_plugin: archive demand and ThreadReadChanged tally refresh" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = clpt_open(rt, "clpt-arc-read", st)
+  let arch_topic = protocol::Topic::{
+    name: "chatListPluginData",
+    params: [
+      ("scope", base_codec::json_str(LW_WS)),
+      ("query", base_codec::json_obj([("scope", base_codec::json_str("archived"))])),
+    ],
+  }
+  let live_topic = protocol::Topic::{
+    name: "chatListPluginData",
+    params: [("scope", base_codec::json_str(LW_WS))],
+  }
+  clpt_must(archive_topic("chatListPluginData"), "archive_topic recognises chatListPluginData")
+  match core.archive_demand(LW_WS + "/" + LW_ST, opening=Some(arch_topic)) {
+    ArchiveDemand::Whole => ()
+    _ => panic("archived chatListPluginData must demand ArchiveDemand::Whole")
+  }
+  match core.archive_demand(LW_WS + "/" + LW_ST, opening=Some(live_topic)) {
+    ArchiveDemand::Hidden => ()
+    _ => panic("non-archived chatListPluginData must stay ArchiveDemand::Hidden")
+  }
+  clpt_seed_chat(core, "tr7", 1, 1, 0, 0, 2000L, 1000L, [], "Read test")
+  let _ = core.db.run("UPDATE chat SET thread = 7 WHERE id = 'tr7'", params=[])
+  let t = ChatTally::new()
+  clpt_must(core.tally_chat_event(t, CoreEvent::ThreadReadChanged(LW_WS + "/" + LW_ST, 7, 1, 0)), "tally handles ThreadReadChanged")
+  let mut saw_clp = false
+  for r in core.chat_tally_refresh(t, [], false, false) {
+    match r {
+      ChatRefresh::All("chatListPluginData") => saw_clp = true
+      ChatRefresh::Topic("chatListPluginData", only) if only(live_topic) => saw_clp = true
+      _ => ()
+    }
+  }
+  clpt_must(saw_clp, "ThreadReadChanged must refresh chatListPluginData")
+  core.stop()
+}
+
+test "chat_list_plugin: plugins_view emits chatListViews only when granted and non-empty" {
+  let z64 = "0000000000000000000000000000000000000000000000000000000000000000"
+  let manifest = "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"example.cl\",\"name\":\"CL\",\"version\":\"0.1.0\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + z64 + "\"},\"contributes\":{\"views\":[{\"id\":\"status_board\",\"title\":\"Status Board\",\"slot\":\"chat_list\",\"icon\":\"boxes\"}]}}"
+  let granted = "[{\"key\":\"ui.view\",\"params\":[\"chat_list\",\"Status Board\"]}]"
+  let entry = reg::InstalledPlugin::{
+    id: "example.cl",
+    version: "0.1.0",
+    manifest_json: manifest,
+    manifest_sha256: z64,
+    wasm_sha256: z64,
+    wasm_size: 100L,
+    tier: proto::Tier::Tier1PureWorkspace,
+    enabled: true,
+    granted_caps: granted,
+    installed_by: "u1",
+    installed_epoch: 1L,
+    approval_sig: None,
+  }
+  let got = pv_chat_list_views_json(entry)
+  clpt_must(got.length() == 1, "one chatListView")
+  let txt = base_codec::json_stringify(got[0])
+  clpt_must(txt.contains("\"id\":\"status_board\"") && txt.contains("\"title\":\"Status Board\"") && txt.contains("\"icon\":\"boxes\""), "chatListView shape: " + txt)
+  let ungranted = reg::InstalledPlugin::{ ..entry, granted_caps: "[]" }
+  clpt_must(pv_chat_list_views_json(ungranted).length() == 0, "omitted when ungranted")
+}

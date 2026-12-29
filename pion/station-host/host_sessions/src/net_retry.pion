@@ -293,6 +293,10 @@ fn net_turn_ended(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key
     Some(station_drivers::FailureReason::Network) | Some(station_drivers::FailureReason::Exited) | Some(station_drivers::FailureReason::Other) => false
     Some(_) => true
   }
+  let is_exited = match reason { Some(station_drivers::FailureReason::Exited) => true; _ => false }
+  if !is_exited {
+    owner.retries.set_count(RetryCountKind::ExitedRetries, key, 0)
+  }
   if !lost {
     match owner.retries.sessions.get(key) { Some(s) => s.net_woken = false; None => () }
     owner.retries.set_count(RetryCountKind::NetRetries, key, 0)
@@ -486,6 +490,7 @@ fn net_waits_taken(db : sql_db::Db, owner : TurnOwner, keys : Array[String]) -> 
     }
     owner.retries.set_net_wait(key, Some(net_runtime(db, owner, key)))
   }
+  exited_waits_taken(db, owner, keys)
 }
 
 // The runtime whose model reached again brings the wait of `key` forward ("": none, its turn was silent).

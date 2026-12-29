@@ -556,7 +556,7 @@ fn WRead::linked(self : WRead, lo : Int, hi : Int) -> Unit {
         let title = words_str(self.u, m.g1s, m.g1e)
         let href = words_str(self.u, m.g2s, m.g2e)
         let run = wr_linked_run(title, href, origin=self.origin)
-        if is_station_ref(href, origin=self.origin) || is_member_ref(title, href) {
+        if is_station_ref(href, origin=self.origin) || is_member_ref(title, href) || is_resource_ref(href) {
           // Keep the @/# styling without requesting a chat preview.
           self.placed.push(WPlaced::{ run: WRun::{ ..run, ref_: true }, at: part.at })
         } else if run.to.is_none() {

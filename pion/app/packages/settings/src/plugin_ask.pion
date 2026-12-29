@@ -75,6 +75,7 @@ fn plugin_named(x : String) -> String {
     "sidebar_applet" => "web-pages.plugins.ask.slot.sidebar_applet"
     "settings_panel" => "web-pages.plugins.ask.slot.settings_panel"
     "main_page" => "web-pages.plugins.ask.slot.main_page"
+    "composer_mentions" => "web-pages.plugins.ask.slot.composer_mentions"
     "chat_list" => "web-pages.plugins.ask.slot.chat_list"
     "chat.created" => "web-pages.plugins.ask.event.chat.created"
     "chat.state_changed" => "web-pages.plugins.ask.event.chat.state_changed"
@@ -132,6 +133,7 @@ pub fn plugin_grant_words(key : String, params : Array[String]) -> String {
   let at = fn(i : Int) { if i < params.length() { params[i] } else { "" } }
   match key {
     "sched.hooks" => fill("web-pages.plugins.ask.perm.schedHooks", [("hooks", plugin_list(params))])
+    "ui.view" if at(0) == "composer_mentions" => fill("web-pages.plugins.ask.perm.composerMentions", [("title", if at(1) == "" { plugin_named(at(0)) } else { at(1) })])
     "ui.view" if at(1) != "" => fill("web-pages.plugins.ask.perm.viewNamed", [("title", at(1)), ("slot", plugin_named(at(0)))])
     "ui.view" => fill("web-pages.plugins.ask.perm.view", [("slot", plugin_named(at(0)))])
     "ui.service" => fill("web-pages.plugins.ask.perm.uiService", [("station", at(0)), ("job", at(1))])

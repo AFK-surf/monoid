@@ -1,0 +1,17 @@
+import "ui"
+
+test "composer plugin: a long detail leaves the title its own line on a small screen" {
+  let title = "搜索服务值班手册"
+  let detail = "文档 · 搜索服务与基础设施值班记录、升级流程、工作日和节假日的应急联系人与响应时间"
+  let t = ui::Tester::new(fn(_) { }, w=320.0, h=568.0, platform=2, loc="src/sfpages/plugin_mentions_test.pion@stillfail")
+  t.set_font_scale(1.3)
+  ui::set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.width(.Is(Some(280.0)), loc="src/sfpages/plugin_mentions_test.pion@stillfail") |> ignore
+      ref_title_detail(row, fn() { title }, fn() { detail }, fn() { found_stacked(320.0) })
+    }, loc="src/sfpages/plugin_mentions_test.pion@stillfail") |> ignore
+  })
+  t.draw()
+  if t.find(title) is None { panic("missing title") }
+  if !t.audit().is_empty() { panic("overflowing detail") }
+}

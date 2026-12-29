@@ -740,6 +740,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
   let clock = state.waits.clock
   clock.step(now_ms())
   let began = clock.at
+  let launch_socket_err = LaunchSocketErrCapture::new()
   while !host_runtime::cancelled(account.stop) {
     clock.step(now_ms())
     if !state.ready && clock.over(began, CODEX_START_MS) {
@@ -799,6 +800,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       let req = match first_turn { Some(t) => { first_turn=None; Some(t) }; None => account.box.receive() }
       match req {
         Some(t) => {
+          if state.ready && state.turns.length() == 0 { launch_socket_err.reset() }
           let input = t.input
           let key = input.key
           let strikes = state.refused.get(key).unwrap_or(0)
@@ -880,8 +882,13 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         (run.keep)(codex_keep(state, run, if at < 0L { -1L } else { at + taken }))
         (io.consumed)(taken)
       }
-      Ok(ErrorStream(_)) => ()
-      Ok(Exited(detail)) => return Err(if detail != "" { "exited: Codex app-server exited (" + detail + ")" } else { "exited: Codex app-server exited" })
+      Ok(ErrorStream(bytes)) => {
+        launch_socket_err.push(bytes)
+      }
+      Ok(Exited(detail)) => {
+        let why = append_launch_socket_err(detail, launch_socket_err.finish())
+        return Err(if why != "" { "exited: Codex app-server exited (" + why + ")" } else { "exited: Codex app-server exited" })
+      }
       Ok(Closed) => return Err(CODEX_LINE_LOST)
       Ok(Idle) => ()
       Err(e) => {

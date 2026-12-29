@@ -326,8 +326,8 @@ fn pv_views_of(manifest : String, granted : String) -> Array[String] {
   out
 }
 
-/// The granted views for one slot, `PLUGIN_ROW_VIEWS` at most.
-fn pv_named_views_json(e : reg::InstalledPlugin, slot : String) -> Array[base_codec::Json] {
+/// The granted views of a titled slot (`main_page`, `composer_mentions`, `chat_list`), `PLUGIN_ROW_VIEWS` at most.
+fn pv_slot_views_json(e : reg::InstalledPlugin, slot : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let m = match base_codec::json_parse(e.manifest_json) {
     base_codec::JsonParseResult::Ok(m) => m
@@ -378,6 +378,16 @@ fn pv_named_views_json(e : reg::InstalledPlugin, slot : String) -> Array[base_co
     }
   }
   out
+}
+
+/// The granted full-width main-pane views (`contributes.views[]` of slot `main_page`), `PLUGIN_ROW_VIEWS` at most.
+fn pv_main_pages_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
+  pv_slot_views_json(e, "main_page")
+}
+
+/// The granted full-width chat-list views (`contributes.views[]` of slot `chat_list`), `PLUGIN_ROW_VIEWS` at most.
+fn pv_chat_list_views_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
+  pv_slot_views_json(e, "chat_list")
 }
 
 fn pv_views_json(e : reg::InstalledPlugin) -> Array[base_codec::Json] {
@@ -603,13 +613,17 @@ fn pv_row_fields(read : PluginsRead, e : reg::InstalledPlugin) -> Array[(String,
     ("state", base_codec::json_str(state)),
     ("views", base_codec::Json::Arr(pv_views_json(e))),
   ]
-  let mentions = pv_named_views_json(e, "composer_mentions")
+  let mentions = pv_slot_views_json(e, "composer_mentions")
   if mentions.length() > 0 {
     out.push(("composerMentions", base_codec::Json::Arr(mentions)))
   }
-  let main_pages = pv_named_views_json(e, "main_page")
+  let main_pages = pv_main_pages_json(e)
   if main_pages.length() > 0 {
     out.push(("mainPages", base_codec::Json::Arr(main_pages)))
+  }
+  let chat_list_views = pv_chat_list_views_json(e)
+  if chat_list_views.length() > 0 {
+    out.push(("chatListViews", base_codec::Json::Arr(chat_list_views)))
   }
   match plugin_stt_of(e.manifest_json, e.granted_caps) {
     Some(st) => out.push(("stt", st))

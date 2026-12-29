@@ -313,13 +313,15 @@ fn pane_made(src : sfbase::Source, page : sfbase::Page, tips : sf::TipLayer) -> 
       (Some((id, view)), Some(w)) =>
       made("place/plugin/" + w.id + "/" + id + "/" + view, fn(a, core, here, _stint, frame, width) {
         a.pick(at_once=true, fn() {
-          (sfbase::plugin_place_is_main_page(src, w.id, name), sfbase::plugin_views_station(src, w.id))
+          (sfbase::plugin_place_is_main_page(src, w.id, name), sfbase::plugin_place_is_chat_list(src, w.id, name), sfbase::plugin_views_station(src, w.id))
         }, fn(slot, state) {
           slot.grow(.Is(1.0), loc="src/sfdesk/page_pane.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/page_pane.pion@stillfail") |> ignore
-          if state.0 {
+          if state.1 {
+            plugin_chat_list_node(slot, src, tips, w.id, id, view, _stint)
+          } else if state.0 {
             plugin_main_node(slot, src, w.id, id, view)
-          } else if state.1 != "" {
-            sfpages::plugin_detail_node(slot, core, here, sfbase::plugin_route(state.1, id), on_back=core.pop, frame=frame, width=width, tips=tips)
+          } else if state.2 != "" {
+            sfpages::plugin_detail_node(slot, core, here, sfbase::plugin_route(state.2, id), on_back=core.pop, frame=frame, width=width, tips=tips)
           }
         }, loc="src/sfdesk/page_pane.pion@stillfail")
       })

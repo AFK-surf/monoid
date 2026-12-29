@@ -12,6 +12,9 @@
 // - A start whose process said it could not dial its model service (`unreached`: agy.ts `AgyUnreached`, host_sessions
 //   `AGY_UNREACHED_ERR`; never an empty agy catalog alone, which a key or an endpoint set wrong gives too) waits on that
 //   service as a turn does: `NET_RETRY_MOST` times in a row.
+// - An unexpected exit that is safe to retry (`exited_start` before its prompt went, or `exited_cage` on a control-socket
+//   disconnect) is tried again after `retry_after`, `EXITED_RETRY_MOST` times in a row (`TryStartAgain` before output,
+//   `TryTurnAgain` for `exited_cage` after output). Killed or crashing processes are left for a person.
 // - Anything else, or a turn stopped by a person, is left for a person as before.
 // - Its chat is told once for a run of them: only when the last thing there is not that notice already.
 
@@ -20,6 +23,9 @@ pub let START_RETRY_MOST : Int = 3
 
 /// How many times a turn ended for silence is tried again by itself before it is left for a person.
 pub let SILENT_RETRY_MOST : Int = 2
+
+/// How many times an unexpected exit (startup failure, zero-output early exit, or cage disconnect) is retried automatically.
+pub let EXITED_RETRY_MOST : Int = 2
 
 pub enum TransientStep {
   /// Try the turn again in its runtime session after so many seconds (GO_ON_AFTER_NETWORK).
@@ -67,6 +73,16 @@ pub fn transient_step(
   }
   if reason == "network" && !stalled && !silent && tries < NET_RETRY_MOST {
     return TransientStep::TryTurnAgain(retry_after(tries))
+  }
+  if reason == "exited_start" && !prompt_went && tries < EXITED_RETRY_MOST {
+    return TransientStep::TryStartAgain(retry_after(tries))
+  }
+  if reason == "exited_cage" && tries < EXITED_RETRY_MOST {
+    return if prompt_went {
+      TransientStep::TryTurnAgain(retry_after(tries))
+    } else {
+      TransientStep::TryStartAgain(retry_after(tries))
+    }
   }
   TransientStep::LeaveForPerson
 }

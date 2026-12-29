@@ -20,6 +20,7 @@ test "composer plugin: the granted Wasm view answers @, a pick is atomic, and sw
     ("state", settings::str("ready")), ("wasmSha256", settings::str(sha)),
     ("composerMentions", codec::Json::Array([settings::obj([("id", settings::str("directory")), ("title", settings::str("企业资源"))])])),
   ])
+  let allowed = signals::signal(true, same=fn(a, b) { a == b })
   let reads = signals::ref_new(0)
   let src = sfbase::Source::{
     ..base,
@@ -27,7 +28,7 @@ test "composer plugin: the granted Wasm view answers @, a pick is atomic, and sw
       let topic = base.topic(name, params).get().snapshot()
       match name {
         "plugins" => sfbase::Topic::{ ..topic, value: Some(settings::obj([("plugins", codec::Json::Array([row]))])) }
-        "plugin" => sfbase::Topic::{ ..topic, value: Some(row) }
+        "plugin" => sfbase::Topic::{ ..topic, value: if allowed.get() { Some(row) } else { Some(settings::obj([])) } }
         _ => topic
       }
     },
@@ -61,8 +62,27 @@ test "composer plugin: the granted Wasm view answers @, a pick is atomic, and sw
   t.type_text("@搜索")
   t.run_for(ui::move_most_ms)
   if reads.v != 1 || t.find("李四") is None { panic("reopen") }
+  allowed.set(false)
+  t.run_for(ui::move_most_ms)
+  if t.find("李四") is Some(_) { panic("revoked") }
+  allowed.set(true)
+  t.run_for(ui::move_most_ms)
+  if reads.v != 2 || t.find("李四") is None { panic("must reload after revocation") }
+  sfbase::workspace_owner_set("ws1", "another-owner")
+  t.run_for(ui::move_most_ms)
+  if reads.v != 3 || t.find("李四") is None { panic("must remount under the new owner") }
+  t.backspace()
+  t.backspace()
+  t.type_text("张三")
+  t.resize(320.0, 568.0)
+  t.set_font_scale(1.3)
+  t.run_for(ui::move_most_ms)
+  for label in ["张三, 同事 · 北京", "张三, 同事 · 上海"] {
+    t.get(.Option, label~) |> ignore
+  }
+  if after_on_its_row(t, "张三").contains("同事 · 北京") { panic("stack detail under title") }
   sfbase::plugins_feature.set(false)
   t.run_for(ui::move_most_ms)
-  if t.find("李四") is Some(_) { panic("still visible") }
+  if t.find("同事 · 北京") is Some(_) { panic("still visible") }
   sfbase::plugin_views_clear()
 }

@@ -7,9 +7,9 @@ test "plugins: grant composer suggestions separately from page views and reject 
     manifest_json: "{\"contributes\":{\"views\":[" + view + "]}}",
     granted_caps: "[{\"key\":\"ui.view\",\"params\":[\"composer_mentions\",\"资源\"]}]",
   }
-  plp_must(pv_named_views_json(entry, "composer_mentions").length() == 1, "granted")
-  plp_must(pv_named_views_json(entry, "main_page").is_empty() && pv_views_json(entry).is_empty(), "no rail view")
-  plp_must(pv_named_views_json(reg::InstalledPlugin::{ ..entry, granted_caps: "[]" }, "composer_mentions").is_empty(), "revoked")
+  plp_must(pv_slot_views_json(entry, "composer_mentions").length() == 1, "granted")
+  plp_must(pv_slot_views_json(entry, "main_page").is_empty() && pv_views_json(entry).is_empty(), "no rail view")
+  plp_must(pv_slot_views_json(reg::InstalledPlugin::{ ..entry, granted_caps: "[]" }, "composer_mentions").is_empty(), "revoked")
   let both = "{\"contributes\":{\"views\":[" + view + "," + view.replace("directory", "second") + "]}}"
-  plp_must(pv_named_views_json(reg::InstalledPlugin::{ ..entry, manifest_json: both }, "composer_mentions").is_empty(), "ambiguous")
+  plp_must(pv_slot_views_json(reg::InstalledPlugin::{ ..entry, manifest_json: both }, "composer_mentions").is_empty(), "ambiguous")
 }

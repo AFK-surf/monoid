@@ -1,0 +1,112 @@
+// Dictionary-normalized chat-list plugin window (`chatListPluginData`), matching `plugin_proto` `OP_UI_DATA`
+// (`views.chat_list` v1alpha1). Sensitive: never persisted or cached across auth boundaries.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedClpStation {
+  pub id : String
+  pub name : String
+  pub emoji : Option[String]
+  pub icon : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedClpPerson {
+  pub id : String
+  pub name : String
+}
+
+#derive(Eq, Json)
+pub struct TypedClpFolder {
+  pub id : String
+  pub name : String
+}
+
+#derive(Eq, Json)
+pub struct TypedClpChat {
+  pub k : String
+  pub s : Int
+  pub st : String
+  pub p : Rows[Int]
+  pub t : Rows[Int]
+  pub ca : Int64
+  pub at : Int64
+  pub parent : Option[String]
+  pub u : Bool
+  pub m : Bool
+  pub pin : Bool
+  pub f : Option[String]
+  pub title : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedClpPage {
+  pub total : Int
+  pub truncated : Bool
+  pub cursor : Option[String]
+  pub reset : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedClpPolicy {
+  pub mineOnly : Bool
+  pub canWrite : Bool
+}
+
+///| Host-only row metadata carried beside `chats` for rendering `chat_section` and dispatching
+///| `UiAction` even when native `chats(all)` misses rows (beyond first window or archived).
+///| Never serialized into `OP_UI_DATA` sent to Wasm.
+#derive(Eq, Json)
+pub struct TypedClpHostRow {
+  pub key : String
+  pub station : String
+  pub stationName : String
+  pub id : String
+  pub session : String
+  pub thread : Option[Int64]
+  pub title : String
+  pub state : String
+  pub stateLead : String
+  pub tone : String
+  pub unread : Bool
+  pub pinned : Bool
+  pub archived : Bool
+  pub tags : Rows[String]
+  pub peopleText : String
+  pub ago : String
+  pub lastActiveAt : Int64
+  pub lastSeq : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedChatListPluginDataView {
+  pub stations : Rows[TypedClpStation]
+  pub people : Rows[TypedClpPerson]
+  pub tags : Rows[String]
+  pub folders : Rows[TypedClpFolder]
+  pub chats : Rows[TypedClpChat]
+  pub page : TypedClpPage
+  pub policy : TypedClpPolicy
+  pub hostRows : Option[Rows[TypedClpHostRow]]
+  pub qfp : Option[String]
+  pub snapVer : Option[Int64]
+  pub startOffset : Option[Int]
+}
+
+///| Exact UTF-8 byte lengths of Wasm-bound `OP_UI_DATA` fragments (matching `view_text`).
+pub fn clp_chat_wire_bytes(c : TypedClpChat) -> Int {
+  strip_null_fields(json::to_string(c)).to_bytes().length()
+}
+
+pub fn clp_person_wire_bytes(p : TypedClpPerson) -> Int {
+  strip_null_fields(json::to_string(p)).to_bytes().length()
+}
+
+pub fn clp_tag_wire_bytes(t : String) -> Int {
+  json::to_string(t).to_bytes().length()
+}
+
+pub fn clp_page_wire_bytes(p : TypedClpPage) -> Int {
+  strip_null_fields(json::to_string(p)).to_bytes().length()
+}

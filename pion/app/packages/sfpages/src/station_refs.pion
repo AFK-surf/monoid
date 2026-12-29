@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
+import "ui"
 import "utf16"
 import "view"
 import "words"
@@ -35,7 +36,7 @@ fn ref_offer_key(x : RefOffer) -> String {
 
 fn ref_offer_title(x : RefOffer) -> String {
   match x {
-    PluginRefRow(p) => p.title
+    PluginRefRow(p) => if p.detail == "" { p.title } else { p.title + ", " + p.detail }
     MemberRefRow(m) => m.name
     ChatRefRow(row) => row.item.title
     StationRefRow(s) => s.name
@@ -170,11 +171,15 @@ fn member_ref_row(row : view::View, member : () -> Option[MemberRef], stacked : 
     sf::avatar_node(logo, fn() { collections::opt_map(member(), fn(m) { m.email }).unwrap_or("") }, fn() { collections::opt_map(member(), fn(m) { m.name }).unwrap_or("") }, fn() { collections::opt_map(member(), fn(m) { m.picture }).unwrap_or("") }, ref_logo_size, loc="src/sfpages/station_refs.pion@stillfail")
   }, loc="src/sfpages/station_refs.pion@stillfail")
   |> ignore
+  ref_title_detail(row, fn() { collections::opt_map(member(), fn(m) { m.name }).unwrap_or("") }, fn() { collections::opt_map(member(), fn(m) { m.email }).unwrap_or("") }, stacked)
+}
+
+fn ref_title_detail(row : view::View, title : () -> String, detail : () -> String, stacked : () -> Bool) -> Unit {
   row.box(fn(cell) {
     sf::style_node(cell, fn() { if stacked() { ref_title_stacked() } else { ref_title_cell() } }, loc="src/sfpages/station_refs.pion@stillfail")
     cell.grow(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail").gap(.By(fn() { if stacked() { 0.0 } else { 8.0 } }), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
-    sf::words_node(cell, fn() { collections::opt_map(member(), fn(m) { m.name }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
-    sf::words_node(cell, fn() { collections::opt_map(member(), fn(m) { m.email }).unwrap_or("") }, fn() { ref_time }, loc="src/sfpages/station_refs.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
+    sf::words_node(cell, title, fn() { ref_title }, loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
+    sf::words_node(cell, detail, fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false, w=.Cut) }, loc="src/sfpages/station_refs.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/station_refs.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/station_refs.pion@stillfail") |> ignore
   }, loc="src/sfpages/station_refs.pion@stillfail")
   |> ignore
 }

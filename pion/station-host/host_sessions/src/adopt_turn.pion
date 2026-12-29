@@ -681,7 +681,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     let asked = if asks { written_marks_ask(w, link, [input], stop, leave) } else { Ok([input]) }
     let result = match (agent, asked) { (Ok(a), Ok(inputs)) => (a.turn)(WarmTurn::{ ..followed, input: inputs[0] }, fail_kind); (Err(why), _) => Err(why); (_, Err(why)) => Err(why) }
     input.inbox.stop()
-    let kept = followed_let_go(leave, stop, result.is_ok() && !lost, link.broke.is_some()) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
+    let kept = followed_let_go(leave, stop, result.is_ok() && !lost, link.broke.is_some() || link.exited) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
     match agent { Ok(a) => { let snap = (a.close)(kept); if kept { let _ = told.send(snap) } }; Err(_) => () }
     if result.is_err() { input.failed_on(link.said_run()) }
     // (`stop` is cancelled here only as it ends: one cancelled since it was kept is told so by `followed_taken`)

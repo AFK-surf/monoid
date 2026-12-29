@@ -1,10 +1,14 @@
 # Working in `pion/app/packages/sfbase` (for agents)
 
-- A workspace plugin's view runs only at the `views.sidebar_applet`, `views.main_page` or `views.composer_mentions` API this app speaks
+- A workspace plugin's view runs only at the `views.sidebar_applet`, `views.main_page`, `views.composer_mentions`, or `views.chat_list` API this app speaks
   (`plugin_view_api`, through `plugin_proto`'s `check_surface_api`; its alpha only while the workspace's plugins are on, `plugins_on`),
   checked before its module is audited or compiled: one of another version stops in place with its words, no memory
   held, and its module is not asked for again while it is the one named. `OP_UI_INIT` says `hostApi` (the newest of
-  the view's major this app speaks) and `capabilities`, fields a view built before may ignore.
+  the view's major this app speaks) and `capabilities` (merged from `plugin_proto::surface_capabilities_for_slot`),
+  fields a view built before may ignore. `views.chat_list` views receive dictionary-normalized `OP_UI_DATA` (`<= 16 KiB`
+  final envelope including `nowMs` and `state`), render `chat_section` natively from host-authorized workspace chats,
+  and dispatch validated `UiQuery`/`UiAction` effects (`chat.open`, `chat.new`, `chat.archive`, `chat.pin`, `chat.mark_read`,
+  `chat.set_tags`) against the workspace's native RPC contracts.
 - Composer mention views receive only the query in a local UI event. Accept a data result only. Never execute effects from a search or pass the draft to the guest.
 - The `.mbui` vocabulary a view is promised is `viz_widget_contract.pion`'s, frozen by `plugin_view_api_test.pion`, and
   `viz_render_node` dispatches by it (each arm a type's first name): a type or key it draws is never taken away or

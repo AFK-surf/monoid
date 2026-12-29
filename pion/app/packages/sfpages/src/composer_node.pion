@@ -4381,8 +4381,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
           _ => None
         }
       }
-      sf::words_node(row, fn() { collections::opt_map(resource(), fn(p) { p.title }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/composer_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-      sf::words_node(row, fn() { collections::opt_map(resource(), fn(p) { p.detail }).unwrap_or("") }, fn() { ref_time }, loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      ref_title_detail(row, fn() { collections::opt_map(resource(), fn(p) { p.title }).unwrap_or("") }, fn() { collections::opt_map(resource(), fn(p) { p.detail }).unwrap_or("") }, stacked)
       return
     }
     if k.starts_with("member/") {

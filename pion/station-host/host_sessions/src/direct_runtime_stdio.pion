@@ -35,6 +35,7 @@ fn direct_stdio_exchange(
   let mut asked_stop : Int64 = -1L
   let mut turn_started = false
   let mut eof = false
+  let launch_socket_err = LaunchSocketErrCapture::new()
   if !state.ready {
     state.has_mcp = false
     let mcp_servers = match generic_tool_servers(input, false) {
@@ -199,16 +200,29 @@ fn direct_stdio_exchange(
     } else if eof {
       reject_pending_steers(input, pending_steers)
       fk[0] = TurnFailKind::Exited
-      let msg = state.format_error(ACP_EXITED)
+      let ls_err = launch_socket_err.finish()
+      let pe_str = match state.process_exit_error { Some(pe) => pe; None => "" }
+      let why = state.redact(append_launch_socket_err(pe_str, ls_err))
+      let base = if why != "" { ACP_EXITED + " (" + why + ")" } else { ACP_EXITED }
+      let msg = state.format_error(base)
       state.write_end("error", msg)
       state.active_turn_id = ""
       return Err(msg)
     } else {
       match (io.read)() {
         Ok(Out(bytes)) => { let (parsed, _) = state.scanner.push(bytes); parsed }
-        Ok(ErrorStream(_)) | Ok(Idle) => continue
+        Ok(ErrorStream(bytes)) => {
+          launch_socket_err.push(bytes)
+          continue
+        }
+        Ok(Idle) => continue
         Ok(Closed) => { eof = true; continue }
-        Ok(Exited(why)) => { state.process_exit_error = Some(state.redact(why.trim())); eof = true; continue }
+        Ok(Exited(why)) => {
+          let detail = append_launch_socket_err(why.trim(), launch_socket_err.finish())
+          state.process_exit_error = Some(state.redact(detail))
+          eof = true
+          continue
+        }
         Err(e) => {
           reject_pending_steers(input, pending_steers)
           let msg = state.format_error(e)

@@ -1,3 +1,4 @@
+import "collections"
 import "plugin_proto" as proto
 import "settings"
 import "signals"
@@ -14,6 +15,7 @@ pub struct PluginMention {
 
 #derive(Eq)
 struct MentionSource {
+  owner : String
   ws : String
   station : String
   plugin : String
@@ -25,6 +27,7 @@ struct MentionSource {
 fn mention_sources(src : Source, ws : String) -> Array[MentionSource] {
   let out : Array[MentionSource] = []
   guard ws != "" && plugins_on(ws) && workspace_feature_allowed(ws, "plugins") else { return out }
+  let owner = plugin_view_owner(ws)
   let station = plugin_views_station(src, ws)
   guard station != "" else { return out }
   let (name, params) = plugins_ask(ws, station, 0)
@@ -39,7 +42,7 @@ fn mention_sources(src : Source, ws : String) -> Array[MentionSource] {
       let (topic, args) = plugin_ask(ws, station, plugin)
       let read = src.topic(topic, args).get()
       if read.kept() || read.error is Some(_) || plugin_view_stops(read.value, vid, mentions=true) != "" { continue }
-      out.push(MentionSource::{ ws, station, plugin, vid, read })
+      out.push(MentionSource::{ owner, ws, station, plugin, vid, read })
       if out.length() == 3 { return out }
     }
   }
@@ -59,13 +62,20 @@ pub fn plugin_mention_search(box : view::View, src : Source, workspace : () -> S
     held.v = []
   }
   box.owns(release) |> ignore
-  box.reacts(fn() { sources.get() }, fn(rows) {
+  box.reacts(fn() { (workspace(), sources.get()) }, fn(now) {
+    let (ws, rows) = now
     let next : Array[PluginView] = []
     for s in rows {
       let v = mention_view(s)
       v.mounts += 1
       next.push(v)
       plugin_view_follow(src, v, s.ws, s.station, s.read, mentions=true)
+    }
+    // Closing the picker releases the instance. Losing a grant while open also discards the module.
+    for old in held.v {
+      if old.ws == ws && !collections::arr_iter(next).any(fn(v) { v.key == old.key }) {
+        plugin_view_stop(old, "removed")
+      }
     }
     release()
     held.v = next

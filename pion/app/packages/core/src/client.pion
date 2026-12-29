@@ -1831,7 +1831,8 @@ pub fn Client::refresh_topic(self : Client, topic : String, params? : collection
       }
       if s.error is Some(_) {
         s.error = Option::None
-        s.changes.set(s.changes.untracked() + 1)
+        s.version = if s.version <= 0 { 1 } else { s.version + 1 }
+        s.changes.set(s.version)
       }
       self.ask(s)
       self.retire_if_unused(s)

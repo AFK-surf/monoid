@@ -21,3 +21,16 @@ test "composer plugin: reject ungranted views and never accept a URI from the gu
   plugin_views_clear()
   plugins_feature.set(false)
 }
+
+test "composer plugin: sent resources show a read-only title without looking up a chat" {
+  let raw = "[手册](plugin-resource://monoid.example.directory/search-oncall)"
+  for primary in [true, false] {
+    let runs = person_runs(raw, Some(serialized_words_runs(raw)), 0L, on_primary=primary, chat_title=fn(_) { panic("chat title") }, chat_agents=fn(_) { panic("chat agents") })
+    let mut shown = ""
+    for run in runs {
+      pvt_must(run.link == "", "no navigation")
+      shown = shown + run.text
+    }
+    pvt_must(shown == "@手册", shown)
+  }
+}

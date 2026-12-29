@@ -350,8 +350,9 @@ pub fn offers_node(around : view::View, anchor : view::View, open : () -> Bool, 
                   words_node(q, fn() { head().1 }, fn() { offers_typed }, loc="src/controls/offers_node.pion@ui") |> ignore
                 }, loc="src/controls/offers_node.pion@ui")
               }, loc="src/controls/offers_node.pion@ui")
+              // Move the empty state with the last rows so the panel never reserves room for both.
               match none {
-                Some(say) => b.show(fn() { keys().is_empty() }, at_once=true, say, loc="src/controls/offers_node.pion@ui")
+                Some(say) => b.show(fn() { shown_keys.get().is_empty() }, say, loc="src/controls/offers_node.pion@ui")
                 Option::None => ()
               }
               // (what it offers a combobox's options (@headless.combobox), its field the caller's: ↓ ↑ Enter Tab and Escape

@@ -841,7 +841,7 @@ test "agent_wait omits seconds for indeterminate failed waits and keeps real dea
       base_codec::JsonParseResult::Err(e) => panic(e)
     }
   }
-  for detail in ["borrow_not_lent: offline", "network: timed out", "overloaded: 529", "overloaded"] {
+  for detail in ["borrow_not_lent: offline", "network: timed out", "exited_retry: launch-socket: control socket disconnected", "overloaded: 529", "overloaded"] {
     let w = mk("failed", "waiting", detail, 15)
     nc_must(base_codec::json_get(w, "seconds").is_none(), detail + " must omit fake denominator, got " + base_codec::json_stringify(w))
   }

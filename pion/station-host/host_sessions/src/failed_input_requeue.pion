@@ -28,6 +28,8 @@ struct TurnDeliveryLedger {
   mut had_real_text : Bool
   mut had_posted : Bool
   mut adopted : Bool
+  mut initial_acked : Bool
+  mut had_steer : Bool
   mut logged : Bool
   mut requeued_report : Option[ZeroOutputRequeueReport]
   text_steps : Map[String, String]
@@ -58,6 +60,8 @@ fn ledger_for(owner : TurnOwner, key : String, turn : String) -> TurnDeliveryLed
         had_real_text: false,
         had_posted: false,
         adopted: false,
+        initial_acked: false,
+        had_steer: false,
         logged: false,
         requeued_report: None,
         text_steps: Map::new(),
@@ -88,9 +92,21 @@ fn ledger_mark_adopted(owner : TurnOwner, key : String, turn : String) -> Unit {
   ledger_for(owner, key, turn).adopted = true
 }
 
+fn ledger_note_initial_open(owner : TurnOwner, key : String, turn : String) -> Unit {
+  if key == "" || turn == "" { return }
+  ledger_for(owner, key, turn).initial_acked = true
+}
+
+fn ledger_note_steer_commit(owner : TurnOwner, key : String, turn : String) -> Unit {
+  if key == "" || turn == "" { return }
+  ledger_for(owner, key, turn).had_steer = true
+}
+
 fn ledger_record_commit(owner : TurnOwner, key : String, turn : String, batch : CommittedInputBatch) -> Unit {
   if key == "" || turn == "" { return }
-  ledger_for(owner, key, turn).batches.push(batch)
+  let l = ledger_for(owner, key, turn)
+  if !batch.initial { l.had_steer = true }
+  l.batches.push(batch)
 }
 
 fn ledger_note_text_start(owner : TurnOwner, key : String, turn : String, id : String) -> Unit {

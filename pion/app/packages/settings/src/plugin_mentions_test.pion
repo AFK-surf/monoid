@@ -1,0 +1,13 @@
+import "sf"
+
+test "composer plugin: the grant explains the query in each language" {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    sf::set_language(Some(lang))
+    let named = plugin_grant_words("ui.view", ["composer_mentions", "Directory"])
+    let unnamed = plugin_grant_words("ui.view", ["composer_mentions"])
+    if !named.contains("@") || !named.contains("Directory") || !unnamed.contains("@") || unnamed.contains("composer_mentions") {
+      panic(lang + " " + named + " " + unnamed)
+    }
+  }
+  sf::set_language(Option::None)
+}

@@ -415,6 +415,11 @@ fn narrow_made(src : sfbase::Source, page : sfbase::Page) -> Option[(String, (vi
     // (待处理: the bottom bar's place at the root of the stack, else a page over another, Home's 等我处理)
     sfbase::Page::Place("attention") =>
     narrow_made_as(src, page, signals::untracked(fn() { sfbase::app.nav.is_root_place(.Place("attention")) }))
+    sfbase::Page::Place(name) if name.starts_with("plugin:") && sfbase::plugins_on_in_view(src) =>
+    match sfbase::plugin_place_of(name) {
+      Some((plugin, view)) => narrow_made_as(src, .Setting(.WorkspacePluginView(plugin, view)), true)
+      Option::None => Option::None
+    }
     sfbase::Page::Place(name) =>
     match settings::route_of(name) {
       // (those whose old view is gone: every frame makes them once, as a page or a place)

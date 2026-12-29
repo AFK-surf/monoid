@@ -213,6 +213,7 @@ fn NrChat::turn_over(self : NrChat, s : Scope, how : String) -> Unit {
   let (why, kind) = match how {
     "its limit" => (Some("You've hit your 5-hour limit"), TurnFailKind::RateLimit)
     "its agent went" => (Some(AGENT_EXITED), TurnFailKind::Exited)
+    "its agent killed" => (Some("agent exited (code 137) during the turn"), TurnFailKind::Exited)
     "not started" => (Some("codex could not start"), TurnFailKind::Model)
     "no model" => (Some("API Error: Can't reach the API server (EAI_AGAIN)"), TurnFailKind::Network)
     _ => (None, TurnFailKind::Other)
@@ -621,7 +622,7 @@ test "notices rest: given back by a turn that did nothing with them they rest on
   // (each alone: one told again would take the other along. "written in": into a turn it went on with by itself, its limit
   // over, whose agent did not read them before its end)
   let pool = nr_pool_new(w, "had")
-  for told in ["the build", "words of c1"] { for how in ["its limit", "its agent went", "written in"] { for next in if how == "written in" { ["here"] } else { ["here", "killed", "handed"] } {
+  for told in ["the build", "words of c1"] { for how in ["its limit", "its agent went", "its agent killed", "written in"] { for next in if how == "written in" { ["here"] } else { ["here", "killed", "handed"] } {
     let at = told + ", " + how + ", " + next
     nr_pool_run(pool, fn(s : Scope, chat : NrChat) -> Unit {
       sched_must(chat.db.exec("UPDATE sessions SET runtime_session_id='old' WHERE key='chat'").is_ok(), "its context")
@@ -642,7 +643,7 @@ test "notices rest: given back by a turn that did nothing with them they rest on
         sched_must(clear_session(w, chat.db, chat.owner, "chat", "", "en", fn() -> Result[Unit, (Int, String)] { panic("no turn is under way") }).is_ok(), "cleared")
       }
       if next == "here" { oo_looked(chat.db, chat.owner, "chat") } else { chat.next(handed=next == "handed") }
-      chat.begins(s, if how == "its limit" { "" } else { "1: " + told }, at)
+      chat.begins(s, if how == "its limit" { "" } else if how == "its agent went" { "1: " + told + ", from lin" } else { "1: " + told }, at)
       if how == "its limit" { chat.says(40L, "from another"); chat.begins(s, "1: " + told + ", from another", at + ", with the next message") }
     })
   } } }
