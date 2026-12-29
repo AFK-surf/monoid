@@ -1670,8 +1670,9 @@ test "plugin views: Home switcher selects chat_list plugin independent of board_
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
-  // Switcher button must appear on Home even when board_feature is false because a chat_list plugin is ready.
-  t.click(.Button, label="看板")
+  // Switcher button must appear on Home even when board_feature is false because plugins are enabled,
+  // with a non-board label ("插件") rather than misleadingly claiming "看板".
+  t.click(.Button, label=sf::t("web-pages.plugins.title"))
   t.run_for(ui::move_most_ms)
   if t.find("状态分栏") is Option::None {
     sfbase::board_feature.set(prev_board)
@@ -1701,33 +1702,52 @@ test "plugin views: Home switcher selects chat_list plugin independent of board_
     sfbase::board_feature.set(prev_board)
     panic("Home switcher did not return to native list: " + sfbase::chat_view_of(src, "ws1"))
   }
+  // When board_feature is on and watching filter is active, choosing native board from the menu
+  // must run board_set transitions (lane=watch, filter cleared from watching).
+  sfbase::board_feature.set(true)
+  sfbase::set_filter_of(src, "ws1", "watching")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="看板")
+  t.run_for(ui::move_most_ms)
+  pvw_tap(t, "看板")
+  t.run_for(ui::move_most_ms)
+  if sfbase::chat_view_of(src, "ws1") != "board" || sfbase::board_lane.untracked() != "watch" || sfbase::filter_of(src, "ws1") == "watching" {
+    sfbase::board_feature.set(prev_board)
+    panic("menu board selection missed board_set transition: view=" + sfbase::chat_view_of(src, "ws1") + " lane=" + sfbase::board_lane.untracked() + " filter=" + sfbase::filter_of(src, "ws1"))
+  }
   sfbase::board_feature.set(prev_board)
   sfbase::board_reset()
   sfbase::plugin_views_clear()
 }
 
 ///|
-test "plugin views: Home gates non-chat_list plugin slots while registry loads and rejects sidebar_applet/main_page" {
+test "plugin views: Home gates non-chat_list plugin slots while single-plugin topic loads and rejects sidebar_applet/main_page" {
   let module_calls : Array[String] = []
   let base = sffixture::fixture("plugin-view-chat-list")
   let prefs_with_sidebar = match codec::parse_json("{\"boardViews\":{\"ws1\":\"plugin:monoid.example.view-counter/counter\"}}") {
     Ok(j) => j
     Err(_) => panic("bad prefs json")
   }
+  let stale_list_with_sidebar = match codec::parse_json("{\"plugins\":[{\"id\":\"monoid.example.view-counter\",\"enabled\":true,\"state\":\"ready\",\"chatListViews\":[{\"id\":\"counter\",\"title\":\"Stale\"}]}],\"total\":1,\"pageSize\":50}") {
+    Ok(j) => j
+    Err(_) => panic("bad stale list json")
+  }
   let sidebar_detail = match codec::parse_json("{\"id\":\"monoid.example.view-counter\",\"enabled\":true,\"state\":\"ready\",\"views\":[\"counter\"],\"mainPages\":[],\"chatListViews\":[]}") {
     Ok(j) => j
     Err(_) => panic("bad sidebar json")
   }
+  let plugin_sig : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 })
   let src : sfbase::Source = sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
       if name == "prefs" {
         sfbase::Topic::{ value: Some(prefs_with_sidebar), error: Option::None, version: 1 }
       } else if name == "plugins" {
-        // Simulate incomplete registry page still in flight.
-        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        // Stale registry list falsely claims counter is a chatListView while single-plugin topic is in flight.
+        sfbase::Topic::{ value: Some(stale_list_with_sidebar), error: Option::None, version: 1 }
       } else if name == "plugin" {
-        sfbase::Topic::{ value: Some(sidebar_detail), error: Option::None, version: 1 }
+        plugin_sig.get()
       } else {
         (base.topic_read)(name, params)
       }
@@ -1745,10 +1765,17 @@ test "plugin views: Home gates non-chat_list plugin slots while registry loads a
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
-  // Persisted raw preference is preserved while chat_view_of stays gated to "" and never instantiates sidebar_applet.
+  // Even with a stale list claiming chatListViews, Home stays fail-closed while single-plugin topic is in flight.
   if sfbase::chat_view_raw(src, "ws1") != "plugin:monoid.example.view-counter/counter" {
     panic("raw persisted preference must remain intact")
   }
+  if sfbase::chat_view_of(src, "ws1") != "" {
+    panic("stale list must not pass chat_view_of while single-plugin topic is in flight: " + sfbase::chat_view_of(src, "ws1"))
+  }
+  // Once single-plugin topic arrives showing only sidebar_applet views, it still stays gated.
+  plugin_sig.set(sfbase::Topic::{ value: Some(sidebar_detail), error: Option::None, version: 1 })
+  t.draw()
+  t.run_for(ui::move_most_ms)
   if sfbase::chat_view_of(src, "ws1") != "" {
     panic("sidebar_applet must not pass chat_view_of gate: " + sfbase::chat_view_of(src, "ws1"))
   }
@@ -1760,7 +1787,7 @@ test "plugin views: Home gates non-chat_list plugin slots while registry loads a
 }
 
 ///|
-test "plugin views: Home-mounted chat_list plugin scrolls cleanly at 320x568" {
+test "plugin views: Home-mounted chat_list plugin scrolls cleanly and keeps switcher reachable at 320x568" {
   let base = sffixture::fixture("plugin-view-chat-list")
   let place = "plugin:" + pvw_chat_list_plugin + "/status_board"
   let prefs_with_plugin = match codec::parse_json("{\"boardViews\":{\"ws1\":\"" + place + "\"}}") {
@@ -1780,10 +1807,13 @@ test "plugin views: Home-mounted chat_list plugin scrolls cleanly at 320x568" {
   sfapp::new_run()
   sfbase::board_reset()
   sfbase::plugin_views_clear()
+  let prev_board = sfbase::board_feature.untracked()
+  sfbase::board_feature.set(false)
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=320.0, h=568.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
   t.draw()
   t.run_for(ui::move_most_ms)
   if pvw_chat_list().state.untracked() != sfbase::PluginViewState::Live {
+    sfbase::board_feature.set(prev_board)
     panic("Home-mounted 320x568 chat_list not Live: " + pvw_said(t))
   }
   // Switch to Calendar (tall 7-day stacked list at 320x568) and verify vertical scroll container works.
@@ -1791,8 +1821,123 @@ test "plugin views: Home-mounted chat_list plugin scrolls cleanly at 320x568" {
   t.run_for(ui::move_most_ms)
   let scrolled = t.scroll_all_to_end()
   if scrolled <= 0 {
+    sfbase::board_feature.set(prev_board)
     panic("expected Home-mounted chat_list plugin to scroll on 320x568, got scroll_all_to_end=" + scrolled.to_string())
   }
+  // Switch back to native list on 320x568: while in_alt(), the "列表" switcher has drops=0 and stays reachable.
+  t.click(.Button, label="列表")
+  t.run_for(ui::move_most_ms)
+  pvw_tap(t, "列表")
+  t.run_for(ui::move_most_ms)
+  if sfbase::chat_view_of(src, "ws1") != "" {
+    sfbase::board_feature.set(prev_board)
+    panic("expected native list on 320x568")
+  }
+  if !(t.audit() == []) {
+    sfbase::board_feature.set(prev_board)
+    panic("320x568 native list audit failed: " + pvw_said(t))
+  }
+  sfbase::board_feature.set(prev_board)
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: cold-start switcher tap keeps plugins subscription live and populates open menu on arrival" {
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let place = "plugin:" + pvw_chat_list_plugin + "/status_board"
+  let plugins_sig : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 })
+  let real_plugins = (base.topic_read)("plugins", collections::ordered_map_from_array([
+    ("workspace", codec::Json::String("ws1")),
+    ("station", codec::Json::String("st1")),
+  ]))
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "plugins" {
+        plugins_sig.get()
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  sfapp::new_run()
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+  let prev_board = sfbase::board_feature.untracked()
+  sfbase::board_feature.set(true)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  // Cold tap on frame 1 before plugins arrives: must NOT blindly toggle native board; opens menu with loading item.
+  t.click(.Button, label=sf::t("web-main.board.board"))
+  t.draw()
+  if sfbase::chat_view_of(src, "ws1") != "" {
+    sfbase::board_feature.set(prev_board)
+    panic("cold tap must not toggle native board while plugins is loading: " + sfbase::chat_view_of(src, "ws1"))
+  }
+  if t.find(sf::t("web-pages.plugins.view.loading")) is Option::None {
+    sfbase::board_feature.set(prev_board)
+    panic("expected loading item in cold-opened switcher menu, got: " + pvw_said(t))
+  }
+  // Deliver plugins snapshot while menu stays open: menu live-updates via sf::presented_changed() with the plugin.
+  plugins_sig.set(real_plugins)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("状态分栏") is Option::None {
+    sfbase::board_feature.set(prev_board)
+    panic("open switcher menu did not live-update with arrived plugin: " + pvw_said(t))
+  }
+  pvw_tap(t, "状态分栏")
+  t.run_for(ui::move_most_ms)
+  if sfbase::chat_view_of(src, "ws1") != place {
+    sfbase::board_feature.set(prev_board)
+    panic("expected plugin view after picking live-updated item, got: " + sfbase::chat_view_of(src, "ws1"))
+  }
+  sfbase::board_feature.set(prev_board)
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+}
+
+///|
+test "plugin views: zero-plugin workspace with board off hides switcher and 335x844 Comma bar audits clean" {
+  let base = sffixture::fixture("plugin-view-chat-list")
+  let empty_plugins = match codec::parse_json("{\"plugins\":[],\"total\":0,\"pageSize\":50}") {
+    Ok(j) => j
+    Err(_) => panic("bad empty plugins json")
+  }
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "plugins" {
+        sfbase::Topic::{ value: Some(empty_plugins), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  }
+  sfapp::new_run()
+  sfbase::board_reset()
+  sfbase::plugin_views_clear()
+  let prev_board = sfbase::board_feature.untracked()
+  sfbase::board_feature.set(false)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find(sf::t("web-pages.plugins.title")) is Some(_) {
+    sfbase::board_feature.set(prev_board)
+    panic("zero-plugin workspace with board off must not show permanent Plugins switcher: " + pvw_said(t))
+  }
+  // Verify 335x844 Comma narrow bar with board + plugins enabled does not violate corner/layout rules.
+  sfbase::board_feature.set(true)
+  sfapp::new_run()
+  let t2 = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=335.0, h=844.0, platform=0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t2.draw()
+  t2.run_for(ui::move_most_ms)
+  if !(t2.audit() == []) {
+    sfbase::board_feature.set(prev_board)
+    panic("335x844 Comma bar audit failed: " + pvw_said(t2))
+  }
+  sfbase::board_feature.set(prev_board)
   sfbase::board_reset()
   sfbase::plugin_views_clear()
 }

@@ -137,16 +137,24 @@ struct BoardHere {
 // kept across runs: put back by board_reset as a run starts
 // moved to 00_init_order.pion: board_written
 
-// monoid-process-global: per-workspace write sequence and last confirmed value for `set_chat_view` so late or double-rejected `prefs.set` calls roll back to the last confirmed preference rather than an unconfirmed optimistic value.
+// monoid-process-global: per-workspace write sequence for `set_chat_view` rollback ordering (cleared by `board_reset`).
 let board_views_seq : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+// monoid-process-global: sequence of the currently displayed optimistic/confirmed value in `board_views_here` (cleared by `board_reset`).
+let board_views_active_seq : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+// monoid-process-global: last server-confirmed `boardViews` value per workspace for `set_chat_view` rollback (cleared by `board_reset`).
 let board_views_confirmed : collections::OrderedMap[String, String] = collections::ordered_map_new()
+// monoid-process-global: sequence number of `board_views_confirmed` per workspace so out-of-order `Ok` callbacks only advance forward (cleared by `board_reset`).
 let board_views_confirmed_seq : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+// monoid-process-global: monotonic generation bumped by `board_reset` so pre-reset in-flight `prefs.set` callbacks are ignored.
+let board_views_gen : signals::Ref[Int] = signals::ref_new(0)
 
 ///|
 /// As at the start: nothing chosen here, nothing open or started.
 pub fn board_reset() -> Unit {
+  board_views_gen.v = board_views_gen.v + 1
   board_views_here.clear()
   board_views_seq.clear()
+  board_views_active_seq.clear()
   board_views_confirmed.clear()
   board_views_confirmed_seq.clear()
   board_groups_here.clear()
@@ -252,9 +260,9 @@ pub fn chat_view_raw(src : Source, ws : String) -> String {
 ///|
 /// The chat-list view chosen for workspace `ws` on this device (`""` for the default list, `"board"` for the built-in
 /// board, or `"plugin:<id>/<view>"` for a `views.chat_list` plugin view), kept in the prefs' `boardViews`.
-/// Fail-closed while loading: a persisted `"plugin:<id>/<view>"` stays intact in `chat_view_raw` while the registry
-/// loads, but Home does not mount it until the target is confirmed enabled, `ready`, and listed in `chatListViews`
-/// (with an explicit negative single-plugin topic overriding any stale list page).
+/// Fail-closed while loading: a persisted `"plugin:<id>/<view>"` stays intact in `chat_view_raw` while the single-plugin
+/// topic loads, and Home mounts it only once the single-plugin topic confirms it is enabled, `ready`, and listed in
+/// `chatListViews` (preventing a stale list page from mounting or reusing a warm `sidebar_applet`/`main_page`).
 pub fn chat_view_of(src : Source, ws : String) -> String {
   let chosen = chat_view_raw(src, ws)
   if chosen == "board" {
@@ -267,22 +275,15 @@ pub fn chat_view_of(src : Source, ws : String) -> String {
     if station == "" {
       return ""
     }
-    // Check single-plugin detail first: an explicit negative result (disabled, non-ready, error, or a non-chat_list
-    // slot such as `sidebar_applet`/`main_page`) immediately overrides any stale registry list entry.
     let (pname, pparams) = plugin_ask(ws, station, pid)
     let ptopic = src.topic(pname, pparams).get()
     if ptopic.error is Some(_) {
       return ""
     }
     match ptopic.value {
-      Some(pv) => return if plugin_is_chat_list_view(Some(pv), vid) { chosen } else { "" }
-      Option::None => ()
+      Some(pv) => if plugin_is_chat_list_view(Some(pv), vid) { chosen } else { "" }
+      Option::None => ""
     }
-    // While the single-plugin topic is still in flight, mount only once the registry list confirms `chatListViews`.
-    if collections::arr_iter(plugin_chat_lists(src, ws)).any(fn(it) { it.0 == chosen }) {
-      return chosen
-    }
-    ""
   } else {
     ""
   }
@@ -292,8 +293,10 @@ pub fn chat_view_of(src : Source, ws : String) -> String {
 /// Sets workspace `ws`'s chat-list view on this device (`""` for list, `"board"` for board, or `"plugin:<id>/<view>"`).
 pub fn set_chat_view(src : Source, ws : String, view : String) -> Unit {
   let stored = if view == "board" || plugin_place_of(view) is Some(_) { view } else { "" }
+  let gen = board_views_gen.v
   let seq = collections::ordered_map_get_mapkey(board_views_seq, ws).unwrap_or(0) + 1
   board_views_seq.set(ws, seq)
+  board_views_active_seq.set(ws, seq)
   board_views_here.set(ws, stored)
   board_rev.set(board_rev.untracked() + 1)
   (src.call)(
@@ -304,18 +307,29 @@ pub fn set_chat_view(src : Source, ws : String, view : String) -> Unit {
       ]),
     ),
     fn(res) {
+      if board_views_gen.v != gen {
+        return
+      }
       match res {
         Ok(_) => {
           let prev_ok = collections::ordered_map_get_mapkey(board_views_confirmed_seq, ws).unwrap_or(0)
           if seq >= prev_ok {
             board_views_confirmed_seq.set(ws, seq)
             board_views_confirmed.set(ws, stored)
+            let active = collections::ordered_map_get_mapkey(board_views_active_seq, ws).unwrap_or(0)
+            if active <= seq {
+              board_views_active_seq.set(ws, seq)
+              board_views_here.set(ws, stored)
+              board_rev.set(board_rev.untracked() + 1)
+            }
           }
         }
         Err(_) => {
-          // Only roll back if no newer `set_chat_view` for `ws` superseded this request, and always restore the last
-          // confirmed value (or fall back to the core's `prefs` topic if nothing was confirmed yet).
-          if collections::ordered_map_get_mapkey(board_views_seq, ws) == Some(seq) {
+          // Roll back only if this request is still the active optimistic value, restoring the last confirmed value
+          // (or removing the local override so `chat_view_raw` falls back to the core's `prefs` topic).
+          if collections::ordered_map_get_mapkey(board_views_active_seq, ws) == Some(seq) {
+            let prev_ok = collections::ordered_map_get_mapkey(board_views_confirmed_seq, ws).unwrap_or(0)
+            board_views_active_seq.set(ws, prev_ok)
             match collections::ordered_map_get_mapkey(board_views_confirmed, ws) {
               Some(confirmed) => board_views_here.set(ws, confirmed)
               Option::None => board_views_here.remove(ws)
@@ -902,13 +916,19 @@ pub fn board_start(src : Source, ws : String, d : BoardDraft) -> Unit {
 ///|
 /// The board shown or the list in the workspace in view: what is open beside it closed; what is being written in
 /// 待派发 kept, open again as the board is shown.
-pub fn board_set(src : Source, on : Bool) -> Unit {
+///|
+/// Switches the current workspace's Home view (`""` for native list, `"board"` for native board, or
+/// `"plugin:<id>/<view>"` for a `views.chat_list` plugin), running board filter/lane transitions and shell cleanup.
+pub fn chat_view_set(src : Source, view : String) -> Unit {
   guard signals::untracked(fn() { workspace_in_view(src).0 }) is Some(w) else { return }
+  let stored = if view == "board" || plugin_place_of(view) is Some(_) { view } else { "" }
+  let to_board = stored == "board"
+  let to_list = stored == ""
   board_pick.set(Option::None)
   // (open again on what was being written in 待派发 and left for a chat or the list: its words kept, not put away)
-  board_adding.set(on && board_writing_kept(src, w.id))
+  board_adding.set(to_board && board_writing_kept(src, w.id))
   // (the board narrows to all or mine alone: shown as watching, its 监控中 column; hidden, all of them)
-  if on {
+  if to_board {
     match filter_of(src, w.id) {
       "watching" => {
         board_lane.set("watch")
@@ -918,13 +938,13 @@ pub fn board_set(src : Source, on : Bool) -> Unit {
       _ => ()
     }
   }
-  set_board_on(src, w.id, on)
+  set_chat_view(src, w.id, stored)
   // (the list again: what the shell does besides, the tape's sidebar brought over)
-  if !on {
+  if to_list {
     (board_listed.v)()
   }
-  // (the board is Home's: the stack back to it)
-  if on {
+  // (the board or chat-list plugin is Home's: the stack back to it)
+  if !to_list {
     if app.nav.pages()[0] == Home {
       // (Home kept where it is: what was over it taken off)
       if app.nav.depth() > 1 {
@@ -934,6 +954,12 @@ pub fn board_set(src : Source, on : Bool) -> Unit {
       go_place("chats", kept=true) |> ignore
     }
   }
+}
+
+///|
+/// The board turned on or off (the bar's button, the menu's item): what was open on it put away and Home back to the top.
+pub fn board_set(src : Source, on : Bool) -> Unit {
+  chat_view_set(src, if on { "board" } else { "" })
 }
 
 ///|

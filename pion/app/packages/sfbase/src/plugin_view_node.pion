@@ -136,16 +136,38 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
 
 ///|
 /// Enabled, ready `views.chat_list` plugin views for workspace `ws`, each as `(place, label, icon)` where
-/// `place = "plugin:<id>/<view>"`, scanned across all registry pages.
-pub fn plugin_chat_lists(src : Source, ws : String) -> Array[(String, String, String)] {
+/// `place = "plugin:<id>/<view>"`, scanned across all registry pages, along with whether any page is still loading.
+/// Only queries online plugin-capable stations so offline-station workspaces do not subscribe to `plugins`.
+pub fn plugin_chat_lists_state(src : Source, ws : String) -> (Array[(String, String, String)], Bool) {
   let out : Array[(String, String, String)] = []
-  guard plugins_on(ws) && workspace_feature_allowed(ws, "plugins") else { return out }
-  let station = plugin_views_station(src, ws)
-  guard station != "" else { return out }
+  guard plugins_on(ws) && workspace_feature_allowed(ws, "plugins") else { return (out, false) }
+  let rows = match station_rows(src, ws).value {
+    Some(codec::Json::Array(rs)) => rs
+    _ => return (out, false)
+  }
+  let online = plugins_stations(rows)
+  guard !online.is_empty() else { return (out, false) }
+  let mut station = ""
+  for st in online {
+    let (name, params) = plugins_ask(ws, st, 0)
+    if src.topic(name, params).get().error is None {
+      station = st
+      break
+    }
+  }
+  guard station != "" else { return (out, false) }
+  let mut loading = false
   let mut page = 0
   while page < 32 {
     let (name, params) = plugins_ask(ws, station, page)
-    let page_val = src.topic(name, params).get().value
+    let topic = src.topic(name, params).get()
+    if topic.value is None {
+      if topic.error is None {
+        loading = true
+      }
+      break
+    }
+    let page_val = topic.value
     for row in settings::items(page_val, "plugins") {
       let r = Some(row)
       if settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
@@ -170,26 +192,14 @@ pub fn plugin_chat_lists(src : Source, ws : String) -> Array[(String, String, St
     }
     page = page + 1
   }
-  out
+  (out, loading)
 }
 
 ///|
-/// Whether all registry pages for `(ws, station)` have arrived (`total`/`pageSize`), so an absent `views.chat_list`
-/// plugin view is definitively gone rather than still loading.
-pub fn plugin_chat_lists_complete(src : Source, ws : String, station : String) -> Bool {
-  let mut page = 0
-  while page < 32 {
-    let (name, params) = plugins_ask(ws, station, page)
-    let page_val = src.topic(name, params).get().value
-    guard page_val is Some(codec::Json::Object(_)) else { return false }
-    let total = settings::number(page_val, "total").to_int()
-    let page_size = settings::number(page_val, "pageSize").to_int()
-    if page_size <= 0 || (page + 1) * page_size >= total {
-      return true
-    }
-    page = page + 1
-  }
-  true
+/// Enabled, ready `views.chat_list` plugin views for workspace `ws`, each as `(place, label, icon)` where
+/// `place = "plugin:<id>/<view>"`, scanned across all registry pages.
+pub fn plugin_chat_lists(src : Source, ws : String) -> Array[(String, String, String)] {
+  plugin_chat_lists_state(src, ws).0
 }
 
 ///|

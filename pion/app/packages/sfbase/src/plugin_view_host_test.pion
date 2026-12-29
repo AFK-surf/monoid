@@ -605,6 +605,25 @@ test "set_chat_view rolls back to last confirmed preference across stale and dou
   let cb4 = collections::arr_remove(pending, 0)
   cb4(Err(codec::Json::Null))
   pvt_must(chat_view_raw(src, "ws-seq") == "board", "Err after confirmed board rolls back to board")
+  // Case 3: out-of-order Err(newest) arriving before Ok(middle) must settle on middle ("board"), not earlier confirmed "".
+  board_reset()
+  set_chat_view(src, "ws-seq", "")
+  let c0 = collections::arr_remove(pending, 0)
+  c0(Ok(codec::Json::Null))
+  set_chat_view(src, "ws-seq", "board")
+  set_chat_view(src, "ws-seq", "plugin:acme.demo/view")
+  let c_mid = collections::arr_remove(pending, 0)
+  let c_new = collections::arr_remove(pending, 0)
+  c_new(Err(codec::Json::Null))
+  pvt_must(chat_view_raw(src, "ws-seq") == "", "Err(newest) rolls back to confirmed empty before Ok(middle) lands")
+  c_mid(Ok(codec::Json::Null))
+  pvt_must(chat_view_raw(src, "ws-seq") == "board", "Ok(middle) updates displayed view to newly confirmed board")
+  // Case 4: callback from before board_reset() must be ignored after reset.
+  set_chat_view(src, "ws-seq", "plugin:acme.demo/view")
+  let c_pre = collections::arr_remove(pending, 0)
+  board_reset()
+  c_pre(Ok(codec::Json::Null))
+  pvt_must(chat_view_raw(src, "ws-seq") == "", "pre-reset Ok callback ignored after board_reset")
   board_reset()
 }
 
