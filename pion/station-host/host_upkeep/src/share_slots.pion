@@ -86,6 +86,8 @@ pub struct SlotBook {
   mut host_reach_seq : Int64
   host_last_reached : Map[String, Int64]
   ask_reach_seq : Map[Int64, (String, Int64)]
+  // The hub's welcomes this process as last read (share_slots_told.pion `slots_rejoined`).
+  mut hub_welcomes : Int
   // The Team accounts' limits (share_team_limits.pion).
   mut team : TeamLimits
 }
@@ -109,6 +111,7 @@ fn SlotBook::new() -> SlotBook {
     host_reach_seq: 0L,
     host_last_reached: Map::new(),
     ask_reach_seq: Map::new(),
+    hub_welcomes: 0,
     team: TeamLimits::new(),
   }
 }

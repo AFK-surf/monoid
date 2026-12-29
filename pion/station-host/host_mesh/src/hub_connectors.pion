@@ -17,6 +17,19 @@ pub fn PlaneInbox::set_hub_connectors(self : PlaneInbox, available : Bool) -> Un
   self.hub_connectors_available.store(if available { 1 } else { 0 })
 }
 
+/// How many times the hub welcomed this station's socket since the process started. Past the first, its link came
+/// back: what the other stations told this one while it was away may not have been heard (the hub keeps none of a
+/// `comma.changed` or `share.slots` for a station it can wake), so the parts that only hear of a change read again.
+/// Raised before the rosters' watchers are told of the welcome, so one it wakes reads the new count.
+pub fn PlaneInbox::hub_welcomes(self : PlaneInbox) -> Int { self.hub_welcome_count.load() }
+
+/// Whether the hub's welcomes having gone from `seen` to `welcomes` is a link that came back. The process's first
+/// welcome is none: nothing was heard before it, and what a part reads as it starts is read then.
+pub fn hub_came_back(seen : Int, welcomes : Int) -> Bool { welcomes > seen && welcomes >= 2 }
+
+/// The hub welcomed the socket (the plane's own word, and a test's standing in for it).
+pub fn PlaneInbox::hub_welcomed(self : PlaneInbox) -> Unit { let _ = self.hub_welcome_count.fetch_add(1) }
+
 pub fn PlaneInbox::connector_ask_to(self : PlaneInbox, ws : String, kind : String, request : base_codec::Json, reply : Reply) -> Bool {
   self.input.send(PlaneMessage::ConnectorAsk(ws, kind, base_codec::json_stringify(request), reply))
 }

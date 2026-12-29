@@ -25,7 +25,7 @@ fn us_index() -> WsIndex {
   let db = us_db()
   let stats = match RevIndex::open(db, "stats_index") { Ok(r) => r; Err(e) => panic(e) }
   let tasks = match RevIndex::open(db, "task_index") { Ok(r) => r; Err(e) => panic(e) }
-  WsIndex::{ db: db, stats: stats, tasks: tasks, stats_syncs: Map::new(), task_syncs: Map::new(), started: true, building: false, again: false, again_usage: false, again_retry_usage: false, has_unread: false, unread_usage_all: false, unread_usage: Map::new(), attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [], building_unread_usage: [] }
+  WsIndex::{ db: db, stats: stats, tasks: tasks, stats_syncs: Map::new(), task_syncs: Map::new(), started: true, building: false, again: false, again_usage: false, again_retry_usage: false, has_unread: false, unread_usage_all: false, unread_usage: Map::new(), attempts: 0, chats_at: 0L, usage_at: 0L, hourly_at: 0L, retry_at: 0L, whole_at: 0L, moved: Map::new(), moved_all: false, spent: Map::new(), building_moved: None, building_spent: [], building_unread_usage: [] }
 }
 
 fn us_usage(day : String, session : String, calls : Int) -> String {

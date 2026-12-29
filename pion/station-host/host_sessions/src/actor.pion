@@ -1636,6 +1636,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(RostersChanged) => {
                 if remoting.has_active_rig_jobs() { remoting.reconcile_rig_revocations(w) }
                 if serving { remoting.login_cards_gone() }
+                // (the hub link came back: what the other stations said meanwhile is read again, comma_indexes.pion)
+                match plane { Some(p) => owner.comma_bridge.hub_welcomed(p.hub_welcomes()); None => () }
                 // (a thread's first station not yet taken that left its workspace is let go with its pin)
                 route_intents_tidy_logged(w,db,data,plane)
                 // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)

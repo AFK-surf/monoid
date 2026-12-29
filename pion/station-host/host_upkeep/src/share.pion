@@ -702,6 +702,7 @@ fn Sharing::rosters_heard(self : Sharing, w : Option[World], result : Result[hos
   }
   self.keep_seen()
   if !self.rosters.known || self.rosters.station == "" || self.rosters.removed { self.pending = true; return }
+  self.slots_rejoined()
   if self.lending.borrow_waiting.length() > 0 {
     let pending : Array[PendingBorrowLend] = []
     for bl in self.lending.borrow_waiting { pending.push(bl) }
