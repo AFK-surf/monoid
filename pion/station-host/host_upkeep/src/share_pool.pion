@@ -1697,8 +1697,8 @@ fn Sharing::put_pool_config(self : Sharing, w : Option[World], given : base_code
   }
   if entered_console_only { let _ = self.drop_peer_borrowed_profiles(w) }
   let _ = self.drop_untrusted_pool(w)
-  self.push_changed_lease_caps(before, sh_now(w))
   self.pass(w)
+  self.push_changed_lease_caps(before, w)
   if !kept { return Err(POOL_NOT_KEPT) }
   Ok(self.pool_state(w))
 }
@@ -1790,7 +1790,13 @@ fn pool_same_target(a : base_codec::Json, b : base_codec::Json) -> Bool { jstr(a
 
 // What both of two pool configs allow (index.ts `poolMeet`): a lease's targets in both, the hosts trusted in both, with
 // `next`'s gones owed and `before`'s revision.
-fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::Json {
+fn pool_meet(before : base_codec::Json, next : base_codec::Json, profiles~ : Array[base_codec::Json] = []) -> base_codec::Json {
+  let local : Map[String, Int] = Map::new()
+  for p in profiles {
+    if let Some(n) = whole_from(jget(p, "maxConcurrentSessions"), 1.0) {
+      local.set(jstr(p, "id"), n.to_int())
+    }
+  }
   let leases : Array[base_codec::Json] = []
   if jstr(next, "role") == "pool" && jstr(before, "role") == "pool" {
     for l in pool_array(next, "leases") {
@@ -1804,10 +1810,17 @@ fn pool_meet(before : base_codec::Json, next : base_codec::Json) -> base_codec::
         }
         let fields = obj_fields(l).copy()
         base_codec::json_obj_set(fields, "targets", base_codec::json_arr(targets))
-        if let Some(old) = lease_cap(had) {
-          if old <= lease_cap(l).unwrap_or(old) {
-            base_codec::json_obj_set(fields, "max_concurrent_sessions", base_codec::json_int(old))
-          }
+        // A missing lease limit means the local profile limit on that side of the write.
+        let fallback = local.get(jstr(l, "profile_id"))
+        let a = match lease_cap(had) { Some(c) => Some(c); None => fallback }
+        let b = match lease_cap(l) { Some(c) => Some(c); None => fallback }
+        let limit = match (a, b) {
+          (Some(x), Some(y)) => Some(if x < y { x } else { y })
+          (Some(x), None) => Some(x)
+          _ => b
+        }
+        if let Some(c) = limit {
+          base_codec::json_obj_set(fields, "max_concurrent_sessions", base_codec::json_int(c))
         }
         leases.push(base_codec::json_obj(fields))
       }

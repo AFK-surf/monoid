@@ -614,6 +614,18 @@ fn Sharing::shares(self : Sharing, w : Option[World]) -> Map[String,base_codec::
     if jstr(s,"id") != "" && !jtrue(s,"borrowed") { out.set(jstr(s,"id"),p) }
   }
   self.pool_shares(out)
+  // Both share.get routes and the hosted version hash use this exported copy.
+  let caps = pool_lease_caps(self.pool_leases())
+  if caps.length() > 0 {
+    for id in out.keys() {
+      let p = out[id]
+      if let Some(c) = caps.get(jstr(p, "id")) {
+        let fields = obj_fields(p).copy()
+        base_codec::json_obj_set(fields, "maxConcurrentSessions", base_codec::json_int(c))
+        out.set(id, base_codec::json_obj(fields))
+      }
+    }
+  }
   out
 }
 

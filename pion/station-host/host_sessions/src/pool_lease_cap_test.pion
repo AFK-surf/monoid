@@ -1,0 +1,13 @@
+import "station_sys"
+
+test "pool lease limits set the manager's ceiling while preserving the consumer's lower setting" (w : World) {
+  let d = plt_open(w, "plt-lease-cap", [plt_profile("p1", "\"maxConcurrentSessions\":12,", "{\"maxConcurrentSessions\":3}")])
+  for cap in [12, 1, 8] {
+    let profile = plt_profile("p1", "\"maxConcurrentSessions\":" + cap.to_string() + ",", "{\"maxConcurrentSessions\":3}")
+    debug_assert(station_sys::write_file_atomic(d.dir + "/config.json", ("{\"profiles\":[" + profile + "]}").to_bytes()), "refresh")
+    let seen = d.seen(w, "admin")
+    debug_assert(plt_num(prop(seen, "share"), "poolSessionMax") == cap, "manager sees the lease ceiling")
+    debug_assert(plt_num(seen, "maxConcurrentSessions") == (if cap < 3 { cap } else { 3 }), "consumer retains its lower setting")
+  }
+  d.db.close()
+}
