@@ -230,7 +230,7 @@ fn dispatch_chat_post(
         held_id=held_id.unwrap_or(""),
         active_turn_id=active_turn_id,
         run_as=posts_as(owner, session),
-        asked_at=owner.wall_ms(w),
+        asked=call_of(owner, session),
       ) {
         Some(Some(res)) => {
           if !(prop(res, "isError") is Bool(true)) { clear_held_post(owner, session, held_id) }

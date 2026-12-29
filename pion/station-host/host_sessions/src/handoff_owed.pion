@@ -2,8 +2,8 @@
 // which reads the earlier conversation back from here, and is given as messages what is still owed: each once, as it reads now.
 // None that was answered, that a person stopped, or that they put aside runs again there.
 //
-// What a turn was given is owed until its agent, which had it by then, said the state that this turn or one after it ends in,
-// ended such a turn with a wait, or answered in that thread in one that ended as it should; or until a person let it be
+// What a turn was given is owed until its agent, which had it by then (turn_order.pion), said the state that this turn or one after it
+// ends in, ended such a turn with a wait, or answered in that thread in one that ended as it should; or until a person let it be
 // (`stands_let_be`), and has not asked for it again since (`stands_asked_again`). Nothing else settles anything: that a turn failed,
 // was cut off or was stopped by the station itself tells nothing of what it was given.
 import "base_codec"
@@ -25,19 +25,26 @@ let HANDOFF_ASKED_AGAIN : String = "UPDATE turns SET let_be=0 WHERE session_key=
 /// there, the turn after it tells.)
 let HANDOFF_SINCE_LET_BE : String = "SELECT t.rowid+1 AS at FROM turns t INDEXED BY turns_by_session WHERE t.session_key=?1 AND (t.let_be=1 OR t.let_be IS NULL AND t.id=(SELECT turn FROM cut_off_let_be WHERE session=?1) AND (SELECT kind FROM turns INDEXED BY turns_by_session WHERE session_key=?1 AND rowid>t.rowid ORDER BY rowid LIMIT 1) IS NOT 'resume') ORDER BY t.rowid DESC LIMIT 1"
 
+/// That what a turn declared stands: the state it ends in, or a wait it ended in.
+let HANDOFF_STANDS : String = "(declared IS NOT NULL AND (declared!='waiting' OR outcome='completed'))"
+
 /// The last turn of session ?1, from the one at ?2 on, whose agent said a state that settles what it had by then, and all before that
-/// turn. `whole`: that state stands, as the one the turn ends in or a wait it ended in. Else the agent read something since, and what it
-/// was given before it last said one to end in (`end_seq`) is settled.
-let HANDOFF_LAST_SETTLED : String = "SELECT rowid AS at,id,thread,declared,end_seq,declared IS NOT NULL AND (declared!='waiting' OR outcome='completed') AS whole FROM turns INDEXED BY turns_by_session WHERE session_key=?1 AND rowid>=?2 AND (whole OR end_seq IS NOT NULL) ORDER BY rowid DESC LIMIT 1"
+/// turn. `upto`: what it was given with that number or a greater one is owed still. That is nothing where the station itself declared
+/// what stands (no number of its agent's goes with it), else what has a greater number than the state that stands, or than the last one
+/// to end in that it said (`end_seq`).
+let HANDOFF_LAST_SETTLED : String = "SELECT rowid AS at,id,thread,declared,outcome,CASE WHEN " + HANDOFF_STANDS + " AND COALESCE(state_seq,0)<MAX(1,COALESCE(read_seq,0)) THEN 9007199254740991 ELSE MAX(CASE WHEN " + HANDOFF_STANDS + " THEN COALESCE(state_seq,0) ELSE 0 END,COALESCE(end_seq,0))+1 END AS upto FROM turns INDEXED BY turns_by_session WHERE session_key=?1 AND rowid>=?2 AND (" + HANDOFF_STANDS + " OR end_seq IS NOT NULL) ORDER BY rowid DESC LIMIT 1"
 
-/// That it was given to a turn of session ?1 from the one at ?2 on, or to the turn ?3 once that had said ?4 states. What a station from
-/// before gave does not say its turn: it goes by when.
-let HANDOFF_GIVEN : String = "d.delivered_at>0 AND (d.turn IN (SELECT id FROM turns WHERE session_key=?1 AND rowid>=?2) OR d.turn=?3 AND d.turn_seq>=?4 OR d.turn IS NULL AND d.delivered_at>=(SELECT started_at FROM turns WHERE session_key=?1 AND rowid>=?2 ORDER BY rowid LIMIT 1))"
+/// That it was given to a turn of session ?1 from the one at ?2 on, or to the turn ?3 with the number ?4 or a greater one, ?5 for what has
+/// the number of a call (an even one). What a station from before gave does not say its turn: it goes by when.
+let HANDOFF_GIVEN : String = "d.delivered_at>0 AND (d.turn IN (SELECT id FROM turns WHERE session_key=?1 AND rowid>=?2) OR d.turn=?3 AND d.turn_seq>=CASE WHEN d.turn_seq%2=0 THEN ?5 ELSE ?4 END OR d.turn IS NULL AND d.delivered_at>=(SELECT started_at FROM turns WHERE session_key=?1 AND rowid>=?2 ORDER BY rowid LIMIT 1))"
 
-/// That its agent answered in its thread since, in a turn later than the one at `after` that ended as it should.
+/// That its agent, which had it by then, answered in its thread, in a turn later than the one at `after` that ended as it should. Of a
+/// turn that does not say where it posted (a station from before ran it, or it came here from another one), and for a message
+/// that does not say its turn, what the thread has since tells.
 fn handoff_answered(after : String) -> String {
-  "EXISTS (SELECT 1 FROM entries a JOIN turns u ON u.session_key=?1 AND u.rowid>" + after + " AND u.outcome='completed' AND a.at BETWEEN u.started_at AND u.ended_at" +
-  " WHERE a.thread=d.thread AND a.n>d.n AND a.kind='message' AND a.author_kind='agent' AND a.author=?1 AND a.at>=d.delivered_at)"
+  "EXISTS (SELECT 1 FROM turns u INDEXED BY turns_by_session WHERE u.session_key=?1 AND u.rowid>" + after + " AND u.rowid>=COALESCE((SELECT rowid FROM turns WHERE id=d.turn),0) AND u.outcome='completed' AND CASE WHEN d.turn IS NULL OR u.posted IS NULL" +
+  " THEN u.ended_at>=d.delivered_at AND EXISTS (SELECT 1 FROM entries a WHERE a.thread=d.thread AND a.n>d.n AND a.kind='message' AND a.author_kind='agent' AND a.author=?1 AND a.at>=d.delivered_at AND a.at BETWEEN u.started_at AND u.ended_at)" +
+  " ELSE json_extract(u.posted,'$.\"'||d.thread||'\"')>=CASE WHEN u.id=d.turn THEN d.turn_seq ELSE 0 END END)"
 }
 
 /// What session `key` stands by is let be by a person, in the write `t` that stops, clears or dismisses it: nothing that it was given
@@ -55,9 +62,9 @@ fn stands_asked_again(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlE
   Ok(())
 }
 
-/// What people said to session ?1 in the threads that go, read `by` what was handed to it.
-fn handoff_said(by : String) -> String {
-  "SELECT d.thread,d.n,d.delivered_at,d.turn AS turn,t.channel,t.thread_ts,e.ts,e.author,e.text,e.attachments FROM deliveries d" + by +
+/// What people said to session ?1 in the threads that go, read `by` what was handed to it. `more`: what else is read of each.
+fn handoff_said(by : String, more~ : String = "") -> String {
+  "SELECT d.thread,d.n,d.delivered_at,d.turn AS turn,t.channel,t.thread_ts,e.ts,e.author,e.text,e.attachments" + more + " FROM deliveries d" + by +
   " CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n AND e.kind='message' AND e.author_kind='person' AND e.ts IS NOT NULL" +
   " CROSS JOIN threads t ON t.id=d.thread AND t.surface NOT IN ('chat','stillfail','ember')" +
   " CROSS JOIN thread_sessions m ON m.thread=d.thread AND m.session=d.session AND m.left_at IS NULL WHERE d.session=?1 AND "
@@ -70,30 +77,30 @@ let HANDOFF_SAID_WAITS : String = handoff_said(" INDEXED BY deliveries_pending")
 /// what was given and is not settled.
 fn handoff_owed(db : sql_db::Db, key : String, waiting_only~ : Bool = false) -> Result[Array[base_codec::Json], String] {
   let k = base_codec::json_str(key)
-  // (a store that could not gain them as it was opened keeps neither count)
-  let counts = ix(db.has_column("deliveries", "turn_seq"))? && ix(db.has_column("turns", "end_seq"))?
-  let asked = fn(sql : String) -> String { if counts { sql } else { sql.replace("d.turn_seq", "NULL").replace("d.turn", "NULL").replace("end_seq", "NULL") } }
-  if waiting_only { return handoff_messages(db, ix(db.all(ix(station_store::pending_read_sql(db, asked(HANDOFF_SAID_WAITS)))?, [k]))?) }
-  let (messages, given) = (asked(handoff_said("")), asked(HANDOFF_GIVEN))
+  // (a store that could not gain them as it was opened)
+  ix(station_store::ensure_turn_seq_columns(db))?
+  if waiting_only { return handoff_messages(db, ix(db.all(ix(station_store::pending_read_sql(db, HANDOFF_SAID_WAITS))?, [k]))?) }
   // (a command that was done was given to no turn. Of what a station from before says no turn of, its words tell)
   let to_agent = fn(r : Map[String, base_codec::Json]) -> Bool { !(sql_db::row_val(r, "turn") is Null) || thread_command(text_column(r, "text")).is_none() }
   let none = base_codec::json_null()
-  let since_let_be = if ix(db.has_column("turns", "let_be"))? { HANDOFF_SINCE_LET_BE } else { HANDOFF_SINCE_LET_BE.replace("t.let_be=1", "0").replace("t.let_be IS NULL", "1") }
-  let since = match ix(db.first(since_let_be, [k]))? { Some(r) => sql_db::row_val(r, "at"); None => base_codec::json_int(0) }
-  let last = ix(db.first(asked(HANDOFF_LAST_SETTLED), [k, since]))?
-  let (from, turn, said) = match last {
-    Some(r) => { let after = sql_db::int64_to_json(int_column(r, "at") + 1L); if int_column(r, "whole") > 0L { (after, none, none) } else { (after, sql_db::row_val(r, "id"), sql_db::row_val(r, "end_seq")) } }
+  let since = match ix(db.first(HANDOFF_SINCE_LET_BE, [k]))? { Some(r) => sql_db::row_val(r, "at"); None => base_codec::json_int(0) }
+  let last = ix(db.first(HANDOFF_LAST_SETTLED, [k, since]))?
+  let (from, turn, upto) = match last {
+    Some(r) => (sql_db::int64_to_json(int_column(r, "at") + 1L), sql_db::row_val(r, "id"), sql_db::row_val(r, "upto"))
     None => (since, none, none)
   }
+  // (what its agent was given without saying when it read that: all of it, but in a turn that ended as it should)
+  let unsaid = if last is Some(r) && text_column(r, "outcome") != "completed" { base_codec::json_int(0) } else { upto }
   let owed : Array[Map[String, base_codec::Json]] = []
-  for r in ix(db.all(messages + "(d.delivered_at IS NULL OR " + given + " AND NOT " + handoff_answered("0") + ") ORDER BY +d.rowid", [k, from, turn, said]))? {
+  for r in ix(db.all(handoff_said("") + "(d.delivered_at IS NULL OR " + HANDOFF_GIVEN + " AND NOT " + handoff_answered("0") + ") ORDER BY +d.rowid", [k, from, turn, upto, unsaid]))? {
     // (a command that waits is done there)
     if sql_db::row_val(r, "delivered_at") is Null || to_agent(r) { owed.push(r) }
   }
-  // (what its agent waits for stays here: the next one goes on from the last it was told, where no turn since answered that)
+  // (what its agent waits for stays here: the next one goes on from the last it was told, unless a turn since answered that)
   if let Some(at) = last && owed.length() == 0 && text_column(at, "declared") == "waiting" {
-    for r in ix(db.all(messages + given + " AND NOT " + handoff_answered("?6") + " ORDER BY d.thread=?5 DESC,+d.rowid DESC LIMIT 20", [k, since, none, none, sql_db::row_val(at, "thread"), sql_db::row_val(at, "at")]))? {
-      if to_agent(r) { owed.push(r); break }
+    let told = handoff_said("", more="," + handoff_answered("?7") + " AS answered") + HANDOFF_GIVEN + " ORDER BY d.thread=?6 DESC,+d.rowid DESC LIMIT 20"
+    for r in ix(db.all(told, [k, since, none, none, none, sql_db::row_val(at, "thread"), sql_db::row_val(at, "at")]))? {
+      if to_agent(r) { if int_column(r, "answered") != 1L { owed.push(r) }; break }
     }
   }
   handoff_messages(db, owed)

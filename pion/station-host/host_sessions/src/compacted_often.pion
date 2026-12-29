@@ -137,13 +137,11 @@ fn asking_turn(db : sql_db::Db, key : String, turn : String) -> Result[Option[Ma
   Ok(match db.first("SELECT * FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)])? { Some(row) if asks_for(row) != "" => Some(row); _ => None })
 }
 
-fn turn_asks(db : sql_db::Db, key : String, turn : String) -> Result[Bool, sql_db::SqlError] { Ok(asking_turn(db, key, turn)?.is_some()) }
-
-/// What the turn `turn` of `key` asked for taken back, in the write that notes what its agent read since. `upto`: how often it had said
-/// a state as it read that, where that is noted only now; what it asked after that stands.
-fn ask_read_over(t : sql_db::Db, key : String, turn : String, upto : Option[Int64]) -> Result[Unit, sql_db::SqlError] {
+/// What the turn `turn` of `key` asked for taken back, in the write that notes what its agent read since. `read_at`: the number that was
+/// read with (turn_order.pion), 0 not known; what it asked after that stands.
+fn ask_read_over(t : sql_db::Db, key : String, turn : String, read_at : Int64) -> Result[Unit, sql_db::SqlError] {
   match asking_turn(t, key, turn)? {
-    Some(row) if !(upto is Some(n) && n >= 0L && int_column(row, "state_seq") > n) => ask_let_go(t, key, row)
+    Some(row) if read_at <= 0L || int_column(row, "state_seq") < read_at => ask_let_go(t, key, row)
     _ => Ok(())
   }
 }

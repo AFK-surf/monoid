@@ -26,7 +26,7 @@ fn co_pool_new(w : World, name : String) -> CoPool {
   cr_assert_table_cols(db, "threads", 24)
   cr_assert_table_cols(db, "thread_sessions", 5)
   cr_assert_table_cols(db, "entries", 23)
-  cr_assert_table_cols(db, "turns", 23)
+  cr_assert_table_cols(db, "turns", 25)
   let base_triggers : Map[String, Bool] = Map::new()
   match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
     Ok(rows) => { for r in rows { base_triggers.set(text_column(r, "name"), true) } }
@@ -270,7 +270,7 @@ fn ar_next(db : sql_db::Db, dir : String, runtime : String, marks : String, reus
   next.failover.owed = engine.owed
   engine.owed.take_up(over.owed_ends)
   settle_owed_ends(None, engine, db, next, 4000L, all=true)
-  let run = Running::{ ..waiting_run("t1", host_runtime::CancelToken::new()), queue: SteerQueue::{ ..steer_queue(runtime), asking: true } }
+  let run = Running::{ ..waiting_run("t1", host_runtime::CancelToken::new()), queue: SteerQueue::{ ..steer_queue(runtime, asked=calls_before(db, next, "t1")), asking: true } }
   let _ = unread_taken_up(db, next.notices, CO_KEY, run, wm_log, owed=Some(engine.owed))
   next.active.set(CO_KEY, run)
   settle_and_restore_handed(db, next, over, 5000L, 5000L, owed=Some(engine.owed))
@@ -357,7 +357,7 @@ test "what a turn began with, noted late, takes back nothing that it asked since
 test "what a turn read in the station before is noted by this one with the ask it takes back, or neither is" (w : World) {
   let (engine, db, owner, _) = ar_asked(w, "late", "agy")
   let _ = ar_writes(w, db, owner, 1, false, "late: ")
-  let late = GivenInput::{ key: CO_KEY, turn: "t1", at: 1700L, given: owner.active[CO_KEY].pending.unwrap_or(no_input()), unread: no_input(), read_seq: 1L }
+  let late = GivenInput::{ key: CO_KEY, turn: "t1", at: 1700L, given: owner.active[CO_KEY].pending.unwrap_or(no_input()), unread: no_input(), read_seq: 3L }
   let takes = co_keeps(db, "need")
   owner.failover.owed.owe_given(late)
   let _ = settle_owed_given(db, owner, owner.failover.owed, 1800L)

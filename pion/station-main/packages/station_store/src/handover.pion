@@ -1749,16 +1749,11 @@ fn import_other_row(
       cols = match table_columns(db, "turns") { Ok(c) => c, Err(e) => return Err(e) }
     }
     let copy = copy_known_columns(cols, r)
-    match row_i64_opt(r, "thread") {
-      Some(rt) => {
-        let tidx = find_mapped_thread_idx(next, rt)
-        if tidx < 0 {
-          copy.set("thread", base_codec::json_null())
-        } else {
-          copy.set("thread", sql_db::int64_to_json(next.threads[tidx].local_id))
-        }
-      }
-      None => ()
+    // (it names threads by their numbers there)
+    let _ = copy.remove("posted")
+    if let Some(rt) = row_i64_opt(r, "thread") {
+      let tidx = find_mapped_thread_idx(next, rt)
+      copy.set("thread", if tidx < 0 { base_codec::json_null() } else { sql_db::int64_to_json(next.threads[tidx].local_id) })
     }
     match row_i64_opt(r, "about_thread") {
       Some(rt) => {

@@ -131,8 +131,11 @@ test "handoff_recover: how the move of a platform's threads stands is told by wh
     ("routing", ["a"], done, offline, "left: abort"),
     ("routing", ["a", "?"], done, ok, "left"),
     ("routing", ["a", "c"], done, ok, "aborted: abort"),
-    // (it began there by itself, and went on since)
+    // (it began there by itself, and went on since. A session that is active there holds nothing of the threads that are here: they stay)
     ("routing", ["c"], done, Ok(base_codec::json_obj([("active", base_codec::json_bool(true))])), "went: abort"),
+    ("routing", ["b", "c"], done, Ok(base_codec::json_obj([("active", base_codec::json_bool(true))])), "aborted: 0 back, abort"),
+    ("routing", ["b", "a"], done, Ok(base_codec::json_obj([("active", base_codec::json_bool(true))])), "aborted: 0 back, abort"),
+    ("routing", ["a", "a"], done, Ok(base_codec::json_obj([("active", base_codec::json_bool(true))])), "aborted: abort"),
     ("preparing", ["?"], done, ok, "left"),
     // (its session is let go of here: it only goes forward)
     ("activating", ["?"], done, ok, "left"),

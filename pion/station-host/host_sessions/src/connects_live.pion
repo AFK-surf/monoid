@@ -1115,15 +1115,11 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
   if root == "" { return }
   let where_ch = if job.slack_thread_ts == "" && result_ch != "" { result_ch } else { job.slack_channel }
   // Resolve Slack team_id-backed surface so outbound threads match inbound `slack:<team_id>` routing.
-  let mut resolved_surf = ""
   let wdb = match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return }
-  match wdb.first(
+  let mut resolved_surf = match wdb.first(
     "SELECT t.surface FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.connect=?1 AND t.surface LIKE 'slack:%' ORDER BY t.id DESC LIMIT 1",
     [base_codec::json_str(job.connect_id)],
-  ) {
-    Ok(Some(sr)) => resolved_surf = text_column(sr, "surface")
-    _ => ()
-  }
+  ) { Ok(Some(sr)) => text_column(sr, "surface"); _ => "" }
   if resolved_surf == "" {
     let team = remote_slack_team(job.data, job.connect_id)
     resolved_surf = if team != "" { "slack:" + team } else { match host_connects::slack_auth_team_id(w, job.data, job.connect_id, job.want_ws, job.home_ws) {
@@ -1134,7 +1130,7 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
   let eff_ws = if job.want_ws != "" { job.want_ws } else { job.home_ws }
   let now = clock_now_ms(w)
   let told : Array[base_codec::Json] = []
-  let kept = wdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let kept = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     told.clear()
     let (existing_opt, create_surf) = find_workspace_thread_in_tx(
       t,
@@ -1173,6 +1169,7 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
       }
       let (n, fresh) = station_store::insert_agent_message_in_tx(t, msg)?
       if fresh { told.push(agent_post_change(msg, n)) }
+      posted_in_tx(t, job.call.0, tid, job.call.1)?
     }
     Ok(())
   })
@@ -1315,6 +1312,7 @@ fn persist_weixin_partial_outbound(
         let (n, _) = station_store::insert_agent_message_in_tx(t, msg)?
         told.clear()
         told.push(agent_post_change(msg, n))
+        posted_in_tx(t, job.turn_id, job.existing_tid, job.asked)?
         bump_turn_progress_seq_in_tx(t, job.turn_id)
       })
       wdb.close()
@@ -1597,7 +1595,7 @@ fn try_post_connect_async(
   active_turn_id~ : String = "",
   // (run_changed.pion `posts_as`)
   run_as~ : Option[String] = None,
-  asked_at~ : Int64 = 0L,
+  asked~ : Int64 = 0L,
 ) -> Option[Option[base_codec::Json]] {
   let to = field(args, "to").trim()
   if to == "" { return None }
@@ -1755,7 +1753,7 @@ fn try_post_connect_async(
     held_id: held_id,
     identity: identity,
     is_progress: kind == "",
-    args_str: base_codec::json_stringify(args), signin, runtime_settle: None, asked_at,
+    args_str: base_codec::json_stringify(args), signin, runtime_settle: None, asked,
     rid: rid,
     done: done,
   }

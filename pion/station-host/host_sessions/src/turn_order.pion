@@ -1,0 +1,104 @@
+// The order of what happens in a turn, kept with the turn and with each message it was given: a move to another station tells by
+// it what the turn's agent answered (handoff_owed.pion). It goes by numbers, never by a clock, which may be set back.
+//
+// Each call that the agent makes of the station has the next even number. What it is given has the odd one after the last call it
+// had made as it read that, what its turn began with the one before its first call. So a state, or a post in its thread, answers what
+// has a lower number. What has a greater one was read after the agent asked for it: such a state is not recorded.
+//
+// A runtime that does not say when its agent reads (not `enabled`) gives what comes in the middle of a turn the number of the next call.
+// The agent may have written that call, and more with it, before it saw this, or to answer it. It had it by the end of its turn: a state
+// or a post with that number, or a greater one, answers it where the turn ended as it should, and nowhere else.
+//
+// A turn may go on in another run, on another account or after a restart. What a call of the run before asked for may still be on
+// its way, so a run counts on from the last call that an agent made here, and from all that is noted of its turn.
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+/// The agent whose queue `q` is makes a call of the station.
+fn TurnOwner::called(self : TurnOwner, q : SteerQueue) -> Unit {
+  q.asked += 2L
+  if q.asked > self.failover.turn_ends.calls { self.failover.turn_ends.calls = q.asked }
+}
+
+/// The number of the call that the agent of `key` makes now, for what comes of it later. 0: none is counted.
+fn call_of(owner : TurnOwner, key : String) -> Int64 { match owner.active.get(key) { Some(r) => r.queue.asked; None => 0L } }
+
+/// The number that a run of `turn` counts on from.
+fn calls_before(db : sql_db::Db, owner : TurnOwner, turn : String) -> Int64 {
+  let mut n = owner.failover.turn_ends.calls
+  let past = fn(noted : Int64) -> Unit { if noted > n { n = noted + noted % 2L } }
+  // (read, and not noted in the store yet)
+  if let Some(g) = owner.failover.owed.given.get(turn) { past(g.read_seq) }
+  let sql = "SELECT MAX(COALESCE(read_seq,0),COALESCE(state_seq,0),COALESCE((SELECT MAX(value) FROM json_each(turns.posted)),0)) AS n FROM turns WHERE id=?1"
+  match db.first(sql, [base_codec::json_str(turn)]) {
+    Ok(Some(r)) => past(int_column(r, "n"))
+    Ok(None) => ()
+    // (not known: past all that a store has)
+    Err(_) => past(4503599627370496L)
+  }
+  n
+}
+
+/// The number of what it reads now.
+fn SteerQueue::hears(self : SteerQueue) -> Int64 { self.asked + (if self.enabled { 1L } else { 2L }) }
+
+fn SteerQueue::heard_read(self : SteerQueue) -> Unit { self.untold = true; self.heard = self.hears() }
+
+/// The number of what it read last, however late that is noted.
+fn SteerQueue::given_at(self : SteerQueue) -> Int64 { if self.heard > 0L { self.heard } else { self.hears() } }
+
+/// The number of the write `seq`: the one it was read with, else that of what is read now.
+fn SteerQueue::read_at(self : SteerQueue, seq : Int) -> Int64 { self.echoes.get(seq).unwrap_or(self.hears()) }
+
+/// That the agent of `turn` read something, the number `at`, in the write `t` that notes what it was: what the turn declared before is let
+/// go of, for a turn under way. (One that is over ended by what it had said.)
+fn read_in_tx(t : sql_db::Db, key : String, turn : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  if turn == "" || at <= 0L { return Ok(()) }
+  if !t.has_column("turns", "read_seq")? { station_store::ensure_turn_seq_columns(t)? }
+  let args = [base_codec::json_str(turn), base_codec::json_str(key), sql_db::int64_to_json(at)]
+  let _ = t.run("UPDATE turns SET read_seq=MAX(COALESCE(read_seq,0),?3) WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", args)?
+  let _ = t.run_outflow_session(UNDECLARE_SQL + " AND COALESCE(state_seq,0)<?3", args, key)?
+  Ok(())
+}
+
+/// What became of a state that an agent asked to have recorded.
+enum SaidState {
+  // It stands: its number, and the turn's `progress_seq`.
+  Stands(Int64, Int64)
+  // The agent read something after it asked for it, or said another state, which stands.
+  ReadSince
+  SaidSince
+  // Its turn is over.
+  Over
+}
+
+fn SaidState::why_not(self : SaidState) -> String {
+  match self {
+    SaidSince => "you said another state since, which stands."
+    _ => "you were given something since you asked for it. Take that in, then say your state with chat_state."
+  }
+}
+
+/// Records the state `said` (what `SAYS_STATE_SQL` takes first) that the agent of `turn` asked for with its call `asked`, 0 for one that has no
+/// call and comes now. What the agent was given before that call is answered by it, recorded or not.
+fn says_state_in_tx(t : sql_db::Db, key : String, turn : String, said : Array[base_codec::Json], asked : Int64) -> Result[SaidState, sql_db::SqlError] {
+  let (id, at) = (base_codec::json_str(turn), sql_db::int64_to_json(asked))
+  let args = said.copy()
+  args.push(id)
+  args.push(at)
+  if t.first_outflow_session(SAYS_STATE_SQL, args, key)? is Some(r) { return Ok(SaidState::Stands(int_column(r, "state_seq"), int_column(r, "progress_seq"))) }
+  let sql = "UPDATE turns SET end_seq=CASE ?3 WHEN 'waiting' THEN end_seq ELSE MAX(COALESCE(end_seq,0),?2) END WHERE id=?1 AND ended_at IS NULL RETURNING declared IS NOT NULL AND state_seq>?2 AS since"
+  Ok(match t.first(sql, [id, at, said[0]])? {
+    Some(r) => if int_column(r, "since") > 0L { SaidState::SaidSince } else { SaidState::ReadSince }
+    None => SaidState::Over
+  })
+}
+
+/// That the agent of `turn` posted in the thread `tid` with its call `asked`, in the write `t` that keeps the post.
+fn posted_in_tx(t : sql_db::Db, turn : String, tid : Int64, asked : Int64) -> Result[Unit, sql_db::SqlError] {
+  if turn == "" || tid <= 0L || asked <= 0L { return Ok(()) }
+  let sql = "UPDATE turns SET posted=json_set(COALESCE(posted,'{}'),?2,MAX(COALESCE(json_extract(posted,?2),0),?3)) WHERE id=?1"
+  let _ = t.run(sql, [base_codec::json_str(turn), base_codec::json_str("$.\"" + tid.to_string() + "\""), sql_db::int64_to_json(asked)])?
+  Ok(())
+}

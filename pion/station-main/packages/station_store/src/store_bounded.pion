@@ -202,17 +202,22 @@ pub fn ensure_entries_from_bot_column(db : sql_db::Db) -> Result[Unit, sql_db::S
   })
 }
 
-/// O(1) column migration for what a turn counts of what its agent said (`turns.state_seq`, `progress_seq` and `end_seq`), and whether
-/// a person let it be (`let_be`), on existing v13 databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`).
+/// O(1) column migration, on existing v13 databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`), for
+/// what is known of the order in a turn: what its agent said and read, and where it posted (`turns.state_seq`, `end_seq`, `read_seq`,
+/// `posted`), how often it was heard (`progress_seq`), which turn a message was given to and after what (`deliveries.turn`, `turn_seq`),
+/// and whether a person let the turn be (`turns.let_be`).
 pub fn ensure_turn_seq_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  if !db.has_schema("table", "turns")? { return Ok(()) }
-  let have = table_columns(db, "turns")?
-  for column in ["state_seq", "progress_seq", "end_seq", "let_be"] {
-    if have.contains(column) { continue }
-    match db.exec("ALTER TABLE turns ADD COLUMN " + column + " INTEGER") {
-      Ok(_) => ()
-      Err(e) if e.message.contains("duplicate column name") => ()
-      Err(e) => return Err(e)
+  let turns = ["state_seq INTEGER", "progress_seq INTEGER", "end_seq INTEGER", "let_be INTEGER", "read_seq INTEGER", "posted TEXT"]
+  for its in [("turns", turns), ("deliveries", ["turn TEXT", "turn_seq INTEGER"])] {
+    if !db.has_schema("table", its.0)? { continue }
+    let have = table_columns(db, its.0)?
+    for column in its.1 {
+      if have.contains(column.slice(0, column.index_of(" "))) { continue }
+      match db.exec("ALTER TABLE " + its.0 + " ADD COLUMN " + column) {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
     }
   }
   Ok(())

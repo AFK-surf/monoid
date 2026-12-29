@@ -1,0 +1,208 @@
+// Where the numbers come from that tell what a turn's agent had as it asked for something (turn_order.pion), and what becomes of what
+// it asked for that comes late. What is owed by them is in handoff_owed_test.pion.
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+/// What the one turn stands by, and its numbers: of that, of the last state to end in that it said, and of what it read last.
+fn tno_stands(db : sql_db::Db) -> String {
+  chr_text(db, "SELECT COALESCE(declared,'none')||' '||COALESCE(state_seq,'none')||' '||COALESCE(end_seq,'none')||' '||COALESCE(read_seq,'none') AS v FROM turns", [])
+}
+
+fn tno_args(pairs : Array[(String, String)]) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for p in pairs { out.push((p.0, base_codec::json_str(p.1))) }
+  base_codec::json_obj(out)
+}
+
+test "turn order: a run counts on from the last call made here, and from all that is noted of its turn" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = ho_store("counts-on")
+  let db = store.db
+  ho_happens(db, wt_test_owner(dir), "1 (")
+  // (the last call made here, what the turn's row says, and the number of what was read and is not noted there yet)
+  for row in [
+    (0L, "read_seq=NULL", 0L, 0L), (6L, "read_seq=3", 0L, 6L), (0L, "read_seq=5", 0L, 6L), (0L, "read_seq=5,state_seq=8", 0L, 8L),
+    (0L, "read_seq=5,posted='{\"1\":4,\"2\":10,\"3\":2}'", 0L, 10L), (0L, "read_seq=5", 7L, 8L),
+  ] {
+    jno_must_run(db, "UPDATE turns SET state_seq=NULL,posted=NULL," + row.1, [])
+    let owner = wt_test_owner(dir)
+    owner.failover.turn_ends.calls = row.0
+    if row.2 > 0L { owner.failover.owed.given.set("t-1", GivenInput::{ key: "s-1", turn: "t-1", at: 1L, given: no_input(), unread: no_input(), read_seq: row.2 }) }
+    let got = calls_before(db, owner, "t-1")
+    debug_assert(got == row.3, row.1 + ", " + row.0.to_string() + ", " + row.2.to_string() + ": " + got.to_string())
+  }
+  // (each thread it posted in has the last call for one there)
+  jno_must_run(db, "UPDATE turns SET read_seq=NULL,state_seq=NULL,posted=NULL", [])
+  for post in [(1L, 4L), (2L, 6L), (1L, 2L)] { debug_assert(posted_in_tx(db, "t-1", post.0, post.1).is_ok(), "posted") }
+  let posted = chr_text(db, "SELECT posted AS v FROM turns", [])
+  debug_assert(posted == "{\"1\":4,\"2\":6}" && calls_before(db, wt_test_owner(dir), "t-1") == 6L, posted)
+  // (what cannot be told is past all that there is)
+  jno_must_run(db, "ALTER TABLE turns DROP COLUMN posted", [])
+  debug_assert(calls_before(db, wt_test_owner(dir), "t-1") == 4503599627370496L, "not known")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "turn order: what is noted late counts from when it was read, and what was said before it or before another state is not recorded" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = ho_store("noted-late")
+  let (db, owner) = (store.db, wt_test_owner(dir))
+  ho_happens(db, owner, "1 (")
+  let does = fn(kind : String, asked : Int64) -> String {
+    if kind == "read" {
+      debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { read_in_tx(t, "s-1", "t-1", asked) }).is_ok(), "noted")
+      return tno_stands(db)
+    }
+    match says_state_in_tx(db, "s-1", "t-1", said_state(kind), asked) {
+      Ok(Stands(_, _)) => tno_stands(db)
+      Ok(Over) => tno_stands(db) + ", over"
+      Ok(late) => tno_stands(db) + ", " + late.why_not()
+      Err(e) => panic(e.message)
+    }
+  }
+  let (read_since, said_since) = (", you were given something since you asked for it. Take that in, then say your state with chat_state.", ", you said another state since, which stands.")
+  // (one to end in settles what its agent had by then, recorded or not. 0: the station says it, now)
+  for row in [
+    ("read", 5L, "none none none 5"), ("read", 3L, "none none none 5"),
+    ("waiting", 4L, "none none none 5" + read_since), ("all_done", 4L, "none none 4 5" + read_since), ("all_done", 2L, "none none 4 5" + read_since),
+    ("waiting", 6L, "waiting 6 4 5"), ("all_done", 4L, "waiting 6 4 5" + said_since), ("waiting", 6L, "waiting 6 4 5"), ("read", 6L, "waiting 6 4 6"),
+    ("read", 7L, "none 6 4 7"), ("waiting", 4L, "none 6 4 7" + read_since), ("all_done", 0L, "all_done 8 8 7"), ("waiting", 6L, "all_done 8 8 7" + said_since),
+  ] {
+    let got = does(row.0, row.1)
+    debug_assert(got == row.2, row.0 + " " + row.1.to_string() + ": " + got)
+  }
+  ho_happens(db, owner, ")done")
+  debug_assert(does("read", 9L) == "all_done 8 8 7" && does("waiting", 10L) == "all_done 8 8 7, over", "its turn is over: " + tno_stands(db))
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "turn order: a state that the store takes late is about what its agent had as it asked for it" (w : World) {
+  station_sys::set_world(w)
+  // (what its agent does after it asked with its first call, what stands in the end, and why not what it asked for)
+  for row in [("", "all_done 2 2 none", ""), (" read", "none none 2 3", "you were given something since you asked for it."), (" waits", "waiting 4 2 none", "you said another state since, which stands.")] {
+    for how in ["alone", "in a post", "in a post with files"] {
+      let at = how + ", then" + row.0 + ": "
+      let (dir, store) = ho_store("late-" + how.length().to_string() + row.0.trim())
+      let (db, owner) = (store.db, wt_test_owner(dir))
+      ho_happens(db, owner, "1 ( asks 2" + row.0)
+      let answer : Channel[host_http::Reply] = Channel::new(1)
+      let done = host_http::Pending::waiting(answer)
+      let posts = how != "alone"
+      let args = base_codec::json_stringify(tno_args(if posts { [("to", "CHAT/3.1"), ("text", "it is done"), ("kind", "all_done"), ("done", "all of it")] } else { [("kind", "all_done"), ("done", "all of it")] }))
+      if how == "in a post with files" {
+        finish_post_filed_at(db, owner, PostFiled::{
+          session: "s-1", send_id: "", expected_turn: TurnExpectation::ActiveTurn("t-1"), asked: 2L, args_json: args, staged_text: "it is done", staged_json: "", why: "", rid: "1", done,
+        }, 200000L)
+      } else {
+        StateWriteRetryJob::{
+          run_as: None, stop: host_runtime::CancelToken::new(), data: dir, session: "s-1", turn_id: "t-1", held_id: "", post: posts, args_str: args, rid: "1", box: owner.box, done,
+          busy_wait_ms: 5000, deadline_ms: 5000L, unposted_text: false, asked: 2L,
+        }.run_with_clock(fn() -> Int64 { 200000L })
+        match owner.box.try_recv() {
+          Ok(Some(Request::StateWriteDone(_, _, kind, _, _, tells, _, seq, _, _, Some((done, said))))) => {
+            debug_assert(if row.2 == "" { kind == "all_done" && tells && seq == 2L } else { kind == "" && tells == posts && seq == 0L }, at + "told as [" + kind + "] " + seq.to_string())
+            let _ = done.send(said)
+          }
+          _ => panic(at + "its actor is not told")
+        }
+      }
+      let body = match answer.recv_timeout(5000L) { Ok(Some(r)) => r.body; _ => panic(at + "no answer") }
+      let want = if row.2 == "" { if posts { "Posted to CHAT/3.1, and recorded state all_done." } else { "Recorded state all_done." } } else if posts { "Posted to CHAT/3.1, but state was not recorded: " + row.2 } else { "State not recorded: " + row.2 }
+      debug_assert(body.contains(want) && !body.contains("isError"), at + body)
+      debug_assert(tno_stands(db) == row.1, at + tno_stands(db))
+      store.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    }
+  }
+}
+
+test "turn order: a post whose files are prepared first counts from the call that asked for it, and a wait not recorded is not begun" (w : World) {
+  station_sys::set_world(w)
+  for since in [false, true] {
+    let (dir, store) = ho_store("files-first")
+    let (db, owner) = (store.db, wt_test_owner(dir))
+    debug_assert(station_sys::mkdir_p(dir + "/room") && station_sys::write_file_mode(dir + "/room/a.txt", "a".to_bytes(), 420, false), "its file")
+    jno_must_run(db, "UPDATE sessions SET workspace=?1 WHERE key='s-1'", [base_codec::json_str(dir + "/room")])
+    ho_happens(db, owner, "1 (")
+    let run = r2_make_run("a", "t-1", [])
+    owner.active.set("s-1", run)
+    for _ in 0..<2 { owner.called(run.queue) }
+    let answer : Channel[host_http::Reply] = Channel::new(1)
+    let pool = WaitPool::new(1, 2)
+    let args = base_codec::json_obj([
+      ("to", base_codec::json_str("CHAT/3.1")), ("text", base_codec::json_str("a file")), ("files", base_codec::json_arr([base_codec::json_str("a.txt")])),
+      ("kind", base_codec::json_str("waiting")), ("for", base_codec::json_str("the tests")), ("seconds", base_codec::json_int(60)),
+    ])
+    debug_assert(try_stage_post_files(db, pool, owner, "s-1", args, "1", host_http::Pending::waiting(answer), None) is Some(None), "its files first")
+    match pool.queue.try_recv() { Ok(Some(PostFiles(job))) => job.run(w, host_runtime::CancelToken::new()); _ => panic("nothing prepares them") }
+    // (it makes a call more, and reads something or not, while they are prepared)
+    owner.called(run.queue)
+    if since { debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { read_in_tx(t, "s-1", "t-1", 5L) }).is_ok(), "read") }
+    match owner.box.try_recv() { Ok(Some(Request::PostFiled(filed))) => finish_post_filed_at(db, owner, filed, 200000L, now_mono_ms=5000L); _ => panic("its actor is not told") }
+    let body = match answer.recv_timeout(5000L) { Ok(Some(r)) => r.body; _ => panic("no answer") }
+    debug_assert(body.contains(if since { "Posted to CHAT/3.1, but state was not recorded: you were given something since you asked for it." } else { "Posted to CHAT/3.1, and recorded state waiting." }), body)
+    debug_assert(tno_stands(db) == (if since { "none none none 5" } else { "waiting 4 none none" }), tno_stands(db))
+    debug_assert(owner.retries.mid_waits.snapshot(5000L).contains("s-1") != since && owner.waited.contains("s-1") != since, "its wait, read since: " + since.to_string())
+    store.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "turn order: a post counts from the call that asked for it, however it went to its platform" (w : World) {
+  station_sys::set_world(w)
+  // (asked for before its agent read message 2, or after)
+  for how in ["slack", "weixin"] { for asked in [2L, 4L] {
+    let (dir, store) = ho_store("went-" + how)
+    let (db, owner) = (store.db, wt_test_owner(dir))
+    if how == "slack" { jno_must_run(db, "UPDATE threads SET surface='slack:T1' WHERE id<3", []) }
+    ho_happens(db, owner, "1 ( asks 2 read")
+    if how == "slack" {
+      let answer : Channel[host_http::Reply] = Channel::new(1)
+      let job = ConnectApiJob::{
+        stop: host_runtime::CancelToken::new(), box: None, plane: None, remote_station: "", data: dir, session: "s-1", call: ("t-1", asked), workspace_dir: dir,
+        connect_id: "feishu-1", want_ws: "ws1", home_ws: "ws1", is_slack: true, save_files: false, method_arg: "chat.postMessage", params_raw: "{}",
+        file_path: "", file_field: "", file_name: "", mime: "", slack_channel: "oc_1", slack_thread_ts: "om_1", identity: "{}", rid: "1", done: host_http::Pending::waiting(answer),
+      }
+      record_slack_write_outcome(w, job, tno_args([("text", "said")]), "{\"ok\":true,\"channel\":\"oc_1\",\"ts\":\"a-1\"}")
+    } else {
+      // (its words went, and its file did not)
+      let job = ConnectPostJob::{ ..fpr_post_job(dir, "s-1", "feishu-1", "ws1", 1L, "oc_1", Some("om_1"), "oc_1/om_1", "said", turn_id="t-1"), asked }
+      debug_assert(persist_weixin_partial_outbound(w, job, host_connects::WeixinSendOutcome::{ ..wx_session_failed_outcome("too large"), last_id: "a-1", delivered_text: true, delivered_text_body: "said" }) > 0L, "kept")
+    }
+    ho_happens(db, owner, ")silent")
+    let got = ho_owed(db)
+    debug_assert(got == (if asked == 2L { "2" } else { "" }), how + ", asked for with " + asked.to_string() + ": owed " + got)
+    store.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  } }
+}
+
+test "turn order: what an agent writes on Slack by itself goes with its call" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = ho_store("slack-tool")
+  let (db, owner) = (store.db, wt_test_owner(dir))
+  let bot = "{\"profiles\":[],\"connects\":[{\"id\":\"sl-1\",\"kind\":\"slack\",\"name\":\"Bot\",\"workspace\":\"ws1\",\"mode\":\"multi-session\",\"enabled\":true}]}"
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", bot.to_bytes(), 384, false), "its bot")
+  ho_happens(db, owner, "1 (")
+  let run = r2_make_run("a", "t-1", [])
+  owner.active.set("s-1", run)
+  for _ in 0..<3 { owner.called(run.queue) }
+  let calls = WaitPool::new(1, 4)
+  let answer : Channel[host_http::Reply] = Channel::new(1)
+  let args = base_codec::json_obj([("connect", base_codec::json_str("sl-1")), ("method", base_codec::json_str("chat.postMessage")), ("params", tno_args([("channel", "C1"), ("text", "said")]))])
+  let ran = host_connects::with_connects(w, dir, "", fn(connects : host_connects::ConnectsHandle) -> Unit {
+    scope(w, fn(s : Scope) -> Unit {
+      let said = call_devices_or_connects_tool(w, s, host_runtime::CancelToken::new(), calls, db, owner, "s-1", Some("ws1"), base_codec::json_int(1), "slack_api", args, None, None, Some(connects), host_http::Pending::waiting(answer))
+      debug_assert(match said { Some(None) => true; _ => false }, "asked")
+    })
+  })
+  debug_assert(ran.is_ok() && match calls.queue.try_recv() { Ok(Some(Job::ConnectApi(job))) => job.call.0 == "t-1" && job.call.1 == 6L; _ => false }, "with its third call")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

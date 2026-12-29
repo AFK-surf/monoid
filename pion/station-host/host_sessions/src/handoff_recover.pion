@@ -153,9 +153,10 @@ fn handoff_recover_threads(
   let threads = values(prop(rec, "threads"))
   if threads.length() == 0 { return Aborted }
   let there : Array[(String, String)] = []
+  let mut ours = false
   for th in threads {
     let (ch, tts) = (field(th, "channel"), field(th, "threadTs"))
-    match read_route_fn(ws, cid, ch, tts) { Ok(station) => if station == to { there.push((ch, tts)) }; Err(_) => return Left }
+    match read_route_fn(ws, cid, ch, tts) { Ok(station) => if station == to { there.push((ch, tts)) } else if station == here { ours = true }; Err(_) => return Left }
   }
   if !activating && there.length() == threads.length() { return Went }
   if activating {
@@ -168,8 +169,9 @@ fn handoff_recover_threads(
   }
   for pair in there { if rollback_route_fn(ws, cid, pair.0, pair.1, here, to).is_err() { return Left } }
   match ask_fn(ws, to, handoff_threads_request(rec, HANDOFF_ABORT)) {
-    // (it began there by itself, before this station could write that they went, and went on since)
-    Ok(said) if prop(said, "active") is Bool(true) => Went
+    // (it began there by itself, before this station could write that they went, and went on since. A thread that is this station's, or is
+    // again, has its session here alone)
+    Ok(said) if prop(said, "active") is Bool(true) && !ours && there.length() == 0 => Went
     Ok(_) => Aborted
     Err(_) => Left
   }

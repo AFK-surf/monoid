@@ -81,8 +81,10 @@ test "bridges: a message Cursor or Copilot did not take into its turn is the nex
       scope(w, fn(s : Scope) -> Unit {
         bpr_launcher(s, launches, launched)
         r2_seed_turn(db, "print", "t-1", "cc", "message", 1L)
+        owner.failover.turn_ends.calls = 6L
         match start_runner(w, s, engine, db, owner, ctm_row(db, "print"), "print", "t-1", user_line("begin"), false) { Err(e) => panic(e); Ok(_) => () }
         let run = owner.active["print"]
+        debug_assert(run.queue.asked == 6L && run.queue.given_at() == 7L, "it counts on (turn_order.pion)")
         run.opening = false
         run.thread_id = 2L
         debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,2,'message','2.1','person','lin@example.com','one more thing',2);INSERT INTO deliveries(thread,n,session) VALUES(2,2,'print')").is_ok(), "message")
