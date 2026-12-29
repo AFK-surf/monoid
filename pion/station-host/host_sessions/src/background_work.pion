@@ -158,11 +158,12 @@ fn tell_background(agent : WarmAgent, input : RunnerInput, stamp : String) -> Un
     None => ()
   }
   match agent.bg {
-    Some(bg) if (bg.holding)() => {
-      let _ = input.report(Request::BackgroundTasks(key, stamp, agy_background(true)))
-      let _ = input.report(Request::WarmBackground(key, stamp, true))
+    Some(bg) => {
+      let holding = (bg.holding)()
+      let _ = input.report(Request::BackgroundTasks(key, stamp, agy_background(holding)))
+      if holding { let _ = input.report(Request::WarmBackground(key, stamp, true)) }
     }
-    _ => ()
+    None => ()
   }
 }
 
