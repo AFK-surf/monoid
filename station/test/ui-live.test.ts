@@ -16,7 +16,7 @@ const live = process.env.STILLFAIL_UI_LIVE === "1" && !!binary;
 const editor = process.platform === "win32" ? { launch: "notepad", app: /notepad(\.exe)?/i, close: "notepad.exe" } : { launch: "TextEdit", app: /TextEdit/, close: "TextEdit" };
 
 type Element = { ref_id?: string; role?: string; name?: string; value?: unknown; children?: Element[] };
-type Envelope = { ok: boolean; data?: any; error?: { code: string; message: string; details?: unknown } };
+type Envelope = { ok: boolean; data?: any; error?: { code: string; message: string; details?: { kind?: string } } };
 
 /// The one JSON envelope a command prints.
 async function ui(...args: string[]): Promise<Envelope> {
@@ -57,11 +57,12 @@ test("a real editor: its tree, a line set into its text by ref, read back from t
     };
     /// The first element that `is` so, by its ref in the tree it is in. Read again until it is there: on Windows Server
     /// 2025 Notepad's window comes before what is in it, its first tree the window alone. `starting`: the editor may be too
-    /// busy to answer at all (from a cold disk its start outlasts the 3 s a snapshot gives it); once it is up it must.
+    /// busy to answer at all (from a cold disk its start outlasts the 3 s a snapshot gives it, its `deadline`; any other
+    /// timeout is agent-desktop's own); once it is up it must.
     const shown = async (what: string, is: (one: Element) => boolean, starting = false): Promise<string> => {
       for (const end = performance.now() + 30_000; ; await later(250)) {
         const { ok, data, error } = await read();
-        const busy = starting && error?.code === "TIMEOUT";
+        const busy = starting && error?.code === "TIMEOUT" && error.details?.kind === "deadline";
         assert.ok(ok || busy, `snapshot of ${app}: ${JSON.stringify(error)}`);
         const one = busy ? undefined : elements(data.tree).find(is);
         if (one) return `@${data.snapshot_id}:${one.ref_id?.slice(one.ref_id.lastIndexOf(":") + 1)}`;
