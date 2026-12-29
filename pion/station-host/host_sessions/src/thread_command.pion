@@ -145,9 +145,24 @@ fn stop_in_store(t : sql_db::Db, owner : TurnOwner, key : String, thread : Int64
   Ok(StoppedInStore::{ waited, dropped, kept, told: owner.failover.turn_ends.stops_told.get(key) == Some(asked) })
 }
 
+// Whether message `(thread, n)` of `key` still waits as the `cmd` it was asked for as. Changed on its platform since, it is
+// what it says now: the inbox is looked at again for it, and for those asked for after it, in turn. Not read, all are asked
+// for again, as where the store does not take one (`take_thread_command`).
+fn thread_command_stands(db : sql_db::Db, owner : TurnOwner, key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Bool {
+  let read = waiting_batch(db, owner, key)
+  if read is Ok(Some(b)) {
+    for commands in [b.commands, b.behind] { for c in commands {
+      if station_store::json_i64(c.0.thread) == Some(thread) && station_store::json_i64(c.0.n) == Some(n) && thread_command_name(c.1) == thread_command_name(cmd) { return true }
+    } }
+  }
+  owner.rooms.drop_thread_commands(key)
+  if read.is_ok() { owner.inbox_changed = true } else { look_failed(owner) }
+  false
+}
+
 // `cmd`, message `(thread, n)`, asked of session `key`, done now.
 fn run_thread_command(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, jobs : station_jobs::JobManager, key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
-  if !thread_command_ready(owner, key, cmd) { return }
+  if !thread_command_ready(owner, key, cmd) || !thread_command_stands(db, owner, key, cmd, thread, n) { return }
   let at = clock_now_ms(w)
   let mut ended : Option[StoppedInStore] = None
   let end = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { ended = Some(stop_in_store(t, owner, key, thread, n, at)?); Ok(()) }

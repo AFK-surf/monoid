@@ -290,6 +290,9 @@ fn stop_session_at(
       let _ = owner.failover.tools.cancel_retry(key)
       let again = match owner.stopping.get(key) { Some(t) => t == run.turn; None => false }
       owner.stopping.set(key, run.turn)
+      // (a compaction that began after its chat was told of this stop says nothing more of it, but of a later one it does)
+      let _ = owner.failover.turn_ends.take_stop_told(key, run.turn)
+      if run.compact && ended is Some(e) && e.told { owner.failover.turn_ends.stops_told.set(key, run.turn) }
       host_runtime::cancel(run.stop)
       if owner.failover.deferred_runner_launches.contains(key) || owner.failover.login_starts.contains(key) || owner.failover.login_holds.contains(key) {
         wake()

@@ -493,3 +493,42 @@ test "thread commands leave model requests to the agent" {
   tc_must(thread_command("@Bot -compact") is Some(Compact),"compact")
   tc_must(thread_command("@Bot -clear") is Some(Clear),"clear")
 }
+
+test "a thread's command changed on its platform before it is done is what it says by then, and one asked for after it waits its turn" (w : World) {
+  station_sys::set_world(w)
+  // (what was said, what the first of it was changed to; whether that is given to the agent ("given"), is a command, done
+  // ("done"), or waits for room on its account ("waits"); whether the context is cleared. "": not changed, but the store is
+  // not read as the command is to be done)
+  for c in [
+    (["-clear"], "keep my notes", "given", false),
+    (["-clear"], "-stop", "done", false),
+    (["-stop"], "-clear", "done", true),
+    (["-clear"], " -CLEAR", "done", true),
+    (["-clear"], "", "done", true),
+    (["-compact", "-clear"], "keep my notes", "given", false),
+    (["-compact", "-clear"], "keep my notes", "waits", false),
+  ] {
+    let (said, now, then, cleared) = c
+    let at = said.join(", ") + " to \"" + now + "\", " + then + ": "
+    let (dir, engine, db) = hcr_station("command-changed")
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let owner = hcr_process(dir, clock, launches)
+      for i in 0..<said.length() { tc_say(db, "chat", 1L, 9 + i, said[i]) }
+      sched_must(deliver_pending(w, s, engine, db, owner).is_ok() && owner.rooms.thread_command_waits("chat"), at + "asked for")
+      if now == "" { cl_unread(db, "entries") } else { sched_must(insert_edit_entry_in_tx(db, 1L, 9L, "person", "lin@example.com", now, base_codec::json_null(), base_codec::json_null(), 31L).is_ok(), at + "changed") }
+      if then == "waits" { hcr_counted(w, s, engine, db, owner, clock, 10) }
+      cr_commands(w, s, engine, db, owner, dir)
+      if now == "" {
+        sched_must(has_pending_delivery(db, "chat") && !owner.rooms.has_pending_thread_commands(), at + "not done, nor lost")
+        cl_read(db, "entries")
+      }
+      if then == "waits" { cr_rounds(w, s, engine, db, owner, clock, true, true) } else { let _ = os_alone(w, s, engine, db, owner, clock, dir, 1000L) }
+      let went = bpr_launched(launched)
+      let stands = cr_stands(db, owner) + ", " + hcr_told(db) + ", " + went.join("|")
+      sched_must(if then == "given" { went.length() == 1 && went[0].contains(now) } else { went.length() == 0 && has_pending_delivery(db, "chat") == (then == "waits") }, at + "given: " + stands)
+      sched_must((sql_db::row_val(ma_row(db, "SELECT runtime_session_id r FROM sessions WHERE key='chat'"), "r") is Null) == cleared, at + "cleared: " + stands)
+    })
+    engine.close()
+  }
+}
