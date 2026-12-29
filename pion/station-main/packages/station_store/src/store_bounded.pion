@@ -202,12 +202,12 @@ pub fn ensure_entries_from_bot_column(db : sql_db::Db) -> Result[Unit, sql_db::S
   })
 }
 
-/// O(1) column migration for what a turn counts of what its agent said (`turns.state_seq`, `progress_seq` and `end_seq`) on
-/// existing v13 databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`).
+/// O(1) column migration for what a turn counts of what its agent said (`turns.state_seq`, `progress_seq` and `end_seq`), and whether
+/// a person let it be (`let_be`), on existing v13 databases created by Node or earlier Pion releases (mirrors `ensure_job_ran_at_column`).
 pub fn ensure_turn_seq_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "turns")? { return Ok(()) }
   let have = table_columns(db, "turns")?
-  for column in ["state_seq", "progress_seq", "end_seq"] {
+  for column in ["state_seq", "progress_seq", "end_seq", "let_be"] {
     if have.contains(column) { continue }
     match db.exec("ALTER TABLE turns ADD COLUMN " + column + " INTEGER") {
       Ok(_) => ()

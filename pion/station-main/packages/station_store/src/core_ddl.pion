@@ -518,7 +518,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
       "  id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL," +
       "  ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT," +
       "  need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER," +
-      "  profile TEXT, person TEXT, thread INTEGER, state_seq INTEGER, progress_seq INTEGER, held_stamped INTEGER, end_seq INTEGER" +
+      "  profile TEXT, person TEXT, thread INTEGER, state_seq INTEGER, progress_seq INTEGER, held_stamped INTEGER, end_seq INTEGER, let_be INTEGER" +
       ");",
     ),
   )

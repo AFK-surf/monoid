@@ -34,7 +34,8 @@ fn ho_store(tag : String) -> (String, station_store::Store) {
 /// does. ")done" and so on end it, ")stopped" as the station does itself, "old)stopped" as one from before did for a person. "context": its
 /// agent has one.
 /// "stop": a person stops it, "clear": they clear its context, "cancelled": they cancel its wait, "asked": they ask for that again,
-/// "dismissed": they let be what a restart cut off. "left": the other thread is no more its own. "back": the clock is set back.
+/// "dismissed": they let be what a restart cut off, "old=dismissed": at a station from before. "left": the other thread is no more its
+/// own. "back": the clock is set back.
 fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
   let j = base_codec::json_str
   let mut clock = 100000L
@@ -98,6 +99,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
       "cancelled" => debug_assert(stop_wait_in_db(db, "s-1", held=Some(owner)) is Ok(true), "cancelled")
       "asked" => debug_assert(standing_turn(db, "s-1") is Ok(Some(last)) && left_asked(db, owner, "s-1", last) is Ok(true), "asked")
       "dismissed" => let_cut_off_be(db, ["s-1"], clock)
+      "old=dismissed" => jno_must_run(db, CUT_OFF_LET_BE_SQL, [j("s-1"), at])
       "left" => jno_must_run(db, "UPDATE thread_sessions SET left_at=1 WHERE thread=2", [])
       "back" => clock -= 5000L
       _ => {
@@ -219,6 +221,8 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     ("1 ( )broke 2!-clear 3", "1 3"),
     ("context 1 ( 2!-clear )failed 3", "1 3"),
     ("1 ( )cut dismissed 2 ( )failed", "2"),
+    ("1 ( )cut old=dismissed 2 ( )failed", "2"),
+    ("1 ( )cut old=dismissed 2 ( )broke stop 3 ( )failed", "3"),
     ("1 ( )cut stop 2 ( )failed", "2"),
     ("1 ( )failed 2!-compact 3", "1 3"),
     ("1 ( )failed 2:-stop 3", "1 2=-stop 3"),
@@ -265,9 +269,9 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
   // (a store that could not gain the counts as it was opened: all goes by when, and by how its turns ended)
-  for row in [("1 ( )done 2 ( 3 read )failed 4", "2 3 4"), ("1 ( )failed 2b ( says )silent", "1"), ("1 ( )waits", "1"), ("1 ( )failed 2 stop 3", "3")] {
+  for row in [("1 ( )done 2 ( 3 read )failed 4", "2 3 4"), ("1 ( )failed 2b ( says )silent", "1"), ("1 ( )waits", "1"), ("1 ( )failed 2 stop 3", "3"), ("1 ( )cut old=dismissed 2", "2")] {
     let (dir, store) = ho_store("without")
-    for column in ["deliveries DROP COLUMN turn", "deliveries DROP COLUMN turn_seq", "turns DROP COLUMN end_seq"] { jno_must_run(store.db, "ALTER TABLE " + column, []) }
+    for column in ["deliveries DROP COLUMN turn", "deliveries DROP COLUMN turn_seq", "turns DROP COLUMN end_seq", "turns DROP COLUMN let_be"] { jno_must_run(store.db, "ALTER TABLE " + column, []) }
     ho_happens(store.db, wt_test_owner(dir), row.0)
     let got = ho_owed(store.db)
     debug_assert(got == row.1, row.0 + ", without the counts: owed " + got + ", wanted " + row.1)

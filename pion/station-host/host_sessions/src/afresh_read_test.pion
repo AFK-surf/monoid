@@ -26,7 +26,7 @@ fn co_pool_new(w : World, name : String) -> CoPool {
   cr_assert_table_cols(db, "threads", 24)
   cr_assert_table_cols(db, "thread_sessions", 5)
   cr_assert_table_cols(db, "entries", 23)
-  cr_assert_table_cols(db, "turns", 22)
+  cr_assert_table_cols(db, "turns", 23)
   let base_triggers : Map[String, Bool] = Map::new()
   match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
     Ok(rows) => { for r in rows { base_triggers.set(text_column(r, "name"), true) } }

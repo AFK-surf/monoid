@@ -13,9 +13,13 @@ import "station_store"
 /// Why a chat does not move by itself where nothing is owed: it stays where it is, and has no need of another station.
 let HANDOFF_NOTHING_OWED : String = "nothing is owed here for another station to answer"
 
+/// That a person let be all that session ?1 was given till now: noted at its last turn, by its row, as a clock may be set back.
+let HANDOFF_LET_BE : String = "UPDATE turns SET let_be=1 WHERE rowid=(SELECT MAX(rowid) FROM turns INDEXED BY turns_by_session WHERE session_key=?1)"
+
 /// From which turn of session ?1 on what was given counts at all: the one after that by which a person let it be, or that one itself
-/// where they asked for it again since, by its wait's 重试 or with a turn that goes on with it.
-let HANDOFF_SINCE_LET_BE : String = "SELECT t.rowid+(COALESCE(t.outcome||t.detail,'')!='failedother: stopped' AND (SELECT kind FROM turns INDEXED BY turns_by_session WHERE session_key=?1 AND rowid>t.rowid ORDER BY rowid LIMIT 1) IS NOT 'resume') AS at FROM cut_off_let_be l JOIN turns t ON t.id=l.turn WHERE l.session=?1"
+/// where they asked for it again since, by its wait's 重试 or with a turn that goes on with it. (A station from before noted it in
+/// `cut_off_let_be` alone, and only where they let be what a restart cut off.)
+let HANDOFF_SINCE_LET_BE : String = "SELECT t.rowid+(COALESCE(t.outcome||t.detail,'')!='failedother: stopped' AND (SELECT kind FROM turns INDEXED BY turns_by_session WHERE session_key=?1 AND rowid>t.rowid ORDER BY rowid LIMIT 1) IS NOT 'resume') AS at FROM turns t INDEXED BY turns_by_session WHERE t.session_key=?1 AND (t.let_be=1 OR t.id=(SELECT turn FROM cut_off_let_be WHERE session=?1)) ORDER BY t.rowid DESC LIMIT 1"
 
 /// The last turn of session ?1, from the one at ?2 on, whose agent said a state that settles what it had by then, and all before that
 /// turn. `whole`: that state stands, as the one the turn ends in or a wait it ended in. Else the agent read something since, and what it
@@ -28,6 +32,15 @@ let HANDOFF_GIVEN : String = "d.delivered_at>0 AND (d.turn IN (SELECT id FROM tu
 
 /// That its agent answered in its thread since, in a turn that ended as it should.
 let HANDOFF_ANSWERED : String = "EXISTS (SELECT 1 FROM entries a JOIN turns u ON u.session_key=?1 AND u.outcome='completed' AND a.at BETWEEN u.started_at AND u.ended_at WHERE a.thread=d.thread AND a.n>d.n AND a.kind='message' AND a.author_kind='agent' AND a.author=?1 AND a.at>=d.delivered_at)"
+
+/// What session `key` stands by is let be by a person, in the write `t` that stops, clears or dismisses it: nothing that it was given
+/// till now is asked for again where its threads move.
+fn stands_let_be(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
+  // (a store that could not gain it as it was opened)
+  if !t.has_column("turns", "let_be")? { station_store::ensure_turn_seq_columns(t)? }
+  let _ = t.run_outflow_session(HANDOFF_LET_BE, [base_codec::json_str(key)], key)?
+  Ok(())
+}
 
 /// What people said to session ?1 in the threads that go, read `by` what was handed to it.
 fn handoff_said(by : String) -> String {
@@ -52,7 +65,8 @@ fn handoff_owed(db : sql_db::Db, key : String, waiting_only~ : Bool = false) -> 
   // (a command that was done was given to no turn. Of what a station from before says no turn of, its words tell)
   let to_agent = fn(r : Map[String, base_codec::Json]) -> Bool { !(sql_db::row_val(r, "turn") is Null) || thread_command(text_column(r, "text")).is_none() }
   let none = base_codec::json_null()
-  let since = match ix(db.first(HANDOFF_SINCE_LET_BE, [k]))? { Some(r) => sql_db::row_val(r, "at"); None => base_codec::json_int(0) }
+  let since_let_be = if ix(db.has_column("turns", "let_be"))? { HANDOFF_SINCE_LET_BE } else { HANDOFF_SINCE_LET_BE.replace("t.let_be=1", "0") }
+  let since = match ix(db.first(since_let_be, [k]))? { Some(r) => sql_db::row_val(r, "at"); None => base_codec::json_int(0) }
   let last = ix(db.first(asked(HANDOFF_LAST_SETTLED), [k, since]))?
   let (from, turn, said) = match last {
     Some(r) => { let after = sql_db::int64_to_json(int_column(r, "at") + 1L); if int_column(r, "whole") > 0L { (after, none, none) } else { (after, sql_db::row_val(r, "id"), sql_db::row_val(r, "end_seq")) } }

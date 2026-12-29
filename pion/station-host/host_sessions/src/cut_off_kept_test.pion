@@ -201,16 +201,6 @@ test "cut_off_kept: the latest of turns started at once by rowid, let be until c
   debug_assert(cut_off_kept(db, now) == ["running"], "let be stays let be")
   ck_turn(db, "a3", "tie-cut", now - 10L, true)
   debug_assert(cut_off_kept(db, now) == ["tie-cut", "running"], "a later cut off offered again")
-  // (its last turn began before the one before it, by a clock that was set back in between: both are let be)
-  ck_session(db, "back", false)
-  ck_turn(db, "f1", "back", now - 5L, true)
-  ck_turn(db, "f2", "back", now - 5000L, true)
-  debug_assert(cut_off_kept(db, now) == ["back", "tie-cut", "running"], "offered")
-  let_cut_off_be(db, ["back"], now)
-  let let_be = fn(turn : String) -> Bool { cut_off_let_be_since(db, "back", turn) is Ok(true) }
-  debug_assert(cut_off_kept(db, now) == ["tie-cut", "running"] && let_be("f1") && let_be("f2"), "the last there is, and what was before it")
-  ck_turn(db, "f3", "back", now - 4000L, false)
-  debug_assert(!let_be("f3"), "none that began since")
   db.close()
   ds_rm_rf(dir)
 }
