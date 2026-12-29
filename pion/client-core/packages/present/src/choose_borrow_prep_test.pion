@@ -289,15 +289,46 @@ test "borrowable_options station_prep matches reference byte-for-byte across mat
 test "borrow_station_prep does not conflate empty_groups when share_id or runtime skips an earlier profile" {
   let here_ov = cbp_parse(#|{"sharing":true,"profiles":[{"id":"h","runtimes":["claude"],"models":[],"share":{"id":"sh-1","role":"user","host":"st2"}}]}
   )
-  let st2_ov = cbp_parse(#|{"sharing":true,"profiles":[{"id":"a","name":"A","runtime":"claude","runtimes":["claude"],"models":["m-x"],"share":{"id":"sh-1","role":"host"}},{"id":"b","name":"B","runtime":"codex","runtimes":["codex"],"models":["m-x"]},{"id":"c","name":"C","runtime":"codex","runtimes":["codex"],"models":["m-x"]}]}
+  let st2_ov = cbp_parse(
+    #|{"sharing":true,"profiles":[{"id":"a","name":"A","runtime":"claude","runtimes":["claude"],"models":["m-x"],"share":{"id":"sh-1","role":"host"}},{"id":"b","name":"B","runtime":"codex","runtimes":["codex"],"models":["m-x"]},{"id":"c","name":"C","runtime":"codex","runtimes":["codex"],"models":["m-x"]},{"id":"d","name":"D","runtime":"codex","runtimes":["codex"],"models":["m-x"]}]}
   )
   let stations = [cbp_st("st1", "Here", here_ov), cbp_st("st2", "Two", st2_ov)]
   let prep = make_borrow_station_prep(stations[1], st2_ov, "en")
-  cbp_must(prep.key_groups.length() == 1, "all 3 profiles share 1 model group")
-  // Profile a is skipped by share_id, so profile b (codex) must still lend m-x.
-  let out_codex = borrowable_options(stations, "ws/st1", [], Some("codex"), 0L, "en", station_prep=Some(fn(_s, _ov) { prep }))
+  cbp_must(prep.key_groups.length() == 1 && prep.profiles.length() == 4, "all 4 profiles share 1 model group")
+  // Profile a is skipped by share_id, profile b lends m-x, c marks empty_groups true, and d hits the short-circuit.
+  let lent_calls : Array[String] = []
+  let out_codex = borrowable_options(
+    stations,
+    "ws/st1",
+    [],
+    Some("codex"),
+    0L,
+    "en",
+    make_lent=Some(fn(st : String, ov : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
+      lent_calls.push(cj_string(p, "id").unwrap_or(""))
+      station_models(cj_with(ov, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fr))])), 0L, "en", include_accounts=false, sort=false)
+    }),
+    station_prep=Some(fn(_s, _ov) { prep }),
+  )
   cbp_must(out_codex.length() == 1 && cj_string(cj_at(out_codex[0], "borrow"), "profile") == Some("b"), "codex lends from b")
-  // Profile b/c are skipped by runtime=claude, and profile a is skipped by share_id -> nothing lent.
+  cbp_must(mn_join(lent_calls, ",") == "b", "d skipped by empty_groups without calling make_lent: " + mn_join(lent_calls, ","))
+  // With m-x already held locally, b sets empty_groups true and both c and d skip via empty_groups.
+  lent_calls.clear()
+  let out_have = borrowable_options(
+    stations,
+    "ws/st1",
+    [cbp_parse("{\"model\":\"m-x\"}")],
+    Some("codex"),
+    0L,
+    "en",
+    make_lent=Some(fn(_st : String, _ov : base_codec::Json, p : base_codec::Json, _fr : Array[String]) -> Array[base_codec::Json] {
+      lent_calls.push(cj_string(p, "id").unwrap_or(""))
+      []
+    }),
+    station_prep=Some(fn(_s, _ov) { prep }),
+  )
+  cbp_must(out_have.length() == 0 && lent_calls.length() == 0, "empty_groups skips c and d when have takes m-x")
+  // Profile b/c/d are skipped by runtime=claude, and profile a is skipped by share_id -> nothing lent.
   let out_claude = borrowable_options(stations, "ws/st1", [], Some("claude"), 0L, "en", station_prep=Some(fn(_s, _ov) { prep }))
   cbp_must(out_claude.length() == 0, "claude lends nothing")
   // Reusing same prep after codex & claude checks still yields exact same result for runtime=None.
@@ -305,6 +336,78 @@ test "borrow_station_prep does not conflate empty_groups when share_id or runtim
   cbp_must(out_all.length() == 1 && cj_string(cj_at(out_all[0], "borrow"), "profile") == Some("b"), "all lends from b")
   let ref_all = cbp_ref_borrowable(stations, "ws/st1", [], None, 0L, "en")
   cbp_must(base_codec::json_stringify(base_codec::json_arr(out_all)) == base_codec::json_stringify(base_codec::json_arr(ref_all)), "parity")
+
+  // Standalone runtime skip without any share_id on any profile.
+  let rt_ov = cbp_parse(
+    #|{"sharing":true,"profiles":[{"id":"r1","name":"R1","runtime":"claude","runtimes":["claude"],"models":["m-y"]},{"id":"r2","name":"R2","runtime":"codex","runtimes":["codex"],"models":["m-y"]},{"id":"r3","name":"R3","runtime":"codex","runtimes":["codex"],"models":["m-y"]}]}
+  )
+  let rt_stations = [cbp_st("st1", "Here", cbp_parse("{\"sharing\":true,\"profiles\":[]}")), cbp_st("st2", "Two", rt_ov)]
+  let rt_prep = make_borrow_station_prep(rt_stations[1], rt_ov, "en")
+  cbp_must(rt_prep.key_groups.length() == 1, "rt profiles share 1 group")
+  let rt_codex = borrowable_options(rt_stations, "ws/st1", [], Some("codex"), 0L, "en", station_prep=Some(fn(_s, _ov) { rt_prep }))
+  cbp_must(rt_codex.length() == 1 && cj_string(cj_at(rt_codex[0], "borrow"), "profile") == Some("r2"), "runtime skip does not block r2")
+  let rt_claude = borrowable_options(rt_stations, "ws/st1", [], Some("claude"), 0L, "en", station_prep=Some(fn(_s, _ov) { rt_prep }))
+  cbp_must(rt_claude.length() == 1 && cj_string(cj_at(rt_claude[0], "borrow"), "profile") == Some("r1"), "r1 still active for claude")
+}
+
+test "borrow_station_prep does not close empty_groups when custom make_lent returns empty or partial" {
+  let ov = cbp_parse(
+    #|{"sharing":true,"profiles":[{"id":"p1","name":"P1","runtime":"codex","runtimes":["codex"],"models":["m1","m2"]},{"id":"p2","name":"P2","runtime":"codex","runtimes":["codex"],"models":["m1","m2"]},{"id":"p3","name":"P3","runtime":"codex","runtimes":["codex"],"models":["m1","m2"]},{"id":"p4","name":"P4","runtime":"codex","runtimes":["codex"],"models":["m1","m2"]}]}
+  )
+  let stations = [cbp_st("st1", "Here", cbp_parse("{\"sharing\":true,\"profiles\":[]}")), cbp_st("st2", "Two", ov)]
+  let prep = make_borrow_station_prep(stations[1], ov, "en")
+  cbp_must(prep.key_groups.length() == 1 && prep.profiles.length() == 4, "4 profiles share 1 group")
+
+  // Empty return on p1 must not seal empty_groups for p2.
+  let seen_empty : Array[String] = []
+  let out_empty = borrowable_options(
+    stations,
+    "ws/st1",
+    [],
+    Some("codex"),
+    0L,
+    "en",
+    make_lent=Some(fn(_st : String, o : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
+      let pid = cj_string(p, "id").unwrap_or("")
+      seen_empty.push(pid + ":" + mn_join(fr, "+"))
+      if pid == "p1" {
+        []
+      } else {
+        station_models(cj_with(o, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(fr))])), 0L, "en", include_accounts=false, sort=false)
+      }
+    }),
+    station_prep=Some(fn(_s, _ov) { prep }),
+  )
+  cbp_must(out_empty.length() == 2, "p2 still lends both models after p1 returned empty")
+  cbp_must(cj_string(cj_at(out_empty[0], "borrow"), "profile") == Some("p2") && cj_string(cj_at(out_empty[1], "borrow"), "profile") == Some("p2"), "both lent from p2")
+  cbp_must(mn_join(seen_empty, ",") == "p1:m1+m2,p2:m1+m2", "p3 sets empty_groups and p4 skips without make_lent: " + mn_join(seen_empty, ","))
+
+  // Partial return on p1 (only m1) must leave m2 open for p2; then p3/p4 skip via empty_groups.
+  let seen_partial : Array[String] = []
+  let out_partial = borrowable_options(
+    stations,
+    "ws/st1",
+    [],
+    Some("codex"),
+    0L,
+    "en",
+    make_lent=Some(fn(_st : String, o : base_codec::Json, p : base_codec::Json, fr : Array[String]) -> Array[base_codec::Json] {
+      let pid = cj_string(p, "id").unwrap_or("")
+      seen_partial.push(pid + ":" + mn_join(fr, "+"))
+      let keep = if pid == "p1" { ["m1"] } else { fr }
+      station_models(cj_with(o, "profiles", base_codec::json_arr([cj_with(p, "models", ch_str_arr(keep))])), 0L, "en", include_accounts=false, sort=false)
+    }),
+    station_prep=Some(fn(_s, _ov) { prep }),
+  )
+  cbp_must(out_partial.length() == 2, "partial p1 + p2 lend both models")
+  let mut m1_p = ""
+  let mut m2_p = ""
+  for opt in out_partial {
+    if cj_string(opt, "model") == Some("m1") { m1_p = cj_string(cj_at(opt, "borrow"), "profile").unwrap_or("") }
+    if cj_string(opt, "model") == Some("m2") { m2_p = cj_string(cj_at(opt, "borrow"), "profile").unwrap_or("") }
+  }
+  cbp_must(m1_p == "p1" && m2_p == "p2", "m1 from p1 and m2 from p2: " + m1_p + "/" + m2_p)
+  cbp_must(mn_join(seen_partial, ",") == "p1:m1+m2,p2:m2", "p3 sets empty_groups and p4 skips without make_lent: " + mn_join(seen_partial, ","))
 }
 
 test "borrow_station_prep respects joined here and unique model_group encoding without delimiter collision" {

@@ -26,16 +26,22 @@ pub struct BorrowStationPrep {
   profiles : Array[BorrowProfilePrep]
 }
 
+let NOT_SHARING_BORROW_STATION_PREP : BorrowStationPrep = BorrowStationPrep::{
+  sharing: false,
+  mark: base_codec::Json::Null,
+  from_name: base_codec::Json::Null,
+  from_text: base_codec::Json::Null,
+  key_groups: [],
+  profiles: [],
+}
+
+pub fn not_sharing_borrow_station_prep() -> BorrowStationPrep {
+  NOT_SHARING_BORROW_STATION_PREP
+}
+
 pub fn make_borrow_station_prep(s : ChooseStation, ov : base_codec::Json, lang : String) -> BorrowStationPrep {
   if !cj_true(ov, "sharing") {
-    return BorrowStationPrep::{
-      sharing: false,
-      mark: base_codec::Json::Null,
-      from_name: base_codec::Json::Null,
-      from_text: base_codec::Json::Null,
-      key_groups: [],
-      profiles: [],
-    }
+    return NOT_SHARING_BORROW_STATION_PREP
   }
   let profiles : Array[BorrowProfilePrep] = []
   let key_groups : Array[BorrowModelGroup] = []

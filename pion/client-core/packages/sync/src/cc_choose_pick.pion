@@ -1104,6 +1104,15 @@ fn ClientCore::choose_borrow_station_prep(
   s : present::ChooseStation,
   ov : base_codec::Json,
 ) -> present::BorrowStationPrep {
+  if !present::cj_true(ov, "sharing") {
+    if self.choose.borrow_station_prep.contains(s.station) {
+      self.choose.borrow_station_prep.remove(s.station)
+    }
+    return present::not_sharing_borrow_station_prep()
+  }
+  if self.station_has_profile_edits(s.station) {
+    return present::make_borrow_station_prep(s, ov, self.lang)
+  }
   match self.choose.borrow_station_prep.get(s.station) {
     Some(c) if c.lang == self.lang && c.name == s.name && c.emoji == s.emoji && c.icon == s.icon && physical_equal(c.raw_ov, ov) =>
     return c.prep
@@ -1111,7 +1120,7 @@ fn ClientCore::choose_borrow_station_prep(
   }
   let prep = present::make_borrow_station_prep(s, ov, self.lang)
   if !self.choose.borrow_station_prep.contains(s.station) && self.choose.borrow_station_prep.length() >= CHOOSE_BORROW_PREP_CAP {
-    self.choose.borrow_station_prep.clear()
+    return prep
   }
   self.choose.borrow_station_prep.set(s.station, ChooseBorrowStationPrep::{
     lang: self.lang,
