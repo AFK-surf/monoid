@@ -87,9 +87,11 @@ struct Lending {
   lent_said : Map[String,Int64]
   // Monotonic `ask_tok` of the newest `share.lend` `Ok` written to disk per share (guards late `already_replied` replies).
   latest_lend_ok_tok : Map[String,Int64]
+  // Watermark `self.next` set by non-withdrawal slot refusals: blocks older in-flight `Ok` without invalidating `Withdrawn` cleanup.
+  min_ok_tok : Map[String,Int64]
 }
 
-fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,keep_refused:Map::new(),gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new(),pre_renew_held:false,lent_said:Map::new(),latest_lend_ok_tok:Map::new()} }
+fn Lending::new() -> Lending { Lending::{mar:[],mar_due:-1L,mar_retry:Map::new(),waiting:[],borrow_waiting:[],renewing:Map::new(),events:None,keep_at:-1L,keep_refused:Map::new(),gens:Map::new(),lent_active:Map::new(),pre_renew_due:-1L,pre_renew_retry:Map::new(),pre_renew_held:false,lent_said:Map::new(),latest_lend_ok_tok:Map::new(),min_ok_tok:Map::new()} }
 
 fn Lending::delay(self : Lending, now : Int64) -> Int64 {
   let mut best = if self.mar_due < 0L { -1L } else if self.mar_due > now { self.mar_due-now } else { 0L }
@@ -529,7 +531,15 @@ fn Sharing::lend_stands(self : Sharing, id : String, host : String, gen : Int) -
   }
 }
 
-fn Sharing::bump_lend(self : Sharing, id : String) -> Unit { self.lending.gens.set(id,self.lending.gens.get(id).unwrap_or(0) + 1) }
+fn Sharing::bump_lend(self : Sharing, id : String) -> Unit {
+  self.lending.gens.set(id,self.lending.gens.get(id).unwrap_or(0) + 1)
+  let _ = self.lending.min_ok_tok.remove(id)
+}
+
+fn Sharing::invalidate_inflight_lend_ok(self : Sharing, share_id : String) -> Unit {
+  let cur = self.lending.min_ok_tok.get(share_id).unwrap_or(0L)
+  if self.next > cur { self.lending.min_ok_tok.set(share_id, self.next) }
+}
 
 // The workspace a lend is asked in ("": none fits): `ws` where it is named, else the first of this station's
 // workspaces, its home one first, that the copy serves and its host is in.
@@ -549,6 +559,11 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
   let now = sh_now(w)
   match result {
     Ok(a) => {
+      let min_ok = self.lending.min_ok_tok.get(share).unwrap_or(0L)
+      if min_ok > 0L && ask_tok <= min_ok {
+        if !already_replied { to.tell(Err(self.not_lent(w))) }
+        return
+      }
       if already_replied && (self.state.unclean.contains(share) || ask_tok < self.lending.latest_lend_ok_tok.get(share).unwrap_or(0L)) { return }
       let note_ok = fn() -> Unit {
         let prev = self.lending.latest_lend_ok_tok.get(share).unwrap_or(0L)

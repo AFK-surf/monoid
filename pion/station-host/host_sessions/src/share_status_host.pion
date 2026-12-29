@@ -657,7 +657,7 @@ fn Borrowing::ready_resumes(self : Borrowing) -> Array[String] {
   let ready : Array[String] = []
   for entry in self.parked {
     let (k, _) = entry
-    if self.lent.contains(k) && !ready.contains(k) { ready.push(k) }
+    if (self.lent.contains(k) || (self.lent_woken.contains(k) && !self.asking(k) && !self.copilot_asking.contains(k))) && !ready.contains(k) { ready.push(k) }
   }
   ready
 }

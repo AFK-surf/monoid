@@ -524,7 +524,10 @@ fn ready_login_starts(owner : TurnOwner, local : Option[String]) -> Array[String
     let profile = text_column(row, "profile")
     match local {
       Some(id) => if profile == id { keys.push(k) }
-      None => if owner.borrow.lent.contains(lend_key(profile, text_column(row, "ws"))) { keys.push(k) }
+      None => {
+        let lk = lend_key(profile, text_column(row, "ws"))
+        if owner.borrow.lent.contains(lk) || (owner.borrow.lent_woken.contains(lk) && !owner.borrow.asking(lk) && !owner.borrow.copilot_asking.contains(lk)) { keys.push(k) }
+      }
     }
   }
   keys
@@ -535,8 +538,11 @@ fn ready_login_starts(owner : TurnOwner, local : Option[String]) -> Array[String
 // (`settle`, as runner_copies.pion `handle_runner_ready`'s).
 fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, profile : Option[String], settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit) -> Unit {
   if owner.leaving() { return }
+  let woken_lks : Array[String] = []
   for key in ready_login_starts(owner, profile) {
     let st = match owner.failover.login_starts.get(key) { Some(start) => start; None => continue }
+    let lk = lend_key(text_column(st.row, "profile"), text_column(st.row, "ws"))
+    if !woken_lks.contains(lk) { woken_lks.push(lk) }
     let _ = owner.failover.login_starts.remove(key)
     let cur = match owner.active.get(key) { Some(r) if r.turn == st.turn && r.opening => r; _ => continue }
     if host_runtime::cancelled(cur.stop) { cur.input.release(w); settle(s, key, st.turn, None, TurnFailKind::Other); continue }
@@ -545,6 +551,11 @@ fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
       Ok(_) => ()
       // (a sign-in that cannot be made current is a login over here: rechecked and gone on from, as on another runtime)
       Err(err) => settle(s, key, st.turn, Some(err), if failure[0] is TurnFailKind::RuntimeMissing(_) { failure[0] } else if is_open_auth_error(err) { TurnFailKind::Auth } else { TurnFailKind::Other })
+    }
+  }
+  for lk in woken_lks {
+    if !owner.borrow.asking(lk) && !owner.borrow.copilot_asking.contains(lk) && !has_loan_waiter(owner, lk) {
+      let _ = owner.borrow.lent_woken.remove(lk)
     }
   }
 }
@@ -726,6 +737,9 @@ fn replay_parked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
     // (the station's own try came due and was let go of while this waited)
     keep_own_try(db, owner, parked_key(p))
   }, db=Some(db))
+  if !owner.borrow.asking(profile) && !owner.borrow.copilot_asking.contains(profile) && !has_loan_waiter(owner, profile) {
+    let _ = owner.borrow.lent_woken.remove(profile)
+  }
 }
 
 // `replay_parked`'s order: each kept for `profile` asked again by `ask` (its entry), the place its session held let go

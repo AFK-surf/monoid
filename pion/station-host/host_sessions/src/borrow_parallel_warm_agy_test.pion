@@ -853,7 +853,7 @@ test "warm agy cross-mechanism: cached/cancelled/in-flight sibling lend cannot b
   let (neg_sent, neg_slot) = bpwa_cross_run(w, "neg", "this station does not share that", "clean")
   debug_assert(!neg_sent && neg_slot == "this station does not share that", "clean refusal must not launch")
 
-  // Unit check: drain_slots Err converts cached Ok to synthetic Err(e) (preserving real Err and sibling profiles); confirmed slotClaim clears only synthetic Err.
+  // Unit check: drain_slots Err removes cached Ok and sets lent_woken (preserving real Err and sibling profiles); confirmed slotClaim never touches lent or lent_woken.
   let b = Borrowing::new(None)
   b.lent.set(lend_key("ag", "W1"), Ok("tok-w1"))
   b.lent_expiry.set(lend_key("ag", "W1"), 100L)
@@ -870,21 +870,16 @@ test "warm agy cross-mechanism: cached/cancelled/in-flight sibling lend cannot b
   b.lent_at.set(lend_key("ag2", "W1"), 60L)
   b.lent_waited.set(lend_key("ag2", "W1"), 20L)
   let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
-  b.slot_asking.set("s1", ("ag", ch))
-  debug_assert(ch.send(Err("this station does not share that")), "send err")
-  debug_assert(b.drain_slots(100L), "drain err")
-  debug_assert(b.lent.get(lend_key("ag", "W1")) is Some(Err("this station does not share that")) && b.slot_err_lent.contains(lend_key("ag", "W1")) && !b.lent_expiry.contains(lend_key("ag", "W1")) && !b.lent_waited.contains(lend_key("ag", "W1")) && b.lent_at.get(lend_key("ag", "W1")) == Some(100L), "ag W1 converted to synthetic Err")
-  debug_assert(b.lent.get(lend_key("ag", "")) is Some(Err("this station does not share that")) && b.slot_err_lent.contains(lend_key("ag", "")), "ag empty ws converted to synthetic Err")
-  debug_assert(b.lent.get(lend_key("ag", "KEEPERR")) is Some(Err("real lend err")) && !b.slot_err_lent.contains(lend_key("ag", "KEEPERR")), "real Err preserved")
-  debug_assert(b.lent.get(lend_key("ag2", "W1")) is Some(Ok("keep-other")) && b.lent_expiry.get(lend_key("ag2", "W1")) == Some(200L), "sibling profile ag2 preserved")
   let ch_ok : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
-  b.slot_asking.set("s2", ("ag", ch_ok))
-  debug_assert(ch_ok.send(Ok("{\"ok\":true}")), "send confirmed grant")
-  debug_assert(b.drain_slots(120L), "drain confirmed grant")
-  debug_assert(!b.lent.contains(lend_key("ag", "W1")) && !b.slot_err_lent.contains(lend_key("ag", "W1")), "synthetic ag W1 cleared on recovery")
-  debug_assert(!b.lent.contains(lend_key("ag", "")) && !b.slot_err_lent.contains(lend_key("ag", "")), "synthetic ag empty ws cleared on recovery")
-  debug_assert(b.lent.get(lend_key("ag", "KEEPERR")) is Some(Err("real lend err")), "real Err still preserved on recovery")
-  debug_assert(b.lent.get(lend_key("ag2", "W1")) is Some(Ok("keep-other")), "sibling profile ag2 still preserved on recovery")
+  b.slot_asking.set("s1", ("ag", ch))
+  b.slot_asking.set("s3", ("ag", ch_ok))
+  debug_assert(ch.send(Err("this station does not share that")), "send err")
+  debug_assert(ch_ok.send(Ok("{\"ok\":true}")), "send same-batch confirmed grant")
+  debug_assert(b.drain_slots(100L), "drain err + ok")
+  debug_assert(!b.lent.contains(lend_key("ag", "W1")) && b.lent_woken.contains(lend_key("ag", "W1")) && !b.lent_expiry.contains(lend_key("ag", "W1")) && !b.lent_at.contains(lend_key("ag", "W1")) && !b.lent_waited.contains(lend_key("ag", "W1")), "ag W1 invalidated and marked lent_woken")
+  debug_assert(!b.lent.contains(lend_key("ag", "")) && b.lent_woken.contains(lend_key("ag", "")), "ag empty ws invalidated and marked lent_woken")
+  debug_assert(b.lent.get(lend_key("ag", "KEEPERR")) is Some(Err("real lend err")) && !b.lent_woken.contains(lend_key("ag", "KEEPERR")), "real Err preserved without lent_woken")
+  debug_assert(b.lent.get(lend_key("ag2", "W1")) is Some(Ok("keep-other")) && b.lent_expiry.get(lend_key("ag2", "W1")) == Some(200L) && !b.lent_woken.contains(lend_key("ag2", "W1")), "sibling profile ag2 preserved")
 }
 
 fn bpwa_batch_run(w : World, name : String, opening : Bool, lend_ok : Bool) -> Unit {
@@ -902,6 +897,7 @@ fn bpwa_batch_run(w : World, name : String, opening : Bool, lend_ok : Bool) -> U
   scope(w, fn(s : Scope) -> Unit {
     let plane = host_mesh::PlaneInbox::new()
     let ready : Channel[Bool] = Channel::new(1)
+    let lend_calls : Channel[Bool] = Channel::new(8)
     spawn(s, fn() -> Unit {
       let mut announced = false
       while true {
@@ -916,6 +912,7 @@ fn bpwa_batch_run(w : World, name : String, opening : Bool, lend_ok : Bool) -> U
             if method == "share.slotClaim" {
               reply.tell_refused(refuse)
             } else if method == "share.lend" {
+              let _ = lend_calls.try_send(true)
               if lend_ok {
                 reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
                   ("runtime", base_codec::json_str("agy")),
@@ -939,6 +936,7 @@ fn bpwa_batch_run(w : World, name : String, opening : Bool, lend_ok : Bool) -> U
     let owner = TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: None }
     debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), name + ": share ready")
     let (door, _) = br_make_door(dir)
+    let k2_boxes : Array[host_runtime::Mailbox[WarmTurn]] = []
     wire_failover_profile_hooks(db, owner, door)
     if opening {
       let (_, old) = bpwa_make_warm_agy(w, db, owner, k2, BPWA_PROF, clock_now_ms(w) + 3600000L)
@@ -948,7 +946,7 @@ fn bpwa_batch_run(w : World, name : String, opening : Bool, lend_ok : Bool) -> U
       debug_assert(owner.failover.login_starts.contains(k2) && owner.borrow.slot_held.contains(k2), name + ": holding slot")
       debug_assert(old.try_recv() is Ok(Some(_)), name + ": consume parked sentinel")
     } else {
-      if lend_ok { let _ = bpwa_make_warm_agy(w, db, owner, k2, BPWA_PROF, clock_now_ms(w) + 3600000L) }
+      if lend_ok { let (_, b2) = bpwa_make_warm_agy(w, db, owner, k2, BPWA_PROF, clock_now_ms(w) + 3600000L); k2_boxes.push(b2) }
       debug_assert(retry_failed(w, s, engine, db, owner, k2, bpr_body(2L)).is_ok(), name + ": manual retry")
       debug_assert(owner.failover.login_holds.contains(k2) && owner.borrow.parked.length() == 1, name + ": parked manual retry")
     }
@@ -976,8 +974,17 @@ fn bpwa_batch_run(w : World, name : String, opening : Bool, lend_ok : Bool) -> U
         warm_lent(w, s, db, owner)
       }
     }
-    debug_assert(!owner.failover.login_holds.contains(k2) && !owner.failover.login_starts.contains(k2), name + ": s2 woken and settled")
-    debug_assert(!owner.active.contains(k2) && int_column(bpwa_srow(db, k2), "running") == 0L && !owner.borrow.slot_held.contains(k2), name + ": s2 ended cleanly, not stranded")
+    debug_assert(!owner.failover.login_holds.contains(k2) && !owner.failover.login_starts.contains(k2) && owner.borrow.parked.length() == 0, name + ": s2 woken and settled")
+    debug_assert(!owner.borrow.lent_woken.contains(bpwa_loan()), name + ": lent_woken cleaned up")
+    if !opening && lend_ok {
+      let mut lc = 0
+      while lend_calls.try_recv() is Ok(Some(_)) { lc += 1 }
+      debug_assert(lc >= 2, name + ": invalidated Ok forces a fresh share.lend instead of reusing cached Ok")
+      debug_assert(k2_boxes.length() == 1 && k2_boxes[0].try_recv() is Ok(Some(_)), name + ": s2 restarted on warm box after fresh Ok")
+      debug_assert(owner.active.contains(k2) && !owner.borrow.slot_held.contains(k2), name + ": s2 running without holding refused slot")
+    } else {
+      debug_assert(!owner.active.contains(k2) && int_column(bpwa_srow(db, k2), "running") == 0L && !owner.borrow.slot_held.contains(k2), name + ": s2 ended cleanly, not stranded")
+    }
     if opening { debug_assert(ended.length() == 1, name + ": opening s2 settled once") }
     let s1_last = bpwa_last_turn(db, key)
     debug_assert(!owner.active.contains(key) && !box.waiting() && bpwa_turn_count(db, key) == before + 1L && text_column(s1_last, "outcome") == "failed" && text_column(s1_last, "detail").contains(refuse), name + ": s1 reached failed terminal with refusal")
@@ -990,9 +997,328 @@ fn bpwa_batch_run(w : World, name : String, opening : Bool, lend_ok : Bool) -> U
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "warm agy same-batch refusal: parked manual retry and post-SQLite login_starts wake and settle on Err and converted Ok" (w : World) {
+test "warm agy same-batch refusal: parked manual retry and post-SQLite login_starts wake on Err and invalidated Ok (lent_woken)" (w : World) {
   bpwa_batch_run(w, "manual-err", false, false)
   bpwa_batch_run(w, "opening-err", true, false)
   bpwa_batch_run(w, "manual-ok", false, true)
   bpwa_batch_run(w, "opening-ok", true, true)
+}
+
+fn bpwa_triplet_run(w : World, opening : Bool, same : Bool, denied_first : Bool, good : Bool, refuse : String) -> Unit {
+  station_sys::set_world(w)
+  let key = "s1"
+  let k2 = "s2"
+  let third = "s3"
+  let tag = "tri-" + opening.to_string() + "-" + same.to_string() + "-" + denied_first.to_string() + "-" + good.to_string()
+  let (dir, engine, db) = bpwa_station(tag, [key, k2, third])
+  debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-ag\":{\"host\":\"peer\",\"workspace\":\"" + BPWA_WS + "\"}}}").to_bytes(), 384, sync=false), tag + ": share state")
+  debug_assert(db.run("UPDATE turns SET profile='ag',outcome='done',detail=NULL WHERE session_key='s1'", []).is_ok(), tag + ": s1 done")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','2.1','person','lin@example.com','next msg',30)", []).is_ok(), tag + ": s1 entry")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,2,'s1')", []).is_ok(), tag + ": s1 delivery")
+  debug_assert(db.run("UPDATE turns SET profile='ag' WHERE session_key='s2'", []).is_ok(), tag + ": s2 profile")
+  debug_assert(db.run("UPDATE turns SET profile='ag',outcome='done',detail=NULL WHERE session_key='s3'", []).is_ok(), tag + ": s3 done")
+  debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(3,2,'message','3.1','person','lin@example.com','third msg',31)", []).is_ok(), tag + ": s3 entry")
+  debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(3,2,'s3')", []).is_ok(), tag + ": s3 delivery")
+  let before = bpwa_turn_count(db, key)
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let requests : Channel[(String, host_mesh::Reply)] = Channel::new(4)
+    let ready : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let mut announced = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            let roster = "{\"current\":true,\"station\":\"station-b\",\"home\":\"" + BPWA_WS + "\",\"workspaces\":[{\"workspace\":\"" + BPWA_WS + "\",\"stations\":[\"station-b\",\"peer\"]}]}"
+            reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(roster) { Ok(j) => j; Err(e) => panic(e) }, None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+            let method = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method")
+            if method == "share.slotClaim" {
+              let req = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+              let _ = requests.send((field(req, "session"), reply))
+            } else if method == "share.lend" {
+              if good {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+                  ("runtime", base_codec::json_str("agy")),
+                  ("token", base_codec::json_obj([("access_token", base_codec::json_str("demo")), ("expiry", base_codec::json_str("2099-01-01T00:00:00.000Z"))])),
+                  ("expiresAt", base_codec::json_int64(4070908800000L)),
+                ]), None)))
+              } else {
+                reply.tell_refused(refuse)
+              }
+            } else if method == "share.version" && !announced {
+              announced = true
+              let _ = ready.send(true)
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    let base = wt_test_owner(dir)
+    let owner = TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: None }
+    debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), tag + ": share ready")
+    let (door, _) = br_make_door(dir)
+    wire_failover_profile_hooks(db, owner, door)
+    if opening {
+      let (_, old) = bpwa_make_warm_agy(w, db, owner, k2, BPWA_PROF, clock_now_ms(w) + 3600000L)
+      debug_assert(old.send(bpwa_dummy_warm_turn(owner, k2)), tag + ": full warm box")
+      owner.borrow.slot_ready.set(k2, (BPWA_PROF, Ok("{\"ok\":true}")))
+      debug_assert(resume_turn(w, s, engine, db, owner, bpwa_srow(db, k2), k2, 2L, "go").is_ok(), tag + ": warm resume")
+      debug_assert(owner.failover.login_starts.contains(k2) && owner.borrow.slot_held.contains(k2), tag + ": holding slot")
+      debug_assert(old.try_recv() is Ok(Some(_)), tag + ": consume parked sentinel")
+    } else {
+      if good { let _ = bpwa_make_warm_agy(w, db, owner, k2, BPWA_PROF, clock_now_ms(w) + 3600000L) }
+      debug_assert(retry_failed(w, s, engine, db, owner, k2, bpr_body(2L)).is_ok(), tag + ": manual retry")
+      debug_assert(owner.failover.login_holds.contains(k2) && owner.borrow.parked.length() == 1, tag + ": parked retry")
+    }
+    let lr = match owner.borrow.replies.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(tag + ": no s2 loan") }
+    debug_assert(lr.result.is_ok() == good && bpwa_lend_asks(owner) == 1 && owner.active[k2].opening, tag + ": s2 loan matches")
+    let (_, box) = bpwa_make_warm_agy(w, db, owner, key, BPWA_PROF, clock_now_ms(w) + 3600000L)
+    let (_, box3) = bpwa_make_warm_agy(w, db, owner, third, BPWA_PROF, clock_now_ms(w) + 3600000L)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": dual delivery")
+    let pending : Map[String, host_mesh::Reply] = Map::new()
+    for _ in 0..<2 {
+      match requests.recv_timeout(10000L) {
+        Ok(Some((id, r))) => pending.set(id, r)
+        _ => panic(tag + ": missing claim")
+      }
+    }
+    let order : Array[String] = []
+    for id in owner.borrow.slot_asking.keys() { order.push(id) }
+    debug_assert(order.length() == 2 && pending.contains(key) && pending.contains(third), tag + ": two claims")
+    let bad = if denied_first { order[0] } else { order[1] }
+    let yes = if denied_first { order[1] } else { order[0] }
+    pending[bad].tell_refused(refuse)
+    let (_, ch) = owner.borrow.slot_asking[bad]
+    let slot = match ch.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(tag + ": no refusal") }
+    pending[yes].tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+    let (_, ch3) = owner.borrow.slot_asking[yes]
+    let grant = match ch3.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(tag + ": no grant") }
+    let settle = fn(group : Scope, k : String, t : String, err : Option[String], fk : TurnFailKind) -> Unit {
+      let _ = actor_handle_ended_with(Some(w), Some(group), engine, db, owner, k, t, err, owner.data, owner.wall_ms(w), owner.mono_ms(), fail_kind=fk,
+        on_stopping=fn(_o : Option[Scope], _run : Running) -> Unit { () },
+        on_finished=fn(_o : Option[Scope]) -> Unit { () })
+    }
+    debug_assert(owner.borrow.replies.try_send(lr) && ch.send(slot), tag + ": requeue loan + refusal")
+    if same { debug_assert(ch3.send(grant), tag + ": requeue grant") }
+    for i in 0..<4 {
+      if i > 0 && owner.borrow.asking(bpwa_loan()) {
+        let extra = match owner.borrow.replies.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(tag + ": no follow-up loan") }
+        debug_assert(owner.borrow.replies.try_send(extra), tag + ": preserve follow-up loan")
+      }
+      if i == 1 && !same { debug_assert(ch3.send(grant), tag + ": grant next wake") }
+      drain_waiting_login_starts(w, s, owner, settle, db=Some(db))
+      if drain_borrow_wake(w, s, engine, db, owner, door, fn() -> Unit { () }) {
+        resume_login_starts(w, s, engine, db, owner, None, settle)
+        settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver pending")
+        warm_lent(w, s, db, owner)
+      }
+    }
+    let stranded = owner.active.contains(k2) && owner.active[k2].opening && !owner.borrow.asking(bpwa_loan()) && !owner.borrow.lent.contains(bpwa_loan()) && (owner.failover.login_holds.contains(k2) || owner.failover.login_starts.contains(k2))
+    debug_assert(!stranded, tag + ": s2 must not be stranded")
+    let bad_last = bpwa_last_turn(db, bad)
+    debug_assert(!owner.active.contains(bad) && bpwa_turn_count(db, bad) == before + 1L && text_column(bad_last, "outcome") == "failed" && text_column(bad_last, "detail").contains(refuse), tag + ": refused sibling failed cleanly")
+    debug_assert(owner.active.contains(yes) && bpwa_turn_count(db, yes) == before + 1L && owner.borrow.slot_held.contains(yes), tag + ": granted sibling started once")
+    let (badbox, goodbox) = if bad == key { (box, box3) } else { (box3, box) }
+    debug_assert(badbox.try_recv().is_err() && goodbox.try_recv() is Ok(Some(_)) && goodbox.try_recv().is_err(), tag + ": single warm delivery to granted sibling")
+    debug_assert(!owner.borrow.lent_woken.contains(bpwa_loan()), tag + ": lent_woken cleaned up")
+    unwire_failover_profile_hooks(owner, door)
+    host_runtime::cancel(owner.runners_stop)
+    share.stop()
+    plane.input.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "warm agy three-session matrix: lent_woken decouples slot refusal from sibling affirmative grant" (w : World) {
+  let why = "this profile is disabled on its host"
+  for opening in [false, true] {
+    for same in [false, true] {
+      for denied_first in [false, true] {
+        for good in [false, true] {
+          bpwa_triplet_run(w, opening, same, denied_first, good, why)
+        }
+      }
+    }
+  }
+}
+
+fn bpwa_pair_run(w : World, denial : Bool, good : Bool) -> Unit {
+  let refuse = "this profile is disabled on its host"
+  station_sys::set_world(w)
+  let key = "s1"
+  let k2 = "s2"
+  let tag = "pair-" + denial.to_string() + "-" + good.to_string()
+  let (dir, engine, db) = bpwa_station(tag, [key, k2, "s3"])
+  debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-ag\":{\"host\":\"peer\",\"workspace\":\"" + BPWA_WS + "\"}}}").to_bytes(), 384, sync=false), tag + ": share state")
+  debug_assert(db.run("UPDATE turns SET profile='ag',outcome='done',detail=NULL WHERE session_key='s1'", []).is_ok(), tag + ": s1 done")
+  if denial {
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','2.1','person','lin@example.com','next msg',30)", []).is_ok(), tag + ": s1 entry")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,2,'s1')", []).is_ok(), tag + ": s1 delivery")
+  }
+  debug_assert(db.run("UPDATE turns SET profile='ag' WHERE session_key IN ('s2','s3')", []).is_ok(), tag + ": s2/s3 profile")
+  let before = bpwa_turn_count(db, key)
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let mut announced = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            let roster = "{\"current\":true,\"station\":\"station-b\",\"home\":\"" + BPWA_WS + "\",\"workspaces\":[{\"workspace\":\"" + BPWA_WS + "\",\"stations\":[\"station-b\",\"peer\"]}]}"
+            reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(roster) { Ok(j) => j; Err(e) => panic(e) }, None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+            let method = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method")
+            if method == "share.slotClaim" {
+              let id = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, "session")
+              if id == "s2" {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+              } else {
+                reply.tell_refused(refuse)
+              }
+            } else if method == "share.lend" {
+              if good {
+                reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+                  ("runtime", base_codec::json_str("agy")),
+                  ("token", base_codec::json_obj([("access_token", base_codec::json_str("demo")), ("expiry", base_codec::json_str("2099-01-01T00:00:00.000Z"))])),
+                  ("expiresAt", base_codec::json_int64(4070908800000L)),
+                ]), None)))
+              } else {
+                reply.tell_refused(refuse)
+              }
+            } else if method == "share.version" && !announced {
+              announced = true
+              let _ = ready.send(true)
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    let base = wt_test_owner(dir)
+    let owner = TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: None }
+    debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), tag + ": share ready")
+    let (door, _) = br_make_door(dir)
+    wire_failover_profile_hooks(db, owner, door)
+    let (_, old) = bpwa_make_warm_agy(w, db, owner, k2, BPWA_PROF, clock_now_ms(w) + 3600000L)
+    debug_assert(old.send(bpwa_dummy_warm_turn(owner, k2)), tag + ": full warm box")
+    debug_assert(owner.borrow.waits_slot(w, owner, k2, BPWA_PROF, false, ws=BPWA_WS), tag + ": s2 claim")
+    let (_, ch2) = owner.borrow.slot_asking[k2]
+    let sr2 = match ch2.recv_timeout(10000L) { Ok(Some(v)) => v; _ => panic(tag + ": no s2 slot") }
+    debug_assert(ch2.send(sr2) && owner.borrow.drain_slots(clock_now_ms(w)), tag + ": drain s2 slot")
+    debug_assert(resume_turn(w, s, engine, db, owner, bpwa_srow(db, k2), k2, 2L, "go").is_ok(), tag + ": s2 resume")
+    debug_assert(old.try_recv() is Ok(Some(_)), tag + ": consume sentinel")
+    let lr = match owner.borrow.replies.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(tag + ": no loan") }
+    if good { let _ = bpwa_make_warm_agy(w, db, owner, "s3", BPWA_PROF, clock_now_ms(w) + 3600000L) }
+    debug_assert(retry_failed(w, s, engine, db, owner, "s3", bpr_body(3L)).is_ok(), tag + ": s3 retry")
+    let (_, box) = bpwa_make_warm_agy(w, db, owner, key, BPWA_PROF, clock_now_ms(w) + 3600000L)
+    if denial {
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && owner.borrow.slot_asking.contains(key), tag + ": s1 claim")
+      let (_, ch) = owner.borrow.slot_asking[key]
+      let slot = match ch.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(tag + ": no s1 refusal") }
+      debug_assert(ch.send(slot), tag + ": requeue s1 refusal")
+    }
+    let settle = fn(group : Scope, k : String, t : String, err : Option[String], fk : TurnFailKind) -> Unit {
+      let _ = actor_handle_ended_with(Some(w), Some(group), engine, db, owner, k, t, err, owner.data, owner.wall_ms(w), owner.mono_ms(), fail_kind=fk,
+        on_stopping=fn(_o : Option[Scope], _run : Running) -> Unit { () },
+        on_finished=fn(_o : Option[Scope]) -> Unit { () })
+    }
+    debug_assert(owner.borrow.replies.try_send(lr), tag + ": requeue loan")
+    for i in 0..<4 {
+      if i > 0 && owner.borrow.asking(bpwa_loan()) {
+        let extra = match owner.borrow.replies.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(tag + ": no follow-up loan") }
+        debug_assert(owner.borrow.replies.try_send(extra), tag + ": requeue follow-up loan")
+      }
+      drain_waiting_login_starts(w, s, owner, settle, db=Some(db))
+      if drain_borrow_wake(w, s, engine, db, owner, door, fn() -> Unit { () }) {
+        resume_login_starts(w, s, engine, db, owner, None, settle)
+        settle_borrowed_failover_waiters(Some(w), Some(s), engine, db, owner, owner.wall_ms(w))
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver pending")
+        warm_lent(w, s, db, owner)
+      }
+    }
+    let stranded = owner.active.contains(k2) && owner.active[k2].opening && !owner.borrow.asking(bpwa_loan()) && !owner.borrow.lent.contains(bpwa_loan()) && (owner.failover.login_holds.contains(k2) || owner.failover.login_starts.contains(k2))
+    debug_assert(!stranded, tag + ": s2 must not be stranded when s3 consumes shared lend")
+    if denial {
+      debug_assert(!owner.active.contains(key) && !box.waiting() && bpwa_turn_count(db, key) == before + 1L && text_column(bpwa_last_turn(db, key), "outcome") == "failed", tag + ": s1 failed cleanly")
+    }
+    debug_assert(!owner.borrow.lent_woken.contains(bpwa_loan()), tag + ": lent_woken cleaned up")
+    unwire_failover_profile_hooks(owner, door)
+    host_runtime::cancel(owner.runners_stop)
+    share.stop()
+    plane.input.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "warm agy cross-queue pair: login_starts wakes after parked retry consumes shared lend" (w : World) {
+  bpwa_pair_run(w, false, true)
+  bpwa_pair_run(w, false, false)
+  bpwa_pair_run(w, true, true)
+}
+
+test "warm agy try_resume_turn preserves explicit slot refusal error instead of masking with account lease" (w : World) {
+  station_sys::set_world(w)
+  let key = "s1"
+  let (dir, engine, db) = bpwa_station("resume-refusal", [key])
+  debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-ag\":{\"host\":\"peer\",\"workspace\":\"" + BPWA_WS + "\"}}}").to_bytes(), 384, sync=false), "share state")
+  debug_assert(db.run("UPDATE turns SET profile='ag',outcome='done',detail=NULL WHERE session_key='s1'", []).is_ok(), "done turn")
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let mut announced = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            let roster = "{\"current\":true,\"station\":\"station-b\",\"home\":\"" + BPWA_WS + "\",\"workspaces\":[{\"workspace\":\"" + BPWA_WS + "\",\"stations\":[\"station-b\",\"peer\"]}]}"
+            reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(roster) { Ok(j) => j; Err(e) => panic(e) }, None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+            let method = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method")
+            if method == "share.slotClaim" { reply.tell_refused("this station does not share that") }
+            else if method == "share.lend" { reply.tell_refused("this station does not share that") }
+            else if method == "share.version" && !announced { announced = true; let _ = ready.send(true) }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    let base = wt_test_owner(dir)
+    let owner = TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: None }
+    debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), "share ready")
+    for hot in [false, true] {
+      if hot { let _ = bpwa_make_warm_agy(w, db, owner, key, BPWA_PROF, clock_now_ms(w) + 3600000L) }
+      let r = bpwa_srow(db, key)
+      debug_assert(resume_turn(w, s, engine, db, owner, r, key, 1L, "go on") is Ok(ResumeTurnOutcome::Waiting), "resume queued")
+      let (_, ch) = owner.borrow.slot_asking[key]
+      let slot = match ch.recv_timeout(10000L) { Ok(Some(v)) => v; _ => panic("no slot reply") }
+      if !hot {
+        let lr = match owner.borrow.replies.recv_timeout(10000L) { Ok(Some(v)) => v; _ => panic("no lend reply") }
+        debug_assert(owner.borrow.replies.try_send(lr), "requeue lend")
+      }
+      debug_assert(ch.send(slot) && owner.borrow.drain(w), "drain slot")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver resume")
+      let note = match db.first("SELECT text FROM entries WHERE thread=1 AND author_kind='station' ORDER BY n DESC LIMIT 1", []) { Ok(Some(nr)) => text_column(nr, "text"); _ => "" }
+      debug_assert(note.contains("this station does not share that") && !note.contains("borrowed session needs an account lease"), "hot=" + hot.to_string() + ": unexpected note=" + note)
+    }
+    host_runtime::cancel(owner.runners_stop)
+    share.stop()
+    plane.input.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

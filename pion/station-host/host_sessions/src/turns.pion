@@ -1378,6 +1378,20 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     if !fail_on_plan_err && !skip_warm_agy && owner.borrow.waits(w, owner, profile, rt, ws, local=false) && park_for_loan(owner, profile, ws, key, "", park_work) { return Ok(ResumeTurnOutcome::Waiting) }
   }
   // Preflight launch plan before writing SQLite so fail-before-spawn never fabricates a turn row.
+  let slot_prof = text_column(srow, "profile")
+  if borrows_login(profile_entry_json(w, owner.data, slot_prof), for_slot=true) && owner.borrow.slot_ready.get(key) is Some((p, Err(_))) && p == slot_prof {
+    match owner.borrow.take_slot(key, slot_prof) {
+      Err(err) => if fail_on_plan_err {
+        return Err((500, err))
+      } else {
+        return match post_retry_failure_notice_checked(w, db, key, thread, err, settle_action~, language=Some(host_upkeep::config_lang(w, owner.data)), failed_turn~) {
+          Ok(()) => Ok(ResumeTurnOutcome::TerminalNotice)
+          Err(db_err) => Err((500, "retry failure notice persist failed: " + db_err))
+        }
+      }
+      Ok(_) => ()
+    }
+  }
   let login_init : (Option[String], Bool) = if skip_warm_agy {
     (None, true)
   } else {

@@ -650,12 +650,12 @@ fn Sharing::renew_borrowed_slots_for_host(self : Sharing, host : String, empty~ 
 let SLOT_LEGACY : String = "{\"ok\":true,\"fallback\":true,\"unsupported\":true}"
 
 fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String, session : String, force : Bool, reply : host_runtime::WaitChan[Result[String, String]], ws~ : String = "", group~ : String = "") -> Unit {
-  let (host, share_id, policy) = match profile_by_id_disk(self.data, profile_id) {
+  let (host, share_id, policy, serves) = match profile_by_id_disk(self.data, profile_id) {
     Some(p) if borrowed_profile(p) && (subscription(p) || jstr(p,"modelPolicy") == "allowlist") => {
       let s = jget(p, "share")
       let h = jstr(s, "host")
       let id = jstr(s, "id")
-      if h != "" && id != "" { (h, id, policy_fingerprint(p)) } else { let _ = reply.send(Ok("{\"ok\":true,\"fallback\":true}")); self.wake_sessions(); return }
+      if h != "" && id != "" { (h, id, policy_fingerprint(p), json_strings(jget(s, "workspaces"))) } else { let _ = reply.send(Ok("{\"ok\":true,\"fallback\":true}")); self.wake_sessions(); return }
     }
     _ => { let _ = reply.send(Ok("{\"ok\":true,\"fallback\":true}")); self.wake_sessions(); return }
   }
@@ -697,6 +697,9 @@ fn Sharing::claim_borrowed_slot(self : Sharing, now : Int64, profile_id : String
         return
       }
     }
+  } else {
+    let at = lend_workspace(ws, self.rosters, serves, self.rosters.of.get(host).unwrap_or([]))
+    if at != "" { target_ws = Some(at) } else if ws != "" { target_ws = Some(ws) }
   }
   self.next += 1L
   let tok = self.next
@@ -871,10 +874,10 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
         self.slots.unsupported_hosts.set(p.host, true)
       } else if !unreached && e == NOT_SHARED {
         let _ = self.checked.remove(p.share_id)
-        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.bump_lend(p.share_id) }
+        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
         self.pass(w)
       } else if !unreached && (refused || e == NOT_THERE || e.contains("being moved to another pool machine")) {
-        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.bump_lend(p.share_id) }
+        if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
       }
       if !late { let _ = p.reply.send(Err(e)); self.wake_sessions() }
     }
@@ -887,7 +890,7 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
     }
     Err(e) if !unreached && e == NOT_SHARED => {
       let _ = self.checked.remove(p.share_id)
-      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.bump_lend(p.share_id) }
+      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
       self.pass(w)
       if !late {
         let _ = p.reply.send(Err(e))
@@ -895,7 +898,7 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
       }
     }
     Err(e) if !unreached && (refused || e == NOT_THERE || e.contains("being moved to another pool machine")) => {
-      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.bump_lend(p.share_id) }
+      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
       if !late {
         let _ = p.reply.send(Err(e))
         self.wake_sessions()
