@@ -821,38 +821,43 @@ test "usage_view shaped UsageView emits partial and historyReading across offlin
   let healthy = b6e3_uv_src("ws/willow", "Willow", make_doc(false, None, None))
   let pick = UsagePick::{ split: None, only: None, day: None, all: false, prices: false, auto_to_owner: false }
 
-  // 1. Offline station without cached doc -> partial: true, wait.failing empty
+  // 1. Offline station without cached doc -> partial: true, wait.has_offline: true, wait.failing empty
   let offline_no_cache = UsageSource::{ address: "ws/pine", name: "Pine", online: false, value: UsageRead::Unread }
   let s_off = as_shaped("UsageView", uv_said(usage_view([healthy, offline_no_cache], 30, now, offset, me, [], pick=pick)))
   b6e3_uv_must(cj_true(s_off, "partial"), "expected partial: true when a station is offline without cache")
+  b6e3_uv_must(cj_true(cj_at(s_off, "wait"), "has_offline"), "expected wait.has_offline true when a station is offline without cache")
   b6e3_uv_must(cj_arr(cj_at(s_off, "wait"), "failing").is_empty(), "expected empty wait.failing for offline station")
 
-  // 2. 404 Refused station -> partial: true, wait.failing empty
+  // 2. 404 Refused station -> partial: true, wait.has_offline false, wait.failing empty
   let refused_404 = UsageSource::{ address: "ws/pine", name: "Pine", online: true, value: UsageRead::Refused(404, "not found") }
   let s_404 = as_shaped("UsageView", uv_said(usage_view([healthy, refused_404], 30, now, offset, me, [], pick=pick)))
   b6e3_uv_must(cj_true(s_404, "partial"), "expected partial: true when a station returns 404")
+  b6e3_uv_must(!cj_true(cj_at(s_404, "wait"), "has_offline"), "expected wait.has_offline false when a station returns 404")
   b6e3_uv_must(cj_arr(cj_at(s_404, "wait"), "failing").is_empty(), "expected empty wait.failing for 404 station")
 
-  // 3. Station with detailSince > first -> partial: true, wait.failing empty
+  // 3. Station with detailSince > first -> partial: true, wait.has_offline false, wait.failing empty
   let late_detail = b6e3_uv_src("ws/pine", "Pine", make_doc(false, Some(now - 5L * 86400000L), None))
   let s_det = as_shaped("UsageView", uv_said(usage_view([healthy, late_detail], 30, now, offset, me, [], pick=pick)))
   b6e3_uv_must(cj_true(s_det, "partial"), "expected partial: true when detailSince > first")
+  b6e3_uv_must(!cj_true(cj_at(s_det, "wait"), "has_offline"), "expected wait.has_offline false for late detailSince")
   b6e3_uv_must(cj_arr(cj_at(s_det, "wait"), "failing").is_empty(), "expected empty wait.failing for late detailSince")
 
-  // 4. Earliest since across stations > first -> partial: true, wait.failing empty
+  // 4. Earliest since across stations > first -> partial: true, wait.has_offline false, wait.failing empty
   let recent_a = b6e3_uv_src("ws/willow", "Willow", make_doc(false, None, Some(now - 10L * 86400000L)))
   let recent_b = b6e3_uv_src("ws/pine", "Pine", make_doc(false, None, Some(now - 5L * 86400000L)))
   let s_since = as_shaped("UsageView", uv_said(usage_view([recent_a, recent_b], 30, now, offset, me, [], pick=pick)))
   b6e3_uv_must(cj_true(s_since, "partial"), "expected partial: true when earliest since > first")
+  b6e3_uv_must(!cj_true(cj_at(s_since, "wait"), "has_offline"), "expected wait.has_offline false for recent since")
   b6e3_uv_must(cj_arr(cj_at(s_since, "wait"), "failing").is_empty(), "expected empty wait.failing for recent since")
 
-  // 5. Online station reading history -> historyReading: true, wait.failing empty
+  // 5. Online station reading history -> historyReading: true, wait.has_offline false, wait.failing empty
   let reading_src = b6e3_uv_src("ws/pine", "Pine", make_doc(true, None, None))
   let s_read = as_shaped("UsageView", uv_said(usage_view([healthy, reading_src], 30, now, offset, me, [], pick=pick)))
   b6e3_uv_must(cj_true(s_read, "historyReading"), "expected historyReading: true when an online station is still reading")
+  b6e3_uv_must(!cj_true(cj_at(s_read, "wait"), "has_offline"), "expected wait.has_offline false for online reading station")
   b6e3_uv_must(cj_arr(cj_at(s_read, "wait"), "failing").is_empty(), "expected empty wait.failing for reading station")
 
-  // 6. Offline cached station with reading: true -> partial: true, historyReading false, wait.reading false, wait.failing empty
+  // 6. Offline cached station with reading: true -> partial: true, wait.has_offline true, historyReading false, wait.reading false, wait.failing empty
   let offline_reading_src = UsageSource::{
     address: "ws/cedar",
     name: "Cedar",
@@ -861,9 +866,16 @@ test "usage_view shaped UsageView emits partial and historyReading across offlin
   }
   let s_off_read = as_shaped("UsageView", uv_said(usage_view([healthy, offline_reading_src], 30, now, offset, me, [], pick=pick)))
   b6e3_uv_must(cj_true(s_off_read, "partial"), "expected partial: true when an offline cached station had reading: true")
+  b6e3_uv_must(cj_true(cj_at(s_off_read, "wait"), "has_offline"), "expected wait.has_offline true for offline cached reading station")
   b6e3_uv_must(!cj_true(s_off_read, "historyReading"), "expected historyReading false when only an offline cached station had reading: true")
   b6e3_uv_must(!cj_true(cj_at(s_off_read, "wait"), "reading"), "expected wait.reading false for offline cached reading station")
   b6e3_uv_must(cj_arr(cj_at(s_off_read, "wait"), "failing").is_empty(), "expected empty wait.failing for offline cached reading station")
+
+  // 7. Non-404 Refused station -> wait.has_offline true and wait.failing non-empty
+  let refused_500 = UsageSource::{ address: "ws/pine", name: "Pine", online: true, value: UsageRead::Refused(500, "boom") }
+  let s_500 = as_shaped("UsageView", uv_said(usage_view([healthy, refused_500], 30, now, offset, me, [], pick=pick)))
+  b6e3_uv_must(cj_true(cj_at(s_500, "wait"), "has_offline"), "expected wait.has_offline true for non-404 refused station")
+  b6e3_uv_must(cj_arr(cj_at(s_500, "wait"), "failing").length() == 1, "expected 1 wait.failing entry for non-404 refused station")
 }
 
 test "usage_view shaped UsageDay preserves calls and callsText for zero-cost and null-cost unpriced days" {

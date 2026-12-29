@@ -137,7 +137,7 @@ fn cv_slack_app(app : base_codec::Json) -> core_bus::TypedMadeSlackApp {
 
 /// `waitNote`: what a list still waits on (the stations not read yet), those that could not be read, and whether it is
 /// empty.
-fn uv_wait(waiting : Array[String], failing : Array[(String, String, String)], empty : Bool, lang : String) -> core_bus::TypedUsageWait {
+fn uv_wait(waiting : Array[String], failing : Array[(String, String, String)], empty : Bool, lang : String, has_offline~ : Bool = false) -> core_bus::TypedUsageWait {
   let failed : Array[core_bus::TypedUsageFailing] = []
   for f in failing {
     failed.push(core_bus::TypedUsageFailing::{ station: f.0, text: i18n::tr(lang, "core-logic.looks.wait.failing", [("name", f.1)]), message: Some(f.2) })
@@ -153,6 +153,7 @@ fn uv_wait(waiting : Array[String], failing : Array[(String, String, String)], e
     },
     failing: core_bus::Rows::of(failed),
     empty: waiting.length() == 0 && failing.length() == 0 && empty,
+    has_offline: if has_offline || failing.length() > 0 { Some(true) } else { None },
   }
 }
 
@@ -163,12 +164,16 @@ pub fn cv_wait_note(waiting : Array[String], failing : Array[(String, String, St
   for f in w.failing.items {
     failed.push(base_codec::json_obj([("station", base_codec::json_str(f.station)), ("text", base_codec::json_str(f.text)), ("message", base_codec::json_str(f.message.unwrap_or("")))]))
   }
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("reading", base_codec::json_bool(w.reading)),
     ("text", match w.text { Some(t) => base_codec::json_str(t); None => base_codec::Json::Null }),
     ("failing", base_codec::json_arr(failed)),
     ("empty", base_codec::json_bool(w.empty)),
-  ])
+  ]
+  if w.has_offline == Some(true) {
+    fields.push(("has_offline", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fields)
 }
 
 /// The `connects` topic's value (`ConnectsView`): the scope's connects, every station's up, all or the viewer's

@@ -114,6 +114,7 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["text", opt("String"), { said: true, doc: "While reading, what it waits on (正在连接 Willow, 正在读取会话); absent from a core before it." }],
     ["failing", vec("StationFailing")],
     ["empty", "bool"],
+    ["has_offline", opt("bool"), { skipNone: true, doc: "At least one station in this view is offline (with or without cache) or failed with a non-404 error." }],
   ], { doc: "What a list with no rows to show says in their place: it is still reading, the stations it cannot reach (`text`\nsays so, `message` why), or there is nothing (`empty`). All false and none with rows to show.", keepNone: true }),
   AppRelease: struct([
     ["versionCode", "i64", { client: "I54" }],

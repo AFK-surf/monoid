@@ -207,6 +207,11 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
     // The account's referral code and what its referrals came to; someone's code claimed as this account.
     "account.referral" => make_cloud_op(params, "GET", "/v1/me/referral", None)
     "account.claimReferral" => make_cloud_op(params, "POST", "/v1/me/referral/claim", Some(p_pick(params, ["code"])))
+    // The account's billing status, checkout session, portal session and sync with the payment provider.
+    "account.billing" => make_cloud_op(params, "GET", "/v1/billing/status", None)
+    "account.billingCheckout" => make_cloud_op(params, "POST", "/v1/billing/checkout", Some(p_pick(params, ["plan", "interval", "return_url", "expected_env", "expected_amount_cents", "expected_currency", "expected_attempt_id"])))
+    "account.billingPortal" => make_cloud_op(params, "POST", "/v1/billing/portal", Some(p_pick(params, ["return_url"])))
+    "account.billingSync" => make_cloud_op(params, "POST", "/v1/billing/sync", Some(p_pick(params, ["session_id", "cancel", "attempt_id"])))
     "auth.identityToken" => {
       let audience = match proto_str(params, "audience") {
         Some(s) if s == "monoid.link" => s

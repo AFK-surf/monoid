@@ -69,3 +69,22 @@ test "Markdown member mentions carry to.member only for valid query-free title-f
     panic("long inline code (>2048) must not set member:true")
   }
 }
+
+test "account deep links parse /account and billing return query params on trusted origin" {
+  let origin = "https://still.fail"
+  let bare = parse_link_target_syntax(origin + "/account", origin)
+  if j_str(bare, "opens") != "account" || j_str(bare, "billing") != "" || j_str(bare, "session_id") != "" {
+    panic("bare /account failed: " + base_codec::json_stringify(bare))
+  }
+  let ok = parse_link_target_syntax(origin + "/account?billing=success&session_id=cs_test_42", origin)
+  if j_str(ok, "opens") != "account" || j_str(ok, "billing") != "success" || j_str(ok, "session_id") != "cs_test_42" {
+    panic("/account success failed: " + base_codec::json_stringify(ok))
+  }
+  let rel = parse_link_target_syntax("/account?billing=portal", origin)
+  if j_str(rel, "opens") != "account" || j_str(rel, "billing") != "portal" {
+    panic("relative /account?billing=portal failed: " + base_codec::json_stringify(rel))
+  }
+  if !(parse_link_target_syntax("https://example.org/account?billing=success", origin) is base_codec::Json::Null) {
+    panic("foreign /account must be ignored")
+  }
+}
