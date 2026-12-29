@@ -207,12 +207,14 @@ pub fn ClientCore::profiles_let_go(self : ClientCore, id : Int64) -> Unit {
   }
   r.forget(was.ws)
   self.pc.partial.remove(was.ws)
+  self.profile_parts.forget_cursor(was.ws)
 }
 
 pub fn ClientCore::profiles_let_go_all(self : ClientCore) -> Unit {
   self.profiles_resume.waiting.clear()
   self.profiles_resume.forget_all()
   self.pc.partial.clear()
+  self.profile_parts.clear_cursor()
 }
 
 /// The machines' logins of `n` stations as list `name` of `ws` says them (`say`: a station's, none where it offers

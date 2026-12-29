@@ -1,0 +1,550 @@
+// Boundary tests for `ProfilesYieldCursor`, single-call `items_made` address scans, `flush_yield` put
+// deduplication, `allowed_snap` in-memory drift detection, read-only cursor bypass, and `in_soon` rollback.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+struct KpcTrace {
+  mut kp_sql : Int
+  mut held_sql : Int
+  mut cold_sql : Int
+  mut sp_slots : Int
+  mut pi_slots_read : Int
+  mut pi_write_stmts : Int
+  mut pi_write_rows : Int
+  mut fail_pi_write : Bool
+  seen_sp : Map[String, Bool]
+  mut dup_sp : Int
+}
+
+fn KpcTrace::new() -> KpcTrace {
+  KpcTrace::{
+    kp_sql: 0, held_sql: 0, cold_sql: 0, sp_slots: 0, pi_slots_read: 0,
+    pi_write_stmts: 0, pi_write_rows: 0, fail_pi_write: false,
+    seen_sp: Map::new(), dup_sp: 0,
+  }
+}
+
+fn KpcTrace::clear(self : KpcTrace) -> Unit {
+  self.kp_sql = 0
+  self.held_sql = 0
+  self.cold_sql = 0
+  self.sp_slots = 0
+  self.pi_slots_read = 0
+  self.pi_write_stmts = 0
+  self.pi_write_rows = 0
+  self.seen_sp.clear()
+  self.dup_sp = 0
+}
+
+fn kpc_record_write(tr : KpcTrace, stmt : String, params : Array[base_codec::Json]) -> Unit {
+  if stmt.starts_with("INSERT INTO profile_item") {
+    tr.pi_write_stmts += 1
+    tr.pi_write_rows += params.length() / 5
+  }
+}
+
+fn kpc_open_traced(name : String, tr : KpcTrace) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account(name)
+  let wrapped = shell::Shell::stood_in(rt, fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if q.contains("FROM station AS s LEFT JOIN profile_row r") { tr.kp_sql += 1 }
+        if q.contains("pi.digest FROM t LEFT JOIN profile_item") { tr.held_sql += 1 }
+        if q.contains("pi.digest,pi.row FROM t LEFT JOIN profile_item") { tr.cold_sql += 1 }
+        if q.starts_with("SELECT sp.address,sp.ord,sp.json FROM json_each") {
+          match base_codec::json_get(args, "params") {
+            Some(base_codec::Json::Arr(ps)) if ps.length() > 0 =>
+            match ps[0] {
+              base_codec::Json::Str(t) =>
+              match base_codec::json_parse(t) {
+                base_codec::JsonParseResult::Ok(base_codec::Json::Arr(slots)) => {
+                  tr.sp_slots += slots.length()
+                  for slot in slots {
+                    let k = base_codec::json_stringify(slot)
+                    if tr.seen_sp.contains(k) { tr.dup_sp += 1 }
+                    tr.seen_sp.set(k, true)
+                  }
+                }
+                _ => ()
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+        if q.starts_with("SELECT pi.address,pi.ord,pi.digest,pi.row FROM json_each") {
+          match base_codec::json_get(args, "params") {
+            Some(base_codec::Json::Arr(ps)) if ps.length() > 0 =>
+            match ps[0] {
+              base_codec::Json::Str(t) =>
+              match base_codec::json_parse(t) {
+                base_codec::JsonParseResult::Ok(base_codec::Json::Arr(slots)) => tr.pi_slots_read += slots.length()
+                _ => ()
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+      } else if op == "sql.run" {
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        let ps = match base_codec::json_get(args, "params") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+        if tr.fail_pi_write && q.starts_with("INSERT INTO profile_item") {
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected profile_item write failure" })
+        }
+        kpc_record_write(tr, q, ps)
+      } else if op == "sql.batch" || op == "sql.exec_tx" {
+        match base_codec::json_get(args, "ops") {
+          Some(base_codec::Json::Arr(ops)) => {
+            for entry in ops {
+              let q = match base_codec::json_get(entry, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+              let ps = match base_codec::json_get(entry, "params") { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+              if tr.fail_pi_write && q.starts_with("INSERT INTO profile_item") {
+                return shell::AskResult::Err(shell::ShellError::{ message: "injected profile_item write failure" })
+              }
+              kpc_record_write(tr, q, ps)
+            }
+          }
+          _ => ()
+        }
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = pic_ok(store::open_account_db(wrapped, name)).db
+  (sh, db)
+}
+
+fn kpc_addr(ws : String, i : Int) -> String {
+  let pad = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+  ws + "/s" + pad
+}
+
+fn kpc_seed_ws(db : sql::Sql, ws : String, n_stations : Int, slots : Int) -> Unit {
+  for i in 0..<n_stations {
+    pic_seed_station(db, kpc_addr(ws, i), slots)
+  }
+}
+
+fn kpc_hash_parts(parts : Array[(String, base_codec::Json, Array[base_codec::Json])]) -> String {
+  let sb = StringBuilder::new()
+  for p in parts {
+    sb.write_string(p.0)
+    sb.write_char('|')
+    sb.write_string(base_codec::json_stringify(p.1))
+    sb.write_char('|')
+    sb.write_string(base_codec::json_stringify(base_codec::json_arr(p.2)))
+    sb.write_char('\n')
+  }
+  sb.to_string()
+}
+
+fn kpc_run_yielding(
+  db : sql::Sql, ws : String, lang : String, memo : ProfilePartsMemo,
+  allow : Option[(String) -> Bool], stop_each_turn : Bool,
+) -> (Int, String) {
+  let mut turns = 0
+  while turns < 200 {
+    let y = [false]
+    let advanced = [false]
+    let check = fn() -> Bool {
+      if !advanced[0] && turns > 0 {
+        advanced[0] = true
+        return false
+      }
+      stop_each_turn
+    }
+    let res = pic_ok(profile_station_parts(
+      db, ws, pic_served, allow_station=allow, lang=lang, decorate=Some(pic_decorate),
+      keep_rows=true, memo=Some(memo), yield_now=Some(check), yielded=Some(y),
+    ))
+    turns += 1
+    if !y[0] {
+      return (turns, kpc_hash_parts(res))
+    }
+  }
+  panic("kpc_run_yielding exceeded turn cap")
+}
+
+fn kpc_yield_once(
+  db : sql::Sql, ws : String, lang : String, memo : ProfilePartsMemo,
+  allow : Option[(String) -> Bool],
+) -> Bool {
+  let y = [false]
+  let _ = pic_ok(profile_station_parts(
+    db, ws, pic_served, allow_station=allow, lang=lang, decorate=Some(pic_decorate),
+    keep_rows=true, memo=Some(memo), yield_now=Some(fn() { true }), yielded=Some(y),
+  ))
+  y[0]
+}
+
+fn kpc_read_plain(db : sql::Sql, ws : String, lang : String, allow : Option[(String) -> Bool] = None) -> String {
+  let parts = pic_ok(profile_station_parts(
+    db, ws, pic_served, allow_station=allow, lang=lang, decorate=Some(pic_decorate), keep_rows=true,
+  ))
+  kpc_hash_parts(parts)
+}
+
+test "kept_profiles_cursor: station scan K-1/K/K+1 (15/16/17 stations) completes in one held_sql" {
+  for n in [15, 16, 17] {
+    let tr = KpcTrace::new()
+    let (_, db) = kpc_open_traced("kpc-addr-" + n.to_string(), tr)
+    kpc_seed_ws(db, "ws", n, 2)
+    let want = kpc_read_plain(db, "ws", "en")
+    pic_exec(db, "DELETE FROM profile_item; DELETE FROM profile_row")
+    tr.clear()
+    let memo = ProfilePartsMemo::new()
+    let y0 = kpc_yield_once(db, "ws", "en", memo, None)
+    pic_must(y0, "n=" + n.to_string() + " initial yield")
+    pic_must(tr.kp_sql == 1 && tr.held_sql == 1, "n=" + n.to_string() + " turn 0 ran 1 kp and 1 held")
+    // All stations complete the address scan in one held_sql call and yield at need_sp (offset=0, 0 slots read).
+    pic_must(tr.sp_slots == 0 && memo.cursor is Some(c) && c.im is Some(_), "n=" + n.to_string() + " finished addr scan in single call")
+    tr.clear()
+    let (turns, got) = kpc_run_yielding(db, "ws", "en", memo, None, true)
+    pic_must(got == want, "n=" + n.to_string() + " matches baseline")
+    pic_must(tr.kp_sql == 0 && tr.held_sql == 0 && tr.cold_sql == 0 && tr.dup_sp == 0, "n=" + n.to_string() + " reused cursor without kp or held rerun or dup sp")
+    pic_must(memo.cursor.is_none() && turns >= 2, "n=" + n.to_string() + " cursor cleared on completion")
+  }
+}
+
+test "kept_profiles_cursor: slot chunk K-1/K/K+1 (31/32/33 slots) and zero duplicate profile_item writes" {
+  for slots in [31, 32, 33] {
+    let tr_base = KpcTrace::new()
+    let (_, db_base) = kpc_open_traced("kpc-slot-base-" + slots.to_string(), tr_base)
+    kpc_seed_ws(db_base, "ws", 1, slots)
+    tr_base.clear()
+    let want = kpc_read_plain(db_base, "ws", "en")
+    let base_pi_rows = tr_base.pi_write_rows
+    pic_must(base_pi_rows == slots, "baseline wrote exact slots=" + slots.to_string())
+
+    let tr = KpcTrace::new()
+    let (_, db) = kpc_open_traced("kpc-slot-y-" + slots.to_string(), tr)
+    kpc_seed_ws(db, "ws", 1, slots)
+    tr.clear()
+    let memo = ProfilePartsMemo::new()
+    let (turns, got) = kpc_run_yielding(db, "ws", "en", memo, None, true)
+    pic_must(got == want, "slots=" + slots.to_string() + " matches baseline")
+    pic_must(tr.kp_sql == 1 && tr.held_sql == 1 && tr.cold_sql == 0, "slots=" + slots.to_string() + " single kp and held")
+    pic_must(tr.sp_slots == slots && tr.dup_sp == 0, "slots=" + slots.to_string() + " read each slot once")
+    pic_must(tr.pi_write_rows == base_pi_rows, "slots=" + slots.to_string() + " no duplicate profile_item writes: " + tr.pi_write_rows.to_string() + " vs " + base_pi_rows.to_string())
+    pic_must(memo.cursor.is_none() && turns >= 2, "slots=" + slots.to_string() + " completed cleanly")
+  }
+}
+
+test "kept_profiles_cursor: two workspaces alternating invalidate cursor safely" {
+  let tr = KpcTrace::new()
+  let (_, db) = kpc_open_traced("kpc-two-ws", tr)
+  kpc_seed_ws(db, "ws1", 3, 12)
+  kpc_seed_ws(db, "ws2", 2, 5)
+  let want1 = kpc_read_plain(db, "ws1", "en")
+  let want2 = kpc_read_plain(db, "ws2", "en")
+  pic_exec(db, "DELETE FROM profile_item; DELETE FROM profile_row")
+  let memo = ProfilePartsMemo::new()
+  tr.clear()
+  pic_must(kpc_yield_once(db, "ws1", "en", memo, None), "ws1 yielded")
+  pic_must(memo.cursor.is_some(), "ws1 cursor held")
+  tr.clear()
+  let got2 = kpc_hash_parts(pic_ok(profile_station_parts(
+    db, "ws2", pic_served, lang="en", decorate=Some(pic_decorate), keep_rows=true, memo=Some(memo),
+  )))
+  pic_must(got2 == want2 && memo.cursor.is_none(), "ws2 cleared ws1 cursor and matched")
+  tr.clear()
+  let (_, got1) = kpc_run_yielding(db, "ws1", "en", memo, None, true)
+  pic_must(got1 == want1 && tr.kp_sql == 1, "ws1 fell back to full read and matched")
+}
+
+test "kept_profiles_cursor: unrelated write, partial update, BEGIN ROLLBACK, and SAVEPOINT ROLLBACK invalidate cursor" {
+  // Unrelated table write (write_generation bump)
+  let tr1 = KpcTrace::new()
+  let (_, db1) = kpc_open_traced("kpc-unrel", tr1)
+  kpc_seed_ws(db1, "ws", 2, 20)
+  let want1 = kpc_read_plain(db1, "ws", "en")
+  pic_exec(db1, "DELETE FROM profile_item; DELETE FROM profile_row")
+  let memo1 = ProfilePartsMemo::new()
+  pic_must(kpc_yield_once(db1, "ws", "en", memo1, None), "unrel yield")
+  pic_exec(db1, "INSERT OR REPLACE INTO meta(key,value) VALUES ('kpc_unrel','1')")
+  tr1.clear()
+  let (_, got1) = kpc_run_yielding(db1, "ws", "en", memo1, None, true)
+  pic_must(got1 == want1 && tr1.kp_sql == 1, "unrelated write invalidated cursor")
+
+  // Partial station profile update (MidWrite): compute baseline on a separate DB so nothing writes `db2` before resume.
+  let tr2_base = KpcTrace::new()
+  let (_, db2_base) = kpc_open_traced("kpc-mid-base", tr2_base)
+  kpc_seed_ws(db2_base, "ws", 2, 20)
+  pic_exec(db2_base, "UPDATE station_profile SET json=json_set(json,'$.name','MidWriteRenamed') WHERE address='ws/s00' AND ord=0")
+  let want2 = kpc_read_plain(db2_base, "ws", "en")
+  let tr2 = KpcTrace::new()
+  let (_, db2) = kpc_open_traced("kpc-mid", tr2)
+  kpc_seed_ws(db2, "ws", 2, 20)
+  let memo2 = ProfilePartsMemo::new()
+  let (_, _) = kpc_run_yielding(db2, "ws", "en", memo2, None, false)
+  pic_exec(db2, "DELETE FROM profile_item; DELETE FROM profile_row")
+  memo2.clear()
+  pic_must(kpc_yield_once(db2, "ws", "en", memo2, None), "mid yield")
+  pic_must(memo2.cursor.is_some(), "mid yield held cursor")
+  pic_exec(db2, "UPDATE station_profile SET json=json_set(json,'$.name','MidWriteRenamed') WHERE address='ws/s00' AND ord=0")
+  tr2.clear()
+  let (_, got2) = kpc_run_yielding(db2, "ws", "en", memo2, None, true)
+  pic_must(got2 == want2 && got2.contains("MidWriteRenamed") && tr2.kp_sql == 1, "MidWrite UPDATE invalidated cursor and reflected new value")
+
+  // BEGIN ... UPDATE ... ROLLBACK
+  let tr3 = KpcTrace::new()
+  let (_, db3) = kpc_open_traced("kpc-tx-rb", tr3)
+  kpc_seed_ws(db3, "ws", 2, 20)
+  let want3 = kpc_read_plain(db3, "ws", "en")
+  pic_exec(db3, "DELETE FROM profile_item; DELETE FROM profile_row")
+  let memo3 = ProfilePartsMemo::new()
+  pic_must(kpc_yield_once(db3, "ws", "en", memo3, None), "tx yield")
+  pic_exec(db3, "BEGIN; UPDATE station_profile SET json=json_set(json,'$.name','RolledBackTxLeak') WHERE address='ws/s00' AND ord=0; ROLLBACK")
+  tr3.clear()
+  let (_, got3) = kpc_run_yielding(db3, "ws", "en", memo3, None, true)
+  pic_must(got3 == want3 && !got3.contains("RolledBackTxLeak") && tr3.kp_sql == 1, "BEGIN ROLLBACK invalidated cursor with zero leak")
+
+  // SAVEPOINT ... UPDATE ... ROLLBACK TO SAVEPOINT
+  let tr4 = KpcTrace::new()
+  let (_, db4) = kpc_open_traced("kpc-sp-rb", tr4)
+  kpc_seed_ws(db4, "ws", 2, 20)
+  let want4 = kpc_read_plain(db4, "ws", "en")
+  pic_exec(db4, "DELETE FROM profile_item; DELETE FROM profile_row")
+  let memo4 = ProfilePartsMemo::new()
+  pic_must(kpc_yield_once(db4, "ws", "en", memo4, None), "sp yield")
+  pic_exec(db4, "SAVEPOINT kpc_sp; UPDATE station_profile SET json=json_set(json,'$.name','RolledBackSpLeak') WHERE address='ws/s00' AND ord=0; ROLLBACK TO SAVEPOINT kpc_sp; RELEASE SAVEPOINT kpc_sp")
+  tr4.clear()
+  let (_, got4) = kpc_run_yielding(db4, "ws", "en", memo4, None, true)
+  pic_must(got4 == want4 && !got4.contains("RolledBackSpLeak") && tr4.kp_sql == 1, "SAVEPOINT ROLLBACK invalidated cursor with zero leak")
+
+  // Production deferred batch `in_soon_tx` rollback (both post-yield mutation rollback and in-batch yield rollback).
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let tr5_base = KpcTrace::new()
+  let (_, db5_base) = kpc_open_traced("kpc-soon-base", tr5_base)
+  kpc_seed_ws(db5_base, "ws", 2, 20)
+  let want5 = kpc_read_plain(db5_base, "ws", "en")
+  let tr5 = KpcTrace::new()
+  let (_, db5) = kpc_open_traced("kpc-soon-rb", tr5)
+  kpc_seed_ws(db5, "ws", 2, 20)
+  pic_exec(db5, "DELETE FROM profile_item; DELETE FROM profile_row")
+  let memo5a = ProfilePartsMemo::new()
+  pic_must(kpc_yield_once(db5, "ws", "en", memo5a, None), "soon post-yield")
+  let rb5a = db5.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = pic_ok(b.run("UPDATE station_profile SET json=json_set(json,'$.name','RolledBackSoonLeak') WHERE address='ws/s00' AND ord=0"))
+    sql::SqlResult::Err(shell::ShellError::{ message: "rollback soon post-yield" })
+  })
+  pic_must(rb5a is sql::SqlResult::Err(_) && !db5.has_soon_open(), "in_soon_tx rolled back post-yield")
+  tr5.clear()
+  let (_, got5a) = kpc_run_yielding(db5, "ws", "en", memo5a, None, true)
+  pic_must(got5a == want5 && !got5a.contains("RolledBackSoonLeak") && tr5.kp_sql == 1, "in_soon_tx rollback invalidated cursor with zero leak")
+
+  pic_exec(db5, "DELETE FROM profile_item; DELETE FROM profile_row")
+  let memo5b = ProfilePartsMemo::new()
+  let y5b = [false]
+  let rb5b = db5.in_soon_tx(schedule, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = pic_ok(profile_station_parts(
+      db5, "ws", pic_served, lang="en", decorate=Some(pic_decorate),
+      keep_rows=true, memo=Some(memo5b),
+      in_soon=Some(fn(f) { db5.in_soon_tx(schedule, f) }),
+      yield_now=Some(fn() { tr5.sp_slots >= 32 }), yielded=Some(y5b),
+    ))
+    pic_must(y5b[0] && memo5b.cursor.is_some(), "in_soon_tx yielded inside deferred batch")
+    sql::SqlResult::Err(shell::ShellError::{ message: "rollback soon in-batch" })
+  })
+  pic_must(rb5b is sql::SqlResult::Err(_) && !db5.has_soon_open(), "in_soon_tx rolled back in-batch")
+  pic_must(pic_int(db5, "SELECT count(*) FROM profile_item") == 0, "in_soon_tx rollback dropped flushed profile_item rows")
+  tr5.clear()
+  let (_, got5b) = kpc_run_yielding(db5, "ws", "en", memo5b, None, true)
+  pic_must(got5b == want5 && tr5.kp_sql == 1 && pic_int(db5, "SELECT count(*) FROM profile_item") == 40, "in_soon_tx in-batch rollback invalidated cursor and rebuilt all 40 slots")
+}
+
+test "kept_profiles_cursor: no-DB-write allowed flip invalidates Phase 1 and Phase 2 and Phase 0 uses fresh allowed" {
+  // Phase 0: yield in slim_addrs, flip allowed in memory before Phase 1 starts.
+  // Compute baseline on a separate DB so `db0` keeps its cursor intact until resume (`tr0.kp_sql == 0`).
+  let tr0_base = KpcTrace::new()
+  let (_, db0_base) = kpc_open_traced("kpc-allow-p0-base", tr0_base)
+  kpc_seed_ws(db0_base, "ws", 3, 12)
+  let want0 = kpc_read_plain(db0_base, "ws", "en", allow=Some(fn(a : String) -> Bool { a != "ws/s00" }))
+  let tr0 = KpcTrace::new()
+  let (_, db0) = kpc_open_traced("kpc-allow-p0", tr0)
+  kpc_seed_ws(db0, "ws", 3, 12)
+  let block_s0 = [false]
+  let allow0 = Some(fn(a : String) -> Bool { !(block_s0[0] && a == "ws/s00") })
+  let memo0 = ProfilePartsMemo::new()
+  pic_must(kpc_yield_once(db0, "ws", "en", memo0, allow0), "p0 yield")
+  pic_must(memo0.cursor is Some(c) && c.phase == 0, "cursor in phase 0")
+  block_s0[0] = true
+  tr0.clear()
+  let (_, got0) = kpc_run_yielding(db0, "ws", "en", memo0, allow0, false)
+  pic_must(tr0.kp_sql == 0, "phase 0 reused cursor across allowed flip: kp=" + tr0.kp_sql.to_string())
+  pic_must(got0 == want0 && !got0.contains("ws/s00|"), "phase 0 applied flipped allowed")
+
+  // Phase 1: 2 kept stations x 20 slots (profile_row.rows='') yield at need_sp offset=0 inside phase 1.
+  let tr1_base = KpcTrace::new()
+  let (_, db1_base) = kpc_open_traced("kpc-allow-p1-base", tr1_base)
+  kpc_seed_ws(db1_base, "ws", 2, 20)
+  let want1 = kpc_read_plain(db1_base, "ws", "en", allow=Some(fn(a : String) -> Bool { a != "ws/s00" }))
+  let tr1 = KpcTrace::new()
+  let (_, db1) = kpc_open_traced("kpc-allow-p1", tr1)
+  kpc_seed_ws(db1, "ws", 2, 20)
+  store::kept_for_language(db1, "en")
+  pic_exec(db1, "INSERT INTO profile_row(address,key,profiled_rev,rows) SELECT address,'pion/1/en/accounts-v9',profiled_rev,'' FROM station_part_profiles")
+  let block1 = [false]
+  let allow1 = Some(fn(a : String) -> Bool { !(block1[0] && a == "ws/s00") })
+  let memo1 = ProfilePartsMemo::new()
+  pic_must(kpc_yield_once(db1, "ws", "en", memo1, allow1), "p1 yield")
+  pic_must(memo1.cursor is Some(c) && c.phase == 1, "cursor in phase 1")
+  block1[0] = true
+  tr1.clear()
+  let (_, got1) = kpc_run_yielding(db1, "ws", "en", memo1, allow1, false)
+  pic_must(tr1.kp_sql == 1, "phase 1 allowed flip invalidated cursor without DB write: kp=" + tr1.kp_sql.to_string())
+  pic_must(got1 == want1 && !got1.contains("ws/s00|"), "phase 1 matches flipped allowed")
+
+  // Phase 2: yield right after items_made finishes (phase == 2), flip allowed in memory with 0 DB writes.
+  let tr2_base = KpcTrace::new()
+  let (_, db2_base) = kpc_open_traced("kpc-allow-p2-base", tr2_base)
+  kpc_seed_ws(db2_base, "ws", 2, 5)
+  let want2 = kpc_read_plain(db2_base, "ws", "en", allow=Some(fn(a : String) -> Bool { a != "ws/s00" }))
+  let tr2 = KpcTrace::new()
+  let (_, db2) = kpc_open_traced("kpc-allow-p2", tr2)
+  kpc_seed_ws(db2, "ws", 2, 5)
+  let block2 = [false]
+  let allow2 = Some(fn(a : String) -> Bool { !(block2[0] && a == "ws/s00") })
+  let memo2 = ProfilePartsMemo::new()
+  let y2 = [false]
+  let calls2 = [0]
+  let _ = pic_ok(profile_station_parts(
+    db2, "ws", pic_served, allow_station=allow2, lang="en", decorate=Some(pic_decorate),
+    keep_rows=true, memo=Some(memo2),
+    yield_now=Some(fn() { calls2[0] += 1; calls2[0] >= 1 && tr2.sp_slots >= 10 }),
+    yielded=Some(y2),
+  ))
+  pic_must(y2[0] && memo2.cursor is Some(c) && c.phase == 2, "cursor in phase 2")
+  block2[0] = true
+  tr2.clear()
+  let (_, got2) = kpc_run_yielding(db2, "ws", "en", memo2, allow2, false)
+  pic_must(tr2.kp_sql == 1, "phase 2 allowed flip invalidated cursor without DB write: kp=" + tr2.kp_sql.to_string())
+  pic_must(got2 == want2 && !got2.contains("ws/s00|"), "phase 2 matches flipped allowed")
+}
+
+test "kept_profiles_cursor: language switch, forget/clear, read-only, hole fail-closed, edit_mode, and flush failure" {
+  // Language switch
+  let tr_lang = KpcTrace::new()
+  let (_, db_lang) = kpc_open_traced("kpc-lang", tr_lang)
+  kpc_seed_ws(db_lang, "ws", 2, 18)
+  let memo_lang = ProfilePartsMemo::new()
+  pic_must(kpc_yield_once(db_lang, "ws", "en", memo_lang, None), "en yield")
+  tr_lang.clear()
+  let (_, got_zh) = kpc_run_yielding(db_lang, "ws", "zh", memo_lang, None, false)
+  pic_must(tr_lang.kp_sql == 1, "lang switch cleared cursor: kp=" + tr_lang.kp_sql.to_string())
+  let want_zh = kpc_read_plain(db_lang, "ws", "zh")
+  pic_must(got_zh == want_zh, "lang switch result matches zh baseline")
+
+  // forget_cursor (exact match) / forget_workspace / forget_station / clear
+  let tr_fg = KpcTrace::new()
+  let (_, db_fg) = kpc_open_traced("kpc-fg", tr_fg)
+  kpc_seed_ws(db_fg, "ws", 2, 18)
+  let memo_fg = ProfilePartsMemo::new()
+  for op in ["forget_other", "forget_empty", "forget_same", "forget_agg_by_ws", "forget_agg_exact", "forget_workspace", "forget_station", "clear", "non_yield", "edit_mode"] {
+    pic_exec(db_fg, "DELETE FROM profile_item; DELETE FROM profile_row")
+    memo_fg.clear()
+    let target_ws = if op == "forget_agg_by_ws" || op == "forget_agg_exact" { "" } else { "ws" }
+    pic_must(kpc_yield_once(db_fg, target_ws, "en", memo_fg, None), op + " yield")
+    if op == "forget_other" {
+      memo_fg.forget_cursor("other")
+      pic_must(memo_fg.cursor.is_some(), "forget_other kept ws cursor")
+    } else if op == "forget_empty" {
+      memo_fg.forget_cursor("")
+      pic_must(memo_fg.cursor.is_some(), "forget_cursor('') kept ws cursor")
+    } else if op == "forget_same" {
+      memo_fg.forget_cursor("ws")
+      pic_must(memo_fg.cursor.is_none(), "forget_same cleared ws cursor")
+    } else if op == "forget_agg_by_ws" {
+      memo_fg.forget_cursor("ws")
+      pic_must(memo_fg.cursor.is_some(), "forget_cursor('ws') kept aggregate cursor")
+    } else if op == "forget_agg_exact" {
+      memo_fg.forget_cursor("")
+      pic_must(memo_fg.cursor.is_none(), "forget_cursor('') cleared aggregate cursor")
+    } else if op == "forget_workspace" {
+      memo_fg.forget_workspace("ws")
+      pic_must(memo_fg.cursor.is_none(), "forget_workspace cleared cursor")
+    } else if op == "forget_station" {
+      memo_fg.forget_station("ws/s00")
+      pic_must(memo_fg.cursor.is_none(), "forget_station cleared cursor")
+    } else if op == "clear" {
+      memo_fg.clear()
+      pic_must(memo_fg.cursor.is_none(), "clear cleared cursor")
+    } else if op == "non_yield" {
+      let _ = pic_ok(profile_station_parts(db_fg, "ws", pic_served, lang="en", decorate=Some(pic_decorate), keep_rows=true, memo=Some(memo_fg)))
+      pic_must(memo_fg.cursor.is_none(), "non-yielding call cleared cursor")
+    } else if op == "edit_mode" {
+      let _ = pic_ok(profile_station_parts(db_fg, "ws", pic_served, lang="en", decorate=Some(pic_decorate), keep_rows=false, memo=Some(memo_fg)))
+      pic_must(memo_fg.cursor.is_none(), "keep_rows=false cleared cursor")
+    }
+  }
+
+  // Read-only DB never holds or reuses a cursor, and >16 stations still complete matching baseline with 0 writes.
+  let tr_ro = KpcTrace::new()
+  let (_, db_ro) = kpc_open_traced("kpc-ro", tr_ro)
+  kpc_seed_ws(db_ro, "ws", 17, 2)
+  let want_ro = kpc_read_plain(db_ro, "ws", "en")
+  pic_exec(db_ro, "DELETE FROM profile_row")
+  db_ro.set_read_only(true)
+  let memo_ro = ProfilePartsMemo::new()
+  tr_ro.clear()
+  let y_ro = [false]
+  let _ = pic_ok(profile_station_parts(
+    db_ro, "ws", pic_served, lang="en", decorate=Some(pic_decorate),
+    keep_rows=true, memo=Some(memo_ro), yield_now=Some(fn() { true }), yielded=Some(y_ro),
+  ))
+  pic_must(y_ro[0] && memo_ro.cursor.is_none() && tr_ro.pi_write_stmts == 0, "ro yielded without storing cursor or writing")
+  tr_ro.clear()
+  let (_, got_ro) = kpc_run_yielding(db_ro, "ws", "en", memo_ro, None, true)
+  pic_must(got_ro == want_ro && memo_ro.cursor.is_none() && tr_ro.kp_sql >= 1 && tr_ro.pi_write_stmts == 0, "ro >16 stations completed without cursor or writes")
+  // Writable cursor is invalidated and cleared if handle flips to read-only.
+  db_ro.set_read_only(false)
+  pic_exec(db_ro, "DELETE FROM profile_item; DELETE FROM profile_row")
+  memo_ro.clear()
+  pic_must(kpc_yield_once(db_ro, "ws", "en", memo_ro, None) && memo_ro.cursor.is_some(), "rw yield before ro flip")
+  db_ro.set_read_only(true)
+  tr_ro.clear()
+  let (_, got_ro2) = kpc_run_yielding(db_ro, "ws", "en", memo_ro, None, false)
+  pic_must(got_ro2 == want_ro && tr_ro.kp_sql == 1 && memo_ro.cursor.is_none() && tr_ro.pi_write_stmts == 0, "is_ro flip cleared cursor and matched baseline")
+
+  // Missing-slot hole fail-closed
+  let tr_hole = KpcTrace::new()
+  let (_, db_hole) = kpc_open_traced("kpc-hole", tr_hole)
+  kpc_seed_ws(db_hole, "ws", 1, 3)
+  pic_exec(db_hole, "DELETE FROM station_profile WHERE address='ws/s00' AND ord=1")
+  let want_hole = kpc_read_plain(db_hole, "ws", "en")
+  let memo_hole = ProfilePartsMemo::new()
+  let (_, got_hole) = kpc_run_yielding(db_hole, "ws", "en", memo_hole, None, true)
+  pic_must(got_hole == want_hole && memo_hole.cursor.is_none(), "hole fail-closed matched baseline")
+
+  // flush_yield write failure leaves cursor None and preserves retryability on the SAME memo without losing slots.
+  let tr_err = KpcTrace::new()
+  let (_, db_err) = kpc_open_traced("kpc-flush-err", tr_err)
+  kpc_seed_ws(db_err, "ws", 1, 33)
+  let want_err = kpc_read_plain(db_err, "ws", "en")
+  pic_exec(db_err, "DELETE FROM profile_item; DELETE FROM profile_row")
+  let memo_err = ProfilePartsMemo::new()
+  tr_err.clear()
+  tr_err.fail_pi_write = true
+  let y_err = [false]
+  let err_res = profile_station_parts(
+    db_err, "ws", pic_served, lang="en", decorate=Some(pic_decorate),
+    keep_rows=true, memo=Some(memo_err), yield_now=Some(fn() { tr_err.sp_slots >= 32 }), yielded=Some(y_err),
+  )
+  pic_must(err_res is sql::SqlResult::Err(_), "flush failure returned Err")
+  pic_must(memo_err.cursor.is_none() && !y_err[0], "flush failure cleared cursor and did not mark yielded")
+  tr_err.fail_pi_write = false
+  let got_err = kpc_hash_parts(pic_ok(profile_station_parts(
+    db_err, "ws", pic_served, lang="en", decorate=Some(pic_decorate), keep_rows=true, memo=Some(memo_err),
+  )))
+  pic_must(memo_err.cursor.is_none() && got_err == want_err && pic_int(db_err, "SELECT count(*) FROM profile_item") == 33, "retry with same memo after flush failure saved all 33 slots")
+}
