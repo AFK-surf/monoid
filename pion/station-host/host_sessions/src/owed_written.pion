@@ -82,7 +82,8 @@ enum UnreadTurn {
 
 fn unread_failed(how : UnreadTurn) -> Bool { how is UnreadFailed || how is UnreadGone(_) }
 
-// What came of one written under `name` into a turn that went so. `held`: it waits here since, and was waited for.
+// What came of one written under `name` into a turn that went so. `held`: it was waited for since it went out, by this
+// station or by the one before, which said as it handed the turn over that it was not read.
 fn unread_went(how : UnreadTurn, name : String, held : Bool) -> GivenOver {
   match how {
     UnreadEnded => GivenUnread(!held)
@@ -100,7 +101,7 @@ fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String,
     let (child, owed) = r
     if owed_written_in(owed) != turn { continue }
     let id = job_runs::opener_owed_id_of(owed)
-    let again = match unread_went(how, field(prop(owed, "written"), "name"), self.holds(key, id)) {
+    let again = match unread_went(how, field(prop(owed, "written"), "name"), self.holds(key, id) || self.unread.contains(id)) {
       GivenRead => { let _ = job_runs::opener_owed_read(job_runs::RunsDb::of(db), key, child, id)?; self.drop_owed(key, id); continue }
       GivenUnread(again) => again
       _ => continue

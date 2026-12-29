@@ -579,7 +579,10 @@ fn InboxNotices::kept_look(self : InboxNotices, db : sql_db::Db, active~ : Map[S
   for key in self.given.keys() {
     self.kept_settle(key, fn(k : KeptNotice, _held : Bool) -> GivenOver { owed_given_over(db, self, key, base_codec::json_obj([(if k.written { "written" } else { "given" }, kept_given_json(k))])) })
     let back : Array[InboxNotice] = []
-    for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && k.turn == "" { back.push(n) } }
+    let unread : Array[InboxNotice] = []
+    for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) { if k.turn == "" { back.push(n) } else if k.written { unread.push(n) } } }
+    // (known by their words whatever the store says as one is let go of: `unread_given`)
+    if self.load_kept_texts(db, unread).2 { self.look = true }
     if back.length() == 0 { continue }
     let (ready, missing, had_err) = self.load_kept_texts(db, back)
     if missing.length() > 0 {
@@ -679,12 +682,12 @@ fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, te
 }
 
 /// `x`, which the process before told session `key`, as it stands: its agent has it by the write `x.write` into `turn`, which
-/// goes on here, and has yet to read it. `owes`: what it is owed by.
-fn InboxNotices::unread_again(self : InboxNotices, key : String, x : HandedNotice, owes : Option[OwedToOpener], turn : String, at : Int64) -> InboxNotice {
+/// goes on here, and has yet to read it.
+fn InboxNotices::unread_again(self : InboxNotices, key : String, x : HandedNotice, turn : String, at : Int64) -> InboxNotice {
   // (where none is kept here, the next process finds its row by the name it came with)
-  let run = if owes.is_some() || x.run.starts_with(KEPT_RUN) && self.store.is_some() { "" } else { x.run }
-  let note = InboxNotice::{ id: 0L, at: x.at, text: x.text, run, owes, kept: None }
-  if owes.is_some() || self.store.is_none() { return note }
+  let run = if x.run.starts_with(KEPT_RUN) && self.store.is_some() { "" } else { x.run }
+  let note = InboxNotice::{ id: 0L, at: x.at, text: x.text, run, owes: None, kept: None }
+  if self.store.is_none() { return note }
   let k = match self.kept_named(key, x.run) {
     Some((n, k, given)) => { notes_less(if given { self.given } else { self.pending }, key, [n]); k }
     // (in memory alone there)
@@ -701,10 +704,11 @@ fn InboxNotices::unread_again(self : InboxNotices, key : String, x : HandedNotic
   again
 }
 
-/// Those that `key`'s agent was written and has yet to read, of before the station was killed, with their words.
+/// Those of before the station was killed that `key`'s agent has yet to read, by a write that it has or once told again,
+/// with their words.
 fn InboxNotices::unread_given(self : InboxNotices, key : String) -> Array[InboxNotice] {
   let notes : Array[InboxNotice] = []
-  for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && k.written { notes.push(n) } }
+  for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && (k.written || k.turn == "") { notes.push(n) } }
   match self.store { Some(db) => self.load_kept_texts(db, notes).0; None => [] }
 }
 
