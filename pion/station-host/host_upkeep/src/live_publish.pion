@@ -729,7 +729,7 @@ fn live_publish(
               if let Some(ss) = step_stats { ss.commit_retries += 1 }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               let is_z_defer = !z_defer_once && retries == LIVE_MAX_COMMIT_RETRIES && match ok_outcome { Retry(false) => true; _ => false } && carry.verify_paths.length() > vp_before
-              if is_z_defer { z_defer_once = true } else { retries += 1 }
+              if is_z_defer { z_defer_once = true; carry.swept = true } else { retries += 1 }
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
               pass -= 1
               None

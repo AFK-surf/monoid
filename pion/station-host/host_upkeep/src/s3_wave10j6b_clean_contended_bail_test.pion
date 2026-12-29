@@ -14,9 +14,9 @@ import "host_runtime"
 import "station_replica"
 import "station_sys"
 
-fn w10j6b_lock_count(op : String) -> Int {
-  CATALOG_LOCK_STATS.with_lock(fn(m) {
-    match m.get(op) { Some(s) => s.count; None => 0 }
+fn w10j6b_in_commit_lock(fence_key : String) -> Bool {
+  catalog_write_locks_held() > 0 && CATALOG_HOLDERS.with_lock(fn(m) {
+    match m.get(fence_key) { Some((op, _)) => op == "live_publish_commit"; None => false }
   })
 }
 
@@ -61,9 +61,14 @@ test "w10j6b: contended rounds 1..8 bail with 0 locked opens, 0 locked leaf GETs
   let mut saw_vp_kept = false
   let mut saw_step_cleared = false
   let markers : Array[(String, String)] = []
-  let commit_before = w10j6b_lock_count("live_publish_commit")
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
+  let mut prev_commit_locked = false
+  let mut commit_entries = 0
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
+    let in_commit_lock = w10j6b_in_commit_lock(fence_key)
+    if in_commit_lock && !prev_commit_locked { commit_entries += 1 }
+    prev_commit_locked = in_commit_lock
     if !injected_this_round && injected < 3 && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       injected_this_round = true
       injected += 1
@@ -110,7 +115,6 @@ test "w10j6b: contended rounds 1..8 bail with 0 locked opens, 0 locked leaf GETs
     verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
     open_plan=Some(open_plan),
   )
-  let commit_entries = w10j6b_lock_count("live_publish_commit") - commit_before
   debug_assert(got == Ok(0) && injected == 3 && in_retry, "expected 3 contended bail rounds then converge")
   debug_assert(locked_opens == 0, "contended bail must do 0 locked open_catalog calls, got " + locked_opens.to_string())
   debug_assert(locked_leaf_gets == 0, "contended bail must do 0 locked leaf GETs, got " + locked_leaf_gets.to_string())
@@ -144,9 +148,14 @@ test "w10j6b: round_swept contention clears verified_packs with 0 locked opens a
   let mut locked_leaf_gets = 0
   let mut saw_vp_cleared = false
   let mut retry_pack_gets = 0
-  let commit_before = w10j6b_lock_count("live_publish_commit")
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
+  let mut prev_commit_locked = false
+  let mut commit_entries = 0
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
+    let in_commit_lock = w10j6b_in_commit_lock(fence_key)
+    if in_commit_lock && !prev_commit_locked { commit_entries += 1 }
+    prev_commit_locked = in_commit_lock
     if !injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       injected = true
       catalog_note_sweep(rig.target, "w1", ORIGIN)
@@ -186,7 +195,6 @@ test "w10j6b: round_swept contention clears verified_packs with 0 locked opens a
     verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
     open_plan=Some(open_plan),
   )
-  let commit_entries = w10j6b_lock_count("live_publish_commit") - commit_before
   debug_assert(got == Ok(0) && injected && in_retry, "sweep bail must converge")
   debug_assert(locked_opens == 0 && locked_leaf_gets == 0, "sweep bail must do 0 locked opens/leaf GETs")
   debug_assert(commit_entries == 1, "pre-lock sweep check must skip commit lock on swept round, got " + commit_entries.to_string())
@@ -385,6 +393,105 @@ test "w10j6b: round 9 anti-starvation fallback commits under continuous unrelate
   debug_assert(locked_open_before_cap == 0, "expected 0 locked opens before cap, got " + locked_open_before_cap.to_string())
   debug_assert(locked_open_total == 1, "expected 1 locked reopen on round 9 fallback, got " + locked_open_total.to_string())
   lpu_verify_all(plain_level.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "w10j6b: dual z:-marked logs from real Catalog::sweep converge in 1 extra round under continuous unrelated commits" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j6b-dual-log-z")
+  let target = rig.target
+  let base_send = rig.bucket.send(target.bucket)
+  let plain = lpu_level(target, base_send)
+  let seed_files = rig.parts("w10j6b-dl-", 1, small=true)
+  let h1 = lps_head(1L, seed_files, Map::new())
+  debug_assert(live_ok(lpu_publish(plain, rig, h1)) == 0, "seed h1 with old log")
+
+  let batch_a = "0000000002-0000000003-8da28525.ndjson.zst"
+  let batch_b = "0000000004-0000000005-9eb39636.ndjson.zst"
+  debug_assert(station_sys::write_file_atomic(rig.root + "/replica/own/w1/" + GEN + "/log/" + batch_a, "log".to_bytes()), "write batch_a")
+  debug_assert(station_sys::write_file_atomic(rig.root + "/replica/own/w1/" + GEN + "/log/" + batch_b, "log".to_bytes()), "write batch_b")
+  let h2 = station_replica::Head::{ ..lps_head(3L, seed_files, Map::new()), batches: [S3_BATCH, batch_a, batch_b] }
+
+  let log_paths : Array[String] = []
+  let mut swept = false
+  let mut both_marked_z = false
+  let mut round_num = 0
+  let mut injected_this_round = false
+  let mut injected_rounds = 0
+  let mut locked_staged_heads = 0
+  let mut locked_opens_before_cap = 0
+  let ss = S3StepStats::new()
+  let t0 = 1700000001000L
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    if catalog_write_locks_held() > 0 && method == "HEAD" &&
+    (key.contains("/objects/log/") || key.contains("/objects/cas/") || key.contains("/objects/bundle/")) {
+      locked_staged_heads += 1
+    }
+    let resp = base_send(method, url, h, body)
+    if !swept && method == "PUT" && key.contains("/objects/log/") {
+      if !log_paths.contains(key) { log_paths.push(key) }
+      if log_paths.length() == 2 {
+        swept = true
+        let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let sc = lpu_open(station_replica::S3Client::new(target, fn() { t0 }, base_send))
+          let _ = sc.sweep(t0)?
+          let za = sc.get("z:" + log_paths[0])?.is_some()
+          let zb = sc.get("z:" + log_paths[1])?.is_some()
+          both_marked_z = za && zb
+          sc.commit([], t0)?
+          Ok(())
+        }, try_only=true, op="real_sweep")
+        match r { Ok(_) => (); Err(e) => panic("real sweep failed: " + e) }
+      }
+    }
+    if swept && round_num >= 2 && round_num <= 10 && !injected_this_round &&
+    catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      injected_this_round = true
+      injected_rounds += 1
+      let now_ms = t0 + round_num.to_int64() * 1000L
+      let xkey = crypto::sha256_hex(("w10j6b-dl-x-" + round_num.to_string()).to_bytes()).slice(0, 32)
+      let xval = crypto::sha256_hex(("w10j6b-dl-v-" + round_num.to_string()).to_bytes())
+      let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let oc = lpu_open(station_replica::S3Client::new(target, fn() { now_ms }, base_send))
+        oc.set("x:" + xkey, Some(xval))?
+        oc.commit([], now_ms)?
+        Ok(())
+      }, try_only=true, op="unrelated_x")
+      match r { Ok(_) => (); Err(e) => panic("unrelated x commit failed: " + e) }
+    }
+    resp
+  }
+  let level = lpu_level(target, send)
+  let open_cat = fn() -> Result[Catalog, String] {
+    if catalog_write_locks_held() > 0 && ss.commit_retries < LIVE_MAX_COMMIT_RETRIES {
+      locked_opens_before_cap += 1
+    }
+    Ok(lpu_open(level.client))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    round_num += 1
+    injected_this_round = false
+    live_open_init(level, "w1", ORIGIN, fn() { Ok(lpu_open(level.client)) }, None)
+  }
+  let got = live_publish(
+    level, rig.root, h2, open_cat,
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_stats=Some(ss), allow_inv_yield=false, open_plan=Some(open_plan),
+  )
+  debug_assert(swept && both_marked_z, "real Catalog::sweep must mark both new logs z:")
+  debug_assert(got == Ok(0), "dual z:-marked logs must converge in 1 extra round, got " + match got { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" })
+  debug_assert(injected_rounds == 9 && round_num == 10, "expected 9 unrelated commits across rounds 2..10, got inj=" + injected_rounds.to_string() + " rounds=" + round_num.to_string())
+  debug_assert(ss.commit_retries == LIVE_MAX_COMMIT_RETRIES + 1, "expected exactly 1 extra round (9 retries), got " + ss.commit_retries.to_string())
+  debug_assert(locked_opens_before_cap == 0, "expected 0 locked opens before cap, got " + locked_opens_before_cap.to_string())
+  debug_assert(locked_staged_heads == 0, "expected 0 locked HEADs on staged objects, got " + locked_staged_heads.to_string())
+  lpu_verify_all(plain.client, h2)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }

@@ -649,8 +649,16 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
   let mut vp_kept_on_retry = false
   let revoked : Array[String] = []
   let reasked : Array[String] = []
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
+  let mut prev_commit_locked = false
+  let mut commit_entries = 0
   let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
+    let in_commit_lock = catalog_write_locks_held() > 0 && CATALOG_HOLDERS.with_lock(fn(m) {
+      match m.get(fence_key) { Some((op, _)) => op == "live_publish_commit"; None => false }
+    })
+    if in_commit_lock && !prev_commit_locked { commit_entries += 1 }
+    prev_commit_locked = in_commit_lock
     if r1_entered_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
     if method == "PUT" && key.contains("/objects/cas/") { cas_puts += 1 }
     if injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") && !in_round2 {
@@ -678,9 +686,6 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
     resp
   }
   let level = lpu_level(rig.target, send)
-  let commit_before = CATALOG_LOCK_STATS.with_lock(fn(m) {
-    match m.get("live_publish_commit") { Some(s) => s.count; None => 0 }
-  })
   let open_hook = fn() -> Result[Catalog, String] {
     if injected && !r1_contended_opened {
       r1_contended_opened = true
@@ -703,9 +708,6 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
   }
   let ss = S3StepStats::new()
   debug_assert(live_ok(live_publish(level, rig.root, h2, open_hook, sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss))) == 0, "combo retry succeeded")
-  let commit_entries = CATALOG_LOCK_STATS.with_lock(fn(m) {
-    match m.get("live_publish_commit") { Some(s) => s.count; None => 0 }
-  }) - commit_before
   debug_assert(commit_entries == ss.commit_count, "contended bail must not enter live_publish_commit: entries=" + commit_entries.to_string() + " commits=" + ss.commit_count.to_string())
   debug_assert(injected && in_round2 && r2_open_checked && vp_alive_at_inject && vp_alive_at_contended_open && vp_kept_on_retry && ss.commit_retries >= 1 && ss.vp_clear_reason == "",
     "vp state: inj=" + injected.to_string() + " r1lock=" + r1_entered_lock.to_string() + " r2=" + in_round2.to_string() +
