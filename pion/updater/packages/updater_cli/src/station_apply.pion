@@ -21,8 +21,8 @@ let PIPE_WRITE_TIMEOUT_MS : Int64 = 5000L
 // Bump STATION_APPLY_REV on ANY behavior change in pion/updater so stations refresh run/stillfail-apply;
 // bump STATION_APPLY_ABI whenever the lock/swap/handoff protocol changes (also triggers pass-2 relay).
 pub let STATION_APPLY_ABI : Int = 4
-pub let STATION_APPLY_REV : Int = 1
-let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=1;"
+pub let STATION_APPLY_REV : Int = 2
+let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=2;"
 let PENDING_FALLBACK_FILE : String = "update.fallback.json"
 let PENDING_FALLBACK_WAIT_MS : Int64 = 2000L
 let PENDING_FALLBACK_POLL_MS : Int64 = 50L
@@ -489,7 +489,7 @@ fn should_rollback_after_handoff_failure(
   prev_started : Int64,
 ) -> Bool {
   if notify_err.length() > 0 {
-    return true
+    return prev_alive
   }
   has_handoff_failed && prev_alive && cur_started == prev_started
 }
@@ -2341,7 +2341,13 @@ fn cmd_station_apply(args : Array[String]) -> Int {
               }
             }
             Err(e) => {
-              sa_log(opts, "self-upgrade copy failed, continuing with current updater: " + e)
+              return fallback_exit(
+                opts,
+                run_dir,
+                stage_root,
+                Some(lk),
+                "self-upgrade copy failed: " + e,
+              )
             }
           }
         }
@@ -2625,6 +2631,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   }
 
   // 9. Atomic directory swap.
+  let post_swap_fp = app_fingerprint(staged)
   let t_swap0 = updater_sys::mono_ms()
   let old_path = match swap_staged_into_app(staged, opts.app, is_win) {
     Ok(p) => p
@@ -2731,6 +2738,20 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     }
     let cur_alive = is_healthy_receipt_alive(cur_rec, opts.data, opts.app, is_win)
     if is_dead_station(prev_alive, cur_alive) {
+      // Neither `pion/launcher/launcher/src/lifecycle.pion` (`stop()`) nor `pion/cli` writes a manual-stop
+      // marker in `<data>/run/`, so manual stop and crash/mid-handoff exit are indistinguishable here.
+      // Guard self-heal strictly with post-swap `is_superseded` (run ownership + `<app>` fingerprint)
+      // and atomic `update.fallback.<run>.json` claiming without inventing marker fields.
+      if is_superseded(run_dir, opts.app, opts.run_id, post_swap_fp) {
+        sa_log(opts, "superseded after swap before dead-station self-heal; exiting 0")
+        if opts.write_exit && opts.run_id.length() > 0 && is_valid_run_id(opts.run_id) {
+          let _ = write_text(join_path(run_dir, "update.exit." + opts.run_id), "0\n")
+        }
+        cleanup_stage_if_owned(opts.data, stage_root)
+        cleanup_handed_archive_dir(opts.archive)
+        release_install_lock(lk)
+        return 0
+      }
       match claim_pending_fallback(run_dir, opts.run_id, is_win) {
         Ok((fb, claim_path)) => {
           // Reuse STILLFAIL_UPDATE_BASE computed on `staged` in Step 8.5 before swap (same-volume rename

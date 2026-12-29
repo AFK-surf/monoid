@@ -258,7 +258,14 @@ test "parse_station_receipt, is_valid_run_id, stand_down, and rollback predicate
   debug_assert(is_superseded(run_dir, app, "202", fp), "modified app fingerprint is superseded")
   debug_assert(!is_superseded(run_dir, app, "", fp), "empty run_id never superseded")
 
-  debug_assert(should_rollback_after_handoff_failure("pipe err", false, false, 0L, 100L), "notify err rolls back")
+  // Boundary: without a manual-stop marker in `<data>/run/`, a missing `update.started` permits
+  // self-heal only when `<app>` still matches the post-swap fingerprint.
+  let _ = updater_sys::rm_rf(join_path(run_dir, "update.started"))
+  debug_assert(is_superseded(run_dir, app, "202", fp), "missing update.started with changed app fingerprint is superseded")
+  debug_assert(!is_superseded(run_dir, app, "202", app_fingerprint(app)), "missing update.started with matching app fingerprint is not superseded")
+
+  debug_assert(!should_rollback_after_handoff_failure("pipe err", false, false, 0L, 100L), "notify err with dead launcher skips rollback")
+  debug_assert(should_rollback_after_handoff_failure("pipe err", false, true, 100L, 100L), "notify err with live launcher rolls back")
   debug_assert(should_rollback_after_handoff_failure("", true, true, 100L, 100L), "handoff-failed on same live launcher rolls back")
   debug_assert(!should_rollback_after_handoff_failure("", false, true, 100L, 100L), "noAnswer timeout skips rollback")
   debug_assert(!should_rollback_after_handoff_failure("", true, false, 100L, 100L), "dead launcher skips rollback")
