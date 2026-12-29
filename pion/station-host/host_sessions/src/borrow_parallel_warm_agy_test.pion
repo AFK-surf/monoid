@@ -1326,3 +1326,64 @@ test "warm agy try_resume_turn preserves explicit slot refusal error instead of 
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "warm agy locked_target with fail_on_plan_err=true and signature mismatch waits via share.lend + park_for_loan" (w : World) {
+  station_sys::set_world(w)
+  let key = "s1"
+  let (dir, engine, db) = bpwa_station("locked-mismatch", [key])
+  debug_assert(station_sys::mkdir_p(dir + "/share") && station_sys::write_file_atomic(dir + "/share/state.json", ("{\"borrowed\":{\"sh-ag\":{\"host\":\"peer\",\"workspace\":\"" + BPWA_WS + "\"}}}").to_bytes(), 384, sync=false), "share state")
+  debug_assert(db.run("UPDATE turns SET profile='ag',outcome='done',detail=NULL WHERE session_key='s1'", []).is_ok(), "done turn")
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    let lend_seen : Channel[Bool] = Channel::new(4)
+    spawn(s, fn() -> Unit {
+      let mut announced = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            let roster = "{\"current\":true,\"station\":\"station-b\",\"home\":\"" + BPWA_WS + "\",\"workspaces\":[{\"workspace\":\"" + BPWA_WS + "\",\"stations\":[\"station-b\",\"peer\"]}]}"
+            reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(roster) { Ok(j) => j; Err(e) => panic(e) }, None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+            let method = field(match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }, "method")
+            if method == "share.lend" {
+              let _ = lend_seen.try_send(true)
+              reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+                ("runtime", base_codec::json_str("agy")),
+                ("token", base_codec::json_obj([("access_token", base_codec::json_str("demo")), ("expiry", base_codec::json_str("2099-01-01T00:00:00.000Z"))])),
+                ("expiresAt", base_codec::json_int64(4070908800000L)),
+              ]), None)))
+            } else if method == "share.version" && !announced {
+              announced = true
+              let _ = ready.send(true)
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    let base = wt_test_owner(dir)
+    let owner = TurnOwner::{ ..base, port: 39999, borrow: Borrowing::{ ..base.borrow, share: Some(share) }, hooks: None }
+    debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), "share ready")
+    let _ = bpwa_make_warm_agy(w, db, owner, key, BPWA_PROF, clock_now_ms(w) + 3600000L, sig_override="stale-sig")
+    owner.borrow.slot_ready.set(key, (BPWA_PROF, Ok("{\"ok\":true}")))
+    let res = resume_turn(w, s, engine, db, owner, bpwa_srow(db, key), key, 1L, "go", fail_on_plan_err=true, locked_target=Some((BPWA_PROF, false)))
+    debug_assert(res is Ok(ResumeTurnOutcome::Waiting), "locked_target signature mismatch must wait asynchronously instead of returning 500")
+    debug_assert(owner.borrow.asking(bpwa_loan()) && owner.borrow.parked.length() == 1, "share.lend started and parked")
+    debug_assert(lend_seen.recv_timeout(10000L) == Ok(Some(true)), "host received share.lend")
+    // Verify has_parked_loan_waiter ignores login_starts entries while detecting parked entries.
+    debug_assert(has_parked_loan_waiter(owner, bpwa_loan()) && has_loan_waiter(owner, bpwa_loan()), "parked waiter detected by both helpers")
+    owner.borrow.drop_parked_of(key)
+    let st = LoginStart::{ row: bpwa_srow(db, key), key: key, turn: "t-spin", given: "", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: bpwa_srow(db, key), prompt: "go", pending_long: false, mark: "" }
+    owner.failover.login_starts.set(key, st)
+    debug_assert(!has_parked_loan_waiter(owner, bpwa_loan()) && has_loan_waiter(owner, bpwa_loan()), "login_starts-only waiter ignored by has_parked_loan_waiter")
+    host_runtime::cancel(owner.runners_stop)
+    share.stop()
+    plane.input.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

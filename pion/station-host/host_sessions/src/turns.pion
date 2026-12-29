@@ -1522,7 +1522,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         let switched_from_skip = skip_warm_agy
         skip_warm_agy = false
         let slot_wait2 = owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=ws2, model=text_column(active_srow, "model"))
-        if switched_from_skip && !fail_on_plan_err && !owner.borrow.is_slot_capped(clock_now_ms(w), key, profile) && (!slot_wait2 || borrows_login(profile_entry_json(w, owner.data, profile))) {
+        if switched_from_skip && allow_async_login_wait && !owner.borrow.is_slot_capped(clock_now_ms(w), key, profile) && (!slot_wait2 || borrows_login(profile_entry_json(w, owner.data, profile))) {
           if owner.borrow.waits(w, owner, profile, rt2, ws2, local=false) && !slot_wait2 && park_for_loan(owner, profile, ws2, key, "", park_work) {
             return Ok(ResumeTurnOutcome::Waiting)
           }
@@ -1534,7 +1534,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         if switched_from_skip {
           let (l2, r2) = match owner.borrow.take_login(w, owner, profile, rt2, ws2, tui=int_column(active_srow, "tui") == 1L) {
             Ok(v) => v
-            Err(err) if err == CLAUDE_LOGIN_WAITING && !fail_on_plan_err && park_for_login(owner, profile, key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
+            Err(err) if err == CLAUDE_LOGIN_WAITING && allow_async_login_wait && park_for_login(owner, profile, key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
             Err(err) => if fail_on_plan_err {
               return Err((500, err))
             } else {
@@ -1582,12 +1582,12 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     if !warm_agy_can_reuse_spec(w, owner, key, active_prof, planned_spec, signed_chk, fresh_chk) {
       let rt_chk = text_column(active_srow, "runtime")
       let ws_chk = text_column(active_srow, "ws")
-      if !fail_on_plan_err && owner.borrow.waits(w, owner, active_prof, rt_chk, ws_chk, local=false) && park_for_loan(owner, active_prof, ws_chk, key, "", park_work) {
+      if allow_async_login_wait && owner.borrow.waits(w, owner, active_prof, rt_chk, ws_chk, local=false) && park_for_loan(owner, active_prof, ws_chk, key, "", park_work) {
         return Ok(ResumeTurnOutcome::Waiting)
       }
       let (l_fb, r_fb) = match owner.borrow.take_login(w, owner, active_prof, rt_chk, ws_chk, tui=int_column(active_srow, "tui") == 1L) {
         Ok(v) => v
-        Err(err) if err == CLAUDE_LOGIN_WAITING && !fail_on_plan_err && park_for_login(owner, active_prof, key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
+        Err(err) if err == CLAUDE_LOGIN_WAITING && allow_async_login_wait && park_for_login(owner, active_prof, key, "", park_work) => return Ok(ResumeTurnOutcome::Waiting)
         Err(err) => if fail_on_plan_err {
           return Err((500, err))
         } else {

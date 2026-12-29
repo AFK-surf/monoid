@@ -554,7 +554,7 @@ fn resume_login_starts(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
     }
   }
   for lk in woken_lks {
-    if !owner.borrow.asking(lk) && !owner.borrow.copilot_asking.contains(lk) && !has_loan_waiter(owner, lk) {
+    if !owner.borrow.asking(lk) && !owner.borrow.copilot_asking.contains(lk) && !has_parked_loan_waiter(owner, lk) {
       let _ = owner.borrow.lent_woken.remove(lk)
     }
   }

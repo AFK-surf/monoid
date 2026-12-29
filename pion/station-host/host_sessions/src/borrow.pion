@@ -111,10 +111,15 @@ fn Borrowing::asking(self : Borrowing, key : String) -> Bool {
 // Borrowed Copilot subscriptions lease an API token via `share.copilotLease` (never `share.lend`).
 // `local`: false where a local Claude login being read is waited for by the start itself, its place held
 // (claude_handed.pion `wait_login_start`), so only a lent login is waited for here.
-fn has_loan_waiter(owner : TurnOwner, key : String) -> Bool {
+fn has_parked_loan_waiter(owner : TurnOwner, key : String) -> Bool {
   for entry in owner.borrow.parked {
     if entry.0 == key { return true }
   }
+  false
+}
+
+fn has_loan_waiter(owner : TurnOwner, key : String) -> Bool {
+  if has_parked_loan_waiter(owner, key) { return true }
   for k in owner.failover.login_starts.keys() {
     let row = owner.failover.login_starts[k].row
     if lend_key(text_column(row, "profile"), text_column(row, "ws")) == key { return true }
