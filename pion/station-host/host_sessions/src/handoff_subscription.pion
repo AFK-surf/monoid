@@ -4,6 +4,7 @@
 // Before a turn: `preturn_prepare_turn`. At a turn's rate limit: `handle_turn_ended_failover_with`, the turn held here
 // (`HandoffParkedRun`) until the handoff's end says whether it goes on here on the key.
 import "base_codec"
+import "host_upkeep"
 import "readops_chats"
 import "sql_db"
 import "station_jobs"
@@ -179,6 +180,33 @@ fn session_handoff_blocks_job_start(db : sql_db::Db, owner : Option[TurnOwner], 
   None
 }
 
+// An empty list leaves placement open. A single different station is still a destination.
+fn handoff_scope_pinned_here(allowed : Array[String], here : String) -> Bool {
+  if here == "" || allowed.length() == 0 { return false }
+  for s in allowed {
+    if s != "" && s != here { return false }
+  }
+  true
+}
+
+fn handoff_connect_pinned_here(data : String, ws : String, here : String, cid : String) -> Bool {
+  if here == "" { return false }
+  match local_connect_entry(data, cid) {
+    Some(e) => return handoff_scope_pinned_here(connect_allowlist_of(e), here)
+    None => ()
+  }
+  match remote_connect_of(data, cid) {
+    Some((_, d)) => return handoff_scope_pinned_here(stations_of_entry(d).1, here)
+    None => ()
+  }
+  if ws == "" { return false }
+  let (kid, korg) = connect_known_of(cid, here)
+  match host_upkeep::directory_claim_of(data, ws, kid, korg) {
+    Some(c) if !(prop(c, "removed") is Bool(true)) => handoff_scope_pinned_here(station_list(prop(c, "allowlist")).unwrap_or([]), here)
+    _ => false
+  }
+}
+
 /// Structured automatic cross-station handoff eligibility decision: returns the primary skip reason
 /// (`in_link_room` / `no_pool` / `pinned` / `profile_list` / `cooldown` / `query_error` / `active_jobs` /
 /// `single_station` / `non_routed`) plus an independent `active_jobs` summary when `inspect_jobs_always` is true
@@ -234,6 +262,9 @@ fn handoff_auto_decision(
     ""
   }
   if handoff_connect_is_routed(owner.data, conn, ws=ws, here=owner.failover.handoff_here, has_hub_connectors=has_hub, surface=surf) {
+    if handoff_connect_pinned_here(owner.data, ws, owner.failover.handoff_here, conn) {
+      return HandoffAutoDecision::{ allowed: false, primary: "single_station", active_jobs: None, query_error: "" }
+    }
     return HandoffAutoDecision::{ allowed: true, primary: "", active_jobs: None, query_error: "" }
   }
   if session_is_native_connect(row) {

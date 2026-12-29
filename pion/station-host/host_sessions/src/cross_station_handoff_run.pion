@@ -32,11 +32,12 @@ fn refuse_handoff_pool_job(job : HandoffPoolJob) -> Unit {
   }
 }
 
+let HANDOFF_SINGLE_STATION : String = "chat stays on the station it was opened on: only a person moves it"
+
 // Prefer the host's current list over the snapshot sent with the session.
 fn handoff_connect_scope(job : CrossStationHandoffJob) -> Array[String] {
   match local_connect_entry(job.data,job.connect) {
     Some(e) => connect_allowlist_of(e)
-    None if job.policy_json == "" => []
     None => match base_codec::json_parse(job.described_json) { Ok(d) => stations_of_entry(d).1; Err(_) => [] }
   }
 }
@@ -278,7 +279,7 @@ fn run_cross_station_handoff_job(w : World, job : CrossStationHandoffJob, sched_
       Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
       _ => base_codec::json_null()
     }
-    let allowlist = handoff_connect_scope(job)
+    let allowlist = if job.reason != "manual" { handoff_connect_scope(job) } else { [] }
     let cands : Array[(String, String)] = []
     for st in values(prop(roster_j, "stations")) {
       let sid = field(st, "id")
@@ -364,6 +365,11 @@ fn execute_cross_station_handoff_with(
     }
   }
   let fail = fn(err : String, retain : Bool) -> CrossStationHandoffOutcome { fail_why(err, retain, "") }
+  // The route can change after submission. Recheck before asking even the host about route support.
+  let allowed = if job.reason != "manual" { handoff_connect_scope(job) } else { [] }
+  if job.reason != "manual" && job.reason != "model_change" && handoff_scope_pinned_here(allowed, job.here) {
+    return fail_why(HANDOFF_SINGLE_STATION, false, "single_station")
+  }
   if !job.active_turn && job.connect_host == "" {
     return fail_why("connect " + job.connect + " is not described on this station", false, "non_routed")
   }
@@ -395,11 +401,11 @@ fn execute_cross_station_handoff_with(
   let mut probe_failed = 0
   let mut explicit_found = false
   let described = match base_codec::json_parse(job.described_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-  let allowed = if policy_opt.is_some() { handoff_connect_scope(job) } else { [] }
-  // Forward the effective list, including a host clearing its previous restriction.
+  // A manual move bypasses the list for this hop only. Keep the host's current list for the next automatic move.
   let described = if policy_opt.is_some() {
+    let forwarded = if job.reason == "manual" { handoff_connect_scope(job) } else { allowed }
     let current = without_key(without_key(without_key(described,"autoStation"),"station"),"stations")
-    if allowed.length() > 0 { with_key(current,"stations",strs_json(allowed)) } else { current }
+    if forwarded.length() > 0 { with_key(current,"stations",strs_json(forwarded)) } else { current }
   } else { described }
   for c in job.candidates {
     if job.active_turn { break }
@@ -758,7 +764,8 @@ fn try_submit_cross_station_handoff(
   if !move_turn && (station_moving_here(owner, key) || owner.rooms.is_exclusive(key)) { return Err("session is already moving") }
   if (reason == "manual" || (reason == "model_change" && !active_turn && !defer_transfer)) && owner.active.contains(key) { return Err("session is currently running a turn") }
   let mut jobs_block = ""
-  if reason != "manual" && reason != "model_change" {
+  let automatic = reason != "manual" && reason != "model_change"
+  if automatic {
     if owner.link.inside(key) { return Err("session is in a live room") }
     match session_active_jobs_summary(db, key, jobs=jobs) {
       Ok(sum) if sum.has_any() => return Err("active_jobs")
@@ -795,6 +802,13 @@ fn try_submit_cross_station_handoff(
   let elig = handoff_check_eligibility(db, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, here=here, has_hub_connectors=plane.has_hub_connectors())?
   let cid = elig.threads[0].connect
   let (connect_host, hub_cid, known_id, known_origin, desc_j) = resolve_handoff_connect_host_for_submit(owner.data, elig.ws, here, cid, elig.threads[0].surface, plane.has_hub_connectors())?
+  if automatic {
+    let allowed = match local_connect_entry(owner.data, cid) {
+      Some(e) => connect_allowlist_of(e)
+      None => stations_of_entry(desc_j).1
+    }
+    if handoff_scope_pinned_here(allowed, here) { return Err(HANDOFF_SINGLE_STATION) }
+  }
   // P1-6 + Lead-2: read enforced `SchedPolicy` for workspace; fail closed if policy cannot be read.
   let policy_json = match sched_policy_standing(db, elig.ws) {
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
@@ -802,7 +816,7 @@ fn try_submit_cross_station_handoff(
   }
   // (a model switch takes along what waits alone)
   let owed = handoff_owed(db, key, waiting_only=reason == "model_change")?
-  if owed.length() == 0 && reason != "manual" && reason != "model_change" { return Err(HANDOFF_NOTHING_OWED) }
+  if owed.length() == 0 && automatic { return Err(HANDOFF_NOTHING_OWED) }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
   let token = owner.failover.handoff_next_token
