@@ -322,6 +322,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
   owner.failover.on_recheck_profile = Some(fn(_id : String, _force : Bool, _reason : String) -> String { "login" })
   hs_seed_connect(db, "s-con", "a", "om_auth_con")
   r2_seed_turn(db, "s-con", "t-con", "a", "message", 1000L)
+  hs_message(db, "s-con", turn="t-con")
   debug_assert(
     handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-con", r2_make_run("a", "t-con", ["a"]), "401 OAuth token revoked", now + 20L, 2000L, on_start=Some(open_cb), fail_kind=TurnFailKind::Auth),
     "connect auth failure hands off subscription-only first",
@@ -332,7 +333,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
     handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
       deferred:false, resolved_runtime:"", choice: None, token: tok_con, key: "s-con", ws: "ws1", reason: "auth", ok: false, retain_in_flight: false,
       to: "", to_name: "", target_session: "", target_link: "", handoff_id: "", error: "no eligible peer station available for handoff", failure_reason: "",
-      threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+      threads: ImmArray::from_array([]), record: "",
       turn: "t-con", error_msg: "401 OAuth token revoked", fail_kind: TurnFailKind::Auth, pending_reply: None, subscription_only: true,
     })
   })

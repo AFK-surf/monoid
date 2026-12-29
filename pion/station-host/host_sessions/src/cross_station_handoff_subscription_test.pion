@@ -62,6 +62,14 @@ fn hs_seed_connect(db : sql_db::Db, key : String, prof : String, thread_ts : Str
   let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','m-1','person','lin@example.com','hi',2)", [sql_db::int64_to_json(tid)])
 }
 
+/// Message `n` of session `key` (`hs_seed_connect`) waits for its agent, or was given to `turn`.
+fn hs_message(db : sql_db::Db, key : String, turn~ : String = "", n~ : Int = 1) -> Unit {
+  jno_must_run(
+    db, "INSERT INTO deliveries(thread,n,session,delivered_at,turn) SELECT thread,?3,session,CASE WHEN ?2!='' THEN 3 END,NULLIF(?2,'') FROM thread_sessions WHERE session=?1",
+    [base_codec::json_str(key), base_codec::json_str(turn), base_codec::json_int(n)],
+  )
+}
+
 fn hs_spend(db : sql_db::Db, owner : TurnOwner, dir : String, prof : String, now : Int64) -> Unit {
   let cfg = match failover_disk_json(None, dir + "/config.json") { Ok(c) => c; Err(e) => panic(e) }
   owner.failover.mark_spent(resolve_account_key_by_id(None, db, cfg, dir, prof, "claude"), false, now)
@@ -152,6 +160,7 @@ test "handoff subscription: pre-turn with spent subscriptions hands off (Connect
   debug_assert(owner.failover.handoff_in_flight.contains("s-native"), "handoff in flight")
 
   hs_seed_connect(db, "s-conn", "a", "om_conn")
+  hs_message(db, "s-conn")
   debug_assert(!hs_preturn(Some(w), db, owner, "s-conn", now), "connect chat waits for its handoff")
   debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, false)), "connect handoff asks subscriptions alone")
   debug_assert(fo_session_profile(db, "s-conn") == "a", "OpenRouter not taken before the connect handoff")
@@ -315,6 +324,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
   hs_seed_connect(db, "s-con", "a", "om_con")
   // (a connect chat's turn kept in the store alone: its actor would post the thread's live card)
   r2_seed_turn(db, "s-con", "t-con", "a", "message", 1000L)
+  hs_message(db, "s-con", turn="t-con")
   debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-con", r2_make_run("a", "t-con", ["a"]), "rate_limit", now + 10L, 2000L, on_start=Some(open_cb), fail_kind=TurnFailKind::RateLimit), "connect handoff first")
   debug_assert(hs_take_job(owner) == Some(("rate_limit", true, false)), "connect handoff asks subscriptions alone")
   let tok_con = owner.failover.handoff_in_flight.get("s-con").unwrap_or(-1L)
@@ -322,7 +332,7 @@ test "handoff subscription: a failed rate-limit handoff goes on here on OpenRout
     handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
       deferred:false, resolved_runtime:"", choice: None, token: tok_con, key: "s-con", ws: "ws1", reason: "rate_limit", ok: false, retain_in_flight: false,
       to: "", to_name: "", target_session: "", target_link: "", handoff_id: "", error: "no eligible peer station available for handoff", failure_reason: "",
-      threads: ImmArray::from_array([]), triggers: ImmArray::from_array([]),
+      threads: ImmArray::from_array([]), record: "",
       turn: "t-con", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
     })
   })
@@ -542,21 +552,22 @@ test "handoff subscription: a stopped turn whose handoff went through is not tak
   hs_seed_connect(db, "s-cok", "a", "om_cok")
   // (a connect chat's turn kept in the store alone: its actor would post the thread's live card)
   r2_seed_turn(db, "s-cok", "t-cok", "a", "message", 1000L)
+  hs_message(db, "s-cok", turn="t-cok")
   debug_assert(handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-cok", r2_make_run("a", "t-cok", ["a"]), "rate_limit", now, 1000L, on_start=Some(no_start), fail_kind=TurnFailKind::RateLimit), "connect handoff first")
   let _ = hs_take_job(owner)
   let tok_c = owner.failover.handoff_in_flight.get("s-cok").unwrap_or(-1L)
   debug_assert(stop_session_at(db, owner, "s-cok", jobs, now + 1L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stop")
   let tid = match db.first("SELECT id FROM threads WHERE thread_ts='om_cok'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid") }
   let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','m-after','person','lin@example.com','after the stop',3)", [sql_db::int64_to_json(tid)])
+  hs_message(db, "s-cok", n=2)
   // (the test's engine has no Feishu to post the thread's live card to as the turn ends: the session ends as a chat's)
   let _ = db.run("UPDATE sessions SET connect='chat' WHERE key='s-cok'", [])
-  let _ = handoff_write_json(handoff_out_path(dir, "s-cok"), base_codec::json_obj([("handoffId", base_codec::json_str("ho-cok")), ("session", base_codec::json_str("s-cok")), ("state", base_codec::json_str("preparing"))]))
   scope(w, fn(s : Scope) -> Unit {
     handle_cross_station_handoff_done(w, s, eng, db, owner, dir, None, CrossStationHandoffOutcome::{
       deferred:false, resolved_runtime:"", choice: None, token: tok_c, key: "s-cok", ws: "ws1", reason: "rate_limit", ok: true, retain_in_flight: false,
       to: "station-b", to_name: "B", target_session: "sb", target_link: "l", handoff_id: "ho-cok", error: "", failure_reason: "",
-      threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_cok", title: "T", auto_title: "", connect: "feishu-1", captured_max_n: 1L }]),
-      triggers: ImmArray::from_array([HandoffTriggerMsg::{ channel: "oc_1", thread_ts: "om_cok", ts: "m-1", author: "lin@example.com", text: "hi", attachments: "" }]),
+      threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_cok", title: "T", auto_title: "", connect: "feishu-1" }]),
+      record: base_codec::json_stringify(csh_went("s-cok", "ho-cok", "sb", "om_cok", ["m-1"])),
       turn: "t-cok", error_msg: "rate_limit", fail_kind: TurnFailKind::RateLimit, pending_reply: None, subscription_only: true,
     })
   })

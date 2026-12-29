@@ -1818,7 +1818,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let here = field(remoting.cloud_state(), "station")
                 let _ = reply_ch.send(handoff_local_route_cas_db(db, here, cid, ch, tts, station, expected))
               }
-              Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, remoting=Some(remoting), passwords=passwords, devices=devices)
+              Some(CrossStationHandoffRecovered(completed, aborted, went, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, went~, remoting=Some(remoting), passwords=passwords, devices=devices)
               Some(HandoffPreparedVerified(session_key, handoff_id, all_on_here, none_on_here, answer)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, handoff_id, all_on_here, none_on_here, answer=answer, remoting=Some(remoting))
               Some(HandoffActivateDone(sk, ok)) => {
                 let _ = owner.failover.handoff_active_jobs.remove(sk)

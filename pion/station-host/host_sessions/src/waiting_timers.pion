@@ -419,6 +419,7 @@ fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = No
   let ends = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     crash_wait_over(t, key)?
     ask_over(t, key)?
+    stands_let_be(t, key)?
     if turn != "" { stop_asked(t, key, turn)? }
     let ended = t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held.is_some() { "failed" } else { "aborted" })], key)? > 0
     if ended && held is Some(owner) {

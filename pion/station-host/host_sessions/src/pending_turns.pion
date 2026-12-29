@@ -465,7 +465,9 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
-      let left = match commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,said_upto=run.queue.read_seq) { Ok(n) => n; Err(e) => { read_not_taken(db, key, run); return Err(e) } }
+      // (its agent said nothing before it read what its turn began with, however late that is heard)
+      let said_upto = if first { Some(0L) } else { run.queue.read_seq }
+      let left = match commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id,said_upto~) { Ok(n) => n; Err(e) => { run.queue.read_seq = said_upto; read_not_taken(db, key, run); return Err(e) } }
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
       let cmft_frames : Array[CmftFrameToken] = []
@@ -578,11 +580,16 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
   let left = if writes { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
+    // (kept with it: its turn, and how often that had said a state by then. A move to another station goes by both, handoff_owed.pion)
+    let by_turn = t.has_column("deliveries", "turn_seq")? && t.has_column("turns", "state_seq")?
+    let said = match said_upto { Some(n) => sql_db::int64_to_json(if n > 0L { n } else { 0L }); None => base_codec::json_null() }
     for item in pending.deliveries {
       if item.letter {
         let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1" + clear_l + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
       } else {
-        let _ = t.run_thread_entry_json("UPDATE deliveries SET delivered_at=?1" + clear_d + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n],item.thread)?
+        let args = [now,k,item.thread,item.n]
+        if by_turn { args.push(base_codec::json_str(turn)); args.push(said) }
+        let _ = t.run_thread_entry_json("UPDATE deliveries SET delivered_at=?1" + clear_d + (if by_turn { ", turn=NULLIF(?5,''), turn_seq=COALESCE(?6,(SELECT state_seq FROM turns WHERE id=?5),0)" } else { "" }) + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",args,item.thread)?
       }
     }
     for choice in pending.choices {

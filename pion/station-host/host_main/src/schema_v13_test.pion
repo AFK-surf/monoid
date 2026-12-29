@@ -211,19 +211,20 @@ test "parity(v13-turn-seq): open_schema_db migrates legacy v13 turns and stays n
   station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
 
-  // Case 1: Unlocked Node/older-Pion v13 DB without state_seq/progress_seq -> open_schema_db adds both columns.
+  // Case 1: Unlocked Node/older-Pion v13 DB without state_seq/progress_seq/end_seq -> open_schema_db adds them.
   let path1 = station_sys::tmpdir() + "/sf-v13-tseq-open-" + ts + ".sqlite"
   v13_seed_legacy_turns_db(path1)
   debug_assert(open_schema_db(path1, 1000L).is_ok(), "open_schema_db migrates unlocked v13 turns")
   let db1 = match sql_db::Db::attach(path1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(v13_has_turn_col(db1, "state_seq"), "open_schema_db added turns.state_seq")
   debug_assert(v13_has_turn_col(db1, "progress_seq"), "open_schema_db added turns.progress_seq")
+  debug_assert(v13_has_turn_col(db1, "end_seq"), "open_schema_db added turns.end_seq")
   debug_assert(station_store::ensure_turn_seq_columns(db1).is_ok(), "ensure_turn_seq_columns is idempotent")
   db1.close()
   v13_cleanup_db(path1)
 
   // Case 2: Locked legacy v13 DB under BEGIN IMMEDIATE -> open_schema_db succeeds non-blockingly,
-  // and ensure_turn_seq_columns adds both columns cleanly once the lock releases.
+  // and ensure_turn_seq_columns adds the columns cleanly once the lock releases.
   let path2 = station_sys::tmpdir() + "/sf-v13-tseq-lock-" + ts + ".sqlite"
   v13_seed_legacy_turns_db(path2)
   let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -234,7 +235,7 @@ test "parity(v13-turn-seq): open_schema_db migrates legacy v13 turns and stays n
   let db2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(!v13_has_turn_col(db2, "state_seq"), "locked open_schema_db deferred state_seq migration")
   debug_assert(station_store::ensure_turn_seq_columns(db2).is_ok(), "ensure_turn_seq_columns migrates after lock release")
-  debug_assert(v13_has_turn_col(db2, "state_seq") && v13_has_turn_col(db2, "progress_seq"), "both turn seq columns present")
+  debug_assert(v13_has_turn_col(db2, "state_seq") && v13_has_turn_col(db2, "progress_seq") && v13_has_turn_col(db2, "end_seq"), "the turn seq columns present")
   db2.close()
   v13_cleanup_db(path2)
 }

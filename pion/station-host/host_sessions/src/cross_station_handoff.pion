@@ -38,16 +38,6 @@ pub struct HandoffThreadSpec {
   pub title : String
   pub auto_title : String
   pub connect : String
-  pub captured_max_n : Int64
-}
-
-pub struct HandoffTriggerMsg {
-  pub channel : String
-  pub thread_ts : String
-  pub ts : String
-  pub author : String
-  pub text : String
-  pub attachments : String
 }
 
 pub struct CrossStationHandoffJob {
@@ -84,7 +74,8 @@ pub struct CrossStationHandoffJob {
   pub origin_link : String
   pub origin_message_count : Int64
   pub threads : ImmArray[HandoffThreadSpec]
-  pub triggers : ImmArray[HandoffTriggerMsg]
+  // What is owed as it is asked for (`handoff_owed`), a JSON list.
+  pub owed : String
   pub candidates : ImmArray[(String, String)]
   pub now_ms : Int64
   pub stop : host_runtime::CancelToken
@@ -121,7 +112,8 @@ pub struct CrossStationHandoffOutcome {
   pub error : String
   pub failure_reason : String
   pub threads : ImmArray[HandoffThreadSpec]
-  pub triggers : ImmArray[HandoffTriggerMsg]
+  // Its record once the target has the threads, for `handoff_threads_go`.
+  pub record : String
   pub turn : String
   pub error_msg : String
   pub fail_kind : TurnFailKind
@@ -131,13 +123,7 @@ pub struct CrossStationHandoffOutcome {
 
 pub struct HandoffActivateJob {
   pub data : String
-  pub ws : String
-  pub to : String
-  pub handoff_id : String
-  pub source_session : String
-  pub session : String
-  pub out_file : String
-  pub triggers : ImmArray[HandoffTriggerMsg]
+  pub record : String
   pub stop : host_runtime::CancelToken
   pub plane : host_mesh::PlaneInbox
   pub box : host_runtime::Mailbox[Request]
@@ -210,19 +196,6 @@ fn handoff_session_link(cloud : base_codec::Json, ws : String, station : String,
 /// Builds the 3-segment session workspace directory path (`sessions/<connect>/<session>/workspace`).
 fn handoff_workspace_dir(data : String, local_connect : String, session_key : String) -> String {
   data + "/sessions/" + sanitize_path_segment(local_connect) + "/" + sanitize_path_segment(session_key) + "/workspace"
-}
-
-fn handoff_trigger_to_json(tr : HandoffTriggerMsg) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [
-    ("channel", base_codec::json_str(tr.channel)),
-    ("threadTs", base_codec::json_str(tr.thread_ts)),
-    ("ts", base_codec::json_str(tr.ts)),
-    ("author", base_codec::json_str(tr.author)),
-    ("authorKind", base_codec::json_str("person")),
-    ("text", base_codec::json_str(tr.text)),
-  ]
-  if tr.attachments != "" { fs.push(("attachments", base_codec::json_str(tr.attachments))) }
-  base_codec::json_obj(fs)
 }
 
 /// Formats the first-turn 0-LLM Pull handoff note (with `LONG_CHAT` > 20 anti-drift guidance).
@@ -492,7 +465,7 @@ fn handoff_check_eligibility(
     }
     threads.push(HandoffThreadSpec::{
       thread_id: tid, surface: surf, channel: text_column(r, "channel"), thread_ts: text_column(r, "thread_ts"),
-      title: text_column(r, "title"), auto_title: text_column(r, "auto_title"), connect: cid, captured_max_n: 0L,
+      title: text_column(r, "title"), auto_title: text_column(r, "auto_title"), connect: cid,
     })
   }
   if threads.length() == 0 {

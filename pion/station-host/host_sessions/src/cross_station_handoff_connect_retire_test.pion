@@ -36,7 +36,7 @@ fn chr_tid(db : sql_db::Db, thread_ts : String) -> Int64 {
 }
 
 fn chr_spec(tid : Int64, thread_ts : String) -> HandoffThreadSpec {
-  HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts, title: "Test", auto_title: "", connect: "feishu-1", captured_max_n: 2L }
+  HandoffThreadSpec::{ thread_id: tid, surface: "feishu:feishu-1", channel: "oc_1", thread_ts, title: "Test", auto_title: "", connect: "feishu-1" }
 }
 
 fn chr_told_has(told : Array[base_codec::Json], kind : String, id : base_codec::Json) -> Bool {
@@ -126,7 +126,7 @@ test "cross_station_handoff_connect_retire: done and recovery retire the source;
         deferred:false, resolved_runtime:"", choice: None, token: 5L, key: "s-done", ws: "ws-1", reason: "rate_limit", ok: true, retain_in_flight: false,
         to: "station-b", to_name: "Station B", target_session: "handoff:x:1", target_link: "https://app.example.test/o/ws-1/station-b/handoff%3Ax%3A1",
         handoff_id: "ho-done", error: "", failure_reason: "",
-        threads: ImmArray::from_array([chr_spec(tid, "om_done")]), triggers: ImmArray::from_array([]),
+        threads: ImmArray::from_array([chr_spec(tid, "om_done")]), record: base_codec::json_stringify(csh_went("s-done", "ho-done", "handoff:x:1", "om_done", [])),
         turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
       },
     )
@@ -138,7 +138,7 @@ test "cross_station_handoff_connect_retire: done and recovery retire the source;
   let tid_r = chr_seed_live(db, owner, "s-rec", "om_rec")
   chr_must(handoff_write_json(handoff_out_path(dir, "s-rec"), csh_went("s-rec", "ho-rec", "handoff:x:2", "om_rec", [])), "its record")
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, engine, db, owner, [("s-rec", "ho-rec")], [], 0)
+    handle_cross_station_handoff_recovered(w, s, engine, db, owner, [], [], 0, went=[("s-rec", "ho-rec")])
   })
   chr_assert_retired(db, dir, owner, told, "s-rec", tid_r, "recovered")
 

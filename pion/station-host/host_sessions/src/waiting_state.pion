@@ -10,6 +10,11 @@ let STANDS_SQL : String = "(kind!='title' OR COALESCE(outcome,'')!='completed' O
 // takes up (`waits_in_store`) is what a stop ends, whatever is armed for it here.
 let WAITS_SQL : String = "id=(SELECT id FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND (detail IN " + CAP_PAUSE_DETAILS + " OR detail LIKE 'rate_limit:%')))"
 
+// The state ?1 that the agent of turn ?9, under way, says. `state_seq`: how often it said one; `end_seq`: the same as it last said
+// one to end in. That settles what it was given till then, though it reads something since and the state is let go of for it
+// (`undeclare_read`): a move to another station goes by it (handoff_owed.pion).
+let SAYS_STATE_SQL : String = "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=COALESCE(state_seq,0)+1,end_seq=CASE ?1 WHEN 'waiting' THEN end_seq ELSE COALESCE(state_seq,0)+1 END,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL RETURNING state_seq,progress_seq"
+
 // The turn `key` stands by: what its buttons are about, and how what waits for it is held.
 fn standing_turn(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
   db.first("SELECT * FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])

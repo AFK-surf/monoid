@@ -181,7 +181,7 @@ test "model change: Feishu and Slack tools defer transfer and take only the unde
         owner.active.set(key,r2_make_run("a","t",["a"]))
         let ch = model_tool_call(w,s,eng,db,owner,key,if mode == "stay" { "opus" } else { "REMOTE" })
         let first = match model_pool_take(pool) { Some(Job::HandoffWork(Start(j))) => j; _ => panic("expected probe") }
-        debug_assert(first.defer_transfer && !first.active_turn && first.triggers.length() == 0,"probe only")
+        debug_assert(first.defer_transfer && !first.active_turn && first.owed == "[]","probe only")
         let input = if mode == "stay" { "{\"stations\":[{\"id\":\"st1\",\"here\":true}],\"accounts\":[{\"id\":\"b\",\"hostStationId\":\"st1\",\"runtime\":\"claude\",\"models\":[\"opus\"]}],\"fullAccountStations\":[\"st1\"]}" } else { "" }
         let job = CrossStationHandoffJob::{..first,local:HandoffLocal::{input,account:"a"},candidates:[("st2","Peer")]}
         let out = execute_cross_station_handoff_with(job,fn(_,req) {
@@ -209,12 +209,13 @@ test "model change: Feishu and Slack tools defer transfer and take only the unde
         debug_assert(finish_model_turn(w,db,owner,key,"t"),"finish submits real move")
         let real = match model_pool_take(pool) { Some(Job::HandoffWork(Start(j))) => j; _ => panic("expected move") }
         debug_assert(!real.defer_transfer && real.runtime == "claude" && real.model == "remote" && real.reason == "model_change","resolved target")
-        if mode == "empty" { debug_assert(real.triggers.length() == 0,"no replay") }
+        if mode == "empty" { debug_assert(real.owed == "[]","no replay") }
         else {
-          debug_assert(real.triggers.length() == 2 && real.triggers[0].text == "first" && real.triggers[1].text == "second" && real.triggers[1].attachments == "[]","queued messages")
+          let said = values(sched_j(real.owed))
+          debug_assert(said.length() == 2 && field(said[0],"text") == "first" && field(said[1],"text") == "second" && field(said[1],"attachments") == "[]","queued messages: " + real.owed)
           tc_say(db,key,tid,4,"during transfer")
-          let all = handoff_collect_window_triggers(db,key,real.threads,real.triggers,real.now_ms)
-          debug_assert(all.length() == 3 && all[2].text == "during transfer","window merged once")
+          let all = match handoff_owed(db,key,waiting_only=true) { Ok(l) => l; Err(e) => panic(e) }
+          debug_assert(all.length() == 3 && field(all[2],"text") == "during transfer","the one that came meanwhile too")
         }
       }
     })
