@@ -167,7 +167,7 @@ pub fn usage_same_detail_coverage(held : base_codec::Json, part : base_codec::Js
     None | Some(base_codec::Json::Null) => base_codec::Json::Null
     Some(v) => v
   }
-  base_codec::json_stringify(a) == base_codec::json_stringify(b)
+  base_codec::json_stringify_equal(a, b)
 }
 
 /// `usage-part.ts` `sameOwnersCoverage`: a station upgraded to emit `owners` cannot splice its first partial

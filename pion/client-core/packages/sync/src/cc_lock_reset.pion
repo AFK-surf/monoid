@@ -524,7 +524,7 @@ pub fn ClientCore::end_confirmed_lock(self : ClientCore, ws : String, genesis : 
   } else {
     unpinned
   }
-  let serves = if base_codec::json_stringify(next) != base_codec::json_stringify(was) { Some(next) } else { None }
+  let serves = if !base_codec::json_stringify_equal(next, was) { Some(next) } else { None }
   let tx_auth_epoch = self.auth.allocate_tx_auth_epoch()
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match store::put_workspace_pref_in_burst(b, ws, "lock", "{\"head\":null,\"entries\":[]}") {
