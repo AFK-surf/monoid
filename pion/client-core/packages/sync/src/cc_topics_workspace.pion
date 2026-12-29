@@ -509,6 +509,7 @@ struct ProfileRowsKept {
   /// only of a station whose part or rows are not the very ones it was made of.
   built : Map[String, (base_codec::Json, Array[base_codec::Json], base_codec::Json)]
   /// What the list made last (`present::WorkspaceProfilesMemo`), kept of as the next is made.
+  seq : Int64
   memo : present::WorkspaceProfilesMemo
 }
 
@@ -882,6 +883,7 @@ fn ClientCore::profile_rows_cached(
     named: None,
     usage_meta_sig: None,
     built,
+    seq: { self.profiles_resume.next_seq += 1L; self.profiles_resume.next_seq },
     memo,
   }
   if edits_empty {
@@ -956,23 +958,23 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
   }
   let (from, upto) = match window { Some((f, u)) => (f, u); None => (0, all_items.length()) }
   let stamp = if self.profiles_yield_now.is_some() { self.profile_rows_stamp(ws_scope, infos) } else { "" }
-  let shape = fn(wi : Int) -> Option[base_codec::Json] {
+  let shape = fn(wi : Int, c : present::PresentClock) -> Option[base_codec::Json] {
     let item = all_items[wi]
-    let r = pw_shaped(present::cj_string(item, "key").unwrap_or(""), item, clock, kept.shaped_rows)
+    let r = pw_shaped(present::cj_string(item, "key").unwrap_or(""), item, c, kept.shaped_rows)
     if present::cj_none(r) { None } else { Some(r) }
   }
   let items = match window {
     Some(_) => {
       let out : Array[base_codec::Json] = []
-      for wi in from..<upto { match shape(wi) { Some(r) => out.push(r); None => () } }
+      for wi in from..<upto { match shape(wi, clock) { Some(r) => out.push(r); None => () } }
       out
     }
-    None => match self.profiles_said("profiles:rows", ws_scope, stamp, all_items.length(), shape, hold=stations.length() > 0) {
+    None => match self.profiles_said("profiles:rows", ws_scope, stamp, kept.seq, clock, all_items.length(), shape, hold=stations.length() > PROFILES_SLICE) {
       Some(xs) => xs
       None => return None
     }
   }
-  let machine_logins = match self.profiles_said("profiles", ws_scope, stamp, stations.length(), fn(i) { self.profile_station_logins(stations[i]) }, drop=if window.is_none() { "profiles:rows" } else { "" }) {
+  let machine_logins = match self.profiles_said("profiles", ws_scope, stamp, kept.seq, clock, stations.length(), fn(i, _) { self.profile_station_logins(stations[i]) }, drop=if window.is_none() { "profiles:rows" } else { "" }) {
     Some(xs) => xs
     None => return None
   }
