@@ -1506,11 +1506,16 @@ fn preturn_prepare_turn(
     Some(p) => p
     None => {
       let waiting_slot = owner.borrow.slot_asking.get(key) is Some((p, _)) && p == prof_next
-      let capped_slot = !waiting_slot && owner.borrow.is_slot_capped(now_ms, key, prof_next)
+      let detail_prof = match owner.failover.cap_queue.get(key) {
+        Some(i) if !cap_pinned => match i.choice { Some(c) if c.target != "" => c.target; _ => prof_next }
+        _ => prof_next
+      }
+      let detail_asking = owner.borrow.slot_asking.get(key) is Some((p, _)) && p == detail_prof
+      let detail_capped = !detail_asking && owner.borrow.is_slot_capped(now_ms, key, detail_prof)
       if let Some(lock) = explicit_lock {
         if waiting_slot { let _ = parked() } else { release_explicit_lock(lock) }
       }
-      return wait_for_account(if waiting_slot { "slot_claim" } else if capped_slot { "slot_capped" } else { "cap_queue" })
+      return wait_for_account(if detail_asking { "slot_claim" } else if detail_capped { "slot_capped" } else { "cap_queue" })
     }
   }
   if let Some(lock) = explicit_lock {

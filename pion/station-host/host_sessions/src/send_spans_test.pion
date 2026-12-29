@@ -373,8 +373,9 @@ test "preturn account holds distinguish slot_claim, slot_capped, explicit_mismat
     owner.release_slot("s1")
 
     // slot_capped: borrowed profile has an active SlotDenial.
-    owner.borrow.slot_capped.set("s1", SlotDenial::{ profile: BPR_PROFILE, at: clock_now_ms(w), answer: base_codec::json_null() })
-    check_detail(2, fn() -> Bool { preturn_prepare_turn(Some(w), db, owner, row, "s1", "codex", BPR_PROFILE, false, clock_now_ms(w)) }, "slot_capped")
+    let capped_at = clock_now_ms(w)
+    owner.borrow.slot_capped.set("s1", SlotDenial::{ profile: BPR_PROFILE, at: capped_at, answer: base_codec::json_null() })
+    check_detail(2, fn() -> Bool { preturn_prepare_turn(Some(w), db, owner, row, "s1", "codex", BPR_PROFILE, false, capped_at) }, "slot_capped")
     owner.release_slot("s1")
 
     // explicit_mismatch: explicit target lock names another profile.
@@ -399,4 +400,43 @@ test "preturn account holds distinguish slot_claim, slot_capped, explicit_mismat
   a.owner.failover.spans.sends.handed_over()
   debug_assert(span_attr(heard[0], "stillfail.hold") == "\"account\"" && span_attr(heard[0], "stillfail.hold_detail") == "\"team_limit\"", send_attrs(heard[0]))
   a.end()
+}
+
+test "preturn account holds follow cap_choice borrowed target and ignore unrelated stale slot claims" (w : World) {
+  station_sys::set_world(w)
+  let (store, owner) = cap_example(borrowed="cc2")
+  let db = store.db
+  let clock = [2000L]
+  let heard : Array[base_codec::Json] = []
+  let sends = owner.failover.spans.sends
+  sends.tell = Some((fn(p : base_codec::Json) -> Unit { heard.push(p) }, fn() -> Int64 { clock[0] }))
+  let track = fn(n : Int) -> Unit {
+    clock[0] = clock[0] + 10L
+    sends.took()
+    sends.posting(send_ask(clock[0]), sends.taken_at)
+    sends.kept(7L, n.to_int64(), ["chat"])
+    sends.answered(200)
+  }
+
+  debug_assert(nac_run_deliver(w, db, owner, 100L).length() == 0, "queued on cc")
+  debug_assert(request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "choice accepted")
+  let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  owner.borrow.lent.set(lend_key("cc2", "W1"), Ok(""))
+  owner.borrow.slot_asking.set("chat", ("cc2", ch))
+  track(1)
+  debug_assert(!preturn_prepare_turn(Some(w), db, owner, cap_row(db), "chat", "claude", "cc", false, 105L), "waits on cc2 slot")
+  debug_assert(owner.failover.cap_queue.get("chat") is Some(info) && info.choice is Some(c) && c.target == "cc2", "choice target kept")
+  clock[0] = clock[0] + 6000L
+  sends.handed_over()
+  debug_assert(span_attr(heard[0], "stillfail.hold") == "\"account\"" && span_attr(heard[0], "stillfail.hold_detail") == "\"slot_claim\"", "cap_choice target: " + send_attrs(heard[0]))
+
+  // An unrelated stale slot_asking entry (cc2 with no active choice targeting cc2) must not be attributed to cc.
+  let info = match owner.failover.cap_queue.get("chat") { Some(i) => i; None => panic("missing queue") }
+  info.choice = None
+  track(2)
+  debug_assert(!preturn_prepare_turn(Some(w), db, owner, cap_row(db), "chat", "claude", "cc", false, 110L), "still queued on cc")
+  clock[0] = clock[0] + 6000L
+  sends.handed_over()
+  debug_assert(span_attr(heard[1], "stillfail.hold") == "\"account\"" && span_attr(heard[1], "stillfail.hold_detail") == "\"cap_queue\"", "stale claim ignored: " + send_attrs(heard[1]))
+  cap_close(store, owner)
 }
