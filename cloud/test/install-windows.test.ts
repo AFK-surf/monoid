@@ -1682,10 +1682,16 @@ test("zero-Node Windows real-PE and real-Pion two-hop upgrade from 0.1.19411 lay
     mkdirSync(dataDir, { recursive: true });
     const dbPath = join(dataDir, "stillfail.db");
     const db = new DatabaseSync(dbPath);
-    db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
-    db.exec("CREATE TABLE sessions (running INTEGER, archived_at INTEGER);");
-    db.prepare("INSERT INTO sessions VALUES (1, NULL), (1, NULL), (0, NULL), (1, 5)").run();
-    assert.ok(existsSync(dbPath + "-wal") && statSync(dbPath + "-wal").size > 0, `committed rows must stay in WAL: ${dbPath}`);
+    try {
+      db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+      db.exec("CREATE TABLE sessions (running INTEGER, archived_at INTEGER);");
+      db.prepare("INSERT INTO sessions VALUES (1, NULL), (1, NULL), (0, NULL), (1, 5)").run();
+      assert.ok(existsSync(dbPath + "-wal") && statSync(dbPath + "-wal").size > 0, `committed rows must stay in WAL: ${dbPath}`);
+    } catch (e) {
+      // (left open, it would keep Windows from removing the directory, and that error would take the place of this one)
+      db.close();
+      throw e;
+    }
     return { db, dbPath };
   };
   const copyPionRelease = (releaseDir: string, build: string) => {
