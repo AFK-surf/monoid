@@ -993,3 +993,24 @@ test "opened_chat_target and chat_link_title_of prefer link text over untitled f
   if chat_link_title_of(m_untitled_bare, href) != "新对话" { panic("chat_link_title_of bare untitled should fall back to 新对话, got: " + chat_link_title_of(m_untitled_bare, href)) }
   if chat_link_title_of(m_named_new, href) != "新对话" { panic("chat_link_title_of explicit 新对话 must be kept, got: " + chat_link_title_of(m_named_new, href)) }
 }
+
+///|
+test "a folded plain fact notice renders ×3, has no layout faults, and opens its detail when pressed" {
+  let words = "上下文压缩了多次，已自动换新"
+  let m = nt_msg(words=words, failed=false, count=3, last=11)
+  for room in nt_rooms() {
+    let (w, scale, comma) = room
+    let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+    let t = nt_new(w, nt_src(), fn() { m }, opened=opened, platform=if w < 700.0 { 2 } else { 0 }, comma=comma)
+    if scale != 1.0 {
+      t.set_font_scale(scale)
+      t.run_for(ui::move_most_ms)
+    }
+    if !nt_says(t, words + " ×3") { panic("missing folded count at \{w}, \{scale}, comma \{comma}: " + nt_drawn(t)) }
+    let faults = nt_faults(t, w)
+    if !faults.is_empty() { panic("folded plain fact at \{w}, \{scale}, comma \{comma}: " + faults.join("; ")) }
+    nt_click(t, words + " ×3")
+    if opened.get(m.ts) != Some(true) { panic("not opened at \{w}, \{scale}, comma \{comma}") }
+    if !nt_says(t, "1 分钟前") { panic("missing time detail when opened at \{w}, \{scale}, comma \{comma}: " + nt_drawn(t)) }
+  }
+}
