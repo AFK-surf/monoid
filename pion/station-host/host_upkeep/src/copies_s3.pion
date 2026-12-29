@@ -563,7 +563,7 @@ fn S3Backup::sync(
   overview~ : Option[CopiesOverviewBus] = None,
   on_yield : () -> Unit = fn() {}, step_ms : Int64 = LIVE_STEP_MS, step_staged : Int64 = LIVE_STEP_STAGED,
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L }, on_log : Option[(String) -> Unit] = None,
-  step_yield_window_ms : Int64 = S3_STEP_YIELD_MAX_WINDOW_MS,
+  step_yield_window_ms : Int64 = S3_STEP_YIELD_MAX_WINDOW_MS, step_yield_min_commits : Int = S3_STEP_YIELD_MIN_COMMITS,
 ) -> Unit {
   let said = head_said(head)
   s3_flush_pending_unpins(exports, self.closed, self.pending_unpins)
@@ -605,8 +605,7 @@ fn S3Backup::sync(
           state.at = Some(now_ms())
           self.record(slot,state,None,overview=overview)
         },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store,Some(state.retained_logs),fn() -> Bool {
-          let window_open = state.step_window_start_mono_ms < 0L || now_mono_ms() - state.step_window_start_mono_ms < step_yield_window_ms
-          (state.committed_since_boot || step_stats.commit_count > 0) && window_open && state.zero_progress_yields < S3_STEP_YIELD_LIMIT && self.has_newer_head_for(head.workspace, target, slot, said)
+          s3_should_step_yield(state, step_stats, now_mono_ms(), step_yield_window_ms, step_yield_min_commits) && self.has_newer_head_for(head.workspace, target, slot, said)
         },step_ms,step_staged,Some(state.verified_packs),now_mono_ms,log_err,prior_ticket=state.pin_ticket,keep_ticket=fn(t : S3PinTicket) -> Unit { state.pin_ticket = t; kept_step_pin = !(t is S3PinTicket::NotSent) },landed_chunks=Some(state.landed_chunks),step_stats=Some(step_stats),on_hard_evicts=on_he,published_partial=Some(fn(_) {}),allow_inv_yield=state.committed_since_boot && state.zero_progress_yields < S3_INV_YIELD_ZERO_PROGRESS_LIMIT)
       }
       _ => if target.kind == "broker" {

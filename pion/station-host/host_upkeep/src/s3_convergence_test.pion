@@ -171,7 +171,7 @@ test "partial commit does not fake completion timestamp or clear prior error sta
     s3.sync(
       Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, slot, 0.0,
       UploadPace::new(), stamp=stamp, send=Some(send), on_yield=fn() { yielded = true },
-      step_ms=LIVE_STEP_MS, step_staged=16777216L, on_log=Some(fn(l) { logs.push(l) }),
+      step_ms=LIVE_STEP_MS, step_staged=16777216L, step_yield_min_commits=1, on_log=Some(fn(l) { logs.push(l) }),
     )
     w9a_barrier(exports)
     debug_assert(yielded, "partial head yielded cleanly")
