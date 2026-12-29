@@ -329,14 +329,24 @@ fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlErr
   Err(reject("that chat is moving to another station or went there: send it again in a moment, to where it is"))
 }
 
+// After which message in `thread` a note written now comes, by its `ts`: a chat keeps that as it moves to another station
+// or is put away in its cloud archive, while each station has its own clock and numbers. The station's own messages are
+// passed over, as they get the platform's `ts` only once sent there. With no other message here, the one entry that a chat
+// put away left here, an edit by its number, as it has no `ts`. 0: nobody wrote there yet.
+fn note_place(db : sql_db::Db, thread : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let after = db.first("SELECT COALESCE((SELECT ts FROM entries WHERE thread=?1 AND ts IS NOT NULL AND author_kind<>'station' ORDER BY n DESC LIMIT 1),(SELECT COALESCE(e.ts,e.n) FROM threads t JOIN entries e ON e.thread=t.id WHERE t.id=?1 AND t.cloud_evicted_at IS NOT NULL ORDER BY e.n LIMIT 1),0) AS place",[thread])?
+  Ok(match after { Some(r) => sql_db::row_val(r,"place"); None => base_codec::json_int(0) })
+}
+
 // Writes a letter into `thread`'s own log of them (store.ts `insertLetter`) and gives it to the sessions `to`. Those that
 // the station archived by itself come back with their chats, as for a message: an archived chat's agent is given nothing,
 // and the sender would be told that the letter was sent. One given to nobody (its sender's own copy, a note to a person)
-// brings nothing back; `note`, its chat's agent reads it with what the person writes next there (`notes_before`). The letter
-// and what came back are put in `told`, for members' streams once committed.
+// brings nothing back; `note`, its chat's agent reads it with what the person writes next there (`notes_before`), so it says
+// after which message it came (`note_place`). The letter and what came back are put in `told`, for members' streams once
+// committed.
 fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "", to : Array[String] = [], note~ : Bool = false, told~ : Array[base_codec::Json] = []) -> Result[Unit,sql_db::SqlError] {
   let fields = [("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",nullable_text(link))]
-  if note { fields.push(("note",base_codec::json_bool(true))) }
+  if note { fields.push(("note",note_place(db,thread)?)) }
   let metadata = base_codec::json_obj(fields)
   let count = match db.first("SELECT COALESCE(MAX(n),0)+1 next FROM letters WHERE thread=?",[thread])? { Some(r) => row_id(r,"next")?; None => 1L }
   let eff_ts = if ts != "" { ts } else { station_store::format_message_ts(now,count) }
