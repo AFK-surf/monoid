@@ -389,7 +389,7 @@ test "file search cache: search summary emits zero-PII fileStats for file search
           match ask_ch.recv() {
             Some(ask) => {
               let _ = spot_calls.fetch_add(1)
-              let _ = ask.reply.send((ImmArray::from_array([note_path]), false, false))
+              let _ = ask.reply.send(SpotOutcome::{ paths: ImmArray::from_array([note_path]), left: false, cut: false, timed_out: false })
             }
             None => break
           }

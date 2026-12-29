@@ -6,14 +6,36 @@ import "host_runtime"
 import "host_shim"
 import "station_sys"
 
+/// Outcome of a single Spotlight (`mdfind`) query.
+/// `left` is true whenever results may be truncated (normal `lim` stop, error, or timeout), keeping `more: true`.
+/// `cut` is true only on abnormal truncation (spawn/read error, non-zero exit, or timeout), never on normal `hit_limit`.
+struct SpotOutcome {
+  pub paths : ImmArray[String]
+  pub left : Bool
+  pub cut : Bool
+  pub timed_out : Bool
+}
+
+fn spot_outcome_empty() -> SpotOutcome {
+  SpotOutcome::{ paths: ImmArray::from_array([]), left: false, cut: false, timed_out: false }
+}
+
+fn spot_outcome_from_nul_stream(res : NulStreamResult) -> SpotOutcome {
+  SpotOutcome::{
+    paths: ImmArray::from_array(res.paths),
+    left: res.incomplete,
+    cut: res.incomplete && !res.hit_limit,
+    timed_out: res.timed_out,
+  }
+}
+
 /// Still-Send Spotlight request passed to a test mock channel when verifying concurrent `mdfind` calls.
-/// `reply` carries `(paths, incomplete, timed_out)`.
 struct SpotAsk {
   pub query : String
   pub dirs : ImmArray[String]
   pub limit : Int
   pub stop : host_runtime::CancelToken
-  pub reply : Channel[(ImmArray[String], Bool, Bool)]
+  pub reply : Channel[SpotOutcome]
 }
 
 /// Send-safe clock cell used by deterministic cross-thread preflight tests.
@@ -94,22 +116,23 @@ fn file_search_run_spot_one(
   dirs : ImmArray[String],
   lim : Int,
   tok : host_runtime::CancelToken,
-) -> (ImmArray[String], Bool, Bool) {
-  if host_runtime::cancelled(tok) { return (ImmArray::from_array([]), false, false) }
+) -> SpotOutcome {
+  if host_runtime::cancelled(tok) { return spot_outcome_empty() }
   match runner {
     Native(spot_w, spot_deadline) => {
       let rest = spot_deadline - host_shim::now_ms()
-      if rest <= 0L { return (ImmArray::from_array([]), true, true) }
+      if rest <= 0L {
+        return SpotOutcome::{ paths: ImmArray::from_array([]), left: true, cut: true, timed_out: true }
+      }
       let ms = if rest < FILE_SEARCH_MS { rest } else { FILE_SEARCH_MS }
-      let res = run_mdfind(spot_w, query, dirs.to_array(), lim, tok, ms=ms)
-      (ImmArray::from_array(res.paths), res.incomplete, res.timed_out)
+      spot_outcome_from_nul_stream(run_mdfind(spot_w, query, dirs.to_array(), lim, tok, ms=ms))
     }
     Mock(ask_ch) => {
-      let reply : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
+      let reply : Channel[SpotOutcome] = Channel::new(1)
       let _ = ask_ch.send(SpotAsk::{ query, dirs, limit: lim, stop: tok, reply })
       match reply.recv() {
-        Some((xs, incomplete, timed_out)) => (xs, incomplete, timed_out)
-        None => (ImmArray::from_array([]), false, false)
+        Some(outcome) => outcome
+        None => spot_outcome_empty()
       }
     }
   }
@@ -145,15 +168,16 @@ fn file_search_spawn_spot_only(
   name_q : String,
   said_q : Option[String],
   eff_tok : host_runtime::CancelToken,
-) -> (Array[String], Bool, Bool) {
+) -> (Array[String], Bool, Bool, Bool) {
   let raw_paths : Array[String] = []
   let mut left = false
+  let mut cut = false
   let mut timed_out = false
   if writer {
-    let ch_said : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
-    let ch_apps : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
+    let ch_said : Channel[SpotOutcome] = Channel::new(1)
+    let ch_apps : Channel[SpotOutcome] = Channel::new(1)
     let has_said = said_q.is_some()
-    let mut name_res : (ImmArray[String], Bool, Bool) = (ImmArray::from_array([]), false, false)
+    let mut name_res = spot_outcome_empty()
     scope(w, fn(s : Scope) -> Unit {
       match said_q {
         Some(sq) => {
@@ -169,34 +193,38 @@ fn file_search_spawn_spot_only(
       })
       name_res = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
     })
-    if name_res.1 { left = true }
-    if name_res.2 { timed_out = true }
-    for p in name_res.0 { raw_paths.push(p) }
+    if name_res.left { left = true }
+    if name_res.cut { cut = true }
+    if name_res.timed_out { timed_out = true }
+    for p in name_res.paths { raw_paths.push(p) }
     if has_said {
       match ch_said.recv() {
-        Some((paths, hit, to)) => {
-          if hit { left = true }
-          if to { timed_out = true }
-          for p in paths { raw_paths.push(p) }
+        Some(out) => {
+          if out.left { left = true }
+          if out.cut { cut = true }
+          if out.timed_out { timed_out = true }
+          for p in out.paths { raw_paths.push(p) }
         }
         None => ()
       }
     }
     match ch_apps.recv() {
-      Some((paths, hit, to)) => {
-        if hit { left = true }
-        if to { timed_out = true }
-        for p in paths { raw_paths.push(p) }
+      Some(out) => {
+        if out.left { left = true }
+        if out.cut { cut = true }
+        if out.timed_out { timed_out = true }
+        for p in out.paths { raw_paths.push(p) }
       }
       None => ()
     }
   } else if open_pinned.length() > 0 {
-    let (paths, hit, to) = file_search_run_spot_one(runner, said_q.unwrap_or(name_q), open_pinned, 1000, eff_tok)
-    if hit { left = true }
-    if to { timed_out = true }
-    for p in paths { raw_paths.push(p) }
+    let out = file_search_run_spot_one(runner, said_q.unwrap_or(name_q), open_pinned, 1000, eff_tok)
+    if out.left { left = true }
+    if out.cut { cut = true }
+    if out.timed_out { timed_out = true }
+    for p in out.paths { raw_paths.push(p) }
   }
-  (raw_paths, left, timed_out)
+  (raw_paths, left, cut, timed_out)
 }
 
 fn file_search_run_spot_runner(
@@ -213,9 +241,10 @@ fn file_search_run_spot_runner(
   time_ok : () -> Bool,
   in_time : () -> Bool,
   ask_ms : () -> Int,
-) -> (Array[String], Bool, Bool) {
+) -> (Array[String], Bool, Bool, Bool) {
   let raw_paths : Array[String] = []
   let mut left = false
+  let mut cut = false
   let mut timed_out = false
   let guarded : Array[String] = []
   let open_pinned : Array[String] = []
@@ -232,13 +261,13 @@ fn file_search_run_spot_runner(
   match world {
     Some(w) if in_time() => {
       // Run mdfind branches in parallel on Send-safe workers and helper serially on this thread in the same scope.
-      let ch_name : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
-      let ch_said : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
-      let ch_apps : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
-      let ch_open : Channel[(ImmArray[String], Bool, Bool)] = Channel::new(1)
+      let ch_name : Channel[SpotOutcome] = Channel::new(1)
+      let ch_said : Channel[SpotOutcome] = Channel::new(1)
+      let ch_apps : Channel[SpotOutcome] = Channel::new(1)
+      let ch_open : Channel[SpotOutcome] = Channel::new(1)
       let mut helper_paths : Array[String] = []
       let mut helper_left = false
-      let mut direct_name : Option[(ImmArray[String], Bool, Bool)] = None
+      let mut direct_name : Option[SpotOutcome] = None
       let has_said = said_q.is_some()
       let has_helper = helper.is_some()
       let has_open = !writer && open_pinned.length() > 0
@@ -300,80 +329,119 @@ fn file_search_run_spot_runner(
       if writer {
         let name_res = match direct_name {
           Some(r) => r
-          None => ch_name.recv().unwrap_or((ImmArray::from_array([]), false, false))
+          None => ch_name.recv().unwrap_or(spot_outcome_empty())
         }
-        if name_res.1 { left = true }
-        if name_res.2 { timed_out = true }
-        for p in name_res.0 { raw_paths.push(p) }
+        if name_res.left { left = true }
+        if name_res.cut { cut = true }
+        if name_res.timed_out { timed_out = true }
+        for p in name_res.paths { raw_paths.push(p) }
         if has_said {
           match ch_said.recv() {
-            Some((paths, hit, to)) => {
-              if hit { left = true }
-              if to { timed_out = true }
-              for p in paths { raw_paths.push(p) }
+            Some(out) => {
+              if out.left { left = true }
+              if out.cut { cut = true }
+              if out.timed_out { timed_out = true }
+              for p in out.paths { raw_paths.push(p) }
             }
             None => ()
           }
         }
         match ch_apps.recv() {
-          Some((paths, hit, to)) => {
-            if hit { left = true }
-            if to { timed_out = true }
-            for p in paths { raw_paths.push(p) }
+          Some(out) => {
+            if out.left { left = true }
+            if out.cut { cut = true }
+            if out.timed_out { timed_out = true }
+            for p in out.paths { raw_paths.push(p) }
           }
           None => ()
         }
       } else if has_open {
         match ch_open.recv() {
-          Some((paths, hit, to)) => {
-            if hit { left = true }
-            if to { timed_out = true }
-            for p in paths { raw_paths.push(p) }
+          Some(out) => {
+            if out.left { left = true }
+            if out.cut { cut = true }
+            if out.timed_out { timed_out = true }
+            for p in out.paths { raw_paths.push(p) }
           }
           None => ()
         }
       }
-      if helper_left { left = true }
+      if helper_left { left = true; cut = true }
       for p in helper_paths { raw_paths.push(p) }
     }
-    Some(_) => { left = true; timed_out = true }
+    Some(_) => { left = true; cut = true; timed_out = true }
     None => {
-      let via_helper = match helper { Some(h) if in_time() => (h.granted)(guarded, ask_ms()); _ => [] }
+      let via_helper = match helper {
+        Some(h) => if in_time() {
+          (h.granted)(guarded, ask_ms())
+        } else {
+          left = true
+          cut = true
+          []
+        }
+        None => []
+      }
       if writer {
         if in_time() {
-          let (sp, sl, sto) = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
-          if sl { left = true }
-          if sto { timed_out = true }
-          for p in sp { raw_paths.push(p) }
+          let out = file_search_run_spot_one(runner, name_q, ImmArray::from_array([home]), 1000, eff_tok)
+          if out.left { left = true }
+          if out.cut { cut = true }
+          if out.timed_out { timed_out = true }
+          for p in out.paths { raw_paths.push(p) }
+        } else {
+          left = true
+          cut = true
+          timed_out = true
         }
         match said_q {
           Some(sq) => if in_time() {
-            let (sp, sl, sto) = file_search_run_spot_one(runner, sq, ImmArray::from_array([home]), 100, eff_tok)
-            if sl { left = true }
-            if sto { timed_out = true }
-            for p in sp { raw_paths.push(p) }
+            let out = file_search_run_spot_one(runner, sq, ImmArray::from_array([home]), 100, eff_tok)
+            if out.left { left = true }
+            if out.cut { cut = true }
+            if out.timed_out { timed_out = true }
+            for p in out.paths { raw_paths.push(p) }
+          } else {
+            left = true
+            cut = true
+            timed_out = true
           }
           None => ()
         }
         if in_time() {
-          let (sp, sl, sto) = file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok)
-          if sl { left = true }
-          if sto { timed_out = true }
-          for p in sp { raw_paths.push(p) }
+          let out = file_search_run_spot_one(runner, name_q, FILE_SEARCH_APPS, 50, eff_tok)
+          if out.left { left = true }
+          if out.cut { cut = true }
+          if out.timed_out { timed_out = true }
+          for p in out.paths { raw_paths.push(p) }
+        } else {
+          left = true
+          cut = true
+          timed_out = true
         }
       } else if open_pinned.length() > 0 {
         if in_time() {
-          let (sp, sl, sto) = file_search_run_spot_one(runner, hq, ImmArray::from_array(open_pinned), 1000, eff_tok)
-          if sl { left = true }
-          if sto { timed_out = true }
-          for p in sp { raw_paths.push(p) }
+          let out = file_search_run_spot_one(runner, hq, ImmArray::from_array(open_pinned), 1000, eff_tok)
+          if out.left { left = true }
+          if out.cut { cut = true }
+          if out.timed_out { timed_out = true }
+          for p in out.paths { raw_paths.push(p) }
+        } else {
+          left = true
+          cut = true
+          timed_out = true
         }
       }
       match helper {
         Some(h) => {
           for top in via_helper {
-            if !combined_cancelled() && in_time() {
-              for p in (h.search)(top, hq, 100, protect, ask_ms()) { raw_paths.push(p) }
+            if !combined_cancelled() {
+              if in_time() {
+                for p in (h.search)(top, hq, 100, protect, ask_ms()) { raw_paths.push(p) }
+              } else {
+                left = true
+                cut = true
+                break
+              }
             }
           }
         }
@@ -381,7 +449,7 @@ fn file_search_run_spot_runner(
       }
     }
   }
-  (raw_paths, left, timed_out)
+  (raw_paths, left, cut, timed_out)
 }
 
 fn file_search_preflight_with(
@@ -551,11 +619,12 @@ fn file_search_preflight_with(
       None => SpotRunner::Native(w, deadline)
     }
     let st0 = clock_monotonic_us()
-    let (sp, sl, sto) = file_search_spawn_spot_only(w, runner, writer, home, ImmArray::from_array(open_pinned), name_q, said_q, eff_tok)
+    let (sp, sl, sc, sto) = file_search_spawn_spot_only(w, runner, writer, home, ImmArray::from_array(open_pinned), name_q, said_q, eff_tok)
     let sms = (clock_monotonic_us() - st0) / 1000L
     spot_only_ms = if sms < 0L { 0L } else { sms }
     spot_timed_out = sto
-    if sl { left = true; cut = true }
+    if sl { left = true }
+    if sc { cut = true }
     for p in sp { raw_paths.push(p) }
   } else {
     let _ = helper_gate.send(None)
