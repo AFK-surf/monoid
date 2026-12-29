@@ -102,7 +102,7 @@ struct HandedNotice {
   text : String
   run : String
   at : Int64
-  // The write that its agent has it by and has yet to read, "" none (vibe_handover.pion).
+  // The write that its agent has it by, "" none (vibe_handover.pion): yet to be read, or `WRITE_READ`.
   write : String
 }
 
@@ -443,6 +443,7 @@ fn handover_sessions(db : sql_db::Db, data : String, owner : TurnOwner, handed :
   flush_pending_held_stamps(db, owner)
   let write_of = fn(k : String, id : Int64) -> String { match owner.active.get(k) { Some(r) => r.vibe_write_of(id); None => "" } }
   let notices = pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=now, write_of~)
+  vibe_owed_on(owner, notices)
   let out = left_running(db, data, now, runner_keys(owner, told), handed, now_mono=owner.mono_ms(), waiting=Some(owner.waiting), notices~, mid_waiting=Some(retry_snap.mid_waiting), tools=Some(owner.failover.tools), codex_profiles~, stop_requested=stopping_handed, switching=owner.switching, interrupt_pending~, compacting~, reopen=cmft_reopen_owed(owner), pending=owner.afresh_pending, pending_held=owner.failover.pending_held_stamps, silent_retries=retry_snap.silent_retries, silent_waiting=retry_snap.silent_waiting, net_retries=retry_snap.net_retries, sessions~, watch~, live_now~)
   let out_vibe = with_vibe_handover_refs(db, owner, handed, with_changed_runs(owner, out))
   let out_afresh = with_afresh_pending(db, out_vibe, owner.afresh_pending, now, loaded=Some(sessions))
@@ -1021,11 +1022,13 @@ fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Arr
       let text = marked.text
       let run = marked.run
       let told = if marked.at > 0L { marked.at } else { owner.notices.told_since(key, at) }
-      if owner.notices.owed_unread(run) { continue }
-      if owner.notices.kept_unread(key, run, text, told) { owner.inbox_changed = true; continue }
+      // (its agent had it by a write that nothing waits for any more, and may have read it)
+      let again = marked.write != ""
+      if owner.notices.owed_unread(marked, again~) { continue }
+      if owner.notices.kept_unread(key, run, text, told, again~) { owner.inbox_changed = true; continue }
       // (one whose row is gone is any other)
       owner.notices.waking = if run.starts_with(KEPT_RUN) { "" } else { run }
-      match owner.notices.push(db, key, text, told, before=true) { Ok(true) => owner.inbox_changed = true; _ => () }
+      match owner.notices.push(db, key, text, told, before=true, again~) { Ok(true) => owner.inbox_changed = true; _ => () }
       owner.notices.waking = ""
     }
   }

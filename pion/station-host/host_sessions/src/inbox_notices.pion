@@ -32,8 +32,11 @@ struct InboxNotices {
   // What leaders are owed is to be looked through again (opener_owed.pion `tell_owed`): as the station starts, and as a
   // chat came here or went.
   mut look : Bool
-  // The owed ones the process before handed on as not given to their agents yet, by id: told as new, no repeat.
+  // The owed ones the process before handed on as not given to their agents yet, by id: told as new, no repeat. False: as
+  // one that may have been read.
   unread : Map[String, Bool]
+  // Those of them that it said its agent has by a write that it has yet to read (owed_written.pion).
+  mut had : Array[OwedHad]
   // The sessions a turn of failed with something owed unread that is told anew: maps session key to the
   // highest `InboxNotice.id` belonging to the failed turn (`0L` if only `opener_owed` rows failed); held
   // until `owed_look` finishes lazy reload and classifies whether new input arrived (`owed_written.pion`).
@@ -66,7 +69,7 @@ struct InboxNotices {
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new()}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),had:[],failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new()}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.
@@ -75,8 +78,8 @@ fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] 
 }
 
 // `kept` false: it stands again by itself after a restart, and is not kept. `before`: the process before this one told it,
-// at `at`.
-fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, before~ : Bool = false) -> Result[Bool,sql_db::SqlError] {
+// at `at`. `again`: it may have been read.
+fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, before~ : Bool = false, again~ : Bool = false) -> Result[Bool,sql_db::SqlError] {
   let live = notices_live(db,key)?
   let had = self.ahead
   self.ahead = None
@@ -84,6 +87,7 @@ fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text :
   let batch = self.pending.get(key).unwrap_or([])
   self.serial += 1L
   let row = if kept && owes.is_none() { self.keeps(key,text,had) } else { None }
+  if row is Some(k) && again { k.again = true }
   let note = InboxNotice::{id:self.serial,at:if before { at } else { self.told_since(key,at) },text:text,run:self.waking,owes,kept:row}
   batch.push(note)
   self.pending.set(key,batch)

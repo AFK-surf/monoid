@@ -85,11 +85,16 @@ fn owes_through(notes : Array[InboxNotice]) -> Array[OwedToOpener] {
 // tells it from the store. One from before gives the words as they are.
 let OWED_RUN : String = "owed:"
 
+fn HandedNotice::owed_id(self : HandedNotice) -> String { if self.run.starts_with(OWED_RUN) { self.run.slice(OWED_RUN.length(),self.run.length()) } else { "" } }
+
 fn InboxNotice::run_said(self : InboxNotice) -> String { match (self.owes, self.kept) { (Some(o), _) => OWED_RUN + o.id(); (_, Some(k)) if self.run == "" => k.named(); _ => self.run } }
 
-fn InboxNotices::owed_unread(self : InboxNotices, run : String) -> Bool {
-  if !run.starts_with(OWED_RUN) { return false }
-  self.unread.set(run.slice(OWED_RUN.length(),run.length()),true)
+// `x`, which the process before told a leader: not read, or (`again`, or as its words say) it may have been. False: it is
+// nothing that a leader is owed.
+fn InboxNotices::owed_unread(self : InboxNotices, x : HandedNotice, again~ : Bool = false) -> Bool {
+  let id = x.owed_id()
+  if id == "" { return false }
+  self.unread.set(id,!again && !x.text.starts_with(owed_again_words(opener_owed_number(id))))
   true
 }
 
@@ -142,16 +147,20 @@ fn Remoting::owed_standing(self : Remoting, parent : String, child : String, her
   let list = match job_runs::opener_owed_list(on,parent,child) { Ok(xs) => xs; Err(e) => { io_eprintln(self.world(),"what the leader of " + child + " is owed is not read: " + e.message); return out } }
   for o in list {
     let id = job_runs::opener_owed_id_of(o)
-    match owed_given_over(self.db,self.notices,parent,o) {
+    match owed_given_over(self.db,self.notices,parent,self.notices.owed_as_had(parent,o)) {
       GivenWaits => ()
       GivenRead => { let _ = self.owed_struck(parent,child,id) }
       GivenUnread(_) | GivenNone if owed_handed_out(o) => if self.owed_struck(parent,child,id) {
         let why = "its agent went " + OWED_HANDED_MOST.to_string() + " times before it read this"
         if here { self.opener_not_told(owed_turn(id),child,why) } else { io_eprintln(self.world(),"the leader of " + child + " is not told of its turn " + owed_turn(id) + ": " + why) }
       }
-      GivenUnread(again) => match job_runs::opener_owed_unread(on,parent,child,id,again) {
-        Ok(_) => out.push(owed_ungiven(o,again))
-        Err(e) => io_eprintln(self.world(),"what the leader of " + child + " did not read is not told again: " + e.message)
+      GivenUnread(again) => match self.notices.owed_once_more(self.db,parent,child,id,again,noted=owed_in_turn(o)) {
+        Ok(again) => out.push(owed_ungiven(o,again))
+        Err(e) => {
+          // (tried again the next time round, but where that waited for a lock: it would each time)
+          if !sql_db::is_busy(e) { self.notices.look = true }
+          io_eprintln(self.world(),"what the leader of " + child + " did not read is not told again: " + e.message)
+        }
       }
       GivenNone => out.push(o)
     }
@@ -248,9 +257,9 @@ fn leader_owed(db : sql_db::Db, notices : InboxNotices, parent : String) -> Resu
   Ok(false)
 }
 
-fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : String, turn : String, how : UnreadTurn) -> Unit {
+fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : String, turn : String, how : UnreadTurn, read~ : Array[String] = []) -> Unit {
   let gone = how is UnreadGone(_)
-  let over = owner.notices.unread_over(db,parent,turn,how)
+  let over = owner.notices.unread_over(db,parent,turn,how,read~)
   owner.notices.kept_turn_over(db,parent,turn,gone~)
   match (match over { Ok(_) => owed_turn_over(db,owner.notices,parent,turn,gone~); Err(e) => Err(e) }) {
     Err(e) => match w { Some(w) => io_eprintln(w,"what " + parent + " was told of the chats it leads is not struck off: " + e.message); None => () }
@@ -610,7 +619,7 @@ fn Remoting::owe_here(self : Remoting, note : OpenerNotice, home : String, owed 
 fn Remoting::notify_owed(self : Remoting, parent : String, text : String, owes : OwedToOpener, again : Bool) -> Unit {
   let id = owes.id()
   let home = field(self.cloud_state(),"workspace")
-  let said = opener_owed_text(text,id,owed_more(owes.owed),again=owed_again_said(owes.owed) || (again && !self.notices.unread.contains(id)))
+  let said = opener_owed_text(text,id,owed_more(owes.owed),again=owed_again_said(owes.owed) || (match self.notices.unread.get(id) { Some(known) => !known; None => again }))
   match self.notices.push(self.db,parent,said,remote_now(),owes=Some(owes)) {
     Ok(true) => self.notified = true
     // (its leader is archived, and hears nothing more; one that moves is told where it is then)
@@ -750,10 +759,6 @@ fn Remoting::opener_asks_delay(self : Remoting, now : Int64) -> Int64 {
   best
 }
 
-fn Remoting::reads_here(self : Remoting, key : String) -> Bool {
-  self.db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND "+INBOX_SESSION_LIVE,[base_codec::json_str(key)]) is Ok(Some(_))
-}
-
 // Every leader's, looked through once each time it is asked for.
 fn Remoting::tell_owed(self : Remoting, active~ : Map[String, Running] = Map::new()) -> Unit {
   if !self.notices.look { return }
@@ -761,12 +766,12 @@ fn Remoting::tell_owed(self : Remoting, active~ : Map[String, Running] = Map::ne
   if self.notices.kept_look(self.db, active~) { self.notified = true }
   let again = !self.owed_looked
   self.owed_looked = true
-  for key in self.notices.pending.keys() { if !self.reads_here(key) { self.notices.let_go_owed(key) } }
+  for key in self.notices.pending.keys() { if notices_live(self.db,key) is Ok(false) { self.notices.let_go_owed(key) } }
   // (what a station from before kept its own way, not moved as this one started: its store was locked)
   if !self.owed_ready { match station_store::opener_owed_ready(self.db) { Ok(_) => self.owed_ready = true; Err(e) => io_eprintln(self.world(),"what leaders were owed before is not told yet: " + e.message) } }
   match job_runs::opener_owed_waiting(job_runs::RunsDb::of(self.db)) {
     Ok(pairs) => { for p in pairs { self.send_owed(p.0,p.1,again~) } }
-    Err(e) => io_eprintln(self.world(),"what leaders are owed is not read: " + e.message)
+    Err(e) => { self.notices.look = true; io_eprintln(self.world(),"what leaders are owed is not read: " + e.message) }
   }
 }
 

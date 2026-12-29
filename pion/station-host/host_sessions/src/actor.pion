@@ -3020,7 +3020,7 @@ fn actor_handle_ended_with(
       match w_opt { Some(w) => written_gone(w, db, owner, key, turn, notices_upto=running_notices_upto(run)); None => () }
       // (none to look in: what the turn did says it)
       if !owner.failover.held_runners.contains(key) { owed_read_by(w_opt, db, owner, key, turn, UnreadGone(Map::new())) }
-    } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }) }
+    } else { owed_read_by(w_opt, db, owner, key, turn, if error.is_some() { UnreadFailed } else { UnreadEnded }, read=run.read_unnoted()) }
     if error.is_some() && owner.notices.failed.contains(key) {
       owner.notices.mark_failed(key, running_notices_upto(run))
     }

@@ -206,28 +206,54 @@ fn vibe_only_input(agent : base_codec::Json) -> Array[base_codec::Json] {
   if ds.length() == 0 { [] } else { [base_codec::json_obj([("deliveries", base_codec::json_arr(ds))])] }
 }
 
-// The write by which Vibe has the station's notice numbered `id` and has yet to read it, "" none.
+// Before the name of a write that Vibe said it read, where the store took no note of that (`HandedNotice::write`).
+let WRITE_READ : String = "read "
+
+// The write by which Vibe has the station's notice numbered `id`, "" none.
 fn Running::vibe_write_of(self : Running, id : Int64) -> String {
   let q = self.queue
   if !q.enabled || q.apart { return "" }
-  for b in q.written { if id > b.notices_after && id <= b.pending.notices_upto { return b.id } }
+  for b in q.written { if id > b.notices_after && id <= b.pending.notices_upto { return if q.was_read(b.seq) { WRITE_READ + b.id } else { b.id } } }
   match self.pending { Some(p) if id > q.notices_after && id <= p.notices_upto => q.id; _ => "" }
+}
+
+// Whether Vibe was written `name` and has yet to read it.
+fn Running::vibe_has(self : Running, name : String) -> Bool {
+  if name == "" { return false }
+  for b in self.queue.written { if b.id == name { return true } }
+  self.pending.is_some() && self.queue.id == name
+}
+
+// What a leader is owed that the process before said its Vibe has, which it has yet to read, said so to the next in `told`:
+// none of it waits here (`pending_notices`).
+fn vibe_owed_on(owner : TurnOwner, told : Map[String, Array[HandedNotice]]) -> Unit {
+  for h in owner.notices.had {
+    if !(owner.active.get(h.key) is Some(r) && r.vibe_has(h.note.write)) { continue }
+    let all = [h.note]
+    for x in told.get(h.key).unwrap_or([]) { all.push(x) }
+    told.set(h.key, all)
+  }
 }
 
 // Of what the process before had told session `key` (`handed`), those that Vibe has by a write it has yet to read
 // (`restore_vibe_queue`) wait for that here as they did there: what comes of the write, read, refused or cut off, comes of
-// them, and one let go of meanwhile is told no more. Answers the others, and what it is owed as a leader: the store says by
-// which write that went (owed_written.pion). A process numbers its notices for itself, a write having those in a row: these
-// are numbered as they went out, and whatever else waits after them, yet to be given.
+// them, and one let go of meanwhile is told no more (what `key` is owed as a leader: owed_written.pion). Answers the
+// others. A process numbers its notices for itself, a write having those in a row: these are numbered as they went out,
+// and whatever else waits after them, yet to be given.
 fn vibe_notices_again(db : sql_db::Db, owner : TurnOwner, key : String, handed : Array[HandedNotice], at : Int64) -> Array[HandedNotice] {
   let run = match owner.active.get(key) { Some(r) => r; None => return handed }
   let (q, notices) = (run.queue, owner.notices)
-  let unread : Map[String, Bool] = Map::new()
-  for b in q.written { unread.set(b.id, true) }
-  if run.pending.is_some() { unread.set(q.id, true) }
   let theirs : Array[HandedNotice] = []
   let rest : Array[HandedNotice] = []
-  for x in handed { (if x.write != "" && unread.contains(x.write) && !x.run.starts_with(OWED_RUN) { theirs } else { rest }).push(x) }
+  for x in handed {
+    if run.vibe_has(x.write) {
+      if notices.owed_unread(x) { notices.had.push(OwedHad::{ key, turn: run.turn, note: x }) } else { theirs.push(x) }
+    } else if x.write.starts_with(WRITE_READ) && x.owed_id() == "" {
+      let name = x.write.slice(WRITE_READ.length(), x.write.length())
+      notices.left_with(key, [notices.unread_again(key, HandedNotice::{ ..x, write: name }, run.turn, at)])
+      let _ = notices.kept_read_named(db, key, run.turn, name, at)
+    } else { rest.push(x) }
+  }
   if theirs.length() == 0 { return rest }
   let by_write : Map[String, Array[InboxNotice]] = Map::new()
   for x in theirs { notes_of(by_write, x.write).push(notices.unread_again(key, x, run.turn, at)) }

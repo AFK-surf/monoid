@@ -169,13 +169,11 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
       kept: Some(kept),
     }
     if m.unheard { cut.push((m.key, note)) }
-    if is_pending {
-      need_text.push((m.key, kept, note))
-    } else {
-      notes_of(tmp_given, m.key).push(note)
-    }
+    if !is_pending { notes_of(tmp_given, m.key).push(note) }
+    if is_pending || (kept.written && m.name.starts_with("vibe:")) { need_text.push((m.key, kept, note)) }
   }
-  // Step 2: batch-fetch `text` only for non-gone pending rows before committing any staged state.
+  // Step 2: batch-fetch `text` only for non-gone rows that wait or that a Vibe has yet to read (`unwake` knows either by its
+  // words) before committing any staged state.
   let mut offset = 0
   while offset < need_text.length() {
     let end = if offset + LOAD_TEXT_CHUNK < need_text.length() { offset + LOAD_TEXT_CHUNK } else { need_text.length() }
@@ -201,14 +199,14 @@ fn InboxNotices::keep_in(self : InboxNotices, db : sql_db::Db, stops~ : Array[ba
         Some(text) => {
           note.text = text
           kept.text_loaded = true
-          notes_of(tmp_pending, key).push(note)
+          if kept.turn == "" { notes_of(tmp_pending, key).push(note) }
         }
         None => ()
       }
     }
     offset = end
   }
-  // Step 3: commit staged rows only after both metadata and pending-text reads succeeded.
+  // Step 3: commit staged rows only after both metadata and text reads succeeded.
   for key in tmp_pending.keys() {
     let dst = notes_of(self.pending, key)
     for n in tmp_pending[key] { dst.push(n) }
@@ -579,10 +577,7 @@ fn InboxNotices::kept_look(self : InboxNotices, db : sql_db::Db, active~ : Map[S
   for key in self.given.keys() {
     self.kept_settle(key, fn(k : KeptNotice, _held : Bool) -> GivenOver { owed_given_over(db, self, key, base_codec::json_obj([(if k.written { "written" } else { "given" }, kept_given_json(k))])) })
     let back : Array[InboxNotice] = []
-    let unread : Array[InboxNotice] = []
-    for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) { if k.turn == "" { back.push(n) } else if k.written { unread.push(n) } } }
-    // (known by their words whatever the store says as one is let go of: `unread_given`)
-    if self.load_kept_texts(db, unread).2 { self.look = true }
+    for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && k.turn == "" { back.push(n) } }
     if back.length() == 0 { continue }
     let (ready, missing, had_err) = self.load_kept_texts(db, back)
     if missing.length() > 0 {
@@ -666,13 +661,13 @@ fn InboxNotices::kept_named(self : InboxNotices, key : String, run : String) -> 
   None
 }
 
-/// The process before said that `text`, told at `at`, which `run` names, was not read: told as new. False: none here is
-/// that one.
-fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String, at : Int64) -> Bool {
+/// The process before said that `text`, told at `at`, which `run` names, was not read: told as new, or (`again`) as one that
+/// may have been. False: none here is that one.
+fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String, at : Int64, again~ : Bool = false) -> Bool {
   let (n, k, given) = match self.kept_named(key, run) { Some(x) => x; None => return false }
   // (its turn, which goes on here, says it)
   if given { return true }
-  k.again = false
+  k.again = again
   n.at = at
   // (a call's answer that came as the station stopped, in its row's place)
   if n.run == "" { k.call = false; k.text_loaded = true; n.text = text }
@@ -704,12 +699,12 @@ fn InboxNotices::unread_again(self : InboxNotices, key : String, x : HandedNotic
   again
 }
 
-/// Those of before the station was killed that `key`'s agent has yet to read, by a write that it has or once told again,
-/// with their words.
+/// Those of before the station was killed that `key`'s agent has yet to read: it was written them, or is told them again as
+/// they are looked at next (`kept_look`). Their words are known of a Vibe alone (`keep_in`).
 fn InboxNotices::unread_given(self : InboxNotices, key : String) -> Array[InboxNotice] {
   let notes : Array[InboxNotice] = []
   for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && (k.written || k.turn == "") { notes.push(n) } }
-  match self.store { Some(db) => self.load_kept_texts(db, notes).0; None => [] }
+  notes
 }
 
 /// A call of session `key` went to the background: a station cut off before its answer leaves this in its place.

@@ -78,13 +78,15 @@ test "vibe handover: how each turn of a chat it leads ended is told once, though
   ] { vo_each_once(w, steps.replace("+", more.to_string())) } }
 }
 
-// `p` was written how a turn of the chat it leads ended, and its Vibe took that.
-fn vo_written(w : World, name : String) -> VhTurn {
+// `p` was written how a turn of the chat it leads ended, and its Vibe took that. `noted`: the store took note of it, or
+// else what its station handed on alone says so.
+fn vo_written(w : World, name : String, noted~ : Bool = true) -> VhTurn {
   let t = vh_turn(w, name, 1)
   t.a.ends("c", "one", at=t.now())
   sched_must(pt_deliver(w, t.a.db, t.a.owner, "p", [], [], t.now()).is_ok(), "given")
   t.goes("one", wm_taken(t.run))
-  t.does("one taken")
+  t.full = "owed"
+  t.does(if noted { "one taken" } else { "refuse, one taken, handed, take" })
   t
 }
 
@@ -101,15 +103,68 @@ test "vibe handover: an end that its leader did not read is told as new, unless 
   }
 }
 
+test "vibe handover: none of the ends that a failed turn had begins another by itself, though the store takes no note of any as it fails, but one that waits does" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for then in ["", "handed", "killed"] { for c in [("owed", "refuse, fail, take"), ("all", "refuse, fail, take"), ("", "unreadable owed, fail, readable owed"), ("", "locked, fail, unlocked")] { for waits in [false, true] {
+    let (full, fails) = c
+    let at = [then, full, fails, waits.to_string()].join(", ")
+    let t = vh_turn(w, "ends-failed-" + at.replace(", ", "-").replace(" ", "-"), 1)
+    let had = ["one", "two", "three"]
+    for x in had { t.a.ends("c", x + ".", at=t.now()) }
+    sched_must(pt_deliver(w, t.a.db, t.a.owner, "p", [], [], t.now()).is_ok(), "given")
+    t.goes("one", wm_taken(t.run))
+    t.full = full
+    t.does(if then == "" { "one taken" } else { "one taken, " + then })
+    if waits { t.a.ends("c", "four.", at=t.now()); had.push("four") }
+    t.does(fails)
+    let turns : Array[String] = []
+    let alone = t.begins(turns)
+    sched_must(!t.a.owner.notices.failed.contains("p"), at + ": looked at once more each time")
+    dreg_insert_incoming(t.a.db, "p", false, 90, "go on", t.now())
+    let next = t.begins(turns)
+    sched_must((alone != "") == waits, at + ": begins by itself: " + alone)
+    for x in had { sched_must(count_occurrences(if waits { alone } else { next }, "words of " + x + ".") == 1 && count_occurrences(alone + next, "words of " + x + ".") == 1, at + ": " + x + " goes once with the others: " + alone + "|" + next) }
+    t.a.close()
+  } } }
+}
+
+test "vibe handover: an end told again waits for its leader though that cannot be looked for just then, and one that another's write to the store holds back is not looked for each time" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for locked in [false, true] {
+    let t = vo_written(w, "looked-for-" + locked.to_string())
+    let o = t.a.owner
+    if locked {
+      t.does("refuse, over")
+      sched_must(o.notices.look, "looked for again")
+      t.does("take, locked, looked at")
+      sched_must(!o.notices.look, "each look would wait for the other's write")
+      t.does("unlocked")
+      o.notices.look = true
+    } else {
+      t.does("over")
+      cl_away(t.a.db, "sessions")
+      o.notices.look = true
+      owed_look(t.a.remote, t.a.db, o)
+      cl_read(t.a.db, "sessions")
+    }
+    let next = t.ends()
+    sched_must(count_occurrences(next, "words of one") == 1, "locked " + locked.to_string() + ": told: " + next)
+    t.a.close()
+  }
+}
+
 test "vibe handover: a leader that let the chat go hears no more of it, whatever comes of what its Vibe was written before" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   // (to nobody, or to `q`)
-  for how in ["person", "me"] { for then in [
+  for how in ["person", "me"] { for noted in [true, false] { for then in [
     "handed", "handed, one refused", "handed, one read", "handed, handed", "handed, handed, one refused", "handed, killed",
     "handed, stop", "handed, over, idle", "killed", "killed, one refused", "killed, handed",
   ] {
-    let t = vo_written(w, "let-go-" + how + "-" + then.replace(", ", "-").replace(" ", "-"))
+    let at = how + ", " + noted.to_string() + ", " + then
+    let t = vo_written(w, "let-go-" + at.replace(", ", "-").replace(" ", "-"), noted~)
     let db = t.a.db
     t.a.chat("q")
     jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(2,'chat','CHAT','2.0','c',1)", [])
@@ -119,8 +174,9 @@ test "vibe handover: a leader that let the chat go hears no more of it, whatever
     t.does(then)
     dreg_insert_incoming(db, "p", false, 80, "what now", t.now())
     let next = t.ends()
-    sched_must(next.contains("what now") && !next.contains("words of one"), how + ", " + then + ": told: " + next)
-    sched_must(!t.a.heard("q").join("|").contains("words of one"), how + ", " + then + ": told to its next leader")
+    sched_must(next.contains("what now") && !next.contains("words of one"), at + ": told: " + next)
+    sched_must(!t.a.heard("q").join("|").contains("words of one"), at + ": told to its next leader")
+    sched_must(t.a.owner.notices.had.length() == 0, at + ": the turn is over, and it is still said that Vibe has it")
     t.a.close()
-  } }
+  } } }
 }

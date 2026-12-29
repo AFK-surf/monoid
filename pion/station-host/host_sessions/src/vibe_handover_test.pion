@@ -7,6 +7,7 @@ import "base_codec"
 import "host_shim"
 import "job_runs"
 import "sql_db"
+import "sqlite_ffi"
 import "station_drivers"
 import "station_store"
 import "station_sys"
@@ -34,6 +35,9 @@ struct VhTurn {
   // What the store takes no write of from "refuse" to "take": the "notices" it keeps, their "marks" alone (what became of
   // one it has), what is "owed" to `p`, or "all".
   mut full : String
+  mut refuses : Bool
+  // Who writes to its store, which takes nothing from any other meanwhile.
+  mut locked : Option[sqlite_ffi::Db]
   // A station from before handed the turn on: what that one told goes again, for it does not say that `p` was written it.
   mut before : Bool
   mut ended : Bool
@@ -44,7 +48,7 @@ fn vh_run() -> Running { Running::{ ..r2_make_run("cc", "p2", ["cc"]), steerable
 
 // The thread that follows `run` from here on, as `agent` says how its Vibe stood.
 fn vh_follows(a : OoStation, run : Running, marks : Array[String], agent : base_codec::Json) -> (AcpProcess, RunnerInput, Map[String, VibePendingSteer]) {
-  let input = RunnerInput::{ ..warm_input(VH_ID), key: "p", turn: "p2", inbox: run.input, sessions: a.owner.box }
+  let input = RunnerInput::{ ..warm_input(VH_ID), key: "p", turn: run.turn, inbox: run.input, sessions: a.owner.box }
   let p = AcpProcess::new(cl_noop_io(), acp_live_spec(station_drivers::RuntimeKind::Vibe, a.data, None), input, AgyState::unwatched())
   p.take(agent, VH_ID, "", true)
   p.warm.vibe_names = RunnerNames::{
@@ -70,7 +74,7 @@ fn vh_turn(w : World, name : String, others : Int) -> VhTurn {
   a.owner.active.set("p", run)
   let marks : Array[String] = []
   let (p, input, sent) = vh_follows(a, run, marks, base_codec::json_null())
-  VhTurn::{ w, a, run, p, input, sent, marks, names: Map::new(), told: Map::new(), kept: Map::new(), read: Map::new(), lost: Map::new(), full: "all", before: false, ended: false, at: 1400L }
+  VhTurn::{ w, a, run, p, input, sent, marks, names: Map::new(), told: Map::new(), kept: Map::new(), read: Map::new(), lost: Map::new(), full: "all", refuses: false, locked: None, before: false, ended: false, at: 1400L }
 }
 
 fn VhTurn::now(self : VhTurn) -> Int64 { self.at += 10L; self.at }
@@ -136,6 +140,7 @@ fn VhTurn::hears(self : VhTurn) -> Unit {
 
 // Its store takes writes again, or none (`full`).
 fn VhTurn::store_takes(self : VhTurn, on : Bool) -> Unit {
+  self.refuses = !on
   // (what is said to `p` comes in all the same)
   for c in [("notices", "station_notices", ["INSERT", "UPDATE", "DELETE"]), ("marks", "station_notices", ["UPDATE"]), ("owed", "opener_owed", ["INSERT", "UPDATE", "DELETE"]), ("all", "deliveries", ["UPDATE"]), ("all", "letter_deliveries", ["UPDATE"])] {
     if self.full != c.0 && (self.full != "all" || c.0 == "marks") { continue }
@@ -207,12 +212,13 @@ fn VhTurn::next(self : VhTurn, from : ClaimedHandover, blind~ : Bool = false, di
   if pending is Some(p) && p.deliveries.length() > 0 { run.mark_unread_deliveries(p.deliveries) }
   restore_vibe_queue(run, agent)
   run.queue.asking = !(agent is Obj(_))
-  let mark = unread_taken_up(db, o.notices, "p", run, wm_log)
+  let said = fn(why : String) -> Unit { if !self.refuses { wm_log(why) } }
+  let mark = unread_taken_up(db, o.notices, "p", run, said)
   o.active.set("p", run)
   let (p, input, sent) = vh_follows(b, run, self.marks, agent)
   if mark != "" { let _ = vibe_marks_taken(p, input, mark) }
   if run.queue.asking {
-    let _ = written_marks_told(db, o, "p", "p2", wm_marks(self.marks), at, wm_log)
+    let _ = written_marks_told(db, o, "p", "p2", wm_marks(self.marks), at, said)
     let _ = vibe_marks_taken(p, input, wm_taken(run))
   }
   self.a = b
@@ -233,9 +239,12 @@ fn VhTurn::in_store(self : VhTurn, text : String) -> Bool {
 // "handed": the next process has the turn ("handed blind": and keeps no notice), "killed": so, with nothing handed over
 // ("killed dim": and cannot read their words till "readable").
 // "refuse", "take": the store takes no write, and does again, what it is owed first ("handed and takes": as the next process
-// starts). "unreadable", "readable": what it keeps of the notices cannot be read, and can again. "looked at": the station
-// looks at them again, where it was asked to. "leave": the room is left.
-// "over", "stop": the turn is over, by itself or as a person stops it; "idle": the next process, no turn under way.
+// starts). "unreadable", "readable": what it keeps of the notices ("unreadable owed": of what `p` is owed) cannot be read,
+// and can again. "locked", "unlocked": another writes to its store, and is done. "looked at": the station looks at them
+// again, where it was asked to. "leave": the room is left.
+// "over", "stop", "fail": the turn is over, by itself, as a person stops it, or failed ("stop and leave": and the room is
+// left before the station looks at what that turn gives back); "idle": the next process, no turn under way; "next": another
+// turn is, in the same process.
 fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
   for step in steps.split(", ") {
     let said = step.split(" ")
@@ -253,12 +262,35 @@ fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
         self.store_takes(true)
         self.next(from)
       }
-      "unreadable" => cl_away(self.a.db, "station_notices")
-      "readable" => { cl_read(self.a.db, "station_notices"); self.settles() }
+      "unreadable" | "unreadable owed" => cl_away(self.a.db, if step == "unreadable" { "station_notices" } else { "opener_owed" })
+      "readable" | "readable owed" => { cl_read(self.a.db, if step == "readable" { "station_notices" } else { "opener_owed" }); self.settles() }
+      "locked" => {
+        jno_must_run(self.a.db, "UPDATE turns SET declared='all_done' WHERE id='p2'", [])
+        let _ = owe_no_wait(self.a.engine)
+        sched_must(self.a.db.set_busy_timeout_ms(0).is_ok(), "no wait")
+        let other = match sqlite_ffi::Db::open(self.a.db.path(), sqlite_ffi::OPEN_READWRITE) { Ok(d) => d; Err(e) => panic(e.message) }
+        sched_must(other.exec("BEGIN IMMEDIATE").is_ok(), "locked")
+        self.locked = Some(other)
+      }
+      "unlocked" => { match self.locked { Some(other) => { let _ = other.close() }; None => () }; self.locked = None }
       "looked at" => owed_look(self.a.remote, self.a.db, self.a.owner)
       "leave" => self.leaves(steps)
-      "over" | "stop" => { self.finishes(stopped=step == "stop"); owed_look(self.a.remote, self.a.db, self.a.owner) }
+      "over" | "stop" | "fail" | "stop and leave" => {
+        self.finishes(stopped=said[0] == "stop", error=if step == "fail" { Some("no model here") } else { None })
+        if said.contains("leave") { self.leaves(steps) }
+        owed_look(self.a.remote, self.a.db, self.a.owner)
+      }
       "idle" => self.idles()
+      "next" => {
+        r2_seed_turn(self.a.db, "p", "p3", "cc", "input", self.now())
+        self.run = Running::{ ..vh_run(), turn: "p3" }
+        self.a.owner.active.set("p", self.run)
+        let (p, input, sent) = vh_follows(self.a, self.run, self.marks, base_codec::json_null())
+        self.p = p
+        self.input = input
+        self.sent = sent
+        self.ended = false
+      }
       "waits" => sched_must(!self.run.can_send_batch(), steps + ": it waits")
       "reminder" => {
         sched_must(self.run.steer_direct(user_line("say how it goes"), self.now()), "reminded")
@@ -270,14 +302,18 @@ fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
   }
 }
 
-fn VhTurn::finishes(self : VhTurn, stopped~ : Bool = false) -> Unit {
-  let (w, e, data, db, o) = (self.w, self.a.engine, self.a.data, self.a.db, self.a.owner)
+fn VhTurn::finishes(self : VhTurn, stopped~ : Bool = false, error~ : Option[String] = None) -> Unit {
+  let (w, e, data, db, o, turn) = (self.w, self.a.engine, self.a.data, self.a.db, self.a.owner, self.run.turn)
+  // (its bridge answers what it has in flight before the turn is over)
+  if !stopped && error.is_none() && self.p.warm.vibe_in_flight is Some((id, _)) {
+    for x in self.names.keys() { if self.names[x] == id && self.read.contains(x) { self.says(x, "taken"); self.hears() } }
+  }
   self.ended = true
   if stopped {
     sched_must(stop_session_at(db, o, "p", waiting_jobs(data), self.now(), fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stopped")
-  } else { jno_must_run(db, "UPDATE turns SET declared='all_done' WHERE id='p2'", []) }
-  let _ = actor_handle_ended_with(if stopped { Some(w) } else { None }, None, e, db, o, "p", "p2", None, data, self.now(), 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
-    sched_must(finish_stopped_with(Some(w), e, db, data, "p", "p2", self.now()).is_ok(), "stopped")
+  } else if self.locked.is_none() { jno_must_run(db, "UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(turn)]) }
+  let _ = actor_handle_ended_with(if stopped { Some(w) } else { None }, None, e, db, o, "p", turn, error, data, self.now(), 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
+    sched_must(finish_stopped_with(Some(w), e, db, data, "p", turn, self.now()).is_ok(), "stopped")
   })
 }
 
@@ -339,7 +375,7 @@ test "vibe handover: what it read is told no more and the rest once, whichever p
     ("one, handed, one taken, one read", ""),
     ("one, handed, one read, one taken", ""),
     ("one, one read, handed, one taken", ""),
-    ("one, one read, handed", "one"),
+    ("one, one read, handed", ""),
     ("one, one taken late, handed, one read", ""),
     ("one, one taken, handed", "one"),
     ("one, one taken, handed, one refused", "one"),
@@ -386,8 +422,7 @@ test "vibe handover: what it read is told no more and the rest once, whichever p
 test "vibe handover: what is not in flight is not taken for read with what is, and is given as ever: a notice of the turn before that comes back meanwhile, one yet to be given" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
-  // ("lacked": yet to be given, and the store has none of them till all is over; what `p` is owed, of which that is all that
-  // says by which write it went, is told once more)
+  // ("lacked": yet to be given, and the store has none of them till all is over)
   for has in ["back", "waits", "lacked"] { for when in ["one taken", "one taken, one read"] { for others in [0, 1, 4] {
     let at = has + ", " + when + ", " + others.to_string()
     let t = vh_turn(w, at.replace(", ", "-").replace(" ", "-"), others)
@@ -410,7 +445,7 @@ test "vibe handover: what is not in flight is not taken for read with what is, a
     sched_must(pt_deliver(w, db, o, "p", [], [], t.now()).is_ok(), "given")
     let raw = wm_taken(t.run)
     sched_must(count_occurrences(raw, "the build ended") == 1, at + ": given then: " + raw)
-    for words in vh_words("one") { sched_must(count_occurrences(raw, words) == (if has == "lacked" && words == "words of one" { 1 } else { 0 }), at + ": given then: " + raw) }
+    for words in vh_words("one") { sched_must(!raw.contains(words), at + ": given then: " + raw) }
     t.goes("back", raw)
     t.does("back taken, back read")
     if when == "one taken" { t.does("one read") }
@@ -418,6 +453,53 @@ test "vibe handover: what is not in flight is not taken for read with what is, a
     let went = t.over()
     sched_must(went == "", at + ": told again: " + went)
   } } }
+}
+
+test "vibe handover: what waits is no part of a write whose name is not known, as another runtime's may be" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for runtime in ["codex", "mar"] {
+    let a = nkl_station(w, "unnamed-" + runtime)
+    let run = Running::{ ..vh_run(), queue: steer_queue(runtime) }
+    run.queue.seq = 1
+    run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "p2", deferred_marks: [] }, text: "", id: "" })
+    a.owner.active.set("p", run)
+    let handed : Map[String, Array[HandedNotice]] = Map::new()
+    handed.set("p", [handed_notice("the build ended", at=1200L)])
+    take_up_notices(a.db, a.owner, handed, 1300L)
+    let waits = fresh_notices(Some(run), a.owner.notices.pending.get("p").unwrap_or([]))
+    sched_must(waits.length() == 1 && waits[0].text == "the build ended", runtime + ": it waits to be given")
+    // (nor does it say by its name which of those written so was read)
+    run.queue.read = 1
+    sched_must(run.read_unnoted().length() == 0, runtime + ": read: " + run.read_unnoted().join(", "))
+    a.close()
+  }
+}
+
+test "vibe handover: what its Vibe had is told as one that it may have read where the turn is gone as the next process starts, whether the store has it or not" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for lacked in [false, true] {
+    let a = nkl_station(w, "turn-gone-" + lacked.to_string())
+    let (db, o) = (a.db, a.owner)
+    let handed : Map[String, Array[HandedNotice]] = Map::new()
+    let told : Array[HandedNotice] = []
+    for c in [("the build ended", "vibe:w"), ("the deploy ended", "")] {
+      let run = if lacked { KEPT_LACKED } else { KEPT_RUN + nkl_seed_pending(db, "p", c.0, 1200L).to_string() }
+      told.push(handed_notice(c.0, run~, at=1200L, write=c.1))
+    }
+    handed.set("p", told)
+    sched_must(o.notices.keep_in(db).is_ok(), "what was told")
+    take_up_notices(db, o, handed, 1300L)
+    let started : Array[String] = []
+    sched_must(pt_deliver(w, db, o, "p", [], started, 1310L).is_ok() && started.length() == 1, "a turn begins")
+    for part in started[0].split("<message ") {
+      if part.contains("the build ended") { sched_must(part.contains("You may have read this already"), "lacked " + lacked.to_string() + ": " + part) }
+      if part.contains("the deploy ended") { sched_must(!part.contains("You may have read this already"), "lacked " + lacked.to_string() + ": " + part) }
+    }
+    sched_must(count_occurrences(started[0], "the build ended") == 1 && count_occurrences(started[0], "the deploy ended") == 1, "lacked " + lacked.to_string() + ": each once: " + started[0])
+    a.close()
+  }
 }
 
 test "vibe handover: what was on its way as its turn failed is held, as with nothing handed over, till something else comes" (w : World) {
@@ -618,9 +700,19 @@ test "vibe handover: a wake is let go of though what was told cannot be read as 
     "unreadable, leave, readable, one read",
     "unreadable, one refused, readable, leave",
     "stop, leave",
+    "stop and leave",
     "unreadable, stop, readable, leave",
   ] { all.push(before + ", " + then) } }
-  for before in ["killed dim", "handed, killed dim"] { for then in ["readable, leave", "one refused, readable, leave", "stop, readable, leave", "readable, looked at, unreadable, leave, readable"] { all.push(before + ", " + then) } }
+  for before in ["killed dim", "handed, killed dim"] { for then in [
+    "readable, leave",
+    "leave, readable",
+    "one refused, readable, leave",
+    "one refused, leave, readable",
+    "stop, readable, leave",
+    "stop, leave, readable",
+    "stop and leave, readable",
+    "readable, looked at, unreadable, leave, readable",
+  ] { all.push(before + ", " + then) } }
   for steps in all {
     let t = vh_turn(w, "unread-" + steps.replace(", ", "-").replace(" ", "-"), 1)
     t.does("one, one taken, " + steps)
@@ -655,7 +747,7 @@ test "vibe handover: a store that takes no write as the station goes loses nothi
     ("one, one taken, refuse, handed, take, handed, one read", ""),
     ("one, refuse, handed, take, one taken, one read", ""),
     ("one, refuse, handed, take, one refused", "one"),
-    // (it never had a row of them, nor was what `p` is owed noted there as written: that is told once more)
+    // (it never had a row of them, nor was what `p` is owed noted there as written)
     ("refuse, one, one taken, handed, take", "one"),
     ("refuse, one, one taken, handed, take, one read", ""),
     ("refuse, one, one taken, handed, one read, take", ""),
@@ -665,6 +757,7 @@ test "vibe handover: a store that takes no write as the station goes loses nothi
     ("one, one taken, refuse, handed, take, killed, one read", ""),
     ("one, one taken, two, refuse, handed, take, two taken, two read", "one"),
     ("one, one taken, two, refuse, handed, take, two refused, one read", "two"),
+    ("refuse, one, one taken, two, handed, take, two refused, one read", "two"),
     ("one, one taken, refuse, handed, two, two taken, take, two read", "one"),
     ("one, one taken, refuse, handed, two, two taken, take, one read", "two"),
     ("one, one taken, refuse, handed, take, two, two taken, handed, one read, two read", ""),
@@ -676,7 +769,6 @@ test "vibe handover: a store that takes no write as the station goes loses nothi
       t.full = full
       t.does(steps)
       let went = t.over()
-      let again = if again == "" && steps.starts_with("refuse") && (full == "owed" || full == "all") { "one in part, 1 kept" } else { again }
       sched_must(went == again, at + "told again [" + went + "], not [" + again + "]")
     } }
   }

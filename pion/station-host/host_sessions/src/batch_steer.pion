@@ -79,6 +79,8 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
   let mut committed = 0
   let rest : Array[WrittenInput] = []
   let mut failure : Option[sql_db::SqlError] = None
+  // (what a leader is owed by the name of a write from before a hand-over: refused, that alone is tried again)
+  let mut owes : Option[sql_db::SqlError] = None
   for b in q.written {
     let p = b.pending
     if failure.is_some() || !q.was_read(b.seq) {
@@ -89,7 +91,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let snap_notices = owner.notices.snapshot_through(key, p.notices_upto, after~)
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
-    if let Err(e) = owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact) { failure = Some(e); rest.push(b); continue }
+    let named = owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact)
     let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }, said_upto=q.read_seq) {
       Ok(v) => v
       Err(e) => {
@@ -97,6 +99,10 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
         rest.push(b)
         continue
       }
+    }
+    if let Err(e) = named {
+      owes = Some(e)
+      rest.push(WrittenInput::{ ..b, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: p.newest, deferred_marks: [] } })
     }
     owner.failover.spans.sends.written(key, p.deliveries)
     let cmft_frames : Array[CmftFrameToken] = []
@@ -115,7 +121,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     background_told(owner, key, r.turn)
     r.refresh_unread()
   }
-  if let Some(e) = failure { read_not_taken(db, key, r); return Err(e) }
+  if let Some(e) = (if failure.is_some() { failure } else { owes }) { read_not_taken(db, key, r); return Err(e) }
   Ok(())
 }
 
