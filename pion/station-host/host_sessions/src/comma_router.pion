@@ -704,6 +704,7 @@ fn comma_router_say_in_db(
     }
     // (lifecycle.ts `say`'s `checkChat`: a message there would wait for an agent that nothing brings back)
     if archived_by_hand(t, tid)? { return Err(reject(ARCHIVED_BY_HAND_WORDS)) }
+    if targets.length() == 0 { return Err(reject(NO_AGENT_WORDS)) }
     match expected_card_seq {
       Some(want) => match pending {
         Some((pn, _, _, _)) if pn == want => ()

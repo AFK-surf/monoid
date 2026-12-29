@@ -25,13 +25,13 @@ fn ctr_row(db : sql_db::Db, key : String) -> String {
   [text_column(r, "runtime"), text_column(r, "profile"), text_column(r, "model"), text_column(r, "effort"), text_column(r, "profiles"), pinned].join(" ")
 }
 
-// The row of the session a Task's first put began. It is held as for a tier first, so no agent is started here.
-fn ctr_put(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, task : String, start : String, bind_profile : String, hold : Bool = true) -> String {
+// The row of the session a Task's first put began, after a put of `msgs`. It is held as for a tier first, so no agent is started here.
+fn ctr_put(w : World, dir : String, db : sql_db::Db, owner : TurnOwner, task : String, start : String, bind_profile : String, hold : Bool = true, msgs~ : String = CTR_MSGS, answered~ : Int64 = 0L) -> String {
   let engine = r2_test_engine(dir, owner.events)
   let key = "cm1:TASK:" + task
   if hold { let _ = owner.tiers.hold(key, owner.mono_ms()) }
   scope(w, fn(s : Scope) -> Unit {
-    match handle_comma_put(w, s, engine, db, dir, owner, "cm1", task, task, "ws1", start, CTR_MSGS, "[]", "claude", bind_profile, 0L) { Ok(_) => (); Err(e) => panic("put: " + e) }
+    match handle_comma_put(w, s, engine, db, dir, owner, "cm1", task, task, "ws1", start, msgs, "[]", "claude", bind_profile, answered) { Ok(_) => (); Err(e) => panic("put: " + e) }
   })
   engine.close()
   ctr_row(db, key)

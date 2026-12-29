@@ -558,6 +558,7 @@ fn handle_comma_put(
         [sql_db::int64_to_json(tid), base_codec::json_str(mts)],
       )?
       if dup.is_some() { continue }
+      if !delivered_any { show_mentioned_in_tx(t, tid, key, eff_ws, home_ws, now)? }
       let msg_id_str = field(m, "id").trim()
       let att_opt : Option[String] = if files_arr.length() > 0 {
         let aout : Array[base_codec::Json] = []

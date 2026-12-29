@@ -1,0 +1,54 @@
+// New words in a Comma Task name its agent (comma/surface.ts `put`), so they bring its chat back, one that a person
+// archived too (hub.ts `acceptInTurn`), and its agent is given them. What says nothing new to it leaves the chat where
+// it is: words it took before, words answered before, an empty Message, its own.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// One Message of a Task, by a person or (`session` named) by an agent's session.
+fn cta_message(seq : Int, text : String, session : String = "") -> String {
+  let author = if session != "" { "{\"session\":\"" + session + "\"}" } else { "{\"kind\":\"person\",\"id\":\"lin@example.com\"}" }
+  "[{\"seq\":" + seq.to_string() + ",\"id\":\"m" + seq.to_string() + "\",\"text\":\"" + text + "\",\"author\":" + author + "}]"
+}
+
+test "new words in a Comma Task bring back its chat, one archived by hand too, and nothing else does" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ctr_station("archived", CTR_TWO, "{\"id\":\"cm1\",\"kind\":\"comma\",\"workspace\":\"ws1\",\"enabled\":true,\"comma\":{},\"bind\":{\"runtime\":\"claude\",\"profiles\":[\"cc-1\"]}}")
+  let key = "cm1:TASK:1.1"
+  let put = fn(msgs : String, answered : Int64) -> Unit { let _ = ctr_put(w, dir, db, owner, "1.1", "{}", "", msgs~, answered~) }
+  let took = fn() -> String {
+    let given = lb_given(db)
+    let _ = da_ok(db.run("UPDATE deliveries SET delivered_at=1 WHERE delivered_at IS NULL", []), "taken")
+    given
+  }
+  let shown_at = fn() -> Int { br_count(db, "SELECT COALESCE(MAX(shown_at),0) AS n FROM (SELECT shown_at FROM sessions UNION ALL SELECT shown_at FROM threads)") }
+  put(CTR_MSGS, 0L)
+  debug_assert(took() == key + ": design it all", "its first words")
+  // Not archived: given its next words, and not shown anew.
+  put(cta_message(2, "the second"), 1L)
+  debug_assert(took() == key + ": the second" && shown_at() == 0, "a chat in the lists: " + shown_at().to_string())
+  let mut seq = 2
+  // Archived by a person, its thread alone hidden by one, both, and by the station itself.
+  for r in [("by hand", station_store::MANUAL, false), ("its thread hidden", "", true), ("both", station_store::MANUAL, true), ("by the station", station_store::AUTO, false)] {
+    let (how, by, hidden) = r
+    if by != "" { let _ = da_ok(station_store::archive_session(db, key, 100L, by=by), how) }
+    if hidden { let _ = da_ok(db.run("UPDATE threads SET hidden_at=100, hidden_by='manual'", []), how) }
+    let away = lb_put_away(db, key)
+    debug_assert(away.0 == (by != "") && (!hidden || away.1), how + ": out of the lists")
+    // (words it took, a retry of Comma's; words answered before; an empty Message; its own)
+    put(cta_message(seq, "the second"), 1L)
+    put(cta_message(seq + 1, "answered before"), (seq + 1).to_int64())
+    put(cta_message(seq + 1, ""), 1L)
+    put(cta_message(seq + 1, "its own", session=key), 1L)
+    debug_assert(lb_put_away(db, key) == away, how + ": nothing new brings it back")
+    debug_assert(took() == "", how + ": nothing new to give")
+    seq = seq + 1
+    put(cta_message(seq, "words " + seq.to_string()), 1L)
+    debug_assert(lb_put_away(db, key) == (false, false), how + ": shown again")
+    let given = took()
+    debug_assert(given == key + ": words " + seq.to_string(), how + ": given " + given)
+  }
+  ctr_done(dir, db)
+}

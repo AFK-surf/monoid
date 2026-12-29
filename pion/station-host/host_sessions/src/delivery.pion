@@ -32,7 +32,7 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
     }
     keys.push(text_column(member,"key"))
   }
-  if keys.length() == 0 { return Err(reject("no agent takes part in that chat")) }
+  if keys.length() == 0 { return Err(reject(NO_AGENT_WORDS)) }
   Ok(keys)
 }
 
@@ -262,6 +262,9 @@ fn append_inline_attachment(files : Option[String], att : base_codec::Json) -> O
 
 /// What `recipients` and `message` say of a chat that was archived by hand (`say`'s `checkChat`).
 let ARCHIVED_BY_HAND_WORDS : String = "that chat was archived by hand"
+
+/// What they say of a chat that every agent left.
+let NO_AGENT_WORDS : String = "no agent takes part in that chat"
 
 /// The refusal of a message's transaction: a chat archived by hand is `station.chat.archived` in the station's own words
 /// (Node's `Said(station.chat.archived, stationLang())`, 409 here, `thrownAnswer`'s 500 there), one that moves is
