@@ -8,6 +8,13 @@ import { dirname, join } from "node:path";
 
 export const modules = ["stillfail_web", "core"];
 export const samples = ["login", "migrate", "list", "list-slow", "chat"];
+// Which short functions a sign-in or an opened chat calls depends on how its
+// replies fall between frames, so one visit misses some that the next one needs.
+// Repeat those two visits beside the main ones, each time in a new browser.
+export const repeats = ["repeat-1", "repeat-2"];
+export const repeated = [["login"], ["migrate", "chat"]];
+const visitFiles = (dir, suffix) => [...samples, ...repeats.flatMap(r => repeated.flat().map(s => join(r, s)))]
+  .map(visit => ({ visit, file: join(dir, visit + suffix) }));
 export const digest = data => createHash("sha256").update(data).digest("hex");
 const split = process.env.WASM_SPLIT || "wasm-split";
 const opt = process.env.PION_WASM_OPT || join(dirname(split), "wasm-opt");
@@ -55,7 +62,7 @@ export function inspect(bytes) {
 }
 
 export function summarize(profiles, merged, count) {
-  assert.equal(profiles.length, samples.length, "Missing visit profile");
+  assert(profiles.length >= samples.length, "Missing visit profile");
   const union = hits(merged, count);
   const runs = profiles.map(p => {
     assert(p.subarray(0, 8).equals(merged.subarray(0, 8)), "Profiles of different modules");
@@ -77,6 +84,13 @@ const stackClosure =
   "(i64.store offset=8(i32.wrap_i64(local.get $0))(i64.const 844450699935745))" +
   "(i64.store offset=16(i32.wrap_i64(local.get $0))(i64.const 0))" +
   "(i64.store(i32.wrap_i64(local.tee $0(i64.add(local.get $0)(i64.const 24))))(local.get $1))";
+
+// Pion can also outline just the header. The caller passes the closure's tag
+// and stores the table slot at the address the helper returns.
+const headerParams = "(param $0 i64)(param $1 i32)(result i64)";
+const headerWord =
+  "(i64.or(i64.shl(i64.extend_i32_u(local.get $1))(i64.const 32))(i64.const 1))";
+const closureTag = tag => (Number(tag) & 31) === 6;
 
 // Binaryen prints folded expressions. Stop at the matching parenthesis even
 // for the last function, which can be followed by data that looks like code.
@@ -109,6 +123,65 @@ function callArgs(text, pos) {
   return args;
 }
 
+// The value stored at each closure payload whose header an outlined helper wrote.
+function headerSlots(text, headers) {
+  const values = [];
+  for (const call of text.matchAll(/\(call \$(\d+)\b/g)) {
+    if (!headers.has(Number(call[1]))) continue;
+    const tag = /^\(i32\.const (\d+)\)$/.exec(callArgs(text, call.index + call[0].length)[1] ?? "")?.[1];
+    if (tag === undefined || !closureTag(tag)) continue;
+    // Leave the address expression. The stored value is its next sibling.
+    let pos = afterExpression(text, call.index);
+    while (text[pos] === ")") pos++;
+    if (text[pos] === "(") values.push(text.slice(pos, afterExpression(text, pos)));
+  }
+  return values;
+}
+
+function parameters(body) {
+  const block = /^\(func \$\d+ \(type \$\d+\)((?:\(param \$\w+ (?:i32|i64|f32|f64)\))+)/.exec(body)?.[1] ?? "";
+  return [...block.matchAll(/\(param \$(\w+) (i32|i64|f32|f64)\)/g)].map(m => ({ name: m[1], type: m[2] }));
+}
+
+// A caller can hand a function to a short helper that keeps it in a closure,
+// as the closure's own code or as a captured value (an equality function), or
+// passes it on to such a helper. Find the i64 parameters that end up there.
+function capturedParams(bodies, headers) {
+  const captured = new Map();
+  const calls = [];
+  function add(id, params, value) {
+    const name = /^\(local\.get \$(\w+)\)$/.exec(value ?? "")?.[1];
+    const pos = params.findIndex(p => p.name === name && p.type === "i64");
+    if (pos < 0 || captured.get(id)?.has(pos)) return false;
+    if (!captured.has(id)) captured.set(id, new Set());
+    captured.get(id).add(pos);
+    return true;
+  }
+  for (const [id, body] of bodies.entries()) {
+    if (body.length > 1500) continue;
+    const params = parameters(body);
+    if (!params.some(p => p.type === "i64")) continue;
+    for (const call of body.matchAll(/\(call \$(\d+)\b/g)) {
+      calls.push({ id, params, target: Number(call[1]), args: callArgs(body, call.index + call[0].length) });
+    }
+    const makes = headerSlots(body, headers).length ||
+      [...body.matchAll(/\(i32\.const (\d+)\)\(i64\.const /g)].some(m => closureTag(m[1]));
+    if (!makes) continue;
+    for (const store of body.matchAll(/\(i64\.store(?: offset=\d+)?(?=\()/g)) {
+      add(id, params, callArgs(body, store.index + store[0].length)[1]);
+    }
+  }
+  for (let grown = true; grown;) {
+    grown = false;
+    for (const { id, params, target, args } of calls) {
+      for (const pos of captured.get(target) ?? []) {
+        if (add(id, params, args[pos])) grown = true;
+      }
+    }
+  }
+  return captured;
+}
+
 // Start with measured functions, short table leaves and short host bridges.
 // A bridge can make just one direct call, to an import. Keep walking direct
 // calls and tagged closure references until every target within the size limit
@@ -127,12 +200,14 @@ export function smallBranches(wat, measured, sizes) {
   const bodies = [];
   const constructors = new Set();
   const allocators = new Set();
+  const headers = new Set();
   for (const header of wat.matchAll(/\(func \$(\d+) \(type /g)) {
     const id = Number(header[1]);
     assert.equal(id, bodies.length, "Unexpected Binaryen function order");
     const body = wat.slice(header.index, afterExpression(wat, header.index));
     bodies.push(body);
     if (body.includes(stackClosure)) constructors.add(id);
+    if (body.length < 500 && body.includes(headerParams) && body.includes(headerWord)) headers.add(id);
     if (body.length < 1500 && /\(param \$0 i32\)\(param \$1 i64\)/.test(body) &&
         /\(i32\.and\(local\.get \$0\)\(i32\.const 15\)\)/.test(body)) {
       allocators.add(id);
@@ -145,9 +220,8 @@ export function smallBranches(wat, measured, sizes) {
   for (let id = 0; id < bodies.length; id++) {
     const body = bodies[id];
     if (body.length > 1500) continue;
-    const paramBlock = /^\(func \$\d+ \(type \$\d+\)((?:\(param \$\w+ (?:i32|i64|f32|f64)\))+)/.exec(body)?.[1];
-    if (!paramBlock) continue;
-    const params = [...paramBlock.matchAll(/\(param \$(\w+) (i32|i64|f32|f64)\)/g)].map(m => ({ name: m[1], type: m[2] }));
+    const params = parameters(body);
+    if (!params.length) continue;
     for (const match of body.matchAll(/\(call \$(\d+)\(local\.get \$(\w+)\)\(local\.get \$(\w+)\)/g)) {
       if (!allocators.has(Number(match[1]))) continue;
       const tagPos = params.findIndex(p => p.name === match[2] && p.type === "i32");
@@ -164,7 +238,13 @@ export function smallBranches(wat, measured, sizes) {
       wrappers.get(id).push({ slotPos });
     }
   }
+  const captured = capturedParams(bodies, headers);
   const hot = new Set(measured);
+  const keepSlot = value => {
+    const slot = /^\(i64\.const (\d+)\)$/.exec(value ?? "")?.[1];
+    const target = slot === undefined ? undefined : table[Number(slot)];
+    if (target !== undefined && sizes[target] <= maxBodyBytes) hot.add(target);
+  };
   for (const id of table) {
     if (id === undefined || sizes[id] > 64) continue;
     const calls = bodies[id].match(/\((?:return_)?call(?:_indirect|_ref)?\b(?: \$fimport\$\d+\b)?/g);
@@ -182,18 +262,18 @@ export function smallBranches(wat, measured, sizes) {
         if (sizes[closure] <= maxBodyBytes) hot.add(closure);
       }
       const forwarded = wrappers.get(target);
+      const kept = captured.get(target);
+      if (!forwarded && !kept) continue;
+      const args = callArgs(text, call.index + call[0].length);
+      for (const pos of kept ?? []) keepSlot(args[pos]);
       if (forwarded) {
-        const args = callArgs(text, call.index + call[0].length);
         for (const { tagPos, slotPos } of forwarded) {
           const tag = tagPos === undefined ? undefined : /^\(i32\.const (\d+)\)$/.exec(args[tagPos] ?? "")?.[1];
-          const slot = /^\(i64\.const (\d+)\)$/.exec(args[slotPos] ?? "")?.[1];
-          if ((tagPos === undefined || tag !== undefined && (Number(tag) & 31) === 6) && slot !== undefined) {
-            const closure = table[Number(slot)];
-            if (closure !== undefined && sizes[closure] <= maxBodyBytes) hot.add(closure);
-          }
+          if (tagPos === undefined || tag !== undefined && closureTag(tag)) keepSlot(args[slotPos]);
         }
       }
     }
+    for (const value of headerSlots(text, headers)) keepSlot(value);
     // A tagged constructor can take two consecutive table slots. Stop at
     // the second immediate, without searching other arguments or stores.
     const tagged = /\(i32\.const (\d+)\)\(i64\.const (\d+)\)(?:\(i64\.const (\d+)\))?/g;
@@ -266,7 +346,7 @@ export function saveFailureMap(stage, name) {
 }
 
 export function calibration(dir, name, sizes) {
-  const files = samples.map(scene => join(dir, scene + "." + name + ".prof"));
+  const files = visitFiles(dir, "." + name + ".prof").map(v => v.file);
   const base = join(dir, name);
   const merged = base + ".prof";
   execFileSync(split, ["--merge-profiles", ...files, "-o", merged], { stdio: "inherit" });
@@ -313,9 +393,8 @@ export function calibratedIds(ids, profiles) {
 
 export function makeSplit(dir, name, trial, sizes) {
   const profiles = {};
-  for (const sample of samples) {
-    const file = join(dir, sample + "." + name + ".cold.prof");
-    profiles[sample] = existsSync(file) ? readFileSync(file) : null;
+  for (const { visit, file } of visitFiles(dir, "." + name + ".cold.prof")) {
+    profiles[visit] = existsSync(file) ? readFileSync(file) : null;
   }
   const { counts, extra } = calibratedIds(trial.ids, profiles);
   const keep = [...trial.keep, ...extra].sort((a, b) => a - b);

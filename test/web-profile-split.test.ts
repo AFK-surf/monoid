@@ -106,6 +106,10 @@ test("coverage is the exact union per module, with both list timings counted onc
     login: { hits: 1, added: 0 }, list: { hits: 2, added: 2 }, migrate: { hits: 1, added: 1 },
     chat: { hits: 2, added: 1 }, merged: 4, count: 5,
   });
+  // A repeated visit adds to the union, not to the counts of the five visits.
+  const repeated = summarize([...input, profile(4)], profile(0, 1, 2, 3, 4), 5);
+  assert.deepEqual([repeated.merged, repeated.chat], [5, { hits: 2, added: 1 }]);
+  assert.throws(() => summarize([...input, profile(4)], result, 5), /union/);
   assert.throws(() => hits(result, 6), /entries/);
   assert.throws(() => hits(profile(), 5), /Empty/);
   assert.throws(() => summarize(input.slice(1), result, 5), /Missing visit/);
@@ -217,6 +221,42 @@ test("an outlined closure wrapper with a folded closure tag keeps its table slot
   assert.deepEqual(added(allocator.replace("15", "7"), 15846), []);
   assert.deepEqual(added(allocator, 37), []);
   assert.deepEqual(added(allocator, 15846), [3]);
+});
+
+test("a closure whose header is written by a helper keeps the slot its caller stores", () => {
+  const helper = "(param $0 i64)(param $1 i32)(result i64)(i64.store(i32.wrap_i64(local.get $0))(i64.const 0))" +
+    "(i64.store offset=8(i32.wrap_i64(local.get $0))(i64.or(i64.shl(i64.extend_i32_u(local.get $1))(i64.const 32))(i64.const 1)))" +
+    "(i64.add(local.get $0)(i64.const 24))";
+  const site = (tag: number, slot: number) =>
+    `(i64.store(i32.wrap_i64(local.tee $6(call $1(local.get $6)(i32.const ${tag}))))(i64.const ${slot}))`;
+  const calls = site(196614, 10) + site(196613, 11) + site(196614, 12) + site(196614, 13) +
+    "(i64.store offset=8(i32.wrap_i64(local.get $6))(i64.const 11))";
+  function added(helperBody: string) {
+    const wat = "(elem $0 (i32.const 10) $2 $3 $fimport$0 $4)" +
+      [calls, helperBody, "", "", ""].map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+    return smallBranches(wat, new Set([0, 1]), [2000, 38, 334, 334, 1537]);
+  }
+  assert.deepEqual(added(helper.replace("(i64.const 32)", "(i64.const 8)")), []);
+  assert.deepEqual(added(helper), [2]);
+});
+
+test("a function handed to a helper that keeps it in a closure is hot, through short forwarders too", () => {
+  // $1 captures its last i64 parameter, $2 forwards one to $1 and $3 only stores a value.
+  const captures = "(param $0 i64)(param $1 i64)(result i64)" +
+    "(i64.store(i32.wrap_i64(local.tee $2(call $9(i32.const 16)(i32.const 6)(i64.const 0))))(i64.const 99))" +
+    "(i64.store offset=8(i32.wrap_i64(local.get $2))(local.get $1))";
+  const forwards = "(param $0 i32)(param $1 i64)(param $2 i64)(call $1(local.get $1)(local.get $2))";
+  const stores = "(param $0 i64)(param $1 i64)(i64.store(i32.wrap_i64(local.get $0))(local.get $1))";
+  const calls = "(call $1(i64.const 11)(i64.const 10))(call $2(i32.const 1)(i64.const 11)(i64.const 12))" +
+    "(call $3(local.get $0)(i64.const 13))(call $1(local.get $0)(i64.const 14))";
+  function added(tag: number) {
+    const wat = "(elem $0 (i32.const 10) $4 $5 $6 $7 $8)" +
+      [calls, captures.replace("(i32.const 6)", `(i32.const ${tag})`), forwards, stores, "", "", "", "", "", ""]
+        .map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+    return smallBranches(wat, new Set([0, 1, 2, 3, 9]), [2000, 67, 20, 20, 67, 67, 67, 67, 1537, 200]);
+  }
+  assert.deepEqual(added(5), []);
+  assert.deepEqual(added(6), [4, 6]);
 });
 
 test("short table leaves are extra roots", () => {

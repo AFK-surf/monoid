@@ -21,7 +21,7 @@ import { setTimeout as delayFrame } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { heldFixture, prepareVisit } from "./profile-web-fixture.mjs";
 import { observeWasm, observeReconnect, readProfile, observePage, replies, loginOpening, loginReady, holdLogin, holdList } from "./profile-web-probe.mjs";
-import { modules, samples, digest, hits, inspect, instrument, calibration, makeSplit, saveFailureMap } from "./profile-web-binary.mjs";
+import { modules, samples, repeats, repeated, digest, hits, inspect, instrument, calibration, makeSplit, saveFailureMap } from "./profile-web-binary.mjs";
 
 const repo = resolve(import.meta.dirname, "../../..");
 const sqlite = import.meta.resolve("@sqlite.org/sqlite-wasm");
@@ -191,11 +191,11 @@ async function turnLogin(page) {
 
 // One origin per pass. Keep the signed-out case separate. For the held
 // account each fresh page opens the same files after the old worker exits.
-export async function visits(browser, dir, plain, variant, out, mode, record) {
+export async function visits(browser, dir, plain, variant, out, mode, record, groups = [samples.slice(0, 1), samples.slice(1)]) {
   const fixture = heldFixture();
   const server = await serve(dir, { ...variant, assets: plain.assets });
   try {
-    for (const group of [samples.slice(0, 1), samples.slice(1)]) {
+    for (const group of groups) {
       const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1240, height: 840 }, locale: "en-US" });
       try {
         // Keep remote sync pending while the app reads the held data.
@@ -453,6 +453,18 @@ async function profile(dir, stage) {
   async function run(inputs, mode) {
     const variant = { inputs, files: bundle(inputs, dir, mode), cold: {} };
     for (const name of modules) variant.cold[name] = trial[name]?.ids;
+    // The replay has no repeats: it checks each visit once, with nothing beside it.
+    const beside = (mode === "replay" ? [] : repeats).map(async repeat => {
+      const out = join(stage, repeat);
+      mkdirSync(out, { recursive: true });
+      const browser = await launch();
+      try {
+        await visits(browser, dir, { sizes, assets }, variant, out, mode, () => {}, repeated);
+      } finally {
+        await browser.close();
+      }
+    });
+    const settled = Promise.allSettled(beside);
     const browser = await launch();
     try {
       report.browser = browser.version();
@@ -464,7 +476,11 @@ async function profile(dir, stage) {
       });
     } finally {
       await browser.close();
+      // Let the other browsers exit before the staging directory can go.
+      await settled;
     }
+    await Promise.all(beside);
+    if (beside.length) step(mode + ".repeats");
   }
 
   await run(measured, "capture");
