@@ -95,6 +95,7 @@ test "parity(share): key profile copy, host edits, hostOff/paused preservation, 
   mesh.settle([a_id])
   debug_assert(jstr(sd_copy(b, sid).unwrap_or(base_codec::json_null()), "name") == "DeepSeek", "offline borrower not updated yet")
   b.away = false
+  a.sharing.tell_retry.set(b_id, (sh_now(None) - 1L, SHARE_TELL_RETRY_MS))
   mesh.settle([a_id, b_id])
   debug_assert(jstr(sd_copy(b, sid).unwrap_or(base_codec::json_null()), "name") == "DeepSeek 2", "returning borrower caught up")
 

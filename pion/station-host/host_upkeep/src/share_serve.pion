@@ -24,6 +24,9 @@ fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerReques
     }
     if self.serve_pool(w,req,method,id,request) { return }
   }
+  if !req.outside && req.peer != "" && self.note_peer_reached(req.peer, sh_now(w)) {
+    if self.passing { self.again = true } else { self.pass(w) }
+  }
   if method == "share.copilotInvalidate" {
     match self.state.borrowed.get(id) {
       Some(h) if jstr(base_codec::json_obj(h),"host") == req.peer => self.borrowed_copilot.forget(id)
@@ -338,8 +341,10 @@ fn Sharing::tell_auto(self : Sharing, w : Option[World]) -> Unit {
   // told yet, a new one too, told)
   for peer in self.auto_told.keys() { if !self.rosters.of.contains(peer) { let _ = self.auto_told.remove(peer) } }
   for peer in self.rosters.of.keys() { if !self.auto_told.contains(peer) { self.auto_untold.set(peer,true) } }
+  let now = sh_now(w)
   for peer in self.auto_untold.keys() {
     if !self.rosters.of.contains(peer) { let _ = self.auto_untold.remove(peer); continue }
+    if !self.tell_peer_due(peer, now) { continue }
     let request = base_codec::json_obj([("method",base_codec::json_str("share.autoChats")),("acceptAutoChats",base_codec::json_bool(accept)),("tasksOnly",base_codec::json_bool(self.rosters.rig)),("scheduling",scheduling)])
     self.outstanding += 1
     self.ask(peer,None,request,AutoTold(peer))
@@ -505,6 +510,7 @@ fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, b
   })
   match result { Err(e) => return refused(500,e); Ok(_) => () }
   sh_log(w,"share: who may use a shared profile changed: " + profile + " shared=" + on.to_string() + " by " + (if by == "" { "the station" } else { by }))
+  self.tell_retry.clear()
   self.pass(w)
   let now = profile_by_id_disk(self.data,profile).unwrap_or(p)
   reply_json(200,base_codec::json_obj([("id",base_codec::json_str(profile)),("share",jget(now,"share"))]))
