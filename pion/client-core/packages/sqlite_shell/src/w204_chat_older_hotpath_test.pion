@@ -404,11 +404,13 @@ test "w204: sql_chat_linked_meta_bounded CTE plan, boundary 64/65, empty ?1, ste
   for i in 0..<20 { w204_meta_put(db, "ws/small", "small-" + i.to_string(), i % 3 != 0, 2000L + i.to_int64(), i % 2) }
   for i in 0..<64 { w204_meta_put(db, "ws/edge64", "e64-" + i.to_string(), true, 3000L, 0) }
   for i in 0..<65 { w204_meta_put(db, "ws/edge65", "e65-" + i.to_string(), true, 4000L, 0) }
+  w204_meta_put(db, "ws/other", "o-1", true, 5000L, 0)
 
   let stations = ["ws/big", "ws/small", "ws/edge64", "ws/edge65", "ws/empty", "ws/big"]
   let targets = [
     ("ws/big", "big-7"), ("ws/big", "nope"), ("ws/edge65", "e65-64"),
-    ("ws/small", "small-5"), ("ws/edge64", "e64-0"), ("ws/empty", "none"),
+    ("ws/small", "small-5"), ("ws/small", "small-5"), ("ws/edge64", "e64-0"),
+    ("ws/empty", "none"), ("ws/other", "o-1"), ("ws/other", "missing"),
   ]
   let got = w204_ok(store::read_linked_meta_bounded(db, stations, targets), "bounded read")
   w204_must(match got.stations.get("ws/big") { Some(None) => true; _ => false }, "big is None")
@@ -416,12 +418,34 @@ test "w204: sql_chat_linked_meta_bounded CTE plan, boundary 64/65, empty ?1, ste
   w204_must(match got.stations.get("ws/edge64") { Some(Some(of)) => of.length() == 64; _ => false }, "edge64 is whole 64")
   w204_must(match got.stations.get("ws/small") { Some(Some(of)) => of.length() == 20; _ => false }, "small is whole 20")
   w204_must(match got.stations.get("ws/empty") { Some(Some(of)) => of.length() == 0; _ => false }, "empty is whole 0")
+  w204_must(!got.stations.contains("ws/other"), "other not in stations")
   w204_must(got.targets.contains("ws/big\u{1}big-7") && got.targets.contains("ws/edge65\u{1}e65-64"), "branch 3 keeps big station targets")
-  w204_must(got.targets.contains("ws/small\u{1}small-5") && got.targets.contains("ws/edge64\u{1}e64-0"), "branch 3 returns explicit targets without automatic CTE index")
+  w204_must(got.targets.contains("ws/other\u{1}o-1") && !got.targets.contains("ws/other\u{1}missing"), "branch 3 keeps target outside stations")
+  w204_must(got.targets.contains("ws/small\u{1}small-5") && got.targets.contains("ws/edge64\u{1}e64-0"), "small and edge64 explicit targets backfilled from whole")
+  w204_must(!got.targets.contains("ws/empty\u{1}none"), "absent target in empty station stays absent")
 
   let ref_norm = w204_legacy_bounded_read(db, stations, targets)
   let got_norm = w204_ser_bounded(stations, got)
   w204_must(got_norm == ref_norm, "parity vs legacy 3-branch SQL:\n" + got_norm + "\nvs\n" + ref_norm)
+
+  // Branch 3 skips over=0 stations already read whole by branch 2: VM steps strictly less than separate whole + key reads.
+  let small_targets : Array[(String, String)] = []
+  for i in 0..<20 { small_targets.push(("ws/small", "small-" + i.to_string())) }
+  let _ = w204_steps(db)
+  let combined = w204_ok(store::read_linked_meta_bounded(db, ["ws/small"], small_targets), "small combined")
+  let combined_steps = w204_steps(db)
+  let _ = w204_ok(store::read_linked_meta_bounded(db, ["ws/small"], []), "small whole only")
+  let whole_steps = w204_steps(db)
+  let small_many = w204_ok(store::read_linked_meta_many(db, small_targets), "small many only")
+  let many_only_steps = w204_steps(db)
+  w204_must(combined.targets.length() == small_many.length() && small_many.length() == 20, "small combined backfilled all 20 targets")
+  for k in small_many.keys() {
+    match (combined.targets.get(k), small_many.get(k)) {
+      (Some(a), Some(b)) => w204_must(w204_meta_str(a) == w204_meta_str(b), "small backfill parity " + k)
+      _ => panic("w204: small backfill missing key " + k)
+    }
+  }
+  w204_must(combined_steps < whole_steps + many_only_steps, "combined steps (" + combined_steps.to_string() + ") < whole (" + whole_steps.to_string() + ") + many (" + many_only_steps.to_string() + ")")
 
   // Empty stations: read_linked_meta_many matches read_linked_meta_bounded([], targets) with fewer VM steps.
   let _ = w204_steps(db)
