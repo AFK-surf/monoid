@@ -1301,7 +1301,7 @@ fn ClientCore::chat_whole_row_shown(
   let places = self.xshare_place_roles(xshare_ws_of(final_st))
   let made = match raw {
     Some(norm) => {
-      let r = norm.as_json()
+      let r = self.with_agy_last_row(final_st, norm.as_json())
       let said_unread = Some(if present::cj_bool(r, "unread") == Some(true) { 1 } else { 0 })
       views::project_chat_row_of_record(self.db, final_st, sess, present::cj_string(r, "id").unwrap_or(sess), said_unread, r, briefs, marks, self.rt.now(), self.lang, true, archive_hint=Some(self.current_archive_hint()), fails_gone=self.current_fails_gone_for_station(final_st), places~, answered=self.answered_fn())
     }

@@ -21,6 +21,41 @@ fn push_agent_agy_file(v : Array[(String, base_codec::Json)], row : Map[String, 
   }
 }
 
+fn is_agy_file_input_name(name : String) -> Bool {
+  if name.length() != 52 || !name.starts_with("pasted-text-a9f10000-") || !name.ends_with(".txt") { return false }
+  let is_hex = fn(c : Int) -> Bool { (c >= 48 && c <= 57) || (c >= 97 && c <= 102) }
+  for i in 21..<48 {
+    let c = name.code_unit_at(i)
+    if i == 25 || i == 30 || i == 35 {
+      if c != 45 { return false }
+    } else if i == 26 {
+      if c != 52 { return false }
+    } else if i == 31 {
+      if c != 56 && c != 57 && c != 97 && c != 98 { return false }
+    } else if !is_hex(c) {
+      return false
+    }
+  }
+  true
+}
+
+fn agy_file_of_last(last_view : base_codec::Json, text0 : String) -> Option[(String, String)] {
+  if text0 != "" { return None }
+  if !base_codec::json_eq(readops_core::json_val_or_null(last_view, "authorKind"), base_codec::json_str("person")) { return None }
+  match readops_core::json_val(last_view, "attachments") {
+    Some(base_codec::Json::Arr(atts)) => {
+      for i in 0..<atts.length() {
+        match (readops_core::json_val(atts[i], "name"), readops_core::json_val(atts[i], "path")) {
+          (Some(base_codec::Json::Str(n)), Some(base_codec::Json::Str(p))) => if is_agy_file_input_name(n) { return Some((n, p)) }
+          _ => ()
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
 pub let ANSWERED_WITHIN : Double = 129600000.0
 
 /// `views.ts` `Scope`: the ids of the rows a change can touch, the sessions and threads they are made of.
@@ -1906,6 +1941,10 @@ pub fn shared_rows(
         ]
         if quoted_only {
           l.push(("quotedOnly", base_codec::json_bool(true)))
+        }
+        match agy_file_of_last(last_view, text0) {
+          Some((name, path)) => l.push(("agyFile", base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str(path))])))
+          None => ()
         }
         match readops_core::json_val(last_view, "authorPicture") {
           Some(p) => l.push(("authorPicture", p))

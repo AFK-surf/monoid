@@ -111,13 +111,10 @@ fn ClientCore::choose_saved_agy_override(self : ClientCore, station : String, se
   }
 }
 
-/// Device default for new Antigravity chats (`device/choice.defaultAgyFileInput`), falling back to the
-/// workspace-level `workspaceSettings.agyFileInput` when this device has never set one explicitly.
-fn ClientCore::device_agy_file_input(self : ClientCore, scope_ws : String) -> Bool {
-  match self.choose_record("defaultAgyFileInput") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => self.agy_file_input(scope_ws)
-  }
+/// Device default for new Antigravity chats (`device/choice.defaultAgyFileInput`), defaulting to `false` (off)
+/// like `defaultTui`. Old unset sessions still fall back to `workspaceSettings.agyFileInput`.
+fn ClientCore::device_agy_file_input(self : ClientCore, _scope_ws : String) -> Bool {
+  self.choose_record("defaultAgyFileInput") is Some(base_codec::Json::Bool(true))
 }
 
 /// `setDefaultAgyFileInput` (`pick.defaultAgyFileInput`): the device's preference for new AGY chats.
@@ -198,22 +195,9 @@ fn ClientCore::panel_agy_file_state(
     Some(a) => a.offers(mid, on_name, "agyFileInput", lang)
     None => store::station_has_agy_file_input(overview)
   }
-  let any_agy_capable = can_context && is_new && !bound_model && match agg {
-    Some(a) => {
-      let mut ok = false
-      for src in a.sources {
-        if store::station_has_agy_file_input(src.raw) { ok = true; break }
-      }
-      ok
-    }
-    None => store::station_has_agy_file_input(overview)
-  }
-  let needs_ws = available || (any_agy_capable && self.choose_record("defaultAgyFileInput").is_none())
+  let needs_ws = available && !is_new && !is_preset
   let ws_agy_file = if needs_ws { self.agy_file_input(scope_ws) } else { false }
-  let device_agy_file = match self.choose_record("defaultAgyFileInput") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => ws_agy_file
-  }
+  let device_agy_file = self.choose_record("defaultAgyFileInput") is Some(base_codec::Json::Bool(true))
   let new_agy_file = panel_new_agy_file(is_new, can_context, bound_model, self.choose.next.get(scope_ws), device_agy_file)
   let fallback = if is_new || is_preset { device_agy_file } else { ws_agy_file }
   let resolved = resolve_panel_agy_file_input(available, draft, value, new_agy_file, fallback)

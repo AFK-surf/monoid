@@ -684,7 +684,9 @@ fn ClientCore::evaluate_card_topic(self : ClientCore, id : Int64, topic : protoc
     Some(v) => {
       let clock = self.station_clock()
       if topic.name == "messagePeek" {
-        return Some(protocol::CoreEvent::Value(id, card_value(topic.name, v.said, clock), None))
+        let th = match topic.param("thread") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int()); _ => None }
+        let hydrated = self.hydrate_message_peek(st, th, v.said)
+        return Some(protocol::CoreEvent::Value(id, card_value(topic.name, hydrated, clock), None))
       }
       let value = match v.shown {
         Some(shown) if shown.is_current(clock) => shown.value

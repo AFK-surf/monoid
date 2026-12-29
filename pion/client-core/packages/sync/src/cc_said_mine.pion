@@ -104,6 +104,13 @@ fn ClientCore::said_mine_held(self : ClientCore, st : String, th : Int, before :
       oi -= 1
     }
   }
+  let agy_agents = match store::get_chat_by_thread_any(self.db, st, th) {
+    sql::SqlResult::Ok(Some(rec)) => match base_codec::json_parse(rec.json) {
+      base_codec::JsonParseResult::Ok(j) => present::cj_arr(j, "agents")
+      _ => []
+    }
+    _ => []
+  }
   let batches : Array[Array[base_codec::Json]] = []
   let batch_size = 64
   let mut end = candidates.length()
@@ -125,7 +132,8 @@ fn ClientCore::said_mine_held(self : ClientCore, st : String, th : Int, before :
         let out : Array[base_codec::Json] = []
         for m in present::merge_messages(xs, self.lang) {
           if present::cj_text(m, "authorKind") == Some("person") {
-            out.push(m)
+            let (expanded, _) = self.resolve_agy_entry(st, agy_agents, m)
+            out.push(expanded)
           }
         }
         out

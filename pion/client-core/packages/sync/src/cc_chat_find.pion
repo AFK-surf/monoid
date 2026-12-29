@@ -195,7 +195,7 @@ fn ClientCore::chat_find_make(
     prev.set(r.station + "\u{1}" + r.id, r.prev)
     match r.json {
       Some(json) => {
-        let doc = views::parse_chat_find_doc(json)
+        let doc = self.with_agy_last_row(r.station, views::parse_chat_find_doc(json))
         made.push(views::listed_search_find(r.station, r.id, r.thread, r.last_active, doc, self.lang))
       }
       None => gone.push((r.station, r.id))
@@ -222,7 +222,7 @@ fn ClientCore::chat_find_plans(self : ClientCore, records : Array[store::ChatFin
     }
     match r.json {
       Some(json) => {
-        let doc = views::parse_chat_find_doc(json)
+        let doc = self.with_agy_last_row(r.station, views::parse_chat_find_doc(json))
         plans.push(store::chat_find_plan_put(views::listed_search_find(r.station, r.id, r.thread, r.last_active, doc, self.lang), r.prev))
       }
       None => plans.push(store::chat_find_plan_drop(r.station, r.id, r.prev))

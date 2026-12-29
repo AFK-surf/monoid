@@ -621,3 +621,37 @@ test "fb293 pr1: extract_turn_detail_meta uses last marker and validates schema 
   let (clean_rl, meta_rl) = extract_rate_limit_detail_meta(base_codec::json_str("failed"), raw_ok)
   assert(base_codec::json_eq(clean_rl, base_codec::json_str("rate_limit: err")) && meta_rl.is_some())
 }
+
+test "agy_file_of_last emits exact agyFile attachment metadata only for empty-text agy file messages" {
+  let valid_name = "pasted-text-a9f10000-1111-4222-8333-444444444444.txt"
+  let valid_path = "/srv/w/.stillfail/uploads/" + valid_name
+  let bad_name = "pasted-text-a9f10000-1111-3222-8333-444444444444.txt"
+  assert(is_agy_file_input_name(valid_name))
+  assert(!is_agy_file_input_name(bad_name))
+  assert(!is_agy_file_input_name("notes.txt"))
+  let last_ok = base_codec::json_obj([
+    ("authorKind", base_codec::json_str("person")),
+    ("text", base_codec::json_str("")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str("other.png")), ("path", base_codec::json_str("/tmp/other.png"))]),
+      base_codec::json_obj([("name", base_codec::json_str(valid_name)), ("path", base_codec::json_str(valid_path))]),
+    ])),
+  ])
+  assert(agy_file_of_last(last_ok, "") == Some((valid_name, valid_path)))
+  assert(agy_file_of_last(last_ok, "hello") is None)
+  let last_agent = base_codec::json_obj([
+    ("authorKind", base_codec::json_str("agent")),
+    ("text", base_codec::json_str("")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str(valid_name)), ("path", base_codec::json_str(valid_path))]),
+    ])),
+  ])
+  assert(agy_file_of_last(last_agent, "") is None)
+  let last_bad = base_codec::json_obj([
+    ("authorKind", base_codec::json_str("person")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str(bad_name)), ("path", base_codec::json_str("/tmp/" + bad_name))]),
+    ])),
+  ])
+  assert(agy_file_of_last(last_bad, "") is None)
+}

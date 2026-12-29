@@ -92,6 +92,7 @@ fn ClientCore::chats_project(
     made_here=self.local_outbox.made_here,
     out_working=working,
     moves=a.move_parts,
+    agy_last_text=Some(fn(s : String, r : base_codec::Json) -> Option[String] { self.resolve_agy_last_text(s, r) }),
     prepare_body=Some(fn(body : core_bus::TypedChatsView) -> core_bus::TypedChatsView {
       let decorated = self.with_chats_moves(body, a.ws, a.moves)
       match a.work { Some(w) => w.rows_to_here(); None => () }

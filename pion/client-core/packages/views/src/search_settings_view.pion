@@ -162,7 +162,7 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
 /// what they call: titles, origin, preview, agents, opener, sharing). One more read of the record is one more key here.
 pub let CHAT_FIND_JSON_KEYS : Array[String] = [
   "title", "named", "autoTitle", "originKind", "originText", "connect", "origin", "last", "agents", "project", "tags",
-  "xshare", "pending", "opener", "hidden", "outside", "session",
+  "xshare", "pending", "opener", "hidden", "outside", "session", "thread",
 ]
 
 /// A chat's record as the readers of `CHAT_FIND_JSON_KEYS` see it, the rest skipped unbuilt (a record's `opened` runs to

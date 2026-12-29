@@ -1426,6 +1426,15 @@ pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : Str
   result
 }
 
+/// Entries in `(station, thread)` whose JSON carries an Antigravity file input attachment (`pasted-text-a9f10000-`).
+pub fn agy_entries_in_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[(Int, String)]] {
+  held_pairs(
+    db,
+    "SELECT n, json FROM entry WHERE station = ? AND thread = ? AND json LIKE '%pasted-text-a9f10000-%' ORDER BY n",
+    [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)],
+  )
+}
+
 /// The number of a held message whose timestamp a quote names (`logs.ts` `messageAt`).
 pub fn message_at(db : sql::Sql, station : String, thread : Int, ts : String) -> Option[Int] {
   let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Text(ts)]

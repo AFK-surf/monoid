@@ -3194,7 +3194,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
           (src.call)("pick.defaultAgyFileInput", codec::Json::Object(collections::ordered_map_from_array([("agyFileInput", (if (!default_on) { codec::Json::True } else { codec::Json::False }))])), fn(res) {
             if res is Err(e) { sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))])) }
           })
-        }, checked=default_on))], from=.Node(c), title=head)
+        }, checked=default_on)), Some(sf::menu_item_of(sf::t("web-main.model.agyFileInputNote"), fn() {}, heading=true))], from=.Node(c), title=head)
       })
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")

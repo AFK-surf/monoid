@@ -411,6 +411,7 @@ pub fn Things::append(self : Things, messages : Array[base_codec::Json]) -> Unit
     let words = if atts.length() > 0 { thing_words_of(m) } else { "" }
     for f in atts {
       let name = match cj_string(f, "name") { Some(s) => s; None => continue }
+      if views::is_agy_file_input_name(name) { continue }
       let said = tg_said(m, seq, ch_num_text(seq) + "/" + cj_string(f, "path").unwrap_or(name), words)
       let kind = if is_media_name(name) { self.media } else { self.files }
       kind.push(SaidThing::{ ..said, row: core_bus::TypedChatThing::{ ..said.row, file: Some(tg_file(f)) } })

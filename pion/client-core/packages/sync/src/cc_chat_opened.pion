@@ -868,7 +868,7 @@ fn ClientCore::patch_opened_entry(self : ClientCore, key : String, entry : Opene
       let (o, at, session) = entry.asked[idx]
       let tk = at + "\u{1}" + session
       let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
-      let f = kept.opened_found_of(tk, hit)
+      let f = self.hydrate_opened_found(at, kept.opened_found_of(tk, hit))
       let place = entry.places.get(at).unwrap_or(None)
       let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
       entry.items_by_idx[idx] = shaped
@@ -1126,7 +1126,7 @@ fn ClientCore::chat_opened_cached(
                 let (o, at, session) = entry.asked[idx]
                 let tk = at + "\u{1}" + session
                 let hit = if self.can_read_station(at) { fresh.get(tk) } else { None }
-                let f = kept.opened_found_of(tk, hit)
+                let f = self.hydrate_opened_found(at, kept.opened_found_of(tk, hit))
                 let place = entry.places.get(at).unwrap_or(None)
                 let (shaped, rank) = kept.shaped_item(tk, o, at, session, f, place, ctx)
                 entry.items_by_idx[idx] = shaped
@@ -1142,7 +1142,7 @@ fn ClientCore::chat_opened_cached(
                 let (o, at, session) = entry.asked[idx]
                 let tk = at + "\u{1}" + session
                 let hit = if self.can_read_station(at) { entry.dep_targets.get(tk).unwrap_or(None) } else { None }
-                let (shaped, rank) = kept.shaped_item(tk, o, at, session, kept.opened_found_of(tk, hit), entry.places.get(at).unwrap_or(None), ctx)
+                let (shaped, rank) = kept.shaped_item(tk, o, at, session, self.hydrate_opened_found(at, kept.opened_found_of(tk, hit)), entry.places.get(at).unwrap_or(None), ctx)
                 entry.items_by_idx[idx] = shaped
                 entry.ranks_by_idx[idx] = rank
               }
@@ -1430,7 +1430,7 @@ pub fn ClientCore::chat_opened_entries(
       (Some(ids), Some(n)) if n.id.length() > 0 && n.id != session => ids.push((at, n.id))
       _ => ()
     }
-    let f = self.opened_kept.opened_found_of(tk, hit)
+    let f = self.hydrate_opened_found(at, self.opened_kept.opened_found_of(tk, hit))
     match deps {
       Some(d) => {
         let (item, rank) = self.opened_kept.shaped_item(tk, o, at, session, f, place_of(at), ctx)

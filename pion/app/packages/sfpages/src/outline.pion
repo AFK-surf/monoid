@@ -50,6 +50,7 @@ struct OutlineItem {
   clock : String
   place_name : String
   place_surface : String
+  pending : Bool
 }
 
 /// The name a row's place surface is told by (Slack, Feishu, WeChat, Telegram, group, Comma); none for another.
@@ -85,6 +86,7 @@ fn outline_item(j : codec::Json, found : Bool) -> OutlineItem {
     clock: settings::text(v, "clock"),
     place_name: settings::text(pl, "name"),
     place_surface: settings::text(pl, "surface"),
+    pending: settings::flag(v, "pending"),
   }
 }
 
@@ -379,12 +381,18 @@ fn outline_rows_of(key : String) -> collections::OrderedMap[Double, OutlineItem]
 /// Outline `key`'s rows as they are now kept (outline_rows_said), the newest, the oldest forgotten past
 /// `outline_rows_kept`.
 fn outline_rows_put(key : String, rows : collections::OrderedMap[Double, OutlineItem]) -> Unit {
+  let clean : collections::OrderedMap[Double, OutlineItem] = collections::ordered_map_new()
+  collections::ordered_map_each(rows, fn(k, item) {
+    if !item.pending {
+      clean.set(k, item)
+    }
+  })
   match collections::arr_search_by(outline_rows_said, fn(kv) { kv.0 == key }) {
     Some(i) => collections::arr_remove(outline_rows_said, i) |> ignore
 
     None => ()
   }
-  outline_rows_said.push((key, rows))
+  outline_rows_said.push((key, clean))
   if outline_rows_said.length() > outline_rows_kept {
     collections::arr_remove(outline_rows_said, 0) |> ignore
 
@@ -401,13 +409,36 @@ fn outline_rows_put(key : String, rows : collections::OrderedMap[Double, Outline
 fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, at : OutlineAt, close : () -> Unit, stint : Int, keyed : Bool, auto_focus? : Bool, follow? : () -> Double, follow_active? : () -> Bool, on_held? : (() -> Bool) -> Unit) -> Unit {
   let auto_focus = match auto_focus { Some(v2) => v2, None => true }
 
-  let value = fn() -> Option[core_bus::TypedChatOutlineView] {
+  let outline_topic = fn() -> sfbase::TopicState {
     let st = match sfbase::chat_view_now(src, r) {
       Some(cv) => sfbase::chat_thread_station(r, cv)
       Option::None => r.station
     }
-    sfbase::chat_outline_view_of(src.topic("chatOutline", outline_params(r, thread, station=st)).get().value)
+    src.topic("chatOutline", outline_params(r, thread, station=st)).get()
   }
+  let value = fn() -> Option[core_bus::TypedChatOutlineView] {
+    sfbase::chat_outline_view_of(outline_topic().value)
+  }
+  // When `chatOutline` is pushed with a new version (e.g. after `agy_text_put` hydrates an agy file input message),
+  // drop any `pending` placeholder rows ONCE so visible rows re-request their hydrated text without looping.
+  v.reacts(fn() { outline_topic().version }, at_start=false, fn(_) {
+    let held = at.held.untracked()
+    let has_pending = signals::ref_new(false)
+    collections::ordered_map_each(held, fn(_, item) {
+      if item.pending {
+        has_pending.v = true
+      }
+    })
+    if has_pending.v {
+      let next : collections::OrderedMap[Double, OutlineItem] = collections::ordered_map_new()
+      collections::ordered_map_each(held, fn(k, item) {
+        if !item.pending {
+          next.set(k, item)
+        }
+      })
+      at.held.set(next)
+    }
+  })
   let searching = fn() { at.query.get() != "" }
   // (in a chat of more than one person: a face before the rows of those other than the viewer, a face's room before
   // the viewer's)

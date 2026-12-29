@@ -2459,7 +2459,7 @@ test "AGY model panel shows send mode on desktop and phone sheet, toggles direct
   // Desktop right column
   let (t, src, calls) = cl_at("newchat-model", 1280.0, 800.0)
   // On non-AGY (Claude) model, send mode is hidden
-  cl_must(t.find("发送方式") is Option::None, "hidden on claude")
+  cl_must(t.find("抗审核") is Option::None, "hidden on claude")
   // Switch fixture model to AGY
   sffixture::new_fix.d_model = "gemini-4-neon"
   sffixture::new_fix.d_runtime = "agy"
@@ -2470,25 +2470,26 @@ test "AGY model panel shows send mode on desktop and phone sheet, toggles direct
   sffixture::new_fix.d_agy_file_input = None
   (src.call)("pick.set", settings::obj([("station", codec::Json::String("ws1/st1")), ("of", codec::Json::String("new")), ("runtime", codec::Json::String("agy"))]), fn(_) { () })
   t.run_for(ui::move_most_ms)
-  cl_must(t.find("发送方式") is Some(_), "shown on agy desktop")
-  cl_must(t.find("通过文件") is Some(_), "default shows as file")
-  t.click(.Button, label="发送方式 通过文件")
+  cl_must(t.find("抗审核") is Some(_), "shown on agy desktop")
+  cl_must(t.find("开") is Some(_), "default shows on")
+  t.click(.Button, label="抗审核 开")
   t.run_for(ui::move_most_ms)
-  t.click(.MenuItemRadio, label="直接发送")
+  cl_must(t.find("通过发送文件实现") is Some(_), "note shown in menu")
+  t.click(.MenuItemRadio, label="关")
   t.run_for(ui::move_most_ms)
-  cl_must(sffixture::new_fix.d_agy_file_input == Some(false), "draft switched to direct")
-  t.click(.Button, label="发送方式 直接发送")
+  cl_must(sffixture::new_fix.d_agy_file_input == Some(false), "draft switched to off")
+  t.click(.Button, label="抗审核 关")
   t.run_for(ui::move_most_ms)
-  t.click(.MenuItemCheckbox, label="新对话默认通过文件发送")
+  t.click(.MenuItemCheckbox, label="新对话默认开启抗审核")
   t.run_for(ui::move_most_ms)
   cl_must(!sffixture::new_fix.default_agy_file_input, "default toggled off")
   cl_must(collections::arr_iter(calls).any(fn(c) { c.0 == "pick.defaultAgyFileInput" }), "called pick.defaultAgyFileInput")
 
   // Instant mode saves immediately
   cl_set(t, src, ["modelInstant"], true)
-  t.click(.Button, label="发送方式 直接发送")
+  t.click(.Button, label="抗审核 关")
   t.run_for(ui::move_most_ms)
-  t.click(.MenuItemRadio, label="通过文件")
+  t.click(.MenuItemRadio, label="开")
   t.run_for(ui::move_most_ms)
   cl_must(sffixture::new_fix.agy_file_input == Some(true), "instant mode saved agyFileInput")
 
@@ -2502,7 +2503,10 @@ test "AGY model panel shows send mode on desktop and phone sheet, toggles direct
   tp.run_for(ui::move_most_ms)
   tp.click(.Button, label=sf::t("web-main.model.runSettings"))
   tp.run_for(ui::move_most_ms)
-  cl_must(tp.find("发送方式") is Some(_), "shown in phone sheet")
+  cl_must(tp.find("抗审核") is Some(_), "shown in phone sheet")
+  tp.click(.Button, label="抗审核 关")
+  tp.run_for(ui::move_most_ms)
+  cl_must(tp.find("通过发送文件实现") is Some(_), "note shown in phone menu")
 }
 
 test "AGY model panel clicking a combo carrying agyFileInput writes it into draft" {
@@ -2523,7 +2527,7 @@ test "AGY model panel clicking a combo carrying agyFileInput writes it into draf
             ("agyFileInput", codec::Json::True),
             ("context", codec::Json::Null),
             ("name", codec::Json::String("Gemini 4 Neon")),
-            ("text", codec::Json::String("Low · 通过文件")),
+            ("text", codec::Json::String("Low · 抗审核")),
             ("selected", codec::Json::False),
           ]),
         ]))
@@ -2537,7 +2541,7 @@ test "AGY model panel clicking a combo carrying agyFileInput writes it into draf
   } }
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.pion:2515@stillfail")
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="Gemini 4 Neon · Low · 通过文件")
+  t.click(.Button, label="Gemini 4 Neon · Low · 抗审核")
   t.run_for(ui::move_most_ms)
   cl_must(collections::arr_iter(picked_calls).any(fn(p) { settings::field(Some(p), "agyFileInput") is Some(codec::Json::True) }), "combo click passes agyFileInput: true to pick.set")
 }

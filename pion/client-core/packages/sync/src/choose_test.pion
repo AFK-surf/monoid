@@ -537,7 +537,7 @@ test "pick: session agyFileInput roundtrip, non-agy skips agy_file_only, kept ne
 
   // 6) PickCombo (choose_combo_views) & usual retain agyFileInput
   let combos_json = choose_combo_views([
-    pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\",\"agyFileInput\":true,\"name\":\"Neon\",\"text\":\"High · 通过文件\",\"selected\":true}"),
+    pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\",\"agyFileInput\":true,\"name\":\"Neon\",\"text\":\"High · 抗审核\",\"selected\":true}"),
     pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"low\",\"agyFileInput\":false,\"name\":\"Neon\",\"text\":\"Low\",\"selected\":false}"),
   ])
   let combos_str = base_codec::json_stringify(combos_json)
@@ -605,8 +605,8 @@ test "pick: session agyFileInput roundtrip, non-agy skips agy_file_only, kept ne
   let old_create = st_old.body_of("POST", "/sessions")
   ch_must(!old_create.contains("agyFileInput"), "old station newChat.create omits agyFileInput: " + old_create)
 
-  // 13) New chat currently on Claude with workspace agyFileInput=true, no device default, station has sessionAgyFileInput:
-  // AGY row's usualText includes "通过文件"
+  // 13) New chat defaults to OFF (false) like defaultTui even when workspaceSettings.agyFileInput=true;
+  // old unset session still falls back to workspaceSettings.agyFileInput=true.
   let st_ws = ChStation::new()
   let core_ws = ch_core(rt, st_ws)
   ch_overview(core_ws, "st1", #|{"features":["sessionAgyFileInput"],"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}},{"id":"c1","name":"CC","runtimes":["claude"],"models":["claude-opus-5-5"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["claude-opus-5-5"]}}]}
@@ -622,7 +622,14 @@ test "pick: session agyFileInput roundtrip, non-agy skips agy_file_only, kept ne
       agy_usual_text = cj_string(opts_ws[i], "usualText").unwrap_or("")
     }
   }
-  ch_must(agy_usual_text.contains(i18n::tr("zh", "core-logic.choose.agy_file_input")), "AGY row usualText reflects workspace agyFileInput=true while on Claude: " + agy_usual_text)
+  ch_must(!agy_usual_text.contains(i18n::tr("zh", "core-logic.choose.agy_file_input")), "new chat defaults to OFF even when ws agyFileInput=true: " + agy_usual_text)
+  ch_must(ch_s(pv_ws, "defaultAgyFileInput") != "true", "defaultAgyFileInput defaults off: " + base_codec::json_stringify(pv_ws))
+  sc_put_chat(core_ws, ch_st("st1"), "s-ws-old", 1.0, "s-ws-old", #|{"id":"s-ws-old","session":"s-ws-old","thread":19,"agents":[{"key":"s-ws-old","runtime":"agy","model":"gemini-4-neon"}]}
+  )
+  let _ = store::session_detail_put(core_ws.db, ch_st("st1"), "s-ws-old", pk_json(#|{"session":{"key":"s-ws-old","runtime":"agy","model":"gemini-4-neon","profile":"g1"}}
+  ))
+  let pv_old_sess = ch_pick(core_ws, 4, ch_st("st1"), "session:s-ws-old")
+  ch_must(ch_text(pv_old_sess, ["draft", "agyFileInput"]) == "true", "old unset session still falls back to ws agyFileInput=true: " + base_codec::json_stringify(pv_old_sess))
 
   // 14) Preset without explicit agyFileInput inherits device default in panel and saving effort only does not solidify it
   let st_pr = ChStation::new()

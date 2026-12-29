@@ -600,7 +600,12 @@ fn ClientCore::read_history_view(self : ClientCore, st : String, key : String, r
         None => { let t = self.chat_title_of_link(link, st); titles.set(link, t); t }
       }
     },
-    fn(path : String) -> Option[String] { self.agy_text_of(st, path) },
+    fn(path : String) -> Option[String] {
+      match self.agy_text_of(st, path) {
+        Some(words) => Some(words)
+        None => { self.agy_text_wanted(st, path, Some(key)); None }
+      }
+    },
     fn(text : String) -> (core_bus::TypedMd, String) {
       let tree = md_of_raw(text)
       if raw_md_bus {
