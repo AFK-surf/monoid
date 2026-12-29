@@ -56,7 +56,7 @@ test "session volatile large summary boundary checks match canonical semantics" 
   // Identical owner check on 200 KB canonical row returns true.
   svl_must(summary_owners_unchanged(Some(old_row), 1, 0.0, vol_j), "200KB owners unchanged")
 
-  // Non-canonical stored JSON (leading whitespace, trailing newline, escaped ASCII key char, or duplicate key)
+  // Non-canonical stored JSON (leading whitespace, trailing newline, escaped ASCII value char, or duplicate key)
   // falls back to raw_diff and false owner match.
   for bad_raw in [
     " " + old_raw,
@@ -115,10 +115,10 @@ test "session volatile large summary boundary checks match canonical semantics" 
 
   // Change in the first participant's note on a 200 KB object is detected as durable.
   let tail_part_raw = old_raw.replace("中文😀 #0", "中文😀 #0!")
-  svl_must(tail_part_raw != old_raw, "tail participant replace matched")
+  svl_must(tail_part_raw != old_raw, "first participant replace matched")
   let tail_part_j = cue_json(tail_part_raw)
   let tail_part_row = HotSessionRow::written(0.0, tail_part_raw, 1, None, Some("running"), None, None, None)
-  svl_must(vs_durable_reason(running_summary_diff(old_row, tail_part_row, moved, false, tail_part_j)) == "run:participants", "200KB tail participant change")
+  svl_must(vs_durable_reason(running_summary_diff(old_row, tail_part_row, moved, false, tail_part_j)) == "run:participants", "200KB first participant change")
 
   // Durable workMs change on a 200 KB object is detected as durable.
   let (tail_j, tail_raw) = svl_make_payload(204800, 10, 5, 101, true)

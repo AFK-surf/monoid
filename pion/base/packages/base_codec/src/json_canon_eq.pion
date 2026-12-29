@@ -1,5 +1,6 @@
-// Zero-allocation canonical JSON equivalence and wire-matching primitives.
+// Canonical JSON equivalence and wire-matching primitives.
 // Both helpers strictly match `write_json` and `json_write_string_to` in `json.pion`.
+// Avoids `StringBuilder` and whole-string copies; floats without `repr` still allocate a short `n.to_string()`.
 
 fn json_hex_lower_code(v : Int) -> Int {
   if v < 10 { 48 + v } else { 87 + v }
@@ -66,6 +67,18 @@ fn match_json_string_at(raw : String, raw_len : Int, pos : Int, s : String) -> I
   // Every byte in `s` writes at least one byte, plus the closing quote.
   if raw_len - p <= n {
     return -1
+  }
+  // Fast path: non-escaping `view(..).eq_str(s)` lowers to stack SROA (0 heap alloc) on pinned `pionc 5bb3d4d6`.
+  // When `raw[p..end]` equals `s` and closes with `"`, reject if `s` holds any byte requiring JSON escaping.
+  let end = p + n
+  if raw.code_unit_at(end) == 34 && raw.view(p, end).eq_str(s) {
+    for i in 0..<n {
+      let c = s.code_unit_at(i)
+      if c < 0x20 || c == 34 || c == 92 {
+        return -1
+      }
+    }
+    return end + 1
   }
   let mut i = 0
   while i < n {
@@ -214,6 +227,7 @@ pub fn json_matches_canonical(j : Json, raw : String) -> Bool {
 }
 
 /// Strictly satisfies `json_stringify_equal(a, b) == (json_stringify(a) == json_stringify(b))`.
+/// Precondition: any nested `Json::Num(_, repr)` with non-empty `repr` holds a single valid JSON number literal.
 /// Preserves object key order and avoids builder allocation and per-field tuple destructuring.
 pub fn json_stringify_equal(a : Json, b : Json) -> Bool {
   if physical_equal(a, b) {
