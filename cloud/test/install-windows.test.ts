@@ -1641,8 +1641,17 @@ test("zero-Node Windows real-PE and real-Pion two-hop upgrade from 0.1.19411 lay
 }, async (t) => {
   const realPionBin = process.env.STILLFAIL_TEST_PION_BIN!;
   assert.ok(existsSync(realPionBin), `STILLFAIL_TEST_PION_BIN does not exist: ${realPionBin}`);
-  const expectedHostMachine = process.arch === "arm64" ? 0xaa64 : process.arch === "x64" ? 0x8664 : 0;
-  assert.ok(expectedHostMachine !== 0, `unexpected Windows arch: ${process.arch}`);
+  const expectedNodeMachine = process.arch === "arm64" ? 0xaa64 : process.arch === "x64" ? 0x8664 : 0;
+  assert.ok(expectedNodeMachine !== 0, `unexpected Windows arch: ${process.arch}`);
+  const pionArchEnv = process.env.STILLFAIL_TEST_PION_ARCH;
+  const expectedPionMachine = pionArchEnv === undefined || pionArchEnv === ""
+    ? expectedNodeMachine
+    : pionArchEnv === "arm64"
+      ? 0xaa64
+      : pionArchEnv === "x64"
+        ? 0x8664
+        : 0;
+  assert.ok(expectedPionMachine !== 0, `unexpected STILLFAIL_TEST_PION_ARCH: ${pionArchEnv}`);
 
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const peMachineFn = /^function PeMachine\(\[string\]\$path\) \{[\s\S]*?^\}/m.exec(script)?.[0];
@@ -1809,10 +1818,10 @@ if ($hasAppNode) {
       askedFile: join(c1, "asked-1"),
       wantFromAppNode: true,
     });
-    t.diagnostic(`hop1 wantMachine=0x${hop1.wantMachine.toString(16)} pionMachine=0x${hop1.pionMachine.toString(16)} nodeVer=${hop1.appNodeVer} turns=${hop1.turns}`);
-    assert.equal(hop1.wantMachine, expectedHostMachine);
-    assert.equal(hop1.cacheMachine, expectedHostMachine);
-    assert.equal(hop1.pionMachine, expectedHostMachine);
+    t.diagnostic(`hop1 nodeArch=${process.arch} pionArch=${pionArchEnv || process.arch} wantMachine=0x${hop1.wantMachine.toString(16)} pionMachine=0x${hop1.pionMachine.toString(16)} nodeVer=${hop1.appNodeVer} turns=${hop1.turns}`);
+    assert.equal(hop1.wantMachine, expectedNodeMachine);
+    assert.equal(hop1.cacheMachine, expectedNodeMachine);
+    assert.equal(hop1.pionMachine, expectedPionMachine);
     assert.equal(hop1.turns, "2");
     writer1.exec("BEGIN IMMEDIATE; ROLLBACK;");
     assert.equal(hop1.hadNewNode, true);
@@ -1822,7 +1831,7 @@ if ($hasAppNode) {
     assert.equal(hop1.build, "19661");
     assert.equal(hop1.hasNodeVersion, false);
     assert.equal(hop1.hasAppNode, true);
-    assert.equal(hop1.appNodeMachine, expectedHostMachine);
+    assert.equal(hop1.appNodeMachine, expectedNodeMachine);
     assert.equal(hop1.appNodeVerCode, 0);
     assert.match(hop1.appNodeVer, /^v\d+\./);
     assert.equal(hop1.appNodeVer, process.version);
@@ -1838,9 +1847,9 @@ if ($hasAppNode) {
       askedFile: join(c1, "asked-2"),
       wantFromAppNode: true,
     });
-    t.diagnostic(`hop2 wantMachine=0x${hop2.wantMachine.toString(16)} pionMachine=0x${hop2.pionMachine.toString(16)} nodeVer=${hop2.appNodeVer} turns=${hop2.turns}`);
-    assert.equal(hop2.wantMachine, expectedHostMachine);
-    assert.equal(hop2.pionMachine, expectedHostMachine);
+    t.diagnostic(`hop2 nodeArch=${process.arch} pionArch=${pionArchEnv || process.arch} wantMachine=0x${hop2.wantMachine.toString(16)} pionMachine=0x${hop2.pionMachine.toString(16)} nodeVer=${hop2.appNodeVer} turns=${hop2.turns}`);
+    assert.equal(hop2.wantMachine, expectedNodeMachine);
+    assert.equal(hop2.pionMachine, expectedPionMachine);
     assert.equal(hop2.turns, "2");
     writer1.exec("BEGIN IMMEDIATE; ROLLBACK;");
     assert.ok(existsSync(wal1.dbPath + "-wal") && statSync(wal1.dbPath + "-wal").size > 0, "c1 WAL remains intact");
@@ -1851,7 +1860,7 @@ if ($hasAppNode) {
     assert.equal(hop2.build, "19664");
     assert.equal(hop2.hasNodeVersion, false);
     assert.equal(hop2.hasAppNode, true);
-    assert.equal(hop2.appNodeMachine, expectedHostMachine);
+    assert.equal(hop2.appNodeMachine, expectedNodeMachine);
     assert.equal(hop2.appNodeVerCode, 0);
     assert.match(hop2.appNodeVer, /^v\d+\./);
     assert.equal(hop2.appNodeVer, process.version);
@@ -1876,9 +1885,9 @@ if ($hasAppNode) {
       wantFromAppNode: false,
       checkInstalledTurns: true,
     });
-    t.diagnostic(`fresh wantMachine=0x${fresh.wantMachine.toString(16)} pionMachine=0x${fresh.pionMachine.toString(16)} turns=${fresh.turns} appTurns=${fresh.appTurns}`);
-    assert.equal(fresh.wantMachine, expectedHostMachine);
-    assert.equal(fresh.pionMachine, expectedHostMachine);
+    t.diagnostic(`fresh nodeArch=${process.arch} pionArch=${pionArchEnv || process.arch} wantMachine=0x${fresh.wantMachine.toString(16)} pionMachine=0x${fresh.pionMachine.toString(16)} turns=${fresh.turns} appTurns=${fresh.appTurns}`);
+    assert.equal(fresh.wantMachine, expectedPionMachine);
+    assert.equal(fresh.pionMachine, expectedPionMachine);
     assert.equal(fresh.turns, "2");
     assert.equal(fresh.appTurns, "2");
     writer2.exec("BEGIN IMMEDIATE; ROLLBACK;");
