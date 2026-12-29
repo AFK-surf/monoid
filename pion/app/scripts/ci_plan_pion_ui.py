@@ -225,7 +225,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     # (the workspace `sqlite_ffi` takes its dependencies from: every host links it through `sql_native`)
     (("pion/station/pion.toml", "pion/station/pion.lock"),
      ("ui_check", "host", "host_win", "client_core_test", "client_core_contract", "fullstack")),
-    (("pion/station-main/pion.toml", "pion/station-main/pion.lock"), ("fullstack",)),
+    (("pion/station-main/pion.toml", "pion/station-main/pion.lock", "pion/sched/pion.toml", "pion/sched/pion.lock"), ("fullstack",)),
     # (the Node of every job that builds the app, runs the cores' node tests, or fetches prebuilt natives with
     # scripts/native.ts, including pion-app-host-windows-arm64's real-SQLite WAL worker test)
     ((".node-version", ".github/actions/node/", "scripts/native.ts"),
@@ -742,9 +742,10 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
                 out["ui_smoke"] = True
                 out["ui_suites"] = True
         elif p.startswith(SCHED_INPUTS) or p in RULES_SCHED_MANIFESTS:
-            # (the scheduler's own workspace, its example plugin, and the plugin_sdk manifests:
-            # no UI, host or contract depends on them; tested in pion-rules-sched alone)
             out["rules_sched"] = True
+            # The station reader in the full-stack journeys validates chat scope with sched_core.
+            if p.startswith("pion/sched/packages/sched_core/") and not p.endswith("_test.pion"):
+                out["fullstack"] = True
         elif p == "bin/stillfail.ps1" or p == ".github/test_win_warm.py":
             out["ui_check"] = True
         elif p == ".github/win-warm.py":
@@ -1544,6 +1545,7 @@ MAIN_SOFT_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "web_build": _UI_CACHE_TREES,
     "fullstack": _UI_CACHE_TREES | {
         "pion/fullstack/",
+        "pion/sched/packages/sched_core/",
         "pion/station/packages/",
         "pion/station-main/packages/station_store/",
         "pion/station-main/packages/station_ops/",

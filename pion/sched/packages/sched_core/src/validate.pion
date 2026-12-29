@@ -302,6 +302,18 @@ fn Checker::matcher(self : Checker, v : form::Json, path : String) -> form::Json
         }
       }
       out.push((k, str_list_json(xs)))
+    } else if k == "handoffLabels" {
+      // Only a nonempty match changes the canonical bytes of a policy.
+      if !(x is form::Json::Null) && self.object(x, p, "label selector", ["matchLabels", "matchExpressions"]) {
+        self.selector_terms(x, p)
+        let sel = share_selector_of(x)
+        if jarr(sel, "matchExpressions").length() > 0 || (match jfield(sel, "matchLabels") {
+          form::Json::Obj(labels) => labels.length() > 0
+          _ => false
+        }) {
+          out.push((k, sel))
+        }
+      }
     } else if k == "timeWindow" {
       let ok = self.object(x, p, "timeWindow", ["fromMinute", "toMinute"])
       let from = self.nonneg_field(x, p, "fromMinute", 0.0)
@@ -616,6 +628,24 @@ fn Checker::share_selector(self : Checker, s : form::Json, sp : String) -> Unit 
     self.selector_egress(sel, path)
   }
   self.selector_egress(s, sp)
+  self.selector_terms(sel, path)
+  let n = share_selector_of(s)
+  let named = jarr(n, "matchExpressions").length() +
+  (match jget(n, "matchLabels") {
+    Some(form::Json::Obj(e)) => e.length()
+    _ => 1
+  }) +
+  (match jget(n, "egressGroup") {
+    Some(form::Json::Str("")) | None => 0
+    Some(_) => 1
+  })
+  if named == 0 {
+    self.err(path, "E_SELECTOR", "a share selector names a label, an expression or an egress group")
+  }
+}
+
+///| The label terms shared by a target selector and a rule matching a session's handoff labels.
+fn Checker::selector_terms(self : Checker, sel : form::Json, path : String) -> Unit {
   match jget(sel, "matchLabels") {
     None | Some(form::Json::Null) => ()
     Some(x) => {
@@ -653,19 +683,6 @@ fn Checker::share_selector(self : Checker, s : form::Json, sp : String) -> Unit 
       }
     }
     Some(_) => self.err(at(path, "matchExpressions"), "E_TYPE", "matchExpressions is a list of {key, operator, values}")
-  }
-  let n = share_selector_of(s)
-  let named = jarr(n, "matchExpressions").length() +
-  (match jget(n, "matchLabels") {
-    Some(form::Json::Obj(e)) => e.length()
-    _ => 1
-  }) +
-  (match jget(n, "egressGroup") {
-    Some(form::Json::Str("")) | None => 0
-    Some(_) => 1
-  })
-  if named == 0 {
-    self.err(path, "E_SELECTOR", "a share selector names a label, an expression or an egress group")
   }
 }
 

@@ -193,7 +193,11 @@ pub fn rule_matches(rule : Rule, r : Request, now_ms : Double) -> Bool {
   let mut i = 0
   while i < e.length() {
     let (k, v) = e[i]
-    if k == "timeWindow" {
+    if k == "handoffLabels" {
+      if r.kind != "session_handoff" || !label_selector_matches(v, r.handoff_labels) {
+        return false
+      }
+    } else if k == "timeWindow" {
       let from = jnum(v, "fromMinute", 0.0)
       let to = jnum(v, "toMinute", 1440.0)
       let m = minute_of_day(now_ms)

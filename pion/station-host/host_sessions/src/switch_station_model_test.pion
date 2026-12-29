@@ -30,6 +30,7 @@ test "switch_station: a handoff with settings runs the picked model on the targe
   for picked in [("chat:sw-has", "claude-sonnet-4-6", true), ("chat:sw-lacks", "claude-opus-4-8", false)] {
     let (key, model, has) = picked
     let _ = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 1)
+    ss_keep(db_a, key, session_stations_lock("willow"))
     debug_assert(db_a.exec("UPDATE sessions SET model='claude-haiku-4-5' WHERE key='" + key + "';").is_ok(), "runs another model here")
     let before = model_of(db_a, key)
     n = n + 1L

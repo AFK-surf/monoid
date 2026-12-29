@@ -6,6 +6,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_upkeep"
+import "readops_views"
 import "sql_db"
 import "station_common"
 
@@ -57,35 +58,6 @@ fn switch_detail_is_stuck(outcome : String, detail : String) -> (Bool, String) {
     Some(reason) => (true, reason)
     None => (false, "")
   }
-}
-
-fn switch_load_session_auto_map(db : sql_db::Db) -> Map[String, Bool] {
-  let out : Map[String, Bool] = Map::new()
-  let has_table = match db.has_schema("table", "session_stations") {
-    Ok(b) => b
-    Err(_) => false
-  }
-  if !has_table { return out }
-  match db.all("SELECT session, auto, stations FROM session_stations", []) {
-    Ok(rows) => {
-      for r in rows {
-        let key = text_column(r, "session")
-        if key == "" { continue }
-        let allow = if int_column(r, "auto") != 0L {
-          true
-        } else {
-          let listed = match base_codec::json_parse(text_column(r, "stations")) {
-            Ok(j) => session_stations_list(j)
-            Err(_) => []
-          }
-          listed.length() >= 2
-        }
-        out.set(key, allow)
-      }
-    }
-    Err(_) => ()
-  }
-  out
 }
 
 fn switch_session_in_viewer_ws(row : Map[String, base_codec::Json], viewer : host_mesh::Viewer) -> Bool {
@@ -236,7 +208,8 @@ fn handle_member_unlock_auto(
         skipped = skipped + 1
         continue
       }
-      if session_stations_allow_auto(session_stations_read(t, k)) {
+      let kept = match readops_views::session_station_scope(t, k) { Ok(s) => s; Err(e) => return Err(e.message) }
+      if !kept.single_lock() {
         skipped = skipped + 1
         continue
       }
@@ -245,7 +218,7 @@ fn handle_member_unlock_auto(
         skipped = skipped + 1
         continue
       }
-      match session_stations_write_in_tx(t, k, SessionStations::{ auto: true, stations: [] }) {
+      match session_stations_write_in_tx(t, k, session_stations_unlock(kept, "")) {
         Ok(_) => unlocked_keys.push(k)
         Err(e) => return Err(e.message)
       }
@@ -527,7 +500,9 @@ fn read_switchable_chats(conn : ReadConn, data : String, viewer : host_mesh::Vie
     Ok(rs) => rs
     Err(e) => return said(500, e.message)
   }
-  let auto_map = switch_load_session_auto_map(db)
+  let keys : Array[String] = []
+  for row in rows { keys.push(text_column(row, "key")) }
+  let auto_map = readops_views::station_autos_of(db, keys)
   let items : Array[base_codec::Json] = []
   let mut locked_count = 0
   let mut stuck_count = 0

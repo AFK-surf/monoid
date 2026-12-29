@@ -147,6 +147,11 @@ class TestCiPlanPionStation(unittest.TestCase):
         for g in planner.ALL_GATE_KEYS:
             self.assertTrue(res[g])
 
+    def test_reader_selector_dependencies_follow_station_sources(self) -> None:
+        station = planner.plan(["pion/station/packages/readops_views/src/station_scope.pion"], self.gate_tests)
+        for path in ("pion/rules/packages/form/src/json.pion", "pion/sched/packages/sched_core/src/selector.pion", "pion/sched/pion.toml"):
+            self.assertEqual(planner.plan([path], self.gate_tests), station, path)
+
     def test_pion_station_docs_only_skip_build_and_gates(self) -> None:
         for doc in (
             "pion/station/AGENTS.md",

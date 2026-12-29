@@ -21,7 +21,7 @@ fn handoff_test_plugins(dir : String) -> host_plugins::SchedPlugins {
 
 fn handoff_test_peer() -> base_codec::Json {
   let d = wire_described("{\"labels\":{\"pool\":\"claude-pool\"}}","normal",0,summary=Some([wire_subscription("",0)]))
-  with_key(with_key(d,"sessionHandoff",base_codec::json_bool(true)),"sessionChatHandoff",base_codec::json_bool(true))
+  with_key(with_key(with_key(d,"sessionHandoff",base_codec::json_bool(true)),"sessionChatHandoff",base_codec::json_bool(true)),HANDOFF_CHAT_SCOPE_FLAG,base_codec::json_bool(true))
 }
 
 test "actor ignores only scheduler bindings, still checks account policy, egress, taints and circuits" (w : World) {

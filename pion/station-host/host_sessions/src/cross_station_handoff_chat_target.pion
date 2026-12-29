@@ -5,6 +5,7 @@ import "base_codec"
 import "host_shim"
 import "job_runs"
 import "jscase"
+import "readops_views"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -209,12 +210,15 @@ fn handoff_handle_chat_prepare(
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
   let mut prev_session = base_codec::json_null()
-  match db.first("SELECT ws, runtime, profile, profile_pinned, profiles, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
+  match db.first("SELECT ws, runtime, profile, profile_pinned, profiles, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh, handoff_preset FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(existing)) => {
       let ex_ws = text_column(existing, "ws")
       if ex_ws == "handed:" + ws {
         was_handed = true
+        let kept = match readops_views::session_station_scope(db, session_key) { Ok(s) => s; Err(e) => return Err(e.message) }
         prev_session = base_codec::json_obj([
+          ("stationScope", session_stations_wire(kept)),
+          ("handoff_preset", sql_db::row_val(existing, "handoff_preset")),
           ("ws", base_codec::json_str(ex_ws)),
           ("runtime", sql_db::row_val(existing, "runtime")),
           ("profile", sql_db::row_val(existing, "profile")),
@@ -420,11 +424,9 @@ fn handoff_handle_chat_prepare(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    // (the stations it may be handed to by itself, as its origin kept them: none from a station from before)
-    match session_stations_write_in_tx(t, session_key, session_stations_of_wire(prop(request, "stationScope"))) {
-      Ok(_) => ()
-      Err(e) => return Err(e.message)
-    }
+    let kept = session_stations_of_wire(prop(request, "stationScope"), here~)
+    handoff_cleared(session_stations_write_in_tx(t, session_key, kept))?
+    handoff_cleared(t.run("UPDATE sessions SET handoff_preset=?1 WHERE key=?2", [nullable_text(field(sess, "handoff_preset")), base_codec::json_str(session_key)]))?
     match t.run(
       "INSERT OR REPLACE INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL)",
       [sql_db::int64_to_json(tid_out), base_codec::json_str(session_key), base_codec::json_str(eff_conn), sql_db::int64_to_json(created_at)],

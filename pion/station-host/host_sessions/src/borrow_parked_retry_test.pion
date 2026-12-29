@@ -87,10 +87,7 @@ struct BprPool {
 fn bpr_pool_new(w : World, name : String, sessions : Array[String]) -> BprPool {
   station_sys::set_world(w)
   let (dir, engine, db) = bpr_station("pool-" + name, sessions)
-  cr_assert_table_cols(db, "sessions", 35)
-  cr_assert_table_cols(db, "threads", 24)
-  cr_assert_table_cols(db, "thread_sessions", 5)
-  cr_assert_table_cols(db, "entries", 23)
+  cr_assert_chat_columns(db)
   cr_assert_table_cols(db, "turns", 21)
   let base_triggers : Map[String, Bool] = Map::new()
   match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {
@@ -190,7 +187,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
     if has_tbl.contains("sqlite_sequence") && t.first("SELECT 1 FROM sqlite_sequence WHERE name!='threads' OR seq!=?1 LIMIT 1", [sql_db::int64_to_json(ns)])?.is_some() {
       let _ = t.run("DELETE FROM sqlite_sequence", [])?
     }
-    // Check sessions (all 35 columns).
+    // Check every column before reusing a session.
     let mut s_ok = match t.first("SELECT COUNT(*) AS c FROM sessions", [])? {
       Some(r) => int_column(r, "c") == ns
       None => false
@@ -199,7 +196,7 @@ fn bpr_pool_reset(pool : BprPool) -> Unit {
       for i in 0..<sessions.length() {
         let k = sessions[i]
         let ok = t.first(
-          "SELECT 1 FROM sessions WHERE key=?1 AND connect='ember' AND scope=?1 AND title IS NULL AND created_by IS NULL AND runtime='codex' AND profile=?2 AND profile_pinned=0 AND profiles IS NULL AND model IS NULL AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rs-1' AND workspace=?3 AND token=?4 AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws=?5 AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL",
+          "SELECT 1 FROM sessions WHERE key=?1 AND connect='ember' AND scope=?1 AND title IS NULL AND created_by IS NULL AND runtime='codex' AND profile=?2 AND profile_pinned=0 AND profiles IS NULL AND model IS NULL AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rs-1' AND workspace=?3 AND token=?4 AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws=?5 AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL AND handoff_preset IS NULL",
           [base_codec::json_str(k), base_codec::json_str(BPR_PROFILE), base_codec::json_str(work_prefix + k), base_codec::json_str("tok-" + k), base_codec::json_str(BPR_WS)],
         )?.is_some()
         if !ok { s_ok = false; break }

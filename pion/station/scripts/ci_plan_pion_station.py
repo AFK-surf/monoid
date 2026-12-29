@@ -180,8 +180,11 @@ def _normalize_path(raw: str) -> str:
     return p
 
 
+READER_SOURCES = ("pion/station/", "pion/rules/packages/form/", "pion/sched/packages/sched_core/")
+
+
 def _is_pion_station_doc(p: str) -> bool:
-    if not p.startswith("pion/station/"):
+    if not p.startswith(READER_SOURCES):
         return False
     if p.startswith("pion/station/docs/"):
         return True
@@ -537,7 +540,7 @@ def plan(
             matched_any_known = True
             continue
 
-        if p.startswith("pion/station/"):
+        if p.startswith(READER_SOURCES) or p == "pion/sched/pion.toml":
             out["run_pion_station_unit"] = True
             out["run_build_linux"] = True
             _enable_all_gates(out)

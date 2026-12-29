@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_http"
 import "host_mesh"
+import "readops_views"
 import "sql_db"
 
 // Resolves the initial unlocked project for a new session (station/src/sessions/lifecycle.ts `resolveInitialProject`):
@@ -112,7 +113,7 @@ struct OpenLocalOptions {
   preset_to_write : Option[base_codec::Json]
   bound_accounts : Array[String]
   // (the stations it may be handed to by itself: `session_stations.pion`)
-  stations : SessionStations
+  stations : readops_views::StationScope
 }
 
 struct OpenLocalErr {
@@ -249,6 +250,7 @@ fn parse_open_local_options(
   choosing_profile~ : Bool = false,
   data~ : String = "",
   here_station~ : String = "",
+  member_scope~ : Bool = false,
 ) -> Result[OpenLocalOptions, OpenLocalErr] {
   let preset_id = field(asked, "preset").trim()
   let raw_preset_copy = prop(asked, "presetCopy")
@@ -326,7 +328,10 @@ fn parse_open_local_options(
   } else {
     []
   }
-  let stations = session_stations_asked(asked, raw_preset)
+  let stations = match base_codec::json_get(asked, "stationScope") {
+    Some(kept) if member_scope => session_stations_of_wire(kept, here=here_station)
+    _ => session_stations_asked(asked, raw_preset, here=here_station)
+  }
   Ok(OpenLocalOptions::{ speed, fast, context, tui, preset_id: effective_preset_id, preset_name, preset_to_write, bound_accounts, stations })
 }
 
@@ -350,12 +355,13 @@ fn apply_open_local_options(
     Some(n) => base_codec::json_int64(n)
     None => base_codec::json_null()
   }
-  let _ = t.run("UPDATE sessions SET speed=?2, fast=?3, context=?4, tui=?5 WHERE key=?1", [
+  let _ = t.run("UPDATE sessions SET speed=?2, fast=?3, context=?4, tui=?5, handoff_preset=?6 WHERE key=?1", [
     base_codec::json_str(key),
     nullable_text(opts.speed),
     fast_val,
     context_val,
     base_codec::json_int(if opts.tui { 1 } else { 0 }),
+    nullable_text(opts.preset_id),
   ])?
   session_stations_write_in_tx(t, key, opts.stations)?
   let sub_clean = creator_sub.trim()
@@ -407,7 +413,7 @@ fn client_key_id(ws : Option[String], creator : String, client_key : String) -> 
 
 // A chat opened (POST /sessions) by `creator` in workspace `ws` (None: the local admin, none named). `plane`: what
 // this station says of itself, for the workspace's policy to judge it by.
-fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None, link~ : Option[LinkOpening] = None) -> host_http::Reply {
+fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, creator : String, ws : Option[String], lang : String = "", plane~ : Option[host_mesh::PlaneInbox] = None, creator_sub~ : String = "", events~ : Option[MemberEvents] = None, link~ : Option[LinkOpening] = None, member_scope~ : Bool = false) -> host_http::Reply {
   let req = match SessionOpen::from_json(body) { Ok(v) => v; Err(e) => return said(400,e) }
   let mut wanted = req.profiles.unwrap_or([])
   match req.profile { Some(id) if wanted.length()==0 => wanted.push(id); _ => () }
@@ -429,7 +435,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   let ws_key = match ws { Some(v) if v != "" => v; _ => home_ws.unwrap_or("") }
   let presets_place = presets_at(w, owner.data, ws)
   let home_dir = match presets_place { Ok(at) => at.home; Err(_) => "" }
-  let here_station = match presets_place { Ok(at) => at.me; Err(_) => "" }
+  let here_station = match presets_place { Ok(at) if at.me != "" => at.me; _ => owner.failover.handoff_here }
   let words_lazy = fn() -> host_upkeep::Words {
     let words0 = host_upkeep::config_lang(w, owner.data)
     if lang != "" { words0.in_lang(lang) } else { words0 }
@@ -472,7 +478,8 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     req_model=req.model,
     choosing_profile=true,
     data=owner.data,
-    here_station=here_station,
+    here_station~,
+    member_scope~,
   ) {
     Ok(o) => o
     Err(e) => return open_err_reply(words_lazy(), e)

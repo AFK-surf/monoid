@@ -8,6 +8,7 @@ import "host_mesh"
 import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
+import "readops_views"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -339,30 +340,11 @@ fn try_submit_native_chat_handoff(
   let eff_allow_pinned = reason == "manual" && allow_pinned_manual
   let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, move_turn~)?
   match station_store::say_agent_numbers(db, elig.thread_row) { Ok(_) => (); Err(e) => return Err(e.message) }
-  // (only a person moves a chat its opener put on one station: never a limit, a spent account or a failover)
-  let kept_to = session_stations_read(db, key)
-  if reason != "manual" && reason != "model_change" && !session_stations_allow_auto(kept_to) {
+  let kept_to = match readops_views::session_station_scope(db, key) { Ok(s) => s; Err(e) => return Err(e.message) }
+  if reason != "manual" && reason != "model_change" && !kept_to.allows_auto() {
     return Err("chat stays on the station it was opened on: only a person moves it")
   }
-  let wire_scope = if reason == "manual" && unlock_auto {
-    if !session_stations_allow_auto(kept_to) {
-      SessionStations::{ auto: true, stations: [] }
-    } else if !kept_to.auto && explicit_to != "" {
-      let bare_to = session_station_bare(explicit_to)
-      if bare_to != "" && bare_to.to_bytes().length() <= SESSION_STATION_ID_MOST && !kept_to.stations.contains(bare_to) && kept_to.stations.length() < SESSION_STATIONS_MOST {
-        let next : Array[String] = []
-        for s in kept_to.stations { next.push(s) }
-        next.push(bare_to)
-        SessionStations::{ auto: false, stations: next }
-      } else {
-        kept_to
-      }
-    } else {
-      kept_to
-    }
-  } else {
-    kept_to
-  }
+  let wire_scope = if reason == "manual" && unlock_auto { session_stations_unlock(kept_to, explicit_to) } else { kept_to }
   let policy_json = match sched_policy_standing(db, elig.ws) {
     Ok(p) => match p.enforced() { Some(ep) => base_codec::json_stringify(ep); None => "" }
     Err(e) => return Err(POLICY_UNREAD + e)
@@ -768,13 +750,13 @@ fn execute_native_chat_handoff_with(
   } else {
     None
   }
-  // (a station picked for it by itself is one its opener left it to: any where it was left to automatic assignment)
   let kept_to = match base_codec::json_parse(job.station_scope_json) {
     Ok(j) => session_stations_of_wire(j)
-    Err(_) => session_stations_none()
+    Err(_) => return fail("invalid session station scope")
   }
   // (fail closed whatever asked it: only a person moves a chat its opener put on one station)
-  if job.reason != "manual" && job.reason != "model_change" && !session_stations_allow_auto(kept_to) {
+  let may_move = kept_to.allows_auto()
+  if job.reason != "manual" && job.reason != "model_change" && !may_move {
     return fail_why("chat stays on the station it was opened on: only a person moves it", "single_station")
   }
   let runs_at = match base_codec::json_parse(job.session_json) { Ok(j) => handoff_speed(job.runtime, j); Err(_) => "" }
@@ -784,12 +766,12 @@ fn execute_native_chat_handoff_with(
   let mut idx = 0
   let mut probe_failed = 0
   let mut explicit_found = false
-  // A person changing the model may move an unscoped chat. An explicit
-  // multi-station selection still restricts what the scheduler may choose.
-  let scope_limits = job.reason != "manual" && (job.reason != "model_change" || session_stations_allow_auto(kept_to))
+  // A manual move without unlock may rebind a plain lock to the destination. Model changes
+  // can still stay or queue locally, but may pick peers only within the same scope as automatic moves.
+  let rebind = job.reason == "manual" && kept_to.single_lock()
   for c in job.candidates {
     if job.active_turn { break }
-    if scope_limits && !session_stations_admits(kept_to,job.here,c.0) { continue }
+    if !rebind && (!may_move || !session_stations_admits(kept_to, job.here, c.0)) { continue }
     if job.explicit_to != "" {
       if c.0 != job.explicit_to { continue }
       explicit_found = true
@@ -804,6 +786,7 @@ fn execute_native_chat_handoff_with(
       Ok(desc) => {
         // Mixed-version fail-closed gate: target MUST advertise `sessionChatHandoff: true`.
         if !(prop(desc, "sessionChatHandoff") is Bool(true)) { continue }
+        if !session_stations_match(kept_to, desc) { continue }
         // A chat an agent leads goes only where its opener keeps hearing of it: a target from before took it as a
         // person's own and asked people what its leader was to decide.
         if job.agent_led && !(prop(desc, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)) { continue }
@@ -928,7 +911,9 @@ fn execute_native_chat_handoff_with(
   let mut last_to = ""
   let mut last_to_name = ""
   let place_speed = handoff_place_speed(eff_reason, field(sess_j, "speed"), handoff_speed(job.runtime, sess_j), strip_stale_mar_fast)
-  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=place_speed)
+  let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=place_speed,
+    project=if handoff_json_i64(thread_j, "project_locked", 0L) == 1L { field(thread_j, "project") } else { "" },
+    preset_id=field(sess_j, "handoff_preset"), labels=kept_to.tags)
   let excluded : Array[String] = []
   if cooldown_origin != "" && job.explicit_to == "" { excluded.push(cooldown_origin) }
   let mut policy_left = probed
@@ -1037,7 +1022,7 @@ fn execute_native_chat_handoff_with(
       ("thread", thread_j),
       ("reason", base_codec::json_str(if job.exact_model { "model_change" } else { job.reason })),
       (HANDOFF_CHAT_OPENED_FLAG, base_codec::json_bool(true)),
-      ("stationScope", session_stations_wire(kept_to)),
+      ("stationScope", session_stations_wire(if rebind { session_stations_lock(to_id, tags=kept_to.tags) } else { kept_to })),
     ])
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_req = refused_said(prep_req, job.refused)

@@ -310,7 +310,7 @@ test "mar fast: hand-over to a hand-picked station refuses explicit Fast on NoMa
   let owner_a = sw_owner(dir_a, pool, plane)
   let mut n = 200L
   let make_desc = fn(offer : String) -> base_codec::Json {
-    let base = with_key(cso_describe(true), HANDOFF_CHAT_MODEL_FLAG, base_codec::json_bool(true))
+    let base = with_key(with_key(cso_describe(true), HANDOFF_CHAT_MODEL_FLAG, base_codec::json_bool(true)), HANDOFF_CHAT_SCOPE_FLAG, base_codec::json_bool(true))
     let base = if offer == "yes" || offer == "full" || offer == "other" { with_key(base, HANDOFF_MAR_SPEED_FLAG, base_codec::json_bool(true)) } else { base }
     let tag = if offer == "older" { "" } else { ",\"marFast\":true" }
     let ev = if offer == "full" { ",\"activeSessions\":2,\"maxConcurrent\":2" } else { "" }
