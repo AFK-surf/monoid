@@ -204,11 +204,13 @@ fn MemberEvents::record_overview_patch(self : MemberEvents, key : String, prev_s
 }
 
 fn MemberEvents::overview_disconnected(self : MemberEvents, key : String, now : Int64) -> Unit {
-  if !self.told_overviews.contains(key) { return }
+  if !self.told_overviews.contains(key) && !self.overviews.oversized_told.contains(key) { return }
   for token in self.clients.keys() {
     let c = self.clients[token]
     if overview_key(c.ask.viewer, c.lang) == key { return }
   }
+  let _ = self.overviews.oversized_told.remove(key)
+  if !self.told_overviews.contains(key) { return }
   self.overviews.gone_at.set(key, now)
   self.prune_stale_overviews(now)
 }
