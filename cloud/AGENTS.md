@@ -117,16 +117,12 @@
 - Configure `AFK_OIDC_*` only for the trusted first-party AFK issuer. Its verified email can link an existing account,
   including `ADMIN_EMAIL`; unlinked Apple accounts cannot shadow an admin. Bind by issuer and subject in
   `federated_identities`. A reassigned email cannot replace that issuer's binding.
-- `selfhost/` runs the same Workers on workerd outside Cloudflare (its README.md). Its config is made from the
-  wrangler files, so a Worker, Durable Object, var or route added there is self-hosted too; a binding of a kind it has
-  no stand-in for (only R2 and send_email have one) needs one there. Whatever names the cloud stays a var, never a
-  host written in code: a self-hosted cloud's names are only known as it runs. `pnpm side` (side/selfhost.test.ts,
-  the side run's) runs it on workerd for real, signing in through an SMTP relay and an OpenID provider.
-- The control plane's contract is shared with Comma (AFK-surf/Cue), but for
-  `pion/station-main/packages/station_cloud/src/provider.pion`. A change to a station-facing route keeps both working.
-- Tests run in Miniflare with everything outside mocked: `pnpm run types && pnpm run check && pnpm test`, one file
-  `pnpm exec tsx --test test/<file>.test.ts` (or `pnpm test test/<file>.test.ts`). `pnpm test` is `test/run.ts`: it
-  bundles the tests' Workers once for every file (`test/bundles.ts`) and, on Linux, gives them a temporary directory
-  in memory, where the Durable Objects' SQLite syncs cost nothing. Wait for post-reply Directory effects with
-  `h.settled()` (`test/harness.ts`); read sockets after `h.heard(ws)`, never a ping.
-  `test/dev.ts` runs all Workers locally (`docs/development.md`); deploy only via main's pipeline.
+- `selfhost/` runs the same Workers on workerd from the wrangler files (stand-ins only for R2, send_email); keep cloud
+  hosts in vars. `pnpm side` runs it end to end via SMTP and an OpenID provider.
+- The control plane's contract is shared with Comma (AFK-surf/Cue), except
+  `pion/station-main/packages/station_cloud/src/provider.pion`. Keep station-facing routes compatible with both.
+- Tests run in Miniflare with externals mocked: `pnpm run types && pnpm run check && pnpm test`, or one file
+  `pnpm exec tsx --test test/<file>.test.ts`. `test/run.ts` bundles once and uses RAM tmpdir on Linux. Wait with
+  `h.settled()`; read sockets after `h.heard(ws)`, never a ping. `test/dev.ts` runs locally (`docs/development.md`);
+  deploy only via main's pipeline.
+- Adding required members to `enterprise.ts` requires landing the impl in enterprise `main` first and running a dry-run.

@@ -106,7 +106,8 @@ export const sockets = { where: (env: Env): "objects" | "primary" => (env.DIRECT
  * as it is as this is sent, null in no workspace now (it lets its socket go). It answers whether it holds a socket
  * (`live`).
  */
-export type Delivery = { frames?: string[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDueThrough?: number; frame?: string | null; audit?: OrgAuditEvent[] };
+export type ScopedFrame = { frame: string; sids: string[] };
+export type Delivery = { frames?: string[]; scopedFrames?: ScopedFrame[]; beta?: boolean; state?: true; capsChanged?: true; clearScheduleDueThrough?: number; frame?: string | null; audit?: OrgAuditEvent[] };
 /** Who an outbox delivers to: an account's object, a station's, or an org's audit log (org-audit.ts, `audit` alone). */
 export type OutboxKind = "account" | "station" | "org_audit";
 /** The longest wait before a delivery that failed is tried again (from 2 s, doubling). */
@@ -143,7 +144,7 @@ export type PushAppTarget = { id: string; app?: string };
  * A device registered, with the language its notifications are said in (Chinese for one registered before languages) and
  * the product whose origin it registered on (`Product.id`; none for one registered before that was kept).
  */
-export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[] };
+export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[]; sso_required?: true };
 
 /** What the console shows of the directory's own load (adminLoad). */
 export type DirectoryLoad = {
@@ -171,7 +172,7 @@ export const FAMILIES: Record<string, string> = {
   registerPush: "push", pushLanguage: "push", unregisterPush: "push", dropPush: "push", pushApps: "push",
   tellAll: "broadcast", tellStations: "broadcast", modelsMade: "broadcast", tellAdmins: "broadcast", alarm: "broadcast",
 };
-for (const name of ["workspace", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
+for (const name of ["workspace", "checkWorkspaceSso", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
   "feedbackOf", "memberFeedbackReply", "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
   "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect", "gardenFiles"]) FAMILIES[name] = "workspaces";
 for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
@@ -196,7 +197,7 @@ FAMILIES.hubTokenContextForStation = "stations";
  * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
  * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
  * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["org_support_codes", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "l4es_retired", "workspace_garden", "garden_grants", "push_id_seq"]);
+export const MOVE_SKIPPED = new Set(["org_support_codes", "org_sso_proofs", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "l4es_retired", "workspace_garden", "garden_grants", "push_id_seq"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";

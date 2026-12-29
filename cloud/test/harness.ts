@@ -91,7 +91,7 @@ const RESETTABLE_API_BINDINGS = [
   "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME",
   "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY",
   "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM",
-  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN", "ADMIN_EMAIL",
+  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "TEST_SSO_ENABLED", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN", "ADMIN_EMAIL",
   "ACCESS_TEAM_DOMAIN", "ACCESS_AUD",
   "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET",
   "GARDEN_ORIGIN", "RELEASES_UPSTREAM", "STILLFAIL_RELEASE_KEYS", "CHANGELOG_CACHE_SECONDS",
@@ -201,6 +201,7 @@ function wrapMiniflareForGen(mf: Miniflare, gen: string, release: () => void): M
 export async function harness(
   options: {
     openCore?: boolean;
+    ssoEnabled?: boolean;
     relay?: string;
     origin?: string;
     persist?: string;
@@ -374,6 +375,7 @@ export async function harness(
   const common = { modules: true, compatibilityDate: "2026-09-08", compatibilityFlags: ["nodejs_compat"] };
   const apiBindings: Record<string, unknown> = {
         ...(options.openCore ? { TEST_OPEN_CORE: "1" } : {}),
+        ...(options.ssoEnabled ? { TEST_SSO_ENABLED: "1" } : {}),
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
         ADMIN_ORIGIN: adminOrigin,

@@ -60,6 +60,8 @@ export interface HubTokenMaterial {
   orgWorkspaces?: string[];
   /** The soonest an org workspace it names lets its member in until, by an org's rules (directory/orgs.ts `credentialLimit`). */
   expiresAt?: number;
+  /** Workspaces omitted from a batch token because this session still owes org SSO verification. */
+  ssoBlocked?: string[];
 }
 
 export class DirectoryHub {
@@ -806,7 +808,7 @@ export class DirectoryHub {
 
   /** Returns signing material for a signed-in user's Hub-enabled workspaces (`POST /v1/hub/token`).
    * Fixes `iat` at authorization snapshot time so async signing can never leapfrog a revocation `cutoff`. */
-  tokenMaterialForUser(sub: string, requestedWs: string | null): HubTokenMaterial {
+  tokenMaterialForUser(sub: string, requestedWs: string | null, sid?: string): HubTokenMaterial | { sso_required: { org: string; label: string } } {
     const iat = nowSeconds();
     const row = this.#row();
     if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
@@ -819,10 +821,22 @@ export class DirectoryHub {
     );
     const matched = requestedWs ? list.filter((w) => w.id === requestedWs) : list;
     if (requestedWs && matched.length === 0) fail(403, "forbidden");
+    if (requestedWs) {
+      const sso = this.#db.enterprise.checkWorkspaceSso?.(sub, sid, requestedWs) ?? null;
+      if (sso) return { sso_required: sso };
+    }
     const allowedUrls = this.urlsForWorkspaces(matched.map((w) => ({ id: w.id as string, hub_enabled: w.hub_enabled })));
     const eligible = matched.filter((w) => allowedUrls.has(w.id as string));
-    const { enabled, expiresAt } = this.#db.enterprise.hubUserWorkspaceFilter(sub, eligible, iat, requestedWs !== null);
-    if (enabled.length === 0) fail(403, "hub_not_enabled");
+    const ssoBlocks = requestedWs
+      ? new Map<string, { org: string; label: string }>()
+      : (this.#db.enterprise.workspaceSsoBlocks?.(sub, sid, eligible.map((w) => w.id as string)) ?? new Map());
+    const unblocked = ssoBlocks.size > 0 ? eligible.filter((w) => !ssoBlocks.has(w.id as string)) : eligible;
+    const { enabled, expiresAt } = this.#db.enterprise.hubUserWorkspaceFilter(sub, unblocked, iat, requestedWs !== null, sid);
+    const ssoBlocked = [...ssoBlocks.keys()];
+    if (enabled.length === 0) {
+      if (ssoBlocks.size > 0) return { sso_required: [...ssoBlocks.values()][0]! };
+      fail(403, "hub_not_enabled");
+    }
     const workspaces = enabled.map((w) => w.id as string);
     const orgWorkspaces = enabled.filter((w) => w.org !== null).map((w) => w.id as string);
     if (orgWorkspaces.length > 0) {
@@ -847,6 +861,7 @@ export class DirectoryHub {
       readOnly,
       ...(orgWorkspaces.length > 0 ? { orgWorkspaces } : {}),
       ...(expiresAt !== undefined ? { expiresAt } : {}),
+      ...(ssoBlocked.length > 0 ? { ssoBlocked } : {}),
     };
   }
 
