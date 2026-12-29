@@ -363,6 +363,17 @@ fn execute_cross_station_handoff_with(
   } else {
     None
   }
+  let owed = match base_codec::json_parse(job.owed) { Ok(v) => v; Err(_) => base_codec::json_arr([]) }
+  let threads_json : Array[base_codec::Json] = []
+  for t in job.threads {
+    threads_json.push(base_codec::json_obj([
+      ("surface", base_codec::json_str(t.surface)), ("channel", base_codec::json_str(t.channel)),
+      ("threadTs", base_codec::json_str(t.thread_ts)), ("title", base_codec::json_str(t.title)),
+      ("autoTitle", base_codec::json_str(t.auto_title)),
+    ]))
+  }
+  let beyond = handoff_beyond(base_codec::json_arr(threads_json), owed)
+  let mut not_all = false
   let cand_names : Map[String, String] = Map::new()
   let probed : Array[(String, base_codec::Json)] = []
   let scored : Array[(Int, StationCandidate, String)] = []
@@ -394,6 +405,7 @@ fn execute_cross_station_handoff_with(
         // buckets are none of it, its subscriptions' circuits kept for a policy's spillover)
         if job.subscription_only && !(prop(desc, "sessionSubscriptionHandoff") is Bool(true)) { continue }
         if !refused_heeded(desc, job.refused) { continue }
+        if beyond && !(prop(desc, HANDOFF_ALL_OWED_FLAG) is Bool(true)) { not_all = true; continue }
         let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
         probed.push((c.0, desc))
         if job.explicit_to == "" && policy_opt.is_none() {
@@ -422,7 +434,8 @@ fn execute_cross_station_handoff_with(
     return fail_why("target station " + job.explicit_to + " is not an online eligible station in workspace", false, "target_unreachable")
   }
   if job.explicit_to != "" && probed.length() == 0 {
-    return fail_why("target station " + job.explicit_to + " does not support sessionHandoff", false, if probe_failed > 0 { "target_unreachable" } else { "no_target" })
+    let what = if not_all { "cannot take all that waits here before it is updated" } else if probe_failed > 0 { "does not answer" } else { "does not support sessionHandoff" }
+    return fail_why("target station " + job.explicit_to + " " + what, false, if probe_failed > 0 { "target_unreachable" } else { "no_target" })
   }
   let (probed, scored) = match handoff_filter_mar_speed_candidates(
     job.explicit_to,
@@ -491,12 +504,13 @@ fn execute_cross_station_handoff_with(
     ("stationName", base_codec::json_str(job.here_name)),
     ("session", base_codec::json_str(job.key)),
     ("link", base_codec::json_str(job.origin_link)),
+    // (whether it was told all that was owed to it: `handoff_taker_of`)
+    ("activatedByOrigin", match prev_meta { Some(m) => prop(m, "activatedByOrigin"); None => base_codec::json_null() }),
   ]))
   let trimmed_chain : Array[base_codec::Json] = []
   let start = if chain.length() > HANDOFF_CHAIN_MAX { chain.length() - HANDOFF_CHAIN_MAX } else { 0 }
   for i in start..<chain.length() { trimmed_chain.push(chain[i]) }
 
-  let owed = match base_codec::json_parse(job.owed) { Ok(v) => v; Err(_) => base_codec::json_arr([]) }
   let handoff_id = handoff_new_id(job.here, job.key, job.token, job.now_ms)
   // It did not go, and `to` may have something of it: the sessions actor calls it off (`handoff_threads_call_off`).
   let called_off = fn(err : String, why : String, to : String) -> CrossStationHandoffOutcome { CrossStationHandoffOutcome::{ ..fail_why(err, false, why), to, handoff_id } }
@@ -504,14 +518,6 @@ fn execute_cross_station_handoff_with(
   let routes = HandoffRoutes::{
     read: read_fn.unwrap_or(fn(_ : String, _ : String) -> Result[String, String] { Err("not known") }),
     switch: fn(ch : String, tts : String, station : String, from : String) -> Result[Unit, String] { route_fn(job.connect, ch, tts, station, from) },
-  }
-  let threads_json : Array[base_codec::Json] = []
-  for t in job.threads {
-    threads_json.push(base_codec::json_obj([
-      ("surface", base_codec::json_str(t.surface)), ("channel", base_codec::json_str(t.channel)),
-      ("threadTs", base_codec::json_str(t.thread_ts)), ("title", base_codec::json_str(t.title)),
-      ("autoTitle", base_codec::json_str(t.auto_title)),
-    ]))
   }
   let out_path = handoff_out_path(job.data, job.key)
   let not_kept = "the record of the handoff could not be written"
@@ -669,20 +675,13 @@ fn execute_cross_station_handoff_with(
   fail_why(last_err, false, if contact_failed > 0 || (probe_failed > 0 && probed.length() == 0) { "target_unreachable" } else { "no_target" })
 }
 
-/// What the target of `rec`, the record of a move of threads, is told once they are its own.
-fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([
-    ("method", base_codec::json_str(HANDOFF_ACTIVATE)), ("workspace", prop(rec, "workspace")),
-    ("handoffId", prop(rec, "handoffId")), ("session", base_codec::json_str(field(rec, "targetSession"))),
-    ("triggeringMessages", prop(rec, "triggeringMessages")),
-  ])
-}
-
 /// Phase 3 off-actor activation job (`session.handoff.activate`); always notifies actor with `HandoffActivateDone`.
 fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
   let rec = match base_codec::json_parse(job.record) { Ok(r) => r; Err(_) => base_codec::json_null() }
   let key = field(rec, "session")
-  let ok = job.plane.ask_cancel_reply(job.stop, Some(field(rec, "workspace")), field(rec, "to"), handoff_threads_request(rec), None).result.is_ok()
+  let ok = handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+    match job.plane.ask_cancel_reply(job.stop, Some(field(rec, "workspace")), field(rec, "to"), req, None).result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
+  }).is_ok()
   if ok { let _ = station_sys::unlink(handoff_out_path(job.data, key)) }
   if job.box.send(Request::HandoffActivateDone(key, ok)) { wake() }
 }
@@ -778,7 +777,7 @@ fn try_submit_cross_station_handoff(
   }
   // (a model switch takes along what waits alone)
   let owed = handoff_owed(db, key, waiting_only=reason == "model_change")?
-  if owed.length() == 0 && automatic { return Err(HANDOFF_NOTHING_OWED) }
+  if automatic && !handoff_said_there(owed) { return Err(HANDOFF_NOTHING_OWED) }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
   let token = owner.failover.handoff_next_token

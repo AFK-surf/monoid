@@ -60,6 +60,7 @@ fn csh_found(found : HandoffsRecovered) -> String {
   for kind in [("completed ", found.completed), ("aborted ", found.aborted), ("went ", found.went)] {
     for one in kind.1 { out.push(kind.0 + one.0 + " " + one.1) }
   }
+  for one in found.back { out.push("back " + one.0 + " " + one.1) }
   if found.remaining > 0 { out.push(found.remaining.to_string() + " left") }
   out.join("; ")
 }
@@ -67,7 +68,7 @@ fn csh_found(found : HandoffsRecovered) -> String {
 /// What it found is settled.
 fn hrc_settled(w : World, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, found : HandoffsRecovered) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, engine, db, owner, ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), found.remaining, went=ImmArray::from_array(found.went))
+    handle_cross_station_handoff_recovered(w, s, engine, db, owner, ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), found.remaining, went=ImmArray::from_array(found.went), back=ImmArray::from_array(found.back))
   })
 }
 

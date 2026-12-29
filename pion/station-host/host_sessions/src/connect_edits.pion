@@ -70,6 +70,24 @@ fn last_edit(db : sql_db::Db, thread : base_codec::Json, n : base_codec::Json) -
   )
 }
 
+/// What `col` of message `row` says now, by its `last` edit: what that does not say is as it was.
+fn as_edited(row : Map[String, base_codec::Json], last : Option[Map[String, base_codec::Json]], col : String) -> base_codec::Json {
+  match last { Some(e) if !matches_null(sql_db::row_val(e, col)) => sql_db::row_val(e, col); _ => sql_db::row_val(row, col) }
+}
+
+/// Has message `row` of thread `tid` (its `n`, `author_kind`, `author`, `text`, `attachments` and `quotes`) read `text` from here on, by an edit
+/// after its last one: with the files and quotes that it has, or with `files` where it has none. False: it reads so already.
+fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null()) -> Result[Bool, sql_db::SqlError] {
+  let n = row_id(row, "n")?
+  let last = last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(n))?
+  let has = as_edited(row, last, "attachments")
+  let brings = !matches_null(files) && matches_null(has)
+  if !brings && text_column(last.unwrap_or(row), "text") == text { return Ok(false) }
+  let (kind, by) = (text_column(row, "author_kind"), text_column(row, "author"))
+  let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, if by != "" { by } else { author }, text, if brings { files } else { has }, as_edited(row, last, "quotes"), now)?
+  Ok(true)
+}
+
 /// Whether an edit was written.
 fn edit_inbound_in_db(
   db : sql_db::Db,
@@ -100,44 +118,14 @@ fn edit_inbound_in_db(
         (Some((id, _)), _) => id
         _ => return Ok(false)
       }
-      let tid_j = sql_db::int64_to_json(tid)
       let orig = match t.first(
         "SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1",
-        [tid_j, base_codec::json_str(ev.message_ts)],
+        [sql_db::int64_to_json(tid), base_codec::json_str(ev.message_ts)],
       )? {
         Some(r) => r
         None => return Ok(false)
       }
-      let target_n = row_id(orig, "n")?
-      let latest_row = last_edit(t, tid_j, sql_db::int64_to_json(target_n))?
-      let now_text = match latest_row {
-        Some(lr) => text_column(lr, "text")
-        None => text_column(orig, "text")
-      }
-      if now_text == ev.text {
-        return Ok(false)
-      }
-      let att_val = match latest_row {
-        Some(lr) if !matches_null(sql_db::row_val(lr, "attachments")) => sql_db::row_val(lr, "attachments")
-        _ => sql_db::row_val(orig, "attachments")
-      }
-      let quotes_val = match latest_row {
-        Some(lr) if !matches_null(sql_db::row_val(lr, "quotes")) => sql_db::row_val(lr, "quotes")
-        _ => sql_db::row_val(orig, "quotes")
-      }
-      let orig_kind = text_column(orig, "author_kind")
-      let orig_author = text_column(orig, "author")
-      let _ = insert_edit_entry_in_tx(
-        t,
-        tid,
-        target_n,
-        if orig_kind != "" { orig_kind } else { "person" },
-        if orig_author != "" { orig_author } else { ev.author },
-        ev.text,
-        att_val,
-        quotes_val,
-        now,
-      )?
+      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author)? { return Ok(false) }
       edited = tid
       Ok(true)
     }

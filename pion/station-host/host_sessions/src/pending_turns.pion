@@ -639,13 +639,13 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
     // (kept with it: its turn, and the number it was read with there. A move to another station goes by both, handoff_owed.pion)
-    if !t.has_column("deliveries", "turn_seq")? { station_store::ensure_turn_seq_columns(t)? }
+    for its in ["deliveries", "letter_deliveries"] { if !t.has_column(its, "turn_seq")? { station_store::ensure_turn_seq_columns(t)? } }
     read_in_tx(t, key, turn, read_at)?
     for item in pending.deliveries {
+      let args = [now,k,item.thread,item.n,base_codec::json_str(turn),sql_db::int64_to_json(read_at)]
       if item.letter {
-        let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1" + clear_l + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
+        let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1" + clear_l + ", turn=NULLIF(?5,''), turn_seq=?6 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",args)?
       } else {
-        let args = [now,k,item.thread,item.n,base_codec::json_str(turn),sql_db::int64_to_json(read_at)]
         let _ = t.run_thread_entry_json("UPDATE deliveries SET delivered_at=?1" + clear_d + ", turn=NULLIF(?5,''), turn_seq=?6 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",args,item.thread)?
       }
     }
