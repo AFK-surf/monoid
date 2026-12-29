@@ -81,6 +81,12 @@ pub fn ShellClient::going(self : ShellClient) -> Result[Unit, String] {
   if (self.stopped)() { Err("station stopping") } else { Ok(()) }
 }
 
+/// Like `going`, only when `stops_sync` is set: for fine-grained checks inside sync/in-memory loops
+/// without altering the piece-boundary call cadence of `going()` observed by `stops_sync=false` callers.
+pub fn ShellClient::going_sync(self : ShellClient) -> Result[Unit, String] {
+  if self.stops_sync && (self.stopped)() { Err("station stopping") } else { Ok(()) }
+}
+
 /// How many times something there could not be read (a client that `tells`): what was found and counted between two looks
 /// at this that differ may be short, and is no more than a guess.
 pub fn ShellClient::unread(self : ShellClient) -> Int { self.unread }
@@ -153,6 +159,9 @@ pub fn ShellClient::shell_call_wait(
   args : base_codec::Json,
   payload : Option[Bytes],
 ) -> Result[(Option[base_codec::Json], Option[Bytes]), ShellError] {
+  if self.stops_sync && op != "text.close" && op != "zstd.close" && (self.stopped)() {
+    return Err(shell_error("station stopping"))
+  }
   match self.routed {
     Some(call) => return decode_completion(call(op,sql_db::stringify_json(args),payload)?)
     None => ()

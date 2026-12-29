@@ -55,14 +55,14 @@ fn peer_read_tool(w : World, call : StationTool, cloud : base_codec::Json, ws : 
       let db = stopped_store_open(call.data,500,reads)?
       let key = moved_read_key(chat,own,ws)
       let moved = handed_to(db,call.session,field(cloud,"workspace"),key)
-      if index_stop_said(reads) { db.close(); return Err(READ_STOPPED) }
+      match read_stop_reason(reads, Some(call.stop)) { Some(reason) => { db.close(); return Err(reason) }; None => () }
       match moved {
         Some((station,there)) if there==ws => { db.close(); (station,key) }
         _ => {
           if call.name != "session_history" { db.close(); return Err("the chat has not moved") }
-          let result = peer_execution_history(db,call.data,cloud,ws,chat,args,reads~)
+          let result = peer_execution_history(db,call.data,cloud,ws,chat,args,reads~,cancel=Some(call.stop))
           db.close()
-          if index_stop_said(reads) { return Err(READ_STOPPED) }
+          match read_stop_reason(reads, Some(call.stop)) { Some(reason) => return Err(reason); None => () }
           return match result { Ok(v) => Ok(ToolSaid(Ok(field(v,"text")))); Err(e) => Err(e.message) }
         }
       }
