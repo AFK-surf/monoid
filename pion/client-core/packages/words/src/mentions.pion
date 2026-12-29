@@ -235,7 +235,7 @@ fn mn_parse_plain(u : Array[Int], lo : Int, hi : Int, sb : StringBuilder, shown_
           let station = is_station_ref(href, origin~)
           let is_img = s > 0 && u[s - 1] == 33
           let member = !station && !is_img && is_member_ref(title, href)
-          if station || member || chat_link_id(href, origin~).is_some() {
+          if station || member || is_resource_ref(href) || chat_link_id(href, origin~).is_some() {
             if s > plain_start {
               sb.write_string(words_str(u, plain_start, s))
               shown_len[0] = shown_len[0] + (s - plain_start)

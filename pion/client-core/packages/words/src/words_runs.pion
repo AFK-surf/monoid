@@ -134,6 +134,17 @@ fn wr_ref_link_at(u : Array[Int], s : Int, hi : Int, steps~ : Array[Int] = []) -
     return None
   }
   let q = t + 2
+  if wr_lit(u, q, hi, RESOURCE_PREFIX) {
+    if s > 0 && u[s - 1] == 33 { return None }
+    let mut e = q + RESOURCE_PREFIX.length()
+    while e < hi && e - q <= RESOURCE_MAX && u[e] != 41 {
+      e += 1
+    }
+    if e < hi && u[e] == 41 && is_resource_ref(words_str(u, q, e)) {
+      return Some(wr_match(s, e + 1, s + 1, t, q, e))
+    }
+    return None
+  }
   if u[s + 1] == 64 && t > s + 2 && (s == 0 || u[s - 1] != 33) && wr_lit_ci(u, q, hi, "mailto:") {
     // Bounded O(1) email scan (max 200 chars, early-exit on illegal char) so unclosed `[@a](mailto:` stays O(N).
     let es = q + 7

@@ -1,0 +1,66 @@
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+// Only the read tool returns the body. In production, check access again for each read.
+fn directory() -> Array[(String, String, String, String, String)] {
+  [
+    ("search-oncall", "搜索服务值班手册", "文档", "值班 oncall", "P1 告警先确认流量，再通知搜索基础设施群。"),
+    ("search-infra", "搜索基础设施", "群聊", "infra", "群内讨论索引延迟、召回率和发布计划。"),
+    ("lisi", "李四", "同事 · 搜索服务", "lisi", "李四维护搜索服务和 MCP 接入。"),
+    ("zhangsan", "张三", "同事 · 北京", "zhangsan 增长", "张三负责增长项目。"),
+    ("zhangsan-sh", "张三", "同事 · 上海", "zhangsan", "张三负责数据分析。"),
+  ]
+}
+
+fn init(_ctx : sdk::Ctx) -> proto::InvokeResult {
+  sdk::done(proto::obj([]))
+}
+
+fn event(_ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
+  if proto::jstr_or(ev, "id", "") != "search" {
+    return sdk::fail("unknown_event", "Expected search")
+  }
+  let query = proto::jstr_or(ev, "query", "")
+  let items : Array[proto::Json] = []
+  for entry in directory() {
+    let (id, title, detail, aliases, _) = entry
+    if query == "" || (title + " " + detail + " " + aliases).contains(query) {
+      items.push(proto::obj([("id", proto::js(id)), ("title", proto::js(title)), ("detail", proto::js(detail))]))
+    }
+  }
+  sdk::done(proto::obj([("items", proto::Json::Arr(items))]))
+}
+
+fn call(_ctx : sdk::Ctx, tool : String, args : proto::Json) -> proto::InvokeResult {
+  let uri = proto::jstr_or(args, "uri", "")
+  for entry in directory() {
+    let (id, title, _, _, body) = entry
+    if tool == "read_company_resource" && uri == "plugin-resource://monoid.example.directory/" + id {
+      return sdk::done(proto::obj([("uri", proto::js(uri)), ("title", proto::js(title)), ("content", proto::js(body))]))
+    }
+  }
+  sdk::fail("not_found", "Unknown resource")
+}
+
+fn rpc_reply(_ctx : sdk::Ctx, _reply : proto::Json) -> proto::InvokeResult {
+  sdk::fail("unsupported", "No RPC")
+}
+
+fn resume(_ctx : sdk::Ctx, _state : String, _results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  sdk::fail("unsupported", "No continuation")
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume }).with_tool(sdk::ToolPlugin::{ call, resume })
+}
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

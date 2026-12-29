@@ -1,0 +1,23 @@
+import "plugin_proto" as proto
+import "sfplugin_fixture" as fx
+import "crypto"
+
+test "composer plugin: reject ungranted views and never accept a URI from the guest" {
+  plugins_feature.set(true)
+  let v = plugin_view_of("ws", "station", "monoid.example.directory", "directory")
+  let bytes = viz_base64_decode(fx::mentions_wasm_b64).unwrap_or("".to_bytes())
+  let sha = crypto::sha256_hex(bytes)
+  pvt_must(plugin_view_load(v, sha, fx::mentions_manifest, "[]", bytes) is Err(_), "no grant")
+  pvt_must(mention_query(v, "搜索").is_empty(), "unavailable")
+  let grant = "[{\"key\":\"ui.view\",\"params\":[\"composer_mentions\",\"企业资源\"]}]"
+  let newer = fx::mentions_manifest.replace("v1alpha1", "v1alpha2")
+  pvt_must(plugin_view_load(v, sha, newer, grant, bytes) is Err(_), "new API")
+  let row = fn(id : String, title : String) {
+    proto::obj([("title", proto::js(title)), ("id", proto::js(id)), ("uri", proto::js("mailto:fake@example.com"))])
+  }
+  let input = [row("ok", "Title"), row("bad/path", "x"), row("a", "line\nbreak"), row("..", "x"), row("", "x"), row("bad)", "x")]
+  let hits = mention_items(v.plugin, "Directory", proto::obj([("items", proto::Json::Arr(input))]))
+  pvt_must(hits.length() == 1 && hits[0].uri == "plugin-resource://monoid.example.directory/ok", "host controls URI")
+  plugin_views_clear()
+  plugins_feature.set(false)
+}

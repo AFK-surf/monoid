@@ -53,7 +53,7 @@ pub let MAX_CONCURRENT_OPS : Int64 = 16L
 pub let DEFAULT_CONCURRENT_OPS : Int64 = 4L
 pub let MAX_KV_BYTES : Int64 = 16777216L
 
-pub let VIEW_SLOTS : ImmArray[String] = ["message_card", "sidebar_applet", "main_page", "chat_list", "settings_panel"]
+pub let VIEW_SLOTS : ImmArray[String] = ["message_card", "sidebar_applet", "main_page", "composer_mentions", "chat_list", "settings_panel"]
 /// Host actions a view may request via `capabilities.uiActions` and `Effect::UiAction`.
 pub let UI_ACTIONS : ImmArray[String] = ["chat.open", "chat.archive", "chat.new", "chat.pin", "chat.mark_read", "chat.set_tags"]
 /// Built-in rail icon names a plugin view may declare (`ViewContrib.icon`).
@@ -583,7 +583,7 @@ pub fn is_icon_name(s : String) -> Bool {
   contains_str(VIEW_ICONS, s)
 }
 
-fn is_printable_text(s : String, max : Int) -> Bool {
+pub fn is_printable_text(s : String, max : Int) -> Bool {
   if s.length() > max || !is_valid_utf8(s) {
     return false
   }
@@ -823,7 +823,7 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
             v.add(p + ".slot", "invalid", "unknown slot `" + slot + "`")
           }
           let id = opt_str(v, x, "id", p, "")
-          if (slot == "sidebar_applet" || slot == "main_page" || slot == "chat_list") && id.length() == 0 {
+          if (slot == "sidebar_applet" || slot == "main_page" || slot == "composer_mentions" || slot == "chat_list") && id.length() == 0 {
             v.add(p + ".id", "missing", "a " + slot + " view names its id")
           } else if id.length() > 0 && !is_ident(id) {
             v.add(p + ".id", "invalid", "must match [a-z][a-z0-9_]{0,63}")

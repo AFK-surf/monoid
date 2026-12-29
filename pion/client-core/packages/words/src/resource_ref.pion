@@ -1,0 +1,21 @@
+// A resource URI is an opaque identifier. It cannot address a member, a chat or an external URL.
+pub let RESOURCE_PREFIX : String = "plugin-resource://"
+let RESOURCE_MAX : Int = 210
+
+pub fn is_resource_ref(uri : String) -> Bool {
+  if !uri.starts_with(RESOURCE_PREFIX) || uri.length() > RESOURCE_MAX { return false }
+  let start = RESOURCE_PREFIX.length()
+  let mut slash = -1
+  for i in start..<uri.length() {
+    let c = uri.code_unit_at(i)
+    if c == 47 {
+      if slash >= 0 || i <= start || i - start > 63 { return false }
+      slash = i
+    } else if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95 || c == 46 || (slash >= 0 && c >= 65 && c <= 90)) {
+      return false
+    }
+  }
+  if slash < 0 || slash + 1 >= uri.length() || uri.length() - slash - 1 > 128 { return false }
+  let token = uri.slice(slash + 1, uri.length())
+  token != "." && token != ".."
+}

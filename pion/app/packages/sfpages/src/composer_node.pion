@@ -4245,6 +4245,12 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
   let stacked = fn() { found_stacked(composer_w()) }
   let into_now = fn() { settings::workspace_of(station_at()) }
   let at = fn() { if composer_field_focused(w.field) { sfbase::refs_at(w.key) } else { None } }
+  let resources = sfbase::plugin_mention_search(box, src, fn() {
+    match at() {
+      Some((start, _, false)) if !sfbase::refs_closed(w.key, start) => into_now()
+      _ => ""
+    }
+  }, fn() { collections::opt_map(at(), fn(a) { a.1 }).unwrap_or("") })
   let matches = signals::computed_ref(fn(_) -> Option[(Int, String, sfbase::Topic, Array[RefOffer])] {
     guard at() is Some((start, query, station)) else { return Option::None }
     let into = into_now()
@@ -4267,6 +4273,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
       []
     }
     let offers = collections::arr_concat(chat_offers, member_offers)
+    for item in resources() { offers.push(PluginRefRow(item)) }
     Some((start, query, topic, offers))
   }, loc="src/sfpages/composer_node.pion@stillfail")
   let found = fn() { matches.get() }
@@ -4288,11 +4295,18 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
   let heading = fn() {
     match collections::arr_get(offers(), 0) {
       Some(StationRefRow(_)) => sf::t("web-main.chatRef.stationTitle")
+      Some(PluginRefRow(p)) => p.source
       Some(MemberRefRow(_)) => sf::t("web-main.chatRef.memberTitle")
       _ => sf::t("web-main.chatRef.title")
     }
   }
   let offer_group = fn(k : String) {
+    if k.starts_with("resource/") {
+      for offer in offers() {
+        if offer is PluginRefRow(p) && ref_offer_key(offer) == k { return p.source }
+      }
+      return ""
+    }
     if k.starts_with("member/") {
       sf::t("web-main.chatRef.memberTitle")
     } else if k.starts_with("chat/") {
@@ -4360,6 +4374,17 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
   })
   sf::offers_node(box, box, is_open, fn() { collections::arr_map(offers(), ref_offer_key) }, current, fn(row, k, on) {
     let offer = fn() { collections::ordered_map_get_mapkey(by_key.get(), k) }
+    if k.starts_with("resource/") {
+      let resource = fn() {
+        match offer() {
+          Some(PluginRefRow(p)) => Some(p)
+          _ => None
+        }
+      }
+      sf::words_node(row, fn() { collections::opt_map(resource(), fn(p) { p.title }).unwrap_or("") }, fn() { ref_title }, loc="src/sfpages/composer_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      sf::words_node(row, fn() { collections::opt_map(resource(), fn(p) { p.detail }).unwrap_or("") }, fn() { ref_time }, loc="src/sfpages/composer_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+      return
+    }
     if k.starts_with("member/") {
       member_ref_row(row, fn() {
         match offer() {
@@ -4470,6 +4495,7 @@ fn ref_menu_node(box : view::View, src : sfbase::Source, r : sfbase::ChatRef, st
   }, fn(k) { collections::opt_map(signals::untracked(fn() { collections::ordered_map_get_mapkey(by_key.get(), k) }), ref_offer_title).unwrap_or("") }, fn(i) {
     guard found() is Some((start, _, _, list)) && collections::arr_get(list, i) is Option::Some(offer) else { return }
     match offer {
+      PluginRefRow(p) => sfbase::refs_pick_resource(w.key, w.field, start, p)
       MemberRefRow(m) => sfbase::refs_pick_member(w.key, w.field, start, m.name, m.email)
       StationRefRow(s) => sfbase::refs_pick_station(w.key, w.field, start, s)
       ChatRefRow(x) => {

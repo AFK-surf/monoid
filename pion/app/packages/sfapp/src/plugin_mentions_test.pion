@@ -1,0 +1,68 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "sffixture"
+import "sfplugin_fixture" as fx
+import "signals"
+import "ui"
+
+test "composer plugin: the granted Wasm view answers @, a pick is atomic, and switching off removes it" {
+  new_run()
+  sfbase::plugin_views_clear()
+  let base = sffixture::fixture("chat")
+  let bytes = sfbase::viz_base64_decode(fx::mentions_wasm_b64).unwrap_or("".to_bytes())
+  guard codec::parse_json(fx::mentions_manifest) is Ok(manifest) else { panic("manifest") }
+  let sha = settings::text(settings::field(Some(manifest), "wasm"), "sha256")
+  let granted = "[{\"key\":\"ui.view\",\"params\":[\"composer_mentions\",\"企业资源\"]}]"
+  let row = settings::obj([
+    ("id", settings::str("monoid.example.directory")), ("enabled", codec::Json::True),
+    ("state", settings::str("ready")), ("wasmSha256", settings::str(sha)),
+    ("composerMentions", codec::Json::Array([settings::obj([("id", settings::str("directory")), ("title", settings::str("企业资源"))])])),
+  ])
+  let reads = signals::ref_new(0)
+  let src = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      let topic = base.topic(name, params).get().snapshot()
+      match name {
+        "plugins" => sfbase::Topic::{ ..topic, value: Some(settings::obj([("plugins", codec::Json::Array([row]))])) }
+        "plugin" => sfbase::Topic::{ ..topic, value: Some(row) }
+        _ => topic
+      }
+    },
+    read_bytes: fn(name, params, done) {
+      if name != "plugin.module" { return (base.read_bytes)(name, params, done) }
+      reads.v += 1
+      done(Ok((settings::obj([("manifest", settings::str(fx::mentions_manifest)), ("granted", settings::str(granted))]), bytes)))
+    },
+  }
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/plugin_mentions_test.pion:38@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.tap_text("发消息")
+  t.type_text("请看 @搜索")
+  t.run_for(ui::move_most_ms)
+  if reads.v != 0 { panic("plugin read while off") }
+  sfbase::plugins_feature.set(true)
+  t.run_for(ui::move_most_ms)
+  if t.find("搜索服务值班手册") is None || t.find("李四") is None || t.find("搜索基础设施") is None {
+    panic("missing plugin rows: " + reads.v.to_string() + " " + collections::arr_map(t.words(), fn(w) { w.0 }).join("|"))
+  }
+  t.tap_text("搜索服务值班手册")
+  t.run_for(ui::move_most_ms)
+  if t.ime().1 != "请看 @搜索服务值班手册 " { panic(t.ime().1) }
+  let w = sfbase::writing(src, "ws1/st1:s-c1")
+  let saved = sfbase::refs_serialized(w.key, w.field)
+  if saved != "请看 [搜索服务值班手册](plugin-resource://monoid.example.directory/search-oncall) " { panic("serialized: " + saved) }
+  t.backspace()
+  t.backspace()
+  if t.ime().1 != "请看 " { panic("not atomic") }
+  t.type_text("@搜索")
+  t.run_for(ui::move_most_ms)
+  if reads.v != 1 || t.find("李四") is None { panic("reopen") }
+  sfbase::plugins_feature.set(false)
+  t.run_for(ui::move_most_ms)
+  if t.find("李四") is Some(_) { panic("still visible") }
+  sfbase::plugin_views_clear()
+}

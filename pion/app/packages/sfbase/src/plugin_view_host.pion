@@ -101,7 +101,7 @@ pub struct PluginView {
   shell : Int
   /// What its requests are asked through, as the page showing it has it.
   mut src : Option[Source]
-  /// The manifest slot this view runs under (`sidebar_applet` or `main_page`).
+  /// The manifest slot this view runs under (`sidebar_applet`, `main_page` or `composer_mentions`).
   mut slot : String
   /// The module's SHA-256 the registry named as it was handed (none yet: "").
   mut sha : String
@@ -426,7 +426,7 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
 }
 
 ///|
-/// What a view of `slot` (`sidebar_applet` or `main_page`) may run under here: `Ok` the API version both speak, else
+/// What a view of `slot` (`sidebar_applet`, `main_page` or `composer_mentions`) may run under here: `Ok` the API version both speak, else
 /// the refusal's code (`api_host_too_old`, `api_plugin_too_old`, `api_alpha_disabled`), an alpha taken only while
 /// workspace `ws`'s plugins are on (plugins_on).
 pub fn plugin_view_api_for(m : proto::Manifest, slot : String, ws : String) -> Result[String, String] {
@@ -519,7 +519,7 @@ pub fn plugin_view_retry(v : PluginView) -> Unit {
 
 ///|
 /// The manifest `text` cut to `granted`, which the module `bytes` runs under, where all are what the registry names: the
-/// bytes hash to `sha`, the manifest is valid and names that hash, this view (`sidebar_applet` or `main_page`) is in it
+/// bytes hash to `sha`, the manifest is valid and names that hash, this view (`sidebar_applet`, `main_page` or `composer_mentions`) is in it
 /// and granted, and the module passes its audit.
 fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes : Bytes) -> Result[proto::Manifest, PvRefused] {
   let actual = crypto::sha256_hex(bytes)
@@ -535,7 +535,7 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
   }
   let mut slot = ""
   for c in asked.contributes.views {
-    if (c.slot == "sidebar_applet" || c.slot == "main_page") && c.id == v.view {
+    if (c.slot == "sidebar_applet" || c.slot == "main_page" || c.slot == "composer_mentions") && c.id == v.view {
       slot = c.slot
       break
     }
@@ -553,7 +553,7 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
   }
   let mut matched : Option[(String, String)] = Option::None
   for c in m.contributes.views {
-    if (c.slot == "sidebar_applet" || c.slot == "main_page") && c.id == v.view {
+    if (c.slot == "sidebar_applet" || c.slot == "main_page" || c.slot == "composer_mentions") && c.id == v.view {
       matched = Some((c.slot, c.title))
       break
     }

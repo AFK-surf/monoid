@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "monoid.example.directory",
+  "version": "0.1.0",
+  "name": "企业资源示例",
+  "summary": "Search sample resources locally and read one by its exact URI.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "views.composer_mentions": "v1alpha1", "tools": "v1.0" },
+  "wasm": { "file": "plugin.wasm", "sha256": "e927b0fe2fc835c0ee1cdf075f47efca3099dd52321b1db4b4e05cd5816f9e53", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "views": [{ "slot": "composer_mentions", "id": "directory", "title": "企业资源" }],
+    "tools": [{
+      "name": "read_company_resource",
+      "description": "Read a sample plugin-resource://monoid.example.directory/ URI from a composer reference.",
+      "inputSchema": { "type": "object", "required": ["uri"], "properties": { "uri": { "type": "string" } } }
+    }]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+}

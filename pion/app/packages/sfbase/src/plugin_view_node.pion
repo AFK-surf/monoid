@@ -120,7 +120,7 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
 
 ///|
 /// Why the view's plugin may not run now, as the `plugin` topic's `pv` says it; "" where it may.
-pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
+pub fn plugin_view_stops(pv : Option[codec::Json], view : String, mentions~ : Bool = false) -> String {
   match pv {
     Some(codec::Json::Object(_)) => ()
     _ => return "removed"
@@ -130,7 +130,13 @@ pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
   }
   let state = settings::text(pv, "state")
   if state != "ready" {
-    return state
+    return if state == "" { "removed" } else { state }
+  }
+  if mentions {
+    for item in settings::items(pv, "composerMentions") {
+      if settings::text(Some(item), "id") == view { return "" }
+    }
+    return "removed"
   }
   let in_applets = collections::arr_iter(settings::items(pv, "views")).any(fn(x) { x == codec::Json::String(view) })
   let in_pages = collections::arr_iter(settings::items(pv, "mainPages")).any(fn(x) { settings::text(Some(x), "id") == view })
@@ -143,7 +149,7 @@ pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
 ///|
 /// Follows what the `plugin` topic says of the view's plugin (`read`): stops it where it may not run, asks its module
 /// where it is another than the one running (or none runs), and loads it as it comes, if it is still the one named.
-pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : String, read : TopicState) -> Unit {
+pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : String, read : TopicState, mentions~ : Bool = false) -> Unit {
   v.src = Some(src)
   let stop = fn(why : String) {
     if !(v.state.untracked() == PluginViewState::Stopped(why)) {
@@ -156,7 +162,7 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
   }
   // (nothing read yet: as it is)
   guard read.value is Some(_) else { return }
-  let why = plugin_view_stops(read.value, v.view)
+  let why = plugin_view_stops(read.value, v.view, mentions~)
   if why != "" {
     return stop(why)
   }

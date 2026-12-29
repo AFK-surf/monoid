@@ -1575,7 +1575,7 @@ pub fn refs_inlines_by(key : String, accent? : () -> Int64) -> (String) -> Array
               }
               Option::None => false
             }
-          } else if words::is_member_link(link) {
+          } else if words::is_member_link(link) || words::is_resource_ref(link) {
             false
           } else {
             let (agents, sync) = refs_chat_mention_state(f, s, sp, link)
@@ -1701,6 +1701,12 @@ pub fn refs_pick_station(key : String, input : ui::Field, start : Int, station :
 /// Inserts a workspace member mention (`[@Name](mailto:email)`) as an atomic span.
 pub fn refs_pick_member(key : String, input : ui::Field, start : Int, name : String, email : String) -> Unit {
   refs_insert(key, input, start, "@", name, words::member_ref_link(email))
+}
+
+pub fn refs_pick_resource(key : String, input : ui::Field, start : Int, item : PluginMention) -> Unit {
+  if words::is_resource_ref(item.uri) {
+    refs_insert(key, input, start, "@", item.title, item.uri)
+  }
 }
 
 fn refs_insert(key : String, input : ui::Field, start : Int, prefix : String, title : String, link : String, agents? : Array[(String, String)]) -> Unit {

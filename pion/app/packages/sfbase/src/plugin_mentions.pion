@@ -1,0 +1,121 @@
+import "plugin_proto" as proto
+import "settings"
+import "signals"
+import "view"
+import "words"
+
+#derive(Eq)
+pub struct PluginMention {
+  pub title : String
+  pub detail : String
+  pub source : String
+  pub uri : String
+}
+
+#derive(Eq)
+struct MentionSource {
+  ws : String
+  station : String
+  plugin : String
+  vid : String
+  read : TopicState
+}
+
+// Only the active workspace's granted views. Bound the cost of one keystroke.
+fn mention_sources(src : Source, ws : String) -> Array[MentionSource] {
+  let out : Array[MentionSource] = []
+  guard ws != "" && plugins_on(ws) && workspace_feature_allowed(ws, "plugins") else { return out }
+  let station = plugin_views_station(src, ws)
+  guard station != "" else { return out }
+  let (name, params) = plugins_ask(ws, station, 0)
+  let list = src.topic(name, params).get()
+  guard !list.kept() && list.error is None else { return out }
+  for row in settings::items(list.value, "plugins") {
+    let r = Some(row)
+    if !settings::flag(r, "enabled") || settings::text(r, "state") != "ready" { continue }
+    let plugin = settings::text(r, "id")
+    for item in settings::items(r, "composerMentions") {
+      let vid = settings::text(Some(item), "id")
+      let (topic, args) = plugin_ask(ws, station, plugin)
+      let read = src.topic(topic, args).get()
+      if read.kept() || read.error is Some(_) || plugin_view_stops(read.value, vid, mentions=true) != "" { continue }
+      out.push(MentionSource::{ ws, station, plugin, vid, read })
+      if out.length() == 3 { return out }
+    }
+  }
+  out
+}
+
+fn mention_view(s : MentionSource) -> PluginView {
+  plugin_view_of(s.ws, s.station, s.plugin, s.vid)
+}
+
+// Mount only while the picker needs the view. Keep the answer with its composer.
+pub fn plugin_mention_search(box : view::View, src : Source, workspace : () -> String, query : () -> String) -> () -> Array[PluginMention] {
+  let sources = signals::computed(fn(_) { mention_sources(src, workspace()) }, loc="src/sfbase/plugin_mentions.pion@stillfail")
+  let held : signals::Ref[Array[PluginView]] = signals::ref_new([])
+  let release = fn() {
+    for v in held.v { plugin_view_left(v) }
+    held.v = []
+  }
+  box.owns(release) |> ignore
+  box.reacts(fn() { sources.get() }, fn(rows) {
+    let next : Array[PluginView] = []
+    for s in rows {
+      let v = mention_view(s)
+      v.mounts += 1
+      next.push(v)
+      plugin_view_follow(src, v, s.ws, s.station, s.read, mentions=true)
+    }
+    release()
+    held.v = next
+  })
+  let results = signals::computed(fn(_) {
+    let out : Array[PluginMention] = []
+    let seen : Array[String] = []
+    for s in sources.get() {
+      let v = mention_view(s)
+      if !(v.state.get() is PluginViewState::Live) || v.sha == "" || v.sha != settings::text(s.read.value, "wasmSha256") { continue }
+      for item in mention_query(v, query()) {
+        if !seen.contains(item.uri) {
+          seen.push(item.uri)
+          out.push(item)
+        }
+      }
+    }
+    out
+  }, loc="src/sfbase/plugin_mentions.pion@stillfail")
+  fn() { results.get() }
+}
+
+// No draft, chat identity, prior answer, network or UI effects. Never route a result as a URL.
+fn mention_query(v : PluginView, query : String) -> Array[PluginMention] {
+  guard v.slot == "composer_mentions" && query.length() <= 256 else { return [] }
+  guard v.manifest is Some(m) && v.bytes is Some(bytes) else { return [] }
+  v.fuel_left = 2000000L
+  guard pv_live(v, m, bytes) is Ok(i) else { return [] }
+  let event = proto::obj([("id", proto::js("search")), ("query", proto::js(query))])
+  let req = proto::obj([("event", event), ("nowMs", proto::ji((plugin_view_clock.v)()))])
+  match pv_invoke(v, i, m, proto::OP_UI_EVENT, proto::json_text(req)) {
+    Ok(proto::InvokeResult::Done(data)) => mention_items(v.plugin, v.title.get(), data)
+    _ => {
+      plugin_view_drop(v)
+      []
+    }
+  }
+}
+
+fn mention_items(plugin : String, source : String, data : proto::Json) -> Array[PluginMention] {
+  guard proto::jget(data, "items") is Some(proto::Json::Arr(items)) else { return [] }
+  let out : Array[PluginMention] = []
+  for i, item in items {
+    if i >= 20 || out.length() >= 5 { break }
+    let id = proto::jstr_or(item, "id", "")
+    let uri = words::RESOURCE_PREFIX + plugin + "/" + id
+    let title = proto::jstr_or(item, "title", "")
+    let detail = proto::jstr_or(item, "detail", "")
+    if !words::is_resource_ref(uri) || title == "" || !proto::is_printable_text(title, 128) || !proto::is_printable_text(detail, 160) { continue }
+    out.push(PluginMention::{ title, detail, source, uri })
+  }
+  out
+}

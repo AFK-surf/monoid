@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Holds the copies of `view_counter_demo`, `view_signin_demo`, `view_list_demo` and
+"""Holds the copies of `view_counter_demo`, `mentions_demo`, `view_signin_demo`, `view_list_demo` and
 `view_github_pr` (pion/app/packages/sfplugin_fixture), `provider_stt_stream_demo` and
 `provider_stt_batch_demo` (pion/client-core/packages/core_runtime's `stt_fixture_*_test.pion`) and of the speech-to-text
 providers and the plugin with a view the app carries built in (`provider_stt_dashscope`, `provider_stt_gemini`,
@@ -17,6 +17,7 @@ import sys
 root = pathlib.Path(__file__).resolve().parents[3]
 FIXTURES = [
     ("view_counter", "view_counter_demo", "pion/app/packages/sfplugin_fixture/src/view_counter.pion"),
+    ("mentions", "mentions_demo", "pion/app/packages/sfplugin_fixture/src/mentions.pion"),
     ("view_signin", "view_signin_demo", "pion/app/packages/sfplugin_fixture/src/view_signin.pion"),
     ("view_list", "view_list_demo", "pion/app/packages/sfplugin_fixture/src/view_list.pion"),
     ("view_github", "view_github_pr", "pion/app/packages/sfplugin_fixture/src/view_github.pion"),

@@ -1,0 +1,42 @@
+import "plugin_harness" as harness
+import "plugin_proto" as proto
+let MANIFEST : String =
+#|{
+#|  "schema": 1,
+#|  "id": "monoid.example.directory",
+#|  "version": "0.1.0",
+#|  "name": "企业资源示例",
+#|  "summary": "Search sample resources locally and read one by its exact URI.",
+#|  "abi": "monoid-plugin-v1",
+#|  "apiVersions": { "views.composer_mentions": "v1alpha1", "tools": "v1.0" },
+#|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
+#|  "contributes": {
+#|    "views": [{ "slot": "composer_mentions", "id": "directory", "title": "企业资源" }],
+#|    "tools": [{
+#|      "name": "read_company_resource",
+#|      "description": "Read a sample plugin-resource://monoid.example.directory/ URI from a composer reference.",
+#|      "inputSchema": { "type": "object", "required": ["uri"], "properties": { "uri": { "type": "string" } } }
+#|    }]
+#|  },
+#|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 2000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+#|}
+
+test "mentions: only metadata until the tool reads the exact resource" {
+  let h = harness::Harness::of_text(MANIFEST, fn(op, req) { plugin().handle(op, req) })
+  let search = fn(q : String) {
+    let event = proto::obj([("id", proto::js("search")), ("query", proto::js(q))])
+    let r = h.call(proto::OP_UI_EVENT, proto::obj([("event", event)]))
+    match proto::jget(r.data(), "items") {
+      Some(proto::Json::Arr(xs)) => xs
+      _ => panic("missing results")
+    }
+  }
+  let items = search("搜索")
+  if items.length() != 3 || proto::json_text(proto::Json::Arr(items)).contains("P1") { panic("search") }
+  if search("zhangsan").length() != 2 || search("").length() != 5 || search("missing").length() != 0 { panic("aliases") }
+  let read = fn(uri : String) {
+    h.call(proto::OP_TOOL_CALL, proto::obj([("tool", proto::js("read_company_resource")), ("args", proto::obj([("uri", proto::js(uri))]))]))
+  }
+  if !proto::jstr_or(read("plugin-resource://monoid.example.directory/search-oncall").data(), "content", "").contains("P1") { panic("read") }
+  if read("plugin-resource://other/search-oncall").error_code() != "not_found" { panic("scope") }
+}
