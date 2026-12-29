@@ -192,10 +192,11 @@ pub struct ClientCore {
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
   /// A workspace whose kept rows were last found of its roster alone (`cloud_stations_gone`'s inventory, committed):
-  /// the database it was found in (`Sql.id`), that roster's stations, and the write generations then of the tables
-  /// this device writes of a station of its own (`LOCAL_STATION_TABLES`). Its next commit lets go of what left that
-  /// roster without reading every table again; a write to one of those tables since, a station linked or made default
-  /// outside it, or the workspace dropped, lets it go.
+  /// the physical `sql::Sql` handle it was found on, that roster's stations, and a `store::DbGuard` checking deferred
+  /// rollbacks (`soon_rollback_count`) and write generations of the tables this device writes of a station of its own
+  /// (`LOCAL_STATION_TABLES`). Its next commit lets go of what left that roster without reading every table again; a
+  /// write to one of those tables, a rollback, a handle switch/read-only/close, a station linked or made default
+  /// outside the roster, the workspace dropped, or an account reset lets it go.
   ws_inventory_clean : Map[String, InventoryClean]
   // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
   device_pages : DevicePages

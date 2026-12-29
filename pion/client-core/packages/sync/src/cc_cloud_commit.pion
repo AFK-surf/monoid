@@ -917,7 +917,10 @@ pub fn ClientCore::commit_cloud_workspace(
     sql::SqlResult::Ok(_) => {
       self.auth.note_tx_auth_epoch_committed(tx_auth_epoch)
       if clean.length() == 1 {
-        self.ws_inventory_clean.set(ws.id, InventoryClean::{ db_id: self.db.id, wanted: clean[0], local_gens: local_station_gens(self.db) })
+        match inventory_clean_capture(self.db, clean[0]) {
+          Some(ic) => self.ws_inventory_clean.set(ws.id, ic)
+          None => self.ws_inventory_clean.remove(ws.id)
+        }
       }
     }
   }
