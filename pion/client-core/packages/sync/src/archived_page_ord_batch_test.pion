@@ -1,0 +1,318 @@
+// Regression tests for batched `UPDATE chat SET ord` in `archived_page.pion` and `station_events_burst.pion`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn apb_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("archived_page_ord_batch_test: " + msg)
+  }
+}
+
+fn apb_counts(ran : Array[String], from : Int) -> (Int, Int) {
+  let mut single = 0
+  let mut batch = 0
+  for i in from..<ran.length() {
+    if ran[i] == CHAT_ORD_UPDATE_ONE { single += 1 }
+    if ran[i] == CHAT_ORD_UPDATE_BATCH { batch += 1 }
+  }
+  (single, batch)
+}
+
+fn apb_put_row(db : sql::Sql, id : String, ord : Double, title : String, tagged : Bool = true) -> Unit {
+  let obj : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str(title)),
+    ("archived", base_codec::json_obj([("at", base_codec::json_int(1000)), ("by", base_codec::json_str("auto"))])),
+  ]
+  if tagged {
+    obj.push(("tags", base_codec::json_arr([base_codec::json_str("red"), base_codec::json_str("blue")])))
+  }
+  let raw = base_codec::json_stringify(base_codec::json_obj(obj))
+  match db.run(
+    "INSERT INTO chat (station, id, archived, ord, thread, session, json, title, archived_at, archived_mark) VALUES (?, ?, 1, ?, 1, ?, ?, ?, 1000, 1)",
+    params=[
+      base_codec::json_str(AP_ST), base_codec::json_str(id), base_codec::json_num(ord),
+      base_codec::json_str(id), base_codec::json_str(raw), base_codec::json_str(title),
+    ],
+  ) {
+    sql::SqlResult::Err(e) => panic("archived_page_ord_batch_test: insert: " + e.message)
+    _ => ()
+  }
+}
+
+fn apb_make_row(id : String, title : String, tagged : Bool = true) -> base_codec::Json {
+  let obj : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str(title)),
+    ("archived", base_codec::json_obj([("at", base_codec::json_int(1000)), ("by", base_codec::json_str("auto"))])),
+  ]
+  if tagged {
+    obj.push(("tags", base_codec::json_arr([base_codec::json_str("red"), base_codec::json_str("blue")])))
+  }
+  base_codec::json_obj(obj)
+}
+
+fn apb_tags_match(db : sql::Sql, ords : Map[String, Double], expected_tags : Int) -> Unit {
+  let mut count = 0
+  match db.query_each("SELECT id, ord FROM chat_tag WHERE station = ? AND archived = 1", [sql::SqlParam::Text(AP_ST)], fn(r : sql::SqlRow) -> Bool {
+    let id = r.col_text(0)
+    let want = ap_ord(ords, id)
+    apb_must(r.col_double(1).to_bits() == want.to_bits(), "tag ord mismatch for " + id)
+    count += 1
+    true
+  }) {
+    sql::SqlResult::Err(e) => panic("archived_page_ord_batch_test: tag check: " + e.message)
+    _ => ()
+  }
+  apb_must(count == expected_tags, "tag count: " + count.to_string() + " expected " + expected_tags.to_string())
+}
+
+test "batch UPDATE chat SET ord materializes u and searches chat by primary key" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = ap_db(s, "acct-apb-plan")
+  let mut plan = ""
+  match db.query_each(
+    "EXPLAIN QUERY PLAN " + CHAT_ORD_UPDATE_BATCH,
+    [sql::SqlParam::Text("[[\"c1\",1.5],[\"c2\",2.5]]"), sql::SqlParam::Text(AP_ST), sql::SqlParam::Int(1)],
+    fn(r : sql::SqlRow) -> Bool {
+      if plan.length() > 0 { plan = plan + " | " }
+      plan = plan + r.col_text(3)
+      true
+    },
+  ) {
+    sql::SqlResult::Err(e) => panic("explain: " + e.message)
+    _ => ()
+  }
+  apb_must(plan.contains("MATERIALIZE u"), "missing MATERIALIZE u: " + plan)
+  apb_must(plan.contains("SEARCH chat USING"), "missing SEARCH chat USING: " + plan)
+  apb_must(!plan.contains("SCAN chat"), "unexpected SCAN chat: " + plan)
+  s.dispose()
+}
+
+test "archive_rebalance updates a 20-row crowded cluster in one batch and bumps chat generation" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = ap_db(s, "acct-apb-rebal")
+  ap_put(db, "p", 100.0)
+  for i in 0..<20 {
+    ap_put(db, "u" + i.to_string(), 100.000000000000014 + (i / 2).to_double() * 0.0000000000001, tagged=true)
+  }
+  for i in 0..<50 {
+    ap_put(db, "o" + i.to_string(), 101.0 + i.to_double())
+  }
+  let gen_before = db.table_generation("chat")
+  let at = s.ran.length()
+  let res = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) {
+    archive_page_put(b, AP_ST, ap_page(["a", "n", "b"], Some(100.0)), 5000L, StationSearches::new(fn() -> Unit { }))
+  }) {
+    sql::SqlResult::Err(e) => panic("put: " + e.message)
+    sql::SqlResult::Ok(r) => r
+  }
+  let (single, batch) = apb_counts(s.ran, at)
+  apb_must(single == 0 && batch == 1, "expected 0 single / 1 batch, got " + single.to_string() + " / " + batch.to_string())
+  apb_must(res.changed && db.table_generation("chat") > gen_before, "expected chat generation bump")
+  let (ids, ords) = ap_order(db)
+  apb_must(ids.length() == 74 && ids[0] == "p" && ids[1] == "a" && ids[2] == "n" && ids[3] == "b", "page order")
+  for i in 0..<20 {
+    apb_must(ids[i + 4] == "u" + i.to_string(), "cluster row " + i.to_string())
+  }
+  apb_tags_match(db, ords, 40)
+  s.dispose()
+}
+
+test "archive_page_put batches 50 same_row reorders with special ids and 1-ULP precision" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = ap_db(s, "acct-apb-same-row")
+  // Seed a tight anchor `p` and 50 rows with quotes, backslashes, and UTF-8 in their ids.
+  let special_ids : Array[String] = []
+  let rows_in : Array[base_codec::Json] = []
+  apb_put_row(db, "anchor", 100.0, "Anchor", tagged=false)
+  for i in 0..<50 {
+    let id = "s\"\\会话-" + i.to_string()
+    special_ids.push(id)
+    // Place all 50 rows below prev_ord (100.0) so none stays anchored and every row is reordered in one batch.
+    let ord = 50.0 - i.to_double()
+    apb_put_row(db, id, ord, "Title " + i.to_string(), tagged=true)
+    rows_in.push(apb_make_row(id, "Title " + i.to_string(), tagged=true))
+  }
+  // Place a guard row ~140 ULPs after anchor so half-step exceeds 1 ULP and all 50 rows fit without rebalancing.
+  let guard_ord = 100.0 + 2.0e-12
+  apb_put_row(db, "guard", guard_ord, "Guard", tagged=false)
+  let page = ArchivedPage::{ rows: archived_rows_in_words(rows_in), seen: Map::new(), prev_ord: Some(100.0), upper: None, lower: None, clear: false, done: false }
+  let gen_before = db.table_generation("chat")
+  let at = s.ran.length()
+  let res = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) {
+    archive_page_put(b, AP_ST, page, 5000L, StationSearches::new(fn() -> Unit { }))
+  }) {
+    sql::SqlResult::Err(e) => panic("put: " + e.message)
+    sql::SqlResult::Ok(r) => r
+  }
+  let (single, batch) = apb_counts(s.ran, at)
+  apb_must(single == 0 && batch == 1, "expected 0 single / 1 batch, got " + single.to_string() + " / " + batch.to_string())
+  apb_must(res.changed && res.count_by == 0, "expected changed=true count_by=0")
+  apb_must(res.delta.ids.length() == 50, "expected 50 delta ids, got " + res.delta.ids.length().to_string())
+  apb_must(db.table_generation("chat") > gen_before, "expected chat generation bump")
+  let (ids, ords) = ap_order(db)
+  apb_must(ids.length() == 52 && ids[0] == "anchor" && ids[51] == "guard", "anchor/guard bounds")
+  apb_must(ap_ord(ords, "guard").to_bits() == guard_ord.to_bits(), "guard untouched")
+  for i in 0..<50 {
+    apb_must(ids[i + 1] == special_ids[i], "order mismatch at " + i.to_string())
+    apb_must(res.delta.ids[i] == special_ids[i], "delta id mismatch at " + i.to_string())
+    let o = ap_ord(ords, special_ids[i])
+    apb_must(o > 100.0 && o < guard_ord, "row out of tight gap at " + i.to_string())
+    if i > 0 {
+      apb_must(o > ap_ord(ords, special_ids[i - 1]), "strict order at " + i.to_string())
+    }
+  }
+  apb_tags_match(db, ords, 100)
+  s.dispose()
+}
+
+test "archive_page_put handles mixed page with unchanged, ord-only, content-changed, inserted, and gone rows" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = ap_db(s, "acct-apb-mixed")
+  apb_put_row(db, "keep", 1.0, "Keep")
+  apb_put_row(db, "ord1", 30.0, "Ord1")
+  apb_put_row(db, "ord2", 20.0, "Ord2")
+  apb_put_row(db, "ord3", 10.0, "Ord3")
+  apb_put_row(db, "edit", 40.0, "Before")
+  apb_put_row(db, "gone", 50.0, "Gone")
+  let rows_in = [
+    apb_make_row("keep", "Keep"),
+    apb_make_row("ord1", "Ord1"),
+    apb_make_row("ord2", "Ord2"),
+    apb_make_row("ord3", "Ord3"),
+    apb_make_row("edit", "After"),
+    apb_make_row("fresh", "Fresh"),
+  ]
+  let page = ArchivedPage::{ rows: archived_rows_in_words(rows_in), seen: Map::new(), prev_ord: None, upper: None, lower: None, clear: false, done: true }
+  let at = s.ran.length()
+  let res = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) {
+    archive_page_put(b, AP_ST, page, 9000L, StationSearches::new(fn() -> Unit { }))
+  }) {
+    sql::SqlResult::Err(e) => panic("put: " + e.message)
+    sql::SqlResult::Ok(r) => r
+  }
+  let (single, batch) = apb_counts(s.ran, at)
+  apb_must(single == 0 && batch == 1, "expected 0 single / 1 batch, got " + single.to_string() + " / " + batch.to_string())
+  apb_must(res.changed && res.count_by == 0, "1 insert - 1 delete => count_by=0")
+  let (ids, ords) = ap_order(db)
+  let expected = ["keep", "ord1", "ord2", "ord3", "edit", "fresh"]
+  apb_must(ids.length() == expected.length(), "mixed count: " + ids.length().to_string())
+  for i in 0..<expected.length() {
+    apb_must(ids[i] == expected[i], "mixed order at " + i.to_string() + ": " + ids[i])
+  }
+  apb_must(ap_ord(ords, "keep") == 1.0, "keep ord untouched")
+  apb_tags_match(db, ords, 12)
+  let mut edit_title = ""
+  match db.query_each("SELECT title FROM chat WHERE station = ? AND archived = 1 AND id = 'edit'", [sql::SqlParam::Text(AP_ST)], fn(r : sql::SqlRow) -> Bool {
+    edit_title = r.col_text(0)
+    false
+  }) {
+    sql::SqlResult::Err(e) => panic("title: " + e.message)
+    _ => ()
+  }
+  apb_must(edit_title == "After", "edit title updated: " + edit_title)
+  s.dispose()
+}
+
+test "batch_update_chat_ord fast path, chunk_most splitting, ULP bit fidelity, non-finite fallback, and rollback" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = ap_db(s, "acct-apb-helpers")
+  let total = sql::chunk_most() + 5
+  for i in 0..<total {
+    apb_put_row(db, "r" + i.to_string(), i.to_double(), "R" + i.to_string(), tagged=i < 10)
+  }
+  // 0 rows
+  let at0 = s.ran.length()
+  let n0 = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { batch_update_chat_ord(b, AP_ST, 1, []) }) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("0 rows: " + e.message)
+  }
+  apb_must(n0 == 0 && apb_counts(s.ran, at0) == (0, 0), "0-row fast path")
+  // 1 row
+  let at1 = s.ran.length()
+  let n1 = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { batch_update_chat_ord(b, AP_ST, 1, [("r0", 1.0000000000000002)]) }) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("1 row: " + e.message)
+  }
+  apb_must(n1 == 1 && apb_counts(s.ran, at1) == (1, 0), "1-row fast path")
+  // chunk_most + 5 rows => 2 batch updates
+  let big : Array[(String, Double)] = []
+  let want_big : Map[String, Double] = Map::new()
+  for i in 0..<total {
+    let o = 1000.0 + i.to_double() * 0.5
+    big.push(("r" + i.to_string(), o))
+    want_big.set("r" + i.to_string(), o)
+  }
+  let at_big = s.ran.length()
+  let n_big = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { batch_update_chat_ord(b, AP_ST, 1, big) }) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("big: " + e.message)
+  }
+  apb_must(n_big == total && apb_counts(s.ran, at_big) == (0, 2), "chunk_most + 5 split")
+  // Exact 1-ULP / extreme finite values bit-for-bit
+  let ulp_rows : Array[(String, Double)] = [
+    ("r0", 1.0),
+    ("r1", 1.0000000000000002),
+    ("r2", 100.000000000000014),
+    ("r3", 100.000000000000014 + 4.0e-13),
+    ("r4", -1048576.0),
+    ("r5", -1048576.0 + 1.0 / 8589934592.0),
+    ("r6", 1.0e-300),
+    ("r7", 5.0e-324),
+    ("r8", 1.7976931348623157e308),
+  ]
+  let at_ulp = s.ran.length()
+  let n_ulp = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { batch_update_chat_ord(b, AP_ST, 1, ulp_rows) }) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("ulp: " + e.message)
+  }
+  apb_must(n_ulp == ulp_rows.length() && apb_counts(s.ran, at_ulp) == (0, 1), "ulp batch")
+  let (_, ords_after_ulp) = ap_order(db, strict=false)
+  for pair in ulp_rows {
+    apb_must(ap_ord(ords_after_ulp, pair.0).to_bits() == pair.1.to_bits(), "bit mismatch for " + pair.0)
+  }
+  apb_tags_match(db, ords_after_ulp, 20)
+  // chunk_most + 1 => 1 batch + 1 single tail
+  let tail_rows : Array[(String, Double)] = []
+  for i in 0..<(sql::chunk_most() + 1) {
+    tail_rows.push(("r" + i.to_string(), 5000.0 + i.to_double()))
+  }
+  let at_tail = s.ran.length()
+  let n_tail = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { batch_update_chat_ord(b, AP_ST, 1, tail_rows) }) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("tail: " + e.message)
+  }
+  apb_must(n_tail == sql::chunk_most() + 1 && apb_counts(s.ran, at_tail) == (1, 1), "chunk_most + 1 split")
+  // Non-finite fallback uses single-row path
+  let at_nf = s.ran.length()
+  let _ = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { batch_update_chat_ord(b, AP_ST, 1, [("r0", 77.0), ("r1", 1.0 / 0.0)]) }) {
+    sql::SqlResult::Ok(n) => n
+    sql::SqlResult::Err(e) => panic("non-finite: " + e.message)
+  }
+  apb_must(apb_counts(s.ran, at_nf) == (2, 0), "non-finite fallback")
+  // Error rollback restores every row in the batch
+  let (_, before_rb) = ap_order(db, strict=false)
+  let rb = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    match batch_update_chat_ord(b, AP_ST, 1, [("r2", 9999.0), ("r3", 9998.0), ("r4", 9997.0), ("r5", 9996.0), ("r6", 9995.0)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    b.run_typed("UPDATE no_such_table SET x = 1", params=[])
+  })
+  apb_must(rb is sql::SqlResult::Err(_), "expected rollback error")
+  let (_, after_rb) = ap_order(db, strict=false)
+  for i in 2..<7 {
+    let id = "r" + i.to_string()
+    apb_must(ap_ord(after_rb, id).to_bits() == ap_ord(before_rb, id).to_bits(), "rollback failed for " + id)
+  }
+  apb_tags_match(db, after_rb, 20)
+  s.dispose()
+}

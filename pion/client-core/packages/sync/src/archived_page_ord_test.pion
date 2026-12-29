@@ -60,29 +60,46 @@ fn ap_page(ids : Array[String], prev_ord : Option[Double]) -> ArchivedPage {
 }
 
 /// The page put; how many times the rows after it were moved, and the page's last placed `ord`.
-fn ap_put_page_last(s : sqlite_shell::SqliteShell, db : sql::Sql, page : ArchivedPage, moves : Int = 0) -> (Int, Option[Double]) {
+fn ap_put_page_last(s : sqlite_shell::SqliteShell, db : sql::Sql, page : ArchivedPage, moves : Int = 0, reorders : Int = 0) -> (Int, Option[Double]) {
   let at = s.ran.length()
   let last = match sql::Burst::new(db).in_tx(fn(b : sql::Burst) { archive_page_put(b, AP_ST, page, 5000L, StationSearches::new(fn() -> Unit { })) }) {
     sql::SqlResult::Err(e) => panic("archived_page_ord_test: put: " + e.message)
     sql::SqlResult::Ok(put) => put.last
   }
   let mut shifts = 0
-  let mut updates = 0
+  let mut single_updates = 0
+  let mut batch_updates = 0
   for i in at..<s.ran.length() {
-    if s.ran[i] == "UPDATE chat SET ord = ? WHERE station = ? AND archived = 1 AND id = ?" {
-      updates += 1
+    if s.ran[i] == CHAT_ORD_UPDATE_ONE {
+      single_updates += 1
+    }
+    if s.ran[i] == CHAT_ORD_UPDATE_BATCH {
+      batch_updates += 1
     }
     if s.ran[i].starts_with(AP_SHIFT) {
       shifts += 1
     }
   }
-  ap_must(updates == moves, "local moves: " + updates.to_string() + " expected " + moves.to_string())
+  let want_ord_stmts = fn(n : Int) -> (Int, Int) {
+    if n <= 1 {
+      (n, 0)
+    } else {
+      let step = sql::chunk_most()
+      let full = n / step
+      let rem = n - full * step
+      if rem == 1 { (1, full) } else if rem == 0 { (0, full) } else { (0, full + 1) }
+    }
+  }
+  let (ms, mb) = want_ord_stmts(moves)
+  let (rs, rb) = want_ord_stmts(reorders)
+  let (want_single, want_batch) = (ms + rs, mb + rb)
+  ap_must(single_updates == want_single && batch_updates == want_batch, "local moves(" + moves.to_string() + "+" + reorders.to_string() + "): single=" + single_updates.to_string() + "/" + want_single.to_string() + " batch=" + batch_updates.to_string() + "/" + want_batch.to_string())
   (shifts, last)
 }
 
 /// The page put; how many times the rows after it were moved.
-fn ap_put_page(s : sqlite_shell::SqliteShell, db : sql::Sql, page : ArchivedPage) -> Int {
-  ap_put_page_last(s, db, page).0
+fn ap_put_page(s : sqlite_shell::SqliteShell, db : sql::Sql, page : ArchivedPage, reorders : Int = 0) -> Int {
+  ap_put_page_last(s, db, page, reorders=reorders).0
 }
 
 /// Every archived row by its place: their number, each strictly after the one before.
@@ -130,7 +147,7 @@ test "a first page too crowded to keep its places goes before the first row it d
   let next = 5.000000000000001
   ap_must(ap_crowded(5.0, next), "no double between 5 and the next")
   ap_put(db, "x", next)
-  let shifts = ap_put_page(s, db, ap_page(["o5", "n1", "x"], None))
+  let shifts = ap_put_page(s, db, ap_page(["o5", "n1", "x"], None), reorders=2)
   ap_must(shifts == 0, "no row moved: " + shifts.to_string())
   let (ids, ords) = ap_order(db)
   ap_must(ids.length() == 202, "every row: " + ids.length().to_string())
@@ -160,7 +177,7 @@ test "a later page too crowded to keep its places goes evenly before the first r
   for i in 0..<200 {
     ap_put(db, "t" + i.to_string(), 60.0 + i.to_double())
   }
-  let shifts = ap_put_page(s, db, ap_page(["a", "n", "b"], Some(10.0)))
+  let shifts = ap_put_page(s, db, ap_page(["a", "n", "b"], Some(10.0)), reorders=2)
   ap_must(shifts == 0, "no row moved: " + shifts.to_string())
   let (ids, ords) = ap_order(db)
   ap_must(ids.length() == 206, "every row: " + ids.length().to_string())
@@ -188,7 +205,7 @@ test "a page whose gap holds no double moves only the first untouched row" {
   for i in 0..<200 {
     ap_put(db, "t" + i.to_string(), 10.0 + i.to_double())
   }
-  let (shifts, _) = ap_put_page_last(s, db, ap_page(["a", "n", "b"], Some(1.0)), moves=1)
+  let (shifts, _) = ap_put_page_last(s, db, ap_page(["a", "n", "b"], Some(1.0)), moves=1, reorders=2)
   ap_must(shifts == 0, "unexpected suffix shift: " + shifts.to_string())
   let (ids, ords) = ap_order(db)
   ap_must(ids.length() == 205, "every row: " + ids.length().to_string())
@@ -516,7 +533,7 @@ test "archive rebalance skips page ids interleaved with crowded rows" {
   ap_put(db, "b", 100.00000000000004)
   ap_put(db, "u1", 100.00000000000006)
   ap_put(db, "t", 101.0)
-  let (shifts, _) = ap_put_page_last(s, db, ap_page(["a", "n", "b"], Some(100.0)), moves=2)
+  let (shifts, _) = ap_put_page_last(s, db, ap_page(["a", "n", "b"], Some(100.0)), moves=2, reorders=2)
   let (ids, ords) = ap_order(db)
   let expected = ["p", "a", "n", "b", "u0", "u1", "t"]
   ap_must(shifts == 0 && ids.length() == expected.length() && ap_ord(ords, "t") == 101.0, "interleaved count")
