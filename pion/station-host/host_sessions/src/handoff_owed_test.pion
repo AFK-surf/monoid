@@ -5,6 +5,7 @@ import "host_http"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
+import "station_mesh"
 import "station_store"
 import "station_sys"
 
@@ -537,36 +538,79 @@ test "handoff_owed: a post that a platform is to take goes with the number of th
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "handoff_owed: all of it goes, in its order, as many together as one request takes" (w : World) {
+test "handoff_owed: what is more than one request takes goes in pieces, each as much as one takes, and is the same where they came" (w : World) {
   station_sys::set_world(w)
   let (dir, store) = ho_store("much")
   let numbers : Array[String] = []
   for n in 1..<121 { ho_said(store.db, 1, n, n.to_string(), 1000L); numbers.push(n.to_string()) }
   debug_assert(ho_owed(store.db) == numbers.join(" "), "all of them: " + ho_owed(store.db))
-  // (each by the numbers of the first and the last of it, beside threads whose names are so long)
-  let bytes = fn(j : base_codec::Json) -> Int { base_codec::json_stringify(j).to_bytes().length() }
-  let parts = fn(names : Int) -> String {
-    let out : Array[String] = []
-    let threads = base_codec::json_arr([base_codec::json_obj([("title", base_codec::json_str(chr_text(store.db, "SELECT hex(zeroblob(" + (names / 2).to_string() + ")) AS v", [])))])])
-    let asks = handoff_threads_requests(base_codec::json_obj([("threads", threads), ("triggeringMessages", base_codec::json_arr(match handoff_owed(store.db, "s-1") { Ok(list) => list; Err(e) => panic(e) }))]))
-    for i in 0..<asks.length() {
-      let its = values(prop(asks[i], "triggeringMessages"))
-      debug_assert((prop(asks[i], "more") is Bool(true)) == (i + 1 < asks.length()), "all but the last say that there is more")
-      debug_assert(its.length() == 1 || bytes(threads) + bytes(prop(asks[i], "triggeringMessages")) <= HANDOFF_CHAT_DELTA_MAX_BYTES, "as much as one takes")
-      out.push(if its.length() == 0 { "nothing" } else { field(its[0], "ts") + ".." + field(its[its.length() - 1], "ts") })
-    }
-    out.join(" ")
+  let there = hs_owner(dir)
+  // `long` of `letter`, and a short one after it, beside a thread of a `name`
+  let rec = fn(name : Int, letter : String, long : Int) -> base_codec::Json {
+    let text = fn(what : String, times : Int) -> base_codec::Json { base_codec::json_str(chr_text(store.db, "SELECT replace(hex(zeroblob(?1)),'00',?2) AS v", [base_codec::json_int(times), base_codec::json_str(what)])) }
+    let said = fn(ts : String, its : base_codec::Json) -> base_codec::Json { base_codec::json_obj([("ts", base_codec::json_str(ts)), ("text", its)]) }
+    base_codec::json_obj([
+      ("workspace", base_codec::json_str("ws1")), ("handoffId", base_codec::json_str("h-1")), ("targetSession", base_codec::json_str("there")),
+      ("threads", base_codec::json_arr([base_codec::json_obj([("title", text("t", name))])])),
+      ("triggeringMessages", base_codec::json_arr([said("m-1", text(letter, long)), said("m-2", base_codec::json_str("2"))])),
+    ])
   }
-  debug_assert(parts(0) == "m-1..m-120", "in one: " + parts(0))
-  jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(50000)) WHERE n>1170", [])
-  debug_assert(parts(0) == "m-1..m-119 m-120..m-120", "in two: " + parts(0))
-  debug_assert(parts(100000) == "m-1..m-118 m-119..m-119 m-120..m-120", "beside many threads: " + parts(100000))
-  // (one that is more than that goes alone)
-  jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(150000)) WHERE n=1190", [])
-  debug_assert(parts(0) == "m-1..m-118 m-119..m-119 m-120..m-120", "in three: " + parts(0))
-  jno_must_run(store.db, "DELETE FROM deliveries", [])
-  debug_assert(parts(0) == "nothing", "that nothing is owed is told too: " + parts(0))
+  let empty = rec(0, "a", 0)
+  let bytes = fn(j : base_codec::Json) -> Int { base_codec::json_stringify(j).to_bytes().length() }
+  let room = HANDOFF_CHAT_DELTA_MAX_BYTES - bytes(prop(empty, "threads")) - bytes(prop(empty, "triggeringMessages"))
+  // (the fifth is more than a station takes at once that is reached directly)
+  for row in [(0, "a", 0, 1), (0, "a", room, 1), (0, "a", room + 1, 2), (1, "a", room, 2), (0, "a", 1100000, 6), (0, "\u{8BDD}\"", 60000, 2)] {
+    let (name, letter, long, want) = row
+    let its = rec(name, letter, long)
+    let asks : Array[base_codec::Json] = []
+    let told = handoff_threads_tell(its, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == "describe" { return Ok(hg_desc()) }
+      asks.push(req)
+      Ok(base_codec::json_null())
+    })
+    let what = name.to_string() + ", " + long.to_string() + " of " + letter + ": "
+    debug_assert(told.is_ok() && asks.length() == want, what + asks.length().to_string())
+    for i in 0..<want {
+      let by_hub = station_mesh::hub_encode(station_mesh::hub_ask("1", "ws1", "st2", asks[i], 30000L, false))
+      let directly = station_mesh::encode_peer_request(station_mesh::PeerRequestEnvelope::{ workspace: "ws1", request: asks[i], has_bytes: false }, true)
+      debug_assert(by_hub.is_ok() && directly.is_ok(), what + "too large, " + i.to_string())
+      match handoff_whole(there, "st1", asks[i]) {
+        Ok(Some(whole)) if i + 1 == want => debug_assert(base_codec::json_stringify(whole) == base_codec::json_stringify(handoff_threads_request(its)), what + "the same")
+        Ok(None) if i + 1 < want => ()
+        _ => panic(what + "not taken, " + i.to_string())
+      }
+    }
+  }
   store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_owed: pieces make a request in their order alone, and of each station only the one that it began last" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("owed-pieces")
+  // ("1a0": station 1 sends the first of the three pieces of a. What comes of each: "." waits for more, "!" is not taken)
+  for row in [
+    ("1a0 1a1 1a2", ". . a"),
+    ("1a1", "!"),
+    ("1a0 1a2 1a1 1a1 1a2", ". ! . ! a"),
+    ("1a0 1a1 1a0 1a1 1a2 1a2", ". . . . a !"),
+    ("1a0 1b0 1a1 1b1 1b2", ". . ! . b"),
+    ("1a0 2b0 1a1 2b1 1a2 2b2", ". . . . a b"),
+    ("1a0 2a1 1a1 1a2", ". ! . a"),
+  ] {
+    let owner = hs_owner(dir)
+    let came : Array[String] = []
+    for one in row.0.split(" ") {
+      let (from, id, nth) = (one.slice(0, 1), one.slice(1, 2), one.code_unit_at(2) - 48)
+      let text = base_codec::base64_encode(("{\"is\":\"" + id + "\"}").to_bytes())
+      let piece = base_codec::json_obj([
+        ("handoffId", base_codec::json_str(id)), ("piece", base_codec::json_int(nth)), ("text", base_codec::json_str(text.slice(5 * nth, if nth == 2 { text.length() } else { 5 * nth + 5 }))),
+        ("more", base_codec::json_bool(nth < 2)),
+      ])
+      came.push(match handoff_whole(owner, from, piece) { Ok(Some(whole)) if !owner.failover.handoff_pieces.contains(from) => field(whole, "is"); Ok(None) => "."; Err(_) => "!"; _ => "still kept" })
+    }
+    debug_assert(came.join(" ") == row.1, row.0 + ": " + came.join(" "))
+  }
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 

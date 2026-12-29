@@ -156,55 +156,69 @@ fn handoff_said_there(msgs : Array[base_codec::Json]) -> Bool {
 
 fn handoff_beside(m : base_codec::Json) -> Bool { handoff_is_letter(m) || prop(m, "own") is Bool(true) }
 
-/// That a station takes all that is owed (`connect.describe` says it): what was said beside those threads too, in as many requests as it
-/// needs. One from before begins with the first of them, takes no other, and lets go of what it does not know.
+/// That a station takes all that is owed (`connect.describe` says it): what was said beside those threads too, and in pieces where it is
+/// more than one request takes. One from before keeps nothing but what it knows of a request that comes whole.
 let HANDOFF_ALL_OWED_FLAG : String = "sessionHandoffAllOwed"
 
-/// Whether a station from before cannot take all of `msgs`.
-fn handoff_beyond(msgs : Array[base_codec::Json]) -> Bool {
-  for m in msgs { if handoff_beside(m) { return true } }
-  handoff_parts(msgs, base_codec::json_null()).length() > 1
+/// Whether the `threads` that go and `msgs` are more than one request takes, beside what else it says.
+fn handoff_over(threads : base_codec::Json, msgs : base_codec::Json) -> Bool {
+  let size = fn(j : base_codec::Json) -> Int { base_codec::json_stringify(j).to_bytes().length() }
+  size(threads) + size(msgs) > HANDOFF_CHAT_DELTA_MAX_BYTES
 }
 
-/// `msgs` in their order, as many together as one request takes beside the `threads` that go.
-fn handoff_parts(msgs : Array[base_codec::Json], threads : base_codec::Json) -> Array[Array[base_codec::Json]] {
-  let size = fn(j : base_codec::Json) -> Int { base_codec::json_stringify(j).to_bytes().length() + 1 }
-  let room = HANDOFF_CHAT_DELTA_MAX_BYTES - size(threads)
-  let parts : Array[Array[base_codec::Json]] = [[]]
-  let mut bytes = 0
-  for m in msgs {
-    if bytes > 0 && bytes + size(m) > room { parts.push([]); bytes = 0 }
-    parts[parts.length() - 1].push(m)
-    bytes += size(m)
-  }
-  parts
+/// Whether a station from before cannot take all of `msgs` with the `threads` that go.
+fn handoff_beyond(threads : base_codec::Json, msgs : base_codec::Json) -> Bool {
+  for m in values(msgs) { if handoff_beside(m) { return true } }
+  handoff_over(threads, msgs)
 }
 
-/// What `rec`, the record of a move of threads, has to be told once they went, a request each: all but the last say that there is `more`.
-fn handoff_threads_requests(rec : base_codec::Json) -> Array[base_codec::Json] {
-  let threads = prop(rec, "threads")
-  let parts = handoff_parts(values(prop(rec, "triggeringMessages")), threads)
-  let asks : Array[base_codec::Json] = []
-  for i in 0..<parts.length() {
-    let ask = base_codec::json_obj([
-      ("method", base_codec::json_str(HANDOFF_ACTIVATE)), ("workspace", prop(rec, "workspace")),
-      ("handoffId", prop(rec, "handoffId")), ("session", base_codec::json_str(field(rec, "targetSession"))), ("threads", threads),
-      ("triggeringMessages", base_codec::json_arr(parts[i])),
-    ])
-    asks.push(if i + 1 < parts.length() { with_key(ask, "more", base_codec::json_bool(true)) } else { ask })
-  }
-  asks
+/// What the station that has the threads of `rec`, the record of a move of threads, is told once they went.
+fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_ACTIVATE)), ("workspace", prop(rec, "workspace")),
+    ("handoffId", prop(rec, "handoffId")), ("session", base_codec::json_str(field(rec, "targetSession"))), ("threads", prop(rec, "threads")),
+    ("triggeringMessages", prop(rec, "triggeringMessages")),
+  ])
 }
 
-/// Tells that to a station, which `ask` asks. An error: it did not take all of it, and is told all of it again (it takes each message once).
+/// Tells that to a station, which `ask` asks. An error: it did not take it, and is told all of it again (it takes each message once).
 fn handoff_threads_tell(rec : base_codec::Json, ask : (base_codec::Json) -> Result[base_codec::Json, String]) -> Result[Unit, String] {
-  let asks = handoff_threads_requests(rec)
-  let beyond = asks.length() > 1 || handoff_beyond(values(prop(rec, "triggeringMessages")))
-  if beyond && !(prop(ask(build_connect_describe_request(field(rec, "workspace")))?, HANDOFF_ALL_OWED_FLAG) is Bool(true)) {
+  let (whole, threads, msgs) = (handoff_threads_request(rec), prop(rec, "threads"), prop(rec, "triggeringMessages"))
+  if handoff_beyond(threads, msgs) && !(prop(ask(build_connect_describe_request(field(rec, "workspace")))?, HANDOFF_ALL_OWED_FLAG) is Bool(true)) {
     return Err("that station is of a version that cannot take all that is owed")
   }
-  for one in asks { let _ = ask(one)? }
+  for one in (if handoff_over(threads, msgs) { handoff_pieces(whole) } else { [whole] }) { let _ = ask(one)? }
   Ok(())
+}
+
+/// Request `whole` in as many as it needs: the pieces of its text in their order, of which all but the last say that there is `more`.
+fn handoff_pieces(whole : base_codec::Json) -> Array[base_codec::Json] {
+  let text = base_codec::base64_encode(base_codec::json_stringify(whole).to_bytes())
+  let pieces : Array[base_codec::Json] = []
+  let mut at = 0
+  while at < text.length() {
+    let end = if text.length() - at > HANDOFF_CHAT_DELTA_MAX_BYTES { at + HANDOFF_CHAT_DELTA_MAX_BYTES } else { text.length() }
+    pieces.push(base_codec::json_obj([
+      ("method", prop(whole, "method")), ("workspace", prop(whole, "workspace")), ("handoffId", prop(whole, "handoffId")),
+      ("piece", base_codec::json_int(pieces.length())), ("text", base_codec::json_str(text.slice(at, end))), ("more", base_codec::json_bool(end < text.length())),
+    ]))
+    at = end
+  }
+  pieces
+}
+
+/// The request that came with `one` from station `peer`: that itself, or the one that it is the last piece of. None: there is more to come.
+/// Each piece follows the one before it, and the first begins anew. Of each station the last request alone is kept that it began to send.
+fn handoff_whole(owner : TurnOwner, peer : String, one : base_codec::Json) -> Result[Option[base_codec::Json], String] {
+  if prop(one, "piece") is Null { return Ok(Some(one)) }
+  let (id, nth) = (field(one, "handoffId"), handoff_json_i64(one, "piece", 0L))
+  let had = match owner.failover.handoff_pieces.get(peer) { Some(kept) if nth > 0L && kept.0 == id => kept.1; _ => [] }
+  if had.length().to_int64() != nth { return Err("a piece before it is not here") }
+  had.push(field(one, "text"))
+  if prop(one, "more") is Bool(true) { owner.failover.handoff_pieces.set(peer, (id, had)); return Ok(None) }
+  let _ = owner.failover.handoff_pieces.remove(peer)
+  let text = match base_codec::base64_decode(had.join("")) { Some(bytes) => bytes.to_string(); None => "" }
+  match base_codec::json_parse(text) { Ok(whole) => Ok(Some(whole)); Err(_) => Err("its pieces make no request") }
 }
 
 /// Who has here what was owed to session `named`: that one itself, or the session that `threads` went on to from it, with which of the ones

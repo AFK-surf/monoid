@@ -298,7 +298,7 @@ test "handoff_heir: a chat takes only what the station owes it that had its thre
   all.now += HANDOFF_OWED_MS
   let next = all.goes(w, "st2", "st3", there)
   let (db, dir, owner) = all.of("st3")
-  let req = handoff_threads_requests(match handoff_read_json(handoff_out_path(all.dirs[0], "s-1")) { Some(rec) => rec; None => panic("no record") })[0]
+  let req = handoff_threads_request(match handoff_read_json(handoff_out_path(all.dirs[0], "s-1")) { Some(rec) => rec; None => panic("no record") })
   let told = fn(peer : String, ws : String, named : String) -> String {
     let its = with_key(with_key(req, "workspace", base_codec::json_str(ws)), "session", base_codec::json_str(named))
     match handoff_handle_activate(db, owner, dir, peer, ws, its, all.now) { Ok(said) => if field(said, "session") == next { "taken" } else { "taken by another" }; Err(e) => e }
@@ -431,45 +431,48 @@ test "handoff_heir: a move is over once each station that has a thread of it by 
   }
 }
 
-test "handoff_heir: more than one request takes goes in as many as it needs, and the chat begins once all of it is there" (w : World) {
+test "handoff_heir: what is more than one request takes is given all at once, as the last piece of it is there" (w : World) {
   station_sys::set_world(w)
-  let m = hg_move("parts")
+  let m = hg_move("pieces")
   let owner = hs_owner(m.dir)
   let engine = r2_test_engine(m.dir, owner.events)
-  ho_happens(m.store.db, owner, "1 ( 2b 3 4")
-  // (two of them are as much as one request takes)
-  jno_must_run(m.store.db, "UPDATE entries SET text=text||hex(zeroblob(50000))", [])
-  let has = fn() -> String {
-    chr_text(m.st2.db, "SELECT COALESCE((SELECT GROUP_CONCAT(v,' ') FROM (SELECT substr(e.ts,3)||(CASE WHEN length(e.text)>100000 THEN '' ELSE ' cut' END) AS v FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid)),'nothing') AS v", [])
-  }
-  // (a station from before would begin with the first of them, and take no other)
+  ho_happens(m.store.db, owner, "1 ( 2c 3@ 4")
+  // (the second is more than a station takes at once that is reached directly)
+  jno_must_run(m.store.db, "UPDATE entries SET text=text||hex(zeroblob(550000)) WHERE n=20", [])
+  // (a station from before takes none of the pieces)
   let refused = m.refused(w, true, Ok(hs_desc("prepaid")))
   debug_assert(refused.ends_with("st2 cannot take all that waits here before it is updated"), refused)
   let out = m.goes(w, owner)
   let there = out.target_session
   debug_assert(m.done(w, engine, owner, out).is_some(), "told")
-  let rec = m.rec()
-  let asks = handoff_threads_requests(rec)
   let asked : Array[String] = []
-  let told = handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { asked.push(field(req, "method")); Ok(hs_desc("prepaid")) })
+  let told = handoff_threads_tell(m.rec(), fn(req : base_codec::Json) -> Result[base_codec::Json, String] { asked.push(field(req, "method")); Ok(hs_desc("prepaid")) })
   debug_assert(told.is_err() && asked.join(" ") == "describe", "st2 was one from before since: " + asked.join(" "))
   let stands = fn() -> String {
     let its = handoff_read_json(handoff_in_path(m.there, there)).unwrap_or(base_codec::json_null())
-    has() + ": " + field(its, "state") + (if prop(its, "activatedByOrigin") is Bool(true) { ", has all" } else { "" }) + (if m.owner2.failover.handoff_prepared.contains(there) { ", held" } else { "" })
+    let waits = chr_text(m.st2.db, "SELECT COALESCE((SELECT GROUP_CONCAT(v,' ') FROM (SELECT substr(e.ts,3)||(CASE length(e.text) WHEN 1 THEN '' WHEN 1100002 THEN ' whole' ELSE ' cut' END) AS v FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid)),'nothing')||COALESCE((SELECT ' '||GROUP_CONCAT(l.text) FROM letter_deliveries d JOIN letters l ON l.thread=d.thread AND l.n=d.n WHERE d.delivered_at IS NULL),'') AS v", [])
+    waits + ": " + field(its, "state") + (if prop(its, "activatedByOrigin") is Bool(true) { ", has all" } else { "" }) + (if m.owner2.failover.handoff_prepared.contains(there) { ", held" } else { "" })
   }
-  debug_assert(asks.length() == 2 && m.asked(w, asks[0]).is_ok() && stands() == "1 2: prepared, held", "the first of two: " + asks.length().to_string() + ", " + stands())
-  let mut lost = 0
-  // (st1 starts again)
-  let again = hs_owner(m.dir)
-  let found = [
-    m.look(w, engine, again, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+  // st1 tells it once more, and nothing of it comes there any more after `most` requests, or no answer to the last of them.
+  let tells = fn(most : Int, answered : Bool) -> String {
+    let mut sent = 0
+    let found = m.look(w, engine, hs_owner(m.dir), fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == "describe" { return m.asked(w, req) }
+      sent += 1
+      if sent > most { return Err("station is offline") }
       let said = m.asked(w, req)
-      if field(req, "method") == HANDOFF_ACTIVATE { lost += 1 }
-      if lost == 2 { Err("peer request timed out; execution may have happened") } else { said }
-    }),
-    stands(), m.looks(w, engine, again), stands(),
-  ].join("; ")
-  debug_assert(found == "1 left; 1 2 3 4: active, has all; completed; 1 2 3 4: active, has all", "each once, in their order: " + found)
+      if sent == most && !answered { Err("peer request timed out; execution may have happened") } else { said }
+    })
+    found + ", " + stands()
+  }
+  let early = tells(4, true)
+  // (it begins by its routes alone meanwhile)
+  let hers = r2_test_engine(m.there, m.owner2.events)
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, hers, m.st2.db, m.owner2, m.there, there, field(m.rec(), "handoffId"), true, false) })
+  hers.close()
+  let found = [early, stands(), tells(5, true), tells(6, false), tells(6, true)].join("; ")
+  let all = "1 2 whole 4 3@: active, has all"
+  debug_assert(found == "1 left, nothing: prepared, held; nothing: active; 1 left, nothing: active; 1 left, " + all + "; completed, " + all, found)
   engine.close()
   m.end()
 }
@@ -513,7 +516,10 @@ test "handoff_heir: a message that a station had from before reads there as wher
       ("triggeringMessages", base_codec::json_arr([base_codec::json_obj([("channel", j("oc_1")), ("threadTs", j(ts)), ("ts", j("m-1")), ("author", j("lin@example.com")), ("text", j(comes)), ("attachments", j(brings))])])),
     ])
     // (it is told more than once)
-    for req in [with_key(ask, "more", base_codec::json_bool(true)), ask] { debug_assert(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", req, now + 10L).is_ok(), id) }
+    for _ in 0..<2 {
+      debug_assert(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", ask, now + 10L).is_ok(), id)
+      hg_unkept(dir, key)
+    }
     let given = match handoff_owed(db, key, waiting_only=true) { Ok(list) => list; Err(e) => panic(e) }
     debug_assert(given.length() == 1, id + ": once")
     let edits = chr_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='edit'", [tid])

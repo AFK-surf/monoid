@@ -52,8 +52,9 @@ fn handoff_submit_verify_prepared(db : sql_db::Db, data : String, owner : TurnOw
     }
     return true
   }
+  // (a chat of the app is routed by nobody)
   let rows = match db.all(
-    "SELECT m.connect, t.channel, t.thread_ts FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL",
+    "SELECT m.connect, t.channel, t.thread_ts FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember')",
     [base_codec::json_str(session_key)],
   ) {
     Ok(rs) => rs
@@ -595,6 +596,7 @@ fn handoff_handle_activate(
 ) -> Result[base_codec::Json, String] {
   let req_ws = field(request, "workspace")
   if ws == "" || (req_ws != "" && req_ws != ws) { return Err("not a station of this workspace") }
+  let request = match handoff_whole(owner, peer, request)? { Some(whole) => whole; None => return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
   let handoff_id = field(request, "handoffId").trim()
   let named = handoff_session_of(data, request)?
   let meta = if named == "" { None } else { handoff_record(handoff_in_path(data, named))? }
@@ -633,8 +635,6 @@ fn handoff_handle_activate(
   })?
   for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
   told_rows(owner, told)
-  // (the rest comes with the next request: it has not all of it before that)
-  if prop(request, "more") is Bool(true) { return Ok(said(session_key)) }
   // (its record alone says it may run: while that cannot be written it is asked again, and takes the same words once)
   if record is Some(rec) && !handoff_write_json(handoff_in_path(data, session_key), rec) { return Err("the handoff could not be kept on the target station") }
   handoff_settle_prepared(owner, session_key)

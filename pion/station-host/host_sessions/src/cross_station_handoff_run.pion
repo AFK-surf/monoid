@@ -364,7 +364,15 @@ fn execute_cross_station_handoff_with(
     None
   }
   let owed = match base_codec::json_parse(job.owed) { Ok(v) => v; Err(_) => base_codec::json_arr([]) }
-  let beyond = handoff_beyond(values(owed))
+  let threads_json : Array[base_codec::Json] = []
+  for t in job.threads {
+    threads_json.push(base_codec::json_obj([
+      ("surface", base_codec::json_str(t.surface)), ("channel", base_codec::json_str(t.channel)),
+      ("threadTs", base_codec::json_str(t.thread_ts)), ("title", base_codec::json_str(t.title)),
+      ("autoTitle", base_codec::json_str(t.auto_title)),
+    ]))
+  }
+  let beyond = handoff_beyond(base_codec::json_arr(threads_json), owed)
   let mut not_all = false
   let cand_names : Map[String, String] = Map::new()
   let probed : Array[(String, base_codec::Json)] = []
@@ -510,14 +518,6 @@ fn execute_cross_station_handoff_with(
   let routes = HandoffRoutes::{
     read: read_fn.unwrap_or(fn(_ : String, _ : String) -> Result[String, String] { Err("not known") }),
     switch: fn(ch : String, tts : String, station : String, from : String) -> Result[Unit, String] { route_fn(job.connect, ch, tts, station, from) },
-  }
-  let threads_json : Array[base_codec::Json] = []
-  for t in job.threads {
-    threads_json.push(base_codec::json_obj([
-      ("surface", base_codec::json_str(t.surface)), ("channel", base_codec::json_str(t.channel)),
-      ("threadTs", base_codec::json_str(t.thread_ts)), ("title", base_codec::json_str(t.title)),
-      ("autoTitle", base_codec::json_str(t.auto_title)),
-    ]))
   }
   let out_path = handoff_out_path(job.data, job.key)
   let not_kept = "the record of the handoff could not be written"

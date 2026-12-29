@@ -489,7 +489,7 @@ test "handoff_keeper: a move whose last switch was not answered goes on, or is t
     if !out.ok { host_runtime::cancel(owner.stop) }
     scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, m.store.db, owner, m.dir, None, out) })
     let came = match hk_next_job(owner) {
-      Some(HandoffPoolJob::Activate(j)) => { debug_assert(m.asked(w, handoff_threads_requests(sched_j(j.record))[0]).is_ok(), "told"); "goes on" }
+      Some(HandoffPoolJob::Activate(j)) => { debug_assert(m.asked(w, handoff_threads_request(sched_j(j.record))).is_ok(), "told"); "goes on" }
       Some(_) => "another job"
       None => if moving_here(owner, "s-1") { "held" } else { m.looks(w, engine, owner) }
     }
@@ -686,7 +686,7 @@ test "handoff_keeper: a chat that began by its routes alone moves on once its la
   debug_assert(began > 0L && moves(began) == "session is already moving" && moves(began + HANDOFF_OWED_MS - 1L) == "session is already moving", "as it began: " + moves(began))
   // (nor does a clock that was set back hold it for longer)
   debug_assert(moves(began + HANDOFF_OWED_MS) == "moves" && moves(began - 1L) == "session is already moving" && moves(began - HANDOFF_OWED_MS) == "moves", "it had its time: " + moves(began + HANDOFF_OWED_MS) + ", " + moves(began - 1L))
-  debug_assert(m.asked(w, handoff_threads_requests(sched_j(out.record))[0]).is_ok() && moves(began) == "moves", "it said it: " + moves(began))
+  debug_assert(m.asked(w, handoff_threads_request(sched_j(out.record))).is_ok() && moves(began) == "moves", "it said it: " + moves(began))
   engine.close()
   m.end()
 }

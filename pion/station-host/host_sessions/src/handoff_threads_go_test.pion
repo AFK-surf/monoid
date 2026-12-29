@@ -59,7 +59,7 @@ fn HgMove::done(self : HgMove, w : World, engine : SessionEngine, owner : TurnOw
   scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, self.store.db, owner, self.dir, None, out) })
   let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
   match model_pool_take(pool) {
-    Some(Job::HandoffWork(HandoffPoolJob::Activate(j))) => match base_codec::json_parse(j.record) { Ok(rec) => Some(handoff_threads_requests(rec)[0]); Err(_) => panic("its record") }
+    Some(Job::HandoffWork(HandoffPoolJob::Activate(j))) => match base_codec::json_parse(j.record) { Ok(rec) => Some(handoff_threads_request(rec)); Err(_) => panic("its record") }
     _ => None
   }
 }
@@ -131,6 +131,12 @@ fn HgMove::refused(self : HgMove, w : World, named : Bool, says : Result[base_co
 /// The record of the move here: null once there is none.
 fn HgMove::rec(self : HgMove) -> base_codec::Json {
   match handoff_read_json(handoff_out_path(self.dir, "s-1")) { Some(r) => r; None => base_codec::json_null() }
+}
+
+/// A crash came once session `key` was given what station `dir` was told, before its record could say so.
+fn hg_unkept(dir : String, key : String) -> Unit {
+  let at = handoff_in_path(dir, key)
+  debug_assert(handoff_write_json(at, with_key(handoff_read_json(at).unwrap_or(base_codec::json_null()), "activatedByOrigin", base_codec::json_bool(false))), "its record")
 }
 
 /// What a store has of the session: where it is, and what waits for it, as it reads there: what was said, then the letters.
@@ -425,7 +431,8 @@ test "handoff_threads_go: what was said to it in its chat, and letters of other 
     if waits.ends_with("nothing") { ho_waiting(there, "delivered_at=?1", base_codec::json_int(9)) }
     let apps : Array[String] = []
     let owner2 = wt_test_owner(m.there, told=Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { apps.push(field(r, "type")) } }))
-    debug_assert(handoff_handle_activate(there, owner2, m.there, "st1", "ws1", with_key(req, "more", base_codec::json_bool(true)), 9000L).is_ok(), "told")
+    debug_assert(handoff_handle_activate(there, owner2, m.there, "st1", "ws1", req, 9000L).is_ok(), "told")
+    hg_unkept(m.there, out.target_session)
     debug_assert(hg_has(there) == waits && has() == want, hg_has(there) + "; " + has())
     debug_assert(apps.join(" ") == tells, "its apps are told: " + apps.join(" "))
   }
@@ -452,50 +459,62 @@ test "handoff_threads_go: a session that is of a conversation there takes what w
   m.end()
 }
 
-test "handoff_threads_go: what was staged goes with all that it was given, but for what was said in threads of a platform" (w : World) {
+test "handoff_threads_go: a chat that was opened in the app before it began still begins by whose its threads are, with what was said in both" (w : World) {
   station_sys::set_world(w)
-  // (a letter comes to its chat there, or to its newest thread where it has none)
-  for row in [
-    ("1 ( 2c 3@", "1 session, 1 chat, 1 letter, 3 given; om_1 om_2", "0 session, 0 chat, 0 letter, 0 given; om_1"),
-    ("2b ( 3@", "1 session, 0 chat, 1 letter, 2 given; om_1 om_2", "0 session, 0 chat, 0 letter, 0 given; om_2"),
-    ("1 ( 3@", "1 session, 0 chat, 1 letter, 2 given; om_1 om_2", "0 session, 0 chat, 1 letter, 0 given; om_1"),
-  ] {
-    let m = hg_move("staged")
-    let owner = hs_owner(m.dir)
-    let engine = r2_test_engine(m.dir, owner.events)
-    ho_happens(m.store.db, owner, row.0)
-    let out = m.goes(w, owner)
-    let has = fn() -> String {
-      chr_text(m.st2.db, "SELECT (SELECT COUNT(*) FROM sessions)||' session, '||(SELECT COUNT(*) FROM threads WHERE surface='chat')||' chat, '||(SELECT COUNT(*) FROM letters)||' letter, '||((SELECT COUNT(*) FROM deliveries)+(SELECT COUNT(*) FROM letter_deliveries))||' given; '||(SELECT group_concat(thread_ts,' ') FROM (SELECT thread_ts FROM threads WHERE surface<>'chat' ORDER BY thread_ts)) AS v", [])
-    }
-    let req = match m.done(w, engine, owner, out) { Some(req) => with_key(req, "more", base_codec::json_bool(true)); None => panic("not told") }
-    debug_assert(m.asked(w, req).is_ok() && has() == row.1, row.0 + ", the first of more: " + has())
-    debug_assert(handoff_cleanup_prepared(m.st2.db, m.owner2, m.there, out.target_session, field(req, "handoffId")) && has() == row.2, row.0 + ", let go of: " + has())
-    engine.close()
-    m.end()
+  let m = hg_move("opened")
+  let (there, owner) = (m.st2.db, hs_owner(m.dir))
+  ho_happens(m.store.db, owner, "1 (")
+  // (st1 does not come back to tell what it owes)
+  let key = m.goes(w, owner).target_session
+  let room = match ensure_conversation_chat_in_db(there, key, "lin@example.com", "", 9001L) { Ok(made) => made.0; Err(e) => panic(e.message) }
+  for its in [(room, "in the app"), (chr_tid(there, "om_1"), "in its thread")] {
+    let tid = sql_db::int64_to_json(its.0)
+    jno_must_run(there, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,1,'message','9.'||?1,'person','lin@example.com',?2,9002)", [tid, base_codec::json_str(its.1)])
+    jno_must_run(there, "INSERT INTO deliveries(thread,n,session) VALUES(?1,1,?2)", [tid, base_codec::json_str(key)])
   }
+  m.owner2.failover.handoff_here = "st2"
+  let (all_here, id) = match (handoff_submit_verify_prepared(there, m.there, m.owner2, key), hk_next_job(m.owner2)) {
+    // (who keeps their routes has those of no chat of the app)
+    (true, Some(HandoffPoolJob::VerifyPrepared(j))) => {
+      let mut all = j.threads.length() == 2 && j.connect == chr_text(there, "SELECT connect AS v FROM sessions WHERE key=?1", [base_codec::json_str(key)])
+      for th in j.threads { if m.at.get(th.1) != Some("st2") { all = false } }
+      (all, j.handoff_id)
+    }
+    _ => panic("nobody is asked whose they are")
+  }
+  let engine = r2_test_engine(m.there, m.owner2.events)
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, there, m.owner2, m.there, key, id, all_here, false) })
+  engine.close()
+  let state = field(handoff_read_json(handoff_in_path(m.there, key)).unwrap_or(base_codec::json_null()), "state")
+  debug_assert(state == "active" && hg_has(there) == "ws1: in the app in its thread" && !m.owner2.failover.handoff_prepared.contains(key), state + "; " + hg_has(there))
+  m.end()
 }
 
 test "handoff_threads_go: a station that cannot take all that is owed, or does not answer, is asked for nothing" (w : World) {
   station_sys::set_world(w)
   let before = hs_desc("prepaid")
-  // (what is owed, what st2 says of itself, and why it is not asked where a person names it)
+  // (what is owed, in how long a message, what st2 says of itself, and why it is not asked where a person names it)
   for row in [
-    ("1 ( 2@", Ok(before), "no_target: target station st2 cannot take all that waits here before it is updated"),
-    ("1 ( 2c", Ok(before), "no_target: target station st2 cannot take all that waits here before it is updated"),
-    ("1 ( 2c", Err("station is offline"), "target_unreachable: target station st2 does not answer"),
-    ("1 ( 2c", Ok(with_key(before, "sessionHandoff", base_codec::json_bool(false))), "no_target: target station st2 does not support sessionHandoff"),
+    ("1 ( 2@", 0, Ok(before), "no_target: target station st2 cannot take all that waits here before it is updated"),
+    ("1 ( 2c", 0, Ok(before), "no_target: target station st2 cannot take all that waits here before it is updated"),
+    // (it is as much as one request takes, but for its threads)
+    ("1", HANDOFF_CHAT_DELTA_MAX_BYTES - 1000, Ok(before), "no_target: target station st2 cannot take all that waits here before it is updated"),
+    ("1 ( 2c", 0, Err("station is offline"), "target_unreachable: target station st2 does not answer"),
+    ("1 ( 2c", 0, Ok(with_key(before, "sessionHandoff", base_codec::json_bool(false))), "no_target: target station st2 does not support sessionHandoff"),
   ] {
-    let (story, says, why) = row
+    let (story, long, says, why) = row
     let m = hg_move("before")
     ho_happens(m.store.db, hs_owner(m.dir), story)
+    if long > 0 { jno_must_run(m.store.db, "UPDATE entries SET text=substr(hex(zeroblob(?1)),1,?1)", [base_codec::json_int(long)]) }
+    jno_must_run(m.store.db, "UPDATE threads SET title=hex(zeroblob(500)) WHERE id=1", [])
     let got = m.refused(w, true, says) + "; " + m.refused(w, false, says)
     let other = (if says.is_ok() { "no_target" } else { "target_unreachable" }) + ": no eligible peer station available for handoff"
     debug_assert(got == why + "; " + other, story + ": " + got)
     // (nor is it told of it, where it was updated and is one from before again)
     let owed = match handoff_owed(m.store.db, "s-1") { Ok(list) => list; Err(e) => panic(e) }
     let asked : Array[String] = []
-    let told = handoff_threads_tell(base_codec::json_obj([("triggeringMessages", base_codec::json_arr(owed))]), fn(req : base_codec::Json) -> Result[base_codec::Json, String] { asked.push(field(req, "method")); says })
+    let threads = base_codec::json_arr([base_codec::json_obj([("title", base_codec::json_str(chr_text(m.store.db, "SELECT title AS v FROM threads WHERE id=1", [])))])])
+    let told = handoff_threads_tell(base_codec::json_obj([("threads", threads), ("triggeringMessages", base_codec::json_arr(owed))]), fn(req : base_codec::Json) -> Result[base_codec::Json, String] { asked.push(field(req, "method")); says })
     debug_assert(told.is_err() && asked.join(" ") == "describe", story + ": it is told " + asked.join(" "))
     m.end()
   }

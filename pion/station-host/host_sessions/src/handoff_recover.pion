@@ -308,13 +308,11 @@ fn handle_cross_station_handoff_recovered(
   })
   for one in back {
     settle(ImmArray::from_array([(one.0, one.1)]), fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
-      for ask in handoff_threads_requests(rec) {
-        match handoff_handle_activate(db, owner, owner.data, from(rec), field(rec, "workspace"), ask, now_ms) {
-          Ok(_) => ()
-          // (nobody has it here either)
-          Err("unknown handoff session") if one.2 => break
-          Err(e) => return Err(e)
-        }
+      match handoff_handle_activate(db, owner, owner.data, from(rec), field(rec, "workspace"), handoff_threads_request(rec), now_ms) {
+        Ok(_) => ()
+        // (nobody has it here either)
+        Err("unknown handoff session") if one.2 => ()
+        Err(e) => return Err(e)
       }
       revoke(sk)
       handoff_release(owner, sk)
