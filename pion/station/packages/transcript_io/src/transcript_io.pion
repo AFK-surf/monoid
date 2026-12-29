@@ -187,7 +187,9 @@ let STREAM_CHUNK : Int64 = 65536L
 let STREAM_OUT_CHUNK : Int64 = 262144L
 let MAX_PIECE : Int = 1048576
 
-fn stream_frame_zstd(
+pub let ZSTD_UNPACK_TOO_LARGE : String = "zstd transcript exceeds unpack cache limit"
+
+fn stream_frame_zstd_len(
   client : builders_core::ShellClient,
   path : String,
   f : PackedFrame,
@@ -196,12 +198,12 @@ fn stream_frame_zstd(
   check_size : Bool,
   take : (Bytes) -> Result[Bool, String],
   require_all~ : Bool = false,
-) -> Result[Bool, String] {
+) -> Result[(Bool, Int64), String] {
   if f.packed == 0.to_int64() {
     if check_size && f.size != 0.to_int64() {
       return Err("a put-away transcript frame has the wrong size")
     }
-    return Ok(true)
+    return Ok((true, 0.to_int64()))
   }
   if check_size && f.size < 0.to_int64() {
     return Err("a put-away transcript frame has the wrong size")
@@ -236,7 +238,7 @@ fn stream_frame_zstd(
         if check_size || require_all {
           return Err("not there")
         }
-        return Ok(true)
+        return Ok((true, out_off))
       }
       Err(e) => {
         close_stream()
@@ -362,7 +364,7 @@ fn stream_frame_zstd(
   }
   close_stream()
   if stopped {
-    return Ok(false)
+    return Ok((false, out_off))
   }
   if !last_whole {
     return Err("a put-away transcript frame ended early")
@@ -370,15 +372,34 @@ fn stream_frame_zstd(
   if check_size && out_off != f.size {
     return Err("a put-away transcript frame has the wrong size")
   }
-  Ok(true)
+  Ok((true, out_off))
 }
 
-/// Stream-decompress an unseekable `.zst` transcript in bounded chunks so cancellation stops
-/// between chunks instead of running whole-file synchronous `op_bytes(zstd=true)`.
-pub fn unpack_zstd_stream(
+fn stream_frame_zstd(
   client : builders_core::ShellClient,
   path : String,
-) -> Result[Option[Bytes], String] {
+  f : PackedFrame,
+  from : Int64,
+  end : Option[Int64],
+  check_size : Bool,
+  take : (Bytes) -> Result[Bool, String],
+  require_all~ : Bool = false,
+) -> Result[Bool, String] {
+  match stream_frame_zstd_len(client, path, f, from, end, check_size, take, require_all~) {
+    Ok((keep, _)) => Ok(keep)
+    Err(e) => Err(e)
+  }
+}
+
+/// Stream-decompress an unseekable `.zst` transcript in bounded chunks with no whole-file buffer
+/// or size cap, returning total decompressed bytes read (`Ok(None)` if the file vanished).
+pub fn stream_zstd_file(
+  client : builders_core::ShellClient,
+  path : String,
+  from : Int64,
+  end : Option[Int64],
+  take : (Bytes) -> Result[Bool, String],
+) -> Result[Option[Int64], String] {
   client.going()?
   let size = match meta_size(client, path) {
     Some(s) => s
@@ -390,28 +411,41 @@ pub fn unpack_zstd_stream(
   if size <= 0.to_int64() {
     return Err("a put-away transcript frame ended early")
   }
+  let frame = PackedFrame::{ at: 0.to_int64(), packed: size, from: 0.to_int64(), size: 0.to_int64() }
+  match stream_frame_zstd_len(client, path, frame, from, end, false, take, require_all=true) {
+    Ok((_, total_out)) => {
+      client.going()?
+      Ok(Some(total_out))
+    }
+    Err(e) => Err(e)
+  }
+}
+
+/// Stream-decompress an unseekable `.zst` transcript into a single buffer bounded by `max_bytes`
+/// for `cache.unpacked`; callers fall back to `stream_zstd_file` on `ZSTD_UNPACK_TOO_LARGE`.
+pub fn unpack_zstd_stream(
+  client : builders_core::ShellClient,
+  path : String,
+  max_bytes~ : Int = 201326592,
+) -> Result[Option[Bytes], String] {
   let pieces : Array[Bytes] = []
   let mut total = 0
-  let frame = PackedFrame::{ at: 0.to_int64(), packed: size, from: 0.to_int64(), size: 0.to_int64() }
-  match stream_frame_zstd(
+  match stream_zstd_file(
     client,
     path,
-    frame,
     0.to_int64(),
     None,
-    false,
     fn(chunk : Bytes) -> Result[Bool, String] {
       client.going()?
-      if total > 201326592 - chunk.length() {
-        return Err("Oversized zstd transcript")
+      if total > max_bytes - chunk.length() {
+        return Err(ZSTD_UNPACK_TOO_LARGE)
       }
       pieces.push(chunk)
       total = total + chunk.length()
       Ok(true)
     },
-    require_all=true,
   ) {
-    Ok(true) => {
+    Ok(Some(_)) => {
       client.going()?
       let raw = Bytes::new(total)
       let mut at = 0
@@ -423,7 +457,7 @@ pub fn unpack_zstd_stream(
       client.going()?
       Ok(Some(raw))
     }
-    Ok(false) => Err("a put-away transcript frame ended early")
+    Ok(None) => Ok(None)
     Err(e) => Err(e)
   }
 }

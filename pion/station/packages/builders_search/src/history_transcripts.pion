@@ -65,9 +65,10 @@ pub struct TranscriptCache {
   mark_disk_order : Array[String]
   pub mut mark_disk_reads : Int
   mut unpacked : Option[(String, String, Bytes)]
+  unpacked_cap : Int
 }
 
-pub fn TranscriptCache::new() -> TranscriptCache {
+pub fn TranscriptCache::new(unpacked_cap~ : Int = 201326592) -> TranscriptCache {
   TranscriptCache::{
     kept: Map::new(),
     kept_order: [],
@@ -76,6 +77,7 @@ pub fn TranscriptCache::new() -> TranscriptCache {
     mark_disk_order: [],
     mark_disk_reads: 0,
     unpacked: None,
+    unpacked_cap: unpacked_cap,
   }
 }
 
@@ -1291,13 +1293,54 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
     match transcript_io::packed_written_size(client, disk) {
       Ok(Some(w)) => size = w
       Ok(None) => {
-        match transcript_io::unpack_zstd_stream(client, disk) {
-          Ok(Some(b)) => {
-            whole = Some(b)
-            size = b.length().to_int64()
+        let mut run : Option[TailRun] = None
+        let start_offset = self.offset
+        match transcript_io::stream_zstd_file(
+          client,
+          disk,
+          start_offset,
+          None,
+          fn(piece : Bytes) -> Result[Bool, String] {
+            client.going_sync()?
+            let active = match run {
+              Some(r) => r
+              None => {
+                self.packed_stamp = None
+                self.began = Some(self.count)
+                let r = TailRun::{ tail: self, had: self.count, read: 0, unread_at: 0.to_int64() }
+                run = Some(r)
+                r
+              }
+            }
+            self.offset = self.offset + piece.length().to_int64()
+            match active.take(piece, client) {
+              Ok(_) => Ok(true)
+              Err(err) => {
+                if client.going_sync() is Err(e) { return Err(e) }
+                active.back()
+                Err(err)
+              }
+            }
+          },
+        ) {
+          Ok(Some(total)) => {
+            match run {
+              Some(r) => r.end()
+              None => {
+                if total < start_offset {
+                  self.anew = true
+                  self.packed_stamp = None
+                }
+              }
+            }
+            if !self.anew {
+              self.packed_stamp = Some(stamp)
+            }
+            return Ok(())
           }
           // (gone since it was looked at: nothing is known of it, which is no file of no bytes)
-          Ok(None) | Err(_) => { client.going_sync()?; client.note_unread(); return Ok(()) }
+          Ok(None) => { client.going_sync()?; client.note_unread(); return Ok(()) }
+          Err(e) => return Err(e)
         }
       }
       Err(_) => { client.going_sync()?; client.note_unread(); return Ok(()) }
@@ -2048,17 +2091,49 @@ fn read_between(
         if client.going_sync().is_err() {
           return out
         }
-        let bytes = match cache.unpacked_of(path, m.state.packed_stamp, fn() {
-          match transcript_io::unpack_zstd_stream(client, disk) { Ok(Some(v)) => Ok(v); Ok(None) => Err("not there"); Err(e) => Err(e) }
-        }) { Ok(b) => b; Err(_) => Bytes::new(0) }
-        if client.going_sync().is_err() {
-          return out
+        match cache.unpacked_of(path, m.state.packed_stamp, fn() {
+          match transcript_io::unpack_zstd_stream(client, disk, max_bytes=cache.unpacked_cap) {
+            Ok(Some(v)) => Ok(v)
+            Ok(None) => Err("not there")
+            Err(e) => Err(e)
+          }
+        }) {
+          Ok(bytes) => {
+            if client.going_sync().is_err() {
+              return out
+            }
+            let blen = bytes.length().to_int64()
+            let a64 = if mark.offset < blen { mark.offset } else { blen }
+            let e64 = if end < blen { end } else { blen }
+            let b64 = if a64 > e64 { a64 } else { e64 }
+            let _ = handle_lines(host_shim::slice_bytes_range(bytes, a64.to_int(), b64.to_int()))
+          }
+          Err(e) if e == transcript_io::ZSTD_UNPACK_TOO_LARGE => {
+            if client.going_sync().is_err() {
+              return out
+            }
+            let mut stream_carry = Bytes::new(0)
+            let _ = transcript_io::stream_zstd_file(
+              client,
+              disk,
+              mark.offset,
+              Some(end),
+              fn(piece : Bytes) -> Result[Bool, String] {
+                client.going_sync()?
+                let joined = if stream_carry.length() > 0 { bytes_concat([stream_carry, piece]) } else { piece }
+                match handle_lines(joined) {
+                  Ok(None) => Ok(false)
+                  Ok(Some(left)) => {
+                    stream_carry = left
+                    Ok(true)
+                  }
+                  Err(err) => Err(err)
+                }
+              },
+            )
+          }
+          Err(_) => ()
         }
-        let blen = bytes.length().to_int64()
-        let a64 = if mark.offset < blen { mark.offset } else { blen }
-        let e64 = if end < blen { end } else { blen }
-        let b64 = if a64 > e64 { a64 } else { e64 }
-        let _ = handle_lines(host_shim::slice_bytes_range(bytes, a64.to_int(), b64.to_int()))
       }
       Err(_) => ()
     }

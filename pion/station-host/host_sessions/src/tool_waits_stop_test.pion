@@ -791,16 +791,19 @@ test "tool-waits-stop: unseekable zstd stream, request cancel token, catalog gua
   let mut ok_opens = 0
   let mut ok_pushes = 0
   let mut ok_closes = 0
+  let mut ok_chunk_i = 0
   let c_uz_ok = builders_core::ShellClient::new(
     routed=Some(fn(op : String, _args : String, _payload : Option[Bytes]) -> Result[host_shim::ShellDone, builders_core::ShellError] {
       if op == "zstd.open" {
         ok_opens += 1
+        ok_chunk_i = 0
         return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: "{\"id\":22}", bytes: None })
       }
       if op == "zstd.push" {
         ok_pushes += 1
-        let json = if ok_pushes == 1 { "{\"whole\":false,\"more\":false}" } else { "{\"whole\":true,\"more\":false}" }
-        let chunk = if ok_pushes == 1 { line1.to_bytes() } else { line2.to_bytes() }
+        ok_chunk_i += 1
+        let json = if ok_chunk_i == 1 { "{\"whole\":false,\"more\":false}" } else { "{\"whole\":true,\"more\":false}" }
+        let chunk = if ok_chunk_i == 1 { line1.to_bytes() } else { line2.to_bytes() }
         return Ok(host_shim::ShellDone::{ id: 1L, error: "", json: json, bytes: Some(chunk) })
       }
       if op == "zstd.close" {
@@ -892,13 +895,65 @@ test "tool-waits-stop: unseekable zstd stream, request cancel token, catalog gua
   debug_assert(tr_closes == 1, "truncated unpack_zstd_stream close count")
   tr_closes = 0
   let cache_trunc = builders_search::TranscriptCache::new()
-  let (trunc_entries, _trunc_ok) = builders_search::entries_of_checked(cache_trunc, c_uz_trunc, "claude", uz_chain, 0.0, 2.0, false)
-  debug_assert(trunc_entries.length() == 0 && tr_closes == 1, "truncated entries_of_checked counts")
+  let (trunc_entries, trunc_ok) = builders_search::entries_of_checked(cache_trunc, c_uz_trunc, "claude", uz_chain, 0.0, 2.0, false)
+  debug_assert(!trunc_ok && trunc_entries.length() == 0 && tr_closes == 1, "truncated entries_of_checked counts")
   ok_opens = 0
   ok_pushes = 0
   ok_closes = 0
   let (trunc_retry, trunc_retry_ok) = builders_search::entries_of_checked(cache_trunc, c_uz_ok, "claude", uz_chain, 0.0, 2.0, false)
   debug_assert(trunc_retry_ok && trunc_retry.length() == 2 && ok_opens == 1, "truncated read must not populate cache.unpacked")
+
+  // 1f. R3 P1: Exact cache cap hits cache.unpacked; 1 byte over cap streams seamlessly without count=0 or cache pollution.
+  let exact_len = line1.to_bytes().length() + line2.to_bytes().length()
+  let cache_exact = builders_search::TranscriptCache::new(unpacked_cap=exact_len)
+  ok_opens = 0
+  ok_pushes = 0
+  ok_closes = 0
+  let exact_chain = match builders_search::chain_of(cache_exact, c_uz_ok, "/", [(uz_logical, "claude")], None) {
+    Ok(c) => c
+    Err(e) => panic("exact cap chain_of failed: " + e)
+  }
+  debug_assert(ok_opens == 1 && ok_pushes == 2 && ok_closes == 1 && exact_chain[0].state.count == 2, "exact cap chain_of")
+  ok_opens = 0
+  let (exact_e1, exact_ok1) = builders_search::entries_of_checked(cache_exact, c_uz_ok, "claude", exact_chain, 0.0, 2.0, false)
+  debug_assert(exact_ok1 && exact_e1.length() == 2 && ok_opens == 1, "exact cap cold entries")
+  ok_opens = 0
+  let (exact_e2, exact_ok2) = builders_search::entries_of_checked(cache_exact, c_uz_ok, "claude", exact_chain, 0.0, 2.0, false)
+  debug_assert(exact_ok2 && exact_e2.length() == 2 && ok_opens == 0, "exact cap warm cache hit")
+
+  let mdir_over = dir + "/uz_over_marks"
+  debug_assert(station_sys::mkdir_p(mdir_over), "mkdir uz_over_marks")
+  let cache_over = builders_search::TranscriptCache::new(unpacked_cap=exact_len - 1)
+  ok_opens = 0
+  ok_pushes = 0
+  ok_closes = 0
+  let over_chain = match builders_search::chain_of(cache_over, c_uz_ok, "/", [(uz_logical, "claude")], Some(mdir_over)) {
+    Ok(c) => c
+    Err(e) => panic("over-cap chain_of failed: " + e)
+  }
+  debug_assert(ok_opens == 1 && ok_pushes == 2 && ok_closes == 1 && over_chain[0].state.count == 2, "over-cap chain_of streams full transcript")
+  ok_opens = 0
+  ok_pushes = 0
+  ok_closes = 0
+  let (over_e1, over_ok1) = builders_search::entries_of_checked(cache_over, c_uz_ok, "claude", over_chain, 0.0, 2.0, false)
+  debug_assert(over_ok1 && over_e1.length() == 2 && ok_opens == 2 && ok_closes == 2, "over-cap entries stream fallback")
+  ok_opens = 0
+  ok_pushes = 0
+  ok_closes = 0
+  let (over_e2, over_ok2) = builders_search::entries_of_checked(cache_over, c_uz_ok, "claude", over_chain, 0.0, 2.0, false)
+  debug_assert(over_ok2 && over_e2.length() == 2 && ok_opens == 2 && ok_closes == 2, "over-cap repeat must not hit cache.unpacked")
+
+  // 1g. R3 P1: Corrupt/truncated unseekable .jsonl.zst cold chain_of returns Err and never writes a count=0 mark file.
+  let mdir_trunc = dir + "/uz_trunc_marks"
+  debug_assert(station_sys::mkdir_p(mdir_trunc), "mkdir uz_trunc_marks")
+  let trunc_mark = mdir_trunc + "/" + transcript_io::sha1_utf8_hex(uz_logical) + ".json"
+  tr_closes = 0
+  let cache_trunc_cold = builders_search::TranscriptCache::new()
+  match builders_search::chain_of(cache_trunc_cold, c_uz_trunc, "/", [(uz_logical, "claude")], Some(mdir_trunc)) {
+    Err(e) => debug_assert(e == "a put-away transcript frame ended early", "cold trunc chain_of err: " + e)
+    Ok(c) => panic("cold trunc chain_of must return Err, got count=" + c[0].state.count.to_string())
+  }
+  debug_assert(tr_closes == 1 && station_sys::stat_raw(trunc_mark).is_none(), "cold trunc chain_of close/no mark")
 
   // 2. P1(2): Request-level cancel token stops reads without flipping shared IndexStop.
   let free_reads = IndexStop::new()

@@ -88,7 +88,7 @@ fn usage_table_has_unattr_cols(db : sql_db::Db, table : String) -> Bool {
 // store/usage.ts `usageOfSession`: by model, as the database keeps them added up; none while its totals are still made.
 fn usage_of_session(db : sql_db::Db, key : String, stopped~ : () -> Bool = fn() -> Bool { false }) -> Result[Array[readops_local::Group],sql_db::SqlError] {
   if stopped() { return Err(reject("read cancelled")) }
-  if !station_store::usage_totals_complete(db, key)? {
+  if !station_store::usage_totals_complete(db, key, stopped~)? {
     return Ok([])
   }
   if stopped() { return Err(reject("read cancelled")) }
