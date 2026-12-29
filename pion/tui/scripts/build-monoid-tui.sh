@@ -64,6 +64,9 @@ work=$(mktemp -d "$(dirname "$output")/.monoid-tui.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
+PION_RT_SIMD_LIB=$(PION_RT_DIR="$(dirname "$PION_RT_SRC")" sh "$root/pion/station/scripts/ensure-pionc.sh" --build-simd "$target" "$work" "$@")
+export PION_RT_SIMD_LIB PION_NO_PREBUILT_STD_C=1
+
 # pionc runs CC for the target's C stubs. ARC is only meaningful for Objective-C.
 # Compile the versioned stub separately so changing the version cannot reuse its cached default.
 {
@@ -115,6 +118,9 @@ case "$target" in
         ;;
     linux-*)
         "$@" -lunwind -lutil -lrt -lpthread -lm -ldl -lc -Wl,--gc-sections -s
+        if [ "$target" = linux-x64 ]; then
+            sh "$root/pion/station/scripts/ensure-pionc.sh" --verify-linux-x64 "$bin" "$work/libtui.a" "$work/pion_rt.o" "$work/platform.o"
+        fi
         dynamic=$(LC_ALL=C readelf -d "$bin")
         deps=$(printf '%s\n' "$dynamic" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
         [ -n "$deps" ] || fail "No ELF dependencies found."
