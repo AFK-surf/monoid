@@ -122,6 +122,7 @@ fn StationEvents::apply_sse_session_pending(
   let key = match j_opt_str(payload, "key") { Some(s) => s; None => return sql::SqlResult::Ok(0) }
   let pending = match j_opt_u64(payload, "pending") { Some(v) => v; None => return sql::SqlResult::Ok(0) }
   let waits = base_codec::json_get(payload, "waits")
+  self.note_left_told(key, payload)
   match self.read_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(found) => {
@@ -138,7 +139,7 @@ fn StationEvents::apply_sse_session_pending(
             } else {
               let prev_n = match prev_pending { Some(v) => v; None => 0.to_int64() }
               let taken = pending < prev_n
-              let mut now_j = summary_with_left(held, pending, waits)
+              let mut now_j = summary_with_left(j_without_keys(held, ["startFailed"]), pending, waits)
               if taken {
                 now_j = j_set_field(now_j, "process", base_codec::json_str("running"))
               }
@@ -638,6 +639,7 @@ fn StationEvents::apply_one_sse_event_untimed(
     return sql::SqlResult::Ok(1)
   }
   if ev_name == "session" {
+    self.note_left_told(j_str(payload, "key"), payload)
     match self.put_summary_in_burst(b, payload, hot=true) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(outcome) => return sql::SqlResult::Ok(outcome.tell(self.station, pending_events))

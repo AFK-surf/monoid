@@ -33,12 +33,14 @@ fn SlcRig::read(self : SlcRig) -> Unit {
   let _ = self.rt.run_ready()
 }
 
-fn SlcRig::answer(self : SlcRig, method : String, path : String, status : Int, body : String) -> Unit {
-  self.station.answer(method, path, status, body)
+fn SlcRig::answer(self : SlcRig, method : String, path : String, status : Int, body : String, headers : Array[(String, String)] = []) -> Unit {
+  self.station.answer(method, path, status, body, headers=headers)
   let _ = self.rt.run_ready()
 }
 
-fn SlcRig::changes(self : SlcRig, body : String) -> Unit { self.answer("POST", SLC_PATH, 200, body) }
+fn SlcRig::changes(self : SlcRig, body : String, headers : Array[(String, String)] = []) -> Unit {
+  self.answer("POST", SLC_PATH, 200, body, headers=headers)
+}
 
 fn SlcRig::listed(self : SlcRig) -> String { listed_summaries(self.core.db, self.st) }
 
@@ -121,6 +123,87 @@ test "session changes: an event told while the read is out is kept over the row 
   r.changes("{\"order\":[\"b\",\"a\"],\"rows\":[]}")
   ch_must(r.said == [true], "published")
   ch_must(r.listed() == "[{\"key\":\"b\",\"title\":\"Said since\"}," + SLC_A + "]", "the event's row, in the answer's order: " + r.listed())
+  r.over()
+}
+
+/// Session `b` with what it has `left` to take, as its station says it whole.
+fn slc_left(left : String, title~ : String = "Two") -> String {
+  "{\"key\":\"b\",\"title\":\"" + title + "\"," + left + ",\"startFailed\":true}"
+}
+
+test "session changes: what a session has left to take stays as told since its list was asked for, however that is answered" {
+  // (`names` false: a station that says only how many)
+  for names in [true, false] {
+    let left = fn(n : Int, ns : String) -> String { "\"pending\":" + n.to_string() + (if names { ",\"waits\":{\"7\":[" + ns + "]}" } else { "" }) }
+    for whole in [true, false] {
+      let r = slc_rig("slc-left-" + names.to_string() + "-" + whole.to_string(), if whole { "[]" } else { "[" + SLC_A + "," + slc_left("\"pending\":0") + "]" })
+      let answered = fn(b : String) -> Unit {
+        if r.station.count("GET", "/sessions") == 1 && r.said.is_empty() {
+          r.answer("GET", "/sessions", 200, "[" + SLC_A + "," + b + "]")
+        } else {
+          r.changes("{\"order\":[\"a\",\"b\"],\"rows\":[" + b + "]}")
+        }
+      }
+      r.read()
+      // The station reads its list while messages 1 and 2 wait. Before the answer comes, so does message 3, and 1 and
+      // 2 are taken.
+      css_told(r.core, "a.9", slc_left(left(3, "1,2,3")))
+      css_told(r.core, "a.10", "{\"key\":\"b\"," + left(1, "3") + "}", name="session-pending")
+      answered(slc_left(left(2, "1,2"), title="Renamed"))
+      ch_must(r.said == [true] && r.listed() == "[" + SLC_A + "," + slc_left(left(1, "3"), title="Renamed") + "]", "as told, the rest as listed: " + r.listed())
+      // Told whole alone.
+      r.read()
+      css_told(r.core, "a.11", slc_left(left(2, "3,4")))
+      answered(slc_left(left(1, "3"), title="Again"))
+      ch_must(r.listed() == "[" + SLC_A + "," + slc_left(left(2, "3,4"), title="Again") + "]", "as told whole: " + r.listed())
+      // A list asked for after all that was told is newer than it, and nothing is held of what is told with none asked.
+      css_told(r.core, "a.12", "{\"key\":\"b\"," + left(1, "4") + "}", name="session-pending")
+      r.read()
+      ch_must(r.core.events.handoff.sessions_left.is_empty(), "nothing told since")
+      answered(slc_left(left(1, "5")))
+      ch_must(r.listed() == "[" + SLC_A + "," + slc_left(left(1, "5")) + "]", "as the next list says: " + r.listed())
+      css_told(r.core, "a.13", "{\"key\":\"b\"," + left(2, "5,6") + "}", name="session-pending")
+      ch_must(r.core.events.handoff.sessions_left.is_empty(), "held with no list asked for")
+      r.over()
+    }
+  }
+}
+
+test "session changes: a list says by the head of its station's log which of what was told it is newer than" {
+  let told = "\"pending\":2,\"waits\":{\"7\":[1,2]}"
+  let said = slc_left("\"pending\":1,\"waits\":{\"7\":[2]}", title="Listed")
+  // (the head said, and whether what was told at `a.10` stands over the list)
+  let heads : Array[(Option[String], Bool)] = [(None, true), (Some("a.9"), true), (Some("a.10"), false), (Some("a.12"), false), (Some("b.12"), true), (Some("?"), true)]
+  let mut made = 0
+  for whole in [true, false] {
+    for name in ["session", "session-pending"] {
+      for case in heads {
+        let (head, stands) = case
+        made += 1
+        let r = slc_rig("slc-head-" + made.to_string(), if whole { "[]" } else { "[" + slc_left("\"pending\":0") + "]" })
+        r.read()
+        css_told(r.core, "a.10", if name == "session" { slc_left(told) } else { "{\"key\":\"b\"," + told + "}" }, name=name)
+        let headers : Array[(String, String)] = match head { Some(at) => [("Stillfail-Event", at)]; None => [] }
+        if whole {
+          r.answer("GET", "/sessions", 200, "[" + said + "]", headers=headers)
+        } else {
+          r.changes("{\"order\":[\"b\"],\"rows\":[" + said + "]}", headers=headers)
+        }
+        let want = "[" + (if stands { slc_left(told, title="Listed") } else { said }) + "]"
+        ch_must(r.said == [true] && r.listed() == want, name + " under " + head.unwrap_or("none") + ": " + r.listed())
+        r.over()
+      }
+    }
+  }
+}
+
+test "session changes: the whole list asked for instead is newer than what was told before it" {
+  let r = slc_rig("slc-left-instead", "[" + slc_left("\"pending\":1,\"waits\":{\"7\":[1]}") + "]")
+  r.read()
+  css_told(r.core, "a.9", "{\"key\":\"b\",\"pending\":2,\"waits\":{\"7\":[1,2]}}", name="session-pending")
+  r.answer("POST", SLC_PATH, 404, "{}")
+  r.answer("GET", "/sessions", 200, "[" + slc_left("\"pending\":1,\"waits\":{\"7\":[2]}") + "]")
+  ch_must(r.said == [true] && r.listed() == "[" + slc_left("\"pending\":1,\"waits\":{\"7\":[2]}") + "]", "as listed: " + r.listed())
   r.over()
 }
 

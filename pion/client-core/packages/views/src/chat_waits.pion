@@ -6,9 +6,9 @@
 import "base_codec"
 import "session_state"
 
-/// The numbers of `thread`'s messages that one of its `agents` has yet to take. A station from before `waits` names
-/// none: for it, the newest messages of people (`of_person`) among `said`, the chat's entries in order, as many as an
-/// agent has to take.
+/// The numbers of `thread`'s messages that one of its `agents` has yet to take. Where the station does not say which (it
+/// is from before `waits`, or more wait than it says), the newest messages of people (`of_person`) among `said`, the
+/// chat's entries in order, as many as an agent has to take.
 fn messages_waiting(
   agents : Array[session_state::RawSession],
   thread : Int,

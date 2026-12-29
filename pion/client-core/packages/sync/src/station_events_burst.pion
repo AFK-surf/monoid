@@ -1252,7 +1252,7 @@ fn StationEvents::put_summary_in_burst(
           VolatileDiff::VolatileOnly(usage, disk_diff) => {
             let prev_vol = store::session_volatile_get(b.db, self.station, key)
             if store::session_volatile_put(b.db, self.station, key, listed == 1, raw_json) {
-              let needs_touch = match prev_vol { Some(p) => summary_card_fields_differ(p, summary); None => disk_diff || self.volatile_keys.contains(key) }
+              let needs_touch = match prev_vol { Some(p) => summary_last_turn_differs(p, summary); None => disk_diff || self.volatile_keys.contains(key) }
               if disk_diff { self.volatile_keys.set(key, true) } else { self.volatile_keys.remove(key) }
               self.track_session(status)
               return sql::SqlResult::Ok(SummaryPut::VolatileOnly(key, summary_transcript_length(summary), usage, needs_touch))

@@ -169,7 +169,7 @@ fn told_session(owner : TurnOwner, key : String) -> Unit {
 }
 
 // What a session has yet to take: how many messages and letters, and which messages (`readops_core::waits_of`; None:
-// nothing waits, or the store did not say which).
+// nothing waits, more do than are said, or the store did not say which).
 struct LeftToTake {
   count : Int64
   waits : Option[base_codec::Json]

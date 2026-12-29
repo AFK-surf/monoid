@@ -134,7 +134,7 @@ test "message waits: those named are marked wherever they stand, a person's in t
   page.core.stop()
 }
 
-test "message waits: a station from before `waits` is counted, its newest messages first" {
+test "message waits: where the station does not say which, as many of the newest as an agent has to take" {
   let page = MwPage::open(["\"pending\":2"], by_agent=[2])
   page.says("m1 m3", "two wait, which is not said")
   page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":1}")
@@ -143,6 +143,12 @@ test "message waits: a station from before `waits` is counted, its newest messag
   page.says("m1", "its update says which")
   page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":1}")
   page.says("m3", "gone back to a build that does not say: nothing kept of what the other said")
+  // (more wait than are named, in this chat and its agent's others)
+  page.told("session", mw_session(MW_KEY, "\"pending\":64,\"waits\":{\"7\":[3]}"))
+  page.says("m3", "the last that it says which")
+  page.told("session-pending", "{\"key\":\"" + MW_KEY + "\",\"pending\":65}")
+  ch_must(page.refreshed(), "the page is made again as they are no longer named")
+  page.says("m1 m3", "m3 still waits among them")
   page.core.stop()
   // (what is said in a chat is given to each of its agents)
   let page = MwPage::open(["\"pending\":1", "\"pending\":1"])

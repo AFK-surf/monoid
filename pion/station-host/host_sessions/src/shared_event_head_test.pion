@@ -1,6 +1,7 @@
 // The shared list read whole and what changed of it say the event head taken before their read (`stillfail-event`,
 // station/src/api/routes/chats.ts `wholeShared`), on the 200, the `304` and `check=1`'s `{"changed":true}` alike, and
 // keep their ETag: station/test/hub-routes.test.ts "the shared list read whole and its changes say the event head".
+// The sessions and what changed of them say it on the 200.
 
 import "base_codec"
 import "host_mesh"
@@ -52,10 +53,7 @@ test "shared event head: taken on the actor before the lane reads, said on 200, 
   let read = fn(method : String, path : String, query : String, headers : String, body : String, tok : Int64) -> (Int, String, String, String) {
     let ask = host_mesh::MemberAsk::new(lin, method, if query == "" { path } else { path + "?" + query }, headers, body, tok, inbox)
     let changed = if method == "POST" { Some(body) } else { None }
-    // (as members.pion's `read_after` decides it: shared_read_whole_test.pion)
-    let shared = query.contains("shared=1") && !query.contains("session=") && !query.contains("archived=1") || path == "/changed/shared"
-    let after = if shared { LaneAfter::AnswerWithEvent(ev.event_head()) } else { LaneAfter::Answer }
-    let _ = read_later(owner, ask, LaneAsked::Route(path, query, changed), after=after)
+    let _ = read_later(owner, ask, LaneAsked::Route(path, query, changed), after=ev.read_after(method, path, query))
     ev.tell("muted", base_codec::json_obj([]), base_codec::json_obj([]), None)
     hand_reads(dir)
     match lane.take() {
@@ -96,6 +94,12 @@ test "shared event head: taken on the actor before the lane reads, said on 200, 
   let check_head = ev.log.at()
   let (code, checked, watermark, _) = read("GET", "/chats", "shared=1&check=1", slim.replace("{", "{\"if-none-match\":\"" + tag.replace("\"", "\\\"") + "\","), "", 11L)
   seh_must(code == 304 && checked == tag && watermark == check_head, "slim check")
+  // (the sessions and what changed of them)
+  for method in ["GET", "POST"] {
+    let list_head = ev.log.at()
+    let (code, _, at, body) = if method == "GET" { read("GET", "/sessions", "", h_en, "", 12L) } else { read("POST", "/changed/sessions", "", h_en, "{\"held\":{}}", 13L) }
+    seh_must(code == 200 && body.contains("\"s1\"") && at == list_head && at != ev.log.at(), method + " the sessions under the head before the read: " + at)
+  }
   // (a scoped or archived read, and the marks, say none)
   let (_, _, at6, _) = read("GET", "/chats", "shared=1&session=s1", h_en, "", 7L)
   let (_, _, at7, _) = read("GET", "/chats", "shared=1&archived=1", h_en, "", 8L)

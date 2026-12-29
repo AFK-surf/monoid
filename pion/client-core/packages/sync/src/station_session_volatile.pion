@@ -11,8 +11,12 @@ enum VolatileDiff {
   VolatileOnly(Option[base_codec::Json], Bool)
 }
 
-/// What a chat's card shows of a summary: how its last turn stands and what it has yet to take.
-let SUMMARY_CARD_FIELDS : Array[String] = ["lastTurn", "pending", "waits"]
+/// Whether a change of a summary's field may stand in memory alone: its log's length and use, and how its last turn
+/// stands while it runs (the one of them a chat's card shows). What it has left to take is written with the stream's
+/// position: a core started again goes on from there and is not told it anew.
+fn summary_field_volatile(k : String, run_vol : Bool) -> Bool {
+  k == "transcriptLength" || k == "usage" || (run_vol && k == "lastTurn")
+}
 
 /// Node reports an active process. Pure Pion can report a cold process with an active run.
 fn summary_is_running(summary : base_codec::Json, process : Option[String]) -> Bool {
@@ -68,14 +72,16 @@ fn summary_volatile_diff_inner(old_json : String, incoming : base_codec::Json, r
         seen.set(k, true)
         let same = match remaining.get(k) { Some(prev) => base_codec::json_stringify(prev) == base_codec::json_stringify(v); None => false }
         if !same {
-          if SUMMARY_CARD_FIELDS.contains(k) { needs_touch = true; if !run_vol { only_vol = false } } else if k != "transcriptLength" && k != "usage" { only_vol = false }
+          if k == "lastTurn" { needs_touch = true }
+          if !summary_field_volatile(k, run_vol) { only_vol = false }
           if k == "usage" { usage = Some(v) }
           diffs.push(summary_diff_key(k))
         }
         remaining.remove(k)
       }
       for k in remaining.keys() {
-        if SUMMARY_CARD_FIELDS.contains(k) { needs_touch = true; if !run_vol { only_vol = false } } else if k != "transcriptLength" && k != "usage" { only_vol = false }
+        if k == "lastTurn" { needs_touch = true }
+        if !summary_field_volatile(k, run_vol) { only_vol = false }
         if k == "usage" { usage = Some(base_codec::Json::Null) }
         diffs.push(summary_diff_key(k))
       }
@@ -92,19 +98,15 @@ fn summary_volatile_diff_inner(old_json : String, incoming : base_codec::Json, r
   }
 }
 
-fn summary_card_fields_differ(prev_json : String, incoming : base_codec::Json) -> Bool {
+fn summary_last_turn_differs(prev_json : String, incoming : base_codec::Json) -> Bool {
   let prev = match base_codec::json_parse(prev_json) { base_codec::JsonParseResult::Ok(v) => v; _ => return true }
-  for k in SUMMARY_CARD_FIELDS {
-    let eq = match (base_codec::json_get(prev, k), base_codec::json_get(incoming, k)) { (Some(a), Some(b)) => base_codec::json_stringify(a) == base_codec::json_stringify(b); (None, None) => true; _ => false }
-    if !eq { return true }
-  }
-  false
+  !opt_json_equal(base_codec::json_get(prev, "lastTurn"), base_codec::json_get(incoming, "lastTurn"))
 }
 
 /// A session's summary with what it has left to take now: `waits` stands right after `pending`, as its station's
 /// summaries say them, so the next of them does not differ by the order alone.
 fn summary_with_left(held : base_codec::Json, pending : Int64, waits : Option[base_codec::Json]) -> base_codec::Json {
-  let now = j_without_keys(j_set_field(held, "pending", base_codec::json_int64(pending)), ["startFailed", "waits"])
+  let now = j_without_keys(j_set_field(held, "pending", base_codec::json_int64(pending)), ["waits"])
   match (waits, now) {
     (Some(w), base_codec::Json::Obj(fs)) => {
       let out : Array[(String, base_codec::Json)] = []
@@ -116,6 +118,39 @@ fn summary_with_left(held : base_codec::Json, pending : Int64, waits : Option[ba
     }
     _ => now
   }
+}
+
+/// What an event said a session has left to take, and where in the station's log it stands (none: not said).
+struct LeftTold {
+  at : Option[String]
+  pending : Int64
+  waits : Option[base_codec::Json]
+}
+
+/// Keep what an event says `key` has left to take while a list of the station's sessions is asked for.
+fn StationEvents::note_left_told(self : StationEvents, key : String, said : base_codec::Json) -> Unit {
+  if self.handoff.sessions_active.is_none() { return }
+  match j_opt_u64(said, "pending") {
+    Some(pending) => self.handoff.sessions_left.set(key, LeftTold::{ at: self.woke.sse_event_id, pending, waits: base_codec::json_get(said, "waits") })
+    None => ()
+  }
+}
+
+/// A list as it is kept: what a session has left to take is as an event told it since the list was asked for, unless
+/// the answer was read after that event (`head`, the station's log as its read began). A station that says no head may
+/// have read it before, and nothing would say it anew. If it read it after, what changed in between has an event of its
+/// own on the way.
+fn StationEvents::sessions_as_told(self : StationEvents, list : Array[base_codec::Json], head : Option[String]) -> Array[base_codec::Json] {
+  let told = self.handoff.sessions_left
+  if told.is_empty() { return list }
+  let out : Array[base_codec::Json] = Array::with_capacity(list.length())
+  for row in list {
+    out.push(match told.get(j_str(row, "key")) {
+      Some(left) if !shared_event_covered(left.at, head) => summary_with_left(row, left.pending, left.waits)
+      _ => row
+    })
+  }
+  out
 }
 
 fn summary_transcript_length(summary : base_codec::Json) -> Int {
