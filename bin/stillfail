@@ -170,7 +170,7 @@ local $SIG{ALRM} = sub { exit 0 }; alarm 3; my $b; sysread($s, $b, 1);' "$sock" 
     rm -rf "$data"
   else
     rm -rf "$data/app" "$data/app.old" "$data/app.new" "$data/app.failed" "$data/app.before-replace" "$data/bundled" "$data/node" "$data/helper" "$data/service" "$data/run" "$data/stillfail.pid"
-    if [ ! -L "$data/stopped" ] && [ -f "$data/stopped" ]; then rm -f "$data/stopped"; fi
+    if [ ! -L "$data/stopped" ] && [ -f "$data/stopped" ]; then rm -f "$data/stopped" 2>/dev/null || true; fi
     [ ! -d "$data" ] || : > "$data/uninstalled"
   fi
   if [ -n "$purge" ]; then echo "stillfail: uninstalled, $data removed"; else echo "stillfail: uninstalled; chats, memory and secrets kept in $data"; fi

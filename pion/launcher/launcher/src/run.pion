@@ -218,7 +218,7 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : ReadBuf) -> Unit {
   }
   steady(w, s, a, unsafe { uptime_ms() })
   if a.id == s.current.id {
-    let _ = clear_stopped_with(s, t, fn(p : String) -> Unit { let _ = unsafe { remove_regular_file(p.as_cstr()) } })
+    let _ = clear_stopped_with(s, t, fn(p : String, snap : String) -> Unit { let _ = unsafe { remove_regular_file_if_snapshot(p.as_cstr(), snap.as_cstr()) } })
   }
   if a.engine.kind == "pion" && a.taken && (!a.saved || a.heal_trial) && t >= a.ready + s.times.stable && !a.ending {
     if a.heal_trial { finish_heal_retry(w, s, a) }
@@ -284,7 +284,7 @@ fn poll_until(w : World, s : State) -> Unit {
       if !a.ending {
         if heartbeat_active(s, a) { by = earlier(by, a.heartbeat) }
         if a.engine.kind == "pion" && a.taken && (!a.saved || a.heal_trial) { by = earlier(by, a.ready + s.times.stable) }
-        if !s.stopping && !s.cleared_stopped && a.id == s.current.id && a.taken && a.ready < never { by = earlier(by, a.ready + s.times.stable) }
+        if !s.stopping && !s.cleared_stopped && s.boot_stopped_snap != "" && a.id == s.current.id && a.taken && a.ready < never { by = earlier(by, a.ready + s.times.stable) }
       }
     }
   }
@@ -405,6 +405,8 @@ fn reap_abandoned(w : World, s : State, t : Int64) -> Unit {
 }
 
 fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -> State {
+  let stopped_path = c.data + "/stopped"
+  let boot_stopped_snap = unsafe { cstr_to_str(stat_regular_file(stopped_path.as_cstr())) }
   State::{
     c : c,
     ports : p,
@@ -456,7 +458,8 @@ fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -
     stall_clean : 0L,
     stall_at : -1L,
     stall_trial : false,
-    cleared_stopped : false,
+    boot_stopped_snap : boot_stopped_snap,
+    cleared_stopped : boot_stopped_snap == "",
     seen : Clocks::{ wall : 0L, mono : 0L, up : 0L }
   }
 }

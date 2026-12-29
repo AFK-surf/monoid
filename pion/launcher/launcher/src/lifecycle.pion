@@ -127,19 +127,20 @@ struct State {
   // When the release's Pion is tried again, by the wall clock; -1 where nothing is held for stalls.
   mut stall_at : Int64
   mut stall_trial : Bool
+  boot_stopped_snap : String
   mut cleared_stopped : Bool
   // The clocks as last looked at (`catch_up`).
   mut seen : Clocks
 }
 
 fn should_clear_stopped(s : State, t : Int64) -> Bool {
-  !s.cleared_stopped && !s.stopping && s.current.id > 1 && s.current.taken && !s.current.ending && s.current.ready < never && t >= s.current.ready + s.times.stable
+  !s.cleared_stopped && s.boot_stopped_snap != "" && !s.stopping && s.current.id > 1 && s.current.taken && !s.current.ending && s.current.ready < never && t >= s.current.ready + s.times.stable
 }
 
-fn clear_stopped_with(s : State, t : Int64, remove_regular : (String) -> Unit) -> Bool {
+fn clear_stopped_with(s : State, t : Int64, remove_snapshot : (String, String) -> Unit) -> Bool {
   if !should_clear_stopped(s, t) { return false }
   s.cleared_stopped = true
-  remove_regular(s.c.data + "/stopped")
+  remove_snapshot(s.c.data + "/stopped", s.boot_stopped_snap)
   true
 }
 

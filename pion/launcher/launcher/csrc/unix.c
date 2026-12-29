@@ -269,9 +269,22 @@ int sf_put(const char *path, const char *s, int n) {
     }
     return 0;
 }
-int sf_remove_regular_file(const char *path) {
+const char *sf_stat_regular_file(const char *path) {
+    static char buf[160];
     struct stat st;
     if (!path || lstat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return "";
+    snprintf(buf, sizeof buf, "%llu:%llu:%lld:%ld:%lld:%ld",
+             (unsigned long long)st.st_dev, (unsigned long long)st.st_ino,
+             (long long)st.st_mtim.tv_sec, (long)st.st_mtim.tv_nsec,
+             (long long)st.st_ctim.tv_sec, (long)st.st_ctim.tv_nsec);
+    return buf;
+}
+int sf_remove_regular_file_if_snapshot(const char *path, const char *expected) {
+    if (!path || !expected || !expected[0])
+        return -1;
+    const char *cur = sf_stat_regular_file(path);
+    if (!cur[0] || strcmp(cur, expected) != 0)
         return -1;
     return unlink(path) == 0 ? 0 : -1;
 }

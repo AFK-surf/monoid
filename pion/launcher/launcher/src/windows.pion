@@ -5,7 +5,8 @@ let pion_file : String = "stillfail-station-pion.exe"
 extern "C" fn pid() -> Int = "GetCurrentProcessId"
 extern "C" fn ppid() -> Int = "sf_parent"
 extern "C" fn remove_path(p : Ptr) -> Int = "sf_remove"
-extern "C" fn remove_regular_file(p : Ptr) -> Int = "sf_remove_regular_file"
+extern "C" fn stat_regular_file(p : Ptr) -> Ptr = "sf_stat_regular_file"
+extern "C" fn remove_regular_file_if_snapshot(p : Ptr, expected : Ptr) -> Int = "sf_remove_regular_file_if_snapshot"
 extern "C" fn close_fd(fd : Int) -> Int = "sf_close"
 extern "C" fn passthrough(list : Ptr) -> Int = "sf_pass"
 extern "C" fn pipe_init() -> Int = "pipe_init"
@@ -255,7 +256,7 @@ fn install_self_heal(w : World, s : State, script : String, envs : Array[String]
   let run_hidden = win_native_path(dir + "stillfail-run-w.exe")
   let update_ps1 = win_native_path(dir + "update.ps1")
   let reg_ps1 = win_native_path(dir + "update.register.ps1")
-  if !put(dir + "install.ps1", text) || !put(update_ps1, win_self_heal_update_ps1(run_dir, envs, task)) { return false }
+  if !put(dir + "install.ps1", text) || !put(update_ps1, win_self_heal_update_ps1(run_dir, with_self_heal_env(envs), task)) { return false }
   if !put(reg_ps1, win_self_heal_register_ps1(app_hidden, run_hidden, update_ps1, run_dir, task, admin)) {
     forget(reg_ps1)
     return false

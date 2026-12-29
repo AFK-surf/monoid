@@ -363,6 +363,14 @@ fn win_self_heal_task_spec(data : String, windows_json : json::JsonValue) -> (St
   (base + " update", yes(windows_json, "admin"))
 }
 
+fn with_self_heal_env(envs : Array[String]) -> Array[String] {
+  let out = ["STILLFAIL_SELF_HEAL=1"]
+  for entry in envs {
+    if !entry.starts_with("STILLFAIL_SELF_HEAL=") { out.push(entry) }
+  }
+  out
+}
+
 fn win_self_heal_update_ps1(run_dir : String, envs : Array[String], task : String) -> String {
   let sb = StringBuilder()
   sb.write_string(ps_bom())

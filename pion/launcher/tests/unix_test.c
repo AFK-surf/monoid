@@ -195,19 +195,42 @@ static void oom_score_test(void) {
 }
 #endif
 
-static void remove_regular_file_test(void) {
-    assert(sf_put("stopped_reg", "", 0) == 0);
-    assert(sf_remove_regular_file("stopped_reg") == 0);
+static void stopped_snapshot_test(void) {
+    assert(sf_stat_regular_file("stopped_missing")[0] == '\0');
+    assert(sf_put("stopped_reg", "old", 3) == 0);
+    struct timespec old_times[2] = {{1577836800, 0}, {1577836800, 0}};
+    assert(utimensat(AT_FDCWD, "stopped_reg", old_times, AT_SYMLINK_NOFOLLOW) == 0);
+    char snap[160];
+    snprintf(snap, sizeof snap, "%s", sf_stat_regular_file("stopped_reg"));
+    assert(snap[0] != '\0');
+    assert(sf_remove_regular_file_if_snapshot("stopped_reg", "") == -1);
+    assert(sf_remove_regular_file_if_snapshot("stopped_reg", "0:0:0:0:0:0") == -1);
+    assert(access("stopped_reg", F_OK) == 0);
+
+    // In-place truncate/rewrite changes mtime/ctime -> snapshot mismatch keeps file.
+    int fd = open("stopped_reg", O_WRONLY | O_TRUNC);
+    assert(fd >= 0 && write(fd, "new", 3) == 3 && close(fd) == 0);
+    assert(sf_remove_regular_file_if_snapshot("stopped_reg", snap) == -1);
+    assert(access("stopped_reg", F_OK) == 0);
+
+    // Matching snapshot deletes the file once; repeat fails.
+    snprintf(snap, sizeof snap, "%s", sf_stat_regular_file("stopped_reg"));
+    assert(snap[0] != '\0');
+    assert(sf_remove_regular_file_if_snapshot("stopped_reg", snap) == 0);
     assert(access("stopped_reg", F_OK) == -1 && errno == ENOENT);
-    assert(sf_remove_regular_file("stopped_reg") == -1);
+    assert(sf_remove_regular_file_if_snapshot("stopped_reg", snap) == -1);
+
+    // Symlink and directory return empty snapshot and are never removed.
     assert(sf_put("stopped_target", "keep", 4) == 0);
     assert(symlink("stopped_target", "stopped_link") == 0);
-    assert(sf_remove_regular_file("stopped_link") == -1);
+    assert(sf_stat_regular_file("stopped_link")[0] == '\0');
+    assert(sf_remove_regular_file_if_snapshot("stopped_link", snap) == -1);
     struct stat st;
     assert(lstat("stopped_link", &st) == 0 && S_ISLNK(st.st_mode));
     assert(lstat("stopped_target", &st) == 0 && S_ISREG(st.st_mode));
     assert(mkdir("stopped_dir", 0700) == 0);
-    assert(sf_remove_regular_file("stopped_dir") == -1);
+    assert(sf_stat_regular_file("stopped_dir")[0] == '\0');
+    assert(sf_remove_regular_file_if_snapshot("stopped_dir", snap) == -1);
     assert(lstat("stopped_dir", &st) == 0 && S_ISDIR(st.st_mode));
     unlink("stopped_link");
     unlink("stopped_target");
@@ -220,7 +243,7 @@ int main(void) {
     assert(sf_kill(-2, 0) == -1 && sf_kill(0, 1) == -1 && sf_kill(1, 1) == -1);
     front_args_test();
     files_test();
-    remove_regular_file_test();
+    stopped_snapshot_test();
     full_socket_path_test();
     socket_test();
     capture_test();

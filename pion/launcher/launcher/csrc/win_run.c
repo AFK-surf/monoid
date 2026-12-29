@@ -121,16 +121,45 @@ int sf_remove(const char *name) {
     free(path);
     return ok ? 0 : -1;
 }
-int sf_remove_regular_file(const char *name) {
+const char *sf_stat_regular_file(const char *name) {
+    static char buf[160];
+    wchar_t *path = wide(name);
+    if (!path)
+        return "";
+    DWORD attrs = GetFileAttributesW(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        free(path);
+        return "";
+    }
+    HANDLE h = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    free(path);
+    if (h == INVALID_HANDLE_VALUE)
+        return "";
+    BY_HANDLE_FILE_INFORMATION info;
+    BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok || (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        return "";
+    snprintf(buf, sizeof buf, "%lu:%lu:%lu:%lu:%lu",
+             (unsigned long)info.dwVolumeSerialNumber,
+             (unsigned long)info.nFileIndexHigh,
+             (unsigned long)info.nFileIndexLow,
+             (unsigned long)info.ftLastWriteTime.dwHighDateTime,
+             (unsigned long)info.ftLastWriteTime.dwLowDateTime);
+    return buf;
+}
+int sf_remove_regular_file_if_snapshot(const char *name, const char *expected) {
+    if (!name || !expected || !expected[0])
+        return -1;
+    const char *cur = sf_stat_regular_file(name);
+    if (!cur[0] || strcmp(cur, expected) != 0)
+        return -1;
     wchar_t *path = wide(name);
     if (!path)
         return -1;
-    DWORD attrs = GetFileAttributesW(path);
-    int ok = 0;
-    if (attrs != INVALID_FILE_ATTRIBUTES &&
-        !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
-        ok = DeleteFileW(path) != 0;
-    }
+    int ok = DeleteFileW(path) != 0;
     free(path);
     return ok ? 0 : -1;
 }

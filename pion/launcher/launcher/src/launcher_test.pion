@@ -1218,7 +1218,7 @@ test "watch_mesh without a front enforces guards, exponential backoff, cap, stab
   debug_assert(unsafe { rotation_rmdir(base.as_cstr()) } == 0, "rmdir base")
 }
 
-test "cleared_stopped removes only a regular stopped file once taken past stable" (w : World) {
+test "cleared_stopped removes only an unchanged boot-time regular stopped file once taken past stable" (w : World) {
   let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-stopped-" + unsafe { pid() }.to_string()
   let stopped = base + "/stopped"
   let target = base + "/target"
@@ -1226,37 +1226,67 @@ test "cleared_stopped removes only a regular stopped file once taken past stable
   let f = fixture()
   let cfg = Config::{ ..f.c, data : base, run : base + "/" }
   let tm = Times::{ ..f.times, stable : 60000L }
-  let rm_reg = fn(p : String) -> Unit { let _ = unsafe { remove_regular_file(p.as_cstr()) } }
+  let rm_snap = fn(p : String, snap : String) -> Unit { let _ = unsafe { remove_regular_file_if_snapshot(p.as_cstr(), snap.as_cstr()) } }
 
-  // Regular file: ignored until taken, not ending, not stopping, and past ready + stable; cleared once.
+  // 1) Absent at boot, created before stable without stopping signal: kept across stable.
+  let s_new = initial(cfg, f.ports, tm, "", never)
+  debug_assert(s_new.boot_stopped_snap == "" && s_new.cleared_stopped, "absent stopped marks cleared at boot")
+  debug_assert(put(stopped, ""), "create stopped after boot")
+  let a_new = child(41, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a_new.ready = 1000L
+  a_new.taken = true
+  s_new.current = a_new
+  debug_assert(!clear_stopped_with(s_new, 61000L, rm_snap) && fs_exists(w, stopped), "stopped created after boot must survive stable")
+  forget(stopped)
+
+  // 2) Present at boot, truncated/rewritten before stable: snapshot mismatch preserves stopped.
+  debug_assert(put(stopped, ""), "create old stopped")
+  if !win {
+    let (trc, _) = probe(["/usr/bin/touch", "-t", "202001010000.00", stopped], 5000, false)
+    debug_assert(trc == 0, "backdate stopped mtime")
+  }
+  let s_mod = initial(cfg, f.ports, tm, "", never)
+  debug_assert(s_mod.boot_stopped_snap != "" && !s_mod.cleared_stopped, "present stopped captured at boot")
+  debug_assert(put(stopped, "rewritten"), "rewrite stopped before stable")
+  let a_mod = child(45, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a_mod.ready = 1000L
+  a_mod.taken = true
+  s_mod.current = a_mod
+  debug_assert(clear_stopped_with(s_mod, 61000L, rm_snap) && s_mod.cleared_stopped, "rewritten attempt flips flag once")
+  debug_assert(fs_exists(w, stopped), "rewritten stopped must survive stable")
+  forget(stopped)
+
+  // 3) Present at boot and untouched: ignored until taken, not ending, not stopping, and past ready + stable; cleared once.
   debug_assert(put(stopped, ""), "create stopped file")
   let s = initial(cfg, f.ports, tm, "", never)
+  debug_assert(s.boot_stopped_snap != "" && !s.cleared_stopped, "boot snapshot captured")
   let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
   a.ready = 1000L
   s.current = a
-  debug_assert(!clear_stopped_with(s, 61000L, rm_reg) && !s.cleared_stopped && fs_exists(w, stopped), "untaken must not clear")
+  debug_assert(!clear_stopped_with(s, 61000L, rm_snap) && !s.cleared_stopped && fs_exists(w, stopped), "untaken must not clear")
   a.taken = true
-  debug_assert(!clear_stopped_with(s, 60999L, rm_reg) && !s.cleared_stopped && fs_exists(w, stopped), "before stable must not clear")
+  debug_assert(!clear_stopped_with(s, 60999L, rm_snap) && !s.cleared_stopped && fs_exists(w, stopped), "before stable must not clear")
   a.ending = true
-  debug_assert(!clear_stopped_with(s, 61000L, rm_reg) && !s.cleared_stopped && fs_exists(w, stopped), "ending must not clear")
+  debug_assert(!clear_stopped_with(s, 61000L, rm_snap) && !s.cleared_stopped && fs_exists(w, stopped), "ending must not clear")
   a.ending = false
   s.stopping = true
-  debug_assert(!clear_stopped_with(s, 61000L, rm_reg) && !s.cleared_stopped && fs_exists(w, stopped), "stopping must not clear")
+  debug_assert(!clear_stopped_with(s, 61000L, rm_snap) && !s.cleared_stopped && fs_exists(w, stopped), "stopping must not clear")
   s.stopping = false
-  debug_assert(clear_stopped_with(s, 61000L, rm_reg) && s.cleared_stopped && !fs_exists(w, stopped), "stable removes regular stopped")
+  debug_assert(clear_stopped_with(s, 61000L, rm_snap) && s.cleared_stopped && !fs_exists(w, stopped), "stable removes unchanged regular stopped")
   // Recreated after stable (e.g. next desktop stop): never cleared again by this launcher instance.
   debug_assert(put(stopped, ""), "recreate stopped file")
-  debug_assert(!clear_stopped_with(s, 99000L, rm_reg) && fs_exists(w, stopped), "cleared_stopped runs at most once")
+  debug_assert(!clear_stopped_with(s, 99000L, rm_snap) && fs_exists(w, stopped), "cleared_stopped runs at most once")
   forget(stopped)
 
-  // Directory named stopped: left untouched.
+  // Directory named stopped: left untouched and marked cleared at boot.
   debug_assert(fs_mkdir_p(w, stopped), "mkdir stopped dir")
   let s_dir = initial(cfg, f.ports, tm, "", never)
+  debug_assert(s_dir.boot_stopped_snap == "" && s_dir.cleared_stopped, "dir stopped ignored at boot")
   let a_dir = child(43, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
   a_dir.ready = 1000L
   a_dir.taken = true
   s_dir.current = a_dir
-  debug_assert(clear_stopped_with(s_dir, 61000L, rm_reg) && s_dir.cleared_stopped, "dir attempt flips flag")
+  debug_assert(!clear_stopped_with(s_dir, 61000L, rm_snap), "dir stopped never cleared")
   debug_assert(unsafe { rotation_rmdir(stopped.as_cstr()) } == 0, "directory stopped stayed intact")
 
   // Symlink named stopped: neither link nor target removed.
@@ -1265,11 +1295,12 @@ test "cleared_stopped removes only a regular stopped file once taken past stable
     let (ln_rc, _) = probe(["/bin/ln", "-s", target, stopped], 5000, false)
     debug_assert(ln_rc == 0, "create stopped symlink")
     let s_lnk = initial(cfg, f.ports, tm, "", never)
+    debug_assert(s_lnk.boot_stopped_snap == "" && s_lnk.cleared_stopped, "symlink stopped ignored at boot")
     let a_lnk = child(44, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
     a_lnk.ready = 1000L
     a_lnk.taken = true
     s_lnk.current = a_lnk
-    debug_assert(clear_stopped_with(s_lnk, 61000L, rm_reg) && s_lnk.cleared_stopped, "symlink attempt flips flag")
+    debug_assert(!clear_stopped_with(s_lnk, 61000L, rm_snap), "symlink stopped never cleared")
     debug_assert(fs_exists(w, stopped) && read(w, target) == "keep", "symlink and target stayed intact")
     forget(stopped)
     forget(target)

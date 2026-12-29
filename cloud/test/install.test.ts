@@ -1421,7 +1421,7 @@ test("prune_node removes only legacy v[0-9]* runtime dirs and always preserves n
   }
 });
 
-test("manual install removes regular non-symlink stopped sentinel while background run_id preserves it", () => {
+test("manual install removes regular non-symlink stopped sentinel while background run_id and self-heal preserve it", () => {
   const script = installScript("https://ember.test", "stable", "en");
   const block = /rm -f "\$data\/uninstalled"\n(if \[ -z "\$run_id" \][\s\S]*?\nfi)/.exec(script)?.[1];
   assert.ok(block, "stopped cleanup block found");
@@ -1430,32 +1430,54 @@ test("manual install removes regular non-symlink stopped sentinel while backgrou
   mkdirSync(decoy, { recursive: true });
   writeFileSync(join(decoy, "stopped"), "decoy");
   try {
-    const runCase = (name: string, runId: string, setup: (data: string) => void) => {
+    const runCase = (name: string, runId: string, selfHeal: string, setup: (data: string) => void) => {
       const data = join(root, name);
       mkdirSync(data, { recursive: true });
       setup(data);
+      const env: Record<string, string> = { HOME: root, PATH: "/usr/bin:/bin", STILLFAIL_DATA: decoy };
+      if (selfHeal) env.STILLFAIL_SELF_HEAL = selfHeal;
       const res = spawnSync("/bin/sh", ["-c", `set -eu\ndata='${data}'\nrun_id='${runId}'\n${block}\n`], {
-        env: { HOME: root, PATH: "/usr/bin:/bin", STILLFAIL_DATA: decoy } as unknown as NodeJS.ProcessEnv,
+        env: env as unknown as NodeJS.ProcessEnv,
         encoding: "utf8",
       });
       assert.equal(res.status, 0, `${name}: ${res.stderr}`);
       return data;
     };
 
-    const manualFile = runCase("manual-file", "", (d) => writeFileSync(join(d, "stopped"), ""));
+    const manualFile = runCase("manual-file", "", "", (d) => writeFileSync(join(d, "stopped"), ""));
     assert.equal(existsSync(join(manualFile, "stopped")), false, "manual install removes regular stopped");
 
-    const manualDir = runCase("manual-dir", "", (d) => mkdirSync(join(d, "stopped")));
+    const manualDir = runCase("manual-dir", "", "", (d) => mkdirSync(join(d, "stopped")));
     assert.equal(lstatSync(join(manualDir, "stopped")).isDirectory(), true, "manual install preserves stopped directory");
 
     const target = join(root, "symlink-target");
     writeFileSync(target, "keep");
-    const manualLink = runCase("manual-link", "", (d) => symlinkSync(target, join(d, "stopped")));
+    const manualLink = runCase("manual-link", "", "", (d) => symlinkSync(target, join(d, "stopped")));
     assert.equal(lstatSync(join(manualLink, "stopped")).isSymbolicLink(), true, "manual install preserves stopped symlink");
     assert.equal(readFileSync(target, "utf8"), "keep", "manual install preserves symlink target");
 
-    const bgFile = runCase("bg-file", "12345", (d) => writeFileSync(join(d, "stopped"), ""));
+    const bgFile = runCase("bg-file", "12345", "", (d) => writeFileSync(join(d, "stopped"), ""));
     assert.equal(existsSync(join(bgFile, "stopped")), true, "background update preserves stopped");
+
+    const healFile = runCase("heal-file", "", "1", (d) => writeFileSync(join(d, "stopped"), ""));
+    assert.equal(existsSync(join(healFile, "stopped")), true, "self-heal install preserves stopped");
+
+    if (typeof process.getuid === "function" && process.getuid() !== 0) {
+      const roDir = join(root, "ro-dir");
+      mkdirSync(roDir, { recursive: true });
+      writeFileSync(join(roDir, "stopped"), "");
+      chmodSync(roDir, 0o555);
+      try {
+        const res = spawnSync("/bin/sh", ["-c", `set -eu\ndata='${roDir}'\nrun_id=''\n${block}\n`], {
+          env: { HOME: root, PATH: "/usr/bin:/bin", STILLFAIL_DATA: decoy } as unknown as NodeJS.ProcessEnv,
+          encoding: "utf8",
+        });
+        assert.equal(res.status, 0, `ro-dir must not abort under set -eu: ${res.stderr}`);
+        assert.equal(existsSync(join(roDir, "stopped")), true, "ro-dir stopped remains when unlink fails");
+      } finally {
+        chmodSync(roDir, 0o755);
+      }
+    }
 
     assert.equal(readFileSync(join(decoy, "stopped"), "utf8"), "decoy", "decoy STILLFAIL_DATA untouched");
   } finally {
