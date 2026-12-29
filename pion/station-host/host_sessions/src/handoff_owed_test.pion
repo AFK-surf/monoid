@@ -220,8 +220,29 @@ fn ho_owed(db : sql_db::Db, waiting_only~ : Bool = false) -> String {
   match handoff_owed(db, "s-1", waiting_only~) { Ok(list) => ho_told(list); Err(e) => "error: " + e }
 }
 
+fn ho_reset_story(db : sql_db::Db, has_tbl : Map[String, Bool]) -> Unit {
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for tbl in ["deliveries", "letter_deliveries", "letters", "turns", "entries", "thread_state", "thread_people", "sidebar_said", "station_notices", "notices_rest", "cut_off_let_be", "handed_over", "card_choices", "turn_sync_seq", "usage_chat_dirty", "usage_chat_dirty_scope", "latest_thread_change_ids"] {
+      if has_tbl.contains(tbl) && t.first("SELECT 1 FROM " + tbl + " LIMIT 1", [])?.is_some() {
+        let _ = t.run("DELETE FROM " + tbl, [])?
+      }
+    }
+    let _ = t.run("UPDATE sessions SET runtime_session_id=NULL WHERE key='s-1' AND runtime_session_id IS NOT NULL", [])?
+    let _ = t.run("UPDATE thread_sessions SET left_at=NULL WHERE session='s-1' AND left_at IS NOT NULL", [])?
+    Ok(())
+  })
+  debug_assert(res.is_ok(), "ho_reset_story")
+}
+
 test "handoff_owed: what was given and is not settled goes along, with what waits, and nothing that was answered or put to rest" (w : World) {
   station_sys::set_world(w)
+  let (story_dir, story_store) = ho_store("story")
+  let story_tbls : Map[String, Bool] = Map::new()
+  match story_store.db.all("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('deliveries','letter_deliveries','letters','turns','entries','thread_state','thread_people','sidebar_said','station_notices','notices_rest','cut_off_let_be','handed_over','card_choices','turn_sync_seq','usage_chat_dirty','usage_chat_dirty_scope','latest_thread_change_ids')", []) {
+    Ok(rs) => { for r in rs { story_tbls.set(text_column(r, "name"), true) } }
+    Err(e) => panic("ho tables: " + e.message)
+  }
+  let mut story_uses = 0
   for row in [
     // (the turn that is handed on is open still)
     ("1 (", "1"),
@@ -420,13 +441,14 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     ("1 old( says slips 2 read )silent", "2"),
     ("1 old( )done 2 old( )failed 3", "2 3"),
   ] {
-    let (dir, store) = ho_store("story")
-    ho_happens(store.db, wt_test_owner(dir), row.0)
-    let got = ho_owed(store.db)
+    if story_uses > 0 { ho_reset_story(story_store.db, story_tbls) }
+    story_uses += 1
+    ho_happens(story_store.db, wt_test_owner(story_dir), row.0)
+    let got = ho_owed(story_store.db)
     debug_assert(got == row.1, row.0 + ": owed " + got + ", wanted " + row.1)
-    store.close()
-    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
+  story_store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(story_dir)
   // (a store that could not gain the counts as it was opened, and no turn began since: all goes by when, and by how its turns ended)
   for row in [("1 old( )done 2 old( 3 read )failed 4", "2 3 4"), ("1 old( )failed 2b old( says )silent", "1"), ("1 old( )waits", "1"), ("1 old( )failed 2 stop 3", "3"), ("1 old( )cut old=dismissed 2", "2"), ("1 old( )cut old=dismissed old(resume )failed", "1")] {
     let (dir, store) = ho_store("without")
@@ -548,11 +570,12 @@ fn ho_unnoted(db : sql_db::Db) -> () -> Unit {
 
 test "handoff_owed: what a turn read since it said that it is done is known from what it had before, however late it is heard to read it" (w : World) {
   // ("refused": the store takes no note of it at first. "says": it says once more that it is done)
+  let pool = co_pool_new(w, "ho-done")
   for runtime in ["claude", "codex", "agy"] { for heard in ["written, read", "read, written", "read, says, written", "refused, read", "refused, says, read"] { for notice in [false, true] {
     // (one of Claude Code says what it read of what it said was written. A notice alone is always taken)
     if runtime == "claude" && heard.starts_with("read") || notice && heard.starts_with("refused") { continue }
     let at = runtime + ", " + heard + (if notice { ", a notice: " } else { ": " })
-    let (engine, db, owner, told) = ar_asked(w, "done " + at, runtime, begins=true)
+    let (_, db, owner, told) = co_pool_asked(pool, w, "done " + at, runtime, begins=true)
     co_put(db, "INSERT INTO deliveries(thread,n,session,delivered_at,turn,turn_seq) VALUES(5,1,?1,1400,'t1',1)", [base_codec::json_str(CO_KEY)])
     let says = fn() -> Unit { let _ = ho_says(db, owner, owner.active[CO_KEY].queue, "t1", "all_done", key=CO_KEY) }
     says()
@@ -578,14 +601,15 @@ test "handoff_owed: what a turn read since it said that it is done is known from
     cac_check(ho_given(db) == "1:t1@1" + read + end && ar_noted(db, owner, 2, notice), at + "in the end: " + ho_given(db))
     let tells = if heard == "refused, says, read" { 0 } else { 1 }
     cac_check(told.length() == before + tells, at + "its apps told " + (told.length() - before).to_string() + " times")
-    engine.close()
   } } }
+  co_pool_close(pool)
 }
 
 test "handoff_owed: a turn had what it began with before it said anything, however late that is heard or noted" (w : World) {
+  let pool = co_pool_new(w, "ho-opening")
   for runtime in ["claude", "codex", "agy"] { for refused in [false, true] {
     let at = runtime + (if refused { ", refused: " } else { ": " })
-    let (engine, db, owner, _) = ar_asked(w, "opening " + at, runtime, begins=true)
+    let (_, db, owner, _) = co_pool_asked(pool, w, "opening " + at, runtime, begins=true)
     co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,1,?1)", [base_codec::json_str(CO_KEY)])
     let begins = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(5), n: base_codec::json_int(1) }] }
     owner.active.set(CO_KEY, Running::{ ..owner.active[CO_KEY], opening: true, pending: Some(begins) })
@@ -598,6 +622,6 @@ test "handoff_owed: a turn had what it began with before it said anything, howev
     // (what it reads after that is told from it as ever)
     let _ = ar_writes(w, db, owner, 2, false, at)
     cac_check(ar_says(db, owner, false) && ar_says(db, owner, true) && ho_given(db) == "1:t1@1 2:t1@" + (if runtime == "agy" { "4" } else { "3" }) + " end 2", at + "it reads another: " + ho_given(db))
-    engine.close()
   } }
+  co_pool_close(pool)
 }
