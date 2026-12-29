@@ -196,7 +196,7 @@ fn vault_edit_nested(h : VaultHeldEdit, field : String, outer : String, f : (Arr
     return
   }
   let next = f(had.copy())
-  if base_codec::json_stringify(base_codec::json_obj(next)) == base_codec::json_stringify(base_codec::json_obj(had)) {
+  if base_codec::json_stringify_equal(base_codec::json_obj(next), base_codec::json_obj(had)) {
     return
   }
   if next.length() == 0 {

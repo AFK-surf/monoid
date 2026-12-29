@@ -209,6 +209,12 @@
 //    its row themselves. So too each of the call's params it is waited for by (`("<param>", …)` in what follows the
 //    names, or in a `let` that names): one `is_doing_public_param` keeps on that call's row, or the row is never found.
 //
+// 27. No production source under `packages/` (`*_test.pion` and the test drivers in `GATE_DRIVERS` aside) compares the
+//    result of `json_stringify(...)` (with optional `base_codec::` prefix) with `==` or `!=` on either side: held to
+//    `R27_JSON_STRINGIFY_EQ_MOST` exactly (more fails, and fewer or none fails until its entry falls or goes). Use the
+//    avoids full-string serialization: use `base_codec::json_stringify_equal` or
+//    `base_codec::json_matches_canonical` instead.
+//
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
 import fs from "node:fs";
@@ -491,6 +497,9 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/sync/src/cc_jobs_kept.pion#list": 1,
   "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
 };
+// Rule 27: the most `json_stringify(...)` equality/inequality comparisons (`==` / `!=`) each file may hold, which only
+// fall (zero allowed on `main`).
+const R27_JSON_STRINGIFY_EQ_MOST = {};
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
 const R18_CONTROLS = [
@@ -3299,6 +3308,219 @@ function checkTableGeneration(files, read, most = R23_TABLE_GEN_MOST) {
 /// table in lower case, `*` where a value names it or its `INSERT INTO` is outside this chain.
 const UNGUARDED_UPSERTS = new Map();
 
+/// Rule 27: `json_stringify(...)` calls (with optional `base_codec::` prefix) adjacent to `==` or `!=`.
+const R27_JSON_STRINGIFY_CALL = /(?<![A-Za-z0-9_])(?:base_codec\s*::\s*)?json_stringify\s*\(/g;
+const R27_GROUP_KEYWORDS = new Set(["if", "else", "return", "match", "while", "in"]);
+
+/// Rule 27: strip comments, raw lines, char literals, and string body characters while preserving `"` quotes and
+/// `\{` / `}` interpolation boundaries so `"p\{json_stringify(x)}" == raw` stays bounded inside `{...}` while
+/// `"a\{json_stringify(x) == y}b"` still exposes its comparison.
+function r27Strip(text) {
+  const n = text.length;
+  const out = [];
+  const blankRange = (from, to) => {
+    for (let j = from; j < to; j++) out.push(text[j] === "\n" ? "\n" : " ");
+  };
+  let i = 0;
+  let lineStart = true;
+  if (text.startsWith("#!") && !text.startsWith("#![")) {
+    const end = text.indexOf("\n");
+    const stop = end < 0 ? n : end;
+    blankRange(0, stop);
+    i = stop;
+  }
+  const interpDepths = [];
+  const readString = () => {
+    out.push('"');
+    i++;
+    while (i < n) {
+      const ch = text[i];
+      if (ch === '"') {
+        out.push('"');
+        i++;
+        return;
+      }
+      if (ch === "\n") {
+        out.push("\n");
+        i++;
+        return;
+      }
+      if (ch === "\\" && i + 1 < n) {
+        if (text[i + 1] === "{") {
+          out.push(" ", "{");
+          i += 2;
+          interpDepths.push(0);
+          return;
+        }
+        blankRange(i, i + 2);
+        i += 2;
+        continue;
+      }
+      out.push(" ");
+      i++;
+    }
+  };
+  while (i < n) {
+    const ch = text[i];
+    const nx = text[i + 1];
+    if (ch === "/" && nx === "/") {
+      const end = text.indexOf("\n", i);
+      const stop = end < 0 ? n : end;
+      blankRange(i, stop);
+      i = stop;
+      continue;
+    }
+    if (lineStart && (ch === " " || ch === "\t")) {
+      out.push(ch);
+      i++;
+      continue;
+    }
+    if (lineStart && ch === "#" && nx === "|") {
+      const end = text.indexOf("\n", i);
+      const stop = end < 0 ? n : end;
+      blankRange(i, stop);
+      i = stop;
+      lineStart = false;
+      continue;
+    }
+    if (ch === '"') {
+      readString();
+      lineStart = false;
+      continue;
+    }
+    if (ch === "'" || (ch === "b" && nx === "'")) {
+      const start = i;
+      i += ch === "b" ? 2 : 1;
+      while (i < n && text[i] !== "'" && text[i] !== "\n") {
+        i += text[i] === "\\" && i + 1 < n ? 2 : 1;
+      }
+      if (i < n && text[i] === "'") i++;
+      blankRange(start, i);
+      lineStart = false;
+      continue;
+    }
+    if (interpDepths.length > 0) {
+      if (ch === "{") {
+        interpDepths[interpDepths.length - 1]++;
+        out.push("{");
+        i++;
+        lineStart = false;
+        continue;
+      }
+      if (ch === "}") {
+        if (interpDepths[interpDepths.length - 1] > 0) {
+          interpDepths[interpDepths.length - 1]--;
+          out.push("}");
+          i++;
+          lineStart = false;
+          continue;
+        }
+        interpDepths.pop();
+        out.push("}");
+        readString();
+        lineStart = false;
+        continue;
+      }
+    }
+    out.push(ch);
+    lineStart = ch === "\n";
+    i++;
+  }
+  return out.join("");
+}
+
+/// Rule 27: the lines of `text` whose full `json_stringify(...)` operand is directly compared with `==` or `!=` on
+/// either side, scanned with balanced parentheses after stripping comments and non-interpolated string contents while
+/// keeping `"` and `\{`/`}` boundaries.
+function jsonStringifyEqCalls(text) {
+  const code = r27Strip(text);
+  const n = code.length;
+  const out = [];
+  for (const m of code.matchAll(R27_JSON_STRINGIFY_CALL)) {
+    const start = m.index;
+    let prev = start - 1;
+    while (prev >= 0 && /\s/.test(code[prev])) prev--;
+    // Skip function declarations (`fn json_stringify(...)`), method calls (`.json_stringify`), and other qualifiers
+    // (`other::json_stringify`).
+    if (prev >= 1 && code.slice(prev - 1, prev + 1) === "fn" && (prev < 2 || !/[A-Za-z0-9_]/.test(code[prev - 2]))) {
+      continue;
+    }
+    if (prev >= 0 && (code[prev] === "." || (code[prev] === ":" && prev >= 1 && code[prev - 1] === ":"))) {
+      continue;
+    }
+    let p = start + m[0].length - 1;
+    let depth = 0;
+    while (p < n) {
+      if (code[p] === "(") depth++;
+      else if (code[p] === ")") {
+        depth--;
+        if (depth === 0) break;
+      }
+      p++;
+    }
+    if (depth !== 0) continue;
+    let exprStart = start;
+    let exprEnd = p + 1;
+    // Unwrap balanced outer grouping parentheses, skipping calls like `foo(json_stringify(x))`.
+    while (true) {
+      let gl = exprStart - 1;
+      while (gl >= 0 && /\s/.test(code[gl])) gl--;
+      let gr = exprEnd;
+      while (gr < n && /\s/.test(code[gr])) gr++;
+      if (gl < 0 || code[gl] !== "(" || gr >= n || code[gr] !== ")") break;
+      let bl = gl - 1;
+      while (bl >= 0 && /\s/.test(code[bl])) bl--;
+      if (bl >= 0 && /[A-Za-z0-9_\]\)]/.test(code[bl])) {
+        let ws = bl;
+        while (ws >= 0 && /[A-Za-z0-9_]/.test(code[ws])) ws--;
+        if (!R27_GROUP_KEYWORDS.has(code.slice(ws + 1, bl + 1))) break;
+      }
+      exprStart = gl;
+      exprEnd = gr + 1;
+    }
+    let l = exprStart - 1;
+    while (l >= 0 && /\s/.test(code[l])) l--;
+    let r = exprEnd;
+    while (r < n && /\s/.test(code[r])) r++;
+    const leftOp = l >= 1 && (code.slice(l - 1, l + 1) === "==" || code.slice(l - 1, l + 1) === "!=")
+      && (l < 2 || (code[l - 2] !== "=" && code[l - 2] !== "!"));
+    const rightOp = r + 1 < n && (code.slice(r, r + 2) === "==" || code.slice(r, r + 2) === "!=")
+      && (r + 2 >= n || code[r + 2] !== "=");
+    const contLeft = l >= 0 && (/[.+\-*/%]/.test(code[l]) || (code[l] === ":" && l >= 1 && code[l - 1] === ":"));
+    const contRight = r < n && (/[.\[(+\-*/%]/.test(code[r]) || (code[r] === ":" && r + 1 < n && code[r + 1] === ":"));
+    if ((leftOp && !contRight) || (rightOp && !contLeft)) {
+      out.push(code.slice(0, start).split("\n").length);
+    }
+  }
+  return out;
+}
+
+/// Rule 27: each file of `files` (read by `read`) comparing `json_stringify(...)` with `==` or `!=` other than `most`
+/// says (more, or fewer: held exactly, so it only falls), and a `most` that is no count above 0.
+function checkJsonStringifyEq(files, read, most = R27_JSON_STRINGIFY_EQ_MOST) {
+  const errors = [];
+  for (const [k, v] of Object.entries(most)) {
+    if (!Number.isInteger(v) || v <= 0) errors.push(`rule 27: R27_JSON_STRINGIFY_EQ_MOST's \`${k}\` is ${v}, not a count above 0 (delete an entry at 0)`);
+  }
+  const held = new Map();
+  for (const rel of sqlSources(files)) {
+    const lines = jsonStringifyEqCalls(read(rel));
+    if (lines.length === 0) continue;
+    held.set(rel, lines.length);
+    const cap = Object.hasOwn(most, rel) ? most[rel] : 0;
+    if (lines.length > cap) errors.push(`rule 27: ${rel}:${lines.join(",")}: ${lines.length} json_stringify equality comparison(s), ${!Number.isInteger(cap) || cap <= 0 ? "none" : `at most ${cap}`} allowed (R27_JSON_STRINGIFY_EQ_MOST, which only falls): use base_codec::json_stringify_equal or base_codec::json_matches_canonical instead`);
+  }
+  for (const [k, cap] of Object.entries(most)) {
+    if (!Number.isInteger(cap) || cap <= 0) continue;
+    const actual = held.get(k) ?? 0;
+    if (actual >= cap) continue;
+    errors.push(actual === 0
+      ? `rule 27: R27_JSON_STRINGIFY_EQ_MOST's \`${k}\` allows ${cap} and it has no json_stringify equality comparison (or is gone): delete its entry, so none comes back`
+      : `rule 27: R27_JSON_STRINGIFY_EQ_MOST's \`${k}\` allows ${cap} and it has ${actual}: lower it to ${actual}, so none comes back`);
+  }
+  return errors;
+}
+
 const R25_DRIVER = "packages/sql_native/src/sql_native.pion";
 const R25_MANIFEST = "packages/sql_native/pion.toml";
 const R25_ENGINE = {
@@ -4462,6 +4684,79 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(engine(toml, driver + "\n// PRAGMA mmap_size = 1;\n", lock) === "", "rule 25: a comment sets no PRAGMA");
     assert(engine(toml, driver, lock.replace(/version = .*/, 'version = "9.9.9"')) === "sqlite", "rule 25: another SQLite version fails");
   }
+  // Rule 27: json_stringify(...) equality/inequality comparisons held to R27_JSON_STRINGIFY_EQ_MOST exactly.
+  {
+    const rel = "packages/sync/src/x.pion";
+    const one = (text, most = {}, files = [rel]) => checkJsonStringifyEq(files, () => text, most);
+    const sample = [
+      'if base_codec::json_stringify(self.garden_suggests_shown(ws)) != before { }',
+      'let ok = raw == json_stringify(obj)',
+      'let same = base_codec::json_stringify(a) == base_codec::json_stringify(b)',
+      'let ml = base_codec::json_stringify(f(x)) // comment before op',
+      '  != "null"',
+      'let s = "a\\{json_stringify(x) == y}b"',
+      'let g1 = (json_stringify(x)) == raw',
+      'let g2 = raw == (base_codec::json_stringify(x))',
+      'let g3 = ((json_stringify(x))) != raw',
+      'let g4 = "a\\{y == json_stringify(x)}b"',
+      'if (json_stringify(x) == raw) { }',
+      'let a1 = [json_stringify(x) == raw]',
+      'let s1 = S::{ flag: json_stringify(x) == raw }',
+      'let i3 = "p\\{if (json_stringify(x) == raw) { 1 } else { 2 }}"',
+    ].join("\n") + "\n";
+    assert(jsonStringifyEqCalls(sample).join() === "1,2,3,3,4,6,7,8,9,10,11,12,13,14", `rule 27: found lines ${jsonStringifyEqCalls(sample).join()}`);
+    const clean = [
+      '// base_codec::json_stringify(a) == b',
+      '/// json_stringify(a) != b',
+      'let s = "json_stringify(a) == b"',
+      'let r =',
+      '  #|json_stringify(a) == b',
+      'fn json_stringify(x : Json) -> String { "" }',
+      'let a = base_codec::json_stringify(x)',
+      'let b = json_stringify(x).length() == 0',
+      'let b2 = 0 == json_stringify(x).length()',
+      'let c = json_stringify(x) + "1" == "2"',
+      'let c2 = "2" == json_stringify(x) + "1"',
+      'let c3 = "a" + json_stringify(x) == raw',
+      'let c4 = raw == "a" + json_stringify(x)',
+      'let c5 = raw == json_stringify(x)[0]',
+      'let c6 = raw == json_stringify(x)(arg)',
+      'let c7 = raw == json_stringify(x)::sub',
+      'let c8 = raw == json_stringify(x) - "!"',
+      'let c9 = raw == json_stringify(x) * 2',
+      'let c10 = raw == json_stringify(x) / 2',
+      'let c11 = raw == json_stringify(x) % 2',
+      'let d = my_json_stringify(x) == y',
+      'let e = foo::other(x) == json_stringify_equal(a, b)',
+      'let m1 = obj.json_stringify(x) == raw',
+      'let m2 = raw == obj.json_stringify(x)',
+      'let q1 = other::json_stringify(x) == raw',
+      'let q2 = raw == other::json_stringify(x)',
+      'let w1 = foo(json_stringify(x)) == raw',
+      'let w2 = raw == foo(json_stringify(x))',
+      'let i1 = "p\\{json_stringify(x)}" == raw',
+      'let i2 = raw == "p\\{json_stringify(x)}"',
+      'let g5 = raw == (json_stringify(x)).length()',
+      'let g6 = "a" + (json_stringify(x)) == raw',
+    ].join("\n") + "\n";
+    assert(jsonStringifyEqCalls(clean).length === 0, `rule 27: unexpected hits ${jsonStringifyEqCalls(clean).join()}`);
+    const unlisted = one(sample);
+    assert(unlisted.length === 1 && unlisted[0].includes(`${rel}:1,2,3,3,4,6,7,8,9,10,11,12,13,14`) && unlisted[0].includes("none allowed") && unlisted[0].includes("json_stringify_equal"), "rule 27: unlisted file fails with lines and guidance");
+    assert(one(sample, { [rel]: 14 }).length === 0, "rule 27: at its cap exactly passes");
+    assert(one(sample, { [rel]: 13 })[0]?.includes("at most 13"), "rule 27: past its cap fails");
+    assert(one(sample, { [rel]: 15 })[0]?.includes("lower it to 14"), "rule 27: cap above actual fails with lower it to");
+    assert(one(clean, { [rel]: 1 })[0]?.includes("delete its entry"), "rule 27: cleared entry fails with delete its entry");
+    assert(one(sample, { [rel]: 1 }, [])[0]?.includes("delete its entry"), "rule 27: gone file entry fails with delete its entry");
+    assert(one(clean, { a: 0 }).length === 1 && one(clean, { a: -1 }).length === 1 && one(clean, { a: 1.5 }).length === 1, "rule 27: non-positive or non-integer cap fails");
+    assert(one(sample, {}, ["packages/sync/src/x_test.pion", "packages/core_gate/src/g.pion"]).length === 0, "rule 27: tests and core_gate are not read");
+    assert(one(sample, { ["__proto__"]: 9 }).filter((e) => e.includes(`${rel}:1,2,3,3,4,6,7,8,9,10,11,12,13,14`)).length === 1, "rule 27: prototype key is no cap");
+    assert(checkJsonStringifyEq(["constructor"], () => sample, {})[0]?.includes("constructor:1,2,3,3,4,6,7,8,9,10,11,12,13,14"), "rule 27: file named constructor has no cap");
+    const read = cachedReader(root);
+    const files = productionSources();
+    assert(checkJsonStringifyEq(files, read).length === 0, "rule 27: the sources as they stand pass");
+    const probe = "packages/sync/src/cc_reply_suggest.pion";
+    assert(checkJsonStringifyEq(files, (rel) => rel === probe ? read(rel) + "\nlet _ = base_codec::json_stringify(f(x)) != \"x\"\n" : read(rel)).length === 1, "rule 27: one added json_stringify equality fails");
+  }
   console.log("check-structure self-test: ok");
 }
 
@@ -4530,6 +4825,7 @@ if (process.argv.includes("--self-test")) {
     ...checkTableGeneration(files, read),
     ...checkUnguardedUpserts(files, read),
     ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),
+    ...checkJsonStringifyEq(files, read),
   ];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
@@ -4539,5 +4835,5 @@ if (process.argv.includes("--self-test")) {
   const bus = busTopicCounts(read(PROTOCOL_SRC));
   const honest = honestCoreCounts(files, read);
   const appRt = appRoundtripHits(appProdFiles, appProdRead).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite})`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone, its policy of every write decided and every call the app waits for there put there, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite}), no json_stringify equality past R27_JSON_STRINGIFY_EQ_MOST (${Object.keys(R27_JSON_STRINGIFY_EQ_MOST).length} files, ${Object.values(R27_JSON_STRINGIFY_EQ_MOST).reduce((a, b) => a + b, 0)} calls)`);
 }

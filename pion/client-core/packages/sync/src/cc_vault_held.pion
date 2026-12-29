@@ -568,7 +568,7 @@ fn vault_json_exact_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
     (base_codec::Json::Null, base_codec::Json::Null) => true
     (base_codec::Json::Bool(x), base_codec::Json::Bool(y)) => x == y
     (base_codec::Json::Num(x, rx), base_codec::Json::Num(y, ry)) =>
-    x == y && (rx == ry || base_codec::json_stringify(a) == base_codec::json_stringify(b))
+    x == y && (rx == ry || base_codec::json_stringify_equal(a, b))
     (base_codec::Json::Str(x), base_codec::Json::Str(y)) => x == y
     (base_codec::Json::Arr(xs), base_codec::Json::Arr(ys)) => {
       if xs.length() != ys.length() {

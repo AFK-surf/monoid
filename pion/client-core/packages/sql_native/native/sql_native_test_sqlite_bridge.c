@@ -91,9 +91,22 @@ void sql_native_test_disarm_progress(void) {
     __atomic_store_n(&g_test_progress_calls, 0, __ATOMIC_RELEASE);
 }
 
+static int g_test_fail_qpsg = 0;
+
+void sql_native_test_fail_qpsg(int mode) {
+    __atomic_store_n(&g_test_fail_qpsg, mode, __ATOMIC_RELEASE);
+}
+
 int sf_sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) {
     int rc = sqlite3_open_v2(filename, db, flags, vfs);
-    if (rc == SQLITE_OK) sqlite3_db_config(*db, SQLITE_DBCONFIG_ENABLE_QPSG, 1, (int *)0);
+    if (rc == SQLITE_OK && db != NULL && *db != NULL) {
+        int mode = __atomic_load_n(&g_test_fail_qpsg, __ATOMIC_ACQUIRE);
+        int out = 0;
+        int qrc = mode == 1 ? SQLITE_ERROR : sqlite3_db_config(*db, SQLITE_DBCONFIG_ENABLE_QPSG, 1, &out);
+        if (mode == 2) out = 0;
+        if (qrc != SQLITE_OK) return qrc;
+        if (out != 1) return SQLITE_ERROR;
+    }
     return rc;
 }
 int sf_sqlite3_close_v2(sqlite3 *db) { return sqlite3_close_v2(db); }
