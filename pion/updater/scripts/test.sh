@@ -2428,7 +2428,50 @@ EOF
       [ ! -e "$T23E/case4/sig" ] || { echo "FAIL 4n-2e(4): SIGUSR2 sent after staged base failure" >&2; exit 1; }
       grep -q 'failed computing staged STILLFAIL_UPDATE_BASE before swap' "$T23E/case4/data/run/update.log"
       sa_assert_clean "$T23E/case4/data"
-      echo "E2E 4n-2e PASS: abi=2->abi=4 detached self-heal, post-swap stand_down, missing fallback exit 75, Step 8.5 supersede yield, and staged base failure exit 75 verified"
+
+      # 4n-2e (5): supersede written while compute_post_swap_base(staged) is running is caught by the
+      # subsequent ready/supersede check before swap (rc=0, app untouched, no SIGUSR2, main update.exit preserved).
+      mkdir -p "$T23E/case5/data/app/station" "$T23E/case5/data/run/.stage-r6/stillfail/station" "$T23E/case5/bin"
+      REAL_CKSUM="$(command -v cksum)"
+      cat > "$T23E/case5/bin/cksum" <<EOF
+#!/bin/sh
+printf 'ran\n' > "$T23E/case5/cksum-ran"
+printf '{"run":"9999","at":9999}\n' > "$T23E/case5/data/run/update.started"
+sleep 0.3
+exec "$REAL_CKSUM" "\$@"
+EOF
+      chmod +x "$T23E/case5/bin/cksum"
+      make_fake_rescue "$T23E/case5/data"
+      printf '0.1.100\n' > "$T23E/case5/data/app/VERSION"
+      printf '0.1.101\n' > "$T23E/case5/data/run/.stage-r6/stillfail/VERSION"
+      printf '#!/bin/sh\nexit 0\n' > "$T23E/case5/data/run/.stage-r6/stillfail/station/stillfail-station-pion"
+      chmod +x "$T23E/case5/data/run/.stage-r6/stillfail/station/stillfail-station-pion"
+      printf '#!/bin/sh\nexit 0\n' > "$T23E/case5/fallback.sh"
+      chmod +x "$T23E/case5/fallback.sh"
+      printf '{"run":"1029","at":1029}\n' > "$T23E/case5/data/run/update.started"
+      printf '77\n' > "$T23E/case5/data/run/update.exit"
+      cat > "$T23E/case5/data/run/update.fallback.1029.json" <<EOF
+{"script":"$T23E/case5/fallback.sh","given":[],"version":"0.1.101","at":1029,"run":"1029"}
+EOF
+      start_fake_launcher "$T23E/case5/launcher.c" "$T23E/case5/data" "$T23E/case5/data/run" 2440 "ok" "$T23E/case5/sig"
+      set +e
+      PATH="$T23E/case5/bin:$PATH" "$BIN" station-apply \
+        --data "$T23E/case5/data" --app "$T23E/case5/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" --staged "$T23E/case5/data/run/.stage-r6/stillfail" \
+        --channel stable --run 1029 --handoff-wait-ms 500 --poll-ms 25 \
+        --log "$T23E/case5/data/run/update.log" --write-exit
+      rc2e5=$?
+      set -e
+      sa_cleanup
+      [ "$rc2e5" = "0" ] || { echo "FAIL 4n-2e(5): expected rc=0, got $rc2e5" >&2; cat "$T23E/case5/data/run/update.log" >&2 || true; exit 1; }
+      [ -f "$T23E/case5/cksum-ran" ] || { echo "FAIL 4n-2e(5): wrapped cksum did not run" >&2; exit 1; }
+      [ "$(cat "$T23E/case5/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2e(5): app was swapped after supersede during staged base" >&2; exit 1; }
+      [ ! -e "$T23E/case5/sig" ] || { echo "FAIL 4n-2e(5): SIGUSR2 sent after supersede during staged base" >&2; exit 1; }
+      [ "$(cat "$T23E/case5/data/run/update.exit")" = "77" ] || { echo "FAIL 4n-2e(5): main update.exit was overwritten" >&2; exit 1; }
+      [ "$(cat "$T23E/case5/data/run/update.exit.1029")" = "0" ] || { echo "FAIL 4n-2e(5): update.exit.1029 != 0" >&2; exit 1; }
+      grep -q 'superseded while waiting for pending fallback' "$T23E/case5/data/run/update.log" || grep -q 'superseded before swap' "$T23E/case5/data/run/update.log"
+      sa_assert_clean "$T23E/case5/data"
+      echo "E2E 4n-2e PASS: abi=2->abi=4 detached self-heal, post-swap stand_down, missing fallback exit 75, Step 8.5 supersede yield, staged base failure exit 75, and supersede during staged base verified"
 
       # 4n-3: SHA-256 mismatch fail-closed (no extraction, app untouched, handed archive cleaned)
       T24="$sa_work/e2e-sa-sha"

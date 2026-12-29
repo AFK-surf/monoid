@@ -2558,9 +2558,10 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   }
 
   // 8.5. Under lock before swapping `<app>`, whenever `--write-exit` and `--run` are set, yield if
-  // superseded (cleaning stage and handed archive dir), wait up to 2 s for matching `update.started`
-  // plus a valid pending fallback record (and regular-file archive / staged app-local script), and
-  // compute the post-swap STILLFAIL_UPDATE_BASE on `staged` (same-volume rename preserves inode / ticks).
+  // superseded (cleaning stage and handed archive dir), compute STILLFAIL_UPDATE_BASE on `staged`
+  // before the final ready/supersede checks (same-volume rename preserves inode / ticks), and wait
+  // up to 2 s for matching `update.started` plus a valid pending fallback record (and regular-file
+  // archive / staged app-local script).
   let ps_exe = if is_win { resolve_windows_powershell() } else { "" }
   let mut post_swap_base = ""
   if opts.write_exit && opts.run_id.length() > 0 {
@@ -2573,6 +2574,16 @@ fn cmd_station_apply(args : Array[String]) -> Int {
       cleanup_handed_archive_dir(opts.archive)
       release_install_lock(lk)
       return 0
+    }
+    post_swap_base = compute_post_swap_base(staged, is_win, ps_exe)
+    if post_swap_base.length() == 0 {
+      return fallback_exit(
+        opts,
+        run_dir,
+        stage_root,
+        Some(lk),
+        "failed computing staged STILLFAIL_UPDATE_BASE before swap",
+      )
     }
     let fb_deadline = updater_sys::mono_ms() + PENDING_FALLBACK_WAIT_MS
     let mut ready = has_matching_update_started(run_dir, opts.run_id) &&
@@ -2609,16 +2620,6 @@ fn cmd_station_apply(args : Array[String]) -> Int {
         stage_root,
         Some(lk),
         "pending fallback record or update.started missing before swap",
-      )
-    }
-    post_swap_base = compute_post_swap_base(staged, is_win, ps_exe)
-    if post_swap_base.length() == 0 {
-      return fallback_exit(
-        opts,
-        run_dir,
-        stage_root,
-        Some(lk),
-        "failed computing staged STILLFAIL_UPDATE_BASE before swap",
       )
     }
   }
