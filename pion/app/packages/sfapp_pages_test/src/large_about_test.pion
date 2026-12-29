@@ -480,7 +480,7 @@ test "大屏 一台 station 的记忆 made once, wide, with keyboard and mouse a
     let initial = if scale <= 1.0 {
       [sf::t("web-main.memory.global"), "习惯", "发布流程", "周报", "pdf、xlsx"]
     } else {
-      [sf::t("web-main.memory.global"), "习惯", "发布流程", "周报"]
+      [sf::t("web-main.memory.global"), "习惯", "发布流程"]
     }
     for word in initial {
       if !(collections::arr_iter(own).any(fn(o) { o.contains(word) })) { panic("assertion failed at large_about_test.mbt:457: \{word} not the tree's own at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1), dmath::format_double_shortest(case.2)])}: \{repr_array(collections::arr_map(own, fn(x) { utf16::debug_quote(x) }))}") }
@@ -490,6 +490,7 @@ test "大屏 一台 station 的记忆 made once, wide, with keyboard and mouse a
       made.run_for(ui::move_most_ms)
       let after = tree_words_drawn()
       if !(collections::arr_iter(after).any(fn(o) { o.contains("pdf、xlsx") })) { panic("assertion failed at large_about_test.mbt:463: pdf、xlsx not the tree's own after scroll at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1), dmath::format_double_shortest(case.2)])}: \{repr_array(collections::arr_map(after, fn(x) { utf16::debug_quote(x) }))}") }
+      if !(collections::arr_iter(after).any(fn(o) { o.contains("周报") })) { panic("assertion failed at large_about_test.mbt:463: 周报 not the tree's own after scroll at \{repr_tuple([(case.0).to_string(), dmath::format_double_shortest(case.1), dmath::format_double_shortest(case.2)])}: \{repr_array(collections::arr_map(after, fn(x) { utf16::debug_quote(x) }))}") }
     }
   }
 }

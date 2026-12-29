@@ -380,6 +380,8 @@ pub struct PoolLoginAsk {
   pub egress_lang : Option[String]
   pub egress_expected_ip : Option[String]
   pub browser_engine : Option[String]
+  pub launch_socket : Option[String]
+  pub launch_key : Option[String]
 }
 
 fn pl_only(j : base_codec::Json, keys : Array[String], what : String) -> Result[Unit, String] {
@@ -488,13 +490,26 @@ fn pl_start_of(o : base_codec::Json, what : String, need_seq : Bool) -> Result[P
     Str(eng) if pool_is_browser_engine(eng) => Some(eng)
     _ => return Err(what + ": browser_engine must be chrome or firefox")
   }
-  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns, egress_proxy_url: egress_proxy_url, egress_timezone: egress_timezone, egress_lang: egress_lang, egress_expected_ip: egress_expected_ip, browser_engine: browser_engine })
+  let launch_socket = match pl_get(o, "launch_socket") {
+    Null => None
+    Str(sock) if pool_is_launch_socket(sock) => Some(sock)
+    _ => return Err(what + ": launch_socket must be a valid Unix socket path")
+  }
+  let launch_key = match pl_get(o, "launch_key") {
+    Null => None
+    Str(k) if pl_is_id(k, false) => Some(k)
+    _ => return Err(what + ": launch_key must be an id of at most 128 characters")
+  }
+  if launch_socket.is_some() != launch_key.is_some() {
+    return Err(what + ": launch_socket and launch_key must be provided together")
+  }
+  Ok(PoolLoginAsk::{ id: id, action: "run", runtime: runtime, profile_id: profile_id, enterprise: enterprise, code: code, code_seq: code_seq, egress_source_ip: egress_source_ip, egress_dns: egress_dns, egress_proxy_url: egress_proxy_url, egress_timezone: egress_timezone, egress_lang: egress_lang, egress_expected_ip: egress_expected_ip, browser_engine: browser_engine, launch_socket: launch_socket, launch_key: launch_key })
 }
 
 // `POST /v1/pool/logins`'s body (pool-login.ts `parsePoolLoginStart`).
 pub fn parse_pool_login_start(body : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match body { Obj(_) => (); _ => return Err("a pool login is a JSON object") }
-  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip", "browser_engine"], "pool login")?
+  pl_only(body, ["id", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip", "browser_engine", "launch_socket", "launch_key"], "pool login")?
   pl_start_of(body, "pool login", false)
 }
 
@@ -512,12 +527,12 @@ pub fn parse_pool_login_code(body : base_codec::Json) -> Result[(String, Option[
 // A config's `login` (pool-login.ts `parsePoolLoginDirective`).
 pub fn parse_pool_login_directive(v : base_codec::Json) -> Result[PoolLoginAsk, String] {
   match v { Obj(_) => (); _ => return Err("login must be an object") }
-  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip", "browser_engine"], "login")?
+  pl_only(v, ["id", "action", "runtime", "profile_id", "enterprise", "code", "code_seq", "egress_source_ip", "egress_dns", "egress_proxy_url", "egress_timezone", "egress_lang", "egress_expected_ip", "browser_engine", "launch_socket", "launch_key"], "login")?
   match pl_get(v, "action") {
     Str("cancel") => {
       pl_only(v, ["id", "action"], "login")?
       match pl_get(v, "id") {
-        Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, browser_engine: None })
+        Str(s) if pl_is_id(s, false) => Ok(PoolLoginAsk::{ id: s, action: "cancel", runtime: "", profile_id: "", enterprise: false, code: None, code_seq: None, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, browser_engine: None, launch_socket: None, launch_key: None })
         _ => Err("login: id must be an id of at most 128 characters")
       }
     }
@@ -541,6 +556,8 @@ pub fn pool_login_ask_json(a : PoolLoginAsk) -> base_codec::Json {
   match a.egress_lang { Some(lg) => f.push(("egress_lang", base_codec::json_str(lg))); None => () }
   match a.egress_expected_ip { Some(ip) => f.push(("egress_expected_ip", base_codec::json_str(ip))); None => () }
   match a.browser_engine { Some(eng) => f.push(("browser_engine", base_codec::json_str(eng))); None => () }
+  match a.launch_socket { Some(sock) => f.push(("launch_socket", base_codec::json_str(sock))); None => () }
+  match a.launch_key { Some(k) => f.push(("launch_key", base_codec::json_str(k))); None => () }
   base_codec::json_obj(f)
 }
 

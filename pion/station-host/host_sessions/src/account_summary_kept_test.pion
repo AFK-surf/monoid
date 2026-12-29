@@ -160,10 +160,10 @@ test "account summary tick invalidates immediately on same-connection, other-con
   let after_rb = remoting.summary_status.load(db)
   sched_must(pst_said(after_rb, "a2").starts_with("ok|"), "rollback leaves committed state")
   // Failed read is never kept.
-  jno_must_run(db, "ALTER TABLE profile_status RENAME TO profile_status_away", [])
+  jno_must_run(db, "CREATE TEMP VIEW profile_status AS SELECT * FROM away", [])
   let bad = remoting.summary_status.load(db)
   sched_must(pst_said(bad, "a2") == "-|-" && remoting.summary_status.kept is None, "failed read is not kept")
-  jno_must_run(db, "ALTER TABLE profile_status_away RENAME TO profile_status", [])
+  jno_must_run(db, "DROP VIEW temp.profile_status", [])
   sched_must(pst_said(remoting.summary_status.load(db), "a2").starts_with("ok|"), "read recovers once table returns")
   other.close()
   remoting.close()

@@ -684,7 +684,7 @@ test("Colab reservations count across GPU types and reap abandoned starts", asyn
   const records=Object.values(state.vms);
   records[0].holder=2147483647;
   await writeFile(file,JSON.stringify(state));
-  await run(root,"reap",root,resolve("station/assets/agents/colab-sandbox.mjs"));
+  await run(root,"reap",root,process.platform==="win32"?"true":"/usr/bin/true");
   const after=JSON.parse(await readFile(file)).vms;
   assert.equal(Object.keys(after).length,2);
   assert.ok(Object.values(after).every(v=>v.holder===process.pid));

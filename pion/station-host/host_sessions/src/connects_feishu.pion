@@ -152,7 +152,7 @@ fn scan_viewer_of(j : base_codec::Json, current : Option[base_codec::Json]) -> h
     Some(cloud) if managed && saved && field(j,"orgMode") == "agent" => field(prop(cloud,"org"),"mode")
     _ => ""
   }
-  host_mesh::Viewer::{ managed_by_org: managed || saved, org_mode: mode,sub:field(j,"sub"),email:field(j,"email"),name:field(j,"name"),role:field(j,"role"),workspace:field(j,"workspace"),device:field(j,"device"),home:prop(j,"home") is Bool(true),lock_base:None,lock_proof:None}
+  host_mesh::Viewer::{ managed_by_org: managed || saved, org_mode: mode, no_download: false,sub:field(j,"sub"),email:field(j,"email"),name:field(j,"name"),role:field(j,"role"),workspace:field(j,"workspace"),device:field(j,"device"),home:prop(j,"home") is Bool(true),lock_base:None,lock_proof:None}
 }
 
 // Every scan still asked, each on its interval, and each app made whose connect waits to be saved, again after a

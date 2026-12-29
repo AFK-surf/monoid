@@ -176,6 +176,8 @@ pub struct RemoteHost {
   /// Cached chat use records reported by `tell("used", [path, record])`.
   pub used_cache : Map[String, base_codec::Json]
   pub mut used_ready : Bool
+  /// Optional hook invoked on `tell("wrote", [path, id])` (used for room-size cache invalidation).
+  on_wrote : (String) -> Unit
   pub mut generation : Int
   pub mut closed : Bool
 }
@@ -190,6 +192,7 @@ pub fn RemoteHost::new(
   landing_root : String = "",
   pid : Int = 0,
   disk_gate : Option[station_ops::DiskLowGate] = None,
+  on_wrote~ : (String) -> Unit = fn(_ : String) -> Unit { () },
 ) -> RemoteHost {
   let sep = if os == "win32" { "\\" } else { "/" }
   RemoteHost::{
@@ -213,6 +216,7 @@ pub fn RemoteHost::new(
     workspace_size_inflight: Map::new(),
     used_cache: Map::new(),
     used_ready: false,
+    on_wrote: on_wrote,
     generation: 0,
     closed: false,
   }
@@ -843,7 +847,11 @@ pub fn RemoteHost::handle_rpc(
     return
   }
   if name == "treeBytes" {
-    (self.ports.tree_bytes)(jarg_str(args, 0), reply)
+    if args.length() >= 2 {
+      (self.ports.node_call)(name, args, reply)
+    } else {
+      (self.ports.tree_bytes)(jarg_str(args, 0), reply)
+    }
     return
   }
   if name == "bringBack" {
@@ -887,6 +895,7 @@ pub fn RemoteHost::handle_tell(self : RemoteHost, f : String, args : Array[base_
     let path = jarg_str(args, 0)
     let write_id = rarg_i64(args, 1, 0L).to_int()
     if path.length() > 0 {
+      (self.on_wrote)(path)
       let drained = match self.writing_barriers.get(path) {
         Some(ids) => {
           remove_int_first(ids, write_id)

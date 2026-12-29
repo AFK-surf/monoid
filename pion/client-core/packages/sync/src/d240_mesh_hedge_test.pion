@@ -102,6 +102,42 @@ test "d240 events: a stream whose link is lost before its head is asked again on
   hd_close(net, ctrl)
 }
 
+test "d240 events: a failed response read evicts a live link before the next open" {
+  let (net, ctrl, _, first) = hd_fixture(["https://only.example.test/"])
+  let headers = [("traceparent", "00-11111111111111111111111111111111-2222222222222222-01")]
+  let (ev, _) = hd_events(net, ctrl, headers=headers)
+  let asks = hd_asked(net, HD_EVENTS)
+  hd_must(asks.length() == 1 && ev.ends.length() == 0 && first.usable(), "waiting for a head on the live link")
+  let failed_conns : Array[Int] = []
+  for i in 0..<STATION_LOST_TRIES + 1 {
+    let pending = hd_asked(net, HD_EVENTS)
+    if i >= pending.length() { break }
+    let req = pending[i]
+    let conn = hd_conn(net, req)
+    hd_must(!failed_conns.contains(conn), "a head retry cannot reuse the same failed connection")
+    failed_conns.push(conn)
+    guard net.reads.get(req.sid) is Some(read) else { panic("d240 hedge: expected a pending head read") }
+    net.reads.remove(req.sid)
+    net.sh.refuse(read, "test read reset")
+    net.settle()
+  }
+  hd_must(ev.ends.length() == 1 && ev.heads.length() == 0, "failed once after the available ways failed")
+  let (next, _) = hd_events(net, ctrl, headers=headers)
+  let after = hd_asked(net, HD_EVENTS)
+  hd_must(after.length() == failed_conns.length() + 1, "the next attempt opens one stream")
+  let next_ask = after[after.length() - 1]
+  hd_must(!failed_conns.contains(hd_conn(net, next_ask)), "the next open uses a fresh connection")
+  hd_must(!first.usable(), "the failed connection was retired")
+  net.answer(next_ask, 200, "", hold=true)
+  net.settle()
+  hd_must(next.heads.length() == 1 && next.ends.length() == 0, "the next open recovered")
+  guard ev.ends[0] is effect::Exit::Failed(e) else { panic("d240 hedge: expected transport failure") }
+  guard mesh::mesh_error_of(e) is Some(err) else { panic("d240 hedge: expected mesh error") }
+  hd_must(err.cause.contains("test read reset") && err.cause.contains("uid=" + first.uid.to_string()) &&
+    err.cause.contains("traceparent=00-11111111111111111111111111111111-2222222222222222-01"), "copied failure belongs to the failed link")
+  hd_close(net, ctrl)
+}
+
 test "d240 events: a stream answered after a loss tells its head once, on the link it came on" {
   let (net, ctrl, m, _) = hd_fixture(["https://only.example.test/"])
   let (ev, _) = hd_events(net, ctrl)
@@ -186,6 +222,19 @@ test "d240 events: a refusal before the stream's head is said as it came, never 
     effect::Exit::Failed(e) => hd_must(effect_error_text(e).contains("events stream status 503"), "as it came")
     _ => panic("d240 hedge: refused")
   }
+  hd_close(net, ctrl)
+}
+
+test "d240 events: an HTTP authentication refusal keeps the connection" {
+  let (net, ctrl, _, first) = hd_fixture(["https://only.example.test/"])
+  let (ev, _) = hd_events(net, ctrl)
+  let asks = hd_asked(net, HD_EVENTS)
+  hd_must(asks.length() == 1 && first.usable(), "first event open is pending")
+  net.answer(asks[0], 401, "{}")
+  net.settle()
+  hd_must(ev.ends.length() == 1 && first.usable(), "401 leaves the mesh link usable")
+  guard ev.ends[0] is effect::Exit::Failed(e) else { panic("d240 hedge: expected authentication refusal") }
+  hd_must(events_stream_status(e) == 401, "the HTTP refusal is preserved")
   hd_close(net, ctrl)
 }
 

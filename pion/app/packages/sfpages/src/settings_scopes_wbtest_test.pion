@@ -57,10 +57,10 @@ test "every row of the settings is in one scope, the one its page is in; a searc
 
 ///|
 test "a page under a row is in its row's scope" {
-  for route in [settings::Route::Station("ws1/st1"), .StationArchiving("ws1/st1"), .Vault, .VaultItems, .UsagePrices(7), .Members] {
+  for route in [settings::Route::Station("ws1/st1"), .StationArchiving("ws1/st1"), .WsVault, .WsVaultItems, .WsVaultItem("v-ws", "it1"), .VaultGrants, .UsagePrices(7), .Members] {
     if settings_scope_of(Some(route)) != .Theirs { panic("the workspace's") }
   }
-  for route in [settings::Route::Plugin("bitwarden"), .Fonts, .Changelog, .KeptFiles, .AdbShare("x"), .Permissions] {
+  for route in [settings::Route::Vault, .VaultItems, .VaultItem("ws1", "v1", "it1"), .Plugin("bitwarden"), .Fonts, .Changelog, .KeptFiles, .AdbShare("x"), .Permissions] {
     if settings_scope_of(Some(route)) != .Mine { panic("the person's") }
   }
   if settings_scope_of(Option::None) != .Mine { panic("none open") }
@@ -78,7 +78,7 @@ test "a place the rail has is not listed again under it, and is back once taken 
   let parts = settings_scoped(rows, false, .Theirs, settings_run_keys, false)
   if collections::arr_iter(parts).any(fn(p) { p.key == "run" }) { panic("a heading over nothing") }
   // (the rail names other places the rows' names: a row it does not stand for stays)
-  if !theirs(["memory", "vault"]).contains("vault") { panic("only the rail's own places leave") }
+  if !theirs(["memory", "ws-vault"]).contains("ws-vault") { panic("only the rail's own places leave") }
 }
 
 ///|
@@ -97,16 +97,115 @@ test "each scope comes back to the page it was left on; one under 高级 opens i
 ///|
 test "a scope opens its first page where the list has no row of the one it was left on: hidden by another workspace's org, or the rail's own" {
   let (core, here) = scopes_core(0)
+  settings_scope_left(.WsVault)
   settings_scope_left(.Vault)
-  settings_scope_left(.Progress)
   let last = fn(i : Int, railed : Array[String]) { settings_scope_last(core, here, i, railed) }
-  if !(last(0, []) == .Progress && last(1, []) == .Vault) { panic("where each was left") }
-  let hides = codec::parse_json("[{\"loaded\":true,\"workspaces\":[{\"id\":\"ws1\",\"name\":\"ws1\",\"role\":\"member\",\"ui_config\":{\"hidden\":[\"vault\",\"progress\"]}}]}]").unwrap_or(codec::Json::Null)
+  if !(last(0, []) == .Vault && last(1, []) == .WsVault) { panic("where each was left") }
+  let hides = codec::parse_json("[{\"loaded\":true,\"workspaces\":[{\"id\":\"ws1\",\"name\":\"ws1\",\"role\":\"member\",\"ui_config\":{\"hidden\":[\"vault\",\"progress\"]}},{\"id\":\"ws2\",\"name\":\"ws2\",\"role\":\"member\",\"ui_config\":{\"hidden\":[\"vault\",\"progress\"]}}]}]").unwrap_or(codec::Json::Null)
   sfbase::workspaces_of(Some(hides)) |> ignore
   if !(last(0, []) == .Me && last(1, []) == .Workspace) { panic("a page the org hides") }
   settings_scope_left(.Stations)
   if last(1, []) != .Stations { panic("in the list, off the rail") }
   if last(1, ["stations"]) != .Workspace { panic("the rail's, not in the list") }
+}
+
+///|
+test "own local space hides ws-vault row and keeps personal vault" {
+  let (core, here) = scopes_core(0)
+  let own_rows = settings_rows_shown(settings_rows_of(core, settings::Here::{ ..here, workspace: sfbase::local_workspace }, bars=false, kept=""), sfbase::local_workspace)
+  let has_key = fn(rows : Array[SettingsRow], k : String) { collections::arr_iter(rows).any(fn(r) { r.key == k }) }
+  if !has_key(own_rows, "vault") && sfbase::workspace_feature_allowed(sfbase::local_workspace, "vault") {
+    panic("personal vault should remain shown in own local space")
+  }
+  if has_key(own_rows, "ws-vault") {
+    panic("ws-vault row must not appear in settings_rows_of for own local space")
+  }
+  if settings_row_shown(sfbase::local_workspace, "ws-vault") {
+    panic("ws-vault must be hidden in own local space")
+  }
+  if !settings_row_shown(sfbase::local_workspace, "vault") {
+    panic("vault must stay shown in own local space")
+  }
+  if !settings_row_shown("ws1", "ws-vault") {
+    panic("ws-vault must be shown in team workspace")
+  }
+  let found = settings_everywhere(core, here)
+  let found_has = fn(route : settings::Route) { collections::arr_iter(found).any(fn(r) { r.route == route }) }
+  if !found_has(.VaultItems) || !found_has(.WsVaultItems) || !found_has(.VaultGrants) {
+    panic("search must cover both personal vault items and workspace shared items/grants")
+  }
+}
+
+///|
+test "sidebar vault and ws-vault rows avoid false unconfigured text on multi-ws and isolate workspace attention" {
+  sf::set_words(sfbase::fill)
+  let base = sffixture::fixture("settings")
+  let make_row_pair = fn(vaults_json : codec::Json, ws_list_json : codec::Json) -> (SettingsRow, SettingsRow) {
+    let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "vaults" && settings::text(Some(codec::Json::Object(params)), "workspace") == "ws1" {
+        sfbase::Topic::{ value: Some(vaults_json), error: Option::None, version: 1 }
+      } else if name == "workspaces" {
+        sfbase::Topic::{ value: Some(ws_list_json), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+    let core = sfbase::settings_core(src, rig_workspace)
+    let here = settings::here_of(core, rig_workspace.id, rig_workspace.name)
+    let rows = settings_rows_of(core, here, bars=false, kept="")
+    let find = fn(k : String) { collections::opt_unwrap(collections::arr_iter(rows).find_first(fn(r) { r.key == k })) }
+    (find("vault"), find("ws-vault"))
+  }
+  let multi_ws = codec::parse_json("[{\"account\":{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"林\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"星火工作室\",\"role\":\"owner\"},{\"id\":\"ws2\",\"name\":\"个人\",\"role\":\"owner\"}]}]").unwrap_or(codec::Json::Null)
+  let single_ws = codec::parse_json("[{\"account\":{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"林\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"星火工作室\",\"role\":\"owner\"}]}]").unwrap_or(codec::Json::Null)
+  // Multi-ws with no personal vault and no error: personal row value must be "" (never "未开启").
+  let no_personal = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::False), ("statusText", settings::str("未开启")), ("statusBad", codec::Json::False), ("vaults", codec::Json::Array([])), ("requests", codec::Json::Array([]))])
+  let (pv_multi, wv_multi) = make_row_pair(no_personal, multi_ws)
+  if pv_multi.value != "" || pv_multi.bad { panic("multi-ws empty personal vault row must be blank, got: " + pv_multi.value) }
+  if wv_multi.value != "" || wv_multi.bad { panic("quiet ws-vault row must be blank, got: " + wv_multi.value) }
+  // Single-ws with no personal vault still shows statusText.
+  let (pv_single, _) = make_row_pair(no_personal, single_ws)
+  if pv_single.value != "未开启" { panic("single-ws empty personal vault row should show 未开启, got: " + pv_single.value) }
+  // Workspace missing devices -> ws-vault bad=true, personal row blank.
+  let ws_missing = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("statusText", settings::str("2 个待处理")), ("statusBad", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-ws")), ("name", settings::str("团队库")), ("scope", settings::str("workspace")), ("keyed", codec::Json::True), ("missing", codec::Json::Number(2.0, Option::None))])])), ("requests", codec::Json::Array([]))])
+  let (pv_m, wv_m) = make_row_pair(ws_missing, multi_ws)
+  if !wv_m.bad || wv_m.value == "" { panic("ws-vault must highlight missing devices in red") }
+  if pv_m.value != "" || pv_m.bad { panic("personal row must not inherit workspace missing devices") }
+  // Workspace joinRequests -> ws-vault bad=true, personal row blank.
+  let ws_join = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("statusText", settings::str("1 个申请")), ("statusBad", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v-ws")), ("name", settings::str("团队库")), ("scope", settings::str("workspace")), ("keyed", codec::Json::True), ("joinRequests", codec::Json::Array([settings::obj([("sub", settings::str("u2"))])]))])])), ("requests", codec::Json::Array([]))])
+  let (pv_j, wv_j) = make_row_pair(ws_join, multi_ws)
+  if !wv_j.bad || wv_j.value == "" { panic("ws-vault must highlight join requests in red") }
+  if pv_j.value != "" || pv_j.bad { panic("personal row must not inherit workspace join requests") }
+  // Workspace pending requests -> ws-vault bad=true, personal row blank.
+  let ws_req = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("statusText", settings::str("1 个待批准")), ("statusBad", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("林的库")), ("scope", settings::str("personal")), ("keyed", codec::Json::True), ("mine", codec::Json::True)])])), ("requests", codec::Json::Array([settings::obj([("id", settings::str("r1"))])]))])
+  let (pv_r, wv_r) = make_row_pair(ws_req, multi_ws)
+  if !wv_r.bad || wv_r.value == "" { panic("ws-vault must highlight pending requests in red") }
+  if pv_r.value != "" || pv_r.bad { panic("personal row must not inherit workspace pending requests") }
+  // Same workspace with pending request AND personal vault missing key: both rows show their own red status.
+  let both_no_key = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("statusText", settings::str("1 个待批准")), ("statusBad", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("林的库")), ("scope", settings::str("personal")), ("keyed", codec::Json::False), ("mine", codec::Json::True)])])), ("requests", codec::Json::Array([settings::obj([("id", settings::str("r1"))])]))])
+  let (pv_bnk, wv_bnk) = make_row_pair(both_no_key, multi_ws)
+  if !pv_bnk.bad || pv_bnk.value != "此设备未获此库授权" { panic("personal noKey must not be masked by ws request, got: " + pv_bnk.value) }
+  if !wv_bnk.bad || wv_bnk.value != "1 个待批准" { panic("ws-vault must keep pending request, got: " + wv_bnk.value) }
+  // Same workspace with pending request AND personal vault waits: both rows keep their own red status.
+  let both_waits = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("statusText", settings::str("1 个待批准")), ("statusBad", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("林的库")), ("scope", settings::str("personal")), ("keyed", codec::Json::True), ("mine", codec::Json::True), ("waits", settings::str("rekey"))])])), ("requests", codec::Json::Array([settings::obj([("id", settings::str("r1"))])]))])
+  let (pv_bw, wv_bw) = make_row_pair(both_waits, multi_ws)
+  if !pv_bw.bad || pv_bw.value != "等待换钥匙" { panic("personal waits must not be masked by ws request, got: " + pv_bw.value) }
+  if !wv_bw.bad || wv_bw.value != "1 个待批准" { panic("ws-vault must keep pending request, got: " + wv_bw.value) }
+  // Same workspace with pending request AND orphaned state: personal row shows orphaned title in red.
+  let both_orphaned = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("state", settings::str("orphaned")), ("statusText", settings::str("1 个待批准")), ("statusBad", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("林的库")), ("scope", settings::str("personal")), ("keyed", codec::Json::True), ("mine", codec::Json::True)])])), ("requests", codec::Json::Array([settings::obj([("id", settings::str("r1"))])]))])
+  let (pv_bo, wv_bo) = make_row_pair(both_orphaned, multi_ws)
+  if !pv_bo.bad || pv_bo.value != "恢复密钥库" { panic("personal orphaned must not be masked by ws request, got: " + pv_bo.value) }
+  if !wv_bo.bad || wv_bo.value != "1 个待批准" { panic("ws-vault must keep pending request, got: " + wv_bo.value) }
+  // Workspace noKey must not leak onto healthy personal row.
+  let ws_no_key = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("statusText", settings::str("此设备未获此库授权")), ("statusBad", codec::Json::True), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("林的库")), ("scope", settings::str("personal")), ("keyed", codec::Json::True), ("mine", codec::Json::True)]), settings::obj([("id", settings::str("v-ws")), ("name", settings::str("团队库")), ("scope", settings::str("workspace")), ("keyed", codec::Json::False)])])), ("requests", codec::Json::Array([]))])
+  let (pv_wnk, wv_wnk) = make_row_pair(ws_no_key, multi_ws)
+  if pv_wnk.value != "" || pv_wnk.bad { panic("personal row must not inherit workspace noKey, got: " + pv_wnk.value) }
+  if !wv_wnk.bad || wv_wnk.value != "此设备未获此库授权" { panic("ws-vault must show noKey, got: " + wv_wnk.value) }
+  // Quiet mixed personal+workspace vaults suppress client-core mixed statusText on personal row.
+  let quiet_mixed = settings::obj([("available", codec::Json::True), ("locked", codec::Json::False), ("canSign", codec::Json::True), ("setUp", codec::Json::True), ("statusText", settings::str("2 个密钥")), ("statusBad", codec::Json::False), ("vaults", codec::Json::Array([settings::obj([("id", settings::str("v1")), ("name", settings::str("林的库")), ("scope", settings::str("personal")), ("keyed", codec::Json::True), ("mine", codec::Json::True)]), settings::obj([("id", settings::str("v-ws")), ("name", settings::str("团队库")), ("scope", settings::str("workspace")), ("keyed", codec::Json::True)])])), ("requests", codec::Json::Array([]))])
+  let (pv_qm, wv_qm) = make_row_pair(quiet_mixed, multi_ws)
+  if pv_qm.value != "" || pv_qm.bad { panic("personal row must suppress mixed statusText when ws vault exists, got: " + pv_qm.value) }
+  if wv_qm.value != "" || wv_qm.bad { panic("quiet ws-vault row must be blank, got: " + wv_qm.value) }
 }
 
 ///|

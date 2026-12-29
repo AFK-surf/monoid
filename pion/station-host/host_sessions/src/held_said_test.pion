@@ -36,7 +36,7 @@ test "patience: a notice's turn goes on by itself as its wait ends or its model 
       let first = begin("t2", None)
       hs_say(db, 2, "add this too")
       let b = match pending_batches(db, owner.notices) { Ok(bs) => bs[0]; Err(e) => panic(e.message) }
-      first.pending = Some(PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest() })
+      first.pending = Some(PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest(), deferred_marks: [] })
       ends("t2", Some("Codex did not confirm"), TurnFailKind::Unanswered)
       debug_assert(!turn_gone(owner, key, "t2") && owner.notices.push(db, key, "the late job ended", clock.now_wall()) is Ok(true), "told")
       deliver(1, "the notice starts a turn")
@@ -111,7 +111,7 @@ test "patience: a notice's turn whose start failed is made again for an account 
   dreg_insert_incoming(db, key, false, 100, "add this too", 2000L)
   let b = match pending_batches(db, owner.notices) { Ok(bs) => bs[0]; Err(e) => panic(e.message) }
   owner.active.set(key, Running::{ ..r2_make_run("cc1", "t1", ["cc1"]), opening: false, queue: steer_queue("codex"),
-    pending: Some(PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest() }) })
+    pending: Some(PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest(), deferred_marks: [] }) })
   let _ = actor_handle_ended_with(None, None, engine, db, owner, key, "t1", Some(CODEX_NO_ANSWER), dir, 2200L, 2200L, fail_kind=TurnFailKind::Unanswered)
   let _ = turn_gone(owner, key, "t1")
   // (one that comes while only that waits starts nothing, nor counts for a notice after it)

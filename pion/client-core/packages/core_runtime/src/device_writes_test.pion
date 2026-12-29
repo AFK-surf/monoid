@@ -151,3 +151,114 @@ test "device_writes told drain: close timeout while delete is in flight releases
   )
   rat_must(sess.device_writes.told.length() == 0, "told map cleared after delete timeout")
 }
+
+fn dwt_bytes_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i] != b[i] { return false }
+  }
+  true
+}
+
+test "encode_device_prefs_cached matches json_stringify byte-for-byte across mutations and clears on close" {
+  let check = fn(cache : Option[DevicePrefsJsonCache], doc : base_codec::Json, label : String) -> DevicePrefsJsonCache {
+    let (got, next_cache) = encode_device_prefs_cached(cache, doc)
+    let want = base_codec::json_stringify(doc).to_bytes()
+    rat_must(dwt_bytes_eq(got, want), label + ": cached encode differed from json_stringify")
+    next_cache
+  }
+  let tabs10 : Array[(String, base_codec::Json)] = []
+  for i in 0..<10 {
+    tabs10.push(("ws-" + i.to_string(), base_codec::json_str("tab\n\"" + i.to_string() + "\\中文")))
+  }
+  let unchanged_big = base_codec::json_obj(tabs10)
+  let dev0 = base_codec::json_obj([
+    ("appearance", base_codec::json_str("light")),
+    ("chatTabs", unchanged_big),
+    ("sidebars", unchanged_big),
+  ])
+  let sib1 = base_codec::json_obj([("sub", base_codec::json_str("u-1"))])
+  let doc0 = base_codec::json_obj([
+    ("acct_1", sib1),
+    ("device", dev0),
+    ("reportsUndecided", base_codec::json_bool(true)),
+  ])
+  let c0 = check(None, doc0, "cold")
+  rat_must(c0.maps.length() == 0, "cold encode must not shard maps")
+
+  // Scalar change reuses large maps and siblings verbatim without sharding
+  let dev1 = base_codec::json_obj([
+    ("appearance", base_codec::json_str("dark")),
+    ("chatTabs", unchanged_big),
+    ("sidebars", unchanged_big),
+  ])
+  let doc1 = base_codec::json_obj([
+    ("acct_1", sib1),
+    ("device", dev1),
+    ("reportsUndecided", base_codec::json_bool(true)),
+  ])
+  let c1 = check(Some(c0), doc1, "scalar change")
+  rat_must(c1.maps.length() == 0, "scalar change must keep maps unsharded")
+
+  // Large map single-entry edit shards only the changed map + reportsUndecided removed + sibling updated
+  let tabs10_edit : Array[(String, base_codec::Json)] = []
+  for i in 0..<10 {
+    tabs10_edit.push(if i == 4 { ("ws-4", base_codec::json_str("updated")) } else { tabs10[i] })
+  }
+  let dev2 = base_codec::json_obj([
+    ("appearance", base_codec::json_str("dark")),
+    ("chatTabs", base_codec::json_obj(tabs10_edit)),
+    ("sidebars", unchanged_big),
+  ])
+  let doc2 = base_codec::json_obj([
+    ("acct_1", base_codec::json_obj([("sub", base_codec::json_str("u-1b"))])),
+    ("acct_2", base_codec::json_obj([("sub", base_codec::json_str("u-2"))])),
+    ("device", dev2),
+  ])
+  let c2 = check(Some(c1), doc2, "map edit + sibling add")
+  rat_must(c2.maps.length() == 1 && c2.maps.contains("chatTabs") && !c2.maps.contains("sidebars"), "only edited map sharded")
+
+  // Duplicate key: large map overridden by scalar clears stale map cache (P2-5)
+  let dev_dup = base_codec::json_obj([
+    ("chatTabs", base_codec::json_obj(tabs10_edit)),
+    ("chatTabs", base_codec::json_str("scalar")),
+  ])
+  let c_dup = check(Some(c2), base_codec::json_obj([("device", dev_dup)]), "dup key map->scalar")
+  rat_must(!c_dup.maps.contains("chatTabs"), "dup key map->scalar clears stale map cache")
+
+  // Duplicate key: changed large map overridden by previous unsharded reference clears temp map cache
+  let dev_dup2 = base_codec::json_obj([
+    ("sidebars", base_codec::json_obj(tabs10_edit)),
+    ("sidebars", unchanged_big),
+  ])
+  let c_dup2 = check(Some(c1), base_codec::json_obj([("device", dev_dup2)]), "dup key changed->prev unsharded")
+  rat_must(!c_dup2.maps.contains("sidebars"), "dup key changed->prev unsharded clears map cache")
+
+  // Shrink map below threshold (8) and drop sibling
+  let small_tabs : Array[(String, base_codec::Json)] = [tabs10[0], tabs10[1]]
+  let doc3 = base_codec::json_obj([
+    ("device", base_codec::json_obj([("chatTabs", base_codec::json_obj(small_tabs))])),
+  ])
+  let c3 = check(Some(c2), doc3, "shrink below 8")
+  rat_must(!c3.maps.contains("chatTabs"), "shrunk map dropped from cache")
+  rat_must(!c3.siblings.contains("acct_1") && !c3.siblings.contains("acct_2"), "dropped siblings evicted from cache")
+
+  // Non-object fallback
+  let _ = check(Some(c3), base_codec::json_arr([base_codec::json_int(1)]), "non-object")
+
+  // Close clears prefs_json_cache
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.device_writes.queue(h.sh, "device/prefs", doc0)
+  rat_must(sess.device_writes.prefs_json_cache.is_some(), "cache populated on device/prefs write")
+  let kept : Map[String, Bytes] = Map::new()
+  let _ = runtime_flush_device(sess, fn(done : () -> Bool, _ms : Int64) -> Bool {
+    for _ in 0..<20 {
+      if done() { break }
+      rat_storage_one(h, kept)
+      let _ = h.rt.run_ready()
+    }
+    done()
+  })
+  rat_must(sess.device_writes.prefs_json_cache.is_none(), "close clears prefs_json_cache")
+}

@@ -515,13 +515,16 @@ test("a Claude chat receives station instructions and resumes its SQLite session
     const opened = await ask(port, "/admin-api/sessions", { body: JSON.stringify({ runtime: "claude", profile: "cc" }) });
     assert.equal(opened.status, 200, opened.body);
     const { key, thread: { id: thread } } = JSON.parse(opened.body);
+    const presetProject = fresh("claude-preset-project");
+    mkdirSync(join(presetProject, ".agents", "skills", "fixture-skill"), { recursive: true });
+    writeFileSync(join(presetProject, ".agents", "skills", "fixture-skill", "SKILL.md"), "---\nname: fixture-skill\n---\n");
     {
       using db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       const workspace = db.prepare("SELECT workspace FROM sessions WHERE key=?").get(key)?.workspace;
       assert.equal(typeof workspace, "string");
       writeFileSync(join(String(workspace), ".stillfail-preset.json"), JSON.stringify({
         id: "example", name: "Fixture preset", instructions: "Fixture preset instructions",
-        dirs: [{ path: "/project", skills: ["fixture-skill"], guides: [{ file: "AGENTS.md", text: "Fixture folder guide", whole: false }] }],
+        dirs: [{ path: presetProject, skills: ["fixture-skill"], guides: [{ file: "AGENTS.md", text: "Fixture folder guide", whole: false }] }],
       }));
     }
     const send = async (port: number, text: string) => {
@@ -537,7 +540,7 @@ test("a Claude chat receives station instructions and resumes its SQLite session
     for (const expected of [
       "You work on this machine", "Fixture workspace memory", "Fixture station memory", "chat_state",
       "Fixture deployment instructions", 'the preset "Fixture preset"', ".agents/skills): fixture-skill;",
-      '<folder-instructions path="/project/AGENTS.md">\nFixture folder guide\n(only its start: read the rest there)',
+      `<folder-instructions path="${presetProject}/AGENTS.md">\nFixture folder guide\n(only its start: read the rest there)`,
       "<preset-instructions>\nFixture preset instructions\n</preset-instructions>",
     ]) {
       assert.ok(instructions.includes(expected), expected);

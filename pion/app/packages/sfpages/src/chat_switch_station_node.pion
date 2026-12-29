@@ -216,7 +216,7 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
       slot.min_height(.By(fn() {
         slot.words_redone() |> ignore
         let w = ui::style_words(sf::ask_note)
-        Some(if w.line <= 0.0 { -w.line * sf::node_sp(slot, w.size) } else { sf::node_sp(slot, w.line) })
+        Some(if w.line <= 0.0 { -w.line * sf::node_sp(slot, w.size) } else { sf::node_sp_line(slot, w.size, w.line) })
       }), loc=loc) |> ignore
       let slot_words = fn() {
         if running.get() {

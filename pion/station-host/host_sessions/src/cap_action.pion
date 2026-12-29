@@ -805,7 +805,11 @@ fn replay_pending_hub_inbox_actions(
           // Keep `stop_turn` pending until the runner exits and writes `ended_at`.
           left_pending = true
         }
-        _ => if session_has_left_runner(owner, act.session_key) {
+        // (over, its end yet to be written: tried again now, by what writes it with all it says, owed_ends.pion)
+        _ => if owner.failover.owed.by.get(act.session_key) is Some(o) && o.turn == act.target_id {
+          o.due_mono_ms = 0L
+          left_pending = true
+        } else if session_has_left_runner(owner, act.session_key) {
           // Do not prematurely abort `turns` in SQLite before `adopt_left_turns` adopts/stops the surviving runner.
           left_pending = true
         } else {

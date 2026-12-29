@@ -52,9 +52,10 @@ fn coa_empty_plan(cat : Catalog, view : LiveView, target : station_replica::Norm
     old_logs: Map::new(), log_prefix: 0, log_check: Map::new(), log_required: Map::new(),
     verified_cas: Map::new(), verified_small: Map::new(), verified_c_pages: Map::new(),
     verified_b_pages: Map::new(), confirmed_broken_paths: Map::new(),
-    confirmed_broken_locators: Map::new(), existing: Map::new(),
+    confirmed_broken_locators: Map::new(), existing: Map::new(), step_present: Map::new(), init_pages: Map::new(),
     mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
     sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    inv_refreshed: false, inv_absent: [],
   }
 }
 
@@ -182,7 +183,7 @@ test "hotfix6: alternating P/Q compressed priors across full 2048 cache open eac
     snap: Some(empty_seed), leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
     adopt_present: Map::new(), adopt_broken: Map::new(),
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
-    stale_read_err: None,
+    stale_read_err: None, put_err: None,
   }
   let plan = coa_empty_plan(plan_cat, view, rig.target)
   let h_commit = w8b_make_head(2L, Map::new(), [])

@@ -834,7 +834,7 @@ fn wide_link_row_node(parent : view::View, title : () -> String, press : (view::
           .min_height(.By(fn() {
             if under() {
               l.words_redone() |> ignore
-              Some(node_sp(l, ui::tree_theme().leading(.L6).unwrap_or(ui::tree_theme().text_size(.Ui).1)))
+              Some(node_sp_line(l, ui::tree_theme().text_size(.Ui).0, ui::tree_theme().leading(.L6).unwrap_or(ui::tree_theme().text_size(.Ui).1)))
             } else {
               Option::None
             }

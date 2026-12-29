@@ -365,7 +365,10 @@ fn Mesh::race_k(
     let parent = traced()
     end()
     match won {
-      Won::Old => race.let_go()
+      Won::Old => {
+        race.let_go()
+        self.release_pinned()
+      }
       Won::Neither =>
       match self.links.get(place.map_key()) {
         Some(cur) =>
@@ -643,7 +646,7 @@ fn Mesh::race_reconnect(self : Mesh, race : Race, why : String) -> Unit {
   race.reconnected = true
   let own = race.span.own_fn
   own("reconnect_ms", SpanValue::Int(self.now_ms() - race.started_at))
-  self.tell_network_change(why, reconnect=true, target=race.wake_target)
+  self.tell_network_change(why, RelayAsk::Unanswered, target=race.wake_target)
 }
 
 /// The race's relays reconnected `wait_ms` from now (`race_reconnect`) where by then the old link has not answered and
@@ -725,6 +728,7 @@ fn Mesh::end_race(self : Mesh, place : Place) -> Unit {
     None => ()
   }
   race.let_go()
+  self.release_pinned()
 }
 
 fn Mesh::switch(self : Mesh, place : Place, opening : Opening, old : Link, next : Link) -> Unit {
@@ -738,7 +742,7 @@ fn Mesh::switch(self : Mesh, place : Place, opening : Opening, old : Link, next 
     self.release_pinned()
     return
   }
-  let taken = Opening::new(place, next.credentials, false)
+  let taken = Opening::new(place, next.credentials, false, renew_credentials=next.renew_credentials)
   taken.result = Some(Opened::Open(next))
   let _ = taken.done.succeed(next)
   self.set_opening(taken)

@@ -133,6 +133,10 @@ pub struct RemoteState {
   pub mut dedup_running : Bool
   pub mut dedup_preempted : Bool
   mut relief_gen : Int
+  mut round_gen : Int
+  mut relief_evict_gen : Int
+  mut relief_evicting : Int
+  mut over_round_gen : Int
   pub mut dedup_preempt_gen : Int
   pub mut next_gen : Int64
   pub json_text : (base_codec::Json) -> String
@@ -175,6 +179,10 @@ pub fn RemoteState::new_with_json_text(json_text : (base_codec::Json) -> String)
     dedup_running: false,
     dedup_preempted: false,
     relief_gen: 0,
+    round_gen: 0,
+    relief_evict_gen: 0,
+    relief_evicting: 0,
+    over_round_gen: 0,
     dedup_preempt_gen: 0,
     next_gen: 0.to_int64(),
     json_text: json_text,
@@ -749,6 +757,85 @@ pub fn for_each_k[T](
     },
     k,
   )
+}
+
+/// Bounded-concurrency async iteration over an array using a fixed worker pool of fibers.
+/// Runs at most `limit` items concurrently; on first `Failed`/`Interrupted` (or when `stop()`
+/// returns true), stops dispatching new items, waits for all in-flight items to settle, and
+/// invokes `k` with the first failure/interruption (or `Succeeded(())`).
+pub fn RemoteCtx::for_each_bounded_k[T](
+  self : RemoteCtx,
+  items : Array[T],
+  limit : Int,
+  body_k : (Int, T, (effect::Exit[Unit]) -> Unit) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+  stop~ : () -> Bool = fn() { false },
+) -> Unit {
+  let n = items.length()
+  if n == 0 || stop() {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  let workers = if limit > 0 { if limit < n { limit } else { n } } else { 1 }
+  let done_def : effect::Deferred[effect::Exit[Unit]] = effect::Deferred::new()
+  let mut next_idx = 0
+  let mut remaining = workers
+  let mut cancelled = false
+  let mut first_err : Option[effect::Exit[Unit]] = None
+  for _w in 0..<workers {
+    self.spawn_work(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      sessions_core::iter_sync_k(
+        fn(sk : (effect::Exit[sessions_core::IterStep]) -> Unit) -> Unit {
+          if cancelled || first_err.is_some() || stop() || next_idx >= n {
+            sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
+            return
+          }
+          let i = next_idx
+          let item = items[i]
+          next_idx = next_idx + 1
+          body_k(i, item, fn(ex : effect::Exit[Unit]) -> Unit {
+            match ex {
+              effect::Exit::Succeeded(_) => sk(effect::Exit::Succeeded(sessions_core::IterStep::Continue))
+              _ => {
+                if first_err.is_none() {
+                  first_err = Some(ex)
+                }
+                sk(effect::Exit::Succeeded(sessions_core::IterStep::Stop))
+              }
+            }
+          })
+        },
+        fn(wex : effect::Exit[Unit]) -> Unit {
+          match wex {
+            effect::Exit::Succeeded(_) => ()
+            _ => if first_err.is_none() { first_err = Some(wex) }
+          }
+          remaining = remaining - 1
+          if remaining == 0 {
+            let final_ex = match first_err {
+              Some(err) => err
+              None => effect::Exit::Succeeded(())
+            }
+            let _ = done_def.succeed(final_ex)
+          }
+          wk(effect::Exit::Succeeded(()))
+        },
+      )
+    })
+  }
+  done_def.wait_k(fn(dex : effect::Exit[effect::Exit[Unit]]) -> Unit {
+    match dex {
+      effect::Exit::Interrupted => {
+        cancelled = true
+        k(effect::Exit::Interrupted)
+      }
+      effect::Exit::Failed(e) => {
+        cancelled = true
+        k(effect::Exit::Failed(e))
+      }
+      effect::Exit::Succeeded(inner) => k(inner)
+    }
+  })
 }
 
 // ── Per-lane FIFO lock with automatic eviction, prefix compaction, and handoff-interrupt safety ──
@@ -1472,7 +1559,10 @@ pub fn RemoteCtx::remote_called_k(
     return
   }
   if method == "cancelRelief" {
-    self.state.relief_gen += 1
+    match arg_at(args, 0) {
+      base_codec::Json::Str("round") => self.state.round_gen += 1
+      _ => self.state.relief_gen += 1
+    }
     k(effect::Exit::Succeeded(base_codec::json_null()))
     return
   }

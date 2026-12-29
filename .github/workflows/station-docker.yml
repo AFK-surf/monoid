@@ -57,7 +57,7 @@ jobs:
           docker tag stillfail-station:smoke "$IMAGE:build-${{ github.run_id }}-${{ matrix.arch }}"
           docker push "$IMAGE:build-${{ github.run_id }}-${{ matrix.arch }}"
   # The cloud's release installed and run on the image: what the image is for, apart from the steps above for its
-  # minutes (the release and its Node downloaded, the station started).
+  # minutes (the release downloaded, the station started).
   release:
     if: github.repository_owner == 'AFK-surf' && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04

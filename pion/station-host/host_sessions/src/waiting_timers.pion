@@ -272,15 +272,7 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
     if secs <= 0L || snap_turn == "" { continue }
     match owner.active.get(key) {
       Some(run) if run.turn == snap_turn => {
-        let (row, dseq) = match db.first("SELECT declared, wait_seconds, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-          Ok(Some(r)) => (r, match sql_db::row_val(r, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
-          Err(e) if is_missing_turn_seq_col_err(e) => match db.first("SELECT declared, wait_seconds, wait_watch FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-            Ok(Some(r)) => (r, 0L)
-            _ => continue
-          }
-          _ => continue
-        }
-        if text_column(row, "declared") != "waiting" { continue }
+        let (row, dseq) = match said_wait(db, key, run.turn) { Some(s) => s; None => continue }
         if snap_decl_seq > 0L {
           if dseq != snap_decl_seq { continue }
         } else {
@@ -303,15 +295,7 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
   for key in owner.active.keys() {
     if restored.contains(key) { continue }
     let run = owner.active[key]
-    let (row, dseq) = match db.first("SELECT declared, wait_seconds, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-      Ok(Some(r)) => (r, match sql_db::row_val(r, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
-      Err(e) if is_missing_turn_seq_col_err(e) => match db.first("SELECT declared, wait_seconds, wait_watch FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-        Ok(Some(r)) => (r, 0L)
-        _ => continue
-      }
-      _ => continue
-    }
-    if text_column(row, "declared") != "waiting" { continue }
+    let (row, dseq) = match said_wait(db, key, run.turn) { Some(s) => s; None => continue }
     let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
     let eff_secs = wait_seconds_of(row)
     if eff_secs <= 0L { continue }
@@ -429,18 +413,31 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
 // resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, by whom, so its turn
 // stays a failed one: the station does no more by itself, and its notice offers 重试, which gives the message, put aside
-// till then in the same write (retry_now.pion).
-fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None) -> Result[Bool, sql_db::SqlError] {
-  // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion)
+// till then in the same write (retry_now.pion). `turn`: the turn under way that is stopped too (stop_asked.pion).
+fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Option[TurnOwner] = None, turn~ : String = "") -> Result[Bool, sql_db::SqlError] {
+  // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion. Nor in the new conversation it asked for)
   let ends = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     crash_wait_over(t, key)?
+    ask_over(t, key)?
+    if turn != "" { stop_asked(t, key, turn)? }
     let ended = t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held.is_some() { "failed" } else { "aborted" })], key)? > 0
     if ended && held is Some(owner) {
-      put_waiting_aside(t, owner, key, match standing_turn(t, key)? { Some(last) => int_column(last, "ended_at"); None => 0L })?
+      let (ended_at, target_id) = match standing_turn(t, key)? {
+        Some(last) => (int_column(last, "ended_at"), text_column(last, "id"))
+        None => (0L, "")
+      }
+      put_waiting_aside(t, owner, key, ended_at)?
       // (nor is it given back as its process ends)
       written_steers_let_go(t, key)?
+      if target_id != "" && held_stamp_columns_ready_in_tx(t)? {
+        stamp_turn_held_in_tx(t, key, target_id)?
+        stamp_pending_letters_in_tx(t, key, target_id)?
+      }
     }
     Ok(ended)
+  }
+  if db.autocommit() && held.is_some() {
+    let _ = ensure_held_columns_ready(db, held)
   }
   if db.autocommit() { db.tx(ends) } else { ends(db) }
 }
@@ -457,11 +454,11 @@ fn waits_let_go(owner : TurnOwner, key : String) -> Bool {
 // What `key` waits for stopped (`stop_wait_in_db`), and let go of here once that is written: one the store does not take is
 // said to who asked, all as it was, or the next process would go on with it. `anyway`: where nobody can ask again, it is
 // let go of here all the same. `ended`: it is written already, with what asked for it, and whether there was any then.
-// Whether there was any.
-fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false, ended~ : Option[Bool] = None) -> Result[Bool, (Int, String)] {
+// `turn` as for `stop_wait_in_db`. Whether there was any.
+fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false, ended~ : Option[Bool] = None, turn~ : String = "") -> Result[Bool, (Int, String)] {
   let any = match ended {
     Some(any) => any
-    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
+    None => match stop_wait_in_db(db, key, held=if held { Some(owner) } else { None }, turn~) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
   }
   if any { wait_stopped(owner, key, held~) }
   Ok(waits_let_go(owner, key) || any)
@@ -495,7 +492,7 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
 
 // Arms the waiting timer for `key` if `turn` ended with `declared = 'waiting'` and eligible `outcome`
 // (including `watch: true`, which defaults to `WATCH_WAIT_SECONDS` when `wait_seconds` is omitted).
-fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64, w_opt~ : Option[World] = None, now_wall_ms~ : Int64 = 0L) -> Unit {
+fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64, w_opt~ : Option[World] = None, now_wall_ms~ : Int64 = 0L, planned_retry_at~ : Option[Int64] = None) -> Unit {
   cancel_waiting(owner, key)
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   let k = base_codec::json_str(key)
@@ -526,7 +523,10 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
     )
     let prev_failures = owner.failover.refill_failures.get(key).unwrap_or(0)
     let min_at = eff_now + refill_failure_backoff_ms(prev_failures)
-    let clamped = if refill_at >= min_at { refill_at } else { min_at }
+    let clamped = match planned_retry_at {
+      Some(ts) if ts > eff_now => ts
+      _ => if refill_at >= min_at { refill_at } else { min_at }
+    }
     owner.failover.refill_failures.set(key, if prev_failures < 6 { prev_failures + 1 } else { 6 })
     let wait_ms = clamped - eff_now
     let rsecs = (wait_ms + 999L) / 1000L
@@ -575,13 +575,13 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     let eff_secs = if secs > 0L { secs } else { db_secs }
     if eff_secs <= 0L { continue }
     // (one the station tries again by itself is due when its chat was told, however long the station took to come back)
-    let left_ms = match wait_left_ms(last, now_wall_ms) { Some(told) if is_retrying_wait(last) && told < ms => told; _ => ms }
+    let left_ms = match wait_left_ms(last, now_wall_ms) { Some(told) if (is_retrying_wait(last) || is_rate_limit_refill(last)) && told < ms => told; _ => ms }
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + (if left_ms > 0L { left_ms } else { 0L }), seconds: eff_secs })
   }
   for row in waits_in_store(db) {
-    restore_wait_row(owner, row, now_wall_ms, now_mono_ms)
+    restore_wait_row(owner, row, now_wall_ms, now_mono_ms, db=Some(db))
   }
-  net_waits_taken(db, owner)
+  net_waits_taken(db, owner, owner.waiting.keys())
 }
 
 // The last turn of every chat here that waits by it, as the store has it.
@@ -609,7 +609,7 @@ fn waits_in_store(db : sql_db::Db) -> Array[Map[String, base_codec::Json]] {
   }
 }
 
-fn restore_wait_row(owner : TurnOwner, row : Map[String, base_codec::Json], now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
+fn restore_wait_row(owner : TurnOwner, row : Map[String, base_codec::Json], now_wall_ms : Int64, now_mono_ms : Int64, db~ : Option[sql_db::Db] = None) -> Unit {
   let key = text_column(row, "key")
   if key == "" || owner.waiting.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   // (a start its lender did not serve still waits by its own queue, borrow_retry.pion: one try has one time)
@@ -617,6 +617,10 @@ fn restore_wait_row(owner : TurnOwner, row : Map[String, base_codec::Json], now_
   let left = match wait_left_ms(row, now_wall_ms) { Some(ms) => ms; None => return }
   let secs = wait_seconds_of(row)
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + left, seconds: if secs > 0L { secs } else { 1L } })
+  let needs_hold = (is_rate_limit_refill(row) && (left > 0L || secs <= 0L)) || (is_borrow_retry_wait(row) && left > 0L)
+  if db.is_some() && needs_hold && !owner.failed_input.contains(key) {
+    owner.failover.restored_retry_waits.set(key, true)
+  }
 }
 
 // Delay in ms until the next unheld waiting timer fires, or -1 if none is armed/unheld.
@@ -657,9 +661,10 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
   owner.retries.mid_waits.min_delay_ms(now_mono_ms, best)
 }
 
-// Whether `key` has input still to deliver, propagating SQLite errors instead of swallowing them as `false`.
-fn has_pending_delivery_checked(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None) -> Result[Bool, String] {
-  if notices is Some(n) && n.waits_for(key) { return Ok(true) }
+// Whether `key` has input still to deliver, propagating SQLite errors instead of swallowing them as `false`. `resting`: what
+// begins no turn there by itself too (notices_rest.pion), for a person who asks.
+fn has_pending_delivery_checked(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None, resting~ : Bool = false) -> Result[Bool, String] {
+  if notices is Some(n) && (n.rouses(key) || (resting && n.waits_for(key))) { return Ok(true) }
   match db.first("SELECT 1 FROM (SELECT session, thread FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT session, thread FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL) p JOIN threads t ON t.id=p.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=p.thread AND ts.session=p.session AND ts.left_at IS NULL LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
@@ -669,8 +674,8 @@ fn has_pending_delivery_checked(db : sql_db::Db, key : String, notices : Option[
 
 // Whether `key` has input still to deliver: a message or letter in the store, or a notice told to it (`owner.notices`,
 // which the station alone keeps: actor.ts `notices`).
-fn has_pending_delivery(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None) -> Bool {
-  match has_pending_delivery_checked(db, key, notices) { Ok(b) => b; Err(_) => false }
+fn has_pending_delivery(db : sql_db::Db, key : String, notices : Option[InboxNotices] = None, resting~ : Bool = false) -> Bool {
+  match has_pending_delivery_checked(db, key, notices, resting~) { Ok(b) => b; Err(_) => false }
 }
 
 // Evaluates a due `rate_limit:*` refill wait anchored on `last.ended_at` (falling back to `now_ms` only when missing).
@@ -757,38 +762,44 @@ fn defer_due_waiting_if_blocked(owner : TurnOwner, key : String, secs : Int64, n
 let DUE_WAITS_STEP_MS : Int64 = 100L
 let DUE_WAITS_GIVEN_MOST : Int = 4
 
-fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
+fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, only_keys~ : Option[Array[String]] = None) -> Unit {
   waits_noted(owner)
-  fire_what_is_due(w, s, e, db, owner, now_mono_ms)
-  waits_looked_after(db, owner)
+  fire_what_is_due(w, s, e, db, owner, now_mono_ms, only_keys~)
+  if only_keys.is_none() { waits_looked_after(db, owner) }
 }
 
-fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
-  let _ = poll_mid_turn_waits(db, owner, now_mono_ms, home=fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, now_wall_ms=owner.wall_ms(w))
-  // (as the station stops nothing due begins a turn: each is handed over as armed, stop_window.pion)
-  if owner.leaving() { let _ = cmft_turns_tick(w, db, owner, now_mono_ms); return }
-  fire_due_tools_retry(w, s, e, db, owner, now_mono_ms)
-  let mut freed = cmft_turns_tick(w, db, owner, now_mono_ms)
-  if tiers_expired(w, owner, now_mono_ms) { freed = true }
-  if hourly_look_due(db, owner, now_mono_ms) { freed = true }
-  if owner.failover.look_again.take_due(now_mono_ms) { freed = true }
-  if owner.failover.cap_redeliver_pending {
-    owner.failover.cap_redeliver_pending = false
-    freed = true
+fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64, only_keys~ : Option[Array[String]] = None) -> Unit {
+  flush_pending_held_stamps(db, owner, only_keys~, respect_backoff=true)
+  if only_keys.is_none() {
+    let _ = poll_mid_turn_waits(db, owner, now_mono_ms, home=fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, now_wall_ms=owner.wall_ms(w))
+    // (as the station stops nothing due begins a turn: each is handed over as armed, stop_window.pion)
+    if owner.leaving() { let _ = cmft_turns_tick(w, db, owner, now_mono_ms); return }
+    fire_due_tools_retry(w, s, e, db, owner, now_mono_ms)
+    let mut freed = cmft_turns_tick(w, db, owner, now_mono_ms)
+    if tiers_expired(w, owner, now_mono_ms) { freed = true }
+    if hourly_look_due(db, owner, now_mono_ms) { freed = true }
+    if owner.failover.look_again.take_due(now_mono_ms) { freed = true }
+    if owner.failover.cap_redeliver_pending {
+      owner.failover.cap_redeliver_pending = false
+      freed = true
+    }
+    if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
+    // (a start whose lender did not serve it, made again with what waited on it: borrow_retry.pion)
+    for item in borrow_due(Some(w), db, owner, BorrowQueueKind::AutoResume, now_mono_ms) {
+      launch_auto_resume_turn(w, s, e, db, owner, item.key, item.turn, item.tid)
+    }
+    let again = team_holds_due(owner, now_mono_ms)
+    for k in borrow_redeliver_due(Some(w), db, owner, now_mono_ms) { if owner.retries.take_asked_now(k) { give_due(w, s, e, db, owner, [k], pressed=k) } else { again.push(k) } }
+    if again.length() > 0 { give_due(w, s, e, db, owner, again) }
+  } else if owner.leaving() {
+    return
   }
-  if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
-  // (a start whose lender did not serve it, made again with what waited on it: borrow_retry.pion)
-  for item in borrow_due(Some(w), db, owner, BorrowQueueKind::AutoResume, now_mono_ms) {
-    launch_auto_resume_turn(w, s, e, db, owner, item.key, item.turn, item.tid)
-  }
-  let again = team_holds_due(owner, now_mono_ms)
-  for k in borrow_redeliver_due(Some(w), db, owner, now_mono_ms) { if owner.retries.take_asked_now(k) { give_due(w, s, e, db, owner, [k], pressed=k) } else { again.push(k) } }
-  if again.length() > 0 { give_due(w, s, e, db, owner, again) }
   // (what waits in the store as the station begins to serve goes before the waits that are over, and before nothing else here)
   if owner.waiting.length() == 0 || owner.failover.catch_up.before_waits() { return }
   let began = owner.mono_ms()
   let due : Array[(String, WaitingTimer)] = []
   for key in owner.waiting.keys() {
+    if let Some(ks) = only_keys && !ks.contains(key) { continue }
     if own_start_held(owner, key) { continue }
     let timer = owner.waiting[key]
     if timer.due_mono_ms <= now_mono_ms {
@@ -839,7 +850,7 @@ fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     // (the end of the turn that waits is not written yet, owed_ends.pion, or what its agent was given not noted,
     // owed_given.pion: the same wait, right after it)
     if e.owed.by.contains(key) || e.owed.owes_given(key) { put_off(""); continue }
-    let waits = said || owner.notices.waits_for(key)
+    let waits = said || owner.notices.rouses(key)
     if waits && !held_unanswered(owner, key) && model_input(db, owner, key) { clear_failed_input(owner, key) }
     // (a turn cut off that has not gone on yet: tried again, what waits for its chat with it)
     match crash_wait_stands(db, key) {
@@ -847,7 +858,7 @@ fn fire_what_is_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Ok(Some((turn, tid))) => { launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid); continue }
       Err(err) => { put_off(err.message); continue }
     }
-    if gives_now(db, owner, key, waits) && !held_for_retry_wait(db, owner, key) {
+    if gives_now(db, owner, key, waits) && !held_for_due_retry_wait(db, owner, key) {
       // (what was not read of a chat that waits for room is asked again beside it)
       if timer.seconds <= 0L { let _ = cap_place_back(db, owner, key, owner.wall_ms(w), now_mono_ms) }
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
@@ -900,7 +911,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     OwnTurn::Gone => { wait_let_go(owner, key); return }
   }
   // (it goes first, but for what is held for this very wait: not read now, neither goes)
-  if cap_takes_place(Some(intent), said) && gives_now(db, owner, key, said || owner.notices.waits_for(key)) && !held_for_retry_wait(db, owner, key) { return }
+  if cap_takes_place(Some(intent), said) && gives_now(db, owner, key, said || owner.notices.rouses(key)) && !held_for_retry_wait(db, owner, key) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
     let _ = owner.failover.cap_queue.remove(key)
   }
@@ -922,12 +933,12 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
       }
     }
     ResumeWake(tid, words, strict, pending, _) => {
-      match resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, pending~) {
-        Err((_, err)) => io_eprintln(w, err)
-        Ok(_) => ()
-      }
+      let went = resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, pending~)
+      if let Err((_, err)) = went { io_eprintln(w, err) }
       // (a turn that waits, queued as its settings changed: `after_session_configured`)
       keep_own_try(db, owner, key)
+      // (refused, and nothing but its place says that it goes on)
+      if went is Err(_) && !goes_on_here(owner, key) { own_start_put_off(db, owner, key, "", intent) }
     }
   }
 }
@@ -1008,21 +1019,30 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     Ok(p) => p
   }
-  if (refill || borrowing) && held_for_retry_wait(db, owner, key) && can_give(db, owner, key) {
-    owner.release_slot(key)
+  if (refill || borrowing) && held_for_due_retry_wait(db, owner, key) && can_give(db, owner, key) {
+    if owner.borrow.slot_ready.get(key) is Some((p, _)) && p != prof_now {
+      owner.release_slot(key)
+    }
+    owner.claim_profile(key, prof_now)
     clear_failed_input(owner, key)
     let _ = owner.failover.restored_retry_waits.remove(key)
     let _ = owner.failover.allowance_reset_turns.remove(key)
-    give_due(w, s, e, db, owner, [key], pressed=if asked { key } else { "" })
+    if owner.failover.cap_queue.get(key) is Some(info) && info.queued_auto is Some(WaitingWake(_, _)) {
+      let _ = owner.failover.cap_queue.remove(key)
+    }
+    give_due(w, s, e, db, owner, [key], pressed=if asked { key } else { "" }, drain_queue=false)
+    if !owner.active.contains(key) && !owner.failover.login_starts.contains(key) && !owner.borrow.slot_asking.contains(key) && !has_suspended_turn(owner, key) {
+      owner.release_slot(key)
+    }
     return false
   }
   let turn = new_id(w)
   if turn == "" { owner.release_slot(key); return false }
   let by = base_codec::json_obj([("profile", sql_db::row_val(srow, "profile")), ("thread", sql_db::row_val(last, "thread"))])
   let _ = owner.nudging.remove(key)
-  let lost = !refill && !retrying && waited_on_stopped(owner, key)
+  let own = if refill || retrying { None } else { woken_with(owner, key, srow, last) }
   let again = if retrying { take_kept_start(owner, key, text_column(last, "id")) } else { None }
-  let turn_kind = match again { Some(k) => k.kind; None => if refill || retrying || lost { "resume" } else { "nudge" } }
+  let turn_kind = match again { Some(k) => k.kind; None => match own { Some((kind, _)) => kind; None => if refill || retrying { "resume" } else { "nudge" } } }
   match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
     Err(err) => {
       owner.release_slot(key)
@@ -1035,8 +1055,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     _ => ()
   }
   let _ = owner.failover.allowance_reset_turns.remove(key)
-  // (what it waited on stopped with its process: the wait is not over, whatever else it might be told)
-  let body = if lost { station_drivers::BACKGROUND_STOPPED_WAITING } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
+  let body = if own is Some((_, words)) { words } else if refill { after_allowance_words(last, srow) } else if borrowing || (retrying && text_column(last, "detail").starts_with("network:")) { station_drivers::GO_ON_AFTER_NETWORK } else if retrying { station_drivers::GO_ON_AFTER_OVERLOADED } else {
     // (how it goes asked of one that keeps waiting without posting: silent_progress.pion)
     let now_wall = owner.wall_ms(w)
     match silent_progress(db, key, home_workspace(w, owner.data).unwrap_or(""), now_wall, owner.progress_reminded.get(key).unwrap_or(0L)) {

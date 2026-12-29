@@ -3,7 +3,9 @@
 // device → relays → the station, two hops), how it was last reached, its retries and the routes tried, and the whole
 // as text to copy. What this device does not know is left out, never made up: without the mesh's own record of a
 // peer (`PeerDiag`: its relays, addresses and dial attempts) the chain's middle node is the relays as one and no route
-// is listed; without its link's record (`LinkDiag`) no retry is said.
+// is listed; without its link's record (`LinkDiag`) no retry is said. A serverless station the Hub keeps while it is
+// not up is said as the Hub keeps it (`asleep`: asleep, its last wake failed and why, or gone without a word), which
+// its link alone does not tell apart: each is answered `station_sleeping`. Its page words it (`station_node.pion`).
 
 import "core_bus"
 import "i18n"
@@ -58,6 +60,10 @@ pub struct StationDiagInput {
   /// How it was last reached (`StationNet` `path`) and its round trip in words.
   pub net : Option[(String, Option[String])]
   pub cloud_down : Bool
+  /// How the Hub keeps it while it is not up (`HubClientPool::station_asleep`): `sleeping`, `wake_failed` or
+  /// `offline`, and why its last wake failed where the Hub said; or `woken`, up again with its link yet to be made.
+  /// None for a station no Hub keeps so.
+  pub asleep : Option[(String, String)]
   pub now_ms : Int64
   pub utc_offset_min : Int
   pub brand : String
@@ -127,6 +133,7 @@ fn sd_cause_summary(lang : String, cause : String, brand : String, late : Int) -
     return i18n::tr(lang, "core-views.station.diag.summary.update_late", args=[("n", late.to_string())])
   }
   let key = match cause {
+    "events_head" => "core-views.station.diag.events_head"
     "network" => "core-views.station.diag.summary.network"
     "unreached" => "core-views.station.diag.summary.unreached"
     "station" => "core-views.station.diag.summary.station"
@@ -140,6 +147,7 @@ fn sd_cause_summary(lang : String, cause : String, brand : String, late : Int) -
 
 fn sd_chain(lang : String, chain : String, station : String) -> String {
   let key = match chain {
+    "events_head" => "core-views.station.diag.events_head"
     "network" => "core-views.station.diag.chain.network"
     "relays_down" => "core-views.station.diag.chain.relays_down"
     "updating" => "core-views.station.diag.chain.updating"
@@ -214,7 +222,9 @@ pub fn project_station_diag(input : StationDiagInput) -> core_bus::TypedStationD
   let lang = input.lang
   let link = input.link
   let is_down = diag_link_down(link)
-  let cause = if is_down {
+  let cause = if link.cause == Some("events_head") {
+    "events_head"
+  } else if is_down {
     match link.cause {
       Some(c) => if c == "network" || c == "unreached" || c == "station" || c == "lock" || c == "updating" || c == "update_late" { c } else if input.cloud_down { "network" } else { "station" }
       None => if input.cloud_down { "network" } else { "station" }
@@ -353,6 +363,8 @@ pub fn project_station_diag(input : StationDiagInput) -> core_bus::TypedStationD
     (("warn", sd_hop_label(lang, "rejected")), "error")
   } else if cause == "station" {
     (("error", sd_hop_label(lang, "offline")), "station")
+  } else if cause == "events_head" {
+    (("error", sd_hop_label(lang, "no_response")), "events_head")
   } else if cause == "silent" {
     (("error", sd_hop_label(lang, "no_response")), "silent")
   } else {
@@ -423,6 +435,10 @@ pub fn project_station_diag(input : StationDiagInput) -> core_bus::TypedStationD
     Some(t) => lines.push("Detail: " + t)
     None => ()
   }
+  match input.asleep {
+    Some((how, why)) => lines.push("Hub: " + how + (if why != "" { " (" + why + ")" } else { "" }))
+    None => ()
+  }
   if ways.length() > 0 {
     lines.push(if ways_kind == Some("relays") { "Local relays:" } else { "Routes:" })
     for w in ways {
@@ -441,5 +457,7 @@ pub fn project_station_diag(input : StationDiagInput) -> core_bus::TypedStationD
     ways_kind,
     ways: core_bus::Rows::of(ways),
     copy_text: lines.join("\n"),
+    asleep: match input.asleep { Some((how, _)) => Some(how); None => None },
+    asleep_why: match input.asleep { Some((_, why)) if why != "" => Some(why); _ => None },
   }
 }

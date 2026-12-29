@@ -117,6 +117,7 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
         d.reacts(f, fn(next) { view::transition(within=d, fn() { sig.set(next, loc="src/controls/panel_centred_node.pion@ui") }) }, at_start=false)
         _ => ()
       }
+      d.lends(panel_card_lent, d) |> ignore
       d.lends(panel_opens_lent, opens_on) |> ignore
       d.lends(panel_field_lent, field) |> ignore
       let r = look_corner(dialog_r)
@@ -277,7 +278,8 @@ fn panel_centred_node(parent : view::View, open : () -> Bool, x : PanelOf, close
                   words_node(l, fn() { now().0 }, fn() { if x.nodes.title_one_line { dialog_title_cut } else if now().1 != "" { dialog_title_one } else { dialog_title } }, loc="src/controls/panel_centred_node.pion@ui")
                   |> ignore
                 }
-                words_node(l, fn() { now().1 }, fn() { dialog_step }, loc="src/controls/panel_centred_node.pion@ui") |> ignore
+                // (none said, no room of its own: its line, higher than the title's at large words, would push that down)
+                words_node(l, fn() { now().1 }, fn() { dialog_step }, loc="src/controls/panel_centred_node.pion@ui").laid_nowhere(.By(fn() { now().1 == "" }), loc="src/controls/panel_centred_node.pion@ui") |> ignore
               }, loc="src/controls/panel_centred_node.pion@ui")
               |> ignore
               if !live_parts || top_share > 0.0 {

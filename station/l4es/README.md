@@ -15,7 +15,23 @@ This directory is the image's one source: Monoid builds and publishes it, L4ES o
   later boot. The guest lives only while the station runs or is about to start again: when the unit ends for good (exit
   42, the station went to sleep, which Hub wakes through the cloud; 2, no station to start: uninstalled, or no identity
   on the volume and no enrollment secret; or five starts in ten minutes that did not stay up) the guest powers off. A
-  first boot that never enrolled cannot be woken after that: delete the station and make it again.
+  first boot that never enrolled cannot be woken after that: delete the station and make it again. A stop of the unit
+  by systemd is the guest powering off: L4ES stops the sandbox, or drains or reinstalls its node. L4ES's `sbx-node`
+  destroys a guest that has not powered off in 30 s. The unit gives the station 7 s to stop (`TimeoutStopSec=7`),
+  which leaves the cleanup its 5 s and the unmount its 18 s. After 7 s systemd kills the launcher and no other; the
+  cleanup ends the station's own process. A station that needs longer may not write what its next start takes up, and
+  that start then goes on as after a crash. The limit does not apply to a station that ends by itself: sleep, or the
+  installer's restart on a new release.
+- `monoid-station-cleanup.service` and `monoid-station-cleanup`: end what the station left running, before the guest
+  unmounts the volume. The station's unit stops only the station (`KillMode=process`), so a restart on a new release
+  keeps the jobs and agents' runners it started. They are still there when the guest powers off, and one with a file
+  open or its working directory on the volume keeps the volume busy. L4ES then kills JuiceFS before its last
+  checkpoint and its lease release: the writes since the last checkpoint can be lost, and the next wake waits until
+  the old lease runs out (75 s from wake to running in a 2026-12 test, against 4 s). systemd stops the cleanup unit
+  only as the guest powers off, after the station and before the unmount, whatever ended the station. Its script sends
+  SIGTERM, then SIGKILL after 2 s to what is left, and ends within about 3 s. A restart of the station does not stop
+  the cleanup unit. The script ends only the processes in the station unit's cgroup. A process started outside it (a
+  login over SSH, a `systemd-run --scope`) that stays on the volume still keeps the volume busy.
 - `mk-image.sh` (its shared steps in `scripts/l4es-image.sh`, which still.fail's relay and TCP entry images in `cloud/l4es/` use too): L4ES's standard x86_64 image, pinned by its published sha256 (systemd, OpenSSH, sudo, curl, fuse3 and
   the pinned juicefs volumes need), with the overlay above, repacked as EROFS with a dm-verity tree and compressed.
   Raise the pin in `scripts/l4es-image.sh` to take a newer base. `.github/workflows/monoid-station-image.yml` runs it on main when this

@@ -7,9 +7,13 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include <unistd.h>
 #include "station_sqlite.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -18,8 +22,12 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 #endif
 
 #define REQUIRE(cond)                                                            \
@@ -32,6 +40,58 @@
     } while (0)
 
 typedef struct sqlite3_stmt sqlite3_stmt;
+
+typedef struct mock_sqlite3_io_methods mock_sqlite3_io_methods;
+typedef struct mock_sqlite3_file mock_sqlite3_file;
+struct mock_sqlite3_file {
+    const mock_sqlite3_io_methods *pMethods;
+    int sync_calls;
+    int sync_fail;
+    int read_calls;
+    int read_fail;
+    uint8_t read_buf[100];
+};
+struct mock_sqlite3_io_methods {
+    int iVersion;
+    int (*xClose)(mock_sqlite3_file *);
+    int (*xRead)(mock_sqlite3_file *, void *, int iAmt, int64_t iOfst);
+    int (*xWrite)(mock_sqlite3_file *, const void *, int iAmt, int64_t iOfst);
+    int (*xTruncate)(mock_sqlite3_file *, int64_t size);
+    int (*xSync)(mock_sqlite3_file *, int flags);
+};
+
+static int mock_file_read(mock_sqlite3_file *f, void *buf, int iAmt, int64_t iOfst) {
+    f->read_calls++;
+    if (f->read_fail || iOfst != 0 || iAmt < 0 || iAmt > (int)sizeof(f->read_buf)) {
+        return 10;
+    }
+    memcpy(buf, f->read_buf, (size_t)iAmt);
+    return 0;
+}
+
+static int mock_file_sync(mock_sqlite3_file *f, int flags) {
+    (void)flags;
+    f->sync_calls++;
+    return f->sync_fail ? 10 : 0;
+}
+
+static const mock_sqlite3_io_methods g_mock_io_methods = {
+    1,
+    NULL,
+    mock_file_read,
+    NULL,
+    NULL,
+    mock_file_sync,
+};
+
+static const mock_sqlite3_io_methods g_mock_io_methods_null_xread = {
+    1,
+    NULL,
+    NULL,
+    NULL,
+    NULL,
+    mock_file_sync,
+};
 
 struct sqlite3 {
     int flags;
@@ -57,6 +117,9 @@ struct sqlite3 {
     int stmt_bytes; // what its statements hold
     int stmt_reads; // `SQLITE_DBSTATUS_STMT_USED` asked (SQLite walks every statement kept to answer it)
     sqlite3_stmt *beside; // a statement on it no handle of the table names
+    mock_sqlite3_file main_file;
+    int file_ctl_rc;
+    int file_ctl_null;
 };
 
 struct sqlite3_stmt {
@@ -75,6 +138,165 @@ typedef struct sqlite3 sqlite3;
 // The connection the mock opened last.
 static sqlite3 *g_last_opened;
 
+#ifndef _WIN32
+static const char *g_open_barrier_path = NULL;
+static pthread_mutex_t g_open_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_open_barrier_cv = PTHREAD_COND_INITIALIZER;
+static int g_open_barrier_entered = 0;
+static int g_open_barrier_release = 0;
+static int g_close_barrier_entered = 0;
+static int g_close_barrier_release = 0;
+
+#if defined(__linux__)
+static const char *g_fsync_swap_trigger_path = NULL;
+static const char *g_fsync_swap_next_path = NULL;
+static int g_fsync_swap_fired = 0;
+static const char *g_post_open_swap_trigger_path = NULL;
+static const char *g_post_open_swap_next_path = NULL;
+static int g_post_open_swap_fired = 0;
+static uint64_t g_open_call_count = 0;
+static const char *g_open_count_path = NULL;
+
+// Deterministic test-only open wrapper (zero production hooks in station_sqlite.c):
+// swaps the inode at `g_fsync_swap_trigger_path` once right before delegating to SYS_openat,
+// or at `g_post_open_swap_trigger_path` right after SYS_openat returns (before fstat).
+int open(const char *path, int flags, ...) {
+    mode_t mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = (mode_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    const char *trigger = __atomic_load_n(&g_fsync_swap_trigger_path, __ATOMIC_ACQUIRE);
+    if (trigger && strcmp(path, trigger) == 0) {
+        const char *next = __atomic_load_n(&g_fsync_swap_next_path, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&g_fsync_swap_trigger_path, NULL, __ATOMIC_RELEASE);
+        if (next && rename(next, path) == 0) {
+            __atomic_store_n(&g_fsync_swap_fired, 1, __ATOMIC_RELEASE);
+        }
+    }
+    const char *cnt_path = __atomic_load_n(&g_open_count_path, __ATOMIC_ACQUIRE);
+    if (cnt_path && strcmp(path, cnt_path) == 0) {
+        __atomic_add_fetch(&g_open_call_count, 1u, __ATOMIC_RELEASE);
+    }
+    int fd = (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
+    const char *post_trigger = __atomic_load_n(&g_post_open_swap_trigger_path, __ATOMIC_ACQUIRE);
+    if (fd >= 0 && post_trigger && strcmp(path, post_trigger) == 0) {
+        const char *post_next = __atomic_load_n(&g_post_open_swap_next_path, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&g_post_open_swap_trigger_path, NULL, __ATOMIC_RELEASE);
+        if (post_next && rename(post_next, path) == 0) {
+            __atomic_store_n(&g_post_open_swap_fired, 1, __ATOMIC_RELEASE);
+        }
+    }
+    return fd;
+}
+
+static uint64_t g_stat_call_count = 0;
+static const char *g_stat_eio_path = NULL;
+static int g_stat_eio_seen = 0;
+
+int stat(const char *path, struct stat *st) {
+    __atomic_add_fetch(&g_stat_call_count, 1u, __ATOMIC_RELEASE);
+    const char *eio_p = __atomic_load_n(&g_stat_eio_path, __ATOMIC_ACQUIRE);
+    if (eio_p != NULL && strcmp(path, eio_p) == 0) {
+        int n = __atomic_add_fetch(&g_stat_eio_seen, 1, __ATOMIC_ACQ_REL);
+        if (n == 2) {
+            errno = EIO;
+            return -1;
+        }
+    }
+    int rc = (int)syscall(SYS_newfstatat, AT_FDCWD, path, st, 0);
+    if (rc != 0 && strchr(path, '/') == NULL) {
+        size_t n = strlen(path);
+        if (n > 3u && strcmp(path + n - 3u, ".db") == 0) {
+            memset(st, 0, sizeof(*st));
+            st->st_mode = S_IFREG | 0600;
+            st->st_dev = 0xfeed;
+            ino_t h = 1;
+            for (size_t i = 0; i < n; i++) h = h * 131u + (unsigned char)path[i];
+            st->st_ino = h ? h : 1;
+            return 0;
+        }
+    }
+    return rc;
+}
+
+static pthread_mutex_t g_read_barrier_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_read_barrier_cv = PTHREAD_COND_INITIALIZER;
+static int g_read_barrier_arm = 0;
+static int g_read_barrier_entered = 0;
+static int g_read_barrier_release = 0;
+
+ssize_t read(int fd, void *buf, size_t count) {
+    if (__atomic_load_n(&g_read_barrier_arm, __ATOMIC_ACQUIRE)) {
+        int expected = 1;
+        if (__atomic_compare_exchange_n(&g_read_barrier_arm, &expected, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            pthread_mutex_lock(&g_read_barrier_mu);
+            g_read_barrier_entered = 1;
+            pthread_cond_broadcast(&g_read_barrier_cv);
+            while (!g_read_barrier_release) {
+                pthread_cond_wait(&g_read_barrier_cv, &g_read_barrier_mu);
+            }
+            pthread_mutex_unlock(&g_read_barrier_mu);
+        }
+    }
+    return (ssize_t)syscall(SYS_read, fd, buf, count);
+}
+
+typedef struct {
+    const char *path;
+    int32_t rc;
+} stq_read_job_t;
+
+static void *stq_read_worker(void *arg) {
+    stq_read_job_t *job = (stq_read_job_t *)arg;
+    uint8_t buf[64];
+    job->rc = stq_read_small_file(job->path, buf, sizeof(buf));
+    return NULL;
+}
+#endif
+
+static int count_open_fds_bounded(void) {
+    struct rlimit rl;
+    int limit = 4096;
+    if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < (rlim_t)limit) {
+        limit = (int)rl.rlim_cur;
+    }
+    int n = 0;
+    for (int f = 0; f < limit; f++) {
+        if (fcntl(f, F_GETFD) != -1) n++;
+    }
+    return n;
+}
+
+static void *stq_barrier_open_worker(void *arg) {
+    const char *p = (const char *)arg;
+    int64_t h = stq_open(p, 2 | 64 | 32768, 250);
+    REQUIRE(h > 0);
+    pthread_mutex_lock(&g_open_barrier_mu);
+    g_close_barrier_entered = 1;
+    pthread_cond_broadcast(&g_open_barrier_cv);
+    while (!g_close_barrier_release) {
+        pthread_cond_wait(&g_open_barrier_cv, &g_open_barrier_mu);
+    }
+    pthread_mutex_unlock(&g_open_barrier_mu);
+    REQUIRE(stq_close(h) == 0);
+    return NULL;
+}
+
+typedef struct stq_open_rc_job {
+    const char *path;
+    int64_t rc;
+} stq_open_rc_job_t;
+
+static void *stq_open_swap_worker(void *arg) {
+    stq_open_rc_job_t *job = (stq_open_rc_job_t *)arg;
+    job->rc = stq_open(job->path, 2 | 64 | 32768, 250);
+    return NULL;
+}
+#endif
+
 int sqlite3_config(int op, ...) {
     REQUIRE(op == 9); // SQLITE_CONFIG_MEMSTATUS
     va_list args;
@@ -87,6 +309,18 @@ int sqlite3_config(int op, ...) {
 
 int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) {
     (void)vfs;
+#ifndef _WIN32
+    pthread_mutex_lock(&g_open_barrier_mu);
+    int hit_barrier = (g_open_barrier_path != NULL && filename != NULL && strcmp(filename, g_open_barrier_path) == 0);
+    if (hit_barrier) {
+        g_open_barrier_entered = 1;
+        pthread_cond_broadcast(&g_open_barrier_cv);
+        while (!g_open_barrier_release) {
+            pthread_cond_wait(&g_open_barrier_cv, &g_open_barrier_mu);
+        }
+    }
+    pthread_mutex_unlock(&g_open_barrier_mu);
+#endif
     if (filename == NULL || strcmp(filename, "fail_open") == 0) {
         *db = NULL;
         return 14; // SQLITE_CANTOPEN
@@ -97,8 +331,21 @@ int sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *v
     }
     conn->flags = flags;
     conn->autocommit = 1;
+    conn->main_file.pMethods = &g_mock_io_methods_null_xread;
     *db = conn;
     __atomic_store_n(&g_last_opened, conn, __ATOMIC_RELAXED);
+    return 0;
+}
+
+int sqlite3_file_control(sqlite3 *db, const char *zDbName, int op, void *pArg) {
+    if (db == NULL || zDbName == NULL || strcmp(zDbName, "main") != 0 || op != 7 || pArg == NULL) {
+        return 1;
+    }
+    if (db->file_ctl_rc != 0) {
+        return db->file_ctl_rc;
+    }
+    mock_sqlite3_file **out = (mock_sqlite3_file **)pArg;
+    *out = db->file_ctl_null ? NULL : &db->main_file;
     return 0;
 }
 
@@ -1905,11 +2152,1009 @@ int main(void) {
             unlink(fs_path);
         }
 
+        // (e) stq_read_small_file POSIX lock-safety checks (symlink/hardlink/open-swap on DB & SHM).
+        {
+            pid_t ppid = getpid();
+            {
+                char sm_db[192], sm_shm[192], big_db[192];
+                char sym_db[192], sym_shm[192], hl_sm[192], hl_big[192], hl_shm[192];
+                char swap_reg[192], hl_swap[192];
+                uint8_t rbuf[512];
+                uint8_t hdr[100];
+                memset(hdr, 0, sizeof(hdr));
+                memcpy(hdr, "SQLite format 3", 16);
+                hdr[18] = 2;
+                hdr[19] = 2;
+                snprintf(sm_db, sizeof(sm_db), "%s/rs_small.db", dir);
+                snprintf(sm_shm, sizeof(sm_shm), "%s/rs_small.db-shm", dir);
+                snprintf(big_db, sizeof(big_db), "%s/rs_big.db", dir);
+                snprintf(sym_db, sizeof(sym_db), "%s/rs_sym_db.seal", dir);
+                snprintf(sym_shm, sizeof(sym_shm), "%s/rs_sym_shm.seal", dir);
+                snprintf(hl_sm, sizeof(hl_sm), "%s/rs_hl_sm.seal", dir);
+                snprintf(hl_big, sizeof(hl_big), "%s/rs_hl_big.seal", dir);
+                snprintf(hl_shm, sizeof(hl_shm), "%s/rs_hl_shm.seal", dir);
+                snprintf(swap_reg, sizeof(swap_reg), "%s/rs_swap.seal", dir);
+                snprintf(hl_swap, sizeof(hl_swap), "%s/rs_hl_swap.seal", dir);
+                int fds_rs_base = count_open_fds_bounded();
+                int smfd = open(sm_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                int shfd = open(sm_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                int bgfd = open(big_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                REQUIRE(smfd >= 0 && shfd >= 0 && bgfd >= 0);
+                REQUIRE(write(smfd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                uint8_t shm_pad[128];
+                memset(shm_pad, 0, sizeof(shm_pad));
+                uint32_t iver = 3007000u;
+                uint16_t szpg = 4096u;
+                memcpy(shm_pad + 0, &iver, 4);
+                shm_pad[12] = 1u;
+                shm_pad[13] = 0u;
+                memcpy(shm_pad + 14, &szpg, 2);
+                memcpy(shm_pad + 48, shm_pad, 48);
+                REQUIRE(write(shfd, shm_pad, sizeof(shm_pad)) == (ssize_t)sizeof(shm_pad));
+                uint8_t big_pad[600];
+                memset(big_pad, 2, sizeof(big_pad));
+                REQUIRE(write(bgfd, big_pad, sizeof(big_pad)) == (ssize_t)sizeof(big_pad));
+                int64_t smh = stq_open(sm_db, 2 | 64 | 32768, 250);
+                int64_t bgh = stq_open(big_db, 2 | 64 | 32768, 250);
+                REQUIRE(smh > 0 && bgh > 0);
+                struct flock rfl;
+                memset(&rfl, 0, sizeof(rfl));
+                rfl.l_type = F_WRLCK;
+                rfl.l_whence = SEEK_SET;
+                rfl.l_start = 0;
+                rfl.l_len = 1;
+                REQUIRE(fcntl(smfd, F_SETLK, &rfl) == 0);
+                REQUIRE(fcntl(shfd, F_SETLK, &rfl) == 0);
+                REQUIRE(fcntl(bgfd, F_SETLK, &rfl) == 0);
+                int64_t sw0 = 0, sw1 = 0, sw2 = 0, sw3 = 0;
+                REQUIRE(stq_file_stamp_handle(smh, sm_db, &sw0, &sw1, &sw2, &sw3) == 1);
+                REQUIRE(symlink(sm_db, sym_db) == 0);
+                REQUIRE(symlink(sm_shm, sym_shm) == 0);
+                REQUIRE(link(sm_db, hl_sm) == 0);
+                REQUIRE(link(big_db, hl_big) == 0);
+                REQUIRE(link(sm_shm, hl_shm) == 0);
+                REQUIRE(link(sm_db, hl_swap) == 0);
+                int regfd = open(swap_reg, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                REQUIRE(regfd >= 0);
+                REQUIRE(write(regfd, "ok", 2) == 2);
+                close(regfd);
+                // 1. Symlinks to locked DB & SHM rejected.
+                REQUIRE(stq_read_small_file(sym_db, rbuf, sizeof(rbuf)) == -1);
+                REQUIRE(stq_read_small_file(sym_shm, rbuf, sizeof(rbuf)) == -1);
+                // 2. Hardlinks to locked small DB, big DB, & SHM rejected.
+                REQUIRE(stq_read_small_file(hl_sm, rbuf, sizeof(rbuf)) == -1);
+                REQUIRE(stq_read_small_file(hl_big, rbuf, sizeof(rbuf)) == -1);
+                REQUIRE(stq_read_small_file(hl_shm, rbuf, sizeof(rbuf)) == -1);
+                // 3. Linux deterministic lstat->open swap of regular small file to hardlink of locked small DB.
+#if defined(__linux__)
+                __atomic_store_n(&g_fsync_swap_fired, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_fsync_swap_next_path, hl_swap, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_fsync_swap_trigger_path, swap_reg, __ATOMIC_RELEASE);
+                REQUIRE(stq_read_small_file(swap_reg, rbuf, sizeof(rbuf)) == -1);
+                __atomic_store_n(&g_fsync_swap_trigger_path, NULL, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_fsync_swap_next_path, NULL, __ATOMIC_RELEASE);
+                REQUIRE(__atomic_load_n(&g_fsync_swap_fired, __ATOMIC_ACQUIRE) == 1);
+#endif
+                // Child verifies all three F_WRLCK locks remain held.
+                pid_t cpid2 = fork();
+                REQUIRE(cpid2 >= 0);
+                if (cpid2 == 0) {
+                    const char *chk[3] = { sm_db, sm_shm, big_db };
+                    for (int ci = 0; ci < 3; ci++) {
+                        int cfd = open(chk[ci], O_RDWR | O_CLOEXEC);
+                        if (cfd < 0) _exit(10 + ci);
+                        struct flock qfl;
+                        memset(&qfl, 0, sizeof(qfl));
+                        qfl.l_type = F_WRLCK;
+                        qfl.l_whence = SEEK_SET;
+                        qfl.l_start = 0;
+                        qfl.l_len = 1;
+                        if (fcntl(cfd, F_GETLK, &qfl) != 0) _exit(20 + ci);
+                        int held = (qfl.l_type == F_WRLCK && qfl.l_pid == ppid);
+                        close(cfd);
+                        if (!held) _exit(30 + ci);
+                    }
+                    _exit(0);
+                }
+                int rs_wstatus = 0;
+                REQUIRE(waitpid(cpid2, &rs_wstatus, 0) == cpid2);
+                REQUIRE(WIFEXITED(rs_wstatus) && WEXITSTATUS(rs_wstatus) == 0);
+                REQUIRE(stq_close(smh) == 0);
+                REQUIRE(stq_close(bgh) == 0);
+                REQUIRE(stq_file_stamp_handle(smh, sm_db, &sw0, &sw1, &sw2, &sw3) == 0);
+                close(smfd);
+                close(shfd);
+                close(bgfd);
+                unlink(sym_db);
+                unlink(sym_shm);
+                unlink(hl_sm);
+                unlink(hl_big);
+                unlink(hl_shm);
+                unlink(hl_swap);
+                unlink(swap_reg);
+                unlink(sm_db);
+                unlink(sm_shm);
+                unlink(big_db);
+                REQUIRE(count_open_fds_bounded() == fds_rs_base);
+
+#if defined(__linux__)
+                // Pre-stamp SHM: created AFTER stq_open without calling stq_file_stamp;
+                // swapping it in during stq_read_small_file returns -1, preserves F_WRLCK, and reclaims on close.
+                {
+                    char pre_db[192], pre_shm[192], pre_reg[192], pre_hl[192];
+                    snprintf(pre_db, sizeof(pre_db), "%s/pre_db.db", dir);
+                    snprintf(pre_shm, sizeof(pre_shm), "%s/pre_db.db-shm", dir);
+                    snprintf(pre_reg, sizeof(pre_reg), "%s/pre_reg.seal", dir);
+                    snprintf(pre_hl, sizeof(pre_hl), "%s/pre_hl.seal", dir);
+                    int fds_pre = count_open_fds_bounded();
+                    int pdfd = open(pre_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    REQUIRE(pdfd >= 0);
+                    REQUIRE(write(pdfd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                    int64_t pdh = stq_open(pre_db, 2 | 64 | 32768, 250);
+                    REQUIRE(pdh > 0);
+                    int psfd = open(pre_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    REQUIRE(psfd >= 0);
+                    uint8_t zero_page[512];
+                    memset(zero_page, 0, sizeof(zero_page));
+                    for (int pi = 0; pi < 64; pi++) {
+                        REQUIRE(write(psfd, zero_page, sizeof(zero_page)) == (ssize_t)sizeof(zero_page));
+                    }
+                    struct flock pfl;
+                    memset(&pfl, 0, sizeof(pfl));
+                    pfl.l_type = F_WRLCK;
+                    pfl.l_whence = SEEK_SET;
+                    pfl.l_start = 0;
+                    pfl.l_len = 1;
+                    REQUIRE(fcntl(psfd, F_SETLK, &pfl) == 0);
+                    int prfd = open(pre_reg, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    REQUIRE(prfd >= 0);
+                    REQUIRE(write(prfd, "ok", 2) == 2);
+                    close(prfd);
+                    REQUIRE(link(pre_shm, pre_hl) == 0);
+                    __atomic_store_n(&g_fsync_swap_fired, 0, __ATOMIC_RELEASE);
+                    __atomic_store_n(&g_fsync_swap_next_path, pre_hl, __ATOMIC_RELEASE);
+                    __atomic_store_n(&g_fsync_swap_trigger_path, pre_reg, __ATOMIC_RELEASE);
+                    REQUIRE(stq_read_small_file(pre_reg, rbuf, sizeof(rbuf)) == -1);
+                    __atomic_store_n(&g_fsync_swap_trigger_path, NULL, __ATOMIC_RELEASE);
+                    __atomic_store_n(&g_fsync_swap_next_path, NULL, __ATOMIC_RELEASE);
+                    REQUIRE(__atomic_load_n(&g_fsync_swap_fired, __ATOMIC_ACQUIRE) == 1);
+                    // Bounded-FD regression: 20 repeated swaps of non-managed regular single-link files while pre_db stays open
+                    // (both pre-open rename and post-open/pre-fstat atomic unlink-replace).
+                    int fds_rep_base = count_open_fds_bounded();
+                    for (int ri = 0; ri < 20; ri++) {
+                        char rep_a[192], rep_b[192];
+                        snprintf(rep_a, sizeof(rep_a), "%s/rep_a_%d.seal", dir, ri);
+                        snprintf(rep_b, sizeof(rep_b), "%s/rep_b_%d.seal", dir, ri);
+                        int ra = open(rep_a, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int rb = open(rep_b, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(ra >= 0 && rb >= 0);
+                        REQUIRE(write(ra, "a", 1) == 1 && write(rb, "b", 1) == 1);
+                        close(ra);
+                        close(rb);
+                        __atomic_store_n(&g_fsync_swap_fired, 0, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_fsync_swap_next_path, rep_b, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_fsync_swap_trigger_path, rep_a, __ATOMIC_RELEASE);
+                        REQUIRE(stq_read_small_file(rep_a, rbuf, sizeof(rbuf)) == -1);
+                        __atomic_store_n(&g_fsync_swap_trigger_path, NULL, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_fsync_swap_next_path, NULL, __ATOMIC_RELEASE);
+                        REQUIRE(__atomic_load_n(&g_fsync_swap_fired, __ATOMIC_ACQUIRE) == 1);
+                        unlink(rep_a);
+                        unlink(rep_b);
+                        REQUIRE(count_open_fds_bounded() == fds_rep_base);
+                    }
+                    // P2-1: post-SYS_openat / pre-fstat atomic rename covering the opened inode (st_nlink == 0).
+                    for (int ri = 0; ri < 20; ri++) {
+                        char rep_a[192], rep_b[192];
+                        snprintf(rep_a, sizeof(rep_a), "%s/post_rep_a_%d.seal", dir, ri);
+                        snprintf(rep_b, sizeof(rep_b), "%s/post_rep_b_%d.seal", dir, ri);
+                        int ra = open(rep_a, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int rb = open(rep_b, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(ra >= 0 && rb >= 0);
+                        REQUIRE(write(ra, "a", 1) == 1 && write(rb, "b", 1) == 1);
+                        close(ra);
+                        close(rb);
+                        __atomic_store_n(&g_post_open_swap_fired, 0, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_post_open_swap_next_path, rep_b, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_post_open_swap_trigger_path, rep_a, __ATOMIC_RELEASE);
+                        REQUIRE(stq_read_small_file(rep_a, rbuf, sizeof(rbuf)) == -1);
+                        __atomic_store_n(&g_post_open_swap_trigger_path, NULL, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_post_open_swap_next_path, NULL, __ATOMIC_RELEASE);
+                        REQUIRE(__atomic_load_n(&g_post_open_swap_fired, __ATOMIC_ACQUIRE) == 1);
+                        unlink(rep_a);
+                        unlink(rep_b);
+                        REQUIRE(count_open_fds_bounded() == fds_rep_base);
+                    }
+                    pid_t pcpid = fork();
+                    REQUIRE(pcpid >= 0);
+                    if (pcpid == 0) {
+                        int cfd = open(pre_shm, O_RDWR | O_CLOEXEC);
+                        if (cfd < 0) _exit(2);
+                        struct flock qfl;
+                        memset(&qfl, 0, sizeof(qfl));
+                        qfl.l_type = F_WRLCK;
+                        qfl.l_whence = SEEK_SET;
+                        qfl.l_start = 0;
+                        qfl.l_len = 1;
+                        if (fcntl(cfd, F_GETLK, &qfl) != 0) _exit(3);
+                        int held = (qfl.l_type == F_WRLCK && qfl.l_pid == ppid);
+                        close(cfd);
+                        _exit(held ? 0 : 4);
+                    }
+                    int pwst = 0;
+                    REQUIRE(waitpid(pcpid, &pwst, 0) == pcpid);
+                    REQUIRE(WIFEXITED(pwst) && WEXITSTATUS(pwst) == 0);
+                    REQUIRE(stq_close(pdh) == 0);
+                    close(psfd);
+                    close(pdfd);
+                    unlink(pre_hl);
+                    unlink(pre_reg);
+                    unlink(pre_shm);
+                    unlink(pre_db);
+                    REQUIRE(count_open_fds_bounded() == fds_pre);
+                }
+
+                // Warmed normal stq_read_small_file and normal stq_close perform zero extra stat() calls.
+                {
+                    char sp_a[192], sp_b[192], sp_cur[192];
+                    snprintf(sp_a, sizeof(sp_a), "%s/sp_a.db", dir);
+                    snprintf(sp_b, sizeof(sp_b), "%s/sp_b.db", dir);
+                    snprintf(sp_cur, sizeof(sp_cur), "%s/history-current", dir);
+                    int fds_sp = count_open_fds_bounded();
+                    int fa = open(sp_a, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    int fb = open(sp_b, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    int fc = open(sp_cur, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    REQUIRE(fa >= 0 && fb >= 0 && fc >= 0);
+                    REQUIRE(write(fa, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                    REQUIRE(write(fb, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                    REQUIRE(write(fc, "v2:1", 4) == 4);
+                    close(fc);
+                    // Verify our stat() interposer is live on stq_open.
+                    __atomic_store_n(&g_stat_call_count, 0u, __ATOMIC_RELEASE);
+                    int64_t ha = stq_open(sp_a, 2 | 64 | 32768, 250);
+                    int64_t hb = stq_open(sp_b, 2 | 64 | 32768, 250);
+                    REQUIRE(ha > 0 && hb > 0);
+                    REQUIRE(__atomic_load_n(&g_stat_call_count, __ATOMIC_ACQUIRE) > 0u);
+                    // Stamp sp_a (with a valid WAL SHM header) while leaving sp_b unstamped.
+                    char sp_a_shm[192];
+                    snprintf(sp_a_shm, sizeof(sp_a_shm), "%s/sp_a.db-shm", dir);
+                    int fas = open(sp_a_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    REQUIRE(fas >= 0);
+                    uint8_t shm_hdr[96];
+                    memset(shm_hdr, 0, sizeof(shm_hdr));
+                    uint32_t sp_iver = 3007000u, sp_chg = 1u, sp_npg = 1u;
+                    uint16_t sp_szpg = 4096u;
+                    memcpy(shm_hdr + 0, &sp_iver, 4);
+                    memcpy(shm_hdr + 8, &sp_chg, 4);
+                    shm_hdr[12] = 1u;
+                    memcpy(shm_hdr + 14, &sp_szpg, 2);
+                    memcpy(shm_hdr + 20, &sp_npg, 4);
+                    memcpy(shm_hdr + 48, shm_hdr, 48);
+                    REQUIRE(write(fas, shm_hdr, sizeof(shm_hdr)) == (ssize_t)sizeof(shm_hdr));
+                    close(fas);
+                    int64_t sw[4] = {0, 0, 0, 0};
+                    sqlite3 *ha_conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+                    (void)ha_conn;
+                    REQUIRE(stq_file_stamp_handle(ha, sp_a, &sw[0], &sw[1], &sw[2], &sw[3]) == 1);
+                    // Verify xRead path reads header with ZERO open() calls on sp_a.
+                    char sp_xr[192], sp_xr_shm[192];
+                    snprintf(sp_xr, sizeof(sp_xr), "%s/sp_xr.db", dir);
+                    snprintf(sp_xr_shm, sizeof(sp_xr_shm), "%s/sp_xr.db-shm", dir);
+                    int fxr = open(sp_xr, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    int fxrs = open(sp_xr_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    REQUIRE(fxr >= 0 && fxrs >= 0);
+                    REQUIRE(write(fxr, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                    REQUIRE(write(fxrs, shm_hdr, sizeof(shm_hdr)) == (ssize_t)sizeof(shm_hdr));
+                    close(fxrs);
+                    close(fxr);
+                    int64_t hxr = stq_open(sp_xr, 2 | 64 | 32768, 250);
+                    REQUIRE(hxr > 0);
+                    sqlite3 *cxr = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+                    REQUIRE(cxr != NULL);
+                    cxr->main_file.pMethods = &g_mock_io_methods;
+                    memcpy(cxr->main_file.read_buf, hdr, sizeof(hdr));
+                    cxr->main_file.read_calls = 0;
+                    __atomic_store_n(&g_open_call_count, 0u, __ATOMIC_RELEASE);
+                    __atomic_store_n(&g_open_count_path, sp_xr, __ATOMIC_RELEASE);
+                    int64_t xrw[4] = {0, 0, 0, 0};
+                    REQUIRE(stq_file_stamp_handle(hxr, sp_xr, &xrw[0], &xrw[1], &xrw[2], &xrw[3]) == 1);
+                    __atomic_store_n(&g_open_count_path, NULL, __ATOMIC_RELEASE);
+                    REQUIRE(cxr->main_file.read_calls == 1);
+                    REQUIRE(__atomic_load_n(&g_open_call_count, __ATOMIC_ACQUIRE) == 0u);
+                    REQUIRE(stq_close(hxr) == 0);
+                    unlink(sp_xr_shm);
+                    unlink(sp_xr);
+                    // Warm up.
+                    REQUIRE(stq_read_small_file(sp_cur, rbuf, sizeof(rbuf)) == 4);
+                    // Measure single normal read: must execute zero extra stat() calls.
+                    __atomic_store_n(&g_stat_call_count, 0u, __ATOMIC_RELEASE);
+                    REQUIRE(stq_read_small_file(sp_cur, rbuf, sizeof(rbuf)) == 4);
+                    REQUIRE(__atomic_load_n(&g_stat_call_count, __ATOMIC_ACQUIRE) == 0u);
+                    // Measure normal stq_close(hb) and stq_close(ha): must execute zero extra stat() calls.
+                    __atomic_store_n(&g_stat_call_count, 0u, __ATOMIC_RELEASE);
+                    REQUIRE(stq_close(hb) == 0);
+                    REQUIRE(__atomic_load_n(&g_stat_call_count, __ATOMIC_ACQUIRE) == 0u);
+                    __atomic_store_n(&g_stat_call_count, 0u, __ATOMIC_RELEASE);
+                    REQUIRE(stq_close(ha) == 0);
+                    REQUIRE(__atomic_load_n(&g_stat_call_count, __ATOMIC_ACQUIRE) == 0u);
+                    close(fb);
+                    close(fa);
+                    unlink(sp_cur);
+                    unlink(sp_b);
+                    unlink(sp_a_shm);
+                    unlink(sp_a);
+                    REQUIRE(count_open_fds_bounded() == fds_sp);
+                }
+
+                // stq_file_stamp_handle: stamped & unstamped DBs return 0 after main DB replacement
+                // (without opening B) and leave original -shm F_WRLCK intact.
+                {
+                    uint8_t wal_shm_page[512];
+                    memset(wal_shm_page, 0, sizeof(wal_shm_page));
+                    uint32_t v_iver = 3007000u, v_chg = 3u, v_npg = 2u;
+                    uint16_t v_szpg = 4096u;
+                    memcpy(wal_shm_page + 0, &v_iver, 4);
+                    memcpy(wal_shm_page + 8, &v_chg, 4);
+                    wal_shm_page[12] = 1u;
+                    memcpy(wal_shm_page + 14, &v_szpg, 2);
+                    memcpy(wal_shm_page + 20, &v_npg, 4);
+                    memcpy(wal_shm_page + 48, wal_shm_page, 48);
+
+                    for (int mode_stamped = 0; mode_stamped < 2; mode_stamped++) {
+                        char p2_db[192], p2_old[192], p2_shm[192];
+                        snprintf(p2_db, sizeof(p2_db), "%s/hsh_%d.db", dir, mode_stamped);
+                        snprintf(p2_old, sizeof(p2_old), "%s/hsh_%d_old.db", dir, mode_stamped);
+                        snprintf(p2_shm, sizeof(p2_shm), "%s/hsh_%d.db-shm", dir, mode_stamped);
+                        int fds_p12 = count_open_fds_bounded();
+                        int afd = open(p2_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(afd >= 0);
+                        REQUIRE(write(afd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        int64_t ah = stq_open(p2_db, 2 | 64 | 32768, 250);
+                        REQUIRE(ah > 0);
+                        int sfd = open(p2_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(sfd >= 0);
+                        REQUIRE(write(sfd, wal_shm_page, sizeof(wal_shm_page)) == (ssize_t)sizeof(wal_shm_page));
+                        struct flock sfl;
+                        memset(&sfl, 0, sizeof(sfl));
+                        sfl.l_type = F_WRLCK;
+                        sfl.l_whence = SEEK_SET;
+                        sfl.l_start = 120;
+                        sfl.l_len = 1;
+                        REQUIRE(fcntl(sfd, F_SETLK, &sfl) == 0);
+                        if (mode_stamped) {
+                            int64_t tw[4] = {0, 0, 0, 0};
+                            REQUIRE(stq_file_stamp_handle(ah, p2_db, &tw[0], &tw[1], &tw[2], &tw[3]) == 1);
+                        }
+                        // Replace ONLY main DB file with a distinct-inode WAL DB B (without calling stq_open(B)).
+                        REQUIRE(rename(p2_db, p2_old) == 0);
+                        int bfd = open(p2_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(bfd >= 0);
+                        REQUIRE(write(bfd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        int64_t tw2[4] = {0, 0, 0, 0};
+                        REQUIRE(stq_file_stamp_handle(ah, p2_db, &tw2[0], &tw2[1], &tw2[2], &tw2[3]) == 0);
+                        pid_t cpid = fork();
+                        REQUIRE(cpid >= 0);
+                        if (cpid == 0) {
+                            int cfd = open(p2_shm, O_RDWR | O_CLOEXEC);
+                            if (cfd < 0) _exit(2);
+                            struct flock qfl;
+                            memset(&qfl, 0, sizeof(qfl));
+                            qfl.l_type = F_WRLCK;
+                            qfl.l_whence = SEEK_SET;
+                            qfl.l_start = 120;
+                            qfl.l_len = 1;
+                            if (fcntl(cfd, F_GETLK, &qfl) != 0) _exit(3);
+                            int held = (qfl.l_type == F_WRLCK && qfl.l_pid == ppid);
+                            close(cfd);
+                            _exit(held ? 0 : 4);
+                        }
+                        int wst = 0;
+                        REQUIRE(waitpid(cpid, &wst, 0) == cpid);
+                        REQUIRE(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+                        REQUIRE(stq_close(ah) == 0);
+                        REQUIRE(stq_file_stamp_handle(ah, p2_db, &tw2[0], &tw2[1], &tw2[2], &tw2[3]) == 0);
+                        close(bfd);
+                        close(sfd);
+                        close(afd);
+                        unlink(p2_shm);
+                        unlink(p2_db);
+                        unlink(p2_old);
+                        REQUIRE(count_open_fds_bounded() == fds_p12);
+                    }
+
+                    // P1-1: mismatched main DB (xRead == NULL) and mismatched -shm during first stamp of A
+                    // must NEVER be hung on A's retired_fds; stq_close(A) must preserve B's & B-shm's F_WRLCK.
+                    for (int swap_shm = 0; swap_shm < 2; swap_shm++) {
+                        char a_db[192], a_shm[192], b_db[192], b_shm[192];
+                        snprintf(a_db, sizeof(a_db), "%s/p11a_%d.db", dir, swap_shm);
+                        snprintf(a_shm, sizeof(a_shm), "%s/p11a_%d.db-shm", dir, swap_shm);
+                        snprintf(b_db, sizeof(b_db), "%s/p11b_%d.db", dir, swap_shm);
+                        snprintf(b_shm, sizeof(b_shm), "%s/p11b_%d.db-shm", dir, swap_shm);
+                        int fds_p11 = count_open_fds_bounded();
+                        int afd = open(a_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int bfd = open(b_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int asfd = open(a_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int bsfd = open(b_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(afd >= 0 && bfd >= 0 && asfd >= 0 && bsfd >= 0);
+                        REQUIRE(write(afd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(bfd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(asfd, wal_shm_page, sizeof(wal_shm_page)) == (ssize_t)sizeof(wal_shm_page));
+                        REQUIRE(write(bsfd, wal_shm_page, sizeof(wal_shm_page)) == (ssize_t)sizeof(wal_shm_page));
+                        close(asfd);
+                        int64_t ah = stq_open(a_db, 2 | 64 | 32768, 250);
+                        REQUIRE(ah > 0);
+                        sqlite3 *ac = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+                        REQUIRE(ac != NULL);
+                        ac->main_file.pMethods = &g_mock_io_methods_null_xread;
+                        int64_t bh = stq_open(b_db, 2 | 64 | 32768, 250);
+                        REQUIRE(bh > 0);
+                        struct flock bfl;
+                        memset(&bfl, 0, sizeof(bfl));
+                        bfl.l_type = F_WRLCK;
+                        bfl.l_whence = SEEK_SET;
+                        bfl.l_start = 120;
+                        bfl.l_len = 1;
+                        REQUIRE(fcntl(bfd, F_SETLK, &bfl) == 0);
+                        REQUIRE(fcntl(bsfd, F_SETLK, &bfl) == 0);
+                        const char *trig = swap_shm ? a_shm : a_db;
+                        const char *src = swap_shm ? b_shm : b_db;
+                        __atomic_store_n(&g_fsync_swap_fired, 0, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_fsync_swap_next_path, src, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_fsync_swap_trigger_path, trig, __ATOMIC_RELEASE);
+                        int64_t sw11[4] = {0, 0, 0, 0};
+                        int rc11 = stq_file_stamp_handle(ah, a_db, &sw11[0], &sw11[1], &sw11[2], &sw11[3]);
+                        __atomic_store_n(&g_fsync_swap_trigger_path, NULL, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_fsync_swap_next_path, NULL, __ATOMIC_RELEASE);
+                        REQUIRE(__atomic_load_n(&g_fsync_swap_fired, __ATOMIC_ACQUIRE) == 1);
+                        REQUIRE(rc11 == 0);
+                        if (swap_shm) {
+                            // Quarantined mismatched SHM inode must NOT be reclaimed on a second call before closing A.
+                            int64_t sw11_b[4] = {0, 0, 0, 0};
+                            REQUIRE(stq_file_stamp_handle(ah, a_db, &sw11_b[0], &sw11_b[1], &sw11_b[2], &sw11_b[3]) == 0);
+                        }
+                        // Close A while B stays open: B's and B-shm's F_WRLCK must BOTH survive!
+                        REQUIRE(stq_close(ah) == 0);
+                        pid_t cpid = fork();
+                        REQUIRE(cpid >= 0);
+                        if (cpid == 0) {
+                            const char *chk[2] = { swap_shm ? b_db : a_db, swap_shm ? a_shm : b_shm };
+                            for (int ci = 0; ci < 2; ci++) {
+                                int cfd = open(chk[ci], O_RDWR | O_CLOEXEC);
+                                if (cfd < 0) _exit(10 + ci);
+                                struct flock qfl;
+                                memset(&qfl, 0, sizeof(qfl));
+                                qfl.l_type = F_WRLCK;
+                                qfl.l_whence = SEEK_SET;
+                                qfl.l_start = 120;
+                                qfl.l_len = 1;
+                                if (fcntl(cfd, F_GETLK, &qfl) != 0) _exit(20 + ci);
+                                int held = (qfl.l_type == F_WRLCK && qfl.l_pid == ppid);
+                                close(cfd);
+                                if (!held) _exit(30 + ci);
+                            }
+                            _exit(0);
+                        }
+                        int wst = 0;
+                        REQUIRE(waitpid(cpid, &wst, 0) == cpid);
+                        REQUIRE(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+                        REQUIRE(stq_close(bh) == 0);
+                        close(bsfd);
+                        close(bfd);
+                        close(afd);
+                        unlink(a_shm);
+                        unlink(b_shm);
+                        unlink(a_db);
+                        unlink(b_db);
+                        REQUIRE(count_open_fds_bounded() == fds_p11);
+                    }
+
+                    // P1-1a: stq_open pre/post inode swap returns -SQLITE_BUSY (-5) without publishing uncounted handle.
+                    {
+                        char op_a[192], op_b[192];
+                        snprintf(op_a, sizeof(op_a), "%s/op_swap_a.db", dir);
+                        snprintf(op_b, sizeof(op_b), "%s/op_swap_b.db", dir);
+                        int fds_op = count_open_fds_bounded();
+                        int fopa = open(op_a, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int fopb = open(op_b, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(fopa >= 0 && fopb >= 0);
+                        REQUIRE(write(fopa, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(fopb, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        close(fopa);
+                        close(fopb);
+                        pthread_mutex_lock(&g_open_barrier_mu);
+                        g_open_barrier_path = op_a;
+                        g_open_barrier_entered = 0;
+                        g_open_barrier_release = 0;
+                        pthread_mutex_unlock(&g_open_barrier_mu);
+                        stq_open_rc_job_t ojob = { op_a, 0 };
+                        pthread_t oth;
+                        REQUIRE(pthread_create(&oth, NULL, stq_open_swap_worker, &ojob) == 0);
+                        pthread_mutex_lock(&g_open_barrier_mu);
+                        while (!g_open_barrier_entered) {
+                            pthread_cond_wait(&g_open_barrier_cv, &g_open_barrier_mu);
+                        }
+                        pthread_mutex_unlock(&g_open_barrier_mu);
+                        REQUIRE(rename(op_b, op_a) == 0);
+                        pthread_mutex_lock(&g_open_barrier_mu);
+                        g_open_barrier_release = 1;
+                        g_open_barrier_path = NULL;
+                        pthread_cond_broadcast(&g_open_barrier_cv);
+                        pthread_mutex_unlock(&g_open_barrier_mu);
+                        REQUIRE(pthread_join(oth, NULL) == 0);
+                        REQUIRE(ojob.rc == -5);
+                        unlink(op_a);
+                        REQUIRE(count_open_fds_bounded() == fds_op);
+                    }
+
+                    // Test 1 (P1-1): 2nd stat() on existing file returns EIO -> stq_open returns -SQLITE_BUSY (-5).
+                    {
+                        char eio_db[192];
+                        snprintf(eio_db, sizeof(eio_db), "%s/stat_eio.db", dir);
+                        int fds_eio = count_open_fds_bounded();
+                        int fe = open(eio_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(fe >= 0);
+                        REQUIRE(write(fe, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        close(fe);
+                        __atomic_store_n(&g_stat_eio_seen, 0, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_stat_eio_path, eio_db, __ATOMIC_RELEASE);
+                        int64_t er = stq_open(eio_db, 2 | 64 | 32768, 250);
+                        __atomic_store_n(&g_stat_eio_path, NULL, __ATOMIC_RELEASE);
+                        REQUIRE(__atomic_load_n(&g_stat_eio_seen, __ATOMIC_ACQUIRE) == 2);
+                        REQUIRE(er == -5);
+                        unlink(eio_db);
+                        REQUIRE(count_open_fds_bounded() == fds_eio);
+                    }
+
+                    // Test 2 (P1-2a): direct rename(b_shm, a_shm) with NO open() interposer:
+                    //   0 = existing SHM at open, 1 = late SHM on stq_exec, 2 = late SHM on prepare + step.
+                    for (int late_shm = 0; late_shm < 3; late_shm++) {
+                        char a_db[192], a_shm[192], b_db[192], b_shm[192];
+                        snprintf(a_db, sizeof(a_db), "%s/p11b_a_%d.db", dir, late_shm);
+                        snprintf(a_shm, sizeof(a_shm), "%s/p11b_a_%d.db-shm", dir, late_shm);
+                        snprintf(b_db, sizeof(b_db), "%s/p11b_b_%d.db", dir, late_shm);
+                        snprintf(b_shm, sizeof(b_shm), "%s/p11b_b_%d.db-shm", dir, late_shm);
+                        int fds_b = count_open_fds_bounded();
+                        uint8_t b_shm_hdr[96];
+                        memset(b_shm_hdr, 0, sizeof(b_shm_hdr));
+                        uint32_t b_iver = 3007000u, b_chg = 1u, b_npg = 1u;
+                        uint16_t b_szpg = 4096u;
+                        memcpy(b_shm_hdr + 0, &b_iver, 4);
+                        memcpy(b_shm_hdr + 8, &b_chg, 4);
+                        b_shm_hdr[12] = 1u;
+                        memcpy(b_shm_hdr + 14, &b_szpg, 2);
+                        memcpy(b_shm_hdr + 20, &b_npg, 4);
+                        memcpy(b_shm_hdr + 48, b_shm_hdr, 48);
+                        int afd = open(a_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int bfd = open(b_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int asfd = open(a_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(afd >= 0 && bfd >= 0 && asfd >= 0);
+                        REQUIRE(write(afd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(bfd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(asfd, b_shm_hdr, sizeof(b_shm_hdr)) == (ssize_t)sizeof(b_shm_hdr));
+                        close(asfd);
+                        int bsfd = -1;
+                        if (late_shm == 0) {
+                            bsfd = open(b_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                            REQUIRE(bsfd >= 0);
+                            REQUIRE(write(bsfd, b_shm_hdr, sizeof(b_shm_hdr)) == (ssize_t)sizeof(b_shm_hdr));
+                        }
+                        int64_t ah = stq_open(a_db, 2 | 64 | 32768, 250);
+                        int64_t bh = stq_open(b_db, 2 | 64 | 32768, 250);
+                        REQUIRE(ah > 0 && bh > 0);
+                        if (late_shm == 1) {
+                            bsfd = open(b_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                            REQUIRE(bsfd >= 0);
+                            REQUIRE(write(bsfd, b_shm_hdr, sizeof(b_shm_hdr)) == (ssize_t)sizeof(b_shm_hdr));
+                            REQUIRE(stq_exec(bh, "SELECT 1") == 0);
+                        } else if (late_shm == 2) {
+                            int32_t prc = -1;
+                            int64_t st = stq_prepare(bh, "BEGIN IMMEDIATE", -1, &prc);
+                            REQUIRE(st > 0 && prc == 0);
+                            bsfd = open(b_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                            REQUIRE(bsfd >= 0);
+                            REQUIRE(write(bsfd, b_shm_hdr, sizeof(b_shm_hdr)) == (ssize_t)sizeof(b_shm_hdr));
+                            REQUIRE(stq_step(st) == 101);
+                            REQUIRE(stq_finalize(st) == 0);
+                        }
+                        struct flock bfl;
+                        memset(&bfl, 0, sizeof(bfl));
+                        bfl.l_type = F_WRLCK;
+                        bfl.l_whence = SEEK_SET;
+                        bfl.l_start = 120;
+                        bfl.l_len = 1;
+                        REQUIRE(fcntl(bsfd, F_SETLK, &bfl) == 0);
+                        REQUIRE(rename(b_shm, a_shm) == 0);
+                        int64_t swb[4] = {0, 0, 0, 0};
+                        REQUIRE(stq_file_stamp_handle(ah, a_db, &swb[0], &swb[1], &swb[2], &swb[3]) == 0);
+                        REQUIRE(stq_close(ah) == 0);
+                        pid_t cpid = fork();
+                        REQUIRE(cpid >= 0);
+                        if (cpid == 0) {
+                            int cfd = open(a_shm, O_RDWR | O_CLOEXEC);
+                            if (cfd < 0) _exit(10);
+                            struct flock qfl;
+                            memset(&qfl, 0, sizeof(qfl));
+                            qfl.l_type = F_WRLCK;
+                            qfl.l_whence = SEEK_SET;
+                            qfl.l_start = 120;
+                            qfl.l_len = 1;
+                            if (fcntl(cfd, F_GETLK, &qfl) != 0) _exit(20);
+                            int held = (qfl.l_type == F_WRLCK && qfl.l_pid == ppid);
+                            close(cfd);
+                            _exit(held ? 0 : 30);
+                        }
+                        int wst = 0;
+                        REQUIRE(waitpid(cpid, &wst, 0) == cpid);
+                        REQUIRE(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+                        REQUIRE(stq_close(bh) == 0);
+                        close(bsfd);
+                        close(bfd);
+                        close(afd);
+                        unlink(a_shm);
+                        unlink(a_db);
+                        unlink(b_db);
+                        REQUIRE(count_open_fds_bounded() == fds_b);
+                    }
+
+                    // Test 3 (P1-2b): B's immutable SHM X moved to a_shm, fresh SHM Y placed at b_shm.
+                    // Reading B stamp must return 0 without overwriting X with Y; A must reject X and preserve B's lock.
+                    {
+                        char a_db[192], a_shm[192], b_db[192], b_shm[192], y_shm[192];
+                        snprintf(a_db, sizeof(a_db), "%s/t3_a.db", dir);
+                        snprintf(a_shm, sizeof(a_shm), "%s/t3_a.db-shm", dir);
+                        snprintf(b_db, sizeof(b_db), "%s/t3_b.db", dir);
+                        snprintf(b_shm, sizeof(b_shm), "%s/t3_b.db-shm", dir);
+                        snprintf(y_shm, sizeof(y_shm), "%s/t3_y.db-shm", dir);
+                        int fds_t3 = count_open_fds_bounded();
+                        uint8_t s_hdr[96];
+                        memset(s_hdr, 0, sizeof(s_hdr));
+                        uint32_t s_iver = 3007000u, s_chg = 1u, s_npg = 1u;
+                        uint16_t s_szpg = 4096u;
+                        memcpy(s_hdr + 0, &s_iver, 4);
+                        memcpy(s_hdr + 8, &s_chg, 4);
+                        s_hdr[12] = 1u;
+                        memcpy(s_hdr + 14, &s_szpg, 2);
+                        memcpy(s_hdr + 20, &s_npg, 4);
+                        memcpy(s_hdr + 48, s_hdr, 48);
+                        int afd = open(a_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int bfd = open(b_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int bsfd = open(b_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int ysfd = open(y_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(afd >= 0 && bfd >= 0 && bsfd >= 0 && ysfd >= 0);
+                        REQUIRE(write(afd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(bfd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(bsfd, s_hdr, sizeof(s_hdr)) == (ssize_t)sizeof(s_hdr));
+                        REQUIRE(write(ysfd, s_hdr, sizeof(s_hdr)) == (ssize_t)sizeof(s_hdr));
+                        close(ysfd);
+                        int64_t ah = stq_open(a_db, 2 | 64 | 32768, 250);
+                        int64_t bh = stq_open(b_db, 2 | 64 | 32768, 250);
+                        REQUIRE(ah > 0 && bh > 0);
+                        struct flock bfl;
+                        memset(&bfl, 0, sizeof(bfl));
+                        bfl.l_type = F_WRLCK;
+                        bfl.l_whence = SEEK_SET;
+                        bfl.l_start = 120;
+                        bfl.l_len = 1;
+                        REQUIRE(fcntl(bsfd, F_SETLK, &bfl) == 0);
+                        REQUIRE(rename(b_shm, a_shm) == 0);
+                        REQUIRE(rename(y_shm, b_shm) == 0);
+                        int64_t sw3[4] = {0, 0, 0, 0};
+                        REQUIRE(stq_file_stamp_handle(bh, b_db, &sw3[0], &sw3[1], &sw3[2], &sw3[3]) == 0);
+                        REQUIRE(stq_file_stamp_handle(ah, a_db, &sw3[0], &sw3[1], &sw3[2], &sw3[3]) == 0);
+                        REQUIRE(stq_close(ah) == 0);
+                        pid_t cpid = fork();
+                        REQUIRE(cpid >= 0);
+                        if (cpid == 0) {
+                            int cfd = open(a_shm, O_RDWR | O_CLOEXEC);
+                            if (cfd < 0) _exit(10);
+                            struct flock qfl;
+                            memset(&qfl, 0, sizeof(qfl));
+                            qfl.l_type = F_WRLCK;
+                            qfl.l_whence = SEEK_SET;
+                            qfl.l_start = 120;
+                            qfl.l_len = 1;
+                            if (fcntl(cfd, F_GETLK, &qfl) != 0) _exit(20);
+                            int held = (qfl.l_type == F_WRLCK && qfl.l_pid == ppid);
+                            close(cfd);
+                            _exit(held ? 0 : 30);
+                        }
+                        int wst = 0;
+                        REQUIRE(waitpid(cpid, &wst, 0) == cpid);
+                        REQUIRE(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+                        REQUIRE(stq_close(bh) == 0);
+                        close(bsfd);
+                        close(bfd);
+                        close(afd);
+                        unlink(a_shm);
+                        unlink(b_shm);
+                        unlink(a_db);
+                        unlink(b_db);
+                        REQUIRE(count_open_fds_bounded() == fds_t3);
+                    }
+
+                    // Test 4 (P1-3 + P2): A caches SHM X at P; replace P main DB twice opening B and C
+                    // (3 distinct DB inodes sharing X, C holds F_WRLCK at 120). Closing A then B must keep
+                    // C's lock alive; closing C returns open FDs to baseline.
+                    {
+                        char p_db[192], p_shm[192], q_db[192], r_db[192];
+                        snprintf(p_db, sizeof(p_db), "%s/t4_p.db", dir);
+                        snprintf(p_shm, sizeof(p_shm), "%s/t4_p.db-shm", dir);
+                        snprintf(q_db, sizeof(q_db), "%s/t4_q.db", dir);
+                        snprintf(r_db, sizeof(r_db), "%s/t4_r.db", dir);
+                        int fds_t4 = count_open_fds_bounded();
+                        uint8_t s_hdr[96];
+                        memset(s_hdr, 0, sizeof(s_hdr));
+                        uint32_t s_iver = 3007000u, s_chg = 1u, s_npg = 1u;
+                        uint16_t s_szpg = 4096u;
+                        memcpy(s_hdr + 0, &s_iver, 4);
+                        memcpy(s_hdr + 8, &s_chg, 4);
+                        s_hdr[12] = 1u;
+                        memcpy(s_hdr + 14, &s_szpg, 2);
+                        memcpy(s_hdr + 20, &s_npg, 4);
+                        memcpy(s_hdr + 48, s_hdr, 48);
+                        int fa4 = open(p_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int fb4 = open(q_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int fc4 = open(r_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int fs4 = open(p_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(fa4 >= 0 && fb4 >= 0 && fc4 >= 0 && fs4 >= 0);
+                        REQUIRE(write(fa4, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(fb4, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(fc4, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(fs4, s_hdr, sizeof(s_hdr)) == (ssize_t)sizeof(s_hdr));
+                        int64_t ha4 = stq_open(p_db, 2 | 64 | 32768, 250);
+                        REQUIRE(ha4 > 0);
+                        int64_t sw4[4] = {0, 0, 0, 0};
+                        REQUIRE(stq_file_stamp_handle(ha4, p_db, &sw4[0], &sw4[1], &sw4[2], &sw4[3]) == 1);
+                        REQUIRE(rename(q_db, p_db) == 0);
+                        int64_t hb4 = stq_open(p_db, 2 | 64 | 32768, 250);
+                        REQUIRE(hb4 > 0);
+                        REQUIRE(rename(r_db, p_db) == 0);
+                        int64_t hc4 = stq_open(p_db, 2 | 64 | 32768, 250);
+                        REQUIRE(hc4 > 0);
+                        struct flock cfl;
+                        memset(&cfl, 0, sizeof(cfl));
+                        cfl.l_type = F_WRLCK;
+                        cfl.l_whence = SEEK_SET;
+                        cfl.l_start = 120;
+                        cfl.l_len = 1;
+                        REQUIRE(fcntl(fs4, F_SETLK, &cfl) == 0);
+                        for (int step = 0; step < 2; step++) {
+                            REQUIRE(stq_close(step == 0 ? ha4 : hb4) == 0);
+                            pid_t cpid = fork();
+                            REQUIRE(cpid >= 0);
+                            if (cpid == 0) {
+                                int cfd = open(p_shm, O_RDWR | O_CLOEXEC);
+                                if (cfd < 0) _exit(10);
+                                struct flock qfl;
+                                memset(&qfl, 0, sizeof(qfl));
+                                qfl.l_type = F_WRLCK;
+                                qfl.l_whence = SEEK_SET;
+                                qfl.l_start = 120;
+                                qfl.l_len = 1;
+                                if (fcntl(cfd, F_GETLK, &qfl) != 0) _exit(20);
+                                int held = (qfl.l_type == F_WRLCK && qfl.l_pid == ppid);
+                                close(cfd);
+                                _exit(held ? 0 : 30);
+                            }
+                            int wst = 0;
+                            REQUIRE(waitpid(cpid, &wst, 0) == cpid);
+                            REQUIRE(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+                        }
+                        REQUIRE(stq_close(hc4) == 0);
+                        close(fs4);
+                        close(fc4);
+                        close(fb4);
+                        close(fa4);
+                        unlink(p_shm);
+                        unlink(p_db);
+                        REQUIRE(count_open_fds_bounded() == fds_t4);
+                    }
+
+                    // Test 5 (recheck guard): journal_mode SQL while DB is still in WAL mode (hdr[18..19]={2,2})
+                    // must NOT clear has_shm_id or close B's cached shm_fd even if b_shm was renamed away;
+                    // once xRead reports rollback/memory ({1,1}) and b_shm is absent, PRAGMA journal_mode=MEMORY
+                    // clears has_shm_id and drains old shm_fd without leaking FDs.
+                    {
+                        char a_db[192], a_shm[192], b_db[192], b_shm[192];
+                        snprintf(a_db, sizeof(a_db), "%s/t5_a.db", dir);
+                        snprintf(a_shm, sizeof(a_shm), "%s/t5_a.db-shm", dir);
+                        snprintf(b_db, sizeof(b_db), "%s/t5_b.db", dir);
+                        snprintf(b_shm, sizeof(b_shm), "%s/t5_b.db-shm", dir);
+                        int fds_t5 = count_open_fds_bounded();
+                        uint8_t s_hdr[96];
+                        memset(s_hdr, 0, sizeof(s_hdr));
+                        uint32_t s_iver = 3007000u, s_chg = 1u, s_npg = 1u;
+                        uint16_t s_szpg = 4096u;
+                        memcpy(s_hdr + 0, &s_iver, 4);
+                        memcpy(s_hdr + 8, &s_chg, 4);
+                        s_hdr[12] = 1u;
+                        memcpy(s_hdr + 14, &s_szpg, 2);
+                        memcpy(s_hdr + 20, &s_npg, 4);
+                        memcpy(s_hdr + 48, s_hdr, 48);
+                        int afd = open(a_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int bfd = open(b_db, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        int bsfd = open(b_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(afd >= 0 && bfd >= 0 && bsfd >= 0);
+                        REQUIRE(write(afd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(bfd, hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr));
+                        REQUIRE(write(bsfd, s_hdr, sizeof(s_hdr)) == (ssize_t)sizeof(s_hdr));
+                        int64_t ah = stq_open(a_db, 2 | 64 | 32768, 250);
+                        REQUIRE(ah > 0);
+                        int64_t bh = stq_open(b_db, 2 | 64 | 32768, 250);
+                        REQUIRE(bh > 0);
+                        sqlite3 *bc = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+                        REQUIRE(bc != NULL);
+                        bc->main_file.pMethods = &g_mock_io_methods;
+                        memcpy(bc->main_file.read_buf, hdr, sizeof(hdr)); // WAL {2,2}
+                        bc->main_file.read_calls = 0;
+                        int64_t sw5[4] = {0, 0, 0, 0};
+                        REQUIRE(stq_file_stamp_handle(bh, b_db, &sw5[0], &sw5[1], &sw5[2], &sw5[3]) == 1);
+                        int fds_b_cached = count_open_fds_bounded();
+                        struct flock bfl;
+                        memset(&bfl, 0, sizeof(bfl));
+                        bfl.l_type = F_WRLCK;
+                        bfl.l_whence = SEEK_SET;
+                        bfl.l_start = 120;
+                        bfl.l_len = 1;
+                        REQUIRE(fcntl(bsfd, F_SETLK, &bfl) == 0);
+                        REQUIRE(rename(b_shm, a_shm) == 0);
+                        int rc_before = bc->main_file.read_calls;
+                        REQUIRE(stq_exec(bh, "PRAGMA journal_mode = WAL") == 0);
+                        REQUIRE(stq_exec(bh, "SELECT 'journal_mode=MEMORY'") == 0);
+                        REQUIRE(bc->main_file.read_calls >= rc_before + 2);
+                        REQUIRE(count_open_fds_bounded() == fds_b_cached);
+                        // A must still be blocked from claiming a_shm, and B's lock must survive closing A.
+                        REQUIRE(stq_file_stamp_handle(ah, a_db, &sw5[0], &sw5[1], &sw5[2], &sw5[3]) == 0);
+                        REQUIRE(stq_close(ah) == 0);
+                        pid_t cpid = fork();
+                        REQUIRE(cpid >= 0);
+                        if (cpid == 0) {
+                            int cfd = open(a_shm, O_RDWR | O_CLOEXEC);
+                            if (cfd < 0) _exit(10);
+                            struct flock qfl;
+                            memset(&qfl, 0, sizeof(qfl));
+                            qfl.l_type = F_WRLCK;
+                            qfl.l_whence = SEEK_SET;
+                            qfl.l_start = 120;
+                            qfl.l_len = 1;
+                            if (fcntl(cfd, F_GETLK, &qfl) != 0) _exit(20);
+                            int held = (qfl.l_type == F_WRLCK && qfl.l_pid == ppid);
+                            close(cfd);
+                            _exit(held ? 0 : 30);
+                        }
+                        int wst = 0;
+                        REQUIRE(waitpid(cpid, &wst, 0) == cpid);
+                        REQUIRE(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+                        // Positive path: SQLite really exited WAL ({1,1}) and b_shm is absent -> clears & drains shm_fd.
+                        bc->main_file.read_buf[18] = 1;
+                        bc->main_file.read_buf[19] = 1;
+                        REQUIRE(stq_exec(bh, "PRAGMA journal_mode = MEMORY") == 0);
+                        REQUIRE(count_open_fds_bounded() == fds_b_cached - 1);
+                        // Re-entering WAL with a new b_shm binds cleanly.
+                        bc->main_file.read_buf[18] = 2;
+                        bc->main_file.read_buf[19] = 2;
+                        int bsfd2 = open(b_shm, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                        REQUIRE(bsfd2 >= 0);
+                        REQUIRE(write(bsfd2, s_hdr, sizeof(s_hdr)) == (ssize_t)sizeof(s_hdr));
+                        close(bsfd2);
+                        REQUIRE(stq_file_stamp_handle(bh, b_db, &sw5[0], &sw5[1], &sw5[2], &sw5[3]) == 1);
+                        REQUIRE(stq_close(bh) == 0);
+                        close(bsfd);
+                        close(bfd);
+                        close(afd);
+                        unlink(a_shm);
+                        unlink(b_shm);
+                        unlink(a_db);
+                        unlink(b_db);
+                        REQUIRE(count_open_fds_bounded() == fds_t5);
+                    }
+                }
+
+                // g_opening_retired reservation accounting (len + reserved <= cap) with 5 concurrent/serial FDs.
+                {
+                    char res_other[192], res_small[192];
+                    snprintf(res_other, sizeof(res_other), "%s/res_other.db", dir);
+                    snprintf(res_small, sizeof(res_small), "%s/res_small.seal", dir);
+                    int rsf = open(res_small, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    REQUIRE(rsf >= 0);
+                    REQUIRE(write(rsf, "hello", 5) == 5);
+                    close(rsf);
+                    int rof = open(res_other, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+                    REQUIRE(rof >= 0);
+                    close(rof);
+                    int fds_res_base = count_open_fds_bounded();
+                    pthread_mutex_lock(&g_open_barrier_mu);
+                    g_open_barrier_path = res_other;
+                    g_open_barrier_entered = 0;
+                    g_open_barrier_release = 0;
+                    g_close_barrier_entered = 0;
+                    g_close_barrier_release = 0;
+                    pthread_mutex_unlock(&g_open_barrier_mu);
+                    pthread_t bth;
+                    REQUIRE(pthread_create(&bth, NULL, stq_barrier_open_worker, res_other) == 0);
+                    pthread_mutex_lock(&g_open_barrier_mu);
+                    while (!g_open_barrier_entered) {
+                        pthread_cond_wait(&g_open_barrier_cv, &g_open_barrier_mu);
+                    }
+                    pthread_mutex_unlock(&g_open_barrier_mu);
+                    // Fill 3 slots (cap - 1 = 3).
+                    REQUIRE(stq_read_small_file(res_small, rbuf, sizeof(rbuf)) == 5);
+                    REQUIRE(stq_read_small_file(res_small, rbuf, sizeof(rbuf)) == 5);
+                    REQUIRE(stq_read_small_file(res_small, rbuf, sizeof(rbuf)) == 5);
+                    // Start thread A paused inside read(), while main runs read #5 and returns first.
+                    pthread_mutex_lock(&g_read_barrier_mu);
+                    g_read_barrier_entered = 0;
+                    g_read_barrier_release = 0;
+                    pthread_mutex_unlock(&g_read_barrier_mu);
+                    __atomic_store_n(&g_read_barrier_arm, 1, __ATOMIC_RELEASE);
+                    stq_read_job_t job_a = { res_small, -1 };
+                    pthread_t th_a;
+                    REQUIRE(pthread_create(&th_a, NULL, stq_read_worker, &job_a) == 0);
+                    pthread_mutex_lock(&g_read_barrier_mu);
+                    while (!g_read_barrier_entered) {
+                        pthread_cond_wait(&g_read_barrier_cv, &g_read_barrier_mu);
+                    }
+                    pthread_mutex_unlock(&g_read_barrier_mu);
+                    REQUIRE(stq_read_small_file(res_small, rbuf, sizeof(rbuf)) == 5);
+                    pthread_mutex_lock(&g_read_barrier_mu);
+                    g_read_barrier_release = 1;
+                    pthread_cond_broadcast(&g_read_barrier_cv);
+                    pthread_mutex_unlock(&g_read_barrier_mu);
+                    REQUIRE(pthread_join(th_a, NULL) == 0);
+                    REQUIRE(job_a.rc == 5);
+                    REQUIRE(count_open_fds_bounded() == fds_res_base + 5);
+                    // Release stq_open barrier; wait BEFORE stq_close so open's success path drains all 5 FDs.
+                    pthread_mutex_lock(&g_open_barrier_mu);
+                    g_open_barrier_release = 1;
+                    pthread_cond_broadcast(&g_open_barrier_cv);
+                    while (!g_close_barrier_entered) {
+                        pthread_cond_wait(&g_open_barrier_cv, &g_open_barrier_mu);
+                    }
+                    pthread_mutex_unlock(&g_open_barrier_mu);
+                    REQUIRE(count_open_fds_bounded() == fds_res_base);
+                    pthread_mutex_lock(&g_open_barrier_mu);
+                    g_close_barrier_release = 1;
+                    pthread_cond_broadcast(&g_open_barrier_cv);
+                    pthread_mutex_unlock(&g_open_barrier_mu);
+                    REQUIRE(pthread_join(bth, NULL) == 0);
+                    pthread_mutex_lock(&g_open_barrier_mu);
+                    g_open_barrier_path = NULL;
+                    pthread_mutex_unlock(&g_open_barrier_mu);
+                    unlink(res_small);
+                    unlink(res_other);
+                    REQUIRE(count_open_fds_bounded() == fds_res_base);
+                }
+#endif
+            }
+        }
+
         unlink(shm_path);
         unlink(db_path);
         rmdir(dir);
     }
 #endif
+
+    // stq_sync_main: invokes sqlite3_file.pMethods->xSync exactly once on valid handle, rejects closed/error handles.
+    {
+        int64_t sh = stq_open(":memory:", 6, 0);
+        REQUIRE(sh > 0);
+        sqlite3 *sc = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+        REQUIRE(sc != NULL);
+        REQUIRE(sc->main_file.sync_calls == 0);
+        REQUIRE(stq_sync_main(sh) == 1);
+        REQUIRE(sc->main_file.sync_calls == 1);
+        sc->main_file.sync_fail = 1;
+        REQUIRE(stq_sync_main(sh) == 0);
+        REQUIRE(sc->main_file.sync_calls == 2);
+        sc->main_file.sync_fail = 0;
+        sc->file_ctl_null = 1;
+        REQUIRE(stq_sync_main(sh) == 0);
+        sc->file_ctl_null = 0;
+        sc->file_ctl_rc = 1;
+        REQUIRE(stq_sync_main(sh) == 0);
+        sc->file_ctl_rc = 0;
+        REQUIRE(stq_close(sh) == 0);
+        REQUIRE(stq_sync_main(sh) == 0);
+    }
 
     // stq_set_qpsg: enable, disable, mismatch, error, invalid handle.
     {

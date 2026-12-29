@@ -63,7 +63,7 @@ fn LkStation::over(self : LkStation, w : World) -> Unit {
 
 fn LkStation::ask(self : LkStation, path : String, body : String, email : String = "lin@example.com", lang : String = "") -> host_mesh::MemberAsk {
   self.token += 1L
-  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u-" + email, email, name: "", role: "member", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
+  let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u-" + email, email, name: "", role: "member", workspace: "w1", home: true, device: "d1", lock_base: None, lock_proof: None }
   host_mesh::MemberAsk::new(viewer, "POST", path, if lang == "" { "{}" } else { "{\"stillfail-lang\":\"" + lang + "\"}" }, body, self.token, self.plane)
 }
 
@@ -315,7 +315,7 @@ test "link room: a wake waits once, says nothing the other side wrote, and goes 
   debug_assert(!link_untouched(s.db, s.owner, room) || s.notes(room).length() == 1, "waiting")
   let run = Running::{ ..hpa_make_run("t1", 2L), queue: steer_queue("claude") }
   s.owner.active.set(room.session, run)
-  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: s.owner.notices.pending[room.session][0].id, choices: [], widgets: [], moved: false, newest: "" }, text: "", id: "" })
+  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: s.owner.notices.pending[room.session][0].id, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }, text: "", id: "" })
   debug_assert(s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang))), "given to the running turn already, what came since wakes it again")
   let _ = s.owner.active.remove(room.session)
   run.input.release(w)
@@ -493,7 +493,7 @@ test "link room: a turn the room alone woke leaves the chat as it stood; one a p
   let _ = s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang)))
   let upto = s.owner.notices.pending[key][0].id
   let took = fn(turn : String, deliveries : Array[InputMark], first : Bool) -> Unit {
-    link_took(s.owner, key, turn, PendingInput::{ deliveries, notices_upto: upto, choices: [], widgets: [], moved: false, newest: "" }, first)
+    link_took(s.owner, key, turn, PendingInput::{ deliveries, notices_upto: upto, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }, first)
   }
   took("t2", [], true)
   debug_assert(!link_turn_owes(s.db, s.owner, key, "t2", LK_NOW), "owes none")
@@ -504,12 +504,35 @@ test "link room: a turn the room alone woke leaves the chat as it stood; one a p
   s.exec("UPDATE turns SET ended_at=400 WHERE id='t2'; INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','t3','chat',500);")
   took("t3", [], true)
   // (its person wrote while it ran)
-  link_took(s.owner, key, "t3", PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: true, newest: "" }, false)
+  link_took(s.owner, key, "t3", PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: true, newest: "", deferred_marks: [] }, false)
   debug_assert(link_turn_owes(s.db, s.owner, key, "t3", LK_NOW), "a turn that took more owes its state")
   let _ = s.owner.notices.push(s.db, key, "a job ended", LK_NOW)
   let all = s.owner.notices.pending[key]
-  link_took(s.owner, key, "t3", PendingInput::{ deliveries: [], notices_upto: all[all.length() - 1].id, choices: [], widgets: [], moved: false, newest: "" }, true)
+  link_took(s.owner, key, "t3", PendingInput::{ deliveries: [], notices_upto: all[all.length() - 1].id, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }, true)
   debug_assert(link_turn_owes(s.db, s.owner, key, "t3", LK_NOW), "nor is another notice the room's")
+  s.over(w)
+}
+
+test "link room: a turn the room alone woke waits on as the one before it did, but asks for no new conversation that one asked for" (w : World) {
+  let s = lk_station(w, "nudge-asked")
+  let _ = s.prepare(w, lk_body("req-000001", "guest"))
+  let room = s.room("req-000001")
+  let key = room.session
+  let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Connected))
+  let _ = s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang)))
+  let upto = s.owner.notices.pending[key][0].id
+  let ends = fn(outcome : String, need : String, wait_for : String) -> String {
+    s.exec("DELETE FROM turns; INSERT INTO turns(session_key,id,kind,started_at,ended_at,outcome,declared,need,wait_for,wait_seconds,wait_watch) VALUES('" + key + "','t1','chat',100,200,'" + outcome + "','waiting','" + need + "'," + wait_for + ",1,0);" +
+      "INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','t2','chat',300);")
+    link_took(s.owner, key, "t2", PendingInput::{ ..no_input(), notices_upto: upto }, true)
+    debug_assert(!link_turn_owes(s.db, s.owner, key, "t2", LK_NOW), "owes none, after one " + outcome)
+    match s.db.first("SELECT declared||'|'||IFNULL(need,'-')||'|'||IFNULL(wait_for,'-')||'|'||wait_seconds AS v FROM turns WHERE id='t2'", []) { Ok(Some(r)) => text_column(r, "v"); _ => panic("t2") }
+  }
+  for outcome in ["completed", "failed"] {
+    debug_assert(ends(outcome, ASKS_AFRESH + "rs-1", "NULL") == "waiting|-|-|1", "one that asked, " + outcome)
+    debug_assert(ends(outcome, "build 42", "'build 42'") == "waiting|build 42|build 42|1", "one that waits, " + outcome)
+    debug_assert(ends(outcome, ASKS_AFRESH + "rs-1", "'" + ASKS_AFRESH + "rs-1'") == "waiting|" + ASKS_AFRESH + "rs-1|" + ASKS_AFRESH + "rs-1|1", "one that waits, whatever its agent calls it, " + outcome)
+  }
   s.over(w)
 }
 
@@ -523,7 +546,7 @@ test "link room: a turn the room alone woke with nothing to stand on ends done, 
   let upto = s.owner.notices.pending[key][0].id
   let ends = fn(turn : String, at : Int) -> String {
     s.exec("INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','" + turn + "','chat'," + at.to_string() + ");")
-    link_took(s.owner, key, turn, PendingInput::{ deliveries: [], notices_upto: upto, choices: [], widgets: [], moved: false, newest: "" }, true)
+    link_took(s.owner, key, turn, PendingInput::{ deliveries: [], notices_upto: upto, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }, true)
     debug_assert(!link_turn_owes(s.db, s.owner, key, turn, LK_NOW), "owes none: " + turn)
     match s.db.first("SELECT declared FROM turns WHERE id='" + turn + "'", []) { Ok(Some(r)) => text_column(r, "declared"); _ => panic(turn) }
   }

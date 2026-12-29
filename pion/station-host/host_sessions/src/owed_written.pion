@@ -107,7 +107,8 @@ fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String,
     }
     let _ = job_runs::opener_owed_unread(job_runs::RunsDb::of(db), key, child, id, again)?
     if !again { self.unread.set(id, true) }
-    if self.holds(key, id) { if again { self.mark_again(key, id) } } else if unread_failed(how) { self.failed.set(key, true) }
+    if self.holds(key, id) && again { self.mark_again(key, id) }
+    if unread_failed(how) { self.mark_failed_owed(key, id) }
   }
   self.kept_settle(key, fn(k : KeptNotice, held : Bool) -> GivenOver { if k.written && k.turn == turn { unread_went(how, k.name, held) } else { GivenWaits } }, failed=unread_failed(how))
   Ok(())
@@ -125,15 +126,72 @@ fn InboxNotices::mark_again(self : InboxNotices, key : String, id : String) -> U
 /// What leaders are owed looked through again (`tell_owed`). One whose reader's turn failed waits as it would have on the
 /// station that wrote it: with what that turn failed, till the next message or retry, and starts none by itself.
 fn owed_look(remoting : Remoting, db : sql_db::Db, owner : TurnOwner) -> Unit {
-  let held : Array[String] = []
+  let prev_failed : Map[String, Int64] = Map::new()
+  let prev_owed : Map[String, Map[String, Bool]] = Map::new()
   for key in owner.notices.failed.keys() {
-    // (something came since it failed: that starts the next turn, with all that waits)
-    if !owner.active.contains(key) && !owner.failover.given_up.contains(key) && (pending_newest_for(db, owner, key) is Ok(newest) && newest == owner.failed_input.get(key)) { held.push(key) }
+    if owner.active.contains(key) || owner.failover.given_up.contains(key) { continue }
+    prev_failed.set(key, owner.notices.failed[key])
+    match owner.notices.failed_owed.get(key) {
+      Some(m) => prev_owed.set(key, m)
+      None => ()
+    }
   }
   owner.notices.failed.clear()
-  remoting.tell_owed()
-  for key in held {
-    if pending_newest_for(db, owner, key) is Ok(Some(newest)) && owner.failed_input.get(key) != Some(newest) { fail_input(owner, key, newest) }
+  owner.notices.failed_owed.clear()
+  let pre_notified = remoting.notified
+  remoting.tell_owed(active=owner.active)
+  let mut any_ready = false
+  let mut any_deferred = false
+  for key in prev_failed.keys() {
+    let upto = match owner.notices.failed.get(key) {
+      Some(cur) if cur > prev_failed[key] => cur
+      _ => prev_failed[key]
+    }
+    let owed_ids = prev_owed.get(key).unwrap_or(Map::new())
+    match owner.notices.failed_owed.get(key) {
+      Some(cur_owed) => { for oid in cur_owed.keys() { owed_ids.set(oid, true) } }
+      None => ()
+    }
+    if owner.failover.held_runners.contains(key) || owner.notices.blocked_from(key).is_some() {
+      owner.notices.mark_failed(key, upto)
+      if owed_ids.length() > 0 { owner.notices.failed_owed.set(key, owed_ids) }
+      any_deferred = true
+      continue
+    }
+    // Remove `key` from `failed` while evaluating `pending_newest_for` so `fresh_notices` does not mask the batch being classified.
+    let _ = owner.notices.failed.remove(key)
+    let _ = owner.notices.failed_owed.remove(key)
+    let said : Array[String] = []
+    match pending_newest_for(db, owner, key, said~) {
+      Err(_) => {
+        owner.notices.mark_failed(key, upto)
+        if owed_ids.length() > 0 { owner.notices.failed_owed.set(key, owed_ids) }
+        any_deferred = true
+      }
+      Ok(None) => ()
+      Ok(Some(newest)) => {
+        let prev = owner.failed_input.get(key)
+        let new_delivery = said.length() > 0 && said[0] != "[[]," && match prev { Some(p) => !p.starts_with(said[0]); None => true }
+        let new_notice = owner.notices.has_new_since_failed(key, upto, owed_ids)
+        if new_delivery || new_notice {
+          any_ready = true
+        } else if prev != Some(newest) {
+          fail_input(owner, key, newest)
+        }
+      }
+    }
+  }
+  if any_ready {
+    remoting.notified = true
+  } else if any_deferred && !pre_notified {
+    let mut other_ready = false
+    for pk in owner.notices.pending.keys() {
+      if fresh_notices(owner.active.get(pk), owner.notices.pending[pk], blocked_from=owner.notices.blocked_from(pk), hold_all=owner.notices.failed.contains(pk)).length() > 0 {
+        other_ready = true
+        break
+      }
+    }
+    remoting.notified = other_ready
   }
 }
 

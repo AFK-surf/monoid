@@ -1300,7 +1300,10 @@ fn setting_kind(r : settings::Route) -> String {
     .ProfileAccount(_) => "ProfileAccount"
     .VaultItems => "VaultItems"
     .VaultGrants => "VaultGrants"
-    .VaultItem(_, _) => "VaultItem"
+    .VaultItem(_, _, _) => "VaultItem"
+    .WsVault => "WsVault"
+    .WsVaultItems => "WsVaultItems"
+    .WsVaultItem(_, _) => "WsVaultItem"
     .BarSettings => "BarSettings"
     .KeptFiles => "KeptFiles"
     .KeptChat(_, _) => "KeptChat"
@@ -1622,7 +1625,7 @@ fn setting_way(r : settings::Route) -> Array[settings::Route] {
     .Hub => [.Stations]
     .Scheduling => [.Stations]
     .MemoryDoc(a, _, _) => [.Memories, .Memory(a)]
-    .VaultGrants => [.Vault]
+    .VaultGrants => [.WsVault]
     .ProfilesOverview | .ProfilesManage("") => [.Profiles("")]
     .ProfilesManage(a) => [.Stations, .Station(a), .Profiles(a)]
     _ => []
@@ -2030,6 +2033,8 @@ pub fn back_label(p : Page) -> String {
     .Setting(settings::Route::Security) => sf::t("web-pages.security.title")
     .Setting(settings::Route::Vault) => sf::t("web-pages.vault.title")
     .Setting(settings::Route::VaultItems) => sf::t("web-pages.vault.all")
+    .Setting(settings::Route::WsVault) => sf::t("web-pages.vault.title")
+    .Setting(settings::Route::WsVaultItems) => sf::t("web-pages.vault.sharedItems")
     .Setting(settings::Route::VaultGrants) => sf::t("web-pages.vault.grants.title")
     .Setting(settings::Route::KeptFiles) => sf::t("android-settings.files.title")
     .Setting(settings::Route::Connects(_)) | Page::Place("connects") => sf::t("android-settings.connects.title")

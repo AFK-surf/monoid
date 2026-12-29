@@ -217,6 +217,17 @@ impl InputQueue {
         self.state.lock().unwrap().held_keys.contains(&evdev)
     }
 
+    /// Returns currently held non-Ctrl modifier evdev codes (Shift, Alt, Meta) in deterministic order.
+    pub fn held_non_ctrl_modifiers(&self) -> Vec<u32> {
+        const NON_CTRL_MODS: [u32; 6] = [42, 54, 56, 100, 125, 126];
+        let s = self.state.lock().unwrap();
+        NON_CTRL_MODS
+            .iter()
+            .copied()
+            .filter(|evdev| s.held_keys.contains(evdev))
+            .collect()
+    }
+
     /// Cancel the queue, discard all pending ops, and wake any blocked worker.
     pub fn cancel(&self) {
         let mut s = self.state.lock().unwrap();
@@ -544,5 +555,21 @@ mod tests {
         q.push(InputOp::Key { evdev: 29, down: false });
         assert_eq!(q.try_pop(), Some(InputOp::Key { evdev: 29, down: false }));
         assert!(!q.is_key_held(29));
+    }
+
+    #[test]
+    fn held_non_ctrl_modifiers_filters_ctrl_and_regular_keys() {
+        let q = InputQueue::new();
+        assert!(q.held_non_ctrl_modifiers().is_empty());
+
+        for evdev in [29, 97, 30, 125, 56, 42] {
+            q.push(InputOp::Key { evdev, down: true });
+            assert_eq!(q.try_pop(), Some(InputOp::Key { evdev, down: true }));
+        }
+        assert_eq!(q.held_non_ctrl_modifiers(), vec![42, 56, 125]);
+
+        q.push(InputOp::Key { evdev: 125, down: false });
+        assert_eq!(q.try_pop(), Some(InputOp::Key { evdev: 125, down: false }));
+        assert_eq!(q.held_non_ctrl_modifiers(), vec![42, 56]);
     }
 }

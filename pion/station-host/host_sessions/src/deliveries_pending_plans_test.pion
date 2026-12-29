@@ -69,7 +69,7 @@ fn dpp_asked(db : sql_db::Db, f : () -> Unit) -> Array[(String, Array[base_codec
 }
 
 fn dpp_is_delivery_step(d : String) -> Bool {
-  for name in ["d", "deliveries", "letter_deliveries"] {
+  for name in ["d", "ld", "deliveries", "letter_deliveries"] {
     for verb in ["SCAN ", "SEARCH "] {
       let head = verb + name
       if d == head || d.starts_with(head + " ") { return true }
@@ -223,6 +223,23 @@ test "undelivered input per session reads through the pending indexes, analyzed 
     dpp_plans_pending_seek(db, at + "has_pending_delivery", dpp_asked(db, fn() -> Unit { got.push(has_pending_delivery(db, "s7")); got.push(has_pending_delivery(db, "s8")) }))
     debug_assert(got[0] && !got[1], at + "has_pending_delivery: s7 waits, s8 does not")
 
+    let person_after : Array[Bool] = []
+    dpp_plans_pending_seek(db, at + "person_input_arrived_after", dpp_asked(db, fn() -> Unit {
+      person_after.push(person_input_arrived_after(db, "s7", 100L) is Ok(true))
+      person_after.push(person_input_arrived_after(db, "s7", 99999L) is Ok(false))
+      person_after.push(person_input_arrived_after(db, "s7", 99999L, held_turn="t-old", stamped=true) is Ok(true))
+    }))
+    debug_assert(person_after[0] && person_after[1] && person_after[2], at + "person_input_arrived_after: s7 pending msg checked accurately")
+
+    let plan_owner = tar_owner(dir)
+    let pending_after : Array[Bool] = []
+    dpp_plans_pending_seek(db, at + "pending_input_arrived_after", dpp_asked(db, fn() -> Unit {
+      pending_after.push(pending_input_arrived_after(db, plan_owner, "s7", 100L) is Ok(true))
+      pending_after.push(pending_input_arrived_after(db, plan_owner, "s7", 99999L) is Ok(false))
+      pending_after.push(pending_input_arrived_after(db, plan_owner, "s7", 99999L, held_turn="t-old", stamped=true) is Ok(true))
+    }))
+    debug_assert(pending_after[0] && pending_after[1] && pending_after[2], at + "pending_input_arrived_after: s7 pending msg/letter checked accurately")
+
     let newest : Array[String] = []
     dpp_plans_pending(db, at + "cap_latest_person_msg", dpp_asked(db, fn() -> Unit { newest.push(cap_latest_person_msg(db, "s7").unwrap_or("not read")) }))
     debug_assert(newest[0] == DPP_PENDING_N.to_string() + ".1", at + "cap_latest_person_msg: " + newest[0])
@@ -234,7 +251,7 @@ test "undelivered input per session reads through the pending indexes, analyzed 
     }))
     debug_assert(inbound[0] && !inbound[1], at + "cmft_inbound_delivery_pending: s7's new message waits, s8's old one was given")
 
-    let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
+    let viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", no_download: false, sub: "u1", email: "u1@example.com", name: "U1", role: "owner", workspace: "ws1", device: "d1", home: true, lock_base: None, lock_proof: None }
     let tasks : Array[base_codec::Json] = []
     let waiting : Array[Int] = []
     dpp_plans_pending(db, at + "member_waiting_tasks", dpp_asked(db, fn() -> Unit { waiting.push(member_waiting_tasks(db, viewer, now, Map::new(), tasks)) }))

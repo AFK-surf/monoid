@@ -315,7 +315,7 @@ fn SessionEngine::end_turn(
   stop_key~ : Option[String] = None, quiet~ : Bool = false,
 ) -> Result[Unit,String] {
   let args = [base_codec::json_str(id), base_codec::json_str(status), detail, declared, wait_seconds]
-  let telling = self.owed.telling.get(id)
+  let telling = self.owed.told_of(id)
   if stop_key.is_some() || quiet || telling.is_some() {
     args.push(base_codec::json_null())
     args.push(match stop_key { Some(key) => base_codec::json_str(key); None => base_codec::json_null() })
@@ -1111,7 +1111,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   }
   // (its login's station did not lend it a moment ago: asked again, but by a press kept for the answer that came now)
   if !replayed { borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws"))) }
-  if !cap_paused && (owner.failed_input.contains(key) || was_left(last) || was_asked(last)) && !held_unanswered(owner, key) {
+  if !cap_paused && (owner.failed_input.contains(key) || was_left(last) || was_asked(last) || (is_rate_limit_refill(last) && owner.waiting.contains(key))) && !held_unanswered(owner, key) {
     match give_held_now(w, s, e, db, owner, key, asked) { Some(given) => return given; None => () }
   }
   if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
@@ -1153,6 +1153,8 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   let _ = owner.failover.held_said.remove(key)
   own_try_over(owner, key)
   if gives {
+    // (a person asks for what waits: none of it rests any more, notices_rest.pion)
+    owner.notices.rest_over(key)
     owner.release_slot(key)
     if past_cap { owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile")) }
     clear_failed_input(owner, key)
@@ -1208,6 +1210,11 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
   if owner.leaving() { return Err((503, STATION_STOPPING)) }
   // (one a restart cut off is left to a person where it cannot start as its chat is set up, 500, never for the store)
   let store_code = if fail_on_plan_err { 503 } else { 500 }
+  let thread = match go_on_thread(db, key, thread) {
+    Ok(Some(at)) => at
+    Ok(None) => return Ok(ResumeTurnOutcome::TerminalNotice)
+    Err(err) => return Err((store_code, err.message))
+  }
   let cmft_prep = match cmft_prepared {
     Some(_) => cmft_prepared
     None => match cmft_prepare_turn(db, owner.cmft, key) { Err(err) => return Err((if err == "session is busy" { 409 } else { store_code }, err)); Ok(p) => p }

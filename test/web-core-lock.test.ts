@@ -5,6 +5,7 @@ import { stripTypeScriptTypes } from "node:module";
 import test, { type TestContext } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createRetryableLoader } from "../web/src/app/boot-fetch.ts";
+import { HANDOVER } from "../web/src/app/handover.ts";
 import { CoreWorker } from "../web/src/app/core-worker.ts";
 import { CoreDownloadError, CoreWasmError } from "../web/src/core/core-split.ts";
 import { CoreWordsError, loadCoreWords } from "../web/src/core/pion-words.ts";
@@ -821,21 +822,20 @@ for (const order of ["lose-then-ready", "ready-then-lose", "ready-then-retire"] 
   });
 }
 
-test("a failed core start reports fatal once without a duplicate fault from lost", async (t) => {
-  const { open } = origin(t);
-  const a = open("a");
-  a.grant();
-  await settled();
-
-  a.failStart(new Error("wasm failed"));
-  await settled();
-
-  assert.deepEqual(a.page, [
-    { coreHolder: "a" },
-    { fatal: "core failed to start: Error: wasm failed" },
-  ]);
-  assert.equal(a.scopeClosed, true);
-});
+for (const reason of ["wasm failed", "SQLite pool failed"]) {
+  test(`a failed core start reports fatal once without a duplicate fault from lost (${reason})`, async t => {
+    const a = origin(t).open("a");
+    a.grant();
+    await settled();
+    a.failStart(new Error(reason));
+    await settled();
+    assert.deepEqual(a.page, [
+      { coreHolder: "a" },
+      { fatal: `core failed to start: Error: ${reason}` },
+    ]);
+    assert.equal(a.scopeClosed, true);
+  });
+}
 
 test("a bad core module asks the page to reload", async t => {
   const a = origin(t).open("a");
@@ -988,4 +988,38 @@ test("in-flight shutdown ignores core emissions and remote tab exits before scop
   finishStop();
   await settled();
   assert.equal(a.scopeClosed, true);
+});
+
+test("a follower that switched leaders before the page heard rejoin never forwards accounts ahead of migrate", t => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  t.after(() => {
+    if (saved) Object.defineProperty(globalThis, "localStorage", saved);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const account = { sub: "lin", refresh: "r1" };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: () => JSON.stringify([account]), removeItem() {},
+  } });
+  const b = origin(t).open("b");
+  b.send({ leader: "old" });
+  const cores = new CoreWorker();
+  const page = cores.start(() => ({ postMessage: b.post, terminate() {} }))!;
+  b.send({ leader: "new" });
+  assert.deepEqual(b.page.at(-1), { rejoin: true });
+  cores.send({ id: 1, subscribe: { topic: "accounts" } });
+  assert.equal(cores.heard(b.page.at(-1), page), false);
+  const fresh = { id: 2, subscribe: { topic: "accounts" } };
+  cores.send(fresh);
+  const forwarded = () => b.sent.flatMap(m => {
+    const { to, up } = m as { to?: string; up?: { join?: boolean } };
+    return to === "new" && up && !up.join ? [up] : [];
+  });
+  const migrate = { id: HANDOVER, call: "migrate", params: { accounts: [account] } };
+  assert.deepEqual(forwarded(), [migrate]);
+  const answer = { id: HANDOVER, ok: null };
+  b.send({ from: "old", to: "b", down: answer });
+  assert.deepEqual(b.page.at(-1), { rejoin: true }, "late answer from the old leader is ignored");
+  b.send({ from: "new", to: "b", down: answer });
+  assert.equal(cores.heard(b.page.at(-1), page), true);
+  assert.deepEqual(forwarded(), [migrate, fresh]);
 });

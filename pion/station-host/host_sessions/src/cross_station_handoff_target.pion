@@ -284,7 +284,7 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
 fn handoff_merge_remote_described(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
   if values(prop(incoming,"has")).length() > 0 { return incoming }
   let mut merged = existing
-  for key in ["stations","autoStation","station","mode"] {
+  for key in ["stations","autoStation","station","mode","shared"] {
     merged = match base_codec::json_get(incoming,key) {
       Some(v) => with_key(merged,key,v)
       None => without_key(merged,key)

@@ -1,0 +1,668 @@
+// Deterministic zero-sleep tests for cross-restart AEAD disk persistence of `LiveVerifiedPacks`.
+// Covers round-trip reuse (0 open_pack GETs with live S3 LIST), cancel & inv_yield persistence,
+// fail-closed security matrix (deleted remote pack, wrong key/scope/origin, tamper/truncation,
+// bad magic/trailing bytes, TTL expiry, wall-clock rollback, negative mono_ms, invalidation
+// clearing disk, sweep_seq binding/clearing), and cold-vs-warm catalog equivalence.
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn vpt_write_config(rig : W8hRig) -> Unit {
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+}
+
+fn vpt_is_bundle_list(method : String, url : String) -> Bool {
+  method == "GET" && url.contains("list-type=2") && url.contains("objects%2Fbundle%2F")
+}
+
+fn vpt_is_bundle_list_any(method : String, url : String) -> Bool {
+  method == "GET" && url.contains("list-type=2") && (url.contains("objects%2Fbundle%2F") || url.contains("objects/bundle/"))
+}
+
+fn vpt_is_bundle_get(method : String, url : String) -> Bool {
+  let clean = ca_unquote(url.split("?")[0])
+  method == "GET" && clean.contains("/objects/bundle/") && clean.ends_with(".enc")
+}
+
+fn vpt_make_locator(pack_hex : String, dir_hex : String, off : Int, len : Int) -> String {
+  pack_hex + " " + dir_hex + " " + off.to_string() + " " + len.to_string()
+}
+
+fn vpt_hex64(seed : String) -> String {
+  crypto::sha256_hex(seed.to_bytes())
+}
+
+fn vpt_assert_restore_matches(
+  rig : W8hRig,
+  hashes : Array[String],
+  paths : Map[String, String],
+  label : String,
+) -> Unit {
+  let cat = rig.open()
+  let view = live_ok(LiveView::new(rig.level.client, "w1", ORIGIN, cat))
+  let live_heads = live_ok(view.all_heads())
+  let lh = match live_heads.get(GEN) { Some(h) => h; None => panic(label + ": expected live head for " + GEN) }
+  for h in hashes {
+    let orig = match read_own(paths[h], 1048576) { Ok(Some(b)) => b; _ => panic(label + ": missing local " + h) }
+    let got = match live_ok(view.read(lh, "", h)) {
+      Some(b) => b
+      None => panic(label + ": missing restored " + h)
+    }
+    debug_assert(got == orig, label + ": byte mismatch for " + h)
+  }
+}
+
+test "verified_packs persists across restart with 0 open_pack GETs, live LIST, and exact restore" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-vp-roundtrip")
+  vpt_write_config(rig)
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let target = rig.target
+  let slot = "w1\n" + target.id
+  let b0 = rig.write_batch(1L, 1L, "vpt-b0", 256)
+  let b1 = rig.write_batch(2L, 2L, "vpt-b1", 256)
+  let packs = lpv_seed_three_packs(rig, b0, "vpt-rt")
+  let stamp = rig.stamp()
+  let head1 = test_head(4L, [b0], packs.files.copy())
+  let head2 = test_head(5L, [b0, b1], packs.files.copy())
+  let raw_send = rig.bucket.send(target.bucket)
+  let vp_path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, packs.paths, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+
+    // Cold sync opens and caches all 3 bundle packs, then writes encrypted disk cache.
+    let mut cold_gets = 0
+    let send_cold = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if vpt_is_bundle_get(m, u) { cold_gets += 1 }
+      raw_send(m, u, hs, b)
+    }
+    let state1 = s3_keeping_new(s3.retry_gate, "w1", target, "vp-rt-1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head1, target, state1, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_cold))
+    debug_assert(state1.done == head_said(head1), "cold sync converged: reason=" + state1.reason)
+    debug_assert(cold_gets == 3, "cold sync opened 3 packs, got " + cold_gets.to_string())
+    debug_assert(station_sys::entry_info(vp_path).kind == 1, "disk cache written after cold sync")
+    debug_assert(!state1.verified_packs.disk_dirty, "disk_dirty cleared after save")
+
+    // Restart: hydrate fresh S3Keeping from disk, run sync on head2 (forces inventory scan).
+    let state2 = s3_keeping_new(s3.retry_gate, "w1", target, "vp-rt-2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, clock_now_ms(w), clock_monotonic_us() / 1000L, state2)
+    debug_assert(state2.verified_packs.packs.length() == 3, "hydrated 3 packs")
+    debug_assert(state2.verified_packs.total_entries >= 6, "hydrated >=6 b:s: entries")
+    debug_assert(state2.verified_packs.sweep_seq == -1 && !state2.verified_packs.disk_dirty, "hydrate keeps sweep_seq=-1 and disk_dirty=false")
+
+    let mut warm_checks = 0
+    let mut warm_lists = 0
+    let mut warm_gets = 0
+    let send_warm = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if vpt_is_bundle_list_any(m, u) { warm_lists += 1; warm_checks += 1 }
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "HEAD" && clean.contains("/objects/bundle/") && clean.ends_with(".enc") { warm_checks += 1 }
+      if vpt_is_bundle_get(m, u) { warm_gets += 1 }
+      raw_send(m, u, hs, b)
+    }
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head2, target, state2, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_warm))
+    debug_assert(state2.done == head_said(head2), "warm sync converged: reason=" + state2.reason)
+    // live_objects_sink uses LIST when >=16 distinct packs and HEAD when <16 packs.
+    debug_assert(warm_checks > 0, "warm sync still runs live S3 existence check (LIST/HEAD), lists=" + warm_lists.to_string() + " checks=" + warm_checks.to_string())
+    debug_assert(warm_gets == 0, "warm sync issued 0 open_pack GETs, got " + warm_gets.to_string())
+    vpt_assert_restore_matches(rig, packs.hashes, packs.paths, "warm-roundtrip")
+    exports.close()
+  })
+  rig.close()
+}
+
+test "verified_packs persists on cancel and inv_yield (stepped)" (w : World) {
+  station_sys::set_world(w)
+  // (a) Graceful cancel after 1st pack verified saves disk cache before in-memory clear.
+  let rig_c = W8hRig::new("s3-vp-cancel")
+  vpt_write_config(rig_c)
+  let handle_c = rw3_make_handle(rig_c.root)
+  let s3_c = handle_c.s3
+  let target_c = rig_c.target
+  let slot_c = "w1\n" + target_c.id
+  let b0_c = rig_c.write_batch(1L, 1L, "vpc-b0", 256)
+  let packs_c = lpv_seed_three_packs(rig_c, b0_c, "vpc")
+  let stamp_c = rig_c.stamp()
+  let head_c = test_head(4L, [b0_c], packs_c.files.copy())
+  let raw_c = rig_c.bucket.send(target_c.bucket)
+  let vp_path_c = s3_verified_packs_path(rig_c.root, "w1", target_c.id, ORIGIN)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, packs_c.paths, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+    let stop = host_runtime::CancelToken::new()
+    let mut c_gets = 0
+    let send_c = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if vpt_is_bundle_get(m, u) {
+        c_gets += 1
+        if c_gets >= 2 {
+          host_runtime::cancel(stop)
+          return Err("S3 backup cancelled")
+        }
+      }
+      raw_c(m, u, hs, b)
+    }
+    let state1 = s3_keeping_new(s3_c.retry_gate, "w1", target_c, "vp-c1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_c.sync(Some(w), rig_c.root, exports, stop, head_c, target_c, state1, slot_c, 0.0, UploadPace::new(), stamp=stamp_c, send=Some(send_c))
+    debug_assert(state1.verified_packs.packs.length() == 0, "cancel cleared in-memory verified_packs")
+    debug_assert(station_sys::entry_info(vp_path_c).kind == 1, "cancel persisted verified_packs to disk")
+
+    let state2 = s3_keeping_new(s3_c.retry_gate, "w1", target_c, "vp-c2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_verified_packs_hydrate(rig_c.root, "w1", target_c, ORIGIN, clock_now_ms(w), clock_monotonic_us() / 1000L, state2)
+    debug_assert(state2.verified_packs.packs.length() == 1, "hydrated 1 pack saved before cancel, c_gets=" + c_gets.to_string() + " got " + state2.verified_packs.packs.length().to_string())
+
+    // (b) inv_yield (stepped) also persists verified packs to disk.
+    let rig_y = W8hRig::new("s3-vp-yield")
+    vpt_write_config(rig_y)
+    let handle_y = rw3_make_handle(rig_y.root)
+    let s3_y = handle_y.s3
+    let target_y = rig_y.target
+    let slot_y = "w1\n" + target_y.id
+    let b0_y = rig_y.write_batch(1L, 1L, "vpy-b0", 256)
+    let b1_y = rig_y.write_batch(2L, 2L, "vpy-b1", 256)
+    let packs_y = lpv_seed_three_packs(rig_y, b0_y, "vpy")
+    let stamp_y = rig_y.stamp()
+    let head_y1 = test_head(4L, [b0_y], packs_y.files.copy())
+    let head_y2 = test_head(5L, [b0_y, b1_y], packs_y.files.copy())
+    let vp_path_y = s3_verified_packs_path(rig_y.root, "w1", target_y.id, ORIGIN)
+    // Enqueue a newer pending head so `has_newer_head_for` triggers `inv_yield` after pack 1.
+    let pending_doc = base_codec::json_obj([
+      ("heads", base_codec::json_obj([("w1", station_replica::head_to_json(head_y2))])),
+      ("stamps", base_codec::json_obj([(slot_y, base_codec::json_str(stamp_y))])),
+    ])
+    s3_y.pending.with_lock(fn(p) { p.push(base_codec::json_stringify(pending_doc)) })
+    let mut yielded = false
+    let state_y1 = s3_keeping_new(s3_y.retry_gate, "w1", target_y, "vp-y1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_y.sync(
+      Some(w), rig_y.root, exports, host_runtime::CancelToken::new(), head_y1, target_y, state_y1,
+      slot_y, 0.0, UploadPace::new(), stamp=stamp_y, send=Some(rig_y.bucket.send(target_y.bucket)),
+      step_ms=0L, on_yield=fn() { yielded = true },
+    )
+    debug_assert(yielded, "expected inv_yield (stepped)")
+    debug_assert(station_sys::entry_info(vp_path_y).kind == 1, "inv_yield persisted verified_packs to disk")
+    let state_y2 = s3_keeping_new(s3_y.retry_gate, "w1", target_y, "vp-y2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_verified_packs_hydrate(rig_y.root, "w1", target_y, ORIGIN, clock_now_ms(w), clock_monotonic_us() / 1000L, state_y2)
+    debug_assert(state_y2.verified_packs.packs.length() >= 1 && state_y2.verified_packs.packs.length() < 3, "yield saved partial packs, got " + state_y2.verified_packs.packs.length().to_string())
+    rig_y.close()
+    exports.close()
+  })
+  rig_c.close()
+}
+
+test "verified_packs security 1: deleted S3 bundle pack is caught by live LIST, pruned, and repaired" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-vp-deleted")
+  vpt_write_config(rig)
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let target = rig.target
+  let slot = "w1\n" + target.id
+  let b0 = rig.write_batch(1L, 1L, "vpd-b0", 256)
+  let b1 = rig.write_batch(2L, 2L, "vpd-b1", 256)
+  let packs = lpv_seed_three_packs(rig, b0, "vpd")
+  let stamp = rig.stamp()
+  let head1 = test_head(4L, [b0], packs.files.copy())
+  let head2 = test_head(5L, [b0, b1], packs.files.copy())
+  let raw_send = rig.bucket.send(target.bucket)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, packs.paths, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+    let state1 = s3_keeping_new(s3.retry_gate, "w1", target, "vp-d1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head1, target, state1, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send))
+    debug_assert(state1.done == head_said(head1), "initial sync ok")
+
+    // Delete bundle pack #1 from S3 while station is "restarted".
+    let deleted_key = packs.bundle_keys[1]
+    let objs = rig.bucket.objects_in(target.bucket)
+    debug_assert(objs.contains(deleted_key), "deleted_key existed before delete")
+    let _ = objs.remove(deleted_key)
+
+    let state2 = s3_keeping_new(s3.retry_gate, "w1", target, "vp-d2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, clock_now_ms(w), clock_monotonic_us() / 1000L, state2)
+    debug_assert(state2.verified_packs.packs.length() == 3, "pre-sync hydrated all 3")
+    let mut deleted_loc = ""
+    let parts = deleted_key.split("/")
+    let fname = parts[parts.length() - 1]
+    let deleted_hash = fname.slice(0, fname.length() - 4)
+    for loc in state2.verified_packs.packs.keys() {
+      if loc.starts_with(deleted_hash + " ") { deleted_loc = loc }
+    }
+    debug_assert(deleted_loc != "", "found locator of deleted pack")
+
+    let mut repair_gets = 0
+    let send_repair = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if vpt_is_bundle_get(m, u) { repair_gets += 1 }
+      raw_send(m, u, hs, b)
+    }
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head2, target, state2, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_repair))
+    debug_assert(state2.done == head_said(head2), "repair sync converged: reason=" + state2.reason)
+    debug_assert(repair_gets == 0, "intact packs stayed warm (0 open_pack GETs), got " + repair_gets.to_string())
+    debug_assert(!state2.verified_packs.packs.contains(deleted_loc), "deleted pack locator evicted from cache")
+    // Re-hydrate from disk after repair sync and verify deleted pack is gone from disk too.
+    let state3 = s3_keeping_new(s3.retry_gate, "w1", target, "vp-d3", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, clock_now_ms(w), clock_monotonic_us() / 1000L, state3)
+    debug_assert(!state3.verified_packs.packs.contains(deleted_loc), "deleted pack absent from persisted disk cache")
+    vpt_assert_restore_matches(rig, packs.hashes, packs.paths, "after-deleted-repair")
+    exports.close()
+  })
+  rig.close()
+}
+
+test "verified_packs security 2-3: wrong key/scope/origin, tamper, truncation, bad magic, trailing bytes, oversized fail closed" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-vp-crypto")
+  let target = rig.target
+  let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
+  let path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  let wall = 1700000000000L
+  let mono = 50000L
+
+  let gate = RetryGate::load(rig.root, wall)
+  let seed_state = fn() -> S3Keeping {
+    let st = s3_keeping_new(gate, "w1", target, "id-c", wall, mono)
+    let e : Map[String, Bool] = Map::new()
+    e.set("b:s:" + vpt_hex64("item-1"), true)
+    debug_assert(st.verified_packs.record(vpt_make_locator(vpt_hex64("p1"), vpt_hex64("d1"), 0, 100), e, mono), "record p1")
+    s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall, mono, st.verified_packs)
+    debug_assert(station_sys::entry_info(path).kind == 1, "seeded file exists")
+    st
+  }
+
+  // Wrong encryption key -> fail-closed & clear file.
+  let _ = seed_state()
+  let wrong_key = station_replica::NormalizedS3Target::{ ..target, encryption_key: vpt_hex64("wrong-key") }
+  let st_wk = s3_keeping_new(gate, "w1", wrong_key, "id-wk", wall, mono)
+  s3_verified_packs_hydrate(rig.root, "w1", wrong_key, ORIGIN, wall, mono, st_wk)
+  debug_assert(st_wk.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "wrong key cleared file")
+
+  // Wrong target_scope -> fail-closed & clear file.
+  let _ = seed_state()
+  let wrong_scope = station_replica::NormalizedS3Target::{ ..target, bucket: "other-bucket" }
+  let st_ws = s3_keeping_new(gate, "w1", wrong_scope, "id-ws", wall, mono)
+  s3_verified_packs_hydrate(rig.root, "w1", wrong_scope, ORIGIN, wall, mono, st_ws)
+  debug_assert(st_ws.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "wrong scope cleared file")
+
+  // Wrong origin -> fail-closed (AAD mismatch) when stored at same path.
+  let _ = seed_state()
+  let raw_good = match read_own(path, S3_VERIFIED_PACKS_FILE_MAX) { Ok(Some(b)) => b; _ => panic("read good") }
+  let other_origin_path = s3_verified_packs_path(rig.root, "w1", target.id, "other-origin")
+  debug_assert(station_sys::write_file_atomic(other_origin_path, raw_good), "copy to other origin path")
+  let st_wo = s3_keeping_new(gate, "w1", target, "id-wo", wall, mono)
+  s3_verified_packs_hydrate(rig.root, "w1", target, "other-origin", wall, mono, st_wo)
+  debug_assert(st_wo.verified_packs.packs.length() == 0 && station_sys::entry_info(other_origin_path).kind == 0, "wrong origin cleared file")
+
+  // 1-byte ciphertext flip -> fail-closed & clear file.
+  let _ = seed_state()
+  let flipped = raw_good.slice(0, raw_good.length())
+  let mid = flipped.length() - 1
+  flipped[mid] = (flipped[mid].to_int() ^ 1).to_byte()
+  debug_assert(station_sys::write_file_atomic(path, flipped), "write flipped")
+  let st_fl = s3_keeping_new(gate, "w1", target, "id-fl", wall, mono)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_fl)
+  debug_assert(st_fl.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "flipped byte cleared file")
+
+  // 1-byte truncation -> fail-closed & clear file.
+  debug_assert(station_sys::write_file_atomic(path, raw_good.slice(0, raw_good.length() - 1)), "write truncated")
+  let st_tr = s3_keeping_new(gate, "w1", target, "id-tr", wall, mono)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_tr)
+  debug_assert(st_tr.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "truncated file cleared")
+
+  // Valid AEAD with non-empty 1-pack payload whose magic is changed ("VP00") -> fail-closed & clear file.
+  let st_ne = seed_state()
+  let ne_wire = match s3_verified_packs_encode(st_ne.verified_packs.packs, wall, mono) { Some(b) => b; None => panic("encode 1 pack") }
+  let bad_magic = ne_wire.slice(0, ne_wire.length())
+  bad_magic[3] = 48.to_byte()
+  let sealed_bad = live_ok(station_replica::sfb1_seal(key, s3_verified_packs_ctx("w1", target, ORIGIN), bad_magic, live_ok(ca_nonce())))
+  debug_assert(station_sys::write_file_atomic(path, sealed_bad), "write bad magic")
+  let st_bm = s3_keeping_new(gate, "w1", target, "id-bm", wall, mono)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_bm)
+  debug_assert(st_bm.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "non-empty bad magic cleared file")
+
+  // Valid AEAD with trailing byte after valid non-empty 1-pack payload -> fail-closed & clear file.
+  let trailing = Bytes::new(ne_wire.length() + 1)
+  for i in 0..<ne_wire.length() { trailing[i] = ne_wire[i] }
+  trailing[ne_wire.length()] = 88.to_byte()
+  let sealed_trail = live_ok(station_replica::sfb1_seal(key, s3_verified_packs_ctx("w1", target, ORIGIN), trailing, live_ok(ca_nonce())))
+  debug_assert(station_sys::write_file_atomic(path, sealed_trail), "write trailing")
+  let st_tl = s3_keeping_new(gate, "w1", target, "id-tl", wall, mono)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_tl)
+  debug_assert(st_tl.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "non-empty trailing byte cleared file")
+
+  // Oversized file (> S3_VERIFIED_PACKS_FILE_MAX) -> fail-closed & clear file.
+  debug_assert(station_sys::write_file_atomic(path, Bytes::new(S3_VERIFIED_PACKS_FILE_MAX + 1)), "write oversized")
+  let st_os = s3_keeping_new(gate, "w1", target, "id-os", wall, mono)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall, mono, st_os)
+  debug_assert(st_os.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "oversized file cleared")
+
+  // Replace prev target / clear_slot deletes old origin disk file.
+  let prev_st = seed_state()
+  let next_st = s3_keeping_new(gate, "w1", target, "id-next", wall, mono)
+  s3_verified_packs_hydrate(rig.root, "w1", target, "new-origin", wall, mono, next_st, prev=Some(prev_st))
+  debug_assert(station_sys::entry_info(path).kind == 0, "prev origin disk file cleared on replace")
+  let _ = seed_state()
+  let slot_st = s3_keeping_new(gate, "w1", target, "id-slot", wall, mono)
+  slot_st.verified_packs.disk_origin = ORIGIN
+  s3_verified_packs_clear_slot(rig.root, "w1\n" + target.id, Some(slot_st))
+  debug_assert(station_sys::entry_info(path).kind == 0, "inactive slot disk file cleared")
+  rig.close()
+}
+
+test "verified_packs security 4-5: TTL expiry, clock rollback, negative mono_ms, invalidation, sweep_seq" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-vp-ttl")
+  let target = rig.target
+  let path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  let wall0 = 1700000000000L
+  let mono0 = 10000L
+  let h_old = vpt_hex64("old-entry")
+  let h_new = vpt_hex64("new-entry")
+  let loc_old = vpt_make_locator(vpt_hex64("pack-old"), vpt_hex64("dir-old"), 0, 50)
+  let loc_new = vpt_make_locator(vpt_hex64("pack-new"), vpt_hex64("dir-new"), 50, 50)
+
+  let gate = RetryGate::load(rig.root, wall0)
+
+  let st = s3_keeping_new(gate, "w1", target, "id-ttl", wall0, mono0)
+  let e_old : Map[String, Bool] = Map::new(); e_old.set("b:s:" + h_old, true)
+  let e_new : Map[String, Bool] = Map::new(); e_new.set("b:s:" + h_new, true)
+  let e_syn : Map[String, Bool] = Map::new(); e_syn.set("b:s:synthetic-key", true)
+  // Pack old verified long ago (100ms remaining at save time); pack new verified now (full TTL remaining).
+  debug_assert(st.verified_packs.record(loc_old, e_old, mono0), "record old")
+  let save_mono = mono0 + LIVE_VERIFIED_PACKS_TTL_MS - 100L
+  debug_assert(st.verified_packs.record(loc_new, e_new, save_mono), "record new")
+  let loc_syn = vpt_make_locator(vpt_hex64("pack-syn"), vpt_hex64("dir-syn"), 100, 10)
+  debug_assert(st.verified_packs.record(loc_syn, e_syn, save_mono), "record synthetic")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st.verified_packs, boot_id=None)
+  debug_assert(station_sys::entry_info(path).kind == 1, "saved ttl fixture")
+
+  // Hydrate 200ms later with small mono_now (50ms -> negative verified_at_mono_ms = -150ms, boot_id=None for cross-OS determinism).
+  // Because `loc_old` was dropped and wall advanced, hydrate immediately rewrites disk with saved_at_wall_ms = wall0 + 200L.
+  let st_after = s3_keeping_new(gate, "w1", target, "id-ttl-2", wall0 + 200L, 50L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 200L, 50L, st_after, boot_id=None)
+  debug_assert(!st_after.verified_packs.packs.contains(loc_old), "expired pack dropped")
+  debug_assert(st_after.verified_packs.packs.contains(loc_new), "fresh pack retained")
+  debug_assert(st_after.verified_packs.packs.contains(loc_syn), "synthetic non-sha256 key round-tripped")
+  debug_assert(st_after.verified_packs.total_entries == 2, "total_entries exact: " + st_after.verified_packs.total_entries.to_string())
+  debug_assert(st_after.verified_packs.earliest_verified_at_mono_ms == -150L, "negative earliest_verified_at_mono_ms preserved: " + st_after.verified_packs.earliest_verified_at_mono_ms.to_string())
+  debug_assert(!st_after.verified_packs.disk_dirty, "hydrate rewrite cleared disk_dirty")
+  debug_assert(st_after.verified_packs.covers(loc_new, [h_new], 50L), "covers before expiry")
+  debug_assert(!st_after.verified_packs.covers(loc_new, [h_new], 50L + LIVE_VERIFIED_PACKS_TTL_MS - 200L), "expires at exact remaining TTL")
+
+  // Resurrection regression: re-hydrating at wall0 + 50L (< rewritten saved_at_wall_ms = wall0 + 200L) rejects & clears disk.
+  let st_res = s3_keeping_new(gate, "w1", target, "id-res", wall0 + 50L, 100L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 50L, 100L, st_res, boot_id=None)
+  debug_assert(st_res.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "rewritten saved_at blocks resurrection on clock jitter")
+
+  // Fresh fixture: hydrate at wall0 + 200L (drops old & rewrites), then hydrate at wall0 + 250L (old stays gone, remaining strictly decreases).
+  let st_r0 = s3_keeping_new(gate, "w1", target, "id-r0", wall0, save_mono)
+  debug_assert(st_r0.verified_packs.record(loc_old, e_old, mono0), "r0 old")
+  debug_assert(st_r0.verified_packs.record(loc_new, e_new, save_mono), "r0 new")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st_r0.verified_packs, boot_id=None)
+  let st_r1 = s3_keeping_new(gate, "w1", target, "id-r1", wall0 + 200L, 50L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 200L, 50L, st_r1, boot_id=None)
+  let st_r2 = s3_keeping_new(gate, "w1", target, "id-r2", wall0 + 250L, 90L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 250L, 90L, st_r2, boot_id=None)
+  debug_assert(!st_r2.verified_packs.packs.contains(loc_old) && st_r2.verified_packs.packs.contains(loc_new), "old pack never resurrects")
+  debug_assert(!st_r2.verified_packs.covers(loc_new, [h_new], 90L + LIVE_VERIFIED_PACKS_TTL_MS - 250L), "remaining TTL strictly decreased after rewrite")
+
+  // P1 regression: half-old pack (verified 55m ago, 5m remaining) with 30m wall-clock rollback is rejected & cleared.
+  let st_half = s3_keeping_new(gate, "w1", target, "id-half", wall0, save_mono)
+  let verified_55m_ago = save_mono - 3300000L
+  debug_assert(st_half.verified_packs.record(loc_old, e_old, verified_55m_ago), "record 55m-old pack")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st_half.verified_packs, boot_id=None)
+  let st_half_rb = s3_keeping_new(gate, "w1", target, "id-half-rb", wall0 - 1800000L, 1000L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 - 1800000L, 1000L, st_half_rb, boot_id=None)
+  debug_assert(st_half_rb.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "half-old pack rejected on 30m rollback")
+
+  // Double-restart non-extension for mixed-age packs (5m left and 50m left).
+  let st_m0 = s3_keeping_new(gate, "w1", target, "id-m0", wall0, save_mono)
+  debug_assert(st_m0.verified_packs.record(loc_old, e_old, save_mono - 3300000L), "m0 5m left")
+  debug_assert(st_m0.verified_packs.record(loc_new, e_new, save_mono - 600000L), "m0 50m left")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st_m0.verified_packs, boot_id=None)
+  let st_m1 = s3_keeping_new(gate, "w1", target, "id-m1", wall0 + 60000L, 5000L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 60000L, 5000L, st_m1, boot_id=None)
+  st_m1.verified_packs.disk_dirty = true
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 120000L, 65000L, st_m1.verified_packs, boot_id=None)
+  let st_m2 = s3_keeping_new(gate, "w1", target, "id-m2", wall0 + 180000L, 1000L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 180000L, 1000L, st_m2, boot_id=None)
+  debug_assert(st_m2.verified_packs.covers(loc_old, [h_old], 1000L + 119999L), "old pack still valid 1ms before 2m remaining")
+  debug_assert(!st_m2.verified_packs.covers(loc_old, [h_old], 1000L + 120000L), "old pack expires at exact original deadline (2m left)")
+  debug_assert(st_m2.verified_packs.covers(loc_new, [h_new], 1000L + 2819999L), "new pack still valid 1ms before 47m remaining")
+  debug_assert(!st_m2.verified_packs.covers(loc_new, [h_new], 1000L + 2820000L), "new pack expires at exact original deadline (47m left)")
+
+  // R3 P1: full-hit double-restart rollback (NO manual disk_dirty): 10:00 -> 10:55 (0 dropped) -> 10:25 rejected & cleared.
+  let st_fh0 = s3_keeping_new(gate, "w1", target, "id-fh0", wall0, save_mono)
+  debug_assert(st_fh0.verified_packs.record(loc_new, e_new, save_mono), "fh0 record")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st_fh0.verified_packs, boot_id=None)
+  let st_fh1 = s3_keeping_new(gate, "w1", target, "id-fh1", wall0 + 3300000L, 1000L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 3300000L, 1000L, st_fh1, boot_id=None)
+  debug_assert(st_fh1.verified_packs.packs.length() == 1 && !st_fh1.verified_packs.disk_dirty, "fh1 full hit advanced & cleared disk_dirty")
+  let st_fh2 = s3_keeping_new(gate, "w1", target, "id-fh2", wall0 + 1500000L, 2000L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 1500000L, 2000L, st_fh2, boot_id=None)
+  debug_assert(st_fh2.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "full-hit double-restart rollback rejected & cleared")
+
+  // R3 P1: boot_id + monotonic clock 3 scenarios (same boot mono-only advance, mono rollback, boot_id change).
+  let st_b0 = s3_keeping_new(gate, "w1", target, "id-b0", wall0, 10000L)
+  debug_assert(st_b0.verified_packs.record(loc_new, e_new, 10000L), "b0 record")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, 10000L, st_b0.verified_packs, boot_id=Some("boot-a"))
+  let st_b1 = s3_keeping_new(gate, "w1", target, "id-b1", wall0, 10000L + 1800000L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0, 10000L + 1800000L, st_b1, boot_id=Some("boot-a"))
+  debug_assert(st_b1.verified_packs.packs.length() == 1, "same boot mono advance kept pack")
+  debug_assert(st_b1.verified_packs.covers(loc_new, [h_new], 10000L + 1800000L + 1799999L), "mono advance left 30m minus 1ms")
+  debug_assert(!st_b1.verified_packs.covers(loc_new, [h_new], 10000L + 1800000L + 1800000L), "mono advance subtracted exact 30m")
+
+  let st_b_rb = s3_keeping_new(gate, "w1", target, "id-b-rb", wall0, 10000L + 1799999L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0, 10000L + 1799999L, st_b_rb, boot_id=Some("boot-a"))
+  debug_assert(st_b_rb.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "mono rollback rejected & cleared")
+
+  let st_b2 = s3_keeping_new(gate, "w1", target, "id-b2", wall0, 10000L)
+  debug_assert(st_b2.verified_packs.record(loc_new, e_new, 10000L), "b2 record")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, 10000L, st_b2.verified_packs, boot_id=Some("boot-a"))
+  let st_b_chg = s3_keeping_new(gate, "w1", target, "id-b-chg", wall0 + 1000L, 11000L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 1000L, 11000L, st_b_chg, boot_id=Some("boot-b"))
+  debug_assert(st_b_chg.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "boot_id change rejected & cleared")
+
+  // Encode overflow / negative-mono guards.
+  debug_assert(s3_verified_packs_encode(st_b2.verified_packs.packs, 9223372036854775807L - LIVE_VERIFIED_PACKS_TTL_MS + 1L, 10000L, boot_id=None).is_none(), "wall overflow rejected")
+  debug_assert(s3_verified_packs_encode(st_b2.verified_packs.packs, wall0, -1L, boot_id=Some("boot-a")).is_none(), "negative mono with boot_id rejected")
+
+  // sweep_seq binding: first prepare(7) keeps hydrated packs; prepare(8) clears memory and marks dirty -> deletes disk.
+  let st_sw_seed = s3_keeping_new(gate, "w1", target, "id-sw-s", wall0, save_mono)
+  debug_assert(st_sw_seed.verified_packs.record(loc_new, e_new, save_mono), "sw seed new")
+  debug_assert(st_sw_seed.verified_packs.record(loc_syn, e_syn, save_mono), "sw seed syn")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, save_mono, st_sw_seed.verified_packs, boot_id=None)
+  let st_sw = s3_keeping_new(gate, "w1", target, "id-sw", wall0 + 200L, 50L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 200L, 50L, st_sw, boot_id=None)
+  st_sw.verified_packs.prepare(7)
+  debug_assert(st_sw.verified_packs.sweep_seq == 7 && st_sw.verified_packs.packs.length() == 2, "prepare(7) binds without clearing")
+  st_sw.verified_packs.prepare(7)
+  debug_assert(st_sw.verified_packs.packs.length() == 2, "repeat prepare(7) preserves")
+  st_sw.verified_packs.prepare(8)
+  debug_assert(st_sw.verified_packs.packs.length() == 0 && st_sw.verified_packs.disk_dirty, "prepare(8) clears and marks dirty")
+  s3_verified_packs_after_sync(rig.root, "w1", target, ORIGIN, wall0 + 200L, 50L, st_sw)
+  debug_assert(station_sys::entry_info(path).kind == 0, "after_sync cleared disk after sweep_seq change")
+
+  // Clock rollback (wall_now < saved_at_wall_ms) drops everything and deletes disk file.
+  let st_rb_seed = s3_keeping_new(gate, "w1", target, "id-rb-s", wall0, mono0)
+  debug_assert(st_rb_seed.verified_packs.record(loc_new, e_new, mono0), "record rollback seed")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_rb_seed.verified_packs, boot_id=None)
+  let st_rb = s3_keeping_new(gate, "w1", target, "id-rb", wall0 - 5000L, mono0)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 - 5000L, mono0, st_rb, boot_id=None)
+  debug_assert(st_rb.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "clock rollback cleared cache")
+
+  // stale_state replacement clears old origin's persisted disk file.
+  let st_stale_seed = s3_keeping_new(gate, "w1", target, "id-st-s", wall0, mono0)
+  debug_assert(st_stale_seed.verified_packs.record(loc_new, e_new, mono0), "record stale seed")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_stale_seed.verified_packs, boot_id=None)
+  debug_assert(station_sys::entry_info(path).kind == 1, "stale seed exists")
+  let targets_map : Map[String, S3Keeping] = Map::new()
+  targets_map.set("w1\n" + target.id, st_stale_seed)
+  let s3_h = rw3_make_handle(rig.root).s3
+  let _ = s3_h.stale_state(w, rig.root, targets_map, "w1", target)
+  debug_assert(station_sys::entry_info(path).kind == 0, "stale_state cleared old disk_origin file")
+
+  // Clean disk_dirty == false performs zero I/O (does not recreate missing file).
+  let st_clean = s3_keeping_new(gate, "w1", target, "id-cl", wall0, mono0)
+  debug_assert(st_clean.verified_packs.record(loc_new, e_new, mono0), "record clean")
+  st_clean.verified_packs.disk_dirty = false
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_clean.verified_packs)
+  debug_assert(station_sys::entry_info(path).kind == 0, "disk_dirty=false skipped write")
+
+  // Invalidation via clear() + after_sync deletes disk file.
+  st_clean.verified_packs.clear()
+  debug_assert(st_clean.verified_packs.disk_dirty, "clear on non-empty sets disk_dirty")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_clean.verified_packs)
+  debug_assert(station_sys::entry_info(path).kind == 0, "clear deleted disk file")
+  rig.close()
+}
+
+test "verified_packs security 5b & warm-vs-cold equivalence" (w : World) {
+  station_sys::set_world(w)
+  let rig_cold = W8hRig::new("s3-vp-eq-cold")
+  let rig_warm = W8hRig::new("s3-vp-eq-warm")
+  vpt_write_config(rig_cold)
+  vpt_write_config(rig_warm)
+  let h_cold = rw3_make_handle(rig_cold.root)
+  let h_warm = rw3_make_handle(rig_warm.root)
+  let target_c = rig_cold.target
+  let target_w = rig_warm.target
+  let slot_c = "w1\n" + target_c.id
+  let slot_w = "w1\n" + target_w.id
+  let b0_c = rig_cold.write_batch(1L, 1L, "vpe-b0", 256)
+  let b0_w = rig_warm.write_batch(1L, 1L, "vpe-b0", 256)
+  let b1_c = rig_cold.write_batch(2L, 2L, "vpe-b1", 256)
+  let b1_w = rig_warm.write_batch(2L, 2L, "vpe-b1", 256)
+  let packs_c = lpv_seed_three_packs(rig_cold, b0_c, "vpe")
+  let packs_w = lpv_seed_three_packs(rig_warm, b0_w, "vpe")
+  let stamp_c = rig_cold.stamp()
+  let stamp_w = rig_warm.stamp()
+  let head1_c = test_head(4L, [b0_c], packs_c.files.copy())
+  let head1_w = test_head(4L, [b0_w], packs_w.files.copy())
+  let head2_c = test_head(5L, [b0_c, b1_c], packs_c.files.copy())
+  let head2_w = test_head(5L, [b0_w, b1_w], packs_w.files.copy())
+  let exports_c : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  let exports_w : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports_c, packs_c.paths, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+    wsp_spawn_pin_mock(s, exports_w, packs_w.paths, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+
+    // Seed warm disk cache first.
+    let sw1 = s3_keeping_new(h_warm.s3.retry_gate, "w1", target_w, "eq-w1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    h_warm.s3.sync(Some(w), rig_warm.root, exports_w, host_runtime::CancelToken::new(), head1_w, target_w, sw1, slot_w, 0.0, UploadPace::new(), stamp=stamp_w, send=Some(rig_warm.bucket.send(target_w.bucket)))
+    debug_assert(sw1.done == head_said(head1_w), "warm seed ok")
+
+    // Restart warm (with disk cache) vs cold (without disk cache).
+    let sw2 = s3_keeping_new(h_warm.s3.retry_gate, "w1", target_w, "eq-w2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_verified_packs_hydrate(rig_warm.root, "w1", target_w, ORIGIN, clock_now_ms(w), clock_monotonic_us() / 1000L, sw2)
+    let sc2 = s3_keeping_new(h_cold.s3.retry_gate, "w1", target_c, "eq-c2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    h_warm.s3.sync(Some(w), rig_warm.root, exports_w, host_runtime::CancelToken::new(), head2_w, target_w, sw2, slot_w, 0.0, UploadPace::new(), stamp=stamp_w, send=Some(rig_warm.bucket.send(target_w.bucket)))
+    h_cold.s3.sync(Some(w), rig_cold.root, exports_c, host_runtime::CancelToken::new(), head2_c, target_c, sc2, slot_c, 0.0, UploadPace::new(), stamp=stamp_c, send=Some(rig_cold.bucket.send(target_c.bucket)))
+    debug_assert(sw2.done == head_said(head2_w) && sc2.done == head_said(head2_c), "both converged")
+
+    // Compare catalog logical `c:` keys and restored payloads.
+    let (_, held_c) = live_ok(live_restore(rig_cold.level.client, "w1", ORIGIN, GEN))
+    let (_, held_w) = live_ok(live_restore(rig_warm.level.client, "w1", ORIGIN, GEN))
+    let cat_c = rig_cold.open()
+    let cat_w = rig_warm.open()
+    for h in packs_c.hashes {
+      let mc = held_c.meta[h]
+      let mw = held_w.meta[h]
+      debug_assert(mc.stored_sha256 == mw.stored_sha256 && mc.orig_size == mw.orig_size, "meta matches for " + h)
+      let c_val = live_ok(cat_c.get("c:" + mc.stored_sha256))
+      let w_val = live_ok(cat_w.get("c:" + mw.stored_sha256))
+      debug_assert(c_val == w_val, "catalog c: row matches for " + h)
+      debug_assert(live_ok(cat_c.get("b:s:" + mc.stored_sha256)).is_some() == live_ok(cat_w.get("b:s:" + mw.stored_sha256)).is_some(), "catalog b:s: presence matches")
+    }
+    vpt_assert_restore_matches(rig_cold, packs_c.hashes, packs_c.paths, "eq-cold")
+    vpt_assert_restore_matches(rig_warm, packs_w.hashes, packs_w.paths, "eq-warm")
+
+    // Triggering `s3_error_clears_verified_packs` / `newer_gen` deletes the persisted disk file.
+    let vp_path_w = s3_verified_packs_path(rig_warm.root, "w1", target_w.id, ORIGIN)
+    debug_assert(station_sys::entry_info(vp_path_w).kind == 1, "warm disk cache exists before error")
+    let sw3 = s3_keeping_new(h_warm.s3.retry_gate, "w1", target_w, "eq-w3", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_verified_packs_hydrate(rig_warm.root, "w1", target_w, ORIGIN, clock_now_ms(w), clock_monotonic_us() / 1000L, sw3)
+    debug_assert(sw3.verified_packs.packs.length() == 3, "rehydrated 3 before newer_gen test")
+    let send_412 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "PUT" && clean.ends_with("/fence.enc") {
+        return Ok(station_replica::S3HttpResponse::{ status: 412, headers: Map::new(), body: Bytes::new(0) })
+      }
+      rig_warm.bucket.send(target_w.bucket)(m, u, hs, b)
+    }
+    debug_assert(s3_error_clears_verified_packs("S3 412"), "S3 412 triggers clear")
+    debug_assert(s3_error_clears_verified_packs("S3 already holds a newer generation"), "newer_gen triggers clear")
+    let b2_w = rig_warm.write_batch(3L, 3L, "vpe-b2", 256)
+    h_warm.s3.sync(Some(w), rig_warm.root, exports_w, host_runtime::CancelToken::new(), test_head(6L, [b0_w, b1_w, b2_w], packs_w.files.copy()), target_w, sw3, slot_w, 0.0, UploadPace::new(), stamp=stamp_w, send=Some(send_412))
+    debug_assert(sw3.verified_packs.packs.length() == 0, "S3 412 cleared memory")
+    debug_assert(station_sys::entry_info(vp_path_w).kind == 0, "S3 412 deleted disk file")
+
+    exports_c.close()
+    exports_w.close()
+  })
+  rig_cold.close()
+  rig_warm.close()
+}
+
+test "verified_packs >=16 packs triggers real S3 LIST with 0 open_pack GETs across restart" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("s3-vp-list16")
+  vpt_write_config(rig)
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let target = rig.target
+  let slot = "w1\n" + target.id
+  let b0 = rig.write_batch(1L, 1L, "vpl16-b0", 256)
+  let b1 = rig.write_batch(2L, 2L, "vpl16-b1", 256)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  let keys : Array[String] = []
+  for p in 0..<16 {
+    let _ = lpv_add_file(rig, "vpl16-p" + p.to_string() + "-a", 512, files, paths, hashes)
+    let _ = lpv_add_file(rig, "vpl16-p" + p.to_string() + "-b", 512, files, paths, hashes)
+    let head = test_head((p + 1).to_int64(), [b0], files.copy())
+    debug_assert(live_ok(live_publish(rig.level, rig.root, head, fn() { Ok(rig.open()) }, lpv_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed16 pack " + p.to_string())
+    let (_, held) = rig.held()
+    let cat = rig.open()
+    let loc = live_ok(cat.get("b:s:" + held.meta[hashes[p * 2]].stored_sha256)).unwrap_or("")
+    let k = live_ok(live_bundle_path(cat, loc))
+    if !keys.contains(k) { keys.push(k) }
+  }
+  debug_assert(keys.length() == 16, "expected 16 distinct bundle packs, got " + keys.length().to_string())
+  let stamp = rig.stamp()
+  let head1 = test_head(17L, [b0], files.copy())
+  let head2 = test_head(18L, [b0, b1], files.copy())
+  let raw_send = rig.bucket.send(target.bucket)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, paths, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+    let st1 = s3_keeping_new(s3.retry_gate, "w1", target, "vp16-1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head1, target, st1, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send))
+    debug_assert(st1.done == head_said(head1) && st1.verified_packs.packs.length() == 16, "cold16 warmed 16 packs")
+
+    let st2 = s3_keeping_new(s3.retry_gate, "w1", target, "vp16-2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, clock_now_ms(w), clock_monotonic_us() / 1000L, st2)
+    debug_assert(st2.verified_packs.packs.length() == 16, "hydrated 16 packs")
+    let mut warm_lists = 0
+    let mut warm_gets = 0
+    let send_warm = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if vpt_is_bundle_list_any(m, u) { warm_lists += 1 }
+      if vpt_is_bundle_get(m, u) { warm_gets += 1 }
+      raw_send(m, u, hs, b)
+    }
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head2, target, st2, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_warm))
+    debug_assert(st2.done == head_said(head2), "warm16 converged")
+    debug_assert(warm_lists >= 1, "warm16 issued real S3 LIST objects/bundle/, got " + warm_lists.to_string())
+    debug_assert(warm_gets == 0, "warm16 issued 0 open_pack GETs, got " + warm_gets.to_string())
+    exports.close()
+  })
+  rig.close()
+}

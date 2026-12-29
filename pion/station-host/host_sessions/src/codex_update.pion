@@ -136,7 +136,7 @@ fn codex_updated(
     w_opt, s_opt, engine, db, owner, wt.key, wt.run.turn, thread, wt.run.thread_id, wt.run.trigger_ts, now_ms, false,
     on_start~, pending=if resend { wt.run.pending } else { None }, kind=CODEX_RETRY,
     prompt=if resend { wt.run.prompt } else { user_line(station_drivers::GO_ON_AFTER_CODEX_UPDATE) },
-  )
+  ) is Ok(true)
   // (nothing begun: whoever waits for the chat's turn to end, a move, waits no more)
   if !went {
     let _ = engine.store("setRunning", [base_codec::json_str(wt.key), base_codec::json_bool(false)])

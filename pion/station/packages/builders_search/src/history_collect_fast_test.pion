@@ -442,6 +442,8 @@ test "zero-copy collect loop preserves CRLF/LF splitting and respects standard_p
     text_stat: None,
     wall_ms: None,
     zstd_unpack: None,
+    hist_sidecar_query: None,
+    hist_sidecar_collect: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mock_pure_parse_line,
     standard_parse_line: false,

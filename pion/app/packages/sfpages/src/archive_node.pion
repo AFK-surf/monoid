@@ -171,10 +171,13 @@ pub fn archive_node(v : view::View, src : sfbase::Source, core : settings::Core,
       loc="src/sfpages/archive_node.pion@stillfail",
     )
     btn_ref.v = Some(btn)
-    filter_dot_bind(btn, filtered, 23.0, 5.0)
+    filter_dot_bind_by(btn, filtered, fn() {
+      let s = sf::icon_button_resolved_side(a)
+      (s - 9.0, if s <= 28.0 { 3.0 } else { 5.0 })
+    })
   }
   match bar_actions {
-    Some(f) => f(make_funnel, fn(_) { sf::button_height() })
+    Some(f) => f(make_funnel, fn(look) { if look is .Wide && sf::comma_look_now() { sf::bar_key_side() } else { sf::button_height() } })
     Option::None => ()
   }
   let scroll = view::Scroll::list()
@@ -789,7 +792,7 @@ fn archive_key_node(parent : view::View, icon : String, label : () -> String, pr
 /// A row's key `k` laid out (archive_key_node's): 34 across, as high as the row's first line, what it holds in its
 /// middle; grown into the row's corner where it is the `last` there. How round it is, as it changes.
 fn archive_key_look(k : view::View, last : () -> Bool) -> () -> Double {
-  let line = fn() { sf::node_sp(k, ui::tree_theme().text_size(.Body).1) }
+  let line = fn() { sf::node_line(k, ui::tree_theme().text_size(.Body)) }
   let grown = fn() { if last() { sf::row_end_key_grown(k) } else { 0.0 } }
   // (a key of words: in Comma's look rounded-md)
   let corner = fn() { if grown() > 0.0 { sf::look_corner(sf::small_corner) } else { sf::word_key_corner(line()) } }

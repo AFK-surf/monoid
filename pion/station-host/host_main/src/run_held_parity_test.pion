@@ -23,16 +23,16 @@ test "parity(sandbox): colab_reap_patrol resolves config.json profiles and produ
   "{\"id\":\"c-no-auth\",\"home\":\"homes/c-no-auth\",\"access\":{\"kind\":\"service\",\"service\":\"colab\"}}" +
   "]}"
   debug_assert(station_sys::write_file_atomic(base + "/config.json", cfg.to_bytes()), "write config.json")
-  let prod = colab_reap_patrol(base, assets, fn(_ : String) -> Unit { () })
-  debug_assert(prod.colab_script == assets + "/colab-sandbox.mjs", "prod patrol script path")
+  let prod = colab_reap_patrol(base, fn(_ : String) -> Unit { () })
+  debug_assert(prod.exe != "", "prod patrol exe resolved")
   debug_assert(prod.interval_ms == 300000L, "prod patrol interval 5 min")
   let profiles = match (prod.colab_profiles)() {
     Ok(p) => p
     Err(e) => panic("expected Ok profiles: " + e)
   }
-  match host_upkeep::plan_reap_colab(base, profiles, prod.node, prod.colab_script) {
+  match host_upkeep::plan_reap_colab(base, profiles, prod.exe) {
     Some(argv) => {
-      debug_assert(argv.length() == 4 && argv[1] == assets + "/colab-sandbox.mjs" && argv[2] == "reap", "reap argv shape")
+      debug_assert(argv.length() == 4 && argv[0] == prod.exe && argv[1] == "colab-sandbox" && argv[2] == "reap", "reap argv shape")
       let spec = match base_codec::json_parse(argv[3]) { Ok(j) => j; Err(e) => panic("parse spec: " + e) }
       let ids : Array[String] = []
       match base_codec::json_get(spec, "accounts") {

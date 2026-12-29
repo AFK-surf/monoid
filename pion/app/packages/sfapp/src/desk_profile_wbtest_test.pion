@@ -454,7 +454,7 @@ test "wide: Google Vertex AI way shows and pasting multi-line service account JS
 test "wide: a secret's page says what it is, how agents may get it and when they did, its content masked until opened" {
   let t = wide_tester([], mode="settings")
   t.draw()
-  sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::VaultItem("v1", "it1")))
+  sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::VaultItem("ws1", "v1", "it1")))
   t.run_for(ui::move_most_ms)
   if !(t.find("GitHub token") is Some(_)) { panic("assertion failed at desk_profile_wbtest.mbt:382: expected true") }
   // the core's words of it

@@ -130,6 +130,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("mcp-asks.json.corrupt", StorageClass::BoundedEphemeral, "corrupt or oversized managed MCP confirmation card file set aside before reinitializing (host_sessions/managed_mcp_door.pion)", reclaim=Some("replaced when a subsequent corrupt or oversized mcp-asks.json is set aside")),
     manifest_entry("backups", StorageClass::BoundedEphemeral, "local backup snapshots; pre-*-cutover entries removed after 14 days (host_upkeep/cold_worktrees.pion)", max_age_ms=Some(14L * DAY_MS), reclaim=Some("host_upkeep/cold_worktrees.pion clean_expired_cutover_backups (pre-*-cutover, >=14d)")),
     manifest_entry(".pnpm-store", StorageClass::BoundedEphemeral, "dedicated-host shared pnpm content-addressable store (host_upkeep/dedicated_pnpm_store.pion)", reclaim=Some("host_upkeep/dedicated_pnpm_store.pion run_pnpm_store_with (daily prune on pnpm 12.18+, dangling >=14d old-major store retirement)")),
+    manifest_entry("search-index", StorageClass::BoundedEphemeral, "rebuildable local search inverted-index sidecars (entries, jobs, history) and generation pointers (builders_search/history_sidecar_epoch.pion, host_sessions/read_index_*.pion)", reclaim=Some("ReadIndexBuilder generation rotation and orphan cleanup; rebuilt automatically if removed")),
   ]
 }
 

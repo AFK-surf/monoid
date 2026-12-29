@@ -9,7 +9,7 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-let WLE_OLD_GONE_PINS : String = "DELETE FROM pins WHERE viewer=?1 AND folder IN (SELECT value FROM json_each(?2)) AND session IN (SELECT COALESCE(NULLIF(conv,''),key) FROM sessions WHERE ws=?3 OR (?4 AND ws IS NULL)) RETURNING session"
+let WLE_OLD_GONE_PINS : String = "UPDATE pins SET folder=NULL WHERE viewer=?1 AND folder IN (SELECT value FROM json_each(?2)) AND session IN (SELECT COALESCE(NULLIF(conv,''),key) FROM sessions WHERE ws=?3 OR (?4 AND ws IS NULL)) RETURNING session, at"
 
 let WLE_OLD_LEAVE : String = "UPDATE thread_sessions SET left_at=?1 WHERE session=?2 AND left_at IS NULL AND thread IN (SELECT id FROM threads WHERE channel||'/'||thread_ts=?3) RETURNING thread"
 
@@ -152,13 +152,13 @@ test "write_lock_exists: a gone folder's pins are those of the workspace's chats
     wle_sessions_of(wle_same(db, WLE_OLD_GONE_PINS, GONE_FOLDER_PINS_SQL, p(viewer, gone, ws, home), viewer + " " + gone.join(",") + " " + ws + " " + home.to_string()))
   }
   let both = ["gone1", "gone2"]
-  wle_must(one(v, both, "w1", false) == "session=\"c_anchor\"; session=\"self\"; session=\"solo_empty\"; session=\"solo_null\";", "w1: its solo chats (conv none or empty), a chat its own anchor, a group's anchor by its w1 member; never another workspace's, the home's, a member's own key, an empty pin, a pin of no chat: " + one(v, both, "w1", false))
-  wle_must(one(v, both, "w1", true) == "session=\"c_anchor\"; session=\"c_home\"; session=\"home_e\"; session=\"home_s\"; session=\"self\"; session=\"solo_empty\"; session=\"solo_null\";", "the home's w1: with the chats naming no workspace")
-  wle_must(one(v, both, "w2", false) == "session=\"c_anchor\"; session=\"c_far\"; session=\"x2\";", "w2: the same anchor by its w2 member, its own group and solo chat")
-  wle_must(one(v, ["gone1"], "w1", false) == "session=\"c_anchor\"; session=\"solo_empty\"; session=\"solo_null\";", "a folder not gone keeps its pins")
-  wle_must(one(v, ["live"], "w1", false) == "session=\"solo_live\";", "the folder named alone")
-  wle_must(one(o, both, "w1", false) == "session=\"c_anchor\"; session=\"solo_null\";", "another viewer's alone")
-  wle_must(one(v, both, "w3", true) == "session=\"c_home\"; session=\"home_e\"; session=\"home_s\";", "a workspace of no chat: the home's alone")
+  wle_must(one(v, both, "w1", false) == "at=1;session=\"c_anchor\"; at=1;session=\"self\"; at=1;session=\"solo_empty\"; at=1;session=\"solo_null\";", "w1: its solo chats (conv none or empty), a chat its own anchor, a group's anchor by its w1 member; never another workspace's, the home's, a member's own key, an empty pin, a pin of no chat: " + one(v, both, "w1", false))
+  wle_must(one(v, both, "w1", true) == "at=1;session=\"c_anchor\"; at=1;session=\"c_home\"; at=1;session=\"home_e\"; at=1;session=\"home_s\"; at=1;session=\"self\"; at=1;session=\"solo_empty\"; at=1;session=\"solo_null\";", "the home's w1: with the chats naming no workspace")
+  wle_must(one(v, both, "w2", false) == "at=1;session=\"c_anchor\"; at=1;session=\"c_far\"; at=1;session=\"x2\";", "w2: the same anchor by its w2 member, its own group and solo chat")
+  wle_must(one(v, ["gone1"], "w1", false) == "at=1;session=\"c_anchor\"; at=1;session=\"solo_empty\"; at=1;session=\"solo_null\";", "a folder not gone keeps its pins")
+  wle_must(one(v, ["live"], "w1", false) == "at=1;session=\"solo_live\";", "the folder named alone")
+  wle_must(one(o, both, "w1", false) == "at=1;session=\"c_anchor\"; at=1;session=\"solo_null\";", "another viewer's alone")
+  wle_must(one(v, both, "w3", true) == "at=1;session=\"c_home\"; at=1;session=\"home_e\"; at=1;session=\"home_s\";", "a workspace of no chat: the home's alone")
   let none : Array[String] = []
   wle_must(one(v, none, "w1", true) == "", "no folder gone: none")
   // An empty pin is a chat's only where a chat's key is empty and its conv none or empty.
@@ -191,19 +191,21 @@ test "write_lock_exists: a gone folder's pins are those of the workspace's chats
   wle_seeks(db, GONE_FOLDER_PINS_SQL, p(v, both, "w2", false), ["sessions", "s"], uses, "save_folders after ANALYZE, not the home")
   let _ = one(v, both, "w1", true)
   let _ = one("other3@example.com", ["gone1"], "w2", false)
-  // The write itself: those rows gone, every other pin kept.
-  let before = wle_rows(db, "SELECT viewer,session FROM pins", [])
-  let mut gone_now = 0
+  // The write itself: those rows promoted to top-level pins (folder NULL, original `at` kept), every other pin untouched.
+  let before = wle_rows(db, "SELECT viewer,session,at FROM pins", [])
+  let mut moved_now = 0
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    gone_now = t.all(GONE_FOLDER_PINS_SQL, p(v, both, "w1", false))?.length()
+    moved_now = t.all(GONE_FOLDER_PINS_SQL, p(v, both, "w1", false))?.length()
     Ok(())
   }) {
     Ok(_) => ()
     Err(e) => panic(e.message)
   }
-  let after = wle_rows(db, "SELECT viewer,session FROM pins", [])
-  wle_must(gone_now == 5 && after.length() == before.length() - 5, "the w1 pins of v gone (" + gone_now.to_string() + "), the rest kept")
-  wle_must(after.contains("session=\"solo_null\";viewer=\"" + o + "\";") && after.contains("session=\"solo_live\";viewer=\"" + v + "\";") && after.contains("session=\"top\";viewer=\"" + v + "\";") && after.contains("session=\"m1\";viewer=\"" + v + "\";"), "another viewer's, a live folder's, a top pin and a member's own key kept")
+  let after_keys = wle_rows(db, "SELECT viewer,session,at FROM pins", [])
+  let after = wle_rows(db, "SELECT viewer,session,at,folder FROM pins", [])
+  wle_must(moved_now == 5 && after_keys == before, "the 5 w1 pins of v promoted without deleting (" + moved_now.to_string() + ")")
+  wle_must(after.contains("at=1;folder=null;session=\"solo_null\";viewer=\"" + v + "\";") && after.contains("at=1;folder=null;session=\"c_anchor\";viewer=\"" + v + "\";"), "promoted w1 pins have folder NULL and keep at")
+  wle_must(after.contains("at=1;folder=\"gone1\";session=\"solo_null\";viewer=\"" + o + "\";") && after.contains("at=1;folder=\"live\";session=\"solo_live\";viewer=\"" + v + "\";") && after.contains("at=1;folder=null;session=\"top\";viewer=\"" + v + "\";") && after.contains("at=1;folder=\"gone1\";session=\"m1\";viewer=\"" + v + "\";"), "another viewer's, a live folder's, a top pin and a member's own key kept")
   db.close()
 }
 

@@ -6,6 +6,154 @@ import "sql"
 import "store"
 import "sync"
 
+struct DevicePrefsMapCache {
+  entries : Map[String, (base_codec::Json, String)]
+  prev_bytes : Int
+}
+
+struct DevicePrefsJsonCache {
+  top : Map[String, (base_codec::Json, String)]
+  maps : Map[String, DevicePrefsMapCache]
+  siblings : Map[String, (base_codec::Json, String)]
+  prev_bytes : Int
+}
+
+fn encode_json_field_frag(key : String, value : base_codec::Json) -> String {
+  let sb = StringBuilder::new()
+  base_codec::json_write_string_to(sb, key)
+  sb.write_byte(58 as Byte)
+  base_codec::json_write_to(sb, value)
+  sb.to_string()
+}
+
+fn clamp_device_prefs_cap(bytes : Int) -> Int {
+  let want = bytes + 128
+  if want < 256 { 256 } else if want > 1048576 { 1048576 } else { want }
+}
+
+fn encode_device_prefs_cached(
+  cache_opt : Option[DevicePrefsJsonCache],
+  doc : base_codec::Json,
+) -> (Bytes, DevicePrefsJsonCache) {
+  let next_top : Map[String, (base_codec::Json, String)] = Map::new()
+  let next_maps : Map[String, DevicePrefsMapCache] = Map::new()
+  let next_siblings : Map[String, (base_codec::Json, String)] = Map::new()
+  let fs = match doc {
+    base_codec::Json::Obj(fs) => fs
+    _ => {
+      let out = base_codec::json_stringify(doc).to_bytes()
+      return (out, DevicePrefsJsonCache::{ top: next_top, maps: next_maps, siblings: next_siblings, prev_bytes: out.length() })
+    }
+  }
+  let prev_bytes = match cache_opt { Some(c) => c.prev_bytes; None => 0 }
+  let sb = StringBuilder::with_capacity(clamp_device_prefs_cap(prev_bytes))
+  sb.write_byte(123 as Byte)
+  for i in 0..<fs.length() {
+    if i > 0 { sb.write_byte(44 as Byte) }
+    let (k, v) = fs[i]
+    if k == "device" {
+      match v {
+        base_codec::Json::Obj(dfs) => {
+          sb.write_string("\"device\":{")
+          for j in 0..<dfs.length() {
+            if j > 0 { sb.write_byte(44 as Byte) }
+            let (dk, dv) = dfs[j]
+            let mut has_prev_top = false
+            let reused = match cache_opt {
+              Some(c) => match c.top.get(dk) {
+                Some((pv, frag)) => {
+                  has_prev_top = true
+                  if physical_equal(pv, dv) {
+                    sb.write_string(frag)
+                    next_top.set(dk, (pv, frag))
+                    match c.maps.get(dk) {
+                      Some(mc) => next_maps.set(dk, mc)
+                      None => next_maps.remove(dk)
+                    }
+                    true
+                  } else {
+                    false
+                  }
+                }
+                None => false
+              }
+              None => false
+            }
+            if reused { continue }
+            match dv {
+              base_codec::Json::Obj(mfs) if has_prev_top && mfs.length() >= 8 => {
+                let prev_mc = match cache_opt { Some(c) => c.maps.get(dk); None => None }
+                let map_cap = match prev_mc { Some(mc) => clamp_device_prefs_cap(mc.prev_bytes); None => 256 }
+                let sub = StringBuilder::with_capacity(map_cap)
+                base_codec::json_write_string_to(sub, dk)
+                sub.write_byte(58 as Byte)
+                sub.write_byte(123 as Byte)
+                let next_entries : Map[String, (base_codec::Json, String)] = Map::new()
+                for m in 0..<mfs.length() {
+                  if m > 0 { sub.write_byte(44 as Byte) }
+                  let (mk, mv) = mfs[m]
+                  let entry_reused = match prev_mc {
+                    Some(mc) => match mc.entries.get(mk) {
+                      Some((pmv, mfrag)) if physical_equal(pmv, mv) => {
+                        sub.write_string(mfrag)
+                        next_entries.set(mk, (pmv, mfrag))
+                        true
+                      }
+                      _ => false
+                    }
+                    None => false
+                  }
+                  if !entry_reused {
+                    let mfrag = encode_json_field_frag(mk, mv)
+                    sub.write_string(mfrag)
+                    next_entries.set(mk, (mv, mfrag))
+                  }
+                }
+                sub.write_byte(125 as Byte)
+                let frag = sub.to_string()
+                sb.write_string(frag)
+                next_top.set(dk, (dv, frag))
+                next_maps.set(dk, DevicePrefsMapCache::{ entries: next_entries, prev_bytes: frag.length() })
+              }
+              _ => {
+                let frag = encode_json_field_frag(dk, dv)
+                sb.write_string(frag)
+                next_top.set(dk, (dv, frag))
+                next_maps.remove(dk)
+              }
+            }
+          }
+          sb.write_byte(125 as Byte)
+        }
+        _ => {
+          let frag = encode_json_field_frag(k, v)
+          sb.write_string(frag)
+        }
+      }
+      continue
+    }
+    let reused = match cache_opt {
+      Some(c) => match c.siblings.get(k) {
+        Some((pv, frag)) if physical_equal(pv, v) => {
+          sb.write_string(frag)
+          next_siblings.set(k, (pv, frag))
+          true
+        }
+        _ => false
+      }
+      None => false
+    }
+    if !reused {
+      let frag = encode_json_field_frag(k, v)
+      sb.write_string(frag)
+      next_siblings.set(k, (v, frag))
+    }
+  }
+  sb.write_byte(125 as Byte)
+  let out = sb.to_string().to_bytes()
+  (out, DevicePrefsJsonCache::{ top: next_top, maps: next_maps, siblings: next_siblings, prev_bytes: out.length() })
+}
+
 struct DeviceWrites {
   deleting : Map[String,Bool]
   deleted : Array[String]
@@ -18,6 +166,7 @@ struct DeviceWrites {
   pending_delete : Map[String, Bool]
   writing : Map[String, Bool]
   prefs_siblings : Map[String, base_codec::Json]
+  mut prefs_json_cache : Option[DevicePrefsJsonCache]
   /// Whether `device/prefs` as last read or written says reports are undecided, and who says so (reports_consent.pion).
   mut prefs_marked : Bool
   mut consent : Option[sync::ReportsConsent]
@@ -27,7 +176,7 @@ struct DeviceWrites {
 }
 
 fn DeviceWrites::new(sh : shell::Shell) -> DeviceWrites {
-  let writes = DeviceWrites::{ on_conn_seq_floor_done: None, deleting: Map::new(), deleted: [], closed: false, prefs_siblings: Map::new(), prefs_marked: false, consent: None, pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new(), told: Map::new() }
+  let writes = DeviceWrites::{ on_conn_seq_floor_done: None, deleting: Map::new(), deleted: [], closed: false, prefs_siblings: Map::new(), prefs_json_cache: None, prefs_marked: false, consent: None, pending: Map::new(), failed: Map::new(), latest: Map::new(), dirty: Map::new(), pending_delete: Map::new(), writing: Map::new(), gens: Map::new(), told: Map::new() }
   sh.observe_calls(fn(id : Int64, op : String, args : base_codec::Json) -> Option[(effect::Exit[shell::Answer]) -> Unit] {
     if op != "storage.set" && op != "storage.delete" { return None }
     let key = match base_codec::json_get(args, "key") {
@@ -123,7 +272,14 @@ fn DeviceWrites::start(self : DeviceWrites, sh : shell::Shell, key : String) -> 
   let gen = self.gens.get(key).unwrap_or(0)
   self.dirty.remove(key)
   self.writing.set(key, true)
-  kept_storage_set_k(sh, key, base_codec::json_stringify(doc).to_bytes(), fn(result : Result[Unit, String]) -> Unit {
+  let payload = if key == "device/prefs" {
+    let (bytes, next_cache) = encode_device_prefs_cached(self.prefs_json_cache, doc)
+    self.prefs_json_cache = Some(next_cache)
+    bytes
+  } else {
+    base_codec::json_stringify(doc).to_bytes()
+  }
+  kept_storage_set_k(sh, key, payload, fn(result : Result[Unit, String]) -> Unit {
     self.writing.remove(key)
     if !self.closed && (self.pending_delete.contains(key) || self.dirty.contains(key)) {
       self.start(sh, key)
@@ -160,6 +316,7 @@ fn runtime_flush_device(sess : RuntimeSession, drain : (() -> Bool, Int64) -> Bo
   let failures : Map[String, String] = Map::new()
   for key in writes.failed.keys() { failures.set(key, writes.failed.get(key).unwrap_or("write failed")) }
   writes.closed = true
+  writes.prefs_json_cache = None
   sess.sh.stop_observing_calls()
   for id in writes.pending.keys() {
     match writes.pending.get(id) { Some(key) => failures.set(key, "write timed out"); None => () }

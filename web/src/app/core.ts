@@ -3,6 +3,7 @@
 // as `globalThis.__mbcore` (core/js.mbt). What the app says is a message's JSON and maybe bytes beside it, as
 // on the native hosts (src/core/core_native.c there); what the worker says back goes to Invar's queue on the channel
 // "core" (the host's `post`), its bytes beside its JSON.
+import { type AccountsFrame, setAuthHint } from "./auth-hint.ts";
 import { type PageWorker, takeWorker } from "./boot-worker.ts";
 import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
@@ -10,7 +11,7 @@ import { takeShare } from "./share.ts";
 import { ClientErrors, type ErrorPost, isNoise, thrownText, WEB_FATAL } from "./client-error.ts";
 import { LINK_OPENS_APP, LINK_OPENS_KEY, planLinkHandoff, STAY_IN_WEB_KEY } from "./link-handoff.ts";
 import { acceptExtensionNavigation, stillfailWindowNavigateTarget } from "./navigate.ts";
-import { PageHistory, placeOf } from "./page-history.ts";
+import { keepHistory, PageHistory, placeOf } from "./page-history.ts";
 import { signInFrom } from "../login/return-to.ts";
 import { installWebReports } from "./reports.ts";
 import { CoreWorker } from "./core-worker.ts";
@@ -18,21 +19,18 @@ import { warmAfterView } from "./warm-core.ts";
 import { PushSubscriber } from "./push.ts";
 import { pageLife } from "./page-life.ts";
 import { DriveHeld, prepareCoreMessage } from "./drive-held.ts";
-import { appFile, appVersion, appWasmHash, bootApp, bootChannelDone, bootCore, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootWaits, fetchOptionalAsset } from "./boot.ts";
+import { appFile, appVersion, appWasmHash, bootApp, bootChannelDone, bootCore, bootFailed, bootGoesWithFirstFrame, bootGone, bootGuidePending, bootGuideShown, bootIsTerminal, bootMarkOut, bootWaits, fetchOptionalAsset, interLatin } from "./boot.ts";
 import { hasWebgl2 } from "./gpu.ts";
 import { createHostBackendTracker, type HostBackendLike } from "./host-backend.ts";
-import { retryBoot, retryUrl, waitBounded } from "./boot-fetch.ts";
+import { retryBoot, retryUrl } from "./boot-fetch.ts";
 import { ScreenPeripherals } from "./screen-peripherals.ts";
+import { SpeechInput } from "./speech.ts";
 import { type KeptIn, ReferralClaimer } from "./referral.ts";
 import { isPageRevisit, stayedRoute } from "./boot-gate.ts";
 import { handedOn } from "../login/handed.ts";
 import { asksSelectAccount, markSelectAccount } from "../login/select-account.ts";
 
 declare const __BUILD__: string | null;
-// the app's words' face in a browser: the web's own Inter (its Latin, as the web's pages have it), not the whole face
-// the native hosts carry (src/sfbase/inter_face_js.mbt)
-import { SpeechInput } from "./speech.ts";
-import interLatin from "@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url";
 
 interface MbHost {
   post(channel: string, json: string, bytes?: Uint8Array): void;
@@ -158,6 +156,9 @@ function hearErrors(): void {
   });
 }
 
+// The leader sends the same sign-out decision to all tabs with the accounts list.
+let signedOut = false;
+
 /// What worker `from` says, to the app: its JSON without the bytes, and those beside it.
 function toApp(data: unknown, from: PageWorker): void {
   if (typeof data !== "object" || data === null) return;
@@ -168,6 +169,11 @@ function toApp(data: unknown, from: PageWorker): void {
   const id = (data as { id?: unknown }).id;
   // (the reports' and the screens' devices' own calls, screen-peripherals.ts: past REPORT_FIRST too)
   if (typeof id === "number" && id >= REPORT_FIRST) return;
+  if ("accountsAt" in data) {
+    signedOut = setAuthHint(data as AccountsFrame, handedOn);
+    const { accountsAt: _, signedOut: __, ...rest } = data as AccountsFrame;
+    data = rest;
+  }
   peripherals.fromCore(data);
   const message = data as { bytes?: unknown; retired?: boolean; rejoin?: boolean; fault?: { name: string; message: string; stack?: string } };
   // A newer build's core took over: this page is of the older build and loads the newer.
@@ -210,6 +216,11 @@ function startWorker(): void {
       ready: () => {
         if (cores.current !== started) return;
         bootChannelDone("core");
+        if (!cores.isReady) {
+          void cores.handOver.then(() => {
+            if (cores.current === started && cores.isReady && !bootIsTerminal()) referral.want();
+          });
+        }
         cores.markReady(started);
       },
     });
@@ -225,19 +236,18 @@ function start(): boolean {
 }
 
 function send(json: string, bytes: Uint8Array | null): void {
-  const worker = cores.current;
-  if (!worker) return;
+  if (!cores.current) return;
   let message: unknown;
   try {
     message = JSON.parse(json);
   } catch {
     return;
   }
-  warm?.sent(message);
   peripherals.fromApp(message);
   // (an account signed out: the sign-in page asks which account next, even after a reload with none left)
   if ((message as { call?: unknown } | null)?.call === "auth.signOut") markSelectAccount();
-  worker.postMessage(prepareCoreMessage(message, bytes, driveHeld, (id) => (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null));
+  const payload = prepareCoreMessage(message, bytes, driveHeld, (id) => (host() as (MbHost & MbHostFiles) | undefined)?.heldFile?.(id) ?? null);
+  cores.send(message, payload, warm?.sent);
 }
 
 interface MbHostFiles {
@@ -311,9 +321,8 @@ function load(src: string): Promise<void> {
   return retryBoot((attempt) => loadScriptOnce(retryUrl(src, attempt)));
 }
 
-/// The referral kept, claimed as the newest of the accounts the sign-in page handed on, as the worker is handed them
-/// (handover.ts), once the accounts are handed (below).
-const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.current?.postMessage(message), () => Date.now());
+/// Claim a referral for the newest account from the sign-in page once its worker has taken the accounts.
+const referral = new ReferralClaimer(kept, handedOn() ?? [], (message) => cores.send(message), () => Date.now());
 hearErrors();
 let splitFailed = false;
 cores.onReady(() => {
@@ -332,11 +341,8 @@ const preparing = __APP_SPLIT__ && splitApp ? retryBoot(() => import("./split-ap
 preparing?.catch(() => undefined);
 (globalThis as { __mbWasmHash?: string | undefined }).__mbWasmHash = appWasmHash("stillfail_web.wasm") ?? undefined;
 
-/// The accounts signed in on the sign-in page since are handed to the core (startWorker) before the app asks who is
-/// signed in: the app waits for that (`handOver`, below).
-
 /// The files the app carries (fonts, the formulas' outlines: the MoonBit app's tools/assets), fetched beside its script and
-/// given to it as `globalThis.__mbassets`: the face its words start in before it runs, the rest once it runs (read as
+/// given to it as `globalThis.__mbassets`: Inter as soon as it arrives, the rest once the app runs (read as
 /// they are drawn: code, a formula, the share card), the page drawn again as each comes. One
 /// that does not come is left out: the app draws in the system's faces where its own is missing.
 const assets: Record<string, Uint8Array> = {};
@@ -349,6 +355,7 @@ const fetchCarried = async (name: string, url = appFile(`assets/${name}`), timeo
   return true;
 };
 const starting = fetchCarried("inter.woff2", interLatin);
+keepHistory(globalThis as { __invarBootConfig?: object });
 await load(appFile("host.js"));
 flushCorePosts();
 backendTracker.seedFromHost(host() as HostBackendLike | undefined);
@@ -431,19 +438,16 @@ takeShare((channel, json) => host()?.post(channel, json), (open) => {
   const h = host() as { openUrl?(url: string): boolean } | undefined;
   if (h) h.openUrl = open;
 });
-// Compile Wasm while the font and accounts arrive. Bound the font wait so slow networks still paint with system fonts,
-// and redraw if Inter arrives after first frame. The script and the fallback share one wait.
+// Start the GPU while the worker takes the accounts. Inter is preloaded, with system fonts until it arrives.
 async function prepareMain(): Promise<void> {
-  const fontReady = await waitBounded(starting, 1500);
-  if (!fontReady) {
-    void starting.then(() => (host() as { requestFrame?(): void } | undefined)?.requestFrame?.());
+  if (!assets["inter.woff2"]) {
+    void starting.then(loaded => {
+      if (loaded) (host() as { requestFrame?(): void } | undefined)?.requestFrame?.();
+    });
   }
-  await cores.handOver;
-  // Let main() and GPU pipeline setup overlap with Worker core.wasm boot (worker.ts queues early messages).
   // Keep #boot progress and 15s stall recovery active until a live worker signals ready.
   const onFirstWorkerReady = async () => {
     if (bootIsTerminal()) return;
-    referral.want();
     if (firstFrameDrawn && cores.isReady) {
       void bootMarkOut();
       return;
@@ -662,6 +666,7 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
 (host() as { appCalls?: unknown } | undefined)!.appCalls = {
   ...hostCalls,
   said(name: string): string {
+    if (name === "stillfail.page.signOut") return signedOut ? "1" : "";
     if (name === "stillfail.page.origin") return location.origin;
     if (name === "stillfail.page.beta") return BETA ? "1" : "";
     if (name === "stillfail.page.build") return typeof __BUILD__ === "string" ? __BUILD__ : "";

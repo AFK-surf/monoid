@@ -219,6 +219,7 @@ test "made as nodes: winter snow crest tracks composer ground top and stops subm
         h=h,
         platform=platform,
         corners_held=false,
+        env=[("STILLFAIL_SNOW", "1")],
         loc="src/sfapp/composer_node_wbtest_test.pion@stillfail",
       )
       t.set_frame_period(period)

@@ -1395,8 +1395,8 @@ pub fn SafeModeView::to_json(self : SafeModeView) -> base_codec::Json {
   push_opt_str(me_fields, "needsAppText", self.me.needs_app_text)
   push_opt_str(me_fields, "stateText", self.me.state_text)
   push_opt_str(me_fields, "confirmText", self.me.confirm_text)
-  push_opt_str(me_fields, "faultTitleText", self.me.fault_title_text)
   push_opt_str(me_fields, "confirmTitleText", self.me.confirm_title_text)
+  push_opt_str(me_fields, "faultTitleText", self.me.fault_title_text)
   push_opt_str(me_fields, "restartText", self.me.restart_text)
   push_opt_str(me_fields, "restartNoteText", self.me.restart_note_text)
   push_opt_str(me_fields, "replacedTitleText", self.me.replaced_title_text)
@@ -1404,28 +1404,28 @@ pub fn SafeModeView::to_json(self : SafeModeView) -> base_codec::Json {
   push_opt_str(me_fields, "forgetText", self.me.forget_text)
   push_opt_str(me_fields, "reboundText", self.me.rebound_text)
 
-  let out : Array[(String, base_codec::Json)] = [
-    ("available", base_codec::json_bool(self.available)),
-    ("locked", base_codec::json_bool(self.locked)),
-    ("notice", base_codec::json_bool(false)),
-    ("role", base_codec::json_str(self.role)),
-    ("manages", base_codec::json_bool(self.manages)),
-    ("owner", base_codec::json_bool(self.owner)),
-    ("canSign", base_codec::json_bool(self.can_sign)),
-    ("signs", base_codec::json_bool(self.signs)),
-    ("me", base_codec::json_obj(me_fields)),
-    ("signers", base_codec::json_int(self.signers)),
-    ("members", base_codec::json_arr(self.members_json)),
-    ("stations", base_codec::json_arr(self.stations_json)),
-    ("protected", base_codec::json_int(self.protected_stations)),
-    ("renew", base_codec::json_arr(self.renew_json)),
-    ("attention", base_codec::json_int(self.renew_json.length() + self.waiting_people.length())),
-    ("pending", base_codec::json_arr(self.pending_rows)),
-  ]
+  // Emit in exact `LockView` shape order so `as_shaped("LockView")` hits the ordered fast path.
+  let out : Array[(String, base_codec::Json)] = []
   match self.own { Some(o) => out.push(("own", o)); None => () }
+  out.push(("available", base_codec::json_bool(self.available)))
+  out.push(("locked", base_codec::json_bool(self.locked)))
+  out.push(("notice", base_codec::json_bool(false)))
+  out.push(("role", base_codec::json_str(self.role)))
+  out.push(("manages", base_codec::json_bool(self.manages)))
+  out.push(("owner", base_codec::json_bool(self.owner)))
+  out.push(("canSign", base_codec::json_bool(self.can_sign)))
+  out.push(("signs", base_codec::json_bool(self.signs)))
+  out.push(("me", base_codec::json_obj(me_fields)))
+  out.push(("signers", base_codec::json_int(self.signers)))
+  out.push(("members", base_codec::json_arr(self.members_json)))
+  out.push(("stations", base_codec::json_arr(self.stations_json)))
+  out.push(("protected", base_codec::json_int(self.protected_stations)))
+  out.push(("renew", base_codec::json_arr(self.renew_json)))
   if self.waiting_people.length() > 0 {
     out.push(("waitingPeople", base_codec::json_arr(self.waiting_people)))
   }
+  out.push(("attention", base_codec::json_int(self.renew_json.length() + self.waiting_people.length())))
+  out.push(("pending", base_codec::json_arr(self.pending_rows)))
   push_opt_str(out, "pendingText", self.pending_text)
   push_opt_str(out, "rootText", self.root_text)
   push_opt_str(out, "onAgainText", self.on_again_text)

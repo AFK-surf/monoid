@@ -166,20 +166,18 @@ test "parity(sandbox): unified config validation across announcement and task lo
   // 6. Usable vs reapable Colab accounts, workspace filtering, Colab config validation, and colab_command spec (sandbox.test.ts:120-184).
   let cdir = station_sys::tmpdir() + "/sf-colab-sb-" + station_sys::random_hex(6).unwrap_or("cb")
   let assets = cdir + "/app/assets"
-  let node_bin = if station_sys::os_name() == "win32" { cdir + "/app/node/node.exe" } else { cdir + "/app/node/bin/node" }
+  let exe_bin = assets + "/stillfail-station-pion"
   debug_assert(station_sys::mkdir_p(cdir + "/homes/c-ok"), "mkdir c-ok")
   debug_assert(station_sys::mkdir_p(cdir + "/homes/c-disabled"), "mkdir c-disabled")
   debug_assert(station_sys::mkdir_p(cdir + "/homes/c-withheld"), "mkdir c-withheld")
   debug_assert(station_sys::mkdir_p(cdir + "/homes/c-no-auth"), "mkdir c-no-auth")
   debug_assert(station_sys::mkdir_p(cdir + "/homes/other"), "mkdir other")
   debug_assert(station_sys::mkdir_p(assets), "mkdir assets")
-  debug_assert(station_sys::mkdir_p(if station_sys::os_name() == "win32" { cdir + "/app/node" } else { cdir + "/app/node/bin" }), "mkdir node")
   let _ = station_sys::write_file_atomic(cdir + "/homes/c-ok/" + station_drivers::COLAB_AUTH_FILE, "{}".to_bytes(), 384)
   let _ = station_sys::write_file_atomic(cdir + "/homes/c-disabled/" + station_drivers::COLAB_AUTH_FILE, "{}".to_bytes(), 384)
   let _ = station_sys::write_file_atomic(cdir + "/homes/c-withheld/" + station_drivers::COLAB_AUTH_FILE, "{}".to_bytes(), 384)
   let _ = station_sys::write_file_atomic(cdir + "/homes/other/" + station_drivers::COLAB_AUTH_FILE, "{}".to_bytes(), 384)
-  let _ = station_sys::write_file_atomic(node_bin, "#!/bin/sh\n".to_bytes(), 493)
-  let _ = station_sys::write_file_atomic(assets + "/colab-sandbox.mjs", "// stub\n".to_bytes(), 420)
+  let _ = station_sys::write_file_atomic(exe_bin, "#!/bin/sh\n".to_bytes(), 493)
   let mk_prof = fn(id : String, enabled : Bool, withheld : Array[String], is_colab : Bool) -> base_codec::Json {
     let wh : Array[base_codec::Json] = []
     for x in withheld { wh.push(base_codec::json_str(x)) }
@@ -233,9 +231,9 @@ test "parity(sandbox): unified config validation across announcement and task lo
   let joined_ads = values(prop(ads, "ws-joined"))
   debug_assert(home_ads.length() == 1 && station_common::json_int_field(home_ads[0], "accounts") == Some(2), "ws-home sees c-ok + c-withheld")
   debug_assert(joined_ads.length() == 1 && station_common::json_int_field(joined_ads[0], "accounts") == Some(1), "ws-joined filters out c-withheld")
-  match host_upkeep::plan_reap_colab(cdir, profs_arr, node_bin, assets + "/colab-sandbox.mjs") {
+  match host_upkeep::plan_reap_colab(cdir, profs_arr, exe_bin) {
     Some(argv) => {
-      debug_assert(argv.length() == 4 && argv[2] == "reap", "reap argv shape")
+      debug_assert(argv.length() == 4 && argv[0] == exe_bin && argv[1] == "colab-sandbox" && argv[2] == "reap", "reap argv shape")
       let reap_spec = match base_codec::json_parse(argv[3]) { Ok(j) => j; Err(_) => base_codec::json_null() }
       let reap_accs = values(prop(reap_spec, "accounts"))
       debug_assert(reap_accs.length() == 3, "reap keeps disabled + ok + withheld (3) and skips no-auth/other")
@@ -251,9 +249,9 @@ test "parity(sandbox): unified config validation across announcement and task lo
     ("workspace", base_codec::json_str("ws-joined")),
     ("back", base_codec::json_arr([base_codec::json_str("out")])),
   ])
-  match colab_command(cdir, assets, colab_place, "render", "/data/remote/w/src", [4750], "/data/jobs/exit/j.lost") {
+  match colab_command(cdir, exe_bin, assets, colab_place, "render", "/data/remote/w/src", [4750], "/data/jobs/exit/j.lost") {
     Ok(cmd) => {
-      debug_assert(cmd.contains("colab-sandbox.mjs' 'run'"), "colab command invokes colab-sandbox.mjs run")
+      debug_assert(cmd.contains("'colab-sandbox' 'run'"), "colab command invokes colab-sandbox run")
       debug_assert(cmd.contains("\"gpu\":\"G4\"") && cmd.contains("\"chat\":\"s1\"") && cmd.contains("\"command\":\"render\""), "colab spec gpu/chat/command")
       debug_assert(cmd.contains("\"cwd\":\"/data/remote/w/src\"") && cmd.contains("\"ports\":[4750]") && cmd.contains("\"lostFile\":\"/data/jobs/exit/j.lost\""), "colab spec cwd/ports/lostFile")
       debug_assert(cmd.contains("\"back\":[\"out\"]") && cmd.contains("\"pool\":\"" + cdir + "/colab\""), "colab spec back/pool")
@@ -272,7 +270,7 @@ test "parity(sandbox): unified config validation across announcement and task lo
     ("session", base_codec::json_str("s1")),
     ("back", base_codec::json_arr([])),
   ])
-  match colab_command(cdir, assets, withheld_home_place, "render", "/data/remote/w/src", [4750], "/data/jobs/exit/j.lost") {
+  match colab_command(cdir, exe_bin, assets, withheld_home_place, "render", "/data/remote/w/src", [4750], "/data/jobs/exit/j.lost") {
     Ok(cmd) => debug_assert(cmd.contains("\"id\":\"c-ok\"") && cmd.contains("\"id\":\"c-withheld\""), "removed_at cloud.json ignores default home so ws-joined withheld does not trigger")
     Err(e) => panic("colab_command with removed_at failed: " + e)
   }
@@ -280,13 +278,11 @@ test "parity(sandbox): unified config validation across announcement and task lo
   let _ = station_sys::unlink(cdir + "/homes/c-disabled/" + station_drivers::COLAB_AUTH_FILE)
   let _ = station_sys::unlink(cdir + "/homes/c-withheld/" + station_drivers::COLAB_AUTH_FILE)
   let _ = station_sys::unlink(cdir + "/homes/other/" + station_drivers::COLAB_AUTH_FILE)
-  let _ = station_sys::unlink(node_bin)
-  let _ = station_sys::unlink(assets + "/colab-sandbox.mjs")
+  let _ = station_sys::unlink(exe_bin)
   let _ = station_sys::unlink(cdir + "/config.json")
   let _ = station_sys::unlink(cdir + "/mesh/cloud.json")
   for d in [
     cdir + "/homes/c-ok", cdir + "/homes/c-disabled", cdir + "/homes/c-withheld", cdir + "/homes/c-no-auth",
-    cdir + "/homes/other", cdir + "/homes", cdir + "/mesh", assets,
-    cdir + "/app/node/bin", cdir + "/app/node", cdir + "/app", cdir,
+    cdir + "/homes/other", cdir + "/homes", cdir + "/mesh", assets, cdir + "/app", cdir,
   ] { let _ = station_sys::rmdir(d) }
 }

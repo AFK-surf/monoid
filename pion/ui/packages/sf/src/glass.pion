@@ -261,12 +261,28 @@ pub fn scroll_edge_fill_decorate(fill : view::View, ground : () -> Int64, active
 }
 
 ///|
+/// The bottom bar's glass as far on its way to its menu as `share` says: the calibrated recipe
+/// (`@glass.liquid_tab_bar_menu_glass`) with its tint as heavy at rest as the menu's own. From that weight on the
+/// renderers hold how dark (light theme) or how bright (dark theme) the page may come through, so the places' names
+/// read over a solid button scrolled under the bar; the recipe's 40 % holds nothing and lets one wash them out.
+pub fn tab_bar_menu_glass(share : Double, spot~ : Option[(Double, Double)] = None, merge~ : Double = 0.0) -> paint::Glass {
+  let g = glass::liquid_tab_bar_menu_glass(share, spot=spot, merge=merge)
+  paint::Glass::{ ..g, tint: (g.tint & -256L) | tab_bar_tint_weight }
+}
+
+///|
 /// `tab_bar_surface_decorate`'s, the bar's glass on its way to its menu as far as `glass_spec` says third
-/// (`@glass.liquid_tab_bar_menu_surface_decorate`): the press `spot`, the capillary `merge`, the menu's share.
+/// (`tab_bar_menu_glass`): the press `spot`, the capillary `merge`, the menu's share, read once a binding.
 pub fn tab_bar_menu_surface_decorate(v : view::View, glass_spec : () -> (Option[(Double, Double)], Double, Double), share_when_unmerged? : Bool) -> view::View {
   let share_when_unmerged = match share_when_unmerged { Some(x) => x, None => false }
 
-  glass::liquid_tab_bar_menu_surface_decorate(v, glass_spec, share_when_unmerged=share_when_unmerged, solid_edge=fn() { (control_edge_w, panel_edge()) })
+  v
+  .glass(.By(fn() {
+    let (spot, merge, share) = glass_spec()
+    let g = tab_bar_menu_glass(share, spot=spot, merge=merge)
+    Some(if share_when_unmerged && !(merge > 0.0) { g.sharing() } else { g })
+  }), loc="src/controls/glass.pion@ui")
+  .edge(.By(fn() { if v.glass_solid() { (control_edge_w, panel_edge()) } else { (0.0, 0L) } }), loc="src/controls/glass.pion@ui")
 }
 
 ///|

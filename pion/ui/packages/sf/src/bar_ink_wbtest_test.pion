@@ -1,0 +1,84 @@
+import "glass"
+import "ui"
+import "view"
+
+// The bottom bar's words over whatever the page brings under its glass: the tint is heavy enough for the renderers to
+// hold what comes through, and the inks read on the most it can be.
+
+///|
+/// The most of the page the bar's glass lets through at its tint's weight, as a grey (0xRRGGBBAA): a black button under
+/// the light bar, a white one under the dark (measured of the renderer's pictures, rounded to the harder side).
+fn bar_worst_ground(dark : Bool) -> Int64 {
+  if dark { 0x646464FFL } else { 0xC8C8C8FFL }
+}
+
+///|
+test "the bottom bar's glass holds back a solid button under it, at rest as in its menu, and stays the recipe otherwise" {
+  for dark in [false, true] {
+    set_dark(Some(dark))
+    for share in [0.0, 0.5, 1.0] {
+      let g = tab_bar_menu_glass(share)
+      let recipe = glass::liquid_tab_bar_menu_glass(share)
+      if (g.tint & 0xFFL) != 0x80L { panic("dark \{dark} share \{share}: tint weight \{g.tint & 0xFFL}") }
+      if (g.tint >> 8, g.blur, g.bezel, g.refraction, g.rim, g.adaptive) != (recipe.tint >> 8, recipe.blur, recipe.bezel, recipe.refraction, recipe.rim, recipe.adaptive) {
+        panic("dark \{dark} share \{share}: more than the tint's weight changed")
+      }
+    }
+  }
+  set_dark(Option::None)
+}
+
+///|
+test "the bottom bar's inks: every place reads on the worst the glass lets through, the shown one apart from the rest" {
+  for dark in [false, true] {
+    set_dark(Some(dark))
+    let ground = bar_worst_ground(dark)
+    let idle = cc_contrast(bar_idle_ink(), ground)
+    if idle < 4.5 { panic("dark \{dark}: a place's name reads at \{idle}") }
+    let well = over(ground, tab_selection())
+    let lit = cc_contrast(bar_lit_ink(), well)
+    if lit < 4.5 { panic("dark \{dark}: the shown place's name reads at \{lit}") }
+    // (the selection's ground and its ink both differ from its neighbours')
+    if bar_idle_ink() == bar_lit_ink() || cc_contrast(ground, well) < 1.15 { panic("dark \{dark}: the shown place looks as the others") }
+  }
+  set_dark(Option::None)
+}
+
+///|
+test "the bottom bar's inks on Comma's opaque bar stay Comma's" {
+  set_comma_look(true)
+  set_dark(Some(false))
+  let light = bar_idle_ink()
+  set_dark(Some(true))
+  let dark = bar_idle_ink()
+  set_comma_look(false)
+  set_dark(Option::None)
+  if (light, dark) != (0x6B7280FFL, 0xD1D5DBFFL) { panic("Comma's idle ink moved") }
+}
+
+///|
+test "the bottom bar's glass is drawn with that weight" {
+  for dark in [false, true] {
+    presenters_reset()
+    let t = ui::Tester::new(fn(_c) { }, w=390.0, h=200.0, dark=dark, platform=2, loc="src/controls/bar_ink_wbtest_test.pion:70@ui")
+    set_dark(Some(dark))
+    ui::set_view_app(fn(root) {
+      root.ground(.By(fn() { theme().p.bg }), loc="src/controls/bar_ink_wbtest_test.pion@ui") |> ignore
+      root.box(fn(bar) {
+        bar.width(.Is(Some(300.0)), loc="src/controls/bar_ink_wbtest_test.pion@ui").height(.Is(Some(62.0)), loc="src/controls/bar_ink_wbtest_test.pion@ui").radius(.Is(31.0), loc="src/controls/bar_ink_wbtest_test.pion@ui") |> ignore
+        tab_bar_menu_surface_decorate(bar, fn() { (Option::None, 0.0, 0.0) }) |> ignore
+      }, loc="src/controls/bar_ink_wbtest_test.pion@ui")
+      |> ignore
+    }, theme=ui_theme_now)
+    t.draw()
+    let mut seen = 0
+    for a in t.drawn_instances() {
+      if a.length() > 22 && a[5] == 6.0 {
+        seen = seen + 1
+        if (a[11] * 255.0 - 128.0).abs() > 0.5 { panic("dark \{dark}: drawn with \{a[11]}") }
+      }
+    }
+    if seen != 1 { panic("dark \{dark}: \{seen} glasses drawn") }
+  }
+  set_dark(Option::None)
+}

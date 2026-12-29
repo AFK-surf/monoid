@@ -1229,7 +1229,7 @@ fn clip_lines_node(v : view::View, lines : Int, line : Double, body : (view::Vie
 
   v.by_room(fn(v, given) {
     v.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:1252:5-1252:29@stillfail") |> ignore
-    let line_h = fn() { sf::node_sp(v, line) }
+    let line_h = fn() { sf::node_sp_line(v, ui::style_words(h_words).size, line) }
     let most = fn() { lines.to_double() * line_h() + 2.0 }
     let inner : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let tall = fn() {
@@ -1423,7 +1423,7 @@ fn message_fold_stack_node(v : view::View, key_fn : () -> String, icon : String,
   v.by_room(fn(vp, given) {
     sf::style_node(vp, fn() { h_group() }, loc="src/sfpages/history_steps_node.mbt:1439:5-1439:41@stillfail")
     vp.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:1440:5-1440:30@stillfail") |> ignore
-    let line_h = fn() { sf::node_sp(vp, line) }
+    let line_h = fn() { sf::node_sp_line(vp, ui::style_words(h_words).size, line) }
     let most = fn() { lines.to_double() * line_h() + extra_gap() + 2.0 }
     let stride = fn() { if extra_gap() > 0.0 { line_h() + 8.0 } else { line_h() } }
     let head_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -1842,7 +1842,7 @@ fn task_node(v : view::View, key : String, task : core_bus::TypedHistoryTask, ra
   let open = fn() { steps_own.opened.contains(key) }
   let reader = is_long_block(title)
   let wrapped = if reader { h_task_excerpt } else { h_state_words }
-  let line = fn(v : view::View) { sf::node_sp(v, ui::style_words(wrapped).line) }
+  let line = fn(v : view::View) { sf::node_sp_line(v, ui::style_words(wrapped).size, ui::style_words(wrapped).line) }
   // Keep the first line wrapped while the continuation leaves. Both use the same width and font.
   let showing = signals::signal(signals::untracked(open))
   event_reveal_stack_node(v, open, rail_next=fn() { rail || rail_last }, fn(ev, progress) {

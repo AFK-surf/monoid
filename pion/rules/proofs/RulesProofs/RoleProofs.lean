@@ -2,9 +2,9 @@
 Complete Lean 4 proofs for `pion/rules/packages/role` (`Role/Funs.lean`),
 matching and strengthening `rules/src/role/role.mbtp` (284 lines).
 -/
-import Role.Funs
+import Models.Role
 import RulesProofs.Common
-open Aeneas Aeneas.Std Result Pion WP
+open Aeneas Aeneas.Std Result Pion «WP»
 
 namespace RulesProofs.RoleP
 

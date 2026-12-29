@@ -18,6 +18,7 @@ pub struct CatalogReplay {
   pub stage : (CatalogPending) -> Unit
   pub clear_deferred : (String,Int64,CatalogPending) -> Result[Bool,String]
   pub observe : (Array[station_replica::S3Tombstone]) -> Result[Unit,String]
+  pub note_replayed : () -> Unit
   pub submit : () -> Result[Unit,String]
 }
 
@@ -51,6 +52,7 @@ let CATALOG_WRITER_SEQ : AtomicInt = AtomicInt::new(0)
 // `Catalog::sweep` runs, so an unlocked Phase 1 publisher detects concurrent catalog changes or sweeps in Phase 2.
 let CATALOG_MOD_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 let CATALOG_SWEEP_SEQ : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+let CATALOG_LIVE_REPLAY_AT : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
 // Per-fence bounded pin-hash chain for commits that neither mutate archive/CAS/bundle entries nor record tombstones.
 // Unlisted commits (deletes, sweeps, non-live retires, cross-station commits, direct pin saves) stay fail-closed.
 let catalog_pin_chain_max : Int = 256
@@ -203,7 +205,6 @@ pub fn flush_catalog_lock_stats(
 }
 
 let catalog_busy : String = "Backup catalog busy"
-
 let catalog_wait_cancelled : String = "Backup catalog wait cancelled"
 
 fn catalog_fence_key(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
@@ -211,31 +212,29 @@ fn catalog_fence_key(t : station_replica::NormalizedS3Target, ws : String, origi
 }
 
 fn catalog_mod_seq(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Int {
-  let key = catalog_fence_key(t, ws, origin)
-  let v = CATALOG_MOD_SEQ.with_lock(fn(m) {
-    let n = m.get(key).unwrap_or(0)
-    n
-  })
-  v
+  let k = catalog_fence_key(t, ws, origin); CATALOG_MOD_SEQ.with_lock(fn(m) { m.get(k).unwrap_or(0) })
 }
 
 fn catalog_note_mod(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
-  let key = catalog_fence_key(t, ws, origin)
-  CATALOG_MOD_SEQ.with_lock(fn(m) { m.set(key, m.get(key).unwrap_or(0) + 1) })
+  let k = catalog_fence_key(t, ws, origin); CATALOG_MOD_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
 }
 
 fn catalog_sweep_seq(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Int {
-  let key = catalog_fence_key(t, ws, origin)
-  let v = CATALOG_SWEEP_SEQ.with_lock(fn(m) {
-    let n = m.get(key).unwrap_or(0)
-    n
-  })
-  v
+  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.get(k).unwrap_or(0) })
 }
 
 fn catalog_note_sweep(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Unit {
-  let key = catalog_fence_key(t, ws, origin)
-  CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(key, m.get(key).unwrap_or(0) + 1) })
+  let k = catalog_fence_key(t, ws, origin); CATALOG_SWEEP_SEQ.with_lock(fn(m) { m.set(k, m.get(k).unwrap_or(0) + 1) })
+}
+
+fn catalog_note_remote_replay(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String, at : Int64) -> Unit {
+  let k = replay_database(db).unwrap_or("") + "\n" + catalog_fence_key(t, ws, origin)
+  CATALOG_LIVE_REPLAY_AT.with_lock(fn(m) { if at > m.get(k).unwrap_or(0L) { m.set(k, at) } })
+}
+
+fn catalog_live_replay_after(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String, stamp_wm : Int64) -> Bool {
+  let k = replay_database(db).unwrap_or("") + "\n" + catalog_fence_key(t, ws, origin)
+  CATALOG_LIVE_REPLAY_AT.with_lock(fn(m) { m.get(k).unwrap_or(0L) > stamp_wm })
 }
 
 fn catalog_note_archive_preserving_pin(
@@ -480,10 +479,10 @@ pub fn cloud_catalog_scopes(db : sql_db::Db, target : station_replica::Normalize
   Ok(out)
 }
 
-pub fn export_watermark(db : sql_db::Db, ws : String) -> Result[Int64, String] {
-  let r = catalog_sql(db.first("SELECT MAX(requested_at) AS n FROM replica_retire_old_gens WHERE target_id IN ('*','!') AND ws IN (?1,'')", [base_codec::json_str(ws)]))?
-  match r { Some(row) => Ok(row_i64_opt_j(row, "n").unwrap_or(0L)); None => Ok(0L) }
+fn export_watermark_tx(t : sql_db::Db, ws : String) -> Result[Int64, sql_db::SqlError] {
+  match t.first("SELECT MAX(requested_at) AS n FROM replica_retire_old_gens WHERE target_id IN ('*','!') AND ws IN (?1,'')", [base_codec::json_str(ws)])? { Some(row) => Ok(row_i64_opt_j(row, "n").unwrap_or(0L)); None => Ok(0L) }
 }
+pub fn export_watermark(db : sql_db::Db, ws : String) -> Result[Int64, String] { catalog_sql(export_watermark_tx(db, ws)) }
 
 pub fn cloud_tier(db : sql_db::Db, session : String) -> Result[(String, String), String] {
   let key = base_codec::json_str(session)
@@ -539,9 +538,9 @@ fn update_pending(t : sql_db::Db, target : station_replica::NormalizedS3Target, 
 }
 
 fn save_catalog_pin_tx(db : sql_db::Db, domain : String, expected : Option[station_replica::FencePin], pin : station_replica::FencePin,
-  clear : Bool, ws : String, origin : String, target : station_replica::NormalizedS3Target, pending : Option[CatalogPending]) -> Result[Unit, String] {
-  catalog_sql(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let current = read_catalog_pin(t, domain, delete_target_scope(target), ws, origin)?
+  clear : Bool, ws : String, origin : String, target : station_replica::NormalizedS3Target, pending : Option[CatalogPending]) -> Result[Int64, String] {
+  catalog_sql(db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    let current = read_catalog_pin(t, domain, delete_target_scope(target), ws, origin)?; let mut wm = 0L
     let valid = match (current, expected) {
       (None, None) => true
       (Some(c), Some(e)) => c.hash == e.hash && pin.epoch >= c.epoch && pin.revision - c.revision >= pin.epoch - c.epoch &&
@@ -556,7 +555,7 @@ fn save_catalog_pin_tx(db : sql_db::Db, domain : String, expected : Option[stati
     if clear {
       let _ = t.run("DELETE FROM cloud_archive_objects WHERE target_id IN (?1,?2)",
         [base_codec::json_str(target.id), base_codec::json_str(station_replica::cloud_target_scope(target))])?
-      station_store::mark_retire_old_gens_in_tx(t, ws, host_shim::wall_ms(), invalidate_only=true)?
+      station_store::mark_retire_old_gens_in_tx(t, ws, host_shim::wall_ms(), invalidate_only=true)?; wm = export_watermark_tx(t, ws)?
     }
     let _ = t.run("INSERT OR REPLACE INTO cloud_fence_pins(scope,owner,epoch,revision,hash,ledger,target_scope,ws,origin,target_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)", [
       base_codec::json_str(domain), base_codec::json_str(pin.owner), sql_db::int64_to_json(pin.epoch), sql_db::int64_to_json(pin.revision),
@@ -564,12 +563,12 @@ fn save_catalog_pin_tx(db : sql_db::Db, domain : String, expected : Option[stati
       base_codec::json_str(delete_target_scope(target)), base_codec::json_str(ws), base_codec::json_str(origin), base_codec::json_str(target.id),
     ])?
     if let Some(flag) = pending { update_pending(t,target,ws,origin,flag)? }
-    Ok(())
+    Ok(wm)
   }))
 }
 
 fn save_catalog_pin(db : sql_db::Db, domain : String, expected : Option[station_replica::FencePin], pin : station_replica::FencePin,
-  clear : Bool, ws : String, origin : String, target : station_replica::NormalizedS3Target, pending : Option[CatalogPending]) -> Result[Unit, String] {
+  clear : Bool, ws : String, origin : String, target : station_replica::NormalizedS3Target, pending : Option[CatalogPending]) -> Result[Int64, String] {
   let fk = catalog_fence_key(target, ws, origin)
   let res = CATALOG_PENDING_EPOCH.with_lock(fn(m) {
     let tx_res = save_catalog_pin_tx(db, domain, expected, pin, clear, ws, origin, target, pending)
@@ -727,9 +726,7 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
   let domain = crypto::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
   let prior = formerly.contains(origin)
   let initial = catalog_sql(read_catalog_pin(db, domain, delete_target_scope(target), ws, origin))?
-  let mut expected = initial
-  let mut pending : Option[CatalogPending] = None
-  let mut failed = false
+  let mut expected = initial; let mut pending : Option[CatalogPending] = None; let mut failed = false; let mut saw_remote_replay = false
   let check = fn() -> Result[Unit, String] {
     if !failed && (owner == origin || prior) {
       for t in backup().s3 {
@@ -758,23 +755,16 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
           })
         },
         observe: fn(events : Array[station_replica::S3Tombstone]) -> Result[Unit,String] {
-          let index = match tags {
-            Some(items) => items
-            None => {
-              let items = session_tags(db,ws,fence,check)?
-              tags = Some(items)
-              items
-            }
-          }
+          let index = match tags { Some(items) => items; None => { let items = session_tags(db,ws,fence,check)?; tags = Some(items); items } }
           for event in events {
             if let Some(item) = index.get(event.session_tag) {
               if groups.contains(item.group) { continue }
-              groups.set(item.group,true)
-              matches.push(item)
+              groups.set(item.group,true); matches.push(item)
             }
           }
           Ok(())
         },
+        note_replayed: fn() { saw_remote_replay = true },
         submit: fn() -> Result[Unit,String] {
           let current = catalog_sql(read_catalog_pin(db,domain,delete_target_scope(target),ws,origin))?
           if source.id != target.id || delete_target_scope(source) != delete_target_scope(target) ||
@@ -790,8 +780,11 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
     },
     save: fn(pin : station_replica::FencePin, clear : Bool) -> Result[Unit, String] {
       check()?
-      save_catalog_pin(db, domain, expected, pin, clear, ws, origin, target, pending)?
+      let had_local = expected.is_some()
+      let replay_wm = save_catalog_pin(db, domain, expected, pin, clear, ws, origin, target, pending)?
       expected = Some(pin)
+      if clear && (had_local || saw_remote_replay) && replay_wm > 0L { catalog_note_remote_replay(db, target, ws, origin, replay_wm) }
+      saw_remote_replay = false
       Ok(())
     },
   })

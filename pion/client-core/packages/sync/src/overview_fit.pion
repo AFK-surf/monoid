@@ -285,9 +285,7 @@ pub struct OverviewCache {
   mut db_id : Int
   mut db_gen : Int64
   mut scope_depth : Int
-  mut ws_locked_db : Int
-  mut ws_locked_gen : Int64
-  ws_locked : Map[String, Bool]
+  ws_locked : store::DbKeyedCache[Bool]
   full : Map[String, Option[base_codec::Json]]
   /// Each station's overview as last parsed (`overview_raw_cached`), kept across evaluations and taken again while its
   /// row reads the same text, whatever else is written or shown over it; let go of as its station leaves
@@ -368,9 +366,7 @@ pub fn OverviewCache::new() -> OverviewCache {
     db_id: -1,
     db_gen: -1L,
     scope_depth: 0,
-    ws_locked_db: -1,
-    ws_locked_gen: -1L,
-    ws_locked: Map::new(),
+    ws_locked: store::DbKeyedCache::new(["workspace"], require_trusted=false),
     full: Map::new(),
     kept: Map::new(),
     kept_text: 0,
@@ -779,18 +775,15 @@ fn ClientCore::warm_overview_fields(self : ClientCore, station : String, promote
   }
 }
 
-/// Chat readers need only fields in the chat part. The four live readings do not apply here.
-fn ClientCore::chat_overview_warm(self : ClientCore, station : String) -> Option[base_codec::Json] {
-  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
-    return None
-  }
-  match self.warm_overview_fields(station, promote_base=!self.db.verified_tables.contains("station_part")) {
-    Some((_, fs)) => return Some(self.puts_overview_shown(station, base_codec::json_obj(fs), whole=true))
+/// Chat readers need only fields in the chat part; outline readers pass `part="connects"`.
+fn ClientCore::chat_overview_warm(self : ClientCore, station : String, part : String = "chat") -> Option[base_codec::Json] {
+  if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) { return None }
+  let parted = self.db.verified_tables.contains("station_part")
+  match self.warm_overview_fields(station, promote_base=!parted) {
+    Some((_, fs)) => return Some(self.puts_overview_shown(station, base_codec::json_obj(fs), whole=true, connects=part == "connects"))
     None => ()
   }
-  if self.db.verified_tables.contains("station_part") {
-    return self.overview_part(station, "chat")
-  }
+  if parted { return self.overview_part(station, part) }
   self.choose_overview(station)
 }
 
@@ -1088,7 +1081,7 @@ fn OverviewProfiledShown::part_view(self : OverviewProfiledShown, part : String)
 }
 
 fn keep_overview_fit_value_in_burst(b : sql::Burst, station : String, fit : Bool) -> sql::SqlResult[Int] {
-  b.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+  b.run_typed(store::sql_station_page_clean_put(),
     params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })])
 }
 
@@ -1249,7 +1242,7 @@ fn keep_overview_fit_checked(db : sql::Sql, station : String, value : base_codec
   let fit = present::overview_fits(value, fit_clock(lang), station)
   if kept_readable == Some(fit) { return sql::SqlResult::Ok((fit, prior != Some(fit))) }
   let fit_gen_before = db.table_generation("station_fit")
-  match db.run_typed("INSERT OR REPLACE INTO station_fit(address,shapes,readable) VALUES (?,?,?)",
+  match db.run_typed(store::sql_station_page_clean_put(),
     params=[sql::SqlParam::Text(station), sql::SqlParam::Text(store::OVERVIEW_FIT_KEY), sql::SqlParam::Int64(if fit { 1L } else { 0L })]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => {

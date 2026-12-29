@@ -122,7 +122,7 @@ test "runtime: host and route readings leave subscribed profiles and usage alone
   send(h, sess, "{\"id\":73,\"subscribe\":{\"topic\":\"host\",\"station\":\"" + station + "\"}}")
   send(h, sess, "{\"id\":74,\"subscribe\":{\"topic\":\"way\",\"station\":\"" + station + "\"}}")
   let _ = drain_and_emit(sess)
-  let profiles_query = "SELECT address, kind, json, confirmed FROM station WHERE kind = ? ORDER BY address"
+  let profiles_query = store::sql_station_overview_by_ws_fallback()
   rgn_must(emitted("\"id\":71,\"value\"") == 1 && h.ran.contains(profiles_query), "the profiles query is observed")
   rgn_must(emitted("\"id\":72,\"value\"") == 1 && usage_reads[0] > 0, "the usage query is observed")
   h.ran.clear()
@@ -132,7 +132,7 @@ test "runtime: host and route readings leave subscribed profiles and usage alone
   sess.core.station_memory_told(station, "host", rhc_reading("Fixture CPU"))
   let _ = drain_and_emit(sess)
   rgn_must(emitted("\"id\":73,\"") == 1, "the host update reaches the host subscriber")
-  rgn_must(!h.ran.contains(profiles_query) && usage_reads[0] == 0 && emitted("\"id\":71,") == 0 && emitted("\"id\":72,") == 0, "host changes do not recompute profiles or usage")
+  rgn_must(!h.ran.contains(profiles_query) && !h.ran.contains(store::sql_station_doc_by_kind()) && usage_reads[0] == 0 && emitted("\"id\":71,") == 0 && emitted("\"id\":72,") == 0, "host changes do not recompute profiles or usage")
 
   h.ran.clear()
   unsafe { pion_rt_test_emitted_clear() }
@@ -146,7 +146,7 @@ test "runtime: host and route readings leave subscribed profiles and usage alone
   h.rt.advance(sync::NET_EVERY_MS)
   let _ = drain_and_emit(sess)
   rgn_must(emitted_text().contains("relay-b.example.com"), "the changed route reaches the way subscriber")
-  rgn_must(!h.ran.contains(profiles_query) && usage_reads[0] == 0 && emitted("\"id\":71,") == 0 && emitted("\"id\":72,") == 0, "route changes do not recompute profiles or usage")
+  rgn_must(!h.ran.contains(profiles_query) && !h.ran.contains(store::sql_station_doc_by_kind()) && usage_reads[0] == 0 && emitted("\"id\":71,") == 0 && emitted("\"id\":72,") == 0, "route changes do not recompute profiles or usage")
 }
 
 test "runtime: unrelated station updates leave profiles and usage alone" {
@@ -186,7 +186,7 @@ test "runtime: unrelated station updates leave profiles and usage alone" {
   let added = present::cj_arr(emitted_view(71L, previous=empty), "items")
   rgn_must(added.length() == 1 && present::cj_string(added[0], "title") == Some("Before"), "existing profile list includes the new station's account")
   send(h, sess, "{\"id\":72,\"subscribe\":{\"topic\":\"usage\",\"scope\":\"" + IT_WS1 + "\",\"days\":7}}")
-  let profiles_sql = "SELECT address, kind, json, confirmed FROM station WHERE kind = ? ORDER BY address"
+  let profiles_sql = store::sql_station_overview_by_ws_fallback()
   rgn_must(emitted("\"id\":71,") > 0 && h.ran.contains(profiles_sql), "the counts observe a nonempty profile subscription")
   rgn_must(emitted("\"id\":72,\"value\"") == 1 && usage_reads[0] > 0, "the counts observe a usage subscription")
   h.ran.clear()
@@ -195,13 +195,13 @@ test "runtime: unrelated station updates leave profiles and usage alone" {
   h.overviews.set(station, "{\"profiles\":[" + old_profile + "],\"counts\":{\"running\":2}}")
   sess.core.outbox.tell(sync::CoreEvent::OverviewChanged(station, ["row", "part", "fit"]))
   let _ = drain_and_emit(sess)
-  rgn_must(!h.ran.contains(profiles_sql) && usage_reads[0] == 0, "agent counts cause no profile or usage reads")
+  rgn_must(!h.ran.contains(profiles_sql) && !h.ran.contains(store::sql_station_doc_by_kind()) && usage_reads[0] == 0, "agent counts cause no profile or usage reads")
   rgn_must(emitted_text() == "", "agent counts emit neither view")
 
   h.ran.clear()
   sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(station, sync::ConnectionState::Connected))
   let _ = drain_and_emit(sess)
-  rgn_must(!h.ran.contains(profiles_sql) && usage_reads[0] == 0, "a link still online causes no profile or usage reads")
+  rgn_must(!h.ran.contains(profiles_sql) && !h.ran.contains(store::sql_station_doc_by_kind()) && usage_reads[0] == 0, "a link still online causes no profile or usage reads")
   rgn_must(emitted_text() == "", "the same reachability emits neither view")
 
 }

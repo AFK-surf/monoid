@@ -116,7 +116,7 @@ fn runtime_session_opened(db : sql_db::Db, e : SessionEngine, owner : TurnOwner,
   }
   let _ = station_store::ran_in(db, key, id, if profile == "" { None } else { Some(profile) }, at)
   if profile != "" { owner.failover.opened_on.set(key, profile) }
-  let _ = e.store("setRuntimeSessionId", [base_codec::json_str(key), base_codec::json_str(id)])
+  if e.store("setRuntimeSessionId", [base_codec::json_str(key), base_codec::json_str(id)]) is Ok(_) { ask_met(db, key, id) }
 }
 
 // The runtime session session `key` (its row `row`) is in, recorded before a process opens on it (actor.ts

@@ -172,6 +172,7 @@ fn let_cut_off_be(db : sql_db::Db, keys : Array[String], at : Int64) -> Unit {
     for key in keys {
       let _ = t.run(CUT_OFF_LET_BE_SQL, [base_codec::json_str(key), sql_db::int64_to_json(at)])?
       crash_wait_over(t, key)?
+      ask_over(t, key)?
     }
     Ok(true)
   })

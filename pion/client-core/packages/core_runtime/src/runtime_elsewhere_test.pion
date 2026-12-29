@@ -53,7 +53,7 @@ fn re_said(h : Harness) -> ReSaid {
     if stmt == "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?" {
       return Some(if param_text(p, 0) == "slack_said" { [base_codec::json_arr([base_codec::json_int(1)])] } else { [] })
     }
-    if stmt.starts_with("INSERT OR REPLACE INTO slack_said") {
+    if stmt == store::sql_slack_said_put() || stmt.starts_with("INSERT OR REPLACE INTO slack_said") {
       let k = param_text(p, 0) + "\n" + param_text(p, 1) + "\n" + param_text(p, 2) + "\n" + param_text(p, 3)
       if !d.keys.contains(k) {
         d.keys.push(k)
@@ -62,10 +62,17 @@ fn re_said(h : Harness) -> ReSaid {
       for i in 2..<11 {
         row.push(p[i])
       }
-      row.push(base_codec::json_int(0))
-      row.push(base_codec::json_int(0))
-      row.push(if p.length() > 11 { p[11] } else { base_codec::Json::Null })
-      row.push(if p.length() > 12 { p[12] } else { base_codec::json_int(0) })
+      if stmt == store::sql_slack_said_put() {
+        row.push(if p.length() > 11 { p[11] } else { base_codec::json_int(0) })
+        row.push(if p.length() > 12 { p[12] } else { base_codec::json_int(0) })
+        row.push(if p.length() > 13 { p[13] } else { base_codec::Json::Null })
+        row.push(if p.length() > 14 { p[14] } else { base_codec::json_int(0) })
+      } else {
+        row.push(base_codec::json_int(0))
+        row.push(base_codec::json_int(0))
+        row.push(if p.length() > 11 { p[11] } else { base_codec::Json::Null })
+        row.push(if p.length() > 12 { p[12] } else { base_codec::json_int(0) })
+      }
       d.rows.set(k, row)
       return Some([base_codec::Json::Null])
     }

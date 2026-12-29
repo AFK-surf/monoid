@@ -932,8 +932,13 @@ fn claude_subscription_check_core(
 }
 
 // The installed Claude Code's version (`claude --version`, run in `home`), "" where it says none.
-fn installed_claude_version(w : World, stop : host_runtime::CancelToken, home : String) -> String {
-  match run_status_cmd(w, stop, ["claude", "--version"], Map::new(), [], home) {
+fn installed_claude_version(w : World, stop : host_runtime::CancelToken, home : String, data~ : String = "") -> String {
+  let env_set : Map[String, String] = Map::new()
+  let env_unset : Array[String] = []
+  if data != "" {
+    host_upkeep::apply_own_nodes_to_env_map(env_set, env_unset, station_environment(), data, station_sys::os_name(), station_sys::arch_name())
+  }
+  match run_status_cmd(w, stop, ["claude", "--version"], env_set, env_unset, home) {
     Some((0, out, _)) => parse_claude_version(out).unwrap_or("")
     _ => ""
   }
@@ -962,7 +967,7 @@ fn claude_subscription_check(
     Err(why) => return check_result_at(clock_now_ms(w), "failed", words.tr("station.profile.checkError", [("error", why)]), None, None)
   }
   let url = claude_token_url(w)
-  let ver = if claude_version != "" { claude_version } else { installed_claude_version(w, stop, home) }
+  let ver = if claude_version != "" { claude_version } else { installed_claude_version(w, stop, home, data=data) }
   let origin = anthropic_origin(w)
   let grove_home = if machine { "" } else { home }
   let grove_fp = claude_grove_account_fingerprint(w, grove_home)

@@ -664,6 +664,7 @@ test("the host reports epoch milliseconds, monotonic microseconds and local minu
   t.mock.method(performance, "now", () => 1234.125);
   assert.equal(api.pion_core_wall_now_ms(), 1717200000123n);
   assert.equal(api.pion_core_mono_us(), 1234125n);
+  assert.equal(api.pion_core_continuous_us(), 1234125n);
   for (const ms of [1704067200000, 1717200000000]) {
     assert.equal(api.pion_core_utc_offset_min(BigInt(ms)), -new Date(ms).getTimezoneOffset() || 0);
   }

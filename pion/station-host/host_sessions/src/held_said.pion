@@ -18,7 +18,7 @@ fn InputBatch::notices_alone(self : InputBatch, row : Map[String,base_codec::Jso
   // (one message a delivery, the notices after them: `add_delivery`, `add_notices`)
   let messages : Array[String] = []
   for i in self.deliveries.length()..<self.messages.length() { messages.push(self.messages[i]) }
-  InputBatch::{session:row,deliveries:[],messages:messages,trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:self.notices_upto,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],unresolved_remote_users:[]}
+  InputBatch::{session:row,deliveries:[],person_marks:[],delivery_held_turns:Map::new(),messages:messages,trigger:base_codec::json_null(),live_thread:base_codec::json_null(),trigger_ts:"",person:None,notices_upto:self.notices_upto,hinted:Map::new(),human_texts:[],human_at:0L,commands:[],behind:[],unresolved_remote_users:[],has_deferred_human:false,deferred_marks:[]}
 }
 
 // Whether nothing of `batch` may be given now: all of it is held so, any notice in it held with it and none come since,
@@ -27,7 +27,7 @@ fn only_held(owner : TurnOwner, key : String, batch : InputBatch) -> Bool {
   let all = owner.failed_input.get(key) == Some(batch.newest())
   match owner.failover.held_said.get(key) {
     // (that turn is over: a notice come since is given alone)
-    Some(said) if said == batch.newest_said() && !owner.failover.strays.contains(key) => batch.notices_upto == 0L || (all && !owner.failover.held_late.contains(key))
+    Some(said) if said == batch.newest_said() && !owner.failover.strays.contains(key) => batch.notices_upto == 0L || !owner.notices.rouses(key) || (all && !owner.failover.held_late.contains(key))
     _ => all && held_unanswered(owner, key)
   }
 }
@@ -70,6 +70,8 @@ fn past_held_said(db : sql_db::Db, owner : TurnOwner, key : String, batch : Inpu
     }
     return None
   }
+  // (a thread's command after it is done before a notice is given)
+  if batch.behind.length() > 0 { return None }
   let session = match db.first("SELECT s.* FROM sessions s WHERE s.key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return None }
   let notices = batch.notices_alone(session)
   // (failed as they were given alone: left to what tries that again, an account that came among it)

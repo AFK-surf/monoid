@@ -412,15 +412,21 @@ test "rhp: contended live_publish rejects prewritten C1 root and deletes unadopt
     base_send(method, url, h, body)
   }
   let level = lpu_level(rig.target, send)
+  let cats : Array[Catalog] = []
   let got = live_publish(level, rig.root, next, fn() {
     let c = lpu_open(level.client)
+    cats.push(c)
     last_cat = Some(c)
     Ok(c)
   }, rhp_sources(rig), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
   debug_assert(got == Ok(0) && injected && pw_root_key != "", "contended publish ran")
+  // Wave 10B-mini: view.publish forbids cold A* leaf reads under lock (allow_contended_retry=true),
+  // so Round 1 rejects and deletes unadopted pw_root_key unlocked and Round 2 commits via pw_root=hit.
+  debug_assert(cats.length() >= 2, "expected unlocked retry after cold A* defer, got opens=" + cats.length().to_string())
   let cat = match last_cat { Some(c) => c; None => panic("no cat") }
-  debug_assert(cat.last_stats.pw_root == "miss", "expected pw_root=miss on contention, got " + cat.commit_detail())
-  debug_assert(locked_idx_puts == 1, "expected 1 fallback C1 PUT under lock, got " + locked_idx_puts.to_string())
+  debug_assert(cat.last_stats.pw_root == "hit" && cat.last_stats.pw_miss == 0 && cat.last_stats.write_puts == 0 && cat.last_stats.leaf_gets == 0,
+    "expected unlocked retry pw_root=hit write_puts=0 leaf_gets=0, got " + cat.commit_detail())
+  debug_assert(locked_idx_puts == 0, "expected 0 fallback C1 PUTs under lock, got " + locked_idx_puts.to_string())
   let objs = rig.bucket.objects_in(rig.target.bucket)
   debug_assert(!objs.contains(pw_root_key), "unadopted prewritten C1 root leaked: " + pw_root_key)
   let vcat = lpu_open(plain_client)

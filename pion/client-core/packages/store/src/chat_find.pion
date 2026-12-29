@@ -99,17 +99,23 @@ pub fn ensure_chat_find(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
       match b.exec(t.1) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
     }
     // (the records there to be marked from the start; none there, none to mark)
-    match b.run_typed("INSERT OR REPLACE INTO meta (key, value) SELECT ?, CASE WHEN EXISTS (SELECT 1 FROM chat WHERE rowid > 0) THEN '' ELSE 'done' END", params=[sql::SqlParam::Text(CHAT_FIND_FILL)]) {
+    match b.run_typed(CHAT_FIND_FILL_INIT, params=[sql::SqlParam::Text(CHAT_FIND_FILL)]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
-    b.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES ('kept chat_find', ?)", params=[sql::SqlParam::Text(CHAT_FIND_MAKING)])
+    b.run_typed(sql_meta_put(), params=[sql::SqlParam::Text("kept chat_find"), sql::SqlParam::Text(CHAT_FIND_MAKING)])
   })
   match made {
     sql::SqlResult::Ok(_) => db.verified_tables.set("chat_find", true)
     // (a full disk: searches read the records as before, this time)
     sql::SqlResult::Err(_) => ()
   }
+}
+
+let CHAT_FIND_FILL_INIT : String = "INSERT INTO meta (key, value) VALUES (?, CASE WHEN EXISTS (SELECT 1 FROM chat WHERE rowid > 0) THEN '' ELSE 'done' END)" + sql_guarded_upsert_parts("meta", ["key"], ["value"]).1
+
+pub fn sql_chat_find_fill_init() -> String {
+  CHAT_FIND_FILL_INIT
 }
 
 /// Mark one live chat row dirty for `chat.find` when this core updates `chat` (flipping `made` past `chat_find_set`).
@@ -157,7 +163,7 @@ pub fn chat_find_fill_part(db : sql::Sql, at : Int64, most : Int) -> sql::SqlRes
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     _ => ()
   }
-  match db.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[sql::SqlParam::Text(CHAT_FIND_FILL), sql::SqlParam::Text(next)]) {
+  match db.run_typed(sql_meta_put(), params=[sql::SqlParam::Text(CHAT_FIND_FILL), sql::SqlParam::Text(next)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(more)
   }

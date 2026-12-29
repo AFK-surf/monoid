@@ -41,6 +41,7 @@ struct MemoEntry {
 struct ListReads {
   mut overlay_shrink : Bool
   mut slim : Map[String, Int] // (its body's filed chats that are stubs: `filed_rows.pion`)
+  mut slim_aliases : Map[String, String] // (matched `client_key` aliases for `slim` rows: `filed_rows.pion`)
   mut arc_threads : Array[String]
   mut arc_sessions : Array[String]
   mut body : Option[core_bus::TypedChatsView]
@@ -122,7 +123,7 @@ fn ListReads::new() -> ListReads {
     tags_ready: false,
     tags_checked: false,
     db_id: -1,
-    refill: None, overlay_shrink: false, slim: Map::new(),
+    refill: None, overlay_shrink: false, slim: Map::new(), slim_aliases: Map::new(),
     group_window: None,
     window_gen: -1L,
     adv_gen_from: -1L,
@@ -1338,7 +1339,7 @@ fn ListReads::begin_with_apart_shrink(self : ListReads, db : sql::Sql, q : store
 }
 
 fn RowsMemo::commit_projects_for(self : RowsMemo, db : sql::Sql, gen_before : Int64, gen_after : Int64) -> Unit {
-  if self.projects is Some(c) && c.db_id == db.id { self.commit_projects(Some((gen_before, gen_after))) }
+  if self.projects is Some(c) && c.chat_guard.same_db(db) { self.commit_projects(Some((gen_before, gen_after))) }
 }
 
 fn advance_list_span(list : ListReads, db : sql::Sql, gen_before : Int64, gen_after : Int64, advance_made~ : Bool = true) -> Unit {
@@ -1424,7 +1425,7 @@ fn RowsMemo::advance_list_reads(self : RowsMemo, db : sql::Sql, stations : Array
   let unread = stations.length() > 0
   self.fleet.commit(Some((first, last)))
   self.commit_projects_for(db, first, last)
-  if unread && self.projects is Some(c) && c.db_id == db.id { for st in stations { c.projects.drop(st) } }
+  if unread && self.projects is Some(c) && c.chat_guard.same_db(db) { for st in stations { c.projects.drop(st) } }
   for key in self.list_keys {
     let list = match self.lists.get(key) { Some(l) => l; None => continue }
     if list.db_id != db.id { continue }

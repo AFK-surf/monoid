@@ -1,0 +1,139 @@
+// Regression tests for R6-Core `subscribe:newChat` fallback N+1 model-overview reads:
+// 1) `choose_auto_default_target` (13 stations, empty model, round-1 runtime uninstalled)
+// 2) `choose_auto_raw_choice` (stations 1..4 missing overview, station 5 present)
+// 3) `choose_pool_spent` (8 spent stations + early-stop) and `binds_model && !auto_mode` station filter (8 stations)
+// plus the fast early-stop invariant (0 batch prewarm when round 1 returns).
+import "base_codec"
+import "present"
+import "protocol"
+import "sqlite_shell"
+import "store"
+
+fn nfp_pool(n : Int) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 1..<(n + 1) {
+    let id = "st" + i.to_string()
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(id)),
+      ("station", base_codec::json_str(pcs_address(i))),
+      ("joined", base_codec::json_bool(true)),
+      ("online", base_codec::json_bool(true)),
+      ("acceptAutoChats", base_codec::json_bool(true)),
+    ]))
+  }
+  out
+}
+
+fn nfp_counts(dbs : sqlite_shell::SqliteShell, start : Int) -> (Int, Int, Int, Int) {
+  let end = dbs.ran.length()
+  (
+    pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_BATCH_SQL),
+    pcs_asked(dbs, start, end, store::STATION_MODEL_OVERVIEW_SQL),
+    pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_BATCH_SQL),
+    pcs_asked(dbs, start, end, store::STATION_MODEL_HEAD_ONE_SQL),
+  )
+}
+
+test "newchat fallback prewarm: default_target folds remaining 12 stations into 1 batch" {
+  let (c1, d1, t1) = ns_open(13)
+  c1.choose_put("ws:" + OPS_WS + ":preset", None)
+  let ups_off = "{\"set\":{\"updates\":[{\"id\":\"claude\",\"name\":\"claude\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"codex\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"devin\",\"name\":\"devin\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"agy\",\"name\":\"agy\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"opencode\",\"name\":\"opencode\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"}]}}"
+  for i in 1..<14 { ce_send(c1, pcs_address(i), "overview-patch", ups_off) }
+  ns_true_cold(c1)
+  let gen0 = c1.db.write_generation()
+  let s1 = d1.ran.length()
+  let p1 = ce_page(c1, t1)
+  let (b1, o1, hb1, ho1) = nfp_counts(d1, s1)
+  let w1 = c1.db.write_generation() - gen0
+  cw_say("nfp case1 default_target batch=" + b1.to_string() + " one=" + o1.to_string() + " hb=" + hb1.to_string() + " ho=" + ho1.to_string() + " writes=" + w1.to_string() + " st=" + ch_text(p1, ["station", "id"]) + " rt=" + ch_s(p1, "runtime"))
+  ch_must(w1 == 0L, "case1 writes 0 SQL")
+  ch_must(present::cj_true(p1, "autoStation") && ch_s(p1, "autoPoolCount") == "13", "case1 auto page 13 stations")
+  let pool1 = nfp_pool(13)
+  let ref_st = c1.workspace_docs_while(fn() -> String {
+    let raw1 = c1.choose_auto_raw_choice(OPS_WS, pool1)
+    let built1 = c1.choose_auto_pool_options(OPS_WS, pool1, raw1)
+    match c1.choose_auto_default_target(OPS_WS, pool1, raw1, [], built=Some(built1.sources)) { Some((src, _)) => src.addr; None => "" }
+  })
+  ch_must(ch_text(p1, ["station", "station"]) == ref_st, "case1 matches sequential fallback target: " + ch_text(p1, ["station", "station"]) + " vs " + ref_st)
+  ch_must(b1 == 1 && o1 <= 2, "case1 default_target batch==1 one<=2, got " + b1.to_string() + "/" + o1.to_string())
+  d1.dispose()
+}
+
+test "newchat fallback prewarm: raw_choice folds pool after station 0 miss" {
+  let (c2, d2, _) = ns_open(6)
+  c2.choose_put("ws:" + OPS_WS + ":preset", None)
+  c2.choose_put("defaultTui", Some(base_codec::json_bool(true)))
+  for i in 1..<5 {
+    mt_run(c2.db, "DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(pcs_address(i))])
+  }
+  let pool2 = nfp_pool(6)
+  ns_true_cold(c2)
+  let s2 = d2.ran.length()
+  let rc2 = c2.with_overview_read_scope(fn() -> base_codec::Json { c2.choose_auto_raw_choice(OPS_WS, pool2) })
+  let (b2, o2, hb2, ho2) = nfp_counts(d2, s2)
+  cw_say("nfp case2 raw_choice batch=" + b2.to_string() + " one=" + o2.to_string() + " hb=" + hb2.to_string() + " ho=" + ho2.to_string() + " tui=" + ch_s(rc2, "tui"))
+  ch_must(present::cj_true(rc2, "tui"), "case2 finds station 5 overview (tui=true)")
+  ch_must(b2 == 1 && o2 <= 1, "case2 raw_choice batch==1 one<=1, got " + b2.to_string() + "/" + o2.to_string())
+  d2.dispose()
+}
+
+test "newchat fallback prewarm: choose_pool_spent folds remaining spent stations" {
+  let (c3, d3, _) = ns_open(8)
+  let now = c3.choose_now()
+  let soon = now + 1800000L
+  let later = now + 3600000L
+  for i in 1..<9 {
+    ce_send(c3, pcs_address(i), "overview", capc_ov("p" + i.to_string(), "gpt-6-sol", "codex", spent_until_ms=if i == 8 { soon } else { later }))
+  }
+  let pool3 = nfp_pool(8)
+  let pm3 = dk_parse("{\"runtime\":\"codex\",\"model\":\"gpt-6-sol\"}")
+  ns_true_cold(c3)
+  let s3a = d3.ran.length()
+  let back = c3.with_overview_read_scope(fn() -> Option[Double] { c3.choose_pool_spent(pool3, pm3) })
+  let (b3a, o3a, hb3a, ho3a) = nfp_counts(d3, s3a)
+  cw_say("nfp case3a pool_spent batch=" + b3a.to_string() + " one=" + o3a.to_string() + " hb=" + hb3a.to_string() + " ho=" + ho3a.to_string() + " match=" + (back == Some(soon.to_double())).to_string())
+  ch_must(back == Some(soon.to_double()), "case3a returns earliest reset")
+  ch_must(b3a == 1 && o3a <= 1, "case3a pool_spent batch==1 one<=1, got " + b3a.to_string() + "/" + o3a.to_string())
+  ce_send(c3, pcs_address(1), "overview", capc_ov("p1", "gpt-6-sol", "codex"))
+  ns_true_cold(c3)
+  let s3e = d3.ran.length()
+  let early = c3.with_overview_read_scope(fn() -> Option[Double] { c3.choose_pool_spent(pool3, pm3) })
+  let (b3e, o3e, _, _) = nfp_counts(d3, s3e)
+  cw_say("nfp case3a_early batch=" + b3e.to_string() + " one=" + o3e.to_string())
+  ch_must(early.is_none() && b3e == 0 && o3e == 1, "case3a ready st1 stops early with 0 batch")
+  d3.dispose()
+}
+
+test "newchat fallback prewarm: binds_model non-auto station filter folds online rows" {
+  let (c3b, d3b, t3b) = ns_open(8)
+  c3b.choose_put("ws:" + OPS_WS + ":last", Some(base_codec::json_str("st1")))
+  for i in 1..<9 {
+    let is_codex = i == 1 || i == 8
+    ce_send(c3b, pcs_address(i), "overview", capc_ov("p" + i.to_string(), if is_codex { "gpt-6-sol" } else { "claude-sonnet-5.5" }, if is_codex { "codex" } else { "claude" }))
+  }
+  ns_true_cold(c3b)
+  let s3b = d3b.ran.length()
+  let p3b = ce_page(c3b, t3b)
+  let (b3b, o3b, hb3b, ho3b) = nfp_counts(d3b, s3b)
+  let rows = present::cj_arr(p3b, "stations")
+  let ids : Array[String] = []
+  for row in rows { ids.push(row_text(row, "id")) }
+  cw_say("nfp case3b binds_filter batch=" + b3b.to_string() + " one=" + o3b.to_string() + " hb=" + hb3b.to_string() + " ho=" + ho3b.to_string() + " ids=" + ids.length().to_string())
+  ch_must(!present::cj_true(p3b, "autoStation"), "case3b non-auto mode")
+  ch_must(ids.length() == 2 && ids[0] == "st1" && ids[1] == "st8", "case3b keeps only st1 and st8")
+  ch_must(b3b == 1 && o3b <= 1, "case3b binds_filter batch==1 one<=1, got " + b3b.to_string() + "/" + o3b.to_string())
+  d3b.dispose()
+}
+
+test "newchat fallback prewarm: fast early-stop does 0 batch prewarm" {
+  let (c4, d4, _) = ns_open(13)
+  c4.choose_put("ws:" + OPS_WS + ":preset", None)
+  ns_true_cold(c4)
+  let s4 = d4.ran.length()
+  let _ = c4.choose_auto_page(OPS_WS, nfp_pool(13))
+  let (b4, o4, hb4, ho4) = nfp_counts(d4, s4)
+  cw_say("nfp case4 early_stop batch=" + b4.to_string() + " one=" + o4.to_string() + " hb=" + hb4.to_string() + " ho=" + ho4.to_string())
+  ch_must(hb4 == 0 && b4 == 0, "case4 early-stop does 0 batch prewarm")
+  d4.dispose()
+}

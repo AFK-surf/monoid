@@ -199,7 +199,7 @@ pub fn heard_put_in_burst(b : sql::Burst, workspace : String, address : String, 
   let db = b.db
   let key = heard_pref_key(address)
   let mark = heard_batch_mark(db)
-  let old_heard = heard_pending_take(db, workspace, key)
+  let old_heard = pending_take(db, HEARD_PENDING, workspace, key)
   match station_heard_write(b, [(workspace, address, id)]) {
     sql::SqlResult::Err(e) => {
       if let Some(prev) = old_heard { heard_pending_restore(db, mark, workspace, key, prev) }
@@ -253,25 +253,52 @@ fn pending_map(db : sql::Sql, name : String) -> Option[Map[String, (Option[Int64
   }
 }
 
+fn pending_restore(db : sql::Sql, name : String, mark : Int64, ws : String, key : String, raw : String) -> Unit {
+  if !db.has_soon_open() || db.is_closed() || heard_batch_mark(db) != mark { return }
+  let map = match pending_map(db, name) {
+    Some(m) => m
+    None => {
+      let m : Map[String, (Option[Int64], String)] = Map::new()
+      db.row_caches.set(name, (mark, m))
+      m
+    }
+  }
+  map.set(heard_pending_key(ws, key), (None, raw))
+  let (hook, flush) = if name == PREF_PENDING { (PREF_BEFORE_COMMIT, pref_flush_before_commit) } else { (HEARD_BEFORE_COMMIT, heard_flush_before_commit) }
+  db.on_soon_before_commit(hook, flush)
+}
+
+fn pending_take(db : sql::Sql, name : String, workspace : String, key : String) -> Option[String] {
+  if let Some(map) = pending_map(db, name) {
+    let k = heard_pending_key(workspace, key)
+    if let Some((_, raw)) = map.get(k) {
+      map.remove(k)
+      return Some(raw)
+    }
+  }
+  None
+}
+
+fn pending_get(db : sql::Sql, name : String, workspace : String, key : String) -> Option[String] {
+  if let Some(map) = pending_map(db, name) {
+    if let Some((_, raw)) = map.get(heard_pending_key(workspace, key)) { return Some(raw) }
+  }
+  None
+}
+
+fn pending_count(db : sql::Sql, name : String) -> Int {
+  match pending_map(db, name) { Some(map) => map.length(); None => 0 }
+}
+
 /// The position held for the open batch's commit under `workspace` and `key` (`heard_pref_key`), if any.
 pub fn heard_pending_get(db : sql::Sql, workspace : String, key : String) -> Option[String] {
-  match pending_map(db, HEARD_PENDING) {
-    Some(map) => match map.get(heard_pending_key(workspace, key)) {
-      Some((_, raw)) => Some(raw)
-      None => None
-    }
-    None => None
-  }
+  pending_get(db, HEARD_PENDING, workspace, key)
 }
 
 /// Let go of what is held of `workspace`'s `key`: it is written or deleted otherwise. Whether one was held (and so
 /// what the table keeps of it is not what was last said of it).
 pub fn heard_pending_forget(db : sql::Sql, workspace : String, key : String) -> Bool {
-  heard_pending_take(db, workspace, key).is_some()
-}
-
-fn heard_pending_take(db : sql::Sql, workspace : String, key : String) -> Option[String] {
-  pending_take(db, HEARD_PENDING, workspace, key)
+  pending_take(db, HEARD_PENDING, workspace, key).is_some()
 }
 
 /// Let go of all held of `workspace`: its preferences are deleted whole.
@@ -292,10 +319,7 @@ fn forget_workspace_in(db : sql::Sql, workspace : String, name : String) -> Unit
         if let Some((_, raw)) = map.get(k) {
           let key = k.slice(prefix.length(), k.length())
           let mark = heard_batch_mark(db)
-          db.on_savepoint_rollback(fn() -> Unit {
-            if name == PREF_PENDING { pref_pending_restore(db, mark, workspace, key, raw) }
-            else { heard_pending_restore(db, mark, workspace, key, raw) }
-          })
+          db.on_savepoint_rollback(fn() -> Unit { pending_restore(db, name, mark, workspace, key, raw) })
         }
         map.remove(k)
       }
@@ -306,10 +330,7 @@ fn forget_workspace_in(db : sql::Sql, workspace : String, name : String) -> Unit
 
 /// How many positions are held for the open batch's commit.
 pub fn heard_pending_count(db : sql::Sql) -> Int {
-  match pending_map(db, HEARD_PENDING) {
-    Some(map) => map.length()
-    None => 0
-  }
+  pending_count(db, HEARD_PENDING)
 }
 
 /// Whether a position written now can be held for the open batch: one is open, no savepoint is (what it held would
@@ -339,17 +360,7 @@ pub fn heard_stage_in_soon(db : sql::Sql, workspace : String, address : String, 
 }
 
 fn heard_pending_restore(db : sql::Sql, mark : Int64, ws : String, key : String, raw : String) -> Unit {
-  if !db.has_soon_open() || db.is_closed() || heard_batch_mark(db) != mark { return }
-  let map = match pending_map(db, HEARD_PENDING) {
-    Some(m) => m
-    None => {
-      let m : Map[String, (Option[Int64], String)] = Map::new()
-      db.row_caches.set(HEARD_PENDING, (mark, m))
-      m
-    }
-  }
-  map.set(heard_pending_key(ws, key), (None, raw))
-  db.on_soon_before_commit(HEARD_BEFORE_COMMIT, heard_flush_before_commit)
+  pending_restore(db, HEARD_PENDING, mark, ws, key, raw)
 }
 
 fn heard_flush_before_commit(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -426,10 +437,7 @@ fn pref_table_gen(db : sql::Sql) -> Int64 {
 }
 
 pub fn pref_pending_get(db : sql::Sql, workspace : String, key : String) -> Option[String] {
-  if let Some(map) = pending_map(db, PREF_PENDING) {
-    if let Some((_, raw)) = map.get(heard_pending_key(workspace, key)) { return Some(raw) }
-  }
-  None
+  pending_get(db, PREF_PENDING, workspace, key)
 }
 
 // A list only needs to materialize a batch whose keys it can return.
@@ -467,23 +475,8 @@ pub fn pref_pending_has(db : sql::Sql, workspace : String, key : String) -> Bool
   pref_pending_get(db, workspace, key).is_some()
 }
 
-fn pref_pending_take(db : sql::Sql, workspace : String, key : String) -> Option[String] {
-  pending_take(db, PREF_PENDING, workspace, key)
-}
-
-fn pending_take(db : sql::Sql, name : String, workspace : String, key : String) -> Option[String] {
-  if let Some(map) = pending_map(db, name) {
-    let k = heard_pending_key(workspace, key)
-    if let Some((_, raw)) = map.get(k) {
-      map.remove(k)
-      return Some(raw)
-    }
-  }
-  None
-}
-
 pub fn pref_pending_forget(db : sql::Sql, workspace : String, key : String) -> Bool {
-  pref_pending_take(db, workspace, key).is_some()
+  pending_take(db, PREF_PENDING, workspace, key).is_some()
 }
 
 pub fn pref_pending_forget_workspace(db : sql::Sql, workspace : String) -> Unit {
@@ -491,21 +484,11 @@ pub fn pref_pending_forget_workspace(db : sql::Sql, workspace : String) -> Unit 
 }
 
 pub fn pref_pending_count(db : sql::Sql) -> Int {
-  match pending_map(db, PREF_PENDING) { Some(m) => m.length(); None => 0 }
+  pending_count(db, PREF_PENDING)
 }
 
 fn pref_pending_restore(db : sql::Sql, mark : Int64, ws : String, key : String, raw : String) -> Unit {
-  if !db.has_soon_open() || db.is_closed() || heard_batch_mark(db) != mark { return }
-  let map = match pending_map(db, PREF_PENDING) {
-    Some(m) => m
-    None => {
-      let m : Map[String, (Option[Int64], String)] = Map::new()
-      db.row_caches.set(PREF_PENDING, (mark, m))
-      m
-    }
-  }
-  map.set(heard_pending_key(ws, key), (None, raw))
-  db.on_soon_before_commit(PREF_BEFORE_COMMIT, pref_flush_before_commit)
+  pending_restore(db, PREF_PENDING, mark, ws, key, raw)
 }
 
 fn pref_flush_before_commit(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -652,7 +635,7 @@ pub fn pref_flush_pending(b : sql::Burst, keep : Bool = false, batch_rows : Int 
     }
     logical_pref_cache_preserved(b.db, "vault_pref_gen", gen)
     logical_pref_cache_preserved(b.db, "choice_usual_pref_gen", gen)
-    row_cache_on_workspace_pref_writes(b.db, gen, changed)
+    row_cache_on_opt_str_writes(b.db, CACHE_WORKSPACE_PREF, "workspace_pref", gen, changed)
     // A cold cache cannot be advanced. Seed it from the rows just written.
     let (first_ws, first_key, _) = changed[0]
     if row_cache_get_workspace_pref_tagged(b.db, first_ws, first_key).is_none() {

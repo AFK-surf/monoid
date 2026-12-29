@@ -192,11 +192,14 @@ fn CloudArchive::prove_legacy(self : CloudArchive,db : sql_db::Db,cat : Catalog,
 }
 
 fn CloudArchive::finish_legacy(self : CloudArchive,db : sql_db::Db,cat : Catalog,roots : Map[String,Bool],
-  receipts : Map[String,station_store::CloudReceipt],released : Map[String,Bool],adopt : Bool,defer_shared : Bool = false) -> Result[Unit,String] {
+  receipts : Map[String,station_store::CloudReceipt],released : Map[String,Bool],adopt : Bool,defer_shared : Bool = false,
+  touched_shared_out : Option[Array[Bool]] = None) -> Result[Unit,String] {
   let pending = cat.root_rows.contains("v:pending")
+  if pending { if let Some(flag) = touched_shared_out { flag[0] = true } }
   if adopt && !pending { return Ok(()) }
   let shared : Array[String] = []
   if adopt {
+    if let Some(flag) = touched_shared_out { flag[0] = true }
     cat.scan("w:",fn(k,_) { shared.push(k.slice(2,k.length())); Ok(()) })?
     if shared.length()==0 { return Err(catalog_bad) }
   } else {
@@ -206,6 +209,7 @@ fn CloudArchive::finish_legacy(self : CloudArchive,db : sql_db::Db,cat : Catalog
     }
     if shared.length()==0 { return Ok(()) }
   }
+  if let Some(flag) = touched_shared_out { flag[0] = true }
   let proven = !defer_shared && (adopt || !pending) && self.prove_legacy(db,cat,roots,receipts,adopt)?
   if proven {
     for key in shared {

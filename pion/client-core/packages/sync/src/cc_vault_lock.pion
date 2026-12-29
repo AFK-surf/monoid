@@ -51,20 +51,10 @@ fn ClientCore::vault_ws_read(self : ClientCore, ws : String) -> (Option[base_cod
 /// Whether the workspace's cloud view says `locked: true`, cached per workspace-table write generation
 /// so hot Hub frame guards (`hub_workspace_allowed`) avoid re-parsing the full workspace document.
 fn ClientCore::vault_ws_locked(self : ClientCore, ws : String) -> Bool {
-  let cache = self.overview_cache
-  let ro = self.db.is_read_only()
-  let gen = self.db.table_generation("workspace")
-  if !ro {
-    if cache.ws_locked_db != self.db.id || cache.ws_locked_gen != gen {
-      cache.ws_locked.clear()
-      cache.ws_locked_db = self.db.id
-      cache.ws_locked_gen = gen
-    } else {
-      match cache.ws_locked.get(ws) {
-        Some(v) => return v
-        None => ()
-      }
-    }
+  let cache = self.overview_cache.ws_locked
+  let usable = cache.settle(self.db)
+  if usable {
+    if cache.get(ws) is Some(v) { return v }
   }
   let (locked, cacheable) = match self.db.all(
     "SELECT CASE WHEN json_valid(json) AND json_type(json, '$.locked') = 'true' THEN 1 ELSE 0 END FROM workspace WHERE id = ?",
@@ -82,8 +72,8 @@ fn ClientCore::vault_ws_locked(self : ClientCore, ws : String) -> Bool {
       sql::SqlResult::Err(_) => (false, false)
     }
   }
-  if !ro && cacheable {
-    cache.ws_locked.set(ws, locked)
+  if usable && cacheable && cache.is_current(self.db) {
+    cache.put(ws, locked)
   }
   locked
 }

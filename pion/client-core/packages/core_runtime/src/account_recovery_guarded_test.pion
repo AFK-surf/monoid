@@ -1,0 +1,159 @@
+// Real-SQLite regression tests for guarded upserts in `account_recovery.pion`:
+// all 10 rescued tables write 1 change on insert, 0 changes on identical replay,
+// 1 change on every single non-key column mutation (including resetting non-zero
+// `workspace_chat_ref` fields back to 0 and updating `notice_item` by `(ws, slot)`).
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn arg_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("account_recovery_guarded_test: " + msg) }
+}
+
+fn arg_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("account_recovery_guarded_test: sql error: " + e.message)
+  }
+}
+
+fn arg_total_changes(db : sql::Sql) -> Int {
+  sql::col_int(arg_ok(db.all("SELECT total_changes()"))[0], 0)
+}
+
+fn arg_restore_ok(db : sql::Sql, tables : Array[RescuedTable]) -> Unit {
+  match restore_rescued(db, tables) {
+    Ok(_) => ()
+    Err(e) => panic("account_recovery_guarded_test: restore_rescued failed: " + e)
+  }
+}
+
+test "account recovery guarded upserts cover all 10 rescued tables with 0-change replay and per-column updates" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let name = "account-r20-b4-rec"
+  sh.seed_empty_account(name)
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(o) => o.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+
+  let check_table = fn(table : String, cols : String, row : Array[base_codec::Json], label : String) -> Int {
+    let stmt = match rescued_put_sql(table) {
+      Some(s) => s
+      None => panic("missing rescued_put_sql for " + table)
+    }
+    arg_must(!stmt.contains("INSERT OR REPLACE"), table + " must not use INSERT OR REPLACE")
+    let c0 = arg_total_changes(db)
+    let _ = cols
+    let rt_tbl = RescuedTable::{ name: table, columns: cols, rows: [row] }
+    arg_restore_ok(db, [rt_tbl])
+    let c1 = arg_total_changes(db)
+    arg_must(c1 - c0 == 1 || c1 - c0 == 0, table + " " + label)
+    c1 - c0
+  }
+
+  let jstr = base_codec::json_str
+  let jint = base_codec::json_int
+
+  // 1. meta (PK: key; cols: value)
+  arg_must(check_table("meta", "key, value", [jstr("outbox-aside:1"), jstr("v1")], "insert") == 1, "meta insert")
+  arg_must(check_table("meta", "key, value", [jstr("outbox-aside:1"), jstr("v1")], "noop") == 0, "meta noop")
+  arg_must(check_table("meta", "key, value", [jstr("outbox-aside:1"), jstr("v2")], "value") == 1, "meta value")
+  arg_must(sql::col_text(arg_ok(db.all("SELECT value FROM meta WHERE key='outbox-aside:1'"))[0], 0) == "v2", "meta read-back")
+
+  // 2. outbox (PK: station, thread; cols: json)
+  arg_must(check_table("outbox", "station, thread, json", [jstr("s1"), jint(1), jstr("[]")], "insert") == 1, "outbox insert")
+  arg_must(check_table("outbox", "station, thread, json", [jstr("s1"), jint(1), jstr("[]")], "noop") == 0, "outbox noop")
+  arg_must(check_table("outbox", "station, thread, json", [jstr("s1"), jint(1), jstr("[1]")], "json") == 1, "outbox json")
+  arg_must(sql::col_text(arg_ok(db.all("SELECT json FROM outbox WHERE station='s1' AND thread=1"))[0], 0) == "[1]", "outbox read-back")
+
+  // 3. pending (PK: key; cols: station, json)
+  arg_must(check_table("pending", "key, station, json", [jstr("pk1"), jstr("s1"), jstr("{}")], "insert") == 1, "pending insert")
+  arg_must(check_table("pending", "key, station, json", [jstr("pk1"), jstr("s1"), jstr("{}")], "noop") == 0, "pending noop")
+  arg_must(check_table("pending", "key, station, json", [jstr("pk1"), jstr("s2"), jstr("{}")], "station") == 1, "pending station")
+  arg_must(check_table("pending", "key, station, json", [jstr("pk1"), jstr("s2"), jstr("{\"a\":1}")], "json") == 1, "pending json")
+  let pr = arg_ok(db.all("SELECT station, json FROM pending WHERE key='pk1'"))[0]
+  arg_must(sql::col_text(pr, 0) == "s2" && sql::col_text(pr, 1) == "{\"a\":1}", "pending read-back")
+
+  // 4. first (PK: station, session; cols: json)
+  arg_must(check_table("first", "station, session, json", [jstr("s1"), jstr("sess1"), jstr("{}")], "insert") == 1, "first insert")
+  arg_must(check_table("first", "station, session, json", [jstr("s1"), jstr("sess1"), jstr("{}")], "noop") == 0, "first noop")
+  arg_must(check_table("first", "station, session, json", [jstr("s1"), jstr("sess1"), jstr("{\"f\":1}")], "json") == 1, "first json")
+  arg_must(sql::col_text(arg_ok(db.all("SELECT json FROM first WHERE station='s1' AND session='sess1'"))[0], 0) == "{\"f\":1}", "first read-back")
+
+  // 5. changing (PK: station, id; cols: json)
+  arg_must(check_table("changing", "station, id, json", [jstr("s1"), jint(7), jstr("{}")], "insert") == 1, "changing insert")
+  arg_must(check_table("changing", "station, id, json", [jstr("s1"), jint(7), jstr("{}")], "noop") == 0, "changing noop")
+  arg_must(check_table("changing", "station, id, json", [jstr("s1"), jint(7), jstr("{\"c\":1}")], "json") == 1, "changing json")
+  arg_must(sql::col_text(arg_ok(db.all("SELECT json FROM changing WHERE station='s1' AND id=7"))[0], 0) == "{\"c\":1}", "changing read-back")
+
+  // 6. draft (PK: station, chat; cols: json)
+  arg_must(check_table("draft", "station, chat, json", [jstr("s1"), jstr("c1"), jstr("hi")], "insert") == 1, "draft insert")
+  arg_must(check_table("draft", "station, chat, json", [jstr("s1"), jstr("c1"), jstr("hi")], "noop") == 0, "draft noop")
+  arg_must(check_table("draft", "station, chat, json", [jstr("s1"), jstr("c1"), jstr("bye")], "json") == 1, "draft json")
+  arg_must(sql::col_text(arg_ok(db.all("SELECT json FROM draft WHERE station='s1' AND chat='c1'"))[0], 0) == "bye", "draft read-back")
+
+  // 7. workspace_pref (PK: workspace, key; cols: json)
+  arg_must(check_table("workspace_pref", "workspace, key, json", [jstr("ws"), jstr("theme"), jstr("dark")], "insert") == 1, "workspace_pref insert")
+  arg_must(check_table("workspace_pref", "workspace, key, json", [jstr("ws"), jstr("theme"), jstr("dark")], "noop") == 0, "workspace_pref noop")
+  arg_must(check_table("workspace_pref", "workspace, key, json", [jstr("ws"), jstr("theme"), jstr("light")], "json") == 1, "workspace_pref json")
+  arg_must(sql::col_text(arg_ok(db.all("SELECT json FROM workspace_pref WHERE workspace='ws' AND key='theme'"))[0], 0) == "light", "workspace_pref read-back")
+
+  // 8. workspace_chat_ref (PK: ws, station, chat; cols: opened_ord, freq_count, freq_at)
+  // Must preserve exact full-row overwrite semantics including resetting non-zero columns to 0.
+  let wcr = store::WS_CHAT_REF_TABLE
+  let wcr_cols = "ws, station, chat, opened_ord, freq_count, freq_at"
+  let assert_wcr = fn(o : Int, fc : Int, ft : Int, label : String) -> Unit {
+    let r = arg_ok(db.all("SELECT opened_ord, freq_count, freq_at FROM workspace_chat_ref WHERE ws='ws' AND station='ws/s1' AND chat='c1'"))[0]
+    arg_must(sql::col_int(r, 0) == o && sql::col_int(r, 1) == fc && sql::col_int(r, 2) == ft, "workspace_chat_ref " + label)
+  }
+  arg_must(check_table(wcr, wcr_cols, [jstr("ws"), jstr("ws/s1"), jstr("c1"), jint(5), jint(3), jint(100)], "insert") == 1, "wcr insert")
+  arg_must(check_table(wcr, wcr_cols, [jstr("ws"), jstr("ws/s1"), jstr("c1"), jint(5), jint(3), jint(100)], "noop") == 0, "wcr noop")
+  arg_must(check_table(wcr, wcr_cols, [jstr("ws"), jstr("ws/s1"), jstr("c1"), jint(0), jint(3), jint(100)], "reset opened_ord to 0") == 1, "wcr reset opened_ord")
+  assert_wcr(0, 3, 100, "after reset opened_ord")
+  arg_must(check_table(wcr, wcr_cols, [jstr("ws"), jstr("ws/s1"), jstr("c1"), jint(2), jint(3), jint(100)], "set opened_ord") == 1, "wcr set opened_ord")
+  arg_must(check_table(wcr, wcr_cols, [jstr("ws"), jstr("ws/s1"), jstr("c1"), jint(2), jint(0), jint(100)], "reset freq_count to 0") == 1, "wcr reset freq_count")
+  assert_wcr(2, 0, 100, "after reset freq_count")
+  arg_must(check_table(wcr, wcr_cols, [jstr("ws"), jstr("ws/s1"), jstr("c1"), jint(2), jint(0), jint(0)], "reset freq_at to 0") == 1, "wcr reset freq_at")
+  assert_wcr(2, 0, 0, "after reset freq_at")
+  arg_must(check_table(wcr, wcr_cols, [jstr("ws"), jstr("ws/s1"), jstr("c1"), jint(2), jint(0), jint(0)], "second noop") == 0, "wcr second noop")
+
+  // 9. inbox_item (PK: ws, sub, kind, key; cols: json)
+  let inb = store::INBOX_ITEM_TABLE
+  let inb_cols = "ws, sub, kind, key, json"
+  arg_must(check_table(inb, inb_cols, [jstr("ws"), jstr("u1"), jstr("kept"), jstr("k1"), jstr("{\"at\":1}")], "insert") == 1, "inbox insert")
+  arg_must(check_table(inb, inb_cols, [jstr("ws"), jstr("u1"), jstr("kept"), jstr("k1"), jstr("{\"at\":1}")], "noop") == 0, "inbox noop")
+  arg_must(check_table(inb, inb_cols, [jstr("ws"), jstr("u1"), jstr("kept"), jstr("k1"), jstr("{\"at\":2}")], "json") == 1, "inbox json")
+  arg_must(sql::col_text(arg_ok(db.all("SELECT json FROM inbox_item WHERE ws='ws' AND sub='u1' AND kind='kept' AND key='k1'"))[0], 0) == "{\"at\":2}", "inbox read-back")
+
+  // 10. notice_item (PK: ws, slot; cols: n, json)
+  let ntc = store::NOTICE_ITEM_TABLE
+  let ntc_cols = "ws, slot, n, json"
+  let j1 = "{\"id\":\"n1\",\"kind\":\"done\"}"
+  let j2 = "{\"id\":\"n2\",\"kind\":\"done\"}"
+  let assert_ntc = fn(n : Int, raw : String, label : String) -> Unit {
+    let r = arg_ok(db.all("SELECT n, json FROM notice_item WHERE ws='ws' AND slot=2"))[0]
+    arg_must(sql::col_int(r, 0) == n && sql::col_text(r, 1) == raw, "notice_item " + label)
+  }
+  arg_must(check_table(ntc, ntc_cols, [jstr("ws"), jint(2), jint(52), jstr(j1)], "insert") == 1, "notice insert")
+  arg_must(check_table(ntc, ntc_cols, [jstr("ws"), jint(2), jint(52), jstr(j1)], "noop") == 0, "notice noop")
+  arg_must(check_table(ntc, ntc_cols, [jstr("ws"), jint(2), jint(102), jstr(j1)], "n change same slot") == 1, "notice n change")
+  assert_ntc(102, j1, "after n change")
+  arg_must(check_table(ntc, ntc_cols, [jstr("ws"), jint(2), jint(102), jstr(j2)], "json change same slot") == 1, "notice json change")
+  assert_ntc(102, j2, "after json change")
+  arg_must(check_table(ntc, ntc_cols, [jstr("ws"), jint(2), jint(102), jstr(j2)], "second noop") == 0, "notice second noop")
+
+  // Empty table and unknown table behavior preserved
+  arg_must(rescued_put_sql("unknown_rescued").is_none(), "unknown rescued table returns None")
+  arg_restore_ok(db, [RescuedTable::{ name: "unknown_rescued", columns: "a, b", rows: [] }])
+  match restore_rescued(db, [RescuedTable::{ name: "unknown_rescued", columns: "a, b, c", rows: [[jstr("a"), jstr("b"), jstr("c")]] }]) {
+    Err(e) => arg_must(e == "no such table: unknown_rescued", "unknown table valid row error: " + e)
+    Ok(_) => panic("unknown table with valid row must fail")
+  }
+
+  db.close()
+  sh.dispose()
+}

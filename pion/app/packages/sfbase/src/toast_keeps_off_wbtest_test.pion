@@ -1,0 +1,44 @@
+import "collections"
+import "signals"
+import "ui"
+import "view"
+
+///|
+test "a card its window's toast keeps off, said so by each of its pages: one of them, gone as it goes; the card beside it and one of another window's, called there as it is here, each its own" {
+  let there = signals::signal(true)
+  let tree = signals::ref_new(0)
+  let ids : Array[view::NodeId] = []
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=600.0, platform=2, loc="src/sfbase/toast_keeps_off_wbtest.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    tree.v = root.tree_id()
+    for tall in [120.0, 80.0] {
+      root.show(fn() { tall == 80.0 || there.get() }, fn(card) {
+        card.width(.Is(Some(390.0))).height(.Is(Some(tall))) |> ignore
+        ids.push(card.id())
+        for _ in 0..<3 { toast_keeps_off(card, layer=.InSheet) }
+      })
+    }
+  })
+  t.draw()
+  let cards = fn(of : Int) { collections::arr_filter(toast_cards, fn(c) { c.tree == of }).length() }
+  if ids.length() != 2 || cards(tree.v) != 2 { panic("\{ids.length()} cards, each said by three pages: \{cards(tree.v)}") }
+  let beside = signals::ref_new(0)
+  let same = signals::ref_new(0)
+  let other = view::Tree::new(fn(root) {
+    beside.v = root.tree_id()
+    for _ in 0..<12 {
+      root.box(fn(card) {
+        if collections::arr_any(ids, fn(id) { id == card.id() }) {
+          same.v += 1
+          for _ in 0..<3 { toast_keeps_off(card, layer=.InSheet) }
+        }
+      }) |> ignore
+    }
+  })
+  if same.v == 0 || cards(beside.v) != same.v || cards(tree.v) != 2 { panic("another window's: \{same.v} called as here, \{cards(beside.v)} told; here \{cards(tree.v)}") }
+  there.set(false)
+  t.run_for(ui::move_most_ms)
+  if cards(tree.v) != 1 || cards(beside.v) != same.v { panic("one gone: \{cards(tree.v)} here, \{cards(beside.v)} in the other window") }
+  other.dispose()
+  if cards(tree.v) != 1 || cards(beside.v) != 0 { panic("the other window gone: \{cards(tree.v)} here, \{cards(beside.v)} there") }
+}

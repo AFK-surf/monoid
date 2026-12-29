@@ -42,16 +42,17 @@ fn ClientCore::remember_focus_place(self : ClientCore, params : base_codec::Json
     Some(g) if g.guard_.is_current(self.db) => Some(g.guard_.gens.copy())
     _ => None
   }
-  let order = self.db.table_generation("workspace_pref")
-  let docs = self.db.table_generation("account_doc")
+  let pref_guard = store::DbGuard::new(["workspace_pref"], require_trusted=false)
+  let doc_guard = store::DbGuard::new(["account_doc"], require_trusted=false)
+  let _ = pref_guard.settle(self.db)
+  let _ = doc_guard.settle(self.db)
   let plain = self.pending_device_meta.is_none() && self.prefs_override.is_none()
   match self.commit_prefs_doc(next, defer_commit=true) {
     Err(_) => return
     Ok(_) => ()
   }
-  if plain && self.prefs_override.is_none() && order == self.db.table_generation("workspace_pref") &&
-  docs + 1L == self.db.table_generation("account_doc") {
-    if self.advance_group_account_doc(before_group, docs + 1L) && self.chats_windows.last_group is Some(g) {
+  if plain && self.prefs_override.is_none() && pref_guard.is_current(self.db) && doc_guard.step(self.db, 1L) {
+    if self.advance_group_account_doc(before_group, doc_guard.gens[0]) && self.chats_windows.last_group is Some(g) {
       let (_, place) = chats_collapsed_of(next, g.ws)
       g.place = place
     }

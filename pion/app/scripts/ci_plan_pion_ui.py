@@ -297,6 +297,7 @@ _WEB_BUILD_PR_DIRECT_EXACT = frozenset({
     # (invar's SFDELTA1 decoder the service worker carries: build-stillfail.sh web refuses a copy unlike the pinned invar's)
     "web/vendor/invar-wasm-delta.mjs",
     "web/src/app/boot-fetch.ts",
+    "web/src/app/page-history.ts",
     "package.json",
     "pnpm-lock.yaml",
 })
@@ -800,9 +801,10 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
         if p in PLUGIN_MANIFESTS:
             out["web_build"] = True
 
-        # (inputs read by cold-start-web.mjs and fetch-web-worker-deps.mjs in pion-app-web-build)
+        # (inputs read by test-stillfail-web.mjs, cold-start-web.mjs and fetch-web-worker-deps.mjs in pion-app-web-build)
         if p.startswith("web/src/core/") or p in (
             "web/src/app/boot-fetch.ts",
+            "web/src/app/page-history.ts",
             "package.json",
             "pnpm-lock.yaml",
             "client/collate.ts",

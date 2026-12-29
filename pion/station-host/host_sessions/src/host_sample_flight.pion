@@ -445,8 +445,14 @@ fn member_host_json(w : World, stop : host_runtime::CancelToken, data : String, 
       read
     }
   }
-  let gpus = member_host_gpus(w, stop, now, match plane { Some(p) => Some(p.host_load()); None => None }, bg=bg)
-  host_upkeep::host_sample_attach(info, gpus, host_upkeep::STATION_EGRESS.now())
+  let load = match plane { Some(p) => Some(p.host_load()); None => None }
+  let gpus = member_host_gpus(w, stop, now, load, bg=bg)
+  let plane_host = match plane { Some(p) => Some(p.host_info()); None => None }
+  let sensors = match base_codec::json_get(plane_host.unwrap_or(base_codec::json_null()), "sensors") {
+    Some(Obj(fields)) => Some(base_codec::json_obj(fields))
+    _ => host_upkeep::probe_host_sensors(w, stop, gpus)
+  }
+  host_upkeep::host_sample_attach(info, gpus, host_upkeep::STATION_EGRESS.now(), sensors=sensors)
 }
 
 // One look at the machine off the sessions actor (station_sys::machine_stats_json), its CPUs as busy as the host

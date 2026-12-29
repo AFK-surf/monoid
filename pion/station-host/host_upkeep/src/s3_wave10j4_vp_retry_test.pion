@@ -1,0 +1,332 @@
+// Wave 10J-4 deterministic regression tests (zero sleep):
+// 1. Non-sweep contended retry (`live_reopen_contended -> Ok(None)` with >= 3 stale prewritten
+//    leaves) clears `vp.step` and `proven`, preserves `verified_packs` with empty `vp_clear_reason`,
+//    and reuses verified bundle packs with 0 re-GETs on the retry pass.
+// 2. Concurrent sweep (`round_swept`) still fails closed, clears `verified_packs`, records
+//    `vp_clear_reason == "commit_retry"`, re-verifies packs, and publishes safely.
+// 3. Contended required dependency deletion (`live_verify_contended_deps -> Ok(None)`) still fails
+//    closed, clears `verified_packs`, records `vp_clear_reason == "commit_retry"`, and re-uploads.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+struct W10j4Fixture {
+  rig : LpuRig
+  base_send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]
+  plain_client : station_replica::S3Client
+  pin_ref : Array[Option[station_replica::FencePin]]
+  all_files : Map[String, Int64]
+  bundle_keys : Array[String]
+  pack_locs : Array[String]
+  vp : LiveVerifiedPacks
+  revoked_hash : String
+  revoked_stored : String
+}
+
+fn w10j4_open(client : station_replica::S3Client, pin_ref : Array[Option[station_replica::FencePin]]) -> Catalog {
+  let access = CatalogAccess::{
+    owner: ORIGIN, formerly: false, pin: pin_ref[0],
+    check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) },
+    replay: empty_catalog_replay,
+  }
+  live_ok(Catalog::open(client, "w1", ORIGIN, Some(access)))
+}
+
+fn w10j4_add_small_pair(rig : LpuRig, tag : String, files : Map[String, Int64]) -> Array[String] {
+  let added : Array[String] = []
+  for i in 0..<2 {
+    let payload = ("w10j4-pack-" + tag + "-" + i.to_string() + "-").to_bytes()
+    let h = crypto::sha256_hex(payload)
+    let p = rig.root + "/" + h
+    debug_assert(station_sys::write_file_atomic(p, payload), "write small file " + tag)
+    rig.paths.set(h, p)
+    files.set(h, payload.length().to_int64())
+    added.push(h)
+  }
+  added
+}
+
+fn w10j4_seed_fixture(prefix : String) -> W10j4Fixture {
+  let rig = LpuRig::new(prefix)
+  let (seed_files, seed_hashes) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_level = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let _ = w10j4_open(plain_level.client, pin_ref)
+  let all_files = seed_files.copy()
+  let mut to = 2L
+  let bundle_keys : Array[String] = []
+  let pack_locs : Array[String] = []
+  let mut revoked_hash = seed_hashes[0]
+  let mut revoked_stored = ""
+  // Seed two additional distinct bundle packs so `verified_packs` caches multiple packs.
+  for p in 0..<2 {
+    let added = w10j4_add_small_pair(rig, "extra-" + p.to_string(), all_files)
+    let h = w8b_make_head(to, all_files.copy(), [S3_BATCH])
+    to += 1L
+    debug_assert(live_ok(lpu_publish(plain_level, rig, h)) == 0, "seed extra pack " + p.to_string())
+    let cat = lpu_open(plain_level.client)
+    let (_, held) = live_ok(live_restore(plain_level.client, "w1", ORIGIN, GEN))
+    let stored = held.meta[added[0]].stored_sha256
+    let loc = live_ok(cat.get("b:s:" + stored)).unwrap_or("")
+    debug_assert(loc != "", "extra file in bundle pack " + p.to_string())
+    let key = live_ok(live_bundle_path(cat, loc))
+    if !bundle_keys.contains(key) { bundle_keys.push(key) }
+    if !pack_locs.contains(loc) { pack_locs.push(loc) }
+  }
+  // Include the initial split pack in the tracked set too.
+  let cat0 = lpu_open(plain_level.client)
+  let (_, held0) = live_ok(live_restore(plain_level.client, "w1", ORIGIN, GEN))
+  revoked_stored = held0.meta[revoked_hash].stored_sha256
+  let loc0 = live_ok(cat0.get("b:s:" + revoked_stored)).unwrap_or("")
+  if loc0 != "" {
+    let key0 = live_ok(live_bundle_path(cat0, loc0))
+    if !bundle_keys.contains(key0) { bundle_keys.push(key0) }
+    if !pack_locs.contains(loc0) { pack_locs.push(loc0) }
+  }
+  debug_assert(bundle_keys.length() >= 3 && pack_locs.length() >= 3,
+    "expected >= 3 distinct bundle packs, got " + bundle_keys.length().to_string())
+  // Warm `verified_packs` via a real `live_publish` call covering all seeded packs.
+  let vp = LiveVerifiedPacks::new()
+  let warm_head = w8b_make_head(to, all_files.copy(), [S3_BATCH])
+  debug_assert(live_ok(live_publish(
+    plain_level, rig.root, warm_head, fn() { Ok(w10j4_open(plain_level.client, pin_ref)) },
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, allow_inv_yield=false,
+  )) == 0, "warm verified_packs")
+  for loc in pack_locs {
+    debug_assert(vp.packs.contains(loc), "warm vp contains pack locator " + loc)
+  }
+  debug_assert(revoked_stored != "", "revoked_stored populated")
+  W10j4Fixture::{
+    rig: rig, base_send: base_send, plain_client: plain_level.client, pin_ref: pin_ref,
+    all_files: all_files, bundle_keys: bundle_keys, pack_locs: pack_locs,
+    vp: vp, revoked_hash: revoked_hash, revoked_stored: revoked_stored,
+  }
+}
+
+fn w10j4_is_tracked_pack(key : String, tracked : Array[String]) -> Bool {
+  for k in tracked { if key == k { return true } }
+  false
+}
+
+test "s3_wave10j4: non-sweep contended retry keeps verified_packs and clears vp.step" (w : World) {
+  station_sys::set_world(w)
+  let fx = w10j4_seed_fixture("w10j4-keep-vp")
+  let rig = fx.rig
+  let (new_files, _) = w8b_bucket_chunks(rig, "w10j4-new", 1)
+  let next_files = fx.all_files.copy()
+  for h in new_files.keys() { next_files.set(h, new_files[h]) }
+  let next_head = w8b_make_head(10L, next_files, [S3_BATCH])
+  let mut injected = false
+  let mut in_retry = false
+  let mut reopen_calls = 0
+  let mut retry_pack_gets = 0
+  let mut saw_step_armed = false
+  let mut saw_vp_kept = false
+  let mut saw_step_cleared = false
+  let mut markers : Array[(String, String)] = []
+  let tracked_keys = fx.bundle_keys
+  let tracked_locs = fx.pack_locs
+  let base_send = fx.base_send
+  let plain_client = fx.plain_client
+  let pin_ref = fx.pin_ref
+  let vp = fx.vp
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if !injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      injected = true
+      saw_step_armed = vp.step.pin != ""
+      let other = w10j4_open(plain_client, pin_ref)
+      markers = w8d_mutate_buckets(other, ["B0", "B1", "B2"], "w10j4-stale", 1700000001000L)
+    }
+    if in_retry && method == "GET" && w10j4_is_tracked_pack(key, tracked_keys) {
+      retry_pack_gets += 1
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let ss = S3StepStats::new()
+  let open_cat = fn() -> Result[Catalog, String] {
+    if injected && !in_retry { reopen_calls += 1 }
+    Ok(w10j4_open(level.client, pin_ref))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    if injected && !in_retry {
+      in_retry = true
+      saw_vp_kept = true
+      for loc in tracked_locs { if !vp.packs.contains(loc) { saw_vp_kept = false } }
+      saw_step_cleared = vp.step.pin == ""
+    }
+    live_open_init(level, "w1", ORIGIN, open_cat, None)
+  }
+  let got = live_publish(
+    level, rig.root, next_head, open_cat,
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
+    open_plan=Some(open_plan),
+  )
+  debug_assert(got == Ok(0), "non-sweep contended retry must succeed Ok(0)")
+  debug_assert(injected && in_retry, "contention injected=" + injected.to_string() + " in_retry=" + in_retry.to_string() + " retries=" + ss.commit_retries.to_string() + " vp_clear=" + ss.vp_clear_reason)
+  debug_assert(reopen_calls >= 1, "expected live_reopen_contended to run, got " + reopen_calls.to_string())
+  debug_assert(ss.commit_retries >= 1, "expected commit_retries >= 1, got " + ss.commit_retries.to_string())
+  debug_assert(ss.vp_clear_reason == "", "expected empty vp_clear_reason, got " + ss.vp_clear_reason)
+  debug_assert(saw_vp_kept, "all pre-warmed verified_packs entries must survive retry")
+  debug_assert(saw_step_armed && saw_step_cleared, "vp.step must be armed before Phase 2 and cleared on retry")
+  debug_assert(retry_pack_gets == 0, "retry must not re-GET verified bundle packs, got " + retry_pack_gets.to_string())
+  for loc in tracked_locs { debug_assert(vp.packs.contains(loc), "vp still holds " + loc) }
+  let vcat = lpu_open(plain_client)
+  for pair in markers { debug_assert(live_ok(vcat.get(pair.0)) == Some(pair.1), "concurrent marker preserved") }
+  lpu_verify_all(level.client, next_head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j4: concurrent sweep still clears verified_packs and records commit_retry" (w : World) {
+  station_sys::set_world(w)
+  let fx = w10j4_seed_fixture("w10j4-sweep-clear")
+  let rig = fx.rig
+  let (new_files, _) = w8b_bucket_chunks(rig, "w10j4-sw", 1)
+  let next_files = fx.all_files.copy()
+  for h in new_files.keys() { next_files.set(h, new_files[h]) }
+  let next_head = w8b_make_head(10L, next_files, [S3_BATCH])
+  let mut injected = false
+  let mut in_retry = false
+  let mut reopen_calls = 0
+  let mut saw_vp_cleared = false
+  let mut retry_pack_gets = 0
+  let tracked_keys = fx.bundle_keys
+  let base_send = fx.base_send
+  let pin_ref = fx.pin_ref
+  let vp = fx.vp
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if !injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      injected = true
+      catalog_note_sweep(rig.target, "w1", ORIGIN)
+    }
+    if in_retry && method == "GET" && w10j4_is_tracked_pack(key, tracked_keys) {
+      retry_pack_gets += 1
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let ss = S3StepStats::new()
+  let open_cat = fn() -> Result[Catalog, String] {
+    if injected && !in_retry { reopen_calls += 1 }
+    Ok(w10j4_open(level.client, pin_ref))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    if injected && !in_retry {
+      in_retry = true
+      saw_vp_cleared = vp.packs.length() == 0 && vp.sweep_seq == -1 && vp.step.pin == ""
+    }
+    live_open_init(level, "w1", ORIGIN, open_cat, None)
+  }
+  let got = live_publish(
+    level, rig.root, next_head, open_cat,
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
+    open_plan=Some(open_plan),
+  )
+  debug_assert(got == Ok(0), "sweep retry must succeed Ok(0)")
+  debug_assert(injected && in_retry, "sweep injected=" + injected.to_string() + " in_retry=" + in_retry.to_string() + " retries=" + ss.commit_retries.to_string() + " vp_clear=" + ss.vp_clear_reason)
+  debug_assert(reopen_calls == 0, "round_swept must retry before live_reopen_contended, got " + reopen_calls.to_string())
+  debug_assert(ss.commit_retries >= 1, "expected commit_retries >= 1")
+  debug_assert(ss.vp_clear_reason == "commit_retry", "expected vp_clear_reason=commit_retry, got " + ss.vp_clear_reason)
+  debug_assert(saw_vp_cleared, "concurrent sweep must clear verified_packs and vp.step")
+  debug_assert(retry_pack_gets >= 1, "retry after sweep must re-GET packs, got " + retry_pack_gets.to_string())
+  lpu_verify_all(level.client, next_head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j4: contended missing dependency still clears verified_packs and restores bytes" (w : World) {
+  station_sys::set_world(w)
+  let fx = w10j4_seed_fixture("w10j4-dep-clear")
+  let rig = fx.rig
+  let (new_files, _) = w8b_bucket_chunks(rig, "w10j4-dep", 1)
+  let next_files = fx.all_files.copy()
+  for h in new_files.keys() { next_files.set(h, new_files[h]) }
+  let next_head = w8b_make_head(10L, next_files, [S3_BATCH])
+  let mut injected = false
+  let mut in_retry = false
+  let mut reopen_calls = 0
+  let mut saw_vp_cleared = false
+  let mut retry_pack_gets = 0
+  let reasked : Array[String] = []
+  let tracked_keys = fx.bundle_keys
+  let base_send = fx.base_send
+  let plain_client = fx.plain_client
+  let pin_ref = fx.pin_ref
+  let vp = fx.vp
+  let revoked_hash = fx.revoked_hash
+  let revoked_stored = fx.revoked_stored
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if !injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      injected = true
+      // Mutate only 1 bucket so `live_reopen_contended` succeeds and `:534` (`live_verify_contended_deps`) triggers.
+      let other = w10j4_open(plain_client, pin_ref)
+      live_ok(other.set("c:" + revoked_stored, None))
+      live_ok(other.commit([], 1700000001000L))
+    }
+    if in_retry && method == "GET" && w10j4_is_tracked_pack(key, tracked_keys) {
+      retry_pack_gets += 1
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let ss = S3StepStats::new()
+  let open_cat = fn() -> Result[Catalog, String] {
+    if injected && !in_retry { reopen_calls += 1 }
+    Ok(w10j4_open(level.client, pin_ref))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    if injected && !in_retry {
+      in_retry = true
+      saw_vp_cleared = vp.packs.length() == 0 && vp.sweep_seq == -1 && vp.step.pin == ""
+    }
+    live_open_init(level, "w1", ORIGIN, open_cat, None)
+  }
+  let got = live_publish(
+    level, rig.root, next_head, open_cat,
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs {
+        if injected && !reasked.contains(h) { reasked.push(h) }
+        if rig.paths.contains(h) { out.set(h, rig.paths[h]) }
+      }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss), allow_inv_yield=false,
+    open_plan=Some(open_plan),
+  )
+  debug_assert(got == Ok(0), "missing dependency retry must succeed Ok(0)")
+  debug_assert(injected && in_retry, "dep injected=" + injected.to_string() + " in_retry=" + in_retry.to_string() + " retries=" + ss.commit_retries.to_string() + " vp_clear=" + ss.vp_clear_reason)
+  debug_assert(reopen_calls >= 1, "expected live_reopen_contended to succeed before dep check, got " + reopen_calls.to_string())
+  debug_assert(ss.commit_retries >= 1, "expected commit_retries >= 1")
+  debug_assert(ss.vp_clear_reason == "commit_retry", "expected vp_clear_reason=commit_retry, got " + ss.vp_clear_reason)
+  debug_assert(saw_vp_cleared, "missing dependency must clear verified_packs and vp.step")
+  debug_assert(reasked.contains(revoked_hash), "retry must re-request revoked dependency")
+  debug_assert(retry_pack_gets >= 1, "retry after dependency clear must re-GET packs, got " + retry_pack_gets.to_string())
+  lpu_verify_all(level.client, next_head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

@@ -2,7 +2,8 @@ import "host_mesh"
 
 fn mth_ask(tok : Int64, inbox : host_mesh::PlaneInbox) -> host_mesh::MemberNote {
   let v = host_mesh::Viewer::{
-    managed_by_org: false, org_mode: "", sub: "lin", email: "lin@example.com", name: "Lin",
+    managed_by_org: false, org_mode: "",
+    no_download: false, sub: "lin", email: "lin@example.com", name: "Lin",
     role: "owner", workspace: "w1", device: "dev-1", home: true, lock_base: None, lock_proof: None,
   }
   host_mesh::MemberNote::Asked(host_mesh::MemberAsk::new(v, "GET", "/events", "{}", "", tok, inbox))

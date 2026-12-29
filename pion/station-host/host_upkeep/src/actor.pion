@@ -8,8 +8,7 @@ import "station_ops"
 
 pub struct ColabPatrol {
   pub colab_profiles : () -> Result[base_codec::Json, String]
-  pub node : String
-  pub colab_script : String
+  pub exe : String
   pub interval_ms : Int64
   pub error : (String) -> Unit
 }
@@ -325,7 +324,7 @@ pub fn UpkeepHandle::run_colab_patrol(self : UpkeepHandle, w : World, data : Str
     match poll.wait(w, wait_ms) { Err(e) => { (cp.error)(e); break }; Ok(_) => () }
     if host_runtime::cancelled(token) { break }
     match (cp.colab_profiles)() {
-      Ok(profiles) => match reap_colab(w, token, data, profiles, cp.node, cp.colab_script) {
+      Ok(profiles) => match reap_colab(w, token, data, profiles, cp.exe) {
         Err(e) => (cp.error)(e)
         Ok(_) => ()
       }

@@ -30,8 +30,8 @@ fn ScheduleDueCache::new() -> ScheduleDueCache {
   { valid: false, conn: 0L, shared_gen: 0, dv: 0L, dv_checked_mono: 0L, next_due: None }
 }
 
-fn schedule_next_due_cached(db : sql_db::Db, cache : ScheduleDueCache, mono_ms : Int64) -> Result[Option[Int64], sql_db::SqlError] {
-  if db.is_closed() || !db.autocommit() { return job_runs::schedule_next_due(db) }
+fn schedule_next_due_cached(db : sql_db::Db, cache : ScheduleDueCache, mono_ms : Int64, read_due~ : (sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] = job_runs::schedule_next_due) -> Result[Option[Int64], sql_db::SqlError] {
+  if db.is_closed() || !db.autocommit() { return read_due(db) }
   let conn = db.conn_token()
   let gen = sql_db::jobs_schedule_write_gen()
   let hit = cache.valid && cache.conn == conn && cache.shared_gen == gen
@@ -48,7 +48,7 @@ fn schedule_next_due_cached(db : sql_db::Db, cache : ScheduleDueCache, mono_ms :
     _ => ()
   }
   cache.valid = false
-  let due = job_runs::schedule_next_due(db)?
+  let due = read_due(db)?
   match before {
     Ok(v) if !db.is_closed() && db.autocommit() && sql_db::jobs_schedule_write_gen() == gen => {
       cache.conn = conn
@@ -64,18 +64,25 @@ fn schedule_next_due_cached(db : sql_db::Db, cache : ScheduleDueCache, mono_ms :
 }
 
 // Fire due jobs first. Return the wait from now, or -1 if no schedule remains.
-fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, now : Int64, cache~ : Option[ScheduleDueCache] = None, mono_ms~ : Int64 = 0L) -> Int64 {
+fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, now : Int64, cache~ : Option[ScheduleDueCache] = None, mono_ms~ : Int64 = 0L, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Int64 {
   let next = fn() -> Result[Option[Int64], sql_db::SqlError] {
     match cache {
       Some(c) => schedule_next_due_cached(db, c, mono_ms)
       None => job_runs::schedule_next_due(db)
     }
   }
-  for ended in jobs.take_once_exited() { schedule_once_exited(db, jobs, notices, ended) }
-  let due = match next() { Ok(Some(at)) => at; _ => return -1L }
+  let mut once_retry = false
+  for ended in jobs.take_once_exited() {
+    if schedule_once_exited(db, jobs, notices, ended, log_err~) {
+      jobs.once_exited.push(ended)
+      once_retry = true
+    }
+  }
+  let cap = fn(wait : Int64) -> Int64 { if once_retry && (wait < 0L || wait > SCHEDULE_RETRY_MS) { SCHEDULE_RETRY_MS } else { wait } }
+  let due = match next() { Ok(Some(at)) => at; _ => return cap(-1L) }
   if due > now {
     // timer: next scheduled job wall-clock trigger
-    return due - now
+    return cap(due - now)
   }
   let w = match host_shim::world() { Some(w) => w; None => return -1L }
   // (held back: a schedule whose last command's group is still made to end, never fired meanwhile, and one whose last
@@ -91,9 +98,9 @@ fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : In
       _ => jobs.schedule_backoff.remove(id)
     }
   }
-  let full = match job_runs::schedules_fire_due(w, db, now, held~) {
+  let full = match job_runs::schedules_fire_due(w, db, now, held~, session_state=schedule_session_state) {
     Ok(r) => {
-      for f in r.fired { schedule_run_fired(db, jobs, notices, f) }
+      for f in r.fired { schedule_run_fired(db, jobs, notices, f, log_err~) }
       for pair in r.updated { note_job_committed(jobs, pair.0, prev_running=Some(pair.1)) }
       for id in r.failed {
         jobs.schedule_backoff.set(id, now + SCHEDULE_RETRY_MS)
@@ -106,16 +113,16 @@ fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : In
   match cache { Some(c) => c.valid = false; None => () }
   match next() {
     Ok(Some(at)) => if at > now {
-      if retry_at > now && retry_at < at { retry_at - now } else { at - now }
+      cap(if retry_at > now && retry_at < at { retry_at - now } else { at - now })
     } else if full {
       0L
     } else if retry_at > now {
       // (what is still due is held back: looked at again as the first hold ends, a group's end waking the actor first)
-      retry_at - now
+      cap(retry_at - now)
     } else {
       SCHEDULE_RETRY_MS
     }
-    _ => -1L
+    _ => cap(-1L)
   }
 }
 
@@ -125,10 +132,18 @@ let SCHEDULE_RETRY_MS : Int64 = 1000L
 
 // What a fire started: its agent woken with the prompt, its run bound to the turn the notice wakes (`wake`); its
 // command run once, a run under way skipped as `noop` (`command`).
-fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, f : job_runs::ScheduleFired, prev_running~ : Bool = true) -> Unit {
+fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, f : job_runs::ScheduleFired, prev_running~ : Bool = true, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Unit {
   let now = host_shim::wall_ms()
+  if f.missed {
+    let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      job_check_note_in_tx(t, f.job_id, Missed, now, jobs.data_dir, clear_deadline=false)
+    })
+  }
   if f.mode == "wake" {
     schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
+    if f.run_id != "" && !notices.holds_run(f.session, f.run_id) {
+      let _ = settle_unheld_schedule_run(db, jobs, f.job_id, f.session, f.run_id, now, log_err~)
+    }
     note_job_committed(jobs, f.job_id, prev_running=Some(prev_running))
     return
   }
@@ -144,6 +159,7 @@ fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices 
       let words = job_runs::schedule_failed_text(f.name, f.job_id, 1L, e)
       let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         job_runs::schedule_run_skipped_in_tx(t, f.run_id, "failed", e, now)?
+        job_check_note_in_tx(t, f.job_id, CheckFailed, now, jobs.data_dir)?
         notices.ahead_in_tx(t, f.session, words, "", now)
       })
       if done.is_err() { notices.ahead = None }
@@ -163,32 +179,45 @@ fn schedule_tell(jobs : station_jobs::JobManager, notices : InboxNotices, sessio
 
 // A schedule's command ended `code` (`JobManager::take_once_exited`): its run `ok`, quiet (or its agent woken with its
 // prompt, the run handed to that turn), else `failed` with its output's end, its agent told.
-fn schedule_once_exited(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, ended : station_jobs::OnceRun) -> Unit {
-  let job_id = ended.job_id
-  let code = ended.code
-  let run = ended.run_id
-  let prompt = ended.prompt
-  let manual = ended.manual
-  let row = match station_store::get_job(db, job_id) { Ok(Some(r)) => r; _ => return }
+fn schedule_once_exited(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, ended : station_jobs::OnceRun, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Bool {
+  schedule_finish_command(db, jobs, notices, ended.job_id, ended.code, ended.run_id, ended.prompt, ended.manual, log_err~)
+}
+
+fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, job_id : String, code : Int, run : String, prompt : String, manual : Bool, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Bool {
+  let row = match station_store::get_job(db, job_id) {
+    Ok(Some(r)) => r
+    Ok(None) => return false
+    Err(e) => { log_err("jobs: schedule finish job read failed: " + e.message); return true }
+  }
   let now = host_shim::wall_ms()
   // (a run stopped wakes nobody, whatever its command said as it ended)
   let stopped = row.state == "stopped"
   let was_running = row.state == "running"
   if code == 0 && prompt.trim() != "" && !stopped {
-    let waking_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { job_runs::schedule_run_waking_in_tx(t, run, now) }).is_ok()
+    let woke = match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_run_waking_in_tx(t, run, now) }) {
+      Ok(b) => b
+      Err(e) => { log_err("jobs: schedule wake mark failed: " + e.message); return true }
+    }
+    if !woke { return false }
     schedule_tell(jobs, notices, row.session_key, job_runs::schedule_wake_text(row.name, job_id, prompt, manual), run)
-    if waking_ok { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
-    return
+    let settled = if run != "" && !notices.holds_run(row.session_key, run) {
+      settle_unheld_schedule_run(db, jobs, job_id, row.session_key, run, now, log_err~)
+    } else {
+      false
+    }
+    if !settled { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
+    return false
   }
   let tail = if code == 0 { "" } else { match read_job_log_tail_ro(row.log, 8) { Ok(t) => t; Err(_) => "" } }
   let words = if code != 0 && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail) } else { "" }
-  let exited_ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), tail, now)?
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let implicit = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), tail, now)?
+    if implicit && !stopped { job_check_note_in_tx(t, job_id, if code == 0 { Success } else { CheckFailed }, now, jobs.data_dir)? }
     if words == "" { Ok(()) } else { notices.ahead_in_tx(t, row.session_key, words, "", now) }
-  }).is_ok()
-  if !exited_ok { notices.ahead = None }
-  if exited_ok { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
-  if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") }
+  }) {
+    Ok(_) => { note_job_committed(jobs, job_id, prev_running=Some(was_running)); if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") }; false }
+    Err(e) => { notices.ahead = None; log_err("jobs: schedule exit record failed: " + e.message); true }
+  }
 }
 
 // `job_start` with `schedule` (jobs.ts `startSchedule`): a job of `session` on its own schedule, its command run at each
@@ -224,7 +253,7 @@ fn schedule_job_start(db : sql_db::Db, jobs : station_jobs::JobManager, session 
 // that write. Where a job of its id is here already (jobs.ts `adoptSchedule`, store `insertSchedule`): one of another
 // chat or kind refused; one running or paused taken as it is (none: a move asked again); one stopped taken up again
 // with all this says where `restore` (it moving back, or a move undone), else refused. Its id.
-fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : String, session : String, name : String, command : String, cwd : String, spec_json : String, prompt : String, next : Option[Int64], now : Int64, summary~ : String = "", paused~ : Bool = false, last_slot~ : String = "", run_count~ : Int64 = 0L, runs~ : Array[base_codec::Json] = [], over~ : Bool = false, restore~ : Bool = false, move_lease~ : String = "") -> Result[Option[String], String] {
+fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : String, session : String, name : String, command : String, cwd : String, spec_json : String, prompt : String, next : Option[Int64], now : Int64, summary~ : String = "", paused~ : Bool = false, last_slot~ : String = "", run_count~ : Int64 = 0L, runs~ : Array[base_codec::Json] = [], over~ : Bool = false, restore~ : Bool = false, move_lease~ : String = "", owner~ : Option[TurnOwner] = None) -> Result[Option[String], String] {
   let seed = match (jobs.backend.random_token)() { Ok(t) if t.length() >= 40 => t; _ => return Err("could not make the job's id") }
   let id = if id_given != "" { id_given } else { "job_" + seed.slice(0, 8) }
   let row = station_store::JobRecord::{
@@ -240,6 +269,10 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
         let state = text_column(here, "state")
         if state == "running" || state == "paused" { return Ok("kept") }
         if state != "stopped" || !restore { return Ok("job " + id + " is " + state + " here") }
+        match session_handoff_blocks_job_start(t, owner, session) {
+          Some(msg) => return Ok(msg)
+          None => ()
+        }
         if chat_jobs_full(t, session)? { return Ok("this chat has 20 jobs already") }
         let _ = t.run(
           "UPDATE jobs SET name = ?2, command = ?3, cwd = ?4, state = 'running', ended_at = NULL, exit_code = NULL, pgid = NULL, watch = 1 WHERE id = ?1",
@@ -247,6 +280,10 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
         )?
       }
       None => {
+        match session_handoff_blocks_job_start(t, owner, session) {
+          Some(msg) => return Ok(msg)
+          None => ()
+        }
         if chat_jobs_full(t, session)? { return Ok("this chat has 20 jobs already") }
         station_store::insert_job(t, row)?
       }
@@ -352,22 +389,23 @@ fn schedule_manage(db : sql_db::Db, jobs : station_jobs::JobManager, notices : I
       let next = match spec { Some(s) => job_runs::next_run_after(w, s, now); None => None }
       db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_resume_in_tx(t, id, next, now) })
     }
-    "trigger" => match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
-      let fired = job_runs::schedule_trigger_in_tx(t, id, now)?
-      // (a keyed one's answer with it, so that is what every ask under the key is told)
-      match (receipt, schedule_job_json(t, id)) {
-        (Some(k), Some(v)) if fired.is_some() => { k.put(t, now, 200, base_codec::json_stringify(v))?; kept.push(v) }
-        _ => ()
+    "trigger" => {
+      let mut not_live = false
+      match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
+        let (fired, blocked, v) = schedule_trigger_if_live_in_tx(t, id, now, receipt~)?
+        not_live = blocked
+        if let Some(j) = v { kept.push(j) }
+        Ok(fired)
+      }) {
+        Ok(Some(f)) => {
+          schedule_run_fired(db, jobs, notices, f, prev_running=state == "running")
+          if kept.length() > 0 { return Ok(kept[0]) }
+          Ok(true)
+        }
+        Ok(None) if not_live => return Err((409, "this chat is not active on this station"))
+        Ok(None) => Ok(false)
+        Err(e) => Err(e)
       }
-      Ok(fired)
-    }) {
-      Ok(Some(f)) => {
-        schedule_run_fired(db, jobs, notices, f, prev_running=state == "running")
-        if kept.length() > 0 { return Ok(kept[0]) }
-        Ok(true)
-      }
-      Ok(None) => Ok(false)
-      Err(e) => Err(e)
     }
     "update" => {
       let given = field(args, "schedule").trim()
@@ -450,13 +488,6 @@ fn schedule_carried_of(db : sql_db::Db, session : String) -> Result[Array[base_c
   }
   for r in rows { match schedule_carried_row(db, r) { Some(v) => out.push(v); None => () } }
   Ok(out)
-}
-
-/// How many jobs and schedules of chat `key` a move would have to take (`up_jobs_in_reply`'s of one chat).
-fn jobs_up_count(db : sql_db::Db, jobs : station_jobs::JobManager, key : String) -> Result[Int, String] {
-  let mut n = schedule_carried_of(db, key)?.length()
-  for j in jobs.list(Some(key)) { if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() { n = n + 1 } }
-  Ok(n)
 }
 
 // Handles `Command::UpJobsIn(joined)`: lists running/paused jobs and schedules of each session, returning 500 on SQL error.
@@ -663,7 +694,7 @@ fn fail_pending_move_stops_stopping(pending : Array[PendingMoveStop]) -> Unit {
 
 // A schedule a move brought here (jobs.ts `adoptSchedule`): kept as it was there, its next run the next to come from
 // now, paused where it was.
-fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : String, name : String, command : String, cwd : String, carried : base_codec::Json, now : Int64) -> Result[String, String] {
+fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : String, name : String, command : String, cwd : String, carried : base_codec::Json, now : Int64, owner~ : Option[TurnOwner] = None) -> Result[String, String] {
   let w = match host_shim::world() { Some(w) => w; None => return Err("the station is stopping") }
   let spec = match job_runs::schedule_of_json(field(carried, "json")) { Some(s) => s; None => return Err("its schedule cannot be read here") }
   let source = field(carried, "id")
@@ -672,7 +703,7 @@ fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : St
   let run_count = match base_codec::json_get(carried, "runCount") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
   match schedule_insert(db, jobs, source, session, name, command, cwd, job_runs::schedule_json(spec), field(carried, "prompt"), next, now,
     summary=field(carried, "summary"), paused=base_codec::json_get(carried, "paused") is Some(Bool(true)), last_slot=field(carried, "lastSlot"),
-    run_count=run_count, runs=runs, over=next.is_none(), restore=base_codec::json_get(carried, "restore") is Some(Bool(true)), move_lease=field(carried, "lease")) {
+    run_count=run_count, runs=runs, over=next.is_none(), restore=base_codec::json_get(carried, "restore") is Some(Bool(true)), move_lease=field(carried, "lease"), owner=owner) {
     Ok(Some(id)) => Ok(id)
     Ok(None) => Ok(source)
     Err(e) => Err(e)
@@ -681,11 +712,41 @@ fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : St
 
 // The runs of schedules' commands the process before left under way (none runs here yet): failed, cut off by its
 // restart, as jobs.ts `relaunch` says them (`schedule_runs_cut_off_in_tx`).
-fn schedule_runs_cut_off(db : sql_db::Db, jobs : station_jobs::JobManager, now : Int64) -> Unit {
+let SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL : String = "SELECT 1 FROM job_runs r CROSS JOIN jobs j ON j.id = r.job_id WHERE r.outcome = 'running' AND r.turn_id IS NULL AND r.exit_code IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND j.kind = 'schedule' AND COALESCE(j.command, '') <> '' LIMIT 1"
+
+let SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL : String = "SELECT 1 FROM jobs j INDEXED BY jobs_schedule_by_session CROSS JOIN job_runs r INDEXED BY job_runs_by_job ON j.id = r.job_id WHERE j.kind = 'schedule' AND COALESCE(j.command, '') <> '' AND r.outcome = 'running' AND r.turn_id IS NULL AND r.exit_code IS NULL AND r.trigger_kind IN ('schedule', 'manual') LIMIT 1"
+
+let SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL : String = "SELECT 1 FROM job_runs r JOIN jobs j ON j.id = r.job_id WHERE r.outcome = 'running' AND r.turn_id IS NULL AND r.exit_code IS NULL AND r.trigger_kind IN ('schedule', 'manual') AND j.kind = 'schedule' AND COALESCE(j.command, '') <> '' LIMIT 1"
+
+fn schedule_cut_off_probe_sql(db : sql_db::Db) -> String {
+  if db.has_schema("index", "job_runs_schedule_unbound").unwrap_or(false) || db.has_schema("index", "job_runs_unbound").unwrap_or(false) {
+    SCHEDULE_CUT_OFF_PROBE_UNBOUND_SQL
+  } else if db.has_schema("index", "jobs_schedule_by_session").unwrap_or(false) && db.has_schema("index", "job_runs_by_job").unwrap_or(false) {
+    SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL
+  } else {
+    SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL
+  }
+}
+
+fn schedule_runs_cut_off(
+  db : sql_db::Db,
+  jobs : station_jobs::JobManager,
+  now : Int64,
+  log_err~ : (String) -> Unit = fn(_ : String) -> Unit {},
+) -> Unit {
   // Fast-path read: avoid taking a SQLite write lock (and stalling up to 5 s during hot handover) when no running schedule command exists.
-  match db.first("SELECT 1 FROM job_runs WHERE outcome = 'running' AND turn_id IS NULL AND exit_code IS NULL AND trigger_kind IN ('schedule', 'manual') LIMIT 1", []) {
+  let probe = schedule_cut_off_probe_sql(db)
+  let hit = match db.first(probe, []) {
+    Ok(v) => Ok(v)
+    Err(_) if probe == SCHEDULE_CUT_OFF_PROBE_BY_SESSION_SQL => db.first(SCHEDULE_CUT_OFF_PROBE_FALLBACK_SQL, [])
+    Err(e) => Err(e)
+  }
+  match hit {
     Ok(None) => return
-    Err(_) => return
+    Err(e) => {
+      log_err("jobs: schedule cut-off probe failed: " + e.message)
+      return
+    }
     Ok(Some(_)) => ()
   }
   let prev_running : Map[String, Bool] = Map::new()
@@ -731,12 +792,4 @@ fn schedule_notify_said(db : sql_db::Db, auth : String, body : String) -> Option
   let text = body.trim()
   if text == "" { return None }
   Some((id, if js_json::utf16_len(text) > 4000 { js_json::utf16_slice(text, 0, 4000) } else { text }))
-}
-
-// The wakes of schedules a process before opened but never told (it ended first): told again, each by its run, as
-// this one starts (`schedule_wakes_untold`; InboxNotices keeps one notice a run).
-fn schedule_wakes_retold(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices) -> Unit {
-  for f in job_runs::schedule_wakes_untold(db) {
-    schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
-  }
 }

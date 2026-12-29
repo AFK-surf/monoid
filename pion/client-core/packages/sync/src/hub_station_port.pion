@@ -1062,7 +1062,15 @@ fn Transport::routed_k(
     if allow_p2p_fallback && !link.is_sleeping(req.workspace + "/" + req.station) && hub_can_fallback(end, started[0], exposed, req, allow_p2p_fallback=allow_p2p_fallback) {
       fallback(hub_fallback_code(end))
     } else {
-      k(end)
+      match end {
+        effect::Exit::Failed(effect::EffectError::Custom(reason)) if req.sse && hub_route(req.path) == "/events" &&
+        started[0] && !exposed && (reason == HUB_TIMEOUT || reason == HUB_UNAVAILABLE) => {
+          let code = if reason == HUB_TIMEOUT { "hub_timeout" } else { "hub_down" }
+          let err = mesh::MeshError::new(code, reason)
+          k(effect::Exit::Failed(events_head_error(err, "Hub", "", header_said(sent.headers, "traceparent").unwrap_or(""))))
+        }
+        _ => k(end)
+      }
     }
   }, deadline_at=if allow_p2p_fallback { deadline_at } else { None })
 }

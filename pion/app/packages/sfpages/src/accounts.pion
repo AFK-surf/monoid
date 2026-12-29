@@ -753,9 +753,16 @@ fn profile_block_node(b : view::View, core : settings::Core, here : () -> settin
 }
 
 ///|
-/// Its head (AccountView's identity) in node `h`: its provider's mark, its name (renamed here, but for the machine's own
-/// and a copy) and the runtimes it serves, what it is (its station's name where it is on several), its last check and
-/// when, checking again (its allowance read again with it); its ⋯.
+/// Whether profile `p` on station `s` (overview `o`) may be renamed by the user.
+fn profile_can_rename(core : settings::Core, s : Option[codec::Json], o : Option[codec::Json], p : Option[codec::Json]) -> Bool {
+  let console_only = settings::text(o, "profileMode") == "console_only" || settings::station_console_only(s)
+  core.read_only == "" && !profile_copy(p) && !console_only && (!settings::flag(p, "machine") || settings::flag(o, "profileMachineRename"))
+}
+
+///|
+/// Its head (AccountView's identity) in node `h`: its provider's mark, its name (renamed here, but for a copy, a
+/// console-only station, or a machine login on an older station) and the runtimes it serves, what it is (its station's
+/// name where it is on several), its last check and when, checking again (its allowance read again with it); its ⋯.
 fn profile_head_node(h : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], detail : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer], ov_ver : () -> Int) -> Unit {
   // what it is, in a line: its kind, its plan, the address signed in (when not its name), where it is
   let facts = fn() {
@@ -783,7 +790,7 @@ fn profile_head_node(h : view::View, core : settings::Core, here : () -> setting
     m.pick(at_once=true, fn() { (settings::text(p(), "runtime"), settings::text(settings::field(p(), "access"), "kind"), settings::text(p(), "providerMark")) }, fn(l, k) {
       sf::provider_logo_node(l, k.0, k.1, glyph, k.2, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
-  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { !settings::flag(p(), "machine") && !profile_copy(p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=pf_asker(core, address, id, "name").busy, tags=fn(t) { runtime_tags_node(t, p); labels_node(t, fn() { sfbase::str_entries_of(p(), "labels") }) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, here, address, id, p, open.ws_sync, ov_ver, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, loc="src/sfpages/accounts.pion@stillfail")
+  }, fn() { settings::text(p(), "name") }, rename=fn() { profile_rename(core, address, signals::untracked(p)) }, renames=fn() { let sv = s(); profile_can_rename(core, sv, settings::field(sv, "overview"), p()) }, rename_label=fn() { sf::t("web-pages.settings.stations.rename") }, busy=pf_asker(core, address, id, "name").busy, tags=fn(t) { runtime_tags_node(t, p); labels_node(t, fn() { sfbase::str_entries_of(p(), "labels") }) }, lines=fn() { [facts()] }, state=fn(st) { profile_state_node(st, core, here, address, id, p, open.ws_sync, ov_ver, tips) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, loc="src/sfpages/accounts.pion@stillfail")
 }
 
 ///|
@@ -961,7 +968,8 @@ fn profile_more_node(a : view::View, core : settings::Core, here : () -> setting
     } else if console_only {
       false
     } else if settings::flag(pv, "machine") && profile_disabled_here(pv) {
-      profile_enable_here_state(core, here(), address, s(), detail(), pv, open.ws_sync, ov_ver) != .Hidden
+      let sv = s()
+      profile_can_rename(core, sv, settings::field(sv, "overview"), pv) || profile_enable_here_state(core, here(), address, sv, detail(), pv, open.ws_sync, ov_ver) != .Hidden
     } else {
       true
     }
@@ -1441,8 +1449,10 @@ fn profile_menu(core : settings::Core, here : settings::Here, address : String, 
     })
   }
   let items : Array[Option[sf::MenuItem]] = []
-  if !machine && !copy && !console_only {
+  if profile_can_rename(core, sv, ov, p) {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.settings.stations.rename"), icon="edit", fn() { profile_rename(core, address, p) })))
+  }
+  if !machine && !copy && !console_only {
     if !keyed && !sign_asked(p) {
       items.push(Some(sf::menu_item_of(sf::t("web-pages.signIn.again"), icon="log-in", disabled=settings::is_doing(core, ["profile.login"], on), fn() { settings::act(core, sf::t("web-pages.profiles.signIn"), "profile.login", settings::obj([("station", settings::str(address)), ("id", settings::str(id))])) }),))
       let command = settings::text(p, "loginCommand")
@@ -2103,10 +2113,14 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
   // (each worked out once for each change of the account, what reads it woken only where it comes out otherwise)
   let quota_now = signals::computed(fn(_) { settings::field(p(), "quota") }, same=json_opt_same, loc="src/sfpages/accounts.pion@stillfail")
   let quota = fn() { quota_now.get() }
-  let windows_now = signals::computed(fn(_) { sfbase::quota_windows(sfbase::profile_quota_of(quota())) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let pq_now = signals::computed(fn(_) { sfbase::profile_quota_of(quota()) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let pq = fn() { pq_now.get() }
+  let windows_now = signals::computed(fn(_) { sfbase::quota_windows(pq()) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let windows = fn() { windows_now.get() }
-  let age_now = signals::computed(fn(_) { sfbase::quota_age(sfbase::profile_quota_of(quota())) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let age_now = signals::computed(fn(_) { sfbase::quota_age(pq()) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let age = fn() { age_now.get() }
+  let dials_caption_now = signals::computed(fn(_) { sfbase::quota_limit_dials_caption(pq()) }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
+  let dials_caption = fn() { dials_caption_now.get() }
   let credits_now = signals::computed(fn(_) { settings::text(quota(), "creditsText") }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
   let credits = fn() { credits_now.get() }
   let credits_note_now = signals::computed(fn(_) { if windows().length() == 0 { settings::opt_text(quota(), "detail").unwrap_or("") } else { "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2153,7 +2167,7 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
           sf::dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2, loc="src/sfpages/accounts.pion@stillfail")
           bl.box(fn(r) {
             sf::style_node(r, fn() { pq_read_room() }, loc="src/sfpages/accounts.pion@stillfail")
-            sf::words_node(r, age, fn() { pq_read_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
+            sf::words_node(r, dials_caption, fn() { pq_read_words }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
           }, loc="src/sfpages/accounts.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2169,8 +2183,13 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
               }
             }, fn() { }, chevron=false, goes=false, busy=refreshing, lost=failed_there(fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips), loc="src/sfpages/accounts.pion@stillfail")
           } else if w == 1 {
+            let limit_busy = fn() {
+              refreshing() || (sfbase::quota_is_limit_hit(pq()) && collections::opt_bind(pq(), fn(q) { q.limit_refresh_state }) == Some("refreshing"))
+            }
             sf::link_row_node(x, fn() {
-              if refreshing() && settings::opt_text(quota(), "detail").unwrap_or("") == "" {
+              if sfbase::quota_is_limit_hit(pq()) {
+                sf::t("android-settings.quota.limitHit")
+              } else if refreshing() && settings::opt_text(quota(), "detail").unwrap_or("") == "" {
                 sf::t("android-settings.quota.checking")
               } else {
                 let q = quota()
@@ -2186,18 +2205,26 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
                 }
               }
             }, fn() { }, note=fn() {
-              let q = quota()
-              let st = settings::text(q, "state")
-              // (without the link it gives: the trouble's card over it has it, to copy and open)
-              let detail = trouble_words(settings::opt_text(q, "detail").unwrap_or(""))
-              settings::join([detail, if refreshing() && detail != "" {
-                sf::t("android-settings.quota.checking")
-              } else if !refreshing() && st != "unsupported" {
-                settings::text(settings::field(q, "checkedAt"), "ago")
+              if sfbase::quota_is_limit_hit(pq()) {
+                if refreshing() {
+                  sf::t("android-settings.quota.limitRefreshing")
+                } else {
+                  sfbase::quota_limit_subtext(pq())
+                }
               } else {
-                ""
-              }], " · ")
-            }, chevron=false, goes=false, busy=refreshing, lost=failed_there(fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips), loc="src/sfpages/accounts.pion@stillfail")
+                let q = quota()
+                let st = settings::text(q, "state")
+                // (without the link it gives: the trouble's card over it has it, to copy and open)
+                let detail = trouble_words(settings::opt_text(q, "detail").unwrap_or(""))
+                settings::join([detail, if refreshing() && detail != "" {
+                  sf::t("android-settings.quota.checking")
+                } else if !refreshing() && st != "unsupported" {
+                  settings::text(settings::field(q, "checkedAt"), "ago")
+                } else {
+                  ""
+                }], " · ")
+              }
+            }, chevron=false, goes=false, busy=limit_busy, lost=failed_there(fn() { settings::failed_of(core, ["profile.quota", "profile.check"], on) }, tips?=tips), loc="src/sfpages/accounts.pion@stillfail")
           } else if w == 2 {
             sf::block_node(x, fn(bl) {
               sf::dials_node(bl, fn() { quota_dials_of(windows()) }, lines=2, loc="src/sfpages/accounts.pion@stillfail")
@@ -2222,6 +2249,18 @@ fn profile_quota_node(b : view::View, core : settings::Core, address : String, i
             }, loc="src/sfpages/accounts.pion@stillfail")
           }
         }, loc="src/sfpages/accounts.pion@stillfail")
+      }, loc="src/sfpages/accounts.pion@stillfail")
+      g.show(at_once=true, fn() { sfbase::quota_is_scoped_limit_hit(pq()) }, fn(x) {
+        let scoped_busy = fn() {
+          refreshing() || collections::opt_bind(pq(), fn(q) { q.limit_refresh_state }) == Some("refreshing")
+        }
+        sf::link_row_node(x, fn() { sf::t("android-settings.quota.limitHit") }, fn() { }, note=fn() {
+          if refreshing() {
+            sf::t("android-settings.quota.limitRefreshing")
+          } else {
+            sfbase::quota_limit_subtext(pq())
+          }
+        }, chevron=false, goes=false, busy=scoped_busy, loc="src/sfpages/accounts.pion@stillfail")
       }, loc="src/sfpages/accounts.pion@stillfail")
       g.show(at_once=true, fn() { credits() != "" }, fn(x) {
         sf::link_row_node(x, fn() { sf::t("android-settings.quota.credits") }, fn() { }, note=credits_note, value=credits, goes=false, loc="src/sfpages/accounts.pion@stillfail")

@@ -49,12 +49,37 @@ struct ComposerHeld {
   type_ : String
 }
 
+/// Per-station concurrency cap for bulk (`>=256 KiB`) upload parts so bursts do not starve relay pings.
+let COMPOSER_UPLOAD_MAX_IN_FLIGHT : Int = 2
+
+/// One active bulk part upload slot with optional interrupt callback for eviction and replacement.
+struct ComposerActiveSlot {
+  slot_key : String
+  station : String
+  id : String
+  turn : Int
+  mut cancel : Option[() -> Unit]
+}
+
+/// One queued bulk part upload waiting for a per-station slot (FIFO per canonical station key).
+struct ComposerQueuedUpload {
+  station : String
+  id : String
+  turn : Int
+  stands : () -> Bool
+  may_start : () -> Bool
+  start : ((() -> Unit) -> Unit, () -> Unit) -> Unit
+  /// Called on removal/eviction (`false` = stale/evicted, `true` = station down).
+  abort : (Bool) -> Unit
+}
+
 /// What this core holds of the composer's files going up: the account's.
 struct ComposerUploads {
   uploads : Map[String, ComposerUpload]
   sources : Map[String, ComposerSource]
   held : Map[String, ComposerHeld]
   mut turn : Int
+  mut slot_seq : Int
   // how far each has gone, by upload id (`#sent`: a message sent part way through starts from there)
   sent : Map[String, Int64]
   sizes : Map[String, (Int, Int)]
@@ -62,6 +87,9 @@ struct ComposerUploads {
   types : Map[String, String]
   probe_ids : Map[String, Bool]
   remote_ids : Map[String, Bool]
+  active_slots : Map[Int, ComposerActiveSlot]
+  upload_queue : Map[String, Array[ComposerQueuedUpload]]
+  draining_uploads : Map[String, Bool]
 }
 
 fn ComposerUploads::new() -> ComposerUploads {
@@ -70,17 +98,179 @@ fn ComposerUploads::new() -> ComposerUploads {
     sources: Map::new(),
     held: Map::new(),
     turn: 0,
+    slot_seq: 0,
     sent: Map::new(),
     sizes: Map::new(),
     measuring: Map::new(),
     types: Map::new(),
     probe_ids: Map::new(),
     remote_ids: Map::new(),
+    active_slots: Map::new(),
+    upload_queue: Map::new(),
+    draining_uploads: Map::new(),
   }
+}
+
+fn ComposerUploads::active_upload_count(self : ComposerUploads, slot_key : String) -> Int {
+  let mut count = 0
+  let keys = self.active_slots.keys()
+  for i in 0..<keys.length() {
+    match self.active_slots.get(keys[i]) {
+      Some(s) if s.slot_key == slot_key => count += 1
+      _ => ()
+    }
+  }
+  count
+}
+
+fn ComposerUploads::take_upload_slot(self : ComposerUploads, slot_key : String, station : String, id : String, turn : Int, may_start : () -> Bool) -> ((() -> Unit) -> Unit, () -> Unit) {
+  self.slot_seq += 1
+  let slot_id = self.slot_seq
+  self.active_slots.set(slot_id, ComposerActiveSlot::{ slot_key, station, id, turn, cancel: None })
+  let set_cancel = fn(f : () -> Unit) -> Unit {
+    match self.active_slots.get(slot_id) { Some(slot) => slot.cancel = Some(f); None => () }
+  }
+  let slot_released : Array[Bool] = [false]
+  let release = fn() -> Unit {
+    if slot_released[0] { return }
+    slot_released[0] = true
+    match self.active_slots.get(slot_id) {
+      Some(slot) => {
+        self.active_slots.remove(slot_id)
+        if !may_start() { self.abort_queued_for_station(slot.slot_key) } else { self.drain_upload_queue(slot.slot_key) }
+      }
+      None => ()
+    }
+  }
+  (set_cancel, release)
+}
+
+fn ComposerUploads::pop_queued_upload(self : ComposerUploads, slot_key : String) -> Option[ComposerQueuedUpload] {
+  let q = match self.upload_queue.get(slot_key) { Some(xs) => xs; None => return None }
+  if q.length() == 0 {
+    self.upload_queue.remove(slot_key)
+    return None
+  }
+  let head = q[0]
+  if q.length() == 1 {
+    self.upload_queue.remove(slot_key)
+  } else {
+    let rest : Array[ComposerQueuedUpload] = []
+    for i in 1..<q.length() { rest.push(q[i]) }
+    self.upload_queue.set(slot_key, rest)
+  }
+  Some(head)
+}
+
+fn ComposerUploads::drain_upload_queue(self : ComposerUploads, slot_key : String) -> Unit {
+  if self.draining_uploads.get(slot_key).is_some() { return }
+  self.draining_uploads.set(slot_key, true)
+  while self.active_upload_count(slot_key) < COMPOSER_UPLOAD_MAX_IN_FLIGHT {
+    match self.pop_queued_upload(slot_key) {
+      None => break
+      Some(entry) =>
+      if !(entry.stands)() {
+        (entry.abort)(false)
+      } else if !(entry.may_start)() {
+        (entry.abort)(true)
+      } else {
+        let (set_cancel, release_slot) = self.take_upload_slot(slot_key, entry.station, entry.id, entry.turn, entry.may_start)
+        (entry.start)(set_cancel, release_slot)
+      }
+    }
+  }
+  self.draining_uploads.remove(slot_key)
+}
+
+fn ComposerUploads::abort_queued_for_station(self : ComposerUploads, slot_key : String) -> Unit {
+  let q = match self.upload_queue.get(slot_key) { Some(xs) => xs; None => return }
+  self.upload_queue.remove(slot_key)
+  for i in 0..<q.length() {
+    (q[i].abort)((q[i].stands)())
+  }
+}
+
+fn ComposerUploads::acquire_part_slot(self : ComposerUploads, slot_key : String, entry : ComposerQueuedUpload) -> Unit {
+  let q = match self.upload_queue.get(slot_key) {
+    Some(xs) => xs
+    None => {
+      let xs : Array[ComposerQueuedUpload] = []
+      self.upload_queue.set(slot_key, xs)
+      xs
+    }
+  }
+  q.push(entry)
+  self.drain_upload_queue(slot_key)
+}
+
+fn ComposerUploads::evict_uploads(self : ComposerUploads, match_active : (ComposerActiveSlot) -> Bool, match_queued : (ComposerQueuedUpload) -> Bool) -> Unit {
+  let touched : Array[String] = []
+  let active_cancels : Array[() -> Unit] = []
+  let active_keys = self.active_slots.keys()
+  for i in 0..<active_keys.length() {
+    let sid = active_keys[i]
+    match self.active_slots.get(sid) {
+      Some(slot) if match_active(slot) => {
+        self.active_slots.remove(sid)
+        match slot.cancel { Some(c) => active_cancels.push(c); None => () }
+        if !touched.contains(slot.slot_key) { touched.push(slot.slot_key) }
+      }
+      _ => ()
+    }
+  }
+  let cancels : Array[() -> Unit] = []
+  let qkeys = self.upload_queue.keys()
+  for i in 0..<qkeys.length() {
+    let sk = qkeys[i]
+    match self.upload_queue.get(sk) {
+      Some(q) => {
+        let kept : Array[ComposerQueuedUpload] = []
+        let mut removed = false
+        for j in 0..<q.length() {
+          if match_queued(q[j]) {
+            let abort = q[j].abort
+            cancels.push(fn() -> Unit { abort(false) })
+            removed = true
+          } else {
+            kept.push(q[j])
+          }
+        }
+        if removed {
+          if kept.length() == 0 { self.upload_queue.remove(sk) } else { self.upload_queue.set(sk, kept) }
+          if !touched.contains(sk) { touched.push(sk) }
+        }
+      }
+      None => ()
+    }
+  }
+  for i in 0..<active_cancels.length() { (active_cancels[i])() }
+  for i in 0..<cancels.length() { (cancels[i])() }
+  for i in 0..<touched.length() { self.drain_upload_queue(touched[i]) }
 }
 
 /// Every file let go of on its host (the account going: `release` of all), then nothing held.
 fn ComposerUploads::clear(self : ComposerUploads) -> Unit {
+  let active_cancels : Array[() -> Unit] = []
+  let akeys = self.active_slots.keys()
+  for i in 0..<akeys.length() {
+    match self.active_slots.get(akeys[i]) {
+      Some(slot) => match slot.cancel { Some(c) => active_cancels.push(c); None => () }
+      None => ()
+    }
+  }
+  let queued_cancels : Array[() -> Unit] = []
+  let qkeys = self.upload_queue.keys()
+  for i in 0..<qkeys.length() {
+    match self.upload_queue.get(qkeys[i]) {
+      Some(q) => {
+        for j in 0..<q.length() {
+          let abort = q[j].abort
+          queued_cancels.push(fn() -> Unit { abort(false) })
+        }
+      }
+      None => ()
+    }
+  }
   let ids = self.uploads.keys()
   for i in 0..<ids.length() {
     match self.uploads.get(ids[i]) {
@@ -105,6 +295,11 @@ fn ComposerUploads::clear(self : ComposerUploads) -> Unit {
   self.types.clear()
   self.probe_ids.clear()
   self.remote_ids.clear()
+  self.active_slots.clear()
+  self.upload_queue.clear()
+  self.draining_uploads.clear()
+  for i in 0..<active_cancels.length() { (active_cancels[i])() }
+  for i in 0..<queued_cancels.length() { (queued_cancels[i])() }
 }
 
 /// `src` of file `id` let go of on its host where nothing here holds it any more (`release`'s and `#upload`'s `close`).
@@ -166,9 +361,18 @@ fn ComposerUploads::drop_stations(self : ComposerUploads, stations : Array[Strin
       self.remote_ids.remove(did)
     }
   }
+  self.evict_uploads(
+    fn(s : ComposerActiveSlot) -> Bool { stations.contains(s.station) || dropped.contains(s.id) },
+    fn(q : ComposerQueuedUpload) -> Bool { stations.contains(q.station) || dropped.contains(q.id) },
+  )
 }
 
 // ── the composers' side (`#patch`, `#defer`) ──
+
+fn ClientCore::upload_slot_key(self : ClientCore, st : String) -> String {
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  if canon.length() > 0 { canon } else { st }
+}
 
 /// `f` with what is said of it changed (`#patch`'s `{ ...x, ...patch }`).
 fn file_with(f : ComposerFile, sent : Option[Int64], done : Option[base_codec::Json], error : Option[String], waits : Bool) -> ComposerFile {
@@ -623,8 +827,13 @@ fn ClientCore::composer_upload(
   let is_remote = self.composer_uploads.remote_ids.get(id).unwrap_or(false)
   let upload = ComposerUpload::{ station: st, name, size, source: Some(src), turn, done: None, error: None, waiters: [] }
   self.composer_uploads.uploads.set(id, upload)
+  self.composer_uploads.evict_uploads(
+    fn(s : ComposerActiveSlot) -> Bool { s.id == id },
+    fn(q : ComposerQueuedUpload) -> Bool { q.id == id },
+  )
   let epoch = self.account_epoch
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let slot_key = self.upload_slot_key(st)
   let gen = self.auth.workspace_auth_gen(ws)
   // (gone up again since, to another station: what this one does says nothing of the file)
   let replaced = fn() -> Bool {
@@ -769,14 +978,16 @@ fn ClientCore::composer_upload(
           self.composer_keep_whole(id, st, name, src, type_)
         }
         let key = views::upload_key_of(st, id)
+        // (a sleeping station is woken by this write: only one that waits to be reached again is not tried)
+        let may_retry = fn() -> Bool { !self.local_outbox.wait_for_station(st) }
+        let part_gate_k = fn(part_stands : () -> Bool, start_part : ((() -> Unit) -> Unit, () -> Unit) -> Unit, abort_part : (Bool) -> Unit) -> Unit {
+          self.composer_uploads.acquire_part_slot(slot_key, ComposerQueuedUpload::{ station: st, id, turn, stands: part_stands, may_start: may_retry, start: start_part, abort: abort_part })
+        }
         station_upload_k(self.rt, tr, "composer-upload:" + st + ":" + id, key, name, fenced, went, fn(out : UploadOut) -> Unit {
           match out {
             UploadOut::Up(raw_file) => {
               if !stands() {
-                stale()
-                let e = protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
-                upload.error = Some(e)
-                finish(Err(e))
+                failed(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }, false)
                 return
               }
               let sz_opt = match self.composer_uploads.sizes.get(id) {
@@ -852,7 +1063,9 @@ fn ClientCore::composer_upload(
                 return
               } else if why_s.starts_with("msg:") {
                 protocol::CoreError::{ code: "upload", message: why_s.slice(4, why_s.length()) }
-              } else if why_s.length() > 0 && why_s != "auth_stale" {
+              } else if why_s == "auth_stale" {
+                protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+              } else if why_s.length() > 0 {
                 protocol::CoreError::{ code: "upload", message: i18n::tr(self.lang, "core-misc.composer.upload_missing", [("name", name)]) }
               } else {
                 protocol::CoreError::{ code: "upload", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
@@ -861,7 +1074,7 @@ fn ClientCore::composer_upload(
             }
             UploadOut::Unreached => failed(protocol::CoreError::{ code: "mesh", message: "" }, true)
           }
-        }, stands=stands, request_wrote_k=self.station_upload_writer_of(st))
+        }, stands=stands, request_wrote_k=self.station_upload_writer_of(st), may_retry=may_retry, part_gate_k=Some(part_gate_k))
       }
       if wait_size {
         self.composer_measure_once_k(id, fenced, type_, name, fn(_sz : Option[(Int, Int)]) -> Unit { go_parts() })
@@ -1039,12 +1252,13 @@ fn ClientCore::composer_uploaded_at(
         None => composer_wait(u, got)
       }
     } else if retry && u.done.is_none() && u.error.is_some() {
+      // (what it was read of let go of as its authorization moved: read back from what was kept of it)
       match self.composers.file_of(id) {
         Some(f) => match drive_of(f) {
           Some((r, d)) => composer_wait(self.composer_stage(st, f, r, d), got)
-          None => composer_wait(u, got)
+          None => self.composer_from_kept_k(st, id, name, got)
         }
-        None => composer_wait(u, got)
+        None => self.composer_from_kept_k(st, id, name, got)
       }
     } else {
       composer_wait(u, got)
@@ -1196,6 +1410,10 @@ pub fn ClientCore::composer_release(self : ClientCore, ids : Array[String]) -> U
     self.composer_uploads.remote_ids.remove(ids[i])
     self.drive_kept.drop_upload_k(ids[i], fn() -> Unit { () })
   }
+  self.composer_uploads.evict_uploads(
+    fn(s : ComposerActiveSlot) -> Bool { ids.contains(s.id) },
+    fn(q : ComposerQueuedUpload) -> Bool { ids.contains(q.id) },
+  )
 }
 
 /// A file named by its path whose content came with it switched to a file (`mode`'s `held`): waiting here as one added

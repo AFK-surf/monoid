@@ -53,5 +53,5 @@ fn auth_reopened(
   owner.failover.auth_reopens.set(key, next)
   // (its process ended before the turn after it opens one anew: warm.pion `warm_start` waits for it)
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-  start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, thread, run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start, pending=run.relaunch_pending(), kind=if unheard { "resume" } else { "auth_retry" }, prompt=prompt)
+  start_tools_resume_turn(w_opt, s_opt, engine, db, owner, key, run.turn, thread, run.thread_id, run.trigger_ts, now_ms, true, on_start=on_start, pending=run.relaunch_pending(), kind=if unheard { "resume" } else { "auth_retry" }, prompt=prompt) is Ok(true)
 }

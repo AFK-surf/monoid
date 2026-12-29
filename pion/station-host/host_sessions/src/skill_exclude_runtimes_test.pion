@@ -1,0 +1,458 @@
+// Host-side tests for per-runtime skill filtering via `SKILL.md` frontmatter
+// (`exclude_runtimes` / `exclude-runtimes`).
+
+import "base_codec"
+import "host_upkeep"
+import "station_sys"
+
+test "skill_exclude_runtimes_session_skills_lifecycle" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("skill-exclude-session")
+  let ws = dir + "/ws"
+  let skills = dir + "/skills"
+  debug_assert(station_sys::mkdir_p(skills + "/internal-tool"), "mkdir internal-tool")
+  debug_assert(station_sys::mkdir_p(skills + "/demo-skill"), "mkdir demo-skill")
+  debug_assert(
+    station_sys::write_file_mode(
+      skills + "/internal-tool/SKILL.md",
+      "---\nname: internal-tool\ndescription: filtered for claude\nexclude_runtimes: [claude]\n---\nbody\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write internal-tool",
+  )
+  debug_assert(
+    station_sys::write_file_mode(
+      skills + "/demo-skill/SKILL.md",
+      "---\nname: demo-skill\ndescription: open skill\n---\nbody\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write demo-skill",
+  )
+
+  // Real user-owned directory in .agents/skills must remain untouched.
+  debug_assert(station_sys::mkdir_p(ws + "/.agents/skills/local-real"), "mkdir local-real")
+  debug_assert(
+    station_sys::write_file_mode(
+      ws + "/.agents/skills/local-real/SKILL.md",
+      "---\nname: local-real\n---\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write local-real",
+  )
+
+  // 1. Codex launch links internal-tool into .agents/skills, but never into .claude/skills.
+  debug_assert(session_skills(ws, skills, runtime="codex").is_ok(), "session_skills codex")
+  debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/internal-tool").is_some(), "codex links internal-tool in .agents/skills")
+  debug_assert(station_sys::lstat_raw(ws + "/.claude/skills/internal-tool").is_none(), ".claude/skills never links claude-excluded skill")
+  debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/demo-skill").is_some(), "codex links demo-skill in .agents/skills")
+  debug_assert(station_sys::lstat_raw(ws + "/.claude/skills/demo-skill").is_some(), "codex links demo-skill in .claude/skills")
+
+  // 2. Switching to Claude unlinks the existing internal-tool symlink from .agents/skills,
+  //    leaves demo-skill linked, and leaves local-real untouched.
+  debug_assert(session_skills(ws, skills, runtime="claude").is_ok(), "session_skills claude")
+  debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/internal-tool").is_none(), "claude unlinks stale internal-tool in .agents/skills")
+  debug_assert(station_sys::lstat_raw(ws + "/.claude/skills/internal-tool").is_none(), "claude keeps internal-tool absent in .claude/skills")
+  debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/demo-skill").is_some(), "claude keeps demo-skill in .agents/skills")
+  debug_assert(station_sys::lstat_raw(ws + "/.claude/skills/demo-skill").is_some(), "claude keeps demo-skill in .claude/skills")
+  debug_assert(host_upkeep::kind_of(ws + "/.agents/skills/local-real") == "dir", "real local dir untouched")
+
+  // 3. Switching back to Codex re-links internal-tool into .agents/skills while .claude/skills still excludes it.
+  debug_assert(session_skills(ws, skills, runtime="codex").is_ok(), "session_skills codex again")
+  debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/internal-tool").is_some(), "codex re-links internal-tool in .agents/skills")
+  debug_assert(station_sys::lstat_raw(ws + "/.claude/skills/internal-tool").is_none(), ".claude/skills still excludes internal-tool")
+
+  // 4. Unreadable SKILL.md and un-stat'able skill directory both omit the skill and unlink stale
+  //    managed symlinks; read-only target dir causing unlink failure returns Err.
+  if station_sys::geteuid() != 0 {
+    let _ = station_sys::chmod(skills + "/internal-tool/SKILL.md", 0)
+    let unreadable_res = session_skills(ws, skills, runtime="codex")
+    let _ = station_sys::chmod(skills + "/internal-tool/SKILL.md", 420)
+    debug_assert(unreadable_res.is_ok(), "unreadable SKILL.md omits skill and completes cleanup")
+    debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/internal-tool").is_none(), "unreadable skill stale symlink unlinked")
+    debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/demo-skill").is_some(), "readable demo-skill remains linked")
+    debug_assert(host_upkeep::kind_of(ws + "/.agents/skills/local-real") == "dir", "real local dir untouched")
+
+    // Re-link internal-tool for codex, then make skill dir un-stat'able (chmod 0) -> fails closed with Err and preserves existing symlink.
+    debug_assert(session_skills(ws, skills, runtime="codex").is_ok(), "re-link before chmod dir")
+    debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/internal-tool").is_some(), "internal-tool linked before chmod dir")
+    let _ = station_sys::chmod(skills + "/internal-tool", 0)
+    let unstat_res = session_skills(ws, skills, runtime="codex")
+    let _ = station_sys::chmod(skills + "/internal-tool", 493)
+    debug_assert(unstat_res is Err(_), "un-stat'able skill dir must fail closed with Err")
+    debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/internal-tool").is_some(), "un-stat'able skill dir preserves existing symlink")
+
+    // Re-link internal-tool for codex, then make .agents/skills read-only (0555) -> claude unlink fails with Err.
+    debug_assert(session_skills(ws, skills, runtime="codex").is_ok(), "re-link before readonly dir")
+    let _ = station_sys::chmod(ws + "/.agents/skills", 365)
+    let unlink_err = session_skills(ws, skills, runtime="claude")
+    let _ = station_sys::chmod(ws + "/.agents/skills", 493)
+    debug_assert(unlink_err is Err(_), "unlink failure in read-only .agents/skills must return Err")
+  }
+}
+
+test "skill_exclude_runtimes_launch_skills_beside" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("skill-exclude-beside")
+  let agent = dir + "/agent"
+  debug_assert(station_sys::mkdir_p(agent + "/skills/internal-tool"), "mkdir internal-tool")
+  debug_assert(station_sys::mkdir_p(agent + "/skills/demo-skill"), "mkdir demo-skill")
+  let long_line = StringBuilder::new()
+  for _ in 0..<2000 { long_line.write_string("x") }
+  debug_assert(
+    station_sys::write_file_mode(
+      agent + "/skills/internal-tool/SKILL.md",
+      ("---\nname: internal-tool\nexclude_runtimes: [claude]\n---\n" + long_line.to_string() + "\n").to_bytes(),
+      420,
+      false,
+    ),
+    "write oversized excluded skill",
+  )
+  debug_assert(
+    station_sys::write_file_mode(
+      agent + "/skills/demo-skill/SKILL.md",
+      "---\nname: demo-skill\n---\nshort\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write demo-skill",
+  )
+
+  let has_rel = fn(xs : Array[(String, String)], target : String) -> Bool {
+    for item in xs {
+      if item.0 == target { return true }
+    }
+    false
+  }
+
+  let claude_beside = launch_skills_beside(agent, runtime="claude")
+  debug_assert(!has_rel(claude_beside, "skills/internal-tool/SKILL.md"), "claude launch_skills_beside skips excluded skill")
+  debug_assert(has_rel(claude_beside, "skills/demo-skill/SKILL.md"), "claude launch_skills_beside keeps open skill")
+
+  let codex_beside = launch_skills_beside(agent, runtime="codex")
+  debug_assert(has_rel(codex_beside, "skills/internal-tool/SKILL.md"), "codex launch_skills_beside includes claude-excluded skill")
+  debug_assert(has_rel(codex_beside, "skills/demo-skill/SKILL.md"), "codex launch_skills_beside includes open skill")
+
+  // >8192B frontmatter fails closed consistently in both launch_skills_beside and session_skills.
+  let huge_pad = StringBuilder::new()
+  for _ in 0..<8300 { huge_pad.write_string("z") }
+  debug_assert(station_sys::mkdir_p(agent + "/skills/huge-fm-skill"), "mkdir huge-fm-skill")
+  debug_assert(
+    station_sys::write_file_mode(
+      agent + "/skills/huge-fm-skill/SKILL.md",
+      ("---\nname: huge-fm-skill\ndescription: " + huge_pad.to_string() + "\n---\nbody\n").to_bytes(),
+      420,
+      false,
+    ),
+    "write huge-fm-skill",
+  )
+  let huge_beside = launch_skills_beside(agent, runtime="codex")
+  debug_assert(!has_rel(huge_beside, "skills/huge-fm-skill/SKILL.md"), "launch_skills_beside fails closed on >8192B frontmatter")
+  let ws_huge = dir + "/ws-huge"
+  debug_assert(session_skills(ws_huge, agent + "/skills", runtime="codex").is_ok(), "session_skills with >8192B frontmatter")
+  debug_assert(station_sys::lstat_raw(ws_huge + "/.agents/skills/huge-fm-skill").is_none(), "session_skills also fails closed on >8192B frontmatter")
+}
+
+test "skill_exclude_runtimes_agy_skills_and_refresh" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("skill-exclude-agy")
+  let ws = dir + "/ws"
+  let shared = dir + "/shared"
+  debug_assert(station_sys::mkdir_p(ws), "mkdir ws")
+  debug_assert(station_sys::mkdir_p(shared + "/demo-skill"), "mkdir demo-skill")
+  debug_assert(station_sys::mkdir_p(shared + "/internal-tool"), "mkdir internal-tool")
+  debug_assert(
+    station_sys::write_file_mode(
+      shared + "/demo-skill/SKILL.md",
+      "---\nname: demo-skill\ndescription: available\n---\nbody\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write demo-skill",
+  )
+  debug_assert(
+    station_sys::write_file_mode(
+      shared + "/internal-tool/SKILL.md",
+      "---\nname: internal-tool\ndescription: v1 open\n---\nbody\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write internal-tool v1",
+  )
+
+  // Materialize both initially.
+  let (kept1, _) = agy_skills(ws, Some(shared))
+  debug_assert(kept1 == 2, "initial agy_skills materializes both")
+  debug_assert(host_upkeep::kind_of(ws + "/.agent/skills/internal-tool") == "dir", "internal-tool materialized")
+
+  // Mark internal-tool as excluded for agy -> refresh_agy_skill_links removes its materialized dir.
+  debug_assert(
+    station_sys::write_file_mode(
+      shared + "/internal-tool/SKILL.md",
+      "---\nname: internal-tool\ndescription: v2 excluded\nexclude_runtimes: [agy]\n---\nbody\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write internal-tool v2",
+  )
+  refresh_agy_skill_links(ws, Some(shared))
+  debug_assert(station_sys::lstat_raw(ws + "/.agent/skills/internal-tool").is_none(), "refresh_agy_skill_links removes excluded skill")
+  debug_assert(host_upkeep::kind_of(ws + "/.agent/skills/demo-skill") == "dir", "refresh_agy_skill_links keeps demo-skill")
+
+  // Re-running agy_skills also excludes internal-tool and removes any stale dir.
+  debug_assert(station_sys::mkdir_p(ws + "/.agent/skills/internal-tool"), "re-create stale dir")
+  let (kept2, _) = agy_skills(ws, Some(shared))
+  debug_assert(kept2 == 1, "agy_skills excludes agy-excluded skill")
+  debug_assert(station_sys::lstat_raw(ws + "/.agent/skills/internal-tool").is_none(), "agy_skills prunes excluded dir")
+  debug_assert(host_upkeep::kind_of(ws + "/.agent/skills/demo-skill") == "dir", "agy_skills keeps demo-skill")
+
+  // Unreadable SKILL.md fails closed in refresh_agy_skill_links by removing materialized dir.
+  // Also verify strict variants fail closed when .agent/skills is read-only (0555) or unreadable (0000).
+  if station_sys::geteuid() != 0 {
+    let _ = station_sys::chmod(shared + "/demo-skill/SKILL.md", 0)
+    refresh_agy_skill_links(ws, Some(shared))
+    let _ = station_sys::chmod(shared + "/demo-skill/SKILL.md", 420)
+    debug_assert(station_sys::lstat_raw(ws + "/.agent/skills/demo-skill").is_none(), "refresh_agy_skill_links removes unreadable skill")
+
+    // Materialize a skill, then mark it excluded for agy while .agent/skills is read-only (0555) -> strict calls return Err.
+    debug_assert(
+      station_sys::write_file_mode(
+        shared + "/internal-tool/SKILL.md",
+        "---\nname: internal-tool\ndescription: v3 open\n---\nbody\n".to_bytes(),
+        420,
+        false,
+      ),
+      "restore internal-tool open",
+    )
+    debug_assert(agy_skills_strict(ws, Some(shared)).is_ok(), "re-materialize internal-tool")
+    debug_assert(
+      station_sys::write_file_mode(
+        shared + "/internal-tool/SKILL.md",
+        "---\nname: internal-tool\ndescription: v4 excluded\nexclude_runtimes: [agy]\n---\nbody\n".to_bytes(),
+        420,
+        false,
+      ),
+      "re-exclude internal-tool",
+    )
+    let _ = station_sys::chmod(ws + "/.agent/skills", 365)
+    let strict_ro = agy_skills_strict(ws, Some(shared))
+    let refresh_ro = refresh_agy_skill_links_strict(ws, Some(shared))
+    let _ = station_sys::chmod(ws + "/.agent/skills", 493)
+    debug_assert(strict_ro is Err(_), "agy_skills_strict fails closed when read-only .agent/skills blocks removal")
+    debug_assert(refresh_ro is Err(_), "refresh_agy_skill_links_strict fails closed when read-only .agent/skills blocks removal")
+
+    // Unreadable .agent/skills (0000) -> both strict calls return Err.
+    let _ = station_sys::chmod(ws + "/.agent/skills", 0)
+    let strict_noaccess = agy_skills_strict(ws, Some(shared))
+    let refresh_noaccess = refresh_agy_skill_links_strict(ws, Some(shared))
+    let _ = station_sys::chmod(ws + "/.agent/skills", 493)
+    debug_assert(strict_noaccess is Err(_), "agy_skills_strict fails closed on unreadable .agent/skills")
+    debug_assert(refresh_noaccess is Err(_), "refresh_agy_skill_links_strict fails closed on unreadable .agent/skills")
+  }
+}
+
+test "skill_exclude_runtimes_preset_skills_linked" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let dir = rl_temp_dir("skill-exclude-preset")
+  let ws = dir + "/ws"
+  let preset_dir = dir + "/preset"
+  debug_assert(station_sys::mkdir_p(ws), "mkdir ws")
+  debug_assert(station_sys::mkdir_p(preset_dir + "/.agents/skills/internal-tool"), "mkdir preset internal-tool")
+  debug_assert(station_sys::mkdir_p(preset_dir + "/.agents/skills/demo-skill"), "mkdir preset demo-skill")
+  debug_assert(
+    station_sys::write_file_mode(
+      preset_dir + "/.agents/skills/internal-tool/SKILL.md",
+      "---\nname: internal-tool\nexclude-runtimes:\n  - claude\n---\nbody\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write preset internal-tool",
+  )
+  debug_assert(
+    station_sys::write_file_mode(
+      preset_dir + "/.agents/skills/demo-skill/SKILL.md",
+      "---\nname: demo-skill\n---\nbody\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write preset demo-skill",
+  )
+
+  let linked : Map[String, Bool] = Map::new()
+  let _ = preset_skills_linked(ws, preset_dir, linked)
+  debug_assert(station_sys::lstat_raw(ws + "/.claude/skills/internal-tool").is_none(), "preset skips .claude/skills for claude-excluded skill")
+  debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/internal-tool").is_some(), "preset keeps .agents/skills for claude-excluded skill")
+  debug_assert(station_sys::lstat_raw(ws + "/.claude/skills/demo-skill").is_some(), "preset links open skill in .claude/skills")
+  debug_assert(station_sys::lstat_raw(ws + "/.agents/skills/demo-skill").is_some(), "preset links open skill in .agents/skills")
+
+  // Reconcile lifecycle: old preset tightened to exclude claude -> unlinks both homes and omits from prompt;
+  // switching back to codex restores .agents/skills and prompt listing; real local dir untouched.
+  let ws2 = dir + "/ws2"
+  let pdir2 = dir + "/preset2"
+  debug_assert(station_sys::mkdir_p(ws2 + "/.agents/skills/local-real"), "mkdir local-real")
+  debug_assert(station_sys::mkdir_p(pdir2 + "/.agents/skills/internal-tool"), "mkdir pdir2 internal-tool")
+  debug_assert(station_sys::mkdir_p(pdir2 + "/.agents/skills/demo-skill"), "mkdir pdir2 demo-skill")
+  debug_assert(station_sys::mkdir_p(pdir2 + "/.agents/skills/broken-skill"), "mkdir pdir2 broken-skill")
+  debug_assert(
+    station_sys::write_file_mode(pdir2 + "/.agents/skills/internal-tool/SKILL.md", "---\nname: internal-tool\n---\nopen\n".to_bytes(), 420, false),
+    "write pdir2 internal-tool open",
+  )
+  debug_assert(
+    station_sys::write_file_mode(pdir2 + "/.agents/skills/demo-skill/SKILL.md", "---\nname: demo-skill\n---\nopen\n".to_bytes(), 420, false),
+    "write pdir2 demo-skill",
+  )
+  debug_assert(
+    station_sys::write_file_mode(pdir2 + "/.agents/skills/broken-skill/SKILL.md", "---\nname: broken-skill\n---\nopen\n".to_bytes(), 420, false),
+    "write pdir2 broken-skill",
+  )
+  if station_sys::geteuid() != 0 {
+    debug_assert(station_sys::mkdir_p(pdir2 + "/.agents/skills/unreadable-skill"), "mkdir unreadable-skill")
+    debug_assert(
+      station_sys::write_file_mode(pdir2 + "/.agents/skills/unreadable-skill/SKILL.md", "---\nname: unreadable-skill\n---\n".to_bytes(), 420, false),
+      "write unreadable-skill",
+    )
+    let _ = station_sys::chmod(pdir2 + "/.agents/skills/unreadable-skill/SKILL.md", 0)
+  }
+  let initial_copy = match base_codec::json_parse("{\"id\":\"p2\",\"name\":\"demo-preset\",\"dirs\":[{\"path\":\"" + pdir2 + "\"}]}") {
+    Ok(j) => j
+    Err(_) => panic("parse initial preset copy")
+  }
+  debug_assert(preset_keep(ws2, initial_copy), "preset_keep initial")
+  if station_sys::geteuid() != 0 {
+    let _ = station_sys::chmod(pdir2 + "/.agents/skills/unreadable-skill/SKILL.md", 420)
+    debug_assert(station_sys::lstat_raw(ws2 + "/.claude/skills/unreadable-skill").is_none(), "unreadable preset skill not linked to .claude/skills")
+    debug_assert(station_sys::lstat_raw(ws2 + "/.agents/skills/unreadable-skill").is_none(), "unreadable preset skill not linked to .agents/skills")
+  }
+  let saved_raw = match station_sys::read_file_strict(ws2 + "/.stillfail-preset.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read saved preset json")
+  }
+  if station_sys::geteuid() != 0 {
+    debug_assert(!saved_raw.contains("unreadable-skill"), "unreadable preset skill not recorded in .stillfail-preset.json")
+  }
+
+  // Tighten internal-tool to exclude claude and break broken-skill target.
+  debug_assert(
+    station_sys::write_file_mode(
+      pdir2 + "/.agents/skills/internal-tool/SKILL.md",
+      "---\nname: internal-tool\nexclude_runtimes: [claude]\n---\ntightened\n".to_bytes(),
+      420,
+      false,
+    ),
+    "tighten internal-tool",
+  )
+  remove_tree_if_exists(pdir2 + "/.agents/skills/broken-skill")
+
+  let allowed_claude = match reconcile_preset_skills(ws2, "claude") {
+    Ok(xs) => xs
+    Err(e) => panic("reconcile claude failed: " + e)
+  }
+  debug_assert(station_sys::lstat_raw(ws2 + "/.claude/skills/internal-tool").is_none(), "reconcile claude unlinks .claude/skills/internal-tool")
+  debug_assert(station_sys::lstat_raw(ws2 + "/.agents/skills/internal-tool").is_none(), "reconcile claude unlinks .agents/skills/internal-tool")
+  debug_assert(station_sys::lstat_raw(ws2 + "/.claude/skills/broken-skill").is_none(), "reconcile claude unlinks broken-skill")
+  debug_assert(host_upkeep::kind_of(ws2 + "/.agents/skills/local-real") == "dir", "reconcile preserves real local dir")
+  let claude_prompt = preset_copy_instructions(saved_raw, allowed_skills=Some(allowed_claude))
+  debug_assert(!claude_prompt.contains("internal-tool"), "claude preset prompt omits excluded skill")
+  debug_assert(!claude_prompt.contains("broken-skill"), "claude preset prompt omits broken skill")
+  debug_assert(claude_prompt.contains("demo-skill"), "claude preset prompt keeps open skill")
+
+  // Switch back to codex -> restores .agents/skills/internal-tool and prompt listing; .claude/skills still excludes it.
+  let allowed_codex = match reconcile_preset_skills(ws2, "codex") {
+    Ok(xs) => xs
+    Err(e) => panic("reconcile codex failed: " + e)
+  }
+  debug_assert(station_sys::lstat_raw(ws2 + "/.agents/skills/internal-tool").is_some(), "reconcile codex restores .agents/skills/internal-tool")
+  debug_assert(station_sys::lstat_raw(ws2 + "/.claude/skills/internal-tool").is_none(), "reconcile codex keeps .claude/skills/internal-tool absent")
+  let codex_prompt = preset_copy_instructions(saved_raw, allowed_skills=Some(allowed_codex))
+  debug_assert(codex_prompt.contains("internal-tool"), "codex preset prompt restores claude-excluded skill")
+  debug_assert(!codex_prompt.contains("broken-skill"), "codex preset prompt still omits broken skill")
+  debug_assert(codex_prompt.contains("demo-skill"), "codex preset prompt keeps open skill")
+
+  // Consecutive cold-start regression: once an excluded preset skill is unlinked on a Claude launch
+  // and the preset source directory is subsequently removed, a second Claude launch still omits it.
+  let ws_removed = dir + "/ws-removed"
+  let pdir_removed = dir + "/preset-removed"
+  debug_assert(station_sys::mkdir_p(ws_removed), "mkdir ws_removed")
+  debug_assert(station_sys::mkdir_p(pdir_removed + "/.agents/skills/internal-tool"), "mkdir pdir_removed internal-tool")
+  debug_assert(
+    station_sys::write_file_mode(
+      pdir_removed + "/.agents/skills/internal-tool/SKILL.md",
+      "---\nname: internal-tool\n---\nopen\n".to_bytes(),
+      420,
+      false,
+    ),
+    "write pdir_removed internal-tool open",
+  )
+  let removed_copy = match base_codec::json_parse("{\"id\":\"p-rem\",\"name\":\"rem\",\"dirs\":[{\"path\":\"" + pdir_removed + "\"}]}") {
+    Ok(j) => j
+    Err(_) => panic("parse removed preset copy")
+  }
+  debug_assert(preset_keep(ws_removed, removed_copy), "preset_keep ws_removed")
+  let removed_saved = match station_sys::read_file_strict(ws_removed + "/.stillfail-preset.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("read ws_removed preset json")
+  }
+  debug_assert(
+    station_sys::write_file_mode(
+      pdir_removed + "/.agents/skills/internal-tool/SKILL.md",
+      "---\nname: internal-tool\nexclude_runtimes: [claude]\n---\ntightened\n".to_bytes(),
+      420,
+      false,
+    ),
+    "tighten pdir_removed internal-tool",
+  )
+  let rem_allowed1 = match reconcile_preset_skills(ws_removed, "claude") {
+    Ok(xs) => xs
+    Err(e) => panic("first reconcile ws_removed failed: " + e)
+  }
+  debug_assert(station_sys::lstat_raw(ws_removed + "/.claude/skills/internal-tool").is_none(), "first reconcile unlinks .claude/skills")
+  debug_assert(station_sys::lstat_raw(ws_removed + "/.agents/skills/internal-tool").is_none(), "first reconcile unlinks .agents/skills")
+  let rem_prompt1 = preset_copy_instructions(removed_saved, allowed_skills=Some(rem_allowed1))
+  debug_assert(!rem_prompt1.contains("internal-tool"), "first claude prompt omits excluded skill")
+
+  remove_tree_if_exists(pdir_removed)
+  let rem_allowed2 = match reconcile_preset_skills(ws_removed, "claude") {
+    Ok(xs) => xs
+    Err(e) => panic("second reconcile ws_removed failed: " + e)
+  }
+  let rem_prompt2 = preset_copy_instructions(removed_saved, allowed_skills=Some(rem_allowed2))
+  debug_assert(!rem_prompt2.contains("internal-tool"), "second claude prompt after source dir removal still omits excluded skill")
+
+  // Remote preset dir (`elsewhere != ""`) retains its declared skill names even when local allowed_skills is empty.
+  let remote_raw = "{\"id\":\"p-remote\",\"name\":\"remote\",\"dirs\":[{\"path\":\"/remote/proj\",\"elsewhere\":\"other-station\",\"skills\":[\"remote-skill\"]}]}"
+  let remote_prompt = preset_copy_instructions(remote_raw, allowed_skills=Some([]))
+  debug_assert(remote_prompt.contains("remote-skill"), "remote preset dir keeps declared skills")
+
+  // Corrupt or unreadable .stillfail-preset.json fails closed without deleting existing files.
+  debug_assert(
+    station_sys::write_file_mode(ws2 + "/.stillfail-preset.json", "{not-json".to_bytes(), 420, false),
+    "write invalid preset json",
+  )
+  debug_assert(reconcile_preset_skills(ws2, "claude") is Err(_), "invalid preset JSON must fail closed")
+  debug_assert(host_upkeep::kind_of(ws2 + "/.agents/skills/local-real") == "dir", "invalid preset JSON preserves existing local dir")
+
+  debug_assert(
+    station_sys::write_file_mode(ws2 + "/.stillfail-preset.json", "{\"id\":\"p2\",\"name\":\"bad\",\"dirs\":\"not-array\"}".to_bytes(), 420, false),
+    "write invalid preset dirs",
+  )
+  debug_assert(reconcile_preset_skills(ws2, "claude") is Err(_), "invalid preset dirs type must fail closed")
+  debug_assert(host_upkeep::kind_of(ws2 + "/.agents/skills/local-real") == "dir", "invalid preset dirs preserves existing local dir")
+
+  if station_sys::geteuid() != 0 {
+    debug_assert(
+      station_sys::write_file_mode(ws2 + "/.stillfail-preset.json", saved_raw.to_bytes(), 420, false),
+      "restore valid preset json",
+    )
+    let _ = station_sys::chmod(ws2 + "/.stillfail-preset.json", 0)
+    let unreadable_preset = reconcile_preset_skills(ws2, "claude")
+    let _ = station_sys::chmod(ws2 + "/.stillfail-preset.json", 420)
+    debug_assert(unreadable_preset is Err(_), "unreadable .stillfail-preset.json must fail closed")
+    debug_assert(host_upkeep::kind_of(ws2 + "/.agents/skills/local-real") == "dir", "unreadable preset preserves existing local dir")
+  }
+}

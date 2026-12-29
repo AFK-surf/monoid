@@ -573,3 +573,65 @@ test "profile by station and by key batches profiled parts in one statement and 
   core.stop()
   s.dispose()
 }
+
+test "profileMachineRename flows through profileDetail and TypedStationOverview and is omitted on older stations" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st1 = ChStation::new()
+  let new_ov = pdl_station([pdl_profile("m1", "lin@example.com", "lin@example.com")]).replace("\"profiles\":[", "\"profileMachineRename\":true,\"profiles\":[").replace("\"name\":\"lin@example.com\",", "\"name\":\"lin@example.com\",\"machine\":true,")
+  let core = pst_real_core(rt, s, st1, ov=new_ov)
+  let old_ov = pdl_station([pdl_profile("m2", "old@example.com", "old@example.com")]).replace("\"name\":\"old@example.com\",", "\"name\":\"old@example.com\",\"machine\":true,")
+  ch_overview(core, "st2", old_ov)
+  core.invalidate_overview_cache(ch_st("st1"))
+  core.invalidate_overview_cache(ch_st("st2"))
+  pst_settle(core)
+
+  // 1) New station: profileDetail exposes profileMachineRename=true and TypedStationOverview parses Some(true).
+  let detail_new = match core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("station", base_codec::json_str(ch_st("st1"))), ("id", base_codec::json_str("m1"))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    other => panic("unexpected profileDetail (new): " + (if other is None { "None" } else { "Other" }))
+  }
+  let ov_new = present::cj_at(present::cj_at(detail_new, "station"), "overview")
+  ch_must(present::cj_true(ov_new, "profileMachineRename"), "profileDetail new station exposes profileMachineRename: " + base_codec::json_stringify(detail_new))
+  let typed_new = core_bus::station_overview_of(
+    ov_new,
+    profiles=core_bus::Rows::of([]),
+    machine_logins=core_bus::Rows::of([]),
+    archiving=None,
+    updates=core_bus::Rows::of([]),
+    copies=None,
+    connects=core_bus::Rows::of([]),
+    processes=core_bus::Rows::of([]),
+    processes_text="",
+    permissions=None,
+    elevation=None,
+    screen_service=None,
+  )
+  ch_must(match typed_new { Some(t) => t.profile_machine_rename == Some(true); None => false }, "TypedStationOverview parses profileMachineRename=true")
+
+  // 2) Legacy station: profileDetail omits profileMachineRename and TypedStationOverview parses None.
+  let detail_old = match core.evaluate_profile_detail_topic(0L, protocol::Topic::{ name: "profileDetail", params: [("station", base_codec::json_str(ch_st("st2"))), ("id", base_codec::json_str("m2"))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    other => panic("unexpected profileDetail (old): " + (if other is None { "None" } else { "Other" }))
+  }
+  let ov_old = present::cj_at(present::cj_at(detail_old, "station"), "overview")
+  ch_must(present::cj_get(ov_old, "profileMachineRename").is_none(), "profileDetail legacy station omits profileMachineRename: " + base_codec::json_stringify(detail_old))
+  let typed_old = core_bus::station_overview_of(
+    ov_old,
+    profiles=core_bus::Rows::of([]),
+    machine_logins=core_bus::Rows::of([]),
+    archiving=None,
+    updates=core_bus::Rows::of([]),
+    copies=None,
+    connects=core_bus::Rows::of([]),
+    processes=core_bus::Rows::of([]),
+    processes_text="",
+    permissions=None,
+    elevation=None,
+    screen_service=None,
+  )
+  ch_must(match typed_old { Some(t) => t.profile_machine_rename is None; None => false }, "TypedStationOverview parses absent profileMachineRename as None")
+
+  core.stop()
+  s.dispose()
+}

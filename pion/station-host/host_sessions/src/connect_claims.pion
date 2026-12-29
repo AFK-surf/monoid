@@ -146,6 +146,8 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
               ("mention",base_codec::json_arr([base_codec::json_str("<@"),base_codec::json_str(">")])),("link",base_codec::json_null()),("has",base_codec::json_arr([]))
             ])
           }
+          let winner_shared = field(winner,"kind") == "feishu" && said_true(winner,"shared")
+          let described = sync_described_shared(described, winner_shared)
           match remote_connect_learn(data,id,holder,described) { Err(e) => io_eprintln(w,"connects: a connect let go here not followed through " + holder + ": " + e); Ok(_) => () }
         }
       }

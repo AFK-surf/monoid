@@ -1,0 +1,353 @@
+// Per-agent cgroup scope `memory.events` `oom_kill` tracking, strict effective-limit reads, and honest wording.
+// Only direct `*.scope` children under `<user_manager>/stillfail.slice/stillfail-agents.slice/` are read, never
+// scanning `/sys/fs/cgroup`.
+
+import "base_codec"
+import "station_common"
+import "station_jobs"
+import "station_sys"
+
+let SCOPE_OOM_SEEN_MAX : Int = 1024
+let OOM_CREDIT_CAP : Int64 = 64L
+
+struct ScopeOomEntry {
+  pid : Int
+  start_ticks : Option[Int64]
+  last_kill : Int64
+  session : Option[String]
+  ambiguous : Bool
+}
+
+struct ScopeOomSeen {
+  pid : Int
+  start_ticks : Option[Int64]
+  count : Int64
+  session : Option[String]
+  ambiguous : Bool
+}
+
+fn format_limit_text(bytes : Int64) -> String {
+  if bytes >= 1073741824L { return gib_text(bytes) }
+  let mib = (bytes + 524288L) / 1048576L
+  if mib > 0L { mib.to_string() + " MiB" } else { bytes.to_string() + " B" }
+}
+
+fn parse_cgroup_oom_kill(memory_events : String) -> Option[Int64] {
+  parse_cgroup_key_uint(memory_events, "oom_kill")
+}
+
+fn parse_cgroup_memory_max(text : String) -> Option[Int64] {
+  let s = text.trim()
+  if s == "max" { return None }
+  station_common::parse_positive_int64_decimal(s)
+}
+
+fn over_limit_message(u : PressureUnit, total_bytes : Int64, scope_limit : Option[Int64]) -> String {
+  let head = "Your " + u.label + " on this station uses " + gib_text(u.bytes) + " of memory, more than an eighth of the machine's " + gib_text(total_bytes) + "."
+  match scope_limit {
+    Some(cap) if cap > 0L && u.job.is_none() =>
+    head + " Your session's scope has an effective memory limit of " + format_limit_text(cap) + ": if memory reclaim fails, the kernel may stop processes in it (OOM kill), even if the machine still has free memory. The station also stops the largest agent command if the machine is about to run out of memory."
+    _ =>
+    head + " The station does not stop it for that: only when the machine is about to run out of memory is the largest of what the agents run here stopped."
+  }
+}
+
+fn scope_oom_notice_text(delta : Int64, scope_limit : Option[Int64]) -> String {
+  let noun = if delta == 1L { "1 process" } else { delta.to_string() + " processes" }
+  match scope_limit {
+    Some(cap) if cap > 0L =>
+    "The kernel OOM-killed " + noun + " in your session's cgroup scope (effective memory limit " + format_limit_text(cap) + ", including any ancestor slice limit). This can happen from a scope limit, an ancestor slice limit, or machine-wide memory pressure. Run less at once, or use another station (station_task)."
+    _ =>
+    "The kernel OOM-killed " + noun + " in your session's cgroup scope. This can happen from a scope limit, an ancestor slice limit, or machine-wide memory pressure. Run less at once, or use another station (station_task)."
+  }
+}
+
+// Minimum positive memory.max across `scope_rel` and ancestors below the user manager (at most 3 reads).
+// Returns `None` if the leaf is missing or any existing file is unreadable, zero, or malformed so a looser child
+// cap or ancestor cap is never misreported.
+fn read_scope_effective_memory_max_with(
+  scope_rel : String,
+  read_file : (String) -> Result[String, station_sys::StrictReadErr],
+) -> Option[Int64] {
+  for seg in scope_rel.split("/") {
+    if seg == ".." { return None }
+  }
+  let um = match station_jobs::agent_user_manager_of(scope_rel) {
+    Some(m) => m
+    None => return None
+  }
+  let mut cur = scope_rel
+  let mut best : Option[Int64] = None
+  while cur != um && cur.starts_with(um + "/") {
+    match read_file("/sys/fs/cgroup" + cur + "/memory.max") {
+      Ok(raw) => {
+        let s = raw.trim()
+        if s != "max" {
+          match parse_cgroup_memory_max(s) {
+            Some(n) => {
+              best = match best {
+                Some(prev) if prev <= n => Some(prev)
+                _ => Some(n)
+              }
+            }
+            None => return None
+          }
+        }
+      }
+      Err(NotFound) => if cur == scope_rel { return None }
+      Err(_) => return None
+    }
+    let mut slash = cur.length() - 1
+    while slash >= 0 && cur.code_unit_at(slash) != 47 { slash -= 1 }
+    if slash <= 0 { break }
+    cur = cur.slice(0, slash)
+  }
+  best
+}
+
+fn read_scope_effective_memory_max(scope_rel : String) -> Option[Int64] {
+  if station_sys::os_name() != "linux" { return None }
+  read_scope_effective_memory_max_with(scope_rel, fn(path : String) -> Result[String, station_sys::StrictReadErr] {
+    match station_sys::read_file_strict(path) {
+      Ok(b) => Ok(b.to_string())
+      Err(e) => Err(e)
+    }
+  })
+}
+
+fn read_scope_oom_events(pid : Int, slice_name : String = station_jobs::AGENTS_SLICE) -> Option[(String, Int64)] {
+  if station_sys::os_name() != "linux" || pid <= 0 { return None }
+  let cg = match station_sys::read_file_strict("/proc/" + pid.to_string() + "/cgroup") {
+    Ok(b) => b.to_string()
+    Err(_) => return None
+  }
+  let scope_rel = match station_jobs::agent_scope_under_slice(cg, slice_name=slice_name) {
+    Some(s) => s
+    None => return None
+  }
+  match station_sys::read_file_strict("/sys/fs/cgroup" + scope_rel + "/memory.events") {
+    Ok(b) => match parse_cgroup_oom_kill(b.to_string()) {
+      Some(n) => Some((scope_rel, n))
+      None => None
+    }
+    Err(_) => None
+  }
+}
+
+// Strict effective memory limit for a non-job unit: every readable live PID must sit in the same
+// `stillfail-agents.slice/*.scope`. Any non-scope PID, cross-scope mix, read error, or absence of live PID evidence
+// returns `None` (no global fallback).
+fn read_unit_scope_memory_max_with(
+  u : PressureUnit,
+  read_cgroup : (Int) -> Result[String, station_sys::StrictReadErr],
+  read_limit : (String) -> Option[Int64],
+) -> Option[Int64] {
+  if u.job.is_some() { return None }
+  let mut found_scope : Option[String] = None
+  for pid in u.pids {
+    if pid <= 0 { continue }
+    match read_cgroup(pid) {
+      Ok(cg) => match station_jobs::agent_scope_under_slice(cg) {
+        Some(scope_rel) => match found_scope {
+          None => found_scope = Some(scope_rel)
+          Some(prev) if prev != scope_rel => return None
+          Some(_) => ()
+        }
+        None => return None
+      }
+      Err(NotFound) => ()
+      Err(_) => return None
+    }
+  }
+  match found_scope {
+    Some(scope_rel) => read_limit(scope_rel)
+    None => None
+  }
+}
+
+fn read_unit_scope_memory_max(u : PressureUnit) -> Option[Int64] {
+  if u.job.is_some() || station_sys::os_name() != "linux" { return None }
+  read_unit_scope_memory_max_with(
+    u,
+    fn(pid : Int) -> Result[String, station_sys::StrictReadErr] {
+      match station_sys::read_file_strict("/proc/" + pid.to_string() + "/cgroup") {
+        Ok(b) => Ok(b.to_string())
+        Err(e) => Err(e)
+      }
+    },
+    read_scope_effective_memory_max,
+  )
+}
+
+fn same_verified_runner(prev : ScopeOomEntry, obs : ScopeOomSeen) -> Bool {
+  if prev.pid != obs.pid { return false }
+  match (prev.start_ticks, obs.start_ticks) {
+    (Some(a), Some(b)) => a == b
+    _ => false
+  }
+}
+
+fn merge_scope_session(prev_sess : Option[String], prev_amb : Bool, next_sess : Option[String]) -> (Option[String], Bool) {
+  if prev_amb { return (None, true) }
+  match (prev_sess, next_sess) {
+    (Some(s1), Some(s2)) if s1 == s2 => (Some(s1), false)
+    (None, None) => (None, false)
+    _ => (None, true)
+  }
+}
+
+fn add_oom_credits(m : Map[String, Int64], sess : String, count : Int64) -> Unit {
+  if sess == "" || sess.starts_with("remote:") || count <= 0L { return }
+  let prev = m.get(sess).unwrap_or(0L)
+  let next = if count >= OOM_CREDIT_CAP || prev >= OOM_CREDIT_CAP - count { OOM_CREDIT_CAP } else { prev + count }
+  if next > 0L { m.set(sess, next) }
+}
+
+fn consume_oom_credits(m : Map[String, Int64], sess : String, want : Int64) -> Int64 {
+  if want <= 0L || m.length() == 0 { return 0L }
+  let avail = m.get(sess).unwrap_or(0L)
+  if avail <= 0L { return 0L }
+  let used = if want < avail { want } else { avail }
+  let left = avail - used
+  if left == 0L { let _ = m.remove(sess) } else { m.set(sess, left) }
+  used
+}
+
+fn MemoryPressureWatch::record_kmsg_oom(self : MemoryPressureWatch, sess : String) -> Unit {
+  add_oom_credits(self.kmsg_oom_credits, sess, 1L)
+}
+
+fn MemoryPressureWatch::try_suppress_kmsg_oom(self : MemoryPressureWatch, sess : String) -> Bool {
+  consume_oom_credits(self.scope_oom_credits, sess, 1L) > 0L
+}
+
+fn MemoryPressureWatch::clear_scope_oom_credits(self : MemoryPressureWatch) -> Unit {
+  if self.scope_oom_credits.length() > 0 { self.scope_oom_credits.clear() }
+}
+
+// Tracks per-scope `memory.events` `oom_kill` counters across looks (zero `/sys/fs/cgroup` scans).
+// Two invariants keep attribution simple and exact:
+// 1. Any scope absent from the previous look (boot, new scope, read failure, exit, or eviction) silently records
+//    its baseline (`last_kill = obs.count`, zero initial alert) and unobserved entries are never retained.
+// 2. An increment alerts only when the same verified runner instance (`pid` + matching `Some(start_ticks)`) and
+//    same unambiguous non-remote session are observed on two consecutive looks.
+// Dedup credits expire each round: `kmsg` credits are consumed and cleared at the end of the next `step_scope_oom`,
+// and `scope` credits are cleared at the start of the next `step_scope_oom` and in every `process_oom_kills` call.
+fn MemoryPressureWatch::step_scope_oom(
+  self : MemoryPressureWatch,
+  runners : Array[RunnerSeen],
+  read_scope_oom : (Int) -> Option[(String, Int64)],
+  read_scope_limit : (String) -> Option[Int64],
+  proc_start_ticks : (Int) -> Option[Int64],
+  tell_scope : (String, String) -> Bool,
+  on_log : (String, base_codec::Json) -> Unit,
+  max_entries : Int = SCOPE_OOM_SEEN_MAX,
+) -> Unit {
+  self.clear_scope_oom_credits()
+  if runners.length() == 0 {
+    if self.scope_oom_seen.length() > 0 { self.scope_oom_seen.clear() }
+    if self.kmsg_oom_credits.length() > 0 { self.kmsg_oom_credits.clear() }
+    return
+  }
+  let pid_cache : Map[Int, Option[(String, Int64, Option[Int64])]] = Map::new()
+  let observed : Map[String, ScopeOomSeen] = Map::new()
+  for r in runners {
+    let pid = if r.runner > 0 { r.runner } else { r.pid }
+    if pid <= 0 { continue }
+    let read_res = match pid_cache.get(pid) {
+      Some(cached) => cached
+      None => {
+        let fetched = match read_scope_oom(pid) {
+          Some((scope_rel, count)) => Some((scope_rel, count, proc_start_ticks(pid)))
+          None => None
+        }
+        pid_cache.set(pid, fetched)
+        fetched
+      }
+    }
+    let (scope_rel, count, st) = match read_res { Some(triple) => triple; None => continue }
+    match observed.get(scope_rel) {
+      Some(prev) => {
+        let (sess, amb) = merge_scope_session(prev.session, prev.ambiguous, r.session)
+        let max_count = if count > prev.count { count } else { prev.count }
+        observed.set(scope_rel, ScopeOomSeen::{ pid: prev.pid, start_ticks: prev.start_ticks, count: max_count, session: sess, ambiguous: amb })
+      }
+      None => observed.set(scope_rel, ScopeOomSeen::{ pid: pid, start_ticks: st, count: count, session: r.session, ambiguous: false })
+    }
+  }
+  let log_unattributed = fn(count : Int64, delta : Int64, amb : Bool, owner_changed : Bool, lim : Option[Int64]) -> Unit {
+    let fields : Array[(String, base_codec::Json)] = [
+      ("session", base_codec::json_null()),
+      ("delta", base_codec::json_int64(delta)),
+      ("oomKill", base_codec::json_int64(count)),
+    ]
+    if amb { fields.push(("ambiguous", base_codec::json_bool(true))) }
+    if owner_changed { fields.push(("ownerChanged", base_codec::json_bool(true))) }
+    match lim {
+      Some(bytes) if bytes > 0L => fields.push(("limitBytes", base_codec::json_int64(bytes)))
+      _ => ()
+    }
+    on_log("agent scope oom_kill", base_codec::json_obj(fields))
+  }
+  let emit = fn(scope_rel : String, sess : String, count : Int64, delta : Int64) -> Unit {
+    if sess == "" || sess.starts_with("remote:") || delta <= 0L { return }
+    let lim = read_scope_limit(scope_rel)
+    let used_kmsg = consume_oom_credits(self.kmsg_oom_credits, sess, delta)
+    let net_delta = delta - used_kmsg
+    let mut enqueued = false
+    if net_delta > 0L {
+      enqueued = tell_scope(sess, scope_oom_notice_text(net_delta, lim))
+      if enqueued { add_oom_credits(self.scope_oom_credits, sess, net_delta) }
+    }
+    let fields : Array[(String, base_codec::Json)] = [
+      ("session", base_codec::json_str(sess)),
+      ("delta", base_codec::json_int64(delta)),
+      ("oomKill", base_codec::json_int64(count)),
+    ]
+    if used_kmsg > 0L { fields.push(("suppressedByKmsg", base_codec::json_int64(used_kmsg))) }
+    if net_delta > 0L { fields.push(("delivered", base_codec::json_bool(enqueued))) }
+    match lim {
+      Some(bytes) if bytes > 0L => fields.push(("limitBytes", base_codec::json_int64(bytes)))
+      _ => ()
+    }
+    on_log("agent scope oom_kill", base_codec::json_obj(fields))
+  }
+  let next_seen : Map[String, ScopeOomEntry] = Map::new()
+  for scope_rel in observed.keys() {
+    let obs = match observed.get(scope_rel) { Some(o) => o; None => continue }
+    next_seen.set(scope_rel, ScopeOomEntry::{ pid: obs.pid, start_ticks: obs.start_ticks, last_kill: obs.count, session: obs.session, ambiguous: obs.ambiguous })
+    match self.scope_oom_seen.get(scope_rel) {
+      Some(prev) => {
+        if obs.count <= prev.last_kill { continue }
+        let delta = obs.count - prev.last_kill
+        if !same_verified_runner(prev, obs) {
+          log_unattributed(obs.count, delta, false, true, read_scope_limit(scope_rel))
+        } else if obs.ambiguous {
+          log_unattributed(obs.count, delta, true, false, read_scope_limit(scope_rel))
+        } else if prev.ambiguous || prev.session != obs.session {
+          log_unattributed(obs.count, delta, prev.ambiguous, prev.session != obs.session, read_scope_limit(scope_rel))
+        } else {
+          match obs.session {
+            Some(sess) => emit(scope_rel, sess, obs.count, delta)
+            None => log_unattributed(obs.count, delta, false, false, read_scope_limit(scope_rel))
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  self.scope_oom_seen.clear()
+  let cap = if max_entries > 0 { max_entries } else { SCOPE_OOM_SEEN_MAX }
+  let mut kept = 0
+  for k in next_seen.keys() {
+    if kept >= cap { break }
+    match next_seen.get(k) {
+      Some(e) => {
+        self.scope_oom_seen.set(k, e)
+        kept += 1
+      }
+      None => ()
+    }
+  }
+  if self.kmsg_oom_credits.length() > 0 { self.kmsg_oom_credits.clear() }
+}

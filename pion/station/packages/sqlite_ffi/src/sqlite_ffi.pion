@@ -8,6 +8,8 @@ extern "C" fn stq_fsync_file(path : Ptr) -> Int
 extern "C" fn stq_read_small_file(path : Ptr, buf : Ptr, cap : Int) -> Int
 extern "C" fn stq_write_file_atomic(path : Ptr, buf : Ptr, len : Int) -> Int
 extern "C" fn stq_file_stamp(path : Ptr, w0 : Ptr, w1 : Ptr, w2 : Ptr, w3 : Ptr) -> Int
+extern "C" fn stq_file_stamp_handle(db : Int64, path : Ptr, w0 : Ptr, w1 : Ptr, w2 : Ptr, w3 : Ptr) -> Int
+extern "C" fn stq_sync_main(db : Int64) -> Int
 
 pub fn file_id(path : String) -> Option[String] {
   if path == "" || path.contains("\u{0}") { return None }
@@ -115,6 +117,37 @@ pub fn file_stamp(path : String) -> Option[(Int64, Int64, Int64, Int64)] {
   let w3 = unsafe { ptr_read_i64(out, 24L) }
   unsafe { ptr_free(out) }
   Some((w0, w1, w2, w3))
+}
+
+/// Reads the 256-bit file stamp vector for `path`. On POSIX, binds to the open handle's `(dev, ino)`
+/// with no bare-path fallback; on Windows, validates the handle is live and delegates to `stq_file_stamp(path)`.
+pub fn file_stamp_handle(handle : Int64, path : String) -> Option[(Int64, Int64, Int64, Int64)] {
+  if path == "" || path.contains("\u{0}") { return None }
+  let out = unsafe { ptr_alloc(32L) }
+  let ok = unsafe { stq_file_stamp_handle(
+    handle,
+    path.as_cstr(),
+    out,
+    ptr_offset(out, 8L),
+    ptr_offset(out, 16L),
+    ptr_offset(out, 24L),
+  ) }
+  let _ = path.length()
+  if ok == 0 {
+    unsafe { ptr_free(out) }
+    return None
+  }
+  let w0 = unsafe { ptr_read_i64(out, 0L) }
+  let w1 = unsafe { ptr_read_i64(out, 8L) }
+  let w2 = unsafe { ptr_read_i64(out, 16L) }
+  let w3 = unsafe { ptr_read_i64(out, 24L) }
+  unsafe { ptr_free(out) }
+  Some((w0, w1, w2, w3))
+}
+
+/// Flushes the main database file bound to `handle` via SQLite's open file handle (`xSync`).
+pub fn sync_main(handle : Int64) -> Bool {
+  unsafe { stq_sync_main(handle) } != 0
 }
 
 extern "C" fn stq_disable_memstatus() -> Int

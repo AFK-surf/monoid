@@ -39,13 +39,13 @@ fn wol_goes(db : sql_db::Db, owner : TurnOwner, run : Running, seq : Int, id : S
 }
 
 // The next station finds the runner `left`: the chat it is of, "" several's, and what its agent said. It takes up the
-// turn there. `said`: it was handed over.
-fn wol_taken_up(w : World, sc : Scope, s : Stuck, db : sql_db::Db, owner : TurnOwner, left : (String, String), said~ : Bool = true) -> Unit {
+// turn there. `said`: it was handed over. `stops`: as one that a person asked to stop.
+fn wol_taken_up(w : World, sc : Scope, s : Stuck, db : sql_db::Db, owner : TurnOwner, left : (String, String), said~ : Bool = true, stops~ : Bool = false) -> Unit {
   owner.leave_runner(s.id, left.0, owner.mono_ms() + 60000L, agent=left.1)
   let handed : Map[String, String] = Map::new()
   if said { handed.set(WS_KEY, "t") }
   let engine = r2_test_engine(s.data, owner.events)
-  adopt_left_turns(w, sc, engine, db, owner, handed, auto_resume_cut_off=true, has_snapshot=said)
+  adopt_left_turns(w, sc, engine, db, owner, handed, auto_resume_cut_off=true, stop_requested=if stops { handed } else { Map::new() }, has_snapshot=said)
   engine.close()
   debug_assert(owner.active.contains(WS_KEY), "taken up")
 }

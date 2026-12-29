@@ -1,0 +1,96 @@
+import "host_shim"
+import "sqlite_ffi"
+import "station_sys"
+
+fn rt_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn rt_make_dir(prefix : String) -> String {
+  let dir = station_sys::tmpdir() + "/running-turns-" + prefix + "-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  rt_must(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+test "internal-running-turns counts running non-archived sessions read-only and rejects corrupt or missing tables" (w : World) {
+  station_sys::set_world(w)
+  let dir = rt_make_dir("basic")
+
+  // 1. Missing DB file and missing parent directory return 0 without creating files.
+  let missing_db = dir + "/missing.db"
+  rt_must(count_running_turns(missing_db) == Ok(0L), "missing db returns 0")
+  rt_must(station_sys::lstat_raw_err(missing_db) == Err(-2), "missing db not created")
+
+  let missing_dir = dir + "/no-such-dir"
+  let missing_nested = missing_dir + "/stillfail.db"
+  rt_must(count_running_turns(missing_nested) == Ok(0L), "missing nested db returns 0")
+  rt_must(station_sys::lstat_raw_err(missing_dir) == Err(-2), "missing parent dir not created")
+
+  // 2. Directory path returns Err.
+  rt_must(count_running_turns(dir).is_err(), "directory path rejected")
+
+  // 3. Empty sessions table returns 0.
+  let empty_db = dir + "/empty.db"
+  let d1 = match sqlite_ffi::Db::open(empty_db, sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("open empty db: " + e.message)
+  }
+  rt_must(d1.exec("CREATE TABLE sessions (running INTEGER, archived_at INTEGER)").is_ok(), "create empty sessions")
+  let _ = d1.close()
+  rt_must(count_running_turns(empty_db) == Ok(0L), "empty sessions table returns 0")
+
+  // 4. Mixed rows: only running = 1 AND archived_at IS NULL are counted.
+  let mixed_db = dir + "/mixed.db"
+  let d2 = match sqlite_ffi::Db::open(mixed_db, sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("open mixed db: " + e.message)
+  }
+  rt_must(
+    d2.exec(
+      "CREATE TABLE sessions (running INTEGER, archived_at INTEGER);" +
+      "INSERT INTO sessions VALUES (1, NULL), (1, NULL), (1, 100), (0, NULL), (0, 200), (NULL, NULL);",
+    ).is_ok(),
+    "seed mixed sessions",
+  )
+  let _ = d2.close()
+  rt_must(count_running_turns(mixed_db) == Ok(2L), "mixed rows count exactly 2")
+
+  // 5. Missing sessions table returns Err without creating sidecar files.
+  let no_table_db = dir + "/notable.db"
+  let d3 = match sqlite_ffi::Db::open(no_table_db, sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => panic("open notable db: " + e.message)
+  }
+  rt_must(d3.exec("CREATE TABLE other (id INTEGER)").is_ok(), "create other table")
+  let _ = d3.close()
+  rt_must(count_running_turns(no_table_db).is_err(), "missing sessions table rejected")
+  rt_must(station_sys::lstat_raw_err(no_table_db + "-wal") == Err(-2), "no wal created for notable db")
+
+  // 6. Corrupt file returns Err without creating sidecar files or changing size.
+  let corrupt_db = dir + "/corrupt.db"
+  let corrupt_bytes = "not a sqlite database".to_bytes()
+  rt_must(station_sys::write_file_atomic(corrupt_db, corrupt_bytes), "write corrupt db")
+  rt_must(count_running_turns(corrupt_db).is_err(), "corrupt db rejected")
+  rt_must(station_sys::lstat_raw_err(corrupt_db + "-wal") == Err(-2), "no wal created for corrupt db")
+  rt_must(station_sys::lstat_raw_err(corrupt_db + "-shm") == Err(-2), "no shm created for corrupt db")
+  match station_sys::lstat_raw_err(corrupt_db) {
+    Ok(raw) => rt_must(raw.starts_with("file|" + corrupt_bytes.length().to_string() + "|"), "corrupt db unchanged")
+    Err(_) => panic("corrupt db disappeared")
+  }
+
+  // 7. CLI argument validation and exit codes.
+  rt_must(run_internal_running_turns(w, ["stillfail-station-pion", "--internal-running-turns"]) == 2, "missing arg exits 2")
+  rt_must(run_internal_running_turns(w, ["stillfail-station-pion", "--internal-running-turns", ""]) == 2, "empty arg exits 2")
+  rt_must(run_internal_running_turns(w, ["stillfail-station-pion", "--internal-running-turns", mixed_db, "extra"]) == 2, "extra arg exits 2")
+  rt_must(run_internal_running_turns(w, ["stillfail-station-pion", "--internal-running-turns", missing_db]) == 0, "missing db exits 0")
+  rt_must(run_internal_running_turns(w, ["stillfail-station-pion", "--internal-running-turns", mixed_db]) == 0, "mixed db exits 0")
+  rt_must(run_internal_running_turns(w, ["stillfail-station-pion", "--internal-running-turns", corrupt_db]) == 1, "corrupt db exits 1")
+
+  let _ = station_sys::unlink(empty_db)
+  let _ = station_sys::unlink(mixed_db)
+  let _ = station_sys::unlink(no_table_db)
+  let _ = station_sys::unlink(corrupt_db)
+  let _ = station_sys::rmdir(dir)
+}

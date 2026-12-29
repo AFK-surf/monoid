@@ -40267,6 +40267,182 @@
           "fairShare": null
         }
       }
+    },
+    {
+      "name": "turn-compiled-default-tie-breaks-by-active-sessions",
+      "fn": "decide",
+      "input": {
+        "policy": {
+          "version": 1,
+          "mode": "enforce",
+          "rules": [
+            {
+              "id": "default:turn",
+              "match": {
+                "kind": [
+                  "turn_account_route"
+                ]
+              },
+              "tiers": [
+                {
+                  "name": "route"
+                }
+              ],
+              "scorers": [
+                {
+                  "name": "prefer_prepaid_over_metered",
+                  "weight": 200
+                },
+                {
+                  "name": "account_locality",
+                  "weight": 50
+                },
+                {
+                  "name": "quota_urgency_pace",
+                  "weight": 40
+                },
+                {
+                  "name": "api_key_priority",
+                  "weight": 10
+                }
+              ],
+              "spilloverOn": [
+                "any"
+              ],
+              "strictMeteredPriority": true
+            }
+          ]
+        },
+        "world": {
+          "targets": [
+            {
+              "id": "node-a",
+              "kind": "station",
+              "wakeState": "hot",
+              "runtimes": [
+                "claude"
+              ]
+            }
+          ],
+          "accounts": [
+            {
+              "id": "pool-acct-a",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "node-b",
+              "shareScope": "all",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 12,
+                "maxConcurrentSessions": 15,
+                "hostReachable": true,
+                "paceWeight": 1.05,
+                "shortWindowPercent": 60
+              }
+            },
+            {
+              "id": "pool-acct-b",
+              "runtime": "claude",
+              "billing": "prepaid",
+              "hostStationId": "node-b",
+              "shareScope": "all",
+              "health": {
+                "circuit": "closed",
+                "globalActiveSessions": 0,
+                "maxConcurrentSessions": 15,
+                "hostReachable": true,
+                "paceWeight": 3.5,
+                "shortWindowPercent": 5
+              }
+            }
+          ]
+        },
+        "request": {
+          "kind": "turn_account_route",
+          "stationId": "node-a",
+          "runtime": "claude",
+          "reason": "repick"
+        },
+        "nowMs": 1796600000000
+      },
+      "assert": [
+        {
+          "path": "trace.matchedRuleId",
+          "eq": "default:turn"
+        },
+        {
+          "path": "decision.selected.accountId",
+          "eq": "pool-acct-b"
+        }
+      ],
+      "expect": {
+        "ok": true,
+        "decision": {
+          "action": "admit_now",
+          "selected": {
+            "targetId": "node-a",
+            "accountId": "pool-acct-b",
+            "tier": "route",
+            "keptCurrent": false,
+            "needsWakeup": false,
+            "assignedCpus": 0
+          },
+          "candidates": [
+            {
+              "targetId": "node-a",
+              "accountId": "pool-acct-b",
+              "tier": "route",
+              "score": 240
+            },
+            {
+              "targetId": "node-a",
+              "accountId": "pool-acct-a",
+              "tier": "route",
+              "score": 240
+            }
+          ],
+          "why": null
+        },
+        "trace": {
+          "matchedRuleId": "default:turn",
+          "mode": "enforce",
+          "evaluatedTiers": [
+            {
+              "name": "route",
+              "outcome": "matched"
+            }
+          ],
+          "filteredOut": [],
+          "filteredOutTruncated": false,
+          "scored": [
+            {
+              "targetId": "node-a",
+              "accountId": "pool-acct-b",
+              "tier": "route",
+              "totalScore": 240,
+              "breakdown": {
+                "prefer_prepaid_over_metered": 200,
+                "account_locality": 0,
+                "quota_urgency_pace": 40,
+                "api_key_priority": 0
+              }
+            },
+            {
+              "targetId": "node-a",
+              "accountId": "pool-acct-a",
+              "tier": "route",
+              "totalScore": 240,
+              "breakdown": {
+                "prefer_prepaid_over_metered": 200,
+                "account_locality": 0,
+                "quota_urgency_pace": 40,
+                "api_key_priority": 0
+              }
+            }
+          ],
+          "fairShare": null
+        }
+      }
     }
   ]
 }

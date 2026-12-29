@@ -241,7 +241,7 @@ fn case_ask_one(src : sfbase::Source, station : String, screen : String, panels 
     }
   }
   let params = ({ let pairs = [("station", codec::Json::String(station)), ("screen", codec::Json::String(screen)), ("panel", codec::Json::Number(panel.to_double(), Option::None)), ("turn", codec::Json::Number(turn.to_double(), Option::None))]; collections::ordered_map_from_array(pairs) })
-  (src.call)("screen.chrome", codec::Json::Object(params), fn(r) {
+  let answered = fn(r : Result[codec::Json, codec::Json]) {
     if sfbase::workspace_is_revoked(ws) || screen_principal_for(station) != expected_principal {
       release_asked(true)
       return
@@ -287,7 +287,8 @@ fn case_ask_one(src : sfbase::Source, station : String, screen : String, panels 
         }
       }
     }
-  })
+  }
+  device_asks(fn() { (src.call)("screen.chrome", codec::Json::Object(params), answered) })
 }
 
 ///|

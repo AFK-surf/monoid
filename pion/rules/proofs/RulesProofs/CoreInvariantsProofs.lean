@@ -6,9 +6,9 @@ extracted directly from `pion/client-core/packages/views/src/{auth_view,vault_cr
 2. `vault_allows_scope` (vault grant duration cap `once <= hour <= chat`)
 3. `merge_ranges` & `missing_ranges` (half-open byte range coalescing & exact set difference)
 -/
-import Views.Funs
+import Models.Views
 import RulesProofs.Common
-open Aeneas Aeneas.Std Result ControlFlow Pion WP
+open Aeneas Aeneas.Std Result ControlFlow Pion «WP»
 
 set_option maxRecDepth 10000
 
@@ -1016,7 +1016,7 @@ theorem merge_loop3_body_spec (n : Std.I32) (valid : Pion.Array views.ByteRange)
       · intro r hr
         rcases mem_of_mem_set hr with h | rfl
         · exact hout_val r h
-        · unfold ValidRange; dsimp only; unfold ValidRange at hlast_v; omega
+        · unfold ValidRange; dsimp only; unfold ValidRange at hlast_v; dsimp only [views.ByteRange.mk, Pt.views.ByteRange.start] at *; omega
       · intro p q hp hq hpq
         have hne_p : out.val.length - 1 ≠ p := by simp at hq; omega
         simp only [List.getElem_set_ne hne_p]
@@ -1059,7 +1059,7 @@ theorem merge_loop3_body_spec (n : Std.I32) (valid : Pion.Array views.ByteRange)
               · have hmem := List.getElem_mem (l := out.val.set (out.val.length - 1) (views.ByteRange.mk last.start next_end)) (n := out.val.length - 1) (by simp only [List.length_set]; omega)
                 rwa [List.getElem_set_self (by simp only [List.length_set]; omega)] at hmem
               · rw [← hlast_eq] at hxr
-                unfold InRange at hxr ⊢; dsimp only; omega
+                unfold InRange at hxr ⊢; dsimp only [views.ByteRange.mk, Pt.views.ByteRange.start] at *; omega
             · refine ⟨out.val[idx]'hidx, ?_, hxr⟩
               have hne : out.val.length - 1 ≠ idx := by omega
               have hmem := List.getElem_mem (l := out.val.set (out.val.length - 1) (views.ByteRange.mk last.start next_end)) (n := idx) (by simp only [List.length_set]; omega)
@@ -1070,7 +1070,7 @@ theorem merge_loop3_body_spec (n : Std.I32) (valid : Pion.Array views.ByteRange)
             refine ⟨views.ByteRange.mk last.start next_end, ?_, ?_⟩
             · have hmem := List.getElem_mem (l := out.val.set (out.val.length - 1) (views.ByteRange.mk last.start next_end)) (n := out.val.length - 1) (by simp only [List.length_set]; omega)
               rwa [List.getElem_set_self (by simp only [List.length_set]; omega)] at hmem
-            · unfold InRange at hxk ⊢; dsimp only; omega
+            · unfold InRange at hxk ⊢; dsimp only [views.ByteRange.mk, Pt.views.ByteRange.start] at *; omega
     · have hgt' : last.«end».val < cur.start.val := by
         have : ¬ cur.start.val ≤ last.«end».val := hov
         omega
@@ -1409,15 +1409,15 @@ theorem missing_loop0_body_spec (n : Std.I32) (merged : Pion.Array views.ByteRan
             · rintro ⟨r, hr | rfl, hxr⟩
               · obtain ⟨h1, h2, h3, h4⟩ := (hcov x).mp ⟨r, hr, hxr⟩
                 exact ⟨h1, by omega, h3, h4⟩
-              · unfold InRange at hxr; dsimp only at hxr
-                unfold ValidRange at hc_v
+              · unfold InRange at hxr; unfold ValidRange at hc_v
+                dsimp only [views.ByteRange.mk, Pt.views.ByteRange.start] at *
                 exact ⟨by omega, by omega, by omega, hnone_between x hxr.1 hxr.2⟩
             · intro ⟨h1, h2, h3, h4⟩
               by_cases hxc : x < cursor.val
               · obtain ⟨r, hr, hxr⟩ := (hcov x).mpr ⟨h1, hxc, h3, h4⟩
                 exact ⟨r, Or.inl hr, hxr⟩
               · by_cases hxcs : x < c.start.val
-                · exact ⟨views.ByteRange.mk cursor c.start, Or.inr rfl, by unfold InRange; dsimp only; omega⟩
+                · exact ⟨views.ByteRange.mk cursor c.start, Or.inr rfl, by unfold InRange; dsimp only [views.ByteRange.mk, Pt.views.ByteRange.start] at *; omega⟩
                 · exfalso
                   exact h4 ⟨c, List.getElem_mem (by omega), ⟨by omega, h2⟩⟩
         · have hcs_le' : c.start.val ≤ cursor.val := by
@@ -1540,13 +1540,13 @@ theorem missing_ranges_spec (want : views.ByteRange) (covered : Pion.Array views
         · rintro ⟨r, hr | rfl, hxr⟩
           · obtain ⟨h1, _, h3, h4⟩ := (ho1_cov x).mp ⟨r, hr, hxr⟩
             exact ⟨⟨h1, h3⟩, h4⟩
-          · unfold InRange at hxr; dsimp only at hxr
-            exact ⟨⟨by omega, hxr.2⟩, ho1_tail x hxr.1 hxr.2⟩
+          · unfold InRange at hxr; dsimp only [views.ByteRange.mk, Pt.views.ByteRange.start] at *
+            exact ⟨⟨by dsimp only [Pt.views.ByteRange.start]; omega, hxr.2⟩, ho1_tail x hxr.1 hxr.2⟩
         · intro ⟨⟨h1, h2⟩, h3⟩
           by_cases hxc : x < cursor1.val
           · obtain ⟨r, hr, hxr⟩ := (ho1_cov x).mpr ⟨h1, hxc, h2, h3⟩
             exact ⟨r, Or.inl hr, hxr⟩
-          · exact ⟨views.ByteRange.mk cursor1 want.«end», Or.inr rfl, by unfold InRange; dsimp only; omega⟩
+          · exact ⟨views.ByteRange.mk cursor1 want.«end», Or.inr rfl, by unfold InRange; dsimp only [views.ByteRange.mk, Pt.views.ByteRange.start] at *; omega⟩
       refine ⟨hfinal_val, ?_, ?_, hno_ov _ hfinal_val hfinal_cov, hfinal_cov⟩
       · intro p q hp hq hpq
         simp only [Pion.Array.push] at hp hq ⊢

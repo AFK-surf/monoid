@@ -15,7 +15,8 @@ pub let LOCAL_PERSON : String = "local"
 
 pub fn local_viewer() -> Viewer {
   Viewer::{
-    managed_by_org: false, org_mode: "", sub: LOCAL_PERSON, email: LOCAL_PERSON, name: "", role: "owner",
+    managed_by_org: false, org_mode: "",
+    no_download: false, sub: LOCAL_PERSON, email: LOCAL_PERSON, name: "", role: "owner",
     workspace: LOCAL_WORKSPACE, device: "", home: false, lock_base: None, lock_proof: None,
   }
 }
@@ -112,6 +113,7 @@ fn local_whole(reply : LocalReply, status : Int, kind : String, body : String, v
   if version != "" {
     base_codec::json_obj_set(headers, "stillfail-idempotent", base_codec::json_str("1"))
     base_codec::json_obj_set(headers, "stillfail-build", base_codec::json_str(version))
+    base_codec::json_obj_set(headers, "stillfail-inline-agy", base_codec::json_str("1"))
   }
   let _ = reply.notes.send(LocalNote::Head(status, base_codec::json_stringify(base_codec::json_obj(headers)), true))
   if body.length() > 0 { let _ = reply.notes.send(LocalNote::Part(body)) }

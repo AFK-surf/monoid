@@ -119,6 +119,7 @@ pub fn update_key_node(parent : view::View, tips : TipLayer, side : Double, mark
     let key : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     headless::button(o, label, fn(_) { press() }, disabled=busy, fn(k, b) {
       key.v = Some(k)
+      hand_since_rest_node(k, busy)
       k
       .width(.Is(Some(side)), loc="src/controls/side_rows_node.pion@ui")
       .height(.Is(Some(side)), loc="src/controls/side_rows_node.pion@ui")

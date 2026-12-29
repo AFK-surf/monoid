@@ -154,11 +154,11 @@ test "afresh: a turn begun by a notice or a letter, with no thread of its own, g
   let dir = scratch("afresh-thread")
   let (engine, db) = clear_engine(dir)
   let key = "chat:c1"
-  debug_assert(afresh_thread(db, key, 7L) == 7L, "its own thread first")
-  debug_assert(afresh_thread(db, key, 0L) == 5L, "else its home: " + afresh_thread(db, key, 0L).to_string())
+  debug_assert(go_on_thread(db, key, 7L) is Ok(Some(7L)), "its own thread first")
+  debug_assert(go_on_thread(db, key, 0L) is Ok(Some(5L)), "else its home")
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('t-n',?1,'input',100,5)", [base_codec::json_str(key)]).is_ok(), "a turn in it")
-  debug_assert(afresh_thread(db, key, 0L) == 5L, "its last turn's thread")
-  debug_assert(afresh_thread(db, "chat:none", 0L) == 0L, "none where it has none")
+  debug_assert(go_on_thread(db, key, 0L) is Ok(Some(5L)), "its last turn's thread")
+  debug_assert(go_on_thread(db, "chat:none", 0L) is Ok(None), "none where it has none")
   engine.close()
 }
 

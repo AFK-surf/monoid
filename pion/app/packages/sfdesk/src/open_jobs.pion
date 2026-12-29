@@ -491,7 +491,7 @@ fn open_jobs_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, c
       // (its chevron on its words' one line, across its middle)
       k.box(fn(m) {
         sf::style_node(m, fn() { open_jobs_fold_mark() }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
-        m.height(.By(fn() { Some(sf::node_sp(m, ui::tree_theme().text_size(.Meta).1)) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
+        m.height(.By(fn() { Some(sf::node_line(m, ui::tree_theme().text_size(.Meta))) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
         sf::icon_node(m, "chevron-right", open_jobs_chevron, .By(fn() { sf::theme().p.muted }), name_now=fn() {
           if open() {
             "chevron-down"
@@ -570,7 +570,7 @@ fn open_job_node(parent : view::View, src : sfbase::Source, w : sfbase::Workspac
       // (the hover grey while the pointer is on it, its stop too, where it leads somewhere)
       sf::hover_ground_node(b, lit=Some(fn() { leads() && sf::lit_in_node(o) }))
       // (its dot and its stop on its name's line, as tall as that line is drawn, never across the middle of its two)
-      let name_line = fn() { sf::node_sp(b, ui::tree_theme().text_size(.Ui).1) }
+      let name_line = fn() { sf::node_line(b, ui::tree_theme().text_size(.Ui)) }
       b.box(fn(m) {
         sf::style_node(m, fn() { if alone { open_job_mark() } else { open_job_mark_start() } }, in_row=true, loc="src/sfdesk/open_jobs.pion@stillfail")
         m.height(.By(fn() { Some(name_line()) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
@@ -778,7 +778,7 @@ fn open_chat_head_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
       sf::hover_ground_node(b, lit=Some(fn() { sf::lit_in_node(b) }))
     }
     b.says(.By(fn() { Some(view::said(if alone() { .Heading } else { .Link }, label=chat().title)) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
-    let line = fn() { sf::node_sp(b, ui::tree_theme().text_size(.Ui).1) }
+    let line = fn() { sf::node_line(b, ui::tree_theme().text_size(.Ui)) }
     let end = fn() -> OpenChatEnd {
       if !ready() || !sfpages::job_chat_stops_all(chat()) {
         .Said
@@ -890,12 +890,12 @@ fn open_job_alone_node(parent : view::View, src : sfbase::Source, w : sfbase::Wo
       // (its dot where its chat's title starts: one of the chat over it; a row of one line as tall as its chat's head,
       // its stop pressed in all of it)
       b.padding(.By(fn() {
-        let py = sf::dmax(ui::Space::S1.px(), open_chat_head_h() / 2.0 - sf::node_sp(b, ui::tree_theme().text_size(.Ui).1) / 2.0)
+        let py = sf::dmax(ui::Space::S1.px(), open_chat_head_h() / 2.0 - sf::node_line(b, ui::tree_theme().text_size(.Ui)) / 2.0)
         (open_jobs_words_in(), py, ui::Space::S3.px(), py)
       }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       b.says(.By(fn() { Some(view::said(if leads() { .Link } else { .Group }, label=sfpages::job_said_as(job()))) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
       sf::hover_ground_node(b, lit=Some(fn() { leads() && sf::lit_in_node(o) }))
-      let name_line = fn() { sf::node_sp(b, ui::tree_theme().text_size(.Ui).1) }
+      let name_line = fn() { sf::node_line(b, ui::tree_theme().text_size(.Ui)) }
       let end = fn() -> OpenJobEnd {
         if ui::pointing() is .Finger {
           if sfpages::job_kind_of(job()) == "schedule" { .Stop } else { .Both }
@@ -994,7 +994,11 @@ fn open_jobs_all_node(parent : view::View, src : sfbase::Source, w : sfbase::Wor
     // already keeps it in by past their column, panel_corner_foot's)
     row.padding(.By(fn() {
       let px = ui::Space::S3.px() - (sf::panel_foot_inset() - sf::panel_pad)
-      (px, ui::Space::S1_5.px(), px, ui::Space::S1_5.px())
+      // (a capsule as high as it is designed while its words' line leaves room for that: at larger words the room over
+      // and under them gives way first)
+      let line = sf::node_line(row, ui::tree_theme().text_size(.Ui))
+      let py = sf::dmax(0.0, sf::dmin(ui::Space::S1_5.px(), (sf::theme().items.least - line) / 2.0))
+      (px, py, px, py)
     }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
     row.width_share(.Is(1.0), loc="src/sfdesk/open_jobs.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfdesk/open_jobs.pion@stillfail") |> ignore
     sf::concentric_radius_node(row, fn() { if sf::in_small_panel_node(row) { sf::row_corner } else { sf::quiet_row_corner } }, loc="src/sfdesk/open_jobs.pion@stillfail")

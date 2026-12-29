@@ -565,7 +565,7 @@ export class DirectoryStations {
     const now = this.#db.memberships(station);
     if (now.length === 0) {
       // (an org's station stays in its inventory, in no workspace)
-      if (!this.#db.enterprise.deleteUnattachedStation(station, this.#db)) this.#host.disconnect(station);
+      this.#detachUnattached(station);
     } else {
       // Until it hears it, it takes that workspace's members still.
       this.#host.sendState(station, true);
@@ -591,7 +591,7 @@ export class DirectoryStations {
   left(station: string, home: string): void {
     const now = this.#db.memberships(station);
     if (now.length === 0) {
-      if (!this.#db.enterprise.deleteUnattachedStation(station, this.#db)) this.#host.disconnect(station);
+      this.#detachUnattached(station);
       return;
     }
     const promoted = now[0] !== home ? now[0]! : null;
@@ -601,6 +601,14 @@ export class DirectoryStations {
     }
     // Until it hears it, it takes that workspace's members still.
     this.#host.sendState(station, true);
+  }
+
+  #detachUnattached(station: string): void {
+    if (this.#db.enterprise.deleteUnattachedStation(station, this.#db)) {
+      this.#host.deliver("station", station, { clearScheduleDueThrough: this.#db.invalidateStationSchedules(station) }, { urgent: true, always: true });
+    } else {
+      this.#host.disconnect(station);
+    }
   }
 
   /** Whether a station is enrolled (in some workspace). */
@@ -681,6 +689,18 @@ export class DirectoryStations {
       this.#host.deliver("station", station, { frames: [frame] }, { urgent: true });
       for (const ws of this.#host.presence(station)) sendIfOpen(ws, frame);
     }
+  }
+
+  /**
+   * The second a credential decided now is issued in, by this object's clock, as the revocations' are. Its Worker signs it
+   * later and by another clock: dated there, one decided just before its person was taken out could come out issued after
+   * it, and let them in for the 30 days it lasts. In the very second of a revocation stations would refuse it (`at`
+   * covers that second whole), so none is given then: the device asks again and is given one of the next second.
+   */
+  credentialIssuedAt(sub: string, workspace: string): number {
+    const now = nowSeconds();
+    if (this.#db.one("SELECT 1 AS x FROM revocations WHERE workspace = ? AND kind = 'sub' AND id = ? AND at >= ?", workspace, sub, now)) fail(503, "credential_cooldown");
+    return now;
   }
 
   /** Sessions signed out (all of an account's with none named): their credentials go, in every workspace of the account. */
@@ -839,10 +859,12 @@ export class DirectoryStations {
    * (lowercased) the registrations of the workspace's members signed in with it. When `includeManagers` is true, also
    * returns push registrations of workspace owners and admins. Null for a station not in it.
    */
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false, dueGen?: number): { workspace: string; stationName?: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
     const memberships = this.#db.memberships(station);
     const workspace = wanted ?? memberships[0];
     if (!workspace || !memberships.includes(workspace)) return null;
+    // The durable cutoff fences old sockets even if their detach delivery is still retrying.
+    if (dueGen !== undefined && this.#db.stationScheduleEpoch(station, dueGen) === null) return null;
     const registration = pushRegistration;
     const devices: Record<string, PushRegistration[]> = {};
     if (emails.length > 0) this.#db.lowerEmails();
@@ -923,9 +945,13 @@ export class DirectoryStations {
       ...Object.values(normalDevices),
       ...(normalManagers ? [normalManagers] : []),
     ]);
+    const stationName = includeManagers
+      ? this.#db.one("SELECT name FROM station_members WHERE workspace = ? AND station = ?", workspace, station)?.name
+      : undefined;
     return {
       workspace,
       devices,
+      ...(typeof stationName === "string" && stationName.trim() ? { stationName } : {}),
       ...(includeManagers ? { managers } : {}),
       ...(moved.length ? { moved } : {}),
       ...(Object.keys(normalDevices).length ? { normalDevices } : {}),

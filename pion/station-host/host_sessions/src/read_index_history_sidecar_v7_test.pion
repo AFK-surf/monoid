@@ -1,0 +1,499 @@
+// Regression tests for append-safe history sidecar reads and writes:
+// 1. Production rhs_run_search (trust_append_only=true) on >4 MiB appended plain .jsonl reads only
+//    8 KiB anchors + appended tail (+ matched block) with zero fallback and zero collectBytes.
+// 2. trust_append_only=true rejects head/tail anchor mutation, truncation, and inode swap with
+//    Stale fallback and 0-FN parity.
+// 3. Read-side Phase 1 -> Phase 2 concurrent append succeeds without Fallback("file_changed")
+//    under trust_append_only=true, while truncate and inode swap still fail closed.
+// 4. Write-side concurrent append during cold build and incremental delta index commits built
+//    blocks with observed_size < post_size and trust_level == 1, preserving recall across old
+//    blocks and the newly appended tail via Appended (not Exact).
+// 5. Write-side >=4 MiB unstable (eff_wall - mtime < 2s) active file indexes and commits with
+//    trust_level == 1 under trust_append_only=true, while <4 MiB unstable files and <4 MiB
+//    unstable delta tails still return SkippedRacy.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "ioerr"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+fn rhsv7_num_field(hs_opt : Option[base_codec::Json], key : String) -> Int64 {
+  match hs_opt {
+    Some(obj) => {
+      match base_codec::json_get(obj, key) {
+        Some(base_codec::Json::Num(d, _)) => d.to_int64()
+        Some(v) => panic("expected numeric histStats." + key + ", got " + base_codec::json_stringify(v))
+        None => panic("missing histStats." + key)
+      }
+    }
+    None => panic("missing histStats")
+  }
+}
+
+fn rhsv7_read_file_meta(db_path : String, fpath : String) -> (Int64, Int64, Int64, Int, Int) {
+  let db = match sql_db::Db::attach_isolated(db_path, wait_ms=200) {
+    Ok(d) => d
+    Err(e) => panic("open sidecar db: " + e.message)
+  }
+  let mut found = false
+  let mut indexed_sz = 0L
+  let mut observed_sz = 0L
+  let mut entries = 0L
+  let mut trust = -1
+  let mut status = -1
+  let _ = db.each_row_args(
+    "SELECT indexed_size, observed_size, total_entries, trust_level, status FROM files WHERE path = ?1 AND status = 0 LIMIT 1",
+    [sql_db::SqlArg::Str(fpath)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      found = true
+      indexed_sz = cur.i64(0, 0L)
+      observed_sz = cur.i64(1, 0L)
+      entries = cur.i64(2, 0L)
+      trust = cur.i64(3, -1L).to_int()
+      status = cur.i64(4, -1L).to_int()
+    },
+  )
+  db.close()
+  debug_assert(found, "live file row missing for " + fpath)
+  (indexed_sz, observed_sz, entries, trust, status)
+}
+
+fn rhsv7_make_large_plain(fpath : String, head_line : String, mid_idx : Int, mid_line : String, pad_line : String, count : Int) -> (Int64, Int64) {
+  let sb = StringBuilder::new()
+  for i in 0..<count {
+    if i == 0 {
+      sb.write_string(head_line)
+    } else if i == mid_idx {
+      sb.write_string(mid_line)
+    } else {
+      sb.write_string(pad_line)
+    }
+  }
+  rhs_write(fpath, sb.to_string())
+  let sz = match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
+  let mid_off = (head_line.length() + (mid_idx - 1) * pad_line.length()).to_int64()
+  (sz, mid_off)
+}
+
+test "history_sidecar_v7: prod rhs_run_search >4MiB append uses anchors only and rejects tamper/trunc/swap" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v7-prod-search")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  debug_assert(station_sys::mkdir_p(dir + "/prof/projects/-w-s"), "mkdir prof")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+
+  let fpath = dir + "/prof/projects/-w-s/bigv7.jsonl"
+  let pad_line = rhs_make_line("2026-10-18T08:00:00Z", "ordinary padding line 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  let head_a = rhs_make_line("2026-10-18T08:00:00Z", "head marker V7_HEAD_ALPHA_01 0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+  let head_b = rhs_make_line("2026-10-18T08:00:00Z", "head marker V7_HEAD_GAMMA_01 0123456789abcdef0123456789abcdef0123456789abcdef0123456789")
+  let mid_a = rhs_make_line("2026-10-18T08:00:01Z", "mid marker V7_MID_ALPHA_01 0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab")
+  let tail_anchor_a = rhs_make_line("2026-10-18T08:00:02Z", "end marker V7_END_ALPHA_01 0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab")
+  let tail_anchor_b = rhs_make_line("2026-10-18T08:00:02Z", "end marker V7_END_GAMMA_01 0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab")
+  debug_assert(head_a.length() == head_b.length() && tail_anchor_a.length() == tail_anchor_b.length(), "anchor line lens match")
+
+  let sb = StringBuilder::new()
+  for i in 0..<28000 {
+    if i == 0 {
+      sb.write_string(head_a)
+    } else if i == 2000 {
+      sb.write_string(mid_a)
+    } else if i == 27999 {
+      sb.write_string(tail_anchor_a)
+    } else {
+      sb.write_string(pad_line)
+    }
+  }
+  rhs_write(fpath, sb.to_string())
+  let sz0 = match sql_db::file_stat_of(fpath) { Some(s) => s.1; None => 0L }
+  debug_assert(sz0 > 4194304L, "bigv7.jsonl > 4 MiB")
+  let end_anchor_off = sz0 - tail_anchor_a.length().to_int64()
+
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'bigv7','W');").is_ok(),
+    "seed s1",
+  )
+  let tail_line = rhs_make_line("2026-10-18T08:05:00Z", "tail marker V7_TAIL_BETA_02")
+  let tail_len = tail_line.length().to_int64()
+
+  // Capture baseline hits before sidecar exists.
+  let (base_mid_raw, base_mid_st, _) = rhs_run_search(db, dir, "V7_MID_ALPHA_01", None, wall, w)
+  debug_assert(base_mid_st != "ok", "baseline runs without sidecar")
+  let base_mid_hits = rhs_extract_history_hits(base_mid_raw)
+  debug_assert(base_mid_hits.length() == 1, "baseline mid hit")
+
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
+
+  // Append tail in-place and search via production rhs_run_search (trust_append_only=true).
+  rhs_append_inplace(client, fpath, tail_line)
+  let (base_tail_raw, _, _) = rhs_run_search(db, dir, "V7_TAIL_BETA_02", None, wall, w)
+  let base_tail_hits = rhs_extract_history_hits(base_tail_raw)
+  debug_assert(base_tail_hits.length() == 1, "baseline tail hit")
+
+  let rc = host_upkeep::SearchReadConn::new()
+  // Tail hit: 8 KiB anchors + tail_len, zero fallback, zero collectBytes.
+  let (t_raw, t_st, t_hs) = rhs_run_search(db, dir, "V7_TAIL_BETA_02", Some(rc), wall, w)
+  debug_assert(t_st == "ok", "tail search ok, got " + t_st)
+  debug_assert(rhsv7_num_field(t_hs, "hsFallback") == 0L, "tail hsFallback == 0")
+  debug_assert(rhsv7_num_field(t_hs, "collectBytes") == 0L, "tail collectBytes == 0")
+  let t_src = rhsv7_num_field(t_hs, "hsSrcBytes")
+  debug_assert(t_src <= 16384L + tail_len, "tail hsSrcBytes <= 16 KiB + tail_len, got " + t_src.to_string())
+  debug_assert(rhs_extract_history_hits(t_raw) == base_tail_hits, "tail hits match baseline")
+
+  // Rare miss: 8 KiB anchors + tail_len, zero fallback, zero collectBytes.
+  let (m0_raw, m0_st, m0_hs) = rhs_run_search(db, dir, "V7_DEFINITELY_ABSENT_999", Some(rc), wall, w)
+  debug_assert(m0_st == "ok", "miss search ok")
+  debug_assert(rhsv7_num_field(m0_hs, "hsFallback") == 0L, "miss hsFallback == 0")
+  debug_assert(rhsv7_num_field(m0_hs, "collectBytes") == 0L, "miss collectBytes == 0")
+  let m0_src = rhsv7_num_field(m0_hs, "hsSrcBytes")
+  debug_assert(m0_src <= 16384L + tail_len, "miss hsSrcBytes <= 16 KiB + tail_len, got " + m0_src.to_string())
+  debug_assert(rhs_extract_history_hits(m0_raw).length() == 0, "miss returns 0 hits")
+
+  // Mid block hit: 8 KiB anchors + tail_len + single block (<= 16 KiB + tail_len for ~160B lines), 0 fallback, 0 collectBytes.
+  let (mid_raw, mid_st, mid_hs) = rhs_run_search(db, dir, "V7_MID_ALPHA_01", Some(rc), wall, w)
+  debug_assert(mid_st == "ok", "mid search ok")
+  debug_assert(rhsv7_num_field(mid_hs, "hsFallback") == 0L, "mid hsFallback == 0")
+  debug_assert(rhsv7_num_field(mid_hs, "collectBytes") == 0L, "mid collectBytes == 0")
+  let mid_src = rhsv7_num_field(mid_hs, "hsSrcBytes")
+  debug_assert(mid_src <= 16384L + tail_len, "mid hsSrcBytes <= 16 KiB + tail_len, got " + mid_src.to_string())
+  debug_assert(rhs_extract_history_hits(mid_raw) == base_mid_hits, "mid hits match baseline")
+
+  // 2a. Mutate last 4 KiB before indexed_size -> Stale fallback and 0-FN parity.
+  rhsl_write_at_inplace(client, fpath, end_anchor_off, tail_anchor_b)
+  let (ea_raw, ea_st, ea_hs) = rhs_run_search(db, dir, "V7_END_GAMMA_01", Some(rc), wall, w)
+  debug_assert(ea_st == "ok" && rhsv7_num_field(ea_hs, "hsFallback") == 1L, "tail anchor mutation falls back")
+  debug_assert(rhs_extract_history_hits(ea_raw).length() == 1, "tail anchor mutation finds new token")
+
+  // 2b. Mutate head 4 KiB -> Stale fallback and 0-FN parity.
+  rhsl_write_at_inplace(client, fpath, 0L, head_b)
+  let (ha_raw, ha_st, ha_hs) = rhs_run_search(db, dir, "V7_HEAD_GAMMA_01", Some(rc), wall, w)
+  debug_assert(ha_st == "ok" && rhsv7_num_field(ha_hs, "hsFallback") == 1L, "head anchor mutation falls back")
+  debug_assert(rhs_extract_history_hits(ha_raw).length() == 1, "head anchor mutation finds new token")
+
+  // 2c. In-place truncate below indexed_size -> Stale fallback and 0-FN parity.
+  debug_assert(station_sys::truncate_in_place(fpath, head_b.length().to_int64()), "truncate in place")
+  let (tr_raw, tr_st, tr_hs) = rhs_run_search(db, dir, "V7_HEAD_GAMMA_01", Some(rc), wall, w)
+  debug_assert(tr_st == "ok" && rhsv7_num_field(tr_hs, "hsFallback") == 1L, "truncate falls back")
+  debug_assert(rhs_extract_history_hits(tr_raw).length() == 1, "truncate preserves live head hit")
+
+  // 2d. Inode swap (atomic replace) -> Stale fallback and 0-FN parity.
+  let swapped = rhs_make_line("2026-10-18T08:06:00Z", "swap marker V7_SWAPPED_INODE_01")
+  rhs_write(fpath, swapped)
+  let (sw_raw, sw_st, sw_hs) = rhs_run_search(db, dir, "V7_SWAPPED_INODE_01", Some(rc), wall, w)
+  debug_assert(sw_st == "ok" && rhsv7_num_field(sw_hs, "hsFallback") == 1L, "inode swap falls back")
+  debug_assert(rhs_extract_history_hits(sw_raw).length() == 1, "inode swap finds replacement hit")
+
+  rc.close()
+  b.stop()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v7: read-side Phase 1 to Phase 2 concurrent append succeeds while trunc/swap reject" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v7-read-race")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  debug_assert(station_sys::mkdir_p(dir + "/prof/projects/-w-s"), "mkdir prof")
+  rhs_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"}]}")
+
+  let fpath = dir + "/prof/projects/-w-s/race_r.jsonl"
+  let base_line = rhs_make_line("2026-10-18T08:00:00Z", "read race base V7_RR_BASE_01")
+  rhs_write(fpath, base_line)
+  let (db_path, db) = rhs_open_db(dir)
+  debug_assert(
+    db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) VALUES('s1','ember','t','claude','cc','/w/s','tok1',1,10,'race_r','W');").is_ok(),
+    "seed s1",
+  )
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+
+  let rd = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(dir, 1L), wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open_fast: " + e)
+  }
+  let fb_cnt = [0]
+  let fb_fn = fn(_fp : String, _rt : String, _b : Int, _wt : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    fb_cnt[0] = fb_cnt[0] + 1
+    Ok((0L, []))
+  }
+
+  // Case A: concurrent append between Phase 1 close and Phase 2 reopen succeeds under trust_append_only=true.
+  let opens_a = [0]
+  let race_line = rhs_make_line("2026-10-18T08:01:00Z", "read race appended V7_RR_APPEND_02")
+  match rd.collect_session_with_fallback(
+    w, [(fpath, "claude")], ["v7_rr_base_01"], 10, fb_fn, trust_append_only=true, wall_ms=wall,
+    open_file=Some(fn(w2 : World, p : String) -> Result[fs::File, ioerr::IoError] {
+      opens_a[0] = opens_a[0] + 1
+      if opens_a[0] == 2 {
+        rhs_append_inplace(client, p, race_line)
+      }
+      fs::open_read(w2, p)
+    }),
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, cst) => {
+      debug_assert(opens_a[0] == 2, "Phase 2 reopened")
+      debug_assert(hs.length() == 1 && cst.files_fallback == 0 && fb_cnt[0] == 0, "concurrent append succeeds with 0 fallback")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unexpected fallback on concurrent append: " + e)
+  }
+
+  // Case B: concurrent truncate between Phase 1 and Phase 2 still returns Fallback("file_changed").
+  let opens_b = [0]
+  match rd.collect_session_with_fallback(
+    w, [(fpath, "claude")], ["v7_rr_base_01"], 10, fb_fn, trust_append_only=true, wall_ms=wall,
+    open_file=Some(fn(w2 : World, p : String) -> Result[fs::File, ioerr::IoError] {
+      opens_b[0] = opens_b[0] + 1
+      if opens_b[0] == 2 {
+        debug_assert(station_sys::truncate_in_place(p, 16L), "truncate race file")
+      }
+      fs::open_read(w2, p)
+    }),
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_changed") => debug_assert(opens_b[0] == 2, "truncate rejected on Phase 2")
+    _ => panic("expected Fallback(file_changed) on concurrent truncate")
+  }
+
+  // Case C: concurrent inode swap between Phase 1 and Phase 2 still returns Fallback("file_changed").
+  rhs_write(fpath, base_line)
+  let _ = b.step_history_sidecar(Some(db), st, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
+  builders_search::enqueue_history_sidecar_path(fpath, runtime="claude")
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  let rd2 = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(dir, 1L), wall_ms=wall) {
+    Ok(x) => x
+    Err(e) => panic("open_fast 2: " + e)
+  }
+  let opens_c = [0]
+  match rd2.collect_session_with_fallback(
+    w, [(fpath, "claude")], ["v7_rr_base_01"], 10, fb_fn, trust_append_only=true, wall_ms=wall,
+    open_file=Some(fn(w2 : World, p : String) -> Result[fs::File, ioerr::IoError] {
+      opens_c[0] = opens_c[0] + 1
+      if opens_c[0] == 2 {
+        rhs_write(p, base_line + race_line)
+      }
+      fs::open_read(w2, p)
+    }),
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("file_changed") => debug_assert(opens_c[0] == 2, "inode swap rejected on Phase 2")
+    _ => panic("expected Fallback(file_changed) on concurrent inode swap")
+  }
+
+  rd.close()
+  rd2.close()
+  b.stop()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v7: write-side concurrent append commits built blocks with trust_level=1" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 3600000L
+  let dir = rhs_tmp("v7-write-race")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+
+  // 1. Cold build interrupted by mid-scan in-place append.
+  let f_cold = dir + "/cold_grow.jsonl"
+  let cold_sb = StringBuilder::new()
+  cold_sb.write_string(rhs_make_line("2026-10-18T08:00:00Z", "cold marker V7_WR_COLD_BASE_01"))
+  for i in 1..<20 {
+    cold_sb.write_string(rhs_make_line("2026-10-18T08:00:01Z", "cold fill line " + i.to_string()))
+  }
+  rhs_write(f_cold, cold_sb.to_string())
+  let cold_app_line = rhs_make_line("2026-10-18T08:05:00Z", "cold appended V7_WR_COLD_TAIL_02")
+  let cold_calls = [0]
+  let cold_parse = fn(rt : String, rec : js_json::JValue, rs : builders_search::ReadState, out : Array[builders_search::Entry]) -> Result[Unit, String] {
+    cold_calls[0] = cold_calls[0] + 1
+    if cold_calls[0] == 5 {
+      rhs_append_inplace(client, f_cold, cold_app_line)
+    }
+    builders_search::timeline_of(rt, rec, rs, out)
+  }
+  match wr.index_file_with_parser(
+    f_cold, "claude", cold_parse, builders_search::HISTORY_PARSER_TAG,
+    world=Some(w), wall_ms=wall, trust_append_only=true,
+  ) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => debug_assert(blks >= 1, "cold commit kept blocks")
+    Ok(_) => panic("expected IndexedFull on cold concurrent append")
+    Err(e) => panic("cold concurrent append failed: " + e)
+  }
+  let cold_post_sz = match sql_db::file_stat_of(f_cold) { Some(s) => s.1; None => 0L }
+  let (c_idx, c_obs, _, c_trust, c_status) = rhsv7_read_file_meta(hp, f_cold)
+  debug_assert(c_status == 0 && c_trust == 1, "cold concurrent commit sets trust_level=1")
+  debug_assert(c_idx <= c_obs && c_obs < cold_post_sz, "cold observed_size strictly < post_size")
+
+  let rd1 = match builders_search::HistorySidecarReader::open(hp) { Ok(x) => x; Err(e) => panic(e) }
+  match rd1.collect_file(w, f_cold, "claude", ["v7_wr_cold_base_01"], 10, trust_append_only=true, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 1 && st.files_appended == 1 && st.files_exact == 0, "cold base hit via Appended")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("cold base fallback: " + e)
+  }
+  match rd1.collect_file(w, f_cold, "claude", ["v7_wr_cold_tail_02"], 10, trust_append_only=true, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 1 && st.files_appended == 1 && st.files_exact == 0, "cold tail hit via Appended")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("cold tail fallback: " + e)
+  }
+  rd1.close()
+
+  // 2. Incremental delta append interrupted by mid-scan in-place append.
+  let f_delta = dir + "/delta_grow.jsonl"
+  rhs_write(f_delta, rhs_make_line("2026-10-18T08:00:00Z", "delta seed V7_WR_DELTA_SEED_01"))
+  match wr.index_file(f_delta, "claude", world=Some(w), wall_ms=wall, trust_append_only=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    _ => panic("delta initial index failed")
+  }
+  let delta_mid_sb = StringBuilder::new()
+  delta_mid_sb.write_string(rhs_make_line("2026-10-18T08:01:00Z", "delta new V7_WR_DELTA_MID_02"))
+  for i in 1..<15 {
+    delta_mid_sb.write_string(rhs_make_line("2026-10-18T08:01:01Z", "delta fill " + i.to_string()))
+  }
+  rhs_append_inplace(client, f_delta, delta_mid_sb.to_string())
+  let delta_race_line = rhs_make_line("2026-10-18T08:06:00Z", "delta race V7_WR_DELTA_TAIL_03")
+  let delta_calls = [0]
+  let delta_parse = fn(rt : String, rec : js_json::JValue, rs : builders_search::ReadState, out : Array[builders_search::Entry]) -> Result[Unit, String] {
+    delta_calls[0] = delta_calls[0] + 1
+    if delta_calls[0] == 5 {
+      rhs_append_inplace(client, f_delta, delta_race_line)
+    }
+    builders_search::timeline_of(rt, rec, rs, out)
+  }
+  match wr.index_file_with_parser(
+    f_delta, "claude", delta_parse, builders_search::HISTORY_PARSER_TAG,
+    world=Some(w), wall_ms=wall, trust_append_only=true,
+  ) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, blks, _)) => debug_assert(blks >= 1, "delta commit kept blocks")
+    Ok(_) => panic("expected IndexedDelta on delta concurrent append")
+    Err(e) => panic("delta concurrent append failed: " + e)
+  }
+  let delta_post_sz = match sql_db::file_stat_of(f_delta) { Some(s) => s.1; None => 0L }
+  let (d_idx, d_obs, _, d_trust, d_status) = rhsv7_read_file_meta(hp, f_delta)
+  debug_assert(d_status == 0 && d_trust == 1, "delta concurrent commit sets trust_level=1")
+  debug_assert(d_idx <= d_obs && d_obs < delta_post_sz, "delta observed_size strictly < post_size")
+
+  let rd2 = match builders_search::HistorySidecarReader::open(hp) { Ok(x) => x; Err(e) => panic(e) }
+  for tok in ["v7_wr_delta_seed_01", "v7_wr_delta_mid_02", "v7_wr_delta_tail_03"] {
+    match rd2.collect_file(w, f_delta, "claude", [tok], 10, trust_append_only=true, wall_ms=wall) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+        debug_assert(hs.length() == 1 && st.files_appended == 1 && st.files_exact == 0, "delta hit via Appended: " + tok)
+      }
+      builders_search::HistorySidecarCollectResult::Fallback(e) => panic("delta fallback for " + tok + ": " + e)
+    }
+  }
+  rd2.close()
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v7: write-side >=4MiB unstable active file indexes while <4MiB stays SkippedRacy" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("v7-unstable-large")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let hp = dir + "/history-v2-1.db"
+  let main_p = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(hp, main_p) { Ok(x) => x; Err(e) => panic(e) }
+
+  let pad_line = rhs_make_line("2026-10-18T08:00:00Z", "unstable padding line 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+  let f_big = dir + "/unstable_big.jsonl"
+  let (big_sz, _) = rhsv7_make_large_plain(
+    f_big,
+    rhs_make_line("2026-10-18T08:00:00Z", "unstable big head V7_UB_HEAD_01"),
+    1000,
+    rhs_make_line("2026-10-18T08:00:01Z", "unstable big mid V7_UB_MID_01"),
+    pad_line,
+    28000,
+  )
+  debug_assert(big_sz >= 4194304L, "unstable_big >= 4 MiB")
+  let big_meta = match fs::lstat(w, f_big) { Ok(m) => m; Err(_) => panic("lstat big") }
+  let unstable_wall = big_meta.mtime_ms + 500L
+
+  // Under strict default mode (trust_append_only=false), unstable >=4 MiB still returns SkippedRacy.
+  match wr.index_file(f_big, "claude", world=Some(w), wall_ms=unstable_wall, trust_append_only=false) {
+    Ok(builders_search::HistoryIndexFileOutcome::SkippedRacy) => ()
+    _ => panic("strict mode must return SkippedRacy on unstable >=4 MiB file")
+  }
+
+  // Under trust_append_only=true, unstable unindexed >=4 MiB indexes and sets trust_level=1.
+  match wr.index_file(f_big, "claude", world=Some(w), wall_ms=unstable_wall, trust_append_only=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, blks, _)) => debug_assert(blks >= 1, "unstable big built blocks")
+    _ => panic("trust_append_only=true must index unstable >=4 MiB file")
+  }
+  let (_, _, _, big_trust, big_status) = rhsv7_read_file_meta(hp, f_big)
+  debug_assert(big_status == 0 && big_trust == 1, "unstable big commit sets trust_level=1")
+
+  // Searching the newly committed >=4 MiB file inside the same <2s unstable window returns Exact
+  // with 8 KiB anchors (+ matched block) under trust_append_only=true, and stays Stale under false.
+  let rd_u = match builders_search::HistorySidecarReader::open(hp) { Ok(x) => x; Err(e) => panic(e) }
+  let u_fb = [0]
+  let u_fb_fn = fn(_fp : String, _rt : String, _b : Int, _wt : Int, _t : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+    u_fb[0] = u_fb[0] + 1
+    Ok((0L, []))
+  }
+  match rd_u.collect_session_with_fallback(w, [(f_big, "claude")], ["v7_ub_mid_01"], 10, u_fb_fn, trust_append_only=true, wall_ms=unstable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      debug_assert(hs.length() == 1, "unstable exact hit count == 1")
+      debug_assert(st.files_exact == 1 && st.files_appended == 0 && st.files_fallback == 0 && u_fb[0] == 0, "unstable trust_append_only=true uses Exact with 0 fallback")
+      debug_assert(st.source_bytes_read <= 16384L, "unstable Exact reads <= 16 KiB, got " + st.source_bytes_read.to_string())
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unstable Exact fallback: " + e)
+  }
+  match rd_u.collect_session_with_fallback(w, [(f_big, "claude")], ["v7_ub_mid_01"], 10, u_fb_fn, trust_append_only=false, wall_ms=unstable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(_, st) => {
+      debug_assert(st.files_exact == 0 && st.files_fallback == 1 && u_fb[0] == 1, "unstable trust_append_only=false stays Stale fallback")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(e) => panic("unstable strict unexpected fallback: " + e)
+  }
+  rd_u.close()
+
+  // Unstable <4 MiB delta tail on an already-indexed >=4 MiB file still returns SkippedRacy.
+  rhs_append_inplace(client, f_big, rhs_make_line("2026-10-18T08:02:00Z", "small unstable tail V7_UB_TAIL_02"))
+  let big_meta2 = match fs::lstat(w, f_big) { Ok(m) => m; Err(_) => panic("lstat big 2") }
+  match wr.index_file(f_big, "claude", world=Some(w), wall_ms=big_meta2.mtime_ms + 500L, trust_append_only=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::SkippedRacy) => ()
+    _ => panic("unstable <4 MiB delta tail must stay SkippedRacy")
+  }
+
+  // Unstable <4 MiB unindexed file under trust_append_only=true still returns SkippedRacy.
+  let f_small = dir + "/unstable_small.jsonl"
+  rhs_write(f_small, rhs_make_line("2026-10-18T08:00:00Z", "unstable small V7_US_01"))
+  let small_meta = match fs::lstat(w, f_small) { Ok(m) => m; Err(_) => panic("lstat small") }
+  match wr.index_file(f_small, "claude", world=Some(w), wall_ms=small_meta.mtime_ms + 500L, trust_append_only=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::SkippedRacy) => ()
+    _ => panic("unstable <4 MiB file must stay SkippedRacy")
+  }
+
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

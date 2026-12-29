@@ -6,9 +6,11 @@ import "station_common"
 import "station_replica"
 
 let S3_PIN_SCOPE_SEQ : AtomicInt = AtomicInt::new(0)
+let S3_SYNC_SEQ : AtomicInt = AtomicInt::new(0)
 let S3_PIN_ASK_TIMEOUT_US : Int64 = 30000000L
 let S3_PIN_WAIT_SLICE_MS : Int64 = 20L
 let S3_STEP_LOG_EVERY : Int = 4
+let S3_STEP_HEARTBEAT_MS : Int64 = 300000L
 let S3_REFRESH_LOG_WINDOW_MS : Int64 = 60000L
 let S3_REFRESH_LOG_KEYS_MOST : Int = 128
 
@@ -79,19 +81,60 @@ fn s3_missing_chunk_unit(
 }
 
 struct S3StepStats {
+  sync_seq : Int
   mut uploaded_chunks : Int
   mut uploaded_bytes : Int64
   mut remaining_chunks : Int
   mut remaining_bytes : Int64
+  mut remaining_known : Bool
   mut uploaded_logs : Int
   mut packs_added : Int
   mut hard_evicts : Int
   mut snapshot_hard_evicts : Int
   mut rolled_back : Bool
+  mut gen_short : String
+  mut rem_scope : String
+  mut plan_ms : Int64
+  mut upload_ms : Int64
+  mut commit_ms : Int64
+  mut commit_count : Int
+  mut commit_retries : Int
+  mut pw_adopt_ms : Int64
+  mut pw_head_ms : Int64
+  mut pw_leaves_ms : Int64
+  mut pw_dirty_pages : Int
+  mut pw_leaf_gets : Int
+  mut pw_leaf_puts : Int
+  mut lock_commit_ms : Int64
+  mut vp_clear_reason : String
+  mut skip_missing : Int
+  mut skip_oversized : Int
+  mut skip_read_err : Int
+  mut last_step_log_ms : Int64
+  mut step_reuse : String
+  mut step_reused : Int
+  mut step_reread : Int
+  mut on_progress : (S3StepStats) -> Unit
 }
 
 fn S3StepStats::new() -> S3StepStats {
-  S3StepStats::{ uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false }
+  S3StepStats::{
+    sync_seq: S3_SYNC_SEQ.fetch_add(1) + 1,
+    uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, remaining_known: false,
+    uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false,
+    gen_short: "", rem_scope: "all", plan_ms: 0L, upload_ms: 0L, commit_ms: 0L,
+    commit_count: 0, commit_retries: 0, pw_adopt_ms: 0L, pw_head_ms: 0L, pw_leaves_ms: 0L,
+    pw_dirty_pages: 0, pw_leaf_gets: 0, pw_leaf_puts: 0, lock_commit_ms: 0L, vp_clear_reason: "",
+    skip_missing: 0, skip_oversized: 0, skip_read_err: 0, last_step_log_ms: -1L,
+    step_reuse: "", step_reused: 0, step_reread: 0, on_progress: fn(_) {},
+  }
+}
+
+fn s3_skipped_attachments_line(target_id : String, missing : Int, stats : S3StepStats) -> String {
+  let base = "copies: S3 target=" + s3_target_tag(target_id) + " skipped " + missing.to_string() + " unavailable attachments"
+  if stats.skip_missing + stats.skip_oversized + stats.skip_read_err == missing {
+    base + " missing=" + stats.skip_missing.to_string() + " oversized=" + stats.skip_oversized.to_string() + " read_err=" + stats.skip_read_err.to_string()
+  } else { base }
 }
 
 fn S3StepStats::made_progress(self : S3StepStats) -> Bool {
@@ -100,6 +143,10 @@ fn S3StepStats::made_progress(self : S3StepStats) -> Bool {
 
 fn s3_oversized_attachment_line(target_id : String, hash : String) -> String {
   "copies: S3 target=" + s3_target_tag(target_id) + " skipped attachment hash=" + s3_hash8(hash) + " size=>256MiB reason=oversized"
+}
+
+fn s3_cold_unreadable_attachment_line(target_id : String, hash : String) -> String {
+  "copies: S3 target=" + s3_target_tag(target_id) + " skipped attachment hash=" + s3_hash8(hash) + " reason=cold_unreadable"
 }
 
 fn s3_hard_evicts_line(target_id : String, delta : Int) -> String {
@@ -123,11 +170,18 @@ fn s3_note_hard_evicts(state : S3Keeping, log_err : (String) -> Unit, target_id 
   log_err(s3_hard_evicts_line(target_id, delta))
 }
 
-fn s3_try_read_chunk(path : String, hash : String) -> Result[(Option[Bytes], String), S3Failure] {
-  match read_verified_own(path, hash, PLACE_MOST) {
+fn s3_try_read_chunk(
+  path : String,
+  hash : String,
+  data : String = "",
+  stop : Option[host_runtime::CancelToken] = None,
+) -> Result[(Option[Bytes], String), S3Failure] {
+  match read_verified_own(path, hash, PLACE_MOST, data=data, stop=stop) {
     Ok(Some(bytes)) => Ok((Some(bytes), ""))
     Ok(None) => Ok((None, "origin_missing"))
+    Err(e) if e == S3_STOPPED => Err(s3_failed(S3_STOPPED))
     Err(e) if e == "too large" => Ok((None, "oversized"))
+    Err(e) if e.starts_with(COLD_ARCHIVE_UNREADABLE_PREFIX) => Ok((None, "cold_unreadable"))
     Err(e) if e.starts_with("hash mismatch") => Ok((None, "hash_changed"))
     Err(e) if e.starts_with("a link") || e.starts_with("not a file") => Ok((None, "origin_not_file"))
     Err(e) if e.starts_with("unreadable:") => Err(s3_failed("Cannot read a file from the local copy (reason=unreadable)"))
@@ -408,19 +462,75 @@ fn s3_refresh_reason_tag(why : String) -> String {
   else { "other" }
 }
 
-fn s3_log_stepped(log_err : (String) -> Unit, target_id : String, yields : Int, elapsed_ms : Int64, stats : Option[S3StepStats] = None) -> Unit {
+fn s3_clamp_ms(v : Int64) -> Int64 {
+  if v < 0L { 0L } else { v }
+}
+
+fn s3_log_stepped(
+  log_err : (String) -> Unit, target_id : String, yields : Int, elapsed_ms : Int64,
+  stats : Option[S3StepStats] = None, now_mono_ms : Int64 = -1L, heartbeat_only : Bool = false,
+  final_exit : Bool = false,
+) -> Unit {
   let he = match stats { Some(ss) => ss.hard_evicts; None => 0 }
   let she = match stats { Some(ss) => ss.snapshot_hard_evicts; None => 0 }
-  if yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT || he > 0 || she > 0 {
-    let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
+  let mut heartbeat = false
+  if now_mono_ms >= 0L {
+    if let Some(ss) = stats {
+      if ss.last_step_log_ms < 0L {
+        if heartbeat_only { ss.last_step_log_ms = now_mono_ms }
+      } else if now_mono_ms >= ss.last_step_log_ms && now_mono_ms - ss.last_step_log_ms >= S3_STEP_HEARTBEAT_MS {
+        heartbeat = true
+      }
+    }
+  }
+  let force_final = match stats {
+    Some(ss) => final_exit && (
+      ss.made_progress() ||
+      ss.plan_ms + ss.upload_ms + ss.commit_ms >= 10000L ||
+      ss.commit_retries > 0 ||
+      ss.vp_clear_reason != ""
+    )
+    None => false
+  }
+  if heartbeat || force_final || (!heartbeat_only && (yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT || he > 0 || she > 0)) {
+    if now_mono_ms >= 0L { if let Some(ss) = stats { ss.last_step_log_ms = now_mono_ms } }
+    let ms = s3_clamp_ms(elapsed_ms)
     let tail = match stats {
-      Some(ss) => " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
+      Some(ss) => " sync=" + ss.sync_seq.to_string() +
+      (if final_exit { " final=1" } else { "" }) +
+      " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
       " uploaded_logs=" + ss.uploaded_logs.to_string() +
       " uploaded_bytes=" + ss.uploaded_bytes.to_string() +
-      " remaining_chunks=" + ss.remaining_chunks.to_string() +
-      " remaining_bytes=" + ss.remaining_bytes.to_string() +
+      (if ss.remaining_known {
+        " remaining_chunks=" + ss.remaining_chunks.to_string() +
+        " remaining_bytes=" + ss.remaining_bytes.to_string()
+      } else { "" }) +
       (if ss.hard_evicts > 0 { " hard_evicts=" + ss.hard_evicts.to_string() } else { "" }) +
-      (if ss.snapshot_hard_evicts > 0 { " snapshot_hard_evicts=" + ss.snapshot_hard_evicts.to_string() } else { "" })
+      (if ss.snapshot_hard_evicts > 0 { " snapshot_hard_evicts=" + ss.snapshot_hard_evicts.to_string() } else { "" }) +
+      (if ss.gen_short != "" { " gen=" + ss.gen_short } else { "" }) +
+      " rem_scope=" + (if !ss.remaining_known { "uncomputed" } else if ss.rem_scope != "" { ss.rem_scope } else { "all" }) +
+      " plan_ms=" + s3_clamp_ms(ss.plan_ms).to_string() +
+      " upload_ms=" + s3_clamp_ms(ss.upload_ms).to_string() +
+      " commit_ms=" + s3_clamp_ms(ss.commit_ms).to_string() +
+      (if ss.commit_count > 0 { " commits=" + ss.commit_count.to_string() } else { "" }) +
+      (if ss.commit_retries > 0 { " retries=" + ss.commit_retries.to_string() } else { "" }) +
+      (if ss.commit_count > 0 || ss.pw_dirty_pages > 0 || ss.pw_leaves_ms > 0L || ss.lock_commit_ms > 0L {
+        " pw_adopt_ms=" + s3_clamp_ms(ss.pw_adopt_ms).to_string() +
+        " pw_head_ms=" + s3_clamp_ms(ss.pw_head_ms).to_string() +
+        " pw_leaves_ms=" + s3_clamp_ms(ss.pw_leaves_ms).to_string() +
+        " pw_dirty_pages=" + ss.pw_dirty_pages.to_string() +
+        " pw_leaf_gets=" + ss.pw_leaf_gets.to_string() +
+        " pw_leaf_puts=" + ss.pw_leaf_puts.to_string() +
+        " lock_commit_ms=" + s3_clamp_ms(ss.lock_commit_ms).to_string()
+      } else { "" }) +
+      (if ss.vp_clear_reason != "" { " vp_clear=" + ss.vp_clear_reason } else { "" }) +
+      (if ss.step_reuse != "" {
+        " step_reuse=" + ss.step_reuse +
+        (if ss.step_reuse == "hit" || ss.step_reuse == "hit:partial" {
+          " step_reused=" + ss.step_reused.to_string() +
+          " step_reread=" + ss.step_reread.to_string()
+        } else { "" })
+      } else { "" })
       None => ""
     }
     log_err("copies: S3 target=" + s3_target_tag(target_id) + " stepped yields=" + yields.to_string() + " elapsed_ms=" + ms.to_string() + tail)
@@ -440,7 +550,7 @@ fn s3_finish_stepped(
   if state.step_window_start_mono_ms < 0L && now_mono_ms >= 0L { state.step_window_start_mono_ms = now_mono_ms }
   state.step_yields += 1
   if stats.made_progress() { state.zero_progress_yields = 0 } else { state.zero_progress_yields += 1 }
-  s3_log_stepped(log_err, target_id, state.step_yields, elapsed_ms, stats=Some(stats))
+  s3_log_stepped(log_err, target_id, state.step_yields, elapsed_ms, stats=Some(stats), now_mono_ms=now_mono_ms, final_exit=true)
   state.live = None
   state.known = None
   state.done = ""
@@ -537,11 +647,16 @@ fn s3_run_live_sync_pinned(
     }
     s3_unpin_chunk_hashes(exports, closed, ticket, release)
   }
+  let on_released = fn(hashes : Array[String]) -> Unit {
+    if let Some(seen) = landed_chunks {
+      for h in hashes { let _ = seen.remove(h) }
+    }
+  }
   // Cold close sets `closed = 1` before the final publish while `stop` remains uncancelled; only `stop` aborts here.
   let r = if host_runtime::cancelled(level.stop) {
     Err(s3_failed(S3_STOPPED))
   } else {
-    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err), hot_chunks=(if hot_chunks.length() > 0 { Some(hot_chunks) } else { None }), step_stats=step_stats, on_landed=on_landed, on_hard_evicts=on_hard_evicts, published_partial=published_partial, allow_inv_yield=allow_inv_yield)
+    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err), hot_chunks=(if hot_chunks.length() > 0 { Some(hot_chunks) } else { None }), step_stats=step_stats, on_landed=on_landed, on_released=on_released, on_hard_evicts=on_hard_evicts, published_partial=published_partial, allow_inv_yield=allow_inv_yield)
   }
   let keep = match r {
     Err(e) => e.reason == "stepped" && !host_runtime::cancelled(level.stop) && closed.load() == 0
@@ -554,6 +669,35 @@ fn s3_run_live_sync_pinned(
     keep_ticket(S3PinTicket::NotSent)
   }
   r
+}
+
+fn s3_error_clears_verified_packs(why : String) -> Bool {
+  live_adopt_prior_pack_missing_or_corrupt(why) ||
+  why == "Invalid S3 object size" ||
+  why.starts_with("S3 412") ||
+  why == "Backup owner changed" ||
+  why == "The backup pin changed. Open the catalog again." ||
+  why == "The backup configuration or replay changed. Open the catalog again." ||
+  why == "Invalid backup domain." ||
+  why == "The backup target changed. Restore its settings before cleanup." ||
+  why == "The backup endpoint changed. Restore its settings before cleanup." ||
+  why == "The backup source changed. Open the catalog again." ||
+  why == "The backup source changed. Retry backup replay." ||
+  why == "The backup source or pin changed. Open the catalog again." ||
+  why == "Invalid S3 fence or deletion log" ||
+  why == "S3 fence rollback or fork" ||
+  why == "Unexpected S3 probe marker" ||
+  why == "S3 fence owner changed" ||
+  why == "Invalid S3 origin" ||
+  why == "Invalid S3 bundle reference" ||
+  why == "Conflicting S3 copy head" ||
+  why == "S3 already holds a newer generation" ||
+  why == "The former Live catalog changed" ||
+  why == "The former Live head changed" ||
+  why == "Missing S3 copy head" ||
+  why == "Invalid S3 copy head" ||
+  why == "S3 catalog changed repeatedly during upload" ||
+  why == "Missing backup fence or deletion log"
 }
 
 fn s3_status(to : Int64, at : Option[Int64], failure : Option[S3Failure]) -> station_replica::S3TargetStatus {

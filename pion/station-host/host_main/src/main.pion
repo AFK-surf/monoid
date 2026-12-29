@@ -180,6 +180,13 @@ fn run_main(w : World) -> Int {
       return host_sessions::run_sandbox_bridge(w, args[1], args[3])
     }
   }
+  if args.length() >= 3 && (args[1] == "colab-sandbox" || {
+    let script = args[1].replace("\\", "/")
+    script.ends_with("/colab-sandbox.mjs") || script == "colab-sandbox.mjs"
+  }) {
+    let spec_json = if args.length() >= 4 { args[3] } else { "{}" }
+    return host_sessions::run_colab_sandbox(w, args[2], spec_json)
+  }
   if args.length() >= 2 && args[1] == "mcp-stdio" {
     return run_hooks_tui_command(HooksTuiCommand::McpStdio,args)
   }
@@ -197,6 +204,10 @@ fn run_main(w : World) -> Int {
   if args.length() == 2 && args[1] == "--version" {
     io_println(w, "stillfail-station-pion " + version(w, args) + " roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree")
     return 0
+  }
+  if reader_args.length() >= 2 && reader_args[1] == "--internal-running-turns" {
+    let _ = unsafe { host_local_mode() }
+    return run_internal_running_turns(w, reader_args)
   }
   if args.length() >= 2 && args[1] == "--internal-replica-restore" {
     let _ = unsafe { host_local_mode() }
@@ -828,7 +839,7 @@ fn serve_doors(w : World, loose : Scope, loose_told : LooseTold, data : String, 
       Ok(_) => ()
       Err(e) => host_upkeep::station_log_warn(w, "updates", "whether the station updates itself was not settled", [("error", base_codec::json_str(e))])
     }
-    let release_said = start_updates(w,owners,loose,data,app,updates,plane,token,moves.logins)
+    let release_said = start_updates(w,owners,loose,data,app,updates,plane,token,moves.logins,node_lock=Some(actors.node_lock))
     control.updates = Some(updates)
     spawn(owners, fn() -> Unit { tracker.enter("updates_changes"); while updates.next_change() { if sessions.try_send(host_sessions::Request::PublishOverview) { host_sessions::wake() } }; tracker.leave("updates_changes") })
     let runtime_logins = moves.logins

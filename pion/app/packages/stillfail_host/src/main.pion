@@ -15,6 +15,7 @@
 
 import "core_runtime"
 import "host"
+import "host_gpu3d"
 import "sf_assets_native"
 import "sfapp_assets_native"
 import "sflink_native"
@@ -39,6 +40,7 @@ fn main(w : World) -> Unit {
   // (and `sflink_native`'s background worker entry, invoked only if the user enables monoid.link and opens it)
   let _ = unsafe { c_fn_ptr(sflink_native::pion_sflink_worker_entry) }
   host::install()
+  let _ = host_gpu3d::install()
   pages_past_hidden_browser()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
@@ -49,6 +51,7 @@ fn main(w : World) -> Unit {
   sfskydive_native::install(w)
   sflink_native::install(w)
   sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_async_player(fn() { unsafe { pion_sfnoel_spawn_recap_worker() } != 0 }))
+  sfnoel::recap_register_3d_direct_player(sfnoel_threep::recap_threep_direct_player())
   stillfail::set_core_kind("pion")
   stillfail::run_app()
   sflink_native::shutdown()

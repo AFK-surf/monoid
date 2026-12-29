@@ -224,6 +224,28 @@ pub fn open_station_chats_batch_panel(core : settings::Core, address : String, i
 }
 
 fn station_chats_batch_body(v : view::View, st : BatchChatsState) -> Unit {
+  // (a panel a share of the window tall leaves what it holds to scroll: a station's chats may be more than it has room
+  // for. Out to the panel's sides, what it holds as far in as without)
+  let sides = sf::panel_sides_at_node(v)
+  v.box(fn(area) {
+    area
+    .grow(.Is(1.0), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    .min_height(.Is(Some(0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    .margin(.Is((-sides, 0.0, -sides, 0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+    |> ignore
+    area.scrolls(view::Scroll::new(), slop=ui::touch_slop(), bar=ui::tree_scroll_bar(), fn(held) {
+      held.padding(.Is((sides, 0.0, sides, 0.0)), loc="src/sfpages/station_chats_batch_node.pion@stillfail") |> ignore
+      station_chats_batch_rows(held, st)
+    })
+    |> ignore
+  }, loc="src/sfpages/station_chats_batch_node.pion@stillfail")
+  |> ignore
+}
+
+///|
+/// What the panel holds, in its scroller: the station and where its chats go, the keys that pick many, a row a chat.
+fn station_chats_batch_rows(v : view::View, st : BatchChatsState) -> Unit {
   let peers = fn() { batch_peer_options(st.core, st.address) }
   let chosen = fn() { batch_effective_target(st, peers()) }
   let target_id = fn() {

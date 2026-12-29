@@ -104,7 +104,7 @@ test "parity(subagent-hook): real Claude driver hook command enforces all 15 sla
       Some(base_codec::Json::Arr(hs)) => {
         for h in hs {
           match base_codec::json_get(h, "command") {
-            Some(base_codec::Json::Str(c)) if c.contains("subagent-hook.mjs") => subagent_cmd = c
+            Some(base_codec::Json::Str(c)) if c.contains("'subagent-hook'") => subagent_cmd = c
             _ => ()
           }
         }
@@ -112,15 +112,14 @@ test "parity(subagent-hook): real Claude driver hook command enforces all 15 sla
       _ => ()
     }
   }
-  debug_assert(subagent_cmd != "", "PreToolUse includes subagent-hook.mjs command")
-  // (every path is there in this test: the release's own program first, then Node with the same words)
+  debug_assert(subagent_cmd != "", "PreToolUse includes native subagent-hook command")
+  debug_assert(!subagent_cmd.contains(".mjs"), "PreToolUse omits .mjs script path")
   let words = sh_extract_single_quoted(subagent_cmd)
-  debug_assert(words.length() == 6, "driver hook command has [native, script, writes_csv, node, script, writes_csv]: " + subagent_cmd)
+  debug_assert(words.length() == 3, "driver hook command has [native, subcommand, writes_csv]: " + subagent_cmd)
   debug_assert(words[0] == "/opt/stillfail/assets/agents/stillfail-station-pion", "the native program first: " + words[0])
-  debug_assert(words[3] == "/opt/stillfail/assets/node/bin/node", "Node as the fallback: " + words[3])
-  debug_assert(words[4] == words[1] && words[5] == words[2], "Node is given the same script and writes_csv")
+  debug_assert(words[1] == "subagent-hook", "native subcommand: " + words[1])
   let argv = [words[0], words[1], words[2]]
-  debug_assert(station_hooks_tui::is_subagent_hook_arg(argv[1]), "script path recognized by is_subagent_hook_arg")
+  debug_assert(station_hooks_tui::is_subagent_hook_arg(argv[1]), "subcommand recognized by is_subagent_hook_arg")
 
   let spoken = station_drivers::slack_spoken()
   debug_assert(spoken.length() == 15, "production slack_spoken() has all 15 entries")

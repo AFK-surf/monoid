@@ -29,7 +29,7 @@ test "handoff return activation reports clearedMoved when deleting stale handed_
     ("reason", base_codec::json_str("rate_limit")),
   ])
   match handoff_chat_activate_db(db, key, tid, "ws-1", meta, [], []) {
-    Ok(cleared) => debug_assert(cleared, "expected cleared_moved=true when handed_over row existed")
+    Ok((cleared, _)) => debug_assert(cleared, "expected cleared_moved=true when handed_over row existed")
     Err(e) => panic("activate failed: " + e)
   }
   match db.first("SELECT 1 FROM handed_over WHERE session=?1", [base_codec::json_str(key)]) {
@@ -41,7 +41,7 @@ test "handoff return activation reports clearedMoved when deleting stale handed_
   let tid2 = csh_chat_seed_native(db, dir, key2, "coming:ws-1", 0)
   let meta2 = with_key(meta, "thread", sql_db::int64_to_json(tid2))
   match handoff_chat_activate_db(db, key2, tid2, "ws-1", meta2, [], []) {
-    Ok(cleared) => debug_assert(!cleared, "expected cleared_moved=false for fresh arrival")
+    Ok((cleared, _)) => debug_assert(!cleared, "expected cleared_moved=false for fresh arrival")
     Err(e) => panic("fresh activate failed: " + e)
   }
   db.close()

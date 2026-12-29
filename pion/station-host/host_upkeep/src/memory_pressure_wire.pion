@@ -18,6 +18,10 @@ struct PressureWirePorts {
   save_paused : (Array[Int]) -> Unit
   self_pid : Int
   warn : (String) -> Unit
+  scope_limit_fn : Option[(PressureUnit) -> Option[Int64]]
+  scope_oom_fn : Option[(Int) -> Option[(String, Int64)]]
+  scope_limit_by_path_fn : Option[(String) -> Option[Int64]]
+  proc_start_ticks : Option[(Int) -> Option[Int64]]
 }
 
 struct ProcessWatchCallbacks {
@@ -87,6 +91,17 @@ fn production_cwds(w : World, token : host_runtime::CancelToken, pids : Array[In
   None
 }
 
+fn read_proc_starttime_ticks(pid : Int) -> Option[Int64] {
+  if station_sys::os_name() != "linux" || pid <= 0 { return None }
+  match station_sys::read_file_strict("/proc/" + pid.to_string() + "/stat") {
+    Ok(b) => match parse_linux_proc_starttime(b.to_string()) {
+      Some(s) => base_codec::parse_int64_str(s)
+      None => None
+    }
+    Err(_) => None
+  }
+}
+
 fn production_pressure_ports(
   w : World,
   data : String,
@@ -96,6 +111,8 @@ fn production_pressure_ports(
   on_need_dir : () -> Unit = fn() -> Unit { () },
 ) -> PressureWirePorts {
   let sig_fn = fn(pid : Int, sig : Int) -> Unit { let _ = station_sys::proc_kill(pid, sig, false) }
+  let is_linux = station_sys::os_name() == "linux"
+  let self_pid = unsafe { getpid() }
   PressureWirePorts::{
     read_pressure: fn() -> (Option[String], Int64) {
       let (reading, total_bytes) = sample_memory("/proc/meminfo", "/proc/pressure/memory")
@@ -115,8 +132,28 @@ fn production_pressure_ports(
     pause: production_pause(w, token, warn),
     close_pause: production_close_pause(w, warn),
     save_paused: fn(pids : Array[Int]) -> Unit { save_paused_commands(paused_file, pids) },
-    self_pid: unsafe { getpid() },
+    self_pid: self_pid,
     warn: warn,
+    scope_limit_fn: if is_linux {
+      Some(fn(u : PressureUnit) -> Option[Int64] { read_unit_scope_memory_max(u) })
+    } else {
+      None
+    },
+    scope_oom_fn: if is_linux {
+      Some(fn(pid : Int) -> Option[(String, Int64)] { read_scope_oom_events(pid) })
+    } else {
+      None
+    },
+    scope_limit_by_path_fn: if is_linux {
+      Some(fn(scope_rel : String) -> Option[Int64] { read_scope_effective_memory_max(scope_rel) })
+    } else {
+      None
+    },
+    proc_start_ticks: if is_linux {
+      Some(fn(pid : Int) -> Option[Int64] { read_proc_starttime_ticks(pid) })
+    } else {
+      None
+    },
   }
 }
 
@@ -158,7 +195,7 @@ fn assemble_process_watch_callbacks(
       fn(jid : String) -> Unit { deliver_stop_job(h, jid, on_warn=ports.warn) },
       fn(u : PressureUnit, text : String) -> Unit {
         match u.session {
-          Some(sess) => deliver_oom_attribution(h, u.job, sess, text, on_warn=ports.warn)
+          Some(sess) => { let _ = deliver_oom_attribution(h, u.job, sess, text, on_warn=ports.warn) }
           None => ()
         }
       },
@@ -175,7 +212,33 @@ fn assemble_process_watch_callbacks(
       fn(msg : String, fields : base_codec::Json) -> Unit {
         (ports.warn)("memory: " + msg + " " + base_codec::json_stringify(fields))
       },
+      scope_limit_fn=ports.scope_limit_fn,
     )
+    match ports.scope_oom_fn {
+      Some(oom_fn) => {
+        let lim_fn = match ports.scope_limit_by_path_fn {
+          Some(f) => f
+          None => fn(_ : String) -> Option[Int64] { None }
+        }
+        let ticks_fn = match ports.proc_start_ticks {
+          Some(f) => f
+          None => fn(_ : Int) -> Option[Int64] { None }
+        }
+        lp.pressure.step_scope_oom(
+          seen.runners,
+          oom_fn,
+          lim_fn,
+          ticks_fn,
+          fn(sess : String, text : String) -> Bool {
+            deliver_oom_attribution(h, None, sess, text, on_warn=ports.warn)
+          },
+          fn(msg : String, fields : base_codec::Json) -> Unit {
+            (ports.warn)("memory: " + msg + " " + base_codec::json_stringify(fields))
+          },
+        )
+      }
+      None => ()
+    }
   }
   let on_close = fn() -> Unit {
     lp.pressure.close(ports.signal, ports.close_pause, ports.save_paused)

@@ -4,7 +4,7 @@ import "station_sys"
 // A message whose name the store failed to keep, its turn taken up by the next station: its runner still names it.
 
 fn wmend_pending(n : Int) -> PendingInput {
-  PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(n) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(n) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
 }
 
 fn wmend_refused(a : OoStation, refused : Bool, f : () -> Unit) -> Unit {

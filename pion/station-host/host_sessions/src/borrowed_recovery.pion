@@ -118,6 +118,10 @@ fn ProfileDoor::submit_ask_job_with_id(self : ProfileDoor, req : PendingHostAsk)
   }
   let _ = self.tokens.borrowed.orders.anew.remove(req.req_id)
   self.tokens.borrowed.orders.asked.set(token, self.tokens.borrowed.orders.start(req.id))
+  self.tokens.req_gen_by_token.set(token, req.login_gen)
+  if !req.as_check && req.ticket > 0L {
+    self.tokens.req_ticket_by_token.set(token, req.ticket)
+  }
   if req.host != "" {
     self.tokens.borrowed.in_flight_host.set(token, req.host)
   }
@@ -137,15 +141,29 @@ fn ProfileDoor::submit_ask_host_limited(
   allow_unrestrict~ : Bool = false,
   lent_anew~ : Bool = false,
   changed~ : Bool = false,
+  now_ms~ : Int64 = host_shim::wall_ms(),
+  db~ : Option[sql_db::Db] = None,
+  prof~ : Option[base_codec::Json] = None,
 ) -> Bool {
+  let mut loaded_prof = prof
   if !as_check && restricted == "" && host_override == "" {
-    match profile_from_config(None,self.data,id) {
-      Some(p) if local_agy_subscription(p) => return self.submit_quota(id,p,ask)
+    let p_opt = match loaded_prof {
+      Some(p) => Some(p)
+      None => {
+        let fetched = profile_from_config(None,self.data,id)
+        loaded_prof = fetched
+        fetched
+      }
+    }
+    match p_opt {
+      Some(p) if local_agy_subscription(p) => return self.submit_quota(id,p,ask,now_ms~,db~)
       _ => ()
     }
   }
-  let (ticket, before) = if !as_check { self.tokens.begin_quota(id) } else { (0L, None) }
   let login_gen = self.tokens.login_generation_of(id)
+  let track_req = !as_check && restricted == "" && recheck_prior.is_none() && !lent_anew && !changed
+  let acc_key = if track_req { self.tokens.account_key_for_flight(id, db~, prof=loaded_prof, data=self.data) } else { "" }
+  let (ticket, before) = if !as_check { self.tokens.begin_quota(id) } else { (0L, None) }
   let host = if host_override != "" { host_override } else { borrowed_host_in_config(self.data, id) }
   let br = self.tokens.borrowed
   let req_id = match ask {
@@ -169,12 +187,18 @@ fn ProfileDoor::submit_ask_host_limited(
   if lent_anew && req_id != 0L { br.orders.anew.set(req_id, true) }
   if changed && req_id != 0L { br.orders.changed.set(req_id, true) }
   let req = PendingHostAsk::{ req_id: req_id, id: id, host: host, as_check: as_check, ticket: ticket, login_gen: login_gen, recheck: is_recheck, restricted: restricted, ask: ask }
+  if track_req {
+    self.tokens.register_active_quota_req(ticket, id, acc_key, login_gen, now_ms)
+  }
   if host == "" {
-    if self.submit_ask_job_with_id(req) { return true }
+    if self.submit_ask_job_with_id(req) {
+      return true
+    }
     let _ = br.recheck_prior.remove(req_id)
     let _ = br.lent_gate.restricted_asks.remove(req_id)
     let _ = br.lent_gate.allow_unrestrict.remove(req_id)
     br.orders.forget(req_id)
+    if track_req { self.tokens.remove_active_quota_req(ticket) }
     if !as_check { self.tokens.undo_quota(id, before) }
     return false
   }
@@ -188,7 +212,9 @@ fn ProfileDoor::submit_ask_host_limited(
   }
   if lane.running < BORROWED_ASKS_PER_HOST {
     lane.running = lane.running + 1
-    if self.submit_ask_job_with_id(req) { return true }
+    if self.submit_ask_job_with_id(req) {
+      return true
+    }
     let _ = br.recheck_prior.remove(req_id)
     let _ = br.lent_gate.restricted_asks.remove(req_id)
     let _ = br.lent_gate.allow_unrestrict.remove(req_id)
@@ -197,6 +223,7 @@ fn ProfileDoor::submit_ask_host_limited(
     if lane.running == 0 && lane.is_idle() {
       let _ = br.lanes.remove(host)
     }
+    if track_req { self.tokens.remove_active_quota_req(ticket) }
     if !as_check { self.tokens.undo_quota(id, before) }
     return false
   }
@@ -395,16 +422,23 @@ fn ProfileDoor::keep_host_status(
   // (accounts/index.ts `#checkBorrowed`: this station's own refusal and its fuller reading of the resets stand)
   let revoked_here = match prev_check { Some(c) => prop(c, "codexRevoked") is Bool(true); None => false }
   let check = keep_codex_revoked(prev_check, check)
-  let quota = if revoked_here || reset_details_kept(prev_quota, raw_quota, now_ms) { None } else { protect_borrowed_quota(prev_quota, raw_quota, !explicit && !unrestrict) }
-  let saved = if deferred {
+  let obs = self.tokens.classify_checked_account(id, prev_check, match check { Some(c) => field(c, "account"); None => "" })
+  let effective_prev_quota = if obs.drop_prior_quota { None } else { prev_quota }
+  let quota = if revoked_here || reset_details_kept(effective_prev_quota, raw_quota, now_ms) { None } else { protect_borrowed_quota(effective_prev_quota, raw_quota, !explicit && !unrestrict) }
+  let clear_quota = obs.drop_prior_quota && quota.is_none()
+  self.apply_account_switch_before_write(db, id, obs, quota.is_some(), clear_db_quota=!clear_quota)
+  if clear_quota {
+    self.drop_pending_quota_write(id)
+  }
+  let saved = if deferred && !clear_quota {
     let cp = match check {
-      Some(c) if !same_check_ignoring_at(prev_check, c) => Some((base_codec::json_stringify(c), Some(now_ms)))
+      Some(c) if obs.switched_confirmed || !same_check_ignoring_at(prev_check, c) => Some((base_codec::json_stringify(c), Some(now_ms)))
       _ => None
     }
     let qp = match quota {
       Some(q) => {
         let value = base_codec::json_stringify(q)
-        match prev_quota {
+        match effective_prev_quota {
           Some(old) if base_codec::json_stringify(old) == value => None
           _ => Some((value, Some(now_ms)))
         }
@@ -413,9 +447,16 @@ fn ProfileDoor::keep_host_status(
     }
     self.tokens.status_writes.queue(id, cp, qp, now_mono)
     Ok(cp.is_some() || qp.is_some())
-  } else { keep_check_and_quota_at(db, id, check, quota, now_ms) }
+  } else { keep_check_and_quota_at(db, id, check, quota, now_ms, clear_quota~) }
   match saved {
     Ok(db_changed) => {
+      if clear_quota {
+        self.tokens.status_writes.drop(id)
+      }
+      match check {
+        Some(_) => self.tokens.sync_profile_account_key(id, obs.new_acc)
+        None => ()
+      }
       let check_changed = match check {
         Some(c) => !same_check_ignoring_at(prev_check, c)
         None => false
@@ -436,7 +477,10 @@ fn ProfileDoor::keep_host_status(
       } else {
         match quota {
           Some(q) => q
-          None => match prev_quota { Some(kept) => kept; None => prop(said, "quota") }
+          None => match effective_prev_quota {
+            Some(kept) => kept
+            None => if obs.drop_prior_quota { base_codec::json_null() } else { prop(said, "quota") }
+          }
         }
       }
       Ok((changed, ans))
@@ -456,7 +500,7 @@ fn ProfileDoor::handle_host_said(
   why : String,
   now_mono : Int64,
   background : Bool,
-) -> Bool {
+) -> (Bool, Bool) {
   let ask = self.asker(token)
   let orders = self.tokens.borrowed.orders
   // (its host told of it anew: asked for its login once its word is kept)
@@ -466,7 +510,7 @@ fn ProfileDoor::handle_host_said(
     let _ = self.flush_status_writes(db, now_mono)
   }
   if self.apply_restricted_host_said(Some(w), db, token, id, text, why, clock_now_ms(w)) {
-    return true
+    return (true, false)
   }
   match self.tokens.borrowed.recheck_prior.get(token) {
     Some(prior_at) => {
@@ -476,7 +520,7 @@ fn ProfileDoor::handle_host_said(
       if orders.stale(id, order) {
         let (kept_c, kept_q) = self.status_of_with_pending(db, id)
         answer_json(ask, (if as_check { kept_c } else { kept_q }).unwrap_or(base_codec::json_null()))
-        return false
+        return (false, true)
       }
       if why == "" { orders.keep(id, order) }
       let prof_opt = config_profile(w, self.data, id)
@@ -485,7 +529,7 @@ fn ProfileDoor::handle_host_said(
       let _ = self.apply_borrowed_recheck_said(db, id, false, prior_at, if why != "" { "" } else { text }, prof_opt, cloud_opt, words, clock_now_ms(w))
       let (kept_c, kept_q) = status_of(db, id)
       answer_json(ask, if as_check { kept_c.unwrap_or(base_codec::json_null()) } else { kept_q.unwrap_or(base_codec::json_null()) })
-      return true
+      return (true, false)
     }
     None => ()
   }
@@ -499,7 +543,7 @@ fn ProfileDoor::handle_host_said(
     answer_json(ask, (if as_check { kept_c } else { kept_q }).unwrap_or(base_codec::json_null()))
     // (its login changed there all the same)
     if told_anew && codex_copy(self.data, id) { let _ = self.ask_lent_anew(db, id) }
-    return false
+    return (false, true)
   }
   if why == "" || ask.is_some() { orders.keep(id, order) }
   let offline_detail = if why != "" && ask.is_some() {
@@ -513,7 +557,7 @@ fn ProfileDoor::handle_host_said(
       answer_json(ask, out)
       if told_anew && codex_copy(self.data, id) { let _ = self.ask_lent_anew(db, id) }
       if as_check && why == "" { let _ = self.ask_missing_reset_details(db, id, clock_now_ms(w)) }
-      changed
+      (changed, false)
     }
     Err((status, msg)) => {
       if status == 500 {
@@ -522,7 +566,7 @@ fn ProfileDoor::handle_host_said(
         io_eprintln(w, "profiles: the host of copy " + id + " did not say what it knows of its account: " + msg)
       }
       answer_refused(ask, status, msg)
-      false
+      (false, false)
     }
   }
 }

@@ -417,3 +417,40 @@ test "archive window: a cached heading follows local midnight and a change of of
   // The local date of now stays the same, but the chat moves across midnight.
   ao_must(heading(midnight + 1L, 120, false) == "Today", "after offset change")
 }
+
+fn ao_local_days(name : String, now : Int64, earlier : Int64, later : Int64, offset_at : (Int64) -> Int) -> ImmArray[core_bus::TypedArchiveDay] {
+  let db = ao_db(name)
+  ao_put(db, ao_station(0), "early", Some(earlier), 1.0, 1, "one")
+  ao_put(db, ao_station(0), "late", Some(later), 2.0, 2, "two")
+  match views::project_archive(db, "ws-a", ao_briefs(1), now, lang="en", offset_at~) {
+    sql::SqlResult::Ok(page) => page.days.items
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+test "archive day: the night before the clocks move forward stays yesterday" {
+  // Chicago at noon on March 8, 2026. At 08:00 UTC the offset changed from -6 to -5 hours.
+  let days = ao_local_days("archive-spring", 1772989200000L, 1772947800000L, 1772979300000L,
+    fn(at) { if at < 1772956800000L { -360 } else { -300 } },
+  )
+  ao_must(days.length() == 2, "23:30 yesterday grouped with 09:15 today")
+  ao_must(days[0].label == "Today" && days[1].label == "Yesterday", "headings across midnight")
+  ao_must(days[0].items.items[0].clock == "09:15" && days[1].items.items[0].clock == "23:30", "local clocks")
+}
+
+test "archive day: the early morning before the clocks move back stays today" {
+  // Chicago at noon on November 1, 2026. At 07:00 UTC the offset changed from -5 to -6 hours.
+  let days = ao_local_days("archive-fall", 1793556000000L, 1793511000000L, 1793546100000L,
+    fn(at) { if at < 1793516400000L { -300 } else { -360 } },
+  )
+  ao_must(days.length() == 1 && days[0].label == "Today", "00:30 today moved to yesterday")
+  let rows = days[0].items.items
+  ao_must(rows.length() == 2 && rows[0].clock == "09:15" && rows[1].clock == "00:30", "newest first")
+}
+
+test "archive day: the spring pair is one local day at UTC plus eight" {
+  let days = ao_local_days("archive-fixed", 1772989200000L, 1772947800000L, 1772979300000L, fn(_) { 480 })
+  ao_must(days.length() == 1 && days[0].label == "Yesterday", "March 8 at 01:00 on March 9")
+  let rows = days[0].items.items
+  ao_must(rows.length() == 2 && rows[0].clock == "22:15" && rows[1].clock == "13:30", "unchanged clocks")
+}

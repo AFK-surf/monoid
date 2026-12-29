@@ -48,6 +48,7 @@ struct SettingsFixture {
   mut claude_token : Bool
   mut profile_disabled_models : Bool
   mut profile_withheld : Bool
+  mut profile_machine_rename : Bool
   mut profile_joined_tasks : Bool
   mut claude_token_seen : Bool
   mut claude_token_unread : Bool
@@ -530,6 +531,8 @@ fn fixture_reset() -> Unit {
   fx_station_update_failed.v = false
   fx_station_updated.v = false
   fx_maple_updating.v = false
+  fx_maple_asleep.v = ""
+  fx_maple_waking.v = false
   fx_station_back.v = ""
   fx_station_override.v = false
   fx_unprotected.v = false
@@ -588,6 +591,7 @@ fn fixture_reset() -> Unit {
   fx.claude_token = false
   fx.profile_disabled_models = true
   fx.profile_withheld = false
+  fx.profile_machine_rename = false
   fx.profile_joined_tasks = false
   fx.claude_token_seen = false
   fx.claude_token_unread = false
@@ -700,6 +704,8 @@ fn fixture_reset() -> Unit {
   fx_long_name.v = false
   fx_profile_states.v = false
   fx_profile_machine_off.v = false
+  fx_profile_machine.v = false
+  fx_profile_names.clear()
   fx_connects_waiting.v = false
 }
 
@@ -1348,6 +1354,13 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-incompatible" => fx.willow_incompatible = true
     // (Maple gone for its update: the core's `updating` problem and words, never 离线's)
     "settings-stations-updating" => fx_maple_updating.v = true
+    // (Maple a serverless station that is not up: the Hub keeps it asleep, a person's ask to wake it is under way, or
+    // the Hub says its last wake failed, its link answering `station_sleeping` each time: its page's 概览)
+    "settings-station-serverless-asleep" | "settings-station-serverless-waking" | "settings-station-serverless-wakefailed" => {
+      fx_maple_asleep.v = if mode == "settings-station-serverless-wakefailed" { "wake_failed" } else { "sleeping" }
+      fx_maple_waking.v = mode == "settings-station-serverless-waking"
+      station_parts.put("ws1/st2", "overview")
+    }
     "settings-stations-tasks-theirs" => fx.willow_theirs = true
     "settings-stations-tasks-doing" => fx_rigs.mode_doing = true
     // (the workspace's plugins with Willow, their station, away: sffixture's plugins_fixture.pion)
@@ -1632,6 +1645,14 @@ pub fn fixture_page(mode : String) -> String {
       fx.profiles_withheld.set("cc", ["ws1"])
       up("", "settings/profile/ws1/st1/cc", 0)
     }
+    "settings-profile-machine" | "settings-profile-machine-renamed" | "settings-profile-machine-legacy" => {
+      fx_profile_machine.v = true
+      fx.profile_machine_rename = m != "settings-profile-machine-legacy"
+      if m == "settings-profile-machine-renamed" {
+        fx_profile_names.set("cc", "办公室 Claude")
+      }
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
     "settings-profile-workspaces-disabled" => {
       fx.profile_withheld = true
       fx.cc_enabled = false
@@ -1753,6 +1774,9 @@ pub fn fixture_page(mode : String) -> String {
       up("", "settings/profile/ws1/st1/cc", 0)
     }
     "settings-profile-quota-failed" => fx.trouble = "quota"
+    "settings-profile-limit-hit" | "settings-profiles-limit-hit" => fx.trouble = "limit-refreshing"
+    "settings-profile-limit-hit-failed" => fx.trouble = "limit-failed"
+    "settings-profile-limit-hit-stale" => fx.trouble = "limit-stale"
     "settings-profile-verify" => fx.trouble = "verify"
     "settings-profile-quota-login" => fx.trouble = "quota-login"
     "settings-profile-quota-expiry" => fx.reset_expiry = true
@@ -2148,6 +2172,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-backup-station" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" | "settings-backup-station-declined-two" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
+    "settings-station-serverless-asleep" | "settings-station-serverless-waking" | "settings-station-serverless-wakefailed" => "station:ws1/st2"
     "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-asking-full-capped" | "settings-stations-add-full-capped" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-add-install-early-failed" | "settings-stations-add-install-coming" | "settings-stations-add-install-waiting" | "settings-stations-add-install-failed" | "settings-stations-add-install-done" | "settings-stations-add-install-quiet" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-l4es-bound" | "settings-first-station-l4es-starting" | "settings-first-station-l4es-failed" | "settings-first-station-hub" =>
     "stations"
     "settings-adb" | "settings-adb-off" | "settings-adb-unpaired" | "settings-adb-pairing" | "settings-adb-connected" | "settings-adb-failed" =>
@@ -2213,8 +2238,9 @@ pub fn fixture_page(mode : String) -> String {
     "settings-memory-copies" => "memory:ws1/st1"
     "settings-memories-copies" => "memories"
     "settings-memory-conflict" => "memory-doc:ws1/st1#"
-    "settings-profile" | "settings-profile-model-catalog" | "settings-profile-model-catalog-large-series" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-machine-off" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-model-catalog" | "settings-profile-model-catalog-large-series" | "settings-profile-newest" | "settings-profile-newest-agy" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-machine-off" | "settings-profile-machine" | "settings-profile-machine-renamed" | "settings-profile-machine-legacy" | "settings-profile-workspaces-disabled" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-limit-hit" | "settings-profile-limit-hit-failed" | "settings-profile-limit-hit-stale" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
     "profile:ws1/st1#cc"
+    "settings-profiles-limit-hit" => "profiles"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-acp" => "profile:ws1/st1#acp1"
     "settings-profile-runtime-sse" => "profile:ws1/st1#rt-sse"
@@ -2466,9 +2492,17 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
       p.set("modelsText", str("仅已选 " + en.length().to_string() + " / " + ids.length().to_string() + " 个模型")) // non-ui: fixture
     } else { p.set("modelsText", str(if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" })) }
   }
-  if id == "cc" && fx_profile_machine_off.v {
+  if id == "cc" && (fx_profile_machine_off.v || fx_profile_machine.v) {
     p.set("machine", codec::Json::True)
     p.set("planText", str(""))
+    if fx_profile_machine.v {
+      p.set("email", str("lin@example.com"))
+      p.set("name", str("lin@example.com"))
+    }
+  }
+  match fx_profile_names.get(id) {
+    Some(renamed) => p.set("name", str(renamed))
+    Option::None => ()
   }
   // (the core's words of it: present.ts profile, as it is after `more`)
   let pv = Some(codec::Json::Object(p))
@@ -2945,6 +2979,25 @@ fn fx_cc_with(more : Array[(String, codec::Json)]) -> Array[(String, codec::Json
   { let target = more; target.extend(match fx.trouble {
     "quota" =>
     [issue("额度查询失败", "请求超时，已中止", "查不到额度不代表账号不能用。先重新查询；还是失败，再按返回的原因检查登录或网络。", "quota", "重新查询额度"), ("quota", obj([("state", str("unavailable")), ("detail", str("请求超时，已中止")), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))]))]
+    "limit-refreshing" | "limit-failed" | "limit-stale" => {
+      let state = if fx.trouble == "limit-refreshing" { "refreshing" } else if fx.trouble == "limit-failed" { "failed" } else { "stale" }
+      let detail = if state == "refreshing" { "已触及限额 · 正在刷新" } else if state == "failed" { "已触及限额 · 暂时无法更新" } else { "已触及限额" }
+      [("quota", obj([
+        ("state", str("unavailable")),
+        ("detail", str(detail)),
+        ("windows", codec::Json::Array([])),
+        ("checkedAt", codec::Json::Number(1700000000000.0, Option::None)),
+        ("limitHitAt", codec::Json::Number(1700000720000.0, Option::None)),
+        ("limitRefreshState", str(state)),
+        ("last", obj([
+          ("ago", str("12 分钟前")),
+          ("windows", codec::Json::Array([
+            obj([("label", str("5 小时")), ("mark", str("5H")), ("left", codec::Json::Number(22.0, Option::None)), ("level", str("old"))]),
+            obj([("label", str("本周")), ("mark", str("W")), ("left", codec::Json::Number(68.0, Option::None)), ("level", str("old"))]),
+          ])),
+        ])),
+      ]))]
+    }
     "verify" =>
     [issue("服务商拒绝了这个账号", fx_verify_detail, "按上面的原因到服务商处理（解除停用、完成验证等），处理后重新查询额度", "quota", "重新查询额度"), ("quota", obj([("state", str("blocked")), ("detail", str(fx_verify_detail)), ("windows", codec::Json::Array([])), ("checkedAt", codec::Json::Number(0.0, Option::None))])), ("checkText", str("账号被拒"))]
     "blocked" =>
@@ -3235,6 +3288,21 @@ fn fx_os_icon(id : String) -> Bool {
 }
 
 ///|
+/// Maple's connection diagnostics as the core says them of a serverless station that is not up (`stationDiag`): what
+/// its link says (each try answered `station_sleeping`, counted as a miss) and how the Hub keeps it (`asleep`, with
+/// why its last wake failed); none of any other Maple.
+fn fx_maple_diag() -> codec::Json {
+  if fx_maple_asleep.v == "" {
+    return codec::Json::Null
+  }
+  let out : Array[(String, codec::Json)] = [("detail", str("station_sleeping")), ("cloudStatus", str("正常")), ("retryText", str("已连续失败 12 次 · 下次重试 15:52:10（每 10 分钟）")), ("addresses", codec::Json::Array([])), ("relayNodeText", str("中继 7/8")), ("hopsSummary", str("本机已连上中继 · 中继无法连上 Maple")), ("hops", codec::Json::Array([obj([("status", str("ok"))]), obj([("status", str("error"))])])), ("ways", codec::Json::Array([])), ("copyText", str("Station: Maple (st2)\nCause: unreached\nDetail: station_sleeping\nHub: " + fx_maple_asleep.v)), ("asleep", str(fx_maple_asleep.v))]
+  if fx_maple_asleep.v == "wake_failed" {
+    out.push(("asleepWhy", str("station_not_connecting: L4ES sandbox state running (rev 7, data retained)")))
+  }
+  obj(out)
+}
+
+///|
 fn fx_station(address : String) -> codec::Json {
   let id = station_name(address)
   let renamed = fx.names.get(id)
@@ -3337,14 +3405,14 @@ fn fx_station(address : String) -> codec::Json {
     } else {
       collections::arr_concat([("earlier", codec::Json::Array([str("0.1.1280"), str("0.1.1276"), str("0.1.1262")]))], (if fx_station_back.v == "settings-station-back-held" { [("autoAfter", str("0.1.1300"))] } else { [] }))
 
-    }))), obj([("id", str("claude")), ("name", str("Claude Code")), ("installed", codec::Json::True), ("version", str("2.1.4")), ("latest", str("2.1.4")), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("uninstallable", codec::Json::True), ("state", str("idle")), ("checkedAt", codec::Json::Number(if fx.willow_away { 1795189320000.0 } else { 1.0 }, Option::None)), ("shownText", str("2.1.4")), ("tipText", str("已是最新"))]), obj([("id", str("codex")), ("name", str("Codex")), ("installed", codec::Json::False), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("state", str("idle")), ("checkedAt", codec::Json::Number(if fx.willow_away { 1795189320000.0 } else { 1.0 }, Option::None)), ("shownText", str("未安装")), ("tipText", str(""))])]))); joined.push(("permissions", obj([("grants", codec::Json::Array([obj([("id", str("capture")), ("name", str("屏幕录制")), ("line", str("查看这台 Mac 的屏幕")), ("granted", codec::Json::True), ("asking", codec::Json::False)]), obj([("id", str("control")), ("name", str("辅助功能")), ("line", str("操作这台 Mac 的鼠标和键盘")), ("granted", codec::Json::False), ("asking", codec::Json::False)]), obj([("id", str("documents")), ("name", str("文稿")), ("line", str("读写「文稿」中的文件")), ("granted", codec::Json::False), ("asking", codec::Json::True)])])), ("note", str("未允许辅助功能：agent 只能查看屏幕，不能操作")), ("canRequest", codec::Json::True)]))); joined.push(("agentEnv", codec::Json::Array([obj([("key", str("HTTPS_PROXY")), ("secret", codec::Json::False), ("value", str("http://127.0.0.1:7890"))]), obj([("key", str("NO_PROXY")), ("secret", codec::Json::False), ("value", str("localhost,.internal"))])]))); joined.push(("mcpServers", codec::Json::Array([obj([("name", str("github")), ("transport", str("stdio")), ("enabled", codec::Json::True), ("shared", codec::Json::True), ("command", str("npx")), ("args", codec::Json::Array([str("-y"), str("@modelcontextprotocol/server-github")])), ("env", obj([("GITHUB_TOKEN", str("ghp_1…9xyz"))])), ("status", str("ready")), ("toolCount", codec::Json::Number(12.0, Option::None)), ("tools", codec::Json::Array([str("create_issue"), str("search_code")])), ("error", codec::Json::Null)]), obj([("name", str("docs")), ("transport", str("http")), ("enabled", codec::Json::True), ("shared", codec::Json::False), ("url", str("https://docs.example.com/mcp")), ("headers", obj([("Authorization", str("Beare…9xyz"))])), ("status", str("failed")), ("toolCount", codec::Json::Number(0.0, Option::None)), ("tools", codec::Json::Array([])), ("error", str("HTTP 502"))]), obj([("name", str("legacy")), ("transport", str("sse")), ("enabled", codec::Json::False), ("shared", codec::Json::False), ("url", str("https://legacy.example.com/sse")), ("status", str("disabled")), ("toolCount", codec::Json::Number(0.0, Option::None)), ("tools", codec::Json::Array([])), ("error", codec::Json::Null)])]))); joined.push(("search", obj([("files", str("spotlight")), ("personal", codec::Json::False)]))); joined.push(("context", obj([("afreshWhenCold", (if fx.afresh { codec::Json::True } else { codec::Json::False })), ("afreshAbove", codec::Json::Number(fx.afresh_above, Option::None)), ("agyColdAfterHour", (if fx.agy_hour { codec::Json::True } else { codec::Json::False })), ("afreshAfterCompactions", codec::Json::Number(fx.afresh_after_compactions.to_double(), Option::None))]))); joined.push(("diagnostics", obj([("logs", (if fx.logs { codec::Json::True } else { codec::Json::False }))]))); joined.push(("autoChats", obj([("enabled", (if fx.accept_auto_chats { codec::Json::True } else { codec::Json::False })), ("canEdit", codec::Json::True)]))); joined.push(("network", obj([("congestion", str(fx.congestion)), ("dht", if fx.dht { codec::Json::True } else { codec::Json::False }), ("dhtDefault", codec::Json::True), ("dhtEnvOff", codec::Json::False)]))); joined.push(("elevation", fx.elevation.unwrap_or(codec::Json::Null))); joined.push(("screenService", fx.screen_service.unwrap_or(codec::Json::Null))); joined.push(("copies", fx.copies.unwrap_or(codec::Json::Null))); joined.push(("move", fx_move_offer())); joined.push(("features", fx_station_features())); joined.push(("sharing", codec::Json::True)); joined.push(("shareAllowAuto", codec::Json::True)); joined.push(("shareSelector", codec::Json::True)); let src : Array[(String, codec::Json)] = if fx.profile_disabled_models { [("profileDisabledModels", codec::Json::True)] } else { [] }; for x in src { joined.push(x) }; let given : Array[(String, codec::Json)] = if fx.profile_withheld { [("profileWithheld", codec::Json::True)] } else { [] }; for item in given { joined.push(item) }; let src2 : Array[(String, codec::Json)] = if fx.claude_token { [("claudeTokenSignIn", codec::Json::True)] } else { [] }; for x2 in src2 { joined.push(x2) }; if fx_station_console_only.v { joined.push(("profileMode", str("console_only"))); joined.push(("consoleManaged", codec::Json::True)) }; joined.push(("machineLogins", codec::Json::Array(if fx_station_console_only.v { [] } else { fx_machine_logins() }))); joined.push(("archiving", // (the core's words and choices)
+    }))), obj([("id", str("claude")), ("name", str("Claude Code")), ("installed", codec::Json::True), ("version", str("2.1.4")), ("latest", str("2.1.4")), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("uninstallable", codec::Json::True), ("state", str("idle")), ("checkedAt", codec::Json::Number(if fx.willow_away { 1795189320000.0 } else { 1.0 }, Option::None)), ("shownText", str("2.1.4")), ("tipText", str("已是最新"))]), obj([("id", str("codex")), ("name", str("Codex")), ("installed", codec::Json::False), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("state", str("idle")), ("checkedAt", codec::Json::Number(if fx.willow_away { 1795189320000.0 } else { 1.0 }, Option::None)), ("shownText", str("未安装")), ("tipText", str(""))])]))); joined.push(("permissions", obj([("grants", codec::Json::Array([obj([("id", str("capture")), ("name", str("屏幕录制")), ("line", str("查看这台 Mac 的屏幕")), ("granted", codec::Json::True), ("asking", codec::Json::False)]), obj([("id", str("control")), ("name", str("辅助功能")), ("line", str("操作这台 Mac 的鼠标和键盘")), ("granted", codec::Json::False), ("asking", codec::Json::False)]), obj([("id", str("documents")), ("name", str("文稿")), ("line", str("读写「文稿」中的文件")), ("granted", codec::Json::False), ("asking", codec::Json::True)])])), ("note", str("未允许辅助功能：agent 只能查看屏幕，不能操作")), ("canRequest", codec::Json::True)]))); joined.push(("agentEnv", codec::Json::Array([obj([("key", str("HTTPS_PROXY")), ("secret", codec::Json::False), ("value", str("http://127.0.0.1:7890"))]), obj([("key", str("NO_PROXY")), ("secret", codec::Json::False), ("value", str("localhost,.internal"))])]))); joined.push(("mcpServers", codec::Json::Array([obj([("name", str("github")), ("transport", str("stdio")), ("enabled", codec::Json::True), ("shared", codec::Json::True), ("command", str("npx")), ("args", codec::Json::Array([str("-y"), str("@modelcontextprotocol/server-github")])), ("env", obj([("GITHUB_TOKEN", str("ghp_1…9xyz"))])), ("status", str("ready")), ("toolCount", codec::Json::Number(12.0, Option::None)), ("tools", codec::Json::Array([str("create_issue"), str("search_code")])), ("error", codec::Json::Null)]), obj([("name", str("docs")), ("transport", str("http")), ("enabled", codec::Json::True), ("shared", codec::Json::False), ("url", str("https://docs.example.com/mcp")), ("headers", obj([("Authorization", str("Beare…9xyz"))])), ("status", str("failed")), ("toolCount", codec::Json::Number(0.0, Option::None)), ("tools", codec::Json::Array([])), ("error", str("HTTP 502"))]), obj([("name", str("legacy")), ("transport", str("sse")), ("enabled", codec::Json::False), ("shared", codec::Json::False), ("url", str("https://legacy.example.com/sse")), ("status", str("disabled")), ("toolCount", codec::Json::Number(0.0, Option::None)), ("tools", codec::Json::Array([])), ("error", codec::Json::Null)])]))); joined.push(("search", obj([("files", str("spotlight")), ("personal", codec::Json::False)]))); joined.push(("context", obj([("afreshWhenCold", (if fx.afresh { codec::Json::True } else { codec::Json::False })), ("afreshAbove", codec::Json::Number(fx.afresh_above, Option::None)), ("agyColdAfterHour", (if fx.agy_hour { codec::Json::True } else { codec::Json::False })), ("afreshAfterCompactions", codec::Json::Number(fx.afresh_after_compactions.to_double(), Option::None))]))); joined.push(("diagnostics", obj([("logs", (if fx.logs { codec::Json::True } else { codec::Json::False }))]))); joined.push(("autoChats", obj([("enabled", (if fx.accept_auto_chats { codec::Json::True } else { codec::Json::False })), ("canEdit", codec::Json::True)]))); joined.push(("network", obj([("congestion", str(fx.congestion)), ("dht", if fx.dht { codec::Json::True } else { codec::Json::False }), ("dhtDefault", codec::Json::True), ("dhtEnvOff", codec::Json::False)]))); joined.push(("elevation", fx.elevation.unwrap_or(codec::Json::Null))); joined.push(("screenService", fx.screen_service.unwrap_or(codec::Json::Null))); joined.push(("copies", fx.copies.unwrap_or(codec::Json::Null))); joined.push(("move", fx_move_offer())); joined.push(("features", fx_station_features())); joined.push(("sharing", codec::Json::True)); joined.push(("shareAllowAuto", codec::Json::True)); joined.push(("shareSelector", codec::Json::True)); let src : Array[(String, codec::Json)] = if fx.profile_disabled_models { [("profileDisabledModels", codec::Json::True)] } else { [] }; for x in src { joined.push(x) }; let given : Array[(String, codec::Json)] = if fx.profile_withheld { [("profileWithheld", codec::Json::True)] } else { [] }; for item in given { joined.push(item) }; if fx.profile_machine_rename { joined.push(("profileMachineRename", codec::Json::True)) }; let src2 : Array[(String, codec::Json)] = if fx.claude_token { [("claudeTokenSignIn", codec::Json::True)] } else { [] }; for x2 in src2 { joined.push(x2) }; if fx_station_console_only.v { joined.push(("profileMode", str("console_only"))); joined.push(("consoleManaged", codec::Json::True)) }; joined.push(("machineLogins", codec::Json::Array(if fx_station_console_only.v { [] } else { fx_machine_logins() }))); joined.push(("archiving", // (the core's words and choices)
       obj([("days", codec::Json::Number(1.0, Option::None)), ("slackDays", codec::Json::Number(3.0, Option::None)), ("canEdit", codec::Json::True), ("mode", str("idle")), ("summaryText", str("空闲就归档 · 1 天 · Slack：3 天")), ("daysOffered", codec::Json::Array([codec::Json::Number(1.0, Option::None), codec::Json::Number(3.0, Option::None), codec::Json::Number(7.0, Option::None), codec::Json::Number(30.0, Option::None)])), ("slackDaysOffered", codec::Json::Array([codec::Json::Number(0.0, Option::None), codec::Json::Number(3.0, Option::None), codec::Json::Number(7.0, Option::None), codec::Json::Number(30.0, Option::None)])), ("daysOfferedText", codec::Json::Array([str("1 天"), str("3 天"), str("7 天"), str("30 天")])), ("slackDaysOfferedText", codec::Json::Array([str("不归档"), str("3 天"), str("7 天"), str("30 天")])), ("lineText", str("空闲就归档 · 1 天 · Slack：3 天")), ("modes", codec::Json::Array([obj([("mode", str("off")), ("label", str("不自动归档")), ("days", codec::Json::Number(0.0, Option::None))]), obj([("mode", str("idle")), ("label", str("空闲就归档")), ("days", codec::Json::Number(1.0, Option::None))])])), ("modeNote", str("空闲超过下面的天数就归档。只看状态，不读内容：chat 里提到但没做完的事，它看不出来。"))]))); joined })))); out.push(("betaOffered", codec::Json::True)); let src3 : Array[(String, codec::Json)] = if fx.station_legacy { [("legacyOrigin", str("https://app.still.fail"))] } else { [] }; for x3 in src3 { out.push(x3) }; if fx_station_console_only.v { out.push(("profileMode", str("console_only"))); out.push(("consoleManaged", codec::Json::True)) }; out }))
 
   } else {
     // (Maple online for Profile's ＋; it, and Cedar besides, to take Willow's chats as it is retired)
     let up = !fixture_copies_away(id) && (fx.mba_online || fx.retire_others >= 2 || (fx.retire_others == 1 && id == "st2"))
-    obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", str(address))); out.push(("id", str(id))); out.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); out.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); out.push(("osIcon", (if fx_os_icon(id) { codec::Json::True } else { codec::Json::False }))); out.push(("summary", str(if up { "Apple M3 · 空闲" } else if fx_maple_updating.v { "正在更新" } else { "离线 · 2 天前" }))); out.push(("face", str(if up { "idle" } else { "offline" }))); out.push(("online", (if up { codec::Json::True } else { codec::Json::False }))); out.push(("acceptAutoChats", codec::Json::True)); out.push(("link", obj([("state", str(if up { "online" } else { "offline" }))]))); out.push(// (away, as Willow away says it)
-      ("stateText", str(if up { "空闲" } else if fx_maple_updating.v { "正在更新" } else { "2 天前在线" }))); out.push(("problems", if up { codec::Json::Array([]) } else if fx_maple_updating.v { codec::Json::Array([obj([("key", str("updating")), ("level", str("amber")), ("text", str("正在更新，马上回来"))])]) } else { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let src : Array[(String, codec::Json)] = if up {
+    obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", str(address))); out.push(("id", str(id))); out.push(("name", str(renamed.unwrap_or(if id == "st3" && (fx.retire_others >= 2 || fx.os_icons > 0) { "Cedar" } else { "Maple" })))); out.push(("icon", str(fx_mark(id, "glyph:laptop:teal", if id == "st3" { "windows" } else { "macos" })))); out.push(("osIcon", (if fx_os_icon(id) { codec::Json::True } else { codec::Json::False }))); out.push(("summary", str(if up { "Apple M3 · 空闲" } else if fx_maple_updating.v { "正在更新" } else { "离线 · 2 天前" }))); out.push(("face", str(if up { "idle" } else { "offline" }))); out.push(("online", (if up { codec::Json::True } else { codec::Json::False }))); out.push(("acceptAutoChats", codec::Json::True)); out.push(("link", if fx_maple_asleep.v != "" { obj([("state", str("offline")), ("cause", str("unreached")), ("message", str("station_sleeping"))]) } else { obj([("state", str(if up { "online" } else { "offline" }))]) })); out.push(("diag", fx_maple_diag())); out.push(// (away, as Willow away says it)
+      ("stateText", str(if up { "空闲" } else if fx_maple_updating.v { "正在更新" } else if fx_maple_asleep.v != "" { "12 分钟前在线" } else { "2 天前在线" }))); out.push(("problems", if up { codec::Json::Array([]) } else if fx_maple_asleep.v != "" { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("无法连接：可能已离线，或受中继、防火墙影响"))])]) } else if fx_maple_updating.v { codec::Json::Array([obj([("key", str("updating")), ("level", str("amber")), ("text", str("正在更新，马上回来"))])]) } else { codec::Json::Array([obj([("key", str("away")), ("level", str("red")), ("text", str("离线：在该机器上打开 still.fail 即可重新连接"))])]) })); let src : Array[(String, codec::Json)] = if up {
       [("host", obj([("hostname", str(if id == "st3" { "cedar" } else { "maple" })), ("os", str(if id == "st3" { "win32" } else { "darwin" })), ("arch", str(if id == "st3" { "x64" } else { "arm64" })), ("cpus", codec::Json::Number(8.0, Option::None)), ("cpuModel", str(if id == "st3" { "Intel i7" } else { "Apple M3" })), ("load", codec::Json::Number(0.4, Option::None)), ("uptimeSec", codec::Json::Number(0.0, Option::None)), ("stationRssBytes", codec::Json::Number(0.0, Option::None)), ("checkedAt", codec::Json::Number(0.0, Option::None)), ("summary", str("")), ("line", str("")), ("facts", codec::Json::Array([])), ("uptimeText", str("")), ("madeOf", str("")), ("usage", str("")), ("stationText", str("")), ("identity", str(if id == "st3" { "Intel i7 · 32 GB · Windows 11" } else { "Apple M3 · 24 GB · macOS 26" })), ("meters", codec::Json::Array([meter("CPU", 88, "ok", "空闲 88%", "88", "%", "CPU 空闲率", "负载 0.4", title_short="CPU 空闲"), meter("内存", 67, "ok", "剩 16 G", "16", "GB", "可用内存", "总内存 24 GB", total_short="总 24 GB"), meter("磁盘", 64, "ok", "剩 640 G", "640", "GB", "可用磁盘", "总磁盘 1 TB", total_short="总 1 TB")]))])), ("net", obj([("path", str("直连")), ("via", str("direct")), ("rtt", obj([("text", str("18 ms")), ("level", str("ok"))]))]))]
     } else {
       []
@@ -4245,7 +4313,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") || mode.starts_with("settings-first-station-l4es-") {
+        } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") || mode.starts_with("settings-station-serverless-") || mode.starts_with("settings-first-station-l4es-") {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
@@ -4627,51 +4695,70 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
         ("locked", (if (fx.vault_own == "" && fx.lock_case != "root-off" && fx.lock_case != "again") { codec::Json::True } else { codec::Json::False })), ("notice", codec::Json::False), ("role", str("owner")), ("manages", codec::Json::True), ("owner", codec::Json::True), ("canSign", codec::Json::True), ("signs", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("signers", codec::Json::Number(if fx.lock_case == "confirm" { 4.0 } else { 5.0 }, Option::None)), ("protected", codec::Json::Number(1.0, Option::None)), ("attention", codec::Json::Number(0.0, Option::None)), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner")), ("you", codec::Json::True), ("nameText", str("林")), ("roleText", str("Owner")), ("devicesText", str(if fx.lock_case == "confirm" { "3 台受信任设备 · 1 台设备 · 1 个网页版" } else { "4 台受信任设备 · 1 个网页版" })), ("groups", codec::Json::Array([obj([("appText", str("still.fail Android")), ("devices", codec::Json::Array([obj([("id", str("d1")), ("kind", str("app")), ("label", str("still.fail Android · Pixel 9")), ("signs", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("older", codec::Json::False), ("mine", codec::Json::True), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1760000000.0, Option::None)), ("removable", codec::Json::False), ("nameText", str("Pixel 9")), ("fullText", str("Pixel 9 · still.fail Android")), ("metaText", str(if fx.lock_case == "confirm" { "此设备" } else { "此设备 · 受信任" })), ("machine", str("phone")), ("appText", str("still.fail Android")), ("noteText", str(if fx.lock_case == "confirm" { "still.fail Android" } else { "still.fail Android · 受信任" }))])]))]), obj([("appText", str("still.fail 桌面版")), ("devices", codec::Json::Array([obj([("id", str("d4")), ("kind", str("app")), ("label", str("still.fail 桌面版 · 林的 MacBook Pro")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759990000.0, Option::None)), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("林的 MacBook Pro")), ("fullText", str("林的 MacBook Pro · still.fail 桌面版")), ("metaText", str("一天内使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 一天内使用过 · 受信任"))]), obj([("id", str("d6")), ("kind", str("app")), ("label", str("still.fail 桌面版 · 示例工作站")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759700000.0, Option::None)), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("示例工作站")), ("fullText", str("示例工作站 · still.fail 桌面版")), ("metaText", str("3 天前使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 3 天前使用过 · 受信任"))])]))]), obj([("appText", str("still.fail 网页版")), ("devices", codec::Json::Array([obj([("id", str("d2")), ("kind", str("web")), ("label", str("still.fail 网页版 · Chrome · macOS")), ("signs", codec::Json::False), ("older", codec::Json::False), ("mine", codec::Json::False), ("daysLeft", codec::Json::Number(4.0, Option::None)), ("renewSoon", codec::Json::True), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759800000.0, Option::None)), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("Chrome · macOS")), ("fullText", str("Chrome · macOS · still.fail 网页版")), ("metaText", str("2 天前使用过 · 剩余 4 天")), ("appText", str("still.fail 网页版")), ("noteText", str("still.fail 网页版 · 2 天前使用过")), ("leftText", str("剩余 4 天"))])]))]), obj([("appText", str("其他")), ("devices", codec::Json::Array([obj([("id", str("d5")), ("kind", str("app")), ("label", str("")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("removable", (if (fx.lock_case != "confirm") { codec::Json::True } else { codec::Json::False })), ("nameText", str("客户端")), ("fullText", str("客户端")), ("metaText", str("超过一个月未使用 · 受信任")), ("machine", str("computer")), ("noteText", str("超过一个月未使用 · 受信任"))])]))])]))]), obj([("sub", str("u2")), ("email", str("ana@example.com")), ("name", str("Ana")), ("role", str("admin")), ("you", codec::Json::False), ("nameText", str("Ana")), ("roleText", str("管理员")), ("devicesText", str("1 台受信任设备")), ("groups", codec::Json::Array([obj([("appText", str("still.fail 桌面版")), ("devices", codec::Json::Array([obj([("id", str("d3")), ("kind", str("app")), ("label", str("still.fail 桌面版 · Ana 的 MacBook Air")), ("signs", codec::Json::True), ("older", codec::Json::False), ("mine", codec::Json::False), ("renewSoon", codec::Json::False), ("recent", codec::Json::False), ("lastSeen", codec::Json::Number(1759570000.0, Option::None)), ("removable", codec::Json::False), ("nameText", str("Ana 的 MacBook Air")), ("fullText", str("Ana 的 MacBook Air · still.fail 桌面版")), ("metaText", str("5 天前使用过 · 受信任")), ("machine", str("computer")), ("appText", str("still.fail 桌面版")), ("noteText", str("still.fail 桌面版 · 5 天前使用过 · 受信任"))])]))])]))])])), ("stations", codec::Json::Array([obj([("id", str("st1")), ("name", str("Willow")), ("online", codec::Json::True), ("protected", codec::Json::True), ("icon", str("glyph:desktop"))]), obj([("id", str("st2")), ("name", str("Maple")), ("online", codec::Json::False), ("protected", codec::Json::False)])])), ("renew", codec::Json::Array([]))], fx_pending_fields()), fx_upgrade_fields()), fx_lock_case_fields()), hint_fields)),)
 
     }
-    "vaults" =>
-    Some(obj(collections::arr_concat(({ let out : Array[(String, codec::Json)] = []; out.push(("available", codec::Json::True)); if mode == "settings-vault-trusted" { out.push(("ownDeviceCount", codec::Json::Number(1.0, None))) }; out.push(// (no safe mode: the vault its person's own all the same, `locked` saying only safe mode's off)
-      ("locked", (if (fx.vault_own == "") { codec::Json::True } else { codec::Json::False }))); out.push(("canSign", (if (fx.vault_own != "outside" && fx.vault_own != "non-cas-head" && fx.vault_own != "orphaned-recoverable" && fx.vault_own != "orphaned-unrecoverable" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)) { codec::Json::True } else { codec::Json::False }))); out.push(("setUp", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False }))); if fx.vault_own == "non-cas-head" { out.push(("securityNoticeText", str("另一台设备重置并新建了空密钥库（它无法读取你原有的密钥）。如非本人操作，请检查账号安全。"))); out.push(("lockedReason", str("unverified_new_root"))) }; if fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" { out.push(("state", str("orphaned"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("oldDeviceRecent", codec::Json::True)); if fx.vault_own == "orphaned-recoverable" { out.push(("legacyStations", codec::Json::Array([codec::Json::String("Maple")]))) } }; if fx.vault_own == "partial" { out.push(("state", str("partial"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("legacyStations", codec::Json::Array([codec::Json::String("Maple")]))); out.push(("latestResetDeviceText", str("林的 MacBook Pro"))); out.push(("latestResetAtText", str("刚刚"))) }; if fx.vault_own == "unlocked-alert" { out.push(("state", str("unlocked"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("canRevertReset", codec::Json::True)); out.push(("latestResetGen", codec::Json::Number(1.0, None))); out.push(("latestResetDeviceText", str("林的 MacBook Pro"))); out.push(("latestResetAtText", str("2 小时前"))); out.push(("resetNoticeText", str("2 小时前在 林的 MacBook Pro 重置了密钥库。如非本人操作，可恢复旧密钥库。"))) }; if fx.vault_own == "unlocked-archived" { out.push(("state", str("unlocked"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("canRevertReset", codec::Json::False)); out.push(("latestResetDeviceText", str("林的 MacBook Pro"))); out.push(("latestResetAtText", str("2 小时前"))) }; if fx.vault_own == "tombstone" { out.push(("state", str("orphaned"))); out.push(("tombstoneOnly", codec::Json::True)) }; if fx.vault_own == "resetting" { out.push(("state", str("resetting"))); out.push(("resetStep", str("publish_cert"))); out.push(("blockedStations", codec::Json::Array([codec::Json::String("Maple")]))) }; out.push(("canCreateWorkspace", (if (fx.vault_workspace == "create") { codec::Json::True } else { codec::Json::False }))); let given : Array[(String, codec::Json)] = (if fx.vault_recover_replaced { [("canRecoverReplaced", codec::Json::True)] } else { [] }); for x3 in given { out.push(x3) }; out.push(("plainLeft", codec::Json::Number(fx.plain_left.to_double(), Option::None))); out.push(("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
-      if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_discover != "" || (fx.vault_off && !fx.vault_elsewhere) {
+    "vaults" => {
+      let req_ws = text(Some(codec::Json::Object(params)), "workspace")
+      if req_ws != "" && req_ws != "ws1" {
+        return Some(obj([
+          ("available", codec::Json::True),
+          ("locked", (if (fx.vault_own == "") { codec::Json::True } else { codec::Json::False })),
+          ("canSign", codec::Json::True),
+          ("setUp", codec::Json::True),
+          ("hasRecovery", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False })),
+          ("canCreateWorkspace", codec::Json::False),
+          ("plainLeft", codec::Json::Number(0.0, Option::None)),
+          ("vaults", codec::Json::Array([])),
+          ("requests", codec::Json::Array([])),
+          ("refused", codec::Json::Array([])),
+          ("statusText", str("")),
+          ("statusBad", codec::Json::False),
+          ("thisDeviceText", str("林的 MacBook Pro")),
+        ]))
+      }
+      Some(obj(collections::arr_concat(({ let out : Array[(String, codec::Json)] = []; out.push(("available", codec::Json::True)); if mode == "settings-vault-trusted" { out.push(("ownDeviceCount", codec::Json::Number(1.0, None))) }; out.push(// (no safe mode: the vault its person's own all the same, `locked` saying only safe mode's off)
+        ("locked", (if (fx.vault_own == "") { codec::Json::True } else { codec::Json::False }))); out.push(("canSign", (if (fx.vault_own != "outside" && fx.vault_own != "non-cas-head" && fx.vault_own != "orphaned-recoverable" && fx.vault_own != "orphaned-unrecoverable" && !["confirm", "syncing", "waiting", "waiting-was", "replaced", "replaced-was"].contains(fx.lock_case)) { codec::Json::True } else { codec::Json::False }))); out.push(("setUp", (if (!fx.vault_off) { codec::Json::True } else { codec::Json::False }))); if fx.vault_own == "non-cas-head" { out.push(("securityNoticeText", str("另一台设备重置并新建了空密钥库（它无法读取你原有的密钥）。如非本人操作，请检查账号安全。"))); out.push(("lockedReason", str("unverified_new_root"))) }; if fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" { out.push(("state", str("orphaned"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("oldDeviceRecent", codec::Json::True)); if fx.vault_own == "orphaned-recoverable" { out.push(("legacyStations", codec::Json::Array([codec::Json::String("Maple")]))) } }; if fx.vault_own == "partial" { out.push(("state", str("partial"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("legacyStations", codec::Json::Array([codec::Json::String("Maple")]))); out.push(("latestResetDeviceText", str("林的 MacBook Pro"))); out.push(("latestResetAtText", str("刚刚"))) }; if fx.vault_own == "unlocked-alert" { out.push(("state", str("unlocked"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("canRevertReset", codec::Json::True)); out.push(("latestResetGen", codec::Json::Number(1.0, None))); out.push(("latestResetDeviceText", str("林的 MacBook Pro"))); out.push(("latestResetAtText", str("2 小时前"))); out.push(("resetNoticeText", str("2 小时前在 林的 MacBook Pro 重置了密钥库。如非本人操作，可恢复旧密钥库。"))) }; if fx.vault_own == "unlocked-archived" { out.push(("state", str("unlocked"))); out.push(("archivedVaultCount", codec::Json::Number(1.0, None))); out.push(("canRevertReset", codec::Json::False)); out.push(("latestResetDeviceText", str("林的 MacBook Pro"))); out.push(("latestResetAtText", str("2 小时前"))) }; if fx.vault_own == "tombstone" { out.push(("state", str("orphaned"))); out.push(("tombstoneOnly", codec::Json::True)) }; if fx.vault_own == "resetting" { out.push(("state", str("resetting"))); out.push(("resetStep", str("publish_cert"))); out.push(("blockedStations", codec::Json::Array([codec::Json::String("Maple")]))) }; out.push(("canCreateWorkspace", (if (fx.vault_workspace == "create") { codec::Json::True } else { codec::Json::False }))); let given : Array[(String, codec::Json)] = (if fx.vault_recover_replaced { [("canRecoverReplaced", codec::Json::True)] } else { [] }); for x3 in given { out.push(x3) }; out.push(("plainLeft", codec::Json::Number(fx.plain_left.to_double(), Option::None))); out.push(("vaults", // (none where it is on nowhere: settings-vault-off in safe mode too)
+        if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_discover != "" || (fx.vault_off && !fx.vault_elsewhere) {
+          codec::Json::Array([])
+        } else if fx.vault_workspace == "has" {
+          codec::Json::Array([fx_vault_row(), fx_workspace_vault_row()])
+        } else {
+          codec::Json::Array([fx_vault_row(single=mode == "settings-vault-trusted")])
+      })); out.push(("requests", if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_own == "resetting" || fx.vault_discover != "" {
         codec::Json::Array([])
-      } else if fx.vault_workspace == "has" {
-        codec::Json::Array([fx_vault_row(), fx_workspace_vault_row()])
       } else {
-        codec::Json::Array([fx_vault_row(single=mode == "settings-vault-trusted")])
-    })); out.push(("requests", if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_own == "resetting" || fx.vault_discover != "" {
-      codec::Json::Array([])
-    } else {
-      let reqs = [
-        fx_mine_request(obj([("id", str("r1")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("it1")), ("itemName", str("GitHub token")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("proxy")), ("reason", str("要把发布清单推到仓库")), ("command", str("git push origin main")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", str("代理 · 限 api.github.com")), ("at", codec::Json::Number(0.0, Option::None))])),
-      ]
-      if fx.vault_workspace == "has" {
-        reqs.push(obj([("id", str("r-ws-save")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("")), ("itemName", str("Sentry DSN")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("env")), ("reason", str("存入错误上报配置")), ("howText", str("环境变量 · SENTRY_DSN")), ("save", obj([("kind", str("token"))])), ("at", codec::Json::Number(0.0, Option::None))]))
-      }
-      codec::Json::Array(reqs)
-    })); out.push(("refused", codec::Json::Array([]))); out.push(// (the core's words of it: its requests wait; none where no vault of theirs is kept)
-      ("statusText", str(if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_own == "resetting" || fx.vault_discover != "" { "" } else if fx.vault_workspace == "has" { fill("android-settings.vault.waiting", [("n", "2")]) } else { fill("android-settings.vault.waiting", [("n", "1")]) }))); out.push(("statusBad", (if (!(fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_own == "resetting" || fx.vault_discover != "")) { codec::Json::True } else { codec::Json::False }))); out.push(("thisDeviceText", str("林的 MacBook Pro"))); out }), collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat((if fx.vault_discover != "" {
-      let disc_fields : Array[(String, codec::Json)] = [("id", str("v-ws")), ("name", str("Workspace 密钥库")), ("ownerName", str("林")), ("memberCount", codec::Json::Number(3.0, Option::None)), ("requested", (if (fx.vault_discover == "requested") { codec::Json::True } else { codec::Json::False }))]
-      if fx.vault_discover == "requested" {
-        disc_fields.push(("requestedAt", codec::Json::Number(1700000100.0, Option::None)))
-        disc_fields.push(("requestedAtText", str("刚刚")))
-      }
-      [("availableWorkspaceVaults", codec::Json::Array([obj(disc_fields)])), ("hasRecovery", codec::Json::False)]
-    } else {
-      [("hasRecovery", (if (!fx.vault_off && fx.vault_own != "orphaned-unrecoverable") { codec::Json::True } else { codec::Json::False }))]
-    }), (if fx.this_device_code != "" { [("thisDeviceCode", str(fx.this_device_code))] } else { [] })), (if fx.vault_tofu == "setup" { [("thisDeviceTofuCode", str("K7M4-PX2N-9QRT-8VW3"))] } else { [] })), (if fx.vault_tofu == "done" { [("thisLockCode", str("7J3K-M9PQ-2WXR-4TV8"))] } else { [] })), (if fx.vault_tofu == "confirm" || fx.vault_tofu == "confirm-multi" {
-      [
-        (
-          "tofuCandidate",
-          obj([("genesis", str("1111111111111111111111111111111111111111111111111111111111111111")), ("head", str("2222222222222222222222222222222222222222222222222222222222222222")), ("initiatorBase", str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")), ("initiatorLabel", str("林的 MacBook Pro")), ("lockCode", str("7J3K-M9PQ-2WXR-4TV8")), ("lockCodeDigest", str("3333333333333333333333333333333333333333333333333333333333333333")), ("multipleCandidates", (if (fx.vault_tofu == "confirm-multi") { codec::Json::True } else { codec::Json::False })), ("allStationsAnswered", codec::Json::True)]),
-        ),
-      ]
-    } else {
-      []
-    })), (match fx.lock_case {
-      // (not signing for a reason of its own: the core's words, and 验证 where a press ends it)
-      // (not signing for a reason of its own: the core's words, and 验证 where a press ends it)
-      "confirm" | "replaced-was" => [("stateText", str("此设备需完成一次验证后才能使用密钥库")), ("confirmText", str("验证"))]
-      "syncing" | "waiting-was" => [("stateText", str("正在同步安全模式的成员名单，同步完成后即可使用"))]
-      _ => []
-    })))),)
+        let reqs = [
+          fx_mine_request(obj([("id", str("r1")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("it1")), ("itemName", str("GitHub token")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("proxy")), ("reason", str("要把发布清单推到仓库")), ("command", str("git push origin main")), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("howText", str("代理 · 限 api.github.com")), ("at", codec::Json::Number(0.0, Option::None))])),
+        ]
+        if fx.vault_workspace == "has" {
+          reqs.push(obj([("id", str("r-ws-save")), ("vault", str("v1")), ("vaultName", str("林的库")), ("item", str("")), ("itemName", str("Sentry DSN")), ("session", str("s-c1")), ("station", str("st1")), ("chat", str("c1")), ("mode", str("env")), ("reason", str("存入错误上报配置")), ("howText", str("环境变量 · SENTRY_DSN")), ("save", obj([("kind", str("token"))])), ("at", codec::Json::Number(0.0, Option::None))]))
+        }
+        codec::Json::Array(reqs)
+      })); out.push(("refused", codec::Json::Array([]))); out.push(// (the core's words of it: its requests wait; none where no vault of theirs is kept)
+        ("statusText", str(if fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_own == "resetting" || fx.vault_discover != "" { "" } else if fx.vault_workspace == "has" { fill("android-settings.vault.waiting", [("n", "2")]) } else { fill("android-settings.vault.waiting", [("n", "1")]) }))); out.push(("statusBad", (if (!(fx.vault_own == "off" || fx.vault_own == "outside" || fx.vault_own == "orphaned-recoverable" || fx.vault_own == "orphaned-unrecoverable" || fx.vault_own == "tombstone" || fx.vault_own == "resetting" || fx.vault_discover != "")) { codec::Json::True } else { codec::Json::False }))); out.push(("thisDeviceText", str("林的 MacBook Pro"))); out }), collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat(collections::arr_concat((if fx.vault_discover != "" {
+        let disc_fields : Array[(String, codec::Json)] = [("id", str("v-ws")), ("name", str("Workspace 密钥库")), ("ownerName", str("林")), ("memberCount", codec::Json::Number(3.0, Option::None)), ("requested", (if (fx.vault_discover == "requested") { codec::Json::True } else { codec::Json::False }))]
+        if fx.vault_discover == "requested" {
+          disc_fields.push(("requestedAt", codec::Json::Number(1700000100.0, Option::None)))
+          disc_fields.push(("requestedAtText", str("刚刚")))
+        }
+        [("availableWorkspaceVaults", codec::Json::Array([obj(disc_fields)])), ("hasRecovery", codec::Json::False)]
+      } else {
+        [("hasRecovery", (if (!fx.vault_off && fx.vault_own != "orphaned-unrecoverable") { codec::Json::True } else { codec::Json::False }))]
+      }), (if fx.this_device_code != "" { [("thisDeviceCode", str(fx.this_device_code))] } else { [] })), (if fx.vault_tofu == "setup" { [("thisDeviceTofuCode", str("K7M4-PX2N-9QRT-8VW3"))] } else { [] })), (if fx.vault_tofu == "done" { [("thisLockCode", str("7J3K-M9PQ-2WXR-4TV8"))] } else { [] })), (if fx.vault_tofu == "confirm" || fx.vault_tofu == "confirm-multi" {
+        [
+          (
+            "tofuCandidate",
+            obj([("genesis", str("1111111111111111111111111111111111111111111111111111111111111111")), ("head", str("2222222222222222222222222222222222222222222222222222222222222222")), ("initiatorBase", str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")), ("initiatorLabel", str("林的 MacBook Pro")), ("lockCode", str("7J3K-M9PQ-2WXR-4TV8")), ("lockCodeDigest", str("3333333333333333333333333333333333333333333333333333333333333333")), ("multipleCandidates", (if (fx.vault_tofu == "confirm-multi") { codec::Json::True } else { codec::Json::False })), ("allStationsAnswered", codec::Json::True)]),
+          ),
+        ]
+      } else {
+        []
+      })), (match fx.lock_case {
+        // (not signing for a reason of its own: the core's words, and 验证 where a press ends it)
+        // (not signing for a reason of its own: the core's words, and 验证 where a press ends it)
+        "confirm" | "replaced-was" => [("stateText", str("此设备需完成一次验证后才能使用密钥库")), ("confirmText", str("验证"))]
+        "syncing" | "waiting-was" => [("stateText", str("正在同步安全模式的成员名单，同步完成后即可使用"))]
+        _ => []
+      })))),)
+    }
 
     "vaultItems" =>
     Some(fx_moved(obj([("open", codec::Json::False), ("items", codec::Json::Array([obj([("id", str("it1")), ("name", str("GitHub token")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.github.com")])), ("kindText", str("Token")), ("shut", codec::Json::Array([obj([("key", str("value")), ("label", str("值")), ("value", str("••••••••••••••••••••"))])])), ("agentText", str("允许 agent 申请 · 代理 · api.github.com")), ("lineText", str("代理 · api.github.com · 昨天在「修 CI」用过")), ("howText", str("代理 · 限 api.github.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it2")), ("name", str("部署机")), ("kind", str("ssh_key")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("ssh")])), ("hosts", codec::Json::Array([])), ("kindText", str("SSH 密钥")), ("shut", codec::Json::Array([obj([("key", str("private_key")), ("label", str("私钥")), ("value", str("••••••••••••••••••••"))])])), ("agentText", str("允许 agent 申请 · ssh-agent")), ("lineText", str("ssh-agent")), ("howText", str("ssh-agent")), ("lastsText", str("跟随默认 · 直到对话归档"))]), obj([("id", str("it3")), ("kind", str("login")), ("listed", codec::Json::False), ("modes", codec::Json::Array([])), ("hosts", codec::Json::Array([])), ("kindText", str("登录")), ("shut", codec::Json::Array([obj([("key", str("username")), ("label", str("用户名")), ("value", str("••••••••••"))]), obj([("key", str("password")), ("label", str("密码")), ("value", str("••••••••••••"))])])), ("agentText", str("仅自己可见")), ("lineText", str("仅自己可见")), ("howText", str("")), ("lastsText", str("跟随默认 · 直到对话归档"))])]))]), obj([("id", str("it4")), ("name", str("OpenAI key")), ("kind", str("token")), ("listed", codec::Json::True), ("modes", codec::Json::Array([codec::Json::String("proxy")])), ("hosts", codec::Json::Array([codec::Json::String("api.openai.com")])), ("kindText", str("Token")), ("shut", codec::Json::Array([])), ("agentText", str("允许 agent 申请 · 代理 · api.openai.com")), ("lineText", str("代理 · api.openai.com")), ("howText", str("代理 · 限 api.openai.com")), ("lastsText", str("跟随默认 · 直到对话归档"))]), fn(x) { text(Some(x), "id") == "it1" }),)
@@ -4932,6 +5019,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     "doing" if fx.lock_doing != "" =>
     Some(obj([("doing", codec::Json::Array([obj([("call", str(fx.lock_doing)), ("stage", str("running")), ("params", obj([("workspace", str(fx.lock_doing_ws))]))])]))]),)
     "doing" if rigs_fixture_doing(mode) is Some(d) => Some(d)
+    "doing" if fx_maple_waking.v =>
+    Some(obj([("doing", codec::Json::Array([obj([("call", str("client.wake")), ("stage", str("running")), ("params", obj([("asleep", str("ws1/st2"))]))])]))]),)
     "doing" => Some(obj([("doing", if fx.protecting {
       codec::Json::Array([obj([("call", str("lock.joinStation")), ("stage", str("running")), ("params", obj([("workspace", str("ws1")), ("station", str("st2"))]))])])
     } else if fx.key_giving {
@@ -5635,6 +5724,14 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     }
     // ChatGPT 团队's models named by hand, one taken off
     // ChatGPT 团队's models named by hand, one taken off
+    "profile.put" if field(field(p, "input"), "name") is Some(codec::Json::String(n)) => {
+      let trimmed = utf16::trim(n, chars=" \t\n")
+      if trimmed != "" {
+        fx_profile_names.set(text(p, "id"), trimmed)
+        fx_changed()
+      }
+      Some(Ok(obj([])))
+    }
     "profile.put" if field(field(p, "input"), "withheld") is Some(codec::Json::Array(_)) => {
       let pid = text(p, "id")
       let input = field(p, "input")

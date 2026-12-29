@@ -60,7 +60,7 @@ fn soe_run(tid : Int64, marks : Array[(Bool, Int)]) -> Running {
   let r = dpe_run(tid, [])
   let ms : Array[InputMark] = []
   for m in marks { ms.push(InputMark::{ letter: m.0, thread: sql_db::int64_to_json(tid), n: base_codec::json_int(m.1) }) }
-  Running::{ ..r, pending: Some(PendingInput::{ deliveries: ms, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }) }
+  Running::{ ..r, pending: Some(PendingInput::{ deliveries: ms, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }) }
 }
 
 test "sse omissions: what a session has yet to take counts its letters with its messages" (w : World) {
@@ -184,7 +184,7 @@ test "sse omissions: an account's queue notice is told as the station's words, i
   let (_, db, key, tid) = tc_chat(["first"])
   tc_must(open_station_said(db).is_ok(), "station_said")
   let info = CapPausedInfo::{ queued_auto: None, profile_id: "cc", profile_name: "cc", active: 1, cap: 1, protection: false, newest: "", turn: "cap:" + key, offered: false, choice: None, switch_wanted: None }
-  tc_must(CapQueue::new().enqueue_and_notice(db, cap_words_from_cfg(base_codec::json_obj([])), key, tid, 2000L, info) is Ok(true), "queued")
+  tc_must(CapQueue::new().enqueue_and_notice(db, cap_words_from_cfg(base_codec::json_obj([])), key, tid, 2000L, info) is Ok(CapEnqueueOutcome::PostedNotice), "queued")
   let rows = station_said_rows(take_station_said(db))
   tc_must(cct_seen(rows) == "{\"type\":\"thread\",\"id\":" + tid.to_string() + "}", "its thread once, from the station's words: " + cct_seen(rows))
   db.close()

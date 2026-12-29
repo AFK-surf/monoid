@@ -65,7 +65,7 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
     if f.0 == "windows" {
       // Duplicate windows keys are updated in place by the generic walk.
       if seen {
-        let kept = wp_picked(present_times(q, c), ["state", "detail", "creditsText", "windows"])
+        let kept = wp_picked(present_times(q, c), ["state", "detail", "creditsText", "windows", "limitHitAt", "limitRefreshState", "limitScope"])
         for i in 0..<kept.length() {
           if kept[i].0 == "windows" { kept[i] = ("windows", wp_plain_windows(kept[i].1)) }
         }
@@ -74,7 +74,7 @@ fn wp_row_quota(q : base_codec::Json, c : PresentClock) -> base_codec::Json {
       seen = true
     }
   }
-  let fields = wp_shown_fields(q, ["state", "detail"], c)
+  let fields = wp_shown_fields(q, ["state", "detail", "limitHitAt", "limitRefreshState", "limitScope"], c)
   let credits = cj_at(q, "credits")
   if seen && cj_get(q, "state").is_some() && cj_is_obj(credits) {
     fields.push(("creditsText", base_codec::json_str(views::credits_text(wp_present_leaf_or_walk(credits, c), c.lang))))

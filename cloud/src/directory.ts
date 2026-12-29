@@ -32,6 +32,7 @@ import { DirectoryAdminPages, type AdminOverview, type PageAsk, type PageOf } fr
 import { DirectoryDb, type DirectoryHost } from "./directory/db";
 import { DirectoryFeedback } from "./directory/feedback";
 import { DirectoryHub, type HubTokenMaterial } from "./directory/hub";
+import { DirectoryIndexes } from "./directory/indexes";
 import { DirectoryLocks, type LockRequestNotify, type MovedReturn } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
@@ -76,6 +77,7 @@ export class CoreDirectory extends DurableObject<Env> {
   #pages: DirectoryAdminPages;
   #feedback: DirectoryFeedback;
   #hub: DirectoryHub;
+  #indexes: DirectoryIndexes;
   protected readonly enterprise: DirectoryEnterprise;
 
   protected createEnterprise(db: DirectoryDb, host: DirectoryHost): DirectoryEnterprise {
@@ -146,6 +148,7 @@ export class CoreDirectory extends DurableObject<Env> {
       flushHubKicks: () => this.#hub.flushKicks(),
       nextHubKickAt: () => this.#hub.nextKickAt(),
       hubKicksSettled: () => this.#hub.kicksSettled(),
+      hubBusy: () => this.#hub.busy(),
       scheduleAlarm: (atMs) => this.#sockets.scheduleAlarm(atMs),
       meshRelays: () => this.meshRelays(),
       lockHead: (workspace) => this.#locks.lockHead(workspace),
@@ -198,7 +201,9 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#hub = new DirectoryHub(this.#db, host);
     this.enterprise = db.enterprise = this.createEnterprise(db, host);
 
-    initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() }, (db) => this.enterprise.initSchema(db));
+    const left = initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() }, (db) => this.enterprise.initSchema(db));
+    this.#indexes = new DirectoryIndexes(this.#db, host, left);
+    if (left.length > 0) void ctx.blockConcurrencyWhile(() => this.#indexes.arm());
     if (sockets.where(env) === "objects") this.handOff();
     // (an org binding's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
     const ends = this.enterprise.earliestExpiry(db);
@@ -303,8 +308,15 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#sockets.webSocketError(ws);
   }
 
-  alarm(): Promise<void> {
-    return this.#sockets.alarm((now) => this.sweep(now));
+  async alarm(): Promise<void> {
+    try {
+      await this.#sockets.alarm((now) => this.sweep(now));
+      // (after what waits to be delivered: an index holds everything up while it is made)
+      await this.#indexes.alarm();
+    } catch (error) {
+      await this.#indexes.failed();
+      throw error;
+    }
   }
 
   // ── accounts and workspaces ─────────────────────────────────────────────
@@ -531,13 +543,24 @@ export class CoreDirectory extends DurableObject<Env> {
   /** A device's ask for a credential, in one call (the one object every ask waits its turn on: two calls of it were each
    * ask's, its queue 5 s long when a device's endpoints asked together, 2026-11-23): the asker's role, refusing one who
    * is not a member before anything is kept, then the device kept as recordDevice keeps it and the relays it is told.
+   * `issued_at`: when the credential is issued, whenever the Worker signs it (stations.ts `credentialIssuedAt`).
    * `account`: the asker's email and name as they are now, which the credential names (its access token may be from
    * before they changed). */
-  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): { role: Role; account?: { email: string; name: string }; credential_expires_at?: number } & ReturnType<typeof relays> {
+  credentialDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }, ip?: string): { role: Role; issued_at: number; account?: { email: string; name: string }; credential_expires_at?: number; no_download?: true } & ReturnType<typeof relays> {
     const role = this.#stations.memberRole(sub, workspace);
-    const limit = this.enterprise.checkCredentialAllowed(sub, workspace);
+    const kind = said.kind === "app" || said.kind === "web" ? said.kind : undefined;
+    const limit = this.enterprise.checkCredentialAllowed(sub, workspace, { device, base: said.base, kind, label: said.label, ip });
+    // (once the rules answered: they may take back what the person held)
+    const issued_at = this.#stations.credentialIssuedAt(sub, workspace);
     const user = this.#db.one("SELECT email, name FROM users WHERE sub = ?", sub);
-    return { role: limit?.role ?? role, ...(user ? { account: { email: String(user.email), name: String(user.name) } } : {}), ...(limit?.expiresAt !== undefined ? { credential_expires_at: limit.expiresAt } : {}), ...this.#locks.recordDevice(sub, workspace, device, said) };
+    return {
+      role: limit?.role ?? role,
+      issued_at,
+      ...(user ? { account: { email: String(user.email), name: String(user.name) } } : {}),
+      ...(limit?.expiresAt !== undefined ? { credential_expires_at: limit.expiresAt } : {}),
+      ...(limit?.noDownload === true ? { no_download: true as const } : {}),
+      ...this.#locks.recordDevice(sub, workspace, device, said),
+    };
   }
 
   devices(sub: string, workspace: string): { devices: DeviceView[] } {
@@ -625,6 +648,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#stations.stationConnected(station, version, caps);
   }
 
+  stationScheduleEpoch(station: string, gen: number): number | null {
+    return this.#db.stationScheduleEpoch(station, gen);
+  }
+
   stationState(station: string): string | null {
     return this.#stations.stationState(station);
   }
@@ -684,8 +711,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#stations.dropPush(devices);
   }
 
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
-    return this.#stations.pushTargets(station, emails, wanted, includeManagers);
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false, dueGen?: number): { workspace: string; stationName?: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
+    return this.#stations.pushTargets(station, emails, wanted, includeManagers, dueGen);
   }
 
   // ── relays ──────────────────────────────────────────────────────────────

@@ -129,7 +129,7 @@ pub fn quiet_row_corner_of(b : view::View) -> Double {
 /// never on the middle of all of them.
 pub fn quiet_first_line(c : view::View) -> Unit {
   c
-  .min_height(.By(fn() { Some(theme().t.ui_line * c.words_scale()) }), loc="src/controls/agent_stats_node.pion@ui")
+  .min_height(.By(fn() { Some(node_line(c, (theme().t.ui, theme().t.ui_line))) }), loc="src/controls/agent_stats_node.pion@ui")
   .shrink(.Is(0.0), loc="src/controls/agent_stats_node.pion@ui")
   .lies_along(.Is(.Middle), loc="src/controls/agent_stats_node.pion@ui")
   |> ignore
@@ -145,7 +145,7 @@ pub fn row_label_node(row : view::View, label : String, width : () -> Double, lo
     l
     .min_height(.By(fn() {
       l.words_redone() |> ignore
-      Some(node_sp(l, ui::tree_theme().text_size(.Ui).1))
+      Some(node_line(l, ui::tree_theme().text_size(.Ui)))
     }), loc="src/controls/agent_stats_node.pion@ui")
     .shrink(.Is(0.0), loc="src/controls/agent_stats_node.pion@ui")
     .width(.By(fn() { Some(width()) }), loc="src/controls/agent_stats_node.pion@ui")
@@ -166,7 +166,7 @@ pub fn row_label_node(row : view::View, label : String, width : () -> Double, lo
 /// language and at the system's size of words, so the values beside them line up; worked out again as that changes.
 pub fn labels_across(v : view::View, labels : Array[String]) -> Double {
   v.words_redone() |> ignore
-  let size = theme().t.meta * v.words_scale()
+  let size = node_sp(v, theme().t.meta)
   collections::arr_fold(labels, 0.0, fn(w, label) { dmax(w, ui::text_advance(label, size=size).ceil()) })
 }
 

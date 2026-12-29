@@ -1,0 +1,451 @@
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "host_upkeep"
+import "station_jobs"
+import "station_sessions_host"
+import "station_sys"
+
+fn rrc_room_dir(remote : Remoting, ws : String, peer : String, session : String) -> String {
+  let parts = base_codec::json_arr([base_codec::json_str(ws), base_codec::json_str(peer), base_codec::json_str(session)])
+  remote.root + "/sessions/" + crypto::sha256_hex(base_codec::json_stringify(parts).to_bytes())
+}
+
+fn rrc_proc_exit_bytes() -> Bytes {
+  let b = Bytes::new(9)
+  b[0] = 14 as Byte
+  b
+}
+
+test "dual slots: relief runs immediately beside active round without starving round" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("rrc-concurrent")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let now = clock_monotonic_us() / 1000L
+  let round_walk = UpkeepWalk::new(remote.stop_tok)
+  remote.round_walk = Some(round_walk)
+  remote.round_active_since = now
+  remote.round_progress_at = now
+  remote.round_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
+  let round_gen = remote.round_gen
+
+  let relief_done = host_upkeep::ReliefDone::new()
+  remote.remote_upkeep(rig_pressure(relief_done))
+  ds_must(remote.upkeep_active is Some(Relieve(_, _, _, _)), "relief started immediately in its own slot")
+  ds_must(remote.round_active is Some(Round(_, _)) && remote.round_gen == round_gen, "active round untouched")
+  ds_must(!host_runtime::cancelled(round_walk.stop), "round walk not cancelled by relief")
+
+  ds_must(DsHarness::pump_waits(st), "relief disk checks drained")
+  ds_must(relief_done.result() == Some(true), "relief completed while round stayed active")
+  ds_must(remote.upkeep_active.is_none() && remote.relieve_below.is_none(), "relief slot cleared")
+  ds_must(remote.round_active is Some(Round(_, _)) && !host_runtime::cancelled(round_walk.stop), "round still alive after relief finished")
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "dual slots: round defers while relief is active and auto-starts after relief completes" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("rrc-defer-round")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let relief_done = host_upkeep::ReliefDone::new()
+  remote.remote_upkeep(rig_pressure(relief_done))
+  ds_must(remote.upkeep_active is Some(Relieve(_, _, _, _)), "relief active")
+
+  remote.remote_upkeep(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
+  ds_must(remote.round_active.is_none(), "round did not start during active relief")
+  ds_must(remote.upkeep_next is Some(Round(_, _)), "round queued in upkeep_next")
+
+  ds_must(DsHarness::pump_waits(st), "relief disk checks drained")
+  ds_must(relief_done.result() == Some(true), "relief completed")
+  ds_must(remote.upkeep_active.is_none() && remote.upkeep_next.is_none(), "relief slot and queue cleared")
+  ds_must(remote.round_active is Some(Round(_, _)), "deferred round auto-started after relief finished")
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "roomInfo cacheable hit and all four invalidation paths (seen, removeMirror, closeRoom, ProcExit)" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("rrc-cache")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let room = rrc_room_dir(remote, "ws1", "peer1", "sess1")
+  ds_write(room + "/work/payload.txt", "hello world 12345")
+
+  // 1. Cold cacheable roomInfo walks on worker and populates cache.
+  let bytes1 : Array[Int64] = [-1L]
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(r) {
+    match r {
+      Ok(v) => match base_codec::json_get(v, "bytes") { Some(Num(n, _)) => bytes1[0] = n.to_int64(); _ => () }
+      Err(_) => ()
+    }
+  })
+  ds_must(bytes1[0] < 0L && DsHarness::pump_waits(st), "cold roomInfo ran on worker")
+  ds_must(bytes1[0] > 0L && remote.room_size_cache.contains(room), "cache populated")
+
+  // 2. Warm cacheable roomInfo returns synchronously (0 worker jobs) and refreshes round_progress_at.
+  let stale = clock_monotonic_us() / 1000L - REMOTE_UPKEEP_TIMEOUT_MS
+  remote.round_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
+  remote.round_active_since = stale
+  remote.round_progress_at = stale
+  let bytes2 : Array[Int64] = [-1L]
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(r) {
+    match r {
+      Ok(v) => match base_codec::json_get(v, "bytes") { Some(Num(n, _)) => bytes2[0] = n.to_int64(); _ => () }
+      Err(_) => ()
+    }
+  })
+  ds_must(bytes2[0] == bytes1[0], "cached roomInfo answered synchronously with same bytes")
+  ds_must(remote.round_progress_at > stale, "cached roomInfo refreshed round progress")
+  ds_must(remote.trees.pool.held.load() == 0, "cached roomInfo queued 0 worker jobs")
+
+  // 3. Omitting 3rd arg always runs on worker even when cached.
+  let uncached_done = [false]
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round")], fn(r) { uncached_done[0] = r.is_ok() })
+  ds_must(!uncached_done[0] && DsHarness::pump_waits(st) && uncached_done[0], "roomInfo without 3rd arg always walks on worker")
+
+  // Invalidation path 1: note_room_seen (`seen`).
+  remote.remote_node("seen", [base_codec::json_str("ws1"), base_codec::json_str("peer1"), base_codec::json_str("sess1")], fn(_) { () })
+  ds_must(!remote.room_size_cache.contains(room), "note_room_seen invalidated cache")
+
+  // Re-populate cache.
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(_) { () })
+  let _ = DsHarness::pump_waits(st)
+  ds_must(remote.room_size_cache.contains(room), "cache re-populated before removeMirror")
+
+  // Invalidation path 2: removeMirror under room subpath.
+  ds_write(room + "/work/m1/f.txt", "mirror data")
+  let rm_done = [false]
+  remote.remote_node("removeMirror", [base_codec::json_str(room + "/work/m1"), base_codec::json_str("relief")], fn(r) { rm_done[0] = r.is_ok() })
+  ds_must(!remote.room_size_cache.contains(room), "removeMirror invalidated cache immediately")
+  let _ = DsHarness::pump_waits(st)
+  ds_must(rm_done[0] && !remote.room_size_cache.contains(room), "removeMirror kept cache invalidated on finish")
+
+  // Re-populate cache.
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(_) { () })
+  let _ = DsHarness::pump_waits(st)
+  ds_must(remote.room_size_cache.contains(room), "cache re-populated before closeRoom")
+
+  // Invalidation path 3: close_room (`closeRoom`).
+  remote.remote_node("closeRoom", [base_codec::json_str(room), base_codec::json_arr([]), base_codec::json_null()], fn(_) { () })
+  ds_must(!remote.room_size_cache.contains(room), "closeRoom invalidated cache")
+  ds_must(!remote.room_size_gen.contains(room), "closeRoom removed room_size_gen entry")
+
+  // Re-create room and re-populate cache.
+  ds_write(room + "/work/payload.txt", "after close")
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(_) { () })
+  let _ = DsHarness::pump_waits(st)
+  ds_must(remote.room_size_cache.contains(room), "cache re-populated before ProcExit")
+
+  // Invalidation path 4: ProcExit of remote job whose cwd is inside room.
+  let job_id = "remote_cache_inval_test"
+  remote.jobs.jobs.set(job_id, station_jobs::JobRecord::{
+    id: job_id,
+    session: "s1",
+    name: "test",
+    command: "true",
+    cwd: room + "/work",
+    port: None,
+    token: "",
+    state: station_jobs::JobState::Running,
+    pgid: Some(1),
+    start_time_ms: Some(1700000000000L),
+    exit_code: None,
+    started_at: 1700000000000L,
+    ended_at: None,
+    restarts: 0,
+    log_path: "",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(1700000000000L),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  })
+  let ev_id = PROC_BASE + 1L
+  let child = match station_sys::proc_spawn(ev_id, station_sys::SpawnOptions::{
+    program: "/bin/sh",
+    args: ["-c", "exit 0"],
+    env: None,
+    cwd: root,
+    new_pgid: false,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }) {
+    Ok(c) => c
+    Err(e) => panic("proc_spawn failed: " + e)
+  }
+  remote.procs.set(ev_id, TaskProc::{ id: job_id, pgid: child.pid, child, ran_at: 1700000000000L })
+  ds_must(remote.on_sys(ev_id, rrc_proc_exit_bytes()), "on_sys handled ProcExit")
+  ds_must(!remote.room_size_cache.contains(room), "ProcExit invalidated room_size_cache")
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "dual slots: independent stall watchdogs, no cross-slot progress masking, and close cleans both" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("rrc-watchdogs")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let stale = clock_monotonic_us() / 1000L - REMOTE_UPKEEP_TIMEOUT_MS - 1L
+
+  // Both slots active and stale.
+  let old_relief = host_upkeep::ReliefDone::new()
+  let relief_walk = UpkeepWalk::new(remote.stop_tok)
+  remote.upkeep_active = Some(rig_pressure(old_relief))
+  remote.upkeep_walk = Some(relief_walk)
+  remote.upkeep_active_since = stale
+  remote.upkeep_progress_at = stale
+  let relief_gen = remote.upkeep_gen
+
+  let round_walk = UpkeepWalk::new(remote.stop_tok)
+  remote.round_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
+  remote.round_walk = Some(round_walk)
+  remote.round_active_since = stale
+  remote.round_progress_at = stale
+  let round_gen = remote.round_gen
+
+  // A "round" roomInfo job updates ONLY round_progress_at, NOT upkeep_progress_at.
+  let ri_done = [false]
+  remote.remote_node("roomInfo", [base_codec::json_str(st.data), base_codec::json_str("round")], fn(r) { ri_done[0] = r.is_ok() })
+  ds_must(!ri_done[0] && DsHarness::pump_waits(st) && ri_done[0], "round roomInfo completed")
+  ds_must(remote.round_progress_at > stale, "round progress updated")
+  ds_must(remote.upkeep_progress_at == stale, "round walk must not mask stalled relief")
+
+  // Triggering a new Relieve retires ONLY the stalled Relieve slot, leaving live Round intact.
+  let next_relief = host_upkeep::ReliefDone::new()
+  remote.remote_upkeep(rig_pressure(next_relief))
+  ds_must(remote.upkeep_gen == relief_gen + 1L && old_relief.result() == Some(false) && host_runtime::cancelled(relief_walk.stop), "stalled relief abandoned")
+  ds_must(remote.round_gen == round_gen && remote.round_active is Some(Round(_, _)) && !host_runtime::cancelled(round_walk.stop), "live round survived relief abandonment")
+
+  // Now make round stale while new relief is fresh; a "relief" removeMirror must not mask stalled round.
+  remote.round_progress_at = stale
+  let dead_mirror = root + "/dead-mirror"
+  ds_write(dead_mirror + "/f", "x")
+  let rm_done = [false]
+  remote.remote_node("removeMirror", [base_codec::json_str(dead_mirror), base_codec::json_str("relief")], fn(r) { rm_done[0] = r.is_ok() })
+  ds_must(DsHarness::pump_waits(st) && rm_done[0], "relief removeMirror completed")
+  ds_must(remote.round_progress_at == stale, "relief walk must not mask stalled round")
+
+  // A new Round retires ONLY the stalled Round slot (and queues in upkeep_next if relief still active).
+  remote.remote_upkeep(host_upkeep::RemoteMaintenance::Round(1700000180000L, None))
+  ds_must(remote.round_gen == round_gen + 1L && host_runtime::cancelled(round_walk.stop), "stalled round abandoned")
+  ds_must(remote.upkeep_gen == relief_gen + 1L, "live relief untouched by round abandonment")
+
+  // Populate cache and close: both slots abandoned and cache cleared.
+  let room = rrc_room_dir(remote, "ws1", "peer1", "sess2")
+  remote.room_size_cache.set(room, (42L, clock_monotonic_us() / 1000L))
+  let rw2 = UpkeepWalk::new(remote.stop_tok)
+  remote.round_walk = Some(rw2)
+  remote.round_active = Some(host_upkeep::RemoteMaintenance::Round(1700000200000L, None))
+  st.close()
+  ds_must(remote.upkeep_active.is_none() && remote.round_active.is_none(), "both slots cleared on close")
+  ds_must(host_runtime::cancelled(rw2.stop), "round walk cancelled on close")
+  ds_must(remote.room_size_cache.length() == 0, "room_size_cache cleared on close")
+  ds_rm_rf(root)
+}
+
+test "treeBytes real routing binds to round_walk and cancels on abandon_round" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("rrc-treebytes-route")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let hosts = match remote.hosts { Some(h) => h; None => panic("missing hosts") }
+  let walk = UpkeepWalk::new(remote.stop_tok)
+  remote.round_walk = Some(walk)
+  remote.round_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
+  let dir = root + "/mirror"
+  ds_write(dir + "/a.txt", "abc")
+
+  let replied = [false]
+  hosts.remote.handle_rpc("node.treeBytes", [base_codec::json_str(dir), base_codec::json_str("round")], fn(r) {
+    replied[0] = r.is_err()
+  })
+  let pool = remote.trees.pool
+  let job = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteTree(j))) => { let _ = pool.held.fetch_add(-1); j }
+    _ => panic("missing treeBytes RemoteTreeJob")
+  }
+  ds_must(job.upkeep_kind is UpkeepKind::Round && job.walk.is_some(), "treeBytes with round tag bound to round_walk")
+  remote.abandon_round()
+  ds_must(host_runtime::cancelled(job.stop), "abandon_round cancelled treeBytes worker")
+  job.run(pool.stop_tok)
+  remote.drain_place_checks()
+  ds_must(replied[0], "cancelled treeBytes returned error")
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "room_size_cache anti-backfill, partial/uncacheable skip, wrote/filePut/written/on_remote_changed invalidation, and stale gen drain" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("rrc-cache-hardening")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let hosts = match remote.hosts { Some(h) => h; None => panic("missing hosts") }
+  let room = rrc_room_dir(remote, "ws1", "peer1", "sess1")
+  ds_write(room + "/work/payload.txt", "hello")
+  let pool = remote.trees.pool
+
+  // (a) cacheable=false must NOT populate room_size_cache.
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(false)], fn(_) { () })
+  let _ = DsHarness::pump_waits(st)
+  ds_must(!remote.room_size_cache.contains(room), "cacheable=false must not write cache")
+
+  // (b) In-flight roomInfo invalidated by seen / written / filePut / handle_tell("wrote") / on_remote_changed must NOT backfill cache.
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(_) { () })
+  let stale_job = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteTree(j))) => { let _ = pool.held.fetch_add(-1); j }
+    _ => panic("missing roomInfo job")
+  }
+  // Mutate via handle_tell("wrote") while job is in flight.
+  hosts.remote.handle_tell("wrote", [base_codec::json_str(room + "/mirrors-used.json"), base_codec::json_int(1)])
+  stale_job.run(pool.stop_tok)
+  remote.drain_place_checks()
+  ds_must(!remote.room_size_cache.contains(room), "stale in-flight roomInfo must not backfill cache after wrote invalidation")
+
+  // Populate cache cleanly, then test written, filePut, and on_remote_changed invalidations.
+  let populate = fn() -> Unit {
+    remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(_) { () })
+    let _ = DsHarness::pump_waits(st)
+    ds_must(remote.room_size_cache.contains(room), "cache populated")
+  }
+  populate()
+  remote.remote_node("written", [base_codec::json_str(room + "/session.json")], fn(_) { () })
+  ds_must(!remote.room_size_cache.contains(room), "written invalidated cache")
+
+  populate()
+  let put_ok = [false]
+  remote.remote_node(
+    "filePut",
+    [
+      base_codec::json_str(room + "/work/up.txt"),
+      base_codec::json_obj([("offset", base_codec::json_int(0)), ("data", base_codec::json_str(base_codec::base64_encode("hi".to_bytes()))), ("final", base_codec::json_bool(true))]),
+    ],
+    fn(r) { put_ok[0] = r.is_ok() },
+  )
+  ds_must(put_ok[0] && !remote.room_size_cache.contains(room), "filePut invalidated cache")
+
+  populate()
+  (remote.jobs.on_remote_changed)(station_jobs::JobRecord::{
+    id: "remote_adopted",
+    session: "s1",
+    name: "t",
+    command: "true",
+    cwd: room + "/work",
+    port: None,
+    token: "",
+    state: station_jobs::JobState::Exited,
+    pgid: None,
+    start_time_ms: None,
+    exit_code: Some(0),
+    started_at: 1700000000000L,
+    ended_at: Some(1700000001000L),
+    restarts: 0,
+    log_path: "",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: None,
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  })
+  ds_must(!remote.room_size_cache.contains(room), "on_remote_changed invalidated cache")
+
+  // (c) partial=true result must NOT populate room_size_cache.
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(_) { () })
+  let partial_job = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteTree(j))) => { let _ = pool.held.fetch_add(-1); j }
+    _ => panic("missing partial roomInfo job")
+  }
+  partial_job.deliver(Ok((1234L, true)))
+  remote.drain_place_checks()
+  ds_must(!remote.room_size_cache.contains(room), "partial=true measurement must not be cached")
+
+  // (e) Old-gen delivered tree job drained after abandon_round must NOT extend new round's progress_at
+  //     AND must NOT backfill room_size_cache even with cacheable=true.
+  let stale = clock_monotonic_us() / 1000L - REMOTE_UPKEEP_TIMEOUT_MS
+  remote.round_active = Some(host_upkeep::RemoteMaintenance::Round(1700000000000L, None))
+  remote.round_walk = Some(UpkeepWalk::new(remote.stop_tok))
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(_) { () })
+  let old_gen_job = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteTree(j))) => { let _ = pool.held.fetch_add(-1); j }
+    _ => panic("missing old_gen_job")
+  }
+  // Deliver BEFORE abandon_round so job.stop was not cancelled at deliver time.
+  old_gen_job.deliver(Ok((99L, false)))
+  remote.abandon_round()
+  remote.round_active = Some(host_upkeep::RemoteMaintenance::Round(1700000180000L, None))
+  remote.round_active_since = stale
+  remote.round_progress_at = stale
+  remote.drain_place_checks()
+  ds_must(remote.round_progress_at == stale, "old-gen delivered tree job must not extend new round progress")
+  ds_must(!remote.room_size_cache.contains(room), "abandoned round roomInfo must not backfill room_size_cache")
+
+  // (d) Failed/cancelled removeMirror still clears room_size_cache and bumps room_size_gen.
+  remote.remote_node("removeMirror", [base_codec::json_str(room + "/work/m_fail"), base_codec::json_str("relief")], fn(_) { () })
+  let fail_rm_job = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteTree(j))) => { let _ = pool.held.fetch_add(-1); j }
+    _ => panic("missing fail_rm_job")
+  }
+  // Simulate concurrent roomInfo repopulating cache while removeMirror is in flight.
+  remote.room_size_cache.set(room, (777L, clock_monotonic_us() / 1000L))
+  let gen_before_fail_rm = remote.room_size_gen.get(room).unwrap_or(0L)
+  fail_rm_job.deliver(Err("could not remove the directory"))
+  remote.drain_place_checks()
+  ds_must(!remote.room_size_cache.contains(room), "failed removeMirror cleared room_size_cache")
+  ds_must(remote.room_size_gen.get(room).unwrap_or(0L) > gen_before_fail_rm, "failed removeMirror bumped room_size_gen")
+
+  // (e2) Queued Ok in trees.done drained during close() leaves room_size_cache empty.
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(_) { () })
+  let close_job = match pool.queue.try_recv() {
+    Ok(Some(Job::RemoteTree(j))) => { let _ = pool.held.fetch_add(-1); j }
+    _ => panic("missing close_job")
+  }
+  close_job.deliver(Ok((555L, false)))
+  st.close()
+  ds_must(remote.room_size_cache.length() == 0 && remote.room_size_gen.length() == 0, "close() leaves cache and gen map empty even with queued done")
+  ds_rm_rf(root)
+}
+
+test "room_size_cache skips rooms with sync staging dir and caches smaller size after sync.abort cleanup" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("rrc-sync-staging")
+  let st = ds_open_station("rig", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  let room = rrc_room_dir(remote, "ws1", "peer1", "sess-sync")
+  ds_write(room + "/work/small.txt", "tiny")
+  let mut big = ""
+  for _ in 0..<256 { big = big + "0123456789abcdef" }
+  ds_write(room + "/sync/m1/big.bin", big)
+
+  // 1. With <room>/sync/m1/big.bin present, roomInfo returns real total bytes but does NOT cache.
+  let b1 : Array[Int64] = [-1L]
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(r) {
+    match r { Ok(v) => match base_codec::json_get(v, "bytes") { Some(Num(n, _)) => b1[0] = n.to_int64(); _ => () }; Err(_) => () }
+  })
+  ds_must(DsHarness::pump_waits(st) && b1[0] > 4000L, "measured real bytes including staging file")
+  ds_must(!remote.room_size_cache.contains(room), "room with non-empty sync/ must not be cached")
+
+  // 2. Simulate sync.abort removing <room>/sync/m1 and calling node.written(syncing).
+  ds_rm_rf(room + "/sync/m1")
+  remote.remote_node("written", [base_codec::json_str(room + "/sync/m1")], fn(_) { () })
+
+  // 3. Next roomInfo measures the smaller real size and caches it.
+  let b2 : Array[Int64] = [-1L]
+  remote.remote_node("roomInfo", [base_codec::json_str(room), base_codec::json_str("round"), base_codec::json_bool(true)], fn(r) {
+    match r { Ok(v) => match base_codec::json_get(v, "bytes") { Some(Num(n, _)) => b2[0] = n.to_int64(); _ => () }; Err(_) => () }
+  })
+  ds_must(DsHarness::pump_waits(st) && b2[0] > 0L && b2[0] < b1[0], "measured smaller size after sync.abort cleanup")
+  ds_must(remote.room_size_cache.contains(room), "clean room without sync staging is now cached")
+
+  st.close()
+  ds_rm_rf(root)
+}

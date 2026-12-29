@@ -1,0 +1,211 @@
+// Regression tests for FB-291:
+// - `machine: true` profiles allow renaming via `PUT /profiles/:id` (`name`), trimmed and validated,
+//   while still rejecting `enabled` and ignoring `home`/`access`/`env`.
+// - Invalid `name` values (empty, whitespace-only, null, non-string, >200 chars) return HTTP 400.
+// - Pure `name`-only edits (including `name` + ignored fields on `machine: true`) never trigger
+//   `put_profile_should_recheck` / `submit_check_any`, never reset `check_retry_backoff` or
+//   `quota_backoff`, and never set `logins.dirty = true`; mixed edits preserve recheck/backoff behavior.
+// - Custom names on `machine: true` profiles (such as `"Local Claude"` and `"办公室（本机）"`) are
+//   preserved verbatim by `profile_view_with`, `with_machine_email`, `upgrade_default_profile_names`,
+//   `take_local_logins`, and `give_local_login`.
+// - `overview_json` advertises `profileMachineRename: true`.
+
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "station_sys"
+
+fn fb291_repeat(ch : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(ch) }
+  sb.to_string()
+}
+
+test "FB-291: machine profile rename succeeds, trims name, enforces validation, and rejects sensitive fields" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb291-machine-rename")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"m-claude\",\"name\":\"lin@example.com\",\"runtime\":\"claude\",\"home\":\"homes/m-claude\",\"machine\":true,\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-sub\",\"name\":\"Sub Claude\",\"runtime\":\"claude\",\"home\":\"homes/p-sub\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"st-local\",\"workspace\":\"ws-1\"}".to_bytes(), 384), "write cloud")
+  let (store, db) = b5_open_db()
+  let door = nac_door(dir)
+  let owner = wt_test_owner(dir)
+
+  // 1) Valid rename on machine: true trims whitespace and persists immediately.
+  let ask_ok = ar_ask("PUT", "/profiles/m-claude", "{\"name\":\"  工作用 Claude  \"}", "member")
+  let r_ok = door.edit_profile(w, db, owner, "m-claude", ask_ok, b5_overview_stub())
+  debug_assert(r_ok.is_none(), "machine profile rename succeeds")
+  let saved = match config_profile(w, dir, "m-claude") { Some(p) => p; None => panic("missing m-claude") }
+  debug_assert(field(saved, "name") == "工作用 Claude", "trimmed name persisted: " + field(saved, "name"))
+
+  // 2) machine: true still rejects enabled=false (400 machineNoPause) and ignores home/access/env.
+  let ask_en = ar_ask("PUT", "/profiles/m-claude", "{\"enabled\":false}", "admin")
+  match door.edit_profile(w, db, owner, "m-claude", ask_en, b5_overview_stub()) {
+    Some(r) => debug_assert(r.status == 400 && r.body.to_string().contains("machineNoPause"), "machine enabled rejected: " + r.body.to_string())
+    None => panic("expected 400 for machine enabled=false")
+  }
+  let ask_sens = ar_ask("PUT", "/profiles/m-claude", "{\"name\":\"Local Claude\",\"home\":\"/tmp/evil\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk-x\"},\"env\":{\"FOO\":\"bar\"}}", "admin")
+  debug_assert(door.edit_profile(w, db, owner, "m-claude", ask_sens, b5_overview_stub()).is_none(), "rename with ignored fields succeeds")
+  let after_sens = match config_profile(w, dir, "m-claude") { Some(p) => p; None => panic("missing m-claude after sens") }
+  debug_assert(field(after_sens, "name") == "Local Claude", "name updated alongside ignored fields")
+  debug_assert(field(after_sens, "home") == "homes/m-claude", "machine home ignored")
+  debug_assert(field(prop(after_sens, "access"), "kind") == "subscription", "machine access ignored")
+  debug_assert(prop(after_sens, "env") is Null, "machine env ignored")
+
+  // 3) Invalid name payloads return HTTP 400 on both machine and regular profiles.
+  let long_name = fb291_repeat("a", 201)
+  let bad_bodies = [
+    "{\"name\":\"\"}",
+    "{\"name\":\"   \\t\\n  \"}",
+    "{\"name\":null}",
+    "{\"name\":123}",
+    "{\"name\":\"" + long_name + "\"}",
+  ]
+  for pid in ["m-claude", "p-sub"] {
+    for body in bad_bodies {
+      match door.edit_profile(w, db, owner, pid, ar_ask("PUT", "/profiles/" + pid, body, "admin"), b5_overview_stub()) {
+        Some(r) => debug_assert(r.status == 400, "expected 400 for " + pid + " " + body + ", got " + r.status.to_string())
+        None => panic("expected 400 for " + pid + " " + body)
+      }
+    }
+  }
+  // Exact 200-char ASCII and 200-char CJK names are accepted; 201 CJK chars returns 400.
+  let exact_200_zh = fb291_repeat("办", 200)
+  debug_assert(door.edit_profile(w, db, owner, "m-claude", ar_ask("PUT", "/profiles/m-claude", "{\"name\":\"" + exact_200_zh + "\"}", "admin"), b5_overview_stub()).is_none(), "200 CJK chars accepted")
+  let saved_zh = match config_profile(w, dir, "m-claude") { Some(p) => p; None => panic("missing m-claude after zh") }
+  debug_assert(field(saved_zh, "name") == exact_200_zh, "200 CJK chars persisted")
+  let over_200_zh = fb291_repeat("办", 201)
+  match door.edit_profile(w, db, owner, "m-claude", ar_ask("PUT", "/profiles/m-claude", "{\"name\":\"" + over_200_zh + "\"}", "admin"), b5_overview_stub()) {
+    Some(r) => debug_assert(r.status == 400, "expected 400 for 201 CJK chars, got " + r.status.to_string())
+    None => panic("expected 400 for 201 CJK chars")
+  }
+  let exact_200 = fb291_repeat("b", 200)
+  debug_assert(door.edit_profile(w, db, owner, "m-claude", ar_ask("PUT", "/profiles/m-claude", "{\"name\":\"" + exact_200 + "\"}", "admin"), b5_overview_stub()).is_none(), "200-char name accepted")
+
+  // 4) overview_admin advertises profileMachineRename: true and reflects the renamed machine profile.
+  let _ = session_counts_worker_step(db)
+  let ov = match build_overview_fields(w, db, dir, None, None, owner) {
+    OverviewBuild::Ready(j) => j
+    _ => panic("expected Ready overview")
+  }
+  debug_assert(prop(ov, "profileMachineRename") is Bool(true), "overview advertises profileMachineRename=true")
+  let mut found_in_ov = false
+  for p in values(prop(ov, "profiles")) {
+    if field(p, "id") == "m-claude" {
+      debug_assert(field(p, "name") == exact_200, "overview profiles reflects renamed machine profile")
+      found_in_ov = true
+    }
+  }
+  debug_assert(found_in_ov, "m-claude present in overview profiles")
+  store.close()
+}
+
+test "FB-291: pure rename triggers zero recheck, preserves backoffs, and keeps logins.dirty false; mixed edits still recheck" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb291-zero-recheck")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"m-claude\",\"name\":\"lin@example.com\",\"runtime\":\"claude\",\"home\":\"homes/m-claude\",\"machine\":true,\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p-sub\",\"name\":\"Sub Claude\",\"runtime\":\"claude\",\"home\":\"homes/p-sub\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"m-qoder\",\"name\":\"Qoder\",\"runtime\":\"acp\",\"home\":\"homes/m-qoder\",\"enabled\":true,\"access\":{\"kind\":\"env\"},\"acp\":{\"builtin\":\"qoder\"}}" +
+  "]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"st-local\",\"workspace\":\"ws-1\"}".to_bytes(), 384), "write cloud")
+  let (store, db) = b5_open_db()
+  let door = nac_door(dir)
+  let owner = wt_test_owner(dir)
+
+  let m_prof = match config_profile(w, dir, "m-claude") { Some(p) => p; None => panic("missing m-claude") }
+  let s_prof = match config_profile(w, dir, "p-sub") { Some(p) => p; None => panic("missing p-sub") }
+  debug_assert(!put_profile_should_recheck(["name"], dir, m_prof, None), "put_profile_should_recheck skips pure name on machine")
+  debug_assert(!put_profile_should_recheck(["name"], dir, s_prof, None), "put_profile_should_recheck skips pure name on regular")
+  debug_assert(put_profile_should_recheck(["name", "access"], dir, s_prof, None), "put_profile_should_recheck still fires on name+access")
+
+  // Plant check_retry_backoff and quota_backoff on all profiles, and clear logins.dirty.
+  for pid in ["m-claude", "p-sub", "m-qoder"] {
+    door.tokens.check_retry_backoff.set(pid, (2, 9999999L))
+    door.tokens.quota_backoff.set(pid, (2, 8888888L))
+  }
+  door.logins.dirty = false
+
+  // Duplicate "name" keys in body deduplicate in applied_keys -> still name_only, zero recheck, backoffs kept.
+  debug_assert(door.edit_profile(w, db, owner, "m-claude", ar_ask("PUT", "/profiles/m-claude", "{\"name\":\"A\",\"name\":\"B\"}", "admin"), b5_overview_stub()).is_none(), "duplicate name keys ok")
+  let after_dup = match config_profile(w, dir, "m-claude") { Some(p) => p; None => panic("missing m-claude after dup") }
+  debug_assert(field(after_dup, "name") == "B", "duplicate name keys keeps last value B: " + field(after_dup, "name"))
+  debug_assert(door.tokens.checks.get("m-claude").is_none(), "duplicate name keys must not enqueue check")
+  debug_assert(door.tokens.check_retry_backoff.get("m-claude") == Some((2, 9999999L)), "duplicate name keys must preserve check_retry_backoff")
+  debug_assert(door.tokens.quota_backoff.get("m-claude") == Some((2, 8888888L)), "duplicate name keys must preserve quota_backoff")
+  debug_assert(!door.logins.dirty, "duplicate name keys must not mark logins.dirty")
+
+  // Built-in ACP machine profile: pure rename succeeds without recheck; mixing `home` is still 400 refused by edits_builtin_acp.
+  debug_assert(door.edit_profile(w, db, owner, "m-qoder", ar_ask("PUT", "/profiles/m-qoder", "{\"name\":\"我的 Qoder\"}", "admin"), b5_overview_stub()).is_none(), "builtin acp machine rename ok")
+  let after_cur = match config_profile(w, dir, "m-qoder") { Some(p) => p; None => panic("missing m-qoder") }
+  debug_assert(field(after_cur, "name") == "我的 Qoder", "builtin acp machine name updated")
+  debug_assert(door.tokens.checks.get("m-qoder").is_none(), "builtin acp pure rename must not enqueue check")
+  debug_assert(door.tokens.check_retry_backoff.get("m-qoder") == Some((2, 9999999L)), "builtin acp pure rename preserves check_retry_backoff")
+  debug_assert(door.tokens.quota_backoff.get("m-qoder") == Some((2, 8888888L)), "builtin acp pure rename preserves quota_backoff")
+  debug_assert(!door.logins.dirty, "builtin acp pure rename keeps logins.dirty false")
+  match door.edit_profile(w, db, owner, "m-qoder", ar_ask("PUT", "/profiles/m-qoder", "{\"name\":\"新 Qoder\",\"home\":\"/tmp/evil\"}", "admin"), b5_overview_stub()) {
+    Some(r) => debug_assert(r.status == 400, "builtin acp with home rejected 400, got " + r.status.to_string())
+    None => panic("expected 400 when editing builtin acp home")
+  }
+
+  // Pure rename on regular subscription profile -> zero recheck, backoffs kept, logins.dirty untouched.
+  debug_assert(door.edit_profile(w, db, owner, "p-sub", ar_ask("PUT", "/profiles/p-sub", "{\"name\":\"Sub Renamed\"}", "admin"), b5_overview_stub()).is_none(), "pure rename p-sub ok")
+  debug_assert(door.tokens.checks.get("p-sub").is_none(), "pure rename p-sub must not enqueue check")
+  debug_assert(door.tokens.check_retry_backoff.get("p-sub") == Some((2, 9999999L)), "pure rename p-sub must preserve check_retry_backoff")
+  debug_assert(door.tokens.quota_backoff.get("p-sub") == Some((2, 8888888L)), "pure rename p-sub must preserve quota_backoff")
+  debug_assert(!door.logins.dirty, "pure rename p-sub must not mark logins.dirty")
+
+  // Pure rename + ignored field (`home`) on machine: true -> still name_only, zero recheck, backoffs kept, logins.dirty untouched.
+  debug_assert(door.edit_profile(w, db, owner, "m-claude", ar_ask("PUT", "/profiles/m-claude", "{\"name\":\"办公室（本机）\",\"home\":\"/ignored\"}", "admin"), b5_overview_stub()).is_none(), "pure rename+ignored m-claude ok")
+  debug_assert(door.tokens.checks.get("m-claude").is_none(), "pure rename+ignored m-claude must not enqueue check")
+  debug_assert(door.tokens.check_retry_backoff.get("m-claude") == Some((2, 9999999L)), "pure rename+ignored m-claude must preserve check_retry_backoff")
+  debug_assert(door.tokens.quota_backoff.get("m-claude") == Some((2, 8888888L)), "pure rename+ignored m-claude must preserve quota_backoff")
+  debug_assert(!door.logins.dirty, "pure rename+ignored m-claude must not mark logins.dirty")
+
+  // Mixed edit (`name` + `models`) clears backoffs and marks logins.dirty as before.
+  debug_assert(door.edit_profile(w, db, owner, "m-claude", ar_ask("PUT", "/profiles/m-claude", "{\"name\":\"Local Claude\",\"models\":[\"claude-opus-5-5\"]}", "admin"), b5_overview_stub()).is_none(), "mixed edit m-claude ok")
+  debug_assert(door.tokens.check_retry_backoff.get("m-claude").is_none(), "mixed edit clears check_retry_backoff")
+  debug_assert(door.tokens.quota_backoff.get("m-claude").is_none(), "mixed edit clears quota_backoff")
+  debug_assert(door.logins.dirty, "mixed edit marks logins.dirty")
+  store.close()
+}
+
+test "FB-291: machine profile custom name survives profile_view, with_machine_email, upgrade_default_profile_names, take_local_logins, and give_local_login" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("fb291-name-preserved")
+  let cfg = "{\"profiles\":[" +
+  "{\"id\":\"machine-claude\",\"name\":\"办公室（本机）\",\"runtime\":\"claude\",\"home\":\"homes/machine-claude\",\"machine\":true,\"localOnly\":true,\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}" +
+  "],\"localLogins\":[\"claude\"]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()), "write config")
+  let no_read = fn(_path : String) -> Result[base_codec::Json, String] { Err("absent") }
+  let no_exists = fn(_path : String) -> Bool { false }
+  let logins = [base_codec::json_obj([
+    ("runtime", base_codec::json_str("claude")),
+    ("loggedIn", base_codec::json_bool(true)),
+    ("usable", base_codec::json_bool(true)),
+    ("email", base_codec::json_str("lin@example.com")),
+  ])]
+
+  // 1) profile_view_with + with_machine_email keep custom name intact and attach email.
+  let p0 = match config_profile(w, dir, "machine-claude") { Some(p) => p; None => panic("missing machine-claude") }
+  let v0 = profile_view_with(dir, p0, base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), [], None, None, no_read, no_exists)
+  let v1 = with_machine_email(v0, "claude", logins)
+  debug_assert(field(v1, "name") == "办公室（本机）", "profile_view + with_machine_email preserve custom name: " + field(v1, "name"))
+  debug_assert(field(v1, "email") == "lin@example.com", "with_machine_email attaches machine email")
+
+  // 2) upgrade_default_profile_names does not overwrite machine profile name.
+  let cfg_j = base_codec::json_obj(read_config_obj(w, dir))
+  debug_assert(!upgrade_default_profile_names_with(w, dir, cfg_j, None, no_read), "upgrade_default_profile_names skips machine profile")
+
+  // 3) take_local_logins does not touch existing machine profile.
+  debug_assert(take_local_logins(w, dir, logins).length() == 0, "take_local_logins skips existing machine profile")
+
+  // 4) give_local_login removes localOnly without overwriting custom name.
+  debug_assert(give_local_login(w, dir, "claude", "ws-home") == Ok(Some("machine-claude")), "give_local_login succeeds")
+  let p_after = match config_profile(w, dir, "machine-claude") { Some(p) => p; None => panic("missing machine-claude after give") }
+  debug_assert(field(p_after, "name") == "办公室（本机）", "give_local_login preserves custom name: " + field(p_after, "name"))
+}

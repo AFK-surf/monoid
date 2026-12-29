@@ -251,3 +251,76 @@ for (const reason of ["never started", "failed", "stopped", "constructor threw"]
     put([]);
   });
 }
+
+test("app messages go straight through on a revisit and wait in order for either migrate answer", async () => {
+  const accounts = { id: 1, subscribe: { topic: "accounts" } };
+  const next = { id: 2, call: "link.parse" };
+  for (const outcome of ["revisit", "success", "error"]) {
+    put(outcome === "revisit" ? [] : [lin]);
+    const cores = new CoreWorker<FakeWorker>();
+    const w = cores.start(() => new FakeWorker())!;
+    const sent: unknown[] = [];
+    const observe = (message: unknown) => sent.push(message);
+    cores.send(accounts, accounts, observe);
+    const payload = { withBytes: next, bytes: Uint8Array.of(7) };
+    cores.send(next, payload, observe);
+    if (outcome !== "revisit") {
+      assert.deepEqual(w.posted, [{ id: HANDOVER, call: "migrate", params: { accounts: [lin] } }]);
+      assert.deepEqual(sent, []);
+      cores.heard(outcome === "error" ? { id: HANDOVER, error: {} } : { id: HANDOVER, ok: null }, w);
+      w.posted.shift();
+    }
+    assert.deepEqual(w.posted, [accounts, payload]);
+    assert.deepEqual(sent, [accounts, next]);
+    await cores.handOver;
+    assert.deepEqual(handedOn(), outcome === "error" ? [lin] : []);
+  }
+  put([]);
+});
+
+test("only the current worker's subscriptions survive suspend, stop and fatal during migrate", async () => {
+  for (const cause of ["suspend", "stop", "fatal"]) {
+    put([lin]);
+    const cores = new CoreWorker<FakeWorker>();
+    const old = cores.start(() => new FakeWorker())!;
+    const pending = cores.handOver;
+    cores.send({ id: 1, subscribe: { topic: "accounts" } });
+    const fresh = { id: 2, subscribe: { topic: "accounts" } };
+    if (cause === "suspend") {
+      cores.suspend();
+      cores.resume(() => cores.send(fresh));
+      assert.equal(cores.handOver, pending);
+    } else {
+      if (cause === "stop") cores.stop();
+      else cores.heard({ fatal: "gone" }, old);
+      await pending;
+      cores.start(() => new FakeWorker());
+      cores.send(fresh);
+    }
+    const current = cores.current!;
+    cores.heard({ id: HANDOVER, ok: null }, old);
+    assert.deepEqual(handedOn(), [lin]);
+    const migrate = { id: HANDOVER, call: "migrate", params: { accounts: [lin] } };
+    assert.deepEqual(old.posted, cause === "stop" ? [migrate, { bye: true }] : [migrate]);
+    const calls = () => current.posted.filter(m => !(m as { join?: boolean }).join);
+    assert.deepEqual(calls(), [migrate]);
+    cores.heard({ id: HANDOVER, ok: null }, current);
+    await cores.handOver;
+    assert.deepEqual(calls(), [migrate, fresh]);
+  }
+});
+
+test("a worker replacement during a flush cannot receive the old worker's remaining messages", () => {
+  put([lin]);
+  const cores = new CoreWorker<FakeWorker>();
+  const old = cores.start(() => new FakeWorker())!;
+  const first = { id: 1 };
+  cores.send(first, first, () => {
+    cores.stop();
+    cores.start(() => new FakeWorker());
+  });
+  cores.send({ id: 2 });
+  cores.heard({ id: HANDOVER, ok: null }, old);
+  assert.deepEqual(old.posted.slice(1), [first, { bye: true }]);
+  assert.deepEqual(cores.current!.posted, []);
+});

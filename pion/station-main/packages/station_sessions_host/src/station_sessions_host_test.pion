@@ -427,10 +427,17 @@ test "Handover: <data>/run/handover.json roundtrip" {
     ("runtime", base_codec::json_str("claude")),
     ("agent", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("runnerId", base_codec::json_str("r-1"))])),
   ])
-  let encoded_ho = encode_handover_json(HandoverFile::{ sessions: [snap1], kept_sends: [], account_leases: [], owed_ends: [], notices_kept: false })
-  match decode_handover_json(encoded_ho) {
-    Ok(hf) => expect(hf.sessions.length() == 1, "1 session snapshot roundtripped")
-    Err(e) => panic("decode_handover_json failed: " + e)
+  // (said of the chats' stops only where the store lacks one)
+  for stops in [[], [base_codec::json_obj([("session", base_codec::json_str("s-1")), ("at", base_codec::json_int64(5L)), ("over", base_codec::json_bool(false))])]] {
+    let encoded_ho = encode_handover_json(HandoverFile::{ sessions: [snap1], kept_sends: [], account_leases: [], owed_ends: [], notices_kept: false, chat_stops: stops })
+    expect(encoded_ho.contains("chatStops") == (stops.length() > 0), encoded_ho)
+    match decode_handover_json(encoded_ho) {
+      Ok(hf) => {
+        expect(hf.sessions.length() == 1, "1 session snapshot roundtripped")
+        expect(base_codec::json_stringify(base_codec::json_arr(hf.chat_stops)) == base_codec::json_stringify(base_codec::json_arr(stops)), "its chats' stops roundtripped")
+      }
+      Err(e) => panic("decode_handover_json failed: " + e)
+    }
   }
 }
 

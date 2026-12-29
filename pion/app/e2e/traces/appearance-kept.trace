@@ -1,404 +1,268 @@
-{"settings":{"w":390.0,"h":844.0,"scale":2,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1,"from":"replay"}}
-{"start":"signal-appearance-snapshot-v2"}
-{"step":"drive-seed 133847"}
-{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:28840","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1794116632}","INVAR_DOWNLOADS_DIR":"/test-worktree/apps/mbui/out/e2e/mac/01-appearance_kept/downloads"}}
+{"recorded":{"host":"linux","load":8.56,"cores":16,"forced":false,"warmed":true,"round":1,"dropped":0,"window":{"w":390,"h":844,"scale":1,"inset":0}}}
+{"env":{"STILLFAIL_APP_CLOUD":"http://127.0.0.1:19587","STILLFAIL_CORE_ACCOUNT":"{\"sub\":\"alice\",\"email\":\"alice@example.test\",\"name\":\"Name of alice\",\"picture\":\"\",\"access\":\"-\",\"refresh\":\"-\",\"accessExpires\":1798487641}","STILLFAIL_LOCALE":"zh-CN","INVAR_DOWNLOADS_DIR":"/test-worktree/pion/app/out/rerecord.aN6rTm/appearance-kept/downloads","STILLFAIL_PLACES_BAR":"1","STILLFAIL_DEVICES":"1","STILLFAIL_STATION_ROWS":"1","STILLFAIL_HAVE_SAME":"1","STILLFAIL_OUTLINE":"1","STILLFAIL_CONNECT_ROWS":"1","STILLFAIL_KEEP_CHAT":"1","STILLFAIL_CHAT_ROW":"1","STILLFAIL_CHATS_WINDOW":"1","STILLFAIL_MARKS_ONE":"1","STILLFAIL_PROFILE_ROWS":"1","STILLFAIL_HOME_SAME":"1","STILLFAIL_SWITCH_AHEAD":"1","STILLFAIL_STATION_UPDATES":"1","STILLFAIL_STATION_MOVE":"1","STILLFAIL_STATION_WORKSPACES":"1","STILLFAIL_TERMINALS":"1","STILLFAIL_AGENT_RATES":"1","STILLFAIL_USAGE_WORKLOAD":"1","STILLFAIL_PASSWORDS_PLUGIN":"1","STILLFAIL_SWR_VIEWS":"1","STILLFAIL_OPEN_WHOLE":"1","STILLFAIL_PAGE_PICTURES":"1","STILLFAIL_START_PAGE":"1","STILLFAIL_TOPIC_POLICY":"1","STILLFAIL_HUB":"1","STILLFAIL_LOCK_LIVE":"1","STILLFAIL_PLACES_SEED":"1","STILLFAIL_COVERED_PARK":"1","STILLFAIL_HOME_DELTA":"1"}}
 {"host":{"localStation":null}}
-{"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":""}},"w":1794116355336.928}
-{"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1794116355337.388}
-{"out":{"id":3,"subscribe":{"topic":"accounts"},"keyed":true},"w":1794116355337.524}
-{"in":{"id":1,"ok":null},"w":1794116355459.459}
-{"in":{"id":2,"value":{"onlyMine":false,"onlyWatching":false,"listFilter":{},"appearance":"dark","rowPicture":"auto","absoluteTime":false,"lang":"zh","keys":{},"lastChat":{},"openChat":{},"chatTabs":{},"dropFiles":{},"driveViews":{},"filesTabs":{},"driveFavorites":{},"driveFavoritesHidden":{},"previewSizes":{},"sidebars":{},"trouble":{},"jobsSeen":{},"failsGone":{},"resume":{},"stationUpdatesDismissed":{},"device":{"app":"android","phone":true,"handoff":false},"productName":"still.fail","product":"still.fail","reader":{"size":18,"line":1.7,"margin":22,"face":"sans","indent":true,"paper":"follow"},"rails":{},"bars":{"sets":[["chats","files","profiles","stations"],["archive","usage","connects","vault"]],"current":0},"barsBy":{},"fonts":{},"faces":{"ui":{"id":"","name":"","mono":false,"family":"","files":[],"bytes":0},"text":{"id":"","name":"","mono":false,"family":"","files":[],"bytes":0},"code":{"id":"","name":"","mono":true,"family":"","files":[],"bytes":0},"list":[{"id":"inter","name":"Inter","mono":false,"family":"SF Inter","css":"http://127.0.0.1:28840/releases/fonts/inter/4.001/font.css","files":[{"weight":0,"url":"http://127.0.0.1:28840/releases/fonts/inter/4.001/var.ttf.gz","bytes":457818,"sha256":"29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"}],"preview":"http://127.0.0.1:28840/releases/fonts/inter/4.001/preview-194fa287.ttf","bytes":457818},{"id":"noto-sans-sc","name":"思源黑体","mono":false,"family":"SF Noto Sans SC","css":"http://127.0.0.1:28840/releases/fonts/noto-sans-sc/2.004/font.css","files":[{"weight":0,"url":"http://127.0.0.1:28840/releases/fonts/noto-sans-sc/2.004/var.ttf.gz","bytes":11276563,"sha256":"a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da"}],"preview":"http://127.0.0.1:28840/releases/fonts/noto-sans-sc/2.004/preview-f0494178.ttf","bytes":11276563},{"id":"noto-serif-sc","name":"思源宋体","mono":false,"family":"SF Noto Serif SC","css":"http://127.0.0.1:28840/releases/fonts/noto-serif-sc/2.003/font.css","files":[{"weight":0,"url":"http://127.0.0.1:28840/releases/fonts/noto-serif-sc/2.003/var.ttf.gz","bytes":15454579,"sha256":"050080d9255a86808f2945bffac582b31ef32bc36411ce29563b4961670c66f9"}],"preview":"http://127.0.0.1:28840/releases/fonts/noto-serif-sc/2.003/preview-001bbedf.ttf","bytes":15454579},{"id":"lxgw-wenkai","name":"霞鹜文楷","mono":false,"family":"SF LXGW WenKai","css":"http://127.0.0.1:28840/releases/fonts/lxgw-wenkai/1.530/font.css","files":[{"weight":400,"url":"http://127.0.0.1:28840/releases/fonts/lxgw-wenkai/1.530/400.ttf.gz","bytes":12904482,"sha256":"2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b"},{"weight":500,"url":"http://127.0.0.1:28840/releases/fonts/lxgw-wenkai/1.530/500.ttf.gz","bytes":13272430,"sha256":"f4b8a34d1f838fe411540cb7c97b1c384ac9738a876c4104500bc42508b2312a"}],"preview":"http://127.0.0.1:28840/releases/fonts/lxgw-wenkai/1.530/preview-d3505af4.ttf","bytes":26176912},{"id":"jetbrains-mono","name":"JetBrains Mono","mono":true,"family":"SF JetBrains Mono","css":"http://127.0.0.1:28840/releases/fonts/jetbrains-mono/2.211/font.css","files":[{"weight":0,"url":"http://127.0.0.1:28840/releases/fonts/jetbrains-mono/2.211/var.ttf.gz","bytes":90579,"sha256":"48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"}],"preview":"http://127.0.0.1:28840/releases/fonts/jetbrains-mono/2.211/preview-ee73078f.ttf","bytes":90579},{"id":"fira-code","name":"Fira Code","mono":true,"family":"SF Fira Code","css":"http://127.0.0.1:28840/releases/fonts/fira-code/5.002/font.css","files":[{"weight":0,"url":"http://127.0.0.1:28840/releases/fonts/fira-code/5.002/var.ttf.gz","bytes":137151,"sha256":"9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb"}],"preview":"http://127.0.0.1:28840/releases/fonts/fira-code/5.002/preview-555be27a.ttf","bytes":137151},{"id":"maple-mono","name":"Maple Mono","mono":true,"family":"SF Maple Mono CN","css":"http://127.0.0.1:28840/releases/fonts/maple-mono/7.9/font.css","files":[{"weight":400,"url":"http://127.0.0.1:28840/releases/fonts/maple-mono/7.9/400.ttf.gz","bytes":8352545,"sha256":"0fcc5139bfd5ab14ff989bb7dfd5236d0cafc10e60b9828569e6883613ab4085"},{"weight":600,"url":"http://127.0.0.1:28840/releases/fonts/maple-mono/7.9/600.ttf.gz","bytes":8438132,"sha256":"96ed7ae26ee7c50b02b2d2b2bc0f1a0cbabe45ae5d6e6abf6678e2177c415677"}],"preview":"http://127.0.0.1:28840/releases/fonts/maple-mono/7.9/preview-cffdf246.ttf","bytes":16790677}]},"keymap":{"changeable":false,"mac":false,"groups":[{"group":"global","name":"全局"},{"group":"chat","name":"对话"},{"group":"files","name":"文件"}],"actions":[{"action":"chat.switch","group":"global","name":"快速切换对话","typing":"yes","keys":["Mod+K"],"labels":["Ctrl+K"],"text":"Ctrl+K","changed":false,"listed":true},{"action":"chat.new","group":"global","name":"新建对话","typing":"yes","keys":["Alt+Mod+N"],"labels":["Ctrl+Alt+N"],"text":"Ctrl+Alt+N","changed":false,"listed":true},{"action":"chat.prev","group":"global","name":"上一个对话","typing":"yes","keys":["Alt+Up"],"labels":["Alt+↑"],"text":"Alt+↑","changed":false,"listed":true},{"action":"chat.next","group":"global","name":"下一个对话","typing":"yes","keys":["Alt+Down"],"labels":["Alt+↓"],"text":"Alt+↓","changed":false,"listed":true},{"action":"sidebar.toggle","group":"global","name":"收起/展开侧边栏","typing":"yes","keys":["Mod+\\"],"labels":["Ctrl+\\"],"text":"Ctrl+\\","changed":false,"listed":true},{"action":"nav.back","group":"global","name":"后退","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"nav.forward","group":"global","name":"前进","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"settings","group":"global","name":"设置","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"shortcuts","group":"global","name":"快捷键一览","typing":"yes","keys":["Mod+/"],"labels":["Ctrl+/"],"text":"Ctrl+/","changed":false,"listed":true},{"action":"zoom.in","group":"global","name":"放大界面","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"zoom.out","group":"global","name":"缩小界面","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"zoom.reset","group":"global","name":"恢复界面大小","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"composer.focus","group":"chat","name":"回到输入框","typing":"no","keys":["Space"],"labels":["空格"],"text":"空格","changed":false,"listed":true},{"action":"composer.file","group":"chat","name":"发送文件","typing":"yes","keys":["Mod+U"],"labels":["Ctrl+U"],"text":"Ctrl+U","changed":false,"listed":true},{"action":"chat.stop","group":"chat","name":"停止当前任务","typing":"yes","keys":["Mod+."],"labels":["Ctrl+."],"text":"Ctrl+.","changed":false,"listed":true},{"action":"chat.history","group":"chat","name":"执行历史","typing":"yes","keys":["Shift+Mod+H"],"labels":["Ctrl+Shift+H"],"text":"Ctrl+Shift+H","changed":false,"listed":true},{"action":"chat.jobs","group":"chat","name":"服务和后台任务","typing":"yes","keys":["Shift+Mod+J"],"labels":["Ctrl+Shift+J"],"text":"Ctrl+Shift+J","changed":false,"listed":true},{"action":"chat.screen","group":"chat","name":"Station 屏幕","typing":"yes","keys":["Shift+Mod+D"],"labels":["Ctrl+Shift+D"],"text":"Ctrl+Shift+D","changed":false,"listed":true},{"action":"chat.latest","group":"chat","name":"跳到最新","typing":"empty","keys":["Mod+Down"],"labels":["Ctrl+↓"],"text":"Ctrl+↓","changed":false,"listed":true},{"action":"chat.find","group":"chat","name":"在对话中查找","typing":"yes","keys":["Mod+F"],"labels":["Ctrl+F"],"text":"Ctrl+F","changed":false,"listed":true},{"action":"chat.archive","group":"chat","name":"归档对话","typing":"yes","keys":["Shift+Mod+E"],"labels":["Ctrl+Shift+E"],"text":"Ctrl+Shift+E","changed":false,"listed":true},{"action":"panel.close","group":"chat","name":"收起侧栏","typing":"yes","keys":["Escape"],"labels":["Esc"],"text":"Esc","changed":false,"listed":true},{"action":"files.preview","group":"files","name":"显示或隐藏预览","typing":"yes","keys":["Shift+Mod+P"],"labels":["Ctrl+Shift+P"],"text":"Ctrl+Shift+P","changed":false,"listed":true}],"workspace":["Alt+1","Alt+2","Alt+3","Alt+4","Alt+5","Alt+6","Alt+7","Alt+8","Alt+9"]},"railView":{"places":[{"id":"chats","label":"对话","kind":"lists","list":"all"},{"id":"mine","label":"我参与的","kind":"lists","list":"mine"},{"id":"watching","label":"监控中","kind":"lists","list":"watching"},{"id":"hidden","label":"已隐藏","kind":"lists","list":"hidden"},{"id":"archive","label":"已归档","kind":"lists","list":"archive"},{"id":"attention","label":"待处理","kind":"attention"},{"id":"files","label":"文件","kind":"places"},{"id":"stations","label":"Station","kind":"places"},{"id":"profiles","label":"Profile","kind":"places"},{"id":"connects","label":"连接","kind":"places"},{"id":"usage","label":"用量","kind":"places"}],"groups":[{"kind":"places","label":"页面","places":["files","stations","profiles","connects","usage"]},{"kind":"lists","label":"对话列表","places":["chats","mine","watching","hidden","archive"]},{"kind":"attention","label":"提醒","places":["attention"]}],"default":["attention","chats","files","stations","profiles","connects","usage"],"all":{"items":["attention","chats","files","stations","profiles","connects","usage"],"hidden":["mine","watching","hidden","archive"],"changed":false},"by":{}}}},"w":1794116355459.72}
-{"in":{"id":3,"value":[{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"}]},"w":1794116355459.881}
-{"out":{"id":4,"subscribe":{"topic":"workspaces"},"keyed":true},"w":1794116355459.988}
-{"out":{"id":5,"subscribe":{"topic":"status"},"keyed":true},"w":1794116355460.083}
-{"out":{"id":6,"subscribe":{"topic":"downloads"},"keyed":true},"w":1794116355460.344}
-{"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1794116355473.287}
-{"step":"timeout 90000","w":1794116355473.308}
-{"step":"#env INVAR_PLATFORM=android","w":1794116355473.314}
-{"step":"answered client.device","w":1794116355473.318}
-{"in":{"id":4,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01M6WTN8VP4RM54MSPN2N70NPG","name":"Dev","role":"owner","created_at":1794116330,"stations":1,"members":1,"relays":[],"time":{"created_at":{"past":true,"at":1794116330000,"ago":"刚刚","full":"11/8 13:38:50","until":"1 分钟内"}}}],"invitations":[],"relay_url":"http://127.0.0.1:28838","loaded":true,"beta":true}]},"w":1794116355480.453}
-{"in":{"id":5,"value":{"items":[],"lines":[]}},"w":1794116355480.496}
-{"in":{"id":6,"value":{"downloads":[],"keeping":[]}},"w":1794116355480.509}
-{"out":{"id":7,"subscribe":{"topic":"lock","workspace":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355480.847}
-{"out":{"id":8,"subscribe":{"topic":"chats","scope":"01M6WTN8VP4RM54MSPN2N70NPG","mine":false,"limit":50},"keyed":true},"w":1794116355481.091}
-{"out":{"id":10,"subscribe":{"topic":"workspaceMarks","workspace":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355481.513}
-{"out":{"id":11,"subscribe":{"topic":"doing"},"keyed":true},"w":1794116355489.341}
-{"in":{"id":7,"value":{"available":true,"locked":false,"notice":true,"role":"owner","manages":true,"owner":true,"canSign":true,"signs":false,"me":{"device":"061617f948718174789c0d67368d0c44f32954353f477170c48664e87fb88087","code":"GYW-K7J","kind":"app","confirmed":false,"waiting":false},"signers":0,"members":[],"stations":[{"id":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","name":"willow","version":"0.1.0","online":true,"protected":false}],"protected":0,"renew":[],"attention":0}},"w":1794116355494.062}
-{"in":{"id":8,"value":{"me":{"id":"alice@example.test","email":"alice@example.test"},"stations":[{"station":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","id":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","name":"willow","state":"online","running":0,"doing":"空闲"}],"loading":false,"days":[{"daysAgo":0,"at":1794116332419,"label":"今天","items":[{"id":"chat:c-f1d96d2906cd485e01fcd6bb2ecf2e9f","session":"chat:c-f1d96d2906cd485e01fcd6bb2ecf2e9f","thread":1,"title":"端到端测试的对话","agents":[{"key":"chat:c-f1d96d2906cd485e01fcd6bb2ecf2e9f","runtime":"claude","agentText":"默认模型"}],"last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"unread":true,"station":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","stationName":"willow","time":{"lastActiveAt":{"ago":"刚刚","full":"11/8 13:38:52"}},"people":[{"id":"alice@example.test","name":"Name of alice","email":"alice@example.test","via":"cloud","shown":{"name":"Name of alice","display":"你","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test","name":"Name of alice","email":"alice@example.test","via":"cloud","shown":{"name":"Name of alice","display":"你","picture":"https://example.test/p.png","mine":true}},"peopleText":"你 发起","pinned":false,"swipeArchive":true,"hidden":false,"muted":false,"tone":"done","mayPublish":true}]}],"more":null,"trouble":null,"members":1,"leading":"agents","glyph":{"online":1,"dim":0,"connecting":0,"failing":0,"working":0,"asleep":false,"summary":"willow","label":"1 台 station，1 台在线","running":0,"now":"暂无 agent 在运行","unit":"个 agent 正在运行"},"note":{"reading":false,"text":null,"failing":[],"empty":false},"syncing":null}},"w":1794116355494.124}
-{"in":{"id":10,"value":{"workspaces":{"01M6WTN8VP4RM54MSPN2N70NPG":{"alert":0,"unread":1,"tone":"done","label":"1 个有新消息","badge":1,"items":[{"kind":"done","workspace":"01M6WTN8VP4RM54MSPN2N70NPG","workspaceName":"Dev","station":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","stationName":"willow","session":"chat:c-f1d96d2906cd485e01fcd6bb2ecf2e9f","thread":1,"title":"端到端测试的对话","text":"","what":"","seq":2,"at":1794116332419}],"mineTone":"done"}},"badge":1,"badgeKinds":{"on":true,"wait":true,"failed":true,"done":true,"message":true,"services":true}}},"w":1794116355494.186}
-{"in":{"id":11,"value":{"doing":[]}},"w":1794116355494.204}
-{"out":{"id":12,"subscribe":{"topic":"longJobs","scope":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355494.36}
-{"out":{"id":13,"subscribe":{"topic":"driveTransfers","workspace":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355499.12}
-{"out":{"id":14,"subscribe":{"topic":"status","workspace":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355499.22}
-{"out":{"id":15,"subscribe":{"topic":"lockPrompts"},"keyed":true},"w":1794116355499.481}
-{"out":{"id":16,"call":"client.focus","params":{"visible":true,"focused":true,"workspace":"01M6WTN8VP4RM54MSPN2N70NPG"}},"w":1794116355500.186}
-{"out":{"id":17,"subscribe":{"topic":"notify"},"keyed":true},"w":1794116355500.21}
-{"out":{"id":18,"subscribe":{"topic":"notify","workspace":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355500.239}
-{"step":"answered notify.permission","w":1794116355506.034}
-{"out":{"id":5,"unsubscribe":true},"w":1794116355506.06}
-{"in":{"id":12,"value":{"groups":[],"lit":false,"ids":[]}},"w":1794116355506.607}
-{"in":{"id":13,"value":{"supported":true,"loaded":true,"transfers":[]}},"w":1794116355506.626}
-{"in":{"id":14,"value":{"items":[],"lines":[]}},"w":1794116355506.637}
-{"in":{"id":16,"ok":null},"w":1794116355507.081}
-{"in":{"id":15,"value":{"pairing":[],"asks":[]}},"w":1794116355507.12}
-{"in":{"id":17,"value":{"on":true,"asked":true,"push":true,"kinds":{"wait":true,"failed":true,"done":"away","message":true},"preview":true,"muted":[],"workspaces":[{"id":"01M6WTN8VP4RM54MSPN2N70NPG","name":"Dev","on":true}],"permission":"unknown","show":[]}},"w":1794116355507.149}
-{"in":{"id":18,"value":{"on":true,"asked":true,"push":true,"kinds":{"wait":true,"failed":true,"done":"away","message":true},"preview":true,"muted":[],"workspaces":[{"id":"01M6WTN8VP4RM54MSPN2N70NPG","name":"Dev","on":true}],"permission":"unknown","show":[]}},"w":1794116355507.169}
-{"out":{"id":19,"call":"notify.permission","params":{"state":"unknown"}},"w":1794116355507.829}
-{"in":{"id":19,"ok":null},"w":1794116355521.248}
-{"step":"until 端到端测试","w":1794116355538.395}
-{"step":"tap icon:settings","w":1794116355538.48}
-{"out":{"id":20,"call":"cache.usage","params":{}},"w":1794116355539.147}
-{"out":{"id":21,"subscribe":{"topic":"workspace","workspace":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355539.235}
-{"out":{"id":22,"subscribe":{"topic":"stations","scope":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355539.27}
-{"out":{"id":23,"subscribe":{"topic":"connects","scope":"01M6WTN8VP4RM54MSPN2N70NPG","mine":false},"keyed":true},"w":1794116355539.294}
-{"out":{"id":24,"subscribe":{"topic":"vaults","workspace":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355539.32}
-{"out":{"id":25,"subscribe":{"topic":"profiles","scope":"01M6WTN8VP4RM54MSPN2N70NPG"},"keyed":true},"w":1794116355539.337}
-{"step":"tap icon:settings","acted":true,"w":1794116355539.808}
-{"out":{"id":26,"call":"picture","params":{"url":"https://example.test/p.png"}},"w":1794116355556.74}
-{"in":{"id":20,"ok":{"chats":[{"station":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","thread":1,"sessions":["chat:c-f1d96d2906cd485e01fcd6bb2ecf2e9f"],"bytes":639,"title":"端到端测试的对话","files":[]}],"drive":0,"loose":[]}},"w":1794116355562.683}
-{"in":{"id":21,"value":{"id":"01M6WTN8VP4RM54MSPN2N70NPG","name":"Dev","role":"owner","created_at":1794116330,"members":[{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png","role":"owner","added_at":1794116330}],"stations":[{"id":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","name":"willow","emoji":null,"icon":null,"enrolled_at":1794116330,"enrolled_by":"alice","last_seen":1794116352,"version":"0.1.0","time":{"last_seen":{"past":true,"at":1794116352000,"ago":"刚刚","full":"11/8 13:39:12","until":"1 分钟内"}}}],"invitations":[],"added":[],"relays":[],"ways":[{"id":"http://127.0.0.1:28838","kind":"relay","on":true},{"id":"lan","kind":"lan","on":true},{"id":"tailnet","kind":"tailnet","on":true},{"id":"direct","kind":"direct","on":true}],"lock":null,"lock_requests":0,"time":{"created_at":{"past":true,"at":1794116330000,"ago":"刚刚","full":"11/8 13:38:50","until":"1 分钟内"}}}},"w":1794116355563.132}
-{"in":{"id":22,"value":[{"station":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","id":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","name":"willow","summary":"空闲 · Test CPU · 7 GB · Test OS","face":"idle","line":"Test CPU","online":true,"reconnecting":false,"stateText":"空闲","stateBusy":false,"problems":[],"lastSeen":1794116352,"version":"0.1.0","link":{"state":"online"},"runtimes":[{"runtime":"claude","models":["claude-sonnet-5-5"]}],"models":[{"model":"claude-sonnet-5-5","name":"Sonnet 5.5","family":"Sonnet","ids":["claude-sonnet-5-5"],"maker":{"id":"anthropic","name":"Anthropic"},"runtimes":["claude"],"efforts":{"claude":["low","medium","high","xhigh","max"]},"contexts":{"claude":[]},"accounts":{"claude":[{"efforts":["low","medium","high","xhigh","max"],"id":"cc","name":"cc","current":false,"kind":"env","runtime":"claude","quota":{"state":"unsupported","windows":[],"detail":"自定义环境变量的账号无法查询额度","checkedAt":1794116332268,"time":{"checkedAt":{"at":1794116332268,"ago":"刚刚","full":"11/8 13:38:52","until":"1 分钟内","past":true}}},"quotaLine":{"text":"自定义环境变量的账号无法查询额度"}}]},"liked":false}],"overview":{"automaticDecisions":{"canEdit":true,"canReview":true,"settings":{"completion":{"enabled":false,"model":null}},"models":[],"recent":[],"policy":{"text":"agent 说做完了以后，看这个 chat 里用户要的东西现在怎么样了。只按用户实际要的判断：不替用户加要求，用户没要求部署或验证的就不算欠着。agent 说做完了但消息对不上时，以消息为准。看不到的东西（文件、线上状态）不要猜，看不出来就选「看不出来」。","options":[{"id":"answered","name":"已回答","rubric":"用户要的是答案、解释或建议，已经给了，没有要做的事","archive":true,"count":0,"chats":[]},{"id":"landed","name":"已落地","rubric":"要做的改动已经合进 main、已上线或已发版；用户要验证的已经验证","archive":true,"count":0,"chats":[]},{"id":"dropped","name":"不要了","rubric":"用户说不做了、不合了，或者改去别处做了","archive":true,"count":0,"chats":[]},{"id":"agent_work","name":"agent 还有活","rubric":"还有 agent 自己能接着做的事，或者有任务还在跑","archive":false,"count":0,"chats":[]},{"id":"awaiting_review","name":"等人看结果","rubric":"分支、截图、方案等做好了，在等人看或确认","archive":false,"count":0,"chats":[]},{"id":"awaiting_answer","name":"等人回答","rubric":"有没回答的问题，或没做的决定","archive":false,"count":0,"chats":[]},{"id":"awaiting_action","name":"等人去做","rubric":"要人去操作或提供东西，比如 key、权限、真机测试","archive":false,"count":0,"chats":[]},{"id":"uncertain","name":"看不出来","rubric":"消息不够判断还有没有事","archive":false,"count":0,"chats":[]}],"days":7,"checked":0,"failed":0,"edited":false,"change":null,"summaryText":"最近 7 天检查了 0 个 chat","changeText":null}},"archiving":{"days":1,"slackDays":3,"reviewed":false,"canEdit":true,"mode":"idle","summaryText":"空闲就归档 · 1 天 · Slack：3 天","daysOffered":[1,3,7,30],"slackDaysOffered":[0,3,7,30],"daysOfferedText":["1 天","3 天","7 天","30 天"],"slackDaysOfferedText":["不归档","3 天","7 天","30 天"],"reviewOn":false,"reviewText":"未开启","stalled":false,"lineText":"空闲就归档 · 1 天 · Slack：3 天","modes":[{"mode":"off","label":"不自动归档","days":0,"reviewed":false,"allowed":true},{"mode":"idle","label":"空闲就归档","days":1,"reviewed":false,"allowed":true},{"mode":"reviewed","label":"按模型判断","days":1,"reviewed":true,"allowed":false}],"modeNote":"空闲超过下面的天数就归档。只看状态，不读内容：chat 里提到但没做完的事，它看不出来。 要选「按模型判断」，先开启这台 station 的归档建议。"},"viewer":{"via":"mesh","email":"alice@example.test","name":"Name of alice","sub":"alice","role":"owner","workspace":"01M6WTN8VP4RM54MSPN2N70NPG","device":"061617f948718174789c0d67368d0c44f32954353f477170c48664e87fb88087"},"connects":[],"profiles":[{"id":"cc","name":"cc","runtime":"claude","runtimes":["claude"],"access":{"kind":"env","key":"","login":false},"home":"/test-station/data/homes/cc","homeExists":true,"models":["claude-sonnet-5-5"],"named":["claude-sonnet-5-5"],"env":[],"usedBy":[],"loginCommand":"","machine":false,"backgroundOnMessage":true,"enabled":true,"check":{"decision":{"state":"unsupported","detail":"当前登录未提供决策概率接口"},"state":"unknown","detail":"自定义环境变量，still.fail 无法自动检查","checkedAt":1794116355017,"time":{"checkedAt":{"at":1794116355017,"ago":"刚刚","full":"11/8 13:39:15","until":"1 分钟内","past":true}}},"quota":{"state":"unsupported","windows":[],"detail":"自定义环境变量的账号无法查询额度","checkedAt":1794116332268,"time":{"checkedAt":{"at":1794116332268,"ago":"刚刚","full":"11/8 13:38:52","until":"1 分钟内","past":true}}},"checkText":"无法检查","checkTone":"neutral","group":"key","groupTitle":"API Key","makers":{"claude-sonnet-5-5":{"id":"anthropic","name":"Anthropic"}},"names":{"claude-sonnet-5-5":"Sonnet 5.5"},"series":[{"name":"Sonnet","models":["claude-sonnet-5-5"]}],"modelsText":"1 个模型","available":["claude-sonnet-5-5"],"added":["claude-sonnet-5-5"],"modelsReading":false,"uses":["claude"],"usesText":"","canAddModel":true,"decisionOnly":false,"decisionModels":[],"workspaces":[],"serves":true,"kindText":"自定义环境变量","planText":"","signInProvider":"Claude","checkLine":"自定义环境变量，still.fail 无法自动检查"}],"processes":[],"counts":{"sessions":1,"running":0,"warm":0},"mesh":{"state":"running","origin":"http://127.0.0.1:28840","station":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","workspace":"Dev","workspaceId":"01M6WTN8VP4RM54MSPN2N70NPG","name":"willow","reached":true},"slackUsers":[],"slackTeams":[],"slackApps":[],"feishuRegistrations":[],"disk":{"freeBytes":50000000000,"totalBytes":100000000000},"logins":[],"machineLogins":[],"sharing":true,"consoleSignIn":true,"updates":[{"id":"station","name":"Station","installed":true,"newer":false,"downgrade":false,"updatable":false,"repairable":false,"note":"并非通过安装脚本安装，无法在此更新","state":"idle","checkedAt":1794116352694,"shownText":"开发版","tipText":"检查更新失败，点击「检查更新」重试","updatingText":"正在更新","failedText":"更新失败"},{"id":"claude","name":"Claude Code","installed":true,"latest":"2.1.319","newer":false,"downgrade":false,"updatable":true,"repairable":false,"state":"idle","checkedAt":1794116352694,"shownText":"版本未知","tipText":"已是最新","updatingText":"正在更新","failedText":"更新失败"},{"id":"codex","name":"Codex","installed":true,"latest":"0.167.0","newer":false,"downgrade":false,"updatable":false,"repairable":false,"note":"安装在 /test-e2e/stillfail/station/test/fake/codex，并非通过 npm 或 Homebrew 安装，需在该机器上手动更新","state":"idle","checkedAt":1794116352694,"shownText":"版本未知","tipText":"已是最新","updatingText":"正在更新","failedText":"更新失败"},{"id":"dsh","name":"DeepSeek Harness","installed":true,"version":"0.2.0","latest":"0.2.2-rc.1","newer":true,"downgrade":false,"updatable":false,"repairable":false,"note":"安装在 /test-e2e/stillfail/station/test/fake/dsh，并非通过 npm 或 Homebrew 安装，需在该机器上手动更新","state":"idle","checkedAt":1794116352694,"shownText":"0.2.0","tipText":"","updatingText":"正在更新","failedText":"更新失败"},{"id":"grok","name":"Grok Build","installed":true,"version":"1.0.62","latest":"1.0.77","newer":true,"downgrade":false,"updatable":false,"repairable":false,"note":"安装在 /test-e2e/stillfail/station/test/fake/grok，并非通过 npm 或 Homebrew 安装，需在该机器上手动更新","state":"idle","checkedAt":1794116352694,"shownText":"1.0.62","tipText":"","updatingText":"正在更新","failedText":"更新失败"},{"id":"cursor","name":"Cursor","installed":false,"latest":"1.3.1","newer":false,"downgrade":false,"updatable":true,"repairable":false,"state":"idle","checkedAt":1794116352694,"shownText":"未安装","tipText":"","updatingText":"正在安装","failedText":"安装失败"},{"id":"devin","name":"Devin","installed":true,"version":"3000.11.92","latest":"3000.12.28","newer":true,"downgrade":false,"updatable":false,"repairable":false,"note":"安装在 /test-e2e/stillfail/station/test/fake/devin，不是用 Devin 的安装脚本装的，需在该机器上手动更新","state":"idle","checkedAt":1794116352694,"shownText":"3000.11.92","tipText":"","updatingText":"正在更新","failedText":"更新失败"},{"id":"hermes","name":"Hermes Agent","installed":true,"newer":false,"downgrade":false,"updatable":false,"repairable":false,"note":"请在该机器上安装 Hermes 0.21.7 或更新版本及 ACP、MCP 组件，并配置模型服务；更新由 Hermes 自行管理。","state":"idle","checkedAt":1794116352694,"shownText":"版本未知","tipText":"检查更新失败，点击「检查更新」重试","updatingText":"正在更新","failedText":"更新失败"},{"id":"agy","name":"Antigravity CLI","installed":true,"newer":false,"downgrade":false,"updatable":true,"repairable":false,"state":"idle","checkedAt":1794116352694,"shownText":"版本未知","tipText":"检查更新失败，点击「检查更新」重试","updatingText":"正在更新","failedText":"更新失败"}],"processesText":"没有运行中的 agent 进程","agentEnv":[],"drive":{"roots":[],"anywhere":true,"home":"/test-station/home"},"search":{"files":"spotlight","personal":false},"network":{"congestion":"cubic"},"context":{"afreshWhenCold":false,"afreshAbove":1},"diagnostics":{"logs":true},"outflowGrants":0,"outflowAnswers":true,"outflowTailcat":{"on":false,"state":"off"}},"profileGroups":[{"group":"key","title":"API Key","profiles":["cc"],"attention":0}],"profileStates":{"cc":{"text":"无法检查","tone":"neutral"}},"betaOffered":false,"host":{"hostname":"test-station","os":"Test OS","arch":"arm64","cpus":4,"cpuModel":"Test CPU","load":0.25,"cpuBusy":0.25,"uptimeSec":3600,"memory":{"totalBytes":8000000000,"usedBytes":4000000000,"swapUsedBytes":0},"disk":{"path":"/test-station/data","totalBytes":100000000000,"freeBytes":50000000000},"stationRssBytes":100000000,"checkedAt":1794116343093,"summary":"4 核 · 7 GB","line":"Test OS · 4 核 · 7 GB · 已运行 0 天","facts":["test-station","Test OS","arm64 · 4 核","已运行 1 小时"],"meters":[{"label":"CPU","short":"CPU","percent":25,"left":75,"level":"ok","value":"25%","remaining":"空闲 75%","big":"75","unit":"%","title":"CPU 空闲率","titleShort":"CPU 空闲","total":"负载 1.0","note":"负载 1.0 · Test CPU"},{"label":"内存","short":"内存","percent":50,"left":50,"level":"ok","value":"3.7 GB / 7.5 GB","remaining":"剩 3.7 G","big":"3.7","unit":"GB","title":"可用内存","total":"总内存 7 GB","totalShort":"总 7 GB"},{"label":"磁盘","short":"磁盘","percent":50,"left":50,"level":"ok","value":"剩余 46.6 GB / 93.1 GB","remaining":"剩 46.6 G","big":"46.6","unit":"GB","title":"可用磁盘","total":"总磁盘 93 GB","totalShort":"总 93 GB"}],"gpus":[{"big":"75","unit":"%","left":75,"level":"ok","title":"GPU 空闲率","titleShort":"GPU 空闲","total":"4 核","model":"Test GPU"}],"identity":"Test CPU · 7 GB · Test OS","details":[{"label":"主机名","value":"test-station"},{"label":"芯片","value":"Test CPU · 4 核 · arm64"},{"label":"已运行","value":"1 小时"},{"label":"still.fail","value":"进程占用 95 MB"}],"usage":"内存 3.7 GB / 7.5 GB · 磁盘 剩余 46.6 GB / 93.1 GB","stationText":"still.fail 95 MB"},"way":{"path":"中继 127.0.0.1:28838","via":"relay"},"time":{"lastSeen":{"at":1794116352000,"ago":"刚刚","full":"11/8 13:39:12","until":"1 分钟内","past":true}},"joined":false}]},"w":1794116355563.563}
-{"in":{"id":23,"value":{"me":{"id":"alice@example.test","email":"alice@example.test"},"items":[],"wait":{"reading":false,"text":null,"failing":[],"empty":true}}},"w":1794116355563.917}
-{"in":{"id":24,"value":{"available":true,"locked":false,"canSign":false,"setUp":false,"vaults":[{"id":"plain","name":"个人","owner":"alice","ownerName":"Name of alice","mine":true,"members":[{"sub":"alice","name":"Name of alice"}],"station":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","stationName":"willow","items":0,"devices":0,"open":true,"keyed":true,"missing":0,"recoverable":false,"lasts":"chat"}],"requests":[],"refused":[{"station":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","name":"willow","code":"vault_needs_lock"}],"plain":true,"statusText":"0 条","statusBad":false}},"w":1794116355564.132}
-{"in":{"id":25,"value":{"items":[{"key":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895/cc","group":"key","groupTitle":"API Key","station":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","stationId":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","stationName":"willow","profile":{"id":"cc","name":"cc","runtime":"claude","runtimes":["claude"],"access":{"kind":"env","key":"","login":false},"home":"/test-station/data/homes/cc","homeExists":true,"models":["claude-sonnet-5-5"],"named":["claude-sonnet-5-5"],"env":[],"usedBy":[],"loginCommand":"","machine":false,"backgroundOnMessage":true,"enabled":true,"check":{"decision":{"state":"unsupported","detail":"当前登录未提供决策概率接口"},"state":"unknown","detail":"自定义环境变量，still.fail 无法自动检查","checkedAt":1794116355017,"time":{"checkedAt":{"at":1794116355017,"ago":"刚刚","full":"11/8 13:39:15","until":"1 分钟内","past":true}}},"quota":{"state":"unsupported","windows":[],"detail":"自定义环境变量的账号无法查询额度","checkedAt":1794116332268,"time":{"checkedAt":{"at":1794116332268,"ago":"刚刚","full":"11/8 13:38:52","until":"1 分钟内","past":true}}},"checkText":"无法检查","checkTone":"neutral","group":"key","groupTitle":"API Key","makers":{"claude-sonnet-5-5":{"id":"anthropic","name":"Anthropic"}},"names":{"claude-sonnet-5-5":"Sonnet 5.5"},"series":[{"name":"Sonnet","models":["claude-sonnet-5-5"]}],"modelsText":"1 个模型","available":["claude-sonnet-5-5"],"added":["claude-sonnet-5-5"],"modelsReading":false,"uses":["claude"],"usesText":"","canAddModel":true,"decisionOnly":false,"decisionModels":[],"workspaces":[],"serves":true,"kindText":"自定义环境变量","planText":"","signInProvider":"Claude","checkLine":"自定义环境变量，still.fail 无法自动检查"},"title":"cc","shared":false,"host":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","hostName":"willow","hostOnline":true,"usable":true,"state":{"text":"无法检查","tone":"neutral"},"look":false,"where":"willow 可用","stations":[{"id":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","station":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","name":"willow","online":true,"allowed":true}],"editable":true,"canShare":true,"members":[{"station":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","stationId":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","stationName":"willow","title":"willow","online":true,"profileId":"cc","profileName":"cc","role":"own","about":"此 station 自有的 key","usable":true,"checkText":"无法检查","checkTone":"neutral","usedBy":0}],"places":[{"station":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","stationId":"9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","stationName":"willow","profileId":"cc","online":true,"usable":true,"sourceName":"","state":{"text":"无法检查","tone":"neutral"}}]}],"attention":0,"wait":{"reading":false,"text":null,"failing":[],"empty":false}}},"w":1794116355564.394}
-{"in":{"id":22,"delta":[{"path":[],"key":["station"],"patch":"01M6WTN8VP4RM54MSPN2N70NPG/9facba5c3287279aa4bce25804f978fcaca50bcfdc71c3115ac5a0adc9e60895","ops":[{"path":["host","checkedAt"],"set":1794116355546}]}]},"w":1794116355564.633}
-{"step":"answered cache.usage","w":1794116355576.25}
-{"step":"wait 500","w":1794116355589.359}
-{"in":{"id":26,"error":{"code":"picture","message":"无法加载图片：网络连接失败（11月8日 13:39:15）"}},"w":1794116355753.966}
-{"out":{"id":13,"unsubscribe":true},"w":1794116355904.782}
-{"step":"now until =设置","w":1794116356104.534}
-{"step":"wheel 800","w":1794116356104.656}
-{"step":"wheel 800","acted":true,"w":1794116356105.608}
-{"step":"until 外观","w":1794116356124.44}
-{"step":"tap 外观","w":1794116356124.535}
-{"step":"tap 外观","acted":true,"w":1794116356125.077}
-{"step":"wait 500","w":1794116356142.094}
-{"step":"now until 跟随系统","w":1794116356654.893}
-{"step":"tap1 =跟随系统","w":1794116356654.927}
-{"step":"tap1 =跟随系统","acted":true,"w":1794116356655.236}
-{"out":{"id":27,"call":"prefs.set","params":{"appearance":"system"}},"w":1794116356671.489}
-{"step":"answered prefs.set","w":1794116356672.283}
-{"in":{"id":27,"ok":null},"w":1794116356687.303}
-{"step":"wait 737","w":1794116356705.714}
-{"in":{"id":2,"delta":[{"path":["appearance"],"set":"system"}]},"w":1794116356730.893}
-{"step":"now back","w":1794116357454.824}
-{"step":"now back","acted":true,"w":1794116357455.441}
-{"step":"wait 500","w":1794116357472.154}
-{"step":"now until =外观","w":1794116357987.854}
-{"step":"# flow complete","w":1794116357987.995}
-{"step":"","w":1794116357988}
-{"textrec":{"m":[15,400,0],"r":[14.501953125,3.1640625,21,14.501953125,3.1640625,0]}}
-{"textrec":{"s":[20,700,8,"Dev"],"r":[0,1,14.273204803466797,0,1,1,11.034393310546875,1,2,1,10.94757080078125,2]}}
-{"textrec":{"m":[20,700,0],"r":[19.3359375,4.21875,28,17.1990966796875,2.8009033203125,0]}}
-{"textrec":{"s":[15,400,0,"字字字字字字字"],"r":[0,1,14.883268482490273,3,1,1,14.883268482490273,3,2,1,14.883268482490273,3,3,1,14.883268482490273,3,4,1,14.88326848249028,3,5,1,14.88326848249028,3,6,1,14.88326848249028,3]}}
-{"textrec":{"s":[13,400,0,"字字字字字字字字字字字字字字"],"r":[0,1,12.898832684824903,4,1,1,12.898832684824903,4,2,1,12.898832684824903,4,3,1,12.898832684824903,4,4,1,12.898832684824896,4,5,1,12.898832684824896,4,6,1,12.898832684824896,4,7,1,12.898832684824896,4,8,1,12.898832684824896,4,9,1,12.898832684824896,4,10,1,12.898832684824896,4,11,1,12.898832684824896,4,12,1,12.898832684824896,4,13,1,12.898832684824896,4]}}
-{"textrec":{"m":[13,400,0],"r":[12.568359375,2.7421875,18,12.568359375,2.7421875,0]}}
-{"textrec":{"s":[15,400,0,"字字字字字字字字字字"],"r":[0,1,14.883268482490273,3,1,1,14.883268482490273,3,2,1,14.883268482490273,3,3,1,14.883268482490273,3,4,1,14.88326848249028,3,5,1,14.88326848249028,3,6,1,14.88326848249028,3,7,1,14.88326848249028,3,8,1,14.88326848249028,3,9,1,14.88326848249028,3]}}
-{"textrec":{"s":[13,400,0,"字字字字字字字字字字字"],"r":[0,1,12.898832684824903,4,1,1,12.898832684824903,4,2,1,12.898832684824903,4,3,1,12.898832684824903,4,4,1,12.898832684824896,4,5,1,12.898832684824896,4,6,1,12.898832684824896,4,7,1,12.898832684824896,4,8,1,12.898832684824896,4,9,1,12.898832684824896,4,10,1,12.898832684824896,4]}}
-{"textrec":{"s":[15,400,0,"字字字字字字"],"r":[0,1,14.883268482490273,3,1,1,14.883268482490273,3,2,1,14.883268482490273,3,3,1,14.883268482490273,3,4,1,14.88326848249028,3,5,1,14.88326848249028,3]}}
-{"textrec":{"s":[13,400,0,"字字字字字字字字字字字字字字字字"],"r":[0,1,12.898832684824903,4,1,1,12.898832684824903,4,2,1,12.898832684824903,4,3,1,12.898832684824903,4,4,1,12.898832684824896,4,5,1,12.898832684824896,4,6,1,12.898832684824896,4,7,1,12.898832684824896,4,8,1,12.898832684824896,4,9,1,12.898832684824896,4,10,1,12.898832684824896,4,11,1,12.898832684824896,4,12,1,12.898832684824896,4,13,1,12.898832684824896,4,14,1,12.898832684824896,4,15,1,12.898832684824896,4]}}
-{"textrec":{"s":[15,400,0,"字字字字字字字字字字字字"],"r":[0,1,14.883268482490273,3,1,1,14.883268482490273,3,2,1,14.883268482490273,3,3,1,14.883268482490273,3,4,1,14.88326848249028,3,5,1,14.88326848249028,3,6,1,14.88326848249028,3,7,1,14.88326848249028,3,8,1,14.88326848249028,3,9,1,14.88326848249028,3,10,1,14.88326848249028,3,11,1,14.88326848249028,3]}}
-{"textrec":{"s":[13,400,0,"字字字字字字字字字"],"r":[0,1,12.898832684824903,4,1,1,12.898832684824903,4,2,1,12.898832684824903,4,3,1,12.898832684824903,4,4,1,12.898832684824896,4,5,1,12.898832684824896,4,6,1,12.898832684824896,4,7,1,12.898832684824896,4,8,1,12.898832684824896,4]}}
-{"textrec":{"s":[15,400,0,"字字字字字字字字"],"r":[0,1,14.883268482490273,3,1,1,14.883268482490273,3,2,1,14.883268482490273,3,3,1,14.883268482490273,3,4,1,14.88326848249028,3,5,1,14.88326848249028,3,6,1,14.88326848249028,3,7,1,14.88326848249028,3]}}
-{"textrec":{"s":[13,400,0,"字字字字字字字字字字字字字"],"r":[0,1,12.898832684824903,4,1,1,12.898832684824903,4,2,1,12.898832684824903,4,3,1,12.898832684824903,4,4,1,12.898832684824896,4,5,1,12.898832684824896,4,6,1,12.898832684824896,4,7,1,12.898832684824896,4,8,1,12.898832684824896,4,9,1,12.898832684824896,4,10,1,12.898832684824896,4,11,1,12.898832684824896,4,12,1,12.898832684824896,4]}}
-{"textrec":{"s":[15,400,0,"字字字字字字字字字"],"r":[0,1,14.883268482490273,3,1,1,14.883268482490273,3,2,1,14.883268482490273,3,3,1,14.883268482490273,3,4,1,14.88326848249028,3,5,1,14.88326848249028,3,6,1,14.88326848249028,3,7,1,14.88326848249028,3,8,1,14.88326848249028,3]}}
-{"textrec":{"s":[13,400,0,"字字字字字字字字字字字字字字字"],"r":[0,1,12.898832684824903,4,1,1,12.898832684824903,4,2,1,12.898832684824903,4,3,1,12.898832684824903,4,4,1,12.898832684824896,4,5,1,12.898832684824896,4,6,1,12.898832684824896,4,7,1,12.898832684824896,4,8,1,12.898832684824896,4,9,1,12.898832684824896,4,10,1,12.898832684824896,4,11,1,12.898832684824896,4,12,1,12.898832684824896,4,13,1,12.898832684824896,4,14,1,12.898832684824896,4]}}
-{"textrec":{"s":[15,400,0,"字字字字字"],"r":[0,1,14.883268482490273,3,1,1,14.883268482490273,3,2,1,14.883268482490273,3,3,1,14.883268482490273,3,4,1,14.88326848249028,3]}}
-{"textrec":{"s":[13,400,0,"字字字字字字字字字字"],"r":[0,1,12.898832684824903,4,1,1,12.898832684824903,4,2,1,12.898832684824903,4,3,1,12.898832684824903,4,4,1,12.898832684824896,4,5,1,12.898832684824896,4,6,1,12.898832684824896,4,7,1,12.898832684824896,4,8,1,12.898832684824896,4,9,1,12.898832684824896,4]}}
-{"textrec":{"s":[15,400,0,"字字字字字字字字字字字"],"r":[0,1,14.883268482490273,3,1,1,14.883268482490273,3,2,1,14.883268482490273,3,3,1,14.883268482490273,3,4,1,14.88326848249028,3,5,1,14.88326848249028,3,6,1,14.88326848249028,3,7,1,14.88326848249028,3,8,1,14.88326848249028,3,9,1,14.88326848249028,3,10,1,14.88326848249028,3]}}
-{"textrec":{"s":[13,400,0,"字字字字字字字字字字字字"],"r":[0,1,12.898832684824903,4,1,1,12.898832684824903,4,2,1,12.898832684824903,4,3,1,12.898832684824903,4,4,1,12.898832684824896,4,5,1,12.898832684824896,4,6,1,12.898832684824896,4,7,1,12.898832684824896,4,8,1,12.898832684824896,4,9,1,12.898832684824896,4,10,1,12.898832684824896,4,11,1,12.898832684824896,4]}}
-{"textrec":{"s":[15,400,0,"搜索全部内容"],"r":[0,1,14.883268482490273,5,1,1,14.883268482490273,6,2,1,14.883268482490273,7,3,1,14.883268482490273,8,4,1,14.88326848249028,9,5,1,14.88326848249028,10]}}
-{"textrec":{"s":[15,600,0,"今天"],"r":[0,1,14.883268482490273,11,1,1,14.883268482490273,12]}}
-{"textrec":{"m":[15,600,0],"r":[14.501953125,3.1640625,21,14.501953125,3.1640625,0]}}
-{"textrec":{"s":[15,600,0,"端到端测试的对话"],"r":[0,1,14.883268482490273,13,1,1,14.883268482490273,14,2,1,14.883268482490273,13,3,1,14.883268482490273,15,4,1,14.88326848249028,16,5,1,14.88326848249028,17,6,1,14.88326848249028,18,7,1,14.88326848249028,19]}}
-{"textrec":{"s":[13,400,0,"你好，我是测试用的 agent"],"r":[0,1,12.898832684824903,20,1,1,12.898832684824903,21,2,1,13.075875486381321,22,3,1,12.898832684824903,23,4,1,12.898832684824903,24,5,1,12.89883268482491,25,6,1,12.898832684824896,26,7,1,12.898832684824896,27,8,1,12.898832684824896,28,9,1,3.580078125,-1,10,1,7.0966796875,29,11,1,7.845703125,30,12,1,7.3505859375,31,13,1,7.50927734375,32,14,1,4.646484375,33]}}
-{"textrec":{"g":5,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":6,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":7,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":8,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":9,"r":[0,0,15,16,0,-13,0]}}
-{"textrec":{"g":10,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":11,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":12,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":13,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":14,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":15,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":16,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":17,"r":[0,0,15,17,0,-14,0]}}
-{"textrec":{"g":18,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":19,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":20,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":21,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":22,"r":[0,0,5,7,0,-3,0]}}
-{"textrec":{"g":23,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":24,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":25,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":26,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":27,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":28,"r":[0,0,13,15,0,-12,0]}}
-{"textrec":{"g":29,"r":[0,0,9,10,-1,-8,0]}}
-{"textrec":{"g":30,"r":[0,0,9,12,-1,-8,0]}}
-{"textrec":{"g":31,"r":[0,0,9,10,-1,-8,0]}}
-{"textrec":{"g":32,"r":[0,0,8,9,0,-8,0]}}
-{"textrec":{"g":33,"r":[0,0,7,12,-1,-10,0]}}
-{"textrec":{"g":0,"r":[0,0,15,17,0,-16,0]}}
-{"textrec":{"g":1,"r":[0,0,13,14,-1,-12,0]}}
-{"textrec":{"g":2,"r":[0,0,14,13,-1,-12,0]}}
-{"textrec":{"s":[16,400,0,"对话"],"r":[0,1,15.875486381322958,34,1,1,15.875486381322958,35]}}
-{"textrec":{"m":[16,400,0],"r":[15.46875,3.375,23,15.46875,3.375,0]}}
-{"textrec":{"s":[28,700,8,"设置"],"r":[0,1,26.657894736842103,36,1,1,26.657894736842103,37]}}
-{"textrec":{"m":[28,700,0],"r":[27.0703125,5.90625,40,24.0787353515625,3.9212646484375,0]}}
-{"textrec":{"s":[15,700,0,"Name of alice"],"r":[0,1,11.28662109375,38,1,1,8.609619140625,39,2,1,13.74755859375,40,3,1,8.778076171875,41,4,1,3.6328125,-1,5,1,9.06005859375,42,6,1,5.885009765625,43,7,1,3.6328125,-1,8,1,8.609619140625,39,9,1,4.189453125,44,10,1,4.072265625,45,11,1,8.57666015625,46,12,1,8.778076171875,41]}}
-{"textrec":{"m":[15,700,0],"r":[14.501953125,3.1640625,21,14.501953125,3.1640625,0]}}
-{"textrec":{"s":[13,400,0,"alice@example.test"],"r":[0,1,7.0966796875,29,1,1,3.2119140625,47,2,1,3.1357421875,48,3,1,7.1982421875,49,4,1,7.3505859375,31,5,1,11.857421875,50,6,1,7.2236328125,31,7,1,6.6142578125,51,8,1,7.0966796875,29,9,1,11.2353515625,52,10,1,7.8583984375,53,11,1,3.2119140625,47,12,1,7.3505859375,31,13,1,3.65625,54,14,1,4.471923828125,33,15,1,7.302978515625,31,16,1,6.69677734375,55,17,1,4.61474609375,33]}}
-{"textrec":{"s":[23,600,0,"N"],"r":[0,1,16.576080499507952,56]}}
-{"textrec":{"m":[23,600,0],"r":[22.236328125,4.8515625,33,19.778961181640625,3.221038818359375,0]}}
-{"textrec":{"s":[15,700,0,"Dev"],"r":[0,1,10.975341796875,57,1,1,8.668212890625,41,2,1,8.397216796875,58]}}
-{"textrec":{"s":[13,400,0," "],"r":[0,1,3.580078125,59]}}
-{"textrec":{"s":[22,600,0,"D"],"r":[0,1,15.464190002676332,60]}}
-{"textrec":{"m":[22,600,0],"r":[21.26953125,4.640625,31,18.91900634765625,3.08099365234375,0]}}
-{"textrec":{"s":[15,500,0,"安全"],"r":[0,1,14.883268482490273,61,1,1,14.883268482490273,62]}}
-{"textrec":{"m":[15,500,0],"r":[14.501953125,3.1640625,21,14.501953125,3.1640625,0]}}
-{"textrec":{"s":[13,400,0,"未开启"],"r":[0,1,12.898832684824903,63,1,1,12.898832684824903,64,2,1,12.898832684824903,65]}}
-{"textrec":{"s":[15,500,0,"密钥"],"r":[0,1,14.883268482490273,66,1,1,14.883268482490273,67]}}
-{"textrec":{"s":[15,500,0,"Station"],"r":[0,1,9.53187882900238,68,1,1,5.486108064651489,69,2,1,8.25014054775238,70,3,1,5.486108064651489,69,4,1,3.6919140815734863,71,5,1,8.786391019821167,72,6,1,8.75844419002533,73]}}
-{"textrec":{"s":[15,500,0,"连接"],"r":[0,1,14.883268482490273,74,1,1,14.883268482490273,75]}}
-{"textrec":{"s":[15,500,0,"Profile"],"r":[0,1,9.50526773929596,76,1,1,5.673488974571228,77,2,1,8.683242201805115,72,3,1,5.446677803993225,78,4,1,3.6919140815734863,71,5,1,3.7905478477478027,79,6,1,8.497450947761536,80]}}
-{"textrec":{"s":[15,500,0,"自动决策"],"r":[0,1,14.883268482490273,81,1,1,14.883268482490273,82,2,1,14.883268482490273,83,3,1,14.883268482490273,84]}}
-{"textrec":{"s":[15,500,0,"记忆"],"r":[0,1,14.883268482490273,85,1,1,14.883268482490273,86]}}
-{"textrec":{"s":[15,500,0,"归档"],"r":[0,1,14.883268482490273,87,1,1,14.883268482490273,88]}}
-{"textrec":{"s":[15,500,0,"用量"],"r":[0,1,14.883268482490273,89,1,1,14.883268482490273,90]}}
-{"textrec":{"s":[13,400,32,"Owner · 1 人"],"r":[0,1,9.953125,91,1,1,9.9912109375,92,2,1,7.50927734375,93,3,1,7.3505859375,94,4,1,4.875,95,5,1,3.580078125,-1,6,1,6.228545204222122,96,7,1,3.580078125,-1,8,1,8.1123046875,97,9,1,3.580078124999993,-1,10,1,12.898832684824896,98]}}
-{"textrec":{"s":[13,400,32,"0 条"],"r":[0,1,8.1123046875,99,1,1,3.580078125,-1,2,1,12.898832684824903,100]}}
-{"textrec":{"s":[13,400,32,"1/1 在线"],"r":[0,1,8.1123046875,97,1,1,3.884765625,101,2,1,8.1123046875,97,3,1,3.580078125,-1,4,1,12.898832684824903,102,5,1,12.898832684824903,103]}}
-{"textrec":{"s":[13,400,32,"0 个"],"r":[0,1,8.1123046875,99,1,1,3.580078125,-1,2,1,12.898832684824903,104]}}
-{"textrec":{"s":[13,400,32,"1 个"],"r":[0,1,8.1123046875,97,1,1,3.580078125,-1,2,1,12.898832684824903,104]}}
-{"textrec":{"g":34,"r":[0,0,17,17,-1,-14,0]}}
-{"textrec":{"g":35,"r":[0,0,18,17,-1,-14,0]}}
-{"textrec":{"g":36,"r":[0,0,27,27,0,-23,0]}}
-{"textrec":{"g":37,"r":[0,0,27,26,0,-22,0]}}
-{"textrec":{"g":56,"r":[0,0,17,19,0,-18,0]}}
-{"textrec":{"g":38,"r":[0,0,12,13,0,-12,0]}}
-{"textrec":{"g":39,"r":[0,0,10,12,-1,-10,0]}}
-{"textrec":{"g":40,"r":[0,0,14,11,0,-10,0]}}
-{"textrec":{"g":41,"r":[0,0,11,12,-1,-10,0]}}
-{"textrec":{"g":42,"r":[0,0,11,12,-1,-10,0]}}
-{"textrec":{"g":43,"r":[0,0,8,14,-1,-13,0]}}
-{"textrec":{"g":44,"r":[0,0,5,14,0,-13,0]}}
-{"textrec":{"g":45,"r":[0,0,6,14,-1,-13,0]}}
-{"textrec":{"g":46,"r":[0,0,11,12,-1,-10,0]}}
-{"textrec":{"g":47,"r":[0,0,4,12,0,-11,0]}}
-{"textrec":{"g":48,"r":[0,0,5,12,-1,-11,0]}}
-{"textrec":{"g":49,"r":[0,0,9,10,-1,-8,0]}}
-{"textrec":{"g":50,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":51,"r":[0,0,9,9,-1,-8,0]}}
-{"textrec":{"g":52,"r":[0,0,12,9,0,-8,0]}}
-{"textrec":{"g":53,"r":[0,0,9,12,0,-8,0]}}
-{"textrec":{"g":54,"r":[0,0,4,5,0,-3,0]}}
-{"textrec":{"g":55,"r":[0,0,9,10,-1,-8,0]}}
-{"textrec":{"g":60,"r":[0,0,16,18,0,-17,0]}}
-{"textrec":{"g":57,"r":[0,0,12,13,0,-12,0]}}
-{"textrec":{"g":58,"r":[0,0,11,11,-1,-10,0]}}
-{"textrec":{"g":91,"r":[0,0,12,13,-1,-11,0]}}
-{"textrec":{"g":92,"r":[0,0,12,9,-1,-8,0]}}
-{"textrec":{"g":93,"r":[0,0,8,9,0,-8,0]}}
-{"textrec":{"g":94,"r":[0,0,9,10,-1,-8,0]}}
-{"textrec":{"g":95,"r":[0,0,6,9,0,-8,0]}}
-{"textrec":{"g":96,"r":[0,0,4,5,1,-7,0]}}
-{"textrec":{"g":97,"r":[0,0,7,12,0,-11,0]}}
-{"textrec":{"g":98,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":61,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":62,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":63,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":64,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":65,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":66,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":67,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":99,"r":[0,0,10,13,-1,-11,0]}}
-{"textrec":{"g":100,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":68,"r":[0,0,11,14,-1,-12,0]}}
-{"textrec":{"g":69,"r":[0,0,8,13,-1,-11,0]}}
-{"textrec":{"g":70,"r":[0,0,10,12,-1,-10,0]}}
-{"textrec":{"g":71,"r":[0,0,5,14,-1,-13,0]}}
-{"textrec":{"g":72,"r":[0,0,11,12,-1,-10,0]}}
-{"textrec":{"g":73,"r":[0,0,9,11,0,-10,0]}}
-{"textrec":{"g":101,"r":[0,0,6,15,-1,-11,0]}}
-{"textrec":{"g":102,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":103,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":74,"r":[0,0,17,17,-1,-14,0]}}
-{"textrec":{"g":75,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":104,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":76,"r":[0,0,10,13,0,-12,0]}}
-{"textrec":{"g":77,"r":[0,0,7,11,0,-10,0]}}
-{"textrec":{"g":78,"r":[0,0,8,14,-1,-13,0]}}
-{"textrec":{"g":79,"r":[0,0,4,14,0,-13,0]}}
-{"textrec":{"g":80,"r":[0,0,10,12,-1,-10,0]}}
-{"textrec":{"g":81,"r":[0,0,13,17,1,-14,0]}}
-{"textrec":{"g":82,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":83,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":84,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":85,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":86,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":87,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":88,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"s":[15,400,0,"搜索设置"],"r":[0,1,14.883268482490273,5,1,1,14.883268482490273,6,2,1,14.883268482490273,105,3,1,14.883268482490273,106]}}
-{"textrec":{"g":105,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":106,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"s":[15,600,0,"此设备"],"r":[0,1,14.883268482490273,107,1,1,14.883268482490273,108,2,1,14.883268482490273,109]}}
-{"textrec":{"s":[15,500,0,"外观"],"r":[0,1,14.883268482490273,110,1,1,14.883268482490273,111]}}
-{"textrec":{"s":[13,400,0,"深色"],"r":[0,1,12.898832684824903,112,1,1,12.898832684824903,113]}}
-{"textrec":{"s":[15,500,0,"通知"],"r":[0,1,14.883268482490273,114,1,1,14.883268482490273,115]}}
-{"textrec":{"s":[13,400,0,"开"],"r":[0,1,12.898832684824903,64]}}
-{"textrec":{"s":[15,500,0,"下方栏"],"r":[0,1,14.883268482490273,116,1,1,14.883268482490273,117,2,1,14.883268482490273,118]}}
-{"textrec":{"s":[13,400,32,"2 栏"],"r":[0,1,8.1123046875,119,1,1,3.580078125,-1,2,1,12.898832684824903,120]}}
-{"textrec":{"s":[15,500,0,"共享调试"],"r":[0,1,14.883268482490273,121,1,1,14.883268482490273,122,2,1,14.883268482490273,123,3,1,14.883268482490273,124]}}
-{"textrec":{"s":[15,500,0,"本机缓存"],"r":[0,1,14.883268482490273,125,1,1,14.883268482490273,126,2,1,14.883268482490273,127,3,1,14.883268482490273,128]}}
-{"textrec":{"s":[13,400,32,"639 B"],"r":[0,1,8.1123046875,129,1,1,8.1123046875,130,2,1,8.1123046875,131,3,1,3.580078125,-1,4,1,8.4677734375,132]}}
-{"textrec":{"g":89,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":90,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":107,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":108,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":109,"r":[0,0,17,17,-1,-14,0]}}
-{"textrec":{"g":110,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":111,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":112,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":113,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":114,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":115,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":116,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":117,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":118,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":119,"r":[0,0,9,12,0,-11,0]}}
-{"textrec":{"g":120,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":121,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":122,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":123,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":124,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"s":[16,400,0,"设置"],"r":[0,1,15.875486381322958,133,1,1,15.875486381322958,134]}}
-{"textrec":{"s":[28,700,8,"外观"],"r":[0,1,26.657894736842103,135,1,1,26.657894736842103,136]}}
-{"textrec":{"s":[14,400,0,"跟随系统"],"r":[0,1,13.891050583657588,137,1,1,13.891050583657588,138,2,1,13.891050583657588,139,3,1,13.891050583657588,140]}}
-{"textrec":{"m":[14,400,0],"r":[13.53515625,2.953125,20,13.53515625,2.953125,0]}}
-{"textrec":{"s":[14,400,0,"浅色"],"r":[0,1,13.891050583657588,141,1,1,13.891050583657588,142]}}
-{"textrec":{"s":[14,400,0,"深色"],"r":[0,1,13.891050583657588,143,1,1,13.891050583657588,142]}}
-{"textrec":{"s":[15,600,0,"主题"],"r":[0,1,14.883268482490273,144,1,1,14.883268482490273,145]}}
-{"textrec":{"s":[13,400,0,"浅色、深色或跟随系统。以下设置只对这台设备生效"],"r":[0,1,12.898832684824903,146,1,1,12.898832684824903,113,2,1,13.075875486381321,147,3,1,12.898832684824903,112,4,1,12.898832684824903,113,5,1,12.89883268482491,148,6,1,12.898832684824896,149,7,1,12.898832684824896,150,8,1,12.898832684824896,151,9,1,12.898832684824896,152,10,1,13.075875486381335,153,11,1,12.898832684824896,154,12,1,12.898832684824896,155,13,1,12.898832684824896,156,14,1,12.898832684824896,157,15,1,12.898832684824896,158,16,1,12.898832684824896,159,17,1,12.898832684824896,160,18,1,12.898832684824896,161,19,1,12.898832684824924,156,20,1,12.898832684824924,162,21,1,12.898832684824924,163,22,1,12.898832684824924,164]}}
-{"textrec":{"s":[15,600,0,"主题色"],"r":[0,1,14.883268482490273,144,1,1,14.883268482490273,145,2,1,14.883268482490273,165]}}
-{"textrec":{"s":[13,400,0,"强调色和背景色：按钮、链接、光标、选中项，以及页面和侧栏的底色"],"r":[0,1,12.898832684824903,166,1,1,12.898832684824903,167,2,1,12.898832684824903,113,3,1,12.898832684824903,168,4,1,12.898832684824896,169,5,1,12.898832684824896,170,6,1,12.898832684824896,113,7,1,13.075875486381321,171,8,1,12.89883268482491,172,9,1,12.898832684824896,173,10,1,13.075875486381335,147,11,1,12.898832684824896,174,12,1,12.898832684824896,175,13,1,13.075875486381335,147,14,1,12.898832684824896,176,15,1,12.898832684824896,177,16,1,13.075875486381335,147,17,1,12.898832684824896,178,18,1,12.898832684824896,179,19,1,12.898832684824924,180,20,1,13.075875486381335,22,21,1,12.898832684824924,154,22,1,12.898832684824924,181,23,1,12.898832684824924,182,24,1,12.898832684824924,183,25,1,12.898832684824924,168,26,1,12.898832684824924,184,27,1,12.898832684824924,185,28,1,12.898832684824924,28,29,1,12.898832684824924,186,30,1,12.898832684824924,113]}}
-{"textrec":{"s":[15,600,0,"字体"],"r":[0,1,14.883268482490273,187,1,1,14.883268482490273,188]}}
-{"textrec":{"s":[15,500,0,"默认"],"r":[0,1,14.883268482490273,189,1,1,14.883268482490273,190]}}
-{"textrec":{"s":[13,400,0,"界面、正文和代码各用什么字体"],"r":[0,1,12.898832684824903,191,1,1,12.898832684824903,183,2,1,13.075875486381321,147,3,1,12.898832684824903,192,4,1,12.898832684824903,193,5,1,12.89883268482491,168,6,1,12.898832684824896,194,7,1,12.898832684824896,195,8,1,12.898832684824896,196,9,1,12.898832684824896,27,10,1,12.898832684824896,197,11,1,12.898832684824896,198,12,1,12.898832684824896,4,13,1,12.898832684824896,199]}}
-{"textrec":{"s":[14,400,0,"减少"],"r":[0,1,13.891050583657588,200,1,1,13.891050583657588,201]}}
-{"textrec":{"s":[14,400,0,"不减少"],"r":[0,1,13.891050583657588,202,1,1,13.891050583657588,200,2,1,13.891050583657588,201]}}
-{"textrec":{"s":[15,600,0,"动画"],"r":[0,1,14.883268482490273,203,1,1,14.883268482490273,204]}}
-{"textrec":{"s":[13,400,0,"减少后不再滑动和缩放"],"r":[0,1,12.898832684824903,205,1,1,12.898832684824903,206,2,1,12.898832684824903,207,3,1,12.898832684824903,208,4,1,12.898832684824896,209,5,1,12.898832684824896,210,6,1,12.898832684824896,211,7,1,12.898832684824896,168,8,1,12.898832684824896,212,9,1,12.898832684824896,213]}}
-{"textrec":{"s":[15,600,0,"震动"],"r":[0,1,14.883268482490273,214,1,1,14.883268482490273,203]}}
-{"textrec":{"s":[13,400,0,"长按、发送、回答卡片时轻震一下"],"r":[0,1,12.898832684824903,215,1,1,12.898832684824903,172,2,1,13.075875486381321,147,3,1,12.898832684824903,216,4,1,12.898832684824903,217,5,1,13.075875486381321,147,6,1,12.898832684824896,218,7,1,12.898832684824896,219,8,1,12.898832684824896,220,9,1,12.898832684824896,221,10,1,12.898832684824896,222,11,1,12.898832684824896,223,12,1,12.898832684824896,224,13,1,12.898832684824896,225,14,1,12.898832684824896,155]}}
-{"textrec":{"s":[14,400,0,"中文"],"r":[0,1,13.891050583657588,226,1,1,13.891050583657588,227]}}
-{"textrec":{"s":[14,400,0,"English"],"r":[0,1,8.189453125,228,1,1,8.0185546875,229,2,1,8.380859375,230,3,1,3.390625,231,4,1,3.30859375,232,5,1,7.177734375,233,6,1,8.0869140625,234]}}
-{"textrec":{"s":[15,600,0,"语言"],"r":[0,1,14.883268482490273,235,1,1,14.883268482490273,236]}}
-{"textrec":{"g":133,"r":[0,0,18,17,-1,-14,0]}}
-{"textrec":{"g":134,"r":[0,0,17,17,-1,-14,0]}}
-{"textrec":{"g":135,"r":[0,0,28,27,-1,-23,0]}}
-{"textrec":{"g":136,"r":[0,0,28,26,-1,-22,0]}}
-{"textrec":{"g":144,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":145,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":137,"r":[0,0,16,15,-1,-12,0]}}
-{"textrec":{"g":138,"r":[0,0,15,16,0,-13,0]}}
-{"textrec":{"g":139,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":140,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":146,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":147,"r":[0,0,6,6,0,-3,0]}}
-{"textrec":{"g":148,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":149,"r":[0,0,15,14,-1,-11,0]}}
-{"textrec":{"g":150,"r":[0,0,14,15,0,-12,0]}}
-{"textrec":{"g":151,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":152,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":153,"r":[0,0,6,6,0,-3,0]}}
-{"textrec":{"g":154,"r":[0,0,14,15,0,-12,0]}}
-{"textrec":{"g":155,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":156,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":157,"r":[0,0,15,13,-1,-11,0]}}
-{"textrec":{"g":158,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":159,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":160,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":161,"r":[0,0,13,15,0,-12,0]}}
-{"textrec":{"g":162,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":163,"r":[0,0,14,14,-1,-12,0]}}
-{"textrec":{"g":164,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":165,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":166,"r":[0,0,15,14,-1,-11,0]}}
-{"textrec":{"g":167,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":168,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":169,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":170,"r":[0,0,15,14,-1,-11,0]}}
-{"textrec":{"g":171,"r":[0,0,4,9,1,-9,0]}}
-{"textrec":{"g":172,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":173,"r":[0,0,15,14,-1,-12,0]}}
-{"textrec":{"g":174,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":175,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":176,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":177,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":178,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":179,"r":[0,0,13,15,0,-12,0]}}
-{"textrec":{"g":180,"r":[0,0,15,14,-1,-11,0]}}
-{"textrec":{"g":181,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":182,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":183,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":184,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":185,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":186,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":187,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":188,"r":[0,0,17,17,-1,-14,0]}}
-{"textrec":{"g":189,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":190,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":191,"r":[0,0,15,14,-1,-11,0]}}
-{"textrec":{"g":192,"r":[0,0,14,13,-1,-11,0]}}
-{"textrec":{"g":193,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":194,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":195,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":196,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":197,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":198,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":4,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":199,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":203,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":204,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":205,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":206,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":207,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":208,"r":[0,0,15,14,-1,-11,0]}}
-{"textrec":{"g":209,"r":[0,0,15,14,-1,-11,0]}}
-{"textrec":{"g":210,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":211,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":212,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":213,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":214,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":215,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":216,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":217,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":218,"r":[0,0,13,14,0,-11,0]}}
-{"textrec":{"g":219,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":220,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":221,"r":[0,0,14,15,-1,-12,0]}}
-{"textrec":{"g":222,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":223,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":224,"r":[0,0,14,14,-1,-11,0]}}
-{"textrec":{"g":225,"r":[0,0,15,4,-1,-7,0]}}
-{"textrec":{"g":235,"r":[0,0,17,16,-1,-13,0]}}
-{"textrec":{"g":236,"r":[0,0,16,17,-1,-14,0]}}
-{"textrec":{"g":141,"r":[0,0,15,16,-1,-13,0]}}
-{"textrec":{"g":142,"r":[0,0,15,16,-1,-13,0]}}
-{"textrec":{"g":200,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":201,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":226,"r":[0,0,14,16,0,-13,0]}}
-{"textrec":{"g":227,"r":[0,0,16,16,-1,-13,0]}}
-{"textrec":{"g":202,"r":[0,0,15,15,-1,-12,0]}}
-{"textrec":{"g":228,"r":[0,0,9,12,0,-11,0]}}
-{"textrec":{"g":229,"r":[0,0,9,10,0,-9,0]}}
-{"textrec":{"g":230,"r":[0,0,10,13,-1,-9,0]}}
-{"textrec":{"g":231,"r":[0,0,4,13,0,-12,0]}}
-{"textrec":{"g":232,"r":[0,0,5,13,-1,-12,0]}}
-{"textrec":{"g":233,"r":[0,0,9,11,-1,-9,0]}}
-{"textrec":{"g":234,"r":[0,0,9,13,0,-12,0]}}
-{"textrec":{"g":143,"r":[0,0,16,15,-1,-12,0]}}
-{"textrec":{"s":[13,400,0,"跟随系统"],"r":[0,1,12.898832684824903,149,1,1,12.898832684824903,150,2,1,12.898832684824903,151,3,1,12.898832684824903,152]}}
+{"out":{"id":1,"call":"client.device","params":{"client":"still.fail mbui","app":"android","model":"","locale":"zh-CN"}},"w":1798487348311.0474}
+{"out":{"id":2,"subscribe":{"topic":"prefs"},"keyed":true},"w":1798487348333.051}
+{"out":{"id":3,"subscribe":{"topic":"workspaces"},"keyed":true},"w":1798487348333.1196}
+{"out":{"id":4,"subscribe":{"topic":"accounts"},"keyed":true},"w":1798487348333.451}
+{"settings":{"w":390,"h":844,"scale":1,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1},"w":1798487348401.8477}
+{"frame":30207792.652,"w":1798487348401.8635}
+{"in":{"id":0,"auth":{"conn":1798487348333000,"global":1,"aggregate":1,"vaultGlobal":1,"scopes":{"01MAZ35TK2MSPY83NHNK4RQCTQ":1},"workspaces":{"01MAZ35TK2MSPY83NHNK4RQCTQ":1},"vaults":{"01MAZ35TK2MSPY83NHNK4RQCTQ":1},"vaultsAll":{},"authEpoch":1798487342093000,"accountKey":"alice|alice"}},"w":1798487348419.008}
+{"in":{"id":1,"ok":null,"conn":1798487348333000,"authGen":1},"w":1798487348419.0996}
+{"in":{"id":2,"value":{"onlyMine":false,"onlyWatching":false,"boardViews":{},"boardGroups":{},"boardShowEmpty":{},"boardDrafts":{},"listFilter":{},"listScope":{},"groupCollapsed":{},"appearance":"system","commaTheme":"dark","hiddenWorkspaces":{},"rowPicture":"auto","absoluteTime":false,"lang":"zh","keys":{},"workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ","lastChat":{},"moveTo":{},"webPartitions":{},"saveTo":{},"openChat":{},"chatTabs":{},"dropFiles":{},"driveViews":{},"filesTabs":{},"remoteTabs":{},"driveFavorites":{},"driveFavoritesHidden":{},"speechConfig":{},"previewSizes":{},"sidebars":{},"trouble":{},"jobsSeen":{},"failsGone":{},"resume":{},"stationUpdatesDismissed":{},"device":{"app":"android","phone":true,"handoff":false,"locale":"zh-CN"},"traced":true,"gardenAsksClosed":{},"productName":"still.fail","product":"still.fail","reader":{"size":16,"line":1.7,"margin":22,"face":"sans","indent":true,"paper":"follow","width":"standard"},"typography":{"textSize":100,"codeScale":100,"lineHeight":"normal","uiCjkScale":100,"textCjkScale":100,"textCjkScaleOwn":false,"codeCjkScale":100,"uiCjkWeight":0,"textCjkWeight":0,"textCjkWeightOwn":false,"codeCjkWeight":0,"cjkAutoSpace":true,"codeLigatures":true},"rails":{},"bars":{"sets":[["chats","profiles","stations","files"],["remote","archive","usage","connects"]],"current":0},"barsBy":{},"fonts":{},"faces":{"ui":{"id":"","name":"","mono":false,"hasCjk":false,"family":"","files":[],"bytes":0},"text":{"id":"","name":"","mono":false,"hasCjk":false,"family":"","files":[],"bytes":0},"code":{"id":"","name":"","mono":true,"hasCjk":false,"family":"","files":[],"bytes":0},"list":[{"id":"inter","name":"Inter","mono":false,"hasCjk":false,"family":"SF Inter","css":"http://127.0.0.1:19587/releases/fonts/inter/4.001/font.css","files":[{"weight":0,"url":"http://127.0.0.1:19587/releases/fonts/inter/4.001/var.ttf.gz","bytes":457818,"sha256":"29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"}],"preview":"http://127.0.0.1:19587/releases/fonts/inter/4.001/preview-194fa287.ttf","bytes":457818},{"id":"noto-sans-sc","name":"思源黑体","mono":false,"hasCjk":true,"family":"SF Noto Sans SC","css":"http://127.0.0.1:19587/releases/fonts/noto-sans-sc/2.004/font.css","files":[{"weight":0,"url":"http://127.0.0.1:19587/releases/fonts/noto-sans-sc/2.004/var.ttf.gz","bytes":11276563,"sha256":"a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da"}],"preview":"http://127.0.0.1:19587/releases/fonts/noto-sans-sc/2.004/preview-f0494178.ttf","bytes":11276563},{"id":"noto-serif-sc","name":"思源宋体","mono":false,"hasCjk":true,"family":"SF Noto Serif SC","css":"http://127.0.0.1:19587/releases/fonts/noto-serif-sc/2.003/font.css","files":[{"weight":0,"url":"http://127.0.0.1:19587/releases/fonts/noto-serif-sc/2.003/var.ttf.gz","bytes":15454579,"sha256":"050080d9255a86808f2945bffac582b31ef32bc36411ce29563b4961670c66f9"}],"preview":"http://127.0.0.1:19587/releases/fonts/noto-serif-sc/2.003/preview-001bbedf.ttf","bytes":15454579},{"id":"lxgw-wenkai","name":"霞鹜文楷","mono":false,"hasCjk":true,"family":"SF LXGW WenKai","css":"http://127.0.0.1:19587/releases/fonts/lxgw-wenkai/1.530/font.css","files":[{"weight":400,"url":"http://127.0.0.1:19587/releases/fonts/lxgw-wenkai/1.530/400.ttf.gz","bytes":12904482,"sha256":"2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b"},{"weight":500,"url":"http://127.0.0.1:19587/releases/fonts/lxgw-wenkai/1.530/500.ttf.gz","bytes":13272430,"sha256":"f4b8a34d1f838fe411540cb7c97b1c384ac9738a876c4104500bc42508b2312a"}],"preview":"http://127.0.0.1:19587/releases/fonts/lxgw-wenkai/1.530/preview-d3505af4.ttf","bytes":26176912},{"id":"jetbrains-mono","name":"JetBrains Mono","mono":true,"hasCjk":false,"family":"SF JetBrains Mono","css":"http://127.0.0.1:19587/releases/fonts/jetbrains-mono/2.211/font.css","files":[{"weight":0,"url":"http://127.0.0.1:19587/releases/fonts/jetbrains-mono/2.211/var.ttf.gz","bytes":90579,"sha256":"48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"}],"preview":"http://127.0.0.1:19587/releases/fonts/jetbrains-mono/2.211/preview-ee73078f.ttf","bytes":90579},{"id":"fira-code","name":"Fira Code","mono":true,"hasCjk":false,"family":"SF Fira Code","css":"http://127.0.0.1:19587/releases/fonts/fira-code/5.002/font.css","files":[{"weight":0,"url":"http://127.0.0.1:19587/releases/fonts/fira-code/5.002/var.ttf.gz","bytes":137151,"sha256":"9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb"}],"preview":"http://127.0.0.1:19587/releases/fonts/fira-code/5.002/preview-555be27a.ttf","bytes":137151},{"id":"maple-mono","name":"Maple Mono","mono":true,"hasCjk":true,"family":"SF Maple Mono CN","css":"http://127.0.0.1:19587/releases/fonts/maple-mono/7.9/font.css","files":[{"weight":400,"url":"http://127.0.0.1:19587/releases/fonts/maple-mono/7.9/400.ttf.gz","bytes":8352545,"sha256":"0fcc5139bfd5ab14ff989bb7dfd5236d0cafc10e60b9828569e6883613ab4085"},{"weight":600,"url":"http://127.0.0.1:19587/releases/fonts/maple-mono/7.9/600.ttf.gz","bytes":8438132,"sha256":"96ed7ae26ee7c50b02b2d2b2bc0f1a0cbabe45ae5d6e6abf6678e2177c415677"}],"preview":"http://127.0.0.1:19587/releases/fonts/maple-mono/7.9/preview-cffdf246.ttf","bytes":16790677},{"id":"geist-mono","name":"Geist Mono","mono":true,"hasCjk":false,"family":"SF Geist Mono","css":"http://127.0.0.1:19587/releases/fonts/geist-mono/1.701/font.css","files":[{"weight":0,"url":"http://127.0.0.1:19587/releases/fonts/geist-mono/1.701/var.ttf.gz","bytes":88642,"sha256":"d00e590b8eb3a59acc329b2d044fd143ae935090b7da33199ebee27cc7de8196"}],"preview":"http://127.0.0.1:19587/releases/fonts/geist-mono/1.701/preview-a2e08b80.ttf","bytes":88642}],"uiCjk":"","textCjk":"","codeCjk":"","cjkPaths":{}},"keymap":{"changeable":false,"mac":false,"groups":[{"group":"global","name":"全局"},{"group":"chat","name":"对话"},{"group":"files","name":"文件"}],"actions":[{"action":"chat.switch","group":"global","name":"快速切换对话","typing":"yes","keys":["Mod+K"],"labels":["Ctrl+K"],"text":"Ctrl+K","changed":false,"listed":true},{"action":"chat.new","group":"global","name":"新建对话","typing":"yes","keys":["Alt+Mod+N"],"labels":["Ctrl+Alt+N"],"text":"Ctrl+Alt+N","changed":false,"listed":true},{"action":"chat.prev","group":"global","name":"上一个对话","typing":"yes","keys":["Alt+Up"],"labels":["Alt+↑"],"text":"Alt+↑","changed":false,"listed":true},{"action":"chat.next","group":"global","name":"下一个对话","typing":"yes","keys":["Alt+Down"],"labels":["Alt+↓"],"text":"Alt+↓","changed":false,"listed":true},{"action":"attention.open","group":"global","name":"打开待处理","typing":"yes","keys":["Shift+Mod+A"],"labels":["Ctrl+Shift+A"],"text":"Ctrl+Shift+A","changed":false,"listed":true},{"action":"attention.read","group":"global","name":"标为已读或移出收件箱并看下一条","typing":"yes","keys":["Shift+Mod+M"],"labels":["Ctrl+Shift+M"],"text":"Ctrl+Shift+M","changed":false,"listed":true},{"action":"attention.snooze","group":"global","name":"延后正在看的对话并看下一条","typing":"yes","keys":["Shift+Mod+S"],"labels":["Ctrl+Shift+S"],"text":"Ctrl+Shift+S","changed":false,"listed":true},{"action":"sidebar.toggle","group":"global","name":"收起/展开侧边栏","typing":"yes","keys":["Mod+\\"],"labels":["Ctrl+\\"],"text":"Ctrl+\\","changed":false,"listed":true},{"action":"nav.back","group":"global","name":"后退","typing":"yes","keys":["Mod+["],"labels":["Ctrl+["],"text":"Ctrl+[","changed":false,"listed":true},{"action":"nav.forward","group":"global","name":"前进","typing":"yes","keys":["Mod+]"],"labels":["Ctrl+]"],"text":"Ctrl+]","changed":false,"listed":true},{"action":"settings","group":"global","name":"设置","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"shortcuts","group":"global","name":"快捷键一览","typing":"yes","keys":["Mod+/"],"labels":["Ctrl+/"],"text":"Ctrl+/","changed":false,"listed":true},{"action":"zoom.in","group":"global","name":"放大界面","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"zoom.out","group":"global","name":"缩小界面","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"zoom.reset","group":"global","name":"恢复界面大小","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"composer.focus","group":"chat","name":"回到输入框","typing":"no","keys":["Space"],"labels":["空格"],"text":"空格","changed":false,"listed":true},{"action":"composer.file","group":"chat","name":"发送文件","typing":"yes","keys":["Mod+U"],"labels":["Ctrl+U"],"text":"Ctrl+U","changed":false,"listed":true},{"action":"chat.stop","group":"chat","name":"停止当前任务","typing":"yes","keys":["Mod+."],"labels":["Ctrl+."],"text":"Ctrl+.","changed":false,"listed":true},{"action":"chat.history","group":"chat","name":"执行历史","typing":"yes","keys":["Shift+Mod+H"],"labels":["Ctrl+Shift+H"],"text":"Ctrl+Shift+H","changed":false,"listed":true},{"action":"chat.jobs","group":"chat","name":"服务和后台任务","typing":"yes","keys":["Shift+Mod+J"],"labels":["Ctrl+Shift+J"],"text":"Ctrl+Shift+J","changed":false,"listed":true},{"action":"chat.screen","group":"chat","name":"Station 屏幕","typing":"yes","keys":["Shift+Mod+D"],"labels":["Ctrl+Shift+D"],"text":"Ctrl+Shift+D","changed":false,"listed":true},{"action":"chat.latest","group":"chat","name":"跳到最新","typing":"empty","keys":["Mod+Down"],"labels":["Ctrl+↓"],"text":"Ctrl+↓","changed":false,"listed":true},{"action":"chat.find","group":"chat","name":"在对话中查找","typing":"yes","keys":["Mod+F"],"labels":["Ctrl+F"],"text":"Ctrl+F","changed":false,"listed":true},{"action":"chat.outline","group":"chat","name":"目录","typing":"yes","keys":["Mod+G"],"labels":["Ctrl+G"],"text":"Ctrl+G","changed":false,"listed":true},{"action":"chat.said.prev","group":"chat","name":"上一条发言","typing":"empty","keys":["Alt+Shift+Up"],"labels":["Alt+Shift+↑"],"text":"Alt+Shift+↑","changed":false,"listed":true},{"action":"chat.said.next","group":"chat","name":"下一条发言","typing":"empty","keys":["Alt+Shift+Down"],"labels":["Alt+Shift+↓"],"text":"Alt+Shift+↓","changed":false,"listed":true},{"action":"composer.recall.older","group":"chat","name":"上一条我发的消息","typing":"yes","keys":["Up"],"labels":["↑"],"text":"↑","changed":false,"listed":true},{"action":"composer.recall.newer","group":"chat","name":"下一条我发的消息","typing":"yes","keys":["Down"],"labels":["↓"],"text":"↓","changed":false,"listed":true},{"action":"chat.archive","group":"chat","name":"归档对话","typing":"yes","keys":["Shift+Mod+E"],"labels":["Ctrl+Shift+E"],"text":"Ctrl+Shift+E","changed":false,"listed":true},{"action":"panel.close","group":"chat","name":"收起侧栏","typing":"yes","keys":["Escape"],"labels":["Esc"],"text":"Esc","changed":false,"listed":true},{"action":"panel.tab.close","group":"chat","name":"关闭当前标签页","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"panel.tab.reopen","group":"chat","name":"重新打开关闭的标签页","typing":"yes","keys":[],"labels":[],"text":"未设置","changed":false,"listed":false},{"action":"panel.tab.prev","group":"chat","name":"上一个标签页","typing":"yes","keys":["Alt+Shift+Left"],"labels":["Alt+Shift+←"],"text":"Alt+Shift+←","changed":false,"listed":true},{"action":"panel.tab.next","group":"chat","name":"下一个标签页","typing":"yes","keys":["Alt+Shift+Right"],"labels":["Alt+Shift+→"],"text":"Alt+Shift+→","changed":false,"listed":true},{"action":"files.preview","group":"files","name":"显示或隐藏预览","typing":"yes","keys":["Shift+Mod+P"],"labels":["Ctrl+Shift+P"],"text":"Ctrl+Shift+P","changed":false,"listed":true}],"workspace":["Alt+1","Alt+2","Alt+3","Alt+4","Alt+5","Alt+6","Alt+7","Alt+8","Alt+9"],"send":{"by":"enter","choices":[{"by":"enter","name":"Enter 发送"},{"by":"mod","name":"Ctrl+Enter 发送"}],"send":"↩","newline":"Shift+↩","text":"发送 ↩，换行 Shift+↩"}},"railView":{"places":[{"id":"chats","label":"对话","kind":"lists","list":"all"},{"id":"mine","label":"我参与的","kind":"lists","list":"mine"},{"id":"watching","label":"监控中","kind":"lists","list":"watching"},{"id":"hidden","label":"已隐藏","kind":"lists","list":"hidden"},{"id":"archive","label":"已归档","kind":"lists","list":"archive"},{"id":"attention","label":"待处理","kind":"attention"},{"id":"files","label":"文件","kind":"places"},{"id":"remote","label":"远程","kind":"places"},{"id":"stations","label":"Station","kind":"places"},{"id":"profiles","label":"Profile","kind":"places"},{"id":"connects","label":"连接","kind":"places"},{"id":"usage","label":"用量","kind":"places"}],"groups":[{"kind":"places","label":"页面","places":["files","remote","stations","profiles","connects","usage"]},{"kind":"lists","label":"对话列表","places":["chats","mine","watching","hidden","archive"]},{"kind":"attention","label":"提醒","places":["attention"]}],"default":["attention","chats","files","remote","stations","profiles","connects","usage"],"all":{"items":["attention","chats","files","remote","stations","profiles","connects","usage"],"hidden":["mine","watching","hidden","archive"],"changed":false},"by":{}},"testChannel":false,"experimental":{},"features":{"board":false,"cmdQuote":false,"plugins":false,"commaLook":true,"winTextPolish":false,"telegram":false,"inbox":false,"remoteWorkspace":false,"monoidLink":false,"backupSlowTiming":false},"experimentalItems":[{"id":"board","enabled":false},{"id":"cmdQuote","enabled":false},{"id":"commaLook","enabled":true},{"id":"winTextPolish","enabled":false},{"id":"inbox","enabled":false},{"id":"remoteWorkspace","enabled":false}],"classicByAccount":{"alice":{}},"newcomer":true},"conn":1798487348333000},"w":1798487348419.2104}
+{"out":{"id":5,"call":"client.reports","params":{"on":true}},"w":1798487348419.5608}
+{"in":{"id":3,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01MAZ35TK2MSPY83NHNK4RQCTQ","name":"Dev","role":"owner","stations":1}],"invitations":[],"loaded":false,"beta":true}],"view":"workspaces","conn":1798487348333000,"authGen":1},"w":1798487348419.6487}
+{"in":{"id":4,"value":[{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"}],"conn":1798487348333000,"authGen":1},"w":1798487348419.678}
+{"out":{"id":6,"subscribe":{"topic":"lock","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348419.7495}
+{"out":{"id":7,"subscribe":{"topic":"status"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348419.8433}
+{"out":{"id":8,"subscribe":{"topic":"notify"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348419.8687}
+{"out":{"id":9,"subscribe":{"topic":"notify","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348419.8813}
+{"out":{"id":11,"call":"chats.window","params":{"scope":"01MAZ35TK2MSPY83NHNK4RQCTQ","mine":false,"rows":30},"auth":{"conn":1798487348333000,"authGen":1,"workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"}},"w":1798487348419.957}
+{"out":{"id":10,"subscribe":{"topic":"chats","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ","mine":false},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348419.9678}
+{"out":{"id":13,"call":"chats.window","params":{"scope":"01MAZ35TK2MSPY83NHNK4RQCTQ","mine":false,"groupBy":"arc","rows":30},"auth":{"conn":1798487348333000,"authGen":1,"workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"}},"w":1798487348419.9883}
+{"out":{"id":12,"subscribe":{"topic":"chats","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ","mine":false,"groupBy":"arc"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348419.998}
+{"out":{"id":14,"subscribe":{"topic":"longJobs","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ","summary":true},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348420.0127}
+{"out":{"id":15,"subscribe":{"topic":"workspaceMarks","summary":true},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348420.0261}
+{"out":{"id":16,"subscribe":{"topic":"doing"},"keyed":true,"conn":1798487348333000,"authGen":0},"w":1798487348420.0386}
+{"out":{"id":17,"subscribe":{"topic":"status","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348420.048}
+{"out":{"id":18,"subscribe":{"topic":"lockPrompts"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348420.0618}
+{"out":{"id":19,"subscribe":{"topic":"stationUpdates","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348420.0735}
+{"out":{"id":20,"subscribe":{"topic":"downloads"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348421.0999}
+{"out":{"id":21,"subscribe":{"topic":"driveTransfers","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348421.1187}
+{"out":{"id":22,"subscribe":{"topic":"profiles","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348421.51}
+{"out":{"id":23,"subscribe":{"topic":"stations","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348421.5278}
+{"out":{"id":24,"subscribe":{"topic":"workspace","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348421.54}
+{"out":{"id":25,"call":"client.focus","params":{"visible":true,"focused":true,"workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"}},"w":1798487348441.9397}
+{"step":"# written by scripts/rerecord.sh from its test (src/sfreplay/emit.mbt): not edited by hand","w":1798487348501.2075}
+{"step":"timeout 90000","w":1798487348501.223}
+{"step":"#env INVAR_PLATFORM=android","w":1798487348501.2275}
+{"step":"until 端到端测试","w":1798487348501.2312}
+{"settings":{"w":390,"h":844,"scale":1,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":1,"inset":0,"ime":0,"copy":0,"font":1},"w":1798487348503.948}
+{"frame":30207894.691,"w":1798487348503.9614}
+{"in":{"id":5,"ok":{},"conn":1798487348333000,"authGen":1},"w":1798487348504.051}
+{"in":{"id":6,"value":{"own":{"checking":true,"standing":"none","devices":[]},"available":true,"locked":false,"notice":true,"role":"owner","manages":true,"owner":true,"canSign":true,"signs":false,"me":{"device":"ba87f597a6f342294bc2839624b873198b747c590d2df714d1ed2c487e39584b","code":"CHF-JFZ","kind":"app","confirmed":true,"waiting":false},"signers":0,"members":[],"stations":[{"id":"78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","name":"willow","version":"0.1.0","online":true,"protected":false}],"protected":0,"renew":[],"attention":0,"pending":[]},"conn":1798487348333000,"authGen":1},"w":1798487348504.0718}
+{"in":{"id":7,"value":{"state":null,"text":null,"items":[],"lines":[]},"conn":1798487348333000,"authGen":1},"w":1798487348504.2478}
+{"in":{"id":8,"value":{"on":true,"asked":true,"push":true,"kinds":{"wait":true,"failed":true,"done":"away","message":true,"billed":false},"preview":true,"muted":[],"workspaces":[{"id":"01MAZ35TK2MSPY83NHNK4RQCTQ","name":"Dev","on":true}],"permission":"unknown","dndUntil":0,"suppressWhenActive":true,"show":[],"withdraw":{"seq":0,"tags":[]}},"conn":1798487348333000,"authGen":1},"w":1798487348504.2708}
+{"out":{"id":26,"call":"notify.permission","params":{"state":"unsupported"},"auth":{"conn":1798487348333000,"authGen":1}},"w":1798487348504.2947}
+{"in":{"id":9,"value":{"on":true,"asked":true,"push":true,"kinds":{"wait":true,"failed":true,"done":"away","message":true,"billed":false},"preview":true,"muted":[],"workspaces":[{"id":"01MAZ35TK2MSPY83NHNK4RQCTQ","name":"Dev","on":true}],"permission":"unknown","dndUntil":0,"suppressWhenActive":true,"show":[],"withdraw":{"seq":0,"tags":[]}},"conn":1798487348333000,"authGen":1},"w":1798487348504.335}
+{"in":{"id":11,"ok":null,"conn":1798487348333000,"authGen":1},"w":1798487348504.364}
+{"in":{"id":10,"value":{"stations":[{"station":"01MAZ35TK2MSPY83NHNK4RQCTQ/78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","folders":true}],"days":[{"daysAgo":0,"label":"今天","items":[{"id":"chat:c-e959a61c6896f23622476c7f26f75fe9","session":"chat:c-e959a61c6896f23622476c7f26f75fe9","thread":1,"title":"端到端测试的对话","agents":[{"runtime":"claude","agentText":"默认模型"}],"last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"unread":true,"station":"01MAZ35TK2MSPY83NHNK4RQCTQ/78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","stationName":"willow","people":[{"id":"alice@example.test","email":"alice@example.test","shown":{"name":"Name of alice","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test"},"peopleText":"你 发起","clientKey":"new:chat-b65b156f2f3d38a421","pinned":false,"swipeArchive":true,"hidden":false,"tone":"done"}]}],"groups":null,"more":null,"trouble":null,"members":1,"leading":"agents","glyph":{"online":0,"dim":1,"connecting":1,"failing":0,"working":0,"asleep":false,"summary":"willow","label":"1 台 station，0 台在线，1 台正在连接","running":0,"now":"暂无 agent 在运行","unit":"个 agent 正在运行"},"note":{"reading":false,"text":null,"failing":[],"empty":false},"syncing":null,"interrupted":null,"folders":true,"projects":true,"projectsWritable":null},"conn":1798487348333000,"authGen":1},"w":1798487348504.3816}
+{"in":{"id":13,"ok":null,"conn":1798487348333000,"authGen":1},"w":1798487348504.5242}
+{"in":{"id":12,"value":{"stations":[{"station":"01MAZ35TK2MSPY83NHNK4RQCTQ/78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","folders":true}],"days":[],"groups":[{"key":"unclassified","kind":"unclassified","label":"","chatCount":1,"runningCount":0,"alertCount":0,"askingCount":0,"unreadCount":1,"latestActiveAt":0,"items":[{"id":"chat:c-e959a61c6896f23622476c7f26f75fe9","session":"chat:c-e959a61c6896f23622476c7f26f75fe9","thread":1,"title":"端到端测试的对话","agents":[{"runtime":"claude","agentText":"默认模型"}],"last":{"seq":2,"by":{"mine":false},"preview":"你好，我是测试用的 agent"},"unread":true,"station":"01MAZ35TK2MSPY83NHNK4RQCTQ/78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","stationName":"willow","people":[{"id":"alice@example.test","email":"alice@example.test","shown":{"name":"Name of alice","picture":"https://example.test/p.png","mine":true}}],"creator":{"id":"alice@example.test"},"peopleText":"你 发起","clientKey":"new:chat-b65b156f2f3d38a421","pinned":false,"swipeArchive":true,"hidden":false,"tone":"done"}]}],"more":null,"trouble":null,"members":1,"leading":"agents","glyph":{"online":0,"dim":1,"connecting":1,"failing":0,"working":0,"asleep":false,"summary":"willow","label":"1 台 station，0 台在线，1 台正在连接","running":0,"now":"暂无 agent 在运行","unit":"个 agent 正在运行"},"note":{"reading":false,"text":null,"failing":[],"empty":false},"syncing":null,"interrupted":null,"folders":true,"projects":true,"projectsWritable":null},"conn":1798487348333000,"authGen":1},"w":1798487348504.548}
+{"in":{"id":14,"value":{"groups":[],"lit":false,"ids":[]},"conn":1798487348333000,"authGen":1},"w":1798487348505.9458}
+{"in":{"id":15,"value":{"workspaces":{"01MAZ35TK2MSPY83NHNK4RQCTQ":{"alert":0,"unread":1,"tone":"done","label":"1 个有新消息","badge":1,"workspaceName":"Dev","items":[],"itemCount":1,"itemTone":"done","actionCount":0,"mineTone":"done"}},"badge":1,"badgeKinds":{"on":true,"wait":true,"failed":true,"done":true,"message":true,"services":true}},"conn":1798487348333000,"authGen":1},"w":1798487348505.9927}
+{"in":{"id":16,"value":{"doing":[]},"view":"doing","conn":1798487348333000},"w":1798487348506.0483}
+{"in":{"id":17,"value":{"state":null,"text":null,"items":[],"lines":[]},"conn":1798487348333000,"authGen":1},"w":1798487348506.0745}
+{"in":{"id":18,"value":{"pairing":[],"asks":[],"pendingApprovals":[]},"conn":1798487348333000,"authGen":1},"w":1798487348506.0999}
+{"in":{"id":19,"value":{"items":[],"offered":0,"labelText":"","titleText":"Station 更新"},"view":"stationUpdates","conn":1798487348333000,"authGen":1},"w":1798487348506.1306}
+{"in":{"id":20,"value":{"downloads":[],"keeping":[]},"view":"downloads","conn":1798487348333000,"authGen":1},"w":1798487348506.1577}
+{"in":{"id":21,"value":{"supported":true,"loaded":true,"transfers":[]},"conn":1798487348333000,"authGen":1},"w":1798487348506.1836}
+{"in":{"id":23,"value":[{"station":"01MAZ35TK2MSPY83NHNK4RQCTQ/78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","id":"78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","name":"willow","summary":"版本不兼容，需要更新","face":"idle","line":"版本不兼容，需要更新","online":true,"reconnecting":true,"stateText":"空闲","stateBusy":false,"problems":[{"key":"incompatible","level":"amber","text":"版本不兼容：这台 station 和这个 still.fail 的版本不匹配，部分信息无法显示。请更新 still.fail 和这台 station。"}],"lastSeen":1798487339,"version":"0.1.0","joined":false,"mine":true,"acceptAutoChats":false,"host":{"identity":"Test CPU · 7 GB · Test OS","os":"Test OS","meters":[{"label":"CPU","short":"CPU","percent":25,"left":75,"level":"ok","value":"25%","remaining":"空闲 75%","big":"75","unit":"%","title":"CPU 空闲率","titleShort":"CPU 空闲","total":"负载 1.0","note":"负载 1.0 · Test CPU"},{"label":"内存","short":"内存","percent":50,"left":50,"level":"ok","value":"3.7 GB / 7.5 GB","remaining":"剩 3.7 G","big":"3.7","unit":"GB","title":"可用内存","total":"总内存 7 GB","totalShort":"总 7 GB"},{"label":"磁盘","short":"磁盘","percent":50,"left":50,"level":"ok","value":"剩余 46.6 GB / 93.1 GB","remaining":"剩 46.6 G","big":"46.6","unit":"GB","title":"可用磁盘","total":"总磁盘 93 GB","totalShort":"总 93 GB"}],"egressText":""}}],"conn":1798487348333000,"authGen":1},"w":1798487348506.2085}
+{"in":{"id":24,"value":{"rev":1798487338000,"id":"01MAZ35TK2MSPY83NHNK4RQCTQ","name":"Dev","created_at":1798487337,"members":[{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png","role":"owner","added_at":1798487337,"time":{"added_at":{"past":true,"at":1798487337000,"ago":"刚刚","full":"12/28 19:48:57","until":"1 分钟内"}}}],"stations":[{"id":"78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","name":"willow","emoji":null,"icon":null,"enrolled_at":1798487338,"enrolled_by":"alice","last_seen":1798487339,"version":"0.1.0","time":{"last_seen":{"past":true,"at":1798487339000,"ago":"刚刚","full":"12/28 19:48:59","until":"1 分钟内"}}}],"relays":[],"ways":[{"id":"http://127.0.0.1:19540","kind":"relay","on":true},{"id":"lan","kind":"lan","on":true},{"id":"tailnet","kind":"tailnet","on":true},{"id":"direct","kind":"direct","on":true}],"lock":null,"role":"owner","station_memberships":[],"invitations":[],"added":[],"lock_requests":0,"time":{"created_at":{"past":true,"at":1798487337000,"ago":"刚刚","full":"12/28 19:48:57","until":"1 分钟内"}}},"conn":1798487348333000,"authGen":1},"w":1798487348506.2415}
+{"in":{"id":22,"value":{"items":[],"attention":0,"wait":{"reading":false,"text":null,"failing":[],"empty":true},"machineLogins":[],"manages":true},"conn":1798487348333000,"authGen":1},"w":1798487348506.261}
+{"in":{"id":3,"value":[{"account":{"sub":"alice","email":"alice@example.test","name":"Name of alice","picture":"https://example.test/p.png"},"workspaces":[{"id":"01MAZ35TK2MSPY83NHNK4RQCTQ","name":"Dev","role":"owner","stations":1}],"invitations":[],"loaded":true,"beta":true}],"view":"workspaces","conn":1798487348333000,"authGen":1},"w":1798487348506.2927}
+{"in":{"id":25,"ok":true,"conn":1798487348333000,"authGen":1},"w":1798487348506.334}
+{"in":{"id":18,"value":{"pairing":[],"asks":[],"pendingApprovals":[]},"conn":1798487348333000,"authGen":1},"w":1798487348506.3433}
+{"in":{"id":18,"value":{"pairing":[],"asks":[],"pendingApprovals":[]},"conn":1798487348333000,"authGen":1},"w":1798487348506.351}
+{"in":{"id":10,"delta":[{"path":["glyph","connecting"],"set":0},{"path":["glyph","dim"],"set":0},{"path":["glyph","label"],"set":"1 台 station，1 台在线"},{"path":["glyph","online"],"set":1},{"path":["projectsWritable"],"set":true}],"conn":1798487348333000,"authGen":1},"w":1798487348506.361}
+{"in":{"id":12,"delta":[{"path":["glyph","connecting"],"set":0},{"path":["glyph","dim"],"set":0},{"path":["glyph","label"],"set":"1 台 station，1 台在线"},{"path":["glyph","online"],"set":1},{"path":["projectsWritable"],"set":true}],"conn":1798487348333000,"authGen":1},"w":1798487348506.3774}
+{"in":{"id":23,"delta":[{"path":[],"key":["station"],"patch":"01MAZ35TK2MSPY83NHNK4RQCTQ/78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","ops":[{"path":["reconnecting"],"set":false}]}],"conn":1798487348333000,"authGen":1},"w":1798487348506.3904}
+{"in":{"id":6,"delta":[{"path":["own","checking"],"remove":true}],"conn":1798487348333000,"authGen":1},"w":1798487348506.4019}
+{"in":{"id":18,"value":{"pairing":[],"asks":[],"pendingApprovals":[]},"conn":1798487348333000,"authGen":1},"w":1798487348506.4106}
+{"out":{"id":27,"call":"client.metric","params":{"kind":"first_page","duration_ms":85,"attrs":{"in_view_ms":0,"waited":false,"expired":false,"core_kind":"pion"}}},"w":1798487348511.1284}
+{"out":{"id":7,"unsubscribe":true,"keep":true},"w":1798487348511.4788}
+{"out":{"id":22,"unsubscribe":true,"keep":true},"w":1798487348511.4993}
+{"out":{"id":23,"unsubscribe":true,"keep":true},"w":1798487348511.51}
+{"out":{"id":24,"unsubscribe":true,"keep":true},"w":1798487348511.5176}
+{"step":"tap icon:settings","w":1798487348511.623}
+{"out":{"id":30,"subscribe":{"topic":"connects","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ","mine":false},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487348513.2588}
+{"out":{"id":31,"subscribe":{"topic":"vaults","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1,"vaultGen":1},"w":1798487348513.2864}
+{"out":{"id":33,"call":"cache.usage","params":{},"auth":{"conn":1798487348333000,"authGen":1}},"w":1798487348514.4539}
+{"step":"tap icon:settings","acted":true,"w":1798487348515.2197}
+{"out":{"id":17,"unsubscribe":true,"keep":true},"w":1798487348515.2432}
+{"in":{"id":26,"error":{"code":"bad_params","message":"invalid permission state"},"conn":1798487348333000,"authGen":1},"w":1798487348517.275}
+{"in":{"id":27,"ok":null,"conn":1798487348333000,"authGen":1},"w":1798487348517.2927}
+{"in":{"id":7,"v":"b9ba55aabafd:1","conn":1798487348333000,"authGen":1},"w":1798487348517.3044}
+{"in":{"id":22,"v":"b9ba55aabafd:2","conn":1798487348333000,"authGen":1},"w":1798487348517.32}
+{"out":{"id":32,"subscribe":{"topic":"profiles","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"have":"b9ba55aabafd:2","conn":1798487348333000,"authGen":1},"w":1798487348517.334}
+{"in":{"id":23,"v":"b9ba55aabafd:3","conn":1798487348333000,"authGen":1},"w":1798487348517.3503}
+{"out":{"id":29,"subscribe":{"topic":"stations","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"have":"b9ba55aabafd:3","conn":1798487348333000,"authGen":1},"w":1798487348517.3594}
+{"in":{"id":24,"v":"b9ba55aabafd:4","conn":1798487348333000,"authGen":1},"w":1798487348517.3718}
+{"out":{"id":28,"subscribe":{"topic":"workspace","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"have":"b9ba55aabafd:4","conn":1798487348333000,"authGen":1},"w":1798487348517.3794}
+{"in":{"id":30,"value":{"items":[],"hubCanManage":null,"wait":{"reading":false,"text":null,"failing":[],"empty":true},"slackApps":[],"noProfile":false,"offered":[{"station":"01MAZ35TK2MSPY83NHNK4RQCTQ/78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","platforms":["slack","feishu","weixin","telegram","comma","group"]}]},"view":"connects","conn":1798487348333000,"authGen":1},"w":1798487348517.3914}
+{"in":{"id":31,"value":{"available":true,"locked":false,"canSign":true,"setUp":false,"vaults":[],"requests":[],"refused":[],"statusText":"未开启","statusBad":false,"canCreateWorkspace":false,"thisDeviceCode":"36L-HCM","thisDeviceText":"still.fail Android","thisDeviceTofuCode":"8QXH-3C24-6DD3-M41W","state":"none"},"conn":1798487348333000,"authGen":1,"vaultGen":1},"w":1798487348517.586}
+{"in":{"id":18,"value":{"pairing":[],"asks":[],"pendingApprovals":[]},"conn":1798487348333000,"authGen":1},"w":1798487348517.7246}
+{"in":{"id":31,"value":{"available":true,"locked":false,"canSign":true,"setUp":false,"vaults":[],"requests":[],"refused":[],"statusText":"未开启","statusBad":false,"canCreateWorkspace":false,"thisDeviceCode":"36L-HCM","thisDeviceText":"still.fail Android","thisDeviceTofuCode":"8QXH-3C24-6DD3-M41W","state":"none"},"conn":1798487348333000,"authGen":1,"vaultGen":1},"w":1798487348517.7375}
+{"in":{"id":17,"v":"b9ba55aabafd:5","conn":1798487348333000,"authGen":1},"w":1798487348517.7478}
+{"out":{"id":34,"call":"client.metric","params":{"kind":"interaction","duration_ms":13,"attrs":{"page":"Settings","via":"stack","cut":false,"cancelled":false,"core_kind":"pion"}}},"w":1798487348517.8542}
+{"frame":30207908.736,"w":1798487348518.6052}
+{"out":{"id":35,"call":"picture","params":{"url":"https://example.test/p.png"},"auth":{"conn":1798487348333000,"authGen":1}},"w":1798487348521.074}
+{"in":{"id":33,"ok":{"chats":[{"station":"01MAZ35TK2MSPY83NHNK4RQCTQ/78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","thread":1,"sessions":["chat:c-e959a61c6896f23622476c7f26f75fe9"],"bytes":639,"title":"端到端测试的对话","files":[]}],"count":1,"messages":639,"opened":0,"drive":0,"loose":[]},"conn":1798487348333000,"authGen":1},"w":1798487348535.1125}
+{"in":{"id":32,"delta":[{"path":["machineLogins"],"set":[]},{"path":["manages"],"set":true}],"kept":true,"conn":1798487348333000,"authGen":1},"w":1798487348535.168}
+{"in":{"id":29,"same":true,"conn":1798487348333000,"authGen":1},"w":1798487348535.1877}
+{"in":{"id":28,"same":true,"conn":1798487348333000,"authGen":1},"w":1798487348535.1985}
+{"in":{"id":29,"delta":[{"path":[],"key":["station"],"patch":"01MAZ35TK2MSPY83NHNK4RQCTQ/78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","ops":[{"path":["way"],"set":{"path":"直连","via":"direct"}}]}],"conn":1798487348333000,"authGen":1},"w":1798487348535.2124}
+{"in":{"id":34,"ok":null,"conn":1798487348333000,"authGen":1},"w":1798487348535.2266}
+{"in":{"id":35,"error":{"code":"picture","message":"无法加载图片：网络连接失败"},"conn":1798487348333000,"authGen":1},"w":1798487348535.3264}
+{"step":"answered cache.usage","w":1798487348647.7114}
+{"in":{"id":18,"value":{"pairing":[],"asks":[],"pendingApprovals":[]},"conn":1798487348333000,"authGen":1},"w":1798487348656.394}
+{"in":{"id":31,"value":{"available":true,"locked":false,"canSign":true,"setUp":false,"vaults":[],"requests":[],"refused":[],"statusText":"未开启","statusBad":false,"canCreateWorkspace":false,"thisDeviceCode":"36L-HCM","thisDeviceText":"still.fail Android","thisDeviceTofuCode":"8QXH-3C24-6DD3-M41W","state":"none"},"conn":1798487348333000,"authGen":1,"vaultGen":1},"w":1798487348656.4277}
+{"frame":30208042.072,"w":1798487348656.7222}
+{"step":"wait 500","w":1798487348672.665}
+{"frame":30208075.406,"w":1798487348677.8154}
+{"frame":30208092.073,"w":1798487348702.2498}
+{"frame":30208108.74,"w":1798487348718.3284}
+{"frame":30208125.407,"w":1798487348735.164}
+{"frame":30208142.074,"w":1798487348751.4192}
+{"frame":30208158.741,"w":1798487348768.4229}
+{"frame":30208175.408,"w":1798487348785.223}
+{"frame":30208192.075,"w":1798487348803.737}
+{"frame":30208208.742,"w":1798487348818.1938}
+{"frame":30208225.409,"w":1798487348834.8884}
+{"frame":30208242.076,"w":1798487348851.337}
+{"frame":30208258.743,"w":1798487348867.9675}
+{"out":{"id":16,"unsubscribe":true,"keep":true},"w":1798487348886.3325}
+{"out":{"id":12,"unsubscribe":true,"keep":true},"w":1798487348886.372}
+{"out":{"id":19,"unsubscribe":true,"keep":true},"w":1798487348886.3857}
+{"out":{"id":14,"unsubscribe":true,"keep":true},"w":1798487348886.398}
+{"out":{"id":10,"unsubscribe":true,"keep":true},"w":1798487348886.4097}
+{"out":{"id":21,"unsubscribe":true},"w":1798487348886.4204}
+{"in":{"id":16,"v":"b9ba55aabafd:6","conn":1798487348333000},"w":1798487348891.1975}
+{"in":{"id":12,"v":"b9ba55aabafd:7","conn":1798487348333000,"authGen":1},"w":1798487348891.2324}
+{"in":{"id":19,"v":"b9ba55aabafd:8","conn":1798487348333000,"authGen":1},"w":1798487348891.254}
+{"in":{"id":14,"v":"b9ba55aabafd:9","conn":1798487348333000,"authGen":1},"w":1798487348891.267}
+{"in":{"id":10,"v":"b9ba55aabafd:a","conn":1798487348333000,"authGen":1},"w":1798487348891.2844}
+{"frame":30208275.41,"w":1798487348891.3586}
+{"frame":30208292.077,"w":1798487348902.9202}
+{"frame":30208308.744,"w":1798487348918.31}
+{"frame":30208325.411,"w":1798487348934.8203}
+{"frame":30208342.078,"w":1798487348951.5535}
+{"frame":30208358.745,"w":1798487348967.6729}
+{"frame":30208375.412,"w":1798487348984.775}
+{"frame":30208392.079,"w":1798487349001.7812}
+{"frame":30208408.746,"w":1798487349018.5515}
+{"frame":30208425.413,"w":1798487349034.3098}
+{"frame":30208442.08,"w":1798487349051.646}
+{"frame":30208458.747,"w":1798487349067.8286}
+{"frame":30208475.414,"w":1798487349084.9446}
+{"frame":30208492.081,"w":1798487349100.9565}
+{"frame":30208508.748,"w":1798487349118.5278}
+{"frame":30208525.415,"w":1798487349134.7224}
+{"frame":30208542.082,"w":1798487349151.6904}
+{"frame":30208558.749,"w":1798487349168.4883}
+{"step":"now until =设置","w":1798487349169.2236}
+{"step":"wheel 200","w":1798487349169.4736}
+{"step":"wheel 200","acted":true,"w":1798487349170.12}
+{"frame":30208575.416,"w":1798487349184.559}
+{"step":"until 外观","w":1798487349206.0437}
+{"step":"tap 外观","w":1798487349206.2402}
+{"step":"tap 外观","acted":true,"w":1798487349207.7148}
+{"frame":30208608.75,"w":1798487349209.7017}
+{"step":"wait 500","w":1798487349262.5562}
+{"frame":30208658.751,"w":1798487349266.374}
+{"frame":30208675.418,"w":1798487349289.6453}
+{"frame":30208692.085,"w":1798487349309.3232}
+{"frame":30208725.419,"w":1798487349327.245}
+{"frame":30208742.086,"w":1798487349351.89}
+{"frame":30208758.753,"w":1798487349374.805}
+{"frame":30208775.42,"w":1798487349392.0327}
+{"frame":30208808.754,"w":1798487349412.6172}
+{"frame":30208825.421,"w":1798487349436.2205}
+{"frame":30208842.088,"w":1798487349451.2783}
+{"frame":30208858.755,"w":1798487349467.6355}
+{"frame":30208875.422,"w":1798487349487.4524}
+{"frame":30208892.089,"w":1798487349502.5466}
+{"frame":30208958.757,"w":1798487349576.0632}
+{"out":{"id":32,"unsubscribe":true,"keep":true},"w":1798487349779.4707}
+{"out":{"id":31,"unsubscribe":true},"w":1798487349779.5098}
+{"out":{"id":6,"unsubscribe":true},"w":1798487349779.5476}
+{"out":{"id":30,"unsubscribe":true,"keep":true},"w":1798487349779.5803}
+{"out":{"id":29,"unsubscribe":true,"keep":true},"w":1798487349779.5977}
+{"out":{"id":28,"unsubscribe":true,"keep":true},"w":1798487349779.6143}
+{"in":{"id":32,"v":"b9ba55aabafd:b","conn":1798487348333000,"authGen":1},"w":1798487349788.9883}
+{"in":{"id":30,"v":"b9ba55aabafd:c","conn":1798487348333000,"authGen":1},"w":1798487349789.0342}
+{"in":{"id":29,"v":"b9ba55aabafd:d","conn":1798487348333000,"authGen":1},"w":1798487349789.0505}
+{"in":{"id":28,"v":"b9ba55aabafd:4","conn":1798487348333000,"authGen":1},"w":1798487349789.0688}
+{"frame":30209175.428,"w":1798487349789.1636}
+{"step":"now until 跟随系统","w":1798487349795.0825}
+{"step":"tap1 =默认","w":1798487349795.213}
+{"out":{"id":36,"call":"prefs.set","params":{"commaTheme":"default"},"auth":{"conn":1798487348333000,"authGen":1}},"w":1798487349796.2178}
+{"step":"tap1 =默认","acted":true,"w":1798487349796.6672}
+{"frame":30209192.095,"w":1798487349802.2961}
+{"in":{"id":36,"ok":null,"conn":1798487348333000,"authGen":1},"w":1798487349803.0352}
+{"in":{"id":2,"delta":[{"path":["commaTheme"],"set":"default"}],"conn":1798487348333000},"w":1798487349803.0886}
+{"step":"wait 737","w":1798487349826.0544}
+{"settings":{"w":390,"h":844,"scale":1,"platform":2,"pointing":1,"utc":0,"motion":0,"glass":0,"dark":0,"inset":0,"ime":0,"copy":0,"font":1},"w":1798487349830.03}
+{"frame":30209225.429,"w":1798487349830.045}
+{"frame":30209242.096,"w":1798487349851.407}
+{"frame":30209258.763,"w":1798487349868.3574}
+{"frame":30209275.43,"w":1798487349886.3196}
+{"frame":30209292.097,"w":1798487349902.2532}
+{"frame":30209308.764,"w":1798487349918.2683}
+{"frame":30209325.431,"w":1798487349934.4377}
+{"frame":30209342.098,"w":1798487349951.3342}
+{"frame":30209358.765,"w":1798487349968.5408}
+{"frame":30209375.432,"w":1798487349985.276}
+{"frame":30209392.099,"w":1798487350002.27}
+{"frame":30209458.767,"w":1798487350070.669}
+{"frame":30209542.102,"w":1798487350153.3894}
+{"frame":30209558.769,"w":1798487350169.8398}
+{"frame":30209575.436,"w":1798487350184.9604}
+{"frame":30209592.103,"w":1798487350201.0535}
+{"frame":30209608.77,"w":1798487350218.2305}
+{"frame":30209625.437,"w":1798487350236.5488}
+{"frame":30209642.104,"w":1798487350251.7498}
+{"frame":30209658.771,"w":1798487350267.9324}
+{"frame":30209675.438,"w":1798487350285.1155}
+{"frame":30209692.105,"w":1798487350301.2534}
+{"frame":30209708.772,"w":1798487350318.4224}
+{"frame":30209725.439,"w":1798487350334.7534}
+{"frame":30209742.106,"w":1798487350351.1519}
+{"frame":30209758.773,"w":1798487350367.7893}
+{"frame":30209775.44,"w":1798487350384.6787}
+{"frame":30209792.107,"w":1798487350401.4924}
+{"frame":30209808.774,"w":1798487350417.77}
+{"frame":30209825.441,"w":1798487350435.0344}
+{"frame":30209842.108,"w":1798487350451.7852}
+{"frame":30209858.775,"w":1798487350468.2188}
+{"frame":30209875.442,"w":1798487350485.1963}
+{"frame":30209892.109,"w":1798487350501.4407}
+{"frame":30209908.776,"w":1798487350518.3594}
+{"frame":30209942.306,"w":1798487350551.557}
+{"step":"now back","w":1798487350552.2227}
+{"out":{"id":37,"subscribe":{"topic":"workspace","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"have":"b9ba55aabafd:4","conn":1798487348333000,"authGen":1},"w":1798487350552.4126}
+{"out":{"id":38,"subscribe":{"topic":"stations","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"have":"b9ba55aabafd:d","conn":1798487348333000,"authGen":1},"w":1798487350552.4436}
+{"out":{"id":39,"subscribe":{"topic":"connects","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ","mine":false},"keyed":true,"have":"b9ba55aabafd:c","conn":1798487348333000,"authGen":1},"w":1798487350552.4592}
+{"out":{"id":40,"subscribe":{"topic":"vaults","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1,"vaultGen":1},"w":1798487350552.4734}
+{"out":{"id":41,"subscribe":{"topic":"profiles","scope":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"have":"b9ba55aabafd:b","conn":1798487348333000,"authGen":1},"w":1798487350552.4866}
+{"out":{"id":42,"subscribe":{"topic":"lock","workspace":"01MAZ35TK2MSPY83NHNK4RQCTQ"},"keyed":true,"conn":1798487348333000,"authGen":1},"w":1798487350552.6135}
+{"step":"now back","acted":true,"w":1798487350553.1062}
+{"in":{"id":37,"same":true,"conn":1798487348333000,"authGen":1},"w":1798487350558.5908}
+{"in":{"id":38,"same":true,"conn":1798487348333000,"authGen":1},"w":1798487350558.8528}
+{"in":{"id":39,"same":true,"conn":1798487348333000,"authGen":1},"w":1798487350558.971}
+{"in":{"id":40,"value":{"available":true,"locked":false,"canSign":true,"setUp":false,"vaults":[],"requests":[],"refused":[],"statusText":"未开启","statusBad":false,"canCreateWorkspace":false,"thisDeviceCode":"36L-HCM","thisDeviceText":"still.fail Android","thisDeviceTofuCode":"8QXH-3C24-6DD3-M41W","state":"none"},"conn":1798487348333000,"authGen":1,"vaultGen":1},"w":1798487350559.0674}
+{"in":{"id":41,"delta":[{"path":["machineLogins"],"set":[]},{"path":["manages"],"set":true}],"kept":true,"conn":1798487348333000,"authGen":1},"w":1798487350559.3147}
+{"in":{"id":42,"value":{"own":{"standing":"none","devices":[]},"available":true,"locked":false,"notice":true,"role":"owner","manages":true,"owner":true,"canSign":true,"signs":false,"me":{"device":"ba87f597a6f342294bc2839624b873198b747c590d2df714d1ed2c487e39584b","code":"CHF-JFZ","kind":"app","confirmed":true,"waiting":false},"signers":0,"members":[],"stations":[{"id":"78037101aa4991d2560b501e3f0ece12728ef1b0ac6cb4760608c76f8ca5342f","name":"willow","version":"0.1.0","online":true,"protected":false}],"protected":0,"renew":[],"attention":0,"pending":[]},"conn":1798487348333000,"authGen":1},"w":1798487350559.4265}
+{"frame":30209958.973,"w":1798487350569.8308}
+{"step":"wait 500","w":1798487350628.7686}
+{"in":{"id":18,"value":{"pairing":[],"asks":[],"pendingApprovals":[]},"conn":1798487348333000,"authGen":1},"w":1798487350661.6826}
+{"in":{"id":40,"value":{"available":true,"locked":false,"canSign":true,"setUp":false,"vaults":[],"requests":[],"refused":[],"statusText":"未开启","statusBad":false,"canCreateWorkspace":false,"thisDeviceCode":"36L-HCM","thisDeviceText":"still.fail Android","thisDeviceTofuCode":"8QXH-3C24-6DD3-M41W","state":"none"},"conn":1798487348333000,"authGen":1,"vaultGen":1},"w":1798487350661.736}
+{"frame":30210058.975,"w":1798487350662.187}
+{"frame":30210092.309,"w":1798487350703.6514}
+{"frame":30210108.976,"w":1798487350725.0686}
+{"frame":30210125.643,"w":1798487350735.0137}
+{"frame":30210142.31,"w":1798487350751.7063}
+{"frame":30210158.977,"w":1798487350768.61}
+{"frame":30210175.644,"w":1798487350784.7898}
+{"frame":30210192.311,"w":1798487350801.3809}
+{"frame":30210208.978,"w":1798487350818.0188}
+{"frame":30210225.645,"w":1798487350834.4944}
+{"frame":30210242.312,"w":1798487350851.8909}
+{"frame":30210258.979,"w":1798487350868.6775}
+{"frame":30210275.646,"w":1798487350884.9248}
+{"frame":30210292.313,"w":1798487350901.3545}
+{"frame":30210308.98,"w":1798487350917.8638}
+{"frame":30210461.401,"w":1798487351070.7017}
+{"step":"now until =外观","w":1798487351073.304}
+{"step":"# flow complete","w":1798487351073.4658}
+{"step":"","w":1798487351073.4705}

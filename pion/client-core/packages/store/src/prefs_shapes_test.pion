@@ -126,7 +126,9 @@ test "prefs.set: groundTint, glass and the screen's bitrate, 4:4:4 and gamepad m
   ps_must(ps_err(empty, "{\"glass\":\"liquid\"}") == "invalid:glass", "glass")
   ps_must(ps_err(empty, "{\"groundTint\":\"on\"}") == "invalid:groundTint", "groundTint")
   ps_must(ps_err(empty, "{\"screenBitrate\":30}") == "invalid:screenBitrate", "bitrate")
-  ps_must(ps_err(empty, "{\"screenChroma444\":\"off\"}") == "invalid:screenChroma444", "4:4:4")
+  ps_must(ps_field(ps_ok(a, "{\"screenChroma444\":\"off\"}"), "screenChroma444") == "\"off\"", "4:4:4 off")
+  ps_must(ps_field(ps_ok(a, "{\"screenChroma444\":null}"), "screenChroma444") == "absent", "4:4:4 cleared")
+  ps_must(ps_err(empty, "{\"screenChroma444\":\"auto\"}") == "invalid:screenChroma444", "4:4:4 invalid")
   ps_must(ps_err(empty, "{\"screenChroma444\":true}") == "invalid:screenChroma444", "4:4:4 bool")
   ps_must(ps_err(empty, "{\"screenGamepadMouse\":true}") == "invalid:screenGamepadMouse", "gamepad")
   // 长按右键: `on` kept, cleared by null, nothing else taken

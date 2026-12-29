@@ -1006,7 +1006,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
@@ -1049,7 +1049,7 @@ jobs:
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
           fi
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          if [ ! -x "$PREFIX/bin/pionc" ]; then
+          if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX"; then
             PION_SRC="$RUNNER_TEMP/pion-src"
             mkdir -p "$PION_SRC"
             git -C "$PION_SRC" init -q

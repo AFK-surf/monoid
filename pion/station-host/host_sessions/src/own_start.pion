@@ -1,6 +1,7 @@
 // Whether the station may begin something of its own in a chat now: a wait that is over, a try of its own, what waited for
 // room on its account, a turn cut off. Said here alone (`own_turn`), whoever asks. What people said there goes first, and a
-// command of the chat before all: a `-stop` ends what would go on, so nothing begins beside one the actor has yet to do.
+// command of the chat before all: a `-stop` ends what would go on, so nothing begins beside one yet to be done, whether the
+// actor was asked for it already or the store alone has it (not come to yet, not read, or not taken).
 // What was not read is no answer: for it nothing is begun, let go of or left to a person, and it is asked again.
 //
 // What goes on by itself in a chat is what the store says (`goes_on_in_store`), and somebody here looks at it till then: its
@@ -24,6 +25,7 @@ enum OwnTurn {
 }
 
 fn own_turn(db : sql_db::Db, owner : TurnOwner, key : String) -> OwnTurn {
+  // (asked of the actor already: right after it)
   if owner.rooms.thread_command_waits(key) { return OwnTurn::NotYet("", 0L) }
   let row = match resumable_session(db, key) {
     Ok(Some(r)) if runs_runtime(text_column(r, "runtime")) => r
@@ -35,12 +37,46 @@ fn own_turn(db : sql_db::Db, owner : TurnOwner, key : String) -> OwnTurn {
     Some(false) => return OwnTurn::Away
     None => return OwnTurn::NotYet("the station's workspaces are not read", CAP_LOOK_MS)
   }
-  match has_pending_delivery_checked(db, key) { Ok(said) => OwnTurn::May(row, said); Err(err) => OwnTurn::NotYet(err, ORPHAN_RETRY_MS) }
+  match has_pending_delivery_checked(db, key) {
+    Ok(false) => return OwnTurn::May(row, false)
+    Ok(true) => ()
+    Err(err) => return OwnTurn::NotYet(err, ORPHAN_RETRY_MS)
+  }
+  match waiting_batch(db, owner, key) {
+    // (with the look at the inbox that asks the actor for it)
+    Ok(Some(b)) if b.commands.length() > 0 => { look_failed(owner); OwnTurn::NotYet("", owner.failover.look_again.delay(owner.mono_ms())) }
+    Ok(_) => OwnTurn::May(row, true)
+    Err(err) => OwnTurn::NotYet(err.message, ORPHAN_RETRY_MS)
+  }
+}
+
+// Whether a `-stop` of `key` is yet to be done as `run`, its turn under way, ends: nothing more of it begins then. That turn
+// ends as if it had been stopped just before, its chat told so once for both, but for one that said its state, or whose reply
+// is its answer, and ended with no error: it ends as it said, and is asked for no more. One not read is none: a turn's end
+// waits for nothing, and what begins after it is that `-stop`'s to end. A compaction, and a turn cut off as its station left
+// its workspace, end as they are, whatever waits.
+fn stop_yet_to_do(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String]) -> Bool {
+  if run.compact || owner.suspending.get(key) == Some(run.turn) { return false }
+  let mut stop = ""
+  if waiting_batch(db, owner, key) is Ok(Some(b)) { for c in b.commands { if c.1 is Stop { stop = input_mark_key(c.0) } } }
+  if stop != "" && (error.is_some() || !(turn_said_state(db, key, run.turn) || is_no_mcp_runtime_turn(owner, key, run.turn))) {
+    goes_on_no_more(owner, key)
+    owner.stopping.set(key, run.turn)
+    owner.failover.turn_ends.stops_told.set(key, stop)
+  }
+  stop != ""
 }
 
 // Whether what is due for `key` stays due as it is: its room is held, a process may act on messages of its yet, it goes to
 // another station, or a command of it is yet to be done. Let go of, it is due at once.
 fn own_start_held(owner : TurnOwner, key : String) -> Bool { begins_held(owner, key) || moving_here(owner, key) || owner.rooms.thread_command_waits(key) }
+
+// `intent` goes on in `key`, not now: its place is kept, and come to with the next look at the inbox (nobody else need tell
+// of it).
+fn own_start_put_off(db : sql_db::Db, owner : TurnOwner, key : String, profile : String, intent : QueuedAutoTurn) -> Unit {
+  look_failed(owner)
+  keep_auto(db, owner, key, profile, intent)
+}
 
 // Every chat that has its timer or its place now noted, by how long it waits (0: a place, or a wait not read).
 fn waits_noted(owner : TurnOwner) -> Unit {

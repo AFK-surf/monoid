@@ -128,14 +128,14 @@ test "a dialog's foot in the middle of a window and a panel's beside what opened
     }
   }
   inspect_eq((seen.join("\n")).to_string(), (
-    #|dialog, place false, 添加到此 workspace，然后再看一看: 取消 264.4,334.8 62.4x32 | 添加到此 workspace，然后再看一看 334.8,334.8 303.2x32
-    #|dialog, place false, 添加到此 workspace，然后再看一看，再看一看: 先取消这一次的添加然后再说 386.4,314.8 251.6x32 | 添加到此 workspace，然后再看一看，再看一看 248.8,354.8 389.2x32
-    #|dialog, place true, 添加到此 workspace，然后再看一看: 取消 264.4,334.8 62.4x32 | 添加到此 workspace，然后再看一看 334.8,334.8 303.2x32
-    #|dialog, place true, 添加到此 workspace，然后再看一看，再看一看: 先取消这一次的添加然后再说 386.4,314.8 251.6x32 | 添加到此 workspace，然后再看一看，再看一看 248.8,354.8 389.2x32
-    #|beside, place false, 添加到此 workspace，然后再看一看: 取消 265.6,147.2 62.4x32 | 添加到此 workspace，然后再看一看 24.8,187.2 303.2x32
-    #|beside, place false, 添加到此 workspace，然后再看一看，再看一看: 先取消这一次的添加然后再说 76.4,147.2 251.6x32 | 添加到此 workspace，然后再看一看，再看一看 -61.2,187.2 389.2x32
-    #|beside, place true, 添加到此 workspace，然后再看一看: 取消 265.6,147.2 62.4x32 | 添加到此 workspace，然后再看一看 24.8,187.2 303.2x32
-    #|beside, place true, 添加到此 workspace，然后再看一看，再看一看: 先取消这一次的添加然后再说 76.4,147.2 251.6x32 | 添加到此 workspace，然后再看一看，再看一看 -61.2,187.2 389.2x32
+    #|dialog, place false, 添加到此 workspace，然后再看一看: 取消 264.4,335.7 62.4x32 | 添加到此 workspace，然后再看一看 334.8,335.7 303.2x32
+    #|dialog, place false, 添加到此 workspace，然后再看一看，再看一看: 先取消这一次的添加然后再说 386.4,315.7 251.6x32 | 添加到此 workspace，然后再看一看，再看一看 248.8,355.7 389.2x32
+    #|dialog, place true, 添加到此 workspace，然后再看一看: 取消 264.4,335.7 62.4x32 | 添加到此 workspace，然后再看一看 334.8,335.7 303.2x32
+    #|dialog, place true, 添加到此 workspace，然后再看一看，再看一看: 先取消这一次的添加然后再说 386.4,315.7 251.6x32 | 添加到此 workspace，然后再看一看，再看一看 248.8,355.7 389.2x32
+    #|beside, place false, 添加到此 workspace，然后再看一看: 取消 265.6,151.862 62.4x32 | 添加到此 workspace，然后再看一看 24.8,191.862 303.2x32
+    #|beside, place false, 添加到此 workspace，然后再看一看，再看一看: 先取消这一次的添加然后再说 76.4,151.862 251.6x32 | 添加到此 workspace，然后再看一看，再看一看 -61.2,191.862 389.2x32
+    #|beside, place true, 添加到此 workspace，然后再看一看: 取消 265.6,151.862 62.4x32 | 添加到此 workspace，然后再看一看 24.8,191.862 303.2x32
+    #|beside, place true, 添加到此 workspace，然后再看一看，再看一看: 先取消这一次的添加然后再说 76.4,151.862 251.6x32 | 添加到此 workspace，然后再看一看，再看一看 -61.2,191.862 389.2x32
 
   ), "foot_keeps_wbtest.mbt:144")
 }

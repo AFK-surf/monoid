@@ -45,7 +45,7 @@ fn on_held(from : OoStation, to : OoStation) -> Unit {
 }
 
 fn OoStation::asked(self : OoStation, ask : base_codec::Json) -> base_codec::Json {
-  match peer_owed_at(self.db, self.remote.cloud_state(), OO_WS, ask, fn(p : String, t : String, o : OwedToOpener) -> Unit { self.remote.notify_owed(p, t, o, false) }) {
+  match peer_owed(self.remote, self.remote.cloud_state(), OO_WS, ask) {
     Ok(j) => j
     Err(e) => panic(e.message)
   }

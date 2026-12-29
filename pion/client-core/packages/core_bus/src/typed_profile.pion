@@ -290,6 +290,9 @@ pub struct TypedQuota {
   pub seen_at : Option[Int64]
   pub time : Option[Fields[TypedStampEntry]]
   pub last : Option[TypedQuotaLast]
+  pub limit_hit_at : Option[Int64]
+  pub limit_refresh_state : Option[String]
+  pub limit_scope : Option[String]
 }
 
 #derive(Eq, Json)
@@ -320,6 +323,9 @@ pub struct TypedProfileQuota {
   pub machines : Option[Rows[TypedProfileMachine]]
   pub time : Option[Fields[TypedAgoEntry]]
   pub last : Option[TypedQuotaLast]
+  pub limit_hit_at : Option[Int64]
+  pub limit_refresh_state : Option[String]
+  pub limit_scope : Option[String]
 }
 
 /// What was last read of an allowance that cannot be read now, and how long ago.
@@ -865,6 +871,9 @@ pub fn tp_quota_of(v : Option[base_codec::Json]) -> Option[TypedQuota] {
     seen_at: tc_opt_i64(v, "seenAt"),
     time: tp_opt_stamps(v, "time"),
     last: tp_quota_last_of(bfield(v, "last")),
+    limit_hit_at: tc_opt_i64(v, "limitHitAt"),
+    limit_refresh_state: bopt_text(v, "limitRefreshState"),
+    limit_scope: bopt_text(v, "limitScope"),
   })
 }
 
@@ -921,6 +930,9 @@ pub fn profile_quota_of_quota(q : TypedQuota) -> TypedProfileQuota {
     machines,
     time: stamp_entries_to_agos(q.time),
     last: q.last,
+    limit_hit_at: q.limit_hit_at,
+    limit_refresh_state: q.limit_refresh_state,
+    limit_scope: q.limit_scope,
   }
 }
 

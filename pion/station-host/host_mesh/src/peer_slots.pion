@@ -94,9 +94,12 @@ fn mcp_peer_method(method : String) -> Bool {
 }
 
 // A background method whose sender asks again only on its next pass or trigger, never as a slot frees: it waits for a
-// background slot instead of being refused at once (`share.autoChats`, a station's acceptance of auto chats and its
-// scheduling's labels, host_upkeep share.pion `tell_auto`; and managed MCP catalog syncs, host_upkeep managed_mcp*.pion).
-fn told_in_background(method : String) -> Bool { method == "share.autoChats" || mcp_peer_method(method) }
+// background slot instead of being refused at once (share sync broadcasts and fetches in host_upkeep share.pion,
+// and managed MCP catalog syncs in host_upkeep managed_mcp*.pion).
+fn told_in_background(method : String) -> Bool {
+  method == "share.changed" || method == "share.version" || method == "share.get" ||
+  method == "share.autoChats" || method == "share.poolHosts" || mcp_peer_method(method)
+}
 
 // A background method whose part asks again as `PlaneInbox::watch_slots` wakes it.
 fn slot_watched(method : String) -> Bool { method.starts_with("plugin.") }

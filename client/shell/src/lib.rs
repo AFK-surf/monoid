@@ -427,6 +427,7 @@ impl Inner {
             | "iroh.accept"
             | "iroh.setRelayEntries"
             | "iroh.networkChange"
+            | "iroh.noteWake"
             | "iroh.close"
             | "iroh.disabledRelays"
             | "iroh.online"

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "signals"
 import "ui"
 
@@ -237,4 +238,67 @@ test "bind_android_bar_switch_channel causes zero rebuilds alone and delivers on
     panic("expected bar_switch behind frame-bound message delivered exactly once, got " + received.length().to_string())
   }
   t.dispose()
+}
+
+///|
+fn expect_pair(what : String, got : (Int, Int), want_hi : Int, want_lo : Int) -> Unit {
+  let (hi, lo) = got
+  if hi != want_hi || lo != want_lo {
+    panic(what + ": got (" + hi.to_string() + ", " + lo.to_string() + "), want (" + want_hi.to_string() + ", " + want_lo.to_string() + ")")
+  }
+}
+
+///|
+fn expect_tell(
+  what : String,
+  got : (String, String, String, Int, Int),
+  want_op : String,
+  want_from : String,
+  want_to : String,
+  want_hi : Int,
+  want_lo : Int,
+) -> Unit {
+  let (op, from, to, hi, lo) = got
+  if op != want_op || from != want_from || to != want_to || hi != want_hi || lo != want_lo {
+    panic(
+      what + ": got (" + op + ", " + from + ", " + to + ", " + hi.to_string() + ", " + lo.to_string() + ")",
+    )
+  }
+}
+
+///|
+test "android_tell_placed encodes hostapi event_time for touch and non-touch navigation" {
+  let nan = 0.0 / 0.0
+  let pos_inf = 1.0 / 0.0
+  expect_pair("0.0", android_tap_event_ms_parts(0.0), 0, 0)
+  expect_pair("-1.0", android_tap_event_ms_parts(-1.0), 0, 0)
+  expect_pair("NaN", android_tap_event_ms_parts(nan), 0, 0)
+  expect_pair("+Inf", android_tap_event_ms_parts(pos_inf), 0, 0)
+  expect_pair("overflow ms", android_tap_event_ms_parts(9223372036855.0), 0, 0)
+  expect_pair("max exact ms", android_tap_event_ms_parts(9223372036854.0), 2147, 2077252342)
+  expect_pair("bit-31 lo", android_tap_event_ms_parts(3000000000.0), 0, -1294967296)
+  expect_pair(">2^32 ms", android_tap_event_ms_parts(5000000000.0), 1, 705032704)
+
+  let calls : Array[(String, String, String, Int, Int)] = []
+  let fake_tell = fn(what : String, from : String, to : String, hi : Int, lo : Int) -> Int {
+    calls.push((what, from, to, hi, lo))
+    0
+  }
+  let h = hostapi::host()
+  let prev = h.event_time
+  h.event_time = fn() { -1.0 }
+  android_tell_placed("profiles", "chats", fake_tell)
+  h.event_time = fn() { 5000.0 }
+  android_tell_placed("chats", "profiles", fake_tell)
+  h.event_time = fn() { 3000000000.0 }
+  android_tell_placed("profiles", "stations", fake_tell)
+  h.event_time = fn() { 5000000000.0 }
+  android_tell_placed("stations", "chats", fake_tell)
+  h.event_time = prev
+
+  if calls.length() != 4 { panic("expected 4 tell calls") }
+  expect_tell("non-touch", calls[0], "placed", "profiles", "chats", 0, 0)
+  expect_tell("touch 5000ms", calls[1], "placed", "chats", "profiles", 0, 5000)
+  expect_tell("bit-31 touch", calls[2], "placed", "profiles", "stations", 0, -1294967296)
+  expect_tell(">2^32 touch", calls[3], "placed", "stations", "chats", 1, 705032704)
 }

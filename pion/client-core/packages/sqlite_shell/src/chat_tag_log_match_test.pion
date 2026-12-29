@@ -10,7 +10,7 @@ import "shell"
 import "sql"
 import "store"
 
-let CTL_SCHEMA_HEAD : String = "SELECT type, tbl_name, name, sql FROM sqlite_master"
+let CTL_SCHEMA_HEAD : String = "SELECT type, tbl_name, name, sql FROM main.sqlite_master"
 let CTL_CHAT_HEAD : String = "SELECT name, CASE WHEN type <> 'index'"
 let CTL_LOG_HEAD : String = "SELECT type, name, CASE WHEN type = 'trigger' AND (name GLOB 'log_bytes_*'"
 
@@ -189,7 +189,7 @@ test "a current account's open reads chat's and the logs' objects as 'match', as
   let md = ctl_sql(db, "md_kept") != ""
   ctl_must(md, "md_kept kept")
   let (again, at) = ctl_reopen(s, db, "ctl-steady", asked)
-  ctl_must(ctl_ran(s, at, "FROM sqlite_master") == 1, "one shared schema scan")
+  ctl_must(ctl_ran(s, at, "FROM main.sqlite_master") == 1, "one shared schema scan")
   ctl_must(asked.chat.asked == 1 && asked.log.asked == 1, "each read once: " + asked.chat.asked.to_string() + " " + asked.log.asked.to_string())
   ctl_must(asked.chat.places == 0 && asked.chat.values == 0, "chat places " + asked.chat.places.to_string() + " values " + asked.chat.values.to_string())
   ctl_must(asked.log.places == 0 && asked.log.values == 0, "log places " + asked.log.places.to_string() + " values " + asked.log.values.to_string())
@@ -280,7 +280,7 @@ test "a changed chat trigger, an index from before or a changed log trigger is t
   ctl_must(asked.log.answers.get("log_bytes_entry_set").unwrap_or("").contains("SELECT 1;"), "log_bytes_entry_set told by its statement")
   ctl_must(asked.log.answers.get("entry_preview_drop").unwrap_or("").contains("SELECT 1;"), "entry_preview_drop told by its statement")
   ctl_must(ctl_ran(s, at, "DROP TRIGGER chat_tag_set") == 1, "chat_tag_set made again")
-  ctl_must(ctl_ran(s, at, "DROP INDEX chat_group") == 1, "chat_group made again")
+  ctl_must(ctl_ran(s, at, "DROP INDEX main.\"chat_group\"") == 1, "chat_group made again")
   ctl_must(ctl_ran(s, at, "DROP TRIGGER log_bytes_entry_set") == 1 && ctl_ran(s, at, "DROP TRIGGER entry_preview_drop") == 1, "log triggers made again")
   ctl_must(ctl_sql(again, "chat_tag_set") == tag_set && ctl_sql(again, "chat_group") == group, "chat's made as this core makes them")
   ctl_must(ctl_sql(again, "log_bytes_entry_set") == log_set && ctl_sql(again, "entry_preview_drop") == preview, "the logs' made as this core makes them")

@@ -16,7 +16,7 @@ fn model_peers(db : sql_db::Db, data : String, cloud : base_codec::Json, cid : S
   let home = field(cloud,"workspace")
   let here = field(cloud,"station")
   let mut ws = optional(workspace).unwrap_or(home)
-  let (auto,allowed) = if key != "" && handoff_session_is_native_chat(db,key) {
+  let (auto,allowed) = if key != "" && handoff_session_is_native_chat(db,key).unwrap_or(false) {
     let kept = session_stations_read(db,key)
     (session_stations_allow_auto(kept),kept.stations)
   } else {

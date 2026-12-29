@@ -1409,6 +1409,48 @@ test "Small sheet_node: last_presented returns the reused sheet serial after pan
 }
 
 ///|
+test "the card of the panel something is made in, its title on it: a sheet's, or that of one in the middle of the window that goes in steps, one for all its pages; else, beside what opened it or in the middle, each its own; in no panel, itself" {
+  for how in [("a sheet", phone, true, false), ("beside what opened it", desk, true, false), ("in the middle", desk, false, false), ("in the middle, in steps", desk, false, true)] {
+    let (tag, at, beside, steps) = how
+    let cards : Array[view::View] = []
+    let further = fn(v : view::View, _ : () -> Unit) {
+      cards.push(panel_card_of(v))
+      panel_note_node(v, fn() { "What it holds" }, loc="src/controls/presenters_wbtest_test.pion@ui")
+    }
+    let t = presenting_tester(at, fn(opener) {
+      let from = if beside { opener } else { Anchor::Unanchored }
+      panel_nodes("First", from=from, steps=steps, fn(v, close) {
+        cards.push(panel_card_of(v))
+        panel_row_node(v, fn() { "Further in" }, fn() {
+          if steps {
+            panel_go_nodes("Second", further)
+          } else {
+            close()
+            panel_nodes("Second", from=from, further)
+          }
+        }, loc="src/controls/presenters_wbtest_test.pion@ui")
+      })
+    })
+    open_it(t)
+    for title in ["First", "Second"] {
+      if title == "Second" { t.click(.Button, label="Further in") }
+      t.run_for(ui::move_most_ms)
+      // (one in steps read out by its first's title)
+      let (x, y, w, h) = t.get(.Dialog, label=if steps { "First" } else { title }).rect
+      let (cx, cy, cw, ch) = cards[cards.length() - 1].rect()
+      if (cy - y).abs() > 0.5 || cx > x + 0.5 || cx + cw < x + w - 0.5 || cy + ch < y + h - 0.5 {
+        panic("\{tag}, \{title}: \{cw}x\{ch} at \{cx},\{cy}, the panel \{w}x\{h} at \{x},\{y}")
+      }
+    }
+    if cards.length() != 2 || cards[0].same(cards[1]) != (tag == "a sheet" || steps) { panic("\{tag}: \{cards.length()} made, one card \{cards[0].same(cards[1])}") }
+  }
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    root.box(fn(v) { if !panel_card_of(v).same(v) { panic("in no panel: not itself") } }, loc="src/controls/presenters_wbtest_test.pion@ui") |> ignore
+  }, loc="src/controls/presenters_wbtest_test.pion:1@ui")
+  t.draw()
+}
+
+///|
 test "Large Menu -> Confirm: inline popover slide, no AsDialog/scrim, Dialog a11y, danger vs non-danger keyboard, Back/Esc/Cmd+., and single-shot execution" {
   let back_label = "common.back"
   let cancel_label = "common.cancel"
@@ -2223,4 +2265,126 @@ test "presenting_modal excludes AsPopover menus, short picks, and popover panels
   close_presented()
   t_small_sheet.frame()
   if presenting_modal() { panic("expected false immediately after closing AsSheet") }
+}
+
+///|
+test "cascade menu replaces descendants from the chosen level, including when a held choice resumes" {
+  for how in ["now", "answer", "close_then"] {
+    let gone : Array[String] = []
+    let pending : signals::Ref[Option[ChoiceHeld]] = signals::ref_new(Option::None)
+    let replace = fn() {
+      menu([Some(menu_item_of("New leaf", fn() { }))], from=at_point(60.0, 60.0), title="New", gone=fn() { gone.push("New") })
+    }
+    let t = presenting_tester(desk, fn(from) {
+      let beside = beside_of(from)
+      menu([
+        Some(menu_item_of("First", further=true, fn() {
+          menu([Some(menu_item_of("Deeper", further=true, fn() {
+            menu([Some(menu_item_of("Leaf", fn() { }))], from=beside, title="Two", gone=fn() { gone.push("Two") })
+          }))], from=beside, title="One", gone=fn() { gone.push("One") })
+        })),
+        Some(menu_item_of("Other", further=true, fn() {
+          if how == "now" { replace() } else { pending.v = choice_held() }
+        })),
+      ], from=beside, gone=fn() { gone.push("Root") })
+    }, comma=true)
+    open_it(t)
+    let p = collections::opt_unwrap(collections::arr_last(presented_now.v))
+    let stack = fn() { collections::arr_map(p.menu_more.untracked(), fn(lv) { lv.title }) }
+    for row in ["First", "Deeper"] {
+      t.tap_text(row)
+      t.run_for(ui::move_most_ms)
+    }
+    if stack() != ["One", "Two"] || !gone.is_empty() { panic("expected two nested levels") }
+    // A pointer down outside the deepest panel would dismiss it before the choice.
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let other = collections::arr_iter(tree.said_order()).find_first(fn(sn) {
+      sn.said is Some(s) && s.role == .MenuItem && s.label == "Other"
+    })
+    tree.focus_to(Some(collections::opt_unwrap(other).id), visible=true) |> ignore
+    t.key(ui::key_code_right)
+    if how != "now" {
+      t.run_for(ui::move_most_ms)
+      if stack() != ["One", "Two"] || !gone.is_empty() { panic("menu changed while waiting") }
+      let held = collections::opt_unwrap(pending.v)
+      if how == "answer" {
+        held.answer(fn() { true }, replace, fn() { panic("held choice lost") })
+      } else {
+        held.close_then(replace)
+      }
+    }
+    t.run_for(ui::move_most_ms)
+    if stack() != ["New"] || gone != ["Two", "One"] {
+      panic(how + ": stack " + stack().join(", ") + ", dismissed " + gone.join(", "))
+    }
+    dismissed_now(p.serial)
+    t.run_for(ui::move_most_ms)
+    if gone != ["Two", "One", "New", "Root"] { panic(how + ": dismissed " + gone.join(", ")) }
+  }
+  set_comma_look(false)
+}
+
+///|
+test "cascade menu changes a branch once, releases it from the leaf up and restores the calling depth" {
+  let gone : Array[String] = []
+  let t = presenting_tester(desk, menu_with_more(gone), comma=true)
+  open_it(t)
+  let p = collections::opt_unwrap(collections::arr_last(presented_now.v))
+  let push = fn(name : String) {
+    menu_push(p, fn() { menu_items_of([]) }, name, fn() { gone.push(name) })
+  }
+  let titles = fn() { collections::arr_map(p.menu_more.untracked(), fn(lv) { lv.title }) }
+  push("A")
+  chosen_in(p.serial, fn() { push("B") }, depth=99)
+  if titles() != ["A", "B"] || menu_clear_from(p, 99) { panic("depth past the end lost a level") }
+  push("C")
+  chosen_in(p.serial, fn() {
+    chosen_in(p.serial, fn() { push("D") }, depth=2)
+    if titles() != ["A", "B", "D"] || gone != ["C"] { panic("wrong parent for D") }
+    menu_push_confirm(p, "Check", "", "", "OK", false, fn() { }, fn() { gone.push("Check") })
+  }, depth=1)
+  if titles() != ["A", "Check"] || gone != ["C", "D", "B"] || p.push_from is Some(_) {
+    panic("the confirm did not replace everything below A")
+  }
+  if !menu_pop(p) || gone != ["C", "D", "B", "Check"] { panic("Back cleared more than the confirm") }
+  push("E")
+  push("F")
+  let before = p.steps_made
+  if !menu_clear_from(p, 0) || menu_clear_from(p, 0) || p.steps_made != before + 1 || !titles().is_empty() {
+    panic("clearing three levels should take one step")
+  }
+  push("G")
+  chosen_in(p.serial, fn() { push("H") }, depth=-1)
+  if titles() != ["H"] || !menu_clear_from(p, -1) || !titles().is_empty() { panic("negative depth kept a level") }
+  dismissed_now(p.serial)
+  if gone != ["C", "D", "B", "Check", "F", "E", "A", "G", "H", "gone"] { panic("dismissed " + gone.join(", ")) }
+  set_comma_look(false)
+}
+
+///|
+test "a menu without cascading adds one level per choice and pops just that level on Back" {
+  for tier in [desk, phone] {
+    let t = presenting_tester(tier, fn(from) {
+      let beside = beside_of(from)
+      menu([Some(menu_item_of("First", further=true, fn() {
+        menu([Some(menu_item_of("Second", further=true, fn() {
+          pick("Choose", [choice("x", "Leaf")], "", fn(_) { }, from=beside, search=false)
+        }))], from=beside)
+      }))], from=beside)
+    }, button_at=.JEnd, comma=false)
+    open_it(t)
+    let p = collections::opt_unwrap(collections::arr_last(presented_now.v))
+    let depth = fn() { if tier == phone { p.more.untracked().length() } else { p.menu_more.untracked().length() } }
+    for i, row in ["First", "Second"] {
+      t.tap_text(row)
+      t.run_for(ui::move_most_ms)
+      if depth() != i + 1 { panic("wrong depth after choosing " + row) }
+    }
+    for i, row in ["Second", "First"] {
+      t.back()
+      t.run_for(ui::move_most_ms)
+      if depth() != 1 - i || t.find(row) is Option::None { panic("Back skipped " + row) }
+    }
+    dismissed_now(p.serial)
+  }
 }

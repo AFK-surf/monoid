@@ -1,0 +1,238 @@
+// Cases from the independent review of PR 18158 (Wave 10B-mini). Each one asserts what must hold.
+import "crypto"
+import "station_replica"
+import "station_sys"
+
+// Eight publish rounds in a row lose their race: one seal commits right after each round's unlocked A* scan.
+// The ninth round is the last. `inside`: a seal lands in the middle of each of its scans. Otherwise one more seal lands
+// after its scan, and that one archives the chunk the publish is about to release.
+fn w10r_last_round(label : String, inside : Bool) -> (Result[Int, String], String, Int, Bool, Bool) {
+  let rig = LpuRig::new("w10r-" + label)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain = lpu_level(target, base_send)
+  let old_chunks = rig.parts("w10r-" + label + "-old-", 1)
+  let mut old_hash = ""
+  let mut old_len = 0L
+  for h in old_chunks.keys() { old_hash = h; old_len = old_chunks[h] }
+  debug_assert(live_ok(w6c_publish(plain, rig, lps_head(2L, Map::new(), old_chunks), pin_ref)) == 0, "seed")
+  let old_path = live_ok(w6c_open(plain.client, pin_ref).get("c:" + old_hash)).unwrap_or("")
+  debug_assert(old_path != "", "old chunk stored")
+  let (a_paths, _) = w6c_seed_split_archives(plain.client, pin_ref, -1, "", 0L)
+  let mut seals = 0
+  let mut gone = 0
+  let mut locked_a = 0
+  let mut unlocked_a = 0
+  let mut in_scan = 0
+  let mut armed = true
+  let seal = fn() -> Unit {
+    seals += 1
+    let id = crypto::sha256_hex(("w10r-seal-" + label + "-" + seals.to_string()).to_bytes()).slice(0, 32)
+    let names_old = !inside && seals == LIVE_MAX_COMMIT_RETRIES + 1
+    let text = w6c_manifest_json(id, 300 + seals, if names_old { old_hash } else { "" }, if names_old { old_len } else { 0L })
+    let client = station_replica::S3Client::new(target, fn() { 1700000001000L }, base_send)
+    let pin : Array[String] = [""]
+    let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let sc = w6c_open(client, pin)
+      sc.set("a:" + id, Some(text))?
+      sc.commit([], 1700000001000L)?
+      w6c_record_a_pages(w6c_open(client, pin), a_paths)
+      Ok(())
+    }, try_only=true, op="seal_batch")
+    debug_assert(side.is_ok(), "the seal commits")
+  }
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let is_a = method == "GET" && a_paths.contains(lpu_key_from_url(target.bucket, url))
+    let free = catalog_write_locks_held() == 0
+    if is_a && free && inside && seals >= LIVE_MAX_COMMIT_RETRIES && armed { armed = false; seal() }
+    let resp = base_send(method, url, headers, body)
+    if is_a {
+      if free { unlocked_a += 1; in_scan += 1 } else { locked_a += 1 }
+      match resp { Ok(r) if r.status == 404 => { gone += 1; armed = true }; _ => () }
+      if free && in_scan == 16 && (!inside || seals < LIVE_MAX_COMMIT_RETRIES) { in_scan = 0; seal() }
+    }
+    resp
+  })
+  let head2 = lps_head(3L, Map::new(), rig.parts("w10r-" + label + "-new-", 1))
+  let res = w6c_publish(level, rig, head2, pin_ref)
+  if res == Ok(0) { lpu_verify_all(plain.client, head2) }
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let kept_row = live_ok(w6c_open(plain.client, pin_ref).get("c:" + old_hash)) == Some(old_path)
+  let kept_object = rig.bucket.objects_in(target.bucket).contains(old_path)
+  brd_rm_rf(rig.root)
+  let shown = (match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }) + " seals=" + seals.to_string() +
+  " a404=" + gone.to_string() + " unlocked_a=" + unlocked_a.to_string() + " locked_a=" + locked_a.to_string() +
+  " kept_row=" + kept_row.to_string() + " kept_object=" + kept_object.to_string()
+  (res, shown, locked_a, kept_row, kept_object)
+}
+
+test "wave10b_review 1: the last publish round still lands when a seal lands inside its unlocked A scan" (w : World) {
+  station_sys::set_world(w)
+  let (res, shown, _, _, _) = w10r_last_round("inside", true)
+  debug_assert(res == Ok(0), "the round after LIVE_MAX_COMMIT_RETRIES is the one that must land: " + shown)
+}
+
+test "wave10b_review 2: an A leaf that is really gone is reported as that" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10r-lost")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let pin_ref : Array[String] = [""]
+  let plain = lpu_level(rig.target, base_send)
+  debug_assert(live_ok(w6c_publish(plain, rig, lps_head(2L, Map::new(), rig.parts("w10r-lost-old-", 1)), pin_ref)) == 0, "seed")
+  let (a_paths, _) = w6c_seed_split_archives(plain.client, pin_ref, -1, "", 0L)
+  let mut lost = ""
+  for k in a_paths.keys() { lost = k }
+  let level = lpu_level(rig.target, fn(method, url, headers, body) {
+    if method == "GET" && lpu_key_from_url(rig.target.bucket, url) == lost {
+      return Ok(station_replica::S3HttpResponse::{ status: 404, headers: Map::new(), body: "NoSuchKey".to_bytes() })
+    }
+    base_send(method, url, headers, body)
+  })
+  let res = w6c_publish(level, rig, lps_head(3L, Map::new(), rig.parts("w10r-lost-new-", 1)), pin_ref)
+  brd_rm_rf(rig.root)
+  match res {
+    Ok(_) => panic("a lost leaf cannot publish")
+    Err(e) => debug_assert(e != "S3 catalog changed repeatedly during upload", "nothing changed, a leaf is gone; got: " + e)
+  }
+}
+
+test "wave10b_review 3: the last round's locked A scan keeps a chunk archived after its precheck" (w : World) {
+  station_sys::set_world(w)
+  let (res, shown, locked_a, kept_row, kept_object) = w10r_last_round("archive", false)
+  debug_assert(res == Ok(0), "lands: " + shown)
+  debug_assert(kept_row && kept_object, "a chunk archived after the last precheck must NOT be deleted: " + shown)
+  debug_assert(locked_a >= 16, "the last round scans A* under the lock: " + shown)
+}
+
+test "wave10b_review 4: seal_commit_pass under the write lock requests nothing but the fence" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
+  let _ = rig.add_archived("s1", 2L, 1000L, "rt-1")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let base_send = rig.bucket.send("kept")
+  let mut measuring = false
+  let mut seen = 0
+  let bad : Array[String] = []
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if measuring && catalog_write_locks_held() > 0 {
+      let key = dcu_url_key("kept", url)
+      seen += 1
+      if !key.ends_with("/fence.enc") || w10b_is_list(method, url) || method == "HEAD" || clm_is_delete(method, url) { bad.push(method + " " + key) }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let t = cloud.targets(true)[0]
+  debug_assert(match cloud.seal_batch_taking(rig.db, t, "ws", ["s0"]) { Ok((rs, _)) => rs.length() == 1; Err(_) => false }, "seed s0")
+  let plan_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan = SealPlan::{ cat: plan_cat, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let carry = SealCarry::new()
+  let last_cat : Array[Option[Catalog]] = [None]
+  let stager = live_ok(seal_run_stage(cloud, plan, rig.db, t, "ws", ["s1"], carry, None, last_cat))
+  measuring = true
+  let out = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() {
+    seal_commit_pass(cloud, rig.db, t, "ws", plan, stager, carry)
+  }, op="w10r_seal"))
+  measuring = false
+  match out {
+    SealCommitOutcome::SealCommitted(rs, _, _) => debug_assert(rs.length() == 1, "sealed s1")
+    SealCommitOutcome::SealRetry => panic("unexpected SealRetry")
+  }
+  debug_assert(seen > 0, "the probe saw at least one request under the lock")
+  debug_assert(bad.length() == 0, "only /fence.enc under the lock, got: " + bad.join(", "))
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+// Another writer drops the `a:` row a receipt names while a compaction warms up, right after one of its unlocked index PUTs:
+// the first (`at` 1), or the one that sends the prewritten root, the last thing the warm-up does (`at` 2). 0: never.
+// How many leaf pages go before the root depends on random object names, so the root is told by what it is, not by a count.
+// `cloud_archives` stays as it was, so the receipts watermark cannot notice.
+fn w10r_compact(at : Int) -> (Result[Unit, String], Bool, Int, Bool) {
+  let rig = CaRig::new()
+  let (t, root0, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let r = ca_receipt(rig, "s1")
+  let probe = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let base_send = rig.bucket.send("kept")
+  let mut puts = 0
+  let mut dropped = false
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let resp = base_send(method, url, headers, body)
+    if !dropped && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(dcu_url_key("kept", url)) {
+      puts += 1
+      if at == 1 || (at == 2 && station_replica::sfb1_open(probe.key, probe.ctx("catalog/C1"), body).is_ok()) {
+        dropped = true
+        let acc = CatalogAccess::{
+          owner: CA_ORIGIN, formerly: false, pin: None,
+          check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay,
+        }
+        let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+        live_ok(sc.set("a:" + r.archive_id, None))
+        live_ok(sc.commit([], rig.now_ref[0]))
+      }
+    }
+    resp
+  }, fn() {})
+  let res = cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws")
+  let root1 = match live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).state { Some(s) => s.root.unwrap_or(""); None => "" }
+  rig.db.close()
+  ca_cleanup(rig.root)
+  (res, dropped, puts, root1 != root0)
+}
+
+fn w10r_must_stop(at : Int) -> Unit {
+  let (res, dropped, puts, _) = w10r_compact(at)
+  debug_assert(dropped && res == Err(catalog_bad), "a receipt whose a: row is gone must stop the compaction, got " +
+    (match res { Ok(_) => "Ok"; Err(e) => "Err(" + e + ")" }) + " dropped=" + dropped.to_string() + " puts=" + puts.to_string())
+}
+
+test "wave10b_review 5: calm compact really commits a compaction" (w : World) {
+  station_sys::set_world(w)
+  let (res, _, puts, moved) = w10r_compact(0)
+  debug_assert(res == Ok(()) && puts > 0 && moved, "compaction committed a new root, puts=" + puts.to_string() + " moved=" + moved.to_string())
+}
+
+test "wave10b_review 6: compact checks the archives again when only the catalog changed after its warm-up" (w : World) {
+  station_sys::set_world(w)
+  w10r_must_stop(2)
+}
+
+test "wave10b_review 6b: the same change made at the first index PUT" (w : World) {
+  station_sys::set_world(w)
+  w10r_must_stop(1)
+}
+
+test "wave10b_review 7: a 404 in the precheck starts another round instead of going on without the precheck" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10r-404")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let pin_ref : Array[String] = [""]
+  let plain = lpu_level(rig.target, base_send)
+  debug_assert(live_ok(w6c_publish(plain, rig, lps_head(2L, Map::new(), rig.parts("w10r-404-old-", 1)), pin_ref)) == 0, "seed")
+  let (a_paths, _) = w6c_seed_split_archives(plain.client, pin_ref, -1, "", 0L)
+  let mut hit = false
+  let mut unlocked_a = 0
+  let mut locked_a = 0
+  let mut opens = 0
+  let level = lpu_level(rig.target, fn(method, url, headers, body) {
+    if method == "GET" && a_paths.contains(lpu_key_from_url(rig.target.bucket, url)) {
+      if catalog_write_locks_held() > 0 { locked_a += 1 } else {
+        unlocked_a += 1
+        if !hit {
+          hit = true
+          return Ok(station_replica::S3HttpResponse::{ status: 404, headers: Map::new(), body: "NoSuchKey".to_bytes() })
+        }
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let head2 = lps_head(3L, Map::new(), rig.parts("w10r-404-new-", 1))
+  let res = live_publish(level, rig.root, head2, fn() { opens += 1; Ok(w6c_open(level.client, pin_ref)) },
+    rhp_sources(rig), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(res == Ok(0), "lands")
+  lpu_verify_all(plain.client, head2)
+  brd_rm_rf(rig.root)
+  debug_assert(hit && opens == 2 && locked_a == 0, "one round lost to the 404, then one that lands, got opens=" + opens.to_string() +
+    " unlocked_a=" + unlocked_a.to_string() + " locked_a=" + locked_a.to_string())
+}

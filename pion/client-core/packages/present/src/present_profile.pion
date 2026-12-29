@@ -220,6 +220,9 @@ fn pp_trouble_typed(p : base_codec::Json, lang : String, may_set~ : Bool = false
     return Some(pp_issue(title, why, tr("core-views.present.trouble.check_next"), "check", tr("core-views.present.trouble.check_label")))
   }
   if cj_string(quota, "state") == Some("unavailable") {
+    if pp_opt_i64(quota, "limitHitAt").is_some() {
+      return None
+    }
     // Its provider not reached at all, asked from this station (a lent one's allowance is what its host said): the
     // setting to look at is all there is to say, by the name the station's settings give it.
     if may_set && cj_true(quota, "unreachable") && cj_string(cj_at(p, "share"), "role") != Some("user") {

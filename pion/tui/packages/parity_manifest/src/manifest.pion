@@ -101,6 +101,9 @@ pub fn entries() -> Array[Entry] {
     entry(Surface::Route, "ProfileAccount", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
     entry(Surface::Route, "VaultItems", Coverage::Native, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "VaultItem", Coverage::Native, Some(Prototype::CoreForm), Status::Implemented),
+    entry(Surface::Route, "WsVault", Coverage::NotApplicable, None, Status::Planned),
+    entry(Surface::Route, "WsVaultItems", Coverage::NotApplicable, None, Status::Planned),
+    entry(Surface::Route, "WsVaultItem", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "VaultGrants", Coverage::NotApplicable, None, Status::Planned),
     entry(Surface::Route, "Progress", Coverage::Adapted, Some(Prototype::ListDetail), Status::Implemented),
     entry(Surface::Route, "BarSettings", Coverage::NotApplicable, None, Status::Planned),
@@ -188,6 +191,9 @@ pub fn title_key(surface : Surface, name : String) -> String {
     (Surface::Route, "ProfileAccount") => "tui.ui.route.profileAccount"
     (Surface::Route, "VaultItems") => "tui.ui.route.vaultItems"
     (Surface::Route, "VaultItem") => "tui.ui.route.vaultItem"
+    (Surface::Route, "WsVault") => "tui.ui.route.wsVault"
+    (Surface::Route, "WsVaultItems") => "tui.ui.route.wsVaultItems"
+    (Surface::Route, "WsVaultItem") => "tui.ui.route.wsVaultItem"
     (Surface::Route, "VaultGrants") => "tui.ui.route.vaultGrants"
     (Surface::Route, "Progress") => "tui.ui.route.progress"
     (Surface::Route, "BarSettings") => "tui.ui.route.barSettings"

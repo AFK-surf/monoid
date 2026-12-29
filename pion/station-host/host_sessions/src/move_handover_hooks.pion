@@ -6,6 +6,7 @@ import "host_passwords"
 import "host_runtime"
 import "host_upkeep"
 import "host_vault"
+import "job_runs"
 import "sql_db"
 
 // Handover/move actor hooks extracted from `move.pion` and `actor.pion`:
@@ -181,6 +182,7 @@ fn handle_moved_keys(
 ) -> Unit {
   let said_elsewhere = elsewhere.split("\n")
   let mut any = false
+  let released_borrow : Map[String, Bool] = Map::new()
   for key in keys.split("\n") {
     if key == "" { continue }
     any = true
@@ -190,9 +192,9 @@ fn handle_moved_keys(
       match here {
         Ok(Some(_)) => {
           cancel_waiting(owner, key)
-          borrow_release_moved_input(owner, key)
+          if borrow_release_moved_input(owner, key) { released_borrow.set(key, true) }
         }
-        Ok(None) => wait_let_go(owner, key)
+        Ok(None) => { wait_let_go(owner, key); clear_pending_held_stamp(owner, key) }
         // (not read now: what waits here finds its chat gone as it comes due)
         Err(_) => ()
       }
@@ -203,6 +205,11 @@ fn handle_moved_keys(
     remoting.events.invalidate_session_ws(key)
     if station_store::session_is_live_here(db, key) is Ok(false) {
       revoke_moved_session_grants(w, db, owner, remoting, passwords, devices, key)
+    } else if schedule_session_state(db, key) is Ok(job_runs::ScheduleSessionState::Live) {
+      if let Ok(jids) = job_runs::schedule_ids_of_session(db, key) {
+        for jid in jids { note_job_committed(remoting.jobs, jid) }
+      }
+      schedule_wakes_retold_for_session(db, remoting.jobs, remoting.notices, key, now_ms=owner.wall_ms(w), log_err=fn(msg : String) -> Unit { io_eprintln(w, msg) })
     }
     // (before its row: a device is sent there, or back here, only once it is there to be read)
     if said_elsewhere.contains(key) { match chat_is_at(db, key) { Some(row) => told_rows(owner, [row]); None => () } }
@@ -222,9 +229,32 @@ fn handle_moved_keys(
   }
   // (each batch of a move, and a delivery that found its chat gone, tells one: paced as any other change)
   remoting.events.overviews.asked(overview_now())
-  match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+  // Restore waits before draining so arriving letters cannot break a `rate_limit` or freshly moved
+  // `borrow_not_lent` wait. Only defer `borrow_not_lent` waits whose `Redeliver` entry was just
+  // released by a local rollback (`released_borrow`) so that input drains immediately.
+  let now_mono = owner.mono_ms()
+  let deferred_borrow : Array[String] = []
+  let due_moved : Array[String] = []
+  let newly_queued : Array[String] = []
   for key in keys.split("\n") {
-    if key != "" { restore_wait_of(db, owner, key, owner.wall_ms(w), owner.mono_ms()) }
+    if key != "" {
+      let was_queued = owner.failover.cap_queue.is_queued(key)
+      restore_wait_of(db, owner, key, owner.wall_ms(w), now_mono, skip_borrow=released_borrow.contains(key), skipped_borrow=Some(deferred_borrow))
+      if !was_queued && owner.failover.cap_queue.is_queued(key) { newly_queued.push(key) }
+      if !released_borrow.contains(key) && !owner.retries.borrow_queue_contains(BorrowQueueKind::AutoResume, key) && owner.waiting.get(key) is Some(wt) && wt.due_mono_ms <= now_mono {
+        due_moved.push(key)
+      }
+    }
+  }
+  match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
+  for key in newly_queued {
+    if owner.failover.cap_queue.is_queued(key) { owner.inbox_changed = true; break }
+  }
+  if due_moved.length() > 0 {
+    fire_due_waiting(w, s, engine, db, owner, now_mono, only_keys=Some(due_moved))
+  }
+  for key in deferred_borrow {
+    restore_wait_of(db, owner, key, owner.wall_ms(w), owner.mono_ms())
   }
 }
 

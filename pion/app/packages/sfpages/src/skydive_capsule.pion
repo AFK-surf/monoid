@@ -25,6 +25,8 @@ let cua_bubble_h : Double = settings::skydive_bubble_h
 let cua_bubble_w : Double = settings::skydive_bubble_w
 let cua_composer_w : Double = 360.0
 let cua_margin : Double = settings::skydive_margin
+let cua_stack_bottom_pad : Double = 2.0
+let cua_port_gap : Double = 10.0
 
 let cua_marquee_gap : Double = 28.0
 let cua_marquee_speed : Double = 32.0
@@ -86,14 +88,37 @@ fn cua_pill_words(s : settings::SkydiveUiState) -> String {
   }
 }
 
+fn cua_scale() -> Double {
+  let s = ui::font_scale()
+  if s > 0.0 { s } else { 1.0 }
+}
+
+fn cua_line_h(role : comma_tokens::TypeRole) -> Double {
+  (role.line * cua_scale()).ceil()
+}
+
+fn cua_btn_h() -> Double {
+  let h = cua_line_h(comma_tokens::type_small) + 2.0 * comma_tokens::space_xs
+  if h > cua_button { h } else { cua_button }
+}
+
+fn cua_pill_height() -> Double {
+  let h = cua_btn_h() + 2.0 * cua_button_in
+  if h > cua_pill_h { h } else { cua_pill_h }
+}
+
+fn cua_text_w(words : String, role : comma_tokens::TypeRole, weight~ : Int = comma_tokens::weight_medium) -> Double {
+  ui::measure_text_width(words, role.size * cua_scale(), weight=weight).ceil()
+}
+
 fn cua_pill_width_for(words : String) -> Double {
-  let w = ui::measure_text_width(words, comma_tokens::type_small.size, weight=comma_tokens::weight_medium).ceil()
+  let w = cua_text_w(words, comma_tokens::type_small, weight=comma_tokens::weight_medium)
   let all = cua_lead + w + cua_trail + cua_button + cua_button_in
   if all > cua_pill_min_w { all } else { cua_pill_min_w }
 }
 
 fn cua_label_width(label : String) -> Double {
-  ui::measure_text_width(label, comma_tokens::type_small.size, weight=comma_tokens::weight_medium).ceil() + 2.0 * comma_tokens::space_lg
+  cua_text_w(label, comma_tokens::type_small, weight=comma_tokens::weight_medium) + 2.0 * comma_tokens::space_lg
 }
 
 /// The grants are asked for in still.fail Helper's window, over which the capsule keeps no card: only the way back to it.
@@ -101,10 +126,67 @@ fn cua_grants_asked(s : settings::SkydiveUiState) -> Bool {
   s.grants_asked && s.helper_failed == "" && s.grants_missing.length() > 0
 }
 
+/// Width of controls kept inside the capsule pill (mic + type + optional resume).
+/// The Helper `Allow` action lives in its own bar above the pill so it cannot squeeze the marquee text.
 fn cua_controls_width(s : settings::SkydiveUiState) -> Double {
   2.0 * (cua_button + comma_tokens::space_xs) +
-  (if s.paused { cua_label_width(sf::t("web-pages.skydive.capsule.resume")) + comma_tokens::space_xs } else { 0.0 }) +
-  (if cua_grants_asked(s) { cua_label_width(sf::t("station.helper.window.allow")) + comma_tokens::space_xs } else { 0.0 })
+  (if s.paused { cua_label_width(sf::t("web-pages.skydive.capsule.resume")) + comma_tokens::space_xs } else { 0.0 })
+}
+
+fn cua_pill_room(target : Double, controls_w : Double) -> Double {
+  let r = target - controls_w - cua_lead - cua_trail - cua_button - cua_button_in
+  if r > 0.0 { r } else { 0.0 }
+}
+
+fn cua_intersect_rect(
+  a : (Double, Double, Double, Double),
+  b : (Double, Double, Double, Double),
+) -> Option[(Double, Double, Double, Double)] {
+  let x0 = if a.0 > b.0 { a.0 } else { b.0 }
+  let y0 = if a.1 > b.1 { a.1 } else { b.1 }
+  let x1 = if a.0 + a.2 < b.0 + b.2 { a.0 + a.2 } else { b.0 + b.2 }
+  let y1 = if a.1 + a.3 < b.1 + b.3 { a.1 + a.3 } else { b.1 + b.3 }
+  if x1 <= x0 || y1 <= y0 { Option::None } else { Some((x0, y0, x1 - x0, y1 - y0)) }
+}
+
+/// Decide whether step at `idx` in `steps` is newly entered compared to `before` (avoiding `(text, state)` collisions).
+fn cua_is_step_fresh(
+  prev_gen : Int,
+  before : Array[(String, String)],
+  cur_gen : Int,
+  steps : Array[(String, String)],
+  idx : Int,
+) -> Bool {
+  if steps.length() == 0 || idx < 0 || idx >= steps.length() {
+    return false
+  }
+  if prev_gen != cur_gen {
+    return idx == steps.length() - 1
+  }
+  if steps.length() > before.length() {
+    return idx >= before.length()
+  }
+  if steps.length() < before.length() {
+    return idx == steps.length() - 1
+  }
+  if idx != steps.length() - 1 {
+    return false
+  }
+  if before[idx].0 != steps[idx].0 {
+    return true
+  }
+  if before.length() >= 2 {
+    let mut shifted = true
+    for i in 0..<(before.length() - 1) {
+      if before[i + 1].0 != steps[i].0 {
+        shifted = false
+      }
+    }
+    if shifted && before[before.length() - 1].1 != steps[steps.length() - 1].1 && steps[steps.length() - 1].1 == "working" {
+      return true
+    }
+  }
+  false
 }
 
 fn cua_skydive_width(s : settings::SkydiveUiState) -> Double {
@@ -112,14 +194,18 @@ fn cua_skydive_width(s : settings::SkydiveUiState) -> Double {
   if width > cua_bubble_w { cua_bubble_w } else { width }
 }
 
-fn cua_dress(v : view::View, h : Double) -> Unit {
+fn cua_dress_by(v : view::View, h : () -> Double) -> Unit {
   comma_ui::face(
     v,
-    fn() { h / 2.0 },
+    fn() { h() / 2.0 },
     fn() { comma_ui::colors().bg_popup_primary },
     edge=fn() { (comma_tokens::border_width_0_5, comma_ui::colors().border_primary) },
     shadow=fn() { comma_ui::elevation(comma_tokens::shadow_lg, comma_tokens::shadow_dark_lg) },
   )
+}
+
+fn cua_dress(v : view::View, h : Double) -> Unit {
+  cua_dress_by(v, fn() { h })
 }
 
 fn cua_words_node(
@@ -195,7 +281,7 @@ fn cua_bubble(parent : view::View, text : String, state : String, fade : Double,
     }
     b.box(fn(icon_wrap : view::View) -> Unit {
       icon_wrap
-      .height(.Is(Some(comma_tokens::type_small.line)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      .height(.By(fn() { Some(cua_line_h(comma_tokens::type_small)) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .lies_along(.Is(.Middle), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .shrink(.Is(0.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
@@ -241,6 +327,12 @@ fn cua_speech_card(parent : view::View, speech : () -> String, hit : (view::View
 
 fn cua_control(row : view::View, label_key : String, icon : Option[comma_icons::Icon], click : () -> Unit, secondary~ : Bool = false) -> Unit {
   let label = fn() { sf::t(label_key) }
+  let btn_h = fn() {
+    match icon {
+      Some(_) => cua_button
+      Option::None => cua_btn_h()
+    }
+  }
   headless::button(row, label, fn(_) { click() }, fn(b : view::View, _button : headless::Button) -> Unit {
     b
     .width(.By(fn() {
@@ -249,8 +341,9 @@ fn cua_control(row : view::View, label_key : String, icon : Option[comma_icons::
         Option::None => cua_label_width(label())
       })
     }), loc="src/sfpages/skydive_capsule.pion@stillfail")
-    .height(.Is(Some(cua_button)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-    .radius(.Is(cua_button / 2.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .height(.By(fn() { Some(btn_h()) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .shrink(.Is(0.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .radius(.By(fn() { btn_h() / 2.0 }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .ground(.By(fn() {
@@ -281,9 +374,35 @@ fn cua_control(row : view::View, label_key : String, icon : Option[comma_icons::
   |> ignore
 }
 
+fn cua_grant_name_key(grant : String) -> String {
+  match grant {
+    "capture" => "core-views.permissions.capture.name"
+    "control" => "core-views.permissions.control.name"
+    _ => "web-pages.permissions.microphone.name"
+  }
+}
+
+fn cua_grants_fit_row(missing : Array[String], inner_w : Double) -> Bool {
+  if missing.length() == 0 || missing.length() > 3 {
+    return false
+  }
+  let mut w = 0.0
+  for i in 0..<missing.length() {
+    w += comma_tokens::space_sm + comma_tokens::space_sm + cua_text_w(sf::t(cua_grant_name_key(missing[i])), comma_tokens::type_small, weight=comma_tokens::weight_regular)
+    if i > 0 {
+      w += comma_tokens::space_lg
+    }
+  }
+  w <= inner_w
+}
+
 /// What QCC waits for: the grants still.fail Helper lacks, named, with the way to give them; or the Helper itself, which
 /// did not come or did not start it. Put away as they are asked for (the Helper's window and macOS's are under it), gone as QCC goes on.
-fn cua_grants_card(parent : view::View, missing : Array[String], failed : String, hit : (view::View) -> Unit) -> Unit {
+/// When `compact()` is true (`confirm` card is also open), uses tighter padding and lays out short missing lists in one
+/// horizontal row so the title, items, `View Permissions`, and `Allow` buttons stay 100% visible above `Confirm action`.
+fn cua_grants_card(parent : view::View, missing : Array[String], failed : String, compact : () -> Bool, hit : (view::View) -> Unit) -> Unit {
+  let card_w = cua_bubble_w - comma_tokens::space_5xl
+  let inner_w = card_w - 2.0 * comma_tokens::space_xl
   let title = if failed != "" { cua_failed_title(failed) } else { "web-pages.skydive.grants.title" }
   let hint = match failed {
     "" => "web-pages.skydive.grants.hint"
@@ -291,12 +410,35 @@ fn cua_grants_card(parent : view::View, missing : Array[String], failed : String
     "app" => "web-pages.skydive.grants.refusedAppHint"
     _ => "web-pages.skydive.grants.refusedHint"
   }
+  let render_grant_item = fn(container : view::View, grant : String) {
+    let name = cua_grant_name_key(grant)
+    container.box(fn(line : view::View) -> Unit {
+      line
+      .row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      .gap(.Is(comma_tokens::space_sm), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      |> ignore
+      line.box(fn(dot : view::View) -> Unit {
+        dot
+        .width(.Is(Some(comma_tokens::space_sm)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .height(.Is(Some(comma_tokens::space_sm)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        |> ignore
+        comma_ui::face(dot, fn() { comma_tokens::radius_full }, fn() { comma_ui::colors().fg_warning_primary })
+      }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+      cua_words_node(line, fn() { sf::t(name) }, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, max_lines=1) |> ignore
+    }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+  }
   parent.box(fn(card : view::View) -> Unit {
     hit(card)
     card
-    .width(.Is(Some(cua_bubble_w - comma_tokens::space_5xl)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-    .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive_capsule.pion@stillfail")
-    .padding(.Is((comma_tokens::space_xl, comma_tokens::space_lg, comma_tokens::space_xl, comma_tokens::space_lg)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .width(.Is(Some(card_w)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .gap(.By(fn() { if compact() { comma_tokens::space_sm } else { comma_tokens::space_md } }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .padding(.By(fn() {
+      let py = if compact() { 10.0 } else { comma_tokens::space_lg }
+      (comma_tokens::space_xl, py, comma_tokens::space_xl, py)
+    }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .says(.By(fn() { Some(view::said(view::Role::Group, label=sf::t(title))) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     |> ignore
     comma_ui::face(
@@ -307,27 +449,59 @@ fn cua_grants_card(parent : view::View, missing : Array[String], failed : String
       shadow=fn() { comma_ui::elevation(comma_tokens::shadow_lg, comma_tokens::shadow_dark_lg) },
     )
     cua_words_node(card, fn() { sf::t(title) }, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, weight=comma_tokens::weight_semibold, wrap=true) |> ignore
-    for grant in missing {
-      let name = match grant {
-        "capture" => "core-views.permissions.capture.name"
-        "control" => "core-views.permissions.control.name"
-        _ => "web-pages.permissions.microphone.name"
-      }
-      card.box(fn(line : view::View) -> Unit {
-        line
-        .row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        .gap(.Is(comma_tokens::space_sm), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        |> ignore
-        line.box(fn(dot : view::View) -> Unit {
-          dot
-          .width(.Is(Some(comma_tokens::space_sm)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-          .height(.Is(Some(comma_tokens::space_sm)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    if missing.length() > 0 {
+      card.pick(fn() { compact() && cua_grants_fit_row(missing, inner_w) }, fn(slot : view::View, inline : Bool) -> Unit {
+        if inline {
+          slot
+          .row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
+          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+          .gap(.Is(comma_tokens::space_lg), loc="src/sfpages/skydive_capsule.pion@stillfail")
           |> ignore
-          comma_ui::face(dot, fn() { comma_tokens::radius_full }, fn() { comma_ui::colors().fg_warning_primary })
-        }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
-        cua_words_node(line, fn() { sf::t(name) }, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, max_lines=1) |> ignore
-      }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+          for grant in missing {
+            render_grant_item(slot, grant)
+          }
+        } else {
+          let list_overflows = signals::signal(false)
+          let vp_h = signals::ref_new(0.0)
+          let body_h = signals::ref_new(0.0)
+          let check_ov = fn() { list_overflows.set(vp_h.v > 0.0 && body_h.v > vp_h.v + 1.0) }
+          slot.box(fn(wrap : view::View) -> Unit {
+            wrap.row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail").gap(.Is(comma_tokens::space_xs), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+            wrap.box(fn(list_port : view::View) -> Unit {
+              list_port
+              .grow(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              .shrink(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              .max_height(.By(fn() {
+                if compact() {
+                  Some(2.0 * cua_line_h(comma_tokens::type_small) + comma_tokens::space_xs)
+                } else {
+                  Some(3.0 * cua_line_h(comma_tokens::type_small) + 2.0 * comma_tokens::space_md)
+                }
+              }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              .clips(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              |> ignore
+              list_port.on_layout(fn(_, _, _, h) { vp_h.v = h; check_ov() }) |> ignore
+              list_port.scrolls(view::Scroll::new(), fn(list : view::View) -> Unit {
+                list.gap(.By(fn() { if compact() { comma_tokens::space_xs } else { comma_tokens::space_md } }), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+                list.on_layout(fn(_, _, _, h) { body_h.v = h; check_ov() }) |> ignore
+                for grant in missing {
+                  render_grant_item(list, grant)
+                }
+              }, slop=ui::touch_slop(), bar=comma_ui::scroll_bar()) |> ignore
+            }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+            wrap.show(fn() { list_overflows.get() }, fn(bar_slot : view::View) -> Unit {
+              bar_slot
+              .width(.Is(Some(3.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              .height(.Is(Some(24.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              .shrink(.Is(0.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              .radius(.Is(comma_tokens::radius_full), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              .ground(.By(fn() { comma_ui::alpha(comma_ui::colors().fg_tertiary, 0.55) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+              |> ignore
+            }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
+          }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+        }
+      }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
     }
     cua_words_node(
       card,
@@ -355,7 +529,48 @@ fn cua_grants_card(parent : view::View, missing : Array[String], failed : String
   }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
 }
 
-fn cua_confirm_card(parent : view::View, cid : String, action : String, total_ms : Int, remaining : () -> Int, hit : (view::View) -> Unit) -> Unit {
+/// Compact bar above the capsule pill when grants are being requested in still.fail Helper.
+fn cua_grants_asked_bar(parent : view::View, hit : (view::View) -> Unit) -> Unit {
+  parent.box(fn(bar : view::View) -> Unit {
+    hit(bar)
+    bar
+    .width(.Is(Some(cua_composer_w)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .min_height(.By(fn() { Some(cua_pill_height()) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .gap(.Is(comma_tokens::space_sm), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .padding(.By(fn() {
+      let pad_y = (cua_pill_height() - cua_btn_h()) / 2.0
+      (14.0, if pad_y > 0.0 { pad_y } else { 0.0 }, cua_button_in, if pad_y > 0.0 { pad_y } else { 0.0 })
+    }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .says(.By(fn() { Some(view::said(view::Role::Status, label=sf::t("web-pages.skydive.grants.waiting"))) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    |> ignore
+    cua_dress_by(bar, fn() { cua_pill_height() })
+    bar.box(fn(dot : view::View) -> Unit {
+      dot
+      .width(.Is(Some(comma_tokens::space_sm)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      .height(.Is(Some(comma_tokens::space_sm)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      .shrink(.Is(0.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      |> ignore
+      comma_ui::face(dot, fn() { comma_tokens::radius_full }, fn() { comma_ui::colors().fg_warning_primary })
+    }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+    cua_words_node(
+      bar,
+      fn() { sf::t("web-pages.skydive.grants.waiting") },
+      comma_tokens::type_small,
+      fn() { comma_ui::colors().text_primary },
+      weight=comma_tokens::weight_medium,
+      max_lines=1,
+    )
+    .grow(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .shrink(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    |> ignore
+    cua_control(bar, "station.helper.window.allow", Option::None, fn() { settings::skydive_ask_grants() })
+  }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+}
+
+fn cua_confirm_card(parent : view::View, cid : String, action : String, total_ms : Int, remaining : () -> Int, grants_open : () -> Bool, tight : () -> Bool, hit : (view::View) -> Unit) -> Unit {
   let card_w = cua_bubble_w - comma_tokens::space_5xl
   let secs = fn() {
     let rem = remaining()
@@ -370,12 +585,20 @@ fn cua_confirm_card(parent : view::View, cid : String, action : String, total_ms
     }
   }
   let inner_w = card_w - 2.0 * comma_tokens::space_xl
+  let overflows = signals::signal(false)
+  let vp_h = signals::ref_new(0.0)
+  let body_h = signals::ref_new(0.0)
+  let check_ov = fn() { overflows.set(vp_h.v > 0.0 && body_h.v > vp_h.v + 1.0) }
+  let compact_pad = fn() { grants_open() || tight() }
   parent.box(fn(card : view::View) -> Unit {
     hit(card)
     card
     .width(.Is(Some(card_w)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-    .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive_capsule.pion@stillfail")
-    .padding(.Is((comma_tokens::space_xl, comma_tokens::space_lg, comma_tokens::space_xl, comma_tokens::space_lg)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .gap(.By(fn() { if compact_pad() { comma_tokens::space_sm } else { comma_tokens::space_md } }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .padding(.By(fn() {
+      let py = if compact_pad() { 10.0 } else { comma_tokens::space_lg }
+      (comma_tokens::space_xl, py, comma_tokens::space_xl, py)
+    }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .says(.By(fn() { Some(view::said(view::Role::AlertDialog, label=sf::t("web-pages.skydive.capsule.confirmTitle"))) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     |> ignore
     comma_ui::face(
@@ -418,11 +641,32 @@ fn cua_confirm_card(parent : view::View, cid : String, action : String, total_ms
         max_lines=1,
       ) |> ignore
     }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
-    card.box(fn(port : view::View) -> Unit {
-      port.max_height(.Is(Some(3.0 * comma_tokens::type_small.line)), loc="src/sfpages/skydive_capsule.pion@stillfail").clips(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
-      port.scrolls(view::Scroll::new(), fn(body : view::View) -> Unit {
-        cua_words_node(body, fn() { action }, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, wrap=true) |> ignore
-      }, bar=comma_ui::scroll_bar(), slop=ui::touch_slop()) |> ignore
+    card.box(fn(body_wrap : view::View) -> Unit {
+      body_wrap.row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail").gap(.Is(comma_tokens::space_xs), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+      body_wrap.box(fn(port : view::View) -> Unit {
+        port
+        .grow(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .shrink(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .max_height(.By(fn() { Some((if grants_open() { 4.0 } else { 5.0 }) * cua_line_h(comma_tokens::type_small)) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .clips(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        |> ignore
+        port.on_layout(fn(_, _, _, h) { vp_h.v = h; check_ov() }) |> ignore
+        port.scrolls(view::Scroll::new(), fn(body : view::View) -> Unit {
+          body.on_layout(fn(_, _, _, h) { body_h.v = h; check_ov() }) |> ignore
+          cua_words_node(body, fn() { action }, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, wrap=true) |> ignore
+        }, bar=comma_ui::scroll_bar(), slop=ui::touch_slop()) |> ignore
+      }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+      // Always-visible subtle thumb indicator when confirm copy overflows its scrollable viewport.
+      body_wrap.show(fn() { overflows.get() }, fn(ind : view::View) -> Unit {
+        ind
+        .width(.Is(Some(3.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .height(.Is(Some(28.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .radius(.Is(comma_tokens::radius_full), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .ground(.By(fn() { comma_ui::alpha(comma_ui::colors().fg_tertiary, 0.55) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        |> ignore
+      }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
     }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
     card.box(fn(track : view::View) -> Unit {
       track
@@ -455,6 +699,9 @@ fn cua_confirm_card(parent : view::View, cid : String, action : String, total_ms
 }
 
 fn cua_band_mid(share : Double, room : Double) -> Double {
+  if room <= 0.0 {
+    return 0.0
+  }
   let e = share * share * (3.0 - 2.0 * share)
   room * (-0.2 + 1.4 * e)
 }
@@ -472,8 +719,9 @@ fn cua_glyph(band : (Double, Double, Int64), at : view::GlyphAt) -> view::GlyphL
 }
 
 fn cua_words(slot : view::View, said : String, reduced : Bool, room : Double, active : () -> Bool) -> Unit {
-  let natural = ui::measure_text_width(said, comma_tokens::type_small.size, weight=comma_tokens::weight_medium).ceil()
-  let scrolls = natural > room && !reduced
+  let safe_room = if room > 0.0 { room } else { 0.0 }
+  let natural = cua_text_w(said, comma_tokens::type_small, weight=comma_tokens::weight_medium)
+  let scrolls = safe_room > 0.0 && natural > safe_room && !reduced
   let come = comma_ui::Eased::new(0.0)
   come.go(slot, 1.0, 200.0, comma_tokens::ease_calm_out, delay=100.0)
   slot
@@ -482,7 +730,7 @@ fn cua_words(slot : view::View, said : String, reduced : Bool, room : Double, ac
   .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
   .gap(.Is(cua_marquee_gap), loc="src/sfpages/skydive_capsule.pion@stillfail")
   .alpha(.By(fn() { come.shown(slot) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
-  .fades(.Is(if scrolls { (0.1 * room, 0.0, 0.1 * room, 0.0) } else { (0.0, 0.0, 0.0, 0.0) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+  .fades(.Is(if scrolls { (0.1 * safe_room, 0.0, 0.1 * safe_room, 0.0) } else { (0.0, 0.0, 0.0, 0.0) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
   |> ignore
   let copies = if scrolls { 2 } else { 1 }
   let distance = natural + cua_marquee_gap
@@ -491,17 +739,17 @@ fn cua_words(slot : view::View, said : String, reduced : Bool, room : Double, ac
     let line = cua_words_node(slot, fn() { said }, comma_tokens::type_small, fn() { comma_ui::colors().text_primary }, weight=comma_tokens::weight_medium, max_lines=1)
     let shifted : signals::Ref[Double] = signals::ref_new(-1.0)
     line.glyphs_by_some(.By(fn() -> Option[(Double, Double, Int64)] {
-      if reduced || !active() {
+      if reduced || safe_room <= 0.0 || !active() {
         return Option::None
       }
-      let mid = cua_band_mid(line.cycle_resident(2000.0), room)
+      let mid = cua_band_mid(line.cycle_resident(2000.0), safe_room)
       let dx = if shifted.v < 0.0 {
         0.0
       } else {
         let q = line.cycle_resident(period) - shifted.v / period
         -distance * (q - q.floor())
       }
-      Some((mid - i.to_double() * distance - dx, 0.21 * room, comma_ui::colors().text_primary))
+      Some((mid - i.to_double() * distance - dx, 0.21 * safe_room, comma_ui::colors().text_primary))
     }), cua_glyph) |> ignore
     if scrolls {
       line.shrink(.Is(0.0), loc="src/sfpages/skydive_capsule.pion@stillfail").width(.Is(Some(natural)), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
@@ -520,6 +768,11 @@ fn cua_words(slot : view::View, said : String, reduced : Bool, room : Double, ac
   }
 }
 
+let cua_stop_square : comma_icons::Icon = comma_icons::Icon::{
+  view: 9.0,
+  svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 9 9\" fill=\"none\"><rect width=\"9\" height=\"9\" rx=\"2.5\" ry=\"2.5\" fill=\"currentColor\"/></svg>",
+}
+
 fn cua_stop_button(parent : view::View, on_stop : () -> Unit) -> Unit {
   let level_c = signals::computed(fn(_) { settings::skydive_state().level }, same=fn(a, b) { a == b })
   headless::button(parent, fn() { sf::t("web-pages.skydive.capsule.stop") }, fn(_) { on_stop() }, fn(c : view::View, _b : headless::Button) -> Unit {
@@ -535,7 +788,11 @@ fn cua_stop_button(parent : view::View, on_stop : () -> Unit) -> Unit {
       .over(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .radius(.Is(cua_button / 2.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .ground(.By(fn() { comma_ui::alpha(comma_ui::colors().fg_primary, 0.16) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
-      .scale(.By(fn() { 1.0 + level_c.get() * 0.5 }), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      .scale(.By(fn() {
+        let l = level_c.get()
+        let k = if l < 0.0 { 0.0 } else if l > 1.0 { 1.0 } else { l }
+        1.0 + k * 0.3
+      }), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .alpha(.By(fn() {
         let l = level_c.get() * 2.0
         if l < 1.0 { l } else { 1.0 }
@@ -551,7 +808,7 @@ fn cua_stop_button(parent : view::View, on_stop : () -> Unit) -> Unit {
       .lies_along(.Is(.Middle), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .ground(.By(fn() { comma_ui::colors().fg_primary }), loc="src/sfpages/skydive_capsule.pion@stillfail")
       |> ignore
-      comma_ui::icon_node(face, comma_icons::filled_stop, 12.0, fn() { comma_ui::colors().bg_primary }) |> ignore
+      comma_ui::icon_node(face, cua_stop_square, 9.0, fn() { comma_ui::colors().bg_primary }) |> ignore
     }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
   })
   |> ignore
@@ -567,7 +824,6 @@ fn cua_pill(parent : view::View, toggle_composer : () -> Unit, on_stop : () -> U
   }, same=fn(a, b) { a == b })
   let mic_on_c = signals::computed(fn(_) { settings::skydive_state().mic_on }, same=fn(a, b) { a == b })
   let paused_c = signals::computed(fn(_) { settings::skydive_state().paused }, same=fn(a, b) { a == b })
-  let asked_c = signals::computed(fn(_) { cua_grants_asked(settings::skydive_state()) }, same=fn(a, b) { a == b })
   let active = fn() { active_c.get() }
   let target = fn() { target_w_c.get() }
   let wide = comma_ui::Eased::new(signals::untracked(target))
@@ -578,12 +834,13 @@ fn cua_pill(parent : view::View, toggle_composer : () -> Unit, on_stop : () -> U
   parent.box(fn(pill : view::View) -> Unit {
     hit(pill)
     let w = fn() {
+      let ph = cua_pill_height()
       let full = wide.shown(pill)
-      cua_pill_h + (full - cua_pill_h) * bead.shown(pill)
+      ph + (full - ph) * bead.shown(pill)
     }
     pill
     .width(.By(fn() { Some(w()) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
-    .height(.Is(Some(cua_pill_h)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .height(.By(fn() { Some(cua_pill_height()) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lies_along(.Is(.End), loc="src/sfpages/skydive_capsule.pion@stillfail")
@@ -592,7 +849,7 @@ fn cua_pill(parent : view::View, toggle_composer : () -> Unit, on_stop : () -> U
     .offset(.By(fn() { ((wide.shown(pill) - w()) / 2.0, 10.0 * (1.0 - rise.shown(pill))) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .alpha(.By(fn() { seen.shown(pill) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     |> ignore
-    cua_dress(pill, cua_pill_h)
+    cua_dress_by(pill, fn() { cua_pill_height() })
     pill.reacts(active, fn(on : Bool) {
       if on {
         wide.go(pill, target(), 1.0, comma_tokens::ease_calm_out)
@@ -617,14 +874,17 @@ fn cua_pill(parent : view::View, toggle_composer : () -> Unit, on_stop : () -> U
       .grow(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-      .height(.Is(Some(26.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      .height(.By(fn() {
+        let h = cua_line_h(comma_tokens::type_small) + 6.0
+        Some(if h > 26.0 { h } else { 26.0 })
+      }), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .padding(.Is((cua_lead, 0.0, cua_trail, 0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .clips(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .alpha(.By(fn() { room_in.shown(room) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .offset(.By(fn() { (10.0 * (1.0 - room_in.shown(room)), 0.0) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
       |> ignore
-      room.pick(fn() { (words_c.get(), ui::reduced_motion(), target_w_c.get(), controls_w_c.get()) }, fn(slot : view::View, k : (String, Bool, Double, Double)) -> Unit {
-        cua_words(slot, k.0, k.1, k.2 - k.3 - cua_lead - cua_trail - cua_button - cua_button_in, active)
+      room.pick(fn() { (words_c.get(), ui::reduced_motion(), target_w_c.get(), controls_w_c.get(), cua_scale()) }, fn(slot : view::View, k : (String, Bool, Double, Double, Double)) -> Unit {
+        cua_words(slot, k.0, k.1, cua_pill_room(k.2, k.3), active)
       }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
     }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
     pill.box(fn(row : view::View) -> Unit {
@@ -689,9 +949,6 @@ fn cua_pill(parent : view::View, toggle_composer : () -> Unit, on_stop : () -> U
       row.show(fn() { paused_c.get() }, fn(slot : view::View) -> Unit {
         cua_control(slot, "web-pages.skydive.capsule.resume", Option::None, fn() { settings::skydive_capsule_dispatch("resume") })
       }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
-      row.show(fn() { asked_c.get() }, fn(slot : view::View) -> Unit {
-        cua_control(slot, "station.helper.window.allow", Option::None, fn() { settings::skydive_ask_grants() })
-      }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
     }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
     cua_stop_button(pill, on_stop)
   }, loc="src/sfpages/skydive_capsule.pion@stillfail")
@@ -705,6 +962,7 @@ pub fn skydive_capsule_node(
   on_close? : () -> Unit,
   composer_open~ : Bool = false,
   take_focus? : () -> Unit,
+  focused? : () -> Bool,
   hit_rects? : (Array[(Double, Double, Double, Double)]) -> Unit,
   fit? : (Double) -> Unit,
 ) -> Unit {
@@ -725,9 +983,11 @@ pub fn skydive_capsule_node(
     let s = settings::skydive_state()
     if s.confirm_id != "" { (s.confirm_id, s.confirm_action, s.confirm_total_ms) } else { ("", "", 0) }
   }, same=fn(a, b) { a == b })
-  let grants_c = signals::computed(fn(_) {
+  let asked_c = signals::computed(fn(_) { cua_grants_asked(settings::skydive_state()) }, same=fn(a, b) { a == b })
+  let grants_pinned_c = signals::computed(fn(_) {
     let s = settings::skydive_state()
-    (if cua_grants_asked(s) { [] } else { s.grants_missing }, s.helper_failed)
+    let g = if cua_grants_asked(s) { [] } else { s.grants_missing }
+    (g, s.helper_failed)
   }, same=fn(a, b) { a.0 == b.0 && a.1 == b.1 })
   let confirm_rem_c = signals::computed(fn(_) { settings::skydive_state().confirm_remaining_ms }, same=fn(a, b) { a == b })
   let session_gen_c = signals::computed(fn(_) { settings::skydive_state().session_gen }, same=fn(a, b) { a == b })
@@ -737,19 +997,30 @@ pub fn skydive_capsule_node(
   let stack_h = signals::ref_new(0.0)
   let grants_h = signals::ref_new(0.0)
   let confirm_h = signals::ref_new(0.0)
+  let asked_h = signals::ref_new(0.0)
   let composer_h = signals::ref_new(0.0)
-  let mounted : signals::Ref[Array[(view::View, signals::Ref[Bool])]] = signals::ref_new([])
+  let mounted : signals::Ref[Array[(view::View, signals::Ref[Bool], Option[view::View])]] = signals::ref_new([])
   let has_last_hits = signals::ref_new(false)
   let last_hits : signals::Ref[Array[(Double, Double, Double, Double)]] = signals::ref_new([])
   let sync_hits = fn() {
     match hit_rects {
       Some(f) => {
-        let alive : Array[(view::View, signals::Ref[Bool])] = []
+        let alive : Array[(view::View, signals::Ref[Bool], Option[view::View])] = []
         let rects : Array[(Double, Double, Double, Double)] = []
         for item in mounted.v {
           if item.1.v && item.0.alive() {
             alive.push(item)
-            rects.push(item.0.rect())
+            match item.2 {
+              Some(clip) => {
+                if clip.alive() {
+                  match cua_intersect_rect(item.0.rect(), clip.rect()) {
+                    Some(r) => rects.push(r)
+                    Option::None => ()
+                  }
+                }
+              }
+              Option::None => rects.push(item.0.rect())
+            }
           }
         }
         mounted.v = alive
@@ -763,13 +1034,13 @@ pub fn skydive_capsule_node(
       Option::None => ()
     }
   }
-  let hit = fn(v : view::View) {
+  let hit_in = fn(v : view::View, clip : Option[view::View]) {
     match hit_rects {
       Option::None => return
       Some(_) => ()
     }
     let active = signals::ref_new(true)
-    mounted.v.push((v, active))
+    mounted.v.push((v, active, clip))
     v.on_layout(fn(_, _, _, _) { sync_hits() }) |> ignore
     let remove = fn() {
       if active.v {
@@ -780,56 +1051,71 @@ pub fn skydive_capsule_node(
     v.on_leaving(remove) |> ignore
     v.owns(remove) |> ignore
   }
+  let hit = fn(v : view::View) { hit_in(v, Option::None) }
   let report = fn() {
     match fit {
-      Some(f) => f(settings::skydive_quick_cua_height(stack_h.v, grants_h.v + confirm_h.v + composer_h.v))
+      Some(f) => {
+        let norm_stack_h = if stack_h.v > 0.0 {
+          stack_h.v + (comma_tokens::space_4xl - cua_stack_bottom_pad)
+        } else {
+          0.0
+        }
+        f(settings::skydive_quick_cua_height(norm_stack_h, grants_h.v + confirm_h.v + asked_h.v + composer_h.v))
+      }
       Option::None => ()
     }
   }
   let shown_before : signals::Ref[Array[(String, String)]] = signals::ref_new([])
+  let shown_gen : signals::Ref[Int] = signals::ref_new(-1)
   parent.box(fn(stage : view::View) -> Unit {
     let open = fn() { active_c.get() }
+    let grants_open = fn() {
+      let g = grants_pinned_c.get()
+      g.1 != "" || g.0.length() > 0
+    }
+    let tight = fn() { cua_scale() > 1.1 && confirm_c.get().0 != "" && (composer.get() || asked_c.get()) }
     let steps_in = comma_ui::Eased::new(0.0)
     stage
     .over(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lies_along(.Is(.End), loc="src/sfpages/skydive_capsule.pion@stillfail")
-    .padding(.Is((0.0, 0.0, 0.0, cua_margin)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+    .padding(.By(fn() { (0.0, 0.0, 0.0, if tight() { 10.0 } else { cua_margin }) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
     |> ignore
     stage.on_layout(fn(_, _, _, _) { sync_hits() }) |> ignore
-    // Scrollable step bubbles + speech card above confirm card & capsule
+    // Scrollable step bubbles + speech card above grants/confirm cards & capsule
     stage.box(fn(port : view::View) -> Unit {
+      let hit_in_port = fn(v : view::View) { hit_in(v, Some(port)) }
       port
       .width(.Is(Some(cua_bubble_w + 2.0 * cua_margin)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-      .margin(.Is((0.0, 0.0, 0.0, 10.0 - comma_tokens::space_4xl)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+      .margin(.By(fn() { (0.0, 0.0, 0.0, if tight() { 8.0 } else { cua_port_gap }) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .min_height(.Is(Some(0.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .shrink(.Is(1.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .clips(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
       |> ignore
+      port.on_layout(fn(_, _, _, _) { sync_hits() }) |> ignore
       port.scrolls(view::Scroll::new(), fn(stack : view::View) -> Unit {
         stack
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        .padding(.Is((cua_margin, cua_margin, cua_margin, comma_tokens::space_4xl)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .padding(.By(fn() { (cua_margin, if tight() { 8.0 } else { cua_margin }, cua_margin, cua_stack_bottom_pad) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
         |> ignore
-        stack.on_layout(fn(_, _, _, h) { stack_h.v = h; report() }) |> ignore
-        stack.pick(fn() { steps_c.get() }, fn(col : view::View, steps : Array[(String, String)]) -> Unit {
+        stack.on_layout(fn(_, _, _, h) { stack_h.v = h; report(); sync_hits() }) |> ignore
+        stack.pick(fn() { (session_gen_c.get(), steps_c.get()) }, fn(col : view::View, pair : (Int, Array[(String, String)])) -> Unit {
+          let cur_gen = pair.0
+          let steps = pair.1
           col
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .alpha(.By(fn() { steps_in.shown(col) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
           |> ignore
+          let prev_gen = shown_gen.v
           let before = shown_before.v
+          shown_gen.v = cur_gen
           shown_before.v = steps
           let max_start = if steps.length() > 3 { steps.length() - 3 } else { 0 }
           for idx in max_start..<steps.length() {
             let s = steps[idx]
             let back = steps.length() - 1 - idx
-            let mut fresh = true
-            for b in before {
-              if b.0 == s.0 && b.1 == s.1 {
-                fresh = false
-              }
-            }
+            let fresh = cua_is_step_fresh(prev_gen, before, cur_gen, steps, idx)
             let captured_idx = idx
             cua_bubble(
               col,
@@ -837,7 +1123,7 @@ pub fn skydive_capsule_node(
               s.1,
               if back == 0 { 1.0 } else if back == 1 { 0.9 } else { 0.7 },
               fresh && back == 0,
-              hit,
+              hit_in_port,
               fn() {
                 let copies = settings::skydive_state_untracked().step_copies
                 if captured_idx < copies.length() { copies[captured_idx] } else { "" }
@@ -850,29 +1136,39 @@ pub fn skydive_capsule_node(
           .alpha(.By(fn() { steps_in.shown(slot) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .padding(.By(fn() { (0.0, if has_steps_c.get() { 10.0 } else { 0.0 }, 0.0, 0.0) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
           |> ignore
-          cua_speech_card(slot, fn() { speech_c.get() }, hit)
+          cua_speech_card(slot, fn() { speech_c.get() }, hit_in_port)
         }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
       }, slop=ui::touch_slop(), bar=comma_ui::scroll_bar()) |> ignore
     }, loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
-    stage.pick(fn() { grants_c.get() }, fn(slot : view::View, g : (Array[String], String)) -> Unit {
+    stage.pick(fn() { grants_pinned_c.get() }, fn(slot : view::View, g : (Array[String], String)) -> Unit {
       slot.alpha(.By(fn() { steps_in.shown(slot) }), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
-      slot.on_layout(fn(_, _, _, h) { grants_h.v = h; report() }) |> ignore
       if g.1 != "" || g.0.length() > 0 {
+        slot.on_layout(fn(_, _, _, h) { grants_h.v = h; report() }) |> ignore
         slot.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
-        cua_grants_card(slot, g.0, g.1, hit)
+        cua_grants_card(slot, g.0, g.1, fn() { confirm_c.get().0 != "" }, hit)
+      } else {
+        grants_h.v = 0.0
+        report()
       }
     }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
     // 400pt confirm card with countdown bar
     stage.pick(fn() { confirm_c.get() }, fn(slot : view::View, c : (String, String, Int)) -> Unit {
       slot.alpha(.By(fn() { steps_in.shown(slot) }), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
-      slot.on_layout(fn(_, _, _, h) { confirm_h.v = h; report() }) |> ignore
       if c.0 != "" {
-        slot.padding(.Is((0.0, 0.0, 0.0, 10.0)), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
-        cua_confirm_card(slot, c.0, c.1, c.2, fn() { confirm_rem_c.get() }, hit)
+        slot.on_layout(fn(_, _, _, h) { confirm_h.v = h; report() }) |> ignore
+        slot.padding(.By(fn() { (0.0, 0.0, 0.0, if tight() { 8.0 } else { 10.0 }) }), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+        cua_confirm_card(slot, c.0, c.1, c.2, fn() { confirm_rem_c.get() }, grants_open, tight, hit)
+      } else {
+        confirm_h.v = 0.0
+        report()
       }
     }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
     stage.on_key_first(fn(k : view::Key) -> Bool {
-      if k.mods != 0 || field.composing() { return false }
+      let is_focused = match focused {
+        Some(f) => f()
+        Option::None => true
+      }
+      if !is_focused || k.mods != 0 || field.composing() { return false }
       if composer.get() {
         if k.code == ui::key_escape { composer.set(false); return true }
         return false
@@ -887,27 +1183,35 @@ pub fn skydive_capsule_node(
           settings::skydive_capsule_dispatch("confirm_deny")
           return true
         }
-      } else if k.code == ui::key_escape {
-        on_stop()
-        return true
       }
       false
     }) |> ignore
+    stage.show(fn() { asked_c.get() }, fn(slot : view::View) -> Unit {
+      slot.padding(.By(fn() { (0.0, 0.0, 0.0, if tight() { 6.0 } else { comma_tokens::space_md }) }), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+      slot.on_layout(fn(_, _, _, h) { asked_h.v = h; report() }) |> ignore
+      cua_grants_asked_bar(slot, hit)
+    }, at_once=true, loc="src/sfpages/skydive_capsule.pion@stillfail")
+    stage.reacts(fn() { asked_c.get() }, fn(on) {
+      if !on { asked_h.v = 0.0; report(); sync_hits() }
+    }, at_start=false)
     // 42pt inline follow-up composer bar 8pt above the pill (flat borderless input + 28×28 ArrowUp send), as much taller
     // as the lines written in it come to
     stage.show(fn() { composer.get() }, fn(slot : view::View) -> Unit {
-      slot.padding(.Is((0.0, 0.0, 0.0, comma_tokens::space_md)), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
+      slot.padding(.By(fn() { (0.0, 0.0, 0.0, if tight() { 6.0 } else { comma_tokens::space_md }) }), loc="src/sfpages/skydive_capsule.pion@stillfail") |> ignore
       slot.on_layout(fn(_, _, _, h) { composer_h.v = h; report() }) |> ignore
       slot.box(fn(well : view::View) -> Unit {
         hit(well)
         well
         .width(.Is(Some(cua_composer_w)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        .min_height(.Is(Some(cua_pill_h)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .min_height(.By(fn() { Some(cua_pill_height()) }), loc="src/sfpages/skydive_capsule.pion@stillfail")
         .row(.Is(true), loc="src/sfpages/skydive_capsule.pion@stillfail")
         .lines_up(.Is(Some(.End)), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        .padding(.Is((0.0, (cua_pill_h - cua_button) / 2.0, cua_button_in, (cua_pill_h - cua_button) / 2.0)), loc="src/sfpages/skydive_capsule.pion@stillfail")
+        .padding(.By(fn() {
+          let py = (cua_pill_height() - cua_button) / 2.0
+          (0.0, if py > 0.0 { py } else { 0.0 }, cua_button_in, if py > 0.0 { py } else { 0.0 })
+        }), loc="src/sfpages/skydive_capsule.pion@stillfail")
         |> ignore
-        cua_dress(well, cua_pill_h)
+        cua_dress_by(well, fn() { cua_pill_height() })
         let disabled = fn() {
           let t = utf16::trim(field.text(), chars=" \t\r\n")
           t == "" || t.to_bytes().length() > 8192
@@ -1030,7 +1334,8 @@ pub fn skydive_capsule_node(
 
 ///|
 /// Window tree for the borderless, transparent, non-activating Skydive QCC panel window.
-/// Uses the fixed `480×440` panel frame so DWM/AppKit never run runtime `window_set_frame` resizes.
+/// `desktop.pion` calls `window_set_frame` once on open with the fixed `480×440` panel frame;
+/// `fit` is intentionally unwired here so DWM/AppKit never run runtime resizes while cards expand.
 pub fn skydive_capsule_window_tree(wid : Int) -> (view::View) -> Unit {
   fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
@@ -1052,6 +1357,7 @@ pub fn skydive_capsule_window_tree(wid : Int) -> (view::View) -> Unit {
           let _ = hostapi::window_focus_no_activate(wid)
         }
       },
+      focused=fn() { wid <= 0 || ui::window_focused_of(wid) },
       hit_rects=fn(rects : Array[(Double, Double, Double, Double)]) {
         if wid <= 0 {
           return

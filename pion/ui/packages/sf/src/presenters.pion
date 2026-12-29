@@ -285,6 +285,9 @@ struct Presented {
   gone : () -> Unit
   mut ended : Bool
   mut steps_made : Int
+  // The level that made the choice, while it runs and while it waits for a reply.
+  mut push_from : Option[Int]
+  mut held_from : Option[Int]
   sheet_h : signals::Signal[Double]
   mut stands : Double
   mut stands_now : Option[() -> Double]
@@ -760,6 +763,8 @@ fn present_in_window(shows : Shows, from : Anchor, line : String, gone : () -> U
     gone: gone,
     ended: false,
     steps_made: 0,
+    push_from: Option::None,
+    held_from: Option::None,
     sheet_h: signals::signal(0.0),
     stands: 0.0,
     stands_now: Option::None,
@@ -890,15 +895,17 @@ pub fn pick(title : String, choices : Array[Choice], chosen : String, choose : (
 /// default unless `solid_panel=true` is passed explicitly.
 /// `scrolls_under`: beside what opened it, a wheel that nothing in it moves goes on to the page under it, which scrolls
 /// while the panel stays where it stands (a reading aid beside what is read); a press outside still closes it.
-/// `head_end`: on a sheet, what stands at the end of its title's line (a quiet action of the whole panel's, as a panel
-/// that heads itself beside what opened it has at its own head's end); not drawn where the panel has no such head.
+/// `head_end`: what stands at the end of its title's line (a quiet action of the whole panel's), on a sheet and beside
+/// what opened it, where a panel that heads itself has it at its own head's end; not drawn in the middle of the window.
 /// `even_foot`: match the bottom inset of a floating sheet to its side insets.
 /// `dock_first`: hint that an auto-height sheet on Small is expected to open docked full-width (`>= 75%` of viewport
 /// height), avoiding a Frame 0 floating-to-docked re-measure without enabling `grows` detent resizing; `rise()` still
 /// resolves the true floating-vs-docked state from measured layout height before the sheet rises into view.
 /// `close_on_words`: in the middle of the window, its close button's end on the line its title and what it holds end on
 /// (a panel whose own fields and controls run out to that line), not concentric in its corner; a sheet's as ever.
-pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, foot_visible? : () -> Bool, even_foot~ : Bool = false, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool, opener? : Anchor, title_one_line? : Bool, solid_ground? : () -> Int64, compact_head? : Bool, close_on_words? : Bool) -> Unit {
+/// `sheet_heads`: a panel that heads itself also does so on the first page of a sheet. Its title still names
+/// the dialog for accessibility, and steps keep their back button and title.
+pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, sheet_heads~ : Bool = false, fade_out_together? : Bool, description? : String, foot? : (view::View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, foot_visible? : () -> Bool, even_foot~ : Bool = false, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : view::Side, along? : view::Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (view::View) -> Unit, head_end? : (view::View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool, opener? : Anchor, title_one_line? : Bool, solid_ground? : () -> Int64, compact_head? : Bool, close_on_words? : Bool) -> Unit {
   let compact_head = match compact_head { Some(v) => v, None => false }
   let close_on_words = match close_on_words { Some(v) => v, None => false }
   let w = match w { Some(v) => v, None => panel_w }
@@ -961,7 +968,7 @@ pub fn panel_nodes(title : String, body : (view::View, () -> Unit) -> Unit, from
     solid_panel: solid_panel,
     solid_sheet: solid_sheet,
     on_back: back,
-    nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end, title_one_line: title_one_line, solid_ground: solid_ground, compact_head: compact_head, close_on_words: close_on_words },
+    nodes: PanelNodes::{ body: body, foot: foot, hugs: hugs, hugs_centred: hugs_centred, hugs_wide: hugs_wide, steps: steps, sheet_heads, bare: false, heads: heads_itself, top: top_share, most: most, flush: false, head_end: head_end, title_one_line: title_one_line, solid_ground: solid_ground, compact_head: compact_head, close_on_words: close_on_words },
   }), from, gone=gone, opener?=opener)
 }
 
@@ -1438,6 +1445,17 @@ pub fn presenting_over_of(v : view::View) -> () -> Bool {
 }
 
 ///|
+/// What a presented panel lends what is made in it: its card.
+let panel_card_lent : view::Lent[view::View] = view::Lent::new()
+
+///|
+/// The card of the panel `v` is made in, its title and its foot on it too: a sheet's (one for all its pages), that of a
+/// panel beside what opened it, a dialog's; `v` itself where it is in none.
+pub fn panel_card_of(v : view::View) -> view::View {
+  v.lent(panel_card_lent).unwrap_or(v)
+}
+
+///|
 /// Whether a presenter still occupies the screen, including its declared exit transition.
 pub fn presenter_visible() -> Bool {
   presented_read(false, fn() {
@@ -1631,18 +1649,43 @@ fn panel_pop(p : Presented) -> Bool {
 }
 
 ///|
-/// Pushes a submenu level onto an `AsPopover` menu `p` in place (same glass container, horizontal slide),
-/// reopening `p` from the `closed_now` state set by choosing the parent item.
-fn menu_push(p : Presented, items : () -> Array[Option[MenuItem]], title : String, gone : () -> Unit, extras? : (Int) -> MenuExtra) -> Unit {
-  let extras = match extras { Some(v2) => v2, None => fn(_) { menu_no_extra } }
+/// A cascade keeps the parent rows live. Replace everything below the row that made the
+/// choice in one change, so a sibling never appears as a child of the old branch.
+fn menu_change(p : Presented, depth : Int, next : Option[MenuLevel]) -> Unit {
+  let more = p.menu_more.untracked()
+  let keep = if depth < 0 { 0 } else { imin(depth, more.length()) }
+  p.steps_made += 1
+  p.held_from = Option::None
+  view::transition(fn() {
+    match collections::ordered_map_get_mapkey(steps_reshaping, p.serial) {
+      Some(f) => f()
+      Option::None => ()
+    }
+    let levels = collections::array_slice_clamp(more, 0, keep)
+    if next is Some(level) { levels.push(level) }
+    p.menu_more.set(levels)
+    if next is Some(_) { presented_told() }
+  })
+  // Callbacks can dismiss the presenter. It must already have let go of these levels.
+  for let mut i = more.length() - 1; i >= keep; i = i - 1 {
+    (more[i].gone)()
+  }
+}
 
+///|
+fn menu_push_level(p : Presented, level : MenuLevel) -> Unit {
   presented_last.v = p.serial
   p.open = true
   p.closed_now = false
   p.ended = false
   p.chosen = false
   p.confirm_said = false
-  p.steps_made += 1
+  menu_change(p, p.push_from.unwrap_or(p.menu_more.untracked().length()), Some(level))
+}
+
+///|
+fn menu_push(p : Presented, items : () -> Array[Option[MenuItem]], title : String, gone : () -> Unit, extras? : (Int) -> MenuExtra) -> Unit {
+  let extras = match extras { Some(v2) => v2, None => fn(_) { menu_no_extra } }
   // (its lines cleaned as menu_clean_items does, each row kept with where it was given: what `extras` says of the
   // k-th given is said of the row it came to)
   let cleaned = fn() -> (Array[Option[MenuItem]], Array[Int]) {
@@ -1671,14 +1714,7 @@ fn menu_push(p : Presented, items : () -> Array[Option[MenuItem]], title : Strin
       _ => menu_no_extra
     }
   }
-  view::transition(fn() {
-    match collections::ordered_map_get_mapkey(steps_reshaping, p.serial) {
-      Some(f) => f()
-      Option::None => ()
-    }
-    p.menu_more.set(({ let out : Array[MenuLevel] = []; let src : Array[MenuLevel] = p.menu_more.untracked(); for e in src { out.push(e) }; out.push(MenuLevel::{ n: p.steps_made, title: title, kind: .MenuItems(fn() { cleaned().0 }, kept_extras), gone: gone }); out }))
-    presented_told()
-  })
+  menu_push_level(p, MenuLevel::{ n: p.steps_made + 1, title: title, kind: .MenuItems(fn() { cleaned().0 }, kept_extras), gone: gone })
 }
 
 ///|
@@ -1686,15 +1722,8 @@ fn menu_push(p : Presented, items : () -> Array[Option[MenuItem]], title : Strin
 fn menu_push_confirm(p : Presented, title : String, words : String, warning : String, action : String, danger : Bool, run : () -> Unit, gone : () -> Unit, facts? : Array[(String, String)]) -> Unit {
   let facts = match facts { Some(x) => x, None => [] }
 
-  presented_last.v = p.serial
-  p.open = true
-  p.closed_now = false
-  p.ended = false
-  p.chosen = false
-  p.confirm_said = false
-  p.steps_made += 1
   let serial = p.serial
-  let level_n = p.steps_made
+  let level_n = p.steps_made + 1
   let confirm : MenuConfirm = MenuConfirm::{
     words: words,
     warning: warning,
@@ -1703,14 +1732,7 @@ fn menu_push_confirm(p : Presented, title : String, words : String, warning : St
     run: fn() { confirm_menu_run(serial, level_n, run) },
     facts: facts,
   }
-  view::transition(fn() {
-    match collections::ordered_map_get_mapkey(steps_reshaping, p.serial) {
-      Some(f) => f()
-      Option::None => ()
-    }
-    p.menu_more.set(({ let out : Array[MenuLevel] = []; let src : Array[MenuLevel] = p.menu_more.untracked(); for x in src { out.push(x) }; out.push(MenuLevel::{ n: level_n, title: title, kind: .MenuConfirmLevel(confirm), gone: gone }); out }))
-    presented_told()
-  })
+  menu_push_level(p, MenuLevel::{ n: level_n, title: title, kind: .MenuConfirmLevel(confirm), gone: gone })
 }
 
 ///|
@@ -1742,21 +1764,30 @@ fn confirm_menu_run(serial : Int, level_n : Int, run : () -> Unit) -> Unit {
 }
 
 ///|
-/// Pops the topmost submenu level from `p` if open and past its first level, running its `gone` callback.
-fn menu_pop(p : Presented) -> Bool {
-  let more = p.menu_more.untracked()
-  guard p.open && more.length() > 0 else { return false }
-  let last = more[more.length() - 1]
+/// Invalidate a pending choice without closing the branch that is still on screen.
+fn menu_cancel_held(p : Presented, depth : Int) -> Bool {
+  guard p.open && p.held_from == Some(depth) else { return false }
+  p.held_from = Option::None
   p.steps_made += 1
-  view::transition(fn() {
-    match collections::ordered_map_get_mapkey(steps_reshaping, p.serial) {
-      Some(f) => f()
-      Option::None => ()
-    }
-    p.menu_more.set(collections::array_slice_clamp(more, 0, more.length() - 1))
-  })
-  (last.gone)()
   true
+}
+
+///|
+/// Clear the descendants of the menu at `depth` (the root is 0).
+fn menu_clear_from(p : Presented, depth : Int) -> Bool {
+  let keep = if depth < 0 { 0 } else { depth }
+  guard p.open else { return false }
+  if keep >= p.menu_more.untracked().length() {
+    // An inline branch can take over before the held choice has opened its first panel.
+    return menu_cancel_held(p, depth)
+  }
+  menu_change(p, keep, Option::None)
+  true
+}
+
+///|
+fn menu_pop(p : Presented) -> Bool {
+  menu_clear_from(p, p.menu_more.untracked().length() - 1)
 }
 
 ///|
@@ -2183,11 +2214,22 @@ fn close_from_serial(serial : Int) -> Unit {
 ///|
 /// What was chosen in the menu presented as `serial` done (`f`), closed for it already: while `f` runs, what it waits
 /// for before it opens what it opens may hold that menu open (choice_held).
-fn chosen_in(serial : Int, f : () -> Unit) -> Unit {
+fn chosen_in(serial : Int, f : () -> Unit, depth? : Int) -> Unit {
   let was = choosing.v
+  // The callback can change the stack. Look up the same presenter again afterwards.
+  let source = fn() { collections::arr_iter(presented_now.v).find_first(fn(p) { p.serial == serial }) }
+  let previous = match source() {
+    Some(p) => {
+      let from = p.push_from
+      p.push_from = depth
+      from
+    }
+    Option::None => Option::None
+  }
   choosing.v = serial
   f()
   choosing.v = was
+  if source() is Some(p) { p.push_from = previous }
 }
 
 ///|
@@ -2196,6 +2238,7 @@ fn chosen_in(serial : Int, f : () -> Unit) -> Unit {
 pub struct ChoiceHeld {
   priv serial : Int
   priv steps_made : Int
+  priv push_depth : Option[Int]
   priv mut on : Bool
 }
 
@@ -2225,8 +2268,13 @@ pub fn choice_held() -> Option[ChoiceHeld] {
       p.closed_now = false
       p.ended = false
       p.chosen = false
+      // A sibling may itself wait. Make the previous reply stale before either one pushes.
+      if p.push_from is Some(_) {
+        p.steps_made += 1
+        p.held_from = p.push_from
+      }
       presented_told()
-      Some(ChoiceHeld::{ serial: p.serial, steps_made: p.steps_made, on: true })
+      Some(ChoiceHeld::{ serial: p.serial, steps_made: p.steps_made, push_depth: p.push_from, on: true })
     }
     _ => Option::None
   }
@@ -2244,7 +2292,7 @@ pub fn ChoiceHeld::answer(self : ChoiceHeld, still_pressed : () -> Bool, go : ()
     closing_together(fn() {
       if still_pressed() && self.still() {
         self.close(chosen=true)
-        chosen_in(self.serial, go)
+        chosen_in(self.serial, go, depth?=self.push_depth)
       } else {
         self.close(chosen=false)
         let_go()
@@ -2280,7 +2328,7 @@ pub fn ChoiceHeld::close_then(self : ChoiceHeld, go : () -> Unit) -> Unit {
   guard self.still() else { return }
   closing_together(fn() {
     self.close(chosen=true)
-    chosen_in(self.serial, go)
+    chosen_in(self.serial, go, depth?=self.push_depth)
   })
 }
 
@@ -2297,6 +2345,7 @@ pub fn ChoiceHeld::close(self : ChoiceHeld, chosen~ : Bool) -> Unit {
     match collections::arr_search_by(presented_now.v, fn(q) { q.serial == self.serial }) {
       Some(i) => {
         let p = presented_now.v[i]
+        p.held_from = Option::None
         p.ended = true
         p.chosen = true
         close_from(i)

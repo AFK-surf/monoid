@@ -1156,7 +1156,7 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       r.on_menu(fn(e) {
         if said() {
           let bubble = match menu_bubble.v {
-            Some(id) if r.beside_id(id) is Some(b) && !b.leaving_now() => {
+            Some(id) if r.tree.view_of(id) is Some(b) && !b.leaving_now() => {
               let (x, y, w, h) = b.placed_window_now()
               // The tail is drawn below the layout box.
               if w > 0.0 && h > 0.0 {

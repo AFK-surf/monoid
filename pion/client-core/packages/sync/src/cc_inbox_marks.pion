@@ -1049,27 +1049,22 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   }
   let db = self.db
   // (held while what they are read of is as it was: `cc_inbox_memo.pion`)
-  let keep = !db.is_read_only()
-  let chat_gen = db.table_generation("chat")
-  let moved_gen = db.table_generation("moved")
-  let changing_gen = db.table_generation("changing")
+  let keep = !db.is_read_only() && !db.is_closed()
   let st_names = self.workspace_marks.kept_station_names_ref(ws)
   // (held of the same reads: the items of keys whose entry is as it was are taken again, only the rest read)
   let base : Option[InboxKeptHeld] = if keep {
     match self.inbox_memo.kept.get(ws) {
-      Some(h) if h.db_id == db.id && h.lang == self.lang && h.viewer_sub == self.viewer_sub && h.viewer_email == self.viewer_marks.me &&
-      h.chat_gen == chat_gen && h.moved_gen == moved_gen &&
+      Some(h) if h.lang == self.lang && h.viewer_sub == self.viewer_sub && h.viewer_email == self.viewer_marks.me &&
+      h.chat_guard.is_current(db) && h.moved_guard.is_current(db) &&
       inbox_opt_map_same(h.station_names, st_names) => {
-        if h.changing_gen == changing_gen {
+        if h.changing_guard.is_current(db) {
           Some(h)
         } else {
+          let next_changing = store::DbGuard::new(["changing"], require_trusted=false)
+          let _ = next_changing.settle(db)
           match self.workspace_marks.archive_changing_targets(db) {
-            sql::SqlResult::Err(_) => None
-            sql::SqlResult::Ok(next) => {
-              h.archive_changes(ws, next)
-              h.changing_gen = changing_gen
-              Some(h)
-            }
+            sql::SqlResult::Ok(next) if next_changing.is_current(db) => { h.archive_changes(ws, next); let _ = h.changing_guard.settle(db); Some(h) }
+            _ => None
           }
         }
       }
@@ -1081,6 +1076,13 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
   match base {
     Some(h) if physical_equal(h.state, state) && h.dirty_keys.length() == 0 => return h.items
     _ => ()
+  }
+  let (chat_guard, moved_guard, changing_guard) = match base {
+    Some(h) => (h.chat_guard, h.moved_guard, h.changing_guard)
+    None => (store::DbGuard::new(["chat"], require_trusted=false), store::DbGuard::new(["moved"], require_trusted=false), store::DbGuard::new(["changing"], require_trusted=false))
+  }
+  if keep && base is None {
+    let _ = chat_guard.settle(db); let _ = moved_guard.settle(db); let _ = changing_guard.settle(db)
   }
   let keys = state.kept.keys()
   keys.sort()
@@ -1163,10 +1165,11 @@ fn ClientCore::inbox_kept_items(self : ClientCore, ws : String, state : InboxSta
         sql::SqlResult::Ok(targets) => targets
       }
     }
-    let h = InboxKeptHeld::{ archive_targets, db_id: db.id, state, lang: self.lang, viewer_sub: self.viewer_sub, viewer_email: self.viewer_marks.me,
-      chat_gen, moved_gen, changing_gen, station_names: st_names, items: out, per_key,
+    let h = InboxKeptHeld::{ archive_targets, state, lang: self.lang, viewer_sub: self.viewer_sub, viewer_email: self.viewer_marks.me,
+      chat_guard, moved_guard, changing_guard, station_names: st_names, items: out, per_key,
       dirty_keys: Map::new(), deps: None }
-    if h.remember_moves(db, ws, entries, resolved.any_moved, resolved.resolved_moves) {
+    if h.remember_moves(db, ws, entries, resolved.any_moved, resolved.resolved_moves) &&
+    chat_guard.is_current(db) && moved_guard.is_current(db) && changing_guard.is_current(db) {
       self.inbox_memo.kept.set(ws, h)
     } else {
       self.inbox_memo.kept.remove(ws)

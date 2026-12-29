@@ -66,7 +66,7 @@ fn apply_state_write_post_commit(
       }
       None => ()
     }
-  } else if kind == "all_done" || kind == "need_human" {
+  } else if kind != "" {
     cancel_mid_turn_wait(owner, key, decl_seq=decl_seq)
   }
   if set_progress {
@@ -363,11 +363,11 @@ fn post_state_core(
   let kind = field(args,"kind")
   let state = match kind {
     // (today's words, as Node keeps them: rows.ts `ending`; `final` and `block` are those from before)
-    "all_done" => "all_done"
+    "all_done" | "waiting" => kind
     "need_human" => "need_help"
-    "waiting" => "waiting"
+    "afresh" if !post => "waiting"
     "" if post => ""
-    _ => return Ok(text_result("declare all_done, need_human or waiting",true))
+    _ => return Ok(text_result("declare all_done, need_human or waiting" + (if post { "" } else { ", or afresh where a station notice asked for it" }),true))
   }
   let why = field(args,match kind { "need_human" => "need"; "waiting" => "for"; _ => "done" })
   if kind != "" && why.trim() == "" { return Ok(text_result("give a reason for this state",true)) }

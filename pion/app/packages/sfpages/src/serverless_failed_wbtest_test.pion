@@ -7,7 +7,7 @@ import "ui"
 
 // A serverless station whose sandbox ended before it joined (workspace_l4es.pion serverless_state, serverless_why): its
 // row in the stations' list says 启动中, then, as the workspace's view says it failed, 启动失败 with the cloud's reason
-// under it, and its press still offers to delete it.
+// under it, and the 删除 at its end still offers to delete it.
 
 ///|
 /// `view` (the workspace's) with its serverless station still starting failed as `code` says, L4ES saying `why`.
@@ -35,7 +35,7 @@ fn serverless_failed_view(view : codec::Json, code : String, why : String) -> co
 }
 
 ///|
-test "a serverless station that failed to start says why in its row, and its press offers to delete it" {
+test "a serverless station that failed to start says why in its row, and the 删除 at its end offers to delete it" {
   for w in [390.0, 1200.0] {
     let code = signals::signal("")
     let why = signals::signal("")
@@ -57,7 +57,8 @@ test "a serverless station that failed to start says why in its row, and its pre
     why.set(said)
     code.set("ended")
     t.run_for(ui::move_most_ms)
-    if !(t.find("启动失败，点按删除") is Some(_)) { panic("not said failed") }
+    if !(t.find("启动失败") is Some(_)) { panic("not said failed") }
+    if t.find("启动失败，点按删除") is Some(_) { panic("its row still says to press it") }
     if !(t.find("沙箱在加入工作区前停止了 — " + said) is Some(_)) { panic("no reason said") }
     if t.find("大 · 启动中") is Some(_) { panic("still said to start") }
     // (L4ES saying nothing of it: the cloud's reason alone)
@@ -67,7 +68,7 @@ test "a serverless station that failed to start says why in its row, and its pre
       t.run_for(ui::move_most_ms)
       if !(t.find(reason.1) is Some(_)) { panic("not said why: " + reason.0) }
     }
-    t.click(.Link, label="Serverless 9f8e")
+    t.click(.Button, label="删除")
     t.run_for(ui::move_most_ms)
     if !(t.find("它将移出工作区，L4ES 中的沙箱和数据卷一并删除，无法恢复。") is Some(_)) { panic("its delete not asked") }
   }

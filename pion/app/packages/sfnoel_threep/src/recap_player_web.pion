@@ -7,6 +7,7 @@
 import "hostapi"
 import "sfnoel"
 import "threep"
+import "threep_gpu"
 
 ///| What a frame of the app may give to making the scene, in ms: a part is begun only within it.
 let making_ms : Double = 12.0
@@ -45,6 +46,24 @@ struct WebRecap {
   scene : WebRecapScene
   size : SizeTaken
   mut stage : WebRecapStage
+  mut drawn_req : Option[(Double, sfnoel::Recap3dFrame)]
+}
+
+fn web_req_matches(drawn : Option[(Double, sfnoel::Recap3dFrame)], t : Double, f : sfnoel::Recap3dFrame) -> Bool {
+  match drawn {
+    Some((dt, df)) =>
+    dt == t &&
+    df.cover == f.cover &&
+    df.embedded == f.embedded &&
+    df.year_view == f.year_view &&
+    df.opacity == f.opacity &&
+    df.wind == f.wind &&
+    df.reduced == f.reduced &&
+    df.has_entry == f.has_entry &&
+    df.entry_idle == f.entry_idle &&
+    df.entry_start == f.entry_start
+    None => false
+  }
 }
 
 ///| Takes the scene to this size; `true` where there is nothing to wait for.
@@ -86,6 +105,7 @@ fn WebRecap::step(
     .Compiling => {
       if self.fit(w, h, dpr)? {
         (s.draw)(t, f)?
+        self.drawn_req = Some((t, f))
         self.stage = WebRecapStage::Drawing
         return self.look()
       }
@@ -94,8 +114,15 @@ fn WebRecap::step(
     .Drawing => {
       if !self.size.holds(w, h, dpr) {
         // (another size meanwhile: what was drawn is gone with its buffer)
+        self.drawn_req = None
         self.stage = WebRecapStage::Compiling
         return Ok(.Pending)
+      }
+      if !web_req_matches(self.drawn_req, t, f) {
+        // (different frame requested while waiting for GPU: drop stale buffer and redraw now)
+        (s.draw)(t, f)?
+        self.drawn_req = Some((t, f))
+        return self.look()
       }
       self.look()
     }
@@ -115,13 +142,14 @@ fn WebRecap::look(self : WebRecap) -> Result[sfnoel::Recap3dStep, String] {
   if !(self.scene.drawn)()? {
     return Ok(.Pending)
   }
+  self.drawn_req = None
   self.stage = WebRecapStage::Playing
   (self.scene.read)()
 }
 
 ///| The recap's own scene on a renderer of its own; `None` on a page with no WebGL2.
 fn web_recap_scene(dark : Bool) -> Option[WebRecapScene] {
-  let renderer = match threep::WebGLRenderer::new(16, 16) {
+  let renderer = match threep_gpu::new_renderer(16, 16) {
     Ok(r) => r
     Err(_) => return None
   }
@@ -156,7 +184,7 @@ fn web_recap_scene(dark : Bool) -> Option[WebRecapScene] {
       let (bw, bh) = s.drawing_buffer_size()
       Ok(.Ready(bw, bh, px))
     },
-    dispose: fn() { renderer.dispose() },
+    dispose: fn() { build.dispose(if whole.length() > 0 { Some(whole[0]) } else { None }) },
   })
 }
 
@@ -174,7 +202,7 @@ fn recap_web_player_on(make : (Bool) -> Option[WebRecapScene]) -> sfnoel::Recap3
       match make(dark) {
         Some(scene) => {
           made[0] = made[0] + 1
-          scenes.set(made[0], WebRecap::{ scene, size: SizeTaken::new(), stage: WebRecapStage::Making })
+          scenes.set(made[0], WebRecap::{ scene, size: SizeTaken::new(), stage: WebRecapStage::Making, drawn_req: None })
           made[0]
         }
         None => 0

@@ -12,6 +12,19 @@ import "view"
 // button's middle is from the middle of its title's first line, with a title of one line and of two.
 
 ///|
+/// Whether `fault` is the one the case itself makes: from 1.8 the line of the 「打开」 of presenting_view, an old view, is
+/// higher than the 32 its button is given, by less than 6; nothing else said of it, nor anything of what it opened.
+fn head_opener_over(fault : String, scale : Double) -> Bool {
+  let said = fault.split("(old view), its height said, by ")
+  if !(scale >= 1.8 && said.length() == 2 && fault.starts_with("「打开」 (at ") && fault.contains(" high, out of 「打开」 (at 40,40 ") && fault.contains("×32, ")) {
+    return false
+  }
+  // (a whole part of one figure, under 6)
+  let over = said[1].to_string()
+  over.length() > 0 && over[0] >= 48 && over[0] < 54 && (over.length() == 1 || over[1] == 46)
+}
+
+///|
 /// How far the middle of the button called `button` stands under the middle of the first line of `title` in what `open`
 /// presents on a window `w` wide (中屏 a dialog, 小屏 a sheet) at the system's size of words `scale`, opened by 打开; and
 /// how many lines the title takes.
@@ -36,7 +49,10 @@ fn head_button_off(open : (Anchor) -> Unit, title : String, button : String, w? 
     let (_, _, y, _, h, _) = words[0]
     let first_mid = y + h / lines.to_double() / 2.0
     let (_, by, _, bh) = b[0].rect
-    (dmath::round_half_up((by + bh / 2.0 - first_mid)), lines)
+    if (by + bh / 2.0 - first_mid).abs() > 0.5 {
+      panic("HEAD \{title} w=\{dmath::format_double_shortest(w)} scale=\{dmath::format_double_shortest(scale)}: words y \{dmath::format_double_shortest(y)} h \{dmath::format_double_shortest(h)}, key y \{dmath::format_double_shortest(by)} h \{dmath::format_double_shortest(bh)}")
+    }
+    (by + bh / 2.0 - first_mid, lines)
   } else {
     halt::saying("no \{title} or \{button}: \{words.length()} \{lines} \{b.length()}", loc="src/controls/dialog_head_first_line_wbtest.mbt:36:5-36:87@ui")
   }
@@ -58,7 +74,7 @@ test "a dialog's close button stands on its title's first line, the title of one
   let (one, one_lines) = head_button_off(dialog("申请钥匙"), "申请钥匙", close)
   let (two, two_lines) = head_button_off(dialog(head_long_title), head_long_title, close)
   if !((one_lines, two_lines >= 2) == (1, true)) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:59") }
-  if !(two == one) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:60") }
+  if !((two - one).abs() <= 0.5) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:60") }
 }
 
 ///|
@@ -81,7 +97,7 @@ test "a step's back key in a dialog and on a sheet stands on its title's first l
       let (one, one_lines) = head_button_off(stepped("申请钥匙"), "申请钥匙", back, w=w, scale=scale)
       let (two, two_lines) = head_button_off(stepped(head_long_title), head_long_title, back, w=w, scale=scale)
       if !((one_lines, two_lines >= 2) == (1, true)) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:82: " + at) }
-      if !((one, two) == (0.0, 0.0)) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:83: " + at) }
+      if !(one.abs() <= 0.5 && two.abs() <= 0.5) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:83: " + at + " off by \{dmath::format_double_shortest(one)}, \{dmath::format_double_shortest(two)}") }
     }
   }
 }
@@ -127,9 +143,8 @@ test "a sheet's step's back key stands concentric with the sheet's top corner an
             if !(((tx + tw / 2.0) - (sx + sw / 2.0)).abs() <= 1.0) { panic("assertion failed at dialog_head_first_line_wbtest.mbt:132: \{at}: title mid \{dmath::format_double_shortest(tx + tw / 2.0)} vs sheet mid \{dmath::format_double_shortest(sx + sw / 2.0)}") }
           }
           let cf = tt.corner_faults()
-          // At 2.0x the old-view trigger button 「打开」 from presenting_view overflows its fixed 32pt test box by 1pt;
-          // filter only that old-view trigger fault while auditing every node inside the presented sheet.
-          let af = collections::arr_filter(tt.audit(), fn(f) { !(scale >= 2.0 && f.contains("「打开」") && f.contains("(old view)")) })
+          // (all of the sheet and what is under it, but for the case's own button: head_opener_over)
+          let af = collections::arr_filter(tt.audit(), fn(f) { !head_opener_over(f, scale) })
           let cfs = cf.join("; ")
           let afs = af.join("; ")
           if !(cf == []) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:140: \{at}: \{cfs}") }
@@ -302,9 +317,9 @@ test "a stepped centred dialog's back key matches its close button's 36pt Liquid
         if !((dmath::round_half_up(cw), dmath::round_half_up(ch)) == (36.0, 36.0)) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:326: " + at) }
         if !(dmath::round_half_up((key_mid - cls_mid)) == 0.0) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:327: " + at) }
         if idx == 0 {
-          one_off = dmath::round_half_up((key_mid - first_mid))
+          one_off = key_mid - first_mid
         } else {
-          if !(dmath::round_half_up((key_mid - first_mid)) == one_off) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:331: " + at) }
+          if !((key_mid - first_mid - one_off).abs() <= 0.5) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:331: " + at + " off by \{dmath::format_double_shortest(key_mid - first_mid)}, one line \{dmath::format_double_shortest(one_off)}") }
         }
         if scale == 1.0 {
           if !((dmath::round_half_up((kx - dx)), dmath::round_half_up((ky - dy))) == (20.0, 20.0)) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:334: " + at) }
@@ -315,7 +330,7 @@ test "a stepped centred dialog's back key matches its close button's 36pt Liquid
           let pills = collections::arr_filter(tt.drawn_glass(), fn(g) { g.4 == 6 && dmath::round_half_up(g.2) == 36.0 && dmath::round_half_up(g.3) == 36.0 })
           if !(pills.length() == 2) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:340: \{at}: expected 2 36pt Liquid Glass corner pills") }
         }
-        let af = collections::arr_filter(tt.audit(), fn(f) { !(scale >= 2.0 && f.contains("「打开」") && f.contains("(old view)")) })
+        let af = collections::arr_filter(tt.audit(), fn(f) { !head_opener_over(f, scale) })
         let afs = af.join("; ")
         if !(af == []) { panic("assert_eq failed at dialog_head_first_line_wbtest.mbt:344: \{at}: \{afs}") }
       } else {

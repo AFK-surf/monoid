@@ -522,25 +522,23 @@ fn shell_answer_process[T](f : (T) -> Unit) -> (T) -> Unit {
 }
 
 ///|
+/// `f`, an answer asked for now, done where it is read: one the process reads (settings::answer_process) in the window
+/// that asked it or, that window closed, still, saying nothing; any other in that window alone.
+fn shell_answer_read[T](f : (T) -> Unit) -> (T) -> Unit {
+  if settings::answer_process.v { shell_answer_process(f) } else { shell_answer(f) }
+}
+
+///|
 /// `src` whose answers (its calls', its reads', its streams' values) each come in the shell that asked them
 /// (shell_answer): an answer that opens a page opens it in the window it was asked from.
 pub fn shell_answers(src : Source) -> Source {
   Source::{
     ..src,
     call: fn(name, params, done) {
-      // (one the process reads, settings::answer_process: done in the window that asked it, or, that window closed,
-      // done still, saying nothing)
-      let answer = if registering_preview.v || unread_answer(done) {
-        done
-      } else if settings::answer_process.v {
-        shell_answer_process(done)
-      } else {
-        shell_answer(done)
-      }
-      (src.call)(name, params, answer)
+      (src.call)(name, params, if registering_preview.v || unread_answer(done) { done } else { shell_answer_read(done) })
     },
     call_bytes: fn(name, params, bytes, done) {
-      (src.call_bytes)(name, params, bytes, if unread_answer(done) { done } else { shell_answer(done) })
+      (src.call_bytes)(name, params, bytes, if unread_answer(done) { done } else { shell_answer_read(done) })
     },
     read_bytes: fn(name, params, done) {
       (src.read_bytes)(name, params, if registering_preview.v { done } else { shell_answer(done) })
@@ -551,8 +549,8 @@ pub fn shell_answers(src : Source) -> Source {
     },
     stream: fn(name, params, bytes, on_value, done) {
       if registering_preview.v { return (src.stream)(name, params, bytes, on_value, done) }
-      let told = shell_answer(fn(a : (codec::Json, Option[Bytes])) { on_value(a.0, a.1) })
-      (src.stream)(name, params, bytes, fn(v, b) { told((v, b)) }, shell_answer(done))
+      let told = shell_answer_read(fn(a : (codec::Json, Option[Bytes])) { on_value(a.0, a.1) })
+      (src.stream)(name, params, bytes, fn(v, b) { told((v, b)) }, shell_answer_read(done))
     },
   }
 }

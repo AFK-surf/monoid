@@ -112,7 +112,7 @@ class PlanPionUiTest(unittest.TestCase):
     def test_unrelated_station_branch_skips_everything(self) -> None:
         res = plan_paths([
             "pion/station-host/host_mesh/src/peer_rpc.pion",
-            "station/assets/agents/repo-rules-hook.mjs",
+            "station/assets/agents/dsh-bridge.mjs",
             "station/native/rescue/src/main.rs",
             ".github/workflows/pion-station-main.yml",
         ])
@@ -688,6 +688,49 @@ class PlanPionUiTest(unittest.TestCase):
             "pion/app/scripts/ci_plan_pion_ui.py",
         ):
             self.assertEqual(plan_paths([p]), {k: True for k in ALL_KEYS}, msg=p)
+
+    def test_client_core_pin_step_reads_sha_and_avoids_empty_toolchain_dir(self) -> None:
+        with open(WORKFLOW_PATH, encoding="utf-8") as fh:
+            workflow = fh.read()
+        job = _job_blocks(workflow)["pion-client-core-test"]
+        m = re.search(
+            r"^      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN\n.*?^        run: \|\n(.*?)(?=^      \S|\Z)",
+            job,
+            re.DOTALL | re.MULTILINE,
+        )
+        self.assertIsNotNone(m)
+        script = textwrap.dedent(m.group(1))
+        self.assertIn('sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1', script)
+        self.assertIn('test "${#sha}" -eq 40', script)
+        self.assertIn("pion-ui-toolchain-linux-arm64-v3-$sha", script)
+        self.assertIn("pion-ui-toolchain-linux-x64-v10-$sha", script)
+        self.assertIn("pion-ui-core-prep-linux-$CORE_ARCH-v2-", script)
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_pin = "ea02ee82bb5462ea00702019157d7ef0f2bf3d97"
+            shim = os.path.join(tmp, "pion/app/scripts")
+            os.makedirs(shim)
+            with open(os.path.join(shim, "check-toolchain.sh"), "w", encoding="utf-8") as fh:
+                fh.write(f'#!/bin/sh\nif [ "$1" = --read ]; then echo {fake_pin}; else echo pion_sha={fake_pin} >> "$GITHUB_OUTPUT"; fi\n')
+            with open(os.path.join(shim, "ci_src_hash.py"), "w", encoding="utf-8") as fh:
+                fh.write('print("0123456789abcdef")\n')
+            real_body = script.replace("${{ steps.sqlite-key.outputs.key }}", "sqlite-key-1")
+            for arch, want_dir, want_key in (
+                ("arm64", f"pion-ui-toolchain-linux-arm64/{fake_pin}", f"pion-ui-toolchain-linux-arm64-v3-{fake_pin}"),
+                ("x64", f"pion-ui-toolchain/{fake_pin}", f"pion-ui-toolchain-linux-x64-v10-{fake_pin}"),
+            ):
+                with self.subTest(arch=arch):
+                    out_file = os.path.join(tmp, f"out-{arch}")
+                    open(out_file, "w", encoding="utf-8").close()
+                    env = {**os.environ, "GITHUB_OUTPUT": out_file, "CORE_ARCH": arch}
+                    subprocess.run(["bash", "-eu", "-c", real_body], cwd=tmp, env=env, check=True)
+                    with open(out_file, encoding="utf-8") as fh:
+                        kv = dict(line.split("=", 1) for line in fh.read().splitlines())
+                    self.assertEqual(kv["pion_sha"], fake_pin)
+                    self.assertEqual(kv["toolchain_dir"], want_dir)
+                    self.assertFalse(kv["toolchain_dir"].endswith("/"))
+                    self.assertEqual(kv["toolchain_key"], want_key)
+                    self.assertTrue(kv["prep_key"].startswith(f"pion-ui-core-prep-linux-{arch}-v2-"))
+                    self.assertEqual(len(kv["prep_key"].rsplit("-", 1)[1]), 64)
 
     def test_leaf_packages_unit_tests_and_app_scripts_precision(self) -> None:
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
@@ -1354,7 +1397,7 @@ class WebBuildGroupTest(unittest.TestCase):
                    "pion/app/scripts/fetch-web-worker-deps.mjs", "pion/app/scripts/ci_core_wasm_hash.py",
                    "pion/app/scripts/ci_mq_artifact.py", "scripts/native.ts", ".node-version",
                    ".github/actions/node/action.yml",
-                   "web/src/core/pion-worker.ts", "web/src/app/boot-fetch.ts",
+                   "web/src/core/pion-worker.ts", "web/src/app/boot-fetch.ts", "web/src/app/page-history.ts",
                    "client/collate.ts", "client/host-sql.ts",
                    "client/i18n/catalog/zh/android-misc.json", "client/i18n/catalog/en/android-misc.json",
                    "package.json", "pnpm-lock.yaml", "pion/app/pion.lock"}
@@ -1705,6 +1748,7 @@ class WebBuildGroupTest(unittest.TestCase):
             "pion/app/scripts/ci_mq_artifact.py",
             "web/src/core/pion-worker.ts",
             "web/src/app/boot-fetch.ts",
+            "web/src/app/page-history.ts",
             "package.json",
             "pnpm-lock.yaml",
         ):
@@ -2703,7 +2747,7 @@ class MainPlanTest(unittest.TestCase):
         # (every pion-ui.yml job includes scripts/ directly or through cone mode, so an unmapped scripts/* file fails open to all groups)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS))
-        out, _ = plan_main(["docs/development.md", "station/assets/agents/repo-rules-hook.mjs", "station/native/rescue/src/main.rs"], self.sparse, ok)
+        out, _ = plan_main(["docs/development.md", "station/assets/agents/dsh-bridge.mjs", "station/native/rescue/src/main.rs"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
         # (a file beside a directory a sparse checkout names on the way down is in it: e.g. client/*)
         out, _ = plan_main(["client/unmapped-sentinel.ts"], self.sparse, ok)
@@ -6822,9 +6866,10 @@ class PlanLaneGatesTest(unittest.TestCase):
         self.assertNotIn("fetch-webview2", prewarm_script)
         self.assertNotIn("win_native_tests", prewarm_script)
         self.assertNotIn("zstd", prewarm_script)
+        self.assertIn('--max-mb "${PION_PACK_MAX_MB:-400}"', prewarm_script)
         for job, cold_job, arch, cap in (
-            ("pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "400"),
-            ("pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "400"),
+            ("pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "1024"),
+            ("pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "1024"),
         ):
             cold = blocks[cold_job]
             self.assertIn(f'PION_CACHE_MAX_MB: "{cap}"', cold)

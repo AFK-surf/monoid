@@ -1027,6 +1027,10 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   // (a session list, a session's detail or a history page asked before the stop answers nothing: what its station says
   // late is never written, nor left in a deferred batch the stop's own flush below no longer commits)
   self.transcripts.epoch += 1L
+  self.transcripts.running.clear()
+  self.transcripts.again.clear()
+  self.transcripts.waiting_again.clear()
+  self.transcripts.fail_all_anew_waiters()
   self.transcripts.sessions_reading.clear()
   self.transcripts.sessions_waiters.clear()
   self.history.epoch += 1L
@@ -1130,6 +1134,9 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.preview_places_let_go()
   // (every login's loopback relay let go of, its listeners closed: `stations.close`'s `relays.close`)
   self.relays_close()
+  // Drop active outbox ownership before clearing uploads so cancelling active bulk fibers never deletes
+  // persisted queued messages or kept outbox bytes on shutdown.
+  self.local_outbox.in_flight_threads.clear()
   // (every file the composers hold let go of on its host, while its channel still answers: what is going up goes no
   // further, and nothing held keeps this core alive through a host's file)
   self.composer_uploads.clear()

@@ -542,9 +542,16 @@ pub fn open_jobs_sidecar_writer(
       return Err("seal_unlink_failed")
     }
   }
-  let db = match sql_db::Db::create_isolated(path, wait_ms) {
-    Ok(d) => d
-    Err(e) => return Err(e.message)
+  let db = if is_real_file_path(path) && sql_db::file_stat_of(path).is_some() {
+    match sql_db::Db::attach_isolated(path, wait_ms) {
+      Ok(d) => d
+      Err(e) => return Err(e.message)
+    }
+  } else {
+    match sql_db::Db::create_isolated(path, wait_ms) {
+      Ok(d) => d
+      Err(e) => return Err(e.message)
+    }
   }
   if is_uri_path(db.path()) {
     let _ = db.close()

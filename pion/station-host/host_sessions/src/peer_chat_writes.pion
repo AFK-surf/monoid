@@ -370,10 +370,17 @@ fn opened_link_of(cloud : base_codec::Json, ws : String, peer : String, child : 
 }
 
 fn peer_notice(r : Remoting, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
-  peer_notice_at(r.db,cloud,ws,peer,ask,fn(parent : String) -> Unit { r.events.changed([comma_session_row(parent)]) },fn(parent : String, text : String) -> Unit { r.notify(parent,text) },on_owed=Some(fn(parent : String, text : String, owes : OwedToOpener) -> Unit { r.notify_owed(parent,text,owes,false) }))
+  peer_notice_at(r.db,cloud,ws,peer,ask,fn(parent : String) -> Unit { r.events.changed([comma_session_row(parent)]) },fn(parent : String, text : String) -> Unit { r.notify(parent,text) },on_owed=Some(fn(parent : String, text : String, owes : OwedToOpener) -> Unit { r.notify_owed(parent,text,owes,false) }),at=asked_at(r,ask))
 }
 
-fn peer_notice_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, on_changed : (String) -> Unit, on_notify : (String, String) -> Unit, on_owed~ : Option[(String, String, OwedToOpener) -> Unit] = None) -> Result[base_codec::Json,sql_db::SqlError] {
+fn peer_owed(r : Remoting, cloud : base_codec::Json, ws : String, ask : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  peer_owed_at(r.db,cloud,ws,ask,fn(parent : String, text : String, owes : OwedToOpener) -> Unit { r.notify_owed(parent,text,owes,false) },at=asked_at(r,ask))
+}
+
+// When leader `to` of `ask` is told what it says: since it was last stopped (notices_rest.pion `leader_told`).
+fn asked_at(r : Remoting, ask : base_codec::Json) -> Int64 { r.notices.told_since(field(ask,"to"),remote_now()) }
+
+fn peer_notice_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, on_changed : (String) -> Unit, on_notify : (String, String) -> Unit, on_owed~ : Option[(String, String, OwedToOpener) -> Unit] = None, at~ : Int64 = remote_now()) -> Result[base_codec::Json,sql_db::SqlError] {
   let parent = field(ask,"to")
   let child = field(ask,"session")
   if owed_moved_on(db,field(cloud,"workspace"),ws,ask)? is Some(answer) { return Ok(answer) }
@@ -383,14 +390,14 @@ fn peer_notice_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, peer :
     Some(row) => row
     None => match on_owed {
       // (its chat went on from `peer` while the ask was on its way, or its leader did: no row need name `peer`)
-      Some(f) if field(ask,"id") != "" => return peer_owed_at(db,cloud,ws,ask,f)
+      Some(f) if field(ask,"id") != "" => return peer_owed_at(db,cloud,ws,ask,f,at~)
       _ => return Err(reject(leader_coming(db,parent,child,at=" on that station")))
     }
   }
   let lead = sql_db::row_val(record,"led")
   let led = lead is Num(n,_) && n == 1.0
   if (lead is Num(n,_) && n == 0.0) || (state == OPENER_COMPACT_FAILED && !led) { return Ok(base_codec::json_obj([("told",base_codec::json_bool(false))])) }
-  let owes = match owed_from_peer(db,ws,ask)? {
+  let owes = match owed_from_peer(db,ws,ask,at)? {
     None => None
     Some(Ok(o)) => Some(o)
     Some(Err(answer)) => return Ok(answer)
@@ -413,7 +420,7 @@ fn owed_moved_on(db : sql_db::Db, home : String, ws : String, ask : base_codec::
   let to = match local_opener_move(db,field(ask,"to"),home,ws)? { Some(st) => st; None => return Ok(None) }
   if field(ask,"id") != "" {
     station_store::ensure_opener_owed(db)?
-    let (owed,over) = owed_asked(ask)
+    let (owed,over) = owed_asked(ask,0L)
     let here = db.tx(fn(t : sql_db::Db) -> Result[station_store::OpenerOwedHere,sql_db::SqlError] { station_store::opener_owed_seen(t,ws,field(ask,"to"),field(ask,"session"),owed,over) })?
     if owed_known(here) is Some(answer) { return Ok(Some(answer)) }
   }
@@ -430,12 +437,12 @@ fn owed_known(here : station_store::OpenerOwedHere) -> Option[base_codec::Json] 
   }
 }
 
-// One a station asks this one to take over, as this one would owe it, and how many had it before.
-fn owed_asked(ask : base_codec::Json) -> (base_codec::Json,Int) {
+// One a station asks this one to take over, as this one would owe it, told at `at`, and how many had it before.
+fn owed_asked(ask : base_codec::Json, at : Int64) -> (base_codec::Json,Int) {
   let over = owed_count(ask,"over")
   let owed = base_codec::json_obj([
     ("id",base_codec::json_str(field(ask,"id"))),("state",base_codec::json_str(field(ask,"state"))),("words",base_codec::json_str(field(ask,"words"))),
-    ("at",sql_db::int64_to_json(remote_now())),("more",prop(ask,"more")),("over",base_codec::json_int(over + 1)),
+    ("at",sql_db::int64_to_json(at)),("more",prop(ask,"more")),("over",base_codec::json_int(over + 1)),
   ])
   let owed = if owed_count(ask,"tries") > 0 { with_key(owed,"tries",base_codec::json_int(owed_count(ask,"tries"))) } else { owed }
   (if owed_again_said(ask) { with_key(owed,"again",base_codec::json_int(1)) } else { owed },over)
@@ -443,12 +450,12 @@ fn owed_asked(ask : base_codec::Json) -> (base_codec::Json,Int) {
 
 // What `ask` tells leader `to` of a chat, owed to it here before it is answered: who asks owes it no more from then on.
 // None: it says no id, a station from before. Err: what is answered of one that was here before.
-fn owed_from_peer(db : sql_db::Db, ws : String, ask : base_codec::Json) -> Result[Option[Result[OwedToOpener,base_codec::Json]],sql_db::SqlError] {
+fn owed_from_peer(db : sql_db::Db, ws : String, ask : base_codec::Json, at : Int64) -> Result[Option[Result[OwedToOpener,base_codec::Json]],sql_db::SqlError] {
   let (parent,child) = (field(ask,"to"),field(ask,"session"))
   if field(ask,"id") == "" { return Ok(None) }
   // (missing where the store was locked as this station started: asked again till it is there, never told from memory)
   station_store::ensure_opener_owed(db)?
-  let (owed,over) = owed_asked(ask)
+  let (owed,over) = owed_asked(ask,at)
   let here = db.tx(fn(t : sql_db::Db) -> Result[station_store::OpenerOwedHere,sql_db::SqlError] { station_store::opener_owed_accept(t,ws,parent,child,owed,over) })?
   Ok(Some(match owed_known(here) { Some(answer) => Err(answer); None => Ok(OwedToOpener::{child,parent,owed}) }))
 }
@@ -456,7 +463,7 @@ fn owed_from_peer(db : sql_db::Db, ws : String, ask : base_codec::Json) -> Resul
 /// What a station told of a chat before the chat or its leader went to another, told on by it to the leader where it is
 /// now (`session.notice.owed`): the chat may be on any station, this one too, so the row says nothing of who asks. A
 /// station from before refuses the method.
-fn peer_owed_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, ask : base_codec::Json, on_owed : (String, String, OwedToOpener) -> Unit) -> Result[base_codec::Json,sql_db::SqlError] {
+fn peer_owed_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, ask : base_codec::Json, on_owed : (String, String, OwedToOpener) -> Unit, at~ : Int64 = remote_now()) -> Result[base_codec::Json,sql_db::SqlError] {
   let (parent,child,home) = (field(ask,"to"),field(ask,"session"),field(cloud,"workspace"))
   let told = fn(yes : Bool) -> Result[base_codec::Json,sql_db::SqlError] { Ok(base_codec::json_obj([("told",base_codec::json_bool(yes))])) }
   if owed_moved_on(db,home,ws,ask)? is Some(answer) { return Ok(answer) }
@@ -470,7 +477,7 @@ fn peer_owed_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, ask : ba
   }
   let lead = match sql_db::row_val(row,"led") { Num(n,_) => n; _ => -1.0 }
   if lead == 0.0 || (field(ask,"state") == OPENER_COMPACT_FAILED && lead != 1.0) { return told(false) }
-  match owed_from_peer(db,ws,ask)? {
+  match owed_from_peer(db,ws,ask,at)? {
     Some(Err(answer)) => return Ok(answer)
     Some(Ok(o)) => on_owed(parent,owed_row_text(row,child,field(ask,"title"),field(ask,"link"),o.owed),o)
     None => ()

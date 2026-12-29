@@ -67,6 +67,8 @@ test "中屏 and 大屏, touch and keyboard and mouse: a question, its line give
     let t = ask_field_tester(c.0, c.1)
     let (line, bx, held0, n0, shown0, said0) = ask_field_drawn(t)
     let tall = collections::opt_map(bx, fn(b) { b.3 >= sf::theme().control_h - 0.5 }).unwrap_or(false)
+    // (its line picked whole as it opens: the caret put at its end, so what is typed is added to it)
+    t.key(9)
     t.type_text("好")
     t.run_for(ui::move_most_ms)
     let (_, _, held1, n1, shown1, _) = ask_field_drawn(t)

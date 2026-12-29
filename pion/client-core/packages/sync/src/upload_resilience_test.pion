@@ -1,0 +1,1450 @@
+// Deterministic tests for per-station bulk (`>=256 KiB`) per-part upload concurrency capping (FIFO queue,
+// cross-station isolation, canonical slot keys, head-of-line relief for small/<256 KiB/named/legacy-whole
+// uploads, idempotent slot release and active fiber interruption across cancel/replace/stage-replace/drop/
+// clear/auth_stale/station_down), adaptive part sizing (`512 KiB`..`4 MiB`, reset to `512 KiB` on transient
+// `err=mesh` retry with `BULK_LANE_HEADER`), slow-link completion without a false `on_wrote` watchdog, and
+// Hub 30 s fallback compatibility.
+
+import "base_codec"
+import "effect"
+import "mesh"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+fn ur_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("upload_resilience check failed: " + msg)
+  }
+}
+
+fn ur_query_val(path : String, name : String) -> String {
+  let needle = name + "="
+  let idx = path.index_of(needle)
+  if idx < 0 {
+    return ""
+  }
+  let rest = path.slice(idx + needle.length(), path.length())
+  let amp = rest.index_of("&")
+  if amp < 0 { rest } else { rest.slice(0, amp) }
+}
+
+fn ur_int(s : String) -> Int {
+  match base_codec::parse_int64_str(s) {
+    Some(n) => n.to_int()
+    None => 0
+  }
+}
+
+fn ur_saved(path : String, len : Int) -> String {
+  let have = ur_int(ur_query_val(path, "offset")) + len
+  let size = ur_int(ur_query_val(path, "size"))
+  let name = ur_query_val(path, "name")
+  if have >= size {
+    "{\"have\":" + have.to_string() + ",\"file\":{\"name\":\"" + name + "\",\"path\":\"/u/" + name + "\",\"size\":" + have.to_string() + "}}"
+  } else {
+    "{\"have\":" + have.to_string() + "}"
+  }
+}
+
+struct UrReq {
+  path : String
+  headers : Array[(String, String)]
+  body : Bytes
+  reply : (effect::Exit[HttpReply]) -> Unit
+}
+
+struct UrStation {
+  reqs : Array[UrReq]
+  pending : Array[UrReq]
+  mut active : Int
+  mut peak : Int
+  mut total_parts : Int
+}
+
+fn UrStation::new() -> UrStation {
+  UrStation::{ reqs: [], pending: [], active: 0, peak: 0, total_parts: 0 }
+}
+
+fn UrStation::transport(self : UrStation) -> StationTransport {
+  StationTransport::{
+    request_k: fn(_m : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if path.starts_with("/uploads/parts?") {
+        self.active += 1
+        self.total_parts += 1
+        if self.active > self.peak {
+          self.peak = self.active
+        }
+        let req = UrReq::{ path, headers, body, reply: k }
+        self.reqs.push(req)
+        self.pending.push(req)
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+}
+
+fn UrStation::pop_first(self : UrStation) -> Option[UrReq] {
+  if self.pending.length() == 0 {
+    return None
+  }
+  let first = self.pending[0]
+  let rest : Array[UrReq] = []
+  for i in 1..<self.pending.length() {
+    rest.push(self.pending[i])
+  }
+  self.pending.clear()
+  for i in 0..<rest.length() {
+    self.pending.push(rest[i])
+  }
+  Some(first)
+}
+
+fn UrStation::finish_req(self : UrStation, req : UrReq, status : Int, body : String) -> Unit {
+  if self.active > 0 {
+    self.active -= 1
+  }
+  (req.reply)(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: body.to_bytes() }))
+}
+
+fn UrStation::fail_req(self : UrStation, req : UrReq, reason : String) -> Unit {
+  if self.active > 0 {
+    self.active -= 1
+  }
+  (req.reply)(effect::Exit::Failed(effect::EffectError::Custom(reason)))
+}
+
+struct UrSlow {
+  rt : effect::Runtime
+  last_ms : Int
+  reply_ms : Int
+  began : Array[Int64]
+  sizes : Array[Int]
+  paths : Array[String]
+  mut cut : Int
+  mut answered : Int
+}
+
+fn UrSlow::new(rt : effect::Runtime, last_ms : Int, reply_ms : Int) -> UrSlow {
+  UrSlow::{ rt, last_ms, reply_ms, began: [], sizes: [], paths: [], cut: 0, answered: 0 }
+}
+
+fn UrSlow::writer(self : UrSlow) -> (String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit {
+  fn(_m : String, path : String, _h : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    self.began.push(self.rt.now())
+    self.sizes.push(body.length())
+    self.paths.push(path)
+    let n = body.length()
+    let mut at = 65536
+    while at < n {
+      wrote(at)
+      at += 65536
+    }
+    effect::sleep_k(self.last_ms, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          wrote(n)
+          let wait = self.reply_ms - self.last_ms
+          if wait <= 0 {
+            self.answered += 1
+            k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(path, n).to_bytes() }))
+          } else {
+            effect::sleep_k(wait, fn(ex2 : effect::Exit[Unit]) -> Unit {
+              match ex2 {
+                effect::Exit::Succeeded(_) => {
+                  self.answered += 1
+                  k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(path, n).to_bytes() }))
+                }
+                _ => {
+                  self.cut += 1
+                  k(effect::Exit::Interrupted)
+                }
+              }
+            })
+          }
+        }
+        _ => {
+          self.cut += 1
+          k(effect::Exit::Interrupted)
+        }
+      }
+    })
+  }
+}
+
+fn ur_core(rt : effect::Runtime) -> ClientCore {
+  let sim_db = SimAccountDb::new(rt)
+  let core = ag_core(rt, sim_db, AgStation::new(), "codex", false)
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"stA\",\"name\":\"A\"},{\"id\":\"stB\",\"name\":\"B\"},{\"id\":\"st3\",\"name\":\"S3\"},{\"id\":\"st4\",\"name\":\"S4\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1001L)])
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  core
+}
+
+fn ur_add_sources(core : ClientCore, key : String, st : String, ids : Array[String], size : Int) -> Unit {
+  let sources : Array[(String, UploadSource, String)] = []
+  let s = core.composers.state_for(key)
+  for i in 0..<ids.length() {
+    let id = ids[i]
+    let payload = Bytes::new(size)
+    sources.push((id, upload_source_of(payload), "application/octet-stream"))
+    s.files.push(ComposerFile::{
+      id,
+      name: id + ".bin",
+      size: size.to_int64(),
+      sent: None,
+      width: None,
+      height: None,
+      done: None,
+      error: None,
+      waits: false,
+      pasted: None,
+      ref_: None,
+      drive: None,
+      link: None,
+      quote: None,
+    })
+  }
+  core.composer_added(key, st, sources, false)
+}
+
+fn ur_add_src(core : ClientCore, key : String, st : String, id : String, src : UploadSource) -> Unit {
+  let s = core.composers.state_for(key)
+  s.files.push(ComposerFile::{
+    id,
+    name: id + ".bin",
+    size: src.size.to_int64(),
+    sent: None,
+    width: None,
+    height: None,
+    done: None,
+    error: None,
+    waits: false,
+    pasted: None,
+    ref_: None,
+    drive: None,
+    link: None,
+    quote: None,
+  })
+  core.composer_added(key, st, [(id, src, "application/octet-stream")], false)
+}
+
+fn ur_named_src(n : Int) -> UploadSource {
+  let src = upload_source_of(Bytes::new(n))
+  UploadSource::{
+    size: src.size,
+    beside: src.beside,
+    read_k: src.read_k,
+    hash_k: Some(fn(k : (Option[String]) -> Unit) -> Unit { k(Some("abababababababababababababababababababababababababababababababab")) }),
+    release: src.release,
+  }
+}
+
+fn ur_big_size() -> Int {
+  300000
+}
+
+test "upload resilience: per-station bulk cap limits 8 concurrent >=256 KiB uploads to 2 in FIFO order" {
+  let rt = effect::Runtime::new()
+  let core = ur_core(rt)
+  let st = ch_st("st1")
+  let key = st + ":c1"
+  let net = UrStation::new()
+  core.note_station_link(st, ConnectionState::Connected)
+  core.local_outbox.register_station_transport(st, net.transport())
+
+  let ids = ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"]
+  let sz = ur_big_size()
+  ur_add_sources(core, key, st, ids, sz)
+  let _ = rt.run_ready()
+
+  ur_must(net.active == 2, "expected 2 active bulk uploads initially, got " + net.active.to_string())
+  ur_must(net.peak == 2, "expected peak 2 initially, got " + net.peak.to_string())
+  ur_must(net.reqs.length() == 2, "expected only 2 requests dispatched before completions")
+  ur_must(ur_query_val(net.reqs[0].path, "name") == "f1.bin", "first upload must be f1")
+  ur_must(ur_query_val(net.reqs[1].path, "name") == "f2.bin", "second upload must be f2")
+
+  let pairs : Array[(String, String)] = []
+  for id in ids {
+    pairs.push((id, id + ".bin"))
+  }
+  let uploaded_out : Array[Result[Array[base_codec::Json], protocol::CoreError]] = []
+  core.composer_uploaded_k(st, pairs, false, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    uploaded_out.push(r)
+  })
+
+  while net.pending.length() > 0 {
+    let req = match net.pop_first() { Some(r) => r; None => break }
+    net.finish_req(req, 200, ur_saved(req.path, req.body.length()))
+    let _ = rt.run_ready()
+    ur_must(net.peak <= COMPOSER_UPLOAD_MAX_IN_FLIGHT, "peak exceeded cap: " + net.peak.to_string())
+  }
+
+  ur_must(net.reqs.length() == 8, "all 8 uploads must run, got " + net.reqs.length().to_string())
+  for i in 0..<ids.length() {
+    ur_must(ur_query_val(net.reqs[i].path, "name") == ids[i] + ".bin", "FIFO order broken at " + i.to_string())
+  }
+  ur_must(uploaded_out.length() == 1, "composer_uploaded_k must resolve once")
+  match uploaded_out[0] {
+    Ok(xs) => {
+      ur_must(xs.length() == 8, "expected 8 uploaded files")
+      for i in 0..<ids.length() {
+        ur_must(j_str(xs[i], "path") == "/u/" + ids[i] + ".bin", "wrong file order at " + i.to_string())
+      }
+    }
+    Err(e) => ur_must(false, "composer_uploaded_k failed: " + e.message)
+  }
+  ur_must(core.composer_uploads.active_slots.length() == 0, "active_slots must drain to empty")
+  ur_must(core.composer_uploads.upload_queue.length() == 0, "upload_queue must drain to empty")
+  core.stop()
+}
+
+test "upload resilience: saturation on station A never blocks station B and canonical slot_key deduplicates aliases" {
+  let rt = effect::Runtime::new()
+  let core = ur_core(rt)
+  let st_a = ch_st("stA")
+  let st_b = ch_st("stB")
+  let net_a = UrStation::new()
+  let net_b = UrStation::new()
+  core.note_station_link(st_a, ConnectionState::Connected)
+  core.note_station_link(st_b, ConnectionState::Connected)
+  core.local_outbox.register_station_transport(st_a, net_a.transport())
+  core.local_outbox.register_station_transport(st_b, net_b.transport())
+
+  let sz = ur_big_size()
+  ur_add_sources(core, st_a + ":c1", st_a, ["a1", "a2", "a3"], sz)
+  ur_add_sources(core, st_b + ":c1", st_b, ["b1"], sz)
+  let _ = rt.run_ready()
+
+  ur_must(net_a.active == 2 && net_a.reqs.length() == 2, "station A fills its 2 slots")
+  ur_must(net_b.active == 1 && net_b.reqs.length() == 1, "station B must start immediately")
+  let rb = match net_b.pop_first() { Some(r) => r; None => panic("missing station B request") }
+  net_b.finish_req(rb, 200, ur_saved(rb.path, rb.body.length()))
+  let _ = rt.run_ready()
+  ur_must(net_b.active == 0 && net_a.active == 2, "station B completes while station A remains saturated")
+
+  // Bare station ID alias resolves to the same canonical slot key and queues behind canonical stA uploads.
+  ur_must(core.upload_slot_key("stA") == core.upload_slot_key(st_a), "bare alias must share canonical slot_key")
+  ur_must(core.composer_uploads.active_upload_count(core.upload_slot_key("stA")) == 2, "active count tracks canonical key")
+  let alias_out : Array[UploadOut] = []
+  let gate_key = core.upload_slot_key("stA")
+  core.composer_uploads.acquire_part_slot(gate_key, ComposerQueuedUpload::{
+    station: "stA",
+    id: "alias-1",
+    turn: 999,
+    stands: fn() -> Bool { true },
+    may_start: fn() -> Bool { true },
+    start: fn(_set_c : (() -> Unit) -> Unit, rel : () -> Unit) -> Unit {
+      alias_out.push(UploadOut::Up(base_codec::json_obj([])))
+      rel()
+    },
+    abort: fn(_d : Bool) -> Unit { () },
+  })
+  ur_must(alias_out.length() == 0, "alias upload must wait behind canonical stA slots")
+  while net_a.pending.length() > 0 {
+    let ra = match net_a.pop_first() { Some(r) => r; None => break }
+    net_a.finish_req(ra, 200, ur_saved(ra.path, ra.body.length()))
+    let _ = rt.run_ready()
+  }
+  ur_must(alias_out.length() == 1, "alias upload wakes once canonical stA slot frees")
+  core.stop()
+}
+
+test "upload resilience: slow 43s 4 MiB part succeeds on try 1 with zero cuts and updates sent via request_wrote_k" {
+  let rt = effect::Runtime::new()
+  let core = ur_core(rt)
+  let st = ch_st("st1")
+  let key = st + ":c1"
+  core.note_station_link(st, ConnectionState::Connected)
+  let net = UrSlow::new(rt, 5500, 43300)
+  core.station_upload_writers.set(st, net.writer())
+
+  // Single 4 MiB file? First part is 512 KiB; drive a 4 MiB second part after a fast first part so we test the 43s 4 MiB part directly.
+  let seen_sent : Array[Int64] = []
+  let out : Array[UploadOut] = []
+  let dummy_tr = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, _k : (effect::Exit[HttpReply]) -> Unit) -> Unit {},
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let calls = [0]
+  let part_writer = fn(m : String, p : String, h : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    calls[0] += 1
+    if calls[0] == 1 {
+      // Fast 512 KiB part 0 ramps next part up to 4 MiB.
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(p, b.length()).to_bytes() }))
+    } else {
+      net.writer()(m, p, h, b, wrote, k)
+    }
+  }
+  let total = UPLOAD_PART_INITIAL + UPLOAD_PART_MAX
+  station_upload_k(rt, dummy_tr, "slow4m", "k-slow4m", "photo.bin", upload_source_of(Bytes::new(total)), fn(n : Int) -> Unit {
+    seen_sent.push(n.to_int64())
+  }, fn(o : UploadOut) -> Unit { out.push(o) }, request_wrote_k=Some(part_writer))
+  for _ in 0..<500 {
+    let _ = rt.advance(100)
+  }
+  ur_must(calls[0] == 2 && net.began.length() == 1 && net.sizes[0] == UPLOAD_PART_MAX, "part 1 must be 4 MiB attempted once")
+  ur_must(net.cut == 0 && net.answered == 1, "43s 4 MiB part must never be cut")
+  ur_must(out.length() == 1 && out[0] is UploadOut::Up(_), "slow 4 MiB upload must finish Up")
+  ur_must(seen_sent.contains((UPLOAD_PART_INITIAL + 65536).to_int64()) && seen_sent.contains(total.to_int64()), "request_wrote_k must advance sent")
+
+  // Verify composer path also passes station_upload_writers (`request_wrote_k`) and advances card `sent`.
+  let net2 = UrSlow::new(rt, 5500, 43300)
+  core.station_upload_writers.set(st, net2.writer())
+  ur_add_sources(core, key, st, ["p1"], UPLOAD_PART_INITIAL)
+  let _ = rt.advance(1000)
+  let mid = core.composers.file_of("p1")
+  match mid {
+    Some(f) => ur_must(f.sent.unwrap_or(0L) >= 65536L, "composer card sent must advance from request_wrote_k")
+    None => ur_must(false, "missing p1 file")
+  }
+  for _ in 0..<500 {
+    let _ = rt.advance(100)
+  }
+  ur_must(net2.began.length() == 1 && net2.cut == 0 && net2.answered == 1, "composer 43s slow upload completes on try 1")
+  core.stop()
+}
+
+test "upload resilience: adaptive part sizing ramps fast, stabilizes on slow 0.8 Mbps, and resets to 512 KiB on mesh retry" {
+  // Pure sizing helper checks.
+  ur_must(next_upload_part_size(UPLOAD_PART_INITIAL, 0L) == UPLOAD_PART_MAX, "elapsed<=0 jumps to 4 MiB")
+  ur_must(next_upload_part_size(UPLOAD_PART_INITIAL, -5L) == UPLOAD_PART_MAX, "negative elapsed jumps to 4 MiB")
+  ur_must(next_upload_part_size(UPLOAD_PART_INITIAL, 500L) == UPLOAD_PART_MAX, "fast link ramps to 4 MiB")
+  let slow_next = next_upload_part_size(UPLOAD_PART_INITIAL, 5243L)
+  ur_must(slow_next == 786432 && slow_next % UPLOAD_PART_STEP == 0, "0.8 Mbps stabilizes at 768 KiB aligned to 64 KiB, got " + slow_next.to_string())
+  ur_must(next_upload_part_size(UPLOAD_PART_INITIAL, 20000L) == UPLOAD_PART_MIN, "very slow link clamps at 512 KiB")
+
+  let rt = effect::Runtime::new()
+  let total = 12 * 1024 * 1024
+  let asked : Array[(Int, Int, Array[(String, String)])] = []
+  let out : Array[UploadOut] = []
+  let step = [0]
+  let dummy_tr = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, _k : (effect::Exit[HttpReply]) -> Unit) -> Unit {},
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let writer = fn(_m : String, path : String, headers : Array[(String, String)], body : Bytes, _w : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    let off = ur_int(ur_query_val(path, "offset"))
+    asked.push((off, body.length(), headers))
+    step[0] += 1
+    let c = step[0]
+    if c == 1 {
+      // Fast part 0 (512 KiB in 500 ms -> next part 4 MiB).
+      effect::sleep_k(500, fn(_ : effect::Exit[Unit]) -> Unit {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(path, body.length()).to_bytes() }))
+      })
+    } else if c == 2 {
+      // Slow 4 MiB part 1 hits transient err=mesh -> reset to 512 KiB and retry with lane=1.
+      effect::sleep_k(200, fn(_ : effect::Exit[Unit]) -> Unit {
+        k(effect::Exit::Failed(mesh::MeshError::new("mesh", "dead_pings").to_effect_error()))
+      })
+    } else if c == 3 {
+      // Retry 1 (512 KiB) takes 5243 ms (~0.8 Mbps) -> next part stabilizes at 768 KiB.
+      effect::sleep_k(5243, fn(_ : effect::Exit[Unit]) -> Unit {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(path, body.length()).to_bytes() }))
+      })
+    } else if c == 4 {
+      // Part at ~0.8 Mbps (768 KiB) hits err=mesh -> reset to 512 KiB and retry with lane=1.
+      k(effect::Exit::Failed(mesh::MeshError::new("mesh", "dead_pings").to_effect_error()))
+    } else {
+      // Finish remaining bytes immediately.
+      effect::sleep_k(10, fn(_ : effect::Exit[Unit]) -> Unit {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(path, body.length()).to_bytes() }))
+      })
+    }
+  }
+  let big_buf = Bytes::new(UPLOAD_PART_MAX)
+  let big_src = UploadSource::{
+    size: total,
+    beside: false,
+    read_k: fn(start : Int, end : Int, k : (Result[Bytes, String]) -> Unit) -> Unit { k(Ok(big_buf.slice(0, end - start))) },
+    hash_k: None,
+    release: fn() -> Unit { () },
+  }
+  station_upload_k(rt, dummy_tr, "adapt", "k-adapt", "video.bin", big_src, fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { out.push(o) }, request_wrote_k=Some(writer), max_retries=2, retry_delay_ms=10)
+  for _ in 0..<200 {
+    let _ = rt.advance(100)
+  }
+  ur_must(out.length() == 1 && out[0] is UploadOut::Up(_), "adaptive upload completed")
+  ur_must(asked.length() >= 6, "expected at least 6 requests, got " + asked.length().to_string())
+  ur_must(asked[0].0 == 0 && asked[0].1 == UPLOAD_PART_INITIAL && header_said(asked[0].2, BULK_LANE_HEADER).is_none(), "part 0 starts at 512 KiB with no lane header")
+  ur_must(asked[1].0 == UPLOAD_PART_INITIAL && asked[1].1 == UPLOAD_PART_MAX && header_said(asked[1].2, BULK_LANE_HEADER).is_none(), "fast part 0 ramps part 1 to 4 MiB")
+  ur_must(asked[2].0 == UPLOAD_PART_INITIAL && asked[2].1 == UPLOAD_PART_INITIAL && header_said(asked[2].2, BULK_LANE_HEADER) == Some("1"), "err=mesh resets retry to 512 KiB from have with lane=1")
+  ur_must(asked[3].0 == UPLOAD_PART_INITIAL * 2 && asked[3].1 == 786432 && header_said(asked[3].2, BULK_LANE_HEADER).is_none(), "0.8 Mbps sets next part to 768 KiB and resets lane")
+  ur_must(asked[4].0 == UPLOAD_PART_INITIAL * 2 && asked[4].1 == UPLOAD_PART_INITIAL && header_said(asked[4].2, BULK_LANE_HEADER) == Some("1"), "second err=mesh resets retry to 512 KiB with lane=1")
+  ur_must(asked[5].0 == UPLOAD_PART_INITIAL * 3 && asked[5].1 == UPLOAD_PART_MAX && header_said(asked[5].2, BULK_LANE_HEADER).is_none(), "fast recovery ramps back to 4 MiB and resets lane")
+
+  // Small (<256 KiB) retries omit BULK_HEADER and BULK_LANE_HEADER.
+  let small_asked : Array[Array[(String, String)]] = []
+  let small_out : Array[UploadOut] = []
+  let small_tr = StationTransport::{
+    request_k: fn(_m : String, _p : String, headers : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      small_asked.push(headers)
+      if small_asked.length() < 3 {
+        k(effect::Exit::Failed(mesh::MeshError::new("mesh", "dead_pings").to_effect_error()))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"have\":1024,\"file\":{\"path\":\"/u/s.bin\",\"size\":1024}}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  station_upload_k(rt, small_tr, "small", "k-small", "s.bin", upload_source_of(Bytes::new(1024)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { small_out.push(o) }, max_retries=2, retry_delay_ms=10)
+  let _ = rt.advance(30)
+  ur_must(small_asked.length() == 3 && small_out.length() == 1 && small_out[0] is UploadOut::Up(_), "small upload retried to success")
+  for i in 0..<small_asked.length() {
+    ur_must(header_said(small_asked[i], BULK_HEADER).is_none() && header_said(small_asked[i], BULK_LANE_HEADER).is_none(), "small upload must omit bulk and lane headers")
+  }
+}
+
+test "upload resilience: head-of-line relief for 40 KB photo, 3rd big file, upload_named, and legacy whole" {
+  // 1) Two 200 MiB files in flight: 40 KB photo starts at 0 ms, 3rd 300 KiB file starts once part 0 finishes.
+  let rt1 = effect::Runtime::new()
+  let c1 = ur_core(rt1)
+  let st1 = ch_st("st1")
+  c1.note_station_link(st1, ConnectionState::Connected)
+  let net1 = UrSlow::new(rt1, 500, 3000)
+  let slow1 = net1.writer()
+  let small_at : Array[Int64] = []
+  let third_at : Array[Int64] = []
+  c1.station_upload_writers.set(st1, fn(m : String, p : String, h : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    let nm = ur_query_val(p, "name")
+    if ur_int(ur_query_val(p, "size")) < 262144 {
+      small_at.push(rt1.now())
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(p, b.length()).to_bytes() }))
+    } else if nm == "third.bin" {
+      third_at.push(rt1.now())
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(p, b.length()).to_bytes() }))
+    } else {
+      slow1(m, p, h, b, wrote, k)
+    }
+  })
+  let part_buf = Bytes::new(UPLOAD_PART_MAX)
+  let make_video = fn() -> UploadSource {
+    UploadSource::{
+      size: UPLOAD_PART_MAX * 50,
+      beside: false,
+      read_k: fn(s : Int, e : Int, k : (Result[Bytes, String]) -> Unit) -> Unit { k(Ok(part_buf.slice(0, e - s))) },
+      hash_k: None,
+      release: fn() -> Unit { () },
+    }
+  }
+  ur_add_src(c1, st1 + ":c1", st1, "v1", make_video())
+  ur_add_src(c1, st1 + ":c1", st1, "v2", make_video())
+  let _ = rt1.advance(500)
+  let t_small = rt1.now()
+  ur_add_src(c1, st1 + ":c2", st1, "shot", upload_source_of(Bytes::new(40000)))
+  ur_add_src(c1, st1 + ":c3", st1, "third", upload_source_of(Bytes::new(ur_big_size())))
+  let _ = rt1.run_ready()
+  ur_must(small_at.length() == 1 && small_at[0] == t_small, "40 KB photo must bypass bulk cap at 0 ms")
+  ur_must(third_at.length() == 0, "3rd >=256 KiB file waits while both 200 MiB part 0s are in flight")
+  let _ = rt1.advance(2600)
+  ur_must(third_at.length() == 1 && third_at[0] - t_small <= 2600L, "3rd >=256 KiB file runs right after v1/v2 yields part 0 slot")
+  c1.stop()
+
+  // 2) Two >=256 KiB picked files hung in upload_named (`offset=0&sha256=`): 3rd >=256 KiB file still finishes.
+  let rt2 = effect::Runtime::new()
+  let c2 = ur_core(rt2)
+  let st2 = ch_st("st1")
+  c2.note_station_link(st2, ConnectionState::Connected)
+  let p3_done : Array[Bool] = []
+  c2.local_outbox.register_station_transport(st2, StationTransport::{
+    request_k: fn(_m : String, p : String, _h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if !p.contains("sha256=") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(p, b.length()).to_bytes() }))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  })
+  ur_add_src(c2, st2 + ":c1", st2, "n1", ur_named_src(ur_big_size()))
+  ur_add_src(c2, st2 + ":c1", st2, "n2", ur_named_src(ur_big_size()))
+  ur_add_src(c2, st2 + ":c2", st2, "n3", upload_source_of(Bytes::new(ur_big_size())))
+  c2.composer_uploaded_k(st2, [("n3", "n3.bin")], false, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    p3_done.push(r is Ok(_))
+  })
+  let _ = rt2.run_ready()
+  ur_must(p3_done == [true], "hung upload_named probes must not hold bulk slots")
+  c2.stop()
+
+  // 3) Two >=256 KiB files falling back via 404 and hung in legacy whole (`POST /uploads?name=`): 3rd file still proceeds.
+  let rt3 = effect::Runtime::new()
+  let c3 = ur_core(rt3)
+  let st3 = ch_st("st1")
+  c3.note_station_link(st3, ConnectionState::Connected)
+  let whole_asked : Array[String] = []
+  c3.local_outbox.register_station_transport(st3, StationTransport::{
+    request_k: fn(_m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if p.starts_with("/uploads/parts?") {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+      } else {
+        whole_asked.push(ur_query_val(p, "name"))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  })
+  ur_add_sources(c3, st3 + ":c1", st3, ["w1", "w2", "w3"], ur_big_size())
+  let _ = rt3.run_ready()
+  ur_must(whole_asked.length() == 3, "legacy whole fallback must release bulk slot immediately on 404, got " + whole_asked.length().to_string())
+  c3.stop()
+}
+
+test "upload resilience: Hub <256 KiB 30s fallback and inline outbox max_retries=0 stay intact" {
+  // 1) Small <256 KiB file over Hub hands off to P2P at Hub's 30 s deadline without any watchdog interrupt.
+  let r = SwRig::new("18397")
+  let rt = r.h.rt
+  let own = BuildSaid::new(key=Some(fn() -> String { "k-up" }))
+  let out : Array[UploadOut] = []
+  station_upload_k(rt, r.station.transport(), "hubsmall", "id-1", "small.bin", upload_source_of(Bytes::new(1000)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { out.push(o) }, request_wrote_k=Some(fn(m : String, p : String, h : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    r.station.request_wrote_k(m, p, with_write_key(h, m, own), b, wrote, k)
+  }))
+  r.h.drain()
+  let mut answered = false
+  for _ in 0..<200 {
+    r.pass(250)
+    if !answered && r.p2p.length() > 0 {
+      answered = true
+      let _ = r.p2p[0].1.succeed(HttpReply::{ status: 200, headers: [], body: ur_saved("/uploads/parts?id=id-1&name=small.bin&size=1000&offset=0", 1000).to_bytes() })
+      r.h.drain()
+    }
+  }
+  ur_must(answered && out.length() == 1 && out[0] is UploadOut::Up(_), "Hub <256 KiB upload must complete via P2P after 30 s Hub deadline")
+
+  // 2) Inline outbox upload completes after 31 s with zero false cut.
+  let rt2 = effect::Runtime::new()
+  let ag = AgStation::new()
+  let core = ag_core(rt2, SimAccountDb::new(rt2), ag, "agy", true)
+  core.note_station_link(ch_st("st1"), ConnectionState::Connected)
+  ag_send(core, 1, "hello world")
+  let _ = rt2.run_ready()
+  ur_must(ag.count("POST", "/uploads/parts?id=") == 1, "inline text uploads as file")
+  for _ in 0..<310 {
+    let _ = rt2.advance(100)
+  }
+  ag.answer("POST", "/uploads/parts?id=", 200, "{\"have\":11,\"file\":" + AG_FILE + "}")
+  let _ = rt2.run_ready()
+  ur_must(ag.count("POST", "/threads/4/messages") == 1, "inline message sent after 31 s upload answer")
+  core.stop()
+
+  // 3) Inline outbox upload passes max_retries=0 so a transient err=mesh fails on the same tick with 1 request.
+  let rt3 = effect::Runtime::new()
+  let st3 = ch_st("st1")
+  let inline_parts = [0]
+  let inline_k : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let tr3 = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if m == "POST" && p.starts_with("/uploads/parts?id=") {
+        inline_parts[0] += 1
+        inline_k.push(k)
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let core3 = ur_role_core(rt3, SimAccountDb::new(rt3), tr3, "owner", "agy", true)
+  core3.note_station_link(st3, ConnectionState::Connected)
+  ag_send(core3, 1, "hello retry")
+  let _ = rt3.run_ready()
+  ur_must(inline_parts[0] == 1 && inline_k.length() == 1, "inline upload dispatched once")
+  (inline_k[0])(effect::Exit::Failed(mesh::MeshError::new("mesh", "dead_pings").to_effect_error()))
+  let _ = rt3.run_ready()
+  let mut saw_unreached = false
+  for m in core3.local_outbox.queued_messages.values() {
+    if m.text == "hello retry" && m.state == "failed" {
+      saw_unreached = true
+    }
+  }
+  ur_must(saw_unreached, "inline transient err=mesh must settle to failed on the same tick")
+  let _ = rt3.advance(UPLOAD_PART_RETRY_DELAY_MS * 2)
+  ur_must(inline_parts[0] == 1, "inline upload must not retry inside station_upload_k, got " + inline_parts[0].to_string())
+  core3.stop()
+}
+
+test "upload resilience: state machine and mutation killers for release, replace, stage-replace, clear, auth_stale, and station_down" {
+  let sz = ur_big_size()
+
+  // 1) Normal HTTP failure (500) releases slots so a 3rd upload still succeeds.
+  let rt0 = effect::Runtime::new()
+  let c0 = ur_core(rt0)
+  let s0 = ch_st("st1")
+  let n0 = UrStation::new()
+  c0.note_station_link(s0, ConnectionState::Connected)
+  c0.local_outbox.register_station_transport(s0, n0.transport())
+  ur_add_sources(c0, s0 + ":c1", s0, ["e1", "e2", "e3"], sz)
+  let _ = rt0.run_ready()
+  n0.fail_req(n0.reqs[0], "boom")
+  n0.finish_req(n0.reqs[1], 500, "{\"error\":\"server\"}")
+  let _ = rt0.run_ready()
+  ur_must(n0.reqs.length() == 3 && ur_query_val(n0.reqs[2].path, "name") == "e3.bin", "normal failures must release slots for e3")
+  let e3_out : Array[Bool] = []
+  c0.composer_uploaded_k(s0, [("e3", "e3.bin")], false, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit { e3_out.push(r is Ok(_)) })
+  n0.finish_req(n0.reqs[2], 200, ur_saved(n0.reqs[2].path, n0.reqs[2].body.length()))
+  let _ = rt0.run_ready()
+  ur_must(e3_out == [true] && c0.composer_uploads.active_slots.length() == 0, "e3 succeeded and slots drained")
+  c0.stop()
+
+  // 2) Active fiber interruption on release keeps live bodies on link <= 2 across 4 rounds (H1).
+  let rth = effect::Runtime::new()
+  let ch = ur_core(rth)
+  let sh = ch_st("st1")
+  ch.note_station_link(sh, ConnectionState::Connected)
+  let neth = UrSlow::new(rth, 1000, 20000)
+  ch.station_upload_writers.set(sh, neth.writer())
+  let mut most = 0
+  for round in 0..<4 {
+    ur_add_sources(ch, sh + ":c1", sh, ["h" + round.to_string() + "0", "h" + round.to_string() + "1"], sz)
+    let _ = rth.advance(500)
+    let on = neth.began.length() - neth.answered - neth.cut
+    if on > most {
+      most = on
+    }
+    if round < 3 {
+      ch.composer_release(["h" + round.to_string() + "0", "h" + round.to_string() + "1"])
+      let _ = rth.advance(500)
+    }
+  }
+  ur_must(most <= 2 && neth.cut >= 6, "evict must interrupt active fibers so <=2 bodies are live, most=" + most.to_string() + " cut=" + neth.cut.to_string())
+  ch.stop()
+
+  // 3) Same-id replacement in composer_upload and composer_stage both interrupt old fiber and free old station slot.
+  let rt2 = effect::Runtime::new()
+  let c2 = ur_core(rt2)
+  let sa = ch_st("stA")
+  let sb = ch_st("stB")
+  let na = UrSlow::new(rt2, 1000, 20000)
+  let nb = UrStation::new()
+  c2.note_station_link(sa, ConnectionState::Connected)
+  c2.note_station_link(sb, ConnectionState::Connected)
+  c2.station_upload_writers.set(sa, na.writer())
+  c2.local_outbox.register_station_transport(sa, UrStation::new().transport())
+  c2.local_outbox.register_station_transport(sb, nb.transport())
+  ur_add_sources(c2, sa + ":c1", sa, ["x1", "x2", "x3"], sz)
+  let _ = rt2.advance(500)
+  ur_must(na.began.length() == 2 && nb.reqs.length() == 0, "x1 and x2 active on A")
+  let _ = c2.composer_upload(sb, "x1", "x1.bin", upload_source_of(Bytes::new(sz)))
+  let _ = rt2.run_ready()
+  ur_must(na.cut == 1 && na.began.length() == 3, "replacing x1 cancels old fiber and wakes x3 on A")
+  ur_must(nb.reqs.length() == 1 && ur_query_val(nb.reqs[0].path, "name") == "x1.bin", "replacement x1 starts on B")
+  let sfile = ComposerFile::{
+    id: "x2",
+    name: "x2.bin",
+    size: sz.to_int64(),
+    sent: None,
+    width: None,
+    height: None,
+    done: None,
+    error: None,
+    waits: false,
+    pasted: None,
+    ref_: None,
+    drive: Some(ComposerDrive::{ station: Some(sb), root: "r", path: "x2.bin" }),
+    link: None,
+    quote: None,
+  }
+  let _ = c2.composer_stage(sb, sfile, None, ComposerDrive::{ station: Some(sb), root: "r", path: "x2.bin" })
+  let _ = rt2.run_ready()
+  ur_must(na.cut == 2 && c2.composer_uploads.active_upload_count(c2.upload_slot_key(sa)) == 1, "composer_stage replace must evict and cancel old active slot on A")
+  c2.stop()
+
+  // 4) clear() interrupts active >=256 KiB slots and immediately notifies all queued waiters with auth_stale.
+  let rtc = effect::Runtime::new()
+  let cc = ur_core(rtc)
+  let sc = ch_st("st1")
+  let nc = UrStation::new()
+  cc.note_station_link(sc, ConnectionState::Connected)
+  cc.local_outbox.register_station_transport(sc, nc.transport())
+  let told : Array[String] = []
+  ur_add_sources(cc, sc + ":c1", sc, ["c1", "c2", "c3", "c4"], sz)
+  for id in ["c1", "c2", "c3", "c4"] {
+    match cc.composer_uploads.uploads.get(id) {
+      Some(u) => composer_wait(u, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        told.push(id + ":" + (match r { Ok(_) => "up"; Err(e) => e.code }))
+      })
+      None => ur_must(false, "missing " + id)
+    }
+  }
+  let _ = rtc.run_ready()
+  ur_must(nc.reqs.length() == 2, "c1 and c2 active, c3 and c4 queued")
+  cc.composer_uploads.clear()
+  let _ = rtc.run_ready()
+  ur_must(told.length() == 4, "clear() must notify all active and queued waiters immediately, got " + told.join(","))
+  for item in told {
+    ur_must(item.ends_with(":auth_stale"), "expected auth_stale on clear, got " + item)
+  }
+  ur_must(cc.composer_uploads.active_slots.length() == 0 && cc.composer_uploads.upload_queue.length() == 0, "clear empties all slot maps")
+  cc.stop()
+
+  // 5) auth_stale while queued skips dead entry without wasting a slot and wakes q4.
+  let rt3 = effect::Runtime::new()
+  let c3 = ur_core(rt3)
+  let s3 = ch_st("st3")
+  let n3 = UrStation::new()
+  c3.note_station_link(s3, ConnectionState::Connected)
+  c3.local_outbox.register_station_transport(s3, n3.transport())
+  ur_add_sources(c3, s3 + ":c1", s3, ["q1", "q2", "q3", "q4"], sz)
+  let _ = rt3.run_ready()
+  let q3_waiter : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  match c3.composer_uploads.uploads.get("q3") {
+    Some(u) => composer_wait(u, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { q3_waiter.push(r) })
+    None => ur_must(false, "q3 must exist")
+  }
+  match c3.composer_uploads.uploads.get("q3") {
+    Some(u) => c3.composer_uploads.uploads.set("q3", ComposerUpload::{ ..u, turn: u.turn + 99 })
+    None => ()
+  }
+  n3.finish_req(n3.reqs[0], 200, ur_saved(n3.reqs[0].path, n3.reqs[0].body.length()))
+  let _ = rt3.run_ready()
+  ur_must(n3.reqs.length() == 3 && ur_query_val(n3.reqs[2].path, "name") == "q4.bin", "stale q3 skipped; q4 started")
+  ur_must(q3_waiter.length() == 1 && (match q3_waiter[0] { Err(e) => e.code == "auth_stale"; Ok(_) => false }), "stale q3 waiter notified auth_stale")
+  c3.stop()
+
+  // 6) station_down aborts all 6 queued >=256 KiB files immediately and defers all 8 in 1 dial round (G1).
+  let rt4 = effect::Runtime::new()
+  let c4 = ur_core(rt4)
+  let s4 = ch_st("st4")
+  let asked4 = [0]
+  c4.note_station_link(s4, ConnectionState::Connected)
+  c4.local_outbox.register_station_transport(s4, StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      asked4[0] += 1
+      effect::sleep_k(25000, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => k(effect::Exit::Failed(mesh::MeshError::new("mesh", "no answer").to_effect_error()))
+          _ => k(effect::Exit::Interrupted)
+        }
+      })
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  })
+  ur_add_sources(c4, s4 + ":c1", s4, ["g0", "g1", "g2", "g3", "g4", "g5", "g6", "g7"], sz)
+  let _ = rt4.run_ready()
+  ur_must(asked4[0] == 2, "only 2 dial attempts in flight")
+  c4.note_station_link(s4, ConnectionState::Disconnected("offline"))
+  let _ = rt4.run_ready()
+  ur_must(c4.composer_uploads.sources.keys().length() == 6 && c4.composer_uploads.upload_queue.length() == 0, "all 6 queued files defer immediately on station_down")
+  let _ = rt4.advance(25000)
+  ur_must(c4.composer_uploads.sources.keys().length() == 8 && asked4[0] == 2, "all 8 files wait in 1 dial round with zero retries")
+  let _ = rt4.advance(UPLOAD_PART_RETRY_DELAY_MS * 4)
+  ur_must(asked4[0] == 2, "zero retries dispatched while station is down")
+  ur_must(c4.composer_uploads.active_slots.length() == 0 && c4.composer_uploads.upload_queue.length() == 0, "all slots freed after station_down")
+  c4.stop()
+}
+
+test "upload resilience: non-retryable outcomes stop immediately with zero extra requests" {
+  let rt = effect::Runtime::new()
+  // may_retry() == false
+  let count = [0]
+  let out : Array[UploadOut] = []
+  let tr_fail = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      count[0] += 1
+      k(effect::Exit::Failed(mesh::MeshError::new("mesh", "dead_pings").to_effect_error()))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  station_upload_k(rt, tr_fail, "nomay", "k-nm", "a.bin", upload_source_of(Bytes::new(10)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { out.push(o) }, max_retries=2, retry_delay_ms=10, may_retry=fn() -> Bool { false })
+  let _ = rt.advance(200)
+  ur_must(count[0] == 1 && out.length() == 1 && out[0] is UploadOut::Unreached, "may_retry=false must stop immediately")
+
+  // 4xx Refused and 5xx Failed never retry.
+  for status in [400, 413, 500, 503] {
+    let calls = [0]
+    let res : Array[UploadOut] = []
+    let tr_http = StationTransport::{
+      request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        calls[0] += 1
+        k(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: "{\"error\":\"no\"}".to_bytes() }))
+      },
+      stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+    }
+    station_upload_k(rt, tr_http, "http", "k-h", "a.bin", upload_source_of(Bytes::new(10)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { res.push(o) }, max_retries=2, retry_delay_ms=10)
+    let _ = rt.advance(200)
+    ur_must(calls[0] == 1 && res.length() == 1, "status " + status.to_string() + " must not retry")
+    if status < 500 {
+      ur_must(res[0] is UploadOut::Refused(_, _), "4xx must return Refused")
+    } else {
+      ur_must(res[0] is UploadOut::Failed(_, _), "5xx must return Failed")
+    }
+  }
+
+  // 404/405 falls back to whole() without retrying /uploads/parts.
+  for status in [404, 405] {
+    let paths : Array[String] = []
+    let res : Array[UploadOut] = []
+    let tr_old = StationTransport::{
+      request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        paths.push(path)
+        if path.starts_with("/uploads/parts?") {
+          k(effect::Exit::Succeeded(HttpReply::{ status, headers: [], body: "{}".to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"path\":\"/u/w.bin\"}".to_bytes() }))
+        }
+      },
+      stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+    }
+    station_upload_k(rt, tr_old, "old", "k-old", "w.bin", upload_source_of(Bytes::new(10)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { res.push(o) }, max_retries=2, retry_delay_ms=10)
+    let _ = rt.advance(200)
+    ur_must(paths.length() == 2 && paths[0].starts_with("/uploads/parts?") && paths[1] == "/uploads?name=w.bin" && res.length() == 1 && res[0] is UploadOut::Up(_), "old station status " + status.to_string() + " must fall back without retrying parts")
+  }
+
+  // Non-transient Hub RST, lock refusal, and external Interrupted stop immediately without retry.
+  let non_retryable : Array[effect::Exit[HttpReply]] = [
+    effect::Exit::Failed(hub_reset_error(HUB_STATION_OFFLINE)),
+    effect::Exit::Failed(effect::EffectError::Custom("lock_station:locked")),
+    effect::Exit::Interrupted,
+  ]
+  for ex in non_retryable {
+    let calls = [0]
+    let res : Array[UploadOut] = []
+    let tr_stop = StationTransport::{
+      request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        calls[0] += 1
+        k(ex)
+      },
+      stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+    }
+    station_upload_k(rt, tr_stop, "stop", "k-stop", "a.bin", upload_source_of(Bytes::new(10)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { res.push(o) }, max_retries=2, retry_delay_ms=10)
+    let _ = rt.advance(200)
+    ur_must(calls[0] == 1 && res.length() == 1 && res[0] is UploadOut::Unreached, "non-transient failure must not retry")
+  }
+
+  // Exceeding max_retries converges at max_retries + 1 attempts.
+  let c_max = [0]
+  let out_max : Array[UploadOut] = []
+  let tr_max = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      c_max[0] += 1
+      k(effect::Exit::Failed(mesh::MeshError::new("mesh", "dead_pings").to_effect_error()))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  station_upload_k(rt, tr_max, "max", "k-m", "m.bin", upload_source_of(Bytes::new(10)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { out_max.push(o) }, max_retries=2, retry_delay_ms=10)
+  let _ = rt.advance(1000)
+  ur_must(c_max[0] == 3 && out_max.length() == 1 && out_max[0] is UploadOut::Unreached, "expected exactly 3 attempts before Unreached, got " + c_max[0].to_string())
+}
+
+// ── R4 regression and mutation-killer helpers and tests ──
+
+fn ur_role_core(rt : effect::Runtime, sim_db : SimAccountDb, tr : StationTransport, role : String, runtime : String, agy_on : Bool) -> ClientCore {
+  let db = match sql::Sql::open(sim_db.sh, "acct-ur") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let core = ClientCore::new(CH_WS, ch_st("st1"), rt, db, tr, fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", role)]), req_seq=1L) {
+    Ok(true) => ()
+    _ => ur_must(false, "me committed")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role=role)
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"" + role + "\",\"agyFileInput\":" + (if agy_on { "true" } else { "false" }) + ",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Oak\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  let _ = core.events.apply_snapshot(base_codec::json_obj([
+    ("chats", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("c-1")),
+        ("session", base_codec::json_str("s-1")),
+        ("thread", base_codec::json_int(4)),
+        ("title", base_codec::json_str("Chat")),
+        ("lastActiveAt", base_codec::json_int64(2000L)),
+        ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("s-1")), ("runtime", base_codec::json_str(runtime)), ("workspace", base_codec::json_str("/srv/w"))])])),
+      ]),
+    ])),
+  ]))
+  if agy_on {
+    let _ = store::put_workspace_pref(core.db, CH_WS, "workspaceSettings", "{\"sub\":\"u-alice\",\"settings\":{\"agyFileInput\":true,\"rev\":3,\"at\":3},\"owed\":[],\"met\":[\"st1\"]}")
+  }
+  core
+}
+
+struct UrRig {
+  rt : effect::Runtime
+  st : AgStation
+  kept : KeptSim
+  core : ClientCore
+  station : String
+  mut n : Int
+}
+
+fn ur_rig(role : String) -> UrRig {
+  let rt = effect::Runtime::new()
+  let st = AgStation::new()
+  let core = ur_role_core(rt, SimAccountDb::new(rt), st.transport(), role, "codex", false)
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let station = ch_st("st1")
+  core.note_station_link(station, ConnectionState::Connected)
+  UrRig::{ rt, st, kept, core, station, n: 10 }
+}
+
+fn ur_send_line(id : Int, station : String, words : String, taken : base_codec::Json) -> String {
+  "{\"id\":" + id.to_string() + ",\"call\":\"chat.send\",\"params\":{\"station\":\"" + station + "\",\"thread\":4,\"text\":\"" + words + "\",\"attachments\":" + cs_field(taken, "attachments") + ",\"uploads\":" + cs_field(taken, "uploads") + "}}"
+}
+
+fn ur_add_pasted(core : ClientCore, id : Int, key : String, station : String, fid : String, n : Int) -> Unit {
+  let line = "{\"id\":" + id.to_string() + ",\"call\":\"composer.add\",\"params\":{\"key\":\"" + key + "\",\"station\":\"" + station + "\",\"files\":[{\"id\":\"" + fid + "\",\"name\":\"" + fid + ".bin\",\"size\":" + n.to_string() + ",\"blob\":{\"hostBytes\":[0," + n.to_string() + "]}}]}}"
+  let _ = core.handle_wire(line, bytes=Some(Bytes::new(n)))
+}
+
+fn UrRig::send_with_file(self : UrRig, size : Int, words : String) -> Unit {
+  let key = self.station + ":c-1"
+  ur_add_pasted(self.core, 1, key, self.station, "f1", size)
+  let _ = self.rt.run_ready()
+  let taken = cs_take(self.core, 2, key, self.station)
+  let _ = self.core.handle_wire(ur_send_line(3, self.station, words, taken))
+  let _ = self.rt.run_ready()
+}
+
+fn UrRig::settle(self : UrRig, rounds : Int = 60) -> Unit {
+  let mut quiet = 0
+  for _ in 0..<rounds {
+    let mut did = false
+    let most = self.st.asked.length()
+    for i in 0..<most {
+      if self.st.answered[i] {
+        continue
+      }
+      let (m, p, b, k) = self.st.asked[i]
+      if m != "POST" {
+        continue
+      }
+      let body = if p.starts_with("/uploads/parts?") {
+        ur_saved(p, b.length())
+      } else if p.contains("/messages") {
+        self.n += 1
+        "{\"n\":" + self.n.to_string() + "}"
+      } else {
+        continue
+      }
+      self.st.answered[i] = true
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: body.to_bytes() }))
+      let _ = self.rt.run_ready()
+      did = true
+    }
+    if did {
+      quiet = 0
+    } else {
+      quiet += 1
+      if quiet > 4 {
+        return
+      }
+      let _ = self.rt.advance(1000)
+    }
+  }
+}
+
+fn ur_asked_msgs(st : AgStation) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<st.asked.length() {
+    let (m, p, b, _) = st.asked[i]
+    if m == "POST" && p.starts_with("/threads/4/messages") {
+      match base_codec::json_parse(b) {
+        base_codec::JsonParseResult::Ok(j) => {
+          let files = match base_codec::json_get(j, "attachments") { Some(base_codec::Json::Arr(xs)) => xs.length(); _ => 0 }
+          out.push(j_str(j, "text") + (if files > 0 { " +" + files.to_string() + " file" } else { "" }))
+        }
+        base_codec::JsonParseResult::Err(_) => out.push("?")
+      }
+    }
+  }
+  out
+}
+
+fn ur_retry_failed(core : ClientCore, station : String) -> Array[String] {
+  let ids : Array[String] = []
+  for m in core.local_outbox.queued_messages.values() {
+    if m.state == "failed" {
+      ids.push(m.id)
+    }
+  }
+  let out : Array[String] = []
+  for id in ids {
+    out.push(cw_now(core, 90, "chat.retry", "{\"station\":\"" + station + "\",\"thread\":4,\"id\":\"" + id + "\"}"))
+  }
+  out
+}
+
+struct UrWake {
+  h : FakeHub
+  core : ClientCore
+  st : String
+  up : Array[Bool]
+  took : Array[String]
+  n : Array[Int]
+  mut scanned : Int
+  mut texts : Int
+  asked_wake : Array[Int64]
+  wake_ids : Array[String]
+  mut due : Int64
+}
+
+fn ur_wake_took(took : Array[String], n : Array[Int], way : String, path : String, body : Bytes, len : Int) -> String {
+  if path.starts_with("/uploads/parts?") {
+    if path.contains("sha256=") {
+      return "{\"have\":0}"
+    }
+    took.push("part:" + way)
+    return ur_saved(path, len)
+  }
+  if path.contains("/messages") {
+    n[0] += 1
+    let words = match base_codec::json_parse(bytes_to_str(body)) {
+      base_codec::JsonParseResult::Ok(j) => j_str(j, "text") + (match base_codec::json_get(j, "attachments") { Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => " +" + xs.length().to_string() + " file"; _ => "" })
+      base_codec::JsonParseResult::Err(_) => "?"
+    }
+    took.push("msg:" + words)
+    return "{\"n\":" + n[0].to_string() + "}"
+  }
+  if path.starts_with("/chats?marks=1") {
+    return "{\"reads\":{},\"selves\":[],\"hidden\":[],\"muted\":[]}"
+  }
+  if path.starts_with("/overview") { "{}" } else { "[]" }
+}
+
+fn ur_wake() -> UrWake {
+  let h = FakeHub::new()
+  let rt = h.rt
+  let up = [false]
+  let took : Array[String] = []
+  let n = [10]
+  let link = StationTransport::{
+    request_k: fn(m : String, path : String, _hs : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if !up[0] {
+        effect::sleep_k(25000, fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(_) => k(effect::Exit::Failed(mesh::MeshError::new("mesh", "no answer").to_effect_error()))
+            _ => k(effect::Exit::Interrupted)
+          }
+        })
+        return
+      }
+      let said = if m == "POST" || m == "GET" { ur_wake_took(took, n, "P2P", path, body, body.length()) } else { "{}" }
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [("content-type", "application/json")], body: said.to_bytes() }))
+    },
+    stream_k: fn(_p : String, _hs : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  let core = ur_role_core(rt, SimAccountDb::new(rt), core_offline_transport(), "owner", "codex", false)
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let st = ch_st("st1")
+  let _ = store::heard_put(core.db, CH_WS, st, "abcdef.1")
+  let station = Transport::new(
+    h.pool,
+    "a",
+    "station",
+    fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+    link,
+    streams_over(link),
+    StationEventStream::{
+      open_live_k: None,
+      open_k: fn(_path : String, _hs : Array[(String, String)], _head : (Array[(String, String)]) -> Unit, _piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        k(effect::Exit::Failed(effect::EffectError::Custom("unreached")))
+      },
+    },
+    serves_again=Some(fn() -> Unit { core.hub_serves_again(st) }),
+  )
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.drain()
+  wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+  core.local_outbox.station_sleeping = fn(_st : String) -> Bool { h.pool.station_sleeping("a", "station") }
+  core.attach_station_transport(
+    st,
+    station.transport(),
+    workspace=CH_WS,
+    event_stream=Some(station.event_stream()),
+    streams=Some(station.streams()),
+    hub_alive=Some(fn() -> Bool { station.hub_alive() }),
+    hub_established=Some(fn() -> Unit { station.note_events_established() }),
+    upload_wrote_k=Some(fn(m : String, p : String, hs : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      station.request_wrote_k(m, p, hs, b, wrote, k)
+    }),
+  )
+  core.start()
+  UrWake::{ h, core, st, up, took, n, scanned: h.sent.length(), texts: 0, asked_wake: [], wake_ids: [], due: -1L }
+}
+
+fn UrWake::serve(self : UrWake) -> Unit {
+  let rt = self.h.rt
+  let mut again = true
+  while again {
+    again = false
+    self.h.drain()
+    while self.scanned < self.h.sent.length() {
+      let i = self.scanned
+      self.scanned += 1
+      let f = self.h.sent[i]
+      if f.kind != HUB_OPEN {
+        continue
+      }
+      again = true
+      let path = j_str(self.h.meta(i), "path")
+      if path.contains("/events") {
+        self.h.frame(hub_test_res(f.sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[[\"stillfail-resumed\",\"1\"]]}", Bytes::new(0)))
+        self.h.frame(hub_test_frame(HUB_DATA, f.sid, HUB_SSE_PRIO, "id: abcdef.2\nevent: tick\ndata: {}\n\n".to_bytes()))
+      } else if path.starts_with("/uploads/parts?") || path.contains("/messages") {
+        let body = match hub_open_payload(f.payload) { Some(o) => o.meta.body; None => Bytes::new(0) }
+        let len = ur_int(ur_query_val(path, "size")) - ur_int(ur_query_val(path, "offset"))
+        let said = ur_wake_took(self.took, self.n, "Hub", path, body, len)
+        self.h.frame(hub_test_res(f.sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", said.to_bytes()))
+      } else {
+        self.h.frame(hub_test_frame(HUB_RST, f.sid, 0, hub_number(6L, 2)))
+      }
+    }
+    while self.texts < self.h.text.length() {
+      let m = self.h.text[self.texts]
+      self.texts += 1
+      match j_str(m, "type") {
+        "ping" => if self.h.receive != 0L {
+          self.h.control("{\"type\":\"pong\",\"id\":\"" + j_str(m, "id") + "\"}")
+          again = true
+        }
+        "client.wake" => {
+          self.asked_wake.push(rt.now())
+          self.wake_ids.push(j_str(m, "id"))
+          if self.due < 0L {
+            self.due = rt.now() + 5000L
+          }
+        }
+        _ => ()
+      }
+    }
+    if self.due >= 0L && rt.now() >= self.due {
+      self.due = -1L
+      self.up[0] = true
+      let ids = self.wake_ids.copy()
+      self.wake_ids.clear()
+      for id in ids {
+        self.h.control("{\"type\":\"client.wake.ok\",\"id\":\"" + id + "\",\"status\":\"online\"}")
+      }
+      self.h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"online\",\"at\":11}")
+      again = true
+    }
+  }
+}
+
+fn UrWake::pass(self : UrWake, ms : Int) -> Unit {
+  self.serve()
+  let mut left = ms
+  while left > 0 {
+    let step = if left > 250 { 250 } else { left }
+    let _ = self.h.rt.advance(step)
+    self.serve()
+    left -= step
+  }
+}
+
+test "upload resilience: auth_stale during upload keeps message failed and retries from drive_kept" {
+  for size in [300000, 6000000] {
+    let r = ur_rig("member")
+    r.send_with_file(size, "photo words")
+    ag_send(r.core, 4, "words after")
+    let _ = r.rt.run_ready()
+    match r.core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "admin")]), req_seq=2L) {
+      Ok(_) => ()
+      Err(e) => ur_must(false, "me bump failed: " + e)
+    }
+    let _ = r.rt.run_ready()
+    r.settle()
+    let mut kept_failed = false
+    for m in r.core.local_outbox.queued_messages.values() {
+      if m.text == "photo words" && m.state == "failed" {
+        kept_failed = true
+      }
+    }
+    ur_must(kept_failed, "size " + size.to_string() + ": auth_stale must preserve message as failed")
+    match store::get_outbox(r.core.db, r.station, 4) {
+      sql::SqlResult::Ok(Some(row)) => ur_must(row.json.contains("photo words"), "size " + size.to_string() + ": outbox row keeps photo words")
+      _ => ur_must(false, "size " + size.to_string() + ": missing persisted outbox row after auth_stale")
+    }
+    ur_must(r.kept.parts_of(outbox_kept_id("f1")).length() > 0, "size " + size.to_string() + ": kept bytes remain for retry")
+    let retried = ur_retry_failed(r.core, r.station)
+    ur_must(retried.length() == 1 && retried[0].contains("\"ok\""), "size " + size.to_string() + ": chat.retry accepted")
+    r.settle()
+    let asked = ur_asked_msgs(r.st)
+    ur_must(asked == ["words after", "photo words +1 file"], "size " + size.to_string() + ": retry must upload from kept copy and deliver photo words with its file after trailing text, got " + asked.join(" | "))
+    let unsent : Array[String] = []
+    for m in r.core.local_outbox.queued_messages.values() {
+      if m.state != "sent" {
+        unsent.push(m.text + ":" + m.state)
+      }
+    }
+    ur_must(unsent.length() == 0, "size " + size.to_string() + ": no unsent or failed messages remain after retry, left=" + unsent.join(","))
+    r.core.stop()
+  }
+}
+
+test "upload resilience: sleeping station accepts >=256 KiB pasted upload to wake via Hub while offline station defers" {
+  // 1) Sleeping serverless station (`wait_for_station == false`): Hub wakes it and delivers file + trailing text.
+  for size in [300000, 6000000] {
+    let r = ur_wake()
+    r.pass(1000)
+    ur_must(r.h.pool.station_sleeping("a", "station"), "station starts sleeping")
+    ur_must(r.core.station_down(r.st) && !r.core.local_outbox.wait_for_station(r.st), "sleeping station is down yet wait_for_station is false")
+    let key = r.st + ":c-1"
+    ur_add_pasted(r.core, 1, key, r.st, "f1", size)
+    r.serve()
+    let taken = cs_take(r.core, 2, key, r.st)
+    let _ = r.core.handle_wire(ur_send_line(3, r.st, "photo words", taken))
+    r.pass(120000)
+    ag_send(r.core, 4, "words after")
+    r.pass(60000)
+    let _ = ur_retry_failed(r.core, r.st)
+    r.pass(60000)
+    ur_must(r.asked_wake.length() > 0, "size " + size.to_string() + ": Hub wake requested")
+    ur_must(r.took.contains("msg:photo words +1 file") && r.took.contains("msg:words after"), "size " + size.to_string() + ": both messages delivered after wake, got " + r.took.join(" | "))
+    r.core.stop()
+  }
+
+  // 2) Truly disconnected non-sleeping station (`wait_for_station == true`): upload defers with zero requests.
+  let rt = effect::Runtime::new()
+  let core = ur_core(rt)
+  let st = ch_st("st1")
+  let net = UrStation::new()
+  core.local_outbox.register_station_transport(st, net.transport())
+  core.note_station_link(st, ConnectionState::Disconnected("offline"))
+  let _ = rt.run_ready()
+  ur_must(core.local_outbox.wait_for_station(st), "offline non-sleeping station must wait_for_station")
+  ur_add_sources(core, st + ":c1", st, ["off1"], ur_big_size())
+  let _ = rt.run_ready()
+  ur_must(net.reqs.length() == 0 && core.composer_uploads.sources.get("off1").is_some(), "offline upload must defer immediately without sending parts")
+  core.stop()
+}
+
+test "upload resilience: removing a station clears in_flight_threads first so queued messages are never sent" {
+  for how in ["station off the roster", "workspace dropped"] {
+    for size in [300000, 6000000] {
+      let r = ur_rig("owner")
+      match r.core.commit_cloud_workspace(mt_make_ws(CH_WS, "Core", "owner", ["st1", "st2"]), req_seq=2L) {
+        Ok(_) => ()
+        Err(e) => ur_must(false, "roster failed: " + e)
+      }
+      r.core.note_station_link(r.station, ConnectionState::Connected)
+      let _ = r.rt.run_ready()
+      r.send_with_file(size, "photo words")
+      ag_send(r.core, 4, "words after")
+      let _ = r.rt.run_ready()
+      ur_must(r.st.count("POST", "/uploads/parts?") == 1, "part 0 in flight before removal")
+      if how == "workspace dropped" {
+        match r.core.drop_workspace(CH_WS) { Ok(_) => (); Err(e) => ur_must(false, "drop failed: " + e) }
+      } else {
+        match r.core.commit_cloud_workspace(mt_make_ws(CH_WS, "Core", "owner", ["st2"]), req_seq=3L) { Ok(_) => (); Err(e) => ur_must(false, "roster drop failed: " + e) }
+      }
+      let _ = r.rt.run_ready()
+      r.settle()
+      let _ = r.rt.advance(120000)
+      let asked = ur_asked_msgs(r.st)
+      ur_must(asked.length() == 0, how + ", " + size.to_string() + ": no message may be sent to removed station, got " + asked.join(" | "))
+      match store::get_outbox(r.core.db, r.station, 4) {
+        sql::SqlResult::Ok(None) => ()
+        _ => ur_must(false, how + ", " + size.to_string() + ": outbox row must be gone")
+      }
+      r.core.stop()
+    }
+  }
+}
+
+test "upload resilience: mutation killers for default max_retries, drop_stations eviction, and stale active slot release" {
+  let sz = ur_big_size()
+
+  // 1) Calling station_upload_k with default max_retries (omitted) retries transient err=mesh and succeeds.
+  let rt_def = effect::Runtime::new()
+  let def_headers : Array[Array[(String, String)]] = []
+  let def_out : Array[UploadOut] = []
+  let tr_def = StationTransport::{
+    request_k: fn(_m : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      def_headers.push(headers)
+      if def_headers.length() == 1 {
+        k(effect::Exit::Failed(mesh::MeshError::new("mesh", "dead_pings").to_effect_error()))
+      } else {
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(path, body.length()).to_bytes() }))
+      }
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
+  }
+  station_upload_k(rt_def, tr_def, "def", "k-def", "d.bin", upload_source_of(Bytes::new(sz)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { def_out.push(o) })
+  let _ = rt_def.run_ready()
+  ur_must(def_headers.length() == 1 && header_said(def_headers[0], BULK_LANE_HEADER).is_none(), "default try 0 sent without lane header")
+  let _ = rt_def.advance(UPLOAD_PART_RETRY_DELAY_MS - 1)
+  ur_must(def_headers.length() == 1, "default retry waits UPLOAD_PART_RETRY_DELAY_MS")
+  let _ = rt_def.advance(1)
+  ur_must(def_headers.length() == 2 && header_said(def_headers[1], BULK_LANE_HEADER) == Some("1"), "default retry fires with lane=1")
+  ur_must(def_out.length() == 1 && def_out[0] is UploadOut::Up(_), "default retry succeeds")
+
+  // 2) drop_stations interrupts active bulk fibers, removes queued items, and notifies every waiter with auth_stale.
+  let rt_dr = effect::Runtime::new()
+  let c_dr = ur_core(rt_dr)
+  let s_dr = ch_st("st1")
+  let n_dr = UrSlow::new(rt_dr, 1000, 20000)
+  c_dr.note_station_link(s_dr, ConnectionState::Connected)
+  c_dr.station_upload_writers.set(s_dr, n_dr.writer())
+  let told : Array[String] = []
+  ur_add_sources(c_dr, s_dr + ":c1", s_dr, ["d1", "d2", "d3", "d4"], sz)
+  for id in ["d1", "d2", "d3", "d4"] {
+    match c_dr.composer_uploads.uploads.get(id) {
+      Some(u) => composer_wait(u, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        told.push(id + ":" + (match r { Ok(_) => "up"; Err(e) => e.code }))
+      })
+      None => ur_must(false, "missing " + id)
+    }
+  }
+  let _ = rt_dr.advance(500)
+  let queued_dr = match c_dr.composer_uploads.upload_queue.get(c_dr.upload_slot_key(s_dr)) { Some(q) => q.length(); None => 0 }
+  ur_must(n_dr.began.length() == 2 && queued_dr == 2, "2 active and 2 queued before drop_stations, got began=" + n_dr.began.length().to_string() + " queued=" + queued_dr.to_string())
+  c_dr.composer_uploads.drop_stations([s_dr])
+  let _ = rt_dr.run_ready()
+  ur_must(n_dr.cut == 2, "drop_stations must interrupt both active fibers, cut=" + n_dr.cut.to_string())
+  ur_must(c_dr.composer_uploads.active_slots.length() == 0 && c_dr.composer_uploads.upload_queue.length() == 0, "drop_stations empties active_slots and upload_queue")
+  ur_must(told.length() == 4, "drop_stations must notify all 4 waiters, got " + told.join(","))
+  for item in told {
+    ur_must(item.ends_with(":auth_stale"), "expected auth_stale on drop_stations, got " + item)
+  }
+  c_dr.stop()
+
+  // 3) Stale upload (`!stands()`) releases its slot both when finishing active and when acquired immediately.
+  let rt_st = effect::Runtime::new()
+  let c_st = ur_core(rt_st)
+  let s_st = ch_st("st1")
+  let n_st = UrStation::new()
+  c_st.note_station_link(s_st, ConnectionState::Connected)
+  c_st.local_outbox.register_station_transport(s_st, n_st.transport())
+  let gate_key = c_st.upload_slot_key(s_st)
+  let stale_aborted = [0]
+  c_st.composer_uploads.acquire_part_slot(gate_key, ComposerQueuedUpload::{
+    station: s_st,
+    id: "stale0",
+    turn: 1,
+    stands: fn() -> Bool { false },
+    may_start: fn() -> Bool { true },
+    start: fn(_set_c : (() -> Unit) -> Unit, _rel : () -> Unit) -> Unit { ur_must(false, "stale immediate acquire must not start") },
+    abort: fn(d : Bool) -> Unit { if !d { stale_aborted[0] += 1 } },
+  })
+  ur_must(stale_aborted[0] == 1 && c_st.composer_uploads.active_slots.length() == 0, "stale immediate acquire aborts without holding slot")
+  ur_add_sources(c_st, s_st + ":c1", s_st, ["a1", "a2", "a3"], sz)
+  let _ = rt_st.run_ready()
+  let a1_out : Array[Result[base_codec::Json, protocol::CoreError]] = []
+  match c_st.composer_uploads.uploads.get("a1") {
+    Some(u) => {
+      composer_wait(u, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { a1_out.push(r) })
+      c_st.composer_uploads.uploads.set("a1", ComposerUpload::{ ..u, turn: u.turn + 99 })
+    }
+    None => ur_must(false, "missing a1")
+  }
+  n_st.finish_req(n_st.reqs[0], 200, ur_saved(n_st.reqs[0].path, n_st.reqs[0].body.length()))
+  let _ = rt_st.run_ready()
+  ur_must(a1_out.length() == 1 && (match a1_out[0] { Err(e) => e.code == "auth_stale"; Ok(_) => false }), "stale active a1 resolves auth_stale")
+  ur_must(n_st.reqs.length() == 3 && ur_query_val(n_st.reqs[2].path, "name") == "a3.bin", "stale active a1 releases slot so a3 starts")
+  n_st.finish_req(n_st.reqs[1], 200, ur_saved(n_st.reqs[1].path, n_st.reqs[1].body.length()))
+  n_st.finish_req(n_st.reqs[2], 200, ur_saved(n_st.reqs[2].path, n_st.reqs[2].body.length()))
+  let _ = rt_st.run_ready()
+  ur_must(c_st.composer_uploads.active_slots.length() == 0, "all slots released after a2 and a3 finish")
+  c_st.stop()
+}

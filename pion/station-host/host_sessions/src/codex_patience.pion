@@ -23,6 +23,7 @@ import "parse_codex"
 //   `CODEX_SETTLE_MS` more go by in silence: Codex says `idle` too of a turn it accepted and has not started yet (seen for
 //   1.3 s on 0.179.0), and just before a turn's own `turn/completed`. Any other answer leaves it to `CODEX_SILENT_MS`.
 //   Only until its model speaks here (`unknown`): output is read in order, so an end missed has nothing of its turn after it.
+// - Nothing heard for `CODEX_QUIET_MS` with words waiting to be read: its model is asked anew (codex_quiet.pion).
 // A turn given up on is interrupted, and has `CODEX_START_MS` to end; one a person stops, `CODEX_STOP_MS`. One not heard
 // to end by then leaves its thread unused until it is, and is interrupted once its id comes. With no other turn on it the
 // app-server is ended, and with it that turn, so the station goes on as its failure says (another account, a retry).
@@ -134,10 +135,11 @@ struct CodexWait {
   mut left_at : Int64
   // Its thread's turn before was not heard to end, so it goes on in a new thread.
   mut strayed : Bool
+  quiet : CodexQuiet
 }
 
 fn CodexWait::new(given~ : Int64 = 0L, unknown~ : Bool = false) -> CodexWait {
-  CodexWait::{ wakes: None, given: given, asked: if unknown { given } else { -1L }, heard: given, open: Map::new(), on_person: false, unknown: unknown, still_asked: -1L, looked: false, over_at: -1L, worked: false, auth_retries: 0, auth_first: -1L, net_first: -1L, gave_up: None, left_at: -1L, strayed: false }
+  CodexWait::{ wakes: None, given: given, asked: if unknown { given } else { -1L }, heard: given, open: Map::new(), on_person: false, unknown: unknown, still_asked: -1L, looked: false, over_at: -1L, worked: false, auth_retries: 0, auth_first: -1L, net_first: -1L, gave_up: None, left_at: -1L, strayed: false, quiet: CodexQuiet::new() }
 }
 
 // What the model's stream told is over: that stream was lost, or another item begun (Codex may leave the one before, its
@@ -214,6 +216,7 @@ fn codex_heard(clock : CodexClock, turn : ThreadTurn, method : String, params : 
     w.auth_retries = 0
     w.auth_first = -1L
     w.net_first = -1L
+    w.quiet.tries = 0
     if !w.worked {
       w.worked = true
       let _ = turn.request.input.report(Request::Worked(turn.request.input.key, turn.request.input.turn))
@@ -223,6 +226,7 @@ fn codex_heard(clock : CodexClock, turn : ThreadTurn, method : String, params : 
     w.on_person = match prop(prop(params, "status"), "activeFlags") { Arr(flags) => flags.length() > 0; _ => false }
     return
   }
+  if method == "hook/started" || method == "hook/completed" { w.quiet.hook(method, prop(params, "run")) }
   let item = prop(params, "item")
   let id = field(item, "id")
   if method == "item/completed" {
@@ -248,11 +252,12 @@ fn codex_unconfirmed(clock : CodexClock, turn : ThreadTurn, stopping : Bool, now
 }
 
 // A turn ended with its `turn/start` written and not answered: its words may be at work, so they are never given again.
+// (Not one begun again: its prompt was given before, and what waited is given again as any steer not known to be taken.)
 fn codex_words_out(state : CodexState, turn : ThreadTurn) -> Unit {
   let input = turn.request.input
   for id in state.pending.keys() {
     match state.pending[id] {
-      Started(t) if t.request.input.turn == input.turn => { let _ = input.report(Request::WordsOut(input.key,input.turn)); return }
+      Started(t) if t.request.input.turn == input.turn => { if !t.wait.quiet.begun { let _ = input.report(Request::WordsOut(input.key,input.turn)) }; return }
       _ => ()
     }
   }

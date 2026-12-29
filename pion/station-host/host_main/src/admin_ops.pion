@@ -208,6 +208,7 @@ fn sample_with_refresh(
   egress : Option[host_upkeep::EgressLook],
   start : (HostRefresh) -> Unit,
   info_wait_ms : Int64 = host_upkeep::INFO_WAIT_MS,
+  sensors : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
   match egress {
     Some(e) if e.start_if_due(now) => start(RefreshEgress(e))
@@ -225,7 +226,7 @@ fn sample_with_refresh(
   // negative-caches `null` for `SAMPLE_FRESH_MS` (10 s).
   let info = attach_plane_cpu_busy(cache.await_info(info_step, wait_ms=info_wait_ms), plane_cpu_busy_share(plane_load))
   let gpus = base_codec::json_get(plane_load, "gpus").unwrap_or(base_codec::json_null())
-  host_upkeep::host_sample_attach(info, gpus, match egress { Some(e) => e.now(); None => None })
+  host_upkeep::host_sample_attach(info, gpus, match egress { Some(e) => e.now(); None => None }, sensors=sensors)
 }
 
 // Each refresh a read of the machine asked for, on a thread of its own in `s`, until the door closes `refreshes`.
@@ -258,7 +259,7 @@ fn register_host_routes(w : World, s : Scope, stop : host_runtime::CancelToken, 
       let load = plane.host_load()
       // (never full: one of each kind is under way at a time)
       let start = fn(job : HostRefresh) -> Unit { let _ = refreshes.try_send((job, now)) }
-      let body = sample_with_refresh(now, load, cache, egress, start)
+      let body = sample_with_refresh(now, load, cache, egress, start, sensors=base_codec::json_get(plane.host_info(), "sensors"))
       host_http::Handler::Respond(host_http::Reply::{status:200,body:base_codec::json_stringify(body)})
     }))
   }

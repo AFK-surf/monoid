@@ -313,7 +313,8 @@ test "小屏顶栏：大字号(1.3x)且标题缩短为短标题时自动收起�
   if !(bar_extra_target(bar_ref) == 0.0) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:276") }
   let short_hits = collections::arr_filter(t.words(), fn(w) { w.0 == "短" && w.5 > 0.5 })
   if !(short_hits.length() == 1) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:278") }
-  if chat_title_alpha(t, short_hits[0].2 + short_hits[0].4) < 0.4 { panic("large collapsed title shows the chat underneath") }
+  // (at the foot of its letters as they are drawn: the room its line keeps under them is no part of what is read)
+  if chat_title_alpha(t, title_ink_foot(t, short_hits[0])) < 0.4 { panic("large collapsed title shows the chat underneath") }
   if !(short_hits[0].2 < 50.0) { panic("assertion failed at chat_bar_node_wbtest.mbt:279: expected true") }
   if !(bar_node_audit(t) == []) { panic("assert_eq failed at chat_bar_node_wbtest.mbt:280") }
 }
@@ -961,6 +962,17 @@ fn bar_scrim_of(t : ui::Tester) -> Option[(Double, Double)] {
 fn chat_title_alpha(t : ui::Tester, y : Double) -> Double {
   let (bot, fade) = collections::opt_unwrap(bar_scrim_of(t))
   sf::dclamp((bot - y) / fade, 0.0, 1.0)
+}
+
+///|
+/// How far down the letters of the words `at` (Tester::words' own: x, y, w, h after the words) are drawn.
+fn title_ink_foot(t : ui::Tester, at : (String, Double, Double, Double, Double, Double)) -> Double {
+  let ink = collections::arr_filter(t.glyphs_shown(), fn(g) {
+    let (x, y) = ((g.0 + g.2) / 2.0, (g.1 + g.3) / 2.0)
+    x >= at.1 && x <= at.1 + at.3 && y >= at.2 && y <= at.2 + at.4
+  })
+  if ink.is_empty() { panic("no letters of \{at.0} drawn") }
+  collections::arr_fold(ink, 0.0, fn(foot, g) { sf::dmax(foot, g.3) })
 }
 
 ///|

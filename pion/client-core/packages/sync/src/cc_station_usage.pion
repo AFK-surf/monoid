@@ -380,7 +380,7 @@ struct UsageMemoState {
   corrupt_keys : Map[String, Array[String]]
   usage_tags : Map[String, Option[(String, String)]]
   mut rollup_backfill_failed : Bool
-  mut ws_usage_doc : Option[(Int, Int64, String, UsageDocCached)]
+  mut ws_usage_doc : Option[(store::DbGuard, String, UsageDocCached)]
   summary_cache : Map[String, UsageSummaryKept]
   view_cache : Map[String, UsageViewKept]
 }
@@ -656,7 +656,7 @@ fn UsageMemoState::drop_workspace(self : UsageMemoState, ws : String, stations :
     for k in drop_revs { self.bump_usage_rev(k) }
   }
   match self.ws_usage_doc {
-    Some((_, _, w, _)) if w == ws => self.ws_usage_doc = None
+    Some((_, w, _)) if w == ws => self.ws_usage_doc = None
     _ => ()
   }
   self.summary_cache.remove(ws)

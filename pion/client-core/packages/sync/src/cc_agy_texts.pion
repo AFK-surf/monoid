@@ -108,10 +108,13 @@ fn ClientCore::agy_texts_load(self : ClientCore) -> Unit {
   }
 }
 
-/// `get`: the words of station `station`'s file at `path`, where they are here.
+/// `get`: the words of station `station`'s file at `path`, where they are here (or still queued inline).
 fn ClientCore::agy_text_of(self : ClientCore, station : String, path : String) -> Option[String] {
   self.agy_texts_load()
-  self.agy_texts.texts.get(agy_key(station, path))
+  match self.agy_texts.texts.get(agy_key(station, path)) {
+    Some(s) => Some(s)
+    None => self.local_outbox.inline_text_for_name(station, kept_name(path))
+  }
 }
 
 /// `put`: the words of station `station`'s file at `path` kept (the latest last, `AGY_MEMORY_MOST` at most) and

@@ -1,0 +1,720 @@
+// 1:1 pure-Pion port of station/test/colab-sandbox.test.ts covering keyring sync,
+// ensureCli, acquire/release/workspace/refusal/backoff/queue serialization, reap,
+// controlPathOf, sshTo, and ControlMaster lifecycle & retries.
+
+import "base_codec"
+import "host_shim"
+import "proc"
+import "station_sys"
+
+struct FakeColabState {
+  mut clock : Int64
+  mut seq : Int
+  held : Map[String, (String, String)]
+  calls : Array[(String, Option[String], Array[String])]
+  runs : Array[(String, Array[String], ColabStdio)]
+  sleeps : Array[Int64]
+  masters : Array[String]
+  mut master_alive : Bool
+  limits : Map[String, Int]
+  unavailable : Array[String]
+  server_endpoints : Map[String, Array[String]]
+}
+
+fn cs_new_fake(
+  limits : Array[(String, Int)] = [],
+  unavailable : Array[String] = [],
+  server_endpoints : Array[(String, Array[String])] = [],
+  masters : Array[String] = [],
+) -> FakeColabState {
+  let lim : Map[String, Int] = Map::new()
+  for kv in limits { lim.set(kv.0, kv.1) }
+  let eps : Map[String, Array[String]] = Map::new()
+  for kv in server_endpoints { eps.set(kv.0, kv.1) }
+  FakeColabState::{
+    clock: 1000000L,
+    seq: 0,
+    held: Map::new(),
+    calls: [],
+    runs: [],
+    sleeps: [],
+    masters: masters.copy(),
+    master_alive: false,
+    limits: lim,
+    unavailable: unavailable.copy(),
+    server_endpoints: eps,
+  }
+}
+
+fn cs_arg_after(args : Array[String], flag : String) -> String {
+  for i in 0..<args.length() {
+    if args[i] == flag && i + 1 < args.length() { return args[i + 1] }
+  }
+  ""
+}
+
+fn cs_arg_with_prefix(args : Array[String], prefix : String) -> String {
+  for a in args {
+    if a.starts_with(prefix) { return a.slice(prefix.length(), a.length()) }
+  }
+  ""
+}
+
+fn cs_fake_io(f : FakeColabState, pid : Int = 4242, tmp : String = "") -> ColabIo {
+  let use_tmp = if tmp != "" { tmp } else { station_sys::tmpdir() }
+  let uid = if station_sys::os_name() == "win32" { -1 } else { station_sys::getuid() }
+  ColabIo::{
+    now: fn() -> Int64 { f.clock },
+    sleep: fn(ms : Int64) -> Unit { f.sleeps.push(ms); f.clock += ms },
+    run: fn(cmd : String, args : Array[String], opts : ColabRunOpts) -> ColabProcResult {
+      f.runs.push((cmd, args, opts.stdio))
+      if args.length() >= 2 && args[0] == "-O" && args[1] == "check" {
+        return ColabProcResult::{ status: Some(if f.master_alive { 0 } else { 255 }), stdout: "", stderr: "", error: "", timed_out: false }
+      }
+      if args.length() >= 2 && args[0] == "-O" && args[1] == "exit" {
+        f.master_alive = false
+        return ColabProcResult::{ status: Some(0), stdout: "", stderr: "", error: "", timed_out: false }
+      }
+      if args.length() >= 1 && args[0] == "-M" {
+        let outcome = if f.masters.length() > 0 { f.masters.remove(0) } else { "ok" }
+        if outcome == "ok" {
+          f.master_alive = true
+          let sock = cs_arg_with_prefix(args, "ControlPath=")
+          let _ = station_sys::write_file_mode(sock, Bytes::new(0), 384, false)
+          return ColabProcResult::{ status: Some(0), stdout: "", stderr: "", error: "", timed_out: false }
+        }
+        let err_file = cs_arg_after(args, "-E")
+        let _ = station_sys::write_file_mode(err_file, outcome.to_bytes(), 384, false)
+        return ColabProcResult::{ status: Some(255), stdout: "", stderr: "", error: "", timed_out: false }
+      }
+      ColabProcResult::{ status: Some(255), stdout: "", stderr: "", error: "", timed_out: false }
+    },
+    alive: fn(p : Int) -> Bool { p == pid },
+    colab: fn(account : ColabAccount, vm : Option[String], args : Array[String]) -> Result[ColabCliResult, String] {
+      f.calls.push((account.id, vm, args))
+      if args.length() > 0 && args[0] == "new" {
+        let gpu = cs_arg_after(args, "--gpu")
+        if f.unavailable.contains(gpu) {
+          return Ok(ColabCliResult::{ code: 1, out: "503 Server Error: Service Unavailable" })
+        }
+        let mut mine = 0
+        for k in f.held.keys() {
+          let (a_id, g) = f.held[k]
+          if a_id == account.id && g == gpu { mine += 1 }
+        }
+        let cap = f.limits.get(account.id).unwrap_or(colab_per_account())
+        if mine >= cap {
+          return Ok(ColabCliResult::{ code: 1, out: "[colab] Allocation refused (precondition failed)." })
+        }
+        let vm_name = vm.unwrap_or("")
+        f.held.set(vm_name, (account.id, gpu))
+        return Ok(ColabCliResult::{ code: 0, out: "[colab] Creating session '" + vm_name + "'...\n[colab] Session READY.\n" })
+      }
+      if args.length() > 0 && args[0] == "stop" {
+        let _ = f.held.remove(vm.unwrap_or(""))
+        return Ok(ColabCliResult::{ code: 0, out: "[colab] Session terminated.\n" })
+      }
+      if args.length() > 0 && args[0] == "sessions" {
+        let eps = f.server_endpoints.get(account.id).unwrap_or([])
+        if eps.length() == 0 {
+          return Ok(ColabCliResult::{ code: 0, out: "[colab] No active sessions found on server.\n" })
+        }
+        let lines : Array[String] = []
+        for i in 0..<eps.length() { lines.push("[" + i.to_string() + "] " + eps[i] + " | READY") }
+        return Ok(ColabCliResult::{ code: 0, out: lines.join("\n") + "\n" })
+      }
+      Ok(ColabCliResult::{ code: 1, out: "unknown" })
+    },
+    platform: "linux",
+    uid: uid,
+    pid: pid,
+    tmpdir: use_tmp,
+    random_hex4: fn() -> String {
+      f.seq += 1
+      let n = f.seq
+      let s = n.to_string()
+      let mut pad = ""
+      for _ in 0..<(8 - s.length()) { pad = pad + "0" }
+      pad + s
+    },
+    say: fn(_s : String) -> Unit { () },
+    interrupted: fn() -> Bool { false },
+  }
+}
+
+fn cs_temp_dirs(tag : String) -> (String, String) {
+  let root = station_sys::tmpdir() + "/sf-cs-" + tag + "-" + station_sys::random_hex(4).unwrap_or("abcd")
+  let pool = root + "/pool"
+  let homes = root + "/homes"
+  debug_assert(station_sys::mkdir_p(pool), "mkdir pool")
+  debug_assert(station_sys::mkdir_p(homes), "mkdir homes")
+  (pool, homes)
+}
+
+fn cs_make_accounts(homes : String, ids : Array[String]) -> Array[ColabAccount] {
+  let out : Array[ColabAccount] = []
+  for id in ids {
+    let dir = homes + "/" + id
+    debug_assert(station_sys::mkdir_p(dir), "mkdir home " + id)
+    let auth = dir + "/colab-auth.json"
+    let body = "{\"token\":\"tok-" + id + "\",\"refresh_token\":\"ref-" + id + "\"}"
+    debug_assert(station_sys::write_file_mode(auth, body.to_bytes(), 384, false), "write auth " + id)
+    out.push(ColabAccount::{ id: id, auth_file: auth })
+  }
+  out
+}
+
+fn cs_state(pool : String) -> base_codec::Json {
+  match station_sys::read_file_strict(pool + "/state.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(e) => panic("parse state: " + e) }
+    Err(_) => panic("missing state.json in " + pool)
+  }
+}
+
+fn cs_write_state(pool : String, j : base_codec::Json) -> Unit {
+  debug_assert(station_sys::write_file_mode(pool + "/state.json", base_codec::json_stringify(j).to_bytes(), 420, false), "write state.json")
+}
+
+fn cs_count_calls(f : FakeColabState, verb : String) -> Int {
+  let mut n = 0
+  for c in f.calls {
+    if c.2.length() > 0 && c.2[0] == verb { n += 1 }
+  }
+  n
+}
+
+fn cs_cleanup(pool : String, vms : Array[String] = []) -> Unit {
+  let uid = if station_sys::os_name() == "win32" { -1 } else { station_sys::getuid() }
+  for vm in vms {
+    let _ = station_sys::unlink(colab_control_path_of(pool, vm, uid, station_sys::tmpdir(), "linux"))
+  }
+  remove_tree_if_exists(colab_dirname("linux", pool))
+}
+
+fn cs_must_ok[T](r : Result[T, String], msg : String) -> T {
+  match r { Ok(v) => v; Err(e) => panic(msg + ": " + e) }
+}
+
+fn cs_must_err[T](r : Result[T, String], needle : String) -> Unit {
+  match r {
+    Ok(_) => panic("expected error containing: " + needle)
+    Err(e) => debug_assert(e.contains(needle), "expected '" + needle + "', got: " + e)
+  }
+}
+
+test "colab-sandbox: syncKeyring seeds, skips unchanged, re-syncs on size/mtime, and reports spawn error" (w : World) {
+  station_sys::set_world(w)
+  let (pool, homes) = cs_temp_dirs("keyring")
+  let accts = cs_make_accounts(homes, ["p1"])
+  let acct = accts[0]
+  let seen : Array[(String, Array[String], String, String)] = []
+  let fake_base = cs_new_fake()
+  let mut fail_spawn = false
+  let io = ColabIo::{
+    ..cs_fake_io(fake_base),
+    run: fn(cmd : String, args : Array[String], opts : ColabRunOpts) -> ColabProcResult {
+      if fail_spawn {
+        return ColabProcResult::{ status: None, stdout: "", stderr: "", error: "spawnSync /fake/python ENOENT", timed_out: false }
+      }
+      let mut home = ""
+      let mut backend = ""
+      for kv in opts.env_set {
+        if kv.0 == "HOME" { home = kv.1 }
+        if kv.0 == "PYTHON_KEYRING_BACKEND" { backend = kv.1 }
+      }
+      seen.push((cmd, args, home, backend))
+      ColabProcResult::{ status: Some(0), stdout: "", stderr: "", error: "", timed_out: false }
+    },
+  }
+  debug_assert(cs_must_ok(colab_sync_keyring(pool, acct, io, python="/fake/python"), "seed"), "first sync returns true")
+  debug_assert(seen.length() == 1 && seen[0].0 == "/fake/python" && seen[0].1[2] == acct.auth_file, "invoked python with authFile")
+  debug_assert(seen[0].2 == colab_cli_home_of(pool, "p1", "linux") && seen[0].3 == "keyrings.alt.file.PlaintextKeyring", "HOME and backend")
+  debug_assert(!cs_must_ok(colab_sync_keyring(pool, acct, io, python="/fake/python"), "skip"), "unchanged skips sync")
+  debug_assert(seen.length() == 1, "still 1 run")
+  debug_assert(station_sys::write_file_mode(acct.auth_file, "{\"token\":\"tok-p1-longer\",\"refresh_token\":\"ref-p1\"}".to_bytes(), 384, false), "grow file")
+  debug_assert(cs_must_ok(colab_sync_keyring(pool, acct, io, python="/fake/python"), "resync size"), "size change re-syncs")
+  debug_assert(seen.length() == 2, "2 runs after size change")
+  // Bump mtime without changing size.
+  if station_sys::os_name() != "win32" {
+    let bump = proc::child_spawn(w, ["python3", "-c", "import os,sys,time; t=time.time()+60; os.utime(sys.argv[1],(t,t))", acct.auth_file], proc::spawn_options())
+    match bump {
+      Ok(c) => { let _ = proc::child_wait(w, c); proc::child_close(w, c) }
+      Err(e) => panic("bump mtime: " + e.to_string())
+    }
+    debug_assert(cs_must_ok(colab_sync_keyring(pool, acct, io, python="/fake/python"), "resync mtime"), "mtime change re-syncs")
+    debug_assert(seen.length() == 3, "3 runs after mtime change")
+  }
+  fail_spawn = true
+  debug_assert(station_sys::write_file_mode(acct.auth_file, "{\"token\":\"tok-err\",\"refresh_token\":\"r\"}".to_bytes(), 384, false), "change file")
+  cs_must_err(colab_sync_keyring(pool, acct, io, python="/fake/python"), "failed to sync Colab keyring for p1: spawnSync /fake/python ENOENT")
+  cs_cleanup(pool)
+}
+
+test "colab-sandbox: ensureCli pins 0.8.1, probes python3.14, skips healthy, rebuilds outdated/dangling, fails cleanly" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(colab_cli() == "google-colab-cli==0.8.1", "CLI pinned")
+  debug_assert(colab_python_candidates()[0] == "python3.14", "python3.14 first")
+  let (pool, _) = cs_temp_dirs("cli")
+  let bin_dir = pool + "/venv/bin"
+  let calls : Array[(String, Array[String])] = []
+  let mut check_status = 0
+  let mut deny_all = false
+  let fake = cs_new_fake()
+  let io = ColabIo::{
+    ..cs_fake_io(fake),
+    run: fn(cmd : String, args : Array[String], _opts : ColabRunOpts) -> ColabProcResult {
+      calls.push((cmd, args))
+      if deny_all { return ColabProcResult::{ status: Some(1), stdout: "", stderr: "", error: "", timed_out: false } }
+      if cmd == bin_dir + "/python" && args.length() > 0 && args[0] == "-c" {
+        return ColabProcResult::{ status: Some(check_status), stdout: "", stderr: "", error: "", timed_out: false }
+      }
+      if cmd == "python3.14" && args.length() > 0 && args[0] == "-c" {
+        return ColabProcResult::{ status: Some(0), stdout: "", stderr: "", error: "", timed_out: false }
+      }
+      if cmd == "python3.14" && args.length() >= 2 && args[0] == "-m" && args[1] == "venv" {
+        debug_assert(station_sys::mkdir_p(bin_dir), "mkdir venv bin")
+        debug_assert(station_sys::write_file_mode(bin_dir + "/python", Bytes::new(0), 493, false), "touch python")
+        return ColabProcResult::{ status: Some(0), stdout: "", stderr: "", error: "", timed_out: false }
+      }
+      if cmd == bin_dir + "/pip" && args.length() > 0 && args[0] == "install" {
+        debug_assert(station_sys::write_file_mode(bin_dir + "/colab", Bytes::new(0), 493, false), "touch colab")
+        return ColabProcResult::{ status: Some(0), stdout: "", stderr: "", error: "", timed_out: false }
+      }
+      ColabProcResult::{ status: Some(1), stdout: "", stderr: "", error: "", timed_out: false }
+    },
+  }
+  debug_assert(cs_must_ok(colab_ensure_cli(pool, io), "fresh install"), "fresh installs")
+  debug_assert(station_sys::lstat_raw(pool + "/venv.lock").is_none(), "venv.lock released")
+  calls.clear()
+  debug_assert(!cs_must_ok(colab_ensure_cli(pool, io), "healthy"), "healthy skips")
+  debug_assert(calls.length() == 1 && calls[0].0 == bin_dir + "/python", "healthy checks version once")
+  calls.clear()
+  check_status = 1
+  debug_assert(cs_must_ok(colab_ensure_cli(pool, io), "outdated"), "outdated rebuilds")
+  let mut saw_pip = false
+  for c in calls { if c.0 == bin_dir + "/pip" && c.1.contains(colab_cli()) && c.1.contains("keyrings.alt") { saw_pip = true } }
+  debug_assert(saw_pip, "pip installed pinned CLI + keyrings.alt")
+  calls.clear()
+  check_status = 0
+  let _ = station_sys::unlink(bin_dir + "/python")
+  let _ = station_sys::symlink(pool + "/missing-python", bin_dir + "/python")
+  debug_assert(cs_must_ok(colab_ensure_cli(pool, io), "dangling"), "dangling symlink rebuilds")
+  debug_assert(station_sys::lstat_raw(pool + "/venv.lock").is_none(), "venv.lock released after dangling")
+  check_status = 1
+  deny_all = true
+  cs_must_err(colab_ensure_cli(pool, io, pythons=["python3.14"]), "Python 3.10 or newer")
+  debug_assert(station_sys::lstat_raw(pool + "/venv.lock").is_none(), "venv.lock released on error")
+  cs_cleanup(pool)
+}
+
+test "colab-sandbox: acquire handles no account, warm reuse, workspace tracking, fewest-held + 412, cap wait, and 503" (w : World) {
+  station_sys::set_world(w)
+  let (pool, homes) = cs_temp_dirs("acquire")
+  let f0 = cs_new_fake()
+  let io0 = cs_fake_io(f0)
+  cs_must_err(colab_acquire(pool, "G4", "s1", [], io0), "Google Colab")
+
+  // Warm reuse & separate chat VM.
+  let accts = cs_make_accounts(homes, ["a"])
+  let first = cs_must_ok(colab_acquire(pool, "G4", "s1", accts, io0, ws="ws-a"), "first")
+  debug_assert(first.account == "a", "account a")
+  debug_assert(field(prop(prop(cs_state(pool), "vms"), first.vm), "ws") == "ws-a", "ws-a written")
+  colab_release(pool, first.vm, io0)
+  let again = cs_must_ok(colab_acquire(pool, "G4", "s1", accts, io0, ws="ws-b"), "again")
+  debug_assert(again.vm == first.vm && again.reused, "warm reused")
+  debug_assert(field(prop(prop(cs_state(pool), "vms"), first.vm), "ws") == "ws-b", "ws-b updated")
+  debug_assert(!again.node_ready, "nodeReady unset initially")
+  colab_mark_node_ready(pool, first.vm, io0)
+  colab_release(pool, first.vm, io0)
+  let marked = cs_must_ok(colab_acquire(pool, "G4", "s3", accts, io0), "marked")
+  debug_assert(marked.vm == first.vm && marked.node_ready && field(prop(prop(cs_state(pool), "vms"), first.vm), "ws") == "", "nodeReady kept and ws cleared")
+  let other = cs_must_ok(colab_acquire(pool, "G4", "s2", accts, io0), "other")
+  debug_assert(other.vm != first.vm, "held VM not stolen")
+  debug_assert(cs_count_calls(f0, "new") == 2, "2 new VMs")
+  cs_cleanup(pool)
+
+  // Fewest-held + unsorted input sorted + 412 refusal.
+  let (pool2, homes2) = cs_temp_dirs("fewest")
+  let accts2 = cs_make_accounts(homes2, ["b", "a"])
+  let f2 = cs_new_fake(limits=[("a", 1)])
+  let io2 = cs_fake_io(f2)
+  let v1 = cs_must_ok(colab_acquire(pool2, "G4", "s1", accts2, io2), "v1")
+  let v2 = cs_must_ok(colab_acquire(pool2, "G4", "s2", accts2, io2), "v2")
+  let v3 = cs_must_ok(colab_acquire(pool2, "G4", "s3", accts2, io2), "v3")
+  debug_assert(v1.account == "a" && v2.account == "b" && v3.account == "b", "order a, b, b")
+  debug_assert(colab_json_i64(prop(prop(cs_state(pool2), "refused"), "a:G4")) > 0L, "refused recorded")
+  cs_cleanup(pool2)
+
+  // Per-account 3 VM/GPU cap waits and cleans queue.
+  let (pool3, homes3) = cs_temp_dirs("cap")
+  let accts3 = cs_make_accounts(homes3, ["a"])
+  let f3 = cs_new_fake()
+  let io3 = cs_fake_io(f3)
+  for i in 0..<colab_per_account() { let _ = cs_must_ok(colab_acquire(pool3, "G4", "s" + i.to_string(), accts3, io3), "cap") }
+  cs_must_err(colab_acquire(pool3, "G4", "s-wait", accts3, io3, wait_ms=600000L), "no G4 VM came free in 10 minutes")
+  debug_assert(values(prop(cs_state(pool3), "queue")).length() == 0, "queue cleared")
+  cs_cleanup(pool3)
+
+  // 503 backoff.
+  let (pool4, homes4) = cs_temp_dirs("503")
+  let accts4 = cs_make_accounts(homes4, ["a"])
+  let f4 = cs_new_fake(unavailable=["H100"])
+  let io4 = cs_fake_io(f4)
+  cs_must_err(colab_acquire(pool4, "H100", "s1", accts4, io4, wait_ms=colab_refused_ms() * 3L), "no H100 VM came free")
+  let tries = cs_count_calls(f4, "new")
+  debug_assert(tries >= 3 && tries <= 4, "503 tries=" + tries.to_string())
+  cs_cleanup(pool4)
+}
+
+test "colab-sandbox: reap idle/held/gone, missing creds, stop failures, dead-starting, and closes master" (w : World) {
+  station_sys::set_world(w)
+  let (pool, homes) = cs_temp_dirs("reap")
+  let accts = cs_make_accounts(homes, ["a"])
+  let f = cs_new_fake(server_endpoints=[("a", [])])
+  let io = cs_fake_io(f)
+  let held = cs_must_ok(colab_acquire(pool, "G4", "s1", accts, io), "held")
+  let free = cs_must_ok(colab_acquire(pool, "G4", "s2", accts, io), "free")
+  let sock = match cs_must_ok(colab_ensure_control_master(pool, free.vm, "a", io), "master") { Some(s) => s; None => panic("sock") }
+  colab_release(pool, free.vm, io)
+  let gone = cs_must_ok(colab_acquire(pool, "L4", "s3", accts, io), "gone")
+  debug_assert(station_sys::mkdir_p(pool + "/vms"), "mkdir vms")
+  debug_assert(station_sys::write_file_mode(pool + "/vms/" + gone.vm + ".json", ("{\"" + gone.vm + "\":{\"endpoint\":\"m-gone\"}}").to_bytes(), 384, false), "write gone vm")
+  colab_release(pool, gone.vm, io)
+  f.clock += colab_keep_warm_ms() - 1L
+  debug_assert(cs_must_ok(colab_reap(pool, accts, io), "before warm").length() == 0, "before KEEP_WARM_MS")
+  debug_assert(base_codec::json_get(prop(cs_state(pool), "vms"), gone.vm).is_none(), "gone forgotten")
+  f.clock += 2L
+  f.runs.clear()
+  let stopped = cs_must_ok(colab_reap(pool, accts, io), "after warm")
+  debug_assert(stopped.length() == 1 && stopped[0] == free.vm, "free stopped")
+  debug_assert(f.runs.length() == 1 && f.runs[0].1.length() >= 4 && f.runs[0].1[0] == "-O" && f.runs[0].1[1] == "exit" && f.runs[0].1[3] == sock, "master closed")
+  debug_assert(station_sys::lstat_raw(sock).is_none(), "sock removed")
+  debug_assert(base_codec::json_get(prop(cs_state(pool), "vms"), held.vm).is_some(), "held kept")
+  cs_cleanup(pool, [held.vm, free.vm, gone.vm])
+
+  // Missing creds retain idle VM; restored creds stop it.
+  let (pool2, homes2) = cs_temp_dirs("reap-creds")
+  let accts2 = cs_make_accounts(homes2, ["a"])
+  let f2 = cs_new_fake(server_endpoints=[("a", [])])
+  let io2 = cs_fake_io(f2)
+  let v = cs_must_ok(colab_acquire(pool2, "G4", "s-mc", accts2, io2), "v")
+  let vp = pool2 + "/vms/" + v.vm + ".json"
+  debug_assert(station_sys::mkdir_p(pool2 + "/vms"), "mkdir vms2")
+  debug_assert(station_sys::write_file_mode(vp, ("{\"" + v.vm + "\":{\"endpoint\":\"m-1\"}}").to_bytes(), 384, false), "write vp")
+  colab_release(pool2, v.vm, io2)
+  f2.clock += colab_keep_warm_ms() + 10L
+  debug_assert(cs_must_ok(colab_reap(pool2, [], io2), "missing creds").length() == 0, "missing creds reap 0")
+  debug_assert(station_sys::stat_raw(vp).is_some() && field(prop(prop(cs_state(pool2), "vms"), v.vm), "state") == "ready", "retained ready")
+  debug_assert(cs_must_ok(colab_reap(pool2, accts2, io2), "restored creds").length() == 1, "restored creds reap 1")
+  debug_assert(station_sys::stat_raw(vp).is_none(), "vp removed")
+  cs_cleanup(pool2)
+
+  // Non-zero stop restores ready state and returns Err; retry stops.
+  let (pool3, homes3) = cs_temp_dirs("reap-fail")
+  let accts3 = cs_make_accounts(homes3, ["a"])
+  let f3 = cs_new_fake(server_endpoints=[("a", ["m-retry"])])
+  let mut fail_stop = true
+  let base_io3 = cs_fake_io(f3)
+  let io3 = ColabIo::{
+    ..base_io3,
+    colab: fn(a, vm, args) {
+      if args.length() > 0 && args[0] == "stop" && fail_stop {
+        return Ok(ColabCliResult::{ code: 1, out: "DNS lookup failed" })
+      }
+      (base_io3.colab)(a, vm, args)
+    },
+  }
+  let v3 = cs_must_ok(colab_acquire(pool3, "G4", "s-sf", accts3, io3), "v3")
+  let vp3 = pool3 + "/vms/" + v3.vm + ".json"
+  debug_assert(station_sys::mkdir_p(pool3 + "/vms"), "mkdir vms3")
+  debug_assert(station_sys::write_file_mode(vp3, ("{\"" + v3.vm + "\":{\"endpoint\":\"m-retry\"}}").to_bytes(), 384, false), "write vp3")
+  colab_release(pool3, v3.vm, io3)
+  f3.clock += colab_keep_warm_ms() + 10L
+  cs_must_err(colab_reap(pool3, accts3, io3), "DNS lookup failed")
+  debug_assert(field(prop(prop(cs_state(pool3), "vms"), v3.vm), "state") == "ready", "restored ready")
+  fail_stop = false
+  debug_assert(cs_must_ok(colab_reap(pool3, accts3, io3), "retry").length() == 1, "retry stops")
+  cs_cleanup(pool3)
+
+  // Dead-starting with/without vm file and with missing creds.
+  let (pool4, homes4) = cs_temp_dirs("reap-dead")
+  let accts4 = cs_make_accounts(homes4, ["a"])
+  let f4 = cs_new_fake(server_endpoints=[("a", [])])
+  let io4 = cs_fake_io(f4)
+  debug_assert(station_sys::mkdir_p(pool4 + "/vms"), "mkdir vms4")
+  let dead_obj = base_codec::json_obj([
+    ("account", base_codec::json_str("a")), ("gpu", base_codec::json_str("G4")),
+    ("state", base_codec::json_str("starting")), ("holder", base_codec::json_int(99999999)),
+    ("chat", base_codec::json_str("s-d")), ("used", base_codec::json_int(1)),
+  ])
+  debug_assert(station_sys::write_file_mode(pool4 + "/vms/g4-dead0001.json", "{\"g4-dead0001\":{\"endpoint\":\"m-1\"}}".to_bytes(), 384, false), "write dead1")
+  cs_write_state(pool4, base_codec::json_obj([("vms", base_codec::json_obj([("g4-dead0001", dead_obj), ("g4-dead0002", dead_obj)]))]))
+  debug_assert(cs_must_ok(colab_reap(pool4, [], io4), "dead missing creds").length() == 0, "dead1 retained without creds")
+  debug_assert(base_codec::json_get(prop(cs_state(pool4), "vms"), "g4-dead0001").is_some(), "dead1 kept")
+  debug_assert(base_codec::json_get(prop(cs_state(pool4), "vms"), "g4-dead0002").is_none(), "dead2 forgotten")
+  let dead_stopped = cs_must_ok(colab_reap(pool4, accts4, io4), "dead stopped")
+  debug_assert(dead_stopped.length() == 1 && dead_stopped[0] == "g4-dead0001", "dead1 stopped once creds return")
+  debug_assert(station_sys::stat_raw(pool4 + "/vms/g4-dead0001.json").is_none(), "dead1 file removed")
+  cs_cleanup(pool4)
+}
+
+test "colab-sandbox: controlPathOf, sshTo, ControlMaster reuse, and transient retry rules" (w : World) {
+  station_sys::set_world(w)
+  let (pool, _) = cs_temp_dirs("mux")
+  let mut pad = ""
+  for _ in 0..<160 { pad = pad + "x" }
+  let sock_long = colab_control_path_of(pool + "/" + pad, "a100-12345678", 1000, station_sys::tmpdir(), "linux")
+  debug_assert(sock_long.to_bytes().length() < 90 && sock_long.ends_with("-a100-12345678.sock"), "short sock: " + sock_long)
+  let sock_other = colab_control_path_of(pool + "/other", "a100-12345678", 1000, station_sys::tmpdir(), "linux")
+  debug_assert(sock_other != sock_long && colab_dirname("linux", sock_other) == colab_dirname("linux", sock_long), "differs by pool, same dir")
+
+  let sock = colab_control_path_of(pool, "g4-11111111", if station_sys::os_name() == "win32" { -1 } else { station_sys::getuid() }, station_sys::tmpdir(), "linux")
+  let shared = colab_ssh_to(pool, "g4-11111111", "a", Some(sock), "linux")
+  debug_assert(shared.contains("ControlMaster=no") && shared.contains("ControlPath=" + sock), "shared mux opts")
+  let mut has_proxy = false
+  for a in shared { if a.starts_with("ProxyCommand=") && a.contains("'--proxy-mode'") { has_proxy = true } }
+  debug_assert(has_proxy, "ProxyCommand kept")
+  let alone = colab_ssh_to(pool, "g4-11111111", "a", None, "linux")
+  let mut any_ctrl = false
+  for a in alone { if a.starts_with("Control") { any_ctrl = true } }
+  debug_assert(!any_ctrl && alone[alone.length() - 1] == "root@colab-runtime", "alone ssh opts")
+
+  // Windows returns None without spawning.
+  let fw = cs_new_fake()
+  let win_io = ColabIo::{ ..cs_fake_io(fw), platform: "win32" }
+  debug_assert(cs_must_ok(colab_ensure_control_master(pool, "g4-11111111", "a", win_io), "win32").is_none() && fw.runs.length() == 0, "win32 skips master")
+
+  // Master started once with Ignored stdio, reused while alive, restarted if gone.
+  let fm = cs_new_fake()
+  let iom = cs_fake_io(fm)
+  debug_assert(cs_must_ok(colab_ensure_control_master(pool, "g4-11111111", "a", iom), "start") == Some(sock), "started sock")
+  let mut err_file = ""
+  let mut proxy_arg = ""
+  for a in fm.runs[0].1 {
+    if a.starts_with("ProxyCommand=") { proxy_arg = a }
+  }
+  err_file = cs_arg_after(fm.runs[0].1, "-E")
+  debug_assert(fm.runs[0].2 is ColabStdio::Ignored && fm.runs[0].1.contains("ControlPersist=240") && proxy_arg.ends_with(" 2>>'" + err_file + "'"), "stdio/persist/stderr")
+  debug_assert(station_sys::lstat_raw(err_file).is_none(), "errFile removed")
+  fm.runs.clear()
+  debug_assert(cs_must_ok(colab_ensure_control_master(pool, "g4-11111111", "a", iom), "reuse") == Some(sock), "reused")
+  debug_assert(fm.runs.length() == 1 && fm.runs[0].1[0] == "-O" && fm.runs[0].1[1] == "check", "only -O check")
+  fm.master_alive = false
+  fm.runs.clear()
+  debug_assert(cs_must_ok(colab_ensure_control_master(pool, "g4-11111111", "a", iom), "restart") == Some(sock), "restarted")
+  debug_assert(fm.runs[0].1[0] == "-M" || fm.runs[1].1[0] == "-M", "re-started with -M")
+  let _ = station_sys::unlink(sock)
+
+  // Retry rules: 429 + kex -> ok; 3x 429 -> err; TLS EOF -> ok; Permission denied / HTTP 403 -> immediate err.
+  let fine = cs_new_fake(masters=["[colab] 429 Too Many Requests", "kex_exchange_identification: Connection closed by remote host", "ok"])
+  debug_assert(cs_must_ok(colab_ensure_control_master(pool, "g4-11111111", "a", cs_fake_io(fine)), "fine").is_some(), "429 recovered")
+  debug_assert(fine.sleeps.length() == 2 && fine.sleeps[0] == 2000L && fine.sleeps[1] == 5000L, "MUX_RETRY_MS used")
+  let _ = station_sys::unlink(sock)
+
+  let lim = cs_new_fake(masters=["429 Too Many Requests", "429 Too Many Requests", "429 Too Many Requests", "ok"])
+  cs_must_err(colab_ensure_control_master(pool, "g4-11111111", "a", cs_fake_io(lim)), "tried 3 times): 429 Too Many Requests")
+
+  let tls = cs_new_fake(masters=["[colab] WebSocket connection failed: [SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol", "ok"])
+  debug_assert(cs_must_ok(colab_ensure_control_master(pool, "g4-11111111", "a", cs_fake_io(tls)), "tls").is_some() && tls.sleeps.length() == 1, "TLS EOF retried once")
+  let _ = station_sys::unlink(sock)
+
+  let denied = cs_new_fake(masters=["root@colab-runtime: Permission denied (publickey)."])
+  cs_must_err(colab_ensure_control_master(pool, "g4-11111111", "a", cs_fake_io(denied)), "tried 1 times): root@colab-runtime: Permission denied")
+  debug_assert(denied.sleeps.length() == 0, "denied no retry")
+
+  let forbidden = cs_new_fake(masters=["[colab] WebSocket connection failed: server rejected WebSocket connection: HTTP 403"])
+  cs_must_err(colab_ensure_control_master(pool, "g4-11111111", "a", cs_fake_io(forbidden)), "HTTP 403")
+  debug_assert(forbidden.sleeps.length() == 0, "403 no retry")
+  cs_cleanup(pool, ["g4-11111111"])
+}
+
+test "colab-sandbox: entitlement 60m, 412 exponential backoff + reset, late cooldown, and queue serialization" (w : World) {
+  station_sys::set_world(w)
+  // 1. Entitlement rejection -> 60m cooldown.
+  let (pool1, homes1) = cs_temp_dirs("ent")
+  let accts1 = cs_make_accounts(homes1, ["a", "b"])
+  let f1 = cs_new_fake()
+  let start1 = f1.clock
+  let io1 = ColabIo::{
+    ..cs_fake_io(f1),
+    colab: fn(acct, vm, args) {
+      f1.calls.push((acct.id, vm, args))
+      Ok(ColabCliResult::{ code: 1, out: "Backend rejected accelerator 'L4'. You may not have quota or entitlement for this GPU." })
+    },
+  }
+  cs_must_err(colab_acquire(pool1, "L4", "s1", accts1, io1, wait_ms=colab_wait_ms()), "no L4 VM came free")
+  debug_assert(cs_count_calls(f1, "new") == 2, "1 attempt per account")
+  debug_assert(colab_json_i64(prop(prop(cs_state(pool1), "refused"), "a:L4")) == start1 + colab_no_entitlement_ms(), "a:L4 60m")
+  debug_assert(colab_json_i64(prop(prop(cs_state(pool1), "refused"), "b:L4")) == start1 + colab_no_entitlement_ms(), "b:L4 60m")
+  cs_cleanup(pool1)
+
+  // 2. 412 exponential ladder to 30m, warm reuse during cooldown, reset on success.
+  let (pool2, homes2) = cs_temp_dirs("exp412")
+  let accts2 = cs_make_accounts(homes2, ["a"])
+  let f2 = cs_new_fake(limits=[("a", 0)])
+  cs_write_state(pool2, base_codec::json_obj([("vms", base_codec::json_obj([])), ("queue", base_codec::json_arr([])), ("refused", base_codec::json_obj([]))]))
+  let times : Array[Int64] = []
+  let base2 = cs_fake_io(f2)
+  let io2 = ColabIo::{
+    ..base2,
+    colab: fn(acct, vm, args) {
+      if args.length() > 0 && args[0] == "new" { times.push(f2.clock) }
+      (base2.colab)(acct, vm, args)
+    },
+  }
+  cs_must_err(colab_acquire(pool2, "G4", "s1", accts2, io2, wait_ms=95L * 60000L), "no G4 VM came free")
+  let want_gaps = [colab_refused_ms(), colab_refused_ms() * 2L, colab_refused_ms() * 4L, colab_refused_ms() * 8L, colab_refused_ms() * 16L, colab_refused_max_ms(), colab_refused_max_ms()]
+  debug_assert(times.length() == want_gaps.length() + 1, "attempt count=" + times.length().to_string())
+  for i in 0..<want_gaps.length() {
+    debug_assert(times[i + 1] - times[i] == want_gaps[i], "gap " + i.to_string())
+  }
+  debug_assert(colab_json_i64(prop(prop(cs_state(pool2), "refusedStreak"), "a:G4")) == 8L, "streak=8")
+  let st_warm = colab_state_from_json(cs_state(pool2))
+  base_codec::json_obj_set(st_warm.vms, "g4-warm0001", base_codec::json_obj([
+    ("account", base_codec::json_str("a")), ("gpu", base_codec::json_str("G4")),
+    ("state", base_codec::json_str("ready")), ("holder", base_codec::json_null()),
+    ("chat", base_codec::json_str("s1")), ("ws", base_codec::json_str("")), ("used", base_codec::json_int64(f2.clock)),
+  ]))
+  cs_write_state(pool2, st_warm.to_json())
+  let reused = cs_must_ok(colab_acquire(pool2, "G4", "s1", accts2, io2), "warm during cooldown")
+  debug_assert(reused.vm == "g4-warm0001" && reused.reused, "warm reused during cooldown")
+  f2.clock += colab_refused_max_ms() + 1000L
+  let ok_io2 = ColabIo::{
+    ..base2,
+    colab: fn(acct, vm, args) {
+      f2.calls.push((acct.id, vm, args))
+      Ok(ColabCliResult::{ code: 0, out: "[colab] Session READY.\n" })
+    },
+  }
+  let _ = cs_must_ok(colab_acquire(pool2, "G4", "s2", accts2, ok_io2), "reset")
+  debug_assert(base_codec::json_get(prop(cs_state(pool2), "refused"), "a:G4").is_none(), "refused cleared")
+  debug_assert(base_codec::json_get(prop(cs_state(pool2), "refusedStreak"), "a:G4").is_none(), "streak cleared")
+  let before = f2.clock
+  let fail_io2 = ColabIo::{
+    ..base2,
+    colab: fn(acct, vm, args) {
+      f2.calls.push((acct.id, vm, args))
+      Ok(ColabCliResult::{ code: 1, out: "[colab] Allocation refused (precondition failed)." })
+    },
+  }
+  cs_must_err(colab_acquire(pool2, "G4", "s3", accts2, fail_io2, wait_ms=5000L), "no G4 VM came free")
+  debug_assert(colab_json_i64(prop(prop(cs_state(pool2), "refusedStreak"), "a:G4")) == 1L, "streak reset to 1")
+  debug_assert(colab_json_i64(prop(prop(cs_state(pool2), "refused"), "a:G4")) == before + colab_refused_ms(), "cooldown reset to 1m")
+  cs_cleanup(pool2)
+
+  // 3. Late shorter cooldown does not overwrite longer one.
+  let (pool3, homes3) = cs_temp_dirs("late")
+  let accts3 = cs_make_accounts(homes3, ["a"])
+  let f3 = cs_new_fake()
+  let longer = f3.clock + colab_no_entitlement_ms()
+  let io3 = ColabIo::{
+    ..cs_fake_io(f3),
+    colab: fn(_a, _vm, _args) {
+      let st = colab_state_from_json(cs_state(pool3))
+      base_codec::json_obj_set(st.refused, "a:G4", base_codec::json_int64(longer))
+      cs_write_state(pool3, st.to_json())
+      Ok(ColabCliResult::{ code: 1, out: "transient unknown error" })
+    },
+  }
+  cs_must_err(colab_acquire(pool3, "G4", "s1", accts3, io3, wait_ms=10000L), "no G4 VM came free")
+  debug_assert(colab_json_i64(prop(prop(cs_state(pool3), "refused"), "a:G4")) == longer, "longer cooldown kept")
+  cs_cleanup(pool3)
+
+  // 4. Queue serialization without blocking warm reuse + self starting ticket.
+  let (pool4, homes4) = cs_temp_dirs("qser")
+  let accts4 = cs_make_accounts(homes4, ["a", "b"])
+  let other_pid = 4242 + 12345
+  let f4 = cs_new_fake()
+  let base4 = cs_fake_io(f4)
+  let io4 = ColabIo::{ ..base4, alive: fn(p : Int) -> Bool { p == 4242 || p == other_pid } }
+  cs_write_state(pool4, base_codec::json_obj([
+    ("vms", base_codec::json_obj([])),
+    ("queue", base_codec::json_arr([base_codec::json_obj([("ticket", base_codec::json_str("other-1")), ("gpu", base_codec::json_str("G4")), ("pid", base_codec::json_int(other_pid)), ("starting", base_codec::json_bool(true))])])),
+    ("refused", base_codec::json_obj([])), ("refusedStreak", base_codec::json_obj([])),
+  ]))
+  cs_must_err(colab_acquire(pool4, "G4", "s2", accts4, io4, wait_ms=10000L), "no G4 VM came free")
+  debug_assert(cs_count_calls(f4, "new") == 0, "blocked by live starting ticket")
+
+  cs_write_state(pool4, base_codec::json_obj([
+    ("vms", base_codec::json_obj([("g4-inprog", base_codec::json_obj([("account", base_codec::json_str("a")), ("gpu", base_codec::json_str("G4")), ("state", base_codec::json_str("starting")), ("holder", base_codec::json_int(other_pid)), ("chat", base_codec::json_str("s1")), ("ws", base_codec::json_str("")), ("used", base_codec::json_int64(f4.clock)), ("started", base_codec::json_int64(f4.clock))]))])),
+    ("queue", base_codec::json_arr([])), ("refused", base_codec::json_obj([])), ("refusedStreak", base_codec::json_obj([])),
+  ]))
+  cs_must_err(colab_acquire(pool4, "G4", "s2", accts4, io4, wait_ms=10000L), "no G4 VM came free")
+  debug_assert(cs_count_calls(f4, "new") == 0, "blocked by live starting VM")
+
+  cs_write_state(pool4, base_codec::json_obj([
+    ("vms", base_codec::json_obj([("g4-busy", base_codec::json_obj([("account", base_codec::json_str("a")), ("gpu", base_codec::json_str("G4")), ("state", base_codec::json_str("ready")), ("holder", base_codec::json_int(other_pid)), ("chat", base_codec::json_str("s0")), ("ws", base_codec::json_str("")), ("used", base_codec::json_int64(f4.clock))]))])),
+    ("queue", base_codec::json_arr([base_codec::json_obj([("ticket", base_codec::json_str("other-1")), ("gpu", base_codec::json_str("G4")), ("pid", base_codec::json_int(other_pid)), ("starting", base_codec::json_bool(true))])])),
+    ("refused", base_codec::json_obj([])), ("refusedStreak", base_codec::json_obj([])),
+  ]))
+  let mut slept = 0
+  let io4_warm = ColabIo::{
+    ..io4,
+    sleep: fn(ms : Int64) -> Unit {
+      f4.sleeps.push(ms)
+      f4.clock += ms
+      slept += 1
+      if slept == 2 {
+        let st = colab_state_from_json(cs_state(pool4))
+        colab_vm_update(st, "g4-busy", fn(fs) { base_codec::json_obj_set(fs, "holder", base_codec::json_null()) })
+        cs_write_state(pool4, st.to_json())
+      }
+    },
+  }
+  let warm_mid = cs_must_ok(colab_acquire(pool4, "G4", "s2", accts4, io4_warm, wait_ms=30000L), "warm mid wait")
+  debug_assert(warm_mid.vm == "g4-busy" && warm_mid.reused && cs_count_calls(f4, "new") == 0, "reused while other starting")
+
+  cs_write_state(pool4, base_codec::json_obj([("vms", base_codec::json_obj([])), ("queue", base_codec::json_arr([])), ("refused", base_codec::json_obj([])), ("refusedStreak", base_codec::json_obj([]))]))
+  let mut saw_self = false
+  let io4_self = ColabIo::{
+    ..io4,
+    colab: fn(a, vm, args) {
+      if args.length() > 0 && args[0] == "new" {
+        let qs = values(prop(cs_state(pool4), "queue"))
+        saw_self = qs.length() == 1 && colab_json_i64(prop(qs[0], "pid")) == 4242L && colab_json_bool_of(prop(qs[0], "starting"))
+      }
+      (io4.colab)(a, vm, args)
+    },
+  }
+  let _ = cs_must_ok(colab_acquire(pool4, "G4", "s3", accts4, io4_self), "self starting")
+  debug_assert(saw_self && values(prop(cs_state(pool4), "queue")).length() == 0, "self ticket marked starting then cleared")
+  cs_cleanup(pool4)
+}
+
+test "colab-sandbox: fatal keyring Err fails fast without retrying and reap surfaces Err" (w : World) {
+  station_sys::set_world(w)
+  let (pool, homes) = cs_temp_dirs("fatal")
+  let accts = cs_make_accounts(homes, ["a"])
+  let f = cs_new_fake()
+  let mut calls = 0
+  let io = ColabIo::{
+    ..cs_fake_io(f),
+    colab: fn(_a, _vm, _args) {
+      calls += 1
+      Err("failed to sync Colab keyring for a: bad token")
+    },
+  }
+  cs_must_err(colab_acquire(pool, "G4", "s1", accts, io, wait_ms=colab_wait_ms()), "failed to sync Colab keyring for a")
+  debug_assert(calls == 1 && f.sleeps.length() == 0, "must not retry or sleep on fatal Err")
+  debug_assert(values(prop(cs_state(pool), "vms")).length() == 0, "vm reservation removed")
+  debug_assert(values(prop(cs_state(pool), "queue")).length() == 0, "ticket removed")
+
+  // Reap propagates fatal io.colab Err while restoring state to ready.
+  let vp = pool + "/vms/g4-err00001.json"
+  debug_assert(station_sys::mkdir_p(pool + "/vms"), "mkdir vms")
+  debug_assert(station_sys::write_file_mode(vp, "{\"g4-err00001\":{\"endpoint\":\"m-1\"}}".to_bytes(), 384, false), "write vp")
+  cs_write_state(pool, base_codec::json_obj([
+    ("vms", base_codec::json_obj([
+      ("g4-err00001", base_codec::json_obj([
+        ("account", base_codec::json_str("a")), ("gpu", base_codec::json_str("G4")),
+        ("state", base_codec::json_str("ready")), ("holder", base_codec::json_null()),
+        ("chat", base_codec::json_str("s1")), ("used", base_codec::json_int(1)),
+      ])),
+    ])),
+    ("queue", base_codec::json_arr([])), ("refused", base_codec::json_obj([])),
+  ]))
+  f.clock += colab_keep_warm_ms() + 10L
+  cs_must_err(colab_reap(pool, accts, io), "failed to sync Colab keyring for a")
+  debug_assert(field(prop(prop(cs_state(pool), "vms"), "g4-err00001"), "state") == "ready", "state restored after fatal reap Err")
+  cs_cleanup(pool)
+}

@@ -1,0 +1,44 @@
+// A person's stop of a turn under way, kept in the turn's own row from before they are answered until its end is written: the station may
+// be gone before its agent has stopped, and the next one, finding a turn cut off, would go on with what they were told is stopped. The row
+// of a turn not over says then what its end is to say (`detail`), and its end says it again, or how it ended before the stop reached it.
+// (A stop asked through the hub is kept there too: `hub_inbox_actions`.)
+
+import "base_codec"
+import "sql_db"
+
+let STOPPED_DETAIL : String = "other: stopped"
+
+/// The turn under way of `key` that a person's stop ends: "" for none. (A compaction is no turn: its chat stands by its last one.)
+fn turn_to_stop(owner : TurnOwner, key : String) -> String {
+  match owner.active.get(key) { Some(run) if !run.compact => run.turn; _ => "" }
+}
+
+/// Keeps that turn `turn` of `key` is to stop, in the write that ends what its chat waits for (`stop_wait_in_db`).
+fn stop_asked(t : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run("UPDATE turns SET detail=?3 WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key), base_codec::json_str(STOPPED_DETAIL)])?
+  Ok(())
+}
+
+/// As the station starts: the turn a person stopped, by session, of those handed over so (`handed`) and those kept so. With them the
+/// session of every turn under way, and whether these were read: where not, none that was cut off may go on by itself.
+fn stops_asked(db : sql_db::Db, handed : Map[String, String], log_err : (String) -> Unit) -> (Map[String, String], Map[String, String], Bool) {
+  let stops : Map[String, String] = Map::new()
+  for key in handed.keys() { stops.set(key, handed[key]) }
+  let under_way : Map[String, String] = Map::new()
+  match db.all("SELECT session_key,id,detail FROM turns WHERE ended_at IS NULL", []) {
+    Ok(rows) => {
+      for r in rows {
+        under_way.set(text_column(r, "id"), text_column(r, "session_key"))
+        if text_column(r, "detail") == STOPPED_DETAIL { stops.set(text_column(r, "session_key"), text_column(r, "id")) }
+      }
+    }
+    Err(e) => { log_err("handover: the turns people stopped not read: " + e.message); return (stops, under_way, false) }
+  }
+  (stops, under_way, true)
+}
+
+/// Adds the one asked for through the hub of the turn `turn` of `key` to them. One of a turn that is over (it was done, and only its row
+/// there does not say so yet) never takes the place of another turn's.
+fn stop_of_hub(stops : Map[String, String], under_way : Map[String, String], key : String, turn : String) -> Unit {
+  if under_way.get(turn) == Some(key) || !stops.contains(key) { stops.set(key, turn) }
+}

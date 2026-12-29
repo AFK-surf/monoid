@@ -216,7 +216,7 @@ fn list_looks_at(l : ChatList, scale : Double) -> ListLooks {
     if look.line < 0.0 {
       -look.line * ui::sp_at(scale, look.size)
     } else {
-      ui::sp_at(scale, look.line)
+      ui::sp_line_at(scale, look.size, look.line)
     }
   }
   let head_h = dmax(l.head_h, line(l.title))

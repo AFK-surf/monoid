@@ -13,8 +13,22 @@ async function loadStationBundle(): Promise<{
     rpc: (station: string, req: { method: string; params?: Record<string, unknown>; actor?: { email?: string; sub?: string } }, timeoutMs?: number) => Promise<unknown>;
     webSocketMessage: (ws: WebSocket, message: string | ArrayBuffer) => Promise<void>;
     webSocketClose: (ws: WebSocket, code: number) => Promise<void>;
+    alarm: () => Promise<void>;
+    stationScheduleDue: (next: number | null, gen: number, epoch?: number) => Promise<void>;
+    pushMissedSchedule: (station: string, gen: number, current: () => boolean) => Promise<"sent" | "stale" | "skipped">;
+    deliver: (station: string, body: { clearScheduleDueThrough?: number }) => Promise<{ live: boolean }>;
   };
 }> {
+  if (!(globalThis as Record<string, unknown>).WebSocketRequestResponsePair) {
+    (globalThis as Record<string, unknown>).WebSocketRequestResponsePair = class {
+      request: string;
+      response: string;
+      constructor(request: string, response: string) {
+        this.request = request;
+        this.response = response;
+      }
+    };
+  }
   const cloudSrc = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
   const cfStubPlugin: esbuild.Plugin = {
     name: "cf-stubs",
@@ -96,16 +110,6 @@ class FakeSocket {
 }
 
 async function makeStationObject(sockets: FakeSocket[]) {
-  if (!(globalThis as Record<string, unknown>).WebSocketRequestResponsePair) {
-    (globalThis as Record<string, unknown>).WebSocketRequestResponsePair = class {
-      request: string;
-      response: string;
-      constructor(request: string, response: string) {
-        this.request = request;
-        this.response = response;
-      }
-    };
-  }
   const { Station } = await loadStationBundle();
   const ctx = {
     setWebSocketAutoResponse() {},
@@ -135,6 +139,92 @@ async function makeStationObject(sockets: FakeSocket[]) {
 }
 
 const STATION_ID = "a".repeat(64);
+
+test("station scheduled deadline reports replace, expire once and clear", async () => {
+  const { Station } = await loadStationBundle();
+  const objects = new Map<string, unknown>();
+  const alarms: number[] = [];
+  let pushes = 0;
+  let failPush = false;
+  let replaceDuringPush: (() => Promise<void>) | undefined;
+  const presence: FakeSocket[] = [];
+  const station = new Station({
+    id: { name: STATION_ID },
+    setWebSocketAutoResponse() {},
+    getWebSockets: () => presence,
+    getWebSocketAutoResponseTimestamp: () => new Date(),
+    storage: {
+      kv: { get: (k: string) => objects.get(k), put: (k: string, v: unknown) => objects.set(k, v), delete: (k: string) => objects.delete(k) },
+      getAlarm: async () => null,
+      setAlarm: async (at: number) => { alarms.push(at); },
+    },
+  }, {
+    DIRECTORY: { getByName: () => ({
+      stationSaid: async () => [],
+      stationScheduleEpoch: async () => 0,
+    }) },
+  });
+  station.pushMissedSchedule = async (id, gen) => {
+    assert.deepEqual([id, gen], [STATION_ID, 1]);
+    if (failPush) throw new Error("temporary directory failure");
+    await replaceDuringPush?.();
+    pushes++;
+    return "sent";
+  };
+  const ws = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1, openedGen: 1 });
+  const send = (frame: object) => station.webSocketMessage(ws as unknown as WebSocket, JSON.stringify(frame));
+  const say = (next_due_at: number | null) => send({ type: "schedule_due", next_due_at });
+  const future = Date.now() + 600_000;
+  const past = Date.now() - 600_000;
+
+  await send({ type: "schedule_due" });
+  await send({ type: "schedule_due", next_due_at: "sensitive task name" });
+  assert.equal(objects.size, 0);
+  assert.equal(alarms.length, 0);
+  await say(future);
+  assert.equal(alarms.at(-1), future + 120_000);
+  await station.alarm();
+  assert.equal(pushes, 0);
+  await say(past);
+  await station.alarm();
+  await station.alarm();
+  await say(past);
+  await station.alarm();
+  assert.equal(pushes, 1);
+  await say(future);
+  await station.alarm();
+  assert.equal(pushes, 1);
+  await say(past + 1);
+  await station.alarm();
+  assert.equal(pushes, 2);
+  const retryDue = past + 2;
+  await say(retryDue);
+  presence.push(ws);
+  const count = alarms.length;
+  failPush = true;
+  await assert.rejects(station.alarm(), /temporary directory failure/);
+  assert.equal((objects.get("scheduleDue") as { alerted: boolean }).alerted, false);
+  assert.equal(alarms.length, count + 1);
+  assert.ok(alarms.at(-1)! > Date.now(), "retry or heartbeat is armed after a failed push");
+  failPush = false;
+  await station.alarm();
+  await station.alarm();
+  assert.equal(pushes, 3);
+  await say(past + 3);
+  replaceDuringPush = () => say(future);
+  await station.alarm();
+  assert.equal((objects.get("scheduleDue") as { next_due_at: number; alerted: boolean }).next_due_at, future);
+  assert.equal((objects.get("scheduleDue") as { alerted: boolean }).alerted, false);
+  replaceDuringPush = undefined;
+  await station.stationScheduleDue(null, 1);
+  assert.equal(objects.size, 0);
+  await say(future);
+  await say(null);
+  await station.alarm();
+  assert.equal(objects.size, 0);
+  assert.equal(pushes, 4);
+});
+
 
 test("Station.rpc round-trips, enforces caps/offline/concurrency/size/timeout, and ignores stale sockets", async () => {
   // Offline
@@ -217,4 +307,56 @@ test("Station.rpc times out with 504 outcome_unknown", async () => {
   const obj = await makeStationObject([ws]);
   const res = await obj.rpc(STATION_ID, { method: "accounts.check", params: { profile: "p1" } }, 1_000);
   assert.deepEqual(res, { ok: false, status: 504, error: "outcome_unknown" });
+});
+
+
+test("pool ownership fences late reports and the same deadline starts fresh for the new owner", async () => {
+  const { Station } = await loadStationBundle();
+  const values = new Map<string, unknown>();
+  let cleared = 0;
+  let attached = true;
+  let targets = false;
+  const station = new Station({
+    id: { name: STATION_ID },
+    setWebSocketAutoResponse() {},
+    getWebSockets: () => [],
+    storage: {
+      kv: { get: (k: string) => values.get(k), put: (k: string, v: unknown) => values.set(k, v), delete: (k: string) => values.delete(k) },
+      getAlarm: async () => null,
+      setAlarm: async () => {},
+    },
+  }, {
+    DIRECTORY: { getByName: () => ({
+      stationScheduleEpoch: (_: string, gen: number) => attached && gen > cleared ? cleared : null,
+      pushTargets: (_: string, _emails: string[], _workspace: unknown, _managers: boolean, gen: number) =>
+        attached && gen > cleared && targets ? { workspace: "ws_new", managers: [] } : null,
+    }) },
+  });
+  const due = Date.now() - 600_000;
+  const old = new FakeSocket({ station: STATION_ID, caps: "schedule-due", at: Date.now(), gen: 1, openedGen: 1 });
+  const report = (ws: FakeSocket, next_due_at: number) => station.webSocketMessage(ws as unknown as WebSocket, JSON.stringify({ type: "schedule_due", next_due_at }));
+  await report(old, due);
+  cleared = 2;
+  attached = false;
+  await report(old, due + 1);
+  attached = true;
+  targets = true;
+  await report(old, due + 2);
+  assert.equal((values.get("scheduleDue") as { next_due_at: number }).next_due_at, due);
+  await station.alarm();
+  assert.equal(values.has("scheduleDue"), false, "the old alarm is stale before detach delivery reaches the station");
+
+  await station.stationScheduleDue(due, 3);
+  await station.alarm();
+  assert.equal((values.get("scheduleDue") as { alerted: boolean }).alerted, false, "an empty target list never marks an alert sent");
+  let sent = 0;
+  station.pushMissedSchedule = async () => { sent++; return "sent"; };
+  await station.alarm();
+  assert.equal((values.get("scheduleDue") as { alerted: boolean }).alerted, true);
+  cleared = 4;
+  await station.stationScheduleDue(due, 5);
+  await station.deliver(STATION_ID, { clearScheduleDueThrough: 4 });
+  assert.deepEqual(values.get("scheduleDue"), { next_due_at: due, alerted: false, dueGen: 5, epoch: 4 });
+  await station.alarm();
+  assert.equal(sent, 2, "the new owner can receive the same deadline");
 });

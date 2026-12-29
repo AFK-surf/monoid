@@ -3,10 +3,10 @@ Differential `#eval` harness comparing Lean-extracted `Fork`, `History`, `Role`,
 and `Views` functions against native Pion execution (`prove-lean.sh` runs
 `diff -u native.out lean.out`).
 -/
-import Fork.Funs
-import History.Funs
-import Role.Funs
-import Views.Funs
+import Models.Fork
+import Models.History
+import Models.Role
+import Models.Views
 open Aeneas Aeneas.Std Result Pion
 
 namespace RulesEval

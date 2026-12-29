@@ -41,6 +41,13 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["picture", opt("String"), { doc: "A Slack person's picture, as their Slack shows it; absent for others and from a station that does not say." }],
     ["shown", opt("PersonShown"), { doc: "As the core names them." }],
   ], { doc: "Who started a session or chat, or added a connect: an email, or \"slack:<connect>:<user>\"; \"local\" in records from\na station's own page, before it went." }),
+  TurnActiveJobs: struct([
+    ["total", "i64", { client: "I54" }],
+    ["runningJobs", "i64", { client: "I54" }],
+    ["portServices", "i64", { client: "I54" }],
+    ["runningSchedules", "i64", { client: "I54" }],
+    ["pausedSchedules", "i64", { client: "I54" }],
+  ], { doc: "Active background jobs and schedules on the station when a turn failed or could not hand off." }),
   TurnSummary: struct([
     ["id", opt("String"), { doc: "The turn's (as a session's turns list it): a summary's last turn put in place there. A station from before says\nnone." }],
     ["kind", "String"],
@@ -48,6 +55,11 @@ export const COMMON_SHAPES: Record<string, Shape> = {
     ["need", opt("String"), { said: true, doc: "For need_help: what a person has to give, do or decide, in the agent's words; for all_done, what the chat ends\nwith." }],
     ["about", opt("TurnAbout"), { doc: "The message its state is about (the agent's `about`; for need_help, the card waiting by default). A station\nbefore it says nothing." }],
     ["detail", opt("String"), { said: true }],
+    ["handoffSkipReason", opt("String"), { doc: "Why automatic cross-station handoff was skipped or failed (active_jobs, pinned, profile_list, single_station, in_link_room, non_routed, no_pool, cooldown, query_error, no_target, target_unreachable). Absent otherwise and from older stations." }],
+    ["resetAt", opt("i64"), { client: opt("I54"), doc: "Known future upstream or quota window reset timestamp (ms). Absent when unknown and from older stations." }],
+    ["resetAtSource", opt("String"), { doc: "Where resetAt came from: upstream | quota. Absent when resetAt is absent." }],
+    ["retryAt", opt("i64"), { client: opt("I54"), doc: "Actual next automatic retry timestamp (ms) when a waiting timer is armed. Absent when no timer is armed and from older stations." }],
+    ["activeJobs", opt("TurnActiveJobs"), { doc: "Active background jobs/schedules breakdown on the station when relevant to the turn's handoff decision. Absent when 0 or unknown and from older stations." }],
   ]),
   TurnAbout: struct([
     ["thread", "i64", { client: "I54" }],

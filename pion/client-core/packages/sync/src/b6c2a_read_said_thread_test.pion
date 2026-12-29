@@ -711,7 +711,7 @@ test "b6c2a thread-after [4]: duplicate resumed entries and letters leave summar
   let mut entry_or_thread_writes = 0
   for i in 0..<sim_db.ran.length() {
     let q = sim_db.ran[i]
-    if q.starts_with("INSERT OR REPLACE INTO entry") || q.starts_with("INSERT OR REPLACE INTO thread") || q.starts_with("UPDATE thread") {
+    if q.starts_with("INSERT OR REPLACE INTO entry") || q.starts_with("INSERT OR REPLACE INTO thread") || q.starts_with("INSERT INTO thread ") || q.starts_with("UPDATE thread") {
       entry_or_thread_writes += 1
     }
   }

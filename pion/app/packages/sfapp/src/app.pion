@@ -1205,16 +1205,18 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // (heard as what the org hides changes and as a page is put on the stack, a page reached by a link or history too)
   root.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) =>
-      match sfbase::pages_hidden_from(w.id, sfbase::app.nav.pages()) {
-        Some(i) => Some((w.id, i))
-        Option::None => Option::None
+      Some(w) => {
+        let pv_ok = sfbase::account_vault_allowed(src, w.id)
+        match sfbase::pages_hidden_from(w.id, sfbase::app.nav.pages(), personal_vault_allowed=pv_ok) {
+          Some(i) => Some((w.id, pv_ok, i))
+          Option::None => Option::None
+        }
       }
       Option::None => Option::None
     }
-  }, fn(hidden : Option[(String, Int)]) {
+  }, fn(hidden : Option[(String, Bool, Int)]) {
     match hidden {
-      Some((id, _)) => sfbase::pages_fall_back(id)
+      Some((id, pv_ok, _)) => sfbase::pages_fall_back(id, personal_vault_allowed=pv_ok)
       Option::None => ()
     }
   })
@@ -1537,10 +1539,10 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // presented sheets, dialogs, and menus (View::stacked only applies to direct root slots)
   // (each takes the window's sides itself, whichever shell is under them: sides.pion)
   full_layers_node(root, src)
-  // Auto-open the 2026 Christmas Recap onboarding overlay once per device in the main window while unseen,
-  // never over the way in to a first workspace (its account has no year to look back on yet), nor while the workspaces
-  // are still read: just signed in, whether there is one is not known yet.
-  if first {
+  // Auto-opening the 2026 Christmas Recap is retired in production; only explicit `STILLFAIL_RECAP` debug runs
+  // (`1`, `fallback`, `export3x`) attach the listener so offscreen renders still work.
+  let recap_env = ui::env("STILLFAIL_RECAP")
+  if first && (recap_env == "1" || recap_env == "fallback" || recap_env == "export3x") {
     root.reacts(fn() {
       let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
       (

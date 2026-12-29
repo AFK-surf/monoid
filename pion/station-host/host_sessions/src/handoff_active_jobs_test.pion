@@ -70,7 +70,8 @@ test "handoff active jobs: what is kept of them answers as every job read does, 
   let bare_want = haj_seed(bare)
   haj_check(bare, bare_want, true, "the tables alone")
   cps_exec(bare, "ALTER TABLE jobs DROP COLUMN kind")
-  sched_must(!handoff_session_has_active_jobs(bare, "running"), "a jobs table from before schedules answers none, as ever")
+  sched_must(handoff_session_has_active_jobs(bare, "running"), "a jobs table missing kind fails closed")
+  sched_must(session_active_jobs_summary(bare, "running").is_err(), "query error fails closed")
   bare.close()
   clone_rm_rf(bare_dir)
 }

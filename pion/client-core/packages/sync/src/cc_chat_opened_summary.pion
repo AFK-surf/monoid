@@ -332,7 +332,7 @@ fn ClientCore::chat_opened_summary(
       for pair in ask {
         let (at, req) = pair
         let tk = at + "\u{1}" + req
-        let hit = match found.get(tk) { Some(h) => h; None => continue }
+        let hit = match found.get(store::listed_target_key(at, req)) { Some(h) => h; None => continue }
         if hit.id != "" { h.alias(tk, at + "\u{1}" + hit.id) }
         let mark = match hit.record {
           None => ""
@@ -426,7 +426,7 @@ fn ClientCore::patch_summary(self : ClientCore, h : OpenedSummaryHeld) -> Bool {
   guard store::chat_opened_summary_active(self.db, pairs) is sql::SqlResult::Ok(found) else { return false }
   for pair in pairs {
     let tk = pair.0 + "\u{1}" + pair.1
-    let hit = found.get(tk)
+    let hit = found.get(store::listed_target_key(pair.0, pair.1))
     h.alias(tk, match hit { Some(n) if n.id != "" => pair.0 + "\u{1}" + n.id; _ => "" })
     h.active_tones.remove(tk)
     h.item_toned.remove(tk)

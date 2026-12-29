@@ -4,10 +4,10 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
-// A station's notices opened on its store, as each start does.
-fn nk_open(db : sql_db::Db) -> InboxNotices {
+// A station's notices opened on its store, as each start does (`stops`: handed over by the process before).
+fn nk_open(db : sql_db::Db, stops~ : Array[base_codec::Json] = []) -> InboxNotices {
   let n = InboxNotices::new()
-  if let Err(e) = n.keep_in(db) { panic(e.message) }
+  if let Err(e) = n.keep_in(db, stops~) { panic(e.message) }
   n
 }
 
@@ -107,15 +107,15 @@ test "notices_kept: what a hand-over names as unread is told as new, whichever s
   nk_push(db, n, "given to a process that was yet to read it")
   let left = pending_notices(n)
   // (as a station from before says it on: the words, and the name it was given beside them)
-  let snap = left_snapshot("live", "claude", 0L, base_codec::json_null(), None, notices=[left["live"][0], left["live"][1], "a new one"])
+  let snap = left_snapshot("live", "claude", 0L, base_codec::json_null(), None, notices=[left["live"][0], left["live"][1], handed_notice("a new one")])
   let next = nk_open(db)
   let owner = nk_owner(next)
   take_up_notices(db, owner, handed_notices([snap]), 2000L)
   debug_assert(nk_waiting(next) == "the job ended|the watch says|" + NK_AGAIN + "given to a process that was yet to read it|a new one", nk_waiting(next))
   debug_assert(nk_rows(db) == 4 && owner.inbox_changed, "each once")
   // (one named whose row is gone is any other)
-  let odd : Map[String, Array[String]] = Map::new()
-  odd.set("live", [job_runs::notice_with_run("of no row", "kept:999")])
+  let odd : Map[String, Array[HandedNotice]] = Map::new()
+  odd.set("live", [handed_notice("of no row", run="kept:999")])
   take_up_notices(db, owner, odd, 2000L)
   let last = next.pending["live"][4]
   debug_assert(last.text == "of no row" && last.run == "" && nk_rows(db) == 5, last.run)
@@ -154,7 +154,7 @@ test "notices_kept: a call in the background is said not to have answered only w
   // (answered as the station stopped)
   let second = match n.call_kept("live", "#2 not answered", 1000L) { Some(k) => k; None => panic("kept") }
   let next = nk_open(db)
-  debug_assert(next.kept_unread("live", second.named(), "#2 ended"), "named")
+  debug_assert(next.kept_unread("live", second.named(), "#2 ended", 2000L), "named")
   debug_assert(next.pending["live"][1].said() == "#2 ended" && nk_waiting(nk_open(db)).ends_with("#2 ended"), "its answer kept")
   db.close()
 }
@@ -190,7 +190,7 @@ test "notices_kept: a turn that failed with nothing done gives them back, and is
   insert_turn(db, "t1", 1100L)
   let notes = n.snapshot_through("live", 99L)
   take_notices(db, n, "t1", 1200L)
-  let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: 1L, newest: "" }
+  let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: 1L, newest: "", deferred_marks: [] }
   let batch = CommittedInputBatch::{ pending, at: 1200L, notices: notes, bound_runs: [], cmft_frames: [], had_read_back: false, initial: true }
   debug_assert(requeue_committed_batches(db, owner, "live", "t1", [batch]) is Ok((0, 0, 1, 0)), "given back")
   debug_assert(nk_waiting(n) == "the job ended" && n.given.length() == 0, nk_waiting(n))
@@ -249,7 +249,7 @@ test "notices_kept: one written into a turn that goes on past its station is tha
     let next = nk_open(db)
     let _ = next.kept_look(db)
     debug_assert(nk_waiting(next) == "" && nk_row(db, "turn='t1' AND written=1"), "not told beside it: " + nk_waiting(next))
-    debug_assert(next.kept_unread("live", "kept:1", "the job ended") && nk_waiting(next) == "", "named as unread by its hand-over: that turn's still")
+    debug_assert(next.kept_unread("live", "kept:1", "the job ended", 1000L) && nk_waiting(next) == "", "named as unread by its hand-over: that turn's still")
     debug_assert(owed_unread_names(db, next, "live", "t1") is Ok(names) && names == ["u1"], "waited for by its name")
     nk_over(db, next, "t1", end.0)
     debug_assert(nk_waiting(next) == end.1, i.to_string() + ": " + nk_waiting(next))
@@ -276,7 +276,7 @@ test "notices_kept: a turn left to the next station takes what it was written wi
   let db = notices_store()
   let n = nk_open(db)
   nk_written(db, n)
-  let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: 99L, newest: "" }
+  let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: 99L, newest: "", deferred_marks: [] }
   debug_assert(commit_pending_input(db, n, "live", pending, 1300L, turn="t1", read=false).is_ok(), "left")
   debug_assert(nk_waiting(n) == "" && n.given["live"].length() == 1 && nk_row(db, "turn='t1' AND written=1 AND tries=0"), "unread still")
   db.close()
@@ -325,7 +325,8 @@ test "notices_kept: a locked store is not waited for, and has every one of them 
   let waits = nk_locked(db, fn() -> Unit { for i in 0..<10 { nk_push(db, n, i.to_string()) } })
   debug_assert(waits == 0 && nk_waiting(n) == "0|1|2|3|4|5|6|7|8|9" && nk_rows(db) == 0, "told at once: " + waits.to_string())
   // (what a hand-over says of one the store lacks is its words alone)
-  debug_assert(job_runs::notice_run_of(pending_notices(n)["live"][0]) is ("0", ""), "named by nothing")
+  let p0 = pending_notices(n)["live"][0]
+  debug_assert(p0.text == "0" && p0.run == "", "named by nothing")
   nk_saved(db, n)
   let next = nk_open(db)
   debug_assert(nk_rows(db) == 10 && next.pending["live"].length() == 10 && next.pending["live"][9].text == "9", "in their order")
@@ -371,15 +372,15 @@ test "notices_kept: what a station from before told while it had the chat is not
     nk_push(db, nk_open(db), "told by the one between")
     let next = nk_open(db)
     nk_push(db, next, "a job ended while none ran")
-    let notices : Map[String, Array[String]] = Map::new()
-    notices.set("live", ["not taken there"])
+    let notices : Map[String, Array[HandedNotice]] = Map::new()
+    notices.set("live", [handed_notice("not taken there")])
     restore_handed(db, nk_owner(next), ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: known, notices }, 2000L, 10L)
     let had = if known { NK_AGAIN + "told by the one between|" } else { "" }
     debug_assert(nk_waiting(next) == had + "a job ended while none ran|not taken there", nk_waiting(next))
     debug_assert(nk_rows(db) == (if known { 3 } else { 2 }), "rows")
     db.close()
   }
-  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: [], kept_sends: [], account_leases: [], owed_ends: [], notices_kept: true })
+  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: [], kept_sends: [], account_leases: [], owed_ends: [], notices_kept: true, chat_stops: [] })
   debug_assert(station_sessions_host::decode_handover_json(text) is Ok(f) && f.notices_kept && station_sessions_host::decode_handover_json("{\"sessions\":[]}") is Ok(g) && !g.notices_kept, text)
 }
 
@@ -409,7 +410,51 @@ test "notices_kept: what a locked store refused is written as the station stops"
   debug_assert(nk_rows(db) == 0, "refused")
   let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
   debug_assert(nk_rows(db) == 1, "written")
-  debug_assert(job_runs::notice_run_of(pending_notices(n)[WS_KEY][0]) is ("the job ended", run) && run.starts_with(KEPT_RUN), "named by its row")
+  let p = pending_notices(n)[WS_KEY][0]
+  debug_assert(p.text == "the job ended" && p.run.starts_with(KEPT_RUN), "named by its row")
   engine.close()
   ws_close(dir, db)
+}
+
+test "notices_kept: one that comes back once a later turn began with others is told too, none twice" (w : World) {
+  station_sys::set_world(w)
+  // (what the later turn is at: its prompt not written yet, or written; what else it was given since, not read yet)
+  for at in ["begun", "given", "given, one more on its way", "given, one more written"] {
+    let a = nkl_station(w, "st-lazy-behind-" + at.length().to_string())
+    let (db, owner) = (a.db, a.owner)
+    let turns : Array[String] = ["p1"]
+    let began : Array[String] = []
+    let delivers = fn(now : Int64) -> Unit { debug_assert(pt_deliver(w, db, owner, "p", turns, began, now).is_ok(), at + ": delivers") }
+    // What the station before wrote into p1, whose end the store took only once the next turn was under way.
+    r2_seed_turn(db, "p", "p1", "cc", "input", WID_AT)
+    let _ = nkl_seed_given(db, "p", "p1", "u1", "the build ended", 1200L, written=true)
+    debug_assert(owner.notices.keep_in(db).is_ok(), at + ": kept")
+    debug_assert(owner.notices.push(db, "p", "the tests ended", 1300L) is Ok(true), at + ": told")
+    owed_look(a.remote, db, owner)
+    delivers(1400L)
+    debug_assert(began.length() == 1 && began[0].contains("the tests ended") && !began[0].contains("the build ended"), at + ": begun with what waits: " + began.join("|"))
+    r2_seed_turn(db, "p", turns[1], "cc", "input", 1400L)
+    let run = Running::{ ..owner.active["p"], queue: steer_queue("claude") }
+    owner.active.set("p", run)
+    if at != "begun" { debug_assert(handle_turn_written(db, owner, "p", turns[1], 1410L).is_ok(), at + ": given") }
+    let mut said = ""
+    if at.contains("one more") {
+      debug_assert(owner.notices.push(db, "p", "the deploy ended", 1420L) is Ok(true), at + ": told")
+      delivers(1430L)
+      said = wm_taken(run)
+      debug_assert(said.contains("the deploy ended"), at + ": on its way")
+    }
+    if at == "given, one more written" { debug_assert(batch_receipt(db, owner, "p", turns[1], 1, BatchReceipt::Wrote, 1435L).is_ok(), at + ": written") }
+    jno_must_run(db, "UPDATE turns SET ended_at=1440,declared='all_done' WHERE id='p1'", [])
+    owner.notices.look = true
+    a.remote.notified = false
+    owed_look(a.remote, db, owner)
+    debug_assert(a.remote.notified, at + ": waits")
+    if at == "begun" { debug_assert(handle_turn_written(db, owner, "p", turns[1], 1450L).is_ok(), at + ": given") }
+    if at == "given, one more on its way" { debug_assert(batch_receipt(db, owner, "p", turns[1], 1, BatchReceipt::Wrote, 1450L).is_ok(), at + ": written") }
+    delivers(1460L)
+    said = wm_taken(run)
+    debug_assert(count_occurrences(said, "the build ended") == 1 && !said.contains("the tests ended") && !said.contains("the deploy ended"), at + ": written into it: " + said)
+    a.close()
+  }
 }

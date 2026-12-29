@@ -860,11 +860,16 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
         st.org = if pinned { None } else { parse_org(base_codec::json_get(body, "org")) }
         st.controlled_workspaces = if pinned { [] } else { parse_controlled_workspaces(base_codec::json_get(body, "controlled_workspaces")) }
         st.inbound_controllers = if pinned { [] } else { parse_inbound_controllers(base_codec::json_get(body, "inbound_controllers")) }
-        // Save existing local RigSelf per workspace
+        // Save existing local RigSelf and AgentLimits per workspace
         let was_rig : Map[String, RigSelf] = Map::new()
+        let was_limits : Map[String, AgentLimits] = Map::new()
         if st.workspace != "" {
           match st.rig {
             Some(r) => was_rig.set(st.workspace, r)
+            None => ()
+          }
+          match st.agent_limits {
+            Some(l) => was_limits.set(st.workspace, l)
             None => ()
           }
         }
@@ -872,6 +877,10 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
         while wi < st.joined.length() {
           match st.joined[wi].rig {
             Some(r) => was_rig.set(st.joined[wi].workspace, r)
+            None => ()
+          }
+          match st.joined[wi].agent_limits {
+            Some(l) => was_limits.set(st.joined[wi].workspace, l)
             None => ()
           }
           wi = wi + 1
@@ -988,11 +997,13 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
         let listed_by_ws : Map[String, Option[String]] = Map::new()
         let raw_rigs_by_ws : Map[String, Array[Rig]] = Map::new()
         let raw_garden_by_ws : Map[String, Option[CloudGarden]] = Map::new()
+        let merged_limits_by_ws : Map[String, Option[AgentLimits]] = Map::new()
         if !wrong_home && st.workspace != "" {
           listed_by_ws.set(st.workspace, listed_rig_of(base_codec::json_get(body, "rig")))
           raw_rigs_by_ws.set(st.workspace, parse_rigs(base_codec::json_get(body, "rigs")))
           let home_acc = json_str_or(base_codec::json_get(body, "access"), "full")
           raw_garden_by_ws.set(st.workspace, if home_acc == "oneway" { None } else { parse_cloud_garden(base_codec::json_get(body, "garden")) })
+          merged_limits_by_ws.set(st.workspace, merge_agent_limits(was_limits.get(st.workspace), body))
         }
         match base_codec::json_get(body, "workspaces") {
           Some(base_codec::Json::Arr(wss)) => {
@@ -1005,6 +1016,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                     raw_rigs_by_ws.set(jws, parse_rigs(base_codec::json_get(wss[lwi], "rigs")))
                     let j_acc = json_str_or(base_codec::json_get(wss[lwi], "access"), "full")
                     raw_garden_by_ws.set(jws, if j_acc == "oneway" { None } else { parse_cloud_garden(base_codec::json_get(wss[lwi], "garden")) })
+                    merged_limits_by_ws.set(jws, merge_agent_limits(was_limits.get(jws), wss[lwi]))
                   }
                 }
                 _ => ()
@@ -1018,6 +1030,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
         if !wrong_home {
           st.access = json_str_or(base_codec::json_get(body, "access"), "full")
           st.vault_allow = station_common::json_bool_field(body, "vault_allow").unwrap_or(false)
+          st.agent_limits = merged_limits_by_ws.get(st.workspace).unwrap_or(was_limits.get(st.workspace))
         }
         st.rig = was_rig.get(st.workspace)
         let prev_joined = st.joined
@@ -1027,6 +1040,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
           let j = incoming_joined[ji]
           if j.workspace != st.workspace {
             let j_rig = was_rig.get(j.workspace)
+            let j_limits = merged_limits_by_ws.get(j.workspace).unwrap_or(was_limits.get(j.workspace))
             let listed_rig : Option[String] = match listed_by_ws.get(j.workspace) {
               Some(v) => v
               None => None
@@ -1046,6 +1060,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                   ways: j.ways,
                   rig: Some(r),
                   garden: None,
+                  agent_limits: j_limits,
                 })
               }
               None => {
@@ -1069,6 +1084,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         ways: j.ways,
                         rig: None,
                         garden: j.garden,
+                        agent_limits: j_limits,
                       })
                     } else {
                       skipped_rig_ws.push(j.workspace)
@@ -1088,6 +1104,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                       ways: j.ways,
                       rig: None,
                       garden: j.garden,
+                      agent_limits: j_limits,
                     })
                   }
                 }
@@ -1194,6 +1211,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         ways: j.ways,
                         rig: None,
                         garden: j.garden,
+                        agent_limits: j.agent_limits,
                       }
                       st.full_pending.remove(j.workspace)
                       cleared_rig_ws.push(j.workspace)
@@ -1257,6 +1275,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
             ways: j.ways,
             rig: j.rig,
             garden: next_garden,
+            agent_limits: j.agent_limits,
           }
           rji = rji + 1
         }
@@ -1364,6 +1383,7 @@ pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64
                         ways: j.ways,
                         rig: j.rig,
                         garden: j.garden,
+                        agent_limits: j.agent_limits,
                       }
                       let _ = store.save_state()
                       break

@@ -206,7 +206,8 @@
 //    to `is_doing(`, `failed_of(`, `refused_of(`, `core_doing(`, `core_failed(` or `debug_doing(`, written there or in
 //    a `let` it names, and of `.asker(`'s second argument; one another helper is handed as its parameter is not
 //    followed. A ring bound to a call never put there never turns, and the page's own tests pass all the same: they say
-//    its row themselves.
+//    its row themselves. So too each of the call's params it is waited for by (`("<param>", …)` in what follows the
+//    names, or in a `let` that names): one `is_doing_public_param` keeps on that call's row, or the row is never found.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -247,7 +248,7 @@ const BOUNDED_VIEW_REFUSED = [
   "workspace_profiles", "choose_overview", "overview_raw_cached", "overview_held", "station_overview_read", "get_station_doc",
   "station_view_part", "overview_part", "station_infos", "page_stations", "profile_station_parts",
   // (an account's members whole, a share's whole list, a station's or a share's profiles whole)
-  "pc_all_members", "pc_allowed_of", "pc_profiles_of_station", "pc_profiles_of_share", "pc_profiles_hosted_by",
+  "pc_all_members", "pc_allowed_of", "pc_profiles_of_station", "pc_profiles_of_stations", "pc_profiles_of_share", "pc_profiles_hosted_by",
 ];
 
 /// The bounded reads the scale gate holds (rule 6), each a topic the app must ask.
@@ -260,6 +261,7 @@ const STATION_ROW_WRITE = [
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_overview_upsert\s*\(\s*\)/g,
   /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_guarded_upsert(?:_parts)?\s*\(\s*"station(?:_fit|_part(?:_profiles)?)?"/g,
+  /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_page_clean_put\s*\(\s*\)/g,
 ];
 const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
 const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc_in_burst|upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
@@ -270,8 +272,10 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/chat_list.pion": 11,
   // (store `upsert_station_usage_with_tag` / `trim_held_usage_with_tag`: write only `kind = 'usage'` and preserve `station_ov_gen` via `station_brief_cache_preserved`)
   "packages/store/src/station_usage_store.pion": 2,
-  // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes, plus guarded `page/clean/1` `station_fit` upsert that never changes `station` or `OVERVIEW_FIT_KEY`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
-  "packages/store/src/station_parts.pion": 3,
+  // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
+  "packages/store/src/station_parts.pion": 2,
+  // (1 guarded `station_fit` upsert definition + 2 `sql_station_page_clean_put()` calls in `write_station_page_clean` / `write_station_page_clean_in_burst`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
+  "packages/store/src/station_page_docs.pion": 3,
   // The station upsert, both projections and deletion of stale fit shapes share the SSE transaction and OverviewChanged.
   "packages/store/src/station_parts_project.pion": 6,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
@@ -282,8 +286,7 @@ const STATION_ROW_WRITERS = {
   "packages/sync/src/station_events_sse.pion": 1,
   // (what that write says)
   "packages/sync/src/station_events.pion": 1,
-  // (whether it fits, written with the overview above, or where none was kept: `station_rows_of` makes every row
-  // again where that wrote)
+  // (2 `store::sql_station_page_clean_put()` calls: `keep_overview_fit_value_in_burst` writes `OVERVIEW_FIT_KEY` alongside `OverviewChanged`, and `keep_overview_fit_checked` bumps `station_fit_row_written` using `table_generation("station_fit")`)
   "packages/sync/src/overview_fit.pion": 2,
   // (a station's updates kept: `overview_changed` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/cc_calls_software.pion": 1,
@@ -318,46 +321,17 @@ const MEMORY_GATE = { file: "packages/sync/src/station_events.pion", fn: "is_mem
 // Rule 20: the most `INSERT OR REPLACE` writes of each table each file may hold (`<file>#<table>`, `*` a table a value
 // names), which only fall.
 const R20_REPLACE_MOST = {
-  "packages/core_runtime/src/account_recovery.pion#*": 1,
-  "packages/store/src/chat_find.pion#meta": 3,
   "packages/store/src/chat_held.pion#entry": 2,
   "packages/store/src/chat_held.pion#letter": 2,
   "packages/store/src/chat_tag.pion#chat_tag": 3,
-  "packages/store/src/chat_tag.pion#meta": 3,
-  "packages/store/src/chat_tag_backfill.pion#meta": 4,
   "packages/store/src/connect_active.pion#session_connect_active_row": 1,
-  "packages/store/src/count_fill.pion#*": 1,
-  "packages/store/src/detail_jobs.pion#session_job": 1,
-  "packages/store/src/entry_media.pion#meta": 1,
-  "packages/store/src/entry_span.pion#entry_span_fill": 1,
-  "packages/store/src/entry_thing.pion#meta": 1,
   "packages/store/src/job_open_text.pion#job": 1,
   "packages/store/src/jobs_kept.pion#job": 2,
-  "packages/store/src/kept_rows.pion#*": 1,
   "packages/store/src/md.pion#md_kept": 1,
   "packages/store/src/md_batch.pion#md_kept": 4,
-  "packages/store/src/slack_said.pion#meta": 10,
-  "packages/store/src/slack_said.pion#slack_said": 1,
-  "packages/store/src/slack_said.pion#slack_who": 1,
   "packages/store/src/transcript.pion#transcript": 2,
-  "packages/store/src/transcript_room.pion#meta": 1,
-  "packages/store/src/transcript_room.pion#pc_log_count": 1,
-  "packages/sync/src/cc_maint_opened.pion#meta": 2,
-  "packages/sync/src/cc_station_file_whole.pion#file_kept": 1,
   "packages/sync/src/drive_kept.pion#download": 1,
-  "packages/sync/src/drive_kept.pion#origin": 1,
-  "packages/sync/src/drive_kept.pion#saved": 1,
-  "packages/sync/src/drive_kept.pion#upload": 1,
-  "packages/sync/src/drive_kept_wanted.pion#wanted": 1,
   "packages/sync/src/entry_preview.pion#entry_preview": 1,
-  "packages/sync/src/local_outbox.pion#outbox": 1,
-  "packages/sync/src/local_outbox.pion#pending": 1,
-  "packages/sync/src/local_outbox_first.pion#first": 1,
-  "packages/sync/src/local_outbox_writes.pion#changing": 1,
-  "packages/sync/src/overview_fit.pion#station_fit": 2,
-  "packages/sync/src/station_events.pion#thread": 1,
-  "packages/sync/src/station_thread_list.pion#thread": 1,
-  "packages/views/src/kept_profiles.pion#profile_row": 1,
 };
 // Rule 21: the `WITHOUT ROWID` tables that hold a wide column beside their key, which only fall.
 const R21_WIDE_WITHOUT_ROWID = new Set([
@@ -402,8 +376,6 @@ const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.
 const R23_TABLE_GEN_MOST = {
-  "packages/core_runtime/src/call_refresh.pion": 18,
-  "packages/core_runtime/src/dispatch.pion": 2,
   "packages/store/src/chat_held.pion": 1,
   "packages/store/src/chat_list.pion": 13,
   "packages/store/src/chat_marks.pion": 2,
@@ -419,11 +391,11 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/ops.pion": 13,
   "packages/store/src/prefs.pion": 5,
   "packages/store/src/profile_pace.pion": 2,
-  "packages/store/src/row_cache.pion": 17,
+  "packages/store/src/row_cache.pion": 16,
   "packages/store/src/session_agent_reads.pion": 2,
-  "packages/store/src/station_doc_vals.pion": 5,
+  "packages/store/src/station_doc_vals.pion": 3,
   "packages/store/src/station_link_previews.pion": 1,
-  "packages/store/src/station_parts.pion": 22,
+  "packages/store/src/station_parts.pion": 15,
   "packages/store/src/station_parts_project.pion": 4,
   "packages/store/src/station_parts_slim.pion": 3,
   "packages/store/src/station_usage_store.pion": 2,
@@ -445,14 +417,10 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_chat_things.pion": 3,
   "packages/sync/src/cc_elsewhere.pion": 2,
   "packages/sync/src/cc_entry_gap.pion": 3,
-  "packages/sync/src/cc_focus_place.pion": 4,
   "packages/sync/src/cc_history.pion": 7,
   "packages/sync/src/cc_history_focus.pion": 5,
   "packages/sync/src/cc_history_holes.pion": 3,
   "packages/sync/src/cc_history_span.pion": 7,
-  "packages/sync/src/cc_inbox_handled.pion": 1,
-  "packages/sync/src/cc_inbox_marks.pion": 3,
-  "packages/sync/src/cc_inbox_memo.pion": 3,
   "packages/sync/src/cc_job_chats.pion": 2,
   "packages/sync/src/cc_linked_meta.pion": 6,
   "packages/sync/src/cc_list_marks.pion": 8,
@@ -468,20 +436,14 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_station_forget.pion": 1,
   "packages/sync/src/cc_station_hooks.pion": 1,
   "packages/sync/src/cc_station_rows_memo.pion": 5,
-  "packages/sync/src/cc_station_screens.pion": 4,
   "packages/sync/src/cc_station_usage.pion": 2,
   "packages/sync/src/cc_thread_list.pion": 9,
   "packages/sync/src/cc_topics_chat.pion": 2,
-  "packages/sync/src/cc_topics_projects.pion": 5,
-  "packages/sync/src/cc_topics_usage.pion": 1,
   "packages/sync/src/cc_topics_workspace.pion": 3,
   "packages/sync/src/cc_touched_refresh.pion": 1,
   "packages/sync/src/cc_vault_asks.pion": 1,
-  "packages/sync/src/cc_vault_held.pion": 2,
-  "packages/sync/src/cc_vault_lock.pion": 2,
+  "packages/sync/src/cc_vault_lock.pion": 1,
   "packages/sync/src/cc_workspace_doc.pion": 1,
-  "packages/sync/src/drive_kept.pion": 4,
-  "packages/sync/src/drive_kept_wanted.pion": 4,
   "packages/sync/src/local_outbox_pending.pion": 5,
   "packages/sync/src/local_outbox_writes.pion": 2,
   "packages/sync/src/outbox_kept.pion": 3,
@@ -490,7 +452,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,
   "packages/sync/src/station_events_heard.pion": 4,
-  "packages/sync/src/station_events_snapshot.pion": 16,
+  "packages/sync/src/station_events_snapshot.pion": 12,
   "packages/sync/src/station_events_sse.pion": 2,
   "packages/sync/src/station_events_stream.pion": 2,
   "packages/sync/src/station_marks_whole.pion": 1,
@@ -509,7 +471,6 @@ const R23_TABLE_GEN_MOST = {
   "packages/views/src/marks_outbox.pion": 2,
   "packages/views/src/marks_preload.pion": 2,
   "packages/views/src/marks_rows.pion": 3,
-  "packages/views/src/project_reads.pion": 2,
 };
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.
@@ -529,8 +490,6 @@ const R24_UNGUARDED_UPSERT_MOST = {
   "packages/store/src/transcript_room.pion#log_bytes": 3,
   "packages/sync/src/cc_jobs_kept.pion#list": 1,
   "packages/sync/src/drive_kept_counts.pion#part_bytes": 5,
-  "packages/sync/src/station_events.pion#thread": 1,
-  "packages/sync/src/station_session_hot.pion#session": 1,
 };
 // Rule 18: the controls, what names a write on its way, the words of a control beside the one that acts, and the
 // controls whose feedback is elsewhere (`<package>/src/<file>#<its words' key>`: where), which only fall.
@@ -1823,24 +1782,39 @@ function checkCallDoing(classes, text) {
   return errors;
 }
 
+/// Rule 26: whether `text` (cc_call_doing.pion) keeps param `key` on the row of `call` (`is_doing_public_param`).
+function keepsParam(text) {
+  const arms = new Map(armsOf(fnBodyOf(text ?? "", "is_doing_public_param") ?? ""));
+  return (call, key) => arms.get(key) === "true" || (arms.get(key) ?? "").includes(`call == "${call}"`);
+}
+
 /// Rule 26: each call the app's shipped production sources (`files`, read by `read`) wait for on `doing` by its name
-/// that `text` (cc_call_doing.pion) never puts there; and that at least `least` names were read.
+/// that `text` (cc_call_doing.pion) never puts there, and each of its params they wait for it by that its row never has;
+/// and that at least `least` names were read.
 function checkDoingWaited(files, read, text, least = DOING_READ_LEAST) {
   const errors = [];
   const written = new Set(armsOf(fnBodyOf(text ?? "", "call_doing_written") ?? "").map(([n]) => n));
   const asked = new Set(armsOf(fnBodyOf(text ?? "", "call_doing_asked") ?? "").map(([n]) => n));
   const silent = silentWrites(text);
   const names = (s) => [...s.matchAll(/"([\w-]+(?:\.[\w-]+)+)"/g)].map((m) => m[1]);
+  const params = (s) => [...s.matchAll(/\(\s*"(\w+)"\s*,/g)].map((m) => m[1]);
+  const keeps = keepsParam(text);
   const seen = new Set();
   const env = r18BuildEnv(files, read);
   for (const f of env.parsed) {
     for (const m of f.code.matchAll(DOING_READERS)) {
       const open = m.index + m[0].length - 1;
-      const calls = callArgs(f.str, f.code, open)[1] ?? "";
-      const lets = [...(callArgs(f.code, f.code, open)[1] ?? "").matchAll(/(?<![\w.:])[a-z_]\w*(?![\w(:])/g)].map(([id]) => r18LookupLet(f, id, m.index, env)?.str ?? "");
-      for (const n of new Set([calls, ...lets].flatMap(names))) {
+      // (the argument `i` as written, with what each name in it is of the `let` it goes by)
+      const said = (i) => [callArgs(f.str, f.code, open)[i] ?? "", ...[...(callArgs(f.code, f.code, open)[i] ?? "").matchAll(/(?<![\w.:])[a-z_]\w*(?![\w(:])/g)].map(([id]) => r18LookupLet(f, id, m.index, env)?.str ?? "")];
+      const by = new Set(said(2).flatMap(params));
+      for (const n of new Set(said(1).flatMap(names))) {
         seen.add(n);
-        if (written.has(n) ? !silent.has(n) : asked.has(n)) continue;
+        if (written.has(n) ? !silent.has(n) : asked.has(n)) {
+          for (const key of by) {
+            if (!keeps(n, key)) errors.push(`rule 26: pion/app/packages/${f.rel}:${lineCount(f.code.slice(0, m.index + 1))}: waits for \`${n}\` by its \`${key}\`, which the core keeps off its row on \`doing\` (is_doing_public_param in ${CALL_DOING}): it is never found there, its ring never turns. Keep it there where it is no secret nor what a person wrote, or wait for the call by what is kept`);
+          }
+          continue;
+        }
         errors.push(`rule 26: pion/app/packages/${f.rel}:${lineCount(f.code.slice(0, m.index + 1))}: waits for \`${n}\` on \`doing\`, where the core never puts it (${written.has(n) ? "`Silent` in call_doing_written" : "in neither call_doing_written nor call_doing_asked"}): its ring never turns, its failure is never said. Decide it in ${CALL_DOING}, or answer its press by what it does at once`);
       }
     }
@@ -3333,7 +3307,7 @@ const R25_ENGINE = {
     "-DSTQ_USE_SF_SQLITE3", "-I../../../base/packages/shell/native", "../../../station/packages/sqlite_ffi/native/station_sqlite.c",
     "native/sql_native_os.c", "native/sql_native_wal_worker.c",
   ],
-  sqlite: "0.37.0",
+  sqlite: "0.39.1",
   // (`…`: a value the driver works out)
   pragmas: [
     "auto_vacuum = INCREMENTAL", "busy_timeout = …", "cache_size = -16384", "journal_mode = WAL", "journal_size_limit = 33554432",
@@ -3917,6 +3891,13 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     }
     assert(waited('pub fn is_doing(core : Core, calls : Array[String]) -> Bool { core.any(["c.send"]) }').length === 0, "rule 26: the reader itself waits for nothing");
     assert(waited('fn a() { is_doing(core, ["s.go"], on) }', 2).length === 1, "rule 26: fewer names than known of fails");
+    const kept = `${good}\nfn is_doing_public_param(call : String, k : String) -> Bool {\n  match k {\n    "id" |\n    "station" => true\n    "what" => call == "s.go" || call == "a.put"\n    _ => false\n  }\n}\n`;
+    const waitedBy = (src) => checkDoingWaited(["sfpages/src/a.pion"], () => src, kept, 0).length;
+    assert(waitedBy('fn a() { is_doing(core, ["s.go", "a.put"], [("station", st), ("id", x), ("what", "on")]) }') === 0, "rule 26: a call waited for by what its row keeps passes");
+    for (const reads of ['is_doing(core, ["s.go", "r.get"], [("id", x), ("what", "on")])', 'debug_doing(s, ["r.get"], of=("what", "on"))', 'core_failed(src, ["s.go"], [("words", said)])', 'core.asker(by, "s.go", fn() { [("words", said)] })']) {
+      assert(waitedBy(`fn a() { ${reads} }`) === 1, `rule 26: a call waited for by ${reads}, which its row never has, fails`);
+    }
+    assert(waitedBy('fn a() {\n  let on = [("id", x), ("words", said)]\n  let busy = fn() { core_doing(src, ["s.go"], on) }\n}') === 1, "rule 26: what a let is waited for by fails");
   }
   assert(checkRuntimes(kinds, 'let PP_RUNTIMES : Array[String] = ["a"]').length === 1, "rule 8: one left out fails");
   assert(checkRuntimes(kinds, 'let X = 1').length === 1, "rule 8: no list fails");
@@ -4024,16 +4005,20 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkWorkspaceLockCrypto(["packages/core_gate/src/a.pion", "packages/sync/src/b.pion"], (r) => r.includes("core_gate") ? "fn t() -> Unit {\n  let _ = lock::fold(es, None, native_lock_crypto())\n}\n" : "fn t() -> Unit {\n  let _ = lock::fold(es, None, self.verified_lock_crypto())\n}\n").length === 0, "rule 12: the test driver and the cache pass");
     assert(checkWorkspaceLockCrypto(["packages/sync/src/b.pion"], () => "fn t() -> Unit {\n  let _ = verified_workspace_chain(ws, es, now)\n}\n").length === 1, "rule 12: a production call leaving its crypto out fails");
   }
-  // Rule 13: a guarded upsert of a station's table counts as its write; one of another table never does.
+  // Rule 13: a guarded upsert of a station's table or `sql_station_page_clean_put()` call counts as its write; comments, definitions, and other tables never do.
   {
     const src = {
       "packages/store/src/g.pion": 'let A : String = sql_guarded_upsert("station", ["address", "kind"], ["json"])\nlet B : (String, String) = sql_guarded_upsert_parts("station_part", ["address"], ["json"])\n',
       "packages/store/src/h.pion": 'let P : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["json"])\n// sql_guarded_upsert("station", [], [])\npub fn sql_guarded_upsert(table : String) -> String {\n  table\n}\n',
+      "packages/sync/src/p.pion": 'fn w() {\n  db.run_typed(store::sql_station_page_clean_put(), [])\n}\n',
+      "packages/store/src/p_def.pion": '// store::sql_station_page_clean_put()\npub fn sql_station_page_clean_put() -> String {\n  ""\n}\n',
     };
     const r = (rel) => src[rel];
     assert(checkStationRowWriters(["packages/store/src/g.pion"], r, { "packages/store/src/g.pion": 2 }).length === 0, "rule 13: sql_guarded_upsert(\"station\") and sql_guarded_upsert_parts(\"station_part\") counted");
     assert(checkStationRowWriters(["packages/store/src/g.pion"], r, {}).length === 1, "rule 13: a guarded upsert of station not listed fails");
     assert(checkStationRowWriters(["packages/store/src/h.pion"], r, {}).length === 0, "rule 13: station_profile, a comment and the definition are no station write");
+    assert(checkStationRowWriters(["packages/sync/src/p.pion"], r, {}).length === 1, "rule 13: an unlisted sql_station_page_clean_put() call fails");
+    assert(checkStationRowWriters(["packages/store/src/p_def.pion"], r, {}).length === 0, "rule 13: a comment or definition of sql_station_page_clean_put is no station write");
   }
   // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
   {

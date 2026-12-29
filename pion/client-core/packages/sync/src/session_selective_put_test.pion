@@ -17,7 +17,7 @@ fn ssp_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-let SSP_ALL : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary"
+let SSP_ALL : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (station, key) DO UPDATE SET listed = excluded.listed, ord = excluded.ord, last_active = excluded.last_active, process = excluded.process, connect = excluded.connect, archived_at = excluded.archived_at, turns = excluded.turns, summary = excluded.summary WHERE session.listed IS NOT excluded.listed OR session.ord IS NOT excluded.ord OR session.last_active IS NOT excluded.last_active OR session.process IS NOT excluded.process OR session.connect IS NOT excluded.connect OR session.archived_at IS NOT excluded.archived_at OR session.turns IS NOT excluded.turns OR session.summary IS NOT excluded.summary"
 
 let SSP_PUT : String = "INSERT INTO session (station, key, listed, ord, last_active, process, connect, archived_at, turns, summary) "
 
@@ -54,7 +54,10 @@ fn ssp_puts(sh : sqlite_shell::SqliteShell, from : Int) -> Array[String] {
 
 fn ssp_set_of(stmt : String) -> String {
   let at = stmt.index_of(" DO UPDATE SET ")
-  if at < 0 { "-" } else { stmt.slice(at + 15, stmt.length()) }
+  if at < 0 { return "-" }
+  let rest = stmt.slice(at + 15, stmt.length())
+  let where_at = rest.index_of(" WHERE ")
+  if where_at < 0 { rest } else { rest.slice(0, where_at) }
 }
 
 test "session selective put: the statement names the columns it sets, all of them as the whole upsert" {

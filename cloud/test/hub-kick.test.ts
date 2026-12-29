@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import esbuild from "esbuild";
@@ -19,7 +20,11 @@ import {
   signHubKickJwtWithSeed,
   validKeyHex,
 } from "../src/grants.ts";
+import { clock } from "../src/auth.ts";
+import { DirectoryHub } from "../src/directory/hub.ts";
+import { initSchema } from "../src/directory/schema.ts";
 import { MOVE_SKIPPED } from "../src/directory/types.ts";
+import { directoryDb } from "./_directory-db.ts";
 
 type HubKeyEntry = { kid: string; alg?: string; public_key: string };
 
@@ -676,6 +681,140 @@ test("DirectoryHub.#drainKicks advances next_at on newly enqueued kicks for an a
       globalThis.fetch = origFetch;
       sqlDb.close();
     }
+  }
+});
+
+test("the kicks due are taken by when each is due, then as they were made, page after page", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const now = clock.now, warn = console.warn;
+  try {
+    const db = directoryDb(sqlite);
+    initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
+    const at = 1_900_000_000;
+    clock.now = () => at * 1000;
+    // Not tried yet, put off until some time past or this second, not due yet, given up: in no order of their own. One
+    // due before all time is due as well, as the next alarm goes by the earliest there is.
+    const kinds = [["pending", 0], ["pending", at - 500], ["pending", at + 1], ["pending", 0], ["failed", 0], ["pending", at], ["pending", -7], ["pending", at - 3]] as const;
+    const due: { id: number; next: number }[] = [];
+    for (let id = 1; id <= 300; id++) {
+      const [state, next] = kinds[((id * 37) % 101) % kinds.length]!;
+      if (state === "pending" && next <= at) due.push({ id, next });
+      db.run(
+        `INSERT INTO hub_kick_outbox (id, aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+         VALUES (?, 'https://hub.example.test/v1/hub/kick', 'acc', 'ws', '*', ?, ?, 1, ?, ?, ?)`,
+        id, at - 60, state, next, at - 60, at - 60,
+      );
+    }
+    assert.ok(due.length > 6 * 32, "several pages of them");
+    // (with no key to sign with each is given up in its turn, and says so)
+    const taken: number[] = [];
+    console.warn = (said: string) => void taken.push((JSON.parse(said) as { id: number }).id);
+    const alarms: number[] = [];
+    const hub = new DirectoryHub(db, { scheduleAlarm: async (ms: number) => void alarms.push(ms) } as never);
+    await hub.flushKicks();
+    assert.deepEqual(taken, due.sort((a, b) => a.next - b.next || a.id - b.id).map((kick) => kick.id));
+    assert.deepEqual(db.rows("SELECT DISTINCT next_at FROM hub_kick_outbox WHERE state = 'pending'").map((r) => r.next_at), [at + 1], "those not due wait");
+    assert.deepEqual(alarms, [(at + 1) * 1000]);
+  } finally {
+    clock.now = now;
+    console.warn = warn;
+    sqlite.close();
+  }
+});
+
+test("kicks made, put off and due again while a drain sends others: each gets there once, and the drain ends", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  const now = clock.now, realFetch = globalThis.fetch;
+  try {
+    const db = directoryDb(sqlite);
+    initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
+    let at = 1_900_000_000;
+    let looks = 0;
+    clock.now = () => {
+      // (it looks at the clock for each page: one that went on for ever would never let the run's own limit by)
+      if (++looks > 2000) throw new Error("the drain does not end");
+      return at * 1000;
+    };
+    db.run(
+      `INSERT INTO hub_config (id, url, mode, signing_seed, key_id, updated_at, updated_by)
+       VALUES (1, 'https://up.example.test/v1/hub/ws', 'all', ?, 'k-busy', ?, 'alice@example.test')`,
+      generateHubSigningSeed(), at,
+    );
+    const UP = "https://up.example.test/v1/hub/kick", DOWN = "https://down.example.test/v1/hub/kick";
+    const put = (aud: string, sub: string, next = 0) => db.run(
+      `INSERT INTO hub_kick_outbox (aud, sub, workspace, device, cutoff, state, tries, next_at, created_at, updated_at)
+       VALUES (?, ?, 'ws', '*', ?, 'pending', 0, ?, ?, ?)`,
+      aud, sub, at - 60, next, at - 60, at - 60,
+    );
+    // More than a page not tried yet, a few of them for a Hub that is down, then two put off for the one that is up.
+    const up: string[] = [], down: string[] = [];
+    for (let i = 1; i <= 44; i++) {
+      const of = i % 10 === 2 ? down : up;
+      of.push(`new-${i}`);
+      put(of === down ? DOWN : UP, `new-${i}`);
+    }
+    put(UP, "again-2", at - 3);
+    put(UP, "again-1", at - 5);
+
+    let writes = 0;
+    const run = db.run.bind(db);
+    db.run = (sql, ...args) => {
+      if (/SET next_at = \?, updated_at/.test(sql)) writes++;
+      return run(sql, ...args);
+    };
+    let hub!: DirectoryHub;
+    let isDown = true;
+    let last = "last";
+    const tried: Record<string, string[]> = { [UP]: [], [DOWN]: [] };
+    globalThis.fetch = (async (aud: string, init: { body: string }) => {
+      const { sub } = JSON.parse(Buffer.from(init.body.split(".")[1]!, "base64url").toString()) as { sub: string };
+      tried[aud]!.push(sub);
+      // Each takes a second, so what the Hub that is down was put off to (2 s on) is past long before this is through.
+      at += 1;
+      if (sub === "again-1") {
+        // Past all that was not tried yet: one more for each Hub.
+        put(UP, "late-up");
+        put(DOWN, "late-down");
+        void hub.flushKicks();
+      }
+      return new Response(null, { status: aud === DOWN && isDown ? 503 : 202 });
+    }) as unknown as typeof fetch;
+    const alarms: number[] = [];
+    hub = new DirectoryHub(db, {
+      async scheduleAlarm(ms: number) {
+        alarms.push(ms);
+        // One more as it ends, once nothing is left to send.
+        if (last && tried[UP]!.includes("late-up")) {
+          put(UP, last);
+          last = "";
+          void hub.flushKicks();
+        }
+      },
+    } as never);
+
+    await hub.flushKicks();
+    assert.deepEqual(tried[UP], [...up, "again-1", "again-2", "late-up", "last"], "each once: those not tried yet, those put off, then those made meanwhile");
+    assert.deepEqual(tried[DOWN], ["new-2"], "a Hub that failed is let be for the rest of the drain");
+    const left = db.rows("SELECT sub, tries, next_at FROM hub_kick_outbox WHERE state = 'pending' ORDER BY id");
+    assert.deepEqual(left.map((r) => r.sub), [...down, "late-down"]);
+    assert.deepEqual(left.map((r) => r.tries), [1, 0, 0, 0, 0, 0]);
+    const [again, ...others] = new Set(left.map((r) => r.next_at as number));
+    assert.ok(others.length === 0 && again! < at, "all put off to one time, which is past");
+    assert.equal(alarms.at(-1), again! * 1000, "so the alarm goes off at once");
+    assert.ok(writes <= left.length, `no more put off than there are: ${writes}`);
+
+    // The alarm, with that Hub up again.
+    isDown = false;
+    alarms.length = 0;
+    await hub.flushKicks();
+    assert.deepEqual(tried[DOWN], ["new-2", ...down, "late-down"]);
+    assert.equal(tried[UP]!.length, up.length + 4, "none of the others twice");
+    assert.deepEqual(db.rows("SELECT id FROM hub_kick_outbox"), []);
+    assert.deepEqual(alarms, []);
+  } finally {
+    clock.now = now;
+    globalThis.fetch = realFetch;
+    sqlite.close();
   }
 });
 

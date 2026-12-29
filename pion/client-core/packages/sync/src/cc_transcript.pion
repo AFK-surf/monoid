@@ -12,6 +12,7 @@ import "effect"
 import "i18n"
 import "protocol"
 import "present"
+import "shell"
 import "store"
 import "sql"
 
@@ -95,6 +96,7 @@ pub struct TranscriptState {
   // (`transcript_revision`)
   skipped : Map[String, Int]
   anew_known : Map[String, Int64]
+  mut anew_pending_loaded_db : Option[Int]
   anew_waiters : Map[String, Array[AnewWaiter]]
   stale_anew_retries : Map[String, Int]
   // each `live` topic's first item shown (`#firsts`)
@@ -174,6 +176,7 @@ pub fn TranscriptState::new() -> TranscriptState {
     volatile_usage: Map::new(),
     skipped: Map::new(),
     anew_known: Map::new(),
+    anew_pending_loaded_db: None,
     anew_waiters: Map::new(),
     stale_anew_retries: Map::new(),
     firsts: Map::new(),
@@ -383,6 +386,9 @@ pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, ke
   self.transcripts.room.evicted.remove(k)
   self.transcripts.room.evicted_checked.set(k, true)
   self.transcripts.detail_refused.set(k, terr("http_404", i18n::tr(self.lang, "station.core.sessionDeleted")))
+  if !self.db.is_closed() && !self.db.is_read_only() {
+    let _ = store::transcript_anew_clear_drain(self.db, st, key)
+  }
   self.transcripts.stations_touched = true
   self.session_touch(st, key)
 }
@@ -641,7 +647,7 @@ pub fn transcript_last(answer : base_codec::Json) -> Option[Int] {
 /// `filter`: `history.older`, `history.detail`): only what was asked put, nothing said of the channel, and a read a
 /// rewrite overtook asked again (none while nothing shows it). `k` takes how many items came, or why it was not read.
 /// `anew`: what comes takes the place of everything held, as read of that writing of its record.
-fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, read : TRead, filter : Bool, k : (Result[Int, protocol::CoreError]) -> Unit, known_nothing : Option[Bool] = None, anew : Option[Int64] = None) -> Unit {
+fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, read : TRead, filter : Bool, k : (Result[Int, protocol::CoreError]) -> Unit, known_nothing : Option[Bool] = None, anew : Option[Int64] = None, running_token : Option[Int64] = None) -> Unit {
   let revision = self.transcript_revision(st, key)
   let fence = self.tr_fence(st)
   let nothing = match known_nothing {
@@ -689,20 +695,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
           }
           AnewReadPlan::Write(eff, _) => { self.transcript_stale_anew_clear(st, key); eff }
         }
-        // (a timeline put clearly and saying nothing new in Slack changes nothing a chat page reads of it)
-        let plain = self.transcript_put_db_plain(st, key, items, None, anew=whole)
-        self.transcript_room_written()
-        if !filter {
-          if self.transcript_anew_owed(st, key, None).is_none() {
-            match transcript_last(body) {
-              Some(last) => if last > self.transcript_head(st, key) { self.transcript_raise(st, key, last) }
-              None => ()
-            }
-          }
-          self.transcript_known(st, key, tr_u64(base_codec::json_get(body, "end")), chat=!plain, anew=whole.is_some())
-        }
-        self.transcript_touch(st, key, chat=!plain)
-        k(Ok(items.length()))
+        self.transcript_apply_answer(st, key, items, body, filter, nothing, whole, fence, running_token, k)
       } else {
         let e = self.station_refusal(status, body)
         if !filter {
@@ -835,7 +828,7 @@ pub fn ClientCore::transcript_bring(self : ClientCore, st : String, key : String
       }
     }
     self.drain_anew_waiters(st, key, r)
-  }, known_nothing=Some(latest.is_none()), anew~)
+  }, known_nothing=Some(latest.is_none()), anew~, running_token=Some(token))
 }
 
 /// `channels.ts` `goesTo`: something else says a transcript goes at least to `n` (its session's summary): read where
@@ -1031,9 +1024,8 @@ fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, i
   let _ = self.transcript_put_db_plain(st, key, items, cut_after, soon~)
 }
 
-/// `transcript_put_db`, and whether it was put clearly (committed, not read only) saying nothing new in Slack. `anew`:
-/// in the place of everything held, as read of that writing of its record.
-fn ClientCore::transcript_put_db_plain(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int], soon : Bool = false, anew : Option[Int64] = None) -> Bool {
+/// `transcript_put_db`, returning `Ok(!said_slack)` on commit or `Err` on read-only / SQL failure.
+fn ClientCore::transcript_put_db_checked(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int], soon : Bool = false, anew : Option[Int64] = None) -> sql::SqlResult[Bool] {
   self.ensure_search_chat_observer()
   let cached = log_index_key(st, base_codec::json_stringify(base_codec::json_str(key)), false)
   let before = self.db.write_generation()
@@ -1068,18 +1060,25 @@ fn ClientCore::transcript_put_db_plain(self : ClientCore, st : String, key : Str
         self.transcripts.slack_touched.set(tk(st, key), (st, key))
         self.transcripts.drop_slack_said_cache(tk(st, key))
       }
-      !said[0]
+      sql::SqlResult::Ok(!said[0])
     }
-    _ => {
-      self.log_indices.drop(cached)
-      self.transcripts.timelines.remove(tk(st, key))
-      self.transcripts.spans.remove(tk(st, key))
-      self.transcripts.ends.remove(tk(st, key))
-      self.transcripts.unbroken.remove(tk(st, key))
-      self.transcripts.probing.remove(tk(st, key))
-      self.transcripts.drop_slack_said_cache(tk(st, key))
-      false
+    sql::SqlResult::Ok(_) => {
+      self.transcript_anew_invalidate_caches(st, key)
+      sql::SqlResult::Err(shell::ShellError::{ message: "read_only" })
     }
+    sql::SqlResult::Err(e) => {
+      self.transcript_anew_invalidate_caches(st, key)
+      sql::SqlResult::Err(e)
+    }
+  }
+}
+
+/// `transcript_put_db`, and whether it was put clearly (committed, not read only) saying nothing new in Slack. `anew`:
+/// in the place of everything held, as read of that writing of its record.
+fn ClientCore::transcript_put_db_plain(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int], soon : Bool = false, anew : Option[Int64] = None) -> Bool {
+  match self.transcript_put_db_checked(st, key, items, cut_after, soon~, anew~) {
+    sql::SqlResult::Ok(plain) => plain
+    sql::SqlResult::Err(_) => false
   }
 }
 

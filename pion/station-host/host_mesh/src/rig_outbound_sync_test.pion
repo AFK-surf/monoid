@@ -70,7 +70,7 @@ test "rig outbound: a station whole at home and a rig of its joined workspace ke
   let home = ro_taken(p, "ws-ro-home", peer_home)
   let joined = ro_taken(p, "ws-ro-joined", peer_joined)
   debug_assert(home == ["lock", "persons", "ways"], "the whole workspace's station kept level as before, taken: " + home.join(" "))
-  debug_assert(ro_asked(p, peer_home) == ["lock.person.kept", "ways.get"], "and asked, asked: " + ro_asked(p, peer_home).join(" "))
+  debug_assert(ro_asked(p, peer_home) == ["lock.kept", "lock.person.kept", "ways.get"], "and asked, asked: " + ro_asked(p, peer_home).join(" "))
   debug_assert(joined.length() == 0, "nothing taken up in the workspace it is a rig of, taken: " + joined.join(" "))
   debug_assert(ro_asked(p, peer_joined).length() == 0, "nor asked")
 }

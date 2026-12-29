@@ -1,0 +1,34 @@
+import "host_devices"
+import "host_runtime"
+import "station_sys"
+
+test "a rig's devices actor answers until its tasks' loop is over" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/rig-stop-" + station_sys::random_hex(6).unwrap_or("0")
+  debug_assert(station_sys::mkdir_p(dir), "scratch made")
+  scope(w, fn(s : Scope) -> Unit {
+    let cfg = host_devices::DevicesConfig::{ db_path: dir + "/stillfail.db", home_workspace: "ws1", self_pid: unsafe { getpid() } }
+    let devices = match host_devices::DevicesService::start(w, s, cfg, host_runtime::CancelToken::new()) { Ok(d) => d; Err(e) => panic(e) }
+    let bridge : Channel[host_devices::RigHostOp] = Channel::new(1)
+    let done : Channel[Unit] = Channel::new(1)
+    let stopping : Channel[Unit] = Channel::new(1)
+    let said : Channel[String] = Channel::new(1)
+    let asked = devices.clone()
+    // (the loop's last pass, begun before it saw the stop)
+    spawn(s, fn() -> Unit {
+      let _ = stopping.recv()
+      let mut last = ""
+      for _ in 0..<200 {
+        last = match asked.check_rig_session_access("ws1", "rig-1", "peer", "chat:a", false) { Ok(_) => "allowed"; Err(e) => e }
+        if last != "rig not active in workspace" { break }
+      }
+      let _ = said.send(last)
+      done.close()
+    })
+    stopping.close()
+    stop_rig_devices(done, bridge, devices)
+    debug_assert(said.recv() == Some("rig not active in workspace"), "the actor's own answer, to the last pass")
+    debug_assert(devices.check_rig_session_access("ws1", "rig-1", "peer", "chat:a", false) == Err("devices actor stopped"), "then it stops")
+  })
+  let _ = wt_live_remove_tree(dir)
+}

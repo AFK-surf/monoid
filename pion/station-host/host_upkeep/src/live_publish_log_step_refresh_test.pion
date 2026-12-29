@@ -349,24 +349,23 @@ test "upload_logs steps without writing partial log head to h:<gen> and commits 
   }
   let head = test_head(5L, batches, Map::new())
   let mut opened = 0
+  let mut steps = 0
   let published_to : Array[Int64] = []
   let count = live_ok(live_publish(
     rig.level, rig.root, head,
-    fn() {
-      opened += 1
-      let cat = rig.open()
-      if opened > 1 {
-        debug_assert(live_ok(cat.get("h:" + GEN)).is_none(), "h:<gen> must remain absent while logs are incomplete")
-      }
-      Ok(cat)
-    },
+    fn() { opened += 1; Ok(rig.open()) },
     fn(_) { Ok(Map::new()) },
     fn(to) { published_to.push(to) },
     false, fn(_) {}, None, "", fn(_) {},
     step_ms=3600000L, step_staged=15000L,
+    on_step_progress=fn() {
+      steps += 1
+      debug_assert(live_ok(rig.open().get("h:" + GEN)).is_none(), "h:<gen> must remain absent while logs are incomplete")
+    },
   ))
   debug_assert(count == 0, "no missing")
-  debug_assert(opened == 3, "expected 3 passes (2+2+1), got " + opened.to_string())
+  debug_assert(opened == 1, "expected 1 plan open, got " + opened.to_string())
+  debug_assert(steps == 2, "expected 2 log step checkpoints (2+2+1), got " + steps.to_string())
   debug_assert(rig.total_log_puts == 5, "each batch PUT exactly once, got " + rig.total_log_puts.to_string())
   debug_assert(rig.head_puts.length() == 1, "exactly 1 head PUT at final commit, got " + rig.head_puts.length().to_string())
   debug_assert(published_to == [5L], "published(head.to) only once at end")
@@ -398,19 +397,22 @@ test "same-gen compaction interrupted mid-logs preserves exact old head and old 
   let d = rig.write_batch(3L, 3L, "new-d", 1048577)
   let compacted = test_head(3L, [c, d], Map::new())
   let mut opened = 0
+  let mut steps = 0
   let err = live_publish(
     rig.level, rig.root, compacted,
-    fn() {
-      opened += 1
-      if opened == 2 {
+    fn() { opened += 1; Ok(rig.open()) },
+    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, step_staged=16777216L,
+    on_step_progress=fn() {
+      steps += 1
+      if steps == 1 {
         debug_assert(live_ok(rig.open().get("h:" + GEN)) == Some(old_head_key), "h:<gen> still points to exact old head key after step 1")
         debug_assert(station_sys::unlink(rig.log_dir + "/" + d), "interrupt by removing d")
       }
-      Ok(rig.open())
     },
-    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
-    step_ms=0L, step_staged=16777216L,
   )
+  debug_assert(opened == 1, "expected 1 plan open, got " + opened.to_string())
+  debug_assert(steps == 1, "expected 1 log step checkpoint before interruption, got " + steps.to_string())
   debug_assert(err == Err("The local copy changed before it could be sent"), "expected local change error")
   debug_assert(live_ok(rig.open().get("h:" + GEN)) == Some(old_head_key), "h:<gen> unchanged after interruption")
   let (view, held) = rig.held()
@@ -445,22 +447,22 @@ test "new-gen interrupted mid-logs never writes h:<new_gen> and never shadows ol
   }
   let new_head = test_head(4L, batches, Map::new())
   let mut opened = 0
+  let mut steps = 0
   debug_assert(live_ok(live_publish(
     rig.level, rig.root, new_head,
-    fn() {
-      opened += 1
-      if opened == 2 {
-        let cat = rig.open()
-        debug_assert(live_ok(cat.get("h:" + old_gen)) == Some(old_head_key), "old gen head key exact match during step")
-        debug_assert(live_ok(cat.get("h:" + GEN)).is_none(), "new gen head must not be written while logs are incomplete")
-      }
-      Ok(rig.open())
-    },
+    fn() { opened += 1; Ok(rig.open()) },
     fn(_) { Ok(Map::new()) }, fn(_) {}, true, fn(_) {}, None, "", fn(_) {},
     step_ms=3600000L, step_staged=15000L,
+    on_step_progress=fn() {
+      steps += 1
+      let cat = rig.open()
+      debug_assert(live_ok(cat.get("h:" + old_gen)) == Some(old_head_key), "old gen head key exact match during step")
+      debug_assert(live_ok(cat.get("h:" + GEN)).is_none(), "new gen head must not be written while logs are incomplete")
+    },
   )) == 0, "retire=true stepped publish completes")
   debug_assert(rig.total_log_puts - puts_before == 4, "each new batch PUT exactly once")
-  debug_assert(opened == 2, "expected 2 passes (2+2), got " + opened.to_string())
+  debug_assert(opened == 1, "expected 1 plan open, got " + opened.to_string())
+  debug_assert(steps == 1, "expected 1 log step checkpoint (2+2), got " + steps.to_string())
   debug_assert(live_ok(rig.open().get("h:" + old_gen)) == Some("-"), "old gen retired only on final commit")
   rig.close()
 }
@@ -476,20 +478,23 @@ test "retained_logs reuses uploaded batches across compaction local-change refre
   let h1 = test_head(4L, [a, b, c, d], Map::new())
   let retained : Map[String, LiveStagedLog] = Map::new()
   let mut opened = 0
+  let mut steps = 0
   let err = live_publish(
     rig.level, rig.root, h1,
-    fn() {
-      opened += 1
-      if opened == 2 {
-        // After [a, b] uploaded, simulate compaction deleting c locally before pass 2 reads it.
+    fn() { opened += 1; Ok(rig.open()) },
+    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=15000L, retained_logs=Some(retained),
+    on_step_progress=fn() {
+      steps += 1
+      if steps == 1 {
+        // After [a, b] uploaded, simulate compaction deleting c locally before next batch reads it.
         debug_assert(station_sys::unlink(rig.log_dir + "/" + c), "delete c")
         debug_assert(station_sys::unlink(rig.log_dir + "/" + a), "delete a locally to prove zero re-read")
       }
-      Ok(rig.open())
     },
-    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
-    step_ms=3600000L, step_staged=15000L, retained_logs=Some(retained),
   )
+  debug_assert(opened == 1, "expected 1 plan open, got " + opened.to_string())
+  debug_assert(steps == 1, "expected 1 log step checkpoint before interruption, got " + steps.to_string())
   debug_assert(err == Err("The local copy changed before it could be sent"), "expected local change error")
   debug_assert(retained.length() == 2, "retained_logs holds [a, b], got " + retained.length().to_string())
   debug_assert(live_ok(rig.open().get("h:" + GEN)).is_none(), "h:<gen> untouched on local change refresh")
@@ -532,21 +537,21 @@ test "upload_logs steps Case B (whole old head) without downgrading or re-PUTtin
   }
   let next_head = test_head(6L, batches, Map::new())
   let mut opened = 0
+  let mut steps = 0
   let published_to : Array[Int64] = []
   debug_assert(live_ok(live_publish(
     rig.level, rig.root, next_head,
-    fn() {
-      opened += 1
-      if opened > 1 {
-        debug_assert(live_ok(rig.open().get("h:" + GEN)) == Some(old_head_key), "Case B must keep exact old head key while stepping")
-      }
-      Ok(rig.open())
-    },
+    fn() { opened += 1; Ok(rig.open()) },
     fn(_) { Ok(Map::new()) }, fn(to) { published_to.push(to) },
     false, fn(_) {}, None, "", fn(_) {},
     step_ms=3600000L, step_staged=15000L,
+    on_step_progress=fn() {
+      steps += 1
+      debug_assert(live_ok(rig.open().get("h:" + GEN)) == Some(old_head_key), "Case B must keep exact old head key while stepping")
+    },
   )) == 0, "Case B completes")
-  debug_assert(opened == 2, "expected 2 passes (2+2), got " + opened.to_string())
+  debug_assert(opened == 1, "expected 1 plan open, got " + opened.to_string())
+  debug_assert(steps == 1, "expected 1 log step checkpoint (2+2), got " + steps.to_string())
   debug_assert(rig.total_log_puts == 5, "b0 once + 4 new batches once = 5, got " + rig.total_log_puts.to_string())
   debug_assert(rig.head_puts.length() - head_puts_before == 1, "no redundant head PUTs during log-only Case B steps")
   debug_assert(published_to == [6L], "published only once at end")
@@ -566,30 +571,35 @@ test "upload_logs steps by step_ms=0L without publishing incomplete to=0L heads"
   let b2 = rig.write_batch(0L, 0L, "z2", 512)
   let head0 = test_head(0L, [b0, b1, b2], Map::new())
   let mut opened = 0
+  let mut steps = 0
   debug_assert(live_ok(live_publish(
     rig.level, rig.root, head0,
-    fn() {
-      opened += 1
-      if opened > 1 { debug_assert(live_ok(rig.open().get("h:" + GEN)).is_none(), "to=0L head stays absent mid-logs") }
-      Ok(rig.open())
-    },
+    fn() { opened += 1; Ok(rig.open()) },
     fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=16777216L,
+    on_step_progress=fn() {
+      steps += 1
+      debug_assert(live_ok(rig.open().get("h:" + GEN)).is_none(), "to=0L head stays absent mid-logs")
+    },
   )) == 0, "head.to=0L stepped publish succeeds")
-  debug_assert(opened == 3, "step_ms=0L yields after each batch (3 passes), got " + opened.to_string())
+  debug_assert(opened == 1, "expected 1 plan open, got " + opened.to_string())
+  debug_assert(steps == 2, "step_ms=0L hits checkpoint after b0 and b1 (2 checkpoints), got " + steps.to_string())
   debug_assert(rig.total_log_puts == 3, "each batch PUT once")
 
   let b3 = rig.write_batch(1L, 1L, "z3", 512)
   let b4 = rig.write_batch(2L, 2L, "z4", 512)
   let head1 = test_head(2L, [b0, b1, b2, b3, b4], Map::new())
   let mut opened_b = 0
+  let mut steps_b = 0
   debug_assert(live_ok(live_publish(
     rig.level, rig.root, head1,
     fn() { opened_b += 1; Ok(rig.open()) },
     fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=16777216L,
+    on_step_progress=fn() { steps_b += 1 },
   )) == 0, "Case B step_ms=0L succeeds")
-  debug_assert(opened_b == 2, "Case B step_ms=0L yields after b3 (2 passes), got " + opened_b.to_string())
+  debug_assert(opened_b == 1, "expected 1 plan open in Case B, got " + opened_b.to_string())
+  debug_assert(steps_b == 1, "Case B step_ms=0L hits checkpoint after b3 (1 checkpoint), got " + steps_b.to_string())
   debug_assert(rig.total_log_puts == 5, "only b3 and b4 added")
   rig.close()
 }

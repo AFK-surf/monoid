@@ -531,7 +531,7 @@ test "its station's page shows one row of it only while a move runs, something i
   let title = move_at(t, "迁移到 Maple")
   if !((count.1 + count.3 / 2.0 - (title.1 + title.3 / 2.0)).abs() <= 2.0) { panic("assertion failed at station_move_wbtest.mbt:449: its count on its first line") }
   move_press(t, "迁移到 Maple")
-  if !(move_said(t, "迁到")) { panic("assertion failed at station_move_wbtest.mbt:451: " + move_all_words(t)) }
+  if !(move_said(t, "迁到") && move_said(t, "Maple") && !move_said(t, "选择 station") && move_said(t, "停止")) { panic("assertion failed at station_move_wbtest.mbt:451: " + move_all_words(t)) }
   // (all of it here: none, the switch on or off)
   for stage in [(true, ""), (false, "")] {
     let calls : Array[Made] = []
@@ -1323,4 +1323,293 @@ test "wide capsule agent card offers move row when authorized and opens picker" 
   t.click(.Button, label=label)
   t.run_for(ui::move_most_ms)
   if !move_said(t, "Cedar") { panic("move picker did not open from wide capsule agent card: " + move_all_words(t)) }
+}
+
+///|
+fn move_json_str(s : String) -> codec::Json {
+  codec::Json::String(s)
+}
+
+///|
+fn move_json_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}
+
+///|
+fn move_case_payload(to : String, to_name : String, targets : Array[codec::Json], active : Bool, note : String, moving : codec::Json, all_there : Bool, all_move : codec::Json, all_back : codec::Json, module_open : String, item_error : String) -> codec::Json {
+  let items : Array[codec::Json] = if module_open == "chats" {
+    [
+      move_json_obj([
+        ("id", move_json_str("k5")),
+        ("label", move_json_str("整理设计稿")),
+        ("state", move_json_str("failed")),
+        ("stateText", move_json_str("失败")),
+        ("note", move_json_str(item_error)),
+        ("progress", codec::Json::Null),
+        ("action", move_json_str(if moving is codec::Json::Null { "retry" } else { "" })),
+      ]),
+    ]
+  } else {
+    []
+  }
+  let mods : Array[codec::Json] = [
+    move_json_obj([
+      ("id", move_json_str("chats")),
+      ("needs", codec::Json::Array([])),
+      ("count", move_json_str("0 / 92")),
+      ("opens", if active { codec::Json::True } else { codec::Json::False }),
+      ("action", move_json_str(if moving is codec::Json::Null { "move" } else { "" })),
+      ("items", codec::Json::Array(items)),
+      ("more", codec::Json::False),
+    ]),
+  ]
+  move_json_obj([
+    ("size", codec::Json::Null),
+    ("to", move_json_str(to)),
+    ("toName", move_json_str(to_name)),
+    ("targets", codec::Json::Array(targets)),
+    ("canMove", codec::Json::True),
+    ("moving", moving),
+    ("active", if active { codec::Json::True } else { codec::Json::False }),
+    ("title", move_json_str(if to_name == "" { "迁移" } else { "迁移到 " + to_name })),
+    ("count", move_json_str("0 / 92")),
+    ("note", move_json_str(note)),
+    ("allThere", if all_there { codec::Json::True } else { codec::Json::False }),
+    ("allMove", all_move),
+    ("allBack", all_back),
+    ("modules", codec::Json::Array(mods)),
+    ("nothing", move_json_str("")),
+    ("fullOnly", codec::Json::False),
+    ("canSkipModules", codec::Json::True),
+  ])
+}
+
+///|
+fn move_case_target(id : String, name : String, free : String, why : String) -> codec::Json {
+  move_json_obj([
+    ("station", move_json_str(id)),
+    ("name", move_json_str(name)),
+    ("free", move_json_str(free)),
+    ("why", move_json_str(why)),
+    ("light", move_json_str("")),
+  ])
+}
+
+///|
+fn move_case_tester(calls : Array[Made], mode : String, asked_tos : Array[String], reply : (String, String) -> codec::Json) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture(mode)
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "stationMove" {
+        let to = settings::text(Some(codec::Json::Object(params)), "to")
+        let module_open = settings::text(Some(codec::Json::Object(params)), "module")
+        asked_tos.push(to)
+        return sfbase::Topic::{ value: Some(reply(to, module_open)), error: Option::None, version: 1 }
+      }
+      base.topic(name, params).get().snapshot()
+    },
+    call: fn(name, params, done) {
+      calls.push(Made::{ name, params, bytes: Option::None, done })
+      (base.call)(name, params, done)
+    },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/station_move_wbtest.pion:move_case_tester@stillfail")
+  open_fixture_mode(mode)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "station move page shows last target and failed details when prefs.moveTo is empty, target is unavailable, or target is missing, and keeps empty state without history" {
+  // Case A: prefs.moveTo is empty, stationMove(to="") carries last.station="g1" with 1 failure (g1 unlisted).
+  let calls_a : Array[Made] = []
+  let tos_a : Array[String] = []
+  let t_a = move_case_tester(calls_a, "settings-station-move-none", tos_a, fn(to, module_open) {
+    if to == "st3" {
+      move_case_payload(
+        "st3",
+        "Cedar",
+        [move_case_target("st3", "Cedar", "空闲 2.1 TB", "")],
+        false,
+        "",
+        codec::Json::Null,
+        false,
+        move_json_str("92 项"),
+        codec::Json::Null,
+        module_open,
+        "",
+      )
+    } else {
+      move_case_payload(
+        "g1",
+        "g1",
+        [move_case_target("st3", "Cedar", "空闲 2.1 TB", "")],
+        true,
+        "1 项失败",
+        codec::Json::Null,
+        false,
+        move_json_str("92 项"),
+        move_json_str("1 项"),
+        module_open,
+        "g1 磁盘空间不足",
+      )
+    }
+  })
+  move_audit(t_a, "case A")
+  if !move_said(t_a, "g1") || move_said(t_a, "选择 station") {
+    panic("case A must show g1 instead of 选择 station: " + move_all_words(t_a))
+  }
+  if t_a.find("1 项失败") is Option::None || !move_said(t_a, "聊天") || !move_said(t_a, "整理设计稿") || t_a.find("g1 磁盘空间不足") is Option::None {
+    panic("case A must show failure summary, module, and item details: " + move_all_words(t_a))
+  }
+  if move_said(t_a, "全部迁移") {
+    panic("case A must hide 全部迁移 when g1 is not a valid target: " + move_all_words(t_a))
+  }
+  if move_calls(calls_a, "prefs.set").length() != 0 {
+    panic("case A must not silently write prefs.moveTo")
+  }
+  if !collections::arr_iter(tos_a).any(fn(x) { x == "g1" }) {
+    panic("case A must query stationMove with effective target g1")
+  }
+  // Picking another available target switches cleanly and persists only then.
+  move_press(t_a, "g1")
+  move_press(t_a, "Cedar")
+  if collections::arr_map(move_calls(calls_a, "prefs.set"), fn(p) { settings::text(settings::field(Some(p), "moveTo"), "ws1/st1") }) != ["st3"] {
+    panic("case A switching to Cedar must persist prefs.moveTo=st3")
+  }
+  if !move_said(t_a, "Cedar") || !move_said(t_a, "全部迁移") {
+    panic("case A after picking Cedar must show Cedar and 全部迁移: " + move_all_words(t_a))
+  }
+
+  // Case B: prefs.moveTo="st2", Maple is in targets with why != "" (offline).
+  let calls_b : Array[Made] = []
+  let tos_b : Array[String] = []
+  let offline_why = "离线：它上线后可选"
+  let t_b = move_case_tester(calls_b, "settings-station-move-ended", tos_b, fn(_, module_open) {
+    move_case_payload(
+      "st2",
+      "Maple",
+      [move_case_target("st2", "Maple", "", offline_why)],
+      true,
+      "1 项失败",
+      codec::Json::Null,
+      false,
+      move_json_str("92 项"),
+      move_json_str("1 项"),
+      module_open,
+      "Maple 磁盘空间不足",
+    )
+  })
+  move_audit(t_b, "case B")
+  if !move_said(t_b, "Maple") || move_said(t_b, "选择 station") {
+    panic("case B must show Maple instead of 选择 station: " + move_all_words(t_b))
+  }
+  if t_b.find(offline_why) is Option::None {
+    panic("case B must show target why note: " + move_all_words(t_b))
+  }
+  if t_b.find("1 项失败") is Option::None || !move_said(t_b, "整理设计稿") || t_b.find("Maple 磁盘空间不足") is Option::None {
+    panic("case B must show failure summary and item details: " + move_all_words(t_b))
+  }
+  if move_said(t_b, "全部迁移") {
+    panic("case B must hide 全部迁移 when target why is non-empty: " + move_all_words(t_b))
+  }
+  if !move_said(t_b, "重试") {
+    panic("case B must keep core-provided item action visible: " + move_all_words(t_b))
+  }
+  t_b.click(.Button, label="更多")
+  t_b.run_for(ui::move_most_ms)
+  if !move_said(t_b, "全部迁回") {
+    panic("case B must keep core-provided 全部迁回 menu item visible: " + move_all_words(t_b))
+  }
+
+  // Case C: prefs.moveTo="st2", target is no longer in targets (and targets is empty).
+  let calls_c : Array[Made] = []
+  let tos_c : Array[String] = []
+  let t_c = move_case_tester(calls_c, "settings-station-move-ended", tos_c, fn(_, module_open) {
+    move_case_payload(
+      "st2",
+      "g1",
+      [],
+      true,
+      "1 项失败",
+      codec::Json::Null,
+      true,
+      codec::Json::Null,
+      codec::Json::Null,
+      module_open,
+      "目标 station 已不存在",
+    )
+  })
+  move_audit(t_c, "case C")
+  if !move_said(t_c, "g1") || move_said(t_c, "选择 station") || move_said(t_c, "没有可迁往的 station") {
+    panic("case C must show v.to_name g1 even when targets is empty: " + move_all_words(t_c))
+  }
+  if t_c.find("1 项失败") is Option::None || !move_said(t_c, "整理设计稿") || t_c.find("目标 station 已不存在") is Option::None {
+    panic("case C must show failure summary and item details: " + move_all_words(t_c))
+  }
+  if move_said(t_c, "全部迁移") || move_said(t_c, "移出 workspace") {
+    panic("case C must hide main move/remove action when target is missing: " + move_all_words(t_c))
+  }
+
+  // Case D: prefs.moveTo="" and no active/recent move -> keep ["to"] + 选择 station.
+  let calls_d : Array[Made] = []
+  let tos_d : Array[String] = []
+  let t_d = move_case_tester(calls_d, "settings-station-move-none", tos_d, fn(_, module_open) {
+    move_case_payload(
+      "",
+      "",
+      [move_case_target("st3", "Cedar", "空闲 2.1 TB", "")],
+      false,
+      "",
+      codec::Json::Null,
+      false,
+      codec::Json::Null,
+      codec::Json::Null,
+      module_open,
+      "",
+    )
+  })
+  move_audit(t_d, "case D")
+  if !move_said(t_d, "选择 station") {
+    panic("case D must show 选择 station: " + move_all_words(t_d))
+  }
+  if move_said(t_d, "聊天") || move_said(t_d, "1 项失败") || move_said(t_d, "全部迁移") {
+    panic("case D must show only the target row: " + move_all_words(t_d))
+  }
+
+  // Case A (active moving): prefs.moveTo="", last target g1 offline -> shows g1, 停止/暂停, locks target picker.
+  let calls_m : Array[Made] = []
+  let tos_m : Array[String] = []
+  let t_m = move_case_tester(calls_m, "settings-station-move-none", tos_m, fn(_, module_open) {
+    move_case_payload(
+      "g1",
+      "g1",
+      [move_case_target("g1", "g1", "", offline_why), move_case_target("st3", "Cedar", "空闲 2.1 TB", "")],
+      true,
+      "1 项失败",
+      move_json_obj([
+        ("module", move_json_str("chats")),
+        ("line", move_json_str("聊天 · 整理设计稿 · 12 MB / 40 MB")),
+        ("paused", codec::Json::False),
+        ("held", codec::Json::False),
+        ("stopping", codec::Json::False),
+      ]),
+      false,
+      codec::Json::Null,
+      codec::Json::Null,
+      module_open,
+      "g1 磁盘空间不足",
+    )
+  })
+  move_audit(t_m, "case A moving")
+  if !move_said(t_m, "g1") || !move_said(t_m, "停止") || !move_said(t_m, "暂停") || t_m.find(offline_why) is Option::None {
+    panic("case A moving must show g1, offline why, and active transfer controls: " + move_all_words(t_m))
+  }
+  move_press(t_m, "g1")
+  if move_said(t_m, "Cedar · 空闲 2.1 TB") {
+    panic("case A moving must lock target picker while moving: " + move_all_words(t_m))
+  }
 }

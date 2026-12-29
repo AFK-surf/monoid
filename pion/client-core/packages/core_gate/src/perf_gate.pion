@@ -587,7 +587,7 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   ] {
     let (q, params) = read
     let p = plan_of(q, params)?
-    ensure(p.contains("SEARCH h USING PRIMARY KEY (ws=?)") && !p.contains("SCAN h") && !p.contains("SCAN i ") && !p.contains("SCAN m"), "station_heard: " + q + ": " + p)?
+    ensure(p.contains("SEARCH h USING PRIMARY KEY (ws=? AND station=?)") && !p.contains("SCAN h") && !p.contains("SCAN i ") && !p.contains("SCAN m"), "station_heard: " + q + ": " + p)?
   }
   let at = plan_of(store::STATION_HEARD_GET, [ws, ws])?
   ensure(at.contains("SEARCH station_heard USING PRIMARY KEY (ws=? AND station=?)"), "station_heard one: " + at)?
@@ -612,6 +612,17 @@ fn t_store_plans(g : PerfGate, world : World) -> Result[Unit, String] {
   let asked : Array[StoreStatement] = []
   for s in whole {
     asked.push(s)
+  }
+  // (`chat_filter.pion` makes these of parts, so `store_statements` reads none of them whole: asked as they are made)
+  for sql in [
+    store::sql_chat_window_groups(),
+    store::sql_chat_window_groups_unread(),
+    store::sql_chat_window_groups_tag(),
+    store::sql_chat_window_groups_tag_unread(),
+    store::sql_chat_window_groups_active(),
+    store::sql_chat_window_groups_tag_active(),
+  ] {
+    asked.push(StoreStatement::{ file: "chat_filter.pion", line: 0, sql })
   }
   for db in g.dbs {
     for sql in db.gs.seen.keys() {

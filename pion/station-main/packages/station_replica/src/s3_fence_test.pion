@@ -364,3 +364,310 @@ test "S3 fence: the connection test checks writes and cleans only its own marker
     }
   }
 }
+
+test "S3 fence: probe_conditions retries once on NotFound create 412 race and verifies" {
+  let store = FenceStore::new()
+  let mut gets = 0
+  let mut create_412 = 0
+  let mut verify_puts = 0
+  let mut alt = ""
+  let client = S3Client::new(
+    sk_target("bucket", "backup"),
+    fn() -> Int64 { 0L },
+    fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[S3HttpResponse, String] {
+      let _ = take_s3_limit(headers)
+      let key = url.slice("https://s3.example.com/bucket/".length(), url.length())
+      assert(key.ends_with(".probe"))
+      let h : Map[String, String] = Map::new()
+      let tag = fn(b : Bytes) -> String { "\"" + crypto::sha256_hex(b) + "\"" }
+      let reply = fn(status : Int, b : Bytes) -> Result[S3HttpResponse, String] {
+        if status == 200 { h.set("ETag", tag(b)) }
+        Ok(S3HttpResponse::{ status: status, headers: h, body: b })
+      }
+      if method == "GET" {
+        gets += 1
+        return match store.data.get(key) {
+          Some(b) => reply(200, b)
+          None => reply(404, Bytes::new(0))
+        }
+      }
+      assert(method == "PUT")
+      if create_412 == 0 {
+        create_412 += 1
+        assert(headers.get("if-none-match") == Some("*"))
+        store.data.set(key, alt.to_bytes())
+        return reply(412, Bytes::new(0))
+      }
+      verify_puts += 1
+      let old = store.data.get(key)
+      match headers.get("if-match") {
+        Some(expected) => match old {
+          Some(b) if tag(b) == expected => { store.data.set(key, body); reply(200, body) }
+          _ => reply(412, Bytes::new(0))
+        }
+        None => match old {
+          Some(_) => reply(412, Bytes::new(0))
+          None => { store.data.set(key, body); reply(200, body) }
+        }
+      }
+    },
+    multipart_threshold=1,
+  )
+  let f = fence_ok(S3Fence::new(client, "ws", sk_origin, store.nonce()))
+  alt = crypto::hmac_sha256_hex(f.key, ("probe/v1/1/" + f.binding).to_bytes())
+  assert(f.ensure_conditions_probed().is_ok())
+  assert(gets == 2 && create_412 == 1 && verify_puts == 3)
+  assert(client.conditions_checked.length() == 1)
+}
+
+test "S3 fence: probe_conditions retries after concurrent ETag advances during verify" {
+  let store = FenceStore::new()
+  let mut gets = 0
+  let mut race_412 = 0
+  let mut first = ""
+  let mut alt = ""
+  let client = S3Client::new(
+    sk_target("bucket", "backup"),
+    fn() -> Int64 { 0L },
+    fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[S3HttpResponse, String] {
+      let _ = take_s3_limit(headers)
+      let key = url.slice("https://s3.example.com/bucket/".length(), url.length())
+      assert(key.ends_with(".probe"))
+      let h : Map[String, String] = Map::new()
+      let tag = fn(b : Bytes) -> String { "\"" + crypto::sha256_hex(b) + "\"" }
+      let reply = fn(status : Int, b : Bytes) -> Result[S3HttpResponse, String] {
+        if status == 200 { h.set("ETag", tag(b)) }
+        Ok(S3HttpResponse::{ status: status, headers: h, body: b })
+      }
+      if method == "GET" {
+        gets += 1
+        return match store.data.get(key) {
+          Some(b) => reply(200, b)
+          None => reply(404, Bytes::new(0))
+        }
+      }
+      assert(method == "PUT")
+      let old = store.data.get(key)
+      match headers.get("if-match") {
+        Some(expected) => match old {
+          Some(b) if tag(b) == expected => {
+            if race_412 < 2 {
+              race_412 += 1
+              let next_marker = if b.to_string() == first { alt } else { first }
+              store.data.set(key, next_marker.to_bytes())
+              return reply(412, Bytes::new(0))
+            }
+            store.data.set(key, body)
+            reply(200, body)
+          }
+          _ => reply(412, Bytes::new(0))
+        }
+        None => match old {
+          Some(_) => reply(412, Bytes::new(0))
+          None => { store.data.set(key, body); reply(200, body) }
+        }
+      }
+    },
+    multipart_threshold=1,
+  )
+  let f = fence_ok(S3Fence::new(client, "ws", sk_origin, store.nonce()))
+  first = crypto::hmac_sha256_hex(f.key, ("probe/v1/0/" + f.binding).to_bytes())
+  alt = crypto::hmac_sha256_hex(f.key, ("probe/v1/1/" + f.binding).to_bytes())
+  store.data.set(f.base + "/" + crypto::hmac_sha256_hex(f.key, ("probe/v1/key/" + f.binding).to_bytes()) + ".probe", first.to_bytes())
+  assert(f.ensure_conditions_probed().is_ok())
+  assert(gets == 3 && race_412 == 2)
+  assert(client.conditions_checked.length() == 1)
+}
+
+test "S3 fence: probe_conditions fails closed after 4x 412 and never retries ignored headers" {
+  // 4 consecutive 412s on NotFound create race.
+  let store_c = FenceStore::new()
+  let mut gets_c = 0
+  let mut puts_c = 0
+  let client_c = S3Client::new(
+    sk_target("bucket", "backup"),
+    fn() -> Int64 { 0L },
+    fn(method : String, url : String, headers : Map[String, String], _body : Bytes) -> Result[S3HttpResponse, String] {
+      let _ = take_s3_limit(headers)
+      assert(url.ends_with(".probe"))
+      if method == "GET" {
+        gets_c += 1
+        return Ok(S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) })
+      }
+      puts_c += 1
+      Ok(S3HttpResponse::{ status: 412, headers: Map::new(), body: "<Error><Code>PreconditionFailed</Code><Message>race</Message></Error>".to_bytes() })
+    },
+    multipart_threshold=1,
+  )
+  let fc = fence_ok(S3Fence::new(client_c, "ws", sk_origin, store_c.nonce()))
+  match fc.ensure_conditions_probed() {
+    Err(S3ErrorKind::HttpError(412, msg)) if msg == "race" => ()
+    Err(S3ErrorKind::HttpError(code, msg)) => panic("expected 412 'race', got " + code.to_string() + " " + msg)
+    _ => panic("expected HttpError(412) after 4 create races")
+  }
+  assert(gets_c == 4 && puts_c == 4 && client_c.conditions_checked.length() == 0)
+
+  // 4 consecutive 412s inside verify_conditions_with's conditional PUT.
+  let store_v = FenceStore::new()
+  let mut gets_v = 0
+  let mut verify_puts_v = 0
+  let client_v = S3Client::new(
+    sk_target("bucket", "backup"),
+    fn() -> Int64 { 0L },
+    fn(method : String, url : String, headers : Map[String, String], _body : Bytes) -> Result[S3HttpResponse, String] {
+      let _ = take_s3_limit(headers)
+      let key = url.slice("https://s3.example.com/bucket/".length(), url.length())
+      assert(key.ends_with(".probe"))
+      if method == "GET" {
+        gets_v += 1
+        let b = store_v.data[key]
+        let h : Map[String, String] = Map::new()
+        h.set("ETag", "\"" + crypto::sha256_hex(b) + "\"")
+        return Ok(S3HttpResponse::{ status: 200, headers: h, body: b })
+      }
+      verify_puts_v += 1
+      Ok(S3HttpResponse::{ status: 412, headers: Map::new(), body: Bytes::new(0) })
+    },
+    multipart_threshold=1,
+  )
+  let fv = fence_ok(S3Fence::new(client_v, "ws", sk_origin, store_v.nonce()))
+  let first_v = crypto::hmac_sha256_hex(fv.key, ("probe/v1/0/" + fv.binding).to_bytes())
+  let key_v = fv.base + "/" + crypto::hmac_sha256_hex(fv.key, ("probe/v1/key/" + fv.binding).to_bytes()) + ".probe"
+  store_v.data.set(key_v, first_v.to_bytes())
+  match fv.ensure_conditions_probed() {
+    Err(S3ErrorKind::HttpError(412, msg)) if msg == "" => ()
+    Err(S3ErrorKind::HttpError(code, msg)) => panic("expected 412 '', got " + code.to_string() + " " + msg)
+    _ => panic("expected HttpError(412) after 4 verify races")
+  }
+  assert(gets_v == 4 && verify_puts_v == 8 && client_v.conditions_checked.length() == 0)
+
+  // Server ignoring If-None-Match or If-Match fails immediately with ProtocolError (no retry).
+  for ignore in ["if-none-match", "if-match"] {
+    let store_i = FenceStore::new()
+    let mut gets_i = 0
+    let mut puts_i = 0
+    let client_i = S3Client::new(
+      sk_target("bucket", "backup"),
+      fn() -> Int64 { 0L },
+      fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[S3HttpResponse, String] {
+        let _ = take_s3_limit(headers)
+        let key = url.slice("https://s3.example.com/bucket/".length(), url.length())
+        assert(key.ends_with(".probe"))
+        let h : Map[String, String] = Map::new()
+        let tag = fn(b : Bytes) -> String { "\"" + crypto::sha256_hex(b) + "\"" }
+        let reply = fn(status : Int, b : Bytes) -> Result[S3HttpResponse, String] {
+          if status == 200 { h.set("ETag", tag(b)) }
+          Ok(S3HttpResponse::{ status: status, headers: h, body: b })
+        }
+        if method == "GET" {
+          gets_i += 1
+          let b = store_i.data[key]
+          return reply(200, b)
+        }
+        puts_i += 1
+        let cond = if headers.get("if-match") is None { "if-none-match" } else { "if-match" }
+        if ignore != cond {
+          let old = store_i.data[key]
+          if cond == "if-none-match" || headers[cond] != tag(old) { return reply(412, Bytes::new(0)) }
+        }
+        store_i.data.set(key, body)
+        reply(200, body)
+      },
+      multipart_threshold=1,
+    )
+    let fi = fence_ok(S3Fence::new(client_i, "ws", sk_origin, store_i.nonce()))
+    let first_i = crypto::hmac_sha256_hex(fi.key, ("probe/v1/0/" + fi.binding).to_bytes())
+    let key_i = fi.base + "/" + crypto::hmac_sha256_hex(fi.key, ("probe/v1/key/" + fi.binding).to_bytes()) + ".probe"
+    store_i.data.set(key_i, first_i.to_bytes())
+    let expected = if ignore == "if-none-match" { "S3 ignored If-None-Match" } else { "S3 ignored If-Match" }
+    match fi.ensure_conditions_probed() {
+      Err(S3ErrorKind::ProtocolError(msg)) if msg == expected => ()
+      _ => panic("expected ProtocolError(" + expected + ")")
+    }
+    let expected_puts = if ignore == "if-none-match" { 1 } else { 3 }
+    assert(gets_i == 1 && puts_i == expected_puts && client_i.conditions_checked.length() == 0)
+  }
+}
+
+test "S3 fence: probe_conditions retries AWS 409 conflict and fails closed after 4x 409" {
+  // Single 409 conflict during verify_conditions_with's conditional PUT retries and succeeds.
+  let store = FenceStore::new()
+  let mut gets = 0
+  let mut race_409 = 0
+  let mut first = ""
+  let mut alt = ""
+  let client = S3Client::new(
+    sk_target("bucket", "backup"),
+    fn() -> Int64 { 0L },
+    fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[S3HttpResponse, String] {
+      let _ = take_s3_limit(headers)
+      let key = url.slice("https://s3.example.com/bucket/".length(), url.length())
+      assert(key.ends_with(".probe"))
+      let h : Map[String, String] = Map::new()
+      let tag = fn(b : Bytes) -> String { "\"" + crypto::sha256_hex(b) + "\"" }
+      let reply = fn(status : Int, b : Bytes) -> Result[S3HttpResponse, String] {
+        if status == 200 { h.set("ETag", tag(b)) }
+        Ok(S3HttpResponse::{ status: status, headers: h, body: b })
+      }
+      if method == "GET" {
+        gets += 1
+        return reply(200, store.data[key])
+      }
+      let old = store.data[key]
+      match headers.get("if-match") {
+        Some(expected) => {
+          if tag(old) == expected {
+            if race_409 == 0 {
+              race_409 += 1
+              store.data.set(key, (if old.to_string() == first { alt } else { first }).to_bytes())
+              return reply(409, "<Error><Code>ConditionalRequestConflict</Code><Message>conflict</Message></Error>".to_bytes())
+            }
+            store.data.set(key, body)
+            reply(200, body)
+          } else {
+            reply(412, Bytes::new(0))
+          }
+        }
+        None => reply(412, Bytes::new(0))
+      }
+    },
+    multipart_threshold=1,
+  )
+  let f = fence_ok(S3Fence::new(client, "ws", sk_origin, store.nonce()))
+  first = crypto::hmac_sha256_hex(f.key, ("probe/v1/0/" + f.binding).to_bytes())
+  alt = crypto::hmac_sha256_hex(f.key, ("probe/v1/1/" + f.binding).to_bytes())
+  store.data.set(f.base + "/" + crypto::hmac_sha256_hex(f.key, ("probe/v1/key/" + f.binding).to_bytes()) + ".probe", first.to_bytes())
+  assert(f.ensure_conditions_probed().is_ok())
+  assert(gets == 2 && race_409 == 1 && client.conditions_checked.length() == 1)
+
+  // 4 consecutive 409 conflicts fail closed preserving exact error text.
+  let store_f = FenceStore::new()
+  let mut gets_f = 0
+  let mut puts_f = 0
+  let client_f = S3Client::new(
+    sk_target("bucket", "backup"),
+    fn() -> Int64 { 0L },
+    fn(method : String, url : String, headers : Map[String, String], _body : Bytes) -> Result[S3HttpResponse, String] {
+      let _ = take_s3_limit(headers)
+      assert(url.ends_with(".probe"))
+      if method == "GET" {
+        gets_f += 1
+        return Ok(S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) })
+      }
+      puts_f += 1
+      Ok(S3HttpResponse::{
+        status: 409,
+        headers: Map::new(),
+        body: "<Error><Code>ConditionalRequestConflict</Code><Message>conflict</Message></Error>".to_bytes(),
+      })
+    },
+    multipart_threshold=1,
+  )
+  let ff = fence_ok(S3Fence::new(client_f, "ws", sk_origin, store_f.nonce()))
+  match ff.ensure_conditions_probed() {
+    Err(S3ErrorKind::HttpError(409, msg)) if msg == "conflict" => ()
+    Err(S3ErrorKind::HttpError(code, msg)) => panic("expected 409 'conflict', got " + code.to_string() + " " + msg)
+    _ => panic("expected HttpError(409) after 4 conflict races")
+  }
+  assert(gets_f == 4 && puts_f == 4 && client_f.conditions_checked.length() == 0)
+}

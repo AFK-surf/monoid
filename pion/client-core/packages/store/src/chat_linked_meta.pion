@@ -48,13 +48,7 @@ pub fn sql_ensure_chat_linked_meta() -> String {
 
 /// Makes `chat_linked_meta`, and holds it read (`verified_tables`) once it stands.
 pub fn ensure_chat_linked_meta(db : sql::Sql) -> sql::SqlResult[Unit] {
-  match db.exec(sql_ensure_chat_linked_meta()) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      db.verified_tables.set(CHAT_LINKED_META, true)
-      sql::SqlResult::Ok(())
-    }
-  }
+  install_optional_table(db, CHAT_LINKED_META, sql_ensure_chat_linked_meta())
 }
 
 /// A target as `chat_linked_meta` keeps it: the chat it names (`found`), or none as of `fetched_at`.

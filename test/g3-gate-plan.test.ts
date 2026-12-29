@@ -1714,11 +1714,22 @@ echo ${shellKey}
   assert.match(prevReachBlk, /key: \$\{\{ steps\.reach-key\.outputs\.prefix \}\}-prev-probe\n/);
   assert.match(prevReachBlk, /restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.reach-key\.outputs\.prefix \}\}-$/m);
   assert.match(warmer, /PREV_REACH_KEY: \$\{\{ steps\.prev-reach\.outputs\.cache-matched-key \}\}/);
+  assert.match(warmer, /CAS_HIT: \$\{\{ steps\.pion-cas\.outputs\.hit \}\}/);
+  assert.match(warmer, /TC_HIT: \$\{\{ steps\.toolchain\.outputs\.cache-hit \}\}/);
+  assert.match(warmer, /permissions:\n {6}contents: read\n {6}actions: read/);
+  assert.match(warmerMacosBlock, /ci_core_reach\.py take "\$queue_reach" "\$qname"/);
+  assert.match(warmerMacosBlock, /validate_reach "\$queue_reach"/);
+  assert.match(warmerMacosBlock, /reach mode: queue-exact-compile \(station-host-macos, sha=\$head_sha\)/);
+  assert.match(warmerMacosBlock, /reach mode: queue-exact-skip \(station-host-macos, sha=\$head_sha\)/);
+  assert.match(warmerMacosBlock, /ci_core_reach\.py pick "\$queue_reach" "\$\{main_reach:-\$RUNNER_TEMP\/no-main-reach\.json\}"/);
+  assert.match(warmerMacosBlock, /PION_NO_PROVENANCE=1 pionc test --json --timings --exclude host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out"/);
 
-  // Execute the extracted fail-closed select_reach_args helper under bash across invalid and valid baselines.
+  // Execute the extracted fail-closed validate_reach and select_reach_args helpers under bash across invalid and valid baselines.
   const warmRun = warmer.match(/id: warm[\s\S]*?run: \|\n((?: {10}.*\n)+)/)?.[1];
   assert.ok(warmRun, "warm run script present in macos-pion-cache.yml");
   const warmScript = warmRun.split("\n").map((l) => l.slice(10)).join("\n");
+  const validateMatch = /(validate_reach\(\) \{[\s\S]*?\n\})/.exec(warmScript);
+  assert.ok(validateMatch, "validate_reach helper present in warm script");
   const helperMatch = /(select_reach_args\(\) \{[\s\S]*?\n\})/.exec(warmScript);
   assert.ok(helperMatch, "select_reach_args helper present in warm script");
   const selTmp = mkdtempSync(join(tmpdir(), "mac-reach-sel-"));
@@ -1765,7 +1776,7 @@ echo ${shellKey}
       "bash",
       [
         "-c",
-        `set -euo pipefail\n${helperMatch[1]}\nwhile [ "$#" -ge 5 ]; do\n  _n=$1; _rp=$2; _ep=$3; _ext=$4; _k=$5; shift 5\n  reach_args=()\n  printf '__PROBE_START__:%s\\n' "$_n"\n  set +e\n  select_reach_args "station-host-macos" "$_rp" "$_ep" "$_ext" "$_k"\n  _rc=$?\n  set -e\n  printf 'ARGS=%s\\n' "\${reach_args[*]-}"\n  printf '__PROBE_END__:%s:%s\\n' "$_n" "$_rc"\ndone`,
+        `set -euo pipefail\n${validateMatch[1]}\n${helperMatch[1]}\nwhile [ "$#" -ge 5 ]; do\n  _n=$1; _rp=$2; _ep=$3; _ext=$4; _k=$5; shift 5\n  reach_args=()\n  main_reach="stale"\n  printf '__PROBE_START__:%s\\n' "$_n"\n  set +e\n  select_reach_args "station-host-macos" "$_rp" "$_ep" "$_ext" "$_k"\n  _rc=$?\n  validate_reach "$_rp" >/dev/null 2>&1\n  _vrc=$?\n  set -e\n  printf 'ARGS=%s\\nMAIN_REACH=%s\\nVRC=%s\\n' "\${reach_args[*]-}" "\${main_reach-}" "$_vrc"\n  printf '__PROBE_END__:%s:%s\\n' "$_n" "$_rc"\ndone`,
         "--",
         ...argv,
       ],
@@ -1782,6 +1793,17 @@ echo ${shellKey}
       assert.ok(got, `${c.name}: missing probe output`);
       assert.equal(got.rc, 0, `${c.name}: ${res.stderr}`);
       c.check(got.out, rps.get(c.name)!);
+      if (c.name === "valid") {
+        assert.ok(got.out.includes(`MAIN_REACH=${rps.get(c.name)!}\n`), got.out);
+        assert.match(got.out, /^VRC=0$/m);
+      } else {
+        assert.match(got.out, /^MAIN_REACH=$/m);
+        if (c.name.startsWith("missing-") || c.name.startsWith("ext-")) {
+          if (c.name === "missing-reach") assert.doesNotMatch(got.out, /^VRC=0$/m);
+        } else {
+          assert.doesNotMatch(got.out, /^VRC=0$/m);
+        }
+      }
     }
   } finally {
     rmSync(selTmp, { recursive: true, force: true });
@@ -2265,7 +2287,7 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.win_installer_test, "false", `PR win_installer_test false for ${p}`));
   }
   for (const p of [
-    "station/assets/agents/repo-rules-hook.mjs",
+    "station/assets/agents/dsh-bridge.mjs",
     "station/native/rescue/src/main.rs",
     "bin/stillfail",
     "client/i18n/catalog/en/station.json",
@@ -2350,14 +2372,14 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     });
   }
   {
-    checkPlan(["station/assets/agents/repo-rules-hook.mjs"], {}, (mqAssets) => {
-      assert.equal(mqAssets.station_tests, "true", "merge_group station_tests true for station/assets/agents/repo-rules-hook.mjs");
-      assert.equal(mqAssets.station_tests_pr, "false", "merge_group station_tests_pr false for station/assets/agents/repo-rules-hook.mjs");
+    checkPlan(["station/assets/agents/dsh-bridge.mjs"], {}, (mqAssets) => {
+      assert.equal(mqAssets.station_tests, "true", "merge_group station_tests true for station/assets/agents/dsh-bridge.mjs");
+      assert.equal(mqAssets.station_tests_pr, "false", "merge_group station_tests_pr false for station/assets/agents/dsh-bridge.mjs");
     });
-    checkPlan(["station/assets/agents/repo-rules-hook.mjs"], { GITHUB_EVENT_NAME: "pull_request" }, (prAssets) => {
-      assert.equal(prAssets.station_tests, "false", "PR station_tests deferred to merge_group for station/assets/agents/repo-rules-hook.mjs");
+    checkPlan(["station/assets/agents/dsh-bridge.mjs"], { GITHUB_EVENT_NAME: "pull_request" }, (prAssets) => {
+      assert.equal(prAssets.station_tests, "false", "PR station_tests deferred to merge_group for station/assets/agents/dsh-bridge.mjs");
       assert.equal(prAssets.station_tests_pr, "false", "PR station_tests_pr false when no station/test/*.test.ts changed");
-      assert.equal(prAssets.check_base, "true", "PR check_base stays true for station/assets/agents/repo-rules-hook.mjs");
+      assert.equal(prAssets.check_base, "true", "PR check_base stays true for station/assets/agents/dsh-bridge.mjs");
     });
 
     checkPlan(["station/test/foo.test.ts"], {}, (mqTest) => {

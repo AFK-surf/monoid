@@ -515,6 +515,10 @@ fn ProfileLogins::pool_code(self : ProfileLogins, words : host_upkeep::Words, id
   if asked { Err(pool_refused(400, host_upkeep::POOL_WORD_INVALID_CODE, Some(self.pool_snapshot(e)))) } else { Ok(()) }
 }
 
+fn pool_login_runtime_supports_launch_socket(runtime : String) -> Bool {
+  runtime == "claude" || runtime == "codex" || runtime == "agy" || runtime == "vibe"
+}
+
 // `ask` started unless it is already tracked or ended within POOL_LOGIN_KEPT_MS (whatever its state):
 // expired active sign-ins are ended first (committing ones keep their slot); same `profile_id` or >= POOL_LOGIN_SLOTS
 // active sign-ins refuses with `pool_login_busy` (pool-login.ts `#begin`).
@@ -576,7 +580,16 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
   // (common pre-launch role/generation check so no stale request ever starts a sign-in engine)
   let (cur_left, cur_pool) = q.pool_role_state()
   if !cur_pool || cur_left != left { return Err(pool_refused(409, host_upkeep::POOL_NOT_POOL, None)) }
-  if host_upkeep::pool_egress_is_strict(None, self.data) && ask.egress_proxy_url.is_none() && ask.egress_source_ip.is_none() {
+  let effective_rt = if ask.profile_id != "" {
+    match config_profile_local(self.data, ask.profile_id) {
+      Some(p) => field(p, "runtime")
+      None => ""
+    }
+  } else {
+    ask.runtime
+  }
+  let has_linux_launch_socket = station_sys::os_name() == "linux" && ask.launch_socket.is_some() && ask.launch_key.is_some() && pool_login_runtime_supports_launch_socket(effective_rt)
+  if host_upkeep::pool_egress_is_strict(None, self.data) && ask.egress_proxy_url.is_none() && ask.egress_source_ip.is_none() && !has_linux_launch_socket {
     return Err(pool_refused(409, "pool egress proxy is required in strict mode", None))
   }
   if ask.profile_id != "" {
@@ -587,8 +600,11 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     let runtime = field(p, "runtime")
     if !host_upkeep::pool_login_runtime(runtime) { return Err(pool_refused(409, "only claude, codex, agy, vibe, copilot subscriptions are signed in for the pool", None)) }
     if ask.runtime != "" && ask.runtime != runtime { return Err(pool_refused(409, "profile " + ask.profile_id + " is not a " + ask.runtime + " subscription", None)) }
+    if (ask.launch_socket.is_some() || ask.launch_key.is_some()) && !pool_login_runtime_supports_launch_socket(runtime) {
+      return Err(pool_refused(400, "launch_socket is not supported for " + runtime + " login", None))
+    }
     match ask.egress_proxy_url { Some(u) => host_upkeep::pool_login_egress_override_set(self.data, ask.profile_id, u, timezone=ask.egress_timezone); None => () }
-    let r = self.login_profile(ask.profile_id, words, egress_proxy_url=ask.egress_proxy_url, egress_timezone=ask.egress_timezone)
+    let r = self.login_profile(ask.profile_id, words, egress_proxy_url=ask.egress_proxy_url, egress_timezone=ask.egress_timezone, egress_lang=ask.egress_lang, launch_socket=ask.launch_socket, launch_key=ask.launch_key)
     // (a sign-in of the profile writing what it signed in with keeps its place: busy, never replaced)
     if r.status == 409 && pool_error_of(r) == LOGIN_COMMITTING {
       if ask.egress_proxy_url.is_some() { host_upkeep::pool_login_egress_override_clear(self.data, ask.profile_id) }
@@ -604,8 +620,11 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     logins.sync_update_hold()
     let _ = logins.pool_snapshot(entry)
   } else {
+    if (ask.launch_socket.is_some() || ask.launch_key.is_some()) && !pool_login_runtime_supports_launch_socket(ask.runtime) {
+      return Err(pool_refused(400, "launch_socket is not supported for " + ask.runtime + " login", None))
+    }
     let body = if ask.enterprise { base_codec::json_obj([("access", base_codec::json_str("agy-enterprise"))]) } else { base_codec::json_obj([("runtime", base_codec::json_str(ask.runtime))]) }
-    let r = logins.start_login(base_codec::json_stringify(body), words=Some(words), egress_proxy_url=ask.egress_proxy_url, egress_timezone=ask.egress_timezone)
+    let r = logins.start_login(base_codec::json_stringify(body), words=Some(words), egress_proxy_url=ask.egress_proxy_url, egress_timezone=ask.egress_timezone, egress_lang=ask.egress_lang, launch_socket=ask.launch_socket, launch_key=ask.launch_key)
     if r.status != 200 { return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None)) }
     let key = match base_codec::json_parse(r.body) { Ok(j) => field(j, "id"); Err(_) => "" }
     let (run, started, expires) = match logins.pending.get(key) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }

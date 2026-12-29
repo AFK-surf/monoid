@@ -305,15 +305,16 @@ pub fn project_usage(
 
   // Collect usage rows from station docs (`kind = "usage"`).
   if include_workspace_doc || allow_station.is_some() {
-    match store::list_stations(db, kind="usage") {
+    let station_rows = if ws_scope.length() > 0 {
+      store::list_workspace_station_docs(db, ws_scope, kind="usage")
+    } else {
+      store::list_stations(db, kind="usage")
+    }
+    match station_rows {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(st_rows) => {
-        let prefix = if ws_scope.length() > 0 { ws_scope + "/" } else { "" }
         for i in 0..<st_rows.length() {
           let r = st_rows[i]
-          if prefix.length() > 0 && !r.address.starts_with(prefix) {
-            continue
-          }
           match allow_station {
             Some(pred) => if !pred(r.address) { continue }
             None => ()

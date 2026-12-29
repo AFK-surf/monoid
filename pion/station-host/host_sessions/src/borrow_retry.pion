@@ -34,13 +34,14 @@ fn borrow_abandon(owner : TurnOwner, key : String) -> Unit {
 
 // A move rolled back or arrived here. The move handler drains the inbox next.
 // Keep the original retry budget and any independent restart.
-fn borrow_release_moved_input(owner : TurnOwner, key : String) -> Unit {
+fn borrow_release_moved_input(owner : TurnOwner, key : String) -> Bool {
   let item = match owner.retries.borrow_queue_remove(BorrowQueueKind::Redeliver, key) {
     Some(i) => i
-    None => return
+    None => return false
   }
   borrow_clear_error(owner, item.cache)
   clear_failed_input(owner, key)
+  true
 }
 
 fn borrow_forget(owner : TurnOwner, key : String) -> Unit {
@@ -117,11 +118,12 @@ fn borrow_open_failed(
   }
   net_tell(w, db, owner, key, turn, at, notice=notice_key, args=args)
   engine.app.gen().counters.now = at.to_double()
-  let _ = engine.store("setWaitFor", [base_codec::json_str(turn), base_codec::json_str(net_words(w, owner.data, wait_key, args=args)), base_codec::json_bool(false)])
+  waits_to_retry(db, key, turn, net_words(w, owner.data, wait_key, args=args))
   if engine.end_turn(turn, "failed", base_codec::json_str("borrow_not_lent: " + err), base_codec::json_str("waiting"), base_codec::json_num(secs.to_double()), stop_key=Some(key)) is Err(_) {
     borrow_forget(owner, key)
     return false
   }
+  stamp_pending_held_for_turn(db, key, turn, pending, owner=Some(owner))
   owner.release_slot(key)
   owner.borrow.sync_local_active(owner)
   let due = now + secs * 1000L

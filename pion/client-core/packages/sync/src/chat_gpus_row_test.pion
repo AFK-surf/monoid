@@ -110,7 +110,7 @@ test "chat_gpus_row: aged parts fill after the frame, stay read only, and follow
   cgk_must(read() == cold, "read again after read-only")
   cgk_raw(r, "UPDATE station_part_profiles SET profiles = '{}' WHERE address = ?1", r.addrs[0])
   let _ = r.core.flush_md_stores_turn()
-  cgk_must(cgr_row(db, r.addrs[0]).is_none(), "a late fill cannot replace a newer part")
+  cgk_must(cgr_row(db, r.addrs[0]) == Some("{}"), "late fill recomputes the newer part under write lock")
   let fresh = read()
   cgk_must(!fresh.contains("vm-1-0-0"), "newer part read")
   let _ = r.core.flush_md_stores_turn()
@@ -198,6 +198,92 @@ test "chat_gpus_row: direct SQL mutations invalidate both sources and malformed 
     cgr_compare(db, addresses, stmt)
     let _ = pcb_ok(db.exec("ROLLBACK"))
   }
+  core.stop()
+  sh.dispose()
+}
+
+test "chat_gpus_row: dual-connection external update, pre-fill, delete, made=1, and corrupt slot" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "cgr-dual")
+  let db = core.db
+  let h2 = match store::open_account_db(sh.sh, "cgr-dual") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("cgr-dual second conn: " + e.message)
+  }
+  let db2 = h2.db
+  let old = w186_machine_json("p", "u@example.com", "Old", 10, "vm-conn-a", "s1")
+  let fresh = w186_machine_json("p", "u@example.com", "New", 20, "vm-conn-b", "s1")
+  let fills = Some(core.chat_gpus_kept.fills)
+  let addrs = ["w/upd", "w/prefill", "w/del", "w/made1", "w/corrupt"]
+  for a in addrs { w186_seed_slim(db, a, [(Some("p"), old)]) }
+  // Conn A reads on a cold workspace (miss -> staged in fills.pending, 0 rows written).
+  let cold = pcb_ok(store::station_chat_gpus_batch(db, addrs, fills~))
+  cgk_must(cold.get("w/upd").unwrap_or((None, false)).0.unwrap_or("").contains("vm-conn-a"), "conn A saw old snapshot")
+  cgk_must(pcs_int(core, "SELECT count(*) FROM chat_gpus_row") == 0 && core.chat_gpus_kept.fills.held(), "0 rows before flush")
+  // Scenario A: Conn B updates station_profile to a new machine.
+  mt_run(db2, "UPDATE station_profile SET json = '" + fresh + "' WHERE address = 'w/upd' AND ord = 0")
+  // Scenario B: Conn B updates station_profile AND writes its own chat_gpus_row.
+  mt_run(db2, "UPDATE station_profile SET json = '" + fresh + "' WHERE address = 'w/prefill' AND ord = 0")
+  let sentinel = "{\"p\":{\"id\":\"p\",\"email\":\"u@example.com\",\"name\":\"ConnB\",\"quota\":{\"checkedAt\":99,\"machines\":[{\"id\":\"vm-prefill\",\"pool\":{\"chat\":{\"session\":\"s1\"}}}]}}}"
+  mt_run(db2, "INSERT OR REPLACE INTO chat_gpus_row(address, json) VALUES('w/prefill', '" + sentinel + "')")
+  // Scenario C: Conn B deletes station, sets made=1, and corrupts slot JSON.
+  mt_run(db2, "DELETE FROM station_part_profiles WHERE address = 'w/del'")
+  mt_run(db2, "DELETE FROM station WHERE address = 'w/del'")
+  mt_run(db2, "UPDATE station SET made = 1 WHERE address = 'w/made1' AND kind = 'overview'")
+  mt_run(db2, "UPDATE station_profile SET json = '{' WHERE address = 'w/corrupt' AND ord = 0")
+  // Conn A flushes under the write lock: BEGIN IMMEDIATE must precede the recompute SELECT.
+  let flush_at = sh.ran.length()
+  let _ = core.chat_gpus_kept.fills.flush_turn(db)
+  let mut begin_idx = -1
+  let mut sel_idx = -1
+  for i in flush_at..<sh.ran.length() {
+    if begin_idx < 0 && sh.ran[i].contains("BEGIN IMMEDIATE") { begin_idx = i }
+    if sel_idx < 0 && sh.ran[i].contains("JOIN chat_gpus_row") { sel_idx = i }
+  }
+  cgk_must(begin_idx >= 0 && sel_idx > begin_idx, "flush_turn must take BEGIN IMMEDIATE before recompute SELECT")
+  // A: w/upd got Conn B's fresh value (never Conn A's old vm-conn-a).
+  let upd_row = cgr_row(db, "w/upd").unwrap_or("")
+  cgk_must(upd_row.contains("vm-conn-b") && !upd_row.contains("vm-conn-a"), "scenario A: fresh value written")
+  // B: w/prefill kept Conn B's sentinel row untouched.
+  cgk_must(cgr_row(db, "w/prefill") == Some(sentinel), "scenario B: conn B pre-fill not overwritten")
+  // C: del, made1, corrupt have NO dirty rows inserted.
+  cgk_must(cgr_row(db, "w/del").is_none(), "scenario C: deleted station not resurrected")
+  cgk_must(cgr_row(db, "w/made1").is_none(), "scenario C: made=1 station not filled")
+  cgk_must(cgr_row(db, "w/corrupt").is_none(), "scenario C: corrupt slot not filled")
+  // Byte-for-byte parity with no chat_gpus_row on A and C.
+  cgr_compare(db, ["w/upd", "w/del", "w/made1", "w/corrupt"], "dual-conn A+C")
+  // Scenario B2: if all pending addresses are already filled by Conn B, flush_turn issues 0 writes to chat_gpus_row.
+  mt_run(db2, "DELETE FROM chat_gpus_row WHERE address = 'w/upd'")
+  let _ = pcb_ok(store::station_chat_gpus_source(db, "w/upd", fills~))
+  cgk_must(core.chat_gpus_kept.fills.held(), "w/upd staged again")
+  mt_run(db2, "INSERT OR REPLACE INTO chat_gpus_row(address, json) VALUES('w/upd', '" + sentinel + "')")
+  let ran_before = sh.ran.length()
+  let _ = core.chat_gpus_kept.fills.flush_turn(db)
+  let mut wrote_cgr = false
+  for i in ran_before..<sh.ran.length() {
+    if sh.ran[i].contains("INSERT INTO chat_gpus_row") { wrote_cgr = true }
+  }
+  cgk_must(!wrote_cgr && cgr_row(db, "w/upd") == Some(sentinel), "scenario B2: 0 writes when conn B already filled")
+  // Production in_soon path (flush_md_stores_turn): BEGIN IMMEDIATE must precede recompute SELECT and persist Conn B's latest value.
+  mt_run(db2, "DELETE FROM chat_gpus_row WHERE address = 'w/upd'")
+  let _ = pcb_ok(store::station_chat_gpus_source(db, "w/upd", fills~))
+  cgk_must(core.chat_gpus_kept.fills.held(), "w/upd staged for in_soon flush")
+  let soon_fresh = w186_machine_json("p", "u@example.com", "Soon", 30, "vm-soon-fresh", "s1")
+  mt_run(db2, "UPDATE station_profile SET json = '" + soon_fresh + "' WHERE address = 'w/upd' AND ord = 0")
+  let soon_at = sh.ran.length()
+  let _ = core.flush_md_stores_turn()
+  let mut soon_begin = -1
+  let mut soon_sel = -1
+  for i in soon_at..<sh.ran.length() {
+    if soon_begin < 0 && sh.ran[i].contains("BEGIN IMMEDIATE") { soon_begin = i }
+    if soon_sel < 0 && sh.ran[i].contains("JOIN chat_gpus_row") { soon_sel = i }
+  }
+  cgk_must(soon_begin >= 0 && soon_sel > soon_begin, "in_soon flush_md_stores_turn must take BEGIN IMMEDIATE before recompute SELECT")
+  let _ = pcb_ok(db.flush_soon())
+  let soon_row = cgr_row(db, "w/upd").unwrap_or("")
+  cgk_must(soon_row.contains("vm-soon-fresh") && !soon_row.contains("vm-conn-b"), "in_soon flush persisted conn B's latest value")
+  let _ = db2.close()
   core.stop()
   sh.dispose()
 }

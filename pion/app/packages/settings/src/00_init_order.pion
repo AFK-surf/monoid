@@ -166,6 +166,7 @@ let fx : SettingsFixture = SettingsFixture::{
   claude_token: false,
   profile_disabled_models: true,
   profile_withheld: false,
+  profile_machine_rename: false,
   profile_joined_tasks: false,
   claude_token_seen: false,
   claude_token_unread: false,
@@ -353,6 +354,12 @@ let fx_profile_states : signals::Ref[Bool] = signals::ref_new(false)
 /// A single-workspace station's machine login withheld from `ws1` (`settings-profile-machine-off`).
 let fx_profile_machine_off : signals::Ref[Bool] = signals::ref_new(false)
 
+/// A machine login profile on `cc` (`settings-profile-machine`, `settings-profile-machine-renamed`, `settings-profile-machine-legacy`).
+let fx_profile_machine : signals::Ref[Bool] = signals::ref_new(false)
+
+/// Renamed profile display names kept across `profile.put` in the fixture (`id -> name`).
+let fx_profile_names : collections::OrderedMap[String, String] = collections::ordered_map_new()
+
 // origin: fixture.mbt:642:1:39:51
 let fx_connects_waiting : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -369,6 +376,14 @@ let fx_station_updated : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.pion settings-stations-updating: Maple gone for its update
 let fx_maple_updating : signals::Ref[Bool] = signals::ref_new(false)
+
+///|
+/// Maple (st2), a serverless station that is not up, as its workspace's Hub keeps it (the core's `stationDiag`
+/// `asleep`: `sleeping` or `wake_failed`; "" not so), and whether a person's ask to wake it is under way (`doing`).
+let fx_maple_asleep : signals::Ref[String] = signals::ref_new("")
+
+///|
+let fx_maple_waking : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: fixture.mbt:661:1:37:49
 let fx_station_back : signals::Ref[String] = signals::ref_new("")
@@ -505,7 +520,7 @@ let profile_row_fields : Array[String] = ["key", "group", "groupTitle", "station
 let row_profile_fields : Array[String] = ["id", "name", "runtime", "access", "providerMark", "checkText", "checkTone", "usesText", "kindText", "planText", "reauthText", "reauthShort", "quota", "labels"]
 
 // origin: fixture_profiles.mbt:26:1:40:40
-let row_quota_fields : Array[String] = ["state", "windows", "detail", "creditsText", "last"]
+let row_quota_fields : Array[String] = ["state", "windows", "detail", "creditsText", "last", "limitHitAt", "limitRefreshState", "limitScope"]
 
 // origin: fixture_stations.mbt:12:1:34:34
 let row_fields : Array[String] = ["station", "id", "name", "emoji", "icon", "osIcon", "summary", "face", "line", "online", "acceptAutoChats", "profileMode", "consoleManaged", "reconnecting", "blocked", "stateText", "stateBusy", "problems", "unprotected", "protect", "safeModeBlock", "lastSeen", "version", "way", "joined", "home", "mine", "host", "overview"]
@@ -529,7 +544,7 @@ let page_connect_fields : Array[String] = ["id", "name", "team", "presence", "st
 let page_profile_dropped : Array[String] = ["home", "homeExists", "models", "groupTitle", "usesText"]
 
 // origin: fixture_stations.mbt:129:1:36:36
-let quota_fields : Array[String] = ["state", "windows", "detail", "creditsText", "resetCount", "resets", "machines", "time", "last"]
+let quota_fields : Array[String] = ["state", "windows", "detail", "creditsText", "resetCount", "resets", "machines", "time", "last", "limitHitAt", "limitRefreshState", "limitScope"]
 
 // origin: fixture_stations.mbt:133:1:43:43
 let quota_window_fields : Array[String] = ["label", "scope", "mark", "left", "level", "refills", "refillShort"]
@@ -569,8 +584,9 @@ let chosen_settled_rev : signals::Signal[Int] = signals::signal(0)
 // Moved on by each reset: a prefs.set sent before it answers nothing chosen after
 let chosen_epoch : signals::Ref[Int] = signals::ref_new(0)
 
-// Set while a call whose answer the process reads (not a window's: home.pion's prefs.set) is asked, for the source
-// that routes answers to the window that asked them (sfbase's shell_answers) to give it even once that window closed
+// Set while a call or a stream whose answers the process reads (not a window's: home.pion's prefs.set, a device's view) is
+// asked, for the source that routes answers to the window that asked them (sfbase's shell_answers) to give them even once
+// that window closed
 pub let answer_process : signals::Ref[Bool] = signals::ref_new(false)
 
 // A reply still updates the process after its window closes. The toast and haptic belonged to that window.

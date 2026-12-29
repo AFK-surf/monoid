@@ -1,0 +1,220 @@
+// The store refusing when chats were stopped (notices_rest.pion), or not saying it: nothing waits for that, is lost for it,
+// or is told otherwise. The helpers are notices_rest_stop_test.pion's, notices_rest_test.pion's and opener_owed_test.pion's.
+
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+// The store refuses to have when `key` was stopped (any chat: ""), till `DROP TRIGGER no_stop`.
+fn nt_refuses(db : sql_db::Db, key : String) -> Unit {
+  jno_must_run(db, NOTICES_REST_DDL, [])
+  jno_must_run(db, "CREATE TEMP TRIGGER no_stop BEFORE INSERT ON notices_rest" + (if key == "" { "" } else { " WHEN NEW.session='" + key + "'" }) + " BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+}
+
+// It does not say when any was, till `DROP VIEW temp.notices_rest`.
+fn nt_unread(db : sql_db::Db) -> Unit { jno_must_run(db, "CREATE TEMP VIEW notices_rest AS SELECT * FROM nowhere", []) }
+
+test "notices rest: a stop that the store refuses holds up no notice and no other chat's stop, and each is tried again at a pace of its own" {
+  let db = notices_store()
+  let n = nk_open(db)
+  nt_refuses(db, "other")
+  n.rest("other", 2000L)
+  nk_push(db, n, "before", at=2100L)
+  n.rest("live", 2200L)
+  nk_push(db, n, "since", at=2300L)
+  debug_assert(nk_rows(db) == 2 && n.unsaved_stops.keys() == ["other"], "all but that: " + n.unsaved_stops.keys().join(","))
+  ns_rouses(db, n, "since", "the other's refused")
+  debug_assert(n.save_delay(5000L) == -1L && n.stops_delay(5000L) == 250L && n.stops_delay(5250L) == 0L, "due")
+  n.save_stops(due=true)
+  debug_assert(n.stops_delay(5250L) == 500L, "refused again: longer")
+  jno_must_run(db, "CREATE TEMP TRIGGER no_notice BEFORE INSERT ON station_notices BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+  nk_push(db, n, "the job ended", at=2400L)
+  debug_assert(n.save_delay(5300L) == 250L && n.stops_delay(5300L) == 450L, "each its own")
+  n.rest("live", 2500L)
+  debug_assert(n.unsaved_stops.keys() == ["other"], "a stop, no notice taken")
+  jno_must_run(db, "DROP TRIGGER no_notice", [])
+  jno_must_run(db, "DROP TRIGGER no_stop", [])
+  n.save_kept(due=true)
+  debug_assert(n.save_delay(9000L) == -1L && n.stops_delay(9000L) == 0L && nk_rows(db) == 3, "the notices")
+  n.save_stops(due=true)
+  debug_assert(n.stops_delay(9000L) == -1L && nk_open(db).stops.length() == 2, "the stops")
+  db.close()
+  // (whichever of two it is asked for first)
+  for refused in ["live", "other"] {
+    let db = notices_store()
+    let n = nk_open(db)
+    nt_refuses(db, "")
+    for key in ["live", "other"] { n.rest(key, 2000L) }
+    jno_must_run(db, "DROP TRIGGER no_stop", [])
+    nt_refuses(db, refused)
+    n.save_stops(due=true)
+    debug_assert(n.unsaved_stops.keys() == [refused], refused + " refused: " + n.unsaved_stops.keys().join(","))
+    db.close()
+  }
+}
+
+test "notices rest: where the store does not say when chats were stopped, all that they are told begins a turn, in each process after that too" {
+  // (the clock was set back since the stop. What the store said lately goes as it is asked again, or, handed over, in the
+  // next process; "stopped since": and one is stopped before that, the store refusing it so)
+  for how in ["asked again", "handed over", "stopped since"] {
+    let db = notices_store()
+    let first = nk_open(db)
+    nk_push(db, first, "before")
+    first.rest("live", 2000L)
+    first.rest("other", 2000L)
+    nt_unread(db)
+    let n = nk_open(db)
+    nk_push(db, n, "since", at=1500L)
+    debug_assert(ns_rouse(n) == "before|since" && nk_rows(db) == 2 && n.stops_delay(5000L) == 250L, how + ": " + ns_rouse(n))
+    jno_must_run(db, "DROP VIEW temp.notices_rest", [])
+    if how == "stopped since" {
+      jno_must_run(db, "CREATE TEMP TRIGGER no_stop BEFORE DELETE ON notices_rest BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+      n.rest("live", 1600L)
+      jno_must_run(db, "DROP TRIGGER no_stop", [])
+    }
+    let stops = n.stops_to_hand()
+    if how != "handed over" { n.save_stops(due=true) }
+    let next = nk_open(db, stops=if how == "handed over" { stops } else { [] })
+    ns_rouses(db, next, if how == "stopped since" { "" } else { "before|since" }, how)
+    debug_assert(!next.stops.contains("other") && next.stops_to_hand().length() == 0, how + ", none of before")
+    db.close()
+  }
+}
+
+test "notices rest: a process that keeps its notices in memory alone hands its stops on, and its store is not asked to take them" {
+  let db = notices_store()
+  jno_must_run(db, "CREATE TEMP VIEW station_notices AS SELECT * FROM nowhere", [])
+  let n = InboxNotices::new()
+  debug_assert(n.keep_in(db).is_err(), "not read")
+  jno_must_run(db, "DROP VIEW temp.station_notices", [])
+  n.rest("live", 2000L)
+  debug_assert(n.stops_delay(5000L) == -1L, "never due")
+  debug_assert(nk_open(db, stops=n.stops_to_hand()).stops.contains("live"), "handed on")
+  db.close()
+}
+
+test "notices rest: what a process tells as it starts comes after a stop that it was handed" {
+  let db = notices_store()
+  let n = nk_open(db)
+  let _ = n.call_kept("live", "not answered", 1000L)
+  nt_refuses(db, "")
+  n.rest("live", 2000L)
+  jno_must_run(db, "DROP TRIGGER no_stop", [])
+  let next = nk_open(db, stops=n.stops_to_hand())
+  ns_rouses(db, next, "not answered", "its call")
+  db.close()
+}
+
+test "notices rest: that a turn since the stop has its prompt is written with what it had, where the store refused that alone" (w : World) {
+  station_sys::set_world(w)
+  // (`refuses`: that row again, which holds up none of what is written with it)
+  for refuses in [false, true] {
+    let db = hr_open_db(fo_temp("stops-had"))
+    dreg_seed_base(db, "live", "t1")
+    let n = nk_open(db)
+    nk_push(db, n, "before")
+    n.rest("live", 2000L)
+    insert_turn(db, "t2", 2100L)
+    let _ = nk_locked(db, fn() -> Unit { n.rest_over("live", turn="t2") })
+    debug_assert(ns_rouse(nk_open(db)) == "" && ns_rouse(n) == "before", "refused")
+    if refuses { nt_refuses(db, "") }
+    let pending = PendingInput::{ deliveries: [], notices_upto: n.serial, choices: [], widgets: [], moved: true, newest: "", deferred_marks: [] }
+    debug_assert(commit_pending_input(db, n, "live", pending, 2200L, turn="t2", name="u1").is_ok(), "given")
+    let next = nk_open(db)
+    ns_unread(db, next, "t2")
+    debug_assert(next.waits_for("live") && ns_rouse(next) == (if refuses { "" } else { "before" }), refuses.to_string() + ": " + ns_rouse(next))
+    debug_assert(n.stops_delay(5000L) >= 0L, "written by itself still")
+    db.close()
+  }
+}
+
+test "notices rest: what a leader is told after a stop begins a turn there, whatever its store took of that stop, or says of it" (w : World) {
+  station_sys::set_world(w)
+  // (its clock was set back since the stop. "ended before": what it is told of was over by then, its end refused till after)
+  for how in ["refused", "not read", "ended before", "ended before, handed over"] {
+    let mut a = og_station(w, "st-a").next(w)
+    let n = a.owner.notices
+    jno_must_run(a.db, NOTICES_REST_DDL, [])
+    if how == "refused" { nt_refuses(a.db, "") }
+    if how.starts_with("ended before") {
+      a.owner.failover.owed = owe_no_wait(a.engine).owed
+      r2_seed_turn(a.db, "c", "t2", "cc", "input", 1000L)
+      jno_must_run(a.db, "UPDATE turns SET declared='all_done' WHERE id='t2'", [])
+      a.owner.active.set("c", r2_make_run("cc", "t2", ["cc"]))
+      let b = a
+      owe_locked(a.db, fn() -> Unit { let _ = actor_handle_ended_with(None, None, b.engine, b.db, b.owner, "c", "t2", None, b.data, remote_now(), 10000L) })
+      debug_assert(a.heard("p").length() == 1, how + ", not told yet")
+    }
+    n.rest("p", remote_now() + 3600000L)
+    let at = n.stops["p"].at
+    if how == "not read" { nt_unread(a.db) }
+    if how.ends_with("handed over") {
+      let (ends, stops) = (a.engine.owed.hand_on(), n.stops_to_hand())
+      a = a.next(w, stops~)
+      a.engine.owed.take_up(ends)
+    }
+    if how.starts_with("ended before") { settle_owed_ends(None, a.engine, a.db, a.owner, a.owner.mono_ms(), all=true); a.remote.tell_owed() } else { a.ends("c", "t2") }
+    let told = int_column(ma_row(a.db, "SELECT at FROM opener_owed WHERE id='t2:all_done' AND stage='owed'"), "at")
+    debug_assert(told == at + 1L && a.heard("p").length() == 2 && a.owner.notices.rouses("p"), how + ": told " + (told - at).to_string() + ", " + a.heard("p").join("|"))
+    a.close()
+  }
+}
+
+test "notices rest: what another station tells a stopped leader begins a turn there though the store has yet to take that stop, but not while the turn that this ends is at work" (w : World) {
+  station_sys::set_world(w)
+  // ("session.notice.owed": told on by the station that chat's leader was on. `turn`: at work yet, "" none. The clock was set
+  // back since the stop)
+  for method in ["session.notice", "session.notice.owed"] { for turn in ["", "p1"] {
+    let b = oo_station(w, "st-b").next(w)
+    b.chat("p")
+    b.opened("st-a", "c", "", "p")
+    nt_refuses(b.db, "")
+    b.owner.notices.rest("p", remote_now() + 3600000L, turn~)
+    let ask = base_codec::json_obj([
+      ("method", base_codec::json_str(method)), ("session", base_codec::json_str("c")), ("to", base_codec::json_str("p")),
+      ("state", base_codec::json_str("all_done")), ("words", base_codec::json_str("words of t1")), ("id", base_codec::json_str("t1:all_done")),
+    ])
+    let cloud = b.remote.cloud_state()
+    let said = if method == "session.notice" { peer_notice(b.remote, cloud, OO_WS, "st-a", ask) } else { peer_owed(b.remote, cloud, OO_WS, ask) }
+    debug_assert(said.is_ok() && b.heard("p").length() == 1 && b.owner.notices.rouses("p") == (turn == ""), method + ", " + turn)
+    jno_must_run(b.db, "DROP TRIGGER no_stop", [])
+    let c = b.next(w, stops=b.owner.notices.stops_to_hand())
+    debug_assert(c.heard("p").length() == 1 && c.owner.notices.rouses("p") == (turn == ""), method + ", " + turn + ", in the next process")
+    c.close()
+  } }
+}
+
+test "notices rest: what was told since a turn was over begins one in the next process, though that turn is still asked to stop and the store does not say that it is over" (w : World) {
+  nr_run(w, "a stop left", fn(s : Scope, chat : NrChat) -> Unit {
+    let db = chat.db
+    chat.was_over()
+    chat.told("the build", "c1")
+    chat.restarts(s, false, fn() -> Unit {})
+    let stops : Map[String, String] = Map::new()
+    stops.set("chat", "t0")
+    let failed = co_fails_after(db, "SELECT 'the next'")
+    sched_must(db.first("SELECT 'the next'", []).is_ok(), "armed")
+    finish_unadopted_stop_requested_with(Some(w), chat.engine, db, chat.owner, stops, chat.clock.now_wall(), fn(_ : String) -> Unit {})
+    db.set_query_observer(None)
+    sched_must(failed.length() == 1 && failed[0].starts_with("SELECT 1 FROM turns"), "not read: " + failed.join(", "))
+    chat.begins(s, "1: the build, words of c1", "since")
+  })
+}
+
+test "notices rest: a stop of a turn held as another station is asked for an account counts once" (w : World) {
+  for how in ["pressed", "done", "from the hub"] {
+    nr_run(w, "held " + how, fn(s : Scope, chat : NrChat) -> Unit {
+      let (db, owner) = (chat.db, chat.owner)
+      r2_seed_turn(db, "chat", "t1", "p1", "message", chat.clock.now_wall() - 1000L)
+      owner.failover.handoff_in_flight.set("chat", 1L)
+      owner.failover.handoff_rate_limit_runs.set("chat", HandoffParkedRun::{ token: 1L, run: r2_make_run("p1", "t1", ["p1"]), leaving_id: "", tried: [], on_start: None })
+      chat.told("the build", "")
+      jno_must_run(db, NOTICES_REST_DDL, [])
+      jno_must_run(db, "CREATE TEMP TABLE stopped(at INTEGER)", [])
+      jno_must_run(db, "CREATE TEMP TRIGGER stops AFTER INSERT ON notices_rest BEGIN INSERT INTO stopped VALUES(NEW.at); END", [])
+      chat.stops(s, how)
+      let n = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM stopped"), "n")
+      sched_must(n == 1L && !owner.notices.rouses("chat"), how + ": " + n.to_string())
+    })
+  }
+}

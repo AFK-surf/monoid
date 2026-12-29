@@ -19,7 +19,7 @@ between stations, and forwarded ports.
 - `src/peer_rpc.pion`/`peer_pool.pion` (`stillfail/station/2`, peer.ts): `PeerReply.unreached`/`stopped`/`stopping`
   type transport/drop/`STOPPING` failures; outbound pooling gates on `describe.peerPool: true`, asked or from the hub (legacy peers keep 1
   conn/req; 50 s client < 60 s Node / 120 s Pion server idle when `in_flight == 0`); inbound `acceptBi` never pauses
-  (excess streams past 8/peer or 24/global reply `busy` immediately). `PlaneInbox::serve` queues admitted requests;
+  (excess streams past 10/peer or 24/global reply `busy` immediately). `PlaneInbox::serve` queues admitted requests;
   unadmitted peers get `peer not admitted` (`MAX_OUTSIDERS`, unspooled, except `src/outside.pion`). Parts register
   there and in `describe` (no second transport); `rosters_to`/`watch_rosters` report roster changes.
 - `src/outside.pion` hears stations of other workspaces a chat is shared with (peer.ts `answerPeerRequest`):

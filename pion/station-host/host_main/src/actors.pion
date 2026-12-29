@@ -5,7 +5,7 @@ import "host_vault"
 import "host_upkeep"
 import "host_devices"
 import "host_connects"
-import "nodepath"
+import "host_sessions"
 import "station_sys"
 
 struct Actors {
@@ -13,6 +13,25 @@ struct Actors {
   upkeep : host_upkeep::UpkeepHandle
   devices : host_devices::DevicesService
   connects : host_connects::ConnectsHandle
+  node_lock : Mutex[Int]
+}
+
+fn browser_ensure_node(w : World, data : String, app : String, stop : host_runtime::CancelToken, node_lock : Mutex[Int]) -> Option[String] {
+  if host_runtime::cancelled(stop) { return None }
+  let own = match own_node_for_app(w, data, app) {
+    Some(x) => x
+    None => return None
+  }
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  let base_path = env_get(w, "PATH").unwrap_or(if os == "win32" { "" } else { "/usr/bin:/bin" })
+  match install_own_node(w, stop, node_lock, data, own, own_node_dist_base(w), base_path, fn(_step : host_upkeep::Said) -> Unit { () }) {
+    Ok(_) => host_upkeep::own_node_exec_in(data, os, arch, exact_arch=true)
+    Err(why) => {
+      host_upkeep::station_log_warn(w, "browser", "on-demand Node install for browser-run.mjs failed", [("error", base_codec::json_str(why.say(host_upkeep::config_lang(w, data))))])
+      None
+    }
+  }
 }
 
 fn colab_profiles_from_disk(data : String) -> Result[base_codec::Json, String] {
@@ -25,14 +44,10 @@ fn colab_profiles_from_disk(data : String) -> Result[base_codec::Json, String] {
   }
 }
 
-fn colab_reap_patrol(data : String, assets : String, error : (String) -> Unit) -> host_upkeep::ColabPatrol {
-  let bundled_node = nodepath::join("/", [assets, "..", if station_sys::os_name() == "win32" { "node/node.exe" } else { "node/bin/node" }])
-  let node = if assets != "" && station_sys::stat_raw(bundled_node).is_some() { bundled_node } else { "node" }
-  let script = if assets != "" { assets + "/colab-sandbox.mjs" } else { "" }
+fn colab_reap_patrol(data : String, error : (String) -> Unit) -> host_upkeep::ColabPatrol {
   host_upkeep::ColabPatrol::{
     colab_profiles: fn() -> Result[base_codec::Json, String] { colab_profiles_from_disk(data) },
-    node: node,
-    colab_script: script,
+    exe: host_sessions::host_self_executable().unwrap_or(""),
     interval_ms: 300000L,
     error: error,
   }
@@ -52,7 +67,7 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
         if assets != "" {
           let _ = host_upkeep::start_monitor(s, fn(s, ready) {
             spawn(s, fn() -> Unit {
-              let patrol = colab_reap_patrol(data, assets, fn(e : String) -> Unit { io_eprintln(w, "colab reap: " + e) })
+              let patrol = colab_reap_patrol(data, fn(e : String) -> Unit { io_eprintln(w, "colab reap: " + e) })
               h.run_colab_patrol(w, data, patrol, ready)
             })
           })
@@ -67,12 +82,26 @@ fn with_actors(w : World, data : String, app : String, assets : String, id : Str
             devices.set_station_id(id)
             dev_handle = Some(devices)
             let mut served : Result[Unit,String] = Ok(())
+            let node_lock : Mutex[Int] = Mutex::new(0)
+            let ensure_node_ch : Channel[Unit] = Channel::new(1)
+            spawn(s, fn() -> Unit {
+              while true {
+                match ensure_node_ch.recv() {
+                  None => break
+                  Some(_) => {
+                    if host_runtime::cancelled(stop) { break }
+                    let _ = browser_ensure_node(w, data, app, stop, node_lock)
+                  }
+                }
+              }
+            })
             let kept = host_vault::with_vault(w,path,fn(v : host_vault::VaultActor) -> Unit {
               let vault = host_vault::VaultDoor::{data,actor:v,stop,station:id}
               served = host_connects::with_connects(w,data,farview,fn(connects : host_connects::ConnectsHandle) -> Unit {
-                use(Actors::{vault:v,upkeep:h,devices:devices,connects:connects})
-              },stop=stop,app=app,vault=Some(vault),handover=handover)
+                use(Actors::{vault:v,upkeep:h,devices:devices,connects:connects,node_lock:node_lock})
+              },stop=stop,app=app,vault=Some(vault),handover=handover,ensure_node_ch=Some(ensure_node_ch))
             },previous_gone=previous_gone,settled=vault_settled)
+            ensure_node_ch.close()
             devices.stop()
             h.stop()
             match kept { Ok(_) => served; Err(e) => Err(e) }

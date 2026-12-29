@@ -256,7 +256,7 @@ test "a secret to keep under its post while the vault is not on here: 开启密�
   t.click(.Button, label="开启密钥库")
   t.run_for(ui::move_most_ms)
   if !(calls.length() == 0) { panic("assert_eq failed at message_vault_node_wbtest.mbt:275") }
-  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::Vault)) { panic("assertion failed at message_vault_node_wbtest.mbt:276: expected true") }
+  if !(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::WsVault)) { panic("assertion failed at message_vault_node_wbtest.mbt:276: expected true") }
 }
 
 ///|

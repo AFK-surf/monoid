@@ -132,9 +132,9 @@ fn new_bar_of(b : view::View, src : sfbase::Source, w : sfbase::Workspace, ends 
       sf::icon_button_node(e, "folder", fn() { sf::t("web-pages.chat.files") }, fn() { new_files_set(src, w.id, !new_files_open(src, w.id)) }, tips=tips, size=sf::bar_key_side(), linked=ends.linked, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
       |> ignore
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
-    // (its last a key alone, not a group: in Comma's look off the tape as far in from the window's side as from its top,
-    // past the room a group's edge stands out from its keys: sf::window_end_in's `bare`)
-    bar_room_node(bar, fn() { (ends.end)(beside(), false) + (if sf::comma_look_now() && !wide.tape.get() && !ui::window_keys_own_now() { sf::bar_group_pad } else { 0.0 }) })
+    // (its last a key alone, not a group: in Comma's look as far in from the side as from its top,
+    // past the room a group's edge stands out from its keys: sf::window_end_in's `bare` and tape_chat_bar_ends' `bar_group_h`)
+    bar_room_node(bar, fn() { (ends.end)(beside(), false) + (if sf::comma_look_now() && !ui::window_keys_own_now() { sf::bar_group_pad } else { 0.0 }) })
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
   bar_room_node(b, fn() {
@@ -217,8 +217,8 @@ fn wide_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, ends :
           high() + wide_bar_past
         } else {
           let th = ui::tree_theme()
-          let (_, line) = th.text_size(.Title)
-          let title_h = sf::node_sp(v, th.leading(.L6).unwrap_or(line))
+          let (size, line) = th.text_size(.Title)
+          let title_h = sf::node_sp_line(v, size, th.leading(.L6).unwrap_or(line))
           let title_below = sf::dmax(0.0, (sf::wide_bar_h() - title_h) / 2.0)
           let below = if ui::window_keys_own_now() {
             sf::dmin(title_below, sf::window_keys_bar_below())
@@ -525,8 +525,8 @@ fn wide_crumb_drop(v : view::View) -> Double {
   let (t_sz, t_ln0) = th.text_size(.Title)
   let t_ln = th.leading(.L6).unwrap_or(t_ln0)
   let (c_sz, c_ln) = th.text_size(.Body)
-  let t_ln = sf::node_sp(v, t_ln)
-  let c_ln = sf::node_sp(v, c_ln)
+  let t_ln = sf::node_sp_line(v, t_sz, t_ln)
+  let c_ln = sf::node_sp_line(v, c_sz, c_ln)
   let below = fn(ln : Double, sz : Double, weight : Int) { ui::line_baseline(ln, size=sf::node_sp(v, sz), weight=weight) - ln / 2.0 }
   sf::dmax(0.0, below(t_ln, t_sz, 500) - below(c_ln, c_sz, 400))
 }

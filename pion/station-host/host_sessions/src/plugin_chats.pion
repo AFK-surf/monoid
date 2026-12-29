@@ -79,7 +79,7 @@ fn plugin_chat_no(status : Int, code : String, words : String) -> host_http::Rep
 /// Whether chat `key` is member `v`'s own: one they opened here, live, in a still.fail chat of their workspace, no
 /// external user in it.
 fn plugin_chat_own(db : sql_db::Db, v : host_mesh::Viewer, key : String) -> Bool {
-  if !session_seen(db, v, key, here=true) || link_session_gone(db, key).is_some() || !handoff_session_is_native_chat(db, key) || is_external_plugin_session(db, key) { return false }
+  if !session_seen(db, v, key, here=true) || link_session_gone(db, key).is_some() || !handoff_session_is_native_chat(db, key).unwrap_or(false) || is_external_plugin_session(db, key) { return false }
   match db.first("SELECT COALESCE(sub,'') AS sub, COALESCE(email_lower,'') AS email FROM session_creators WHERE session_key=?1", [base_codec::json_str(key)]) {
     Ok(Some(row)) => {
       let sub = text_column(row, "sub")
@@ -195,12 +195,7 @@ fn plugin_chat_said(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, n
       told_plugin_chats(owner, ws, "")
       false
     }
-    Wake(session, plugin, text) => {
-      if !tools.bound.may_wake(session, plugin, text) { return false }
-      // (one waiting already is that one)
-      if note_waits(owner, session, text) { return false }
-      match owner.notices.push(db, session, text, now_ms, kept=false) { Ok(pushed) => pushed; Err(_) => false }
-    }
+    Wake(session, plugin, text) => tools.bound.may_wake(session, plugin, text) && wake_with(db, owner, session, text, now_ms)
   }
 }
 
@@ -223,16 +218,26 @@ fn plugin_chat_bound(db : sql_db::Db, tools : host_plugins::PluginTools, b : hos
 fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, now_ms : Int64) -> Unit {
   match word {
     Wake(session, plugin, text) => match plugin_tools_of(owner) {
-      Some(t) if t.bound.may_wake(session, plugin, text) && !note_waits(owner, session, text) => owner.notices.keep(session, text, now_ms)
+      Some(t) if t.bound.may_wake(session, plugin, text) && rung_again(owner, session, text, now_ms).is_none() => owner.notices.keep(session, text, now_ms)
       _ => ()
     }
     _ => { let _ = plugin_chat_said(db, owner, word, now_ms) }
   }
 }
 
-// Whether `text` waits for `session`'s agent, given to no turn yet. One a running turn was written is none: its agent
-// may have read what it was woken for already, and would never hear of what came since.
-fn note_waits(owner : TurnOwner, session : String, text : String) -> Bool {
-  for note in fresh_notices(owner.active.get(session), owner.notices.pending.get(session).unwrap_or([])) { if note.text == text { return true } }
-  false
+/// `text` wakes `session`'s agent, for which it waits as any station notice does. True: there is something new for it.
+fn wake_with(db : sql_db::Db, owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Bool {
+  match rung_again(owner, session, text, now_ms) {
+    Some(anew) => anew
+    None => match owner.notices.push(db, session, text, now_ms, kept=false) { Ok(pushed) => pushed; Err(_) => false }
+  }
+}
+
+// One that waits already is that one: whether it is told anew by this (notices_rest.pion), None where none waits. One a running
+// turn was written is none: its agent may have read what it was woken for already, and would never hear of what came since.
+fn rung_again(owner : TurnOwner, session : String, text : String, now_ms : Int64) -> Option[Bool] {
+  for note in fresh_notices(owner.active.get(session), owner.notices.pending.get(session).unwrap_or([])) {
+    if note.text == text { return Some(owner.notices.told_again(session, note, now_ms)) }
+  }
+  None
 }

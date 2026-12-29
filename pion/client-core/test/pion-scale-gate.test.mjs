@@ -367,6 +367,114 @@ for (const engine of ["wasm", "native"]) {
   });
 }
 
+test("native SQLite dual-connection: chatGpus flushKept recomputes under write lock and skips pre-filled or invalidated rows", async () => {
+  const dbFile = path.join(dir, "chat-gpus-dual-conn.sqlite");
+  const sqlA = nodeSql(dbFile);
+  const sqlB = nodeSql(dbFile);
+  const pion = new Pion(bin);
+  const ws = "ws-gpus-dual";
+  const stUpd = ws + "/upd", stPrefill = ws + "/prefill", stDel = ws + "/del", stMade = ws + "/made1", stCorrupt = ws + "/corrupt";
+  const allStations = [stUpd, stPrefill, stDel, stMade, stCorrupt];
+  const call = (op, args = {}) => pion.call(sqlA, op, args);
+  const rowOf = (addr) => {
+    const r = sqlB.all("SELECT json FROM chat_gpus_row WHERE address=?", [addr]);
+    return r.length ? r[0][0] : null;
+  };
+  let id = 950;
+  const watch = async (station = stUpd) => {
+    pion.log = [];
+    const { ok } = await call("core.wire", { msg: { id: ++id, subscribe: { topic: "chatGpus", station, session: "s1" } } });
+    assert.equal(ok.view, "chatGpus");
+    return ok.value;
+  };
+  const makeSlot = (vmId, name, checkedAt) => JSON.stringify({
+    id: "p",
+    name,
+    quota: { checkedAt, machines: [{ id: vmId, gpu: "L4", rateHourly: 4.24, pool: { chat: { session: "s1" } } }] },
+  });
+  const seedSlim = (sql, addr, slotJson) => {
+    const overview = JSON.stringify({ profiles: 1 });
+    sql.run("INSERT OR REPLACE INTO station(address,kind,json,confirmed,made) VALUES (?,'overview',?,1,2)", [addr, overview]);
+    sql.run("INSERT OR REPLACE INTO station_part_profiles(address,profiles,profiles_rev,profiled) VALUES (?,NULL,1,?)", [addr, overview]);
+    sql.run("DELETE FROM station_profile WHERE address=?", [addr]);
+    sql.run("INSERT INTO station_profile(address,ord,pid,json) VALUES (?,0,'p',?)", [addr, slotJson]);
+    sql.run("DELETE FROM chat_gpus_row WHERE address=?", [addr]);
+  };
+  try {
+    await call("budget.open", { workspace: ws, station: stUpd, email: "lin@example.com", sub: "s1", openAccount: true });
+    const stations = ["upd", "prefill", "del", "made1", "corrupt"].map(s => ({ id: s, name: s, online: true, joined: true }));
+    sqlA.run("INSERT OR REPLACE INTO workspace(id,json) VALUES (?,?)", [
+      ws, JSON.stringify({ id: ws, name: "W", rev: 1, role: "owner", members: [], stations }),
+    ]);
+    for (const addr of allStations) seedSlim(sqlA, addr, makeSlot("vm-old-" + addr.split("/")[1], "Old", 10));
+
+    // Conn A cold read: miss on all 5 stations, 0 writes, staged in pending.
+    const cold = await watch(stUpd);
+    assert.equal(pion.log.filter(q => q.op !== "sql.all").length, 0, "no writes before first view");
+    assert.ok(cold.items.some(m => m.id === "vm-old-upd"), "conn A read old snapshot");
+    assert.equal(sqlB.all("SELECT count(*) FROM chat_gpus_row")[0][0], 0);
+
+    // Scenario A (Conn B updates station_profile for stUpd).
+    sqlB.run("UPDATE station_profile SET json=? WHERE address=? AND ord=0", [makeSlot("vm-fresh-upd", "Fresh", 20), stUpd]);
+    // Scenario B (Conn B updates station_profile and pre-fills chat_gpus_row for stPrefill).
+    sqlB.run("UPDATE station_profile SET json=? WHERE address=? AND ord=0", [makeSlot("vm-fresh-prefill", "Fresh", 21), stPrefill]);
+    const sentinel = JSON.stringify({ p: { id: "p", email: null, name: "ConnB", quota: { checkedAt: 99, machines: [{ id: "vm-sentinel", gpu: "L4", rateHourly: 4.24, pool: { chat: { session: "s1" } } }] } } });
+    sqlB.run("INSERT OR REPLACE INTO chat_gpus_row(address,json) VALUES (?,?)", [stPrefill, sentinel]);
+    // Scenario C (Conn B deletes stDel, sets made=1 on stMade, corrupts slot on stCorrupt).
+    sqlB.run("DELETE FROM station_part_profiles WHERE address=?", [stDel]);
+    sqlB.run("DELETE FROM station WHERE address=?", [stDel]);
+    sqlB.run("UPDATE station SET made=1 WHERE address=? AND kind='overview'", [stMade]);
+    sqlB.run("UPDATE station_profile SET json='{' WHERE address=? AND ord=0", [stCorrupt]);
+
+    // Conn A flushes pending fills under write lock: BEGIN IMMEDIATE must precede recompute SELECT.
+    pion.log = [];
+    await call("budget.flushKept");
+    const beginIdx = pion.log.findIndex(q => q.sql && q.sql.includes("BEGIN IMMEDIATE"));
+    const selIdx = pion.log.findIndex(q => q.sql && q.sql.includes("JOIN chat_gpus_row"));
+    assert.ok(beginIdx >= 0 && selIdx > beginIdx, `BEGIN IMMEDIATE (${beginIdx}) must precede recompute SELECT (${selIdx})`);
+    const updRow = rowOf(stUpd);
+    assert.ok(updRow && updRow.includes("vm-fresh-upd") && !updRow.includes("vm-old-upd"), "scenario A: conn B fresh value persisted, never conn A stale snapshot");
+    assert.equal(rowOf(stPrefill), sentinel, "scenario B: conn B pre-filled chat_gpus_row untouched");
+    assert.equal(rowOf(stDel), null, "scenario C: deleted station has no dirty chat_gpus_row");
+    assert.equal(rowOf(stMade), null, "scenario C: made=1 station has no dirty chat_gpus_row");
+    assert.equal(rowOf(stCorrupt), null, "scenario C: corrupt slot station has no dirty chat_gpus_row");
+
+    // Parity check: clear Conn A's in-memory caches so reads hit SQLite and observe Conn B's fresh value.
+    sqlB.run("DELETE FROM chat_gpus_row WHERE address=?", [stPrefill]);
+    await call("budget.clearRowCaches");
+    const afterWithKept = await watch(stUpd);
+    assert.ok(pion.log.some(q => q.op === "sql.all"), "afterWithKept must read from SQLite");
+    assert.ok(afterWithKept.items.some(m => m.id === "vm-fresh-upd"), "afterWithKept must observe Conn B's vm-fresh-upd");
+    sqlB.run("DELETE FROM chat_gpus_row");
+    await call("budget.clearRowCaches");
+    const afterWithoutKept = await watch(stUpd);
+    assert.ok(pion.log.some(q => q.op === "sql.all"), "afterWithoutKept must read from SQLite");
+    assert.deepEqual(afterWithKept, afterWithoutKept, "scenario A+C parity with no chat_gpus_row");
+
+    // Scenario B2: when Conn B already populated every pending row, flushKept enters write lock, recomputes, and issues 0 INSERTs.
+    sqlB.run("DELETE FROM chat_gpus_row");
+    seedSlim(sqlB, stUpd, makeSlot("vm-b2-old", "Old", 30));
+    await call("budget.clearRowCaches");
+    await watch(stUpd);
+    assert.ok(pion.log.some(q => q.op === "sql.all"), "scenario B2 cold read must read from SQLite");
+    for (const addr of [stUpd, stPrefill]) {
+      sqlB.run("INSERT OR REPLACE INTO chat_gpus_row(address,json) VALUES (?,?)", [addr, sentinel]);
+    }
+    pion.log = [];
+    await call("budget.flushKept");
+    const b2BeginIdx = pion.log.findIndex(q => q.sql && q.sql.includes("BEGIN IMMEDIATE"));
+    const b2SelIdx = pion.log.findIndex(q => q.sql && q.sql.includes("JOIN chat_gpus_row"));
+    assert.ok(b2BeginIdx >= 0 && b2SelIdx > b2BeginIdx, `scenario B2: BEGIN IMMEDIATE (${b2BeginIdx}) must precede recompute SELECT (${b2SelIdx})`);
+    const cgrWrites = pion.log.filter(q => q.sql && q.sql.includes("INSERT INTO chat_gpus_row"));
+    assert.equal(cgrWrites.length, 0, "scenario B2: 0 writes when all valid pending rows already exist");
+    assert.equal(rowOf(stUpd), sentinel, "scenario B2: conn B row preserved");
+  } finally {
+    await pion.finished();
+    sqlB.close();
+    sqlA.close();
+  }
+});
+
 test("wasmSql external writes invalidate warm hot-table row_caches and list_caches", async () => {
   const sql = wasmSql("");
   const pion = new Pion(bin);

@@ -58,6 +58,7 @@ test "the rest menu: 暂停 1 小时, 3 小时, 至明早 9:00 and 通知设置�
 
 ///|
 test "a rest's end said as its time of day, the next day's said so" {
+  sf::set_words(sfbase::fill)
   let now = sfbase::src_clock()
   let morning = sfbase::rest_morning(now)
   let said = sfbase::rest_time_words(morning, now)

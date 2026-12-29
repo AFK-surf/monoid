@@ -173,7 +173,7 @@ export const PARAMS: Record<string, string> = {
   "screen.chrome": "screen:string panel:number turn:number",
   "screen.install": "screen:string path:string",
   "screen.biometrics": "screen:string what:string",
-  "screen.uninstall": "screen:string app:string",
+  "screen.uninstall": "screen:string app:string name?:string copy?:string",
   "screen.recordStart": "screen:string panel?:string",
   "screen.recordStop": "screen:string",
   "screen.openUrl": "screen:string url:string",

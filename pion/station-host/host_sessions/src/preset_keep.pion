@@ -51,6 +51,51 @@ fn preset_keep(workspace : String, copy : base_codec::Json) -> Bool {
   station_sys::write_file_atomic(workspace + "/" + PRESET_COPY_FILE, (js_json::stringify_pretty(js_json::jval_from_json(base_codec::json_obj(fields))) + "\n").to_bytes())
 }
 
+fn is_safe_skill_alias(name : String) -> Bool {
+  if name == "" || name == "." || name == ".." { return false }
+  !name.contains("/") && !name.contains("\\")
+}
+
+fn links_into_preset_dir(at : String, preset_dir : String) -> Bool {
+  for home in PRESET_SKILL_HOMES {
+    if links_into(at, preset_dir + "/" + home) { return true }
+  }
+  false
+}
+
+fn resolve_preset_skill_src(workspace : String, dir_path : String, skill : String, sep : String) -> Option[String] {
+  for rel in PRESET_SKILL_HOMES {
+    let at = workspace + "/" + rel + "/" + skill
+    if links_into_preset_dir(at, dir_path) {
+      match station_sys::readlink(at) {
+        Some(raw) => {
+          let resolved = if nodepath::is_absolute(sep, raw) {
+            raw
+          } else {
+            nodepath::join(sep, [nodepath::dirname(sep, at), raw])
+          }
+          return Some(resolved)
+        }
+        None => ()
+      }
+    }
+  }
+  let origs : Array[String] = [skill]
+  let prefix = nodepath::basename(sep, dir_path) + "-"
+  if skill.starts_with(prefix) && skill.length() > prefix.length() {
+    origs.push(skill.slice(prefix.length(), skill.length()))
+  }
+  for home in PRESET_SKILL_HOMES {
+    for orig in origs {
+      let cand = dir_path + sep + home + sep + orig
+      if station_sys::stat_raw_err(cand + sep + "SKILL.md").is_ok() {
+        return Some(cand)
+      }
+    }
+  }
+  None
+}
+
 fn preset_skills_linked(workspace : String, dir : String, linked : Map[String, Bool]) -> Array[base_codec::Json] {
   let skills : Array[base_codec::Json] = []
   for home in PRESET_SKILL_HOMES {
@@ -58,18 +103,126 @@ fn preset_skills_linked(workspace : String, dir : String, linked : Map[String, B
     names.sort()
     for n in names {
       let from = dir + "/" + home + "/" + n
-      if station_sys::stat_raw_err(from + "/SKILL.md").is_err() { continue }
+      let skill_md = from + "/SKILL.md"
+      if station_sys::stat_raw_err(skill_md).is_err() { continue }
+      let head = match read_file_head(skill_md, station_sessions::SKILL_HEAD_MAX_BYTES.to_int64()) {
+        Ok(b) => b.to_string()
+        Err(_) => continue
+      }
+      let (fm, _) = station_sessions::parse_skill_frontmatter(head)
+      if fm.unclosed || fm.invalid_exclude { continue }
+      let excludes_claude = station_sessions::frontmatter_excludes_runtime(fm, "claude")
       let name = if linked.contains(n) { nodepath::basename(path_sep(station_sys::os_name()), dir) + "-" + n } else { n }
       if linked.contains(name) { continue }
-      linked.set(name, true)
-      skills.push(base_codec::json_str(name))
+      let mut any_linked = false
       for to in PRESET_SKILL_HOMES {
+        if to == ".claude/skills" && excludes_claude { continue }
         let _ = station_sys::mkdir_p(workspace + "/" + to)
-        let _ = station_sys::symlink(from, workspace + "/" + to + "/" + name, is_dir=true)
+        if station_sys::symlink(from, workspace + "/" + to + "/" + name, is_dir=true) {
+          any_linked = true
+        }
+      }
+      if any_linked {
+        linked.set(name, true)
+        skills.push(base_codec::json_str(name))
       }
     }
   }
   skills
+}
+
+/// Reconciles preset skill symlinks in `workspace` for `runtime` before rendering launch instructions.
+/// Only unlinks/re-links symlinks proven to point into the preset's own local skill directories,
+/// and returns the verified skill aliases allowed for this launch's preset prompt.
+fn reconcile_preset_skills(workspace : String, runtime : String) -> Result[Array[String], String] {
+  let preset_path = workspace + "/" + PRESET_COPY_FILE
+  match station_sys::stat_raw_err(preset_path) {
+    Ok(_) => ()
+    Err(code) if is_not_found_errno(code) => return Ok([])
+    Err(code) => return Err("stat preset file failed (" + code.to_string() + "): " + preset_path)
+  }
+  let raw = match station_sys::read_file_strict(preset_path) {
+    Ok(b) => b.to_string()
+    Err(station_sys::StrictReadErr::NotFound) => return Ok([])
+    Err(_) => return Err("read preset file failed: " + preset_path)
+  }
+  let copy = match base_codec::json_parse(raw) {
+    Ok(j) => match j {
+      Obj(_) => j
+      _ => return Err("invalid preset file: " + preset_path)
+    }
+    _ => return Err("invalid preset file: " + preset_path)
+  }
+  match prop(copy, "dirs") {
+    Null | Arr(_) => ()
+    _ => return Err("invalid preset dirs: " + preset_path)
+  }
+  let sep = path_sep(station_sys::os_name())
+  let allowed_skills : Array[String] = []
+  for d in values(prop(copy, "dirs")) {
+    if field(d, "elsewhere") != "" { continue }
+    let dir_path = field(d, "path")
+    if dir_path == "" { continue }
+    for skill in string_items(prop(d, "skills")) {
+      if !is_safe_skill_alias(skill) { continue }
+      let src_opt = resolve_preset_skill_src(workspace, dir_path, skill, sep)
+      let head_opt : Option[String] = match src_opt {
+        Some(src_dir) => match read_file_head(src_dir + sep + "SKILL.md", station_sessions::SKILL_HEAD_MAX_BYTES.to_int64()) {
+          Ok(b) => Some(b.to_string())
+          Err(_) => None
+        }
+        None => None
+      }
+      for rel in PRESET_SKILL_HOMES {
+        let at = workspace + "/" + rel + "/" + skill
+        let allowed_for_rel = match head_opt {
+          Some(head) => {
+            let excl_claude = rel == ".claude/skills" && station_sessions::skill_text_excludes_runtime(head, "claude")
+            let excl_rt = runtime != "" && station_sessions::skill_text_excludes_runtime(head, runtime)
+            !excl_claude && !excl_rt
+          }
+          None => false
+        }
+        if !allowed_for_rel {
+          if links_into_preset_dir(at, dir_path) {
+            confirm_unlinked(at)?
+          }
+        } else if !path_exists_stat(at) && !path_exists_lstat(at) {
+          match src_opt {
+            Some(src_dir) => {
+              let _ = station_sys::mkdir_p(workspace + "/" + rel)
+              let _ = station_sys::symlink(src_dir, at, is_dir=true)
+            }
+            None => ()
+          }
+        }
+      }
+      let is_valid_managed = fn(rel : String) -> Bool {
+        let at = workspace + "/" + rel + "/" + skill
+        if !links_into_preset_dir(at, dir_path) { return false }
+        if station_sys::stat_raw_err(at + "/SKILL.md").is_err() { return false }
+        match head_opt {
+          Some(head) => {
+            let excl_claude = rel == ".claude/skills" && station_sessions::skill_text_excludes_runtime(head, "claude")
+            let excl_rt = runtime != "" && station_sessions::skill_text_excludes_runtime(head, runtime)
+            !excl_claude && !excl_rt
+          }
+          None => false
+        }
+      }
+      let prompt_ok = if runtime == "claude" {
+        is_valid_managed(".claude/skills")
+      } else if runtime != "" {
+        is_valid_managed(".agents/skills")
+      } else {
+        is_valid_managed(".claude/skills") || is_valid_managed(".agents/skills")
+      }
+      if prompt_ok && !allowed_skills.contains(skill) {
+        allowed_skills.push(skill)
+      }
+    }
+  }
+  Ok(allowed_skills)
 }
 
 /// A folder's instruction file as a chat is told it: its first PRESET_GUIDE_MOST bytes, and whether that is all of it.

@@ -81,8 +81,6 @@ pub fn bar_more_node(at : view::View, icon : () -> String, glance : () -> Option
   let chosen_move = match chosen_move { Some(x) => x, None => fn(_, _) { } }
   let plays = match plays { Some(x) => x, None => fn(_) { false } }
 
-  let idle_ink = fn() { if theme().dark { 0xD1D5DBFFL } else { 0x6B7280FFL } }
-  let lit_ink = fn() { if theme().dark { 0xFFFFFFFFL } else { 0x111827FFL } }
   let clamp01 = fn(v : Double) { if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v } }
   let small_scale = bar_more_chevron_small / bar_more_chevron_idle
   headless::disclosure(at, said, open, press, made_for=loc, fn(b, _) {
@@ -129,7 +127,7 @@ pub fn bar_more_node(at : view::View, icon : () -> String, glance : () -> Option
     }
     b.box(fn(idle) {
       idle.alpha(.By(fn() { if lit(idle) < 0.999 { 1.0 } else { 0.0 } }), loc="src/controls/bar_menu_node.pion@ui") |> ignore
-      face(idle, idle_ink)
+      face(idle, bar_idle_ink)
     }, loc="src/controls/bar_menu_node.pion@ui")
     |> ignore
     b.box(fn(over) {
@@ -142,7 +140,7 @@ pub fn bar_more_node(at : view::View, icon : () -> String, glance : () -> Option
         }
       }), loc="src/controls/bar_menu_node.pion@ui")
       |> ignore
-      face(over, lit_ink)
+      face(over, bar_lit_ink)
     }, loc="src/controls/bar_menu_node.pion@ui")
     |> ignore
   }, loc="src/controls/bar_menu_node.pion@ui")

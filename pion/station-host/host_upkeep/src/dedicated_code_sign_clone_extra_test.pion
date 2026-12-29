@@ -1,0 +1,439 @@
+// Additional regression tests for macOS `code_sign_clone` reclaim recovery, write-edge guards,
+// static budget limits, active-snapshot refresh, and probe markers.
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+test "code_sign_clone: missing lsof ok marker or missing ps self_pid fails closed with Retry" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let root = csc_mktemp("markers")
+  let temp_t = root + "/T"
+  let clone = root + "/X/com.google.Chrome.code_sign_clone/code_sign_clone.Mark1"
+  debug_assert(station_sys::mkdir_p(temp_t), "mkdir T")
+  debug_assert(station_sys::mkdir_p(clone), "mkdir clone")
+
+  let sys = csc_sys_ports(w)
+  let aged = fn(s : CscStat) -> CscStat { CscStat::{ ..s, mtime_ms: now - CODE_SIGN_CLONE_IDLE_MS } }
+  let base = CodeSignClonePorts::{
+    ..sys,
+    os_name: fn() -> String { "darwin" },
+    dir_metadata: fn(h : Int) -> Option[CscStat] { Some(aged((sys.dir_metadata)(h)?)) },
+    dir_lstat_at: fn(h : Int, n : String) -> Result[CscStat, CscStatErr] { Ok(aged((sys.dir_lstat_at)(h, n)?)) },
+  }
+
+  let lsof_no_ok = CodeSignClonePorts::{
+    ..base,
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(temp_t + "\n") }
+      if args.join(" ").contains("lsof") { return Ok("") }
+      Ok(csc_self_ps_line())
+    },
+  }
+  debug_assert(run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, lsof_no_ok) is CscOutcome::Retry, "lsof exit 0 without ok marker returns Retry")
+  debug_assert(station_sys::lstat_raw(clone).is_some(), "clone kept when lsof lacks ok marker")
+
+  let ps_no_self = CodeSignClonePorts::{
+    ..base,
+    self_pid: fn() -> Int { 777 },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(temp_t + "\n") }
+      if args.join(" ").contains("lsof") { return Ok("ok\n") }
+      Ok("  888 /usr/bin/other\n")
+    },
+  }
+  debug_assert(run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, ps_no_self) is CscOutcome::Retry, "ps without self_pid returns Retry")
+  debug_assert(station_sys::lstat_raw(clone).is_some(), "clone kept when ps lacks self_pid")
+  csc_cleanup(root)
+}
+
+test "code_sign_clone: interrupted reclaim resumes despite real OS dir mtime refresh from unlink" (w : World) {
+  station_sys::set_world(w)
+  let root = csc_mktemp("reclaim-mtime")
+  let temp_t = root + "/T"
+  let x_dir = root + "/X"
+  let reclaim = x_dir + "/" + CSC_RECLAIM_DIR
+  let tmp_clone = x_dir + "/tmp-clone"
+  debug_assert(station_sys::mkdir_p(temp_t), "mkdir T")
+  debug_assert(station_sys::mkdir_p(reclaim), "mkdir reclaim")
+  debug_assert(station_sys::chmod(reclaim, 448), "chmod reclaim 0700")
+  debug_assert(station_sys::mkdir_p(tmp_clone + "/sub"), "mkdir tmp_clone/sub")
+  csc_write(tmp_clone + "/f1", "a")
+  csc_write(tmp_clone + "/f2", "b")
+  csc_write(tmp_clone + "/sub/f3", "c")
+
+  let st = match station_sys::lstat_raw(tmp_clone) { Some(r) => parse_posix_lstat(r); None => None }
+  let claim_name = match st { Some(s) => "c-" + s.dev + "-" + s.ino; None => panic("missing clone stat") }
+  let claim_dir = reclaim + "/" + claim_name
+  debug_assert(station_sys::mkdir_p(claim_dir), "mkdir claim_dir")
+  debug_assert(station_sys::chmod(claim_dir, 448), "chmod claim_dir 0700")
+  let claimed = claim_dir + "/code_sign_clone.Mid1"
+  debug_assert(station_sys::rename(tmp_clone, claimed), "move into keyed claim dir")
+
+  // Simulate an interrupted delete: unlink one file on the real filesystem, which updates the
+  // parent directory's real OS `st_mtime` to current wall time.
+  debug_assert(station_sys::unlink(claimed + "/f1"), "unlink f1 refreshes real dir mtime")
+  let real_dir_mtime = match station_sys::lstat_raw(claimed) {
+    Some(r) => match parse_posix_lstat(r) { Some(s) => s.mtime_ms; None => panic("bad stat") }
+    None => panic("missing claimed")
+  }
+  let now = real_dir_mtime + 1000L
+
+  let sys = csc_sys_ports(w)
+  // Keep real filesystem mtime for all directories; only age non-dir files to >=24h old.
+  let age_files_only = fn(s : CscStat) -> CscStat {
+    if s.kind == "dir" { s } else { CscStat::{ ..s, mtime_ms: now - CODE_SIGN_CLONE_IDLE_MS } }
+  }
+  let ports = CodeSignClonePorts::{
+    ..sys,
+    os_name: fn() -> String { "darwin" },
+    dir_metadata: fn(h : Int) -> Option[CscStat] { Some(age_files_only((sys.dir_metadata)(h)?)) },
+    dir_lstat_at: fn(h : Int, n : String) -> Result[CscStat, CscStatErr] { Ok(age_files_only((sys.dir_lstat_at)(h, n)?)) },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(temp_t + "\n") }
+      if args.join(" ").contains("lsof") { return Ok("ok\n") }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let out = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, ports)
+  debug_assert(out is CscOutcome::Completed(1), "resumed reclaim completes despite fresh real dir mtime")
+  debug_assert(station_sys::lstat_raw(claimed).is_none() && station_sys::lstat_raw(claim_dir).is_none(), "claimed clone and wrapper removed")
+  csc_cleanup(root)
+}
+
+test "code_sign_clone: cancel or role flip right after dir_lstat_at performs zero writes and leaks zero handles" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let root = csc_mktemp("write-edge")
+  let temp_t = root + "/T"
+  let bdir = root + "/X/com.google.Chrome.code_sign_clone"
+  let c_file = bdir + "/code_sign_clone.FileEdge1"
+  let c_dir = bdir + "/code_sign_clone.DirEdge1"
+  let ro_sub = c_dir + "/ro_sub"
+  debug_assert(station_sys::mkdir_p(temp_t), "mkdir T")
+  debug_assert(station_sys::mkdir_p(c_file), "mkdir c_file")
+  debug_assert(station_sys::mkdir_p(ro_sub), "mkdir ro_sub")
+  csc_write(c_file + "/victim", "v")
+  csc_write(ro_sub + "/inner", "i")
+  debug_assert(station_sys::chmod(ro_sub, 365), "chmod ro_sub 0555")
+
+  let sys = csc_sys_ports(w)
+  let aged = fn(s : CscStat) -> CscStat { CscStat::{ ..s, mtime_ms: now - CODE_SIGN_CLONE_IDLE_MS } }
+  let live = [0]
+
+  // Case 1: cancel right after dir_lstat_at("victim") in removal pass -> 0 dir_remove_file calls.
+  let tok = host_runtime::CancelToken::new()
+  let victim_stats = [0]
+  let rm_file_calls = [0]
+  let file_ports = CodeSignClonePorts::{
+    ..sys,
+    os_name: fn() -> String { "darwin" },
+    open_dir: fn(p : String) -> Result[Int, CscStatErr] { let h = (sys.open_dir)(p)?; live[0] = live[0] + 1; Ok(h) },
+    open_subdir: fn(p : Int, n : String) -> Result[Int, CscStatErr] { let h = (sys.open_subdir)(p, n)?; live[0] = live[0] + 1; Ok(h) },
+    dir_close: fn(h : Int) -> Unit { live[0] = live[0] - 1; (sys.dir_close)(h) },
+    dir_metadata: fn(h : Int) -> Option[CscStat] { Some(aged((sys.dir_metadata)(h)?)) },
+    dir_lstat_at: fn(h : Int, n : String) -> Result[CscStat, CscStatErr] {
+      let s = aged((sys.dir_lstat_at)(h, n)?)
+      if n == "victim" {
+        victim_stats[0] = victim_stats[0] + 1
+        // 1: pre-claim preflight, 2: post-claim preflight, 3: remove_csc_tree_handles right before unlink.
+        if victim_stats[0] == 3 { host_runtime::cancel(tok) }
+      }
+      Ok(s)
+    },
+    dir_remove_file: fn(h : Int, n : String) -> Bool { rm_file_calls[0] = rm_file_calls[0] + 1; (sys.dir_remove_file)(h, n) },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(temp_t + "\n") }
+      if args.join(" ").contains("lsof") { return Ok("n" + c_dir + "/ro_sub\nok\n") }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let out1 = run_code_sign_clone_with(tok, now, fn() -> Bool { true }, file_ports)
+  debug_assert(out1 is CscOutcome::Skipped && victim_stats[0] == 3 && rm_file_calls[0] == 0 && live[0] == 0, "cancel after dir_lstat_at does 0 file unlinks and leaks 0 handles")
+
+  // Case 2: role flip right after dir_metadata("ro_sub") in prepare_csc_remove_frame -> 0 dir_set_mode calls.
+  let ro_sub_ino = match station_sys::lstat_raw(ro_sub) { Some(r) => match parse_posix_lstat(r) { Some(s) => s.ino; None => "" }; None => "" }
+  let role_ok = [1]
+  let ro_meta_calls = [0]
+  let chmod_calls = [0]
+  let dir_ports = CodeSignClonePorts::{
+    ..file_ports,
+    dir_lstat_at: fn(h : Int, n : String) -> Result[CscStat, CscStatErr] { Ok(aged((sys.dir_lstat_at)(h, n)?)) },
+    dir_metadata: fn(h : Int) -> Option[CscStat] {
+      let s = aged((sys.dir_metadata)(h)?)
+      if s.ino == ro_sub_ino {
+        ro_meta_calls[0] = ro_meta_calls[0] + 1
+        // 1: pre-claim preflight, 2: post-claim preflight, 3: prepare_csc_remove_frame right before dir_set_mode.
+        if ro_meta_calls[0] == 3 { role_ok[0] = 0 }
+      }
+      Some(s)
+    },
+    dir_set_mode: fn(h : Int, m : Int) -> Bool { chmod_calls[0] = chmod_calls[0] + 1; (sys.dir_set_mode)(h, m) },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(temp_t + "\n") }
+      if args.join(" ").contains("lsof") { return Ok("n" + c_file + "/victim\nok\n") }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let out2 = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { role_ok[0] == 1 }, dir_ports)
+  debug_assert(out2 is CscOutcome::Skipped && ro_meta_calls[0] == 3 && chmod_calls[0] == 0 && live[0] == 0, "role flip after dir_metadata does 0 fchmod calls and leaks 0 handles")
+  let _ = station_sys::chmod(ro_sub, 448)
+  csc_cleanup(root)
+}
+
+test "code_sign_clone: oversized unclaimed tree, mismatched reclaim wrapper, lazy reclaim, active refresh, Retry state" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let root = csc_mktemp("budget-lazy")
+  let temp_t = root + "/T"
+  let x_dir = root + "/X"
+  let bdir = x_dir + "/com.google.Chrome.code_sign_clone"
+  let big = bdir + "/code_sign_clone.Big1"
+  let small = bdir + "/code_sign_clone.Small1"
+  debug_assert(station_sys::mkdir_p(temp_t), "mkdir T")
+  debug_assert(station_sys::mkdir_p(big), "mkdir big")
+  debug_assert(station_sys::mkdir_p(small), "mkdir small")
+  for i in 0..<6 { csc_write(big + "/f" + i.to_string(), "x") }
+  csc_write(small + "/ok", "x")
+
+  let sys = csc_sys_ports(w)
+  let aged = fn(s : CscStat) -> CscStat { CscStat::{ ..s, mtime_ms: now - CODE_SIGN_CLONE_IDLE_MS } }
+  let creates = [0]
+  let rmdirs = [0]
+  let lazy_ports = CodeSignClonePorts::{
+    ..sys,
+    os_name: fn() -> String { "darwin" },
+    dir_metadata: fn(h : Int) -> Option[CscStat] { Some(aged((sys.dir_metadata)(h)?)) },
+    dir_lstat_at: fn(h : Int, n : String) -> Result[CscStat, CscStatErr] { Ok(aged((sys.dir_lstat_at)(h, n)?)) },
+    dir_create_dir: fn(h : Int, n : String, m : Int) -> Result[Unit, CscStatErr] { creates[0] = creates[0] + 1; (sys.dir_create_dir)(h, n, m) },
+    dir_remove_dir: fn(h : Int, n : String) -> Bool { rmdirs[0] = rmdirs[0] + 1; (sys.dir_remove_dir)(h, n) },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(temp_t + "\n") }
+      if args.join(" ").contains("lsof") { return Ok("n" + big + "/f0\nn" + small + "/ok\nok\n") }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let all_active = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, lazy_ports)
+  debug_assert(all_active is CscOutcome::Completed(0) && creates[0] == 0 && rmdirs[0] == 0, "all-active pass does zero reclaim mkdir/rmdir")
+
+  // Unclaimed tree exceeding tree_budget=3 is skipped without Retry while Small1 is removed.
+  let budget_ports = CodeSignClonePorts::{
+    ..lazy_ports,
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(temp_t + "\n") }
+      if args.join(" ").contains("lsof") { return Ok("ok\n") }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let budget_out = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, budget_ports, tree_budget=3)
+  debug_assert(budget_out is CscOutcome::Completed(1), "oversized unclaimed tree skips without Retry while Small1 succeeds")
+  debug_assert(station_sys::lstat_raw(big + "/f0").is_some() && station_sys::lstat_raw(small).is_none(), "big kept, small removed")
+
+  // Stale active snapshot (>5s elapsed between initial probe and post-claim) refreshes lsof/ps and restores newly active clone.
+  let fresh_c = bdir + "/code_sign_clone.Refresh1"
+  debug_assert(station_sys::mkdir_p(fresh_c), "mkdir fresh_c")
+  csc_write(fresh_c + "/f", "x")
+  let clk = [0L]
+  let lsof_calls = [0]
+  let refresh_ports = CodeSignClonePorts::{
+    ..budget_ports,
+    mono_now: fn() -> Int64 { clk[0] },
+    dir_rename_noreplace: fn(sh : Int, sn : String, dh : Int, dn : String) -> Bool {
+      let ok = (sys.dir_rename_noreplace)(sh, sn, dh, dn)
+      if ok && sn == "code_sign_clone.Refresh1" && clk[0] == 0L { clk[0] = 6000L }
+      ok
+    },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(temp_t + "\n") }
+      if args.join(" ").contains("lsof") {
+        lsof_calls[0] = lsof_calls[0] + 1
+        if lsof_calls[0] == 2 { return Ok("n" + fresh_c + "/f\nok\n") }
+        return Ok("ok\n")
+      }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let ref_out = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, refresh_ports, tree_budget=3)
+  debug_assert(ref_out is CscOutcome::Completed(0) && lsof_calls[0] == 2, "stale active snapshot refreshed post-claim")
+  debug_assert(station_sys::lstat_raw(fresh_c + "/f").is_some(), "newly active clone restored intact")
+  debug_assert(station_sys::unlink(fresh_c + "/f") && station_sys::rmdir(fresh_c), "remove fresh_c before mismatch check")
+
+  // Mismatched wrapper in .stillfail-csc-reclaim is preserved and returns Completed(0) instead of Retry.
+  let x_st = match station_sys::lstat_raw(x_dir) { Some(r) => parse_posix_lstat(r); None => None }
+  let x_dev = match x_st { Some(s) => s.dev; None => panic("missing x_st") }
+  let bad_wrap = x_dir + "/" + CSC_RECLAIM_DIR + "/c-" + x_dev + "-999999999999/code_sign_clone.Mismatch1"
+  debug_assert(station_sys::mkdir_p(bad_wrap), "mkdir mismatched wrapper")
+  debug_assert(station_sys::chmod(x_dir + "/" + CSC_RECLAIM_DIR, 448), "chmod reclaim")
+  debug_assert(station_sys::chmod(x_dir + "/" + CSC_RECLAIM_DIR + "/c-" + x_dev + "-999999999999", 448), "chmod bad wrapper")
+  let mm_out = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, budget_ports, tree_budget=3)
+  debug_assert(mm_out is CscOutcome::Completed(0) && station_sys::lstat_raw(bad_wrap).is_some(), "mismatched wrapper preserved without Retry")
+
+  // Retry outcome in run_dedicated_csc_if_due does not mutate last_code_sign_clone_at or save state.
+  let st = DedicatedCacheState::new()
+  let saves = [0]
+  let retry_ports = CodeSignClonePorts::{
+    ..budget_ports,
+    run_cmd: fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("fail") },
+  }
+  run_dedicated_csc_if_due(
+    host_runtime::CancelToken::new(),
+    Mutex::new(0),
+    st,
+    None,
+    now,
+    fn() -> String { "darwin" },
+    fn() -> Bool { true },
+    fn(_k : String, _v : base_codec::Json) -> Result[Unit, String] { saves[0] = saves[0] + 1; Ok(()) },
+    fn(_e : String) {},
+    retry_ports,
+  )
+  debug_assert(saves[0] == 0 && st.merge_last_code_sign_clone_at(None).is_none(), "Retry leaves lastCodeSignCloneAt unset")
+  csc_cleanup(root)
+}
+
+test "code_sign_clone: started_at slow-ps expiry, mandatory post-claim probe under 5s, and restore grace past deadline" (w : World) {
+  station_sys::set_world(w)
+  let now = 1800000000000L
+  let sys = csc_sys_ports(w)
+  let aged = fn(s : CscStat) -> CscStat { CscStat::{ ..s, mtime_ms: now - CODE_SIGN_CLONE_IDLE_MS } }
+
+  // 1. Slow ps on from_reclaim path: started_at is recorded before lsof, so advancing clock by
+  //    6000ms during ps expires the snapshot and triggers a second lsof/ps refresh.
+  let root1 = csc_mktemp("slow-ps")
+  let t1 = root1 + "/T"
+  let x1 = root1 + "/X"
+  let r1 = x1 + "/" + CSC_RECLAIM_DIR
+  let tmp1 = x1 + "/tmp-slow"
+  debug_assert(station_sys::mkdir_p(t1) && station_sys::mkdir_p(r1) && station_sys::mkdir_p(tmp1), "mkdir slow-ps")
+  debug_assert(station_sys::chmod(r1, 448), "chmod r1")
+  csc_write(tmp1 + "/f", "x")
+  let st1 = match station_sys::lstat_raw(tmp1) { Some(r) => parse_posix_lstat(r); None => None }
+  let c1_name = match st1 { Some(s) => "c-" + s.dev + "-" + s.ino; None => panic("missing st1") }
+  let c1_dir = r1 + "/" + c1_name
+  debug_assert(station_sys::mkdir_p(c1_dir) && station_sys::chmod(c1_dir, 448), "mkdir c1_dir")
+  debug_assert(station_sys::rename(tmp1, c1_dir + "/code_sign_clone.SlowPs1"), "move into c1_dir")
+  let clk1 = [0L]
+  let lsof1 = [0]
+  let slow_ps_ports = CodeSignClonePorts::{
+    ..sys,
+    os_name: fn() -> String { "darwin" },
+    mono_now: fn() -> Int64 { clk1[0] },
+    dir_metadata: fn(h : Int) -> Option[CscStat] { Some(aged((sys.dir_metadata)(h)?)) },
+    dir_lstat_at: fn(h : Int, n : String) -> Result[CscStat, CscStatErr] { Ok(aged((sys.dir_lstat_at)(h, n)?)) },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(t1 + "\n") }
+      if args.join(" ").contains("lsof") { lsof1[0] = lsof1[0] + 1; return Ok("ok\n") }
+      if lsof1[0] == 1 { clk1[0] = 6000L }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let out1 = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, slow_ps_ports)
+  debug_assert(out1 is CscOutcome::Completed(1) && lsof1[0] == 2, "slow ps expires started_at cache and refreshes lsof/ps")
+  csc_cleanup(root1)
+
+  // 2. Mandatory post-claim probe under 5s (constant mono_now = 0L): initial lsof negative,
+  //    post-claim lsof positive -> 0 files deleted, clone restored intact, wrapper removed.
+  let root2 = csc_mktemp("under-5s")
+  let t2 = root2 + "/T"
+  let x2 = root2 + "/X"
+  let b2 = x2 + "/com.google.Chrome.code_sign_clone"
+  let cl2 = b2 + "/code_sign_clone.FastAct1"
+  debug_assert(station_sys::mkdir_p(t2) && station_sys::mkdir_p(cl2), "mkdir under-5s")
+  csc_write(cl2 + "/keep", "k")
+  let cl2_st = match station_sys::lstat_raw(cl2) { Some(r) => parse_posix_lstat(r); None => None }
+  let cl2_wrap = match cl2_st { Some(s) => x2 + "/" + CSC_RECLAIM_DIR + "/c-" + s.dev + "-" + s.ino; None => panic("missing cl2_st") }
+  let lsof2 = [0]
+  let under5_ports = CodeSignClonePorts::{
+    ..sys,
+    os_name: fn() -> String { "darwin" },
+    mono_now: fn() -> Int64 { 0L },
+    dir_metadata: fn(h : Int) -> Option[CscStat] { Some(aged((sys.dir_metadata)(h)?)) },
+    dir_lstat_at: fn(h : Int, n : String) -> Result[CscStat, CscStatErr] { Ok(aged((sys.dir_lstat_at)(h, n)?)) },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(t2 + "\n") }
+      if args.join(" ").contains("lsof") {
+        lsof2[0] = lsof2[0] + 1
+        if lsof2[0] == 2 { return Ok("n" + cl2 + "/keep\nok\n") }
+        return Ok("ok\n")
+      }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let out2 = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, under5_ports)
+  debug_assert(out2 is CscOutcome::Completed(0) && lsof2[0] == 2, "mandatory post-claim probe ran at mono_now=0")
+  debug_assert(station_sys::lstat_raw(cl2 + "/keep").is_some() && station_sys::lstat_raw(cl2_wrap).is_none(), "active clone restored and wrapper deleted")
+  csc_cleanup(root2)
+
+  // 3A. Post-claim probe timeout past deadline (35000ms > 30000ms) with free original path:
+  //     restore grace still restores clone and removes wrapper.
+  let root3 = csc_mktemp("restore-grace")
+  let t3 = root3 + "/T"
+  let x3 = root3 + "/X"
+  let b3 = x3 + "/com.google.Chrome.code_sign_clone"
+  let cl3a = b3 + "/code_sign_clone.GraceFree1"
+  debug_assert(station_sys::mkdir_p(t3) && station_sys::mkdir_p(cl3a), "mkdir grace-free")
+  csc_write(cl3a + "/keep", "k")
+  let cl3a_st = match station_sys::lstat_raw(cl3a) { Some(r) => parse_posix_lstat(r); None => None }
+  let cl3a_wrap = match cl3a_st { Some(s) => x3 + "/" + CSC_RECLAIM_DIR + "/c-" + s.dev + "-" + s.ino; None => panic("missing cl3a_st") }
+  let clk3a = [0L]
+  let lsof3a = [0]
+  let grace_free_ports = CodeSignClonePorts::{
+    ..sys,
+    os_name: fn() -> String { "darwin" },
+    mono_now: fn() -> Int64 { clk3a[0] },
+    dir_metadata: fn(h : Int) -> Option[CscStat] { Some(aged((sys.dir_metadata)(h)?)) },
+    dir_lstat_at: fn(h : Int, n : String) -> Result[CscStat, CscStatErr] { Ok(aged((sys.dir_lstat_at)(h, n)?)) },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(t3 + "\n") }
+      if args.join(" ").contains("lsof") {
+        lsof3a[0] = lsof3a[0] + 1
+        if lsof3a[0] == 2 { clk3a[0] = 35000L; return Err("timeout") }
+        return Ok("ok\n")
+      }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let out3a = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, grace_free_ports)
+  debug_assert(out3a is CscOutcome::Retry && lsof3a[0] == 2, "timeout past deadline returns Retry")
+  debug_assert(station_sys::lstat_raw(cl3a + "/keep").is_some() && station_sys::lstat_raw(cl3a_wrap).is_none(), "restore grace restored clone and removed wrapper past deadline")
+  debug_assert(station_sys::unlink(cl3a + "/keep") && station_sys::rmdir(cl3a), "cleanup cl3a")
+
+  // 3B. Post-claim probe active past deadline with occupied original path:
+  //     no-replace restore keeps replacement untouched and preserves wrapper.
+  let cl3b = b3 + "/code_sign_clone.GraceOcc1"
+  debug_assert(station_sys::mkdir_p(cl3b), "mkdir grace-occ")
+  csc_write(cl3b + "/orig", "o")
+  let cl3b_st = match station_sys::lstat_raw(cl3b) { Some(r) => parse_posix_lstat(r); None => None }
+  let cl3b_wrap = match cl3b_st { Some(s) => x3 + "/" + CSC_RECLAIM_DIR + "/c-" + s.dev + "-" + s.ino; None => panic("missing cl3b_st") }
+  let clk3b = [0L]
+  let lsof3b = [0]
+  let occupied = [0]
+  let grace_occ_ports = CodeSignClonePorts::{
+    ..grace_free_ports,
+    mono_now: fn() -> Int64 { clk3b[0] },
+    dir_rename_noreplace: fn(sh : Int, sn : String, dh : Int, dn : String) -> Bool {
+      let ok = (sys.dir_rename_noreplace)(sh, sn, dh, dn)
+      if ok && sn == "code_sign_clone.GraceOcc1" && occupied[0] == 0 {
+        occupied[0] = 1
+        debug_assert(station_sys::mkdir_p(cl3b), "occupy original path after claim")
+        csc_write(cl3b + "/replacement", "r")
+      }
+      ok
+    },
+    run_cmd: fn(args : Array[String], _ms : Int) -> Result[String, String] {
+      if args[0] == "/usr/bin/getconf" { return Ok(t3 + "\n") }
+      if args.join(" ").contains("lsof") {
+        lsof3b[0] = lsof3b[0] + 1
+        if lsof3b[0] == 2 { clk3b[0] = 35000L; return Ok("n" + cl3b + "/orig\nok\n") }
+        return Ok("ok\n")
+      }
+      Ok(csc_self_ps_line())
+    },
+  }
+  let out3b = run_code_sign_clone_with(host_runtime::CancelToken::new(), now, fn() -> Bool { true }, grace_occ_ports)
+  debug_assert(out3b is CscOutcome::Retry && occupied[0] == 1, "occupied restore returns Retry without clobbering")
+  debug_assert(station_sys::lstat_raw(cl3b + "/replacement").is_some(), "replacement at original path untouched")
+  debug_assert(station_sys::lstat_raw(cl3b_wrap + "/code_sign_clone.GraceOcc1/orig").is_some(), "claimed original preserved in wrapper")
+  csc_cleanup(root3)
+}

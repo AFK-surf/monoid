@@ -3887,3 +3887,81 @@ test "shared_schema path tag invalidates all three maps via normalized alias wit
   })
   clear_shared_schema_cache()
 }
+
+test "file_open_conns_end_close drops isolated idle entry only when zero conns and clean" {
+  clear_file_stamp_cache()
+  let key = "file:77:1\u{0}/x/iso.db"
+  let seed = fn(in_flight : Int, closing : Int, dms_lost : Bool) -> Unit {
+    FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+      m.set(
+        key,
+        FileStampState::{
+          seq: FILE_STAMPS_SEQ.fetch_add(1),
+          ext_gen: next_file_stamp_ext_gen(),
+          has_stamp: true,
+          w0: 1L, w1: 2L, w2: 3L, w3: 4L,
+          in_flight,
+          wave_has_pre: false,
+          wave_pre: file_stamp_zero(),
+          wave_pre_cause: MWAVE_CAUSE_NONE,
+          wave_pre_delta: 0,
+          wave_pre_non_main: false,
+          wave_expected_steps: 0,
+          wave_dirty: false,
+          wave_dirty_reason: EXT_REASON_NONE,
+          wave_had_overlap: false,
+          wave_had_truncate: false,
+          wave_hard_fail: false,
+          wave_untracked: false,
+          post_truncate_salt_fresh: false,
+          verify_pre_on_next_wave: false,
+          wal_dms_lost: dms_lost,
+          closing_conns: closing,
+          paths_packed: "",
+        },
+      )
+      FILE_STAMPS_ACTIVE.store(m.length())
+    })
+  }
+
+  // Case 1: still_zero=false keeps entry even with drop_isolated=true.
+  file_open_conns_inc(key)
+  seed(0, 0, false)
+  file_open_conns_end_close(key, false, drop_isolated=true)
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    expect(m.contains(key), "open peer keeps isolated entry")
+  })
+
+  // Case 2: in_flight > 0 keeps entry even when still_zero=true.
+  let _ = file_open_conns_begin_close(key, no_ckpt_on_close=false)
+  seed(1, 0, false)
+  file_open_conns_end_close(key, false, drop_isolated=true)
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    expect(m.contains(key) && m[key].wal_dms_lost, "in_flight wave keeps isolated entry and marks wal_dms_lost")
+  })
+
+  // Case 3: drop_isolated=false keeps entry and preserves wal_dms_lost behavior.
+  seed(0, 0, false)
+  file_open_conns_end_close(key, false, drop_isolated=false)
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    expect(m.contains(key) && m[key].wal_dms_lost && m[key].verify_pre_on_next_wave, "non-isolated close preserves wal_dms_lost")
+  })
+
+  // Case 4: next_closing > 0 keeps entry even when still_zero=true and drop_isolated=true.
+  seed(0, 1, false)
+  file_open_conns_end_close(key, false, drop_isolated=true)
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    expect(m.contains(key), "pending closing_conns keeps isolated entry")
+  })
+
+  // Case 5: still_zero=true, in_flight=0, next_closing=0, drop_isolated=true removes entry and decrements active count.
+  seed(0, 1, false)
+  let seq0 = FILE_STAMPS_COMMIT_SEQ.load()
+  file_open_conns_end_close(key, true, drop_isolated=true)
+  FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
+    expect(!m.contains(key), "last isolated close removes FILE_STAMPS entry")
+    expect(FILE_STAMPS_ACTIVE.load() == m.length() && m.length() == 0, "FILE_STAMPS_ACTIVE drops to 0")
+  })
+  expect(FILE_STAMPS_COMMIT_SEQ.load() > seq0, "drop bumps FILE_STAMPS_COMMIT_SEQ")
+  clear_file_stamp_cache()
+}

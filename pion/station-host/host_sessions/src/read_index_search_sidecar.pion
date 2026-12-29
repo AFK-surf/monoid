@@ -24,6 +24,7 @@ struct SearchSidecarWorkerState {
   mut active_gen_path : String
   mut builder : builders_search::SidecarIndexBuilder
   mut active_is_new : Bool
+  mut opened_had_seal : Bool
   mut force_new_gen : Bool
   mut next_gen_hint : Int64
   mut skip_main_file_id : Option[String]
@@ -60,6 +61,7 @@ fn SearchSidecarWorkerState::new() -> SearchSidecarWorkerState {
     active_gen_path: "",
     builder: builders_search::SidecarIndexBuilder::new(),
     active_is_new: false,
+    opened_had_seal: false,
     force_new_gen: false,
     next_gen_hint: 0L,
     skip_main_file_id: None,
@@ -101,29 +103,23 @@ fn SearchSidecarWorkerState::clear_synced(self : SearchSidecarWorkerState) -> Un
 }
 
 fn SearchSidecarWorkerState::close_db(self : SearchSidecarWorkerState) -> Unit {
-  match self.db {
-    Some(d) => d.close()
-    None => ()
-  }
+  match self.db { Some(d) => d.close(); None => () }
   self.db = None
+  self.opened_had_seal = false
 }
 
 fn SearchSidecarWorkerState::flush_and_close_db(self : SearchSidecarWorkerState) -> Unit {
   match self.db {
     Some(d) => {
-      if self.builder.has_staged() {
-        let _ = self.builder.flush_staged(d)
-      }
-      if self.builder.sync_off_active {
-        let _ = d.set_synchronous_normal()
-        self.builder.sync_off_active = false
-      }
+      if self.builder.has_staged() { let _ = self.builder.flush_staged(d) }
+      if self.builder.sync_off_active { let _ = d.set_synchronous_normal(); self.builder.sync_off_active = false }
       d.close()
     }
     None => ()
   }
   self.builder.discard_stage()
   self.db = None
+  self.opened_had_seal = false
 }
 
 fn SearchSidecarWorkerState::close_db_discard(self : SearchSidecarWorkerState) -> Unit {
@@ -131,15 +127,13 @@ fn SearchSidecarWorkerState::close_db_discard(self : SearchSidecarWorkerState) -
   self.builder.discard_stage()
   match self.db {
     Some(d) => {
-      if self.builder.sync_off_active {
-        let _ = d.set_synchronous_normal()
-        self.builder.sync_off_active = false
-      }
+      if self.builder.sync_off_active { let _ = d.set_synchronous_normal(); self.builder.sync_off_active = false }
       d.close()
     }
     None => ()
   }
   self.db = None
+  self.opened_had_seal = false
 }
 
 fn emit_sidecar_build_log(
@@ -184,8 +178,7 @@ fn emit_sidecar_build_log(
 }
 
 fn ReadIndexBuilder::sidecar_keep_open_on_idle(self : ReadIndexBuilder) -> Bool {
-  if self.fg_writes.load() <= 0 ||
-  self.handover_open.load() == 0 ||
+  if self.handover_open.load() == 0 ||
   host_runtime::cancelled(self.stop) ||
   host_runtime::cancelled(self.parent_stop) {
     return false
@@ -193,10 +186,24 @@ fn ReadIndexBuilder::sidecar_keep_open_on_idle(self : ReadIndexBuilder) -> Bool 
   self.pending.with_lock(fn(p) { p.contains(KEY_SEARCH_SIDECAR) })
 }
 
+fn SearchSidecarWorkerState::log_build(
+  self : SearchSidecarWorkerState,
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+  outcome : String,
+  reason : String,
+  gen : Int64,
+  read_now_us : () -> Int64,
+  verify_ms : Int64,
+) -> Unit {
+  emit_sidecar_build_log(w_opt, log_fn, outcome, reason, gen, self.builder.total_rows_flushed, self.builder.flush_count, elapsed_ms_since(self.build_start_us, read_now_us), verify_ms)
+}
+
 fn SearchSidecarWorkerState::clear_active_gen(self : SearchSidecarWorkerState) -> Unit {
   self.active_gen = 0L
   self.active_gen_path = ""
   self.active_is_new = false
+  self.opened_had_seal = false
 }
 
 fn read_sidecar_current_gen(dir : String) -> Option[Int64] {
@@ -539,6 +546,8 @@ fn ReadIndexBuilder::step_search_sidecar(
         state.force_new_gen = false
         state.next_gen_hint = 0L
       }
+      // Capture seal presence BEFORE `open_sidecar_writer` unlinks it.
+      state.opened_had_seal = sql_db::file_stat_of(builders_search::sidecar_seal_path_for_db(state.active_gen_path)).is_some()
       state.open_writer_count = state.open_writer_count + 1
       match builders_search::open_sidecar_writer(state.active_gen_path, db_path) {
         Ok(d) => {
@@ -580,21 +589,12 @@ fn ReadIndexBuilder::step_search_sidecar(
       let gen = state.active_gen
       let path = state.active_gen_path
       let was_new = state.active_is_new
+      let had_seal = state.opened_had_seal
       if was_new && state.builder.sync_off_active {
         match sc_db.set_synchronous_normal() {
           Ok(_) => state.builder.sync_off_active = false
           Err(_) => {
-            emit_sidecar_build_log(
-              w_opt,
-              log_fn,
-              "rebuild",
-              "sidecar_error",
-              gen,
-              state.builder.total_rows_flushed,
-              state.builder.flush_count,
-              elapsed_ms_since(state.build_start_us, read_now_us),
-              total_verify_ms(),
-            )
+            state.log_build(w_opt, log_fn, "rebuild", "sidecar_error", gen, read_now_us, total_verify_ms())
             return Ok(state.rebuild(dir, now, true))
           }
         }
@@ -608,30 +608,18 @@ fn ReadIndexBuilder::step_search_sidecar(
         state.build_verify_count = state.builder.verify_count
         let v_ok = builders_search::verify_sidecar_integrity(sc_db)
         let v_dt = (read_now_us() - vt0) / 1000L
-        if v_dt > 0L {
-          state.build_verify_ms = state.build_verify_ms + v_dt
-        }
+        if v_dt > 0L { state.build_verify_ms = state.build_verify_ms + v_dt }
         verify_ms = total_verify_ms()
         match v_ok {
           Ok(true) => builders_search::clear_sidecar_suspect(path)
           _ => {
-            emit_sidecar_build_log(
-              w_opt,
-              log_fn,
-              "rebuild",
-              "corrupt_sidecar",
-              gen,
-              state.builder.total_rows_flushed,
-              state.builder.flush_count,
-              elapsed_ms_since(state.build_start_us, read_now_us),
-              verify_ms,
-            )
+            state.log_build(w_opt, log_fn, "rebuild", "corrupt_sidecar", gen, read_now_us, verify_ms)
             return Ok(state.rebuild(dir, now, true))
           }
         }
       }
       let did_write = was_new || sc_db.total_changes() > 0L
-      let skip_ckpt_fsync = !was_new && !did_write && !need_verify && sidecar_wal_clean(path)
+      let skip_ckpt_fsync = !was_new && !did_write && !need_verify && had_seal && sidecar_wal_clean(path)
       let meta_snap_opt = match builders_search::read_sidecar_meta_snapshot(sc_db) {
         Ok(s) => Some(s)
         Err(_) => None
@@ -645,62 +633,34 @@ fn ReadIndexBuilder::step_search_sidecar(
       } else {
         state.ckpt_count = state.ckpt_count + 1
         let (ckpt_rc, ckpt_log, ckpt_done) = sc_db.wal_checkpoint_truncate()
-        ckpt_rc == 0 && ckpt_log == ckpt_done
+        ckpt_rc == 0 && ((ckpt_log >= 0 && ckpt_log == ckpt_done) || (ckpt_log < 0 && ckpt_done < 0))
       }
       let fid = sc_db.opened_file_id().unwrap_or("")
+      let mut sync_ok = false
+      if !skip_ckpt_fsync && ckpt_ok && fid != "" && sql_db::file_id_of(path) == Some(fid) && !builders_search::is_sidecar_suspect(path, fid) {
+        state.fsync_count = state.fsync_count + 1
+        sync_ok = sc_db.sync_main()
+      }
       state.close_db()
       if fid == "" || sql_db::file_id_of(path) != Some(fid) {
         return Ok(state.rebuild(dir, now, true))
       }
       if was_new && !ckpt_ok {
-        emit_sidecar_build_log(
-          w_opt,
-          log_fn,
-          "rebuild",
-          "sidecar_error",
-          gen,
-          state.builder.total_rows_flushed,
-          state.builder.flush_count,
-          elapsed_ms_since(state.build_start_us, read_now_us),
-          verify_ms,
-        )
+        emit_sidecar_build_log(w_opt, log_fn, "rebuild", "sidecar_error", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
         return Ok(state.rebuild(dir, now, true))
       }
       if builders_search::is_sidecar_suspect(path, fid) {
-        emit_sidecar_build_log(
-          w_opt,
-          log_fn,
-          "rebuild",
-          "corrupt_sidecar",
-          gen,
-          state.builder.total_rows_flushed,
-          state.builder.flush_count,
-          elapsed_ms_since(state.build_start_us, read_now_us),
-          verify_ms,
-        )
+        emit_sidecar_build_log(w_opt, log_fn, "rebuild", "corrupt_sidecar", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
         return Ok(state.rebuild(dir, now, true))
       }
       let mut sealed_ok = false
       if was_new {
-        state.fsync_count = state.fsync_count + 1
-        if !sql_db::fsync_file(path) {
-          emit_sidecar_build_log(
-            w_opt,
-            log_fn,
-            "rebuild",
-            "sidecar_error",
-            gen,
-            state.builder.total_rows_flushed,
-            state.builder.flush_count,
-            elapsed_ms_since(state.build_start_us, read_now_us),
-            verify_ms,
-          )
+        if !sync_ok {
+          emit_sidecar_build_log(w_opt, log_fn, "rebuild", "sidecar_error", gen, state.builder.total_rows_flushed, state.builder.flush_count, elapsed_ms_since(state.build_start_us, read_now_us), verify_ms)
           return Ok(state.rebuild(dir, now, true))
         }
         match meta_crc_opt {
-          Some(crc) => {
-            sealed_ok = builders_search::write_sidecar_seal(path, fid, crc).is_ok()
-          }
+          Some(crc) => sealed_ok = builders_search::write_sidecar_seal(path, fid, crc).is_ok()
           None => ()
         }
         builders_search::mark_sidecar_verified(path, fid)
@@ -717,22 +677,15 @@ fn ReadIndexBuilder::step_search_sidecar(
         // Layer A: zero DB writes on an already-verified sidecar; skip checkpoint/fsync
         // and restore the seal only when `-wal` is absent or empty.
         match meta_crc_opt {
-          Some(crc) => {
-            sealed_ok = builders_search::write_sidecar_seal(path, fid, crc).is_ok()
-          }
+          Some(crc) => sealed_ok = builders_search::write_sidecar_seal(path, fid, crc).is_ok()
           None => ()
         }
         builders_search::mark_sidecar_verified(path, fid)
       } else {
-        if ckpt_ok {
-          state.fsync_count = state.fsync_count + 1
-          if sql_db::fsync_file(path) {
-            match meta_crc_opt {
-              Some(crc) => {
-                sealed_ok = builders_search::write_sidecar_seal(path, fid, crc).is_ok()
-              }
-              None => ()
-            }
+        if ckpt_ok && sync_ok {
+          match meta_crc_opt {
+            Some(crc) => sealed_ok = builders_search::write_sidecar_seal(path, fid, crc).is_ok()
+            None => ()
           }
         }
         builders_search::mark_sidecar_verified(path, fid)
@@ -755,18 +708,7 @@ fn ReadIndexBuilder::step_search_sidecar(
       } else {
         state.clear_synced()
       }
-      let elapsed_ms = elapsed_ms_since(state.build_start_us, read_now_us)
-      emit_sidecar_build_log(
-        w_opt,
-        log_fn,
-        if was_new { "published" } else { "incremental" },
-        if was_new { "cold" } else { "incremental" },
-        gen,
-        state.builder.total_rows_flushed,
-        state.builder.flush_count,
-        elapsed_ms,
-        verify_ms,
-      )
+      state.log_build(w_opt, log_fn, if was_new { "published" } else { "incremental" }, if was_new { "cold" } else { "incremental" }, gen, read_now_us, verify_ms)
       cleanup_old_sidecar_gens(dir, gen)
       state.clear_active_gen()
       state.build_start_us = 0L
@@ -777,17 +719,7 @@ fn ReadIndexBuilder::step_search_sidecar(
       Ok(true)
     }
     builders_search::SidecarStepResult::NeedsRebuild(reason) => {
-      emit_sidecar_build_log(
-        w_opt,
-        log_fn,
-        "rebuild",
-        reason,
-        state.active_gen,
-        state.builder.total_rows_flushed,
-        state.builder.flush_count,
-        elapsed_ms_since(state.build_start_us, read_now_us),
-        total_verify_ms(),
-      )
+      state.log_build(w_opt, log_fn, "rebuild", reason, state.active_gen, read_now_us, total_verify_ms())
       Ok(state.rebuild(dir, now, sidecar_corruption(reason)))
     }
     builders_search::SidecarStepResult::LegacyUnsupported => {
@@ -824,17 +756,7 @@ fn ReadIndexBuilder::step_search_sidecar(
       if is_busy_msg(msg) {
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
       }
-      emit_sidecar_build_log(
-        w_opt,
-        log_fn,
-        "error",
-        msg,
-        state.active_gen,
-        state.builder.total_rows_flushed,
-        state.builder.flush_count,
-        elapsed_ms_since(state.build_start_us, read_now_us),
-        err_verify_ms,
-      )
+      state.log_build(w_opt, log_fn, "error", msg, state.active_gen, read_now_us, err_verify_ms)
       if state.active_is_new || sidecar_corruption(msg) {
         return Ok(state.rebuild(dir, now, true))
       }

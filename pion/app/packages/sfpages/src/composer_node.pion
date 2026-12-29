@@ -205,10 +205,11 @@ fn composing_node_reset() -> Unit {
 ///|
 /// The line a composer's field is laid out on at the system's size of words `scale` (field_line's, a node's).
 fn node_field_line(scale : Double) -> Double {
-  let base_line = ui::style_words(sf::theme().t.words).line
+  let words = ui::style_words(sf::theme().t.words)
+  let base_line = words.line
   let ps = sfbase::prose_text_scale()
   let ls = sfbase::prose_line_scale()
-  ui::sp_at(scale, if ps == 1.0 && ls == 1.0 { base_line } else { base_line * ps * ls })
+  ui::sp_line_at(scale, words.size * ps, if ps == 1.0 && ls == 1.0 { base_line } else { base_line * ps * ls })
 }
 
 ///|

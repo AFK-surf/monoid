@@ -1,0 +1,295 @@
+// Wave 10I regression tests:
+// 1. `live_order_pending` keeps hot chunks strictly ahead of cold chunks, groups each queue by
+//    `catalog_route("c:" + hash)` with zero leaf revisits, drops batch distinct-leaf touches <= 25%
+//    of arbitrary hash order, and is deterministic across repeated calls.
+// 2. End-to-end multi-step `live_publish` on a 16-leaf split `Catalog` lowers `pw_dirty_pages`
+//    sharply vs an unordered baseline, populates all `S3StepStats` commit diagnostics, passes
+//    full byte-for-byte `live_restore`, and passes `Catalog::sweep`.
+// 3. `s3_log_stepped(..., final_exit=true)` forces a final log line when `yields % 4 != 0` and
+//    emits `sync=`, `final=1`, `commits=`, `retries=`, `pw_*`, `lock_commit_ms=`, and `vp_clear=`,
+//    while default `final_exit=false` preserves throttling.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn w10i_hex1(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  digits.slice(n % 16, n % 16 + 1)
+}
+
+fn w10i_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 }
+  else if c >= 97 && c <= 102 { c - 87 }
+  else { 0 }
+}
+
+fn w10i_chunk_bytes(seed : String, size : Int) -> Bytes {
+  let out = Bytes::new(size)
+  let mut off = 0
+  let mut round = 0
+  while off < size {
+    let h = crypto::sha256_hex((seed + ":" + round.to_string()).to_bytes())
+    let mut i = 0
+    while i < 32 && off < size {
+      let byte_val = (w10i_nibble(h.code_unit_at(i * 2)) << 4) | w10i_nibble(h.code_unit_at(i * 2 + 1))
+      out.write_u8(off, byte_val)
+      off += 1
+      i += 1
+    }
+    round += 1
+  }
+  out
+}
+
+fn w10i_seed_16_b_leaves(
+  rig : LpuRig,
+  level : S3Level,
+  open_cat : () -> Catalog,
+) -> (Map[String, Int64], Int) {
+  let cas_files = rig.parts("w10i-seed-", 48, small=false)
+  let hd = lps_head(2L, cas_files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, hd)) == 0, "seed base head")
+  let cat = open_cat()
+  let orig = live_ok(cat.page(""))
+  match cat.pages.get("") { Some(id) => cat.retired.set(cat.path(id), true); None => () }
+  cat.remove_page("")
+  cat.loaded.clear()
+  let a_rows : Map[String, String] = Map::new()
+  let buckets : Map[String, Map[String, String]] = Map::new()
+  for i in 0..<16 { buckets.set("B" + w10i_hex1(i), Map::new()) }
+  for k in orig.keys() {
+    if catalog_family(k) == "A" {
+      a_rows.set(k, orig[k])
+    } else {
+      let pfx = catalog_route(k).slice(0, 2)
+      let m = buckets.get(pfx).unwrap_or(Map::new())
+      m.set(k, orig[k])
+      buckets.set(pfx, m)
+    }
+  }
+  if a_rows.length() > 0 { lcs_split_b_rows(cat, "A", a_rows) }
+  for pfx in buckets.keys() {
+    if buckets[pfx].length() == 0 { continue }
+    let pid = live_ok(cat.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", buckets[pfx])))))
+    cat.set_page(pfx, pid)
+  }
+  cat.root_dirty = true
+  live_ok(cat.commit([], 1700000000000L))
+  let check = open_cat()
+  debug_assert(check.pages.length() >= 16, "expected >=16 split pages, got " + check.pages.length().to_string())
+  (cas_files, check.pages.length())
+}
+
+fn w10i_count_batch_buckets(cat : Catalog, hashes : Array[String], batch_size : Int) -> (Int, Int) {
+  let mut total = 0
+  let mut revisits = 0
+  let left_buckets : Map[String, Bool] = Map::new()
+  let mut prev_bucket = ""
+  let mut i = 0
+  while i < hashes.length() {
+    let end = if i + batch_size < hashes.length() { i + batch_size } else { hashes.length() }
+    let seen : Map[String, Bool] = Map::new()
+    for j in i..<end {
+      let b = cat.bucket("c:" + hashes[j])
+      if prev_bucket != "" && b != prev_bucket {
+        if left_buckets.contains(b) { revisits += 1 }
+        left_buckets.set(prev_bucket, true)
+      }
+      prev_bucket = b
+      seen.set(b, true)
+    }
+    total += seen.length()
+    i = end
+  }
+  (total, revisits)
+}
+
+fn w10i_add_chunks(
+  rig : LpuRig,
+  label : String,
+  n : Int,
+  size : Int,
+) -> (Map[String, Int64], Map[String, Bytes]) {
+  let chunks : Map[String, Int64] = Map::new()
+  let raw : Map[String, Bytes] = Map::new()
+  for i in 0..<n {
+    let bytes = w10i_chunk_bytes(label + "-" + i.to_string(), size)
+    let hash = crypto::sha256_hex(bytes)
+    let path = rig.root + "/chunk-" + hash
+    debug_assert(station_sys::write_file_atomic(path, bytes), "write chunk " + i.to_string())
+    rig.paths.set(hash, path)
+    chunks.set(hash, bytes.length().to_int64())
+    raw.set(hash, bytes)
+  }
+  (chunks, raw)
+}
+
+test "s3_wave10i: live_order_pending keeps hot first, groups by catalog_route, and is deterministic" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10i-order")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let open_cat = fn() { lpu_open(level.client) }
+  let (_, pages_n) = w10i_seed_16_b_leaves(rig, level, open_cat)
+  debug_assert(pages_n >= 16, "seeded >=16 pages")
+  let cat = open_cat()
+
+  let tf : Map[String, Int64] = Map::new()
+  let hot : Map[String, Bool] = Map::new()
+  let cold_raw : Array[String] = []
+  let hot_raw : Array[String] = []
+  for i in 0..<240 {
+    let h = crypto::sha256_hex(("w10i-cold-" + i.to_string()).to_bytes())
+    tf.set(h, 1024L)
+    cold_raw.push(h)
+  }
+  for i in 0..<16 {
+    let h = crypto::sha256_hex(("w10i-hot-" + i.to_string()).to_bytes())
+    tf.set(h, 1024L)
+    hot.set(h, true)
+    hot_raw.push(h)
+  }
+  // Arbitrary hash-ascending order simulates legacy unsorted iteration.
+  cold_raw.sort()
+  hot_raw.sort()
+
+  let ordered1 = live_order_pending(tf, Map::new(), Map::new(), Some(hot))
+  let ordered2 = live_order_pending(tf, Map::new(), Map::new(), Some(hot))
+  debug_assert(ordered1.length() == 256, "all 256 chunks returned")
+  debug_assert(ordered1 == ordered2, "live_order_pending must be deterministic")
+
+  let ordered_hot : Array[String] = []
+  let ordered_cold : Array[String] = []
+  for i in 0..<16 {
+    debug_assert(hot.contains(ordered1[i]), "hot chunk must precede cold at index " + i.to_string())
+    ordered_hot.push(ordered1[i])
+  }
+  for i in 16..<256 {
+    debug_assert(!hot.contains(ordered1[i]), "cold chunk expected after hot at index " + i.to_string())
+    ordered_cold.push(ordered1[i])
+  }
+
+  let (_, hot_revisits) = w10i_count_batch_buckets(cat, ordered_hot, 16)
+  debug_assert(hot_revisits == 0, "hot queue must have 0 bucket revisits, got " + hot_revisits.to_string())
+
+  let (sorted_touches, cold_revisits) = w10i_count_batch_buckets(cat, ordered_cold, 30)
+  let (unsorted_touches, _) = w10i_count_batch_buckets(cat, cold_raw, 30)
+  debug_assert(cold_revisits == 0, "cold queue must never revisit a exited bucket, got " + cold_revisits.to_string())
+  debug_assert(
+    sorted_touches * 4 <= unsorted_touches,
+    "sorted distinct-leaf touches must be <=25% of unsorted: sorted=" +
+    sorted_touches.to_string() + " unsorted=" + unsorted_touches.to_string(),
+  )
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10i: multi-step live_publish lowers pw_dirty_pages, populates diag, restores bytes, and sweeps" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10i-e2e")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let open_cat = fn() { lpu_open(level.client) }
+  let (cas_files, pages_n) = w10i_seed_16_b_leaves(rig, level, open_cat)
+  debug_assert(pages_n >= 16, "seeded >=16 pages")
+  let cat_before = open_cat()
+
+  // 240 incompressible 1024 B chunks; step_staged=30720L triggers ~8 stepped commits of ~30 chunks each.
+  let (chunks, raw_chunks) = w10i_add_chunks(rig, "w10i-chunk", 240, 1024)
+  let head = lps_head(10L, cas_files, chunks)
+  let ss = S3StepStats::new()
+  debug_assert(ss.sync_seq > 0, "sync_seq must be positive, got " + ss.sync_seq.to_string())
+
+  let res = live_publish(
+    level, rig.root, head, fn() { Ok(open_cat()) },
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=3600000L, step_staged=30720L,
+    step_stats=Some(ss),
+  )
+  debug_assert(live_ok(res) == 0, "multi-step live_publish succeeds")
+  debug_assert(ss.commit_count >= 2, "expected commit_count>=2, got " + ss.commit_count.to_string())
+  debug_assert(ss.pw_dirty_pages > 0, "expected pw_dirty_pages>0")
+  debug_assert(
+    ss.pw_leaf_puts >= ss.pw_dirty_pages,
+    "expected pw_leaf_puts>=pw_dirty_pages, got puts=" +
+    ss.pw_leaf_puts.to_string() + " dirty=" + ss.pw_dirty_pages.to_string(),
+  )
+  debug_assert(ss.pw_leaves_ms >= 0L && ss.lock_commit_ms >= 0L, "non-negative phase timings")
+
+  // Compare against unordered raw-hash order partitioned into the exact same commit count.
+  let raw_order = chunks.keys()
+  raw_order.sort()
+  let per_step = (raw_order.length() + ss.commit_count - 1) / ss.commit_count
+  let (unordered_dirty, _) = w10i_count_batch_buckets(cat_before, raw_order, per_step)
+  debug_assert(
+    ss.pw_dirty_pages * 2 < unordered_dirty,
+    "end-to-end pw_dirty_pages must drop >50% vs unordered baseline: actual=" +
+    ss.pw_dirty_pages.to_string() + " unordered=" + unordered_dirty.to_string() +
+    " commits=" + ss.commit_count.to_string() + " per_step=" + per_step.to_string(),
+  )
+
+  // Verify full byte-for-byte restore and Catalog::sweep pass.
+  let (view, held) = live_ok(live_restore(level.client, "w1", ORIGIN, GEN))
+  debug_assert(!held.head.partial, "final restored head must be complete")
+  let restored_chunks = held.head.transcript_files.unwrap_or(Map::new())
+  debug_assert(station_replica::same_file_map(restored_chunks, chunks), "restored chunk map matches")
+  for h in chunks.keys() {
+    debug_assert(live_ok(view.read(held, "", h)) == Some(raw_chunks[h]), "chunk bytes match: " + h)
+  }
+  let _ = live_ok(open_cat().sweep(1700000000000L + 86400001L))
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10i: s3_log_stepped final_exit forces last line and emits commit diagnostics" {
+  let ss = S3StepStats::new()
+  debug_assert(ss.sync_seq > 0, "sync_seq > 0")
+  ss.uploaded_chunks = 5
+  ss.uploaded_bytes = 5120L
+  ss.commit_count = 2
+  ss.commit_retries = 1
+  ss.pw_adopt_ms = 12L
+  ss.pw_head_ms = 34L
+  ss.pw_leaves_ms = 56L
+  ss.pw_dirty_pages = 18
+  ss.pw_leaf_gets = 4
+  ss.pw_leaf_puts = 20
+  ss.lock_commit_ms = 7L
+
+  // Default final_exit=false preserves throttling when yields=2.
+  let throttled : Array[String] = []
+  s3_log_stepped(fn(l) { throttled.push(l) }, "target-w10i", 2, 1000L, stats=Some(ss))
+  debug_assert(throttled.length() == 0, "default final_exit=false must stay throttled at yields=2")
+
+  // final_exit=true forces line at yields=2 with all compact non-PII diagnostic fields.
+  let final_lines : Array[String] = []
+  s3_log_stepped(fn(l) { final_lines.push(l) }, "target-w10i", 2, 1000L, stats=Some(ss), final_exit=true)
+  debug_assert(final_lines.length() == 1, "final_exit=true must emit line at yields=2")
+  let line = final_lines[0]
+  let want_sync = "sync=" + ss.sync_seq.to_string()
+  for tok in [
+    want_sync, "final=1", "commits=2", "retries=1",
+    "pw_adopt_ms=12", "pw_head_ms=34", "pw_leaves_ms=56",
+    "pw_dirty_pages=18", "pw_leaf_gets=4", "pw_leaf_puts=20",
+    "lock_commit_ms=7",
+  ] {
+    debug_assert(line.contains(tok), "missing token " + tok + " in: " + line)
+  }
+  debug_assert(!line.contains("vp_clear="), "empty vp_clear_reason must be omitted: " + line)
+
+  // vp_clear_reason alone triggers final_exit=true and emits vp_clear=.
+  let vp_ss = S3StepStats::new()
+  debug_assert(vp_ss.sync_seq > ss.sync_seq, "sync_seq must be strictly monotonic")
+  vp_ss.vp_clear_reason = "replayed"
+  let vp_lines : Array[String] = []
+  s3_log_stepped(fn(l) { vp_lines.push(l) }, "target-w10i", 2, 100L, stats=Some(vp_ss))
+  debug_assert(vp_lines.length() == 0, "final_exit=false still throttles vp_clear-only stats at yields=2")
+  s3_log_stepped(fn(l) { vp_lines.push(l) }, "target-w10i", 2, 100L, stats=Some(vp_ss), final_exit=true)
+  debug_assert(vp_lines.length() == 1 && vp_lines[0].contains("final=1") && vp_lines[0].contains("vp_clear=replayed") && vp_lines[0].contains("sync=" + vp_ss.sync_seq.to_string()),
+    "vp_clear final line: " + (if vp_lines.length() > 0 { vp_lines[0] } else { "none" }))
+  debug_assert(!vp_lines[0].contains("pw_adopt_ms="), "zero commit stats omit pw_* fields: " + vp_lines[0])
+}

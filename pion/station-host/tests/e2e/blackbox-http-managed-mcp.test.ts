@@ -694,8 +694,8 @@ const startAcrossStationsMcp = (): Promise<void> =>
     const matcher = new RegExp(`^(?:${rule.matcher})$`);
     assert.deepEqual(["mcp__stillfail__chat_post", "mcp__stillfail__slack_api", "mcp__stillfail__ext__chat_post", "mcp__stillfail__ext__echo"].map((n) => matcher.test(n)), [true, true, false, false]);
     const command = rule.hooks[0].command as string;
-    const hookFile = /^'[^']*' '([^']*)'/.exec(command)![1]!;
-    if (!existsSync(hookFile)) { mkdirSync(dirname(hookFile), { recursive: true }); writeFileSync(hookFile, readFileSync(new URL("../../../../station/assets/agents/subagent-hook.mjs", import.meta.url))); }
+    assert.match(command, /'subagent-hook' /);
+    assert.ok(!command.includes("subagent-hook.mjs"), `expected native subagent-hook subcommand: ${command}`);
     const hookOut = spawnSync("/bin/sh", ["-c", command], { input: JSON.stringify({ agent_id: "sub-1", tool_name: "mcp__stillfail__chat_post", tool_input: {} }), encoding: "utf8", env: { ...process.env, PATH: `${dirname(process.execPath)}:${process.env.PATH ?? ""}` } });
     assert.equal(JSON.parse(hookOut.stdout).hookSpecificOutput.permissionDecision, "deny", hookOut.stdout + hookOut.stderr);
 

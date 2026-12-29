@@ -248,7 +248,7 @@ fn ScreenSess::fill_took(self : ScreenSess) -> Unit {
 fn screen_notice_pad(v : view::View) -> Double {
   v.words_redone() |> ignore
   let th = ui::tree_theme()
-  let line = sf::node_sp(v, th.leading(.L5).unwrap_or(th.text_size(.Meta).1))
+  let line = sf::node_sp_line(v, th.text_size(.Meta).0, th.leading(.L5).unwrap_or(th.text_size(.Meta).1))
   let pad = (drop_key_side - line) / 2.0
   if pad > 0.0 {
     pad
@@ -260,7 +260,7 @@ fn screen_notice_pad(v : view::View) -> Double {
 ///|
 fn screen_notice_key_pad(v : view::View) -> Double {
   let th = ui::tree_theme()
-  let line = sf::node_sp(v, th.leading(.L5).unwrap_or(th.text_size(.Meta).1))
+  let line = sf::node_sp_line(v, th.text_size(.Meta).0, th.leading(.L5).unwrap_or(th.text_size(.Meta).1))
   let pad = (line - drop_key_side) / 2.0
   if pad > 0.0 {
     pad

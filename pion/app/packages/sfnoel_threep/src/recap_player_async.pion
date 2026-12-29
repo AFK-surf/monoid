@@ -133,7 +133,10 @@ pub extern "C" fn pion_sfnoel_recap_worker_entry() -> Unit {
   }
 }
 
+let recap_async_next_owner : Array[Int] = [0]
+
 struct AsyncRecapState {
+  owner_id : Int
   mut worker : Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv]]
   mut sync_fallback : Option[sfnoel::Recap3dPlayer]
   mut next_gen : Int
@@ -146,7 +149,9 @@ struct AsyncRecapState {
 }
 
 fn AsyncRecapState::new(worker : Option[ui::Worker[RecapWorkerCmd, RecapWorkerEv]]) -> AsyncRecapState {
+  recap_async_next_owner[0] = recap_async_next_owner[0] + 1
   AsyncRecapState::{
+    owner_id: recap_async_next_owner[0],
     worker,
     sync_fallback: None,
     next_gen: 0,
@@ -306,6 +311,7 @@ fn recap_threep_async_player_from_state(
               gen,
               fn(h) { state.poll(h) },
               in_flight=fn(h) { state.is_in_flight(h) },
+              owner=state.owner_id,
             )
             gen
           }
@@ -330,7 +336,7 @@ fn recap_threep_async_player_from_state(
       if handle <= 0 {
         return
       }
-      sfnoel::recap_unregister_3d_poll(handle)
+      sfnoel::recap_unregister_3d_poll(handle, owner=state.owner_id)
       if handle == state.active_gen {
         state.active_gen = 0
         state.in_flight = false

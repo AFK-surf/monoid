@@ -4,7 +4,7 @@ import "sfreplay"
 import "ui"
 
 // 34-appearance-kept (e2e/traces/appearance-kept.trace): the app started again: dark from its first frame, as the
-// core kept it (its prefs: appearance dark); 跟随系统 chosen again for the runs after (prefs.set appearance system).
+// core kept it (its prefs: commaTheme dark); 默认 chosen again for the runs after (prefs.set commaTheme default).
 // before it: 33-appearance-dark
 
 ///|
@@ -18,13 +18,13 @@ test "34-appearance-kept" {
     f.tap("icon:settings", loc="src/sfreplay/flows/appearance_kept_test.mbt:11:5-11:27@stillfail")
     f.run_for(ui::move_most_ms)
     f.see("=设置", loc="src/sfreplay/flows/appearance_kept_test.mbt:13:5-13:17@stillfail")
-    // (此设备's rows under the fold: what the page holds scrolled to them, the wheel over the window's middle)
-    f.wheel(800.0)
+    // (此设备's rows are already on screen at the top of 个人 after vault moved into 跟随账号; keep scroll gentle so 外观 stays in view)
+    f.wheel(200.0)
     f.see("外观", loc="src/sfreplay/flows/appearance_kept_test.mbt:16:5-16:16@stillfail")
     f.tap("外观", loc="src/sfreplay/flows/appearance_kept_test.mbt:17:5-17:16@stillfail")
     f.run_for(ui::move_most_ms)
     f.see("跟随系统", loc="src/sfreplay/flows/appearance_kept_test.mbt:19:5-19:18@stillfail")
-    f.tap("=跟随系统", top=true, loc="src/sfreplay/flows/appearance_kept_test.mbt:20:5-20:29@stillfail")
+    f.tap("=默认", top=true, loc="src/sfreplay/flows/appearance_kept_test.mbt:20:5-20:29@stillfail")
     // its thumb slides there (Ctx::cover), from this tap to the end of its slide
     f.run_for(ui::cover_slide_ms)
     f.back()

@@ -335,12 +335,20 @@ pub fn copilot_run_bridge_proc(
     effective_env.push(pair)
   }
   let base_path = session_env_get(w, "PATH").unwrap_or("")
-  host_upkeep::apply_own_nodes_to_env(effective_env, base_path, cwd, station_sys::os_name(), station_sys::arch_name())
+  let os = station_sys::os_name()
+  let arch = station_sys::arch_name()
+  host_upkeep::apply_own_nodes_to_env(effective_env, base_path, cwd, os, arch)
+  let resolved_node = if node_exec == "node" {
+    let child_path = spec_env_path(effective_env.to_imm(), base_path, os)
+    resolve_node_exec_for(None, child_path, cwd, os, arch)
+  } else {
+    node_exec
+  }
   let env_map : Map[String, String] = Map::new()
   for pair in effective_env {
     env_map.set(pair.0, pair.1)
   }
-  let run_argv = pool_cgroup_prepare_spawn(w, [node_exec, bridge_path, "--models"], env_map, [])?
+  let run_argv = pool_cgroup_prepare_spawn(w, [resolved_node, bridge_path, "--models"], env_map, [])?
   let opts = proc::SpawnOptions::{
     ..proc::spawn_options(),
     cwd: cwd,

@@ -35,9 +35,109 @@ pub fn quota_age(q : Option[core_bus::TypedProfileQuota]) -> String {
 }
 
 ///|
+/// Whether `q` represents a subscription that hit a real rate limit before a fresh quota reading arrived.
+pub fn quota_is_limit_hit(q : Option[core_bus::TypedProfileQuota]) -> Bool {
+  match q {
+    Some(x) if !quota_is_now(q) => match x.limit_hit_at { Some(at) => at > 0L, Option::None => false }
+    _ => false
+  }
+}
+
+///|
+/// Whether `q` is a healthy `ok` reading with one model group (e.g. Antigravity `"gemini"` or `"3p"`) limited.
+pub fn quota_is_scoped_limit_hit(q : Option[core_bus::TypedProfileQuota]) -> Bool {
+  match q {
+    Some(x) if quota_is_now(q) =>
+    match (x.limit_hit_at, x.limit_scope) {
+      (Some(at), Some(sc)) => at > 0L && sc != ""
+      _ => false
+    }
+    _ => false
+  }
+}
+
+///|
+/// Subtitle under the `已触及限额` row in the account detail card, driven by `limitRefreshState`.
+pub fn quota_limit_subtext(q : Option[core_bus::TypedProfileQuota]) -> String {
+  guard quota_is_limit_hit(q) || quota_is_scoped_limit_hit(q) else { return "" }
+  let age = match q {
+    Some(x) => match x.last { Some(l) => l.ago, Option::None => "" }
+    Option::None => ""
+  }
+  let state = match q { Some(x) => x.limit_refresh_state.unwrap_or("stale"), Option::None => "stale" }
+  if state == "refreshing" {
+    sf::t("android-settings.quota.limitRefreshing")
+  } else if state == "failed" {
+    let base = sf::t("android-settings.quota.limitFailed")
+    if age != "" { base + " · " + age } else { base }
+  } else if age != "" {
+    sf::t("android-settings.quota.limitLastRead", args=[("ago", age)])
+  } else {
+    ""
+  }
+}
+
+///|
+/// Compact single-line label for list rows, sidebar sub-lines, and chips (`已触及限额 · 12 分钟前` when limit-hit,
+/// falling back to `quota_age(q)` otherwise).
+pub fn quota_limit_compact_label(q : Option[core_bus::TypedProfileQuota]) -> String {
+  if !quota_is_limit_hit(q) && !quota_is_scoped_limit_hit(q) {
+    return quota_age(q)
+  }
+  let age = match q {
+    Some(x) => match x.last { Some(l) => l.ago, Option::None => "" }
+    Option::None => ""
+  }
+  if age != "" {
+    sf::t("android-settings.quota.limitHitAgo", args=[("ago", age)])
+  } else {
+    sf::t("android-settings.quota.limitHit")
+  }
+}
+
+///|
+/// Caption under the greyed dials on the account detail card (`上次读取剩 22% · 12 分钟前`, or `上次读取剩 22%`
+/// without `ago`, avoiding duplicating the adjacent `已触及限额` status row heading).
+pub fn quota_limit_dials_caption(q : Option[core_bus::TypedProfileQuota]) -> String {
+  if !quota_is_limit_hit(q) {
+    return quota_age(q)
+  }
+  let wins = quota_windows(q)
+  if wins.length() > 0 {
+    let left = quota_left(Some(wins[0])).to_string()
+    let age = quota_age(q)
+    if age != "" {
+      sf::t("android-settings.quota.limitDialsLastLeftAgo", args=[("left", left), ("ago", age)])
+    } else {
+      sf::t("android-settings.quota.limitDialsLastLeft", args=[("left", left)])
+    }
+  } else {
+    quota_limit_compact_label(q)
+  }
+}
+
+///|
 /// An allowance's windows as they are shown: those read last where it cannot be read now, each of level `old` (grey,
-/// whatever was left) and with no countdown in the place of its figure.
+/// whatever was left) and with no countdown in the place of its figure. For a single-group limit (`limitScope != ""`),
+/// keeps healthy group windows live and appends the limited group's `last` windows in greyed `old` style.
 pub fn quota_windows(q : Option[core_bus::TypedProfileQuota]) -> Array[core_bus::TypedPickQuotaWindow] {
+  if quota_is_scoped_limit_hit(q) {
+    match q {
+      Some(x) => {
+        let out = x.windows.to_array()
+        match x.last {
+          Some(l) => {
+            for w in l.windows.to_array() {
+              out.push(core_bus::TypedPickQuotaWindow::{ ..w, level: "old", refill_short: Option::None })
+            }
+          }
+          Option::None => ()
+        }
+        return out
+      }
+      Option::None => ()
+    }
+  }
   match (quota_last(q), q) {
     (Some(l), _) => collections::arr_map(l.windows.to_array(), fn(w) { core_bus::TypedPickQuotaWindow::{ ..w, level: "old", refill_short: Option::None } })
     (_, Some(x)) => x.windows.to_array()
@@ -76,8 +176,8 @@ pub fn quota_level(w : Option[core_bus::TypedPickQuotaWindow]) -> String {
 pub fn quota_chips_said(q : Option[core_bus::TypedProfileQuota]) -> String {
   guard has_quota(q) else { return "" }
   let said = collections::arr_map(quota_windows(q), fn(w) { quota_mark(Some(w)) + " " + quota_figure(Some(w)) }).join(" ")
-  let age = quota_age(q)
-  if age != "" { said + " · " + age } else { said }
+  let label = quota_limit_compact_label(q)
+  if label != "" { said + " · " + label } else { said }
 }
 
 ///|

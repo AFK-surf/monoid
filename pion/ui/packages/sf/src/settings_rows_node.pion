@@ -99,7 +99,7 @@ pub fn station_lead(online : () -> Bool, emoji : () -> String, icon : () -> Stri
         l
         .min_height(view::Live::By(fn() {
           l.words_redone() |> ignore
-          Some(node_sp(l, ui::tree_theme().leading(ui::Leading::L6).unwrap_or(ui::tree_theme().text_size(ui::TextSize::Ui).1)))
+          Some(node_sp_line(l, ui::tree_theme().text_size(ui::TextSize::Ui).0, ui::tree_theme().leading(ui::Leading::L6).unwrap_or(ui::tree_theme().text_size(ui::TextSize::Ui).1)))
         }), loc="src/controls/settings_rows_node.pion@ui")
         |> ignore
         state_dot_node(l, fn() { if online() { "online" } else { "offline" } }, loc="src/controls/settings_rows_node.pion@ui")
@@ -110,7 +110,7 @@ pub fn station_lead(online : () -> Bool, emoji : () -> String, icon : () -> Stri
       l
       .min_height(view::Live::By(fn() {
         l.words_redone() |> ignore
-        Some(node_sp(l, ui::tree_theme().text_size(ui::TextSize::Body).1))
+        Some(node_line(l, ui::tree_theme().text_size(ui::TextSize::Body)))
       }), loc="src/controls/settings_rows_node.pion@ui")
       |> ignore
     }

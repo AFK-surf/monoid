@@ -1,0 +1,27 @@
+import "base_codec"
+import "station_cloud"
+
+/// The sessions actor publishes its earliest schedule without holding the plane's work.
+pub fn PlaneInbox::set_schedule_due(self : PlaneInbox, next : Option[Int64]) -> Unit {
+  let (due, told, ready) = self.schedule_due.lock()
+  let at = next.unwrap_or(0L)
+  let changed = at != due
+  if changed { self.schedule_due.set((at, told, ready)) }
+  self.schedule_due.unlock()
+  if changed { let _ = self.input.try_send(PlaneMessage::ProbeWake) }
+}
+
+fn Plane::tell_schedule_due(self : Plane, id : Int) -> Unit {
+  if !station_cloud::provider_eq(self.client.store.provider(), station_cloud::Provider::Stillfail) { return }
+  let (at, told, ready) = self.inbox.schedule_due.lock()
+  let changed = ready && at >= 0L && at != told
+  if changed { self.inbox.schedule_due.set((at, at, ready)) }
+  self.inbox.schedule_due.unlock()
+  if changed {
+    self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+      ("type", base_codec::json_str("schedule_due")),
+      ("next_due_at", if at == 0L { base_codec::json_null() } else { base_codec::json_int64(at) }),
+    ])))
+    self.send_next(id)
+  }
+}

@@ -205,3 +205,124 @@ test "plugin view: a tree that leaves its lists to the state is drawn anew as th
   let last = stage("{\"type\":\"rows\",\"items\":[]}", "{}")
   pvn_must(stage("", "{\"a\":[" + row("three") + "]}") == last, "a tree that leaves nothing to it stands")
 }
+
+fn ghv_heavy_node(repo : String, n : Int, title : String) -> String {
+  "{\"i\":" + n.to_string() + ",\"t\":" + ghv_text(title) + ",\"f\":false,\"s\":\"OPEN\",\"u\":\"2026-12-25T10:00:00Z\",\"a\":1234,\"d\":567,\"r\":{\"n\":" + ghv_text(repo) + "},\"c\":{\"n\":[{\"c\":{\"r\":{\"s\":\"FAILURE\",\"x\":{\"a\":[{\"s\":\"FAILURE\",\"n\":2},{\"s\":\"TIMED_OUT\",\"n\":1},{\"s\":\"STARTUP_FAILURE\",\"n\":1},{\"s\":\"ACTION_REQUIRED\",\"n\":1},{\"s\":\"CANCELLED\",\"n\":1},{\"s\":\"STALE\",\"n\":1}],\"b\":[{\"s\":\"FAILURE\",\"n\":2},{\"s\":\"ERROR\",\"n\":1},{\"s\":\"PENDING\",\"n\":1},{\"s\":\"EXPECTED\",\"n\":1},{\"s\":\"SUCCESS\",\"n\":4}]}}}}]}}"
+}
+
+fn ghv_list_page(nodes : Array[String], total : Int, cursor : String, has_next : Bool) -> String {
+  "{\"data\":{\"v\":{\"l\":\"lin\",\"p\":{\"c\":" + total.to_string() + ",\"e\":{\"c\":" + ghv_text(cursor) + ",\"m\":" + has_next.to_string() + "},\"n\":[" + nodes.join(",") + "]}}}}"
+}
+
+fn ghv_held_int(v : PluginView, key : String) -> Int64 {
+  let j = proto::parse_json(viz_state_snapshot(v.store).stringify()).unwrap_or(proto::Json::Null)
+  proto::jint_or(proto::jget(j, "s").unwrap_or(proto::Json::Null), key, -1L)
+}
+
+fn ghv_held_str(v : PluginView, key : String) -> String {
+  let j = proto::parse_json(viz_state_snapshot(v.store).stringify()).unwrap_or(proto::Json::Null)
+  proto::jstr_or(proto::jget(j, "s").unwrap_or(proto::Json::Null), key, "")
+}
+
+test "plugin view github: 30 heavy PRs paginate across 3 pages within fuel, dedupe, and keep order" {
+  let calls : Array[PvnCall] = []
+  let v = ghv_view(calls)
+  let repo = ghv_repo
+  let prefix = ghv_again("长标题测试-", 3)
+  let p1 : Array[String] = []
+  for i in 1..=10 {
+    p1.push(ghv_heavy_node(repo, i, prefix + i.to_string()))
+  }
+  let p2 : Array[String] = [ghv_heavy_node(repo, 10, prefix + "10")]
+  for i in 11..=20 {
+    p2.push(ghv_heavy_node(repo, i, prefix + i.to_string()))
+  }
+  let p3 : Array[String] = []
+  for i in 21..=30 {
+    p3.push(ghv_heavy_node(repo, i, prefix + i.to_string()))
+  }
+  let a1 = ghv_say(calls, v, ghv_list_page(p1, 30, "cur-10", true), "list page 1")
+  let f1 = plugin_view_fuel_most - v.fuel_left
+  let a2 = ghv_say(calls, v, ghv_list_page(p2, 30, "cur-20", true), "list page 2")
+  let f2 = plugin_view_fuel_most - v.fuel_left
+  let a3 = ghv_say(calls, v, ghv_list_page(p3, 30, "cur-30", false), "list page 3")
+  let f3 = plugin_view_fuel_most - v.fuel_left
+  pvn_must(a1.contains("\\\"f\\\":10") && a1.contains("\\\"c\\\":null"), "page 1 args: " + a1)
+  pvn_must(a2.contains("\\\"f\\\":10") && a2.contains("cur-10"), "page 2 args: " + a2)
+  pvn_must(a3.contains("\\\"f\\\":10") && a3.contains("cur-20"), "page 3 args: " + a3)
+  pvn_must(f1 < 6_000_000L && f2 < 6_000_000L && f3 < 6_000_000L, "fuel well under 10M: " + f1.to_string() + "," + f2.to_string() + "," + f3.to_string())
+  pvn_must(ghv_held_int(v, "prs") == 30L && ghv_held_str(v, "err") == "", "all 30 loaded: " + ghv_held_int(v, "prs").to_string())
+  let shown = ghv_shows(v)
+  let id_of = fn(n : Int) { "pr/" + repo + "#" + n.to_string() + "\"" }
+  pvn_must(shown.contains(id_of(1)) && shown.contains(id_of(10)) && shown.contains(id_of(20)) && shown.contains(id_of(30)), "all visible")
+  pvn_must(shown.split(id_of(10)).length() == 2, "duplicate #10 dropped")
+  pvn_must(shown.split(id_of(1))[0].length() < shown.split(id_of(10))[0].length() && shown.split(id_of(10))[0].length() < shown.split(id_of(30))[0].length(), "order preserved")
+  pvn_must(pvn_waits(calls, "plugin.view.http") == 0, "no extra requests")
+}
+
+test "plugin view github: http_too_large shrinks page 1, degrades page 2, and fails full-page at 0 PRs" {
+  // 1) Page 1 shrinks 10 -> 5 on http_too_large and succeeds.
+  let calls : Array[PvnCall] = []
+  let v = ghv_view(calls)
+  let q10 = pvn_next(calls, "plugin.view.http").params.stringify()
+  pvn_must(q10.contains("\\\"f\\\":10"), "starts at 10: " + q10)
+  pvn_fail(calls, "plugin.view.http", "http_too_large")
+  pvn_live(v, "shrink 10->5")
+  let q5 = pvn_next(calls, "plugin.view.http").params.stringify()
+  pvn_must(q5.contains("\\\"f\\\":5"), "shrank to 5: " + q5)
+  let nodes5 : Array[String] = []
+  for i in 1..=5 {
+    nodes5.push(ghv_heavy_node(ghv_repo, i, "Shrunk #" + i.to_string()))
+  }
+  ghv_say(calls, v, ghv_list_page(nodes5, 5, "", false), "batch 5 ok") |> ignore
+  pvn_must(ghv_held_int(v, "prs") == 5L && ghv_held_str(v, "err") == "", "5 PRs after shrink")
+
+  // 2) Page 2 fails 10->5->2->1 -> keeps page 1 PRs with partial notice & GitHub link.
+  let calls2 : Array[PvnCall] = []
+  let v2 = ghv_view(calls2)
+  let nodes10 : Array[String] = []
+  for i in 1..=10 {
+    nodes10.push(ghv_heavy_node(ghv_repo, i, "Kept #" + i.to_string()))
+  }
+  ghv_say(calls2, v2, ghv_list_page(nodes10, 25, "cur-10", true), "page 1 ok") |> ignore
+  for batch in [10, 5, 2, 1] {
+    let q = pvn_next(calls2, "plugin.view.http").params.stringify()
+    pvn_must(q.contains("\\\"f\\\":" + batch.to_string()) && q.contains("cur-10"), "page 2 batch " + batch.to_string() + ": " + q)
+    pvn_fail(calls2, "plugin.view.http", "http_too_large")
+    pvn_live(v2, "page 2 fail " + batch.to_string())
+  }
+  let partial = ghv_shows(v2)
+  pvn_must(ghv_held_int(v2, "prs") == 10L && ghv_held_str(v2, "err") == "http_partial", "partial state")
+  pvn_must(partial.contains("Kept #10") && partial.contains("https://github.com/pulls") && pvn_waits(calls2, "plugin.view.http") == 0, "partial UI: " + partial)
+
+  // 3) 0 PRs loaded and batch=1 still http_too_large -> full-page http_too_large.
+  let calls3 : Array[PvnCall] = []
+  let v3 = ghv_view(calls3)
+  for batch in [10, 5, 2, 1] {
+    let q = pvn_next(calls3, "plugin.view.http").params.stringify()
+    pvn_must(q.contains("\\\"f\\\":" + batch.to_string()), "page 1 batch " + batch.to_string())
+    pvn_fail(calls3, "plugin.view.http", "http_too_large")
+    pvn_live(v3, "page 1 fail " + batch.to_string())
+  }
+  pvn_must(ghv_held_int(v3, "prs") == 0L && ghv_held_str(v3, "err") == "http_too_large", "full-page fallback")
+  pvn_must(ghv_shows(v3).contains("https://github.com/pulls") && pvn_waits(calls3, "plugin.view.http") == 0, "fallback stops")
+}
+
+test "plugin view github: refresh during pagination drops the stale page response" {
+  let calls : Array[PvnCall] = []
+  let v = ghv_view(calls)
+  let p1 : Array[String] = [ghv_heavy_node(ghv_repo, 1, "First run")]
+  ghv_say(calls, v, ghv_list_page(p1, 2, "stale-cur", true), "run 1 page 1") |> ignore
+  // User hits refresh before page 2 of run 1 comes back.
+  plugin_view_press(v, "refresh")
+  pvn_live(v, "refresh")
+  pvn_must(pvn_waits(calls, "plugin.view.http") == 2, "two requests in flight")
+  // Stale page 2 answers first: ignored.
+  let stale_body = ghv_list_page([ghv_heavy_node(ghv_repo, 99, "STALE_PR")], 2, "", false)
+  ghv_say(calls, v, stale_body, "stale page 2") |> ignore
+  pvn_must(!ghv_shows(v).contains("STALE_PR"), "stale response ignored")
+  // Fresh refresh page 1 answers: shown cleanly.
+  let fresh_body = ghv_list_page([ghv_heavy_node(ghv_repo, 2, "FRESH_PR")], 1, "", false)
+  ghv_say(calls, v, fresh_body, "fresh page 1") |> ignore
+  pvn_must(ghv_shows(v).contains("FRESH_PR") && !ghv_shows(v).contains("STALE_PR") && ghv_held_int(v, "prs") == 1L, "fresh response applied")
+}

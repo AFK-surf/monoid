@@ -1,0 +1,279 @@
+// Wave 10H deterministic regression tests:
+// 1. Cold `CloudArchive` running `delete_batch`, `compact`, and `seal_batch` performs 0 `.probe`
+//    requests while holding `with_catalog_write_lock` (and probes outside the lock).
+// 2. Cold `retire_stale_live` probes outside `with_catalog_write_lock`.
+// 3. `live_publish` encountering `copy_changed` preserves `vp.step` so the next sync hits
+//    `step_reuse=hit` without rescanning unchanged buckets; remote/catalog errors still clear it.
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+test "s3_wave10h: cold CloudArchive probes outside write lock for delete_batch, compact, and seal_batch" (w : World) {
+  station_sys::set_world(w)
+
+  // 1a) Cold `seal_batch`: fresh CloudArchive with unprobed client.
+  let rig_s = CaRig::new()
+  let _ = rig_s.add_archived("s0", 1L, 1000L, "rt-0")
+  rig_s.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let base_s = rig_s.bucket.send("kept")
+  let unlocked_probes_s = AtomicInt::new(0)
+  let locked_probes_s = AtomicInt::new(0)
+  let cold_s = esu_cloud_with_hooks(rig_s, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if key.ends_with(".probe") {
+      if catalog_write_locks_held() > 0 { let _ = locked_probes_s.fetch_add(1) }
+      else { let _ = unlocked_probes_s.fetch_add(1) }
+    }
+    base_s(method, url, headers, body)
+  }, fn() {})
+  let ts = cold_s.targets(true)[0]
+  let sealed = live_ok(cold_s.seal_batch(rig_s.db, ts, "ws", ["s0"]))
+  debug_assert(sealed.length() == 1, "cold seal_batch sealed s0")
+  debug_assert(unlocked_probes_s.load() >= 1 && locked_probes_s.load() == 0,
+    "cold seal_batch must probe unlocked (unlocked=" + unlocked_probes_s.load().to_string() +
+    " locked=" + locked_probes_s.load().to_string() + ")")
+  rig_s.db.close()
+  ca_cleanup(rig_s.root)
+
+  // 1b) Cold `delete_batch`: seed with one CloudArchive, then delete with a brand-new cold instance.
+  let rig_d = CaRig::new()
+  let db_d = rig_d.db
+  let (tr1, p1, _) = rig_d.add_archived("s1", 1L, 1000L, "rt-1")
+  let (tr2, p2, _) = rig_d.add_archived("s2", 2L, 1000L, "rt-2")
+  debug_assert(station_sys::write_file_mode(tr1, "{\"type\":\"user\",\"text\":\"s1\"}\n".to_bytes()), "tr1")
+  debug_assert(station_sys::write_file_mode(tr2, "{\"type\":\"user\",\"text\":\"s2\"}\n".to_bytes()), "tr2")
+  debug_assert(station_sys::write_file_mode(p1, "w10h-del-1".to_bytes()), "p1")
+  debug_assert(station_sys::write_file_mode(p2, "w10h-del-2".to_bytes()), "p2")
+  let now_d = 1000L + 2L * CLOUD_DAY_MS
+  rig_d.now_ref[0] = now_d
+  let seed_d = rig_d.cloud()
+  let td = seed_d.targets(true)[0]
+  debug_assert(live_ok(seed_d.upkeep(db_d, now_d)).sealed == 2, "seed s1 and s2")
+  let r1 = ca_receipt(rig_d, "s1")
+  cb_run(db_d, "DELETE FROM cloud_archives WHERE conversation_key='s1'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    db_d, td.id, "ws", CA_ORIGIN, "s1", r1.archive_id, r1.manifest_key,
+    r1.manifest_sha256, "", "[]", now_d, target_scope=delete_target_scope(td),
+  )))
+  let jobs_d = cs_queue(rig_d)
+  let base_d = rig_d.bucket.send("kept")
+  let unlocked_probes_d = AtomicInt::new(0)
+  let locked_probes_d = AtomicInt::new(0)
+  let cold_d = esu_cloud_with_hooks(rig_d, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if key.ends_with(".probe") {
+      if catalog_write_locks_held() > 0 { let _ = locked_probes_d.fetch_add(1) }
+      else { let _ = unlocked_probes_d.fetch_add(1) }
+    }
+    base_d(method, url, headers, body)
+  }, fn() {})
+  let failed_d : Map[Int64, String] = Map::new()
+  live_ok(cold_d.delete_batch(db_d, jobs_d, failed_d))
+  debug_assert(unlocked_probes_d.load() >= 1 && locked_probes_d.load() == 0,
+    "cold delete_batch must probe unlocked (unlocked=" + unlocked_probes_d.load().to_string() +
+    " locked=" + locked_probes_d.load().to_string() + ")")
+  db_d.close()
+  ca_cleanup(rig_d.root)
+
+  // 1c) Cold `compact`: fresh CloudArchive with NO manual ensure_conditions_probed().
+  let rig_c = CaRig::new()
+  let (_tc, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_c, true, false)
+  let base_c = rig_c.bucket.send("kept")
+  let unlocked_probes_c = AtomicInt::new(0)
+  let locked_probes_c = AtomicInt::new(0)
+  let cold_c = esu_cloud_with_hooks(rig_c, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if key.ends_with(".probe") {
+      if catalog_write_locks_held() > 0 { let _ = locked_probes_c.fetch_add(1) }
+      else { let _ = unlocked_probes_c.fetch_add(1) }
+    }
+    base_c(method, url, headers, body)
+  }, fn() {})
+  live_ok(cold_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws"))
+  debug_assert(unlocked_probes_c.load() >= 1 && locked_probes_c.load() == 0,
+    "cold compact must probe unlocked (unlocked=" + unlocked_probes_c.load().to_string() +
+    " locked=" + locked_probes_c.load().to_string() + ")")
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+}
+
+test "s3_wave10h: cold retire_stale_live probes outside write lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  rig.now_ref[0] = 1700000000000L
+  let backup = rig.cloud(include_transcripts=false).cfg.backup
+  let target = backup().s3[0]
+  let seed_client = station_replica::S3Client::new(target, fn() { rig.now_ref[0] }, rig.bucket.send(target.bucket))
+  let log_dir = rig.root + "/replica/own/w1/" + GEN + "/log"
+  debug_assert(station_sys::mkdir_p(log_dir) && station_sys::write_file_atomic(log_dir + "/" + S3_BATCH, "log".to_bytes()), "a log")
+  debug_assert(former_test_publish(rig, seed_client, test_head(1L, [S3_BATCH], Map::new()), Map::new()) == 0, "publish")
+  let base_send = rig.bucket.send(target.bucket)
+  let unlocked_probes = AtomicInt::new(0)
+  let locked_probes = AtomicInt::new(0)
+  let cold_client = station_replica::S3Client::new(target, fn() { rig.now_ref[0] }, fn(method, url, headers, body) {
+    let key = dcu_url_key(target.bucket, url)
+    if key.ends_with(".probe") {
+      if catalog_write_locks_held() > 0 { let _ = locked_probes.fetch_add(1) }
+      else { let _ = unlocked_probes.fetch_add(1) }
+    }
+    base_send(method, url, headers, body)
+  })
+  live_ok(retire_stale_live(rig.db, rig.root, cold_client, "w1", ORIGIN, backup))
+  debug_assert(unlocked_probes.load() >= 1 && locked_probes.load() == 0,
+    "cold retire_stale_live must probe unlocked (unlocked=" + unlocked_probes.load().to_string() +
+    " locked=" + locked_probes.load().to_string() + ")")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "s3_wave10h: copy_changed preserves vp.step for reuse while remote errors clear it" (w : World) {
+  station_sys::set_world(w)
+  // Unit assertions on live_clear_step_on_err.
+  let unit_vp = LiveVerifiedPacks::new()
+  for keep_err in [
+    LIVE_STEP_YIELDED,
+    "The local copy changed before it could be sent",
+    "Attachment changed before packing",
+    "Missing local transcript chunk",
+  ] {
+    unit_vp.step.pin = "p-keep"
+    unit_vp.step.pages.set("B0", "pid0")
+    unit_vp.step.present.set("h0", true)
+    let _ = live_clear_step_on_err(Some(unit_vp), keep_err)
+    debug_assert(unit_vp.step.pin == "p-keep" && unit_vp.step.pages.length() == 1 && unit_vp.step.present.length() == 1,
+      "expected vp.step preserved on: " + keep_err)
+  }
+  for drop_err in ["S3 412: Precondition Failed", "Invalid S3 copy head"] {
+    unit_vp.step.pin = "p-drop"
+    unit_vp.step.pages.set("B0", "pid0")
+    unit_vp.step.present.set("h0", true)
+    let _ = live_clear_step_on_err(Some(unit_vp), drop_err)
+    debug_assert(unit_vp.step.pin == "" && unit_vp.step.pages.length() == 0 && unit_vp.step.present.length() == 0,
+      "expected vp.step cleared on: " + drop_err)
+  }
+
+  // End-to-end live_publish test: seed split pages, yield to populate vp.step,
+  // hit real copy_changed during log upload, verify vp.step is kept and reused,
+  // then hit real S3 412 error and verify vp.step is cleared.
+  let rig = LpuRig::new("w10h-copy-change-step")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain_level = lpu_level(target, base_send)
+  let open_cat = fn() { lpu_open(plain_level.client) }
+  let (cas_files, all_chunks, p1_hs, _p1, p2_hs, _p2, abs_h, cas_h) = w10g_seed_two_packs(rig, plain_level, open_cat, 60)
+  let head_no_logs = lps_head(10L, cas_files, all_chunks)
+
+  let vp = LiveVerifiedPacks::new()
+  let known_roots : Map[String, Bool] = Map::new()
+  known_roots.set(w10d_root_id(plain_level.client), true)
+  let mut track_step3 = false
+  let mut step3_leaf_gets = 0
+  let mut step3_lists = 0
+  let mut fail_412 = false
+  let level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    if fail_412 && method == "GET" && named.ends_with("/fence.enc") {
+      return Ok(station_replica::S3HttpResponse::{
+        status: 412,
+        headers: Map::new(),
+        body: "<Error><Code>PreconditionFailed</Code><Message>race</Message></Error>".to_bytes(),
+      })
+    }
+    if track_step3 {
+      if method == "GET" && named.contains("/idx/") && !known_roots.contains(dcu_idx_id(named)) {
+        step3_leaf_gets += 1
+      }
+      if method == "GET" && url.contains("list-type=2") &&
+      (named.contains("/objects/cas") || named.contains("/objects/bundle") || url.contains("objects%2Fcas") || url.contains("objects%2Fbundle")) {
+        step3_lists += 1
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let pin_box = W10dPinBox::from_client(plain_level.client)
+  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+
+  // Step 1: tail yield populates vp.step.
+  match live_publish(level, rig.root, head_no_logs, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, has_newer_head=fn() { true }, verified_packs=Some(vp),
+    now_mono_ms=fn() { 1000L }, allow_inv_yield=true) {
+    Err(e) if e == LIVE_STEP_YIELDED => ()
+    other => panic("step 1 expected LIVE_STEP_YIELDED, got " + (match other { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => e }))
+  }
+  let saved_pin = vp.step.pin
+  let saved_pages = vp.step.pages.length()
+  debug_assert(saved_pin != "" && saved_pages >= 40, "step 1 populated vp.step")
+
+  // Step 2: write two log batches (>1MB second batch so it is read on demand) and unlink the second
+  // after step 1 uploads the first -> exact production copy_changed path.
+  let log_dir = rig.root + "/replica/own/w1/" + head_no_logs.gen + "/log"
+  debug_assert(station_sys::mkdir_p(log_dir), "mkdir log_dir")
+  let b1_bytes = w8h_bytes("w10h-log-1", 10240)
+  let b2_bytes = w8h_bytes("w10h-log-2", 1048577)
+  let b1 = w8h_batch(1L, 10L, b1_bytes)
+  let b2 = w8h_batch(11L, 11L, b2_bytes)
+  debug_assert(station_sys::write_file_atomic(log_dir + "/" + b1, b1_bytes), "write b1")
+  debug_assert(station_sys::write_file_atomic(log_dir + "/" + b2, b2_bytes), "write b2")
+  let head_logs = station_replica::Head::{ ..head_no_logs, to: 11L, batches: [b1, b2] }
+  let mut steps = 0
+  let step2_res = live_publish(
+    level, rig.root, head_logs, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, step_staged=16777216L, verified_packs=Some(vp), now_mono_ms=fn() { 1500L },
+    on_step_progress=fn() {
+      steps += 1
+      if steps == 1 {
+        debug_assert(station_sys::unlink(log_dir + "/" + b2), "unlink b2 to simulate copy_changed")
+      }
+    },
+  )
+  let step2_msg = match step2_res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(step2_res == Err("The local copy changed before it could be sent"), "step 2 hit copy_changed, got " + step2_msg)
+  debug_assert(vp.step.pin == saved_pin && vp.step.pages.length() == saved_pages,
+    "copy_changed must preserve vp.step")
+  debug_assert(vp.step.present.contains(p1_hs[0]) && vp.step.present.contains(p2_hs[0]) && vp.step.present.contains(cas_h),
+    "copy_changed preserved present entries")
+  debug_assert(vp.step.absent.contains(abs_h), "copy_changed preserved absent entry")
+
+  // Step 3: next sync plans with vp.step and hits step_reuse=hit with 0 leaf GETs and 0 LISTs.
+  let ss3 = S3StepStats::new()
+  let cat3 = w10d_open_pinned(level.client, pin_box)
+  cat3.loaded_limit = LIVE_LOADED_LIMIT
+  cat3.ensure_warm_loaded_capacity()
+  let init3 = w10f_init(level, cat3)
+  track_step3 = true
+  match live_ok(live_build_plan(
+    level, head_no_logs, true, Map::new(), all_chunks, false, fn(_) {}, open_l,
+    None, "", Map::new(), 0, init3, LiveCarry::new(), Some(vp), 60000L, fn() { false }, fn() { 2000L },
+    step_stats=Some(ss3), allow_inv_yield=true,
+  )) {
+    Planned(_) => ()
+    PlanRetry(_) => panic("step 3 unexpected PlanRetry")
+  }
+  track_step3 = false
+  debug_assert(ss3.step_reuse == "hit" && ss3.step_reread == 0,
+    "step 3 expected step_reuse=hit and step_reread=0, got " + ss3.step_reuse + " reread=" + ss3.step_reread.to_string())
+  debug_assert(step3_leaf_gets == 0 && step3_lists == 0,
+    "step 3 must not rescan unchanged buckets (gets=" + step3_leaf_gets.to_string() +
+    " lists=" + step3_lists.to_string() + ")")
+
+  // Step 4: genuine S3 412 error clears vp.step.
+  fail_412 = true
+  let open_l_fallible = fn() -> Result[Catalog, String] {
+    let access = CatalogAccess::{
+      owner: ORIGIN, formerly: false, pin: pin_box.pin,
+      check: fn() { Ok(()) },
+      save: fn(p, _) { pin_box.pin = Some(p); Ok(()) },
+      replay: empty_catalog_replay,
+    }
+    Catalog::open(level.client, "w1", ORIGIN, Some(access))
+  }
+  let step4_res = live_publish(
+    level, rig.root, head_no_logs, open_l_fallible, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=60000L, step_staged=16777216L, verified_packs=Some(vp), now_mono_ms=fn() { 2500L },
+  )
+  debug_assert(step4_res.is_err(), "step 4 S3 412 failed")
+  debug_assert(vp.step.pin == "" && vp.step.pages.length() == 0 && vp.step.present.length() == 0 && vp.step.absent.length() == 0,
+    "real S3 412 error must clear vp.step")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

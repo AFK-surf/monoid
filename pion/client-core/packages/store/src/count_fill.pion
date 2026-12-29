@@ -19,14 +19,37 @@ fn CountSource::defs(self : CountSource, filling : Bool) -> Array[(String, Strin
   }
 }
 
+fn count_cursor_put(cursor : String, keys : String, slots : String, key_cols : Array[String]) -> String {
+  let (_, tail) = sql_guarded_upsert_parts(cursor, ["k"], key_cols)
+  "INSERT INTO " + cursor + " (k, " + keys + ") VALUES (1, " + slots + ")" + tail
+}
+
+let CONNECT_RUNNING_FILL_PUT : String = count_cursor_put("session_connect_running_fill", "station, key", "?, ?", ["station", "key"])
+let MOVED_LISTED_FILL_PUT : String = count_cursor_put("moved_listed_fill", "station, session", "?, ?", ["station", "session"])
+let CONNECT_ACTIVE_FILL_PUT : String = count_cursor_put("session_connect_active_fill", "station, key", "?, ?", ["station", "key"])
+let RUNNING_COUNTS_FILL_PUT : String = count_cursor_put("chat_running_counts_fill", "station, archived, id", "?, ?, ?", ["station", "archived", "id"])
+let TAG_COUNTS_FILL_PUT : String = count_cursor_put("chat_tag_counts_fill", "tag, archived, station, id", "?, ?, ?, ?", ["tag", "archived", "station", "id"])
+
+/// Guarded upsert SQL for a `*_fill` cursor table (`k = 1` fixed, key columns bound).
+pub fn sql_count_fill_put(cursor : String) -> Option[String] {
+  match cursor {
+    "session_connect_running_fill" => Some(CONNECT_RUNNING_FILL_PUT)
+    "moved_listed_fill" => Some(MOVED_LISTED_FILL_PUT)
+    "session_connect_active_fill" => Some(CONNECT_ACTIVE_FILL_PUT)
+    "chat_running_counts_fill" => Some(RUNNING_COUNTS_FILL_PUT)
+    "chat_tag_counts_fill" => Some(TAG_COUNTS_FILL_PUT)
+    _ => None
+  }
+}
+
 // Walk the primary key, including invisible rows so each step visits at most n rows.
 fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bool] {
-  let (keys, cursor, table, slots, first) = match source {
-    CountSource::ConnectRunning => ("station, key", "session_connect_running_fill", "session", "?, ?", "station")
-    CountSource::MovedListed => ("station, session", "moved_listed_fill", "moved", "?, ?", "station")
-    CountSource::ConnectActive => ("station, key", "session_connect_active_fill", "session", "?, ?", "station")
-    CountSource::Running => ("station, archived, id", "chat_running_counts_fill", "chat", "?, ?, ?", "station")
-    CountSource::Tags => ("tag, archived, station, id", "chat_tag_counts_fill", "chat_tag", "?, ?, ?, ?", "tag")
+  let (keys, cursor, table, slots, first, cursor_put) = match source {
+    CountSource::ConnectRunning => ("station, key", "session_connect_running_fill", "session", "?, ?", "station", CONNECT_RUNNING_FILL_PUT)
+    CountSource::MovedListed => ("station, session", "moved_listed_fill", "moved", "?, ?", "station", MOVED_LISTED_FILL_PUT)
+    CountSource::ConnectActive => ("station, key", "session_connect_active_fill", "session", "?, ?", "station", CONNECT_ACTIVE_FILL_PUT)
+    CountSource::Running => ("station, archived, id", "chat_running_counts_fill", "chat", "?, ?, ?", "station", RUNNING_COUNTS_FILL_PUT)
+    CountSource::Tags => ("tag, archived, station, id", "chat_tag_counts_fill", "chat_tag", "?, ?, ?, ?", "tag", TAG_COUNTS_FILL_PUT)
   }
   let params : Array[base_codec::Json] = match db.all("SELECT " + keys + " FROM " + cursor + " WHERE k = 1") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -55,7 +78,7 @@ fn count_step(db : sql::Sql, n : Int, source : CountSource) -> sql::SqlResult[Bo
     }
   }
   if rows.length() == n {
-    match db.run("INSERT OR REPLACE INTO " + cursor + " VALUES (1, " + slots + ")", params=rows[n - 1]) {
+    match db.run(cursor_put, params=rows[n - 1]) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => return sql::SqlResult::Ok(true)
     }

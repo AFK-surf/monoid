@@ -20,17 +20,15 @@ fn agy_hooks_test_read_json(path : String) -> base_codec::Json {
 
 fn agy_hooks_test_assert_stillfail(
   hooks : base_codec::Json,
-  expected_node : String,
-  expected_repo_hook : String,
-  expected_stop_hook : String,
+  expected_exe : String,
   os_name : String,
 ) -> Unit {
   let sf = prop(hooks, "stillfail")
   debug_assert(base_codec::json_get(sf, "enabled").is_none(), "stillfail.enabled must be absent")
 
-  let expected_repo_cmd = station_drivers::agy_hook_command(expected_node, expected_repo_hook, os_name)
-  let expected_stop_cmd = station_drivers::agy_hook_command(expected_node, expected_stop_hook, os_name)
-  let expected_invocation_cmd = station_drivers::agy_post_invocation_command(expected_node, expected_repo_hook, os_name)
+  let expected_repo_cmd = station_drivers::agy_hook_command(expected_exe, "repo-rules-hook", os_name)
+  let expected_stop_cmd = station_drivers::agy_hook_command(expected_exe, "agy-stop-hook", os_name)
+  let expected_invocation_cmd = station_drivers::agy_post_invocation_command(expected_exe, "repo-rules-hook", os_name)
 
   // PostToolUse: [{ matcher: AGY_REPO_RULES_TOOLS, hooks: [{ type: "command", command: repo_cmd, timeout: 10 }] }]
   match prop(sf, "PostToolUse") {
@@ -51,7 +49,7 @@ fn agy_hooks_test_assert_stillfail(
           let h = inner[0]
           debug_assert(field(h, "type") == "command", "PostToolUse hook type")
           debug_assert(field(h, "command") == expected_repo_cmd, "PostToolUse command: " + field(h, "command"))
-          debug_assert(field(h, "command").contains("repo-rules-hook.mjs"), "PostToolUse references repo-rules-hook.mjs")
+          debug_assert(!field(h, "command").contains(".mjs"), "PostToolUse omits .mjs path")
           match prop(h, "timeout") {
             Num(n, _) => debug_assert(n == 10.0, "PostToolUse timeout == 10")
             _ => panic("PostToolUse timeout missing")
@@ -85,7 +83,7 @@ fn agy_hooks_test_assert_stillfail(
       let h = items[0]
       debug_assert(field(h, "type") == "command", "Stop hook type")
       debug_assert(field(h, "command") == expected_stop_cmd, "Stop command: " + field(h, "command"))
-      debug_assert(field(h, "command").contains("agy-stop-hook.mjs"), "Stop references agy-stop-hook.mjs")
+      debug_assert(!field(h, "command").contains(".mjs"), "Stop omits .mjs path")
       match prop(h, "timeout") {
         Num(n, _) => debug_assert(n == 10.0, "Stop timeout == 10")
         _ => panic("Stop timeout missing")
@@ -95,45 +93,37 @@ fn agy_hooks_test_assert_stillfail(
   }
 }
 
-test "fresh AGY profile installs PostToolUse, PostInvocation, and Stop hooks with release Node resolution" (w : World) {
+test "fresh AGY profile installs PostToolUse, PostInvocation, and Stop hooks using native station subcommands" (w : World) {
   station_sys::set_world(w)
   let root = scratch("agy-hooks-fresh")
   let home = root + "/home"
   let assets = root + "/app/station"
-  let release_node_dir = root + "/app/node/bin"
-  let release_node = release_node_dir + "/node"
+  let native_exe = assets + "/stillfail-station-pion"
   debug_assert(station_sys::mkdir_p(assets), "mkdir assets")
-  debug_assert(station_sys::mkdir_p(release_node_dir), "mkdir release node dir")
-  debug_assert(station_sys::write_file_atomic(release_node, "#!/bin/sh\n".to_bytes()), "write fake release node")
+  debug_assert(station_sys::write_file_atomic(native_exe, "#!/bin/sh\n".to_bytes()), "write fake native exe")
 
-  match install_agy_hook_with(assets, home, "/fallback/node", "linux") {
+  match install_agy_hook_with(assets, home, "linux", self_exe=Some("/ignored/self")) {
     Ok(_) => ()
     Err(e) => panic("install_agy_hook_with failed: " + e)
   }
 
   let path = agy_hooks_test_path(home)
   let hooks = agy_hooks_test_read_json(path)
-  agy_hooks_test_assert_stillfail(
-    hooks,
-    release_node,
-    assets + "/repo-rules-hook.mjs",
-    assets + "/agy-stop-hook.mjs",
-    "linux",
-  )
+  agy_hooks_test_assert_stillfail(hooks, native_exe, "linux")
 
   // Windows production os_name ("win32" from station_sys::os_name()) drives install_agy_hook_with
   // and writes Windows cmd.exe contract commands (`call "..." "..." 2>nul || echo {}`) to hooks.json.
   let win_home = root + "/win-home"
   let win_assets = "C:\\stillfail\\station"
-  let win_node = "C:\\stillfail\\node\\node.exe"
-  match install_agy_hook_with(win_assets, win_home, win_node, "win32") {
+  let win_exe = "C:\\stillfail\\station\\stillfail-station-pion.exe"
+  match install_agy_hook_with(win_assets, win_home, "win32", self_exe=Some(win_exe)) {
     Ok(_) => ()
     Err(e) => panic("install_agy_hook_with(win32) failed: " + e)
   }
   let win_path = agy_hooks_test_path(win_home)
   let win_hooks = agy_hooks_test_read_json(win_path)
-  let expected_win_repo_cmd = "call \"C:\\stillfail\\node\\node.exe\" \"C:\\stillfail\\station\\repo-rules-hook.mjs\" 2>nul || echo {}"
-  let expected_win_stop_cmd = "call \"C:\\stillfail\\node\\node.exe\" \"C:\\stillfail\\station\\agy-stop-hook.mjs\" 2>nul || echo {}"
+  let expected_win_repo_cmd = "call \"C:\\stillfail\\station\\stillfail-station-pion.exe\" \"repo-rules-hook\" 2>nul || echo {}"
+  let expected_win_stop_cmd = "call \"C:\\stillfail\\station\\stillfail-station-pion.exe\" \"agy-stop-hook\" 2>nul || echo {}"
   let win_sf = prop(win_hooks, "stillfail")
   match prop(win_sf, "PostToolUse") {
     Arr(items) => match prop(items[0], "hooks") {
@@ -165,7 +155,7 @@ test "existing custom hooks are preserved while legacy/disabled stillfail hooks 
   let seed = "{\"custom\":{\"PostInvocation\":[{\"command\":\"echo {}\"}]},\"stillfail\":{\"enabled\":false,\"Stop\":[{\"type\":\"command\",\"command\":\"legacy-stop\",\"timeout\":5}]}}"
   debug_assert(station_sys::write_file_atomic(path, seed.to_bytes()), "write seed hooks.json")
 
-  match install_agy_hook_with(assets, home, "/usr/bin/node", "linux") {
+  match install_agy_hook_with(assets, home, "linux", self_exe=Some("/opt/stillfail-station-pion")) {
     Ok(_) => ()
     Err(e) => panic("install_agy_hook_with merge failed: " + e)
   }
@@ -175,43 +165,25 @@ test "existing custom hooks are preserved while legacy/disabled stillfail hooks 
     base_codec::json_stringify(prop(hooks, "custom")) == "{\"PostInvocation\":[{\"command\":\"echo {}\"}]}",
     "custom hooks preserved: " + base_codec::json_stringify(prop(hooks, "custom")),
   )
-  agy_hooks_test_assert_stillfail(
-    hooks,
-    "/usr/bin/node",
-    assets + "/repo-rules-hook.mjs",
-    assets + "/agy-stop-hook.mjs",
-    "linux",
-  )
+  agy_hooks_test_assert_stillfail(hooks, "/opt/stillfail-station-pion", "linux")
 
   // Malformed or non-object hooks.json recovers cleanly instead of failing session launch (agy.ts:697-701).
   let bad_home = root + "/bad-home"
   let bad_path = agy_hooks_test_path(bad_home)
   debug_assert(station_sys::mkdir_p(nodepath::dirname("/", bad_path)), "mkdir bad config dir")
   debug_assert(station_sys::write_file_atomic(bad_path, "[1,2,3]".to_bytes()), "write array hooks.json")
-  match install_agy_hook_with(assets, bad_home, "/usr/bin/node", "linux") {
+  match install_agy_hook_with(assets, bad_home, "linux", self_exe=Some("/opt/stillfail-station-pion")) {
     Ok(_) => ()
     Err(e) => panic("non-object hooks.json should recover: " + e)
   }
-  agy_hooks_test_assert_stillfail(
-    agy_hooks_test_read_json(bad_path),
-    "/usr/bin/node",
-    assets + "/repo-rules-hook.mjs",
-    assets + "/agy-stop-hook.mjs",
-    "linux",
-  )
+  agy_hooks_test_assert_stillfail(agy_hooks_test_read_json(bad_path), "/opt/stillfail-station-pion", "linux")
 
   debug_assert(station_sys::write_file_atomic(bad_path, "{broken-json".to_bytes()), "write corrupt hooks.json")
-  match install_agy_hook_with(assets, bad_home, "/usr/bin/node", "linux") {
+  match install_agy_hook_with(assets, bad_home, "linux", self_exe=Some("/opt/stillfail-station-pion")) {
     Ok(_) => ()
     Err(e) => panic("corrupt hooks.json should recover: " + e)
   }
-  agy_hooks_test_assert_stillfail(
-    agy_hooks_test_read_json(bad_path),
-    "/usr/bin/node",
-    assets + "/repo-rules-hook.mjs",
-    assets + "/agy-stop-hook.mjs",
-    "linux",
-  )
+  agy_hooks_test_assert_stillfail(agy_hooks_test_read_json(bad_path), "/opt/stillfail-station-pion", "linux")
 }
 
 test "repeated install_agy_hook calls are byte-for-byte idempotent without rewriting hooks.json" (w : World) {
@@ -221,7 +193,7 @@ test "repeated install_agy_hook calls are byte-for-byte idempotent without rewri
   let assets = root + "/assets"
   debug_assert(station_sys::mkdir_p(assets), "mkdir assets")
 
-  match install_agy_hook_with(assets, home, "/usr/bin/node", "linux") {
+  match install_agy_hook_with(assets, home, "linux") {
     Ok(_) => ()
     Err(e) => panic("first install failed: " + e)
   }
@@ -233,7 +205,7 @@ test "repeated install_agy_hook calls are byte-for-byte idempotent without rewri
   let first_stat = station_sys::stat_raw(path)
   debug_assert(first_stat.is_some(), "stat after first install")
 
-  match install_agy_hook_with(assets, home, "/usr/bin/node", "linux") {
+  match install_agy_hook_with(assets, home, "linux") {
     Ok(_) => ()
     Err(e) => panic("second install failed: " + e)
   }
@@ -325,6 +297,18 @@ test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profil
   row.set("runtime", base_codec::json_str("agy"))
   row.set("key", base_codec::json_str("chat:agy-1"))
 
+  let self_exe = match host_self_executable() {
+    Some(p) if p != "" && station_sys::is_executable(p) => Some(p)
+    _ => None
+  }
+  let expected_exe = station_drivers::resolve_native_station_exe(
+    assets,
+    fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() },
+    sep,
+    station_sys::os_name(),
+    self_exe,
+  )
+
   let spec_normal = match build_planned_launch_spec(
     station_drivers::RuntimeKind::Agy,
     base_opts,
@@ -349,13 +333,7 @@ test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profil
     Err(e) => panic("build_planned_launch_spec(normal) failed: " + e)
   }
   // Installed solely by launch.pion::build_planned_launch_spec (zero manual install before this).
-  agy_hooks_test_assert_stillfail(
-    agy_hooks_test_read_json(hooks_path),
-    node_exec,
-    nodepath::join(sep, [assets, "repo-rules-hook.mjs"]),
-    nodepath::join(sep, [assets, "agy-stop-hook.mjs"]),
-    station_sys::os_name(),
-  )
+  agy_hooks_test_assert_stillfail(agy_hooks_test_read_json(hooks_path), expected_exe, station_sys::os_name())
   debug_assert(
     spec_normal.env_var("STILLFAIL_REPO_RULES").is_none(),
     "normal AGY session scrubs leaked STILLFAIL_REPO_RULES from station_env",
@@ -392,11 +370,5 @@ test "launch.pion build_planned_launch_spec installs AGY hooks on a fresh profil
     "instructions-less AGY session silences repo rules via STILLFAIL_REPO_RULES=0",
   )
   // Shared hooks.json remains intact with all three hooks enabled.
-  agy_hooks_test_assert_stillfail(
-    agy_hooks_test_read_json(hooks_path),
-    node_exec,
-    nodepath::join(sep, [assets, "repo-rules-hook.mjs"]),
-    nodepath::join(sep, [assets, "agy-stop-hook.mjs"]),
-    station_sys::os_name(),
-  )
+  agy_hooks_test_assert_stillfail(agy_hooks_test_read_json(hooks_path), expected_exe, station_sys::os_name())
 }

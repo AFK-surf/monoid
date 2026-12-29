@@ -11,21 +11,28 @@
 - `wasm_entry`'s `rules_sha256_hex_into` writes directly into the freshly allocated, unshared linear-memory buffer of `Bytes::new(64).to_string()`; never pass a shared or immortal `String` to it.
 - String ordering in `roster`, `chain`, and `supersedes` matches MoonBit's `String::compare` (UTF-16 length first, then UTF-16 code units); canonical JSON key ordering matches JS `Array.prototype.sort()` (lexicographical UTF-16 code units). Lone surrogates are preserved via WTF-8 in `form::Json`.
 - Run `sh pion/rules/scripts/prove-lean.sh` from the repository root on x86-64 Linux with Bash, Python 3, Git,
-  curl, GNU coreutils, tar, zstd and a C toolchain. It uses the client core's pinned Pion compiler
-  (`pion/app/TOOLCHAIN`), since it extracts and links the Views package with what Views depends on. To prepare just
-  the upstream Lean dependencies, run `bash pion/rules/scripts/prepare-lean.sh`. Keep the same absolute
-  `RULES_LEAN_CACHE` for both commands. The default is `.deps` under `proofs/`. The Lean toolchain, Lake manifest
-  and preparation script determine the cache key. Keep local proofs and extracted modules out of this cache.
-  To use Lake directly from `proofs/`, create `.deps/aeneas` as a link to the pinned Aeneas checkout's `backends/lean`.
-  Use the revision in `scripts/prepare-lean.sh`. The proof script runs Lean directly and creates no such link.
-- Extract the current `#verify` definitions in fork, history, role and the client Views package into a fresh
-  directory on every run. Keep the workflow paths in sync with the verified Views sources. List each public
-  rule theorem exactly once in `proofs/RulesProofs/CheckAxioms.lean`. Check Lean's report against that list.
-  Allow only `propext`, `Classical.choice` and `Quot.sound`. Forbid `sorry`, `admit`, `axiom`, `bv_decide` and
-  `native_decide`. Compare the named cases in `proofs/Eval.lean` with native Pion output byte for byte.
+  curl, GNU coreutils, tar, zstd and a C toolchain. The proofs go with one version of Pion's Lean
+  translation, so `proofs/TOOLCHAIN` pins their compiler apart from the app's. To prepare just
+  Lean and its libraries, run `bash pion/rules/scripts/prepare-lean.sh`. Keep the same absolute `RULES_LEAN_CACHE`
+  for both commands. The default is `.deps` under `proofs/`. PionLean gives extracted code its meaning, so it comes
+  from the same Pion commit as the compiler, and a new pin makes a new cache. Keep local proofs and extracted
+  modules out of this cache.
+- That Pion refuses `#verify`, which old releases of `pion-packages` still have. `prove-lean.sh` works on a copy of the
+  workspaces, on the later releases in `proofs/DEPENDENCIES`. The check refuses a proved rule that uses a dependency's
+  code, so what is proved holds for the versions that ship. When the client core moves a pin listed there, remove its line.
+- `proofs/Models/` holds a hand-written pure model of each proved rule. The theorems in `proofs/RulesProofs/` are
+  about the models. `proofs/Ref/` proves that each rule, as `pionc extract-lean` translates it on every run, does
+  what its model does (`Px.<rule>.ref`, tactic `prefine`). `proofs/Reps/` says how the values lie in the heap.
+  Change a rule and its model in the same commit. Never mark or rewrite Pion code to make a proof easier.
+- Every definition in `proofs/Models/` needs its `Px.<rule>.ref`, or a theorem about it says nothing about the code:
+  `scripts/check_lean.py` refuses a definition without one, and a `ref` that does not hold for all arguments (with
+  `PionLean.Audit`, from Pion). It allows only `propext`, `Classical.choice` and `Quot.sound`, and forbids `sorry`,
+  `admit`, `axiom`, `bv_decide` and `native_decide`. Compare the named cases in `proofs/Eval.lean` byte for byte with
+  what the client core's compiler (`pion/app/TOOLCHAIN`) makes of the rules on the client core's own pins, which is
+  what ships. Keep the workflow paths in sync with the proved Views sources.
 - Keep the negative checks in `scripts/planted.py` tied to the theorem they test. Change one Pion expression
-  in a copy and extract it again, or remove one fork premise and replay the theorem. Require the expected
-  first diagnostic within that theorem. Broken imports, syntax errors and timeouts must fail the check.
+  in a copy and extract it again, or remove one fork premise and replay the theorem. Require the first error
+  within that theorem. Broken imports, syntax errors and timeouts must fail the check.
 - No package calls `debug_assert`, which `pionc test --release` leaves out whole (`pion/client-core/scripts/check-structure.mjs` refuses it here too): tests check with a `panic` of the file's own (`<package>_must`), and `pion-ui.yml` runs them as `--release` builds alone.
 
 - `pion/rules/test/parity.test.mjs` calls every export of the Wasm and holds each fork world to the independent

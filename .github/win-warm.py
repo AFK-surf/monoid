@@ -99,10 +99,24 @@ def headers(cas):
         try:
             with open(dep, encoding="utf-8", errors="replace") as f:
                 lines = f.read().splitlines()
-            n = int(lines[1])
+            ver = lines[0]
+            if ver == "v5":
+                if not lines[1].startswith("scope:"):
+                    continue
+                n = int(lines[2])
+                start = 3
+            elif ver in ("v3", "v4"):
+                n = int(lines[1])
+                start = 2
+            else:
+                continue
         except (OSError, ValueError, IndexError):
             continue
-        for p in lines[2:2 + n]:
+        if n < 0 or start + n > len(lines):
+            continue
+        for p in lines[start:start + n]:
+            if not p or p.startswith(("./", ".\\", "__pion_rt_")):
+                continue
             seen.setdefault(os.path.normcase(p), p)
     return list(seen.values())
 

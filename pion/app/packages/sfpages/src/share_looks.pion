@@ -180,7 +180,8 @@ fn look_tile_node(v : view::View, src : sfbase::Source, look : ShareLook, w : sf
   v.box(fn(tile) {
     sf::style_node(tile, fn() { sf::look_style(sf::share_look_tile, sf::small_corner) }, loc="src/sfpages/share_looks.pion@stillfail")
     tile.hides(.Is(true), loc="src/sfpages/share_looks.pion@stillfail") |> ignore
-    tile.box(fn(whole) {
+    // (its words as the card's: at the size they are said)
+    tile.box(words_as_said=true, fn(whole) {
       whole
       .over(.Is(true), edges=(Some(0.0), Some(0.0), Option::None, Option::None), loc="src/sfpages/share_looks.pion@stillfail")
       .width(.Is(Some(sf::share_w_most)), loc="src/sfpages/share_looks.pion@stillfail")

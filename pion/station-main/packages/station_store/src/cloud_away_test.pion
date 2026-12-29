@@ -1,0 +1,69 @@
+// Pure-Pion unit tests for `cloud_away` SQL helpers (standalone `pionc test --package station_store`).
+// Live SQLite parity, EQP, VM-step, and fallback tests run in `host_upkeep/src/cloud_away_test.pion`.
+
+test "cloud away: index hint error matcher recognizes exact SQLite hint errors" {
+  expect(away_is_index_hint_error("no such index: cloud_archives_ws_evicted"), "no such index")
+  expect(away_is_index_hint_error("NO SUCH INDEX: foo"), "case-insensitive no such index")
+  expect(away_is_index_hint_error("cannot use index: cloud_archives_ws_evicted"), "cannot use index")
+  expect(away_is_index_hint_error("no query solution"), "no query solution")
+  expect(!away_is_index_hint_error("no such table: cloud_archives"), "no such table is not hint error")
+  expect(!away_is_index_hint_error("database is locked"), "busy is not hint error")
+  expect(!away_is_index_hint_error("syntax error"), "syntax error is not hint error")
+}
+
+test "cloud away: cloud_archives_evicted DDL predicate validator" {
+  expect(away_evicted_sql_ok("CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL"), "canonical ddl")
+  expect(away_evicted_sql_ok("create index cloud_archives_evicted on cloud_archives(target_id, conversation_key) where ((\"evicted_at\"  is\n not null));"), "quoted parens whitespace semicolon")
+  expect(!away_evicted_sql_ok(""), "empty ddl")
+  expect(!away_evicted_sql_ok("CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key)"), "missing where")
+  expect(!away_evicted_sql_ok("CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL AND target_id <> ''"), "extra predicate")
+  expect(!away_evicted_sql_ok("CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL -- comment"), "line comment")
+  expect(!away_evicted_sql_ok("CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL /* comment */"), "block comment")
+  expect(!away_evicted_sql_ok("CREATE INDEX cloud_archives_evicted ON cloud_archives (target_id, conversation_key) WHERE evicted_at IS NOT NULL; SELECT 1"), "extra statement")
+}
+
+test "cloud away: indexed and fallback SQL invariants" {
+  expect(AWAY_INDEX_LIST_SQL.contains("pragma_index_list('cloud_archives', 'main')"), "index list binds main")
+  expect(AWAY_INDEX_XINFO_SQL.contains("pragma_index_xinfo('cloud_archives_ws_evicted', 'main')"), "ws xinfo binds main")
+  expect(AWAY_INDEX_XINFO_SQL.contains("pragma_index_xinfo('sqlite_autoindex_cloud_archives_1', 'main')"), "pk xinfo binds main")
+  expect(AWAY_INDEX_XINFO_SQL.contains("pragma_index_xinfo('cloud_archives_evicted', 'main')"), "ev xinfo binds main")
+  for sql in [AWAY_INDEXED_SQL, AWAY_INDEXED_EXCEPT_SQL, AWAY_COUNTS_INDEXED_SQL] {
+    expect(sql.contains("WITH RECURSIVE"), "recursive CTE")
+    expect(sql.contains("t AS MATERIALIZED (SELECT DISTINCT"), "deduped materialized t")
+    expect(sql.contains("t_own AS MATERIALIZED (SELECT DISTINCT"), "deduped materialized t_own")
+    expect(sql.contains("main.cloud_archives ev INDEXED BY cloud_archives_evicted"), "decoupled zero-evicted short-circuit")
+    expect(sql.contains("main.cloud_archives c INDEXED BY cloud_archives_ws_evicted"), "covering skip-scan hint on main")
+    expect(sql.contains("main.cloud_archives o INDEXED BY sqlite_autoindex_cloud_archives_1"), "pk lookup hint on main")
+    expect(sql.contains("ROW_NUMBER() OVER"), "deterministic tie-break window")
+    expect(!sql.contains("HAVING"), "no HAVING clause")
+  }
+  expect(!AWAY_INDEXED_SQL.contains("NOT IN"), "empty except omits NOT IN")
+  expect(AWAY_INDEXED_EXCEPT_SQL.contains("CASE WHEN EXISTS") && AWAY_INDEXED_EXCEPT_SQL.contains("NOT IN"), "non-empty except uses CASE WHEN")
+  expect(AWAY_COUNTS_INDEXED_SQL.contains("ORDER BY target_id, ec.ws"), "indexed counts orders output")
+  expect(AWAY_COUNTS_INDEXED_SQL.contains("a.anchor IS cd.anchor"), "null-safe anchor join")
+  for sql in [AWAY_FALLBACK_SQL, AWAY_FALLBACK_EXCEPT_SQL, AWAY_COUNTS_FALLBACK_SQL] {
+    expect(!sql.contains("INDEXED BY"), "fallback has no INDEXED BY")
+    expect(sql.contains("main.cloud_archives c"), "fallback binds main.cloud_archives c")
+    expect(sql.contains("main.cloud_archives o"), "fallback binds main.cloud_archives o")
+    expect(sql.contains("t AS MATERIALIZED (SELECT DISTINCT"), "fallback dedupes t")
+    expect(sql.contains("t_own AS MATERIALIZED (SELECT DISTINCT"), "fallback dedupes t_own")
+    expect(sql.contains("ROW_NUMBER() OVER"), "fallback keeps deterministic tie-break window")
+    expect(!sql.contains("HAVING"), "fallback has no HAVING clause")
+  }
+  expect(!AWAY_FALLBACK_SQL.contains("NOT IN"), "fallback empty except omits NOT IN")
+  expect(AWAY_FALLBACK_EXCEPT_SQL.contains("CASE WHEN EXISTS") && AWAY_FALLBACK_EXCEPT_SQL.contains("NOT IN"), "fallback non-empty except uses CASE WHEN")
+  expect(AWAY_COUNTS_FALLBACK_SQL.contains("ORDER BY target_id, ec.ws"), "fallback counts orders output")
+}
+
+test "cloud away: conflicting target ID detector and conflict SQL invariants" {
+  expect(!away_has_conflicting_id([]), "empty")
+  expect(!away_has_conflicting_id([("t-a", "sc-a", "ws-a"), ("t-a", "sc-a", "ws-a")]), "exact duplicate is not conflicting")
+  expect(!away_has_conflicting_id([("t-a", "sc-a", "ws-a"), ("t-b", "sc-a", "ws-a")]), "shared scope distinct id is not conflicting")
+  expect(away_has_conflicting_id([("t-a", "sc-1", "ws-1"), ("t-a", "sc-2", "ws-1")]), "different scope conflicts")
+  expect(away_has_conflicting_id([("t-a", "sc-1", "ws-1"), ("t-a", "sc-1", "ws-2")]), "different ws conflicts")
+  expect(AWAY_COUNTS_CONFLICT_INDEXED_SQL.contains("PARTITION BY t.id, ac.anchor"), "conflict indexed partitions by t.id")
+  expect(AWAY_COUNTS_CONFLICT_INDEXED_SQL.contains("ORDER BY target_id, ws"), "conflict indexed orders output")
+  expect(!AWAY_COUNTS_CONFLICT_FALLBACK_SQL.contains("INDEXED BY"), "conflict fallback has no INDEXED BY")
+  expect(AWAY_COUNTS_CONFLICT_FALLBACK_SQL.contains("PARTITION BY t.id, ac.anchor"), "conflict fallback partitions by t.id")
+  expect(AWAY_COUNTS_CONFLICT_FALLBACK_SQL.contains("ORDER BY target_id, ws"), "conflict fallback orders output")
+}

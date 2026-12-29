@@ -19,6 +19,39 @@ pub fn Burst::new(db : Sql) -> Burst {
   Burst::{ db: db, open: false, savepoint: None, savepoint_id: 0L, soon_batch: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
+/// Initialize a newly opened connection in one synchronous transaction. Inner bursts own savepoints.
+/// A lost transaction closes the handle immediately, even if an optional step handles its own error.
+pub fn Sql::initialize[T](self : Sql, f : () -> SqlResult[T]) -> SqlResult[T] {
+  if self.closed || self.read_only || self.tx_open || self.soon_open || self.initializing {
+    return SqlResult::Err(shell::ShellError::{ message: "expected a fresh writable connection" })
+  }
+  self.init_error = None
+  let result = self.in_install_tx(fn() -> SqlResult[T] {
+    self.initializing = true
+    let result = f()
+    self.initializing = false
+    result
+  })
+  if let Some(first) = self.init_error {
+    self.init_error = None
+    return SqlResult::Err(first)
+  }
+  result
+}
+
+/// An optional install can send several statements in one exec. Undo all of them on failure during initialization.
+pub fn Sql::install_optional[T](self : Sql, f : () -> SqlResult[T]) -> SqlResult[T] {
+  if !self.initializing { return f() }
+  self.in_install_tx(f)
+}
+
+fn Sql::in_install_tx[T](self : Sql, f : () -> SqlResult[T]) -> SqlResult[T] {
+  Burst::new(self).in_tx(fn(b : Burst) -> SqlResult[T] {
+    if b.begin() is SqlResult::Err(e) { return SqlResult::Err(e) }
+    f()
+  })
+}
+
 /// Borrow a transaction from a host step or in_soon_tx. Only the owner may end it.
 pub fn Burst::in_step(db : Sql) -> Burst {
   Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, soon_batch: if db.soon_open { db.soon_batches } else { 0L }, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
@@ -95,7 +128,7 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
     }
     _ => ()
   }
-  if self.db.soon_open {
+  if self.db.soon_open || self.db.initializing {
     if self.db.savepoint_owners.length() == 0 { self.db.savepoint_undo.clear() }
     let depth = self.db.savepoint_owners.length() + 1
     let sp = "burst_" + depth.to_string()
@@ -225,23 +258,20 @@ pub fn Burst::rollback(self : Burst) -> Unit {
         return
       }
       let rolled = idx + 1
-      if self.db.soon_open {
-        match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp) {
-          SqlResult::Ok(_) =>
-          match self.db.exec_now("RELEASE SAVEPOINT " + sp) {
-            SqlResult::Ok(_) => {
-              self.db.truncate_savepoint_owners(idx)
-              self.db.run_savepoint_undo(rolled)
-            }
-            SqlResult::Err(_) => {
-              self.db.run_savepoint_undo(1)
-              self.db.rollback_soon()
-            }
-          }
-          SqlResult::Err(_) => {
-            self.db.run_savepoint_undo(1)
-            self.db.rollback_soon()
-          }
+      if self.db.soon_open || self.db.initializing {
+        let undo = match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp) {
+          SqlResult::Ok(_) => self.db.exec_now("RELEASE SAVEPOINT " + sp)
+          err => err
+        }
+        if undo is SqlResult::Err(e) {
+          self.db.run_savepoint_undo(1)
+          if self.db.initializing {
+            if self.db.init_error.is_none() { self.db.init_error = Some(e) }
+            self.db.close()
+          } else { self.db.rollback_soon() }
+        } else {
+          self.db.truncate_savepoint_owners(idx)
+          self.db.run_savepoint_undo(rolled)
         }
       } else {
         self.db.truncate_savepoint_owners(idx)

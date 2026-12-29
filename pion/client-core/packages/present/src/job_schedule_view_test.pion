@@ -69,3 +69,25 @@ test "long jobs group running and paused schedules with watches and never remind
   }
   if !cj_arr(long_jobs(stations, c), "groups").is_empty() { panic("schedule reminder") }
 }
+
+test "schedule countdown follows the rounded second below a minute, an hour and a day" {
+  for step in [60000.0, 120000.0, 3480000.0, 3600000.0, 7200000.0, 86400000.0, 172800000.0] {
+    let shown = job_span(step, "zh")
+    let left = step - 1.0
+    if job_span(left, "zh") != shown || job_span(step - 500.0, "zh") != shown { panic("changed before the half second") }
+    if job_span(left - 500.0, "zh") == shown { panic("unchanged after the half second") }
+    let delay = job_countdown_change(left)
+    if delay < 100.0 || delay > 500.0 {
+      panic("late countdown at " + left.to_string() + " ms, next check in " + delay.to_string() + " ms")
+    }
+  }
+}
+
+test "the countdown ticks once per second in the final minute" {
+  for left in [59499.0, 23500.0, 12345.0, 1499.0] {
+    let delay = job_countdown_change(left)
+    if delay < 100.0 || delay > 1000.0 || job_span(left, "en") == job_span(left - delay, "en") {
+      panic("redundant countdown tick at " + left.to_string())
+    }
+  }
+}

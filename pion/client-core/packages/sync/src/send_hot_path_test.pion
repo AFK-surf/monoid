@@ -15,6 +15,17 @@ fn shp_count_sql(ran : Array[String], needle : String) -> Int {
   n
 }
 
+fn shp_count_outbox_puts(ran : Array[String]) -> Int {
+  let mut n = 0
+  for q in ran {
+    if q.starts_with("INSERT ") && q.contains("INTO outbox") {
+      ch_must(q == sql_outbox_put(), "unexpected outbox write SQL: " + q)
+      n += 1
+    }
+  }
+  n
+}
+
 fn shp_outbox_json(db : sql::Sql, st : String, th : Int) -> String {
   match store::get_outbox(db, st, th) {
     sql::SqlResult::Ok(Some(row)) => row.json
@@ -78,7 +89,7 @@ test "send hot path: chat.send, decision.answer and decision.reply do 1 get_thre
   let res1 = ch_ok(core, 10, "chat.send", "{\"station\":\"" + st + "\",\"thread\":7,\"text\":\"hello\",\"clientKey\":\"ck-send-1\"}")
   ch_must(j_str(res1, "id") == "ck-send-1", "chat.send ok")
   let get_th_1 = shp_count_sql(s.ran, "FROM thread WHERE")
-  let put_ob_1 = shp_count_sql(s.ran, "INSERT OR REPLACE INTO outbox")
+  let put_ob_1 = shp_count_outbox_puts(s.ran)
   let self_sess_1 = shp_count_sql(s.ran, "WHERE station = ? AND session = ?")
   let chat_th_1 = shp_count_sql(s.ran, "SELECT station, archived, id, json, unread FROM chat")
   ch_must(get_th_1 == 1, "chat.send get_thread must be 1, got " + get_th_1.to_string())
@@ -97,7 +108,7 @@ test "send hot path: chat.send, decision.answer and decision.reply do 1 get_thre
   let res2 = ch_ok(core, 11, "decision.answer", "{\"station\":\"" + st + "\",\"thread\":7,\"seq\":5,\"option\":\"Yes\",\"idem\":\"ck-ans-1\"}")
   ch_must(j_str(res2, "action") == "reply", "decision.answer ok")
   let get_th_2 = shp_count_sql(s.ran, "FROM thread WHERE")
-  let put_ob_2 = shp_count_sql(s.ran, "INSERT OR REPLACE INTO outbox")
+  let put_ob_2 = shp_count_outbox_puts(s.ran)
   let self_sess_2 = shp_count_sql(s.ran, "WHERE station = ? AND session = ?")
   let chat_th_2 = shp_count_sql(s.ran, "SELECT station, archived, id, json, unread FROM chat")
   ch_must(get_th_2 == 1, "decision.answer get_thread must be 1, got " + get_th_2.to_string())
@@ -116,7 +127,7 @@ test "send hot path: chat.send, decision.answer and decision.reply do 1 get_thre
   let res3 = ch_ok(core, 12, "decision.reply", "{\"station\":\"" + st + "\",\"thread\":7,\"seq\":5,\"text\":\"Looks good\"}")
   ch_must(j_str(res3, "clientKey").starts_with("reply-7-5-"), "decision.reply ok")
   let get_th_3 = shp_count_sql(s.ran, "FROM thread WHERE")
-  let put_ob_3 = shp_count_sql(s.ran, "INSERT OR REPLACE INTO outbox")
+  let put_ob_3 = shp_count_outbox_puts(s.ran)
   let self_sess_3 = shp_count_sql(s.ran, "WHERE station = ? AND session = ?")
   let chat_th_3 = shp_count_sql(s.ran, "SELECT station, archived, id, json, unread FROM chat")
   ch_must(get_th_3 == 1, "decision.reply get_thread must be 1, got " + get_th_3.to_string())

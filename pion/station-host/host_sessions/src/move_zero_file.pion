@@ -312,7 +312,13 @@ fn MoveHandle::light_hand(
       let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
       let r = match host_upkeep::chat_movable(db, home, ws, item) {
         Ok(_) => light_move_refusal(db, lang, item, fn() -> Result[Int, String] {
-          match jobs_up_or(box, item) { Ok(xs) => Ok(xs.length()); Err(e) => Err(e) }
+          let box_items = jobs_up_or(box, item)?
+          let extra_ids : Array[String] = []
+          for v in box_items {
+            let jid = field(v, "id")
+            if jid != "" { extra_ids.push(jid) }
+          }
+          Ok(session_active_jobs_summary(db, item, extra_ids=extra_ids)?.total())
         }, back_from~)
         Err(_) => Err(move_words(lang, "station.move.why.notInWorkspaceNow", []))
       }

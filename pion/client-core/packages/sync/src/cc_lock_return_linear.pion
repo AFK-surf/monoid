@@ -118,19 +118,19 @@ fn ClientCore::return_upgrade_of(self : ClientCore, ws : String) -> Option[Optio
       if waited.length() > 0 {
         return Some(Some(base_codec::json_obj([
           ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
+          ("lines", base_codec::json_arr(self.return_waited_lines(ws, waited))),
           ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
           ("waitedCount", base_codec::json_int(waited.length())),
-          ("lines", base_codec::json_arr(self.return_waited_lines(ws, waited))),
         ])))
       }
       if return_collides(r.force.state, (self.rt.now() / 1000L).to_double()) {
         return Some(Some(base_codec::json_obj([
           ("titleText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnTitle"))),
-          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
           ("lines", base_codec::json_arr([base_codec::json_obj([
             ("text", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnCollision"))),
             ("of", base_codec::json_str("device")),
           ])])),
+          ("noteText", base_codec::json_str(i18n::tr(self.lang, "core-misc.lock.upgrade.returnNote"))),
         ])))
       }
       match self.return_lacking(ws) {

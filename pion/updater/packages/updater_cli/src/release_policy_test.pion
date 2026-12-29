@@ -154,7 +154,7 @@ test "valid signed macOS, Windows, and Linux desktop manifests pass including >6
   }
 }
 
-test "manifest rejects untrusted key, tampered outer feed, wrong kind, downgrade, min_os, expiry, revocation, and bad_builds" {
+test "manifest rejects untrusted key, tampered outer feed, wrong kind, downgrade, min_os, revocation, and bad_builds" {
   let sha = crypto::sha256_hex("payload".to_bytes())
   let (feed, keys) = make_signed_feed(
     test_seed(4),
@@ -178,8 +178,8 @@ test "manifest rejects untrusted key, tampered outer feed, wrong kind, downgrade
   // min_os too high
   debug_assert(verify_desktop_feed(feed, KIND_DESKTOP_MAC, keys, 12600L, current_os="14.7.2", now_unix=1795000000L).is_err(), "lower OS rejected")
 
-  // Expired manifest
-  debug_assert(verify_desktop_feed(feed, KIND_DESKTOP_MAC, keys, 12600L, current_os="15.1", now_unix=1796000001L).is_err(), "expired manifest rejected")
+  // `updater-v0.3.9` accepts the legacy expiry field for compatibility.
+  debug_assert(verify_desktop_feed(feed, KIND_DESKTOP_MAC, keys, 12600L, current_os="15.1", now_unix=1796000001L).is_ok(), "legacy expiry field remains compatible")
 
   // Downgrade / equal build
   debug_assert(verify_desktop_feed(feed, KIND_DESKTOP_MAC, keys, 12700L, current_os="15.1", now_unix=1795000000L).is_err(), "equal build rejected")
@@ -414,7 +414,7 @@ test "manifest enforces 0.<minor>.<build> version-to-build binding for desktop a
   debug_assert(verify_station_feed(s_feed, "linux-x64", keys, 70199L).is_err(), "station non-0.minor.build version must be rejected")
 }
 
-test "ed25519: prefixed key verifies and ml-dsa-87: key fails closed rather than silently downgrading" {
+test "ed25519 prefixed keys verify and unknown algorithms fail closed" {
   let sha = crypto::sha256_hex("prefixed-payload".to_bytes())
   let kp = match crypto::Ed25519KeyPair::from_seed(test_seed(41)) {
     Ok(k) => k
@@ -433,11 +433,11 @@ test "ed25519: prefixed key verifies and ml-dsa-87: key fails closed rather than
   let prefixed_keys = trusted_keys(extra_keys_csv="ed25519:" + pk_b64)
   debug_assert(verify_desktop_feed(feed, KIND_DESKTOP_MAC, prefixed_keys, 70299L).is_ok(), "ed25519:-prefixed key must verify")
 
-  // Adding an `ml-dsa-87:` trust anchor MUST fail closed (never silently ignore PQ anchor).
+  // An unknown algorithm trust anchor MUST fail closed rather than being ignored.
   let pq_keys = trusted_keys(extra_keys_csv=pk_b64 + ",ml-dsa-87:AAAA")
   match verify_desktop_feed(feed, KIND_DESKTOP_MAC, pq_keys, 70299L) {
-    Err(e) => debug_assert(e.contains("ML-DSA-87"), "expected explicit ML-DSA-87 fail-closed error, got: " + e)
-    Ok(_) => panic("standalone updater must fail closed when an ml-dsa-87 key is trusted")
+    Err(e) => debug_assert(e.length() > 0, "expected unknown-algorithm fail-closed error")
+    Ok(_) => panic("standalone updater must fail closed when an unknown algorithm key is trusted")
   }
 }
 

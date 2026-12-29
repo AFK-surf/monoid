@@ -9,6 +9,7 @@
 import "base64"
 import "base_codec"
 import "protocol"
+import "store"
 
 /// What `station.file` answers: the file's type, whether it is the viewer's preview of it, whether it was kept here
 /// (a thumbnail), and its bytes.
@@ -47,11 +48,13 @@ let FILE_KEPT_SIZE_DDL : String = "CREATE INDEX IF NOT EXISTS file_kept_size ON 
 let FILE_KEPT_DDL : String = "CREATE TABLE IF NOT EXISTS file_kept (station TEXT NOT NULL, session TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, bytes TEXT NOT NULL, PRIMARY KEY (station, session, name, kind)); CREATE INDEX IF NOT EXISTS file_kept_used ON file_kept (used); CREATE INDEX IF NOT EXISTS file_kept_size ON file_kept (size)"
 let FILE_KEPT_GET : String = "SELECT type, used, bytes FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?"
 let FILE_KEPT_USED : String = "UPDATE file_kept SET used = ? WHERE station = ? AND session = ? AND name = ? AND kind = ?"
-let FILE_KEPT_PUT : String = "INSERT OR REPLACE INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+let FILE_KEPT_PUT : String = store::sql_guarded_upsert("file_kept", ["station", "session", "name", "kind"], ["type", "size", "used", "bytes"])
 let FILE_KEPT_ANY : String = "SELECT 1 FROM file_kept LIMIT 1"
 let FILE_KEPT_TOTAL : String = "SELECT coalesce(sum(size), 0) FROM file_kept"
 let FILE_KEPT_SIZE : String = "SELECT size FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?"
 /// Each slice starts at the oldest remaining row. A hit can change the order between slices.
+/// Equal `used` timestamps tie-break deterministically by original insertion `rowid`, matching
+/// `FILE_KEPT_USED` (`UPDATE` preserves `rowid`).
 let FILE_KEPT_OLDEST : String = "SELECT rowid, station, session, name, size FROM file_kept ORDER BY used, rowid LIMIT ?"
 let FILE_KEPT_DROP : String = "DELETE FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?"
 pub let FILE_KEPT_EVICT_SLICE : Int = 16

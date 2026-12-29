@@ -82,7 +82,7 @@ fn viz_rows_row() -> ui::Style {
 fn viz_rows_in_line(m : view::View, size : ui::TextSize) -> Unit {
   sf::style_node(m, fn() { ui::style(row=true, align=.ACenter) }, in_row=true, loc="src/sfbase/viz_rows.pion@stillfail")
   m
-  .height(.By(fn() { Some(sf::node_sp(m, ui::tree_theme().text_size(size).1)) }), loc="src/sfbase/viz_rows.pion@stillfail")
+  .height(.By(fn() { Some(sf::node_line(m, ui::tree_theme().text_size(size))) }), loc="src/sfbase/viz_rows.pion@stillfail")
   .shrink(.Is(0.0), loc="src/sfbase/viz_rows.pion@stillfail")
   |> ignore
 }

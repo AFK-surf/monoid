@@ -1,0 +1,560 @@
+// End-to-end filesystem, SQLite, seekable-zstd, and worker migration tests for
+// streaming oversized (>32 MiB) JSONL line indexing & reading:
+// 1. >32 MiB Claude noise line (progress / isMeta:true) sandwiched between normal lines:
+//    skipped with 0 blocks, exact entry_index parity, normal query reads <=1 block & <64 KiB.
+// 2. >32 MiB Claude base64 image line + small text needle sandwiched between normal lines:
+//    indexed with unindexed=0, exact hit & entry_index via streaming skeleton match, unrelated
+//    query reads 0 blocks & 0 source bytes.
+// 3. >32 MiB Claude searchable tool_result line sandwiched between normal lines:
+//    only the oversized block has unindexed=1, exact hit & entry_index parity, 0 fallback.
+// 4. Multi-frame seekable .jsonl.zst with >32 MiB line (base64 image & searchable tool_result).
+// 5. Fail-closed >32 MiB cases (codex exec, >4 KiB key, 64 KiB ws+tail, >4 MiB skeleton) +
+//    unterminated >32 MiB EOF tail drop preserving anchor CRC & subsequent delta append.
+// 6. history-perm-errors.json v=1 -> v=2 worker migration: old v=1 skip table invalidated,
+//    recoverable >32 MiB file indexed cleanly, fail-closed file persisted as v=2 with 0 repeats.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+fn rhsv10_repeat_bytes(ch : Byte, n : Int) -> Bytes {
+  let out = Bytes::new(n)
+  for i in 0..<n {
+    out[i] = ch
+  }
+  out
+}
+
+fn rhsv10_append_bytes(w : World, f : fs::File, b : Bytes) -> Unit {
+  match fs::write_all(w, f, b) {
+    Ok(()) => ()
+    Err(e) => panic("fs::write_all failed: " + e.message)
+  }
+}
+
+fn rhsv10_write_streaming_line(
+  w : World,
+  f : fs::File,
+  prefix : String,
+  fill_byte : Byte,
+  fill_len : Int,
+  suffix : String,
+) -> Unit {
+  rhsv10_append_bytes(w, f, prefix.to_bytes())
+  let chunk = rhsv10_repeat_bytes(fill_byte, 262144)
+  let mut rem = fill_len
+  while rem > 0 {
+    if rem >= 262144 {
+      rhsv10_append_bytes(w, f, chunk)
+      rem = rem - 262144
+    } else {
+      rhsv10_append_bytes(w, f, rhsv10_repeat_bytes(fill_byte, rem))
+      rem = 0
+    }
+  }
+  rhsv10_append_bytes(w, f, suffix.to_bytes())
+}
+
+fn rhsv10_open_trunc(w : World, path : String) -> fs::File {
+  let opts = fs::OpenOptions::{ ..fs::open_options(), read: false, write: true, create: true, truncate: true }
+  match fs::open(w, path, opts) {
+    Ok(f) => f
+    Err(e) => panic("open trunc " + path + ": " + e.message)
+  }
+}
+
+fn rhsv10_stable_wall(w : World, path : String) -> Int64 {
+  match fs::open_read(w, path) {
+    Ok(f) => {
+      let m = match fs::file_metadata(w, f) { Ok(x) => x; Err(e) => panic(e.message) }
+      let _ = fs::close(w, f)
+      m.mtime_ms + 10000L
+    }
+    Err(e) => panic("stat " + path + ": " + e.message)
+  }
+}
+
+fn rhsv10_put_u32_le(b : Bytes, off : Int, v : Int64) -> Unit {
+  b[off] = ((v & 0xFFL).to_int() as Byte)
+  b[off + 1] = (((v >> 8L) & 0xFFL).to_int() as Byte)
+  b[off + 2] = (((v >> 16L) & 0xFFL).to_int() as Byte)
+  b[off + 3] = (((v >> 24L) & 0xFFL).to_int() as Byte)
+}
+
+fn rhsv10_make_seekable_zst(client : builders_core::ShellClient, frames : Array[Bytes]) -> Bytes {
+  let compressed : Array[Bytes] = []
+  let raw_lens : Array[Int] = []
+  let mut data_len = 0
+  for raw in frames {
+    let c = ds_zstd_pack(client, raw)
+    compressed.push(c)
+    raw_lens.push(raw.length())
+    data_len = data_len + c.length()
+  }
+  let n = frames.length()
+  let tbl_len = 8 + n * 8 + 9
+  let out = Bytes::new(data_len + tbl_len)
+  let mut at = 0
+  for i in 0..<n {
+    let c = compressed[i]
+    c.blit_to(out, 0, at, c.length())
+    at = at + c.length()
+  }
+  let toff = data_len
+  rhsv10_put_u32_le(out, toff, 0x184D2A5EL)
+  rhsv10_put_u32_le(out, toff + 4, (tbl_len - 8).to_int64())
+  for i in 0..<n {
+    rhsv10_put_u32_le(out, toff + 8 + i * 8, compressed[i].length().to_int64())
+    rhsv10_put_u32_le(out, toff + 12 + i * 8, raw_lens[i].to_int64())
+  }
+  let foff = toff + 8 + n * 8
+  rhsv10_put_u32_le(out, foff, n.to_int64())
+  out[foff + 4] = 0 as Byte
+  rhsv10_put_u32_le(out, foff + 5, 0x8F92EAB1L)
+  out
+}
+
+fn rhsv10_zst_unpack(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
+  match host_shim::zstd_unpack_local(raw, max_bytes) {
+    Some(res) => res
+    None => Err("zstd_unpack_unavailable")
+  }
+}
+
+fn rhsv10_block_unindexed_list(db_path : String, fpath : String) -> (Int64, Array[(Int64, Int64, Int64, Bool)]) {
+  let db = match sql_db::Db::attach_isolated(db_path, wait_ms=200) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut fid = 0L
+  let mut total_entries = 0L
+  let _ = db.each_row_args(
+    "SELECT fid, total_entries FROM files WHERE path = ?1 AND status = 0 LIMIT 1",
+    [sql_db::SqlArg::Str(fpath)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      fid = cur.i64(0, 0L)
+      total_entries = cur.i64(1, 0L)
+    },
+  )
+  let rows : Array[(Int64, Int64, Int64, Bool)] = []
+  let _ = db.each_row_args(
+    "SELECT byte_len, start_entry, entry_count, unindexed FROM blocks WHERE fid = ?1 ORDER BY bid ASC",
+    [sql_db::SqlArg::I64(fid)],
+    fn(cur : sql_db::RowCursor) -> Unit {
+      rows.push((cur.i64(0, 0L), cur.i64(1, 0L), cur.i64(2, 0L), cur.i64(3, 0L) != 0L))
+    },
+  )
+  db.close()
+  (total_entries, rows)
+}
+
+fn rhsv10_linear_count_lines(runtime : String, lines : Array[String]) -> Int {
+  let st = builders_search::ReadState::new()
+  let out : Array[builders_search::Entry] = []
+  let mut total = 0
+  for line in lines {
+    match js_json::parse(line) {
+      Ok(rec) => {
+        match builders_search::timeline_of(runtime, rec, st, out) {
+          Ok(()) => ()
+          Err(e) => panic("linear timeline_of: " + e)
+        }
+        total = total + out.length()
+        out.clear()
+      }
+      Err(_) => ()
+    }
+  }
+  total
+}
+
+test "history_sidecar_v10: >32 MiB noise, base64 image, and searchable tool_result lines preserve index and recall" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("v10-plain")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(db_path, main_db) { Ok(x) => x; Err(e) => panic(e) }
+  let pad34m = 35651584 // 34 MiB
+
+  // 1. >32 MiB Claude noise lines (progress + isMeta:true) sandwiched between normal lines.
+  let f_noise = dir + "/noise34m.jsonl"
+  let l0 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"alpha_before_noise_01\"}]}}\n"
+  let l1 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:02Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"omega_after_noise_02\"}]}}\n"
+  let fn_fd = rhsv10_open_trunc(w, f_noise)
+  rhsv10_append_bytes(w, fn_fd, l0.to_bytes())
+  rhsv10_write_streaming_line(w, fn_fd, "{\"type\":\"progress\",\"payload\":\"", b'P', pad34m, "\"}\n")
+  rhsv10_write_streaming_line(w, fn_fd, "{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"", b'M', pad34m, "\"}}\n")
+  rhsv10_append_bytes(w, fn_fd, l1.to_bytes())
+  let _ = fs::close(w, fn_fd)
+  let nw = rhsv10_stable_wall(w, f_noise)
+  match wr.index_file(f_noise, "claude", world=Some(w), wall_ms=nw) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("noise expected IndexedFull")
+    Err(e) => panic("noise index failed: " + e)
+  }
+  let (n_tot, n_blks) = rhsv10_block_unindexed_list(db_path, f_noise)
+  let exp_n = rhsv10_linear_count_lines("claude", [l0, "{\"type\":\"progress\"}", "{\"type\":\"user\",\"isMeta\":true}", l1])
+  debug_assert(n_tot == exp_n.to_int64() && n_tot == 2L, "noise total_entries exact parity")
+  debug_assert(n_blks.length() == 2, "noise lines emit 0 blocks; only 2 normal lines span 2 blocks around 68 MiB gap")
+  match wr.collect_file(w, f_noise, "claude", ["omega_after_noise_02"], 5, wall_ms=nw) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, st) => {
+      debug_assert(hits.length() == 1 && hits[0].index == 1, "after-noise entry_index == 1")
+      debug_assert(st.blocks_read <= 1 && st.source_bytes_read < 65536L, "after-noise reads <=1 block and <64 KiB")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("noise collect fallback: " + r)
+  }
+
+  // 2. >32 MiB Claude base64 image line + small text needle sandwiched between normal lines.
+  let f_img = dir + "/img34m.jsonl"
+  let i0 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:01:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"before_img_tok_11\"}]}}\n"
+  let i2 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:01:05Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"after_img_tok_22\"}]}}\n"
+  let fi_fd = rhsv10_open_trunc(w, f_img)
+  rhsv10_append_bytes(w, fi_fd, i0.to_bytes())
+  rhsv10_write_streaming_line(
+    w, fi_fd,
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:01:02Z\",\"message\":{\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"",
+    b'A', pad34m,
+    "\"}},{\"type\":\"text\",\"text\":\"image caption B64_NEEDLE_77\"}]}}\n",
+  )
+  rhsv10_append_bytes(w, fi_fd, i2.to_bytes())
+  let _ = fs::close(w, fi_fd)
+  let iw = rhsv10_stable_wall(w, f_img)
+  match wr.index_file(f_img, "claude", world=Some(w), wall_ms=iw) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("img expected IndexedFull")
+    Err(e) => panic("img index failed: " + e)
+  }
+  let (i_tot, i_blks) = rhsv10_block_unindexed_list(db_path, f_img)
+  debug_assert(i_tot == 3L && i_blks.length() == 3, "img file has 3 entries across 3 blocks")
+  for b in i_blks {
+    debug_assert(!b.3, "every block in base64 image file must have unindexed == 0")
+  }
+  debug_assert(i_blks[1].0 > 33554432L && i_blks[1].1 == 1L && i_blks[1].2 == 1L, "middle block covers 34 MiB image line at entry 1")
+  match wr.collect_file(w, f_img, "claude", ["b64_needle_77"], 5, wall_ms=iw) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, st) => {
+      debug_assert(hits.length() == 1 && hits[0].index == 1, "b64 image caption hit at exact index 1")
+      debug_assert(st.blocks_read == 1, "only image block read")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("img hit fallback: " + r)
+  }
+  match wr.collect_file(w, f_img, "claude", ["completely_absent_xyz_991"], 5, wall_ms=iw) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, st) => {
+      debug_assert(hits.length() == 0 && st.blocks_read == 0 && st.source_bytes_read == 0L, "unrelated query on base64 image file reads 0 blocks & 0 source bytes")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("img miss fallback: " + r)
+  }
+  match wr.collect_file(w, f_img, "claude", ["after_img_tok_22"], 5, wall_ms=iw) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, st) => {
+      debug_assert(hits.length() == 1 && hits[0].index == 2 && st.blocks_read == 1 && st.source_bytes_read < 65536L, "after-img entry exact index 2 & <64 KiB read")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("after img fallback: " + r)
+  }
+
+  // 3. >32 MiB Claude searchable tool_result line sandwiched between normal lines.
+  let f_tr = dir + "/tr34m.jsonl"
+  let t0 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:02:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"before_tr_tok_31\"}]}}\n"
+  let t2 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:02:05Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"after_tr_tok_32\"}]}}\n"
+  let ft_fd = rhsv10_open_trunc(w, f_tr)
+  rhsv10_append_bytes(w, ft_fd, t0.to_bytes())
+  rhsv10_write_streaming_line(
+    w, ft_fd,
+    "{\"type\":\"user\",\"timestamp\":\"2026-10-18T08:02:02Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"tu_34m\",\"content\":\"HEAD_TR_NEEDLE_88 ",
+    b'x', pad34m,
+    "\"}]}}\n",
+  )
+  rhsv10_append_bytes(w, ft_fd, t2.to_bytes())
+  let _ = fs::close(w, ft_fd)
+  let tw = rhsv10_stable_wall(w, f_tr)
+  match wr.index_file(f_tr, "claude", world=Some(w), wall_ms=tw) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("tr expected IndexedFull")
+    Err(e) => panic("tr index failed: " + e)
+  }
+  let (t_tot, t_blks) = rhsv10_block_unindexed_list(db_path, f_tr)
+  debug_assert(t_tot == 3L && t_blks.length() == 3, "tool_result file has 3 entries across 3 blocks")
+  debug_assert(!t_blks[0].3 && t_blks[1].3 && !t_blks[2].3, "ONLY middle 34 MiB searchable tool_result block has unindexed=1")
+  match wr.collect_file(w, f_tr, "claude", ["head_tr_needle_88"], 5, wall_ms=tw) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, _) => {
+      debug_assert(hits.length() == 1 && hits[0].index == 1, "tool_result head needle recalled at exact index 1")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("tr hit fallback: " + r)
+  }
+  match wr.collect_file(w, f_tr, "claude", ["after_tr_tok_32"], 5, wall_ms=tw) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, st) => {
+      debug_assert(hits.length() == 1 && hits[0].index == 2 && st.files_fallback == 0, "after-tr normal line recalled at exact index 2 with 0 fallback")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("after tr fallback: " + r)
+  }
+  match wr.verify_integrity() {
+    Ok(true) => ()
+    Ok(false) => panic("integrity failed after oversized plain indexing")
+    Err(e) => panic("integrity err: " + e)
+  }
+  wr.close()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v10: multi-frame .jsonl.zst >32 MiB lines, fail-closed guards, and EOF tail drop" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("v10-zst-guards")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let client = builders_core::ShellClient::new()
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let wr = match builders_search::HistorySidecarWriter::open(db_path, main_db) { Ok(x) => x; Err(e) => panic(e) }
+
+  // 1. Multi-frame .jsonl.zst containing a 34 MiB base64 image line split across 3 frames (~12 MiB each).
+  let z_base = dir + "/zst_img34m.jsonl"
+  let z_line0 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:03:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"zst_before_01\"}]}}\n"
+  let z_img_pre = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:03:01Z\",\"message\":{\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\""
+  let z_img_suf = "\"}},{\"type\":\"text\",\"text\":\"ZST_B64_NEEDLE_55\"}]}}\n"
+  let z_line2 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:03:02Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"zst_after_02\"}]}}\n"
+  let part12m = rhsv10_repeat_bytes(b'B', 12582912) // 12 MiB x 3 = 36 MiB > 32 MiB
+  let f0_b = (z_line0 + z_img_pre).to_bytes()
+  let fr0 = Bytes::new(f0_b.length() + part12m.length())
+  f0_b.blit_to(fr0, 0, 0, f0_b.length())
+  part12m.blit_to(fr0, 0, f0_b.length(), part12m.length())
+  let fr1 = part12m
+  let f2_suf = (z_img_suf + z_line2).to_bytes()
+  let fr2 = Bytes::new(part12m.length() + f2_suf.length())
+  part12m.blit_to(fr2, 0, 0, part12m.length())
+  f2_suf.blit_to(fr2, 0, part12m.length(), f2_suf.length())
+  let zst_archive = rhsv10_make_seekable_zst(client, [fr0, fr1, fr2])
+  match fs::write_file(w, z_base + ".zst", zst_archive) { Ok(()) => (); Err(e) => panic(e.message) }
+  let zw = rhsv10_stable_wall(w, z_base + ".zst")
+  match wr.index_file(z_base, "claude", zstd_unpack=Some(rhsv10_zst_unpack), world=Some(w), wall_ms=zw) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("zst img expected IndexedFull")
+    Err(e) => panic("zst img index failed: " + e)
+  }
+  let (z_tot, z_blks) = rhsv10_block_unindexed_list(db_path, z_base)
+  debug_assert(z_tot == 3L && z_blks.length() == 3, "zst img file has 3 entries across 3 blocks")
+  for b in z_blks {
+    debug_assert(!b.3, "zst base64 image blocks must all have unindexed=0")
+  }
+  match wr.collect_file(w, z_base, "claude", ["zst_b64_needle_55"], 5, zstd_unpack=Some(rhsv10_zst_unpack), wall_ms=zw) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, st) => {
+      debug_assert(hits.length() == 1 && hits[0].index == 1 && st.zst_frames_decoded == 3, "zst multi-frame image line hit at exact index 1")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("zst img hit fallback: " + r)
+  }
+  match wr.collect_file(w, z_base, "claude", ["zst_absent_tok_999"], 5, zstd_unpack=Some(rhsv10_zst_unpack), wall_ms=zw) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, st) => {
+      debug_assert(hits.length() == 0 && st.blocks_read == 0 && st.zst_frames_decoded == 0, "zst unrelated query decodes 0 frames")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("zst miss fallback: " + r)
+  }
+
+  // 2. Multi-frame .jsonl.zst containing a >32 MiB searchable tool_result line.
+  let ztr_base = dir + "/zst_tr34m.jsonl"
+  let ztr_pre = "{\"type\":\"user\",\"timestamp\":\"2026-10-18T08:03:10Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"zt1\",\"content\":\"ZST_TR_NEEDLE_66 "
+  let ztr_suf = "\"}]}}\n"
+  let p0 = ztr_pre.to_bytes()
+  let ztr_fr0 = Bytes::new(p0.length() + part12m.length())
+  p0.blit_to(ztr_fr0, 0, 0, p0.length())
+  part12m.blit_to(ztr_fr0, 0, p0.length(), part12m.length())
+  let p2 = ztr_suf.to_bytes()
+  let ztr_fr2 = Bytes::new(part12m.length() + p2.length())
+  part12m.blit_to(ztr_fr2, 0, 0, part12m.length())
+  p2.blit_to(ztr_fr2, 0, part12m.length(), p2.length())
+  match fs::write_file(w, ztr_base + ".zst", rhsv10_make_seekable_zst(client, [ztr_fr0, part12m, ztr_fr2])) { Ok(()) => (); Err(e) => panic(e.message) }
+  let ztrw = rhsv10_stable_wall(w, ztr_base + ".zst")
+  match wr.index_file(ztr_base, "claude", zstd_unpack=Some(rhsv10_zst_unpack), world=Some(w), wall_ms=ztrw) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("zst tr expected IndexedFull")
+    Err(e) => panic("zst tr index failed: " + e)
+  }
+  match wr.collect_file(w, ztr_base, "claude", ["zst_tr_needle_66"], 5, zstd_unpack=Some(rhsv10_zst_unpack), wall_ms=ztrw) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, _) => {
+      debug_assert(hits.length() == 1 && hits[0].index == 0, "zst searchable tool_result recalled")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("zst tr hit fallback: " + r)
+  }
+
+  // 3. Strict fail-closed >32 MiB cases on real files: codex exec, >4 KiB key, 64 KiB ws+tail, >4 MiB skeleton.
+  let pad34m = 35651584
+  let f_exec = dir + "/fail_codex_exec.jsonl"
+  let fe = rhsv10_open_trunc(w, f_exec)
+  rhsv10_write_streaming_line(w, fe, "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"ce1\",\"input\":\"tools.a({})\\n// ", b'e', pad34m, "\"}}\n")
+  let _ = fs::close(w, fe)
+  match wr.index_file(f_exec, "codex", world=Some(w), wall_ms=rhsv10_stable_wall(w, f_exec)) {
+    Err("line_exceeds_parse_limit") => ()
+    _ => panic("codex exec >32 MiB must fail closed")
+  }
+
+  let f_key = dir + "/fail_long_key.jsonl"
+  let fk = rhsv10_open_trunc(w, f_key)
+  rhsv10_write_streaming_line(w, fk, "{\"type\":\"assistant\",\"", b'k', 5000, "\":\"")
+  rhsv10_write_streaming_line(w, fk, "", b'v', pad34m, "\"}\n")
+  let _ = fs::close(w, fk)
+  match wr.index_file(f_key, "claude", world=Some(w), wall_ms=rhsv10_stable_wall(w, f_key)) {
+    Err("line_exceeds_parse_limit") => ()
+    _ => panic(">4 KiB key >32 MiB must fail closed")
+  }
+
+  let f_ws = dir + "/fail_ws_tail.jsonl"
+  let fw_fd = rhsv10_open_trunc(w, f_ws)
+  rhsv10_write_streaming_line(w, fw_fd, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"", b' ', 70000, "")
+  rhsv10_write_streaming_line(w, fw_fd, "NON_WS_IN_TAIL", b'x', pad34m, "\"}]}}\n")
+  let _ = fs::close(w, fw_fd)
+  match wr.index_file(f_ws, "claude", world=Some(w), wall_ms=rhsv10_stable_wall(w, f_ws)) {
+    Err("line_exceeds_parse_limit") => ()
+    _ => panic("64 KiB ws + non-ws tail must fail closed")
+  }
+
+  let f_skel = dir + "/fail_big_skel.jsonl"
+  let fs_fd = rhsv10_open_trunc(w, f_skel)
+  rhsv10_append_bytes(w, fs_fd, "{\"type\":\"assistant\",\"arr\":[".to_bytes())
+  let s66k = rhsv10_repeat_bytes(b's', 66000)
+  for si in 0..<70 {
+    if si > 0 { rhsv10_append_bytes(w, fs_fd, ",".to_bytes()) }
+    rhsv10_append_bytes(w, fs_fd, "\"".to_bytes())
+    rhsv10_append_bytes(w, fs_fd, s66k)
+    rhsv10_append_bytes(w, fs_fd, "\"".to_bytes())
+  }
+  rhsv10_write_streaming_line(w, fs_fd, "],\"pad\":\"", b'p', pad34m, "\"}\n")
+  let _ = fs::close(w, fs_fd)
+  match wr.index_file(f_skel, "claude", world=Some(w), wall_ms=rhsv10_stable_wall(w, f_skel)) {
+    Err("line_exceeds_parse_limit") => ()
+    _ => panic(">4 MiB skeleton >32 MiB must fail closed")
+  }
+
+  // 4. Unterminated >32 MiB trailing line at EOF (no `\n`) drops cleanly and preserves anchor CRC.
+  let f_eof = dir + "/unterminated_eof34m.jsonl"
+  let eof_line0 = "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:04:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"eof_valid_prefix_tok\"}]}}\n"
+  let f_eof_fd = rhsv10_open_trunc(w, f_eof)
+  rhsv10_append_bytes(w, f_eof_fd, eof_line0.to_bytes())
+  rhsv10_write_streaming_line(w, f_eof_fd, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"", b'u', pad34m, "")
+  let _ = fs::close(w, f_eof_fd)
+  let ew = rhsv10_stable_wall(w, f_eof)
+  match wr.index_file(f_eof, "claude", world=Some(w), wall_ms=ew) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, idx_sz)) => {
+      debug_assert(idx_sz == eof_line0.to_bytes().length().to_int64(), "unterminated >32 MiB tail must not advance indexed_size")
+    }
+    Ok(_) => panic("eof expected IndexedFull")
+    Err(e) => panic("eof index failed: " + e)
+  }
+  match wr.collect_file(w, f_eof, "claude", ["eof_valid_prefix_tok"], 5, wall_ms=ew) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, _) => {
+      debug_assert(hits.length() == 1 && hits[0].index == 0, "prefix before unterminated >32 MiB tail recalled cleanly")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("eof collect fallback: " + r)
+  }
+  debug_assert(wr.verify_integrity() == Ok(true), "integrity ok after zst, guards, and EOF tail")
+  wr.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v10: history-perm-errors.json v=1 -> v=2 migration reindexes recoverable >32 MiB files" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("v10-perm-v2")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  debug_assert(station_sys::mkdir_p(dir + "/prof/projects/-w"), "mkdir claude")
+  debug_assert(station_sys::mkdir_p(dir + "/codex/sessions"), "mkdir codex")
+  rhs_write(
+    dir + "/config.json",
+    "{\"profiles\":[{\"id\":\"cc\",\"home\":\"prof\",\"runtime\":\"claude\"},{\"id\":\"cx\",\"home\":\"codex\",\"runtime\":\"codex\"}]}",
+  )
+
+  let pad34m = 35651584
+  let recov_p = dir + "/prof/projects/-w/recov34m.jsonl"
+  let fr = rhsv10_open_trunc(w, recov_p)
+  rhsv10_write_streaming_line(
+    w, fr,
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:05:00Z\",\"message\":{\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"",
+    b'R', pad34m,
+    "\"}},{\"type\":\"text\",\"text\":\"MIGRATED_V2_RECOV_NEEDLE\"}]}}\n",
+  )
+  let _ = fs::close(w, fr)
+
+  let perm_p = dir + "/codex/sessions/fail34m.jsonl"
+  let fp = rhsv10_open_trunc(w, perm_p)
+  rhsv10_write_streaming_line(
+    w, fp,
+    "{\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"m1\",\"input\":\"tools.a({})\\n// ",
+    b'X', pad34m,
+    "\"}}\n",
+  )
+  let _ = fs::close(w, fp)
+
+  let wall = rhsv10_stable_wall(w, perm_p) + 5000L
+  let (r_fid, r_sz, r_mt) = match sql_db::file_stat_of(recov_p) { Some(s) => s; None => panic("stat recov") }
+  let (p_fid, p_sz, p_mt) = match sql_db::file_stat_of(perm_p) { Some(s) => s; None => panic("stat perm") }
+
+  // Seed legacy v=1 history-perm-errors.json skipping BOTH files.
+  let perm_path = history_perm_errors_path(dir)
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(dir)), "mkdir sidecar dir")
+  let v1_json = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("fmt", base_codec::json_str(builders_search::HISTORY_SIDECAR_FORMAT_VERSION)),
+    ("parser", base_codec::json_str(builders_search::HISTORY_PARSER_TAG)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_arr([
+        base_codec::json_str(recov_p),
+        base_codec::json_str(r_fid),
+        base_codec::json_str(r_sz.to_string()),
+        base_codec::json_str(r_mt.to_string()),
+        base_codec::json_bool(false),
+      ]),
+      base_codec::json_arr([
+        base_codec::json_str(perm_p),
+        base_codec::json_str(p_fid),
+        base_codec::json_str(p_sz.to_string()),
+        base_codec::json_str(p_mt.to_string()),
+        base_codec::json_bool(false),
+      ]),
+    ])),
+  ]))
+  rhs_write(perm_path, v1_json)
+
+  let db = rhsext_seed_store(dir, "recov34m", "recov34m")
+  let b = ReadIndexBuilder::new(dir + "/stillfail.db", host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  builders_search::enqueue_history_sidecar_path(recov_p, runtime="claude")
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+  builders_search::enqueue_history_sidecar_path(perm_p, runtime="codex")
+  rhs_run_builder_to_idle(b, db, st, w, wall, logs)
+
+  // Recoverable >32 MiB file must be indexed and searchable!
+  debug_assert(!st.should_skip_perm_error(dir, recov_p), "v=1 entry for recoverable file must be invalidated")
+  debug_assert(st.should_skip_perm_error(dir, perm_p), "fail-closed codex exec file must be recorded in v=2")
+  let persisted = match station_sys::read_file_strict_capped(perm_path, 65536L) {
+    Ok(raw) => raw.to_string()
+    Err(_) => panic("read persisted history-perm-errors.json")
+  }
+  debug_assert(persisted.contains("\"v\":2"), "persisted history-perm-errors.json must have v=2: " + persisted)
+  let reader = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(dir, 1L), wall_ms=wall) {
+    Ok(r) => r
+    Err(e) => panic("open_fast: " + e)
+  }
+  match reader.collect_file(w, recov_p, "claude", ["migrated_v2_recov_needle"], 5, wall_ms=wall) {
+    builders_search::HistorySidecarCollectResult::Collected(hits, _) => {
+      debug_assert(hits.length() == 1 && hits[0].index == 0, "migrated >32 MiB file recalled cleanly")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("migrated collect fallback: " + r)
+  }
+  reader.close()
+
+  // Restart with a fresh HistorySidecarWorkerState: fail-closed file must NOT be re-logged.
+  let st_re = HistorySidecarWorkerState::new()
+  let logs_re : Array[String] = []
+  builders_search::enqueue_history_sidecar_path(perm_p, runtime="codex")
+  rhs_run_builder_to_idle(b, db, st_re, w, wall, logs_re)
+  for l in logs_re {
+    debug_assert(!l.contains("reason=line_exceeds_parse_limit"), "v=2 restart must not re-log perm error: " + l)
+  }
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

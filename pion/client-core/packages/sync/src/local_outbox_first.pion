@@ -63,7 +63,7 @@ fn first_sends_json(first : FirstChatSends) -> String {
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
-let FIRST_PUT : String = "INSERT OR REPLACE INTO first (station, session, json) VALUES (?, ?, ?)"
+let FIRST_PUT : String = store::sql_guarded_upsert("first", ["station", "session"], ["json"])
 let FIRST_DELETE : String = "DELETE FROM first WHERE station = ? AND session = ?"
 let FIRST_ONE : String = "SELECT json FROM first WHERE station = ? AND session = ?"
 let FIRST_AT_STATION : String = "SELECT session, json FROM first WHERE station = ? ORDER BY session"

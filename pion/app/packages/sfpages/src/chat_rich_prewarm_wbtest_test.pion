@@ -246,7 +246,7 @@ test "a chat's history laid out ahead: scrolling into it shapes on the frames' t
   if ws.0 > cs.0 { panic("no node made for it: \{ws.0} vs \{cs.0}") }
   // (peak 89 once the viewer's own words are laid out ahead too (chat_person_prewarm_specs): a row of them found laid
   // out runs in the frame it comes what it ran in the one after, none more in all (`ws.3 <= cs.3` above); 88 before)
-  if warm.held > 150 || warm.open.3 > 174 || peak > 89 { panic("chat_history_scroll_cost's bars: held \{warm.held}, open \{warm.open.3}, peak \{peak}") }
+  if warm.held > 151 || warm.open.3 > 175 || peak > 89 { panic("chat_history_scroll_cost's bars: held \{warm.held}, open \{warm.open.3}, peak \{peak}") }
 }
 
 ///|

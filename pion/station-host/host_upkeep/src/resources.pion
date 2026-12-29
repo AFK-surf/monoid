@@ -21,8 +21,8 @@ pub struct ColabAccount { pub id : String; pub auth_file : String }
 // @json
 pub struct ColabLeasePool { pub pool : String; pub accounts : Array[ColabAccount] }
 
-/// Where the station keeps its Colab pool (colab-sandbox.mjs; station/src/accounts/colab.ts `colabPool`): its tasks,
-/// its upkeep and the quota (host_sessions) read the one place.
+/// Where the station keeps its Colab pool (host_sessions `colab_sandbox.pion`; station/src/accounts/colab.ts `colabPool`):
+/// its tasks, its upkeep and the quota (host_sessions) read the one place.
 pub fn colab_pool(data : String) -> String {
   data + "/colab"
 }
@@ -30,7 +30,7 @@ pub fn colab_pool(data : String) -> String {
 // This is the same on-disk pool as the task runner. It holds its directory
 // lock across reservation and counts starting VMs towards the limit of three.
 // Reap must see credentials of disabled accounts too, so it can stop their VMs.
-pub fn plan_reap_colab(data : String, profiles : base_codec::Json, node : String, script : String) -> Option[Array[String]] {
+pub fn plan_reap_colab(data : String, profiles : base_codec::Json, exe : String) -> Option[Array[String]] {
   let accounts : Array[ColabAccount] = []
   match profiles {
     Arr(items) => { for profile in items {
@@ -60,15 +60,20 @@ pub fn plan_reap_colab(data : String, profiles : base_codec::Json, node : String
   }
   let pool = colab_pool(data)
   if accounts.length() == 0 && station_sys::stat_raw(pool + "/vms").is_none() && station_sys::stat_raw(pool + "/state.json").is_none() { return None }
-  Some([node,script,"reap",ColabLeasePool::{pool:pool,accounts:accounts}.to_json()])
+  if exe == "" { return None }
+  Some([exe,"colab-sandbox","reap",ColabLeasePool::{pool:pool,accounts:accounts}.to_json()])
 }
 
-pub fn reap_colab(w : World, t : host_runtime::CancelToken, data : String, profiles : base_codec::Json, node : String, script : String) -> Result[Unit,String] {
+pub fn reap_colab(w : World, t : host_runtime::CancelToken, data : String, profiles : base_codec::Json, exe : String) -> Result[Unit,String] {
   if host_runtime::cancelled(t) { return Err("Colab upkeep cancelled") }
   reap_unstarted(w,colab_pool(data))?
-  match plan_reap_colab(data,profiles,node,script) {
+  match plan_reap_colab(data,profiles,exe) {
     Some(args) => { let _ = command(w,t,args,600000)?; Ok(()) }
-    None => Ok(())
+    None => if exe == "" && plan_reap_colab(data,profiles,"check").is_some() {
+      Err("station executable unavailable for Colab reap")
+    } else {
+      Ok(())
+    }
   }
 }
 

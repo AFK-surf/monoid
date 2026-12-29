@@ -355,13 +355,413 @@ fn num_of(r : Map[String, base_codec::Json], k : String) -> Int64 {
   match r.get(k) { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
 }
 
-// (the evicted receipts alone, by their partial index: a station's archived conversations, never its chats)
-let AWAY_SQL : String = "WITH t AS (SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1)) " +
-"SELECT t.id AS target_id, c.conversation_key AS anchor, c.ws AS ws, MAX(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes " +
-"FROM cloud_archives c INDEXED BY cloud_archives_evicted CROSS JOIN t " +
-"WHERE c.evicted_at IS NOT NULL AND c.ws <> t.ws AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id)) " +
-"AND NOT EXISTS (SELECT 1 FROM cloud_archives o JOIN t k ON o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id) " +
-"WHERE o.conversation_key = c.conversation_key AND o.evicted_at IS NOT NULL AND k.ws = c.ws)"
+// Distinct-workspace skip-scan over `main.cloud_archives` using `cloud_archives_ws_evicted`,
+// zero-evicted short-circuit on `cloud_archives_evicted`, and PK point lookups in `NOT EXISTS`,
+// falling back to unhinted queries whenever index metadata verification or hint execution fails.
+let AWAY_INDEX_LIST_SQL : String =
+"SELECT name, origin, \"unique\", partial FROM pragma_index_list('cloud_archives', 'main') " +
+"WHERE name IN ('cloud_archives_ws_evicted', 'sqlite_autoindex_cloud_archives_1', 'cloud_archives_evicted')"
+
+let AWAY_INDEX_XINFO_SQL : String =
+"SELECT 'ws' AS idx, seqno, cid, name, \"desc\", coll FROM pragma_index_xinfo('cloud_archives_ws_evicted', 'main') WHERE key = 1 " +
+"UNION ALL " +
+"SELECT 'pk' AS idx, seqno, cid, name, \"desc\", coll FROM pragma_index_xinfo('sqlite_autoindex_cloud_archives_1', 'main') WHERE key = 1 " +
+"UNION ALL " +
+"SELECT 'ev' AS idx, seqno, cid, name, \"desc\", coll FROM pragma_index_xinfo('cloud_archives_evicted', 'main') WHERE key = 1 " +
+"ORDER BY idx ASC, seqno ASC"
+
+let AWAY_TARGET_CTES_SQL : String =
+"t AS MATERIALIZED (SELECT DISTINCT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS scope, json_extract(value,'$[2]') AS ws FROM json_each(?1)), " +
+"t_own AS MATERIALIZED (SELECT DISTINCT ws, scope, id FROM t), "
+
+let AWAY_SKIP_CTES_SQL : String =
+"wss(ws) AS (" +
+"SELECT CASE WHEN EXISTS (" +
+"SELECT 1 FROM main.cloud_archives ev INDEXED BY cloud_archives_evicted WHERE ev.evicted_at IS NOT NULL" +
+") THEN (" +
+"SELECT MIN(ws) FROM main.cloud_archives INDEXED BY cloud_archives_ws_evicted" +
+") END " +
+"UNION ALL " +
+"SELECT (SELECT MIN(ws) FROM main.cloud_archives INDEXED BY cloud_archives_ws_evicted WHERE ws > w.ws) " +
+"FROM wss w WHERE w.ws IS NOT NULL" +
+"), " +
+"other_wss AS MATERIALIZED (" +
+"SELECT w.ws FROM wss w WHERE w.ws IS NOT NULL AND EXISTS (SELECT 1 FROM t WHERE t.ws <> w.ws)" +
+"), "
+
+let AWAY_EXISTS_TARGET_SQL : String =
+"EXISTS (SELECT 1 FROM t WHERE c.ws <> t.ws AND (c.target_scope = t.scope OR (c.target_scope = '' AND c.target_id = t.id)))"
+
+let AWAY_NO_EXCEPT_FILTER_SQL : String =
+"AND " + AWAY_EXISTS_TARGET_SQL
+
+let AWAY_EXCEPT_FILTER_SQL : String =
+"AND CASE WHEN " + AWAY_EXISTS_TARGET_SQL +
+" THEN c.conversation_key NOT IN (SELECT value FROM json_each(?2)) ELSE 0 END"
+
+let AWAY_PER_CW_SELECT_SQL : String =
+"SELECT c.conversation_key AS anchor, c.ws AS ws, c.target_id AS rec_tid, " +
+"(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes, " +
+"ROW_NUMBER() OVER (PARTITION BY c.conversation_key, c.ws " +
+"ORDER BY (c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) DESC, c.target_id COLLATE BINARY ASC) AS rn "
+
+let AWAY_INDEXED_BASE_SQL : String =
+"WITH RECURSIVE " + AWAY_TARGET_CTES_SQL + AWAY_SKIP_CTES_SQL +
+"per_cw AS MATERIALIZED (" + AWAY_PER_CW_SELECT_SQL +
+"FROM other_wss ow CROSS JOIN main.cloud_archives c INDEXED BY cloud_archives_ws_evicted " +
+"WHERE c.ws = ow.ws AND c.evicted_at IS NOT NULL "
+
+let AWAY_FALLBACK_BASE_SQL : String =
+"WITH " + AWAY_TARGET_CTES_SQL +
+"per_cw AS MATERIALIZED (" + AWAY_PER_CW_SELECT_SQL +
+"FROM main.cloud_archives c " +
+"WHERE c.evicted_at IS NOT NULL "
+
+let AWAY_INDEXED_TAIL_SQL : String =
+"), " +
+"alive AS (" +
+"SELECT p.anchor, p.ws, p.bytes, " +
+"ROW_NUMBER() OVER (PARTITION BY p.anchor ORDER BY p.bytes DESC, p.rec_tid COLLATE BINARY ASC, p.ws COLLATE BINARY ASC) AS rn2 " +
+"FROM per_cw p " +
+"WHERE p.rn = 1 AND NOT EXISTS (" +
+"SELECT 1 FROM t_own k CROSS JOIN main.cloud_archives o INDEXED BY sqlite_autoindex_cloud_archives_1 " +
+"WHERE p.anchor IS NOT NULL AND k.ws = p.ws " +
+"AND o.conversation_key = p.anchor AND o.evicted_at IS NOT NULL " +
+"AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
+")" +
+") " +
+"SELECT anchor, ws, bytes FROM alive WHERE rn2 = 1 ORDER BY bytes, anchor LIMIT "
+
+let AWAY_FALLBACK_TAIL_SQL : String =
+"), " +
+"alive AS (" +
+"SELECT p.anchor, p.ws, p.bytes, " +
+"ROW_NUMBER() OVER (PARTITION BY p.anchor ORDER BY p.bytes DESC, p.rec_tid COLLATE BINARY ASC, p.ws COLLATE BINARY ASC) AS rn2 " +
+"FROM per_cw p " +
+"WHERE p.rn = 1 AND NOT EXISTS (" +
+"SELECT 1 FROM t_own k CROSS JOIN main.cloud_archives o " +
+"WHERE p.anchor IS NOT NULL AND k.ws = p.ws " +
+"AND o.conversation_key = p.anchor AND o.evicted_at IS NOT NULL " +
+"AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
+")" +
+") " +
+"SELECT anchor, ws, bytes FROM alive WHERE rn2 = 1 ORDER BY bytes, anchor LIMIT "
+
+let AWAY_INDEXED_SQL : String = AWAY_INDEXED_BASE_SQL + AWAY_NO_EXCEPT_FILTER_SQL + AWAY_INDEXED_TAIL_SQL + "?2"
+let AWAY_INDEXED_EXCEPT_SQL : String = AWAY_INDEXED_BASE_SQL + AWAY_EXCEPT_FILTER_SQL + AWAY_INDEXED_TAIL_SQL + "?3"
+let AWAY_FALLBACK_SQL : String = AWAY_FALLBACK_BASE_SQL + AWAY_NO_EXCEPT_FILTER_SQL + AWAY_FALLBACK_TAIL_SQL + "?2"
+let AWAY_FALLBACK_EXCEPT_SQL : String = AWAY_FALLBACK_BASE_SQL + AWAY_EXCEPT_FILTER_SQL + AWAY_FALLBACK_TAIL_SQL + "?3"
+
+let AWAY_COUNTS_CAND_SELECT_SQL : String =
+"SELECT c.conversation_key AS anchor, c.ws AS ws, c.target_id AS rec_tid, c.target_scope AS rec_scope, " +
+"(c.bytes_chat + c.bytes_transcripts + c.bytes_uploads) AS bytes "
+
+let AWAY_COUNTS_ALIVE_CAND_SQL : String =
+"alive_cand AS MATERIALIZED (" +
+"SELECT cd.anchor, cd.ws, cd.rec_tid, cd.rec_scope, cd.bytes " +
+"FROM cand cd JOIN alive_cw a ON a.anchor IS cd.anchor AND a.ws = cd.ws" +
+"), "
+
+let AWAY_COUNTS_TAIL_SQL : String =
+AWAY_COUNTS_ALIVE_CAND_SQL +
+"leg_ids AS MATERIALIZED (" +
+"SELECT DISTINCT rec_tid AS id FROM alive_cand WHERE rec_scope = ''" +
+"), " +
+"tg AS MATERIALIZED (" +
+"SELECT t.id, t.scope, t.ws, " +
+"CASE WHEN l.id IS NULL THEN 0 ELSE 1 END AS is_leg, " +
+"COALESCE(l.id, '') AS lid " +
+"FROM t LEFT JOIN leg_ids l ON l.id = t.id" +
+"), " +
+"t_eq AS MATERIALIZED (" +
+"SELECT DISTINCT scope, ws, is_leg, lid FROM tg" +
+"), " +
+"ranked AS (" +
+"SELECT e.scope AS t_scope, e.ws AS t_ws, e.is_leg AS is_leg, e.lid AS lid, " +
+"ac.anchor, ac.ws AS ws, ac.bytes, " +
+"ROW_NUMBER() OVER (PARTITION BY e.scope, e.ws, e.is_leg, e.lid, ac.anchor " +
+"ORDER BY ac.bytes DESC, ac.rec_tid COLLATE BINARY ASC, ac.ws COLLATE BINARY ASC) AS rn " +
+"FROM alive_cand ac CROSS JOIN t_eq e " +
+"WHERE ac.ws <> e.ws AND (ac.rec_scope = e.scope OR (ac.rec_scope = '' AND e.is_leg = 1 AND ac.rec_tid = e.lid))" +
+"), " +
+"eq_counts AS (" +
+"SELECT t_scope, t_ws, is_leg, lid, ws, COUNT(*) AS n, SUM(bytes) AS bytes " +
+"FROM ranked WHERE rn = 1 GROUP BY t_scope, t_ws, is_leg, lid, ws" +
+") " +
+"SELECT tg.id AS target_id, ec.ws, ec.n, ec.bytes " +
+"FROM eq_counts ec " +
+"JOIN tg ON tg.scope = ec.t_scope AND tg.ws = ec.t_ws AND tg.is_leg = ec.is_leg AND tg.lid = ec.lid " +
+"ORDER BY target_id, ec.ws"
+
+let AWAY_COUNTS_CONFLICT_TAIL_SQL : String =
+AWAY_COUNTS_ALIVE_CAND_SQL +
+"ranked AS (" +
+"SELECT t.id AS target_id, ac.anchor, ac.ws AS ws, ac.bytes, " +
+"ROW_NUMBER() OVER (PARTITION BY t.id, ac.anchor " +
+"ORDER BY ac.bytes DESC, ac.rec_tid COLLATE BINARY ASC, ac.ws COLLATE BINARY ASC) AS rn " +
+"FROM alive_cand ac CROSS JOIN t " +
+"WHERE ac.ws <> t.ws AND (ac.rec_scope = t.scope OR (ac.rec_scope = '' AND ac.rec_tid = t.id))" +
+") " +
+"SELECT target_id, ws, COUNT(*) AS n, SUM(bytes) AS bytes " +
+"FROM ranked WHERE rn = 1 GROUP BY target_id, ws ORDER BY target_id, ws"
+
+let AWAY_COUNTS_INDEXED_PREFIX_SQL : String =
+"WITH RECURSIVE " + AWAY_TARGET_CTES_SQL + AWAY_SKIP_CTES_SQL +
+"cand AS MATERIALIZED (" + AWAY_COUNTS_CAND_SELECT_SQL +
+"FROM other_wss ow CROSS JOIN main.cloud_archives c INDEXED BY cloud_archives_ws_evicted " +
+"WHERE c.ws = ow.ws AND c.evicted_at IS NOT NULL " + AWAY_NO_EXCEPT_FILTER_SQL +
+"), " +
+"alive_cw AS MATERIALIZED (" +
+"SELECT d.anchor, d.ws FROM (SELECT DISTINCT anchor, ws FROM cand) d " +
+"WHERE NOT EXISTS (" +
+"SELECT 1 FROM t_own k CROSS JOIN main.cloud_archives o INDEXED BY sqlite_autoindex_cloud_archives_1 " +
+"WHERE d.anchor IS NOT NULL AND k.ws = d.ws " +
+"AND o.conversation_key = d.anchor AND o.evicted_at IS NOT NULL " +
+"AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
+")" +
+"), "
+
+let AWAY_COUNTS_FALLBACK_PREFIX_SQL : String =
+"WITH " + AWAY_TARGET_CTES_SQL +
+"cand AS MATERIALIZED (" + AWAY_COUNTS_CAND_SELECT_SQL +
+"FROM main.cloud_archives c " +
+"WHERE c.evicted_at IS NOT NULL " + AWAY_NO_EXCEPT_FILTER_SQL +
+"), " +
+"alive_cw AS MATERIALIZED (" +
+"SELECT d.anchor, d.ws FROM (SELECT DISTINCT anchor, ws FROM cand) d " +
+"WHERE NOT EXISTS (" +
+"SELECT 1 FROM t_own k CROSS JOIN main.cloud_archives o " +
+"WHERE d.anchor IS NOT NULL AND k.ws = d.ws " +
+"AND o.conversation_key = d.anchor AND o.evicted_at IS NOT NULL " +
+"AND (o.target_scope = k.scope OR (o.target_scope = '' AND o.target_id = k.id))" +
+")" +
+"), "
+
+let AWAY_COUNTS_INDEXED_SQL : String = AWAY_COUNTS_INDEXED_PREFIX_SQL + AWAY_COUNTS_TAIL_SQL
+let AWAY_COUNTS_FALLBACK_SQL : String = AWAY_COUNTS_FALLBACK_PREFIX_SQL + AWAY_COUNTS_TAIL_SQL
+let AWAY_COUNTS_CONFLICT_INDEXED_SQL : String = AWAY_COUNTS_INDEXED_PREFIX_SQL + AWAY_COUNTS_CONFLICT_TAIL_SQL
+let AWAY_COUNTS_CONFLICT_FALLBACK_SQL : String = AWAY_COUNTS_FALLBACK_PREFIX_SQL + AWAY_COUNTS_CONFLICT_TAIL_SQL
+
+fn away_has_conflicting_id(targets : Array[(String,String,String)]) -> Bool {
+  let seen : Map[String, (String, String)] = Map::new()
+  for t in targets {
+    match seen.get(t.0) {
+      Some(prev) => if prev.0 != t.1 || prev.1 != t.2 { return true }
+      None => seen.set(t.0, (t.1, t.2))
+    }
+  }
+  false
+}
+
+fn away_is_ident_char(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 36
+}
+
+fn away_skip_sql_quote(sql : String, start : Int) -> Int {
+  let n = sql.length()
+  let c = sql.code_unit_at(start)
+  let mut i = start + 1
+  if c == 91 {
+    while i < n && sql.code_unit_at(i) != 93 { i = i + 1 }
+    return if i < n { i + 1 } else { n }
+  }
+  while i < n {
+    if sql.code_unit_at(i) == c {
+      if i + 1 < n && sql.code_unit_at(i + 1) == c { i = i + 2; continue }
+      return i + 1
+    }
+    i = i + 1
+  }
+  n
+}
+
+fn away_strip_outer_parens(s : String) -> String {
+  let mut cur = station_common::trim_ascii(s)
+  while cur.length() >= 2 && cur.code_unit_at(0) == 40 && cur.code_unit_at(cur.length() - 1) == 41 {
+    let mut depth = 0
+    let mut wraps = true
+    for i in 0..<cur.length() {
+      let c = cur.code_unit_at(i)
+      if c == 40 {
+        depth = depth + 1
+      } else if c == 41 {
+        depth = depth - 1
+        if depth == 0 && i < cur.length() - 1 { wraps = false; break }
+      }
+    }
+    if !wraps || depth != 0 { break }
+    cur = station_common::trim_ascii(cur.slice(1, cur.length() - 1))
+  }
+  cur
+}
+
+fn away_collapse_ws_ascii_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  let mut in_ws = false
+  let trimmed = station_common::trim_ascii(s)
+  for i in 0..<trimmed.length() {
+    let c = trimmed.code_unit_at(i)
+    if c > 127 { return "" }
+    if station_common::is_ascii_space(c) {
+      if !in_ws { sb.write_byte(32 as Byte); in_ws = true }
+    } else {
+      let low = if c >= 65 && c <= 90 { c + 32 } else { c }
+      sb.write_byte(low as Byte)
+      in_ws = false
+    }
+  }
+  sb.to_string()
+}
+
+/// Checks that `cloud_archives_evicted`'s DDL has no comments and only `WHERE evicted_at IS NOT NULL`.
+fn away_evicted_sql_ok(sql : String) -> Bool {
+  if sql == "" || sql.contains("--") || sql.contains("/*") || sql.contains("*/") { return false }
+  let n = sql.length()
+  let mut i = 0
+  let mut found_on = false
+  while i < n {
+    let c = sql.code_unit_at(i)
+    if c == 34 || c == 39 || c == 96 || c == 91 { i = away_skip_sql_quote(sql, i); continue }
+    if away_is_ident_char(c) {
+      let start = i
+      while i < n && away_is_ident_char(sql.code_unit_at(i)) { i = i + 1 }
+      if station_common::ascii_lower(sql.slice(start, i)) == "on" { found_on = true; break }
+      continue
+    }
+    i = i + 1
+  }
+  if !found_on { return false }
+  let mut open = -1
+  while i < n {
+    let c = sql.code_unit_at(i)
+    if c == 34 || c == 39 || c == 96 || c == 91 { i = away_skip_sql_quote(sql, i); continue }
+    if c == 40 { open = i; break }
+    i = i + 1
+  }
+  if open < 0 { return false }
+  let mut depth = 0
+  let mut close = -1
+  i = open
+  while i < n {
+    let c = sql.code_unit_at(i)
+    if c == 34 || c == 39 || c == 96 || c == 91 { i = away_skip_sql_quote(sql, i); continue }
+    if c == 40 {
+      depth = depth + 1
+    } else if c == 41 {
+      depth = depth - 1
+      if depth == 0 { close = i; break }
+    }
+    i = i + 1
+  }
+  if close < 0 { return false }
+  let mut tail = station_common::trim_ascii(sql.slice(close + 1, n))
+  if tail.length() > 0 && tail.code_unit_at(tail.length() - 1) == 59 {
+    tail = station_common::trim_ascii(tail.slice(0, tail.length() - 1))
+  }
+  if tail.contains(";") || tail.length() <= 5 { return false }
+  if station_common::ascii_lower(tail.slice(0, 5)) != "where" { return false }
+  let after_where = tail.code_unit_at(5)
+  if !station_common::is_ascii_space(after_where) && after_where != 40 { return false }
+  let pred = away_collapse_ws_ascii_lower(away_strip_outer_parens(tail.slice(5, tail.length())))
+  pred == "evicted_at is not null" || pred == "\"evicted_at\" is not null"
+}
+
+fn away_exact_int(r : Map[String, base_codec::Json], name : String) -> Option[Int64] {
+  match sql_db::row_val(r, name) {
+    Num(d, _) => {
+      let v = d.to_int64()
+      if v.to_double() == d { Some(v) } else { None }
+    }
+    _ => None
+  }
+}
+
+fn away_exact_text(r : Map[String, base_codec::Json], name : String) -> Option[String] {
+  match sql_db::row_val(r, name) {
+    Str(s) => Some(s)
+    _ => None
+  }
+}
+
+fn away_index_col_ok(r : Map[String, base_codec::Json], seqno : Int64, col_name : String) -> Bool {
+  if away_exact_int(r, "seqno") != Some(seqno) { return false }
+  match away_exact_int(r, "cid") { Some(c) if c >= 0L => (); _ => return false }
+  away_exact_text(r, "name") == Some(col_name) &&
+  away_exact_int(r, "desc") == Some(0L) &&
+  station_common::ascii_lower(away_exact_text(r, "coll").unwrap_or("")) == "binary"
+}
+
+fn away_indexes_ok(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  let list_rows = db.all(AWAY_INDEX_LIST_SQL, [])?
+  let mut have_ws = false
+  let mut have_pk = false
+  let mut have_ev = false
+  for r in list_rows {
+    let name = away_exact_text(r, "name").unwrap_or("")
+    let origin = away_exact_text(r, "origin").unwrap_or("")
+    let uniq = away_exact_int(r, "unique")
+    let partial = away_exact_int(r, "partial")
+    if name == "cloud_archives_ws_evicted" && partial == Some(0L) {
+      have_ws = true
+    } else if name == "sqlite_autoindex_cloud_archives_1" && origin == "pk" && uniq == Some(1L) && partial == Some(0L) {
+      have_pk = true
+    } else if name == "cloud_archives_evicted" && partial == Some(1L) {
+      have_ev = true
+    }
+  }
+  if list_rows.length() != 3 || !(have_ws && have_pk && have_ev) { return Ok(false) }
+  match db.sqlite_master_sql("table", "cloud_archives")? {
+    Some(s) if s != "" && !station_common::ascii_lower(s).contains("collate") => ()
+    _ => return Ok(false)
+  }
+  match db.sqlite_master_sql("index", "cloud_archives_evicted")? {
+    Some(s) if away_evicted_sql_ok(s) => ()
+    _ => return Ok(false)
+  }
+  let xinfo_rows = db.all(AWAY_INDEX_XINFO_SQL, [])?
+  let ws_cols : Array[Map[String, base_codec::Json]] = []
+  let pk_cols : Array[Map[String, base_codec::Json]] = []
+  let ev_cols : Array[Map[String, base_codec::Json]] = []
+  for r in xinfo_rows {
+    match away_exact_text(r, "idx") {
+      Some("ws") => ws_cols.push(r)
+      Some("pk") => pk_cols.push(r)
+      Some("ev") => ev_cols.push(r)
+      _ => return Ok(false)
+    }
+  }
+  Ok(
+    ws_cols.length() == 2 &&
+    away_index_col_ok(ws_cols[0], 0L, "ws") &&
+    away_index_col_ok(ws_cols[1], 1L, "evicted_at") &&
+    pk_cols.length() == 2 &&
+    away_index_col_ok(pk_cols[0], 0L, "conversation_key") &&
+    away_index_col_ok(pk_cols[1], 1L, "target_id") &&
+    ev_cols.length() == 2 &&
+    away_index_col_ok(ev_cols[0], 0L, "target_id") &&
+    away_index_col_ok(ev_cols[1], 1L, "conversation_key"),
+  )
+}
+
+fn away_is_index_hint_error(msg : String) -> Bool {
+  let low = station_common::ascii_lower(msg)
+  low.contains("no such index:") || low.contains("cannot use index:") || low.contains("no query solution")
+}
+
+fn away_query_with(
+  db : sql_db::Db,
+  params : Array[base_codec::Json],
+  indexed_sql : String,
+  fallback_sql : String,
+) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  if away_indexes_ok(db)? {
+    match db.all(indexed_sql, params) {
+      Ok(rows) => return Ok(rows)
+      Err(e) => if !away_is_index_hint_error(e.message) { return Err(e) }
+    }
+  }
+  db.all(fallback_sql, params)
+}
 
 pub struct CloudAway {
   pub anchor : String
@@ -376,10 +776,23 @@ pub struct CloudAway {
 pub fn cloud_away(db : sql_db::Db, targets : Array[(String,String,String)], except : Array[String], limit : Int) -> Result[Array[CloudAway], sql_db::SqlError] {
   let out : Array[CloudAway] = []
   if targets.length() == 0 { return Ok(out) }
-  let skip : Array[base_codec::Json] = []
-  for a in except { skip.push(base_codec::json_str(a)) }
-  let rows = db.all(AWAY_SQL + " AND c.conversation_key NOT IN (SELECT value FROM json_each(?2)) GROUP BY c.conversation_key ORDER BY bytes, anchor LIMIT ?3",
-    [archive_bindings(targets), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(skip))), base_codec::json_num(limit.to_double())])?
+  let rows = if except.length() == 0 {
+    away_query_with(
+      db,
+      [archive_bindings(targets), base_codec::json_num(limit.to_double())],
+      AWAY_INDEXED_SQL,
+      AWAY_FALLBACK_SQL,
+    )?
+  } else {
+    let skip : Array[base_codec::Json] = []
+    for a in except { skip.push(base_codec::json_str(a)) }
+    away_query_with(
+      db,
+      [archive_bindings(targets), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(skip))), base_codec::json_num(limit.to_double())],
+      AWAY_INDEXED_EXCEPT_SQL,
+      AWAY_FALLBACK_EXCEPT_SQL,
+    )?
+  }
   for r in rows { out.push(CloudAway::{ anchor: text_of(r, "anchor"), ws: text_of(r, "ws"), bytes: num_of(r, "bytes") }) }
   Ok(out)
 }
@@ -395,8 +808,12 @@ pub struct CloudAwayCount {
 pub fn cloud_away_counts(db : sql_db::Db, targets : Array[(String,String,String)]) -> Result[Array[CloudAwayCount], sql_db::SqlError] {
   let out : Array[CloudAwayCount] = []
   if targets.length() == 0 { return Ok(out) }
-  let rows = db.all("SELECT target_id, ws, COUNT(*) AS n, SUM(bytes) AS bytes FROM (" + AWAY_SQL +
-    " GROUP BY t.id, c.conversation_key) GROUP BY target_id, ws", [archive_bindings(targets)])?
+  let (indexed_sql, fallback_sql) = if away_has_conflicting_id(targets) {
+    (AWAY_COUNTS_CONFLICT_INDEXED_SQL, AWAY_COUNTS_CONFLICT_FALLBACK_SQL)
+  } else {
+    (AWAY_COUNTS_INDEXED_SQL, AWAY_COUNTS_FALLBACK_SQL)
+  }
+  let rows = away_query_with(db, [archive_bindings(targets)], indexed_sql, fallback_sql)?
   for r in rows {
     out.push(CloudAwayCount::{ target_id: text_of(r, "target_id"), ws: text_of(r, "ws"), n: num_of(r, "n").to_int(), bytes: num_of(r, "bytes") })
   }

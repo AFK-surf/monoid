@@ -88,7 +88,7 @@ fn HandIns::show_once(self : HandIns, w : World, db : sql_db::Db, id : String, m
   let commit = fn() -> Result[Array[String],sql_db::SqlError] {
     if any_coming { keep_runs_unrecorded(db,id)? }
     db.set_synchronous_full()?
-    show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,id=id,origin=origin,bindings=jget(meta,"bindings"),allow_unseeded_null=allow_unseeded_null)
+    show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,id=id,origin=origin,bindings=jget(meta,"bindings"),allow_unseeded_null=allow_unseeded_null,w=Some(w))
   }
   match commit() {
     Err(e) => {

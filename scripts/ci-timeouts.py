@@ -68,6 +68,8 @@ LONGER = {
     ("pipeline.yml", "desktop-build"): 10,
     ("pipeline.yml", "desktop-win"): 10,
     ("pipeline.yml", "desktop-win-arm64"): 10,
+    # Full host_sessions suite on 3-vCPU hosted macos-26 (6,720 tests) exceeds the 5m cap on merge_group cache misses.
+    ("pipeline.yml", "station-host-macos-sessions"): 10,
     ("preview.yml", "linux"): 10,
     ("prebuild.yml", "build"): 15,
     # Background cache warmer (daily schedule, manual dispatch, and main lockfile/toolchain pushes; blocks no PR/merge).

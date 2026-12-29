@@ -167,7 +167,7 @@ fn ClientCore::personal_has_device_key(self : ClientCore, key : String) -> Bool 
   if sub.length() == 0 {
     return false
   }
-  match personal_check(self.personal_pinned(), sub, self.verified_person_crypto()) {
+  match self.personal_pin_view().devices {
     Some(devs) => {
       let vs = devs.values()
       for i in 0..<vs.length() {
@@ -302,7 +302,7 @@ fn ClientCore::personal_colliding_sign_key(self : ClientCore) -> Option[String] 
   if sub.length() == 0 {
     return None
   }
-  let devs = match personal_check(self.personal_pinned(), sub, self.verified_person_crypto()) {
+  let devs = match self.personal_pin_view().devices {
     Some(d) => d
     None => return None
   }

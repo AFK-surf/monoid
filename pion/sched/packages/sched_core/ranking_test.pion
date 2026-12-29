@@ -116,6 +116,31 @@ test "turn_account_route default scorers break ties by fewer globalActiveSession
   sched_must(path_str(ordered, "decision.selected.accountId") == "acct-b", form::json_stringify(ordered))
   let explicit = decide_json(parse("{\"policy\":{\"version\":1,\"rules\":[{\"id\":\"r\",\"scorers\":[{\"name\":\"quota_urgency_pace\",\"weight\":40}]}]},\"world\":" + world + "," + base_req + "}"))
   sched_must(path_str(explicit, "decision.selected.accountId") == "acct-a", "explicit scorers keep id tie-break: " + form::json_stringify(explicit))
+  let explicit_builtin = decide_json(parse(
+    "{\"policy\":{\"version\":1,\"rules\":[{\"id\":\"r\",\"match\":{\"kind\":[\"turn_account_route\"]},\"scorers\":[{\"name\":\"prefer_prepaid_over_metered\",\"weight\":100},{\"name\":\"account_locality\",\"weight\":50},{\"name\":\"quota_urgency_pace\",\"weight\":40},{\"name\":\"api_key_priority\",\"weight\":10}],\"strictMeteredPriority\":true}]},\"world\":" +
+    world + "," + base_req + "}",
+  ))
+  sched_must(path_str(explicit_builtin, "decision.selected.accountId") == "acct-b", "explicit built-in turn scorers break ties by active sessions: " + form::json_stringify(explicit_builtin))
+  let compiled_default = jfield(compile_default_policy_json(parse("{\"stations\":[{\"id\":\"edge-east-1\",\"acceptAutoChats\":true}]}")), "policy")
+  let compiled_turn = decide_json(form::Json::Obj([
+    ("policy", compiled_default),
+    ("world", parse(
+      "{\"targets\":[{\"id\":\"edge-east-1\",\"cpus\":4}],\"accounts\":[" +
+      "{\"id\":\"acct-a\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":15,\"paceWeight\":1.05}}," +
+      "{\"id\":\"acct-b\",\"hostStationId\":\"edge-east-1\",\"runtime\":\"claude\",\"health\":{\"globalActiveSessions\":0,\"paceWeight\":3.5}}]}",
+    )),
+    ("request", parse("{\"kind\":\"turn_account_route\",\"stationId\":\"edge-east-1\",\"runtime\":\"claude\",\"reason\":\"repick\"}")),
+  ]))
+  sched_must(path_str(compiled_turn, "trace.matchedRuleId") == "default:turn" && path_str(compiled_turn, "decision.selected.accountId") == "acct-b",
+    "compiled default:turn breaks clamped paceWeight ties by active sessions: " + form::json_stringify(compiled_turn))
+  let compiled_legacy = jfield(compile_legacy_json(parse("{\"stations\":[{\"id\":\"edge-east-1\",\"acceptAutoChats\":true}]}")), "policy")
+  let legacy_turn = decide_json(form::Json::Obj([
+    ("policy", compiled_legacy),
+    ("world", parse(world)),
+    ("request", parse("{\"kind\":\"turn_account_route\",\"stationId\":\"edge-east-1\",\"runtime\":\"claude\",\"reason\":\"repick\"}")),
+  ]))
+  sched_must(path_str(legacy_turn, "trace.matchedRuleId") == "legacy:turn" && path_str(legacy_turn, "decision.selected.accountId") == "acct-b",
+    "compiled legacy:turn breaks ties by active sessions: " + form::json_stringify(legacy_turn))
   let keep = decide_json(parse("{\"policy\":{\"version\":1},\"world\":" + world + ",\"request\":{\"kind\":\"turn_account_route\",\"stationId\":\"edge-east-1\",\"runtime\":\"claude\",\"currentAccountId\":\"acct-a\",\"reason\":\"normal\"}}"))
   sched_must(path_str(keep, "decision.selected.accountId") == "acct-a" && path_str(keep, "decision.selected.keptCurrent") == "true", "current account stays put")
   let higher_pace = decide_json(parse(

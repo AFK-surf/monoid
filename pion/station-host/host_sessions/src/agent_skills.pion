@@ -7,6 +7,7 @@ import "host_runtime"
 
 import "nodepath"
 import "station_ops"
+import "station_sessions"
 import "station_sys"
 
 let BUILTIN_SKILL_NAMES : ImmArray[String] = [
@@ -259,32 +260,62 @@ pub fn unlink_agent_home(agent_home : String, profile_homes : Array[String]) -> 
   }
 }
 
+fn confirm_unlinked(path : String) -> Result[Unit, String] {
+  if station_sys::unlink(path) { return Ok(()) }
+  match station_sys::lstat_raw_err(path) {
+    Err(code) if is_not_found_errno(code) => Ok(())
+    _ => Err("unlink stale skill failed: " + path)
+  }
+}
+
 /// Links workspace skills that have a `SKILL.md` into `.claude/skills` and `.agents/skills`,
-/// removing stale links to removed skills and leaving any preset/real directory of the same name.
-/// Fails closed if `skills` exists but cannot be read, preserving existing symlinks.
-pub fn session_skills(workspace : String, skills : String) -> Result[Unit, String] {
+/// skipping skills whose frontmatter excludes the target runtime, removing stale links to
+/// removed, unreadable, or excluded skills, and leaving any preset/real directory of the same name.
+/// Fails closed if the root `skills` directory cannot be read, if stat'ing a skill's `SKILL.md`
+/// fails with a non-not-found error (preserving existing symlinks), or if unlinking a stale managed
+/// symlink fails. If a stat'd `SKILL.md` cannot be read, that skill is omitted so its stale managed
+/// symlinks are cleaned up.
+pub fn session_skills(workspace : String, skills : String, runtime~ : String = "") -> Result[Unit, String] {
   let raw_skills = read_dir_fail_closed(skills)?
-  let names : Array[String] = []
+  let entries : Array[(String, station_sessions::ParsedFrontmatter)] = []
   for name in raw_skills {
     if name == "" || name == "." || name == ".." || name.starts_with(".") { continue }
     let skill_md = skills + "/" + name + "/SKILL.md"
     match station_sys::stat_raw_err(skill_md) {
-      Ok(_) => names.push(name)
-      Err(code) if is_not_found_errno(code) => ()
+      Ok(_) => ()
+      Err(code) if is_not_found_errno(code) => continue
       Err(code) => return Err("stat skill failed (" + code.to_string() + "): " + skill_md)
     }
+    let head = match read_file_head(skill_md, station_sessions::SKILL_HEAD_MAX_BYTES.to_int64()) {
+      Ok(b) => b
+      Err(_) => continue
+    }
+    let (fm, _) = station_sessions::parse_skill_frontmatter(head.to_string())
+    entries.push((name, fm))
   }
   for rel in SESSION_SKILL_HOMES {
+    let dir_names : Array[String] = []
+    for item in entries {
+      let (name, fm) = item
+      if rel == ".claude/skills" && station_sessions::frontmatter_excludes_runtime(fm, "claude") {
+        continue
+      }
+      if runtime != "" && station_sessions::frontmatter_excludes_runtime(fm, runtime) {
+        continue
+      }
+      dir_names.push(name)
+    }
     let dir = workspace + "/" + rel
     let existing = read_dir_fail_closed(dir)?
     for entry in existing {
-      if !names.contains(entry) && links_into(dir + "/" + entry, skills) {
-        let _ = station_sys::unlink(dir + "/" + entry)
+      let at = dir + "/" + entry
+      if !dir_names.contains(entry) && links_into(at, skills) {
+        confirm_unlinked(at)?
       }
     }
-    if names.length() == 0 { continue }
+    if dir_names.length() == 0 { continue }
     let _ = station_sys::mkdir_p(dir)
-    for name in names {
+    for name in dir_names {
       let at = dir + "/" + name
       if !path_exists_stat(at) && !path_exists_lstat(at) {
         let _ = station_ops::link_os(skills + "/" + name, at, station_ops::StandIns::junction_only())

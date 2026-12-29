@@ -573,16 +573,11 @@ test "hotfix6: dcu_warm_compact expands opened_limit for 6 dirty packs and avoid
   cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=" + rig.now_ref[0].to_string())
 
   let base_send = rig.bucket.send("kept")
-  let mut failed_unlocked_prepack_puts = 0
   let mut locked_tail_toc_gets = 0
   let locked_frame_paths : Map[String, Bool] = Map::new()
   let cloud_compact = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
     let locked = catalog_is_write_locked(t, "ws", CA_ORIGIN)
-    if !locked && method == "PUT" && key.contains("/objects/bundle/") {
-      failed_unlocked_prepack_puts += 1
-      return Err("simulated prepack PUT failure")
-    }
     if locked && coc_is_range_get(method, headers) && old_bundle_paths.contains(key) {
       let got_hdr = headers.get("range").unwrap_or(headers.get("Range").unwrap_or(""))
       if got_hdr == tail_ranges[key] { locked_tail_toc_gets += 1 }
@@ -590,9 +585,26 @@ test "hotfix6: dcu_warm_compact expands opened_limit for 6 dirty packs and avoid
     }
     base_send(method, url, headers, body)
   }, fn() {})
-  live_ok(cloud_compact.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
-  debug_assert(failed_unlocked_prepack_puts >= 6,
-    "expected >= 6 failed unlocked prepack PUTs, got " + failed_unlocked_prepack_puts.to_string())
+  // Run unlocked warm-up directly and apply locked compact_bundles without warm.staged so
+  // the test keeps verifying warm pack seeding rather than relying on swallowed PUT errors.
+  let mod_seq0 = catalog_mod_seq(t, "ws", CA_ORIGIN)
+  let warm = live_ok(dcu_warm_compact(cloud_compact, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), mod_seq0))
+  let wc = match warm.cat { Some(c) => c; None => panic("missing warm catalog") }
+  debug_assert(wc.opened_limit >= CATALOG_WARM_OPENED_LIMIT && wc.opened.length() == 6,
+    "expected warm opened_limit >= " + CATALOG_WARM_OPENED_LIMIT.to_string() + " and 6 opened packs, got limit=" + wc.opened_limit.to_string() + " opened=" + wc.opened.length().to_string())
+  debug_assert(warm.staged.length() == 6, "expected 6 staged compacts, got " + warm.staged.length().to_string())
+  live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    let locked_cat = cloud_compact.catalog(rig.db, t, "ws", CA_ORIGIN)?
+    locked_cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    locked_cat.seed_packs(wc)
+    wc.release_caches()
+    if let Some(sp) = warm.snap { sp.release_caches() }
+    locked_cat.compact_bundles(rig.now_ref[0], false)?
+    locked_cat.commit([], rig.now_ref[0])?
+    locked_cat.release_caches()
+    Ok(())
+  }))
+  dcu_delete_paths_best_effort(cloud_compact, rig.db, t, "ws", CA_ORIGIN, warm.cat, warm.all_uploaded)
   debug_assert(locked_tail_toc_gets == 0,
     "locked compact_bundles must issue 0 tail TOC Range GETs for warmed packs, got " + locked_tail_toc_gets.to_string())
   debug_assert(locked_frame_paths.length() == 6,

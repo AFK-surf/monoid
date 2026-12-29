@@ -289,7 +289,7 @@ test "wave6c: archive-referenced chunk is protected with 0 locked A* idx GETs" (
   brd_rm_rf(rig.root)
 }
 
-test "wave6c: concurrent archive write changing archive_pages_hash forces fail-closed locked scan" (w : World) {
+test "wave6c: concurrent archive write changing archive_pages_hash retries unlocked with 0 locked A* gets" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("w6c-race")
   let base_send = rig.bucket.send(rig.target.bucket)
@@ -352,7 +352,7 @@ test "wave6c: concurrent archive write changing archive_pages_hash forces fail-c
   debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref)) == 0, "publish survives concurrent seal_batch")
 
   debug_assert(injected && side_hash != "" && side_hash != before_hash, "concurrent archive write changed archive_pages_hash")
-  debug_assert(locked_a_gets >= 16, "expected fail-closed locked scan (>=16 A* gets), got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
+  debug_assert(locked_a_gets == 0 && unlocked_a_gets >= 32, "expected deferred cold leaf retry (locked_a_gets=0, unlocked_a_gets>=32), got locked=" + locked_a_gets.to_string() + " unlocked=" + unlocked_a_gets.to_string())
   let after_cat = w6c_open(plain_level.client, pin_ref)
   debug_assert(live_ok(after_cat.get("f:" + old_hash)).is_none(), "old f: removed")
   debug_assert(live_ok(after_cat.get("c:" + old_hash)) == Some(old_cas_path), "newly archived chunk must NOT be deleted")
@@ -447,6 +447,7 @@ test "wave6c: missing checked ref inside flush_bundles falls back to scan" (w : 
     archive_pages_hash: cat.archive_pages_hash(),
     checked: Map::new(),
     held: Map::new(),
+    includes_dirty_a: false,
   }
   live_ok(cat.set("f:" + old_hash, None))
   live_ok(cat.release_cas(old_hash))

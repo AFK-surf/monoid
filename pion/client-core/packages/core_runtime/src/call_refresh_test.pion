@@ -1,5 +1,6 @@
 // Post-call scope and the full refresh that can cover it.
 import "base_codec"
+import "protocol"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -210,5 +211,76 @@ test "call refresh: synchronous workspaceMarks follower drops queued unfiltered 
   drop_queued_whole_refresh(sess, "workspaceMarks")
   must_hold(sess.refreshes.left() == 2, "filtered workspaceMarks preserved")
   sess.refreshes.let_go()
+  set_current_session(None)
+}
+
+test "call refresh: soon tx rollback invalidates CallRefresh, OverlayLists, and composer guards" {
+  let sess = refresh_scene(true)
+  let st = IT_WS1 + "/" + IT_ST1
+  sess.core.outbox.clear()
+  sess.refreshes.let_go()
+  let call = match chat_call_refresh(sess, pfn_call("chat.hide", base_codec::json_obj([]))) {
+    Some(c) => c
+    None => panic("missing chat call refresh")
+  }
+  let ev = sync::CoreEvent::OverlayApplied(st, "thread:42", "chat.hide")
+  sess.core.outbox.tell(ev)
+  let _ = sess.core.outbox.take()
+  call.events = 1
+  let lists = match overlay_lists(sess, IT_WS1, ev, Some(call)) {
+    Some(l) => l
+    None => panic("missing overlay lists")
+  }
+  must_hold(call.current(sess), "call current before rollback")
+  must_hold(call.can_slice_chats(sess), "can_slice_chats before rollback")
+  must_hold(lists.current(sess), "overlay lists current before rollback")
+
+  let rb_before = sess.db.soon_rollback_count()
+  let tx_res = sess.db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE account_doc SET name = name WHERE 0", [])
+  })
+  must_hold(tx_res is sql::SqlResult::Ok(_), "in_soon_tx ok")
+  must_hold(sess.db.has_soon_open(), "soon tx open before rollback")
+  sess.db.rollback_soon()
+  must_hold(sess.db.soon_rollback_count() == rb_before + 1L, "rollback incremented soon_rollback_count")
+  must_hold(!call.current(sess), "call invalidated after rollback")
+  must_hold(!call.can_slice_chats(sess), "can_slice_chats invalidated after rollback")
+  must_hold(!lists.current(sess), "overlay lists invalidated after rollback")
+
+  // composer_call_refresh: real edited draft stays eligible under ComposerEdit::remaining even after write_generation moves, so DbGuard alone rejects rollback.
+  let key = st + ":c-42"
+  let _ = sess.core.handle_request(pfn_call("composer.text", rh_json("{\"key\":\"" + key + "\",\"text\":\"seed\"}")))
+  let _ = sess.core.drain_frame()
+  sess.core.outbox.clear()
+  sess.refreshes.let_go()
+  let edit_req = pfn_call("composer.text", rh_json("{\"key\":\"" + key + "\",\"text\":\"edited\"}"))
+  let check = match composer_call_refresh(sess, edit_req) {
+    Some(f) => f
+    None => panic("missing composer call refresh")
+  }
+  let edit_reply = sess.core.handle_request(edit_req)
+  let _ = sess.core.outbox.take()
+  must_hold(edit_reply is Some(protocol::CoreEvent::Ok(_, _, _)), "composer.text edit ok")
+  must_hold(check(edit_reply).is_some(), "composer guard passes before rollback")
+  let rb2 = sess.db.soon_rollback_count()
+  let tx_res2 = sess.db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE account_doc SET name = name WHERE 0", [])
+  })
+  must_hold(tx_res2 is sql::SqlResult::Ok(_) && sess.db.has_soon_open(), "composer soon tx open")
+  sess.db.rollback_soon()
+  must_hold(sess.db.soon_rollback_count() == rb2 + 1L, "composer rollback incremented soon_rollback_count")
+  must_hold(check(edit_reply).is_none(), "composer guard invalidated after rollback")
+
+  // Unrelated table write alone does not invalidate moved_guard, while chat_agent write invalidates chat_guard.
+  sess.core.outbox.clear()
+  let call2 = match chat_call_refresh(sess, pfn_call("chat.hide", base_codec::json_obj([]))) {
+    Some(c) => c
+    None => panic("missing second chat call refresh")
+  }
+  let _ = sess.core.drain_frame()
+  must_hold(call2.current(sess) && call2.can_slice_chats(sess), "second call valid before table write")
+  must_hold(sess.db.run("UPDATE chat_agent SET station = station WHERE 0", []) is sql::SqlResult::Ok(_), "chat_agent write")
+  must_hold(call2.current(sess), "moved_guard stays current across chat_agent write")
+  must_hold(!call2.can_slice_chats(sess), "chat_guard invalidated by chat_agent write")
   set_current_session(None)
 }

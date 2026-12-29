@@ -309,18 +309,19 @@ pub fn gc_monoid_letter(v : base_codec::Json, session : Option[(String, String)]
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
+// What an ended turn said with its state: what it needs or waits for, else how it ended. Not that it asked for a new
+// conversation, a word of the station's own (host_sessions compacted_often.pion `needs_afresh`).
+fn gc_status_text(v : base_codec::Json) -> String {
+  let (need, waits_for) = (gc_str(v, "need"), gc_str(v, "wait_for"))
+  let asks_afresh = need.starts_with("afresh ") && waits_for == "" && gc_str(v, "declared") == "waiting"
+  gc_clean(if need != "" && !asks_afresh { need } else if waits_for != "" { waits_for } else { gc_str(v, "detail") })
+}
+
 /// Encodes one declared ended `turns` row into a `garden.chat.v1` status `meta` record string (or "").
 pub fn gc_monoid_turn(v : base_codec::Json, session : Option[(String, String)]) -> String {
   let kind = gc_status_kind(gc_str(v, "declared"))
   if kind == "" { return "" }
-  let raw_text = if gc_str(v, "need") != "" {
-    gc_str(v, "need")
-  } else if gc_str(v, "wait_for") != "" {
-    gc_str(v, "wait_for")
-  } else {
-    gc_str(v, "detail")
-  }
-  let text = gc_clean(raw_text)
+  let text = gc_status_text(v)
   let status : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str(kind))]
   if text != "" { status.push(("text", base_codec::json_str(text))) }
   let fields : Array[(String, base_codec::Json)] = [
@@ -588,14 +589,7 @@ pub fn gc_turn_status_sig(at_ms : Int64, author_id : String, status_kind : Strin
 pub fn gc_turn_row_status_sig(v : base_codec::Json) -> String {
   let kind = gc_status_kind(gc_str(v, "declared"))
   if kind == "" { return "" }
-  let raw_text = if gc_str(v, "need") != "" {
-    gc_str(v, "need")
-  } else if gc_str(v, "wait_for") != "" {
-    gc_str(v, "wait_for")
-  } else {
-    gc_str(v, "detail")
-  }
-  gc_turn_status_sig(gc_i64(v, "ended_at"), gc_clean_or(gc_str(v, "session_key"), "agent"), kind, gc_clean(raw_text))
+  gc_turn_status_sig(gc_i64(v, "ended_at"), gc_clean_or(gc_str(v, "session_key"), "agent"), kind, gc_status_text(v))
 }
 
 /// Streaming accumulator for folding paginated Garden `/raw` NDJSON across pages.

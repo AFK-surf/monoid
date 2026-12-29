@@ -29,7 +29,7 @@ fn apple_gpu(text : String) -> Option[GpuReading] {
     Some(n) if n <= 100L => Some(n.to_double() / 100.0)
     _ => None
   }
-  Some(GpuReading::{name,cores,total:None,used:None,busy:utilization})
+  Some(GpuReading::{name,cores,total:None,used:None,busy:utilization, temperature: None})
 }
 
 fn mac_discrete_gpus(raw : String) -> Array[GpuCard] {
@@ -71,7 +71,7 @@ fn mac_discrete_gpus(raw : String) -> Array[GpuCard] {
         None => None
       }
     } else { None }
-    result.push(GpuCard::{vendor,value:GpuReading::{name:display_name,cores:None,total,used:None,busy:None}})
+    result.push(GpuCard::{vendor,value:GpuReading::{name:display_name,cores:None,total,used:None,busy:None, temperature: None}})
   }
   result
 }

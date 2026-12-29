@@ -825,7 +825,7 @@ fn check_profile_checked(
   if runtime == "copilot" && (kind == "subscription" || kind == "env") {
     let p_obj = copilot_profile_struct(home, profile)
     let api_ov = env_get(w, "STILLFAIL_COPILOT_API_URL")
-    let node_exec = session_env_get(w, "STILLFAIL_NODE").unwrap_or("node")
+    let node_exec = match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
     let sdk_dir = find_copilot_sdk(w, data)
     let bridge_path = copilot_bridge_path(w, data, assets)
     let lend_opt : Option[(station_drivers::Profile, Option[String]) -> Result[CopilotLease, String]] = match share {

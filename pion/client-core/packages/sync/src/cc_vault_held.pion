@@ -295,21 +295,20 @@ let VAULT_HELD_KEPT_MOST : Int = 8
 /// `workspace_pref` generation it holds for, and whether a row was there (none read is the empty record, written only by an edit).
 struct VaultHeldKept {
   db : sql::Sql
-  gen : Int64
+  guard_ : store::DbGuard
   row : Bool
   held : vault_core::VaultHeld
 }
 
-/// The workspace's `vault` record and whether a row is kept (`held` as `change` reads it): parsed once for each
-/// generation of `workspace_pref` it is read at (any write of that table, a rollback and a read-only switch move it on),
-/// held only on a verified, writable, open account handle (`store::row_cache_trusted`, as `store`'s row caches are), never
-/// from a read-only or unverified handle, a failed read or a record that cannot be read.
+/// The workspace's `vault` record and whether a row is kept (`held` as `change` reads it): parsed once while `self.db`
+/// and `workspace_pref` stand (writes, rollbacks and read-only switches move the guard), held only on a trusted open
+/// handle (`store::row_cache_trusted`), never from a read-only/unverified handle, failed read or unreadable record.
 fn ClientCore::vault_held_kept(self : ClientCore, ws : String) -> Result[(Bool, vault_core::VaultHeld), protocol::CoreError] {
-  let trusted = store::row_cache_trusted(self.db) && !self.db.is_closed()
-  let gen = self.db.table_generation("workspace_pref")
-  if trusted {
+  let guard_ = store::DbGuard::new(["workspace_pref"], require_trusted=true)
+  let usable = !(guard_.settle(self.db) is store::DbSettle::Unusable)
+  if usable {
     match self.vault.held_kept.get(ws) {
-      Some(k) => if physical_equal(k.db, self.db) && k.gen == gen { return Ok((k.row, k.held)) }
+      Some(k) => if physical_equal(k.db, self.db) && k.guard_.is_current(self.db) { return Ok((k.row, k.held)) }
       None => ()
     }
   }
@@ -322,9 +321,7 @@ fn ClientCore::vault_held_kept(self : ClientCore, ws : String) -> Result[(Bool, 
   }
   match vault_core::held_of(ws, raw) {
     Ok(h) => {
-      if trusted {
-        self.vault_keep_held(ws, gen, raw.is_some(), h)
-      }
+      if usable && guard_.is_current(self.db) { self.vault_keep_held(ws, guard_, raw.is_some(), h) }
       Ok((raw.is_some(), h))
     }
     Err(e) => {
@@ -334,12 +331,10 @@ fn ClientCore::vault_held_kept(self : ClientCore, ws : String) -> Result[(Bool, 
   }
 }
 
-fn ClientCore::vault_keep_held(self : ClientCore, ws : String, gen : Int64, row : Bool, h : vault_core::VaultHeld) -> Unit {
+fn ClientCore::vault_keep_held(self : ClientCore, ws : String, guard_ : store::DbGuard, row : Bool, h : vault_core::VaultHeld) -> Unit {
   let kept = self.vault.held_kept
-  if !kept.contains(ws) && kept.length() >= VAULT_HELD_KEPT_MOST {
-    kept.clear()
-  }
-  kept.set(ws, VaultHeldKept::{ db: self.db, gen, row, held: h })
+  if !kept.contains(ws) && kept.length() >= VAULT_HELD_KEPT_MOST { kept.clear() }
+  kept.set(ws, VaultHeldKept::{ db: self.db, guard_, row, held: h })
 }
 
 /// The workspace's `vault` record (`held`): empty where none is kept; Err where one is kept and cannot be read.
@@ -385,9 +380,9 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
   match store::put_workspace_pref(self.db, ws, "vault", text) {
     sql::SqlResult::Ok(_) => {
       self.vault.copied.remove(ws)
-      // (what was written, read back above, held for the generation the write moved the table to)
-      if store::row_cache_trusted(self.db) && !self.db.is_closed() {
-        self.vault_keep_held(ws, self.db.table_generation("workspace_pref"), true, written)
+      let guard_ = store::DbGuard::new(["workspace_pref"], require_trusted=true)
+      if !(guard_.settle(self.db) is store::DbSettle::Unusable) {
+        self.vault_keep_held(ws, guard_, true, written)
       }
       // (the teammates' chains and roles a person's own lock is read with may have moved: nothing found before kept)
       self.vault.clear_lock_views()

@@ -1,0 +1,99 @@
+import "station_sys"
+
+test "machine_logins: path_for falls back to station-owned node bins when system and shell PATH miss" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-ml-ownnode-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  let data = root + "/data"
+  let arch = station_sys::arch_name()
+  let os_slug = if station_sys::os_name() == "darwin" { "darwin" } else { "linux" }
+  let own_bin = data + "/node/node-v24.22.1-" + os_slug + "-" + arch + "/bin"
+  let global_bin = data + "/node/global/bin"
+  debug_assert(station_sys::mkdir_p(own_bin), "mkdir own_bin")
+  debug_assert(station_sys::write_file_atomic(own_bin + "/npm", "#!/bin/sh\n".to_bytes(), mode=493), "write npm")
+  let fake_cli = "sf-fb290-ml-cli-" + station_sys::random_hex(4).unwrap_or("0")
+  debug_assert(station_sys::write_file_atomic(own_bin + "/" + fake_cli, "#!/bin/sh\nexit 0\n".to_bytes(), mode=493), "write fake_cli")
+
+  let m = MachineLogins::made(None, data=data)
+  let now = clock_now_ms(w)
+  m.known.with_lock(fn(k) {
+    k.set("shell:0", "")
+    k.set("shell-at:0", now.to_string())
+    k.set("shell:1", "")
+    k.set("shell-at:1", now.to_string())
+  })
+  let found = m.path_for(w, fake_cli)
+  match found {
+    Some(p) => debug_assert(p.contains(own_bin), "path_for includes own_bin: " + p)
+    None => panic("path_for must fall back to station-owned node bin")
+  }
+
+  // When global/bin also exists, it precedes node-v*/bin and stays behind inherited PATH.
+  debug_assert(station_sys::mkdir_p(global_bin), "mkdir global_bin")
+  let found_global = m.path_for(w, fake_cli)
+  match found_global {
+    Some(p) => {
+      let g_idx = p.index_of(global_bin)
+      let o_idx = p.index_of(own_bin)
+      debug_assert(g_idx >= 0 && o_idx > g_idx, "global_bin precedes own_bin: " + p)
+    }
+    None => panic("path_for must include global_bin and own_bin")
+  }
+
+  // A command missing everywhere still returns None.
+  debug_assert(m.path_for(w, fake_cli + "-missing").is_none(), "missing command stays None")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "own_node_path: apply_own_nodes_to_env_map is no-op without bins and avoids duplicate Windows Path keys" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-ownnode-map-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  let bare_data = root + "/bare"
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(bare_data), "mkdir bare")
+  let own_bin = data + "/node/node-v24.22.1-linux-x64/bin"
+  debug_assert(station_sys::mkdir_p(own_bin), "mkdir own_bin")
+  debug_assert(station_sys::write_file_atomic(own_bin + "/npm", "#!/bin/sh\n".to_bytes()), "write npm")
+
+  // No own node bins -> strict no-op.
+  let bare_set : Map[String, String] = Map::new()
+  let bare_unset : Array[String] = []
+  apply_own_nodes_to_env_map(bare_set, bare_unset, [("PATH", "/bin")], bare_data, "linux", "x64")
+  debug_assert(bare_set.length() == 0, "bare env_set untouched")
+
+  // Linux: enriches from station_env and clears PATH from env_unset if present.
+  let set_l : Map[String, String] = Map::new()
+  let unset_l : Array[String] = ["PATH", "OTHER"]
+  apply_own_nodes_to_env_map(set_l, unset_l, [("PATH", "/usr/bin")], data, "linux", "x64")
+  debug_assert(set_l.get("PATH") == Some(own_bin), "when PATH was unset, only own_bin is set: " + set_l.get("PATH").unwrap_or("none"))
+  debug_assert(!unset_l.contains("PATH") && unset_l.contains("OTHER"), "PATH removed from env_unset")
+
+  // Windows: preserves Path casing from station_env, deduplicates Path/PATH keys, and preserves other-case unset when set_key exists.
+  if station_sys::os_name() == "win32" {
+    let win_bin = data + "\\node\\node-v24.22.1-win-x64"
+    debug_assert(station_sys::mkdir_p(win_bin), "mkdir win_bin")
+    debug_assert(station_sys::write_file_atomic(win_bin + "\\npm.cmd", "echo ok\n".to_bytes()), "write npm.cmd")
+    let set_w : Map[String, String] = Map::new()
+    let unset_w : Array[String] = ["PATH"]
+    apply_own_nodes_to_env_map(set_w, unset_w, [("Path", "C:\\Windows")], data, "win32", "x64")
+    debug_assert(set_w.length() == 1 && set_w.get("Path") == Some(win_bin) && !set_w.contains("PATH"), "single Path key with exact value")
+    debug_assert(!unset_w.contains("PATH"), "PATH cleaned from env_unset")
+
+    let set_dup : Map[String, String] = Map::new()
+    set_dup.set("PATH", "C:\\Tools")
+    set_dup.set("Path", "C:\\Old")
+    let unset_dup : Array[String] = ["Path", "PATH"]
+    apply_own_nodes_to_env_map(set_dup, unset_dup, [("Path", "C:\\Windows")], data, "win32", "x64")
+    debug_assert(set_dup.length() == 1, "duplicate Windows Path/PATH collapsed to one key")
+    let only_k = set_dup.keys()[0]
+    debug_assert(set_dup[only_k].ends_with(";" + win_bin), "enriched with win_bin: " + set_dup[only_k])
+    debug_assert(!unset_dup.contains(only_k), "target key removed from env_unset")
+    let other_k = if only_k == "PATH" { "Path" } else { "PATH" }
+    debug_assert(unset_dup.contains(other_k), "other-case unset preserved when set_key existed")
+  }
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}

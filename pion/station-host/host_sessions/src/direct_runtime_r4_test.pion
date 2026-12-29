@@ -108,6 +108,9 @@ fn r4_net_raw(chunks : Array[Bytes], content_type : String) -> host_plugins::Net
   }
 }
 
+// The pid of a runner that is over: no system gives a process this one, so closing its link waits for no exit.
+let R4_PID_OVER : Int = 2147483646
+
 fn r4_send_runner_out(w : World, fd : Int, payload : String, at : Array[Int64]) -> Unit {
   let raw = payload.to_bytes()
   let b64 = base_codec::base64_encode(raw)
@@ -225,7 +228,7 @@ test "pr5 R4 P1-2: socketpair RunnerLinked double out packet taints and retires 
     let (fd, peer) = match host_runtime::socketpair(true) { Ok(p) => p; Err(e) => panic(e) }
     let stop = host_runtime::CancelToken::new()
     let leave = host_runtime::CancelToken::new()
-    let link = match (RunnerLinked::{ pid: 0, exit_handle: -1, fd, stop }).open(w) { Ok(l) => l; Err(e) => panic(e) }
+    let link = match (RunnerLinked::{ pid: R4_PID_OVER, exit_handle: -1, fd, stop }).open(w) { Ok(l) => l; Err(e) => panic(e) }
     let io = link_io(w, link)
     let (ib, ev, rq) = pr5s_mailbox_pair(w)
     let t1 = WarmTurn::{ mar: None, input: pr3_input(dir, home, "ts1", host_runtime::CancelToken::new(), ib, ev, rq), prompt: "one", warm_only: false }
@@ -265,7 +268,7 @@ test "pr5 R4 P1-2: socketpair RunnerLinked double out packet taints and retires 
     let (fd2, peer2) = match host_runtime::socketpair(true) { Ok(p) => p; Err(e) => panic(e) }
     let stop2 = host_runtime::CancelToken::new()
     let leave2 = host_runtime::CancelToken::new()
-    let link2 = match (RunnerLinked::{ pid: 0, exit_handle: -1, fd: fd2, stop: stop2 }).open(w) { Ok(l) => l; Err(e) => panic(e) }
+    let link2 = match (RunnerLinked::{ pid: R4_PID_OVER, exit_handle: -1, fd: fd2, stop: stop2 }).open(w) { Ok(l) => l; Err(e) => panic(e) }
     let io2 = link_io(w, link2)
     let (ib2, ev2, rq2) = pr5s_mailbox_pair(w)
     let t2 = WarmTurn::{ mar: None, input: pr3_input(dir, home, "ts2", host_runtime::CancelToken::new(), ib2, ev2, rq2), prompt: "two", warm_only: false }

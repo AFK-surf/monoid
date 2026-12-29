@@ -371,20 +371,20 @@ fn tree_words_drawn() -> Array[String] {
   }
 }
 ///|
-/// Whether the rect `r` is wholly in view in the panel: inside the part seen of every box of the panel's laid out round
-/// it (a scroller's, the panel's own), so nothing over its foot or past a scroller's edge hides any of it.
+/// A control's cut already intersects the clips of all its ancestors. A scrolled sibling can occupy
+/// the same space behind a fixed header, but its clip applies only to its own children.
 fn wholly_in_view(t : ui::Tester, r : (Double, Double, Double, Double)) -> Bool {
   let (x, y, w, h) = r
-  let (dx, _, dw, _) = t.get(view::Role::Dialog).rect
-
-  collections::arr_iter(t
-    .boxes_held())
-  .all(fn(b) {
-    let holds = b.x >= dx - 0.5 && b.x + b.w <= dx + dw + 0.5 &&
-    b.x <= x + 0.5 && x + w <= b.x + b.w + 0.5 && b.y <= y + 0.5 && y + h <= b.y + b.h + 0.5
+  let (dx, dy, dw, dh) = t.get(view::Role::Dialog).rect
+  if x < dx - 0.5 || x + w > dx + dw + 0.5 || y < dy - 0.5 || y + h > dy + dh + 0.5 { return false }
+  let mut found = false
+  for b in t.boxes_held() {
+    if (b.x - x).abs() > 0.5 || (b.y - y).abs() > 0.5 || (b.w - w).abs() > 0.5 || (b.h - h).abs() > 0.5 { continue }
     let (cx, cy, cw, ch) = b.cut
-    !holds || (cx <= x + 0.5 && x + w <= cx + cw + 0.5 && cy <= y + 0.5 && y + h <= cy + ch + 0.5)
-  })
+    if cx > x + 0.5 || x + w > cx + cw + 0.5 || cy > y + 0.5 || y + h > cy + ch + 0.5 { return false }
+    found = true
+  }
+  found
 }
 
 ///|

@@ -31,10 +31,16 @@ fn pressure_limit_of(total_bytes : Int64) -> Int64 {
 }
 
 fn gib_text(bytes : Int64) -> String {
-  let tenths = (bytes * 10L + 536870912L) / 1073741824L
-  let whole = tenths / 10L
-  let frac = tenths % 10L
-  whole.to_string() + "." + frac.to_string() + " GiB"
+  let gib : Int64 = 1073741824L
+  let b = if bytes < 0L { 0L } else { bytes }
+  let mut whole = b / gib
+  let rem = b % gib
+  let mut tenth = (rem * 10L + 536870912L) / gib
+  if tenth >= 10L {
+    whole = whole + 1L
+    tenth = tenth - 10L
+  }
+  whole.to_string() + "." + tenth.to_string() + " GiB"
 }
 
 fn cgroup_v2_path(proc_cgroup : String) -> Option[String] {
@@ -52,28 +58,27 @@ fn cgroup_v2_path(proc_cgroup : String) -> Option[String] {
   None
 }
 
-fn parse_cgroup_anon(memory_stat : String) -> Option[Int64] {
-  for line in memory_stat.split("\n") {
+fn parse_cgroup_key_uint(text : String, key : String) -> Option[Int64] {
+  let klen = key.length()
+  for line in text.split("\n") {
     let trimmed = line.trim()
-    if !trimmed.starts_with("anon") { continue }
-    let rest = trimmed.slice(4, trimmed.length())
+    if !trimmed.starts_with(key) { continue }
+    let rest = trimmed.slice(klen, trimmed.length())
     if rest.length() == 0 { continue }
     let c0 = rest.code_unit_at(0)
     if c0 != 32 && c0 != 9 { continue }
     let num_s = rest.trim()
-    if num_s == "" { continue }
-    let mut digits = true
-    for i in 0..<num_s.length() {
-      let ch = num_s.code_unit_at(i)
-      if ch < 48 || ch > 57 { digits = false; break }
-    }
-    if !digits { continue }
+    if !is_ascii_digits(num_s) { continue }
     match base_codec::parse_int64_str(num_s) {
       Some(n) if n >= 0L => return Some(n)
       _ => ()
     }
   }
   None
+}
+
+fn parse_cgroup_anon(memory_stat : String) -> Option[Int64] {
+  parse_cgroup_key_uint(memory_stat, "anon")
 }
 
 fn parse_cgroup_pids(cgroup_procs : String) -> Map[Int, Bool] {

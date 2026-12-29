@@ -50,9 +50,11 @@ let button_from_window : Double = 40.0
 /// from the press to what comes of it (on one line, and not `across`, whose width what holds it gives). `in_turn_at`:
 /// where in that room they stand where it is not the middle, for a quiet one with no ground of its own at rest: at the
 /// edge it is lined up by.
+/// `taps`: whether a hand's press that goes down now is one as it is let go, asked as it goes down (@headless.Hold); the
+/// keyboard's and a screen reader's always are.
 /// The node.
 
-pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, busy_words? : Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, in_turn? : () -> Array[String], in_turn_at? : view::Lies, loc~ : String = "") -> view::View {
+pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : Tone, busy? : () -> Bool, busy_words? : Bool, disabled? : () -> Bool, across? : Bool, icon? : String, card_words? : Bool, default_on? : () -> Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, in_turn? : () -> Array[String], in_turn_at? : view::Lies, taps? : () -> Bool, loc~ : String = "") -> view::View {
   let tone = match tone { Some(v) => v, None => Tone::Plain }
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let across = match across { Some(v) => v, None => false }
@@ -62,7 +64,7 @@ pub fn button_node(parent : view::View, label : () -> String, press : () -> Unit
   let wrap = match wrap { Some(v) => v, None => false }
   let compact = match compact { Some(v) => v, None => false }
 
-  button_by(loc=loc, parent, label, fn(_) { press() }, tone, disabled, across, icon, card_words, default_on=default_on, busy?=busy, busy_words?=busy_words, on_night=on_night, done?=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap, compact=compact, corner?=corner, in_turn?=in_turn, in_turn_at?=in_turn_at)
+  button_by(loc=loc, parent, label, fn(_) { press() }, tone, disabled, across, icon, card_words, default_on=default_on, busy?=busy, busy_words?=busy_words, on_night=on_night, done?=done, pad_x?=pad_x, min_width?=min_width, wrap=wrap, compact=compact, corner?=corner, in_turn?=in_turn, in_turn_at?=in_turn_at, taps?=taps)
 }
 
 ///|
@@ -79,7 +81,7 @@ pub fn button_opens_node(parent : view::View, label : () -> String, open : (view
 ///|
 /// button_node's button, `press` given the button itself as it is pressed.
 
-fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], busy? : () -> Bool, busy_words? : Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, in_turn? : () -> Array[String], in_turn_at? : view::Lies, loc~ : String = "") -> view::View {
+fn button_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, tone : Tone, disabled : () -> Bool, across : Bool, icon : String, card_words : Bool, default_on~ : Option[() -> Bool], busy? : () -> Bool, busy_words? : Bool, on_night? : Bool, done? : () -> Bool, pad_x? : Double, min_width? : Double, wrap? : Bool, compact? : Bool, corner? : Double, in_turn? : () -> Array[String], in_turn_at? : view::Lies, taps? : () -> Bool, loc~ : String = "") -> view::View {
   // (one never at work, or never done, has nothing made for its spinner or its tick)
   let (works, ticks) = (busy is Some(_), done is Some(_))
   let busy = match busy { Some(x) => x, None => fn() { false } }
@@ -133,7 +135,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     if feel_of.v is Some(f) {
       f.down(d)
     }
-  })
+  }, taps?=taps)
   let comma_made = comma_look_set.untracked()
   let chrome = comma_made && !on_night && !glass_pill
   let hand = motion::NodeWay::new(if (tone == .Ghost || tone == .GhostDanger) && signals::untracked(busy) { 1.0 } else { 0.0 })
@@ -328,7 +330,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     // (its ends giving way alike where what holds it is narrower than its words and their ends: across, or in a row
     // that lends it ends_give_lent)
     let ends_give = across || v.lent(ends_give_lent).unwrap_or(false)
-    let pady = if wrap { dmax(2.0, (height - signals::untracked(theme).t.ui_line) / 2.0) } else if over_lines is Some(_) { 0.0 } else { 2.0 }
+    let pady = if wrap { dmax(2.0, (height - signals::untracked(theme).t.ui_line) / 2.0) } else if over_lines is Some(_) { 0.0 } else { 1.5 }
     if across {
       // (as wide as what holds it, whichever way that lays out: its own height kept)
       v.width_share(.Is(1.0), loc="src/controls/button_node.pion@ui").padding(.Is((0.0, pady, 0.0, pady)), loc="src/controls/button_node.pion@ui") |> ignore
@@ -411,7 +413,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         // it, and nothing turning, at rest)
         if before || ticks {
           lv.show(fn() { marked() || open.shown(v) > 0.0 }, fn(room) {
-            spin_room_node(room, fn() { theme().t.ui_line }, gap, fn() { open.shown(v) })
+            spin_room_node(room, fn() { (theme().t.ui, theme().t.ui_line) }, gap, fn() { open.shown(v) })
             if before {
               room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
                 o.over(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
@@ -437,7 +439,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         let _ = lv.box(fn(room) {
           room.row(.Is(true), loc="src/controls/button_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui").shrink(.Is(0.0), loc="src/controls/button_node.pion@ui") |> ignore
           if wrap {
-            room.height(.By(fn() { Some(ui::sp_at(room.words_scale(), theme().t.ui_line)) }), loc="src/controls/button_node.pion@ui") |> ignore
+            room.height(.By(fn() { Some(node_sp_line(room, theme().t.ui, theme().t.ui_line)) }), loc="src/controls/button_node.pion@ui") |> ignore
           }
           icon_node(room, icon, button_icon, .By(ink), loc="src/controls/button_node.pion@ui")
           .margin(.Is((-ink_l, 0.0, -ink_r, 0.0)), loc="src/controls/button_node.pion@ui")
@@ -523,10 +525,10 @@ fn quiet_button_padx(at : view::View) -> Double {
 
 ///|
 /// A mark's room before a button's words (button_node's, way_in_button_node's): as wide as an icon's square and `gap`
-/// after it as far as `open` says it is open, as tall as a `line` of the words (the theme's points), so a mark in its
+/// after it as far as `open` says it is open, as tall as a line of the words (`said`: their size and line, the theme's points), so a mark in its
 /// middle is in the middle of their first line.
-fn spin_room_node(room : view::View, line : () -> Double, gap : () -> Double, open : () -> Double) -> Unit {
-  room.width(.By(fn() { Some((button_icon + gap()) * dmax(open(), 0.0)) }), loc="src/controls/button_node.pion@ui").height(.By(fn() { Some(ui::sp_at(room.words_scale(), line())) }), loc="src/controls/button_node.pion@ui") |> ignore
+fn spin_room_node(room : view::View, said : () -> (Double, Double), gap : () -> Double, open : () -> Double) -> Unit {
+  room.width(.By(fn() { Some((button_icon + gap()) * dmax(open(), 0.0)) }), loc="src/controls/button_node.pion@ui").height(.By(fn() { Some(node_line(room, said())) }), loc="src/controls/button_node.pion@ui") |> ignore
 }
 
 ///|

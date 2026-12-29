@@ -1,0 +1,594 @@
+// Real-SQLite (4 KiB WAL) regression tests for:
+// 1. `store::first_workspace_station_address` (EQP covering index, fallback without index,
+//    prefix boundaries, and 5 vs 200 bystander O(1) VM steps + cold page reads vs old full scan).
+// 2. `views::project_usage` (EQP scoped range, exact equivalence, `ws_scope == ""`, `allow_station`,
+//    `include_workspace_doc`, and 5 vs 200 bystander O(1) VM steps + cold page reads vs old full scan).
+// 3. `store::maint_chat_index` / `replace_chat_index_with` cross-table same-name index guard.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn stws_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("station_ws_scope_test: " + msg)
+  }
+}
+
+fn stws_ok[T](r : sql::SqlResult[T]) -> T {
+  match r {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("station_ws_scope_test: sql error: " + e.message)
+  }
+}
+
+fn stws_pad3(n : Int) -> String {
+  if n < 10 {
+    "00" + n.to_string()
+  } else if n < 100 {
+    "0" + n.to_string()
+  } else {
+    n.to_string()
+  }
+}
+
+fn stws_overview_json(id : String, pad : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"Station " + id + "\",\"online\":true,\"pad\":\"" + pad + "\"}"
+}
+
+fn stws_usage_json(person : String, cost : Double, day : String, pad : String) -> String {
+  "{\"rows\":[{\"person\":\"" + person + "\",\"session\":\"s-" + person + "\",\"model\":\"claude-sonnet-4\",\"day\":\"" + day + "\",\"cost\":" + cost.to_string() + ",\"calls\":2,\"input\":100,\"cacheRead\":50,\"cacheWrite\":10,\"output\":20}],\"pad\":\"" + pad + "\"}"
+}
+
+fn stws_seed_kind(db : sql::Sql, addr : String, kind : String, json : String, conf : Int64) -> Unit {
+  let _ = stws_ok(db.run_typed(
+    "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)",
+    params=[sql::SqlParam::Text(addr), sql::SqlParam::Text(kind), sql::SqlParam::Text(json), sql::SqlParam::Int64(conf)],
+  ))
+}
+
+fn stws_measure_cold(
+  sh : sqlite_shell::SqliteShell,
+  name : String,
+  op : (sql::Sql) -> Unit,
+) -> (Int64, Int64) {
+  let reader = stws_ok(store::open_account_db(sh.sh, name)).db
+  let file = match sh.db_of(reader.id) {
+    Some(d) => d
+    None => panic("station_ws_scope_test: missing db_of")
+  }
+  let from = sh.ran.length()
+  let miss0 = file.cache_misses()
+  op(reader)
+  let misses = file.cache_misses() - miss0
+  let steps = sto_total_vm_steps(sh, from)
+  reader.close()
+  (steps, misses)
+}
+
+fn stws_eqp(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
+  let rows = mt_rows_p(db, "EXPLAIN QUERY PLAN " + stmt, params)
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(sql::col_text(r, 3))
+  }
+  parts.join(" | ")
+}
+
+fn stws_index_tbl(db : sql::Sql, name : String) -> Option[String] {
+  let rows = mt_rows_p(
+    db,
+    "SELECT tbl_name FROM sqlite_master WHERE type = 'index' AND name = ?",
+    [base_codec::json_str(name)],
+  )
+  if rows.length() == 0 { None } else { Some(sql::col_text(rows[0], 0)) }
+}
+
+fn stws_index_sql(db : sql::Sql, name : String) -> String {
+  let rows = mt_rows_p(
+    db,
+    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?",
+    [base_codec::json_str(name)],
+  )
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+fn stws_index_slot(name : String) -> Int {
+  let idxs = store::chat_indexes()
+  for i in 0..<idxs.length() {
+    if idxs[i].0 == name { return i }
+  }
+  panic("station_ws_scope_test: unknown chat index: " + name)
+}
+
+fn stws_j_str(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => panic("station_ws_scope_test: expected string field " + key)
+  }
+}
+
+fn stws_j_num(j : base_codec::Json, key : String) -> Double {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => n
+    _ => panic("station_ws_scope_test: expected num field " + key)
+  }
+}
+
+fn stws_j_arr(j : base_codec::Json, key : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("station_ws_scope_test: expected array field " + key)
+  }
+}
+
+fn stws_usage_list_items(j : base_codec::Json, list_id : String) -> Array[base_codec::Json] {
+  for lst in stws_j_arr(j, "lists") {
+    match base_codec::json_get(lst, "key") {
+      Some(base_codec::Json::Str(id)) if id == list_id => return stws_j_arr(lst, "items")
+      _ => ()
+    }
+  }
+  panic("station_ws_scope_test: missing usage list " + list_id)
+}
+
+fn stws_build_overview_db(path : String, name : String, bystanders : Int, pad : String) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
+  let db = stws_ok(store::open_account_db(sh.sh, name)).db
+  let _ = stws_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  let _ = stws_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)"
+    for i in 0..<bystanders {
+      let addr = "ws-" + stws_pad3(i + 1) + "/st-00"
+      let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text(addr), sql::SqlParam::Text("overview"), sql::SqlParam::Text(stws_overview_json("by-" + i.to_string(), pad)), sql::SqlParam::Int64(i.to_int64())]))
+    }
+    let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00"), sql::SqlParam::Text("overview"), sql::SqlParam::Text(stws_overview_json("slashless", pad)), sql::SqlParam::Int64(900L)]))
+    let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-000/st-trap"), sql::SqlParam::Text("overview"), sql::SqlParam::Text(stws_overview_json("trap", pad)), sql::SqlParam::Int64(901L)]))
+    let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-b"), sql::SqlParam::Text("overview"), sql::SqlParam::Text(stws_overview_json("b", pad)), sql::SqlParam::Int64(902L)]))
+    let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-a"), sql::SqlParam::Text("overview"), sql::SqlParam::Text(stws_overview_json("a", pad)), sql::SqlParam::Int64(903L)]))
+    sql::SqlResult::Ok(())
+  }))
+  let _ = stws_ok(db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+  (rt, sh, db)
+}
+
+fn stws_build_usage_db(path : String, name : String, bystanders : Int, pad : String, with_target : Bool) -> (effect::Runtime, sqlite_shell::SqliteShell, sql::Sql) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file(name, path)
+  let db = stws_ok(store::open_account_db(sh.sh, name)).db
+  let _ = stws_ok(db.exec("PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0"))
+  let _ = stws_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let stmt = "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)"
+    if with_target {
+      let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-a"), sql::SqlParam::Text("usage"), sql::SqlParam::Text(stws_usage_json("alice", 1.5, "2026-12-27", pad)), sql::SqlParam::Int64(1L)]))
+      let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00/st-b"), sql::SqlParam::Text("usage"), sql::SqlParam::Text(stws_usage_json("bob", 2.5, "2026-12-27", pad)), sql::SqlParam::Int64(2L)]))
+      let _ = stws_ok(b.run_typed(
+        "INSERT OR REPLACE INTO account_doc (name, json, confirmed) VALUES (?, ?, ?)",
+        params=[sql::SqlParam::Text("usage:ws-00"), sql::SqlParam::Text(stws_usage_json("doc-user", 0.5, "2026-12-27", "")), sql::SqlParam::Int64(3L)],
+      ))
+    }
+    for i in 0..<bystanders {
+      let addr = "ws-" + stws_pad3(i + 1) + "/st-00"
+      let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text(addr), sql::SqlParam::Text("usage"), sql::SqlParam::Text(stws_usage_json("by-" + i.to_string(), 10.0, "2026-12-27", pad)), sql::SqlParam::Int64(100L + i.to_int64())]))
+    }
+    // Prefix traps for "ws-00": slashless "ws-00" and "ws-000/st-trap" must never match "ws-00".
+    let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-00"), sql::SqlParam::Text("usage"), sql::SqlParam::Text(stws_usage_json("slashless", 99.0, "2026-12-27", pad)), sql::SqlParam::Int64(900L)]))
+    let _ = stws_ok(b.run_typed(stmt, params=[sql::SqlParam::Text("ws-000/st-trap"), sql::SqlParam::Text("usage"), sql::SqlParam::Text(stws_usage_json("trap", 77.0, "2026-12-27", pad)), sql::SqlParam::Int64(901L)]))
+    sql::SqlResult::Ok(())
+  }))
+  let _ = stws_ok(db.exec("PRAGMA wal_checkpoint(TRUNCATE)"))
+  (rt, sh, db)
+}
+
+test "first_workspace_station_address: EQP covering index, fallback without index, and boundaries" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let path = wci_tmpdir() + "/stws-first-eqp-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  sqlite_shell::seed_empty_account_file(path)
+  sh.keep_wal_file("stws-first-eqp", path)
+  let db = stws_ok(store::open_account_db(sh.sh, "stws-first-eqp")).db
+
+  stws_seed_kind(db, "ws-1", "overview", stws_overview_json("slashless", ""), 1L)
+  stws_seed_kind(db, "ws-10", "overview", stws_overview_json("ws10-bare", ""), 2L)
+  stws_seed_kind(db, "ws-10/a", "overview", stws_overview_json("ws10", ""), 3L)
+  stws_seed_kind(db, "ws-1/only-usage", "usage", stws_usage_json("u", 1.0, "2026-12-27", ""), 4L)
+  stws_seed_kind(db, "/s", "overview", stws_overview_json("empty-ws-slash", ""), 5L)
+  stws_must(stws_ok(store::first_workspace_station_address(db, "ws-1", kind="overview")).is_none(), "slashless ws-1, exact upper bound ws-10, ws-10/a, and wrong kind must not match")
+  stws_must(stws_ok(store::first_workspace_station_address(db, "", kind="overview")).is_none(), "empty ws returns None even when /s exists")
+  // Exact lower bound `ws-1/` verifies `>=` (not `>`).
+  stws_seed_kind(db, "ws-1/", "overview", stws_overview_json("exact-lower", ""), 6L)
+  stws_seed_kind(db, "ws-1/b", "overview", stws_overview_json("b", ""), 7L)
+  stws_seed_kind(db, "ws-1/a", "overview", stws_overview_json("a", ""), 8L)
+  stws_must(stws_ok(store::first_workspace_station_address(db, "ws-1", kind="overview")) == Some("ws-1/"), "exact lower bound ws-1/ matches")
+  let _ = stws_ok(db.exec("DELETE FROM station WHERE address = 'ws-1/' AND kind = 'overview'"))
+  stws_must(stws_ok(store::first_workspace_station_address(db, "ws-1", kind="overview")) == Some("ws-1/a"), "returns BINARY-order first station")
+  stws_must(stws_ok(store::first_workspace_station_address(db, "ws-10", kind="overview")) == Some("ws-10/a"), "ws-10 matches ws-10/a")
+  stws_must(stws_ok(store::first_workspace_station_address(db, "ws-9", kind="overview")).is_none(), "missing ws returns None")
+
+  let plan_with = stws_eqp(
+    db,
+    store::sql_first_workspace_station_address(),
+    [base_codec::json_str("overview"), base_codec::json_str("ws-1/"), base_codec::json_str("ws-10")],
+  )
+  cw_say("WS_SCOPE_EQP|op=first_with_both|plan=" + plan_with)
+  stws_must(
+    (plan_with.contains("COVERING INDEX station_kind_address (kind=? AND address>? AND address<?)") ||
+      plan_with.contains("COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)")) &&
+    !plan_with.contains("SCAN") && !plan_with.contains("TEMP B-TREE"),
+    "must use covering index on (kind, address): " + plan_with,
+  )
+
+  // Dropping the narrower station_kind_address proves station_kind_addr_confirmed also covers with 0 table lookups.
+  let _ = stws_ok(db.exec("DROP INDEX IF EXISTS station_kind_address"))
+  let plan_confirmed = stws_eqp(
+    db,
+    store::sql_first_workspace_station_address(),
+    [base_codec::json_str("overview"), base_codec::json_str("ws-1/"), base_codec::json_str("ws-10")],
+  )
+  cw_say("WS_SCOPE_EQP|op=first_with_confirmed_only|plan=" + plan_confirmed)
+  stws_must(plan_confirmed.contains("COVERING INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)") && !plan_confirmed.contains("SCAN") && !plan_confirmed.contains("TEMP B-TREE"), "must use covering index station_kind_addr_confirmed: " + plan_confirmed)
+
+  let _ = stws_ok(db.exec("DROP INDEX station_kind_addr_confirmed"))
+  let plan_without = stws_eqp(
+    db,
+    store::sql_first_workspace_station_address(),
+    [base_codec::json_str("overview"), base_codec::json_str("ws-1/"), base_codec::json_str("ws-10")],
+  )
+  cw_say("WS_SCOPE_EQP|op=first_without_index|plan=" + plan_without)
+  stws_must(
+    plan_without.contains("COVERING INDEX sqlite_autoindex_station_1") &&
+    !plan_without.contains("SCAN") && !plan_without.contains("TEMP B-TREE"),
+    "fallback without business indexes must use COVERING INDEX sqlite_autoindex_station_1: " + plan_without,
+  )
+  stws_must(stws_ok(store::first_workspace_station_address(db, "ws-1", kind="overview")) == Some("ws-1/a"), "fallback without index still returns first station")
+
+  db.close()
+  sh.dispose()
+  sto_cleanup_disk_db(path)
+}
+
+test "first_workspace_station_address: 5 vs 200 bystanders (32 KiB JSON) is O(1) vs linear list_stations" {
+  let pad = spd_pad_kb(32)
+  let p5 = wci_tmpdir() + "/stws-f5-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let p200 = wci_tmpdir() + "/stws-f200-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (_rt5, sh5, db5) = stws_build_overview_db(p5, "stws-f5", 5, pad)
+  let (_rt200, sh200, db200) = stws_build_overview_db(p200, "stws-f200", 200, pad)
+
+  let (old_s5, old_m5) = stws_measure_cold(sh5, "stws-f5", fn(d : sql::Sql) -> Unit {
+    let rows = stws_ok(store::list_stations(d, kind="overview"))
+    let mut found = ""
+    for r in rows {
+      if r.address.starts_with("ws-00/") { found = r.address; break }
+    }
+    stws_must(found == "ws-00/st-a", "old found ws-00/st-a")
+  })
+  let (old_s200, old_m200) = stws_measure_cold(sh200, "stws-f200", fn(d : sql::Sql) -> Unit {
+    let rows = stws_ok(store::list_stations(d, kind="overview"))
+    let mut found = ""
+    for r in rows {
+      if r.address.starts_with("ws-00/") { found = r.address; break }
+    }
+    stws_must(found == "ws-00/st-a", "old 200 found ws-00/st-a")
+  })
+  let (new_s5, new_m5) = stws_measure_cold(sh5, "stws-f5", fn(d : sql::Sql) -> Unit {
+    stws_must(stws_ok(store::first_workspace_station_address(d, "ws-00", kind="overview")) == Some("ws-00/st-a"), "new 5 found ws-00/st-a")
+  })
+  let (new_s200, new_m200) = stws_measure_cold(sh200, "stws-f200", fn(d : sql::Sql) -> Unit {
+    stws_must(stws_ok(store::first_workspace_station_address(d, "ws-00", kind="overview")) == Some("ws-00/st-a"), "new 200 found ws-00/st-a")
+  })
+  cw_say("WS_SCOPE_FIRST|old_s5=" + old_s5.to_string() + "|old_s200=" + old_s200.to_string() +
+    "|old_m5=" + old_m5.to_string() + "|old_m200=" + old_m200.to_string() +
+    "|new_s5=" + new_s5.to_string() + "|new_s200=" + new_s200.to_string() +
+    "|new_m5=" + new_m5.to_string() + "|new_m200=" + new_m200.to_string())
+  stws_must(old_s200 > old_s5 * 10L && old_m200 > old_m5 * 10L, "old baseline must scale linearly")
+  stws_must(new_s200 <= new_s5 + 20L, "new first_workspace_station_address steps grew: 5=" + new_s5.to_string() + " 200=" + new_s200.to_string())
+  stws_must(new_m200 <= new_m5 + 4L, "new first_workspace_station_address misses grew: 5=" + new_m5.to_string() + " 200=" + new_m200.to_string())
+
+  db5.close()
+  sh5.dispose()
+  sto_cleanup_disk_db(p5)
+  db200.close()
+  sh200.dispose()
+  sto_cleanup_disk_db(p200)
+}
+
+test "project_usage: scoped EQP, parity with full scan, filters, and 5 vs 200 bystanders O(1) vs linear" {
+  let pad = spd_pad_kb(32)
+  let p5 = wci_tmpdir() + "/stws-u5-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let p200 = wci_tmpdir() + "/stws-u200-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let p_only = wci_tmpdir() + "/stws-uo-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let (_rt5, sh5, db5) = stws_build_usage_db(p5, "stws-u5", 5, pad, true)
+  let (_rt200, sh200, db200) = stws_build_usage_db(p200, "stws-u200", 200, pad, true)
+  let (_rto, sho, dbo) = stws_build_usage_db(p_only, "stws-uo", 0, pad, true)
+  let _ = stws_ok(dbo.exec("DELETE FROM station WHERE address NOT LIKE 'ws-00/%'"))
+
+  let plan = stws_eqp(
+    db200,
+    store::sql_station_doc_by_ws_kind(),
+    [base_codec::json_str("ws-00/"), base_codec::json_str("ws-000"), base_codec::json_str("usage")],
+  )
+  cw_say("WS_SCOPE_EQP|op=usage_ws_range|plan=" + plan)
+  stws_must(
+    (plan.contains("INDEX station_kind_address (kind=? AND address>? AND address<?)") ||
+      plan.contains("INDEX station_kind_addr_confirmed (kind=? AND address>? AND address<?)")) &&
+    !plan.contains("SCAN") && !plan.contains("TEMP B-TREE"),
+    "usage range must use (kind, address) index: " + plan,
+  )
+
+  let now_ms = 1798400000000L
+  let got_200 = stws_ok(views::project_usage(db200, "ws-00", [], now_ms, lang="en"))
+  let got_only = stws_ok(views::project_usage(dbo, "ws-00", [], now_ms, lang="en"))
+  stws_must(base_codec::json_stringify(got_200) == base_codec::json_stringify(got_only), "scoped project_usage must match target-only DB field for field")
+
+  // Empty ws_scope aggregates all workspaces (2 target + 200 bystander + 2 prefix traps = 204 rows, 408 calls, $2180.00).
+  // (ws_scope == "" omits the workspace-scoped `account_doc` "usage:" row.)
+  let all_j = stws_ok(views::project_usage(db200, "", [], now_ms, show_all=true, lang="en"))
+  let all_tiles = stws_j_arr(all_j, "tiles")
+  let all_daily = stws_j_arr(all_j, "daily")
+  let all_people = stws_usage_list_items(all_j, "people")
+  stws_must(all_daily.length() == 1 && stws_j_num(all_daily[0], "cost") == 2180.0, "unscoped daily cost must equal 2180.0")
+  stws_must(stws_j_num(all_j, "top") == 2180.0, "unscoped top must equal 2180.0")
+  stws_must(stws_j_str(all_tiles[1], "value") == "408 calls", "unscoped calls tile must equal 408 calls: " + stws_j_str(all_tiles[1], "value"))
+  stws_must(all_people.length() == 204, "unscoped people count must equal 204, got " + all_people.length().to_string())
+  let all_s = base_codec::json_stringify(all_j)
+  stws_must(
+    all_s.contains("\"alice\"") && all_s.contains("\"bob\"") && all_s.contains("\"slashless\"") &&
+    all_s.contains("\"trap\"") && all_s.contains("\"by-199\"") && !all_s.contains("\"doc-user\""),
+    "unscoped project_usage must include all station rows and exclude workspace doc",
+  )
+
+  // allow_station keeps only matching stations inside ws-00.
+  let filtered_j = stws_ok(views::project_usage(db200, "ws-00", [], now_ms, allow_station=Some(fn(a : String) -> Bool { a == "ws-00/st-a" }), lang="en"))
+  let filtered_s = base_codec::json_stringify(filtered_j)
+  stws_must(filtered_s.contains("\"alice\"") && !filtered_s.contains("\"bob\"") && filtered_s.contains("\"doc-user\""), "allow_station filters ws-00 stations while preserving workspace doc: " + filtered_s)
+
+  // include_workspace_doc=false + Some(allow_station) still scopes SQL to ws-00/ and skips account_doc.
+  let seen_addrs : Array[String] = []
+  let combo_j = stws_ok(views::project_usage(
+    db200,
+    "ws-00",
+    [],
+    now_ms,
+    include_workspace_doc=false,
+    allow_station=Some(fn(a : String) -> Bool {
+      seen_addrs.push(a)
+      a == "ws-00/st-a"
+    }),
+    lang="en",
+  ))
+  stws_must(
+    seen_addrs.length() == 2 && seen_addrs[0] == "ws-00/st-a" && seen_addrs[1] == "ws-00/st-b",
+    "allow_station must only see target workspace addresses in order, got " + seen_addrs.join(","),
+  )
+  let combo_tiles = stws_j_arr(combo_j, "tiles")
+  let combo_daily = stws_j_arr(combo_j, "daily")
+  stws_must(combo_daily.length() == 1 && stws_j_num(combo_daily[0], "cost") == 1.5, "combo daily cost must equal 1.5")
+  stws_must(stws_j_str(combo_tiles[1], "value") == "2 calls", "combo calls tile must equal 2 calls")
+  let combo_s = base_codec::json_stringify(combo_j)
+  stws_must(combo_s.contains("\"alice\"") && !combo_s.contains("\"bob\"") && !combo_s.contains("\"doc-user\""), "combo excludes bob and account_doc: " + combo_s)
+
+  // include_workspace_doc=false skips reading station docs when allow_station is None, and omits usage:ws-00.
+  let from_skip = sh200.ran.length()
+  let empty_j = stws_ok(views::project_usage(db200, "ws-00", [], now_ms, include_workspace_doc=false, lang="en"))
+  stws_must(sh200.ran.length() == from_skip, "include_workspace_doc=false with no allow_station reads 0 SQL")
+  stws_must(!base_codec::json_stringify(empty_j).contains("\"alice\"") && !base_codec::json_stringify(empty_j).contains("\"doc-user\""), "empty usage when skipped")
+
+  // Apples-to-apples old baseline: full-table `list_stations(kind="usage")` + prefix filter + `get_account_doc("usage:ws-00")`.
+  let (old_s5, old_m5) = stws_measure_cold(sh5, "stws-u5", fn(d : sql::Sql) -> Unit {
+    let rows = stws_ok(store::list_stations(d, kind="usage"))
+    let mut matched = 0
+    for r in rows {
+      if r.address.starts_with("ws-00/") { matched += 1 }
+    }
+    let doc = stws_ok(store::get_account_doc(d, "usage:ws-00"))
+    stws_must(matched == 2 && doc.is_some(), "old usage matched 2 + doc")
+  })
+  let (old_s200, old_m200) = stws_measure_cold(sh200, "stws-u200", fn(d : sql::Sql) -> Unit {
+    let rows = stws_ok(store::list_stations(d, kind="usage"))
+    let mut matched = 0
+    for r in rows {
+      if r.address.starts_with("ws-00/") { matched += 1 }
+    }
+    let doc = stws_ok(store::get_account_doc(d, "usage:ws-00"))
+    stws_must(matched == 2 && doc.is_some(), "old 200 usage matched 2 + doc")
+  })
+  let (new_s5, new_m5) = stws_measure_cold(sh5, "stws-u5", fn(d : sql::Sql) -> Unit {
+    let _ = stws_ok(views::project_usage(d, "ws-00", [], now_ms, lang="en"))
+  })
+  let (new_s200, new_m200) = stws_measure_cold(sh200, "stws-u200", fn(d : sql::Sql) -> Unit {
+    let _ = stws_ok(views::project_usage(d, "ws-00", [], now_ms, lang="en"))
+  })
+  cw_say("WS_SCOPE_USAGE|old_s5=" + old_s5.to_string() + "|old_s200=" + old_s200.to_string() +
+    "|old_m5=" + old_m5.to_string() + "|old_m200=" + old_m200.to_string() +
+    "|new_s5=" + new_s5.to_string() + "|new_s200=" + new_s200.to_string() +
+    "|new_m5=" + new_m5.to_string() + "|new_m200=" + new_m200.to_string())
+  stws_must(old_s200 > old_s5 * 10L && old_m200 > old_m5 * 10L, "old usage baseline must scale linearly")
+  stws_must(new_s200 <= new_s5 + 40L, "new project_usage steps grew: 5=" + new_s5.to_string() + " 200=" + new_s200.to_string())
+  stws_must(new_m200 <= new_m5 + 8L, "new project_usage misses grew: 5=" + new_m5.to_string() + " 200=" + new_m200.to_string())
+
+  db5.close()
+  sh5.dispose()
+  sto_cleanup_disk_db(p5)
+  db200.close()
+  sh200.dispose()
+  sto_cleanup_disk_db(p200)
+  dbo.close()
+  sho.dispose()
+  sto_cleanup_disk_db(p_only)
+}
+
+test "maint_chat_index: cross-table same-name indexes on non-target tables are never dropped" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("stws-maint-guard")
+  let db = stws_ok(store::open_account_db(sh.sh, "stws-maint-guard")).db
+  let _ = stws_ok(store::ensure_chat_tag(db))
+  let _ = stws_ok(db.exec("CREATE TABLE other_tbl (a TEXT, b TEXT)"))
+  let _ = stws_ok(db.exec("DROP INDEX IF EXISTS chat_marks"))
+  let _ = stws_ok(db.exec("CREATE INDEX chat_marks ON chat (station, archived, id, tone, asks) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1)"))
+  let _ = stws_ok(db.exec("DROP INDEX IF EXISTS chat_marked"))
+  let _ = stws_ok(db.exec("CREATE INDEX chat_marked ON other_tbl (a)"))
+  let _ = stws_ok(db.exec("DROP INDEX IF EXISTS chat_session"))
+  let _ = stws_ok(db.exec("CREATE INDEX chat_session ON chat (station, session, archived, id)"))
+  let _ = stws_ok(db.exec("DROP INDEX IF EXISTS chat_session_order"))
+  let _ = stws_ok(db.exec("CREATE INDEX chat_session_order ON other_tbl (a)"))
+  let _ = stws_ok(db.exec("DROP INDEX IF EXISTS chat_at_work"))
+  let _ = stws_ok(db.exec("DROP INDEX IF EXISTS chat_listed"))
+  let _ = stws_ok(db.exec("CREATE INDEX chat_listed ON other_tbl (a)"))
+  db.verified_tables.set("chat_counts", true)
+
+  stws_must(store::maint_chat_index(db, None, "chat_marks") is store::MaintStepped::More(false), "chat_marks upgraded")
+  stws_must(stws_index_tbl(db, "chat_marked") == Some("other_tbl"), "non-chat chat_marked must survive maint_chat_index(chat_marks)")
+  stws_must(stws_index_sql(db, "chat_marks").contains("coalesce(led, 0) = 0"), "chat_marks itself upgraded")
+
+  stws_must(store::maint_chat_index(db, None, "chat_session") is store::MaintStepped::More(false), "chat_session upgraded")
+  stws_must(stws_index_tbl(db, "chat_session_order") == Some("other_tbl"), "non-chat chat_session_order must survive maint_chat_index(chat_session)")
+  stws_must(stws_index_sql(db, "chat_session").contains("ord, id"), "chat_session itself upgraded")
+
+  stws_must(store::maint_chat_index(db, None, "chat_at_work") is store::MaintStepped::More(false), "chat_at_work created")
+  stws_must(stws_index_tbl(db, "chat_listed") == Some("other_tbl"), "non-chat chat_listed must survive maint_chat_index(chat_at_work)")
+  stws_must(stws_index_tbl(db, "chat_at_work") == Some("chat"), "chat_at_work created on chat")
+
+  // Positive control: chat_tag_archive on chat_tag still upgrades properly.
+  let _ = stws_ok(db.exec("DROP INDEX IF EXISTS chat_tag_archive"))
+  let _ = stws_ok(db.exec("CREATE INDEX chat_tag_archive ON chat_tag (station, archived, tag, ord, id) WHERE archived = 1"))
+  stws_must(store::maint_chat_index(db, None, "chat_tag_archive") is store::MaintStepped::More(false), "chat_tag_archive upgraded")
+  stws_must(stws_index_tbl(db, "chat_tag_archive") == Some("chat_tag") && stws_index_sql(db, "chat_tag_archive").contains("archived_mark"), "chat_tag_archive on chat_tag upgraded")
+
+  // Positive control: redundant chat_marked on chat itself IS retired.
+  let _ = stws_ok(db.exec("DROP INDEX chat_marked"))
+  let _ = stws_ok(db.exec("CREATE INDEX chat_marked ON chat (station) WHERE archived = 0 AND (tone IS NOT NULL OR asks = 1)"))
+  stws_must(store::maint_chat_index(db, None, "chat_marks") is store::MaintStepped::More(false), "chat_marks re-run")
+  stws_must(stws_index_tbl(db, "chat_marked").is_none(), "chat's own chat_marked retired")
+
+  db.close()
+  sh.dispose()
+
+  // Non-chat_tag table holding chat_tag_archive must fail maint_chat_index (never mark built) and survive.
+  let rt2 = effect::Runtime::new()
+  let sh2 = sqlite_shell::SqliteShell::new(rt2)
+  sh2.seed_empty_account("stws-maint-guard-tag")
+  let db2 = stws_ok(store::open_account_db(sh2.sh, "stws-maint-guard-tag")).db
+  let _ = stws_ok(store::ensure_chat_tag(db2))
+  let _ = stws_ok(db2.exec("CREATE TABLE other_tbl (a TEXT)"))
+  let _ = stws_ok(db2.exec("DROP INDEX IF EXISTS chat_tag_archive"))
+  let _ = stws_ok(db2.exec("CREATE INDEX chat_tag_archive ON other_tbl (a)"))
+  db2.indexes_later.set("chat_tag_archive", true)
+  stws_must(store::maint_chat_index(db2, None, "chat_tag_archive") is store::MaintStepped::Failed("other"), "chat_tag_archive conflict must return Failed")
+  stws_must(stws_index_tbl(db2, "chat_tag_archive") == Some("other_tbl"), "other_tbl chat_tag_archive preserved")
+  stws_must(db2.indexes_later.contains("chat_tag_archive"), "chat_tag_archive stays deferred in indexes_later")
+  db2.close()
+  sh2.dispose()
+}
+
+test "replace_chat_index_with: primary name conflict (exact + case-insensitive) protects both tables across all 3 paths and unregistered ON table" {
+  let cases = ["chat_session", "ChAt_Session"]
+  for conflict_name in cases {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let name = "stws-pri-" + conflict_name
+    sh.seed_empty_account(name)
+    let db = stws_ok(store::open_account_db(sh.sh, name)).db
+    let _ = stws_ok(store::ensure_chat_tag(db))
+    let _ = stws_ok(db.exec("CREATE TABLE other_tbl (a TEXT)"))
+    let _ = stws_ok(db.exec("DROP INDEX IF EXISTS chat_session"))
+    let _ = stws_ok(db.exec("CREATE INDEX " + conflict_name + " ON other_tbl (a)"))
+    let _ = stws_ok(db.exec("DROP INDEX IF EXISTS chat_session_order"))
+    let _ = stws_ok(db.exec("CREATE INDEX chat_session_order ON chat (station, session, archived, ord, id)"))
+    let _ = stws_ok(db.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}')"))
+    db.indexes_later.set("chat_session", true)
+    db.verified_tables.set("chat_counts", true)
+
+    // Path 1: maint_chat_index refuses conflict without touching either index or clearing indexes_later.
+    stws_must(store::maint_chat_index(db, None, "chat_session") is store::MaintStepped::Failed("other"), "maint conflict fails: " + conflict_name)
+    stws_must(stws_index_tbl(db, conflict_name) == Some("other_tbl"), "other_tbl index survived maint: " + conflict_name)
+    stws_must(stws_index_tbl(db, "chat_session_order") == Some("chat"), "chat_session_order survived maint: " + conflict_name)
+    stws_must(db.indexes_later.contains("chat_session"), "chat_session remains in indexes_later after maint")
+    stws_must(!db.verified_tables.contains("chat_session"), "chat_session not marked verified after maint")
+    let rows1 = stws_ok(store::get_chats_by_sessions(db, [("st-a", "sess-1")]))
+    stws_must(rows1.length() == 1 && (match rows1.get("st-a\u{1}sess-1") { Some(r) => r.id == "c-1"; None => false }), "get_chats_by_sessions reads 1 row after maint conflict")
+
+    // Path 2: ensure_chat_later_step refuses conflict without clearing indexes_later or dropping chat_session_order.
+    let slot = stws_index_slot("chat_session")
+    stws_must(store::ensure_chat_later_step(db, slot) is Some((s, false)) && s == slot + 1, "later step returns next slot")
+    stws_must(stws_index_tbl(db, conflict_name) == Some("other_tbl"), "other_tbl index survived later step: " + conflict_name)
+    stws_must(stws_index_tbl(db, "chat_session_order") == Some("chat"), "chat_session_order survived later step: " + conflict_name)
+    stws_must(db.indexes_later.contains("chat_session"), "chat_session remains in indexes_later after later step")
+    stws_must(!db.verified_tables.contains("chat_session"), "chat_session not marked verified after later step")
+    let rows2 = stws_ok(store::get_chats_by_sessions(db, [("st-a", "sess-1")]))
+    stws_must(rows2.length() == 1 && (match rows2.get("st-a\u{1}sess-1") { Some(r) => r.id == "c-1"; None => false }), "get_chats_by_sessions reads 1 row after later step conflict")
+
+    // Recovery: removing the conflicting index allows maint_chat_index to rebuild chat_session and retire chat_session_order.
+    let _ = stws_ok(db.exec("DROP INDEX " + conflict_name))
+    stws_must(store::maint_chat_index(db, None, "chat_session") is store::MaintStepped::More(false), "maint succeeds after conflict removed")
+    stws_must(stws_index_tbl(db, "chat_session") == Some("chat"), "chat_session built on chat")
+    stws_must(stws_index_tbl(db, "chat_session_order").is_none(), "chat_session_order retired after rebuild")
+    stws_must(!db.indexes_later.contains("chat_session"), "chat_session cleared from indexes_later after rebuild")
+    let rows3 = stws_ok(store::get_chats_by_sessions(db, [("st-a", "sess-1")]))
+    stws_must(rows3.length() == 1 && (match rows3.get("st-a\u{1}sess-1") { Some(r) => r.id == "c-1"; None => false }), "get_chats_by_sessions reads 1 row after rebuild")
+
+    db.close()
+    sh.dispose()
+  }
+
+  // Path 3: empty `chat` table reopen via ensure_chat_indexes_later keeps open succeeding and defers chat_session.
+  let rt_e = effect::Runtime::new()
+  let sh_e = sqlite_shell::SqliteShell::new(rt_e)
+  sh_e.seed_empty_account("stws-pri-empty-chat")
+  let db_e = stws_ok(store::open_account_db(sh_e.sh, "stws-pri-empty-chat")).db
+  let _ = stws_ok(store::ensure_chat_tag(db_e))
+  let _ = stws_ok(db_e.exec("CREATE TABLE other_tbl (a TEXT)"))
+  let _ = stws_ok(db_e.exec("DROP INDEX IF EXISTS chat_session"))
+  let _ = stws_ok(db_e.exec("CREATE INDEX ChAt_Session ON other_tbl (a)"))
+  let _ = stws_ok(db_e.exec("DROP INDEX IF EXISTS chat_session_order"))
+  let _ = stws_ok(db_e.exec("CREATE INDEX chat_session_order ON chat (station, session, archived, ord, id)"))
+  let _ = stws_ok(store::ensure_chat_indexes_later(db_e, fn(n : String) -> Bool { n == "chat_session" }))
+  stws_must(stws_index_tbl(db_e, "ChAt_Session") == Some("other_tbl"), "empty reopen preserves other_tbl ChAt_Session")
+  stws_must(stws_index_tbl(db_e, "chat_session_order") == Some("chat"), "empty reopen preserves chat_session_order")
+  stws_must(db_e.indexes_later.contains("chat_session"), "empty reopen defers chat_session in indexes_later")
+  let _ = stws_ok(db_e.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}')"))
+  let rows_e = stws_ok(store::get_chats_by_sessions(db_e, [("st-a", "sess-1")]))
+  stws_must(rows_e.length() == 1 && (match rows_e.get("st-a\u{1}sess-1") { Some(r) => r.id == "c-1"; None => false }), "get_chats_by_sessions succeeds after empty reopen conflict")
+  db_e.close()
+  sh_e.dispose()
+
+  // Empty `chat_agent` table reopen with `chat_agent_row` owned by other_tbl: chat_gpus_session_keys falls back cleanly.
+  let rt_a = effect::Runtime::new()
+  let sh_a = sqlite_shell::SqliteShell::new(rt_a)
+  sh_a.seed_empty_account("stws-pri-empty-agent")
+  let db_a = stws_ok(store::open_account_db(sh_a.sh, "stws-pri-empty-agent")).db
+  let _ = stws_ok(store::ensure_chat_tag(db_a))
+  let _ = stws_ok(db_a.exec("CREATE TABLE other_tbl (a TEXT)"))
+  let _ = stws_ok(db_a.exec("DROP INDEX IF EXISTS chat_agent_row"))
+  let _ = stws_ok(db_a.exec("CREATE INDEX chat_agent_row ON other_tbl (a)"))
+  let _ = stws_ok(store::ensure_chat_indexes_later(db_a, fn(n : String) -> Bool { n == "chat_agent_row" }))
+  stws_must(stws_index_tbl(db_a, "chat_agent_row") == Some("other_tbl"), "empty agent reopen preserves other_tbl chat_agent_row")
+  stws_must(db_a.indexes_later.contains("chat_agent_row"), "empty agent reopen defers chat_agent_row")
+  let _ = stws_ok(db_a.exec("INSERT INTO chat(station,archived,id,ord,session,thread,json) VALUES ('st-a',0,'c-1',1,'sess-1',1,'{}')"))
+  let _ = stws_ok(db_a.exec("INSERT INTO chat_agent VALUES ('st-a','agent-1',0,'c-1')"))
+  let keys_opt = stws_ok(store::chat_gpus_session_keys(db_a, "st-a", None, Some("sess-1")))
+  let keys = match keys_opt { Some(k) => k; None => panic("expected session keys") }
+  stws_must(keys.contains("c-1") && keys.contains("sess-1") && keys.contains("agent-1"), "chat_gpus_session_keys succeeds without no such index")
+
+  // P2-4: unregistered index target table is parsed from `ON <table>` in `stmt`.
+  let unreg_stmt = "CREATE INDEX IF NOT EXISTS unreg_tbl_idx ON \"other_tbl\" (a)"
+  let _ = stws_ok(db_a.exec("CREATE INDEX unreg_tbl_idx ON chat (id)"))
+  let unreg_err = store::replace_chat_index_with(db_a, fn(q : String) -> sql::SqlResult[Unit] { db_a.exec(q) }, "unreg_tbl_idx", unreg_stmt)
+  stws_must(unreg_err is sql::SqlResult::Err(_), "unregistered index owned by chat must refuse rebuild on other_tbl")
+  stws_must(stws_index_tbl(db_a, "unreg_tbl_idx") == Some("chat"), "chat's unreg_tbl_idx preserved")
+  let _ = stws_ok(db_a.exec("DROP INDEX unreg_tbl_idx"))
+  let _ = stws_ok(db_a.exec("CREATE INDEX unreg_tbl_idx ON other_tbl (a)"))
+  let _ = stws_ok(store::replace_chat_index_with(db_a, fn(q : String) -> sql::SqlResult[Unit] { db_a.exec(q) }, "unreg_tbl_idx", unreg_stmt))
+  stws_must(stws_index_tbl(db_a, "unreg_tbl_idx") == Some("other_tbl"), "unregistered index rebuilt on its parsed target table")
+
+  db_a.close()
+  sh_a.dispose()
+}

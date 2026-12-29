@@ -3,10 +3,14 @@ import { nowSeconds } from "../auth";
 import { MESH_RELAY_TABLES } from "../mesh-relay-registry";
 import { RELAY_TABLES } from "../relay-registry";
 import type { DirectoryDb } from "./db";
+import { indexesLeft, type LateIndex } from "./indexes";
 import { feedbackChatWorkspace } from "./types";
 
-/** Sets up Durable Object SQLite tables and forward-only column migrations. */
-export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): void {
+/**
+ * Sets up Durable Object SQLite tables and forward-only column migrations, as the object starts: every call waits for it.
+ * Answers the indexes left to make after it (indexes.ts), where a new one on a table that has rows goes too.
+ */
+export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): LateIndex[] {
   db.ctx.storage.sql.exec(`
       CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER);
       CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
@@ -40,8 +44,11 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE TABLE IF NOT EXISTS activity_push (sub TEXT NOT NULL, sid TEXT NOT NULL, workspace TEXT NOT NULL, expires INTEGER NOT NULL, token TEXT UNIQUE, snapshot TEXT NOT NULL, PRIMARY KEY (sub, sid));
       CREATE INDEX IF NOT EXISTS activity_push_workspace ON activity_push (workspace, expires);
       CREATE INDEX IF NOT EXISTS activity_push_expiry ON activity_push (expires);
-      CREATE TRIGGER IF NOT EXISTS activity_push_left AFTER DELETE ON members BEGIN
-        DELETE FROM activity_push WHERE workspace = OLD.workspace AND sub = OLD.sub;
+      -- (made again at each start, so a trigger's condition is always this code's; +workspace: along the account's own
+      -- rows, its few devices', never the workspace's index, everyone's in it)
+      DROP TRIGGER IF EXISTS activity_push_left;
+      CREATE TRIGGER activity_push_left AFTER DELETE ON members BEGIN
+        DELETE FROM activity_push WHERE +workspace = OLD.workspace AND sub = OLD.sub;
       END;
       CREATE TABLE IF NOT EXISTS feedback (id TEXT PRIMARY KEY, number INTEGER NOT NULL UNIQUE, key TEXT NOT NULL, channel TEXT NOT NULL, sender TEXT NOT NULL, station TEXT, workspace TEXT, account TEXT, title TEXT NOT NULL, body TEXT NOT NULL, area TEXT NOT NULL, reporter TEXT NOT NULL DEFAULT '', context TEXT, logs TEXT, status TEXT NOT NULL DEFAULT 'new', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS feedback_by_key ON feedback (sender, key);
@@ -285,6 +292,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     CREATE INDEX IF NOT EXISTS stations_by_version ON stations (version, id) WHERE version IS NOT NULL;
     CREATE INDEX IF NOT EXISTS invitations_by_expires ON invitations (expires_at);
   `);
+  const left = indexesLeft(db);
   // When a workspace's machine (a whole station or a rig) was last seen, kept on the workspace so its list by activity
   // is read along an index (admin-pages.ts workspacesByActive): NULL not known (worked out as next read:
   // workspaceLatestSeen), 0 none seen, else the latest. A machine seen later raises it in place; anything that may lower
@@ -321,6 +329,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   emailLowers(db);
   workspaceLatestSeen(db);
   initEnterprise?.(db);
+  return left;
 }
 
 /**

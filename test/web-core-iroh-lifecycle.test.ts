@@ -145,6 +145,7 @@ function makeHarness(onFrame?: (id: bigint, text: string, bytes?: Uint8Array) =>
     insertRelay: async () => {},
     removeRelay: async () => {},
     networkChange: async () => {},
+    noteWake() {},
     meshConfigure: async () => ({}),
     meshUseLeaf: async () => {},
     meshDetachLeaf: async () => {},
