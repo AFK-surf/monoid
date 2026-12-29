@@ -202,6 +202,15 @@ test "inline agy: writes entries.agy_text, keeps text empty, and records mention
     None => panic("expected truncated multibyte text")
   }
 
+  debug_assert(
+    infer_msg_text(base_codec::json_obj([("text", base_codec::json_str("")), ("agyText", base_codec::json_str("title from agy"))])) == "title from agy",
+    "infer_msg_text falls back to agyText",
+  )
+  debug_assert(
+    infer_msg_text(base_codec::json_obj([("text", base_codec::json_str("plain")), ("agyText", base_codec::json_str("ignored"))])) == "plain",
+    "infer_msg_text prefers text",
+  )
+
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

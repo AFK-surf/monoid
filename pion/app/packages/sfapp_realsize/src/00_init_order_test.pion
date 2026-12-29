@@ -827,7 +827,8 @@ let real_size_known : collections::OrderedMap[String, (Int, Int, Int)] = collect
   "wide settings-experimental", (561, 436, 69)), (// Budget-raise: Classic Mode renders 2-col live preview cards above the fold on wide.
   // Budget-raise: Settings sidebar now includes the Skydive row on desktop (settings_list.pion)
   "wide settings-classic", (618, 483, 59)), ("wide settings-me", (563, 415, 54)), ("wide settings-me-reading", (590, 433, 58)), (// Budget-raise: the Workspace page's 全员功能 has Telegram's switch too, a row more.
-  "wide settings-workspace", (598, 445, 58)), ("wide settings-security", (558, 414, 45)), (// Raised 2026-12-12: removing multi-root elsewhere banner frees top height on wide vault screens so more vault card nodes fit above the fold (769, 566, 93) -> (807, 596, 107).
+  // Lowered: agyFileInput moved out of Workspace settings into the model picker.
+  "wide settings-workspace", (562, 418, 51)), ("wide settings-security", (558, 414, 45)), (// Raised 2026-12-12: removing multi-root elsewhere banner frees top height on wide vault screens so more vault card nodes fit above the fold (769, 566, 93) -> (807, 596, 107).
   // Lowered: shared workspace vault blocks (requests/discover/create) moved to Route::WsVault.
   "wide settings-vault", (567, 407, 57)), ("wide settings-vault-items", (716, 536, 63)), ("wide settings-vault-grants", (608, 434, 68)), (// Budget-raise: Settings sidebar now includes the General row (settings_list.pion)
   "wide settings-vault-item", (423, 326, 33)), ("wide settings-stations", (749, 543, 67)), ("wide settings-stations-unprotected", (749, 543, 67)), ("wide settings-station", (726, 543, 90)), ("wide settings-station-unprotected", (726, 543, 90)), ("wide settings-station-unprotected-blocked", (726, 543, 90)), ("wide settings-station-offline", (726, 543, 90)), ("wide settings-station-env", (690, 468, 60)), (// Budget-raise: Settings sidebar now includes the General row (settings_list.pion)
@@ -852,7 +853,8 @@ let real_size_known : collections::OrderedMap[String, (Int, Int, Int)] = collect
   // (sfapp's signed_in_prompts), in the frame the screen opens in, not by the old view over the pages a frame after it:
   // its nodes made, laid out and measured in that frame's count, nothing more shown)
   "wide settings-lock-prompt", (641, 470, 67)), ("wide settings-lock-prompt-role", (643, 472, 68)), (// Budget-raise: the Workspace page's 全员功能 has Telegram's switch too, a row more under this sheet.
-  "wide settings-add-people", (725, 540, 76)), (// Budget-raise: compact 10-column desktop icon grid shows more icons above the fold (998, 747, 103) -> (1140, 900, 104).
+  // Lowered: agyFileInput moved out of Workspace settings under this sheet.
+  "wide settings-add-people", (688, 513, 68)), (// Budget-raise: compact 10-column desktop icon grid shows more icons above the fold (998, 747, 103) -> (1140, 900, 104).
   // Budget-raise: the Workspace page's 全员功能 has Telegram's switch too, a row more under this picker.
   "wide settings-workspace-mark", (907, 731, 59)), (// (2026-11-25: V8 font settings opens unified curated+local popover on settings-local-fonts; laid drops 800 -> 704)
   // Budget-raise: Settings sidebar QCC row + desktop Rail QCC button pushed made 786->865 (just past 10% tolerance 864.6).
