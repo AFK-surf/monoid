@@ -772,6 +772,26 @@ pub fn hub_inbox_prune_stale_pending(
   })
 }
 
+/// Deletes the pending rows of `gone` (`(seq, workspace_id)`), messages the Hub no longer has. By their exact seq, never
+/// by `msg_id`: the same message may wait under another seq the Hub still has. No receipt is written: none was applied,
+/// so one sent again under the same `msg_id` must still be handled.
+pub fn hub_inbox_drop_pending(
+  db : sql_db::Db,
+  hub_id : String,
+  station_id : String,
+  gone : Array[(Int64, String)],
+) -> Result[Unit, sql_db::SqlError] {
+  with_write_tx(db, "hub_inbox_drop_pending", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for one in gone {
+      let _ = t.run(
+        "DELETE FROM hub_inbox_pending WHERE hub_id = ?1 AND station_id = ?2 AND workspace_id = ?3 AND seq = ?4",
+        [base_codec::json_str(hub_id), base_codec::json_str(station_id), base_codec::json_str(one.1), sql_db::int64_to_json(one.0)],
+      )?
+    }
+    Ok(())
+  })
+}
+
 /// Loads all unresolved pending sequence numbers for `(hub_id, station_id)`.
 pub fn hub_inbox_load_pending_seqs(
   db : sql_db::Db,

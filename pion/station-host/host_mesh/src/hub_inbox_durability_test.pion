@@ -231,20 +231,20 @@ test "durable inbox: 7/10/12 out-of-order completion and transient failure never
   hid_must(hid_receipt_outcome(biz, station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "m10" }) == "", "no receipt written for transient 10")
   hid_must(hid_max_acked_in_outbox(p) == 0L, "no inbox.ack past 7 after transient failure")
 
-  // Reconnect with a fresh Plane attached to the same SQLite DB; replay 12 BEFORE 10.
+  // Reconnect with a fresh Plane attached to the same SQLite DB; the Hub replays 10, then 12.
   p.hub.inbox_store.close()
   let (p2, q2) = hid_make_plane(st, ws, hub_id, db_path, dir)
   p2.hub_peer_welcome(200L)
   let _ = hp_drain_outbox(p2)
   hid_must(p2.hub.machine.inbox.acked == 7L, "reloaded durable cursor is 7")
-  p2.hub_peer_frame(hid_event_frame(ws, 12L, "m12", "twelve"), 201L, 200L)
+  p2.hub_peer_frame(hid_event_frame(ws, 10L, "m10", "ten"), 201L, 200L)
+  let r10_re = match q2.try_take() { Some(r) => r; None => panic("replayed 10 must dispatch") }
+  p2.hub_peer_frame(hid_event_frame(ws, 12L, "m12", "twelve"), 202L, 200L)
   hid_must(q2.try_take().is_none(), "replayed 12 skipped via SQLite receipt")
   hid_must(p2.hub.machine.inbox.acked == 7L, "replayed 12 must NOT skip pending 10")
   hid_must(hid_max_acked_in_outbox(p2) == 0L, "no inbox.ack for 12 while 10 pending")
 
-  // Replay 10 -> succeeds -> commits biz row once -> advances ACK to 12.
-  p2.hub_peer_frame(hid_event_frame(ws, 10L, "m10", "ten"), 202L, 200L)
-  let r10_re = match q2.try_take() { Some(r) => r; None => panic("replayed 10 must dispatch") }
+  // 10 succeeds -> commits biz row once -> advances ACK to 12.
   let k10 = station_store::HubInboxScope::{ hub_id, station_id: st, workspace_id: ws, seq: 10L, msg_id: "m10" }
   hid_must(hid_apply_biz(biz, k10, "ten", 202000L) is Ok(Applied), "apply 10")
   p2.answered(r10_re.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
@@ -488,14 +488,14 @@ test "durable inbox: hub pod restart/failover keeps receipts, pending, and curso
   hid_must(p2.hub.hub_effective_id() == hub_url, "pod B still keys by canonical cfg.url")
   hid_must(p2.hub.machine.inbox.acked == 7L, "pod B restores durable cursor=7")
 
-  // Replaying 12 before 10 must deduplicate and remain blocked behind pending 10.
-  p2.hub_peer_frame(hid_event_frame(ws, 12L, "pod-m12", "twelve"), 201L, 200L)
+  // Replayed 12 must deduplicate and remain blocked behind 10, replayed before it and not yet handled.
+  p2.hub_peer_frame(hid_event_frame(ws, 10L, "pod-m10", "ten"), 201L, 200L)
+  let r10_re = match q2.try_take() { Some(r) => r; None => panic("pod B must replay 10") }
+  p2.hub_peer_frame(hid_event_frame(ws, 12L, "pod-m12", "twelve"), 202L, 200L)
   hid_must(q2.try_take().is_none(), "pod B skips already-applied 12")
   hid_must(p2.hub.machine.inbox.acked == 7L, "pod B does not skip pending 10")
 
-  // Replaying 10 succeeds -> advances cumulative ACK to 12.
-  p2.hub_peer_frame(hid_event_frame(ws, 10L, "pod-m10", "ten"), 202L, 200L)
-  let r10_re = match q2.try_take() { Some(r) => r; None => panic("pod B must replay 10") }
+  // 10 succeeds -> advances cumulative ACK to 12.
   let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "pod-m10" }
   hid_must(hid_apply_biz(biz, k10, "ten", 202000L) is Ok(Applied), "apply 10 on pod B")
   p2.answered(r10_re.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
@@ -653,15 +653,15 @@ test "durable inbox: in-flight pending barrier survives crash when later seq com
   let _ = hp_drain_outbox(p2)
   hid_must(p2.hub.machine.inbox.acked == 7L, "restarted cursor=7")
 
-  // Replay 12 BEFORE 10: must NOT jump past in-flight 10!
-  p2.hub_peer_frame(hid_event_frame(ws, 12L, "if-m12", "twelve"), 201L, 200L)
+  // Replay 10, in flight again, then 12: must NOT jump past in-flight 10!
+  p2.hub_peer_frame(hid_event_frame(ws, 10L, "if-m10", "ten"), 201L, 200L)
+  let r10_re = match q2.try_take() { Some(r) => r; None => panic("replayed 10 must dispatch") }
+  p2.hub_peer_frame(hid_event_frame(ws, 12L, "if-m12", "twelve"), 202L, 200L)
   hid_must(q2.try_take().is_none(), "replayed 12 skipped via receipt")
   hid_must(p2.hub.machine.inbox.acked == 7L, "replayed 12 must NOT skip crashed in-flight 10")
   hid_must(hid_max_acked_in_outbox(p2) == 0L, "no inbox.ack past 7")
 
-  // Replay 10 -> succeeds -> advances ACK to 12.
-  p2.hub_peer_frame(hid_event_frame(ws, 10L, "if-m10", "ten"), 202L, 200L)
-  let r10_re = match q2.try_take() { Some(r) => r; None => panic("replayed 10 must dispatch") }
+  // 10 succeeds -> advances ACK to 12.
   let k10 = station_store::HubInboxScope::{ hub_id: hub_url, station_id: st, workspace_id: ws, seq: 10L, msg_id: "if-m10" }
   hid_must(hid_apply_biz(biz, k10, "ten", 202000L) is Ok(Applied), "apply 10")
   p2.answered(r10_re.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
@@ -1148,14 +1148,14 @@ test "durable inbox Contract 2a: unpersisted seq 10 flushed on reconnect blocks 
   }
   hid_must(pending_10 == 1, "seq 10 persisted in hub_inbox_pending")
 
-  // Replay receipted seq 12 BEFORE seq 10 -> ACK MUST stay 7!
-  p.hub_peer_frame(hid_event_frame(ws, 12L, "m-c2a-12", "s12"), 106L, 105L)
+  // Replay seq 10, then receipted seq 12 while 10 is not handled yet -> ACK MUST stay 7!
+  p.hub_peer_frame(hid_event_frame(ws, 10L, "m-c2a-10", "s10"), 106L, 105L)
+  let r10 = match q.try_take() { Some(r) => r; None => panic("missing seq 10 replay") }
+  p.hub_peer_frame(hid_event_frame(ws, 12L, "m-c2a-12", "s12"), 107L, 106L)
   hid_must(p.hub.machine.inbox.acked == 7L, "receipted seq 12 MUST NOT advance ACK past unpersisted-then-flushed seq 10")
   hid_must(hid_max_acked_in_outbox(p) <= 7L, "wire ACK stayed <= 7")
 
-  // Now replay seq 10 and complete -> ACK advances to 12!
-  p.hub_peer_frame(hid_event_frame(ws, 10L, "m-c2a-10", "s10"), 107L, 106L)
-  let r10 = match q.try_take() { Some(r) => r; None => panic("missing seq 10 replay") }
+  // Now seq 10 completes -> ACK advances to 12!
   p.answered(r10.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
   hid_must(p.hub.machine.inbox.acked == 12L, "ACK advances to 12 once seq 10 completes")
   hid_must(hid_max_acked_in_outbox(p) == 12L, "wire ACK emitted 12")
