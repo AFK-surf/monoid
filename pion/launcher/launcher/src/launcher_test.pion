@@ -1217,3 +1217,63 @@ test "watch_mesh without a front enforces guards, exponential backoff, cap, stab
   debug_assert(unsafe { rotation_rmdir(mesh_dir.as_cstr()) } == 0, "rmdir mesh")
   debug_assert(unsafe { rotation_rmdir(base.as_cstr()) } == 0, "rmdir base")
 }
+
+test "cleared_stopped removes only a regular stopped file once taken past stable" (w : World) {
+  let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/pion-launcher-stopped-" + unsafe { pid() }.to_string()
+  let stopped = base + "/stopped"
+  let target = base + "/target"
+  debug_assert(fs_mkdir_p(w, base), "mkdir base")
+  let f = fixture()
+  let cfg = Config::{ ..f.c, data : base, run : base + "/" }
+  let tm = Times::{ ..f.times, stable : 60000L }
+  let rm_reg = fn(p : String) -> Unit { let _ = unsafe { remove_regular_file(p.as_cstr()) } }
+
+  // Regular file: ignored until taken, not ending, not stopping, and past ready + stable; cleared once.
+  debug_assert(put(stopped, ""), "create stopped file")
+  let s = initial(cfg, f.ports, tm, "", never)
+  let a = child(42, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a.ready = 1000L
+  s.current = a
+  debug_assert(!clear_stopped_with(s, 61000L, rm_reg) && !s.cleared_stopped && fs_exists(w, stopped), "untaken must not clear")
+  a.taken = true
+  debug_assert(!clear_stopped_with(s, 60999L, rm_reg) && !s.cleared_stopped && fs_exists(w, stopped), "before stable must not clear")
+  a.ending = true
+  debug_assert(!clear_stopped_with(s, 61000L, rm_reg) && !s.cleared_stopped && fs_exists(w, stopped), "ending must not clear")
+  a.ending = false
+  s.stopping = true
+  debug_assert(!clear_stopped_with(s, 61000L, rm_reg) && !s.cleared_stopped && fs_exists(w, stopped), "stopping must not clear")
+  s.stopping = false
+  debug_assert(clear_stopped_with(s, 61000L, rm_reg) && s.cleared_stopped && !fs_exists(w, stopped), "stable removes regular stopped")
+  // Recreated after stable (e.g. next desktop stop): never cleared again by this launcher instance.
+  debug_assert(put(stopped, ""), "recreate stopped file")
+  debug_assert(!clear_stopped_with(s, 99000L, rm_reg) && fs_exists(w, stopped), "cleared_stopped runs at most once")
+  forget(stopped)
+
+  // Directory named stopped: left untouched.
+  debug_assert(fs_mkdir_p(w, stopped), "mkdir stopped dir")
+  let s_dir = initial(cfg, f.ports, tm, "", never)
+  let a_dir = child(43, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  a_dir.ready = 1000L
+  a_dir.taken = true
+  s_dir.current = a_dir
+  debug_assert(clear_stopped_with(s_dir, 61000L, rm_reg) && s_dir.cleared_stopped, "dir attempt flips flag")
+  debug_assert(unsafe { rotation_rmdir(stopped.as_cstr()) } == 0, "directory stopped stayed intact")
+
+  // Symlink named stopped: neither link nor target removed.
+  if !win {
+    debug_assert(put(target, "keep"), "create target")
+    let (ln_rc, _) = probe(["/bin/ln", "-s", target, stopped], 5000, false)
+    debug_assert(ln_rc == 0, "create stopped symlink")
+    let s_lnk = initial(cfg, f.ports, tm, "", never)
+    let a_lnk = child(44, -1, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+    a_lnk.ready = 1000L
+    a_lnk.taken = true
+    s_lnk.current = a_lnk
+    debug_assert(clear_stopped_with(s_lnk, 61000L, rm_reg) && s_lnk.cleared_stopped, "symlink attempt flips flag")
+    debug_assert(fs_exists(w, stopped) && read(w, target) == "keep", "symlink and target stayed intact")
+    forget(stopped)
+    forget(target)
+  }
+
+  debug_assert(unsafe { rotation_rmdir(base.as_cstr()) } == 0, "rmdir base")
+}

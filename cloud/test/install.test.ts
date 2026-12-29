@@ -1420,3 +1420,45 @@ test("prune_node removes only legacy v[0-9]* runtime dirs and always preserves n
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("manual install removes regular non-symlink stopped sentinel while background run_id preserves it", () => {
+  const script = installScript("https://ember.test", "stable", "en");
+  const block = /rm -f "\$data\/uninstalled"\n(if \[ -z "\$run_id" \][\s\S]*?\nfi)/.exec(script)?.[1];
+  assert.ok(block, "stopped cleanup block found");
+  const root = mkdtempSync(join(tmpdir(), "install-stopped-"));
+  const decoy = join(root, "decoy");
+  mkdirSync(decoy, { recursive: true });
+  writeFileSync(join(decoy, "stopped"), "decoy");
+  try {
+    const runCase = (name: string, runId: string, setup: (data: string) => void) => {
+      const data = join(root, name);
+      mkdirSync(data, { recursive: true });
+      setup(data);
+      const res = spawnSync("/bin/sh", ["-c", `set -eu\ndata='${data}'\nrun_id='${runId}'\n${block}\n`], {
+        env: { HOME: root, PATH: "/usr/bin:/bin", STILLFAIL_DATA: decoy } as unknown as NodeJS.ProcessEnv,
+        encoding: "utf8",
+      });
+      assert.equal(res.status, 0, `${name}: ${res.stderr}`);
+      return data;
+    };
+
+    const manualFile = runCase("manual-file", "", (d) => writeFileSync(join(d, "stopped"), ""));
+    assert.equal(existsSync(join(manualFile, "stopped")), false, "manual install removes regular stopped");
+
+    const manualDir = runCase("manual-dir", "", (d) => mkdirSync(join(d, "stopped")));
+    assert.equal(lstatSync(join(manualDir, "stopped")).isDirectory(), true, "manual install preserves stopped directory");
+
+    const target = join(root, "symlink-target");
+    writeFileSync(target, "keep");
+    const manualLink = runCase("manual-link", "", (d) => symlinkSync(target, join(d, "stopped")));
+    assert.equal(lstatSync(join(manualLink, "stopped")).isSymbolicLink(), true, "manual install preserves stopped symlink");
+    assert.equal(readFileSync(target, "utf8"), "keep", "manual install preserves symlink target");
+
+    const bgFile = runCase("bg-file", "12345", (d) => writeFileSync(join(d, "stopped"), ""));
+    assert.equal(existsSync(join(bgFile, "stopped")), true, "background update preserves stopped");
+
+    assert.equal(readFileSync(join(decoy, "stopped"), "utf8"), "decoy", "decoy STILLFAIL_DATA untouched");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -2993,4 +2993,72 @@ test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("manual Windows install removes regular non-reparse stopped sentinel while background runId preserves it", { skip: !powershell && "no PowerShell" }, async () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  const block = /Remove-Item \(Join-Path \$data 'uninstalled'\) -ErrorAction SilentlyContinue\n(  if \(-not \$runId\) \{[\s\S]*?\n  \})/.exec(script)?.[1];
+  assert.ok(block, "Windows stopped cleanup block found");
+  const dir = mkdtempSync(join(tmpdir(), "win-install-stopped-"));
+  const decoy = join(dir, "decoy");
+  mkdirSync(decoy, { recursive: true });
+  writeFileSync(join(decoy, "stopped"), "decoy");
+  try {
+    const manualFile = join(dir, "manual-file");
+    const manualDir = join(dir, "manual-dir");
+    const manualLink = join(dir, "manual-link");
+    const bgFile = join(dir, "bg-file");
+    for (const d of [manualFile, manualDir, manualLink, bgFile]) mkdirSync(d, { recursive: true });
+    writeFileSync(join(manualFile, "stopped"), "");
+    mkdirSync(join(manualDir, "stopped"));
+    const target = join(dir, "target.txt");
+    writeFileSync(target, "keep");
+    let linkMade = false;
+    try {
+      symlinkSync(target, join(manualLink, "stopped"));
+      linkMade = true;
+    } catch {
+      linkMade = false;
+    }
+    writeFileSync(join(bgFile, "stopped"), "");
+    const psFile = join(dir, "run.ps1");
+    writeFileSync(
+      psFile,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          loadCmdlets,
+          `$data = '${q(manualFile)}'; $runId = ''`,
+          block,
+          `$data = '${q(manualDir)}'; $runId = ''`,
+          block,
+          ...(linkMade ? [`$data = '${q(manualLink)}'; $runId = ''`, block] : []),
+          `$data = '${q(bgFile)}'; $runId = '12345'`,
+          block,
+          "Write-Output 'STOPPED_OK'",
+        ].join("\n") +
+        "\n",
+    );
+    const env: Record<string, string> = { STILLFAIL_DATA: decoy };
+    for (const k of ["PATH", "Path", "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT"]) {
+      if (process.env[k]) env[k] = process.env[k]!;
+    }
+    const res = await runPs(
+      powershell!,
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile],
+      { env: env as unknown as NodeJS.ProcessEnv, timeout: 60_000 },
+    );
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.match(res.stdout, /STOPPED_OK/);
+    assert.equal(existsSync(join(manualFile, "stopped")), false, "manual install removes regular stopped");
+    assert.equal(statSync(join(manualDir, "stopped")).isDirectory(), true, "manual install preserves stopped directory");
+    if (linkMade) {
+      assert.equal(existsSync(join(manualLink, "stopped")), true, "manual install preserves stopped symlink");
+      assert.equal(readFileSync(target, "utf8"), "keep", "manual install preserves symlink target");
+    }
+    assert.equal(existsSync(join(bgFile, "stopped")), true, "background update preserves stopped");
+    assert.equal(readFileSync(join(decoy, "stopped"), "utf8"), "decoy", "decoy STILLFAIL_DATA untouched");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 });

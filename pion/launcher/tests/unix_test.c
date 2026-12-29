@@ -195,12 +195,32 @@ static void oom_score_test(void) {
 }
 #endif
 
+static void remove_regular_file_test(void) {
+    assert(sf_put("stopped_reg", "", 0) == 0);
+    assert(sf_remove_regular_file("stopped_reg") == 0);
+    assert(access("stopped_reg", F_OK) == -1 && errno == ENOENT);
+    assert(sf_remove_regular_file("stopped_reg") == -1);
+    assert(sf_put("stopped_target", "keep", 4) == 0);
+    assert(symlink("stopped_target", "stopped_link") == 0);
+    assert(sf_remove_regular_file("stopped_link") == -1);
+    struct stat st;
+    assert(lstat("stopped_link", &st) == 0 && S_ISLNK(st.st_mode));
+    assert(lstat("stopped_target", &st) == 0 && S_ISREG(st.st_mode));
+    assert(mkdir("stopped_dir", 0700) == 0);
+    assert(sf_remove_regular_file("stopped_dir") == -1);
+    assert(lstat("stopped_dir", &st) == 0 && S_ISDIR(st.st_mode));
+    unlink("stopped_link");
+    unlink("stopped_target");
+    rmdir("stopped_dir");
+}
+
 int main(void) {
     assert(getppid() == 1 && getpid() > 1);
     assert(sf_init() == 0 && sf_adopt(1, 0) == -1);
     assert(sf_kill(-2, 0) == -1 && sf_kill(0, 1) == -1 && sf_kill(1, 1) == -1);
     front_args_test();
     files_test();
+    remove_regular_file_test();
     full_socket_path_test();
     socket_test();
     capture_test();

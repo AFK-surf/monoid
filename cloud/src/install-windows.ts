@@ -1727,6 +1727,15 @@ try {
   KeepApart $task
   # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
   Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
+  if (-not $runId) {
+    $stoppedPath = Join-Path $data 'stopped'
+    if (Test-Path -LiteralPath $stoppedPath -PathType Leaf) {
+      $stoppedItem = Get-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue
+      if ($stoppedItem -and -not ($stoppedItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (-not $binApart -and -not (($userPath -split ';') -contains $bin)) {
     [Environment]::SetEnvironmentVariable('Path', ((@($bin) + @($userPath -split ';' | Where-Object { $_ })) -join ';'), 'User')

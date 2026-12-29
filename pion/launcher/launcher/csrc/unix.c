@@ -269,6 +269,12 @@ int sf_put(const char *path, const char *s, int n) {
     }
     return 0;
 }
+int sf_remove_regular_file(const char *path) {
+    struct stat st;
+    if (!path || lstat(path, &st) != 0 || !S_ISREG(st.st_mode))
+        return -1;
+    return unlink(path) == 0 ? 0 : -1;
+}
 const char *sf_stamp(const char *p) {
     static char buf[256];
     struct stat s;

@@ -121,6 +121,19 @@ int sf_remove(const char *name) {
     free(path);
     return ok ? 0 : -1;
 }
+int sf_remove_regular_file(const char *name) {
+    wchar_t *path = wide(name);
+    if (!path)
+        return -1;
+    DWORD attrs = GetFileAttributesW(path);
+    int ok = 0;
+    if (attrs != INVALID_FILE_ATTRIBUTES &&
+        !(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        ok = DeleteFileW(path) != 0;
+    }
+    free(path);
+    return ok ? 0 : -1;
+}
 static HANDLE lock = INVALID_HANDLE_VALUE;
 void sf_unlock(void) {
     if (lock == INVALID_HANDLE_VALUE)

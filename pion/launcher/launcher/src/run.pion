@@ -217,6 +217,9 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : ReadBuf) -> Unit {
     else { abandon(w, s, a, t, "did not take over: " + missing(a)) }
   }
   steady(w, s, a, unsafe { uptime_ms() })
+  if a.id == s.current.id {
+    let _ = clear_stopped_with(s, t, fn(p : String) -> Unit { let _ = unsafe { remove_regular_file(p.as_cstr()) } })
+  }
   if a.engine.kind == "pion" && a.taken && (!a.saved || a.heal_trial) && t >= a.ready + s.times.stable && !a.ending {
     if a.heal_trial { finish_heal_retry(w, s, a) }
     if !a.saved {
@@ -281,6 +284,7 @@ fn poll_until(w : World, s : State) -> Unit {
       if !a.ending {
         if heartbeat_active(s, a) { by = earlier(by, a.heartbeat) }
         if a.engine.kind == "pion" && a.taken && (!a.saved || a.heal_trial) { by = earlier(by, a.ready + s.times.stable) }
+        if !s.stopping && !s.cleared_stopped && a.id == s.current.id && a.taken && a.ready < never { by = earlier(by, a.ready + s.times.stable) }
       }
     }
   }
@@ -452,6 +456,7 @@ fn initial(c : Config, p : Ports, tm : Times, own : String, parent_at : Int64) -
     stall_clean : 0L,
     stall_at : -1L,
     stall_trial : false,
+    cleared_stopped : false,
     seen : Clocks::{ wall : 0L, mono : 0L, up : 0L }
   }
 }
