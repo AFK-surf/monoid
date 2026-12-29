@@ -290,7 +290,7 @@ fn ModelAccount::base_allowance(self : ModelAccount, now : Int64, lang : String,
   }
 }
 
-fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], lang : String, keys : Map[String, String], default_efforts : Option[base_codec::Json] = None) -> ModelAccount {
+fn model_account(p : base_codec::Json, rts : Array[String], models : Array[String], lang : String, keys : Map[String, String], default_efforts : Option[base_codec::Json] = None, ui_fields : Bool = true) -> ModelAccount {
   let sub = models_subscription(p)
   let q = profile_quota(p)
   let mut grouped = false
@@ -303,22 +303,29 @@ fn model_account(p : base_codec::Json, rts : Array[String], models : Array[Strin
     let words = model_words(cj_string(w, "scope").unwrap_or(""))
     if words.length() > 0 { scopes.push(words) }
   }
-  let id = match cj_string(p, "id") {
-    Some(s) => s
-    None => ""
+  let null_j = base_codec::Json::Null
+  let id_json = if ui_fields { base_codec::json_str(match cj_string(p, "id") { Some(s) => s; None => "" }) } else { null_j }
+  let name_json = if ui_fields { base_codec::json_str(profile_name_of(p)) } else { null_j }
+  let kind_json = if ui_fields { cj_opt_str(cj_string(cj_at(p, "access"), "kind")) } else { null_j }
+  let runtime_json = if ui_fields { cj_opt_str(cj_text(p, "runtime")) } else { null_j }
+  let mark_json = if ui_fields { match cj_string(p, "providerMark") { Some(m) => Some(base_codec::json_str(m)); None => None } } else { None }
+  let plan_text_json = if ui_fields {
+    let plan = profile_plan_text(p, lang)
+    if plan.length() > 0 { Some(base_codec::json_str(plan)) } else { None }
+  } else {
+    None
   }
-  let plan = profile_plan_text(p, lang)
   ModelAccount::{
     efforts: EffortIndex::{ keys, by_runtime: Map::new() },
     profile: p, raw_quota: q, catalog: cj_at(cj_at(p, "check"), "modelEfforts"), rts, models,
     tier: if sub { 0 } else { 1 }, priority: if sub { 0.0 } else { models_key_prio(p) },
     grouped, scopes,
-    id_json: base_codec::json_str(id),
-    name_json: base_codec::json_str(profile_name_of(p)),
-    kind_json: cj_opt_str(cj_string(cj_at(p, "access"), "kind")),
-    runtime_json: cj_opt_str(cj_text(p, "runtime")),
-    mark_json: match cj_string(p, "providerMark") { Some(m) => Some(base_codec::json_str(m)); None => None },
-    plan_text_json: if plan.length() > 0 { Some(base_codec::json_str(plan)) } else { None },
+    id_json,
+    name_json,
+    kind_json,
+    runtime_json,
+    mark_json,
+    plan_text_json,
     mar_fast: cj_true(p, "marFast"),
     default_efforts,
     base: None,
