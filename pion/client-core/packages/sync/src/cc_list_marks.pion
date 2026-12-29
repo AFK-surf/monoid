@@ -2,7 +2,7 @@
 // account's handle beside its row caches (`db.row_caches`, `chats` in `store::chats_listed`'s own): a page made of
 // every station's reads them of one statement (`prefetch_list_marks`) and each after of memory, never a statement a
 // station. Held only as `list` stands since they were read (`store::DbGuard` over `list` and `LIST_MARKS_ANY`, with
-// rollback count stored at `"l"`): any write of it, a rollback, DDL or an outside write lets all go, but the writes of
+// rollback count stored at `"\u{1}l"`): any write of it, a rollback, DDL or an outside write lets all go, but the writes of
 // `list` here that say a station's list was read, after each of which what is held is kept and that station's mark put
 // in (`list_mark_written`), and those of the lists not held (`jobs`, `threads`), after which it is kept as it is
 // (`list_marks_kept`): each one statement, so anything else written of `list` meanwhile lets all go. A rollback moves
@@ -20,6 +20,7 @@ let LIST_MARKS_CHATS : String = "list_chats"
 let LIST_MARKS_ARCHIVED : String = "list_archived"
 // (a table name no write targets: its generation is what moves every table's alone, `any_table_gen`)
 let LIST_MARKS_ANY : String = "\u{1}"
+let LIST_MARKS_LOSSES_KEY : String = "\u{1}l"
 let LIST_MARKS_TABLES : Array[String] = ["list", LIST_MARKS_ANY]
 
 fn list_marks_guard(db : sql::Sql) -> store::DbGuard {
@@ -29,7 +30,7 @@ fn list_marks_guard(db : sql::Sql) -> store::DbGuard {
 }
 
 fn list_marks_losses_match(map : Map[String, (Option[Int64], String)], losses : Int64) -> Bool {
-  match map.get("l") {
+  match map.get(LIST_MARKS_LOSSES_KEY) {
     Some((Some(l), _)) => l == losses
     _ => false
   }
@@ -37,7 +38,7 @@ fn list_marks_losses_match(map : Map[String, (Option[Int64], String)], losses : 
 
 fn list_marks_fresh_map(losses : Int64) -> Map[String, (Option[Int64], String)] {
   let map : Map[String, (Option[Int64], String)] = Map::new()
-  map.set("l", (Some(losses), ""))
+  map.set(LIST_MARKS_LOSSES_KEY, (Some(losses), ""))
   map
 }
 
@@ -54,18 +55,14 @@ fn list_mark_value(db : sql::Sql, listed : Bool) -> (Option[Int64], String) {
   if listed { (Some(if db.has_soon_open() { db.soon_batch() } else { 0L }), "") } else { (None, "") }
 }
 
-/// What is held of station `st`'s mark of list `kind`, none where it is not held.
-fn list_mark_held(db : sql::Sql, kind : String, st : String) -> Option[Bool] {
-  if st == "l" {
+/// What is held of station `st`'s mark of list `kind` at settled guard `g`, none where it is not held.
+fn list_mark_held_with(db : sql::Sql, g : store::DbGuard, kind : String, st : String) -> Option[Bool] {
+  if st == LIST_MARKS_LOSSES_KEY || !g.is_valid() {
     return None
   }
   let cache = match list_marks_cache(kind) {
     Some(c) => c
     None => return None
-  }
-  let g = list_marks_guard(db)
-  if !g.is_valid() {
-    return None
   }
   match db.row_caches.get(cache) {
     Some((gen, map)) if gen == g.gen_at(0) && list_marks_losses_match(map, g.losses) =>
@@ -78,6 +75,11 @@ fn list_mark_held(db : sql::Sql, kind : String, st : String) -> Option[Bool] {
   }
 }
 
+/// What is held of station `st`'s mark of list `kind`, none where it is not held.
+fn list_mark_held(db : sql::Sql, kind : String, st : String) -> Option[Bool] {
+  list_mark_held_with(db, list_marks_guard(db), kind, st)
+}
+
 /// Station `st`'s mark of list `kind` (`chats`, `archived`): of memory where held, else read (and held); a read that
 /// fails is no.
 pub fn list_marked(db : sql::Sql, kind : String, st : String) -> Bool {
@@ -85,7 +87,7 @@ pub fn list_marked(db : sql::Sql, kind : String, st : String) -> Bool {
     let g = list_marks_guard(db)
     if g.is_valid() {
       match db.row_caches.get(LIST_MARKS_CHATS) {
-        Some((_, map)) if map.contains("l") && !list_marks_losses_match(map, g.losses) =>
+        Some((_, map)) if map.contains(LIST_MARKS_LOSSES_KEY) && !list_marks_losses_match(map, g.losses) =>
         return match store::row_typed(db, "SELECT 1 FROM list WHERE station = ? AND list = 'chats'", [sql::SqlParam::Text(st)], fn(_ : sql::SqlRow) -> Bool { true }) {
           sql::SqlResult::Ok(found) => found.is_some()
           sql::SqlResult::Err(_) => false
@@ -125,9 +127,9 @@ fn list_marks_put(db : sql::Sql, kind : String, guard_ : store::DbGuard, marks :
     Some((g, m)) if g == gen && list_marks_losses_match(m, guard_.losses) => m
     _ => list_marks_fresh_map(guard_.losses)
   }
-  let cap = LIST_MARKS_MOST + (if map.contains("l") { 1 } else { 0 })
+  let cap = LIST_MARKS_MOST + (if map.contains(LIST_MARKS_LOSSES_KEY) { 1 } else { 0 })
   for m in marks {
-    if m.0 == "l" || (map.length() >= cap && !map.contains(m.0)) {
+    if m.0 == LIST_MARKS_LOSSES_KEY || (map.length() >= cap && !map.contains(m.0)) {
       continue
     }
     map.set(m.0, list_mark_value(db, m.1))
@@ -149,7 +151,7 @@ pub fn prefetch_list_marks(db : sql::Sql, kind : String, stations : Array[String
       continue
     }
     seen.set(st, true)
-    if list_mark_held(db, kind, st).is_none() {
+    if list_mark_held_with(db, g, kind, st).is_none() {
       missing.push(st)
     }
   }
@@ -190,7 +192,7 @@ pub fn list_marks_before(db : sql::Sql) -> store::DbGuard {
 
 /// Only a present sessions mark depends on list alone. Its absence also asks for a listed session.
 fn list_sessions_held(db : sql::Sql, st : String) -> Bool {
-  if st == "l" { return false }
+  if st == LIST_MARKS_LOSSES_KEY { return false }
   let g = list_marks_guard(db)
   if !g.is_valid() { return false }
   match db.row_caches.get(LIST_MARKS_SESSIONS) {
@@ -201,13 +203,13 @@ fn list_sessions_held(db : sql::Sql, st : String) -> Bool {
 }
 
 fn list_sessions_put(db : sql::Sql, st : String, guard_ : store::DbGuard) -> Unit {
-  if st == "l" || !guard_.is_current(db) { return }
+  if st == LIST_MARKS_LOSSES_KEY || !guard_.is_current(db) { return }
   let gen = guard_.gen_at(0)
   let map = match db.row_caches.get(LIST_MARKS_SESSIONS) {
     Some((g, m)) if g == gen && list_marks_losses_match(m, guard_.losses) => m
     _ => list_marks_fresh_map(guard_.losses)
   }
-  let cap = LIST_MARKS_MOST + (if map.contains("l") { 1 } else { 0 })
+  let cap = LIST_MARKS_MOST + (if map.contains(LIST_MARKS_LOSSES_KEY) { 1 } else { 0 })
   if map.length() < cap || map.contains(st) {
     map.set(st, list_mark_value(db, true))
     db.row_caches.set(LIST_MARKS_SESSIONS, (gen, map))
@@ -252,8 +254,8 @@ fn list_marks_over(db : sql::Sql, before : store::DbGuard, mark : Option[(String
     match db.row_caches.get(cache) {
       Some((g, map)) if g == list0 && list_marks_losses_match(map, before.losses) => {
         match mark {
-          Some((kind, st)) if list_marks_cache(kind) == Some(cache) && st != "l" => {
-            let cap = LIST_MARKS_MOST + (if map.contains("l") { 1 } else { 0 })
+          Some((kind, st)) if list_marks_cache(kind) == Some(cache) && st != LIST_MARKS_LOSSES_KEY => {
+            let cap = LIST_MARKS_MOST + (if map.contains(LIST_MARKS_LOSSES_KEY) { 1 } else { 0 })
             if map.length() < cap || map.contains(st) {
               map.set(st, list_mark_value(db, true))
             }
