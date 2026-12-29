@@ -27,6 +27,10 @@ let HISTORY_SIDECAR_PERM_ERRORS_FILE : String = "history-perm-errors.json"
 let HISTORY_SIDECAR_PERM_ERRORS_MAX_BYTES : Int64 = 262144L
 let HISTORY_SIDECAR_COOLDOWN_CAP : Int = 256
 let HISTORY_SIDECAR_SEAL_BUSY_ERR : String = "__history_seal_busy__"
+let HISTORY_SIDECAR_PERIODIC_SEAL_MS : Int64 = 30000L
+let HISTORY_SIDECAR_PERIODIC_SEAL_WAL_BYTES : Int64 = 16777216L
+let HISTORY_SIDECAR_STOP_SEAL_MAX_WAL_BYTES : Int64 = 16777216L
+let HISTORY_SIDECAR_STOP_SEAL_BUSY_MS : Int = 50
 
 fn history_sidecar_data_dir(db_path : String) -> String {
   if db_path == "" || db_path == ":memory:" {
@@ -438,6 +442,9 @@ struct HistorySidecarWorkerState {
   mut cnt_blocks : Int64
   mut seal_count : Int
   mut skip_seal_count : Int
+  mut periodic_seal_count : Int
+  mut last_seal_ms : Int64
+  mut periodic_seal_cooldown_until_ms : Int64
   mut fsync_count : Int
   mut open_writer_count : Int
   mut open_reader_count : Int
@@ -506,6 +513,9 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     cnt_blocks: 0L,
     seal_count: 0,
     skip_seal_count: 0,
+    periodic_seal_count: 0,
+    last_seal_ms: 0L,
+    periodic_seal_cooldown_until_ms: 0L,
     fsync_count: 0,
     open_writer_count: 0,
     open_reader_count: 0,
@@ -559,6 +569,8 @@ fn HistorySidecarWorkerState::clear_active(self : HistorySidecarWorkerState) -> 
   self.dirty = false
   self.need_prune_on_open = false
   self.build_start_us = 0L
+  self.last_seal_ms = 0L
+  self.periodic_seal_cooldown_until_ms = 0L
 }
 
 fn HistorySidecarWorkerState::close_writer_discard(self : HistorySidecarWorkerState) -> Unit {

@@ -36,6 +36,7 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
   w_opt : Option[World],
   log_fn : Option[(String) -> Unit],
   reason : String,
+  fast_only~ : Bool = false,
 ) -> Result[Unit, String] {
   let wr = match self.writer { Some(x) => x; None => { if publish_if_new || !self.active_is_new || self.active_gen <= 0L { self.clear_active() }; return Ok(()) } }
   match self.verify_active_pointer(data) {
@@ -66,7 +67,7 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
   let need_seal = !keep_unpublished && (need_sync_fsync || dirty || !had_seal || !sidecar_wal_clean(path) || sql_db::file_stat_of(seal_path).is_none())
   if need_seal {
     self.seal_count = self.seal_count + 1
-    match wr.write_seal(wall_ms=wall_ms, force_sync_fsync=need_sync_fsync) {
+    match wr.write_seal(wall_ms=wall_ms, force_sync_fsync=need_sync_fsync, fast_only=fast_only) {
       Ok(()) => {
         if need_sync_fsync {
           self.fsync_count = self.fsync_count + 1
@@ -74,12 +75,22 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
         }
       }
       Err(e) if is_history_seal_busy_msg(e) => return Err(HISTORY_SIDECAR_SEAL_BUSY_ERR)
-      Err(e) => { wr.close(); self.writer = None; return Err(e) }
+      Err(e) if is_history_interrupt_msg(e) => return Err("cancelled")
+      Err("seal_verify_required") => return Err("seal_verify_required")
+      Err(e) => {
+        if reason == "stop" || reason == "cancelled" { wr.close_no_ckpt() } else { wr.close() }
+        self.writer = None
+        return Err(e)
+      }
     }
   } else if !keep_unpublished {
     self.skip_seal_count = self.skip_seal_count + 1
   }
-  wr.close()
+  if keep_unpublished && (reason == "stop" || reason == "cancelled") {
+    wr.close_no_ckpt()
+  } else {
+    wr.close()
+  }
   self.writer = None
   if publish_if_new && was_new && gen > 0L {
     match self.verify_active_pointer(data) {
@@ -105,60 +116,6 @@ fn HistorySidecarWorkerState::seal_and_close_writer(
   Ok(())
 }
 
-fn HistorySidecarWorkerState::flush_and_close(
-  self : HistorySidecarWorkerState,
-  db_path : String,
-  wall_ms~ : Int64 = 0L,
-  w_opt~ : Option[World] = None,
-  log_fn~ : Option[(String) -> Unit] = None,
-  reason~ : String = "idle",
-) -> Unit {
-  if reason == "recoverable_drop" && ((self.active_is_new && !self.scan_done) || match self.writer { Some(wr) => wr.has_in_session_staged(); None => false }) {
-    return
-  }
-  let data = history_sidecar_data_dir(db_path)
-  if data == "" || self.writer.is_none() {
-    if self.active_is_new && self.active_gen > 0L {
-      return
-    }
-    self.close_writer_discard()
-    return
-  }
-  let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
-  let publish = self.active_is_new && self.scan_done
-  match self.seal_and_close_writer(data, publish, eff_wall, fn() -> Int64 { clock_monotonic_us() }, w_opt, log_fn, reason) {
-    Ok(()) => ()
-    Err(e) => {
-      if is_history_seal_busy_msg(e) {
-        if reason == "stop" || reason == "cancelled" || reason == "low_disk" || reason == "backoff" {
-          match self.writer {
-            Some(wr) => wr.close()
-            None => ()
-          }
-          self.writer = None
-          if !self.active_is_new || self.scan_done {
-            self.opened_had_seal = false
-          }
-        }
-        return
-      }
-      if e == "seal_file_changed" {
-        let _ = self.enter_backoff(host_shim::now_ms(), w_opt, log_fn, "seal_file_changed", abandon=true)
-        return
-      }
-      if e == "pointer_changed" || e.starts_with("current_read_error:") {
-        let code = if e.starts_with("current_read_error:") { "current_read_error" } else { "pointer_changed" }
-        let _ = self.enter_backoff(host_shim::now_ms(), w_opt, log_fn, code, abandon=true)
-        return
-      }
-      emit_history_sidecar_build_log(w_opt, log_fn, "error", e, self.active_gen, self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt, self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, 0L)
-      if history_sidecar_needs_rotate(e) {
-        let _ = self.schedule_rotation(data, host_shim::now_ms(), self.active_is_new)
-      }
-    }
-  }
-}
-
 fn ReadIndexBuilder::history_sidecar_keep_open_on_idle(self : ReadIndexBuilder) -> Bool {
   if self.handover_open.load() == 0 || host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) { return false }
   self.pending.with_lock(fn(p) { p.contains(KEY_HISTORY_SIDECAR) })
@@ -170,6 +127,8 @@ fn HistorySidecarWorkerState::ensure_writer_open(
   db_path : String,
   read_now_us : () -> Int64,
   wall_ms : Int64,
+  now_ms~ : Int64 = 0L,
+  stop_word~ : Option[Int64] = None,
 ) -> Result[builders_search::HistorySidecarWriter, String] {
   match self.writer {
     Some(wr) => {
@@ -204,7 +163,7 @@ fn HistorySidecarWorkerState::ensure_writer_open(
     self.active_gen_fid = ""
   }
   self.open_writer_count = self.open_writer_count + 1
-  let wr = match builders_search::HistorySidecarWriter::open(self.active_gen_path, db_path) {
+  let wr = match builders_search::HistorySidecarWriter::open(self.active_gen_path, db_path, stop_word=stop_word) {
     Ok(x) => x
     Err(e) => {
       if self.active_gen_fid == "" && is_busy_msg(e) {
@@ -229,6 +188,9 @@ fn HistorySidecarWorkerState::ensure_writer_open(
   if self.build_start_us <= 0L {
     self.build_start_us = read_now_us()
   }
+  if self.last_seal_ms == 0L {
+    self.last_seal_ms = if now_ms > 0L { now_ms } else { host_shim::now_ms() }
+  }
   Ok(wr)
 }
 
@@ -242,6 +204,8 @@ fn ReadIndexBuilder::step_history_sidecar(
   disk_free_fn~ : (String) -> Option[Int64] = station_ops::disk_free,
   w_opt~ : Option[World] = None,
   log_fn~ : Option[(String) -> Unit] = None,
+  periodic_seal_interval_ms~ : Int64 = HISTORY_SIDECAR_PERIODIC_SEAL_MS,
+  periodic_seal_wal_cap_bytes~ : Int64 = HISTORY_SIDECAR_PERIODIC_SEAL_WAL_BYTES,
 ) -> Result[Bool, builders_core::StepError] {
   let read_now_us = fn() -> Int64 { match now_us { Some(f) => f(); None => clock_monotonic_us() } }
   let read_wall = fn() -> Int64 { match wall_override { Some(f) => f(); None => host_shim::wall_ms() } }
@@ -355,9 +319,19 @@ fn ReadIndexBuilder::step_history_sidecar(
                   let d = read_now_us() - t0
                   emit_history_sidecar_build_log(w_opt, log_fn, "verified", "startup_unsealed", g, 0, 0, 0, 0, 0, 0L, if d > 0L { d / 1000L } else { 0L })
                 }
-                state.startup_seal_checked = true; return Ok(false)
+                state.startup_seal_checked = true
+                if !self.is_history_cancelled() && !state.active_is_new {
+                  let _ = state.seal_and_handle_nonfatal(data, now, read_now_us, read_wall(), w_opt, log_fn, "startup_unsealed", periodic_seal_interval_ms)
+                }
+                return Ok(false)
               }
-              None => { if state.backoff_until_ms <= now { state.startup_seal_checked = true }; return Ok(state.backoff_until_ms > now) }
+              None => {
+                if self.is_history_cancelled() {
+                  return Ok(false)
+                }
+                if state.backoff_until_ms <= now { state.startup_seal_checked = true }
+                return Ok(state.backoff_until_ms > now)
+              }
             }
           }
           state.open_reader_count = state.open_reader_count + 1
@@ -419,7 +393,14 @@ fn ReadIndexBuilder::step_history_sidecar(
         }
         if from_urgent || state.last_work_reason == "" { state.last_work_reason = if from_urgent { "urgent" } else { "retry" } }
         match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, force_rebuild=eff_force, retry_attempts=retry_att, from_retry=!from_urgent, now_ms_fn=now_ms) {
-          Ok(_) => return Ok(false)
+          Ok(true) => {
+            if !self.is_history_cancelled() {
+              let seal_reason = if from_urgent { "urgent" } else { "retry" }
+              state.maybe_periodic_seal(data, now_ms(), read_now_us, read_wall(), w_opt, log_fn, seal_reason, interval_ms=periodic_seal_interval_ms, wal_cap_bytes=periodic_seal_wal_cap_bytes)
+            }
+            return Ok(false)
+          }
+          Ok(false) => return Ok(false)
           Err(e) => {
             if is_step_busy(e) {
               requeue()
@@ -549,7 +530,13 @@ fn ReadIndexBuilder::step_history_sidecar(
         state.last_work_reason = "scan"
       }
       match self.index_one_history_sidecar_file(wr, state, data, fpath, rt, now, read_wall(), w_opt, log_fn, now_ms_fn=now_ms) {
-        Ok(_) => return Ok(false)
+        Ok(true) => {
+          if !self.is_history_cancelled() {
+            state.maybe_periodic_seal(data, now_ms(), read_now_us, read_wall(), w_opt, log_fn, "scan", interval_ms=periodic_seal_interval_ms, wal_cap_bytes=periodic_seal_wal_cap_bytes)
+          }
+          return Ok(false)
+        }
+        Ok(false) => return Ok(false)
         Err(e) => {
           if is_step_busy(e) && !state.scan_done && state.scan_path_idx > 0 {
             state.scan_path_idx = state.scan_path_idx - 1
@@ -578,6 +565,7 @@ fn ReadIndexBuilder::step_history_sidecar(
               // Seal and close the old generation first so its `.seal` stays intact during rotation.
               match state.seal_and_close_writer(data, false, read_wall(), read_now_us, w_opt, log_fn, "compacted") {
                 Ok(()) => ()
+                Err(e) if is_history_interrupt_msg(e) => return Ok(false)
                 Err(e) if is_history_seal_busy_msg(e) => {
                   return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
                 }
@@ -592,6 +580,9 @@ fn ReadIndexBuilder::step_history_sidecar(
             }
           }
           Err(e) => {
+            if is_history_interrupt_msg(e) {
+              return Ok(false)
+            }
             if history_sidecar_needs_rotate(e) {
               emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
               return Ok(state.schedule_rotation(data, now, false))
@@ -616,6 +607,9 @@ fn ReadIndexBuilder::step_history_sidecar(
           return Ok(true)
         }
         Err(e) => {
+          if is_history_interrupt_msg(e) {
+            return Ok(false)
+          }
           if is_history_seal_busy_msg(e) {
             return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))
           }
@@ -754,8 +748,8 @@ fn ReadIndexBuilder::index_one_history_sidecar_file(
       Ok(true)
     }
     Err(e) => {
-      if e == "cancelled" || e == "deadline_exceeded" {
-        if host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop) {
+      if is_history_interrupt_msg(e) || e == "deadline_exceeded" {
+        if self.is_history_cancelled() {
           return Ok(false)
         }
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: "database is locked" }))

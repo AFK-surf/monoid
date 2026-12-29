@@ -709,6 +709,7 @@ pub fn ReadIndexBuilder::stop(self : ReadIndexBuilder) -> Unit {
   self.clear_active_if_self()
   unregister_search_index_enqueuer_for(self.db_path)
   host_runtime::cancel(self.stop)
+  unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(self.stop_word)) }
   self.pending.with_lock(fn(p) {
     self.bg_keys.with_lock(fn(bg) {
       self.waiters.with_lock(fn(ws_map) {
