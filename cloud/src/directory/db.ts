@@ -393,7 +393,12 @@ export interface DirectoryHost {
   resetRelays(): void;
   resetLocks(): void;
   flushDevices(force?: boolean): void;
+  /** Single-arg compatibility helper for `monoid-enterprise` (org checks run before row insertion). */
   hubUrlFor(hubEnabled: unknown): string | undefined;
+  /** Per-workspace Hub URL under the current rollout policy and entitlement rules. */
+  hubUrlForWorkspace(workspace: string, hubEnabled: unknown): string | undefined;
+  /** Batch-resolved Hub URLs (single `#routing()` read, at most one SQL query in `mode = "all"`). */
+  hubUrlsForWorkspaces(rows: ReadonlyArray<{ id: string; hub_enabled: unknown }>): Map<string, string>;
   /** Turns Hub on for a workspace (hub.ts `setWorkspaceHub`), as a managed station needs it to be woken. */
   enableHub(workspace: string): void;
   /** A station enrolled with a managed station's enrollment (`token_hash`): directory/l4es.ts `enrolled`. */

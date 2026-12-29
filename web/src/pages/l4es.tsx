@@ -27,6 +27,7 @@ const SAID: Record<string, string> = {
   l4es_scope: "web-pages.cloud.l4esConnected.l4es_scope",
   l4es_in_use: "web-pages.cloud.l4esConnected.l4es_in_use",
   l4es_refused: "web-pages.cloud.l4esConnected.l4es_refused",
+  l4es_not_enabled: "web-pages.cloud.l4esConnected.l4es_not_enabled",
   l4es_unavailable: "web-pages.cloud.l4esConnected.l4es_unavailable",
   forbidden: "web-pages.cloud.l4esConnected.forbidden",
   workspace_not_found: "web-pages.cloud.l4esConnected.workspace_not_found",

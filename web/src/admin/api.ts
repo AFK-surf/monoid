@@ -31,6 +31,7 @@ const WORDS = errorWords([
   "core-misc.cloud.l4es_refused",
   "core-misc.cloud.l4es_in_use",
   "core-misc.cloud.l4es_not_connected",
+  "core-misc.cloud.l4es_not_enabled",
   "core-misc.cloud.hub_not_configured",
   "core-misc.cloud.station_image_unavailable",
   "core-misc.cloud.l4es_images_full",
@@ -262,6 +263,9 @@ export const admin = {
   /** Enables or disables Monoid Hub for a workspace on the allowlist. */
   workspaceSetHub: (sub: string, workspace: string, enabled: boolean) =>
     post<{ id: string; hub_enabled: boolean }>(sub, `/v1/admin/workspaces/${at(workspace)}/hub`, { enabled }),
+  /** Enables or disables L4ES compute for a workspace on the allowlist. */
+  workspaceSetL4es: (sub: string, workspace: string, enabled: boolean) =>
+    post<{ id: string; l4es_enabled: boolean }>(sub, `/v1/admin/workspaces/${at(workspace)}/l4es`, { enabled }),
   /** Turns a workspace's app switches on or off for its members, merged into what it has (`false` turns one off). */
   workspaceSetUiConfig: (sub: string, workspace: string, patch: { chats_mine_only?: boolean }) =>
     post<{ id: string; ui_config: { chats_mine_only?: true } | null }>(sub, `/v1/admin/workspaces/${at(workspace)}/ui-config`, patch),

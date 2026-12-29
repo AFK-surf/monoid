@@ -48,6 +48,14 @@ fn l4es_bound(core : settings::Core, here : settings::Here) -> Bool {
 }
 
 ///|
+/// Whether the workspace offers L4ES compute (allowlisted, bound, or already has a serverless station).
+pub fn ws_l4es_offered(w : Option[codec::Json]) -> Bool {
+  settings::flag(w, "l4es_allowed")
+  || settings::text(settings::field(w, "l4es"), "org_name") != ""
+  || !settings::items(w, "managed").is_empty()
+}
+
+///|
 /// All serverless stations in the workspace that have not joined yet (starting or failed).
 fn serverless_pending(core : settings::Core, here : settings::Here) -> Array[codec::Json] {
   collections::arr_filter(managed_of(core, here), fn(m) { settings::text(Some(m), "station") == "" })

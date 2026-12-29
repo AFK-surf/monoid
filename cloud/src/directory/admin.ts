@@ -394,14 +394,23 @@ export class DirectoryAdmin {
    * gives it back to its creator's plan: no limits of its own, an enterprise one no more.
    */
   adminSetLimits(workspace: string, input: { members?: unknown; stations?: unknown; reset?: unknown }): { members: number; stations: number; reset?: true } {
-    if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
+    const prev = this.#db.one("SELECT max_members, max_stations FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+    const wasEnterprise = prev.max_members !== null && prev.max_stations !== null;
     if (input.reset === true || input.members === null) {
       this.#db.run("UPDATE workspaces SET max_members = NULL, max_stations = NULL WHERE id = ?", workspace);
+      if (wasEnterprise) {
+        this.#host.hubChanged(workspace);
+        this.#host.changed(workspace, false, [], null, "none");
+      }
       this.adminChanged("workspaces");
       return { members: this.#host.memberCap(workspace), stations: this.#host.stationCap(workspace), reset: true };
     }
     const limits = limitsOf(input);
     this.#db.run("UPDATE workspaces SET max_members = ?, max_stations = ? WHERE id = ?", limits.members, limits.stations, workspace);
+    if (!wasEnterprise) {
+      this.#host.hubChanged(workspace);
+      this.#host.changed(workspace, false, [], null, "none");
+    }
     this.adminChanged("workspaces");
     return limits;
   }
@@ -500,6 +509,19 @@ export class DirectoryAdmin {
     return { id: workspace, ui_config: next };
   }
 
+  /** Toggles a workspace on or off the L4ES compute allowlist from the Admin Console. */
+  setWorkspaceL4es(workspace: string, enabled: boolean): { id: string; l4es_enabled: boolean } {
+    const ws = this.#db.one("SELECT l4es_enabled FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+    const prev = ws.l4es_enabled === 1 ? 1 : null;
+    const next = enabled ? 1 : null;
+    this.#db.run("UPDATE workspaces SET l4es_enabled = ? WHERE id = ?", next, workspace);
+    if (prev !== next) {
+      this.#host.changed(workspace, false, [], null, "none");
+      this.#host.adminChanged("workspaces");
+    }
+    return { id: workspace, l4es_enabled: enabled };
+  }
+
   /** Every workspace (`ids` null), or those of `ids` (the console's page, or one's own page: nothing read of the rest). */
   adminWorkspaces(ids: readonly string[] | null = null): AdminWorkspace[] {
     const now = nowSeconds();
@@ -534,7 +556,8 @@ export class DirectoryAdmin {
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0));
     };
     const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta,
-      EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member FROM workspaces w
+      EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member,
+      w.l4es_enabled FROM workspaces w
       LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args);
     const extra = this.#db.enterprise.adminWorkspacesEnrich(rows.map((row) => row.id as string));
     for (const row of rows) Object.assign(row, extra.get(row.id as string));
@@ -553,6 +576,7 @@ export class DirectoryAdmin {
       // (none said with none, as before there were any)
       ...(rigs.has(w.id as string) ? { rigs: rigs.get(w.id as string)! } : {}),
       hub_enabled: Boolean(w.hub_enabled),
+      l4es_enabled: Boolean(w.l4es_enabled),
       ...(w.org ? { transport_mode: (w.transport_mode === "hub_only" ? "hub_only" : "hybrid") as WorkspaceTransportMode } : {}),
       operator_provision: w.operator_provision === 1,
       // (an org's workspace shows its members their own chats alone with nothing kept: its switch said as it stands)

@@ -8,6 +8,7 @@
 // `failed` when a create went wrong after the provider was asked and what it may have made could not be deleted, or
 // when what it made ended before the machine enrolled (`starting`, `managedUnstarted`), kept for its managers to
 // delete again.
+import { isAdmin } from "../admin";
 import { digest, nowSeconds } from "../auth";
 import type { ManagedStationView, WorkspaceL4es } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
@@ -56,6 +57,34 @@ export function readWorkspaceL4es(db: DirectoryDb, workspace: string): Workspace
 }
 
 /**
+ * Whether a workspace may use L4ES compute: explicitly allowlisted, an org workspace, an admin-provisioned enterprise
+ * workspace (`max_members` + `max_stations`), created by a platform admin, already bound to L4ES, or already holding
+ * a managed station (existing bindings/stations stay accessible after allowlist removal). Non-BYOD orgs remain
+ * blocked by `checkByod`.
+ */
+export function isWorkspaceL4esAllowed(db: DirectoryDb, workspace: string): boolean {
+  const hasOrg = db.enterprise.hasOrgSchema;
+  const row = db.one(
+    `SELECT w.l4es_enabled, ${hasOrg ? "w.org" : "NULL AS org"}, w.max_members, w.max_stations, u.sub, u.email,
+       EXISTS (SELECT 1 FROM workspace_l4es WHERE workspace = w.id) AS has_l4es,
+       EXISTS (SELECT 1 FROM managed_stations WHERE workspace = w.id) AS has_managed
+     FROM workspaces w
+     LEFT JOIN users u ON u.sub = w.created_by
+     WHERE w.id = ?`,
+    workspace,
+  );
+  if (!row) return false;
+  return (
+    row.l4es_enabled === 1 ||
+    (hasOrg && row.org !== null) ||
+    (row.max_members !== null && row.max_stations !== null) ||
+    (row.sub !== null && isAdmin(db.env, row.email as string, row.sub as string)) ||
+    Boolean(row.has_l4es) ||
+    Boolean(row.has_managed)
+  );
+}
+
+/**
  * Disconnecting, deleting a workspace or an account is refused `l4es_in_use` while the workspace has serverless
  * stations: each is deleted first, at L4ES, or from Monoid alone where L4ES cannot be reached for it (its own delete's
  * `force`). Only the operator's delete passes `force` here, dropping the records and their enrollments with it.
@@ -96,6 +125,7 @@ export class DirectoryCompute {
   beginGrant(sub: string, workspace: string, url: string, state: string, verifier: string): void {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkByod(workspace);
+    if (!isWorkspaceL4esAllowed(this.#db, workspace)) fail(403, "l4es_not_enabled");
     this.#db.run("DELETE FROM l4es_grants WHERE expires_at <= ?", nowSeconds());
     this.#db.run("INSERT INTO l4es_grants (state, workspace, sub, url, verifier, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
       state, workspace, sub, url, verifier, nowSeconds() + L4ES_GRANT_TTL_SEC);
@@ -118,6 +148,7 @@ export class DirectoryCompute {
     if (row!.sub !== sub || row!.workspace !== workspace) fail(403, "forbidden");
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkByod(workspace);
+    if (!isWorkspaceL4esAllowed(this.#db, workspace)) fail(403, "l4es_not_enabled");
     this.#db.run("DELETE FROM l4es_grants WHERE state = ? OR expires_at <= ?", state, nowSeconds());
     return { url: row!.url as string, verifier: row!.verifier as string };
   }
@@ -161,10 +192,12 @@ export class DirectoryCompute {
     try {
       this.#db.role(sub, workspace, MANAGERS);
       this.#db.enterprise.checkByod(workspace);
+      if (!isWorkspaceL4esAllowed(this.#db, workspace)) fail(403, "l4es_not_enabled");
       const sealed = await this.#sealer.seal(granted.token);
       // (asked again after the await)
       this.#db.role(sub, workspace, MANAGERS);
       this.#db.enterprise.checkByod(workspace);
+      if (!isWorkspaceL4esAllowed(this.#db, workspace)) fail(403, "l4es_not_enabled");
       const was = this.#db.one("SELECT l4es_url, l4es_org_id FROM workspace_l4es WHERE workspace = ?", workspace);
       const elsewhere = !was || was.l4es_url !== granted.url || was.l4es_org_id !== granted.org_id;
       if (elsewhere && this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
@@ -207,6 +240,7 @@ export class DirectoryCompute {
   async createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem): Promise<{ managed: ManagedStationView; token: string; l4es: L4esAccess }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkByod(workspace);
+    if (!isWorkspaceL4esAllowed(this.#db, workspace)) fail(403, "l4es_not_enabled");
     let { access: l4es, sealed } = await this.#usableSealed(workspace);
     if (!this.#host.hubUrlFor(1)) fail(404, "hub_not_configured");
     const id = Array.from(crypto.getRandomValues(new Uint8Array(5)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -226,6 +260,7 @@ export class DirectoryCompute {
       // (asked again after the awaits: what was checked may have changed while they ran)
       this.#db.role(sub, workspace, MANAGERS);
       this.#db.enterprise.checkByod(workspace);
+      if (!isWorkspaceL4esAllowed(this.#db, workspace)) fail(403, "l4es_not_enabled");
       if (!this.#host.hubUrlFor(1)) fail(404, "hub_not_configured");
       created_at = nowSeconds();
       this.#db.run("INSERT INTO managed_stations (id, workspace, provider, name, size, system, enrollment, created_by, created_at) VALUES (?, ?, 'l4es', ?, ?, ?, ?, ?, ?)",
@@ -252,11 +287,14 @@ export class DirectoryCompute {
   managedFailed(workspace: string, id: string, leftAtProvider: boolean): void {
     const row = this.#db.one("SELECT enrollment FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL AND failed IS NULL", workspace, id);
     if (!row) return;
+    const wsHub = leftAtProvider ? null : (this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null);
+    const hadHub = !leftAtProvider && Boolean(this.#host.hubUrlForWorkspace(workspace, wsHub));
     this.#db.ctx.storage.transactionSync(() => {
       if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
       if (leftAtProvider) this.#db.run("UPDATE managed_stations SET failed = 1, enrollment = NULL WHERE workspace = ? AND id = ?", workspace, id);
       else this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     });
+    if (hadHub && !this.#host.hubUrlForWorkspace(workspace, wsHub)) this.#host.hubChanged(workspace);
     this.#host.changed(workspace, false, [], null, "none");
   }
 
@@ -316,12 +354,16 @@ export class DirectoryCompute {
     if (!row) return { ok: true };
     const stillMember = row.station !== null
       && Boolean(this.#db.one("SELECT 1 AS x FROM station_members WHERE workspace = ? AND station = ?", workspace, row.station));
+    const hadHub = Boolean(this.#host.hubUrlForWorkspace(workspace, this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null));
     this.#db.ctx.storage.transactionSync(() => {
       if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
       this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     });
     if (stillMember) await this.#removeStation(sub, workspace, row.station as string);
     else this.#host.changed(workspace, false, [], null, "none");
+    if (hadHub && !this.#host.hubUrlForWorkspace(workspace, this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null)) {
+      this.#host.hubChanged(workspace);
+    }
     return { ok: true };
   }
 

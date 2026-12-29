@@ -4318,10 +4318,20 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
+        } else if mode == "settings-l4es" {
+          match view {
+            codec::Json::Object(fields) => {
+              let next = fields.copy()
+              let _ = next.set("l4es_allowed", codec::Json::True)
+              Some(codec::Json::Object(next))
+            }
+            _ => Some(view)
+          }
         } else if mode == "settings-workspace-l4es-bound" || mode == "settings-l4es-bound" || mode == "settings-serverless-new" || mode == "settings-stations-serverless" || mode == "settings-serverless-remove-only" || mode.starts_with("newchat-noneup-serverless") || mode.starts_with("settings-station-serverless-") || mode.starts_with("settings-first-station-l4es-") {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
+              let _ = next.set("l4es_allowed", codec::Json::True)
               let _ = next.set("l4es", obj([
                 ("url", str("https://l4es.afk.surf")), ("org_id", codec::Json::Number(21.0, None)),
                 ("org_name", str("星火实验室")), ("token_prefix", str("sbx_app_demo")),

@@ -35,7 +35,7 @@ test "me and detail synchronize organization names and me demotion clears manage
   let org = fn(name : String) { base_codec::json_obj([("id", base_codec::json_str("acme")), ("name", base_codec::json_str(name))]) }
   let name = fn(v : base_codec::Json) { j_str(base_codec::json_get(v, "org").unwrap_or(base_codec::json_null()), "name") }
   let summary = base_codec::json_obj([("role", base_codec::json_str("member")), ("org", org("New"))])
-  let keys = ["provision_keys", "l4es", "multi_workspace_warnings", "station_memberships"]
+  let keys = ["provision_keys", "l4es", "l4es_allowed", "multi_workspace_warnings", "station_memberships"]
   let mut detail = j_set_field(cso_view(None, 1), "org", org("Old"))
   for key in keys { detail = j_set_field(detail, key, base_codec::json_arr([])) }
   let merged = merge_me_summary_into_workspace_row(Some(detail), summary)
