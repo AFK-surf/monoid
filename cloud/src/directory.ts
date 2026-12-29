@@ -873,7 +873,7 @@ export class CoreDirectory extends DurableObject<Env> {
     sub: string,
     env: BillingEnv,
     interval: "month" | "year",
-    opts?: { replaceSessionId?: string; idempotencyKey?: string },
+    opts?: { replaceSessionId?: string; idempotencyKey?: string; expectedAttemptId?: string },
   ): ReserveCheckoutResult {
     return this.#billing.reserveCheckout(sub, env, interval, opts);
   }
@@ -928,7 +928,7 @@ export class CoreDirectory extends DurableObject<Env> {
     hasCustomer: boolean;
     activeInEnv: boolean;
     subscription: BillingSubscriptionView | null;
-    pendingCheckout: { interval: "month" | "year"; expires_at: number } | null;
+    pendingCheckout: { attempt_id: string; interval: "month" | "year"; expires_at: number } | null;
   } {
     return this.#billing.statusData(sub, email, env);
   }

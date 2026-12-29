@@ -1098,11 +1098,21 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       ) {
         return fail(409, "billing_env_changed");
       }
+      let expectedAttemptId: string | undefined;
+      if (input.expected_attempt_id !== undefined) {
+        if (typeof input.expected_attempt_id !== "string" || input.expected_attempt_id.trim() === "") {
+          return fail(409, "billing_env_changed");
+        }
+        expectedAttemptId = input.expected_attempt_id.trim();
+      }
       const customIdempotencyKey =
         typeof input.idempotency_key === "string" && input.idempotency_key.trim().length > 0 && input.idempotency_key.length <= 200
           ? input.idempotency_key.trim()
           : undefined;
-      let reserved = await dir.billingReserveCheckout(sub, resolved.env, interval, { idempotencyKey: customIdempotencyKey });
+      let reserved = await dir.billingReserveCheckout(sub, resolved.env, interval, {
+        idempotencyKey: customIdempotencyKey,
+        expectedAttemptId,
+      });
       let checkedOpenPending = false;
       if (reserved.kind === "open") {
         checkedOpenPending = true;
@@ -1118,6 +1128,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
           reserved = await dir.billingReserveCheckout(sub, resolved.env, interval, {
             replaceSessionId: reserved.pending.session_id,
             idempotencyKey: customIdempotencyKey,
+            expectedAttemptId,
           });
         } else if (existingSession.status === "open") {
           if (reserved.pending.interval === interval) {
@@ -1140,6 +1151,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
           reserved = await dir.billingReserveCheckout(sub, resolved.env, interval, {
             replaceSessionId: reserved.pending.session_id,
             idempotencyKey: customIdempotencyKey,
+            expectedAttemptId,
           });
         } else {
           reserved = await dir.billingReserveCheckout(sub, resolved.env, interval, {
@@ -1225,45 +1237,48 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       if (!resolved) return fail(503, "billing_not_configured");
       const customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
       if (input.cancel === true) {
+        const attemptId = typeof input.attempt_id === "string" && input.attempt_id.trim() !== "" ? input.attempt_id.trim() : null;
+        if (!attemptId) {
+          return billingStatusResponse(env, sub, claims.email, resolved);
+        }
         const pending = await dir.billingPendingCheckout(sub, resolved.env);
-        if (pending && pending.state === "open") {
-          const session = await getCheckoutSession(resolved.cfg, pending.session_id);
-          if (session.status === "open") {
-            try {
-              await expireCheckoutSession(resolved.cfg, pending.session_id);
-            } catch (error) {
-              if (!(error instanceof StripeApiError)) throw error;
-              const refreshed = await getCheckoutSession(resolved.cfg, pending.session_id);
-              if (refreshed.status === "complete") {
-                if (refreshed.subscription) {
-                  await syncStripeSub(dir, resolved.env, resolved.cfg, refreshed.subscription, null);
-                }
-                await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
-                return billingStatusResponse(env, sub, claims.email, resolved);
+        if (!pending || pending.state !== "open" || pending.attempt_id !== attemptId) {
+          return billingStatusResponse(env, sub, claims.email, resolved);
+        }
+        const session = await getCheckoutSession(resolved.cfg, pending.session_id);
+        if (session.status === "open") {
+          try {
+            await expireCheckoutSession(resolved.cfg, pending.session_id);
+          } catch (error) {
+            if (!(error instanceof StripeApiError)) throw error;
+            const refreshed = await getCheckoutSession(resolved.cfg, pending.session_id);
+            if (refreshed.status === "complete") {
+              if (refreshed.subscription) {
+                await syncStripeSub(dir, resolved.env, resolved.cfg, refreshed.subscription, null);
               }
-              if (refreshed.status !== "expired") throw error;
+              await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
+              return billingStatusResponse(env, sub, claims.email, resolved);
             }
-            await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
-            if (session.subscription) {
-              await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
-            } else if (customerId) {
-              await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
-            }
-          } else if (session.status === "complete") {
-            if (session.subscription) {
-              await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
-            }
-            await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
-          } else if (session.status === "expired") {
-            await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
-            if (session.subscription) {
-              await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
-            } else if (customerId) {
-              await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
-            }
+            if (refreshed.status !== "expired") throw error;
           }
-        } else if (customerId) {
-          await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
+          await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
+          if (session.subscription) {
+            await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
+          } else if (customerId) {
+            await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
+          }
+        } else if (session.status === "complete") {
+          if (session.subscription) {
+            await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
+          }
+          await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
+        } else if (session.status === "expired") {
+          await dir.billingClearPendingCheckoutBySession(sub, resolved.env, pending.session_id);
+          if (session.subscription) {
+            await syncStripeSub(dir, resolved.env, resolved.cfg, session.subscription, null);
+          } else if (customerId) {
+            await syncCustomerSubs(dir, resolved.env, resolved.cfg, customerId);
+          }
         }
         return billingStatusResponse(env, sub, claims.email, resolved);
       }

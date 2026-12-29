@@ -359,7 +359,7 @@ export class DirectoryBilling {
     sub: string,
     env: BillingEnv,
     interval: "month" | "year",
-    opts?: { replaceSessionId?: string; idempotencyKey?: string },
+    opts?: { replaceSessionId?: string; idempotencyKey?: string; expectedAttemptId?: string },
   ): ReserveCheckoutResult {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync((): ReserveCheckoutResult => {
@@ -384,6 +384,11 @@ export class DirectoryBilling {
         env,
         now,
       );
+      if (opts?.expectedAttemptId !== undefined) {
+        if (!existing || existing.state !== "open" || existing.attempt_id !== opts.expectedAttemptId) {
+          return fail(409, "billing_env_changed");
+        }
+      }
       if (existing) {
         if (existing.state === "creating") return fail(409, "checkout_in_progress");
         if (!opts?.replaceSessionId || existing.session_id !== opts.replaceSessionId) {
@@ -528,7 +533,7 @@ export class DirectoryBilling {
     hasCustomer: boolean;
     activeInEnv: boolean;
     subscription: BillingSubscriptionView | null;
-    pendingCheckout: { interval: "month" | "year"; expires_at: number } | null;
+    pendingCheckout: { attempt_id: string; interval: "month" | "year"; expires_at: number } | null;
   } {
     const admin = isAdmin(this.#db.env, email, sub);
     const caps = this.#host.accountCaps(sub, admin);
@@ -537,10 +542,9 @@ export class DirectoryBilling {
     const hasCustomer = env ? this.customer(sub, env) !== null : false;
     const activeInEnv = env ? this.hasBlockingSubscription(sub, env) : false;
     const now = nowSeconds();
-    this.#pruneExpiredPendingTx(now);
     const pendingRow = env
       ? this.#db.one(
-          `SELECT interval, expires_at FROM billing_pending_checkouts
+          `SELECT attempt_id, interval, expires_at FROM billing_pending_checkouts
            WHERE sub = ? AND env = ? AND state = 'open' AND expires_at > ?
            LIMIT 1`,
           sub,
@@ -550,6 +554,7 @@ export class DirectoryBilling {
       : null;
     const pendingCheckout = pendingRow
       ? {
+          attempt_id: pendingRow.attempt_id as string,
           interval: (pendingRow.interval === "year" ? "year" : "month") as "month" | "year",
           expires_at: pendingRow.expires_at as number,
         }

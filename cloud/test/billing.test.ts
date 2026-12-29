@@ -1202,13 +1202,26 @@ test("R3 final: incomplete keeps open pending_checkout reusable, and sync { canc
     });
     assert.equal(wh.status, 200);
 
-    // Status keeps pending_checkout visible and checkout reuses the exact open session.
+    // Status keeps pending_checkout (with attempt_id) visible and checkout reuses the exact open session.
     const st1 = (await (await user("GET", "/v1/billing/status")).json()) as any;
     assert.equal(st1.plan, "free");
     assert.equal(st1.subscription?.status, "incomplete");
-    assert.deepEqual(st1.pending_checkout, { interval: "month", expires_at: sess.expires_at });
+    assert.equal(typeof st1.pending_checkout?.attempt_id, "string");
+    assert.ok(st1.pending_checkout.attempt_id.length > 0);
+    const attemptId = st1.pending_checkout.attempt_id as string;
+    assert.deepEqual(st1.pending_checkout, { attempt_id: attemptId, interval: "month", expires_at: sess.expires_at });
 
-    const reused = (await (await user("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    // Stale/missing expected_attempt_id on checkout fails 409 billing_env_changed before calling Stripe.
+    h.stripe!.requests.length = 0;
+    assert.deepEqual(
+      await errOf(await user("POST", "/v1/billing/checkout", { plan: "pro", interval: "month", expected_attempt_id: "stale_attempt_id" })),
+      [409, "billing_env_changed"],
+    );
+    assert.equal(h.stripe!.requests.length, 0);
+    assert.equal(store.sessions.get(co.session_id)!.status, "open");
+
+    // Matching expected_attempt_id reuses the exact open session.
+    const reused = (await (await user("POST", "/v1/billing/checkout", { plan: "pro", interval: "month", expected_attempt_id: attemptId })).json()) as any;
     assert.equal(reused.session_id, co.session_id);
     assert.equal(reused.url, co.url);
 
@@ -1218,9 +1231,22 @@ test("R3 final: incomplete keeps open pending_checkout reusable, and sync { canc
       billing_portal_url: `${h.origin}/account`,
     });
 
-    // Explicit cancel via POST /v1/billing/sync { cancel: true } expires session, clears pending_checkout,
+    // sync { cancel: true } without attempt_id or with stale attempt_id does NOT expire session and returns current pending_checkout.
+    h.stripe!.requests.length = 0;
+    const cancelMissing = (await (await user("POST", "/v1/billing/sync", { cancel: true })).json()) as any;
+    assert.equal(h.stripe!.requests.length, 0);
+    assert.equal(store.sessions.get(co.session_id)!.status, "open");
+    assert.deepEqual(cancelMissing.pending_checkout, { attempt_id: attemptId, interval: "month", expires_at: sess.expires_at });
+
+    h.stripe!.requests.length = 0;
+    const cancelStale = (await (await user("POST", "/v1/billing/sync", { cancel: true, attempt_id: "stale_attempt_id" })).json()) as any;
+    assert.equal(h.stripe!.requests.length, 0);
+    assert.equal(store.sessions.get(co.session_id)!.status, "open");
+    assert.deepEqual(cancelStale.pending_checkout, { attempt_id: attemptId, interval: "month", expires_at: sess.expires_at });
+
+    // Explicit cancel with matching attempt_id expires session, clears pending_checkout,
     // syncs incomplete -> incomplete_expired, and unblocks account deletion.
-    const canceled = (await (await user("POST", "/v1/billing/sync", { cancel: true })).json()) as any;
+    const canceled = (await (await user("POST", "/v1/billing/sync", { cancel: true, attempt_id: attemptId })).json()) as any;
     assert.equal(store.sessions.get(co.session_id)!.status, "expired");
     assert.equal(canceled.pending_checkout, null);
     assert.equal(canceled.subscription?.status, "incomplete_expired");
