@@ -427,7 +427,10 @@ fn HistorySidecarWorkerState::flush_and_close(
   if is_stop {
     let keep_unpublished = self.active_is_new && !publish && !self.scan_done
     if !keep_unpublished {
-      let wal_b = builders_search::history_sidecar_wal_bytes(self.active_gen_path)
+      let wal_b = match self.writer {
+        Some(wr) => wr.committed_wal_bytes()
+        None => builders_search::history_sidecar_wal_bytes(self.active_gen_path)
+      }
       if wal_b > stop_seal_max_wal_bytes {
         match self.writer {
           Some(wr) => wr.close_no_ckpt()

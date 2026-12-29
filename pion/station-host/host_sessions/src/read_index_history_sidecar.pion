@@ -321,7 +321,7 @@ fn ReadIndexBuilder::step_history_sidecar(
                 }
                 state.startup_seal_checked = true
                 if !self.is_history_cancelled() && !state.active_is_new {
-                  let _ = state.seal_and_handle_nonfatal(data, now, read_now_us, read_wall(), w_opt, log_fn, "startup_unsealed", periodic_seal_interval_ms)
+                  let _ = state.seal_and_handle_nonfatal(data, now_ms(), read_now_us, read_wall(), w_opt, log_fn, "startup_unsealed", periodic_seal_interval_ms)
                 }
                 return Ok(false)
               }
