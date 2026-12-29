@@ -344,20 +344,18 @@ test "read_index_sidecar: active_is_new==false BUSY on flush_and_close_db keeps 
   risi_cleanup(dir)
 }
 
-test "read_index_sidecar: reopening existing jobs/search/bloom DBs causes zero file_stamp forget or mismatch" (w : World) {
+test "read_index_sidecar: reopening existing jobs/search DBs causes zero file_stamp forget or mismatch" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
-  builders_search::clear_history_prefilter_cache()
   let dir = risi_tmp("reopen-no-forget")
   let (db_path, db) = risi_init_db(dir)
   let sc_dir = builders_search::sidecar_dir_for_db(db_path)
   debug_assert(station_sys::mkdir_p(sc_dir), "mkdir sc_dir")
 
-  // Seed initial jobs, entries, and bloom DB files, then bind FILE_STAMPS entries on each path.
+  // Seed initial jobs and entries DB files, then bind FILE_STAMPS entries on each path.
   // Keep each seed writer open while the observer captures external_write_token so WAL -shm stays initialized.
   let jpath = builders_search::jobs_sidecar_gen_path(sc_dir, 1L)
   let spath = builders_search::sidecar_gen_path(sc_dir, 1L)
-  let bpath = builders_search::history_bloom_db_path(sc_dir)
   let jw0 = match builders_search::open_jobs_sidecar_writer(jpath, db_path) { Ok(d) => d; Err(e) => panic(e) }
   debug_assert(jw0.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID").is_ok(), "jobs meta")
   debug_assert(jw0.run("INSERT OR REPLACE INTO meta VALUES('a','1')", []).is_ok(), "jobs seed row")
@@ -372,26 +370,11 @@ test "read_index_sidecar: reopening existing jobs/search/bloom DBs causes zero f
   let (sfk, seg) = match sp_obs.external_write_token() { Some(t) => t; None => panic("search file_stamp token active") }
   sw0.close()
 
-  let f_src = dir + "/bloom_src.jsonl"
-  debug_assert(station_sys::write_file_atomic(f_src, "{\"type\":\"assistant\",\"message\":{\"content\":\"reopen_tok\"}}\n".to_bytes()), "write bloom src")
-  let wall = fn() -> Int64 { host_shim::wall_ms() + 10000L }
-  let snap = match builders_search::hist_prefilter_warm_file_prod_outcome(f_src, wall_override=Some(wall)) {
-    builders_search::HistPrefilterWarmOutcome::Warmed(s) => s
-    _ => panic("warm bloom src")
-  }
-  debug_assert(builders_search::persist_history_prefilter_batch(sc_dir, [snap], 1000L) is Ok(1), "initial bloom persist")
-  let bw0 = match sql_db::Db::attach_isolated(bpath, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(bw0.run("UPDATE bloom_meta SET updated_at = 1001 WHERE id = 1", []).is_ok(), "bloom seed wal")
-  let bp_obs = match sql_db::Db::attach(bpath, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(bp_obs.external_write_token().is_some(), "bloom file_stamp token active")
-  bw0.close()
-
   let c0 = sql_db::ext_gen_bump_counts()
   let jw1 = match builders_search::open_jobs_sidecar_writer(jpath, db_path) { Ok(d) => d; Err(e) => panic(e) }
   jw1.close()
   let sw1 = match builders_search::open_sidecar_writer(spath, db_path) { Ok(d) => d; Err(e) => panic(e) }
   sw1.close()
-  debug_assert(builders_search::persist_history_prefilter_batch(sc_dir, [snap], 2000L) is Ok(1), "reopen bloom persist")
   let c1 = sql_db::ext_gen_bump_counts()
   debug_assert(c1.forget == c0.forget, "reopen must not bump forget: " + c0.forget.to_string() + " -> " + c1.forget.to_string())
   debug_assert(c1.mismatch == c0.mismatch, "reopen must not bump mismatch: " + c0.mismatch.to_string() + " -> " + c1.mismatch.to_string())
@@ -401,15 +384,10 @@ test "read_index_sidecar: reopening existing jobs/search/bloom DBs causes zero f
   let ctl = match sql_db::Db::create_isolated(jpath, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
   ctl.close()
   debug_assert(sql_db::ext_gen_bump_counts().forget == c1.forget + 1, "control create_isolated must bump forget")
-  let ctl_b = match sql_db::Db::create_isolated(bpath, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
-  ctl_b.close()
-  debug_assert(sql_db::ext_gen_bump_counts().forget == c1.forget + 2, "control bloom create_isolated must bump forget")
   jp_obs.close()
   sp_obs.close()
-  bp_obs.close()
 
   db.close()
-  builders_search::clear_history_prefilter_cache()
   risi_cleanup(dir)
 }
 

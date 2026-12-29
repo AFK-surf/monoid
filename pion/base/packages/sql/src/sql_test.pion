@@ -500,28 +500,31 @@ test "table_generation isolates single-table DML, skips BEGIN/COMMIT, and fails 
     panic("multi-statement SQL must fail open across all tables")
   }
   db.row_caches.set("k", (1L, Map::new()))
+  db.row_sets.set("c", Map::new())
   db.list_caches.set("l", (1L, []))
   db.json_caches.set("j", (1L, base_codec::json_obj([])))
   let before_inv = db.table_generation("alpha")
   db.invalidate_caches()
-  if db.table_generation("alpha") <= before_inv || db.row_caches.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
-    panic("invalidate_caches must bump table_generation and clear row_caches, list_caches and json_caches")
+  if db.table_generation("alpha") <= before_inv || db.row_caches.length() != 0 || db.row_sets.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
+    panic("invalidate_caches must bump table_generation and clear row_caches, row_sets, list_caches and json_caches")
   }
   db.row_caches.set("k", (1L, Map::new()))
+  db.row_sets.set("c", Map::new())
   db.list_caches.set("l", (1L, []))
   db.json_caches.set("j", (1L, base_codec::json_obj([])))
   let before_ro = db.table_generation("alpha")
   db.set_read_only(true)
   db.set_read_only(false)
-  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
-    panic("read-only toggle must bump table_generation and clear row_caches, list_caches and json_caches")
+  if db.table_generation("alpha") <= before_ro || db.row_caches.length() != 0 || db.row_sets.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
+    panic("read-only toggle must bump table_generation and clear row_caches, row_sets, list_caches and json_caches")
   }
   db.row_caches.set("k", (1L, Map::new()))
+  db.row_sets.set("c", Map::new())
   db.list_caches.set("l", (1L, []))
   db.json_caches.set("j", (1L, base_codec::json_obj([])))
   db.close()
-  if db.row_caches.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
-    panic("close() must clear row_caches, list_caches and json_caches")
+  if db.row_caches.length() != 0 || db.row_sets.length() != 0 || db.list_caches.length() != 0 || db.json_caches.length() != 0 {
+    panic("close() must clear row_caches, row_sets, list_caches and json_caches")
   }
 }
 
@@ -868,10 +871,15 @@ test "preempted watches require a confirmed rollback" {
   let gen = db.table_generation("alpha")
   let lease = db.watch_table("alpha", "reader", false)
   db.json_caches.set("j", (gen, base_codec::json_obj([])))
+  let rs : Map[String, FlatRowSet] = Map::new()
+  let fs = FlatRowSet::new()
+  let _ = fs.put_new("k", Some("a"), None)
+  rs.set("p", fs)
+  db.row_sets.set("c", rs)
   stand.interrupt = "open"
   let result = db.within_step(budget(steps=Some(1000L)), fn(_ : Sql) -> SqlResult[Int] { SqlResult::Ok(1) })
   if !(result is Within::Out(_)) || db.table_generation("alpha") != gen + 1L { panic("expected preemption") }
-  if db.json_caches.length() != 0 { panic("a rollback drops json_caches") }
+  if db.json_caches.length() != 0 || db.row_sets.length() != 0 { panic("a rollback drops json_caches and row_sets") }
   let checks = stand.transaction_checks()
   if !unwrap_sql(db.in_transaction()) { panic("expected an open transaction") }
   if db.watched_since("alpha", "reader", gen).is_some() {

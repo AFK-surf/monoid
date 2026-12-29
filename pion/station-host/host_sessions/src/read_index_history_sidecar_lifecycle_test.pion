@@ -187,7 +187,6 @@ test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped h
   station_sys::set_world(w)
   host_shim::set_world(w)
   builders_search::clear_history_sidecar_urgent_queue()
-  builders_search::clear_history_prefilter_cache()
   let dir = rhs_tmp("lsdirty")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let prof = dir + "/prof"
@@ -254,27 +253,6 @@ test "history_sidecar_lifecycle: single-file >4MiB dirty tail miss and escaped h
   debug_assert(rhs_hs_num(hs_pm, "bytes") == 0L && rhs_hs_num(hs_pm, "collectBytes") == 0L && rhs_hs_num(hs_pm, "hsSrcBytes") == 0L, "post-catchup miss reads 0 B")
   let (got_esc_caught, st_ec, _) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", Some(rc), wall, w)
   debug_assert(st_ec == "ok" && rhs_extract_history_hits(got_esc_caught).length() == 1, "post-catchup escaped-only line recalls 1 hit")
-
-  // Warm `.hbf` v3 on the escaped-only >4 MiB file and verify conflict-aware recall matches baseline.
-  builders_search::clear_history_prefilter_cache()
-  let hbf_res = builders_search::make_history_filter(
-    fpath,
-    builders_search::history_sidecar_dir(dir),
-    None,
-    runtime="claude",
-    wall_override=Some(fn() -> Int64 { wall }),
-  )
-  debug_assert(
-    hbf_res is builders_search::HistoryFilterOutcome::Built(_) || hbf_res is builders_search::HistoryFilterOutcome::AlreadyBuilt,
-    "expected .hbf v3 filter built for escaped-only >4 MiB file",
-  )
-  let (base_esc_hbf, _, _) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", None, wall, w)
-  let (got_esc_hbf, st_esc_hbf, hs_esc_hbf) = rhs_run_search(db, dir, "ESC_DUAL_TOKEN_XY", Some(rc), wall, w)
-  debug_assert(st_esc_hbf == "ok" && rhs_hs_num(hs_esc_hbf, "hsHandled") >= 1L && rhs_hs_num(hs_esc_hbf, "hsFallback") == 0L, "caught-up escaped-only >4 MiB file with warm hbf served by sidecar")
-  debug_assert(
-    rhs_extract_history_hits(got_esc_hbf).length() == 1 && rhs_extract_history_hits(got_esc_hbf).length() >= rhs_extract_history_hits(base_esc_hbf).length(),
-    "escaped-only >4 MiB file with warm hbf recalls 1 hit (0-FN vs baseline)",
-  )
 
   rc.close()
   db.close()

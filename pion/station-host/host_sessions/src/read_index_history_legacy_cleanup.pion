@@ -1,0 +1,217 @@
+// One-shot, bounded, symlink-refusing cleanup for retired legacy history filter files
+// (`<data>/search-index/history-bloom-v1.db{,-wal,-shm}` and `<data>/search-index/history-filter-v2/`).
+//
+// Safety invariants:
+// - Runs ONLY after `builders_search::read_history_sidecar_current(data)` returns `Some(_)` (v2 published).
+// - Memoizes completion per `dir` in `HistorySidecarWorkerState.legacy_cleaned_dir` for O(1) zero-I/O skip.
+// - Never follows symlinks: verifies `<data>/search-index` and `history-filter-v2` are real non-symlink
+//   directories via `lstat_raw_err`, and verifies each file with `history_is_regular_non_symlink`.
+// - Strict filename whitelist for `history-filter-v2`: only `<32 lower hex>.hbf` or `<32 lower hex>.<non-empty>.tmp`.
+// - Unlinks at most 64 files per step and returns `false` so `fg_writes > 0` and stop signals preempt cleanly.
+// - Logs strictly zero-PII numeric counts (`history legacy cleanup`) only when at least one file/byte was removed.
+
+import "base_codec"
+import "builders_search"
+import "host_upkeep"
+import "station_sys"
+
+let LEGACY_HBF_CLEANUP_BATCH : Int = 64
+
+let LEGACY_BLOOM_FILES : Array[String] = [
+  "history-bloom-v1.db",
+  "history-bloom-v1.db-wal",
+  "history-bloom-v1.db-shm",
+]
+
+fn history_lstat_is_real_dir(path : String) -> Bool {
+  match station_sys::lstat_raw_err(path) {
+    Ok(s) => s.starts_with("dir|")
+    Err(_) => false
+  }
+}
+
+fn history_legacy_regular_size(path : String) -> Int64 {
+  match station_sys::lstat_raw_err(path) {
+    Ok(s) if s.starts_with("file|") => {
+      let mut end = -1
+      for i in 5..<s.length() {
+        if s.code_unit_at(i) == 124 {
+          end = i
+          break
+        }
+      }
+      if end <= 5 {
+        return -1L
+      }
+      base_codec::parse_int64_str(s.slice(5, end)).unwrap_or(0L)
+    }
+    _ => -1L
+  }
+}
+
+fn is_legacy_hbf_filename(name : String) -> Bool {
+  let len = name.length()
+  if len < 36 {
+    return false
+  }
+  if name.contains("/") || name.contains("\\") || name.contains("..") || name.contains("\u{0}") {
+    return false
+  }
+  for i in 0..<32 {
+    let cu = name.code_unit_at(i)
+    let is_hex = (cu >= 48 && cu <= 57) || (cu >= 97 && cu <= 102)
+    if !is_hex {
+      return false
+    }
+  }
+  if len == 36 {
+    return name.slice(32, 36) == ".hbf"
+  }
+  len > 37 && name.code_unit_at(32) == 46 && name.ends_with(".tmp")
+}
+
+fn HistorySidecarWorkerState::reset_legacy_cleanup_progress(self : HistorySidecarWorkerState) -> Unit {
+  self.legacy_bloom_done = false
+  self.legacy_hbf_listed = false
+  self.legacy_hbf_should_rmdir = false
+  self.legacy_hbf_entries = []
+  self.legacy_hbf_idx = 0
+  self.legacy_removed_files = 0
+  self.legacy_removed_bytes = 0L
+  self.legacy_cleanup_us = 0L
+}
+
+fn emit_history_legacy_cleanup_log(
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+  removed_files : Int,
+  removed_bytes : Int64,
+  ms : Int64,
+) -> Unit {
+  match w_opt {
+    Some(w) => {
+      host_upkeep::station_log_info(w, "sessions", "history legacy cleanup", [
+        ("removedFiles", base_codec::json_int(removed_files)),
+        ("removedBytes", base_codec::json_int64(removed_bytes)),
+        ("ms", base_codec::json_int64(ms)),
+      ])
+    }
+    None => ()
+  }
+  match log_fn {
+    Some(f) => {
+      f(
+        "history legacy cleanup removedFiles=" + removed_files.to_string() +
+        " removedBytes=" + removed_bytes.to_string() +
+        " ms=" + ms.to_string(),
+      )
+    }
+    None => ()
+  }
+}
+
+/// Returns `true` when cleanup is finished (or safely skipped / not yet eligible),
+/// or `false` when more `.hbf` entries remain and the caller should yield.
+fn cleanup_legacy_history_step(
+  data : String,
+  state : HistorySidecarWorkerState,
+  read_now_us : () -> Int64,
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+) -> Bool {
+  let dir = builders_search::history_sidecar_dir(data)
+  if state.legacy_cleaned_dir == dir {
+    return true
+  }
+  if builders_search::read_history_sidecar_current(data).is_none() {
+    return true
+  }
+  if state.legacy_active_dir != "" && state.legacy_active_dir != dir {
+    state.reset_legacy_cleanup_progress()
+  }
+  state.legacy_active_dir = dir
+  if !history_lstat_is_real_dir(dir) {
+    state.reset_legacy_cleanup_progress()
+    state.legacy_cleaned_dir = dir
+    return true
+  }
+  let t0 = read_now_us()
+  let mut unlinked = 0
+  if !state.legacy_bloom_done {
+    for fname in LEGACY_BLOOM_FILES {
+      let full = dir + "/" + fname
+      if history_is_regular_non_symlink(full) {
+        let sz = history_legacy_regular_size(full)
+        if sz >= 0L {
+          unlinked = unlinked + 1
+          if station_sys::unlink(full) {
+            state.legacy_removed_files = state.legacy_removed_files + 1
+            state.legacy_removed_bytes = state.legacy_removed_bytes + sz
+          }
+        }
+      }
+    }
+    state.legacy_bloom_done = true
+  }
+  let hbf_dir = dir + "/history-filter-v2"
+  if !history_lstat_is_real_dir(hbf_dir) {
+    state.legacy_hbf_entries = []
+    state.legacy_hbf_idx = 0
+    state.legacy_hbf_should_rmdir = false
+    state.legacy_hbf_listed = true
+  } else if !state.legacy_hbf_listed {
+    match station_sys::read_dir_strict(hbf_dir) {
+      Ok(Some(names)) => {
+        state.legacy_hbf_entries = names
+        state.legacy_hbf_idx = 0
+        state.legacy_hbf_should_rmdir = true
+      }
+      _ => {
+        state.legacy_hbf_entries = []
+        state.legacy_hbf_idx = 0
+        state.legacy_hbf_should_rmdir = false
+      }
+    }
+    state.legacy_hbf_listed = true
+  }
+  while state.legacy_hbf_idx < state.legacy_hbf_entries.length() {
+    if unlinked >= LEGACY_HBF_CLEANUP_BATCH {
+      let dt = read_now_us() - t0
+      if dt > 0L { state.legacy_cleanup_us = state.legacy_cleanup_us + dt }
+      return false
+    }
+    let name = state.legacy_hbf_entries[state.legacy_hbf_idx]
+    state.legacy_hbf_idx = state.legacy_hbf_idx + 1
+    if !is_legacy_hbf_filename(name) {
+      continue
+    }
+    let full = hbf_dir + "/" + name
+    if history_is_regular_non_symlink(full) {
+      let sz = history_legacy_regular_size(full)
+      if sz >= 0L {
+        unlinked = unlinked + 1
+        if station_sys::unlink(full) {
+          state.legacy_removed_files = state.legacy_removed_files + 1
+          state.legacy_removed_bytes = state.legacy_removed_bytes + sz
+        }
+      }
+    }
+  }
+  if state.legacy_hbf_should_rmdir {
+    let _ = station_sys::rmdir(hbf_dir)
+  }
+  let dt = read_now_us() - t0
+  if dt > 0L { state.legacy_cleanup_us = state.legacy_cleanup_us + dt }
+  if state.legacy_removed_files > 0 || state.legacy_removed_bytes > 0L {
+    emit_history_legacy_cleanup_log(
+      w_opt,
+      log_fn,
+      state.legacy_removed_files,
+      state.legacy_removed_bytes,
+      state.legacy_cleanup_us / 1000L,
+    )
+  }
+  state.reset_legacy_cleanup_progress()
+  state.legacy_cleaned_dir = dir
+  true
+}

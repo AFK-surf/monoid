@@ -557,10 +557,11 @@ test "listed_owners: uncached write-only station skips row_cache publish without
   let other = "other/st"
   let b = sql::Burst::new(db)
 
-  // Blank DB: write-only station never creates session_listed_owners cache map.
+  // Blank DB: write-only station never creates session_listed_owners cache map or structured buffer.
   ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("u0", Some("/u0"), 1, None, 10)]))
   ems_ok(b.commit())
   lop_must(db.row_caches.get("session_listed_owners").is_none(), "blank DB must not allocate session_listed_owners")
+  lop_must(db.row_sets.length() == 0, "blank DB must not allocate row_sets")
 
   // Warm `other` only; `st` remains uncached.
   ems_ok(store::sessions_put_in_burst(b, other, [lop_summary("o0", Some("/o0"), 1, None, 10)]))
@@ -786,11 +787,307 @@ test "listed_owners: publish_after_write wraps safely at ROW_CACHE_MAX" {
     None => 0
   }
   lop_must(after_len == 1 && lop_owners_cache_has(db, st_over) && !lop_owners_cache_has(db, "cap-0"), "wrapped cleanly at ROW_CACHE_MAX, got len=" + after_len.to_string())
+  let sets_wrap = match db.row_sets.get("session_listed_owners") {
+    Some(m) => m
+    None => Map::new()
+  }
+  lop_must(sets_wrap.length() == 1 && sets_wrap.contains(st_over) && !sets_wrap.contains("cap-0"), "row_sets wrapped in lockstep")
 
   c.transcripts.listed_sessions_cache.clear()
   let (_, qov) = lop_check_matches_cold(s, c, cold, st_over, "overflow station read")
   lop_must(qov == 0, "overflow station must hit cache with 0 SQL, got " + qov.to_string())
 
   cold.close()
+  s.dispose()
+}
+
+fn lop_sets_len(db : sql::Sql) -> Int {
+  match db.row_sets.get("session_listed_owners") {
+    Some(m) => m.length()
+    None => 0
+  }
+}
+
+fn lop_sets_has(db : sql::Sql, st : String) -> Bool {
+  match db.row_sets.get("session_listed_owners") {
+    Some(m) => m.contains(st)
+    None => false
+  }
+}
+
+fn lop_set_get(db : sql::Sql, st : String) -> Option[sql::FlatRowSet] {
+  match db.row_sets.get("session_listed_owners") {
+    Some(m) => m.get(st)
+    None => None
+  }
+}
+
+fn lop_set_remove(db : sql::Sql, st : String) -> Unit {
+  if db.row_sets.get("session_listed_owners") is Some(m) {
+    m.remove(st)
+  }
+}
+
+test "listed_owners: structured order, tombstone compaction, dup/absent fail-closed, note overwrite" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-compact")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-compact")).db
+  let db = c.db
+  let st = EMS_ST
+  let b = sql::Burst::new(db)
+
+  // Seed 80 sessions so bulk removal crosses compact threshold (>64 and live*2 < len).
+  let init : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    init.push(lop_summary("c" + i.to_string(), Some("/ws/" + (i % 5).to_string()), 1, None, 100 + i))
+  }
+  ems_ok(store::sessions_put_in_burst(b, st, init))
+  ems_ok(b.commit())
+  let _ = lop_check_matches_cold(s, c, cold, st, "compact seed")
+
+  // Prepend 4 new sessions.
+  for j in 0..<4 {
+    let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("p" + j.to_string(), Some("/p/" + j.to_string()), 1, None, 500 + j)))
+  }
+  ems_ok(b.commit())
+  let (_, qp) = lop_check_matches_cold(s, c, cold, st, "after 4 prepends")
+  lop_must(qp == 0, "prepends run 0 SQL")
+
+  // Explicitly drive equal Update (bypassing station_session_volatile short-circuit) and verify rev_tag unchanged.
+  let gen_before_same = lop_cached_gen(c, st)
+  let g_eq = hot_session_gens(db).0
+  ems_ok(b.run("UPDATE session SET ord = ord WHERE station = ? AND key = 'p2'", params=[base_codec::json_str(st)]))
+  ems_ok(b.commit())
+  store::session_summary_caches_preserved_one(db, g_eq, st, "p2", true, "{}", false, owner_delta=Some(store::ListedOwnerDelta::Update(Some("p2"), Some("/p/2"))))
+  let (_, qu_same) = lop_check_matches_cold(s, c, cold, st, "equal Update keeps rev_tag")
+  lop_must(qu_same == 0 && lop_cached_gen(c, st) == gen_before_same, "equal Update keeps rev_tag")
+
+  // Changed Update advances rev_tag.
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("p2", Some("/p/2-moved"), 3, None, 601)))
+  ems_ok(b.commit())
+  let (_, qu_chg) = lop_check_matches_cold(s, c, cold, st, "update changed owner")
+  lop_must(qu_chg == 0 && lop_cached_gen(c, st) != gen_before_same, "changed owner advances rev_tag")
+
+  // Remove 43 sessions (84 -> 41 live; 41*2 = 82 < 84 triggers compaction).
+  for i in 0..<43 {
+    ems_ok(c.events.remove_hot_session_in_burst(b, "c" + i.to_string()))
+  }
+  ems_ok(b.commit())
+  match lop_set_get(db, st) {
+    Some(fset) => lop_must(fset.len() == 41 && fset.entry_count() == 41 && fset.text_len() == fset.live_bytes_len(), "compaction rebuilt dense FlatRowSet, got live=" + fset.len().to_string() + " entries=" + fset.entry_count().to_string() + " text=" + fset.text_len().to_string() + " live_bytes=" + fset.live_bytes_len().to_string())
+    None => lop_must(false, "FlatRowSet missing after compaction")
+  }
+  let (_, q_after_compact) = lop_check_matches_cold(s, c, cold, st, "after compaction")
+  lop_must(q_after_compact == 0, "compacted FlatRowSet reads with 0 SQL")
+
+  // Follow-up Prepend / Update / Remove after compaction match cold DB verbatim with 0 SQL.
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("after-c", Some("/ac"), 1, None, 700)))
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("c50", Some("/c50-moved"), 4, None, 701)))
+  ems_ok(c.events.remove_hot_session_in_burst(b, "p1"))
+  ems_ok(c.events.remove_hot_session_in_burst(b, "c79"))
+  ems_ok(b.commit())
+  let (_, q_follow) = lop_check_matches_cold(s, c, cold, st, "follow-up ops after compaction")
+  lop_must(q_follow == 0, "follow-up ops run 0 SQL")
+
+  // Remove absent key keeps rev_tag unchanged.
+  let gen_rm_miss = lop_cached_gen(c, st)
+  ems_ok(c.events.remove_hot_session_in_burst(b, "never-existed"))
+  ems_ok(b.commit())
+  let (_, q_rm_miss) = lop_check_matches_cold(s, c, cold, st, "remove absent")
+  lop_must(q_rm_miss == 0 && lop_cached_gen(c, st) == gen_rm_miss, "remove absent keeps rev_tag")
+
+  // Duplicate row_key in store / publish_after_write fails closed without populating row_sets.
+  let gen_dup = hot_session_gens(db).0
+  store::session_listed_owners_store(db, gen_dup, "dup-st", [
+    ("same", Some("k1"), Some("/w1")),
+    ("same", Some("k2"), Some("/w2")),
+  ])
+  lop_must(!lop_owners_cache_has(db, "dup-st") && !lop_sets_has(db, "dup-st"), "store dup row_key fails closed")
+  let gen_dup2 = hot_session_gens(db).0
+  ems_ok(b.run("INSERT INTO session(station,key,listed,ord,summary) VALUES ('dup-pub','d1',1,0,'{\"key\":\"d1\",\"workspace\":\"/d1\"}')"))
+  ems_ok(b.commit())
+  store::session_listed_owners_publish_after_write(db, gen_dup2, "dup-pub", [
+    ("d1", Some("d1"), Some("/d1")),
+    ("d1", Some("d1"), Some("/d1b")),
+  ])
+  lop_must(!lop_owners_cache_has(db, "dup-pub") && !lop_sets_has(db, "dup-pub"), "publish dup row_key fails closed")
+
+  // Cross-station duplicate row_key on generation mismatch clears BOTH maps so no dangling "s" remains.
+  let g_cross_a = hot_session_gens(db).0
+  store::session_listed_owners_store(db, g_cross_a, "cross-a", [("ka", Some("ka"), Some("/wa"))])
+  lop_must(lop_owners_cache_has(db, "cross-a") && lop_sets_has(db, "cross-a"), "cross-a warmed before mismatch")
+  ems_ok(b.run("INSERT INTO session(station,key,listed,ord,summary) VALUES ('cross-b','kb',1,0,'{\"key\":\"kb\",\"workspace\":\"/wb\"}')"))
+  ems_ok(b.commit())
+  let g_cross_new = hot_session_gens(db).0
+  lop_must(g_cross_new != g_cross_a, "session gen advanced")
+  store::session_listed_owners_store(db, g_cross_new, "cross-b", [
+    ("dup", Some("k1"), Some("/w1")),
+    ("dup", Some("k2"), Some("/w2")),
+  ])
+  lop_must(!lop_owners_cache_has(db, "cross-a") && !lop_sets_has(db, "cross-a") && !lop_owners_cache_has(db, "cross-b") && !lop_sets_has(db, "cross-b") && db.row_caches.get("session_listed_owners").is_none(), "cross-station dup mismatch drops both maps with no dangling s marker")
+
+  // Re-warm st then test Prepend duplicate row_key fails closed (drops both maps).
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before dup prepend")
+  let g_dp = hot_session_gens(db).0
+  ems_ok(b.run("UPDATE session SET ord = ord WHERE station = ? AND key = 'c50'", params=[base_codec::json_str(st)]))
+  ems_ok(b.commit())
+  store::session_summary_caches_preserved_one(db, g_dp, st, "c50", true, "{}", false, owner_delta=Some(store::ListedOwnerDelta::Prepend(Some("x"), Some("/x"))))
+  lop_must(!lop_owners_cache_has(db, st) && !lop_sets_has(db, st), "dup Prepend fails closed")
+
+  // Update of absent row_key fails closed (drops both maps).
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before update miss")
+  let g_um = hot_session_gens(db).0
+  ems_ok(b.run("UPDATE session SET ord = ord WHERE station = ? AND key = 'c50'", params=[base_codec::json_str(st)]))
+  ems_ok(b.commit())
+  store::session_summary_caches_preserved_one(db, g_um, st, "no-such-row", true, "{}", false, owner_delta=Some(store::ListedOwnerDelta::Update(Some("x"), Some("/x"))))
+  lop_must(!lop_owners_cache_has(db, st) && !lop_sets_has(db, st), "Update miss fails closed")
+
+  // Clear L1 cache, confirm FlatRowSet is actually materialized, then verify note overwrite drops it.
+  c.transcripts.listed_sessions_cache.clear()
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before note overwrite")
+  lop_must(lop_sets_has(db, st), "FlatRowSet present before note overwrite")
+  store::session_listed_owners_note(db, hot_session_gens(db).0, st)
+  lop_must(lop_owners_cache_has(db, st) && !lop_sets_has(db, st), "note overwrite drops FlatRowSet")
+
+  // Clear L1 cache, confirm FlatRowSet is materialized, then verify Invalidate and preserved(..., true) drop both maps.
+  c.transcripts.listed_sessions_cache.clear()
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before invalidate")
+  lop_must(lop_sets_has(db, st), "FlatRowSet present before Invalidate")
+  let g_inv = hot_session_gens(db).0
+  ems_ok(b.run("UPDATE session SET ord = ord WHERE station = ? AND key = 'c50'", params=[base_codec::json_str(st)]))
+  ems_ok(b.commit())
+  store::session_summary_caches_preserved_one(db, g_inv, st, "c50", true, "{}", false, owner_delta=Some(store::ListedOwnerDelta::Invalidate))
+  lop_must(!lop_owners_cache_has(db, st) && !lop_sets_has(db, st), "Invalidate drops both maps")
+
+  c.transcripts.listed_sessions_cache.clear()
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before preserved drop")
+  lop_must(lop_sets_has(db, st), "FlatRowSet present before preserved drop")
+  let g_pr = hot_session_gens(db).0
+  ems_ok(b.run("UPDATE session SET ord = ord WHERE station = ? AND key = 'c50'", params=[base_codec::json_str(st)]))
+  ems_ok(b.commit())
+  store::session_listed_owners_preserved(db, g_pr, Some(st), true)
+  lop_must(!lop_owners_cache_has(db, st) && !lop_sets_has(db, st), "preserved invalidate drops both maps")
+
+  cold.close()
+  s.dispose()
+}
+
+test "listed_owners: manual row_caches.clear, missing FlatRowSet, and invalid markers fail closed" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-manual-clear")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-manual-clear")).db
+  let db = c.db
+  let st = EMS_ST
+  let b = sql::Burst::new(db)
+
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("m1", Some("/old"), 1, None, 100)]))
+  ems_ok(b.commit())
+  let _ = lop_check_matches_cold(s, c, cold, st, "warm before manual clear")
+  lop_must(lop_sets_has(db, st), "FlatRowSet populated")
+
+  // Simulate external caller clearing row_caches without touching row_sets.
+  db.row_caches.clear()
+  c.transcripts.listed_sessions_cache.clear()
+  let cur_gen = hot_session_gens(db).0
+  lop_must(store::session_listed_owners_cached(db, cur_gen, st).is_none(), "cached read fails closed after row_caches.clear")
+  lop_must(!store::session_listed_owners_valid(db, st, cur_gen), "valid check fails closed after row_caches.clear")
+
+  // Also ensure a stale entry left in row_sets is purged on next note/store/publish.
+  let ghost_map : Map[String, sql::FlatRowSet] = Map::new()
+  let ghost_set = sql::FlatRowSet::new()
+  let _ = ghost_set.put_new("g", Some("g"), Some("/ghost"))
+  ghost_map.set("ghost", ghost_set)
+  db.row_sets.set("session_listed_owners", ghost_map)
+  store::session_listed_owners_note(db, cur_gen, "other-note")
+  lop_must(!lop_sets_has(db, "ghost") && lop_sets_len(db) == 0, "note clears stale row_sets when row_caches missing")
+
+  // Mutate via direct SQLite read-back after clearing both caches.
+  db.row_caches.clear()
+  let _ = lop_check_matches_cold(s, c, cold, st, "fresh read after manual clear")
+  // If row_sets entry alone is missing while row_caches has "s", both cached and valid fail closed.
+  lop_set_remove(db, st)
+  c.transcripts.listed_sessions_cache.clear()
+  let gen_now = hot_session_gens(db).0
+  lop_must(store::session_listed_owners_cached(db, gen_now, st).is_none(), "cached fails closed when FlatRowSet missing")
+  lop_must(!store::session_listed_owners_valid(db, st, gen_now), "valid fails closed when FlatRowSet missing")
+  let (_, q_miss) = lop_check_matches_cold(s, c, cold, st, "reloads SQL when FlatRowSet missing")
+  lop_must(q_miss == 1 && lop_sets_has(db, st), "SQL reload restores FlatRowSet")
+
+  // Unknown marker string is rejected by both valid and cached.
+  match db.row_caches.get("session_listed_owners") {
+    Some((g, rows)) => {
+      rows.set(st, (Some(g), "x"))
+      db.row_caches.set("session_listed_owners", (g, rows))
+    }
+    None => lop_must(false, "expected row_caches entry")
+  }
+  lop_must(!store::session_listed_owners_valid(db, st, gen_now), "unknown marker rejected by valid")
+  lop_must(store::session_listed_owners_cached(db, gen_now, st).is_none(), "unknown marker rejected by cached")
+
+  // Sentinel "" paired with a stray FlatRowSet is rejected by valid.
+  match db.row_caches.get("session_listed_owners") {
+    Some((g, rows)) => {
+      rows.set(st, (Some(g), ""))
+      db.row_caches.set("session_listed_owners", (g, rows))
+    }
+    None => lop_must(false, "expected row_caches entry")
+  }
+  lop_must(lop_sets_has(db, st), "stray FlatRowSet present")
+  lop_must(!store::session_listed_owners_valid(db, st, gen_now), "sentinel paired with stray FlatRowSet rejected by valid")
+
+  cold.close()
+  s.dispose()
+}
+
+test "listed_owners: same-generation ROW_CACHE_MAX wrap clears both maps for store, note, and publish_after_write" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-wrap-all")
+  let db = c.db
+  let b = sql::Burst::new(db)
+
+  let check_invariants = fn(label : String, expected_rows : Int, expected_bufs : Int) -> Unit {
+    let rows_len = match db.row_caches.get("session_listed_owners") {
+      Some((_, rows)) => rows.length()
+      None => 0
+    }
+    let bufs_len = lop_sets_len(db)
+    lop_must(rows_len == expected_rows && bufs_len == expected_bufs && bufs_len <= rows_len, label + ": rows=" + rows_len.to_string() + " bufs=" + bufs_len.to_string())
+  }
+
+  // 1. store wrap at same generation.
+  let g0 = hot_session_gens(db).0
+  for i in 0..<1024 {
+    store::session_listed_owners_store(db, g0, "s-" + i.to_string(), [("k", Some("k"), Some("/w"))])
+  }
+  check_invariants("before store wrap", 1024, 1024)
+  store::session_listed_owners_store(db, g0, "s-over", [("k", Some("k"), Some("/w"))])
+  check_invariants("after store wrap", 1, 1)
+  lop_must(!lop_sets_has(db, "s-0") && lop_sets_has(db, "s-over"), "store wrap purged old station")
+
+  // 2. note wrap at same generation.
+  for i in 0..<1023 {
+    store::session_listed_owners_store(db, g0, "n-" + i.to_string(), [("k", Some("k"), Some("/w"))])
+  }
+  check_invariants("before note wrap", 1024, 1024)
+  store::session_listed_owners_note(db, g0, "n-over")
+  check_invariants("after note wrap", 1, 0)
+  lop_must(!lop_sets_has(db, "s-over") && !lop_sets_has(db, "n-0"), "note wrap purged all old FlatRowSets")
+
+  // 3. publish_after_write wrap at same generation `after`.
+  let before_gen = hot_session_gens(db).0
+  ems_ok(b.run("INSERT INTO session(station,key,listed,ord,summary) VALUES ('p-over','ov',1,0,'{\"key\":\"ov\",\"workspace\":\"/ov\"}')"))
+  ems_ok(b.commit())
+  let after_gen = hot_session_gens(db).0
+  for i in 0..<1024 {
+    store::session_listed_owners_store(db, after_gen, "p-" + i.to_string(), [("k", Some("k"), Some("/w"))])
+  }
+  check_invariants("before publish wrap", 1024, 1024)
+  store::session_listed_owners_publish_after_write(db, before_gen, "p-over", [("ov", Some("ov"), Some("/ov"))])
+  check_invariants("after publish wrap", 1, 1)
+  lop_must(!lop_sets_has(db, "p-0") && lop_sets_has(db, "p-over"), "publish wrap purged old station")
+
   s.dispose()
 }

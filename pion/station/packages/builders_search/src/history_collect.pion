@@ -1,0 +1,235 @@
+// Shared CRC-32 table, seekable `.jsonl.zst` frame helpers, and hot-path BMH row-level
+// JSONL line collection helpers retained after retiring legacy Bloom and `.hbf` filters.
+
+import "fs"
+import "js_json"
+import "transcript_io"
+
+fn crc_words_table() -> Array[Int64] {
+  let t : Array[Int64] = []
+  for i in 0..<256 {
+    let mut c = i.to_int64()
+    for _ in 0..<8 {
+      c = if (c & 1L) == 1L { (c >> 1) ^ 0xEDB88320L } else { c >> 1 }
+    }
+    t.push(c)
+  }
+  for i in 256..<2048 {
+    let p = t[i - 256]
+    t.push((p >> 8) ^ t[(p & 255L).to_int()])
+  }
+  t
+}
+
+let CRC_WORDS : ImmArray[Int64] = ImmArray::from_array(crc_words_table())
+
+fn file_meta_matches_stamp(m : fs::Metadata, st : HistFileStamp) -> Bool {
+  m.kind == fs::FileKind::File &&
+  m.size == st.size &&
+  m.ino == st.ino &&
+  m.mtime_ms == st.mtime_ms &&
+  m.mtime_nsec == st.mtime_nsec &&
+  m.ctime_ms == st.ctime_ms &&
+  m.ctime_nsec == st.ctime_nsec
+}
+
+fn find_packed_frame(frames : Array[transcript_io::PackedFrame], off : Int64) -> Int {
+  let mut lo = 0
+  let mut hi = frames.length() - 1
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if frames[mid].from <= off {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  lo
+}
+
+fn load_packed_frame_result(
+  w : World,
+  f : fs::File,
+  stamp : HistFileStamp,
+  fr : transcript_io::PackedFrame,
+  unpack_fn : (Bytes, Int64) -> Result[Bytes, String],
+) -> Result[Bytes, String] {
+  let plen = fr.packed.to_int()
+  let packed_buf = Bytes::new(plen)
+  let got = match fs::read_at(w, f, fr.at, packed_buf) {
+    Ok(n) => n
+    Err(_) => return Err("zst_read_error")
+  }
+  if got != plen {
+    return Err("zst_short_read")
+  }
+  let post_ok = match fs::file_metadata(w, f) {
+    Ok(meta) => file_meta_matches_stamp(meta, stamp)
+    Err(_) => false
+  }
+  if !post_ok {
+    return Err("file_changed_during_index")
+  }
+  match unpack_fn(packed_buf, fr.size) {
+    Ok(dec) if dec.length().to_int64() == fr.size => Ok(dec)
+    Err(e) if e == "zstd_unpack_unavailable" => Err(e)
+    _ => Err("zst_frame_decode_failed")
+  }
+}
+
+fn load_packed_frame(
+  w : World,
+  f : fs::File,
+  stamp : HistFileStamp,
+  fr : transcript_io::PackedFrame,
+  unpack_fn : (Bytes, Int64) -> Result[Bytes, String],
+) -> Option[Bytes] {
+  match load_packed_frame_result(w, f, stamp, fr, unpack_fn) {
+    Ok(b) => Some(b)
+    Err(_) => None
+  }
+}
+
+fn compile_collect_prefilter(
+  standard_parse_line : Bool,
+  words : Array[String],
+) -> (Array[AsciiCiPattern], Array[Int]) {
+  let eligible_pats : Array[AsciiCiPattern] = []
+  let eligible_flags : Array[Int] = []
+  if standard_parse_line {
+    for wi in 0..<words.length() {
+      if word_allows_collect_raw_prefilter(words[wi]) {
+        let pat = compile_ascii_ci_pattern(words[wi])
+        eligible_pats.push(pat)
+        eligible_flags.push(word_prefilter_flags(pat))
+      }
+    }
+  }
+  (eligible_pats, eligible_flags)
+}
+
+struct LineCollectResult {
+  stop_reason : Int // 0=ok, 1=keep_stopped, 2=parse_failed
+  err_msg : String
+}
+
+/// Scans complete/trailing JSONL lines in `text` chronologically, updating `entry_idx[0]` and `state`,
+/// and invoking `on_hit` for each matching `HistStep`.
+fn HistoriesStepper::collect_text_lines_with(
+  self : HistoriesStepper,
+  driver : HistDriver,
+  runtime : String,
+  text : String,
+  state : ReadState,
+  entry_idx : Array[Int],
+  eligible_pats : Array[AsciiCiPattern],
+  eligible_flags : Array[Int],
+  fast_stack : Array[Int],
+  out : Array[Entry],
+  is_cancelled : Bool,
+  on_hit : (HistStep) -> Unit,
+) -> LineCollectResult {
+  let allow_raw_prefilter = eligible_pats.length() > 0
+  let tlen = text.length()
+  let mut cur_idx = entry_idx[0]
+  let mut line_start = 0
+  while true {
+    let mut lf = line_start
+    while lf < tlen && text.code_unit_at(lf) != 0x0A {
+      lf = lf + 1
+    }
+    if !self.keep_with(driver, is_cancelled) {
+      entry_idx[0] = cur_idx
+      return LineCollectResult::{ stop_reason: 1, err_msg: "" }
+    }
+    let line_end = if lf > line_start && text.code_unit_at(lf - 1) == 0x0D { lf - 1 } else { lf }
+    if line_end > line_start {
+      let mut handled = false
+      if allow_raw_prefilter {
+        let mut miss_idx = -1
+        let mut miss_flags = 99
+        for wi in 0..<eligible_pats.length() {
+          if !contains_ascii_ci_bmh_range(text, line_start, line_end, eligible_pats[wi]) {
+            let flags = eligible_flags[wi]
+            if flags < miss_flags {
+              miss_idx = wi
+              miss_flags = flags
+              if flags == 0 {
+                break
+              }
+            }
+          }
+        }
+        if miss_idx >= 0 {
+          let ck = (miss_flags & 1) != 0
+          let ci = (miss_flags & 2) != 0
+          let ce = (miss_flags & 4) != 0
+          let na = (miss_flags & 8) != 0
+          let cs = (miss_flags & 16) != 0
+          match try_count_line_entries_fast_with(runtime, text, line_start, line_end, state, fast_stack, ck, ci, ce, na, cs) {
+            Some(cnt) => {
+              self.fast_counted_lines = self.fast_counted_lines + 1
+              cur_idx = cur_idx + cnt
+              handled = true
+            }
+            None => ()
+          }
+        }
+      }
+      if !handled && !can_skip_record_str_range(runtime, text, line_start, line_end) {
+        self.collect_fallback_lines = self.collect_fallback_lines + 1
+        let line = if line_start == 0 && line_end == tlen { text } else { text.slice(line_start, line_end) }
+        match js_json::parse(line) {
+          Ok(record) => {
+            match (driver.parse_line)(runtime, record, state, out) {
+              Ok(_) => ()
+              Err(e) => {
+                entry_idx[0] = cur_idx
+                return LineCollectResult::{ stop_reason: 2, err_msg: e }
+              }
+            }
+            for ei in 0..<out.length() {
+              if !self.keep_with(driver, is_cancelled) {
+                while out.length() > 0 { let _ = out.pop() }
+                entry_idx[0] = cur_idx
+                return LineCollectResult::{ stop_reason: 1, err_msg: "" }
+              }
+              let e = out[ei]
+              match history_text(e) {
+                Some(ht) => if has(ht, self.words) {
+                  let at_ms = match e.at {
+                    Some(a) => date_parse(a)
+                    None => None
+                  }
+                  let raw_ex = match e.text_units {
+                    Some(u) => if e.kind == "assistant" || e.kind == "thinking" { excerpt_units_from_utf16(u, self.words) } else { excerpt_units(ht, self.words) }
+                    None => excerpt_units(ht, self.words)
+                  }
+                  on_hit(HistStep::{
+                    index: cur_idx,
+                    entry: e.kind,
+                    tool: e.tool,
+                    at: at_ms,
+                    text_units: raw_ex,
+                  })
+                }
+                None => ()
+              }
+              cur_idx = cur_idx + 1
+            }
+            while out.length() > 0 {
+              let _ = out.pop()
+            }
+          }
+          Err(_) => ()
+        }
+      }
+    }
+    if lf >= tlen {
+      break
+    }
+    line_start = lf + 1
+  }
+  entry_idx[0] = cur_idx
+  LineCollectResult::{ stop_reason: 0, err_msg: "" }
+}
