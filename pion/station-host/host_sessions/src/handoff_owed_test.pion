@@ -32,10 +32,12 @@ fn ho_store(tag : String) -> (String, station_store::Store) {
 /// another agent, "2:-stop": that text, "2!-stop": a command that is taken at once, "2=new": message 2 is edited, "2=!-stop": into a
 /// command that is taken at once, "2-": a station from before puts it aside. "(": a turn begins with all that waits, "(job": one of that
 /// kind, "old(": at a station from before. ")done" and so on end it, ")stopped" as the station does itself, "old)stopped" as one from
-/// before did for a person. "switched": it goes on on another account, "restarted": at the next station.
+/// before did for a person. "switched": it goes on on another account, "restarted": at the next station, "newer": at this one, which
+/// was one from before till then, "older": at one from before again.
 /// "says": its agent posts, "done": it says that it is done, "waits": that it waits. "asks": it asks for a post that comes later,
-/// "sent": that is in its thread, "posted": the same, and says that it is done. "read": it reads what waits, or a notice where nothing
-/// does, "heard": the same, and the store does not take it yet, "noted": it does now. "agy": its runtime does not say when it reads.
+/// "sent": that is in its thread, and be it that its turn is over by then, "posted": the same, and says that it is done. "card": the
+/// station puts one of its cards there, in its agent's name. "read": it reads what waits, or a notice where nothing does, "heard": the
+/// same, and the store does not take it yet, "noted": it does now. "agy": its runtime does not say when it reads.
 /// "context": its agent has one. "stop": a person stops it, "clear": they clear its context, "cancelled": they cancel its wait,
 /// "asked": they ask for that again, "again": they press 重试, and no turn begins yet. "dismissed": they let be what a restart cut off,
 /// "old=dismissed": at a station from before. "left": the other thread is no more its own. "back": the clock is set back,
@@ -45,7 +47,8 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
   let mut clock = 100000L
   let mut runtime = "claude"
   let mut q = steer_queue(runtime)
-  let mut asked = 0L
+  // (its number, and whose agent asked)
+  let mut asked = (0L, "")
   let mut heard : Array[InputMark] = []
   let mut turns = 0
   let mut before = false
@@ -56,7 +59,8 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
     )
   }
   let under_way = fn() -> String { chr_text(db, "SELECT COALESCE((SELECT id FROM turns WHERE ended_at IS NULL),'') AS v", []) }
-  let counts = match db.has_column("deliveries", "turn_seq") { Ok(has) => has; Err(e) => panic(e.message) }
+  // (as this station begins or ends a turn: sessions_actors' store)
+  let marked = fn(turn : String, over : Bool) -> Unit { debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { turn_marked_in_tx(t, turn, over) }).is_ok(), "marked") }
   for word in story.split(" ") {
     clock += 10L
     let at = sql_db::int64_to_json(clock)
@@ -72,8 +76,9 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
         db, "INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES(?1,'s-1',?2,?3,COALESCE((SELECT thread FROM deliveries WHERE delivered_at IS NULL ORDER BY rowid LIMIT 1),1))",
         [j(begun), j(kind), at],
       )
+      if !before { marked(begun, false) }
       q = steer_queue(runtime, asked=calls_before(db, owner, begun))
-      jno_must_run(db, "UPDATE deliveries SET delivered_at=?1+1" + (if counts && !before { ",turn='" + begun + "',turn_seq=" + q.given_at().to_string() } else { "" }) + " WHERE delivered_at IS NULL", [at])
+      jno_must_run(db, "UPDATE deliveries SET delivered_at=?1+1" + (if before { "" } else { ",turn='" + begun + "',turn_seq=" + q.given_at().to_string() }) + " WHERE delivered_at IS NULL", [at])
       continue
     }
     match word {
@@ -88,20 +93,24 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
         jno_must_run(db, "UPDATE deliveries SET delivered_at=?1 WHERE delivered_at IS NULL", [at])
         ends(clock, "aborted", "", "other: stopped")
       }
-      "switched" | "restarted" => {
+      "switched" | "restarted" | "newer" => {
         // (the next station knows of no call but what the store tells)
-        if word == "restarted" { owner.failover.turn_ends.calls = 0L }
+        if word != "switched" { owner.failover.turn_ends.calls = 0L }
+        before = false
         q = steer_queue(runtime, asked=calls_before(db, owner, turn))
       }
+      "older" => before = true
       "agy" => runtime = word
-      "asks" => { owner.called(q); asked = q.asked }
+      "asks" => { owner.called(q); asked = (q.asked, turn) }
       "says" | "sent" => {
         if word == "says" { owner.called(q) }
         if before { jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT t.thread,(SELECT MAX(e.n)+1 FROM entries e WHERE e.thread=t.thread),'message','a-'||?1,'agent','s-1','said',?1 FROM turns t ORDER BY t.rowid DESC LIMIT 1", [at]) } else {
-          let _ = ho_posts(db, owner, turn, "", if word == "says" { q.asked } else { asked }, clock)
+          let (seq, whose) = if word == "says" { (q.asked, turn) } else { asked }
+          let _ = ho_posts(db, owner, whose, "", seq, clock)
         }
       }
-      "posted" => { let _ = ho_posts(db, owner, turn, "all_done", asked, clock) }
+      "card" => { let _ = ho_posts(db, owner, turn, "", 0L, clock) }
+      "posted" => { let _ = ho_posts(db, owner, asked.1, "all_done", asked.0, clock) }
       "done" => { let _ = ho_says(db, owner, q, turn, "all_done") }
       "waits" => { let _ = ho_says(db, owner, q, turn, "waiting") }
       "read" | "heard" | "noted" => {
@@ -156,6 +165,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
         if how.starts_with("!") { ho_command(db, owner, thread_command(how.slice(1, how.length())), (10 * n).to_int64(), clock, under_way() != "") }
       }
     }
+    if word.starts_with(")") && !before { marked(chr_text(db, "SELECT id AS v FROM turns ORDER BY rowid DESC LIMIT 1", []), true) }
   }
 }
 
@@ -278,6 +288,13 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     ("1 ( asks 2 read says sent )silent", ""),
     ("1 ( asks )silent sent", ""),
     ("1 ( asks )silent", "1"),
+    // (nor what comes into the thread while a turn is under way and is no word of its agent's in that turn: the late post of the turn
+    // before it, one of the station's cards, or a word that another turn said when the clock says that this one was under way)
+    ("1 ( asks )failed 2 ( sent )silent", "1 2"),
+    ("1 ( asks )failed 2 ( sent says )silent", ""),
+    ("1 ( card )silent", "1"),
+    ("1 ( card says )silent", ""),
+    ("1 ( )silent 2 ( slips says )failed", "1 2"),
     // (and as its agent read it, however late the store takes that)
     ("1 ( asks 2 heard sent noted )silent", "2"),
     ("1 ( 2 heard asks noted sent )silent", ""),
@@ -304,12 +321,21 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     ("1 ( asks asks 2 read restarted says )silent", ""),
     // (the next turn there counts from the start again: what it says is after all that a turn before it was given)
     ("1 ( asks asks 2 read )failed restarted (job says )silent", ""),
-    // (one that does not say where its agent posted, as a station from before ran it, goes by when)
+    // (one that a station from before ran does not say where its agent posted, and goes by when)
     ("1 ( )failed old(job says )silent", ""),
     ("1 ( )failed old(job )silent", "1"),
     ("1 2b old( says )silent", "2b"),
+    ("1 old( 2* )silent", "1"),
     ("1 old( 2 says read )silent", "2"),
+    ("1 old( )silent 2 old( says )failed", "1 2"),
     ("1 ( says )silent 2 old( )failed", "2"),
+    // (so does one that such a station began or ended, but for what it was given here where it ended here)
+    ("1 old( says newer )silent", ""),
+    ("1 old( newer 2 asks read sent )silent", "2"),
+    ("1 ( )failed old( says newer )silent", ""),
+    ("1 ( says 2 read older says )silent", ""),
+    ("1 old( )failed ( asks )failed ( sent )silent", "1"),
+    ("1 old( )failed ( says )silent", ""),
     // (a person stopped it, or its wait: what waited then was let go of, or put aside. One that is asked for again, 重试, is owed)
     ("1 ( 2 stop 3", "3"),
     ("1 ( )waits 2 cancelled 3", "3"),
@@ -398,8 +424,8 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     store.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
-  // (a store that could not gain the counts as it was opened: all goes by when, and by how its turns ended)
-  for row in [("1 ( )done 2 ( 3 read )failed 4", "2 3 4"), ("1 ( )failed 2b ( says )silent", "1"), ("1 ( )waits", "1"), ("1 ( )failed 2 stop 3", "3"), ("1 ( )cut old=dismissed 2", "2"), ("1 ( )cut old=dismissed old(resume )failed", "1")] {
+  // (a store that could not gain the counts as it was opened, and no turn began since: all goes by when, and by how its turns ended)
+  for row in [("1 old( )done 2 old( 3 read )failed 4", "2 3 4"), ("1 old( )failed 2b old( says )silent", "1"), ("1 old( )waits", "1"), ("1 old( )failed 2 stop 3", "3"), ("1 old( )cut old=dismissed 2", "2"), ("1 old( )cut old=dismissed old(resume )failed", "1")] {
     let (dir, store) = ho_store("without")
     let columns = ["deliveries turn", "deliveries turn_seq", "turns read_seq", "turns posted", "turns end_seq", "turns let_be"]
     for column in columns { jno_must_run(store.db, "ALTER TABLE " + column.replace(" ", " DROP COLUMN "), []) }

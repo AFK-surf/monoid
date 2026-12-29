@@ -48,6 +48,33 @@ test "turn order: a run counts on from the last call made here, and from all tha
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
+test "turn order: a turn says that it began here, and that it ended here, in the writes that begin and end it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, store) = ho_store("marks")
+  let (db, none) = (store.db, base_codec::json_null())
+  let admin : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let engine = match admin { Ok(m) => match attach(dir, m) { Ok(e) => e; Err(e) => panic(e) }; Err(e) => panic(e) }
+  let marks = fn() -> String { chr_text(db, "SELECT group_concat(id||' '||(ended_at IS NOT NULL)||' '||COALESCE(posted,'none'),', ') AS v FROM (SELECT * FROM turns ORDER BY rowid)", []) }
+  let begins = fn(id : String, at : Int64) -> Bool { engine.start_turn_for(at, id, base_codec::json_str("s-1"), "message", base_codec::json_obj([])).is_ok() }
+  // (a store that could not gain the column as it was opened)
+  jno_must_run(db, "ALTER TABLE turns DROP COLUMN posted", [])
+  debug_assert(begins("t-1", 1000L) && marks() == "t-1 0 {\"begun\":0}", "begun: " + marks())
+  debug_assert(posted_in_tx(db, "t-1", 1L, 4L).is_ok() && engine.end_turn("t-1", "completed", none, none, none).is_ok(), "ends")
+  let first = "t-1 1 {\"begun\":0,\"1\":4,\"over\":0}"
+  debug_assert(marks() == first, "over: " + marks())
+  // (one whose end is owed ends as the next one begins. One that a station from before began says that it ended here alone)
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at,thread) VALUES('t-2','s-1','message',2000,1)", [])
+  engine.owed.owe_quiet("s-1", "t-2", "completed", none, 3000L)
+  debug_assert(begins("t-3", 4000L) && marks() == first + ", t-2 1 {\"over\":0}, t-3 0 {\"begun\":0}", "owed: " + marks())
+  // (where the store does not take what it says, it neither ends nor begins)
+  jno_must_run(db, "CREATE TRIGGER not_marked BEFORE UPDATE OF posted ON turns BEGIN SELECT RAISE(ABORT,'refused'); END", [])
+  let before = marks()
+  debug_assert(engine.end_turn("t-3", "completed", none, none, none).is_err() && !begins("t-4", 5000L) && marks() == before, "refused: " + marks())
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "turn order: what is noted late counts from when it was read, and what was said before it or before another state is not recorded" (w : World) {
   station_sys::set_world(w)
   let (dir, store) = ho_store("noted-late")

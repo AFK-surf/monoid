@@ -11,6 +11,9 @@
 //
 // A turn may go on in another run, on another account or after a restart. What a call of the run before asked for may still be on
 // its way, so a run counts on from the last call that an agent made here, and from all that is noted of its turn.
+//
+// `turns.posted` says by thread which call was the last one there that its agent posted with, and says so of the whole turn only where
+// it is `begun` and `over` too: this station began and ended it. A station from before notes none of the three.
 import "base_codec"
 import "sql_db"
 import "station_store"
@@ -98,7 +101,17 @@ fn says_state_in_tx(t : sql_db::Db, key : String, turn : String, said : Array[ba
 /// That the agent of `turn` posted in the thread `tid` with its call `asked`, in the write `t` that keeps the post.
 fn posted_in_tx(t : sql_db::Db, turn : String, tid : Int64, asked : Int64) -> Result[Unit, sql_db::SqlError] {
   if turn == "" || tid <= 0L || asked <= 0L { return Ok(()) }
+  posted_says(t, turn, "\"" + tid.to_string() + "\"", asked)
+}
+
+/// That `turn` begins, or is `over`, in the write `t` that begins or ends it here.
+fn turn_marked_in_tx(t : sql_db::Db, turn : String, over : Bool) -> Result[Unit, sql_db::SqlError] {
+  if !t.has_column("turns", "posted")? { station_store::ensure_turn_seq_columns(t)? }
+  posted_says(t, turn, if over { "over" } else { "begun" }, 0L)
+}
+
+fn posted_says(t : sql_db::Db, turn : String, what : String, n : Int64) -> Result[Unit, sql_db::SqlError] {
   let sql = "UPDATE turns SET posted=json_set(COALESCE(posted,'{}'),?2,MAX(COALESCE(json_extract(posted,?2),0),?3)) WHERE id=?1"
-  let _ = t.run(sql, [base_codec::json_str(turn), base_codec::json_str("$.\"" + tid.to_string() + "\""), sql_db::int64_to_json(asked)])?
+  let _ = t.run(sql, [base_codec::json_str(turn), base_codec::json_str("$." + what), sql_db::int64_to_json(n)])?
   Ok(())
 }
