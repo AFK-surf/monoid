@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "monoid.kanban",
+  "version": "0.1.0",
+  "name": "Kanban board",
+  "summary": "Built-in chat-list kanban board grouped by status, station, person, or tag.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "views.chat_list": "v1alpha1" },
+  "wasm": { "file": "plugin.wasm", "sha256": "25677de6711eed7a886289f64c782b3166796efb09c4d3a303f17e165a1853ed", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "views": [    { "slot": "chat_list", "id": "board", "title": "看板", "icon": "boxes" }]
+  },
+  "capabilities": {
+    "workspaceRead": ["chats.meta", "stations.meta", "members.public"],
+    "uiActions": ["chat.open", "chat.archive", "chat.new", "chat.set_tags"]
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+}

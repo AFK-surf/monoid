@@ -3675,6 +3675,8 @@ let words_keys : String =
 "web-pages.plugins.cloudStt.regionIntl\u{1e}" +
 "web-pages.plugins.githubPr.name\u{1e}" +
 "web-pages.plugins.githubPr.summary\u{1e}" +
+"web-pages.plugins.kanban.name\u{1e}" +
+"web-pages.plugins.kanban.summary\u{1e}" +
 "web-pages.plugins.lead\u{1e}" +
 "web-pages.plugins.monoidLink.enableLabel\u{1e}" +
 "web-pages.plugins.monoidLink.lead\u{1e}" +
@@ -9532,6 +9534,8 @@ let zh_packed : String =
 "国际站\u{1e}" +
 "GitHub PR\u{1e}" +
 "登录自己的 GitHub，看最近的 PR、改动和检查\u{1e}" +
+"看板\u{1e}" +
+"内置对话列表看板插件，按状态、设备、成员或标签分栏查看与管理对话。\u{1e}" +
 "按需开启内置插件，只对这台设备生效。\u{1e}" +
 "启用 monoid.link\u{1e}" +
 "和别人一起，让各自的 AI 直接协作。用当前 Monoid 账号，对方能看到你的昵称，以及你设置的用户名。消息端到端加密，只有房间里的人和 AI 能看到。\u{1e}" +
@@ -15389,6 +15393,8 @@ let zh_tw_packed : String =
 "國際站\u{1e}" +
 "GitHub PR\u{1e}" +
 "登入自己的 GitHub，查看最近的 PR、變更和檢查\u{1e}" +
+"看板\u{1e}" +
+"內建對話列表看板外掛，依狀態、裝置、成員或標籤分欄檢視與管理對話。\u{1e}" +
 "依需求開啟內建外掛，只對這台裝置生效。\u{1e}" +
 "啟用 monoid.link\u{1e}" +
 "和別人一起，讓各自的 AI 直接協作。用目前的 Monoid 帳號，對方能看到你的暱稱，以及你設定的使用者名稱。訊息端對端加密，只有房間裡的人和 AI 能看到。目前介面僅提供簡體中文和英文。\u{1e}" +
@@ -21246,6 +21252,8 @@ let en_packed : String =
 "International\u{1e}" +
 "GitHub PR\u{1e}" +
 "Your recent pull requests, with changes and checks\u{1e}" +
+"Kanban board\u{1e}" +
+"Built-in chat-list kanban board grouped by status, station, person, or tag.\u{1e}" +
 "Turn on built-in plugins as you need them. They apply to this device only.\u{1e}" +
 "Enable monoid.link\u{1e}" +
 "Team up with others and let your AIs work together directly. Uses your current Monoid account; others can see your name and the username you set. Messages are end-to-end encrypted, and only the people and AIs in the room can read them.\u{1e}" +
@@ -27103,6 +27111,8 @@ let ja_packed : String =
 "国際版\u{1e}" +
 "GitHub PR\u{1e}" +
 "自分の GitHub にログインして、最近の PR と変更、チェックを確認\u{1e}" +
+"カンバン\u{1e}" +
+"ステータス・デバイス・メンバー・タグ別にチャットを整理できる内蔵カンバンビュー。\u{1e}" +
 "組み込みプラグインを必要に応じてオンにします。このデバイスだけに適用されます。\u{1e}" +
 "monoid.link を有効にする\u{1e}" +
 "ほかの人と一緒に、それぞれの AI を直接連携できます。現在の Monoid アカウントを使い、相手には表示名と、設定したユーザー名が見えます。メッセージはエンドツーエンドで暗号化され、ルームにいる人と AI だけが読めます。現在、画面表示は英語と簡体字中国語のみです。\u{1e}" +
@@ -32960,6 +32970,8 @@ let ko_packed : String =
 "국제\u{1e}" +
 "GitHub PR\u{1e}" +
 "내 GitHub에 로그인해 최근 PR과 변경 사항, 검사를 봅니다\u{1e}" +
+"칸반 보드\u{1e}" +
+"상태, 기기, 멤버 또는 태그별로 대화를 정리하는 내장 칸반 보드 플러그인입니다.\u{1e}" +
 "필요에 따라 기본 제공 플러그인을 켭니다. 이 기기에만 적용됩니다.\u{1e}" +
 "monoid.link 사용\u{1e}" +
 "다른 사람과 함께 각자의 AI를 직접 협업하게 하세요. 현재 Monoid 계정을 사용하며 상대방은 닉네임과 직접 설정한 사용자 이름을 볼 수 있습니다. 메시지는 종단간 암호화되어 방에 있는 사람과 AI만 볼 수 있습니다. 현재 화면은 영어와 중국어 간체만 지원합니다.\u{1e}" +

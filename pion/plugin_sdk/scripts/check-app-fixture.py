@@ -27,6 +27,7 @@ FIXTURES = [
     ("stt_gemini", "provider_stt_gemini", "pion/client-core/packages/core_runtime/src/builtin_stt_gemini.pion"),
     ("stt_grok", "provider_stt_grok", "pion/client-core/packages/core_runtime/src/builtin_stt_grok.pion"),
     ("view_github", "view_github_pr", "pion/client-core/packages/core_runtime/src/builtin_view_github.pion"),
+    ("view_kanban", "view_kanban", "pion/client-core/packages/core_runtime/src/builtin_view_kanban.pion"),
 ]
 copy = root / "pion/app/packages/sfplugin_fixture/src/view_counter.pion"
 

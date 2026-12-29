@@ -18,3 +18,16 @@ test "builtin view: GitHub PR is the example's module as its manifest names it, 
   sth_must(module.length() <= 114688, "within its budget: " + module.length().to_string())
   sth_must(builtin_view_of("monoid.gitlab-mr") is None && builtin_view_of("") is None, "none other")
 }
+
+test "builtin view: Kanban board is the example's module as its manifest names it" {
+  let (manifest, module) = match builtin_view_of("monoid.kanban") {
+    Some(t) => t
+    None => panic("monoid.kanban not built in")
+  }
+  let r = match reg::build_approval_request("ws-a", manifest, module) {
+    Ok(r) => r
+    Err(e) => panic("stamp the examples and write the built-in copies again: " + e)
+  }
+  sth_must(r.plugin_id == "monoid.kanban", "plugin id: " + r.plugin_id)
+  sth_must(module.length() <= 114688, "within its budget: " + module.length().to_string())
+}

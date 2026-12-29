@@ -22,7 +22,10 @@ struct BuiltinView {
 
 ///|
 fn builtin_views() -> Array[BuiltinView] {
-  [BuiltinView::{ id: "monoid.github-pr", view: "pulls", icon: "pull-request", name: "web-pages.plugins.githubPr.name", summary: "web-pages.plugins.githubPr.summary" }]
+  [
+    BuiltinView::{ id: "monoid.github-pr", view: "pulls", icon: "pull-request", name: "web-pages.plugins.githubPr.name", summary: "web-pages.plugins.githubPr.summary" },
+    BuiltinView::{ id: "monoid.kanban", view: "board", icon: "boxes", name: "web-pages.plugins.kanban.name", summary: "web-pages.plugins.kanban.summary" },
+  ]
 }
 
 ///|
