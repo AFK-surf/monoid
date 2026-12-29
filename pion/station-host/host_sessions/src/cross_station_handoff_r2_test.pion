@@ -219,9 +219,9 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   )
   debug_assert(!out_rb.ok && out_rb.retain_in_flight && handoff_read_json(handoff_out_path(dir, "s-rb-fail")).is_some(), "P1-2/P1-4: failed rollback must retain out-*.json and in_flight")
 
-  // P1-3: unified `handoff_recover_outgoing_core` rolls back partial `om_1` (on B) BEFORE sending `HANDOFF_ABORT`!
+  // P1-3: unified `handoff_recover_outgoing_core` rolls back partial `om_1` (on B), and waits for B in nothing!
   let mut rb_om1 = false
-  let mut ab_after_rb = false
+  let mut asked_b = false
   let partial = csh_recover(
     db, owner,
     fn(_ws : String, _c : String, _ch : String, ts : String) -> Result[String, String] {
@@ -232,11 +232,11 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
       Ok(())
     },
     fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      if field(req, "method") == HANDOFF_ABORT && rb_om1 { ab_after_rb = true }
-      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      asked_b = true
+      Err(field(req, "method"))
     },
   )
-  debug_assert(csh_found(partial).starts_with("aborted s-rb-fail ") && rb_om1 && ab_after_rb, "P1-3: partial recovery must rollback om_1 before abort: " + csh_found(partial))
+  debug_assert(csh_found(partial).starts_with("aborted s-rb-fail ") && rb_om1 && !asked_b, "P1-3: partial recovery must rollback om_1, B answering or not: " + csh_found(partial))
   let _ = station_sys::unlink(handoff_out_path(dir, "s-rb-fail"))
 
   // P1-6: enforced `SchedPolicy` (`WIRE_PLACE_POLICY`) routes `connect-edge` to edge-labeled `station-c` over less-busy core `station-b`!

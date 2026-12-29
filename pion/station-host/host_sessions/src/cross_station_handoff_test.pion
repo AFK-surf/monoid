@@ -346,9 +346,8 @@ test "cross_station_handoff: Fence 4 mayHaveRun stops failover to C + Fence 5 cr
   let ok_elig = match handoff_check_eligibility(db_a, dir_a, "s-ok", "ws-1") { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(ok_elig.origin_message_count == 25L, "origin_message_count must be 25")
 
-  // Fence 4: mayHaveRun timeout on B aborts B and NEVER tries C!
+  // Fence 4: mayHaveRun timeout on B calls the handoff to B off and NEVER tries C!
   let job = csh_make_job(dir_a, "s-ok", "rate_limit", [("station-b", "B"), ("station-c", "C")], now)
-  let mut b_aborted = false
   let mut c_prepared = false
   let out = execute_cross_station_handoff_with(
     job,
@@ -368,10 +367,6 @@ test "cross_station_handoff: Fence 4 mayHaveRun stops failover to C + Fence 5 cr
       if dest == "station-b" && m == HANDOFF_PREPARE {
         return Err("peer request timed out; execution may have happened")
       }
-      if dest == "station-b" && m == HANDOFF_ABORT {
-        b_aborted = true
-        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
-      }
       if dest == "station-c" && m == HANDOFF_PREPARE {
         c_prepared = true
         return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc")), ("link", base_codec::json_str("l"))]))
@@ -381,7 +376,7 @@ test "cross_station_handoff: Fence 4 mayHaveRun stops failover to C + Fence 5 cr
     fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
   )
   debug_assert(!out.ok, "mayHaveRun must fail handoff")
-  debug_assert(b_aborted, "A must send abort(handoffId) to B")
+  debug_assert(!out.retain_in_flight && out.to == "station-b" && out.handoff_id != "", "the sessions actor must have B let go of it, S_A held for that no longer: " + out.to + " " + out.handoff_id)
   debug_assert(!c_prepared, "A must NEVER blindly fail over to C on mayHaveRun")
 
   // Fence 5: crash recovery resolves out-*.json against route truth!
@@ -553,8 +548,7 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
   )
   debug_assert(out1.ok && out1.to == "station-c", "TOCTOU refusal on B must fail over cleanly to C")
 
-  // Fence 2 CAS conflict during Phase 2: aborts B and does NOT try C!
-  let mut aborted_b = false
+  // Fence 2 CAS conflict during Phase 2: calls the handoff to B off and does NOT try C!
   let mut tried_c = false
   let job2 = csh_make_job(dir_a, "s-pre", "rate_limit", [("station-b", "B"), ("station-c", "C")], now + 10L)
   let out2 = execute_cross_station_handoff_with(
@@ -575,22 +569,22 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
       if dest == "station-b" && m == HANDOFF_PREPARE {
         return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sb-cas")), ("link", base_codec::json_str("l"))]))
       }
-      if dest == "station-b" && m == HANDOFF_ABORT { aborted_b = true; return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
       if dest == "station-c" && m == HANDOFF_PREPARE { tried_c = true; return Err("should not be called") }
       Err("unexpected")
     },
     fn(_c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] {
       Err("thread route conflict: expected station-a, owned by station-x")
     },
+    read_fn=Some(fn(_ch : String, _ts : String) -> Result[String, String] { Ok("station-x") }),
   )
-  debug_assert(!out2.ok && aborted_b && !tried_c, "CAS conflict must abort B and stop without trying C")
+  debug_assert(!out2.ok && !out2.retain_in_flight && out2.to == "station-b" && out2.handoff_id != "" && !tried_c, "CAS conflict must call the handoff to B off and stop without trying C: " + out2.error)
 
   // Fence 1 single-flight + Fence 4 startup prepared load + fail-open inbound activation + Fence 5 route-on-A abort recovery!
   owner_a.failover.handoff_in_flight.set("s-pre", 99L)
   let dup = try_submit_cross_station_handoff(None, db_a, owner_a, "s-pre", "manual", "", now, "", "", TurnFailKind::Other, None)
   debug_assert(dup.is_err(), "Fence 1: concurrent duplicate trigger must be rejected")
 
-  // Fence 5 recovery when route is still on A -> aborts B and clears in_flight!
+  // Fence 5 recovery when route is still on A -> S_A goes on, B answering or not!
   let _ = handoff_write_json(
     handoff_out_path(dir_a, "s-pre"),
     base_codec::json_obj([
@@ -604,17 +598,17 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
       ("triggeringMessages", base_codec::json_arr([])),
     ]),
   )
-  let mut aborted_on_rec = false
+  let mut asked_on_rec = false
   let found = csh_recover(
     db_a, owner_a,
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-a") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
     fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      if field(req, "method") == HANDOFF_ABORT { aborted_on_rec = true }
-      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      asked_on_rec = true
+      Err(field(req, "method"))
     },
   )
-  debug_assert(csh_found(found) == "aborted s-pre ho-rec-a" && aborted_on_rec, "recovery on A must abort B: " + csh_found(found))
+  debug_assert(csh_found(found) == "aborted s-pre ho-rec-a" && !asked_on_rec, "recovery on A must not wait for B: " + csh_found(found))
 
   // Explicit manual handoff targeting specific station + peer_summary_capacity checks.
   let job_m = CrossStationHandoffJob::{

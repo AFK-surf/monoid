@@ -56,26 +56,43 @@ fn HgMove::done(self : HgMove, w : World, engine : SessionEngine, owner : TurnOw
   scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, self.store.db, owner, self.dir, None, out) })
   let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
   match model_pool_take(pool) {
-    Some(Job::HandoffWork(HandoffPoolJob::Activate(j))) => match base_codec::json_parse(j.record) { Ok(rec) => Some(handoff_threads_request(rec, HANDOFF_ACTIVATE)); Err(_) => panic("its record") }
+    Some(Job::HandoffWork(HandoffPoolJob::Activate(j))) => match base_codec::json_parse(j.record) { Ok(rec) => Some(handoff_threads_request(rec)); Err(_) => panic("its record") }
     _ => None
   }
 }
 
-/// st1 looks at what is on its way from there till nothing is: what it found, look by look.
+/// The routes of its threads, as their connect's keeper has them.
+fn HgMove::routes(self : HgMove) -> HandoffRoutes {
+  HandoffRoutes::{
+    read: fn(_ch : String, ts : String) -> Result[String, String] { Ok(self.at.get(ts).unwrap_or("")) },
+    switch: fn(_ch : String, ts : String, to : String, from : String) -> Result[Unit, String] {
+      if self.at.get(ts) != Some(from) { return Err("thread route conflict") }
+      self.at.set(ts, to)
+      Ok(())
+    },
+  }
+}
+
+/// st1 looks at what is on its way from there till nothing is, and st2 hears what it is told of: what came of it, step by step.
 fn HgMove::looks(self : HgMove, w : World, engine : SessionEngine, owner : TurnOwner) -> String {
+  let pool = match owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
   let found : Array[String] = []
   let its = " s-1 " + field(self.rec(), "handoffId")
   for i in 0..<5 {
     maybe_submit_handoff_recover(self.store.db, owner, "st1", 1000L * (i + 1).to_int64())
-    let job = match hrc_job(owner) { Some(j) => j; None => break }
+    let job = match model_pool_take(pool) {
+      Some(Job::HandoffWork(HandoffPoolJob::Recover(j))) => j
+      Some(Job::HandoffWork(HandoffPoolJob::AbortChat(j))) => {
+        debug_assert(self.asked(w, handoff_abort_request(j.ws, j.handoff_id, j.session)).is_ok(), "it lets go of it")
+        found.push("called off")
+        continue
+      }
+      Some(_) => panic("another job")
+      None => break
+    }
     let one = handoff_recover_outgoing_core(
       job.here, job.moves,
-      fn(_ws : String, _c : String, _ch : String, ts : String) -> Result[String, String] { Ok(self.at.get(ts).unwrap_or("")) },
-      fn(_ws : String, _c : String, _ch : String, ts : String, station : String, from : String) -> Result[Unit, String] {
-        if self.at.get(ts) != Some(from) { return Err("thread route conflict") }
-        self.at.set(ts, station)
-        Ok(())
-      },
+      fn(_ : base_codec::Json) -> Result[HandoffRoutes, String] { Ok(self.routes()) },
       fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] { self.asked(w, req) },
     )
     // (no turn begins here with what waits)
@@ -102,9 +119,9 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
   // (where it stops, what it finds as it starts again, and what it and the other station have then)
   for row in [
     ("", "", "handed:ws1: nothing", "ws1: 2=two 3b 4"),
-    ("staged there", "aborted", "ws1: 3b 4", "none: nothing"),
-    ("none switched", "aborted", "ws1: 3b 4", "none: nothing"),
-    ("one switched", "aborted", "ws1: 3b 4", "none: nothing"),
+    ("staged there", "called off", "ws1: 3b 4", "none: nothing"),
+    ("none switched", "aborted, then called off", "ws1: 3b 4", "none: nothing"),
+    ("one switched", "aborted, then called off", "ws1: 3b 4", "none: nothing"),
     ("switched", "went, then completed", "handed:ws1: nothing", "ws1: 2=two 3b 4 5"),
     ("kept", "completed", "handed:ws1: nothing", "ws1: 2=two 3b 4 5"),
     ("let go of", "completed", "handed:ws1: nothing", "ws1: 2=two 3b 4"),
@@ -122,8 +139,6 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
     let out = execute_cross_station_handoff_with(
       job,
       fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-        // (once it stops, it asks nobody anything any more)
-        if field(req, "method") == HANDOFF_ABORT { return Err("station is offline") }
         let said = m.asked(w, req)
         if field(req, "method") == HANDOFF_PREPARE {
           // (an edit and a message, as it is under way)
@@ -140,7 +155,7 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
         Ok(())
       },
     )
-    let goes = finds != "aborted"
+    let goes = !finds.ends_with("called off")
     debug_assert(out.ok == goes && !(m.rec() is Null), stops + ": the job: " + out.error)
     if stops == "kept" { jno_must_run(db, "CREATE TRIGGER no_way BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'no way'); END", []) }
     if goes && stops != "switched" {
@@ -196,21 +211,24 @@ test "handoff_threads_go: no thread goes, and nothing of it is let go of here, b
         said
       },
       fn(_ : String, _ : String, ts : String, station : String, _ : String) -> Result[Unit, String] { m.at.set(ts, station); did.push(ts); Ok(()) },
+      read_fn=Some(m.routes().read),
     )
     no_way("activating")
-    let want = match what { "preparing" => "describe"; "routing" => "describe " + HANDOFF_PREPARE + " " + HANDOFF_ABORT; _ => "describe " + HANDOFF_PREPARE + " om_2 om_1" }
+    let want = match what { "preparing" => "describe"; "routing" => "describe " + HANDOFF_PREPARE; _ => "describe " + HANDOFF_PREPARE + " om_2 om_1" }
     debug_assert(did.join(" ") == want, what + ": did " + did.join(" "))
     debug_assert(out.ok == (what == "activating") && !out.retain_in_flight, what + ": " + out.error)
     // (no turn begins here with what waits)
     host_runtime::cancel(owner.stop)
     debug_assert(m.done(w, engine, owner, out).is_none() && hg_has(db) == "ws1: 2b", what + ": as it was here: " + hg_has(db))
-    debug_assert(hg_has(m.st2.db) == (if what == "activating" { "ws1: nothing" } else { "none: nothing" }), what + ": there: " + hg_has(m.st2.db))
-    debug_assert(moving_here(owner, "s-1") == (what == "activating"), what + ": held while its threads are the other station's")
+    debug_assert(hg_has(m.st2.db) == (if what == "preparing" { "none: nothing" } else { "ws1: nothing" }), what + ": there: " + hg_has(m.st2.db))
+    // (nor can it be kept then that the other station may have something of it still)
+    debug_assert(moving_here(owner, "s-1") == (what != "preparing"), what + ": held while the other station may be asked nothing yet")
     debug_assert(station_sys::unlink(handoff_dir(m.dir)) && station_sys::rename(kept, handoff_dir(m.dir)), "they can be again")
-    if what == "activating" {
-      debug_assert(owner.failover.handoff_recover_next_mono > 0L, "looked at again")
-      let found = m.looks(w, engine, owner)
-      debug_assert(found == "went, then completed" && hg_has(db) == "handed:ws1: nothing" && hg_has(m.st2.db) == "ws1: 1 2b", "it goes then: " + found + "; " + hg_has(db) + "; " + hg_has(m.st2.db))
+    if what != "preparing" {
+      debug_assert(owner.failover.handoff_recover_next_mono > 0L, what + ": looked at again")
+      let found = m.looks(w, engine, owner) + "; " + hg_has(db) + "; " + hg_has(m.st2.db)
+      debug_assert(found == (if what == "routing" { "called off; ws1: 2b; none: nothing" } else { "went, then completed; handed:ws1: nothing; ws1: 1 2b" }), what + ", once they can be: " + found)
+      debug_assert(!moving_here(owner, "s-1"), what + ": held no longer")
     }
     engine.close()
     m.end()
@@ -276,13 +294,13 @@ test "handoff_threads_go: a change of model takes along what waits alone, and no
   }
 }
 
-test "handoff_threads_go: a move that is asked for once more, with more to answer, is not the one that was called off" (w : World) {
+test "handoff_threads_go: a move that is asked for once more, with more to answer or not, is not the one that was called off" (w : World) {
   station_sys::set_world(w)
   let m = hg_move("anew")
   let owner = hs_owner(m.dir)
   ho_happens(m.store.db, owner, "1 (")
   let names : Array[String] = []
-  for said in ["", "2", "3"] {
+  for said in ["", "", "2"] {
     if said != "" { ho_happens(m.store.db, owner, said) }
     let out = execute_cross_station_handoff_with(
       m.job(w, hs_owner(m.dir)),

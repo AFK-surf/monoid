@@ -1,0 +1,435 @@
+// Whose the threads of a move are is asked of who keeps their routes (handoff_keeper.pion). A move of threads that did not go is called
+// off at once: its chat goes on here, and what the other station was given of it is let go of there before anything else of that chat
+// comes (handoff_call_off.pion).
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_sys"
+
+/// The routes of the threads "1", "2" and on, each a word of `at`: the station that it is routed to, "-" for one that their keeper knows
+/// nothing of, "?" for one that it does not tell. One with "!" after it cannot be switched.
+fn hk_routes(at : Array[String]) -> HandoffRoutes {
+  let nth = fn(ts : String) -> Int { ts.code_unit_at(0) - 49 }
+  HandoffRoutes::{
+    read: fn(_ : String, ts : String) -> Result[String, String] {
+      let word = at[nth(ts)]
+      if word == "?" { Err("no answer") } else { Ok(if word == "-" { "" } else { word.replace("!", "") }) }
+    },
+    switch: fn(_ : String, ts : String, to : String, from : String) -> Result[Unit, String] {
+      if at[nth(ts)] != from { return Err("no answer") }
+      at[nth(ts)] = to
+      Ok(())
+    },
+  }
+}
+
+/// What `owner` gave its moves' pool to do next.
+fn hk_next_job(owner : TurnOwner) -> Option[HandoffPoolJob] {
+  match owner.failover.handoff_pool { Some(pool) => match model_pool_take(pool) { Some(Job::HandoffWork(j)) => Some(j); _ => None }; None => None }
+}
+
+test "handoff_keeper: a move of threads stands as who keeps their routes says of all, and only then is one that was switched taken back" {
+  // (where each is, whether one that is elsewhere went there since, how the move from a to b stands, and where each is then)
+  for row in [
+    ("b b", true, "there: b b"),
+    ("c b", true, "there: c b"),
+    ("c c", true, "there: c c"),
+    ("a a", true, "here: a a"),
+    ("b a", true, "here: a a"),
+    ("b -", true, "here: a -"),
+    ("b c a", true, "here: a c a"),
+    ("b b", false, "there: b b"),
+    ("b c", false, "here: a c"),
+    ("c c", false, "here: c c"),
+    ("b ?", true, "untold: b ?"),
+    ("b a ?", true, "untold: b a ?"),
+    ("b! a", true, "untold: b! a"),
+    ("b b! a", true, "untold: a b! a"),
+  ] {
+    let (before, gone, want) = row
+    let at = before.split(" ")
+    let threads : Array[base_codec::Json] = []
+    for i in 0..<at.length() { threads.push(base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str((i + 1).to_string()))])) }
+    let stands = match handoff_threads_stand("a", "b", threads, hk_routes(at), gone~) { There => "there: "; Here => "here: "; Untold => "untold: " }
+    debug_assert(stands + at.join(" ") == want, before + (if gone { "" } else { ", another's before" }) + ": " + stands + at.join(" "))
+  }
+}
+
+test "handoff_keeper: a route that this station keeps itself is told by nobody while a switch of it waits for the sessions actor" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("keeper-own")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  let owner = hs_owner(dir)
+  let (box, plane) = (owner.box, match owner.failover.handoff_plane { Some(p) => p; None => panic("no plane") })
+  let routes = handoff_routes(dir, "station-a", "ws-1", "feishu-1", HandoffKeeper::{ station: "station-a", hub_connect_id: "", known_id: "feishu-1", known_origin: "station-a" }, owner.stop, plane, box)
+  let whose = fn() -> String { match (routes.read)("oc_1", "om_1") { Ok(at) => at; Err(_) => "untold" } }
+  debug_assert(whose() == "station-a", "one that its store says nothing of is its own: " + whose())
+  debug_assert(handoff_local_route_cas_db(db, "station-a", "feishu-1", "oc_1", "om_1", "station-b", "station-a").is_ok() && whose() == "station-b", "as its store says: " + whose())
+  let switched = fn(answers : Bool) -> Bool {
+    let done : Channel[Bool] = Channel::new(1)
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        match box.receive() {
+          Some(Request::HandoffLocalRouteCas("feishu-1", "oc_1", "om_1", "station-a", "station-b", answer)) => {
+            // (it does not come to it in time)
+            if answers { let _ = answer.send(Err("thread route conflict")) } else { answer.close() }
+          }
+          _ => panic("not asked")
+        }
+      })
+      let _ = done.send((routes.switch)("oc_1", "om_1", "station-a", "station-b").is_ok())
+    })
+    done.recv() == Some(true)
+  }
+  debug_assert(!switched(true) && whose() == "station-b", "it said no: " + whose())
+  // (its connect goes to another station, which has its routes from then on)
+  hbf_seed_connect_claim(w, dir, "ws-1", "feishu-1", "station-a", "station-x", "feishu", "multi-session", 2L, false)
+  debug_assert(whose() == "untold", "another station keeps it: " + whose())
+  hbf_seed_connect_claim(w, dir, "ws-1", "feishu-1", "station-a", "station-a", "feishu", "multi-session", 3L, false)
+  debug_assert(whose() == "station-b", "it is back: " + whose())
+  debug_assert(!switched(false) && whose() == "untold", "it did not say: " + whose())
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_keeper: a route is read and switched where it is kept, at a station or the Hub" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("keeper-asked")
+  csh_write_config(dir, true)
+  csh_test_db(dir).close()
+  let owner = hs_owner(dir)
+  let (box, stop, plane) = (owner.box, owner.stop, match owner.failover.handoff_plane { Some(p) => p; None => panic("no plane") })
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let mut hub = ("station-k", 1)
+      while true {
+        match plane.input.recv() {
+          Some(host_mesh::PlaneMessage::Ask(Some("ws-1"), "station-k", raw, _, _, reply)) => {
+            reply.tell(match handle_connect_route_db(db, dir, "station-k", Some("ws-1"), "station-a", "ws-1", false, false, sched_j(raw)) { Ok(v) => Ok(host_mesh::PeerAnswer::of(v, None)); Err(e) => Err(e) })
+          }
+          Some(host_mesh::PlaneMessage::ConnectorAsk("ws-1", "connect.route", raw, reply)) => {
+            let req = sched_j(raw)
+            debug_assert(field(req, "connectId") == "hub-7" && field(req, "channel") == "oc_1" && field(req, "threadTs") == "om_1", raw)
+            if !(prop(req, "read") is Bool(true)) {
+              if handoff_json_i64(req, "expectedRev", 0L) != hub.1.to_int64() { reply.tell(Err("route changed")); continue }
+              hub = (field(req, "station"), hub.1 + 1)
+            }
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str(hub.0)), ("found", base_codec::json_bool(true)), ("revision", base_codec::json_int(hub.1))]), None)))
+          }
+          _ => break
+        }
+      }
+      db.close()
+    })
+    for kept in ["station-k", station_mesh::HUB_PEER] {
+      let keeper = HandoffKeeper::{ station: kept, hub_connect_id: "hub-7", known_id: "feishu-1", known_origin: "station-k" }
+      let routes = handoff_routes("/nowhere", "station-a", "ws-1", "feishu-1@station-k", keeper, stop, plane, box)
+      let whose = fn() -> String { match (routes.read)("oc_1", "om_1") { Ok(at) => at; Err(e) => e } }
+      let came = [whose()]
+      // (the third is of a station whose thread it is not any more)
+      for step in [("station-a", "station-k"), ("station-b", "station-a"), ("station-c", "station-a"), ("station-a", "station-b")] {
+        let said = (routes.switch)("oc_1", "om_1", step.0, step.1)
+        came.push((match said { Ok(_) => ""; Err(e) => if is_route_conflict_error(e) { "still " } else { e } }) + whose())
+      }
+      debug_assert(came.join(", ") == "station-k, station-a, station-b, still station-b, station-a", kept + ": " + came.join(", "))
+    }
+    plane.input.close()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_keeper: a move that a restart cut short is settled by who keeps its routes by then, which its connect may have taken along" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("keeper-since")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  let owner = hs_owner(dir)
+  // (nobody else answers)
+  let stop = host_runtime::CancelToken::new()
+  host_runtime::cancel(stop)
+  let looks = fn() -> String {
+    run_handoff_recover_job(HandoffRecoverJob::{
+      data: dir, here: "station-a", moves: ImmArray::from_array([base_codec::json_stringify(csh_went("s-1", "h-1", "there", "om_1", []))]), stop,
+      plane: match owner.failover.handoff_plane { Some(p) => p; None => panic("no plane") }, box: owner.box,
+    })
+    match owner.box.try_recv() {
+      Ok(Some(Request::CrossStationHandoffRecovered(completed, aborted, went, remaining))) => csh_found(HandoffsRecovered::{ completed: completed.to_array(), aborted: aborted.to_array(), went: went.to_array(), remaining })
+      _ => "nothing told"
+    }
+  }
+  let own = looks()
+  debug_assert(own == "aborted s-1 h-1", "this station runs its connect: " + own)
+  // (where a connect goes is said before anything of it goes from here)
+  hbf_seed_connect_claim(w, dir, "ws-1", "feishu-1", "station-a", "station-x", "feishu", "multi-session", 2L, false)
+  let gone = looks()
+  debug_assert(gone == "1 left", "another station runs it by now: " + gone)
+  hbf_seed_connect_claim(w, dir, "ws-1", "feishu-1", "station-a", "station-x", "feishu", "multi-session", 3L, true)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes(), 384), "it is deleted")
+  let none = looks()
+  debug_assert(none == "aborted s-1 h-1", "nobody runs it any more: " + none)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_keeper: a move of threads that the other station did not answer is called off at once, and nothing of it is taken there any more" (w : World) {
+  station_sys::set_world(w)
+  // (nor what is no answer)
+  for said in [Err("peer request timed out; execution may have happened"), Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))] {
+    let m = hg_move("off")
+    let owner = hs_owner(m.dir)
+    let engine = r2_test_engine(m.dir, owner.events)
+    ho_happens(m.store.db, owner, "1 ( 2")
+    let asked : Array[base_codec::Json] = []
+    let out = execute_cross_station_handoff_with(
+      m.job(w, owner),
+      fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        let there = m.asked(w, req)
+        if field(req, "method") != HANDOFF_PREPARE { return there }
+        asked.push(req)
+        said
+      },
+      fn(_, _, _, _, _) { panic("no thread goes") },
+    )
+    let what = out.error
+    debug_assert(hg_has(m.st2.db) == "ws1: nothing" && asked.length() == 1, what + ": it came there: " + hg_has(m.st2.db))
+    // (no turn begins here with what waits)
+    host_runtime::cancel(owner.stop)
+    scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, m.store.db, owner, m.dir, None, out) })
+    debug_assert(hg_has(m.store.db) == "ws1: 2" && !moving_here(owner, "s-1") && owner.inbox_changed && m.rec() is Null, what + ": it goes on here: " + hg_has(m.store.db))
+    let id = field(asked[0], "handoffId")
+    let kept = handoff_read_json(handoff_abandoned_path(m.dir, id)).unwrap_or(base_codec::json_null())
+    debug_assert(field(kept, "session") == "s-1" && field(kept, "to") == "st2", what + ": kept of it: " + base_codec::json_stringify(kept))
+    let asks = match hk_next_job(owner) {
+      Some(HandoffPoolJob::AbortChat(j)) if j.to == "st2" => handoff_abort_request(j.ws, j.handoff_id, j.session)
+      _ => panic("that station is not told")
+    }
+    // (a station from before lets go of no thread's half that it is told `once` of)
+    debug_assert(field(asks, "handoffId") == id && prop(asks, "over") is Bool(true) && prop(asks, "once") is Null, what + ": told: " + base_codec::json_stringify(asks))
+    debug_assert(m.asked(w, asks).is_ok() && hg_has(m.st2.db) == "none: nothing", what + ": let go of there: " + hg_has(m.st2.db))
+    let again = match m.asked(w, asked[0]) { Ok(_) => "taken"; Err(e) => e }
+    debug_assert(again == "refused: the handoff is over" && hg_has(m.st2.db) == "none: nothing", what + ": it comes again: " + again + ", " + hg_has(m.st2.db))
+    engine.close()
+    m.end()
+  }
+}
+
+test "handoff_keeper: a move whose last switch was not answered goes on, or is taken back, as soon as their keeper says whose the threads are" (w : World) {
+  station_sys::set_world(w)
+  // (whose the last is then, what comes of the move, and what each station has)
+  for row in [
+    ("st2", "goes on", "handed:ws1: nothing", "ws1: 1 2"),
+    ("st1", "taken back", "ws1: 2", "none: nothing"),
+    ("?", "held", "ws1: 2", "ws1: nothing"),
+  ] {
+    let (last, comes, here, there) = row
+    let m = hg_move("unanswered")
+    let owner = hs_owner(m.dir)
+    let engine = r2_test_engine(m.dir, owner.events)
+    ho_happens(m.store.db, owner, "1 ( 2")
+    let routes = m.routes()
+    let out = execute_cross_station_handoff_with(
+      m.job(w, owner),
+      fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] { m.asked(w, req) },
+      fn(_ : String, ch : String, ts : String, station : String, from : String) -> Result[Unit, String] {
+        if ts == "om_2" || last == "st2" { (routes.switch)(ch, ts, station, from)? }
+        if ts == "om_2" { Ok(()) } else { Err("peer request timed out; execution may have happened") }
+      },
+      read_fn=Some(fn(ch : String, ts : String) -> Result[String, String] { if last == "?" { Err("no answer") } else { (routes.read)(ch, ts) } }),
+    )
+    // (no turn begins here with what waits)
+    if !out.ok { host_runtime::cancel(owner.stop) }
+    scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_done(w, s, engine, m.store.db, owner, m.dir, None, out) })
+    let came = match hk_next_job(owner) {
+      Some(HandoffPoolJob::Activate(j)) => { debug_assert(m.asked(w, handoff_threads_request(sched_j(j.record))).is_ok(), "told"); "goes on" }
+      Some(HandoffPoolJob::AbortChat(j)) => { debug_assert(m.asked(w, handoff_abort_request(j.ws, j.handoff_id, j.session)).is_ok(), "told"); "taken back" }
+      Some(_) => "another job"
+      None => if moving_here(owner, "s-1") { "held" } else { "nothing" }
+    }
+    debug_assert(came == comes && hg_has(m.store.db) == here && hg_has(m.st2.db) == there, last + ": " + came + "; here " + hg_has(m.store.db) + "; there " + hg_has(m.st2.db))
+    debug_assert(came == "held" || m.at.get("om_1") == m.at.get("om_2"), last + ": all of them one station's")
+    engine.close()
+    m.end()
+  }
+}
+
+test "handoff_keeper: what is staged begins, or is let go of, only as the keeper of its threads says so of every one" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("keeper-every")
+  csh_write_config(dir, true)
+  csh_test_db(dir).close()
+  let owner = hs_owner(dir)
+  let plane = match owner.failover.handoff_plane { Some(p) => p; None => panic("no plane") }
+  hbf_seed_connect_claim(w, dir, "ws-1", "feishu-1", "station-b", "station-k", "feishu", "multi-session", 2L, false)
+  scope(w, fn(s : Scope) -> Unit {
+    // (each thread is the station's that it is named after: "?" is one that station-k does not tell of)
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane.input.recv() {
+          Some(host_mesh::PlaneMessage::Ask(Some("ws-1"), "station-k", raw, _, _, reply)) => {
+            let ts = field(sched_j(raw), "threadTs")
+            reply.tell(if ts == "?" { Err("no answer") } else { Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("station", base_codec::json_str("station-" + ts))]), None)) })
+          }
+          _ => break
+        }
+      }
+    })
+    for row in [("b b", "here"), ("a a", "elsewhere"), ("b a", "untold"), ("b ?", "untold"), ("a ?", "untold")] {
+      let threads : Array[(String, String)] = []
+      for ts in row.0.split(" ") { threads.push(("oc_1", ts)) }
+      run_handoff_verify_prepared_job(HandoffVerifyPreparedJob::{
+        data: dir, here: "station-b", ws: "ws-1", session_key: "s-1", handoff_id: "h-1", connect: "feishu-1", threads: ImmArray::from_array(threads), stop: owner.stop, plane, box: owner.box,
+      })
+      let whose = match owner.box.try_recv() {
+        Ok(Some(Request::HandoffPreparedVerified(_, _, all, none, _))) => if all { "here" } else if none { "elsewhere" } else { "untold" }
+        _ => "nothing told"
+      }
+      debug_assert(whose == row.1, row.0 + ": " + whose)
+    }
+    plane.input.close()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_keeper: what a station may have of a chat's moves that were called off goes first, and one that does not say so gets no other" (w : World) {
+  station_sys::set_world(w)
+  let m = hg_move("first")
+  ho_happens(m.store.db, hs_owner(m.dir), "1 (")
+  // (of this chat at both stations, of another's there, and of a chat of still.fail itself)
+  for one in [("h-2", "s-1", "st2"), ("h-3", "s-1", "st3"), ("h-other", "s-2", "st2"), ("h-chat", "s-1", "")] {
+    debug_assert(handoff_keep_abandoned(m.dir, one.0, one.1, 1000L, to=one.2).is_ok(), "called off before")
+  }
+  let moves = fn(answers : Bool) -> String {
+    let asked : Array[String] = []
+    let out = execute_cross_station_handoff_with(
+      CrossStationHandoffJob::{ ..m.job(w, hs_owner(m.dir)), candidates: ImmArray::from_array([("st2", "Station 2"), ("st3", "Station 3")]) },
+      fn(to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        match field(req, "method") {
+          "describe" => return Ok(hs_desc("prepaid"))
+          HANDOFF_ABORT => {
+            asked.push(to + " lets go of " + field(req, "handoffId"))
+            if to == "st2" && !answers { return Err("peer request timed out; execution may have happened") }
+          }
+          _ => asked.push(to + " takes it")
+        }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("there")), ("link", base_codec::json_str("l"))]))
+      },
+      fn(_, _, _, _, _) { Ok(()) },
+    )
+    asked.join(", ") + (if out.ok { "" } else { ": " + out.error })
+  }
+  let first = moves(false)
+  debug_assert(first == "st2 lets go of h-2, st3 lets go of h-3, st3 takes it", first)
+  let then = moves(true)
+  debug_assert(then == "st2 lets go of h-2, st2 takes it", then)
+  let again = moves(true)
+  debug_assert(again == "st2 takes it", "asked once: " + again)
+  // (what cannot be read may be of this chat)
+  let read = hn_unread(handoff_abandoned_path(m.dir, "h-other"))
+  let unread = moves(true)
+  debug_assert(unread.starts_with(": the station could not be reached"), unread)
+  read()
+  m.end()
+}
+
+test "handoff_keeper: a station takes no half of a move that is over, and no second half of a thread" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("keeper-there")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let j = base_codec::json_str
+  let mut owner = wt_test_owner(dir)
+  let word = fn(what : String) -> String {
+    let parts = what.split(" ")
+    let id = parts[1]
+    let said = match parts[0] {
+      "takes" => {
+        let threads : Array[base_codec::Json] = []
+        for i in 2..<parts.length() { threads.push(base_codec::json_obj([("surface", j("feishu:feishu-1")), ("channel", j("oc_1")), ("threadTs", j(parts[i]))])) }
+        let cloud = base_codec::json_obj([("station", j("station-b")), ("workspace", j("ws-1"))])
+        handoff_handle_prepare(None, db, owner, dir, cloud, "station-b", "Station B", "station-a", "ws-1", with_key(chr_prepare_req(id, "", "", ""), "threads", base_codec::json_arr(threads)), 10000L)
+      }
+      "begins" => handoff_handle_activate(db, owner, dir, "station-a", "ws-1", base_codec::json_obj([("workspace", j("ws-1")), ("handoffId", j(id))]), 11000L)
+      // (a station from before does not say that it gives no other move that name)
+      how => {
+        let ask = handoff_abort_request("ws-1", id, "")
+        handoff_handle_abort(db, owner, dir, "station-a", "ws-1", if how == "over" { ask } else { without_key(ask, "over") })
+      }
+    }
+    let said = match said { Ok(v) => if prop(v, "active") is Bool(true) { "began" } else if prop(v, "aborted") is Bool(false) { "has none" } else { "done" }; Err(e) => e }
+    said + "; " + chr_text(db, "SELECT COALESCE(GROUP_CONCAT(v,' '),'nothing') AS v FROM (SELECT t.thread_ts AS v FROM threads t ORDER BY 1)", [])
+  }
+  let (over, staged) = ("refused: the handoff is over", "refused: the thread is already staging in another handoff")
+  for step in [
+    ("takes h-1 om_1 om_2", "done; om_1 om_2"),
+    // (nothing of it is left)
+    ("takes h-2 om_3 om_2", staged + "; om_1 om_2"),
+    ("over h-1", "done; nothing"),
+    ("takes h-1 om_1 om_2", over + "; nothing"),
+    ("takes h-2 om_3 om_2", "done; om_2 om_3"),
+    ("begins h-2", "done; om_2 om_3"),
+    ("over h-2", "began; om_2 om_3"),
+    ("takes h-2 om_3 om_2", "done; om_2 om_3"),
+    // (that it is over comes first)
+    ("over h-3", "has none; om_2 om_3"),
+    ("takes h-3 om_4", over + "; om_2 om_3"),
+    ("off h-4", "has none; om_2 om_3"),
+    ("takes h-4 om_4", "done; om_2 om_3 om_4"),
+    ("starts again", ""),
+    ("takes h-5 om_4", staged + "; om_2 om_3 om_4"),
+    // (the one that began there is no half)
+    ("takes h-6 om_2", "done; om_2 om_3 om_4"),
+  ] {
+    if step.0 == "starts again" { owner = wt_test_owner(dir); handoff_load_prepared_on_start(db, dir, owner); continue }
+    let came = word(step.0)
+    debug_assert(came == step.1, step.0 + ": " + came)
+    debug_assert(came.starts_with("done") || !handoff_read_json(handoff_id_path(dir, step.0.split(" ")[1])).is_some() || came.starts_with("began"), step.0 + ": no record of it")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_keeper: a chat that began by its routes alone moves on once its last station said what it still owes, or had its time to" (w : World) {
+  station_sys::set_world(w)
+  let m = hg_move("began")
+  let (db, dir) = (m.st2.db, m.there)
+  ho_happens(m.store.db, hs_owner(m.dir), "1 (")
+  let mut id = ""
+  let out = execute_cross_station_handoff_with(
+    m.job(w, hs_owner(m.dir)),
+    fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_PREPARE { id = field(req, "handoffId") }
+      m.asked(w, req)
+    },
+    fn(_, _, _, _, _) { Ok(()) },
+  )
+  let key = out.target_session
+  debug_assert(out.ok && key != "", "staged there: " + out.error)
+  // (who keeps its routes is asked for all of them)
+  m.owner2.failover.handoff_here = "st2"
+  let looks = match (handoff_submit_verify_prepared(db, dir, m.owner2, key), hk_next_job(m.owner2)) {
+    (true, Some(HandoffPoolJob::VerifyPrepared(j))) => {
+      let keeper = match handoff_keeper_of(dir, "st2", j.ws, j.connect) { Ok(Some(k)) => k; _ => panic("nobody keeps them") }
+      keeper.station + " " + keeper.known_id + " " + keeper.known_origin + ", " + j.threads.length().to_string() + " threads"
+    }
+    _ => "nothing"
+  }
+  debug_assert(looks == "st1 feishu-1 st1, 2 threads", looks)
+  let engine = r2_test_engine(dir, m.owner2.events)
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, m.owner2, dir, key, id, true, false) })
+  let began = handoff_json_i64(handoff_read_json(handoff_in_path(dir, key)).unwrap_or(base_codec::json_null()), "beganAt", 0L)
+  let moves = fn(at : Int64) -> String {
+    match try_submit_cross_station_handoff(Some(w), db, hs_owner(dir), key, "manual", "", at, "", "", TurnFailKind::Other, None) { Ok(_) => "moves"; Err(e) => e }
+  }
+  debug_assert(began > 0L && moves(began) == "session is already moving" && moves(began + HANDOFF_OWED_MS - 1L) == "session is already moving", "as it began: " + moves(began))
+  // (nor does a clock that was set back hold it)
+  debug_assert(moves(began + HANDOFF_OWED_MS) == "moves" && moves(began - 1L) == "moves", "it had its time: " + moves(began + HANDOFF_OWED_MS))
+  debug_assert(m.asked(w, handoff_threads_request(sched_j(out.record))).is_ok() && moves(began) == "moves", "it said it: " + moves(began))
+  engine.close()
+  m.end()
+}

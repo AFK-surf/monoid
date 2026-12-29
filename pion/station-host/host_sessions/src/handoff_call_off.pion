@@ -6,6 +6,9 @@
 // move of the chat, which lets go of it first.
 // A station from before lets go of the chat itself, by whichever move that came there since. So it is asked till it says that it did, and
 // the chat, which goes on here all the same, goes nowhere till then (`handoff_owed_back`).
+// So it is with a platform's threads that did not go (handoff_keeper.pion says so of theirs), but that the other station has a session
+// of its own of them, which it lets go of by itself in a while: here it is kept that it may have one, and the next move there has
+// it let go of that first (`handoff_let_go_there`).
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -28,11 +31,13 @@ fn handoff_new_id(here : String, key : String, token : Int64, now_ms : Int64) ->
   handoff_hash([here, key, token.to_string(), now_ms.to_string(), station_sys::random_hex(16).unwrap_or("")].join("\u{0000}"))
 }
 
-/// Keeps that hand-over `handoff_id` of a chat here is over: this station, its origin, commits it no more.
-fn handoff_keep_abandoned(data : String, handoff_id : String, session : String, now_ms : Int64) -> Result[Unit, String] {
+/// Keeps that hand-over `handoff_id` of a chat here is over: this station, its origin, commits it no more. `to`: who may still have
+/// something of it, of a platform's threads.
+fn handoff_keep_abandoned(data : String, handoff_id : String, session : String, now_ms : Int64, to~ : String = "") -> Result[Unit, String] {
   let kept = handoff_write_json(handoff_abandoned_path(data, handoff_id), base_codec::json_obj([
     ("handoffId", base_codec::json_str(handoff_id)),
     ("session", base_codec::json_str(session)),
+    ("to", base_codec::json_str(to)),
     ("at", sql_db::int64_to_json(now_ms)),
   ]))
   if kept { Ok(()) } else { Err("that the handoff is over could not be written") }
@@ -56,14 +61,15 @@ fn HandoffAbortJob::run(self : HandoffAbortJob) -> Unit {
   let _ = self.plane.ask_cancel_reply(self.stop, Some(self.ws), self.to, handoff_abort_request(self.ws, self.handoff_id, self.session), None)
 }
 
-/// (`once`: no other hand-over is ever given that name, so the station asked may keep that it is over, or answer for that one alone)
+/// (`once`: no other hand-over is ever given that name, so the station asked may keep that it is over, or answer for that one alone. For
+/// a platform's threads, `session` "", it is `over`: a station from before lets go of nothing of theirs that it is told `once` of)
 fn handoff_abort_request(ws : String, handoff_id : String, session : String) -> base_codec::Json {
   base_codec::json_obj([
     ("method", base_codec::json_str(HANDOFF_ABORT)),
     ("workspace", base_codec::json_str(ws)),
     ("handoffId", base_codec::json_str(handoff_id)),
     ("session", base_codec::json_str(session)),
-    ("once", base_codec::json_bool(true)),
+    (if session == "" { "over" } else { "once" }, base_codec::json_bool(true)),
   ])
 }
 
@@ -88,15 +94,40 @@ fn handoff_waits_back(owner : TurnOwner, key : String) -> Result[Bool, String] {
 }
 
 /// Calls hand-over `handoff_id` of chat `key` to `to` off, which did not commit ("": nothing of it was given yet).
-fn handoff_call_off(owner : TurnOwner, key : String, ws : String, to : String, handoff_id : String) -> Unit {
+fn handoff_call_off(owner : TurnOwner, key : String, ws : String, to : String, handoff_id : String, chat~ : Bool = true) -> Unit {
   let given = to != "" && handoff_id != ""
-  if given && !(handoff_waits_back(owner, key) is Ok(false)) { handoff_schedule_recover_backoff(owner, owner.mono_ms()); return }
+  if given && chat && !(handoff_waits_back(owner, key) is Ok(false)) { handoff_schedule_recover_backoff(owner, owner.mono_ms()); return }
   let _ = station_sys::unlink(handoff_out_path(owner.data, key))
   if !given { return }
   match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
     (Some(pool), Some(plane)) => {
-      let _ = pool.submit(Job::HandoffWork(HandoffPoolJob::AbortChat(HandoffAbortJob::{ ws, to, handoff_id, session: key, stop: owner.stop, plane })))
+      let _ = pool.submit(Job::HandoffWork(HandoffPoolJob::AbortChat(HandoffAbortJob::{ ws, to, handoff_id, session: if chat { key } else { "" }, stop: owner.stop, plane })))
     }
     _ => ()
   }
+}
+
+/// Calls the move of the threads of session `key` to `to` off, which are this station's. An error: not yet, it is held still.
+fn handoff_threads_call_off(owner : TurnOwner, key : String, ws : String, to : String, handoff_id : String, now_ms : Int64) -> Result[Unit, String] {
+  handoff_keep_abandoned(owner.data, handoff_id, key, now_ms, to~)?
+  handoff_call_off(owner, key, ws, to, handoff_id, chat=false)
+  Ok(())
+}
+
+/// Has `to` let go of what it may still have of the moves of `job`'s session there that were called off: a word of one of them on its way
+/// yet would begin that there beside the session this one brings. An error: it did not say so.
+fn handoff_let_go_there(job : CrossStationHandoffJob, to : String, ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String]) -> Result[Unit, String] {
+  let dir = handoff_dir(job.data)
+  let names = match station_sys::read_dir_strict(dir) { Ok(Some(ns)) => ns; Ok(None) => []; Err(_) => return Err("what was called off could not be read") }
+  for name in names {
+    if !name.starts_with("abandoned-") { continue }
+    match handoff_record(dir + "/" + name)? {
+      Some(one) if field(one, "session") == job.key && field(one, "to") == to => {
+        let _ = ask_fn(to, handoff_abort_request(job.ws, field(one, "handoffId"), ""))?
+        let _ = station_sys::unlink(dir + "/" + name)
+      }
+      _ => ()
+    }
+  }
+  Ok(())
 }
