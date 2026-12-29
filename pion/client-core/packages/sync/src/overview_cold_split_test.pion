@@ -82,6 +82,41 @@ fn ocs_profile_deletes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
   pcs_asked(sh, from, sh.ran.length(), "DELETE FROM station_profile ")
 }
 
+fn ocs_payload_ords(sh : sqlite_shell::SqliteShell, idx : Int, param_idx : Int) -> Array[Int] {
+  ocs_must(idx < sh.ran_params.length() && param_idx < sh.ran_params[idx].length(), "missing ran_params at " + idx.to_string())
+  let raw = match sh.ran_params[idx][param_idx] {
+    base_codec::Json::Str(s) => s
+    _ => panic("overview cold split: expected JSON string batch param")
+  }
+  let arr = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("overview cold split: expected JSON array batch payload")
+  }
+  let out : Array[Int] = []
+  for item in arr {
+    match item {
+      base_codec::Json::Arr(cols) if cols.length() > 0 =>
+      match cols[0] {
+        base_codec::Json::Num(n, _) => out.push(n.to_int())
+        _ => panic("overview cold split: expected integer ord in batch payload")
+      }
+      _ => panic("overview cold split: expected row array in batch payload")
+    }
+  }
+  out
+}
+
+fn ocs_batch_ords(sh : sqlite_shell::SqliteShell, from : Int, stmt : String, param_idx : Int, to : Int = -1) -> Array[Array[Int]] {
+  let end = if to >= 0 { to } else { sh.ran.length() }
+  let out : Array[Array[Int]] = []
+  for i in from..<end {
+    if sh.ran[i] == stmt {
+      out.push(ocs_payload_ords(sh, i, param_idx))
+    }
+  }
+  out
+}
+
 fn ocs_profile_puts(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
   pcs_asked(sh, from, sh.ran.length(), store::sql_station_profile_put()) +
   pcs_asked(sh, from, sh.ran.length(), store::sql_station_profile_batch_put())
@@ -299,6 +334,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   owf_event(c2_cold, "overview-patch", ocs_profiles_patch([ps2[0]]))
   ocs_must(ocs_station_writes(sh, at2) == 1, "adv(2): fail-closed full write on pid tamper")
   ocs_must(ocs_profile_puts(sh, at2) == 1, "adv(2): repairs all slots via one batched put")
+  ocs_must(ocs_batch_ords(sh, at2, store::sql_station_profile_batch_put(), 1) == [[0, 1, 2, 3]], "adv(2): batched put carries all 4 slots")
   let repaired_pid = match c2_cold.db.all("SELECT pid FROM station_profile WHERE address='ws/a' AND ord=1") {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_opt_text(rs[0], 0)
     _ => None
@@ -332,6 +368,8 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   let at4 = sh.ran.length()
   owf_event(c4_cold, "overview-patch", ocs_profiles_patch([ps4[1]]))
   ocs_must(ocs_station_writes(sh, at4) == 1 && ocs_profile_puts(sh, at4) == 1, "adv(4a): non-canonical slot JSON fails closed")
+  ocs_must(ocs_batch_ords(sh, at4, store::sql_station_profile_batch_put(), 1) == [[0, 1, 2]], "adv(4a): batched put carries all 3 slots")
+  ocs_must(oph_slot(c4_cold, 0) == orig_slot0, "adv(4a): slot 0 rewritten as canonical JSON without leading space")
 
   // (4b) station.json itself has whitespace after '{' (flip made 2 -> -2 so station_profile survives and split_proven stays true).
   let c4b = or_core(rt, sh, "ocs-adv-4b")
@@ -356,6 +394,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   let at4b = sh.ran.length()
   owf_event(c4b_cold, "overview-patch", ocs_profiles_patch([ps4b[1]]))
   ocs_must(ocs_station_writes(sh, at4b) == 1 && ocs_profile_puts(sh, at4b) == 1, "adv(4b): whitespace station.json fails closed to full write")
+  ocs_must(ocs_batch_ords(sh, at4b, store::sql_station_profile_batch_put(), 1) == [[0, 1, 2]], "adv(4b): batched put carries all 3 slots")
 
   // (4c) station.json itself has an escaped key (`\u0070rofiles` or `\u006eame`) -> ots_seed_split_kept returns None, fail-closed.
   let c4c = or_core(rt, sh, "ocs-adv-4c")
@@ -380,6 +419,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   let at4c = sh.ran.length()
   owf_event(c4c_cold, "overview-patch", ocs_profiles_patch([ps4c[2]]))
   ocs_must(ocs_station_writes(sh, at4c) == 1 && ocs_profile_puts(sh, at4c) == 1, "adv(4c): escaped key station.json fails closed to full write")
+  ocs_must(ocs_batch_ords(sh, at4c, store::sql_station_profile_batch_put(), 1) == [[0, 1, 2]], "adv(4c): batched put carries all 3 slots")
   let c4d = or_core(rt, sh, "ocs-adv-4d")
   let ps4d = ocs_profiles(3)
   owf_whole(c4d, ocs_fields(ps4d, "non-canon-esc-p", 1, 10))
@@ -573,6 +613,7 @@ test "overview cold split bench: 40 profiles + 12KB overview, 2/40 and 4/40 chan
     let _ = pcb_ok(base_cold.db.flush_soon())
     let b_st = ocs_station_writes(sh, b_at)
     let b_sp = ocs_profile_updates(sh, b_at) + ocs_profile_deletes(sh, b_at) + ocs_profile_puts(sh, b_at)
+    let b_end = sh.ran.length()
     let b_wal = base_cold.db.wal_dirty_bytes()
     let b_steps = ocs_write_vm_steps(sh, b_at)
 
@@ -587,6 +628,7 @@ test "overview cold split bench: 40 profiles + 12KB overview, 2/40 and 4/40 chan
     let _ = pcb_ok(opt_cold.db.flush_soon())
     let o_st = ocs_station_writes(sh, o_at)
     let o_sp = ocs_profile_updates(sh, o_at) + ocs_profile_deletes(sh, o_at) + ocs_profile_puts(sh, o_at)
+    let o_end = sh.ran.length()
     let o_wal = opt_cold.db.wal_dirty_bytes()
     let o_steps = ocs_write_vm_steps(sh, o_at)
 
@@ -603,6 +645,12 @@ test "overview cold split bench: 40 profiles + 12KB overview, 2/40 and 4/40 chan
     )
     ocs_must(b_st == 1 && o_st == 0, "bench " + changed.to_string() + "/40: station writes 1->0")
     ocs_must(b_sp == 2 && o_sp == 1, "bench " + changed.to_string() + "/40: profile writes 2->1 (got " + b_sp.to_string() + "->" + o_sp.to_string() + ")")
+    let all_40 : Array[Int] = []
+    for i in 0..<40 { all_40.push(i) }
+    let want_upd : Array[Int] = []
+    for k in 0..<changed { want_upd.push(k * 7) }
+    ocs_must(ocs_batch_ords(sh, b_at, store::sql_station_profile_batch_put(), 1, to=b_end) == [all_40], "bench " + changed.to_string() + "/40: unseeded batch put carries all 40 slots")
+    ocs_must(ocs_batch_ords(sh, o_at, store::sql_station_profile_batch_set_json(), 0, to=o_end) == [want_upd], "bench " + changed.to_string() + "/40: seeded batch update carries exact changed slots")
     ocs_must(pct >= 50L, "bench " + changed.to_string() + "/40: WAL dirty bytes reduction >= 50%, got " + pct.to_string() + "% (b_wal=" + b_wal.to_string() + " o_wal=" + o_wal.to_string() + ")")
   }
   sh.dispose()

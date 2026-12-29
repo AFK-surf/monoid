@@ -156,6 +156,46 @@ fn spu_index_ops(db : sql::Sql, stmt : String, params : Array[base_codec::Json],
   must((cursor >= 0) == moved && deleted == moved && inserted == moved, "profile index operations: " + stmt)
 }
 
+fn spu_payload_ords(sh : SqliteShell, idx : Int, param_idx : Int) -> Array[Int] {
+  must(idx < sh.ran_params.length() && param_idx < sh.ran_params[idx].length(), "missing ran_params at " + idx.to_string())
+  let raw = match sh.ran_params[idx][param_idx] {
+    base_codec::Json::Str(s) => s
+    _ => panic("sqlite_shell: expected JSON string batch param")
+  }
+  let arr = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+    _ => panic("sqlite_shell: expected JSON array batch payload")
+  }
+  let out : Array[Int] = []
+  for item in arr {
+    match item {
+      base_codec::Json::Arr(cols) if cols.length() > 0 =>
+      match cols[0] {
+        base_codec::Json::Num(n, _) => out.push(n.to_int())
+        _ => panic("sqlite_shell: expected integer ord in batch payload")
+      }
+      _ => panic("sqlite_shell: expected row array in batch payload")
+    }
+  }
+  out
+}
+
+fn spu_matching_ords(sh : SqliteShell, start : Int, stmt : String, param_idx : Int) -> Array[Array[Int]] {
+  let out : Array[Array[Int]] = []
+  for i in start..<sh.ran.length() {
+    if sh.ran[i] == stmt {
+      out.push(spu_payload_ords(sh, i, param_idx))
+    }
+  }
+  out
+}
+
+fn spu_range_ords(from : Int, to : Int) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in from..<to { out.push(i) }
+  out
+}
+
 test "station profile updates touch the partial index only when the optional id changes" {
   let sh = SqliteShell::new(effect::Runtime::new())
   let db = spm_open(sh, "profile-index")
@@ -175,6 +215,8 @@ test "station profile updates touch the partial index only when the optional id 
   must(updates.length() == 2, "two bucketed batch updates")
   must(updates[0] == store::sql_station_profile_batch_set_json(), "same_pid batch SQL")
   must(updates[1] == store::sql_station_profile_batch_set_pid_json(), "diff_pid batch SQL")
+  must(spu_matching_ords(sh, start, store::sql_station_profile_batch_set_json(), 0) == [[0, 1, 2]], "same_pid batch ords [0,1,2]")
+  must(spu_matching_ords(sh, start, store::sql_station_profile_batch_set_pid_json(), 0) == [[3, 4, 5]], "diff_pid batch ords [3,4,5]")
   let same_params = [ur_s("[[0,\"{\\\"id\\\":\\\"p1\\\",\\\"quota\\\":9}\"],[1,\"{\\\"id\\\":\\\"\\\",\\\"quota\\\":9}\"]]"), ur_s("ws/a")]
   let diff_params = [ur_s("[[3,\"p2\",\"{\\\"id\\\":\\\"p2\\\",\\\"quota\\\":9}\"],[4,null,\"{\\\"id\\\":null,\\\"quota\\\":9}\"]]"), ur_s("ws/a")]
   spu_check_pk_plan(db, updates[0], same_params, "batch same_pid")
@@ -191,6 +233,10 @@ test "station profile updates touch the partial index only when the optional id 
 test "station profile batch writes preserve boundary values, mixed buckets, 51+ updates, and chunking" {
   let sh = SqliteShell::new(effect::Runtime::new())
   let db = spm_open(sh, "profile-batch-edges")
+  let tricky_id_a = "id\"q\\s\n\t'é"
+  let tricky_id_b = "pid\t\"\\\n'日本語"
+  let tricky_id_c = "u\"\\line\n\t'café"
+  let tricky_id_d = "d\\q\"tab\t\né'日本語"
   let edge_values = [
     base_codec::json_null(),
     ur_s("scalar"),
@@ -199,7 +245,8 @@ test "station profile batch writes preserve boundary values, mixed buckets, 51+ 
     base_codec::json_obj([]),
     base_codec::json_obj([("id", base_codec::json_null()), ("note", ur_s("null-id"))]),
     base_codec::json_obj([("id", ur_s("")), ("note", ur_s("empty-id"))]),
-    base_codec::json_obj([("id", ur_s("p1")), ("note", ur_s("a\"b\\c\né"))]),
+    base_codec::json_obj([("id", ur_s(tricky_id_a)), ("note", ur_s("a\"b\\c\né"))]),
+    base_codec::json_obj([("id", ur_s(tricky_id_b)), ("note", ur_s("batch-put-tricky"))]),
   ]
   let n_edges = edge_values.length()
   let ps : Array[base_codec::Json] = []
@@ -208,6 +255,7 @@ test "station profile batch writes preserve boundary values, mixed buckets, 51+ 
   let start_init = sh.ran.length()
   must(spu_write(db, ps) == 61, "init primary + 60 slots")
   spu_check(sh, start_init, 0, 1)
+  must(spu_matching_ords(sh, start_init, store::sql_station_profile_batch_put(), 1) == [spu_range_ords(0, 60)], "init batch put carries all 60 ords")
   let stored = ur_ok(db.all("SELECT ord, typeof(ord), pid, json FROM station_profile WHERE address='ws/a' ORDER BY ord"))
   must(stored.length() == 60, "60 rows stored")
   for i in 0..<n_edges {
@@ -216,64 +264,84 @@ test "station profile batch writes preserve boundary values, mixed buckets, 51+ 
   }
   must(sql::col_opt_text(stored[5], 2).is_none(), "edge NULL pid")
   must(sql::col_opt_text(stored[6], 2) == Some(""), "edge empty pid")
-  must(sql::col_opt_text(stored[7], 2) == Some("p1"), "edge text pid")
+  must(sql::col_opt_text(stored[7], 2) == Some(tricky_id_a), "edge tricky pid a via batch PUT")
+  must(sql::col_opt_text(stored[8], 2) == Some(tricky_id_b), "edge tricky pid b via batch PUT")
+
+  // diff_pid batch UPDATE preserves quotes, backslashes, control chars and UTF-8 in real pid.
+  let old_tricky = spu_items(ps)
+  ps[7] = base_codec::json_obj([("id", ur_s(tricky_id_c)), ("note", ur_s("diff-pid-c"))])
+  ps[8] = base_codec::json_obj([("id", ur_s(tricky_id_d)), ("note", ur_s("diff-pid-d"))])
+  let start_tricky = sh.ran.length()
+  must(spu_write(db, ps, prev=Some(old_tricky), skip=true) == 2, "2 tricky diff_pid updates")
+  spu_check(sh, start_tricky, 1, 0)
+  must(spu_matching_ords(sh, start_tricky, store::sql_station_profile_batch_set_pid_json(), 0) == [[7, 8]], "tricky diff_pid ords")
+  let tricky_rows = ur_ok(db.all("SELECT ord, pid, json FROM station_profile INDEXED BY station_profile_pid WHERE address='ws/a' AND pid IN (?, ?) ORDER BY ord", params=[ur_s(tricky_id_c), ur_s(tricky_id_d)]))
+  must(tricky_rows.length() == 2, "both tricky pids indexed")
+  must(sql::col_opt_text(tricky_rows[0], 1) == Some(tricky_id_c) && sql::col_text(tricky_rows[0], 2) == base_codec::json_stringify(ps[7]), "tricky pid c lossless via diff_pid batch UPDATE")
+  must(sql::col_opt_text(tricky_rows[1], 1) == Some(tricky_id_d) && sql::col_text(tricky_rows[1], 2) == base_codec::json_stringify(ps[8]), "tricky pid d lossless via diff_pid batch UPDATE")
 
   // 51+ same_pid updates in one batch statement.
   let old51 = spu_items(ps)
-  for i in 8..<60 {
+  for i in 9..<60 {
     ps[i] = base_codec::json_obj([("id", ur_s("p-" + i.to_string())), ("v", base_codec::json_int(1))])
   }
   let start51 = sh.ran.length()
-  must(spu_write(db, ps, prev=Some(old51), skip=true) == 52, "52 same_pid changes")
+  must(spu_write(db, ps, prev=Some(old51), skip=true) == 51, "51 same_pid changes")
   spu_check(sh, start51, 1, 0)
-  must(spu_updates(sh, start51)[0] == store::sql_station_profile_batch_set_json(), "52 same_pid batched")
+  must(spu_matching_ords(sh, start51, store::sql_station_profile_batch_set_json(), 0) == [spu_range_ords(9, 60)], "51 same_pid batched exact ords")
 
   // Mixed same_pid (2) + diff_pid (2) + puts (2) + tail delete (on shorter array separately).
   let old_mix = spu_items(ps)
-  ps[8] = base_codec::json_obj([("id", ur_s("p-8")), ("v", base_codec::json_int(2))])
   ps[9] = base_codec::json_obj([("id", ur_s("p-9")), ("v", base_codec::json_int(2))])
-  ps[10] = base_codec::json_obj([("id", ur_s("new-10")), ("v", base_codec::json_int(2))])
-  ps[11] = base_codec::json_obj([("id", base_codec::json_null()), ("v", base_codec::json_int(2))])
+  ps[10] = base_codec::json_obj([("id", ur_s("p-10")), ("v", base_codec::json_int(2))])
+  ps[11] = base_codec::json_obj([("id", ur_s("new-11")), ("v", base_codec::json_int(2))])
+  ps[12] = base_codec::json_obj([("id", base_codec::json_null()), ("v", base_codec::json_int(2))])
   ps.push(base_codec::json_obj([("id", ur_s("appended-60"))]))
   ps.push(base_codec::json_obj([("id", ur_s(""))]))
   let start_mix = sh.ran.length()
   must(spu_write(db, ps, prev=Some(old_mix)) == 7, "marker + 2 same_pid + 2 diff_pid + 2 puts")
   spu_check(sh, start_mix, 2, 1)
-  let mix_upds = spu_updates(sh, start_mix)
-  must(mix_upds[0] == store::sql_station_profile_batch_set_json() && mix_upds[1] == store::sql_station_profile_batch_set_pid_json(), "mixed update buckets")
-  must(spm_asked(sh, start_mix, "INSERT INTO station_profile ")[0] == store::sql_station_profile_batch_put(), "mixed puts bucket")
+  must(spu_matching_ords(sh, start_mix, store::sql_station_profile_batch_set_json(), 0) == [[9, 10]], "mixed same_pid ords")
+  must(spu_matching_ords(sh, start_mix, store::sql_station_profile_batch_set_pid_json(), 0) == [[11, 12]], "mixed diff_pid ords")
+  must(spu_matching_ords(sh, start_mix, store::sql_station_profile_batch_put(), 1) == [[60, 61]], "mixed puts ords")
 
   // Mixed same_pid (2) + diff_pid (2) + tail delete (4).
   let old_trim = spu_items(ps)
   let trimmed : Array[base_codec::Json] = []
   for i in 0..<58 { trimmed.push(ps[i]) }
-  trimmed[12] = base_codec::json_obj([("id", ur_s("p-12")), ("v", base_codec::json_int(3))])
   trimmed[13] = base_codec::json_obj([("id", ur_s("p-13")), ("v", base_codec::json_int(3))])
-  trimmed[14] = base_codec::json_obj([("id", ur_s("new-14")), ("v", base_codec::json_int(3))])
-  trimmed[15] = base_codec::json_obj([("id", ur_s("")), ("v", base_codec::json_int(3))])
+  trimmed[14] = base_codec::json_obj([("id", ur_s("p-14")), ("v", base_codec::json_int(3))])
+  trimmed[15] = base_codec::json_obj([("id", ur_s("new-15")), ("v", base_codec::json_int(3))])
+  trimmed[16] = base_codec::json_obj([("id", ur_s("")), ("v", base_codec::json_int(3))])
   let start_trim = sh.ran.length()
   must(spu_write(db, trimmed, prev=Some(old_trim)) == 9, "marker + 4 deletes + 2 same_pid + 2 diff_pid")
   spu_check(sh, start_trim, 2, 0)
+  must(spu_matching_ords(sh, start_trim, store::sql_station_profile_batch_set_json(), 0) == [[13, 14]], "trim same_pid ords")
+  must(spu_matching_ords(sh, start_trim, store::sql_station_profile_batch_set_pid_json(), 0) == [[15, 16]], "trim diff_pid ords")
   must(spm_asked(sh, start_trim, "DELETE FROM station_profile ").length() == 1, "one tail delete")
   must(ur_count(db, "SELECT count(*) FROM station_profile WHERE address='ws/a'") == 58, "trimmed count")
 
-  // Chunking beyond sql::chunk_most() (205 rows -> 2 batches).
+  // Chunking beyond sql::chunk_most() (205 rows -> exact 200 + 5 split).
   let big_n = sql::chunk_most() + 5
+  let want_chunks = [spu_range_ords(0, sql::chunk_most()), spu_range_ords(sql::chunk_most(), big_n)]
   let big : Array[base_codec::Json] = []
   for i in 0..<big_n { big.push(base_codec::json_obj([("id", ur_s("b-" + i.to_string())), ("v", base_codec::json_int(0))])) }
   let start_big_put = sh.ran.length()
   must(spu_write(db, big) == big_n + 1, "big init primary + all slots")
   spu_check(sh, start_big_put, 0, 2)
+  must(spu_matching_ords(sh, start_big_put, store::sql_station_profile_batch_put(), 1) == want_chunks, "big puts split exactly 200+5")
   let old_big = spu_items(big)
   for i in 0..<big_n { big[i] = base_codec::json_obj([("id", ur_s("b-" + i.to_string())), ("v", base_codec::json_int(1))]) }
   let start_big_same = sh.ran.length()
   must(spu_write(db, big, prev=Some(old_big), skip=true) == big_n, "big same_pid changes")
   spu_check(sh, start_big_same, 2, 0)
+  must(spu_matching_ords(sh, start_big_same, store::sql_station_profile_batch_set_json(), 0) == want_chunks, "big same_pid split exactly 200+5")
   let old_big_diff = spu_items(big)
   for i in 0..<big_n { big[i] = base_codec::json_obj([("id", ur_s("d-" + i.to_string())), ("v", base_codec::json_int(2))]) }
   let start_big_diff = sh.ran.length()
   must(spu_write(db, big, prev=Some(old_big_diff), skip=true) == big_n, "big diff_pid changes")
   spu_check(sh, start_big_diff, 2, 0)
+  must(spu_matching_ords(sh, start_big_diff, store::sql_station_profile_batch_set_pid_json(), 0) == want_chunks, "big diff_pid split exactly 200+5")
   must(ur_count(db, "SELECT count(*) FROM station_profile WHERE address='ws/a' AND pid LIKE 'd-%'") == big_n, "all chunked diff_pid rows stored")
   sh.dispose()
 }
