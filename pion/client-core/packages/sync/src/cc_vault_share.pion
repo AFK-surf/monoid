@@ -986,10 +986,15 @@ fn ClientCore::vault_rekey_members_k(self : ClientCore, ws : String, v : base_co
     }
     let old_epoch = vj_num(v, "epoch")
     let until = match self.vault.keys.get(vault_key_slot(ws, vid, old_epoch)) {
-      Some(held) if self.vault_owns_key(ws, vid, old_epoch, old) => held.until
+      Some(held) if self.vault_owns_key(ws, vid, old_epoch, old) && vault_key_matches_vault(held, v, me_device) => held.until
       _ => { k(Err(self.vault_stale())); return }
     }
     let key = self.vault_random(32)
+    if old_epoch >= VAULT_MAX_SAFE_INT {
+      vault_core::zero_bytes(key)
+      k(Err(vault_err("vault_invalid", "vault epoch overflow")))
+      return
+    }
     let next_epoch = old_epoch + 1L
     let (keys, devices) = self.vault_seal_to(vault_unique_by_device(to), key, vault_core::key_context(ws, vid, next_epoch))
     if !devices.contains(me_device) {
@@ -1029,20 +1034,26 @@ fn ClientCore::vault_rekey_members_k(self : ClientCore, ws : String, v : base_co
             k(Err(self.vault_stale()))
             return
           }
-          if !self.vault_keep_key(ws, v, old, cap) || !live() {
+          let bound = match self.vault_rekey_won(ws, vid, next, next_epoch, me_device, nv) {
+            Some(b) => b
+            None => {
+              self.vault_drop_roster_key(pending)
+              k(Err(vault_err("vault_conflict", "the vault changed while it was being written")))
+              return
+            }
+          }
+          if !self.vault_keep_key(ws, v, old, cap, allow_history=true) || !live() {
             self.vault_drop_roster_key(pending)
             k(Err(self.vault_stale()))
             return
           }
           self.vault_finish_roster_key(pending)
-          // (kept only as the key of the very epoch it was made for: a version of another the station holds is not
-          // this key's, and nothing is carried with a key not kept)
-          if vj_num(nv, "epoch") != next_epoch || !self.vault_keep_key(ws, nv, key, cap) {
+          if !self.vault_keep_key(ws, bound, key, cap) {
             vault_core::zero_bytes(key)
-            k(Ok(nv))
+            k(Err(vault_err("vault_conflict", "the vault changed while it was being written")))
             return
           }
-          self.vault_carry_now_k(ws, vid, [(old_epoch, old), (next_epoch, key)], cap, epoch, fn(_n : Int) -> Unit { k(Ok(nv)) })
+          self.vault_carry_now_k(ws, vid, [(old_epoch, old), (next_epoch, key)], cap, epoch, fn(_n : Int) -> Unit { k(Ok(bound)) })
         }
       }
     }, fence=fn() -> Option[protocol::CoreError] { if live() { None } else { Some(self.vault_stale()) } })
@@ -1272,7 +1283,7 @@ fn vault_keyed_to_device(v : base_codec::Json, device : String) -> Bool {
 
 fn ClientCore::vault_carry_step(self : ClientCore, c : VaultCarry, n : Int, k : (Int) -> Unit) -> Unit {
   if n >= c.todo.length() || !self.vault_cap_ok(c.cap, c.epoch) ||
-  !self.vault_owns_key(c.ws, c.vid, vj_num(c.v, "epoch"), c.key) {
+  !self.vault_key_current_ok(c.ws, c.v, c.key) {
     self.vault_touched(c.ws)
     k(c.wrote)
     return
@@ -1415,7 +1426,7 @@ fn ClientCore::vault_carry_on_k(self : ClientCore, ws : String, vid : String, de
         if match base_codec::json_get(mine, "cert") { Some(c) => vj_text(c, "box") == pub_key; None => false } {
           match vault_core::open_seal(priv_key, vj_text(mine, "wrapped"), vault_core::key_context(ws, vid, vj_num(x, "epoch")), kem=self.vault_kem()) {
             Ok(key) =>
-            if self.vault_keep_key(ws, x, key, cap) {
+            if self.vault_keep_key(ws, x, key, cap, allow_history=(vj_num(x, "epoch") != vj_num(v, "epoch"))) {
               known.push((vj_num(x, "epoch"), key))
             } else {
               vault_core::zero_bytes(key)

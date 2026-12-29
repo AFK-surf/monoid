@@ -515,7 +515,18 @@ fn VaultFits::ask(self : VaultFits, a : base_codec::Json) -> Bool {
 
 fn ClientCore::vault_fits(self : ClientCore, ws : String) -> VaultFits {
   match self.vault_lock_of(ws) {
-    Ok(l) => VaultFits::{ checks: self.vault_verify_crypto(), ws, lock: Some(l), waiting: fn(v : base_codec::Json) -> Option[vault::LockView] { self.vault_waiting_as(ws, l, v) } }
+    Ok(l) => VaultFits::{
+      checks: self.vault_verify_crypto(),
+      ws,
+      lock: Some(l),
+      waiting: fn(v : base_codec::Json) -> Option[vault::LockView] {
+        if vj_true(v, "deleted") {
+          self.vault_kept_for(ws, v)
+        } else {
+          self.vault_waiting_as(ws, l, v)
+        }
+      },
+    }
     Err(_) => VaultFits::{ checks: self.vault_verify_crypto(), ws, lock: None, waiting: fn(_v : base_codec::Json) -> Option[vault::LockView] { None } }
   }
 }

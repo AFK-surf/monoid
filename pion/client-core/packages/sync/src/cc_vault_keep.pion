@@ -466,15 +466,19 @@ fn ClientCore::vault_keep_saved_in(
     Some(i) => if vj_true(i, "deleted") { k(Err(vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknownItem", [])))) } else { told() }
     // (written once: an approval tried again after the station was not told finds it there)
     None =>
-    match self.vault_item_signed(ws, vid, iid, 0L, vj_num(v, "epoch"), key, text, listing) {
-      Err(e) => k(Err(e))
-      Ok(next) =>
-      self.vault_put_item_k(ws, next, v, cap, false, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-        match p {
-          Ok(_) => told()
-          Err(e) => k(Err(e))
-        }
-      })
+    if !self.vault_key_current_ok(ws, v, key) {
+      k(Err(self.vault_stale()))
+    } else {
+      match self.vault_item_signed(ws, vid, iid, 0L, vj_num(v, "epoch"), key, text, listing) {
+        Err(e) => k(Err(e))
+        Ok(next) =>
+        self.vault_put_item_k(ws, next, v, cap, false, fn(p : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          match p {
+            Ok(_) => told()
+            Err(e) => k(Err(e))
+          }
+        })
+      }
     }
   }
 }

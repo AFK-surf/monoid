@@ -213,10 +213,42 @@ fn ClientCore::vault_take_before(self : ClientCore, ws : String, id : String) ->
   if !store_put_vault_took(self, ws, next) {
     return false
   }
-  self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-    h.set_in("vaults", id, Some(theirs))
-    h.set_in("later", id, None)
+  let fit = self.vault_fits(ws)
+  let theirs_sig = vj_sig(theirs)
+  let adopted = [false]
+  let wrote = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    vault_take(h, theirs, fit)
+    match h.get_in("vaults", id) {
+      Some(cur) if vj_sig(cur) == theirs_sig => {
+        h.set_in("later", id, None)
+        adopted[0] = true
+      }
+      _ => ()
+    }
   })
+  if wrote && adopted[0] && vj_true(theirs, "deleted") {
+    let _ = self.vault_forget_items(ws, id)
+  }
+  wrote && adopted[0]
+}
+
+fn ClientCore::vault_out_matches(self : ClientCore, ws : String, gone : Array[(String, String)]) -> Array[(String, String)] {
+  let outs = match self.vault.out.get(ws) { Some(xs) => xs; None => return [] }
+  let hit : Array[(String, String)] = []
+  for x in gone {
+    if x.1.length() > 0 && outs.contains(x) && !hit.contains(x) { hit.push(x) }
+  }
+  hit
+}
+
+fn ClientCore::vault_consume_out(self : ClientCore, ws : String, consumed : Array[(String, String)]) -> Unit {
+  if consumed.length() == 0 { return }
+  let outs = match self.vault.out.get(ws) { Some(xs) => xs; None => return }
+  let left : Array[(String, String)] = []
+  for o in outs {
+    if !consumed.contains(o) { left.push(o) }
+  }
+  self.vault.out.set(ws, left)
 }
 
 fn store_put_vault_took(self : ClientCore, ws : String, took : Array[(String, base_codec::Json)]) -> Bool {
@@ -265,56 +297,68 @@ fn ClientCore::vault_rekey_gone(self : ClientCore, ws : String) -> Unit {
   if waiting.length() == 0 {
     return
   }
-  let outs = match self.vault.out.get(ws) {
-    Some(xs) => xs
-    None => []
-  }
   let asked : Array[base_codec::Json] = []
-  let asked_gone : Array[(String, String)] = []
+  let ask_ids : Array[String] = []
+  let ask_pairs : Array[(String, VaultCapability)] = []
+  let caps : Array[VaultCapability] = []
+  let consumed_out : Array[(String, String)] = []
+  let ids : Array[(String, Int64, VaultCapability, base_codec::Json, Array[(String, String)])] = []
   for n in 0..<waiting.length() {
     let v = waiting[n]
-    if self.vault_kept_key(ws, v).is_some() {
+    let id = vj_text(v, "id")
+    let matched = self.vault_out_matches(ws, gones[n])
+    let has_key = self.vault_kept_key(ws, v).is_some()
+    let has_removal = match self.vault.removal_keys.get(ws + "/" + id) {
+      Some(k) if self.vault_removal_key_live(k) => true
+      _ => false
+    }
+    let prompting = self.vault_rekey_prompt_active(ws, id)
+    // Bypass scans leave locked vaults untouched when no removal matches or a prompt is already active.
+    if !has_key && !has_removal && (matched.length() == 0 || prompting) {
       continue
     }
-    if vault_core::taken_out_by(outs, gones[n]) {
+    let cap = self.vault_cap(ws, id)
+    ids.push((id, vj_num(v, "seq"), cap, v, matched))
+    // Consume `self.vault.out` only when a prompt is actually queued; unlocked-only runs leave it for later expiry.
+    if !has_key && matched.length() > 0 && !prompting {
       asked.push(v)
-      for x in gones[n] {
-        asked_gone.push(x)
+      ask_ids.push(id)
+      ask_pairs.push((id, cap))
+      caps.push(cap)
+      for x in matched {
+        if !consumed_out.contains(x) { consumed_out.push(x) }
       }
     }
   }
-  // (each vault's capability taken now, before anything is waited on, its keying anew going by it alone)
-  let ids : Array[(String, Int64, VaultCapability)] = []
-  for v in waiting {
-    ids.push((vj_text(v, "id"), vj_num(v, "seq"), self.vault_cap(ws, vj_text(v, "id"))))
+  self.vault_consume_out(ws, consumed_out)
+  if ids.length() == 0 {
+    return
   }
   if asked.length() == 0 {
     self.vault_rekey_each(ws, ids, 0, self.account_epoch)
     return
   }
-  // (what they wait for asked for no more, and every capability taken before the person is asked)
-  let caps : Array[VaultCapability] = []
-  for v in asked {
-    caps.push(self.vault_cap(ws, vj_text(v, "id")))
-  }
-  let left : Array[(String, String)] = []
-  for o in outs {
-    let mut gone = false
-    for x in asked_gone {
-      if o.0 == x.0 && o.1 == x.1 {
-        gone = true
-      }
-    }
-    if !gone {
-      left.push(o)
-    }
-  }
-  self.vault.out.set(ws, left)
   let epoch = self.account_epoch
+  let tok = self.vault_rekey_prompt_enter(ws, ask_pairs)
   self.vault_box_key_k(i18n::tr(self.lang, "core-misc.vault.reason.rekey", [("name", vj_text(asked[0], "name"))]), fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
+    self.vault_rekey_prompt_leave(ws, ask_ids, tok)
     let priv_key = match r {
       Ok(p) => p
-      Err(_) => return
+      Err(e) => {
+        if e.code == "auth_stale" && self.vault_able() && self.account_epoch == epoch {
+          self.vault_rekey_each(ws, ids, 0, epoch)
+        } else if e.code == "vault_refused" || e.code == "user_cancelled" {
+          for i in 0..<asked.length() {
+            if self.vault_cap_ok(caps[i], epoch) {
+              let _ = self.auth.bump_vault(ws, vault_id=ask_ids[i], dependent_workspaces=self.vault_dependents(ws))
+            }
+          }
+          if self.vault_able() && self.account_epoch == epoch && ids.length() > asked.length() {
+            self.vault_rekey_each(ws, ids, 0, epoch)
+          }
+        }
+        return
+      }
     }
     if self.account_epoch != epoch {
       vault_core::zero_bytes(priv_key)
@@ -338,19 +382,30 @@ fn ClientCore::vault_rekey_gone(self : ClientCore, ws : String) -> Unit {
     }
     vault_core::zero_bytes(priv_key)
     self.vault_rekey_each(ws, ids, 0, epoch)
+  }, still_ok=fn() -> Bool {
+    if !self.vault_able() || self.account_epoch != epoch { return false }
+    for c in caps {
+      if self.vault_cap_ok(c, epoch) { return true }
+    }
+    false
   })
 }
 
 /// Each of `ids` keyed anew in turn (`rekeyGone`'s loop), a failure stopping none of the rest.
 /// None run under another account than `epoch`'s. A key a lock's commit carried for one (`VaultRemovalKey`, kept
 /// where no station took its keying anew) keys it anew too, and is let go of once a station answered.
-fn ClientCore::vault_rekey_each(self : ClientCore, ws : String, ids : Array[(String, Int64, VaultCapability)], i : Int, epoch : Int64) -> Unit {
+fn ClientCore::vault_rekey_each(
+  self : ClientCore, ws : String,
+  ids : Array[(String, Int64, VaultCapability, base_codec::Json, Array[(String, String)])],
+  i : Int, epoch : Int64,
+) -> Unit {
   if i >= ids.length() || self.account_epoch != epoch {
     return
   }
-  let (id, seq, cap) = ids[i]
+  let (id, seq, cap, pv, matched) = ids[i]
+  if !self.vault_cap_ok(cap, epoch) { self.vault_rekey_each(ws, ids, i + 1, epoch); return }
   let carried = match self.vault.removal_keys.get(ws + "/" + id) {
-    Some(k) if self.vault_removal_key_live(k) => Some(k)
+    Some(k) if self.vault_removal_key_live(k) && k.signature == vj_sig(pv) => Some(k)
     _ => None
   }
   self.vault_rekey_k(ws, id, seq, cap, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -359,7 +414,7 @@ fn ClientCore::vault_rekey_each(self : ClientCore, ws : String, ids : Array[(Str
       None => ()
     }
     self.vault_rekey_each(ws, ids, i + 1, epoch)
-  }, carried~)
+  }, carried~, prev_v=Some(pv), matched~)
 }
 
 /// A removal key let go of as the keying anew it was carried for ends, unless no station took that keying anew
@@ -442,7 +497,7 @@ fn ClientCore::vault_roster_handoff(
     }
     let slot = vault_key_slot(ws, f.0, vj_num(v, "epoch"))
     let opened = match self.vault.keys.get(slot) {
-      Some(k) if k.until > self.rt.now() && self.vault_cap_ok(k.cap, self.account_epoch) => Some(k)
+      Some(k) if k.until > self.rt.now() && self.vault_cap_ok(k.cap, self.account_epoch) && vault_key_matches_vault(k, v, device) => Some(k)
       _ => None
     }
     let mut removed = match roster {
@@ -508,7 +563,8 @@ fn ClientCore::vault_roster_handoff(
     for admission in admitted_keys {
       let (v, opened, who) = admission
       let cap = self.vault_cap(ws, vj_text(v, "id"))
-      if opened.until > self.rt.now() && self.vault_key_in_slot(vault_key_slot(ws, cap.vault_id, vj_num(v, "epoch")), opened) {
+      if opened.until > self.rt.now() && self.vault_key_in_slot(vault_key_slot(ws, cap.vault_id, vj_num(v, "epoch")), opened) &&
+      vault_key_matches_vault(opened, v, device) {
         let _ = self.vault_hold_roster_key(cap, epoch, Some(who), device, v, vault_bytes_copy(opened.key), opened.until, false)
       }
     }
@@ -579,6 +635,7 @@ fn ClientCore::vault_has_current_wrap(self : ClientCore, lock : vault::LockView,
 fn ClientCore::vault_rekey_k(
   self : ClientCore, ws : String, id : String, seq : Int64, cap : VaultCapability,
   k : (Result[Unit, protocol::CoreError]) -> Unit, carried : Option[VaultRemovalKey] = None,
+  prev_v : Option[base_codec::Json] = None, matched : Array[(String, String)] = [], retries : Int = 0,
 ) -> Unit {
   let epoch = self.account_epoch
   self.vault_giving_k(ws, id, fn(end : () -> Unit) -> Unit {
@@ -592,13 +649,21 @@ fn ClientCore::vault_rekey_k(
         return
       }
       Ok(None) => {
+        match prev_v {
+          Some(pv) if self.vault_cap_ok(cap, epoch) =>
+          match self.vault_ready(ws) {
+            Ok((_, me_device, me)) => self.vault_rekey_lost_requeue(ws, id, pv, cap, epoch, matched, retries, me, me_device)
+            Err(_) => ()
+          }
+          _ => ()
+        }
         done(Ok(()))
         return
       }
       Ok(Some(a)) => a
     }
     if vault_is_ws(first.v) || vj_text(first.v, "owner") != first.me {
-      self.vault_rekey_write_k(first, [], done)
+      self.vault_rekey_write_k(first, [], done, matched=matched, retries=retries)
       return
     }
     // (a personal vault of this person's: the recovery key it was made with on this device, `localByVault`, read
@@ -621,14 +686,19 @@ fn ClientCore::vault_rekey_k(
       }
       match self.vault_rekey_at(ws, id, seq, cap, epoch, carried) {
         Err(e) => done(Err(e))
-        Ok(None) => done(Ok(()))
+        Ok(None) => {
+          if self.vault_cap_ok(cap, epoch) {
+            self.vault_rekey_lost_requeue(ws, id, first.v, cap, epoch, matched, retries, first.me, self.device_id)
+          }
+          done(Ok(()))
+        }
         Ok(Some(a)) =>
         if vj_sig(a.v) != vj_sig(first.v) || a.me != first.me {
           // (another version of the same number taken meanwhile: keyed anew from as the lock comes)
+          self.vault_rekey_lost_requeue(ws, id, first.v, cap, epoch, matched, retries, first.me, self.device_id)
           done(Ok(()))
-          self.vault_rekey_gone_soon(ws)
         } else {
-          self.vault_rekey_write_k(a, local, done)
+          self.vault_rekey_write_k(a, local, done, matched=matched, retries=retries)
         }
       }
     })
@@ -661,7 +731,7 @@ fn ClientCore::vault_rekey_at(
     return Ok(None)
   }
   let (old, until) = match self.vault.keys.get(vault_key_slot(ws, id, vj_num(v, "epoch"))) {
-    Some(k) if k.until > self.rt.now() && self.vault_cap_ok(k.cap, epoch) => (k.key, k.until)
+    Some(k) if k.until > self.rt.now() && self.vault_cap_ok(k.cap, epoch) && vault_key_matches_vault(k, v, me_device) => (k.key, k.until)
     _ => match carried {
       Some(key) if self.vault_removal_key_live(key) && key.signature == vj_sig(v) &&
       key.device == me_device && self.vault_has_current_wrap(lock, v, me_device, me) => (key.key, key.until)
@@ -713,7 +783,11 @@ struct RekeyAt {
 
 /// The version keyed anew made, signed and written (`#rekey`'s `made` and `#putVault`), `local` the recovery keys this
 /// device made each vault with.
-fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array[(String, String)], done : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::vault_rekey_write_k(
+  self : ClientCore, a : RekeyAt, local : Array[(String, String)],
+  done : (Result[Unit, protocol::CoreError]) -> Unit,
+  matched : Array[(String, String)] = [], retries : Int = 0,
+) -> Unit {
   let ws = a.ws
   let id = a.id
   let seq = a.seq
@@ -745,7 +819,13 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
       let (boxes, vaults) = vault_recovery_records(h)
       vault_core::resolve_vault_recovery(codec_to_form(v), boxes, vaults, lock, local, checks=self.vault_verify_crypto())
     }
-    let next_epoch = vj_num(v, "epoch") + 1L
+    let prev_epoch = vj_num(v, "epoch")
+    if prev_epoch >= VAULT_MAX_SAFE_INT {
+      vault_core::zero_bytes(key)
+      done(Err(vault_err("vault_invalid", "vault epoch overflow")))
+      return
+    }
+    let next_epoch = prev_epoch + 1L
     let context = vault_core::key_context(ws, id, next_epoch)
     let (keys, _) = self.vault_seal_to(to, key, context)
     let set : Array[(String, base_codec::Json)] = [
@@ -803,6 +883,11 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
             return
           }
           self.vault_drop_roster_key(pending)
+          if e.code == "auth_stale" && self.vault_cap_ok(cap, epoch) {
+            self.vault_rekey_lost_requeue(ws, id, v, cap, epoch, matched, retries, me, self.device_id)
+            done(Err(e))
+            return
+          }
           if e.code != "vault_conflict" || host.length() == 0 {
             done(Err(e))
             return
@@ -816,14 +901,14 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
             }
             let moved_on = match self.vault_held(ws) {
               Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
-                Some(now) => vj_num(now, "seq") != seq
+                Some(now) => vj_num(now, "seq") != seq || vj_sig(now) != vj_sig(v)
                 None => false
               }
               Err(_) => false
             }
             if moved_on || self.vault_take_before(ws, id) {
+              self.vault_rekey_lost_requeue(ws, id, v, cap, epoch, matched, retries, me, self.device_id)
               done(Ok(()))
-              self.vault_rekey_gone_soon(ws)
             } else {
               done(Err(e))
             }
@@ -837,14 +922,26 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
           }
           if !old_live() {
             self.vault_drop_roster_key(pending)
+            if self.vault_cap_ok(cap, epoch) {
+              self.vault_rekey_lost_requeue(ws, id, v, cap, epoch, matched, retries, me, self.device_id)
+            }
             done(Err(self.vault_stale()))
             return
           }
           // (a certificate waiting to carry this vault's recovery key sent past what a station may hold)
           self.vault_flush_pending_cert_soon(ws, me, None, Some(id))
+          let bound = match self.vault_rekey_won(ws, id, next, next_epoch, self.device_id, nv) {
+            Some(b) => b
+            None => {
+              self.vault_drop_roster_key(pending)
+              self.vault_rekey_lost_requeue(ws, id, v, cap, epoch, matched, retries, me, self.device_id)
+              done(Ok(()))
+              return
+            }
+          }
           // (the key before kept a while too: an item not written again yet is carried on with it, nobody asked)
           let history = if a.carried.is_some() { vault_bytes_copy(old) } else { old }
-          if !self.vault_keep_key(ws, v, history, cap) {
+          if !self.vault_keep_key(ws, v, history, cap, allow_history=true) {
             if a.carried.is_some() { vault_core::zero_bytes(history) }
             self.vault_drop_roster_key(pending)
             done(Err(self.vault_stale()))
@@ -856,8 +953,9 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
             return
           }
           self.vault_finish_roster_key(pending)
-          if vj_num(nv, "epoch") != next_epoch || !self.vault_keep_key(ws, nv, key, cap) {
+          if !self.vault_keep_key(ws, bound, key, cap) {
             vault_core::zero_bytes(key)
+            self.vault_rekey_lost_requeue(ws, id, v, cap, epoch, matched, retries, me, self.device_id)
             done(Ok(()))
             return
           }
@@ -933,15 +1031,16 @@ fn ClientCore::vault_writable_k(self : ClientCore, ws : String, id : String, cap
       return
     }
   }
-  let v = match self.vault_held(ws) {
-    Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
-      Some(v) => v
-      None => {
-        go()
-        return
-      }
-    }
+  let h = match self.vault_held(ws) {
+    Ok(x) => VaultHeldEdit::of(x)
     Err(_) => {
+      go()
+      return
+    }
+  }
+  let v = match h.get_in("vaults", id) {
+    Some(v) => v
+    None => {
       go()
       return
     }
@@ -961,4 +1060,439 @@ fn ClientCore::vault_writable_k(self : ClientCore, ws : String, id : String, cap
   // timer: a deadline on what a write waits for (`REKEY_WAIT_MS`)
   self.rt.after_with(VAULT_REKEY_WAIT_MS, once, true, "vault:writable")
   self.vault_rekey_k(ws, id, vj_num(v, "seq"), cap, fn(_r : Result[Unit, protocol::CoreError]) -> Unit { once() })
+}
+
+/// Whether two vault records hold the same key by signature, device wrap, or recovery wrap.
+fn vault_same_key_records(a : base_codec::Json, b : base_codec::Json, device : String) -> Bool {
+  let sa = vj_sig(a)
+  let sb = vj_sig(b)
+  if sa.length() > 0 && sb.length() > 0 && sa == sb {
+    return true
+  }
+  match (vault_device_wrapped(a, device), vault_device_wrapped(b, device)) {
+    (Some(x), Some(y)) if x == y => return true
+    _ => ()
+  }
+  match (vault_recovery_wrapped(a), vault_recovery_wrapped(b)) {
+    (Some(x), Some(y)) if x == y => return true
+    _ => ()
+  }
+  false
+}
+
+/// Return vault `id` from `ws` only when it exists, is not deleted, and still lists the current member.
+fn ClientCore::vault_live_member_vault(self : ClientCore, ws : String, id : String) -> Option[base_codec::Json] {
+  let sub = self.membership.effective_sub()
+  match self.vault_held(ws) {
+    Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
+      Some(c) if !vj_true(c, "deleted") && (sub.length() == 0 || vault_members(c).contains(sub)) => Some(c)
+      _ => None
+    }
+    Err(_) => None
+  }
+}
+
+/// Return the vault record to bind metadata to when caching `key` for `(ws, id, epoch)`, or `None` if caching would
+/// overwrite or mismatch the live vault.
+fn ClientCore::vault_keep_bind(self : ClientCore, ws : String, id : String, v : base_codec::Json, epoch : Int64, allow_history : Bool) -> Option[base_codec::Json] {
+  let cur = match self.vault_live_member_vault(ws, id) {
+    Some(c) => c
+    None => return None
+  }
+  if allow_history {
+    if vj_num(cur, "epoch") == epoch {
+      None
+    } else {
+      Some(v)
+    }
+  } else if vj_num(cur, "epoch") == epoch && vault_same_key_records(cur, v, self.device_id) {
+    Some(cur)
+  } else {
+    None
+  }
+}
+
+/// Whether `key` is still held unsealed for the current non-deleted record of vault `v`.
+fn ClientCore::vault_key_current_ok(self : ClientCore, ws : String, v : base_codec::Json, key : Bytes) -> Bool {
+  let id = vj_text(v, "id")
+  let epoch = vj_num(v, "epoch")
+  if !self.vault_owns_key(ws, id, epoch, key) {
+    return false
+  }
+  let cur = match self.vault_held(ws) {
+    Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
+      Some(c) => c
+      None => return false
+    }
+    Err(_) => return false
+  }
+  if vj_true(cur, "deleted") || vj_num(cur, "epoch") != epoch {
+    return false
+  }
+  match self.vault.keys.get(vault_key_slot(ws, id, epoch)) {
+    Some(held) => vault_key_matches_vault(held, cur, self.device_id)
+    None => false
+  }
+}
+
+/// Return the winning held vault record if a rekey receipt `nv` matches `next` or a legal same-key successor.
+fn ClientCore::vault_rekey_won(
+  self : ClientCore,
+  ws : String,
+  id : String,
+  next : base_codec::Json,
+  next_epoch : Int64,
+  me_device : String,
+  nv : base_codec::Json,
+) -> Option[base_codec::Json] {
+  if vj_num(nv, "epoch") != next_epoch || vj_true(nv, "deleted") {
+    return None
+  }
+  let cur = match self.vault_held(ws) {
+    Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
+      Some(c) => c
+      None => return None
+    }
+    Err(_) => return None
+  }
+  if vj_true(cur, "deleted") || vj_num(cur, "epoch") != next_epoch {
+    return None
+  }
+  let next_sig = vj_sig(next)
+  if next_sig.length() > 0 && vj_sig(nv) == next_sig && vj_sig(cur) == next_sig {
+    return Some(cur)
+  }
+  let w_next = match vault_device_wrapped(next, me_device) {
+    Some(w) => w
+    None => return None
+  }
+  let nv_ok = vj_sig(nv) == next_sig || vault_device_wrapped(nv, me_device) == Some(w_next)
+  let cur_ok = vj_sig(cur) == next_sig || vault_device_wrapped(cur, me_device) == Some(w_next)
+  if nv_ok && cur_ok { Some(cur) } else { None }
+}
+
+/// Register an in-flight same-key write so an SSE arriving before HTTP 200 refreshes the cached key atomically.
+fn ClientCore::vault_register_pending_same_key(self : ClientCore, ws : String, next : base_codec::Json, cap : VaultCapability) -> Option[String] {
+  let id = vj_text(next, "id")
+  let epoch = vj_num(next, "epoch")
+  let sig = vj_sig(next)
+  if sig.length() == 0 {
+    return None
+  }
+  let slot = vault_key_slot(ws, id, epoch)
+  match self.vault.keys.get(slot) {
+    Some(held) if self.vault_owns_key(ws, id, epoch, held.key) => {
+      self.vault.pending_same_key.set(slot, VaultPendingSameKey::{ vault_id: id, sig, key: held.key, cap })
+      Some(slot)
+    }
+    _ => None
+  }
+}
+
+fn ClientCore::vault_clear_pending_same_key(self : ClientCore, slot : String, sig : String) -> Unit {
+  match self.vault.pending_same_key.get(slot) {
+    Some(p) if p.sig == sig => self.vault.pending_same_key.remove(slot)
+    _ => ()
+  }
+}
+
+/// Zero and remove every cached epoch slot, roster key, removal key, and pending same-key marker belonging to
+/// `(ws, id)`.
+fn ClientCore::vault_drop_vault_keys(self : ClientCore, ws : String, id : String) -> Unit {
+  let prefix = ws + "/" + id + "/"
+  for slot in self.vault.keys.keys() {
+    if slot.starts_with(prefix) {
+      match self.vault.keys.get(slot) {
+        Some(kh) => vault_core::zero_bytes(kh.key)
+        None => ()
+      }
+      self.vault.keys.remove(slot)
+    }
+  }
+  for slot in self.vault.pending_same_key.keys() {
+    if slot.starts_with(prefix) {
+      self.vault.pending_same_key.remove(slot)
+    }
+  }
+  let rslot = ws + "/" + id
+  match self.vault.roster_keys.get(rslot) {
+    Some(p) => self.vault_drop_roster_key(p)
+    None => ()
+  }
+  match self.vault.removal_keys.get(rslot) {
+    Some(k) => self.vault_drop_removal_key(k)
+    None => ()
+  }
+}
+
+/// Evict mismatched or deleted vault keys after a write to `ws`, refreshing an in-flight same-key write atomically
+/// when its exact signature arrives over SSE or HTTP receipt, and bumping the vault capability when a previously live
+/// member vault is deleted or drops this member.
+fn ClientCore::vault_evict_workspace_keys(self : ClientCore, ws : String, prev : vault_core::VaultHeld, written : vault_core::VaultHeld) -> Unit {
+  let prefix = ws + "/"
+  let prev_edit = VaultHeldEdit::of(prev)
+  let edit = VaultHeldEdit::of(written)
+  let sub = self.membership.effective_sub()
+  let ids : Array[String] = []
+  let note_id = fn(id : String) -> Unit {
+    if id.length() > 0 && !ids.contains(id) {
+      ids.push(id)
+    }
+  }
+  for slot in self.vault.keys.keys() {
+    if slot.starts_with(prefix) {
+      match self.vault.keys.get(slot) {
+        Some(h) => note_id(h.vault_id)
+        None => ()
+      }
+    }
+  }
+  for slot in self.vault.pending_same_key.keys() {
+    if slot.starts_with(prefix) {
+      match self.vault.pending_same_key.get(slot) {
+        Some(p) => note_id(p.vault_id)
+        None => ()
+      }
+    }
+  }
+  for slot in self.vault.roster_keys.keys() {
+    if slot.starts_with(prefix) {
+      note_id(slot.slice(prefix.length(), slot.length()))
+    }
+  }
+  for slot in self.vault.removal_keys.keys() {
+    if slot.starts_with(prefix) {
+      note_id(slot.slice(prefix.length(), slot.length()))
+    }
+  }
+  for f in prev_edit.map("vaults") {
+    if !vj_true(f.1, "deleted") && (sub.length() == 0 || vault_members(f.1).contains(sub)) {
+      note_id(f.0)
+    }
+  }
+  for id in ids {
+    let v = match edit.get_in("vaults", id) {
+      Some(x) if !vj_true(x, "deleted") && (sub.length() == 0 || vault_members(x).contains(sub)) => x
+      _ => {
+        self.vault_drop_vault_keys(ws, id)
+        let was_live = match prev_edit.get_in("vaults", id) {
+          Some(px) => !vj_true(px, "deleted") && (sub.length() == 0 || vault_members(px).contains(sub))
+          None => false
+        }
+        if was_live {
+          let _ = self.auth.bump_vault(ws, vault_id=id, dependent_workspaces=self.vault_dependents(ws))
+        }
+        continue
+      }
+    }
+    let vprefix = ws + "/" + id + "/"
+    for slot in self.vault.keys.keys() {
+      if !slot.starts_with(vprefix) {
+        continue
+      }
+      let held = match self.vault.keys.get(slot) {
+        Some(h) => h
+        None => continue
+      }
+      if vj_num(v, "epoch") != held.epoch {
+        continue
+      }
+      match self.vault.pending_same_key.get(slot) {
+        Some(p) => {
+          if vj_sig(v) == p.sig && physical_equal(held.key, p.key) &&
+          p.cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
+            self.vault.keys.set(slot, VaultKeyHeld::{
+              key: held.key,
+              until: held.until,
+              cap: held.cap,
+              vault_id: held.vault_id,
+              epoch: held.epoch,
+              device_wrap: vault_device_wrapped(v, self.device_id),
+              recovery_wrap: vault_recovery_wrapped(v),
+              sig: vj_sig(v),
+            })
+            self.vault.pending_same_key.remove(slot)
+            continue
+          }
+          if vj_sig(v) != p.sig && !vault_key_matches_vault(held, v, self.device_id) {
+            self.vault.pending_same_key.remove(slot)
+          }
+        }
+        None => ()
+      }
+      if !vault_key_matches_vault(held, v, self.device_id) {
+        vault_core::zero_bytes(held.key)
+        self.vault.keys.remove(slot)
+        self.vault.pending_same_key.remove(slot)
+      }
+    }
+  }
+}
+
+/// Schedule a targeted single-vault auto-rekey retry carrying task-local `(matched, retries, cap)`, never writing back
+/// into the shared `self.vault.out` queue.
+fn ClientCore::vault_rekey_lost_requeue(
+  self : ClientCore, ws : String, id : String, prev_v : base_codec::Json,
+  cap : VaultCapability, epoch : Int64, matched : Array[(String, String)], retries : Int,
+  me : String, me_device : String,
+) -> Unit {
+  if retries >= 4 || !self.vault_cap_ok(cap, epoch) {
+    return
+  }
+  let lock = match self.vault_lock_of(ws) {
+    Ok(l) => l
+    Err(_) => return
+  }
+  let cur = match self.vault_live_member_vault(ws, id) {
+    Some(c) => c
+    None => return
+  }
+  let was = match self.vault_waiting_as(ws, lock, cur) {
+    Some(w) if vault_can_manage(lock, cur, me) && vault_keyed_to_device(cur, me_device) && !self.vault_trusted(lock, cur) => w
+    _ => return
+  }
+  if !(vj_num(cur, "seq") > vj_num(prev_v, "seq") || vj_sig(cur) != vj_sig(prev_v)) {
+    return
+  }
+  let cur_gone = vault_core::gone_of(lock, Some(was), codec_to_form(cur), checks=self.vault_verify_crypto())
+  let still_matched : Array[(String, String)] = []
+  for pair in matched {
+    if pair.1.length() > 0 && cur_gone.contains(pair) && !still_matched.contains(pair) {
+      still_matched.push(pair)
+    }
+  }
+  if self.vault_kept_key(ws, cur).is_none() && still_matched.length() == 0 && self.vault_out_matches(ws, cur_gone).length() == 0 {
+    return
+  }
+  let next_retries = retries + 1
+  let _ = self.rt.fork_quiet_named("vault:rekey-retry:" + ws, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.vault_rekey_retry_run(ws, id, cap, epoch, still_matched, next_retries)
+    done(effect::Exit::Succeeded(()))
+  })
+}
+
+/// Run one targeted single-vault auto-rekey retry, dropping silently if the vault was locked or the account switched.
+fn ClientCore::vault_rekey_retry_run(
+  self : ClientCore, ws : String, id : String, cap : VaultCapability, epoch : Int64,
+  matched : Array[(String, String)], retries : Int,
+) -> Unit {
+  if !self.vault_able() || !self.vault_cap_ok(cap, epoch) {
+    return
+  }
+  let lock = match self.vault_lock_of(ws) {
+    Ok(l) => l
+    Err(_) => return
+  }
+  let (device, sub) = match self.vault_me(ws, lock) {
+    Some(x) => x
+    None => return
+  }
+  let cur = match self.vault_live_member_vault(ws, id) {
+    Some(c) => c
+    None => return
+  }
+  let was = match self.vault_waiting_as(ws, lock, cur) {
+    Some(w) if vault_can_manage(lock, cur, sub) && vault_keyed_to_device(cur, device) && !self.vault_trusted(lock, cur) => w
+    _ => return
+  }
+  let cur_gone = vault_core::gone_of(lock, Some(was), codec_to_form(cur), checks=self.vault_verify_crypto())
+  let mut still_matched : Array[(String, String)] = []
+  for pair in matched {
+    if pair.1.length() > 0 && cur_gone.contains(pair) && !still_matched.contains(pair) {
+      still_matched.push(pair)
+    }
+  }
+  if self.vault_kept_key(ws, cur).is_some() {
+    self.vault_rekey_k(ws, id, vj_num(cur, "seq"), cap, fn(_r : Result[Unit, protocol::CoreError]) -> Unit {}, prev_v=Some(cur), matched=still_matched, retries=retries)
+    return
+  }
+  if still_matched.length() == 0 {
+    let from_out = self.vault_out_matches(ws, cur_gone)
+    if from_out.length() == 0 { return }
+    still_matched = from_out
+  }
+  if self.vault_rekey_prompt_active(ws, id) {
+    return
+  }
+  self.vault_consume_out(ws, still_matched)
+  let tok = self.vault_rekey_prompt_enter(ws, [(id, cap)])
+  self.vault_box_key_k(i18n::tr(self.lang, "core-misc.vault.reason.rekey", [("name", vj_text(cur, "name"))]), fn(r : Result[Bytes, protocol::CoreError]) -> Unit {
+    self.vault_rekey_prompt_leave(ws, [id], tok)
+    let priv_key = match r {
+      Ok(p) => p
+      Err(e) => {
+        if (e.code == "vault_refused" || e.code == "user_cancelled") && self.vault_cap_ok(cap, epoch) {
+          let _ = self.auth.bump_vault(ws, vault_id=id, dependent_workspaces=self.vault_dependents(ws))
+        }
+        return
+      }
+    }
+    if !self.vault_able() || !self.vault_cap_ok(cap, epoch) {
+      vault_core::zero_bytes(priv_key)
+      return
+    }
+    let lock2 = match self.vault_lock_of(ws) {
+      Ok(l) => l
+      Err(_) => { vault_core::zero_bytes(priv_key); return }
+    }
+    let (device2, sub2) = match self.vault_me(ws, lock2) {
+      Some(x) => x
+      None => { vault_core::zero_bytes(priv_key); return }
+    }
+    let cur2 = match self.vault_live_member_vault(ws, id) {
+      Some(c) => c
+      None => { vault_core::zero_bytes(priv_key); return }
+    }
+    let was2 = match self.vault_waiting_as(ws, lock2, cur2) {
+      Some(w) if vault_can_manage(lock2, cur2, sub2) && vault_keyed_to_device(cur2, device2) && !self.vault_trusted(lock2, cur2) => w
+      _ => { vault_core::zero_bytes(priv_key); return }
+    }
+    let cur_gone2 = vault_core::gone_of(lock2, Some(was2), codec_to_form(cur2), checks=self.vault_verify_crypto())
+    let still2 : Array[(String, String)] = []
+    for pair in still_matched {
+      if pair.1.length() > 0 && cur_gone2.contains(pair) && !still2.contains(pair) {
+        still2.push(pair)
+      }
+    }
+    if still2.length() == 0 {
+      vault_core::zero_bytes(priv_key)
+      return
+    }
+    let mut wrapped = ""
+    for entry in vault_keys(cur2) {
+      match base_codec::json_get(entry, "cert") {
+        Some(c) => if wrapped.length() == 0 && vj_field(c, "device") == Some(device2) && self.vault_cert_owners(lock2, c, true).contains(sub2) {
+          wrapped = vj_text(entry, "wrapped")
+        }
+        None => ()
+      }
+    }
+    let kept = match vault_core::open_seal(priv_key, wrapped, vault_core::key_context(ws, id, vj_num(cur2, "epoch")), kem=self.vault_kem()) {
+      Ok(key) => if self.vault_keep_key(ws, cur2, key, cap) { true } else { vault_core::zero_bytes(key); false }
+      Err(_) => false
+    }
+    vault_core::zero_bytes(priv_key)
+    if kept {
+      self.vault_rekey_k(ws, id, vj_num(cur2, "seq"), cap, fn(_r : Result[Unit, protocol::CoreError]) -> Unit {}, prev_v=Some(cur2), matched=still2, retries=retries)
+    } else {
+      self.vault_rekey_lost_requeue(ws, id, cur, cap, epoch, still2, retries, sub2, device2)
+    }
+  }, still_ok=fn() -> Bool { self.vault_able() && self.vault_cap_ok(cap, epoch) })
+}
+
+/// Validate the live vault signature and epoch ceiling before signing a delete tombstone for `(ws, id)`.
+fn ClientCore::vault_delete_next(self : ClientCore, ws : String, id : String, v : base_codec::Json) -> Result[base_codec::Json, protocol::CoreError] {
+  if !self.vault_held_is_sig(ws, id, vj_sig(v)) {
+    return Err(vault_err("vault_conflict", "the vault changed while it was being written"))
+  }
+  let prev_epoch = vj_num(v, "epoch")
+  if prev_epoch >= VAULT_MAX_SAFE_INT {
+    return Err(vault_err("vault_invalid", "vault epoch overflow"))
+  }
+  let unsigned = self.vault_next_of(v, ["recovery", "recoveryPub", "recoveryEpoch"], [
+    ("epoch", base_codec::json_int64(prev_epoch + 1L)),
+    ("keys", base_codec::json_arr([])),
+    ("deleted", base_codec::json_bool(true)),
+  ])
+  self.vault_sign(unsigned, vault_core::tag_vault)
 }
