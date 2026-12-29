@@ -346,7 +346,7 @@ test "zero locked io: carry.swept from earlier round without new sweep reuses ad
   let sc = LiveStagedCas::{ stored: cas_stored, path: cas_new_key, proof: cas_new_w, uploaded_at_ms: now_ms }
   stager.cas_order.push(sc)
   carry.cas.set(cas_stored, sc)
-  stager.verified_sweep_paths.set(cas_new_key, now_ms)
+  stager.verified_sweep_paths.set(cas_new_key, LiveSweepProof::{ at_ms: now_ms, z_val: None, mod_seq: catalog_mod_seq(rig.target, "w1", ORIGIN) })
   let plan = coa_empty_plan(cat, view, rig.target)
   let pw = live_empty_prewrite()
   pw.adopt_present.set(cas_stored, cas_prior_key)

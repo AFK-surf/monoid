@@ -616,16 +616,18 @@ fn catalog_open_plan_unlocked(
       continue
     }
     ro_cat.release_caches()
-    let claimed = with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[(Catalog, Int, Int), String] {
+    let claimed = with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[Option[(Catalog, Int, Int)], String] {
+      if (catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0) && retries < max_retries { return Ok(None) }
       let cat = fallback_open()?
       cat.loaded_limit = loaded_limit
       cat.ensure_warm_loaded_capacity()
       if opened_limit > 0 { cat.opened_limit = opened_limit }
-      Ok((cat, catalog_mod_seq(t, ws, origin), catalog_sweep_seq(t, ws, origin)))
+      Ok(Some((cat, catalog_mod_seq(t, ws, origin), catalog_sweep_seq(t, ws, origin))))
     }, try_only=try_only, on_wait=on_wait, op=claim_op)
-    return match claimed {
-      Ok(triple) => Ok(triple)
-      Err(e) => Err(if e == catalog_wait_cancelled && !stop_now() { wait_cancelled_err } else if stop_now() { stopped_err } else { e })
+    match claimed {
+      Ok(Some(triple)) => return Ok(triple)
+      Ok(None) => { retries += 1; continue }
+      Err(e) => return Err(if e == catalog_wait_cancelled && !stop_now() { wait_cancelled_err } else if stop_now() { stopped_err } else { e })
     }
   }
   Err(retries_exhausted_err)
@@ -647,12 +649,7 @@ fn live_open_init(
       cat.ensure_warm_loaded_capacity()
       cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
       let view = LiveView::new(level.client,ws,origin,cat)?
-      Ok(LiveInit::{
-        cat:cat,
-        view:view,
-        mod_seq:catalog_mod_seq(level.client.target,ws,origin),
-        sweep_seq:catalog_sweep_seq(level.client.target,ws,origin),
-      })
+      Ok(LiveInit::{ cat: cat, view: view, mod_seq: catalog_mod_seq(level.client.target, ws, origin), sweep_seq: catalog_sweep_seq(level.client.target, ws, origin) })
     }) },op="live_publish_plan") })
 }
 

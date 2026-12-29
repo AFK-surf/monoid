@@ -1,0 +1,460 @@
+// Wave 10J-6 R3 deterministic regressions (zero sleep):
+// 1. P0 paired regression: round 9 rotated z: leaf 404 -> unlocked HEAD 200 -> side writer
+//    writes z:<cas> and deletes object before lock (no sweep_seq bump) -> publish MUST fail
+//    closed (Err), 0 locked HEADs, and final catalog holds no dangling c: pointer.
+// 2. P1-1 regression: carried log across Stepped with retries=0 detects z: deletion written
+//    in on_step_progress (no sweep_seq bump), drops stale carry, re-uploads, and publishes live log.
+// 3. P1-2 regression: LiveSnapshot::refresh inside live_build_plan uses open_plan unlocked with
+//    0 locked open_catalog calls when a concurrent commit rotates a catalog leaf page (404).
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "sql_db"
+import "station_replica"
+import "station_sys"
+
+fn w10j6_ensure_disjoint_z_bucket(cat : Catalog, z_key : String, avoid_keys : Array[String]) -> String {
+  let zb0 = cat.bucket(z_key)
+  let mut collides = false
+  for ak in avoid_keys {
+    if cat.bucket(ak) == zb0 { collides = true; break }
+  }
+  if !collides { return zb0 }
+  let rows = live_ok(cat.page(zb0))
+  match cat.pages.get(zb0) {
+    Some(id) => cat.retired.set(cat.path(id), true)
+    None => ()
+  }
+  cat.remove_page(zb0)
+  let _ = cat.loaded.remove(zb0)
+  let _ = cat.dirty.remove(zb0)
+  let z_route = catalog_route(z_key)
+  let mut target_len = zb0.length() + 1
+  let mut sep = false
+  while target_len < 65 && !sep {
+    let zp = z_route.slice(0, target_len)
+    sep = true
+    for ak in avoid_keys {
+      if catalog_route(ak).starts_with(zp) { sep = false; break }
+    }
+    if !sep { target_len += 1 }
+  }
+  let children : Map[String, Map[String, String]] = Map::new()
+  for k in rows.keys() {
+    let r = catalog_route(k)
+    let mut len = zb0.length() + 1
+    while len < target_len && r.slice(0, len) == z_route.slice(0, len) { len += 1 }
+    let child = r.slice(0, len)
+    let m = children.get(child).unwrap_or(Map::new())
+    m.set(k, rows[k])
+    children.set(child, m)
+  }
+  for child in children.keys() {
+    live_ok(cat.split_page(child, children[child]))
+  }
+  cat.root_dirty = true
+  let zb = cat.bucket(z_key)
+  for ak in avoid_keys { debug_assert(cat.bucket(ak) != zb, "z_bucket must not collide with avoid_keys") }
+  zb
+}
+
+test "s3_wave10j6_r3: round 9 z: 404 HEAD 200 then side write z: + delete object fails closed" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j6-r3-p0-dangling")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain = lpu_level(target, base_send)
+  let open = fn() { lpu_open(plain.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain, open, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+  let added = rig.parts("w10j6-r3-p0-new-", 1, small=false)
+  let mut new_h = ""
+  for h in added.keys() { new_h = h; break }
+  let next_cas = cas_files.copy()
+  next_cas.set(new_h, added[new_h])
+  let head = lps_head(10L, next_cas, Map::new())
+  let avoid_keys : Array[String] = ["c:" + new_h, "f:" + new_h]
+  for h in cas_files.keys() {
+    avoid_keys.push("c:" + h)
+    avoid_keys.push("f:" + h)
+  }
+  let mut r1_cas_key = ""
+  let mut z_bucket = ""
+  let mut z_old_pid = ""
+  let mut z_seq = 0
+  let mut round = 0
+  let mut sweep_seq_before = 0
+  let mut locked_open_before_cap = 0
+  let mut locked_heads = 0
+  let mut saw_z_404 = false
+  let mut saw_r9_unlocked_head = false
+  let mut writer2_ran = false
+  let mut in_side = false
+  let mut r9_plan_cat : Option[Catalog] = None
+  let rotate_z = fn() -> Unit {
+    in_side = true
+    let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let sc = open()
+      if r1_cas_key == "" {
+        sc.set("x:" + crypto::sha256_hex(("r1-x-" + z_seq.to_string()).to_bytes()).slice(0, 32), Some(crypto::sha256_hex("ok".to_bytes())))?
+        z_seq += 1
+      } else {
+        if z_bucket == "" {
+          z_bucket = w10j6_ensure_disjoint_z_bucket(sc, "z:" + r1_cas_key, avoid_keys)
+        }
+        let mut k = "z:w10j6-r3-dummy-" + z_seq.to_string()
+        while sc.bucket(k) != z_bucket {
+          z_seq += 1
+          k = "z:w10j6-r3-dummy-" + z_seq.to_string()
+        }
+        z_seq += 1
+        z_old_pid = sc.pages.get(z_bucket).unwrap_or("")
+        sc.set(k, Some("1700000000000"))?
+      }
+      sc.commit([], 1700000001000L + z_seq.to_int64() * 1000L)
+    }, try_only=true, op="w10j6_r3_w1_rotate_z")
+    in_side = false
+    debug_assert(r.is_ok(), "writer 1 rotate_z commit ok")
+  }
+  let inject_writer2 = fn() -> Unit {
+    in_side = true
+    let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let sc = open()
+      sc.set("z:" + r1_cas_key, Some("1700000009999"))?
+      sc.commit([], 1700000099000L)
+    }, try_only=true, op="w10j6_r3_w2_mark_z")
+    let _ = rig.bucket.objects_in(target.bucket).remove(r1_cas_key)
+    in_side = false
+    debug_assert(r.is_ok(), "writer 2 mark_z commit ok")
+    writer2_ran = true
+  }
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    if !in_side && catalog_write_locks_held() > 0 && method == "HEAD" { locked_heads += 1 }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/cas/") && r1_cas_key == "" {
+      r1_cas_key = key
+    }
+    let resp = base_send(method, url, h, body)
+    if !in_side && round == LIVE_MAX_COMMIT_RETRIES + 1 {
+      if method == "GET" && z_old_pid != "" && key.contains("/idx/") && dcu_idx_id(key) == z_old_pid {
+        match resp {
+          Ok(r) if r.status == 404 => {
+            saw_z_404 = true
+            sweep_seq_before = catalog_sweep_seq(target, "w1", ORIGIN)
+          }
+          _ => ()
+        }
+      }
+      if saw_z_404 && !writer2_ran && catalog_write_locks_held() == 0 && method == "HEAD" && key == r1_cas_key {
+        match resp {
+          Ok(r) if r.status == 200 => {
+            saw_r9_unlocked_head = true
+            inject_writer2()
+          }
+          _ => ()
+        }
+      }
+    }
+    resp
+  }
+  let level = lpu_level(target, send)
+  let open_cat = fn() -> Result[Catalog, String] {
+    if round <= LIVE_MAX_COMMIT_RETRIES && catalog_write_locks_held() > 0 { locked_open_before_cap += 1 }
+    Ok(lpu_open(level.client))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    round += 1
+    let cat = open_cat()?
+    cat.loaded_limit = LIVE_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
+    cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    if round == LIVE_MAX_COMMIT_RETRIES + 1 { r9_plan_cat = Some(cat) }
+    let view = LiveView::new(level.client, "w1", ORIGIN, cat)?
+    Ok(LiveInit::{
+      cat: cat, view: view,
+      mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    })
+  }
+  let got = live_publish(
+    level, rig.root, head, open_cat,
+    fn(hs) {
+      if round <= LIVE_MAX_COMMIT_RETRIES + 1 { rotate_z() }
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false, open_plan=Some(open_plan),
+  )
+  debug_assert(saw_z_404 && saw_r9_unlocked_head && writer2_ran,
+    "expected r9 z: 404 + HEAD 200 + writer2, saw_z_404=" + saw_z_404.to_string() +
+    " head=" + saw_r9_unlocked_head.to_string() + " w2=" + writer2_ran.to_string())
+  if let Some(c) = r9_plan_cat {
+    debug_assert(!c.loaded.contains(z_bucket), "r9 z_bucket must not be prewarmed in loaded")
+  }
+  debug_assert(catalog_sweep_seq(target, "w1", ORIGIN) == sweep_seq_before, "sweep_seq must be unchanged")
+  debug_assert(got.is_err(), "publish MUST fail closed when z: + delete happens after r9 HEAD 200, got Ok")
+  debug_assert(locked_open_before_cap == 0, "expected 0 locked open_catalog before cap")
+  debug_assert(locked_heads == 0, "expected 0 locked HEADs, got " + locked_heads.to_string())
+  let after = open()
+  debug_assert(live_ok(after.get("c:" + new_h)).is_none(), "final catalog must NOT contain dangling c: pointer")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j6_r3: carried log across Stepped with retries=0 detects z: deletion and re-uploads" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10j6-r3-stepped-log-z")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let t0 = 1700000000000L
+  let clock : Array[Int64] = [t0]
+  let make_level = fn(send_fn : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]) -> S3Level {
+    let client = station_replica::S3Client::new(rig.target, fn() { clock[0] }, send_fn)
+    let raw_key = live_ok(ca_key_bytes(rig.target))
+    S3Level::{
+      client: client, key: raw_key,
+      base: station_replica::s3_known_base(rig.target.prefix, raw_key, "w1", ORIGIN),
+      stop: host_runtime::CancelToken::new(), sink: None,
+    }
+  }
+  let open_at = fn(lvl : S3Level) -> Catalog {
+    let access = live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target)))
+    live_ok(Catalog::open(lvl.client, "w1", ORIGIN, Some(access)))
+  }
+  let plain = make_level(base_send)
+  let b1 = rig.write_batch(0L, 1L, "r3-b1", 128)
+  let b2 = rig.write_batch(1L, 2L, "r3-b2", 128)
+  let b3 = rig.write_batch(2L, 3L, "r3-b3", 128)
+  let h1 = test_head(1L, [b1], Map::new())
+  debug_assert(live_ok(live_publish(plain, rig.root, h1, fn() { Ok(open_at(plain)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed h1")
+
+  // Stage b2 into retained_logs first so pass 1 of h2 carries b2 without incrementing logs_sent.
+  let retained : Map[String, LiveStagedLog] = Map::new()
+  let files : Map[String, Int64] = Map::new()
+  let f_paths : Map[String, String] = Map::new()
+  for i in 0..<2 {
+    let sb = StringBuilder::new()
+    let hx = crypto::sha256_hex(("r3-step-att-" + i.to_string()).to_bytes())
+    for _ in 0..<40 { sb.write_string(hx) }
+    let raw = sb.to_string().to_bytes()
+    let h = crypto::sha256_hex(raw)
+    let p = rig.root + "/r3-att-" + i.to_string()
+    cc_write_bytes(p, raw)
+    files.set(h, raw.length().to_int64())
+    f_paths.set(h, p)
+  }
+  let h2 = test_head(2L, [b1, b2, b3], files)
+  let step1 = live_publish(plain, rig.root, h2, fn() { Ok(open_at(plain)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, step_staged=1L,
+    retained_logs=Some(retained), has_newer_head=fn() { true })
+  debug_assert(step1 == Err(LIVE_STEP_YIELDED), "step1 yielded with retained b2")
+  let old_b2_path = match retained.get(GEN + "\n" + b2) {
+    Some(l) => l.path
+    None => panic("missing retained b2 log")
+  }
+  let sweep_seq0 = catalog_sweep_seq(rig.target, "w1", ORIGIN)
+  let mut injected = false
+  let mut locked_heads = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if catalog_write_locks_held() > 0 && method == "HEAD" { locked_heads += 1 }
+    base_send(method, url, h, body)
+  }
+  let lvl = make_level(send)
+  let got = live_publish(
+    lvl, rig.root, h2, fn() { Ok(open_at(lvl)) },
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if f_paths.contains(h) { out.set(h, f_paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_ms=0L, step_staged=1L, retained_logs=Some(retained),
+    on_step_progress=fn() {
+      if !injected {
+        injected = true
+        let side = open_at(make_level(base_send))
+        live_ok(side.set("z:" + old_b2_path, Some(t0.to_string())))
+        live_ok(side.commit([], t0 + 1000L))
+        let _ = rig.bucket.objects_in(rig.target.bucket).remove(old_b2_path)
+      }
+    },
+  )
+  debug_assert(injected, "on_step_progress injected z: mark and deleted carried b2 log")
+  debug_assert(catalog_sweep_seq(rig.target, "w1", ORIGIN) == sweep_seq0, "sweep_seq unchanged")
+  debug_assert(got == Ok(0), "publish must detect missing carried log, re-upload, and commit Ok(0)")
+  debug_assert(locked_heads == 0, "expected 0 locked HEADs, got " + locked_heads.to_string())
+  let final_cat = open_at(make_level(base_send))
+  let final_view = live_ok(LiveView::new(make_level(base_send).client, "w1", ORIGIN, final_cat))
+  let h_final = live_ok(final_view.all_heads())[GEN]
+  let objs = rig.bucket.objects_in(rig.target.bucket)
+  debug_assert(h_final.logs[b2] != old_b2_path, "final head must NOT reference deleted carried b2 log")
+  debug_assert(objs.contains(h_final.logs[b2]), "re-uploaded b2 log must exist in S3")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.close()
+}
+
+test "s3_wave10j6_r3: LiveSnapshot refresh inside live_build_plan uses open_plan with 0 locked opens" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j6-r3-snap-refresh")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain = lpu_level(target, base_send)
+  let open = fn() { lpu_open(plain.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain, open, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+  let added = rig.parts("w10j6-r3-snap-new-", 1, small=false)
+  let mut new_h = ""
+  for h in added.keys() { new_h = h; break }
+  let next_cas = cas_files.copy()
+  next_cas.set(new_h, added[new_h])
+  let head = lps_head(10L, next_cas, Map::new())
+  let cat0 = open()
+  let mut target_pid = ""
+  let mut target_bucket = ""
+  for h in cas_files.keys() {
+    let b = cat0.bucket("c:" + h)
+    let pid = cat0.pages.get(b).unwrap_or("")
+    if pid != "" { target_bucket = b; target_pid = pid; break }
+  }
+  debug_assert(target_pid != "", "found target c: leaf page")
+  let mut injected = false
+  let mut saw_404 = false
+  let mut locked_open_calls = 0
+  let mut in_side = false
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    if !in_side && !injected && catalog_write_locks_held() == 0 && method == "GET" && key.contains("/idx/") && dcu_idx_id(key) == target_pid {
+      injected = true
+      in_side = true
+      let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = open()
+        let mut seq = 0
+        let mut k = "x:" + crypto::sha256_hex(("r3-rot-" + seq.to_string()).to_bytes()).slice(0, 32)
+        while sc.bucket(k) != target_bucket {
+          seq += 1
+          k = "x:" + crypto::sha256_hex(("r3-rot-" + seq.to_string()).to_bytes()).slice(0, 32)
+        }
+        sc.set(k, Some(crypto::sha256_hex("ok".to_bytes())))?
+        sc.commit([], 1700000005000L)
+      }, try_only=true, op="w10j6_r3_rotate_c")
+      in_side = false
+      match r { Ok(_) => (); Err(e) => panic("rotate c: leaf failed: " + e) }
+    }
+    let resp = base_send(method, url, h, body)
+    if !in_side && injected && method == "GET" && key.contains("/idx/") && dcu_idx_id(key) == target_pid {
+      match resp { Ok(r) if r.status == 404 => saw_404 = true; _ => () }
+    }
+    resp
+  }
+  let level = lpu_level(target, send)
+  let open_cat = fn() -> Result[Catalog, String] {
+    if catalog_write_locks_held() > 0 { locked_open_calls += 1 }
+    Ok(lpu_open(level.client))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    let cat = open_cat()?
+    cat.loaded_limit = LIVE_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
+    cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    let view = LiveView::new(level.client, "w1", ORIGIN, cat)?
+    Ok(LiveInit::{
+      cat: cat, view: view,
+      mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    })
+  }
+  let got = live_publish(
+    level, rig.root, head, open_cat,
+    fn(hs) {
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false, open_plan=Some(open_plan),
+  )
+  debug_assert(injected && saw_404, "expected real leaf 404 during live_build_plan")
+  debug_assert(got == Ok(0), "live_publish must recover via unlocked LiveSnapshot::refresh")
+  debug_assert(locked_open_calls == 0, "expected 0 locked open_catalog calls, got " + locked_open_calls.to_string())
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "s3_wave10j6_r3: catalog_open_plan_unlocked claim lock retries when mod_seq changes before lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10j6-r3-claim-race")
+  let b0 = rig.write_batch(0L, 1L, "b0", 128)
+  let backup = w8h_backup_fn(rig.target)
+  let seed_stamp = rig.stamp()
+  match live_sync_with(rig.db, rig.root, rig.level, test_head(1L, [b0], Map::new()), seed_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Ok(_) => ()
+    Err(f) => panic("seed failed: " + f.why)
+  }
+  let write_pin = fn(p : station_replica::FencePin) {
+    let _ = rig.db.run(
+      "UPDATE cloud_fence_pins SET epoch=?1, revision=?2, hash=?3, ledger=?4 WHERE ws='w1' AND origin=?5",
+      [sql_db::int64_to_json(p.epoch), sql_db::int64_to_json(p.revision), base_codec::json_str(p.hash),
+        match p.ledger { Some(l) => base_codec::json_str(l); None => base_codec::json_null() }, base_codec::json_str(ORIGIN)],
+    )
+  }
+  let prev_pin = match live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup)).pin {
+    Some(p) => p; None => panic("missing prev_pin")
+  }
+  let _ = live_ok(w9j_side_commit_live(rig, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", crypto::sha256_hex("r3-claim".to_bytes()), 1700000005000L))
+  let new_pin = match live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup)).pin {
+    Some(p) => p; None => panic("missing new_pin")
+  }
+  write_pin(prev_pin)
+  let mut step_opens = 0
+  let mut claim_calls = 0
+  let mut waited_once = false
+  let target = rig.target
+  let start_ch : Channel[Bool] = Channel::new(1)
+  let held_ch : Channel[Bool] = Channel::new(1)
+  let go_ch : Channel[Bool] = Channel::new(1)
+  let mut out_err = ""
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = start_ch.recv()
+      let _ = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let _ = held_ch.send(true)
+        let _ = go_ch.recv()
+        catalog_note_mod(target, "w1", ORIGIN)
+        Ok(())
+      }, op="w10j6_r3_holder")
+    })
+    let res = catalog_open_plan_unlocked(
+      rig.level.client, None, rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup,
+      fn() { false }, fn() { false },
+      fn() { claim_calls += 1; Err("entered claim_op despite stale mod_seq") },
+      on_wait=fn() {
+        if !waited_once {
+          waited_once = true
+          let _ = go_ch.send(true)
+        }
+      },
+      op="w10j6_r3_plan", claim_op="w10j6_r3_claim",
+      step_open=fn(open) {
+        step_opens += 1
+        let r = open()
+        if step_opens == 1 {
+          write_pin(new_pin)
+          let _ = start_ch.send(true)
+          let _ = held_ch.recv()
+        }
+        r
+      },
+    )
+    out_err = match res { Ok(_) => ""; Err(e) => e }
+  })
+  debug_assert(out_err == "", "expected unlocked retry to succeed, got: " + out_err)
+  debug_assert(waited_once && step_opens == 2 && claim_calls == 0,
+    "expected waited=true opens=2 claims=0, got waited=" + waited_once.to_string() +
+    " opens=" + step_opens.to_string() + " claims=" + claim_calls.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.close()
+}

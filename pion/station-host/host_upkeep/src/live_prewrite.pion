@@ -287,11 +287,12 @@ fn live_prewrite_pass(
     let prev_set : Map[String, Bool] = Map::new()
     for p in snap.previous { prev_set.set(p, true) }
     let now_ms = snap.client.catalog_time()
+    let cur_mod_seq = catalog_mod_seq(snap.client.target, snap.ws, snap.origin)
     for c in stager.cas_order {
       if stop() { return Err(S3_STOPPED) }
       match live_adopt_cas(snap, inv_copy, c, false, false, now_ms, dummy_carry, prev_set,
         adopted_new=Some(snap_adopted_new), verified_sweep=Some(stager.verified_sweep_paths),
-        verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken)) {
+        verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken), cur_mod_seq=cur_mod_seq) {
         Ok(true) => ()
         Ok(false) => { pw.aborted = true; return Ok(()) }
         Err(e) => { adopt_precheck_err = Some(e); return Err(e) }
@@ -307,7 +308,7 @@ fn live_prewrite_pass(
       match live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set,
         checked_broken=Some(pre_broken), adopted_new=Some(snap_adopted_new),
         verified_sweep=Some(stager.verified_sweep_paths),
-        verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken)) {
+        verified_present=Some(pw.adopt_present), verified_broken=Some(pw.adopt_broken), cur_mod_seq=cur_mod_seq) {
         Ok(true) => ()
         Ok(false) => { pw.aborted = true; return Ok(()) }
         Err(e) => { adopt_precheck_err = Some(e); return Err(e) }

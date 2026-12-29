@@ -3,25 +3,46 @@
 import "host_runtime"
 import "station_replica"
 
+struct LiveSweepProof {
+  at_ms : Int64
+  z_val : Option[String]
+  mod_seq : Int
+}
+
 // Locked callers must pass `defer_sweep_head=true`; only unlocked callers (`live_prewrite_pass`)
 // may fall through to `live_exists_sink`.
 fn live_sweep_check_or_defer(
   cat : Catalog, path : String, uploaded_at_ms : Int64, swept : Bool, now_ms : Int64,
   carry : LiveCarry, contended : Bool = false, round_swept : Bool = false,
-  defer_sweep_head : Bool = false, verified_sweep : Option[Map[String, Int64]] = None,
+  defer_sweep_head : Bool = false, verified_sweep : Option[Map[String, LiveSweepProof]] = None,
+  cur_mod_seq : Int = -1,
 ) -> Result[Bool, String] {
   let age = now_ms - uploaded_at_ms
   let aged = swept || age < 0L || age >= LIVE_SWEEP_VERIFY_MS
   let _ = contended
-  let verified_ok = !round_swept && match verified_sweep {
-    Some(vp) => match vp.get(path) {
-      Some(at) => now_ms >= at && now_ms - at < LIVE_SWEEP_VERIFY_MS
-      None => false
-    }
+  let eff_mod_seq = if cur_mod_seq >= 0 { cur_mod_seq } else { catalog_mod_seq(cat.client.target, cat.ws, cat.origin) }
+  let proof_opt = match verified_sweep { Some(vp) => vp.get(path); None => None }
+  let proof_time_ok = !round_swept && match proof_opt {
+    Some(p) => now_ms >= p.at_ms && now_ms - p.at_ms < LIVE_SWEEP_VERIFY_MS
     None => false
   }
+  let mod_unchanged = match proof_opt { Some(p) => eff_mod_seq == p.mod_seq; None => false }
+  let has_z_proof = match proof_opt { Some(p) => p.z_val.is_some(); None => false }
+  let z_matches = fn(cur_zv : String) -> Bool {
+    match proof_opt { Some(p) => p.z_val == Some(cur_zv); None => false }
+  }
   if aged {
-    if verified_ok { return Ok(true) }
+    let aged_ok = proof_time_ok && if mod_unchanged {
+      true
+    } else if cat.key_loaded("z:" + path) {
+      match cat.get("z:" + path)? {
+        None => true
+        Some(cur_zv) => z_matches(cur_zv)
+      }
+    } else {
+      has_z_proof
+    }
+    if aged_ok { return Ok(true) }
     if defer_sweep_head {
       carry.verify_paths.set(path, true)
       return Ok(false)
@@ -30,14 +51,16 @@ fn live_sweep_check_or_defer(
     return live_exists_sink(cat.sink, path)
   }
   if !cat.key_loaded("z:" + path) {
-    if verified_ok { return Ok(true) }
+    if proof_time_ok && (mod_unchanged || has_z_proof) { return Ok(true) }
     if cat.forbid_remote_leaf_reads {
       carry.verify_paths.set(path, true)
       return Ok(false)
     }
   }
-  if !cat.get("z:" + path)?.is_some() { return Ok(true) }
-  if verified_ok { return Ok(true) }
+  match cat.get("z:" + path)? {
+    None => return Ok(true)
+    Some(cur_zv) => if proof_time_ok && (mod_unchanged || z_matches(cur_zv)) { return Ok(true) }
+  }
   if defer_sweep_head {
     carry.verify_paths.set(path, true)
     return Ok(false)
@@ -107,10 +130,12 @@ fn live_verify_staged_unlocked(
   now_ms : Int64,
   check_z : Bool = false,
   allow_stale_fallback : Bool = false,
+  carried_logs : Option[Map[String, Bool]] = None,
 ) -> Result[Bool, String] {
   let cat = plan.cat
   let check_start_ms = cat.client.catalog_time()
   let check_sweep_seq = catalog_sweep_seq(cat.client.target, cat.ws, cat.origin)
+  let proof_mod_seq = catalog_mod_seq(cat.client.target, cat.ws, cat.origin)
   let round_swept = check_sweep_seq != plan.sweep_seq
   let sweep_changed = carry.swept || round_swept
   let need_check = fn(path : String, uploaded_at_ms : Int64) -> Bool {
@@ -143,39 +168,44 @@ fn live_verify_staged_unlocked(
     carry.drop_paths(retired_paths)
     return Ok(false)
   }
-  if check_z {
-    let is_z_marked = fn(path : String) -> Result[Bool, String] {
+  let proof_z : Map[String, Option[String]] = Map::new()
+  let is_carried_log = fn(path : String) -> Bool {
+    match carried_logs { Some(m) => m.contains(path); None => false }
+  }
+  if check_z || carried_logs.is_some() {
+    let read_z = fn(path : String) -> Result[Option[String], String] {
       match cat.get("z:" + path) {
-        Ok(Some(_)) => Ok(true)
-        Ok(None) => Ok(false)
+        Ok(v) => Ok(v)
         Err(e) if live_is_stale_read_error(e) => Err(LIVE_PRECHECK_RETRY)
         Err(e) => Err(e)
       }
     }
-    for c in stager.cas_order {
-      if need_check(c.path, c.uploaded_at_ms) { continue }
-      match is_z_marked(c.path) {
-        Ok(true) => { cas_need.push(c); cas_paths.push(c.path) }
-        Ok(false) => ()
-        Err(e) if e == LIVE_PRECHECK_RETRY => if allow_stale_fallback { cas_need.push(c); cas_paths.push(c.path) } else { return Ok(false) }
-        Err(e) => return Err(e)
+    if check_z {
+      for c in stager.cas_order {
+        if need_check(c.path, c.uploaded_at_ms) { continue }
+        match read_z(c.path) {
+          Ok(Some(zv)) => { proof_z.set(c.path, Some(zv)); cas_need.push(c); cas_paths.push(c.path) }
+          Ok(None) => ()
+          Err(e) if e == LIVE_PRECHECK_RETRY => if allow_stale_fallback { cas_need.push(c); cas_paths.push(c.path) } else { return Ok(false) }
+          Err(e) => return Err(e)
+        }
       }
-    }
-    for b in stager.bundles {
-      if need_check(b.path, b.uploaded_at_ms) { continue }
-      match is_z_marked(b.path) {
-        Ok(true) => { b_need.push(b); b_paths.push(b.path) }
-        Ok(false) => ()
-        Err(e) if e == LIVE_PRECHECK_RETRY => if allow_stale_fallback { b_need.push(b); b_paths.push(b.path) } else { return Ok(false) }
-        Err(e) => return Err(e)
+      for b in stager.bundles {
+        if need_check(b.path, b.uploaded_at_ms) { continue }
+        match read_z(b.path) {
+          Ok(Some(zv)) => { proof_z.set(b.path, Some(zv)); b_need.push(b); b_paths.push(b.path) }
+          Ok(None) => ()
+          Err(e) if e == LIVE_PRECHECK_RETRY => if allow_stale_fallback { b_need.push(b); b_paths.push(b.path) } else { return Ok(false) }
+          Err(e) => return Err(e)
+        }
       }
     }
     for batch in stager.logs_by_batch.keys() {
       let l = stager.logs_by_batch[batch]
-      if need_check(l.path, l.uploaded_at_ms) { continue }
-      match is_z_marked(l.path) {
-        Ok(true) => { log_need.push(l); log_paths.push(l.path) }
-        Ok(false) => ()
+      if need_check(l.path, l.uploaded_at_ms) || (!check_z && !is_carried_log(l.path)) { continue }
+      match read_z(l.path) {
+        Ok(Some(zv)) => { proof_z.set(l.path, Some(zv)); log_need.push(l); log_paths.push(l.path) }
+        Ok(None) => ()
         Err(e) if e == LIVE_PRECHECK_RETRY => if allow_stale_fallback { log_need.push(l); log_paths.push(l.path) } else { return Ok(false) }
         Err(e) => return Err(e)
       }
@@ -190,7 +220,7 @@ fn live_verify_staged_unlocked(
   let mut missing = false
   for c in cas_need {
     if cas_ok.contains(c.path) {
-      stager.verified_sweep_paths.set(c.path, check_start_ms)
+      stager.verified_sweep_paths.set(c.path, LiveSweepProof::{ at_ms: check_start_ms, z_val: proof_z.get(c.path).unwrap_or(None), mod_seq: proof_mod_seq })
     } else {
       let _ = carry.verify_paths.remove(c.path)
       let _ = carry.cas.remove(c.stored)
@@ -199,7 +229,7 @@ fn live_verify_staged_unlocked(
   }
   for b in b_need {
     if b_ok.contains(b.path) {
-      stager.verified_sweep_paths.set(b.path, check_start_ms)
+      stager.verified_sweep_paths.set(b.path, LiveSweepProof::{ at_ms: check_start_ms, z_val: proof_z.get(b.path).unwrap_or(None), mod_seq: proof_mod_seq })
     } else {
       let _ = carry.verify_paths.remove(b.path)
       live_drop_carry_bundle(carry, b)
@@ -208,7 +238,7 @@ fn live_verify_staged_unlocked(
   }
   for l in log_need {
     if log_ok.contains(l.path) {
-      stager.verified_sweep_paths.set(l.path, check_start_ms)
+      stager.verified_sweep_paths.set(l.path, LiveSweepProof::{ at_ms: check_start_ms, z_val: proof_z.get(l.path).unwrap_or(None), mod_seq: proof_mod_seq })
     } else {
       let _ = carry.verify_paths.remove(l.path)
       let _ = carry.logs.remove(l.batch)
@@ -254,19 +284,20 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
   swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool],
   adopted_new : Option[Map[String, Bool]] = None,
   defer_sweep_head : Bool = false, round_swept : Bool = false,
-  verified_sweep : Option[Map[String, Int64]] = None,
+  verified_sweep : Option[Map[String, LiveSweepProof]] = None,
   defer_remote_prior : Bool = false,
   verified_present : Option[Map[String, String]] = None,
   verified_broken : Option[Map[String, String]] = None,
   prewrite_present : Option[Map[String, String]] = None,
-  prewrite_broken : Option[Map[String, String]] = None) -> Result[Bool, String] {
+  prewrite_broken : Option[Map[String, String]] = None,
+  cur_mod_seq : Int = -1) -> Result[Bool, String] {
   if prev_set.contains(c.path) {
     let _ = carry.cas.remove(c.stored)
     return Ok(false)
   }
   if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
     if !live_sweep_check_or_defer(cat, c.path, c.uploaded_at_ms, swept, now_ms, carry,
-      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep, cur_mod_seq=cur_mod_seq)? {
       if !carry.verify_paths.contains(c.path) { let _ = carry.cas.remove(c.stored) }
       return Ok(false)
     }
@@ -344,19 +375,20 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
   adopted_new : Option[Map[String, Bool]] = None,
   adopted_bundles : Option[Array[(LiveStagedBundle, Array[String])]] = None,
   defer_sweep_head : Bool = false, round_swept : Bool = false,
-  verified_sweep : Option[Map[String, Int64]] = None,
+  verified_sweep : Option[Map[String, LiveSweepProof]] = None,
   defer_remote_prior : Bool = false,
   verified_present : Option[Map[String, String]] = None,
   verified_broken : Option[Map[String, String]] = None,
   prewrite_present : Option[Map[String, String]] = None,
-  prewrite_broken : Option[Map[String, String]] = None) -> Result[Bool, String] {
+  prewrite_broken : Option[Map[String, String]] = None,
+  cur_mod_seq : Int = -1) -> Result[Bool, String] {
   if prev_set.contains(b.path) {
     live_drop_carry_bundle(carry, b)
     return Ok(false)
   }
   if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
     if !live_sweep_check_or_defer(cat, b.path, b.uploaded_at_ms, swept, now_ms, carry,
-      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep, cur_mod_seq=cur_mod_seq)? {
       if !carry.verify_paths.contains(b.path) { live_drop_carry_bundle(carry, b) }
       return Ok(false)
     }

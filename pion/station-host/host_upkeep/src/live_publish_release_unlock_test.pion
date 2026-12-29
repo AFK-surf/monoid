@@ -83,12 +83,13 @@ fn w6c_publish(
   head : station_replica::Head,
   pin_ref : Array[String],
   open_plan : Option[() -> Result[LiveInit, String]] = None,
+  open_catalog : Option[() -> Result[Catalog, String]] = None,
 ) -> Result[Int, String] {
   live_publish(
     level,
     rig.root,
     head,
-    fn() { Ok(w6c_open(level.client, pin_ref)) },
+    open_catalog.unwrap_or(fn() { Ok(w6c_open(level.client, pin_ref)) }),
     fn(hashes) {
       let found : Map[String, String] = Map::new()
       for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
@@ -562,9 +563,8 @@ test "wave6c: hot append keeping existing transcript chunk performs 0 A* idx GET
   brd_rm_rf(rig.root)
 }
 
-test "wave7b: live_precheck_releases refreshes stale snapshot when mod_seq advances before precheck" (w : World) {
-  station_sys::set_world(w)
-  let rig = LpuRig::new("w7b-precheck-stale")
+fn w7b_run_precheck_race(mid_a_read : Bool) -> Unit {
+  let rig = LpuRig::new(if mid_a_read { "w7b-precheck-mid-a" } else { "w7b-precheck-stale" })
   let base_send = rig.bucket.send(rig.target.bucket)
   let target = rig.target
   let pin_ref : Array[String] = [""]
@@ -583,7 +583,7 @@ test "wave7b: live_precheck_releases refreshes stale snapshot when mod_seq advan
   let extra_id = crypto::sha256_hex("w7b-stale-modseq-seal".to_bytes()).slice(0, 32)
   let extra_manifest = w6c_manifest_json(extra_id, 202, old_hash, old_len)
 
-  // Snapshot old A* page bytes so they stay readable (no 404) after the concurrent commit replaces them.
+  // Snapshot old A* page bytes so the non-404 case reads without 404 after concurrent commit.
   let kept_old_a : Map[String, Bytes] = Map::new()
   let objs = rig.bucket.objects_in(target.bucket)
   for k in a_paths.keys() {
@@ -593,10 +593,15 @@ test "wave7b: live_precheck_releases refreshes stale snapshot when mod_seq advan
   let mut rotated = false
   let mut locked_a_gets = 0
   let mut unlocked_a_gets = 0
+  let mut saw_a_404 = false
   let metered_level = lpu_level(target, fn(method, url, headers, body) {
     let named = lpu_key_from_url(target.bucket, url)
-    // Inject a concurrent seal_batch commit during Phase 1B upload (after Phase 1A opened plan.cat).
-    if method == "PUT" && named.contains("/objects/cas/") && !rotated {
+    let trigger = if mid_a_read {
+      method == "GET" && a_paths.contains(named) && !rotated
+    } else {
+      method == "PUT" && named.contains("/objects/cas/") && !rotated
+    }
+    if trigger {
       rotated = true
       let side_client = station_replica::S3Client::new(target, fn() { 1700000001000L }, base_send)
       let side_pin : Array[String] = [""]
@@ -609,21 +614,29 @@ test "wave7b: live_precheck_releases refreshes stale snapshot when mod_seq advan
         Ok(())
       }, try_only=true, op="seal_batch")
       debug_assert(side.is_ok(), "concurrent archive rotation succeeded")
-      // Restore old A* page objects so the stale snapshot reads without 404.
-      for k in kept_old_a.keys() { objs.set(k, kept_old_a[k]) }
+      if !mid_a_read {
+        for k in kept_old_a.keys() { objs.set(k, kept_old_a[k]) }
+      }
     }
     if method == "GET" && a_paths.contains(named) {
       if catalog_write_locks_held() > 0 { locked_a_gets += 1 } else { unlocked_a_gets += 1 }
     }
-    base_send(method, url, headers, body)
+    let resp = base_send(method, url, headers, body)
+    if mid_a_read && method == "GET" && a_paths.contains(named) {
+      match resp { Ok(r) if r.status == 404 => saw_a_404 = true; _ => () }
+    }
+    resp
   })
 
   let new_chunks = rig.parts("w7b-stale-new-", 1)
   let head2 = lps_head(3L, Map::new(), new_chunks)
   let mut locked_open_calls = 0
-  let open_plan = fn() -> Result[LiveInit, String] {
+  let open_cat = fn() -> Result[Catalog, String] {
     if catalog_write_locks_held() > 0 { locked_open_calls += 1 }
-    let cat = w6c_open(metered_level.client, pin_ref)
+    Ok(w6c_open(metered_level.client, pin_ref))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    let cat = open_cat()?
     cat.loaded_limit = LIVE_LOADED_LIMIT
     cat.ensure_warm_loaded_capacity()
     cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
@@ -634,9 +647,10 @@ test "wave7b: live_precheck_releases refreshes stale snapshot when mod_seq advan
       sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
     })
   }
-  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref, open_plan=Some(open_plan))) == 0, "publish retries unlocked when mod_seq advances")
+  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref, open_plan=Some(open_plan), open_catalog=Some(open_cat))) == 0, "publish retries unlocked when mod_seq advances")
 
-  debug_assert(rotated, "concurrent commit ran in Phase 1B")
+  debug_assert(rotated, "concurrent commit ran")
+  if mid_a_read { debug_assert(saw_a_404, "mid-A-read must observe 404") }
   debug_assert(locked_open_calls == 0, "wave7b locked open_catalog calls must be 0, got " + locked_open_calls.to_string())
   debug_assert(locked_a_gets == 0, "wave7b locked A* idx GETs must be 0 after unlocked retry, got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
   debug_assert(unlocked_a_gets > 0, "wave7b unlocked A* precheck must run")
@@ -646,4 +660,10 @@ test "wave7b: live_precheck_releases refreshes stale snapshot when mod_seq advan
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   lpu_verify_all(plain_level.client, head2)
   brd_rm_rf(rig.root)
+}
+
+test "wave7b: live_precheck_releases refreshes stale snapshot when mod_seq advances before precheck" (w : World) {
+  station_sys::set_world(w)
+  w7b_run_precheck_race(false)
+  w7b_run_precheck_race(true)
 }

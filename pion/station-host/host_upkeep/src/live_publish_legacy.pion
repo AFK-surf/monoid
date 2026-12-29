@@ -358,11 +358,12 @@ fn live_verify_legacy_reuse_unlocked(
   plan : LivePlan,
   stager : LiveStagedPass,
   verified_packs~ : Option[LiveVerifiedPacks] = None,
+  open_plan : Option[() -> Result[LiveInit, String]] = None,
 ) -> Result[LegacyReuseOutcome, String] {
   let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
   let snap = LiveSnapshot::{
     cat: plan.cat, view: plan.view, mod_seq: plan.mod_seq,
-    level: level, ws: head.workspace, origin: head.origin, open_catalog: open_catalog,
+    level: level, ws: head.workspace, origin: head.origin, open_catalog: open_catalog, open_plan: open_plan,
   }
   let expected_meta : Map[String, station_replica::FileMeta] = plan.meta.copy()
   for hash in stager.meta.keys() {

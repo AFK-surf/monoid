@@ -601,53 +601,60 @@ fn hf6_verify_fallback_2048() -> Unit {
   live_ok(fb_s.set("x:" + crypto::sha256_hex("hf6-fb-mut".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("hf6-fb-val".to_bytes()))))
   live_ok(fb_s.commit([], 1700000000002L))
   let mut fb_reopen = 0
-  let _ = live_ok(with_catalog_write_lock(fb.rig.target, "w1", ORIGIN, fn() { false }, fn() {
+  let fb_out = live_ok(with_catalog_write_lock(fb.rig.target, "w1", ORIGIN, fn() { false }, fn() {
     live_commit_pass(fb_lvl, fb.h2, true, Map::new(), Map::new(), false, fn(_) {},
       fn() { fb_reopen += 1; Ok(lpu_open(fb_lvl.client)) }, fb_plan, fb_stager,
       LiveCarry::new(), Map::new(), fn(f) { f() }, prewrite=Some(fb_pw), allow_contended_retry=false)
   }, op="hf6_2048_fb"))
-  live_finish_prewrite(fb_lvl, fb_pw, false, None)
+  match fb_out { Committed(_) => (); _ => panic("hf6 fb must commit") }
+  live_finish_prewrite(fb_lvl, fb_pw, true, None)
   debug_assert(fb_reopen == 1 && fb_u_p == 1 && fb_l_r == 0,
     "hf6 fb reopen=" + fb_reopen.to_string() + " u_p=" + fb_u_p.to_string() + " l_r=" + fb_l_r.to_string())
   brd_rm_rf(fb.rig.root)
 }
 
-fn w10j6_r9_z404_attempt(attempt : Int) -> Bool {
-  let rig = LpuRig::new("w10j6-p1-r9z404-" + attempt.to_string())
+test "s3_wave10j6: round 9 anti-starvation fallback survives rotated z: leaf 404 and commits" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w10j6-p1-r9z404")
   let base_send = rig.bucket.send(rig.target.bucket)
   let target = rig.target
   let plain = lpu_level(target, base_send)
   let open = fn() { lpu_open(plain.client) }
   let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain, open, 60)
   debug_assert(pages_n >= 40, "seeded split catalog")
-  let added = rig.parts("w10j6-p1-new-" + attempt.to_string() + "-", 1, small=false)
+  let added = rig.parts("w10j6-p1-new-", 1, small=false)
   let mut new_h = ""
   for h in added.keys() { new_h = h; break }
   let next_cas = cas_files.copy()
   next_cas.set(new_h, added[new_h])
   let head = lps_head(10L, next_cas, Map::new())
+  let avoid_keys : Array[String] = ["c:" + new_h, "f:" + new_h]
+  for h in cas_files.keys() {
+    avoid_keys.push("c:" + h)
+    avoid_keys.push("f:" + h)
+  }
   let mut r1_cas_key = ""
   let mut z_bucket = ""
-  let mut c_bucket = ""
-  let mut f_bucket = ""
   let mut z_old_pid = ""
   let mut z_seq = 0
   let mut round = 0
   let mut locked_open_before_cap = 0
   let mut locked_heads = 0
   let mut saw_z_404 = false
+  let mut saw_r9_unlocked_head = false
   let mut in_side = false
+  let mut r9_plan_cat : Option[Catalog] = None
   let rotate_z = fn() -> Unit {
     in_side = true
     let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
       let sc = open()
       if r1_cas_key == "" {
-        c_bucket = sc.bucket("c:" + new_h)
-        f_bucket = sc.bucket("f:" + new_h)
         sc.set("x:" + crypto::sha256_hex(("r1-x-" + z_seq.to_string()).to_bytes()).slice(0, 32), Some(crypto::sha256_hex("ok".to_bytes())))?
         z_seq += 1
       } else {
-        if z_bucket == "" { z_bucket = sc.bucket("z:" + r1_cas_key) }
+        if z_bucket == "" {
+          z_bucket = w10j6_ensure_disjoint_z_bucket(sc, "z:" + r1_cas_key, avoid_keys)
+        }
         let mut k = "z:w10j6-dummy-" + z_seq.to_string()
         while sc.bucket(k) != z_bucket {
           z_seq += 1
@@ -669,8 +676,13 @@ fn w10j6_r9_z404_attempt(attempt : Int) -> Bool {
       r1_cas_key = key
     }
     let resp = base_send(method, url, h, body)
-    if !in_side && round == LIVE_MAX_COMMIT_RETRIES + 1 && method == "GET" && z_old_pid != "" && key.contains("/idx/") && dcu_idx_id(key) == z_old_pid {
-      match resp { Ok(r) if r.status == 404 => saw_z_404 = true; _ => () }
+    if !in_side && round == LIVE_MAX_COMMIT_RETRIES + 1 {
+      if method == "GET" && z_old_pid != "" && key.contains("/idx/") && dcu_idx_id(key) == z_old_pid {
+        match resp { Ok(r) if r.status == 404 => saw_z_404 = true; _ => () }
+      }
+      if saw_z_404 && catalog_write_locks_held() == 0 && method == "HEAD" && key == r1_cas_key {
+        match resp { Ok(r) if r.status == 200 => saw_r9_unlocked_head = true; _ => () }
+      }
     }
     resp
   }
@@ -685,6 +697,7 @@ fn w10j6_r9_z404_attempt(attempt : Int) -> Bool {
     cat.loaded_limit = LIVE_LOADED_LIMIT
     cat.ensure_warm_loaded_capacity()
     cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    if round == LIVE_MAX_COMMIT_RETRIES + 1 { r9_plan_cat = Some(cat) }
     let view = LiveView::new(level.client, "w1", ORIGIN, cat)?
     Ok(LiveInit::{
       cat: cat, view: view,
@@ -710,24 +723,14 @@ fn w10j6_r9_z404_attempt(attempt : Int) -> Bool {
   debug_assert(round == LIVE_MAX_COMMIT_RETRIES + 1, "expected 9 rounds, got " + round.to_string())
   debug_assert(locked_open_before_cap == 0, "expected 0 locked open_catalog before cap, got " + locked_open_before_cap.to_string())
   debug_assert(locked_heads == 0, "expected 0 locked HEADs, got " + locked_heads.to_string())
+  if let Some(c) = r9_plan_cat {
+    debug_assert(!c.loaded.contains(z_bucket), "r9 z_bucket must not be prewarmed in loaded")
+  }
+  debug_assert(r1_cas_key != "" && z_old_pid != "" && saw_z_404 && saw_r9_unlocked_head,
+    "expected round 9 z: leaf 404 and unlocked HEAD, saw_z_404=" + saw_z_404.to_string() + " head=" + saw_r9_unlocked_head.to_string())
   lpu_verify_all(plain.client, head)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
-  let distinct = z_bucket != "" && z_bucket != c_bucket && z_bucket != f_bucket
-  if distinct {
-    debug_assert(r1_cas_key != "" && z_old_pid != "" && saw_z_404,
-      "expected round 9 z: leaf 404, cas=" + r1_cas_key + " pid=" + z_old_pid + " saw_z_404=" + saw_z_404.to_string())
-  }
   brd_rm_rf(rig.root)
-  distinct
-}
-
-test "s3_wave10j6: round 9 anti-starvation fallback survives rotated z: leaf 404 and commits" (w : World) {
-  station_sys::set_world(w)
-  let mut verified = false
-  for attempt in 0..<20 {
-    if w10j6_r9_z404_attempt(attempt) { verified = true; break }
-  }
-  debug_assert(verified, "failed to pick cold z: bucket distinct from c:/f: within 20 attempts")
 }
 
 test "s3_wave10j6: seal_refresh_snapshot performs zero locked S3 HTTP calls" (w : World) {

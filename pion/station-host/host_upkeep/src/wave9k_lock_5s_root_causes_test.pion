@@ -82,11 +82,11 @@ test "wave9k: staged CAS/bundle/seal verify unlocked via batch LIST with 0 locke
   debug_assert(unlocked_lists.load() >= 2, "expected >=2 unlocked batch LISTs, got " + unlocked_lists.load().to_string())
   for c in stager.cas_order {
     debug_assert(c.uploaded_at_ms == aged_ms, "CAS real uploaded_at_ms must not be overwritten")
-    debug_assert(stager.verified_sweep_paths.get(c.path) == Some(now_ms), "CAS recorded in verified_sweep_paths")
+    debug_assert(match stager.verified_sweep_paths.get(c.path) { Some(p) => p.at_ms == now_ms; None => false }, "CAS recorded in verified_sweep_paths")
   }
   for b in stager.bundles {
     debug_assert(b.uploaded_at_ms == aged_ms, "bundle real uploaded_at_ms must not be overwritten")
-    debug_assert(stager.verified_sweep_paths.get(b.path) == Some(now_ms), "bundle recorded in verified_sweep_paths")
+    debug_assert(match stager.verified_sweep_paths.get(b.path) { Some(p) => p.at_ms == now_ms; None => false }, "bundle recorded in verified_sweep_paths")
   }
 
   // Adopting inside the lock after unlocked batch verification issues 0 HEADs.

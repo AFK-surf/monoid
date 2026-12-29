@@ -495,7 +495,7 @@ fn live_publish(
       if init.cat.replayed { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "replayed" } } else { vp.prepare(init.sweep_seq) }
     }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
-    let planned_res = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield)
+    let planned_res = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield,open_plan=open_plan)
     note_plan()
     let planned = match planned_res { Ok(v) => v; Err(e) => return Err(live_clear_step_on_err(verified_packs, e)) }
     let passed = match planned {
@@ -520,6 +520,8 @@ fn live_publish(
           retained_complete = rc; note_up()
           if rc && has_newer_head() { on_step_progress(); log_yielded = true; Ok(true) } else { emit_progress(); Ok(false) }
         }
+        let carried_log_paths : Map[String, Bool] = Map::new()
+        for b in carry.logs.keys() { carried_log_paths.set(carry.logs[b].path, true) }
         let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss,step_stats=step_stats,on_oversized=on_oversized,on_cold_unreadable=fn(h) { if !cold_logged.contains(h) { cold_logged.set(h,true); on_cold_unreadable(h) } },on_log_step=on_log_step) {
           Ok(s) => {
             note_up()
@@ -572,7 +574,7 @@ fn live_publish(
             None => false
           }
           let legacy_reuse_check : Option[LegacyReuseCheck] = if plan.legacy.length() > 0 && !(plan.hot && stager.missing > 0) && !stepped_on_whole {
-            match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager, verified_packs=verified_packs) {
+            match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager, verified_packs=verified_packs, open_plan=open_plan) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
                 note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "legacy_retry" } }
@@ -605,7 +607,8 @@ fn live_publish(
             Err(e) => { note_commit(); return Err(live_clear_step_on_err(verified_packs, e)) }
           }
           // Phase 1B (cont.): unlocked batch verification of aged/swept/z:-marked staged objects.
-          match live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time(), check_z=retries > 0, allow_stale_fallback=!allow_retry) {
+          let carried_logs_arg = if carried_log_paths.length() > 0 { Some(carried_log_paths) } else { None }
+          match live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time(), check_z=retries > 0, allow_stale_fallback=!allow_retry, carried_logs=carried_logs_arg) {
             Ok(true) => ()
             Ok(false) => {
               note_commit()

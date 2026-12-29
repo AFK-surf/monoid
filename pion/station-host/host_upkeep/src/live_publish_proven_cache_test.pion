@@ -725,7 +725,7 @@ test "P2-2: LiveVerifiedPacks skips b:r: entries and enforces max_entries withou
   let cat2 = rig.open()
   let loc = live_ok(cat2.get("b:s:" + s_h)).unwrap_or("")
   let view = live_ok(LiveView::new(rig.level.client, "w1", ORIGIN, cat2))
-  let snap = LiveSnapshot::{ cat: cat2, view: view, mod_seq: 0, level: rig.level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(rig.open()) } }
+  let snap = LiveSnapshot::{ cat: cat2, view: view, mod_seq: 0, level: rig.level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(rig.open()) }, open_plan: None }
   let vp = LiveVerifiedPacks::new()
   vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
   debug_assert(live_ok(live_verify_pack_cached(snap, loc, [s_h], LiveInvState::new(), Some(vp), vp.sweep_seq, fn() { 100L })) == 1, "cached mixed pack")

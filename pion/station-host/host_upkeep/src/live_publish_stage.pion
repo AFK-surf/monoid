@@ -64,7 +64,7 @@ struct LiveStagedPass {
   logs_by_batch : Map[String, LiveStagedLog]
   resolved_logs : Map[String, String]
   verified_logs : Map[String, Bool]
-  verified_sweep_paths : Map[String, Int64]
+  verified_sweep_paths : Map[String, LiveSweepProof]
   uploaded_paths : Array[String]
   present : Map[String, Bool]
   absent : Map[String, Bool]
@@ -555,6 +555,7 @@ fn live_commit_pass(
       return Ok(Stepped)
     }
     let now_ms = cat.client.catalog_time()
+    let cur_mod_seq = catalog_mod_seq(target, ws, head.origin)
     let adopted_new : Map[String, Bool] = Map::new()
     let adopted_bundles : Array[(LiveStagedBundle, Array[String])] = []
     let (pw_present, pw_broken) = if !round_swept {
@@ -570,7 +571,7 @@ fn live_commit_pass(
       for c in stager.cas_order {
         if !live_adopt_cas(cat, inv, c, contended, obj_swept, now_ms, carry, prev_set, adopted_new=Some(adopted_new),
           defer_sweep_head=true, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths),
-          defer_remote_prior=true, prewrite_present=pw_present, prewrite_broken=pw_broken)? { return Ok(false) }
+          defer_remote_prior=true, prewrite_present=pw_present, prewrite_broken=pw_broken, cur_mod_seq=cur_mod_seq)? { return Ok(false) }
       }
       let pre_deferred = [false]
       let pre_broken = live_precheck_adopt_small_priors(cat, inv, stager.bundles, contended, prev_set,
@@ -580,7 +581,7 @@ fn live_commit_pass(
       for b in stager.bundles {
         if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set, checked_broken=Some(pre_broken), adopted_new=Some(adopted_new), adopted_bundles=Some(adopted_bundles),
           defer_sweep_head=true, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths),
-          defer_remote_prior=true, prewrite_present=pw_present, prewrite_broken=pw_broken)? { return Ok(false) }
+          defer_remote_prior=true, prewrite_present=pw_present, prewrite_broken=pw_broken, cur_mod_seq=cur_mod_seq)? { return Ok(false) }
       }
       Ok(true)
     }()
@@ -713,7 +714,7 @@ fn live_commit_pass(
             if prev_set.contains(l.path) { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
             let t_sw = clock_monotonic_us() / 1000L
             let sw_res = live_sweep_check_or_defer(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms, carry,
-              contended=contended, round_swept=round_swept, defer_sweep_head=true, verified_sweep=Some(stager.verified_sweep_paths))
+              contended=contended, round_swept=round_swept, defer_sweep_head=true, verified_sweep=Some(stager.verified_sweep_paths), cur_mod_seq=cur_mod_seq)
             sweep_acc += clock_monotonic_us() / 1000L - t_sw
             if !sw_res? {
               if !carry.verify_paths.contains(l.path) { let _ = carry.logs.remove(batch) }
@@ -735,7 +736,7 @@ fn live_commit_pass(
             if obj_swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
               let t_sw = clock_monotonic_us() / 1000L
               let sw_res = live_sweep_check_or_defer(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms, carry,
-                contended=contended, round_swept=round_swept, defer_sweep_head=true, verified_sweep=Some(stager.verified_sweep_paths))
+                contended=contended, round_swept=round_swept, defer_sweep_head=true, verified_sweep=Some(stager.verified_sweep_paths), cur_mod_seq=cur_mod_seq)
               sweep_acc += clock_monotonic_us() / 1000L - t_sw
               if !sw_res? {
                 if !carry.verify_paths.contains(l.path) { let _ = carry.logs.remove(batch) }
