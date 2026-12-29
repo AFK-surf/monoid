@@ -390,8 +390,9 @@ fn warm_session_run(
     if stamp != "" && error.is_none() {
       match agent.bg {
         Some(bg) => {
-          let _ = t.input.report(Request::BackgroundTasks(t.input.key,stamp,agy_background((bg.holding)())))
-          let _ = t.input.report(Request::WarmBackground(t.input.key,stamp,(bg.holding)()))
+          let holding = (bg.holding)().unwrap_or(false)
+          let _ = t.input.report(Request::BackgroundTasks(t.input.key,stamp,agy_background(holding)))
+          let _ = t.input.report(Request::WarmBackground(t.input.key,stamp,holding))
         }
         None => match agent.idle {
           Some(i) => match i.tasks.turned() { Some(h) => { let _ = t.input.report(Request::WarmBackground(t.input.key,stamp,h)) }; None => () }
@@ -488,7 +489,7 @@ fn warm_session(w : World, stamp : String, link : RunnerSocket, stop : host_runt
       None => match agent.bg {
         None => return wait.wait(w,-1).is_ok()
         Some(bg) => {
-          let mut last_holding = (bg.holding)()
+          let mut last_holding : Option[Bool] = (bg.holding)()
           while !host_runtime::cancelled(stop) {
             let mut got_box = false
             let mut bg_changed = false
@@ -504,10 +505,13 @@ fn warm_session(w : World, stamp : String, link : RunnerSocket, stop : host_runt
             }
             if bg_changed {
               let now_holding = (bg.poll)()
-              if now_holding != last_holding {
-                last_holding = now_holding
-                let _ = first.input.report(Request::BackgroundTasks(first.input.key,stamp,agy_background(now_holding)))
-                let _ = first.input.report(Request::WarmBackground(first.input.key,stamp,now_holding))
+              match now_holding {
+                Some(h) if now_holding != last_holding => {
+                  last_holding = now_holding
+                  let _ = first.input.report(Request::BackgroundTasks(first.input.key,stamp,agy_background(h)))
+                  let _ = first.input.report(Request::WarmBackground(first.input.key,stamp,h))
+                }
+                _ => ()
               }
             }
             if exited { return false }
