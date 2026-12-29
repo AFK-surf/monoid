@@ -46,13 +46,15 @@ test("a real editor: its tree, a line set into its text by ref, read back from t
     assert.ok(app, JSON.stringify(apps));
     let window: string[] = [];
     /// The editor's window, one with several (documents it reopened) refused with them to choose from: the first is taken.
-    const read = async (): Promise<{ snapshot_id: string; tree: Element }> => {
+    /// None from an app too busy to answer (its start from a cold disk outlasts the 3 s a snapshot gives it).
+    const read = async (): Promise<{ snapshot_id: string; tree: Element } | undefined> => {
       const answer = await ui("snapshot", "--compact", "--app", app, ...window);
       const first = answer.error?.code === "AMBIGUOUS_TARGET" && window.length === 0 ? /"id":"([^"]+)"/.exec(JSON.stringify(answer.error.details))?.[1] : undefined;
       if (first !== undefined) {
         window = ["--window-id", first];
         return read();
       }
+      if (answer.error?.code === "TIMEOUT") return undefined;
       assert.ok(answer.ok, `snapshot of ${app}: ${JSON.stringify(answer.error)}`);
       return answer.data;
     };
@@ -60,10 +62,10 @@ test("a real editor: its tree, a line set into its text by ref, read back from t
     /// 2025 Notepad's window comes before what is in it, its first tree the window alone.
     const shown = async (what: string, is: (one: Element) => boolean): Promise<string> => {
       for (const end = performance.now() + 30_000; ; await later(250)) {
-        const { snapshot_id, tree } = await read();
-        const one = elements(tree).find(is);
-        if (one) return `@${snapshot_id}:${one.ref_id?.slice(one.ref_id.lastIndexOf(":") + 1)}`;
-        assert.ok(performance.now() < end, `no ${what} in ${JSON.stringify(tree)}`);
+        const now = await read();
+        const one = now && elements(now.tree).find(is);
+        if (now && one) return `@${now.snapshot_id}:${one.ref_id?.slice(one.ref_id.lastIndexOf(":") + 1)}`;
+        assert.ok(performance.now() < end, now ? `no ${what} in ${JSON.stringify(now.tree)}` : `no ${what}: ${app} does not answer`);
       }
     };
     const field = await shown("text field", (one) => !!one.ref_id && /^(?:textfield|textarea|document|edit)$/.test(one.role ?? ""));
