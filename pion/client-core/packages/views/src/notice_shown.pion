@@ -760,11 +760,49 @@ pub fn mark_stopped_chat(messages : Array[core_bus::TypedChatMessage], agents : 
   held
 }
 
-/// A failure notice that may fold with the same said next to it: one line, no install, quoting nobody.
+/// Whether `s` is single-line plain text with no Markdown or link markers (`.Md` does not render `×N`).
+fn plain_fact_text(s : String) -> Bool {
+  for mark in ["`", "*", "_", "[", "]", "<", "~", "\n", "\r", "://"] {
+    if s.contains(mark) { return false }
+  }
+  true
+}
+
+/// A system notice that may fold with the same said next to it: either a one-line failure (no install, quoting nobody),
+/// or a plain structure-free fact (no interaction, detail, note, attachments, quotes, cards, links, Markdown, or standing state).
 fn foldable(m : core_bus::TypedChatMessage) -> Bool {
   if !m.system || m.install.is_some() { return false }
   match m.notice {
-    Some(n) => n.failed && n.said.is_none() && n.lines.is_none()
+    Some(n) => {
+      if n.failed {
+        n.said.is_none() && n.lines.is_none()
+      } else {
+        let no_chats = match m.chats { Some(cs) => cs.length() == 0; None => true }
+        m.asked != Some(true) &&
+        m.attachments.items.length() == 0 &&
+        m.quotes.items.length() == 0 &&
+        m.card.is_none() &&
+        m.decision.is_none() &&
+        m.options.is_none() &&
+        m.proposal.is_none() &&
+        n.opened_chat != Some(true) &&
+        n.said.is_none() &&
+        n.lines.is_none() &&
+        n.sides.is_none() &&
+        n.standing.is_none() &&
+        n.software.is_none() &&
+        n.link_at.is_none() &&
+        n.profile_action.is_none() &&
+        n.proxy_action.is_none() &&
+        !notice_offers(n) &&
+        n.detail.unwrap_or("") == "" &&
+        n.note.unwrap_or("") == "" &&
+        n.words != "" &&
+        plain_fact_text(n.words) &&
+        plain_fact_text(m.text) &&
+        no_chats
+      }
+    }
     None => false
   }
 }
@@ -783,13 +821,14 @@ pub fn is_non_unread_notice(m : core_bus::TypedChatMessage) -> Bool {
   !notice_offers(asks)
 }
 
-/// Whether two failures are the same: in the same words, for the same reason. One too long to stand beside what happened
-/// is read in `detail` alone, where the same failure may still differ (the id of what was asked), so there the station's
-/// own line says whether it is the same.
+/// Whether two notices are the same: same kind (failure vs plain fact), in the same words, for the same reason. One too
+/// long to stand beside what happened is read in `detail` alone, where the same failure may still differ (the id of what
+/// was asked), so there the station's own line says whether it is the same.
 fn same_failure(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMessage) -> Bool {
   match (a.notice, b.notice) {
     (Some(p), Some(n)) => {
       let note = p.note.unwrap_or("")
+      p.failed == n.failed &&
       p.words == n.words && note == n.note.unwrap_or("") &&
       (note != "" || p.detail.unwrap_or("") == n.detail.unwrap_or("") || notice_station_words(a.text) == notice_station_words(b.text))
     }
@@ -797,10 +836,10 @@ fn same_failure(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMessage) 
   }
 }
 
-/// still.fail's failures said in the same words, for the same reason, one after another, folded into one: the first's
-/// `seq` and `ts`, how many (`count`), the last's `seq` (`last_seq`, what is acted on and read up to), its time, what its
-/// agent stands at and what may be done of it, and the last failure's own words (`detail`). One an agent stands at is the
-/// last of its run: what comes after it is another's, and what is pressed on it is its own.
+/// still.fail's failures or plain structure-free facts said in the same words, for the same reason, one after another,
+/// folded into one: the first's `seq` and `ts`, how many (`count`), the last's `seq` (`last_seq`, what is acted on and
+/// read up to), its time, what its agent stands at and what may be done of it, and the last notice's own words (`detail`).
+/// One an agent stands at is the last of its run: what comes after it is another's, and what is pressed on it is its own.
 /// `after`: the seqs something sent elsewhere follows; a run is not folded across one.
 pub fn fold_notices(messages : Array[core_bus::TypedChatMessage], after : Array[Int64] = []) -> Array[core_bus::TypedChatMessage] {
   let out : Array[core_bus::TypedChatMessage] = []
