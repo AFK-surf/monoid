@@ -1839,11 +1839,16 @@ pub fn Db::release_memory(self : Db) -> Unit {
 /// How many times all connections of the process were asked for their pages (`release_all_memory`).
 let LET_GO : AtomicInt = AtomicInt::new(0)
 
+/// Asks every connection of the process to let go of its clean page caches before its next statement.
+pub fn release_all_memory() -> Unit {
+  let _ = LET_GO.fetch_add(1)
+}
+
 /// `release_memory`, and every other connection of the process lets its own go before its next statement, as one left
 /// idle does when it rests: for a host whose memory is under pressure. Each connection keeps its pages in a cache of its
 /// own (scripts/native.ts `STATION_SQLITE`) that its own thread alone may touch, so this waits for none.
 pub fn Db::release_all_memory(self : Db) -> Unit {
-  let _ = LET_GO.fetch_add(1)
+  release_all_memory()
   self.let_go_asked()
 }
 
