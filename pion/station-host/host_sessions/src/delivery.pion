@@ -329,13 +329,13 @@ fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlErr
   Err(reject("that chat is moving to another station or went there: send it again in a moment, to where it is"))
 }
 
-// After which message in `thread` a note written now comes, by its `ts`: a chat keeps that as it moves to another station
-// or is put away in its cloud archive, while each station has its own clock and numbers. The station's own messages are
-// passed over, as they get the platform's `ts` only once sent there. With no other message here, the one entry that a chat
-// put away left here, an edit by its number, as it has no `ts`. 0: nobody wrote there yet.
+// After which message in `thread` a note written now comes, by its `ts`: a chat keeps that as it moves to another station,
+// while each station has its own clock and numbers. The station's own messages get the platform's `ts` only once sent there,
+// so they are passed over. But of a chat put away in its cloud archive only the last entry is sure to be here until all of it
+// is back: there it is that one, by its number where it has no `ts` to keep. 0: nobody wrote there yet.
 fn note_place(db : sql_db::Db, thread : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
-  let after = db.first("SELECT COALESCE((SELECT ts FROM entries WHERE thread=?1 AND ts IS NOT NULL AND author_kind<>'station' ORDER BY n DESC LIMIT 1),(SELECT COALESCE(e.ts,e.n) FROM threads t JOIN entries e ON e.thread=t.id WHERE t.id=?1 AND t.cloud_evicted_at IS NOT NULL ORDER BY e.n LIMIT 1),0) AS place",[thread])?
-  Ok(match after { Some(r) => sql_db::row_val(r,"place"); None => base_codec::json_int(0) })
+  let last = db.first("SELECT COALESCE(stays,n) AS place FROM (SELECT e.n,CASE WHEN e.author_kind<>'station' THEN e.ts END AS stays,t.cloud_evicted_at AS away FROM threads t JOIN entries e ON e.thread=t.id WHERE t.id=?1) WHERE stays IS NOT NULL OR away IS NOT NULL ORDER BY n DESC LIMIT 1",[thread])?
+  Ok(match last { Some(r) => sql_db::row_val(r,"place"); None => base_codec::json_int(0) })
 }
 
 // Writes a letter into `thread`'s own log of them (store.ts `insertLetter`) and gives it to the sessions `to`. Those that

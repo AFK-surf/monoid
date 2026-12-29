@@ -311,8 +311,10 @@ test "a note goes along with its chat to another station and back, and is given 
     fng_moves(a, b)
     efc_check(fng_says(b, dir_b, "om_a3", "the third answer", there + 500L), "the third answer")
     gives(b, "the third note | the third answer", "there once more, what waited alone")
-    // (what was left here got an entry more meanwhile: those that come have other numbers here)
-    fng_entry(a, "'message',NULL,'1.1','station','station'")
+    // (what was left here got entries more meanwhile: those that come have other numbers here. The note comes right after
+    // the station's own words)
+    for ts in ["1.1", "1.2"] { fng_entry(a, "'message',NULL,'" + ts + "','station','station'") }
+    fng_entry(b, "'message',NULL,'1.3','station','station'")
     fng_note(b, dir_b, "om_note_4", "the fourth note", there + 600L)
     fng_moves(b, a)
     efc_check(fng_says(a, dir_a, "om_a4", "the fourth answer", here + 700L), "the fourth answer")
@@ -364,24 +366,35 @@ test "a note kept in the cloud archive of its chat is given with what the person
   for last in ["'message',NULL,'1.1','agent','fs-hub:oc_dm:om_root'", "'edit',1,NULL,'person','ou_demo'", "'message',NULL,'1.1','station','station'"] {
     let (dir, db) = fng_station("fng-cold")
     let key = "fs-hub:oc_dm:om_root"
-    let said = ["the first answer", "the first note", "the second note", "the third note", "the second answer", "the third answer"]
+    let said = ["an old answer", "the first answer", "the first note", "the second note", "the third note", "the fourth note", "the second answer", "the fifth note", "the third answer"]
     let given = fn() -> String { fng_given(db, said).replace(key + ": ", "") }
-    efc_check(fng_says(db, dir, "om_root", "the first answer", 2000L), "the first answer")
-    efc_check(given() == "the first answer", "given")
+    let entries = fn(n : Int, when : String) -> Unit { efc_check(fpr_count(db, "SELECT COUNT(*) AS n FROM entries") == n, when) }
+    efc_check(fng_says(db, dir, "om_root", "an old answer", 1900L), "an old answer")
+    efc_check(fng_says(db, dir, "om_a1", "the first answer", 2000L), "the first answer")
+    efc_check(given() == "an old answer | the first answer", "given")
     fng_entry(db, last)
     fng_note(db, dir, "om_note_1", "the first note", 2100L)
     fng_note(db, dir, "om_note_2", "the second note", 2200L)
     let held = fng_put_away(db, key, 2300L)
+    entries(1, "its last entry alone is here")
     efc_check(fpr_count(db, "SELECT COUNT(*) AS n FROM letters WHERE ts='om_note_1'") == 1, "the first note is with its sender alone")
-    // One more comes there, then the person writes, and the others are back.
+    // One more comes there, and one while its entries come back: `cloud_bring_back` writes them in parts, the oldest first.
+    // (the station's words reach the platform only then)
     fng_note(db, dir, "om_note_3", "the third note", 2500L)
+    let _ = da_ok(station_store::cloud_restore_rows(db, held.0, [held.1[0], held.1[1]]), "the first part")
+    entries(2, "its first entry is back")
+    fng_note(db, dir, "om_note_4", "the fourth note", 2550L)
+    efc_check(db.exec("UPDATE entries SET ts='om_sent' WHERE author_kind='station'").is_ok(), "sent")
+    // The person writes, one more comes after their words, and the rest is back.
     efc_check(fng_says(db, dir, "om_a2", "the second answer", 2600L), "the second answer")
+    fng_note(db, dir, "om_note_5", "the fifth note", 2620L)
     fng_back(db, key, held, 2650L)
+    entries(4, "all of it is back")
     let second = given()
-    efc_check(second == "the first note | the second note | the third note | the second answer", "all three, then the answer, after " + last + ": " + second)
+    efc_check(second == "the first note | the second note | the third note | the fourth note | the second answer", "the notes, then the answer, after " + last + ": " + second)
     efc_check(fng_says(db, dir, "om_a3", "the third answer", 2700L), "the third answer")
     let third = given()
-    efc_check(third == "the third answer", "each once: " + third)
+    efc_check(third == "the fifth note | the third answer", "each once, after " + last + ": " + third)
     db.close()
   }
 }
