@@ -576,4 +576,28 @@ test "look_follow_with handles persisted exit 75/76 one-shot fallbacks, self.fol
   u5.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("already-claimed fallback must not launch legacy") })
   debug_assert(u5.following is None && u5.native_fallback is None && u5.items["station"].failed is Some(_), "already-claimed 76 does not relaunch legacy")
   close_native_test_fixture(u5)
+
+  // Case 6: two-follower race — loser fails to claim A's fallback after winner started B and rewrote
+  // update.started/update.step; loser must NOT delete B's update.started or update.step.
+  let at6 = base_at + 5L
+  let run6 = at6.to_string()
+  let at6b = at6 + 10L
+  let u6 = native_test_fixture(w, at6)
+  let race_fb = PendingFallback::{
+    script: u6.data + "/install.sh",
+    given: ImmArray::new(),
+    version: "1.0.6",
+    at: at6,
+    run: run6,
+  }
+  u6.started(w, at6, Ok(StartedUpdate::{ version: "1.0.6", from: Some("1.0.0"), at: at6 }), fallback=Some(race_fb))
+  let winner_started = update_started_json(at6b, Some("1.0.0"), Some("boot-1"), to=Some("1.0.7"), run=Some(at6b))
+  debug_assert(station_sys::write_file_atomic(u6.data + "/run/update.started", base_codec::json_stringify(winner_started).to_bytes()), "write winner B update.started")
+  debug_assert(station_sys::write_file_atomic(u6.data + "/run/update.step", "download\n".to_bytes()), "write winner B update.step")
+  debug_assert(station_sys::write_file_atomic(u6.data + "/run/update.exit." + run6, "76\n".to_bytes()), "write loser A 76")
+  u6.look_follow_with(w, fn(_s, _g, _v, _a) -> Result[StartedUpdate, host_upkeep::Said] { panic("loser must not launch legacy") })
+  debug_assert(fs_exists(w, u6.data + "/run/update.started"), "loser must preserve winner B update.started")
+  debug_assert(fs_exists(w, u6.data + "/run/update.step"), "loser must preserve winner B update.step")
+  debug_assert(fs_read(w, u6.data + "/run/update.started").unwrap_or("").contains("\"run\":\"" + at6b.to_string() + "\""), "winner B run intact")
+  close_native_test_fixture(u6)
 }

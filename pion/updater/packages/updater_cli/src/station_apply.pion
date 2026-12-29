@@ -514,6 +514,13 @@ fn is_healthy_receipt_alive(
   }
 }
 
+fn is_same_pid_zero_receipt(cur_rec : Option[StationReceipt], prev_pid : Int64) -> Bool {
+  match cur_rec {
+    Some(cur) => cur.pid == prev_pid && cur.started_at <= 0L
+    None => false
+  }
+}
+
 fn is_late_station_ready(
   cur : Option[StationReceipt],
   prev_started_at : Int64,
@@ -752,10 +759,27 @@ fn is_forced_fallback_env_key(key : String) -> Bool {
   key == "STILLFAIL_UPDATE_BASE"
 }
 
+fn compute_post_swap_base(app : String, is_win : Bool, ps_exe : String) -> String {
+  if is_win {
+    let ps_cmd = "$a=" + ps_quote(app) + "; $at=[string](Get-Item -LiteralPath $a -Force -ErrorAction SilentlyContinue).CreationTimeUtc.Ticks; $w=foreach($n in 'VERSION','BUILD','OVERRIDE'){try{[IO.File]::ReadAllText((Join-Path $a $n)).Trim()}catch{''}}; (($at+'|'+($w -join '|')) -replace '\\s+',' ')"
+    match updater_sys::run_capture(ps_exe, [ps_exe, "-NoProfile", "-NonInteractive", "-Command", ps_cmd], 5000L) {
+      Ok(cap) if cap.exit_code == 0 => updater::trim_ascii(cap.output.to_string())
+      _ => ""
+    }
+  } else {
+    let cmd = "printf '%s:%s' \"$(ls -di \"$1\" 2>/dev/null | awk '{print $1}')\" \"$(cat \"$1/VERSION\" \"$1/BUILD\" \"$1/OVERRIDE\" 2>/dev/null | cksum)\""
+    match updater_sys::run_capture("/bin/sh", ["/bin/sh", "-c", cmd, "--", app], 5000L) {
+      Ok(cap) if cap.exit_code == 0 => updater::trim_ascii(cap.output.to_string())
+      _ => ""
+    }
+  }
+}
+
 fn set_fallback_env(
   given : Array[(String, String)],
   data : String,
   run_id : String,
+  post_swap_base : String,
 ) -> Result[Unit, String] {
   for i in 0..<given.length() {
     let kv = given[i]
@@ -780,7 +804,7 @@ fn set_fallback_env(
   if !updater_sys::setenv("STILLFAIL_UPDATER_HANDED", "") {
     return Err("setenv failed for STILLFAIL_UPDATER_HANDED")
   }
-  if !updater_sys::setenv("STILLFAIL_UPDATE_BASE", "") {
+  if !updater_sys::setenv("STILLFAIL_UPDATE_BASE", post_swap_base) {
     return Err("setenv failed for STILLFAIL_UPDATE_BASE")
   }
   Ok(())
@@ -790,15 +814,32 @@ fn unix_fallback_wrapper_args(
   script : String,
   run_dir : String,
   run_id : String,
+  log_path : String,
+  claim_path : String,
+  write_exit : Bool,
+  prev_started_at : Int64,
 ) -> (String, Array[String]) {
   let wrapper =
-  "exec </dev/null >>\"$2/update.log\" 2>&1; " +
-  "sh \"$1\"; s=$?; " +
+  "exec </dev/null >/dev/null 2>&1; " +
+  "[ -z \"$5\" ] || rm -f -- \"$5\" 2>/dev/null || true; " +
+  "sj=$(cat \"$2/station.json\" 2>/dev/null || true); " +
+  "spid=$(printf '%s' \"$sj\" | sed -n 's/.*\"pid\"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' | head -n 1); " +
+  "ss=$(printf '%s' \"$sj\" | sed -n 's/.*\"startedAt\"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' | head -n 1); " +
+  "if [ -n \"$spid\" ] && [ \"$spid\" != \"0\" ] && [ -n \"$ss\" ] && [ \"$ss\" != \"0\" ] && [ \"$ss\" != \"$7\" ] && kill -0 \"$spid\" 2>/dev/null; then " +
+  "( printf '%s\\n' \"station-apply: healthy station already running (pid=$spid startedAt=$ss); skipping detached fallback\" >>\"$4\" ) 2>/dev/null || true; " +
+  "s=0; " +
+  "else " +
+  "if ( >>\"$4\" ) 2>/dev/null; then sh \"$1\" </dev/null >>\"$4\" 2>&1; s=$?; " +
+  "else sh \"$1\" </dev/null >/dev/null 2>&1; s=$?; fi; " +
+  "fi; " +
+  "if [ \"$6\" = \"1\" ]; then " +
   "w=\"$2/update.exit.writing.$$\"; " +
   "case \"$3:$(cat \"$2/update.started\" 2>/dev/null)\" in :*|*:|*\"\\\"run\\\":\\\"$3\\\"\"*) " +
   "printf '%s\\n' \"$s\" > \"$w\" && mv -f -- \"$w\" \"$2/update.exit\" ;; esac; " +
-  "[ -z \"$3\" ] || { printf '%s\\n' \"$s\" > \"$w\" && mv -f -- \"$w\" \"$2/update.exit.$3\"; }"
-  ("/bin/sh", ["/bin/sh", "-c", wrapper, "--", script, run_dir, run_id])
+  "[ -z \"$3\" ] || { printf '%s\\n' \"$s\" > \"$w\" && mv -f -- \"$w\" \"$2/update.exit.$3\"; }; " +
+  "fi"
+  let write_flag = if write_exit { "1" } else { "0" }
+  ("/bin/sh", ["/bin/sh", "-c", wrapper, "--", script, run_dir, run_id, log_path, claim_path, write_flag, prev_started_at.to_string()])
 }
 
 fn ps_quote(s : String) -> String {
@@ -853,7 +894,7 @@ fn windows_default_task(data : String) -> String {
   if leaf == ".monoid" { "Monoid station" } else { "still.fail station" }
 }
 
-fn read_windows_task_config(data : String) -> (String, Bool) {
+fn read_windows_task_config(data : String) -> (String, String, Bool) {
   let mut task = windows_default_task(data)
   let mut admin = false
   match updater_sys::read_file_text(join_path(data, "windows.json")) {
@@ -871,7 +912,7 @@ fn read_windows_task_config(data : String) -> (String, Bool) {
     }
     None => ()
   }
-  (task + " update", admin)
+  (task, task + " update", admin)
 }
 
 fn windows_fallback_wrapper_path(run_dir : String, run_id : String) -> String {
@@ -879,6 +920,14 @@ fn windows_fallback_wrapper_path(run_dir : String, run_id : String) -> String {
     join_path(run_dir, "update-fallback-" + run_id + ".ps1")
   } else {
     join_path(run_dir, "update-fallback-" + updater_sys::pid().to_string() + ".ps1")
+  }
+}
+
+fn windows_fallback_install_copy_path(run_dir : String, run_id : String) -> String {
+  if run_id.length() > 0 && is_valid_run_id(run_id) {
+    join_path(run_dir, "install-" + run_id + ".ps1")
+  } else {
+    join_path(run_dir, "install-pid-" + updater_sys::pid().to_string() + ".ps1")
   }
 }
 
@@ -890,103 +939,130 @@ fn build_windows_fallback_script(
   fb_script : String,
   given : Array[(String, String)],
   wrapper_path : String,
+  install_copy_path : String,
+  station_task : String,
   task_name : String,
   start_admin : Bool,
   ps_exe : String,
+  log_path : String,
+  claim_path : String,
+  write_exit : Bool,
+  post_swap_base : String,
+  prev_started_at : Int64,
 ) -> String {
   let sb = StringBuilder::new()
   sb.write_string(ps_bom())
   sb.write_string("param([switch]$Elevated)\r\n")
-  sb.write_string("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n")
-  sb.write_string("$ErrorActionPreference = 'Stop'\r\n")
-  sb.write_string("$data = " + ps_quote(data) + "\r\n")
-  sb.write_string("$app = " + ps_quote(app) + "\r\n")
-  sb.write_string("$run = " + ps_quote(run_dir) + "\r\n")
-  sb.write_string("$runId = " + ps_quote(run_id) + "\r\n")
-  sb.write_string("$fbScript = " + ps_quote(fb_script) + "\r\n")
-  sb.write_string("$wrapper = " + ps_quote(wrapper_path) + "\r\n")
-  sb.write_string("$taskName = " + ps_quote(task_name) + "\r\n")
-  sb.write_string("$ps = " + ps_quote(ps_exe) + "\r\n")
-  sb.write_string("$startAdmin = " + (if start_admin { "$true" } else { "$false" }) + "\r\n")
-  sb.write_string("$log = Join-Path $run 'update.log'\r\n")
+  sb.write_string("try {\r\n")
+  sb.write_string("  $keepWrapper = $false\r\n")
+  sb.write_string("  $exitWritten = $false\r\n")
+  sb.write_string("  [Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n")
+  sb.write_string("  $ErrorActionPreference = 'Stop'\r\n")
+  sb.write_string("  $data = " + ps_quote(data) + "\r\n")
+  sb.write_string("  $app = " + ps_quote(app) + "\r\n")
+  sb.write_string("  $run = " + ps_quote(run_dir) + "\r\n")
+  sb.write_string("  $runId = " + ps_quote(run_id) + "\r\n")
+  sb.write_string("  $fbScript = " + ps_quote(fb_script) + "\r\n")
+  sb.write_string("  $wrapper = " + ps_quote(wrapper_path) + "\r\n")
+  sb.write_string("  $installCopy = " + ps_quote(install_copy_path) + "\r\n")
+  sb.write_string("  $stationTask = " + ps_quote(station_task) + "\r\n")
+  sb.write_string("  $taskName = " + ps_quote(task_name) + "\r\n")
+  sb.write_string("  $ps = " + ps_quote(ps_exe) + "\r\n")
+  sb.write_string("  $startAdmin = " + (if start_admin { "$true" } else { "$false" }) + "\r\n")
+  sb.write_string("  $log = " + ps_quote(log_path) + "\r\n")
+  sb.write_string("  $claimPath = " + ps_quote(claim_path) + "\r\n")
+  sb.write_string("  $writeExit = " + (if write_exit { "$true" } else { "$false" }) + "\r\n")
+  sb.write_string("  $updateBase = " + ps_quote(post_swap_base) + "\r\n")
+  sb.write_string("  $prevStartedAt = [int64]" + prev_started_at.to_string() + "\r\n")
+  sb.write_string("  function Write-LogLine([string]$msg) { try { if ($log) { Add-Content -LiteralPath $log -Value $msg -Encoding UTF8 } } catch {} }\r\n")
+  sb.write_string("  function Write-AtomicText([string]$dst, [string]$val) {\r\n")
+  sb.write_string("    $tmp = $dst + '.writing.' + $PID\r\n")
+  sb.write_string("    Set-Content -LiteralPath $tmp -Value $val -Encoding ASCII\r\n")
+  sb.write_string("    Move-Item -LiteralPath $tmp -Destination $dst -Force\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  function Write-FallbackExit([int]$exitCode) {\r\n")
+  sb.write_string("    if (-not $writeExit) { return }\r\n")
+  sb.write_string("    $mine = $true\r\n")
+  sb.write_string("    if ($runId) {\r\n")
+  sb.write_string("      try {\r\n")
+  sb.write_string("        $began = Get-Content -LiteralPath (Join-Path $run 'update.started') -Raw -ErrorAction SilentlyContinue\r\n")
+  sb.write_string("        $mine = -not $began -or $began.Contains('\"run\":\"' + $runId + '\"')\r\n")
+  sb.write_string("      } catch {}\r\n")
+  sb.write_string("    }\r\n")
+  sb.write_string("    if ($mine) { try { Write-AtomicText (Join-Path $run 'update.exit') ([string]$exitCode) } catch { Write-LogLine ('write update.exit failed: ' + $_) } }\r\n")
+  sb.write_string("    if ($runId) { try { Write-AtomicText (Join-Path $run ('update.exit.' + $runId)) ([string]$exitCode) } catch { Write-LogLine ('write update.exit.<run> failed: ' + $_) } }\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  function Start-ElevatedFallbackTask([string]$tName) {\r\n")
+  sb.write_string("    $hiddenSrc = Join-Path $app 'mesh\\target\\release\\stillfail-station-w.exe'\r\n")
+  sb.write_string("    $hidden = Join-Path $run 'stillfail-run-w.exe'\r\n")
+  sb.write_string("    $hiddenNew = Join-Path $run 'stillfail-run-w.new.exe'\r\n")
+  sb.write_string("    $useHidden = $false\r\n")
+  sb.write_string("    if (Test-Path -LiteralPath $hiddenSrc) {\r\n")
+  sb.write_string("      Copy-Item -LiteralPath $hiddenSrc -Destination $hiddenNew -Force -ErrorAction Stop\r\n")
+  sb.write_string("      Get-Process -Name 'stillfail-run-w' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $hidden } | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue\r\n")
+  sb.write_string("      Move-Item -LiteralPath $hiddenNew -Destination $hidden -Force -ErrorAction Stop\r\n")
+  sb.write_string("      $useHidden = $true\r\n")
+  sb.write_string("    }\r\n")
+  sb.write_string("    if ($fbScript -ine $installCopy) { Copy-Item -LiteralPath $fbScript -Destination $installCopy -Force -ErrorAction Stop }\r\n")
+  sb.write_string("    if ($useHidden) {\r\n")
+  sb.write_string("      $action = New-ScheduledTaskAction -Execute $hidden -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + $wrapper + '\" -Elevated') -WorkingDirectory $run\r\n")
+  sb.write_string("    } else {\r\n")
+  sb.write_string("      $action = New-ScheduledTaskAction -Execute $ps -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + $wrapper + '\" -Elevated') -WorkingDirectory $run\r\n")
+  sb.write_string("    }\r\n")
+  sb.write_string("    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 7) -MultipleInstances Queue\r\n")
+  sb.write_string("    $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest\r\n")
+  sb.write_string("    Register-ScheduledTask -TaskName $tName -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n")
+  sb.write_string("    Start-ScheduledTask -TaskName $tName\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  if ($claimPath) { Remove-Item -LiteralPath $claimPath -Force -ErrorAction SilentlyContinue }\r\n")
   for i in 0..<given.length() {
     let kv = given[i]
     if kv.0.length() > 0 && !is_forced_fallback_env_key(kv.0) {
-      sb.write_string("[Environment]::SetEnvironmentVariable(" + ps_quote(kv.0) + ", " + ps_quote(kv.1) + ", 'Process')\r\n")
+      sb.write_string("  [Environment]::SetEnvironmentVariable(" + ps_quote(kv.0) + ", " + ps_quote(kv.1) + ", 'Process')\r\n")
     }
   }
-  sb.write_string("[Environment]::SetEnvironmentVariable('STILLFAIL_DATA', $data, 'Process')\r\n")
-  sb.write_string("[Environment]::SetEnvironmentVariable('STILLFAIL_FORCE_RESTART', '1', 'Process')\r\n")
+  sb.write_string("  [Environment]::SetEnvironmentVariable('STILLFAIL_DATA', $data, 'Process')\r\n")
+  sb.write_string("  [Environment]::SetEnvironmentVariable('STILLFAIL_FORCE_RESTART', '1', 'Process')\r\n")
   if run_id.length() > 0 {
-    sb.write_string("[Environment]::SetEnvironmentVariable('STILLFAIL_UPDATE_RUN', $runId, 'Process')\r\n")
+    sb.write_string("  [Environment]::SetEnvironmentVariable('STILLFAIL_UPDATE_RUN', $runId, 'Process')\r\n")
   } else {
-    sb.write_string("Remove-Item -LiteralPath 'Env:STILLFAIL_UPDATE_RUN' -ErrorAction SilentlyContinue\r\n")
+    sb.write_string("  Remove-Item -LiteralPath 'Env:STILLFAIL_UPDATE_RUN' -ErrorAction SilentlyContinue\r\n")
   }
-  sb.write_string("foreach ($k in 'STILLFAIL_INSTALLER_HANDED', 'STILLFAIL_UPDATER_HANDED', 'STILLFAIL_UPDATE_BASE') { Remove-Item -LiteralPath \"Env:$k\" -ErrorAction SilentlyContinue }\r\n")
-  sb.write_string("function Write-LogLine([string]$msg) { try { Add-Content -LiteralPath $log -Value $msg -Encoding UTF8 } catch {} }\r\n")
-  sb.write_string("function Write-AtomicText([string]$dst, [string]$val) {\r\n")
-  sb.write_string("  $tmp = $dst + '.writing.' + $PID\r\n")
-  sb.write_string("  Set-Content -LiteralPath $tmp -Value $val -Encoding ASCII\r\n")
-  sb.write_string("  Move-Item -LiteralPath $tmp -Destination $dst -Force\r\n")
-  sb.write_string("}\r\n")
-  sb.write_string("function Write-FallbackExit([int]$exitCode) {\r\n")
-  sb.write_string("  $mine = $true\r\n")
-  sb.write_string("  if ($runId) {\r\n")
-  sb.write_string("    $began = Get-Content -LiteralPath (Join-Path $run 'update.started') -Raw -ErrorAction SilentlyContinue\r\n")
-  sb.write_string("    $mine = -not $began -or $began.Contains('\"run\":\"' + $runId + '\"')\r\n")
+  if post_swap_base.length() > 0 {
+    sb.write_string("  [Environment]::SetEnvironmentVariable('STILLFAIL_UPDATE_BASE', $updateBase, 'Process')\r\n")
+  } else {
+    sb.write_string("  Remove-Item -LiteralPath 'Env:STILLFAIL_UPDATE_BASE' -ErrorAction SilentlyContinue\r\n")
+  }
+  sb.write_string("  foreach ($k in 'STILLFAIL_INSTALLER_HANDED', 'STILLFAIL_UPDATER_HANDED') { Remove-Item -LiteralPath \"Env:$k\" -ErrorAction SilentlyContinue }\r\n")
+  sb.write_string("  if ($env:STILLFAIL_ARCHIVE -and -not (Test-Path -LiteralPath $env:STILLFAIL_ARCHIVE)) { Remove-Item -LiteralPath 'Env:STILLFAIL_ARCHIVE' -ErrorAction SilentlyContinue }\r\n")
+  sb.write_string("  if (-not $Elevated) {\r\n")
+  sb.write_string("    $sjPath = Join-Path $run 'station.json'\r\n")
+  sb.write_string("    if (Test-Path -LiteralPath $sjPath) {\r\n")
+  sb.write_string("      try {\r\n")
+  sb.write_string("        $sj = Get-Content -LiteralPath $sjPath -Raw -Encoding UTF8 | ConvertFrom-Json\r\n")
+  sb.write_string("        $spid = [int64]$sj.pid\r\n")
+  sb.write_string("        $ss = [int64]$sj.startedAt\r\n")
+  sb.write_string("        if ($spid -gt 0 -and $ss -gt 0 -and $ss -ne $prevStartedAt -and (Get-Process -Id $spid -ErrorAction SilentlyContinue)) {\r\n")
+  sb.write_string("          Write-LogLine ('station-apply: healthy station already running (pid=' + $spid + ' startedAt=' + $ss + '); skipping detached fallback')\r\n")
+  sb.write_string("          $exitWritten = $true\r\n")
+  sb.write_string("          Write-FallbackExit 0\r\n")
+  sb.write_string("          return\r\n")
+  sb.write_string("        }\r\n")
+  sb.write_string("      } catch {}\r\n")
+  sb.write_string("    }\r\n")
   sb.write_string("  }\r\n")
-  sb.write_string("  if ($mine) { Write-AtomicText (Join-Path $run 'update.exit') ([string]$exitCode) }\r\n")
-  sb.write_string("  if ($runId) { Write-AtomicText (Join-Path $run ('update.exit.' + $runId)) ([string]$exitCode) }\r\n")
-  sb.write_string("}\r\n")
-  sb.write_string("function Read-WinAdminTask {\r\n")
-  sb.write_string("  $cfgTask = $taskName\r\n")
-  sb.write_string("  $cfgAdmin = $false\r\n")
-  sb.write_string("  $wj = Join-Path $data 'windows.json'\r\n")
-  sb.write_string("  if (Test-Path -LiteralPath $wj) {\r\n")
-  sb.write_string("    try {\r\n")
-  sb.write_string("      $raw = (Get-Content -LiteralPath $wj -Raw -Encoding UTF8).TrimStart([char]0xFEFF).Trim()\r\n")
-  sb.write_string("      $obj = $raw | ConvertFrom-Json\r\n")
-  sb.write_string("      if ($obj.task) { $cfgTask = ([string]$obj.task) + ' update' }\r\n")
-  sb.write_string("      if ($obj.admin -eq $true) { $cfgAdmin = $true }\r\n")
-  sb.write_string("    } catch {}\r\n")
-  sb.write_string("  }\r\n")
-  sb.write_string("  return @{ task = $cfgTask; admin = $cfgAdmin }\r\n")
-  sb.write_string("}\r\n")
-  sb.write_string("function Start-ElevatedFallbackTask([string]$tName) {\r\n")
-  sb.write_string("  $hiddenSrc = Join-Path $app 'mesh\\target\\release\\stillfail-station-w.exe'\r\n")
-  sb.write_string("  $hidden = Join-Path $run 'stillfail-run-w.exe'\r\n")
-  sb.write_string("  $hiddenNew = Join-Path $run 'stillfail-run-w.new.exe'\r\n")
-  sb.write_string("  $useHidden = $false\r\n")
-  sb.write_string("  if (Test-Path -LiteralPath $hiddenSrc) {\r\n")
-  sb.write_string("    Copy-Item -LiteralPath $hiddenSrc -Destination $hiddenNew -Force\r\n")
-  sb.write_string("    Get-Process -Name 'stillfail-run-w' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $hidden } | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue\r\n")
-  sb.write_string("    Move-Item -LiteralPath $hiddenNew -Destination $hidden -Force\r\n")
-  sb.write_string("    $useHidden = $true\r\n")
-  sb.write_string("  }\r\n")
-  sb.write_string("  $installCopy = Join-Path $run 'install.ps1'\r\n")
-  sb.write_string("  if ($fbScript -ine $installCopy) { try { Copy-Item -LiteralPath $fbScript -Destination $installCopy -Force } catch {} }\r\n")
-  sb.write_string("  if ($useHidden) {\r\n")
-  sb.write_string("    $action = New-ScheduledTaskAction -Execute $hidden -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + $wrapper + '\" -Elevated') -WorkingDirectory $run\r\n")
-  sb.write_string("  } else {\r\n")
-  sb.write_string("    $action = New-ScheduledTaskAction -Execute $ps -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + $wrapper + '\" -Elevated') -WorkingDirectory $run\r\n")
-  sb.write_string("  }\r\n")
-  sb.write_string("  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 7) -MultipleInstances Queue\r\n")
-  sb.write_string("  $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest\r\n")
-  sb.write_string("  Register-ScheduledTask -TaskName $tName -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n")
-  sb.write_string("  Start-ScheduledTask -TaskName $tName\r\n")
-  sb.write_string("}\r\n")
-  sb.write_string("$keepWrapper = $false\r\n")
-  sb.write_string("try {\r\n")
   sb.write_string("  if ($startAdmin -and -not $Elevated) {\r\n")
-  sb.write_string("    Start-ElevatedFallbackTask $taskName\r\n")
-  sb.write_string("    $keepWrapper = $true\r\n")
-  sb.write_string("    return\r\n")
+  sb.write_string("    try {\r\n")
+  sb.write_string("      Start-ElevatedFallbackTask $taskName\r\n")
+  sb.write_string("      $keepWrapper = $true\r\n")
+  sb.write_string("      return\r\n")
+  sb.write_string("    } catch {\r\n")
+  sb.write_string("      Write-LogLine ('elevated fallback task failed, falling back to direct run: ' + ($_ | Out-String))\r\n")
+  sb.write_string("    }\r\n")
   sb.write_string("  }\r\n")
   sb.write_string("  $targetScript = $fbScript\r\n")
-  sb.write_string("  if ($Elevated) {\r\n")
-  sb.write_string("    $installCopy = Join-Path $run 'install.ps1'\r\n")
-  sb.write_string("    if (Test-Path -LiteralPath $installCopy) { $targetScript = $installCopy }\r\n")
-  sb.write_string("  }\r\n")
+  sb.write_string("  if ($Elevated -and (Test-Path -LiteralPath $installCopy)) { $targetScript = $installCopy }\r\n")
+  sb.write_string("  if ($env:STILLFAIL_ARCHIVE -and -not (Test-Path -LiteralPath $env:STILLFAIL_ARCHIVE)) { Remove-Item -LiteralPath 'Env:STILLFAIL_ARCHIVE' -ErrorAction SilentlyContinue }\r\n")
   sb.write_string("  $outTmp = Join-Path $run ('update-fallback.' + $PID + '.out')\r\n")
   sb.write_string("  $errTmp = Join-Path $run ('update-fallback.' + $PID + '.err')\r\n")
   sb.write_string("  $code = 1\r\n")
@@ -1005,21 +1081,24 @@ fn build_windows_fallback_script(
   sb.write_string("    }\r\n")
   sb.write_string("  }\r\n")
   sb.write_string("  if (-not $Elevated -and $code -eq 77) {\r\n")
-  sb.write_string("    $cfg = Read-WinAdminTask\r\n")
-  sb.write_string("    if ($cfg.admin) {\r\n")
-  sb.write_string("      $taskName = $cfg.task\r\n")
-  sb.write_string("      Start-ElevatedFallbackTask $cfg.task\r\n")
-  sb.write_string("      $keepWrapper = $true\r\n")
-  sb.write_string("      return\r\n")
+  sb.write_string("    Write-LogLine ('fallback installer exited 77; starting existing station task: ' + $stationTask)\r\n")
+  sb.write_string("    try {\r\n")
+  sb.write_string("      Start-ScheduledTask -TaskName $stationTask -ErrorAction Stop\r\n")
+  sb.write_string("    } catch {\r\n")
+  sb.write_string("      Write-LogLine ('Start-ScheduledTask failed for ' + $stationTask + ': ' + ($_ | Out-String))\r\n")
   sb.write_string("    }\r\n")
   sb.write_string("  }\r\n")
+  sb.write_string("  $exitWritten = $true\r\n")
   sb.write_string("  Write-FallbackExit $code\r\n")
   sb.write_string("} catch {\r\n")
-  sb.write_string("  Write-LogLine ($_ | Out-String)\r\n")
-  sb.write_string("  Write-FallbackExit 76\r\n")
+  sb.write_string("  try { if ($log) { Add-Content -LiteralPath $log -Value ($_ | Out-String) -Encoding UTF8 } } catch {}\r\n")
+  sb.write_string("  if ($writeExit -and -not $exitWritten -and (Get-Command Write-FallbackExit -ErrorAction SilentlyContinue)) { Write-FallbackExit 76 }\r\n")
   sb.write_string("} finally {\r\n")
-  sb.write_string("  if ($Elevated) { try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop } catch {} }\r\n")
-  sb.write_string("  if (-not $keepWrapper) { Remove-Item -LiteralPath $wrapper -Force -ErrorAction SilentlyContinue }\r\n")
+  sb.write_string("  if ($Elevated -and $taskName) { try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop } catch {} }\r\n")
+  sb.write_string("  if (-not $keepWrapper) {\r\n")
+  sb.write_string("    if ($installCopy -and ($fbScript -ine $installCopy)) { Remove-Item -LiteralPath $installCopy -Force -ErrorAction SilentlyContinue }\r\n")
+  sb.write_string("    if ($wrapper) { Remove-Item -LiteralPath $wrapper -Force -ErrorAction SilentlyContinue }\r\n")
+  sb.write_string("  }\r\n")
   sb.write_string("}\r\n")
   sb.to_string()
 }
@@ -1988,6 +2067,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   let is_win = os == "windows"
   let is_mac = os == "darwin"
   let run_dir = join_path(opts.data, "run")
+  let host_started_seen = has_matching_update_started(run_dir, opts.run_id)
 
   // 1. Fast preflight gate before lock/extract: exit 75 immediately on unsupported boundaries.
   let use_staged = opts.staged.length() > 0 && updater_sys::is_dir(opts.staged)
@@ -2415,15 +2495,43 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     }
   }
 
-  // 8.5. For host-initiated updates, require a valid pending fallback record on disk before swapping `<app>`.
-  if has_matching_update_started(run_dir, opts.run_id) {
+  // 8.5. Under lock before swapping `<app>`, yield if superseded and require a valid pending fallback
+  // record whenever this update was initiated by the station host (`update.started` matches `--run`).
+  if is_superseded(run_dir, opts.app, opts.run_id, opts.base) {
+    sa_log(opts, "superseded before swap")
+    if opts.write_exit && opts.run_id.length() > 0 && is_valid_run_id(opts.run_id) {
+      let _ = write_text(join_path(run_dir, "update.exit." + opts.run_id), "0\n")
+    }
+    cleanup_stage_if_owned(opts.data, stage_root)
+    release_install_lock(lk)
+    return 0
+  }
+  if host_started_seen || has_matching_update_started(run_dir, opts.run_id) {
     let fb_deadline = updater_sys::mono_ms() + PENDING_FALLBACK_WAIT_MS
     let mut fb_ready = has_valid_pending_fallback(run_dir, opts.run_id)
     while !fb_ready && updater_sys::mono_ms() < fb_deadline {
+      if is_superseded(run_dir, opts.app, opts.run_id, opts.base) {
+        sa_log(opts, "superseded while waiting for pending fallback")
+        if opts.write_exit && opts.run_id.length() > 0 && is_valid_run_id(opts.run_id) {
+          let _ = write_text(join_path(run_dir, "update.exit." + opts.run_id), "0\n")
+        }
+        cleanup_stage_if_owned(opts.data, stage_root)
+        release_install_lock(lk)
+        return 0
+      }
       updater_sys::sleep_ms(PENDING_FALLBACK_POLL_MS)
       fb_ready = has_valid_pending_fallback(run_dir, opts.run_id)
     }
-    if !fb_ready {
+    if is_superseded(run_dir, opts.app, opts.run_id, opts.base) {
+      sa_log(opts, "superseded before swap")
+      if opts.write_exit && opts.run_id.length() > 0 && is_valid_run_id(opts.run_id) {
+        let _ = write_text(join_path(run_dir, "update.exit." + opts.run_id), "0\n")
+      }
+      cleanup_stage_if_owned(opts.data, stage_root)
+      release_install_lock(lk)
+      return 0
+    }
+    if !fb_ready || !has_matching_update_started(run_dir, opts.run_id) {
       return fallback_exit(
         opts,
         run_dir,
@@ -2517,15 +2625,17 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   }
 
   let handoff_ms = elapsed_ms(t_handoff0)
-  if !handed_ok {
-    let cur_rec = read_station_receipt(run_dir)
-    if is_late_station_ready(cur_rec, rec.started_at, opts.data, opts.app, is_win) {
-      handed_ok = true
-    }
+  let cur_rec = if !handed_ok { read_station_receipt(run_dir) } else { None }
+  if !handed_ok && is_late_station_ready(cur_rec, rec.started_at, opts.data, opts.app, is_win) {
+    handed_ok = true
   }
   if !handed_ok {
     let has_failed = updater_sys::exists(handoff_failed_path)
-    let prev_alive = is_station_pid_alive(rec.pid, opts.data, opts.app, is_win)
+    let prev_alive = if is_same_pid_zero_receipt(cur_rec, rec.pid) {
+      false
+    } else {
+      is_station_pid_alive(rec.pid, opts.data, opts.app, is_win)
+    }
     if should_rollback_after_handoff_failure(
       notify_err,
       has_failed,
@@ -2537,29 +2647,23 @@ fn cmd_station_apply(args : Array[String]) -> Int {
       let rb_note = if rolled { " (rolled back)" } else { " (rollback failed)" }
       return fail_hard(opts, run_dir, stage_root, Some(lk), fail_reason + rb_note)
     }
-    let cur_alive = is_healthy_receipt_alive(read_station_receipt(run_dir), opts.data, opts.app, is_win)
+    let cur_alive = is_healthy_receipt_alive(cur_rec, opts.data, opts.app, is_win)
     if is_dead_station(prev_alive, cur_alive) {
-      if !should_write_main_exit(run_dir, opts.run_id) {
-        sa_log(opts, "superseded before dead-station fallback; skipping fallback")
-        cleanup_stage_if_owned(opts.data, stage_root)
-        release_install_lock(lk)
-        if opts.write_exit && opts.run_id.length() > 0 && is_valid_run_id(opts.run_id) {
-          let _ = write_text(join_path(run_dir, "update.exit." + opts.run_id), "0\n")
-        }
-        return 0
-      }
       match claim_pending_fallback(run_dir, opts.run_id, is_win) {
         Ok((fb, claim_path)) => {
-          // Claim first, then release install.lock (preserving opts.archive and app.old), then spawn
-          // the fallback detached so pass-1 outer timeouts cannot kill it and the detached wrapper
-          // is the sole writer of update.exit / update.exit.<run>. Delete claim_path only on success.
+          // Compute exact post-swap STILLFAIL_UPDATE_BASE while still holding install.lock so the
+          // fallback installer stands down if another update replaces `<app>` after unlock.
+          // Delete claim_path inside the detached wrapper after startup, not here.
+          let ps_exe = if is_win { resolve_windows_powershell() } else { "" }
+          let post_swap_base = compute_post_swap_base(opts.app, is_win, ps_exe)
+          let fb_log_path = if opts.log_path.length() > 0 { opts.log_path } else { join_path(run_dir, "update.log") }
           sa_log(opts, "no live station after exit 76 (" + fail_reason + "); spawning detached fallback installer")
           cleanup_stage_if_owned(opts.data, stage_root)
           release_install_lock(lk)
           if is_win {
-            let ps_exe = resolve_windows_powershell()
-            let (task_name, start_admin) = read_windows_task_config(opts.data)
+            let (station_task, task_name, start_admin) = read_windows_task_config(opts.data)
             let wrapper_path = windows_fallback_wrapper_path(run_dir, opts.run_id)
+            let install_copy_path = windows_fallback_install_copy_path(run_dir, opts.run_id)
             let ps_body = build_windows_fallback_script(
               opts.data,
               opts.app,
@@ -2568,9 +2672,16 @@ fn cmd_station_apply(args : Array[String]) -> Int {
               fb.script,
               fb.given,
               wrapper_path,
+              install_copy_path,
+              station_task,
               task_name,
               start_admin,
               ps_exe,
+              fb_log_path,
+              claim_path,
+              opts.write_exit,
+              post_swap_base,
+              rec.started_at,
             )
             if !write_text(wrapper_path, ps_body) {
               let emsg = "dead-station exit 76 failed writing Windows fallback wrapper (claim kept: " + claim_path + ")"
@@ -2586,7 +2697,6 @@ fn cmd_station_apply(args : Array[String]) -> Int {
               [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", wrapper_path],
             ) {
               Ok(pid) => {
-                let _ = updater_sys::rm_rf(claim_path)
                 sa_log(opts, "dead-station exit 76 spawned detached fallback installer pid=" + pid.to_string())
                 return 0
               }
@@ -2602,7 +2712,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
               }
             }
           } else {
-            match set_fallback_env(fb.given, opts.data, opts.run_id) {
+            match set_fallback_env(fb.given, opts.data, opts.run_id, post_swap_base) {
               Ok(_) => ()
               Err(e) => {
                 let emsg = "dead-station exit 76 " + e + " (claim kept: " + claim_path + ")"
@@ -2614,10 +2724,17 @@ fn cmd_station_apply(args : Array[String]) -> Int {
                 return EX_NEEDS_RESTART
               }
             }
-            let (prog, fb_args) = unix_fallback_wrapper_args(fb.script, run_dir, opts.run_id)
+            let (prog, fb_args) = unix_fallback_wrapper_args(
+              fb.script,
+              run_dir,
+              opts.run_id,
+              fb_log_path,
+              claim_path,
+              opts.write_exit,
+              rec.started_at,
+            )
             match updater_sys::spawn_detached(prog, fb_args) {
               Ok(pid) => {
-                let _ = updater_sys::rm_rf(claim_path)
                 sa_log(opts, "dead-station exit 76 spawned detached fallback installer pid=" + pid.to_string())
                 return 0
               }

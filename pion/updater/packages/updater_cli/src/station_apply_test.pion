@@ -414,9 +414,20 @@ test "parse_pending_fallback, station liveness, wrappers, sweep, and claim_pendi
   debug_assert(!is_healthy_receipt_alive(None, "/tmp/d", "/tmp/d/app", is_win), "missing receipt rejected")
   debug_assert(!is_late_station_ready(Some(StationReceipt::{ pid: self_pid, started_at: 101L, handoff: 1L, renew: 1L }), 100L, "/tmp/d", "/tmp/d/app", is_win), "late non-station pid rejected")
   debug_assert(!is_late_station_ready(Some(StationReceipt::{ pid: self_pid, started_at: 0L, handoff: 1L, renew: 1L }), 100L, "/tmp/d", "/tmp/d/app", is_win), "late startedAt=0 rejected")
+  debug_assert(is_same_pid_zero_receipt(Some(StationReceipt::{ pid: 42L, started_at: 0L, handoff: 1L, renew: 1L }), 42L), "same-PID startedAt=0 treated as dead")
+  debug_assert(!is_same_pid_zero_receipt(Some(StationReceipt::{ pid: 42L, started_at: 100L, handoff: 1L, renew: 1L }), 42L), "same-PID startedAt>0 not dead-zero")
+  debug_assert(!is_same_pid_zero_receipt(Some(StationReceipt::{ pid: 99L, started_at: 0L, handoff: 1L, renew: 1L }), 42L), "different-PID startedAt=0 not same-PID")
+  debug_assert(!is_same_pid_zero_receipt(None, 42L), "missing receipt not same-PID")
 
-  let (up, ua) = unix_fallback_wrapper_args("/tmp/install.sh", "/tmp/d/run", "100")
-  debug_assert(up == "/bin/sh" && ua.length() == 7 && ua[0] == "/bin/sh" && ua[1] == "-c" && ua[3] == "--" && ua[4] == "/tmp/install.sh" && ua[5] == "/tmp/d/run" && ua[6] == "100", "unix detached wrapper args")
+  let (up, ua) = unix_fallback_wrapper_args("/tmp/install.sh", "/tmp/d/run", "100", "/tmp/custom.log", "/tmp/claim", false, 555L)
+  debug_assert(
+    up == "/bin/sh" && ua.length() == 11 && ua[0] == "/bin/sh" && ua[1] == "-c" && ua[3] == "--" &&
+    ua[4] == "/tmp/install.sh" && ua[5] == "/tmp/d/run" && ua[6] == "100" &&
+    ua[7] == "/tmp/custom.log" && ua[8] == "/tmp/claim" && ua[9] == "0" && ua[10] == "555",
+    "unix detached wrapper args with log, claim, write_exit=0, prev_started_at",
+  )
+  debug_assert(ua[2].contains("exec </dev/null >/dev/null 2>&1") && ua[2].contains("rm -f -- \"$5\"") && ua[2].contains("if [ \"$6\" = \"1\" ]"), "unix wrapper detaches safely, removes claim, and honors write_exit")
+  debug_assert(ua[2].contains("if ( >>\"$4\" ) 2>/dev/null; then sh \"$1\" </dev/null >>\"$4\" 2>&1") && ua[2].contains("healthy station already running"), "unix wrapper tolerates unwritable log and rechecks station.json")
 
   let ps_cands = windows_powershell_candidates("D:\\Win\\")
   debug_assert(ps_cands.length() == 2 && ps_cands[0] == "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" && ps_cands[1] == "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "explicit powershell candidates")
@@ -431,17 +442,55 @@ test "parse_pending_fallback, station liveness, wrappers, sweep, and claim_pendi
     "C:\\tmp\\install.ps1",
     [("STILLFAIL_ARCHIVE", "C:\\tmp\\r.zip"), ("STILLFAIL_FORCE_RESTART", "0"), ("STILLFAIL_UPDATE_BASE", "stale")],
     "C:\\Users\\a'b\\.monoid\\run\\update-fallback-1023.ps1",
+    "C:\\Users\\a'b\\.monoid\\run\\install-1023.ps1",
+    "Monoid station",
     "Monoid station update",
-    false,
+    true,
     "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "C:\\Users\\a'b\\.monoid\\run\\custom.log",
+    "C:\\Users\\a'b\\.monoid\\run\\update.fallback.1023.json.claim-1",
+    true,
+    "12345|1.0.1|100|0",
+    555L,
   )
-  debug_assert(ps_body.starts_with(ps_bom() + "param([switch]$Elevated)"), "ps1 starts with BOM and param")
+  debug_assert(ps_body.starts_with(ps_bom() + "param([switch]$Elevated)\r\ntry {\r\n"), "ps1 puts all init inside outer try")
   debug_assert(ps_body.contains("a''b"), "ps_quote escapes single quote")
   debug_assert(ps_body.contains("'STILLFAIL_FORCE_RESTART', '1'"), "ps1 forces STILLFAIL_FORCE_RESTART=1")
   debug_assert(ps_body.contains("'STILLFAIL_UPDATE_RUN', $runId"), "ps1 sets STILLFAIL_UPDATE_RUN")
-  debug_assert(ps_body.contains("STILLFAIL_UPDATE_BASE") && ps_body.contains("STILLFAIL_INSTALLER_HANDED") && ps_body.contains("STILLFAIL_UPDATER_HANDED"), "ps1 clears inherited handed/base vars")
-  debug_assert(ps_body.contains("$code -eq 77") && ps_body.contains("-RunLevel Highest") && ps_body.contains("Start-ScheduledTask"), "ps1 retries exit 77 via elevated scheduled task")
-  debug_assert(ps_body.contains("update.exit.") && ps_body.contains("update.started"), "ps1 guards update.exit with update.started")
+  debug_assert(ps_body.contains("'STILLFAIL_UPDATE_BASE', $updateBase") && ps_body.contains("$updateBase = '12345|1.0.1|100|0'"), "ps1 sets post-swap STILLFAIL_UPDATE_BASE")
+  debug_assert(ps_body.contains("'STILLFAIL_INSTALLER_HANDED', 'STILLFAIL_UPDATER_HANDED'"), "ps1 clears handed vars")
+  debug_assert(ps_body.contains("if ($env:STILLFAIL_ARCHIVE -and -not (Test-Path -LiteralPath $env:STILLFAIL_ARCHIVE)) { Remove-Item -LiteralPath 'Env:STILLFAIL_ARCHIVE'"), "ps1 clears consumed STILLFAIL_ARCHIVE")
+  debug_assert(ps_body.contains("install-1023.ps1") && ps_body.contains("Copy-Item -LiteralPath $fbScript -Destination $installCopy -Force -ErrorAction Stop"), "ps1 uses per-run install copy with checked Copy-Item")
+  debug_assert(ps_body.contains("elevated fallback task failed, falling back to direct run"), "ps1 degrades when admin task registration fails")
+  debug_assert(ps_body.contains("$code -eq 77") && ps_body.contains("Start-ScheduledTask -TaskName $stationTask"), "ps1 starts existing station task on exit 77")
+  debug_assert(ps_body.contains("if ($claimPath) { Remove-Item -LiteralPath $claimPath"), "ps1 deletes claim on start")
+  debug_assert(ps_body.contains("custom.log") && ps_body.contains("healthy station already running"), "ps1 honors custom log and rechecks station.json")
+  debug_assert(ps_body.contains("write update.exit failed") && ps_body.contains("write update.exit.<run> failed") && ps_body.contains("-not $exitWritten"), "ps1 isolates exit writes and guards catch")
+  debug_assert(ps_body.contains("if (-not $writeExit) { return }"), "ps1 honors write_exit flag")
+  let ps_77_parts = ps_body.split("$code -eq 77")
+  let ps_77_tail = if ps_77_parts.length() >= 2 { ps_77_parts[1] } else { "" }
+  debug_assert(ps_77_tail.length() > 0 && !ps_77_tail.contains("Register-ScheduledTask"), "ps1 exit 77 branch never calls Register-ScheduledTask")
+
+  let ps_no_exit = build_windows_fallback_script(
+    "C:\\d",
+    "C:\\d\\app",
+    "C:\\d\\run",
+    "1024",
+    "C:\\d\\install.ps1",
+    [],
+    "C:\\d\\run\\update-fallback-1024.ps1",
+    "C:\\d\\run\\install-1024.ps1",
+    "still.fail station",
+    "still.fail station update",
+    false,
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "C:\\d\\run\\update.log",
+    "",
+    false,
+    "",
+    0L,
+  )
+  debug_assert(ps_no_exit.contains("$writeExit = $false") && ps_no_exit.contains("Remove-Item -LiteralPath 'Env:STILLFAIL_UPDATE_BASE'"), "ps1 clears base when empty and passes writeExit=false")
 
   // Valid matching run and empty-to-empty run.
   match parse_pending_fallback(make_fallback_json("/tmp/a.sh", [("K1", "V1"), ("K2", "V2")], "100"), "100") {

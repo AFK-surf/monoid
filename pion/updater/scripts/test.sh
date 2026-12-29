@@ -1769,22 +1769,18 @@ int main(int argc, char **argv) {
       } else if (strcmp(mode, "die") == 0) {
         return 0;
       } else if (strcmp(mode, "die_zero") == 0) {
-        pid_t child = fork();
-        if (child == 0) {
-          char path[4096];
-          char body[256];
-          snprintf(path, sizeof(path), "%s/station.json", run_dir);
-          snprintf(body, sizeof(body), "{\"pid\":%ld,\"startedAt\":0,\"handoff\":1,\"renew\":1}\n",
-                   (long)getpid());
-          write_file_atomic(path, body);
-          if (sig_mark) {
-            char pbuf[64];
-            snprintf(pbuf, sizeof(pbuf), "%ld\n", (long)getpid());
-            write_file_atomic(sig_mark, pbuf);
-          }
-          for (int k = 0; k < 200 && !g_stop; k++) usleep(50000);
-          return 0;
+        char path[4096];
+        char body[256];
+        snprintf(path, sizeof(path), "%s/station.json", run_dir);
+        snprintf(body, sizeof(body), "{\"pid\":%ld,\"startedAt\":0,\"handoff\":1,\"renew\":1}\n",
+                 (long)getpid());
+        write_file_atomic(path, body);
+        if (sig_mark) {
+          char pbuf[64];
+          snprintf(pbuf, sizeof(pbuf), "%ld\n", (long)getpid());
+          write_file_atomic(sig_mark, pbuf);
         }
+        for (int k = 0; k < 200 && !g_stop; k++) usleep(50000);
         return 0;
       }
     }
@@ -1962,16 +1958,18 @@ EOF
       [ "$t23c_dt" -lt 2 ] || { echo "FAIL 4n-2c: station-apply waited for fallback (${t23c_dt}s)" >&2; exit 1; }
       [ ! -e "$T23C/data/run/update.exit" ] || { echo "FAIL 4n-2c: station-apply must not write update.exit when detached" >&2; exit 1; }
       [ ! -e "$T23C/data/run/update.fallback.1023.json" ] || { echo "FAIL 4n-2c: update.fallback.1023.json not consumed" >&2; exit 1; }
-      claim_left="$(find "$T23C/data/run" -maxdepth 1 -name 'update.fallback*.claim-*' 2>/dev/null || true)"
-      [ -z "$claim_left" ] || { echo "FAIL 4n-2c: claim file leaked: $claim_left" >&2; exit 1; }
       wait_file_eq "$T23C/data/run/update.exit" "0" 100 0.05
       wait_file_eq "$T23C/data/run/update.exit.1023" "0" 40 0.05
+      claim_left="$(find "$T23C/data/run" -maxdepth 1 -name 'update.fallback*.claim-*' 2>/dev/null || true)"
+      [ -z "$claim_left" ] || { echo "FAIL 4n-2c: claim file leaked: $claim_left" >&2; exit 1; }
       [ -d "$T23C/data/app.old" ] || { echo "FAIL 4n-2c: app.old removed prematurely" >&2; exit 1; }
       [ -f "$T23C/stillfail-handed.heal/release.tar" ] || { echo "FAIL 4n-2c: archive removed prematurely" >&2; exit 1; }
       [ "$(cat "$T23C/data/app/VERSION")" = "0.1.101" ]
+      expected_base2c="$(printf '%s:%s' "$(ls -di "$T23C/data/app" 2>/dev/null | awk '{print $1}')" "$(cat "$T23C/data/app/VERSION" "$T23C/data/app/BUILD" "$T23C/data/app/OVERRIDE" 2>/dev/null | cksum)")"
+      [ -n "$expected_base2c" ]
       grep -q '^force=1$' "$T23C/data/heal-evidence.txt"
       grep -q '^run=1023$' "$T23C/data/heal-evidence.txt"
-      grep -q '^base=$' "$T23C/data/heal-evidence.txt"
+      grep -qF "base=$expected_base2c" "$T23C/data/heal-evidence.txt" || { echo "FAIL 4n-2c: expected base=$expected_base2c" >&2; cat "$T23C/data/heal-evidence.txt" >&2; exit 1; }
       grep -q "^archive=$T23C/stillfail-handed.heal/release.tar$" "$T23C/data/heal-evidence.txt"
       grep -q '^custom=from-fallback$' "$T23C/data/heal-evidence.txt"
       grep -q '^handed=$' "$T23C/data/heal-evidence.txt"
@@ -1980,7 +1978,65 @@ EOF
       grep -q 'spawned detached fallback installer pid=' "$T23C/data/run/update.log"
       grep -q '^fallback-ran-ok$' "$T23C/data/run/update.log"
       sa_assert_clean "$T23C/data"
-      echo "E2E 4n-2c PASS: dead-station exit 76 spawns detached fallback, clears base/handed, preserves app.old/archive, and wrapper writes update.exit=0"
+
+      # 4n-2c (opts): honors omitted --write-exit and custom --log path.
+      T23C2="$sa_work/e2e-sa-dead-opts"
+      mkdir -p "$T23C2/data/app" "$T23C2/data/run"
+      make_fake_rescue "$T23C2/data"
+      printf '0.1.100\n' > "$T23C2/data/app/VERSION"
+      make_station_tar "$T23C2/src" "$T23C2/release.tar" "0.1.101"
+      SHA2C2="$(sa_sha256 "$T23C2/release.tar")"
+      printf '{"run":"10231","at":10231}\n' > "$T23C2/data/run/update.started"
+      printf '#!/bin/sh\necho custom-log-ok\necho done > "%s/done"\n' "$T23C2" > "$T23C2/fallback.sh"
+      chmod +x "$T23C2/fallback.sh"
+      cat > "$T23C2/data/run/update.fallback.10231.json" <<EOF
+{"script":"$T23C2/fallback.sh","given":[],"version":"0.1.101","at":10231,"run":"10231"}
+EOF
+      start_fake_launcher "$T23C2/launcher.c" "$T23C2/data" "$T23C2/data/run" 2210 "die"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23C2/data" --app "$T23C2/data/app" \
+        --archive "$T23C2/release.tar" --sha256 "$SHA2C2" \
+        --channel stable --run 10231 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23C2/custom.log"
+      rc2c2=$?
+      set -e
+      sa_cleanup
+      [ "$rc2c2" = "0" ] || { echo "FAIL 4n-2c(opts): expected rc=0, got $rc2c2" >&2; exit 1; }
+      wait_file_eq "$T23C2/done" "done" 60 0.05
+      grep -q '^custom-log-ok$' "$T23C2/custom.log"
+      [ ! -e "$T23C2/data/run/update.exit" ] || { echo "FAIL 4n-2c(opts): must not write update.exit without --write-exit" >&2; exit 1; }
+      [ ! -e "$T23C2/data/run/update.exit.10231" ] || { echo "FAIL 4n-2c(opts): must not write update.exit.10231 without --write-exit" >&2; exit 1; }
+      sa_assert_clean "$T23C2/data"
+
+      # 4n-2c (badlog): unwritable --log must not prevent fallback execution or update.exit=0.
+      T23C3="$sa_work/e2e-sa-dead-badlog"
+      mkdir -p "$T23C3/data/app" "$T23C3/data/run"
+      make_fake_rescue "$T23C3/data"
+      printf '0.1.100\n' > "$T23C3/data/app/VERSION"
+      make_station_tar "$T23C3/src" "$T23C3/release.tar" "0.1.101"
+      SHA2C3="$(sa_sha256 "$T23C3/release.tar")"
+      printf '{"run":"10232","at":10232}\n' > "$T23C3/data/run/update.started"
+      printf '#!/bin/sh\necho badlog-ok > "%s/done"\n' "$T23C3" > "$T23C3/fallback.sh"
+      chmod +x "$T23C3/fallback.sh"
+      cat > "$T23C3/data/run/update.fallback.10232.json" <<EOF
+{"script":"$T23C3/fallback.sh","given":[],"version":"0.1.101","at":10232,"run":"10232"}
+EOF
+      start_fake_launcher "$T23C3/launcher.c" "$T23C3/data" "$T23C3/data/run" 2220 "die"
+      set +e
+      "$BIN" station-apply \
+        --data "$T23C3/data" --app "$T23C3/data/app" \
+        --archive "$T23C3/release.tar" --sha256 "$SHA2C3" \
+        --channel stable --run 10232 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23C3/no-such-dir/unwritable.log" --write-exit
+      rc2c3=$?
+      set -e
+      sa_cleanup
+      [ "$rc2c3" = "0" ] || { echo "FAIL 4n-2c(badlog): expected rc=0, got $rc2c3" >&2; exit 1; }
+      wait_file_eq "$T23C3/data/run/update.exit" "0" 60 0.05
+      wait_file_eq "$T23C3/done" "badlog-ok" 40 0.05
+      sa_assert_clean "$T23C3/data"
+      echo "E2E 4n-2c PASS: dead-station exit 76 sets post-swap base, honors --write-exit/--log, survives unwritable log, preserves app.old/archive"
 
       # 4n-2d: Shared mismatch preserves B, startedAt=0 fake-alive heals, and late healthy station skips fallback
       T23D="$sa_work/e2e-sa-dead-mismatch"
@@ -2116,7 +2172,8 @@ PY
       OLD2_HITS="$(grep -aoE 'stillfail-station-apply-abi=[0-9]+;rev=[0-9]+;' "$OLD2_BIN" | sort -u)"
       [ "$OLD2_HITS" = "stillfail-station-apply-abi=2;rev=1;" ] || { echo "FAIL 4n-2e: unexpected old2 ABI marker: $OLD2_HITS" >&2; exit 1; }
 
-      # 4n-2e (1): legacy shared update.fallback.json + sleep 2 fallback outlives pass-1 outer timeout (handoff+500ms).
+      # 4n-2e (1): legacy shared update.fallback.json + sleep 2 fallback outlives pass-1 outer timeout (handoff+500ms),
+      # and STILLFAIL_UPDATE_BASE matches post-swap app_now() (also triggers stand_down when B finishes and clears update.started).
       mkdir -p "$T23E/case1/data/app/station" "$T23E/case1/data/run"
       make_fake_rescue "$T23E/case1/data"
       printf '0.1.100\n' > "$T23E/case1/data/app/VERSION"
@@ -2133,12 +2190,30 @@ PY
       cat > "$T23E/case1/fallback.sh" <<'EOF'
 #!/bin/sh
 set -eu
+app="$STILLFAIL_DATA/app"
+cur="$STILLFAIL_DATA"
+run_id="${STILLFAIL_UPDATE_RUN:-}"
+run_base="${STILLFAIL_UPDATE_BASE:-}"
+app_now() {
+  printf '%s:%s' "$(ls -di "$app" 2>/dev/null | awk '{print $1}')" "$(cat "$app/VERSION" "$app/BUILD" "$app/OVERRIDE" 2>/dev/null | cksum)"
+}
+another_update() {
+  [ -n "$run_id" ] || return 1
+  case "$(cat "$cur/run/update.started" 2>/dev/null || true)" in ''|*"\"run\":\"$run_id\""*) return 1 ;; esac
+}
 sleep 2
+now_base="$(app_now)"
+if [ -n "$run_id" ] && { another_update || [ "$now_base" != "$run_base" ]; }; then
+  echo "stand-down-ok"
+  printf 'superseded\n' > "$cur/run/update.step"
+  exit 0
+fi
 echo "abi2-detached-ok"
-printf 'force=%s\nrun=%s\nbase=%s\n' \
+printf 'force=%s\nrun=%s\nbase=%s\nnow=%s\n' \
   "${STILLFAIL_FORCE_RESTART:-}" \
   "${STILLFAIL_UPDATE_RUN:-}" \
-  "${STILLFAIL_UPDATE_BASE:-}" > "$STILLFAIL_DATA/e2e-2e.txt"
+  "${STILLFAIL_UPDATE_BASE:-}" \
+  "$now_base" > "$STILLFAIL_DATA/e2e-2e.txt"
 EOF
       chmod +x "$T23E/case1/fallback.sh"
       cat > "$T23E/case1/data/run/update.fallback.json" <<EOF
@@ -2165,9 +2240,42 @@ EOF
       grep -q '^abi2-detached-ok$' "$T23E/case1/data/run/update.log"
       grep -q '^force=1$' "$T23E/case1/data/e2e-2e.txt"
       grep -q '^run=1025$' "$T23E/case1/data/e2e-2e.txt"
-      grep -q '^base=$' "$T23E/case1/data/e2e-2e.txt"
+      base2e="$(sed -n 's/^base=//p' "$T23E/case1/data/e2e-2e.txt")"
+      now2e="$(sed -n 's/^now=//p' "$T23E/case1/data/e2e-2e.txt")"
+      [ -n "$base2e" ] && [ "$base2e" = "$now2e" ] || { echo "FAIL 4n-2e(1): base=$base2e now=$now2e" >&2; exit 1; }
       [ ! -e "$T23E/case1/data/run/update.fallback.json" ]
       sa_assert_clean "$T23E/case1/data"
+
+      # 4n-2e (1b): when B completes (deletes update.started and updates app/VERSION) before A's detached
+      # fallback runs, A's post-swap STILLFAIL_UPDATE_BASE triggers stand_down instead of overwriting B.
+      mkdir -p "$T23E/case1b/data/app/station" "$T23E/case1b/data/run"
+      make_fake_rescue "$T23E/case1b/data"
+      printf '0.1.100\n' > "$T23E/case1b/data/app/VERSION"
+      cp "$OLD2_BIN" "$T23E/case1b/data/app/station/stillfail-updater"
+      cp "$OLD2_BIN" "$T23E/case1b/data/run/stillfail-apply"
+      printf '{"run":"10255","at":10255}\n' > "$T23E/case1b/data/run/update.started"
+      cat > "$T23E/case1b/data/run/update.fallback.json" <<EOF
+{"script":"$T23E/case1/fallback.sh","given":[["STILLFAIL_UPDATE_BASE","stale"]],"version":"0.1.101","at":10255,"run":"10255"}
+EOF
+      start_fake_launcher "$T23E/case1b/launcher.c" "$T23E/case1b/data" "$T23E/case1b/data/run" 2405 "die"
+      set +e
+      "$T23E/case1b/data/run/stillfail-apply" station-apply \
+        --data "$T23E/case1b/data" --app "$T23E/case1b/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" \
+        --channel stable --run 10255 --handoff-wait-ms 250 --poll-ms 25 \
+        --log "$T23E/case1b/data/run/update.log" --write-exit
+      rc2e1b=$?
+      set -e
+      # Simulate B finishing immediately after A unlocked and clearing update.started + changing app/VERSION.
+      rm -f "$T23E/case1b/data/run/update.started"
+      printf '0.9.999\n' > "$T23E/case1b/data/app/VERSION"
+      sa_cleanup
+      [ "$rc2e1b" = "0" ] || { echo "FAIL 4n-2e(1b): expected rc=0, got $rc2e1b" >&2; exit 1; }
+      wait_file_eq "$T23E/case1b/data/run/update.exit.10255" "0" 120 0.05
+      grep -q '^stand-down-ok$' "$T23E/case1b/data/run/update.log" || { echo "FAIL 4n-2e(1b): expected stand-down-ok" >&2; cat "$T23E/case1b/data/run/update.log" >&2; exit 1; }
+      [ "$(cat "$T23E/case1b/data/run/update.step")" = "superseded" ]
+      [ "$(cat "$T23E/case1b/data/app/VERSION")" = "0.9.999" ]
+      sa_assert_clean "$T23E/case1b/data"
 
       # 4n-2e (2): update.started present but fallback record missing -> abi=2->4 refuses BEFORE swap with exit 75.
       # Use handoff-wait-ms=3000 so synthetic pass-1 timeout (3500ms; real abi=2 is +180000ms) exceeds the 2000ms Step 8.5 wait.
@@ -2195,7 +2303,37 @@ EOF
       grep -q 'relaying to staged updater' "$T23E/case2/data/run/update.log"
       grep -q 'pending fallback record missing before swap' "$T23E/case2/data/run/update.log"
       sa_assert_clean "$T23E/case2/data"
-      echo "E2E 4n-2e PASS: abi=2->abi=4 detached self-heal outlives pass-1 timeout and missing fallback blocks swap with exit 75"
+
+      # 4n-2e (3): update.started overwritten by B while Step 8.5 polls -> yield before swap (rc=0, app untouched,
+      # no SIGUSR2, main update.exit preserved, update.exit.1027=0).
+      mkdir -p "$T23E/case3/data/app/station" "$T23E/case3/data/run"
+      make_fake_rescue "$T23E/case3/data"
+      printf '0.1.100\n' > "$T23E/case3/data/app/VERSION"
+      cp "$OLD2_BIN" "$T23E/case3/data/app/station/stillfail-updater"
+      cp "$OLD2_BIN" "$T23E/case3/data/run/stillfail-apply"
+      printf '{"run":"1027","at":1027}\n' > "$T23E/case3/data/run/update.started"
+      printf '77\n' > "$T23E/case3/data/run/update.exit"
+      start_fake_launcher "$T23E/case3/launcher.c" "$T23E/case3/data" "$T23E/case3/data/run" 2420 "ok" "$T23E/case3/sig"
+      ( sleep 0.2; printf '{"run":"9999","at":9999}\n' > "$T23E/case3/data/run/update.started" ) &
+      SUP_PID=$!
+      set +e
+      "$T23E/case3/data/run/stillfail-apply" station-apply \
+        --data "$T23E/case3/data" --app "$T23E/case3/data/app" \
+        --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" \
+        --channel stable --run 1027 --handoff-wait-ms 3000 --poll-ms 25 \
+        --log "$T23E/case3/data/run/update.log" --write-exit
+      rc2e3=$?
+      set -e
+      wait "$SUP_PID" 2>/dev/null || true
+      sa_cleanup
+      [ "$rc2e3" = "0" ] || { echo "FAIL 4n-2e(3): expected rc=0, got $rc2e3" >&2; cat "$T23E/case3/data/run/update.log" >&2 || true; exit 1; }
+      [ "$(cat "$T23E/case3/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2e(3): app was swapped after supersede" >&2; exit 1; }
+      [ ! -e "$T23E/case3/sig" ] || { echo "FAIL 4n-2e(3): SIGUSR2 sent after supersede" >&2; exit 1; }
+      [ "$(cat "$T23E/case3/data/run/update.exit")" = "77" ] || { echo "FAIL 4n-2e(3): main update.exit was overwritten" >&2; exit 1; }
+      [ "$(cat "$T23E/case3/data/run/update.exit.1027")" = "0" ] || { echo "FAIL 4n-2e(3): update.exit.1027 != 0" >&2; exit 1; }
+      grep -q 'superseded while waiting for pending fallback' "$T23E/case3/data/run/update.log" || grep -q 'superseded before swap' "$T23E/case3/data/run/update.log"
+      sa_assert_clean "$T23E/case3/data"
+      echo "E2E 4n-2e PASS: abi=2->abi=4 detached self-heal, post-swap stand_down, missing fallback exit 75, and Step 8.5 supersede yield verified"
 
       # 4n-3: SHA-256 mismatch fail-closed (no extraction, app untouched, handed archive cleaned)
       T24="$sa_work/e2e-sa-sha"

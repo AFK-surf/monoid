@@ -534,8 +534,7 @@ fn Updates::look_follow_with(
   self.follow_at = -1L
   self.native_fallback = None
   clear_pending_fallback(w, self.data, run=self.following_run.unwrap_or(""))
-  let _ = fs_remove(w, dir + "/update.started")
-  let _ = fs_remove(w, dir + "/update.step")
+  clear_update_started_and_step_if_run(w, dir, self.following_run.unwrap_or(""))
   if self.following_run is Some(_) { let _ = fs_remove(w, ended_in) }
   // (once: begun again and refused again, it is a failure like any other)
   if !fallback_failed && code == Some(NEEDS_RIGHTS) && !self.rights_tried {

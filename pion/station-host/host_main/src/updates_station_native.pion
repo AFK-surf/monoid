@@ -167,7 +167,9 @@ fn claim_pending_fallback(w : World, data : String, run : String) -> Option[Pend
       Ok(t) => t
       Err(_) => {
         if is_shared {
-          if !station_sys::rename_excl(claim_path, path) { let _ = fs_remove(w, claim_path) }
+          if !station_sys::rename_excl(claim_path, path) && is_regular_file_nofollow(path) {
+            let _ = fs_remove(w, claim_path)
+          }
         } else {
           let _ = fs_remove(w, claim_path)
         }
@@ -181,7 +183,9 @@ fn claim_pending_fallback(w : World, data : String, run : String) -> Option[Pend
       }
       _ => {
         if is_shared {
-          if !station_sys::rename_excl(claim_path, path) { let _ = fs_remove(w, claim_path) }
+          if !station_sys::rename_excl(claim_path, path) && is_regular_file_nofollow(path) {
+            let _ = fs_remove(w, claim_path)
+          }
         } else {
           let _ = fs_remove(w, claim_path)
         }
@@ -209,6 +213,23 @@ fn clear_update_started_if_run(w : World, started_path : String, run : String) -
   match fs_read(w, started_path) {
     Ok(text) if run != "" && text.contains("\"run\":\"" + run + "\"") => {
       let _ = fs_remove(w, started_path)
+    }
+    _ => ()
+  }
+}
+
+fn clear_update_started_and_step_if_run(w : World, dir : String, run : String) -> Unit {
+  let started_path = dir + "/update.started"
+  let step_path = dir + "/update.step"
+  if run == "" {
+    let _ = fs_remove(w, started_path)
+    let _ = fs_remove(w, step_path)
+    return
+  }
+  match fs_read(w, started_path) {
+    Ok(text) if text.contains("\"run\":\"" + run + "\"") => {
+      let _ = fs_remove(w, started_path)
+      let _ = fs_remove(w, step_path)
     }
     _ => ()
   }
