@@ -517,7 +517,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             }
             match auth_failure {
               Some(msg) => {
-                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+                if fail_kind.length() > 0 { fail_kind[0] = claude_auth_failure_kind(msg) }
                 return Err(msg)
               }
               None => ()
@@ -543,7 +543,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             }
             match auth_failure {
               Some(msg) => {
-                if fail_kind.length() > 0 { fail_kind[0] = if parse_claude::refused(msg) { TurnFailKind::Refused } else { TurnFailKind::Auth } }
+                if fail_kind.length() > 0 { fail_kind[0] = claude_auth_failure_kind(msg) }
                 return Err(msg)
               }
               None => ()
@@ -725,6 +725,15 @@ fn result_failure(frame : base_codec::Json) -> String {
 // Whether `frame` is of a reply, no error in its place.
 fn claude_replies(frame : base_codec::Json, kind : String) -> Bool {
   kind == "stream_event" || (kind == "assistant" && field(frame, "error") == "") || (kind == "result" && !(prop(frame, "is_error") is Bool(true)))
+}
+
+fn claude_auth_failure_kind(msg : String) -> TurnFailKind {
+  match parse_claude::auth_failure_reason(msg) {
+    "refused" => TurnFailKind::Refused
+    "blocked" => TurnFailKind::Blocked
+    "denied" => TurnFailKind::Denied
+    _ => TurnFailKind::Auth
+  }
 }
 
 fn claude_handle_control_and_result(

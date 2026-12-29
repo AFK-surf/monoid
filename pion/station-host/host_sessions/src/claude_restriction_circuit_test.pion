@@ -116,7 +116,6 @@ test "claude_restriction_circuit: failover_recheck, share_status_host, and failo
   store.close()
   rl_rm_tree(dir)
 }
-
 test "claude_restriction_circuit: non-restricted 403 Refused/Denied/Blocked trips circuit breaker without permanent block" (w : World) {
   station_sys::set_world(w)
   let (db, owner, cfg) = cb_station("refused-403")
@@ -439,6 +438,164 @@ test "claude_restriction_circuit: twin profiles excluded on restriction, passive
   debug_assert(auth_recheck_decision(db, done_host, false, profile_missing=true) == Some(("cc-b", false, false)), "stale HostSaid with missing profile settles all")
   debug_assert(auth_recheck_decision(db, done_host, true) == Some(("cc-b", true, false)), "accepted ok HostSaid wakes")
 
+  unwire_failover_profile_hooks(owner, door)
+  store.close()
+  rl_rm_tree(dir)
+}
+
+test "claude_restriction_circuit: api_retry 403 kind, API completion 403/open-error Poke stop, multi-hop twin exclusion, and same-gen out-of-order HostSaid" (w : World) {
+  station_sys::set_world(w)
+
+  // 1. P1-1: runner claude_auth_failure_kind routes api_retry 403 Denied/Blocked into circuit_counts_failure.
+  let cf_retry = "403 <html><title>Just a moment...</title>Cloudflare</html>"
+  let bare_retry = "403 Access denied"
+  debug_assert(claude_auth_failure_kind(bare_retry) is TurnFailKind::Denied, "api_retry 403 Access denied -> Denied")
+  debug_assert(claude_auth_failure_kind(cf_retry) is TurnFailKind::Blocked, "api_retry 403 Cloudflare -> Blocked")
+  debug_assert(claude_auth_failure_kind("403 Request not allowed") is TurnFailKind::Refused, "api_retry 403 Request not allowed -> Refused")
+  debug_assert(claude_auth_failure_kind("403 OAuth token scope") is TurnFailKind::Auth, "api_retry 403 OAuth token -> Auth")
+  debug_assert(claude_auth_failure_kind("401 authentication_failed") is TurnFailKind::Auth, "api_retry 401 -> Auth")
+  debug_assert(circuit_counts_failure(claude_auth_failure_kind(bare_retry), bare_retry), "api_retry 403 Access denied counts in circuit breaker")
+  debug_assert(circuit_counts_failure(claude_auth_failure_kind(cf_retry), cf_retry), "api_retry 403 Cloudflare counts in circuit breaker")
+
+  // 2. P1-2: complete_http_error preserves 403/restricted as non-retryable and keeps 429/500 retryable;
+  //    non-chosen attempt_elsewhere carrying restricted text stops run_intent_candidates immediately.
+  debug_assert(!complete_http_error(403, "Access denied").retryable, "API completion 403 Access denied not retryable")
+  debug_assert(!complete_http_error(403, "<html>Just a moment Cloudflare</html>").retryable, "API completion 403 Cloudflare not retryable")
+  debug_assert(!complete_http_error(403, PR_A1_ORG_DISABLED).retryable, "API completion restricted not retryable")
+  debug_assert(complete_http_error(429, "rate limit").retryable, "API completion 429 stays retryable")
+  debug_assert(complete_http_error(500, "internal error").retryable, "API completion 500 stays retryable")
+
+  let poke_db = lrm_open_mem()
+  let poke_dir = lrm_tmp_dir("pr-a1-poke-open")
+  let poke_cfg = ij_claude_cfg([("c1", "\"claude-haiku-5-5\""), ("c2", "\"claude-haiku-5-5\"")])
+  let poke_cands = pick_candidates_at(poke_db, poke_dir, poke_cfg, [ij_session_row("s1", "claude", "c1", "")], Some("w1"), 1800000000000L, fn(_, _, _) { true })
+  let tried_open : Array[String] = []
+  let res_open = run_intent_candidates(
+    poke_cands,
+    host_runtime::CancelToken::new(),
+    fn() -> Int64 { 1000L },
+    50000000L,
+    fn(c : Candidate, _u : Int64) -> Result[String, Attempt] {
+      tried_open.push(c.ip.p.id)
+      Err(attempt_elsewhere("open", PR_A1_ORG_DISABLED))
+    },
+    fn(_c : Candidate, _a : Attempt) -> Unit { () },
+  )
+  debug_assert(res_open is Err("failed") && tried_open == ["c1"], "non-chosen open restricted stops immediately: " + tried_open.join(","))
+  poke_db.close()
+  lrm_rm_dir(poke_dir)
+
+  // 3. P1-3: Multi-hop cc-a (restricted) -> cc-b (ordinary 401) must NOT re-select cc-twin (same account_key as cc-a),
+  //    in both auth_failure_outcome and auth_paid_fallback.
+  let dir = rl_temp_dir("pr-a1-multihop")
+  ssr_write_cloud(dir, "st-host", "Host-Station")
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("workspaces", base_codec::json_arr([base_codec::json_str("ws1")])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-a")),
+        ("name", base_codec::json_str("a@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-a")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-twin")),
+        ("name", base_codec::json_str("a-twin@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-twin")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-b")),
+        ("name", base_codec::json_str("b@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-b")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let (door, _pool) = br_make_door(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  wire_failover_profile_hooks(db, owner, door, now_fn=fn() -> Int64 { 30000L })
+
+  let ok_q = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":10}],\"checkedAt\":1000}"
+  let chk_shared = "{\"state\":\"ok\",\"account\":\"acct-shared-1\",\"models\":[\"claude-sonnet-4-6\"],\"checkedAt\":1000}"
+  let chk_other = "{\"state\":\"ok\",\"account\":\"acct-other-2\",\"models\":[\"claude-sonnet-4-6\"],\"checkedAt\":1000}"
+  fo_set_status(db, "cc-a", chk_shared, ok_q)
+  fo_set_status(db, "cc-twin", chk_shared, ok_q)
+  fo_set_status(db, "cc-b", chk_other, ok_q)
+  fo_seed_session(db, "s-hop", "claude", "cc-a", 0, "NULL", "claude-sonnet-4-6")
+
+  // Hop 1: cc-a hits org disabled -> blocked in DB, switches to cc-b (skipping cc-twin).
+  match auth_failure_outcome(None, db, owner, "s-hop", "cc-a", "message", PR_A1_ORG_DISABLED, 30000L, tried=[]) {
+    AuthSwitched(next_id, _, _) => debug_assert(next_id == "cc-b", "hop 1 picked cc-b, got " + next_id)
+    _ => panic("expected hop 1 AuthSwitched to cc-b")
+  }
+  // Hop 2: cc-b hits ordinary 401 -> must NOT pick cc-twin (sibling of restricted cc-a in tried=["cc-a"]).
+  match auth_failure_outcome(None, db, owner, "s-hop", "cc-b", "message", "401 Unauthorized", 31000L, tried=["cc-a"]) {
+    AuthSwitched(next_id, _, _) => panic("hop 2 must NOT switch to restricted twin, got " + next_id)
+    _ => ()
+  }
+  // Also auth_paid_fallback must NOT pick cc-twin when tried=["cc-a", "cc-b"].
+  let paid_picked : Array[String] = []
+  let paid_ok = auth_paid_fallback(
+    None, None, eng, db, owner, "s-hop", r2_make_run("cc-b", "t-hop", ["cc-a"]), ["cc-a", "cc-b"], 32000L,
+    Some(fn(row : Map[String, base_codec::Json], _t : String, _p : String, _tr : Array[String]) -> Result[Unit, String] {
+      paid_picked.push(text_column(row, "profile"))
+      Ok(())
+    }),
+  )
+  debug_assert(!paid_ok && paid_picked.length() == 0, "auth_paid_fallback must not pick restricted twin: " + paid_picked.join(","))
+
+  // 4. P2-5: Same-generation out-of-order HostSaid (overtaken by newer reply) returns accepted=true from done_result,
+  //    while stale-generation HostSaid returns accepted=false.
+  let bor_dir = rl_temp_dir("pr-a1-hostsaid-ooo")
+  let bor_cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("bx")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str("homes/bx")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true)), ("host", base_codec::json_str("H")), ("id", base_codec::json_str("sh-bx"))])),
+    ])])),
+  ])
+  debug_assert(station_sys::write_file_atomic(bor_dir + "/config.json", base_codec::json_stringify(bor_cfg).to_bytes(), mode=384), "write bor config")
+  let (bor_door, bor_pool) = br_make_door(bor_dir)
+  let bor_db = sched_db()
+  let bor_owner = wt_test_owner(bor_dir)
+  let ov = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  debug_assert(bor_door.submit_ask_host_limited("bx", true, None, recheck_prior=Some(1000L)), "enqueue recheck ask")
+  debug_assert(bor_door.submit_ask_host("bx", false, None), "enqueue later routine ask")
+  let jobs = ajq_drain_pool_jobs(bor_pool)
+  debug_assert(jobs.length() == 2, "two AskHost jobs queued")
+  let recheck_tok = jobs[0].ask
+  let later_tok = jobs[1].ask
+  let ok_host = br_ok_status_json("bx", 5000L)
+  // Later routine reply arrives first and updates DB.
+  let (acc_later, _) = bor_door.done_result(w, bor_db, bor_owner, HostSaid(later_tok, "bx", false, ok_host, "", false), ov)
+  debug_assert(acc_later, "later routine HostSaid accepted")
+  // Earlier same-generation recheck HostSaid arrives out-of-order: overtaken by later reply, still same gen -> accepted=true so waiter settles immediately.
+  let (acc_ooo, _) = bor_door.done_result(w, bor_db, bor_owner, HostSaid(recheck_tok, "bx", true, ok_host, "", true), ov)
+  debug_assert(acc_ooo, "same-gen out-of-order recheck HostSaid must return accepted=true")
+  // Different login generation: gen_stale -> accepted=false so stale-gen reply never wakes current-gen waiter.
+  debug_assert(bor_door.submit_ask_host_limited("bx", true, None, recheck_prior=Some(5000L)), "enqueue gen-1 recheck")
+  let gen_jobs = ajq_drain_pool_jobs(bor_pool)
+  let _ = bor_door.tokens.bump_login_generation("bx")
+  let (acc_gen_stale, _) = bor_door.done_result(w, bor_db, bor_owner, HostSaid(gen_jobs[0].ask, "bx", true, ok_host, "", true), ov)
+  debug_assert(!acc_gen_stale, "stale-gen HostSaid must return accepted=false")
+
+  bor_db.close()
+  rl_rm_tree(bor_dir)
   unwire_failover_profile_hooks(owner, door)
   store.close()
   rl_rm_tree(dir)

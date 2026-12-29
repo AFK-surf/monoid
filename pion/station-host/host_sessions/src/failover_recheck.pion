@@ -347,6 +347,27 @@ fn add_restricted_account_siblings(
   }
 }
 
+fn select_tried_with_restricted_siblings(
+  w : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  tried : Array[String],
+  failed_profile~ : String = "",
+  error_msg~ : String = "",
+) -> Array[String] {
+  let out : Array[String] = []
+  for t in tried { out.push(t) }
+  if failed_profile != "" && (station_drivers::provider_account_restricted(error_msg) || stored_is_restricted_blocked(status_of(db, failed_profile).1)) {
+    add_restricted_account_siblings(w, db, owner, failed_profile, out)
+  }
+  for t in tried {
+    if t != "" && t != failed_profile && stored_is_restricted_blocked(status_of(db, t).1) {
+      add_restricted_account_siblings(w, db, owner, t, out)
+    }
+  }
+  out
+}
+
 fn auth_failure_outcome(
   w : Option[World],
   db : sql_db::Db,
@@ -378,11 +399,7 @@ fn auth_failure_outcome(
   for t in tried { all_tried.push(t) }
   if !has_name(all_tried, failed_profile) { all_tried.push(failed_profile) }
   if all_tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return AuthStop }
-  let select_tried : Array[String] = []
-  for t in all_tried { select_tried.push(t) }
-  if station_drivers::provider_account_restricted(error_msg) || stored_is_restricted_blocked(status_of(db, failed_profile).1) {
-    add_restricted_account_siblings(w, db, owner, failed_profile, select_tried)
-  }
+  let select_tried = select_tried_with_restricted_siblings(w, db, owner, all_tried, failed_profile=failed_profile, error_msg=error_msg)
   let listed = parse_session_profiles(row)
   let can_handoff = handoff_auto_eligible(db, owner, row, key, pinned, now_ms)
   let sub_first = can_handoff && !auth_profile_is_billed_api(w, owner.data, failed_profile, runtime)
@@ -790,11 +807,7 @@ fn settle_auth_recheck_failed_switch(
   for t in wt.run.tried { next_tried.push(t) }
   if !has_name(next_tried, wt.run.profile) { next_tried.push(wt.run.profile) }
   if next_tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
-  let select_tried : Array[String] = []
-  for t in next_tried { select_tried.push(t) }
-  if station_drivers::provider_account_restricted(wt.error_msg) || stored_is_restricted_blocked(status_of(db, wt.run.profile).1) {
-    add_restricted_account_siblings(w_opt, db, owner, wt.run.profile, select_tried)
-  }
+  let select_tried = select_tried_with_restricted_siblings(w_opt, db, owner, next_tried, failed_profile=wt.run.profile, error_msg=wt.error_msg)
   let rt = text_column(row, "runtime")
   let model = optional(text_column(row, "model"))
   let ws = optional(text_column(row, "ws"))

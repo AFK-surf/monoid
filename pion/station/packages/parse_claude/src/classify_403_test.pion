@@ -42,3 +42,40 @@ test "parse_claude: classify_result splits 403 into auth, refused, blocked, and 
     "bare 403 is denied",
   )
 }
+
+test "parse_claude: system api_retry 403 frames split into auth, refused, blocked, and denied" {
+  let end = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"\"}"
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"Access denied\"}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"denied\",\"message\":\"403 Access denied\"}"],
+    "403 Access denied api_retry -> denied",
+  )
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"<html><title>Just a moment...</title>Cloudflare</html>\"}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"blocked\",\"message\":\"403 <html><title>Just a moment...</title>Cloudflare</html>\"}"],
+    "403 Cloudflare api_retry -> blocked",
+  )
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"OAuth token does not meet scope requirement\"}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"403 OAuth token does not meet scope requirement\"}"],
+    "403 OAuth token api_retry -> auth",
+  )
+}

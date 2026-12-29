@@ -485,6 +485,20 @@ fn complete_text_body(model : String, instructions : String, input : String, max
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
+fn complete_http_error(status : Int, body : String) -> Attempt {
+  let msg = body.trim()
+  if msg != "" && station_drivers::provider_account_restricted(msg) {
+    return attempt_failed("denied", msg)
+  }
+  if status == 403 {
+    let reason = parse_claude::auth_failure_reason("403 " + msg)
+    if ["refused", "blocked", "denied"].contains(reason) {
+      return attempt_failed(reason, if msg != "" { "403 " + msg } else { "403 Forbidden" })
+    }
+  }
+  attempt_elsewhere("api", "title completion failed")
+}
+
 fn complete_text(w : World, data : String, c : Completion, instructions : String, input : String, max_tokens : Int, deadline_us : Int64, station : host_runtime::CancelToken) -> Result[String,Attempt] {
   let headers : Array[(String,String)] = []
   for h in c.headers {
@@ -502,7 +516,7 @@ fn complete_text(w : World, data : String, c : Completion, instructions : String
     Ok(r) => r
     Err(_) => return Err(if host_runtime::cancelled(station) { attempt_timeout() } else { attempt_elsewhere("api","title completion failed") })
   }
-  if status < 200 || status > 299 { return Err(attempt_elsewhere("api","title completion failed")) }
+  if status < 200 || status > 299 { return Err(complete_http_error(status, text)) }
   let answer = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return Err(attempt_elsewhere("api","title completion missing")) }
   let message = match prop(answer,"choices") { Arr(xs) if xs.length() > 0 => prop(xs[0],"message"); _ => base_codec::json_null() }
   match (prop(message,"content"),prop(message,"tool_calls")) {
