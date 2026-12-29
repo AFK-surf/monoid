@@ -174,6 +174,19 @@ test "search summary: distinguishes moreHits from deadlineTruncated and emits id
   debug_assert(base_codec::json_get(f1, "moreHits") is Some(Bool(true)), "moreHits=true when count > limit")
   debug_assert(base_codec::json_get(f1, "deadlineTruncated") is Some(Bool(false)), "deadlineTruncated=false without timeout")
   debug_assert(base_codec::json_get(f1, "idxEligible") is Some(Bool(true)), "idxEligible=true for file DB message search")
+  let check_trunc_by_kind = fn(doc : base_codec::Json, exp_msg : Bool, exp_job : Bool, exp_mem : Bool, exp_hist : Bool, exp_file : Bool, label : String) -> Unit {
+    match base_codec::json_get(doc, "deadlineTruncatedByKind") {
+      Some(tk) => {
+        debug_assert(base_codec::json_get(tk, "message") is Some(Bool(v)) && v == exp_msg, label + ": message")
+        debug_assert(base_codec::json_get(tk, "job") is Some(Bool(v)) && v == exp_job, label + ": job")
+        debug_assert(base_codec::json_get(tk, "memory") is Some(Bool(v)) && v == exp_mem, label + ": memory")
+        debug_assert(base_codec::json_get(tk, "history") is Some(Bool(v)) && v == exp_hist, label + ": history")
+        debug_assert(base_codec::json_get(tk, "file") is Some(Bool(v)) && v == exp_file, label + ": file")
+      }
+      _ => panic(label + ": deadlineTruncatedByKind missing")
+    }
+  }
+  check_trunc_by_kind(f1, false, false, false, false, false, "pagination")
   match base_codec::json_get(f1, "kindMs") {
     Some(km) => {
       for k in ["message", "chat", "history", "file", "job", "other"] {
@@ -186,7 +199,7 @@ test "search summary: distinguishes moreHits from deadlineTruncated and emits id
     _ => panic("kindMs object missing")
   }
 
-  // 2. Expired deadline on message => deadlineTruncated=true.
+  // 2. Expired deadline on message => deadlineTruncated=true, message=true.
   captured_fields.clear()
   let _ = run_local_search_with(
     db, dir, stop, viewer, "{\"query\":\"manyhit\",\"kinds\":[\"message\"],\"limit\":1}",
@@ -197,8 +210,9 @@ test "search summary: distinguishes moreHits from deadlineTruncated and emits id
   debug_assert(captured_fields.length() == 1, "one summary for deadline test")
   let f2 = base_codec::json_obj(captured_fields[0])
   debug_assert(base_codec::json_get(f2, "deadlineTruncated") is Some(Bool(true)), "deadlineTruncated=true when deadline expired")
+  check_trunc_by_kind(f2, true, false, false, false, false, "message deadline")
 
-  // 3. Expired deadline on history => deadlineTruncated=true.
+  // 3. Expired deadline on history => deadlineTruncated=true, history=true.
   captured_fields.clear()
   let _ = run_local_search_with(
     db, dir, stop, viewer, "{\"query\":\"manyhit\",\"kinds\":[\"history\"],\"limit\":1}",
@@ -209,8 +223,9 @@ test "search summary: distinguishes moreHits from deadlineTruncated and emits id
   debug_assert(captured_fields.length() == 1, "one summary for history deadline test")
   let f3 = base_codec::json_obj(captured_fields[0])
   debug_assert(base_codec::json_get(f3, "deadlineTruncated") is Some(Bool(true)), "deadlineTruncated=true when history deadline expired")
+  check_trunc_by_kind(f3, false, false, false, true, false, "history deadline")
 
-  // 4. Expired deadline on file => deadlineTruncated=true.
+  // 4. Expired deadline on file => deadlineTruncated=true, file=true.
   captured_fields.clear()
   let _ = run_local_search_with(
     db, dir, stop, viewer, "{\"query\":\"manyhit\",\"kinds\":[\"file\"],\"limit\":1}",
@@ -221,6 +236,43 @@ test "search summary: distinguishes moreHits from deadlineTruncated and emits id
   debug_assert(captured_fields.length() == 1, "one summary for file deadline test")
   let f4 = base_codec::json_obj(captured_fields[0])
   debug_assert(base_codec::json_get(f4, "deadlineTruncated") is Some(Bool(true)), "deadlineTruncated=true when file deadline expired")
+  check_trunc_by_kind(f4, false, false, false, false, true, "file deadline")
+
+  // 5. Expired deadline on job => job=true; on memory => memory=true.
+  captured_fields.clear()
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, "{\"query\":\"manyhit\",\"kinds\":[\"job\"],\"limit\":1}",
+    read_none, no_files, fn(_m : String) -> Unit {}, source="tool", log_info=log_info,
+    clock_ms=fn() -> Int64 { 1000L },
+    deadline_ms=Some(999L),
+  )
+  debug_assert(captured_fields.length() == 1, "one summary for job deadline test")
+  check_trunc_by_kind(base_codec::json_obj(captured_fields[0]), false, true, false, false, false, "job deadline")
+
+  captured_fields.clear()
+  let _ = run_local_search_with(
+    db, dir, stop, viewer, "{\"query\":\"manyhit\",\"kinds\":[\"memory\"],\"limit\":1}",
+    read_none, no_files, fn(_m : String) -> Unit {}, source="tool", log_info=log_info,
+    clock_ms=fn() -> Int64 { 1000L },
+    deadline_ms=Some(999L),
+  )
+  debug_assert(captured_fields.length() == 1, "one summary for memory deadline test")
+  check_trunc_by_kind(base_codec::json_obj(captured_fields[0]), false, false, true, false, false, "memory deadline")
+
+  // 6. Expired deadline in file_search_query reports cut=true, hit_visit_cap=false, and zero-PII JSON.
+  let fs_state = FileSearchState::new()
+  let fs_asker = FileSearchAsker::{ workspace: "ws-t", home: true, scopes: ["write"], typist: None, again: false }
+  let (_, fs_st) = file_search_query(fs_state, dir, [], [], false, ["manyhit"], fs_asker, 5, stop, fn() -> Int64 { 1000L }, until_ms=Some(999L))
+  debug_assert(!fs_st.complete && fs_st.cut && !fs_st.hit_visit_cap, "expired file_search_query must set cut=true, hit_visit_cap=false")
+  let fs_json_fields = search_summary_fields("tool", false, "file", ["manyhit"], clock_monotonic_us(), 0L, "miss", false, true, 0, deadline_truncated=true, trunc_kinds=(false, false, false, false, true), file_stats=Some(fs_st))
+  match base_codec::json_get(base_codec::json_obj(fs_json_fields), "fileStats") {
+    Some(Obj(kvs)) => {
+      debug_assert(kvs.length() == 10, "fileStats must have 10 keys")
+      debug_assert(base_codec::json_get(base_codec::json_obj(kvs), "cut") is Some(Bool(true)), "fileStats.cut=true")
+      debug_assert(base_codec::json_get(base_codec::json_obj(kvs), "hitVisitCap") is Some(Bool(false)), "fileStats.hitVisitCap=false")
+    }
+    _ => panic("fileStats missing")
+  }
 
   db.close()
   host_native::release_shell()

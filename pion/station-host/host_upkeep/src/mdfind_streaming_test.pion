@@ -318,8 +318,8 @@ test "file search stats: spotMs and spotDeadlineHit for Linux walk, Spotlight ok
   debug_assert(walk_stats.spot_ms == 0L && !walk_stats.spot_deadline_hit, "Linux walk must report spot_ms=0 and spot_deadline_hit=false")
   let walk_fields = search_summary_fields("member", false, "file", ["spotneedle"], clock_monotonic_us(), 0L, "miss", false, false, 1, file_stats=Some(walk_stats))
   let walk_fs = match shs_field(walk_fields, "fileStats") { Some(v) => v; None => panic("missing fileStats") }
-  match walk_fs { Obj(kvs) => debug_assert(kvs.length() == 8, "walk fileStats must have 8 keys"); _ => panic("walk fileStats not obj") }
-  debug_assert(ms_num_of(walk_fs, "spotMs") == 0L && base_codec::json_get(walk_fs, "spotDeadlineHit") is Some(Bool(false)), "walk fileStats JSON")
+  match walk_fs { Obj(kvs) => debug_assert(kvs.length() == 10, "walk fileStats must have 10 keys"); _ => panic("walk fileStats not obj") }
+  debug_assert(ms_num_of(walk_fs, "spotMs") == 0L && base_codec::json_get(walk_fs, "spotDeadlineHit") is Some(Bool(false)) && base_codec::json_get(walk_fs, "hitVisitCap") is Some(Bool(false)) && base_codec::json_get(walk_fs, "cut") is Some(Bool(false)), "walk fileStats JSON")
 
   // 2) Preflight Spotlight mock ok: spotMs uses spot_only_ms, spotDeadlineHit=false, complete=true
   let ok_state = FileSearchState::new()
@@ -421,7 +421,7 @@ test "file search stats: spotMs and spotDeadlineHit for Linux walk, Spotlight ok
   let to_fs = match shs_field(to_fields, "fileStats") { Some(v) => v; None => panic("missing to fileStats") }
   let to_fs_str = base_codec::json_stringify(to_fs)
   debug_assert(!to_fs_str.contains("spotneedle") && !to_fs_str.contains(home), "timeout fileStats must be zero PII")
-  debug_assert(ms_num_of(to_fs, "spotMs") >= 0L && base_codec::json_get(to_fs, "spotDeadlineHit") is Some(Bool(true)), "timeout fileStats JSON")
+  debug_assert(ms_num_of(to_fs, "spotMs") >= 0L && base_codec::json_get(to_fs, "spotDeadlineHit") is Some(Bool(true)) && base_codec::json_get(to_fs, "hitVisitCap") is Some(Bool(false)), "timeout fileStats JSON")
 
   // 5) Serial file_search_query with Spotlight mock non-timeout incomplete, timeout partial hit, and ok
   let ser_state = FileSearchState::new()
