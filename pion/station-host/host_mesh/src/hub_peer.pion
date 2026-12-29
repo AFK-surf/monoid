@@ -733,6 +733,7 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
       // Fail closed: stop inbox intake until durable recovery succeeds on reconnect.
       return
     }
+    if !self.hub_inbox_drop_gone(seq, now, secs) { return }
     let step = if self.hub.inbox_store.is_active() {
       let key = self.hub_inbox_key(ws, seq, msg_id)
       match self.hub.inbox_store.lookup(key) {

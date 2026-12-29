@@ -1,0 +1,119 @@
+// A message left pending that the Hub no longer has must not hold back the acknowledgement of all after it for good.
+
+import "base_codec"
+import "sql_db"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+let HGN_WS : String = "01HNNNNNNNNNNNNNNNNNNNNNNN"
+
+let HGN_OTHER : String = "01HPPPPPPPPPPPPPPPPPPPPPPP"
+
+let HGN_HUB : String = "hub-gone"
+
+fn hgn_key(st : String, ws : String, seq : Int64, msg_id : String) -> station_store::HubInboxScope {
+  station_store::HubInboxScope::{ hub_id: HGN_HUB, station_id: st, workspace_id: ws, seq, msg_id }
+}
+
+fn hgn_pending(db : sql_db::Db, st : String) -> Array[Int64] {
+  match station_store::hub_inbox_load_pending_seqs(db, HGN_HUB, st) { Ok(seqs) => seqs; Err(e) => panic(e.message) }
+}
+
+/// `seq` comes, is handled and answered. False when it was given to no handler.
+fn hgn_applied(p : Plane, q : PeerQueue, seq : Int64, msg_id : String, secs : Int64) -> Bool {
+  p.hub_peer_frame(hid_event_frame(HGN_WS, seq, msg_id, "p"), secs, secs)
+  match q.try_take() {
+    Some(r) => p.hub_peer_answer(r.token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)), secs)
+    None => false
+  }
+}
+
+test "a pending mailbox message the Hub passed by on its replay no longer holds back what came after it" (w : World) {
+  station_sys::set_world(w)
+  for again in [false, true] {
+    let dir = hid_temp_dir("gone")
+    let db_path = dir + "/stillfail.db"
+    let biz = hid_open_biz_db(db_path)
+    let st = hss_hex_id(61)
+    let (p, q) = hid_make_plane(st, HGN_WS, HGN_HUB, db_path, dir)
+    p.hub_peer_welcome(100L)
+    hid_must(hgn_applied(p, q, 7L, "m7", 100L), "7 handled")
+    for seq in [10L, 11L] {
+      p.hub_peer_frame(hid_event_frame(HGN_WS, seq, "m" + seq.to_string(), "p"), 100L, 100L)
+      let r = match q.try_take() { Some(r) => r; None => panic("not given to a handler") }
+      r.no_room("the station is busy; try again shortly")
+      hid_must(p.hub_peer_answer(r.token, Err("busy"), 100L), "under way")
+    }
+    hid_must(hgn_applied(p, q, 12L, "m12", 100L), "12 handled")
+    hid_must(p.hub.machine.inbox.acked == 7L, "held at 7 while 10 and 11 may come again")
+
+    // The Hub lost 10 and 11 meanwhile: the next connection, of this process or the next, is sent 12 alone.
+    let (p2, q2) = if again {
+      p.hub_disconnect(150L, 150L, "reconnecting")
+      p.hub.handle = Some(1)
+      p.hub.announced = [HGN_WS]
+      p.hub.machine.connectors = true
+      p.hub.machine.connected(160L)
+      p.hub.machine.welcomed = true
+      (p, q)
+    } else {
+      p.hub.inbox_store.close()
+      hid_make_plane(st, HGN_WS, HGN_HUB, db_path, dir)
+    }
+    p2.hub_peer_welcome(200L)
+    let _ = hp_drain_outbox(p2)
+    hid_must(!hgn_applied(p2, q2, 12L, "m12", 200L), "12 not handled twice")
+    hid_must(p2.hub.machine.inbox.acked == 12L, "acknowledged through 12, got " + p2.hub.machine.inbox.acked.to_string())
+    hid_must(hid_max_acked_in_outbox(p2) == 12L, "said to the Hub")
+    hid_must(hgn_pending(biz, st).length() == 0, "nothing left pending")
+
+    // It was never applied: sent again under its msgId, it is handled.
+    hid_must(hid_receipt_outcome(biz, hgn_key(st, HGN_WS, 10L, "m10")) == "", "no receipt of what was not applied")
+    hid_must(hgn_applied(p2, q2, 15L, "m10", 200L), "sent again, handled")
+    hid_must(p2.hub.machine.inbox.acked == 15L, "acknowledged through 15")
+    p2.hub.inbox_store.close()
+    biz.close()
+    hid_cleanup(dir)
+  }
+}
+
+test "a pending mailbox message the Hub may still have stays pending" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("gone-not")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let st = hss_hex_id(62)
+  // 10 and 14 are one message under two seqs; 11 is of a workspace this connection does not name, passed by unsaid.
+  for key in [hgn_key(st, HGN_WS, 10L, "twice"), hgn_key(st, HGN_OTHER, 11L, "other"), hgn_key(st, HGN_WS, 14L, "twice")] {
+    hid_must(station_store::hub_inbox_record_transient_if_unreceipted(biz, key, "busy", 1000L) is Ok(true), "pending")
+  }
+  let (p, q) = hid_make_plane(st, HGN_WS, HGN_HUB, db_path, dir)
+  p.hub_peer_welcome(200L)
+  let _ = hp_drain_outbox(p)
+  hid_must(hgn_applied(p, q, 12L, "m12", 200L), "12 handled")
+  hid_must(hgn_pending(biz, st) == [11L, 14L], "only 10 dropped")
+  hid_must(p.hub.machine.inbox.acked == 0L && hid_max_acked_in_outbox(p) == 0L, "held below 11")
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
+
+test "a pending mailbox message gone from the Hub that cannot be dropped halts the inbox, acknowledging nothing" (w : World) {
+  station_sys::set_world(w)
+  let dir = hid_temp_dir("gone-halt")
+  let db_path = dir + "/stillfail.db"
+  let biz = hid_open_biz_db(db_path)
+  let st = hss_hex_id(63)
+  hid_must(station_store::hub_inbox_record_transient_if_unreceipted(biz, hgn_key(st, HGN_WS, 10L, "m10"), "busy", 1000L) is Ok(true), "pending")
+  let (p, q) = hid_make_plane(st, HGN_WS, HGN_HUB, db_path, dir)
+  p.hub_peer_welcome(200L)
+  let _ = hp_drain_outbox(p)
+  hid_must(biz.exec("CREATE TRIGGER keep BEFORE DELETE ON hub_inbox_pending BEGIN SELECT RAISE(ABORT, 'no'); END;").is_ok(), "deletes refused")
+  hid_must(!hgn_applied(p, q, 12L, "m12", 200L), "12 left to come again")
+  hid_must(p.hub.inbox_store.is_halted() && p.hub.machine.inbox.acked == 0L, "halted, nothing acknowledged")
+  hid_must(hgn_pending(biz, st) == [10L], "10 still pending")
+  p.hub.inbox_store.close()
+  biz.close()
+  hid_cleanup(dir)
+}
