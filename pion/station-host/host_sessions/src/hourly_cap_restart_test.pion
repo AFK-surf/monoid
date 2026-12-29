@@ -53,10 +53,13 @@ fn hcr_waits(db : sql_db::Db, key : String, thread : Int) -> Unit {
   sched_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,thread,profile) VALUES('wait','" + key + "','message',10,20,'completed','waiting',30," + thread.to_string() + ",'p1')").is_ok(), "the wait")
 }
 
-// A person's `text` said to `chat` and not given to it yet.
-fn hcr_says(db : sql_db::Db, text : String) -> Unit {
-  sched_must(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,9,'message','9.1','person','lin@example.com','" + text + "',30); INSERT INTO deliveries(thread,n,session) VALUES(1,9,'chat')").is_ok(), "said: " + text)
+// `text` said to `chat` and not given to it yet, by a person or, `by`, an agent.
+fn hcr_says(db : sql_db::Db, text : String, by~ : String = "person") -> Unit {
+  sched_must(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,9,'message','9.1','" + by + "','lin@example.com','" + text + "',30); INSERT INTO deliveries(thread,n,session) VALUES(1,9,'chat')").is_ok(), "said: " + text)
 }
+
+// Whose words wait at its account's cap: an agent's at the calls of an hour, which a person's go past once.
+fn hcr_who_waits(hourly : Bool) -> String { if hourly { "agent" } else { "person" } }
 
 // Another chat of the account, `b` (thread 2), its context there too: over, waiting before it goes on.
 fn hcr_beside(db : sql_db::Db, dir : String) -> Unit {
@@ -285,6 +288,32 @@ test "hourly cap restart: a pause told on another account is no word of this one
   rate_cap_pause_and_notice(db, after, cfg, "chat", 1L, "p3", "Acct B", "paused", 12, 10, "", HCR_NOW + 1000L)
   sched_must(hcr_told(db) == "Paused,Paused" && after.failover.cap_queue.get("chat") is Some(i) && i.profile_id == "p3", "told of the account it waits for now: " + hcr_told(db))
   engine.close()
+}
+
+test "hourly cap: a person's word that goes past it and is taken back, its turn refused by the store, leaves what goes on by itself to go on, once" (w : World) {
+  station_sys::set_world(w)
+  let pool = cr_pool_new("past-back")
+  for has in ["switched", "cut off", "a wait"] {
+    let at = has + ": "
+    let (dir, engine, db) = cr_pool_use(pool, true)
+    cl_has(db, has)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let owner = cr_start(db, dir, clock, launches)
+      cl_put_off(w, s, engine, db, owner, clock, true, has, at)
+      hcr_says(db, "take this back")
+      cl_none_begins(db)
+      sched_must(deliver_pending(w, s, engine, db, owner).is_err(), at + "refused")
+      cr_takes(db)
+      sched_must(cr_goes_on(db) && has_pending_delivery(db, "chat") && bpr_launched(launched).length() == 0, at + "said: " + cr_stands(db, owner))
+      sched_must(db.exec("UPDATE deliveries SET delivered_at=40").is_ok(), "taken back")
+      clock.advance(CAP_LOOK_MS)
+      cr_rounds(w, s, engine, db, owner, clock, true, false)
+      let went = bpr_launched(launched)
+      sched_must(went.length() == 1 && went[0].contains(cl_words(has)) && cr_stands(db, owner) == "3 turns, 1 told, runs", at + "once: " + cr_stands(db, owner) + ", " + went.join("|"))
+    })
+  }
+  cr_pool_close(pool)
 }
 
 test "hourly cap pause: whoever looks for the turn before passes over it, as over one at the cap of sessions" (w : World) {
