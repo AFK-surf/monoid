@@ -1062,7 +1062,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
         _ => ()
       }
     }
-    borrow_retry_wait_ready(owner, srow, int_column(last, "ended_at"))
+    borrow_retry_wait_ready(owner, key, srow, int_column(last, "ended_at"))
   }
   let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
   let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }

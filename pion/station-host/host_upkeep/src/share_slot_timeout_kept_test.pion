@@ -626,10 +626,8 @@ test "slot withdrawal ordering: 8 concurrent permutations clean disk/stale/kept 
     claim.tell_refused(why)
     s.handle_heard(None, stkt_pop_heard(s))
     let got_why = match slot.try_recv() { Ok(v) => v; Err(_) => None }
-    if why == NOT_SHARED {
-      debug_assert(stkt_is_refused(got_why, "share"), why + ": caller gets structured share refusal")
-    } else if why == NOT_THERE {
-      debug_assert(stkt_is_refused(got_why, "ws"), why + ": caller gets structured ws refusal")
+    if why == NOT_SHARED || why == NOT_THERE {
+      debug_assert(stkt_is_refused(got_why, "none"), why + ": stale-generation caller gets scope=none refusal")
     } else {
       debug_assert(got_why == Some(Err(why)), why + ": caller still gets raw withdrawal refusal")
     }
@@ -692,7 +690,20 @@ test "slotClaim non-withdrawal refusal followed by paired LendUp withdrawal stil
       s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q, token: 1L, wake: 0L })
       let lend = stkt_pop_reply(s.plane)
       if do_timeout {
-        s.slots_due(None, t0 + SLOT_CLAIM_WAIT_MS)
+        let mut due_at = t0 + SLOT_CLAIM_WAIT_MS
+        for ask_tok in s.asks.keys() {
+          match s.asks[ask_tok] {
+            LendUp(_, _, _, _, _, _, _, _, lend_started_at, _) => {
+              due_at = lend_started_at + SLOT_CLAIM_WAIT_MS
+              for c_tok in s.slots.pending_claims.keys() {
+                let claim = s.slots.pending_claims[c_tok]
+                s.slots.pending_claims.set(c_tok, PendingSlotClaim::{ ..claim, deadline: due_at })
+              }
+            }
+            _ => ()
+          }
+        }
+        s.slots_due(None, due_at)
         debug_assert(slot.try_recv() is Ok(Some(Ok(_))), tag + ": slot timed out once")
         debug_assert(match q.try_recv() { Ok(Some(r)) => r.token == 1L && r.result is Ok(_); _ => false }, tag + ": lend timed out once")
       }
@@ -709,9 +720,9 @@ test "slotClaim non-withdrawal refusal followed by paired LendUp withdrawal stil
       if !do_timeout {
         let got_slot = match slot.try_recv() { Ok(v) => v; Err(_) => None }
         if slot_err == NOT_SHARED {
-          debug_assert(stkt_is_refused(got_slot, "share"), tag + ": structured share refusal")
+          debug_assert(stkt_is_refused(got_slot, if slot_first { "share" } else { "none" }), tag + ": structured share refusal")
         } else if slot_err == NOT_THERE {
-          debug_assert(stkt_is_refused(got_slot, "ws"), tag + ": structured ws refusal")
+          debug_assert(stkt_is_refused(got_slot, if slot_first { "ws" } else { "none" }), tag + ": structured ws refusal")
         } else {
           debug_assert(got_slot == Some(Ok("{\"ok\":true,\"fallback\":true}")), tag + ": transient claim falls back")
         }
@@ -994,4 +1005,223 @@ test "release_kept_lends_for_timeout matches ws, lend_gen, and min_ok_tok barrie
     }
     let _ = remove_tree_under_root(station_sys::tmpdir(), root)
   }
+}
+
+test "ordinary cross-workspace stale lend Ok preserves newer token and unclean stale Ok fails closed" (w : World) {
+  station_sys::set_world(w)
+  for early in [false, true] {
+    let (root, home, s) = stkt_setup("r9-order-" + early.to_string(), "agy")
+    let cfg = "{\"profiles\":[{\"id\":\"p1\",\"runtime\":\"agy\",\"home\":\"homes/p1\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"host\":\"st-peer\",\"borrowed\":true,\"workspaces\":[\"w0\",\"w1\"]}}]}"
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes(), mode=384), "cfg")
+    s.rosters = parse_rosters(share_json("{\"current\":true,\"station\":\"st-b\",\"home\":\"w0\",\"workspaces\":[{\"workspace\":\"w0\",\"stations\":[\"st-peer\",\"st-b\"]},{\"workspace\":\"w1\",\"stations\":[\"st-peer\",\"st-b\"]}]}"))
+    let t0 = sh_now(None)
+    stkt_write_agy_token(home, "example-first", t0 + 900000L)
+    let a : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    let b : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    let q1 = host_mesh::ReplyQueue::new(4)
+    let q2 = host_mesh::ReplyQueue::new(4)
+    s.claim_borrowed_slot(t0, "p1", "sa", false, a, ws="w0")
+    let ca = stkt_pop_reply(s.plane)
+    s.borrow_lend(None, "p1", "w0", "", host_mesh::Reply::{ queue: q1, token: 31L, wake: 0L })
+    let t1 = s.next
+    let r1 = stkt_pop_reply(s.plane)
+    ca.tell(Ok(host_mesh::PeerAnswer::of(share_json("{\"ok\":true}"), None)))
+    s.handle_heard(None, stkt_pop_heard(s))
+    debug_assert(a.try_recv() is Ok(Some(Ok(_))), "w0 granted")
+    s.claim_borrowed_slot(t0 + 10L, "p1", "sb", false, b, ws="w1")
+    let cb = stkt_pop_reply(s.plane)
+    s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q2, token: 32L, wake: 0L })
+    let t2 = s.next
+    let r2 = stkt_pop_reply(s.plane)
+    if early {
+      s.slots_due(None, t0 + 10L + SLOT_CLAIM_WAIT_MS)
+      debug_assert(match q2.try_recv() { Ok(Some(r)) => r.result.is_ok(); _ => false }, "w1 got kept")
+    } else {
+      cb.tell(Ok(host_mesh::PeerAnswer::of(share_json("{\"ok\":true}"), None)))
+      s.handle_heard(None, stkt_pop_heard(s))
+    }
+    debug_assert(b.try_recv() is Ok(Some(Ok(_))), "w1 slot answer")
+    debug_assert(t1 < t2 && stkt_already_replied(s, t2) == early && !stkt_already_replied(s, t1), "order setup")
+    r2.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-new", t0 + 7200000L), t0 + 7200000L), None)))
+    s.handle_heard(None, stkt_pop_heard(s))
+    if !early { debug_assert(match q2.try_recv() { Ok(Some(r)) => r.result.is_ok(); _ => false }, "ordinary R2") }
+    r1.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-old", t0 + 2400000L), t0 + 2400000L), None)))
+    s.handle_heard(None, stkt_pop_heard(s))
+    debug_assert(match q1.try_recv() { Ok(Some(r)) => r.result.is_ok(); _ => false }, "ordinary R1 gets Ok")
+    debug_assert(stkt_read_agy_token(home).unwrap_or("").contains("example-new"), "newer R2 token preserved on disk")
+    debug_assert(s.lending.latest_lend_ok_tok.get("sh-1") == Some(t2), "watermark stays R2")
+    debug_assert(q1.try_recv().is_err() && q2.try_recv().is_err(), "single reply per client")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+  // Unclean share + ordinary stale Ok must return not_lent without writing disk.
+  let (ru, hu, su) = stkt_setup("r9-stale-unclean", "agy")
+  let tu = sh_now(None)
+  su.lending.latest_lend_ok_tok.set("sh-1", 50L)
+  su.state.unclean.set("sh-1", true)
+  let qu = host_mesh::ReplyQueue::new(4)
+  su.lent_here(None, "p1", "st-peer", "sh-1", su.lending.gens.get("sh-1").unwrap_or(0), false, host_mesh::Reply::{ queue: qu, token: 40L, wake: 0L }, Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("stale-unclean", tu + 3600000L), tu + 3600000L), None)), false, ask_tok=10L, lend_ws="w1")
+  debug_assert(match qu.try_recv() { Ok(Some(r)) => match r.result { Err(e) => says_not_lent(e); Ok(_) => false }; _ => false }, "unclean stale Ok returns not_lent")
+  debug_assert(stkt_read_agy_token(hu).is_none(), "unclean stale Ok must not write disk")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), ru)
+}
+
+test "min_ok_tok barrier blocks try_kept_lend on transport unreached timeout" (w : World) {
+  station_sys::set_world(w)
+  for shared in [false, true] {
+    let err = if shared { NOT_SHARED } else { NOT_THERE }
+    let (root, home, s) = stkt_setup("r9-unreached-" + shared.to_string(), "agy")
+    let t0 = sh_now(None)
+    stkt_write_agy_token(home, "example-existing", t0 + 1800000L)
+    let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    let q = host_mesh::ReplyQueue::new(4)
+    s.claim_borrowed_slot(t0, "p1", "a", false, ch, ws="w1")
+    let _ = stkt_pop_reply(s.plane)
+    s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q, token: 99L, wake: 0L })
+    let req = stkt_pop_reply(s.plane)
+    let tok = s.next
+    let other : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s.claim_borrowed_slot(t0 + 1L, "p1", "b", false, other, ws="w1")
+    let c2 = stkt_pop_reply(s.plane)
+    c2.tell_refused(err)
+    s.handle_heard(None, stkt_pop_heard(s))
+    debug_assert(stkt_is_refused(match other.try_recv() { Ok(v) => v; Err(_) => None }, if shared { "share" } else { "ws" }) && s.lend_ok_blocked_by_min_tok("sh-1", "w1", tok), "barrier set")
+    s.slots_due(None, t0 + SLOT_CLAIM_WAIT_MS)
+    debug_assert(ch.try_recv() is Ok(Some(Ok(_))) && q.try_recv().is_err(), "3s timeout honors barrier")
+    req.tell_unreached("dial timeout")
+    s.handle_heard(None, stkt_pop_heard(s))
+    debug_assert(match q.try_recv() { Ok(Some(r)) => match r.result { Err(e) => says_not_lent(e); Ok(_) => false }; _ => false }, "unreached must honor min_ok_tok barrier")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+}
+
+test "late transient refusal on superseded lend does not emit BorrowUnavailable" (w : World) {
+  station_sys::set_world(w)
+  for failed in [true, false] {
+    let (root, home, s) = stkt_setup("r9-ev-" + failed.to_string(), "agy")
+    let ev = ShareEventQueue::new()
+    s.lending.events = Some(ev)
+    let t0 = sh_now(None)
+    stkt_write_agy_token(home, "example-existing", t0 + 1800000L)
+    let slot : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    let q = host_mesh::ReplyQueue::new(4)
+    s.claim_borrowed_slot(t0, "p1", "a", false, slot, ws="w1")
+    let _ = stkt_pop_reply(s.plane)
+    s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q, token: 11L, wake: 0L })
+    let r1 = stkt_pop_reply(s.plane)
+    let t1 = s.next
+    s.slots_due(None, t0 + SLOT_CLAIM_WAIT_MS)
+    debug_assert(slot.try_recv() is Ok(Some(Ok(_))) && stkt_already_replied(s, t1), "caller got fallback")
+    debug_assert(match q.try_recv() { Ok(Some(r)) => r.result.is_ok() && r.token == 11L; _ => false }, "caller got kept answer")
+    s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q, token: 12L, wake: 0L })
+    let r2 = stkt_pop_reply(s.plane)
+    r2.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-current", t0 + 7200000L), t0 + 7200000L), None)))
+    s.handle_heard(None, stkt_pop_heard(s))
+    debug_assert(match q.try_recv() { Ok(Some(r)) => r.result.is_ok() && r.token == 12L; _ => false }, "newer request completed")
+    let _ = ev.drain()
+    if failed { r1.tell_refused("the station is busy; try again shortly") } else { r1.tell_unreached("dial timeout") }
+    s.handle_heard(None, stkt_pop_heard(s))
+    debug_assert(q.try_recv().is_err(), "no double answer")
+    let mut saw_unavail = false
+    for e in ev.drain() { if e is BorrowUnavailable(_, _) { saw_unavail = true } }
+    debug_assert(!saw_unavail, "superseded transient failure must not emit BorrowUnavailable")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+  // Real withdrawal still cleans up and marks stale even when superseded by an earlier R2.
+  let (rw, hw, sw) = stkt_setup("r9-ev-withdraw", "agy")
+  let tw = sh_now(None)
+  stkt_write_agy_token(hw, "example-current", tw + 7200000L)
+  let slotw : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  let qw = host_mesh::ReplyQueue::new(4)
+  sw.claim_borrowed_slot(tw, "p1", "a", false, slotw, ws="w1")
+  let _ = stkt_pop_reply(sw.plane)
+  sw.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: qw, token: 21L, wake: 0L })
+  let rw1 = stkt_pop_reply(sw.plane)
+  sw.slots_due(None, tw + SLOT_CLAIM_WAIT_MS)
+  sw.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: qw, token: 22L, wake: 0L })
+  let rw2 = stkt_pop_reply(sw.plane)
+  rw2.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-r2", tw + 7200000L), tw + 7200000L), None)))
+  sw.handle_heard(None, stkt_pop_heard(sw))
+  rw1.tell_refused(HOST_DISABLED)
+  sw.handle_heard(None, stkt_pop_heard(sw))
+  debug_assert(jtrue(base_codec::json_obj(sw.state.borrowed["sh-1"]), "stale") && stkt_read_agy_token(hw).is_none(), "real withdrawal still evicts")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), rw)
+}
+
+test "reopened share ignores previous-generation NOT_SHARED and NOT_THERE without BorrowUnavailable" (w : World) {
+  station_sys::set_world(w)
+  for why in [NOT_SHARED, NOT_THERE] {
+    let (root, home, s) = stkt_setup("r9-gen-" + (if why == NOT_SHARED { "share" } else { "ws" }), "agy")
+    let ev = ShareEventQueue::new()
+    s.lending.events = Some(ev)
+    let now = sh_now(None)
+    let slot : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+    s.claim_borrowed_slot(now, "p1", "s1", false, slot, ws="w1")
+    let claim = stkt_pop_reply(s.plane)
+    s.bump_lend("sh-1")
+    base_codec::json_obj_set(s.state.borrowed["sh-1"], "stale", base_codec::json_bool(false))
+    let q = host_mesh::ReplyQueue::new(4)
+    s.borrow_lend(None, "p1", "w1", "", host_mesh::Reply::{ queue: q, token: 28L, wake: 0L })
+    let fresh = stkt_pop_reply(s.plane)
+    fresh.tell(Ok(host_mesh::PeerAnswer::of(agy_lent(stkt_agy_json("example-current", now + 7200000L), now + 7200000L), None)))
+    s.handle_heard(None, stkt_pop_heard(s))
+    debug_assert(match q.try_recv() { Ok(Some(r)) => r.result.is_ok() && r.token == 28L; _ => false }, "new-gen lend succeeded")
+    let _ = ev.drain()
+    claim.tell_refused(why)
+    s.handle_heard(None, stkt_pop_heard(s))
+    let got_why = match slot.try_recv() { Ok(v) => v; Err(_) => None }
+    debug_assert(stkt_is_refused(got_why, "none"), why + ": stale-gen returns scope=none")
+    let mut saw_unavail = false
+    for e in ev.drain() { if e is BorrowUnavailable(_, _) { saw_unavail = true } }
+    debug_assert(!saw_unavail, why + ": must not emit BorrowUnavailable")
+    debug_assert(stkt_read_agy_token(home).unwrap_or("").contains("example-current"), why + ": new-gen token preserved")
+    let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+  }
+}
+
+test "reopened or invalidated share rejects old slot grant with scope=none and releases orphan" (w : World) {
+  station_sys::set_world(w)
+  // Case 1: bumped lend generation rejects old Ok grant and releases orphan slot.
+  let (root, home, s) = stkt_setup("r9-stale-grant-gen", "agy")
+  let ev = ShareEventQueue::new()
+  s.lending.events = Some(ev)
+  let now = sh_now(None)
+  let slot : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s.claim_borrowed_slot(now, "p1", "s1", false, slot, ws="w1")
+  let claim = stkt_pop_reply(s.plane)
+  s.bump_lend("sh-1")
+  base_codec::json_obj_set(s.state.borrowed["sh-1"], "stale", base_codec::json_bool(false))
+  stkt_write_agy_token(home, "example-current", now + 7200000L)
+  let _ = ev.drain()
+  claim.tell(Ok(host_mesh::PeerAnswer::of(share_json("{\"ok\":true}"), None)))
+  s.handle_heard(None, stkt_pop_heard(s))
+  let got = match slot.try_recv() { Ok(v) => v; Err(_) => None }
+  debug_assert(stkt_is_refused(got, "none"), "stale-gen grant returns scope=none")
+  debug_assert(!s.slots.borrowed_held.contains("s1"), "stale-gen grant must not hold slot")
+  debug_assert(stkt_read_agy_token(home).unwrap_or("").contains("example-current"), "new-gen token preserved")
+  let mut saw_unavail = false
+  for e in ev.drain() { if e is BorrowUnavailable(_, _) { saw_unavail = true } }
+  debug_assert(!saw_unavail, "stale-gen grant must not emit BorrowUnavailable")
+  let rel = stkt_pop_reply(s.plane)
+  let _ = rel
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+
+  // Case 2: min_ok_tok invalidation (e.g. NOT_THERE) blocks older in-flight Ok grant, without cancelling newer pending claim.
+  let (r2, _h2, s2) = stkt_setup("r9-stale-grant-minok", "agy")
+  let t2 = sh_now(None)
+  let sl1 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s2.claim_borrowed_slot(t2, "p1", "s1", false, sl1, ws="w1")
+  let c1 = stkt_pop_reply(s2.plane)
+  s2.invalidate_inflight_lend_ok("sh-1", ws="w1")
+  let sl2 : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+  s2.claim_borrowed_slot(t2, "p1", "s1", false, sl2, ws="w1")
+  let c2 = stkt_pop_reply(s2.plane)
+  c1.tell(Ok(host_mesh::PeerAnswer::of(share_json("{\"ok\":true}"), None)))
+  s2.handle_heard(None, stkt_pop_heard(s2))
+  let g1 = match sl1.try_recv() { Ok(v) => v; Err(_) => None }
+  debug_assert(stkt_is_refused(g1, "none") && !s2.slots.borrowed_held.contains("s1"), "min_ok_tok blocks old grant")
+  c2.tell(Ok(host_mesh::PeerAnswer::of(share_json("{\"ok\":true}"), None)))
+  s2.handle_heard(None, stkt_pop_heard(s2))
+  let g2 = match sl2.try_recv() { Ok(v) => v; Err(_) => None }
+  debug_assert(g2 == Some(Ok("{\"ok\":true}")) && s2.slots.borrowed_held.contains("s1"), "newer claim succeeds undisturbed")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), r2)
 }

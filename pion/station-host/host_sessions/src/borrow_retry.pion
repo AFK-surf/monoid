@@ -45,6 +45,7 @@ fn borrow_release_moved_input(owner : TurnOwner, key : String) -> Bool {
 }
 
 fn borrow_forget(owner : TurnOwner, key : String) -> Unit {
+  let _ = owner.borrow.scheduled_tok.remove(key)
   owner.retries.forget_borrow(key)
 }
 
@@ -81,6 +82,14 @@ fn borrow_clear_error(owner : TurnOwner, k : String) -> Unit {
     let _ = owner.borrow.lent.remove(k)
     let _ = owner.borrow.lent_expiry.remove(k)
     let _ = owner.borrow.lent_at.remove(k)
+    let _ = owner.borrow.lent_tok.remove(k)
+  }
+}
+
+fn borrow_err_stale(owner : TurnOwner, sess_key : String, cache_key : String, cutoff_at : Int64) -> Bool {
+  match (owner.borrow.scheduled_tok.get(sess_key), owner.borrow.lent_tok.get(cache_key)) {
+    (Some(cutoff_tok), Some(tok)) => tok <= cutoff_tok
+    _ => owner.borrow.lent_at.get(cache_key).unwrap_or(0L) <= cutoff_at
   }
 }
 
@@ -92,6 +101,7 @@ fn borrow_schedule_auto_resume(w : Option[World], db : sql_db::Db, owner : TurnO
   let scheduled_at = match w { Some(world) => clock_now_ms(world); None => 0L }
   let item = BorrowRetry::{ key, host, cache, turn, tid, due_mono_ms: now + secs * 1000L, scheduled_at }
   owner.retries.borrow_queue_set(BorrowQueueKind::AutoResume, key, item)
+  owner.borrow.scheduled_tok.set(key, owner.borrow.next)
   true
 }
 
@@ -133,8 +143,12 @@ fn borrow_open_failed(
       let scheduled_at = match w { Some(world) => clock_now_ms(world); None => at }
       let item = BorrowRetry::{ key, host, cache, turn, tid: 0L, due_mono_ms: due, scheduled_at }
       owner.retries.borrow_queue_set(BorrowQueueKind::Redeliver, key, item)
+      owner.borrow.scheduled_tok.set(key, owner.borrow.next)
     }
-    None => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: due, seconds: secs })
+    None => {
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: due, seconds: secs })
+      owner.borrow.scheduled_tok.set(key, owner.borrow.next)
+    }
   }
   true
 }
@@ -174,9 +188,9 @@ fn borrow_due(_w : Option[World], db : sql_db::Db, owner : TurnOwner, queue : Bo
       owner.retries.drop_borrow_resume(key)
       continue
     }
-    if owner.borrow.lent_at.get(item.cache).unwrap_or(0L) <= item.scheduled_at { borrow_clear_error(owner, item.cache) }
+    if borrow_err_stale(owner, key, item.cache, item.scheduled_at) { borrow_clear_error(owner, item.cache) }
     let current = lend_key(text_column(row, "profile"), text_column(row, "ws"))
-    if current != item.cache && owner.borrow.lent_at.get(current).unwrap_or(0L) <= item.scheduled_at { borrow_clear_error(owner, current) }
+    if current != item.cache && borrow_err_stale(owner, key, current, item.scheduled_at) { borrow_clear_error(owner, current) }
     due.push(item)
   }
   due
@@ -223,10 +237,10 @@ fn borrow_host_recovered(w : Option[World], db : sql_db::Db, owner : TurnOwner, 
   }
 }
 
-fn borrow_retry_wait_ready(owner : TurnOwner, row : Map[String, base_codec::Json], ended : Int64) -> Unit {
+fn borrow_retry_wait_ready(owner : TurnOwner, key : String, row : Map[String, base_codec::Json], ended : Int64) -> Unit {
   // A wake can re-enter after its async loan. Consume that fresh answer, even on failure.
   let cache = lend_key(text_column(row, "profile"), text_column(row, "ws"))
-  if owner.borrow.lent_at.get(cache).unwrap_or(0L) <= ended { borrow_clear_error(owner, cache) }
+  if borrow_err_stale(owner, key, cache, ended) { borrow_clear_error(owner, cache) }
 }
 
 // The persisted wait duration identifies the attempt even after a handover.
@@ -243,6 +257,7 @@ fn borrow_wait_taken(owner : TurnOwner, key : String) -> Unit {
 // Starting a retry consumes the timer but preserves its budget until the outcome is known.
 fn disarm_waiting(owner : TurnOwner, key : String) -> Unit {
   owner.unclaim(key)
+  let _ = owner.borrow.scheduled_tok.remove(key)
   let _ = owner.retries.take_asked_now(key)
   let _ = owner.waiting.remove(key)
   let _ = owner.failover.allowance_reset_turns.remove(key)

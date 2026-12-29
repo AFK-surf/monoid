@@ -576,7 +576,12 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
         if !already_replied { to.tell(Err(self.not_lent(w))) }
         return
       }
-      if already_replied && (self.state.unclean.contains(share) || ask_tok < self.lending.latest_lend_ok_tok.get(share).unwrap_or(0L)) { return }
+      let stale_ok = ask_tok > 0L && ask_tok < self.lending.latest_lend_ok_tok.get(share).unwrap_or(0L)
+      if already_replied && (self.state.unclean.contains(share) || stale_ok) { return }
+      if !already_replied && stale_ok && self.state.unclean.contains(share) {
+        to.tell(Err(self.not_lent(w)))
+        return
+      }
       let note_ok = fn() -> Unit {
         let prev = self.lending.latest_lend_ok_tok.get(share).unwrap_or(0L)
         if ask_tok > prev { self.lending.latest_lend_ok_tok.set(share, ask_tok) }
@@ -584,6 +589,10 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
       let got = a.json()
       match (jstr(got,"runtime"),jstr(p,"runtime")) {
         ("codex","codex") => {
+          if stale_ok {
+            if !already_replied { to.tell(Ok(lent_told(got))) }
+            return
+          }
           let tokens = obj_fields(match base_codec::json_parse(base_codec::json_stringify(jget(got,"tokens"))) { Ok(t) => t; Err(_) => base_codec::json_obj([]) })
           base_codec::json_obj_set(tokens,"refresh_token",base_codec::json_str("lent-by-another-station"))
           let auth = base_codec::json_obj([("auth_mode",base_codec::json_str("chatgpt")),("OPENAI_API_KEY",base_codec::json_null()),("tokens",base_codec::json_obj(tokens)),("last_refresh",base_codec::json_str(iso_ms(now)))])
@@ -598,6 +607,10 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
           }
         }
         ("agy","agy") => {
+          if stale_ok {
+            if !already_replied { to.tell(Ok(lent_told(got))) }
+            return
+          }
           note_ok()
           match agy_lent_here(w,home,got) {
             Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
@@ -605,6 +618,10 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
           }
         }
         ("vibe","vibe") => {
+          if stale_ok {
+            if !already_replied { to.tell(Ok(lent_told(got))) }
+            return
+          }
           note_ok()
           match vibe_lent_here(w,home,got) {
             Ok(_) => { if self.state.unclean.contains(share) { let _ = self.state.unclean.remove(share); let _ = self.state.save(w,self.data) }; if !already_replied { to.tell(Ok(lent_told(got))) } }
@@ -616,7 +633,7 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
       }
     }
     Err(e) => {
-      if unreached && !already_replied {
+      if unreached && !already_replied && !self.lend_ok_blocked_by_min_tok(share, lend_ws, ask_tok) {
         match self.try_kept_lend(w,p,id,share,rejected,now,e) {
           Some(ans) => { to.tell(ans); return }
           None => ()
@@ -638,9 +655,10 @@ fn Sharing::lent_here(self : Sharing, w : Option[World], id : String, host : Str
           if !already_replied { to.tell(Err(e)) }
         }
         Refused => {
-          if already_replied && unreached { return }
+          let stale_refusal = ask_tok > 0L && ask_tok < self.lending.latest_lend_ok_tok.get(share).unwrap_or(0L)
+          if already_replied && (unreached || stale_refusal) { return }
           sh_log(w,"share: the host did not lend it: " + id + ": " + e)
-          let msg = if e.contains(HOST_LOGIN_EXPIRED_PREFIX) { e } else if !unreached && not_renewed_there(e) { self.not_renewed_for(w,id) } else if suppress_mark { self.not_lent(w) } else { self.not_lent_for(w,id) }
+          let msg = if e.contains(HOST_LOGIN_EXPIRED_PREFIX) { e } else if stale_refusal { self.not_lent(w) } else if !unreached && not_renewed_there(e) { self.not_renewed_for(w,id) } else if suppress_mark { self.not_lent(w) } else { self.not_lent_for(w,id) }
           if !already_replied { to.tell(Err(msg)) }
         }
       }

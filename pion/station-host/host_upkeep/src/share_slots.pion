@@ -761,17 +761,17 @@ fn Sharing::hold_borrowed_slot(self : Sharing, now : Int64, profile_id : String,
   }
 }
 
-fn Sharing::slot_claim_answered_ok(self : Sharing, now : Int64, tok : Int64, got : base_codec::Json) -> Unit {
+fn Sharing::slot_claim_answered_ok(self : Sharing, now : Int64, tok : Int64, got : base_codec::Json, w~ : Option[World] = None) -> Unit {
   let p = match self.slots.pending_claims.get(tok) {
     Some(x) => { let _ = self.slots.pending_claims.remove(tok); x }
     None => return
   }
-  self.settle_slot_claim(now, p, got)
+  self.settle_slot_claim(w, now, tok, p, got)
   let epoch = jstr(got, "slotEpoch")
   if epoch != "" { self.note_host_slot_epoch(p.host, epoch) }
 }
 
-fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim, got : base_codec::Json) -> Unit {
+fn Sharing::settle_slot_claim(self : Sharing, w : Option[World], now : Int64, tok : Int64, p : PendingSlotClaim, got : base_codec::Json) -> Unit {
   let late = p.replied
   let opened = self.slots.apply_borrowed_snapshot(p.share_id, jget(got, "otherActive"), jget(got, "cap"))
   self.sync_borrowed_view(p.share_id)
@@ -791,12 +791,22 @@ fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim,
     }
     return
   }
+  let stale = self.lending.gens.get(p.share_id).unwrap_or(0) != p.lend_gen || self.lend_ok_blocked_by_min_tok(p.share_id, p.ws, tok)
   let still_held = match self.slots.borrowed_held.get(p.session) {
     // (a place only kept is no turn's: a grant too late for its turn is let go of, the place with it)
     Some(h) => h.share_id == p.share_id && h.kept_until == 0L
     None => false
   }
-  if late && !still_held {
+  if stale && !late {
+    let _ = p.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj([
+      ("ok", base_codec::json_bool(false)),
+      ("refused", base_codec::json_bool(true)),
+      ("scope", base_codec::json_str("none")),
+      ("error", base_codec::json_str(self.not_lent(w))),
+    ]))))
+    self.wake_sessions()
+  }
+  if (late || stale) && !still_held {
     // The host keys releases by share and session. An old grant must not cancel a new claim.
     for token in self.slots.pending_claims.keys() {
       let claim = self.slots.pending_claims[token]
@@ -819,7 +829,7 @@ fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim,
     } else {
       self.ask(p.host, None, req, SlotReleased)
     }
-  } else {
+  } else if !stale {
     self.slots.borrowed_held.set(p.session, HeldSlot::{ host: p.host, as_ws: p.as_ws, share_id: p.share_id, profile_id: p.profile_id, kept_until: 0L })
     if self.slots.next_renew_at < 0L { self.slots.next_renew_at = now + SLOT_RENEW_MS }
     if !late {
@@ -853,7 +863,7 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
     None => ()
   }
   match result {
-    Ok(a) => { self.slot_claim_answered_ok(sh_now(w), tok, a.json()); return }
+    Ok(a) => { self.slot_claim_answered_ok(sh_now(w), tok, a.json(), w=w); return }
     Err(_) => ()
   }
   let p = match self.slots.pending_claims.get(tok) {
@@ -875,28 +885,36 @@ fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, 
       }
     }
     Err(e) if !unreached && e == NOT_SHARED => {
-      let _ = self.checked.remove(p.share_id)
-      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id) }
-      self.pass(w)
+      let stands = self.lend_stands(p.share_id, p.host, p.lend_gen)
+      if stands {
+        let _ = self.checked.remove(p.share_id)
+        self.invalidate_inflight_lend_ok(p.share_id)
+        self.pass(w)
+      }
       if !late {
-        let msg = self.not_lent_for(w, p.profile_id)
+        let msg = if stands { self.not_lent_for(w, p.profile_id) } else { self.not_lent(w) }
+        let refusal_scope = if stands { "share" } else { "none" }
         let _ = p.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj([
           ("ok", base_codec::json_bool(false)),
           ("refused", base_codec::json_bool(true)),
-          ("scope", base_codec::json_str("share")),
+          ("scope", base_codec::json_str(refusal_scope)),
           ("error", base_codec::json_str(msg)),
         ]))))
         self.wake_sessions()
       }
     }
     Err(e) if !unreached && e == NOT_THERE => {
-      if self.lend_stands(p.share_id, p.host, p.lend_gen) { self.invalidate_inflight_lend_ok(p.share_id, ws=p.ws) }
+      let stands = self.lend_stands(p.share_id, p.host, p.lend_gen)
+      if stands {
+        self.invalidate_inflight_lend_ok(p.share_id, ws=p.ws)
+      }
       if !late {
         let msg = self.not_lent(w)
+        let refusal_scope = if stands { "ws" } else { "none" }
         let _ = p.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj([
           ("ok", base_codec::json_bool(false)),
           ("refused", base_codec::json_bool(true)),
-          ("scope", base_codec::json_str("ws")),
+          ("scope", base_codec::json_str(refusal_scope)),
           ("error", base_codec::json_str(msg)),
         ]))))
         self.wake_sessions()

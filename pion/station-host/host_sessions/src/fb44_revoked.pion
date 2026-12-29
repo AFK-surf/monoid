@@ -709,11 +709,13 @@ fn switch_unlent_profile(
   key : String, err : String, tried : Array[String], now_ms : Int64,
 ) -> Option[Map[String, base_codec::Json]] {
   let prof_id = text_column(row, "profile")
-  match owner.failover.on_mark_borrow_unavailable {
-    Some(cb) => cb(prof_id, is_share_not_renewed_error(err))
-    None => ()
+  if !owner.borrow.take_slot_refused_ws(key, prof_id) {
+    match owner.failover.on_mark_borrow_unavailable {
+      Some(cb) => cb(prof_id, is_share_not_renewed_error(err))
+      None => ()
+    }
+    let _ = recheck_profile_state(db, owner, prof_id, false, err, now_ms)
   }
-  let _ = recheck_profile_state(db, owner, prof_id, false, err, now_ms)
   let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
   if pinned || tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return None }
   let rt = text_column(row, "runtime")
