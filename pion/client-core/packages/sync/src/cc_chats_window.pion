@@ -424,25 +424,53 @@ pub fn ClientCore::take_grouped_chats_except(
   Some(grouped_lists(remaining))
 }
 
+/// The workspaces whose collapsed groups `fs` says are non-null, in first-key order (`collapsed_moved` against non-`Obj`).
+fn collapsed_moved_one(fs : Array[(String, base_codec::Json)]) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for f in fs {
+    let (ws, v) = f
+    if seen.contains(ws) { continue }
+    seen.set(ws, true)
+    if !base_codec::json_eq(v, base_codec::Json::Null) { out.push(ws) }
+  }
+  out
+}
+
 /// The workspaces whose collapsed groups `after` says otherwise than `before` (`groupCollapsed` of two prefs).
 fn collapsed_moved(before : base_codec::Json, after : base_codec::Json) -> Array[String] {
   let a = base_codec::json_get(before, "groupCollapsed").unwrap_or(base_codec::Json::Null)
   let b = base_codec::json_get(after, "groupCollapsed").unwrap_or(base_codec::Json::Null)
-  let out : Array[String] = []
-  for m in [a, b] {
-    match m {
-      base_codec::Json::Obj(fs) => {
-        for f in fs {
-          let (ws, _) = f
-          if !out.contains(ws) && !base_codec::json_eq(base_codec::json_get(a, ws).unwrap_or(base_codec::Json::Null), base_codec::json_get(b, ws).unwrap_or(base_codec::Json::Null)) {
-            out.push(ws)
-          }
-        }
+  match (a, b) {
+    (base_codec::Json::Obj(afs), base_codec::Json::Obj(bfs)) => {
+      if afs.length() == 0 { return collapsed_moved_one(bfs) }
+      if bfs.length() == 0 { return collapsed_moved_one(afs) }
+      let out : Array[String] = []
+      let b_map : Map[String, base_codec::Json] = Map::new()
+      for f in bfs {
+        let (ws, v) = f
+        if !b_map.contains(ws) { b_map.set(ws, v) }
       }
-      _ => ()
+      let seen : Map[String, Bool] = Map::new()
+      for f in afs {
+        let (ws, va) = f
+        if seen.contains(ws) { continue }
+        seen.set(ws, true)
+        let vb = b_map.get(ws).unwrap_or(base_codec::Json::Null)
+        if !base_codec::json_eq(va, vb) { out.push(ws) }
+      }
+      for f in bfs {
+        let (ws, vb) = f
+        if seen.contains(ws) { continue }
+        seen.set(ws, true)
+        if !base_codec::json_eq(base_codec::Json::Null, vb) { out.push(ws) }
+      }
+      out
     }
+    (base_codec::Json::Obj(fs), _) => collapsed_moved_one(fs)
+    (_, base_codec::Json::Obj(fs)) => collapsed_moved_one(fs)
+    _ => []
   }
-  out
 }
 
 let INBOX_STATE_PREF : String = "inboxState"
