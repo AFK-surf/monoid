@@ -7,8 +7,9 @@
 // A station from before lets go of the chat itself, by whichever move that came there since. So it is asked till it says that it did, and
 // the chat, which goes on here all the same, goes nowhere till then (`handoff_owed_back`).
 // So it is with a platform's threads that did not go (handoff_keeper.pion says so of theirs), but that the other station has a session
-// of its own of them, which it lets go of by itself in a while: here it is kept that it may have one, and the next move there has
-// it let go of that first (`handoff_let_go_there`).
+// of its own of them, which it lets go of by itself in a while: here it is kept that it may have one, and the next move there, with the
+// chat's files or without, has it let go of that first (`handoff_let_go_there`). A chat that comes there with its files from yet another
+// station finds that let go of as it is shown (`handoff_let_go_beside_coming`).
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
@@ -114,16 +115,16 @@ fn handoff_threads_call_off(owner : TurnOwner, key : String, ws : String, to : S
   Ok(())
 }
 
-/// Has `to` let go of what it may still have of the moves of `job`'s session there that were called off: a word of one of them on its way
-/// yet would begin that there beside the session this one brings. An error: it did not say so.
-fn handoff_let_go_there(job : CrossStationHandoffJob, to : String, ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String]) -> Result[Unit, String] {
-  let dir = handoff_dir(job.data)
+/// Has `to` let go of what it may still have of the moves of sessions `keys` there that were called off, as they go there: a word of one of
+/// those on its way yet would begin that there beside what this move brings. An error: it did not say so.
+fn handoff_let_go_there(data : String, ws : String, keys : Array[String], to : String, ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String]) -> Result[Unit, String] {
+  let dir = handoff_dir(data)
   let names = match station_sys::read_dir_strict(dir) { Ok(Some(ns)) => ns; Ok(None) => []; Err(_) => return Err("what was called off could not be read") }
   for name in names {
     if !name.starts_with("abandoned-") { continue }
     match handoff_record(dir + "/" + name)? {
-      Some(one) if field(one, "session") == job.key && field(one, "to") == to => {
-        let _ = ask_fn(to, handoff_abort_request(job.ws, field(one, "handoffId"), ""))?
+      Some(one) if keys.contains(field(one, "session")) && field(one, "to") == to => {
+        let _ = ask_fn(to, handoff_abort_request(ws, field(one, "handoffId"), ""))?
         let _ = station_sys::unlink(dir + "/" + name)
       }
       _ => ()

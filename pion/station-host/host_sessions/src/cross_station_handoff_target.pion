@@ -321,6 +321,8 @@ fn handoff_handle_prepare(
   if threads.length() == 0 {
     return Err("invalid handoff: threads required")
   }
+  // (its chat came here with its files since that was asked: what is staged now would take what is said to it, and be let go of)
+  if handoff_came_lately(db, field(origin, "session"), now_ms)? { return Err("refused: the chat is here already") }
   let sess = prop(request, "session")
   let described = prop(sess, "described")
   let kind = field(described, "kind")

@@ -1,0 +1,194 @@
+// A chat that comes here with its files has its threads to itself (handoff_staged.pion): what another move staged of them here and did
+// not begin is let go of as it is shown, and nothing of a move from before it came is staged beside it later. What people say there is
+// said to the last session that joined, and would be lost with that one.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+/// Station `st`, of workspace ws-1 alone, with one account that can take a chat.
+fn hbe_station(tag : String, st : String) -> (String, sql_db::Db) {
+  let dir = csh_test_dir("beside-" + tag + "-" + st)
+  let account = "{\"id\":\"prof-1\",\"name\":\"Demo\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"home\":\"" + dir + "/home\",\"model\":\"claude-sonnet-4-6\",\"models\":[\"claude-sonnet-4-6\"],\"enabled\":true,\"share\":{\"id\":\"S-DEMO\"}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"language\":\"en\",\"profiles\":[" + account + "]}").to_bytes()), "config.json")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db, wait_ms=1).is_ok(), "its store")
+  csh_chat_seed_profile_ok(db)
+  (dir, db)
+}
+
+/// What says of itself the connect "feishu-1" that station-host added, kept by `host`.
+fn hbe_described(host : String) -> base_codec::Json {
+  let id = if host == station_mesh::HUB_PEER { "hc-feishu-1" } else { "feishu-1" }
+  base_codec::json_obj([("id", base_codec::json_str(id)), ("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-1")), ("mode", base_codec::json_str("multi-session")), ("name", base_codec::json_str("Demo bot"))])
+}
+
+/// Asks station-b, whose are `db`, `owner` and `dir`, to take the threads `ts` of connect `cid`, kept by `host`, for move `id`: its session there.
+fn hbe_takes(db : sql_db::Db, owner : TurnOwner, dir : String, id : String, cid : String, host : String, ts : String, now_ms : Int64) -> Result[String, String] {
+  let req = chr_prepare_req(id, ts, "", "")
+  let known = base_codec::json_obj([("id", base_codec::json_str(cid)), ("origin", base_codec::json_str("station-host"))])
+  let sess = with_key(with_key(with_key(prop(req, "session"), "knownConnect", known), "connectHost", base_codec::json_str(host)), "described", hbe_described(host))
+  let req = with_key(req, "session", if host == station_mesh::HUB_PEER { with_key(sess, "hubConnectId", base_codec::json_str("hc-feishu-1")) } else { sess })
+  let cloud = base_codec::json_obj([("origin", base_codec::json_str("https://app.example.test")), ("station", base_codec::json_str("station-b")), ("workspace", base_codec::json_str("ws-1"))])
+  match handoff_handle_prepare(None, db, owner, dir, cloud, "station-b", "Station B", "station-a", "ws-1", req, now_ms) { Ok(v) => Ok(field(v, "session")); Err(e) => Err(e) }
+}
+
+fn hbe_begins(db : sql_db::Db, owner : TurnOwner, dir : String, id : String) -> Unit {
+  let req = base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(id))])
+  debug_assert(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", req, 3000L).is_ok(), id + " begins")
+}
+
+/// The chats that station-b has, and the one that was given what was said last.
+fn hbe_has(db : sql_db::Db, half : String) -> String {
+  let all = chr_text(db, "SELECT COALESCE(GROUP_CONCAT(key||CASE WHEN COALESCE(ws,'') LIKE '%:%' THEN ' '||ws ELSE '' END,', '),'none') AS v FROM (SELECT key,ws FROM sessions ORDER BY key)", [])
+  let heard = chr_text(db, "SELECT COALESCE((SELECT GROUP_CONCAT(d.session,'+') FROM entries e JOIN deliveries d ON d.thread=e.thread AND d.n=e.n WHERE e.text='go on'),'nobody') AS v", [])
+  (all + "; said to " + heard).replace(half, "the other")
+}
+
+test "handoff_beside: what is said in the thread of a chat that came with its files is said to it, not to what another move staged there" (w : World) {
+  station_sys::set_world(w)
+  let key = "feishu-1:oc_1:om_1"
+  // (who keeps its connect, and whether that other move began there)
+  for host in ["station-host", station_mesh::HUB_PEER] { for began in [false, true] {
+    let (dir_c, db_c) = hbe_station("c", "station-c")
+    let (dir_b, db_b) = hbe_station("b", "station-b")
+    let connect = "feishu-1@station-host"
+    let hub = host == station_mesh::HUB_PEER
+    debug_assert(remote_connect_learn(dir_c, connect, host, hbe_described(host), wire_id=if hub { "hc-feishu-1" } else { "" }).is_ok(), "its connect")
+    let room = dir_c + "/sessions/feishu-1/oc_1-om_1/workspace"
+    debug_assert(station_sys::mkdir_p(room) && station_sys::write_file_atomic(room + "/notes.txt", "notes\n".to_bytes()), "its files")
+    let j = base_codec::json_str
+    for sql in [
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,ws) VALUES(?1,'" + connect + "','thread','claude','prof-1','claude-sonnet-4-6','" + room + "','tok-c',1000,1000,NULL)",
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) SELECT 1,'feishu:" + connect + "','oc_1','om_1',1000,NULL WHERE ?1!=''",
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,?1,'" + connect + "',1000)",
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) SELECT 1,1,'om_1','message','person','lin@example.com','hello','[]',1001 WHERE ?1!=''",
+    ] { debug_assert(db_c.run(sql, [j(key)]).is_ok(), sql) }
+    // Another move staged its half of that thread here, later than the chat itself joined it there.
+    let owner = wt_test_owner(dir_b)
+    let half = match hbe_takes(db_b, owner, dir_b, "h-half", "feishu-1", host, "om_1", 2000L) { Ok(k) => k; Err(e) => panic("staged: " + e) }
+    if began { hbe_begins(db_b, owner, dir_b, "h-half") }
+    // The chat comes with its files.
+    let packed = match pack_chat_connects_described(dir_c, "station-c", "ws-1", "ws-1", hhp_words(), key, [(connect, "feishu:" + connect)]) { Ok(v) => v; Err(e) => panic(e) }
+    let ins = host_upkeep::HandIns::{
+      data: dir_b, here: "station-b", home: "ws-1", lang: hhp_words(), shown: fn(_ : Array[String], _ : Array[String]) -> Unit {}, hold: fn(_ : String) -> Bool { true }, release: fn(_ : String) -> Unit {},
+      machines: fn() -> Map[String, Bool] { Map::new() }, update_holds: Mutex::new(Map::new()), in_index: Mutex::new(host_upkeep::HandInIndex::new()), stop: host_runtime::CancelToken::new(),
+    }
+    let out = host_upkeep::HandOut::{ data: dir_c, here: "station-c", home: "ws-1", id: "h-files", to: "station-b", to_name: "Station B", ws: "ws-1", keys: [key], lang: hhp_words(), stopped_for: "", no_history: false }
+    let hooks = host_upkeep::HandoverHooks::{ hold: fn(_ : String) -> Bool { true }, release: fn(_ : String) -> Unit {}, release_stopped: fn(_ : String) -> Unit {}, changed: fn(_ : Array[String]) -> Unit {} }
+    let plane = host_mesh::PlaneInbox::new()
+    let res = host_upkeep::hand_over(
+      w,
+      out,
+      hooks,
+      fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+        let mut raw = base_codec::json_stringify(req)
+        if field(req, "method") == "handover.begin" {
+          let asked = host_mesh::PeerRequest::local("ws-1", "station-c", base_codec::json_stringify(with_key(req, "described", base_codec::json_arr(packed))), plane)
+          match hub_handover_in_with(dir_b, "station-b", "ws-1", asked, fn(_ : String) -> Result[base_codec::Json, String] { Ok(base_codec::json_obj([("connects", base_codec::json_arr([]))])) })? {
+            Some((prepared, _, _)) => raw = prepared.request
+            None => return Err("no connect came with it")
+          }
+        }
+        // (as the mover's thread has it done, first; it is shown by the first one of the two)
+        if field(req, "method") == "handover.show" {
+          let has = hbe_has(db_b, half)
+          debug_assert(prop(req, "done") is Bool(true) || has == key + " coming:ws-1, the other; said to nobody", "before: " + has)
+          handoff_let_go_beside_coming(db_b, owner, dir_b)?
+        }
+        ins.answer_from(w, "station-c", "ws-1", raw, bytes, flushing=Some(hhp_noop_flush))
+      },
+      sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+        ins.answer_from(w, "station-c", "ws-1", base_codec::json_stringify(req), None, spool=hhp_spooled(dir_b, f), flushing=Some(hhp_noop_flush))
+      }),
+    )
+    ins.release_all_update_holds()
+    let at = host + (if began { ", began" } else { "" })
+    match res { Ok(_) => (); Err(e) => panic(at + ": it does not come: " + e) }
+    let said = base_codec::json_obj([
+      ("method", j("connect.event")),
+      ("connect", if hub { j("hc-feishu-1@hub") } else { base_codec::json_obj([("id", j("feishu-1")), ("origin", j("station-host"))]) }),
+      ("described", hbe_described(host)),
+      ("event", base_codec::json_obj([("type", j("message")), ("message", base_codec::json_obj([
+        ("channel", j("oc_1")), ("threadTs", j("om_1")), ("ts", j("om_2")), ("user", j("ou_1")), ("userName", j("Lin")), ("text", j("go on")), ("addressed", base_codec::json_bool(true)),
+      ]))])),
+    ])
+    match handle_connect_event_db(db_b, dir_b, "station-b", Some("ws-1"), 5000L, host, "ws-1", said) { Ok(_) => (); Err(e) => panic(at + ": not heard: " + e) }
+    // (one that began there is a chat of its own, and the last that joined)
+    let has = hbe_has(db_b, half)
+    debug_assert(has == key + (if began { ", the other; said to the other" } else { "; said to " + key }), at + ": " + has)
+    for d in [(dir_b, db_b), (dir_c, db_c)] {
+      d.1.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(d.0)
+    }
+  } }
+}
+
+test "handoff_beside: a chat that comes lets go of what is staged in its own threads by its own connect alone, and is shown beside none that stays" (w : World) {
+  station_sys::set_world(w)
+  // (the connect and the thread of what is staged; what more there is to it; whether it goes)
+  for row in [
+    ("feishu-1 om_1", "", "goes"),
+    ("feishu-1 om_1", "nothing comes", "stays"),
+    ("feishu-1 om_1", "it was handed on", "stays"),
+    ("feishu-1 om_1", "began", "stays"),
+    // (many agents are in one thread of still.fail itself)
+    ("feishu-1 om_1", "it is one of a still.fail chat", "stays"),
+    ("feishu-1 om_1", "its record is not read", "not said"),
+    ("feishu-1 om_2", "", "stays"),
+    ("feishu-2 om_1", "", "stays"),
+  ] {
+    let (of, more, want) = row
+    let (dir, db) = hbe_station("own", "station-b")
+    let owner = wt_test_owner(dir)
+    let (cid, ts) = (of.split(" ")[0], of.split(" ")[1])
+    csh_seed_session(db, "s-1", "feishu-1@station-host", "feishu:feishu-1@station-host", "oc_1", "om_1", 0, 1)
+    let ws = match more { "nothing comes" => "ws-1"; "it was handed on" => "handed:ws-1"; _ => "coming:ws-1" }
+    debug_assert(db.run("UPDATE sessions SET ws=?1 WHERE key='s-1'", [base_codec::json_str(ws)]).is_ok(), "how it is here")
+    let half = match hbe_takes(db, owner, dir, "h-half", cid, "station-host", ts, 2000L) { Ok(k) => k; Err(e) => panic("staged: " + e) }
+    if more == "began" { hbe_begins(db, owner, dir, "h-half") }
+    if more == "it is one of a still.fail chat" {
+      let at = handoff_in_path(dir, half)
+      debug_assert(handoff_record(at) is Ok(Some(rec)) && handoff_write_json(at, with_key(rec, "kind", base_codec::json_str("chat"))), "its record")
+    }
+    let read_again = if more == "its record is not read" { Some(hn_unread(handoff_in_path(dir, half))) } else { None }
+    let said = handoff_let_go_beside_coming(db, owner, dir)
+    let has = handoff_ws_of(db, half) is Ok(Some(_))
+    let does = if said.is_err() { if has { "not said" } else { "lost" } } else if has { "stays" } else { "goes" }
+    debug_assert(does == want && handoff_ws_of(db, "s-1") is Ok(Some(_)), of + ", " + more + ": " + does)
+    if let Some(read) = read_again {
+      read()
+      debug_assert(handoff_let_go_beside_coming(db, owner, dir).is_ok() && handoff_ws_of(db, half) is Ok(None), "asked again: it goes")
+    }
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}
+
+test "handoff_beside: nothing of a move that was asked for before its chat came with its files is staged there after that" (w : World) {
+  station_sys::set_world(w)
+  let now = 1000000000L
+  let is_here = "refused: the chat is here already"
+  // (when it came here with its files, "": never, and where that station says it is; what comes of what station-a asks for it)
+  for row in [("", "ws-1", "staged"), ("now", "ws-1", is_here), ("a day ago", "ws-1", is_here), ("before that", "ws-1", "staged"), ("now", "handed:ws-1", "staged")] {
+    let (came, ws, want) = row
+    let (dir, db) = hbe_station("late", "station-b")
+    // (a thread's session is named after its thread at every station: one of that name may be another)
+    csh_seed_session(db, "sess-a", "feishu-1@station-host", "feishu:feishu-1@station-host", "oc_1", "om_1", 0, 1)
+    debug_assert(db.run("UPDATE sessions SET ws=?1", [base_codec::json_str(ws)]).is_ok(), "how it is here")
+    if came != "" {
+      let at = match came { "now" => now; "a day ago" => now - HANDOFF_LATE_MS + 1L; _ => now - HANDOFF_LATE_MS }
+      debug_assert(station_store::hub_handover_peers_ensure(db).is_ok() && db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::hub_handover_record_peer_tx(t, "sess-a", "station-c", at) }).is_ok(), "it came")
+    }
+    let does = match hbe_takes(db, wt_test_owner(dir), dir, "h-late", "feishu-1", "station-host", "om_1", now) { Ok(_) => "staged"; Err(e) => e }
+    debug_assert(does == want, "came " + came + ", " + ws + ": " + does)
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  }
+}

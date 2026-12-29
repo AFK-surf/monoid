@@ -601,7 +601,7 @@ fn execute_cross_station_handoff_with(
     ])
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_req = refused_said(prep_req, job.refused)
-    let prepared = match handoff_let_go_there(job, to_id, ask_fn) { Ok(_) => ask_fn(to_id, prep_req); Err(e) => Err("the station could not be reached: " + e) }
+    let prepared = match handoff_let_go_there(job.data, job.ws, [job.key], to_id, ask_fn) { Ok(_) => ask_fn(to_id, prep_req); Err(e) => Err("the station could not be reached: " + e) }
     let prep_ans = match prepared {
       Ok(v) => v
       Err(e) => {
@@ -622,19 +622,18 @@ fn execute_cross_station_handoff_with(
     if target_session == "" { return called_off("target station returned invalid session key", "", to_id) }
     // Phase 2: Atomic route switch with Fence 2 CAS (`expectedStation: job.here`), once its record says so.
     let routing = record("routing", target_session, target_link)
-    let mut route_err = if handoff_write_json(out_path, routing) { "" } else { not_kept }
+    if !handoff_write_json(out_path, routing) { return called_off(not_kept, "", to_id) }
+    let mut route_err = ""
     for t in job.threads {
-      if route_err != "" { break }
-      match route_fn(t.connect, t.channel, t.thread_ts, to_id, job.here) { Ok(_) => (); Err(e) => route_err = e }
+      match route_fn(t.connect, t.channel, t.thread_ts, to_id, job.here) { Ok(_) => (); Err(e) => { route_err = e; break } }
     }
     if route_err != "" {
-      // (one that is another's still, or was before this, is none of its)
       let conflict = is_route_conflict_error(route_err)
       let routes = HandoffRoutes::{
         read: read_fn.unwrap_or(fn(_ : String, _ : String) -> Result[String, String] { Err("not known") }),
         switch: fn(ch : String, tts : String, station : String, from : String) -> Result[Unit, String] { route_fn(job.connect, ch, tts, station, from) },
       }
-      match handoff_threads_stand(job.here, to_id, threads_json, routes, gone=!conflict) {
+      match handoff_threads_stand(job.here, to_id, threads_json, routes, refused=conflict) {
         There => ()
         Here => return called_off("route switch failed: " + route_err, if conflict { "" } else { "target_unreachable" }, to_id)
         Untold => return fail("route switch failed (pending recovery): " + route_err, true)
@@ -737,7 +736,7 @@ fn try_submit_cross_station_handoff(
     // (one that began here by its threads' routes alone: what is owed of before is its last station's to say still, for a while)
     Some(m) if field(m, "state") == "active" && prop(m, "activatedByOrigin") is Bool(false) => {
       let since = now_ms - handoff_json_i64(m, "beganAt", 0L)
-      if since >= 0L && since < HANDOFF_OWED_MS { return Err("session is already moving") }
+      if since > -HANDOFF_OWED_MS && since < HANDOFF_OWED_MS { return Err("session is already moving") }
     }
     _ => ()
   }
