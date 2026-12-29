@@ -35,6 +35,7 @@ fn wls_me_body(sub : String, wss : Array[(String, String)], invs : Array[(String
 struct WlsHarness {
   rt : effect::Runtime
   sh : shell::Shell
+  sh_box : Array[shell::Shell]
   db : sql::Sql
   fetches : Array[(Int64, String, String)]
   ws_opens : Array[Int64]
@@ -111,7 +112,7 @@ fn WlsHarness::new() -> WlsHarness {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(_) => panic("sql open failed")
   }
-  WlsHarness::{ rt, sh, db, fetches, ws_opens, ws_nexts, ws_sends, ws_closed, given_up }
+  WlsHarness::{ rt, sh, sh_box, db, fetches, ws_opens, ws_nexts, ws_sends, ws_closed, given_up }
 }
 
 fn WlsHarness::advance(self : WlsHarness, ms : Int64) -> Unit {
