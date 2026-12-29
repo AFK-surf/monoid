@@ -151,6 +151,7 @@ fn MarksMemo::preload_cold(
     merged.push(wr)
     if before_workspaces.is_some() { ws_ids.push(wr.id) }
   }
+  // before_workspaces: read-only cache preload hook; must not alter permission predicates or projected data.
   if before_workspaces is Some(f) && ws_ids.length() > 0 { f(ws_ids) }
   let cold : Array[String] = []
   let rows_needed : Map[String, Bool] = Map::new()

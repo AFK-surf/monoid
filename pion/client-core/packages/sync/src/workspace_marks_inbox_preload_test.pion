@@ -25,6 +25,7 @@ fn wmip_ok[T](res : sql::SqlResult[T], what : String) -> T {
 struct WmipLog {
   stmts : Array[String]
   params : Array[String]
+  all_params : Array[String]
   mut fail_many_once : Bool
   mut fail_inbox_many_once : Bool
   mut fail_inbox_ws_always : Bool
@@ -35,6 +36,7 @@ fn WmipLog::new() -> WmipLog {
   WmipLog::{
     stmts: [],
     params: [],
+    all_params: [],
     fail_many_once: false,
     fail_inbox_many_once: false,
     fail_inbox_ws_always: false,
@@ -45,6 +47,7 @@ fn WmipLog::new() -> WmipLog {
 fn WmipLog::clear(self : WmipLog) -> Unit {
   self.stmts.clear()
   self.params.clear()
+  self.all_params.clear()
 }
 
 fn WmipLog::count(self : WmipLog, stmt : String) -> Int {
@@ -59,6 +62,14 @@ fn WmipLog::payloads_of(self : WmipLog, stmt : String) -> Array[String] {
   let out : Array[String] = []
   for i in 0..<self.stmts.length() {
     if self.stmts[i] == stmt { out.push(self.params[i]) }
+  }
+  out
+}
+
+fn WmipLog::all_params_of(self : WmipLog, stmt : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<self.stmts.length() {
+    if self.stmts[i] == stmt { out.push(self.all_params[i]) }
   }
   out
 }
@@ -80,8 +91,11 @@ fn wmip_make_shell(rt : effect::Runtime, sh : sqlite_shell::SqliteShell, log : W
       if op == "sql.all" || op == "sql.run" {
         let (text, ps) = b10k_stmt(args)
         let p0 = if ps.length() > 0 { b10k_param(ps, 0) } else { "" }
+        let parts : Array[String] = []
+        for i in 0..<ps.length() { parts.push(b10k_param(ps, i)) }
         log.stmts.push(text)
         log.params.push(p0)
+        log.all_params.push(parts.join(" | "))
         if op == "sql.all" {
           if log.fail_many_once && text == store::sql_pref_many_workspaces() {
             log.fail_many_once = false
@@ -193,11 +207,46 @@ fn wmip_reset_cold(core : ClientCore, log : WmipLog) -> Unit {
   log.clear()
 }
 
-fn wmip_marks_str(core : ClientCore, summary : Bool) -> String {
-  match core.own_workspace_marks(summary=summary) {
+fn wmip_marks_str(core : ClientCore, summary : Bool, dense~ : Bool = false) -> String {
+  match core.own_workspace_marks(summary=summary, dense=dense) {
     Ok(j) => base_codec::json_stringify(j)
     Err(e) => panic("wmip: own_workspace_marks failed: " + e)
   }
+}
+
+fn wmip_assert_batch_keys(payload : String, expected_ws : Array[String], expected_keys : Array[String], label : String) -> Unit {
+  let doc = mis_parse(payload)
+  let entries = match doc {
+    base_codec::Json::Obj(fs) => fs
+    _ => panic("wmip: " + label + ": payload not object: " + payload)
+  }
+  wmip_must(entries.length() == expected_ws.length(), label + ": expected " + expected_ws.length().to_string() + " workspaces, got " + entries.length().to_string() + " in " + payload)
+  let got_ws : Array[String] = []
+  let mut total_keys = 0
+  for kv in entries {
+    got_ws.push(kv.0)
+    let ks = match kv.1 {
+      base_codec::Json::Arr(xs) => xs
+      _ => panic("wmip: " + label + ": keys not array for " + kv.0)
+    }
+    wmip_must(ks.length() == expected_keys.length(), label + ": ws " + kv.0 + " expected " + expected_keys.length().to_string() + " keys, got " + ks.length().to_string() + " in " + payload)
+    for ek in expected_keys {
+      let mut found = false
+      for k in ks {
+        if k is base_codec::Json::Str(s) && s == ek { found = true }
+      }
+      wmip_must(found, label + ": ws " + kv.0 + " missing key " + ek + " in " + payload)
+    }
+    total_keys += ks.length()
+  }
+  for ew in expected_ws {
+    let mut found = false
+    for gw in got_ws {
+      if gw == ew { found = true }
+    }
+    wmip_must(found, label + ": missing ws " + ew + " in " + payload)
+  }
+  wmip_must(total_keys == expected_ws.length() * expected_keys.length(), label + ": total keys mismatch")
 }
 
 fn wmip_baseline_ro(env : WmipEnv, ws_ids : Array[String], summary : Bool) -> String {
@@ -215,10 +264,10 @@ fn wmip_baseline_ro(env : WmipEnv, ws_ids : Array[String], summary : Bool) -> St
   out
 }
 
-fn wmip_baseline_unpreloaded(env : WmipEnv, core : ClientCore, summary : Bool) -> String {
+fn wmip_baseline_unpreloaded(env : WmipEnv, core : ClientCore, summary : Bool, dense~ : Bool = false) -> String {
   wmip_reset_cold(core, env.log)
   env.log.fail_many_once = true
-  let out = wmip_marks_str(core, summary)
+  let out = wmip_marks_str(core, summary, dense=dense)
   wmip_must(!env.log.fail_many_once, "baseline fail_many_once must trigger")
   wmip_must(env.log.count(store::sql_pref_get()) > 0, "baseline must execute point pref reads")
   wmip_must(env.log.count(store::INBOX_ITEMS_OF_WS) > 0, "baseline must execute point inbox reads")
@@ -245,7 +294,7 @@ fn wmip_assert_warm_zero(log : WmipLog, label : String) -> Unit {
   wmip_must(log.count(store::PREF_MANY_WITH_INBOX) == 0, label + ": warm PREF_MANY_WITH_INBOX != 0")
 }
 
-test "wmip 1+2: cold multi-ws batch preload across summary/inbox_on matrix matches read-only baseline and warm is 0 SQL" {
+test "wmip 1+2: cold multi-ws batch preload across summary/dense/inbox_on matrix matches baselines and warm is 0 SQL" {
   let ws_ids = ["w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9"]
   let env = wmip_open("wmip-matrix", ws_ids)
   for i in 0..<ws_ids.length() {
@@ -270,55 +319,70 @@ test "wmip 1+2: cold multi-ws batch preload across summary/inbox_on matrix match
   let core = wmip_reopen(env, ws_ids)
   wmip_must(core.db.verified_tables.contains(store::INBOX_ITEM_TABLE), "inbox_item verified on reopen")
 
-  for inbox_on in [true, false] {
+  let cases = [(true, true, false), (true, true, true), (true, false, false), (false, true, false), (false, false, false)]
+  for c in cases {
+    let (inbox_on, summary, dense) = c
+    let with_handled = !summary && inbox_on
     let prefs_txt = if inbox_on { "{\"experimental\":{\"inbox\":true}}" } else { "{\"experimental\":{\"inbox\":false}}" }
     imt_ok(core, if inbox_on { 1 } else { 2 }, "prefs.set", prefs_txt)
     wmip_ok(core.db.flush_soon(), "flush prefs")
-    for summary in [true, false] {
-      let tag = "inbox=" + inbox_on.to_string() + ",summary=" + summary.to_string()
-      wmip_reset_cold(core, env.log)
-      let got = wmip_marks_str(core, summary)
-      wmip_assert_no_point_reads(env.log, "cold " + tag)
-      let n_many = env.log.count(store::sql_pref_many_workspaces())
-      let n_inb = env.log.count(store::INBOX_ITEMS_OF_WORKSPACES)
-      wmip_must(n_many == 1, tag + ": expected 1 sql_pref_many_workspaces, got " + n_many.to_string())
-      wmip_must(n_inb == 1, tag + ": expected 1 INBOX_ITEMS_OF_WORKSPACES, got " + n_inb.to_string())
-      let payloads = env.log.payloads_of(store::sql_pref_many_workspaces())
-      wmip_must(payloads.length() == 1, tag + ": expected 1 payload")
-      wmip_must(payloads[0].contains(store::INBOX_FORMER_PREF), tag + ": missing INBOX_FORMER_PREF")
-      if inbox_on {
-        wmip_must(payloads[0].contains(INBOX_HANDLED_PREF), tag + ": missing INBOX_HANDLED_PREF")
-      } else {
-        wmip_must(!payloads[0].contains(INBOX_HANDLED_PREF), tag + ": must not preload INBOX_HANDLED_PREF when inbox_on=false")
-      }
-      if !summary && inbox_on {
-        wmip_must(got.contains("Handled w0") && got.contains("Handled w3") && got.contains("Handled w7"), tag + ": missing handled items")
-      }
-      let pj = mis_parse(got)
-      wmip_must(wmip_int(ch_at(pj, ["workspaces", "w0"]), "alert") == 0, tag + ": w0 failure dismissed")
-      wmip_must(wmip_int(ch_at(pj, ["workspaces", "w1"]), "alert") == 0, tag + ": w1 legacy dismissal applied")
-      wmip_must(wmip_int(ch_at(pj, ["workspaces", "w3"]), "snoozedCount") == 1, tag + ": w3 snoozed active")
-      wmip_must(wmip_int(ch_at(pj, ["workspaces", "w5"]), "alert") == 1, tag + ": w5 failure active")
-      wmip_must(wmip_int(ch_at(pj, ["workspaces", "w6"]), "alert") == 0, tag + ": w6 legacy dismissal applied")
-      // Warm repeat: zero pref/inbox SQL and identical output.
-      env.log.clear()
-      let warm = wmip_marks_str(core, summary)
-      wmip_assert_warm_zero(env.log, "warm " + tag)
-      wmip_must(warm == got, tag + ": warm output mismatch")
-
-      // Byte-for-byte parity vs writable unpreloaded point reads (including `lastSeq`) and vs read-only handle.
-      let unpreloaded = wmip_baseline_unpreloaded(env, core, summary)
-      wmip_must(got == unpreloaded, tag + ": cold preloaded JSON must match unpreloaded writable baseline byte-for-byte")
-      let baseline = wmip_baseline_ro(env, ws_ids, summary)
-      wmip_must(wmip_strip_last_seq(got) == baseline, tag + ": cold vs ro mismatch")
+    let tag = "inbox=" + inbox_on.to_string() + ",summary=" + summary.to_string() + ",dense=" + dense.to_string()
+    wmip_reset_cold(core, env.log)
+    let got = wmip_marks_str(core, summary, dense=dense)
+    wmip_assert_no_point_reads(env.log, "cold " + tag)
+    let n_many = env.log.count(store::sql_pref_many_workspaces())
+    let n_inb = env.log.count(store::INBOX_ITEMS_OF_WORKSPACES)
+    wmip_must(n_many == 1, tag + ": expected 1 sql_pref_many_workspaces, got " + n_many.to_string())
+    wmip_must(n_inb == 1, tag + ": expected 1 INBOX_ITEMS_OF_WORKSPACES, got " + n_inb.to_string())
+    let payloads = env.log.payloads_of(store::sql_pref_many_workspaces())
+    wmip_must(payloads.length() == 1, tag + ": expected 1 payload")
+    let exp_keys = if with_handled { [store::INBOX_FORMER_PREF, INBOX_HANDLED_PREF] } else { [store::INBOX_FORMER_PREF] }
+    wmip_assert_batch_keys(payloads[0], ws_ids, exp_keys, tag)
+    if with_handled {
+      wmip_must(got.contains("Handled w0") && got.contains("Handled w3") && got.contains("Handled w7"), tag + ": missing handled items")
     }
+    let pj = mis_parse(got)
+    wmip_must(wmip_int(ch_at(pj, ["workspaces", "w0"]), "alert") == 0, tag + ": w0 failure dismissed")
+    wmip_must(wmip_int(ch_at(pj, ["workspaces", "w1"]), "alert") == 0, tag + ": w1 legacy dismissal applied")
+    wmip_must(wmip_int(ch_at(pj, ["workspaces", "w3"]), "snoozedCount") == 1, tag + ": w3 snoozed active")
+    wmip_must(wmip_int(ch_at(pj, ["workspaces", "w5"]), "alert") == 1, tag + ": w5 failure active")
+    wmip_must(wmip_int(ch_at(pj, ["workspaces", "w6"]), "alert") == 0, tag + ": w6 legacy dismissal applied")
+    // Warm repeat: zero pref/inbox SQL (including no delayed handled batch) and identical output.
+    env.log.clear()
+    let warm = wmip_marks_str(core, summary, dense=dense)
+    wmip_assert_warm_zero(env.log, "warm " + tag)
+    wmip_must(warm == got, tag + ": warm output mismatch")
+
+    // Byte-for-byte parity vs writable unpreloaded point reads (including `lastSeq`) and vs read-only handle.
+    let unpreloaded = wmip_baseline_unpreloaded(env, core, summary, dense=dense)
+    wmip_must(got == unpreloaded, tag + ": cold preloaded JSON must match unpreloaded writable baseline byte-for-byte")
+    let baseline = wmip_baseline_ro(env, ws_ids, summary)
+    wmip_must(wmip_strip_last_seq(got) == baseline, tag + ": cold vs ro mismatch")
   }
+
+  // Partial cache boundary: pre-warming only INBOX_FORMER_PREF skips INBOX_ITEMS_OF_WORKSPACES for those workspaces,
+  // so existing `preload_workspace_prefs_many` leaves `inbox_item` to fall back to INBOX_ITEMS_OF_WS with identical output.
+  imt_ok(core, 3, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  wmip_ok(core.db.flush_soon(), "flush prefs partial")
+  wmip_reset_cold(core, env.log)
+  let expected_sum = wmip_marks_str(core, true)
+  wmip_reset_cold(core, env.log)
+  let _ = wmip_ok(store::get_workspace_pref(core.db, "w0", store::INBOX_FORMER_PREF), "warm w0 former only")
+  let _ = wmip_ok(store::get_workspace_pref(core.db, "w1", store::INBOX_FORMER_PREF), "warm w1 former only")
+  env.log.clear()
+  let partial_sum = wmip_marks_str(core, true)
+  wmip_must(partial_sum == expected_sum, "partial cache summary must match full preload")
+  wmip_must(env.log.count(store::sql_pref_get()) == 0, "partial cache must not point-read cached INBOX_FORMER_PREF")
+  wmip_must(env.log.count(store::INBOX_ITEMS_OF_WS) == 2, "partial cache falls back to INBOX_ITEMS_OF_WS for w0 and w1, got " + env.log.count(store::INBOX_ITEMS_OF_WS).to_string())
+  let partial_payloads = env.log.payloads_of(store::sql_pref_many_workspaces())
+  wmip_must(partial_payloads.length() == 1, "partial cache expected 1 batch for remaining 8 workspaces")
+  wmip_assert_batch_keys(partial_payloads[0], ["w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9"], [store::INBOX_FORMER_PREF], "partial cache")
   core.stop()
   core.db.close()
   env.sh.dispose()
 }
 
-test "wmip 3: read-only handle, unauthorized/unheld workspaces, and pending staged pref write" {
+test "wmip 3: read-only handle, unauthorized/unheld/empty workspaces, single-group guard, and pending staged pref write" {
   let ws_ids = ["w0", "w1", "w_rev"]
   let env = wmip_open("wmip-auth", ws_ids)
   for ws in ws_ids { wmip_seed_ws(env.core.db, ws, ws + "/s1/cf@5000", false) }
@@ -330,35 +394,46 @@ test "wmip 3: read-only handle, unauthorized/unheld workspaces, and pending stag
   wmip_reset_cold(core, env.log)
   let expected_full = wmip_marks_str(core, false)
 
-  // (a) Read-only handle: no error, no batch preload, no row_cache write, identical output.
+  // (a) Read-only handle: no error, no batch preload, no extra sql_workspace_one lookup, no row_cache write.
   wmip_reset_cold(core, env.log)
   core.db.set_read_only(true)
   let ro_out = wmip_marks_str(core, false)
   wmip_must(env.log.count(store::sql_pref_many_workspaces()) == 0, "ro must skip sql_pref_many_workspaces")
   wmip_must(env.log.count(store::INBOX_ITEMS_OF_WORKSPACES) == 0, "ro must skip INBOX_ITEMS_OF_WORKSPACES")
   wmip_must(env.log.count(store::PREF_MANY_WITH_INBOX) == 0, "ro must skip PREF_MANY_WITH_INBOX")
+  wmip_must(env.log.count(store::sql_pref_many()) == 0, "ro must skip sql_pref_many")
+  let n_ws_one = env.log.count(store::sql_workspace_one())
+  wmip_must(n_ws_one == 1, "ro failsGone with w_ghost must query sql_workspace_one once, got " + n_ws_one.to_string())
   wmip_must(core.db.row_caches.length() == 0, "ro must not write row_cache")
   wmip_must(ro_out == wmip_strip_last_seq(expected_full), "ro vs writable:\nro=" + ro_out + "\nwr=" + expected_full)
   core.db.set_read_only(false)
 
-  // (b) Revoked (`can_read_workspace == false`) and unheld (`progress_who == None`) workspaces excluded from preload.
+  // (b) Revoked (`can_read_workspace == false`) and unheld (`progress_who == None`) workspaces excluded; only authorized set preloaded.
   core.membership.revoked.set("w_rev", true)
   wmip_reset_cold(core, env.log)
   let _ = wmip_marks_str(core, false)
-  for p in env.log.payloads_of(store::sql_pref_many_workspaces()) {
-    wmip_must(!p.contains("w_rev"), "revoked workspace leaked into preload: " + p)
-    wmip_must(!p.contains("w_ghost"), "unheld workspace leaked into preload: " + p)
-  }
+  let auth_payloads = env.log.payloads_of(store::sql_pref_many_workspaces())
+  wmip_must(auth_payloads.length() == 1, "expected 1 authorized preload batch, got " + auth_payloads.length().to_string())
+  wmip_assert_batch_keys(auth_payloads[0], ["w0", "w1"], [store::INBOX_FORMER_PREF, INBOX_HANDLED_PREF], "auth multi")
   for p in env.log.payloads_of(store::INBOX_ITEMS_OF_WORKSPACES) {
-    wmip_must(!p.contains("w_rev"), "revoked workspace leaked into inbox preload: " + p)
-    wmip_must(!p.contains("w_ghost"), "unheld workspace leaked into inbox preload: " + p)
+    wmip_must(!p.contains("w_rev") && !p.contains("w_ghost"), "unauthorized workspace leaked into inbox preload: " + p)
   }
+
+  // Single-group and empty-ID direct guards: w_ghost and "" must never reach sql_pref_many or PREF_MANY_WITH_INBOX.
+  wmip_reset_cold(core, env.log)
+  core.preload_marks_inbox_prefs(["w_ghost"], true)
+  core.preload_marks_inbox_prefs([""], true)
+  wmip_must(env.log.count(store::PREF_MANY_WITH_INBOX) == 0 && env.log.count(store::sql_pref_many()) == 0 && env.log.count(store::sql_pref_many_workspaces()) == 0, "single unheld/empty ws must not query")
+  core.preload_marks_inbox_prefs(["", "w0"], true)
+  let single_params = env.log.all_params_of(store::PREF_MANY_WITH_INBOX)
+  wmip_must(single_params.length() == 1 && single_params[0].contains("w0") && single_params[0].contains(store::INBOX_FORMER_PREF) && single_params[0].contains(INBOX_HANDLED_PREF), "single authorized ws param mismatch: " + single_params.join(";"))
+  wmip_must(env.log.count(store::sql_pref_many()) == 0 && env.log.count(store::sql_pref_many_workspaces()) == 0, "single authorized ws must use PREF_MANY_WITH_INBOX alone")
 
   // Empty account_sub => progress_who(ws) is None for every workspace => zero preload SQL.
   core.membership.account_sub = ""
   wmip_reset_cold(core, env.log)
   let _ = wmip_marks_str(core, false)
-  wmip_must(env.log.count(store::sql_pref_many_workspaces()) == 0 && env.log.count(store::INBOX_ITEMS_OF_WORKSPACES) == 0, "empty sub must not preload")
+  wmip_must(env.log.count(store::sql_pref_many_workspaces()) == 0 && env.log.count(store::INBOX_ITEMS_OF_WORKSPACES) == 0 && env.log.count(store::PREF_MANY_WITH_INBOX) == 0, "empty sub must not preload")
   core.membership.account_sub = "u-alice"
   core.membership.revoked.remove("w_rev")
 
@@ -401,19 +476,28 @@ test "wmip 4: failsGone multi-ws undo preloads in batch without re-querying warm
   wmip_assert_no_point_reads(env.log, "failsGone multi-ws")
   let payloads = env.log.payloads_of(store::sql_pref_many_workspaces())
   wmip_must(payloads.length() == 2, "expected 2 non-overlapping preload batches (undo then remaining), got " + payloads.length().to_string())
-  wmip_must(payloads[0].contains("u0") && payloads[0].contains("u1") && payloads[0].contains("u2") && !payloads[0].contains("u3") && !payloads[0].contains("u4"), "batch 1 should be u0..u2: " + payloads[0])
-  wmip_must(!payloads[1].contains("u0") && !payloads[1].contains("u1") && !payloads[1].contains("u2") && payloads[1].contains("u3") && payloads[1].contains("u4"), "batch 2 should only load cold u3..u4: " + payloads[1])
+  wmip_assert_batch_keys(payloads[0], ["u0", "u1", "u2"], [store::INBOX_FORMER_PREF, INBOX_HANDLED_PREF], "undo batch")
+  wmip_assert_batch_keys(payloads[1], ["u3", "u4"], [store::INBOX_FORMER_PREF, INBOX_HANDLED_PREF], "remaining topology batch")
   let parsed = mis_parse(out)
   wmip_must(wmip_int(ch_at(parsed, ["workspaces", "u0"]), "alert") == 1, "u0 failure restored")
   wmip_must(wmip_int(ch_at(parsed, ["workspaces", "u1"]), "alert") == 1, "u1 failure restored")
   wmip_must(wmip_int(ch_at(parsed, ["workspaces", "u2"]), "alert") == 0, "u2 failure stays dismissed")
 
-  // Empty failsGone arrays must not issue a preload batch (`prefs.set` unions arrays, so override directly).
+  // Summary mode with non-empty failsGone: neither undo batch nor topology batch includes INBOX_HANDLED_PREF.
+  wmip_reset_cold(core, env.log)
+  let _ = wmip_marks_str(core, true)
+  let sum_payloads = env.log.payloads_of(store::sql_pref_many_workspaces())
+  wmip_must(sum_payloads.length() == 2, "summary failsGone expected 2 batches, got " + sum_payloads.length().to_string())
+  wmip_assert_batch_keys(sum_payloads[0], ["u0", "u1", "u2"], [store::INBOX_FORMER_PREF], "summary undo batch")
+  wmip_assert_batch_keys(sum_payloads[1], ["u3", "u4"], [store::INBOX_FORMER_PREF], "summary remaining batch")
+
+  // Empty failsGone arrays must not issue an undo preload batch (`prefs.set` unions arrays, so override directly).
   core.prefs_override = Some(nr_json("{\"experimental\":{\"inbox\":true},\"failsGone\":{\"u0\":[],\"u1\":[],\"u2\":[],\"u3\":[],\"u4\":[]}}"))
   wmip_reset_cold(core, env.log)
   let _ = wmip_marks_str(core, false)
-  let empty_cnt = env.log.count(store::sql_pref_many_workspaces())
-  wmip_must(empty_cnt == 1, "empty failsGone count=" + empty_cnt.to_string() + " payloads=" + env.log.payloads_of(store::sql_pref_many_workspaces()).join("|"))
+  let empty_payloads = env.log.payloads_of(store::sql_pref_many_workspaces())
+  wmip_must(empty_payloads.length() == 1, "empty failsGone count=" + empty_payloads.length().to_string() + " payloads=" + empty_payloads.join("|"))
+  wmip_assert_batch_keys(empty_payloads[0], ws_ids, [store::INBOX_FORMER_PREF, INBOX_HANDLED_PREF], "empty failsGone topology batch")
   core.prefs_override = None
   core.stop()
   core.db.close()
@@ -492,7 +576,7 @@ test "wmip 5: SQL preload error fails open without bad cache, corrupt JSON and i
   env.sh.dispose()
 }
 
-test "wmip 6: inbox_system_items im_first priority and fallback equivalence" {
+test "wmip 6: inbox_system_items im_first priority, non-string skip, and fallback equivalence" {
   let ws_ids = ["w0"]
   let env = wmip_open("wmip-sys", ws_ids)
   let joined : Map[String, Bool] = Map::new()
@@ -503,43 +587,53 @@ test "wmip 6: inbox_system_items im_first priority and fallback equivalence" {
       nr_json("{\"device\":\"\",\"code\":\"333\",\"deviceCode\":\"444\",\"deviceText\":\"\",\"label\":\"LB\",\"name\":\"NM\",\"email\":\"lin@example.com\",\"created_at\":20}"),
       nr_json("{\"code\":\"\",\"deviceCode\":\"555\",\"name\":\"NM\",\"email\":\"lin@example.com\",\"created_at\":30}"),
       nr_json("{\"email\":\"lin@example.com\",\"created_at\":40}"),
+      nr_json("{\"device\":123,\"code\":456,\"deviceCode\":false,\"deviceText\":true,\"label\":99,\"name\":\"NonStrPair\",\"email\":77,\"created_at\":45}"),
     ],
     pending: [
       nr_json("{\"id\":\"pa1\",\"device\":\"d1\",\"deviceText\":\"PDT\",\"label\":\"PLB\",\"name\":\"PNM\",\"email\":\"lin@example.com\",\"deviceCode\":\"999\",\"created_at\":50}"),
       nr_json("{\"id\":\"\",\"device\":\"d2\",\"label\":\"PLB\",\"name\":\"PNM\",\"email\":\"\",\"deviceCode\":\"888\",\"created_at\":60}"),
       nr_json("{\"name\":\"PNM\",\"created_at\":70}"),
       nr_json("{\"created_at\":80}"),
+      nr_json("{\"id\":true,\"device\":42,\"deviceText\":12,\"label\":false,\"name\":\"NonStrPending\",\"email\":11,\"deviceCode\":true,\"created_at\":85}"),
     ],
     asks: [
       nr_json("{\"workspace\":\"w0\",\"vault\":\"v1\",\"vaultName\":\"VN\",\"device\":\"dv1\",\"deviceText\":\"ADT\",\"ownerName\":\"ON\",\"ownerEmail\":\"lin@example.com\",\"at\":9}"),
       nr_json("{\"workspace\":\"w0\",\"vault\":\"v2\",\"vaultName\":\"\",\"device\":\"dv2\",\"ownerName\":\"ON\",\"ownerEmail\":\"lin@example.com\",\"at\":10}"),
       nr_json("{\"workspace\":\"w0\",\"vault\":\"\",\"device\":\"dv3\",\"ownerEmail\":\"lin@example.com\",\"at\":11}"),
+      nr_json("{\"workspace\":\"w0\",\"vault\":\"v4\",\"vaultName\":42,\"device\":\"dv4\",\"deviceText\":false,\"ownerName\":99,\"ownerEmail\":\"lin@example.com\",\"at\":12}"),
     ],
   }
   let items = env.core.inbox_system_items("w0", WMIP_NOW, joined, true, shared=Some(inputs))
-  wmip_must(items.length() == 11, "expected 11 system items, got " + items.length().to_string())
+  wmip_must(items.length() == 14, "expected 14 system items, got " + items.length().to_string())
   let check = fn(idx : Int, src : String, dk : String, title : String, what : String, tid : String, at_ms : String) -> Unit {
     let it = items[idx]
-    wmip_must(im_str(it, "kind") == "wait" && im_str(it, "station") == "" && im_str(it, "stationName") == "", "shape[" + idx.to_string() + "]")
+    wmip_must(im_str(it, "kind") == "wait", "kind[" + idx.to_string() + "]")
+    wmip_must(base_codec::json_get(it, "workspace") is Some(base_codec::Json::Str("w0")), "workspace[" + idx.to_string() + "]")
+    wmip_must(base_codec::json_get(it, "station") is Some(base_codec::Json::Str("")), "station[" + idx.to_string() + "]")
+    wmip_must(base_codec::json_get(it, "stationName") is Some(base_codec::Json::Str("")), "stationName[" + idx.to_string() + "]")
     wmip_must(im_str(it, "source") == src, "source[" + idx.to_string() + "]=" + im_str(it, "source"))
     wmip_must(im_str(it, "dismissKey") == dk, "dk[" + idx.to_string() + "]=" + im_str(it, "dismissKey"))
     wmip_must(im_str(it, "title") == title, "title[" + idx.to_string() + "]=" + im_str(it, "title"))
     wmip_must(im_str(it, "what") == what, "what[" + idx.to_string() + "]=" + im_str(it, "what"))
     let tgt = base_codec::json_get(it, "target").unwrap_or(base_codec::json_null())
     wmip_must(im_str(tgt, "route") == "security" && im_str(tgt, "id") == tid, "target[" + idx.to_string() + "]")
+    wmip_must(base_codec::json_get(tgt, "station").is_none(), "target.station absent[" + idx.to_string() + "]")
     wmip_must(base_codec::json_stringify(base_codec::json_get(it, "at").unwrap_or(base_codec::json_null())) == at_ms, "at[" + idx.to_string() + "]")
   }
   check(0, "lock_pair", "lock_pair:w0:dev1", "DT", "Code 111", "dev1", "10000")
   check(1, "lock_pair", "lock_pair:w0:333", "LB", "Code 333", "333", "20000")
   check(2, "lock_pair", "lock_pair:w0:pair", "NM", "Code 555", "pair", "30000")
   check(3, "lock_pair", "lock_pair:w0:pair", "Device pairing", "lin@example.com", "pair", "40000")
-  check(4, "lock_pending", "lock_pending:w0:pa1", "PDT", "lin@example.com", "pa1", "50000")
-  check(5, "lock_pending", "lock_pending:w0:d2", "PLB", "888", "d2", "60000")
-  check(6, "lock_pending", "lock_pending:w0:pending", "PNM", "", "pending", "70000")
-  check(7, "lock_pending", "lock_pending:w0:pending", "Pending approval", "", "pending", "80000")
-  check(8, "vault_ask", "vault_ask:w0:v1:dv1:9", "VN", "ADT", "v1:dv1", "9000")
-  check(9, "vault_ask", "vault_ask:w0:v2:dv2:10", "v2", "ON", "v2:dv2", "10000")
-  check(10, "vault_ask", "vault_ask:w0::dv3:11", "Vault key request", "lin@example.com", ":dv3", "11000")
+  check(4, "lock_pair", "lock_pair:w0:pair", "NonStrPair", "", "pair", "45000")
+  check(5, "lock_pending", "lock_pending:w0:pa1", "PDT", "lin@example.com", "pa1", "50000")
+  check(6, "lock_pending", "lock_pending:w0:d2", "PLB", "888", "d2", "60000")
+  check(7, "lock_pending", "lock_pending:w0:pending", "PNM", "", "pending", "70000")
+  check(8, "lock_pending", "lock_pending:w0:pending", "Pending approval", "", "pending", "80000")
+  check(9, "lock_pending", "lock_pending:w0:pending", "NonStrPending", "", "pending", "85000")
+  check(10, "vault_ask", "vault_ask:w0:v1:dv1:9", "VN", "ADT", "v1:dv1", "9000")
+  check(11, "vault_ask", "vault_ask:w0:v2:dv2:10", "v2", "ON", "v2:dv2", "10000")
+  check(12, "vault_ask", "vault_ask:w0::dv3:11", "Vault key request", "lin@example.com", ":dv3", "11000")
+  check(13, "vault_ask", "vault_ask:w0:v4:dv4:12", "v4", "lin@example.com", "v4:dv4", "12000")
   env.core.stop()
   env.core.db.close()
   env.sh.dispose()
