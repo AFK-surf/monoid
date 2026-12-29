@@ -49,6 +49,19 @@ fn ClientCore::profiles_overview_of(self : ClientCore, st : String) -> base_code
   }
 }
 
+fn ClientCore::profile_station_meta(
+  self : ClientCore,
+  s : present::StationInfo,
+  listed : Array[base_codec::Json],
+  safe : Option[(Array[String], Array[String])],
+  by_id : Option[Map[String, base_codec::Json]],
+) -> (Bool, Bool, Bool, String) {
+  let row = ws_station_row(by_id, listed, s.id)
+  let unprotected = safe is Some((named, _)) && !present::ch_has(named, s.id)
+  let block = if unprotected { self.choose_safe_mode_block(s.address, Some(row), need_update=false) } else { base_codec::Json::Null }
+  (unprotected, cj_string(block, "reason") == Some("tooOld"), present::cj_true(block, "canProtect"), cj_string(row, "mode").unwrap_or(""))
+}
+
 /// The workspace's stations as its accounts are made of them (`#profilesView`'s input to `workspaceProfiles`): each
 /// this device may read, its overview's profiles as the clients show them (or, given `parts`, the rows its part keeps:
 /// `#profileRowsView`'s), and where safe mode is on and it is not protected, whether it is too old to be and whether
@@ -67,23 +80,17 @@ fn ClientCore::profiles_stations(
     if !self.can_read_station(s.address) {
       continue
     }
-    let row = ws_station_row(by_id, listed, s.id)
-    // (safe mode on and this station not protected: whether it is too old to be, and whether this device protects it)
-    let unprotected = match safe {
-      Some((named, _)) => !present::ch_has(named, s.id)
-      None => false
-    }
-    let block = if unprotected { self.choose_safe_mode_block(s.address, Some(row)) } else { base_codec::Json::Null }
+    let (unprotected, too_old, can_protect, mode) = self.profile_station_meta(s, listed, safe, by_id)
     stations.push(present::ProfilesStation::{
       station: s.address,
       id: s.id,
       name: s.name,
       online: s.online,
       joined: s.joined,
-      mode: cj_string(row, "mode").unwrap_or(""),
+      mode,
       unprotected,
-      too_old: unprotected && cj_string(block, "reason") == Some("tooOld"),
-      can_protect: unprotected && present::cj_true(block, "canProtect"),
+      too_old,
+      can_protect,
       overview: match parts {
         Some(m) => m.get(s.address).unwrap_or(base_codec::Json::Null)
         None => self.profiles_overview_of(s.address)
