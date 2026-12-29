@@ -104,9 +104,24 @@ fn native_floating_schedule() -> Unit {
 }
 
 ///|
+/// Lets go of what is kept of the system's bars once it lays out none of the app's, whatever it did before (an iPhone
+/// Duo as it is opened, until iOS says its hinge): the floating buttons, which its next bars would first put back where
+/// these were, and what was chosen in the bars.
+fn native_bars_gone() -> Unit {
+  floating_bar.v = Option::None
+  native_floating.v = []
+  native_floating_sent.v = Option::None
+  sfbase::nav_tapped.set([])
+}
+
+///|
 fn native_workspace_placed(c : ui::Ctx) -> Unit {
   floating_ctx.v = Some(c)
   floating_scheduled.v = false
+  if !sf::native_able() {
+    native_bars_gone()
+    return
+  }
   guard floating_bar.v is Some(bar) else { return }
   // While a full-window overlay (`bare`) is active, the host hides floating buttons in place. Preserve
   // `native_floating` so closing `bare` immediately re-sends the cached items on `nav_frame` instead of
@@ -541,7 +556,8 @@ pub fn nav_frame(body : () -> Unit) -> Unit {
   for p in handed {
     nav_page_was.set(p.0.id, p.1)
   }
-  match nav_want.v {
+  // (never where the system lays out no tabs of the app's, whatever the frame wants: native_frame)
+  match (if sf::native_able() { nav_want.v } else { Option::None }) {
     Some((src, w, all)) => {
       // at the column's top the card in use's own: the chats' list's filter while it is, the page's actions while it is
       // (the page's actions said native: bar_action; the chats' list's filter stays in its card, the user 2026-10-27)
@@ -581,6 +597,12 @@ pub fn nav_frame(body : () -> Unit) -> Unit {
       nav_untaken.v = sf::native_able()
       sf::native_bars.on.set(false)
       sf::native_bars.side.set(0.0)
+      // (native_frame's too: the wide frame is not built again as the system stops laying out the app's bars)
+      column_short.set(false)
+      sf::native_bars.corners.set(FixedArray::make(4, 0.0))
+      if !sf::native_able() {
+        native_bars_gone()
+      }
     }
   }
 }
@@ -820,8 +842,16 @@ fn tab_kept_key(ws : String, tab : String) -> String {
 ///|
 /// The wide frame's part of this frame where the system has bars of its own (frame.mbt calls it once, as it starts):
 /// what it is handed as the frame ends (nav_frame), the screen's corners the cards follow, what was chosen in the
-/// bars since the last frame done.
+/// bars since the last frame done. Nothing where the system lays out no tabs of the app's, as wide as the window may be
+/// (an iPhone that is no Duo on its side): from iOS 26 on it shows any it is handed, in place of the app's own. There
+/// this puts back what it said of bars there were before, so that nothing built after it goes by them.
 fn native_frame(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace, all : Array[sfbase::Workspace]) -> Unit {
+  if !sf::native_able() {
+    column_short.set(false)
+    sf::native_bars.corners.set(FixedArray::make(4, 0.0))
+    native_bars_gone()
+    return
+  }
   nav_want.v = Some((src, w, all))
   // (read so: this island built again as the bar's places change, the tabs handed anew: rail_nav)
   native_slots(src, w.id) |> ignore
