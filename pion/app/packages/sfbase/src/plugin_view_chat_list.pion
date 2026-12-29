@@ -617,6 +617,45 @@ fn pv_fit_ui_data(
   Ok(out)
 }
 
+fn pv_fields_page_is_reset(fields : Array[(String, proto::Json)]) -> Bool {
+  for f in fields {
+    if f.0 == "page" {
+      match f.1 {
+        proto::Json::Obj(pfs) => {
+          for pf in pfs {
+            if pf.0 == "reset" {
+              return pf.1 is proto::Json::Bool(true)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  false
+}
+
+fn pv_query_clear_cursor(q : proto::Json) -> Option[proto::Json] {
+  match q {
+    proto::Json::Obj(fields) => {
+      let mut had_cursor = false
+      let out : Array[(String, proto::Json)] = []
+      for f in fields {
+        if f.0 == "cursor" {
+          match f.1 {
+            proto::Json::Str(s) if s != "" => had_cursor = true
+            _ => ()
+          }
+        } else {
+          out.push(f)
+        }
+      }
+      if had_cursor { Some(proto::Json::Obj(out)) } else { Option::None }
+    }
+    _ => Option::None
+  }
+}
+
 ///|
 /// Push a dictionary-normalized `chatListPluginData` window to a live `chat_list` plugin view via `OP_UI_DATA` (`0x0204`).
 /// Syncs host-only `hostRows` into `v.authorized_chats` (never serialized to Wasm), deduplicates unchanged snapshots
@@ -657,6 +696,7 @@ pub fn plugin_view_push_data(
     }
   }
   sig_fields.push(("layout", layout))
+  sig_fields.push(("locale", proto::js(signals::untracked(fn() { sf::language() }))))
   if selected != "" {
     sig_fields.push(("selectedChat", proto::js(selected)))
   }
@@ -676,6 +716,15 @@ pub fn plugin_view_push_data(
   let res = pv_run(v, proto::OP_UI_DATA, bounded, 0)
   if res is Ok(_) {
     v.last_data_sig = dedup_sig
+    if pv_fields_page_is_reset(decoded.fields) {
+      match pv_query_clear_cursor(v.data_query) {
+        Some(clean_q) => {
+          v.data_query = clean_q
+          v.data_query_ver.set(v.data_query_ver.untracked() + 1)
+        }
+        Option::None => ()
+      }
+    }
   }
   res
 }
