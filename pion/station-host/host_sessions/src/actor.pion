@@ -1638,6 +1638,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(PruneTurnWaiter(key,wid)) => prune_turn_waiter(owner,key,wid)
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
+              Some(StagedLetGo(ch)) => { let _ = ch.send(handoff_let_go_beside_coming(db,owner,data).is_ok()) }
               Some(Moved(keys,elsewhere)) => {
                 garden_mark_moved_keys(garden_chat, keys)
                 handle_moved_keys(w,s,engine,db,data,owner,remoting,passwords,vault,keys,take_inbound,devices=devices,elsewhere=elsewhere)

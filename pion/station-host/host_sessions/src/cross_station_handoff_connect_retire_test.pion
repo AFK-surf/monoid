@@ -320,13 +320,14 @@ test "cross_station_handoff_connect_retire: a hop back delivers a message an ear
   chr_must(chr_text(db, "SELECT COALESCE(title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)]) == "", "no explicit title made up")
 
   // 3) An explicit name lands as the thread's `title`.
-  let _ = chr_prepare(db, owner, dir, chr_prepare_req("ho-named", "om_named", "Named", "Auto other"), now)
+  let named = chr_prepare(db, owner, dir, chr_prepare_req("ho-named", "om_named", "Named", "Auto other"), now)
   let tid_n = chr_tid(db, "om_named")
   chr_must(chr_text(db, "SELECT COALESCE(title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid_n)]) == "Named", "title kept")
   chr_must(chr_text(db, "SELECT COALESCE(auto_title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid_n)]) == "", "auto_title not set under an explicit title")
 
   // 4) A name a person gave the thread here stands.
   chr_must(db.run("UPDATE threads SET title='Mine', auto_title=NULL WHERE id=?1", [sql_db::int64_to_json(tid_n)]).is_ok(), "own title")
+  chr_activate(db, owner, dir, "ho-named", named, "om_named", "m-named", now + 10L)
   let _ = chr_prepare(db, owner, dir, chr_prepare_req("ho-named-2", "om_named", "Theirs", "Auto theirs"), now + 20L)
   chr_must(chr_tid(db, "om_named") == tid_n, "same thread reused")
   chr_must(chr_text(db, "SELECT COALESCE(title,'') AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(tid_n)]) == "Mine", "own title not overwritten")
