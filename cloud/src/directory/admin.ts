@@ -222,7 +222,7 @@ export class DirectoryAdmin {
       memberships.set(row.sub as string, list);
     }
     const these = scope("sub");
-    const activeSubs = this.#host.activeSubscriptionSubs(subs);
+    const paidPlans = this.#host.activePaidPlans(subs);
     // (one order for the same second: its account's id, as the console's pages order them, directory/admin-pages.ts)
     return this.#db.rows(`SELECT sub, email, name, ${SHOWN_PICTURE} AS picture, created_at, last_seen, admitted, beta, blocked, billing_env FROM users${these.sql} ORDER BY created_at DESC, sub`, ...these.args).map((row) => {
       const sub = row.sub as string;
@@ -231,13 +231,13 @@ export class DirectoryAdmin {
       const admission: Admission | null = admin ? "admin" : (row.admitted as Admission | null) ?? (workspaces.length ? "early" : null);
       // As standard has it, without a query per account.
       const mayCreate = admin || standardOf(row.admitted, workspaces.length > 0);
-      const pro = !admin && !row.beta && activeSubs.has(sub);
+      const paidPlan = !admin && !row.beta ? (paidPlans.get(sub) ?? null) : null;
       return {
         sub, email: row.email as string, name: row.name as string, picture: row.picture as string,
         created_at: row.created_at as number, last_seen: row.last_seen as number | null, admission, workspaces, beta: Boolean(row.beta),
         // creator: no longer keeps the standard plan by itself (#standard); false so the console lets it be taken back.
-        // plan: as accountCaps has it (caps.ts capsOf), the test channel's above pro and standard.
-        may_create: mayCreate, plan: admin ? "admin" : row.beta ? "beta" : pro ? "pro" : mayCreate ? "standard" : "free", creator: false, blocked: Boolean(row.blocked),
+        // plan: as accountCaps has it (caps.ts capsOf), the test channel's above team, pro and standard.
+        may_create: mayCreate, plan: admin ? "admin" : row.beta ? "beta" : paidPlan ?? (mayCreate ? "standard" : "free"), creator: false, blocked: Boolean(row.blocked),
         billing_env: row.billing_env === "test" || row.billing_env === "live" ? (row.billing_env as BillingEnv) : null,
       };
     });
@@ -552,14 +552,14 @@ export class DirectoryAdmin {
     // As workspaceCaps has it, in the same reads.
     const creatorSubs = ids === null ? null : this.#db.rows(`SELECT DISTINCT created_by FROM workspaces w${w.sql}`, ...w.args).map((r) => r.created_by as string);
     const steps = allReferralSteps(this.#db, creatorSubs);
-    const activeSubs = this.#host.activeSubscriptionSubs(creatorSubs);
+    const paidPlans = this.#host.activePaidPlans(creatorSubs);
     const caps = (w: Row) => {
       if (w.org) return workspaceCapsOf(w, null, { max_seats: w.pool_seats as number, max_stations: w.pool_stations as number, max_rigs: w.pool_rigs as number });
       if (w.sub === null) return workspaceCapsOf(w, null);
       const admin = isAdmin(this.#db.env, w.email as string, w.sub as string);
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
-      const pro = !admin && activeSubs.has(w.sub as string);
-      return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0, pro));
+      const paidPlan = !admin ? (paidPlans.get(w.sub as string) ?? null) : null;
+      return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0, paidPlan));
     };
     const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta, u.billing_env,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member,

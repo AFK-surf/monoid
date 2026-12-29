@@ -215,6 +215,7 @@ function workspaceRows(now: number, words: boolean): string {
           WHEN u.sub IS NULL THEN ${Math.min(standard, free)}
           WHEN u.sub IN (SELECT value FROM json_each(?)) THEN ${PLANS.admin.members}
           WHEN COALESCE(u.beta, 0) <> 0 THEN ${PLANS.beta.members}
+          WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.env = COALESCE(u.billing_env, ?) AND bs.plan = 'team' AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.team.members}
           WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.env = COALESCE(u.billing_env, ?) AND bs.plan = 'pro' AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.pro.members}
           WHEN u.admitted IN ('code', 'granted', 'referral') OR (u.admitted IS NULL AND EXISTS (SELECT 1 FROM members mx WHERE mx.sub = u.sub)) THEN ${standard}
           ELSE MIN(${standard}, ${free} + COALESCE(rf.n, 0)) END AS seats
@@ -333,6 +334,7 @@ function workspaceWhere(filter: string, now: number, admins: string, defaultEnv:
     WHEN u.sub IS NULL THEN ${Math.min(standard, free)}
     WHEN u.sub IN (SELECT value FROM json_each(?)) THEN ${PLANS.admin.members}
     WHEN COALESCE(u.beta, 0) <> 0 THEN ${PLANS.beta.members}
+    WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.env = COALESCE(u.billing_env, ?) AND bs.plan = 'team' AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.team.members}
     WHEN EXISTS (SELECT 1 FROM billing_subscriptions bs WHERE bs.sub = u.sub AND bs.env = COALESCE(u.billing_env, ?) AND bs.plan = 'pro' AND bs.status IN ('active', 'trialing', 'past_due')) THEN ${PLANS.pro.members}
     WHEN u.admitted IN ('code', 'granted', 'referral') OR (u.admitted IS NULL AND EXISTS (SELECT 1 FROM members mx WHERE mx.sub = u.sub)) THEN ${standard}
     ELSE MIN(${standard}, ${free} + ${steps}) END)`;
@@ -342,7 +344,7 @@ function workspaceWhere(filter: string, now: number, admins: string, defaultEnv:
     stale: [`EXISTS (${MACHINE}) AND NOT EXISTS (${MACHINE} AND s.last_seen > 0 AND s.last_seen >= ${now - DAYS(7)})`, []],
     outdated: [`EXISTS (${MACHINE} AND s.version IN (SELECT value FROM json_each(?)))`, [older]],
     invited: [`EXISTS (SELECT 1 FROM invitations i WHERE i.workspace = w.id AND i.expires_at > ${now})`, []],
-    full: [`${seats} >= 0 AND (SELECT COUNT(*) FROM members mm WHERE mm.workspace = w.id) >= ${seats}`, [admins, defaultEnv, admins, defaultEnv]],
+    full: [`${seats} >= 0 AND (SELECT COUNT(*) FROM members mm WHERE mm.workspace = w.id) >= ${seats}`, [admins, defaultEnv, defaultEnv, admins, defaultEnv, defaultEnv]],
     hub: ["COALESCE(w.hub_enabled, 0) <> 0", []],
   };
   return where[filter]!;
@@ -625,7 +627,7 @@ export class DirectoryAdminPages {
     const { newest, older } = this.#versions();
     const admins = this.#admins();
     const defaultEnv = defaultBillingEnv(this.#db.env);
-    const page = this.#page(WORKSPACES, workspaceRows(now, splitWhitespace(ask.q).length > 0), [admins, defaultEnv, older], ask,
+    const page = this.#page(WORKSPACES, workspaceRows(now, splitWhitespace(ask.q).length > 0), [admins, defaultEnv, defaultEnv, older], ask,
       (r) => searched(`${r.name as string} ${r.t as string} ${r.csub === null ? " " : `${r.cname as string} ${r.cemail as string}`}${(r.mtext as string | null) ?? ""}${(r.stext as string | null) ?? ""}${(r.rtext as string | null) ?? ""}`),
       (r) => (r.name as string).toLowerCase(),
       (r) => [-((r.created as number) > 0 ? (r.created as number) : 0), r.t as string],

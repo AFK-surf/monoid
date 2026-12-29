@@ -1083,7 +1083,7 @@ type StripeMockSession = {
 type StripeEnvStore = {
   secret_key: string;
   webhook_secret: string;
-  prices: { pro_monthly: string; pro_yearly: string };
+  prices: { pro_monthly: string; pro_yearly: string; team_monthly: string; team_yearly: string };
   customers: Map<string, { id: string; email: string; name: string; metadata: Record<string, string> }>;
   sessions: Map<string, StripeMockSession>;
   subscriptions: Map<string, StripeMockSub>;
@@ -1095,14 +1095,19 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: (
   const defaultEnv = opts.defaultEnv ?? (enabledEnvs.includes("live") ? "live" : "test");
   const stores = new Map<"live" | "test", StripeEnvStore>();
   const configEnvs: Record<string, unknown> = {};
-  const requests: { env: "live" | "test"; method: string; path: string; stripeVersion: string | null }[] = [];
+  const requests: { env: "live" | "test"; method: string; path: string; stripeVersion: string | null; idempotencyKey: string | null }[] = [];
   let failAll = false;
 
   for (const env of enabledEnvs) {
     const store: StripeEnvStore = {
       secret_key: opts.secretKeys?.[env] ?? (env === "live" ? "sk_live_testkey123" : "sk_test_testkey123"),
       webhook_secret: env === "live" ? "whsec_live_secret123" : "whsec_test_secret123",
-      prices: { pro_monthly: `price_${env}_pro_month`, pro_yearly: `price_${env}_pro_year` },
+      prices: {
+        pro_monthly: `price_${env}_pro_month`,
+        pro_yearly: `price_${env}_pro_year`,
+        team_monthly: `price_${env}_team_month`,
+        team_yearly: `price_${env}_team_year`,
+      },
       customers: new Map(),
       sessions: new Map(),
       subscriptions: new Map(),
@@ -1162,7 +1167,13 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: (
     if (!match) return MFResponse.json({ error: { message: "unauthorized" } }, { status: 401 }) as unknown as Response;
     const [env, store] = match;
     const url = new URL(request.url);
-    requests.push({ env, method: request.method, path: url.pathname, stripeVersion: request.headers.get("stripe-version") });
+    requests.push({
+      env,
+      method: request.method,
+      path: url.pathname,
+      stripeVersion: request.headers.get("stripe-version"),
+      idempotencyKey: request.headers.get("idempotency-key"),
+    });
     if (failAll) return MFResponse.json({ error: { message: "stripe_down" } }, { status: 500 }) as unknown as Response;
 
     if (request.method === "POST" && url.pathname === "/v1/customers") {
@@ -1243,6 +1254,14 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: (
     if (request.method === "GET" && subMatch) {
       const sub = store.subscriptions.get(decodeURIComponent(subMatch[1]!));
       if (!sub) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      return MFResponse.json(subToJson(sub)) as unknown as Response;
+    }
+    if (request.method === "DELETE" && subMatch) {
+      const sub = store.subscriptions.get(decodeURIComponent(subMatch[1]!));
+      if (!sub) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      sub.status = "canceled";
+      sub.cancel_at_period_end = false;
+      sub.ended_at = sub.ended_at ?? now();
       return MFResponse.json(subToJson(sub)) as unknown as Response;
     }
     return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;

@@ -123,6 +123,7 @@ function makeEnv(options: {
   l4esRevoked?: (keys: string[]) => Promise<void>;
 }) {
   const dir = {
+    checkDeleteAccount: async (_sub: string) => ({ ok: true as const }),
     deleteAccount: async (sub: string) => {
       options.events.push(`deleteAccount:${sub}`);
       return { appleTokens: options.appleTokens ?? [] };

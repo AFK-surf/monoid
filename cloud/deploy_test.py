@@ -44,13 +44,34 @@ class BillingSecrets(unittest.TestCase):
                         "test": {
                             "secret_key": "sk_test_123",
                             "webhook_secret": "whsec_123",
-                            "prices": {"pro_monthly": "price_m", "pro_yearly": "price_y"},
+                            "prices": {
+                                "pro_monthly": "price_pm",
+                                "pro_yearly": "price_py",
+                                "team_monthly": "price_tm",
+                                "team_yearly": "price_ty",
+                            },
                         }
                     },
                 }
                 stripe_path.write_text(json.dumps(cfg))
                 self.assertEqual(json.loads(deploy.stripe()["STRIPE_CONFIG"]), cfg)
-                for invalid in ["{", "[]", "{}", json.dumps({"default_env": "live", "envs": {"test": {}}})]:
+                off_cfg = {**cfg, "default_env": "off"}
+                stripe_path.write_text(json.dumps(off_cfg))
+                self.assertEqual(json.loads(deploy.stripe()["STRIPE_CONFIG"]), off_cfg)
+                for invalid in [
+                    "{",
+                    "[]",
+                    "{}",
+                    json.dumps({"default_env": "live", "envs": {"test": {}}}),
+                    json.dumps({
+                        "default_env": "test",
+                        "envs": {"test": {"secret_key": "sk_test_123", "webhook_secret": "whsec_123", "prices": {"pro_monthly": "price_m", "pro_yearly": "price_y"}}},
+                    }),
+                    json.dumps({
+                        "default_env": "test",
+                        "envs": {"test": {"secret_key": "sk_test_123", "webhook_secret": "whsec_123", "prices": {"pro_monthly": "price_same", "pro_yearly": "price_same", "team_monthly": "price_tm", "team_yearly": "price_ty"}}},
+                    }),
+                ]:
                     with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                         stripe_path.write_text(invalid)
                         deploy.stripe()

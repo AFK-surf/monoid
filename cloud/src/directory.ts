@@ -50,7 +50,7 @@ import { NO_ENTERPRISE, type DirectoryEnterprise } from "./enterprise";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
-import { fail, FAMILIES, UNCOUNTED, sockets, type AddedMail, type Delivery, type DirectoryLoad, type OutboxKind, type PushDevice, type PushOrder, type PushRegistration, type Row } from "./directory/types";
+import { fail, FAMILIES, UNCOUNTED, sockets, type AddedMail, type Delivery, type DirectoryLoad, type OutboxKind, type PaidPlan, type PushDevice, type PushOrder, type PushRegistration, type Row } from "./directory/types";
 import { DirectoryWorkspaces } from "./directory/workspaces";
 
 export {
@@ -128,6 +128,8 @@ export class CoreDirectory extends DurableObject<Env> {
       removeWorkspace: (id, force, actor) => this.#workspaces.remove(id, force, actor),
       standard: (sub) => this.#workspaces.standard(sub),
       accountCaps: (sub, admin) => this.#workspaces.accountCaps(sub, admin),
+      activePaidPlan: (sub) => this.#billing.activePaidPlan(sub),
+      activePaidPlans: (subs) => this.#billing.activePaidPlans(subs),
       hasActiveSubscription: (sub) => this.#billing.hasActiveSubscription(sub),
       hasBlockingSubscription: (sub) => this.#billing.hasBlockingSubscription(sub),
       hasUnexpiredPendingCheckout: (sub) => this.#billing.hasUnexpiredPendingCheckout(sub),
@@ -466,6 +468,11 @@ export class CoreDirectory extends DurableObject<Env> {
 
   removeMember(sub: string, workspace: string, target: string): Promise<void> {
     return this.#members.removeMember(sub, workspace, target);
+  }
+
+  checkDeleteAccount(sub: string): { ok: true } {
+    this.#members.checkDeleteAccount(sub);
+    return { ok: true };
   }
 
   deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
@@ -849,6 +856,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#billing.setUserBillingEnv(sub, env);
   }
 
+  activePaidPlan(sub: string, env?: BillingEnv): PaidPlan | null {
+    return this.#billing.activePaidPlan(sub, env);
+  }
+
   hasActiveSubscription(sub: string, env?: BillingEnv): boolean {
     return this.#billing.hasActiveSubscription(sub, env);
   }
@@ -872,16 +883,17 @@ export class CoreDirectory extends DurableObject<Env> {
   billingReserveCheckout(
     sub: string,
     env: BillingEnv,
+    plan: PaidPlan,
     interval: "month" | "year",
     opts?: { replaceSessionId?: string; idempotencyKey?: string; expectedAttemptId?: string },
   ): ReserveCheckoutResult {
-    return this.#billing.reserveCheckout(sub, env, interval, opts);
+    return this.#billing.reserveCheckout(sub, env, plan, interval, opts);
   }
 
   billingFinalizePendingCheckout(
     sub: string,
     env: BillingEnv,
-    pending: { attemptId: string; interval: "month" | "year"; sessionId: string; url: string; expiresAt: number },
+    pending: { attemptId: string; plan: PaidPlan; interval: "month" | "year"; sessionId: string; url: string; expiresAt: number },
   ): boolean {
     return this.#billing.finalizePendingCheckout(sub, env, pending);
   }
@@ -928,7 +940,7 @@ export class CoreDirectory extends DurableObject<Env> {
     hasCustomer: boolean;
     activeInEnv: boolean;
     subscription: BillingSubscriptionView | null;
-    pendingCheckout: { attempt_id: string; interval: "month" | "year"; expires_at: number } | null;
+    pendingCheckout: { attempt_id: string; plan: PaidPlan; interval: "month" | "year"; expires_at: number } | null;
   } {
     return this.#billing.statusData(sub, email, env);
   }

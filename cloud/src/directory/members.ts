@@ -398,15 +398,10 @@ export class DirectoryMembers {
   }
 
   /**
-   * The account deletes itself (DELETE /v1/me; its sessions end in its own object): the workspaces only it is in go as
-   * deleteWorkspace takes them, it leaves the others, and what is kept of it goes: its row, push registrations, devices,
-   * lock requests, bug reports, its referrals not counted (those counted no longer name it), and what waits for its
-   * email (pending, added, invitations). Refused (409 sole_owner)
-   * while it is the only owner of a workspace others are in: they would be left with no one to manage it.
+   * Read-only pre-check for `DELETE /v1/me`: runs every non-billing blocker (`onAccountDeleting`, `sole_owner`,
+   * `l4es_in_use`) before touching Stripe so blocked deletions never cancel active subscriptions.
    */
-  async deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
-    if (this.#host.hasBlockingSubscription(sub) || this.#host.hasUnexpiredPendingCheckout(sub)) fail(409, "active_subscription");
-    const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
+  checkDeleteAccount(sub: string): { memberships: { workspace: string; role: Role }[]; alone: string[]; aloneSet: Set<string> } {
     // (an org keeps an active owner: one who is its last hands it over first)
     this.#db.enterprise.onAccountDeleting(sub);
     const memberships = this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", sub).map((r) => ({ workspace: r.workspace as string, role: r.role as Role }));
@@ -420,6 +415,20 @@ export class DirectoryMembers {
     }
     // (refused before anything goes: a workspace it is alone in with serverless stations is not removed, workspaces.ts remove)
     for (const workspace of alone) if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
+    return { memberships, alone, aloneSet };
+  }
+
+  /**
+   * The account deletes itself (DELETE /v1/me; its sessions end in its own object): the workspaces only it is in go as
+   * deleteWorkspace takes them, it leaves the others, and what is kept of it goes: its row, push registrations, devices,
+   * lock requests, bug reports, its referrals not counted (those counted no longer name it), and what waits for its
+   * email (pending, added, invitations). Refused (409 sole_owner)
+   * while it is the only owner of a workspace others are in: they would be left with no one to manage it.
+   */
+  async deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
+    if (this.#host.hasBlockingSubscription(sub) || this.#host.hasUnexpiredPendingCheckout(sub)) fail(409, "active_subscription");
+    const email = this.#db.one("SELECT email FROM users WHERE sub = ?", sub)?.email as string | undefined;
+    const { memberships, alone, aloneSet } = this.checkDeleteAccount(sub);
     for (const workspace of alone) {
       this.#db.role(sub, workspace, ["owner"]);
       this.#host.removeWorkspace(workspace);

@@ -248,7 +248,7 @@ export type Admission = "admin" | "code" | "granted" | "invitation" | "early" | 
 /** Billing environment configured in Stripe (live vs test). */
 export type BillingEnv = "test" | "live";
 /** Which plan an account, or a workspace (its creator's), is on (directory.ts PLANS). */
-export type PlanName = "free" | "standard" | "pro" | "beta" | "admin";
+export type PlanName = "free" | "standard" | "pro" | "team" | "beta" | "admin";
 export interface AdminUser extends UserView {
   created_at: number;
   /** When they last signed in or opened still.fail (its events socket); null before this was recorded. */
@@ -261,7 +261,7 @@ export interface AdminUser extends UserView {
   /** Whether they are on the standard plan (create up to 5 workspaces of 5 people); `creator`: kept it by having made one (before the free plan). Missing from a cloud from before. */
   may_create?: boolean;
   /** Its plan, as what it makes is capped by (accountCaps): `beta` while let into the test channel, else active
-   * subscription (`pro`), else may_create as a plan. Missing from a cloud from before; creator is false from the free plan on. */
+   * subscription (`team` / `pro`), else may_create as a plan. Missing from a cloud from before; creator is false from the free plan on. */
   plan?: PlanName;
   creator?: boolean;
   /** Operator override for Stripe billing environment (`test`, `live`, or `null` for default). */

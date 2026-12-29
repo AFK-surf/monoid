@@ -609,8 +609,20 @@ def stripe() -> dict:
         data = json.loads(raw)
     except json.JSONDecodeError:
         sys.exit(f"{STRIPE_CONFIG}: expected a JSON object")
-    if not isinstance(data, dict) or data.get("default_env") not in ("live", "test") or not isinstance(data.get("envs"), dict) or data["default_env"] not in data["envs"]:
-        sys.exit(f"{STRIPE_CONFIG}: expected {{default_env, envs}} with default_env present in envs")
+    if not isinstance(data, dict) or data.get("default_env") not in ("live", "test", "off") or not isinstance(data.get("envs"), dict):
+        sys.exit(f"{STRIPE_CONFIG}: expected {{default_env, envs}} with default_env in live|test|off")
+    if data["default_env"] != "off" and data["default_env"] not in data["envs"]:
+        sys.exit(f"{STRIPE_CONFIG}: expected default_env present in envs")
+    price_keys = ("pro_monthly", "pro_yearly", "team_monthly", "team_yearly")
+    for env_name, entry in data["envs"].items():
+        if env_name not in ("live", "test") or not isinstance(entry, dict):
+            sys.exit(f"{STRIPE_CONFIG}: envs keys must be live|test objects")
+        prices = entry.get("prices")
+        if not isinstance(prices, dict):
+            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.prices must be an object")
+        vals = [prices.get(k) for k in price_keys]
+        if any(not isinstance(v, str) or not v.strip().startswith("price_") for v in vals) or len({v.strip() for v in vals}) != 4:
+            sys.exit(f"{STRIPE_CONFIG}: envs.{env_name}.prices must define 4 distinct price_* IDs ({', '.join(price_keys)})")
     return {"STRIPE_CONFIG": json.dumps(data)}
 
 

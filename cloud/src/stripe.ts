@@ -1,7 +1,7 @@
 // Direct Stripe REST adapter (zero third-party SDK).
 // Follows the L4ES golden rule: webhooks only verify HMAC and trigger an authoritative GET /v1/subscriptions/:id.
 import { betaOrigin, publicOrigins } from "./compat";
-import { PLANS, type BillingOffer } from "./directory/types";
+import { PLANS, type BillingOffer, type PaidPlan } from "./directory/types";
 import type { Env } from "./env";
 import { guests } from "./guests";
 import type { BillingEnv } from "./types";
@@ -16,6 +16,8 @@ const encoder = new TextEncoder();
 export interface StripePrices {
   pro_monthly: string;
   pro_yearly: string;
+  team_monthly: string;
+  team_yearly: string;
 }
 
 export interface StripeEnvConfig {
@@ -89,10 +91,18 @@ function parseEnvEntry(envKey: BillingEnv, raw: unknown): StripeEnvConfig | null
   if (!isNonEmptyString(obj.secret_key) || !isNonEmptyString(obj.webhook_secret)) return null;
   if (!obj.prices || typeof obj.prices !== "object" || Array.isArray(obj.prices)) return null;
   const prices = obj.prices as Record<string, unknown>;
-  if (!isNonEmptyString(prices.pro_monthly) || !isNonEmptyString(prices.pro_yearly)) return null;
+  if (
+    !isNonEmptyString(prices.pro_monthly) ||
+    !isNonEmptyString(prices.pro_yearly) ||
+    !isNonEmptyString(prices.team_monthly) ||
+    !isNonEmptyString(prices.team_yearly)
+  ) return null;
   const proMonthly = prices.pro_monthly.trim();
   const proYearly = prices.pro_yearly.trim();
-  if (!proMonthly.startsWith("price_") || !proYearly.startsWith("price_") || proMonthly === proYearly) return null;
+  const teamMonthly = prices.team_monthly.trim();
+  const teamYearly = prices.team_yearly.trim();
+  const allPrices = [proMonthly, proYearly, teamMonthly, teamYearly];
+  if (allPrices.some((p) => !p.startsWith("price_")) || new Set(allPrices).size !== 4) return null;
   const apiUrl = validateApiUrl(obj.api_url);
   if (!apiUrl) return null;
   const secretKey = obj.secret_key.trim();
@@ -107,6 +117,8 @@ function parseEnvEntry(envKey: BillingEnv, raw: unknown): StripeEnvConfig | null
     prices: {
       pro_monthly: proMonthly,
       pro_yearly: proYearly,
+      team_monthly: teamMonthly,
+      team_yearly: teamYearly,
     },
     api_url: apiUrl,
     livemode: envKey === "live",
@@ -158,20 +170,33 @@ export function resolveStripeEnv(
 export function priceToPlan(
   envCfg: StripeEnvConfig,
   priceId: string | null | undefined,
-): { plan: "pro"; interval: "month" | "year" } | null {
+): { plan: PaidPlan; interval: "month" | "year" } | null {
   if (!priceId) return null;
   if (priceId === envCfg.prices.pro_monthly) return { plan: "pro", interval: "month" };
   if (priceId === envCfg.prices.pro_yearly) return { plan: "pro", interval: "year" };
+  if (priceId === envCfg.prices.team_monthly) return { plan: "team", interval: "month" };
+  if (priceId === envCfg.prices.team_yearly) return { plan: "team", interval: "year" };
   return null;
+}
+
+/** Returns the configured Stripe price ID for `(plan, interval)`. */
+export function priceIdForPlan(envCfg: StripeEnvConfig, plan: PaidPlan, interval: "month" | "year"): string {
+  if (plan === "team") return interval === "year" ? envCfg.prices.team_yearly : envCfg.prices.team_monthly;
+  return interval === "year" ? envCfg.prices.pro_yearly : envCfg.prices.pro_monthly;
 }
 
 /** Offers returned by `GET /v1/billing/status`. */
 export function billingOffers(enabled: boolean): BillingOffer[] {
   if (!enabled) return [];
-  const limits = { ...PLANS.pro };
+  const proLimits = { ...PLANS.pro };
+  const teamLimits = { ...PLANS.team };
+  const proCloudStation = { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 150, storage_gib: 50 };
+  const teamCloudStation = { included: 1, vcpus: 2, ram_gib: 4, active_hours_per_month: 300, storage_gib: 200 };
   return [
-    { plan: "pro", interval: "month", amount_cents: 1500, currency: "usd", limits },
-    { plan: "pro", interval: "year", amount_cents: 14400, currency: "usd", limits },
+    { plan: "pro", interval: "month", amount_cents: 500, currency: "usd", limits: proLimits, cloud_station: proCloudStation },
+    { plan: "pro", interval: "year", amount_cents: 4900, currency: "usd", limits: proLimits, cloud_station: proCloudStation },
+    { plan: "team", interval: "month", amount_cents: 2900, currency: "usd", limits: teamLimits, cloud_station: teamCloudStation },
+    { plan: "team", interval: "year", amount_cents: 29000, currency: "usd", limits: teamLimits, cloud_station: teamCloudStation },
   ];
 }
 
@@ -248,7 +273,7 @@ async function readBoundedText(response: Response, limitBytes: number): Promise<
 
 async function stripeRequest(
   envCfg: StripeEnvConfig,
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "DELETE",
   path: string,
   form?: URLSearchParams,
   idempotencyKey?: string,
@@ -414,6 +439,27 @@ export async function createPortalSession(
 export async function getSubscription(envCfg: StripeEnvConfig, subscriptionId: string): Promise<StripeSubscription> {
   const data = await stripeRequest(envCfg, "GET", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`);
   return parseSubscription(data);
+}
+
+/** Immediately cancels a Stripe subscription. Returns `null` if Stripe reports 404 (already gone). */
+export async function cancelStripeSubscription(
+  envCfg: StripeEnvConfig,
+  subscriptionId: string,
+  idempotencyKey: string,
+): Promise<StripeSubscription | null> {
+  try {
+    const data = await stripeRequest(
+      envCfg,
+      "DELETE",
+      `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`,
+      undefined,
+      idempotencyKey,
+    );
+    return parseSubscription(data);
+  } catch (error) {
+    if (error instanceof StripeApiError && error.httpStatus === 404) return null;
+    throw error;
+  }
 }
 
 export async function getCheckoutSession(envCfg: StripeEnvConfig, sessionId: string): Promise<StripeCheckoutSession> {

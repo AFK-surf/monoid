@@ -56,6 +56,7 @@ function makeFixture(
     delivered: async () => {},
     forgetMailRetry() {},
     betaTold() {},
+    activePaidPlan: () => null,
     hasActiveSubscription: () => false,
   } as unknown as DirectoryHost;
 

@@ -3,7 +3,7 @@ import { nowSeconds } from "../auth";
 import { parseStripeConfig } from "../stripe";
 import type { BillingEnv } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { LIST, fail, type AccountCaps } from "./types";
+import { LIST, fail, type AccountCaps, type PaidPlan } from "./types";
 
 export type BillingStatus =
   | "incomplete"
@@ -15,7 +15,7 @@ export type BillingStatus =
   | "unpaid"
   | "paused";
 
-/** Subscription statuses that grant Pro entitlements (when plan='pro' in effective env). */
+/** Subscription statuses that grant paid entitlements (`pro` / `team` in effective env). */
 export const ACTIVE_BILLING_STATUSES = ["active", "trialing", "past_due"] as const;
 const ACTIVE_SQL = "'active', 'trialing', 'past_due'";
 /** Non-terminal subscription statuses that block duplicate checkout, account deletion, and leaving `live`. */
@@ -28,7 +28,7 @@ const CREATING_LEASE_SEC = 60;
 export interface BillingSubscriptionView {
   env: BillingEnv;
   subscription_id: string;
-  plan: "pro" | "unknown";
+  plan: PaidPlan | "unknown";
   interval: "month" | "year" | "unknown";
   status: string;
   current_period_end: number | null;
@@ -41,6 +41,7 @@ export interface BillingSubscriptionView {
 export interface PendingCheckoutView {
   sub: string;
   env: BillingEnv;
+  plan: PaidPlan;
   interval: "month" | "year";
   session_id: string;
   url: string;
@@ -60,7 +61,7 @@ export interface BillingDeleteContext {
   userEnv: BillingEnv | null;
   effectiveEnv: BillingEnv | null;
   customers: Array<{ env: BillingEnv; customerId: string }>;
-  pending: Array<{ env: BillingEnv; sessionId: string; interval: "month" | "year"; expiresAt: number; state: "creating" | "open" }>;
+  pending: Array<{ env: BillingEnv; sessionId: string; plan: PaidPlan; interval: "month" | "year"; expiresAt: number; state: "creating" | "open" }>;
 }
 
 export interface StripeSyncInput {
@@ -69,7 +70,7 @@ export interface StripeSyncInput {
   subscriptionId: string;
   customerId: string;
   metadataSub: string | null;
-  plan: "pro" | null;
+  plan: PaidPlan | null;
   interval: "month" | "year" | null;
   status: string;
   currentPeriodEnd: number | null;
@@ -91,6 +92,10 @@ export interface StripeSyncResult {
 
 export function isBillingEnv(value: unknown): value is BillingEnv {
   return value === "test" || value === "live";
+}
+
+export function isPaidPlan(value: unknown): value is PaidPlan {
+  return value === "pro" || value === "team";
 }
 
 export function isActiveBillingStatus(status: string): boolean {
@@ -124,21 +129,29 @@ export class DirectoryBilling {
   }
 
   /**
-   * Whether `sub` holds an active **Pro** entitlement in `env` (defaults to the user's effective env).
-   * Strict env isolation: a `test` subscription never grants Pro once the user switches back to `live` or `off`.
+   * Highest active paid plan (`team` > `pro`) held by `sub` in `env` (defaults to the user's effective env).
+   * Strict env isolation: a `test` subscription never grants paid caps once the user switches back to `live` or `off`.
+   */
+  activePaidPlan(sub: string, env?: BillingEnv): PaidPlan | null {
+    const target = env ?? this.effectiveEnv(sub);
+    if (!target) return null;
+    const row = this.#db.one(
+      `SELECT plan FROM billing_subscriptions
+       WHERE sub = ? AND env = ? AND plan IN ('pro', 'team') AND status IN (${ACTIVE_SQL})
+       ORDER BY (CASE WHEN plan = 'team' THEN 0 ELSE 1 END)
+       LIMIT 1`,
+      sub,
+      target,
+    );
+    return row && isPaidPlan(row.plan) ? row.plan : null;
+  }
+
+  /**
+   * Whether `sub` holds an active paid entitlement (`pro` or `team`) in `env` (defaults to the user's effective env).
+   * Strict env isolation: a `test` subscription never grants paid caps once the user switches back to `live` or `off`.
    */
   hasActiveSubscription(sub: string, env?: BillingEnv): boolean {
-    const target = env ?? this.effectiveEnv(sub);
-    if (!target) return false;
-    return Boolean(
-      this.#db.one(
-        `SELECT 1 AS x FROM billing_subscriptions
-         WHERE sub = ? AND env = ? AND plan = 'pro' AND status IN (${ACTIVE_SQL})
-         LIMIT 1`,
-        sub,
-        target,
-      ),
-    );
+    return this.activePaidPlan(sub, env) !== null;
   }
 
   /**
@@ -182,35 +195,45 @@ export class DirectoryBilling {
   }
 
   /**
-   * Batch-returns subs (of `subs`, or all when null) holding an active Pro subscription
+   * Batch-returns highest active paid plan (`team` > `pro`) for subs (of `subs`, or all when null)
    * in their own effective env (`COALESCE(users.billing_env, default_env)`). Single query (no N+1).
    */
-  activeSubscriptionSubs(subs: readonly string[] | null = null): Set<string> {
-    if (subs !== null && subs.length === 0) return new Set();
+  activePaidPlans(subs: readonly string[] | null = null): Map<string, PaidPlan> {
+    if (subs !== null && subs.length === 0) return new Map();
     const defEnv = defaultBillingEnv(this.#db.env);
     const rows =
       subs === null
         ? this.#db.rows(
-            `SELECT DISTINCT bs.sub
+            `SELECT bs.sub, MAX(CASE WHEN bs.plan = 'team' THEN 2 ELSE 1 END) AS tier
              FROM billing_subscriptions bs
              JOIN users u ON u.sub = bs.sub
-             WHERE bs.plan = 'pro'
+             WHERE bs.plan IN ('pro', 'team')
                AND bs.status IN (${ACTIVE_SQL})
-               AND bs.env = COALESCE(u.billing_env, ?)`,
+               AND bs.env = COALESCE(u.billing_env, ?)
+             GROUP BY bs.sub`,
             defEnv,
           )
         : this.#db.rows(
-            `SELECT DISTINCT bs.sub
+            `SELECT bs.sub, MAX(CASE WHEN bs.plan = 'team' THEN 2 ELSE 1 END) AS tier
              FROM billing_subscriptions bs
              JOIN users u ON u.sub = bs.sub
-             WHERE bs.plan = 'pro'
+             WHERE bs.plan IN ('pro', 'team')
                AND bs.status IN (${ACTIVE_SQL})
                AND bs.env = COALESCE(u.billing_env, ?)
-               AND bs.sub IN (SELECT value FROM json_each(?))`,
+               AND bs.sub IN (SELECT value FROM json_each(?))
+             GROUP BY bs.sub`,
             defEnv,
             JSON.stringify(subs),
           );
-    return new Set(rows.map((r) => r.sub as string));
+    return new Map(rows.map((r) => [r.sub as string, (r.tier as number) === 2 ? "team" : "pro"]));
+  }
+
+  /**
+   * Batch-returns subs (of `subs`, or all when null) holding an active paid subscription
+   * in their own effective env (`COALESCE(users.billing_env, default_env)`). Single query (no N+1).
+   */
+  activeSubscriptionSubs(subs: readonly string[] | null = null): Set<string> {
+    return new Set(this.activePaidPlans(subs).keys());
   }
 
   /** Explicit operator billing environment override for a user (`test`, `live`, or `null`). */
@@ -267,6 +290,7 @@ export class DirectoryBilling {
     return {
       sub: row.sub as string,
       env: row.env as BillingEnv,
+      plan: row.plan === "team" ? "team" : "pro",
       interval: row.interval === "year" ? "year" : "month",
       session_id: row.session_id as string,
       url: row.url as string,
@@ -339,7 +363,7 @@ export class DirectoryBilling {
       if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) return fail(404, "user_not_found");
       this.#pruneExpiredPendingTx(now);
       const row = this.#db.one(
-        `SELECT sub, env, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
+        `SELECT sub, env, plan, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
          FROM billing_pending_checkouts
          WHERE sub = ? AND env = ? AND expires_at > ?`,
         sub,
@@ -358,6 +382,7 @@ export class DirectoryBilling {
   reserveCheckout(
     sub: string,
     env: BillingEnv,
+    plan: PaidPlan,
     interval: "month" | "year",
     opts?: { replaceSessionId?: string; idempotencyKey?: string; expectedAttemptId?: string },
   ): ReserveCheckoutResult {
@@ -377,7 +402,7 @@ export class DirectoryBilling {
       );
       if (hasHardBlock) return fail(409, "already_subscribed");
       const existing = this.#db.one(
-        `SELECT sub, env, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
+        `SELECT sub, env, plan, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id
          FROM billing_pending_checkouts
          WHERE sub = ? AND env = ? AND expires_at > ?`,
         sub,
@@ -399,13 +424,14 @@ export class DirectoryBilling {
         return fail(409, "already_subscribed");
       }
       const attemptId = crypto.randomUUID();
-      const idempotencyKey = opts?.idempotencyKey ?? `checkout:${env}:${sub}:${interval}:${attemptId}`;
+      const idempotencyKey = opts?.idempotencyKey ?? `checkout:${env}:${sub}:${plan}:${interval}:${attemptId}`;
       this.#db.run(
         `INSERT INTO billing_pending_checkouts
-          (sub, env, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id)
-         VALUES (?, ?, ?, '', '', ?, ?, 'creating', ?, ?)`,
+          (sub, env, plan, interval, session_id, url, created_at, expires_at, state, idempotency_key, attempt_id)
+         VALUES (?, ?, ?, ?, '', '', ?, ?, 'creating', ?, ?)`,
         sub,
         env,
+        plan,
         interval,
         now,
         now + CREATING_LEASE_SEC,
@@ -420,7 +446,7 @@ export class DirectoryBilling {
   finalizePendingCheckout(
     sub: string,
     env: BillingEnv,
-    pending: { attemptId: string; interval: "month" | "year"; sessionId: string; url: string; expiresAt: number },
+    pending: { attemptId: string; plan: PaidPlan; interval: "month" | "year"; sessionId: string; url: string; expiresAt: number },
   ): boolean {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync(() => {
@@ -436,8 +462,9 @@ export class DirectoryBilling {
       if (!current) return false;
       this.#db.run(
         `UPDATE billing_pending_checkouts
-         SET interval = ?, session_id = ?, url = ?, created_at = ?, expires_at = ?, state = 'open'
+         SET plan = ?, interval = ?, session_id = ?, url = ?, created_at = ?, expires_at = ?, state = 'open'
          WHERE sub = ? AND env = ? AND state = 'creating' AND attempt_id = ?`,
+        pending.plan,
         pending.interval,
         pending.sessionId,
         pending.url,
@@ -480,11 +507,15 @@ export class DirectoryBilling {
     this.#db.run("DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ?", sub, env);
   }
 
-  /** Customers and non-expired pending checkouts relevant to deletion protection (`live` + effective env). */
-  deleteContext(sub: string): BillingDeleteContext {
+  /** Customers and non-expired pending checkouts relevant to deletion protection (`live` + `test` by default; `live` + effective env when `includeAllEnvs` is false). */
+  deleteContext(sub: string, includeAllEnvs = true): BillingDeleteContext {
     const userEnv = this.userBillingEnv(sub);
     const eff = userEnv ?? defaultBillingEnv(this.#db.env);
-    const envs: BillingEnv[] = eff === null || eff === "live" ? ["live"] : ["live", eff];
+    const envs: BillingEnv[] = includeAllEnvs
+      ? ["live", "test"]
+      : eff === null || eff === "live"
+        ? ["live"]
+        : ["live", eff];
     const envJson = JSON.stringify(envs);
     const now = nowSeconds();
     this.#pruneExpiredPendingTx(now);
@@ -498,7 +529,7 @@ export class DirectoryBilling {
       .map((r) => ({ env: r.env as BillingEnv, customerId: r.customer_id as string }));
     const pending = this.#db
       .rows(
-        `SELECT env, session_id, interval, expires_at, state FROM billing_pending_checkouts
+        `SELECT env, session_id, plan, interval, expires_at, state FROM billing_pending_checkouts
          WHERE sub = ? AND expires_at > ? AND env IN (SELECT value FROM json_each(?))`,
         sub,
         now,
@@ -507,6 +538,7 @@ export class DirectoryBilling {
       .map((r) => ({
         env: r.env as BillingEnv,
         sessionId: r.session_id as string,
+        plan: (r.plan === "team" ? "team" : "pro") as PaidPlan,
         interval: (r.interval === "year" ? "year" : "month") as "month" | "year",
         expiresAt: r.expires_at as number,
         state: (r.state === "creating" ? "creating" : "open") as "creating" | "open",
@@ -523,7 +555,7 @@ export class DirectoryBilling {
       externalOrDirectSub,
       externalOrDirectSub,
     );
-    return rows.map((r) => this.deleteContext(r.sub as string));
+    return rows.map((r) => this.deleteContext(r.sub as string, false));
   }
 
   /** Subscription, customer presence, and effective caps for `GET /v1/billing/status`. */
@@ -533,7 +565,7 @@ export class DirectoryBilling {
     hasCustomer: boolean;
     activeInEnv: boolean;
     subscription: BillingSubscriptionView | null;
-    pendingCheckout: { attempt_id: string; interval: "month" | "year"; expires_at: number } | null;
+    pendingCheckout: { attempt_id: string; plan: PaidPlan; interval: "month" | "year"; expires_at: number } | null;
   } {
     const admin = isAdmin(this.#db.env, email, sub);
     const caps = this.#host.accountCaps(sub, admin);
@@ -544,7 +576,7 @@ export class DirectoryBilling {
     const now = nowSeconds();
     const pendingRow = env
       ? this.#db.one(
-          `SELECT attempt_id, interval, expires_at FROM billing_pending_checkouts
+          `SELECT attempt_id, plan, interval, expires_at FROM billing_pending_checkouts
            WHERE sub = ? AND env = ? AND state = 'open' AND expires_at > ?
            LIMIT 1`,
           sub,
@@ -555,6 +587,7 @@ export class DirectoryBilling {
     const pendingCheckout = pendingRow
       ? {
           attempt_id: pendingRow.attempt_id as string,
+          plan: (pendingRow.plan === "team" ? "team" : "pro") as PaidPlan,
           interval: (pendingRow.interval === "year" ? "year" : "month") as "month" | "year",
           expires_at: pendingRow.expires_at as number,
         }
@@ -564,7 +597,10 @@ export class DirectoryBilling {
           `SELECT env, subscription_id, plan, interval, status, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at
            FROM billing_subscriptions
            WHERE sub = ? AND env = ?
-           ORDER BY (CASE WHEN status IN (${NON_TERMINAL_SQL}) THEN 0 ELSE 1 END), updated_at DESC
+           ORDER BY
+             (CASE WHEN status IN (${NON_TERMINAL_SQL}) THEN 0 ELSE 1 END),
+             (CASE WHEN status IN (${ACTIVE_SQL}) AND plan = 'team' THEN 0 WHEN status IN (${ACTIVE_SQL}) AND plan = 'pro' THEN 1 ELSE 2 END),
+             updated_at DESC
            LIMIT 1`,
           sub,
           target,
@@ -574,7 +610,7 @@ export class DirectoryBilling {
       ? {
           env: row.env as BillingEnv,
           subscription_id: row.subscription_id as string,
-          plan: row.plan === "pro" ? "pro" : "unknown",
+          plan: isPaidPlan(row.plan) ? row.plan : "unknown",
           interval: row.interval === "year" ? "year" : row.interval === "month" ? "month" : "unknown",
           status: row.status as string,
           current_period_end: typeof row.current_period_end === "number" ? row.current_period_end : null,

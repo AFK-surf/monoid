@@ -69,6 +69,7 @@ function makeUnitHarness() {
     revoke: () => {},
     forgetMailRetry: () => {},
     wakePersonLocks: () => {},
+    activePaidPlan: () => null,
     hasActiveSubscription: () => false,
   } as unknown as DirectoryHost;
 
