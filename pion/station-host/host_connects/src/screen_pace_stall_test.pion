@@ -475,21 +475,23 @@ test "stall-rtt(12): ack_stalled uses lower-bound RTT so stalls never inflate fa
 }
 
 test "stall-rtt(13): trendline clamping preserves timely congestion cuts under overlapping tiny stalls" {
-  // 13a: +18 ms/frame and +45 ms/frame ramps with 1 ms stalls every 320 ms (and on first congested ACK).
-  let run_ramp = fn(step_ms : Int, repeat_every : Int) -> Int {
+  // 13a: +18 ms/frame and +45 ms/frame ramps with 1 ms stalls hitting in-flight congested frames before cut.
+  let run_ramp = fn(step_ms : Int, repeat_every : Int) -> (Int, Int) {
     let pacer = ScreenPacer::new(20000000.0, 0)
     pacer.configure(1920, 1080, 20000000.0)
     let due_at : Array[Int] = []
     let due_ts : Array[Int64] = []
     let due_post : Array[Bool] = []
+    let due_stall : Array[Double] = []
     let mut ts = 0L
     let mut first_post_ack = -1
     let mut first_cut_at = -1
+    let mut stalled_before_cut = 0
     let mut drop_step = 0
     let mut stalled = 0.0
     for t in 0..=4000 {
       let now = t.to_double()
-      if repeat_every > 0 && t >= 1024 && (t - 1024) % repeat_every == 0 {
+      if repeat_every > 0 && t >= 1040 && (t - 1040) % repeat_every == 0 {
         stalled += 1.0
       } else if repeat_every == 0 && t == 1040 {
         stalled += 1.0
@@ -501,10 +503,12 @@ test "stall-rtt(13): trendline clamping preserves timely congestion cuts under o
         }
         if due_at[best] > t { break }
         if due_post[best] && first_post_ack < 0 { first_post_ack = t }
+        if first_cut_at < 0 && stalled > due_stall[best] { stalled_before_cut += 1 }
         let _ = pacer.ack(due_ts[best], 0.0, now, stalled=stalled)
         let _ = due_at.remove(best)
         let _ = due_ts.remove(best)
         let _ = due_post.remove(best)
+        let _ = due_stall.remove(best)
       }
       if t % 16 == 0 && pacer.may_send(now, stalled=stalled) {
         ts += 1000L
@@ -519,19 +523,21 @@ test "stall-rtt(13): trendline clamping preserves timely congestion cuts under o
         due_at.push(t + rtt)
         due_ts.push(ts)
         due_post.push(post)
+        due_stall.push(stalled)
       }
       if t >= 1024 && first_cut_at < 0 && pacer.rate < 20000000.0 { first_cut_at = t }
     }
-    if first_cut_at < 0 || first_post_ack < 0 { -1 } else { first_cut_at - first_post_ack }
+    let delay = if first_cut_at < 0 || first_post_ack < 0 { -1 } else { first_cut_at - first_post_ack }
+    (delay, stalled_before_cut)
   }
-  let d18_once = run_ramp(18, 0)
-  let d45_once = run_ramp(45, 0)
-  let d18_rep = run_ramp(18, 320)
-  let d45_rep = run_ramp(45, 320)
-  debug_assert(d18_once >= 0 && d18_once <= 160, "13a: +18ms single 1ms stall cut <=160ms: got " + d18_once.to_string())
-  debug_assert(d45_once >= 0 && d45_once <= 160, "13a: +45ms single 1ms stall cut <=160ms: got " + d45_once.to_string())
-  debug_assert(d18_rep >= 0 && d18_rep <= 160, "13a: +18ms periodic 1ms stall cut <=160ms: got " + d18_rep.to_string())
-  debug_assert(d45_rep >= 0 && d45_rep <= 160, "13a: +45ms periodic 1ms stall cut <=160ms: got " + d45_rep.to_string())
+  let (d18_once, s18_once) = run_ramp(18, 0)
+  let (d45_once, s45_once) = run_ramp(45, 0)
+  let (d18_rep, s18_rep) = run_ramp(18, 320)
+  let (d45_rep, s45_rep) = run_ramp(45, 320)
+  debug_assert(d18_once >= 0 && d18_once <= 160 && s18_once >= 1, "13a: +18ms single 1ms stall cut <=160ms with stalled ack: delay=" + d18_once.to_string() + " stalled=" + s18_once.to_string())
+  debug_assert(d45_once >= 0 && d45_once <= 160 && s45_once >= 1, "13a: +45ms single 1ms stall cut <=160ms with stalled ack: delay=" + d45_once.to_string() + " stalled=" + s45_once.to_string())
+  debug_assert(d18_rep >= 0 && d18_rep <= 160 && s18_rep >= 1, "13a: +18ms periodic 1ms stall cut <=160ms with stalled ack: delay=" + d18_rep.to_string() + " stalled=" + s18_rep.to_string())
+  debug_assert(d45_rep >= 0 && d45_rep <= 160 && s45_rep >= 1, "13a: +45ms periodic 1ms stall cut <=160ms with stalled ack: delay=" + d45_rep.to_string() + " stalled=" + s45_rep.to_string())
 
   // 13b: Sub-budget ramp (+2 ms/frame capped at 40 ms queue < 45 ms budget) with periodic 1/2/4 ms stalls every 160 ms.
   let stall_sizes = [1.0, 2.0, 4.0]
@@ -547,7 +553,7 @@ test "stall-rtt(13): trendline clamping preserves timely congestion cuts under o
     let mut stalled = 0.0
     for t in 0..=4000 {
       let now = t.to_double()
-      if t >= 1024 && (t - 1024) % 160 == 0 { stalled += sm }
+      if t >= 1040 && (t - 1040) % 160 == 0 { stalled += sm }
       while due_at.length() > 0 {
         let mut best = 0
         for i in 1..<due_at.length() {
@@ -576,29 +582,33 @@ test "stall-rtt(13): trendline clamping preserves timely congestion cuts under o
     debug_assert(first_cut_at >= 1024 && first_cut_at - 1024 <= 500, "13b: sub-budget ramp with " + sm.to_string() + " ms stall cuts promptly: got " + first_cut_at.to_string())
   }
 
-  // 13c: 60 fps FIFO simulation (service time 8 -> 19 ms at t=1000, 1 ms stall every 170 ms) cuts promptly.
-  let pfifo = ScreenPacer::new(20000000.0, 0)
+  // 13c: 60 fps FIFO simulation (17 ms pacing, service time 8 -> 19 ms at t=1000, 1 ms stall every 170 ms).
+  let pfifo = ScreenPacer::new(20000000.0, 60)
   pfifo.configure(1920, 1080, 20000000.0)
   let f_due : Array[Int] = []
   let f_ts : Array[Int64] = []
+  let f_stall : Array[Double] = []
   let mut fts = 0L
   let mut fifo_free_at = 0
   let mut fifo_cut_at = -1
+  let mut fifo_stalled_before_cut = 0
   let mut fifo_stalled = 0.0
   for t in 0..=3000 {
     let now = t.to_double()
-    if t >= 1000 && (t - 1000) % 170 == 0 { fifo_stalled += 1.0 }
+    if t >= 1025 && (t - 1025) % 170 == 0 { fifo_stalled += 1.0 }
     while f_due.length() > 0 {
       let mut best = 0
       for i in 1..<f_due.length() {
         if f_due[i] < f_due[best] { best = i }
       }
       if f_due[best] > t { break }
+      if fifo_cut_at < 0 && fifo_stalled > f_stall[best] { fifo_stalled_before_cut += 1 }
       let _ = pfifo.ack(f_ts[best], 0.0, now, stalled=fifo_stalled)
       let _ = f_due.remove(best)
       let _ = f_ts.remove(best)
+      let _ = f_stall.remove(best)
     }
-    if t % 16 == 0 && pfifo.may_send(now, stalled=fifo_stalled) {
+    if t % 17 == 0 && pfifo.may_send(now, stalled=fifo_stalled) {
       fts += 1000L
       pfifo.sent_frame(stall_test_frame(fts, now, bytes=40000), stalled=fifo_stalled)
       let svc = if t >= 1000 { 19 } else { 8 }
@@ -606,10 +616,11 @@ test "stall-rtt(13): trendline clamping preserves timely congestion cuts under o
       fifo_free_at = start + svc
       f_due.push(fifo_free_at + 2)
       f_ts.push(fts)
+      f_stall.push(fifo_stalled)
     }
     if t >= 1000 && fifo_cut_at < 0 && pfifo.rate < 20000000.0 { fifo_cut_at = t }
   }
-  debug_assert(fifo_cut_at >= 1000 && fifo_cut_at - 1000 <= 350, "13c: 60 fps FIFO with periodic 1 ms stall cuts promptly: got " + fifo_cut_at.to_string())
+  debug_assert(fifo_cut_at >= 1000 && fifo_cut_at - 1000 <= 350 && fifo_stalled_before_cut >= 1, "13c: 60 fps FIFO with periodic 1 ms stall cuts promptly: cut=" + fifo_cut_at.to_string() + " stalled=" + fifo_stalled_before_cut.to_string())
 
   // 13d: Long idle (> PACE_TRENDLINE_IDLE_RESET_MS) followed by stalled ACK resets trendline and does not seed lower bound.
   let pi = ScreenPacer::new(12000000.0, 0)
@@ -619,4 +630,54 @@ test "stall-rtt(13): trendline clamping preserves timely congestion cuts under o
   pi.sent_frame(stall_test_frame(2L, 7000.0, bytes=20000), stalled=0.0)
   let _ = pi.ack(2L, 0.0, 7050.0, stalled=35.0)
   debug_assert(pi.last_trend_trip.is_none() && pi.trend_samples.length() == 0, "13d: post-idle stalled ack clears trendline instead of seeding 15 ms lower bound")
+
+  // 13e: Continuous 1 ms stalls every 68 ms on a 68 ms RTT link (every ACK stalled) after startup, keyframe, and >500 ms idle.
+  for mode in 0..<3 {
+    let pc = ScreenPacer::new(4000000.0, 60)
+    pc.configure(1920, 1080, 4000000.0)
+    let c_due : Array[Int] = []
+    let c_ts : Array[Int64] = []
+    let c_stall : Array[Double] = []
+    let mut cts = 0L
+    let mut c_step = 0
+    let mut c_cut = -1
+    let mut c_stalled_acks = 0
+    let mut c_stalled = 0.0
+    let stall_from = if mode == 0 { 10 } else if mode == 1 { 520 } else { 810 }
+    let ramp_at = if mode == 2 { 1500 } else { 1000 }
+    for t in 0..=4500 {
+      let now = t.to_double()
+      if t >= stall_from && (t - stall_from) % 68 == 0 { c_stalled += 1.0 }
+      while c_due.length() > 0 {
+        let mut best = 0
+        for i in 1..<c_due.length() {
+          if c_due[i] < c_due[best] { best = i }
+        }
+        if c_due[best] > t { break }
+        if c_cut < 0 && t >= ramp_at && c_stalled > c_stall[best] { c_stalled_acks += 1 }
+        let _ = pc.ack(c_ts[best], 0.0, now, stalled=c_stalled)
+        let _ = c_due.remove(best)
+        let _ = c_ts.remove(best)
+        let _ = c_stall.remove(best)
+      }
+      let idle_gap = mode == 2 && t >= 200 && t < 800
+      if !idle_gap && t % 17 == 0 && pc.may_send(now, stalled=c_stalled) {
+        cts += 1000L
+        let is_key = mode == 1 && t == 510
+        pc.sent_frame(stall_test_frame(cts, now, bytes=10000, key=is_key), stalled=c_stalled)
+        let rtt = if t >= ramp_at {
+          c_step += 1
+          let q = c_step * 2
+          68 + (if q > 40 { 40 } else { q })
+        } else {
+          68
+        }
+        c_due.push(t + rtt)
+        c_ts.push(cts)
+        c_stall.push(c_stalled)
+      }
+      if t >= ramp_at && c_cut < 0 && pc.rate < 4000000.0 { c_cut = t }
+    }
+    debug_assert(c_cut >= ramp_at && c_cut - ramp_at <= 500 && c_stalled_acks >= 5, "13e(mode=" + mode.to_string() + "): continuous 1 ms stall sub-budget ramp cuts promptly: cut=" + c_cut.to_string() + " stalled_acks=" + c_stalled_acks.to_string())
+  }
 }

@@ -369,7 +369,7 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
             self.update_trendline(now, dt, trend_trip - before, over_half) && over_half && self.trendline_active(now)
           }
           None => {
-            if sample_clean { self.last_trend_trip = Some(trip) }
+            self.last_trend_trip = Some(net)
             false
           }
         }
