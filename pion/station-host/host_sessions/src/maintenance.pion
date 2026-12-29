@@ -208,15 +208,16 @@ fn RoomUses::schedule_thread_command(self : RoomUses, key : String, cmd : Thread
   wake()
 }
 
-fn RoomUses::take_pending_thread_command(self : RoomUses) -> Option[(String, ThreadCommand, Int64, Int64)] {
+// The first asked for, taken; `of`: of that session alone.
+fn RoomUses::take_pending_thread_command(self : RoomUses, of~ : String = "") -> Option[(String, ThreadCommand, Int64, Int64)] {
   let out = self.pending_thread_commands.with_lock(fn(q) {
-    let item = if q.length() > 0 { Some(q.remove(0)) } else { None }
-    item
+    for i in 0..<q.length() { if of == "" || q[i].0 == of { return Some(q.remove(i)) } }
+    None
   })
   out
 }
 
-// None of `key`'s asked for after one the store did not take is done now: they are asked for again with that one, in turn.
+// None of `key`'s asked for so far is done: what is to be done now is asked for anew, in turn.
 fn RoomUses::drop_thread_commands(self : RoomUses, key : String) -> Unit {
   self.pending_thread_commands.with_lock(fn(q) {
     let mut i = 0

@@ -4,6 +4,7 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "station_jobs"
+import "station_store"
 import "station_sys"
 
 /// What was asked back since, "station-b h-1 s1" each.
@@ -130,6 +131,55 @@ test "handoff_call_off: a chat its person stops while it moves by itself stays h
     a.db.close()
     b.db.close()
   }
+}
+
+test "handoff_call_off: a chat stopped on its way to another station is told so once: at once where that let go of what waited, else as its turn ends" (w : World) {
+  station_sys::set_world(w)
+  // (`by`: said in its thread, its button pressed, or said in the thread a Monoid Hub has. `said`: what waited there by then.
+  // Its last turn is over where it goes before the next one began)
+  for why in ["rate_limit", "auth", "pre_turn_exhausted"] { for by in ["thread", "button", "hub"] { for said in ["", "and this, please", "-clear"] {
+    let at = why + ", by " + by + ", \"" + said + "\": "
+    let a = lr_first("call-off-told")
+    let b = lr_station("call-off-told", "station-b")
+    let owner = hs_owner(a.dir)
+    let engine = r2_test_engine(a.dir, owner.events)
+    let turn = if why == "pre_turn_exhausted" { "" } else { "t-1" }
+    lr_run(a, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-1',?1,'message',9000)")
+    if turn == "" { lr_run(a, "UPDATE turns SET ended_at=9001,outcome='completed',detail='' WHERE session_key=?1") }
+    let out = NativeChatHandoffOutcome::{ ..lr_stage(w, a, b, 10000L, reason=why), token: 7L, turn }
+    owner.failover.handoff_in_flight.set(LR_KEY, 7L)
+    owner.failover.handoff_active_jobs.set(LR_KEY, true)
+    owner.failover.handoff_cancels.set(LR_KEY, (7L, host_runtime::CancelToken::new()))
+    let says = fn(n : Int, text : String) -> Unit {
+      ha_said(a, n)
+      lr_run(a, "UPDATE entries SET text='" + text + "' WHERE thread=(SELECT id FROM threads WHERE home=?1) AND n=" + n.to_string())
+    }
+    let told = fn() -> String { lr_one(a, "SELECT CAST(count(*) AS TEXT) AS v FROM entries WHERE thread=(SELECT id FROM threads WHERE home=?1) AND notice LIKE '%station.notice.stopped%'") }
+    if said != "" { says(4, said) }
+    scope(w, fn(s : Scope) -> Unit {
+      let jobs = waiting_jobs(a.dir)
+      match by {
+        "thread" => {
+          says(5, "-stop")
+          debug_assert(deliver_pending(w, s, engine, a.db, owner).is_ok(), at + "looked at")
+          cr_commands(w, s, engine, a.db, owner, a.dir)
+        }
+        "button" => debug_assert(stop_session(w, a.db, owner, LR_KEY, jobs).is_ok(), at + "stopped")
+        _ => {
+          let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: a.id, workspace_id: "ws-1", seq: 1L, msg_id: "stop" }
+          debug_assert(stop_remote_connect_sessions(a.db, owner, jobs, "chat", "CHAT", "t-" + LR_KEY, "ws-1", 10500L, fn(_ : String) -> Result[Unit, (Int, String)] { panic("said in the write") }, hub_inbox_key=Some(inbox)).is_ok(), at + "stopped")
+        }
+      }
+      debug_assert(!has_pending_delivery(a.db, LR_KEY) && told() == (if said == "" { "0" } else { "1" }), at + "told at once: " + told())
+      handle_native_chat_handoff_prepared(w, s, engine, a.db, owner, a.dir, None, out)
+    })
+    debug_assert(!moving_here(owner, LR_KEY) && told() == (if said == "" && turn == "" { "0" } else { "1" }), at + "told in all: " + told())
+    let end = lr_one(a, "SELECT outcome || ', ' || detail AS v FROM turns WHERE session_key=?1")
+    debug_assert(end == (if turn == "" { "completed, " } else { "aborted, other: stopped" }) && !owner.failover.turn_ends.stops_told.contains(LR_KEY), at + "its turn: " + end)
+    engine.close()
+    a.db.close()
+    b.db.close()
+  } } }
 }
 
 test "handoff_call_off: a move a restart cut short is called off as the station starts; one that went, or cannot be told, is held" (w : World) {

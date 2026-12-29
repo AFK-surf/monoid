@@ -338,6 +338,7 @@ fn stop_session_at(
       }
       if dropped || stopped_wait || stopped_tools_retry {
         post_notice()?
+        if moving { moving_stop_told(db, owner, key) }
       }
       if let Err(e) = left { return Err((500, e)) }
     }
@@ -564,7 +565,7 @@ fn stop_remote_connect_sessions(
     }
     // Apply idempotent in-memory / process cancellations strictly AFTER SQLite commit.
     for eff in effects {
-      let (key, stopped_wait, _dropped, _stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
+      let (key, stopped_wait, dropped, stopped_tools_retry, left, suspended_turn, keep_failed_retry, active_intent) = eff
       owner.notices.forget_calls(key)
       owner.notices.rest(key, now_ms, turn=turn_to_stop(owner, key))
       let _ = stop_put_off_resume(owner, key)
@@ -609,7 +610,7 @@ fn stop_remote_connect_sessions(
               }
             }
             None => {
-              let _ = stop_moving_turn(owner, key)
+              if stop_moving_turn(owner, key) && (dropped || stopped_wait || stopped_tools_retry) { moving_stop_told(db, owner, key) }
               let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
               if stopped_wait || tools_cancelled || warming {
                 match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }

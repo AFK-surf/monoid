@@ -574,6 +574,8 @@ test "a thread's messages changed on their platform once a command of them was a
   // (nothing of them is given with the first look: they begin with a command, or a `-stop` lets go of what came before it)
   let all : Array[Array[String]] = [["-stop"], ["-compact"], ["-clear"], ["go on", "-stop"]]
   for a in ["-stop", "-compact", "-clear"] { for b in texts { all.push([a, b]) } }
+  // (with the last of them changed, the one before it waits for the first words' turn)
+  for b in ["-compact", "-clear"] { all.push(["go on", b, "-stop"]) }
   for said in all { for i in 0..<said.length() { for now in texts { if now != said[i] {
     let changed : Array[String] = []
     for j in 0..<said.length() { changed.push(if j == i { now } else { said[j] }) }
@@ -583,6 +585,29 @@ test "a thread's messages changed on their platform once a command of them was a
     }
   } } } }
   cr_pool_close(pool)
+}
+
+test "commands two chats asked for with one look are each done in their own chat, one a round" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = hcr_station("two-chats")
+  hcr_beside(db, dir)
+  let clock = ActorClock::new(HCR_NOW, 100L)
+  hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+    let owner = hcr_process(dir, clock, launches)
+    tc_say(db, "chat", 1L, 9, "-clear")
+    tc_say(db, "b", 2L, 10, "-stop")
+    sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), "looked at")
+    let begun : Array[String] = []
+    while owner.rooms.take_pending_thread_command() is Some((key, _, _, _)) {
+      begun.push(key)
+      run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key)
+      for c in [("chat", 9), ("b", 10)] { sched_must(tc_delivered(db, c.0, c.1) == has_name(begun, c.0), begun.join(", ") + " done: " + c.0) }
+    }
+    let cleared = ma_rows(db, "SELECT key FROM sessions WHERE runtime_session_id IS NULL")
+    sched_must(begun.length() == 2 && cleared.length() == 1 && text_column(cleared[0], "key") == "chat", "one cleared, the other's wait stopped")
+    sched_must(is_waiting_in_db(db, "b") is Ok(false) && bpr_launched(launched).length() == 0, "none begun")
+  })
+  engine.close()
 }
 
 test "a thread's command is done once, whatever its turn was given and has yet to read was changed into on its platform" (w : World) {
@@ -598,10 +623,10 @@ test "a thread's command is done once, whatever its turn was given and has yet t
       let mut done = 0
       for _ in 0..<8 {
         if owner.inbox_changed { sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), at + "looked at") }
-        if owner.rooms.take_pending_thread_command() is Some((key, cmd, thread, n)) {
+        if owner.rooms.take_pending_thread_command() is Some((key, _, _, n)) {
           sched_must(n == 102L, at + "what its turn has is left alone")
           done += 1
-          run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key, cmd, thread, n)
+          run_thread_command(w, s, engine, db, owner, waiting_jobs(dir), key)
         }
       }
       sched_must(done == 1 && !owner.inbox_changed && host_runtime::cancelled(run.stop) == (said == "-stop"), at + "done " + done.to_string() + " times")
