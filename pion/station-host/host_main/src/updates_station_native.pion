@@ -488,13 +488,6 @@ fn try_start_native_updater_result_with(
   let log_path = nodepath::join(sep, [run_dir, "update.log"])
   let args = native_apply_args(data, app, nav.archive, nav.sha256, nav.channel, run, log_path)
   let (env_set, env_unset) = native_apply_env(data, given)
-  if !spawn_fn(copy_bin, args, env_set, env_unset, log_path) {
-    let _ = fs_remove(w, started_path)
-    let _ = fs_remove(w, copy_bin)
-    return Err("spawn_failed")
-  }
-  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version)), ("via", base_codec::json_str("native"))])
-  let st = StartedUpdate::{ version: version, from: from, at: at }
   let fb = PendingFallback::{
     script: script,
     given: given.to_imm(),
@@ -502,6 +495,15 @@ fn try_start_native_updater_result_with(
     at: at,
     run: run,
   }
+  let _ = write_pending_fallback(data, fb)
+  if !spawn_fn(copy_bin, args, env_set, env_unset, log_path) {
+    clear_pending_fallback(w, data)
+    let _ = fs_remove(w, started_path)
+    let _ = fs_remove(w, copy_bin)
+    return Err("spawn_failed")
+  }
+  host_upkeep::station_log_info(w, "updates", "updating the station", [("to", base_codec::json_str(version)), ("via", base_codec::json_str("native"))])
+  let st = StartedUpdate::{ version: version, from: from, at: at }
   Ok((st, fb))
 }
 

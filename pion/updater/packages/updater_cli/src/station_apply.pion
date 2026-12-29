@@ -20,9 +20,11 @@ let MKDIR_TIMEOUT_MS : Int64 = 5000L
 let PIPE_WRITE_TIMEOUT_MS : Int64 = 5000L
 // Bump STATION_APPLY_REV on ANY behavior change in pion/updater so stations refresh run/stillfail-apply;
 // bump STATION_APPLY_ABI whenever the lock/swap/handoff protocol changes (also triggers pass-2 relay).
-pub let STATION_APPLY_ABI : Int = 3
+pub let STATION_APPLY_ABI : Int = 4
 pub let STATION_APPLY_REV : Int = 1
-let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=3;rev=1;"
+let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=1;"
+let PENDING_FALLBACK_FILE : String = "update.fallback.json"
+let FALLBACK_EXTRA_WAIT_MS : Int64 = 300000L
 let INSTALL_MUTEX_PREFIX : String = "stillfail-install"
 let SERVICE_TEMPLATE_REV_FILE : String = "service-template-rev"
 let SERVICE_TEMPLATE_REV_PREFIX : String = "# STILLFAIL_SERVICE_TEMPLATE_REV="
@@ -49,6 +51,12 @@ struct StationReceipt {
   started_at : Int64
   handoff : Int64
   renew : Int64
+}
+
+struct PendingFallback {
+  script : String
+  given : Array[(String, String)]
+  run : String
 }
 
 struct InstallLock {
@@ -402,6 +410,119 @@ fn should_rollback_after_handoff_failure(
     return true
   }
   has_handoff_failed && prev_alive && cur_started == prev_started
+}
+
+fn is_dead_station(prev_alive : Bool, cur_alive : Bool) -> Bool {
+  !prev_alive && !cur_alive
+}
+
+fn is_receipt_alive(rec : Option[StationReceipt]) -> Bool {
+  match rec {
+    Some(cur) => cur.pid > 0L && updater_sys::pid_alive(cur.pid)
+    None => false
+  }
+}
+
+fn contains_nul(s : String) -> Bool {
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    if (b[i].to_int() & 0xFF) == 0 {
+      return true
+    }
+  }
+  false
+}
+
+fn parse_pending_fallback(text : String, run_id : String) -> Result[PendingFallback, String] {
+  let j = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => return Err("invalid update.fallback.json: " + e)
+  }
+  match j {
+    base_codec::Json::Obj(_) => ()
+    _ => return Err("update.fallback.json is not a JSON object")
+  }
+  let script = match base_codec::json_get(j, "script") {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 && !contains_nul(s) => s
+    _ => return Err("update.fallback.json missing valid script")
+  }
+  let run = match base_codec::json_get(j, "run") {
+    Some(base_codec::Json::Str(r)) => r
+    _ => return Err("update.fallback.json missing string run")
+  }
+  if run.length() > 0 && run != run_id {
+    return Err("update.fallback.json run mismatch: expected " + run_id + ", got " + run)
+  }
+  let given : Array[(String, String)] = []
+  match base_codec::json_get(j, "given") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        match items[i] {
+          base_codec::Json::Arr(pair) if pair.length() == 2 => {
+            match (pair[0], pair[1]) {
+              (base_codec::Json::Str(k), base_codec::Json::Str(v)) => {
+                if contains_nul(k) || contains_nul(v) {
+                  return Err("update.fallback.json given entry contains NUL")
+                }
+                given.push((k, v))
+              }
+              _ => return Err("update.fallback.json given pair must be strings")
+            }
+          }
+          _ => return Err("update.fallback.json given entry must be a 2-tuple")
+        }
+      }
+    }
+    _ => return Err("update.fallback.json missing given array")
+  }
+  Ok(PendingFallback::{ script, given, run })
+}
+
+fn claim_pending_fallback(run_dir : String, run_id : String) -> Result[PendingFallback, String] {
+  let fb_path = join_path(run_dir, PENDING_FALLBACK_FILE)
+  if updater_sys::path_kind(fb_path) != updater_sys::PathKind::File {
+    return Err("update.fallback.json missing or not a regular file")
+  }
+  let peek_text = match updater_sys::read_file_text(fb_path) {
+    Some(t) => t
+    None => return Err("update.fallback.json unreadable")
+  }
+  let peek_fb = match parse_pending_fallback(peek_text, run_id) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
+  if updater_sys::path_kind(peek_fb.script) != updater_sys::PathKind::File {
+    return Err("fallback script missing or not a regular file: " + peek_fb.script)
+  }
+  let rand = updater_sys::random_hex(4)
+  let suffix = if rand.length() > 0 { rand } else { updater_sys::pid().to_string() }
+  let claim_path = fb_path + ".claim-" + suffix
+  if !updater_sys::rename(fb_path, claim_path) {
+    return Err("failed to claim update.fallback.json")
+  }
+  let claimed_res = match updater_sys::read_file_text(claim_path) {
+    Some(t) => match parse_pending_fallback(t, run_id) {
+      Ok(v) => {
+        if updater_sys::path_kind(v.script) == updater_sys::PathKind::File {
+          Ok(v)
+        } else {
+          Err("fallback script missing or not a regular file: " + v.script)
+        }
+      }
+      Err(e) => Err(e)
+    }
+    None => Err("claimed update.fallback.json unreadable")
+  }
+  let _ = updater_sys::rm_rf(claim_path)
+  claimed_res
+}
+
+fn fallback_spawn_args(script : String, is_win : Bool) -> (String, Array[String]) {
+  if is_win {
+    ("powershell.exe", ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script])
+  } else {
+    ("/bin/sh", ["/bin/sh", script])
+  }
 }
 
 fn write_update_exit(run_dir : String, run_id : String, code : Int) -> Unit {
@@ -1893,6 +2014,63 @@ fn cmd_station_apply(args : Array[String]) -> Int {
       let rolled = rollback_app(opts.app, old_path, is_win)
       let rb_note = if rolled { " (rolled back)" } else { " (rollback failed)" }
       return fail_hard(opts, run_dir, stage_root, Some(lk), fail_reason + rb_note)
+    }
+    let cur_alive = is_receipt_alive(read_station_receipt(run_dir))
+    if is_dead_station(prev_alive, cur_alive) {
+      match claim_pending_fallback(run_dir, opts.run_id) {
+        Ok(fb) => {
+          // Consume update.fallback.json once, release install.lock, and keep opts.archive and
+          // old_path (app.old) intact so STILLFAIL_FORCE_RESTART=1 can verify and rollback on failure.
+          sa_log(opts, "no live station after exit 76 (" + fail_reason + "); self-healing via fallback installer")
+          cleanup_stage_if_owned(opts.data, stage_root)
+          release_install_lock(lk)
+          for i in 0..<fb.given.length() {
+            let kv = fb.given[i]
+            if kv.0.length() > 0 {
+              let _ = updater_sys::setenv(kv.0, kv.1)
+            }
+          }
+          let _ = updater_sys::setenv("STILLFAIL_DATA", opts.data)
+          let _ = updater_sys::setenv("STILLFAIL_FORCE_RESTART", "1")
+          let _ = updater_sys::setenv("STILLFAIL_INSTALLER_HANDED", "")
+          let _ = updater_sys::setenv("STILLFAIL_UPDATER_HANDED", "")
+          let (prog, fb_args) = fallback_spawn_args(fb.script, is_win)
+          match updater_sys::spawn_wait(
+            prog,
+            fb_args,
+            timeout_ms=opts.handoff_wait_ms + FALLBACK_EXTRA_WAIT_MS,
+          ) {
+            Ok(0) => {
+              sa_log(opts, "dead-station exit 76 self-healed via fallback installer")
+              if opts.write_exit {
+                write_update_exit(run_dir, opts.run_id, 0)
+              }
+              return 0
+            }
+            Ok(code) => {
+              let emsg = "dead-station exit 76 fallback installer exited with " + code.to_string()
+              sa_log(opts, emsg)
+              updater_sys::write_stderr("station-apply: " + emsg + "\n")
+              if opts.write_exit {
+                write_update_exit(run_dir, opts.run_id, EX_NEEDS_RESTART)
+              }
+              return EX_NEEDS_RESTART
+            }
+            Err(e) => {
+              let emsg = "dead-station exit 76 fallback installer failed: " + e
+              sa_log(opts, emsg)
+              updater_sys::write_stderr("station-apply: " + emsg + "\n")
+              if opts.write_exit {
+                write_update_exit(run_dir, opts.run_id, EX_NEEDS_RESTART)
+              }
+              return EX_NEEDS_RESTART
+            }
+          }
+        }
+        Err(why) => {
+          sa_log(opts, "dead-station exit 76 fallback unavailable: " + why)
+        }
+      }
     }
     let msg = "handoff noAnswer / launcher changed; skipping rollback (exit 76): " + fail_reason
     sa_log(opts, msg)

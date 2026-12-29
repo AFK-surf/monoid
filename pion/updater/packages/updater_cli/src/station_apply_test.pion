@@ -384,3 +384,84 @@ test "parse_station_apply_marker_bytes and read_binary_station_apply_abi handle 
   debug_assert(read_binary_station_apply_abi(join_path(dir, "missing.bin")) is None, "missing file has no abi")
   let _ = updater_sys::rm_rf(dir)
 }
+
+test "parse_pending_fallback, is_dead_station, fallback_spawn_args, and claim_pending_fallback" {
+  debug_assert(is_dead_station(false, false), "both dead heals")
+  debug_assert(!is_dead_station(true, false), "prev alive delegates")
+  debug_assert(!is_dead_station(false, true), "cur alive delegates")
+  debug_assert(!is_dead_station(true, true), "both alive delegates")
+
+  let (up, ua) = fallback_spawn_args("/tmp/install.sh", false)
+  debug_assert(up == "/bin/sh" && ua.length() == 2 && ua[0] == "/bin/sh" && ua[1] == "/tmp/install.sh", "unix fallback cmd")
+  let (wp, wa) = fallback_spawn_args("C:\\d\\install.ps1", true)
+  debug_assert(wp == "powershell.exe" && wa.length() == 7 && wa[0] == "powershell.exe" && wa[5] == "-File" && wa[6] == "C:\\d\\install.ps1", "windows fallback cmd")
+
+  // Valid matching run, empty run, extra fields, empty given.
+  match parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[[\"K1\",\"V1\"],[\"K2\",\"V2\"]],\"version\":\"0.1.2\",\"at\":42,\"run\":\"100\"}", "100") {
+    Ok(fb) => {
+      debug_assert(fb.script == "/tmp/a.sh" && fb.run == "100" && fb.given.length() == 2, "valid matching fallback")
+      debug_assert(fb.given[0].0 == "K1" && fb.given[0].1 == "V1" && fb.given[1].0 == "K2" && fb.given[1].1 == "V2", "parsed given pairs")
+    }
+    Err(e) => debug_assert(false, "expected valid fallback, got: " + e)
+  }
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[],\"run\":\"\"}", "100").is_ok(), "empty run allowed")
+
+  // Rejected payloads: corrupt, non-object, bad script, bad/mismatched run, bad given.
+  debug_assert(parse_pending_fallback("{bad", "100").is_err(), "corrupt json rejected")
+  debug_assert(parse_pending_fallback("[]", "100").is_err(), "array json rejected")
+  debug_assert(parse_pending_fallback("{\"script\":\"\",\"given\":[],\"run\":\"100\"}", "100").is_err(), "empty script rejected")
+  debug_assert(parse_pending_fallback("{\"script\":123,\"given\":[],\"run\":\"100\"}", "100").is_err(), "non-string script rejected")
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[]}", "100").is_err(), "missing run rejected")
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[],\"run\":100}", "100").is_err(), "non-string run rejected")
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[],\"run\":\"999\"}", "100").is_err(), "mismatched run rejected")
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[],\"run\":\"100\"}", "").is_err(), "non-empty fb.run rejected for empty run_id")
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":{},\"run\":\"100\"}", "100").is_err(), "non-array given rejected")
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[[\"only\"]],\"run\":\"100\"}", "100").is_err(), "1-tuple given rejected")
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[[\"k\",1]],\"run\":\"100\"}", "100").is_err(), "non-string given value rejected")
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a\\u0000.sh\",\"given\":[],\"run\":\"100\"}", "100").is_err(), "NUL in script rejected")
+  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[[\"k\",\"v\\u0000\"]],\"run\":\"100\"}", "100").is_err(), "NUL in given rejected")
+
+  // Filesystem claim tests.
+  let dir = join_path(default_work_dir(), "sa-fb-" + updater_sys::random_hex(6))
+  let run_dir = join_path(dir, "run")
+  debug_assert(updater_sys::mkdir_p(run_dir), "mkdir fb run dir")
+  let fb_path = join_path(run_dir, PENDING_FALLBACK_FILE)
+  let script = join_path(dir, "install.sh")
+  let script_dir = join_path(dir, "script-dir")
+  debug_assert(updater_sys::mkdir_p(script_dir), "mkdir script dir")
+
+  // Missing fallback file.
+  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "missing fallback rejected")
+
+  // Mismatched run leaves fallback file untouched.
+  debug_assert(updater_sys::write_text_atomic(script, "#!/bin/sh\nexit 0\n"), "write script")
+  debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + script + "\",\"given\":[],\"run\":\"999\"}"), "write mismatch fb")
+  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "mismatch claim rejected")
+  debug_assert(updater_sys::exists(fb_path), "mismatch must not delete fallback file")
+
+  // Missing or directory script rejected without consuming fallback file.
+  debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + join_path(dir, "missing.sh") + "\",\"given\":[],\"run\":\"100\"}"), "write missing script fb")
+  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "missing script rejected")
+  debug_assert(updater_sys::exists(fb_path), "missing script leaves fallback file")
+  debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + script_dir + "\",\"given\":[],\"run\":\"100\"}"), "write dir script fb")
+  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "directory script rejected")
+
+  if updater_sys::os_name() != "windows" {
+    let script_link = join_path(dir, "install-link.sh")
+    debug_assert(updater_sys::symlink(script, script_link), "symlink script")
+    debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + script_link + "\",\"given\":[],\"run\":\"100\"}"), "write symlink script fb")
+    debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "symlink script rejected")
+  }
+
+  // Valid claim consumes update.fallback.json once and leaves no claim temp file behind.
+  debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + script + "\",\"given\":[[\"A\",\"B\"]],\"run\":\"100\"}"), "write valid fb")
+  match claim_pending_fallback(run_dir, "100") {
+    Ok(fb) => debug_assert(fb.script == script && fb.given.length() == 1 && fb.given[0].0 == "A" && fb.given[0].1 == "B", "claimed valid fb")
+    Err(e) => debug_assert(false, "expected valid claim, got: " + e)
+  }
+  debug_assert(!updater_sys::exists(fb_path), "claimed fallback file deleted")
+  debug_assert(updater_sys::list_entries(run_dir).length() == 0, "no claim temp files left behind")
+  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "second claim fails")
+
+  let _ = updater_sys::rm_rf(dir)
+}

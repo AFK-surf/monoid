@@ -238,6 +238,18 @@ test "try_start_native_updater_result_with reuses matching ABI copy in place, re
       debug_assert(find_env_pair(env_set, "STILLFAIL_DATA") == Some(u.data), "STILLFAIL_DATA set")
       debug_assert(find_env_pair(env_set, "STILLFAIL_HANDOFF_WAIT") == Some("45"), "HANDOFF_WAIT forwarded")
       debug_assert(find_env_pair(env_set, "STILLFAIL_NO_RESCUE") == Some("1"), "NO_RESCUE forwarded")
+      debug_assert(fs_exists(w, run_dir + "/update.fallback.json"), "update.fallback.json persisted before spawn")
+      match read_pending_fallback(w, u.data) {
+        Some(fb) => {
+          debug_assert(fb.run == "200" && fb.script == script && fb.version == "1.0.1", "pre-spawn fallback fields")
+          let mut has_archive = false
+          for kv in fb.given {
+            if kv.0 == "STILLFAIL_ARCHIVE" && kv.1 == archive { has_archive = true }
+          }
+          debug_assert(has_archive, "pre-spawn fallback preserves STILLFAIL_ARCHIVE")
+        }
+        None => panic("update.fallback.json unreadable during spawn")
+      }
       for k in ["STILLFAIL_ARCHIVE", "STILLFAIL_INSTALLER_HANDED", "STILLFAIL_UPDATER_HANDED", "STILLFAIL_RELEASE_BUILD", "STILLFAIL_FORCE_RESTART", "STILLFAIL_APPLY_BASE"] {
         let mut found = false
         for x in env_unset { if x == k { found = true } }
@@ -371,17 +383,25 @@ test "try_start_native_updater_result_with reuses matching ABI copy in place, re
     Err(e) => panic("expected symlink refresh success: " + e)
   }
 
-  // 8) Spawn failure removes both update.started and copy_bin and returns Err("spawn_failed").
+  // 8) Spawn failure removes update.fallback.json, update.started, and copy_bin and returns Err("spawn_failed").
   match try_start_native_updater_result_with(
     w, "linux", u.data, None, u.data, u.app, script, given, "1.0.5", 204L,
     exists_fn, read_fn, read_bytes_fn, lstat_fn,
     fn(path, data, mode) -> Bool { station_sys::write_file_atomic(path, data, mode=mode) },
     chmod_fn,
-    fn(_p, _a, _s, _u, _l) -> Bool { false },
+    fn(_p, _a, _s, _u, _l) -> Bool {
+      debug_assert(fs_exists(w, run_dir + "/update.fallback.json"), "update.fallback.json present before failing spawn")
+      match read_pending_fallback(w, u.data) {
+        Some(fb) => debug_assert(fb.run == "204", "pre-spawn fallback run matches failing spawn")
+        None => panic("update.fallback.json unreadable before failing spawn")
+      }
+      false
+    },
   ) {
     Err(r) => debug_assert(r == "spawn_failed", "spawn failure reason: " + r)
     Ok(_) => panic("expected spawn_failed")
   }
+  debug_assert(!fs_exists(w, run_dir + "/update.fallback.json"), "update.fallback.json cleaned on spawn failure")
   debug_assert(!fs_exists(w, run_dir + "/update.started"), "update.started cleaned on spawn failure")
   debug_assert(!fs_exists(w, copy_bin), "copy_bin cleaned on spawn failure")
   close_native_test_fixture(u)
