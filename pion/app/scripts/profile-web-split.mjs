@@ -20,8 +20,8 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { setTimeout as delayFrame } from "node:timers/promises";
 import { chromium } from "playwright-core";
 import { heldFixture, prepareVisit } from "./profile-web-fixture.mjs";
-import { observeWasm, observeReconnect, readProfile, observePage, replies, loginOpening, loginReady, holdLogin, holdList } from "./profile-web-probe.mjs";
-import { modules, samples, digest, hits, inspect, instrument, calibration, makeSplit, saveFailureMap } from "./profile-web-binary.mjs";
+import { observeWasm, observeReconnect, readProfile, observePage, replies, loginOpening, loginReady, holdLogin, holdList, holdChat } from "./profile-web-probe.mjs";
+import { modules, samples, repeats, repeated, digest, hits, inspect, instrument, calibration, makeSplit, saveFailureMap } from "./profile-web-binary.mjs";
 
 const repo = resolve(import.meta.dirname, "../../..");
 const sqlite = import.meta.resolve("@sqlite.org/sqlite-wasm");
@@ -191,11 +191,11 @@ async function turnLogin(page) {
 
 // One origin per pass. Keep the signed-out case separate. For the held
 // account each fresh page opens the same files after the old worker exits.
-export async function visits(browser, dir, plain, variant, out, mode, record) {
+export async function visits(browser, dir, plain, variant, out, mode, record, groups = [samples.slice(0, 1), samples.slice(1)]) {
   const fixture = heldFixture();
   const server = await serve(dir, { ...variant, assets: plain.assets });
   try {
-    for (const group of [samples.slice(0, 1), samples.slice(1)]) {
+    for (const group of groups) {
       const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1240, height: 840 }, locale: "en-US" });
       try {
         // Keep remote sync pending while the app reads the held data.
@@ -238,10 +238,32 @@ export async function visits(browser, dir, plain, variant, out, mode, record) {
   }
 }
 
+// The first cold call can start as the profile is read. Its module is then on the
+// way. Let the call finish, or the split misses the function it needs. A cold module
+// that never comes must fail the visit, not hold it.
+export async function snapshot(hosts, requests, { now = () => performance.now(), delay = delayFrame, limit = 30_000 } = {}) {
+  const take = host => host.evaluate(() => globalThis.takeProfile());
+  const reports = await Promise.all(hosts.map(take));
+  const end = now() + limit;
+  for (;;) {
+    const i = modules.findIndex((name, i) => reports[i] === undefined ||
+      reports[i] === null && requests.includes(name + ".cold.wasm"));
+    // Return with no await after this check, so that no later call can come between.
+    if (i < 0) return reports;
+    assert(now() < end, `The first cold call in ${modules[i]} did not finish in ${limit / 1000} s`);
+    await delay(250);
+    if (!await take(hosts[i])) continue;
+    // The call is back. Give the work after it the same time as every other visit has.
+    await delay(250);
+    reports[i] = await take(hosts[i]);
+  }
+}
+
 async function visit(page, origin, fixture, state, sizes, out, mode, fail) {
   const { sample } = state;
   const scene = sample.split("-")[0];
   const slow = sample === "list-slow";
+  const slowChat = sample === "chat-slow";
   const migrate = scene === "migrate";
   const replay = mode === "replay";
   let worker;
@@ -261,7 +283,7 @@ async function visit(page, origin, fixture, state, sizes, out, mode, fail) {
   async function run() {
     const delay = Promise.withResolvers();
     if (slow) state.slowCore = delay.promise;
-    if (slow) await page.clock.install();
+    if (slow || slowChat) await page.clock.install();
     if (scene === "login") {
       const now = Date.now();
       await page.clock.install({ time: now - 60_000 });
@@ -269,7 +291,7 @@ async function visit(page, origin, fixture, state, sizes, out, mode, fail) {
     }
     const data = scene === "login" ? fixture.data : await prepareVisit(page, origin, state, sample, fixture);
     page.on("worker", w => { if (w.url().endsWith("/src/core/worker.ts")) worker = w; });
-    await page.addInitScript({ content: probe(mode) + `(${observePage})(${JSON.stringify(sample)},${JSON.stringify(data)},${replies},${loginOpening},${loginReady},${holdLogin},${holdList});` });
+    await page.addInitScript({ content: probe(mode) + `(${observePage})(${JSON.stringify(sample)},${JSON.stringify(data)},${replies},${loginOpening},${loginReady},${holdLogin},${holdList},${holdChat});` });
     const path = scene === "chat" ? `/o/${data.station}/${data.session}?web=1` : "/";
     await page.goto(origin + path, { waitUntil: "domcontentloaded" });
     if (scene === "login") await turnLogin(page);
@@ -290,6 +312,19 @@ async function visit(page, origin, fixture, state, sizes, out, mode, fail) {
       await page.waitForFunction(() => !document.getElementById("boot") && document.body.innerText.includes("New chat"));
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await page.evaluate(() => globalThis.releaseList());
+    }
+    if (slowChat) {
+      const draw = async () => {
+        await page.clock.fastForward(1250);
+        await page.evaluate(() => globalThis.__mbhost.requestFrame());
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      };
+      await page.waitForFunction(() => checkpoint.chatHeldAt != null);
+      await draw();
+      // The chat's page counts its own wait from its first frame.
+      await page.waitForFunction(() => !document.getElementById("boot"));
+      await draw();
+      await page.evaluate(() => globalThis.releaseChat());
     }
     await page.waitForFunction(scene => {
       const c = globalThis.checkpoint;
@@ -324,7 +359,7 @@ async function visit(page, origin, fixture, state, sizes, out, mode, fail) {
     if (!replay) {
       if (scene === "login") await page.clock.resume();
       checkpoint.sampleAt = await page.evaluate(settleProfile);
-      if (scene === "chat") {
+      if (scene === "chat" && !slowChat) {
         // Exercise the real detail subscription and replace the first chat
         // without editing, searching or sending. Replay still gates on the
         // original direct link and edits the same unsent draft after release.
@@ -343,7 +378,7 @@ async function visit(page, origin, fixture, state, sizes, out, mode, fail) {
         console.log(mode, "chat details", JSON.stringify({ summaryAt, detailJobs, detailAt, switchAt, switchedAt }));
       }
       // Snapshot both instances before any edits, search or cleanup.
-      const reports = await Promise.all(hosts.map(host => host.evaluate(() => globalThis.takeProfile())));
+      const reports = await snapshot(hosts, state.requests);
       const expected = [];
       for (const [i, name] of modules.entries()) {
         const calibrate = mode === "calibrate";
@@ -453,18 +488,39 @@ async function profile(dir, stage) {
   async function run(inputs, mode) {
     const variant = { inputs, files: bundle(inputs, dir, mode), cold: {} };
     for (const name of modules) variant.cold[name] = trial[name]?.ids;
-    const browser = await launch();
-    try {
-      report.browser = browser.version();
-      step(mode + ".launch");
-      await visits(browser, dir, { sizes, assets }, variant, stage, mode, (sample, result) => {
+    // Each pass has its own browser. When one fails, close the others at once:
+    // their files belong to a staging directory that is about to go.
+    const open = new Set();
+    let failure;
+    async function pass(out, record, groups) {
+      try {
+        const browser = await launch();
+        open.add(browser);
+        if (failure) throw failure;
+        if (out === stage) {
+          report.browser = browser.version();
+          step(mode + ".launch");
+        }
+        await visits(browser, dir, { sizes, assets }, variant, out, mode, record, groups);
+      } catch (error) {
+        failure ??= error;
+        await Promise.allSettled([...open].map(browser => browser.close()));
+      }
+    }
+    // The replay has no repeats: it checks each visit once, with nothing beside it.
+    const beside = mode === "replay" ? [] : repeats;
+    for (const repeat of beside) mkdirSync(join(stage, repeat), { recursive: true });
+    await Promise.all([
+      pass(stage, (sample, result) => {
         report[mode][sample] = result;
         if (result.after) console.log("demand", sample, JSON.stringify(result.after));
         step(mode + "." + sample);
-      });
-    } finally {
-      await browser.close();
-    }
+      }),
+      ...beside.map(repeat => pass(join(stage, repeat), () => {}, repeated)),
+    ]);
+    await Promise.allSettled([...open].map(browser => browser.close()));
+    if (failure) throw failure;
+    if (beside.length) step(mode + ".repeats");
   }
 
   await run(measured, "capture");

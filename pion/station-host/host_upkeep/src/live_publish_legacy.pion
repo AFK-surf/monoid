@@ -362,7 +362,7 @@ fn live_verify_legacy_reuse_unlocked(
   let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
   let snap = LiveSnapshot::{
     cat: plan.cat, view: plan.view, mod_seq: plan.mod_seq,
-    level: level, ws: head.workspace, origin: head.origin, open_catalog: open_catalog,
+    level: level, ws: head.workspace, origin: head.origin, open_catalog: open_catalog, open_plan: None,
   }
   let expected_meta : Map[String, station_replica::FileMeta] = plan.meta.copy()
   for hash in stager.meta.keys() {

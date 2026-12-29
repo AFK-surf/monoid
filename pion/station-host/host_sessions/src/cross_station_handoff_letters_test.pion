@@ -251,18 +251,23 @@ test "native handoff: what came during the export goes whole with the commit, or
     Ok((de, _)) => debug_assert(de.length() == 1, "the one row goes")
     Err(e) => panic("150 KiB must be committed: " + e)
   }
-  // What was given since, or let go of, is said by its numbers. Too many of them fit no frame, though nothing else goes along.
-  let said = fn(count : Int, rows : Array[base_codec::Json]) -> base_codec::Json {
+  // What was given since, or let go of, is said by its numbers. Too many of them fit no frame, though nothing else goes along,
+  // nor do fewer beside a row of 150 KiB, or as much of what the chat stands by.
+  let said = fn(count : Int, beside : String) -> base_codec::Json {
     let numbers : Array[base_codec::Json] = []
     for n in 0..<count { numbers.push(base_codec::json_int(1000000 + n)) }
-    base_codec::json_obj([("deltaEntries", base_codec::json_arr(rows)), ("letGo", base_codec::json_obj([("messages", base_codec::json_arr(numbers)), ("letters", base_codec::json_arr([]))]))])
+    base_codec::json_obj([
+      ("deltaEntries", base_codec::json_arr(if beside == "a row" { [base_codec::json_str(big)] } else { [] })),
+      ("letGo", base_codec::json_obj([("messages", base_codec::json_arr(numbers)), ("letters", base_codec::json_arr([]))])),
+      ("standsBy", if beside == "a turn" { base_codec::json_obj([("turn", base_codec::json_str(big))]) } else { base_codec::json_null() }),
+    ])
   }
-  for row in [(30000, false, true), (31000, false, false), (15000, true, false)] {
+  for row in [(30000, "", true), (31000, "", false), (15000, "a row", false), (15000, "a turn", false), (0, "a turn", true)] {
     let (count, beside, fits) = row
-    let got = handoff_chat_delta_fits(said(count, if beside { [base_codec::json_str(big)] } else { [] }))
-    debug_assert(if fits { got.is_ok() } else { got is Err(e) && e == HANDOFF_CHAT_DELTA_OVER }, count.to_string() + " numbers, a row of 150 KiB beside them " + beside.to_string() + ": " + got.is_ok().to_string())
+    let got = handoff_chat_delta_fits(said(count, beside))
+    debug_assert(if fits { got.is_ok() } else { got is Err(e) && e == HANDOFF_CHAT_DELTA_OVER }, count.to_string() + " numbers, " + beside + " beside them: " + got.is_ok().to_string())
   }
-  let most = said(30000, [])
+  let most = said(30000, "")
   let to = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   let goes = station_mesh::hub_ask("a-1", "ws-1", to, handoff_chat_activate_request("ws-1", "handoff:0123456789ab:0123456789abcdef", key, most), 30000L, false)
   let went = station_mesh::hub_reply("a-1", Ok(handoff_with_deltas(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("committed"))]), most)))

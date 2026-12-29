@@ -84,3 +84,30 @@ test "parity(chat-handover): a moved note is said once in the next prompt, befor
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
+
+test "a moved note is said once too in a turn that the station begins by itself, and told once its agent took that" (w : World) {
+  bpr_run(w, "moved-wake", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    let note = "<chat-moved>This chat was handed here from \"station A\":\nit goes on here.</chat-moved>"
+    jno_must_run(db, "UPDATE sessions SET profile_pinned=1", [])
+    jno_must_run(db, "UPDATE threads SET title='Named'", [])
+    jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,declared='waiting',wait_seconds=600,wait_for='CI',ended_at=1699999410000", [])
+    debug_assert(station_store::set_moved_note(db, "s1", note).is_ok(), "note written")
+    restore_wait_of(db, owner, "s1", owner.wall_ms(w), owner.mono_ms())
+    br_ready(owner)
+    clock.advance(10000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let sent = bpr_launched(told)
+    let times = fn(prompt : String) -> Int { prompt.split("handed here from").length() - 1 }
+    debug_assert(sent.length() == 1 && times(sent[0]) == 1 && mn_told_at(db, "s1") == "null", "said as its wait is over: " + sent.join(" | "))
+    let run = owner.active["s1"]
+    // (one begun again has it already)
+    debug_assert(times(with_moved_note(db, "s1", run.prompt, 5000L)) == 1 && times(with_moved_note(db, "s1", user_line("go on"), 5000L)) == 1, "said once in each: " + run.prompt)
+    moved_note_taken(db, "s1", user_line("go on"), 4000L)
+    debug_assert(mn_told_at(db, "s1") == "null", "not told by a turn that does not say it")
+    debug_assert(handle_turn_written(db, owner, "s1", run.turn, 5000L).is_ok() && mn_told_at(db, "s1") == "5000", "told once taken, got " + mn_told_at(db, "s1"))
+    debug_assert(times(with_moved_note(db, "s1", user_line("go on"), 6000L)) == 0, "and said no more")
+    run.input.release(w)
+  })
+}

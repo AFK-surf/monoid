@@ -610,7 +610,7 @@ pub fn insert_row_tolerant(
 }
 
 /// Every column of `row` this store has, written over the row of `table` with its primary key `keys`.
-fn update_row_tolerant(
+pub fn update_row_tolerant(
   db : sql_db::Db,
   table : String,
   keys : Array[String],

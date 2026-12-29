@@ -95,7 +95,7 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
   let (key, handoff_id) = (field(meta, "session"), field(meta, "handoffId"))
   if field(meta, "kind") != "chat" || handoff_id == "" || ix(station_store::handed_in(db, handoff_id))?.is_some() { return Ok(()) }
   let said = without_key(meta, "refused")
-  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     let row = handoff_ws_of(t, key)?
     let live = match row { Some(at) => !handoff_ws_is_inactive(at); None => false }
     if field(meta, "state") == "active" || live {
@@ -112,7 +112,7 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
     }
     if coming_here(owner, key) { return Err("the chat comes here with its files") }
     ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_STAGED, record=said))
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
 }
 
 /// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says. `jobs`: who tells of the schedules that go on with
@@ -130,7 +130,7 @@ fn handoff_chat_begin(
   let key = field(meta, "session")
   let whole = base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null))
   let came = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", whole)
-  let (cleared_moved, changed_jobs) = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), came, said, now_ms~, w_opt~)?
+  let (cleared_moved, changed_jobs) = handoff_chat_activate_db(db, key, handoff_json_i64(meta, "thread", 0L), field(meta, "workspace"), came, said, now_ms~, w_opt~, notices=owner.notices)?
   // (for a station from before, should this one go back to it: that takes the file's word that the chat began here, so none says so
   // before it did. This one asks it only who refused the chat, which it says on: one that cannot be read stays as it is)
   let file = handoff_in_path(data, key)
@@ -146,6 +146,34 @@ fn handoff_chat_begin(
     schedule_wakes_retold_for_session(db, j, owner.notices, key, now_ms~, log_err=fn(msg : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, msg); None => () } })
   }
   Ok(cleared_moved)
+}
+
+/// Has chat `key`, which began here in its thread `tid`, go on: its devices are told, it is given what waits for it, and what it
+/// waits for by its origin's words `said` is waited for here. `cleared_moved`: it is here again.
+fn handoff_chat_goes_on(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, remoting : Option[Remoting], key : String, tid : Int64, ws : String, cleared_moved : Bool, said : base_codec::Json) -> Unit {
+  let stands = prop(said, HANDOFF_DELTAS[6])
+  // (one that a restart cut off there, and that nobody took up or let be, is offered here at once: cut_off_kept.pion)
+  if stands is Obj(_) && field(stands, "goesOn") == "" && cut_off_undecided(db, key, owner.wall_ms(w)) is Ok(true) { owner.interrupted.set(key, true) }
+  match remoting {
+    Some(r) => {
+      settle_moved_cards(db, r.system_cards(r.passwords, r.vault_door()), key, owner.wall_ms(w))
+      r.events.invalidate_session_ws(key)
+      let evs : Array[base_codec::Json] = []
+      if cleared_moved { evs.push(moved_row(key, ws)) }
+      evs.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(key))]))
+      if tid > 0L { evs.push(shared_thread_event(tid)) }
+      for pin in handoff_pin_events(db, key) { evs.push(pin) }
+      r.events.changed(evs)
+      r.notified = true
+      r.notices.look = true
+    }
+    None => ()
+  }
+  match owner.copies { Some(c) => c.poke(); None => () }
+  match deliver_pending(w, s, engine, db, owner, only_keys=Some([key])) { Err(e) => io_eprintln(w, e); _ => () }
+  if stands is Obj(_) && !goes_on_here(owner, key) {
+    restore_wait_of(db, owner, key, owner.wall_ms(w), owner.mono_ms())
+  }
 }
 
 /// Keeps the files of what is staged here as session `session_key`: its own, and the one its hand-over names it by. A platform thread's say
@@ -219,7 +247,7 @@ fn handoff_let_go_of_staged(owner : TurnOwner, session_key : String, ws_dir : St
 fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, session_key : String, handoff_id : String) -> Bool {
   let k = base_codec::json_str(session_key)
   let mut ws_dir = ""
-  let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let cleanup = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     match t.first("SELECT workspace FROM sessions WHERE key=?1", [k]) {
       Ok(Some(r)) => ws_dir = text_column(r, "workspace")
       Ok(None) => ()
@@ -243,7 +271,7 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
       }
     }
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   if cleanup.is_ok() { enqueue_usage_maintenance() }
   if !handoff_let_go_of_staged(owner, session_key, ws_dir, cleanup) { return false }
   handoff_unkeep_staged(data, session_key, handoff_id)
@@ -259,7 +287,7 @@ fn handoff_chat_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : Stri
   let was_handed = prop(meta, "wasHanded") is Bool(true)
   let mut ws_dir = ""
   let _ = station_store::ensure_opener_owed(db)
-  let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let cleanup = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     match handoff_staged_chat(t, session_key)? { Some(m) if field(m, "handoffId") == handoff_id => (); _ => return Ok(()) }
     match t.first("SELECT ws, workspace FROM sessions WHERE key=?1", [k]) {
       Ok(Some(r)) if text_column(r, "ws") == "coming:" + ws => if was_handed {
@@ -272,7 +300,7 @@ fn handoff_chat_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : Stri
       Err(e) => return Err(e.message)
     }
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_OVER))
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   if cleanup.is_ok() {
     if was_handed { host_upkeep::invalidate_archive_watermark() }
     enqueue_usage_maintenance()

@@ -112,6 +112,7 @@ test "pending input survives either missing partial index" (w : World) {
     dpp_seed(db, 10000000L)
     debug_assert(db.exec("DROP INDEX " + index).is_ok(), "drop " + index)
     debug_assert(match station_store::has_any_pending_db(db) { Ok(b) => b; Err(e) => panic(e.message) }, "pending input")
+    debug_assert(match station_store::has_pending_db(db, "s7") { Ok(b) => b; Err(e) => panic(e.message) }, "pending input of one")
     let count = match station_store::count_pending_in_tx(db, "s7") { Ok(n) => n; Err(e) => panic(e.message) }
     debug_assert(count == 2L, "both pending")
     let handed = match station_store::pending_handed_db(db, "s7") { Ok(rows) => rows; Err(e) => panic(e.message) }
@@ -139,8 +140,8 @@ test "retention, pending counts and handoff seek only pending input before and a
     (HANDOFF_PENDING_LETTERS, [key, thread]),
     (HANDOFF_SETTLED, [key, thread, base_codec::json_str("[1]")]),
     (HANDOFF_SETTLED_LETTERS, [key, thread, base_codec::json_str("[1]")]),
-    (HANDOFF_HAS_MESSAGE, [key]),
-    (HANDOFF_HAS_LETTER, [key]),
+    (station_store::HAS_PENDING_MESSAGE_SQL, [key]),
+    (station_store::HAS_PENDING_LETTER_SQL, [key]),
     (HANDOFF_CHAT_MARK_MESSAGES, [base_codec::json_int(5), key]),
     (HANDOFF_CHAT_MARK_LETTERS, [base_codec::json_int(5), key]),
     (HANDOFF_CONNECT_MARK_MESSAGES, [base_codec::json_int(5), key]),

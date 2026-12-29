@@ -149,3 +149,13 @@ test "profiles telemetry attributes pass allowlist and reject bad types or range
   let edge_got = base_codec::json_stringify(client_metric_attrs(edge))
   uft_must(edge_got == "{\"first_frame_ms\":0,\"cache_ready_ms\":86400000}", "boundary 0 and 86400000 must pass: " + edge_got)
 }
+
+///|
+test "max_cause passes allowlist and unknown keys remain dropped" {
+  let attrs = base_codec::json_obj([
+    ("max_cause", base_codec::json_str("frame")),
+    ("max_cause_secret", base_codec::json_str("drop")),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(attrs))
+  uft_must(got == "{\"max_cause\":\"frame\"}", "max_cause allowlist mismatch: " + got)
+}

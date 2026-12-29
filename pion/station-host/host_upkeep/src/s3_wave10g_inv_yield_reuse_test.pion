@@ -585,7 +585,7 @@ test "s3_wave10g: inv_refreshed seeding keeps only untouched buckets in from_pla
   let snap_after = LiveSnapshot::{
     cat: cat_after, view: live_ok(LiveView::new(plain_level.client, "w1", ORIGIN, cat_after)),
     mod_seq: catalog_mod_seq(target, "w1", ORIGIN), level: plain_level, ws: "w1", origin: ORIGIN,
-    open_catalog: open_l,
+    open_catalog: open_l, open_plan: None,
   }
   live_seed_step_reuse_from_inv_yield(
     Some(vp_yield), snap_after, st, init0.sweep_seq, init0.mod_seq,

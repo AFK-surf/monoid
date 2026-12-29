@@ -1,0 +1,333 @@
+// Deterministic zero-sleep tests for Wave 10L-1 cold-start yield gating:
+// 1. Before the first commit since boot (`committed_since_boot == false`), incoming newer heads
+//    do not trigger `inv_yield_0b` or 0-commit short-step yields; the first commit lands cleanly.
+// 2. `refresh`, errors, and 0-commit/0-byte or rolled-back yields keep `committed_since_boot` false;
+//    once the first commit lands, steady-state `inv_yield`, `step_yield`, and `step_yield_window_ms`
+//    resume and persist across `s3_reset_step_state`.
+// 3. `stop` cancellation aborts immediately even while `committed_since_boot == false`.
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+test "wave10l1: cold start suppresses inv_yield_0b and 0-commit short-step yield until first commit lands" (w : World) {
+  station_sys::set_world(w)
+  // (a) Cold inventory scan with 3 bundle packs and a newer head pushed on every pack GET.
+  let rig_inv = W8hRig::new("w10l1-cold-inv")
+  lpv_write_config(rig_inv)
+  let b0 = rig_inv.write_batch(1L, 1L, "w10l1-inv-b0", 128)
+  let packs = lpv_seed_three_packs(rig_inv, b0, "w10l1")
+  let b1 = rig_inv.write_batch(2L, 2L, "w10l1-inv-b1", 128)
+  let h1 = test_head(4L, [b0, b1], packs.files.copy())
+  let h2 = test_head(5L, [b0, b1], packs.files.copy())
+  let stamp_inv = rig_inv.stamp()
+  let slot = "w1\ntest"
+  let stamps_inv = base_codec::json_obj([(slot, base_codec::json_str(stamp_inv))])
+  let handle_inv = rw3_make_handle(rig_inv.root)
+  let s3_inv = handle_inv.s3
+  let state_inv = s3_keeping_new(s3_inv.retry_gate, "w1", rig_inv.target, "id-w10l1-inv", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  debug_assert(!state_inv.committed_since_boot, "fresh S3Keeping starts uncommitted")
+  let raw_inv = rig_inv.bucket.send(rig_inv.target.bucket)
+  let mut pack_gets = 0
+  let mut inv_log_puts = 0
+  let mut inv_head_puts = 0
+  let send_inv = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    if m == "GET" && clean.contains("/objects/bundle/") && clean.ends_with(".enc") {
+      pack_gets += 1
+      s3_inv.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h2))]), stamps=stamps_inv)
+    }
+    if m == "PUT" && clean.contains("/objects/log/") { inv_log_puts += 1 }
+    if m == "PUT" && clean.contains("/objects/head/") { inv_head_puts += 1 }
+    raw_inv(m, u, hs, b)
+  }
+  let inv_logs : Array[String] = []
+  let mut yielded_inv = false
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    s3_inv.sync(
+      Some(w), rig_inv.root, exports, host_runtime::CancelToken::new(), h1, rig_inv.target, state_inv,
+      slot, 0.0, UploadPace::new(), stamp=stamp_inv, send=Some(send_inv),
+      on_yield=fn() { yielded_inv = true }, step_ms=0L, step_staged=16777216L,
+      on_log=Some(fn(l) { inv_logs.push(l) }),
+    )
+    exports.close()
+  })
+  debug_assert(!yielded_inv, "cold inventory must not yield early")
+  debug_assert(state_inv.step_yields == 0 && state_inv.zero_progress_yields == 0, "no cold yield counters incremented")
+  debug_assert(state_inv.committed_since_boot, "first commit sets committed_since_boot")
+  debug_assert(state_inv.done == head_said(h1) && pack_gets == 3 && inv_log_puts == 1 && inv_head_puts == 1, "cold inventory completed first commit: pack_gets=" + pack_gets.to_string() + " logs=" + inv_log_puts.to_string() + " heads=" + inv_head_puts.to_string())
+  for l in inv_logs {
+    debug_assert(!l.contains("stepped yields="), "no stepped yield log during cold inventory: " + l)
+  }
+  rig_inv.close()
+
+  // (b) Cold multi-batch log stepping with a newer head pushed on every log PUT.
+  let rig_log = W8hRig::new("w10l1-cold-logs")
+  lpv_write_config(rig_log)
+  let lb : Array[String] = []
+  for i in 0..<4 { lb.push(rig_log.write_batch((i + 1).to_int64(), (i + 1).to_int64(), "w10l1-lb-" + i.to_string(), 128)) }
+  let lh1 = test_head(4L, lb, Map::new())
+  let lh2 = test_head(5L, lb, Map::new())
+  let stamp_log = rig_log.stamp()
+  let stamps_log = base_codec::json_obj([(slot, base_codec::json_str(stamp_log))])
+  let handle_log = rw3_make_handle(rig_log.root)
+  let s3_log = handle_log.s3
+  let state_log = s3_keeping_new(s3_log.retry_gate, "w1", rig_log.target, "id-w10l1-log", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let raw_log = rig_log.bucket.send(rig_log.target.bucket)
+  let mut log_puts = 0
+  let mut log_head_puts = 0
+  let send_log = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    if m == "PUT" && clean.contains("/objects/log/") {
+      log_puts += 1
+      s3_log.heads(base_codec::json_obj([("w1", station_replica::head_to_json(lh2))]), stamps=stamps_log)
+    }
+    if m == "PUT" && clean.contains("/objects/head/") { log_head_puts += 1 }
+    raw_log(m, u, hs, b)
+  }
+  let mut yielded_log = false
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, Map::new())
+    s3_log.sync(
+      Some(w), rig_log.root, exports, host_runtime::CancelToken::new(), lh1, rig_log.target, state_log,
+      slot, 0.0, UploadPace::new(), stamp=stamp_log, send=Some(send_log),
+      on_yield=fn() { yielded_log = true }, step_ms=0L, step_staged=16777216L,
+    )
+    exports.close()
+  })
+  debug_assert(!yielded_log && state_log.step_yields == 0 && state_log.committed_since_boot, "cold logs commit without early yield")
+  debug_assert(state_log.done == head_said(lh1) && log_puts == 4 && log_head_puts == 1, "all 4 logs and 1 head PUT landed")
+  rig_log.close()
+
+  // (c) Cold multi-chunk stepped sync lands at least 1 commit before yielding to newer head.
+  let rig_chk = W8hRig::new("w10l1-cold-chunks")
+  lpv_write_config(rig_chk)
+  let cb0 = rig_chk.write_batch(1L, 1L, "w10l1-cb0", 128)
+  let cb1 = rig_chk.write_batch(2L, 2L, "w10l1-cb1", 128)
+  let srcs_chk : Map[String, String] = Map::new()
+  let c1_bytes = w8h_bytes("w10l1-c1", 614400)
+  let c2_bytes = w8h_bytes("w10l1-c2", 614400)
+  let c1_h = crypto::sha256_hex(c1_bytes)
+  let c2_h = crypto::sha256_hex(c2_bytes)
+  let c1_p = rig_chk.root + "/" + c1_h
+  let c2_p = rig_chk.root + "/" + c2_h
+  debug_assert(station_sys::write_file_atomic(c1_p, c1_bytes) && station_sys::write_file_atomic(c2_p, c2_bytes), "write chunks")
+  srcs_chk.set(c1_h, c1_p)
+  srcs_chk.set(c2_h, c2_p)
+  let tf_chk : Map[String, Int64] = Map::new()
+  tf_chk.set(c1_h, c1_bytes.length().to_int64())
+  tf_chk.set(c2_h, c2_bytes.length().to_int64())
+  let ch1 = station_replica::Head::{ ..test_head(2L, [cb0, cb1], Map::new()), transcript_files: Some(tf_chk) }
+  let ch2 = station_replica::Head::{ ..test_head(3L, [cb0, cb1], Map::new()), transcript_files: Some(tf_chk) }
+  let stamp_chk = rig_chk.stamp()
+  let stamps_chk = base_codec::json_obj([(slot, base_codec::json_str(stamp_chk))])
+  let handle_chk = rw3_make_handle(rig_chk.root)
+  let s3_chk = handle_chk.s3
+  let state_chk = s3_keeping_new(s3_chk.retry_gate, "w1", rig_chk.target, "id-w10l1-chk", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let raw_chk = rig_chk.bucket.send(rig_chk.target.bucket)
+  let mut chk_head_puts = 0
+  let send_chk = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    if m == "PUT" && (clean.contains("/objects/log/") || clean.contains("/objects/head/")) {
+      s3_chk.heads(base_codec::json_obj([("w1", station_replica::head_to_json(ch2))]), stamps=stamps_chk)
+    }
+    if m == "PUT" && clean.contains("/objects/head/") { chk_head_puts += 1 }
+    raw_chk(m, u, hs, b)
+  }
+  let chk_logs : Array[String] = []
+  let mut yielded_chk = false
+  let exports_chk : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports_chk, srcs_chk, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+    s3_chk.sync(
+      Some(w), rig_chk.root, exports_chk, host_runtime::CancelToken::new(), ch1, rig_chk.target, state_chk,
+      slot, 0.0, UploadPace::new(), stamp=stamp_chk, send=Some(send_chk),
+      on_yield=fn() { yielded_chk = true }, step_ms=0L, step_staged=1L,
+      on_log=Some(fn(l) { chk_logs.push(l) }),
+    )
+    w9a_barrier(exports_chk)
+    exports_chk.close()
+  })
+  debug_assert(chk_head_puts >= 1 && state_chk.committed_since_boot, "first stepped commit landed before yield: head_puts=" + chk_head_puts.to_string())
+  debug_assert(yielded_chk && state_chk.step_yields == 1, "yielded immediately after first landed partial commit")
+  let mut saw_commit_log = false
+  for l in chk_logs {
+    if l.contains("stepped yields=1 ") && l.contains("commits=1") { saw_commit_log = true }
+    debug_assert(!(l.contains("stepped yields=") && l.contains("uploaded_chunks=0 ") && l.contains("uploaded_logs=0 ")), "no 0-byte stepped yield: " + l)
+  }
+  debug_assert(saw_commit_log, "expected stepped log with commits=1: " + chk_logs.join(" | "))
+  rig_chk.close()
+}
+
+test "wave10l1: non-commit exits stay uncommitted and steady-state yielding resumes after first commit" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10l1-steady")
+  lpv_write_config(rig)
+  let slot = "w1\ntest"
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let stamp = rig.stamp()
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let exports_idle : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(2)
+
+  // Refresh keeps committed_since_boot false.
+  let state_r = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10l1-r", clock_now_ms(w), 0L)
+  let missing_b = w8h_batch(1L, 1L, "missing".to_bytes())
+  s3.sync(Some(w), rig.root, exports_idle, host_runtime::CancelToken::new(), test_head(1L, [missing_b], Map::new()), rig.target, state_r, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send))
+  debug_assert(!state_r.committed_since_boot, "refresh must not set committed_since_boot")
+
+  // Failure keeps committed_since_boot false.
+  let b0 = rig.write_batch(1L, 1L, "w10l1-s-b0", 128)
+  let state_f = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10l1-f", clock_now_ms(w), 0L)
+  let send_500 = fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "err".to_bytes() })
+  }
+  s3.sync(Some(w), rig.root, exports_idle, host_runtime::CancelToken::new(), test_head(1L, [b0], Map::new()), rig.target, state_f, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_500))
+  debug_assert(!state_f.committed_since_boot, "failure must not set committed_since_boot")
+
+  // 0-byte and rolled-back stepped exits keep committed_since_boot false; real progress flips it on and survives reset.
+  let state_z = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10l1-z", clock_now_ms(w), 0L)
+  s3_finish_stepped(s3, state_z, fn(_) {}, rig.target.id, 1L, S3StepStats::new(), fn() {})
+  debug_assert(!state_z.committed_since_boot && state_z.zero_progress_yields == 1, "0-byte yield stays uncommitted")
+  let rb_stats = S3StepStats::new()
+  rb_stats.rolled_back = true
+  rb_stats.uploaded_chunks = 1
+  s3_finish_stepped(s3, state_z, fn(_) {}, rig.target.id, 1L, rb_stats, fn() {})
+  debug_assert(!state_z.committed_since_boot && state_z.zero_progress_yields == 2, "rolled-back 0-commit yield stays uncommitted")
+  let ok_stats = S3StepStats::new()
+  ok_stats.commit_count = 1
+  s3_finish_stepped(s3, state_z, fn(_) {}, rig.target.id, 1L, ok_stats, fn() {})
+  debug_assert(state_z.committed_since_boot, "commit_count > 0 sets committed_since_boot")
+  s3_reset_step_state(state_z)
+  debug_assert(state_z.committed_since_boot, "s3_reset_step_state preserves committed_since_boot")
+
+  // After first real commit, steady-state inv_yield, step_yield, and step_yield_window_ms resume.
+  let packs = lpv_seed_three_packs(rig, b0, "w10l1-st")
+  let stamp_st = rig.stamp()
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10l1-st", clock_now_ms(w), 0L)
+  let h0 = test_head(4L, [b0], packs.files.copy())
+  let stamps = base_codec::json_obj([(slot, base_codec::json_str(stamp_st))])
+  let mono = AtomicInt::new(0)
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h0, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp_st, send=Some(raw_send),
+      now_mono_ms=fn() { mono.load().to_int64() },
+    )
+    debug_assert(state.committed_since_boot && state.done == head_said(h0), "first commit landed")
+
+    // Steady-state inv_yield resumes once committed_since_boot is true.
+    let b1 = rig.write_batch(2L, 2L, "w10l1-st-b1", 128)
+    let h_inv = test_head(5L, [b0, b1], packs.files.copy())
+    let h_inv_next = test_head(6L, [b0, b1], packs.files.copy())
+    state.live = None
+    state.verified_packs.clear()
+    let mut inv_gets = 0
+    let mut inv_puts = 0
+    let send_st_inv = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "GET" && clean.contains("/objects/bundle/") && clean.ends_with(".enc") {
+        inv_gets += 1
+        s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h_inv_next))]), stamps=stamps)
+      }
+      if m == "PUT" && (clean.contains("/objects/log/") || clean.contains("/objects/head/")) { inv_puts += 1 }
+      raw_send(m, u, hs, b)
+    }
+    let mut yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_inv, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp_st, send=Some(send_st_inv),
+      on_yield=fn() { yielded = true }, step_ms=0L, now_mono_ms=fn() { mono.load().to_int64() },
+    )
+    debug_assert(yielded && inv_gets == 1 && inv_puts == 0, "steady-state inv_yield resumed: yielded=" + yielded.to_string() + " gets=" + inv_gets.to_string() + " puts=" + inv_puts.to_string())
+
+    // Steady-state step_yield starts the yield window, and window expiry forces completion.
+    let b2 = rig.write_batch(3L, 3L, "w10l1-st-b2", 128)
+    let b3 = rig.write_batch(4L, 4L, "w10l1-st-b3", 128)
+    let h_step = test_head(7L, [b0, b1, b2, b3], packs.files.copy())
+    let h_step_next = test_head(8L, [b0, b1, b2, b3], packs.files.copy())
+    let send_st_step = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "PUT" && clean.contains("/objects/log/") {
+        s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h_step_next))]), stamps=stamps)
+      }
+      raw_send(m, u, hs, b)
+    }
+    state.zero_progress_yields = 0
+    state.step_window_start_mono_ms = -1L
+    mono.store(100)
+    yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp_st, send=Some(send_st_step),
+      on_yield=fn() { yielded = true }, step_ms=0L, now_mono_ms=fn() { mono.load().to_int64() },
+    )
+    debug_assert(yielded && state.step_window_start_mono_ms == 100L && state.committed_since_boot, "steady-state step_yield started window")
+
+    mono.store(100 + S3_STEP_YIELD_MAX_WINDOW_MS.to_int())
+    yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp_st, send=Some(send_st_step),
+      on_yield=fn() { yielded = true }, step_ms=0L, now_mono_ms=fn() { mono.load().to_int64() },
+    )
+    debug_assert(!yielded && state.done == head_said(h_step) && state.step_window_start_mono_ms < 0L && state.committed_since_boot, "window expiry completes commit and keeps committed_since_boot")
+    exports.close()
+  })
+  rig.close()
+}
+
+test "wave10l1: stop cancel aborts immediately during cold start" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10l1-cancel")
+  lpv_write_config(rig)
+  let slot = "w1\ntest"
+  let b0 = rig.write_batch(1L, 1L, "w10l1-cx-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "w10l1-cx")
+  let b1 = rig.write_batch(2L, 2L, "w10l1-cx-b1", 128)
+  let srcs : Map[String, String] = Map::new()
+  for k in packs.paths.keys() { srcs.set(k, packs.paths[k]) }
+  let chunk = wsp_make_chunk(rig.root, "w10l1-cx-c1", srcs)
+  let h1 = station_replica::Head::{ ..test_head(4L, [b0, b1], packs.files.copy()), transcript_files: Some(wsp_tf([chunk])) }
+  let stamp = rig.stamp()
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10l1-cx", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let stop = host_runtime::CancelToken::new()
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mut pack_gets = 0
+  let mut puts_after_cancel = 0
+  let mut cancelled = false
+  let put_paths : Array[String] = []
+  let send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    if m == "GET" && clean.contains("/objects/bundle/") && clean.ends_with(".enc") {
+      pack_gets += 1
+      cancelled = true
+      host_runtime::cancel(stop)
+    }
+    if m == "PUT" {
+      put_paths.push(clean)
+      if cancelled { puts_after_cancel += 1 }
+    }
+    raw_send(m, u, hs, b)
+  }
+  let active : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, srcs, Mutex::new([]), Mutex::new([]), active)
+    s3.sync(
+      Some(w), rig.root, exports, stop, h1, rig.target, state, slot, 0.0,
+      UploadPace::new(), stamp=stamp, send=Some(send), step_ms=0L,
+    )
+    w9a_barrier(exports)
+    exports.close()
+  })
+  debug_assert(!state.committed_since_boot && state.done == "", "cancelled cold start stays uncommitted")
+  debug_assert(pack_gets == 1 && puts_after_cancel == 0, "stop cancelled after first pack GET: pack_gets=" + pack_gets.to_string() + " puts_after_cancel=" + puts_after_cancel.to_string() + " puts=" + put_paths.join(","))
+  debug_assert(active.with_lock(fn(m) { m.length() == 0 }) && state.pin_ticket is S3PinTicket::NotSent, "cancel released active pin")
+  rig.close()
+}

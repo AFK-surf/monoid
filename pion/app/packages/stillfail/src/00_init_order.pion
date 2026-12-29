@@ -202,6 +202,7 @@ let host_has_reports : signals::Ref[Bool] = signals::ref_new(false)
 
 // origin: reports.mbt:25:1:33:45
 let max_hang_ms : signals::Ref[Double] = signals::ref_new(0.0)
+let max_hang_cause : signals::Ref[String] = signals::ref_new("")
 
 /// Static core entrypoint label ("pion", "ts").
 let core_kind_ref : signals::Ref[String] = signals::ref_new("")

@@ -333,6 +333,7 @@ test "multi-round cold slicing yields twice with zero log/head PUTs and commits 
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3
   let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-sl2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  state.committed_since_boot = true // Wave 10L-1 gates cold inv_yield; exercise steady-state multi-round slicing here.
   let base_send = rig.bucket.send(rig.target.bucket)
   let pack_gets : Map[String, Int] = Map::new()
   let mut log_puts = 0
@@ -649,8 +650,16 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
   let mut vp_kept_on_retry = false
   let revoked : Array[String] = []
   let reasked : Array[String] = []
+  let fence_key = catalog_fence_key(rig.target, "w1", ORIGIN)
+  let mut prev_commit_locked = false
+  let mut commit_entries = 0
   let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
+    let in_commit_lock = catalog_write_locks_held() > 0 && CATALOG_HOLDERS.with_lock(fn(m) {
+      match m.get(fence_key) { Some((op, _)) => op == "live_publish_commit"; None => false }
+    })
+    if in_commit_lock && !prev_commit_locked { commit_entries += 1 }
+    prev_commit_locked = in_commit_lock
     if r1_entered_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
     if method == "PUT" && key.contains("/objects/cas/") { cas_puts += 1 }
     if injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") && !in_round2 {
@@ -681,10 +690,11 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
   let open_hook = fn() -> Result[Catalog, String] {
     if injected && !r1_contended_opened {
       r1_contended_opened = true
-      if vp.packs.contains("combo-warm-loc") { vp_alive_at_contended_open = true }
-    } else if injected && r1_contended_opened && !r2_open_checked {
       r2_open_checked = true
-      if vp.packs.contains("combo-warm-loc") && vp.sweep_seq != -1 && vp.step.pin == "" { vp_kept_on_retry = true }
+      if vp.packs.contains("combo-warm-loc") && vp.sweep_seq != -1 && vp.step.pin == "" {
+        vp_alive_at_contended_open = true
+        vp_kept_on_retry = true
+      }
     }
     let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pin_ref[0], check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) }, replay: empty_catalog_replay }
     Catalog::open(level.client, "w1", ORIGIN, Some(access))
@@ -699,7 +709,8 @@ test "P1-combo: bulk-stale prewrite bypass clears proven, keeps verified_packs, 
   }
   let ss = S3StepStats::new()
   debug_assert(live_ok(live_publish(level, rig.root, h2, open_hook, sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }, step_stats=Some(ss))) == 0, "combo retry succeeded")
-  debug_assert(injected && in_round2 && vp_alive_at_inject && vp_alive_at_contended_open && vp_kept_on_retry && ss.commit_retries >= 1 && ss.vp_clear_reason == "",
+  debug_assert(commit_entries == ss.commit_count, "contended bail must not enter live_publish_commit: entries=" + commit_entries.to_string() + " commits=" + ss.commit_count.to_string())
+  debug_assert(injected && in_round2 && r2_open_checked && vp_alive_at_inject && vp_alive_at_contended_open && vp_kept_on_retry && ss.commit_retries >= 1 && ss.vp_clear_reason == "",
     "vp state: inj=" + injected.to_string() + " r1lock=" + r1_entered_lock.to_string() + " r2=" + in_round2.to_string() +
     " alive_inj=" + vp_alive_at_inject.to_string() + " alive_open=" + vp_alive_at_contended_open.to_string() +
     " kept=" + vp_kept_on_retry.to_string() + " retries=" + ss.commit_retries.to_string() +
@@ -725,7 +736,7 @@ test "P2-2: LiveVerifiedPacks skips b:r: entries and enforces max_entries withou
   let cat2 = rig.open()
   let loc = live_ok(cat2.get("b:s:" + s_h)).unwrap_or("")
   let view = live_ok(LiveView::new(rig.level.client, "w1", ORIGIN, cat2))
-  let snap = LiveSnapshot::{ cat: cat2, view: view, mod_seq: 0, level: rig.level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(rig.open()) } }
+  let snap = LiveSnapshot::{ cat: cat2, view: view, mod_seq: 0, level: rig.level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(rig.open()) }, open_plan: None }
   let vp = LiveVerifiedPacks::new()
   vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
   debug_assert(live_ok(live_verify_pack_cached(snap, loc, [s_h], LiveInvState::new(), Some(vp), vp.sweep_seq, fn() { 100L })) == 1, "cached mixed pack")

@@ -1,0 +1,67 @@
+test "check_store_plan_results reports all failing plan checks instead of stopping at the first" {
+  let partial_sort = match partial_sort_detail("3.46.1") {
+    Ok(s) => s
+    Err(e) => panic("expected partial_sort_detail for 3.46.1, got " + e)
+  }
+  // Baseline: all four checks matching passes.
+  match check_store_plan_results(KNOWN_CHAT_SCANS, known_chat_plan_gaps(partial_sort), [], known_plan_gaps(), partial_sort) {
+    Ok(_) => ()
+    Err(e) => panic("expected matching store plan results to pass, got " + e)
+  }
+  // Negative control: chat_gaps, unprepared, and gaps all fail together (e.g. a SQLite version mismatch on chat_gaps).
+  let bad_chat_gaps = known_chat_plan_gaps(partial_sort)
+  bad_chat_gaps.push(("chat_visible_prefix:SELECT id FROM chat #000001", "USE TEMP B-TREE FOR ORDER BY"))
+  let bad_unprepared = [("broken.pion:SELECT missing_col FROM chat #000002", "no such column: missing_col")]
+  let bad_gaps = known_plan_gaps()
+  bad_gaps.push(("other.pion:SELECT * FROM job #000003", "SCAN job"))
+  let msg = match check_store_plan_results(KNOWN_CHAT_SCANS, bad_chat_gaps, bad_unprepared, bad_gaps, partial_sort) {
+    Ok(_) => panic("expected failing chat_gaps/unprepared/gaps to return Err")
+    Err(e) => e
+  }
+  for want in [
+    "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)",
+    "chat_visible_prefix:SELECT id FROM chat #000001",
+    "statements that do not prepare (KNOWN_UNPREPARED only falls)",
+    "broken.pion:SELECT missing_col FROM chat #000002",
+    "no such column: missing_col",
+    "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)",
+    "other.pion:SELECT * FROM job #000003",
+    "SCAN job",
+  ] {
+    if !msg.contains(want) {
+      panic("expected combined error to contain `" + want + "`, got:\n" + msg)
+    }
+  }
+  if msg.contains("a statement reads chat whole (KNOWN_CHAT_SCANS only falls)") {
+    panic("did not expect passing chat_scans check in error:\n" + msg)
+  }
+  // Negative control: all four checks fail together, starting with chat_scans.
+  let bad_chat_scans = ["chat_extra.pion:SELECT id FROM chat #000004 → SCAN chat"]
+  let all_msg = match check_store_plan_results(bad_chat_scans, bad_chat_gaps, bad_unprepared, bad_gaps, partial_sort) {
+    Ok(_) => panic("expected all four failing checks to return Err")
+    Err(e) => e
+  }
+  for want in [
+    "a statement reads chat whole (KNOWN_CHAT_SCANS only falls)",
+    "chat_extra.pion:SELECT id FROM chat #000004",
+    "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)",
+    "chat_visible_prefix:SELECT id FROM chat #000001",
+    "statements that do not prepare (KNOWN_UNPREPARED only falls)",
+    "broken.pion:SELECT missing_col FROM chat #000002",
+    "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)",
+    "other.pion:SELECT * FROM job #000003",
+  ] {
+    if !all_msg.contains(want) {
+      panic("expected all-four error to contain `" + want + "`, got:\n" + all_msg)
+    }
+  }
+  // Single failing check keeps its original message without other headers.
+  let single = match check_store_plan_results(KNOWN_CHAT_SCANS, known_chat_plan_gaps(partial_sort), bad_unprepared, known_plan_gaps(), partial_sort) {
+    Ok(_) => panic("expected failing unprepared check to return Err")
+    Err(e) => e
+  }
+  let want_single = "statements that do not prepare (KNOWN_UNPREPARED only falls)\n  + broken.pion:SELECT missing_col FROM chat #000002: no such column: missing_col"
+  if single != want_single {
+    panic("expected exact single error:\n" + want_single + "\ngot:\n" + single)
+  }
+}

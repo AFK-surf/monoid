@@ -1,0 +1,339 @@
+// What a chat stands by goes along as it moves without its files (handoff_stands_by.pion): it waits there as it waited here, its
+// buttons act there, and what a limit or a restart cut off goes on there by itself.
+// (Its stations are handoff_last_ran_test.pion's, and what is said to them handoff_aside_test.pion's.)
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+/// `s` as a station that can move its chats, its clock at `at`, and nothing due there yet.
+fn hsb_at(s : LrStation, at : Int64) -> LrStation {
+  let owner = br_clock_owner(hs_owner(s.dir), ActorClock::new(at, 0L))
+  debug_assert(owner.notices.keep_in(s.db).is_ok(), "its notices")
+  LrStation::{ ..s, owner }
+}
+
+/// Station-b, its clock at `at`. It had another chat first, so this one's thread has another number there.
+fn hsb_other(tag : String, at : Int64) -> LrStation {
+  let b = lr_station(tag, "station-b")
+  let _ = csh_chat_seed_native(b.db, b.dir, "chat:c-other", "ws-1", 1)
+  hsb_at(b, at)
+}
+
+/// Station-a at 9000, with the chat. Its last turn was about message 2, from 5000 to 6000, and ended as `ended` says.
+fn hsb_first(tag : String, ended : String) -> LrStation {
+  let a = lr_first(tag)
+  lr_run(a, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,thread,about_thread,about_n,about_ts) SELECT 't-1',?1,'message',5000,6000,id,id,2,'m-2' FROM threads WHERE home=?1")
+  lr_run(a, "UPDATE turns SET " + ended + " WHERE session_key=?1")
+  hsb_at(a, 9000L)
+}
+
+/// The chat goes from `from` to `to` at `now`, for `reason`, which cut its turn `cut` off. `to` goes on with it as it is asked to,
+/// or (`hears`) as it finds out that the chat is its own. `before`: `from` is a station from before, which says less. `resume`: a
+/// person moves it, to go on there with what was said last. `meanwhile`: what is said here while it is on its way.
+fn hsb_goes(w : World, from : LrStation, to : LrStation, now : Int64, cut~ : String = "", reason~ : String = "manual", hears~ : Bool = false, before~ : Bool = false, resume~ : Bool = false, meanwhile~ : Option[() -> Unit] = None) -> Unit {
+  let out = NativeChatHandoffOutcome::{ ..lr_stage(w, from, to, now, reason~, resume~), token: 7L, turn: cut }
+  match meanwhile { Some(f) => f(); None => () }
+  from.owner.failover.handoff_in_flight.set(LR_KEY, 7L)
+  from.owner.failover.handoff_active_jobs.set(LR_KEY, true)
+  let engine = r2_test_engine(from.dir, from.owner.events)
+  scope(w, fn(s : Scope) -> Unit { handle_native_chat_handoff_prepared(w, s, engine, from.db, from.owner, from.dir, None, out) })
+  engine.close()
+  let pool = match from.owner.failover.handoff_pool { Some(p) => p; None => panic("no pool") }
+  let job = match model_pool_take(pool) { Some(Job::HandoffWork(HandoffPoolJob::ActivateChat(j))) => j; _ => panic("it does not go") }
+  let mut begins = false
+  let mut apart = false
+  to.db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.starts_with("UPDATE sessions SET ws=") { begins = true }
+    if sql.starts_with("COMMIT") { begins = false }
+    if sql.starts_with("INSERT INTO station_notices") && !begins { apart = true }
+  }))
+  if hears {
+    let ask = base_codec::json_obj([("session", base_codec::json_str(LR_KEY)), ("handoffId", base_codec::json_str(out.handoff_id))])
+    let answer = match handoff_handle_chat_status(from.db, from.dir, to.id, ask, now) { Ok(v) => base_codec::json_stringify(v); Err(e) => panic(e) }
+    hn_hears(w, to, out.handoff_id, "here", answer~, after=0L)
+  } else {
+    let engine = r2_test_engine(to.dir, to.owner.events)
+    let remote = open_remoting(w, engine, to.dir, to.dir, 0, to.db, waiting_jobs(to.dir), to.owner.notices, None, to.owner.box, to.owner.events, None)
+    let said = match base_codec::json_parse(job.deltas_json) { Ok(v) => if before { without_key(v, HANDOFF_DELTAS[6]) } else { v }; Err(_) => panic(job.deltas_json) }
+    let request = handoff_chat_activate_request(job.ws, job.handoff_id, job.session, said)
+    scope(w, fn(s : Scope) -> Unit {
+      debug_assert(remote.peer_session(w, s, engine, to.owner, WaitPool::new(1, 4), fb198_peer_req(from.id, "ws-1", request), request), "asked")
+    })
+    engine.close()
+  }
+  to.db.set_query_observer(None)
+  debug_assert(lr_one(to, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1" && !apart, "it begins there, and what it is told is written with that: " + (!apart).to_string())
+  debug_assert(handoff_chat_finalize_source_db(from.db, LR_KEY, "ws-1", now) == Ok(true), "and is let go of here")
+}
+
+/// The turn that the chat stands by on `s`, and in how long it goes on there with what it waits for.
+fn hsb_stands(s : LrStation) -> String {
+  let turn = lr_one(s, "SELECT t.id || ': ' || t.outcome || ', ' || COALESCE(t.detail,'-') || ', ' || COALESCE(t.declared,'-') || ' ' || COALESCE(t.wait_seconds,'-') || ' ' || COALESCE(t.wait_for,t.need,'-') || ', ended ' || t.ended_at || ', about ' || COALESCE(t.about_n || ' ' || t.about_ts,'nothing') || CASE WHEN t.thread=h.id AND COALESCE(t.about_thread,h.id)=h.id THEN ' of its thread' ELSE '' END AS v FROM turns t JOIN threads h ON h.home=?1 WHERE t.session_key=?1 ORDER BY t.started_at DESC, t.rowid DESC LIMIT 1")
+  match s.owner.waiting.get(LR_KEY) { Some(t) => turn + ", goes on in " + t.due_mono_ms.to_string(); None => turn }
+}
+
+/// What the agent of the chat is told next by its station `s`, as that has it and as the next process there will.
+fn hsb_told(s : LrStation) -> String {
+  let of = fn(notices : InboxNotices) -> String {
+    let said : Array[String] = []
+    for n in notices.pending.get(LR_KEY).unwrap_or([]) { said.push(n.text) }
+    said.join(" | ")
+  }
+  let next = InboxNotices::new()
+  debug_assert(next.keep_in(s.db).is_ok() && of(next) == of(s.owner.notices), "kept: " + of(next) + ", told: " + of(s.owner.notices))
+  of(next)
+}
+
+/// What waits for the chat's agent on `s`, in the order that it is given it: "4, letter 1".
+fn hsb_waits(s : LrStation) -> String {
+  let found : Array[String] = []
+  match station_store::pending_handed_db(s.db, LR_KEY) { Ok(ts) => { for t in ts { found.push((if t.apart { "letter " } else { "" }) + t.n.to_string()) } }; Err(e) => panic(e.message) }
+  found.join(", ")
+}
+
+/// Letter `n` in the chat's thread, said at `at`: to its agent (`way` "in") or by it ("out").
+fn hsb_letter(n : Int, way : String, at : Int) -> String {
+  let (n, at) = (n.to_string(), at.to_string())
+  "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) SELECT id," + n + ",'l-" + n + "','agent','peer/x','letter " + n + "'," + at + ",'{\"way\":\"" + way + "\"}' FROM threads WHERE home=?1"
+}
+
+/// Message or letter `n` is given to the chat's agent at `at`; "NULL": it waits.
+fn hsb_given(table : String, n : Int, at : String) -> String {
+  "INSERT INTO " + table + "(thread,n,session,delivered_at) SELECT id," + n.to_string() + ",?1," + at + " FROM threads WHERE home=?1"
+}
+
+/// A turn of the chat that ended as it should 600 after `at`, with the state `declared`, as the store has it.
+fn hsb_done(id : String, kind : String, at : Int, declared : String) -> String {
+  "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,thread) SELECT '" + id + "',?1,'" + kind + "'," + at.to_string() + "," + (at + 600).to_string() + ",'completed'," + declared + ",id FROM threads WHERE home=?1"
+}
+
+test "handoff_stands_by: a chat stands there by what it stood by here: it waits as long, and its buttons act" (w : World) {
+  station_sys::set_world(w)
+  // (how its last turn ended, and in how long it goes on by itself; -1: it does not)
+  for row in [
+    ("outcome='completed', declared='waiting', wait_seconds=600, wait_for='CI'", 597000L),
+    ("outcome='failed', detail='network: reset', declared='waiting', wait_seconds=30", 27000L),
+    ("outcome='failed', detail='rate_limit: five hours'", 0L),
+    ("outcome='failed', detail='runtime: gone'", -1L),
+    ("outcome='completed', declared='need_human', need='a choice'", -1L),
+    ("outcome='completed', declared='all_done'", -1L),
+    // (that of another chat that its agent listens in, whose message has no number here)
+    ("outcome='failed', detail='runtime: gone', about_thread=77", -1L),
+  ] { for hears in [false, true] {
+    let (ended, left) = row
+    let a = hsb_first("stands", ended)
+    let b = hsb_other("stands", 9000L)
+    host_runtime::cancel(b.owner.stop)
+    let elsewhere = ended.contains("about_thread")
+    if elsewhere { lr_run(a, "UPDATE turns SET thread=77 WHERE session_key=?1") }
+    let here = if elsewhere { "t-1: failed, runtime: gone, - - -, ended 6000, about nothing of its thread" } else { hsb_stands(a) }
+    hsb_goes(w, a, b, 9000L, hears~)
+    debug_assert(hsb_stands(b) == here + (if left < 0L { "" } else { ", goes on in " + left.to_string() }), here + ", there: " + hsb_stands(b))
+    debug_assert(hsb_told(b) == "" && ha_state(b) == "", ended + ": told or given there: " + hsb_told(b) + ha_state(b))
+    let press = "{\"thread\":" + lr_one(b, "SELECT CAST(id AS TEXT) AS v FROM threads WHERE home=?1") + ",\"seq\":2}"
+    match retry_failed_preflight(b.db, b.owner, LR_KEY, press) { Ok(_) => debug_assert(!elsewhere, "of another chat"); Err((_, why)) => debug_assert(elsewhere, ended + ": its button: " + why) }
+    a.db.close()
+    b.db.close()
+  } }
+}
+
+test "handoff_stands_by: what 取消 put aside is brought back there by 重试, and what its person let be stays so" (w : World) {
+  station_sys::set_world(w)
+  let a = hsb_first("stands-left", "outcome='failed', detail='other: stopped while waiting', ended_at=7000")
+  let b = hsb_other("stands-left", 9000L)
+  host_runtime::cancel(b.owner.stop)
+  ha_said(a, 4)
+  ha_put_aside(a)
+  hsb_goes(w, a, b, 9000L)
+  let last = match standing_turn(b.db, LR_KEY) { Ok(Some(r)) => r; _ => panic("no turn") }
+  debug_assert(was_left(last) && ha_state(b) == "4 aside", "left there: " + ha_state(b))
+  debug_assert(left_asked(b.db, b.owner, LR_KEY, last) == Ok(true) && ha_state(b) == "4 waits", "asked for there: " + ha_state(b))
+  a.db.close()
+  b.db.close()
+  // (kept by the last turn that there was then: "named", one that only named the chat after that)
+  for let_be in ["", "t-1", "named"] {
+    let a = hsb_first("stands-let-be", "outcome='aborted', detail='other: cut off by restart'")
+    let b = hsb_other("stands-let-be", 9000L)
+    if let_be == "named" { lr_run(a, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,thread) SELECT 'named',?1,'title',6500,6600,'completed',id FROM threads WHERE home=?1") }
+    if let_be != "" { let_cut_off_be(a.db, [LR_KEY], 7000L) }
+    hsb_goes(w, a, b, 9000L)
+    let offered = b.owner.interrupted.contains(LR_KEY)
+    let undecided = match cut_off_undecided(b.db, LR_KEY, 9000L) { Ok(yes) => yes; Err(_) => panic("whether it is undecided") }
+    debug_assert(offered == (let_be == "") && undecided == offered, "let be " + let_be + ": offered there: " + offered.to_string())
+    a.db.close()
+    b.db.close()
+  }
+}
+
+test "handoff_stands_by: a chat that comes back stands by what it stood by there last, however the clocks are set" (w : World) {
+  station_sys::set_world(w)
+  // (what became of it there, whose clock says `there`. `paused`: here it stood by a pause at its account's cap meanwhile)
+  for what in ["nothing", "its wait was put off", "a turn"] { for there in [20000L, 3000L] { for paused in [false, true] {
+    let at = what + ", at " + there.to_string() + (if paused { ", paused" } else { "" })
+    let a = hsb_first("stands-back", "outcome='completed', declared='waiting', wait_seconds=600")
+    if paused { lr_run(a, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread) SELECT 't-pause',?1,'resume',7000,7000,'failed','other: session_cap',id FROM threads WHERE home=?1") }
+    let b = hsb_other("stands-back", there)
+    hsb_goes(w, a, b, there)
+    debug_assert(lr_one(b, "SELECT CAST(COUNT(*) AS TEXT) AS v FROM turns WHERE session_key=?1") == "1", at + ": that one alone goes along")
+    if what == "its wait was put off" { lr_run(b, "UPDATE turns SET wait_seconds=1200 WHERE session_key=?1") }
+    if what == "a turn" {
+      lr_run(b, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,thread) SELECT 't-2',?1,'message'," + (there + 100L).to_string() + "," + (there + 200L).to_string() + ",'completed','need_human','a choice',id FROM threads WHERE home=?1")
+    }
+    let _ = b.owner.waiting.remove(LR_KEY)
+    let last = hsb_stands(b)
+    debug_assert(last.starts_with(if what == "a turn" { "t-2" } else { "t-1" }), at + ": there: " + last)
+    hsb_goes(w, b, a, 30000L)
+    let _ = a.owner.waiting.remove(LR_KEY)
+    debug_assert(hsb_stands(a) == last, at + ": back here: " + hsb_stands(a) + ", there: " + last)
+    // (what went along was no turn of the agent there)
+    let ran = lr_state(a)
+    debug_assert(ran == (if what == "a turn" { "- 1 1" } else { "rt-a 0 0" }), at + ": its runtime session here: " + ran)
+    a.db.close()
+    b.db.close()
+  } } }
+}
+
+test "handoff_stands_by: what a limit, a dead login or a restart cut off goes on there by itself, but where more is to be given" (w : World) {
+  station_sys::set_world(w)
+  let spent = station_drivers::GO_ON_AFTER_SPENT
+  for row in [
+    // (why it goes, what was said since its turn began: by its agent, or by its person after that; what waits there, and what
+    // its agent is told)
+    ("rate_limit", "half an answer", "", spent),
+    ("auth", "half an answer", "", station_drivers::GO_ON_AFTER_FAILOVER),
+    ("rate_limit", "nothing", "3 waits", ""),
+    ("auth", "nothing", "3 waits", ""),
+    ("pre_turn_exhausted", "nothing", "", spent),
+    ("rate_limit", "half an answer, and more", "5 waits", ""),
+    ("auth", "half an answer, and more", "5 waits", ""),
+    ("manual", "a restart", "", station_drivers::RESUME_AFTER_RESTART),
+  ] { for hears in [false, true] {
+    let (reason, said, waits, told) = row
+    let at = reason + ", " + said
+    let by_hand = reason == "manual"
+    let a = hsb_first("stands-cut", if by_hand { "outcome='aborted', detail='other: cut off by restart'" } else { "ended_at=NULL" })
+    let b = hsb_other("stands-cut", 9000L)
+    host_runtime::cancel(b.owner.stop)
+    if by_hand { debug_assert(crash_wait_kept(a.db, LR_KEY, "t-1", false).is_ok(), "to go on with") }
+    if said.starts_with("half") { lr_run(a, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT id,4,'message','m-4','agent','agent','half of it',8004 FROM threads WHERE home=?1") }
+    if said.ends_with("more") { ha_said(a, 5) }
+    hsb_goes(w, a, b, 9000L, cut=if by_hand { "" } else { "t-1" }, reason~, hears~)
+    debug_assert(ha_state(b) == waits && hsb_told(b) == told, at + ": waits there: " + ha_state(b) + ", told: " + hsb_told(b))
+    debug_assert(!b.owner.interrupted.contains(LR_KEY), at + ": asked of a person there too")
+    // (cut off here as it went, the same is said of it at both)
+    debug_assert(hsb_stands(a) == hsb_stands(b) && hsb_stands(b).starts_with("t-1: aborted, " + (if by_hand { "other: cut off by restart" } else { TURN_HANDED_OFF })), at + ": here: " + hsb_stands(a) + ", there: " + hsb_stands(b))
+    a.db.close()
+    b.db.close()
+  } }
+}
+
+test "handoff_stands_by: what was said last is given to its agent once more there only where it was not done with that here" (w : World) {
+  station_sys::set_world(w)
+  let spent = station_drivers::GO_ON_AFTER_SPENT
+  let (asked, read, answered) = (hsb_letter(1, "in", 3900), hsb_given("letter_deliveries", 1, "4000"), hsb_letter(2, "out", 5500))
+  let done = hsb_done("t-0", "message", 4000, "'all_done'")
+  let failed = "outcome='failed', detail='runtime: gone'"
+  for row in [
+    // (what came of its last turn, "": a limit cuts it off; what was before and after that; what waits there, and what its agent
+    // is told. Its person's last message is the third one, said long before. Its agent wrote nothing in the chat)
+    ("", [asked, read, done, answered], "", spent),
+    ("", [done], "", spent),
+    ("outcome='completed', declared='all_done'", [], "", ""),
+    ("outcome='completed', declared='waiting', wait_seconds=600", [asked, read, answered], "", ""),
+    // (given to it only after that turn, as it was at work)
+    ("", [done, hsb_given("deliveries", 3, "5000")], "3", ""),
+    ("", [hsb_letter(1, "in", 4300), hsb_given("letter_deliveries", 1, "5000"), done], "letter 1", ""),
+    // (a turn since that only named the chat is no answer, nor one that its agent ended with no state)
+    (failed, [], "3", ""),
+    (failed, [hsb_done("t-2", "title", 7000, "'all_done'")], "3", ""),
+    (failed, [hsb_done("t-2", "job", 7000, "NULL")], "3", ""),
+  ] { for hears in [false, true] {
+    let (ended, happened, waits, told) = row
+    let by_hand = ended != ""
+    let a = hsb_first("stands-done", if by_hand { ended } else { "kind='job', ended_at=NULL" })
+    let b = hsb_other("stands-done", 9000L)
+    host_runtime::cancel(b.owner.stop)
+    for sql in happened { lr_run(a, sql) }
+    hsb_goes(w, a, b, 9000L, cut=if by_hand { "" } else { "t-1" }, reason=if by_hand { "manual" } else { "rate_limit" }, hears~, resume=by_hand)
+    debug_assert(hsb_waits(b) == waits && hsb_told(b) == told, ended + ", " + happened.length().to_string() + ": waits there: " + hsb_waits(b) + ", told: " + hsb_told(b))
+    a.db.close()
+    b.db.close()
+  } }
+}
+
+test "handoff_stands_by: what is said while a chat is on its way is given to its agent there in the order it was said" (w : World) {
+  station_sys::set_world(w)
+  for hears in [false, true] {
+    let a = hsb_first("stands-order", "outcome='completed', declared='all_done'")
+    let b = hsb_other("stands-order", 9000L)
+    host_runtime::cancel(b.owner.stop)
+    ha_said(a, 4)
+    let said = fn() -> Unit {
+      for n in 5..<8 { ha_said(a, n) }
+      for n in 1..<4 { for sql in [hsb_letter(n, "in", 8100 + n), hsb_given("letter_deliveries", n, "NULL")] { lr_run(a, sql) } }
+    }
+    hsb_goes(w, a, b, 9000L, hears~, meanwhile=Some(said))
+    debug_assert(hsb_waits(b) == "4, 5, 6, 7, letter 1, letter 2, letter 3", "there: " + hsb_waits(b))
+    a.db.close()
+    b.db.close()
+  }
+}
+
+test "handoff_stands_by: when a limit is over for this station's accounts, and why the chat stayed here, is not said there" (w : World) {
+  station_sys::set_world(w)
+  for no_retry in [false, true] { for unread in [false, true] {
+    let limit = "rate_limit: five hours"
+    let meta = RateLimitFailureMeta::{ ..RateLimitFailureMeta::empty(), handoff_skip_reason: Some("no_usable_station"), reset_at: Some(700000L), retry_at: Some(800000L), no_retry }
+    let a = hsb_first("stands-limit", "outcome='failed', detail='" + encode_rate_limit_detail(limit, Some(meta), unread~) + "'")
+    let b = hsb_other("stands-limit", 9000L)
+    host_runtime::cancel(b.owner.stop)
+    hsb_goes(w, a, b, 9000L)
+    let there = limit + (if no_retry { "\n[sf-meta:{\"noRetry\":true}]" } else { "" }) + (if unread { WORDS_UNREAD } else { "" })
+    let detail = lr_one(b, "SELECT detail AS v FROM turns WHERE session_key=?1")
+    // (it looks for itself whether there is something left there)
+    let waits = match b.owner.waiting.get(LR_KEY) { Some(t) => "goes on in " + t.due_mono_ms.to_string(); None => "does not go on" }
+    debug_assert(detail == there && waits == (if no_retry { "does not go on" } else { "goes on in 0" }), "there: " + detail + ", " + waits)
+    a.db.close()
+    b.db.close()
+  } }
+}
+
+test "handoff_stands_by: a chat goes without what cannot go along, and begins there without what cannot be kept" (w : World) {
+  station_sys::set_world(w)
+  for ended in ["ended_at=NULL", "outcome='failed', detail=hex(zeroblob(40000))"] {
+    let a = hsb_first("stands-not", ended)
+    let b = hsb_other("stands-not", 9000L)
+    hsb_goes(w, a, b, 9000L)
+    debug_assert(hsb_stands(b) == "none" && hsb_told(b) == "", ended + ": there: " + hsb_stands(b).length().to_string())
+    a.db.close()
+    b.db.close()
+  }
+  // (its last turn here says that it waits still: from a station from before, nobody knows whether it does)
+  let a = hsb_first("stands-before", "outcome='completed', declared='waiting', wait_seconds=600")
+  let b = hsb_other("stands-before", 9000L)
+  hsb_goes(w, a, b, 9000L)
+  debug_assert(b.owner.waiting.contains(LR_KEY), "it waits there: " + hsb_stands(b))
+  hsb_goes(w, b, a, 9500L, before=true)
+  debug_assert(!a.owner.waiting.contains(LR_KEY), "from a station from before: " + hsb_stands(a))
+  // (what cannot be read is not said to be nothing)
+  jno_must_run(a.db, "ALTER TABLE cut_off_let_be RENAME TO away", [])
+  debug_assert(handoff_stands_by(a.db, a.owner, LR_KEY, 1L, "", "manual", 9900L).is_err(), "not read")
+  a.db.close()
+  b.db.close()
+  let b = hsb_other("stands-odd", 9000L)
+  let _ = csh_chat_seed_native(b.db, b.dir, LR_KEY, "ws-1", 1)
+  jno_must_run(b.db, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES('t-1','chat:c-other','message',100,200,'completed')", [])
+  let whole = [("id", base_codec::json_str("t-1")), ("kind", base_codec::json_str("message")), ("started_at", base_codec::json_int(5000)), ("ended_at", base_codec::json_int(6000)), ("outcome", base_codec::json_str("failed"))]
+  // ("another's": all of it is there, under the name of another chat's turn)
+  for odd in ["another's", "id", "kind", "started_at", "ended_at", "all"] {
+    let turn : Array[(String, base_codec::Json)] = []
+    for kv in whole { if kv.0 != odd { turn.push(if kv.0 == "id" && odd != "another's" { ("id", base_codec::json_str("t-2")) } else { kv }) } }
+    let said = if odd == "all" { base_codec::json_null() } else { base_codec::json_obj([("turn", base_codec::json_obj(turn))]) }
+    debug_assert(handoff_stands_by_here(b.db, LR_KEY, 2L, said, 9000L) == Ok(()), odd + ": it begins")
+    debug_assert(lr_one(b, "SELECT group_concat(session_key || ' ' || outcome) AS v FROM turns WHERE ?1=?1") == "chat:c-other completed", odd + ": nothing of it is kept")
+  }
+  b.db.close()
+}

@@ -133,7 +133,7 @@ test "move-tool-stop: a chat moved away meanwhile is told there, that station's 
   station_sys::set_world(w)
   let dir = csl_dir("mts-away")
   let db = wt_setup_db(dir)
-  if db.exec("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s1','st-b','ws1',1,2,3)").is_err() { panic("handed over") }
+  if db.exec("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s1','st-b','ws1',1,2,3); INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES('t-1','s1','message',1,2,'completed'),('title-1','s1','title',3,4,'completed')").is_err() { panic("handed over") }
   db.close()
   let ended : Channel[Bool] = Channel::new(1)
   let mut said = ""
@@ -149,7 +149,7 @@ test "move-tool-stop: a chat moved away meanwhile is told there, that station's 
     left = ended.recv_timeout(3000L) is Ok(Some(true))
     mts_end(c)
   })
-  if !said.contains(MTS_UNSURE) || !left { panic("told " + said + ", left " + left.to_string()) }
+  if !said.contains(MTS_UNSURE) || !said.contains("\"turn\":\"title-1\",\"stands\":\"t-1\"") || !left { panic("told " + said + ", left " + left.to_string()) }
 }
 
 test "move-tool-stop: this station's own move is let go of while its turn goes on" (w : World) {

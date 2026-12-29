@@ -24,6 +24,7 @@ struct LiveSnapshot {
   ws : String
   origin : String
   open_catalog : () -> Result[Catalog, String]
+  open_plan : Option[() -> Result[LiveInit, String]]
 }
 
 enum LivePlanOutcome { Planned(LivePlan); PlanRetry(Bool) }
@@ -59,29 +60,40 @@ fn LiveSnapshot::has_changed(self : LiveSnapshot) -> Bool {
   catalog_mod_seq(self.level.client.target, self.ws, self.origin) != self.mod_seq
 }
 
+fn live_snapshot_seed(prev : Catalog, fresh : Catalog) -> Unit {
+  if prev.loaded_limit < LIVE_LOADED_LIMIT {
+    fresh.loaded_limit = prev.loaded_limit
+    fresh.opened_limit = CATALOG_WARM_OPENED_LIMIT
+  } else {
+    fresh.loaded_limit = LIVE_LOADED_LIMIT
+    fresh.ensure_warm_loaded_capacity()
+    fresh.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    fresh.seed_unchanged_leaves(prev)
+  }
+  fresh.seed_packs(prev)
+}
+
 fn LiveSnapshot::refresh(self : LiveSnapshot) -> Result[Unit, String] {
-  let (fresh, view, seq) = s3_step("fence", fn() {
-    with_catalog_write_lock(
-      self.level.client.target, self.ws, self.origin,
-      fn() { host_runtime::cancelled(self.level.stop) },
-      fn() -> Result[(Catalog, LiveView, Int), String] {
-        let cat = s3_step("catalog", self.open_catalog)?
-        if self.cat.loaded_limit < LIVE_LOADED_LIMIT {
-          cat.loaded_limit = self.cat.loaded_limit
-          cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
-        } else {
-          cat.loaded_limit = LIVE_LOADED_LIMIT
-          cat.ensure_warm_loaded_capacity()
-          cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
-          cat.seed_unchanged_leaves(self.cat)
-        }
-        cat.seed_packs(self.cat)
-        let view = LiveView::new(self.level.client, self.ws, self.origin, cat)?
-        Ok((cat, view, catalog_mod_seq(self.level.client.target, self.ws, self.origin)))
-      },
-      op="live_publish_refresh",
-    )
-  })?
+  let (fresh, view, seq) = match self.open_plan {
+    Some(f) => {
+      let init = f()?
+      live_snapshot_seed(self.cat, init.cat)
+      (init.cat, init.view, init.mod_seq)
+    }
+    None => s3_step("fence", fn() {
+      with_catalog_write_lock(
+        self.level.client.target, self.ws, self.origin,
+        fn() { host_runtime::cancelled(self.level.stop) },
+        fn() -> Result[(Catalog, LiveView, Int), String] {
+          let cat = s3_step("catalog", self.open_catalog)?
+          live_snapshot_seed(self.cat, cat)
+          let view = LiveView::new(self.level.client, self.ws, self.origin, cat)?
+          Ok((cat, view, catalog_mod_seq(self.level.client.target, self.ws, self.origin)))
+        },
+        op="live_publish_refresh",
+      )
+    })?
+  }
   self.cat = fresh
   self.view = view
   self.mod_seq = seq
@@ -130,13 +142,14 @@ fn live_build_plan(
   carry : LiveCarry, verified_packs : Option[LiveVerifiedPacks], step_ms : Int64,
   has_newer_head : () -> Bool, now_mono_ms : () -> Int64,
   hot_chunks : Option[Map[String, Bool]] = None, step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
+  open_plan : Option[() -> Result[LiveInit, String]] = None,
 ) -> Result[LivePlanOutcome, String] {
   let gen = head.gen
   let ws = head.workspace
   let init_pages = init.cat.pages.copy()
   let snap = LiveSnapshot::{
     cat: init.cat, view: init.view, mod_seq: init.mod_seq,
-    level: level, ws: ws, origin: head.origin, open_catalog: open_catalog,
+    level: level, ws: ws, origin: head.origin, open_catalog: open_catalog, open_plan: open_plan,
   }
   let mut verified : Option[LiveHead] = None
   let mut base : Option[LiveHead] = None

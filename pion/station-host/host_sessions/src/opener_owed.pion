@@ -200,7 +200,7 @@ fn owed_given_over(db : sql_db::Db, notices : InboxNotices, parent : String, owe
 // Whether a turn that ended so was cut: with its station, for another to go on with it, or as its agent went, before the
 // station that saw it go had looked in what the agent kept.
 fn owed_reader_cut(detail : String) -> Bool {
-  if detail == "other: " + TURN_CUT_OFF || detail == "other: handed_off" { return true }
+  if detail == "other: " + TURN_CUT_OFF || detail == TURN_HANDED_OFF { return true }
   let colon = detail.index_of(": ")
   if colon < 0 { return false }
   let said = detail.slice(colon + 2,detail.length())
