@@ -909,6 +909,8 @@ def main() -> None:
     ci_native_signer = None
     if ci_native_r2 and "api" in parts and not args.dry_run:
         ci_native_signer = ci_r2_signer(account, os.getenv("CLOUDFLARE_API_TOKEN", ""))
+    if "api" in parts and (not args.dry_run or STRIPE_CONFIG.exists()):
+        stripe()
     secrets_of = {
         "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **stripe(), **afk_can_delete(), **guests(),
                         **({CI_NATIVE_SECRET: ci_native_signer} if ci_native_signer else {})},

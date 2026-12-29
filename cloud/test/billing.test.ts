@@ -1800,3 +1800,138 @@ test("review P1/P2 fixes: deleting_at lock, two-phase dual-env delete, read-only
     await hMissingTest.close();
   }
 });
+
+test("R2 review fixes: deleting_token lease, added-email join skip, dual-owner concurrent delete, managed 2-owner leave block, Phase B retry, and alreadyDeleted erase retry", async () => {
+  const h = await harness({ stripe: true });
+  try {
+    const dir = (await h.object("DIRECTORY", "primary")) as any;
+
+    // 1. Concurrent double DELETE /v1/me: R2 gets 409 account_deleting and never releases R1's lock.
+    const aTokens = await h.login("r2-a");
+    const a = h.as(aTokens);
+    const aCo = (await (await a("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const aSub = h.stripe!.completeCheckout("live", aCo.session_id);
+    await a("POST", "/v1/billing/sync", { session_id: aCo.session_id });
+
+    // Prepare 2, 3, and 4 on A's workspaces while A is active.
+    const aSoloWs = (await createWorkspace(a, "ASolo")) as string;
+    const aSharedWs = (await createWorkspace(a, "AShared")) as string;
+    const aManagedWs = (await createWorkspace(a, "AManaged")) as string;
+    const bTokens = await h.login("r2-b");
+    const b = h.as(bTokens);
+    const cTokens = await h.login("r2-c");
+    assert.ok(cTokens.subject);
+    assert.equal((await a("POST", `/v1/workspaces/${aSharedWs}/members`, { role: "owner", emails: ["r2-b@example.test"] })).status, 200);
+    assert.equal((await a("POST", `/v1/workspaces/${aSharedWs}/members`, { role: "member", emails: ["r2-c@example.test"] })).status, 200);
+    assert.equal((await a("POST", `/v1/workspaces/${aManagedWs}/members`, { role: "owner", emails: ["r2-b@example.test"] })).status, 200);
+    await dir.seedManagedStation(aManagedWs, aTokens.subject, "ms_r2_managed_1");
+
+    // Pre-add a brand-new email to A's solo workspace (will sign in for the first time while A is deleting).
+    assert.equal((await a("POST", `/v1/workspaces/${aSoloWs}/members`, { role: "member", emails: ["r2-newcomer@example.test"] })).status, 200);
+
+    // Give B an active Stripe subscription too so we prove B is blocked BEFORE touching Stripe.
+    const bCo = (await (await b("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const bSub = h.stripe!.completeCheckout("live", bCo.session_id);
+    await b("POST", "/v1/billing/sync", { session_id: bCo.session_id });
+
+    let releaseR1!: () => void;
+    let enteredR1!: () => void;
+    const r1Entered = new Promise<void>((r) => { enteredR1 = r; });
+    const r1Gate = new Promise<void>((r) => { releaseR1 = r; });
+    h.stripe!.setInterceptor(async (env, method, path) => {
+      if (env === "live" && method === "DELETE" && path === `/v1/subscriptions/${aSub.id}`) {
+        enteredR1();
+        await r1Gate;
+      }
+      return null;
+    });
+
+    const r1Promise = a("DELETE", "/v1/me");
+    let r1Res: Awaited<typeof r1Promise>;
+    try {
+      await r1Entered;
+      const r1State = await dir.userDeleteState(aTokens.subject);
+      assert.ok(r1State?.deleting_at, "deleting_at must be set");
+      assert.ok(r1State?.deleting_token, "deleting_token must be held by R1");
+
+      // (1) R2 concurrent DELETE /v1/me gets 409 account_deleting and leaves R1's token intact.
+      assert.deepEqual(await errOf(await a("DELETE", "/v1/me")), [409, "account_deleting"]);
+      const afterR2State = await dir.userDeleteState(aTokens.subject);
+      assert.equal(afterR2State?.deleting_token, r1State.deleting_token);
+      assert.equal(afterR2State?.deleting_at, r1State.deleting_at);
+
+      // (2) Added email signing in while A is deleting does NOT join A's solo workspace.
+      const newcomerTokens = await h.login("r2-newcomer");
+      const newcomerWs = ((await (await h.as(newcomerTokens)("GET", "/v1/me")).json()) as { workspaces: { id: string }[] }).workspaces;
+      assert.equal(newcomerWs.some((w) => w.id === aSoloWs), false, "newcomer must not join a solo workspace whose owner is deleting");
+
+      // (3) B (co-owner of AShared with C) calling DELETE /v1/me fails 409 sole_owner before touching Stripe.
+      h.stripe!.requests.length = 0;
+      assert.deepEqual(await errOf(await b("DELETE", "/v1/me")), [409, "sole_owner"]);
+      assert.equal(
+        h.stripe!.requests.filter((r) => r.path.includes(bSub.id)).length,
+        0,
+        "B must be blocked by sole_owner before any Stripe request for B",
+      );
+      assert.equal(await dir.userDeletingAt(bTokens.subject), null);
+
+      // (4) B leaving 2-owner workspace that holds managed_stations is blocked with 409 account_deleting.
+      assert.deepEqual(
+        await errOf(await b("DELETE", `/v1/workspaces/${aManagedWs}/members/${bTokens.subject}`)),
+        [409, "account_deleting"],
+      );
+    } finally {
+      releaseR1();
+      h.stripe!.setInterceptor(null);
+      r1Res = await r1Promise;
+    }
+    assert.equal(r1Res.status, 200);
+    assert.deepEqual(await r1Res.json(), { deleted: true });
+    assert.equal(h.stripe!.stores.get("live")!.subscriptions.get(aSub.id)!.status, "canceled");
+
+    // 5. Phase B Stripe DELETE 500 releases deleting_token (allows immediate retry) while keeping deleting_at set.
+    const dTokens = await h.login("r2-d");
+    const d = h.as(dTokens);
+    const dCo = (await (await d("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+    const dSub = h.stripe!.completeCheckout("live", dCo.session_id);
+    await d("POST", "/v1/billing/sync", { session_id: dCo.session_id });
+
+    h.stripe!.setInterceptor((env, method, path) => {
+      if (env === "live" && method === "DELETE" && path === `/v1/subscriptions/${dSub.id}`) {
+        return h.stripe!.jsonResponse({ error: { message: "temporary_500" } }, 500);
+      }
+      return null;
+    });
+    assert.deepEqual(await errOf(await d("DELETE", "/v1/me")), [502, "stripe_error"]);
+    const dState = await dir.userDeleteState(dTokens.subject);
+    assert.ok(dState?.deleting_at, "deleting_at must stay set after Phase B Stripe write failure");
+    assert.equal(dState?.deleting_token, null, "deleting_token must be released so retry works immediately");
+    assert.equal(dState?.deleting_lease_at, null, "deleting_lease_at must be cleared");
+    h.stripe!.setInterceptor(null);
+    assert.deepEqual(await (await d("DELETE", "/v1/me")).json(), { deleted: true });
+    assert.equal(h.stripe!.stores.get("live")!.subscriptions.get(dSub.id)!.status, "canceled");
+
+    // 6. alreadyDeleted retry: users row already deleted (Account.erase failed earlier) still erases Account DO and returns { deleted: true }.
+    const eTokens = await h.login("r2-e");
+    const e = h.as(eTokens);
+    await dir.deleteAccount(eTokens.subject);
+    // Access token is still live until Account.erase() succeeds.
+    assert.equal((await e("DELETE", "/v1/me")).status, 200);
+    assert.equal((await e("GET", "/v1/me")).status, 401, "Account DO must be erased on alreadyDeleted retry");
+
+    // P2: Deterministic attempt_id when caller passes idempotency_key.
+    const fTokens = await h.login("r2-f");
+    const f = h.as(fTokens);
+    const fCo = (await (await f("POST", "/v1/billing/checkout", {
+      plan: "pro",
+      interval: "month",
+      idempotency_key: "client-idem-key-12345",
+    })).json()) as any;
+    assert.equal(typeof fCo.attempt_id, "string");
+    assert.equal(fCo.attempt_id.length, 32);
+    const fSess = h.stripe!.stores.get("live")!.sessions.get(fCo.session_id)!;
+    assert.equal(fSess.cancel_url, `${h.origin}/account?billing=cancel&attempt_id=${encodeURIComponent(fCo.attempt_id)}`);
+  } finally {
+    await h.close();
+  }
+});

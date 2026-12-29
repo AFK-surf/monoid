@@ -74,6 +74,7 @@ export class CoreDirectory extends DurableObject<Env> {
   #referrals: DirectoryReferrals;
   #billing!: DirectoryBilling;
   #compute!: DirectoryCompute;
+  #creatingManaged = new Map<string, number>();
   #garden!: DirectoryGarden;
   #admin: DirectoryAdmin;
   #pages: DirectoryAdminPages;
@@ -133,6 +134,7 @@ export class CoreDirectory extends DurableObject<Env> {
       hasActiveSubscription: (sub) => this.#billing.hasActiveSubscription(sub),
       hasBlockingSubscription: (sub) => this.#billing.hasBlockingSubscription(sub),
       hasBlockingSubscriptionAnyEnv: (sub) => this.#billing.hasBlockingSubscriptionAnyEnv(sub),
+      isCreatingManaged: (workspace) => (this.#creatingManaged.get(workspace) ?? 0) > 0,
       hasUnexpiredPendingCheckout: (sub) => this.#billing.hasUnexpiredPendingCheckout(sub),
       hasUnexpiredPendingCheckoutAnyEnv: (sub) => this.#billing.hasUnexpiredPendingCheckoutAnyEnv(sub),
       activeSubscriptionSubs: (subs) => this.#billing.activeSubscriptionSubs(subs),
@@ -491,12 +493,12 @@ export class CoreDirectory extends DurableObject<Env> {
     return { ok: true };
   }
 
-  beginDeleteAccount(sub: string): { ok: true } {
-    return this.#members.beginDeleteAccount(sub);
+  beginDeleteAccount(sub: string, token: string): { alreadyDeleted: boolean; wasDeleting: boolean } {
+    return this.#members.beginDeleteAccount(sub, token);
   }
 
-  abortDeleteAccount(sub: string): { ok: true } {
-    return this.#members.abortDeleteAccount(sub);
+  releaseDeleteAccount(sub: string, token: string, keepDeletingLock: boolean): { ok: true } {
+    return this.#members.releaseDeleteAccount(sub, token, keepDeletingLock);
   }
 
   deleteAccount(sub: string): Promise<{ appleTokens: string[] }> {
@@ -918,7 +920,7 @@ export class CoreDirectory extends DurableObject<Env> {
     plan: PaidPlan,
     interval: "month" | "year",
     priceId: string,
-    opts?: { replaceSessionId?: string; idempotencyKey?: string; expectedAttemptId?: string },
+    opts?: { replaceSessionId?: string; idempotencyKey?: string; attemptId?: string; expectedAttemptId?: string },
   ): ReserveCheckoutResult {
     return this.#billing.reserveCheckout(sub, env, plan, interval, priceId, opts);
   }
@@ -943,8 +945,8 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#billing.clearPendingCheckout(sub, env, sessionId);
   }
 
-  billingDeleteContext(sub: string): BillingDeleteContext {
-    return this.#billing.deleteContext(sub);
+  billingDeleteContext(sub: string, includeAllEnvs = true, readOnly = false): BillingDeleteContext {
+    return this.#billing.deleteContext(sub, includeAllEnvs, readOnly);
   }
 
   afkDeleteTargets(sub: string): BillingDeleteContext[] {
@@ -1172,9 +1174,16 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#garden.disconnect(sub, workspace);
   }
 
-  createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem) {
+  async createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem) {
     this.#assertWorkspaceNotDeletingSoloOwner(workspace);
-    return this.#compute.createManaged(sub, workspace, size, system);
+    this.#creatingManaged.set(workspace, (this.#creatingManaged.get(workspace) ?? 0) + 1);
+    try {
+      return await this.#compute.createManaged(sub, workspace, size, system);
+    } finally {
+      const next = (this.#creatingManaged.get(workspace) ?? 1) - 1;
+      if (next <= 0) this.#creatingManaged.delete(workspace);
+      else this.#creatingManaged.set(workspace, next);
+    }
   }
 
   managedMade(workspace: string, id: string, externalId: number) {

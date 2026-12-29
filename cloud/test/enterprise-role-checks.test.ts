@@ -60,6 +60,7 @@ function makeFixture(
     hasActiveSubscription: () => false,
     hasBlockingSubscriptionAnyEnv: () => false,
     hasUnexpiredPendingCheckoutAnyEnv: () => false,
+    isCreatingManaged: () => false,
   } as unknown as DirectoryHost;
 
   const members = new DirectoryMembers(db, host);

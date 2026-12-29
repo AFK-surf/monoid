@@ -102,15 +102,21 @@ export class DirectoryMembers {
     return members.length === 1 && members[0]!.deleting_at !== null && members[0]!.deleting_at !== undefined;
   }
 
-  /** True when removing or demoting `target` from a non-org workspace would leave a deleting account as its sole owner with other members. */
+  /** True when removing or demoting `target` from a non-org workspace would leave a deleting account as its sole owner with other members (or as the sole member of a workspace holding `managed_stations`). */
   #wouldLeaveDeletingSoleOwner(workspace: string, target: string, demoting = false): boolean {
     if (this.#db.enterprise.workspaceOrgRefs([workspace]).has(workspace)) return false;
     const all = this.#db.rows(
       "SELECT m.sub, m.role, u.deleting_at FROM members m LEFT JOIN users u ON u.sub = m.sub WHERE m.workspace = ?",
       workspace,
     );
-    const remainingCount = demoting ? all.length : all.filter((r) => r.sub !== target).length;
-    if (remainingCount <= 1) return false;
+    const remaining = demoting ? all : all.filter((r) => r.sub !== target);
+    if (remaining.length === 1) {
+      const sole = remaining[0]!;
+      const deleting = sole.deleting_at !== null && sole.deleting_at !== undefined;
+      if (!deleting) return false;
+      return Boolean(this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace));
+    }
+    if (remaining.length === 0) return false;
     const owners = all.filter((r) => r.sub !== target && r.role === "owner");
     return owners.length === 1 && owners[0]!.deleting_at !== null && owners[0]!.deleting_at !== undefined;
   }
@@ -445,26 +451,73 @@ export class DirectoryMembers {
     const aloneSet = new Set(alone);
     for (const m of memberships) {
       if (m.role !== "owner" || aloneSet.has(m.workspace) || ofOrg.has(m.workspace)) continue;
-      if ((this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", m.workspace)!.n as number) <= 1) fail(409, "sole_owner");
+      const otherOwners = this.#db.one(
+        `SELECT COUNT(*) AS n
+         FROM members m
+         JOIN users u ON u.sub = m.sub
+         WHERE m.workspace = ? AND m.sub <> ? AND m.role = 'owner' AND u.deleting_at IS NULL`,
+        m.workspace,
+        sub,
+      )!.n as number;
+      if (otherOwners <= 0) fail(409, "sole_owner");
     }
     // (refused before anything goes: a workspace it is alone in with serverless stations is not removed, workspaces.ts remove)
-    for (const workspace of alone) if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
+    for (const workspace of alone) {
+      if (this.#host.isCreatingManaged(workspace)) fail(409, "l4es_in_use");
+      if (this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
+    }
     return { memberships, alone, aloneSet };
   }
 
-  /** Atomically validates deletion preconditions and marks `users.deleting_at` (idempotent if already deleting). */
-  beginDeleteAccount(sub: string): { ok: true } {
-    this.#db.ctx.storage.transactionSync(() => {
-      if (!this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", sub)) fail(404, "user_not_found");
+  /**
+   * Atomically acquires the active deletion lease (`deleting_token` + 60s `deleting_lease_at`),
+   * verifies non-billing deletion preconditions, and sets `users.deleting_at` (`COALESCE`).
+   * Returns `{ alreadyDeleted: true, wasDeleting: true }` when the `users` row is already gone
+   * so callers can idempotently retry `ACCOUNTS.erase()`.
+   */
+  beginDeleteAccount(sub: string, token: string): { alreadyDeleted: boolean; wasDeleting: boolean } {
+    const now = nowSeconds();
+    return this.#db.ctx.storage.transactionSync(() => {
+      const row = this.#db.one("SELECT deleting_at, deleting_token, deleting_lease_at FROM users WHERE sub = ?", sub);
+      if (!row) return { alreadyDeleted: true, wasDeleting: true };
+      const activeToken = row.deleting_token as string | null | undefined;
+      const leaseAt = row.deleting_lease_at as number | null | undefined;
+      if (activeToken !== null && activeToken !== undefined && activeToken !== token && leaseAt !== null && leaseAt !== undefined && leaseAt > now - 60) {
+        fail(409, "account_deleting");
+      }
       this.checkDeleteAccount(sub);
-      this.#db.run("UPDATE users SET deleting_at = COALESCE(deleting_at, ?) WHERE sub = ?", nowSeconds(), sub);
+      const wasDeleting = row.deleting_at !== null && row.deleting_at !== undefined;
+      this.#db.run(
+        "UPDATE users SET deleting_at = COALESCE(deleting_at, ?), deleting_token = ?, deleting_lease_at = ? WHERE sub = ?",
+        now,
+        token,
+        now,
+        sub,
+      );
+      return { alreadyDeleted: false, wasDeleting };
     });
-    return { ok: true };
   }
 
-  /** Clears `users.deleting_at` when deletion fails strictly before any Stripe write. */
-  abortDeleteAccount(sub: string): { ok: true } {
-    this.#db.run("UPDATE users SET deleting_at = NULL WHERE sub = ?", sub);
+  /**
+   * Releases the active deletion lease held by `token`.
+   * When `keepDeletingLock` is `false` (no Stripe write started and not previously deleting),
+   * clears `deleting_at` as well. When `true`, keeps `deleting_at` so concurrent workspace/billing
+   * mutations stay blocked while allowing immediate `DELETE /v1/me` retries.
+   */
+  releaseDeleteAccount(sub: string, token: string, keepDeletingLock: boolean): { ok: true } {
+    if (keepDeletingLock) {
+      this.#db.run(
+        "UPDATE users SET deleting_token = NULL, deleting_lease_at = NULL WHERE sub = ? AND deleting_token = ?",
+        sub,
+        token,
+      );
+    } else {
+      this.#db.run(
+        "UPDATE users SET deleting_at = NULL, deleting_token = NULL, deleting_lease_at = NULL WHERE sub = ? AND deleting_token = ?",
+        sub,
+        token,
+      );
+    }
     return { ok: true };
   }
 

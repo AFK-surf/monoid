@@ -416,7 +416,7 @@ export class DirectoryBilling {
     plan: PaidPlan,
     interval: "month" | "year",
     priceId: string,
-    opts?: { replaceSessionId?: string; idempotencyKey?: string; expectedAttemptId?: string },
+    opts?: { replaceSessionId?: string; idempotencyKey?: string; attemptId?: string; expectedAttemptId?: string },
   ): ReserveCheckoutResult {
     const now = nowSeconds();
     return this.#db.ctx.storage.transactionSync((): ReserveCheckoutResult => {
@@ -457,7 +457,7 @@ export class DirectoryBilling {
       } else if (this.hasBlockingSubscription(sub, env)) {
         return fail(409, "already_subscribed");
       }
-      const attemptId = crypto.randomUUID();
+      const attemptId = opts?.attemptId ?? crypto.randomUUID();
       const idempotencyKey = opts?.idempotencyKey ?? `checkout:${env}:${sub}:${plan}:${interval}:${attemptId}`;
       this.#db.run(
         `INSERT INTO billing_pending_checkouts

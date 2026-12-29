@@ -445,6 +445,26 @@ function syncStripeSub(
   });
 }
 
+async function syncPrefetchedTerminalSub(
+  dir: DurableObjectStub<Directory>,
+  envName: BillingEnv,
+  envCfg: StripeEnvConfig,
+  sub: StripeSubscription,
+): Promise<SyncTaskResult> {
+  return serializeSub(envName, sub.id, async () => {
+    const initialVersion = await dir.billingSubscriptionVersion(envName, sub.id);
+    const first = await applyStripeSubscriptionObject(dir, envName, envCfg, sub, null, initialVersion);
+    if (!first.conflict) return first;
+    for (let attempt = 1; attempt <= SYNC_CONFLICT_RETRIES; attempt++) {
+      const expectedVersion = await dir.billingSubscriptionVersion(envName, sub.id);
+      const refreshed = await getSubscription(envCfg, sub.id);
+      const result = await applyStripeSubscriptionObject(dir, envName, envCfg, refreshed, null, expectedVersion);
+      if (!result.conflict) return result;
+    }
+    throw new StripeApiError(502, "stripe_sync_conflict");
+  });
+}
+
 const TERMINAL_STRIPE_STATUSES = new Set(["canceled", "incomplete_expired"]);
 
 function cancelAndSyncStripeSub(
@@ -625,7 +645,7 @@ async function verifyBillingBeforeDelete(
       onBeforeStripeWrite?.();
       await cancelAndSyncStripeSub(dir, envName, envCfg, ctx.sub, item);
     } else {
-      await syncStripeSub(dir, envName, envCfg, item.id, null);
+      await syncPrefetchedTerminalSub(dir, envName, envCfg, item);
     }
   }
   return { blocked: false };
@@ -1225,9 +1245,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         typeof input.idempotency_key === "string" && input.idempotency_key.trim().length > 0 && input.idempotency_key.length <= 200
           ? input.idempotency_key.trim()
           : undefined;
+      const customAttemptId = customIdempotencyKey ? (await digest(`attempt:${customIdempotencyKey}`)).slice(0, 32) : undefined;
       const expectedPriceId = priceIdForPlan(resolved.cfg, paidPlan, interval);
       let reserved = await dir.billingReserveCheckout(sub, resolved.env, paidPlan, interval, expectedPriceId, {
         idempotencyKey: customIdempotencyKey,
+        attemptId: customAttemptId,
         expectedAttemptId,
       });
       let checkedOpenPending = false;
@@ -1245,6 +1267,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
           reserved = await dir.billingReserveCheckout(sub, resolved.env, paidPlan, interval, expectedPriceId, {
             replaceSessionId: reserved.pending.session_id,
             idempotencyKey: customIdempotencyKey,
+            attemptId: customAttemptId,
             expectedAttemptId,
           });
         } else if (existingSession.status === "open") {
@@ -1276,6 +1299,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
           reserved = await dir.billingReserveCheckout(sub, resolved.env, paidPlan, interval, expectedPriceId, {
             replaceSessionId: reserved.pending.session_id,
             idempotencyKey: customIdempotencyKey,
+            attemptId: customAttemptId,
             expectedAttemptId,
           });
         } else if (existingSession.status === "expired") {
@@ -1286,6 +1310,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
           reserved = await dir.billingReserveCheckout(sub, resolved.env, paidPlan, interval, expectedPriceId, {
             replaceSessionId: reserved.pending.session_id,
             idempotencyKey: customIdempotencyKey,
+            attemptId: customAttemptId,
           });
         } else {
           throw new StripeApiError(502, "stripe_invalid_session_status");
@@ -1443,23 +1468,26 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // then delete the account, erase sessions, and revoke any linked Sign in with Apple tokens.
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
-      await dir.beginDeleteAccount(sub);
+      const deleteToken = crypto.randomUUID();
+      const begun = await dir.beginDeleteAccount(sub, deleteToken);
+      if (begun.alreadyDeleted) {
+        await env.ACCOUNTS.getByName(sub).erase();
+        return { deleted: true };
+      }
       let wroteToStripe = false;
+      let appleTokens: string[];
       try {
-        const billingCtx = await readDirectory(env, (d) => d.billingDeleteContext(sub));
+        const billingCtx = await readDirectory(env, (d) => d.billingDeleteContext(sub, true, true));
         const config = parseStripeConfig(env);
         const checked = await verifyBillingBeforeDelete(dir, config, billingCtx, "delete", () => {
           wroteToStripe = true;
         });
-        if (checked.blocked) {
-          if (!wroteToStripe) await dir.abortDeleteAccount(sub).catch(() => {});
-          return fail(409, "active_subscription");
-        }
+        if (checked.blocked) fail(409, "active_subscription");
+        ({ appleTokens } = await dir.deleteAccount(sub));
       } catch (error) {
-        if (!wroteToStripe) await dir.abortDeleteAccount(sub).catch(() => {});
+        await dir.releaseDeleteAccount(sub, deleteToken, wroteToStripe || begun.wasDeleting).catch(() => {});
         throw error;
       }
-      const { appleTokens } = await dir.deleteAccount(sub);
       await env.ACCOUNTS.getByName(sub).erase();
       // (the workspaces it was alone in went with it, and their L4ES tokens to give back; the minute cron retries)
       await revokeRetiredBestEffort(env);

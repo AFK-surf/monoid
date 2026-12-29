@@ -1185,7 +1185,7 @@ export class Directory extends ProductionDirectory {
   /** Calls billing/delete methods inside the DO so tests receive the real `DirectoryError` status/code
    * instead of Miniflare 5's proxy bug that drops `MF-Op-Result-Type: Promise` when an RPC method throws. */
   async billingCallOutcome(
-    method: "deleteAccount" | "beginDeleteAccount" | "abortDeleteAccount" | "createManaged" | "adminSetBillingEnv" | "billingReserveCheckout" | "billingSetCustomer" | "billingFinalizePendingCheckout",
+    method: "deleteAccount" | "beginDeleteAccount" | "releaseDeleteAccount" | "createManaged" | "adminSetBillingEnv" | "billingReserveCheckout" | "billingSetCustomer" | "billingFinalizePendingCheckout",
     args: unknown[],
   ): Promise<{ ok: true } | { ok: false; status: number | null; error: string }> {
     try {
@@ -1196,7 +1196,25 @@ export class Directory extends ProductionDirectory {
       return { ok: false, status: typeof e.status === "number" ? e.status : null, error: e.code ?? e.message ?? String(error) };
     }
   }
-  /** Reads `users.deleting_at` directly for delete-lock regression tests. */
+  /** Reads `users.deleting_at`, `deleting_token`, and `deleting_lease_at` directly for delete-lease regression tests. */
+  userDeleteState(sub: string): { deleting_at: number | null; deleting_token: string | null; deleting_lease_at: number | null } | null {
+    const row = this.ctx.storage.sql
+      .exec("SELECT deleting_at, deleting_token, deleting_lease_at FROM users WHERE sub = ?", sub)
+      .toArray()[0] as { deleting_at: number | null; deleting_token: string | null; deleting_lease_at: number | null } | undefined;
+    return row ?? null;
+  }
+  /** Seeds a `managed_stations` row for testing `l4es_in_use` delete-lock guards without calling L4ES. */
+  seedManagedStation(workspace: string, createdBy: string, id = "ms_test_lock"): void {
+    const now = nowSeconds();
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO managed_stations (id, workspace, provider, name, size, system, created_by, created_at) VALUES (?, ?, 'l4es', 'Test Box', 'standard', 'linux', ?, ?)",
+      id,
+      workspace,
+      createdBy,
+      now,
+    );
+  }
+  /** Reads `deleting_at` directly for delete-lock regression tests. */
   userDeletingAt(sub: string): number | null {
     const row = this.ctx.storage.sql.exec("SELECT deleting_at FROM users WHERE sub = ?", sub).toArray()[0] as { deleting_at: number | null } | undefined;
     return row ? row.deleting_at : null;

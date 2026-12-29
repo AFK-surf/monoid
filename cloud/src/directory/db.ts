@@ -353,6 +353,7 @@ export interface DirectoryHost {
   hasActiveSubscription(sub: string): boolean;
   hasBlockingSubscription(sub: string): boolean;
   hasBlockingSubscriptionAnyEnv(sub: string): boolean;
+  isCreatingManaged(workspace: string): boolean;
   hasUnexpiredPendingCheckout(sub: string): boolean;
   hasUnexpiredPendingCheckoutAnyEnv(sub: string): boolean;
   activePaidPlans(subs?: readonly string[] | null): Map<string, PaidPlan>;
