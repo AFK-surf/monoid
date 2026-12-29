@@ -453,33 +453,38 @@ async function profile(dir, stage) {
   async function run(inputs, mode) {
     const variant = { inputs, files: bundle(inputs, dir, mode), cold: {} };
     for (const name of modules) variant.cold[name] = trial[name]?.ids;
-    // The replay has no repeats: it checks each visit once, with nothing beside it.
-    const beside = (mode === "replay" ? [] : repeats).map(async repeat => {
-      const out = join(stage, repeat);
-      mkdirSync(out, { recursive: true });
-      const browser = await launch();
+    // Each pass has its own browser. When one fails, close the others at once:
+    // their files belong to a staging directory that is about to go.
+    const open = new Set();
+    let failure;
+    async function pass(out, record, groups) {
       try {
-        await visits(browser, dir, { sizes, assets }, variant, out, mode, () => {}, repeated);
-      } finally {
-        await browser.close();
+        const browser = await launch();
+        open.add(browser);
+        if (failure) throw failure;
+        if (out === stage) {
+          report.browser = browser.version();
+          step(mode + ".launch");
+        }
+        await visits(browser, dir, { sizes, assets }, variant, out, mode, record, groups);
+      } catch (error) {
+        failure ??= error;
+        await Promise.allSettled([...open].map(browser => browser.close()));
       }
-    });
-    const settled = Promise.allSettled(beside);
-    const browser = await launch();
-    try {
-      report.browser = browser.version();
-      step(mode + ".launch");
-      await visits(browser, dir, { sizes, assets }, variant, stage, mode, (sample, result) => {
+    }
+    // The replay has no repeats: it checks each visit once, with nothing beside it.
+    const beside = mode === "replay" ? [] : repeats;
+    for (const repeat of beside) mkdirSync(join(stage, repeat), { recursive: true });
+    await Promise.all([
+      pass(stage, (sample, result) => {
         report[mode][sample] = result;
         if (result.after) console.log("demand", sample, JSON.stringify(result.after));
         step(mode + "." + sample);
-      });
-    } finally {
-      await browser.close();
-      // Let the other browsers exit before the staging directory can go.
-      await settled;
-    }
-    await Promise.all(beside);
+      }),
+      ...beside.map(repeat => pass(join(stage, repeat), () => {}, repeated)),
+    ]);
+    await Promise.allSettled([...open].map(browser => browser.close()));
+    if (failure) throw failure;
     if (beside.length) step(mode + ".repeats");
   }
 

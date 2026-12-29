@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 // @ts-expect-error: the profiler is plain JavaScript
-import { calibratedIds, coldIds, hits, inspect, samples, smallBranches, summarize, takeTrial } from "../pion/app/scripts/profile-web-binary.mjs";
+import { calibratedIds, coldIds, hits, inspect, samples, smallBranches, branchScan, summarize, takeTrial } from "../pion/app/scripts/profile-web-binary.mjs";
 // @ts-expect-error: the profiler is plain JavaScript
 import { heldFixture, prepareVisit } from "../pion/app/scripts/profile-web-fixture.mjs";
 // @ts-expect-error: the profiler is plain JavaScript
@@ -230,7 +230,9 @@ test("a closure whose header is written by a helper keeps the slot its caller st
   const site = (tag: number, slot: number) =>
     `(i64.store(i32.wrap_i64(local.tee $6(call $1(local.get $6)(i32.const ${tag}))))(i64.const ${slot}))`;
   const calls = site(196614, 10) + site(196613, 11) + site(196614, 12) + site(196614, 13) +
-    "(i64.store offset=8(i32.wrap_i64(local.get $6))(i64.const 11))";
+    "(i64.store offset=8(i32.wrap_i64(local.get $6))(i64.const 11))" +
+    // Here no store takes the address, and the constant after it is no slot.
+    "(i64.add(call $1(local.get $6)(i32.const 196614))(i64.const 11))";
   function added(helperBody: string) {
     const wat = "(elem $0 (i32.const 10) $2 $3 $fimport$0 $4)" +
       [calls, helperBody, "", "", ""].map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
@@ -257,6 +259,20 @@ test("a function handed to a helper that keeps it in a closure is hot, through s
   }
   assert.deepEqual(added(5), []);
   assert.deepEqual(added(6), [4, 6]);
+});
+
+test("a function that a visit ran keeps the closures it allocates, one level deep", () => {
+  const allocate = (tag: number, slot: number) =>
+    `(i64.store(i32.wrap_i64(local.tee $2(call $1(i32.const 48)(i32.const ${tag})(i64.const -63))))(i64.const ${slot}))`;
+  const ran = allocate(6, 10) + allocate(5, 11) + allocate(6, 12) + "(i64.const 13)";
+  // $2 is hot only because $0 allocates it. The closures it allocates stay cold, its calls do not.
+  const bodies = [ran, "", allocate(6, 13) + "(call $6)", "", "", "", ""];
+  const wat = "(elem $0 (i32.const 10) $2 $3 $4 $5)" +
+    bodies.map((body, id) => "(func $" + id + " (type $0)" + body + ")").join("");
+  const scan = branchScan(wat, [2000, 200, 334, 334, 1537, 334, 334]);
+  assert.deepEqual(scan(new Set([0, 1])), [2, 6]);
+  // The calibration adds $2 to the functions a visit ran. The same scan then takes its closures too.
+  assert.deepEqual(scan(new Set([0, 1, 2])), [5, 6]);
 });
 
 test("short table leaves are extra roots", () => {
