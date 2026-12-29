@@ -302,7 +302,7 @@ export async function harness(
     /** Push services, FCM and its token endpoint: a stand-in answering every other outbound request. */
     push?: (request: OutboundRequest) => Promise<PushAnswer> | PushAnswer;
     /** Optional direct Stripe mock at `https://stripe.example.test`. */
-    stripe?: boolean | { defaultEnv?: "live" | "test"; envs?: ("live" | "test")[] };
+    stripe?: boolean | { defaultEnv?: "live" | "test" | "off"; envs?: ("live" | "test")[]; secretKeys?: Partial<Record<"live" | "test", string>> };
     /** Optional shared token for `POST /v1/internal/afk/can-delete`. */
     afkCanDeleteToken?: string;
   } = {},
@@ -1090,7 +1090,7 @@ type StripeEnvStore = {
   nextSeq: number;
 };
 
-function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" | "test")[] }, now: () => number) {
+function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: ("live" | "test")[]; secretKeys?: Partial<Record<"live" | "test", string>> }, now: () => number) {
   const enabledEnvs = opts.envs ?? ["live", "test"];
   const defaultEnv = opts.defaultEnv ?? (enabledEnvs.includes("live") ? "live" : "test");
   const stores = new Map<"live" | "test", StripeEnvStore>();
@@ -1100,7 +1100,7 @@ function createStripeMock(opts: { defaultEnv?: "live" | "test"; envs?: ("live" |
 
   for (const env of enabledEnvs) {
     const store: StripeEnvStore = {
-      secret_key: env === "live" ? "sk_live_testkey123" : "sk_test_testkey123",
+      secret_key: opts.secretKeys?.[env] ?? (env === "live" ? "sk_live_testkey123" : "sk_test_testkey123"),
       webhook_secret: env === "live" ? "whsec_live_secret123" : "whsec_test_secret123",
       prices: { pro_monthly: `price_${env}_pro_month`, pro_yearly: `price_${env}_pro_year` },
       customers: new Map(),

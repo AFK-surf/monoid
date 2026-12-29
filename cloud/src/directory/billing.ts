@@ -15,9 +15,12 @@ export type BillingStatus =
   | "unpaid"
   | "paused";
 
-/** Subscription statuses that grant Pro entitlements (when plan='pro' in effective env) and block account deletion. */
+/** Subscription statuses that grant Pro entitlements (when plan='pro' in effective env). */
 export const ACTIVE_BILLING_STATUSES = ["active", "trialing", "past_due"] as const;
 const ACTIVE_SQL = "'active', 'trialing', 'past_due'";
+/** Non-terminal subscription statuses that block duplicate checkout, account deletion, and leaving `live`. */
+export const NON_TERMINAL_SUB_STATUSES = ["active", "trialing", "past_due", "incomplete", "unpaid", "paused"] as const;
+const NON_TERMINAL_SQL = "'active', 'trialing', 'past_due', 'incomplete', 'unpaid', 'paused'";
 const TERMINAL_BILLING_STATUSES = new Set(["canceled", "incomplete_expired"]);
 const EVENT_RETENTION_SEC = 30 * 24 * 60 * 60;
 const CREATING_LEASE_SEC = 60;
@@ -55,7 +58,7 @@ export type ReserveCheckoutResult =
 export interface BillingDeleteContext {
   sub: string;
   userEnv: BillingEnv | null;
-  effectiveEnv: BillingEnv;
+  effectiveEnv: BillingEnv | null;
   customers: Array<{ env: BillingEnv; customerId: string }>;
   pending: Array<{ env: BillingEnv; sessionId: string; interval: "month" | "year"; expiresAt: number; state: "creating" | "open" }>;
 }
@@ -94,9 +97,15 @@ export function isActiveBillingStatus(status: string): boolean {
   return (ACTIVE_BILLING_STATUSES as readonly string[]).includes(status);
 }
 
-/** Configured default Stripe environment, falling back to `"live"` when `STRIPE_CONFIG` is unset. */
-export function defaultBillingEnv(env: Pick<import("../env").Env, "STRIPE_CONFIG">): BillingEnv {
-  return parseStripeConfig(env)?.default_env ?? "live";
+export function isNonTerminalBillingStatus(status: string): boolean {
+  return (NON_TERMINAL_SUB_STATUSES as readonly string[]).includes(status);
+}
+
+/** Configured default Stripe environment (`"live"`, `"test"`, or `null` when `"off"`). Falls back to `"live"` when `STRIPE_CONFIG` is unset/invalid. */
+export function defaultBillingEnv(env: Pick<import("../env").Env, "STRIPE_CONFIG">): BillingEnv | null {
+  const cfg = parseStripeConfig(env);
+  if (!cfg) return "live";
+  return cfg.default_env === "off" ? null : cfg.default_env;
 }
 
 /** Directory storage and entitlement logic for Stripe billing. */
@@ -109,17 +118,18 @@ export class DirectoryBilling {
     this.#host = host;
   }
 
-  /** Effective billing environment for `sub` (`users.billing_env ?? default_env`). */
-  effectiveEnv(sub: string): BillingEnv {
+  /** Effective billing environment for `sub` (`users.billing_env ?? default_env`, or `null` when `"off"`). */
+  effectiveEnv(sub: string): BillingEnv | null {
     return this.userBillingEnv(sub) ?? defaultBillingEnv(this.#db.env);
   }
 
   /**
    * Whether `sub` holds an active **Pro** entitlement in `env` (defaults to the user's effective env).
-   * Strict env isolation: a `test` subscription never grants Pro once the user switches back to `live`.
+   * Strict env isolation: a `test` subscription never grants Pro once the user switches back to `live` or `off`.
    */
   hasActiveSubscription(sub: string, env?: BillingEnv): boolean {
     const target = env ?? this.effectiveEnv(sub);
+    if (!target) return false;
     return Boolean(
       this.#db.one(
         `SELECT 1 AS x FROM billing_subscriptions
@@ -132,8 +142,9 @@ export class DirectoryBilling {
   }
 
   /**
-   * Whether `sub` has an active billing commitment that must block account deletion or duplicate checkout.
-   * Includes `plan = 'unknown'` so active charges never become orphaned.
+   * Whether `sub` has a non-terminal billing commitment that must block account deletion, leaving `live`, or duplicate checkout.
+   * Covers `active`, `trialing`, `past_due`, `incomplete`, `unpaid`, and `paused`, and includes `plan = 'unknown'`
+   * so active/unresolved charges never become orphaned.
    * When `env` is omitted, checks `(bs.env = 'live' OR bs.env = effectiveEnv)`.
    */
   hasBlockingSubscription(sub: string, env?: BillingEnv): boolean {
@@ -141,7 +152,7 @@ export class DirectoryBilling {
       return Boolean(
         this.#db.one(
           `SELECT 1 AS x FROM billing_subscriptions
-           WHERE sub = ? AND env = ? AND status IN (${ACTIVE_SQL})
+           WHERE sub = ? AND env = ? AND status IN (${NON_TERMINAL_SQL})
            LIMIT 1`,
           sub,
           env,
@@ -149,10 +160,20 @@ export class DirectoryBilling {
       );
     }
     const target = this.effectiveEnv(sub);
+    if (!target) {
+      return Boolean(
+        this.#db.one(
+          `SELECT 1 AS x FROM billing_subscriptions
+           WHERE sub = ? AND env = 'live' AND status IN (${NON_TERMINAL_SQL})
+           LIMIT 1`,
+          sub,
+        ),
+      );
+    }
     return Boolean(
       this.#db.one(
         `SELECT 1 AS x FROM billing_subscriptions
-         WHERE sub = ? AND (env = 'live' OR env = ?) AND status IN (${ACTIVE_SQL})
+         WHERE sub = ? AND (env = 'live' OR env = ?) AND status IN (${NON_TERMINAL_SQL})
          LIMIT 1`,
         sub,
         target,
@@ -215,6 +236,17 @@ export class DirectoryBilling {
       );
     }
     const target = this.effectiveEnv(sub);
+    if (!target) {
+      return Boolean(
+        this.#db.one(
+          `SELECT 1 AS x FROM billing_pending_checkouts
+           WHERE sub = ? AND env = 'live' AND expires_at > ?
+           LIMIT 1`,
+          sub,
+          now,
+        ),
+      );
+    }
     return Boolean(
       this.#db.one(
         `SELECT 1 AS x FROM billing_pending_checkouts
@@ -431,7 +463,7 @@ export class DirectoryBilling {
   deleteContext(sub: string): BillingDeleteContext {
     const userEnv = this.userBillingEnv(sub);
     const eff = userEnv ?? defaultBillingEnv(this.#db.env);
-    const envs: BillingEnv[] = eff === "live" ? ["live"] : ["live", eff];
+    const envs: BillingEnv[] = eff === null || eff === "live" ? ["live"] : ["live", eff];
     const envJson = JSON.stringify(envs);
     const now = nowSeconds();
     this.#pruneExpiredPendingTx(now);
@@ -487,15 +519,17 @@ export class DirectoryBilling {
     const target = env ?? userEnv ?? defaultBillingEnv(this.#db.env);
     const hasCustomer = env ? this.customer(sub, env) !== null : false;
     const activeInEnv = env ? this.hasBlockingSubscription(sub, env) : false;
-    const row = this.#db.one(
-      `SELECT env, subscription_id, plan, interval, status, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at
-       FROM billing_subscriptions
-       WHERE sub = ? AND env = ?
-       ORDER BY (CASE WHEN status IN (${ACTIVE_SQL}) THEN 0 ELSE 1 END), updated_at DESC
-       LIMIT 1`,
-      sub,
-      target,
-    );
+    const row = target
+      ? this.#db.one(
+          `SELECT env, subscription_id, plan, interval, status, current_period_end, cancel_at, cancel_at_period_end, ended_at, updated_at
+           FROM billing_subscriptions
+           WHERE sub = ? AND env = ?
+           ORDER BY (CASE WHEN status IN (${NON_TERMINAL_SQL}) THEN 0 ELSE 1 END), updated_at DESC
+           LIMIT 1`,
+          sub,
+          target,
+        )
+      : null;
     const subscription: BillingSubscriptionView | null = row
       ? {
           env: row.env as BillingEnv,
@@ -605,9 +639,9 @@ export class DirectoryBilling {
         return { ok: true, ignored: true, reason: "terminal_state", sync_version: currentVersion };
       }
 
-      const isActive = isActiveBillingStatus(input.status);
+      const isNonTerminal = isNonTerminalBillingStatus(input.status);
       const isKnownPrice = input.plan !== null && input.interval !== null;
-      if (!isKnownPrice && !existing && !isActive) {
+      if (!isKnownPrice && !existing && !isNonTerminal) {
         recordEvent();
         return { ok: true, ignored: true, reason: "unknown_price", sync_version: currentVersion };
       }
@@ -620,7 +654,7 @@ export class DirectoryBilling {
           : "unknown";
       const endedAt =
         input.endedAt ??
-        (isActive
+        (isNonTerminal
           ? null
           : existing && typeof existing.ended_at === "number"
             ? existing.ended_at
@@ -656,7 +690,7 @@ export class DirectoryBilling {
         now,
         nextVersion,
       );
-      if (isActive) {
+      if (isNonTerminal) {
         this.#db.run("DELETE FROM billing_pending_checkouts WHERE sub = ? AND env = ?", sub, input.env);
       }
       recordEvent();
@@ -679,8 +713,8 @@ export class DirectoryBilling {
 
   /**
    * AFK ID pre-delete hook (`POST /v1/internal/afk/can-delete`):
-   * blocks deletion for any active/trialing/past_due subscription in `live` or the user's effective env
-   * (regardless of `plan`, covering both `pro` and `unknown`).
+   * blocks deletion for any non-terminal subscription (`active`, `trialing`, `past_due`, `incomplete`, `unpaid`, `paused`)
+   * in `live` or the user's effective env (regardless of `plan`, covering both `pro` and `unknown`).
    * Resolves both direct `users.sub` and `federated_identities.external_sub`.
    */
   afkCanDelete(externalOrDirectSub: string): boolean {
@@ -690,7 +724,7 @@ export class DirectoryBilling {
       `SELECT 1 AS x
        FROM billing_subscriptions bs
        JOIN users u ON u.sub = bs.sub
-       WHERE bs.status IN (${ACTIVE_SQL})
+       WHERE bs.status IN (${NON_TERMINAL_SQL})
          AND (bs.env = 'live' OR bs.env = COALESCE(u.billing_env, ?))
          AND u.sub IN (
            SELECT sub FROM users WHERE sub = ?

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PLANS } from "../src/directory/types.ts";
+import { parseStripeConfig } from "../src/stripe.ts";
 import { harness } from "./harness.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -182,10 +183,12 @@ test("full upgrade lifecycle: free -> checkout -> webhook -> authoritative re-fe
     assert.equal(bobWs.station_seats, PLANS.pro.stations);
     assert.equal(bobWs.rig_seats, PLANS.pro.rigs);
 
-    // Portal session works once customer exists.
-    const portalRes = await bob("POST", "/v1/billing/portal", { return_url: `${h.origin}/?settings=account` });
+    // Default portal return URL points to /account?billing=portal.
+    const portalRes = await bob("POST", "/v1/billing/portal", {});
     assert.equal(portalRes.status, 200);
-    assert.ok(((await portalRes.json()) as any).url.startsWith("https://billing.stripe.example/portal/"));
+    const portalUrl = ((await portalRes.json()) as any).url as string;
+    assert.ok(portalUrl.startsWith("https://billing.stripe.example/portal/"));
+    assert.equal(new URL(portalUrl).searchParams.get("return"), `${h.origin}/account?billing=portal`);
     assert.ok(h.stripe!.requests.some((r) => r.stripeVersion === "2025-03-31.basil"));
   } finally {
     await h.close();
@@ -354,11 +357,11 @@ test("DELETE /v1/me and POST /v1/internal/afk/can-delete block deletion during a
     assert.deepEqual(await errOf(await bob("DELETE", "/v1/me")), [409, "active_subscription"]);
     assert.deepEqual(await (await canDelete(bobTokens.subject)).json(), {
       allowed: false,
-      billing_portal_url: `${h.origin}/?settings=account`,
+      billing_portal_url: `${h.origin}/account`,
     });
     assert.deepEqual(await (await canDelete(externalSub)).json(), {
       allowed: false,
-      billing_portal_url: `${h.origin}/?settings=account`,
+      billing_portal_url: `${h.origin}/account`,
     });
 
     // Cancel and allow deletion.
@@ -491,7 +494,7 @@ test("pending checkout reuses same interval, expires old on interval switch, and
     // While checkout is still open, afk/can-delete fails closed.
     assert.deepEqual(await (await canDelete(bobTokens.subject)).json(), {
       allowed: false,
-      billing_portal_url: `${h.origin}/?settings=account`,
+      billing_portal_url: `${h.origin}/account`,
     });
 
     // If paid in Stripe before webhook arrives, checkout returns 409 and both delete paths block.
@@ -500,7 +503,7 @@ test("pending checkout reuses same interval, expires old on interval switch, and
     assert.deepEqual(await errOf(await bob("DELETE", "/v1/me")), [409, "active_subscription"]);
     assert.deepEqual(await (await canDelete(bobTokens.subject)).json(), {
       allowed: false,
-      billing_portal_url: `${h.origin}/?settings=account`,
+      billing_portal_url: `${h.origin}/account`,
     });
 
     // Separate user: open (unpaid) checkout is expired on DELETE /v1/me and account is deleted cleanly.
@@ -519,7 +522,7 @@ test("pending checkout reuses same interval, expires old on interval switch, and
     assert.deepEqual(await errOf(await dave("DELETE", "/v1/me")), [502, "stripe_error"]);
     assert.deepEqual(await (await canDelete(daveTokens.subject)).json(), {
       allowed: false,
-      billing_portal_url: `${h.origin}/?settings=account`,
+      billing_portal_url: `${h.origin}/account`,
     });
     h.stripe!.setFail(false);
   } finally {
@@ -687,8 +690,8 @@ test("rig cap 31st rejected, sync checks client_reference_id, referral rejects p
       subscription: null,
       client_reference_id: carolTokens.subject,
       price_id: "price_live_pro_month",
-      success_url: `${h.origin}/?billing=success`,
-      cancel_url: `${h.origin}/?billing=canceled`,
+      success_url: `${h.origin}/account?billing=success`,
+      cancel_url: `${h.origin}/account?billing=cancel`,
       status: "complete",
       expires_at: h.now() + 86400,
     });
@@ -729,7 +732,7 @@ test("concurrent checkout mutex, creating lease blocks delete, missing STRIPE_CO
     h.stripe!.completeCheckout("live", firstSessId);
     assert.deepEqual(await (await canDelete(bobTokens.subject)).json(), {
       allowed: false,
-      billing_portal_url: `${h.origin}/?settings=account`,
+      billing_portal_url: `${h.origin}/account`,
     });
     assert.deepEqual(await errOf(await bob("DELETE", "/v1/me")), [409, "active_subscription"]);
 
@@ -746,7 +749,7 @@ test("concurrent checkout mutex, creating lease blocks delete, missing STRIPE_CO
     assert.deepEqual(await errOf(await carol("DELETE", "/v1/me")), [409, "active_subscription"]);
     assert.deepEqual(await (await canDelete(carolTokens.subject)).json(), {
       allowed: false,
-      billing_portal_url: `${h.origin}/?settings=account`,
+      billing_portal_url: `${h.origin}/account`,
     });
     await dir.billingReleasePendingCheckout(carolTokens.subject, "live", lease.attemptId);
     assert.deepEqual(await (await carol("DELETE", "/v1/me")).json(), { deleted: true });
@@ -835,7 +838,7 @@ test("concurrent checkout mutex, creating lease blocks delete, missing STRIPE_CO
     assert.deepEqual(await errOf(await frank("DELETE", "/v1/me")), [502, "stripe_error"]);
     assert.deepEqual(await (await canDelete(frankTokens.subject)).json(), {
       allowed: false,
-      billing_portal_url: `${h.origin}/?settings=account`,
+      billing_portal_url: `${h.origin}/account`,
     });
   } finally {
     await h.close();
@@ -861,7 +864,7 @@ test("concurrent checkout mutex, creating lease blocks delete, missing STRIPE_CO
     await dir2.billingSetCustomer(billedTokens.subject, "live", "cus_live_legacy_1");
     assert.deepEqual(await (await canDelete2(billedTokens.subject)).json(), {
       allowed: false,
-      billing_portal_url: `${h2.origin}/?settings=account`,
+      billing_portal_url: `${h2.origin}/account`,
     });
     assert.deepEqual(await errOf(await billed("DELETE", "/v1/me")), [502, "stripe_error"]);
   } finally {
@@ -997,5 +1000,165 @@ test("R5: reserveCheckout rejects stale env, finalizePendingCheckout rejects del
     assert.equal(await dir.billingUserEnv(daveTokens.subject), null);
   } finally {
     await hTestDefault.close();
+  }
+});
+
+test("final audit: strict Stripe key/price validation, default_env off, expected quote guard, non-terminal statuses, paused/resumed webhooks, /account URLs, and beta referral eligibility", async () => {
+  // 1. parseStripeConfig validation matrix.
+  const baseLive = {
+    secret_key: "sk_live_abc",
+    webhook_secret: "whsec_live_1",
+    prices: { pro_monthly: "price_live_m", pro_yearly: "price_live_y" },
+  };
+  const baseTest = {
+    secret_key: "sk_test_abc",
+    webhook_secret: "whsec_test_1",
+    prices: { pro_monthly: "price_test_m", pro_yearly: "price_test_y" },
+  };
+  const parse = (cfg: unknown) => parseStripeConfig({ STRIPE_CONFIG: JSON.stringify(cfg) });
+  assert.equal(parse({ default_env: "live", envs: { live: { ...baseLive, secret_key: "rk_live_abc" } } })?.envs.live?.livemode, true);
+  assert.equal(parse({ default_env: "test", envs: { test: { ...baseTest, secret_key: "rk_test_abc" } } })?.envs.test?.livemode, false);
+  assert.equal(parse({ default_env: "test", envs: { test: { ...baseTest, secret_key: "rk_live_abc" } } }), null);
+  assert.equal(parse({ default_env: "test", envs: { test: { ...baseTest, secret_key: "sk_live_abc" } } }), null);
+  assert.equal(parse({ default_env: "live", envs: { live: { ...baseLive, secret_key: "sk_test_abc" } } }), null);
+  assert.equal(parse({ default_env: "live", envs: { live: { ...baseLive, secret_key: "rk_test_abc" } } }), null);
+  assert.equal(parse({ default_env: "live", envs: { live: { ...baseLive, secret_key: "pk_live_abc" } } }), null);
+  assert.equal(parse({ default_env: "live", envs: { live: { ...baseLive, webhook_secret: "   " } } }), null);
+  assert.equal(parse({ default_env: "live", envs: { live: { ...baseLive, prices: { pro_monthly: "price_same", pro_yearly: "price_same" } } } }), null);
+  assert.equal(parse({ default_env: "live", envs: { live: { ...baseLive, prices: { pro_monthly: "prod_1", pro_yearly: "price_2" } } } }), null);
+  assert.equal(parse({ default_env: "off", envs: { test: baseTest } })?.default_env, "off");
+
+  // 2. rk_live_ restricted key reports test_mode: false and default checkout URLs use /account.
+  const hRk = await harness({ stripe: { secretKeys: { live: "rk_live_testkey123" } } });
+  try {
+    const bobTokens = await hRk.login("bob");
+    const bob = hRk.as(bobTokens);
+    const status = (await (await bob("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(status.enabled, true);
+    assert.equal(status.test_mode, false);
+
+    // expected_env / expected_amount_cents / expected_currency mismatches fail before any Stripe call.
+    hRk.stripe!.requests.length = 0;
+    assert.deepEqual(
+      await errOf(await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month", expected_env: "test" })),
+      [409, "billing_env_changed"],
+    );
+    assert.deepEqual(
+      await errOf(await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month", expected_amount_cents: 9900 })),
+      [409, "billing_env_changed"],
+    );
+    assert.deepEqual(
+      await errOf(await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month", expected_currency: "eur" })),
+      [409, "billing_env_changed"],
+    );
+    assert.equal(hRk.stripe!.requests.length, 0);
+
+    // Valid checkout writes /account?billing=success&session_id={CHECKOUT_SESSION_ID} and /account?billing=cancel.
+    const checkout = (await (await bob("POST", "/v1/billing/checkout", {
+      plan: "pro",
+      interval: "month",
+      expected_env: "live",
+      expected_amount_cents: 1500,
+      expected_currency: "usd",
+    })).json()) as any;
+    const storedSess = hRk.stripe!.stores.get("live")!.sessions.get(checkout.session_id)!;
+    assert.equal(storedSess.success_url, `${hRk.origin}/account?billing=success&session_id={CHECKOUT_SESSION_ID}`);
+    assert.equal(storedSess.cancel_url, `${hRk.origin}/account?billing=cancel`);
+  } finally {
+    await hRk.close();
+  }
+
+  // 3. default_env: "off" hides billing from regular users while allowing explicit test override.
+  const hOff = await harness({ stripe: { defaultEnv: "off", envs: ["test"] } });
+  try {
+    const admin = hOff.as(await hOff.login("alice"), "admin");
+    const bobTokens = await hOff.login("bob");
+    const bob = hOff.as(bobTokens);
+    const carolTokens = await hOff.login("carol");
+    const carol = hOff.as(carolTokens);
+
+    const bobOffStatus = (await (await bob("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(bobOffStatus.enabled, false);
+    assert.equal(bobOffStatus.test_mode, false);
+    assert.deepEqual(bobOffStatus.offers, []);
+    assert.equal(bobOffStatus.can_manage, false);
+    assert.deepEqual(
+      await errOf(await bob("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })),
+      [503, "billing_not_configured"],
+    );
+
+    assert.equal((await admin("POST", `/v1/admin/users/${carolTokens.subject}/billing-env`, { env: "test" })).status, 200);
+    const carolTestStatus = (await (await carol("GET", "/v1/billing/status")).json()) as any;
+    assert.equal(carolTestStatus.enabled, true);
+    assert.equal(carolTestStatus.test_mode, true);
+    assert.equal(carolTestStatus.offers.length, 2);
+  } finally {
+    await hOff.close();
+  }
+
+  // 4. Non-terminal statuses (incomplete, unpaid, paused) do not grant Pro, block checkout/delete/can-delete,
+  // and customer.subscription.paused / resumed webhooks trigger authoritative re-fetch.
+  const token = "afk-r5-final-token-1234567890";
+  const hStatus = await harness({ stripe: true, afkCanDeleteToken: token });
+  try {
+    const canDelete = (sub: string) =>
+      hStatus.fetch("/v1/internal/afk/can-delete", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sub }),
+      });
+
+    for (const status of ["incomplete", "unpaid", "paused"] as const) {
+      const userTokens = await hStatus.login(`u-${status}`);
+      const user = hStatus.as(userTokens);
+      const co = (await (await user("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })).json()) as any;
+      const sub = hStatus.stripe!.completeCheckout("live", co.session_id, { status });
+      const wh = await sendWebhook(hStatus, "live", {
+        id: `evt_nt_${status}`,
+        type: status === "paused" ? "customer.subscription.paused" : "customer.subscription.updated",
+        data: { object: { id: sub.id } },
+      });
+      assert.equal(wh.status, 200);
+      assert.equal(((await wh.json()) as any).ignored, undefined);
+
+      const st = (await (await user("GET", "/v1/billing/status")).json()) as any;
+      assert.equal(st.plan, "free", `${status} must not grant Pro`);
+      assert.equal(st.subscription?.status, status);
+      assert.deepEqual(
+        await errOf(await user("POST", "/v1/billing/checkout", { plan: "pro", interval: "month" })),
+        [409, "already_subscribed"],
+      );
+      assert.deepEqual(await errOf(await user("DELETE", "/v1/me")), [409, "active_subscription"]);
+      assert.deepEqual(await (await canDelete(userTokens.subject)).json(), {
+        allowed: false,
+        billing_portal_url: `${hStatus.origin}/account`,
+      });
+
+      if (status === "paused") {
+        // Resumed webhook restores active Pro entitlement.
+        sub.status = "active";
+        const whResumed = await sendWebhook(hStatus, "live", {
+          id: "evt_resumed_1",
+          type: "customer.subscription.resumed",
+          data: { object: { id: sub.id } },
+        });
+        assert.equal(whResumed.status, 200);
+        assert.equal(((await (await user("GET", "/v1/billing/status")).json()) as any).plan, "pro");
+      }
+    }
+
+    // 5. Beta user referral eligibility is unchanged (still allowed to claim referral before enrolling a station).
+    const admin = hStatus.as(await hStatus.login("alice"), "admin");
+    const inviterTokens = await hStatus.login("inviter");
+    const inviter = hStatus.as(inviterTokens);
+    const refCode = ((await (await inviter("GET", "/v1/me/referral")).json()) as { code: string }).code;
+    const betaTokens = await hStatus.login("beta-ref");
+    const betaUser = hStatus.as(betaTokens);
+    assert.equal((await admin("POST", `/v1/admin/users/${betaTokens.subject}/beta`, { on: true })).status, 200);
+    const claimRes = await betaUser("POST", "/v1/me/referral/claim", { code: refCode });
+    assert.equal(claimRes.status, 200);
+    assert.equal(((await claimRes.json()) as any).ok, true);
+  } finally {
+    await hStatus.close();
   }
 });

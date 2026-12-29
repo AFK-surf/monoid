@@ -325,7 +325,7 @@ export function pendingByMade(where: Query, at: [number, number, number | string
 const MACHINE = "SELECT 1 FROM station_members sm LEFT JOIN stations s ON s.id = sm.station WHERE sm.workspace = w.id AND (sm.rig IS NULL OR sm.rig = 1)";
 
 /** The workspaces' filters said of one workspace (`w`, its creator `u`). */
-function workspaceWhere(filter: string, now: number, admins: string, defaultEnv: string, older: string): Query {
+function workspaceWhere(filter: string, now: number, admins: string, defaultEnv: string | null, older: string): Query {
   const [free, standard] = [PLANS.free.members, PLANS.standard.members];
   const steps = `CASE WHEN u.referral_revoked IS NULL THEN (SELECT COUNT(*) FROM referrals r WHERE r.activated_at IS NOT NULL AND r.inviter_sub = u.sub)
     + (SELECT COUNT(*) FROM referrals r WHERE r.activated_at IS NOT NULL AND r.invitee_sub = u.sub) ELSE 0 END`;
@@ -557,7 +557,7 @@ export class DirectoryAdminPages {
    * indexes: those seen, then those none of whose machines was (the cursor's key: minus when seen or 0, minus when made,
    * its id). Bare ones have no machine seen; stale ones were seen before a week ago, said as the range's upper bound.
    */
-  #workspacesActive(filter: string, from: Key | null, limit: number, now: number, admins: string, defaultEnv: string, older: string): { row: Row; key: Key }[] {
+  #workspacesActive(filter: string, from: Key | null, limit: number, now: number, admins: string, defaultEnv: string | null, older: string): { row: Row; key: Key }[] {
     if (from !== null && (from[0] as number) > 0) return [];
     const out: { row: Row; key: Key }[] = [];
     const seen = from === null || (from[0] as number) < 0;

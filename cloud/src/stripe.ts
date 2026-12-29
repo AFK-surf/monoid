@@ -26,8 +26,10 @@ export interface StripeEnvConfig {
   livemode: boolean;
 }
 
+export type StripeDefaultEnv = BillingEnv | "off";
+
 export interface StripeConfig {
-  default_env: BillingEnv;
+  default_env: StripeDefaultEnv;
   envs: Partial<Record<BillingEnv, StripeEnvConfig>>;
 }
 
@@ -81,25 +83,33 @@ function validateApiUrl(raw: unknown): string | null {
   return parsed.href.replace(/\/+$/, "");
 }
 
-function parseEnvEntry(raw: unknown): StripeEnvConfig | null {
+function parseEnvEntry(envKey: BillingEnv, raw: unknown): StripeEnvConfig | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   if (!isNonEmptyString(obj.secret_key) || !isNonEmptyString(obj.webhook_secret)) return null;
   if (!obj.prices || typeof obj.prices !== "object" || Array.isArray(obj.prices)) return null;
   const prices = obj.prices as Record<string, unknown>;
   if (!isNonEmptyString(prices.pro_monthly) || !isNonEmptyString(prices.pro_yearly)) return null;
+  const proMonthly = prices.pro_monthly.trim();
+  const proYearly = prices.pro_yearly.trim();
+  if (!proMonthly.startsWith("price_") || !proYearly.startsWith("price_") || proMonthly === proYearly) return null;
   const apiUrl = validateApiUrl(obj.api_url);
   if (!apiUrl) return null;
   const secretKey = obj.secret_key.trim();
+  const validKey =
+    envKey === "live"
+      ? secretKey.startsWith("sk_live_") || secretKey.startsWith("rk_live_")
+      : secretKey.startsWith("sk_test_") || secretKey.startsWith("rk_test_");
+  if (!validKey) return null;
   return {
     secret_key: secretKey,
     webhook_secret: obj.webhook_secret.trim(),
     prices: {
-      pro_monthly: prices.pro_monthly.trim(),
-      pro_yearly: prices.pro_yearly.trim(),
+      pro_monthly: proMonthly,
+      pro_yearly: proYearly,
     },
     api_url: apiUrl,
-    livemode: secretKey.startsWith("sk_live_"),
+    livemode: envKey === "live",
   };
 }
 
@@ -117,18 +127,18 @@ export function parseStripeConfig(env: Pick<Env, "STRIPE_CONFIG">): StripeConfig
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
   const defaultEnv = obj.default_env;
-  if (defaultEnv !== "live" && defaultEnv !== "test") return null;
+  if (defaultEnv !== "live" && defaultEnv !== "test" && defaultEnv !== "off") return null;
   if (!obj.envs || typeof obj.envs !== "object" || Array.isArray(obj.envs)) return null;
   const rawEnvs = obj.envs as Record<string, unknown>;
   const envs: Partial<Record<BillingEnv, StripeEnvConfig>> = {};
   for (const key of ["live", "test"] as const) {
     if (key in rawEnvs && rawEnvs[key] !== undefined && rawEnvs[key] !== null) {
-      const entry = parseEnvEntry(rawEnvs[key]);
+      const entry = parseEnvEntry(key, rawEnvs[key]);
       if (!entry) return null;
       envs[key] = entry;
     }
   }
-  if (!envs[defaultEnv]) return null;
+  if (defaultEnv !== "off" && !envs[defaultEnv]) return null;
   return { default_env: defaultEnv, envs };
 }
 
@@ -138,7 +148,8 @@ export function resolveStripeEnv(
   userEnv: BillingEnv | null,
   overrideEnv?: BillingEnv | null,
 ): { env: BillingEnv; cfg: StripeEnvConfig } | null {
-  const target: BillingEnv = overrideEnv ?? userEnv ?? config.default_env;
+  const target: StripeDefaultEnv = overrideEnv ?? userEnv ?? config.default_env;
+  if (target === "off") return null;
   const cfg = config.envs[target];
   return cfg ? { env: target, cfg } : null;
 }
@@ -167,7 +178,7 @@ export function billingOffers(enabled: boolean): BillingOffer[] {
 /** Validates that a checkout/portal return URL is strictly same-origin with allowed app origins. */
 export function validateReturnUrl(env: Env, rawUrl: unknown): string | null {
   if (rawUrl === undefined || rawUrl === null || rawUrl === "") {
-    return `${env.PUBLIC_ORIGIN}/?settings=account`;
+    return `${env.PUBLIC_ORIGIN}/account`;
   }
   if (typeof rawUrl !== "string") return null;
   let parsed: URL;
@@ -445,6 +456,8 @@ export function extractSubscriptionId(eventType: string, obj: unknown): string |
     case "customer.subscription.created":
     case "customer.subscription.updated":
     case "customer.subscription.deleted":
+    case "customer.subscription.paused":
+    case "customer.subscription.resumed":
       return asId(record.id);
     case "invoice.paid":
     case "invoice.payment_failed": {
@@ -463,6 +476,8 @@ export const HANDLED_STRIPE_EVENTS = new Set([
   "customer.subscription.created",
   "customer.subscription.updated",
   "customer.subscription.deleted",
+  "customer.subscription.paused",
+  "customer.subscription.resumed",
   "invoice.paid",
   "invoice.payment_failed",
 ]);

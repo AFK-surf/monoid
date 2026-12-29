@@ -527,7 +527,7 @@ async function billingStatusResponse(
   const enabled = resolved !== null;
   return {
     enabled,
-    test_mode: enabled ? !resolved.cfg.livemode : false,
+    test_mode: enabled ? resolved.env === "test" : false,
     plan,
     limits,
     subscription: data.subscription,
@@ -604,7 +604,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     const targetSub = typeof input.sub === "string" ? input.sub.trim() : "";
     if (!targetSub) return reply({ error: "invalid_request" }, 400);
     return directory(async () => {
-      const portalUrl = `${env.PUBLIC_ORIGIN}/?settings=account`;
+      const portalUrl = `${env.PUBLIC_ORIGIN}/account`;
       const dir = env.DIRECTORY.getByName("primary");
       const targets = await readDirectory(env, (d) => d.afkDeleteTargets(targetSub));
       const config = parseStripeConfig(env);
@@ -1082,6 +1082,21 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       const userEnv = await readDirectory(env, (d) => d.billingUserEnv(sub));
       const resolved = resolveStripeEnv(config, userEnv);
       if (!resolved) return fail(503, "billing_not_configured");
+      const expectedOffer = billingOffers(true).find((o) => o.plan === "pro" && o.interval === interval)!;
+      if (input.expected_env !== undefined) {
+        if ((input.expected_env !== "live" && input.expected_env !== "test") || input.expected_env !== resolved.env) {
+          return fail(409, "billing_env_changed");
+        }
+      }
+      if (input.expected_amount_cents !== undefined && input.expected_amount_cents !== expectedOffer.amount_cents) {
+        return fail(409, "billing_env_changed");
+      }
+      if (
+        input.expected_currency !== undefined &&
+        (typeof input.expected_currency !== "string" || input.expected_currency.toLowerCase() !== expectedOffer.currency)
+      ) {
+        return fail(409, "billing_env_changed");
+      }
       const customIdempotencyKey =
         typeof input.idempotency_key === "string" && input.idempotency_key.trim().length > 0 && input.idempotency_key.length <= 200
           ? input.idempotency_key.trim()
@@ -1160,7 +1175,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
           priceId,
           sub,
           successUrl: withCheckoutQuery(returnUrl, "billing=success&session_id={CHECKOUT_SESSION_ID}"),
-          cancelUrl: withCheckoutQuery(returnUrl, "billing=canceled"),
+          cancelUrl: withCheckoutQuery(returnUrl, "billing=cancel"),
           idempotencyKey: reserved.idempotencyKey,
         });
         if (!session.url) throw new StripeApiError(502, "stripe_missing_checkout_url");
@@ -1183,6 +1198,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   if (path === "/v1/billing/portal" && method === "POST") {
     return directory(async () => {
+      const hasExplicitReturn = typeof input.return_url === "string" && input.return_url.trim() !== "";
       const returnUrl = validateReturnUrl(env, input.return_url);
       if (!returnUrl) return fail(400, "invalid_return_url");
       const config = parseStripeConfig(env);
@@ -1192,7 +1208,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       if (!resolved) return fail(503, "billing_not_configured");
       const customerId = await readDirectory(env, (d) => d.billingCustomer(sub, resolved.env));
       if (!customerId) return fail(404, "no_billing_customer");
-      const portal = await createPortalSession(resolved.cfg, { customerId, returnUrl });
+      const portal = await createPortalSession(resolved.cfg, {
+        customerId,
+        returnUrl: hasExplicitReturn ? returnUrl : withCheckoutQuery(returnUrl, "billing=portal"),
+      });
       return { url: portal.url };
     });
   }
