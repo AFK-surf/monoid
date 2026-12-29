@@ -1,0 +1,195 @@
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "net"
+import "station_drivers"
+import "station_jobs"
+import "station_sys"
+
+// Full-chain tests for consumer `egress_unbound_shares` under `egress_strict: true`:
+// launch env (proxy + launch_socket), env_map, profile_http_request, and OAuth/quota/check paths
+// across all 4 account classes: local own, allowlisted unbound share, bound slot share, and unknown borrowed share.
+
+test "consumer egress_strict + egress_unbound_shares enforces 4-way routing across launch, HTTP, OAuth, and quota" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-hs-unbound-" + station_sys::random_hex(6).unwrap_or("000000")
+  let _ = station_sys::mkdir_p(root + "/share")
+  let _ = station_sys::mkdir_p(root + "/homes/local")
+  let _ = station_sys::mkdir_p(root + "/homes/unbound")
+  let _ = station_sys::mkdir_p(root + "/homes/bound")
+  let _ = station_sys::mkdir_p(root + "/homes/unknown")
+
+  let cfg_json = "{\"profiles\":[" +
+  "{\"id\":\"local-own\",\"runtime\":\"claude\",\"home\":\"homes/local\",\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"pool-sh-unbound000001\",\"runtime\":\"claude\",\"home\":\"homes/unbound\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-unbound000001\",\"borrowed\":true,\"origin\":\"pool\"}}," +
+  "{\"id\":\"pool-sh-bound00000001\",\"runtime\":\"claude\",\"home\":\"homes/bound\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-bound00000001\",\"borrowed\":true,\"origin\":\"pool\"}}," +
+  "{\"id\":\"pool-sh-unknown000001\",\"runtime\":\"claude\",\"home\":\"homes/unknown\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-unknown000001\",\"borrowed\":true,\"origin\":\"pool\"}}" +
+  "]}\n"
+  let _ = station_sys::write_file_atomic(root + "/config.json", cfg_json.to_bytes(), mode=384)
+
+  let fake_sock = "/run/monoid-egress/slot1.sock"
+  let pool_json = "{\"revision\":1,\"role\":\"consumer\",\"egress_strict\":true," +
+  "\"account_egress\":{\"sh-bound00000001\":{\"proxy_url\":\"http://s1:pw1@127.0.0.1:18099\",\"launch_socket\":\"" + fake_sock + "\"}}," +
+  "\"egress_unbound_shares\":[\"sh-unbound000001\"]}\n"
+  let _ = station_sys::write_file_atomic(root + "/share/pool.json", pool_json.to_bytes(), mode=384)
+
+  let base_spec = station_drivers::DriverLaunchSpec::{
+    runtime: station_drivers::RuntimeKind::Claude,
+    program: "claude",
+    args: ImmArray::new(),
+    cwd: root,
+    env: [("HTTPS_PROXY", "http://station-default.invalid:8080")].to_imm(),
+    bridge_script: None,
+    opening_meta_json: None,
+    mcp_config_json: None,
+    settings_json: None,
+    setup_json: None,
+    patch_yaml: None,
+    rules_dir: None,
+    silent_subagents_enabled: false,
+    pty_mode: false,
+    no_local_tools: false,
+    codex_turn_tier: None,
+  }
+
+  // 1. Launch path (`apply_pool_egress_to_launch`):
+  //    - local-own -> EgressDefault (allowed, unchanged)
+  //    - pool-sh-unbound000001 -> EgressDefault (allowed, unchanged)
+  //    - pool-sh-unknown000001 -> EgressRefused
+  match apply_pool_egress_to_launch(w, root, "local-own", "", base_spec, pool_borrowed=Some(false)) {
+    Ok(s) => debug_assert(env_lookup(s.env.to_array(), "HTTPS_PROXY") == Some("http://station-default.invalid:8080"), "local-own unchanged")
+    Err(e) => panic("local-own launch failed: " + e)
+  }
+  match apply_pool_egress_to_launch(w, root, "pool-sh-unbound000001", "sh-unbound000001", base_spec, pool_borrowed=Some(true)) {
+    Ok(s) => debug_assert(env_lookup(s.env.to_array(), "HTTPS_PROXY") == Some("http://station-default.invalid:8080"), "unbound allowlisted share unchanged")
+    Err(e) => panic("unbound allowlisted launch failed: " + e)
+  }
+  match apply_pool_egress_to_launch(w, root, "pool-sh-unknown000001", "sh-unknown000001", base_spec, pool_borrowed=Some(true)) {
+    Err(e) => debug_assert(e.contains("egress_strict"), "unknown borrowed launch refused: " + e)
+    Ok(_) => panic("unknown borrowed share launch must be refused")
+  }
+
+  // Bound share in apply_pool_egress_to_env_map gets launch_socket on Linux and proxy on non-Linux.
+  let bound_env : Map[String, String] = Map::new()
+  match apply_pool_egress_to_env_map(
+    w,
+    root,
+    "pool-sh-bound00000001",
+    "sh-bound00000001",
+    bound_env,
+    pool_borrowed=Some(true),
+    os_name="linux",
+    check_socket=Some(fn(_) -> Result[Unit, String] { Ok(()) }),
+  ) {
+    Ok(_) => debug_assert(bound_env.get(POOL_LAUNCH_SOCKET_ENV_KEY) == Some(fake_sock), "bound share gets launch_socket")
+    Err(e) => panic("bound share env_map launch_socket failed: " + e)
+  }
+  host_connects::with_pool_egress_tcp_hub(w, fn() -> Unit {
+    let bound_proxy_env : Map[String, String] = Map::new()
+    match apply_pool_egress_to_env_map(
+      w,
+      root,
+      "pool-sh-bound00000001",
+      "sh-bound00000001",
+      bound_proxy_env,
+      pool_borrowed=Some(true),
+      os_name="darwin",
+    ) {
+      Ok(_) => {
+        let hp = bound_proxy_env.get("HTTPS_PROXY").unwrap_or("")
+        debug_assert(hp.starts_with("http://") && hp.contains("@127.0.0.1:"), "bound share gets loopback proxy: " + hp)
+      }
+      Err(e) => panic("bound share env_map proxy failed: " + e)
+    }
+  })
+
+  // 2. Live HTTP (`profile_http_request`) + OAuth (`claude_renew`) on a live loopback listener:
+  //    Run ALL negative cases FIRST while the server is actively accepting so any leaked connection
+  //    immediately increments `hits` and fails the `hits == 0` assertion.
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen failed")
+  let port = tcp_local_port(w, lfd)
+  let url = "http://127.0.0.1:" + port.to_string() + "/ok"
+  let hits = AtomicInt::new(0)
+  let stop = host_runtime::CancelToken::new()
+  let creds_json = "{\"claudeAiOauth\":{\"accessToken\":\"at-expired\",\"refreshToken\":\"rt-1\",\"expiresAt\":1}}\n"
+  let _ = station_sys::write_file_atomic(root + "/homes/unbound/.credentials.json", creds_json.to_bytes(), mode=384)
+  let _ = station_sys::write_file_atomic(root + "/homes/unknown/.credentials.json", creds_json.to_bytes(), mode=384)
+
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      for _ in 0..<3 {
+        let cfd = tcp_accept(w, lfd)
+        if cfd >= 0 {
+          let _ = hits.fetch_add(1)
+          let _ = tcp_read(w, cfd, 4096)
+          let body = "{\"ok\":true,\"access_token\":\"at-renewed\",\"expires_in\":3600}"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = tcp_write(w, cfd, resp)
+          let _ = tcp_close(w, cfd)
+        }
+      }
+    })
+
+    // Negative cases first while server has all 3 accept slots open:
+    match profile_http_request(w, stop, root, "GET", url, [], "", 5000, profile_id="pool-sh-unknown000001") {
+      Err(e) => debug_assert(e.contains("egress_strict"), "unknown share HTTP refused: " + e)
+      Ok(_) => panic("unknown borrowed share HTTP must fail closed")
+    }
+    match claude_renew(w, stop, url, root + "/homes/unknown", false, "", "1.0.0", root, profile_id="pool-sh-unknown000001") {
+      Err(ClaudeRenewErr::RenewFailed(e)) => debug_assert(e == CLAUDE_RENEW_NO_ANSWER, "claude_renew refused: " + e)
+      Ok(_) => panic("claude_renew must refuse unknown borrowed share")
+      Err(ClaudeRenewErr::RenewRefused(_, e)) => panic("expected RenewFailed, got RenewRefused: " + e)
+    }
+    debug_assert(hits.load() == 0, "negative HTTP/OAuth cases must never touch the server")
+
+    // Positive cases now consume the 3 accepts:
+    match profile_http_request(w, stop, root, "GET", url, [], "", 5000, profile_id="local-own") {
+      Ok((st, _, _)) => debug_assert(st == 200, "local-own 200")
+      Err(e) => panic("local-own HTTP failed: " + e)
+    }
+    match profile_http_request(w, stop, root, "GET", url, [], "", 5000, profile_id="pool-sh-unbound000001") {
+      Ok((st, _, _)) => debug_assert(st == 200, "unbound share 200")
+      Err(e) => panic("unbound share HTTP failed: " + e)
+    }
+    match claude_renew(w, stop, url, root + "/homes/unbound", false, "", "1.0.0", root, profile_id="pool-sh-unbound000001") {
+      Ok(tok) => debug_assert(tok == "at-renewed", "unbound share claude_renew token: " + tok)
+      Err(ClaudeRenewErr::RenewFailed(e)) => panic("unbound share claude_renew failed: " + e)
+      Err(ClaudeRenewErr::RenewRefused(_, e)) => panic("unbound share claude_renew refused: " + e)
+    }
+    debug_assert(hits.load() == 3, "expected 3 direct hits from local-own HTTP + unbound HTTP + unbound claude_renew")
+  })
+  let _ = tcp_close(w, lfd)
+
+  // 3. Profile check (`check_profile_full`) & Quota (`check_quota_full`) refuse unknown borrowed share with egress_strict.
+  let unknown_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("pool-sh-unknown000001")),
+    ("runtime", base_codec::json_str("claude")),
+    ("home", base_codec::json_str("homes/unknown")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("share", base_codec::json_obj([
+      ("id", base_codec::json_str("sh-unknown000001")),
+      ("borrowed", base_codec::json_bool(true)),
+      ("origin", base_codec::json_str("pool")),
+    ])),
+  ])
+  let check_res = check_profile_full(w, stop, root, unknown_prof, false)
+  debug_assert(field(check_res, "state") == "failed", "check_profile_full for unknown borrowed share must fail: " + base_codec::json_stringify(check_res))
+  debug_assert(field(check_res, "detail").contains("egress_strict"), "check_profile_full detail must cite egress_strict: " + field(check_res, "detail"))
+
+  let quota_res = check_quota_full(w, stop, root, unknown_prof)
+  debug_assert(!(prop(quota_res, "unreachable") is Bool(true)), "quota for refused borrowed share must not mark station proxy unreachable: " + base_codec::json_stringify(quota_res))
+  debug_assert(field(quota_res, "state") != "ok", "quota for unknown borrowed share must not succeed: " + base_codec::json_stringify(quota_res))
+
+  // Also verify account_egress_via refuses unknown borrowed share and allows unbound allowlisted share.
+  match host_upkeep::account_egress_via(w, root, "pool-sh-unknown000001", "https://api.example.test/v1") {
+    Err(e) => debug_assert(e.contains("egress_strict"), "account_egress_via refused unknown: " + e)
+    Ok(_) => panic("account_egress_via must refuse unknown borrowed share")
+  }
+  match host_upkeep::account_egress_via(w, root, "pool-sh-unbound000001", "https://api.example.test/v1") {
+    Ok((mode, _)) => debug_assert(mode == 0, "account_egress_via allows unbound share directly")
+    Err(e) => panic("account_egress_via must allow allowlisted unbound share: " + e)
+  }
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
