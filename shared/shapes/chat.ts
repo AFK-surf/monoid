@@ -627,6 +627,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["note", opt("String"), { doc: "Where it stands in words, where its list's row is not there to say it: 已归档. Absent otherwise." }],
     ["thread", opt("i64"), { client: opt("I54"), doc: "Its thread, for a link to one of its messages (`messagePeek`). Absent for a chat with none." }],
     ["agents", opt(vec("LinkedAgent")), { doc: "Its agents, one of each model maker in the order they come, for the marks its mention leads with. Absent when\narchived, its record not read, or with none." }],
+    ["status", opt("String"), { doc: "Live status of a listed linked chat: \"busy\", \"waiting\", \"wait\", \"alert\", or \"done\". Absent when archived or idle." }],
   ], { doc: "A chat a message links to (views.ts #linkedChats)." }),
   LinkedAgent: struct([
     ["runtime", "RuntimeKind"],

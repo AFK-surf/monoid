@@ -1321,3 +1321,172 @@ test "chats opener refreshes even after RowsMemo evicts the first list slot" {
   laa_must(saw_v2, "first chats list still refreshed with Op Slot0 v2 after RowsMemo eviction")
   s.dispose()
 }
+
+fn laa_status_of(drawn : base_codec::Json, id : String) -> Option[String] {
+  let ms = match base_codec::json_get(drawn, "messages") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  for m in ms {
+    let cs = match base_codec::json_get(m, "chats") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    for c in cs {
+      if j_str(c, "href").ends_with("/" + id) {
+        return match base_codec::json_get(c, "status") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+      }
+    }
+  }
+  None
+}
+
+fn laa_listed_row(id : String, title : String, thread : Int, agent : base_codec::Json, extra : Array[(String, base_codec::Json)] = []) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str(title)),
+    ("thread", base_codec::json_int(thread)),
+    ("agents", base_codec::json_arr([agent])),
+  ]
+  for e in extra { fs.push(e) }
+  base_codec::json_obj(fs)
+}
+
+fn laa_state_agent(key : String, runtime : String, model : String, status : String, extra : Array[(String, base_codec::Json)] = []) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("key", base_codec::json_str(key)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("model", base_codec::json_str(model)),
+    ("process", base_codec::json_str(if status == "running" { "running" } else { "exited" })),
+  ]
+  if status == "running" {
+    fs.push(("turn", base_codec::json_str("working")))
+  } else if status == "waiting" {
+    fs.push(("lastTurn", base_codec::json_obj([("ending", base_codec::json_str("waiting")), ("endedAt", base_codec::json_int(1000))])))
+  } else if status == "final" {
+    fs.push(("lastTurn", base_codec::json_obj([("declared", base_codec::json_str("final")), ("ending", base_codec::json_str("all_done"))])))
+  } else if status == "block" {
+    fs.push(("lastTurn", base_codec::json_obj([("declared", base_codec::json_str("block")), ("ending", base_codec::json_str("need_help"))])))
+  } else if status == "failed" {
+    fs.push(("lastTurn", base_codec::json_obj([("outcome", base_codec::json_str("failed"))])))
+  }
+  for e in extra { fs.push(e) }
+  base_codec::json_obj(fs)
+}
+
+test "linked chat live status redraws open chat view across busy, waiting, wait, alert, done, and archived" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _station) = laa_core(rt, s, "laa-live-status")
+  let entry = base_codec::json_obj([
+    ("n", base_codec::json_int(1)), ("thread", base_codec::json_int(8)), ("ts", base_codec::json_str("8.1")),
+    ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("parent-1")),
+    ("text", base_codec::json_str("已创建对话：[sub-live](https://app.still.fail/o/ws/a/sub-live)")),
+    ("at", base_codec::json_int64(1_790_000_001_000L)),
+  ])
+  let _ = core.events.apply_thread_entries(8, base_codec::json_obj([("last", base_codec::json_int(1)), ("entries", base_codec::json_arr([entry]))]))
+  let _ = core.db.flush_soon()
+  let told : Array[base_codec::Json] = []
+  core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
+    laa_ev_push(ev, told)
+    true
+  })
+  let push_state = fn(agent : base_codec::Json, archived : Bool) {
+    let row = if archived {
+      laa_record("sub-live", "Live sub", 77, agent, true)
+    } else {
+      laa_listed_row("sub-live", "Live sub", 77, agent)
+    }
+    let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(row) }])
+    let _ = core.db.flush_soon()
+    rt.advance(0)
+    let _ = rt.run_ready()
+  }
+  push_state(laa_state_agent("sub-live", "claude", "claude-opus-5-5", "running"), false)
+  let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(8))]
+  match core.handle_request(protocol::CoreRequest::Subscribe(1L, protocol::Topic::{ name: "chat", params }, false, None, None, protocol::SubGen::none())) {
+    Some(ev) => laa_ev_push(ev, told)
+    None => panic("no initial chat view")
+  }
+  laa_must(laa_status_of(told[told.length() - 1], "sub-live") == Some("busy"), "initial busy")
+  for step in [
+    (laa_state_agent("sub-live", "claude", "claude-opus-5-5", "waiting"), Some("waiting")),
+    (laa_state_agent("sub-live", "claude", "claude-opus-5-5", "block"), Some("wait")),
+    (laa_state_agent("sub-live", "claude", "claude-opus-5-5", "failed"), Some("alert")),
+    (laa_state_agent("sub-live", "claude", "claude-opus-5-5", "final"), Some("done")),
+  ] {
+    let before = told.length()
+    push_state(step.0, false)
+    laa_must(told.length() > before, "expected redraw for status " + step.1.unwrap_or("none"))
+    laa_must(laa_status_of(told[told.length() - 1], "sub-live") == step.1, "expected status " + step.1.unwrap_or("none"))
+  }
+  // Archiving keeps the link with archived=true, non-empty note, and clears status to None
+  let before_arch = told.length()
+  let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"sub-live\"}" }])
+  let _ = core.db.flush_soon()
+  rt.advance(0)
+  let _ = rt.run_ready()
+  laa_must(told.length() > before_arch, "expected redraw on archive")
+  let arch_view = told[told.length() - 1]
+  let mut saw_arch_link = false
+  let ams = match base_codec::json_get(arch_view, "messages") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  for m in ams {
+    let cs = match base_codec::json_get(m, "chats") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    for c in cs {
+      if j_str(c, "href").ends_with("/sub-live") {
+        saw_arch_link = true
+        laa_must(base_codec::json_get(c, "archived") is Some(base_codec::Json::Bool(true)), "archived link must set archived=true")
+        laa_must(j_str(c, "note") != "", "archived link must carry non-empty note")
+        laa_must(base_codec::json_get(c, "status").is_none(), "archived status must be None")
+      }
+    }
+  }
+  laa_must(saw_arch_link, "archived link must remain in chats")
+  s.dispose()
+}
+
+test "linked chat status-only change with empty agents invalidates DrawnMsgCache" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _station) = laa_core(rt, s, "laa-status-only")
+  let entry = base_codec::json_obj([
+    ("n", base_codec::json_int(1)), ("thread", base_codec::json_int(9)), ("ts", base_codec::json_str("9.1")),
+    ("kind", base_codec::json_str("message")), ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("parent-1")),
+    ("text", base_codec::json_str("已创建对话：[sub-card](https://app.still.fail/o/ws/a/sub-card)")),
+    ("at", base_codec::json_int64(1_790_000_002_000L)),
+  ])
+  let _ = core.events.apply_thread_entries(9, base_codec::json_obj([("last", base_codec::json_int(1)), ("entries", base_codec::json_arr([entry]))]))
+  let _ = core.db.flush_soon()
+  let told : Array[base_codec::Json] = []
+  core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
+    laa_ev_push(ev, told)
+    true
+  })
+  let push_card = fn(with_card : Bool) {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("id", base_codec::json_str("sub-card")),
+      ("session", base_codec::json_str("sub-card")),
+      ("title", base_codec::json_str("Card sub")),
+      ("thread", base_codec::json_int(78)),
+      ("agents", base_codec::json_arr([])),
+    ]
+    if with_card {
+      fs.push(("card", base_codec::json_obj([("seq", base_codec::json_int(1)), ("card", base_codec::json_obj([]))])))
+    }
+    let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(base_codec::json_obj(fs)) }])
+    let _ = core.db.flush_soon()
+    rt.advance(0)
+    let _ = rt.run_ready()
+  }
+  push_card(false)
+  let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(9))]
+  match core.handle_request(protocol::CoreRequest::Subscribe(1L, protocol::Topic::{ name: "chat", params }, false, None, None, protocol::SubGen::none())) {
+    Some(ev) => laa_ev_push(ev, told)
+    None => panic("no initial chat view")
+  }
+  laa_must(laa_status_of(told[told.length() - 1], "sub-card").is_none(), "initial empty agents with no card has None status")
+  let before_add = told.length()
+  push_card(true)
+  laa_must(told.length() > before_add, "adding pending card with empty agents must redraw via status diff")
+  laa_must(laa_status_of(told[told.length() - 1], "sub-card") == Some("wait"), "pending card sets status=wait")
+  let before_clear = told.length()
+  push_card(false)
+  laa_must(told.length() > before_clear, "clearing pending card with empty agents must redraw via status diff")
+  laa_must(laa_status_of(told[told.length() - 1], "sub-card").is_none(), "clearing pending card clears status")
+  s.dispose()
+}

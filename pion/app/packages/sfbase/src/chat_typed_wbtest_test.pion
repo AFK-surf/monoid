@@ -878,6 +878,7 @@ test "direct-read batch B structs preserve vault, decision, standing, and linked
       core_bus::TypedLinkedAgent::{ runtime: "codex", maker: Option::None },
       core_bus::TypedLinkedAgent::{ runtime: "codex", maker: Some("") },
     ])),
+    status: Option::None,
   }
   let agents = linked_chat_agents(lc)
   ct_must(agents == [("anthropic", "claude"), ("", "codex")], "linked_chat_agents deduplicates by maker or runtime")

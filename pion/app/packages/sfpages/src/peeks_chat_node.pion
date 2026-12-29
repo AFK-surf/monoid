@@ -166,7 +166,7 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
     match s {
       ChatShows::Archived => {
         let l = fn() {
-          linked().unwrap_or(core_bus::TypedLinkedChat::{ href: "", title: "", untitled: Option::None, archived: Some(true), note: Option::None, thread: Option::None, agents: Option::None })
+          linked().unwrap_or(core_bus::TypedLinkedChat::{ href: "", title: "", untitled: Option::None, archived: Some(true), note: Option::None, thread: Option::None, agents: Option::None, status: Option::None })
         }
         let has_note = fn() {
           let note = l().note.unwrap_or("")
