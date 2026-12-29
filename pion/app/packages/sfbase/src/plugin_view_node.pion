@@ -372,8 +372,9 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           let eff_w = if ww > 0 { ww } else { 1280 }
           let eff_h = if wh > 0 { wh } else { 800 }
           let _ = v.selected_chat.get()
+          let lang = sf::language()
           match plugin_chat_list_data_budget(v, eff_w, eff_h, eff_w < 720) {
-            Err(bmsg) => (Option::None, Some(bmsg), eff_w, eff_h, qv, lg)
+            Err(bmsg) => (Option::None, Some(bmsg), eff_w, eff_h, qv, lg, lang)
             Ok(budget) => {
               let (dname, dparams) = plugin_chat_list_data_asked(v, max_bytes=budget)
               let ds = src.topic(dname, dparams).get()
@@ -384,11 +385,11 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
                 }
                 Option::None => Option::None
               }
-              (ds.value, err_msg, eff_w, eff_h, qv, lg)
+              (ds.value, err_msg, eff_w, eff_h, qv, lg, lang)
             }
           }
         } else {
-          (Option::None, Option::None, 0, 0, 0, lg)
+          (Option::None, Option::None, 0, 0, 0, lg, "")
         }
       }, fn(snap) {
         if v.slot != "chat_list" {

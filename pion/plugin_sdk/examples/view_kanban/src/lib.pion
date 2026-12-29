@@ -344,25 +344,11 @@ fn dict_named_entries(data : proto::Json, field : String, key_field : String) ->
   out
 }
 
-fn hex_nibble(n : Int) -> String {
-  let digits = "0123456789abcdef"
-  digits.slice(n, n + 1)
-}
-
-fn hex_encode(s : String) -> String {
-  let mut out = ""
-  for i = 0; i < s.length(); i = i + 1 {
-    let ch = s[i]
-    out = out + hex_nibble((ch / 4096) % 16) + hex_nibble((ch / 256) % 16) + hex_nibble((ch / 16) % 16) + hex_nibble(ch % 16)
-  }
-  out
-}
-
 fn safe_col_id(prefix : String, raw : String, fallback_idx : Int) -> String {
   if raw.length() == 0 {
     return prefix + "_idx_" + fallback_idx.to_string()
   }
-  prefix + "_k_" + hex_encode(raw)
+  prefix + "_u_" + raw
 }
 
 fn dedup_chats(chats : Array[proto::Json]) -> Array[proto::Json] {
@@ -906,6 +892,9 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
     None => ()
   }
   if id == "new_chat" {
+    if reset_banner_of(st) {
+      fx.ui_patch(proto::obj([(RESET_BANNER, proto::Json::Bool(false))]))
+    }
     fx.ui_action("chat.new", proto::obj([]))
     return fx.finish()
   }

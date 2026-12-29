@@ -4,6 +4,7 @@
 import "base_codec"
 import "plugin_proto" as proto
 import "plugin_registry" as reg
+import "wasm_vm"
 
 test "builtin view: GitHub PR is the example's module as its manifest names it, an unknown one is none" {
   let (manifest, module) = match builtin_view_of("monoid.github-pr") {
@@ -30,4 +31,77 @@ test "builtin view: Kanban board is the example's module as its manifest names i
   }
   sth_must(r.plugin_id == "monoid.kanban", "plugin id: " + r.plugin_id)
   sth_must(module.length() <= 114688, "within its budget: " + module.length().to_string())
+
+  // Real Wasm host fuel regression: 4 chats x 3 48-char CJK tags and 30-member roster must stay well within 10M fuel
+  let cfg = wasm_vm::WasmConfig::{ ..wasm_vm::WasmConfig::sandbox_16mib(), max_pages: 128L }
+  let compiled = match wasm_vm::compile(module, cfg) {
+    Ok(m) => m
+    Err(e) => panic("compile kanban wasm: " + e.to_string())
+  }
+  let linker = wasm_vm::HostLinker::new()
+  let inst = match wasm_vm::instantiate(compiled, linker, cfg) {
+    Ok(i) => i
+    Err(e) => panic("instantiate kanban wasm: " + e.to_string())
+  }
+  inst.set_fuel(10_000_000L)
+  match sh_called(inst, -1, "{}") {
+    Ok(proto::InvokeResult::Done(_)) => ()
+    Ok(_) => panic("kanban init non-done")
+    Err(e) => panic("kanban init err: " + e)
+  }
+  let cjk_tags : Array[proto::Json] = []
+  for i = 0; i < 12; i = i + 1 {
+    cjk_tags.push(proto::js("中文标签分类测试样例长名称编号零一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥" + i.to_string()))
+  }
+  let cjk_chats : Array[proto::Json] = []
+  for i = 0; i < 4; i = i + 1 {
+    cjk_chats.push(proto::obj([
+      ("k", proto::js("st/cjk" + i.to_string())),
+      ("st", proto::js("working")),
+      ("t", proto::Json::Arr([proto::ji((i * 3).to_int64()), proto::ji((i * 3 + 1).to_int64()), proto::ji((i * 3 + 2).to_int64())])),
+    ]))
+  }
+  let cjk_req = proto::obj([
+    ("rev", proto::ji(1L)),
+    ("locale", proto::js("zh")),
+    ("state", proto::obj([("__kb_groupBy", proto::js("tag"))])),
+    ("tags", proto::Json::Arr(cjk_tags)),
+    ("chats", proto::Json::Arr(cjk_chats)),
+    ("page", proto::obj([("total", proto::ji(4L)), ("truncated", proto::Json::Bool(false))])),
+  ])
+  inst.set_fuel(10_000_000L)
+  match sh_called(inst, proto::OP_UI_DATA, proto::json_text(cjk_req)) {
+    Ok(proto::InvokeResult::Pending(effs, _)) => sth_must(effs.length() >= 2, "cjk tag emitted tree + patch")
+    Ok(proto::InvokeResult::Done(_)) => ()
+    Ok(proto::InvokeResult::Err(code, msg)) => panic("cjk tag err: " + code + ": " + msg)
+    Err(e) => panic("cjk tag trap: " + e)
+  }
+  let people30 : Array[proto::Json] = []
+  for p = 0; p < 30; p = p + 1 {
+    people30.push(proto::obj([("id", proto::js("member_" + p.to_string())), ("name", proto::js("成员" + p.to_string()))]))
+  }
+  let roster_chats : Array[proto::Json] = []
+  for i = 0; i < 80; i = i + 1 {
+    roster_chats.push(proto::obj([
+      ("k", proto::js("st/m" + i.to_string())),
+      ("st", proto::js("done")),
+      ("p", proto::Json::Arr([proto::ji((i % 30).to_int64()), proto::ji(((i + 1) % 30).to_int64()), proto::ji(((i + 2) % 30).to_int64()), proto::ji(((i + 3) % 30).to_int64())])),
+    ]))
+  }
+  let roster_req = proto::obj([
+    ("rev", proto::ji(2L)),
+    ("locale", proto::js("zh")),
+    ("state", proto::obj([("__kb_groupBy", proto::js("person"))])),
+    ("people", proto::Json::Arr(people30)),
+    ("chats", proto::Json::Arr(roster_chats)),
+    ("page", proto::obj([("total", proto::ji(80L)), ("truncated", proto::Json::Bool(false))])),
+  ])
+  inst.set_fuel(10_000_000L)
+  match sh_called(inst, proto::OP_UI_DATA, proto::json_text(roster_req)) {
+    Ok(proto::InvokeResult::Pending(effs, _)) => sth_must(effs.length() >= 2, "roster30 emitted tree + patch")
+    Ok(proto::InvokeResult::Done(_)) => ()
+    Ok(proto::InvokeResult::Err(code, msg)) => panic("roster30 err: " + code + ": " + msg)
+    Err(e) => panic("roster30 trap: " + e)
+  }
+  inst.release_memory() |> ignore
 }
