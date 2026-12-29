@@ -70,16 +70,21 @@ fn last_edit(db : sql_db::Db, thread : base_codec::Json, n : base_codec::Json) -
   )
 }
 
+/// What `col` of message `row` says now, by its `last` edit: what that does not say is as it was.
+fn as_edited(row : Map[String, base_codec::Json], last : Option[Map[String, base_codec::Json]], col : String) -> base_codec::Json {
+  match last { Some(e) if !matches_null(sql_db::row_val(e, col)) => sql_db::row_val(e, col); _ => sql_db::row_val(row, col) }
+}
+
 /// Has message `row` of thread `tid` (its `n`, `author_kind`, `author`, `text`, `attachments` and `quotes`) read `text` from here on, by an edit
 /// after its last one: with the files and quotes that it has, or with `files` where it has none. False: it reads so already.
 fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null()) -> Result[Bool, sql_db::SqlError] {
   let n = row_id(row, "n")?
   let last = last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(n))?
-  let has = fn(col : String) -> base_codec::Json { match last { Some(e) if !matches_null(sql_db::row_val(e, col)) => sql_db::row_val(e, col); _ => sql_db::row_val(row, col) } }
-  let brings = !matches_null(files) && matches_null(has("attachments"))
+  let has = as_edited(row, last, "attachments")
+  let brings = !matches_null(files) && matches_null(has)
   if !brings && text_column(last.unwrap_or(row), "text") == text { return Ok(false) }
   let (kind, by) = (text_column(row, "author_kind"), text_column(row, "author"))
-  let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, if by != "" { by } else { author }, text, if brings { files } else { has("attachments") }, has("quotes"), now)?
+  let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, if by != "" { by } else { author }, text, if brings { files } else { has }, as_edited(row, last, "quotes"), now)?
   Ok(true)
 }
 

@@ -7,7 +7,8 @@ import "station_jobs"
 import "station_store"
 import "station_sys"
 
-/// Stations st1, st2 and on. The first has session s-1 of a connect (`ho_store`: in its threads om_1 and om_2), which goes from one to another.
+/// Stations st1, st2 and on. The first has session s-1 of a connect (`ho_store`: in its threads om_1 and om_2), which came there from st9 and
+/// goes from one to another.
 struct HhStations {
   dirs : Array[String]
   stores : Array[station_store::Store]
@@ -21,6 +22,11 @@ struct HhStations {
 
 fn hh_stations(tag : String, count : Int) -> HhStations {
   let (dir, store) = ho_store("heir-" + tag)
+  let hop = fn(station : String, session : String) -> base_codec::Json { base_codec::json_obj([("station", base_codec::json_str(station)), ("session", base_codec::json_str(session))]) }
+  debug_assert(handoff_write_json(handoff_in_path(dir, "s-1"), base_codec::json_obj([
+    ("handoffId", base_codec::json_str("h-0")), ("session", base_codec::json_str("s-1")), ("workspace", base_codec::json_str("ws1")), ("state", base_codec::json_str("active")),
+    ("activatedByOrigin", base_codec::json_bool(true)), ("origin", hop("st9", "s-0")), ("chain", base_codec::json_arr([hop("st9", "s-0")])),
+  ])), "how it came")
   let at : Map[String, String] = Map::new()
   for ts in ["om_1", "om_2"] { at.set(ts, "st1") }
   let all = HhStations::{ dirs: [dir], stores: [store], at, away: "", unheard: "", now: 1700000000000L }
@@ -61,7 +67,7 @@ fn HhStations::asks(self : HhStations, w : World, from : String, to : String, re
   if self.away == to { return Err("station is offline") }
   let (db, dir, owner) = self.of(to)
   let what = field(req, "method")
-  if what == "describe" { return Ok(with_key(hs_desc("prepaid"), HANDOFF_PARTS_FLAG, prop(remote_described(), HANDOFF_PARTS_FLAG))) }
+  if what == "describe" { return Ok(hg_desc()) }
   if what == HANDOFF_PREPARE { return handoff_handle_prepare(Some(w), db, owner, dir, parity_cloud("ws1", to), to, to, from, "ws1", req, self.now) }
   if what == HANDOFF_ABORT { return handoff_handle_abort(db, owner, dir, from, "ws1", req) }
   let said = handoff_handle_activate(db, owner, dir, from, "ws1", req, self.now)
@@ -119,7 +125,7 @@ fn HhStations::answers(self : HhStations, name : String, key : String) -> Unit {
   let (db, _, _) = self.of(name)
   let its = [base_codec::json_str("t-" + name), base_codec::json_str(key), sql_db::int64_to_json(self.now)]
   jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared) VALUES(?1,?2,'message',?3,?3,'completed','all_done')", its)
-  jno_must_run(db, "UPDATE deliveries SET delivered_at=?3,turn=?1,turn_seq=1 WHERE session=?2 AND delivered_at IS NULL", its)
+  for table in ["deliveries", "letter_deliveries"] { jno_must_run(db, "UPDATE " + table + " SET delivered_at=?3,turn=?1,turn_seq=1 WHERE session=?2 AND delivered_at IS NULL", its) }
   debug_assert(match handoff_owed(db, key) { Ok(left) => left.length() == 0; Err(_) => false }, name + ": all of it is answered")
 }
 
@@ -129,14 +135,14 @@ fn HhStations::deletes(self : HhStations, name : String, key : String) -> Unit {
   for sql in ["DELETE FROM thread_sessions WHERE session=?1", "DELETE FROM sessions WHERE key=?1"] { jno_must_run(db, sql, [base_codec::json_str(key)]) }
 }
 
-/// The sessions that each station has: "gone" from there, or what waits for one that is there.
+/// The sessions that each station has: "gone" from there, or what waits for one that is there (its own workspace may be named by none).
 fn HhStations::has(self : HhStations) -> String {
   let out : Array[String] = []
   for store in self.stores {
     let its : Array[String] = []
     for r in match store.db.all("SELECT key,ws FROM sessions ORDER BY rowid", []) { Ok(rows) => rows; Err(e) => panic(e.message) } {
       let waits = match handoff_owed(store.db, text_column(r, "key"), waiting_only=true) { Ok(list) => ho_told(list); Err(e) => panic(e) }
-      its.push(if text_column(r, "ws") != "ws1" { "gone" } else if waits == "" { "none" } else { waits })
+      its.push(if !["ws1", ""].contains(text_column(r, "ws")) { "gone" } else if waits == "" { "none" } else { waits })
     }
     out.push(if its.length() == 0 { "-" } else { its.join(" + ") })
   }
@@ -176,24 +182,24 @@ test "handoff_heir: what a station owes still goes after its threads, to whoever
   // (where they go on to from st2, which began as their keeper said that they are its own. "asked": st1 looked before that, and st2 did not answer.
   // What st2 is by the time that st1 looks, what it finds, and what each station has)
   for row in [
-    ("st3", "asked", "", "completed", "gone; gone; 3 1 2b"),
-    ("st3", "", "", "went, completed", "gone; gone; 3 1 2b"),
-    ("st3", "asked", "away", "completed", "gone; gone; 3 1 2b"),
-    ("st3", "asked", "its chat deleted", "completed", "gone; -; 3 1 2b"),
-    ("st3", "asked", "its record lost", "completed", "gone; gone; 3 1 2b"),
-    ("st1", "asked", "", "back", "gone + 3 1 2b; gone; -"),
-    ("st1", "asked", "away", "back", "gone + 3 1 2b; gone; -"),
+    ("st3", "asked", "", "completed", "gone; gone; 3 1 2b 6c 7@"),
+    ("st3", "", "", "went, completed", "gone; gone; 3 1 2b 6c 7@"),
+    ("st3", "asked", "away", "completed", "gone; gone; 3 1 2b 6c 7@"),
+    ("st3", "asked", "its chat deleted", "completed", "gone; -; 3 1 2b 6c 7@"),
+    ("st3", "asked", "its record lost", "completed", "gone; gone; 3 1 2b 6c 7@"),
+    ("st1", "asked", "", "back", "gone + 3 1 2b 6c 7@; gone; -"),
+    ("st1", "asked", "away", "back", "gone + 3 1 2b 6c 7@; gone; -"),
     // (its record says still that they may be this station's)
-    ("st1", "", "", "aborted, back", "gone + 3 1 2b; gone; -"),
-    ("st3 st1", "asked", "", "back", "gone + 3 1 2b; gone; gone"),
-    ("st3 st1", "", "", "aborted, back", "gone + 3 1 2b; gone; gone"),
-    ("st3 st2", "asked", "", "completed", "gone; gone + 3 1 2b; gone"),
-    ("st3 st2", "", "", "went, completed", "gone; gone + 3 1 2b; gone"),
+    ("st1", "", "", "aborted, back", "gone + 3 1 2b 6c 7@; gone; -"),
+    ("st3 st1", "asked", "", "back", "gone + 3 1 2b 6c 7@; gone; gone"),
+    ("st3 st1", "", "", "aborted, back", "gone + 3 1 2b 6c 7@; gone; gone"),
+    ("st3 st2", "asked", "", "completed", "gone; gone + 3 1 2b 6c 7@; gone"),
+    ("st3 st2", "", "", "went, completed", "gone; gone + 3 1 2b 6c 7@; gone"),
   ] {
     let (path, before, st2, finds, want) = row
     let what = path + ", " + before + ", " + st2 + ": "
     let all = hh_stations("on", 3)
-    ho_happens(all.stores[0].db, all.of("st1").2, "1 ( 2b")
+    ho_happens(all.stores[0].db, all.of("st1").2, "1 ( 2b 6c 7@")
     let there = all.goes(w, "st1", "st2", "s-1", stops="switched")
     all.begins(w, "st2", there)
     if before == "asked" {
@@ -221,7 +227,7 @@ test "handoff_heir: what one station took is given at no other again, once it wa
   // (who took it, and its answer was lost)
   for took in ["st2", "st3"] {
     let all = hh_stations("once", 4)
-    ho_happens(all.stores[0].db, all.of("st1").2, "1 ( 2b")
+    ho_happens(all.stores[0].db, all.of("st1").2, "1 ( 2b 6c 7@")
     let there = all.goes(w, "st1", "st2", "s-1", stops="switched")
     let mut at = ("st2", there)
     if took == "st3" {
@@ -231,7 +237,7 @@ test "handoff_heir: what one station took is given at no other again, once it wa
     }
     all.unheard = took
     let early = all.looks(w, "st1")
-    debug_assert(early == "went, left" && all.has().contains("1 2b"), took + ", its answer lost: " + early + "; " + all.has())
+    debug_assert(early == "went, left" && all.has().contains("1 2b 6c 7@"), took + ", its answer lost: " + early + "; " + all.has())
     all.answers(took, at.1)
     let _ = all.goes(w, took, "st4", at.1)
     // (the one that took it says so itself, if it is asked)
@@ -298,18 +304,22 @@ test "handoff_heir: a chat takes only what the station owes it that had its thre
     match handoff_handle_activate(db, owner, dir, peer, ws, its, all.now) { Ok(said) => if field(said, "session") == next { "taken" } else { "taken by another" }; Err(e) => e }
   }
   let nobody = "unknown handoff session"
-  for row in [
+  // (its workspace is the station's own, which it may name or not)
+  for its in ["'ws1'", "NULL"] { jno_must_run(db, "UPDATE sessions SET ws=" + its, []); for row in [
     ("st4", "ws1", there, nobody),
     ("st2", "ws1", there, nobody),
     ("st1", "ws2", there, nobody),
     ("st1", "ws1", "handoff:another", nobody),
-    // (the session that it was at st1 was owed nothing by any station)
+    // (what was owed to the session that it was at st1 was st9's to tell, and that one had all of it. Whose it was to tell the one at st9 is
+    // not known here)
     ("st1", "ws1", "s-1", nobody),
+    ("st9", "ws1", "s-1", "taken"),
+    ("st9", "ws1", "s-0", nobody),
   ] {
     let (peer, ws, named, want) = row
     let said = told(peer, ws, named)
-    debug_assert(said == want && all.has() == "gone; gone; none", peer + ", " + ws + ", " + named + ": " + said + "; " + all.has())
-  }
+    debug_assert(said == want && all.has() == "gone; gone; none", its + ": " + peer + ", " + ws + ", " + named + ": " + said + "; " + all.has())
+  } }
   let said = told("st1", "ws1", there)
   debug_assert(said == "taken" && all.has() == "gone; gone; 1 2b", said + "; " + all.has())
   all.end()
@@ -317,25 +327,30 @@ test "handoff_heir: a chat takes only what the station owes it that had its thre
 
 test "handoff_heir: a chat that went on with its files has no record of its move, and takes by its name what it is owed" (w : World) {
   station_sys::set_world(w)
+  // (the workspace that the session names there: none where that is the station's own)
   for row in [
-    ("st3", "let go of", "left, then completed", "gone; gone; 1 2b"),
-    ("st1", "let go of", "back, then ", "gone + 1 2b; gone; -"),
+    ("st3", "NULL", "let go of", "left, then completed", "gone; gone; 1 2b 7@"),
+    ("st3", "'ws1'", "let go of", "left, then completed", "gone; gone; 1 2b 7@"),
+    ("st1", "NULL", "let go of", "back, then ", "gone + 1 2b 7@; gone; -"),
     // (its record says still that they may be this station's)
-    ("st1", "switched", "aborted, back, then ", "gone + 1 2b; gone; -"),
+    ("st1", "NULL", "switched", "aborted, back, then ", "gone + 1 2b 7@; gone; -"),
+    // (a chat of another workspace that has those threads is another one)
+    ("st3", "'ws2'", "let go of", "left, then completed", "gone; gone; gone"),
   ] {
-    let (to, stops, finds, want) = row
+    let (to, ws, stops, finds, want) = row
     let all = hh_stations("files", 3)
-    ho_happens(all.stores[0].db, all.of("st1").2, "1 ( 2b")
+    ho_happens(all.stores[0].db, all.of("st1").2, "1 ( 2b 7@")
     let there = all.goes(w, "st1", "st2", "s-1", stops~)
     let (db, _, _) = all.of(to)
     hs_seed_connect(db, there, "a", "om_1")
     jno_must_run(db, "INSERT OR IGNORE INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(2,'feishu:feishu-1','oc_1','om_2','T','lin@example.com',1)", [])
     jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(2,?1,'feishu-1',1,NULL)", [base_codec::json_str(there)])
+    jno_must_run(db, "UPDATE sessions SET ws=" + ws + " WHERE key=?1", [base_codec::json_str(there)])
     jno_must_run(all.stores[1].db, "UPDATE sessions SET ws='handed:ws1'", [])
     for ts in ["om_1", "om_2"] { all.at.set(ts, to) }
     all.unheard = to
     let found = all.looks(w, "st1") + ", then " + all.looks(w, "st1")
-    debug_assert(found == finds && all.has() == want, to + ", " + stops + ": " + found + "; " + all.has())
+    debug_assert(found == finds && all.has() == want, to + ", " + ws + ", " + stops + ": " + found + "; " + all.has())
     all.end()
   }
 }
@@ -427,34 +442,17 @@ test "handoff_heir: more than one request takes goes in as many as it needs, and
   let has = fn() -> String {
     chr_text(m.st2.db, "SELECT COALESCE((SELECT GROUP_CONCAT(v,' ') FROM (SELECT substr(e.ts,3)||(CASE WHEN length(e.text)>100000 THEN '' ELSE ' cut' END) AS v FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.delivered_at IS NULL ORDER BY d.rowid)),'nothing') AS v", [])
   }
-  let asked : Array[String] = []
-  // (an answer of a station from before)
-  let before = fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
-    asked.push(field(req, "method"))
-    if field(req, "method") == "describe" { Ok(hs_desc("prepaid")) } else { m.asked(w, req) }
-  }
-  let refused = fn(to : String) -> String {
-    asked.clear()
-    let out = execute_cross_station_handoff_with(
-      CrossStationHandoffJob::{ ..m.job(w, hs_owner(m.dir)), explicit_to: to }, fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] { before(req) }, fn(_, _, _, _, _) { panic("no thread goes") },
-    )
-    debug_assert(!out.ok && asked.join(" ") == "describe" && out.failure_reason == "no_target", "asked for nothing else: " + asked.join(" ") + ", " + out.failure_reason)
-    out.error
-  }
-  let errors = [refused("st2"), refused("")].join("; ")
-  debug_assert(errors == "target station st2 cannot take all that waits here before it is updated; no eligible peer station available for handoff", errors)
-  let out = execute_cross_station_handoff_with(
-    m.job(w, owner),
-    fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] { m.asked(w, req) },
-    fn(_ : String, ch : String, ts : String, station : String, from : String) -> Result[Unit, String] { (m.routes().switch)(ch, ts, station, from) },
-  )
+  // (a station from before would begin with the first of them, and take no other)
+  let refused = m.refused(w, true, Ok(hs_desc("prepaid")))
+  debug_assert(refused.ends_with("st2 cannot take all that waits here before it is updated"), refused)
+  let out = m.goes(w, owner)
   let there = out.target_session
-  debug_assert(out.ok && m.done(w, engine, owner, out).is_some(), "it goes: " + out.error)
+  debug_assert(m.done(w, engine, owner, out).is_some(), "told")
   let rec = m.rec()
   let asks = handoff_threads_requests(rec)
-  // (nor is the first of them all that a station from before is told: it would begin with that, and take no other)
-  asked.clear()
-  debug_assert(handoff_threads_tell(rec, before).is_err() && asked.join(" ") == "describe" && has() == "nothing", "st2 was one from before since: " + asked.join(" ") + ", " + has())
+  let asked : Array[String] = []
+  let told = handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { asked.push(field(req, "method")); Ok(hs_desc("prepaid")) })
+  debug_assert(told.is_err() && asked.join(" ") == "describe", "st2 was one from before since: " + asked.join(" "))
   let stands = fn() -> String {
     let its = handoff_read_json(handoff_in_path(m.there, there)).unwrap_or(base_codec::json_null())
     has() + ": " + field(its, "state") + (if prop(its, "activatedByOrigin") is Bool(true) { ", has all" } else { "" }) + (if m.owner2.failover.handoff_prepared.contains(there) { ", held" } else { "" })

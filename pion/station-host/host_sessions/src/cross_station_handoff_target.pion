@@ -53,7 +53,7 @@ fn handoff_submit_verify_prepared(db : sql_db::Db, data : String, owner : TurnOw
     return true
   }
   let rows = match db.all(
-    "SELECT m.connect, t.channel, t.thread_ts FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL LIMIT 20",
+    "SELECT m.connect, t.channel, t.thread_ts FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL",
     [base_codec::json_str(session_key)],
   ) {
     Ok(rs) => rs
@@ -613,7 +613,7 @@ fn handoff_handle_activate(
     return Ok(said(named))
   }
   let msgs = values(prop(request, "triggeringMessages"))
-  let (session_key, rec, at) = match handoff_taker_of(db, data, peer, ws, named, msgs)? { Some(one) => one; None => return Err("unknown handoff session") }
+  let (session_key, rec, at) = match handoff_taker_of(db, data, peer, ws, named, values(prop(request, "threads")))? { Some(one) => one; None => return Err("unknown handoff session") }
   // (what its record says once it has all of it)
   let record = match at {
     None => if rec is Null { None } else { Some(with_all(with_key(rec, "state", base_codec::json_str("active")))) }
@@ -624,62 +624,15 @@ fn handoff_handle_activate(
       Some(with_key(rec, "chain", base_codec::json_arr(hops)))
     }
   }
-  let default_author = match ix(db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]))? { Some(r) => text_column(r, "created_by"); None => "" }
-  let touched_tids : Array[Int64] = []
-  let tx_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-    for m in msgs {
-      let ch = field(m, "channel")
-      let tts = field(m, "threadTs")
-      let ts = field(m, "ts")
-      if ch == "" || tts == "" || ts == "" { continue }
-      let author = { let a = field(m, "author"); if a != "" { a } else { default_author } }
-      let text = field(m, "text")
-      let att_j = { let att = field(m, "attachments"); if att != "" { base_codec::json_str(att) } else { base_codec::json_null() } }
-      // P0-1: look up thread directly via `thread_sessions` binding (never brittle surface reconstruction).
-      let (tid, since) = match t.first(
-        "SELECT t.id, m.joined_at FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND t.channel=?2 AND t.thread_ts=?3 AND m.left_at IS NULL LIMIT 1",
-        [base_codec::json_str(session_key), base_codec::json_str(ch), base_codec::json_str(tts)],
-      ) {
-        Ok(Some(tr)) => (int_column(tr, "id"), sql_db::row_val(tr, "joined_at"))
-        Ok(None) => continue
-        Err(e) => return Err(e.message)
-      }
-      let n = match ix(t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)]))? {
-        Some(er) => {
-          // (a message an earlier hop of this thread kept here is not kept again, but this session still takes it, as it reads by now:
-          // an edit since its threads are here came here alone)
-          let edited = ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND target=?2 AND kind='edit' AND at>=?3 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::row_val(er, "n"), since]))?
-          if edited.is_none() { let _ = ix(edit_message_in_tx(t, tid, er, text, now_ms, author~, files=att_j))? }
-          int_column(er, "n")
-        }
-        None => {
-          let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]) {
-            Ok(Some(nr)) => int_column(nr, "n")
-            Ok(None) => 1L
-            Err(e) => return Err(e.message)
-          }
-          match t.run(
-            "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, at) VALUES(?1,?2,'message',?3,'person',?4,?5,?6,?7)",
-            [sql_db::int64_to_json(tid), sql_db::int64_to_json(next_n), base_codec::json_str(ts), base_codec::json_str(author), base_codec::json_str(text), att_j, sql_db::int64_to_json(now_ms)],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e.message)
-          }
-          next_n
-        }
-      }
-      match t.run(
-        "INSERT OR IGNORE INTO deliveries(session, thread, n, delivered_at) VALUES(?1,?2,?3,NULL)",
-        [base_codec::json_str(session_key), sql_db::int64_to_json(tid), sql_db::int64_to_json(n)],
-      ) {
-        Ok(_) => { if !touched_tids.contains(tid) { touched_tids.push(tid) } }
-        Err(e) => return Err(e.message)
-      }
-    }
+  let by = match ix(db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]))? { Some(r) => text_column(r, "created_by"); None => "" }
+  let touched : Array[Int64] = []
+  let told : Array[base_codec::Json] = []
+  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+    for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told))? }
     Ok(())
-  })
-  tx_res?
-  for tid in touched_tids { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
+  })?
+  for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
+  told_rows(owner, told)
   // (the rest comes with the next request: it has not all of it before that)
   if prop(request, "more") is Bool(true) { return Ok(said(session_key)) }
   // (its record alone says it may run: while that cannot be written it is asked again, and takes the same words once)

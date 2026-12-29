@@ -433,7 +433,7 @@ fn handoff_check_eligibility(
     return Err("native chats are not eligible for Phase 1 cross-station handoff")
   }
   let rows = match db.all(
-    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY CASE WHEN t.surface IN ('chat','stillfail','ember') THEN 1 ELSE 0 END ASC, m.rowid DESC LIMIT 20",
+    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY CASE WHEN t.surface IN ('chat','stillfail','ember') THEN 1 ELSE 0 END ASC, m.rowid DESC",
     [base_codec::json_str(key)],
   ) {
     Ok(rs) => rs

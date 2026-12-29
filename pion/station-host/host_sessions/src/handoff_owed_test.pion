@@ -16,6 +16,16 @@ fn ho_said(db : sql_db::Db, tid : Int, n : Int, text : String, at : Int64, by~ :
   jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(?1,?2,'s-1')", [t, m])
 }
 
+/// Letter `n` of another agent, "<n>@", comes to the chat of s-1: it waits.
+fn ho_letter(db : sql_db::Db, n : Int, at : Int64) -> Unit {
+  debug_assert(append_letter(db, base_codec::json_int(3), "s-9", n.to_string() + "@", "in", "T", at, ts="m-" + n.to_string(), to=["s-1"]).is_ok(), "a letter")
+}
+
+/// All that waits, a message or a letter: `sets`.
+fn ho_waiting(db : sql_db::Db, sets : String, at : base_codec::Json) -> Unit {
+  for its in ["deliveries", "letter_deliveries"] { jno_must_run(db, "UPDATE " + its + " SET " + sets + " WHERE delivered_at IS NULL", [at]) }
+}
+
 /// A store where session s-1 of a connect has two threads of it, om_1 (1) and om_2 (2), and a chat of still.fail itself (3).
 fn ho_store(tag : String) -> (String, station_store::Store) {
   let dir = hs_dir("owed-" + tag)
@@ -25,13 +35,14 @@ fn ho_store(tag : String) -> (String, station_store::Store) {
   jno_must_run(store.db, "DELETE FROM entries", [])
   jno_must_run(store.db, "INSERT INTO threads(id,surface,channel,thread_ts,title,created_by,created_at) VALUES(2,'feishu:feishu-1','oc_1','om_2','T','lin@example.com',1),(3,'chat','CHAT','3.1','T','lin@example.com',1)", [])
   jno_must_run(store.db, "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(2,'s-1','feishu-1',1,NULL),(3,'s-1','',1,NULL)", [])
+  debug_assert(station_store::ensure_turn_seq_columns(store.db).is_ok(), "what it counts")
   (dir, store)
 }
 
-/// What happens in s-1, word by word. "2": message 2 is said in its first thread, "2b": in the other, "2c": in its chat, "2*": by
-/// another agent, "2:-stop": that text, "2!-stop": a command that is taken at once, "2=new": message 2 is edited, "2=!-stop": into a
-/// command that is taken at once, "2-": a station from before puts it aside. "(": a turn begins with all that waits, "(job": one of that
-/// kind, "old(": at a station from before. ")done" and so on end it, ")stopped" as the station does itself, "old)stopped" as one from
+/// What happens in s-1, word by word. "2": message 2 is said in its first thread, "2b": in the other, "2c": in its chat, "2@": letter 2
+/// comes there, "2*": another agent says it in its first thread, "2:-stop": that text, "2!-stop": a command that is taken at once, "2=new":
+/// message 2 is edited, "2=!-stop": into a command that is taken at once, "2-": a station from before puts it aside. "(": a turn begins
+/// with all that waits, "(job": one of that kind, "old(": at a station from before. ")done" and so on end it, ")stopped" as the station does itself, "old)stopped" as one from
 /// before did for a person. "switched": it goes on on another account, "restarted": at the next station, "newer": at this one, which
 /// was one from before till then, "older": at one from before again.
 /// "says": its agent posts, "done": it says that it is done, "waits": that it waits. "asks": it asks for a post that comes later,
@@ -78,7 +89,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
       )
       if !before { marked(begun, false) }
       q = steer_queue(runtime, asked=calls_before(db, owner, begun))
-      jno_must_run(db, "UPDATE deliveries SET delivered_at=?1+1" + (if before { "" } else { ",turn='" + begun + "',turn_seq=" + q.given_at().to_string() }) + " WHERE delivered_at IS NULL", [at])
+      ho_waiting(db, "delivered_at=?1+1" + (if before { "" } else { ",turn='" + begun + "',turn_seq=" + q.given_at().to_string() }), at)
       continue
     }
     match word {
@@ -90,7 +101,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
       ")cut" => ends(clock, "aborted", "", "other: cut off by restart")
       ")stopped" => ends(clock, "aborted", "", "other: stopped")
       "old)stopped" => {
-        jno_must_run(db, "UPDATE deliveries SET delivered_at=?1 WHERE delivered_at IS NULL", [at])
+        ho_waiting(db, "delivered_at=?1", at)
         ends(clock, "aborted", "", "other: stopped")
       }
       "switched" | "restarted" | "newer" => {
@@ -106,7 +117,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
         if word == "says" { owner.called(q) }
         if before { jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT t.thread,(SELECT MAX(e.n)+1 FROM entries e WHERE e.thread=t.thread),'message','a-'||?1,'agent','s-1','said',?1 FROM turns t ORDER BY t.rowid DESC LIMIT 1", [at]) } else {
           let (seq, whose) = if word == "says" { (q.asked, turn) } else { asked }
-          let _ = ho_posts(db, owner, whose, "", seq, clock)
+          if ho_thread(db) == "3" { ho_writes(db, owner, seq, clock) } else { let _ = ho_posts(db, owner, whose, "", seq, clock) }
         }
       }
       "card" => { let _ = ho_posts(db, owner, turn, "", 0L, clock) }
@@ -115,11 +126,13 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
       "waits" => { let _ = ho_says(db, owner, q, turn, "waiting") }
       "read" | "heard" | "noted" => {
         // (a station from before notes when, and no more)
-        if before { jno_must_run(db, "UPDATE deliveries SET delivered_at=?1 WHERE delivered_at IS NULL", [at]); continue }
+        if before { ho_waiting(db, "delivered_at=?1", at); continue }
         if word != "noted" {
           heard = []
-          for r in match db.all("SELECT thread,n FROM deliveries WHERE delivered_at IS NULL ORDER BY rowid", []) { Ok(rows) => rows; Err(e) => panic(e.message) } {
-            heard.push(InputMark::{ letter: false, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") })
+          for its in ["deliveries", "letter_deliveries"] {
+            for r in match db.all("SELECT thread,n FROM " + its + " WHERE delivered_at IS NULL ORDER BY rowid", []) { Ok(rows) => rows; Err(e) => panic(e.message) } {
+              heard.push(InputMark::{ letter: its != "deliveries", thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") })
+            }
           }
           q.heard_read()
         }
@@ -160,6 +173,7 @@ fn ho_happens(db : sql_db::Db, owner : TurnOwner, story : String) -> Unit {
           continue
         }
         if how == "-" { jno_must_run(db, "UPDATE deliveries SET delivered_at=-?1 WHERE n=?2", [at, its]); continue }
+        if how == "@" { ho_letter(db, n, clock); continue }
         let tid = if how == "b" { 2 } else if how == "c" { 3 } else { 1 }
         ho_said(db, tid, n, if how.length() < 2 { word } else { how.slice(1, how.length()) }, clock, by=if how == "*" { "agent" } else { "person" })
         if how.starts_with("!") { ho_command(db, owner, thread_command(how.slice(1, how.length())), (10 * n).to_int64(), clock, under_way() != "") }
@@ -181,10 +195,19 @@ fn ho_says(db : sql_db::Db, owner : TurnOwner, q : SteerQueue, turn : String, ki
   match says_state_in_tx(db, key, turn, said_state(kind), q.asked) { Ok(Stands(at, _)) => at; _ => panic("not said: " + kind) }
 }
 
+/// The thread of its last turn.
+fn ho_thread(db : sql_db::Db) -> String { chr_text(db, "SELECT CAST(thread AS TEXT) AS v FROM turns ORDER BY rowid DESC LIMIT 1", []) }
+
+/// Its agent posts in its chat with its call `asked`.
+fn ho_writes(db : sql_db::Db, owner : TurnOwner, asked : Int64, at : Int64) -> Unit {
+  let args = base_codec::json_obj([("to", base_codec::json_str("CHAT/3.1")), ("text", base_codec::json_str("said"))])
+  debug_assert(post_state_core(db, None, owner.data, "s-1", args, true, at, asked~) is Ok(said) && !(prop(said, "isError") is Bool(true)), "posted")
+}
+
 /// The platform took at `at` what the agent of `turn` asked for with its call `asked`: a post in the thread of its last turn, which says
 /// the state `kind`, "" none.
 fn ho_posts(db : sql_db::Db, owner : TurnOwner, turn : String, kind : String, asked : Int64, at : Int64) -> ConnectPostCommitted {
-  let tid = chr_text(db, "SELECT CAST(thread AS TEXT) AS v FROM turns ORDER BY rowid DESC LIMIT 1", [])
+  let tid = ho_thread(db)
   let state = if kind == "all_done" { "final" } else { kind }
   let job = ConnectPostJob::{ ..fpr_post_job(owner.data, "s-1", "feishu-1", "ws1", if tid == "2" { 2L } else { 1L }, "oc_1", Some("om_" + tid), "oc_1/om_" + tid, "posted", turn_id=turn, kind~, state~), asked }
   match with_turn_seq_tx(db, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] { connect_post_commit_in_tx(t, job, base_codec::json_obj([("seconds", base_codec::json_int(60))]), "p-" + at.to_string(), None, at) }) {
@@ -210,7 +233,7 @@ fn ho_clears(db : sql_db::Db, owner : TurnOwner, at : Int64, at_work : Bool) -> 
 fn ho_told(list : Array[base_codec::Json]) -> String {
   let out : Array[String] = []
   for m in list {
-    let own = field(m, "ts").slice(2, field(m, "ts").length()) + (if field(m, "threadTs") == "om_2" { "b" } else { "" })
+    let own = field(m, "ts").slice(2, field(m, "ts").length()) + (if handoff_is_letter(m) { "@" } else if handoff_beside(m) { "c" } else if field(m, "threadTs") == "om_2" { "b" } else { "" })
     out.push(if field(m, "text") == own { own } else { own + "=" + field(m, "text") })
   }
   out.join(" ")
@@ -404,9 +427,34 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     ("1 ( says )waits", "1"),
     ("1 ( )waits 2 ( says )waits", "2"),
     ("1 ( )broke stop 2 ( )done ( )waits", "2"),
-    // (nothing is owed where it is no more, or in its chat here, or to another agent)
+    // (nothing is owed where it is no more, or to another agent. What was said in its chat here is, till it is answered there)
     ("1b ( )failed 2 left", "2"),
-    ("1c 2* ( )failed 3c 4* 5", "5"),
+    ("1c 2* ( )failed 3c 4* 5", "1c 3c 5"),
+    ("1c ( says )silent", ""),
+    ("1c ( says 2c read )silent", "2c"),
+    ("1 2c ( says )silent", "2c"),
+    ("1c 2 ( says )silent", "2"),
+    ("1c 2 ( )failed (job says )silent", "1c"),
+    ("1c old( says )silent 2c old( )silent", "2c"),
+    ("1c ( done 2c read )failed 3c ( )waits", "3c"),
+    // (a letter of another agent is alike, but asks for no word: a turn that ended as it should is enough. What was said comes first)
+    ("1@ (", "1@"),
+    ("1@ ( )done 2@", "2@"),
+    ("1@ ( )failed 2 3@", "2 1@ 3@"),
+    ("1@ ( )silent", ""),
+    ("1@ ( )waits", ""),
+    ("1@ ( )failed (job )silent", ""),
+    ("1@ ( done 2@ read )failed", "2@"),
+    ("1 ( 2@ read )failed", "1 2@"),
+    ("1 ( 2@ read )silent", "1"),
+    ("1@ ( )done (job )failed", ""),
+    ("agy 1 ( 2@ read done )failed", "2@"),
+    ("1@ ( )cut dismissed 2@ ( )failed", "2@"),
+    ("1@ ( )failed 2!-stop 3@", "3@"),
+    ("1 ( 2@ stop (resume )failed", "1"),
+    ("1 ( 2@ stop back 3 ( )failed", "3"),
+    ("1@ old( )done 2@ old( )failed 3@", "2@ 3@"),
+    ("1@ old( )failed ( )silent", ""),
     // (as it reads now)
     ("1 ( )failed 2 1=one 2=two 1=uno", "1=uno 2=two"),
     // (by its turn and its number there, whatever the clock said. One that a station from before gave says none: it goes by when)
@@ -428,9 +476,9 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
   // (a store that could not gain the counts as it was opened, and no turn began since: all goes by when, and by how its turns ended)
-  for row in [("1 old( )done 2 old( 3 read )failed 4", "2 3 4"), ("1 old( )failed 2b old( says )silent", "1"), ("1 old( )waits", "1"), ("1 old( )failed 2 stop 3", "3"), ("1 old( )cut old=dismissed 2", "2"), ("1 old( )cut old=dismissed old(resume )failed", "1")] {
+  for row in [("1 old( )done 2 old( 3 read )failed 4", "2 3 4"), ("1@ old( )done 2@ old( )failed 3c", "3c 2@"), ("1 old( )failed 2b old( says )silent", "1"), ("1 old( )waits", "1"), ("1 old( )failed 2 stop 3", "3"), ("1 old( )cut old=dismissed 2", "2"), ("1 old( )cut old=dismissed old(resume )failed", "1")] {
     let (dir, store) = ho_store("without")
-    let columns = ["deliveries turn", "deliveries turn_seq", "turns read_seq", "turns posted", "turns end_seq", "turns let_be"]
+    let columns = ["deliveries turn", "deliveries turn_seq", "letter_deliveries turn", "letter_deliveries turn_seq", "turns read_seq", "turns posted", "turns end_seq", "turns let_be"]
     for column in columns { jno_must_run(store.db, "ALTER TABLE " + column.replace(" ", " DROP COLUMN "), []) }
     ho_happens(store.db, wt_test_owner(dir), row.0)
     let got = ho_owed(store.db)
@@ -440,8 +488,8 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
   let (dir, store) = ho_store("waits")
-  ho_happens(store.db, wt_test_owner(dir), "1 ( )failed 2 3b")
-  debug_assert(ho_owed(store.db, waiting_only=true) == "2 3b", "what waits alone: " + ho_owed(store.db, waiting_only=true))
+  ho_happens(store.db, wt_test_owner(dir), "1 4@ ( )failed 2 3b 5@ 6c")
+  debug_assert(ho_owed(store.db, waiting_only=true) == "2 3b 6c 5@", "what waits alone: " + ho_owed(store.db, waiting_only=true))
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -495,40 +543,47 @@ test "handoff_owed: all of it goes, in its order, as many together as one reques
   let numbers : Array[String] = []
   for n in 1..<121 { ho_said(store.db, 1, n, n.to_string(), 1000L); numbers.push(n.to_string()) }
   debug_assert(ho_owed(store.db) == numbers.join(" "), "all of them: " + ho_owed(store.db))
-  // (each by the numbers of the first and the last of it)
-  let parts = fn() -> String {
+  // (each by the numbers of the first and the last of it, beside threads whose names are so long)
+  let bytes = fn(j : base_codec::Json) -> Int { base_codec::json_stringify(j).to_bytes().length() }
+  let parts = fn(names : Int) -> String {
     let out : Array[String] = []
-    let asks = handoff_threads_requests(base_codec::json_obj([("triggeringMessages", base_codec::json_arr(match handoff_owed(store.db, "s-1") { Ok(list) => list; Err(e) => panic(e) }))]))
+    let threads = base_codec::json_arr([base_codec::json_obj([("title", base_codec::json_str(chr_text(store.db, "SELECT hex(zeroblob(" + (names / 2).to_string() + ")) AS v", [])))])])
+    let asks = handoff_threads_requests(base_codec::json_obj([("threads", threads), ("triggeringMessages", base_codec::json_arr(match handoff_owed(store.db, "s-1") { Ok(list) => list; Err(e) => panic(e) }))]))
     for i in 0..<asks.length() {
       let its = values(prop(asks[i], "triggeringMessages"))
       debug_assert((prop(asks[i], "more") is Bool(true)) == (i + 1 < asks.length()), "all but the last say that there is more")
-      debug_assert(its.length() == 1 || base_codec::json_stringify(base_codec::json_arr(its)).to_bytes().length() <= HANDOFF_CHAT_DELTA_MAX_BYTES, "as much as one takes")
+      debug_assert(its.length() == 1 || bytes(threads) + bytes(prop(asks[i], "triggeringMessages")) <= HANDOFF_CHAT_DELTA_MAX_BYTES, "as much as one takes")
       out.push(if its.length() == 0 { "nothing" } else { field(its[0], "ts") + ".." + field(its[its.length() - 1], "ts") })
     }
     out.join(" ")
   }
-  debug_assert(parts() == "m-1..m-120", "in one: " + parts())
+  debug_assert(parts(0) == "m-1..m-120", "in one: " + parts(0))
   jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(50000)) WHERE n>1170", [])
-  debug_assert(parts() == "m-1..m-119 m-120..m-120", "in two: " + parts())
+  debug_assert(parts(0) == "m-1..m-119 m-120..m-120", "in two: " + parts(0))
+  debug_assert(parts(100000) == "m-1..m-118 m-119..m-119 m-120..m-120", "beside many threads: " + parts(100000))
   // (one that is more than that goes alone)
   jno_must_run(store.db, "UPDATE entries SET text=hex(zeroblob(150000)) WHERE n=1190", [])
-  debug_assert(parts() == "m-1..m-118 m-119..m-119 m-120..m-120", "in three: " + parts())
+  debug_assert(parts(0) == "m-1..m-118 m-119..m-119 m-120..m-120", "in three: " + parts(0))
   jno_must_run(store.db, "DELETE FROM deliveries", [])
-  debug_assert(parts() == "nothing", "that nothing is owed is told too: " + parts())
+  debug_assert(parts(0) == "nothing", "that nothing is owed is told too: " + parts(0))
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "handoff_owed: a message says which turn it was given to, and one that a stop let go of that it was given to none" (w : World) {
+test "handoff_owed: a message or a letter says which turn it was given to, and one that a stop let go of that it was given to none" (w : World) {
   station_sys::set_world(w)
   let (dir, store) = ho_store("turn")
   let owner = hs_owner(dir)
-  ho_happens(store.db, owner, "1 2 3b")
-  let given = PendingInput::{ ..br_pending(), deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(10) }] }
-  debug_assert(commit_pending_input(store.db, owner.notices, "s-1", given, 5000L, turn="t-7") is Ok(Some(left)) && left.count == 2L, "given")
+  ho_happens(store.db, owner, "1 2 3b 4@ 5@")
+  // (as in a store that did not gain it for letters yet)
+  for column in ["turn", "turn_seq"] { jno_must_run(store.db, "ALTER TABLE letter_deliveries DROP COLUMN " + column, []) }
+  let mark = fn(letter : Bool, thread : Int, n : Int) -> InputMark { InputMark::{ letter, thread: base_codec::json_int(thread), n: base_codec::json_int(n) } }
+  let given = PendingInput::{ ..br_pending(), deliveries: [mark(false, 1, 10), mark(true, 3, 1)] }
+  debug_assert(commit_pending_input(store.db, owner.notices, "s-1", given, 5000L, turn="t-7", read_at=3L) is Ok(Some(left)) && left.count == 3L, "given")
   debug_assert(drop_pending(store.db, "s-1", 6000L) is Ok(true), "let go of")
-  let got = chr_text(store.db, "SELECT group_concat(v,' ') AS v FROM (SELECT (n/10)||':'||COALESCE(turn,'none')||'@'||delivered_at AS v FROM deliveries ORDER BY rowid)", [])
-  debug_assert(got == "1:t-7@5000 2:@6000 3:@6000", got)
+  let of = fn(table : String) -> String { chr_text(store.db, "SELECT group_concat(v,' ') AS v FROM (SELECT n||':'||COALESCE(turn,'none')||' '||COALESCE(turn_seq,'none')||' '||delivered_at AS v FROM " + table + " ORDER BY rowid)", []) }
+  let got = of("deliveries") + "; " + of("letter_deliveries")
+  debug_assert(got == "10:t-7 3 5000 20: none 6000 30: none 6000; 1:t-7 3 5000 2: none 6000", got)
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

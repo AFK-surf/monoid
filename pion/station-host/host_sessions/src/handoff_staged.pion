@@ -278,14 +278,12 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
     handoff_cleared(t.run("DELETE FROM moved_notes WHERE session=?1", [k]))?
     handoff_cleared(t.run("DELETE FROM thread_sessions WHERE session=?1", [k]))?
     handoff_cleared(t.run("DELETE FROM deliveries WHERE session=?1", [k]))?
+    handoff_cleared(station_store::delete_session_letter_deliveries_in_tx(t, k, tids))?
     handoff_cleared(t.run_opened_view_session("DELETE FROM sessions WHERE key=?1", [k], session_key, true))?
     for tid in tids {
-      let tid_j = sql_db::int64_to_json(tid)
-      match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 UNION ALL SELECT 1 FROM entries WHERE thread=?1 LIMIT 1", [tid_j]) {
-        Ok(Some(_)) => ()
-        Ok(None) => handoff_cleared(t.run_outflow_thread("DELETE FROM threads WHERE id=?1", [tid_j], tid))?
-        Err(e) => return Err(e.message)
-      }
+      // (what was said in a platform's thread stays for who has that next. Its own chat is nobody else's)
+      let said = ix(t.first("SELECT 1 FROM entries e JOIN threads t ON t.id=e.thread WHERE t.id=?1 AND t.home IS NOT ?2 LIMIT 1", [sql_db::int64_to_json(tid), k]))?
+      if said.is_none() { ix(station_store::delete_orphan_thread_in_tx(t, tid, None))? }
     }
     Ok(())
   })

@@ -364,8 +364,8 @@ fn execute_cross_station_handoff_with(
     None
   }
   let owed = match base_codec::json_parse(job.owed) { Ok(v) => v; Err(_) => base_codec::json_arr([]) }
-  // (a station from before takes only as much of it as one request holds)
-  let in_parts = handoff_parts(values(owed)).length() > 1
+  let beyond = handoff_beyond(values(owed))
+  let mut not_all = false
   let cand_names : Map[String, String] = Map::new()
   let probed : Array[(String, base_codec::Json)] = []
   let scored : Array[(Int, StationCandidate, String)] = []
@@ -396,7 +396,8 @@ fn execute_cross_station_handoff_with(
         // (asked for a subscription alone: a station from before ignores it and could take it on a key; one's metered
         // buckets are none of it, its subscriptions' circuits kept for a policy's spillover)
         if job.subscription_only && !(prop(desc, "sessionSubscriptionHandoff") is Bool(true)) { continue }
-        if !refused_heeded(desc, job.refused) || in_parts && !(prop(desc, HANDOFF_PARTS_FLAG) is Bool(true)) { continue }
+        if !refused_heeded(desc, job.refused) { continue }
+        if beyond && !(prop(desc, HANDOFF_ALL_OWED_FLAG) is Bool(true)) { not_all = true; continue }
         let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
         probed.push((c.0, desc))
         if job.explicit_to == "" && policy_opt.is_none() {
@@ -425,7 +426,7 @@ fn execute_cross_station_handoff_with(
     return fail_why("target station " + job.explicit_to + " is not an online eligible station in workspace", false, "target_unreachable")
   }
   if job.explicit_to != "" && probed.length() == 0 {
-    let what = if in_parts { "cannot take all that waits here before it is updated" } else { "does not support sessionHandoff" }
+    let what = if not_all { "cannot take all that waits here before it is updated" } else if probe_failed > 0 { "does not answer" } else { "does not support sessionHandoff" }
     return fail_why("target station " + job.explicit_to + " " + what, false, if probe_failed > 0 { "target_unreachable" } else { "no_target" })
   }
   let (probed, scored) = match handoff_filter_mar_speed_candidates(
@@ -776,7 +777,7 @@ fn try_submit_cross_station_handoff(
   }
   // (a model switch takes along what waits alone)
   let owed = handoff_owed(db, key, waiting_only=reason == "model_change")?
-  if owed.length() == 0 && automatic { return Err(HANDOFF_NOTHING_OWED) }
+  if automatic && !handoff_said_there(owed) { return Err(HANDOFF_NOTHING_OWED) }
   if reason == "model_change" && policy_json == "" { return Err("scheduling policy changed during model selection") }
   owner.failover.handoff_next_token = owner.failover.handoff_next_token + 1L
   let token = owner.failover.handoff_next_token
