@@ -518,6 +518,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   if agy_file_input_available { next_fields.push(("agyFileInput", base_codec::json_bool(agy_file_input))) }
   next_fields.push(("context", present::cj_opt_num(context)))
   let next = base_codec::json_obj(next_fields)
+  let agy_file_changed = agy_file_input_available && agy_file_input != present::agy_file_opt(value).unwrap_or(agy_fallback)
   let mut changed = false
   if !none_picked {
     // (an unsupported non-standard speed let go of on MAR is no edit of the person's; an explicit switch to/from Standard is)
@@ -529,7 +530,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       if (lost && (f == "fast" || f == "speed")) || (std_norm && f == "speed") { continue }
       if same_acct && (f == "profile" || f == "profiles") { continue }
       if f == "agyFileInput" {
-        if agy_file_input_available && agy_file_input != present::agy_file_opt(value).unwrap_or(agy_fallback) { changed = true }
+        if agy_file_changed { changed = true }
         continue
       }
       if !present::cj_eq(present::cj_at(next, f), present::cj_at(value, f)) {
@@ -560,6 +561,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   if agy_file_input_available {
     out.push(("defaultAgyFileInput", base_codec::json_bool(device_agy_file)))
     out.push(("agyFileInputAvailable", base_codec::json_bool(true)))
+    if agy_file_changed { out.push(("agyFileInputChanged", base_codec::json_bool(true))) }
   }
   if ultrafast_available {
     out.push(("ultrafastAvailable", base_codec::json_bool(true)))

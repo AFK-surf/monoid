@@ -395,15 +395,7 @@ fn ClientCore::agy_target(
     None => ()
   }
   let saved_agy_file = fn(sess_key : String) -> Option[Bool] {
-    if sess_key.length() == 0 { return None }
-    match self.choose.saved_next.get(choose_pick_key(station, "session:" + sess_key)) {
-      Some(sn) => match cj_string(sn, "runtime") {
-        Some("agy") => Some(present::agy_file_opt(sn).unwrap_or(ws_default))
-        Some(_) => Some(false)
-        None => present::agy_file_opt(sn)
-      }
-      None => None
-    }
+    self.choose_saved_agy_override(station, sess_key, ws_default)
   }
   let runs_agy_file = fn(row : base_codec::Json) -> Bool {
     let agents = present::cj_arr(row, "agents")

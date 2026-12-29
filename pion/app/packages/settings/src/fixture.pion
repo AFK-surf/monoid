@@ -419,10 +419,6 @@ pub fn fixture_runs_none(model : String) -> Unit {
 // moved to 00_init_order.pion: fx_git_error
 
 ///|
-// kept across runs: fixture per-workspace Antigravity file input switch (`workspaceWays.agyFileInput`); fixture_reset resets it
-// moved to 00_init_order.pion: fx_agy_file_input
-
-///|
 /// What made-up workspace `ws`'s managers said is on for everyone in it, as its row of `workspaces` says it (`features`);
 /// none where they said nothing.
 pub fn fixture_ws_features(ws : String) -> Option[codec::Json] {
@@ -499,7 +495,6 @@ fn fixture_reset() -> Unit {
   fixture_open.git_identities_ready = true
   fx_git_outdated.v = []
   fx_git_error.v = ""
-  fx_agy_file_input.clear()
   fx_ws_features.clear()
   fx.names.clear()
   fx.archive_offers = true
@@ -4421,7 +4416,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       ])
 
       let off = if fx.ours_off { 3 } else { 1 }
-      Some(obj([("ways", codec::Json::Array(ways)), ("off", codec::Json::Number(off.to_double(), Option::None)), ("offLabel", str("已关闭 \{off} 项")), ("gitIdentity", fx_git_identity_json(ws_id)), ("agyFileInput", (if fx_agy_file_input.get(ws_id).unwrap_or(false) { codec::Json::True } else { codec::Json::False }))]),)
+      Some(obj([("ways", codec::Json::Array(ways)), ("off", codec::Json::Number(off.to_double(), Option::None)), ("offLabel", str("已关闭 \{off} 项")), ("gitIdentity", fx_git_identity_json(ws_id))]),)
     }
     // (the stations' overview of a workspace of real size: fleet_fixture.pion)
     "stations" if fleet_mode(mode) => Some(fleet_stations_topic())
@@ -5710,7 +5705,6 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
         Some(codec::Json::String(w)) if w != "" => w
         _ => "ws1"
       }
-      if field(p, "agyFileInput") is Some(_) { fx_agy_file_input.set(ws_id, flag(p, "agyFileInput")) }
       match field(p, "features") {
         Some(codec::Json::Object(fs)) => {
           let kept = fx_ws_features.get(ws_id).unwrap_or(collections::ordered_map_new())

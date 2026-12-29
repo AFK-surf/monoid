@@ -66,6 +66,9 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
   if present::cj_true(params, "open") || clear {
     self.choose.drop_after_save.remove(key)
     self.choose.asked.remove(key)
+    if of_name.starts_with("session:") {
+      self.choose_prune_saved_agy_for(station, of_name.slice(8, of_name.length()), at_settle=true)
+    }
     self.choose.hub_rev.remove(key)
     self.choose.drafts.remove(key)
     if clear { self.choose.other_stations.remove(key) } else { self.choose.other_stations.set(key, false) }
@@ -77,6 +80,9 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
       self.choose.drafts.remove(key)
       self.choose.drop_after_save.remove(key)
       self.choose.asked.remove(key)
+      if of_name.starts_with("session:") {
+        self.choose_prune_saved_agy_for(station, of_name.slice(8, of_name.length()), at_settle=true)
+      }
     } else {
       self.choose.drop_after_save.set(key, true)
     }
@@ -434,7 +440,13 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     _ => false
   }
   if keeps_usual {
-    self.choose_keep_usual(scope_ws, next)
+    let drop_implicit_agy = match o {
+      present::ChooseOf::New => !explicit_new_agy_file
+      present::ChooseOf::Session(_) | present::ChooseOf::Board(_) => present::agy_file_opt(draft).is_none() && present::agy_file_opt(value).is_none()
+      _ => false
+    }
+    let usual_choice = if drop_implicit_agy { present::cj_without(next, "agyFileInput") } else { next }
+    self.choose_keep_usual(scope_ws, usual_choice)
   }
   let saved = match o {
     present::ChooseOf::New => {
@@ -546,12 +558,14 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
             p.push(("tui", base_codec::json_bool(present::cj_true(next, "tui"))))
           }
           if present::cj_true(v, "agyFileInputAvailable") {
-            let agy_prev = present::agy_file_opt(previous)
+            let agy_val = present::agy_file_opt(value)
             let agy_next = present::agy_file_opt(next)
-            let agy_changed = match agy_prev {
-              Some(_) => over || agy_next != agy_prev
-              None => present::cj_in(draft, "agyFileInput") || agy_next != Some(self.agy_file_input(choose_scope_of(station)))
+            let explicit = present::agy_file_opt(draft).is_some()
+            let pending_agy = match self.choose.saved_agy.get(key) {
+              Some(sa) if sa.expected_runtime == Some("agy") => sa.expected_agy_file
+              _ => None
             }
+            let agy_changed = explicit || (agy_val.is_some() && (over || agy_next != agy_val)) || (pending_agy.is_some() && (over || agy_next != pending_agy))
             if agy_changed {
               p.push(("agyFileInput", base_codec::json_bool(present::cj_true(next, "agyFileInput"))))
             }
@@ -695,8 +709,16 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
   // (one asked of the station: what was picked shown until it is answered; dropped if it fails, `unsaved`)
   match saved {
     ChooseSaved::Done(_) => self.choose.drafts.remove(key)
-    ChooseSaved::Op(_, _, _) => {
-      self.choose.saved_next.set(key, next)
+    ChooseSaved::Op(op_name, op_params, _) => {
+      if op_name == "session.settings" && o is present::ChooseOf::Session(skey) {
+        self.choose_record_saved_agy(station, skey, op_params, next)
+      }
+      let kept_next = if o is present::ChooseOf::Session(_) && !present::cj_in(op_params, "agyFileInput") && present::agy_file_opt(value).is_none() {
+        present::cj_without(next, "agyFileInput")
+      } else {
+        next
+      }
+      self.choose.saved_next.set(key, kept_next)
       self.choose.asked.set(key, self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null))
       self.choose.saving.set(key, self.choose.saving.get(key).unwrap_or(0) + 1)
     }
@@ -716,7 +738,10 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
 fn ClientCore::choose_unsaved(self : ClientCore, station : String, of_name : String) -> Unit {
   let key = choose_pick_key(station, of_name)
   self.choose.hub_sent.remove(key)
-  if self.choose.saving.get(key).unwrap_or(0) <= 1 { self.choose.saved_next.remove(key) }
+  if self.choose.saving.get(key).unwrap_or(0) <= 1 {
+    self.choose.saved_next.remove(key)
+    self.choose.saved_agy.remove(key)
+  }
   // The station callback settles its outstanding save after reporting the failure.
   if self.choose.saving.get(key) == Some(1) && self.choose.drop_after_save.get(key) == Some(true) {
     self.choose.drafts.remove(key)
@@ -788,6 +813,9 @@ fn ClientCore::choose_settled(self : ClientCore, station : String, of_name : Str
     self.choose.saving_accounts.remove(key)
     self.choose.drop_after_save.remove(key)
     self.choose.asked.remove(key)
+    if of_name.starts_with("session:") {
+      self.choose_prune_saved_agy_for(station, of_name.slice(8, of_name.length()), at_settle=true)
+    }
   }
 }
 

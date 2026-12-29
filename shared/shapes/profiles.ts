@@ -768,6 +768,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["claudeModeAvailable", opt("bool"), { doc: "This Claude chat or preset can select its run mode." }],
     ["defaultAgyFileInput", opt("bool"), { doc: "New Antigravity chats opened on this device default to sending messages as files." }],
     ["agyFileInputAvailable", opt("bool"), { doc: "This Antigravity chat or preset can select whether messages are sent as files." }],
+    ["agyFileInputChanged", opt("bool"), { doc: "The draft's Antigravity file input mode differs from the session's or fallback's effective value." }],
     ["ultrafastAvailable", opt("bool"), { doc: "The station supports Ultrafast for this Codex model; the account still needs an eligible OpenAI plan." }],
     ["effortDefault", opt("String"), { doc: "The model's own reasoning level where none is picked (the draft's `effort` null), where its runtime says one." }],
     ["fastPlan", opt("bool"), { doc: "How fast it runs where none is picked (the draft's `fast` null): its account's own, true Fast." }],
