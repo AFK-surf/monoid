@@ -149,11 +149,58 @@ test "sgr auth=None executes all 6 guarded entrypoints once and notifies confirm
   let _ = env.rt.run_ready()
 
   sgr_must(calls.length() == 6, "all 6 entrypoints issue exactly 1 HTTP request each: " + calls.length().to_string())
-  sgr_must(results.length() == 6, "all 6 entrypoints complete once")
-  for r in results {
-    sgr_must(r == "marks:ok" || r == "snapshot:ok" || r == "peek:ok:none-peek" || r == "thread:ok" || r == "idle:ok" || r == "jobs:ok", "unexpected result: " + r)
+  let mut c_marks = 0
+  let mut c_snap = 0
+  let mut c_peek = 0
+  let mut c_t7 = 0
+  let mut c_t8 = 0
+  let mut c_jobs = 0
+  for p in calls {
+    if p.starts_with("/chats?marks=1") { c_marks += 1 }
+    else if p.starts_with("/chats?shared=1") { c_snap += 1 }
+    else if p.starts_with("/chats?archived=1") { c_peek += 1 }
+    else if p.starts_with("/threads/7/entries") { c_t7 += 1 }
+    else if p.starts_with("/threads/8/entries") { c_t8 += 1 }
+    else if p == "/jobs?chats=0" { c_jobs += 1 }
   }
-  sgr_must(env.sched.completed_tasks().length() == 6, "completed_order records all 6 tasks")
+  sgr_must(c_marks == 1 && c_snap == 1 && c_peek == 1 && c_t7 == 1 && c_t8 == 1 && c_jobs == 1, "each of 6 paths requested exactly once")
+
+  sgr_must(results.length() == 6, "all 6 entrypoints complete once")
+  let mut r_marks = 0
+  let mut r_snap = 0
+  let mut r_peek = 0
+  let mut r_t7 = 0
+  let mut r_t8 = 0
+  let mut r_jobs = 0
+  for r in results {
+    if r == "marks:ok" { r_marks += 1 }
+    else if r == "snapshot:ok" { r_snap += 1 }
+    else if r == "peek:ok:none-peek" { r_peek += 1 }
+    else if r == "thread:ok" { r_t7 += 1 }
+    else if r == "idle:ok" { r_t8 += 1 }
+    else if r == "jobs:ok" { r_jobs += 1 }
+    else { panic("unexpected result: " + r) }
+  }
+  sgr_must(r_marks == 1 && r_snap == 1 && r_peek == 1 && r_t7 == 1 && r_t8 == 1 && r_jobs == 1, "each of 6 result tags seen exactly once")
+
+  let tasks = env.sched.completed_tasks()
+  sgr_must(tasks.length() == 6, "completed_order records all 6 tasks")
+  let mut o_marks = 0
+  let mut o_snap = 0
+  let mut o_peek = 0
+  let mut o_t7 = 0
+  let mut o_t8 = 0
+  let mut o_jobs = 0
+  for t in tasks {
+    if t == "marks" { o_marks += 1 }
+    else if t == "snapshot" { o_snap += 1 }
+    else if t == "chatPeek" { o_peek += 1 }
+    else if t == "thread:7" { o_t7 += 1 }
+    else if t == "idle:8" { o_t8 += 1 }
+    else if t == "jobs" { o_jobs += 1 }
+  }
+  sgr_must(o_marks == 1 && o_snap == 1 && o_peek == 1 && o_t7 == 1 && o_t8 == 1 && o_jobs == 1, "each of 6 completed_order labels seen exactly once")
+
   sgr_must(env.sched.events.jobs_snapshot_inflight_count() == 0, "jobs snapshot inflight balanced to 0")
   sgr_must(!env.sched.has_pending_refresh("marks:whole"), "marks pending cleared")
   sgr_must(!env.sched.has_pending_refresh("snapshot"), "snapshot pending cleared")
@@ -162,19 +209,21 @@ test "sgr auth=None executes all 6 guarded entrypoints once and notifies confirm
   sgr_must(!env.sched.has_pending_refresh("idle:8"), "idle pending cleared")
   sgr_must(!env.sched.has_pending_refresh("jobs"), "jobs pending cleared")
 
-  let mut saw_chats = false
-  let mut saw_t7 = false
-  let mut saw_t8 = false
-  let mut saw_jobs = false
-  let mut saw_chat_jobs = false
+  sgr_must(env.confirmed.length() == 5, "exact 5 confirmed notifications emitted: " + env.confirmed.length().to_string())
+  let mut saw_chats = 0
+  let mut saw_t7 = 0
+  let mut saw_t8 = 0
+  let mut saw_jobs = 0
+  let mut saw_chat_jobs = 0
   for c in env.confirmed {
-    if c.0 == "chats:ws/st" { saw_chats = true }
-    if c.0 == "chat:ws/st/7" { saw_t7 = true }
-    if c.0 == "chat:ws/st/8" { saw_t8 = true }
-    if c.0 == "jobs:ws/st" { saw_jobs = true }
-    if c.0 == "chatJobs:ws/st/7" { saw_chat_jobs = true }
+    if c.0 == "chats:ws/st" { saw_chats += 1 }
+    else if c.0 == "chat:ws/st/7" { saw_t7 += 1 }
+    else if c.0 == "chat:ws/st/8" { saw_t8 += 1 }
+    else if c.0 == "jobs:ws/st" { saw_jobs += 1 }
+    else if c.0 == "chatJobs:ws/st/7" { saw_chat_jobs += 1 }
+    else { panic("unexpected confirmed resource: " + c.0) }
   }
-  sgr_must(saw_chats && saw_t7 && saw_t8 && saw_jobs && saw_chat_jobs, "all expected confirmed notifications emitted")
+  sgr_must(saw_chats == 1 && saw_t7 == 1 && saw_t8 == 1 && saw_jobs == 1 && saw_chat_jobs == 1, "each expected confirmed resource emitted exactly once")
   sgr_close(env)
 }
 
@@ -307,13 +356,14 @@ test "sgr auth=Some exhausted stale with changed transport_epoch does not requeu
   sgr_must(!env.sched.has_pending_refresh("thread:13"), "pending_refresh cleared when transport_epoch changed")
 
   // Also test run_guarded_k exhaustion directly when transport_epoch changes in on_exhausted:
-  // pending_refresh must NOT be set, and take_auth_stale_retry must return false and clear any pre-seeded key.
+  // 1) pending_refresh must NOT be set by run_guarded_k (asserted BEFORE calling take_auth_stale_retry);
+  // 2) a pre-seeded key on the old epoch causes take_auth_stale_retry to return false and clear the key.
   let g_key = env.sched.task_key("thread:13-direct")
   let g_epoch = env.sched.transport_epoch()
   let g_attempts = [0]
   let g_exhausted = [0]
+  let g_pending_before_take = [true]
   let g_out = [""]
-  env.sched.pending_refresh.set(g_key, true)
   env.sched.run_guarded_k(
     g_key,
     g_epoch,
@@ -324,8 +374,7 @@ test "sgr auth=Some exhausted stale with changed transport_epoch does not requeu
     },
     fn(_cap_gen : Int64, v : Int) -> Result[Int, String] { Ok(v) },
     fn(ex : effect::Exit[Int]) -> Unit {
-      let retry = env.sched.take_auth_stale_retry(g_key, g_epoch, ex)
-      sgr_must(!retry, "take_auth_stale_retry must return false when transport_epoch changed")
+      g_pending_before_take[0] = env.sched.pending_refresh.get(g_key).is_some()
       g_out[0] = sgr_exit_err(ex)
     },
     on_exhausted=fn() -> Unit {
@@ -335,12 +384,21 @@ test "sgr auth=Some exhausted stale with changed transport_epoch does not requeu
   )
   sgr_must(g_attempts[0] == 3, "run_guarded_k exhausted after 3 attempts: " + g_attempts[0].to_string())
   sgr_must(g_exhausted[0] == 1, "on_exhausted called exactly once")
+  sgr_must(!g_pending_before_take[0], "run_guarded_k must NOT set pending_refresh when transport_epoch changed")
   sgr_must(g_out[0] == "err:auth_stale", "exhausted run_guarded_k reports auth_stale: " + g_out[0])
-  sgr_must(env.sched.pending_refresh.get(g_key).is_none(), "pending_refresh cleared when transport_epoch changed")
+  sgr_must(env.sched.pending_refresh.get(g_key).is_none(), "pending_refresh stays absent after epoch-changed exhaustion")
 
-  // Verify exhaustion with unchanged transport_epoch DOES set pending_refresh before done runs.
+  env.sched.pending_refresh.set(g_key, true)
+  let stale_old_ex : effect::Exit[Int] = effect::Exit::Failed(effect::EffectError::Custom("auth_stale"))
+  let retry_old = env.sched.take_auth_stale_retry(g_key, g_epoch, stale_old_ex)
+  sgr_must(!retry_old, "take_auth_stale_retry must return false when transport_epoch changed")
+  sgr_must(env.sched.pending_refresh.get(g_key).is_none(), "take_auth_stale_retry must clear pre-seeded key when transport_epoch changed")
+
+  // Verify same-epoch exhaustion invokes on_exhausted BEFORE pending_refresh.set, then take_auth_stale_retry consumes it.
   let g2_key = env.sched.task_key("thread:13-same-epoch")
   let g2_epoch = env.sched.transport_epoch()
+  let g2_exhausted = [0]
+  let g2_pending_in_exhausted = [true]
   let g2_saw_pending = [false]
   let g2_retry = [false]
   env.sched.run_guarded_k(
@@ -355,12 +413,20 @@ test "sgr auth=Some exhausted stale with changed transport_epoch does not requeu
       g2_saw_pending[0] = env.sched.pending_refresh.get(g2_key).is_some()
       g2_retry[0] = env.sched.take_auth_stale_retry(g2_key, g2_epoch, ex)
     },
+    on_exhausted=fn() -> Unit {
+      g2_exhausted[0] += 1
+      g2_pending_in_exhausted[0] = env.sched.pending_refresh.get(g2_key).is_some()
+    },
   )
+  sgr_must(g2_exhausted[0] == 1 && !g2_pending_in_exhausted[0], "on_exhausted must execute BEFORE pending_refresh.set")
   sgr_must(g2_saw_pending[0] && g2_retry[0] && env.sched.pending_refresh.get(g2_key).is_none(), "same-epoch exhaustion sets pending_refresh then take_auth_stale_retry consumes it")
+  sched_box[0] = None
   sgr_close(env)
 }
 
-test "sgr jobs on_exhausted calls release_cut before requeue and on epoch-changed exhaustion" {
+// End-to-end jobs exhaustion requeue & inflight-cut balance check.
+// (`on_exhausted` running strictly before `pending_refresh.set` is asserted directly in the `run_guarded_k` test above.)
+test "sgr jobs exhausted stale requeues with balanced inflight count and confirms once" {
   let tracker = AuthGenTracker::new()
   tracker.ensure_workspace("ws")
   let hits = [0]
@@ -401,10 +467,11 @@ test "sgr jobs on_exhausted calls release_cut before requeue and on epoch-change
   sgr_must(env.confirmed.length() == 2, "confirmed jobs + chatJobs once each: " + env.confirmed.length().to_string())
   sgr_must(env.confirmed[0].0 == "jobs:ws/st" && env.confirmed[0].1 == 4L, "jobs confirmed with auth_gen=4")
   sgr_must(env.confirmed[1].0 == "chatJobs:ws/st/14" && env.confirmed[1].1 == 4L, "chatJobs confirmed with auth_gen=4")
+  sched_box[0] = None
   sgr_close(env)
 }
 
-test "sgr jobs on_exhausted calls release_cut when transport_epoch changed and does not requeue" {
+test "sgr jobs epoch change during exhausted IO balances inflight count and returns transport_epoch_changed once" {
   let tracker = AuthGenTracker::new()
   tracker.ensure_workspace("ws")
   let hits = [0]
@@ -427,19 +494,20 @@ test "sgr jobs on_exhausted calls release_cut when transport_epoch changed and d
   sched_box[0] = Some(env.sched)
   env.sched.pending_refresh.set(env.sched.task_key("jobs"), true)
 
-  let res = [""]
+  let results : Array[String] = []
   let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
     env.sched.fetch_chat_jobs_k(14, effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
-      res[0] = sgr_exit_err(ex)
+      results.push(sgr_exit_err(ex))
       done(effect::Exit::Succeeded(()))
     }, allow_cred_retry=false)
   })
   let _ = env.rt.run_ready()
   sgr_must(hits[0] == 3, "jobs must NOT requeue after transport_epoch changed: " + hits[0].to_string())
-  sgr_must(res[0] == "err:auth_stale" || res[0] == "err:transport_epoch_changed", "jobs exited cleanly after epoch bump: " + res[0])
-  sgr_must(env.sched.events.jobs_snapshot_inflight_count() == 0, "release_cut balanced inflight count to 0 even on epoch-changed exhaustion")
+  sgr_must(results.length() == 1 && results[0] == "err:transport_epoch_changed", "jobs must invoke caller once with transport_epoch_changed: " + results.length().to_string())
+  sgr_must(env.sched.events.jobs_snapshot_inflight_count() == 0, "release_cut balanced inflight count to 0 on epoch change during IO")
   sgr_must(!env.sched.has_pending_refresh("jobs"), "jobs pending_refresh cleared")
-  sgr_must(env.confirmed.length() == 0, "no confirmation emitted on exhausted epoch-changed jobs read")
+  sgr_must(env.confirmed.length() == 0, "no confirmation emitted on epoch-changed jobs read")
+  sched_box[0] = None
   sgr_close(env)
 }
 
@@ -527,6 +595,7 @@ test "sgr fetch_snapshot_k after_live_slice_k detects cap invalidation before IO
   sgr_must(res[0] == "ok", "requeued snapshot converged: " + res[0])
   sgr_must(!env.sched.has_pending_refresh("snapshot"), "snapshot pending_refresh cleared after requeue")
   sgr_must(env.confirmed.length() == 1 && env.confirmed[0].0 == "chats:ws/st" && env.confirmed[0].1 == 2L, "confirmed chats once with fresh auth_gen=2")
+  sched_box[0] = None
   sgr_close(env)
 }
 
@@ -564,10 +633,48 @@ test "sgr fetch_snapshot_k after_live_slice_k stops without IO when epoch change
   sgr_close(env)
 }
 
-test "sgr fetch_thread_k paginates when more_box is set via apply_thread_entries_reply" {
+test "sgr fetch_snapshot_k after_live_slice_k stops without IO when only events.stopped is set" {
+  let tracker = AuthGenTracker::new()
+  tracker.ensure_workspace("ws")
+  let hits = [0]
+  let env = sgr_open("sgr-slice-stopped-only", fn(_m : String, _path : String, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    hits[0] += 1
+    rk(sgr_reply("[]"))
+  }, auth=Some(tracker))
+  env.sched.events.shared_viewer = Some(SharedViewer::{ me: "alice@example.com", selves: ["alice@example.com"], hidden_known: true, muted_known: true })
+
+  let settled = sgr_plant_live_slice(env.sched, 12L)
+  let res = [""]
+  let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    env.sched.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
+      res[0] = sgr_exit_err(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let _ = env.rt.run_ready()
+  sgr_must(hits[0] == 0, "snapshot waits behind live_slice")
+  // Only set events.stopped; leave auth_gen and transport_epoch untouched.
+  env.sched.events.stopped = true
+  env.sched.events.woke.shared_slice_touched = None
+  env.sched.live_slice = None
+  let _ = settled.succeed(())
+  let _ = env.rt.run_ready()
+
+  sgr_must(hits[0] == 0, "stopped snapshot after slice must issue 0 HTTP requests")
+  sgr_must(res[0] == "err:transport_epoch_changed", "stopped snapshot reports transport_epoch_changed: " + res[0])
+  sgr_must(!env.sched.has_pending_refresh("snapshot"), "pending_refresh cleared")
+  sgr_must(env.confirmed.length() == 0, "no confirmation emitted")
+  sgr_close(env)
+}
+
+test "sgr fetch_thread_k paginates with foreground=true and releases foreground token on completion" {
   let paths : Array[String] = []
   let env = sgr_open("sgr-thread-page", fn(_m : String, path : String, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
     paths.push(path)
+    if path.starts_with("/threads/22/entries") {
+      rk(sgr_reply(sgr_empty_entries()))
+      return
+    }
     if paths.length() == 1 {
       let sb = StringBuilder::new()
       sb.write_string("{\"last\":" + (ENTRIES_PAGE + 1).to_string() + ",\"entries\":[")
@@ -585,7 +692,7 @@ test "sgr fetch_thread_k paginates when more_box is set via apply_thread_entries
 
   let res = [""]
   let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
-    env.sched.fetch_thread_k(21, effect::priority_shown(), false, fn(ex : effect::Exit[Int]) -> Unit {
+    env.sched.fetch_thread_k(21, effect::priority_focused(), true, fn(ex : effect::Exit[Int]) -> Unit {
       res[0] = sgr_exit_err(ex)
       done(effect::Exit::Succeeded(()))
     }, allow_cred_retry=false)
@@ -596,10 +703,163 @@ test "sgr fetch_thread_k paginates when more_box is set via apply_thread_entries
   sgr_must(paths[1].contains("after=" + ENTRIES_PAGE.to_string()), "second page requests after=" + ENTRIES_PAGE.to_string() + ", got " + paths[1])
   sgr_must(env.sched.completed_tasks().length() == 2, "completed_order recorded both pages")
   sgr_must(env.confirmed.length() == 2, "confirmed chat:ws/st/21 for both pages")
+
+  // Follow-up idle task must run without being preempted, confirming end_fg released the foreground token.
+  let idle_res = [""]
+  let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    env.sched.prefetch_idle_k(22, fn(ex : effect::Exit[Int]) -> Unit {
+      idle_res[0] = sgr_exit_err(ex)
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = env.rt.run_ready()
+  sgr_must(idle_res[0] == "ok" && env.sched.idle_preemptions() == 0, "end_fg released foreground token so idle ran unpreempted")
   sgr_close(env)
 }
 
-test "sgr prefetch_idle_k malformed payload fails without confirm and preempted preserves pending_refresh" {
+test "sgr prefetch_idle_k real preemption preserves pending_refresh until retry completes" {
+  let hits = [0]
+  let held_rk : Array[Option[(effect::Exit[HttpReply]) -> Unit]] = [None]
+  let pending_seen_on_retry = [false]
+  let sched_box : Array[Option[SyncScheduler]] = [None]
+  let key_box = [""]
+  let env = sgr_open("sgr-idle-real-preempt", fn(_m : String, path : String, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    if path.starts_with("/threads/16/entries") {
+      hits[0] += 1
+      if hits[0] == 1 {
+        held_rk[0] = Some(rk)
+      } else {
+        match sched_box[0] {
+          Some(s) => { pending_seen_on_retry[0] = s.pending_refresh.get(key_box[0]).is_some() }
+          None => ()
+        }
+        rk(sgr_reply(sgr_empty_entries()))
+      }
+    } else {
+      rk(sgr_reply("{}", status=404))
+    }
+  })
+  sched_box[0] = Some(env.sched)
+  let idle_key = env.sched.task_key("idle:16")
+  key_box[0] = idle_key
+  env.sched.pending_refresh.set(idle_key, true)
+
+  let results : Array[String] = []
+  let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    env.sched.prefetch_idle_k(16, fn(ex : effect::Exit[Int]) -> Unit {
+      results.push(sgr_exit_err(ex))
+      done(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = env.rt.run_ready()
+  sgr_must(hits[0] == 1 && held_rk[0].is_some(), "first idle attempt parked in HTTP")
+
+  // Trigger real preemption while the first idle request is in flight.
+  // `race_first_k` waits for the losing HTTP fiber to exit after interruption, so deliver `Interrupted` to it.
+  let end_fg = env.sched.lane.foreground_begin()
+  let _ = env.rt.run_ready()
+  match held_rk[0] {
+    Some(rk1) => {
+      held_rk[0] = None
+      rk1(effect::Exit::Interrupted)
+    }
+    None => ()
+  }
+  let _ = env.rt.run_ready()
+  end_fg()
+  let _ = env.rt.run_ready()
+
+  sgr_must(hits[0] == 2, "preempted idle task re-queued and ran attempt 2: " + hits[0].to_string())
+  sgr_must(pending_seen_on_retry[0], "preempted branch must preserve pending_refresh for retry")
+  sgr_must(results.length() == 1 && results[0] == "ok", "outer callback fired exactly once with ok")
+  sgr_must(env.sched.idle_preemptions() == 1, "recorded exactly 1 idle preemption: " + env.sched.idle_preemptions().to_string())
+  sgr_must(env.sched.pending_refresh.get(idle_key).is_none(), "pending_refresh cleared once retry succeeded")
+  sgr_must(env.confirmed.length() == 1 && env.confirmed[0].0 == "chat:ws/st/16", "confirmed chat:ws/st/16 once")
+  sched_box[0] = None
+  sgr_close(env)
+}
+
+test "sgr ReadLinkMark::capture preserves non-zero link and account identity" {
+  let tracker = AuthGenTracker::new()
+  tracker.ensure_workspace("ws")
+  let link_box : Array[(Int, Int64)] = [(41, 77L)]
+  let acct_box : Array[Int64] = [93L]
+  let mode_box = ["ok"]
+  let env = sgr_open("sgr-read-link-mark", fn(_m : String, path : String, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    if path.starts_with("/threads/31/entries") {
+      if mode_box[0] == "flip_link" {
+        link_box[0] = (42, 77L)
+      } else if mode_box[0] == "flip_acct" {
+        acct_box[0] = 94L
+      }
+      rk(sgr_reply(sgr_empty_entries()))
+    } else {
+      rk(sgr_reply("{}", status=404))
+    }
+  }, auth=Some(tracker))
+  env.sched.set_serving_link_getter(fn() -> (Int, Int64) { link_box[0] })
+  env.sched.set_account_epoch_getter(fn() -> Int64 { acct_box[0] })
+  env.sched.set_required_cred_epoch_getter(fn() -> Option[Int64] { Some(77L) })
+
+  // Direct ReadLinkMark::capture check with distinct non-zero fields.
+  let mark = ReadLinkMark::new()
+  mark.capture(env.sched)
+  sgr_must(mark.link_uid == 41 && mark.admitted == 77L && mark.account == 93L, "ReadLinkMark::capture must copy non-zero (link_uid, admitted, account)")
+  sgr_must(env.sched.commit_mark_err(env.sched.transport_epoch(), 1L, mark).is_none(), "matching mark commits")
+  env.sched.notify_mark_confirmed("direct:res", 5L, mark)
+  sgr_must(env.confirmed.length() == 1 && env.confirmed[0].0 == "direct:res" && env.confirmed[0].1 == 5L && env.confirmed[0].2 == 77L, "notify_mark_confirmed forwards exact non-zero (resource, cap_gen, admitted)")
+  let bad_link = ReadLinkMark::{ link_uid: 99, admitted: 77L, account: 93L }
+  sgr_must(env.sched.commit_mark_err(env.sched.transport_epoch(), 1L, bad_link) == Some("admitted_cred_epoch_stale"), "mismatched link_uid rejected")
+  env.sched.notify_mark_confirmed("direct:bad-link", 5L, bad_link)
+  let bad_acct = ReadLinkMark::{ link_uid: 41, admitted: 77L, account: 99L }
+  sgr_must(env.sched.commit_mark_err(env.sched.transport_epoch(), 1L, bad_acct) == Some("admitted_cred_epoch_stale"), "mismatched account rejected")
+  env.sched.notify_mark_confirmed("direct:bad-acct", 5L, bad_acct)
+  sgr_must(env.confirmed.length() == 1, "mismatched marks never emit confirmation")
+
+  // Bump auth_gen to 2 so confirmed cap_gen is non-default.
+  let _ = tracker.bump_workspace("ws")
+  let ok_res = [""]
+  let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    env.sched.fetch_thread_k(31, effect::priority_shown(), false, fn(ex : effect::Exit[Int]) -> Unit {
+      ok_res[0] = sgr_exit_err(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let _ = env.rt.run_ready()
+  sgr_must(ok_res[0] == "ok", "valid non-zero mark read succeeded: " + ok_res[0])
+  sgr_must(env.confirmed.length() == 2 && env.confirmed[1].0 == "chat:ws/st/31" && env.confirmed[1].1 == 2L && env.confirmed[1].2 == 77L, "confirmed exact non-zero (cap_gen=2, admitted=77)")
+  sgr_must(env.sched.completed_tasks().length() == 1, "completed_order recorded once")
+
+  // Switch only link_uid mid-IO -> must fail admitted_cred_epoch_stale, 0 commit, 0 confirm.
+  mode_box[0] = "flip_link"
+  let link_res = [""]
+  let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    env.sched.fetch_thread_k(31, effect::priority_shown(), false, fn(ex : effect::Exit[Int]) -> Unit {
+      link_res[0] = sgr_exit_err(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let _ = env.rt.run_ready()
+  sgr_must(link_res[0] == "err:admitted_cred_epoch_stale", "link_uid switch rejected: " + link_res[0])
+  sgr_must(env.sched.completed_tasks().length() == 1 && env.confirmed.length() == 2, "link_uid switch did not commit or confirm")
+
+  // Restore link_uid, switch only account_epoch mid-IO -> must fail admitted_cred_epoch_stale, 0 commit, 0 confirm.
+  link_box[0] = (41, 77L)
+  mode_box[0] = "flip_acct"
+  let acct_res = [""]
+  let _ = env.rt.fork(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    env.sched.fetch_thread_k(31, effect::priority_shown(), false, fn(ex : effect::Exit[Int]) -> Unit {
+      acct_res[0] = sgr_exit_err(ex)
+      done(effect::Exit::Succeeded(()))
+    }, allow_cred_retry=false)
+  })
+  let _ = env.rt.run_ready()
+  sgr_must(acct_res[0] == "err:admitted_cred_epoch_stale", "account_epoch switch rejected: " + acct_res[0])
+  sgr_must(env.sched.completed_tasks().length() == 1 && env.confirmed.length() == 2, "account_epoch switch did not commit or confirm")
+  sgr_close(env)
+}
+
+test "sgr prefetch_idle_k malformed payload fails without confirm and take_auth_stale_retry clears key" {
   let env = sgr_open("sgr-idle-checks", fn(_m : String, path : String, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
     if path.starts_with("/threads/15/entries") {
       rk(sgr_reply("{\"bad\":true}"))
