@@ -105,6 +105,10 @@ pub let HISTORY_MAX_CANDIDATE_BLOCKS : Int = 65536
 
 pub let HISTORY_MAX_CANDIDATE_RS_BYTES : Int = 4194304
 
+/// Bounds selectivity probing to the most recent sealed chunks so wide cold scans
+/// do not exhaust query deadlines before candidate enumeration starts.
+let HISTORY_SELECTIVITY_PROBE_CHUNKS : Int64 = 16L
+
 pub let HISTORY_MAX_SEAL_CHUNKS_PER_TX : Int64 = 1L
 
 pub let HISTORY_MAX_READ_STATE_KEYS : Int = 256
@@ -7642,68 +7646,89 @@ fn query_history_sidecar_in_snapshot(
   let need_active = meta.active_postings_count > 0L && (!filter_by_req || max_req_bid >= ((meta.sealed_max_chunk + 1L) << HISTORY_CHUNK_SHIFT))
 
   if need_sealed || need_active {
-    let q_marks : Array[String] = []
-    let q_args : Array[sql_db::SqlArg] = []
-    for i in 0..<unique_grams.length() {
-      q_marks.push("?" + (i + 1).to_string())
-      q_args.push(sql_db::SqlArg::I64(unique_grams[i].to_int64()))
-    }
-    let in_list = join_strs(q_marks, ",")
     let sizes : Map[Int, Int64] = Map::new()
-    let mut sizes_corrupt : Option[String] = None
-    if need_sealed {
-      let s_args = q_args.copy()
-      s_args.push(sql_db::SqlArg::I64(sealed_lo))
-      s_args.push(sql_db::SqlArg::I64(sealed_hi))
-      let p_lo = "?" + (unique_grams.length() + 1).to_string()
-      let p_hi = "?" + (unique_grams.length() + 2).to_string()
-      let sql = "SELECT gram, SUM(length(data)) AS sz, MAX(chunk) AS mx FROM postings WHERE gram IN (" + in_list + ") AND chunk >= " + p_lo + " AND chunk <= " + p_hi + " GROUP BY gram"
-      sql_q[0] = sql_q[0] + 1
-      match sidecar_db.each_row_args_while(sql, s_args, fn(cur : sql_db::RowCursor) -> Bool {
-        match cur.strict_i64(2) {
-          Some(mx) if mx >= 0L && mx <= meta.sealed_max_chunk => ()
-          _ => { sizes_corrupt = Some("corrupt_posting"); return false }
-        }
-        sizes.set(cur.raw_i64(0).to_int(), cur.raw_i64(1))
-        true
-      }) {
-        Ok(_) => ()
-        Err(e) => return Err("sidecar_error:" + e.message)
+    let mut missing_gram = false
+    if unique_grams.length() > 1 {
+      let q_marks : Array[String] = []
+      let q_args : Array[sql_db::SqlArg] = []
+      for i in 0..<unique_grams.length() {
+        q_marks.push("?" + (i + 1).to_string())
+        q_args.push(sql_db::SqlArg::I64(unique_grams[i].to_int64()))
       }
-      match sizes_corrupt { Some(r) => return Err(r); None => () }
-    }
-    if need_active {
-      let ap_lo = if min_req_bid > 1L { min_req_bid } else { 1L }
-      let ap_hi = if max_req_bid >= 0L && max_req_bid < meta.next_bid - 1L { max_req_bid } else { meta.next_bid - 1L }
-      if ap_lo <= ap_hi {
-        let a_args = q_args.copy()
-        a_args.push(sql_db::SqlArg::I64(ap_lo))
-        a_args.push(sql_db::SqlArg::I64(ap_hi))
+      let in_list = join_strs(q_marks, ",")
+      let mut probe_lo = sealed_lo
+      let mut sizes_corrupt : Option[String] = None
+      if need_sealed {
+        let probe_span_lo = sealed_hi - (HISTORY_SELECTIVITY_PROBE_CHUNKS - 1L)
+        probe_lo = if probe_span_lo > sealed_lo { probe_span_lo } else { sealed_lo }
+        let s_args = q_args.copy()
+        s_args.push(sql_db::SqlArg::I64(probe_lo))
+        s_args.push(sql_db::SqlArg::I64(sealed_hi))
         let p_lo = "?" + (unique_grams.length() + 1).to_string()
         let p_hi = "?" + (unique_grams.length() + 2).to_string()
-        let sql = "SELECT gram, COUNT(*) AS cnt FROM active_postings WHERE gram IN (" + in_list + ") AND bid >= " + p_lo + " AND bid <= " + p_hi + " GROUP BY gram"
+        let sql = "SELECT gram, SUM(length(data)) AS sz, MAX(chunk) AS mx FROM postings WHERE gram IN (" + in_list + ") AND chunk >= " + p_lo + " AND chunk <= " + p_hi + " GROUP BY gram"
         sql_q[0] = sql_q[0] + 1
-        match sidecar_db.each_row_args_while(sql, a_args, fn(cur : sql_db::RowCursor) -> Bool {
-          let g = cur.raw_i64(0).to_int()
-          let est = cur.raw_i64(1) * 2L
-          let prev = match sizes.get(g) { Some(v) => v; None => 0L }
-          sizes.set(g, prev + est)
+        match sidecar_db.each_row_args_while(sql, s_args, fn(cur : sql_db::RowCursor) -> Bool {
+          match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+            Some(r) => { sizes_corrupt = Some(r); return false }
+            None => ()
+          }
+          match cur.strict_i64(2) {
+            Some(mx) if mx >= 0L && mx <= meta.sealed_max_chunk => ()
+            _ => { sizes_corrupt = Some("corrupt_posting"); return false }
+          }
+          sizes.set(cur.raw_i64(0).to_int(), cur.raw_i64(1))
           true
         }) {
           Ok(_) => ()
           Err(e) => return Err("sidecar_error:" + e.message)
         }
+        match sizes_corrupt { Some(r) => return Err(r); None => () }
       }
-    }
-    let mut missing_gram = false
-    for i in 0..<unique_grams.length() {
-      if sizes.get(unique_grams[i]).is_none() {
-        missing_gram = true
-        break
+      if need_active && !need_sealed {
+        let ap_lo = if min_req_bid > 1L { min_req_bid } else { 1L }
+        let ap_hi = if max_req_bid >= 0L && max_req_bid < meta.next_bid - 1L { max_req_bid } else { meta.next_bid - 1L }
+        if ap_lo <= ap_hi {
+          let a_args = q_args.copy()
+          a_args.push(sql_db::SqlArg::I64(ap_lo))
+          a_args.push(sql_db::SqlArg::I64(ap_hi))
+          let p_lo = "?" + (unique_grams.length() + 1).to_string()
+          let p_hi = "?" + (unique_grams.length() + 2).to_string()
+          let sql = "SELECT gram, COUNT(*) AS cnt FROM active_postings WHERE gram IN (" + in_list + ") AND bid >= " + p_lo + " AND bid <= " + p_hi + " GROUP BY gram"
+          sql_q[0] = sql_q[0] + 1
+          match sidecar_db.each_row_args_while(sql, a_args, fn(cur : sql_db::RowCursor) -> Bool {
+            match history_check_stop(now_ms, deadline_ms, is_cancelled) {
+              Some(r) => { sizes_corrupt = Some(r); return false }
+              None => ()
+            }
+            let g = cur.raw_i64(0).to_int()
+            let est = cur.raw_i64(1) * 2L
+            let prev = match sizes.get(g) { Some(v) => v; None => 0L }
+            sizes.set(g, prev + est)
+            true
+          }) {
+            Ok(_) => ()
+            Err(e) => return Err("sidecar_error:" + e.message)
+          }
+          match sizes_corrupt { Some(r) => return Err(r); None => () }
+        }
+      }
+      let probe_is_exhaustive = (!need_sealed || probe_lo == sealed_lo) && (!need_active || !need_sealed)
+      if probe_is_exhaustive {
+        for i in 0..<unique_grams.length() {
+          if sizes.get(unique_grams[i]).is_none() {
+            missing_gram = true
+            break
+          }
+        }
       }
     }
     if !missing_gram {
-      let intersect_grams = choose_intersect_grams(per_word, sizes)
+      let intersect_grams = if unique_grams.length() == 1 {
+        [unique_grams[0]]
+      } else {
+        choose_intersect_grams(per_word, sizes)
+      }
       used_grams = intersect_grams.length()
       if used_grams > 0 {
         let mut active : Map[Int64, ChunkPosting] = Map::new()
@@ -7811,16 +7836,37 @@ fn query_history_sidecar_in_snapshot(
             }
           } else {
             let mut q_sealed = false
+            let mut q_sealed_lo = 0L
+            let mut q_sealed_hi = -1L
             let mut q_active = false
+            let mut q_active_lo_ch = 0L
+            let mut q_active_hi_ch = -1L
             for ch in active_keys {
-              if ch <= meta.sealed_max_chunk { q_sealed = true } else { q_active = true }
-              if q_sealed && q_active { break }
+              if ch <= meta.sealed_max_chunk {
+                if !q_sealed {
+                  q_sealed = true
+                  q_sealed_lo = ch
+                  q_sealed_hi = ch
+                } else {
+                  if ch < q_sealed_lo { q_sealed_lo = ch }
+                  if ch > q_sealed_hi { q_sealed_hi = ch }
+                }
+              } else {
+                if !q_active {
+                  q_active = true
+                  q_active_lo_ch = ch
+                  q_active_hi_ch = ch
+                } else {
+                  if ch < q_active_lo_ch { q_active_lo_ch = ch }
+                  if ch > q_active_hi_ch { q_active_hi_ch = ch }
+                }
+              }
             }
             if q_sealed && need_sealed {
               sql_q[0] = sql_q[0] + 1
               match sidecar_db.each_row_args_while(
                 "SELECT chunk, data FROM postings WHERE gram = ?1 AND chunk >= ?2 AND chunk <= ?3",
-                [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(sealed_lo), sql_db::SqlArg::I64(sealed_hi)],
+                [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(q_sealed_lo), sql_db::SqlArg::I64(q_sealed_hi)],
                 fn(cur : sql_db::RowCursor) -> Bool {
                   match history_check_stop(now_ms, deadline_ms, is_cancelled) {
                     Some(r) => { corrupt = Some(r); return false }
@@ -7856,7 +7902,11 @@ fn query_history_sidecar_in_snapshot(
               match corrupt { Some(r) => return Err(r); None => () }
             }
             if q_active && need_active {
-              let amap = load_active_chunk_map(sidecar_db, g, meta.sealed_max_chunk, meta.next_bid, min_req_bid, max_req_bid, sql_q)?
+              let raw_act_lo = q_active_lo_ch << HISTORY_CHUNK_SHIFT
+              let act_lo = if min_req_bid > raw_act_lo { min_req_bid } else { raw_act_lo }
+              let raw_act_hi = (q_active_hi_ch << HISTORY_CHUNK_SHIFT) | HISTORY_CHUNK_MASK
+              let act_hi = if max_req_bid >= 0L && max_req_bid < raw_act_hi { max_req_bid } else { raw_act_hi }
+              let amap = load_active_chunk_map(sidecar_db, g, meta.sealed_max_chunk, meta.next_bid, act_lo, act_hi, sql_q)?
               for ch in amap.keys() {
                 match (amap.get(ch), active.get(ch)) {
                   (Some(locs), Some(prev_p)) => {
