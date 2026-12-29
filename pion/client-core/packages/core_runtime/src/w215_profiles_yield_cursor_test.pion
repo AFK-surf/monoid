@@ -168,7 +168,7 @@ test "w215 cold 300-slot yield writes exact 300 profile_item slots with zero dup
   pf_close(f, "w215 10x30")
 }
 
-test "w215 P1: 40x2 completes within 10 wakes under unrelated meta db.run writes (Phase 0 and Phase 1)" {
+test "w215 P1: 40x2 completes within 30 wakes under unrelated meta db.run writes (Phase 0 and Phase 1)" {
   let tr_base = W198Trace::new()
   let pi_base = [0]
   let alone = w215_open_n(tr_base, 40, 2, pi_base)

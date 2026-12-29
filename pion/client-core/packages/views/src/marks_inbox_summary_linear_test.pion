@@ -552,10 +552,52 @@ test "summary_inbox_items linear: exact adaptive fail_index threshold boundary" 
     st.put_row(misl_row("hit", None, Some("alert"), Some("chat:s1/hit")))
   }
   // total_fail_entries = 15 (3 stations * 5 unique failure keys each), fail_stations = 3.
+  // Pad with 7 missing `chat:` snooze keys so S * K >= 33 > 32 bypasses `key_small` without changing `fail_probe_count`.
   // 4 probes => 15 >= 12 (scan), 5 probes => 15 >= 15 (scan), 6 probes => 15 < 18 (indexed).
-  let _ = misl_check(memo, "ws", None, ["chat:s1/hit", "fail:k-0-0", "k-1-1", "chat:s2/miss"], [], "threshold-below")
-  let _ = misl_check(memo, "ws", None, ["chat:s1/hit", "fail:k-0-0", "k-1-1", "chat:s2/miss", "k-2-2"], [], "threshold-eq")
-  let _ = misl_check(memo, "ws", None, ["chat:s1/hit", "fail:k-0-0", "k-1-1", "chat:s2/miss", "k-2-2", "fail:k-0-1"], [], "threshold-above")
+  let snooze_pad = [
+    "chat:s0/snooze-miss-0",
+    "chat:s0/snooze-miss-1",
+    "chat:s0/snooze-miss-2",
+    "chat:s0/snooze-miss-3",
+    "chat:s0/snooze-miss-4",
+    "chat:s0/snooze-miss-5",
+    "chat:s0/snooze-miss-6",
+  ]
+  let _ = misl_check(memo, "ws", None, ["chat:s1/hit", "fail:k-0-0", "k-1-1", "chat:s2/miss"], snooze_pad, "threshold-below")
+  let _ = misl_check(memo, "ws", None, ["chat:s1/hit", "fail:k-0-0", "k-1-1", "chat:s2/miss", "k-2-2"], snooze_pad, "threshold-eq")
+  let _ = misl_check(memo, "ws", None, ["chat:s1/hit", "fail:k-0-0", "k-1-1", "chat:s2/miss", "k-2-2", "fail:k-0-1"], snooze_pad, "threshold-above")
+}
+
+test "summary_inbox_items linear: fail_station_count == 0 skips failure keys cleanly" {
+  let memo = MarksMemo::new()
+  let rank : Map[String, Int] = Map::new()
+  memo.station_rank.set("ws", rank)
+  for i in 0..<8 {
+    let st = misl_station(memo, rank, "s" + i.to_string(), i)
+    st.put_row(misl_row("c0", Some(i), Some("done"), None, unread=true, last_seq=Some(i)))
+    misl_must(st.by_failure.length() == 0, "station must have no failure entries")
+  }
+  // S = 8, K = 5 => S * K = 40 > 32 (indexed path with fail_station_count == 0).
+  let r0 = memo.summary_rows_touched
+  let fail_only = misl_check(
+    memo,
+    "ws",
+    None,
+    ["fail:missing-a", "bare-missing", "fail:missing-b"],
+    ["fail:missing-c", "bare-snooze"],
+    "no-fail-only-fail-keys",
+  )
+  misl_must(fail_only.length() == 0, "fail-only keys with fail_station_count == 0 must return empty")
+  misl_must(memo.summary_rows_touched == r0, "fail-only keys must touch zero rows")
+  let mixed = misl_check(
+    memo,
+    "ws",
+    None,
+    ["fail:missing-a", "chat:s1/c0", "bare-missing"],
+    ["fail:missing-b", "chat:s3/c0"],
+    "no-fail-mixed-keys",
+  )
+  misl_must(mixed.length() == 2, "mixed keys must still return matching chat items")
 }
 
 test "summary_inbox_items linear: chat-only dismiss fast path and small-input path" {
