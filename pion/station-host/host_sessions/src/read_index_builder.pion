@@ -68,6 +68,7 @@ pub struct ReadIndexBuilder {
   // The search indexes host_upkeep asked for (scope, session list, sidecar, jobs sidecar, history sidecar), taken as the next work is chosen.
   search_asks : host_runtime::BoundedChan[(Bool, Bool, Bool, Bool, Bool)]
   stop : host_runtime::CancelToken
+  stop_word : Int64
   parent_stop : host_runtime::CancelToken
 }
 
@@ -227,6 +228,7 @@ pub fn ReadIndexBuilder::new(
     wake: Channel::new(1),
     search_asks: host_runtime::BoundedChan::new(16),
     stop: host_runtime::CancelToken::new(),
+    stop_word: unsafe { sql_db::stop_word_id(sql_db::stop_word()) },
     parent_stop: parent_stop,
   }
 }

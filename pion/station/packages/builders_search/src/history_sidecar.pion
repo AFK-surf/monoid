@@ -222,6 +222,22 @@ fn history_is_corrupt_err(r : String) -> Bool {
   r.starts_with("corrupt_") || r == "sidecar_corrupt"
 }
 
+fn history_is_interrupt_msg(msg : String) -> Bool {
+  msg == "cancelled" || msg == "interrupted" || msg == "preempted: out of its budget"
+}
+
+fn history_is_interrupt_err(e : sql_db::SqlError) -> Bool {
+  e.code == 9 || history_is_interrupt_msg(e.message)
+}
+
+fn history_tx_abort_sql(e : sql_db::SqlError) -> TxAbort {
+  if history_is_interrupt_err(e) {
+    TxAbort::Err("cancelled")
+  } else {
+    TxAbort::Err(e.message)
+  }
+}
+
 fn history_ascii_lower(s : String) -> String {
   let sb = StringBuilder::new()
   let n = s.length()
@@ -449,6 +465,10 @@ fn history_wal_size_bytes(db_path : String) -> Int64 {
     Ok(m) if m.kind == fs::FileKind::File && m.size >= 0L => m.size
     _ => 0L
   }
+}
+
+pub fn history_sidecar_wal_bytes(db_path : String) -> Int64 {
+  history_wal_size_bytes(db_path)
 }
 
 /// Rejects symlinks and non-regular files at the final path component (using `lstat`, so parent
@@ -1691,13 +1711,18 @@ fn HistorySidecarCore::write_tx_err[T, E](
     }
   }
   let entered_active = if fid != "" { history_active_write_tx_enter(fid) } else { false }
+  let tc_before = self.db.total_changes()
   let res = self.db.tx_err(
     fn(tx : sql_db::Db) -> Result[T, E] { f(tx, enter_commit) },
     map_sql,
   )
   match res {
     Ok(v) => after_commit(v)
-    Err(_) => ()
+    Err(_) => {
+      if self.verified_dv >= 0L && self.verified_tc == tc_before && self.db.autocommit() {
+        self.verified_tc = self.db.total_changes()
+      }
+    }
   }
   if entered_active {
     history_active_write_tx_exit(fid)
@@ -1862,10 +1887,19 @@ fn history_verify_integrity_inner(
     }
   }
   let classify_sql_err = fn(msg : String) -> Result[HistoryVerifyOutcome, String] {
-    if history_is_sqlite_corrupt_msg(msg) {
+    if check_cancel() || history_is_interrupt_msg(msg) {
+      Err("cancelled")
+    } else if history_is_sqlite_corrupt_msg(msg) {
       Ok(HistoryVerifyOutcome::Corrupt(msg))
     } else {
       Err(msg)
+    }
+  }
+  let classify_err = fn(e : sql_db::SqlError) -> Result[HistoryVerifyOutcome, String] {
+    if history_is_interrupt_err(e) || check_cancel() {
+      Err("cancelled")
+    } else {
+      classify_sql_err(e.message)
     }
   }
   if check_cancel() { return Err("cancelled") }
@@ -1880,7 +1914,7 @@ fn history_verify_integrity_inner(
     match db.has_schema("table", tbl) {
       Ok(true) => ()
       Ok(false) => return Ok(HistoryVerifyOutcome::Corrupt("missing_table"))
-      Err(e) => return classify_sql_err(e.message)
+      Err(e) => return classify_err(e)
     }
   }
   if check_cancel() { return Err("cancelled") }
@@ -1920,7 +1954,7 @@ fn history_verify_integrity_inner(
     true
   }) {
     Ok(_) => ()
-    Err(e) => return classify_sql_err(e.message)
+    Err(e) => return classify_err(e)
   }
   if cancelled { return Err("cancelled") }
   if ic_rows != 1 || !ic_ok { return Ok(HistoryVerifyOutcome::Corrupt("integrity_check_failed")) }
@@ -1968,7 +2002,7 @@ fn history_verify_integrity_inner(
     },
   ) {
     Ok(_) => ()
-    Err(e) => return classify_sql_err(e.message)
+    Err(e) => return classify_err(e)
   }
   if cancelled { return Err("cancelled") }
   if f_bad || f_cnt != meta.files_count || f_xor != meta.files_xor {
@@ -2028,7 +2062,7 @@ fn history_verify_integrity_inner(
     },
   ) {
     Ok(_) => ()
-    Err(e) => return classify_sql_err(e.message)
+    Err(e) => return classify_err(e)
   }
   if cancelled { return Err("cancelled") }
   if b_bad || b_cnt != meta.blocks_count || b_xor != meta.blocks_xor {
@@ -2067,7 +2101,7 @@ fn history_verify_integrity_inner(
     },
   ) {
     Ok(_) => ()
-    Err(e) => return classify_sql_err(e.message)
+    Err(e) => return classify_err(e)
   }
   if cancelled { return Err("cancelled") }
   if p_bad || p_cnt != meta.postings_count || p_xor != meta.postings_xor {
@@ -2099,7 +2133,7 @@ fn history_verify_integrity_inner(
     },
   ) {
     Ok(_) => ()
-    Err(e) => return classify_sql_err(e.message)
+    Err(e) => return classify_err(e)
   }
   if cancelled { return Err("cancelled") }
   if ap_bad || ap_cnt != meta.active_postings_count || ap_xor != meta.active_postings_xor {
@@ -2108,7 +2142,7 @@ fn history_verify_integrity_inner(
 
   let dv = match db.data_version() {
     Ok(v) => v
-    Err(e) => return classify_sql_err(e.message)
+    Err(e) => return classify_err(e)
   }
   let tc = db.total_changes()
   let crc = compute_history_meta_crc(meta).to_string()
@@ -2126,7 +2160,7 @@ fn HistorySidecarCore::verify_and_record_in_snapshot_outcome(
   let pre_st = if is_real { self.trusted_commit_stamp() } else { None }
   let mut post_st : Option[(Int64, Int64, Int64, Int64)] = None
   let res = self.db.read_snapshot_err(
-    fn(e : sql_db::SqlError) -> String { e.message },
+    fn(e : sql_db::SqlError) -> String { if history_is_interrupt_err(e) { "cancelled" } else { e.message } },
     fn() -> Result[HistoryVerifyOutcome, String] {
       let out = history_verify_integrity_inner(self.db, is_cancelled=is_cancelled)?
       if out is HistoryVerifyOutcome::Verified(_, _, _, _, _) && is_real && self.file_identity_matches() {
@@ -2165,8 +2199,11 @@ fn HistorySidecarCore::verify_and_record_in_snapshot_outcome(
 
 /// Runs full integrity verification AND records `(dv, tc, commit_gen, meta_crc)` in the same snapshot,
 /// returning `(ok, meta_ready)`.
-fn HistorySidecarCore::verify_and_record_in_snapshot_ready(self : HistorySidecarCore) -> Result[(Bool, Bool), String] {
-  match self.verify_and_record_in_snapshot_outcome()? {
+fn HistorySidecarCore::verify_and_record_in_snapshot_ready(
+  self : HistorySidecarCore,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[(Bool, Bool), String] {
+  match self.verify_and_record_in_snapshot_outcome(is_cancelled=is_cancelled)? {
     HistoryVerifyOutcome::Verified(_, _, _, _, ready) => Ok((true, ready))
     HistoryVerifyOutcome::Incompatible(r) => Err(r)
     HistoryVerifyOutcome::Corrupt(_) => Ok((false, false))
@@ -2174,8 +2211,11 @@ fn HistorySidecarCore::verify_and_record_in_snapshot_ready(self : HistorySidecar
 }
 
 /// Runs full integrity verification AND records `(dv, tc, commit_gen, meta_crc)` in the same snapshot.
-fn HistorySidecarCore::verify_and_record_in_snapshot(self : HistorySidecarCore) -> Result[Bool, String] {
-  let (ok, _) = self.verify_and_record_in_snapshot_ready()?
+fn HistorySidecarCore::verify_and_record_in_snapshot(
+  self : HistorySidecarCore,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[Bool, String] {
+  let (ok, _) = self.verify_and_record_in_snapshot_ready(is_cancelled=is_cancelled)?
   Ok(ok)
 }
 
@@ -2186,7 +2226,10 @@ fn HistorySidecarCore::read_snapshot_with_budget[T](
   f : () -> Result[T, String],
 ) -> Result[T, String] {
   if deadline_ms <= 0L {
-    return self.db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { "sidecar_error:" + e.message }, f)
+    return self.db.read_snapshot_err(
+      fn(e : sql_db::SqlError) -> String { if history_is_interrupt_err(e) { "cancelled" } else { "sidecar_error:" + e.message } },
+      f,
+    )
   }
   let cur = match now_ms {
     Some(cf) => cf()
@@ -2199,8 +2242,8 @@ fn HistorySidecarCore::read_snapshot_with_budget[T](
   match self.db.read_snapshot_within(sql_db::budget(ms=rem), f) {
     sql_db::Within::Done(r) => r
     sql_db::Within::Out(_) => Err("deadline_exceeded")
-    sql_db::Within::Refused(r) => Err("sidecar_error:" + r)
-    sql_db::Within::Failed(e) => Err("sidecar_error:" + e.message)
+    sql_db::Within::Refused(r) => Err(if history_is_interrupt_msg(r) { "cancelled" } else { "sidecar_error:" + r })
+    sql_db::Within::Failed(e) => Err(if history_is_interrupt_err(e) { "cancelled" } else { "sidecar_error:" + e.message })
   }
 }
 
@@ -2248,12 +2291,12 @@ fn HistorySidecarCore::run_verified_read[T](
         }
         let dv = match self.db.data_version() {
           Ok(v) => v
-          Err(e) => return Err(if history_is_sqlite_corrupt_msg(e.message) { "corrupt_sqlite:" + e.message } else { "sidecar_error:" + e.message })
+          Err(e) => return Err(if history_is_interrupt_err(e) { "cancelled" } else if history_is_sqlite_corrupt_msg(e.message) { "corrupt_sqlite:" + e.message } else { "sidecar_error:" + e.message })
         }
         let tc = self.db.total_changes()
         let raw_meta = match meta_get_all(self.db) {
           Ok(m) => m
-          Err(e) => return Err(if history_is_sqlite_corrupt_msg(e) { "corrupt_sqlite:" + e } else { "sidecar_error:" + e })
+          Err(e) => return Err(if history_is_interrupt_msg(e) { "cancelled" } else if history_is_sqlite_corrupt_msg(e) { "corrupt_sqlite:" + e } else { "sidecar_error:" + e })
         }
         let meta = parse_history_meta(raw_meta)?
         let crc = compute_history_meta_crc(meta).to_string()
@@ -3123,7 +3166,13 @@ pub fn HistorySidecarWriter::open(
   path : String,
   main_db_path : String,
   wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS,
+  stop_word~ : Option[Int64] = None,
 ) -> Result[HistorySidecarWriter, String] {
+  if let Some(sw) = stop_word {
+    if unsafe { sql_db::stop_word_said(sql_db::stop_word_from_id(sw)) } {
+      return Err("cancelled")
+    }
+  }
   if is_uri_path(path) || is_uri_path(main_db_path) {
     return Err("uri_path_unsupported")
   }
@@ -3281,6 +3330,15 @@ pub fn HistorySidecarWriter::open(
           return Err(e.message)
         }
       }
+      if let Some(sw) = stop_word {
+        let word = sql_db::stop_word_from_id(sw)
+        if unsafe { sql_db::stop_word_said(word) } {
+          let _ = db.set_no_ckpt_on_close(true)
+          let _ = db.close()
+          return Err("cancelled")
+        }
+        let _ = unsafe { db.stop_on(word) }
+      }
       Ok(HistorySidecarWriter::{
         core: HistorySidecarCore::{
           db,
@@ -3315,6 +3373,14 @@ pub fn HistorySidecarWriter::file_id(self : HistorySidecarWriter) -> String {
   self.core.file_id
 }
 
+pub fn HistorySidecarWriter::stop_off(self : HistorySidecarWriter) -> Bool {
+  if self.core.closed { false } else { self.core.db.stop_off() }
+}
+
+pub fn HistorySidecarWriter::set_busy_timeout_ms(self : HistorySidecarWriter, ms : Int) -> Bool {
+  if self.core.closed { false } else { self.core.db.set_busy_timeout_ms(ms).is_ok() }
+}
+
 pub fn HistorySidecarWriter::set_synchronous_off(self : HistorySidecarWriter) -> Result[Unit, String] {
   self.core.check_usable()?;
   match self.core.db.set_synchronous_off() {
@@ -3334,7 +3400,7 @@ pub fn HistorySidecarWriter::set_synchronous_normal(self : HistorySidecarWriter)
       self.sync_off = false
       Ok(())
     }
-    Err(e) => Err(e.message)
+    Err(e) => Err(if history_is_interrupt_err(e) { "cancelled" } else { e.message })
   }
 }
 
@@ -3445,8 +3511,18 @@ pub fn HistorySidecarWriter::close(self : HistorySidecarWriter) -> Unit {
   self.core.close()
 }
 
-pub fn HistorySidecarWriter::verify_integrity(self : HistorySidecarWriter) -> Result[Bool, String] {
-  self.core.verify_and_record_in_snapshot()
+pub fn HistorySidecarWriter::close_no_ckpt(self : HistorySidecarWriter) -> Unit {
+  if !self.core.closed {
+    let _ = self.core.db.set_no_ckpt_on_close(true)
+  }
+  self.close()
+}
+
+pub fn HistorySidecarWriter::verify_integrity(
+  self : HistorySidecarWriter,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[Bool, String] {
+  self.core.verify_and_record_in_snapshot(is_cancelled=is_cancelled)
 }
 
 pub fn HistorySidecarWriter::meta_snapshot(self : HistorySidecarWriter) -> Result[HistorySidecarMetaSnapshot, String] {
@@ -3489,6 +3565,7 @@ pub fn HistorySidecarWriter::write_seal(
   self : HistorySidecarWriter,
   wall_ms~ : Int64 = 0L,
   force_sync_fsync~ : Bool = false,
+  fast_only~ : Bool = false,
 ) -> Result[Unit, String] {
   if !self.core.closed && is_real_file_path(self.core.db_path) && self.core.file_id != "" &&
   sql_db::file_id_of(self.core.db_path) != Some(self.core.file_id) {
@@ -3497,6 +3574,9 @@ pub fn HistorySidecarWriter::write_seal(
   self.core.check_usable()?;
   if !is_real_file_path(self.core.db_path) || self.core.file_id == "" {
     return Err("seal_invalid_args")
+  }
+  if fast_only && (self.core.verified_dv < 0L || self.core.is_suspect()) {
+    return Err("seal_verify_required")
   }
   let need_sync_fsync = self.sync_off || self.used_sync_off || force_sync_fsync
   if need_sync_fsync {
@@ -3536,11 +3616,11 @@ pub fn HistorySidecarWriter::write_seal(
   let mut fast_ready = false
   if self.core.verified_dv >= 0L && !self.core.is_suspect() {
     match self.core.db.read_snapshot_err(
-      fn(e : sql_db::SqlError) -> String { e.message },
+      fn(e : sql_db::SqlError) -> String { if history_is_interrupt_err(e) { "cancelled" } else { e.message } },
       fn() -> Result[Option[(String, Bool)], String] {
         let dv = match self.core.db.data_version() {
           Ok(v) => v
-          Err(e) => return Err(e.message)
+          Err(e) => return Err(if history_is_interrupt_err(e) { "cancelled" } else { e.message })
         }
         let tc = self.core.db.total_changes()
         if dv != self.core.verified_dv || tc != self.core.verified_tc {
@@ -3560,11 +3640,14 @@ pub fn HistorySidecarWriter::write_seal(
         fast_crc = c
         fast_ready = r
       }
+      Err(e) if history_is_interrupt_msg(e) => return Err("cancelled")
       _ => ()
     }
   }
   let (ok, is_ready, crc) = if fast_crc != "" {
     (true, fast_ready, fast_crc)
+  } else if fast_only {
+    return Err("seal_verify_required")
   } else {
     let (v_ok, v_ready) = self.core.verify_and_record_in_snapshot_ready()?
     (v_ok, v_ready, self.core.verified_meta_crc)
@@ -4979,13 +5062,31 @@ fn trim_cr_len(buf : Bytes, len : Int) -> Int {
 
 fn HistorySidecarWriter::ensure_initialized(
   self : HistorySidecarWriter,
+  is_cancelled~ : Option[() -> Bool] = None,
 ) -> Result[HistorySidecarMeta, String] {
+  let check_cancel = fn() -> Bool {
+    match is_cancelled {
+      Some(cf) => cf()
+      None => false
+    }
+  }
   self.core.check_usable()?;
+  if check_cancel() {
+    return Err("cancelled")
+  }
   if is_real_file_path(self.main_db_path) &&
   (self.core.db_path == self.main_db_path || file_id_eq_real(self.core.db_path, self.main_db_path)) {
     return Err("sidecar_same_as_main")
   }
-  let (has_foreign, has_meta, has_other, fv_opt) = history_meta_has_and_version(self.core.db)?
+  let (has_foreign, has_meta, has_other, fv_opt) = match history_meta_has_and_version(self.core.db) {
+    Ok(v) => v
+    Err(e) => {
+      if check_cancel() || history_is_interrupt_msg(e) {
+        return Err("cancelled")
+      }
+      return Err(e)
+    }
+  }
   if has_foreign {
     return Err("foreign_database")
   }
@@ -5001,7 +5102,7 @@ fn HistorySidecarWriter::ensure_initialized(
           // Another writer finished initial creation before we acquired BEGIN IMMEDIATE; never overwrite its meta.
           let raw = meta_get_all(tx)?
           let meta = parse_history_meta(raw)?
-          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(e.message) }
+          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(if history_is_interrupt_err(e) { "cancelled" } else { e.message }) }
           return Ok((meta, false, dv, tx.total_changes()))
         }
         if tx_has_other {
@@ -5011,11 +5112,11 @@ fn HistorySidecarWriter::ensure_initialized(
         ensure_history_sidecar_schema(tx)?;
         let empty = history_empty_meta()
         write_history_meta_all(tx, empty)?;
-        let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(e.message) }
+        let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(if history_is_interrupt_err(e) { "cancelled" } else { e.message }) }
         enter_commit()
         Ok((empty, true, dv, tx.total_changes()))
       },
-      fn(e : sql_db::SqlError) -> String { e.message },
+      fn(e : sql_db::SqlError) -> String { if history_is_interrupt_err(e) { "cancelled" } else { e.message } },
       fn(v : (HistorySidecarMeta, Bool, Int64, Int64)) -> Unit {
         let (meta, created, dv, tc) = v
         if created {
@@ -5034,12 +5135,15 @@ fn HistorySidecarWriter::ensure_initialized(
           }
           return Ok(meta)
         }
-        match self.core.verify_and_record_in_snapshot()? {
+        match self.core.verify_and_record_in_snapshot(is_cancelled=is_cancelled)? {
           true => return Ok(meta)
           false => return Err("sidecar_corrupt")
         }
       }
       Err(e) => {
+        if check_cancel() || history_is_interrupt_msg(e) {
+          return Err("cancelled")
+        }
         if history_is_corrupt_err(e) {
           self.core.invalidate()
         }
@@ -5051,7 +5155,7 @@ fn HistorySidecarWriter::ensure_initialized(
     Some(fv) if fv != HISTORY_SIDECAR_FORMAT_VERSION => return Err("format_version_changed")
     _ => ()
   }
-  self.core.run_verified_read(None, 0L, None, fn(meta : HistorySidecarMeta) -> Result[HistorySidecarMeta, String] {
+  self.core.run_verified_read(None, 0L, is_cancelled, fn(meta : HistorySidecarMeta) -> Result[HistorySidecarMeta, String] {
     if meta.parser_tag != self.core.parser_tag {
       return Err("parser_tag_changed")
     }
@@ -5130,6 +5234,7 @@ fn commit_history_blocks_batch_tx(
   is_first_batch : Bool,
   is_delta_update : Bool,
   mark_ready : Bool,
+  is_cancelled~ : Option[() -> Bool] = None,
 ) -> Result[(Int64, Int, Int64, Bool, Bool), String] {
   let mut attempt = 0
   while attempt < 2 {
@@ -5257,6 +5362,12 @@ fn commit_history_blocks_batch_tx(
           return Err(TxAbort::Rebuild("bid_ceiling_reached"))
         }
 
+        if mark_ready && staged.length() > 0 {
+          match is_cancelled {
+            Some(cf) if cf() => return Err(TxAbort::Err("cancelled"))
+            _ => ()
+          }
+        }
         let ap_rows : Array[ActivePostingRow] = []
         let mut blocks_added = 0
         for sb in staged {
@@ -5343,7 +5454,7 @@ fn commit_history_blocks_batch_tx(
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
-      tx_abort_sql,
+      history_tx_abort_sql,
       fn(v : (Int64, Int, Int64, Bool, Bool, Int64, Int64, String)) -> Unit {
         let (_, _, cgen, _, _, pdv, ptc, pcrc) = v
         core.record_verified_vals(pdv, ptc, cgen, pcrc)
@@ -5435,7 +5546,7 @@ fn cleanup_staged_file_tx(
         Err(e) => Err(TxAbort::Err(e)),
       }
     },
-    tx_abort_sql,
+    history_tx_abort_sql,
     fn(v : (Int64, Int64, Int64, String)) -> Unit {
       let (gen, dv, tc, crc) = v
       core.record_verified_vals(dv, tc, gen, crc)
@@ -5512,7 +5623,7 @@ fn HistorySidecarWriter::catch_up_sealed_chunks(
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
-      tx_abort_sql,
+      history_tx_abort_sql,
       fn(v : (Bool, Bool, Int64, Int64, Int64, String)) -> Unit {
         let (sealed_any, _, cgen, pdv, ptc, pcrc) = v
         if sealed_any {
@@ -5547,16 +5658,31 @@ fn HistorySidecarWriter::catch_up_sealed_chunks(
 }
 
 /// Removes all abandoned `status = 1` staged file rows and their blocks (e.g. left by a crashed writer).
-pub fn HistorySidecarWriter::prune_abandoned_staged(self : HistorySidecarWriter) -> Result[Int, String] {
-  let _ = self.ensure_initialized()?;
+pub fn HistorySidecarWriter::prune_abandoned_staged(
+  self : HistorySidecarWriter,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[Int, String] {
+  let check_cancel = fn() -> Bool {
+    match is_cancelled {
+      Some(cf) => cf()
+      None => false
+    }
+  }
+  let _ = self.ensure_initialized(is_cancelled=is_cancelled)?;
+  let map_prune_sql = fn(e : sql_db::SqlError) -> TxAbort {
+    if history_is_interrupt_err(e) { TxAbort::Err("cancelled") } else { TxAbort::Err(e.message) }
+  }
   let mut attempt = 0
   while attempt < 2 {
+    if check_cancel() {
+      return Err("cancelled")
+    }
     self.core.check_usable()?;
     let tx_res = self.core.write_tx_err(
       fn(tx : sql_db::Db, enter_commit : () -> Unit) -> Result[(Int, Int64, Int64, Int64, String), TxAbort] {
         let raw_cur = match meta_get_all(tx) {
           Ok(m) => m
-          Err(e) => return Err(TxAbort::Err(e))
+          Err(e) => return Err(TxAbort::Err(if history_is_interrupt_msg(e) { "cancelled" } else { e }))
         }
         let cur_meta = match parse_history_meta(raw_cur) {
           Ok(m) => m
@@ -5579,13 +5705,13 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(self : HistorySidecarWriter)
           },
         ) {
           Ok(_) => ()
-          Err(e) => return Err(TxAbort::Err(e.message))
+          Err(e) => return Err(map_prune_sql(e))
         }
         if bad {
           return Err(TxAbort::Rebuild("corrupt_file_row"))
         }
         if stale.length() == 0 {
-          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+          let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(map_prune_sql(e)) }
           return Ok((0, cur_meta.commit_gen, dv, tx.total_changes(), compute_history_meta_crc(cur_meta).to_string()))
         }
         match self.core.ensure_seal_unlinked() {
@@ -5614,14 +5740,14 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(self : HistorySidecarWriter)
         }
         match write_history_meta_all(tx, next_meta) {
           Ok(()) => {
-            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(TxAbort::Err(e.message)) }
+            let dv = match tx.data_version() { Ok(v) => v; Err(e) => return Err(map_prune_sql(e)) }
             enter_commit()
             Ok((stale.length(), next_gen, dv, tx.total_changes(), compute_history_meta_crc(next_meta).to_string()))
           }
-          Err(e) => Err(TxAbort::Err(e)),
+          Err(e) => Err(TxAbort::Err(if history_is_interrupt_msg(e) { "cancelled" } else { e })),
         }
       },
-      tx_abort_sql,
+      map_prune_sql,
       fn(v : (Int, Int64, Int64, Int64, String)) -> Unit {
         let (_, gen, dv, tc, crc) = v
         self.core.record_verified_vals(dv, tc, gen, crc)
@@ -5637,7 +5763,7 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(self : HistorySidecarWriter)
         return Ok(removed)
       }
       Err(TxAbort::Conflict("dv_changed")) if attempt == 0 => {
-        match self.core.verify_and_record_in_snapshot()? {
+        match self.core.verify_and_record_in_snapshot(is_cancelled=is_cancelled)? {
           true => {
             attempt = attempt + 1
             continue
@@ -5650,7 +5776,12 @@ pub fn HistorySidecarWriter::prune_abandoned_staged(self : HistorySidecarWriter)
         self.core.invalidate()
         return Err("rebuild:" + r)
       }
-      Err(TxAbort::Err(e)) => return Err(e)
+      Err(TxAbort::Err(e)) => {
+        if check_cancel() || history_is_interrupt_msg(e) {
+          return Err("cancelled")
+        }
+        return Err(e)
+      }
     }
   }
   Err("conflict:dv_changed")
@@ -5719,7 +5850,7 @@ fn delete_stale_file_tx(
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
-      tx_abort_sql,
+      history_tx_abort_sql,
       fn(v : (Int64, Int64, Int64, String)) -> Unit {
         let (gen, dv, tc, crc) = v
         core.record_verified_vals(dv, tc, gen, crc)
@@ -5825,7 +5956,7 @@ fn refresh_file_dev_tx(
           Err(e) => Err(TxAbort::Err(e)),
         }
       },
-      tx_abort_sql,
+      history_tx_abort_sql,
       fn(v : (Int64, Int64, Int64, Int64, String)) -> Unit {
         let (_, gen, dv, tc, crc) = v
         core.record_verified_vals(dv, tc, gen, crc)
@@ -6556,7 +6687,7 @@ fn HistorySidecarWriter::index_plain_file(
             updated_at: now_ms,
           }
           match commit_history_blocks_batch_tx(
-            self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false,
+            self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false, is_cancelled=is_cancelled,
           ) {
             Ok((afid, added, cgen, sealed_any, has_more)) => {
               cur_fid = afid
@@ -6749,7 +6880,7 @@ fn HistorySidecarWriter::index_plain_file(
               trust_level: if trust_append_only { 1 } else { rec.trust_level },
               updated_at: now_ms,
             }
-            let _ = commit_history_blocks_batch_tx(self.core, existing_opt, 0L, obs_rec, [], true, true, true)?
+            let _ = commit_history_blocks_batch_tx(self.core, existing_opt, 0L, obs_rec, [], true, true, true, is_cancelled=is_cancelled)?
             self.maybe_ckpt_after_seal(false)?
             match staged_opt {
               Some(srec) => { let _ = self.in_session_staged_fids.remove(srec.fid) }
@@ -6844,7 +6975,7 @@ fn HistorySidecarWriter::index_plain_file(
     None => ()
   }
   match commit_history_blocks_batch_tx(
-    self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, is_delta, true,
+    self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, is_delta, true, is_cancelled=is_cancelled,
   ) {
     Ok((afid, added, _, sealed_any, has_more)) => {
       let _ = self.in_session_staged_fids.remove(afid)
@@ -7093,7 +7224,7 @@ fn HistorySidecarWriter::index_zst_file(
             updated_at: now_ms,
           }
           match commit_history_blocks_batch_tx(
-            self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false,
+            self.core, existing_opt, prev_commit_gen, stage_rec, packer.staged_blocks, first_batch, false, false, is_cancelled=is_cancelled,
           ) {
             Ok((afid, added, cgen, sealed_any, has_more)) => {
               cur_fid = afid
@@ -7249,7 +7380,7 @@ fn HistorySidecarWriter::index_zst_file(
     None => ()
   }
   match commit_history_blocks_batch_tx(
-    self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, false, true,
+    self.core, existing_opt, prev_commit_gen, final_rec, packer.staged_blocks, first_batch, false, true, is_cancelled=is_cancelled,
   ) {
     Ok((afid, added, _, sealed_any, has_more)) => {
       self.maybe_ckpt_after_seal(sealed_any)?;

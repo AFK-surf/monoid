@@ -4,6 +4,8 @@
 import "base_codec"
 import "builders_core"
 import "builders_search"
+import "host_runtime"
+import "host_shim"
 import "sql_db"
 import "station_sys"
 
@@ -319,8 +321,192 @@ fn HistorySidecarWorkerState::clear_perm_error(self : HistorySidecarWorkerState,
   }
 }
 
+fn is_history_interrupt_msg(err : String) -> Bool {
+  err == "cancelled" || err == "interrupted" || err == "preempted: out of its budget"
+}
+
+fn ReadIndexBuilder::is_history_cancelled(self : ReadIndexBuilder) -> Bool {
+  host_runtime::cancelled(self.stop) ||
+  host_runtime::cancelled(self.parent_stop) ||
+  unsafe { sql_db::stop_word_said(sql_db::stop_word_from_id(self.stop_word)) }
+}
+
+fn HistorySidecarWorkerState::seal_and_handle_nonfatal(
+  self : HistorySidecarWorkerState,
+  data : String,
+  now : Int64,
+  read_now_us : () -> Int64,
+  wall_ms : Int64,
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+  reason : String,
+  interval_ms : Int64,
+) -> Bool {
+  match self.seal_and_close_writer(data, false, wall_ms, read_now_us, w_opt, log_fn, reason) {
+    Ok(()) => {
+      self.periodic_seal_cooldown_until_ms = 0L
+      true
+    }
+    Err(e) if is_history_interrupt_msg(e) => false
+    Err(e) if is_history_seal_busy_msg(e) => {
+      self.last_seal_ms = now
+      self.periodic_seal_cooldown_until_ms = now + interval_ms
+      false
+    }
+    Err(e) => {
+      self.last_seal_ms = now
+      self.periodic_seal_cooldown_until_ms = now + interval_ms
+      if e == "seal_file_changed" {
+        let _ = self.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
+        return false
+      }
+      if e == "pointer_changed" || e.starts_with("current_read_error:") {
+        let code = if e.starts_with("current_read_error:") { "current_read_error" } else { "pointer_changed" }
+        let _ = self.enter_backoff(now, w_opt, log_fn, code, abandon=true)
+        return false
+      }
+      emit_history_sidecar_build_log(w_opt, log_fn, "error", e, self.active_gen, self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt, self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, 0L)
+      if history_sidecar_needs_rotate(e) {
+        let _ = self.schedule_rotation(data, now, self.active_is_new)
+      }
+      false
+    }
+  }
+}
+
+fn HistorySidecarWorkerState::maybe_periodic_seal(
+  self : HistorySidecarWorkerState,
+  data : String,
+  now : Int64,
+  read_now_us : () -> Int64,
+  wall_ms : Int64,
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+  reason : String,
+  interval_ms~ : Int64 = HISTORY_SIDECAR_PERIODIC_SEAL_MS,
+  wal_cap_bytes~ : Int64 = HISTORY_SIDECAR_PERIODIC_SEAL_WAL_BYTES,
+) -> Unit {
+  if self.active_is_new || !self.dirty { return }
+  if self.periodic_seal_cooldown_until_ms > now { return }
+  match self.writer {
+    Some(wr) => if wr.has_in_session_staged() { return }
+    None => return
+  }
+  let wal_b = builders_search::history_sidecar_wal_bytes(self.active_gen_path)
+  let time_due = self.last_seal_ms > 0L && now - self.last_seal_ms >= interval_ms
+  if !time_due && wal_b < wal_cap_bytes { return }
+  if self.seal_and_handle_nonfatal(data, now, read_now_us, wall_ms, w_opt, log_fn, reason, interval_ms) {
+    self.periodic_seal_count = self.periodic_seal_count + 1
+  }
+}
+
+fn HistorySidecarWorkerState::flush_and_close(
+  self : HistorySidecarWorkerState,
+  db_path : String,
+  wall_ms~ : Int64 = 0L,
+  w_opt~ : Option[World] = None,
+  log_fn~ : Option[(String) -> Unit] = None,
+  reason~ : String = "idle",
+  stop_seal_max_wal_bytes~ : Int64 = HISTORY_SIDECAR_STOP_SEAL_MAX_WAL_BYTES,
+  stop_seal_busy_ms~ : Int = HISTORY_SIDECAR_STOP_SEAL_BUSY_MS,
+) -> Unit {
+  if reason == "recoverable_drop" && ((self.active_is_new && !self.scan_done) || match self.writer { Some(wr) => wr.has_in_session_staged(); None => false }) {
+    return
+  }
+  let data = history_sidecar_data_dir(db_path)
+  if data == "" || self.writer.is_none() {
+    if self.active_is_new && self.active_gen > 0L {
+      return
+    }
+    self.close_writer_discard()
+    return
+  }
+  let eff_wall = if wall_ms > 0L { wall_ms } else { host_shim::wall_ms() }
+  let publish = self.active_is_new && self.scan_done
+  let is_stop = reason == "stop" || reason == "cancelled"
+  if is_stop {
+    let keep_unpublished = self.active_is_new && !publish && !self.scan_done
+    if !keep_unpublished {
+      let wal_b = builders_search::history_sidecar_wal_bytes(self.active_gen_path)
+      if wal_b > stop_seal_max_wal_bytes {
+        match self.writer {
+          Some(wr) => wr.close_no_ckpt()
+          None => ()
+        }
+        self.writer = None
+        if !self.active_is_new || self.scan_done {
+          self.opened_had_seal = false
+        }
+        return
+      }
+      match self.writer {
+        Some(wr) => {
+          let _ = wr.stop_off()
+          let _ = wr.set_busy_timeout_ms(stop_seal_busy_ms)
+        }
+        None => ()
+      }
+    }
+  }
+  match self.seal_and_close_writer(data, publish, eff_wall, fn() -> Int64 { clock_monotonic_us() }, w_opt, log_fn, reason, fast_only=is_stop) {
+    Ok(()) => ()
+    Err(e) => {
+      if is_history_interrupt_msg(e) {
+        if is_stop {
+          match self.writer {
+            Some(wr) => wr.close_no_ckpt()
+            None => ()
+          }
+          self.writer = None
+          if !self.active_is_new || self.scan_done {
+            self.opened_had_seal = false
+          }
+        }
+        return
+      }
+      if e == "seal_verify_required" {
+        match self.writer {
+          Some(wr) => wr.close_no_ckpt()
+          None => ()
+        }
+        self.writer = None
+        if !self.active_is_new || self.scan_done {
+          self.opened_had_seal = false
+        }
+        return
+      }
+      if is_history_seal_busy_msg(e) {
+        if is_stop || reason == "low_disk" || reason == "backoff" {
+          match self.writer {
+            Some(wr) => if is_stop { wr.close_no_ckpt() } else { wr.close() }
+            None => ()
+          }
+          self.writer = None
+          if !self.active_is_new || self.scan_done {
+            self.opened_had_seal = false
+          }
+        }
+        return
+      }
+      if e == "seal_file_changed" {
+        let _ = self.enter_backoff(host_shim::now_ms(), w_opt, log_fn, "seal_file_changed", abandon=true)
+        return
+      }
+      if e == "pointer_changed" || e.starts_with("current_read_error:") {
+        let code = if e.starts_with("current_read_error:") { "current_read_error" } else { "pointer_changed" }
+        let _ = self.enter_backoff(host_shim::now_ms(), w_opt, log_fn, code, abandon=true)
+        return
+      }
+      emit_history_sidecar_build_log(w_opt, log_fn, "error", e, self.active_gen, self.cnt_indexed, self.cnt_delta, self.cnt_rebuilt, self.cnt_skipped_racy, self.cnt_pruned, self.cnt_blocks, 0L)
+      if history_sidecar_needs_rotate(e) {
+        let _ = self.schedule_rotation(data, host_shim::now_ms(), self.active_is_new)
+      }
+    }
+  }
+}
+
 fn ReadIndexBuilder::prepare_history_writer(
-  _self : ReadIndexBuilder,
+  self : ReadIndexBuilder,
   state : HistorySidecarWorkerState,
   data : String,
   db_path : String,
@@ -330,9 +516,18 @@ fn ReadIndexBuilder::prepare_history_writer(
   w_opt : Option[World],
   log_fn : Option[(String) -> Unit],
 ) -> Result[Option[builders_search::HistorySidecarWriter], builders_core::StepError] {
-  let wr = match state.ensure_writer_open(data, db_path, read_now_us, wall_ms) {
+  let cancel_cb = fn() -> Bool {
+    host_runtime::cancelled(self.stop) || host_runtime::cancelled(self.parent_stop)
+  }
+  if cancel_cb() {
+    return Ok(None)
+  }
+  let wr = match state.ensure_writer_open(data, db_path, read_now_us, wall_ms, now_ms=now, stop_word=Some(self.stop_word)) {
     Ok(x) => x
     Err(e) => {
+      if is_history_interrupt_msg(e) {
+        return Ok(None)
+      }
       if is_busy_msg(e) {
         return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
       }
@@ -355,7 +550,7 @@ fn ReadIndexBuilder::prepare_history_writer(
     }
   }
   if state.need_prune_on_open {
-    match wr.prune_abandoned_staged() {
+    match wr.prune_abandoned_staged(is_cancelled=Some(cancel_cb)) {
       Ok(n) => {
         state.need_prune_on_open = false
         if n > 0 {
@@ -364,6 +559,9 @@ fn ReadIndexBuilder::prepare_history_writer(
         }
       }
       Err(e) => {
+        if is_history_interrupt_msg(e) {
+          return Ok(None)
+        }
         if history_sidecar_needs_rotate(e) {
           state.need_prune_on_open = false
           emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
