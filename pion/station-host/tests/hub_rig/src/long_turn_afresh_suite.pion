@@ -358,13 +358,23 @@ fn lta_outside(rig : HubTestRig) -> Unit {
   lta_done(rig, late)
 }
 
-fn suite_long_turn_afresh(w : World) -> Unit {
+fn suite_long_turn_afresh_core(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let rig = lta_rig(w, s)
     for runtime in ["claude", "codex"] { lta_goes_on(rig, runtime) }
     lta_outside(rig)
     rig.close()
   })
-  for runtime in ["claude", "codex"] { for how in ["gone", "gone, with a word unread", "updated", "over", "refused"] { lta_left(w, runtime, how) } }
+}
+
+fn suite_long_turn_afresh_left_claude(w : World) -> Unit {
+  for how in ["gone", "gone, with a word unread", "updated", "over", "refused"] { lta_left(w, "claude", how) }
+}
+
+fn suite_long_turn_afresh_left_codex(w : World) -> Unit {
+  for how in ["gone", "gone, with a word unread", "updated", "over", "refused"] { lta_left(w, "codex", how) }
+}
+
+fn suite_long_turn_afresh_stopped(w : World) -> Unit {
   for runtime in ["claude", "codex"] { for asks in [true, false] { for resumes in [true, false] { lta_stopped(w, runtime, asks, resumes) } } }
 }
