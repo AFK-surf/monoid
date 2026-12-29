@@ -90,16 +90,79 @@ fn organize_members(db : sql_db::Db, me : String, ws : String, home : Option[Str
   out
 }
 
-// The decision model's chat completions for the workspace (`decisionCompletion`): none for a Jev one or none verified.
-fn organize_decision_completion(w : World, db : sql_db::Db, data : String, ws : String) -> Option[Completion] {
+// The workspace's verified chat-completions decision models for organizing folders, ordered by decision_priority
+// then name, skipping Jev providers and deduplicating by (profile, endpoint, model).
+fn organize_decision_completions_in(
+  db : sql_db::Db,
+  data : String,
+  cfg : base_codec::Json,
+  ws : Option[Option[String]],
+  home : Option[String],
+  now : () -> Int64,
+  statuses~ : Option[Map[String, (base_codec::Json, base_codec::Json)]] = None,
+) -> Array[Completion] {
+  let preloaded = match statuses { Some(s) => Some(s); None => Some(statuses_kept(db)) }
+  let raw_ids : Array[String] = []
+  for m in dec_models_in(db, data, cfg, ws, home, now, statuses=preloaded) {
+    let id = field(m, "id")
+    if id != "" { raw_ids.push(id) }
+  }
+  let models = sort_dedup_decision_models(raw_ids)
+  let out : Array[Completion] = []
+  let seen : Array[String] = []
+  for model in models {
+    for item in dec_candidates_in(db, data, cfg, model, ws, home, now, statuses=preloaded) {
+      let (profile, config) = item
+      if config.provider != "chat_logprobs" { continue }
+      let dedup_key = profile.length().to_string() + ":" + profile + "|" + config.endpoint.length().to_string() + ":" + config.endpoint + "|" + config.model.length().to_string() + ":" + config.model
+      if seen.contains(dedup_key) { continue }
+      seen.push(dedup_key)
+      out.push(Completion::{ endpoint: config.endpoint, key: config.api_key, model: config.model, headers: if config.session_header { [("x-opencode-session", fresh_id())] } else { [] }, profile })
+    }
+  }
+  out
+}
+
+fn organize_decision_completions(w : World, db : sql_db::Db, data : String, ws : String) -> Array[Completion] {
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
   let in_ws = Some(optional(ws))
-  let model = first_decision_model(dec_models_list(w, db, data, ws=in_ws))
-  if model == "" { return None }
-  let configs = dec_candidates(w, db, data, model, ws=in_ws)
-  if configs.length() == 0 { return None }
-  let (profile, config) = configs[0]
-  if config.provider != "chat_logprobs" { return None }
-  Some(Completion::{ endpoint: config.endpoint, key: config.api_key, model: config.model, headers: if config.session_header { [("x-opencode-session", fresh_id())] } else { [] }, profile })
+  let home = home_workspace(w, data)
+  organize_decision_completions_in(db, data, cfg, in_ws, home, fn() -> Int64 { clock_now_ms(w) })
+}
+
+fn organize_try_completions(
+  completions : Array[Completion],
+  input : OrganizeInput,
+  has_candidates : Bool,
+  deadline : Int64,
+  stop : host_runtime::CancelToken,
+  now_us : () -> Int64,
+  run_one : (Completion, Int64) -> Result[String, Attempt],
+  on_log : (String) -> Unit,
+) -> Option[OrganizePlan] {
+  let start = now_us()
+  let completion_deadline = if has_candidates && deadline - ORGANIZE_COMPLETION_US > start { deadline - ORGANIZE_COMPLETION_US } else { deadline }
+  let failed : Array[String] = []
+  let mut attempts = 0
+  for c in completions {
+    let now = now_us()
+    if host_runtime::cancelled(stop) || now >= completion_deadline || attempts >= ORGANIZE_ATTEMPTS { break }
+    if failed.contains(c.profile) { continue }
+    attempts += 1
+    let own = now + ORGANIZE_COMPLETION_US
+    let until_us = if own < completion_deadline { own } else { completion_deadline }
+    match run_one(c, until_us) {
+      Ok(answer) => match sanitize_plan(answer, input) {
+        Some(plan) => return Some(plan)
+        None => on_log("organize: a folder plan's answer held no plan (decision)")
+      }
+      Err(a) => {
+        on_log("organize: the decision model gave no folder plan: " + c.profile + " " + c.model + " " + a.reason + ": " + head_chars(a.message, 300))
+        if a.skip { failed.push(c.profile) }
+      }
+    }
+  }
+  None
 }
 
 fn OrganizeJob::helper(self : OrganizeJob) -> HelperCtx { HelperCtx::{ data: self.data, assets: self.assets, stop: self.stop, share: self.share } }
@@ -142,22 +205,27 @@ fn organize_order_candidates(picked : Array[Candidate]) -> Array[Candidate] {
 }
 
 fn OrganizeJob::plan(self : OrganizeJob, w : World, db : sql_db::Db) -> Result[OrganizePlan, String] {
-  let completion = organize_decision_completion(w, db, self.data, self.ws)
+  let completions = organize_decision_completions(w, db, self.data, self.ws)
   let cfg = base_codec::json_obj(read_config_obj(w, self.data))
   let rows = organize_members(db, self.me, self.ws, home_workspace(w, self.data), self.ask.viewer, self.input)
   let candidates = organize_order_candidates(pick_candidates(w, db, self.data, cfg, rows, share=self.share))
-  if completion.is_none() && candidates.length() == 0 { return Err("noOrganizeModel") }
+  if completions.length() == 0 && candidates.length() == 0 { return Err("noOrganizeModel") }
   let input = organize_model_input(self.input)
   let deadline = clock_monotonic_us() + ORGANIZE_TIMEOUT_US
   let until = fn(us : Int64) -> Int64 { let own = clock_monotonic_us() + us; if own < deadline { own } else { deadline } }
-  match completion {
-    Some(c) => match complete_text(w, self.data, c, ORGANIZE_INSTRUCTIONS, input, ORGANIZE_MAX_TOKENS, until(ORGANIZE_COMPLETION_US), self.stop) {
-      Ok(answer) => match sanitize_plan(answer, self.input) {
-        Some(plan) => return Ok(plan)
-        None => io_eprintln(w, "organize: a folder plan's answer held no plan (decision)")
-      }
-      Err(a) => io_eprintln(w, "organize: the decision model gave no folder plan: " + c.model + " " + a.reason + ": " + head_chars(a.message, 300))
-    }
+  match organize_try_completions(
+    completions,
+    self.input,
+    candidates.length() > 0,
+    deadline,
+    self.stop,
+    fn() -> Int64 { clock_monotonic_us() },
+    fn(c : Completion, until_us : Int64) -> Result[String, Attempt] {
+      complete_text(w, self.data, c, ORGANIZE_INSTRUCTIONS, input, ORGANIZE_MAX_TOKENS, until_us, self.stop)
+    },
+    fn(msg : String) -> Unit { io_eprintln(w, msg) },
+  ) {
+    Some(plan) => return Ok(plan)
     None => ()
   }
   let failed : Array[String] = []
