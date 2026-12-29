@@ -301,7 +301,7 @@ fn take_parked_rate_limit_run(owner : TurnOwner, key : String, token : Int64) ->
 
 /// A person's stop of session `key` while it is on its way to another station: the turn that is held for that, or that the
 /// handoff goes on with, is not taken up again here, and the handoff's end settles it as stopped
-/// (`rate_limit_handoff_failed_settle`). False: it is on its way nowhere.
+/// (`rate_limit_handoff_failed_settle`). False: it is on its way nowhere, or, after a restart, that is not known yet.
 fn stop_moving_turn(owner : TurnOwner, key : String) -> Bool {
   let _ = owner.failover.handoff_rate_limit_runs.remove(key)
   match owner.failover.handoff_in_flight.get(key) {

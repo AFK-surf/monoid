@@ -345,6 +345,54 @@ test "handoff_call_off: what its person stops while they move the chat is given 
   }
 }
 
+test "handoff_call_off: a station from before that asks after a chat on its way there once more is told to wait" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("call-off-once-more")
+  let moves = MoveHandle::new_inert(a.dir)
+  let owner = TurnOwner::{ ..hs_owner(a.dir), moves: Some(moves) }
+  let engine = r2_test_engine(a.dir, owner.events)
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting(w, engine, a.dir, a.dir, 0, a.db, waiting_jobs(a.dir), owner.notices, Some(plane), owner.box, owner.events, None)
+  while plane.input.try_recv() is Ok(Some(_)) {}
+  scope(w, fn(s : Scope) -> Unit {
+    let pool = WaitPool::new(1, 1)
+    // What `peer` is answered that asks after the chat by move h-1, long over: by its name alone, or as one from before.
+    let hears = fn(s : Scope, peer : String, before : Bool) -> String {
+      let named = handoff_chat_status_request("ws-1", "h-1", LR_KEY)
+      let ask = if before { without_key(named, "once") } else { named }
+      let req = host_mesh::PeerRequest::local("ws-1", peer, base_codec::json_stringify(ask), plane)
+      debug_assert(remoting.peer_session(w, s, engine, owner, pool, req, ask), "heard")
+      match plane.input.try_recv() {
+        Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(v), _))) => field(v.json(), "status")
+        Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => e
+        _ => "no answer"
+      }
+    }
+    let told = fn(s : Scope, when : String, want : String) -> Unit {
+      let said = [hears(s, "station-b", true), hears(s, "station-b", false), hears(s, "station-c", true)].join(", ")
+      debug_assert(said == want + ", not_committed, not_committed", when + ": from before, by name, another: " + said)
+    }
+    told(s, "it goes nowhere", "not_committed")
+    moves.shown.asked("ws-1", "station-b", "B", [LR_KEY])
+    moves.shown.asked_at(queued_key("q-1"), "queued", "ws-1", "station-b", "B", [LR_KEY])
+    told(s, "only asked for", "not_committed")
+    moves.shown.begin("h-9", "ws-1", "station-b", "B", ["chat:c-other"])
+    told(s, "another goes", "not_committed")
+    moves.shown.begin("h-2", "ws-1", "station-b", "B", ["chat:c-beside", LR_KEY])
+    told(s, "on its way with its files", "pending")
+    moves.shown.end("h-2")
+    told(s, "that move over", "not_committed")
+    let alone = base_codec::json_obj([
+      ("kind", base_codec::json_str("chat")), ("handoffId", base_codec::json_str("h-3")), ("session", base_codec::json_str(LR_KEY)),
+      ("workspace", base_codec::json_str("ws-1")), ("to", base_codec::json_str("station-b")), ("state", base_codec::json_str("staging")),
+    ])
+    debug_assert(handoff_write_json(handoff_out_path(a.dir, LR_KEY), alone), "its record")
+    told(s, "on its way alone", "pending")
+  })
+  engine.close()
+  a.db.close()
+}
+
 /// What its person is answered who says "hello" in the chat on `s`: "taken", "moving", or where it went ("station-b"). Only
 /// what is taken is written.
 fn hco_said(w : World, s : LrStation) -> String {

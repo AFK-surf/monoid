@@ -621,14 +621,17 @@ fn handle_native_chat_activate_done(
 /// writes `abandoned-*.json` -> `"not_committed"`. What cannot be read or written answers nothing: it is asked again. Its
 /// workspace is not asked for: a row that names none is of the main one then, which may be another by now.
 /// A station from before does not ask for that one alone (`once`), and takes `"not_committed"` for leave to delete the chat, whichever
-/// move it came there by since: it is told `"committed"` as long as the chat is there by any.
+/// move it came there by since: it is told `"committed"` as long as the chat is there by any, `"pending"` while any takes it there.
+/// `leaving`: one with its files does. Looked at before the store is: one that ends in between is found gone, or over.
 /// `"committed"` comes with the `HANDOFF_DELTAS` while the activation that carries them is still to be answered: the chat may
 /// have gone on from there, or given their numbers to messages of its own, by the time that comes.
-fn handoff_handle_chat_status(db : sql_db::Db, data : String, peer : String, request : base_codec::Json, now_ms : Int64) -> Result[base_codec::Json, String] {
+fn handoff_handle_chat_status(db : sql_db::Db, data : String, peer : String, request : base_codec::Json, now_ms : Int64, leaving~ : Bool = false) -> Result[base_codec::Json, String] {
   let key = field(request, "session").trim()
   let req_hid = field(request, "handoffId").trim()
   if key == "" { return Err("session is required") }
-  let went = handoff_went(db, key, peer, if prop(request, "once") is Bool(true) { req_hid } else { "" })?
+  // (the one it asks for alone; "": any)
+  let only = if prop(request, "once") is Bool(true) { req_hid } else { "" }
+  let went = handoff_went(db, key, peer, only)?
   let rec = handoff_record(handoff_out_path(data, key))?
   if went {
     let answer = base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("committed"))])
@@ -641,15 +644,15 @@ fn handoff_handle_chat_status(db : sql_db::Db, data : String, peer : String, req
       _ => Ok(answer)
     }
   }
-  match rec {
+  let alone = match rec {
     Some(rec) if field(rec, "kind") == "chat" && field(rec, "to") == peer => {
       let st = field(rec, "state")
-      let hid_ok = req_hid == "" || field(rec, "handoffId") == req_hid
-      if hid_ok && (st == "preparing" || st == "staging") {
-        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("pending"))]))
-      }
+      (only == "" || field(rec, "handoffId") == only) && (st == "preparing" || st == "staging")
     }
-    _ => ()
+    _ => false
+  }
+  if alone || (leaving && only == "") {
+    return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("pending"))]))
   }
   if req_hid != "" { handoff_keep_abandoned(data, req_hid, key, now_ms)? }
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("status", base_codec::json_str("not_committed"))]))
