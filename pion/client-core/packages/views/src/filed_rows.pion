@@ -49,8 +49,6 @@ struct FiledPick {
   mine_checked : Bool
 }
 
-let FILED_MINE_CACHE_CAP : Int = 4096
-
 /// The stubs made last, each beside the row it was made of, and the choice made last with all it was made by.
 /// Owner: the account's `RowsMemo`, let go of with it (another account, another database). Bound: the rows of the one
 /// list asked last (one stub each at most); another list's take their place, so nothing is ever let go of for room.
@@ -66,46 +64,53 @@ struct FiledKept {
   mut picked : Option[FiledPick]
   /// The `(rowid, client_key)` pairs a folder's manual order names by key (`FiledChoice::named`), as `chat` stands.
   named : store::DbKeyedCache[Array[(Int64, String)]]
+  /// Guards `mine_vals` against database switches, rollbacks, and untracked `chat` writes.
+  mine_guard : store::DbGuard
   /// `(rowid, is_inherited)` for candidate rows (`!whole && unread && mine && run == 0`), keyed by
-  /// `memo_key(station, id)`, advanced across tracked `chat` writes so unrelated writes stay O(1).
-  mine_check : store::DbKeyedCache[(Int64, Bool)]
-  /// Whether `mine_check` has evicted an entry since its last reset/clear (forces `picked` drop on subsequent writes).
-  mut mine_evicted : Bool
+  /// `memo_key(station, id)` and naturally bounded by the current list (`ask.rows`), advanced across tracked `chat`
+  /// writes so unrelated writes stay O(1) at any folder size.
+  mut mine_vals : Map[String, (Int64, Bool)]
 }
 
 fn FiledKept::new() -> FiledKept {
   FiledKept::{
     rows: [], stubs: [], asked: None, paging: "", picked: None,
     named: store::DbKeyedCache::new(["chat"], max_entries=16),
-    mine_check: store::DbKeyedCache::new(["chat"], max_entries=FILED_MINE_CACHE_CAP),
-    mine_evicted: false,
+    mine_guard: store::DbGuard::new(["chat"]),
+    mine_vals: Map::new(),
   }
 }
 
 fn FiledKept::settle_mine(self : FiledKept, db : sql::Sql) -> Bool {
-  let was_current = self.mine_check.is_current(db)
-  let ok = self.mine_check.settle(db)
-  if !ok || !was_current { self.mine_evicted = false }
-  ok
+  match self.mine_guard.settle(db) {
+    store::DbSettle::Kept => true
+    store::DbSettle::Reset => { self.mine_vals.clear(); true }
+    store::DbSettle::Unusable => { self.mine_vals.clear(); false }
+  }
 }
 
 fn FiledKept::put_mine(self : FiledKept, key : String, rowid : Int64, is_inh : Bool) -> Unit {
-  if !self.mine_check.entries.contains(key) && self.mine_check.entries.length() >= FILED_MINE_CACHE_CAP {
-    self.mine_evicted = true
+  self.mine_vals.set(key, (rowid, is_inh))
+}
+
+fn FiledKept::drop_mine_prefix(self : FiledKept, prefix : String) -> Unit {
+  let drop : Array[String] = []
+  for k in self.mine_vals.keys() {
+    if k.starts_with(prefix) { drop.push(k) }
   }
-  self.mine_check.put(key, (rowid, is_inh))
+  for k in drop { self.mine_vals.remove(k) }
 }
 
 /// Drop cached `$.mine` checks and any `picked` selection that depended on them.
 pub fn RowsMemo::clear_filed_mine(self : RowsMemo) -> Unit {
   let kept = self.filed
-  kept.mine_check.clear()
-  kept.mine_evicted = false
+  kept.mine_guard.clear()
+  kept.mine_vals.clear()
   if kept.picked is Some(p) && p.mine_checked { kept.picked = None }
 }
 
-/// Advance `mine_check` across `[before] -> [after]` for writes in `st`, keeping entries untouched by `touched`
-/// (and `kept.picked` when no cached entry was hit and nothing was evicted).
+/// Advance `mine_vals` across `[before] -> [after]` for writes in `st`, keeping entries untouched by `touched`
+/// (and `kept.picked` when no cached entry was hit).
 pub fn RowsMemo::advance_filed_mine(
   self : RowsMemo,
   db : sql::Sql,
@@ -117,9 +122,12 @@ pub fn RowsMemo::advance_filed_mine(
 ) -> Unit {
   let kept = self.filed
   let picked_checked = kept.picked is Some(p) && p.mine_checked
-  if kept.mine_check.length() == 0 && !picked_checked { return }
-  if !kept.mine_check.advance(db, [before], [after]) {
-    kept.mine_evicted = false
+  if kept.mine_vals.length() == 0 {
+    if picked_checked { kept.picked = None }
+    return
+  }
+  if !kept.mine_guard.advance(db, [before], [after]) {
+    kept.mine_vals.clear()
     if picked_checked { kept.picked = None }
     return
   }
@@ -127,7 +135,7 @@ pub fn RowsMemo::advance_filed_mine(
     if st == "" {
       self.clear_filed_mine()
     } else {
-      kept.mine_check.forget_prefix(st + "\u{01}")
+      kept.drop_mine_prefix(st + "\u{01}")
       if picked_checked { kept.picked = None }
     }
     return
@@ -138,21 +146,21 @@ pub fn RowsMemo::advance_filed_mine(
       if st == "" {
         self.clear_filed_mine()
       } else {
-        kept.mine_check.forget_prefix(st + "\u{01}")
+        kept.drop_mine_prefix(st + "\u{01}")
         if picked_checked { kept.picked = None }
       }
       return
     }
     let k = memo_key(st, id)
-    if kept.mine_check.entries.contains(k) {
-      kept.mine_check.remove(k)
+    if kept.mine_vals.contains(k) {
+      kept.mine_vals.remove(k)
       hit = true
     }
   }
-  if (hit || kept.mine_evicted) && picked_checked { kept.picked = None }
+  if hit && picked_checked { kept.picked = None }
 }
 
-/// Advance `mine_check` once across `[before] -> [after]` and drop every station in `stations`.
+/// Advance `mine_vals` once across `[before] -> [after]` and drop every station in `stations`.
 pub fn RowsMemo::advance_filed_mine_stations(
   self : RowsMemo,
   db : sql::Sql,
@@ -162,18 +170,38 @@ pub fn RowsMemo::advance_filed_mine_stations(
 ) -> Unit {
   let kept = self.filed
   let picked_checked = kept.picked is Some(p) && p.mine_checked
-  if kept.mine_check.length() == 0 && !picked_checked { return }
-  if !kept.mine_check.advance(db, [before], [after]) {
-    kept.mine_evicted = false
+  if kept.mine_vals.length() == 0 {
     if picked_checked { kept.picked = None }
     return
   }
+  if !kept.mine_guard.advance(db, [before], [after]) {
+    kept.mine_vals.clear()
+    if picked_checked { kept.picked = None }
+    return
+  }
+  let prefixes : Array[String] = []
   for st in stations {
     if st == "" {
       self.clear_filed_mine()
       return
     }
-    kept.mine_check.forget_prefix(st + "\u{01}")
+    prefixes.push(st + "\u{01}")
+  }
+  if prefixes.length() > 0 {
+    let kept_vals : Map[String, (Int64, Bool)] = Map::new()
+    for k in kept.mine_vals.keys() {
+      let mut drop = false
+      for p in prefixes {
+        if k.starts_with(p) { drop = true; break }
+      }
+      if !drop {
+        match kept.mine_vals.get(k) {
+          Some(v) => kept_vals.set(k, v)
+          None => ()
+        }
+      }
+    }
+    kept.mine_vals = kept_vals
   }
   if picked_checked { kept.picked = None }
 }
@@ -293,7 +321,7 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
   let plain = marks.pins.length() == 0 && over.none()
   let paging = personal_arc_paging(pg) + "|" + filed_stations_key(stations)
   // (one chosen by keys or `$.mine` looked up is let go of once `chat` moved, before any other choice looks again)
-  if kept.picked is Some(p) && ((p.named && !kept.named.is_current(db)) || (p.mine_checked && !kept.mine_check.is_current(db))) {
+  if kept.picked is Some(p) && ((p.named && !kept.named.is_current(db)) || (p.mine_checked && !kept.mine_guard.is_current(db))) {
     kept.picked = None
   }
   if plain && kept.asked is Some(a) && kept.picked is Some(p) && a.same(ask) && kept.paging == paging {
@@ -322,6 +350,24 @@ fn RowsMemo::filed_pick(self : RowsMemo, db : sql::Sql, ask : FiledAsk, pg : Gro
       continue
     }
     match choice.by.get(r.folder) { Some(at) => at.push(i); None => choice.by.set(r.folder, [i]) }
+  }
+  // Keep `mine_vals` naturally bounded to the current list (zero work on steady-state passes).
+  if kept.mine_vals.length() > ask.rows.length() {
+    let live_keys : Map[String, Bool] = Map::new()
+    for i in 0..<ask.rows.length() {
+      let r = ask.rows[i]
+      live_keys.set(memo_key(r.station, r.id), true)
+    }
+    let trimmed : Map[String, (Int64, Bool)] = Map::new()
+    for k in kept.mine_vals.keys() {
+      if live_keys.contains(k) {
+        match kept.mine_vals.get(k) {
+          Some(v) => trimmed.set(k, v)
+          None => ()
+        }
+      }
+    }
+    kept.mine_vals = trimmed
   }
   match choice.page(self, db, kept, by_state, ask, folders, pg, stations) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); _ => () }
   if self.gave_way() { return self.stopped() }
@@ -362,7 +408,7 @@ fn filed_stations_key(stations : Array[StationBrief]) -> String {
 
 /// Maps `memo_key(station, id) -> rowid` for filed rows whose `$.mine` JSON may need checking if a later folder
 /// fold turns them into stub candidates (`!whole && unread && mine && run == 0`), so `project_chats` can seed
-/// `mine_check` from already-parsed `chat.json` payloads with 0 extra SQL.
+/// `mine_vals` from already-parsed `chat.json` payloads with 0 extra SQL.
 fn filed_mine_cands(filed : Option[FiledAsk]) -> Map[String, Int64] {
   let out : Map[String, Int64] = Map::new()
   match filed {
@@ -585,7 +631,7 @@ fn FiledChoice::check_mine(
     let (rid, k) = qual[idx]
     if self.checked_mine.contains(rid) { continue }
     if can_cache {
-      match kept.mine_check.get(k) {
+      match kept.mine_vals.get(k) {
         Some((cached_rid, is_inh)) if cached_rid == rid => {
           self.checked_mine.set(rid, is_inh)
           continue
@@ -615,7 +661,7 @@ fn FiledChoice::check_mine(
     })
     if memo.gave_way() { return memo.stopped() }
     if qres is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-    let write_cache = can_cache && !memo.gave_way() && kept.mine_check.is_current(db)
+    let write_cache = can_cache && !memo.gave_way() && kept.mine_guard.is_current(db)
     for idx in 0..<misses.length() {
       if (idx & 63) == 0 && memo.stops() { return memo.stopped() }
       let (rid, k) = misses[idx]

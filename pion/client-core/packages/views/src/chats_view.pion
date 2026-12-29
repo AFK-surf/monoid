@@ -980,7 +980,7 @@ pub fn project_chats(
   list.clear_told()
   store::kept_for_language(db, lang)
   let mut need = read_rows
-  // Settle `mine_check` before reading `chat.json` payloads so rows already parsed for expanded folders seed the cache
+  // Settle `mine_vals` before reading `chat.json` payloads so rows already parsed for expanded folders seed the cache
   // (0 extra SQL when a folder is later folded), guarded by `is_current(db)` on write.
   let mine_cands = if read_rows.length() > 0 && trusted && pick is Some(_) && known_losses == db.soon_rollback_count() { filed_mine_cands(filed) } else { Map::new() }
   let mine_seed_ok = mine_cands.length() > 0 && memo.filed.settle_mine(db)
@@ -1093,7 +1093,7 @@ pub fn project_chats(
         parsed.remove(dk)
         if mine_seed_ok && held is None && fresh_rows.contains(dk) && by_source.contains(dk) && raw is base_codec::Json::Obj(_) {
           match mine_cands.get(dk) {
-            Some(rid) => if memo.filed.mine_check.is_current(db) {
+            Some(rid) => if memo.filed.mine_guard.is_current(db) {
               memo.filed.put_mine(dk, rid, !(base_codec::json_get(raw, "mine") is Some(base_codec::Json::Bool(true))))
             }
             None => ()
