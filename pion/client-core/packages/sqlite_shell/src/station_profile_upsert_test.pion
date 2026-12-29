@@ -20,12 +20,44 @@ fn spu_write(db : sql::Sql, ps : Array[base_codec::Json], prev : Option[Array[st
   }))
 }
 
+fn spu_is_slot_update(stmt : String) -> Bool {
+  stmt.starts_with("UPDATE station_profile ") ||
+  stmt == store::sql_station_profile_batch_set_json() ||
+  stmt == store::sql_station_profile_batch_set_pid_json()
+}
+
+fn spu_updates(sh : SqliteShell, start : Int) -> Array[String] {
+  let out : Array[String] = []
+  for i in start..<sh.ran.length() {
+    if spu_is_slot_update(sh.ran[i]) { out.push(sh.ran[i]) }
+  }
+  out
+}
+
 fn spu_check(sh : SqliteShell, start : Int, updates : Int, puts : Int) -> Unit {
   let writes = spm_asked(sh, start, "INSERT INTO station_profile ")
-  must(writes.length() == puts, "slot insert count")
-  for stmt in writes { must(stmt == store::sql_station_profile_put(), "guarded slot") }
-  must(spm_asked(sh, start, "UPDATE station_profile ").length() == updates, "changed slots only")
+  must(writes.length() == puts, "slot insert count: got " + writes.length().to_string() + ", want " + puts.to_string())
+  for stmt in writes {
+    must(stmt == store::sql_station_profile_put() || stmt == store::sql_station_profile_batch_put(), "guarded slot")
+  }
+  let upds = spu_updates(sh, start)
+  must(upds.length() == updates, "changed slots only: got " + upds.length().to_string() + ", want " + updates.to_string())
   must(spm_asked(sh, start, "INSERT OR REPLACE INTO station_profile ").length() == 0, "no replacement")
+}
+
+fn spu_check_pk_plan(db : sql::Sql, stmt : String, params : Array[base_codec::Json], label : String) -> Unit {
+  let mut materialized = false
+  let mut searched = false
+  for row in ur_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params~)) {
+    let detail = sql::col_text(row, 3)
+    must(!detail.contains("SCAN station_profile"), label + " must not scan station_profile: " + detail)
+    if detail.contains("MATERIALIZE u") { materialized = true }
+    if detail.contains("SEARCH station_profile USING PRIMARY KEY (address=? AND ord=?)") {
+      searched = true
+    }
+  }
+  must(materialized, label + " must materialize u")
+  must(searched, label + " must search station_profile by primary key (address=? AND ord=?)")
 }
 
 test "station profile reconnect keeps equal slots and shrinks only the tail" {
@@ -35,7 +67,9 @@ test "station profile reconnect keeps equal slots and shrinks only the tail" {
   for i in ps.length()..<80 { ps.push(base_codec::json_obj([("id", ur_s(i.to_string()))])) }
   let start = sh.ran.length()
   must(spu_write(db, ps) == 81, "primary and all slots")
-  spu_check(sh, start, 0, 80)
+  spu_check(sh, start, 0, 1)
+  must(spm_asked(sh, start, "INSERT INTO station_profile ")[0] == store::sql_station_profile_batch_put(), "initial 80 slots batched")
+  must(ur_count(db, "SELECT count(*) FROM station_profile WHERE typeof(ord)='integer'") == 80, "all ords are integers")
   must(ur_count(db, "SELECT count(*) FROM station_profile WHERE pid IS (CASE WHEN json_valid(json) THEN CASE WHEN json_type(json)='object' THEN CASE WHEN json_type(json,'$.id')='text' THEN json_extract(json,'$.id') END END END)") == 80, "ids as extracted by SQLite")
   spm_run(db, "INSERT INTO profile_row(address,key,rows) VALUES('ws/a','kept','[]')", [])
   ur_ok(db.exec("CREATE TEMP TABLE slot_ops(op TEXT)"))
@@ -45,7 +79,8 @@ test "station profile reconnect keeps equal slots and shrinks only the tail" {
   let before = ur_total(db)
   let replay = sh.ran.length()
   must(spu_write(db, ps) == 0 && ur_total(db) == before, "reconnect writes nothing")
-  spu_check(sh, replay, 0, 80)
+  spu_check(sh, replay, 0, 1)
+  must(spm_asked(sh, replay, "INSERT INTO station_profile ")[0] == store::sql_station_profile_batch_put(), "replay 80 slots batched")
   must(ur_count(db, "SELECT count(*) FROM slot_ops") == 0 && ur_count(db, "SELECT count(*) FROM profile_row WHERE key='kept'") == 1, "silent triggers keep profile rows")
   let short : Array[base_codec::Json] = []
   for i in 0..<75 { short.push(if i == 0 || i == 63 || i == 64 { ur_s("changed") } else { ps[i] }) }
@@ -72,17 +107,21 @@ test "station profile updates known slots and guards additions" {
   let single = sh.ran.length()
   must(spu_write(db, ps, prev=Some(old)) == 1, "single quota")
   spu_check(sh, single, 1, 0)
+  must(spu_updates(sh, single)[0] == "UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?", "single-row fast path")
   let shifted = [base_codec::json_obj([("id", ur_s("first"))])]
   for p in ps { shifted.push(p) }
   let start = sh.ran.length()
   must(spu_write(db, shifted, prev=Some(spu_items(ps))) == 82, "marker and 81 slots")
-  spu_check(sh, start, 80, 1)
+  spu_check(sh, start, 1, 1)
+  must(spu_updates(sh, start)[0] == store::sql_station_profile_batch_set_pid_json(), "80 shifted slots in one diff_pid batch")
+  must(spm_asked(sh, start, "INSERT INTO station_profile ")[0] == store::sql_station_profile_put(), "1 appended slot uses single-row put")
   must(ur_count(db, "SELECT count(*) FROM station_profile WHERE ord>0 AND pid=CAST(ord-1 AS TEXT)") == 80, "all shifted")
   let prior = spu_items(shifted)
   shifted.push(base_codec::json_obj([("id", ur_s("last"))]))
   let append = sh.ran.length()
   must(spu_write(db, shifted, prev=Some(prior)) == 2, "marker and new slot")
   spu_check(sh, append, 0, 1)
+  must(spm_asked(sh, append, "INSERT INTO station_profile ")[0] == store::sql_station_profile_put(), "single append uses single-row put")
   sh.dispose()
 }
 
@@ -97,9 +136,8 @@ test "kept profile version written again changes nothing" {
 
 // WITHOUT ROWID uses IdxInsert for the table itself. Check the cursor opened on the partial index
 // in the main program, before trigger subprograms reuse its cursor numbers.
-fn spu_index_ops(db : sql::Sql, stmt : String, moved : Bool) -> Unit {
+fn spu_index_ops(db : sql::Sql, stmt : String, params : Array[base_codec::Json], moved : Bool) -> Unit {
   let root = ur_count(db, "SELECT rootpage FROM sqlite_master WHERE name='station_profile_pid'")
-  let params = if moved { [ur_s("p2"), ur_s("{}"), ur_s("ws/a"), base_codec::json_int(0)] } else { [ur_s("{}"), ur_s("ws/a"), base_codec::json_int(0)] }
   let mut started = false
   let mut cursor = -1
   let mut deleted = false
@@ -133,15 +171,109 @@ test "station profile updates touch the partial index only when the optional id 
   let _ = spu_write(db, old)
   let start = sh.ran.length()
   must(spu_write(db, next, prev=Some(spu_items(old)), skip=true) == 6, "six changed slots")
-  let updates = spm_asked(sh, start, "UPDATE station_profile ")
-  must(updates.length() == 6, "six updates")
-  for i in 0..<6 {
-    let cols = if i < 3 { "json = ?" } else { "pid = ?, json = ?" }
-    must(updates[i] == "UPDATE station_profile SET " + cols + " WHERE address = ? AND ord = ?", "slot " + i.to_string())
-  }
-  spu_index_ops(db, updates[0], false)
-  spu_index_ops(db, updates[3], true)
+  let updates = spu_updates(sh, start)
+  must(updates.length() == 2, "two bucketed batch updates")
+  must(updates[0] == store::sql_station_profile_batch_set_json(), "same_pid batch SQL")
+  must(updates[1] == store::sql_station_profile_batch_set_pid_json(), "diff_pid batch SQL")
+  let same_params = [ur_s("[[0,\"{\\\"id\\\":\\\"p1\\\",\\\"quota\\\":9}\"],[1,\"{\\\"id\\\":\\\"\\\",\\\"quota\\\":9}\"]]"), ur_s("ws/a")]
+  let diff_params = [ur_s("[[3,\"p2\",\"{\\\"id\\\":\\\"p2\\\",\\\"quota\\\":9}\"],[4,null,\"{\\\"id\\\":null,\\\"quota\\\":9}\"]]"), ur_s("ws/a")]
+  spu_check_pk_plan(db, updates[0], same_params, "batch same_pid")
+  spu_check_pk_plan(db, updates[1], diff_params, "batch diff_pid")
+  spu_index_ops(db, updates[0], same_params, false)
+  spu_index_ops(db, updates[1], diff_params, true)
+  spu_index_ops(db, "UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?", [ur_s("{}"), ur_s("ws/a"), base_codec::json_int(0)], false)
+  spu_index_ops(db, "UPDATE station_profile SET pid = ?, json = ? WHERE address = ? AND ord = ?", [ur_s("p2"), ur_s("{}"), ur_s("ws/a"), base_codec::json_int(0)], true)
   must(ur_count(db, "SELECT count(*) FROM station_profile WHERE pid IS json_extract(json,'$.id') AND json_extract(json,'$.quota')=9") == 6, "slot ids and contents")
   must(spm_rows(db, "SELECT ord,pid FROM station_profile INDEXED BY station_profile_pid WHERE address='ws/a' AND pid IS NOT NULL ORDER BY ord") == "[[0,\"p1\"],[1,\"\"],[3,\"p2\"],[5,\"p1\"]]", "partial index entries")
+  sh.dispose()
+}
+
+test "station profile batch writes preserve boundary values, mixed buckets, 51+ updates, and chunking" {
+  let sh = SqliteShell::new(effect::Runtime::new())
+  let db = spm_open(sh, "profile-batch-edges")
+  let edge_values = [
+    base_codec::json_null(),
+    ur_s("scalar"),
+    ur_s("quote \" slash \\ line \n tab \t single ' unicode é"),
+    base_codec::json_arr([]),
+    base_codec::json_obj([]),
+    base_codec::json_obj([("id", base_codec::json_null()), ("note", ur_s("null-id"))]),
+    base_codec::json_obj([("id", ur_s("")), ("note", ur_s("empty-id"))]),
+    base_codec::json_obj([("id", ur_s("p1")), ("note", ur_s("a\"b\\c\né"))]),
+  ]
+  let n_edges = edge_values.length()
+  let ps : Array[base_codec::Json] = []
+  for v in edge_values { ps.push(v) }
+  for i in n_edges..<60 { ps.push(base_codec::json_obj([("id", ur_s("p-" + i.to_string())), ("v", base_codec::json_int(0))])) }
+  let start_init = sh.ran.length()
+  must(spu_write(db, ps) == 61, "init primary + 60 slots")
+  spu_check(sh, start_init, 0, 1)
+  let stored = ur_ok(db.all("SELECT ord, typeof(ord), pid, json FROM station_profile WHERE address='ws/a' ORDER BY ord"))
+  must(stored.length() == 60, "60 rows stored")
+  for i in 0..<n_edges {
+    must(sql::col_text(stored[i], 1) == "integer", "edge ord integer")
+    must(sql::col_text(stored[i], 3) == base_codec::json_stringify(edge_values[i]), "edge json lossless slot " + i.to_string())
+  }
+  must(sql::col_opt_text(stored[5], 2).is_none(), "edge NULL pid")
+  must(sql::col_opt_text(stored[6], 2) == Some(""), "edge empty pid")
+  must(sql::col_opt_text(stored[7], 2) == Some("p1"), "edge text pid")
+
+  // 51+ same_pid updates in one batch statement.
+  let old51 = spu_items(ps)
+  for i in 8..<60 {
+    ps[i] = base_codec::json_obj([("id", ur_s("p-" + i.to_string())), ("v", base_codec::json_int(1))])
+  }
+  let start51 = sh.ran.length()
+  must(spu_write(db, ps, prev=Some(old51), skip=true) == 52, "52 same_pid changes")
+  spu_check(sh, start51, 1, 0)
+  must(spu_updates(sh, start51)[0] == store::sql_station_profile_batch_set_json(), "52 same_pid batched")
+
+  // Mixed same_pid (2) + diff_pid (2) + puts (2) + tail delete (on shorter array separately).
+  let old_mix = spu_items(ps)
+  ps[8] = base_codec::json_obj([("id", ur_s("p-8")), ("v", base_codec::json_int(2))])
+  ps[9] = base_codec::json_obj([("id", ur_s("p-9")), ("v", base_codec::json_int(2))])
+  ps[10] = base_codec::json_obj([("id", ur_s("new-10")), ("v", base_codec::json_int(2))])
+  ps[11] = base_codec::json_obj([("id", base_codec::json_null()), ("v", base_codec::json_int(2))])
+  ps.push(base_codec::json_obj([("id", ur_s("appended-60"))]))
+  ps.push(base_codec::json_obj([("id", ur_s(""))]))
+  let start_mix = sh.ran.length()
+  must(spu_write(db, ps, prev=Some(old_mix)) == 7, "marker + 2 same_pid + 2 diff_pid + 2 puts")
+  spu_check(sh, start_mix, 2, 1)
+  let mix_upds = spu_updates(sh, start_mix)
+  must(mix_upds[0] == store::sql_station_profile_batch_set_json() && mix_upds[1] == store::sql_station_profile_batch_set_pid_json(), "mixed update buckets")
+  must(spm_asked(sh, start_mix, "INSERT INTO station_profile ")[0] == store::sql_station_profile_batch_put(), "mixed puts bucket")
+
+  // Mixed same_pid (2) + diff_pid (2) + tail delete (4).
+  let old_trim = spu_items(ps)
+  let trimmed : Array[base_codec::Json] = []
+  for i in 0..<58 { trimmed.push(ps[i]) }
+  trimmed[12] = base_codec::json_obj([("id", ur_s("p-12")), ("v", base_codec::json_int(3))])
+  trimmed[13] = base_codec::json_obj([("id", ur_s("p-13")), ("v", base_codec::json_int(3))])
+  trimmed[14] = base_codec::json_obj([("id", ur_s("new-14")), ("v", base_codec::json_int(3))])
+  trimmed[15] = base_codec::json_obj([("id", ur_s("")), ("v", base_codec::json_int(3))])
+  let start_trim = sh.ran.length()
+  must(spu_write(db, trimmed, prev=Some(old_trim)) == 9, "marker + 4 deletes + 2 same_pid + 2 diff_pid")
+  spu_check(sh, start_trim, 2, 0)
+  must(spm_asked(sh, start_trim, "DELETE FROM station_profile ").length() == 1, "one tail delete")
+  must(ur_count(db, "SELECT count(*) FROM station_profile WHERE address='ws/a'") == 58, "trimmed count")
+
+  // Chunking beyond sql::chunk_most() (205 rows -> 2 batches).
+  let big_n = sql::chunk_most() + 5
+  let big : Array[base_codec::Json] = []
+  for i in 0..<big_n { big.push(base_codec::json_obj([("id", ur_s("b-" + i.to_string())), ("v", base_codec::json_int(0))])) }
+  let start_big_put = sh.ran.length()
+  must(spu_write(db, big) == big_n + 1, "big init primary + all slots")
+  spu_check(sh, start_big_put, 0, 2)
+  let old_big = spu_items(big)
+  for i in 0..<big_n { big[i] = base_codec::json_obj([("id", ur_s("b-" + i.to_string())), ("v", base_codec::json_int(1))]) }
+  let start_big_same = sh.ran.length()
+  must(spu_write(db, big, prev=Some(old_big), skip=true) == big_n, "big same_pid changes")
+  spu_check(sh, start_big_same, 2, 0)
+  let old_big_diff = spu_items(big)
+  for i in 0..<big_n { big[i] = base_codec::json_obj([("id", ur_s("d-" + i.to_string())), ("v", base_codec::json_int(2))]) }
+  let start_big_diff = sh.ran.length()
+  must(spu_write(db, big, prev=Some(old_big_diff), skip=true) == big_n, "big diff_pid changes")
+  spu_check(sh, start_big_diff, 2, 0)
+  must(ur_count(db, "SELECT count(*) FROM station_profile WHERE address='ws/a' AND pid LIKE 'd-%'") == big_n, "all chunked diff_pid rows stored")
   sh.dispose()
 }

@@ -83,7 +83,8 @@ fn ocs_profile_deletes(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
 }
 
 fn ocs_profile_puts(sh : sqlite_shell::SqliteShell, from : Int) -> Int {
-  pcs_asked(sh, from, sh.ran.length(), store::sql_station_profile_put())
+  pcs_asked(sh, from, sh.ran.length(), store::sql_station_profile_put()) +
+  pcs_asked(sh, from, sh.ran.length(), store::sql_station_profile_batch_put())
 }
 
 fn ocs_overview_json(db : sql::Sql) -> String {
@@ -123,7 +124,7 @@ test "overview cold split: Scenario A cold start + overview-patch updates only 2
 
   ocs_must(ocs_station_writes(sh, at) == 0, "Scenario A: 0 station writes, got " + ocs_station_writes(sh, at).to_string())
   ocs_must(ocs_profile_deletes(sh, at) == 0, "Scenario A: 0 station_profile deletes")
-  ocs_must(ocs_profile_updates(sh, at) == 2, "Scenario A: 2 station_profile updates, got " + ocs_profile_updates(sh, at).to_string())
+  ocs_must(ocs_profile_updates(sh, at) == 1, "Scenario A: 1 batched station_profile update, got " + ocs_profile_updates(sh, at).to_string())
   ocs_must(ocs_profile_puts(sh, at) == 0, "Scenario A: 0 STATION_PROFILE_PUT")
   ocs_must(cold.events.rd.profiles_split_proven && cold.events.rd.kept_json.is_some(), "Scenario A: proof and kept_json seeded")
 
@@ -156,7 +157,7 @@ test "overview cold split: Scenario B cold start + whole SSE overview (B1 zero d
   let at2 = sh.ran.length()
   owf_whole(cold2, b2_fields)
   ocs_must(ocs_station_writes(sh, at2) == 0, "B2: 0 station writes")
-  ocs_must(ocs_profile_updates(sh, at2) == 2 && ocs_profile_deletes(sh, at2) == 0 && ocs_profile_puts(sh, at2) == 0, "B2: exactly 2 profile updates")
+  ocs_must(ocs_profile_updates(sh, at2) == 1 && ocs_profile_deletes(sh, at2) == 0 && ocs_profile_puts(sh, at2) == 0, "B2: 1 batched profile update")
   let held_b2 = cold2.events.rd.held.of(cold2.db.id, OR_ST)
   ocs_must(held_b2.length() > 0, "B2: changed reading held in rd.held")
   ocs_must(oph_text(Some(or_shown(cold2, "machine"))) == "{\"cpu\":4,\"memory\":12}", "B2: shown machine reflects held reading")
@@ -229,7 +230,7 @@ test "overview cold split: Scenario C GET /overview with overview_tag pure profi
     cold_c3.events.write_overview(b, c3_val, [], overview_tag=Some(("\"etag-c3\"", "scope-c")))
   }))
   ocs_must(ocs_station_writes(sh, at3) == 1, "C3: the row written on profiles length 40->41")
-  ocs_must(ocs_profile_updates(sh, at3) == 0 && ocs_profile_puts(sh, at3) <= 41, "C3: no slot written again")
+  ocs_must(ocs_profile_updates(sh, at3) == 0 && ocs_profile_puts(sh, at3) <= 1, "C3: at most 1 batched slot write")
   ocs_must(cold_c3.events.read_sync_tag("overview").is_none(), "C3: no sync_tag beside a row that does not say all of it")
   ocs_must(oph_row(cold_c3).contains("\"profiles\":41") && pcs_int(cold_c3, "SELECT count(*) FROM station_profile WHERE address='ws/a'") == 41, "C3: count=41")
   let c3_row = ps_c3.copy()
@@ -297,7 +298,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   let at2 = sh.ran.length()
   owf_event(c2_cold, "overview-patch", ocs_profiles_patch([ps2[0]]))
   ocs_must(ocs_station_writes(sh, at2) == 1, "adv(2): fail-closed full write on pid tamper")
-  ocs_must(ocs_profile_puts(sh, at2) == 4, "adv(2): repairs all slots via STATION_PROFILE_PUT")
+  ocs_must(ocs_profile_puts(sh, at2) == 1, "adv(2): repairs all slots via one batched put")
   let repaired_pid = match c2_cold.db.all("SELECT pid FROM station_profile WHERE address='ws/a' AND ord=1") {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_opt_text(rs[0], 0)
     _ => None
@@ -330,7 +331,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   ps4[1] = ocs_slot_profile(1, 33, "ok")
   let at4 = sh.ran.length()
   owf_event(c4_cold, "overview-patch", ocs_profiles_patch([ps4[1]]))
-  ocs_must(ocs_station_writes(sh, at4) == 1 && ocs_profile_puts(sh, at4) == 3, "adv(4a): non-canonical slot JSON fails closed")
+  ocs_must(ocs_station_writes(sh, at4) == 1 && ocs_profile_puts(sh, at4) == 1, "adv(4a): non-canonical slot JSON fails closed")
 
   // (4b) station.json itself has whitespace after '{' (flip made 2 -> -2 so station_profile survives and split_proven stays true).
   let c4b = or_core(rt, sh, "ocs-adv-4b")
@@ -354,7 +355,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   ps4b[1] = ocs_slot_profile(1, 41, "ok")
   let at4b = sh.ran.length()
   owf_event(c4b_cold, "overview-patch", ocs_profiles_patch([ps4b[1]]))
-  ocs_must(ocs_station_writes(sh, at4b) == 1 && ocs_profile_puts(sh, at4b) == 3, "adv(4b): whitespace station.json fails closed to full write")
+  ocs_must(ocs_station_writes(sh, at4b) == 1 && ocs_profile_puts(sh, at4b) == 1, "adv(4b): whitespace station.json fails closed to full write")
 
   // (4c) station.json itself has an escaped key (`\u0070rofiles` or `\u006eame`) -> ots_seed_split_kept returns None, fail-closed.
   let c4c = or_core(rt, sh, "ocs-adv-4c")
@@ -378,7 +379,7 @@ test "overview cold split: 6-item fail-closed adversarial matrix" {
   ps4c[2] = ocs_slot_profile(2, 47, "ok")
   let at4c = sh.ran.length()
   owf_event(c4c_cold, "overview-patch", ocs_profiles_patch([ps4c[2]]))
-  ocs_must(ocs_station_writes(sh, at4c) == 1 && ocs_profile_puts(sh, at4c) == 3, "adv(4c): escaped key station.json fails closed to full write")
+  ocs_must(ocs_station_writes(sh, at4c) == 1 && ocs_profile_puts(sh, at4c) == 1, "adv(4c): escaped key station.json fails closed to full write")
   let c4d = or_core(rt, sh, "ocs-adv-4d")
   let ps4d = ocs_profiles(3)
   owf_whole(c4d, ocs_fields(ps4d, "non-canon-esc-p", 1, 10))
@@ -601,7 +602,7 @@ test "overview cold split bench: 40 profiles + 12KB overview, 2/40 and 4/40 chan
       " steps_reduction=" + steps_pct.to_string() + "%",
     )
     ocs_must(b_st == 1 && o_st == 0, "bench " + changed.to_string() + "/40: station writes 1->0")
-    ocs_must(b_sp == 41 && o_sp == changed, "bench " + changed.to_string() + "/40: profile writes 41->" + changed.to_string() + " (got " + b_sp.to_string() + "->" + o_sp.to_string() + ")")
+    ocs_must(b_sp == 2 && o_sp == 1, "bench " + changed.to_string() + "/40: profile writes 2->1 (got " + b_sp.to_string() + "->" + o_sp.to_string() + ")")
     ocs_must(pct >= 50L, "bench " + changed.to_string() + "/40: WAL dirty bytes reduction >= 50%, got " + pct.to_string() + "% (b_wal=" + b_wal.to_string() + " o_wal=" + o_wal.to_string() + ")")
   }
   sh.dispose()
