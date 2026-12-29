@@ -6,6 +6,10 @@
    x86_64-w64-mingw32-gcc -std=c11 -O1 -I<pion>/std/proc/csrc -I<pion>/std/ioerr/csrc -o tree_win_test.exe tree_win_test.c -lws2_32 -ladvapi32 */
 #define HOST_STANDALONE_TEST
 #include "sock_fin.c"
+/* Stand-in for runtime/pion_rt.c's Windows spawn lock, required by std/proc/csrc/proc_win.c. */
+static SRWLOCK g_test_spawn_lock = SRWLOCK_INIT;
+void pion_win_spawn_lock(void) { AcquireSRWLockExclusive(&g_test_spawn_lock); }
+void pion_win_spawn_unlock(void) { ReleaseSRWLockExclusive(&g_test_spawn_lock); }
 #include "proc_win.c"
 
 static int64_t child;
