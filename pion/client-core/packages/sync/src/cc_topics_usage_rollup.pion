@@ -35,6 +35,8 @@ fn ClientCore::station_usage_rollup_from_batch(
   batch_rollups : Map[String, String],
   has_local_usage : Map[String, Bool],
   pending_out : Array[String],
+  preloaded : Option[Map[String, Option[store::StationDocRow]]] = None,
+  parsed_rollups : Option[Map[String, base_codec::Json]] = None,
 ) -> UsageDocCached {
   match mem_hits.get(st) {
     Some(hit) => return hit
@@ -54,7 +56,10 @@ fn ClientCore::station_usage_rollup_from_batch(
           _ => ()
         }
       }
-      let doc = cctu_parse_or_null(raw)
+      let doc = match parsed_rollups {
+        Some(m) => match m.get(st) { Some(d) => d; None => cctu_parse_or_null(raw) }
+        None => cctu_parse_or_null(raw)
+      }
       if present::is_usage_rollup(doc) {
         self.usage_memo.next_rev += 1L
         let entry = UsageDocCached::{ raw_json: if can_trust_gen { None } else { Some(raw) }, raw_doc: doc, read: present::UsageRead::Said(doc), index: None, rev: self.usage_memo.next_rev }
@@ -78,12 +83,12 @@ fn ClientCore::station_usage_rollup_from_batch(
       }
       // Existing row is corrupt or does not cover `today` (e.g. clock rollback):
       // serve the 60d source doc immediately so the current frame never blocks in `waiting`.
-      return self.station_usage_doc_cached(st, can_trust_gen)
+      return self.station_usage_doc_cached(st, can_trust_gen, preloaded=preloaded)
     }
     None => ()
   }
   if !self.can_backfill_usage_rollup(rkey) || self.usage_memo.is_rollup_fallback(st, offset, today) {
-    return self.station_usage_doc_cached(st, can_trust_gen)
+    return self.station_usage_doc_cached(st, can_trust_gen, preloaded=preloaded)
   }
   if has_local_usage.contains(st) {
     pending_out.push(st)

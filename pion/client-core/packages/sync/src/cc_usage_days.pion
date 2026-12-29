@@ -7,8 +7,89 @@ import "present"
 import "sql"
 import "store"
 
-fn ClientCore::daily_control(self : ClientCore, st : String) -> Option[base_codec::Json] {
-  match store::get_station_doc(self.db, st, kind="usage_index") {
+fn station_doc_or_db(
+  db : sql::Sql,
+  st : String,
+  kind : String,
+  preloaded : Option[Map[String, Option[store::StationDocRow]]],
+) -> sql::SqlResult[Option[store::StationDocRow]] {
+  match preloaded {
+    Some(m) => match m.get(store::station_doc_key(st, kind)) {
+      Some(row_opt) => return sql::SqlResult::Ok(row_opt)
+      None => ()
+    }
+    None => ()
+  }
+  store::get_station_doc(db, st, kind=kind)
+}
+
+fn ClientCore::preload_usage_station_docs(
+  self : ClientCore,
+  addrs : Array[String],
+  can_trust_gen : Bool,
+) -> Option[Map[String, Option[store::StationDocRow]]] {
+  let need : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for st in addrs {
+    if seen.contains(st) || (can_trust_gen && self.usage_memo.get_doc(st).is_some()) { continue }
+    seen.set(st, true)
+    need.push(st)
+  }
+  if need.length() == 0 { return None }
+  let pairs : Array[(String, String)] = []
+  for st in need {
+    pairs.push((st, "usage_index"))
+    pairs.push((st, "usage"))
+  }
+  let rows = match store::get_station_docs_many(self.db, pairs) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(_) => return None
+  }
+  let out : Map[String, Option[store::StationDocRow]] = Map::new()
+  for p in pairs {
+    let k = store::station_doc_key(p.0, p.1)
+    out.set(k, rows.get(k))
+  }
+  let head_pairs : Array[(String, String)] = []
+  let seen_heads : Map[String, Bool] = Map::new()
+  for st in need {
+    match rows.get(store::station_doc_key(st, "usage_index")) {
+      Some(row) => {
+        let index = cctu_parse_or_null(row.json)
+        if j_str(index, "scope").length() == 64 && present::cj_at(index, "blocks") is base_codec::Json::Arr(_) {
+          let prev = present::cj_at(index, "previous")
+          for head in [j_str(index, "head"), if present::cj_is_obj(prev) { j_str(prev, "head") } else { "" }] {
+            let k = store::station_doc_key(st, head)
+            if head.length() > 0 && !out.contains(k) && !seen_heads.contains(k) {
+              seen_heads.set(k, true)
+              head_pairs.push((st, head))
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if head_pairs.length() > 0 {
+    match store::get_station_docs_many(self.db, head_pairs) {
+      sql::SqlResult::Ok(heads) => {
+        for p in head_pairs {
+          let k = store::station_doc_key(p.0, p.1)
+          out.set(k, heads.get(k))
+        }
+      }
+      sql::SqlResult::Err(_) => ()
+    }
+  }
+  Some(out)
+}
+
+fn ClientCore::daily_control(
+  self : ClientCore,
+  st : String,
+  preloaded : Option[Map[String, Option[store::StationDocRow]]] = None,
+) -> Option[base_codec::Json] {
+  match station_doc_or_db(self.db, st, "usage_index", preloaded) {
     sql::SqlResult::Ok(None) => Some(base_codec::Json::Null)
     sql::SqlResult::Ok(Some(row)) => {
       let index = cctu_parse_or_null(row.json)
@@ -59,11 +140,17 @@ fn daily_details_pending() -> base_codec::Json {
   base_codec::json_obj([("detailsPreparing", base_codec::json_bool(true))])
 }
 
-fn ClientCore::daily_details(self : ClientCore, st : String, index : base_codec::Json, offline : Bool) -> Option[base_codec::Json] {
+fn ClientCore::daily_details(
+  self : ClientCore,
+  st : String,
+  index : base_codec::Json,
+  offline : Bool,
+  preloaded : Option[Map[String, Option[store::StationDocRow]]] = None,
+) -> Option[base_codec::Json] {
   if !present::cj_is_obj(index) { return None }
   let snap = if j_bool(index, "complete") { index } else if offline { present::cj_at(index, "previous") } else { return Some(daily_details_pending()) }
   if !present::cj_is_obj(snap) { return None }
-  let head = match store::get_station_doc(self.db, st, kind=j_str(snap, "head")) {
+  let head = match station_doc_or_db(self.db, st, j_str(snap, "head"), preloaded) {
     sql::SqlResult::Ok(Some(row)) => cctu_parse_or_null(row.json)
     _ => return Some(daily_details_pending())
   }
