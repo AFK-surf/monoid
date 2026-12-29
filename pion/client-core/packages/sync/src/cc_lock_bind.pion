@@ -270,19 +270,12 @@ fn has_unlisted_app_device(st : lock::LockState, sub : String, on : Map[String, 
 
 fn ClientCore::lock_bind_folded(
   self : ClientCore,
-  ws : String,
+  entries : Array[form::Json],
   sub : String,
   base : String,
   signer : String,
   want_bound : Bool,
-) -> Option[(String, Array[form::Json], String, lock::LockState, Double)] {
-  let (_, head, entries, _) = match self.held_lock_of(ws) {
-    Some(h) => h
-    None => return None
-  }
-  if head.length() == 0 || entries.length() == 0 {
-    return None
-  }
+) -> Option[(String, lock::LockState, Double)] {
   let root = match self.personal_root() {
     Some(r) => r
     None => return None
@@ -301,7 +294,7 @@ fn ClientCore::lock_bind_folded(
   if !is_live_ws_signer(f, base, sub, signer, now) {
     return None
   }
-  Some((head, entries, root, f, now))
+  Some((root, f, now))
 }
 
 fn ClientCore::lock_bind_entry(
@@ -316,6 +309,13 @@ fn ClientCore::lock_bind_entry(
   if sub.length() == 0 || self.is_bound_busy(sub) {
     return None
   }
+  let (_, head, entries, _) = match self.held_lock_of(ws) {
+    Some(h) => h
+    None => return None
+  }
+  if head.length() == 0 || entries.length() == 0 {
+    return None
+  }
   let signer = match self.lock_effective_sign_key_for_ws(ws) {
     Some(s) => s
     None => return None
@@ -324,8 +324,8 @@ fn ClientCore::lock_bind_entry(
   if base.length() == 0 {
     return None
   }
-  match self.lock_bind_folded(ws, sub, base, signer, want_bound) {
-    Some((head, entries, root, f, now)) => Some((sub, base, signer, head, entries, root, f, now))
+  match self.lock_bind_folded(entries, sub, base, signer, want_bound) {
+    Some((root, f, now)) => Some((sub, base, signer, head, entries, root, f, now))
     None => None
   }
 }
@@ -539,7 +539,14 @@ fn ClientCore::keep_to_person_after_refresh(
   key : String,
   epoch : Int64,
 ) -> Unit {
-  let (_, entries, root, f, now) = match self.lock_bind_folded(ws, sub, base, signer, true) {
+  let (_, head, entries, _) = match self.held_lock_of(ws) {
+    Some(h) => h
+    None => return
+  }
+  if head.length() == 0 || entries.length() == 0 {
+    return
+  }
+  let (root, f, now) = match self.lock_bind_folded(entries, sub, base, signer, true) {
     Some(v) => v
     None => return
   }
