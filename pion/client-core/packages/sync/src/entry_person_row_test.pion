@@ -467,3 +467,46 @@ test "entry.person defers under WAL backpressure and resumes once drained" {
   sql::register_native_driver(None)
   for end in ["", "-wal", "-shm"] { let _ = unsafe { w198_unlink((path + end).as_cstr()) } }
 }
+
+test "entry.person, room.keep, and md.copy yield during foreground active window and resume on quiet or hidden" {
+  let cases = [
+    ("entry.person", MaintJob::EntryPerson),
+    ("room.keep", MaintJob::Keep),
+    ("md.copy", MaintJob::MdCopy),
+  ]
+  for c in cases {
+    let rt = effect::Runtime::new()
+    let sh = sqlite_shell::SqliteShell::new(rt)
+    let core = mt_core(rt, sh)
+    core.maint.pending = []
+    core.maint.begun = true
+    core.maint_add(maint_task(c.0, c.1))
+    let since = rt.now()
+    let fg = maint_quiet_of(since, false, false)
+    let wait_start = core.maint_turn(since, Some(fg), true)
+    ep_must(wait_start == Some(store::MAINT_IDLE_MS) && core.maint_last_step_name() == "", c.0 + " yields at foreground start")
+    let wait_mid = core.maint_turn(since + 713L, Some(fg), true)
+    ep_must(wait_mid == Some(store::MAINT_IDLE_MS - 713L) && core.maint_last_step_name() == "", c.0 + " yields mid foreground window")
+    let wait_edge = core.maint_turn(since + store::MAINT_IDLE_MS - 1L, Some(fg), true)
+    ep_must(wait_edge == Some(1L) && core.maint_last_step_name() == "", c.0 + " yields 1ms before idle")
+    // Non-bulk work still runs while bulk job waits for foreground quiet.
+    core.maint_add(maint_task("usage.rollup", MaintJob::UsageRollup))
+    let _ = core.maint_turn(since + 1000L, Some(fg), true)
+    ep_must(core.maint_last_step_name() == "usage.rollup", "usage.rollup runs while " + c.0 + " yields")
+    // Once foreground quiet expires, the job runs.
+    let _ = core.maint_turn(since + store::MAINT_IDLE_MS, Some(fg), true)
+    ep_must(core.maint_last_step_name() == c.0, c.0 + " runs once foreground quiet expires")
+    sh.dispose()
+  }
+  // Hidden app runs entry.person immediately without waiting for MAINT_IDLE_MS.
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = mt_core(rt, sh)
+  core.maint.pending = []
+  core.maint.begun = true
+  core.maint_add(maint_task("entry.person", MaintJob::EntryPerson))
+  let now = rt.now()
+  let _ = core.maint_turn(now, Some(maint_quiet_of(now, true, false)), true)
+  ep_must(core.maint_last_step_name() == "entry.person", "entry.person runs immediately when hidden")
+  sh.dispose()
+}

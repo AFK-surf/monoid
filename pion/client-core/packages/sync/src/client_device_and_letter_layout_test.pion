@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "effect"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -220,6 +221,57 @@ test "letter.layout: More(true) refreshes cached flag to LetterLayout(true) when
   let _ = core.maint_turn(now + store::MAINT_IDLE_HIDDEN_MS + 100000L, hidden_ok, false)
   cdd_must(!db.tasks_later.contains("letter.layout") && !ll_has_obj(db, "index", "letter_n"), "letter_n dropped once hidden idle")
   ll_same(db, model, "rows intact after refresh path")
+  db.close()
+  sh.dispose()
+}
+
+test "letter.layout: query error on letter_layout_only_index_drop fails closed until hidden idle" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  sh.seed_empty_account("llc-err")
+  let seed = css_real_db(sh, "llc-err")
+  let model : Map[String, String] = Map::new()
+  for i in 1..<5 { ll_put(seed, model, "ws/a", 1, i, 120, "e" + i.to_string()) }
+  mt_exec(seed, LL_OLD_INDEX)
+  seed.close()
+
+  let fail_master : Array[Bool] = [false]
+  let fired : Array[Int] = [0]
+  let proxy_sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_master[0] && op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if q.contains("sqlite_master") && q.contains("letter_n") => {
+            fired[0] += 1
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected sqlite_master failure" })
+          }
+          _ => ()
+        }
+      }
+      sh.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match store::open_account_db(proxy_sh, "llc-err") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("client_device_and_letter_layout_test: open: " + e.message)
+  }
+  let core = ClientCore::new("ws", "ws/a", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  fail_master[0] = true
+  cdd_must(store::letter_layout_only_index_drop(db), "query error fails closed to true")
+  core.maint_open()
+  fail_master[0] = false
+  cdd_must(fired[0] >= 2, "injected error fired during probe and maint_open")
+  core.maint_only("letter.layout")
+  core.maint_begin()
+  let now = rt.now()
+  cdd_must(core.maint_turn(now + store::MAINT_IDLE_MS + 1000L, Some(maint_quiet_of(now, false, false)), false) is None, "defers past foreground idle after transient error")
+  cdd_must(ll_has_obj(db, "index", "letter_n"), "letter_n not dropped in foreground after transient error")
+  let _ = core.maint_turn(now + store::MAINT_IDLE_HIDDEN_MS, Some(maint_quiet_of(now, true, false)), false)
+  cdd_must(!db.tasks_later.contains("letter.layout") && !ll_has_obj(db, "index", "letter_n"), "letter_n dropped once hidden idle")
+  ll_same(db, model, "rows intact after transient error recovery")
   db.close()
   sh.dispose()
 }
