@@ -35,7 +35,7 @@ fn agent_gone(error : String, fail_kind : TurnFailKind) -> Bool {
 // Whether the stop cuts a turn that ended so: its agent went, or it goes on at once in a new process (`auth_reopened`),
 // which only the next station starts.
 fn stop_cuts(error : String, fail_kind : TurnFailKind) -> Bool {
-  agent_gone(error, fail_kind) || auth_reopen_message(error) != error || agent_unheard(error)
+  agent_gone(error, fail_kind) || auth_reopen_message(error) != error || agent_unheard(error) || (fail_kind is TurnFailKind::AgyTransient400)
 }
 
 // Whether turn `turn` of `key`, under way in the store, said a state. None: that was not read.

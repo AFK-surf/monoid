@@ -28,7 +28,7 @@ fn compact_failed_notice_payload(words : host_upkeep::Words, msg : String, fail_
       TurnFailKind::Exited | TurnFailKind::OpenTimeout | TurnFailKind::Unanswered => "station.failure.other"
       TurnFailKind::Model | TurnFailKind::ModelUnsupported => "station.failure.model"
       TurnFailKind::RuntimeMissing(_) => return failed_turn_notice_payload(msg, words=Some(words), kind=fail_kind)
-      TurnFailKind::Other => match station_drivers::failure_reason_to_str(station_drivers::failure_of(raw, station_drivers::FailureWords::empty())) {
+      TurnFailKind::Other | TurnFailKind::AgyTransient400 => match station_drivers::failure_reason_to_str(station_drivers::failure_of(raw, station_drivers::FailureWords::empty())) {
         "auth" => "station.failure.auth"
         "refused" => "station.failure.refused"
         "blocked" => "station.failure.blocked"

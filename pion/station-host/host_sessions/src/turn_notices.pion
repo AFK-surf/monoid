@@ -146,7 +146,7 @@ fn failed_turn_notice_payload(msg : String, words~ : Option[host_upkeep::Words] 
     let code = station_ops::notice_code("station.notice.cannotStartWhy", args=[("why", station_ops::notice_code(why))], failed=true)
     return ("⚠️ " + w.tr("station.notice.cannotStartWhy", [("why", w.tr(why, []))]), station_store::EntryNotice::coded(code))
   }
-  let is_other_kind = match kind { TurnFailKind::Other => true; _ => false }
+  let is_other_kind = match kind { TurnFailKind::Other | TurnFailKind::AgyTransient400 => true; _ => false }
   let is_model_kind = match kind { TurnFailKind::Model => true; _ => false }
   let no_explicit_model_or_other = !trimmed.starts_with("other:") && !trimmed.starts_with("model:") && !trimmed.starts_with("model_unsupported:")
   let inspect_drv = is_other_kind && no_explicit_model_or_other

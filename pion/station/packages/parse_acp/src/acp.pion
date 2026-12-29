@@ -707,6 +707,26 @@ pub fn invalid_argument(said : String) -> Option[Array[String]] {
   Some(rest)
 }
 
+/// Whether `said` ends on a single-line bare Gemini HTTP 400 INVALID_ARGUMENT notice
+/// (`⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.`) with no
+/// field-violation bullets, custom error text, context-length detail, or trailing prose.
+pub fn is_bare_invalid_argument(said : String) -> Bool {
+  match invalid_argument(said) {
+    Some(lines) if lines.length() == 1 => {
+      let line = lines[0]
+      let body = if line.starts_with("⚠\u{fe0f}") {
+        line.slice("⚠\u{fe0f}".length(), line.length())
+      } else if line.starts_with("⚠") {
+        line.slice("⚠".length(), line.length())
+      } else {
+        return false
+      }
+      jscase::lower(body.trim()) == "invalid_argument (code 400): request contains an invalid argument."
+    }
+    _ => false
+  }
+}
+
 /// agy.ts `agyNoticeMessage`: what a turn failed by its notice is said to have failed with: the notice of a closed
 /// account whole (`service_disabled`), a full HTTP 400 INVALID_ARGUMENT notice (`invalid_argument`), else its last line.
 pub fn notice_message(said : String) -> String {
