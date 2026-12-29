@@ -4,12 +4,69 @@ import "base_codec"
 import "present"
 import "store"
 
+fn auto_caps_key(o : base_codec::Json, rt : String) -> String {
+  let m = row_text(o, "model")
+  let is_acp_only = rt == "acp" && present::cj_arr(o, "runtimes").length() == 1
+  if is_acp_only { "acp\u{0}" + m + "\u{1}acp" } else { present::model_key(m) + "\u{1}" + rt }
+}
+
+fn source_cap_index(ix : ChooseOvIndex) -> present::SourceCapIndex {
+  present::SourceCapIndex::{
+    fast_said: ix.fast_said,
+    fast_on: ix.fast_on,
+    mar_fast: ix.mar_fast,
+    uf_listed: ix.uf_listed,
+    uf_default: ix.uf_default,
+  }
+}
+
 struct AutoSource {
   row : base_codec::Json
   addr : String
   raw : base_codec::Json
+  served : base_codec::Json
+  now : Int64
+  lang : String
   options : Array[base_codec::Json]
   ix : ChooseOvIndex
+  caps : Option[present::AutoSourceCaps]
+  lazy_accounts : Map[String, Array[base_codec::Json]]
+}
+
+fn AutoSource::accounts_of(self : AutoSource, o : base_codec::Json, rt : String) -> Array[base_codec::Json] {
+  let existing = present::cj_arr(present::cj_at(o, "accounts"), rt)
+  if existing.length() > 0 { return existing }
+  let base_key = auto_caps_key(o, rt)
+  let key = if present::cj_true(o, "acpDefault") {
+    base_key + "\u{1}" + cj_string(o, "acpProfile").unwrap_or("")
+  } else {
+    base_key
+  }
+  match self.lazy_accounts.get(key) {
+    Some(xs) => return xs
+    None => ()
+  }
+  let built = present::station_option_accounts(self.served, o, rt, self.now, self.lang)
+  if self.lazy_accounts.length() >= 8 {
+    self.lazy_accounts.clear()
+  }
+  self.lazy_accounts.set(key, built)
+  built
+}
+
+fn AutoSource::resolve_choice(self : AutoSource, choice : base_codec::Json, lang : String) -> present::Resolved {
+  let r0 = present::resolve_choice(self.options, choice, lang)
+  let needs_accounts = present::choice_accounts(choice).0.length() > 0 || r0.runtime == Some("acp")
+  if !needs_accounts { return r0 }
+  match (r0.entry, r0.runtime) {
+    (Some(o), Some(rt)) => {
+      if present::cj_arr(present::cj_at(o, "accounts"), rt).length() > 0 { return r0 }
+      let accts = self.accounts_of(o, rt)
+      let patched = present::cj_with(o, "accounts", base_codec::json_obj([(rt, base_codec::json_arr(accts))]))
+      present::resolve_choice([patched], choice, lang)
+    }
+    _ => r0
+  }
 }
 
 struct AutoOptions {
@@ -452,17 +509,18 @@ fn ClientCore::choose_auto_source_for(
 ) -> (AutoSource, Bool, String, base_codec::Json) {
   match first {
     Some((src, src_used, src_mk, src_mraw)) if joined == present::cj_true(src.row, "joined") && (physical_equal(raw, src.raw) || json_text_same(raw, src.raw)) =>
-    return (AutoSource::{ row, addr, raw, options: src.options, ix: self.choose_ov_index_cached(addr, raw) }, src_used, src_mk, src_mraw)
+    return (AutoSource::{ row, addr, raw, served: src.served, now: src.now, lang: self.lang, options: src.options, ix: self.choose_ov_index_cached(addr, raw), caps: src.caps, lazy_accounts: src.lazy_accounts }, src_used, src_mk, src_mraw)
     _ => ()
   }
-  match self.choose_cached_sourced_for(addr, ws, joined, raw, minute, stations) {
-    Some((options, used_stations, models_key)) =>
-    return (AutoSource::{ row, addr, raw, options, ix: self.choose_ov_index_cached(addr, raw) }, used_stations, models_key, raw)
+  match self.choose_cached_sourced_entry(addr, ws, joined, raw, minute, stations, allow_thin=true) {
+    Some((options, used_stations, models_key, cached_now, served, caps, lazy_accounts)) => {
+      return (AutoSource::{ row, addr, raw, served, now: cached_now, lang: self.lang, options, ix: self.choose_ov_index_cached(addr, raw), caps, lazy_accounts }, used_stations, models_key, raw)
+    }
     None => ()
   }
-  let (opts, models_key) = self.choose_models_of_keyed(addr, raw, ws, Some(joined))
-  let (options, used_stations) = self.choose_sourced_options_tracked(addr, ws, joined, opts, raw, stations, models_key=models_key)
-  (AutoSource::{ row, addr, raw, options, ix: self.choose_ov_index_cached(addr, raw) }, used_stations, models_key, raw)
+  let ix = self.choose_ov_index_cached(addr, raw)
+  let (options, used_stations, models_key, built_now, served, caps, lazy_accounts) = self.choose_auto_thin_source(addr, ws, joined, raw, minute, stations, ix)
+  (AutoSource::{ row, addr, raw, served, now: built_now, lang: self.lang, options, ix, caps, lazy_accounts }, used_stations, models_key, raw)
 }
 
 fn ClientCore::choose_auto_source(self : ClientCore, ws : String, row : base_codec::Json, stations : Array[present::ChooseStation], first : Option[AutoSource]) -> Option[AutoSource] {
@@ -564,7 +622,28 @@ fn AutoSource::offers(
   allowed : Option[Array[String]] = None,
 ) -> Bool {
   if context is Some(c) && !present::option_takes_context(o, rt, c) { return false }
-  let raw_accounts = present::cj_arr(present::cj_at(o, "accounts"), rt)
+  if allowed.is_none() && (capability == "combo" || capability == "installed" || capability == "tui") {
+    if effort is Some(e) && !json_strs(present::cj_at(o, "efforts"), rt).contains(e) { return false }
+    if capability == "installed" { return present::runtime_installed(self.raw, Some(rt)) }
+    if capability == "tui" { return rt == "claude" }
+    return true
+  }
+  if allowed.is_none() && !present::cj_true(o, "acpDefault") && self.caps is Some(caps) {
+    if effort is Some(e) && !json_strs(present::cj_at(o, "efforts"), rt).contains(e) { return false }
+    if capability == "ultrafast" {
+      if rt != "codex" { return false }
+      let m = cj_string(o, "model").unwrap_or("")
+      let mk = present::model_key(m)
+      return caps.uf_models.contains(mk) || (caps.uf_default_models.contains(mk) && self.ix.uf_default_for(m))
+    }
+    if capability == "fast" {
+      return caps.fast_keys.contains(auto_caps_key(o, rt))
+    }
+    if capability == "plan" {
+      return (caps.plan_mask.get(auto_caps_key(o, rt)).unwrap_or(0) & 1) != 0
+    }
+  }
+  let raw_accounts = self.accounts_of(o, rt)
   let accounts = match allowed {
     Some(xs) => {
       let kept : Array[base_codec::Json] = []
@@ -637,9 +716,9 @@ fn AutoOptions::offers(
 fn AutoOptions::accounts_for(self : AutoOptions, mid : Option[String], rt : String, lang : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let seen : Map[String, Bool] = Map::new()
-  let add_from = fn(o : base_codec::Json) -> Unit {
+  let add_from = fn(src : AutoSource, o : base_codec::Json) -> Unit {
     if !present::runs_on(Some(o), Some(rt)) { return }
-    for account in present::cj_arr(present::cj_at(o, "accounts"), rt) {
+    for account in src.accounts_of(o, rt) {
       let id = row_text(account, "id")
       if id.length() > 0 && !seen.contains(id) {
         seen.set(id, true)
@@ -648,8 +727,8 @@ fn AutoOptions::accounts_for(self : AutoOptions, mid : Option[String], rt : Stri
     }
   }
   match self.by_key.get(present::model_key(mid.unwrap_or(""))) {
-    Some(entries) => { for pair in entries { add_from(pair.1) } }
-    None => { for src in self.sources { if present::option_of(src.options, mid, lang) is Some(o) { add_from(o) } } }
+    Some(entries) => { for pair in entries { add_from(pair.0, pair.1) } }
+    None => { for src in self.sources { if present::option_of(src.options, mid, lang) is Some(o) { add_from(src, o) } } }
   }
   out
 }
@@ -670,7 +749,13 @@ fn AutoOptions::plan_fast(
   let check_src = fn(src : AutoSource, o : base_codec::Json) -> Unit {
     if !present::runs_on(Some(o), Some(rt)) { return }
     if context is Some(c) && !present::option_takes_context(o, rt, c) { return }
-    let raw_accounts = present::cj_arr(present::cj_at(o, "accounts"), rt)
+    if allowed.is_none() && effort.is_none() && !present::cj_true(o, "acpDefault") && src.caps is Some(caps) {
+      let mask = caps.plan_mask.get(auto_caps_key(o, rt)).unwrap_or(0)
+      if (mask & 1) != 0 { any_true = true }
+      if (mask & 2) != 0 { any_false = true }
+      return
+    }
+    let raw_accounts = src.accounts_of(o, rt)
     let matched : Array[base_codec::Json] = []
     for account in raw_accounts {
       let id = row_text(account, "id")
@@ -814,7 +899,7 @@ fn ClientCore::choose_auto_default_target(
       }
     }
     if source is Some(src) {
-      let r = present::resolve_choice(src.options, choice, self.lang)
+      let r = src.resolve_choice(choice, self.lang)
       if readable.is_none() { readable = Some((src, r)) }
       if r.entry.is_some() && r.runtime.is_some() {
         if present::runtime_installed(src.raw, r.runtime) { return Some((src, r)) }
@@ -846,7 +931,7 @@ fn AutoSource::matches_choice(self : AutoSource, choice : base_codec::Json, lang
 }
 
 fn AutoSource::mar_fast_room(self : AutoSource, o : base_codec::Json) -> Bool {
-  for account in present::cj_arr(present::cj_at(o, "accounts"), "mar") {
+  for account in self.accounts_of(o, "mar") {
     let id = row_text(account, "id")
     if self.ix.takes_fast("mar", id) && !present::cj_is_obj(present::cj_at(account, "spent")) && !present::profile_away(self.ix.profile(id)) {
       return true
@@ -856,7 +941,7 @@ fn AutoSource::mar_fast_room(self : AutoSource, o : base_codec::Json) -> Bool {
 }
 
 fn AutoSource::mar_standard_room(self : AutoSource, o : base_codec::Json) -> Bool {
-  for account in present::cj_arr(present::cj_at(o, "accounts"), "mar") {
+  for account in self.accounts_of(o, "mar") {
     let id = row_text(account, "id")
     let p = self.ix.profile(id)
     if present::cj_bool(p, "marFast").is_some() && !present::cj_is_obj(present::cj_at(account, "spent")) && !present::profile_away(p) {
@@ -902,7 +987,7 @@ fn ClientCore::choose_auto_station_ready(self : ClientCore, ws : String, pool : 
     if row_text(row, "station") != station { continue }
     guard self.choose_auto_source(ws, row, self.choose_station_metas(ws), None) is Some(src) else { return false }
     if !src.matches_choice(preview, self.lang) { return false }
-    let r = present::resolve_choice(src.options, preview, self.lang)
+    let r = src.resolve_choice(preview, self.lang)
     return src.ready_for(preview, r)
   }
   false
@@ -917,7 +1002,7 @@ fn ClientCore::choose_auto_rank(self : ClientCore, ws : String, a : AutoOptions,
   if wants_mar_fast {
     for src in a.sources {
       if !src.matches_choice(a.choice, self.lang) { continue }
-      let r = present::resolve_choice(src.options, a.choice, self.lang)
+      let r = src.resolve_choice(a.choice, self.lang)
       if r.entry is Some(o) && r.runtime == Some("mar") && src.offers(o, "mar", "fast", effort=want_effort, context=want_ctx) {
         any_mar_fast = true
         break
@@ -929,7 +1014,7 @@ fn ClientCore::choose_auto_rank(self : ClientCore, ws : String, a : AutoOptions,
   let usable : Array[base_codec::Json] = []
   for src in a.sources {
     if !src.matches_choice(a.choice, self.lang) { continue }
-    let r = present::resolve_choice(src.options, a.choice, self.lang)
+    let r = src.resolve_choice(a.choice, self.lang)
     if r.entry.is_none() || r.runtime.is_none() { continue }
     if any_mar_fast {
       guard r.entry is Some(o) && r.runtime == Some("mar") && src.offers(o, "mar", "fast", effort=want_effort, context=want_ctx) else { continue }

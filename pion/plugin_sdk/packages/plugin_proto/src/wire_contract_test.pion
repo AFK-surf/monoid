@@ -56,6 +56,7 @@ test "wire contract: every operation's id, point and top-level request and answe
     (0x0201, "ui", "views.sidebar_applet", "state,hostApi,capabilities,nowMs", "locale", ""),
     (0x0202, "ui", "views.sidebar_applet", "event,nowMs", "", ""),
     (0x0203, "ui", "views.sidebar_applet", "reply,nowMs", "", ""),
+    (0x0204, "ui", "views.chat_list", "rev,chats,state,nowMs", "layout,policy,stations,people,tags,folders,selectedChat,page", ""),
     (0x0301, "tool", "tools", "tool,args,nowMs,config,hostApi,capabilities", "wsConns", ""),
     (0x0401, "connect", "connect", "nowMs,config,wsConns,hostApi,capabilities", "", ""),
     (0x0402, "connect", "connect", "nowMs,config,wsConns", "", ""),
@@ -126,6 +127,7 @@ test "wire contract: every operation's id, point and top-level request and answe
     OP_ASYNC_COMPLETE == 0x00FF && OP_SCHED_FILTER == 0x0101 && OP_SCHED_SCORE == 0x0102 && OP_SCHED_DECIDE == 0x0103 && OP_UI_INIT == 0x0201 &&
     OP_UI_EVENT == 0x0202 &&
     OP_UI_RPC_REPLY == 0x0203 &&
+    OP_UI_DATA == 0x0204 &&
     OP_TOOL_CALL == 0x0301 &&
     OP_CONNECT_START == 0x0401 &&
     OP_CONNECT_STOP == 0x0402 &&
@@ -167,7 +169,7 @@ test "wire contract: every operation's id, point and top-level request and answe
       served.push(w.point)
     }
   }
-  ck(wc_join(served) == "sched,views.sidebar_applet,tools,connect,hooks,provider.credentials,provider.stt,chat,provider.runtime", "points: " + wc_join(served))
+  ck(wc_join(served) == "sched,views.sidebar_applet,views.chat_list,tools,connect,hooks,provider.credentials,provider.stt,chat,provider.runtime", "points: " + wc_join(served))
   let signal = match parse_manifest(
     "{\"schema\":1,\"id\":\"acme.sig\",\"version\":\"1.0.0\",\"name\":\"S\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
     rep0() +
@@ -232,6 +234,8 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::UiStationRpc(11L, "refresh", obj([])), "ui_rpc", "id,kind,op,payload", "id,kind,op"),
     (Effect::UiEmbed("service", "devbox", "daily-board", ""), "ui_embed", "kind,embedKind,station,jobName", "kind,embedKind,station,jobName"),
     (Effect::UiEmbed("file", "devbox", "board/today.html", "workspace"), "ui_embed", "kind,embedKind,station,root,path", "kind,embedKind,station,root,path"),
+    (Effect::UiAction("chat.open", obj([("key", js("c1"))])), "ui_action", "kind,action,payload", "kind,action"),
+    (Effect::UiQuery(obj([("scope", js("mine"))])), "ui_query", "kind,query", "kind,query"),
     (Effect::UiSignin(16L, "account", "begin"), "ui_signin", "id,kind,key,action", "id,kind,key,action"),
     (Effect::EmitTranscript(12L, 3L, "你好", true), "emit_transcript", "id,kind,segment,text,final", "id,kind,segment,text,final"),
     (Effect::RuntimeIoWrite(21L, "{\"jsonrpc\":\"2.0\"}\n"), "runtime_io_write", "id,kind,data", "id,kind,data"),
@@ -244,7 +248,7 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::WsSend(14L, 9L, "AAEC", true, ""), "ws_send", "id,kind,conn,payload,binary", "id,kind,conn,payload"),
     (Effect::WsSend(15L, 9L, "{\"token\":\"{{MONOID_SECRET}}\"}", false, "tok"), "ws_send", "id,kind,conn,payload,secretRef", "id,kind,conn,payload"),
   ]
-  ck(frozen.length() == 31, "every variant of Effect, and all optional keys")
+  ck(frozen.length() == 33, "every variant of Effect, and all optional keys")
   for f in frozen {
     let (e, kind, written, required) = f
     let j = effect_json(e)

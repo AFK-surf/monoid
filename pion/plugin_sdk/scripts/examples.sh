@@ -20,6 +20,9 @@ max_bytes=81920
 # (a plugin people use, not a demonstration: four pages in two languages beside the ~44 KB every module carries)
 max_bytes_view_github_pr=114688
 examples="sched_vn_affinity sched_model_router tool_linear_demo connect_echo_demo connect_discord kv_counter hook_audit tool_crypto_demo chat_store_demo chat_relay_demo view_counter_demo view_main_page_demo view_board_demo view_signin_demo view_list_demo view_github_pr provider_cred_demo provider_stt_stream_demo provider_stt_batch_demo provider_stt_dashscope provider_stt_gemini provider_stt_grok runtime_acp_demo runtime_http_sse_demo"
+# Examples targeting extension points declared in plugin_proto but not yet hosted by an app/station release:
+# built, stamped, size-checked, and asserted to fail verify with `unsupported_point`.
+unshipped_examples="view_chat_list_demo"
 
 mkdir -p "$out"
 # (assigned before it is exported: a failure inside `export` would pass, and the modules go unoptimised)
@@ -28,7 +31,7 @@ export PION_WASM_OPT
 "$pionc" build --release "$here/packages/plugin_cli" -o "$out/monoid-plugin"
 
 pids=()
-for ex in $examples; do
+for ex in $examples $unshipped_examples; do
   "$pionc" build --release --no-provenance --target wasm32 --wasm-plugin "$here/examples/$ex" -o "$out/$ex.wasm" &
   pids+=("$!")
 done
@@ -56,4 +59,31 @@ for ex in $examples; do
     exit 1
   fi
   grep -q '"pionRtImports":0' "$out/$ex.verify.json"
+done
+
+for ex in $unshipped_examples; do
+  manifest="$here/examples/$ex/manifest.json"
+  wasm="$out/$ex.wasm"
+  if [ "$stamp" = 1 ]; then
+    "$out/monoid-plugin" stamp "$manifest" "$wasm"
+  fi
+  if "$out/monoid-plugin" verify --json "$manifest" "$wasm" > "$out/$ex.verify.json"; then
+    echo "FAIL: unshipped example $ex unexpectedly passed verify" >&2
+    exit 1
+  fi
+  grep -q '"code":"api_unsupported_point"' "$out/$ex.verify.json" || {
+    cat "$out/$ex.verify.json"
+    echo "FAIL: unshipped example $ex failed for an unexpected reason" >&2
+    exit 1
+  }
+  "$out/monoid-plugin" audit --json "$manifest" "$wasm" > "$out/$ex.audit.json"
+  grep -q '"sha256Match":true' "$out/$ex.audit.json"
+  grep -q '"pionRtImports":0' "$out/$ex.audit.json"
+  bytes=$(wc -c < "$wasm" | tr -d ' ')
+  own="max_bytes_$ex"
+  most="${!own:-$max_bytes}"
+  if [ "$bytes" -ge "$most" ]; then
+    echo "FAIL: $ex.wasm is $bytes bytes (budget < $most)" >&2
+    exit 1
+  fi
 done

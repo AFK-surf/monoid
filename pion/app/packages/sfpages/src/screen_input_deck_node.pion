@@ -401,6 +401,8 @@ struct DeckTouch {
   mut linger_off : () -> Unit
   mut geom : DeckGeom
   mut keys : Array[DeckKey]
+  mut owner_win : Int
+  mut mounts : Int
 }
 
 ///|
@@ -445,14 +447,16 @@ fn deck_touch_new() -> DeckTouch {
     linger_off: fn() { },
     geom: deck_geom_none(),
     keys: [],
+    owner_win: -1,
+    mounts: 0,
   }
 }
 
 ///|
-/// Key `at` (DeckGeom::hit's) of the deck as it is now.
-fn DeckTouch::key_at(self : DeckTouch, at : Int) -> Option[DeckKey] {
-  if at >= 0 && at < self.keys.length() {
-    Some(self.keys[at])
+/// Key `at` (DeckGeom::hit's) of `keys`.
+fn deck_key_of(keys : Array[DeckKey], at : Int) -> Option[DeckKey] {
+  if at >= 0 && at < keys.length() {
+    Some(keys[at])
   } else {
     Option::None
   }
@@ -601,7 +605,7 @@ fn deck_repeat_from(n : view::View, s : ScreenSess, u : ScreenUi, id : Int, k : 
 ///|
 /// The keys under the fingers that went down up to finger `id`, not sent yet, sent in the order they went down (two
 /// thumbs' keys overlapping, as one types fast: each its own, in turn); the one going on as it is held already sent.
-fn deck_send_through(s : ScreenSess, u : ScreenUi, id : Int) -> Unit {
+fn deck_send_through(s : ScreenSess, u : ScreenUi, id : Int, keys : Array[DeckKey]) -> Unit {
   let d = u.deck
   for f in d.fingers {
     if !f.sent {
@@ -611,7 +615,7 @@ fn deck_send_through(s : ScreenSess, u : ScreenUi, id : Int) -> Unit {
         deck_repeat_stop(u)
       }
       if !took {
-        match d.key_at(f.key) {
+        match deck_key_of(keys, f.key) {
           Some(k) => deck_send(s, u, k)
           Option::None => ()
         }
@@ -703,6 +707,7 @@ fn deck_reset(s : ScreenSess, u : ScreenUi, at : Double) -> Unit {
   d.mode = deck_keys_mode
   d.driver = -1
   d.live = false
+  d.owner_win = -1
   u.deck_down.set(-1)
   u.deck_morph.set((u.deck_pad_lock.untracked(), -1.0e9, if u.deck_pad_lock.untracked() { 1.0 } else { 0.0 }))
 }
@@ -846,7 +851,7 @@ fn deck_two_from(u : ScreenUi, at : Double) -> Unit {
 
 ///|
 /// A finger's event `e` on the deck's keys `n`.
-fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> Unit {
+fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag, geom : DeckGeom, keys : Array[DeckKey]) -> Unit {
   let d = u.deck
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   let at = e.at
@@ -876,10 +881,10 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         d.hold_off = n.at_moment(at + screen_hold_ms, fn() { deck_pad_held(n, s, u) }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
       } else {
         d.mode = deck_keys_mode
-        let key = d.geom.hit(e.x, e.y)
+        let key = geom.hit(e.x, e.y)
         d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: key, sent: false })
         ui::haptic(.KeyboardTap)
-        match d.key_at(key) {
+        match deck_key_of(keys, key) {
           Some(k) if k.repeats => deck_repeat_from(n, s, u, e.finger, k, at)
           _ => ()
         }
@@ -892,7 +897,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         d.rep_off = fn() { }
         d.rep_finger = -1
       }
-      d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: d.geom.hit(e.x, e.y), sent: false })
+      d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: geom.hit(e.x, e.y), sent: false })
       ui::haptic(.KeyboardTap)
       deck_down_shown(u)
     } else if d.mode == deck_drag_mode {
@@ -1012,7 +1017,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
             deck_repeat_stop(u)
           }
         } else {
-          deck_send_through(s, u, e.finger)
+          deck_send_through(s, u, e.finger, keys)
         }
       } else if d.mode == deck_two_mode && !called_off {
         // (the first of two let go: a tap of both the right button, a scroll let go still moving going on by itself)
@@ -1063,11 +1068,18 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
           d.linger_off = n.at_moment(at + deck_linger_ms, fn() {
             d.linger_off = fn() { }
             d.live = false
+            if d.fingers.is_empty() {
+              d.owner_win = -1
+            }
             deck_morph_to(u, false, n.cause_at())
           }, later=true, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
+          d.mode = deck_keys_mode
+          d.driver = -1
+        } else {
+          d.mode = deck_keys_mode
+          d.driver = -1
+          d.owner_win = -1
         }
-        d.mode = deck_keys_mode
-        d.driver = -1
       }
       deck_down_shown(u)
     }
@@ -1103,6 +1115,8 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
     }
   })
   st.show(at_once=true, fn() { u.input_deck.get() && s.driving_now() && !s.simulator() }, fn(o) {
+    let my_win = ui::window_of_view(o).unwrap_or(ui::reactive_window_id())
+    u.deck.mounts += 1
     o.over(.Is(true), loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
     // (as 按键's tray: over the foot's capsules upright, the system's foot with it in 全屏)
     let under = fn() {
@@ -1124,12 +1138,21 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
     }, fn(_) {
       o.at_moment(o.cause_at(), fn() { foot_clear(u, o.cause_at()) }, loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
     })
-    deck_reset(s, u, o.logic_at())
-    o.owns(fn() {
-      u.deck_h.set(0.0)
+    if u.deck.owner_win == my_win || u.deck.owner_win < 0 {
       deck_reset(s, u, o.logic_at())
-      // (no modifier locked on where nothing shows it)
-      u.held.unlock()
+    }
+    o.owns(fn() {
+      if u.deck.mounts > 0 {
+        u.deck.mounts -= 1
+      }
+      if u.deck.owner_win == my_win || u.deck.owner_win < 0 || u.deck.mounts == 0 {
+        deck_reset(s, u, o.logic_at())
+      }
+      if u.deck.mounts == 0 {
+        u.deck_h.set(0.0)
+        // (no modifier locked on where nothing shows it)
+        u.held.unlock()
+      }
     })
     |> ignore
     o.takes_back(hide) |> ignore
@@ -1183,6 +1206,9 @@ fn deck_head_node(deck : view::View, pg : ScreenPage, hide : () -> Unit) -> Unit
           d.linger_off = fn() { }
           deck_drag_release(pg.s, u, at)
           d.live = false
+          if d.fingers.is_empty() {
+            d.owner_win = -1
+          }
           if !d.fingers.is_empty() {
             deck_repeat_stop(u)
             for f in d.fingers {
@@ -1245,7 +1271,26 @@ fn deck_keys_node(deck : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   deck.by_room(fn(host, room) {
     host.box(fn(area) {
       area.grow(.Is(1.0), loc="src/sfpages/screen_input_deck_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
-      area.on_drag(fingers=2, whole=true, fn(e) { deck_finger(area, s, u, e) }) |> ignore
+      let mount_geom : signals::Ref[DeckGeom] = signals::ref_new(deck_geom_none())
+      let mount_keys : signals::Ref[Array[DeckKey]] = signals::ref_new([])
+      area.on_drag(fingers=2, whole=true, fn(e) {
+        let my_win = ui::window_of_view(area).unwrap_or(ui::current_window_id())
+        let d = u.deck
+        let active_batch = !d.fingers.is_empty() || d.live || d.mode != deck_keys_mode
+        if e.kind is view::DragIs::Down {
+          if !s.driving() {
+            return
+          }
+          if !active_batch || d.owner_win < 0 {
+            d.owner_win = my_win
+          } else if d.owner_win != my_win {
+            return
+          }
+        } else if d.owner_win >= 0 && d.owner_win != my_win {
+          return
+        }
+        deck_finger(area, s, u, e, mount_geom.v, mount_keys.v)
+      }) |> ignore
       area.pick(at_once=true, fn() {
         let narrow = deck_narrow(u)
         let outer_r = deck_outer_radius()
@@ -1262,6 +1307,9 @@ fn deck_keys_node(deck : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
             flat.push(k)
           }
         }
+        mount_geom.v = geom
+        mount_keys.v = flat
+        // kept for single-window white-box layout tests; live hit-testing uses per-mount mount_geom and mount_keys
         u.deck.keys = flat
         u.deck.geom = geom
         keys.box(fn(faded) {

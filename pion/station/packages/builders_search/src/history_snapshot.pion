@@ -113,58 +113,6 @@ fn contains_ascii_ci_bmh_range(haystack : String, start : Int, end : Int, pat : 
   false
 }
 
-/// Zero-allocation Boyer-Moore-Horspool ASCII case-insensitive substring test directly over raw
-/// `haystack[start..end)` bytes. Folds only ASCII `0x41..0x5A` -> `0x61..0x7A`, leaving all other
-/// bytes (including `>= 0x80`) exact.
-fn contains_ascii_ci_bmh_bytes(haystack : Bytes, start : Int, end : Int, pat : AsciiCiPattern) -> Bool {
-  let m = pat.len
-  if m == 0 {
-    return true
-  }
-  let s = if start < 0 { 0 } else { start }
-  let e = if end > haystack.length() { haystack.length() } else { end }
-  let n = e - s
-  if m > n {
-    return false
-  }
-  let last_byte = pat.last_byte
-  if m == 1 {
-    for i in s..<e {
-      if ascii_lower_byte(haystack[i].to_int() & 0xFF) == last_byte {
-        return true
-      }
-    }
-    return false
-  }
-  let last_idx = pat.last_idx
-  let first_byte = pat.first_byte
-  let needle = pat.needle
-  let shift = pat.shift
-  let limit = e - m
-  let mut pos = s
-  while pos <= limit {
-    let c = haystack[pos + last_idx].to_int() & 0xFF
-    if ascii_lower_byte(c) == last_byte {
-      if ascii_lower_byte(haystack[pos].to_int() & 0xFF) == first_byte {
-        let mut j = last_idx - 1
-        let mut matched = true
-        while j >= 1 {
-          if ascii_lower_byte(haystack[pos + j].to_int() & 0xFF) != (needle[j].to_int() & 0xFF) {
-            matched = false
-            break
-          }
-          j = j - 1
-        }
-        if matched {
-          return true
-        }
-      }
-    }
-    pos = pos + shift[c]
-  }
-  false
-}
-
 /// Zero-allocation Boyer-Moore-Horspool ASCII case-insensitive substring test directly over `haystack`.
 /// Folds only ASCII `0x41..0x5A` -> `0x61..0x7A`, leaving all other bytes (including `>= 0x80`) exact.
 fn contains_ascii_ci_bmh(haystack : String, pat : AsciiCiPattern) -> Bool {

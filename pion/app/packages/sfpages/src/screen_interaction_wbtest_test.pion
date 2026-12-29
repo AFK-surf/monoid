@@ -2048,3 +2048,375 @@ test "floating keys row: press in near-touch reach margin above pill and drift +
   if u.left_locked.untracked() { panic("near-touch reach +10px drift locked mouseLeft") }
   screen_done(r.t)
 }
+
+///|
+test "stage unmount and screen_left_force release active touch drags (deduped with left_locked) and clear deck/tap_open" {
+  for kind in [0, 1, 2] {
+    for use_force in [false, true] {
+      let r = if kind == 1 { screen_rig(screen="simulator:ios-1") } else if kind == 2 { screen_rig(touch="direct") } else { screen_rig() }
+      if kind == 1 { simulator_touch_live(r) } else { desktop_live(r) }
+      let (s, u) = (r.sess(), r.ui())
+      let key = screen_key(s.station, s.screen)
+      let (px, py) = r.at(0.45, 0.5)
+      if kind == 2 { u.held.press(mod_shift) }
+      let from = r.inputs().length()
+      r.t.press_at(px, py)
+      if kind == 2 { r.t.move_to(px + 40.0, py) } else { r.t.run_for(screen_hold_ms) }
+      if use_force { screen_left_force(s.src, key); u.full.set(true); r.t.draw() } else { u.full.set(true); r.t.draw(); screen_left_force(s.src, key) }
+      let ptrs = collections::arr_map(r.ptr_xy_since(from), fn(p) { p.0 })
+      if !(ptrs.length() >= 2 && ptrs[0] == "down" && ptrs[ptrs.length() - 1] == "up") || !(collections::arr_iter(ptrs).filter(fn(k) { k == "up" }).count() == 1) { panic("kind=\{kind} force=\{use_force} bad up") }
+      if kind == 2 && !(r.key_names_since(from) == [("down", "Shift"), ("up", "Shift")]) { panic("Shift mismatch") }
+      screen_done(r.t)
+    }
+  }
+  for use_force in [false, true] {
+    let r = screen_rig(touch="direct"); desktop_live(r)
+    let (s, u) = (r.sess(), r.ui()); let key = screen_key(s.station, s.screen)
+    r.tap_at(0.5, 0.5); r.t.run_for(ripple_ms + screen_double_tap_ms)
+    let from = r.inputs().length(); left_hold(s, u); let (ax, ay) = r.at(0.3, 0.5)
+    r.t.press_at(ax, ay); r.t.move_to(ax + 40.0, ay)
+    if use_force { screen_left_force(s.src, key); u.full.set(true); r.t.draw() } else { u.full.set(true); r.t.draw(); screen_left_force(s.src, key) }
+    if !(collections::arr_iter(r.ptr_xy_since(from)).filter(fn(p) { p.0 == "up" }).count() == 1) { panic("left_locked+drag force=\{use_force}") }
+    screen_done(r.t)
+  }
+  let r = deck_pad_rig(hold_menu=false); let s = r.sess(); let (gx, gy) = deck_key_at(r, "G"); let from = r.inputs().length()
+  finger_down(r, 199, gx, gy); r.t.run_for(screen_hold_ms); screen_left_force(s.src, screen_key(s.station, s.screen))
+  if !(collections::arr_iter(r.ptr_xy_since(from)).filter(fn(p) { p.0 == "up" }).count() == 1) { panic("deck drag not released") }
+  screen_done(r.t)
+  let r = screen_rig()
+  r.state("live", control=false, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))])); r.config(); r.frame(1000.0)
+  let u = r.ui()
+  let zoom_was = u.zoom.zoomed_at(r.t.time())
+  r.tap_at(0.5, 0.5)
+  if !u.gesture.tap_open { panic("expected tap_open") }
+  u.full.set(true); r.t.draw()
+  if u.gesture.tap_open || u.gesture.direct_tap is Some(_) { panic("remount left tap_open") }
+  r.t.run_for(1200.0); r.tap_at(0.5, 0.5)
+  if u.zoom.zoomed_at(r.t.time()) != zoom_was { panic("tap 1200ms after remount zoomed") }
+  u.grab.set((true, r.t.time(), 1.0)); u.grab_live = false; screen_gesture_let_go(r.sess(), u, at=r.t.time())
+  if u.grab.untracked().0 { panic("grab not cleared when !grab_live") }
+  ui::set_pointing(Some(.Finger))
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))])); r.t.draw()
+  ui::set_pointing(Option::None)
+  if u.mouse.over.untracked() { panic("touch regain set m.over=true") }
+  screen_done(r.t)
+}
+
+///|
+test "dual-window unmount never interrupts the other window's touch drag or two-finger zoom" {
+  for pinch in [false, true] {
+    let r = screen_rig(w=800.0, h=600.0, platform=1, touch="direct", in_tab=true)
+    desktop_live(r)
+    let (s, u) = (r.sess(), r.ui())
+    r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+    ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+    if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+    let wid = r.t.windows_beside()[0].0
+    r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+    let (ax, ay) = r.at(0.45, 0.5)
+    let from = r.inputs().length()
+    r.t.in_window(wid, fn() { r.t.press_at(ax, ay); if pinch { r.t.touch(4, ax + 60.0, ay) } else { r.t.move_to(ax + 40.0, ay) } })
+    sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+    if pinch { if u.gesture.mode != 3 || u.gesture.fingers.length() != 2 { panic("W0 unmount broke W1 pinch") } } else { if u.gesture.mode != 1 || collections::arr_iter(r.ptr_xy_since(from)).filter(fn(p) { p.0 == "up" }).count() != 0 { panic("W0 unmount killed W1 touch drag") } }
+    r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+    screen_done(r.t)
+  }
+}
+
+///|
+test "idle departing window unmount preserves surviving window left_locked+Shift, scroll fling, and input-deck drag" {
+  // (a) left_locked + Shift
+  let r = screen_rig(w=800.0, h=600.0, platform=1, touch="direct", in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  u.held.press(mod_shift)
+  r.t.in_window(wid, fn() { left_hold(s, u) })
+  let from_w0 = r.inputs().length()
+  sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+  if !u.left_locked.untracked() || r.inputs().length() != from_w0 {
+    panic("idle W0 unmount released W1 left_locked")
+  }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.left_locked.untracked() { panic("W1 close did not release left_locked") }
+  screen_done(r.t)
+
+  // (b) active scroll fling
+  let r = screen_rig(w=800.0, h=600.0, platform=1, touch="direct", in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  let mut started = false
+  r.t.in_window(wid, fn() { started = u.fling.start(r.t.time(), 0.0, 2.0, (0.5, 0.5)) })
+  if !started || !u.fling.goes_at(r.t.time()) { panic("fling failed to start") }
+  sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+  if !u.fling.goes_at(r.t.time()) { panic("idle W0 unmount stopped W1 scroll fling") }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.fling.goes_at(r.t.time()) { panic("W1 close did not stop scroll fling") }
+  screen_done(r.t)
+
+  // (c) active input-deck drag
+  let r = screen_rig(w=800.0, h=600.0, platform=1, in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  s.hold_menu_set.set(Some(false))
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  r.t.in_window(wid, fn() {
+    deck_toggled(u)
+    r.t.draw()
+    deck_tab(r, "web-pages.screen.deck.pad")
+    r.t.run_for(deck_morph_in_ms)
+  })
+  r.t.draw()
+  let mut gx = 0.0
+  let mut gy = 0.0
+  r.t.in_window(wid, fn() {
+    let pt = deck_key_at(r, "G")
+    gx = pt.0
+    gy = pt.1
+  })
+  let from_drag = r.inputs().length()
+  r.t.in_window(wid, fn() {
+    finger_down(r, 199, gx, gy)
+    r.t.run_for(screen_hold_ms)
+  })
+  if u.deck.mode != deck_drag_mode { panic("W1 deck failed to enter deck_drag_mode: \{u.deck.mode}") }
+  let at_unmount = r.inputs().length()
+  sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+  if !u.input_deck.get() || u.deck.mode != deck_drag_mode || r.inputs().length() != at_unmount {
+    panic("idle W0 unmount tore down W1 input-deck drag: open=\{u.input_deck.get()} mode=\{u.deck.mode} delta=\{r.inputs().length() - at_unmount}")
+  }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.deck.mode == deck_drag_mode || collections::arr_iter(r.ptr_xy_since(from_drag)).filter(fn(p) { p.0 == "up" }).count() != 1 {
+    panic("W1 close did not release deck drag cleanly")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "dual-window input deck: foreign tap during drag never crashes, close_page keeps active deck, mounts refcount preserves deck_h and Shift lock" {
+  // 1. W0 enters deck_drag_mode, THEN mounts W1, W1 taps/lifts deck -> zero crash, W0 owner_win & drag preserved, W0 moves & lifts cleanly
+  let r = screen_rig(w=800.0, h=600.0, platform=1, in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  s.hold_menu_set.set(Some(false))
+  deck_toggled(u)
+  r.t.draw()
+  deck_tab(r, "web-pages.screen.deck.pad")
+  r.t.run_for(deck_morph_in_ms)
+  let (gx, gy) = deck_key_at(r, "G")
+  let from_w0 = r.inputs().length()
+  finger_down(r, 0, gx, gy)
+  r.t.run_for(screen_hold_ms)
+  if u.deck.mode != deck_drag_mode { panic("W0 failed to enter deck_drag_mode") }
+  let owner0 = u.deck.owner_win
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  let mut w1x = 0.0
+  let mut w1y = 0.0
+  r.t.in_window(wid, fn() {
+    let pt = deck_key_at(r, "G")
+    w1x = pt.0
+    w1y = pt.1
+    finger_down(r, 0, w1x, w1y)
+    finger_up(r, 0, w1x, w1y)
+    r.t.draw()
+  })
+  if u.deck.owner_win != owner0 || u.deck.mode != deck_drag_mode || u.deck.fingers.length() != 1 {
+    panic("foreign W1 tap broke W0 deck drag: owner=\{u.deck.owner_win} mode=\{u.deck.mode} fingers=\{u.deck.fingers.length()}")
+  }
+  finger_move(r, 0, gx + 40.0, gy)
+  finger_up(r, 0, gx + 40.0, gy)
+  r.t.draw()
+  let w0_ups = collections::arr_iter(r.ptr_xy_since(from_w0)).filter(fn(p) { p.0 == "up" }).count()
+  if w0_ups != 1 || u.deck.owner_win != -1 {
+    panic("W0 deck lift mismatch: ups=\{w0_ups} owner=\{u.deck.owner_win}")
+  }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  screen_done(r.t)
+
+  // 2. W1 in active deck_drag_mode -> idle W0 calls its own close() -> input_deck stays open and W1 drag continues -> W1 closes & releases cleanly
+  let r = screen_rig(w=800.0, h=600.0, platform=1, in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  let w0_close = u.close_page
+  s.hold_menu_set.set(Some(false))
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  r.t.in_window(wid, fn() {
+    deck_toggled(u)
+    r.t.draw()
+    deck_tab(r, "web-pages.screen.deck.pad")
+    r.t.run_for(deck_morph_in_ms)
+  })
+  r.t.draw()
+  let mut gx2 = 0.0
+  let mut gy2 = 0.0
+  r.t.in_window(wid, fn() {
+    let pt = deck_key_at(r, "G")
+    gx2 = pt.0
+    gy2 = pt.1
+  })
+  let from_drag2 = r.inputs().length()
+  r.t.in_window(wid, fn() {
+    finger_down(r, 199, gx2, gy2)
+    r.t.run_for(screen_hold_ms)
+  })
+  if u.deck.mode != deck_drag_mode { panic("W1 failed to enter deck_drag_mode for close_page test") }
+  let at_close = r.inputs().length()
+  w0_close()
+  nav_rested(r.t); r.t.draw()
+  if !u.input_deck.get() || u.deck.mode != deck_drag_mode || r.inputs().length() != at_close {
+    panic("idle W0 close_page() broke W1 deck drag: open=\{u.input_deck.get()} mode=\{u.deck.mode} owner=\{u.deck.owner_win} mounts=\{u.deck.mounts} delta=\{r.inputs().length() - at_close}")
+  }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.deck.mode == deck_drag_mode || collections::arr_iter(r.ptr_xy_since(from_drag2)).filter(fn(p) { p.0 == "up" }).count() != 1 {
+    panic("W1 close after W0 close_page() did not release deck drag cleanly")
+  }
+  screen_done(r.t)
+
+  // 3. Dual-window mounts refcount: closing idle W1 preserves W0 deck_h & Shift lock; closing active W1 releases drag while keeping W0 deck_h; closing last W0 zeroes deck_h and unlocks Shift
+  let r = screen_rig(w=800.0, h=600.0, platform=1, in_tab=true)
+  desktop_live(r)
+  let (s, u) = (r.sess(), r.ui())
+  s.hold_menu_set.set(Some(false))
+  r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, 800.0, 600.0)
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  deck_toggled(u)
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  if u.deck.mounts != 2 || !(u.deck_h.get() > 0.0) {
+    panic("expected mounts==2 and deck_h>0, got mounts=\{u.deck.mounts} h=\{u.deck_h.get()}")
+  }
+  // Lock Shift
+  u.held.press(mod_shift)
+  u.held.press(mod_shift)
+  if !u.held.is_locked(mod_shift) { panic("expected Shift locked") }
+  // Closing idle W1 while W0 stays mounted preserves W0 deck_h & Shift lock
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.deck.mounts != 1 || !(u.deck_h.get() > 0.0) || !u.held.is_locked(mod_shift) {
+    panic("closing idle W1 while W0 still mounted broke deck_h/Shift lock: mounts=\{u.deck.mounts} h=\{u.deck_h.get()} shift_locked=\{u.held.is_locked(mod_shift)}")
+  }
+  // Reopen W1, W1 enters deck_drag_mode and closes while W0 stays mounted
+  ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+  if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("reopen_window failed") }
+  let wid = r.t.windows_beside()[0].0
+  r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+  if u.deck.mounts != 2 { panic("expected mounts==2 after reopen, got \{u.deck.mounts}") }
+  r.t.in_window(wid, fn() {
+    deck_tab(r, "web-pages.screen.deck.pad")
+    r.t.run_for(deck_morph_in_ms)
+  })
+  r.t.draw()
+  let mut gx3 = 0.0
+  let mut gy3 = 0.0
+  r.t.in_window(wid, fn() {
+    let pt = deck_key_at(r, "G")
+    gx3 = pt.0
+    gy3 = pt.1
+  })
+  let from_drag3 = r.inputs().length()
+  r.t.in_window(wid, fn() {
+    finger_down(r, 199, gx3, gy3)
+    r.t.run_for(screen_hold_ms)
+  })
+  if u.deck.mode != deck_drag_mode { panic("W1 failed to enter deck_drag_mode for mounts refcount test") }
+  r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+  if u.deck.mounts != 1 || !(u.deck_h.get() > 0.0) || !u.held.is_locked(mod_shift) {
+    panic("closing active W1 while W0 still mounted broke deck_h/Shift lock: mounts=\{u.deck.mounts} h=\{u.deck_h.get()} shift_locked=\{u.held.is_locked(mod_shift)}")
+  }
+  if u.deck.mode == deck_drag_mode || collections::arr_iter(r.ptr_xy_since(from_drag3)).filter(fn(p) { p.0 == "up" }).count() != 1 {
+    panic("closing active W1 did not release W1 drag cleanly")
+  }
+  // Closing last window W0 unmounts final deck view -> deck_h==0 and Shift unlocked
+  sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+  if u.deck.mounts != 0 || u.deck_h.get() != 0.0 || u.held.is_locked(mod_shift) {
+    panic("closing last window W0 did not zero deck_h/unlock Shift: mounts=\{u.deck.mounts} h=\{u.deck_h.get()} shift_locked=\{u.held.is_locked(mod_shift)}")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "dual-window input deck preserves surviving window key geometry after other window resizes and closes during linger" {
+  for sz in [(390.0, 844.0), (640.0, 900.0)] {
+    let (w1, h1) = sz
+    let r = screen_rig(w=390.0, h=844.0, platform=1, in_tab=true)
+    desktop_live(r)
+    let (s, u) = (r.sess(), r.ui())
+    r.t.set_window_opens(true); r.t.set_windows_in_process(true); r.t.set_window_beside_size(1, w1, h1)
+    ui::set_window_tree(fn(wid, _) { fn(root) { sfbase::lone_page.v = sfbase::window_here_page(wid); ui::set_tree_theme(sf::ui_theme_now); if sfbase::lone_page.v is Some(sfbase::Page::Screen(at)) { screen_node(root, s.src, at, fn() { sf::no_frame }, on_close=fn() { ui::window_close_here(wid) }) } } })
+    if !(sfbase::open_window(.Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))) { panic("open_window failed") }
+    let wid = r.t.windows_beside()[0].0
+    deck_toggled(u)
+    r.t.draw(); r.t.in_window(wid, fn() { r.t.draw() })
+    let mut gx = 0.0
+    let mut gy = 0.0
+    r.t.in_window(wid, fn() {
+      let pt = collections::opt_unwrap(r.labelled("G"))
+      gx = pt.0
+      gy = pt.1
+      finger_down(r, 101, gx, gy)
+      r.t.run_for(20.0)
+      finger_move(r, 101, gx + 40.0, gy)
+      r.t.run_for(20.0)
+      finger_up(r, 101, gx + 40.0, gy)
+      r.t.draw()
+    })
+    if !u.deck.live { panic("w1=\{w1}x\{h1}: expected W1 deck lingering after slide") }
+    r.t.resize(480.0, 844.0)
+    r.t.draw()
+    sfbase::app.nav.pop() |> ignore; nav_rested(r.t); r.t.draw()
+    if !u.input_deck.get() { panic("w1=\{w1}x\{h1}: W0 close hid surviving W1 deck") }
+    r.t.in_window(wid, fn() {
+      r.t.run_for(deck_linger_ms + deck_morph_out_ms + 20.0)
+      r.t.draw()
+    })
+    if u.deck.live { panic("w1=\{w1}x\{h1}: W1 deck stayed lingering past timeout") }
+    let from_tap = r.inputs().length()
+    r.t.in_window(wid, fn() {
+      let (tx, ty) = collections::opt_unwrap(r.labelled("G"))
+      finger_down(r, 102, tx, ty)
+      r.t.run_for(40.0)
+      finger_up(r, 102, tx, ty)
+      r.t.draw()
+    })
+    let codes = collections::arr_map(r.keys_since(from_tap), fn(k) { (k.0, k.1) })
+    if !(codes == [("down", "KeyG"), ("up", "KeyG")]) {
+      panic("w1=\{w1}x\{h1}: tapping visible G sent wrong key (len=\{codes.length()})")
+    }
+    let left_lbl = tr("android-misc.screen.key.left")
+    let from_left = r.inputs().length()
+    r.t.in_window(wid, fn() {
+      let (lx, ly) = collections::opt_unwrap(r.labelled(left_lbl))
+      finger_down(r, 103, lx, ly)
+      r.t.run_for(40.0)
+      finger_up(r, 103, lx, ly)
+      r.t.draw()
+    })
+    let left_codes = collections::arr_map(r.keys_since(from_left), fn(k) { (k.0, k.1) })
+    if !(left_codes == [("down", "ArrowLeft"), ("up", "ArrowLeft")]) {
+      panic("w1=\{w1}x\{h1}: tapping visible ArrowLeft sent wrong key (len=\{left_codes.length()})")
+    }
+    r.t.close_window_beside(wid); ui::set_window_tree(fn(_, _) { fn(_) { () } }); r.t.draw()
+    screen_done(r.t)
+  }
+}

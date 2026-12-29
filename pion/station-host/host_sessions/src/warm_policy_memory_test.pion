@@ -1,0 +1,228 @@
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_sys"
+
+fn wpm_write_meminfo(path : String, total_kib : Int64, avail_kib : Int64) -> Unit {
+  let body = "MemTotal:       " + total_kib.to_string() + " kB\nMemFree:        " + avail_kib.to_string() + " kB\nMemAvailable:   " + avail_kib.to_string() + " kB\n"
+  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write synthetic meminfo")
+}
+
+fn wpm_rm_dir(dir : String) -> Unit {
+  let _ = station_sys::unlink(dir + "/config.json")
+  let _ = station_sys::unlink(dir + "/meminfo")
+  let _ = station_sys::rmdir(dir)
+}
+
+test "default_warm_cap scales linearly with total RAM and clamps safely without overflow" {
+  let gib = 1073741824L
+  let cases : Array[(Int64, Int, String)] = [
+    (-1L, 4, "negative"),
+    (0L, 4, "zero"),
+    (4L * gib, 4, "4 GiB"),
+    (6L * gib, 4, "6 GiB"),
+    (8L * gib, 5, "8 GiB"),
+    (16L * gib, 10, "16 GiB"),
+    (24L * gib, 16, "24 GiB"),
+    (28776280883L, 17, "26.8 GiB"),
+    (30172145254L, 18, "28.1 GiB"),
+    (36L * gib, 24, "36 GiB"),
+    (256L * gib, 24, "256 GiB"),
+    (9223372036854775807L, 24, "Int64::MAX"),
+  ]
+  for c in cases {
+    let (bytes, want, label) = c
+    let got = default_warm_cap(bytes)
+    debug_assert(got == want, label + ": want " + want.to_string() + ", got " + got.to_string())
+  }
+}
+
+test "warm_policy respects explicit maxWarmClaude and falls back to memory-scaled default" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/warm-policy-mem-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let eqk_bytes = 28776280883L // 26.8 GiB -> 17
+  let gib8 = 8L * 1073741824L // 8 GiB -> 5
+
+  // Missing config.json: uses default_warm_cap(total_bytes), default arg stays 4.
+  debug_assert(warm_policy(w, dir) == (4, 1800000L), "missing config default arg -> 4")
+  debug_assert(warm_policy(w, dir, total_bytes=0L) == (4, 1800000L), "missing config 0L -> 4")
+  debug_assert(warm_policy(w, dir, total_bytes=eqk_bytes) == (17, 1800000L), "missing config 26.8 GiB -> 17")
+
+  // config.json with warmMinutes only: keeps dynamic default cap and explicit grace.
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"warmMinutes\":5}".to_bytes()), "write warmMinutes")
+  debug_assert(warm_policy(w, dir, total_bytes=eqk_bytes) == (17, 300000L), "warmMinutes only -> 17, 5m")
+  debug_assert(warm_policy(w, dir, total_bytes=gib8) == (5, 300000L), "warmMinutes only 8 GiB -> 5, 5m")
+
+  // Explicit non-negative maxWarmClaude always overrides dynamic default (including 0).
+  for pair in [(0, "0"), (2, "2"), (30, "30")] {
+    let (want, raw) = pair
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"maxWarmClaude\":" + raw + "}").to_bytes()), "write explicit " + raw)
+    debug_assert(warm_policy(w, dir, total_bytes=eqk_bytes) == (want, 1800000L), "explicit maxWarmClaude=" + raw)
+  }
+
+  // Invalid negative or non-numeric values fall back to dynamic default.
+  for raw in ["-1", "\"10\"", "null", "true"] {
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", ("{\"maxWarmClaude\":" + raw + "}").to_bytes()), "write invalid " + raw)
+    debug_assert(warm_policy(w, dir, total_bytes=eqk_bytes) == (17, 1800000L), "invalid maxWarmClaude=" + raw)
+  }
+
+  wpm_rm_dir(dir)
+}
+
+test "effective_warm_cap tightens to 0 under high/critical memory pressure and recovers on normal" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/warm-pressure-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let meminfo = dir + "/meminfo"
+  let no_psi = dir + "/no-psi"
+  let total_kib = 16777216L // 16 GiB
+
+  let mw = host_upkeep::MemoryWatch::new()
+  let owner = TurnOwner::{ ..wt_test_owner(dir), warm_count: 4, warm_grace: 30L * 60000L }
+  owner.failover.memory_pressure = Some(mw)
+
+  // Normal pressure (12 GiB available of 16 GiB): keeps 4 idle runners, evicts oldest excess 2.
+  wpm_write_meminfo(meminfo, total_kib, 12582912L)
+  mw.sample(meminfo, no_psi)
+  debug_assert(mw.pressure() == "normal" && !mw.paused(), "normal sample")
+  debug_assert(effective_warm_cap(owner) == 4, "normal cap == warm_count")
+  let idle_normal : Array[WarmRunner] = []
+  for i in 0..<6 {
+    let r = we_mk_runner("n-" + i.to_string(), (i + 1).to_int64())
+    owner.warm.set("sess-n-" + i.to_string(), r)
+    idle_normal.push(r)
+  }
+  let active = we_mk_runner("active", -1L)
+  let bg = we_mk_runner("bg", 1L)
+  bg.holding_background = true
+  owner.warm.set("sess-active", active)
+  owner.warm.set("sess-bg", bg)
+  let (_, ev_norm) = trim_warm_runners_at(owner, 100L)
+  debug_assert(ev_norm == 2, "normal evicts 2 excess idle, got " + ev_norm.to_string())
+  debug_assert(host_runtime::cancelled(idle_normal[0].stop) && host_runtime::cancelled(idle_normal[1].stop), "oldest 2 evicted")
+  for i in 2..<6 {
+    debug_assert(!host_runtime::cancelled(idle_normal[i].stop), "kept warm under normal")
+  }
+  debug_assert(!host_runtime::cancelled(active.stop) && !host_runtime::cancelled(bg.stop), "active & bg spared under normal")
+
+  // Use the live active runner key so warm_now distinguishes early pressure skip (waiting[0]=false)
+  // from passing the cap guard (waiting[0]=true) without spawning any process.
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let probe_key = "sess-active"
+  let w_norm = [false]
+  scope(w, fn(sc : Scope) -> Unit {
+    debug_assert(warm_now(w, sc, db, owner, probe_key, waiting=w_norm).is_ok(), "warm_now normal ok")
+  })
+  debug_assert(w_norm[0], "normal warm_now proceeds past cap guard")
+
+  // High pressure (1 GiB available of 16 GiB = 6.25%, < 4 GiB cap): cap tightens to 0.
+  wpm_write_meminfo(meminfo, total_kib, 1048576L)
+  mw.sample(meminfo, no_psi)
+  debug_assert(mw.pressure() == "high" && mw.paused(), "high sample")
+  debug_assert(effective_warm_cap(owner) == 0, "high cap == 0")
+  let (_, ev_high) = trim_warm_runners_at(owner, 100L)
+  debug_assert(ev_high == 4, "high evicts all 4 remaining idle, got " + ev_high.to_string())
+  for i in 2..<6 {
+    debug_assert(host_runtime::cancelled(idle_normal[i].stop), "idle evicted under high pressure")
+  }
+  debug_assert(!host_runtime::cancelled(active.stop) && !host_runtime::cancelled(bg.stop), "active & bg spared under high pressure")
+  let w_high = [false]
+  let w_high_left = [false]
+  scope(w, fn(sc : Scope) -> Unit {
+    debug_assert(warm_now(w, sc, db, owner, probe_key, waiting=w_high).is_ok(), "warm_now high ok")
+    debug_assert(warm_now(w, sc, db, owner, probe_key, left_only=true, waiting=w_high_left).is_ok(), "warm_now high left_only ok")
+  })
+  debug_assert(!w_high[0], "high warm_now skips before active check")
+  debug_assert(w_high_left[0], "high warm_now left_only still proceeds past cap guard")
+
+  // Critical pressure (0.5 GiB available of 16 GiB = 3.125%, < 2 GiB cap): cap stays 0 and evicts newly idle runners.
+  wpm_write_meminfo(meminfo, total_kib, 524288L)
+  mw.sample(meminfo, no_psi)
+  debug_assert(mw.pressure() == "critical" && mw.paused(), "critical sample")
+  debug_assert(effective_warm_cap(owner) == 0, "critical cap == 0")
+  let crit_idle = we_mk_runner("crit-idle", 200L)
+  owner.warm.set("sess-crit", crit_idle)
+  let (_, ev_crit) = trim_warm_runners_at(owner, 200L)
+  debug_assert(ev_crit == 1 && host_runtime::cancelled(crit_idle.stop), "critical evicts idle immediately")
+  debug_assert(!host_runtime::cancelled(active.stop) && !host_runtime::cancelled(bg.stop), "active & bg spared under critical pressure")
+  let w_crit = [false]
+  scope(w, fn(sc : Scope) -> Unit {
+    debug_assert(warm_now(w, sc, db, owner, probe_key, waiting=w_crit).is_ok(), "warm_now critical ok")
+  })
+  debug_assert(!w_crit[0], "critical warm_now skips before active check")
+
+  // Recovery to Normal restores warm_count automatically.
+  wpm_write_meminfo(meminfo, total_kib, 12582912L)
+  mw.sample(meminfo, no_psi)
+  debug_assert(mw.pressure() == "normal" && !mw.paused(), "recovered normal")
+  debug_assert(effective_warm_cap(owner) == 4, "recovered cap == 4")
+
+  // Explicit warm_count == 0 stays 0 even under Normal pressure.
+  let owner0 = TurnOwner::{ ..owner, warm_count: 0 }
+  debug_assert(effective_warm_cap(owner0) == 0, "explicit warm_count=0 stays 0 under normal")
+
+  db.close()
+  wpm_rm_dir(dir)
+}
+
+test "going_tasks protects adopted idle runners under high/critical pressure until cleared" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/warm-going-tasks-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let meminfo = dir + "/meminfo"
+  let no_psi = dir + "/no-psi"
+  let total_kib = 16777216L // 16 GiB
+  let tasks_json = "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\"}]"
+
+  let mw = host_upkeep::MemoryWatch::new()
+  let owner = TurnOwner::{ ..wt_test_owner(dir), warm_count: 4, warm_grace: 30L * 60000L }
+  owner.failover.memory_pressure = Some(mw)
+
+  for pressure_case in [("high", 1048576L), ("critical", 524288L)] {
+    let (label, avail_kib) = pressure_case
+    wpm_write_meminfo(meminfo, total_kib, avail_kib)
+    mw.sample(meminfo, no_psi)
+    debug_assert(mw.pressure() == label && effective_warm_cap(owner) == 0, label + " pressure active")
+
+    // Adopted runner before `WarmBackground(true)` arrives: `holding_background` is still false, but `going_tasks` is set.
+    let k_going = "sess-going-" + label
+    let r_going = we_mk_runner("going-" + label, 10L)
+    let k_plain = "sess-plain-" + label
+    let r_plain = we_mk_runner("plain-" + label, 20L)
+    owner.warm.set(k_going, r_going)
+    owner.warm.set(k_plain, r_plain)
+    owner.failover.going_tasks.set(k_going, GoingTasks::{ stamp: r_going.stamp, tasks: tasks_json, left: false, tried: false })
+
+    // Same-turn trim_warm_runners_at evicts plain idle runner and preserves the going_tasks runner.
+    let (_, evicted) = trim_warm_runners_at(owner, 100L)
+    debug_assert(evicted == 1 && host_runtime::cancelled(r_plain.stop) && !host_runtime::cancelled(r_going.stop), label + ": trim spares going_tasks runner")
+    // evict_all_idle also spares the going_tasks runner.
+    debug_assert(evict_all_idle(w, owner) == 0 && !host_runtime::cancelled(r_going.stop), label + ": evict_all_idle spares going_tasks runner")
+
+    // Once background work finishes (`[]`), going_tasks clears and the idle runner can be evicted normally.
+    debug_assert(background_said(owner, k_going, r_going.stamp, "[]"), label + ": background_said clears")
+    debug_assert(!owner.failover.going_tasks.contains(k_going), label + ": going_tasks removed")
+    if label == "high" {
+      let (_, ev_after) = trim_warm_runners_at(owner, 100L)
+      debug_assert(ev_after == 1 && host_runtime::cancelled(r_going.stop), label + ": trim evicts after going_tasks cleared")
+    } else {
+      debug_assert(evict_all_idle(w, owner) == 1 && host_runtime::cancelled(r_going.stop), label + ": evict_all_idle evicts after going_tasks cleared")
+    }
+    let _ = owner.warm.remove(k_going)
+    let _ = owner.warm.remove(k_plain)
+  }
+
+  // Also verify an adopted runner with `left: true` (before `background_taken_up`) is spared.
+  let k_left = "sess-going-left"
+  let r_left = we_mk_runner("going-left", 10L)
+  owner.warm.set(k_left, r_left)
+  owner.failover.going_tasks.set(k_left, GoingTasks::{ stamp: "", tasks: tasks_json, left: true, tried: false })
+  let (_, ev_left) = trim_warm_runners_at(owner, 100L)
+  debug_assert(ev_left == 0 && !host_runtime::cancelled(r_left.stop), "trim spares going_tasks runner with left=true")
+  debug_assert(evict_all_idle(w, owner) == 0 && !host_runtime::cancelled(r_left.stop), "evict_all_idle spares going_tasks runner with left=true")
+  let _ = owner.failover.going_tasks.remove(k_left)
+  debug_assert(evict_all_idle(w, owner) == 1 && host_runtime::cancelled(r_left.stop), "evict_all_idle evicts once left going_tasks removed")
+
+  wpm_rm_dir(dir)
+}

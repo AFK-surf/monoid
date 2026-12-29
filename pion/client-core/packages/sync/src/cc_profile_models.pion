@@ -271,6 +271,95 @@ pub fn ClientCore::logins_moved(self : ClientCore, station : String) -> Unit {
   }
 }
 
+/// Stations with an in-flight profile model edit or an active optimistic put on `profiles`.
+/// Returns `None` without allocating when both maps are empty or no matching active entry exists.
+fn ClientCore::profile_edit_stations(self : ClientCore) -> Option[Map[String, Bool]] {
+  if self.profile_models.edits.length() == 0 && self.puts.shown.length() == 0 {
+    return None
+  }
+  let mut out : Option[Map[String, Bool]] = None
+  if self.profile_models.edits.length() > 0 {
+    for k in self.profile_models.edits.keys() {
+      let i = k.index_of("\n")
+      if i > 0 {
+        let st = k.slice(0, i)
+        match out {
+          Some(m) => m.set(st, true)
+          None => {
+            let m : Map[String, Bool] = Map::new()
+            m.set(st, true)
+            out = Some(m)
+          }
+        }
+      }
+    }
+  }
+  if self.puts.shown.length() > 0 {
+    for k in self.puts.shown.keys() {
+      match self.put_shown_now(k) {
+        Some(sh) =>
+        match sh.at {
+          PutAt::Item(list, _) if list == "profiles" => {
+            let i = k.index_of("\n")
+            if i > 0 {
+              let st = k.slice(0, i)
+              match out {
+                Some(m) => m.set(st, true)
+                None => {
+                  let m : Map[String, Bool] = Map::new()
+                  m.set(st, true)
+                  out = Some(m)
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+fn edited_stations_has(edited : Option[Map[String, Bool]], station : String) -> Bool {
+  match edited {
+    Some(m) => m.contains(station)
+    None => false
+  }
+}
+
+/// Whether `station` currently has an in-flight profile model edit or an active optimistic put on `profiles`.
+fn ClientCore::station_has_profile_edits(self : ClientCore, station : String) -> Bool {
+  if self.profile_models.edits.length() == 0 && self.puts.shown.length() == 0 {
+    return false
+  }
+  let prefix = station + "\n"
+  if self.profile_models.edits.length() > 0 {
+    for k in self.profile_models.edits.keys() {
+      if k.starts_with(prefix) {
+        return true
+      }
+    }
+  }
+  if self.puts.shown.length() > 0 {
+    let put_prefix = prefix + "profiles\u{1}"
+    for k in self.puts.shown.keys() {
+      if k.starts_with(put_prefix) {
+        match self.put_shown_now(k) {
+          Some(sh) =>
+          match sh.at {
+            PutAt::Item(list, _) if list == "profiles" => return true
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  false
+}
+
 /// Overlay `profile_models.edits` onto `profiles` in an overview or projection without adding unrelated fields; a profile
 /// shown deleted (`profile_removed`) left out.
 fn ClientCore::overview_profiles_shown(self : ClientCore, station : String, overview : base_codec::Json) -> base_codec::Json {

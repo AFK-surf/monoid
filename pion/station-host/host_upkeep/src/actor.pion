@@ -173,6 +173,9 @@ pub fn UpkeepHandle::start(w : World,s : Scope,cfg : UpkeepConfig, launch : Opti
     None => spawn(s, fn() -> Unit { (move worker).run(None) })
   }
   ready.recv().unwrap_or(Err("upkeep failed to start"))?
+  // Sample memory synchronously once before returning so startup consumers (`warm_policy`, `SelfMemoryGovernor`) see
+  // real total bytes and pressure immediately instead of racing the background poller's first iteration.
+  h.memory.sample("/proc/meminfo","/proc/pressure/memory")
   spawn(s,fn() -> Unit {
     match h.memory.run(w,h.token) { Err(e) => io_eprintln(w,e); Ok(_) => () }
   })

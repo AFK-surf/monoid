@@ -94,6 +94,16 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
   for f in caps.ui_files {
     out.push(perm("ui.file", [f.station, f.root, f.path], Tier::Tier1PureWorkspace, "在主视图中内嵌站端文件：" + f.station + " (" + f.root + ") / " + f.path))
   }
+  if caps.ui_actions.length() > 0 {
+    let mut t = Tier::Tier1PureWorkspace
+    for act in caps.ui_actions {
+      if ui_action_is_mutating(act) {
+        t = Tier::Tier2Networked
+        break
+      }
+    }
+    out.push(perm("ui.actions", caps.ui_actions, t, "在界面中执行操作：" + join(caps.ui_actions, "、")))
+  }
   for t in c.tools {
     out.push(perm("tool", [t.name], Tier::Tier2Networked, "向智能体提供工具 " + t.name))
   }

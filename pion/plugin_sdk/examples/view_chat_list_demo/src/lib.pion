@@ -1,0 +1,894 @@
+// Chat list view example: a `views.chat_list` plugin over the dictionary-normalized `OP_UI_DATA`
+// contract supporting three switchable modes rendered as standard `.mbui` trees:
+// - `board`: `lanes` + `chat_section(variant="card")` grouped by `state`, `station`, `person`, or `tag`
+//   (multi-tag and multi-person chats appear in every matching column; 16-column, 40-key, and 200-total-key caps)
+// - `calendar`: 7-day `grid(cols=7)` + `chat_section(variant="chip")`; switching mode or week emits `Effect::UiQuery`
+// - `gantt`: `scroll(axis="x")` + `range_bar` grouped by `person` or `tag` with `[ca, at]` (or `nowMs` when working)
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+pub let MODE : String = "mode"
+pub let GROUP_BY : String = "groupBy"
+pub let WEEK_START_MS : String = "weekStartMs"
+pub let DAY_MS : Int64 = 86400000L
+pub let WEEK_MS : Int64 = 604800000L
+pub let MAX_WINDOW_CHATS : Int = proto::CHAT_LIST_WINDOW_MAX_CHATS
+pub let MAX_COLUMNS : Int = proto::CHAT_LIST_MAX_COLUMNS
+pub let MAX_KEYS_PER_COLUMN : Int = proto::CHAT_LIST_MAX_KEYS_PER_COLUMN
+pub let MAX_TOTAL_KEYS : Int = 200
+
+let SLOT_OTHER : Int = -1
+let SLOT_UN : Int = -2
+
+pub fn mode_of(state : proto::Json) -> String {
+  let m = proto::jstr_or(state, MODE, "board")
+  if m == "calendar" || m == "gantt" { m } else { "board" }
+}
+
+pub fn group_by_of(state : proto::Json) -> String {
+  let g = proto::jstr_or(state, GROUP_BY, "state")
+  if g == "station" || g == "person" || g == "tag" { g } else { "state" }
+}
+
+/// Monday 00:00:00 UTC start of the week containing `ts` (integer math, zero floats).
+pub fn week_start_of(ts : Int64) -> Int64 {
+  let shifted = ts + 3L * DAY_MS
+  let rem = shifted % WEEK_MS
+  let adj = if rem < 0L { rem + WEEK_MS } else { rem }
+  ts - adj
+}
+
+fn button(label : String, id : String, variant : String) -> proto::Json {
+  proto::obj([("type", proto::js("button")), ("label", proto::js(label)), ("id", proto::js(id)), ("variant", proto::js(variant))])
+}
+
+fn str_arr(xs : Array[String]) -> proto::Json {
+  let out : Array[proto::Json] = Array::with_capacity(xs.length())
+  for x in xs {
+    out.push(proto::js(x))
+  }
+  proto::Json::Arr(out)
+}
+
+fn push_capped(dst : Array[String], key : String) -> Unit {
+  if dst.length() < MAX_KEYS_PER_COLUMN {
+    dst.push(key)
+  }
+}
+
+fn chat_section(variant : String, keys : Array[String]) -> proto::Json {
+  proto::obj([
+    ("type", proto::js("chat_section")),
+    ("variant", proto::js(variant)),
+    ("keys", str_arr(keys)),
+  ])
+}
+
+fn column_node(id : String, title : String, total_count : Int, keys : Array[String]) -> proto::Json {
+  proto::obj([
+    ("id", proto::js(id)),
+    ("title", proto::js(title)),
+    ("count", proto::ji(total_count.to_int64())),
+    ("children", proto::Json::Arr([chat_section("card", keys)])),
+  ])
+}
+
+fn state_columns(chats : Array[proto::Json]) -> (Array[proto::Json], Int) {
+  let need : Array[String] = []
+  let working : Array[String] = []
+  let waiting : Array[String] = []
+  let watching : Array[String] = []
+  let done : Array[String] = []
+  let mut need_n = 0
+  let mut working_n = 0
+  let mut waiting_n = 0
+  let mut watching_n = 0
+  let mut done_n = 0
+  let mut seen = 0
+  for c in chats {
+    if seen >= MAX_WINDOW_CHATS { break }
+    let mut key = ""
+    let mut st = ""
+    match c {
+      proto::Json::Obj(fs) => {
+        for f in fs {
+          if f.0 == "k" {
+            match f.1 { proto::Json::Str(x) => key = x, _ => () }
+          } else if f.0 == "st" {
+            match f.1 { proto::Json::Str(x) => st = x, _ => () }
+          }
+        }
+      }
+      _ => ()
+    }
+    if key.length() == 0 { continue }
+    seen += 1
+    if st == "need_human" {
+      need_n += 1
+      push_capped(need, key)
+    } else if st == "working" {
+      working_n += 1
+      push_capped(working, key)
+    } else if st == "waiting" {
+      waiting_n += 1
+      push_capped(waiting, key)
+    } else if st == "watching" {
+      watching_n += 1
+      push_capped(watching, key)
+    } else {
+      done_n += 1
+      push_capped(done, key)
+    }
+  }
+  let emitted = need.length() + working.length() + waiting.length() + watching.length() + done.length()
+  (
+    [
+      column_node("need_human", "待处理", need_n, need),
+      column_node("working", "进行中", working_n, working),
+      column_node("waiting", "等待中", waiting_n, waiting),
+      column_node("watching", "关注中", watching_n, watching),
+      column_node("done", "已完成", done_n, done),
+    ],
+    emitted,
+  )
+}
+
+fn entry_id_name(entry : proto::Json, fallback : String) -> (String, String) {
+  match entry {
+    proto::Json::Str(s) =>
+    if s.length() > 0 { (s, s) } else { (fallback, fallback) }
+    proto::Json::Obj(fs) => {
+      let mut id = ""
+      let mut name = ""
+      for f in fs {
+        if f.0 == "id" {
+          match f.1 { proto::Json::Str(x) => id = x, _ => () }
+        } else if f.0 == "name" {
+          match f.1 { proto::Json::Str(x) => name = x, _ => () }
+        }
+      }
+      let rid = if id.length() > 0 { id } else { fallback }
+      (rid, if name.length() > 0 { name } else { rid })
+    }
+    _ => (fallback, fallback)
+  }
+}
+
+fn max_named_budget(total_named : Int, need_un : Bool) -> Int {
+  let reserved_un = if need_un { 1 } else { 0 }
+  if total_named + reserved_un <= MAX_COLUMNS {
+    total_named
+  } else {
+    MAX_COLUMNS - 1 - reserved_un
+  }
+}
+
+fn assign_slots(
+  dict_ids : Array[String],
+  dict_names : Array[String],
+  referenced : Array[Bool],
+  need_un : Bool,
+) -> (Array[String], Array[String], Array[Int]) {
+  let n = dict_ids.length()
+  let ord_map : Map[String, Int] = Map([])
+  let ord_ids : Array[String] = []
+  let ord_names : Array[String] = []
+  let raw_ord : Array[Int] = Array::with_capacity(n)
+  for i in 0..<n {
+    if !referenced[i] {
+      raw_ord.push(SLOT_OTHER)
+    } else {
+      let did = dict_ids[i]
+      match ord_map.get(did) {
+        Some(o) => raw_ord.push(o)
+        None => {
+          let o = ord_ids.length()
+          ord_map.set(did, o)
+          ord_ids.push(did)
+          ord_names.push(dict_names[i])
+          raw_ord.push(o)
+        }
+      }
+    }
+  }
+  let max_named = max_named_budget(ord_ids.length(), need_un)
+  let slot_ids : Array[String] = Array::with_capacity(max_named)
+  let slot_titles : Array[String] = Array::with_capacity(max_named)
+  for o in 0..<max_named {
+    slot_ids.push(ord_ids[o])
+    slot_titles.push(ord_names[o])
+  }
+  let idx_to_slot : Array[Int] = Array::with_capacity(n)
+  for o in raw_ord {
+    idx_to_slot.push(if o >= 0 && o < max_named { o } else { SLOT_OTHER })
+  }
+  (slot_ids, slot_titles, idx_to_slot)
+}
+
+fn station_columns(chats : Array[proto::Json], stations : Array[proto::Json]) -> (Array[proto::Json], Int) {
+  let n = stations.length()
+  let dict_ids : Array[String] = Array::with_capacity(n)
+  let dict_names : Array[String] = Array::with_capacity(n)
+  let referenced : Array[Bool] = Array::with_capacity(n)
+  for i, entry in stations {
+    let (sid, sname) = entry_id_name(entry, "s" + i.to_string())
+    dict_ids.push(sid)
+    dict_names.push(sname)
+    referenced.push(false)
+  }
+  let chat_keys : Array[String] = []
+  let chat_s : Array[Int] = []
+  let mut has_un = false
+  let mut seen = 0
+  for c in chats {
+    if seen >= MAX_WINDOW_CHATS { break }
+    let mut key = ""
+    let mut s = -1
+    match c {
+      proto::Json::Obj(fs) => {
+        for f in fs {
+          if f.0 == "k" {
+            match f.1 { proto::Json::Str(x) => key = x, _ => () }
+          } else if f.0 == "s" {
+            match f.1 { proto::Json::Int(x) => s = x.to_int(), _ => () }
+          }
+        }
+      }
+      _ => ()
+    }
+    if key.length() == 0 { continue }
+    seen += 1
+    chat_keys.push(key)
+    if s >= 0 && s < n {
+      referenced[s] = true
+      chat_s.push(s)
+    } else {
+      has_un = true
+      chat_s.push(-1)
+    }
+  }
+  let (slot_ids, slot_titles, idx_to_slot) = assign_slots(dict_ids, dict_names, referenced, has_un)
+  let n_slots = slot_ids.length()
+  let counts : Array[Int] = Array::with_capacity(n_slots)
+  let keys : Array[Array[String]] = Array::with_capacity(n_slots)
+  for _ in 0..<n_slots {
+    counts.push(0)
+    keys.push([])
+  }
+  let mut other_n = 0
+  let other_keys : Array[String] = []
+  let mut un_n = 0
+  let un_keys : Array[String] = []
+  let seen_emitted : Map[String, Bool] = Map([])
+  for i, key in chat_keys {
+    let s = chat_s[i]
+    if s >= 0 {
+      let sl = idx_to_slot[s]
+      if sl >= 0 {
+        counts[sl] += 1
+        if keys[sl].length() < MAX_KEYS_PER_COLUMN {
+          keys[sl].push(key)
+          seen_emitted.set(key, true)
+        }
+      } else {
+        other_n += 1
+        if other_keys.length() < MAX_KEYS_PER_COLUMN {
+          other_keys.push(key)
+          seen_emitted.set(key, true)
+        }
+      }
+    } else {
+      un_n += 1
+      if un_keys.length() < MAX_KEYS_PER_COLUMN {
+        un_keys.push(key)
+        seen_emitted.set(key, true)
+      }
+    }
+  }
+  let cols : Array[proto::Json] = []
+  for sl, sid in slot_ids {
+    if counts[sl] > 0 {
+      cols.push(column_node("station:id:" + sid, slot_titles[sl], counts[sl], keys[sl]))
+    }
+  }
+  if un_n > 0 {
+    cols.push(column_node("station:_unassigned", "未分组", un_n, un_keys))
+  }
+  if other_n > 0 {
+    cols.push(column_node("station:_other", "其他机器", other_n, other_keys))
+  }
+  if cols.length() == 0 {
+    cols.push(column_node("empty", "暂无对话", 0, []))
+  }
+  (cols, seen_emitted.length())
+}
+
+fn multi_columns(
+  chats : Array[proto::Json],
+  dict : Array[proto::Json],
+  field : String,
+  ns : String,
+  unassigned_key : String,
+  unassigned_label : String,
+  other_label : String,
+) -> (Array[proto::Json], Int) {
+  let n = dict.length()
+  let dict_ids : Array[String] = Array::with_capacity(n)
+  let dict_names : Array[String] = Array::with_capacity(n)
+  for i, entry in dict {
+    let (did, dname) = entry_id_name(entry, ns + i.to_string())
+    dict_ids.push(did)
+    dict_names.push(dname)
+  }
+  let referenced : Array[Bool] = Array::with_capacity(n)
+  for _ in 0..<n { referenced.push(false) }
+  let chat_keys : Array[String] = Array::with_capacity(chats.length())
+  let chat_idxs : Array[Array[proto::Json]] = Array::with_capacity(chats.length())
+  let mut has_un = false
+  let mut seen = 0
+  // Pass 0: collect chat keys and original index-array references in one scan.
+  for c in chats {
+    if seen >= MAX_WINDOW_CHATS { break }
+    let mut key = ""
+    let mut idxs : Array[proto::Json] = []
+    let mut got = 0
+    match c {
+      proto::Json::Obj(fs) => {
+        for f in fs {
+          if f.0.length() == 1 {
+            if f.0 == "k" {
+              match f.1 { proto::Json::Str(x) => { key = x; got += 1 }, _ => () }
+            } else if f.0 == field {
+              match f.1 { proto::Json::Arr(xs) => { idxs = xs; got += 1 }, _ => () }
+            }
+            if got == 2 { break }
+          }
+        }
+      }
+      _ => ()
+    }
+    if key.length() == 0 { continue }
+    seen += 1
+    let mut matched = false
+    for x in idxs {
+      match x {
+        proto::Json::Int(idx64) => {
+          let idx = idx64.to_int()
+          if idx >= 0 && idx < n {
+            referenced[idx] = true
+            matched = true
+          }
+        }
+        _ => ()
+      }
+    }
+    if !matched { has_un = true }
+    chat_keys.push(key)
+    chat_idxs.push(idxs)
+  }
+  let (slot_ids, slot_titles, idx_to_slot) = assign_slots(dict_ids, dict_names, referenced, has_un)
+  let n_slots = slot_ids.length()
+  let counts : Array[Int] = Array::with_capacity(n_slots)
+  let keys : Array[Array[String]] = Array::with_capacity(n_slots)
+  for _ in 0..<n_slots {
+    counts.push(0)
+    keys.push([])
+  }
+  let mut other_n = 0
+  let other_keys : Array[String] = []
+  let mut un_n = 0
+  let un_keys : Array[String] = []
+  let n_chats = chat_keys.length()
+  let rest_mask : Array[Int] = Array::with_capacity(n_chats)
+  let had_emitted : Array[Bool] = Array::with_capacity(n_chats)
+  let mut emitted_total = 0
+  let mut unique_emitted = 0
+  // Pass 1: count each chat once per target column (bit 16 = SLOT_OTHER) and place it in the
+  // first matching column in original input order that still has capacity (< MAX_KEYS_PER_COLUMN).
+  for i in 0..<n_chats {
+    let mut mask = 0
+    let mut has_match = false
+    let mut picked = SLOT_UN
+    for x in chat_idxs[i] {
+      match x {
+        proto::Json::Int(idx64) => {
+          let idx = idx64.to_int()
+          if idx >= 0 && idx < n {
+            has_match = true
+            let tg = idx_to_slot[idx]
+            let bit = if tg >= 0 { 1 << tg } else { 1 << 16 }
+            if (mask & bit) == 0 {
+              mask = mask | bit
+              if tg >= 0 {
+                counts[tg] += 1
+                if picked == SLOT_UN && keys[tg].length() < MAX_KEYS_PER_COLUMN { picked = tg }
+              } else {
+                other_n += 1
+                if picked == SLOT_UN && other_keys.length() < MAX_KEYS_PER_COLUMN { picked = SLOT_OTHER }
+              }
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    if !has_match {
+      un_n += 1
+      rest_mask.push(0)
+      if emitted_total < MAX_TOTAL_KEYS && un_keys.length() < MAX_KEYS_PER_COLUMN {
+        un_keys.push(chat_keys[i])
+        emitted_total += 1
+        unique_emitted += 1
+        had_emitted.push(true)
+      } else {
+        had_emitted.push(false)
+      }
+    } else if picked >= 0 && emitted_total < MAX_TOTAL_KEYS {
+      keys[picked].push(chat_keys[i])
+      emitted_total += 1
+      unique_emitted += 1
+      rest_mask.push(mask ^ (1 << picked))
+      had_emitted.push(true)
+    } else if picked == SLOT_OTHER && emitted_total < MAX_TOTAL_KEYS {
+      other_keys.push(chat_keys[i])
+      emitted_total += 1
+      unique_emitted += 1
+      rest_mask.push(mask ^ (1 << 16))
+      had_emitted.push(true)
+    } else {
+      rest_mask.push(mask)
+      had_emitted.push(false)
+    }
+  }
+  // Pass 2: populate secondary multi-label columns while within column and global budgets.
+  let mut open_mask = 0
+  for sl in 0..<n_slots {
+    if keys[sl].length() < MAX_KEYS_PER_COLUMN { open_mask = open_mask | (1 << sl) }
+  }
+  if other_keys.length() < MAX_KEYS_PER_COLUMN { open_mask = open_mask | (1 << 16) }
+  for i in 0..<n_chats {
+    if emitted_total >= MAX_TOTAL_KEYS || open_mask == 0 { break }
+    let mut rm = rest_mask[i] & open_mask
+    if rm == 0 { continue }
+    let key = chat_keys[i]
+    let mut sl = 0
+    while rm != 0 && sl < n_slots && emitted_total < MAX_TOTAL_KEYS {
+      if (rm & 15) == 0 {
+        rm = rm >> 4
+        sl += 4
+        continue
+      }
+      if (rm & 1) != 0 {
+        let dst = keys[sl]
+        dst.push(key)
+        emitted_total += 1
+        if dst.length() >= MAX_KEYS_PER_COLUMN { open_mask = open_mask ^ (1 << sl) }
+        if !had_emitted[i] {
+          had_emitted[i] = true
+          unique_emitted += 1
+        }
+      }
+      rm = rm >> 1
+      sl += 1
+    }
+    if rm != 0 && emitted_total < MAX_TOTAL_KEYS {
+      other_keys.push(key)
+      emitted_total += 1
+      if other_keys.length() >= MAX_KEYS_PER_COLUMN { open_mask = open_mask ^ (1 << 16) }
+      if !had_emitted[i] {
+        had_emitted[i] = true
+        unique_emitted += 1
+      }
+    }
+  }
+  let cols : Array[proto::Json] = []
+  for sl, did in slot_ids {
+    if counts[sl] > 0 {
+      cols.push(column_node(ns + ":id:" + did, slot_titles[sl], counts[sl], keys[sl]))
+    }
+  }
+  if un_n > 0 {
+    cols.push(column_node(ns + ":" + unassigned_key, unassigned_label, un_n, un_keys))
+  }
+  if other_n > 0 {
+    cols.push(column_node(ns + ":_other", other_label, other_n, other_keys))
+  }
+  if cols.length() == 0 {
+    cols.push(column_node("empty", "暂无对话", 0, []))
+  }
+  (cols, unique_emitted)
+}
+
+fn render_board(
+  group_by : String,
+  chats : Array[proto::Json],
+  stations : Array[proto::Json],
+  people : Array[proto::Json],
+  tags : Array[proto::Json],
+) -> (proto::Json, Int) {
+  let (cols, emitted) = if group_by == "station" {
+    station_columns(chats, stations)
+  } else if group_by == "person" {
+    multi_columns(chats, people, "p", "person", "_unassigned", "未分配", "其他成员")
+  } else if group_by == "tag" {
+    multi_columns(chats, tags, "t", "tag", "_untagged", "无标签", "其他标签")
+  } else {
+    state_columns(chats)
+  }
+  (proto::obj([("type", proto::js("lanes")), ("columns", proto::Json::Arr(cols))]), emitted)
+}
+
+fn render_calendar(chats : Array[proto::Json], week_start : Int64) -> (proto::Json, Int) {
+  let labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+  let days : Array[Array[String]] = [[], [], [], [], [], [], []]
+  let counts : Array[Int] = [0, 0, 0, 0, 0, 0, 0]
+  let week_end = week_start + WEEK_MS
+  let mut seen = 0
+  for c in chats {
+    if seen >= MAX_WINDOW_CHATS { break }
+    let mut key = ""
+    let mut ca = 0L
+    let mut at = 0L
+    match c {
+      proto::Json::Obj(fs) => {
+        for f in fs {
+          if f.0 == "k" {
+            match f.1 { proto::Json::Str(x) => key = x, _ => () }
+          } else if f.0 == "ca" {
+            match f.1 { proto::Json::Int(x) => ca = x, _ => () }
+          } else if f.0 == "at" {
+            match f.1 { proto::Json::Int(x) => at = x, _ => () }
+          }
+        }
+      }
+      _ => ()
+    }
+    if key.length() == 0 { continue }
+    seen += 1
+    let ts = if ca > 0L { ca } else { at }
+    if ts >= week_start && ts < week_end {
+      let d = ((ts - week_start) / DAY_MS).to_int()
+      if d >= 0 && d < 7 {
+        counts[d] += 1
+        push_capped(days[d], key)
+      }
+    }
+  }
+  let cells : Array[proto::Json] = []
+  let mut emitted = 0
+  for d in 0..<7 {
+    emitted += days[d].length()
+    cells.push(
+      proto::obj([
+        ("type", proto::js("col")),
+        ("id", proto::js("day_" + d.to_string())),
+        ("children", proto::Json::Arr([
+          proto::obj([("type", proto::js("text")), ("text", proto::js(labels[d] + " (" + counts[d].to_string() + ")"))]),
+          chat_section("chip", days[d]),
+        ])),
+      ]),
+    )
+  }
+  (proto::obj([("type", proto::js("grid")), ("cols", proto::ji(7L)), ("children", proto::Json::Arr(cells))]), emitted)
+}
+
+fn state_tone(st : String) -> String {
+  if st == "need_human" { "warn" } else if st == "working" { "accent" } else if st == "waiting" { "muted" } else if st == "watching" { "info" } else { "ok" }
+}
+
+fn render_gantt(
+  group_by : String,
+  chats : Array[proto::Json],
+  people : Array[proto::Json],
+  tags : Array[proto::Json],
+  now_ms : Int64,
+) -> (proto::Json, Int) {
+  let use_tag = group_by == "tag"
+  let dict = if use_tag { tags } else { people }
+  let field = if use_tag { "t" } else { "p" }
+  let fallback = if use_tag { "无标签" } else { "未分配" }
+  let n_dict = dict.length()
+  let dids : Array[String] = Array::with_capacity(n_dict)
+  let dtitles : Array[String] = Array::with_capacity(n_dict)
+  for i, entry in dict {
+    let (id, name) = entry_id_name(entry, field + i.to_string())
+    dids.push(id)
+    dtitles.push(name)
+  }
+  let rows : Array[(String, String, Int64, Int64, String, String)] = []
+  let mut min_ts = 0L
+  let mut max_ts = 0L
+  let mut has_bounds = false
+  for c in chats {
+    if rows.length() >= MAX_KEYS_PER_COLUMN { break }
+    let mut key = ""
+    let mut ca = 0L
+    let mut at = 0L
+    let mut st = ""
+    let mut idxs : Array[proto::Json] = []
+    match c {
+      proto::Json::Obj(fs) => {
+        for f in fs {
+          if f.0 == "k" {
+            match f.1 { proto::Json::Str(x) => key = x, _ => () }
+          } else if f.0 == "ca" {
+            match f.1 { proto::Json::Int(x) => ca = x, _ => () }
+          } else if f.0 == "at" {
+            match f.1 { proto::Json::Int(x) => at = x, _ => () }
+          } else if f.0 == "st" {
+            match f.1 { proto::Json::Str(x) => st = x, _ => () }
+          } else if f.0 == field {
+            match f.1 { proto::Json::Arr(xs) => idxs = xs, _ => () }
+          }
+        }
+      }
+      _ => ()
+    }
+    if key.length() == 0 { continue }
+    let start = if ca == 0L && at == 0L { now_ms } else if ca > 0L { ca } else { at }
+    let end = if st == "working" && now_ms > start { now_ms } else if at >= start { at } else { start }
+    let mut group_id = "1:"
+    let mut label = fallback
+    for x in idxs {
+      match x {
+        proto::Json::Int(idx64) => {
+          let idx = idx64.to_int()
+          if idx >= 0 && idx < n_dict {
+            group_id = "0:" + dids[idx]
+            label = dtitles[idx]
+            break
+          }
+        }
+        _ => ()
+      }
+    }
+    if !has_bounds {
+      min_ts = start
+      max_ts = end
+      has_bounds = true
+    } else {
+      if start < min_ts { min_ts = start }
+      if end > max_ts { max_ts = end }
+    }
+    rows.push((group_id, label, start, end, state_tone(st), key))
+  }
+  // Stable insertion sort by group_id (named groups "0:<id>" before fallback "1:").
+  let nr = rows.length()
+  for i in 1..<nr {
+    let cur = rows[i]
+    let mut j = i
+    while j > 0 && rows[j - 1].0 > cur.0 {
+      rows[j] = rows[j - 1]
+      j -= 1
+    }
+    rows[j] = cur
+  }
+  let lanes : Array[proto::Json] = Array::with_capacity(nr)
+  for r in rows {
+    lanes.push(
+      proto::obj([
+        ("label", proto::js(r.1)),
+        ("start", proto::ji(r.2)),
+        ("end", proto::ji(r.3)),
+        ("tone", proto::js(r.4)),
+        ("chatKey", proto::js(r.5)),
+      ]),
+    )
+  }
+  let bar = proto::obj([
+    ("type", proto::js("range_bar")),
+    ("title", proto::js(if use_tag { "标签时间轴" } else { "成员时间轴" })),
+    ("min", proto::ji(min_ts)),
+    ("max", proto::ji(if has_bounds { max_ts } else { now_ms })),
+    ("unit", proto::js("ms")),
+    ("lanes", proto::Json::Arr(lanes)),
+  ])
+  (proto::obj([("type", proto::js("scroll")), ("axis", proto::js("x")), ("children", proto::Json::Arr([bar]))]), lanes.length())
+}
+
+pub fn render_tree(req : proto::Json) -> proto::Json {
+  let state = proto::jget(req, "state").unwrap_or(proto::Json::Null)
+  let mode = mode_of(state)
+  let group_by = group_by_of(state)
+  let now_ms = proto::jint_or(req, "nowMs", 0L)
+  let chats = proto::jarr(req, "chats")
+  let stations = proto::jarr(req, "stations")
+  let people = proto::jarr(req, "people")
+  let tags = proto::jarr(req, "tags")
+  let page = proto::jget(req, "page").unwrap_or(proto::Json::Null)
+  let total_chats = proto::jint(page, "total").unwrap_or(chats.length().to_int64()).to_int()
+  let truncated = proto::jbool(page, "truncated").unwrap_or(chats.length() > MAX_WINDOW_CHATS)
+  let ws_raw = proto::jint_or(state, WEEK_START_MS, 0L)
+  let week_start = if ws_raw > 0L { ws_raw } else { week_start_of(now_ms) }
+  let (body, emitted) = if mode == "calendar" {
+    render_calendar(chats, week_start)
+  } else if mode == "gantt" {
+    render_gantt(group_by, chats, people, tags, now_ms)
+  } else {
+    render_board(group_by, chats, stations, people, tags)
+  }
+  let v = fn(on : Bool) -> String { if on { "primary" } else { "secondary" } }
+  let bar_children : Array[proto::Json] = [
+    button("看板", "mode_board", v(mode == "board")),
+    button("日历", "mode_calendar", v(mode == "calendar")),
+    button("甘特", "mode_gantt", v(mode == "gantt")),
+  ]
+  if mode == "board" {
+    bar_children.push(button("按状态", "group_state", v(group_by == "state")))
+    bar_children.push(button("按机器", "group_station", v(group_by == "station")))
+    bar_children.push(button("按成员", "group_person", v(group_by == "person")))
+    bar_children.push(button("按标签", "group_tag", v(group_by == "tag")))
+  } else if mode == "calendar" {
+    bar_children.push(button("上一周", "week_prev", "secondary"))
+    bar_children.push(button("下一周", "week_next", "secondary"))
+  } else {
+    bar_children.push(button("按成员", "group_person", v(group_by != "tag")))
+    bar_children.push(button("按标签", "group_tag", v(group_by == "tag")))
+  }
+  bar_children.push(button("新建对话", "new_chat", "secondary"))
+  let total = if total_chats > chats.length() { total_chats } else { chats.length() }
+  if truncated || total > emitted {
+    let denom = if total > emitted { total } else { emitted }
+    bar_children.push(proto::obj([("type", proto::js("badge")), ("text", proto::js("显示 " + emitted.to_string() + "/" + denom.to_string()))]))
+  }
+  proto::obj([
+    ("type", proto::js("col")),
+    ("children", proto::Json::Arr([proto::obj([("type", proto::js("row")), ("children", proto::Json::Arr(bar_children))]), body])),
+  ])
+}
+
+fn week_query(week_start : Int64) -> proto::Json {
+  proto::obj([
+    ("sinceMs", proto::ji(week_start)),
+    ("untilMs", proto::ji(week_start + WEEK_MS - 1L)),
+    ("sort", proto::js("created")),
+    ("limit", proto::ji(MAX_WINDOW_CHATS.to_int64())),
+  ])
+}
+
+fn non_empty_str_arr(v : proto::Json) -> Option[Array[proto::Json]] {
+  match v {
+    proto::Json::Arr(xs) if xs.length() > 0 => {
+      for x in xs {
+        match x {
+          proto::Json::Str(s) if s.length() > 0 => ()
+          _ => return None
+        }
+      }
+      Some(xs)
+    }
+    _ => None
+  }
+}
+
+fn init(ctx : sdk::Ctx) -> proto::InvokeResult {
+  let state = proto::jget(ctx.request, "state").unwrap_or(proto::Json::Null)
+  let m = mode_of(state)
+  let g = group_by_of(state)
+  let fx = sdk::effects()
+  fx.ui_patch(proto::obj([(MODE, proto::js(m)), (GROUP_BY, proto::js(g))]))
+  fx.ui_tree(render_tree(ctx.request))
+  fx.finish()
+}
+
+fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let fx = sdk::effects()
+  fx.ui_tree(render_tree(req))
+  fx.finish()
+}
+
+fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
+  let id = proto::jstr_or(ev, "id", "")
+  let fx = sdk::effects()
+  if id == "mode_board" || id == "mode_calendar" || id == "mode_gantt" {
+    let m = if id == "mode_calendar" { "calendar" } else if id == "mode_gantt" { "gantt" } else { "board" }
+    if m == "calendar" {
+      let st = proto::jget(ev, "state").unwrap_or(proto::Json::Null)
+      let raw_ws = proto::jint_or(st, WEEK_START_MS, 0L)
+      let ws = if raw_ws > 0L { raw_ws } else { week_start_of(ctx.now_ms) }
+      fx.ui_patch(proto::obj([(MODE, proto::js(m)), (WEEK_START_MS, proto::ji(ws))]))
+      fx.ui_query(week_query(ws))
+    } else {
+      fx.ui_patch(proto::obj([(MODE, proto::js(m))]))
+      fx.ui_query(proto::obj([("sort", proto::js("active")), ("limit", proto::ji(MAX_WINDOW_CHATS.to_int64()))]))
+    }
+    return fx.finish()
+  }
+  if id == "group_state" || id == "group_station" || id == "group_person" || id == "group_tag" {
+    let g = if id == "group_station" { "station" } else if id == "group_person" { "person" } else if id == "group_tag" { "tag" } else { "state" }
+    fx.ui_patch(proto::obj([(GROUP_BY, proto::js(g))]))
+    return fx.finish()
+  }
+  if id == "week_prev" || id == "week_next" {
+    let st = proto::jget(ev, "state").unwrap_or(proto::Json::Null)
+    let raw_ws = proto::jint_or(st, WEEK_START_MS, 0L)
+    let cur = if raw_ws > 0L { raw_ws } else { week_start_of(ctx.now_ms) }
+    let next = if id == "week_prev" { if cur > WEEK_MS { cur - WEEK_MS } else { 0L } } else { cur + WEEK_MS }
+    fx.ui_patch(proto::obj([(MODE, proto::js("calendar")), (WEEK_START_MS, proto::ji(next))]))
+    fx.ui_query(week_query(next))
+    return fx.finish()
+  }
+  if id == "new_chat" {
+    fx.ui_action("chat.new", proto::obj([]))
+    return fx.finish()
+  }
+  if id == "open_chat" {
+    let key = proto::jstr_or(ev, "key", "")
+    if key.length() == 0 { return sdk::fail("bad_event", "open_chat requires key") }
+    let beside = match proto::jget(ev, "value") {
+      Some(proto::Json::Bool(b)) => b
+      _ => false
+    }
+    fx.ui_action("chat.open", proto::obj([("key", proto::js(key)), ("beside", proto::Json::Bool(beside))]))
+    return fx.finish()
+  }
+  if id == "archive_chat" {
+    let key = proto::jstr_or(ev, "key", "")
+    if key.length() == 0 { return sdk::fail("bad_event", "archive_chat requires key") }
+    let archived = match proto::jget(ev, "value") {
+      Some(proto::Json::Bool(b)) => b
+      _ => return sdk::fail("bad_event", "archive_chat requires boolean value")
+    }
+    fx.ui_action("chat.archive", proto::obj([("key", proto::js(key)), ("archived", proto::Json::Bool(archived))]))
+    return fx.finish()
+  }
+  if id == "set_tags" {
+    let key = proto::jstr_or(ev, "key", "")
+    if key.length() == 0 { return sdk::fail("bad_event", "set_tags requires key") }
+    let fields = match proto::jget(ev, "value") {
+      Some(proto::Json::Obj(fs)) => fs
+      _ => return sdk::fail("bad_event", "set_tags requires object value with add/remove")
+    }
+    let payload : Array[(String, proto::Json)] = [("key", proto::js(key))]
+    let mut has_change = false
+    for f in fields {
+      if f.0 == "add" || f.0 == "remove" {
+        match non_empty_str_arr(f.1) {
+          Some(xs) => {
+            payload.push((f.0, proto::Json::Arr(xs)))
+            has_change = true
+          }
+          None => return sdk::fail("bad_event", "set_tags " + f.0 + " must be non-empty string array")
+        }
+      } else {
+        return sdk::fail("bad_event", "set_tags unknown field " + f.0)
+      }
+    }
+    if !has_change { return sdk::fail("bad_event", "set_tags requires add or remove") }
+    fx.ui_action("chat.set_tags", proto::Json::Obj(payload))
+    return fx.finish()
+  }
+  sdk::fail("unknown_event", "no event `" + id + "`")
+}
+
+fn rpc_reply(ctx : sdk::Ctx, reply : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(reply)
+  sdk::fail("unsupported", "this view asks its station nothing")
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(results)
+  sdk::fail("bad_state", state)
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new()
+  .with_ui(sdk::UiPlugin::{ init, event, rpc_reply, resume })
+  .with_ui_data(on_data)
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

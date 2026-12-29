@@ -333,6 +333,58 @@ test "sdk: a plugin with a view and tools reads long lists as text only where it
   }
 }
 
+test "sdk: OP_UI_DATA honors with_lists_as_text for 511B vs 512B state.rows regardless of field order and bounds chats at 200" {
+  let pad_arr = fn(target_bytes : Int) -> String {
+    let sb = StringBuilder::new()
+    sb.write_string("[\"")
+    for _ in 0..<(target_bytes - 4) {
+      sb.write_string("a")
+    }
+    sb.write_string("\"]")
+    sb.to_string()
+  }
+  let rows_511 = pad_arr(511)
+  let rows_512 = pad_arr(512)
+  ck(rows_511.length() == 511 && rows_512.length() == 512, "exact row byte lengths")
+  let mk_chats = fn(n : Int) -> String {
+    let sb = StringBuilder::new()
+    sb.write_string("[")
+    for i in 0..<n {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string("{\"k\":\"c" + i.to_string() + "\"}")
+    }
+    sb.write_string("]")
+    sb.to_string()
+  }
+  let p = Plugin::new()
+  .with_ui(UiPlugin::{
+    init: fn(_ : Ctx) { done(proto::Json::Null) },
+    event: fn(_ : Ctx, _ : proto::Json) { done(proto::Json::Null) },
+    rpc_reply: fn(_ : Ctx, _ : proto::Json) { fail("unsupported", "") },
+    resume: fn(_ : Ctx, _ : String, _ : Array[proto::AsyncResult]) { done(proto::Json::Null) },
+  })
+  .with_ui_data(fn(_ : Ctx, req : proto::Json) {
+    let st = proto::jget(req, "state").unwrap_or(proto::Json::Null)
+    let tag = match proto::jget(st, "rows") {
+      Some(proto::Json::Kept(_)) => "kept"
+      Some(proto::Json::Arr(_)) => "arr"
+      _ => "other"
+    }
+    done(proto::obj([("tag", proto::js(tag)), ("n", proto::ji(proto::jarr(req, "chats").length().to_int64()))]))
+  })
+  .with_lists_as_text()
+  let c200 = mk_chats(200)
+  let c201 = mk_chats(201)
+  let r1 = p.handle(proto::OP_UI_DATA, "{\"rev\":1,\"chats\":" + c200 + ",\"state\":{\"rows\":" + rows_511 + "},\"nowMs\":1}")
+  ck(r1.contains("\"tag\":\"arr\"") && r1.contains("\"n\":200"), "511B parsed, 200 ok: " + r1)
+  let r2 = p.handle(proto::OP_UI_DATA, "{\"rev\":1,\"chats\":" + c200 + ",\"state\":{\"rows\":" + rows_512 + "},\"nowMs\":1}")
+  ck(r2.contains("\"tag\":\"kept\"") && r2.contains("\"n\":200"), "512B kept (chats before state): " + r2)
+  let r3 = p.handle(proto::OP_UI_DATA, "{\"rev\":1,\"state\":{\"rows\":" + rows_512 + "},\"chats\":" + c200 + ",\"nowMs\":1}")
+  ck(r3.contains("\"tag\":\"kept\"") && r3.contains("\"n\":200"), "512B kept (chats after state): " + r3)
+  let r4 = p.handle(proto::OP_UI_DATA, "{\"rev\":1,\"chats\":" + c201 + ",\"state\":{\"rows\":" + rows_512 + "},\"nowMs\":1}")
+  ck(r4.contains("payload_too_large"), "201 chats rejected: " + r4)
+}
+
 fn runtime_plugin() -> Plugin {
   Plugin::new().with_runtime(RuntimePlugin::{
     open: fn(_ : Ctx, req : proto::Json) {

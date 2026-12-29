@@ -1,0 +1,170 @@
+// Unit tests for the program-agnostic FlatRowSet buffer.
+
+fn frs_collect(s : FlatRowSet) -> Array[(String, Option[String], Option[String])] {
+  let out : Array[(String, Option[String], Option[String])] = []
+  s.for_each_rev(fn(k : String, a : Option[String], b : Option[String]) -> Unit {
+    out.push((k, a, b))
+  })
+  out
+}
+
+fn frs_eq_opt(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(x), Some(y)) => x == y
+    _ => false
+  }
+}
+
+fn frs_assert_rows(
+  got : Array[(String, Option[String], Option[String])],
+  want : Array[(String, Option[String], Option[String])],
+  label : String,
+) -> Unit {
+  if got.length() != want.length() {
+    panic(label + ": len mismatch got=" + got.length().to_string() + " want=" + want.length().to_string())
+  }
+  for i in 0..<want.length() {
+    let g = got[i]
+    let w = want[i]
+    if g.0 != w.0 || !frs_eq_opt(g.1, w.1) || !frs_eq_opt(g.2, w.2) {
+      panic(label + ": row " + i.to_string() + " mismatch")
+    }
+  }
+}
+
+test "FlatRowSet: UTF-8, empty vs None, NUL, duplicate, missing, reverse order" {
+  let s = FlatRowSet::new()
+  if s.len() != 0 || s.entry_count() != 0 || s.text_len() != 0 || s.live_bytes_len() != 0 {
+    panic("new FlatRowSet must be empty")
+  }
+  if !s.put_new("k-empty", Some(""), None) { panic("insert k-empty failed") }
+  if !s.put_new("k-utf8-你好", Some("世界"), Some("🚀\u{0}end")) { panic("insert utf8 failed") }
+  if !s.put_new("", None, Some("")) { panic("insert empty key failed") }
+  if s.put_new("k-utf8-你好", Some("dup"), Some("dup")) { panic("duplicate key must fail") }
+  if s.update_values("missing", None, None).is_some() { panic("missing update must return None") }
+  if s.remove("missing") { panic("missing remove must return false") }
+
+  frs_assert_rows(frs_collect(s), [
+    ("", None, Some("")),
+    ("k-utf8-你好", Some("世界"), Some("🚀\u{0}end")),
+    ("k-empty", Some(""), None),
+  ], "initial reverse order")
+
+  // Equal update appends 0 bytes and returns Some(false).
+  let len_before = s.text_len()
+  match s.update_values("k-utf8-你好", Some("世界"), Some("🚀\u{0}end")) {
+    Some(false) => ()
+    _ => panic("equal update must return Some(false)")
+  }
+  if s.text_len() != len_before { panic("equal update must append 0 bytes") }
+
+  // Changing None <-> Some("") advances and stays distinct.
+  match s.update_values("k-empty", None, Some("")) {
+    Some(true) => ()
+    _ => panic("None <-> Some(\"\") update must return Some(true)")
+  }
+  frs_assert_rows(frs_collect(s), [
+    ("", None, Some("")),
+    ("k-utf8-你好", Some("世界"), Some("🚀\u{0}end")),
+    ("k-empty", None, Some("")),
+  ], "after None/empty flip")
+
+  let vals : Array[(Option[String], Option[String])] = []
+  s.for_each_values_rev(fn(a : Option[String], b : Option[String]) -> Unit {
+    vals.push((a, b))
+  })
+  let want_vals : Array[(Option[String], Option[String])] = [
+    (None, Some("")),
+    (Some("世界"), Some("🚀\u{0}end")),
+    (None, Some("")),
+  ]
+  if vals.length() != want_vals.length() {
+    panic("for_each_values_rev len mismatch")
+  }
+  for i in 0..<want_vals.length() {
+    if !frs_eq_opt(vals[i].0, want_vals[i].0) || !frs_eq_opt(vals[i].1, want_vals[i].1) {
+      panic("for_each_values_rev row " + i.to_string() + " mismatch")
+    }
+  }
+}
+
+test "FlatRowSet: rehash, meta compaction, churn bucket bound, and clear-to-zero" {
+  let s = FlatRowSet::new()
+  for i in 0..<200 {
+    let k = "row-" + i.to_string()
+    if !s.put_new(k, Some("a-" + (i % 7).to_string()), Some("b-" + i.to_string())) {
+      panic("put_new failed at " + i.to_string())
+    }
+  }
+  if s.len() != 200 || s.entry_count() != 200 || s.bucket_count() < 256 {
+    panic("expected rehash to hold 200 rows, buckets=" + s.bucket_count().to_string())
+  }
+  // Remove 130 rows (200 -> 99 compacts at removal 101 since 99*2 < 200, then 99 -> 70 stays without thrashing).
+  for i in 0..<130 {
+    if !s.remove("row-" + i.to_string()) { panic("remove failed at " + i.to_string()) }
+    if i == 100 {
+      if s.len() != 99 || s.entry_count() != 99 || s.text_len() != s.live_bytes_len() {
+        panic("expected compaction at 101st remove: len=" + s.len().to_string() + " entries=" + s.entry_count().to_string() + " text=" + s.text_len().to_string() + " live_bytes=" + s.live_bytes_len().to_string())
+      }
+    }
+  }
+  if s.len() != 70 || s.entry_count() != 99 || s.len() * 2 < s.entry_count() {
+    panic("expected bounded post-compaction state: len=" + s.len().to_string() + " entries=" + s.entry_count().to_string())
+  }
+  let want : Array[(String, Option[String], Option[String])] = []
+  let mut j = 200
+  while j > 130 {
+    j -= 1
+    want.push(("row-" + j.to_string(), Some("a-" + (j % 7).to_string()), Some("b-" + j.to_string())))
+  }
+  frs_assert_rows(frs_collect(s), want, "order after meta compaction")
+
+  // Churn insert/remove reusing tombstones keeps bucket count bounded.
+  let cap_before = s.bucket_count()
+  for c in 0..<120 {
+    let k = "churn-" + c.to_string()
+    if !s.put_new(k, Some("v"), None) { panic("churn put failed") }
+    if !s.remove(k) { panic("churn remove failed") }
+  }
+  if s.bucket_count() > cap_before * 2 {
+    panic("bucket table grew unbounded under churn: before=" + cap_before.to_string() + " after=" + s.bucket_count().to_string())
+  }
+
+  // Remove remaining rows compacts all buffers back to 0.
+  for i in 130..<200 {
+    if !s.remove("row-" + i.to_string()) { panic("final remove failed") }
+  }
+  if s.len() != 0 || s.entry_count() != 0 || s.text_len() != 0 || s.live_bytes_len() != 0 || s.bucket_count() != 0 {
+    panic("empty compaction must reset all buffers to 0")
+  }
+}
+
+test "FlatRowSet: update churn triggers text compaction" {
+  let s = FlatRowSet::new()
+  if !s.put_new("hot", Some("init"), Some("base")) { panic("seed failed") }
+  let chunk = StringBuilder::new()
+  for _ in 0..<128 { chunk.write_string("x") }
+  let payload = chunk.to_string()
+  let mut saw_compact = false
+  let mut prev_text = s.text_len()
+  for i in 0..<100 {
+    let next_a = payload + "-" + i.to_string()
+    match s.update_values("hot", Some(next_a), Some("base")) {
+      Some(true) => ()
+      _ => panic("update failed at " + i.to_string())
+    }
+    if s.text_len() < prev_text {
+      saw_compact = true
+      if s.text_len() != s.live_bytes_len() {
+        panic("expected dense text on compaction step: text=" + s.text_len().to_string() + " live_bytes=" + s.live_bytes_len().to_string())
+      }
+    }
+    prev_text = s.text_len()
+  }
+  if !saw_compact { panic("expected text compaction past 8192 bytes") }
+  if s.text_len() > 8192 && s.live_bytes_len() * 2 < s.text_len() {
+    panic("text remained bloated past threshold: text=" + s.text_len().to_string() + " live_bytes=" + s.live_bytes_len().to_string())
+  }
+  frs_assert_rows(frs_collect(s), [("hot", Some(payload + "-99"), Some("base"))], "after text compaction")
+}

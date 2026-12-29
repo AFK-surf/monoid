@@ -164,7 +164,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
             for row in candidates { chosen.push(base_codec::json_bool(auto_pool_has(hits, row_text(row, "station")))) }
             let a = self.choose_auto_pool_options(scope_ws, hits, choice)
             for src in a.sources {
-              let r = present::resolve_choice(src.options, choice, self.lang)
+              let r = src.resolve_choice(choice, self.lang)
               chosen.push(base_codec::json_str(src.addr))
               chosen.push(base_codec::json_bool(present::runtime_installed(src.raw, r.runtime)))
               chosen.push(present::picked_value(r))

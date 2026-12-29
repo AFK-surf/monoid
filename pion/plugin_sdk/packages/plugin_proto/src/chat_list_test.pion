@@ -1,0 +1,208 @@
+fn cl_manifest(views : String, caps : String) -> String {
+  "{\"schema\":1,\"id\":\"monoid.test.chat-list\",\"version\":\"0.1.0\",\"name\":\"Chat List\",\"summary\":\"Custom chat list\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"views\":[" +
+  views +
+  "]},\"capabilities\":{" +
+  caps +
+  "}}"
+}
+
+let CL_VIEW : String = "{\"slot\":\"chat_list\",\"id\":\"status\",\"title\":\"状态分栏\",\"icon\":\"boxes\"}"
+
+test "chat_list: manifest parses uiActions, workspaceRead, tier, permissions, op_point, and surface_capabilities" {
+  let m = match parse_manifest(cl_manifest(CL_VIEW, "\"workspaceRead\":[\"chats.meta\",\"chats.title\",\"stations.meta\"],\"uiActions\":[\"chat.open\",\"chat.archive\",\"chat.set_tags\"]")) {
+    Ok(x) => x
+    Err(xs) => panic("unexpected error: " + xs[0].path + " " + xs[0].message)
+  }
+  ck(m.contributes.views.length() == 1 && m.contributes.views[0].slot == "chat_list" && m.contributes.views[0].icon == "boxes", "chat_list view parsed")
+  ck(m.capabilities.ui_actions == ["chat.open", "chat.archive", "chat.set_tags"], "uiActions parsed")
+  ck(tier_rank(classify_tier(m)) == tier_rank(Tier::Tier2Networked), "mutating uiActions escalates to Tier2Networked")
+  let m_tags_only = match parse_manifest(cl_manifest(CL_VIEW, "\"workspaceRead\":[\"chats.title\"],\"uiActions\":[\"chat.set_tags\"]")) {
+    Ok(x) => x
+    Err(xs) => panic("unexpected error: " + xs[0].path + " " + xs[0].message)
+  }
+  ck(tier_rank(classify_tier(m_tags_only)) == tier_rank(Tier::Tier2Networked), "chat.set_tags escalates to Tier2Networked")
+  let m_open_only = match parse_manifest(cl_manifest(CL_VIEW, "\"workspaceRead\":[\"chats.meta\",\"chats.title\"],\"uiActions\":[\"chat.open\"]")) {
+    Ok(x) => x
+    Err(xs) => panic("unexpected error: " + xs[0].path + " " + xs[0].message)
+  }
+  ck(tier_rank(classify_tier(m_open_only)) == tier_rank(Tier::Tier1PureWorkspace), "read-only chat.open + chats.title stays Tier1PureWorkspace")
+  let perms = permissions(m)
+  let mut has_actions = false
+  for p in perms {
+    if p.key == "ui.actions" && p.params == ["chat.open", "chat.archive", "chat.set_tags"] && tier_rank(p.tier) == tier_rank(Tier::Tier2Networked) {
+      has_actions = true
+    }
+  }
+  ck(has_actions, "ui.actions permission emitted with Tier2Networked")
+  ck(op_point(m, OP_UI_INIT) == "views.chat_list", "OP_UI_INIT resolves to views.chat_list")
+  ck(op_point_for_slot(m, OP_UI_INIT, "chat_list") == "views.chat_list", "op_point_for_slot resolves chat_list")
+  ck(op_point_for_slot(m, OP_UI_INIT, "main_page") == "views.main_page", "op_point_for_slot resolves explicit slot")
+  ck(op_point(m, OP_UI_DATA) == "views.chat_list", "OP_UI_DATA resolves to views.chat_list")
+  let surfs = surface_capabilities(m, OpClass::Ui)
+  ck(surfs.contains("ui.action:chat.open") && surfs.contains("ui.action:chat.archive") && surfs.contains("ui.action:chat.set_tags"), "surface_capabilities advertises ui.action:*")
+  ck(surfs.contains("ui.query"), "surface_capabilities advertises ui.query for chat_list")
+  ck(surfs.contains("workspace.read:chats.meta") && surfs.contains("workspace.read:chats.title") && surfs.contains("workspace.read:stations.meta"), "surface_capabilities advertises workspace.read:* for chat_list")
+  ck(!surface_capabilities(m, OpClass::Tool).contains("ui.action:chat.open"), "non-UI class never advertises ui.action")
+  ck(!surface_capabilities(m, OpClass::Tool).contains("ui.query"), "non-UI class never advertises ui.query")
+}
+
+test "chat_list: manifest allows mixed view slots and uiActions on any view, refuses invalid ones" {
+  // Missing id on chat_list view
+  ck(parse_manifest(cl_manifest("{\"slot\":\"chat_list\",\"title\":\"NoId\"}", "")) is Err(_), "missing id refused")
+  // Unknown uiAction
+  ck(parse_manifest(cl_manifest(CL_VIEW, "\"uiActions\":[\"chat.delete_all\"]")) is Err(_), "unknown uiAction refused")
+  // Duplicate uiAction
+  ck(parse_manifest(cl_manifest(CL_VIEW, "\"uiActions\":[\"chat.open\",\"chat.open\"]")) is Err(_), "duplicate uiAction refused")
+  // Mixing chat_list with another view slot is now allowed and routed per slot
+  let mixed = cl_manifest(CL_VIEW + ",{\"slot\":\"sidebar_applet\",\"id\":\"sb\",\"title\":\"SB\"}", "\"workspaceRead\":[\"chats.meta\",\"chats.title\"],\"uiActions\":[\"chat.open\"]")
+  match parse_manifest(mixed) {
+    Ok(mm) => {
+      ck(op_point_for_slot(mm, OP_UI_INIT, "chat_list") == "views.chat_list", "mixed routes chat_list")
+      ck(op_point_for_slot(mm, OP_UI_INIT, "sidebar_applet") == "views.sidebar_applet", "mixed routes sidebar_applet")
+      let cl_caps = surface_capabilities_for_slot(mm, OpClass::Ui, "chat_list")
+      ck(cl_caps.contains("ui.query") && cl_caps.contains("workspace.read:chats.meta") && cl_caps.contains("ui.action:chat.open"), "chat_list slot advertises ui.query + workspace.read + ui.action")
+      let sb_caps = surface_capabilities_for_slot(mm, OpClass::Ui, "sidebar_applet")
+      ck(!sb_caps.contains("ui.query") && !sb_caps.contains("workspace.read:chats.meta") && !sb_caps.contains("workspace.read:chats.title") && sb_caps.contains("ui.action:chat.open"), "sidebar_applet slot omits ui.query and workspace.read")
+    }
+    Err(xs) => panic("mixing chat_list with sidebar_applet should succeed: " + xs[0].message)
+  }
+  // uiActions on sidebar_applet is now allowed
+  let sb_view = "{\"slot\":\"sidebar_applet\",\"id\":\"s\",\"title\":\"Sidebar\"}"
+  let sb_m = "{\"schema\":1,\"id\":\"monoid.test.sb\",\"version\":\"0.1.0\",\"name\":\"SB\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.sidebar_applet\":\"v1alpha1\"},\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"profile\":\"core1+bulk+signext\"},\"contributes\":{\"views\":[" +
+  sb_view +
+  "]},\"capabilities\":{\"uiActions\":[\"chat.open\",\"chat.set_tags\"]}}"
+  match parse_manifest(sb_m) {
+    Ok(sm) => {
+      ck(surface_capabilities(sm, OpClass::Ui).contains("ui.action:chat.open"), "sidebar advertises ui.action:chat.open")
+      ck(surface_capabilities(sm, OpClass::Ui).contains("ui.action:chat.set_tags"), "sidebar advertises ui.action:chat.set_tags")
+      ck(!surface_capabilities(sm, OpClass::Ui).contains("ui.query"), "sidebar does not advertise ui.query")
+      ck(check_effect(sm, OpClass::Ui, Effect::UiAction("chat.open", obj([]))) is Ok(_), "sidebar allows UiAction")
+      ck(check_effect(sm, OpClass::Ui, Effect::UiQuery(obj([]))) is Err(_), "sidebar refuses UiQuery")
+    }
+    Err(xs) => panic("uiActions on sidebar_applet should succeed: " + xs[0].message)
+  }
+  // uiActions without any view is still refused
+  let tool_only = "{\"schema\":1,\"id\":\"monoid.test.tool\",\"version\":\"0.1.0\",\"name\":\"T\",\"abi\":\"monoid-plugin-v1\",\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"},\"contributes\":{\"tools\":[{\"name\":\"ping\",\"description\":\"p\"}]},\"capabilities\":{\"uiActions\":[\"chat.open\"]}}"
+  ck(parse_manifest(tool_only) is Err(_), "uiActions without any view refused")
+}
+
+test "chat_list: effect_policy and effective_manifest enforce ui.actions grant and event-only mutation" {
+  let m = match parse_manifest(cl_manifest(CL_VIEW, "\"uiActions\":[\"chat.open\",\"chat.set_tags\"]")) {
+    Ok(x) => x
+    Err(xs) => panic("unexpected error: " + xs[0].message)
+  }
+  ck(check_effect(m, OpClass::Ui, Effect::UiAction("chat.open", obj([("key", js("c1"))]))) is Ok(_), "declared uiAction allowed")
+  ck(check_effect(m, OpClass::Ui, Effect::UiAction("chat.archive", obj([("key", js("c1"))]))) is Err(_), "undeclared uiAction refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiAction("", obj([]))) is Err(_), "empty uiAction refused")
+
+  // Event-only mutation gate
+  ck(!ui_action_is_mutating("chat.open"), "chat.open is read-only")
+  ck(ui_action_is_mutating("chat.set_tags") && ui_action_is_mutating("chat.archive") && ui_action_is_mutating("chat.new") && ui_action_is_mutating("chat.pin") && ui_action_is_mutating("chat.mark_read"), "other actions mutate")
+  ck(check_ui_action_in_op(m, OP_UI_INIT, "chat.open") is Ok(_), "chat.open ok in INIT")
+  ck(check_ui_action_in_op(m, OP_UI_DATA, "chat.open") is Ok(_), "chat.open ok in DATA")
+  ck(check_ui_action_in_op(m, OP_UI_EVENT, "chat.open") is Ok(_), "chat.open ok in EVENT")
+  ck(check_ui_action_in_op(m, OP_UI_INIT, "chat.set_tags") is Err(_), "mutating action refused in INIT")
+  ck(check_ui_action_in_op(m, OP_UI_DATA, "chat.set_tags") is Err(_), "mutating action refused in DATA")
+  ck(check_ui_action_in_op(m, OP_UI_EVENT, "chat.set_tags") is Ok(_), "mutating action ok in EVENT")
+
+  // Revoking ui.actions grant strips ui_actions in effective_manifest
+  let revoked = effective_manifest(m, ["ui.view:chat_list:状态分栏"])
+  ck(revoked.capabilities.ui_actions.length() == 0, "revoked ui.actions empties ui_actions")
+  ck(check_effect(revoked, OpClass::Ui, Effect::UiAction("chat.open", obj([("key", js("c1"))]))) is Err(_), "revoked ui.actions refuses UiAction")
+
+  // Granting ui.actions keeps ui_actions
+  let granted = effective_manifest(m, ["ui.view:chat_list:状态分栏", "ui.actions"])
+  ck(granted.capabilities.ui_actions == ["chat.open", "chat.set_tags"], "granted ui.actions keeps ui_actions")
+  ck(check_effect(granted, OpClass::Ui, Effect::UiAction("chat.open", obj([("key", js("c1"))]))) is Ok(_), "granted ui.actions allows UiAction")
+}
+
+test "chat_list: Effect::UiQuery validation is fail-closed" {
+  let m = match parse_manifest(cl_manifest(CL_VIEW, "\"workspaceRead\":[\"chats.meta\"]")) {
+    Ok(x) => x
+    Err(xs) => panic("unexpected error: " + xs[0].message)
+  }
+  let valid = obj([
+    ("scope", js("mine")),
+    ("tags", Json::Arr([js("bug"), js("urgent")])),
+    ("tagMode", js("all")),
+    ("unread", Json::Bool(true)),
+    ("sinceMs", ji(100L)),
+    ("untilMs", ji(200L)),
+    ("sort", js("created")),
+    ("limit", ji(50L)),
+    ("cursor", Json::Null),
+  ])
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(valid)) is Ok(_), "valid ui_query accepted")
+  ck(check_ui_query_in_op(m, OP_UI_INIT, valid) is Ok(_), "ui_query allowed in OP_UI_INIT")
+  ck(check_ui_query_in_op(m, OP_UI_EVENT, valid) is Ok(_), "ui_query allowed in OP_UI_EVENT")
+  ck(check_ui_query_in_op(m, OP_UI_DATA, valid) is Err(_), "ui_query refused in OP_UI_DATA")
+  ck(check_effect(m, OpClass::Tool, Effect::UiQuery(obj([]))) is Err(_), "ui_query refused outside Ui")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("extra", ji(1L))]))) is Err(_), "unknown key refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("scope", js("other"))]))) is Err(_), "bad scope refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("tags", Json::Arr([]))]))) is Err(_), "empty tags refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("tags", Json::Arr([js("")]))]))) is Err(_), "empty tag string refused")
+  let too_many : Array[Json] = []
+  for i in 0..<17 {
+    too_many.push(js("t" + i.to_string()))
+  }
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("tags", Json::Arr(too_many))]))) is Err(_), "17 tags refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("tagMode", js("xor"))]))) is Err(_), "bad tagMode refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("unread", js("yes"))]))) is Err(_), "bad unread refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("sinceMs", ji(-1L))]))) is Err(_), "negative sinceMs refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("untilMs", ji(-5L))]))) is Err(_), "negative untilMs refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("sinceMs", ji(300L)), ("untilMs", ji(200L))]))) is Err(_), "sinceMs > untilMs refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("sort", js("alpha"))]))) is Err(_), "bad sort refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("limit", ji(0L))]))) is Err(_), "limit 0 refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("limit", ji((CHAT_LIST_WINDOW_MAX_CHATS + 1).to_int64()))]))) is Err(_), "limit > max refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(obj([("cursor", ji(1L))]))) is Err(_), "non-string cursor refused")
+  ck(check_effect(m, OpClass::Ui, Effect::UiQuery(Json::Arr([]))) is Err(_), "non-object query refused")
+}
+
+test "chat_list: parse_json_bounded_array aborts at max+1 and respects strings/nesting/escapes/dups" {
+  let mk = fn(n : Int) -> String {
+    let sb = StringBuilder::new()
+    sb.write_string("[")
+    for i in 0..<n {
+      if i > 0 { sb.write_string(",") }
+      sb.write_string("{\"k\":\"c" + i.to_string() + "\"}")
+    }
+    sb.write_string("]")
+    sb.to_string()
+  }
+  let starts_too_large = fn(r : Result[Json, String]) -> Bool {
+    match r {
+      Err(e) => e.starts_with("array_too_large")
+      Ok(_) => false
+    }
+  }
+  ck(parse_json_bounded_array("{\"chats\":" + mk(200) + ",\"state\":{}}", "chats", 200) is Ok(_), "200 ok")
+  ck(starts_too_large(parse_json_bounded_array("{\"chats\":" + mk(201) + ",\"state\":{}}", "chats", 200)), "201 rejected")
+  ck(starts_too_large(parse_json_bounded_array("{\"ch\\u0061ts\":" + mk(201) + "}", "chats", 200)), "escaped key rejected")
+  ck(parse_json_bounded_array("{\"state\":{\"note\":\"\\\"chats\\\":" + mk(2).replace("\"", "\\\"") + "\",\"chats\":" + mk(300) + "},\"chats\":[{\"k\":\"a\"}]}", "chats", 200) is Ok(_), "nested/string decoy ignored")
+  ck(parse_json_bounded_array("{\"chats\":[],\"chats\":" + mk(201) + "}", "chats", 200) is Err(_), "duplicate key with overflow rejected")
+  ck(parse_json_bounded_array("{\"chats\":[1,2,", "chats", 200) is Err(_) && !starts_too_large(parse_json_bounded_array("{\"chats\":[1,2,", "chats", 200)), "malformed reports syntax error")
+  let trailing = "{\"chats\":" + mk(200).slice(0, mk(200).length() - 1) + ",]}"
+  ck(parse_json_bounded_array(trailing, "chats", 200) is Err(_) && !starts_too_large(parse_json_bounded_array(trailing, "chats", 200)), "trailing comma at 200 reports syntax error")
+  // Verify SMALL_OBJECT = 16 catches duplicate keys in both 13-field and 18-field (> SMALL_OBJECT) objects.
+  let dup13 = "{\"k\":\"a\",\"s\":0,\"st\":\"done\",\"p\":[],\"t\":[],\"ca\":1,\"at\":2,\"parent\":null,\"u\":false,\"m\":false,\"pin\":false,\"f\":null,\"title\":\"x\",\"k\":\"b\"}"
+  ck(parse_json_bounded_array(dup13, "chats", 200) is Err(_), "duplicate key in 13-field object rejected")
+  let dup18 = "{\"k0\":0,\"k1\":1,\"k2\":2,\"k3\":3,\"k4\":4,\"k5\":5,\"k6\":6,\"k7\":7,\"k8\":8,\"k9\":9,\"k10\":10,\"k11\":11,\"k12\":12,\"k13\":13,\"k14\":14,\"k15\":15,\"k16\":16,\"k17\":17,\"k0\":99}"
+  ck(parse_json_bounded_array(dup18, "chats", 200) is Err(_), "duplicate key in 18-field object rejected")
+  // Verify merged jp_number edge cases.
+  ck(match parse_json("{\"a\":0,\"b\":-0,\"c\":9223372036854775807,\"d\":-9223372036854775808,\"e\":9223372036854775808,\"f\":-9223372036854775809,\"g\":1.5,\"h\":1e5}") {
+    Ok(j) =>
+    jint(j, "a") == Some(0L) &&
+    (jget(j, "b") is Some(Json::Num("-0"))) &&
+    jint(j, "c") == Some(9223372036854775807L) &&
+    jint(j, "d") == Some(-9223372036854775808L) &&
+    (jget(j, "e") is Some(Json::Num("9223372036854775808"))) &&
+    (jget(j, "f") is Some(Json::Num("-9223372036854775809"))) &&
+    (jget(j, "g") is Some(Json::Num("1.5"))) &&
+    (jget(j, "h") is Some(Json::Num("1e5")))
+    Err(e) => panic("jp_number edge cases failed: " + e)
+  }, "jp_number edge cases")
+  ck(parse_json("01") is Err(_), "leading zero rejected")
+  ck(parse_json("1.") is Err(_), "trailing dot rejected")
+  ck(parse_json("1e+") is Err(_), "empty exponent rejected")
+  ck(CHAT_LIST_WINDOW_MAX_BYTES == 16384, "window max bytes calibrated to 16 KiB")
+}

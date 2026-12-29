@@ -1,6 +1,9 @@
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { Miniflare, convertV4MiniflareOptions, Response as MFResponse, Log, LogLevel } from "miniflare";
 import { exportJWK, exportPKCS8, generateKeyPair, jwtVerify, SignJWT } from "jose";
+import { createHash } from "node:crypto";
 import { ulid } from "ulid";
+import { encodeBase64Url, decodeBase64UrlStrict } from "../../shared/pq-sig.ts";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import type { MailMessage } from "../src/mail.ts";
 import { readFileSync } from "node:fs";
@@ -57,6 +60,23 @@ let appleKeys: ReturnType<typeof generateKeyPair> | undefined;
 let appleTeamKeys: ReturnType<typeof generateKeyPair> | undefined;
 let grantKeys: ReturnType<typeof generateKeyPair> | undefined;
 let telemetryPem: Promise<string> | undefined;
+const afkKeyPairs = new Map<string, { publicKey: Uint8Array; secretKey: Uint8Array }>();
+function afkKeyPair(kid: string): { publicKey: Uint8Array; secretKey: Uint8Array } {
+  let kp = afkKeyPairs.get(kid);
+  if (!kp) {
+    const seed = new Uint8Array(createHash("sha256").update(`afk-test:${kid}`).digest());
+    kp = ml_dsa87.keygen(seed);
+    afkKeyPairs.set(kid, kp);
+  }
+  return kp;
+}
+function signAfkIdToken(header: Record<string, unknown>, payload: Record<string, unknown>, secretKey: Uint8Array): string {
+  const enc = new TextEncoder();
+  const hB64 = encodeBase64Url(enc.encode(JSON.stringify(header)));
+  const pB64 = encodeBase64Url(enc.encode(JSON.stringify(payload)));
+  const sig = ml_dsa87.sign(enc.encode(`${hB64}.${pB64}`), secretKey);
+  return `${hB64}.${pB64}.${encodeBase64Url(sig)}`;
+}
 
 const DEFAULT_ORIGIN = "https://relay.example";
 const DEFAULT_ADMIN_ORIGIN = "https://admin.relay.example";
@@ -192,7 +212,9 @@ export async function harness(
     afk?: boolean;
     /** AFK_OIDC_NAME: what the AFK sign-in is called (afk.ts). */
     afkName?: string;
-    afkDiscovery?: () => number | "wrong-issuer";
+    afkDiscovery?: () => number | "wrong-issuer" | "wrong-alg";
+    /** Optional override returning the JWKS keys array for the mock AFK issuer. */
+    afkJwks?: (defaultKeys: Record<string, unknown>[]) => Record<string, unknown>[];
     appleRevokeFail?: boolean;
     /** L4ES_VOLUME_WAIT_MS: how long a serverless station's delete waits for L4ES to end its sandbox (env.ts). */
     l4esVolumeWaitMs?: number;
@@ -304,7 +326,16 @@ export async function harness(
     use: "sig",
   };
   /** What the provider gave for each code: `claims` more of its ID token's (the OpenID provider's). */
-  const codes = new Map<string, { nonce: string; challenge: string; sub: string; invalid?: string; claims?: Record<string, unknown> }>();
+  const codes = new Map<string, { nonce: string; challenge: string; sub: string; invalid?: string; claims?: Record<string, unknown>; kid?: string; header?: Record<string, unknown> }>();
+  let afkActiveKid = "afk-1";
+  let afkPublishedKids = [afkActiveKid];
+  let afkKeysFetched = 0;
+  let afkClockOffsetSec = 0;
+  let afkJwksStatus = 200;
+  let afkJwksGate: Promise<void> | null = null;
+  let afkOnJwksFetch: ((count: number) => void) | null = null;
+  let afkOnTokenFetch: (() => void) | null = null;
+  const afkNow = () => now() + afkClockOffsetSec;
   const mails: MailMessage[] = [];
   // Sign in with Apple stand-in: Apple's RS256 signing key, the team's ES256 client_secret key, one-time codes and revoked refresh tokens.
   const apple = options.apple ? await (appleKeys ??= generateKeyPair("RS256")) : null;
@@ -417,18 +448,69 @@ export async function harness(
           if (url.pathname === "/.well-known/openid-configuration") {
             const status = options.afkDiscovery?.() ?? 200;
             const issuer = status === "wrong-issuer" ? "https://other.example.test" : url.origin;
-            return MFResponse.json({ issuer, authorization_endpoint: url.origin + "/authorize", token_endpoint: url.origin + "/token", jwks_uri: url.origin + "/keys" }, { status: typeof status === "number" ? status : 200 });
+            const algs = status === "wrong-alg" ? ["RS256"] : ["ML-DSA-87"];
+            return MFResponse.json({
+              issuer,
+              authorization_endpoint: url.origin + "/authorize",
+              token_endpoint: url.origin + "/token",
+              jwks_uri: url.origin + "/keys",
+              id_token_signing_alg_values_supported: algs,
+            }, { status: typeof status === "number" ? status : 200 });
           }
-          if (url.pathname === "/keys") return MFResponse.json({ keys: [publicJwk] });
+          if (url.pathname === "/keys") {
+            afkKeysFetched++;
+            afkOnJwksFetch?.(afkKeysFetched);
+            if (afkJwksGate) await afkJwksGate;
+            if (afkJwksStatus !== 200) return new MFResponse(null, { status: afkJwksStatus });
+            const defaults: Record<string, unknown>[] = afkPublishedKids.map((kid) => ({
+              kty: "AKP",
+              alg: "ML-DSA-87",
+              use: "sig",
+              kid,
+              pub: encodeBase64Url(afkKeyPair(kid).publicKey),
+            }));
+            return MFResponse.json({ keys: options.afkJwks ? options.afkJwks(defaults) : defaults });
+          }
           if (url.pathname === "/token") {
             const body = new URLSearchParams(await request.text());
             const code = codes.get(body.get("code") ?? "");
             codes.delete(body.get("code") ?? "");
             if (!code || body.get("client_secret") !== "afk-secret" || body.get("client_id") !== "afk-client" || await digest(body.get("code_verifier") ?? "") !== code.challenge ||
                 ![origin, ...(options.guests ?? []).map(g => (g as { origin: string }).origin)].some(o => body.get("redirect_uri") === o + "/v1/auth/afk/callback")) return new MFResponse(null, { status: 401 });
-            const claims = { iss: url.origin, aud: "afk-client", iat: now(), exp: now() + 300, sub: code.sub, email: code.sub + "@example.test", email_verified: true, nonce: code.nonce, ...code.claims };
-            const token = new SignJWT(claims).setProtectedHeader({ kid: "test-google", alg: code.invalid === "algorithm" ? "HS256" : "RS256", typ: code.invalid === "typ" ? "service+jwt" : "JWT" });
-            return MFResponse.json({ id_token: await token.sign(code.invalid === "algorithm" ? new Uint8Array(32) : privateKey) });
+            afkOnTokenFetch?.();
+            const claims: Record<string, unknown> = { iss: url.origin, aud: "afk-client", iat: afkNow(), exp: afkNow() + 300, sub: code.sub, email: code.sub + "@example.test", email_verified: true, nonce: code.nonce, ...code.claims };
+            if (code.invalid === "algorithm" || code.invalid === "rs256") {
+              const alg = code.invalid === "algorithm" ? "HS256" : "RS256";
+              const key = code.invalid === "algorithm" ? new Uint8Array(32) : privateKey;
+              const token = await new SignJWT(claims).setProtectedHeader({ kid: code.kid ?? "test-google", alg, typ: "JWT", ...code.header }).sign(key);
+              return MFResponse.json({ id_token: token });
+            }
+            const kid = code.kid ?? (code.invalid === "unknown-kid" ? "afk-unknown" : afkActiveKid);
+            const kp = afkKeyPair(kid);
+            const header: Record<string, unknown> = {
+              alg: code.invalid === "none" ? "none" : "ML-DSA-87",
+              typ: code.invalid === "typ" ? "service+jwt" : "JWT",
+              kid,
+              ...(code.invalid === "crit" ? { crit: ["exp"] } : {}),
+              ...(code.invalid === "jwk" ? { jwk: { kty: "AKP", alg: "ML-DSA-87", pub: encodeBase64Url(kp.publicKey) } } : {}),
+              ...code.header,
+            };
+            let idToken = signAfkIdToken(header, claims, kp.secretKey);
+            if (code.invalid === "tamper-sig") {
+              const [h, p, s] = idToken.split(".") as [string, string, string];
+              const sig = decodeBase64UrlStrict(s)!;
+              sig[0] = (sig[0]! ^ 0xff) & 0xff;
+              idToken = `${h}.${p}.${encodeBase64Url(sig)}`;
+            } else if (code.invalid === "short-sig") {
+              const [h, p, s] = idToken.split(".") as [string, string, string];
+              const sig = decodeBase64UrlStrict(s)!;
+              idToken = `${h}.${p}.${encodeBase64Url(sig.subarray(0, sig.length - 1))}`;
+            } else if (code.invalid === "tamper-payload") {
+              const [h, , s] = idToken.split(".") as [string, string, string];
+              const forged = encodeBase64Url(new TextEncoder().encode(JSON.stringify({ ...claims, email: "evil@example.test" })));
+              idToken = `${h}.${forged}.${s}`;
+            }
+            return MFResponse.json({ id_token: idToken });
           }
         }
         if (options.oidc && url.href === `${OIDC_ISSUER}/.well-known/openid-configuration`) {
@@ -877,6 +959,31 @@ export async function harness(
     feedbackToken,
     signingKey,
     codes,
+    afk: {
+      rotate(kid: string, keepOld = false) {
+        afkActiveKid = kid;
+        afkPublishedKids = keepOld ? [...new Set([...afkPublishedKids, kid])] : [kid];
+      },
+      setJwksStatus(status: number) {
+        afkJwksStatus = status;
+      },
+      setJwksGate(gate: Promise<void> | null, onFetch?: (count: number) => void) {
+        afkJwksGate = gate;
+        afkOnJwksFetch = onFetch ?? null;
+      },
+      setOnTokenFetch(onFetch: (() => void) | null) {
+        afkOnTokenFetch = onFetch;
+      },
+      now: afkNow,
+      async advance(seconds: number) {
+        afkClockOffsetSec += seconds;
+        const res = await fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
+        if (!res.ok) throw new Error(`advance failed: ${res.status}`);
+        await res.body?.cancel();
+      },
+      keysFetched: () => afkKeysFetched,
+      rsaPublicJwk: () => publicJwk,
+    },
     signInProof: async (sub: string) => (await object("DIRECTORY", "primary")).signInProof(sub),
     appleCodes,
     appleRevoked,

@@ -255,16 +255,18 @@ fn Sharing::tell_skills(self : Sharing, w : Option[World], shares : Array[SkillS
     if jstr(base_codec::json_obj(hosted),"unread") != "" { continue }
     let version = version_of(hosted)
     let told = told_of(hosted)
+    let now = sh_now(w)
     for peer in self.rosters.of.keys() {
       if peer == self.rosters.station { continue }
       if self.skill_reaches(peer) && may_use(sk.allow,peer) {
         match base_codec::json_obj_get(told,peer) { Some(v) if base_codec::json_eq(v,version) => continue; _ => () }
+        if !self.tell_peer_due(peer, now) { continue }
         let request = base_codec::json_obj([("method",base_codec::json_str("share.changed")),("id",base_codec::json_str(sk.id)),("kind",base_codec::json_str("skill")),("name",base_codec::json_str(sk.name)),("version",version),("allow",sk.allow)])
         self.outstanding += 1
         self.ask(peer,Some(self.rosters.home),request,SkillTold(sk.id,peer,version))
       } else {
         let _ = set_missing(hosted,peer,"")
-        if base_codec::json_obj_get(told,peer).is_some() {
+        if base_codec::json_obj_get(told,peer).is_some() && self.tell_peer_due(peer, now) {
           self.outstanding += 1
           self.ask(peer,None,gone_request(sk.id),Tell(sk.id,peer,base_codec::json_null()))
         }
@@ -285,7 +287,7 @@ fn Sharing::skill_told(self : Sharing, w : Option[World], id : String, peer : St
       let _ = set_missing(hosted,peer,if jtrue(a.json(),"hidden") { "same-name" } else { "" })
     }
     Err(e) => {
-      self.pending = true
+      self.note_tell_failed(peer, sh_now(w))
       sh_log(w,"share: a station could not be told of a skill: " + id + " " + peer + ": " + e)
       if !unreached { let _ = set_missing(hosted,peer,if e.contains("bad skill name") { "name" } else { "refused" }) }
     }

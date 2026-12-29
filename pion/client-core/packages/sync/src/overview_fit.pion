@@ -862,12 +862,23 @@ fn ClientCore::borrow_fit_after_sync(self : ClientCore, station : String) -> Opt
 /// for `choose_lent_models` cache isolation). While optimistic `profile_models.edits` are in flight, applies
 /// `overview_profiles_shown` before projecting and bypasses cache write so edits stay live without poisoning cache.
 pub fn ClientCore::choose_borrow_overview(self : ClientCore, station : String) -> base_codec::Json {
+  self.choose_borrow_overview_edited(station, self.station_has_profile_edits(station))
+}
+
+fn ClientCore::choose_borrow_overview_with(
+  self : ClientCore,
+  station : String,
+  edited : Option[Map[String, Bool]],
+) -> base_codec::Json {
+  self.choose_borrow_overview_edited(station, edited_stations_has(edited, station))
+}
+
+fn ClientCore::choose_borrow_overview_edited(self : ClientCore, station : String, has_edits : Bool) -> base_codec::Json {
   self.note_overview_read(station)
   if station.length() == 0 || !self.can_read_station_key(station, "chats:" + station) {
     return base_codec::Json::Null
   }
   self.sync_borrow_cache()
-  let has_edits = self.profile_models.edits.length() > 0 || self.profile_puts_shown()
   if !has_edits {
     match self.overview_cache.borrow_overviews.get(station) {
       Some(cached) => return cached

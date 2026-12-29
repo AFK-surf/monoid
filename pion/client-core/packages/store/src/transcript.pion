@@ -1028,32 +1028,65 @@ pub fn sessions_put_in_burst(b : sql::Burst, st : String, list : Array[base_code
     let i = last_at.get(key).unwrap_or(0)
     let s = list[i]
     let ord = if ranks.length() == 0 { i.to_double() } else { ranks[j] }
-    let num = fn(k : String) -> base_codec::Json {
-      match base_codec::json_get(s, k) {
-        Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r)
-        _ => base_codec::Json::Null
+    let mut active = base_codec::Json::Null
+    let mut process = base_codec::Json::Null
+    let mut connect = base_codec::Json::Null
+    let mut archived = base_codec::Json::Null
+    let mut turns = base_codec::Json::Null
+    match s {
+      base_codec::Json::Obj(fs) => {
+        // Single pass matching `base_codec::json_get`'s first-win and type-mismatch-to-Null semantics.
+        let mut seen = 0
+        for fi in 0..<fs.length() {
+          let k = fs[fi].0
+          if k == "lastActiveAt" {
+            if (seen & 1) == 0 {
+              seen = seen | 1
+              if fs[fi].1 is base_codec::Json::Num(_, _) { active = fs[fi].1 }
+              if seen == 31 { break }
+            }
+          } else if k == "process" {
+            if (seen & 2) == 0 {
+              seen = seen | 2
+              if fs[fi].1 is base_codec::Json::Str(_) { process = fs[fi].1 }
+              if seen == 31 { break }
+            }
+          } else if k == "connect" {
+            if (seen & 4) == 0 {
+              seen = seen | 4
+              if fs[fi].1 is base_codec::Json::Str(_) { connect = fs[fi].1 }
+              if seen == 31 { break }
+            }
+          } else if k == "archivedAt" {
+            if (seen & 8) == 0 {
+              seen = seen | 8
+              if fs[fi].1 is base_codec::Json::Num(_, _) { archived = fs[fi].1 }
+              if seen == 31 { break }
+            }
+          } else if k == "turns" {
+            if (seen & 16) == 0 {
+              seen = seen | 16
+              if fs[fi].1 is base_codec::Json::Num(_, _) { turns = fs[fi].1 }
+              if seen == 31 { break }
+            }
+          }
+        }
       }
+      _ => ()
     }
-    let text = fn(k : String) -> base_codec::Json {
-      match base_codec::json_get(s, k) {
-        Some(base_codec::Json::Str(v)) => base_codec::json_str(v)
-        _ => base_codec::Json::Null
-      }
-    }
-    let active = num("lastActiveAt")
-    let process = text("process")
-    let connect = text("connect")
-    let archived = num("archivedAt")
-    let turns = num("turns")
-    let summary = base_codec::json_str(base_codec::json_stringify(s))
     let same = match have.get(key) {
       Some(h) =>
       (h[1] is base_codec::Json::Num(_, _)) && sql::col_double(h, 1) == ord &&
       session_int_col_same(h, 2, 8, active) && session_col_same(h[3], process) && session_col_same(h[4], connect) &&
-      session_int_col_same(h, 5, 9, archived) && session_int_col_same(h, 6, 10, turns) && session_col_same(h[7], summary)
+      session_int_col_same(h, 5, 9, archived) && session_int_col_same(h, 6, 10, turns) &&
+      (match h[7] {
+        base_codec::Json::Str(have_raw) => base_codec::json_matches_canonical(s, have_raw) && !have_raw.contains("\u{FFFD}")
+        _ => false
+      })
       None => false
     }
     if !same {
+      let summary = base_codec::json_str(base_codec::json_stringify(s))
       rows.push([st_j, base_codec::json_str(key), base_codec::json_num(ord), active, process, connect, archived, turns, summary])
       row_summaries.push(s)
     }

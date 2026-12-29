@@ -15,3 +15,20 @@ test "workspace channels: approval, tier warning and the wrapping grant note cov
   }
   sf::set_language(Option::None)
 }
+
+test "ui.actions: workspace grant note and approval copy render without raw placeholders across all 5 locales" {
+  sf::set_words(sfbase::fill)
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    sf::set_language(Some(lang))
+    let ask = settings::plugin_grant_words("ui.actions", ["chat.open", "chat.new", "chat.set_tags"])
+    let note = plugin_grant_note("ui.actions", ["chat.open", "chat.new", "chat.set_tags"])
+    if ask.contains("{actions}") || note.contains("{actions}") || !ask.contains("chat.open") || !note.contains("chat.open") || !ask.contains("chat.set_tags") || !note.contains("chat.set_tags") {
+      panic("bad ui.actions copy in " + lang + ": " + ask + " / " + note)
+    }
+    let read_ask = settings::plugin_grant_words("workspace.read", ["chats.title"])
+    if read_ask.contains("chats.title") || read_ask.contains("{what}") {
+      panic("untranslated chats.title in " + lang + ": " + read_ask)
+    }
+  }
+  sf::set_language(Option::None)
+}

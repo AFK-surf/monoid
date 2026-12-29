@@ -135,6 +135,30 @@ test "plugins parity: each grant's tier is the one plugin_proto gives it" {
       plp_eq(plugin_tier_of_grant(p.key, p.params), proto::tier_name(p.tier), m.0 + " " + p.key)
     }
   }
+  let cl_open_raw = "{\"schema\":1,\"id\":\"acme.cl.open\",\"version\":\"0.1.0\",\"name\":\"CL Open\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"}," +
+  "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}," +
+  "\"contributes\":{\"views\":[{\"slot\":\"chat_list\",\"id\":\"v\",\"title\":\"V\"}]}," +
+  "\"capabilities\":{\"workspaceRead\":[\"chats.meta\"],\"uiActions\":[\"chat.open\"]}}"
+  let cl_open = match proto::parse_manifest(cl_open_raw) {
+    Ok(x) => x
+    Err(_) => panic("plugins_parity: chat_list open-only manifest refused")
+  }
+  for p in proto::permissions(cl_open) {
+    plp_eq(plugin_tier_of_grant(p.key, p.params), proto::tier_name(p.tier), "chat_list open-only " + p.key)
+  }
+  let cl_mut_raw = "{\"schema\":1,\"id\":\"acme.cl.mut\",\"version\":\"0.1.0\",\"name\":\"CL Mut\",\"abi\":\"monoid-plugin-v1\"," +
+  "\"apiVersions\":{\"views.chat_list\":\"v1alpha1\"}," +
+  "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}," +
+  "\"contributes\":{\"views\":[{\"slot\":\"chat_list\",\"id\":\"v\",\"title\":\"V\"}]}," +
+  "\"capabilities\":{\"workspaceRead\":[\"chats.meta\"],\"uiActions\":[\"chat.open\",\"chat.archive\",\"chat.new\"]}}"
+  let cl_mut = match proto::parse_manifest(cl_mut_raw) {
+    Ok(x) => x
+    Err(_) => panic("plugins_parity: chat_list mutating manifest refused")
+  }
+  for p in proto::permissions(cl_mut) {
+    plp_eq(plugin_tier_of_grant(p.key, p.params), proto::tier_name(p.tier), "chat_list mutating " + p.key)
+  }
   let rt_raw = "{\"schema\":1,\"id\":\"acme.rt\",\"version\":\"0.1.0\",\"name\":\"RT\",\"abi\":\"monoid-plugin-v1\"," +
   "\"wasm\":{\"file\":\"plugin.wasm\",\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}," +
   "\"contributes\":{\"provider\":{\"kind\":\"runtime\"}}}"

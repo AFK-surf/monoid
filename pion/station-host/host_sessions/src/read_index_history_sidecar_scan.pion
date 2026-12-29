@@ -4,7 +4,7 @@
 // Invariants:
 // - Transcript profile home resolution and `locate::Finder` use `"/"` to stay byte-for-byte
 //   identical to `search.pion`'s history search path resolution.
-// - Strictly deletes only `history-v2-*` and legacy `history-v1-*` artifacts (never touches entries, jobs, or Bloom files).
+// - Strictly deletes only `history-v2-*` and legacy `history-v1-*` artifacts (retired Bloom/HBF cleanup lives in `read_index_history_legacy_cleanup.pion`).
 // - All build log fields are bounded zero-PII status codes and numeric counters.
 
 import "base_codec"
@@ -380,6 +380,17 @@ struct HistorySidecarWorkerState {
   mut active_is_new : Bool
   mut active_used_sync_off : Bool
   mut legacy_v1_cleaned_fid : String
+  // One-shot retired Bloom/HBF cleanup state (`read_index_history_legacy_cleanup.pion`).
+  mut legacy_active_dir : String
+  mut legacy_cleaned_dir : String
+  mut legacy_bloom_done : Bool
+  mut legacy_hbf_listed : Bool
+  mut legacy_hbf_should_rmdir : Bool
+  mut legacy_hbf_entries : Array[String]
+  mut legacy_hbf_idx : Int
+  mut legacy_removed_files : Int
+  mut legacy_removed_bytes : Int64
+  mut legacy_cleanup_us : Int64
   mut opened_resumed : Bool
   mut opened_had_seal : Bool
   mut dirty : Bool
@@ -439,6 +450,16 @@ fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
     active_is_new: false,
     active_used_sync_off: false,
     legacy_v1_cleaned_fid: "",
+    legacy_active_dir: "",
+    legacy_cleaned_dir: "",
+    legacy_bloom_done: false,
+    legacy_hbf_listed: false,
+    legacy_hbf_should_rmdir: false,
+    legacy_hbf_entries: [],
+    legacy_hbf_idx: 0,
+    legacy_removed_files: 0,
+    legacy_removed_bytes: 0L,
+    legacy_cleanup_us: 0L,
     opened_resumed: false,
     opened_had_seal: false,
     dirty: false,

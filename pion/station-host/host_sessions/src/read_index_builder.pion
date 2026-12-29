@@ -65,8 +65,8 @@ pub struct ReadIndexBuilder {
   woken : AtomicInt
   started : AtomicInt
   wake : Channel[Bool]
-  // The search indexes host_upkeep asked for (scope, session list, sidecar, jobs sidecar, history sidecar, history prefilter), taken as the next work is chosen.
-  search_asks : host_runtime::BoundedChan[(Bool, Bool, Bool, Bool, Bool, Bool)]
+  // The search indexes host_upkeep asked for (scope, session list, sidecar, jobs sidecar, history sidecar), taken as the next work is chosen.
+  search_asks : host_runtime::BoundedChan[(Bool, Bool, Bool, Bool, Bool)]
   stop : host_runtime::CancelToken
   parent_stop : host_runtime::CancelToken
 }
@@ -295,7 +295,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_SCHEDULE_UNBOUND_INDEX, KEY_SCHEDULE_SESSION_INDEX, KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_CHAT_SHARE, KEY_SEARCH_SIDECAR, KEY_JOBS_SEARCH_SIDECAR, KEY_HISTORY_SIDECAR, KEY_HISTORY_PREFILTER]
+  [KEY_SCHEDULE_UNBOUND_INDEX, KEY_SCHEDULE_SESSION_INDEX, KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_CHAT_SHARE, KEY_SEARCH_SIDECAR, KEY_JOBS_SEARCH_SIDECAR, KEY_HISTORY_SIDECAR]
 }
 
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
@@ -496,7 +496,6 @@ enum ReadIndexWork {
   SearchSidecar
   JobsSearchSidecar
   HistorySidecar
-  HistoryPrefilter
   PageLetters(Int64)
   ClosedCards(Int64)
   PeopleSince(Int64)
@@ -665,8 +664,6 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                                             ReadIndexWork::JobsSearchSidecar
                                           } else if p.contains(KEY_HISTORY_SIDECAR) {
                                             ReadIndexWork::HistorySidecar
-                                          } else if p.contains(KEY_HISTORY_PREFILTER) {
-                                            ReadIndexWork::HistoryPrefilter
                                           } else {
                                             ReadIndexWork::NoneWork
                                           }
@@ -764,7 +761,6 @@ fn ReadIndexBuilder::run_work_with(
   sidecar_state : Option[SearchSidecarWorkerState] = None,
   jobs_sidecar_state : Option[JobsSidecarWorkerState] = None,
   history_sidecar_state : Option[HistorySidecarWorkerState] = None,
-  hist_pf_state : Option[HistoryPrefilterWorkerState] = None,
   w_opt : Option[World] = None,
 ) -> Result[Bool, builders_core::StepError] {
   let mut cleaned = false
@@ -779,7 +775,7 @@ fn ReadIndexBuilder::run_work_with(
     _ => ()
   }
   let is_bg_lane = match work {
-    ScheduleUnboundIndex | ScheduleSessionIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit | SearchSidecar | JobsSearchSidecar | HistorySidecar | HistoryPrefilter => true
+    ScheduleUnboundIndex | ScheduleSessionIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit | SearchSidecar | JobsSearchSidecar | HistorySidecar => true
     _ => false
   }
   if is_bg_lane {
@@ -883,10 +879,6 @@ fn ReadIndexBuilder::run_work_with(
     HistorySidecar => match history_sidecar_state {
       Some(st) => self.step_history_sidecar(Some(db), st, w_opt=w_opt)
       None => self.step_history_sidecar(Some(db), HistorySidecarWorkerState::new(), w_opt=w_opt)
-    }
-    HistoryPrefilter => match hist_pf_state {
-      Some(st) => self.step_history_prefilter(st, w_opt=w_opt)
-      None => self.step_history_prefilter(HistoryPrefilterWorkerState::new(), w_opt=w_opt)
     }
     PageLetters(tid) => builders_stateful::Letters::new(db).step(tid, limit=64)
     ClosedCards(tid) => builders_core::closed_cards_step(db, tid, limit=64)

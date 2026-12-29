@@ -1,6 +1,6 @@
 // Lowest-priority background builder for the independent jobs sidecar 3-gram search index
 // (`<data>/search-index/jobs-v1-<gen>.db` with atomic `<data>/search-index/jobs-current` pointer).
-// Scheduled strictly after `KEY_SEARCH_SIDECAR` and before `KEY_HISTORY_PREFILTER`.
+// Scheduled strictly after `KEY_SEARCH_SIDECAR` and before `KEY_HISTORY_SIDECAR`.
 // Yields after every batch, pauses cleanly below 256 MiB free disk, keeps the previous
 // `jobs-current` generation intact until the replacement finishes `Done`, and always closes
 // its writer handle when idle, backed off, finished, or stopped.
