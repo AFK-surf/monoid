@@ -13,7 +13,13 @@ async function start(h: Cloud, provider = "afk", headers = {}, prompt?: string) 
   return { response, verifier, state };
 }
 
-async function authorize(h: Cloud, sub: string, claims: Record<string, unknown>, invalid?: string) {
+async function authorize(
+  h: Cloud,
+  sub: string,
+  claims: Record<string, unknown>,
+  invalid?: string,
+  extra: { kid?: string; header?: Record<string, unknown> } = {},
+) {
   const { response, verifier, state } = await start(h);
   assert.equal(response.status, 302);
   const auth = new URL(response.headers.get("location")!);
@@ -21,7 +27,7 @@ async function authorize(h: Cloud, sub: string, claims: Record<string, unknown>,
   assert.equal(auth.searchParams.get("code_challenge_method"), "S256");
   assert.equal(auth.searchParams.get("prompt"), null);
   const code = randomSecret(), id = auth.searchParams.get("state")!;
-  h.codes.set(code, { sub, claims, invalid, nonce: auth.searchParams.get("nonce")!, challenge: auth.searchParams.get("code_challenge")! });
+  h.codes.set(code, { sub, claims, invalid, ...extra, nonce: auth.searchParams.get("nonce")!, challenge: auth.searchParams.get("code_challenge")! });
   const back = await h.fetch(`/v1/auth/afk/callback?state=${id}&code=${code}`, { headers: { cookie: response.headers.get("set-cookie")!.split(";")[0]! }, redirect: "manual" });
   assert.equal(back.status, 302);
   const finish = new URL(back.headers.get("location")!);
@@ -37,8 +43,14 @@ async function exchange(h: Cloud, finish: URL, verifier: string) {
   return await tokens.json() as Tokens;
 }
 
-async function login(h: Cloud, sub: string, claims: Record<string, unknown> = {}, invalid?: string) {
-  const { finish, verifier } = await authorize(h, sub, claims, invalid);
+async function login(
+  h: Cloud,
+  sub: string,
+  claims: Record<string, unknown> = {},
+  invalid?: string,
+  extra: { kid?: string; header?: Record<string, unknown> } = {},
+) {
+  const { finish, verifier } = await authorize(h, sub, claims, invalid, extra);
   return exchange(h, finish, verifier);
 }
 
@@ -256,4 +268,99 @@ test("the sign-in methods say what is off, and nothing when signing in is not se
   const start = await off.fetchAdmin("/v1/auth/afk/start?state=x", { redirect: "manual" });
   assert.equal(start.status, 503);
   await start.body?.cancel();
+});
+
+test("AFK rejects RS256 downgrade even when the JWKS also carries a valid RSA public key", async t => {
+  const h = await harness({ afk: true, loginLimitTimes: 8, afkJwks: (keys) => [...keys, h.afk.rsaPublicJwk()] });
+  t.after(() => h.close());
+  assert.equal((await login(h, "usr_ok"))?.subject, "usr_ok");
+  assert.equal(await login(h, "usr_rs", {}, "rs256"), null);
+  assert.equal(await login(h, "usr_rs_kid", {}, "rs256", { kid: "afk-1" }), null);
+  assert.equal(await login(h, "usr_hs", {}, "algorithm"), null);
+  assert.equal(await login(h, "usr_none", {}, "none"), null);
+});
+
+test("AFK rejects crit, embedded key headers, tampered payloads or signatures, and future nbf", async t => {
+  const h = await harness({ afk: true, loginLimitTimes: 16 });
+  t.after(() => h.close());
+  for (const invalid of ["crit", "jwk", "tamper-sig", "short-sig", "tamper-payload"]) {
+    assert.equal(await login(h, "usr_bad", {}, invalid), null, invalid);
+  }
+  for (const header of [
+    { typ: "afk-identity+jwt" },
+    { jku: "https://evil.example.test/jwks.json" },
+    { x5c: ["AAAA"] },
+    { x5u: "https://evil.example.test/cert.pem" },
+    { kid: "" },
+    { kid: "bad\x00kid" },
+    { kid: "k".repeat(257) },
+  ]) {
+    assert.equal(await login(h, "usr_bad", {}, undefined, { header }), null, JSON.stringify(header));
+  }
+  assert.equal(await login(h, "usr_nbf", { nbf: h.now() + 31 }), null);
+  assert.equal((await login(h, "usr_nbf_ok", { nbf: h.now() + 30 }))?.subject, "usr_nbf_ok");
+});
+
+test("AFK refreshes JWKS once on key rotation and rate-limits unknown forged kids", async t => {
+  const h = await harness({ afk: true, loginLimitTimes: 16 });
+  t.after(() => h.close());
+  assert.equal((await login(h, "usr_k1"))?.subject, "usr_k1");
+  assert.equal(h.afk.keysFetched(), 1);
+  // Same cached kid does not re-fetch JWKS.
+  assert.equal((await login(h, "usr_k1_again"))?.subject, "usr_k1_again");
+  assert.equal(h.afk.keysFetched(), 1);
+
+  // Rotation to a new kid triggers one forced refresh and succeeds.
+  h.afk.rotate("afk-2");
+  assert.equal((await login(h, "usr_k2"))?.subject, "usr_k2");
+  assert.equal(h.afk.keysFetched(), 2);
+
+  // Forged unknown kids are blocked by the 30s refresh cooldown.
+  assert.equal(await login(h, "usr_fake1", {}, "unknown-kid", { kid: "forged-1" }), null);
+  assert.equal(await login(h, "usr_fake2", {}, "unknown-kid", { kid: "forged-2" }), null);
+  assert.equal(h.afk.keysFetched(), 2);
+
+  // After the cooldown passes, one more forced refresh is allowed for a real rotation.
+  await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 31 }) });
+  h.afk.rotate("afk-3");
+  assert.equal((await login(h, "usr_k3"))?.subject, "usr_k3");
+  assert.equal(h.afk.keysFetched(), 3);
+});
+
+test("AFK accepts auth.afk.surf id_token claims without name or picture", async t => {
+  const h = await harness({ afk: true });
+  t.after(() => h.close());
+  const sub = "usr_01HQXYZABCDEF";
+  const email = "member@example.test";
+  const tokens = await login(h, sub, {
+    email,
+    jti: "jti_01HQXYZ",
+    sid: "sid_01HQXYZ",
+    amr: ["pwd"],
+    auth_time: h.now() - 5,
+    name: undefined,
+    picture: undefined,
+  });
+  assert.equal(tokens?.subject, sub);
+  assert.equal(tokens?.email, email);
+  assert.equal(tokens?.name, "");
+  const dir = await h.object("DIRECTORY", "primary");
+  assert.deepEqual(await dir.sqlRows("SELECT sub, email, name, picture FROM users WHERE sub = ?", sub), [{ sub, email, name: "", picture: "" }]);
+});
+
+test("AFK discovery rejects issuers that do not advertise ML-DSA-87", async t => {
+  const h = await harness({ afk: true, afkDiscovery: () => "wrong-alg" });
+  t.after(() => h.close());
+  const { response } = await start(h, "afk", { "accept-language": "en" });
+  assert.match(await response.text(), /AFK is unavailable/);
+});
+
+test("AFK JWKS skips unrelated key types and rejects documents with no valid ML-DSA-87 keys", async t => {
+  const h = await harness({ afk: true, afkJwks: (keys) => [{ kty: "RSA", alg: "RS256", kid: "old", n: "abc", e: "AQAB" }, ...keys] });
+  t.after(() => h.close());
+  assert.equal((await login(h, "usr_mixed"))?.subject, "usr_mixed");
+
+  const empty = await harness({ afk: true, afkJwks: () => [{ kty: "RSA", alg: "RS256", kid: "old", n: "abc", e: "AQAB" }] });
+  t.after(() => empty.close());
+  assert.equal(await login(empty, "usr_empty"), null);
 });
