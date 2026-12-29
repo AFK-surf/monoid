@@ -247,7 +247,10 @@ fn vibe_notices_again(db : sql_db::Db, owner : TurnOwner, key : String, handed :
   let rest : Array[HandedNotice] = []
   for x in handed {
     if run.vibe_has(x.write) {
-      if notices.owed_unread(x) { notices.had.push(OwedHad::{ key, turn: run.turn, note: x }) } else { theirs.push(x) }
+      if notices.owed_unread(x) {
+        notices.had.push(OwedHad::{ key, turn: run.turn, note: x })
+        notices.unsaved_had = notices.store.is_some()
+      } else { theirs.push(x) }
     } else if x.write.starts_with(WRITE_READ) && x.owed_id() == "" {
       let name = x.write.slice(WRITE_READ.length(), x.write.length())
       notices.left_with(key, [notices.unread_again(key, HandedNotice::{ ..x, write: name }, run.turn, at)])

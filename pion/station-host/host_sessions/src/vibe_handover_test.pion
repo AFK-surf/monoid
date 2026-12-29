@@ -154,7 +154,10 @@ fn VhTurn::store_takes(self : VhTurn, on : Bool) -> Unit {
 // What it owes the store goes in, once it can.
 fn VhTurn::settles(self : VhTurn) -> Unit {
   let _ = settle_owed_acks(None, self.a.db, self.a.owner, 20000L, all=true)
-  self.a.owner.notices.save_kept(due=true)
+  // (as the actor looks what is due)
+  let notices = self.a.owner.notices
+  if notices.save_delay(self.at) >= 0L { notices.save_kept(due=true) }
+  sched_must(self.refuses || self.locked.is_some() || notices.save_delay(self.at) < 0L, "it owes the store more")
 }
 
 // `p` leaves the room that rang: every ring it has yet to read is given back, and told no more.
@@ -227,6 +230,7 @@ fn VhTurn::next(self : VhTurn, from : ClaimedHandover, blind~ : Bool = false, di
   self.input = input
   self.sent = sent
   take_up_notices(db, o, from.notices, at)
+  if blind { sched_must(o.notices.save_delay(at) < 0L, "it owes the store what it keeps none of") }
   owed_look(b.remote, db, o)
 }
 
@@ -758,6 +762,7 @@ test "vibe handover: a store that takes no write as the station goes loses nothi
     ("one, one taken, two, refuse, handed, take, two taken, two read", "one"),
     ("one, one taken, two, refuse, handed, take, two refused, one read", "two"),
     ("refuse, one, one taken, two, handed, take, two refused, one read", "two"),
+    ("refuse, one, one taken, two, handed, two refused, take, one read", "two"),
     ("one, one taken, refuse, handed, two, two taken, take, two read", "one"),
     ("one, one taken, refuse, handed, two, two taken, take, one read", "two"),
     ("one, one taken, refuse, handed, take, two, two taken, handed, one read, two read", ""),

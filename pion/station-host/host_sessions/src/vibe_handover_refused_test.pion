@@ -91,6 +91,18 @@ test "vibe handover: what it read while the store took no note of that is told a
   ])
 }
 
+test "vibe handover: the store is told by which write it has what it was written as soon as that is taken, and what it reads since is told no more though the station was killed" (w : World) {
+  let whole = [("owed, marks, notices, all", "")]
+  vh_tells(w, [
+    ("refuse, one, one taken, handed, take, killed, one read", whole),
+    ("refuse, one, one taken, handed, handed, take, killed, one read", whole),
+    ("refuse, two, two taken, one, one taken, handed, take, killed, two read, one read", whole),
+    ("refuse, one, handed, take, killed, one taken, one read", whole),
+    ("refuse, one, handed, take, one taken, killed, one read", whole),
+    ("refuse, one, handed, one taken, take, killed, one read", whole),
+  ])
+}
+
 test "vibe handover: one told again into a turn under way is told no more once it is read, and says that it may have been read however often it goes" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)

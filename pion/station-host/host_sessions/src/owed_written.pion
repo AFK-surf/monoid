@@ -45,6 +45,18 @@ fn InboxNotices::owed_as_had(self : InboxNotices, key : String, owed : base_code
   base_codec::json_obj(out)
 }
 
+// The store is told by which write a turn here has each of those: it may have taken no note of that.
+fn InboxNotices::save_had(self : InboxNotices, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let on = job_runs::RunsDb::of(db)
+  for h in self.had {
+    let id = h.note.owed_id()
+    for r in job_runs::opener_owed_to(on, h.key)? {
+      if job_runs::opener_owed_id_of(r.1) == id { let _ = job_runs::opener_owed_written(on, h.key, r.0, id, h.turn, h.note.write, h.note.at)? }
+    }
+  }
+  Ok(())
+}
+
 // Whether a turn has `owed`, as the store says.
 fn owed_in_turn(owed : base_codec::Json) -> Bool { prop(owed, "given") is Obj(_) || prop(owed, "written") is Obj(_) }
 

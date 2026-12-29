@@ -317,27 +317,36 @@ fn TryAgain::delay(self : TryAgain, now_mono_ms : Int64) -> Int64 {
 /// `due`: tried again after its wait (`save_delay`), which grows only then.
 fn InboxNotices::save_kept(self : InboxNotices, due~ : Bool = false, wait_ms~ : Int64 = 0L, ensure_index~ : Bool = true) -> Unit {
   let db = match self.store { Some(db) => db; None => return }
+  let taken = fn(writes : () -> Result[Unit, sql_db::SqlError]) -> Bool {
+    match station_store::try_now_db(db, writes, wait_ms=wait_ms.to_int()) {
+      Ok(_) => { self.save_again.taken(); true }
+      Err(e) => { self.save_again.refused(due, "the store took no change, tried again: " + e.message); false }
+    }
+  }
   if self.unsaved.length() + self.dropped.length() > 0 {
     let rows : Array[Int64] = []
-    let done = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+    if !taken(fn() -> Result[Unit, sql_db::SqlError] {
       db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         if self.dropped.length() > 0 { kept_given_in_tx(t, self.dropped, "", "", 0L)? }
         for u in self.unsaved { if u.1.kept is Some(k) { rows.push(kept_put(t, u.0, u.1, k)?) } }
         Ok(())
       })
-    }, wait_ms=wait_ms.to_int())
-    if let Err(e) = done { self.save_again.refused(due, "the store took no change, tried again: " + e.message); return }
+    }) { return }
     for i, u in self.unsaved { if u.1.kept is Some(k) { k.row = rows[i] } }
     self.unsaved = []
     self.dropped = []
-    self.save_again.taken()
+  }
+  // (and what a leader is owed that a turn has: owed_written.pion)
+  if self.unsaved_had {
+    if !taken(fn() -> Result[Unit, sql_db::SqlError] { self.save_had(db) }) { return }
+    self.unsaved_had = false
   }
   if ensure_index && !self.defer_optional_ddl { self.ensure_meta_index(db) }
 }
 
 /// How long until what the store refused is tried again (-1: nothing is owed).
 fn InboxNotices::save_delay(self : InboxNotices, now_mono_ms : Int64) -> Int64 {
-  if self.unsaved.length() + self.dropped.length() == 0 { -1L } else { self.save_again.delay(now_mono_ms) }
+  if self.unsaved.length() + self.dropped.length() == 0 && !self.unsaved_had { -1L } else { self.save_again.delay(now_mono_ms) }
 }
 
 /// `notes` are let go of: not kept.
