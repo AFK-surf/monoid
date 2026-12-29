@@ -1,0 +1,167 @@
+// Parity tests for `md_bare_spans` without `mm_bytes` allocation.
+
+fn ref_md_bare_spans_bytes(text : String) -> Array[(Int, Int)] {
+  let out : Array[(Int, Int)] = []
+  if !text.contains("://") {
+    return out
+  }
+  let b = mm_bytes(text)
+  let n = b.length()
+  let mut p = 0
+  while p < n {
+    let c = b[p]
+    if (c == 104 || c == 72) && (p == 0 || !mp_alnum(b[p - 1])) {
+      let mut k = p + 1
+      let mut ok = true
+      for want in [116, 116, 112] {
+        if k < n && (b[k] == want || b[k] == want - 32) {
+          k += 1
+        } else {
+          ok = false
+        }
+      }
+      if ok && k < n && (b[k] == 115 || b[k] == 83) {
+        k += 1
+      }
+      if ok && k + 2 < n && b[k] == 58 && b[k + 1] == 47 && b[k + 2] == 47 {
+        let mut e = k + 3
+        while e < n && mp_address(b[e]) {
+          e += 1
+        }
+        if e > k + 3 {
+          let mut parens = 0
+          let mut squares = 0
+          for x in p..<e {
+            if b[x] == 40 {
+              parens += 1
+            } else if b[x] == 41 {
+              parens -= 1
+            } else if b[x] == 91 {
+              squares += 1
+            } else if b[x] == 93 {
+              squares -= 1
+            }
+          }
+          let mut z = e
+          while z > p {
+            let last = b[z - 1]
+            if mp_tail_mark(last) {
+              z -= 1
+            } else if last == 41 && parens < 0 {
+              parens += 1
+              z -= 1
+            } else if last == 93 && squares < 0 {
+              squares += 1
+              z -= 1
+            } else {
+              break
+            }
+          }
+          let cut = e + 2 < n && b[e] == 0xe2 && b[e + 1] == 0x80 && b[e + 2] == 0xa6
+          if z > k + 3 && mp_alnum(b[k + 3]) && !cut {
+            out.push((p, z))
+          }
+          p = e
+          continue
+        }
+      }
+    }
+    p += 1
+  }
+  out
+}
+
+fn mbp_assert_same(label : String, input : String, expected : Array[String]) -> Unit {
+  let got = md_bare_spans(input)
+  let want = ref_md_bare_spans_bytes(input)
+  if got.length() != want.length() {
+    panic(label + ": span count mismatch got=" + got.length().to_string() + " want=" + want.length().to_string())
+  }
+  for i in 0..<got.length() {
+    if got[i].0 != want[i].0 || got[i].1 != want[i].1 {
+      panic(label + ": span[" + i.to_string() + "] mismatch")
+    }
+  }
+  let urls = bare_link_urls(input)
+  if urls.length() != expected.length() {
+    panic(label + ": url count mismatch got=" + urls.length().to_string() + " want=" + expected.length().to_string() + " urls=" + urls.join(","))
+  }
+  for i in 0..<urls.length() {
+    if urls[i] != expected[i] {
+      panic(label + ": url[" + i.to_string() + "] got=" + urls[i] + " want=" + expected[i])
+    }
+  }
+}
+
+test "md_bare_spans matches byte reference across schemes, UTF-8 ellipsis, brackets, and boundaries" {
+  // Fast paths: empty string and strings without `://`.
+  mbp_assert_same("empty", "", [])
+  mbp_assert_same("plain-ascii", "hello world without any scheme or link", [])
+  mbp_assert_same("plain-cjk", "中文文本没有链接，只有冒号：和斜杠//", [])
+  mbp_assert_same("scheme-no-slashes", "https:example.com http:/example.com", [])
+
+  // ASCII and mixed-case schemes.
+  mbp_assert_same("ascii-both", "see http://a.example/x and https://b.example/y?k=1#h", [
+    "http://a.example/x",
+    "https://b.example/y?k=1#h",
+  ])
+  mbp_assert_same("case-variants", "HTTP://A.EXAMPLE/1 HTTPS://B.EXAMPLE/2 HtTpS://C.EXAMPLE/3 hTtP://D.EXAMPLE/4", [
+    "HTTP://A.EXAMPLE/1",
+    "HTTPS://B.EXAMPLE/2",
+    "HtTpS://C.EXAMPLE/3",
+    "hTtP://D.EXAMPLE/4",
+  ])
+
+  // Chinese surrounding text and UTF-8 ellipsis (0xe2 0x80 0xa6) truncation.
+  mbp_assert_same("cjk-surrounded", "请看https://example.com/文档前/path?a=1，还有http://x.example/2。", [
+    "https://example.com/",
+    "http://x.example/2",
+  ])
+  // Keep valid ASCII path before Chinese characters; trailing ellipsis attached directly must drop URL.
+  mbp_assert_same("cjk-ascii-url", "请看https://example.com/path?a=1，还有http://x.example/2。", [
+    "https://example.com/path?a=1",
+    "http://x.example/2",
+  ])
+  mbp_assert_same("cjk-ellipsis-cut", "截断 https://example.com/long… 以及完整 https://ok.example/end …", [
+    "https://ok.example/end",
+  ])
+  // Other 3-byte UTF-8 sequences starting with 0xe2 must not be treated as ellipsis.
+  mbp_assert_same("utf8-e2-non-ellipsis", "a https://example.com/em—dash b https://example.com/euro€", [
+    "https://example.com/em",
+    "https://example.com/euro",
+  ])
+  // Short trailing bytes after URL (fewer than 3 bytes remain).
+  mbp_assert_same("short-tail-1-space", "https://example.com/a ", ["https://example.com/a"])
+  mbp_assert_same("short-tail-1-angle", "https://example.com/a>", ["https://example.com/a"])
+  mbp_assert_same("short-tail-2-utf8", "https://example.com/a\u{00e9}", ["https://example.com/a"])
+  mbp_assert_same("addr-tail-mark", "https://example.com/ab!", ["https://example.com/ab"])
+  mbp_assert_same("incomplete-after-match", "https://ok.example/a http:/x https:", ["https://ok.example/a"])
+
+  // Nested parentheses and square brackets balancing plus trailing marks.
+  mbp_assert_same("nested-parens-ok", "(see https://en.example/wiki/Foo_(bar_(baz)).)", [
+    "https://en.example/wiki/Foo_(bar_(baz))",
+  ])
+  mbp_assert_same("nested-squares-ok", "[ref https://en.example/a[b[c]],]", [
+    "https://en.example/a[b[c]]",
+  ])
+  mbp_assert_same("unbalanced-closers", "https://en.example/a(b)))].,:;!?'*_~", [
+    "https://en.example/a(b)",
+  ])
+  mbp_assert_same("mixed-brackets", "([https://en.example/p(1)[2]).]", [
+    "https://en.example/p(1)[2]",
+  ])
+
+  // Boundary checks: preceding alnum, missing host, non-alnum host start, trailing punctuation.
+  mbp_assert_same("alnum-prefix", "ahttps://no.example 9http://no.example _https://yes.example/ok-http://also.example/1", [
+    "https://yes.example/ok-http://also.example/1",
+  ])
+  mbp_assert_same("bad-hosts", "https:// http://.bad https://-bad https://_bad https:///slash https://ok.example/z", [
+    "https://ok.example/z",
+  ])
+  mbp_assert_same("trailing-punct-only", "https://.,:;!?'*_~ https://a.example/.,:;", [
+    "https://a.example/",
+  ])
+  mbp_assert_same("adjacent-prefix-split", "xhttps://skip.example (https://keep.example/a) ftp://ignore.example", [
+    "https://keep.example/a",
+  ])
+}

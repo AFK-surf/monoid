@@ -809,8 +809,11 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedCha
   let next_drawn : Map[Int, DrawnMsgCache] = Map::new()
   let refs : Array[Array[String]] = []
   let named_links : Array[(String, String, String)] = []
+  let mut draw_links = 0L
+  let mut draw_cards = 0L
   for i in 0..<messages.length() {
     let m = messages[i]
+    if m.card.is_some() { draw_cards += 1L }
     let seq = m.seq.to_int()
     let urls = if !next_hrefs.contains(seq) {
       let found = match memo.msg_hrefs.get(seq) {
@@ -822,6 +825,7 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedCha
     } else {
       message_hrefs(m, self.cloud_origin)
     }
+    draw_links += urls.length().to_int64()
     refs.push(urls)
     for href in urls {
       if linked.contains(href) { continue }
@@ -865,13 +869,19 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedCha
   }
   self.ensure_search_chat_observer()
   let found = memo.named(self.drawn_named_seq, self.db, parts, true, opened_meta=Some(self.opened_meta), chat_gen=self.chat_gen_now(), with_records=true)
+  let mut lm_hits = 0L
   if found.length() < parts.length() {
     let unresolved : Array[(String, String)] = []
     for p in parts {
       if !found.contains(p.0 + "\u{1}" + p.1) { unresolved.push(p) }
     }
+    let before_lm = found.length()
     self.linked_meta_draw(memo, unresolved, found)
+    lm_hits = (found.length() - before_lm).to_int64()
   }
+  self.spent_add("chat.draw.links", draw_links)
+  self.spent_add("chat.draw.cards", draw_cards)
+  self.spent_add("chat.draw.lm_hits", lm_hits)
   let asked = self.draw_files_kept(view, station, memo, owner_of)
   let held : Map[String, Bool] = Map::new()
   let collect_patches = fn(files : ImmArray[core_bus::TypedChatAttachment], author : Option[String]) -> Array[DrawnFile] {
