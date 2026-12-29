@@ -112,6 +112,10 @@ struct HubRuntime {
   // Blocked inbox entries `(ws, seq, msg_id)` whose durable pending barrier failed to persist.
   // Flushed back into `hub_inbox_pending` in `hub_load_durable_cursor` before halt can lift.
   mut unpersisted_blocked : Array[(String, String, Int64, String)]
+  // The messages `(seq, ws)` left pending by earlier connections, by seq, that this connection's replay has not reached
+  // yet from `unreplayed_at` on (hub_inbox_gone.pion).
+  mut unreplayed : Array[(Int64, String)]
+  mut unreplayed_at : Int
   fanouts : Map[String, HubFanout]
   connector_asks : Map[String, HubConnectorAsk]
   connector_streams : Map[Int64, HubConnectorTransfer]
@@ -139,7 +143,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
-    asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), unpersisted_blocked: [],
+    asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
     fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, idle_ms, clock_ms,
   }
 }
@@ -245,12 +249,16 @@ fn Plane::hub_load_durable_cursor(self : Plane) -> Bool {
   match self.hub.inbox_store.load_pending_ws_entries(hub_id, station_id) {
     Ok(pending) => {
       let seqs : Array[Int64] = []
+      let unreplayed : Array[(Int64, String)] = []
       for i in 0..<pending.length() {
         let (pseq, pws, pmsg_id) = pending[i]
         seqs.push(pseq)
+        unreplayed.push((pseq, pws))
         self.hub.machine.inbox.note_msg_id(pseq, pws, pmsg_id)
       }
       self.hub.machine.inbox.set_blocked(seqs)
+      self.hub.unreplayed = unreplayed
+      self.hub.unreplayed_at = 0
       true
     }
     Err(e) => {
