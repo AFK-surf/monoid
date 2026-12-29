@@ -739,6 +739,10 @@ test "membership_cas_me_finish: MeReconciler terminal, dirty-no-retry, transient
   let f5c = h5.take_fetch()
   h5.reply_fetch(f5c.0, 200, wls_me_body("u-lin", []))
   cmf_must(fg_outs5 == ["applied"], "queued user_asked waiter resolved on follow-up")
+  // Break strong reference cycles (`cs* -> hook closure -> cs*`).
+  for cs in [cs1, cs2, cs3, cs4, cst, cs5] {
+    cs.set_commit_hooks()
+  }
 
   // 4. Stale-bearer 403 not_beta wakes current waiter with Stale, keeps pending dirty, and immediately schedules next GET with new bearer.
   let rt6 = effect::Runtime::new()
@@ -828,6 +832,7 @@ test "membership_cas_me_finish: MeReconciler terminal, dirty-no-retry, transient
   let _ = rt6.run_ready()
   cmf_must(outs6 == ["stale"], "follow-up did not emit duplicate Stale")
   cmf_must(!cs6.is_me_reconcile_running() && !cs6.has_pending_me_reconcile() && cs6.me_rec.retry_fiber.is_none(), "follow-up settled cleanly")
-  // Break the test shell strong reference cycle (`sh6_box -> sh6 -> handler -> sh6_box`).
+  // Break test shell and commit-hook strong reference cycles.
+  cs6.set_commit_hooks()
   sh6_box.clear()
 }
