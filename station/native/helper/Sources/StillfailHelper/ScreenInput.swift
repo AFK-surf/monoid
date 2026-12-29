@@ -7,7 +7,10 @@ final class ScreenInput {
   let displayID: CGDirectDisplayID
   let queue = DispatchQueue(label: "fail.still.helper.input")
   let source = CGEventSource(stateID: .hidSystemState)
-  var pointer = CGPoint(x: -1, y: -1)
+  private var hasPointer = false
+  var pointer = CGPoint(x: -1, y: -1) {
+    didSet { hasPointer = true }
+  }
   var refusedTold = false
   /// What the picture shows, in global points: the display, or the window shown alone (ScreenView's `area`).
   var area: () -> CGRect
@@ -20,6 +23,32 @@ final class ScreenInput {
   var moved: (() -> Void)?
   /// Told of each of the viewer's relative moves/drags posted at the current cursor position.
   var relativeMoved: (() -> Void)?
+  /// Overridable seams for deterministic unit tests (defaults match live macOS behavior).
+  var isInputAllowed: () -> Bool = { Status.inputAllowed() }
+  var deliver: ((CGEvent, UInt64) -> Void)? = nil
+  var currentLocation: (() -> CGPoint)? = nil
+  /// Inputs currently held by this view on `queue`, released by `releaseAll()` when the view stops.
+  private var heldButtons: [CGMouseButton] = []
+  private var lastMouseRelative = false
+  private var heldKeys: [CGKeyCode] = []
+  private var heldKeyExtraFlags: [CGKeyCode: UInt64] = [:]
+
+  static let modifierFlagsMask: UInt64 =
+    CGEventFlags.maskShift.rawValue |
+    CGEventFlags.maskControl.rawValue |
+    CGEventFlags.maskAlternate.rawValue |
+    CGEventFlags.maskCommand.rawValue
+
+  /// Modifier CGEventFlags bit for a macOS virtual keycode (matches desktop_keycodes.pion).
+  static func modifierMask(for keycode: CGKeyCode) -> UInt64 {
+    switch keycode {
+    case 56, 60: return CGEventFlags.maskShift.rawValue
+    case 59, 62: return CGEventFlags.maskControl.rawValue
+    case 58, 61: return CGEventFlags.maskAlternate.rawValue
+    case 55, 54: return CGEventFlags.maskCommand.rawValue
+    default: return 0
+    }
+  }
 
   init(channel: Channel, displayID: CGDirectDisplayID, gamepadMouse: Bool = false) {
     self.channel = channel
@@ -52,18 +81,23 @@ final class ScreenInput {
 
   /// Where the pointer is now, in global points (an app that holds it moved it there).
   func current() -> CGPoint {
-    CGEvent(source: nil)?.location ?? pointer
+    if let currentLocation { return currentLocation() }
+    return CGEvent(source: nil)?.location ?? pointer
   }
 
   func send(_ event: CGEvent?, flags: UInt64) {
     guard let event else { return }
     event.flags = CGEventFlags(rawValue: flags)
-    event.post(tap: .cghidEventTap)
+    if let deliver {
+      deliver(event, flags)
+    } else {
+      event.post(tap: .cghidEventTap)
+    }
   }
 
   /// ⌘V where the focus is (what the viewer set on the clipboard, pasted); on this queue, after the input before it.
   func paste() {
-    guard Status.inputAllowed() else { return }
+    guard isInputAllowed() else { return }
     let command = CGEventFlags.maskCommand.rawValue
     send(CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true), flags: command)
     send(CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false), flags: command)
@@ -95,7 +129,7 @@ final class ScreenInput {
   /// Type `text` directly as key events (one character per event, CR/LF skipped) for the macOS lock screen, whose
   /// password field ignores ⌘V. On this queue, after the input before it.
   func typeLocked(_ text: String) {
-    guard Status.inputAllowed() else { return }
+    guard isInputAllowed() else { return }
     for chunk in ScreenInput.lockedTextChunks(text) {
       for down in [true, false] {
         let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
@@ -105,8 +139,65 @@ final class ScreenInput {
     }
   }
 
+  /// Release all mouse buttons, keys, and gamepad inputs still held by this view (on `queue`).
+  func releaseAll() {
+    let buttons = heldButtons
+    let keys = heldKeys
+    let extraFlags = heldKeyExtraFlags
+    let wasRelative = lastMouseRelative
+    let hadPointer = hasPointer
+    let lastPointer = pointer
+    heldButtons.removeAll()
+    heldKeys.removeAll()
+    heldKeyExtraFlags.removeAll()
+    lastMouseRelative = false
+
+    guard isInputAllowed() else {
+      pads.release(post: false)
+      return
+    }
+
+    let nonModifiers = keys.filter { ScreenInput.modifierMask(for: $0) == 0 }
+    let modifiers = keys.filter { ScreenInput.modifierMask(for: $0) != 0 }
+    let activeMods = modifiers.reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1) }
+
+    if !buttons.isEmpty {
+      let place: CGPoint
+      if wasRelative {
+        let now = current(), bounds = area()
+        place = CGPoint(
+          x: ScreenInput.below(min(max(now.x, bounds.minX), bounds.maxX), bounds.maxX),
+          y: ScreenInput.below(min(max(now.y, bounds.minY), bounds.maxY), bounds.maxY))
+      } else if hadPointer {
+        place = lastPointer
+      } else {
+        place = current()
+      }
+      for button in buttons {
+        let upType: CGEventType = button == .right ? .rightMouseUp : button == .center ? .otherMouseUp : .leftMouseUp
+        let event = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: place, mouseButton: button)
+        event?.setIntegerValueField(.mouseEventClickState, value: 1)
+        send(event, flags: activeMods)
+      }
+    }
+
+    for kc in nonModifiers {
+      let flags = activeMods | (extraFlags[kc] ?? 0)
+      send(CGEvent(keyboardEventSource: source, virtualKey: kc, keyDown: false), flags: flags)
+    }
+
+    var remainingMods = modifiers
+    for kc in modifiers {
+      remainingMods.removeAll { $0 == kc }
+      let flags = remainingMods.reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1) } | (extraFlags[kc] ?? 0)
+      send(CGEvent(keyboardEventSource: source, virtualKey: kc, keyDown: false), flags: flags)
+    }
+
+    pads.release()
+  }
+
   func perform(_ op: [String: Any]) {
-    if !Status.inputAllowed() {
+    if !isInputAllowed() {
       if !refusedTold {
         refusedTold = true
         channel.sendJSON(4, ["refused": "control"])
@@ -150,6 +241,18 @@ final class ScreenInput {
       let isMotion = type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged
       if event != nil && relative && isMotion { relativeMoved?() }
       send(event, flags: flags)
+      switch op["type"] as? String {
+      case "down":
+        if event != nil {
+          if !heldButtons.contains(pressed) { heldButtons.append(pressed) }
+          lastMouseRelative = relative
+        }
+      case "up":
+        heldButtons.removeAll { $0 == pressed }
+        lastMouseRelative = heldButtons.isEmpty ? false : relative
+      default:
+        if !heldButtons.isEmpty { lastMouseRelative = relative }
+      }
       if !relative && type == .mouseMoved && place != pointer { moved?() }
       pointer = place
     case "scroll":
@@ -165,8 +268,21 @@ final class ScreenInput {
       event?.location = at
       send(event, flags: flags)
     case "key":
-      let keycode = CGKeyCode((op["keycode"] as? Int) ?? 0)
-      send(CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: (op["down"] as? Bool) ?? true), flags: flags)
+      let rawCode = (op["keycode"] as? NSNumber)?.intValue ?? 0
+      guard (0...Int(UInt16.max)).contains(rawCode) else { break }
+      let keycode = CGKeyCode(rawCode)
+      let down = (op["down"] as? Bool) ?? true
+      let event = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: down)
+      send(event, flags: flags)
+      if down {
+        if event != nil {
+          if !heldKeys.contains(keycode) { heldKeys.append(keycode) }
+          heldKeyExtraFlags[keycode] = flags & ~ScreenInput.modifierFlagsMask
+        }
+      } else {
+        heldKeys.removeAll { $0 == keycode }
+        heldKeyExtraFlags[keycode] = nil
+      }
     case "text":
       let units = Array(((op["text"] as? String) ?? "").utf16)
       // At most 20 UTF-16 units an event (what a keyboard event carries); a surrogate pair is not split.

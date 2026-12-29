@@ -755,6 +755,15 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     sound?.end()
     pointerLock.end()
     microphone.end()
+    // (what its input and controllers hold let go of, after the input before it, before the curtain or display goes)
+    let released = DispatchSemaphore(value: 0)
+    input.queue.async { [self] in
+      self.input.releaseAll()
+      released.signal()
+    }
+    if !Thread.isMainThread {
+      _ = released.wait(timeout: .now() + 2)
+    }
     // (the last view of the Mac takes the curtain away)
     if counted {
       counted = false
@@ -768,9 +777,6 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
       onDisplayOfItsOwn = false
       VirtualDisplays.shared.ended()
     }
-    // (what its controllers hold let go of, after the input before it)
-    let input = self.input
-    input.queue.async { input.pads.release() }
     queue.sync {
       ended = true
       timer?.cancel()

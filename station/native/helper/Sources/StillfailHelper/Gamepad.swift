@@ -81,6 +81,7 @@ final class Gamepads {
   unowned let input: ScreenInput
   private var pads: [Int: PadState] = [:]
   private var timer: DispatchSourceTimer?
+  var isTicking: Bool { timer != nil }
   /// Explicit opt-in for mouse/keyboard emulation (off by default: macOS has no native virtual controller API).
   var allowMouse: Bool
   /// What of a pixel the wheel moved and was not posted yet.
@@ -134,7 +135,14 @@ final class Gamepads {
   }
 
   /// Every controller let go of (the view ended).
-  func release() {
+  func release(post: Bool = true) {
+    if !post {
+      timer?.cancel()
+      timer = nil
+      at = nil
+      pads.removeAll()
+      return
+    }
     for index in Array(pads.keys) { take(["index": index, "connected": false]) }
   }
 
@@ -160,7 +168,7 @@ final class Gamepads {
 
   /// A tick: the pointer and the wheel as the sticks push them.
   private func move() {
-    guard Status.inputAllowed() else { return }
+    guard input.isInputAllowed() else { return }
     var total = (dx: 0.0, dy: 0.0, wx: 0.0, wy: 0.0)
     for s in pads.values {
       let d = Gamepads.step(s)
