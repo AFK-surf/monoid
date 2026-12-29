@@ -24,7 +24,7 @@ fn source_meta_with_tail(
   tail : String,
 ) -> String {
   let db_unread_s = match db_unread { Some(u) => u.to_string(); None => "-" }
-  db_unread_s + "\u{02}" + ov_fp + "\u{02}" +
+  db_unread_s + "\u{02}" + wr.last_active.to_string() + "\u{02}" + ov_fp + "\u{02}" +
   marks_fingerprint(wr.station, wr.id, thread_opt, marks, slack, db_unread) + tail
 }
 

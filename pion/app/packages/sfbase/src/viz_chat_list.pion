@@ -48,8 +48,48 @@ pub struct VizChatMeta {
 }
 
 ///|
-// monoid-process-global: per-view native chat metadata cache keyed by VizWidgetStore.key; populated on mount and removed in pane.owns / plugin_views_clear.
+// monoid-process-global: per-view native chat metadata cache keyed by VizWidgetStore.key; populated on mount and removed in pane.owns / plugin_view_stop / plugin_view_forget / plugin_views_clear.
 let viz_chat_meta_by_store : collections::OrderedMap[String, collections::OrderedMap[String, VizChatMeta]] = collections::ordered_map_new()
+
+///|
+// monoid-process-global: per-view reactive metadata version signal keyed by VizWidgetStore.key so native chat_section rows refresh live when titles/previews/badges change without a tree rebuild.
+let viz_chat_meta_ver_by_store : collections::OrderedMap[String, signals::Signal[Int]] = collections::ordered_map_new()
+
+///|
+fn viz_chat_meta_ver(store_key : String) -> signals::Signal[Int] {
+  match collections::ordered_map_get_mapkey(viz_chat_meta_ver_by_store, store_key) {
+    Some(s) => s
+    Option::None => {
+      let s = signals::signal(0)
+      viz_chat_meta_ver_by_store.set(store_key, s)
+      s
+    }
+  }
+}
+
+///|
+fn viz_chat_meta_clear(store_key : String) -> Unit {
+  viz_chat_meta_by_store.remove(store_key) |> ignore
+  viz_chat_meta_ver_by_store.remove(store_key) |> ignore
+}
+
+///|
+fn viz_chat_meta_clear_all() -> Unit {
+  viz_chat_meta_by_store.clear()
+  viz_chat_meta_ver_by_store.clear()
+}
+
+///|
+/// Emits a dedicated `open_chat` event to the plugin without mutating bound form state or leaking host-only titles.
+fn viz_emit_open_chat(store : VizWidgetStore, hears : VizHears, key : String) -> Unit {
+  let ev_map : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("type", codec::Json::String("open_chat")),
+    ("id", codec::Json::String("open_chat")),
+    ("key", codec::Json::String(key)),
+    ("value", codec::Json::False),
+  ])
+  viz_notify_wasm_event(store, hears, codec::Json::Object(ev_map))
+}
 
 ///|
 /// Stores native chat metadata for `v`'s renderer so `chat_section` `keys[]` render real titles, badges, and unread
@@ -60,6 +100,8 @@ pub fn plugin_view_set_chat_meta(v : PluginView, items : Array[VizChatMeta]) -> 
     m.set(it.key, it)
   }
   viz_chat_meta_by_store.set(v.store.key, m)
+  let ver = viz_chat_meta_ver(v.store.key)
+  ver.set(ver.untracked() + 1)
 }
 
 ///|
@@ -117,7 +159,15 @@ fn viz_render_scroll(parent : view::View, store : VizWidgetStore, hears : VizHea
 fn viz_render_scroll_columns(parent : view::View, store : VizWidgetStore, hears : VizHears, obj : collections::OrderedMap[String, codec::Json], path : String, depth : Int, chat : Option[VizInline], in_row : Bool, _in_card : Bool) -> Unit {
   let cols = viz_json_arr(obj, "columns")
   let min_w = viz_json_num(obj, "min_width", 260.0)
-  parent.box(fn(row) {
+  parent.by_room(loc="src/sfbase/viz_chat_list.pion@stillfail", fn(row, given) {
+    let eff_min_w = fn() -> Option[Double] {
+      let gw = given.width()
+      if gw > 0.0 {
+        Some(sf::dmin(min_w, sf::dmax(0.0, gw - 16.0)))
+      } else {
+        Some(min_w)
+      }
+    }
     row.wraps(.Is(Some(12.0)), loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
     sf::style_node(row, fn() { ui::style(row=true, w=.Full, min_w=viz_zero_len, gap=.S3, align=.AStart) }, in_row=in_row, loc="src/sfbase/viz_chat_list.pion@stillfail")
     for i, item in cols {
@@ -136,8 +186,8 @@ fn viz_render_scroll_columns(parent : view::View, store : VizWidgetStore, hears 
           }
           let children = viz_json_arr(col_obj, "children")
           row.box(fn(col) {
-            col.grow(.Is(1.0), loc="src/sfbase/viz_chat_list.pion@stillfail").min_width(.Is(Some(min_w)), loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
-            sf::style_node(col, fn() { viz_card_box().then(ui::style(gap=.S2)) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
+            col.grow(.Is(1.0), loc="src/sfbase/viz_chat_list.pion@stillfail").min_width(.By(eff_min_w), loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
+            sf::style_node(col, fn() { viz_card_box().then(ui::style(w=.Full, min_w=viz_zero_len, gap=.S2)) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
             if title != "" || count_text != "" {
               col.box(fn(hdr) {
                 sf::style_node(hdr, fn() { ui::style(row=true, w=.Full, gap=.S2, align=.ACenter, justify=.JBetween) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
@@ -159,7 +209,7 @@ fn viz_render_scroll_columns(parent : view::View, store : VizWidgetStore, hears 
         _ => ()
       }
     }
-  }, loc="src/sfbase/viz_chat_list.pion@stillfail")
+  })
   |> ignore
 }
 
@@ -229,58 +279,70 @@ fn viz_render_chat_section(parent : view::View, store : VizWidgetStore, hears : 
 }
 
 ///|
-fn viz_chat_key_item(col : view::View, store : VizWidgetStore, hears : VizHears, key : String, variant : String, _path : String, chat : Option[VizInline]) -> Unit {
-  let meta = viz_chat_meta_of(store.key, key)
-  let title = match meta {
-    Some(m) if m.title != "" => m.title
-    _ => key
+fn viz_chat_key_item(col : view::View, store : VizWidgetStore, hears : VizHears, key : String, variant : String, _path : String, _chat : Option[VizInline]) -> Unit {
+  let ver = viz_chat_meta_ver(store.key)
+  let meta_now = fn() -> Option[VizChatMeta] {
+    ver.get() |> ignore
+    viz_chat_meta_of(store.key, key)
   }
-  let subtitle = match meta {
-    Some(m) => m.subtitle
-    Option::None => ""
+  let title_now = fn() -> String {
+    match meta_now() {
+      Some(m) if m.title != "" => m.title
+      _ => key
+    }
   }
-  let station = match meta {
-    Some(m) => if m.station_name != "" { m.station_name } else { m.station }
-    Option::None => ""
+  let unread_now = fn() -> Bool {
+    match meta_now() {
+      Some(m) => m.unread
+      Option::None => false
+    }
   }
-  let badge = match meta {
-    Some(m) => m.state
-    Option::None => ""
+  let badge_now = fn() -> String {
+    match meta_now() {
+      Some(m) => m.state
+      Option::None => ""
+    }
   }
-  let badge_tone = match meta {
-    Some(m) => if m.tone != "" { m.tone } else { viz_chat_state_tone(m.state) }
-    Option::None => ""
+  let badge_tone_now = fn() -> String {
+    match meta_now() {
+      Some(m) => if m.tone != "" { m.tone } else { viz_chat_state_tone(m.state) }
+      Option::None => ""
+    }
   }
-  let unread = match meta {
-    Some(m) => m.unread
-    Option::None => false
+  let meta_line_now = fn() -> String {
+    match meta_now() {
+      Some(m) => {
+        let station = if m.station_name != "" { m.station_name } else { m.station }
+        if station != "" && m.subtitle != "" {
+          station + " · " + m.subtitle
+        } else if station != "" {
+          station
+        } else {
+          m.subtitle
+        }
+      }
+      Option::None => ""
+    }
   }
   let look = fn(row : view::View) {
     if variant == "chip" {
-      sf::style_node(row, fn() { ui::style(row=true, w=.Full, min_w=viz_zero_len, gap=.S1, py=.S1, px=.S2, align=.ACenter) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
-      let chip_text = if unread { "• " + title } else { title }
-      sf::read_words_node(row, fn() { chip_text }, fn() { if unread { sf::caption.then(sf::accent) } else { sf::caption } }, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
+      sf::style_node(row, fn() { ui::style(row=true, w=.Full, min_w=viz_zero_len, gap=.S1, py=.S1, px=.S2, align=.ACenter, radius=sf::look_radius(sf::row_radius)) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
+      sf::read_words_node(row, fn() { if unread_now() { "• " + title_now() } else { title_now() } }, fn() { if unread_now() { sf::caption.then(sf::accent) } else { sf::caption } }, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
     } else {
-      sf::style_node(row, fn() { ui::style(w=.Full, min_w=viz_zero_len, gap=.S1, py=.S2, px=.S2) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
+      sf::style_node(row, fn() { ui::style(w=.Full, min_w=viz_zero_len, gap=.S1, py=.S2, px=.S2, radius=sf::look_radius(sf::row_radius)) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
       row.box(fn(top) {
         sf::style_node(top, fn() { ui::style(row=true, w=.Full, min_w=viz_zero_len, gap=.S2, align=.ACenter, justify=.JBetween) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
-        let title_text = if unread { "• " + title } else { title }
-        sf::read_words_node(top, fn() { title_text }, fn() { if unread { viz_rows_title.then(sf::accent) } else { viz_rows_title } }, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
-        if badge != "" && variant != "row" {
-          sf::read_words_node(top, fn() { badge }, fn() { viz_chat_badge_tone(badge_tone) }, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
+        sf::read_words_node(top, fn() { if unread_now() { "• " + title_now() } else { title_now() } }, fn() { if unread_now() { viz_rows_title.then(sf::accent) } else { viz_rows_title } }, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
+        if variant != "row" {
+          top.show(fn() { badge_now() != "" }, fn(b) {
+            sf::read_words_node(b, badge_now, fn() { viz_chat_badge_tone(badge_tone_now()) }, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
+          }, loc="src/sfbase/viz_chat_list.pion@stillfail")
         }
       }, loc="src/sfbase/viz_chat_list.pion@stillfail")
       |> ignore
-      let meta_line = if station != "" && subtitle != "" {
-        station + " · " + subtitle
-      } else if station != "" {
-        station
-      } else {
-        subtitle
-      }
-      if meta_line != "" {
-        sf::read_words_node(row, fn() { meta_line }, fn() { sf::caption.then(sf::quiet) }, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
-      }
+      row.show(fn() { meta_line_now() != "" }, fn(m) {
+        sf::read_words_node(m, meta_line_now, fn() { sf::caption.then(sf::quiet) }, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viz_chat_list.pion@stillfail")
     }
   }
   let pressed = fn(row : view::View) {
@@ -288,16 +350,8 @@ fn viz_chat_key_item(col : view::View, store : VizWidgetStore, hears : VizHears,
     sf::hover_ground_node(row, on=fn() { !row.press_shown() })
     look(row)
   }
-  let act = fn(_v : view::View) {
-    let ev : Array[(String, codec::Json)] = [
-      ("id", codec::Json::String("open_chat")),
-      ("key", codec::Json::String(key)),
-      ("value", codec::Json::False),
-      ("label", codec::Json::String(title)),
-    ]
-    viz_run_action(store, hears, collections::ordered_map_from_array(ev), chat?=chat)
-  }
-  sf::action_box_node(col, fn() { title }, act, pressed, label_is=title, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
+  let act = fn(_v : view::View) { viz_emit_open_chat(store, hears, key) }
+  sf::action_box_node(col, title_now, act, pressed, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
 }
 
 ///|
@@ -312,7 +366,7 @@ fn viz_chat_section_item(col : view::View, store : VizWidgetStore, hears : VizHe
   let badge_tone = viz_json_str(o, "badge_tone", viz_json_str(o, "tone", ""))
   let unread = viz_json_bool(o, "unread", false)
   let look = fn(row : view::View) {
-    sf::style_node(row, fn() { ui::style(w=.Full, min_w=viz_zero_len, gap=.S1, py=.S2, px=.S2) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
+    sf::style_node(row, fn() { ui::style(w=.Full, min_w=viz_zero_len, gap=.S1, py=.S2, px=.S2, radius=sf::look_radius(sf::row_radius)) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
     row.box(fn(top) {
       sf::style_node(top, fn() { ui::style(row=true, w=.Full, min_w=viz_zero_len, gap=.S2, align=.ACenter, justify=.JBetween) }, loc="src/sfbase/viz_chat_list.pion@stillfail")
       let title_text = if unread { "• " + title } else { title }
@@ -342,12 +396,15 @@ fn viz_chat_section_item(col : view::View, store : VizWidgetStore, hears : VizHe
       look(row)
     }
     let act = fn(_v : view::View) {
-      let ev : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("label", codec::Json::String(title))]
-      if key != "" {
-        ev.push(("key", codec::Json::String(key)))
-        ev.push(("value", codec::Json::False))
+      if id == "open_chat" && key != "" {
+        viz_emit_open_chat(store, hears, key)
+      } else {
+        let ev : Array[(String, codec::Json)] = [("id", codec::Json::String(id)), ("label", codec::Json::String(title))]
+        if key != "" {
+          ev.push(("key", codec::Json::String(key)))
+        }
+        viz_run_action(store, hears, collections::ordered_map_from_array(ev), chat?=chat)
       }
-      viz_run_action(store, hears, collections::ordered_map_from_array(ev), chat?=chat)
     }
     sf::action_box_node(col, fn() { title }, act, pressed, label_is=title, loc="src/sfbase/viz_chat_list.pion@stillfail") |> ignore
   }
@@ -393,7 +450,7 @@ fn chat_list_state_rank(st : String) -> Int {
 }
 
 ///|
-fn chat_list_matches_query(c : VizChatMeta, q_scope : String, tags : Array[String], tag_all : Bool, unread_only : Bool, has_since : Bool, since_ms : Int64, has_until : Bool, until_ms : Int64) -> Bool {
+fn chat_list_matches_query(c : VizChatMeta, q_scope : String, sort_by : String, tags : Array[String], tag_all : Bool, unread_only : Bool, has_since : Bool, since_ms : Int64, has_until : Bool, until_ms : Int64) -> Bool {
   if q_scope == "archived" {
     if !c.archived {
       return false
@@ -412,7 +469,13 @@ fn chat_list_matches_query(c : VizChatMeta, q_scope : String, tags : Array[Strin
   if unread_only && !c.unread {
     return false
   }
-  let ts = if c.active_at > 0L { c.active_at } else { c.created_at }
+  let ts = if sort_by == "created" {
+    if c.created_at > 0L { c.created_at } else { c.active_at }
+  } else if c.active_at > 0L {
+    c.active_at
+  } else {
+    c.created_at
+  }
   if has_since && ts < since_ms {
     return false
   }
@@ -458,6 +521,8 @@ pub fn chat_list_build_data(
   state_bytes? : Int,
   unloaded_active? : Int,
   unloaded_archived? : Int,
+  layout_w? : Int,
+  layout_h? : Int,
 ) -> proto::Json {
   let mut q_scope = "all"
   let mut tag_all = false
@@ -535,7 +600,7 @@ pub fn chat_list_build_data(
   }
   let matched : Array[VizChatMeta] = []
   for c in chats {
-    if chat_list_matches_query(c, q_scope, filter_tags, tag_all, unread_only, has_since, since_ms, has_until, until_ms) {
+    if chat_list_matches_query(c, q_scope, sort_by, filter_tags, tag_all, unread_only, has_since, since_ms, has_until, until_ms) {
       matched.push(c)
     }
   }
@@ -572,17 +637,14 @@ pub fn chat_list_build_data(
     matched[j] = cur_item
   }
   let client_filtered = filter_tags.length() > 0 || unread_only || has_since || has_until
-  let extra_unloaded = if client_filtered {
-    0
-  } else if q_scope == "archived" {
+  let scope_unloaded = if q_scope == "archived" {
     let u = unloaded_archived.unwrap_or(0)
     if u > 0 { u } else { 0 }
-  } else if q_scope == "all" {
+  } else {
     let u = unloaded_active.unwrap_or(0)
     if u > 0 { u } else { 0 }
-  } else {
-    0
   }
+  let extra_unloaded = if client_filtered || q_scope == "mine" || q_scope == "watching" { 0 } else { scope_unloaded }
   let loaded_total = matched.length()
   let total = loaded_total + extra_unloaded
   let start = if offset < loaded_total { offset } else { loaded_total }
@@ -595,7 +657,7 @@ pub fn chat_list_build_data(
   } else {
     0
   }
-  let build = fn(count : Int) -> proto::Json {
+  let build = fn(count : Int, degraded_single : Bool) -> proto::Json {
     let station_names : Array[String] = []
     let station_ids : Array[String] = []
     let station_idx : collections::OrderedMap[String, Int] = collections::ordered_map_new()
@@ -624,28 +686,32 @@ pub fn chat_list_build_data(
         -1
       }
       let p_arr : Array[proto::Json] = []
-      for p in c.people {
-        if p.id != "" {
-          let pidx = match collections::ordered_map_get_mapkey(people_idx, p.id) {
-            Some(k) => k
-            Option::None => {
-              let k = people_ids.length()
-              people_ids.push(p.id)
-              people_names.push(if p.name != "" { p.name } else { p.id })
-              people_idx.set(p.id, k)
-              k
+      if !degraded_single {
+        for p in c.people {
+          if p.id != "" {
+            let pidx = match collections::ordered_map_get_mapkey(people_idx, p.id) {
+              Some(k) => k
+              Option::None => {
+                let k = people_ids.length()
+                people_ids.push(p.id)
+                people_names.push(if p.name != "" { p.name } else { p.id })
+                people_idx.set(p.id, k)
+                k
+              }
             }
+            p_arr.push(proto::ji(pidx.to_int64()))
           }
-          p_arr.push(proto::ji(pidx.to_int64()))
         }
       }
       let t_arr : Array[proto::Json] = []
-      for t in c.tags {
-        if t != "" {
-          t_arr.push(proto::ji(chat_list_dict_index(tag_list, tag_idx, t).to_int64()))
+      if !degraded_single {
+        for t in c.tags {
+          if t != "" {
+            t_arr.push(proto::ji(chat_list_dict_index(tag_list, tag_idx, t).to_int64()))
+          }
         }
       }
-      if c.folder != "" {
+      if !degraded_single && c.folder != "" {
         chat_list_dict_index(folder_list, folder_idx, c.folder) |> ignore
       }
       let row_fields : Array[(String, proto::Json)] = [
@@ -660,13 +726,13 @@ pub fn chat_list_build_data(
         ("m", proto::Json::Bool(c.mention)),
         ("pin", proto::Json::Bool(c.pin)),
       ]
-      if c.parent != "" {
+      if !degraded_single && c.parent != "" {
         row_fields.push(("parent", proto::js(c.parent)))
       }
-      if c.folder != "" {
+      if !degraded_single && c.folder != "" {
         row_fields.push(("f", proto::js(c.folder)))
       }
-      if include_title && c.title != "" {
+      if !degraded_single && include_title && c.title != "" {
         row_fields.push(("title", proto::js(chat_list_trunc_utf8(c.title, 48))))
       }
       rows.push(proto::obj(row_fields))
@@ -687,7 +753,8 @@ pub fn chat_list_build_data(
     for f in folder_list {
       f_json.push(proto::obj([("id", proto::js(f)), ("name", proto::js(f))]))
     }
-    let truncated = start + count < total
+    // Mark truncated whenever more matched rows or unloaded backend rows remain (including filtered/scoped queries).
+    let truncated = start + count < total || scope_unloaded > 0
     let page_fields : Array[(String, proto::Json)] = [
       ("total", proto::ji(total.to_int64())),
       ("truncated", proto::Json::Bool(truncated)),
@@ -707,8 +774,14 @@ pub fn chat_list_build_data(
     ]
     if layout != "" {
       let compact = layout == "narrow"
-      let lw = if compact { 390L } else { 1200L }
-      let lh = if compact { 844L } else { 800L }
+      let lw = match layout_w {
+        Some(w) if w > 0 => w.to_int64()
+        _ => if compact { 390L } else { 1200L }
+      }
+      let lh = match layout_h {
+        Some(h) if h > 0 => h.to_int64()
+        _ => if compact { 844L } else { 800L }
+      }
       out.push(("layout", proto::obj([("width", proto::ji(lw)), ("height", proto::ji(lh)), ("compact", proto::Json::Bool(compact))])))
     }
     if selected_chat != "" {
@@ -716,10 +789,20 @@ pub fn chat_list_build_data(
     }
     proto::obj(out)
   }
-  let mut payload = build(take)
+  let mut payload = build(take, false)
   while take > 0 && proto::json_text(payload).to_bytes().length() > byte_budget {
+    if take == 1 {
+      // Guarantee cursor progress for an oversized single item by degrading optional metadata fields.
+      let degraded = build(1, true)
+      if proto::json_text(degraded).to_bytes().length() <= byte_budget {
+        return degraded
+      }
+      take = 0
+      payload = build(0, false)
+      break
+    }
     take = if take > 16 { (take * 3) / 4 } else { take - 1 }
-    payload = build(take)
+    payload = build(take, false)
   }
   payload
 }
@@ -738,6 +821,22 @@ pub fn chat_list_split_key(key : String) -> (String, String) {
     (key.slice(0, slash), key.slice(slash + 1, key.length()))
   } else {
     ("", key)
+  }
+}
+
+///|
+/// Normalizes a host `ChatItem`'s status into the `views.chat_list` v1alpha1 5-state contract:
+/// `"need_human" | "working" | "waiting" | "watching" | "done"`.
+pub fn chat_list_normalize_state(item : ChatItem) -> String {
+  match item.state {
+    "need_human" | "working" | "waiting" | "watching" => item.state
+    _ =>
+    match board_lane_of(item) {
+      "wait" => "need_human"
+      "watch" => "watching"
+      "run" => if item.state_lead == "wait" || item.state == "waiting" { "waiting" } else { "working" }
+      _ => "done"
+    }
   }
 }
 
@@ -770,7 +869,7 @@ pub fn chat_item_to_viz_meta(item : ChatItem) -> VizChatMeta {
     subtitle: item.last.unwrap_or(""),
     station: item.station,
     station_name: item.station_name,
-    state: item.state,
+    state: chat_list_normalize_state(item),
     tone: item.tone,
     people,
     tags: item.tags,
@@ -800,7 +899,7 @@ pub fn archive_item_to_viz_meta(item : core_bus::TypedArchiveItem) -> VizChatMet
     tone: "",
     people: [],
     tags: [],
-    created_at: item.at,
+    created_at: 0L,
     active_at: item.at,
     parent: "",
     folder: "",
@@ -881,6 +980,12 @@ pub fn chat_list_dispatch_action(
     "chat.set_tags" =>
     match resolve_ref() {
       Some((station, _, _, _, Some(thread))) => {
+        let current_tags = match collections::ordered_map_get_mapkey(items_by_key, key) {
+          Some(it) => it.tags
+          Option::None => []
+        }
+        let classify_key = station + "\u{1}" + thread.to_int().to_string()
+        let (base, base_live, sent_sets, visit) = classify_tag_base(classify_key, current_tags)
         let next_tags : Array[String] = []
         if collections::ordered_map_contains_mapkey(obj, "tags") {
           for t in viz_json_arr(obj, "tags") {
@@ -897,15 +1002,10 @@ pub fn chat_list_dispatch_action(
               _ => ()
             }
           }
-          match collections::ordered_map_get_mapkey(items_by_key, key) {
-            Some(it) => {
-              for cur in it.tags {
-                if cur != "" && !to_remove.contains(cur) && !next_tags.contains(cur) {
-                  next_tags.push(cur)
-                }
-              }
+          for cur in base {
+            if cur != "" && !to_remove.contains(cur) && !next_tags.contains(cur) {
+              next_tags.push(cur)
             }
-            Option::None => ()
           }
           for t in viz_json_arr(obj, "add") {
             match t {
@@ -914,21 +1014,33 @@ pub fn chat_list_dispatch_action(
             }
           }
         }
-        let tags : Array[codec::Json] = []
-        for s in next_tags {
-          tags.push(codec::Json::String(s))
+        if next_tags != base {
+          sent_sets.push(next_tags.copy())
+          classify_desired_tags.set(classify_key, DesiredTagsState::{ desired: next_tags.copy(), base_live, sent_sets, visit })
+          chat_classify(src, station, thread, next_tags)
         }
-        let body = settings::obj([
-          ("station", codec::Json::String(station)),
-          ("thread", codec::Json::Number(thread, Option::None)),
-          ("tags", codec::Json::Array(tags)),
-        ])
-        (src.call)("chat.classify", body, answer_unread)
       }
-      _ => ()
+      _ => toast_later(sf::t("web-main.projects.save_failed"))
     }
     _ => ()
   }
+}
+
+///|
+fn chat_list_parse_nonneg_int(s : String) -> Int {
+  if s == "" {
+    return 0
+  }
+  let mut parsed = 0
+  for i in 0..<s.length() {
+    let ch = s.code_unit_at(i)
+    if ch >= 48 && ch <= 57 {
+      parsed = parsed * 10 + (ch - 48)
+    } else {
+      return 0
+    }
+  }
+  parsed
 }
 
 ///|
@@ -948,7 +1060,7 @@ pub fn chat_list_plugin_node(
   let layout_of = match layout { Some(f) => f, Option::None => fn() { "wide" } }
   let top_of = match top { Some(f) => f, Option::None => fn() { 0.0 } }
   let foot_of = match foot { Some(f) => f, Option::None => fn() { 0.0 } }
-  parent.box(fn(outer) {
+  parent.by_room(loc="src/sfbase/viz_chat_list.pion@stillfail", fn(outer, given) {
     outer
     .grow(.Is(1.0), loc="src/sfbase/viz_chat_list.pion@stillfail")
     .min_height(.Is(Some(0.0)), loc="src/sfbase/viz_chat_list.pion@stillfail")
@@ -956,19 +1068,21 @@ pub fn chat_list_plugin_node(
     outer.switch_by(fn() {
       let w = ws()
       let w = if plugins_on(w) { w } else { "" }
-      if w == "" { ("", "") } else { (w, plugin_views_station(src, w)) }
+      if w == "" { ("", "", "") } else { (w, plugin_views_station(src, w), plugin_view_owner(w)) }
     }, fn(pane, now) {
       pane
       .grow(.Is(1.0), loc="src/sfbase/viz_chat_list.pion@stillfail")
       .min_height(.Is(Some(0.0)), loc="src/sfbase/viz_chat_list.pion@stillfail")
       |> ignore
-      let (w, st) = now
+      let (w, st, _owner) = now
       if w != "" && st != "" {
         let v = plugin_view_of(w, st, id, view_id)
         let last_query : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
         let want_archived = signals::signal(false)
+        let arch_limit = signals::signal(200)
         let rev : signals::Ref[Int64] = signals::ref_new(0L)
-        let metas_ref : signals::Ref[Array[VizChatMeta]] = signals::ref_new([])
+        let active_metas_ref : signals::Ref[Array[VizChatMeta]] = signals::ref_new([])
+        let arch_metas_ref : signals::Ref[Array[VizChatMeta]] = signals::ref_new([])
         let items_ref : signals::Ref[collections::OrderedMap[String, ChatItem]] = signals::ref_new(collections::ordered_map_new())
         let unloaded_active_ref : signals::Ref[Int] = signals::ref_new(0)
         let unloaded_archived_ref : signals::Ref[Int] = signals::ref_new(0)
@@ -976,8 +1090,16 @@ pub fn chat_list_plugin_node(
           match v.state.untracked() {
             PluginViewState::Live | PluginViewState::Failed(_) => {
               rev.v = rev.v + 1L
+              let q_is_arch = match last_query.v {
+                Some(codec::Json::Object(o)) => viz_json_str(o, "scope", "") == "archived"
+                _ => false
+              }
+              let feed = if q_is_arch { arch_metas_ref.v } else { active_metas_ref.v }
+              plugin_view_set_chat_meta(v, feed)
+              let gw = given.width().to_int()
+              let gh = given.height().unwrap_or(0.0).to_int()
               let data = chat_list_build_data(
-                metas_ref.v,
+                feed,
                 last_query.v,
                 rev.v,
                 (plugin_view_clock.v)(),
@@ -987,6 +1109,8 @@ pub fn chat_list_plugin_node(
                 state_bytes=plugin_view_state_bytes(v),
                 unloaded_active=unloaded_active_ref.v,
                 unloaded_archived=unloaded_archived_ref.v,
+                layout_w=gw,
+                layout_h=gh,
               )
               match plugin_view_push_data(v, data) {
                 Ok(_) => ()
@@ -1003,15 +1127,39 @@ pub fn chat_list_plugin_node(
             codec::Json::Object(o) => viz_json_str(o, "scope", "") == "archived"
             _ => false
           }
-          if need_arch && !want_archived.untracked() {
-            want_archived.set(true)
+          if want_archived.untracked() != need_arch {
+            want_archived.set(need_arch)
+          }
+          let (q_off, q_lim) = match q {
+            codec::Json::Object(o) => {
+              let off = match viz_json_str(o, "cursor", "") {
+                "" => 0
+                c => {
+                  let n = chat_list_parse_nonneg_int(c)
+                  if n > 0 { n } else { 0 }
+                }
+              }
+              let lim_raw = viz_json_num(o, "limit", 200.0).to_int()
+              let lim = if lim_raw <= 0 { 200 } else if lim_raw > proto::CHAT_LIST_WINDOW_MAX_CHATS { proto::CHAT_LIST_WINDOW_MAX_CHATS } else { lim_raw }
+              (off, lim)
+            }
+            _ => (0, 200)
+          }
+          let needed = q_off + q_lim
+          if need_arch {
+            let capped = if needed > 1000 { 1000 } else if needed < 200 { 200 } else { needed }
+            if capped > arch_limit.untracked() {
+              arch_limit.set(capped)
+            }
+          } else if needed > active_metas_ref.v.length() && unloaded_active_ref.v > 0 {
+            chats_window_at_least_query(src, w, default_list_query("all"), needed, active_metas_ref.v.length(), unloaded_active_ref.v)
           }
           push_now()
         })
         pane.owns(fn() {
           v.on_action = Option::None
           v.on_query = Option::None
-          viz_chat_meta_by_store.remove(v.store.key) |> ignore
+          viz_chat_meta_clear(v.store.key)
         })
         |> ignore
         let bump : signals::Ref[Int] = signals::ref_new(0)
@@ -1019,32 +1167,34 @@ pub fn chat_list_plugin_node(
           let (chats_opt, _) = chats_of(src, w, "all")
           let more_active = chats_more(src, w, "all")
           let st_now = v.state.get()
-          let metas : Array[VizChatMeta] = []
+          let active_metas : Array[VizChatMeta] = []
           let by_key : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
           match chats_opt {
             Some(cv) => {
               for day in cv.days {
                 for it in day.items {
                   let m = chat_item_to_viz_meta(it)
-                  metas.push(m)
+                  active_metas.push(m)
                   by_key.set(m.key, it)
                 }
               }
             }
             Option::None => ()
           }
+          let arch_metas : Array[VizChatMeta] = []
           let mut more_arch = 0
           if want_archived.get() {
+            let lim = arch_limit.get()
             let arch_params = collections::ordered_map_from_array([
               ("scope", codec::Json::String(w)),
-              ("limit", codec::Json::Number(200.0, Option::None)),
+              ("limit", codec::Json::Number(lim.to_double(), Option::None)),
             ])
             match archive_view_of(src.topic("archive", arch_params).get().value) {
               Some(av) => {
                 let mut loaded_arch = 0
                 for day in av.days.items {
                   for it in day.items.items {
-                    metas.push(archive_item_to_viz_meta(it))
+                    arch_metas.push(archive_item_to_viz_meta(it))
                     loaded_arch = loaded_arch + 1
                   }
                 }
@@ -1055,14 +1205,14 @@ pub fn chat_list_plugin_node(
               Option::None => ()
             }
           }
-          metas_ref.v = metas
+          active_metas_ref.v = active_metas
+          arch_metas_ref.v = arch_metas
           items_ref.v = by_key
           unloaded_active_ref.v = if more_active > 0 { more_active } else { 0 }
           unloaded_archived_ref.v = more_arch
           bump.v = bump.v + 1
           (bump.v, st_now)
         }, fn(_) {
-          plugin_view_set_chat_meta(v, metas_ref.v)
           push_now()
         })
       }
@@ -1072,6 +1222,6 @@ pub fn chat_list_plugin_node(
       })
       |> ignore
     }, loc="src/sfbase/viz_chat_list.pion@stillfail")
-  }, loc="src/sfbase/viz_chat_list.pion@stillfail")
+  })
   |> ignore
 }

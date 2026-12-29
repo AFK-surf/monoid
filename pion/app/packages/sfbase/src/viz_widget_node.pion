@@ -975,7 +975,7 @@ fn viz_first_filled(obj : collections::OrderedMap[String, codec::Json], keys : A
 /// one of no type (a column) or of a type this app does not draw; every other type's are its data.
 fn viz_kind_holds_nodes(kind : String) -> Bool {
   match viz_widget_canonical(kind) {
-    "" | "col" | "row" | "grid" | "card" | "show" | "details" => true
+    "" | "col" | "row" | "grid" | "card" | "show" | "details" | "scroll" => true
     k => !viz_widget_known_type(k)
   }
 }
@@ -1037,6 +1037,62 @@ fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : VizCap) -> Option[co
         "rows" | "patch" if !viz_node_met(obj, viz_widget_api()).0 => return Some(viz_cap_unmet(obj, kids))
         "rows" => return Some(viz_cap_rows(obj, rem, kids))
         "patch" => return Some(viz_cap_patch(obj, rem))
+        "lanes" | "scroll_columns" => {
+          let out = obj.copy()
+          match collections::ordered_map_get_mapkey(obj, "columns") {
+            Some(codec::Json::Array(cols)) => {
+              let kept_cols : Array[codec::Json] = []
+              for col in cols {
+                if rem.left <= 0 {
+                  rem.cut = true
+                  break
+                }
+                match col {
+                  codec::Json::Object(cobj) => {
+                    rem.left -= 1
+                    let cout = cobj.copy()
+                    match collections::ordered_map_get_mapkey(cobj, "children") {
+                      Some(ch) =>
+                      match kids(ch) {
+                        Some(c) => cout.set("children", c)
+                        Option::None => ()
+                      }
+                      Option::None => ()
+                    }
+                    kept_cols.push(codec::Json::Object(cout))
+                  }
+                  _ => ()
+                }
+              }
+              out.set("columns", codec::Json::Array(kept_cols))
+            }
+            _ => ()
+          }
+          return Some(codec::Json::Object(out))
+        }
+        "chat_section" => {
+          let out = obj.copy()
+          let cap_arr = fn(field : String) {
+            match collections::ordered_map_get_mapkey(obj, field) {
+              Some(codec::Json::Array(arr)) => {
+                let kept : Array[codec::Json] = []
+                for it in arr {
+                  if rem.left <= 0 {
+                    rem.cut = true
+                    break
+                  }
+                  rem.left -= 1
+                  kept.push(it)
+                }
+                out.set(field, codec::Json::Array(kept))
+              }
+              _ => ()
+            }
+          }
+          cap_arr("keys")
+          cap_arr("items")
+          return Some(codec::Json::Object(out))
+        }
         _ => ()
       }
       // (a `pages` holds its pages as a tabs its tabs, and is its first alone, as it is drawn: plugin_pages_of)
@@ -2419,7 +2475,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           |> ignore
         }
         "grid" => {
-          let cols = collections::int_clamp(viz_json_int(obj, "cols", 2), min=1, max=4)
+          let cols = collections::int_clamp(viz_json_int(obj, "cols", 2), min=1, max=7)
           // (columns flat on a card stand further apart, as nothing else parts them)
           let gap = viz_json_num(obj, "gap", if in_card { 16.0 } else { 10.0 })
           let children = viz_admitted_children(viz_children_of(obj))
@@ -3175,7 +3231,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
         "stepper" => viz_render_stepper(parent, store, hears, obj, path, chat, in_row)
         "segmented" => viz_render_segmented(parent, store, hears, obj, path, chat, in_row)
         "diff" => viz_render_diff(parent, store, obj, in_row)
-        "range_bar" => viz_render_range_bar(parent, store, obj, in_row)
+        "range_bar" => viz_render_range_bar(parent, store, hears, obj, in_row)
         "link" => viz_render_link(parent, store, obj, in_row)
         "rows" => viz_render_rows(parent, store, hears, obj, path, depth, chat, in_row, in_card)
         "patch" => viz_render_patch(parent, obj, in_row)

@@ -557,7 +557,7 @@ test "w206 overlay parse memoization, generation bump, SQL error retry, and fiel
   let marks = ViewerMarks::new("lin@example.com")
   let tail = source_meta_tail(st, "hint", ["f1", "f2"])
   let got_fp = source_meta_with_tail(wr, Some(1), Some(1), EMPTY_OVERLAY_FP, marks, "sl", tail)
-  let want_fp = "1\u{02}" + EMPTY_OVERLAY_FP + "\u{02}" + marks_fingerprint(wr.station, wr.id, Some(1), marks, "sl", Some(1)) + "\u{02}S0\u{02}\u{02}\u{02}hint\u{02}f1\u{03}f2"
+  let want_fp = "1\u{02}1\u{02}" + EMPTY_OVERLAY_FP + "\u{02}" + marks_fingerprint(wr.station, wr.id, Some(1), marks, "sl", Some(1)) + "\u{02}S0\u{02}\u{02}\u{02}hint\u{02}f1\u{03}f2"
   w206v_must(got_fp == want_fp, "source_meta_with_tail byte-for-byte")
   sh.dispose()
 }

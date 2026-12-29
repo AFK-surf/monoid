@@ -205,6 +205,7 @@ fn plugin_view_forget(v : PluginView) -> Unit {
   v.store.root_sig.set(codec::Json::Null)
   plugin_pages_forget(v)
   viz_state_replace(v.store, collections::ordered_map_new()) |> ignore
+  viz_chat_meta_clear(v.store.key)
 }
 
 ///|
@@ -307,7 +308,7 @@ pub fn plugin_views_off() -> Unit {
 /// never begins again.
 pub fn plugin_views_clear() -> Unit {
   plugin_views_let_go(fn(_) { true }, "disabled", fn(_) { () })
-  viz_chat_meta_by_store.clear()
+  viz_chat_meta_clear_all()
 }
 
 ///|
@@ -373,6 +374,7 @@ pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   v.api_refused = ""
   v.embed.set(PluginViewEmbed::None)
   plugin_pages_reset(v)
+  viz_chat_meta_clear(v.store.key)
   v.state.set(PluginViewState::Stopped(why))
 }
 
@@ -869,9 +871,9 @@ fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, St
   let steps = c.steps
   match pv_steps(v, c, m, bytes, stage, op, req) {
     Ok(_) => {
-      pv_shown(v, stage, c.press)
       c.shown = true
       v.state.set(PluginViewState::Live)
+      pv_shown(v, stage, c.press)
       pv_send(v, c, stage.asks)
       Ok(())
     }

@@ -31,10 +31,10 @@ fn board_bare() -> Bool {
 }
 
 ///|
-/// Whether workspace `ws` shows its board, as the wide frame's source has it (board_frame_src).
-fn board_on_in(ws : String) -> Bool {
+/// Whether workspace `ws` shows its board or a `views.chat_list` plugin, as the wide frame's source has it (board_frame_src).
+fn home_bare_in(ws : String) -> Bool {
   match board_frame_src.v {
-    Some(src) => sfbase::board_on_of(src, ws)
+    Some(src) => sfbase::chat_view_of(src, ws) != ""
     Option::None => false
   }
 }
@@ -55,10 +55,10 @@ pub fn notice_on_board(src : sfbase::Source, r : sfbase::ChatRef, ww : Double) -
 }
 
 ///|
-/// The workspace whose board is in view off the tape with room for a chat beside it in a window `ww` wide (Home alone
-/// on the stack): None where a chat page, the tape or a narrower board has none.
+/// The workspace whose built-in board is in view off the tape with room for a chat beside it in a window `ww` wide
+/// (Home alone on the stack): None where a plugin chat-list view, a chat page, the tape or a narrower board has none.
 fn board_beside_room(src : sfbase::Source, ww : Double) -> Option[sfbase::Workspace] {
-  guard !wide.tape.get() && board_bare() && sfbase::workspace_in_view(src).0 is Some(w) &&
+  guard !wide.tape.get() && sfbase::board_on_now(src) && sfbase::app.nav.depth() == 1 && sfbase::app.nav.top() is sfbase::Page::Home && sfbase::workspace_in_view(src).0 is Some(w) &&
   board_width(src, w, ww) >= sfpages::board_beside_from else {
     return Option::None
   }
@@ -423,7 +423,15 @@ fn chat_list_plugin_go(src : sfbase::Source, w : sfbase::Workspace, place : Stri
     }
   }
   sfbase::set_chat_view(src, w.id, place)
-  sfbase::app.nav.replace(sfbase::Page::Home)
+  // Collapse the nav stack back to a single Home entry (same as `sfbase::board_set(src, true)`),
+  // avoiding a duplicate `[Home, Home]` stack that breaks Rail active state and back-to-chats.
+  if sfbase::app.nav.pages()[0] == .Home {
+    if sfbase::app.nav.depth() > 1 {
+      sfbase::history_act(fn() { sfbase::nav_home() })
+    }
+  } else {
+    sfbase::go_place("chats", kept=true) |> ignore
+  }
   if wide.tape.get() {
     bring_page()
   }

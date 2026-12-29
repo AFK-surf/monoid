@@ -475,6 +475,7 @@ fn viz_range_nice_ticks(lo : Double, hi : Double) -> Array[Double] {
 fn viz_render_range_bar(
   parent : view::View,
   store : VizWidgetStore,
+  hears : VizHears,
   obj : collections::OrderedMap[String, codec::Json],
   in_row : Bool,
 ) -> Unit {
@@ -635,11 +636,22 @@ fn viz_render_range_bar(
         grid.box(fn(label_col) {
           sf::style_node(label_col, fn() { ui::style(w=viz_fixed_len(label_w())) }, in_row=true, loc="src/sfbase/viz_primitives.pion@stillfail")
           for li in 0..<lane_objs.length() {
-            label_col.box(fn(cell) {
-              sf::style_node(cell, fn() { ui::style(w=.Full, h=viz_fixed_len(viz_lane_h), justify=.JCenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
-              sf::read_words_node(cell, fn() { labels.get()[li] }, fn() { viz_lane_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
-            }, loc="src/sfbase/viz_primitives.pion@stillfail")
-            |> ignore
+            let chat_key = viz_json_str(lane_objs[li], "chatKey", "")
+            if chat_key != "" {
+              let act = fn(_v : view::View) { viz_emit_open_chat(store, hears, chat_key) }
+              let draw = fn(cell : view::View) {
+                sf::style_node(cell, fn() { ui::style(w=.Full, h=viz_fixed_len(viz_lane_h), justify=.JCenter, radius=sf::look_radius(sf::row_radius)) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                sf::hover_ground_node(cell, on=fn() { !cell.press_shown() })
+                sf::read_words_node(cell, fn() { labels.get()[li] }, fn() { viz_lane_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+              }
+              sf::action_box_node(label_col, fn() { labels.get()[li] }, act, draw, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+            } else {
+              label_col.box(fn(cell) {
+                sf::style_node(cell, fn() { ui::style(w=.Full, h=viz_fixed_len(viz_lane_h), justify=.JCenter) }, loc="src/sfbase/viz_primitives.pion@stillfail")
+                sf::read_words_node(cell, fn() { labels.get()[li] }, fn() { viz_lane_words }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+              }, loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
+            }
           }
         }, loc="src/sfbase/viz_primitives.pion@stillfail")
         |> ignore

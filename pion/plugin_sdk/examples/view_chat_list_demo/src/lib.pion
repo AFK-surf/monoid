@@ -798,7 +798,16 @@ fn event(ctx : sdk::Ctx, ev : proto::Json) -> proto::InvokeResult {
   }
   if id == "group_state" || id == "group_station" || id == "group_person" || id == "group_tag" {
     let g = if id == "group_station" { "station" } else if id == "group_person" { "person" } else if id == "group_tag" { "tag" } else { "state" }
+    let st = proto::jget(ev, "state").unwrap_or(proto::Json::Null)
+    let m = mode_of(st)
     fx.ui_patch(proto::obj([(GROUP_BY, proto::js(g))]))
+    if m == "calendar" {
+      let raw_ws = proto::jint_or(st, WEEK_START_MS, 0L)
+      let ws = if raw_ws > 0L { raw_ws } else { week_start_of(ctx.now_ms) }
+      fx.ui_query(week_query(ws))
+    } else {
+      fx.ui_query(proto::obj([("sort", proto::js("active")), ("limit", proto::ji(MAX_WINDOW_CHATS.to_int64()))]))
+    }
     return fx.finish()
   }
   if id == "week_prev" || id == "week_next" {

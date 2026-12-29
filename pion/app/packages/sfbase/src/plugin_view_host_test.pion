@@ -800,3 +800,159 @@ test "chat_item_to_viz_meta preserves real timestamps/archived and chat.set_tags
   pvt_must(calls[2].starts_with("chat.classify:") && calls[2].contains("\"tags\":[\"keep\",\"pinned\"]"), "incremental set_tags merged: " + calls[2])
   pvt_must(calls[3].starts_with("chat.classify:") && calls[3].contains("\"tags\":[\"solo\"]"), "explicit set_tags replaced: " + calls[3])
 }
+
+///|
+test "chat_list_normalize_state maps host stages/states to v1alpha1 5-state contract" {
+  let parse_item = fn(raw : String) -> ChatItem {
+    match codec::parse_json(raw) {
+      Ok(j) => chat_item(j)
+      Err(_) => panic("bad json")
+    }
+  }
+  let wait_it = parse_item("{\"id\":\"s/1\",\"session\":\"1\",\"station\":\"s\",\"state\":\"block\",\"stage\":\"wait\"}")
+  let watch_it = parse_item("{\"id\":\"s/2\",\"session\":\"2\",\"station\":\"s\",\"state\":\"run\",\"stage\":\"watch\"}")
+  let work_it = parse_item("{\"id\":\"s/3\",\"session\":\"3\",\"station\":\"s\",\"state\":\"run\",\"stage\":\"run\"}")
+  let waiting_it = parse_item("{\"id\":\"s/4\",\"session\":\"4\",\"station\":\"s\",\"state\":\"run\",\"stage\":\"run\",\"stateLead\":\"wait\"}")
+  let done_it = parse_item("{\"id\":\"s/5\",\"session\":\"5\",\"station\":\"s\",\"state\":\"done\",\"stage\":\"\",\"agents\":[{\"role\":\"a\"}]}")
+  pvt_must(chat_list_normalize_state(wait_it) == "need_human", "wait -> need_human")
+  pvt_must(chat_list_normalize_state(watch_it) == "watching", "watch -> watching")
+  pvt_must(chat_list_normalize_state(work_it) == "working", "run -> working")
+  pvt_must(chat_list_normalize_state(waiting_it) == "waiting", "run+stateLead=wait -> waiting")
+  pvt_must(chat_list_normalize_state(done_it) == "done", "done -> done")
+}
+
+///|
+test "chat.set_tags stacks consecutive edits before echo and skips no-op deletes" {
+  let raw_json = match codec::parse_json(
+    "{\"id\":\"ws1/st/s2\",\"session\":\"s2\",\"thread\":2002,\"station\":\"ws1/st\",\"title\":\"T\",\"tags\":[\"a\"]}",
+  ) {
+    Ok(j) => j
+    Err(_) => panic("bad json")
+  }
+  let item = chat_item(raw_json)
+  let by_key : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  by_key.set("ws1/st/s2", item)
+  let calls : Array[String] = []
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = made_source(call=fn(name, params, cb) {
+    calls.push(name + ":" + params.stringify())
+    pending.push(cb)
+  })
+  // First add "b" (in-flight, not yet echoed in item.tags).
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([("key", codec::Json::String("ws1/st/s2")), ("add", codec::Json::Array([codec::Json::String("b")]))]),
+  )
+  // Second add "c" before first finishes: must stack on ["a", "b"] -> ["a", "b", "c"].
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([("key", codec::Json::String("ws1/st/s2")), ("add", codec::Json::Array([codec::Json::String("c")]))]),
+  )
+  // No-op remove "missing": must NOT enqueue another chat.classify call.
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([("key", codec::Json::String("ws1/st/s2")), ("remove", codec::Json::Array([codec::Json::String("missing")]))]),
+  )
+  // Drain FIFO callbacks.
+  while !pending.is_empty() {
+    let cb = collections::arr_remove(pending, 0)
+    cb(Ok(codec::Json::Null))
+  }
+  pvt_must(calls.length() == 2, "expected 2 classify calls (no-op skipped), got " + calls.length().to_string())
+  pvt_must(calls[0].contains("\"tags\":[\"a\",\"b\"]"), "first call: " + calls[0])
+  pvt_must(calls[1].contains("\"tags\":[\"a\",\"b\",\"c\"]"), "second stacked call: " + calls[1])
+}
+
+///|
+test "chat_list_build_data filters by created_at when sort=created and marks filtered unloaded truncated" {
+  let c1 = VizChatMeta::{
+    key: "st/c1",
+    title: "Created in window, active later",
+    subtitle: "",
+    station: "st",
+    station_name: "ST",
+    state: "working",
+    tone: "",
+    people: [],
+    tags: ["bug"],
+    created_at: 1000L,
+    active_at: 9000L,
+    parent: "",
+    folder: "",
+    unread: false,
+    mention: false,
+    pin: false,
+    archived: false,
+    mine: true,
+  }
+  let c2 = VizChatMeta::{
+    key: "st/c2",
+    title: "Created outside window, active inside",
+    subtitle: "",
+    station: "st",
+    station_name: "ST",
+    state: "working",
+    tone: "",
+    people: [],
+    tags: ["bug"],
+    created_at: 50L,
+    active_at: 1500L,
+    parent: "",
+    folder: "",
+    unread: false,
+    mention: false,
+    pin: false,
+    archived: false,
+    mine: true,
+  }
+  let q = settings::obj([
+    ("scope", codec::Json::String("all")),
+    ("sort", codec::Json::String("created")),
+    ("sinceMs", codec::Json::Number(500.0, Option::None)),
+    ("untilMs", codec::Json::Number(2000.0, Option::None)),
+    ("tags", codec::Json::Array([codec::Json::String("bug")])),
+  ])
+  let data = chat_list_build_data([c1, c2], Some(q), 1L, 10000L, false, "wide", "", unloaded_active=25, layout_w=1024, layout_h=768)
+  let chats = proto::jarr(data, "chats")
+  pvt_must(chats.length() == 1 && proto::jstr_or(chats[0], "k", "") == "st/c1", "sort=created filters by created_at")
+  match proto::jget(data, "page") {
+    Some(p) => {
+      let trunc = match proto::jget(p, "truncated") {
+        Some(proto::Json::Bool(b)) => b
+        _ => false
+      }
+      pvt_must(trunc, "filtered query with unloaded_active > 0 must mark truncated")
+    }
+    Option::None => panic("missing page")
+  }
+  match proto::jget(data, "layout") {
+    Some(l) => pvt_must(proto::jint_or(l, "width", 0L) == 1024L && proto::jint_or(l, "height", 0L) == 768L, "real layout dims")
+    Option::None => panic("missing layout")
+  }
+}
+
+///|
+test "viz_cap_tree_walk counts nodes inside lanes, scroll, and chat_section" {
+  let raw = match codec::parse_json(
+    "{\"kind\":\"scroll\",\"children\":[{\"kind\":\"lanes\",\"columns\":[{\"title\":\"A\",\"children\":[{\"kind\":\"chat_section\",\"keys\":[\"s/1\",\"s/2\",\"s/3\"]}]}]}]}",
+  ) {
+    Ok(j) => j
+    Err(_) => panic("bad json")
+  }
+  let rem = VizCap::{ left: 5, lines: 20, cut: false, said: false }
+  let capped = viz_cap_tree_walk(raw, 0, rem)
+  pvt_must(rem.left == 0 && rem.cut, "budget exhausted and truncated inside scroll/lanes/chat_section")
+  match capped {
+    Some(j) => {
+      let s = j.stringify()
+      pvt_must(s.contains("chat_section") && s.contains("s/1") && !s.contains("s/3"), "chat_section retained and keys capped: " + s)
+    }
+    Option::None => panic("expected capped tree")
+  }
+}

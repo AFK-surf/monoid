@@ -1011,7 +1011,29 @@ pub fn project_chats(
           if base_codec::json_get(state, "dbUnread").is_none() { need.push(wr); continue }
           let unread = j_opt_int(state, "dbUnread")
           let session = if saved.session.length() > 0 { saved.session } else { wr.id }
-          let last = j_opt_int64(state, "lastActive").unwrap_or(wr.last_active)
+          let last = match j_opt_int64(state, "lastActive") {
+            Some(v) if v > wr.last_active => v
+            _ => wr.last_active
+          }
+          let expected_la : Option[Int64] = if last > 0L { Some(last) } else { None }
+          let saved_la = saved.last_active_at.unwrap_or(0L)
+          if saved.last_active_at != expected_la && last < saved_la {
+            need.push(wr)
+            continue
+          }
+          let state_ca = match j_opt_int64(state, "createdAt") {
+            Some(v) if v > 0L => Some(v)
+            _ => None
+          }
+          let saved = if saved.last_active_at != expected_la || (saved.created_at.is_none() && state_ca.is_some()) {
+            core_bus::TypedChatItem::{
+              ..saved,
+              last_active_at: expected_la,
+              created_at: if saved.created_at.is_some() { saved.created_at } else { state_ca },
+            }
+          } else {
+            saved
+          }
           let prefix = match listed_prefixes.get(wr.station) { Some(v) => v; None => continue }
           let th = match saved.thread { Some(t) => Some(t.to_int()); None => None }
           let ov_th = sent_overlay_thread(saved)

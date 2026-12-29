@@ -249,10 +249,18 @@ pub fn chat_view_of(src : Source, ws : String) -> String {
     let station = plugin_views_station(src, ws)
     if station != "" {
       let (name, params) = plugins_ask(ws, station, 0)
-      if src.topic(name, params).get().value is Some(codec::Json::Object(_)) {
-        if !collections::arr_iter(plugin_chat_lists(src, ws)).any(fn(it) { it.0 == chosen }) {
-          return ""
+      match src.topic(name, params).get().value {
+        Some(codec::Json::Object(o)) => {
+          // Only fall back when page 0 covers the entire registry (more == 0); do not evict a valid plugin on page 1+.
+          let more = match collections::ordered_map_get_mapkey(o, "more") {
+            Some(codec::Json::Number(n, _)) => n.to_int()
+            _ => 0
+          }
+          if more == 0 && !collections::arr_iter(plugin_chat_lists(src, ws)).any(fn(it) { it.0 == chosen }) {
+            return ""
+          }
         }
+        _ => ()
       }
     }
     chosen
@@ -264,6 +272,7 @@ pub fn chat_view_of(src : Source, ws : String) -> String {
 ///|
 /// Sets workspace `ws`'s chat-list view on this device (`""` for list, `"board"` for board, or `"plugin:<id>/<view>"`).
 pub fn set_chat_view(src : Source, ws : String, view : String) -> Unit {
+  let prev = collections::ordered_map_get_mapkey(board_views_here, ws)
   let stored = if view == "board" || plugin_place_of(view) is Some(_) { view } else { "" }
   board_views_here.set(ws, stored)
   board_rev.set(board_rev.untracked() + 1)
@@ -274,7 +283,15 @@ pub fn set_chat_view(src : Source, ws : String, view : String) -> Unit {
         ("boardViews", board_of_ws(ws, if stored != "" { codec::Json::String(stored) } else { codec::Json::Null })),
       ]),
     ),
-    answer_unread,
+    fn(res) {
+      if res is Err(_) {
+        match prev {
+          Some(p) => board_views_here.set(ws, p)
+          Option::None => board_views_here.remove(ws)
+        }
+        board_rev.set(board_rev.untracked() + 1)
+      }
+    },
   )
 }
 

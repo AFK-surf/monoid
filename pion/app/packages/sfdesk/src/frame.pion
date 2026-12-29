@@ -1005,14 +1005,14 @@ fn tape_words(p : TapePane) -> String {
 /// Whether the chats' place of workspace `w` has nothing open yet and is still to land on its chat (land: the core's
 /// mark of it not come): what is beside the list is not known till then.
 pub fn landing(w : sfbase::Workspace) -> Bool {
-  sfbase::app.nav.depth() == 1 && sfbase::app.nav.top() == .Home && wide.landed.get() != w.id && !board_on_in(w.id)
+  sfbase::app.nav.depth() == 1 && sfbase::app.nav.top() == .Home && wide.landed.get() != w.id && !home_bare_in(w.id)
 }
 
 ///|
 /// The chats' place with nothing open: the chat the core says was open last in this workspace, else a new chat
 /// (once per workspace, so closing the chat goes back to the list on a phone).
 fn land(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
-  if sfbase::app.nav.depth() != 1 || sfbase::app.nav.top() != .Home || sfbase::board_on_of(src, w.id) {
+  if sfbase::app.nav.depth() != 1 || sfbase::app.nav.top() != .Home || sfbase::chat_view_of(src, w.id) != "" {
     return
   }
   // come back to the chats (a chat closed, settings left): a new chat, as the web's empty place is
@@ -1029,7 +1029,7 @@ fn land(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
 /// Same-frame landing when returning to the chats place: pushes only an already-known Chat so the
 /// stack does not flash an empty Home or push an unanswered NewChat ahead of pane_opens.
 fn land_chat(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
-  if sfbase::app.nav.depth() != 1 || sfbase::app.nav.top() != .Home || sfbase::board_on_of(src, w.id) {
+  if sfbase::app.nav.depth() != 1 || sfbase::app.nav.top() != .Home || sfbase::chat_view_of(src, w.id) != "" {
     return
   }
   let page = match (match land_page(w.id, sfbase::read_now(src)) { Some(page) => match page { .Chat(_) => Option::Some(page), _ => Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => { return } }
@@ -1085,7 +1085,7 @@ pub fn pane_opens(src : sfbase::Source, ws : String, p : sfbase::Page, ask : (St
 pub fn frame_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
   // (come back to a workspace landed on last: a new chat, as land has it)
   // (the board where the workspace shows it: Home itself, landing nowhere)
-  let landed : Option[sfbase::Page] = if sfbase::board_on_of(src, ws) {
+  let landed : Option[sfbase::Page] = if sfbase::chat_view_of(src, ws) != "" {
     Some(.Home)
   } else if wide.landed.get() == ws {
     Some(.NewChat)
@@ -1101,7 +1101,7 @@ pub fn frame_opens(src : sfbase::Source, ws : String, ask : (String, collections
 /// declared), for what waits for the first screen as it is answered, not as a frame lands the pane (sfapp's
 /// first_page_node).
 pub fn landing_opens(src : sfbase::Source, ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Bool {
-  frame_opens_on(src, ws, if sfbase::board_on_of(src, ws) { Some(.Home) } else { land_page(ws, ask) }, ask)
+  frame_opens_on(src, ws, if sfbase::chat_view_of(src, ws) != "" { Some(.Home) } else { land_page(ws, ask) }, ask)
 }
 
 ///|

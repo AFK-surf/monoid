@@ -230,6 +230,7 @@ fn home_top_bar_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, 
     // `chats` arrives, fall back to the workspace's known station count so the filter button does not pop in late.
     let keyed = fn() {
       sfbase::board_on_now(src) ||
+      sfbase::chat_list_plugin_now(src) is Some(_) ||
       (match view() {
         Some(v) => v.stations > 0
         Option::None =>
