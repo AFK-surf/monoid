@@ -228,12 +228,8 @@ fn unwake(owner : TurnOwner, session : String, is_wake : (String) -> Bool) -> Ar
   let dropped : Array[InboxNotice] = []
   let texts : Array[String] = []
   for note in owner.notices.pending.get(session).unwrap_or([]) { if is_wake(note.text) { dropped.push(note); texts.push(note.text) } }
-  // (one written into a turn by a station before, which has yet to say that it read it)
-  let written : Array[InboxNotice] = []
-  for note in owner.notices.given.get(session).unwrap_or([]) { if note.kept is Some(k) && k.written { written.push(note) } }
-  for note in owner.notices.with_texts(session, written) { if is_wake(note.text) { dropped.push(note); texts.push(note.text) } }
   if dropped.length() == 0 { return texts }
-  for of in [owner.notices.pending, owner.notices.given] { notes_less(of, session, dropped) }
+  notes_less(owner.notices.pending, session, dropped)
   // (one a station before handed on is in the store too)
   owner.notices.drop_notes(dropped)
   texts

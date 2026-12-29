@@ -206,20 +206,64 @@ fn vibe_only_input(agent : base_codec::Json) -> Array[base_codec::Json] {
   if ds.length() == 0 { [] } else { [base_codec::json_obj([("deliveries", base_codec::json_arr(ds))])] }
 }
 
-// As its station goes: of what Vibe has unread, the notices that are in memory alone, whose words the next station would
-// say again.
-fn vibe_unread_kept(owner : TurnOwner, key : String, run : Running, agent : String, at : Int64) -> Unit {
-  let said = match base_codec::json_parse(agent) { Ok(j) => j; Err(_) => return }
-  let unread : Array[String] = []
-  if prop(said, "vibePendingReads") is Arr(xs) { for x in xs { unread.push(field(x, "id")) } }
-  if prop(said, "vibeInFlight") is Obj(_) { unread.push(field(prop(said, "vibeInFlight"), "id")) }
-  let keep = fn(p : PendingInput, name : String) -> Unit { if unread.contains(name) { owner.notices.keep_written(key, p.notices_upto, run.turn, name, at) } }
-  for b in run.queue.written { keep(b.pending, b.id) }
-  if run.pending is Some(p) { keep(p, run.queue.id) }
+// The write by which Vibe has the station's notice numbered `id` and has yet to read it, "" none.
+fn Running::vibe_write_of(self : Running, id : Int64) -> String {
+  let q = self.queue
+  if !q.enabled || q.apart { return "" }
+  for b in q.written { if id > b.notices_after && id <= b.pending.notices_upto { return b.id } }
+  match self.pending { Some(p) if id > q.notices_after && id <= p.notices_upto => q.id; _ => "" }
 }
 
-// (Of the station's own notices with it nothing: a process numbers them for itself, and the store has the name they went
-// under, which the next one hears read: owed_written.pion.)
+// Of what the process before had told session `key` (`handed`), those that Vibe has by a write it has yet to read
+// (`restore_vibe_queue`) wait for that here as they did there: what comes of the write, read, refused or cut off, comes of
+// them, and one let go of meanwhile is told no more. Answers the others. A process numbers its notices for itself, a write
+// having those in a row: these are numbered as they went out, and whatever else waits after them, yet to be given.
+fn vibe_notices_again(db : sql_db::Db, owner : TurnOwner, key : String, handed : Array[HandedNotice], at : Int64) -> Array[HandedNotice] {
+  let run = match owner.active.get(key) { Some(r) => r; None => return handed }
+  let (q, notices) = (run.queue, owner.notices)
+  let unread : Map[String, Bool] = Map::new()
+  for b in q.written { unread.set(b.id, true) }
+  if run.pending.is_some() { unread.set(q.id, true) }
+  let by_write : Map[String, Array[InboxNotice]] = Map::new()
+  let rest : Array[HandedNotice] = []
+  for x in handed {
+    match if x.write != "" && unread.contains(x.write) { notices.unread_again(db, key, x, run.turn, at) } else { None } {
+      Some(n) => notes_of(by_write, x.write).push(n)
+      None => rest.push(x)
+    }
+  }
+  if by_write.length() == 0 { return rest }
+  let all : Array[InboxNotice] = []
+  let numbered = fn(notes : Array[InboxNotice]) -> Unit { for n in notes { notices.serial += 1L; n.id = notices.serial; all.push(n) } }
+  let with_its = fn(p : PendingInput, name : String) -> PendingInput {
+    let mine = by_write.get(name).unwrap_or([])
+    numbered(mine)
+    let upto = if mine.length() > 0 { notices.serial } else { 0L }
+    PendingInput::{ ..p, notices_upto: upto, newest: newest_through(p.newest, upto) }
+  }
+  for i in 0..<q.written.length() {
+    let (b, after) = (q.written[i], notices.serial)
+    q.written[i] = WrittenInput::{ ..b, notices_after: after, pending: with_its(b.pending, b.id) }
+  }
+  if run.pending is Some(p) {
+    q.notices_after = notices.serial
+    run.pending = Some(with_its(p, q.id))
+  }
+  numbered(notices.pending.get(key).unwrap_or([]))
+  notices.pending.set(key, all)
+  notices.save_kept()
+  rest
+}
+
+// `newest` of an input (`InputBatch::newest`) with its notices as they are numbered here. One that a station from before
+// did not say is its turn's name: it stays.
+fn newest_through(newest : String, upto : Int64) -> String {
+  let mut comma = -1
+  for i in 0..<newest.length() { if newest[i] == 44 { comma = i } }
+  if comma < 0 { newest } else { newest.slice(0, comma + 1) + upto.to_string() + "]" }
+}
+
+// (Of the station's own notices with it nothing: each says itself by which write it went, `noticeWrites`.)
 fn vibe_pending_fields(vfields : Array[(String, base_codec::Json)], pi : PendingInput) -> Unit {
   let ds : Array[base_codec::Json] = []
   for m in pi.deliveries {

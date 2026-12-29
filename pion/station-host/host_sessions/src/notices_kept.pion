@@ -4,8 +4,7 @@
 // or this station went with it. Then what the agent itself kept decides, as for any message (written_ids.pion), and
 // where that cannot be told, whether it said anything since (opener_owed.pion `owed_given_over`).
 // - What a chat's leader is owed is kept apart (job_runs `opener_owed.pion`), never here.
-// - What stands again by itself is told with `kept=false`: a workspace over its limit, a room that rings. It is kept all
-//   the same where the next station is to hear by its name whether it was read (`keep_written`).
+// - What stands again by itself is told with `kept=false`: a workspace over its limit, a room that rings.
 // - A row nobody named as unread (`take_up_notices`) as the station starts may have been read just before: it says so.
 // - A station from before knows no such row: it is told the notices in the hand-over's own words, as ever. One that
 //   takes over from such a station again lets go of what waited here (`handed_unkept`): that one told it.
@@ -28,6 +27,7 @@ let KEPT_HANDED_MOST : Int = 3
 
 // A hand-over names the row beside the notice's words, where a job's run is named (`noticeRuns`).
 let KEPT_RUN : String = "kept:"
+let KEPT_LACKED : String = "kept:0"
 
 // Max row IDs loaded per `SELECT ... WHERE id IN (...)` batch when lazily fetching notice text.
 let LOAD_TEXT_CHUNK : Int = 500
@@ -81,8 +81,8 @@ fn kept_ids(rows : Array[Int64]) -> String {
   "(" + ids.join(",") + ")"
 }
 
-// How a hand-over names it ("": the store lacks it, its words say it alone).
-fn KeptNotice::named(self : KeptNotice) -> String { if self.row > 0L { KEPT_RUN + self.row.to_string() } else { "" } }
+// How a hand-over names it. `KEPT_LACKED`: the store lacks it, its words say it alone.
+fn KeptNotice::named(self : KeptNotice) -> String { KEPT_RUN + self.row.to_string() }
 
 // Those of them the store has.
 fn kept_rows(notes : Array[InboxNotice]) -> Array[Int64] {
@@ -280,20 +280,6 @@ fn InboxNotices::owe_save(self : InboxNotices, key : String, n : InboxNotice) ->
   let k = match n.kept { Some(k) => k; None => return }
   for i, u in self.unsaved { if u.1.kept is Some(had) && had.id == k.id { self.unsaved[i] = (key, n); return } }
   self.unsaved.push((key, n))
-}
-
-/// What `key` was told in memory alone, through `upto`, and was written into `turn` under `name`: kept from here on as any
-/// other, for its station goes. (What went under another name before is kept already.)
-fn InboxNotices::keep_written(self : InboxNotices, key : String, upto : Int64, turn : String, name : String, at : Int64) -> Unit {
-  let notes = self.pending.get(key).unwrap_or([])
-  for i in 0..<notes.length() {
-    let n = notes[i]
-    if n.id > upto || n.kept.is_some() || n.owes.is_some() { continue }
-    let k = self.kept_new()
-    k.to(turn, name, at, written=true)
-    notes[i] = InboxNotice::{ ..n, kept: Some(k) }
-    self.owe_save(key, notes[i])
-  }
 }
 
 fn InboxNotices::drop_kept(self : InboxNotices, k : KeptNotice) -> Unit {
@@ -666,24 +652,57 @@ fn InboxNotices::forget_kept(self : InboxNotices, key : String) -> Unit {
   self.drop_notes(notes)
 }
 
+// The one kept here for session `key` that a hand-over names `run`, and whether a turn has it. Those that the store lacked
+// have no name of their own.
+fn InboxNotices::kept_named(self : InboxNotices, key : String, run : String) -> Option[(InboxNotice, KeptNotice, Bool)] {
+  if run == KEPT_LACKED { return None }
+  for given in [true, false] {
+    for n in (if given { self.given } else { self.pending }).get(key).unwrap_or([]) { if n.kept is Some(k) && n.run_said() == run { return Some((n, k, given)) } }
+  }
+  None
+}
+
 /// The process before said that `text`, told at `at`, which `run` names, was not read: told as new. False: none here is
 /// that one.
 fn InboxNotices::kept_unread(self : InboxNotices, key : String, run : String, text : String, at : Int64) -> Bool {
-  if run == "" { return false }
+  let (n, k, given) = match self.kept_named(key, run) { Some(x) => x; None => return false }
   // (its turn, which goes on here, says it)
-  for n in self.given.get(key).unwrap_or([]) { if n.run_said() == run { return true } }
-  for n in self.pending.get(key).unwrap_or([]) {
-    let k = match n.kept { Some(k) => k; None => continue }
-    if n.run_said() != run { continue }
-    k.again = false
-    n.at = at
-    // (a call's answer that came as the station stopped, in its row's place)
-    if n.run == "" { k.call = false; k.text_loaded = true; n.text = text }
-    self.owe_save(key, n)
-    self.save_kept()
-    return true
+  if given { return true }
+  k.again = false
+  n.at = at
+  // (a call's answer that came as the station stopped, in its row's place)
+  if n.run == "" { k.call = false; k.text_loaded = true; n.text = text }
+  self.owe_save(key, n)
+  self.save_kept()
+  true
+}
+
+/// `x`, which the process before told session `key`, as it stands: its agent has it by the write `x.write` into `turn`, which
+/// goes on here, and has yet to read it. None: it is owed by a chat (opener_owed.pion), and the store does not say so now.
+fn InboxNotices::unread_again(self : InboxNotices, db : sql_db::Db, key : String, x : HandedNotice, turn : String, at : Int64) -> Option[InboxNotice] {
+  let (owed, kept) = (x.run.starts_with(OWED_RUN), x.run.starts_with(KEPT_RUN))
+  let note = InboxNotice::{ id: 0L, at: x.at, text: x.text, run: if owed || kept { "" } else { x.run }, owes: None, kept: None }
+  if owed {
+    for r in job_runs::opener_owed_to(job_runs::RunsDb::of(db), key).unwrap_or([]) {
+      let o = OwedToOpener::{ child: r.0, parent: key, owed: r.1 }
+      if OWED_RUN + o.id() == x.run { return Some(InboxNotice::{ ..note, owes: Some(o) }) }
+    }
+    return None
   }
-  false
+  if x.run == "" || self.store.is_none() { return Some(note) }
+  let k = match self.kept_named(key, x.run) {
+    Some((n, k, given)) => { notes_less(if given { self.given } else { self.pending }, key, [n]); k }
+    None => self.kept_new()
+  }
+  let again = InboxNotice::{ ..note, kept: Some(k) }
+  k.text_loaded = true
+  if !k.written || k.turn != turn || k.name != x.write {
+    // (the store took no note that it was written)
+    k.again = false
+    k.to(turn, x.write, at, written=true)
+    self.owe_save(key, again)
+  }
+  Some(again)
 }
 
 /// A call of session `key` went to the background: a station cut off before its answer leaves this in its place.
