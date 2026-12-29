@@ -53,10 +53,13 @@ fn hcr_waits(db : sql_db::Db, key : String, thread : Int) -> Unit {
   sched_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,thread,profile) VALUES('wait','" + key + "','message',10,20,'completed','waiting',30," + thread.to_string() + ",'p1')").is_ok(), "the wait")
 }
 
-// A person's `text` said to `chat` and not given to it yet.
-fn hcr_says(db : sql_db::Db, text : String) -> Unit {
-  sched_must(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,9,'message','9.1','person','lin@example.com','" + text + "',30); INSERT INTO deliveries(thread,n,session) VALUES(1,9,'chat')").is_ok(), "said: " + text)
+// `text` said to `chat` and not given to it yet, by a person or, `by`, an agent.
+fn hcr_says(db : sql_db::Db, text : String, by~ : String = "person") -> Unit {
+  sched_must(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,9,'message','9.1','" + by + "','lin@example.com','" + text + "',30); INSERT INTO deliveries(thread,n,session) VALUES(1,9,'chat')").is_ok(), "said: " + text)
 }
+
+// Whose words wait at its account's cap: an agent's at the calls of an hour, which a person's go past once.
+fn hcr_who_waits(hourly : Bool) -> String { if hourly { "agent" } else { "person" } }
 
 // Another chat of the account, `b` (thread 2), its context there too: over, waiting before it goes on.
 fn hcr_beside(db : sql_db::Db, dir : String) -> Unit {

@@ -779,12 +779,12 @@ enum PendingWork {
 }
 
 // The first input replaces the resume in its FIFO position. Here alone: what the store says goes on by itself still does,
-// and has that position again where the input is taken back (cap_restart.pion), its timer there till a turn begins
-// (own_start.pion). False: not now, both stay.
+// and has that position again where the input is taken back (cap_restart.pion), its timer there till a turn begins (own_start.pion).
+// At its account's calls of the hour the chat was told that a reply lets it try, and this is the first. False: not now, both stay.
 fn cap_place_taken(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let queue = owner.failover.cap_queue
   let info = match queue.get(key) { Some(i) if i.queued_auto.is_some() => i; _ => return true }
-  info.newest = match cap_latest_person_msg(db, key) { Ok(ts) => ts; Err(_) => return false }
+  if queue.rate_cap_kind(key).is_none() { info.newest = match cap_latest_person_msg(db, key) { Ok(ts) => ts; Err(_) => return false } }
   owner.unclaim(key)
   info.queued_auto = None
   if info.turn == "" { let _ = queue.remove(key) }

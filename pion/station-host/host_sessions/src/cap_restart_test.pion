@@ -515,7 +515,7 @@ test "cap restart: what is said to a chat goes first there, over a restart too, 
         cr_rounds(w, s, engine, db, before, clock, hourly, true)
         if has == "switched" { switched_go_on(w, s, engine, db, before, "chat", 1L) }
         if has == "cut off" { launch_auto_resume_turn(w, s, engine, db, before, "chat", "cut", 1L) }
-        hcr_says(db, "go on, please")
+        hcr_says(db, "go on, please", by=hcr_who_waits(hourly))
         cr_rounds(w, s, engine, db, before, clock, hourly, true)
         sched_must(cr_stands(db, before) == "2 turns, 1 told, queued" && hcr_line(db, before) == "chat is given" && cr_goes_on(db), at + "said: " + cr_stands(db, before) + ", " + hcr_line(db, before))
         if !back {

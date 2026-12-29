@@ -132,7 +132,7 @@ test "cap look: what is said and taken back, begun or not, leaves its place to w
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = cr_start(db, dir, clock, launches)
       cl_put_off(w, s, engine, db, owner, clock, hourly, has, at)
-      hcr_says(db, "take this back")
+      hcr_says(db, "take this back", by=hcr_who_waits(hourly))
       cr_rounds(w, s, engine, db, owner, clock, hourly, true)
       if begun {
         cl_none_begins(db)
@@ -167,7 +167,7 @@ test "cap look: what had its place there gone, nobody told, what goes on by itse
     hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
       let owner = cr_start(db, dir, clock, launches)
       cl_put_off(w, s, engine, db, owner, clock, true, has, at)
-      hcr_says(db, "said in a thread that is deleted")
+      hcr_says(db, "said in a thread that is deleted", by=hcr_who_waits(true))
       cr_rounds(w, s, engine, db, owner, clock, true, true)
       sched_must(db.exec("DELETE FROM deliveries").is_ok(), "deleted")
       cl_alone(w, s, engine, db, owner, clock, 10, HOURLY_LOOK_MS)
