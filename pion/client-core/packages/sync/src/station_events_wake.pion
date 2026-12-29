@@ -477,13 +477,13 @@ fn StationEvents::sse_parsed(self : StationEvents, raw_evs : Array[wire::Event],
 
 /// A chunk's events written as they came (`process_sse_chunk_with_cap_parsed`), timed as `sse:apply` where a host
 /// listens.
-fn StationEvents::sse_applied(self : StationEvents, evs : Array[ParsedSseEvent], stream_cap : Option[WorkspaceCapability], expected_uid : Int) -> Result[Bool, String] {
+fn StationEvents::sse_applied(self : StationEvents, evs : Array[ParsedSseEvent], stream_cap : Option[WorkspaceCapability], expected_uid : Int, can_continue : Option[() -> Bool] = None) -> Result[Bool, String] {
   self.heard_sync_soon_losses()
   if self.handle_deferred_commit_loss_if_any() && (self.stream_fiber.is_some() || self.mirror.on_stream_sql_fail.is_some()) {
     self.woke.sql_failed_in_stream = true
     return Err("deferred batch rolled back before this burst")
   }
-  self.time_sse_part("apply", fn() { self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true) })
+  self.time_sse_part("apply", fn() { self.process_sse_chunk_with_cap_parsed(evs, stream_cap, expected_link_uid=expected_uid, already_coalesced=true, can_continue=can_continue) })
 }
 
 /// Wire-level compatibility wrapper over `prepare_sse_chunk_parsed` for tests inspecting `Array[wire::Event]`.
@@ -519,9 +519,8 @@ fn StationEvents::clear_woke_callbacks(self : StationEvents) -> Unit {
 
 /// The stream's open numbered `no` answered or ended: what would let it go is let go of (it holds the stream's state).
 fn StationEvents::drop_pending_open(self : StationEvents, no : Int) -> Unit {
-  match self.woke.pending_open {
-    Some(p) if p.no == no => self.woke.pending_open = None
-    _ => ()
+  if let Some(p) = self.woke.pending_open {
+    if p.no == no { self.woke.pending_open = None }
   }
 }
 
@@ -530,13 +529,12 @@ fn StationEvents::drop_pending_open(self : StationEvents, no : Int) -> Unit {
 /// a freeze; or the wall clock set back since) is let go of and opened again at once, never left to its idle wait or
 /// deadline; one begun since the app came back is left be.
 fn StationEvents::abort_open_from_before(self : StationEvents, rt : effect::Runtime, away : Int64) -> Unit {
-  match self.woke.pending_open {
-    Some(p) => if p.wake_gen < self.woke.gen && (rt.now() - p.at >= away || self.wall(rt) - p.wall_at >= away || self.wall(rt) < p.wall_at) {
+  if let Some(p) = self.woke.pending_open {
+    if p.wake_gen < self.woke.gen && (rt.now() - p.at >= away || self.wall(rt) - p.wall_at >= away || self.wall(rt) < p.wall_at) {
       self.woke.pending_open = None
       let abort = p.abort
       abort()
     }
-    None => ()
   }
 }
 
@@ -621,9 +619,8 @@ fn StationEvents::set_reports(self : StationEvents, reports : ClientReports) -> 
 /// Update station build seen on stream/response headers; clears build-keyed `POST /changed/shared` 404 cache on upgrade.
 pub fn StationEvents::note_station_build(self : StationEvents, build : String) -> Unit {
   if build.length() == 0 { return }
-  match self.woke.reports {
-    Some(r) => r.note_station_build(self.station, build)
-    None => ()
+  if let Some(r) = self.woke.reports {
+    r.note_station_build(self.station, build)
   }
   if self.woke.station_build == build {
     return
@@ -631,9 +628,8 @@ pub fn StationEvents::note_station_build(self : StationEvents, build : String) -
   self.woke.station_build = build
   self.legacy_rates = false
   self.woke.shared_changes_refused_at = None
-  match self.read_shared_no_route_build() {
-    Some(rb) if rb != build => self.set_shared_no_route_build(None)
-    _ => ()
+  if let Some(rb) = self.read_shared_no_route_build() {
+    if rb != build { self.set_shared_no_route_build(None) }
   }
 }
 
@@ -781,13 +777,10 @@ pub fn StationEvents::note_wake(
   if self.woke.waiting_offline && !wake_offline {
     return
   }
-  match self.woke.waiting {
-    Some(d) => {
-      self.woke.waiting = None
-      self.woke.waiting_offline = false
-      let _ = d.succeed(())
-    }
-    None => ()
+  if let Some(d) = self.woke.waiting {
+    self.woke.waiting = None
+    self.woke.waiting_offline = false
+    let _ = d.succeed(())
   }
 }
 
@@ -1051,12 +1044,9 @@ fn StationEvents::wait_or_wake_k(
       )
     },
     fn(ex : effect::Exit[(Bool, Bool)]) -> Unit {
-      match wait_health_fiber[0] {
-        Some(f) => {
-          wait_health_fiber[0] = None
-          f.interrupt()
-        }
-        None => ()
+      if let Some(f) = wait_health_fiber[0] {
+        wait_health_fiber[0] = None
+        f.interrupt()
       }
       // (its own wait alone: one interrupted late, a stream started anew meanwhile, never lets go of the next's)
       if self.woke.wait_gen == mine {
@@ -1094,12 +1084,21 @@ fn StationEvents::process_sse_chunk_with_cap_parsed(
   stream_cap : Option[WorkspaceCapability],
   expected_link_uid : Int = 0,
   already_coalesced : Bool = false,
+  can_continue : Option[() -> Bool] = None,
 ) -> Result[Bool, String] {
+  let allowed = fn() -> Bool {
+    match can_continue { Some(f) => f(); None => true }
+  }
   let is_stale = fn() -> Bool { !self.source_live(expected_link_uid) || self.cap_is_stale(stream_cap) }
   let segment : Array[ParsedSseEvent] = []
   let mut need_reconnect = false
   let flush_segment = fn() -> Result[Unit, String] {
     if segment.length() == 0 {
+      return Ok(())
+    }
+    if !need_reconnect && !allowed() {
+      need_reconnect = true
+      segment.clear()
       return Ok(())
     }
     if need_reconnect || is_stale() {
@@ -1131,6 +1130,7 @@ fn StationEvents::process_sse_chunk_with_cap_parsed(
     let ev = item.ev
     if ev.name == "lock" {
       if flush_segment() is Err(e) { return Err(e) }
+      if !allowed() { return Ok(false) }
       // A lock control frame queues its own read. Keep the in-run cursor, with its durable checkpoint left to a
       // normal batch, and never move past a data segment the old capability could not commit.
       if !need_reconnect && !is_stale() {
@@ -1200,7 +1200,8 @@ fn StationEvents::drain_sse_burst_k(
     return
   }
   let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
-  let can_stale_lock = fn() -> Bool { is_live() && self.source_live(expected_uid) && self.cap_is_stale(stream_cap) }
+  let can_go = fn() -> Bool { is_live() && self.source_live(expected_uid) }
+  let can_stale_lock = fn() -> Bool { can_go() && self.cap_is_stale(stream_cap) }
   let more_stale = fn(end : Int) -> Bool { pending_head[0] < end && pending_head[0] < pending_evs.length() && can_stale_lock() }
   let yield_next = fn(pre_def : Bool, s_end : Int) -> Unit {
     effect::sleep_k(1, fn(sex : effect::Exit[Unit]) -> Unit {
@@ -1213,6 +1214,9 @@ fn StationEvents::drain_sse_burst_k(
       }
     })
   }
+  let finish_abort = fn() -> Unit {
+    finish(if is_live() { on_abort } else { fn() {} })
+  }
   let drain_stale = fn(end : Int) -> Unit {
     let mut scanned = 0
     while scanned < limit && more_stale(end) {
@@ -1224,7 +1228,7 @@ fn StationEvents::drain_sse_burst_k(
     if more_stale(end) {
       yield_next(false, end)
     } else {
-      finish(on_abort)
+      finish_abort()
     }
   }
   if stale_end >= 0 {
@@ -1269,7 +1273,7 @@ fn StationEvents::drain_sse_burst_k(
         finish(on_abort)
         return
       }
-      match self.sse_applied(slice, stream_cap, expected_uid) {
+      match self.sse_applied(slice, stream_cap, expected_uid, can_continue=Some(can_go)) {
         Ok(true) => {
           processed += take
           burst_told[0] += take
@@ -1279,7 +1283,7 @@ fn StationEvents::drain_sse_burst_k(
           if res is Ok(false) && can_stale_lock() {
             drain_stale(pending_evs.length())
           } else {
-            finish(on_abort)
+            finish_abort()
           }
           return
         }
@@ -1401,9 +1405,8 @@ pub fn StationEvents::reset_state(self : StationEvents, clear_disk : Bool = true
 
 /// Stop the `/events` stream fiber and immediately cancel any active underlying stream & backoff sleep.
 pub fn StationEvents::stop(self : StationEvents) -> Unit {
-  match self.woke.reports {
-    Some(reports) => reports.cancel_back(self.station)
-    None => ()
+  if let Some(reports) = self.woke.reports {
+    reports.cancel_back(self.station)
   }
   self.clear_shared_reconciliation()
   self.stopped = true
@@ -1416,12 +1419,9 @@ pub fn StationEvents::stop(self : StationEvents) -> Unit {
   self.stream_epoch += 1L
   self.end_live_stream()
   self.cancel_active_stream()
-  match self.stream_fiber {
-    Some(f) => {
-      self.stream_fiber = None
-      f.interrupt()
-    }
-    None => ()
+  if let Some(f) = self.stream_fiber {
+    self.stream_fiber = None
+    f.interrupt()
   }
   // (a link let go of says nothing more: a new one is as one never opened, `link.ts` `close`)
   self.link.forget()
