@@ -1,0 +1,117 @@
+// Wave 10L-2 R4 regression tests: prewrite/adopt 404 with reused step entries forces cold replan.
+import "crypto"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+test "s3_wave10l2: prewrite 404 on shared pack with hit step_reuse forces cold replan and repairs both members" (w : World) {
+  station_sys::set_world(w)
+  let srig = W8hRig::new("w10l2-prewrite-p1")
+  lpv_write_config(srig)
+  let b0 = srig.write_batch(1L, 1L, "w10l2-pw-b0", 128)
+  let b1 = srig.write_batch(2L, 2L, "w10l2-pw-b1", 128)
+  let files_g0 : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  let a_h = lpv_add_file(srig, "w10l2-pw-a", 512, files_g0, paths, hashes)
+  // Compressible 32KB attachment B -> stored_sha256 Z != B.
+  let line = "0123456789abcdef repetitive payload for wave10l2 prewrite.\n"
+  let sb = StringBuilder::new()
+  sb.write_string("%PDF-1.4\n%w10l2-pw-b\n")
+  while sb.to_string().length() < 32768 { sb.write_string(line) }
+  sb.write_string("%%EOF\n")
+  let b_bytes = sb.to_string().to_bytes()
+  let b_h = crypto::sha256_hex(b_bytes)
+  let b_path = srig.root + "/" + b_h
+  debug_assert(station_sys::write_file_atomic(b_path, b_bytes), "write compressible B")
+  files_g0.set(b_h, b_bytes.length().to_int64())
+  paths.set(b_h, b_path)
+  hashes.push(b_h)
+  let h_g0 = test_head(1L, [b0], files_g0.copy())
+
+  let files_g1 : Map[String, Int64] = Map::new()
+  files_g1.set(a_h, files_g0[a_h])
+  files_g1.set(b_h, files_g0[b_h])
+  let g1 = "mx6n7cai-7d340bd2"
+  let g1_dir = srig.root + "/replica/own/w1/" + g1 + "/log"
+  debug_assert(station_sys::mkdir_p(g1_dir), "mkdir g1 log dir")
+  let b1_bytes = w8h_bytes("w10l2-pw-g1-b1", 128)
+  debug_assert(station_sys::write_file_atomic(g1_dir + "/" + b1, b1_bytes), "write g1 b1")
+  let h_g1 = station_replica::Head::{ ..test_head(1L, [b1], files_g1.copy()), gen: g1 }
+
+  let vp = LiveVerifiedPacks::new()
+  let base_send = srig.bucket.send(srig.target.bucket)
+  let mut bump_on_log_put = false
+  let mut bumped = false
+  let mut watch_pack = ""
+  let mut p_404s = 0
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(srig.target.bucket, url)
+    if bump_on_log_put && !bumped && method == "PUT" && key.contains("/objects/log/") {
+      bumped = true
+      live_ok(catalog_sql(station_store::mark_retire_old_gens_in_tx(srig.db, "w1", 567890L, invalidate_only=true)))
+    }
+    let res = base_send(method, url, headers, body)
+    if watch_pack != "" && key == watch_pack && (method == "HEAD" || method == "GET") {
+      if let Ok(r) = res { if r.status == 404 { p_404s += 1 } }
+    }
+    res
+  }
+  let level = lpu_level(srig.target, send)
+
+  // 1) Old gen G0 packs raw A and compressed Z into one shared bundle pack P.
+  debug_assert(lpv_ok(live_sync_with(
+    srig.db, srig.root, level, h_g0, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    fn(_) {}, fn(_) {}, None, fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1000L },
+  )) == 0, "seed G0 with shared pack P")
+  let (_, held0) = srig.held()
+  let a_stored = held0.meta[a_h].stored_sha256
+  let z_stored = held0.meta[b_h].stored_sha256
+  debug_assert(z_stored != b_h, "B must compress to distinct stored_sha256 Z")
+  let cat0 = srig.open()
+  let a_loc = live_ok(cat0.get("b:s:" + a_stored)).unwrap_or("")
+  let z_loc = live_ok(cat0.get("b:s:" + z_stored)).unwrap_or("")
+  let pack_hash = live_ok(live_bundle_pack(a_loc))
+  debug_assert(a_loc == z_loc, "A and compressed Z must share pack P")
+  let pack_path = cat0.base + "/objects/bundle/" + pack_hash + ".enc"
+  let objs = srig.bucket.objects_in(srig.target.bucket)
+  debug_assert(objs.contains(pack_path), "shared pack P exists")
+
+  // 2) New gen G1 cold scan populates vp.step (A present, B absent), then log PUT triggers live_stale.
+  vp.clear()
+  bump_on_log_put = true
+  match live_sync_with(
+    srig.db, srig.root, level, h_g1, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    fn(_) {}, fn(_) {}, None, fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 1500L },
+  ) {
+    Err(f) => debug_assert(f.why == live_stale && f.reason == "refresh", "expected live_stale, got " + f.reason + ": " + f.why)
+    Ok(_) => panic("expected live_stale on G1 log PUT")
+  }
+  bump_on_log_put = false
+  debug_assert(vp.step.pin != "" && vp.step.present.contains(a_stored) && vp.step.absent.contains(b_h),
+    "vp.step retained A present and B absent after non-replay live_stale")
+
+  // 3) Delete ONLY pack P from bucket (no catalog rotation, pin unchanged).
+  let _ = objs.remove(pack_path)
+  watch_pack = pack_path
+
+  // 4) Retry G1 hits step_reuse=hit, prewrite gets 404 on P, forces cold replan, and repairs both A and B.
+  let ss = S3StepStats::new()
+  debug_assert(lpv_ok(live_sync_with(
+    srig.db, srig.root, level, h_g1, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    fn(_) {}, fn(_) {}, None, fn(_) {},
+    verified_packs=Some(vp), now_mono_ms=fn() { 2000L }, step_stats=Some(ss),
+  )) == 0, "G1 retry repairs shared pack P via prewrite cold replan")
+  debug_assert(p_404s >= 1 && ss.commit_retries >= 1 && ss.vp_clear_reason == "commit_retry",
+    "expected prewrite 404 and commit_retry cold replan (p404=" + p_404s.to_string() +
+    " retries=" + ss.commit_retries.to_string() + " reason=" + ss.vp_clear_reason + ")")
+  let (view2, held2) = srig.held()
+  let got_a = live_ok(view2.read(held2, "", a_h)).unwrap_or(Bytes::new(0))
+  let got_b = live_ok(view2.read(held2, "", b_h)).unwrap_or(Bytes::new(0))
+  debug_assert(crypto::sha256_hex(got_a) == a_h && crypto::sha256_hex(got_b) == b_h,
+    "both A and B must restore with exact original bytes")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  srig.close()
+}

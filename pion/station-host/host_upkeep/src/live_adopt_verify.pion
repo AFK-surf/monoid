@@ -283,7 +283,9 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
           }
         }
       }
-      if let Some(vb) = verified_broken { vb.set(c.stored, prior) }
+      if !prev_set.contains(prior) {
+        if let Some(vb) = verified_broken { vb.set(c.stored, prior) }
+      }
       cat.retire(prior)?
       cat.set("c:" + c.stored, None)?
     }
@@ -380,7 +382,9 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
             }
           }
         }
-        if let Some(vb) = verified_broken { vb.set(stored, prior) }
+        if !prev_set.contains(prior) {
+          if let Some(vb) = verified_broken { vb.set(stored, prior) }
+        }
         cat.retire(prior)?
         cat.set("c:" + stored, None)?
         adopt.push(stored)

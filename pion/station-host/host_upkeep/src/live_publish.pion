@@ -676,12 +676,12 @@ fn live_publish(
           let cstats = LiveCommitStats::new()
           let t_lock0 = clock_monotonic_us() / 1000L
           let vp_before = carry.verify_paths.length()
-          let pre_allow = retries < LIVE_MAX_COMMIT_RETRIES
+          let pre_allow = retries < LIVE_MAX_COMMIT_RETRIES; let pre_broken = prewrite.adopt_broken.length() > 0 && (plan.existing.length() > 0 || plan.step_present.length() > 0)
           let pre_swept = catalog_sweep_seq(level.client.target, ws, head.origin) != plan.sweep_seq
           let pre_mod = catalog_mod_seq(level.client.target, ws, head.origin) != plan.mod_seq
-          let outcome = if pre_allow && (pre_swept || pre_mod) {
+          let outcome = if pre_broken || (pre_allow && (pre_swept || pre_mod)) {
             cstats.cat = Some(plan.cat)
-            if pre_swept { carry.swept = true; Ok(Retry(true)) } else { if let Some(vp) = verified_packs { vp.step.clear() }; Ok(RetryKeepPacks) }
+            if pre_broken || pre_swept { if pre_swept { carry.swept = true }; Ok(Retry(true)) } else { if let Some(vp) = verified_packs { vp.step.clear() }; Ok(RetryKeepPacks) }
           } else {
             s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
               fn() -> Result[LiveCommitOutcome,String] {
@@ -727,7 +727,7 @@ fn live_publish(
             Retry(_) | RetryKeepPacks => {
               let (clear_proven, clear_vp) = match ok_outcome { Retry(c) => (c, c); _ => (true, false) }
               if clear_proven { proven.clear() }
-              if clear_vp { if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
+              if clear_vp { use_prior = None; if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
               if let Some(ss) = step_stats { ss.commit_retries += 1 }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               let is_z_defer = !z_defer_once && retries == LIVE_MAX_COMMIT_RETRIES && match ok_outcome { Retry(false) => true; _ => false } && carry.verify_paths.length() > vp_before

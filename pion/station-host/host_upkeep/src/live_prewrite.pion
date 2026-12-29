@@ -301,6 +301,9 @@ fn live_prewrite_pass(
         Err(e) => { adopt_precheck_err = Some(e); return Err(e) }
       }
     }
+    if pw.adopt_broken.length() > 0 && (plan.existing.length() > 0 || plan.step_present.length() > 0) {
+      pw.aborted = true; return Ok(())
+    }
     flush_phase()
     pw_phase = 0
     for hash in stager.meta.keys() {

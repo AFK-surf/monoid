@@ -667,21 +667,54 @@ test "s3_wave10l2: shared pack 404 on hit:partial forces cold replan and repairs
   debug_assert(vp.step.pin != "" && vp.step.present.contains(a_stored) && vp.step.present.contains(b_stored),
     "vp.step retained both A and B after non-replay live_stale")
 
-  // 3) Delete pack P and rotate ONLY B's b: leaf (A's leaf unchanged, no sweep, no replay).
+  // 3) Delete pack P and rotate ONLY B's b: leaf using real catalog_access (saves local pin).
   let _ = objs.remove(pack_path)
   let b_bucket = cat_check.bucket("b:s:" + b_stored)
-  let _ = w10f_commit_marker_in_bucket(srig.target, base_send, cat_check, b_bucket, "w10l2-rot-b", 1700000006000L)
+  let a_c_pid = cat_check.pages.get(cat_check.bucket("c:" + a_stored)).unwrap_or("")
+  let a_b_pid = cat_check.pages.get(cat_check.bucket("b:s:" + a_stored)).unwrap_or("")
+  let mut marker_key = ""
+  for i in 0..<20000 {
+    let cand = "x:" + crypto::sha256_hex(("w10l2-rot-b-" + i.to_string()).to_bytes()).slice(0, 32)
+    if cat_check.bucket(cand) == b_bucket { marker_key = cand; break }
+  }
+  debug_assert(marker_key != "", "found marker in B b: bucket")
+  let rot_access = live_ok(catalog_access(srig.db, srig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(srig.target)))
+  let rot_cat = live_ok(Catalog::open(srig.client, "w1", ORIGIN, Some(rot_access)))
+  live_ok(rot_cat.set(marker_key, Some(crypto::sha256_hex("w10l2-rot-b".to_bytes()))))
+  live_ok(rot_cat.commit([], 1700000006000L))
 
   // 4) Retry hits hit:partial, detects P 404 on B, forces cold replan (PlanRetry(true)), repairs BOTH A and B.
   bundle_puts = 0
   let ss = S3StepStats::new()
+  let mut saw_p_probe = false
+  let mut p_probe_reuse = ""
+  let mut p_probe_reused = 0
+  let mut saw_a_leaf_after_replan = false
+  let retry_level = lpu_level(srig.target, fn(method, url, headers, body) {
+    let key = dcu_url_key(srig.target.bucket, url)
+    if method == "PUT" && key.contains("/objects/bundle/") { bundle_puts += 1 }
+    if !saw_p_probe && key == pack_path && (method == "HEAD" || method == "GET") {
+      saw_p_probe = true
+      p_probe_reuse = ss.step_reuse
+      p_probe_reused = ss.step_reused
+    }
+    if saw_p_probe && method == "GET" && key.contains("/idx/") {
+      let id = dcu_idx_id(key)
+      if id == a_c_pid || id == a_b_pid { saw_a_leaf_after_replan = true }
+    }
+    base_send(method, url, headers, body)
+  })
+  let retry_stamp = live_ok(live_stamp(srig.db, "w1", srig.target, ORIGIN, w8h_backup_fn(srig.target)))
   debug_assert(lpv_ok(live_sync_with(
-    srig.db, srig.root, level, h2, srig.stamp(), w8h_backup_fn(srig.target), lpv_sources(paths),
+    srig.db, srig.root, retry_level, h2, retry_stamp, w8h_backup_fn(srig.target), lpv_sources(paths),
     fn(_) {}, fn(_) {}, None, fn(_) {},
     verified_packs=Some(vp), now_mono_ms=fn() { 2000L }, step_stats=Some(ss),
   )) == 0, "retry repairs shared pack")
-  debug_assert(ss.commit_retries >= 1 && bundle_puts >= 1,
-    "expected cold replan and bundle re-upload (retries=" + ss.commit_retries.to_string() + " puts=" + bundle_puts.to_string() + ")")
+  debug_assert(saw_p_probe && p_probe_reuse == "hit:partial" && p_probe_reused > 0,
+    "expected hit:partial on first P probe (saw=" + saw_p_probe.to_string() + " reuse=" + p_probe_reuse + " reused=" + p_probe_reused.to_string() + ")")
+  debug_assert(saw_a_leaf_after_replan && ss.commit_retries >= 1 && bundle_puts >= 1,
+    "expected cold replan reading A leaf and bundle re-upload (a_leaf=" + saw_a_leaf_after_replan.to_string() +
+    " retries=" + ss.commit_retries.to_string() + " puts=" + bundle_puts.to_string() + ")")
   let (view2, held2) = srig.held()
   let got_a = live_ok(view2.read(held2, "", a_h)).unwrap_or(Bytes::new(0))
   let got_b = live_ok(view2.read(held2, "", b_h)).unwrap_or(Bytes::new(0))
