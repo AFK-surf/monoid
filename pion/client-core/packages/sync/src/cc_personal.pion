@@ -1227,8 +1227,9 @@ fn ClientCore::personal_pin_k(
   let mut aside_changed = off.length() != had.length()
   if !aside_changed {
     for i in 0..<off.length() {
-      if base_codec::json_stringify(off[i]) != base_codec::json_stringify(had[i]) {
+      if !base_codec::json_stringify_equal(off[i], had[i]) {
         aside_changed = true
+        break
       }
     }
   }

@@ -10,6 +10,8 @@ let SLOT_LEASE_MS : Int64 = 300000L
 let SLOT_RENEW_MS : Int64 = 120000L
 let SLOT_CLAIM_WAIT_MS : Int64 = 3000L
 let SLOT_RENEW_PUT_OFF_MS : Int64 = 30000L
+// A station asleep, not told a share's counts, is asked again no sooner than this while nothing is heard from it.
+let SLOT_ASLEEP_AGAIN_MS : Int64 = 300000L
 // How long after the hub link came back a host is asked what its accounts have (`slots_rejoined`), and how far past
 // that at most, by this station's id. A hub that lost its stations together has each back within one and a half of
 // the longest wait between a link's tries (30 s, hub_link.pion `hub_retry_delay`): a host asked sooner may not be
@@ -77,6 +79,9 @@ pub struct SlotBook {
   epoch : String
   hosted : Map[String, HostedSlot]
   last_told : Map[String, String]
+  // The stations asleep that a share's counts could not be told (`host_mesh::PEER_ASLEEP`), by `last_told`'s key, each
+  // with when it may be asked again (share_slots_asleep.pion).
+  asleep : Map[String, Int64]
   // The stations each hosted share's slot counts were answered to (a claim, a renew, a copy): told as they change.
   counted : Map[String, Map[String, Bool]]
   borrowed_other_active : Map[String, Int]
@@ -107,6 +112,7 @@ fn SlotBook::new() -> SlotBook {
     email_cache: EmailCache::new(),
     hosted: Map::new(),
     last_told: Map::new(),
+    asleep: Map::new(),
     counted: Map::new(),
     borrowed_other_active: Map::new(),
     borrowed_host_cap: Map::new(),
@@ -332,6 +338,8 @@ fn Sharing::broadcast_slots_for_account(self : Sharing, idx : SlotConfigIndex, a
       let tkey = id + "\x00" + peer
       let told = self.slots.last_told.get(tkey).unwrap_or("")
       if told == sig { continue }
+      // (asleep and not told: owed, and not asked again at every change; share_slots_asleep.pion)
+      if self.slots.asleep_now(tkey, now) { continue }
       self.slots.last_told.set(tkey, sig)
       let cap_j = match cap { Some(c) => base_codec::json_int(c); None => base_codec::json_null() }
       let req = base_codec::json_obj([

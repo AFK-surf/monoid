@@ -1,6 +1,7 @@
 // scripts/check-listeners.ts: each listening call is read with its arguments, so a socket on every interface fails
 // whatever else its line says, and this machine's own (127.0.0.1, a Unix socket, the launcher's fd) passes.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { listenClasses, scanFile, scanTunnels, scannedFiles } from "../scripts/check-listeners.ts";
 
@@ -25,6 +26,7 @@ const REFUSED: [string, string][] = [
   ["a line that only says path in a word", "server.listen(port, () => log(path));"],
   ["a WebSocketServer on a port", "const wss = new WebSocketServer({ port });"],
   ["a WebSocketServer on every interface", 'const wss = new WebSocketServer({ port: 9000, host: "0.0.0.0" });'],
+  ["a ws.Server on a port", "const wss = new ws.Server({ port });"],
   ["a UDP bind to every interface", `${DGRAM}sock.bind(0);`],
   ["a UDP bind with a callback", `${DGRAM}sock.bind(0, () => send());`],
   ["a UDP bind to 0.0.0.0", `${DGRAM}sock.bind({ port: 0, address: "0.0.0.0" });`],
@@ -169,4 +171,30 @@ test("tunnels: every text file of the roots is read, the tests' aside", () => {
   assert.equal(scanTunnels("station/native/x/run.sh", "bore local 8080 --to bore.pub").length, 2);
   // A bare `bore` is an English word, and stays one.
   assert.equal(scanTunnels("cloud/src/x.md", "a bore of a wait").length, 0);
+});
+
+test("prefilters skip non-listener words without loading TypeScript's parser", () => {
+  const nonScan = [
+    "preserve(x); observe(y); reserved = 1;",
+    "unbind(); rebind(fn); listener.notify();",
+    "const x = preserve(observe(reserved));",
+    "class Proxy { listener() {} }",
+  ];
+  const nonClass = [...nonScan, "function listen() { return 1; }"];
+  for (const body of nonScan) assert.deepEqual(ts(body), [], body);
+  for (const body of nonClass) assert.deepEqual(listenClasses(body), [], body);
+  const scriptUrl = new URL("../scripts/check-listeners.ts", import.meta.url).href;
+  const probe = `
+    import assert from "node:assert/strict";
+    import { createRequire } from "node:module";
+    import { listenClasses, scanFile } from ${JSON.stringify(scriptUrl)};
+    const req = createRequire(import.meta.url);
+    const tsPath = req.resolve("typescript");
+    for (const body of ${JSON.stringify(nonScan)}) assert.deepEqual(scanFile("cloud/src/x.ts", body), []);
+    for (const body of ${JSON.stringify(nonClass)}) assert.deepEqual(listenClasses(body), []);
+    assert.equal(req.cache[tsPath], undefined, "non-listener words must not load TypeScript");
+    assert.equal(scanFile("cloud/src/x.ts", "const wss = new ws.Server({ port });").length, 1);
+    assert.notEqual(req.cache[tsPath], undefined, "real listener words must load TypeScript");
+  `;
+  execFileSync(process.execPath, ["--input-type=module", "-e", probe], { stdio: "inherit" });
 });

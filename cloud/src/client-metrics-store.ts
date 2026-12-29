@@ -4,6 +4,7 @@ import { CLIENT_KEEP, CLIENT_SLOT, DIM_SLOT, clientMetricsView, dimsStart, slotO
 type SlotRow = { slot: number; data: string };
 type DimRow = { bucket: number; kind: Dimension; dim: string; data: string };
 const DIM_CAP = 128;
+const IN_BATCH = 96;
 
 export function initClientMetrics(sql: SqlStorage): void {
   sql.exec(`
@@ -35,27 +36,65 @@ export function putClientMetrics(sql: SqlStorage, delta: ClientMetricsDelta, now
   mergeMetrics(metrics, delta.metrics);
   sql.exec("INSERT OR REPLACE INTO client_metrics_slots (slot, data) VALUES (?, ?)", slot, JSON.stringify(metrics));
 
-  const sizes = new Map<Dimension, number>();
+  const byKind = new Map<Dimension, Map<string, DimMetrics>>();
   for (const { kind, dim, ...added } of delta.dims) {
-    let name = kind === "via" ? sanitizeVia(dim, officialRelays) : dim;
-    const read = (key: string) => sql.exec<Pick<DimRow, "data">>(
-      "SELECT data FROM client_metrics_dims WHERE bucket = ? AND kind = ? AND dim = ?", bucket, kind, key,
-    ).toArray()[0];
-    let row = read(name);
-    if (!row && name !== "other") {
-      const size = sizes.get(kind) ?? sql.exec<{ n: number }>(
-        "SELECT COUNT(*) AS n FROM client_metrics_dims WHERE bucket = ? AND kind = ? AND dim <> 'other'", bucket, kind,
-      ).one().n;
-      if (size >= DIM_CAP) {
-        name = "other";
-        row = read(name);
-      } else {
-        sizes.set(kind, size + 1);
-      }
-    }
-    const totals = row ? JSON.parse(row.data) as DimMetrics : emptyDim();
+    const name = kind === "via" ? sanitizeVia(dim, officialRelays) : dim;
+    let dims = byKind.get(kind);
+    if (!dims) byKind.set(kind, dims = new Map());
+    let totals = dims.get(name);
+    if (!totals) dims.set(name, totals = emptyDim());
     mergeDim(totals, added);
-    sql.exec("INSERT OR REPLACE INTO client_metrics_dims (bucket, kind, dim, data) VALUES (?, ?, ?, ?)", bucket, kind, name, JSON.stringify(totals));
+  }
+
+  for (const [kind, dims] of byKind) {
+    let other = dims.get("other");
+    dims.delete("other");
+    const names = [...dims.keys()];
+    const existing = new Map<string, string>();
+    for (let i = 0; i < names.length; i += IN_BATCH) {
+      const part = names.slice(i, i + IN_BATCH);
+      const match = part.length === 1 ? "= ?" : `IN (${part.map(() => "?").join(",")})`;
+      const rows = sql.exec<Pick<DimRow, "dim" | "data">>(
+        `SELECT dim, data FROM client_metrics_dims WHERE bucket = ? AND kind = ? AND dim ${match}`,
+        bucket, kind, ...part,
+      ).toArray();
+      for (const row of rows) existing.set(row.dim, row.data);
+    }
+
+    let size: number | undefined;
+    for (const [name, added] of dims) {
+      const previous = existing.get(name);
+      if (previous === undefined) {
+        size ??= sql.exec<{ n: number }>(
+          "SELECT COUNT(*) AS n FROM client_metrics_dims WHERE bucket = ? AND kind = ? AND dim <> 'other'",
+          bucket, kind,
+        ).one().n;
+        if (size >= DIM_CAP) {
+          mergeDim(other ??= emptyDim(), added);
+          continue;
+        }
+        size++;
+      }
+      const totals = previous !== undefined ? JSON.parse(previous) as DimMetrics : emptyDim();
+      mergeDim(totals, added);
+      sql.exec(
+        "INSERT OR REPLACE INTO client_metrics_dims (bucket, kind, dim, data) VALUES (?, ?, ?, ?)",
+        bucket, kind, name, JSON.stringify(totals),
+      );
+    }
+
+    if (other) {
+      const previous = sql.exec<Pick<DimRow, "data">>(
+        "SELECT data FROM client_metrics_dims WHERE bucket = ? AND kind = ? AND dim = 'other'",
+        bucket, kind,
+      ).toArray()[0];
+      const totals = previous ? JSON.parse(previous.data) as DimMetrics : emptyDim();
+      mergeDim(totals, other);
+      sql.exec(
+        "INSERT OR REPLACE INTO client_metrics_dims (bucket, kind, dim, data) VALUES (?, ?, ?, ?)",
+        bucket, kind, "other", JSON.stringify(totals),
+      );
+    }
   }
 }
 

@@ -332,12 +332,25 @@ fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlErr
   Err(reject("that chat is moving to another station or went there: send it again in a moment, to where it is"))
 }
 
+// After which message in `thread` a note written now comes, by its `ts`: a chat keeps that as it moves to another station,
+// while each station has its own clock and numbers. The station's own messages get the platform's `ts` only once sent there,
+// so they are passed over. But of a chat put away in its cloud archive only the last entry is sure to be here until all of it
+// is back: there it is that one, by its number where it has no `ts` to keep. 0: nobody wrote there yet.
+fn note_place(db : sql_db::Db, thread : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
+  let last = db.first("SELECT COALESCE(stays,n) AS place FROM (SELECT e.n,CASE WHEN e.author_kind<>'station' THEN e.ts END AS stays,t.cloud_evicted_at AS away FROM threads t JOIN entries e ON e.thread=t.id WHERE t.id=?1) WHERE stays IS NOT NULL OR away IS NOT NULL ORDER BY n DESC LIMIT 1",[thread])?
+  Ok(match last { Some(r) => sql_db::row_val(r,"place"); None => base_codec::json_int(0) })
+}
+
 // Writes a letter into `thread`'s own log of them (store.ts `insertLetter`) and gives it to the sessions `to`. Those that
 // the station archived by itself come back with their chats, as for a message: an archived chat's agent is given nothing,
 // and the sender would be told that the letter was sent. One given to nobody (its sender's own copy, a note to a person)
-// brings nothing back. The letter and what came back are put in `told`, for members' streams once committed.
-fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "", to : Array[String] = [], told~ : Array[base_codec::Json] = []) -> Result[Unit,sql_db::SqlError] {
-  let metadata = base_codec::json_obj([("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",nullable_text(link))])
+// brings nothing back; `note`, its chat's agent reads it with what the person writes next there (`notes_before`), so it says
+// after which message it came (`note_place`). The letter and what came back are put in `told`, for members' streams once
+// committed.
+fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "", to : Array[String] = [], note~ : Bool = false, told~ : Array[base_codec::Json] = []) -> Result[Unit,sql_db::SqlError] {
+  let fields = [("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",nullable_text(link))]
+  if note { fields.push(("note",note_place(db,thread)?)) }
+  let metadata = base_codec::json_obj(fields)
   let count = match db.first("SELECT COALESCE(MAX(n),0)+1 next FROM letters WHERE thread=?",[thread])? { Some(r) => row_id(r,"next")?; None => 1L }
   let eff_ts = if ts != "" { ts } else { station_store::format_message_ts(now,count) }
   let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7,?8) RETURNING *",

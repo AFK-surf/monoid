@@ -565,6 +565,20 @@ test "a runtime the station lacks is installed from its row, one that needs it m
 }
 
 ///|
+test "Set proxy asks the station page to show the editor without changing settings before it mounts" {
+  let calls : Array[(String, codec::Json)] = []
+  let proxy = nt_new(390.0, nt_src(calls=calls), fn() {
+    nt_msg(words="Region unavailable", failed=true, state="stopped", proxy_action="Set proxy")
+  }, platform=2)
+  proxy.click(.Button, label="Set proxy")
+  proxy.frame()
+  if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Station("ws1/st1")) { panic("Set proxy did not open the chat station") }
+  if station_proxy_target.get() != Some(("ws1/st1", sfbase::app.nav.top_stay())) { panic("missing proxy destination") }
+  if settings::station_parts.get("ws1/st1") == Some("settings") || station_env_open.contains("ws1/st1") { panic("station settings changed before the page opened") }
+  if calls.length() != 0 { panic("asked for " + calls[0].0) }
+}
+
+///|
 test "重新登录 opens its account's page and 软件设置 its station's, asking the station for nothing" {
   let calls : Array[(String, codec::Json)] = []
   let auth = nt_new(760.0, nt_src(calls=calls), fn() { nt_msg(words="Gemini-Pro 的登录失效了", failed=true, state="stopped", profile_action="重新登录", profile="p-row", again=true) })

@@ -216,7 +216,7 @@ fn StationEvents::put_thread_slice(
       match existing.get(id) {
         Some((last, read, unread, json, was_listed)) => {
           if was_listed == 1L && last == j_opt_u64(view, "last") && read == j_opt_u64(view, "read") && unread == j_opt_u64(view, "unread") &&
-          json == base_codec::json_stringify(j_without_keys(view, ["last", "read", "unread"])) { continue }
+          thread_view_matches_canonical(view, json) { continue }
         }
         None => ()
       }
@@ -274,6 +274,31 @@ fn StationEvents::put_thread_slice(
       true
     }
     sql::SqlResult::Err(_) => false
+  }
+}
+
+fn thread_view_matches_canonical(view : base_codec::Json, raw : String) -> Bool {
+  match view {
+    base_codec::Json::Obj(fs) => {
+      let len = fs.length()
+      let mut omit = 0
+      for i in 0..<len {
+        let k = fs[i].0
+        if k == "last" || k == "read" || k == "unread" { omit += 1 }
+      }
+      if omit == 0 {
+        return base_codec::json_matches_canonical(view, raw)
+      }
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(len - omit)
+      for i in 0..<len {
+        let k = fs[i].0
+        if k != "last" && k != "read" && k != "unread" {
+          out.push(fs[i])
+        }
+      }
+      base_codec::json_matches_canonical(base_codec::json_obj(out), raw)
+    }
+    _ => base_codec::json_matches_canonical(view, raw)
   }
 }
 

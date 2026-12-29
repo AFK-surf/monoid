@@ -154,6 +154,8 @@ if [ "$target" = "linux-x64" ] || [ "$target" = "win32-x64" ]; then rt_extra+=('
 "${cc[@]}" -std=c11 -O2 -g0 "${cc_extra[@]}" ${rt_extra[@]+"${rt_extra[@]}"} -I"$PION_RT_DIR" -DPION_RT_WITH_BUDGET_STUB -c "$PION_RT_DIR/pion_rt.c" -o "$work/pion_rt.o"
 
 # Use the target runtime for both the manifest and the final link.
+PION_RT_SIMD_LIB=$(sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --build-simd "$target" "$work" "${cc[@]}")
+export PION_RT_SIMD_LIB PION_NO_PREBUILT_STD_C=1
 export PION_RT_LIB="$work/pion_rt.o"
 prov=(--emit-provenance-input "$work/provenance.o" --strip)
 if [ "$target" = darwin-arm64 ]; then
@@ -168,6 +170,7 @@ fi
 if [[ "$target" != darwin-arm64 && ( "${cc[0]}" == *[[:space:]]* || "${cc[0]##*/}" != zig ) ]]; then
   driver="${cc[0]}"
   [[ "$driver" = /* ]] || driver="$PWD/$driver"
+  case "$work" in *:*) echo "build.sh: PATH cannot contain a directory with a colon: $work" >&2; exit 1 ;; esac
   ln -s "$driver" "$work/zig"
   export PATH="$work:$PATH"
   cc[0]=zig
@@ -264,4 +267,7 @@ PY
     ;;
 esac
 sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --verify-provenance "$out" "$qbe_target"
+if [ "$target" = linux-x64 ]; then
+  sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --verify-linux-x64 "$out" "$work/libhost.a" "$PION_RT_LIB"
+fi
 echo "$out"

@@ -209,7 +209,7 @@ fn pt_windows_fit(list : Array[base_codec::Json]) -> Array[base_codec::Json] {
 /// sorted by their order (a stable sort).
 fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_codec::Json] {
   let marks = views::window_marks_for(list, c.lang)
-  let made : Array[(Int, base_codec::Json)] = []
+  let made : Array[(Int, base_codec::Json)] = Array::with_capacity(list.length())
   for i in 0..<list.length() {
     let w = list[i]
     let used = match cj_num(w, "usedPercent") {
@@ -218,21 +218,83 @@ fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_co
     }
     let (mark, order) = marks[i]
     let (left, level) = pt_left_level(used)
-    let mut out = w
-    out = cj_with(out, "label", base_codec::json_str(views::window_name_for(w, c.lang)))
-    out = cj_with(out, "mark", base_codec::json_str(mark))
-    out = cj_with(out, "order", base_codec::json_int(order))
-    out = cj_with(out, "left", base_codec::json_int64(left))
-    out = cj_with(out, "level", base_codec::json_str(level))
-    out = kept_window_refills(out, c)
-    made.push((order, out))
+    let label_val = base_codec::json_str(views::window_name_for(w, c.lang))
+    let mark_val = base_codec::json_str(mark)
+    let order_val = base_codec::json_int(order)
+    let left_val = base_codec::json_int64(left)
+    let level_val = base_codec::json_str(level)
+    let mut refills_val = base_codec::Json::Null
+    let mut set_short = false
+    let mut short_val = base_codec::Json::Null
+    match cj_num(w, "resetsAt") {
+      Some(at) => {
+        refills_val = base_codec::json_str(refills_in(at, c.now, c.lang))
+        if left == 0L {
+          set_short = true
+          short_val = base_codec::json_str(refill_short(at, c.now))
+        }
+      }
+      None => ()
+    }
+    let mut put_label = false
+    let mut put_mark = false
+    let mut put_order = false
+    let mut put_left = false
+    let mut put_level = false
+    let mut put_refills = false
+    let mut put_short = false
+    let fs_out : Array[(String, base_codec::Json)] = match w {
+      base_codec::Json::Obj(fs) => {
+        let a : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 7)
+        for j in 0..<fs.length() {
+          match fs[j].0 {
+            "label" => {
+              a.push(("label", label_val))
+              put_label = true
+            }
+            "mark" => {
+              a.push(("mark", mark_val))
+              put_mark = true
+            }
+            "order" => {
+              a.push(("order", order_val))
+              put_order = true
+            }
+            "left" => {
+              a.push(("left", left_val))
+              put_left = true
+            }
+            "level" => {
+              a.push(("level", level_val))
+              put_level = true
+            }
+            "refills" => {
+              a.push(("refills", refills_val))
+              put_refills = true
+            }
+            "refillShort" if set_short => {
+              a.push(("refillShort", short_val))
+              put_short = true
+            }
+            _ => a.push(fs[j])
+          }
+        }
+        a
+      }
+      _ => Array::with_capacity(7)
+    }
+    if !put_label { fs_out.push(("label", label_val)) }
+    if !put_mark { fs_out.push(("mark", mark_val)) }
+    if !put_order { fs_out.push(("order", order_val)) }
+    if !put_left { fs_out.push(("left", left_val)) }
+    if !put_level { fs_out.push(("level", level_val)) }
+    if !put_refills { fs_out.push(("refills", refills_val)) }
+    if set_short && !put_short { fs_out.push(("refillShort", short_val)) }
+    made.push((order, base_codec::json_obj(fs_out)))
   }
   // (a stable sort by `order`: `u64(order) ?? 1`)
-  let out : Array[base_codec::Json] = []
-  let taken : Array[Bool] = []
-  for i in 0..<made.length() {
-    taken.push(false)
-  }
+  let out : Array[base_codec::Json] = Array::with_capacity(made.length())
+  let taken : Array[Bool] = Array::make(made.length(), false)
   // (each round the first not taken of the least order: a stable sort)
   for _ in 0..<made.length() {
     let mut best = -1

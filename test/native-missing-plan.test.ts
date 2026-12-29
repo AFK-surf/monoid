@@ -2767,7 +2767,7 @@ test("CLI reuses a private C driver name only for the same compiler command", as
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // Run the target and wrapper sections without downloading Zig or compiling the CLI.
   const targets = sh.slice(sh.indexOf('case "$target" in\n  darwin-arm64)'), sh.indexOf('# pionc compiles every'));
-  const wrapper = sh.slice(sh.indexOf('cat > "$work/cc.sh"'), sh.indexOf('sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --with-cc'));
+  const wrapper = sh.slice(sh.indexOf('cat > "$work/cc.sh"'), sh.indexOf('sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --build-staticlib'));
   async function driver(target: string, hash = "sha256sum", flag = "-O2", prefix = "build-") {
     const bin = mkdtempSync(join(dir, "bin-"));
     const work = mkdtempSync(join(dir, prefix));
@@ -2820,6 +2820,31 @@ test("station-host gives pionc the target driver and the pinned revision", () =>
   assert.notEqual(driver("linux-x64"), driver("linux-x64", "b".repeat(40)));
 });
 
+test("Linux x64 keeps the Zig CPU and optimization flags and refuses a colon in its PATH entry", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "station zig-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const helper = join(root, "pion/station/scripts/ensure-pionc.sh");
+  const zig = join(dir, "custom zig");
+  const pionc = join(dir, "pionc");
+  const target = ["cc", "-target", "x86_64-linux-gnu.2.28"];
+  const cpu = (...args: string[]) =>
+    execFileSync("sh", [helper, "--linux-x64-cpu", ...args], { encoding: "utf8" }).trim();
+  assert.equal(cpu("cc"), "-march=x86-64");
+  assert.equal(cpu("zig", "cc"), "-mcpu=baseline");
+  assert.equal(cpu(zig, ...target), "-mcpu=baseline");
+  writeFileSync(zig, '#!/bin/sh\necho "$*"\n', { mode: 0o755 });
+  writeFileSync(pionc, "#!/bin/sh\n$CC -Os -c unix.c\nzig ar t lib.a\n", { mode: 0o755 });
+  const build = (work: string) => spawnSync("sh", [
+    helper, "--build-staticlib", "linux-x64", "amd64_sysv", join(work, "lib.a"), "pkg", "-O1", zig, ...target,
+  ], { encoding: "utf8", env: { ...process.env, PIONC: pionc, PION_RT_DIR: dir } });
+  const ok = build(dir);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout, "cc -target x86_64-linux-gnu.2.28 -O1 -Os -c unix.c -O1\nar t lib.a\n");
+  const bad = build(join(dir, "a:b"));
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /PATH.*colon/);
+});
+
 test("station builds reject a manifest for another runtime, linker or target", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "station-provenance-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -2839,6 +2864,254 @@ test("station builds reject a manifest for another runtime, linker or target", (
   assert.match(verify("amd64_sysv", "ld64").stderr, /target or linker/);
   writeFileSync(rt, "other");
   assert.match(verify("amd64_sysv", "lld").stderr, /linked runtime/);
+});
+
+test("Linux x64 checks the SIMD fallback even when stripping removes the function names", {
+  skip: process.platform !== "linux" || process.arch !== "x64",
+}, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "station-isa-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const assemble = (name: string, input: string) =>
+    execFileSync("as", ["--64", "-o", name], { cwd: dir, input });
+  const broadcast = "vpbroadcastb %xmm5,%xmm5";
+  // Other libraries can use AVX behind their own CPU checks.
+  assemble("other.o", `.text
+    .globl other
+    other: ${broadcast}
+    ret
+  `);
+  function verify(fallback: string, isa?: string) {
+    // pionc renames the objects it takes from libpionrt_simd.a.
+    assemble("pion7.o", `.text
+      .globl pion_simd_find_ascii_special2_bytes
+      pion_simd_find_ascii_special2_bytes: jmp pion_sb_find_as2
+      pion_sb_find_as2: ${fallback}
+      ret
+      pion_sb_find_as2_avx2: ${broadcast}
+      ret
+    `);
+    execFileSync("ar", ["rcs", "libhost.a", "pion7.o"], { cwd: dir });
+    execFileSync("ld", ["-s", "-e", "other", "-o", "out", ...(isa ? ["-z", isa] : []), "other.o", "pion7.o"], { cwd: dir });
+    return spawnSync("sh", [join(root, "pion/station/scripts/ensure-pionc.sh"), "--verify-linux-x64", "out", "libhost.a"], {
+      cwd: dir, encoding: "utf8",
+    });
+  }
+  const sse2 = "punpcklbw %xmm5,%xmm5";
+  const good = verify(sse2);
+  assert.equal(good.status, 0, good.stderr);
+  for (const instruction of [broadcast, "vzeroupper", "vpxord %zmm0,%zmm0,%zmm0", "vmovaps %xmm0,%fs:(%eax)"]) {
+    const bad = verify(instruction);
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /VEX\/EVEX.*pion_sb_find_as2/);
+  }
+  for (const instruction of ["movbe (%rax),%ebx", "movbe %r8w,%fs:(%r9d)", "movbe %r10,(%r11)"]) {
+    const bad = verify(instruction);
+    assert.notEqual(bad.status, 0, instruction);
+    assert.match(bad.stderr, /MOVBE.*pion_sb_find_as2/);
+  }
+  // CRC32 shares the opcode bytes with MOVBE but has a mandatory F2 prefix.
+  const crc = verify("crc32w (%rax),%ebx");
+  assert.equal(crc.status, 0, crc.stderr);
+  for (const isa of ["x86-64-v3", "x86-64-v4"]) {
+    const bad = verify(sse2, isa);
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /requires x86-64-v3 or newer/);
+  }
+});
+
+test("Linux x64 checks ordinary archive members and separately linked objects without SIMD exports", {
+  skip: process.platform !== "linux" || process.arch !== "x64",
+}, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "station-objects-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const assemble = (name: string, input: string) =>
+    execFileSync("as", ["--64", "-o", name], { cwd: dir, input });
+  const verify = (...inputs: string[]) =>
+    spawnSync("sh", [join(root, "pion/station/scripts/ensure-pionc.sh"), "--verify-linux-x64", "out", ...inputs], {
+      cwd: dir, encoding: "utf8",
+    });
+  assemble("base.o", ".text\n.globl _start\n_start: ret\n");
+  execFileSync("ld", ["-s", "-o", "out", "base.o"], { cwd: dir });
+  assemble("proc_proc_posix.o", ".text\nset_errf: vmovaps %xmm0,(%rsp)\nret\n");
+  execFileSync("ar", ["rcs", "libtest.a", "proc_proc_posix.o"], { cwd: dir });
+  const member = verify("libtest.a");
+  assert.notEqual(member.status, 0);
+  assert.match(member.stderr, /VEX\/EVEX.*proc_proc_posix\.o.*set_errf/);
+  assemble("pion_rt.o", ".text\nruntime: shlx %ecx,%eax,%eax\nret\n");
+  const runtime = verify("base.o", "none", "pion_rt.o");
+  assert.notEqual(runtime.status, 0);
+  assert.match(runtime.stderr, /VEX\/EVEX.*pion_rt\.o.*runtime/);
+
+  for (const fn of ["probe_avx2", "has_avx2", "use_avx2", "pion_sb_probe_avx2.constprop.0", "foo_avx2.evil"]) {
+    assemble("probe.o", `.text\n${fn}: vzeroupper\nret\n`);
+    const bad = verify("probe.o");
+    assert.notEqual(bad.status, 0, fn);
+    assert.ok(bad.stderr.includes(` ${fn}:`), bad.stderr);
+  }
+  assemble("pion.o", '.file "pion"\n.section .text.pion_my_func_avx2,"ax"\npion_my_func_avx2: vzeroupper\nret\n');
+  const qbe = verify("pion.o");
+  assert.notEqual(qbe.status, 0);
+  assert.match(qbe.stderr, /VEX\/EVEX.*pion_my_func_avx2/);
+  assemble("data.o", '.file "pion"\n.section .rodata\n.byte 0xc5,0xf8,0x77\n');
+  assemble("fast.o", ".text\npion_sb_find_as2_avx2.constprop.0: vzeroupper\nret\n");
+  const fast = verify("data.o", "fast.o");
+  assert.equal(fast.status, 0, fast.stderr);
+});
+
+test("Linux x64 skips only QBE jump tables whose entries and destinations fit in one executable section", {
+  skip: process.platform !== "linux" || process.arch !== "x64",
+}, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "station-tables-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  function table(check: string, entries: string, next: string) {
+    const input = `.file "pion"
+      .section .text.pion_pkg_switch,"ax"
+      pion_pkg_switch:
+        ${check}
+        lea 0f(%rip),%r11
+        mov %r10d,%r10d
+        movslq (%r11,%r10,4),%r10
+        add %r10,%r11
+        jmp *%r11
+        .balign 4,0
+      0: ${entries}
+      1: ${next}
+        ret
+        .fill 1400,1,0x90
+    `;
+    execFileSync("as", ["--64", "-o", "pion0.o"], { cwd: dir, input });
+    chmodSync(join(dir, "pion0.o"), 0o444);
+    const result = spawnSync("sh", [join(root, "pion/station/scripts/ensure-pionc.sh"), "--verify-linux-x64", "pion0.o", "pion0.o"], {
+      cwd: dir, encoding: "utf8",
+    });
+    chmodSync(join(dir, "pion0.o"), 0o644);
+    return result;
+  }
+  const compare = (n: number) => `cmp $${n},%r10d\njae 1f`;
+  // The first two offsets look like vdivph to objdump. All four target this section.
+  const valid = ".long 0x562,0x45e,0x30,0x10";
+  const byteIndex = "movzbl (%rdi),%r10d";
+  for (const [check, count] of [[compare(4), 4], [compare(128), 128], [byteIndex, 256]] as const) {
+    const ok = table(check, `${valid}\n.fill ${count - 4},4,-4`, "nop");
+    assert.equal(ok.status, 0, ok.stderr);
+  }
+  assert.match(table(compare(4), valid, "vzeroupper").stderr, /VEX\/EVEX.*pion_pkg_switch/);
+
+  // All 255 offsets fit. CMP imm8 sign-extends 0xff, so this is not a table.
+  const signed = table(compare(-1), `${valid}\n.fill 251,4,-4`, "nop");
+  assert.notEqual(signed.status, 0);
+  assert.match(signed.stderr, /VEX\/EVEX.*pion_pkg_switch/);
+
+  const four = ".long 0,0,0,0";
+  const adjacent = table(compare(64), four, '.section .text.fn_b,"ax"\nfn_b: vzeroupper');
+  assert.notEqual(adjacent.status, 0);
+  assert.match(adjacent.stderr, /VEX\/EVEX.*fn_b/);
+  // The section has room for the claimed entries, but the targets are invalid.
+  for (const check of [compare(-1), byteIndex]) {
+    const bad = table(check, four, "vzeroupper");
+    assert.notEqual(bad.status, 0, check);
+    assert.match(bad.stderr, /VEX\/EVEX.*pion_pkg_switch/);
+  }
+  // With three padding bytes, objdump can consume C5 as part of "00 c5"
+  // and miss the real instruction. An invalid table still cannot pass.
+  const misaligned = table(compare(128), four, "vzeroupper");
+  assert.notEqual(misaligned.status, 0);
+  assert.match(misaligned.stderr, /VEX\/EVEX.*pion_pkg_switch|invalid QBE jump table/);
+});
+
+function dispatchFixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "station-dispatch-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  function assemble(name: string, source: string, fn: string, global = false) {
+    const input = `.file "${source}"
+      .text
+      ${global ? ".globl " + fn : ""}
+      .type ${fn}, @function
+      ${fn}: mulx %rax,%rbx,%rcx
+      ret
+      .size ${fn}, .-${fn}
+    `;
+    execFileSync("as", ["--64", "-o", name], { cwd: dir, input });
+  }
+  const verify = (path: string) =>
+    spawnSync("sh", [join(root, "pion/station/scripts/ensure-pionc.sh"), "--verify-linux-x64", "out", path], {
+      cwd: dir, encoding: "utf8",
+    });
+  return { dir, assemble, verify };
+}
+
+test("Linux x64 permits only the dispatched local functions in their own crypto_accel sources", {
+  skip: process.platform !== "linux" || process.arch !== "x64",
+}, (t) => {
+  const { dir, assemble, verify } = dispatchFixture(t);
+  assemble("fast.o", "curve25519.c", "ed64_verify_msg");
+  assemble("other.o", "other.c", "ed64_verify_msg");
+  assemble("fallback.o", "curve25519.c", "fallback");
+  assemble("global.o", "curve25519.c", "ed64_verify_msg", true);
+  execFileSync("ld", ["-e", "0", "-o", "out", "fast.o", "other.o"], { cwd: dir });
+  execFileSync("ar", ["rcs", "mixed.a", "fast.o", "other.o"], { cwd: dir });
+  const good = verify("fast.o");
+  assert.equal(good.status, 0, good.stderr);
+  for (const input of ["other.o", "fallback.o", "global.o", "mixed.a", "out"]) {
+    const bad = verify(input);
+    assert.notEqual(bad.status, 0, input);
+    assert.match(bad.stderr, /VEX\/EVEX.*(ed64_verify_msg|fallback)/, input);
+  }
+});
+
+test("Linux x64 matches compiler clones only within the original local function's source and address range", {
+  skip: process.platform !== "linux" || process.arch !== "x64",
+}, (t) => {
+  const { dir, assemble, verify } = dispatchFixture(t);
+  const clones = [
+    "wide_open.constprop.0", "wide_open.isra.0", "wide_open.part.0.cold", "wide_open.constprop.0.isra.2",
+    "wide_open.clone.1", "wide_open.cold", "wide_open.cold.3", "wide_open.llvm.1234",
+  ] as const;
+  const objects = clones.map((fn, i) => {
+    const name = `clone${i}.o`;
+    assemble(name, "aes_gcm.c", fn);
+    return name;
+  });
+  execFileSync("ar", ["rcs", "clones.a", ...objects], { cwd: dir });
+  execFileSync("ld", ["-e", "0", "-o", "out", ...objects], { cwd: dir });
+  for (const input of ["clones.a", "out"]) {
+    const good = verify(input);
+    assert.equal(good.status, 0, good.stderr);
+  }
+
+  function reject(input: string, fn: string) {
+    const bad = verify(input);
+    assert.notEqual(bad.status, 0, fn);
+    assert.match(bad.stderr, /VEX\/EVEX/);
+    assert.ok(bad.stderr.includes(` ${fn}:`), bad.stderr);
+  }
+  for (const fn of [
+    "fallback.constprop.0", "wide_open.evil", "wide_open.evil.isra.0", "wide_open.constprop.0.evil",
+    "wide_open.constprop", "wide_open.isra.x", "wide_open.0",
+  ]) {
+    assemble("bad.o", "aes_gcm.c", fn);
+    reject("bad.o", fn);
+  }
+  assemble("global.o", "aes_gcm.c", clones[1], true);
+  reject("global.o", clones[1]);
+  assemble("other.o", "other.c", clones[2]);
+  execFileSync("ar", ["rcs", "mixed.a", ...objects, "other.o"], { cwd: dir });
+  execFileSync("ld", ["-e", "0", "-o", "out", ...objects, "other.o"], { cwd: dir });
+  for (const input of ["mixed.a", "out"]) reject(input, clones[2]);
+
+  // objdump still prints the clone's name past its declared size.
+  const fn = clones[0];
+  for (const type of ["function", "notype"]) {
+    const input = `.file "aes_gcm.c"
+      .text
+      .type ${fn}, @${type}
+      ${fn}: nop
+      vzeroupper
+      .size ${fn}, ${type === "function" ? 1 : 4}
+    `;
+    execFileSync("as", ["--64", "-o", "short.o"], { cwd: dir, input });
+    reject("short.o", fn);
+  }
 });
 
 test("station-host's zig download gives up on a stalled connection instead of hanging to the job's limit", () => {

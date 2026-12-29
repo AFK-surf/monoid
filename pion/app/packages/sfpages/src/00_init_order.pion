@@ -17573,7 +17573,7 @@ let init_station_node : Unit = {
 }
 
 // origin: station_page.mbt:16:1:52:52
-let station_env_open : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+let station_env_open : sf::LiveMap[String, StationEnvEntry] = sf::LiveMap::new()
 
 // origin: station_page.mbt:21:1:42:42
 let station_part_names : Array[String] = ["overview", "processes", "settings"]

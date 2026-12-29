@@ -503,8 +503,11 @@ pub fn LocalOutbox::upload_changed(self : LocalOutbox, upload : String, patch : 
           let mut v = u
           for pi in 0..<patch.length() {
             let (k, pv) = patch[pi]
-            let was = match base_codec::json_get(u, k) { Some(x) => base_codec::json_stringify(x); None => "" }
-            if was != base_codec::json_stringify(pv) {
+            let same = match base_codec::json_get(u, k) {
+              Some(x) => base_codec::json_stringify_equal(x, pv)
+              None => false
+            }
+            if !same {
               changes = true
               v = ol_with(v, k, pv)
             }

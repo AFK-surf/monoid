@@ -35,6 +35,7 @@ enum StandingAct {
   Install(core_bus::TypedRuntimeInstall)
   Software(core_bus::TypedNoticeSoftware)
   Profile(String)
+  Proxy(String)
   Elsewhere(String)
   Move(String, Bool)
   Dismiss(String)
@@ -48,6 +49,7 @@ fn StandingAct::words(self : StandingAct) -> String {
     .Install(i) => i.action.unwrap_or("")
     .Software(s) => s.action
     .Profile(words) => words
+    .Proxy(words) => words
     .Elsewhere(words) => words
     .Move(words, _) => words
     .Dismiss(words) => words

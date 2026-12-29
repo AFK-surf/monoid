@@ -1,0 +1,80 @@
+// Real-SQLite test for `transcript_room` `count_logs_step` grouping multiple consecutive rows per `id` across step boundaries.
+// All assertions use `panic` so they stay active under `--release`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn tc_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("transcript_canon_test: " + msg)
+  }
+}
+
+fn tc_log_bytes_of(db : sql::Sql, tbl : String, st : String, id : base_codec::Json) -> Int64 {
+  let rows = cor_ok(db.all(
+    "SELECT bytes FROM log_bytes WHERE tbl = ? AND station = ? AND id = ?",
+    params=[base_codec::json_str(tbl), base_codec::json_str(st), id],
+  ))
+  tc_must(rows.length() == 1, "expected 1 log_bytes row for " + tbl + " id=" + base_codec::json_stringify(id))
+  sql::col_int64(rows[0], 0)
+}
+
+test "count_logs_step aggregates multiple groups per id accurately across step boundaries" {
+  let rt = effect::Runtime::new()
+  let sh = SqliteShell::new(rt)
+  let db = cor_ok(store::open_account_db(sh.sh, "tc-log-bytes")).db
+
+  // Reset log_bytes state so `count_logs_step` recounts `entry` and `transcript` from scratch.
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+
+  // `entry`: thread 1 (3 rows), thread 2 (1 row), thread 3 (2 rows).
+  let entry_rows : Array[(Int, Int, String)] = [
+    (1, 1, "{\"a\":1}"),
+    (1, 2, "{\"a\":22}"),
+    (1, 3, "{\"a\":333}"),
+    (2, 1, "{\"b\":4444}"),
+    (3, 1, "{\"c\":5}"),
+    (3, 2, "{\"c\":66}"),
+  ]
+  for er in entry_rows {
+    let _ = cor_ok(db.run(
+      "INSERT INTO entry (station, thread, n, json) VALUES ('st1', ?, ?, ?)",
+      params=[base_codec::json_int(er.0), base_codec::json_int(er.1), base_codec::json_str(er.2)],
+    ))
+  }
+  // `transcript`: session "a" (3 rows), session "b" (2 rows).
+  let tr_rows : Array[(String, Int, String)] = [
+    ("a", 1, "{\"t\":1}"),
+    ("a", 2, "{\"t\":22}"),
+    ("a", 3, "{\"t\":333}"),
+    ("b", 1, "{\"u\":4}"),
+    ("b", 2, "{\"u\":5555}"),
+  ]
+  for tr in tr_rows {
+    let _ = cor_ok(db.run(
+      "INSERT INTO transcript (station, session, i, json) VALUES ('st1', ?, ?, ?)",
+      params=[base_codec::json_str(tr.0), base_codec::json_int(tr.1), base_codec::json_str(tr.2)],
+    ))
+  }
+  // Clear rows populated by live triggers if any so recount is solely verified.
+  let _ = cor_ok(db.run("DELETE FROM log_bytes"))
+  let _ = cor_ok(db.run("DELETE FROM log_bytes_done"))
+
+  let mut steps = 0
+  while store::count_logs_step(db, rows=2) {
+    steps += 1
+    tc_must(steps < 40, "count_logs_step must terminate")
+  }
+  tc_must(steps >= 4, "small step size should split groups across multiple steps, got " + steps.to_string())
+
+  tc_must(tc_log_bytes_of(db, "entry", "st1", base_codec::json_int(1)) == (7 + 8 + 9).to_int64(), "entry thread 1 bytes")
+  tc_must(tc_log_bytes_of(db, "entry", "st1", base_codec::json_int(2)) == 10L, "entry thread 2 bytes")
+  tc_must(tc_log_bytes_of(db, "entry", "st1", base_codec::json_int(3)) == (7 + 8).to_int64(), "entry thread 3 bytes")
+  tc_must(tc_log_bytes_of(db, "transcript", "st1", base_codec::json_str("a")) == (7 + 8 + 9).to_int64(), "transcript a bytes")
+  tc_must(tc_log_bytes_of(db, "transcript", "st1", base_codec::json_str("b")) == (7 + 10).to_int64(), "transcript b bytes")
+
+  sh.dispose()
+}

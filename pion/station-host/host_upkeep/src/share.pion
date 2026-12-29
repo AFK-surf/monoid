@@ -968,10 +968,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
     CopilotLeaseAsked(share_id,host,pgen,lease_gen,reply) => { if !already_reached && direct_peer_replied(result, refused) { let _ = self.note_host_reply_seq(host, result, false, refused, reach_seq) }; self.copilot_lease_answered(w,share_id,pgen,lease_gen,result,unreached,reply); return }
     CopilotInvalidated => return
     SlotReleased => return
-    SlotPushed(tkey,sig) => {
-      if result.is_err() && self.slots.last_told.get(tkey) == Some(sig) { let _ = self.slots.last_told.remove(tkey) }
-      return
-    }
+    SlotPushed(tkey,sig) => { self.slots.pushed(sh_now(w),tkey,sig,result,unreached); return }
     SlotRenewed(host) => {
       let _ = self.note_host_reply_seq(host, result, unreached, refused, reach_seq, already_reached=already_reached)
       self.slots_renewed(host, result)

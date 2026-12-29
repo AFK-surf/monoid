@@ -24,7 +24,315 @@
 #   sh pion/station/scripts/ensure-pionc.sh [--print-path | --print-env | --env]
 #   sh pion/station/scripts/ensure-pionc.sh --with-cc WRAPPER COMMAND [ARG...]
 #   sh pion/station/scripts/ensure-pionc.sh --verify-provenance BINARY TARGET
+#   sh pion/station/scripts/ensure-pionc.sh --build-simd TARGET WORK CC [ARG...]
+#   sh pion/station/scripts/ensure-pionc.sh --build-staticlib TARGET QBE_TARGET LIB PKG CC_FLAGS CC [ARG...]
+#   sh pion/station/scripts/ensure-pionc.sh --linux-x64-cpu CC [ARG...]
+#   sh pion/station/scripts/ensure-pionc.sh --verify-staticlib TARGET BINARY PION_ARCHIVE RUNTIME [OBJ...]
+#   sh pion/station/scripts/ensure-pionc.sh --verify-linux-x64 BINARY [ARCHIVE_OR_OBJ...]
 set -eu
+
+# A pinned compiler may have been built on a newer CPU than the release
+# target. pionc otherwise takes its own SIMD archive even with PION_RT_LIB set.
+SIMD_COMPANIONS="share/pion/runtime/pion_simd_strip.c share/pion/runtime/pion_simd_f32.c share/pion/runtime/pion_simd_bytes.c share/pion/runtime/pion_simd_crc32.c share/pion/runtime/pion_simd_crc32c.c"
+is_zig_cc() {
+  [ "${2:-}" = cc ] && { [ "${1##*/}" = zig ] || [ "${3:-}" = -target ]; }
+}
+
+# Zig spells the baseline CPU differently and otherwise defaults to the host
+# for a native build. Use the same flag for the runtime and the app's C code.
+linux_x64_cpu() {
+  if is_zig_cc "$@"; then echo -mcpu=baseline; else echo -march=x86-64; fi
+}
+
+if [ "${1:-}" = --linux-x64-cpu ]; then
+  shift
+  linux_x64_cpu "$@"
+  exit 0
+fi
+
+build_simd() {
+  target=$1 work=$2
+  shift 2
+  if [ ! -f "$PION_RT_DIR/pion_simd.c" ]; then
+    # Older toolchains have only pion_rt.c. Never search the host for SIMD.
+    echo none
+    return
+  fi
+  mkdir "$work/simd"
+  if [ "$target" = linux-x64 ]; then
+    set -- "$@" "$(linux_x64_cpu "$@")"
+  fi
+  for source in pion_simd.c $SIMD_COMPANIONS; do
+    name=${source##*/}
+    src="$PION_RT_DIR/$name"
+    # Zig 0.16 Clang requires crc32 explicitly for the CRC32C intrinsics.
+    # Limit it to crc32c_hw, behind the existing SSE4.2 check.
+    if [ "$name" = pion_simd_crc32c.c ] && grep -Fq 'target("sse4.2")' "$src"; then
+      sed '/^#define CRC32C_TARGET /s/target("sse4[.]2")/target("sse4.2,crc32")/' "$src" > "$work/simd/$name"
+      src="$work/simd/$name"
+    fi
+    sections=
+    case "$target/$name" in linux-*/pion_simd_bytes.c) sections="-ffunction-sections -fdata-sections" ;; esac
+    # shellcheck disable=SC2086
+    "$@" -std=c11 -O2 -g0 -ffp-contract=off -fno-sanitize=undefined $sections -I"$PION_RT_DIR" -c "$src" -o "$work/simd/${name%.c}.o"
+  done
+  if is_zig_cc "$@"; then set -- "$1" ar; else set -- ar; fi
+  "$@" rcs "$work/libpionrt_simd.a" "$work/simd/"*.o
+  printf '%s\n' "$work/libpionrt_simd.a"
+}
+
+if [ "${1:-}" = --build-simd ]; then
+  shift
+  build_simd "$@"
+  exit 0
+fi
+
+# The small station programs link the runtime themselves. Have pionc hash
+# that same object for Linux x64 releases. It recognizes Zig by name, which
+# selects lld and zig ar and keys C objects by the compiler and target flags.
+if [ "${1:-}" = --build-staticlib ]; then
+  target=$2 qbe_target=$3 lib=$4 pkg=$5 cc_flags=$6
+  work=${lib%/*}
+  shift 6
+  PION_RT_SIMD_LIB=$(build_simd "$target" "$work" "$@")
+  export PION_RT_SIMD_LIB PION_NO_PREBUILT_STD_C=1 PION_RT_LIB="$work/pion_rt.o"
+  if [ "$target" = linux-x64 ] && is_zig_cc "$@"; then
+    # CC splits on whitespace. Keep overrides with spaces or another name.
+    driver=$1
+    shift
+    case "$work" in *:*) echo "ensure-pionc.sh: PATH cannot contain a directory with a colon: $work" >&2; exit 1 ;; esac
+    case "$driver" in zig) driver=$(command -v zig) ;; esac
+    case "$driver" in /*) ;; *) driver="$PWD/$driver" ;; esac
+    # pionc appends -Os after CC. Keep the requested optimization in the
+    # cache key and repeat it last for cc, leaving zig ar and version alone.
+    case "${cc_flags##* }" in
+      -O*)
+        export PION_CC_DRIVER="$driver" PION_CC_OPT="${cc_flags##* }"
+        cat > "$work/zig" <<'EOF'
+#!/bin/sh
+if [ "$1" = cc ]; then set -- "$@" "$PION_CC_OPT"; fi
+exec "$PION_CC_DRIVER" "$@"
+EOF
+        chmod +x "$work/zig"
+        ;;
+      *) ln -s "$driver" "$work/zig" ;;
+    esac
+    export PATH="$work:$PATH"
+    CC="zig $* $cc_flags" "$PIONC" build --release --target "$qbe_target" \
+      --emit-provenance-input "$work/provenance.o" --strip --emit-staticlib "$lib" "$pkg"
+    exit 0
+  fi
+  # The CC wrapper hides Zig. ARM64 COFF needs Zig's archiver for its index.
+  if [ "$target" = win32-arm64 ]; then export AR="$1"; fi
+  set -- --with-cc "$work/cc.sh" "$PIONC" build --release --target "$qbe_target" --emit-staticlib "$lib" "$pkg"
+fi
+
+# Companion to --build-staticlib. Only Zig releases emit a manifest.
+if [ "${1:-}" = --verify-staticlib ]; then
+  [ "$2" = linux-x64 ] || exit 0
+  work=${4%/*}
+  if [ -f "$work/provenance.o" ]; then
+    PION_RT_LIB="$5" sh "$0" --verify-provenance "$3" amd64_sysv
+  fi
+  shift 2
+  set -- --verify-linux-x64 "$@"
+fi
+
+# Check the final ELF requirements. For instructions, inspect the Pion inputs
+# before strip removes function names. The Rust shell and other third-party
+# libraries have their own CPU dispatch.
+if [ "${1:-}" = --verify-linux-x64 ]; then
+  shift
+  LC_ALL=C python3 - "$@" <<'PY'
+import mmap, os, re, struct, subprocess, sys, tempfile
+
+binary, *inputs = sys.argv[1:]
+isa = re.compile(rb"x86 ISA needed:.*x86-64-v[34]")
+# F2 0F 38 F0/F1 is CRC32, not MOVBE.
+forbidden = re.compile(
+    rb"\s*[0-9a-f]+:\s+(?:(?:26|2e|36|3e|64|65|66|67)\s+)*"
+    rb"(?:(c4|c5|62)|(?:4[0-9a-f] )?0f 38 f[01]) ")
+
+# crypto_accel (0.1.17 and updater's 0.1.20) dispatches to these local
+# functions after use_wide, use_fe64, use_avx2, use_avx512 or mk_use_avx2.
+# Only name helpers that can emit VEX/EVEX out of line.
+dispatched = {
+    b"aes_gcm.c": {
+        b"wide_counters", b"wide_ghash8", b"wide_open", b"wide_powers", b"wide_reduce", b"wide_seal",
+    },
+    b"chacha20.c": {b"chacha_xor_avx2_8", b"chacha_xor_avx512"},
+    b"mlkem768.c": {
+        b"butterfly", b"keccakx4_absorb", b"keccakx4_f1600", b"keccakx4_squeezeblock",
+        b"poly_getnoise_x4", b"poly_uniform_x4", b"short_layers", b"v_barrett",
+    },
+    b"curve25519.c": {
+        b"ed64_verify_core", b"ed64_verify_digest", b"ed64_verify_msg", b"ed64_vk_prepare", b"ed25519_base_fe64",
+        b"fe64_invert", b"fe64_iszero", b"fe64_mul_call", b"fe64_sqn", b"fe64_tobytes",
+        b"ge64_add", b"ge64_frombytes_strict", b"ge64_odd_multiples", b"ge64_p1p1_to_p2", b"ge64_p1p1_to_p3",
+        b"ge64_p2_dbl", b"ge64_p3_dbl", b"ge64_p3_to_cached", b"ge64_scalarmult_base",
+        b"x25519_base_fe64", b"x25519_fe64",
+    },
+}
+
+# GCC can clone a function more than once, e.g. wide_open.constprop.0.isra.1.
+# Match the entire suffix and keep the original symbol for the address lookup.
+clone_suffix = re.compile(rb"(?:\.(?:constprop|isra|part|clone|llvm)\.\d+|\.cold(?:\.\d+)?)*")
+
+def original_name(name):
+    base = name.partition(b".")[0]
+    return base if clone_suffix.fullmatch(name[len(base):]) else b""
+
+def avx2_path(name):
+    base = original_name(name)
+    return base.endswith(b"_avx2") and not base.endswith((b"probe_avx2", b"has_avx2", b"use_avx2"))
+
+def lines(*args):
+    with subprocess.Popen(args, stdout=subprocess.PIPE) as proc:
+        yield from proc.stdout
+        if proc.wait():
+            sys.exit(f"{args[0]} failed for {args[-1]}")
+
+# QBE's amd64/elf.c emitjtbl embeds 32-bit offsets in the instruction stream.
+# objdump decodes them as AVX and can lose sync past the last entry. Recognize
+# the bounds check (or a byte index), RIP-relative lea, scaled load and jump.
+dispatch = re.compile(
+    rb"(?:(?:\x83[\xf8-\xff](.)|(?:\x81[\xf8-\xff]|\x3d)(....))(?:\x73.|\x0f\x83....)"
+    rb"|\x44\x0f\xb6(?:[\x10-\x17\xd0-\xd7]|[\x50-\x57].))"
+    rb"\x4c\x8d\x1d([\x0a-\x10]\0\0\0)(?:[\x41\x45]\x89.)?"
+    rb"[\x4d\x4f]\x63\x14.\x4d\x01\xd3\x41\xff\xe3", re.S)
+
+def executable_sections(data, start, size):
+    # ELF64 little-endian. All offsets in a member are relative to its start.
+    if size < 64 or start + size > len(data) or data[start:start+6] != b"\x7fELF\x02\x01":
+        sys.exit("invalid QBE ELF64 member")
+    table, stride, count = struct.unpack_from("<Q10xHH", data, start + 40)
+    if stride != 64 or table < 64 or table + stride > size:
+        sys.exit("invalid QBE section table")
+    if not count:  # Extended section count in section zero's sh_size.
+        count, = struct.unpack_from("<Q", data, start + table + 32)
+    if table + count * stride > size:
+        sys.exit("truncated QBE section table")
+    for pos in range(start + table, start + table + count * stride, stride):
+        kind, flags, offset, length = struct.unpack_from("<4xIQ8xQQ", data, pos)
+        if kind == 1 and flags & 4 and length:  # SHT_PROGBITS, SHF_EXECINSTR
+            if offset < 64 or offset + length > size:
+                sys.exit("invalid QBE code section")
+            yield start + offset, start + offset + length
+
+def mask_tables(data, start, limit):
+    for m in dispatch.finditer(data, start, limit):
+        # CMP r/m32, imm8 sign-extends the immediate. A byte index without
+        # a comparison needs the full 256 entries.
+        if m[1] and not 0 < m[1][0] < 128:
+            return m.start()
+        count = int.from_bytes(m[1] or m[2], "little") if m[1] or m[2] else 256
+        base = m.end(3) + m[3][0]
+        end = base + 4 * count
+        padding = base - m.end()
+        if not count or end > limit or not 0 <= padding <= 3 or data[m.end():base] != bytes(padding):
+            return m.start()
+        # Every signed offset from the table base must stay in this section.
+        if not all(start <= base + struct.unpack_from("<i", data, p)[0] < limit for p in range(base, end, 4)):
+            return m.start()
+        data[m.end():end] = b"\x90" * (end - m.end())
+
+def disassembly_copy(path, work, qbe, keep):
+    # GNU objdump's symbol lookup across thousands of zero-based QBE sections
+    # is quadratic. Their section names already name the functions. Preserve
+    # native function boundaries and disassemble every member in one pass.
+    dest = os.path.join(work, "code")
+    args = ["objcopy", "-S"]
+    if keep:
+        with open(dest + ".sym", "wb") as out:
+            out.writelines(name + b"\n" for name in keep)
+        args.append("--keep-symbols=" + dest + ".sym")
+    subprocess.run([*args, path, dest], check=True)
+    os.chmod(dest, 0o600)
+    unresolved = {}
+    with open(dest, "r+b") as obj, mmap.mmap(obj.fileno(), 0) as data:
+        offsets = [0]
+        if data[:8] == b"!<arch>\n":
+            offsets += [int(line.split()[-1], 16) for line in lines("ar", "tO", dest)]
+        for index in qbe:
+            start = offsets[index]
+            # ar tO gives the data offset. The preceding ar header ends with
+            # the 10-byte decimal member size and a two-byte terminator.
+            size = int(data[start-12:start-2]) if start else len(data)
+            for lo, hi in executable_sections(data, start, size):
+                bad = mask_tables(data, lo, hi)
+                if bad is not None:
+                    unresolved.setdefault(index, bad - start)
+    return dest, unresolved
+
+def verify(path, work):
+    member = 0
+    relocatable = False
+    source = b""
+    qbe, keep, allowed = set(), set(), {}
+    for line in lines("readelf", "-Wnsh", path):
+        if isa.search(line):
+            sys.exit(f"{path}: requires x86-64-v3 or newer")
+        if line.startswith(b"File: "):
+            member += 1
+            source = b""
+        if line.startswith(b"  Type:"):
+            relocatable = line.split()[1] == b"REL"
+        fields = line.split(None, 7)
+        if len(fields) != 8 or not fields[0].endswith(b":"):
+            continue
+        _, address, size, kind, binding, _, section, name = fields
+        name = name.strip()
+        if kind == b"FILE":
+            source = name
+            if relocatable and source == b"pion":
+                qbe.add(member)
+        elif kind in (b"FUNC", b"NOTYPE", b"IFUNC") and section not in (b"UND", b"ABS"):
+            if member not in qbe:
+                keep.add(name)
+            # STT_FILE owns only local symbols. Include the address and size
+            # to distinguish same-named functions in a linked ELF.
+            if kind == b"FUNC" and binding == b"LOCAL" and original_name(name) in dispatched.get(source, ()):
+                start = int(address, 16)
+                allowed[member, name, start] = start + int(size, 0)
+
+    code, unresolved = disassembly_copy(path, work, qbe, keep) if qbe else (path, {})
+    error = None
+    archive = member != 0
+    index = end = 0
+    function = b""
+    label = path
+    for line in lines("objdump", "-dw", code):
+        if b"file format " in line:
+            if archive:
+                index += 1
+                label = path + "(" + os.fsdecode(line.rsplit(b":", 1)[0]) + ")"
+            if index in unresolved:
+                # Leave malformed tables intact for objdump. Prefer an exact
+                # instruction diagnostic, but it can lose sync on the data.
+                error = f"{label}: cannot verify instructions after invalid QBE jump table at {unresolved[index]:#x}"
+            function, end = b"", 0
+        elif line.endswith(b">:\n"):
+            address, function = line[:-3].split(b"<", 1)
+            end = allowed.get((index, function, int(address, 16)), 0)
+        elif hit := forbidden.match(line):
+            if hit[1] and index not in qbe and (int(line.split(b":", 1)[0], 16) < end or avx2_path(function)):
+                continue
+            instruction = "VEX/EVEX" if hit[1] else "MOVBE"
+            sys.exit(f"{binary}: {instruction} in {label} {os.fsdecode(function)}: {os.fsdecode(line.strip())}")
+    if index != member:
+        sys.exit(f"{path}: objdump read {index} of {member} archive members")
+    if error:
+        sys.exit(error)
+
+if isa.search(subprocess.check_output(["readelf", "-n", binary])):
+    sys.exit(f"{binary}: requires x86-64-v3 or newer")
+with tempfile.TemporaryDirectory() as work:
+    for path in inputs:
+        if path != "none":
+            verify(path, work)
+PY
+  exit 0
+fi
 
 # Check the final binary after strip and signing. Cross builds can otherwise record the host runtime.
 if [ "${1:-}" = --verify-provenance ]; then
@@ -91,7 +399,6 @@ if [ "${#PINNED_SHA}" -ne 40 ]; then
 fi
 
 REQUIRED_FILES="bin/pionc bin/qbe lib/libpionrt.a share/pion/runtime/pion_rt.c share/pion/runtime/pion_rt.h"
-SIMD_COMPANIONS="share/pion/runtime/pion_simd_strip.c share/pion/runtime/pion_simd_f32.c share/pion/runtime/pion_simd_bytes.c share/pion/runtime/pion_simd_crc32.c share/pion/runtime/pion_simd_crc32c.c"
 OPTIONAL_SIMD_FILES="lib/libpionrt_simd.a share/pion/runtime/pion_simd.c $SIMD_COMPANIONS"
 
 is_regular_nonempty() {
