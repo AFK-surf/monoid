@@ -181,7 +181,7 @@ pub fn agy_renew(
           let agy_abs = match agy_bin {
             Some(p) if p.starts_with("/") => p
             Some(_) => return Err("launch_socket unavailable: agy binary path must be absolute")
-            None => match resolve_program_on_path_for_os(station_sys::env_get("PATH").unwrap_or(""), "agy", "linux") {
+            None => match resolve_program_on_path_for_os(account_child_path_for(data, effective_os), "agy", effective_os) {
               Some(p) if p.starts_with("/") => p
               _ => return Err("launch_socket unavailable: cannot resolve absolute path for agy")
             }

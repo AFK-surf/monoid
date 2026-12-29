@@ -318,10 +318,12 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
   debug_assert(lfd >= 0, "tcp_listen for cancel sync")
   let port = tcp_local_port(w, lfd)
   let stop = host_runtime::CancelToken::new()
+  let accepted = Mutex::new(false)
   let mut cancel_res : Result[(Int, String, String), String] = Ok((0, "", ""))
   scope(w, fn(s) {
     spawn(s, fn() -> Unit {
       let cfd = tcp_accept(w, lfd)
+      let _ = accepted.lock(); accepted.set(true); accepted.unlock()
       if cfd >= 0 { let _ = tcp_close(w, cfd) }
       host_runtime::cancel(stop)
     })
@@ -335,6 +337,10 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
       10000,
       65536,
     )
+    if !accepted.with_lock(fn(v) { v }) {
+      let wake = tcp_connect(w, "127.0.0.1", port)
+      if wake >= 0 { let _ = tcp_close(w, wake) }
+    }
     let _ = tcp_close(w, lfd)
   })
   match cancel_res {
@@ -352,10 +358,12 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
   big_sb.write_string("\"}")
   let big_req = big_sb.to_string()
   let stop_big = host_runtime::CancelToken::new()
+  let accepted_big = Mutex::new(false)
   let mut big_res : Result[(Int, String, String), String] = Ok((0, "", ""))
   scope(w, fn(s) {
     spawn(s, fn() -> Unit {
       let cfd = tcp_accept(w, lfd_big)
+      let _ = accepted_big.lock(); accepted_big.set(true); accepted_big.unlock()
       if cfd >= 0 { let _ = tcp_close(w, cfd) }
       host_runtime::cancel(stop_big)
     })
@@ -369,6 +377,10 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
       10000,
       65536,
     )
+    if !accepted_big.with_lock(fn(v) { v }) {
+      let wake = tcp_connect(w, "127.0.0.1", port_big)
+      if wake >= 0 { let _ = tcp_close(w, wake) }
+    }
     let _ = tcp_close(w, lfd_big)
   })
   match big_res {
@@ -381,10 +393,12 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
   debug_assert(lfd_eof >= 0, "tcp_listen for stdout-closed hang")
   let port_eof = tcp_local_port(w, lfd_eof)
   let stop_eof = host_runtime::CancelToken::new()
+  let accepted_eof = Mutex::new(false)
   let mut eof_res : Result[(Int, String, String), String] = Ok((0, "", ""))
   scope(w, fn(s) {
     spawn(s, fn() -> Unit {
       let cfd = tcp_accept(w, lfd_eof)
+      let _ = accepted_eof.lock(); accepted_eof.set(true); accepted_eof.unlock()
       if cfd >= 0 { let _ = tcp_close(w, cfd) }
       host_runtime::cancel(stop_eof)
     })
@@ -398,6 +412,10 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
       10000,
       65536,
     )
+    if !accepted_eof.with_lock(fn(v) { v }) {
+      let wake = tcp_connect(w, "127.0.0.1", port_eof)
+      if wake >= 0 { let _ = tcp_close(w, wake) }
+    }
     let _ = tcp_close(w, lfd_eof)
   })
   match eof_res {

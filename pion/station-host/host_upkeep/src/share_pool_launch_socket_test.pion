@@ -240,8 +240,17 @@ test "agy_renew routes through launch-socket cage on Linux, fails closed, and ke
   "\"prof-agy\":{\"proxy_url\":\"http://u:p@10.77.1.9:12360\",\"launch_socket\":\"" + sock + "\",\"launch_key\":\"mv-agy123\"}" +
   "}}\n"
   debug_assert(station_sys::write_file_mode(root + "/share/pool.json", pool_cfg.to_bytes(), 384), "write pool.json")
-  debug_assert(station_sys::write_file_mode(root + "/config.json", "{\"agentEnv\":{\"HTTPS_PROXY\":\"http://127.0.0.1:9999\"}}\n".to_bytes(), 384), "write config.json")
-  let seed_tok = "{\"token\":{\"access_token\":\"old\",\"refresh_token\":\"rt-1\",\"expiry_date\":1000}}"
+  let custom_bin = root + "/custom-bin"
+  debug_assert(station_sys::mkdir_p(custom_bin), "mkdir custom-bin")
+  let fake_agy = custom_bin + "/agy"
+  let darwin_dump = root + "/darwin-captured.txt"
+  let fake_agy_script = "#!/bin/sh\n" +
+  "printf 'HTTPS_PROXY=%s\\nHTTP_PROXY=%s\\n' \"$HTTPS_PROXY\" \"$HTTP_PROXY\" > \"" + darwin_dump + "\"\n" +
+  "printf '{\"token\":{\"access_token\":\"darwin-tok\",\"refresh_token\":\"rt-1\",\"expiry\":\"2099-01-01T00:00:00.000Z\"}}' > \"$ANTIGRAVITY_GEMINI_DIR/antigravity-cli/antigravity-oauth-token\"\n"
+  debug_assert(station_sys::write_file_mode(fake_agy, fake_agy_script.to_bytes(), 493), "write fake agy")
+  let cfg_json = "{\"agentEnv\":{\"HTTPS_PROXY\":\"http://127.0.0.1:9999\",\"PATH\":\"" + custom_bin + ":/usr/bin:/bin\"}}\n"
+  debug_assert(station_sys::write_file_mode(root + "/config.json", cfg_json.to_bytes(), 384), "write config.json")
+  let seed_tok = "{\"token\":{\"access_token\":\"old\",\"refresh_token\":\"rt-1\",\"expiry\":\"2000-01-01T00:00:00.000Z\"}}"
   debug_assert(station_sys::write_file_mode(agy_token_file(home), seed_tok.to_bytes(), 384), "write token")
 
   // 1. Fail-closed on Linux when socket check fails (must NOT fall back to proxy_url)
@@ -275,7 +284,7 @@ test "agy_renew routes through launch-socket cage on Linux, fails closed, and ke
   )
   debug_assert(bad_bin_res.is_err(), "relative agy_bin must fail closed")
 
-  // 3. Linux with valid fake self_exe verifies exact [self_exe, launch-socket, sock, lkey, agy_bin, models] and stripped proxy env
+  // 3. Linux with valid fake self_exe and NO agy_bin override resolves agy from agentEnv.PATH and strips proxy env
   let dump = root + "/captured.txt"
   let fake_exe = root + "/fake-station.sh"
   let script = "#!/bin/sh\n" +
@@ -292,29 +301,59 @@ test "agy_renew routes through launch-socket cage on Linux, fails closed, and ke
     os_name="linux",
     check_socket=Some(fn(_ : String) -> Result[Unit, String] { Ok(()) }),
     self_exe=Some(fake_exe),
-    agy_bin=Some("/usr/local/bin/agy"),
   )
   match ok_res {
     Ok(_) => ()
     Err(e) => panic("expected agy_renew via launch-socket to succeed, got: " + e)
   }
   let captured = match station_sys::read_file_strict(dump) { Ok(b) => b.to_string(); Err(_) => panic("read dump") }
-  debug_assert(captured.contains("ARGS:launch-socket|" + sock + "|mv-agy123|/usr/local/bin/agy|models\n"), "exact launch-socket argv: " + captured)
+  debug_assert(captured.contains("ARGS:launch-socket|" + sock + "|mv-agy123|" + fake_agy + "|models\n"), "exact launch-socket argv from agentEnv.PATH: " + captured)
   debug_assert(captured.contains("PROXY:|||\n"), "all proxy env vars stripped: " + captured)
 
-  // 4. Non-Linux does NOT invoke check_socket / launch-socket (uses proxy path instead)
+  // 4. Non-Linux does NOT invoke check_socket / launch-socket and executes fake agy via proxy path
+  debug_assert(station_sys::write_file_mode(agy_token_file(home), seed_tok.to_bytes(), 384), "re-seed token for darwin")
   let mut checked = false
-  let _ = agy_renew(
-    w,
-    host_runtime::CancelToken::new(),
-    home,
-    data=root,
-    profile_id="prof-agy",
-    os_name="darwin",
-    check_socket=Some(fn(_ : String) -> Result[Unit, String] { checked = true; Err("must not run on darwin") }),
-    self_exe=Some(fake_exe),
-    agy_bin=Some("/usr/local/bin/agy"),
-  )
+  let hub_ch : Channel[PoolEgressTcpHubCmd] = Channel::new(4)
+  let prev_hub = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.set(Some(hub_ch))
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+  let mut darwin_res : Result[Unit, String] = Err("not run")
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      while true {
+        match hub_ch.recv() {
+          Some(PoolEgressTcpHubCmd::EnsureUpstream(_, _, reply)) => {
+            let _ = reply.send(Ok("http://127.0.0.1:43210"))
+          }
+          Some(PoolEgressTcpHubCmd::EnsureBind(_, _, reply)) => {
+            let _ = reply.send(Ok("http://127.0.0.1:43210"))
+          }
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+    darwin_res = agy_renew(
+      w,
+      host_runtime::CancelToken::new(),
+      home,
+      data=root,
+      profile_id="prof-agy",
+      os_name="darwin",
+      check_socket=Some(fn(_ : String) -> Result[Unit, String] { checked = true; Err("must not run on darwin") }),
+      self_exe=Some(fake_exe),
+    )
+    hub_ch.close()
+  })
+  let _ = POOL_EGRESS_TCP_HUB_CH.lock()
+  POOL_EGRESS_TCP_HUB_CH.set(prev_hub)
+  POOL_EGRESS_TCP_HUB_CH.unlock()
+  match darwin_res {
+    Ok(_) => ()
+    Err(e) => panic("expected darwin agy_renew via proxy path to succeed, got: " + e)
+  }
   debug_assert(!checked, "non-Linux must not invoke launch-socket check")
+  let darwin_cap = match station_sys::read_file_strict(darwin_dump) { Ok(b) => b.to_string(); Err(_) => panic("read darwin dump") }
+  debug_assert(darwin_cap.contains("HTTPS_PROXY=http://127.0.0.1:43210\n"), "darwin proxy path sets HTTPS_PROXY: " + darwin_cap)
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
