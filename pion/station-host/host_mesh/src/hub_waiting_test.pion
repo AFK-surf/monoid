@@ -158,3 +158,129 @@ test "stations a hub lost together come back spread over the backoff" (w : World
   for n in quarters { debug_assert(n >= 25, "each quarter of the time: " + n.to_string()) }
   debug_assert(hub_retry_delay(1000L, "station-1") == hub_retry_delay(1000L, "station-1"), "the same for one station")
 }
+
+// A plane that also serves the messages other stations send, on a queue of their own.
+fn hw_mail_plane(name : String) -> (Plane, PeerQueue, PeerQueue) {
+  let (p, events) = hw_plane(name)
+  let mail = PeerQueue::new()
+  p.serve(["session.message"], base_codec::json_null(), mail, 0L, [], "", None)
+  (p, events, mail)
+}
+
+fn hw_message(p : Plane, seq : Int, now : Int64) -> Unit {
+  p.hub_peer_in(base_codec::json_obj([
+    ("workspace", base_codec::json_str("w1")), ("from", base_codec::json_str("st-peer")), ("seq", base_codec::json_int(seq)),
+    ("msgId", base_codec::json_str("m" + seq.to_string())),
+    ("request", base_codec::json_obj([("method", base_codec::json_str("session.message")), ("event", base_codec::json_obj([("n", base_codec::json_int(seq))]))])),
+  ]), true, now, 1L)
+}
+
+fn hw_answer(p : Plane, taken : Array[(Int64, Int64)]) -> Unit {
+  for item in taken { p.answered(item.0, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }
+}
+
+fn hw_seqs(taken : Array[(Int64, Int64)]) -> Array[Int64] {
+  let out : Array[Int64] = []
+  for item in taken { out.push(item.1) }
+  out
+}
+
+test "messages of other stations that come while the station is busy are handled on the same link, in order" (w : World) {
+  station_sys::set_world(w)
+  let (p, _, mail) = hw_mail_plane("/hub-wait-mail")
+  for seq in 1..=200 { hw_message(p, seq, 10L) }
+  let mut now = 20L
+  let handled : Array[Int64] = []
+  while true {
+    let batch = hw_taken(mail)
+    if batch.length() == 0 { break }
+    debug_assert(batch.length() <= MAX_EXCHANGES, "no more than 64 at once")
+    for seq in hw_seqs(batch) { handled.push(seq) }
+    hw_answer(p, batch)
+    now += 1L
+    p.hub_peer_tick(now, 1L)
+  }
+  debug_assert(handled.length() == 200, "all handled, got " + handled.length().to_string())
+  for i in 0..<handled.length() { debug_assert(handled[i] == (i + 1).to_int64(), "in order") }
+  debug_assert(p.hub.machine.inbox.acked == 200L, "all acknowledged, got " + p.hub.machine.inbox.acked.to_string())
+  debug_assert(p.hub.handle == Some(1), "on the same link")
+  debug_assert(!p.hub.machine.inbox.busy() && p.hub.inbound.length() == 0, "none left that keeps the station awake")
+}
+
+test "a service whose queue is full holds back only its own messages" (w : World) {
+  station_sys::set_world(w)
+  let (p, events, mail) = hw_mail_plane("/hub-wait-services")
+  for i in 0..<PEER_QUEUED_MOST {
+    let req = PeerRequest::{ workspace: "w1", peer: "hub", request: "{\"method\":\"connect.event\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, outside: false, inbound_controller: false, hub_inbox_scope: None, hub_inbox_required: false, token: (1000 + i).to_int64(), inbox: p.inbox, cancelled: AtomicInt::new(0) }
+    debug_assert(dispatch_peer_request(p.net.sinks, "connect.event", move req) is DispatchPeer::Queued, "fill queue")
+  }
+  hw_event(p, 1, 10L)
+  hw_message(p, 2, 10L)
+  debug_assert(hw_seqs(hw_taken(mail)) == [2L], "the message does not wait for the connectors")
+  // Every slot taken as well: once they are free the message is handed on past the event that still cannot be.
+  let slots : Array[Int64] = []
+  for i in 0..<MAX_EXCHANGES {
+    let token = (-500 - i).to_int64()
+    slots.push(token)
+    p.hub.inbound.set(token, HubPeerWork::{ id: "", hub_id: p.hub.hub_effective_id(), station_id: p.client.key.id, ws: "w1", from: "st-peer", seq: 0L, msg_id: "", conn_gen: p.hub.machine.conn_gen, request: None, retries: 0, retry_at: 0L, deadline: 100000L, coalesced: [], waiting: 0 })
+  }
+  hw_message(p, 3, 11L)
+  debug_assert(p.hub_inbound_load().waiting == 2, "both wait")
+  for token in slots { let _ = p.hub.inbound.remove(token) }
+  p.hub_peer_tick(12L, 1L)
+  debug_assert(hw_seqs(hw_taken(mail)) == [3L] && p.hub_inbound_load().waiting == 1, "handed on past the event")
+  while events.try_take().is_some() {}
+  p.hub_peer_tick(13L, 1L)
+  debug_assert(hw_seqs(hw_taken(events)) == [1L], "the event once its queue has room")
+}
+
+test "a message its handler had no room for is handed on again a while later, holding back no other" (w : World) {
+  station_sys::set_world(w)
+  let (p, _, mail) = hw_mail_plane("/hub-wait-no-room")
+  let before = clock_monotonic_us() / 1000L
+  hw_message(p, 1, before)
+  match mail.try_take() { Some(r) => { r.no_room("peer transport busy"); p.answered(r.token, Err("peer transport busy")) }; None => panic("given to its handler") }
+  hw_message(p, 2, before)
+  let second = hw_taken(mail)
+  debug_assert(hw_seqs(second) == [2L], "the next is not held back")
+  hw_answer(p, second)
+  p.hub_peer_tick(before + HUB_NO_ROOM_MS - 1L, 1L)
+  debug_assert(hw_taken(mail).length() == 0 && p.hub.machine.inbox.acked == 0L && p.hub_inbound_load().waiting == 1, "not at once, and not forgotten")
+  p.hub_peer_tick(clock_monotonic_us() / 1000L + HUB_NO_ROOM_MS, 1L)
+  let again = hw_taken(mail)
+  debug_assert(hw_seqs(again) == [1L], "again on the same link")
+  hw_answer(p, again)
+  debug_assert(p.hub.machine.inbox.acked == 2L && p.hub.handle == Some(1), "both acknowledged")
+}
+
+test "messages past what may wait keep the link until those that wait are handed on, then come again on a new one" (w : World) {
+  station_sys::set_world(w)
+  let (p, _, mail) = hw_mail_plane("/hub-wait-mail-most")
+  let most = MAX_EXCHANGES + HUB_WAITING_MOST
+  for seq in 1..=(most + 1) { hw_message(p, seq, 10L) }
+  debug_assert(p.hub.handle == Some(1) && p.hub_inbound_load().waiting == HUB_WAITING_MOST, "the link is kept")
+  let mut now = 20L
+  while p.hub.handle.is_some() && now < 100L {
+    hw_answer(p, hw_taken(mail))
+    now += 1L
+    p.hub_peer_tick(now, 1L)
+  }
+  debug_assert(p.hub.handle.is_none(), "opened again for the one left over")
+  debug_assert(hw_seqs(hw_taken(mail)).length() == 0 && p.hub.machine.inbox.acked == most.to_int64(), "those that waited came first, got " + p.hub.machine.inbox.acked.to_string())
+  hw_link(p, 2)
+  hw_message(p, most + 1, now)
+  hw_answer(p, hw_taken(mail))
+  p.hub_peer_tick(now + 1L, 1L)
+  debug_assert(p.hub.machine.inbox.acked == (most + 1).to_int64() && p.hub.handle == Some(2), "opened again once only")
+}
+
+test "a message of a station let go of while it waited is refused" (w : World) {
+  station_sys::set_world(w)
+  let (p, _, mail) = hw_mail_plane("/hub-wait-gone-peer")
+  for seq in 1..=(MAX_EXCHANGES + 1) { hw_message(p, seq, 10L) }
+  hw_answer(p, hw_taken(mail))
+  p.hub.announced = []
+  p.hub_peer_tick(11L, 1L)
+  debug_assert(hw_taken(mail).length() == 0 && p.hub_inbound_load().waiting == 0, "given to no handler")
+  debug_assert(p.hub.machine.inbox.acked == (MAX_EXCHANGES + 1).to_int64(), "refused for good, and acknowledged")
+}

@@ -1,14 +1,20 @@
 import "base_codec"
+import "station_mesh"
 
-// Connector events the hub sent while no handler had room (`MAX_EXCHANGES`, or a full service queue). They wait here in
-// the order of the mailbox, unacknowledged. To close the link for each would make the hub send its whole backlog again,
-// and lose what else is under way on it. They stand in `HubRuntime.inbound` as events never handed on (`retry_at` set,
-// `waiting` their bytes), so what is dropped, joined or counted there is so for them too.
+// Mailbox messages the hub sent while no handler had room (`MAX_EXCHANGES`, a full service queue, or a handler's own
+// `no_room`). They wait here in the order of the mailbox, unacknowledged: the hub sends each once on a connection, so one
+// left to it would hold back the acknowledgement of all after it until the next. To close the link for each would make the
+// hub send its whole backlog again, and lose what else is under way on it. They stand in `HubRuntime.inbound` as messages
+// with no handler (`retry_at` set, `waiting` their bytes), so what is dropped, joined or counted there is so for them too.
 
-// The most events, and bytes of them, that wait. Past either the link is closed and the hub sends the rest again.
+// The most messages, and bytes of them, that wait. Past either the hub sends the rest again on a new link: opened at once
+// for a connector event, which must not be passed by a later one, else once those that wait are handed on.
 let HUB_WAITING_MOST : Int = 1024
 
 let HUB_WAITING_BYTES : Int = 16777216
+
+// How long after a handler said it had no room a message is handed on again.
+let HUB_NO_ROOM_MS : Int64 = 1000L
 
 struct HubInboundLoad {
   running : Int
@@ -29,30 +35,75 @@ fn Plane::hub_inbound_load(self : Plane) -> HubInboundLoad {
   HubInboundLoad::{ running: tokens.length() - waiting, waiting, bytes }
 }
 
-fn Plane::hub_peer_wait(self : Plane, work : HubPeerWork, now : Int64, secs : Int64) -> Unit {
-  let size = match work.event { Some(event) => base_codec::json_stringify(event).length(); None => return }
+fn HubPeerWork::method(self : HubPeerWork) -> String {
+  match self.request { Some(request) => hub_text(request, "method"); None => "" }
+}
+
+fn HubPeerWork::is_event(self : HubPeerWork) -> Bool {
+  self.from == station_mesh::HUB_PEER && self.method() == "connect.event"
+}
+
+// The service that takes `method` (`sink_index`), looked up once for each method in `known`.
+fn Plane::hub_service_of(self : Plane, method : String, known : Map[String, Int]) -> Int {
+  match known.get(method) {
+    Some(at) => at
+    None => {
+      let at = sink_index(self.net.sinks, method)
+      known.set(method, at)
+      at
+    }
+  }
+}
+
+// Whether a message waits for the service of `method` that could be handed on now: one that comes goes behind it. Those
+// of another service are not waited for, whose queue may stay full.
+fn Plane::hub_waits_before(self : Plane, method : String, now : Int64) -> Bool {
+  let known : Map[String, Int] = Map::new()
+  let service = self.hub_service_of(method, known)
+  for token in self.hub.inbound.keys() {
+    match self.hub.inbound.get(token) {
+      Some(work) if work.waiting > 0 && work.retry_at <= now => if self.hub_service_of(work.method(), known) == service { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
+fn Plane::hub_peer_wait(self : Plane, work : HubPeerWork, now : Int64, secs : Int64, after : Int64 = 0L) -> Unit {
+  let size = match work.request { Some(request) => base_codec::json_stringify(request).length(); None => return }
   let load = self.hub_inbound_load()
   if load.waiting >= HUB_WAITING_MOST || load.bytes + size > HUB_WAITING_BYTES {
     // Never acknowledged nor known as handled: the hub sends it again from the durable cursor.
-    self.hub_peer_transient(work, "too many Hub connector events wait", secs)
-    self.hub_disconnect(now, secs, "too many Hub connector events wait")
+    self.hub_peer_transient(work, "too many Hub messages wait", secs)
+    if work.is_event() { self.hub_disconnect(now, secs, "too many Hub connector events wait") } else { self.hub.replay_due = true }
     return
   }
   work.waiting = size
-  work.retry_at = now
+  work.retry_at = now + after
   self.hub.inbound.set(hub_inbox_token_next(), work)
+}
+
+// `work` was given to a handler that had no room for it.
+fn Plane::hub_peer_no_room(self : Plane, work : HubPeerWork, why : String, now : Int64, secs : Int64) -> Unit {
+  if self.inbox.stopping.load() != 0 { self.hub_peer_transient(work, why, secs); return }
+  self.hub_peer_wait(work, now, secs, after=HUB_NO_ROOM_MS)
 }
 
 // Hands on what waits, the oldest first, while there is room. The plane's round after each answer comes here.
 fn Plane::hub_waiting_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
   let load = self.hub_inbound_load()
-  if load.waiting == 0 { return }
+  if load.waiting == 0 {
+    if self.hub.replay_due { self.hub_disconnect(now, secs, "more Hub messages came than could wait") }
+    return
+  }
   let mut room = MAX_EXCHANGES - load.running
+  let known : Map[String, Int] = Map::new()
+  let full : Map[Int, Bool] = Map::new()
   while room > 0 {
     let mut first : Option[(Int64, HubPeerWork)] = None
     for token in self.hub.inbound.keys() {
       match self.hub.inbound.get(token) {
-        Some(work) if work.waiting > 0 => match first {
+        Some(work) if work.waiting > 0 && work.retry_at <= now && !full.contains(self.hub_service_of(work.method(), known)) => match first {
           Some((_, before)) if before.seq <= work.seq => ()
           _ => first = Some((token, work))
         }
@@ -60,15 +111,20 @@ fn Plane::hub_waiting_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
       }
     }
     let (token, work) = match first { Some(f) => f; None => return }
-    let event = match work.event { Some(e) => e; None => return }
+    let request = match work.request { Some(r) => r; None => return }
     let _ = self.hub.inbound.remove(token)
     work.waiting = 0
     work.retry_at = 0L
     work.deadline = now + HANDLE_MS
-    if self.hub_connectors_in(work.ws, secs) { self.hub_peer_dispatch(work, "connect.event", event, now, secs) }
-    else { self.hub_peer_transient(work, "Hub connector access ended", secs) }
+    if work.is_event() {
+      if self.hub_connectors_in(work.ws, secs) { self.hub_peer_dispatch(work, "connect.event", request, now, secs) }
+      else { self.hub_peer_transient(work, "Hub connector access ended", secs) }
+    } else if self.hub_peer_admitted(work.ws, work.from, request, secs) {
+      self.hub_peer_dispatch(work, work.method(), request, now, secs)
+    } else {
+      self.hub_peer_reject(work, "peer not admitted on this Hub", secs)
+    }
     // (its service's queue is still full)
-    if work.waiting > 0 { return }
-    room -= 1
+    if work.waiting > 0 { full.set(self.hub_service_of(work.method(), known), true) } else { room -= 1 }
   }
 }
