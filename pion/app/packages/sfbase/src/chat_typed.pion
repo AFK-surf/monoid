@@ -722,6 +722,7 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
     notice_words: match n { Some(x) => x.words; _ => "" },
     notice_link: match n { Some(x) => match x.link_at { Some(la) => la.to_int(); _ => -1 }; _ => -1 },
     notice_profile_action: match n { Some(x) => x.profile_action.unwrap_or(""); _ => "" },
+    notice_proxy_action: match n { Some(x) => x.proxy_action.unwrap_or(""); _ => "" },
     notice_software: match n { Some(x) => x.software; _ => Option::None },
     notice_md: match n { Some(x) => md_json_incremental(x.md, pm_nmd, p_nmd); _ => Option::None },
     notice_retry_session: match n { Some(x) => x.retry_session.unwrap_or(""); _ => "" },

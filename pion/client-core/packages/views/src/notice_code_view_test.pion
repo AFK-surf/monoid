@@ -284,3 +284,17 @@ test "opened-chat notices are marked openedChat in both coded and legacy paths" 
   ncc_must(j_bool(ncc_notice(ms[3]), "openedChat"), "legacy zh opened chat sets openedChat")
   ncc_must(j_bool(ncc_notice(ms[4]), "openedChat"), "legacy en opened chat sets openedChat")
 }
+
+test "only a region refusal routes the profile action to the station environment" {
+  let profile = ",\"profile\":\"subscription\""
+  let refused = ncc_msg(1, "provider failure", code="{\"key\":\"station.notice.refused\",\"failed\":true}", extra=profile)
+  let auth = ncc_msg(1, "login failure", code="{\"key\":\"station.notice.auth\",\"failed\":true}", extra=profile)
+  for lang in ["en", "zh"] {
+    let proxy = ncc_notice(ncc_chat([refused], lang)[0])
+    ncc_must(j_str(proxy, "proxyAction") != "" && j_str(proxy, "profileAction") == "", "missing proxy action in " + lang)
+    let bare = ncc_msg(1, "provider failure", code="{\"key\":\"station.notice.refused\",\"failed\":true}")
+    ncc_same(j_str(ncc_notice(ncc_chat([bare], lang)[0]), "proxyAction"), j_str(proxy, "proxyAction"), "no profile")
+    let login = ncc_notice(ncc_chat([auth], lang)[0])
+    ncc_must(j_str(login, "proxyAction") == "" && j_str(login, "profileAction") != "", "misrouted sign-in in " + lang)
+  }
+}

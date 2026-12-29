@@ -5122,3 +5122,35 @@ test "station sensors show complete readings on narrow screens and hide when emp
     }
   }
 }
+
+///|
+test "the proxy target opens the station variables on a phone, including on a mounted page" {
+  for mounted in [false, true] {
+    let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, h=844.0, ready=fn() {
+      settings::station_parts.put("ws1/st1", "settings")
+      if !mounted { station_env_open.put("ws1/st1", .FromProxy) }
+    })
+    t.run_for(ui::move_most_ms)
+    if mounted {
+      station_env_open.put("ws1/st1", .FromProxy)
+      t.run_for(ui::move_most_ms)
+    }
+    if t.find("Agent 环境变量") is Option::None { panic("missing agent variables") }
+    if !collections::arr_iter(t.semantics()).any(fn(n) { n.role is .TextField && n.rect.1 >= 0.0 && n.rect.1 < 844.0 }) { panic("no variables editor in view") }
+  }
+}
+
+///|
+test "the proxy target on an offline station shows only the saved variables" {
+  let calls : Array[String] = []
+  let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, mode="settings-station-away", h=844.0, ready=fn() {
+    station_env_open.put("ws1/st1", .FromProxy)
+  }, over=fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) {
+      calls.push(name)
+      (s.call)(name, params, done)
+    } }
+  })
+  t.run_for(ui::move_most_ms)
+  if t.find("HTTPS_PROXY") is Option::None || calls.contains("agentEnv.form.open") || !t.all(.TextField).is_empty() { panic("expected read-only proxy snapshot") }
+}

@@ -46,6 +46,7 @@ fn nt_msg(
   said~ : String = "",
   link~ : Int = -1,
   profile_action~ : String = "",
+  proxy_action~ : String = "",
   profile~ : String = "",
   install~ : codec::Json = codec::Json::Null,
   software~ : codec::Json = codec::Json::Null,
@@ -73,7 +74,7 @@ fn nt_msg(
     ("words", settings::str(words)),
     ("md", if md is codec::Json::Null { nt_paragraph(words) } else { md }),
   ]
-  for field in [("detail", detail), ("note", note), ("profileAction", profile_action)] {
+  for field in [("detail", detail), ("note", note), ("profileAction", profile_action), ("proxyAction", proxy_action)] {
     if field.1 != "" { n.push((field.0, settings::str(field.1))) }
   }
   if said != "" {

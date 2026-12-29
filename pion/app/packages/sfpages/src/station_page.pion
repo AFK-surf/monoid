@@ -30,6 +30,12 @@ fn station_page_reset() -> Unit {
 }
 
 ///|
+/// The proxy link needs the editor in view even on a phone. Opening the row by hand keeps its place.
+enum StationEnvEntry {
+  InPlace
+  FromProxy
+}
+
 // moved to 00_init_order.pion: station_env_open
 
 ///|
