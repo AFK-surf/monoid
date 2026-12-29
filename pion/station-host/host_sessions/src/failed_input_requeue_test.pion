@@ -660,7 +660,7 @@ test "requeue: run_waiting_wake releases concurrency slot before handing off to 
     fail_input(owner, key1, newest1)
     owner.waiting.set(key1, WaitingTimer::{ due_mono_ms: clock.now_mono(), seconds: 60L })
     // Hold key1 in handoff_prepared so deliver_pending skips key1 after run_waiting_wake hands off.
-    owner.failover.handoff_prepared.set(key1, true)
+    owner.failover.handoff_prepared.set(key1, clock.now_mono() + HANDOFF_PREPARED_TTL_MS)
     clock.advance(1_000L)
     fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
     debug_assert(rq_drain_launches(told).length() == 0, "skipped key1 must not launch")

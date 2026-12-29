@@ -230,7 +230,7 @@ fn member_request_now(w : World, s : Scope, engine : SessionEngine, db : sql_db:
       Err(e) => return Some(said(503, e.message))
     }
     if xgone || station_moving_here(owner, xkey) {
-      return Some(coded(409, "This chat is moving to another station. Try again when the move is complete.", "station.refused.chat.moving"))
+      return Some(chat_moving())
     }
     return xshare_asked(remoting,pool,ask,xshare_page_of(ask.viewer,ask.method,path,ask.body))
   }

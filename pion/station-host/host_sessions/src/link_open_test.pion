@@ -654,8 +654,9 @@ test "link room: a chat that moves tells its person that the AI does not go on t
   debug_assert(hold_for_move(s.db, waiting_jobs(s.dir), s.owner, room.session) is MoveHoldResult::Held && s.told_of("station.link.told.moving") == 1L, "once")
   s.exec("DELETE FROM entries")
   let (thread, _) = link_thread(s.db, room.session)
+  hrc_record(s.dir, room.session, "ho-1")
   match handoff_chat_commit_source_db_deltas(s.db, s.dir, "ho-1", room.session, "station-b", thread, 9L, 0L, 0L, LK_NOW, in_link_room=true) {
-    Ok(rows) => debug_assert(rows.0.length() == 1 && base_codec::json_stringify(rows.0[0]).contains("station.link.told.moving"), "it goes with the chat")
+    Ok(said) => debug_assert(values(prop(said, "deltaEntries")).length() == 1 && base_codec::json_stringify(said).contains("station.link.told.moving"), "it goes with the chat")
     Err(e) => panic(e)
   }
   s.over(w)

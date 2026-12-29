@@ -309,8 +309,7 @@ test "cross_station_handoff: prepare/idempotency/TOCTOU/prepared silence/TTL swe
   let req2 = with_key(req, "handoffId", base_codec::json_str("ho-orphan"))
   let p_orph = match handoff_handle_prepare(None, db_b, owner_b, dir_b, cloud_b, "station-b", "Station B", "station-a", "ws-1", req2, now) { Ok(v) => v; Err(e) => panic(e) }
   let s_orph = field(p_orph, "session")
-  handoff_cleanup_prepared(db_b, owner_b, dir_b, s_orph, "ho-orphan")
-  debug_assert(!owner_b.failover.handoff_prepared.contains(s_orph), "cleanup must remove prepared session")
+  debug_assert(handoff_cleanup_prepared(db_b, owner_b, dir_b, s_orph, "ho-orphan") && !owner_b.failover.handoff_prepared.contains(s_orph), "cleanup must remove prepared session")
 
   // TOCTOU refusal: station with no usable account refuses without writing DB!
   let dir_empty = csh_test_dir("empty-b")
@@ -400,8 +399,8 @@ test "cross_station_handoff: Fence 4 mayHaveRun stops failover to C + Fence 5 cr
     ]),
   )
   let mut activated_on_rec = false
-  let (comp, ab, rem) = handoff_recover_outgoing_core(
-    dir_a, "station-a", ImmArray::from_array([]),
+  let went = csh_recover(
+    db_a, owner_a,
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-b") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
     fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -409,7 +408,7 @@ test "cross_station_handoff: Fence 4 mayHaveRun stops failover to C + Fence 5 cr
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     },
   )
-  debug_assert(comp.length() == 1 && comp[0] == "s-ok" && ab.length() == 0 && rem == 0, "recovery must complete when route is on B")
+  debug_assert(csh_found(went) == "completed s-ok ho-rec-1", "recovery must complete when route is on B: " + csh_found(went))
   debug_assert(activated_on_rec, "recovery must idempotently re-send activate")
 
   db_a.close()
@@ -599,8 +598,8 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
     ]),
   )
   let mut aborted_on_rec = false
-  let (comp_a, ab_a, rem_a) = handoff_recover_outgoing_core(
-    dir_a, "station-a", ImmArray::from_array([]),
+  let found = csh_recover(
+    db_a, owner_a,
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-a") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
     fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -608,7 +607,7 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     },
   )
-  debug_assert(comp_a.length() == 0 && ab_a.length() == 1 && rem_a == 0 && aborted_on_rec, "recovery on A must abort B")
+  debug_assert(csh_found(found) == "aborted s-pre ho-rec-a" && aborted_on_rec, "recovery on A must abort B: " + csh_found(found))
 
   // Explicit manual handoff targeting specific station + peer_summary_capacity checks.
   let job_m = CrossStationHandoffJob::{
@@ -634,7 +633,7 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
 
   // Startup persistence of `prepared` state.
   let _ = handoff_write_json(handoff_in_path(dir_a, "s-pre"), base_codec::json_obj([("handoffId", base_codec::json_str("ho-fo")), ("session", base_codec::json_str("s-pre")), ("state", base_codec::json_str("prepared"))]))
-  handoff_load_prepared_on_start(dir_a, owner_a)
+  handoff_load_prepared_on_start(db_a, dir_a, owner_a)
   debug_assert(owner_a.failover.handoff_prepared.contains("s-pre"), "prepared state must reload on startup")
 
   db_a.close()
@@ -786,7 +785,7 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
   let _ = db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,'s-multi','feishu-2',1000,NULL)", [sql_db::int64_to_json(tid2)])
   debug_assert(handoff_check_eligibility(db, dir, "s-multi", "ws-1").is_err(), "multi-connect session must be rejected")
 
-  // P1-1: handoff_load_outgoing_on_start locks in_flight AND recovery RPC failure preserves out-*.json!
+  // P1-1: what is on its way is held, AND recovery RPC failure preserves out-*.json!
   let out_f = handoff_out_path(dir, "s-rec-fail")
   let _ = handoff_write_json(
     out_f,
@@ -801,15 +800,14 @@ test "cross_station_handoff: R1 fixes (actor CAS, window caughtMessages, manual 
       ("triggeringMessages", base_codec::json_arr([])),
     ]),
   )
-  handoff_load_outgoing_on_start(dir, owner)
-  debug_assert(owner.failover.handoff_in_flight.contains("s-rec-fail"), "startup must load out-*.json into handoff_in_flight")
-  let (c_fail, a_fail, rem_fail) = handoff_recover_outgoing_core(
-    dir, "station-a", ImmArray::from_array([]),
+  let failed = csh_recover(
+    db, owner,
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-b") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
     fn(_ws : String, _to : String, _req : base_codec::Json) -> Result[base_codec::Json, String] { Err("peer temporarily offline") },
   )
-  debug_assert(c_fail.length() == 0 && a_fail.length() == 0 && rem_fail == 1, "failed RPC must not mark recovery complete")
+  debug_assert(owner.failover.handoff_in_flight.contains("s-rec-fail"), "what out-*.json names must be held")
+  debug_assert(csh_found(failed) == "1 left", "failed RPC must not mark recovery complete: " + csh_found(failed))
   debug_assert(handoff_read_json(out_f).is_some(), "failed RPC must preserve out-*.json on disk for retry")
 
   engine.close()

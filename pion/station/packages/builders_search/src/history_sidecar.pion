@@ -3450,6 +3450,10 @@ pub fn HistorySidecarReader::close(self : HistorySidecarReader) -> Unit {
   self.core.close()
 }
 
+pub fn HistorySidecarReader::is_closed(self : HistorySidecarReader) -> Bool {
+  self.core.closed || self.core.db.is_closed()
+}
+
 pub fn HistorySidecarReader::verify_integrity(self : HistorySidecarReader) -> Result[Bool, String] {
   self.core.verify_and_record_in_snapshot()
 }

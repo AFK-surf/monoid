@@ -6,6 +6,7 @@ import "builders_index"
 import "builders_search"
 import "host_native"
 import "host_runtime"
+import "host_shim"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -347,17 +348,132 @@ test "p1d r2 local_search reports not_verified/main_file_drifted and upkeep idle
   debug_assert(base_codec::json_get(s3, "idxEligible") is Some(Bool(false)), "chat-only idxEligible=false")
   debug_assert(base_codec::json_get(s3, "idxStatus") is Some(Str("disabled")), "chat-only status: " + base_codec::json_stringify(s3))
 
-  // 4. Idle SearchReadConn eviction even when non-search messages keep arriving (simulated clock, no 30s sleep).
-  let rc = SearchReadConn::new()
+  // 4. Idle SearchReadConn eviction even when non-search messages keep arriving (virtual clock, no sleep).
+  let now = Mutex::new(1000L)
+  let set_now = fn(t : Int64) -> Unit { let _ = now.lock(); now.set(t); now.unlock() }
+  let read_now = fn() -> Int64 { let v = now.lock(); now.unlock(); v }
+  let rc = SearchReadConn::new(now_ms=read_now)
+  debug_assert(!rc.has_open_handles() && !rc.close_if_idle(), "empty conn never expires")
   debug_assert(rc.acquire(db_path).is_ok(), "acquire read conn")
-  debug_assert(!upkeep_search_conn_idle_expired(true, 0L, 100000L), "never expires when last_search_ms == 0")
-  debug_assert(!upkeep_search_conn_idle_expired(false, 1000L, 100000L), "closed conn does not expire")
-  debug_assert(!maybe_close_idle_search_conn(rc, 1000L, 30999L), "stays open before 30s")
-  debug_assert(rc.is_open(), "still open at 29.999s")
-  debug_assert(maybe_close_idle_search_conn(rc, 1000L, 31000L), "closes at 30s")
-  debug_assert(!rc.is_open(), "closed after 30s")
+  debug_assert(rc.has_open_handles() && rc.last_used_ms == 1000L, "acquire records last_used_ms")
+  set_now(30999L)
+  debug_assert(!rc.close_if_idle(), "stays open before 30s")
+  debug_assert(rc.is_open() && rc.has_open_handles(), "still open at 29.999s")
+  set_now(31000L)
+  debug_assert(rc.close_if_idle(), "closes at 30s")
+  debug_assert(!rc.is_open() && !rc.has_open_handles() && rc.last_used_ms == 0L, "closed after 30s")
+  debug_assert(!rc.close_if_idle(), "already closed does not expire again")
 
   db.close()
+  let _ = remove_tree_under_root(root, dir)
+}
+
+test "SearchReadConn tracks all four handle slots, refreshes on reuse and after_search, and closes cleanly on idle" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-srci-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let db_path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+  debug_assert(open_handed(db).is_ok(), "open_handed")
+  usc_build_verified_sidecar(db_path, db)
+  let _ = jse_build_published(db, db_path)
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let hist_src = dir + "/hist.jsonl"
+  host_shim::set_world(w)
+  debug_assert(
+    station_sys::write_file_atomic(
+      hist_src,
+      "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}}\n".to_bytes(),
+    ),
+    "write hist jsonl",
+  )
+  let wall = host_shim::wall_ms() + 10000L
+  let hist_path = builders_search::history_sidecar_db_path(dir, 1L)
+  let hw = match builders_search::HistorySidecarWriter::open(hist_path, db_path) { Ok(x) => x; Err(e) => panic(e) }
+  match hw.index_file(hist_src, "claude", now_ms=wall, world=Some(w), wall_ms=wall) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("expected IndexedFull for history fixture")
+    Err(e) => panic("history index_file: " + e)
+  }
+  match hw.write_seal(wall_ms=wall) {
+    Ok(_) => ()
+    Err(e) => panic("history seal: " + e)
+  }
+  hw.close()
+  debug_assert(builders_search::write_history_sidecar_current(dir, 1L).is_ok(), "history current")
+  db.close()
+
+  let now = Mutex::new(1000L)
+  let set_now = fn(t : Int64) -> Unit { let _ = now.lock(); now.set(t); now.unlock() }
+  let read_now = fn() -> Int64 { let v = now.lock(); now.unlock(); v }
+  let rc = SearchReadConn::new(now_ms=read_now)
+  debug_assert(SEARCH_READ_CONN_IDLE_CLOSE_MS == 30000L, "default idle close is 30s")
+
+  // Open all 4 slots and verify hot window + after_search refresh + full 4-slot eviction.
+  debug_assert(rc.acquire(db_path).is_ok(), "open main")
+  debug_assert(rc.acquire_sidecar(dir).is_some(), "open entries sidecar")
+  debug_assert(rc.acquire_jobs_sidecar(dir).is_some(), "open jobs sidecar")
+  debug_assert(rc.acquire_history_sidecar(dir).is_some(), "open history sidecar")
+  debug_assert(rc.is_open() && rc.has_open_handles() && rc.last_used_ms == 1000L, "all 4 open at 1000ms")
+
+  // Long search completing at 20000ms refreshes timestamp via after_search(true).
+  set_now(20000L)
+  rc.after_search(true)
+  debug_assert(rc.last_used_ms == 20000L, "after_search refreshes last_used_ms")
+  debug_assert(!rc.close_if_idle(now_ms=Some(49999L)), "stays open at 49999ms after refresh")
+  debug_assert(rc.is_open() && rc.sidecar_db.is_some() && rc.jobs_sidecar_db.is_some() && rc.history_sidecar_reader.is_some(), "all 4 remain open")
+  debug_assert(rc.close_if_idle(now_ms=Some(50000L)), "closes all 4 at 50000ms")
+  debug_assert(!rc.is_open() && !rc.has_open_handles() && rc.last_used_ms == 0L, "all flags cleared")
+  debug_assert(rc.sidecar_db.is_none() && rc.jobs_sidecar_db.is_none() && rc.history_sidecar_reader.is_none(), "all 3 sidecars cleared")
+
+  // Sidecar-only open: is_open() stays false, has_open_handles() is true, close_if_idle() closes it.
+  set_now(60000L)
+  debug_assert(rc.acquire_sidecar(dir).is_some(), "open entries sidecar only")
+  debug_assert(!rc.is_open() && rc.has_open_handles(), "entries sidecar alone reports has_open_handles")
+  debug_assert(!rc.close_if_idle(now_ms=Some(89999L)), "entries sidecar stays open before 30s")
+  set_now(70000L)
+  debug_assert(rc.acquire_sidecar(dir).is_some(), "reuse entries sidecar refreshes timestamp")
+  debug_assert(!rc.close_if_idle(now_ms=Some(99999L)), "reused entries sidecar stays open")
+  debug_assert(rc.close_if_idle(now_ms=Some(100000L)) && !rc.has_open_handles() && rc.last_used_ms == 0L, "entries sidecar closes at 30s")
+
+  set_now(110000L)
+  debug_assert(rc.acquire_jobs_sidecar(dir).is_some(), "open jobs sidecar only")
+  debug_assert(!rc.is_open() && rc.has_open_handles(), "jobs sidecar alone reports has_open_handles")
+  set_now(115000L)
+  debug_assert(rc.acquire_jobs_sidecar(dir).is_some(), "reuse jobs sidecar refreshes timestamp")
+  debug_assert(!rc.close_if_idle(now_ms=Some(144999L)), "jobs sidecar stays open before 30s")
+  debug_assert(rc.close_if_idle(now_ms=Some(145000L)) && !rc.has_open_handles(), "jobs sidecar closes at 30s")
+
+  set_now(150000L)
+  let hr = match rc.acquire_history_sidecar(dir) { Some(r) => r; None => panic("open history sidecar only") }
+  debug_assert(!rc.is_open() && rc.has_open_handles(), "history sidecar alone reports has_open_handles")
+  set_now(155000L)
+  debug_assert(rc.acquire_history_sidecar(dir).is_some(), "reuse history sidecar refreshes timestamp")
+  debug_assert(!rc.close_if_idle(now_ms=Some(184999L)), "history sidecar stays open before 30s")
+  debug_assert(rc.close_if_idle(now_ms=Some(185000L)) && !rc.has_open_handles(), "history sidecar closes at 30s")
+  debug_assert(hr.is_closed(), "history reader closed")
+
+  // Reopen cleanly after idle eviction; external close of sole history reader reports not open.
+  set_now(200000L)
+  debug_assert(rc.acquire(db_path).is_ok() && rc.is_open() && rc.last_used_ms == 200000L, "reopen after eviction")
+  rc.close()
+  let hr2 = match rc.acquire_history_sidecar(dir) { Some(r) => r; None => panic("reopen history sidecar") }
+  hr2.close()
+  debug_assert(!rc.has_open_handles() && !rc.close_if_idle(now_ms=Some(300000L)), "externally closed history reader is not open")
+  rc.close()
+
+  // Zero timestamp guard: last_used_ms == 0 never expires even if handle is open.
+  let zero_rc = SearchReadConn::new(now_ms=fn() -> Int64 { 0L })
+  debug_assert(zero_rc.acquire(db_path).is_ok(), "acquire with zero clock")
+  debug_assert(zero_rc.last_used_ms == 0L && !zero_rc.close_if_idle(now_ms=Some(100000L)), "zero last_used_ms never expires")
+  zero_rc.close()
+  host_native::release_shell()
   let _ = remove_tree_under_root(root, dir)
 }
 

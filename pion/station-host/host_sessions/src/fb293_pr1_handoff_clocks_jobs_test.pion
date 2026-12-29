@@ -264,7 +264,7 @@ test "fb293 pr1: async native handoff failure settles with single waiter, honest
   let eng = r2_test_engine(dir, owner.events)
   let outcome = NativeChatHandoffOutcome::{
     token: 42L, key: "chat:worked", ws: "ws-1", home_ws: "ws-1", reason: "rate_limit",
-    ok: false, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: false, to: "maple", to_name: "Maple",
     thread_a: tid, thread_b: 0L, target_link: "", handoff_id: "h-1",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "peer unreachable", failure_reason: "target_unreachable",
@@ -707,12 +707,13 @@ test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains
   let out_rec = handoff_out_path(dir, "s-ret-fail")
   let _ = handoff_write_json(out_rec, base_codec::json_obj([
     ("session", base_codec::json_str("s-ret-fail")),
+    ("handoffId", base_codec::json_str("h-rf")),
     ("state", base_codec::json_str("activating")),
     ("workspace", base_codec::json_str("ws1")),
   ]))
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-ret-fail"]), ImmArray::from_array([]), 0)
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-ret-fail"]), ImmArray::from_array([]), 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-ret-fail", "h-rf")]), ImmArray::from_array([]), 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-ret-fail", "h-rf")]), ImmArray::from_array([]), 0)
   })
   debug_assert(handoff_read_json(out_rec).is_some(), "out-*.json must remain while retire keeps failing")
   debug_assert(owner.failover.handoff_in_flight.get("s-ret-fail") == Some(61L), "handoff_in_flight must remain across repeated retire failures")
@@ -721,7 +722,7 @@ test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains
   debug_assert(db.run("CREATE TABLE thread_sessions(thread INTEGER, session TEXT, left_at INTEGER)", []).is_ok(), "recreate thread_sessions")
   owner.failover.handoff_recover_next_mono = 9_999_999L
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-ret-fail"]), ImmArray::from_array([]), 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-ret-fail", "h-rf")]), ImmArray::from_array([]), 0)
   })
   debug_assert(handoff_read_json(out_rec).is_none(), "out-*.json must be unlinked once actor retire succeeds")
   debug_assert(!owner.failover.handoff_in_flight.contains("s-ret-fail"), "handoff_in_flight must clear once retire succeeds")
@@ -741,12 +742,13 @@ test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains
   let out_null_ws = handoff_out_path(dir, "s-null-ws")
   let _ = handoff_write_json(out_null_ws, base_codec::json_obj([
     ("session", base_codec::json_str("s-null-ws")),
+    ("handoffId", base_codec::json_str("h-nw")),
     ("state", base_codec::json_str("activating")),
   ]))
   owner.failover.handoff_in_flight.set("s-null-ws", 62L)
   owner.failover.handoff_recover_next_mono = 0L
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-null-ws"]), ImmArray::from_array([]), 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-null-ws", "h-nw")]), ImmArray::from_array([]), 0)
   })
   debug_assert(owner.failover.handoff_in_flight.get("s-null-ws") == Some(62L), "missing ws everywhere must fail-closed and retain handoff_in_flight")
   debug_assert(handoff_read_json(out_null_ws).is_some(), "missing ws everywhere must keep out-*.json")
@@ -754,11 +756,12 @@ test "fb293 pr1: v4 review regressions (AdoptSchedule guard, retire fail retains
   // Now provide workspace in out-*.json -> actor retires using out-*.json workspace, unlinks out-*.json, and clears handoff_in_flight
   let _ = handoff_write_json(out_null_ws, base_codec::json_obj([
     ("session", base_codec::json_str("s-null-ws")),
+    ("handoffId", base_codec::json_str("h-nw")),
     ("state", base_codec::json_str("activating")),
     ("workspace", base_codec::json_str("ws-out")),
   ]))
   scope(w, fn(s : Scope) -> Unit {
-    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array(["s-null-ws"]), ImmArray::from_array([]), 0)
+    handle_cross_station_handoff_recovered(w, s, eng, db, owner, ImmArray::from_array([("s-null-ws", "h-nw")]), ImmArray::from_array([]), 0)
   })
   let ws_after = match db.first("SELECT ws FROM sessions WHERE key='s-null-ws'", []) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
   debug_assert(ws_after == "handed:ws-out", "must retire using out-*.json workspace, got: " + ws_after)

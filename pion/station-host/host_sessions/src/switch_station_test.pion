@@ -411,7 +411,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
   // 1. Stale prepared response with mismatched token MUST NOT release r1's newer active slot or in-flight guards.
   let stale = NativeChatHandoffOutcome::{
     token: 999999L, key: "chat:r1", ws: "ws-1", home_ws: "ws-1", reason: "manual",
-    ok: false, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: false, to: "maple", to_name: "Maple",
     thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "h-stale",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "stale", failure_reason: "", turn: "", error_msg: "",
@@ -449,7 +449,7 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
   owner.failover.handoff_pool = None
   let committed_r2 = NativeChatHandoffOutcome::{
     token: tok_r2, key: "chat:r2", ws: "ws-1", home_ws: "ws-1", reason: "manual",
-    ok: true, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: true, to: "maple", to_name: "Maple",
     thread_a: 1L, thread_b: 2L, target_link: "", handoff_id: "h-r2",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "", failure_reason: "", turn: "", error_msg: "",
@@ -638,7 +638,7 @@ test "switch_station: post-acceptance async batch drain retries on pool-full and
   owner.failover.handoff_pool = Some(full_pool)
   let fail_pr1 = NativeChatHandoffOutcome::{
     token: tok_pr1, key: "chat:pr1", ws: "ws-1", home_ws: "ws-1", reason: "manual",
-    ok: false, retain_in_flight: false, to: "maple", to_name: "Maple",
+    ok: false, to: "maple", to_name: "Maple",
     thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "h-pr1",
     exported_max_n: 0L, exported_max_letter_n: 0L, choice: None, deferred: false,
     resolved_runtime: "", error: "target unreachable", failure_reason: "", turn: "", error_msg: "",

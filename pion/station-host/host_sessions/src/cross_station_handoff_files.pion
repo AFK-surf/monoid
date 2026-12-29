@@ -240,10 +240,10 @@ fn handoff_own_file_part(data : String, home_ws : String, ws : String, request :
   }
 }
 
-/// Collects deduplicated candidate source stations from `<data>/handoffs/in-<hash>.json`:
+/// Collects deduplicated candidate source stations from what brought session `key` here (`handoff_came_by`):
 /// `chain` newest-to-oldest, then `origin.station`, then `workspaceAnchor.station`, excluding `here`.
-fn handoff_file_source_candidates(data : String, key : String, here : String) -> Option[(String, Array[String])] {
-  let meta = handoff_read_json(handoff_in_path(data, key))?
+fn handoff_file_source_candidates(db : sql_db::Db, data : String, key : String, here : String) -> Option[(String, Array[String])] {
+  let meta = handoff_came_by(db, data, key).unwrap_or(None)?
   if field(meta, "state") != "active" { return None }
   let ws = field(meta, "workspace")
   if ws == "" { return None }

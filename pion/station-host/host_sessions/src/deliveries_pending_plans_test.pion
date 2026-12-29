@@ -137,6 +137,8 @@ test "retention, pending counts and handoff seek only pending input before and a
     (HANDOFF_LETTER_PAGE, page),
     (HANDOFF_PENDING_MESSAGES, [key, thread]),
     (HANDOFF_PENDING_LETTERS, [key, thread]),
+    (HANDOFF_SETTLED, [key, thread, base_codec::json_str("[1]")]),
+    (HANDOFF_SETTLED_LETTERS, [key, thread, base_codec::json_str("[1]")]),
     (HANDOFF_HAS_MESSAGE, [key]),
     (HANDOFF_HAS_LETTER, [key]),
     (HANDOFF_CHAT_MARK_MESSAGES, [base_codec::json_int(5), key]),
@@ -162,6 +164,14 @@ test "retention, pending counts and handoff seek only pending input before and a
       let rows = match station_store::chat_page(db, "deliveries", key) { Ok(r) => r; Err(e) => panic(e.message) }
       debug_assert(rows.length() == 1, "one pending message")
     }))
+    // (what waits no more where its chat went: by its numbers)
+    for sql in [HANDOFF_LET_GO, HANDOFF_LET_GO_LETTERS] {
+      let steps : Array[String] = []
+      match db.all("EXPLAIN QUERY PLAN " + sql, [key, thread, base_codec::json_str("[1]"), base_codec::json_int(5)]) { Ok(rows) => { for r in rows { steps.push(text_column(r, "detail")) } }; Err(e) => panic(e.message) }
+      let plan = steps.join(" | ")
+      for step in steps { debug_assert(!step.starts_with("SCAN ") || step.starts_with("SCAN json_each "), "walks a table: " + plan) }
+      debug_assert(plan.contains("(thread=? AND n=? AND session=?)"), "sought by its numbers: " + plan)
+    }
   }
   db.close()
   clone_rm_rf(dir)

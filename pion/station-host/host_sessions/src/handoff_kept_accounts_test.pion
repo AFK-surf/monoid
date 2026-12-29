@@ -132,6 +132,7 @@ test "handoff_kept_accounts: a way back called off leaves the pin and the list a
       let left = hk_kept(a)
       let out = lr_stage(w, b, a, 20000L)
       if past {
+        hn_from_before(a)
         let path = handoff_in_path(a.dir, LR_KEY)
         let meta = match handoff_read_json(path) { Some(m) => m; None => panic("no record") }
         let prev = prop(meta, "prevSession")

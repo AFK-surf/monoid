@@ -587,3 +587,41 @@ test "self-memory action: a sample that did something has one line, one that did
   let failed = line(host_upkeep::SelfMemVerdict::{ ..none, handover: Some("asked"), front: Some("asked") }, true, 0L)
   debug_assert(failed.contains("\"action\":\"restart_front_failed,handover_failed\"") && failed.contains("\"totalAssumed\":true"), failed)
 }
+
+test "trim_exporter_idle asks every open SQLite connection to release clean pages" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/trim-all-pages-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  let path = dir + "/s.db"
+  let writer = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  debug_assert(
+    writer.exec("PRAGMA journal_mode = WAL; CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) INSERT INTO t SELECT i, printf('%04000d', i) FROM n").is_ok(),
+    "seed db",
+  )
+  let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
+  let query = "SELECT sum(length(body)) AS n FROM t"
+  let brought = fn(d : sql_db::Db) -> Int64 {
+    let raw = sqlite_ffi::Db::{ handle: d.handle_id() }
+    let before = raw.cache_misses()
+    match d.first(query, []) { Ok(Some(_)) => (); _ => panic("query failed") }
+    raw.cache_misses() - before
+  }
+  let _ = brought(writer)
+  let _ = brought(reader)
+  debug_assert(brought(writer) == 0L && brought(reader) == 0L, "warm caches stay resident")
+
+  sql_db::release_all_memory()
+  debug_assert(brought(writer) >= 200L && brought(reader) >= 200L, "package release_all_memory drops clean pages on all connections without a Db receiver")
+  debug_assert(brought(writer) == 0L && brought(reader) == 0L, "drops once per release_all_memory call")
+
+  let disabled = ExporterHandle::new(false)
+  let (released, progs) = trim_exporter_idle(w, disabled)
+  debug_assert(released == 0L && progs.length() == 0, "disabled exporter returns 0")
+  debug_assert(brought(writer) >= 200L && brought(reader) >= 200L, "trim_exporter_idle drops clean SQLite pages on all connections")
+  debug_assert(brought(writer) == 0L && brought(reader) == 0L, "drops once per trim_exporter_idle call")
+
+  reader.close()
+  writer.close()
+  for end in ["", "-wal", "-shm"] { let _ = station_sys::unlink(path + end) }
+  let _ = station_sys::rmdir(dir)
+}

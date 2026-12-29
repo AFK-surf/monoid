@@ -21,7 +21,7 @@ test "move back: a chat goes back without its files only to the station it came 
   let req = fn(id : String) -> base_codec::Json {
     base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(id)), ("session", base_codec::json_str(LR_KEY))])
   }
-  let staged = match handoff_read_json(handoff_in_path(b.dir, LR_KEY)) { Some(m) => field(m, "handoffId"); None => panic("no in-record") }
+  let staged = match handoff_staged_chat(b.db, LR_KEY) { Ok(Some(m)) => field(m, "handoffId"); _ => panic("not staged") }
   debug_assert(handoff_handle_abort(b.db, b.owner, b.dir, "station-a", "ws-1", req(staged)).is_ok(), "called off")
   lr_move(w, a, b, 10000L)
   debug_assert(came_light(b.dir, LR_KEY, "station-a"), "came light from A")

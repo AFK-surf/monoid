@@ -637,12 +637,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       remote_meta_bind_runtime(data,waits,plane)
       grants.start(w,s,runs,spawner=Some((sessions_spawner,slot_grants)))
       decisions.start(w,s,runs,spawner=Some((sessions_spawner,slot_decisions)))
-      handoff_load_prepared_on_start(data, owner)
-      handoff_load_outgoing_on_start(data, owner)
-      let cloud_here_start = field(remoting.cloud_state(), "station")
-      if cloud_here_start != "" {
-        maybe_submit_handoff_recover(data, cloud_here_start, owner, owner.mono_ms())
-      }
+      handoff_load_prepared_on_start(db, data, owner)
+      maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), owner.mono_ms())
       comma_rpc_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_comma_rpc)))
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
@@ -1037,11 +1033,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(SUB_PROFILES_HANDOFF)
         // timer: backoff retry for pending cross-station handoff recovery
         if owner.failover.handoff_recover_next_mono > 0L && now_mono >= owner.failover.handoff_recover_next_mono {
-          let cloud_here_tick = field(remoting.cloud_state(), "station")
-          if cloud_here_tick != "" { maybe_submit_handoff_recover(data, cloud_here_tick, owner, now_mono) }
+          maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), now_mono)
         }
         // timer: deadline/backoff sweep for expired prepared handoffs
-        if owner.failover.handoff_prepared.length() > 0 && owner.failover.handoff_sweep_next_mono > 0L && now_mono >= owner.failover.handoff_sweep_next_mono {
+        if owner.failover.handoff_sweep_next_mono > 0L && now_mono >= owner.failover.handoff_sweep_next_mono {
           owner.failover.handoff_sweep_next_mono = 0L
           let _ = handoff_sweep_stale_files(db, owner, data, now_tick)
         }
@@ -1648,7 +1643,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let cloud_here_rc = field(remoting.cloud_state(), "station")
                 if cloud_here_rc != "" {
                   owner.failover.handoff_here = cloud_here_rc
-                  maybe_submit_handoff_recover(data, cloud_here_rc, owner, owner.mono_ms())
+                  maybe_submit_handoff_recover(db, owner, cloud_here_rc, owner.mono_ms())
                 }
                 if owner.failover.handoff_prepared.length() > 0 {
                   owner.failover.handoff_sweep_backoff_ms = 0L
@@ -1824,7 +1819,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let _ = reply_ch.send(handoff_local_route_cas_db(db, here, cid, ch, tts, station, expected))
               }
               Some(CrossStationHandoffRecovered(completed, aborted, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, remoting=Some(remoting), passwords=passwords, devices=devices)
-              Some(HandoffPreparedVerified(session_key, all_on_here, none_on_here)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, all_on_here, none_on_here, remoting=Some(remoting))
+              Some(HandoffPreparedVerified(session_key, handoff_id, all_on_here, none_on_here, answer)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, handoff_id, all_on_here, none_on_here, answer=answer, remoting=Some(remoting))
               Some(HandoffActivateDone(sk, ok)) => {
                 let _ = owner.failover.handoff_active_jobs.remove(sk)
                 if !ok { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }

@@ -88,7 +88,7 @@ fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : S
       let skey = text_column(room,"key")
       // (the two places `session_uploads_dir` gives)
       if nodepath::basename("/",up) != "uploads" && !("/"+up).ends_with("/session-uploads/"+session_upload_tag(skey)) { continue }
-      if let Some((from_ws,stations)) = handoff_file_source_candidates(data,skey,field(cloud,"station")) {
+      if let Some((from_ws,stations)) = handoff_file_source_candidates(db,data,skey,field(cloud,"station")) {
         if from_ws != ws { continue }
         for st in stations { at.push(base_codec::json_obj([("session",base_codec::json_str(skey)),("station",base_codec::json_str(st))])) }
       }

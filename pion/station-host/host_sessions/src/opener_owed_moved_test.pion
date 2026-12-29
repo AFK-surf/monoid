@@ -36,6 +36,7 @@ test "opener_owed: a leader handed to another station hears there what it had ye
     debug_assert(d.db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] { handoff_chat_put_opened(t, "p", row, "st-b", "st-d", "") }).is_ok() && d.owes() == "", "staged")
     b.owner.failover.handoff_in_flight.set("p", 99L)
     if when == "staged" { end() }
+    hrc_record(b.data, "p", "move-p")
     debug_assert(handoff_chat_commit_source_db(b.db, b.data, "move-p", "p", "st-d", 2L, 2L, 0L, 3000L).is_ok(), "committed")
     if when == "committed" { end() }
     // Looked through while it is neither here nor there: nothing told, nothing let go of.
@@ -66,6 +67,7 @@ test "opener_owed: a chat here whose leader is on its way elsewhere keeps what i
   b.chat("p")
   b.opened("st-a", "c", "", "p")
   jno_must_run(a.db, "UPDATE sessions SET running=0 WHERE key='p'", [])
+  hrc_record(a.data, "p", "move-p")
   debug_assert(handoff_chat_commit_source_db(a.db, a.data, "move-p", "p", "st-b", 2L, 2L, 0L, 3000L).is_ok(), "committed")
   a.ends("c", "t1")
   debug_assert(a.heard("p").length() == 0 && a.owes() == "c:t1:all_done", "kept: " + a.owes())

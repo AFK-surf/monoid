@@ -222,8 +222,8 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   // P1-3: unified `handoff_recover_outgoing_core` rolls back partial `om_1` (on B) BEFORE sending `HANDOFF_ABORT`!
   let mut rb_om1 = false
   let mut ab_after_rb = false
-  let (c_p, a_p, r_p) = handoff_recover_outgoing_core(
-    dir, "station-a", ImmArray::from_array([]),
+  let partial = csh_recover(
+    db, owner,
     fn(_ws : String, _c : String, _ch : String, ts : String) -> Result[String, String] {
       if ts == "om_1" { Ok("station-b") } else { Ok("station-a") }
     },
@@ -236,7 +236,8 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     },
   )
-  debug_assert(c_p.length() == 0 && a_p.length() == 1 && r_p == 0 && rb_om1 && ab_after_rb, "P1-3: partial recovery must rollback om_1 before abort")
+  debug_assert(csh_found(partial).starts_with("aborted s-rb-fail ") && rb_om1 && ab_after_rb, "P1-3: partial recovery must rollback om_1 before abort: " + csh_found(partial))
+  let _ = station_sys::unlink(handoff_out_path(dir, "s-rb-fail"))
 
   // P1-6: enforced `SchedPolicy` (`WIRE_PLACE_POLICY`) routes `connect-edge` to edge-labeled `station-c` over less-busy core `station-b`!
   let enforced_pol = match sched_kept(WIRE_PLACE_POLICY.replace("chat_placement","session_handoff")).enforced() { Some(p) => base_codec::json_stringify(p); None => panic("policy") }
@@ -314,7 +315,7 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   // then origin's `activate` STILL delivers `triggeringMessages` (and a second origin `activate` is strict no-op)!
   let req_v1 = with_key(spoof_req, "handoffId", base_codec::json_str("ho-v1"))
   let sv1 = field(match handoff_handle_prepare(None, db, owner, dir, cloud_b, "station-b", "B", "station-a", "ws-1", req_v1, now) { Ok(v) => v; Err(e) => panic(e) }, "session")
-  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv1, true, false) })
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv1, "ho-v1", true, false) })
   debug_assert(!owner.failover.handoff_prepared.contains(sv1), "P1-2: verified all_on_here must activate prepared session")
   let delayed_act = base_codec::json_obj([
     ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("ho-v1")), ("session", base_codec::json_str(sv1)),
@@ -333,13 +334,19 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   let sv2 = field(match handoff_handle_prepare(None, db, owner, dir, cloud_b, "station-b", "B", "station-a", "ws-1", req_v2, 1L) { Ok(v) => v; Err(e) => panic(e) }, "session")
   let mono_before = owner.mono_ms()
   owner.failover.handoff_sweep_next_mono = 0L
-  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, false, false) })
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, "ho-v2", false, false) })
   debug_assert(owner.failover.handoff_prepared.contains(sv2), "P2-A: partial-owner expired S_B must NOT be deleted")
   debug_assert(owner.failover.handoff_sweep_next_mono > mono_before, "R4: inconclusive verify must arm backoff sweep deadline")
-  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, false, true) })
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, "ho-v2", false, true) })
+  debug_assert(owner.failover.handoff_prepared.contains(sv2), "no thread here yet: it is kept for its time")
+  owner.failover.handoff_prepared.set(sv2, owner.mono_ms())
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, "ho-v2", false, true) })
+  debug_assert(owner.failover.handoff_prepared.contains(sv2) && owner.failover.handoff_sweep_next_mono > 0L, "a switch of its thread may be on its way still: it is kept, and looked at again")
+  owner.failover.handoff_prepared.set(sv2, owner.mono_ms() - HANDOFF_SWITCHED_MS)
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, "ho-v2", false, true) })
   debug_assert(!owner.failover.handoff_prepared.contains(sv2) && handoff_read_json(handoff_in_path(dir, sv2)).is_none(), "P2-A: verified none_on_here expired orphan must be cleaned")
 
-  // P0-A: recovery skips sessions in `skip_sessions` (active Start/Activate job) with ZERO RPCs and preserves out-*.json!
+  // P0-A: recovery skips sessions with an active Start/Activate job with ZERO RPCs and preserves out-*.json!
   let live_out = handoff_out_path(dir, "s-live")
   let _ = handoff_write_json(live_out, base_codec::json_obj([
     ("handoffId", base_codec::json_str("ho-live")), ("session", base_codec::json_str("s-live")), ("workspace", base_codec::json_str("ws-1")),
@@ -348,13 +355,14 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
     ("threads", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_live"))])])),
   ]))
   let mut live_rpc_called = false
-  let (c_skip, a_skip, r_skip) = handoff_recover_outgoing_core(
-    dir, "station-a", ImmArray::from_array(["s-live"]),
+  owner.failover.handoff_active_jobs.set("s-live", true)
+  let skipped = csh_recover(
+    db, owner,
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { live_rpc_called = true; Ok("station-a") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { live_rpc_called = true; Ok(()) },
     fn(_ws : String, _to : String, _req : base_codec::Json) -> Result[base_codec::Json, String] { live_rpc_called = true; Ok(base_codec::json_obj([])) },
   )
-  debug_assert(!live_rpc_called && c_skip.length() == 0 && a_skip.length() == 0 && r_skip == 0 && handoff_read_json(live_out).is_some(), "P0-A: active Start/Activate session must be untouched by recovery")
+  debug_assert(!live_rpc_called && csh_found(skipped) == "" && handoff_read_json(live_out).is_some(), "P0-A: active Start/Activate session must be untouched by recovery")
   let _ = station_sys::unlink(live_out)
 
   // P2-C: `state == "activating"` past commit point retries `activate` and NEVER rolls back to already-left S_A!
@@ -368,8 +376,8 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   ]))
   let mut act_rb_called = false
   let mut act_retry_called = false
-  let (c_ac, a_ac, r_ac) = handoff_recover_outgoing_core(
-    dir, "station-a", ImmArray::from_array([]),
+  let past = csh_recover(
+    db, owner,
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-c") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { act_rb_called = true; Ok(()) },
     fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -377,11 +385,14 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     },
   )
-  debug_assert(!act_rb_called && act_retry_called && c_ac.length() == 1 && a_ac.length() == 0 && r_ac == 0, "P2-C: activating state must only retry activate and never roll back")
+  debug_assert(!act_rb_called && act_retry_called && csh_found(past) == "completed s-act-commit ho-act-c", "P2-C: activating state must only retry activate and never roll back")
 
-  // P2-8: stale id-*.json (>24h) cleaned by `handoff_sweep_stale_files`!
+  // P2-8: stale id-*.json (>24h) cleaned by `handoff_sweep_stale_files`, but not on the word of the clock alone!
   let old_id_path = handoff_id_path(dir, "ho-ancient")
   let _ = handoff_write_json(old_id_path, base_codec::json_obj([("handoffId", base_codec::json_str("ho-ancient")), ("session", base_codec::json_str("gone")), ("createdAt", sql_db::int64_to_json(1000L))]))
+  let _ = handoff_sweep_stale_files(db, owner, dir, 1000L + HANDOFF_ID_STALE_MS + 1L)
+  debug_assert(handoff_read_json(old_id_path).is_some(), "seen here for the first time: this station's clock may have been set on since")
+  owner.failover.handoff_names_seen.set(old_id_path.slice(handoff_dir(dir).length() + 1, old_id_path.length()), owner.mono_ms() - HANDOFF_OWED_MS)
   let _ = handoff_sweep_stale_files(db, owner, dir, 1000L + HANDOFF_ID_STALE_MS + 1L)
   debug_assert(handoff_read_json(old_id_path).is_none(), "P2-8: stale id-*.json >24h must be swept")
 

@@ -3,6 +3,7 @@ import "host_connects"
 import "host_http"
 import "host_runtime"
 import "host_sessions"
+import "host_shim"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
@@ -154,6 +155,8 @@ fn AdminPool::run_worker(
   stop : host_runtime::CancelToken,
   lazy_exit : Bool,
   idle_exit_ms : Int64,
+  search_now_ms~ : () -> Int64 = host_shim::now_ms,
+  search_idle_ms~ : Int64 = host_upkeep::SEARCH_READ_CONN_IDLE_CLOSE_MS,
 ) -> Unit {
   let queue = self.queue
   let held = self.held
@@ -172,7 +175,7 @@ fn AdminPool::run_worker(
   let make_owner = fn() -> host_upkeep::SessionMaintenance {
     host_sessions::session_maintenance_for_box(w, data, sessions)
   }
-  let read_conn = host_upkeep::SearchReadConn::new()
+  let read_conn = host_upkeep::SearchReadConn::new(now_ms=search_now_ms)
   let mut trimmed_idle = true
   while true {
     let next = if lazy_exit {
@@ -217,6 +220,7 @@ fn AdminPool::run_worker(
         } else {
           run_admin_task(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, make_owner, read_conn, task)
         }
+        let _ = read_conn.close_if_idle(idle_ms=search_idle_ms)
         lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
         let _ = held.fetch_add(-1)
         host_runtime::trim_thread_if_due()

@@ -66,9 +66,9 @@ fn hsa_not_kept(dir : String) -> Unit {
   hsa_check(station_sys::write_file_atomic(dir + "/replica/handover/in/h-1.json", meta.to_bytes()), "the hand-over's record")
 }
 
-fn hsa_rows(w : World, ins : HandIns, id : String = "h-1") -> Unit {
-  hsa_ask(w, ins, "handover.rows", id=id, more=",\"page\":\"p1\",\"table\":\"sessions\",\"rows\":[{\"key\":\"chat:c1\",\"connect\":\"chat\",\"scope\":\"chat:c1\",\"runtime\":\"claude\",\"profile\":\"cc\",\"workspace\":\"/a/sessions/chat/c1/workspace\",\"token\":\"t\",\"created_at\":1,\"last_active_at\":2,\"ws\":\"w1\"}]")
-}
+let HSA_PAGE : String = ",\"page\":\"p1\",\"table\":\"sessions\",\"rows\":[{\"key\":\"chat:c1\",\"connect\":\"chat\",\"scope\":\"chat:c1\",\"runtime\":\"claude\",\"profile\":\"cc\",\"workspace\":\"/a/sessions/chat/c1/workspace\",\"token\":\"t\",\"created_at\":1,\"last_active_at\":2,\"ws\":\"w1\"}]"
+
+fn hsa_rows(w : World, ins : HandIns, id : String = "h-1") -> Unit { hsa_ask(w, ins, "handover.rows", id=id, more=HSA_PAGE) }
 
 // The chat come from st-a and shown here, its step not kept.
 fn hsa_shown(w : World, dir : String, ins : HandIns) -> Unit {

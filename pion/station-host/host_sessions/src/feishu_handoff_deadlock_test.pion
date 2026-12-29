@@ -574,7 +574,7 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
   owner.failover.handoff_in_flight.set("chat:wt-native", 101L)
   let wtn_outcome = NativeChatHandoffOutcome::{
     token: 101L, key: "chat:wt-native", ws: "ws-1", home_ws: "ws-1", reason: "pre_turn_exhausted",
-    ok: false, retain_in_flight: false, to: "", to_name: "", thread_a: 303L, thread_b: 0L,
+    ok: false, to: "", to_name: "", thread_a: 303L, thread_b: 0L,
     target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L,
     choice: None, deferred: false, resolved_runtime: "", error: "no eligible peer station available for handoff", failure_reason: "",
     turn: "turn-wtn", error_msg: "unknown session profile", fail_kind: TurnFailKind::Other,

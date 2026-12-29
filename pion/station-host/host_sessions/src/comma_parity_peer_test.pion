@@ -119,6 +119,11 @@ test "comma-router-once: idempotent key, closeCard silent close, reply-action de
   // Different workspace refused.
   let wrong_ws = comma_router_say_in_db(db, root, "other-ws", 1L, "cm", "st1/cm", "nope", "cm:k_ws", "Router", false, None, "", 1002L)
   debug_assert(wrong_ws.is_err(), "other workspace refused")
+  // So is one whose chat is on its way to another station.
+  debug_assert(db.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('a','st2',NULL,1,9,1)", []) is Ok(1), "gone")
+  let moving = comma_router_say_in_db(db, root, "home", 1L, "cm", "st1/cm", "nope", "cm:k_moving", "Router", false, None, "", 1002L)
+  debug_assert(match moving { Err(e) => e.contains("retry the write"); Ok(_) => false }, "a chat on its way refused")
+  debug_assert(db.run("DELETE FROM handed_over", []) is Ok(1), "here again")
 
   // 2. Options card with close-action & reply-action + expectedCardSeq CAS.
   let card = "{\"type\":\"options\",\"assignee\":\"ann@x\",\"options\":[{\"label\":\"Proceed\",\"action\":\"reply\"},{\"label\":\"Skip deploy\",\"action\":\"close\"}]}"

@@ -184,6 +184,7 @@ fn verify_thread_all_members_in_ws(
     if member_ws != eff_ws { return Err(reject("no such chat of the workspace")) }
     let left_is_null = match sql_db::row_val(r, "left_at") { Null => true; _ => false }
     if left_is_null && text_column(r, "archived_by") != "manual" {
+      if !takes_here(t, text_column(r, "session"))? { return Err(reject("the chat is moving to another station; retry the write")) }
       targets.push(text_column(r, "session"))
     }
   }

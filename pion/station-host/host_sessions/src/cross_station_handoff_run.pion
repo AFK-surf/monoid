@@ -20,6 +20,7 @@ fn run_handoff_pool_job(w : World, job : HandoffPoolJob, sched_cache : host_plug
     Activate(j) => run_handoff_activate_job(j)
     StartChat(j) => run_native_chat_handoff_job(w, j, sched_cache)
     ActivateChat(j) => run_native_chat_activate_job(j)
+    AbortChat(j) => j.run()
     Recover(j) => run_handoff_recover_job(j)
     VerifyPrepared(j) => run_handoff_verify_prepared_job(j)
     VerifyPreparedChat(j) => run_handoff_verify_prepared_chat_job(j)
@@ -730,156 +731,6 @@ fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
   if job.box.send(Request::HandoffActivateDone(job.source_session, ok)) { wake() }
 }
 
-/// Arms exponential backoff (`2s -> 4s -> ... -> 60s`) for pending `<data>/handoffs/out-*.json` recovery.
-fn handoff_schedule_recover_backoff(owner : TurnOwner, now_mono : Int64) -> Unit {
-  let next_ms = if owner.failover.handoff_recover_backoff_ms <= 0L {
-    HANDOFF_RECOVER_BASE_MS
-  } else {
-    let doubled = owner.failover.handoff_recover_backoff_ms * 2L
-    if doubled > HANDOFF_RECOVER_MAX_MS { HANDOFF_RECOVER_MAX_MS } else { doubled }
-  }
-  owner.failover.handoff_recover_backoff_ms = next_ms
-  owner.failover.handoff_recover_next_mono = now_mono + next_ms
-  owner.failover.handoff_recover_gen = owner.failover.handoff_recover_gen + 1L
-}
-
-/// Submits a single-flight off-actor `HandoffRecoverJob` when `<data>/handoffs/out-*.json` exists.
-fn maybe_submit_handoff_recover(data : String, here : String, owner : TurnOwner, now_mono : Int64) -> Unit {
-  if owner.failover.handoff_recover_running || here == "" { return }
-  if !handoff_has_outgoing_records(data) {
-    owner.failover.handoff_recover_next_mono = 0L
-    owner.failover.handoff_recover_backoff_ms = 0L
-    return
-  }
-  match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
-    (Some(pool), Some(plane)) => {
-      let skip_arr : Array[String] = []
-      for sk in owner.failover.handoff_active_jobs.keys() { skip_arr.push(sk) }
-      owner.failover.handoff_recover_running = true
-      owner.failover.handoff_recover_next_mono = 0L
-      owner.failover.handoff_recover_started_gen = owner.failover.handoff_recover_gen
-      if !pool.submit(Job::HandoffWork(HandoffPoolJob::Recover(HandoffRecoverJob::{
-        data, here, skip_sessions: ImmArray::from_array(skip_arr), stop: owner.stop, plane, box: owner.box,
-      }))) {
-        owner.failover.handoff_recover_running = false
-        handoff_schedule_recover_backoff(owner, now_mono)
-      }
-    }
-    _ => handoff_schedule_recover_backoff(owner, now_mono)
-  }
-}
-
-/// Sessions-actor handler for `Request::CrossStationHandoffRecovered`.
-fn handle_cross_station_handoff_recovered(
-  w : World,
-  s : Scope,
-  engine : SessionEngine,
-  db : sql_db::Db,
-  owner : TurnOwner,
-  completed : ImmArray[String],
-  aborted : ImmArray[String],
-  remaining : Int,
-  remoting~ : Option[Remoting] = None,
-  passwords~ : Option[host_passwords::PasswordsService] = None,
-  devices~ : Option[host_devices::DevicesService] = None,
-) -> Unit {
-  owner.failover.handoff_recover_running = false
-  let now_ms = owner.wall_ms(w)
-  let home_ws = failover_home_ws(Some(w), owner.data).unwrap_or("")
-  let mut any_finalize_failed = false
-  for sk in completed {
-    if owner.failover.handoff_active_jobs.contains(sk) { continue }
-    let mut gone = true
-    let mut finalize_failed = false
-    match handoff_session_is_native_chat(db, sk) {
-      Ok(true) => {
-        match handoff_finalize_recovered_chat_in_actor(db, owner, remoting, home_ws, sk, now_ms) {
-          Ok(g) => {
-            gone = g
-            let _ = station_sys::unlink(handoff_out_path(owner.data, sk))
-          }
-          Err(e) => {
-            finalize_failed = true
-            any_finalize_failed = true
-            handoff_emit_warn(now_ms, "recovered source finalize failed", [
-              ("session", base_codec::json_str(sk)),
-              ("error", base_codec::json_str(e)),
-            ])
-          }
-        }
-      }
-      Ok(false) => {
-        let out_file = handoff_out_path(owner.data, sk)
-        match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(sk)]) {
-          Err(_) => {
-            finalize_failed = true
-            any_finalize_failed = true
-          }
-          Ok(None) => {
-            let _ = db.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(sk)])
-          }
-          Ok(Some(r)) => {
-            let ws_raw = text_column(r, "ws")
-            if handoff_ws_is_inactive(ws_raw) {
-              let _ = db.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [sql_db::int64_to_json(now_ms), base_codec::json_str(sk)])
-            } else {
-              let out_ws = match handoff_read_json(out_file) {
-                Some(rec) if field(rec, "session") == sk => field(rec, "workspace")
-                _ => ""
-              }
-              let eff_ws = if ws_raw != "" { ws_raw } else if home_ws != "" { home_ws } else { out_ws }
-              if eff_ws == "" || handoff_connect_retire_in_actor(db, owner, sk, eff_ws, now_ms, w_opt=Some(w)).is_err() {
-                finalize_failed = true
-                any_finalize_failed = true
-              }
-            }
-          }
-        }
-        if !finalize_failed {
-          match handoff_read_json(out_file) {
-            Some(rec) if field(rec, "session") == sk => { let _ = station_sys::unlink(out_file) }
-            _ => ()
-          }
-        }
-      }
-      Err(e) => {
-        finalize_failed = true
-        any_finalize_failed = true
-        handoff_emit_warn(now_ms, "recovered session kind check failed", [
-          ("session", base_codec::json_str(sk)),
-          ("error", base_codec::json_str(e)),
-        ])
-      }
-    }
-    if finalize_failed { continue }
-    // (a chat here again keeps what it was lent here)
-    match remoting { Some(rm) if gone => revoke_moved_session_grants(w, db, owner, rm, passwords, devices, sk); _ => () }
-    let _ = owner.failover.handoff_in_flight.remove(sk)
-    clear_handoff_stage(owner, sk)
-    // (it was held for that: what came for it meanwhile is looked at)
-    owner.inbox_changed = true
-  }
-  let wake_keys : Array[String] = []
-  for sk in aborted {
-    if owner.failover.handoff_active_jobs.contains(sk) { continue }
-    let _ = owner.failover.handoff_in_flight.remove(sk)
-    clear_handoff_stage(owner, sk)
-    wake_keys.push(sk)
-  }
-  if wake_keys.length() > 0 {
-    match deliver_pending(w, s, engine, db, owner, only_keys=Some(wake_keys)) {
-      Err(e) => io_eprintln(w, e)
-      _ => ()
-    }
-  }
-  if remaining > 0 || any_finalize_failed {
-    handoff_schedule_recover_backoff(owner, owner.mono_ms())
-  } else if owner.failover.handoff_recover_gen == owner.failover.handoff_recover_started_gen && owner.failover.handoff_recover_next_mono == 0L {
-    owner.failover.handoff_recover_next_mono = 0L
-    owner.failover.handoff_recover_backoff_ms = 0L
-  }
-}
-
 /// Collects window-period user messages (including `attachments`) that arrived on A during Phase 1–2 and marks A's pending deliveries as handled.
 fn handoff_collect_window_triggers(
   db : sql_db::Db,
@@ -1200,7 +1051,7 @@ fn handle_cross_station_handoff_done(
           match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
         }
       } else if outcome.reason == "pre_turn_exhausted" {
-        handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, outcome.error, outcome.fail_kind, outcome.threads, 0L, outcome.retain_in_flight, now_ms)
+        handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, outcome.error, outcome.fail_kind, outcome.threads, 0L, outcome.retain_in_flight, now_ms, stopped~)
       }
     }
   }
@@ -1226,6 +1077,8 @@ fn handle_pre_turn_exhausted_failed(
   fallback_tid : Int64,
   retain_in_flight : Bool,
   now_ms : Int64,
+  // (its person stopped it meanwhile: it is neither gone on with nor said to have failed)
+  stopped~ : Bool = false,
 ) -> Unit {
   owner.failover.handoff_failed_at.set(key, now_ms)
   owner.failover.handoff_skip_preturn.set(key, "skip")
@@ -1241,7 +1094,7 @@ fn handle_pre_turn_exhausted_failed(
     }
     return
   }
-  if turn == "" || owner.active.contains(key) { return }
+  if turn == "" || stopped || owner.active.contains(key) { return }
   match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(full_srow)) if sql_db::row_val(full_srow, "archived_at") is Null && !handoff_ws_is_inactive(text_column(full_srow, "ws")) => {
       let _ = owner.failover.handoff_skip_preturn.remove(key)

@@ -6,12 +6,17 @@
 // and closes on idle trim, error, dirty/preempted/non-autocommit state, unverified identity, or worker exit.
 
 import "builders_search"
+import "host_shim"
 import "sql_db"
 import "sqlite_ffi"
 import "station_sys"
 
+pub let SEARCH_READ_CONN_IDLE_CLOSE_MS : Int64 = 30000L
+
 pub struct SearchReadConn {
   opened : (sql_db::Db) -> Bool
+  now_ms : () -> Int64
+  mut last_used_ms : Int64
   mut db : Option[sql_db::Db]
   mut path : String
   mut file_id : Option[String]
@@ -37,9 +42,15 @@ pub struct SearchReadConn {
 
 /// `opened`: told each connection opened here before anything runs on it, false where it may not be used (its owner's stop
 /// word, `sql_db::Db::stop_on`, could not be given to it).
-pub fn SearchReadConn::new(opened~ : (sql_db::Db) -> Bool = fn(_d : sql_db::Db) -> Bool { true }) -> SearchReadConn {
+/// `now_ms`: clock source used to track idle age across `acquire*`, `after_search`, and `close_if_idle`.
+pub fn SearchReadConn::new(
+  opened~ : (sql_db::Db) -> Bool = fn(_d : sql_db::Db) -> Bool { true },
+  now_ms~ : () -> Int64 = host_shim::now_ms,
+) -> SearchReadConn {
   SearchReadConn::{
     opened: opened,
+    now_ms: now_ms,
+    last_used_ms: 0L,
     db: None,
     path: "",
     file_id: None,
@@ -74,6 +85,52 @@ pub fn SearchReadConn::is_open(self : SearchReadConn) -> Bool {
   match self.db {
     Some(d) => !d.is_closed()
     None => false
+  }
+}
+
+/// Returns true when any of the four cached handle slots holds an open handle.
+pub fn SearchReadConn::has_open_handles(self : SearchReadConn) -> Bool {
+  match self.db {
+    Some(d) if !d.is_closed() => return true
+    _ => ()
+  }
+  match self.sidecar_db {
+    Some(d) if !d.is_closed() => return true
+    _ => ()
+  }
+  match self.jobs_sidecar_db {
+    Some(d) if !d.is_closed() => return true
+    _ => ()
+  }
+  match self.history_sidecar_reader {
+    Some(r) if !r.is_closed() => return true
+    _ => ()
+  }
+  false
+}
+
+fn SearchReadConn::touch(self : SearchReadConn) -> Unit {
+  self.last_used_ms = (self.now_ms)()
+}
+
+/// Closes all cached handles when at least one handle is open and idle for at least `idle_ms`.
+pub fn SearchReadConn::close_if_idle(
+  self : SearchReadConn,
+  now_ms~ : Option[Int64] = None,
+  idle_ms~ : Int64 = SEARCH_READ_CONN_IDLE_CLOSE_MS,
+) -> Bool {
+  if !self.has_open_handles() || self.last_used_ms <= 0L {
+    return false
+  }
+  let now = match now_ms {
+    Some(t) => t
+    None => (self.now_ms)()
+  }
+  if now - self.last_used_ms >= idle_ms {
+    self.close()
+    true
+  } else {
+    false
   }
 }
 
@@ -258,6 +315,9 @@ fn SearchReadConn::acquire_sidecar_with_fid(
   self.sidecar_file_id = fid
   self.sidecar_status = status
   self.sidecar_needs_build = needs_build
+  if sdb.is_some() {
+    self.touch()
+  }
   sdb
 }
 
@@ -288,6 +348,9 @@ fn SearchReadConn::acquire_jobs_sidecar_with_fid(
   self.jobs_sidecar_file_id = fid
   self.jobs_sidecar_status = status
   self.jobs_sidecar_needs_build = needs_build
+  if sdb.is_some() {
+    self.touch()
+  }
   sdb
 }
 
@@ -332,6 +395,7 @@ fn SearchReadConn::acquire_history_sidecar_with_fid(
       if reuse_ok {
         self.history_sidecar_status = "ok"
         self.history_sidecar_needs_build = false
+        self.touch()
         return Some(r)
       }
       self.invalidate_history_sidecar()
@@ -366,6 +430,7 @@ fn SearchReadConn::acquire_history_sidecar_with_fid(
   self.history_sidecar_file_id = Some(fid_str)
   self.history_sidecar_status = "ok"
   self.history_sidecar_needs_build = false
+  self.touch()
   Some(r)
 }
 
@@ -389,6 +454,7 @@ pub fn SearchReadConn::close(self : SearchReadConn) -> Unit {
   self.file_key = None
   self.wait_ms = 0
   self.verified = false
+  self.last_used_ms = 0L
 }
 
 /// Checks whether the currently held handle still points at the same verified database file at `db_path`.
@@ -444,6 +510,7 @@ fn SearchReadConn::acquire_with_fid(
           let _ = d.set_busy_timeout_ms(wait_ms)
           self.wait_ms = wait_ms
         }
+        self.touch()
         return Ok(d)
       }
       self.close()
@@ -489,6 +556,7 @@ fn SearchReadConn::acquire_with_fid(
     self.file_key = file_key
     self.wait_ms = wait_ms
     self.verified = verified
+    self.touch()
     return Ok(d)
   }
   Err(sql_db::SqlError::{ code: 1, message: "search read connection replaced while opening" })
@@ -506,6 +574,8 @@ pub fn SearchReadConn::after_search(self : SearchReadConn, ok : Bool) -> Unit {
     Some(d) => {
       if d.is_closed() || d.preempted() || !d.autocommit() || d.has_untrusted_temp() {
         self.close()
+      } else {
+        self.touch()
       }
     }
     None => self.close()

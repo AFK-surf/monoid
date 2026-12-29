@@ -289,7 +289,7 @@ test "notices rest: what a chat was told before a stop begins nothing by itself,
 // No other station has an account for `turn` of it, held (`handoff_subscription.pion`) for `why`.
 fn NrChat::stays(self : NrChat, s : Scope, why : String, turn : String) -> Unit {
   handle_native_chat_handoff_prepared(self.w, s, self.engine, self.db, self.owner, self.dir, None, NativeChatHandoffOutcome::{
-    deferred: false, resolved_runtime: "", choice: None, token: 1L, key: "chat", ws: "ws1", home_ws: "ws1", reason: why, ok: false, retain_in_flight: false,
+    deferred: false, resolved_runtime: "", choice: None, token: 1L, key: "chat", ws: "ws1", home_ws: "ws1", reason: why, ok: false,
     to: "", to_name: "", thread_a: 0L, thread_b: 0L, target_link: "", handoff_id: "", exported_max_n: 0L, exported_max_letter_n: 0L, error: "no eligible peer station available for handoff",
     failure_reason: "", turn, error_msg: why, fail_kind: if why == "auth" { TurnFailKind::Auth } else { TurnFailKind::RateLimit }, pending_reply: None, subscription_only: true,
   })
