@@ -580,3 +580,208 @@ test "local frame stampers share screen_clock_us domain" {
   let sc = ChromeScreencast::new(16, 16)
   verify("ChromeScreencast", fn() { sc.record_screenshot(16, 16, jpeg) })
 }
+
+test "screen pacing backs off on missing_keyframe before the first ACK and recovers gently after ACK" {
+  // 720p 4 Mbps, 1080p 12 Mbps, 1440p 25 Mbps, and 1440p at soft floor (4 Mbps)
+  let p720 = ScreenPacer::new(4000000.0, 0)
+  p720.configure(1280, 720, 4000000.0)
+  p720.missing_keyframe(100.0)
+  debug_assert(p720.rate == 3520000.0, "0-ACK 720p first missing_keyframe cuts 0.88x: got " + p720.rate.to_string())
+  p720.missing_keyframe(500.0)
+  p720.missing_keyframe(1099.0)
+  debug_assert(p720.rate == 3520000.0, "0-ACK cooldown prevents double-cut inside 1000 ms")
+  p720.missing_keyframe(1100.0)
+  debug_assert((p720.rate - 2534400.0).abs() < 1.0, "0-ACK second missing_keyframe cuts 0.72x: got " + p720.rate.to_string())
+  for i in 0..<10 {
+    p720.missing_keyframe(2100.0 + i.to_double() * 1000.0)
+  }
+  debug_assert(p720.rate == PACE_MIN_RATE, "0-ACK repeated missing_keyframe converges to PACE_MIN_RATE: got " + p720.rate.to_string())
+
+  let p1080 = ScreenPacer::new(12000000.0, 0)
+  p1080.configure(1920, 1080, 12000000.0)
+  p1080.missing_keyframe(100.0)
+  debug_assert((p1080.rate - 10560000.0).abs() < 1.0, "0-ACK 1080p first missing_keyframe cuts 0.88x: got " + p1080.rate.to_string())
+  p1080.missing_keyframe(1100.0)
+  debug_assert((p1080.rate - 7603200.0).abs() < 1.0, "0-ACK 1080p second missing_keyframe cuts 0.72x: got " + p1080.rate.to_string())
+  for i in 0..<12 {
+    p1080.missing_keyframe(2100.0 + i.to_double() * 1000.0)
+  }
+  debug_assert(p1080.rate == PACE_MIN_RATE, "0-ACK 1080p converges to PACE_MIN_RATE: got " + p1080.rate.to_string())
+
+  let p1440 = ScreenPacer::new(25000000.0, 0)
+  p1440.configure(2560, 1440, 25000000.0)
+  p1440.missing_keyframe(100.0)
+  debug_assert((p1440.rate - 22000000.0).abs() < 1.0, "0-ACK 1440p first missing_keyframe cuts 0.88x: got " + p1440.rate.to_string())
+  p1440.missing_keyframe(1100.0)
+  debug_assert((p1440.rate - 15840000.0).abs() < 1.0, "0-ACK 1440p second missing_keyframe cuts 0.72x: got " + p1440.rate.to_string())
+  for i in 0..<14 {
+    p1440.missing_keyframe(2100.0 + i.to_double() * 1000.0)
+  }
+  debug_assert(p1440.rate == PACE_MIN_RATE, "0-ACK 1440p converges to PACE_MIN_RATE: got " + p1440.rate.to_string())
+
+  // 1440p at 4 Mbps soft floor still escapes on first 0-ACK missing_keyframe.
+  let p1440_soft = ScreenPacer::new(4000000.0, 0)
+  p1440_soft.configure(2560, 1440, 25000000.0)
+  p1440_soft.missing_keyframe(100.0)
+  debug_assert((p1440_soft.rate - 3520000.0).abs() < 1.0, "0-ACK 1440p at 4M breaks effective_soft: got " + p1440_soft.rate.to_string())
+
+  // First ACK after 0-ACK backoff holds for 1500 ms then probes up gently at 1.05x (not 1.25x).
+  let prec = ScreenPacer::new(4000000.0, 0)
+  prec.configure(1280, 720, 4000000.0)
+  prec.missing_keyframe(100.0)
+  prec.missing_keyframe(1100.0)
+  let backed_off = prec.rate
+  debug_assert((backed_off - 2534400.0).abs() < 1.0, "backed off before first ACK: got " + backed_off.to_string())
+  prec.sent_frame(pace_frame(1L, 1150.0))
+  debug_assert(prec.ack(1L, 0.0, 1170.0).is_some(), "first ACK succeeds")
+  debug_assert(prec.rate == backed_off, "first ACK does not jump while within 1500 ms of down")
+  prec.sent_frame(pace_frame(2L, 2580.0))
+  debug_assert(prec.ack(2L, 0.0, 2599.0).is_some(), "second ACK before 1500 ms succeeds")
+  debug_assert(prec.rate == backed_off, "still held at 1499 ms after down")
+  prec.sent_frame(pace_frame(3L, 2600.0))
+  debug_assert(prec.ack(3L, 0.0, 2600.0).is_some(), "third ACK at 1500 ms succeeds")
+  debug_assert((prec.rate - backed_off * 1.05).abs() < 1.0, "ramps up gently at 1.05x after 1500 ms: got " + prec.rate.to_string())
+
+  // Sub-MIN_RATE 0-ACK stays monotonic.
+  let plow = ScreenPacer::new(200000.0, 0)
+  plow.configure(1920, 1080, 200000.0)
+  plow.missing_keyframe(100.0)
+  plow.missing_keyframe(1100.0)
+  debug_assert(plow.rate == 200000.0, "0-ACK missing_keyframe never raises rate above 200k")
+
+  // Non-monotonic backward clock jump does not double-cut or produce NaN/negative rate.
+  let pback = ScreenPacer::new(4000000.0, 0)
+  pback.configure(1280, 720, 4000000.0)
+  pback.missing_keyframe(1000.0)
+  debug_assert(pback.rate == 3520000.0, "initial cut at t=1000")
+  pback.missing_keyframe(900.0)
+  pback.missing_keyframe(1999.0)
+  debug_assert(pback.rate == 3520000.0 && pback.rate == pback.rate && pback.rate >= PACE_MIN_RATE, "backward clock jump does not double-cut or yield NaN/negative")
+}
+
+test "screen pacing escapes soft floor on sustained mid-stream missing_keyframe and resets streak on ACK" {
+  // 1080p: starts at 2.0M so first healthy ACK (rtt=10ms, loss=0, smooth_queue=0) brings rate to 2.5M.
+  let p1080 = ScreenPacer::new(2000000.0, 0)
+  p1080.configure(1920, 1080, 12000000.0)
+  p1080.sent_frame(pace_frame(1L, 0.0, bytes=10000))
+  debug_assert(p1080.ack(1L, 0.0, 10.0).is_some(), "healthy 1080p ACK")
+  debug_assert(p1080.rtt() == Some(10.0) && p1080.loss == 0.0 && p1080.smooth_queue == 0.0 && p1080.rate == 2500000.0, "1080p baseline at 2.5M")
+  p1080.missing_keyframe(100.0)
+  debug_assert(p1080.rate == 2500000.0, "1080p first missing_keyframe preserves effective_soft 2.5M")
+  p1080.missing_keyframe(500.0)
+  debug_assert(p1080.rate == 2500000.0, "1080p cooldown call neither cuts nor increments streak")
+  p1080.missing_keyframe(1100.0)
+  debug_assert((p1080.rate - 2200000.0).abs() < 1.0, "1080p second missing_keyframe breaks soft floor at 0.88x: got " + p1080.rate.to_string())
+  p1080.missing_keyframe(2100.0)
+  debug_assert((p1080.rate - 1584000.0).abs() < 1.0, "1080p third missing_keyframe cuts 0.72x: got " + p1080.rate.to_string())
+  for i in 0..<10 {
+    p1080.missing_keyframe(3100.0 + i.to_double() * 1000.0)
+  }
+  debug_assert(p1080.rate == PACE_MIN_RATE, "1080p sustained missing_keyframe converges to 300 kbps: got " + p1080.rate.to_string())
+
+  // 1440p: starts at 3.2M so first healthy ACK brings rate to 4.0M.
+  let p1440 = ScreenPacer::new(3200000.0, 0)
+  p1440.configure(2560, 1440, 25000000.0)
+  p1440.sent_frame(pace_frame(1L, 0.0, bytes=10000))
+  debug_assert(p1440.ack(1L, 0.0, 10.0).is_some(), "healthy 1440p ACK")
+  debug_assert(p1440.rtt() == Some(10.0) && p1440.loss == 0.0 && p1440.smooth_queue == 0.0 && p1440.rate == 4000000.0, "1440p baseline at 4.0M")
+  p1440.missing_keyframe(100.0)
+  debug_assert(p1440.rate == 4000000.0, "1440p first missing_keyframe preserves effective_soft 4.0M")
+  p1440.missing_keyframe(500.0)
+  debug_assert(p1440.rate == 4000000.0, "1440p cooldown call neither cuts nor increments streak")
+  p1440.missing_keyframe(1100.0)
+  debug_assert((p1440.rate - 3520000.0).abs() < 1.0, "1440p second missing_keyframe breaks soft floor at 0.88x: got " + p1440.rate.to_string())
+  p1440.missing_keyframe(2100.0)
+  debug_assert((p1440.rate - 2534400.0).abs() < 1.0, "1440p third missing_keyframe cuts 0.72x: got " + p1440.rate.to_string())
+  for i in 0..<10 {
+    p1440.missing_keyframe(3100.0 + i.to_double() * 1000.0)
+  }
+  debug_assert(p1440.rate == PACE_MIN_RATE, "1440p sustained missing_keyframe converges to 300 kbps: got " + p1440.rate.to_string())
+
+  // An intervening ACK resets the streak so the next single missing_keyframe holds effective_soft again.
+  let preset = ScreenPacer::new(2000000.0, 0)
+  preset.configure(1920, 1080, 12000000.0)
+  preset.sent_frame(pace_frame(1L, 0.0, bytes=10000))
+  debug_assert(preset.ack(1L, 0.0, 10.0).is_some(), "baseline ACK")
+  preset.missing_keyframe(100.0)
+  debug_assert(preset.rate == 2500000.0, "first loss keeps 2.5M soft floor")
+  preset.sent_frame(pace_frame(2L, 150.0, bytes=10000))
+  debug_assert(preset.ack(2L, 0.0, 160.0).is_some(), "intervening ACK resets streak")
+  preset.missing_keyframe(1100.0)
+  debug_assert(preset.rate == 2500000.0, "single loss after ACK keeps 2.5M soft floor again")
+}
+
+test "screen pacing escapes 1440p soft floor when no-op queuing interleaves with missing_keyframe" {
+  let p = ScreenPacer::new(3200000.0, 0)
+  p.configure(2560, 1440, 25000000.0)
+  p.sent_frame(pace_frame(1L, 0.0, bytes=10000))
+  debug_assert(p.ack(1L, 0.0, 100.0).is_some(), "initial 1440p ACK at 100 ms RTT")
+  debug_assert(p.rate == 4000000.0 && p.rtt() == Some(100.0) && p.jitter == 0.0 && p.loss == 0.0, "1440p baseline at 4.0M")
+  let mut stamp = 1L
+  for round in 0..<40 {
+    let base = 1000.0 + round.to_double() * 500.0
+    p.missing_keyframe(base)
+    for step in 0..<25 {
+      let dt = step * 20
+      let t = base + dt.to_double()
+      if p.may_send(t) && (dt == 0 || dt == 60 || dt == 120) {
+        stamp += 1L
+        let bytes = if dt == 0 { 90000 } else { 20000 }
+        p.sent_frame(pace_frame(stamp, t, bytes=bytes, key=dt == 0))
+      }
+    }
+  }
+  debug_assert(p.rate == PACE_MIN_RATE, "interleaved no-op queuing must not starve missing_keyframe backoff: got " + p.rate.to_string())
+}
+
+test "screen pacing honors 850 ms cooldown after real queuing cut, ignores orphan/duplicate ACKs, and resets streak after idle window" {
+  // Real queuing() cut (above 1080p 2.5M soft floor, smooth_queue <= 120) blocks missing_keyframe for 850 ms.
+  let q = ScreenPacer::new(3000000.0, 0)
+  q.configure(1920, 1080, 12000000.0)
+  q.sent_frame(pace_frame(1L, 0.0, bytes=10000))
+  debug_assert(q.ack(1L, 0.0, 10.0).is_some(), "baseline ACK brings rate to 3.75M")
+  debug_assert(q.rate == 3750000.0, "expected 3.75M baseline")
+  q.sent_frame(pace_frame(2L, 100.0, bytes=10000))
+  debug_assert(q.ack(2L, 0.0, 260.0).is_some(), "first severe queue ACK arms held_since at t=260")
+  q.sent_frame(pace_frame(3L, 840.0, bytes=10000))
+  debug_assert(q.ack(3L, 0.0, 1000.0).is_some(), "second severe queue ACK triggers real queuing cut at t=1000")
+  debug_assert(q.rate == 3300000.0 && q.smooth_queue <= 120.0, "real queuing cut lowered rate to 3.3M with smooth_queue<=120: got " + q.rate.to_string())
+  q.missing_keyframe(1500.0)
+  debug_assert(q.rate == 3300000.0 && q.lost_streak == 0, "missing_keyframe inside 850 ms of real cut neither cuts nor increments streak")
+  q.missing_keyframe(1850.0)
+  debug_assert((q.rate - 2904000.0).abs() < 1.0 && q.lost_streak == 1, "first missing_keyframe after 850 ms cuts 0.88x with streak=1: got " + q.rate.to_string())
+  q.missing_keyframe(2850.0)
+  debug_assert((q.rate - 2555520.0).abs() < 1.0 && q.lost_streak == 2, "second missing_keyframe cuts 0.88x with streak=2: got " + q.rate.to_string())
+
+  // Orphan ACK for a pre-loss frame and duplicate ACK do not reset lost_streak.
+  let po = ScreenPacer::new(2000000.0, 0)
+  po.configure(1920, 1080, 12000000.0)
+  po.sent_frame(pace_frame(1L, 0.0, bytes=10000))
+  debug_assert(po.ack(1L, 0.0, 10.0).is_some(), "baseline ACK")
+  po.sent_frame(pace_frame(2L, 50.0, bytes=10000))
+  po.missing_keyframe(100.0)
+  debug_assert(po.lost_streak == 1 && po.rate == 2500000.0, "first loss keeps 2.5M soft floor")
+  debug_assert(po.ack(2L, 0.0, 120.0).is_none() && po.lost_streak == 1, "orphan ACK for pre-loss frame returns None and keeps streak")
+  debug_assert(po.ack(1L, 0.0, 130.0).is_none() && po.lost_streak == 1, "duplicate ACK returns None and keeps streak")
+  po.missing_keyframe(1100.0)
+  debug_assert(po.lost_streak == 2 && (po.rate - 2200000.0).abs() < 1.0, "second loss after orphan/dup ACK breaks soft floor: got " + po.rate.to_string())
+
+  // Idle gap strictly greater than PACE_RTT_WINDOW resets lost_streak; exact boundary does not.
+  let pexact = ScreenPacer::new(2000000.0, 0)
+  pexact.configure(1920, 1080, 12000000.0)
+  pexact.sent_frame(pace_frame(1L, 0.0, bytes=10000))
+  debug_assert(pexact.ack(1L, 0.0, 10.0).is_some(), "exact-boundary baseline ACK")
+  pexact.missing_keyframe(100.0)
+  debug_assert(pexact.lost_streak == 1 && pexact.rate == 2500000.0, "first loss at t=100")
+  pexact.missing_keyframe(100.0 + PACE_RTT_WINDOW)
+  debug_assert(pexact.lost_streak == 2 && (pexact.rate - 2200000.0).abs() < 1.0, "gap == PACE_RTT_WINDOW keeps streak and breaks soft floor")
+
+  let pstale = ScreenPacer::new(2000000.0, 0)
+  pstale.configure(1920, 1080, 12000000.0)
+  pstale.sent_frame(pace_frame(1L, 0.0, bytes=10000))
+  debug_assert(pstale.ack(1L, 0.0, 10.0).is_some(), "stale-window baseline ACK")
+  pstale.missing_keyframe(100.0)
+  debug_assert(pstale.lost_streak == 1 && pstale.rate == 2500000.0, "first loss at t=100")
+  pstale.missing_keyframe(100.0 + PACE_RTT_WINDOW + 1.0)
+  debug_assert(pstale.lost_streak == 1 && pstale.rate == 2500000.0, "gap > PACE_RTT_WINDOW resets streak and keeps soft floor")
+}
