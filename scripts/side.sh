@@ -25,7 +25,10 @@ for part in $parts; do
       for f in side/*.test.ts; do
         case $f in side/pion-station-*.test.ts|side/pion-scale-gate.test.ts) ;; *) set -- "$@" "$f" ;; esac
       done
-      node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_STATION_JOBS:-4}" "$@"
+      node ../scripts/native.ts run station-pion -- sh -ec '
+        export STILLFAIL_MB_STATION_BIN="${STILLFAIL_STATION_PION:?}"
+        exec node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_STATION_JOBS:-4}" "$@"
+      ' -- "$@"
     ) || status=1 ;;
     # The full Pion station's real-machine E2E suite (station/side/pion-station-*.test.ts), using the prebuilt
     # `station-pion` and `pion-reader` binaries via scripts/native.ts instead of resolving/building per test file.
