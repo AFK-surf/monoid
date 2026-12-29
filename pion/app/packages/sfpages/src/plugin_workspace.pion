@@ -666,6 +666,12 @@ pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settin
     if !sfbase::plugins_on(ws()) || ws() == "" || station == "" {
       return view
     }
+    if !over {
+      let bt = builtin_view_title(station, id, view)
+      if bt != "" {
+        return bt
+      }
+    }
     let t = sfbase::plugin_view_title(sfbase::plugin_view_of(ws(), station, id, view), over)
     if t != "" { t } else if pv() is Some(codec::Json::Object(_)) { plugin_name(pv()) } else { view }
   }

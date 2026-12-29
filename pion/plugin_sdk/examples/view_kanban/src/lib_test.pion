@@ -12,11 +12,11 @@ let MANIFEST : String =
 #|  "apiVersions": { "views.chat_list": "v1alpha1" },
 #|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
 #|  "contributes": {
-#|    "views": [{ "slot": "chat_list", "id": "board", "title": "看板", "icon": "boxes" }]
+#|    "views": [{ "slot": "chat_list", "id": "board", "title": "Kanban", "icon": "boxes" }]
 #|  },
 #|  "capabilities": {
 #|    "workspaceRead": ["chats.meta", "stations.meta", "members.public"],
-#|    "uiActions": ["chat.open", "chat.archive", "chat.new", "chat.set_tags"]
+#|    "uiActions": ["chat.open", "chat.new"]
 #|  },
 #|  "limits": { "maxMemoryPages": 64, "fuelPerCall": 10000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
 #|}
@@ -34,6 +34,7 @@ fn h() -> harness::Harness {
 fn sample_req(state : proto::Json) -> proto::Json {
   proto::obj([
     ("rev", proto::ji(1L)),
+    ("locale", proto::js("zh")),
     ("state", state),
     (
       "stations",
@@ -60,51 +61,133 @@ fn sample_req(state : proto::Json) -> proto::Json {
     ),
     (
       "page",
-      proto::obj([("total", proto::ji(10L)), ("hasMore", proto::Json::Bool(true)), ("nextCursor", proto::js("cur_3"))]),
+      proto::obj([("total", proto::ji(154L)), ("truncated", proto::Json::Bool(true)), ("cursor", proto::js("c1:a066dd8c:154:71")), ("reset", proto::Json::Bool(false))]),
     ),
   ])
 }
 
-test "view_kanban: state, station, person, and tag grouping + empty column toggle" {
+test "view_kanban: state, station, person, tag grouping + empty toggle hidden outside state" {
   let hh = h()
   ck(hh.call(proto::OP_UI_INIT, sample_req(proto::obj([]))).is_done(), "init ok")
   let t_full = proto::json_text(hh.ui_trees[0])
   ck(t_full.contains("\"type\":\"lanes\"") && t_full.contains("\"id\":\"need_human\"") && t_full.contains("\"id\":\"waiting\"") && t_full.contains("st-mac/c1"), "all 5 state columns shown when showEmpty=true")
+  ck(t_full.contains("\"id\":\"toggle_empty\""), "toggle_empty shown in state grouping")
+  ck(t_full.contains("\"id\":\"load_more\""), "load_more rendered for host truncated+cursor page")
 
-  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(GROUP_BY, proto::js("state")), (SHOW_EMPTY, proto::Json::Bool(false))]))).is_done(), "compact state ok")
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(LOCALE, proto::js("zh")), (GROUP_BY, proto::js("state")), (SHOW_EMPTY, proto::Json::Bool(false))]))).is_done(), "compact state ok")
   let t_compact = proto::json_text(hh.ui_trees[1])
   ck(t_compact.contains("\"id\":\"need_human\"") && !t_compact.contains("\"id\":\"waiting\""), "empty waiting column hidden when showEmpty=false")
 
-  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(GROUP_BY, proto::js("station"))]))).is_done(), "station ok")
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(LOCALE, proto::js("zh")), (GROUP_BY, proto::js("station"))]))).is_done(), "station ok")
   let t_st = proto::json_text(hh.ui_trees[2])
   ck(t_st.contains("Mac Studio") && t_st.contains("Home NAS"), "station columns rendered")
+  ck(!t_st.contains("\"id\":\"toggle_empty\""), "toggle_empty hidden in station grouping")
 
-  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(GROUP_BY, proto::js("person"))]))).is_done(), "person ok")
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(LOCALE, proto::js("zh")), (GROUP_BY, proto::js("person"))]))).is_done(), "person ok")
   let t_pe = proto::json_text(hh.ui_trees[3])
   ck(t_pe.contains("Alice") && t_pe.contains("Bob") && t_pe.contains("未分配"), "person columns + unassigned rendered")
+  ck(!t_pe.contains("\"id\":\"toggle_empty\""), "toggle_empty hidden in person grouping")
 
-  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(GROUP_BY, proto::js("tag"))]))).is_done(), "tag ok")
+  ck(hh.call(proto::OP_UI_DATA, sample_req(proto::obj([(LOCALE, proto::js("zh")), (GROUP_BY, proto::js("tag"))]))).is_done(), "tag ok")
   let t_tg = proto::json_text(hh.ui_trees[4])
   ck(t_tg.contains("urgent") && t_tg.contains("frontend") && t_tg.contains("无标签"), "tag columns + untagged rendered")
+  ck(!t_tg.contains("\"id\":\"toggle_empty\""), "toggle_empty hidden in tag grouping")
   ck(hh.violations.length() == 0, "no policy violations")
 }
 
-test "view_kanban: events emit ui_patch, ui_query, and ui_action without violations" {
+test "view_kanban: host wire pagination (truncated/cursor/reset) and minimal-privilege actions" {
   let hh = h()
-  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("group_station"))]))])).is_done(), "group_station")
-  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("toggle_empty")), ("state", proto::obj([(SHOW_EMPTY, proto::Json::Bool(true))]))]))])).is_done(), "toggle_empty")
-  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("toggle_scope")), ("state", proto::obj([(SCOPE, proto::js("all"))]))]))])).is_done(), "toggle_scope")
-  ck(hh.ui_queries.length() == 1 && proto::jstr_or(hh.ui_queries[0], "scope", "") == "mine", "toggle_scope emits mine ui_query")
+  let req = sample_req(proto::obj([(LOCALE, proto::js("en"))]))
+  ck(hh.call(proto::OP_UI_DATA, req).is_done(), "data ok")
+  let patch0 = hh.ui_patches[0]
+  ck(proto::jstr_or(patch0, NEXT_CURSOR, "") == "c1:a066dd8c:154:71", "opaque host cursor saved to state")
 
-  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("toggle_unread")), ("state", proto::obj([(UNREAD_ONLY, proto::Json::Bool(false))]))]))])).is_done(), "toggle_unread")
-  ck(hh.ui_queries.length() == 2 && proto::jbool(hh.ui_queries[1], "unread") == Some(true), "toggle_unread emits unread ui_query")
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("load_more")), ("state", proto::obj([(NEXT_CURSOR, proto::js("c1:a066dd8c:154:71"))]))]))])).is_done(), "load_more")
+  ck(hh.ui_queries.length() == 1 && proto::jstr_or(hh.ui_queries[0], "cursor", "") == "c1:a066dd8c:154:71", "load_more forwards opaque cursor")
 
-  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("load_more")), ("state", proto::obj([(NEXT_CURSOR, proto::js("cur_3"))]))]))])).is_done(), "load_more")
-  ck(hh.ui_queries.length() == 3 && proto::jstr_or(hh.ui_queries[2], "cursor", "") == "cur_3", "load_more emits cursor query")
+  // Host signals stale cursor reset=true: plugin surfaces notice and resets atStart=true
+  let reset_req = proto::obj([
+    ("rev", proto::ji(2L)),
+    ("state", proto::obj([(LOCALE, proto::js("en")), (AT_START, proto::Json::Bool(false))])),
+    ("chats", proto::Json::Arr([proto::obj([("k", proto::js("st-mac/c1")), ("st", proto::js("done"))])])),
+    ("page", proto::obj([("total", proto::ji(154L)), ("truncated", proto::Json::Bool(true)), ("cursor", proto::js("c1:new:154:1")), ("reset", proto::Json::Bool(true))])),
+  ])
+  ck(hh.call(proto::OP_UI_DATA, reset_req).is_done(), "reset data ok")
+  let t_reset = proto::json_text(hh.ui_trees[1])
+  ck(t_reset.contains("List refreshed from start"), "reset notice surfaced in locale")
+
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("first_page")), ("state", proto::obj([(AT_START, proto::Json::Bool(false))]))]))])).is_done(), "first_page")
+  ck(hh.ui_queries.length() == 2 && (proto::jget(hh.ui_queries[1], "cursor") is Some(proto::Json::Null)), "first_page queries with null cursor")
 
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("new_chat"))]))])).is_done(), "new_chat")
   ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("open_chat")), ("key", proto::js("st-mac/c1")), ("value", proto::Json::Bool(true))]))])).is_done(), "open_chat")
-  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("archive_chat")), ("key", proto::js("st-mac/c1")), ("value", proto::Json::Bool(true))]))])).is_done(), "archive_chat")
-  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("set_tags")), ("key", proto::js("st-mac/c1")), ("value", proto::obj([("add", proto::Json::Arr([proto::js("urgent")]))]))]))])).is_done(), "set_tags")
   ck(hh.violations.length() == 0, "no policy violations")
+}
+
+test "view_kanban: per-column paging reaches cards past MAX_KEYS_PER_COLUMN and deduplicates overflow" {
+  let hh = h()
+  let chats : Array[proto::Json] = []
+  for i = 0; i < 45; i = i + 1 {
+    chats.push(proto::obj([("k", proto::js("st/c" + i.to_string())), ("st", proto::js("done"))]))
+  }
+  let req1 = proto::obj([
+    ("rev", proto::ji(1L)),
+    ("state", proto::obj([(LOCALE, proto::js("en"))])),
+    ("chats", proto::Json::Arr(chats)),
+    ("page", proto::obj([("total", proto::ji(45L)), ("truncated", proto::Json::Bool(false))])),
+  ])
+  ck(hh.call(proto::OP_UI_DATA, req1).is_done(), "45-chat done ok")
+  let t1 = proto::json_text(hh.ui_trees[0])
+  ck(t1.contains("Showing 1–40 of 45"), "explicit truncation indicator rendered")
+  ck(t1.contains("\"id\":\"col_page:done:40\""), "next batch button rendered for done column")
+  ck(!t1.contains("\"st/c44\""), "card 44 on page 2 before paging")
+
+  // Trigger col_page:done:40 and verify cards 41-45 become reachable
+  ck(hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("col_page:done:40")), ("state", proto::obj([(LOCALE, proto::js("en"))]))]))])).is_done(), "col_page event ok")
+  let req2 = proto::obj([
+    ("rev", proto::ji(2L)),
+    ("state", proto::obj([(LOCALE, proto::js("en")), (COL_OFFSETS, proto::obj([("done", proto::ji(40L))])), (FOCUS_COL, proto::js("done"))])),
+    ("chats", proto::Json::Arr(chats)),
+    ("page", proto::obj([("total", proto::ji(45L)), ("truncated", proto::Json::Bool(false))])),
+  ])
+  ck(hh.call(proto::OP_UI_DATA, req2).is_done(), "done page 2 ok")
+  let t2 = proto::json_text(hh.ui_trees[1])
+  ck(t2.contains("Showing 41–45 of 45") && t2.contains("\"st/c44\"") && t2.contains("\"id\":\"col_page:done:0\""), "cards 41-45 reachable with prev button")
+
+  // Overflow deduplication: 16 tags -> tags 14 & 15 both overflow to "Other"; single chat with both must count once
+  let tags : Array[proto::Json] = []
+  for i = 0; i < 16; i = i + 1 {
+    tags.push(proto::js("tag" + i.to_string()))
+  }
+  let tag_chats : Array[proto::Json] = []
+  for i = 0; i < 14; i = i + 1 {
+    tag_chats.push(proto::obj([("k", proto::js("st/t" + i.to_string())), ("st", proto::js("done")), ("t", proto::Json::Arr([proto::ji(i.to_int64())]))]))
+  }
+  tag_chats.push(proto::obj([("k", proto::js("st/dup")), ("st", proto::js("done")), ("t", proto::Json::Arr([proto::ji(14L), proto::ji(15L)]))]))
+  let req3 = proto::obj([
+    ("rev", proto::ji(3L)),
+    ("state", proto::obj([(LOCALE, proto::js("en")), (GROUP_BY, proto::js("tag"))])),
+    ("tags", proto::Json::Arr(tags)),
+    ("chats", proto::Json::Arr(tag_chats)),
+    ("page", proto::obj([("total", proto::ji(15L)), ("truncated", proto::Json::Bool(false))])),
+  ])
+  ck(hh.call(proto::OP_UI_DATA, req3).is_done(), "overflow dedup ok")
+  let t3 = proto::json_text(hh.ui_trees[2])
+  ck(t3.contains("\"id\":\"tg_other\",\"title\":\"Other\",\"count\":1"), "overflow column deduplicates chat carrying 15th & 16th tags")
+  ck(hh.violations.length() == 0, "no policy violations")
+}
+
+test "view_kanban: localizes UI strings across en, zh, zh-TW, ja, ko" {
+  for pair in [("en", "Needs you"), ("zh", "等你处理"), ("zh-TW", "等你處理"), ("ja", "対応待ち"), ("ko", "확인 필요")] {
+    let hh = h()
+    let req = proto::obj([
+      ("locale", proto::js(pair.0)),
+      ("state", proto::obj([])),
+      ("chats", proto::Json::Arr([])),
+    ])
+    ck(hh.call(proto::OP_UI_INIT, req).is_done(), "init " + pair.0)
+    let txt = proto::json_text(hh.ui_trees[0])
+    ck(txt.contains(pair.1), "locale " + pair.0 + " contains " + pair.1)
+    ck(hh.violations.length() == 0, "no violations for " + pair.0)
+  }
 }

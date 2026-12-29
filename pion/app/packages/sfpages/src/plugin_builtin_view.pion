@@ -29,6 +29,20 @@ fn builtin_views() -> Array[BuiltinView] {
 }
 
 ///|
+/// Localized title for a built-in view, or `""` when `(station, id, view)` is not built in.
+fn builtin_view_title(station : String, id : String, view : String) -> String {
+  if station != sfbase::speech_builtin_station {
+    return ""
+  }
+  for b in builtin_views() {
+    if b.id == id && b.view == view {
+      return sf::t(b.name)
+    }
+  }
+  ""
+}
+
+///|
 /// Whether a view's route names, as its plugin, one built in.
 fn builtin_view_route(plugin : String) -> Bool {
   match sfbase::plugin_route_of(plugin) {
