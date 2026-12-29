@@ -233,7 +233,8 @@ fn VhTurn::in_store(self : VhTurn, text : String) -> Bool {
 // "handed": the next process has the turn ("handed blind": and keeps no notice), "killed": so, with nothing handed over
 // ("killed dim": and cannot read their words till "readable").
 // "refuse", "take": the store takes no write, and does again, what it is owed first ("handed and takes": as the next process
-// starts). "unreadable", "readable": what it keeps of the notices cannot be read, and can again. "leave": the room is left.
+// starts). "unreadable", "readable": what it keeps of the notices cannot be read, and can again. "looked at": the station
+// looks at them again, where it was asked to. "leave": the room is left.
 // "over", "stop": the turn is over, by itself or as a person stops it; "idle": the next process, no turn under way.
 fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
   for step in steps.split(", ") {
@@ -254,6 +255,7 @@ fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
       }
       "unreadable" => cl_away(self.a.db, "station_notices")
       "readable" => { cl_read(self.a.db, "station_notices"); self.settles() }
+      "looked at" => owed_look(self.a.remote, self.a.db, self.a.owner)
       "leave" => self.leaves(steps)
       "over" | "stop" => { self.finishes(stopped=step == "stop"); owed_look(self.a.remote, self.a.db, self.a.owner) }
       "idle" => self.idles()
@@ -618,7 +620,7 @@ test "vibe handover: a wake is let go of though what was told cannot be read as 
     "stop, leave",
     "unreadable, stop, readable, leave",
   ] { all.push(before + ", " + then) } }
-  for before in ["killed dim", "handed, killed dim"] { for then in ["readable, leave", "one refused, readable, leave", "stop, readable, leave"] { all.push(before + ", " + then) } }
+  for before in ["killed dim", "handed, killed dim"] { for then in ["readable, leave", "one refused, readable, leave", "stop, readable, leave", "readable, looked at, unreadable, leave, readable"] { all.push(before + ", " + then) } }
   for steps in all {
     let t = vh_turn(w, "unread-" + steps.replace(", ", "-").replace(" ", "-"), 1)
     t.does("one, one taken, " + steps)
