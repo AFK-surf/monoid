@@ -151,20 +151,21 @@ pub fn cj_in(v : base_codec::Json, k : String) -> Bool {
 
 /// `{ ...v, k: x }`: a fresh object with `k` put (in its place where it was, else last).
 pub fn cj_with(v : base_codec::Json, k : String, x : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
   let mut put = false
-  match v {
+  let out : Array[(String, base_codec::Json)] = match v {
     base_codec::Json::Obj(fs) => {
+      let a : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 1)
       for i in 0..<fs.length() {
         if fs[i].0 == k {
-          out.push((k, x))
+          a.push((k, x))
           put = true
         } else {
-          out.push(fs[i])
+          a.push(fs[i])
         }
       }
+      a
     }
-    _ => ()
+    _ => Array::with_capacity(1)
   }
   if !put {
     out.push((k, x))
@@ -174,9 +175,10 @@ pub fn cj_with(v : base_codec::Json, k : String, x : base_codec::Json) -> base_c
 
 /// `cj_with` of each of `set`, in one new object.
 pub fn cj_with_all(v : base_codec::Json, set : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
+  let fs = cj_fields(v)
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + set.length())
   let put = Array::make(set.length(), false)
-  for f in cj_fields(v) {
+  for f in fs {
     let mut held = f
     for i in 0..<set.length() {
       if set[i].0 == f.0 {
@@ -192,16 +194,17 @@ pub fn cj_with_all(v : base_codec::Json, set : Array[(String, base_codec::Json)]
 
 /// A fresh object without `k`.
 pub fn cj_without(v : base_codec::Json, k : String) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  match v {
+  let out : Array[(String, base_codec::Json)] = match v {
     base_codec::Json::Obj(fs) => {
+      let a : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length())
       for i in 0..<fs.length() {
         if fs[i].0 != k {
-          out.push(fs[i])
+          a.push(fs[i])
         }
       }
+      a
     }
-    _ => ()
+    _ => []
   }
   base_codec::json_obj(out)
 }
