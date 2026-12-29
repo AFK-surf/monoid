@@ -157,3 +157,110 @@ test "cj_with, cj_with_all, and cj_without preserve key order and duplicate sema
   pwe_eq(cj_without(obj, "a"), "{\"b\":2}", "cj_without")
   pwe_eq(cj_without(base_codec::Json::Null, "a"), "{}", "cj_without non-obj")
 }
+
+test "pt_windows preserves cross-tier interleaved order weekly and rolling 300m" {
+  let c = PresentClock::{ now: 1790000000000L, offset_min: 480, lang: "zh", origin: "https://example.invalid" }
+  let interleaved = [
+    base_codec::json_obj([("kind", base_codec::json_str("weekly")), ("usedPercent", base_codec::json_num(10.0)), ("tag", base_codec::json_str("w1"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("rolling")), ("minutes", base_codec::json_int(300)), ("usedPercent", base_codec::json_num(20.0)), ("tag", base_codec::json_str("r1"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("weekly")), ("usedPercent", base_codec::json_num(30.0)), ("tag", base_codec::json_str("w2"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("rolling")), ("minutes", base_codec::json_int(300)), ("usedPercent", base_codec::json_num(40.0)), ("tag", base_codec::json_str("r2"))]),
+  ]
+  pwe_check(interleaved, c, "cross-tier interleaved weekly+rolling(300)")
+  let got = pt_windows(interleaved, c)
+  let want_tags = ["r1", "r2", "w1", "w2"]
+  let want_orders = [0, 0, 2, 2]
+  if got.length() != 4 {
+    panic("interleaved length: got " + got.length().to_string())
+  }
+  for i in 0..<4 {
+    match (cj_string(got[i], "tag"), cj_num(got[i], "order")) {
+      (Some(t), Some(o)) =>
+      if t != want_tags[i] || o.to_int() != want_orders[i] {
+        panic("interleaved[" + i.to_string() + "]: got (" + t + "," + o.to_int().to_string() + ")")
+      }
+      _ => panic("interleaved missing tag/order at " + i.to_string())
+    }
+  }
+}
+
+test "pt_times_obj, pt_times, pt_present_reset, and pt_stamp preserve semantics across edge cases" {
+  let c = PresentClock::{ now: 1790000000000L, offset_min: 480, lang: "zh", origin: "https://example.invalid" }
+  // Array with mixed primitives and nested objects/arrays
+  let arr = base_codec::json_arr([
+    base_codec::Json::Null,
+    base_codec::json_bool(true),
+    base_codec::json_int(7),
+    base_codec::json_str("plain"),
+    base_codec::json_obj([("id", base_codec::json_str("x")), ("createdAt", base_codec::json_int64(1790000000000L))]),
+    base_codec::json_arr([base_codec::json_str("leaf"), base_codec::json_obj([("lastActiveAt", base_codec::json_int64(1789996400000L))])]),
+  ])
+  let arr_out = present_times(arr, c)
+  match arr_out {
+    base_codec::Json::Arr(xs) => {
+      if xs.length() != 6 { panic("arr len mismatch") }
+      if !(xs[0] is base_codec::Json::Null) || !(xs[1] is base_codec::Json::Bool(true)) { panic("primitive array items altered") }
+      if cj_at(cj_at(xs[4], "time"), "createdAt") is base_codec::Json::Null { panic("missing nested object stamp") }
+      match xs[5] {
+        base_codec::Json::Arr(inner) =>
+        if cj_at(cj_at(inner[1], "time"), "lastActiveAt") is base_codec::Json::Null { panic("missing nested array stamp") }
+        _ => panic("expected nested array")
+      }
+    }
+    _ => panic("expected array")
+  }
+  // Primitive-only array returns exact same reference
+  let prim_arr = base_codec::json_arr([base_codec::Json::Null, base_codec::json_bool(false), base_codec::json_int(1), base_codec::json_str("s")])
+  if !physical_equal(present_times(prim_arr, c), prim_arr) {
+    panic("primitive array must return same reference")
+  }
+  // Duplicate stamp key & existing time field merge (last duplicate wins via json_obj_set)
+  let dup_obj = base_codec::json_obj([
+    ("name", base_codec::json_str("row")),
+    ("flag", base_codec::json_bool(false)),
+    ("empty", base_codec::Json::Null),
+    ("createdAt", base_codec::json_int64(1789990000000L)),
+    ("createdAt", base_codec::json_int64(1790000000000L)),
+    ("time", base_codec::json_obj([("existing", base_codec::json_bool(true))])),
+  ])
+  let dup_out = present_times(dup_obj, c)
+  let time_obj = cj_at(dup_out, "time")
+  if !(cj_at(time_obj, "existing") is base_codec::Json::Bool(true)) {
+    panic("existing time field must be preserved")
+  }
+  if cj_num(cj_at(time_obj, "createdAt"), "at") != Some(1790000000000.0) {
+    panic("duplicate createdAt stamp must keep last value")
+  }
+  // pt_present_reset with all 10 optional fields populated (exceeds initial cap 9 safely) and minimal fields
+  let reset_full = base_codec::json_obj([
+    ("id", base_codec::json_str("r1")),
+    ("kind", base_codec::json_str("weekly")),
+    ("model", base_codec::json_str("Opus")),
+    ("left", base_codec::json_int(2)),
+    ("expiries", base_codec::json_arr([base_codec::json_int64(1790100000000L), base_codec::json_str("bad")])),
+    ("usable", base_codec::json_bool(false)),
+  ])
+  let reset_shown = pt_present_reset(reset_full, c)
+  if cj_string(reset_shown, "id") != Some("r1") || cj_string(reset_shown, "kind") != Some("weekly") || cj_string(reset_shown, "model") != Some("Opus") || cj_at(reset_shown, "refills") is base_codec::Json::Null {
+    panic("pt_present_reset full fields missing")
+  }
+  match cj_at(reset_shown, "expiries") {
+    base_codec::Json::Arr(ex) => if ex.length() != 1 { panic("pt_present_reset expiries filter failed") }
+    _ => panic("pt_present_reset expiries must be array")
+  }
+  let reset_min = base_codec::json_obj([("kind", base_codec::json_str("credit")), ("left", base_codec::json_int(0))])
+  let min_shown = pt_present_reset(reset_min, c)
+  if !(cj_at(min_shown, "refills") is base_codec::Json::Null) || !(cj_at(min_shown, "id") is base_codec::Json::Null) {
+    panic("pt_present_reset minimal fields unexpected")
+  }
+  // pt_stamp caches >8 distinct stamps (growing past initial cap 8) and shares physical reference on repeat
+  let made = pt_made_new()
+  let s0 = pt_stamp(1790000001000.0, c, made, false)
+  for i in 1..<12 {
+    let _ = pt_stamp(1790000001000.0 + (i * 60000).to_double(), c, made, false)
+  }
+  let s0_again = pt_stamp(1790000001000.0, c, made, false)
+  if !physical_equal(s0, s0_again) {
+    panic("pt_stamp must return cached physical reference after growth past 8")
+  }
+}

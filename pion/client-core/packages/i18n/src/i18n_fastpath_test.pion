@@ -145,3 +145,121 @@ test "fill preserves exact edge cases and returns original reference when unmatc
     panic("unmatched utf8 must return original text")
   }
 }
+
+test "fill1 and fill2 match fill byte-for-byte and keep unmatched reference" {
+  let plain = "no braces"
+  if !physical_equal(fill1(plain, "a", "b"), plain) {
+    panic("fill1 without brace must return original text")
+  }
+  if !physical_equal(fill2(plain, "a", "b", "c", "d"), plain) {
+    panic("fill2 without brace must return original text")
+  }
+  let templates = [
+    "",
+    "plain",
+    "{",
+    "{abc",
+    "{x}",
+    "{}",
+    "pre {unknown} post",
+    "{a{b}}",
+    "{unclosed {a}",
+    "{a}{a}",
+    "{a} {b} {a}",
+    "{b}-{a}",
+    "{a} {b}",
+    "你好 {who} 🎉 未闭合 {bad {who}！ {other}", // non-ui: UTF-8 boundary test fixture
+    "中文 {nope} 😀", // non-ui: UTF-8 boundary test fixture
+  ]
+  let pairs1 : Array[(String, String)] = [
+    ("a", "1"),
+    ("b", "{a}"),
+    ("z", "Z"),
+    ("", "EMPTY"),
+    ("who", "世界🚀"), // non-ui: UTF-8 boundary test fixture
+  ]
+  for t in templates {
+    for p in pairs1 {
+      let want = fill(t, [p])
+      let got = fill1(t, p.0, p.1)
+      fp_eq(got, want, "fill1(" + t + ", " + p.0 + ")")
+      if want == t && !physical_equal(got, t) {
+        panic("fill1 unmatched must return original reference: " + t)
+      }
+    }
+  }
+  let pairs2 : Array[(String, String, String, String)] = [
+    ("a", "1", "b", "2"),
+    ("a", "{b}", "b", "{a}"),
+    ("k", "first", "k", "second"),
+    ("x", "X", "k", "K"),
+    ("who", "世界🚀", "other", "值"), // non-ui: UTF-8 boundary test fixture
+    ("z", "Z", "w", "W"),
+  ]
+  for t in templates {
+    for p in pairs2 {
+      let want = fill(t, [(p.0, p.1), (p.2, p.3)])
+      let got = fill2(t, p.0, p.1, p.2, p.3)
+      fp_eq(got, want, "fill2(" + t + ", " + p.0 + ", " + p.2 + ")")
+      if want == t && !physical_equal(got, t) {
+        panic("fill2 unmatched must return original reference: " + t)
+      }
+    }
+  }
+}
+
+test "tr1 and tr2 match tr for catalog, plural, overlay, fallback, missing key, and utf8" {
+  // Catalog plural & plain keys across languages (production keys already in catalog)
+  let langs = ["zh", "zh-TW", "en", "ja", "ko", "fr-FR"]
+  let ns = ["1", " 1 ", "\t1\n", "2", "0", "01", "10"]
+  for lang in langs {
+    for n in ns {
+      fp_eq(
+        tr1(lang, "core-logic.format.until.minutes", "n", n),
+        tr(lang, "core-logic.format.until.minutes", args=[("n", n)]),
+        "tr1 catalog plural " + lang + " n=" + n,
+      )
+      fp_eq(
+        tr2(lang, "core-logic.format.until.days_hours", "n", n, "h", "5"),
+        tr(lang, "core-logic.format.until.days_hours", args=[("n", n), ("h", "5")]),
+        "tr2 catalog days_hours " + lang + " n=" + n,
+      )
+    }
+    fp_eq(
+      tr2(lang, "core-logic.format.date_time", "date", "12月29日", "time", "09:30"), // non-ui: test fixture
+      tr(lang, "core-logic.format.date_time", args=[("date", "12月29日"), ("time", "09:30")]), // non-ui: test fixture
+      "tr2 date_time " + lang,
+    )
+    // Missing key returns key unchanged
+    let k_missing = "missing.test.key"
+    fp_eq(tr1(lang, k_missing, "n", "1"), tr(lang, k_missing, args=[("n", "1")]), "tr1 missing " + lang)
+    fp_eq(tr2(lang, k_missing, "a", "1", "b", "2"), tr(lang, k_missing, args=[("a", "1"), ("b", "2")]), "tr2 missing " + lang)
+  }
+  // Overlay: plural, duplicate k0==k1, second n=1, zh fallback, said_by
+  let k_plural = "t.plural"
+  let k_dup = "t.dup"
+  let k_zh_only = "t.zh_only"
+  let k_none_one = "t.none_one"
+  clear_words()
+  put_words("zh", [
+    (k_plural, CatalogEntry::Plural(Some("ONE:{n}:{x}"), "MANY:{n}:{x}")),
+    (k_dup, CatalogEntry::Plain("{k}-{k}-{u}")),
+    (k_zh_only, CatalogEntry::Plain("中:{who}")), // non-ui: overlay fallback test fixture
+    (k_none_one, CatalogEntry::Plural(None, "OTHER:{n}")),
+  ])
+  put_words("en", [
+    (k_plural, CatalogEntry::Plural(Some("1 item {x}"), "{n} items {x}")),
+  ])
+  fp_eq(tr1("en", k_plural, "n", " 1 "), tr("en", k_plural, args=[("n", " 1 ")]), "tr1 overlay en n=1")
+  fp_eq(tr1("en", k_plural, "n", "2"), tr("en", k_plural, args=[("n", "2")]), "tr1 overlay en n=2")
+  fp_eq(tr2("en", k_plural, "x", "ok", "n", "1"), tr("en", k_plural, args=[("x", "ok"), ("n", "1")]), "tr2 overlay second n=1")
+  fp_eq(tr2("en", k_plural, "n", "2", "n", " 1 "), tr("en", k_plural, args=[("n", "2"), ("n", " 1 ")]), "tr2 overlay dup n=2 then n=1")
+  fp_eq(tr2("zh", k_dup, "k", "first", "k", "second"), tr("zh", k_dup, args=[("k", "first"), ("k", "second")]), "tr2 dup k0==k1")
+  fp_eq(tr1("en", k_zh_only, "who", "世界🚀"), tr("en", k_zh_only, args=[("who", "世界🚀")]), "tr1 zh fallback utf8") // non-ui: UTF-8 test fixture
+  fp_eq(tr1("zh", k_none_one, "n", "1"), tr("zh", k_none_one, args=[("n", "1")]), "tr1 plural None one")
+  set_said_by(Some(fn(s : String) -> String { "[" + s + "]" }))
+  fp_eq(tr1("en", k_plural, "n", "1"), tr("en", k_plural, args=[("n", "1")]), "tr1 said_by")
+  fp_eq(tr2("en", k_plural, "n", "2", "x", "yo"), tr("en", k_plural, args=[("n", "2"), ("x", "yo")]), "tr2 said_by")
+  set_said_by(None)
+  clear_words()
+}

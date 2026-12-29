@@ -124,7 +124,7 @@ pub fn format_clock(ms : Int64, utc_offset_min : Int) -> String {
 
 pub fn format_date_clock(ms : Int64, utc_offset_min : Int, lang : String) -> String {
   let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
-  i18n::tr(lang, "core-logic.format.date_time", args=[("date", format_month_day(month, day, lang)), ("time", fv_clock_of(h, m))])
+  i18n::tr2(lang, "core-logic.format.date_time", "date", format_month_day(month, day, lang), "time", fv_clock_of(h, m))
 }
 
 /// `M/D HH:MM:SS`, the month and its day of as few digits as they take, one string made (each part is of one or two
@@ -161,18 +161,18 @@ pub fn format_relative_time(ms : Int64, now_ms : Int64, utc_offset_min : Int, la
   }
   let minutes = round_half_away(seconds.to_double() / 60.0)
   if minutes < 60.to_int64() {
-    return i18n::tr(lang, "core-logic.format.ago.minutes", args=[("n", minutes.to_string())])
+    return i18n::tr1(lang, "core-logic.format.ago.minutes", "n", minutes.to_string())
   }
   let hours = round_half_away(minutes.to_double() / 60.0)
   if hours < 24.to_int64() {
-    return i18n::tr(lang, "core-logic.format.ago.hours", args=[("n", hours.to_string())])
+    return i18n::tr1(lang, "core-logic.format.ago.hours", "n", hours.to_string())
   }
   let (_, month, day, _, h, m) = local_parts(ms, utc_offset_min)
   let time_s = fv_clock_of(h, m)
   if local_day(now_ms, utc_offset_min) - local_day(ms, utc_offset_min) == 1.to_int64() {
-    return i18n::tr(lang, "core-logic.format.ago.yesterday", args=[("time", time_s)])
+    return i18n::tr1(lang, "core-logic.format.ago.yesterday", "time", time_s)
   }
-  i18n::tr(lang, "core-logic.format.date_time", args=[("date", format_month_day(month, day, lang)), ("time", time_s)])
+  i18n::tr2(lang, "core-logic.format.date_time", "date", format_month_day(month, day, lang), "time", time_s)
 }
 
 // ---------------------------------------------------------------------------
