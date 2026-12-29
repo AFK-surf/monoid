@@ -272,7 +272,7 @@ fn ClientCore::choose_hub_expected(self : ClientCore, key : String, revision : I
 fn choose_mar_clear_fast_intent(o : present::ChooseOf, value : base_codec::Json, draft : base_codec::Json) -> Bool {
   (o is present::ChooseOf::Session(_)) &&
   present::cj_text(value, "runtime") == Some("mar") &&
-  !ch_any_field(draft, ["model", "runtime", "effort", "context", "profile", "profiles", "tui"]) &&
+  !ch_any_field(draft, ["model", "runtime", "effort", "context", "profile", "profiles", "tui", "agyFileInput"]) &&
   present::chosen_speed(value) == Some("fast") &&
   (present::cj_bool(draft, "fast") == Some(false) || present::cj_string(draft, "speed") == Some("standard"))
 }
@@ -289,14 +289,24 @@ fn choose_mar_clear_fast_only(o : present::ChooseOf, v : base_codec::Json, draft
 
 /// Reply to an instant edit from the same snapshot save reads. The pick subscription
 /// is refreshed after the edit reply and can still show the previous selection.
-fn ClientCore::choose_save_state(self : ClientCore, key : String, o : present::ChooseOf, v : base_codec::Json) -> (Bool, Bool, Bool) {
+struct ChooseSaveState {
+  mode_only : Bool
+  agy_file_only : Bool
+  explicit_new_mode : Bool
+  explicit_new_agy_file : Bool
+  can_save : Bool
+}
+
+fn ClientCore::choose_save_state(self : ClientCore, key : String, o : present::ChooseOf, v : base_codec::Json) -> ChooseSaveState {
   let draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)
   let empty = match present::cj_get(draft, "profiles") {
     Some(base_codec::Json::Arr(xs)) => xs.length() == 0
     _ => false
   }
-  let mode_only = (o is present::ChooseOf::Session(_)) && present::cj_bool(draft, "tui").is_some() && !ch_any_field(draft, ["model", "runtime", "effort", "fast", "speed", "context", "profiles", "profile"])
+  let mode_only = (o is present::ChooseOf::Session(_)) && present::cj_bool(draft, "tui").is_some() && !ch_any_field(draft, ["model", "runtime", "effort", "fast", "speed", "context", "profiles", "profile", "agyFileInput"])
+  let agy_file_only = (o is present::ChooseOf::Session(_)) && present::cj_true(v, "agyFileInputAvailable") && present::cj_bool(draft, "agyFileInput").is_some() && !ch_any_field(draft, ["model", "runtime", "effort", "fast", "speed", "context", "profiles", "profile", "tui"])
   let explicit_new_mode = (o is present::ChooseOf::New) && present::cj_true(v, "claudeModeAvailable") && present::cj_get(draft, "tui").is_some()
+  let explicit_new_agy_file = (o is present::ChooseOf::New) && present::cj_true(v, "agyFileInputAvailable") && present::cj_get(draft, "agyFileInput").is_some()
   let clear_mar_fast = choose_mar_clear_fast_only(o, v, draft)
   // A reply can arrive before the station publishes its new value. An edit
   // back to the old value still needs a write after the previous one settles.
@@ -305,9 +315,9 @@ fn ClientCore::choose_save_state(self : ClientCore, key : String, o : present::C
     Some(sent) => !present::cj_none(draft) && !choose_same_fields(sent, present::cj_at(v, "next"))
     None => false
   }
-  let changed = in_flight || present::cj_true(v, "changed") || explicit_new_mode || differs
-  let valid = !empty && present::cj_none(present::cj_at(v, "borrow")) && (!present::cj_none(present::cj_at(v, "option")) || mode_only || clear_mar_fast)
-  (mode_only, explicit_new_mode, changed && valid)
+  let changed = in_flight || present::cj_true(v, "changed") || explicit_new_mode || explicit_new_agy_file || differs
+  let valid = !empty && present::cj_none(present::cj_at(v, "borrow")) && (!present::cj_none(present::cj_at(v, "option")) || mode_only || agy_file_only || clear_mar_fast)
+  ChooseSaveState::{ mode_only, agy_file_only, explicit_new_mode, explicit_new_agy_file, can_save: changed && valid }
 }
 
 /// `save` (`pick.save`): what the panel picked, made what it runs on; with picks of its own (a frequent
@@ -399,7 +409,8 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     let name = self.choose_place_name(choose_scope_of(station), station).unwrap_or(present::choose_station_id(station))
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.mar_fast_unavailable", args=[("name", name)])))
   }
-  let (mode_only, explicit_new_mode, can_save) = self.choose_save_state(key, o, v)
+  let st = self.choose_save_state(key, o, v)
+  let (mode_only, agy_file_only, explicit_new_mode, explicit_new_agy_file, can_save) = (st.mode_only, st.agy_file_only, st.explicit_new_mode, st.explicit_new_agy_file, st.can_save)
   if !can_save {
     self.choose.drafts.remove(key)
     self.choose_changed()
@@ -450,6 +461,9 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
         if explicit_new_mode {
           p.push(("tui", base_codec::json_bool(present::cj_true(next, "tui"))))
         }
+        if explicit_new_agy_file {
+          p.push(("agyFileInput", base_codec::json_bool(present::cj_true(next, "agyFileInput"))))
+        }
         p.push(("context", present::cj_at(next, "context")))
         match self.choose_pick_new(scope_ws, base_codec::json_obj(p)) {
           Ok(_) => ()
@@ -475,18 +489,21 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
     present::ChooseOf::Session(skey) => {
       if mode_only {
         ChooseSaved::Op("session.settings", base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("tui", base_codec::json_bool(present::cj_true(next, "tui")))]), None)
+      } else if agy_file_only {
+        ChooseSaved::Op("session.settings", base_codec::json_obj([("station", base_codec::json_str(station)), ("key", base_codec::json_str(skey)), ("agyFileInput", base_codec::json_bool(present::cj_true(next, "agyFileInput")))]), None)
       } else {
         let over = self.choose.saving.get(key).unwrap_or(0) > 0
         let draft = self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)
         let speed_only = !over &&
         present::cj_text(next, "runtime") == Some("mar") &&
-        !ch_any_field(draft, ["model", "runtime", "effort", "context", "profile", "profiles", "tui"]) &&
+        !ch_any_field(draft, ["model", "runtime", "effort", "context", "profile", "profiles", "tui", "agyFileInput"]) &&
         ch_any_field(draft, ["fast", "speed"]) &&
         present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(previous, "runtime")) &&
         present::cj_eq(present::cj_at(next, "model"), present::cj_at(previous, "model")) &&
         present::cj_eq(present::cj_at(next, "effort"), present::cj_at(previous, "effort")) &&
         present::cj_eq(present::cj_at(next, "context"), present::cj_at(previous, "context")) &&
         present::cj_eq(present::cj_at(next, "tui"), present::cj_at(previous, "tui")) &&
+        present::cj_eq(present::cj_at(next, "agyFileInput"), present::cj_at(previous, "agyFileInput")) &&
         same_raw_accounts(draft, previous)
         if speed_only {
           let p : Array[(String, base_codec::Json)] = [
@@ -527,6 +544,9 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
           }
           if present::cj_true(v, "claudeModeAvailable") && (over || present::cj_true(next, "tui") != present::cj_true(previous, "tui")) {
             p.push(("tui", base_codec::json_bool(present::cj_true(next, "tui"))))
+          }
+          if present::cj_true(v, "agyFileInputAvailable") && (over || present::agy_file_opt(next) != present::agy_file_opt(previous)) {
+            p.push(("agyFileInput", base_codec::json_bool(present::cj_true(next, "agyFileInput"))))
           }
           if present::cj_true(v, "fastAvailable") || (present::cj_text(next, "runtime") == Some("mar") && present::cj_bool(next, "fast") == Some(false)) {
             p.push(("fast", present::cj_at(next, "fast")))
@@ -1053,7 +1073,7 @@ pub fn ClientCore::choose_overview_came(self : ClientCore, station : String, cha
 /// Whether `call_name` is one of the choose calls (`core/calls.ts` `kind: "choose"`).
 fn is_choose_call(call_name : String) -> Bool {
   match call_name {
-    "newChat.pick" | "newChat.create" | "newChat.place" | "newChat.migrate" | "pick.set" | "pick.defaultTui" | "pick.like" | "pick.forget" | "pick.save" | "pick.repick" | "pick.borrow" => true
+    "newChat.pick" | "newChat.create" | "newChat.place" | "newChat.migrate" | "pick.set" | "pick.defaultTui" | "pick.defaultAgyFileInput" | "pick.like" | "pick.forget" | "pick.save" | "pick.repick" | "pick.borrow" => true
     _ => false
   }
 }
@@ -1070,6 +1090,15 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
     return match read_params(lang, params, [param("tui", ParamKind::Bool, ParamMode::Req)]) {
       Ok(p) => {
         self.choose_set_default_tui(param_bool(p, "tui"))
+        Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
+      }
+      Err(e) => Some(protocol::CoreEvent::Err(id, e))
+    }
+  }
+  if call_name == "pick.defaultAgyFileInput" {
+    return match read_params(lang, params, [param("agyFileInput", ParamKind::Bool, ParamMode::Req)]) {
+      Ok(p) => {
+        self.choose_set_default_agy_file_input(param_bool(p, "agyFileInput"))
         Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
       }
       Err(e) => Some(protocol::CoreEvent::Err(id, e))
@@ -1207,7 +1236,7 @@ fn ClientCore::call_choose(self : ClientCore, id : Int64, call_name : String, ra
         if present::cj_true(params, "canSave") {
           match (present::choose_of(of_name, self.lang), self.choose_pick_now(station, of_name, full=false)) {
             (Ok(o), Ok(v)) => {
-              let (_, _, can_save) = self.choose_save_state(choose_pick_key(station, of_name), o, v)
+              let can_save = self.choose_save_state(choose_pick_key(station, of_name), o, v).can_save
               // (used up or out of reach here, with somewhere else to go: which is asked first, `stay.asks`)
               let asks = can_save && self.choose_pick_now(station, of_name) is Ok(p) && present::cj_true(present::cj_at(p, "stay"), "asks")
               ok(base_codec::json_obj([("canSave", base_codec::json_bool(can_save && !asks))]))

@@ -22,6 +22,7 @@ test "archive session_json and turn_summary_json parity" {
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "profilePinned"), base_codec::json_bool(true)))
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "fast"), base_codec::json_bool(false)))
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "tui"), base_codec::json_bool(true)))
+  assert(base_codec::json_get(sj, "agyFileInput").is_none())
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "speed"), base_codec::json_str("fast")))
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "afresh"), base_codec::json_null()))
   assert(base_codec::json_eq(readops_core::json_val_or_null(sj, "running"), base_codec::json_bool(true)))
@@ -43,6 +44,23 @@ test "archive session_json and turn_summary_json parity" {
   assert(base_codec::json_eq(readops_core::json_val_or_null(tj, "waitWatch"), base_codec::json_bool(true)))
   let ab = readops_core::json_val_or_null(tj, "about")
   assert(base_codec::json_eq(readops_core::json_val_or_null(ab, "seq"), base_codec::json_int(3)))
+}
+
+test "archive session_json distinguishes agy_file_input true, false, and null" {
+  let r_on : Map[String, base_codec::Json] = Map::new()
+  r_on.set("key", base_codec::json_str("s-on"))
+  r_on.set("agy_file_input", base_codec::json_int(1))
+  assert(base_codec::json_eq(readops_core::json_val_or_null(session_json(r_on), "agyFileInput"), base_codec::json_bool(true)))
+
+  let r_off : Map[String, base_codec::Json] = Map::new()
+  r_off.set("key", base_codec::json_str("s-off"))
+  r_off.set("agy_file_input", base_codec::json_int(0))
+  assert(base_codec::json_eq(readops_core::json_val_or_null(session_json(r_off), "agyFileInput"), base_codec::json_bool(false)))
+
+  let r_null : Map[String, base_codec::Json] = Map::new()
+  r_null.set("key", base_codec::json_str("s-null"))
+  r_null.set("agy_file_input", base_codec::json_null())
+  assert(base_codec::json_get(session_json(r_null), "agyFileInput").is_none())
 }
 
 test "chatparts latest_turn and is_integer_json" {

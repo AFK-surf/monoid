@@ -8,12 +8,13 @@ let combo_star_head : String = "combo:"
 /// The key a configuration is starred under: its model, then what it runs with, none of which holds a `|`.
 pub fn combo_star_key(v : base_codec::Json) -> String {
   let or_none = fn(x : Option[String]) -> String { match x { Some(s) => s; None => "" } }
+  let agy_flag = match cj_bool(v, "agyFileInput") { Some(true) => "agy1"; Some(false) => "agy0"; None => "" }
   combo_star_head + mn_join([
     or_none(cj_text(v, "model")),
     or_none(cj_text(v, "runtime")),
     or_none(cj_text(v, "effort")),
     or_none(chosen_speed(v)),
-    if cj_true(v, "tui") { "tui" } else { "" },
+    if cj_true(v, "tui") { "tui" } else if agy_flag != "" { agy_flag } else { "" },
     match context_of(cj_get(v, "context")) { Some(c) => ch_num_text(c); None => "" },
   ], "|")
 }
@@ -43,6 +44,8 @@ pub fn combo_of_star(key : String) -> Option[base_codec::Json] {
   ]
   push_speed(fields, if speed == "ultrafast" { Some(speed) } else { None })
   if parts[n - 2] == "tui" { fields.push(("tui", base_codec::json_bool(true))) }
+  else if parts[n - 2] == "agy1" { fields.push(("agyFileInput", base_codec::json_bool(true))) }
+  else if parts[n - 2] == "agy0" { fields.push(("agyFileInput", base_codec::json_bool(false))) }
   fields.push(("context", cj_opt_num(context_of(Some(base_codec::json_str(parts[n - 1]))))))
   Some(base_codec::json_obj(fields))
 }

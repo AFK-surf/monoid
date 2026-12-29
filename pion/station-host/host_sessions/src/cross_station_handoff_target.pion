@@ -471,7 +471,7 @@ fn handoff_handle_prepare(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    if reason == "model_change" || admit_rt == "mar" || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
+    if reason == "model_change" || admit_rt == "mar" || (admit_rt == "agy" && base_codec::json_get(sess, "agyFileInput").is_some()) || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
       handoff_prepare_flags(t, session_key, admit_rt, sess, speed, copy_tui=reason == "model_change")?
     }
     for th in threads {

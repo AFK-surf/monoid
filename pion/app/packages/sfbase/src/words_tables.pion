@@ -1513,6 +1513,9 @@ let words_keys : String =
 "web-main.mode.single.description\u{1e}" +
 "web-main.mode.single.label\u{1e}" +
 "web-main.model.account\u{1e}" +
+"web-main.model.agyFileInput\u{1e}" +
+"web-main.model.agyFileInputDirect\u{1e}" +
+"web-main.model.agyFileInputFile\u{1e}" +
 "web-main.model.allModels\u{1e}" +
 "web-main.model.auto\u{1e}" +
 "web-main.model.borrowed\u{1e}" +
@@ -1522,6 +1525,7 @@ let words_keys : String =
 "web-main.model.confirm\u{1e}" +
 "web-main.model.context\u{1e}" +
 "web-main.model.current\u{1e}" +
+"web-main.model.defaultAgyFileInput\u{1e}" +
 "web-main.model.defaultEffort\u{1e}" +
 "web-main.model.defaultTui\u{1e}" +
 "web-main.model.effort\u{1e}" +
@@ -7314,6 +7318,9 @@ let zh_packed : String =
 "它看到的所有 thread 都进入同一个会话，适合长期值守的助手\u{1e}" +
 "所有 thread 共用一个会话\u{1e}" +
 "账号\u{1e}" +
+"发送方式\u{1e}" +
+"直接发送\u{1e}" +
+"通过文件\u{1e}" +
 "全部模型\u{1e}" +
 "自动\u{1e}" +
 "已发起分享，账号同步到此 station 后可用\u{1e}" +
@@ -7323,6 +7330,7 @@ let zh_packed : String =
 "确认\u{1e}" +
 "上下文\u{1e}" +
 "当前\u{1e}" +
+"新对话默认通过文件发送\u{1e}" +
 "默认深度\u{1e}" +
 "新对话默认使用 TUI\u{1e}" +
 "思考深度\u{1e}" +
@@ -13115,6 +13123,9 @@ let zh_tw_packed : String =
 "它看到的所有 thread 都進入同一個會話，適合長期值守的助手\u{1e}" +
 "所有 thread 共用一個會話\u{1e}" +
 "帳號\u{1e}" +
+"傳送方式\u{1e}" +
+"直接傳送\u{1e}" +
+"透過檔案\u{1e}" +
 "全部模型\u{1e}" +
 "自動\u{1e}" +
 "已發起分享，帳號同步到此 station 後可用\u{1e}" +
@@ -13124,6 +13135,7 @@ let zh_tw_packed : String =
 "確認\u{1e}" +
 "上下文\u{1e}" +
 "目前\u{1e}" +
+"新對話預設透過檔案傳送\u{1e}" +
 "預設深度\u{1e}" +
 "新對話預設使用 TUI\u{1e}" +
 "思考深度\u{1e}" +
@@ -18916,6 +18928,9 @@ let en_packed : String =
 "Every thread it sees shares one session. Suited to an always-on assistant.\u{1e}" +
 "One shared session\u{1e}" +
 "Account\u{1e}" +
+"Send mode\u{1e}" +
+"Direct\u{1e}" +
+"As file\u{1e}" +
 "All models\u{1e}" +
 "Auto\u{1e}" +
 "Sharing started; the account can be used once it reaches this station\u{1e}" +
@@ -18925,6 +18940,7 @@ let en_packed : String =
 "Confirm\u{1e}" +
 "Context\u{1e}" +
 "Current\u{1e}" +
+"Send as file by default for new chats\u{1e}" +
 "Default effort\u{1e}" +
 "Use TUI by default for new chats\u{1e}" +
 "Effort\u{1e}" +
@@ -24717,6 +24733,9 @@ let ja_packed : String =
 "表示されるすべてのスレッドで 1 つのセッションを共有します。常駐アシスタントに適しています。\u{1e}" +
 "全スレッドで 1 つのセッション\u{1e}" +
 "アカウント\u{1e}" +
+"送信方式\u{1e}" +
+"直接送信\u{1e}" +
+"ファイル経由\u{1e}" +
 "モデル一覧\u{1e}" +
 "自動\u{1e}" +
 "共有を開始しました。アカウントがこの station に同期されると利用できます\u{1e}" +
@@ -24726,6 +24745,7 @@ let ja_packed : String =
 "確定\u{1e}" +
 "コンテキスト\u{1e}" +
 "現在\u{1e}" +
+"新規チャットでデフォルトでファイル経由にする\u{1e}" +
 "デフォルトの深さ\u{1e}" +
 "新規チャットでデフォルトで TUI を使用\u{1e}" +
 "思考の深さ\u{1e}" +
@@ -30518,6 +30538,9 @@ let ko_packed : String =
 "확인하는 모든 스레드가 하나의 세션을 공유합니다. 상시 대기하는 어시스턴트에 적합합니다.\u{1e}" +
 "모든 스레드가 하나의 세션 공유\u{1e}" +
 "계정\u{1e}" +
+"전송 방식\u{1e}" +
+"직접 전송\u{1e}" +
+"파일로 전송\u{1e}" +
 "전체 모델\u{1e}" +
 "자동\u{1e}" +
 "공유가 시작되었으며 계정이 이 station에 동기화되면 사용할 수 있습니다\u{1e}" +
@@ -30527,6 +30550,7 @@ let ko_packed : String =
 "확인\u{1e}" +
 "컨텍스트\u{1e}" +
 "현재\u{1e}" +
+"새 대화에서 기본적으로 파일로 전송\u{1e}" +
 "기본 추론 깊이\u{1e}" +
 "새 대화에서 기본적으로 TUI 사용\u{1e}" +
 "추론 깊이\u{1e}" +

@@ -326,7 +326,7 @@ fn handoff_chat_unstage_in_tx(t : sql_db::Db, session_key : String, ws : String,
     ))?
   }
   handoff_cleared(t.run_opened_view_session(
-    "UPDATE sessions SET ws=?1, came_from=?2, archived_at=?3, title=?4, model=?5, effort=?6, speed=?7, tui=?8, context=?9 WHERE key=?10",
+    "UPDATE sessions SET ws=?1, came_from=?2, archived_at=?3, title=?4, model=?5, effort=?6, speed=?7, tui=?8, agy_file_input=?11, context=?9 WHERE key=?10",
     [
       base_codec::json_str(prev_ws),
       handoff_json_opt_val(prev, "came_from"),
@@ -338,6 +338,7 @@ fn handoff_chat_unstage_in_tx(t : sql_db::Db, session_key : String, ws : String,
       handoff_json_opt_val(prev, "tui"),
       handoff_json_opt_val(prev, "context"),
       k,
+      handoff_json_opt_val(prev, "agy_file_input"),
     ],
     session_key,
     true,

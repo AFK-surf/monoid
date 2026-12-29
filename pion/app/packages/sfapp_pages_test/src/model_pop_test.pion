@@ -2455,6 +2455,93 @@ test "instant picker saves context, speed, Claude mode and search selection" {
   }
 }
 
+test "AGY model panel shows send mode on desktop and phone sheet, toggles direct/file and defaultAgyFileInput, and hides on non-AGY" {
+  // Desktop right column
+  let (t, src, calls) = cl_at("newchat-model", 1280.0, 800.0)
+  // On non-AGY (Claude) model, send mode is hidden
+  cl_must(t.find("发送方式") is Option::None, "hidden on claude")
+  // Switch fixture model to AGY
+  sffixture::new_fix.d_model = "gemini-4-neon"
+  sffixture::new_fix.d_runtime = "agy"
+  sffixture::new_fix.model = "gemini-4-neon"
+  sffixture::new_fix.runtime = "agy"
+  sffixture::new_fix.default_agy_file_input = true
+  sffixture::new_fix.agy_file_input = None
+  sffixture::new_fix.d_agy_file_input = None
+  (src.call)("pick.set", settings::obj([("station", codec::Json::String("ws1/st1")), ("of", codec::Json::String("new")), ("runtime", codec::Json::String("agy"))]), fn(_) { () })
+  t.run_for(ui::move_most_ms)
+  cl_must(t.find("发送方式") is Some(_), "shown on agy desktop")
+  cl_must(t.find("通过文件") is Some(_), "default shows as file")
+  t.click(.Button, label="发送方式 通过文件")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemRadio, label="直接发送")
+  t.run_for(ui::move_most_ms)
+  cl_must(sffixture::new_fix.d_agy_file_input == Some(false), "draft switched to direct")
+  t.click(.Button, label="发送方式 直接发送")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemCheckbox, label="新对话默认通过文件发送")
+  t.run_for(ui::move_most_ms)
+  cl_must(!sffixture::new_fix.default_agy_file_input, "default toggled off")
+  cl_must(collections::arr_iter(calls).any(fn(c) { c.0 == "pick.defaultAgyFileInput" }), "called pick.defaultAgyFileInput")
+
+  // Instant mode saves immediately
+  cl_set(t, src, ["modelInstant"], true)
+  t.click(.Button, label="发送方式 直接发送")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemRadio, label="通过文件")
+  t.run_for(ui::move_most_ms)
+  cl_must(sffixture::new_fix.agy_file_input == Some(true), "instant mode saved agyFileInput")
+
+  // Phone sheet
+  let (tp, srcp, _) = cl_at("newchat-model", 390.0, 844.0, platform=2)
+  sffixture::new_fix.d_model = "gemini-4-neon"
+  sffixture::new_fix.d_runtime = "agy"
+  sffixture::new_fix.model = "gemini-4-neon"
+  sffixture::new_fix.runtime = "agy"
+  (srcp.call)("pick.set", settings::obj([("station", codec::Json::String("ws1/st1")), ("of", codec::Json::String("new")), ("runtime", codec::Json::String("agy"))]), fn(_) { () })
+  tp.run_for(ui::move_most_ms)
+  tp.click(.Button, label=sf::t("web-main.model.runSettings"))
+  tp.run_for(ui::move_most_ms)
+  cl_must(tp.find("发送方式") is Some(_), "shown in phone sheet")
+}
+
+test "AGY model panel clicking a combo carrying agyFileInput writes it into draft" {
+  let base = sfapp::fixture_app("newchat-crowded-runtimes-model")
+  let picked_calls : Array[codec::Json] = []
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    settings::fixture_followed()
+    let snap = base.topic(name, params).get().snapshot()
+    match (name, snap.value) {
+      ("pick", Some(codec::Json::Object(o))) => {
+        let m = o.copy()
+        m.set("combos", codec::Json::Array([
+          settings::obj([
+            ("model", codec::Json::String("gemini-4-neon")),
+            ("runtime", codec::Json::String("agy")),
+            ("effort", codec::Json::String("low")),
+            ("fast", codec::Json::Null),
+            ("agyFileInput", codec::Json::True),
+            ("context", codec::Json::Null),
+            ("name", codec::Json::String("Gemini 4 Neon")),
+            ("text", codec::Json::String("Low · 通过文件")),
+            ("selected", codec::Json::False),
+          ]),
+        ]))
+        sfbase::Topic::{ ..snap, value: Some(codec::Json::Object(m)) }
+      }
+      _ => snap
+    }
+  }, call: fn(name, params, done) {
+    if name == "pick.set" { picked_calls.push(params) }
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/model_pop_test.pion:2515@stillfail")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="Gemini 4 Neon · Low · 通过文件")
+  t.run_for(ui::move_most_ms)
+  cl_must(collections::arr_iter(picked_calls).any(fn(p) { settings::field(Some(p), "agyFileInput") is Some(codec::Json::True) }), "combo click passes agyFileInput: true to pick.set")
+}
+
 test "instant picker collapses the entire empty Hub footer and restores it when confirmation returns" {
   for win in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
     let base = sfapp::fixture_app("newchat")

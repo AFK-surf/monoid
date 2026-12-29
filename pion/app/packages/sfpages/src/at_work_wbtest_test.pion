@@ -655,7 +655,6 @@ test "a switch of the settings whose turning is on its way till it is answered (
     ("password.setSettings", sf::t("web-pages.plugins.bitwarden.indexWhileLocked"), page(bitwarden, "settings-plugin-bitwarden-connected")),
     ("plugin.setEnabled", sf::t("web-pages.plugins.ws.enable"), fn(core) { aw_open(core, .Plugin("st1#dev.example.audit-hook"), "settings-plugin-quarantined", ready=fn() { sfbase::plugins_feature.set(true) }) }),
     ("workspaceSettings.set", "工作区插件", page(.Workspace, "settings")),
-    ("workspaceSettings.set", sf::t("web-pages.agyFileInput.title"), page(.Workspace, "settings")),
     ("workspaceSettings.set", sf::t("web-pages.experimental.telegram.title"), page(.Workspace, "settings")),
     ("workspace.setWay", "使用官方中继", aw_ways),
     ("copies.setSettings", sf::t("web-pages.backup.originals"), page(.StationBackup("ws1/st1"), "settings-backup-station")),

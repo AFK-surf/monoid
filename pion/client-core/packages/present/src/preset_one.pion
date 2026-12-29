@@ -95,6 +95,7 @@ fn preset_model_view(m : base_codec::Json) -> Option[core_bus::TypedPresetModel]
     effort: cj_string(m, "effort"),
     fast: cj_bool(m, "fast"),
     tui: cj_bool(m, "tui"),
+    agy_file_input: cj_bool(m, "agyFileInput"),
     speed: cj_string(m, "speed"),
     context: preset_count(m, "context"),
     profile: cj_string(m, "profile"),

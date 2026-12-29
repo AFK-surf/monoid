@@ -512,13 +512,13 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
     }
     "session.settings" => {
       let body = p_pick(params, [
-        "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "repick", "afresh",
+        "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "agyFileInput", "context", "repick", "afresh",
       ])
       make_station_op_at(params, "key", "POST", "/sessions/", "/settings", Some(body), OpEffect::Session(p_word(params, "key")))
     }
     "session.new" => {
       let body = p_pick(params, [
-        "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "context", "preset", "folder",
+        "runtime", "profile", "profiles", "model", "effort", "fast", "speed", "tui", "agyFileInput", "context", "preset", "folder",
       ])
       make_station_op(params, "POST", "/sessions", Some(body), OpEffect::Session(None))
     }

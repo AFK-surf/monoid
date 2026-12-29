@@ -15,6 +15,7 @@ import "present"
 struct ChooseNext {
   key : String
   mut tui : Option[Bool]
+  mut agy_file_input : Option[Bool]
 }
 
 /// A model borrowed from a control's panel on its way (`#lent`): its control and how it was picked.
@@ -1067,7 +1068,7 @@ fn ClientCore::choose_pending(self : ClientCore, scope_ws : String) -> ChooseNex
   match self.choose.next.get(scope_ws) {
     Some(p) => p
     None => {
-      let p = ChooseNext::{ key: self.pending_key_made(), tui: None }
+      let p = ChooseNext::{ key: self.pending_key_made(), tui: None, agy_file_input: None }
       self.choose.next.set(scope_ws, p)
       p
     }

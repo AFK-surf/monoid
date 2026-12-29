@@ -210,3 +210,28 @@ test "send hot path: agy_target skips own session reread while still checking ot
   ch_must(sess_reads == 1, "only peer session queried (own session skipped), got " + sess_reads.to_string())
   core.stop()
 }
+
+test "agy_target respects explicit session agyFileInput over workspace setting and falls back when omitted" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let station = ChStation::new()
+  let (core, st) = shp_setup(rt, s, "shp-agy-flag", station)
+  let ev = match core.station_events(st) { Some(e) => e; None => panic("station_events") }
+  let r_off = match base_codec::json_parse("{\"id\":\"a-off\",\"session\":\"chat:a-off\",\"thread\":20,\"title\":\"Off\",\"runtime\":\"agy\",\"agyFileInput\":false,\"agents\":[{\"key\":\"chat:a-off\",\"runtime\":\"agy\",\"agyFileInput\":false}]}") { Ok(j) => j; _ => panic("r_off") }
+  let r_on = match base_codec::json_parse("{\"id\":\"a-on\",\"session\":\"chat:a-on\",\"thread\":21,\"title\":\"On\",\"runtime\":\"agy\",\"agyFileInput\":true,\"agents\":[{\"key\":\"chat:a-on\",\"runtime\":\"agy\",\"agyFileInput\":true}]}") { Ok(j) => j; _ => panic("r_on") }
+  let r_old = match base_codec::json_parse("{\"id\":\"a-old\",\"session\":\"chat:a-old\",\"thread\":22,\"title\":\"Old\",\"runtime\":\"agy\",\"agents\":[{\"key\":\"chat:a-old\",\"runtime\":\"agy\"}]}") { Ok(j) => j; _ => panic("r_old") }
+  ch_must(ev.apply_snapshot(base_codec::json_arr([r_off, r_on, r_old])) is sql::SqlResult::Ok(_), "snapshot")
+  let _ = rt.run_ready()
+  let ws = choose_scope_of(st)
+  // Workspace default ON (from shp_setup): explicit false still returns false; omitted returns true
+  ch_must(!core.agy_target(st, Some(20), Some("chat:a-off")), "explicit false beats ws true")
+  ch_must(core.agy_target(st, Some(21), Some("chat:a-on")), "explicit true stays true")
+  ch_must(core.agy_target(st, Some(22), Some("chat:a-old")), "omitted falls back to ws true")
+  // Workspace default OFF: explicit true still returns true; omitted returns false
+  let _ = ch_ok(core, 99, "workspaceSettings.set", "{\"workspace\":\"" + ws + "\",\"agyFileInput\":false}")
+  let _ = rt.run_ready()
+  ch_must(!core.agy_target(st, Some(20), Some("chat:a-off")), "explicit false stays false")
+  ch_must(core.agy_target(st, Some(21), Some("chat:a-on")), "explicit true beats ws false")
+  ch_must(!core.agy_target(st, Some(22), Some("chat:a-old")), "omitted falls back to ws false")
+  core.stop()
+}

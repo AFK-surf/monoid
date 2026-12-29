@@ -431,6 +431,124 @@ test "pick: the panel of a new chat's control: drafted, saved, kept; starred, fo
   ch_must(code == "invalid_params", "tui required")
 }
 
+test "pick: agyFileInputAvailable, defaultAgyFileInput, and explicit false vs workspace fallback" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", #|{"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}},{"id":"c1","name":"CC","runtimes":["claude"],"models":["claude-opus-5-5"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["claude-opus-5-5"]}}]}
+  )
+  let saved_docs : Array[String] = []
+  core.set_on_device_choice_saved(fn(doc : base_codec::Json) -> Result[Unit, String] {
+    saved_docs.push(base_codec::json_stringify(doc))
+    Ok(())
+  })
+  // Non-AGY does not advertise agyFileInputAvailable
+  let _ = ch_ok(core, 1, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"claude-opus-5-5\"}")
+  let cl = ch_pick(core, 2, ch_st("st1"), "new")
+  ch_must(ch_s(cl, "agyFileInputAvailable") != "true", "non-agy hides agyFileInputAvailable: " + base_codec::json_stringify(cl))
+  // AGY advertises agyFileInputAvailable and persists pick.defaultAgyFileInput
+  let _ = ch_ok(core, 3, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"gemini-4-neon\"}")
+  let _ = ch_ok(core, 31, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
+  let ag = ch_pick(core, 4, ch_st("st1"), "new")
+  ch_must(ch_s(ag, "agyFileInputAvailable") == "true" && ch_s(ag, "changed") == "false", "agy shows toggle with no false changed: " + base_codec::json_stringify(ag))
+  let _ = ch_ok(core, 5, "pick.defaultAgyFileInput", "{\"agyFileInput\":true}")
+  ch_must(saved_docs.length() == 1 && saved_docs[0].contains("\"defaultAgyFileInput\":true"), "device default saved")
+  ch_must(ch_s(ch_pick(core, 6, ch_st("st1"), "new"), "defaultAgyFileInput") == "true", "device default shown")
+  let (code, _) = ch_refused(core, 7, "pick.defaultAgyFileInput", "{}")
+  ch_must(code == "invalid_params", "agyFileInput required")
+  // With defaultAgyFileInput=true, unset value inherits true; drafting explicit false marks changed and saves
+  let _ = ch_ok(core, 8, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"agyFileInput\":false}")
+  let dr = ch_pick(core, 9, ch_st("st1"), "new")
+  ch_must(ch_text(dr, ["value", "agyFileInput"]) == "true" && ch_text(dr, ["draft", "agyFileInput"]) == "false" && ch_s(dr, "changed") == "true", "explicit false vs inherited true: " + base_codec::json_stringify(dr))
+  let saved = ch_ok(core, 10, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
+  ch_must(ch_s(saved, "saved") == "true", "explicit false saved")
+  let after = ch_pick(core, 11, ch_st("st1"), "new")
+  ch_must(ch_text(after, ["value", "agyFileInput"]) == "false" && ch_s(after, "defaultAgyFileInput") == "true" && ch_s(after, "changed") == "false", "explicit false beats default: " + base_codec::json_stringify(after))
+  // Now switch back to explicit true and confirm it saves cleanly
+  let _ = ch_ok(core, 12, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"agyFileInput\":true}")
+  let saved2 = ch_ok(core, 13, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
+  ch_must(ch_s(saved2, "saved") == "true", "explicit true saved")
+  let after2 = ch_pick(core, 14, ch_st("st1"), "new")
+  ch_must(ch_text(after2, ["value", "agyFileInput"]) == "true" && ch_s(after2, "changed") == "false", "value keeps true: " + base_codec::json_stringify(after2))
+}
+
+test "pick: session agyFileInput roundtrip, non-agy skips agy_file_only, kept never locks defaultAgyFileInput, combo & usual retain agyFileInput" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  ch_overview(core, "st1", #|{"accountSubsets":true,"profiles":[{"id":"g1","name":"Gem","runtimes":["agy"],"models":["gemini-4-neon"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["gemini-4-neon"],"modelEfforts":{"agy":{"gemini-4-neon":["low","medium","high"]}}}},{"id":"c1","name":"CC","runtimes":["claude"],"models":["claude-opus-5-5"],"access":{"kind":"subscription"},"check":{"state":"ok","models":["claude-opus-5-5"]}}]}
+  )
+  let st = ch_st("st1")
+  // 1) Existing AGY session with explicit false overrides workspace=true
+  let _ = ch_ok(core, 1, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"agyFileInput\":true}")
+  sc_put_chat(core, st, "s-off", 1.0, "s-off", #|{"id":"s-off","session":"s-off","thread":10,"agents":[{"key":"s-off","runtime":"agy","model":"gemini-4-neon","agyFileInput":false}]}
+  )
+  let _ = store::session_detail_put(core.db, st, "s-off", pk_json(#|{"session":{"key":"s-off","runtime":"agy","model":"gemini-4-neon","profile":"g1","agyFileInput":false}}
+  ))
+  let p_off = ch_pick(core, 2, st, "session:s-off")
+  ch_must(ch_text(p_off, ["value", "agyFileInput"]) == "false" && ch_text(p_off, ["draft", "agyFileInput"]) == "false", "session explicit false read: " + base_codec::json_stringify(p_off))
+  // Single-field change sends only agyFileInput to /sessions/s-off/settings
+  let _ = ch_call(core, 3, "pick.save", "{\"station\":\"" + st + "\",\"of\":\"session:s-off\",\"agyFileInput\":true}")
+  let _ = rt.run_ready()
+  let body = st1.body_of("POST", "/sessions/s-off/settings")
+  ch_must(body == "{\"agyFileInput\":true}", "agyFileInput-only settings body: " + body)
+  st1.answer("POST", "/sessions/s-off/settings", 200, "{}")
+  let _ = rt.run_ready()
+
+  // 2) Existing AGY session with explicit true overrides workspace=false
+  let _ = ch_ok(core, 4, "workspaceSettings.set", "{\"workspace\":\"" + CH_WS + "\",\"agyFileInput\":false}")
+  sc_put_chat(core, st, "s-on", 2.0, "s-on", #|{"id":"s-on","session":"s-on","thread":11,"agents":[{"key":"s-on","runtime":"agy","model":"gemini-4-neon","agyFileInput":true}]}
+  )
+  let _ = store::session_detail_put(core.db, st, "s-on", pk_json(#|{"session":{"key":"s-on","runtime":"agy","model":"gemini-4-neon","profile":"g1","agyFileInput":true}}
+  ))
+  let p_on = ch_pick(core, 5, st, "session:s-on")
+  ch_must(ch_text(p_on, ["value", "agyFileInput"]) == "true" && ch_text(p_on, ["draft", "agyFileInput"]) == "true", "session explicit true read: " + base_codec::json_stringify(p_on))
+
+  // 3) Non-AGY session never takes agy_file_only even if draft carries agyFileInput
+  sc_put_chat(core, st, "s-cc", 3.0, "s-cc", #|{"id":"s-cc","session":"s-cc","thread":12,"agents":[{"key":"s-cc","runtime":"claude","model":"claude-opus-5-5"}]}
+  )
+  let _ = store::session_detail_put(core.db, st, "s-cc", pk_json(#|{"session":{"key":"s-cc","runtime":"claude","model":"claude-opus-5-5","profile":"c1"}}
+  ))
+  let cc_key = choose_pick_key(st, "session:s-cc")
+  let cc_view = ch_pick(core, 6, st, "session:s-cc")
+  core.choose.drafts.set(cc_key, pk_json("{\"agyFileInput\":false}"))
+  let cc_save = core.choose_save_state(cc_key, present::ChooseOf::Session("s-cc"), cc_view)
+  ch_must(!cc_save.agy_file_only, "non-agy session must not take agy_file_only")
+  core.choose.drafts.remove(cc_key)
+
+  // 4) kept agyFileInput=false does NOT lock defaultAgyFileInput=true for fresh pending new chat,
+  // and choose_keep_choice omits agyFileInput instead of writing "".
+  core.choose_keep_choice(CH_WS, "st1", pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\"}"))
+  let kept_unset = base_codec::json_stringify(core.choose_record("ws:" + CH_WS + ":station:st1").unwrap_or(base_codec::Json::Null))
+  ch_must(!kept_unset.contains("\"agyFileInput\":\"\""), "choose_keep_choice never writes empty string: " + kept_unset)
+  core.choose_keep_choice(CH_WS, "st1", pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"agyFileInput\":false}"))
+  let _ = ch_ok(core, 7, "pick.defaultAgyFileInput", "{\"agyFileInput\":true}")
+  core.choose.next.remove(CH_WS)
+  let fresh = ch_pick(core, 8, st, "new")
+  ch_must(ch_text(fresh, ["draft", "agyFileInput"]) == "true", "defaultAgyFileInput=true beats kept false: " + base_codec::json_stringify(fresh))
+  let kept_with = core.choose_with_agy_file(CH_WS, pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"agyFileInput\":false}"))
+  ch_must(present::agy_file_opt(kept_with) == Some(true), "choose_with_agy_file uses device default over kept false")
+
+  // 5) Switching runtime away from agy drops agyFileInput
+  let _ = ch_ok(core, 9, "pick.set", "{\"station\":\"" + st + "\",\"of\":\"new\",\"runtime\":\"agy\",\"model\":\"gemini-4-neon\",\"agyFileInput\":true}")
+  let _ = ch_ok(core, 10, "pick.set", "{\"station\":\"" + st + "\",\"of\":\"new\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}")
+  let switched = ch_pick(core, 11, st, "new")
+  ch_must(ch_s(switched, "agyFileInputAvailable") != "true" && present::agy_file_opt(present::cj_at(switched, "draft")).is_none(), "switching off agy drops agyFileInput: " + base_codec::json_stringify(switched))
+
+  // 6) PickCombo (choose_combo_views) & usual retain agyFileInput
+  let combos_json = choose_combo_views([
+    pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\",\"agyFileInput\":true,\"name\":\"Neon\",\"text\":\"High · 通过文件\",\"selected\":true}"),
+    pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"low\",\"agyFileInput\":false,\"name\":\"Neon\",\"text\":\"Low\",\"selected\":false}"),
+  ])
+  let combos_str = base_codec::json_stringify(combos_json)
+  ch_must(combos_str.contains("\"agyFileInput\":true") && combos_str.contains("\"agyFileInput\":false"), "combo views keep true/false: " + combos_str)
+  let rc = ran_choice("gemini-4-neon", base_codec::json_str("agy"), pk_json("{\"effort\":\"high\"}"), None, agy_file=Some(true))
+  ch_must(present::agy_file_opt(rc) == Some(true), "ran_choice keeps agyFileInput")
+  core.choose_keep_usual(CH_WS, pk_json("{\"model\":\"gemini-4-neon\",\"runtime\":\"agy\",\"effort\":\"high\",\"agyFileInput\":false}"))
+  let saved_usual = core.choose_record("ws:" + CH_WS + ":usual:gemini-4-neon").unwrap_or(base_codec::Json::Null)
+  ch_must(present::agy_file_opt(saved_usual) == Some(false), "choose_keep_usual keeps explicit false: " + base_codec::json_stringify(saved_usual))
+}
+
 test "pick.like: a configuration starred under the name its model had is unstarred by the row it is shown as, once however many were kept" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

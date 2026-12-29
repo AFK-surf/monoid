@@ -48,22 +48,12 @@ test "成员, at each width and with either hand: those in it, then those still 
 }
 
 ///|
-test "Antigravity's file input on the workspace's page: its managers turn it for everyone in it, the others see it as it is" {
+test "Antigravity's file input is no longer shown on the workspace's page (moved into the model picker)" {
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
-    for manager in [true, false] {
-      let calls : Array[(String, codec::Json)] = []
-      let t = setting_tester(.Workspace, w, platform=platform, h=2400.0, over=fn(s) { ws_changing(s, calls, workspace=fn(v) { if manager { v } else { ws_said(v, "role", codec::Json::String("member")) } }) })
-      let sw = t.get(.Switch, label="Antigravity 消息走文件读取")
-      if !(sw.disabled == !manager && sw.check == Some(view::Check::Off)) { panic("manager \{manager}: " + at) }
-      if !((t.find("对这个 workspace 的所有人生效，只有管理员能改") is Some(_)) == !manager) { panic("who may: \{manager}: " + at) }
-      ws_press(t, .Switch, "Antigravity 消息走文件读取")
-      t.frame()
-      let asked = collections::arr_filter(calls, fn(c) { c.0 == "workspaceSettings.set" })
-      if !(asked.length() == (if manager { 1 } else { 0 })) { panic("asked \{asked.length()}: \{manager}: " + at) }
-      if manager && !(settings::text(Some(asked[0].1), "workspace") == "ws1" && settings::flag(Some(asked[0].1), "agyFileInput")) { panic("this workspace's, on: " + at) }
-    }
+    let t = setting_tester(.Workspace, w, platform=platform, h=2400.0)
+    if t.find("Antigravity 消息走文件读取") is Some(_) { panic("agyFileInput should not be on workspace settings: " + at) }
   }
 }
 

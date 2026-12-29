@@ -410,13 +410,13 @@ fn ClientCore::choose_go(self : ClientCore, station : String, of_name : String, 
   let no_d = fn(f : String) -> Bool { present::cj_none(present::cj_at(d, f)) }
   // (an ACP agent's default model has no name, and its account is the one it was listed of)
   let picks : Array[(String, base_codec::Json)] = [("model", if present::cj_true(option, "acpDefault") { null } else { present::cj_at(option, "model") })]
-  for f in ["runtime", "effort", "fast", "speed", "tui", "context"] {
+  for f in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
     if !no_d(f) { picks.push((f, present::cj_at(d, f))) }
   }
   let settings = base_codec::json_obj(picks)
   // (what the panel shows none of is said as none: left out, the chat would keep what its model before had)
   let whole = present::cj_fields(settings)
-  for f in ["effort", "context", "tui"] {
+  for f in ["effort", "context", "tui", "agyFileInput"] {
     if no_d(f) { whole.push((f, null)) }
   }
   if no_d("fast") && no_d("speed") { whole.push(("speed", null)) }

@@ -443,9 +443,9 @@ fn execute_cross_station_handoff_with(
   }
   let job = if job.infer_runtime {
     let (rt,model) = match peer_model_runtime(probed,job.model) { Ok(v) => v; Err(e) => return fail_why(e,false,"no_target") }
-    let original = base_codec::json_obj([("runtime",base_codec::json_str(job.runtime)),("speed",base_codec::json_str(job.speed)),("fast",handoff_flag(job.fast)),("tui",handoff_flag(job.tui)),("context",match base_codec::json_parse(job.context) { Ok(v) => v; Err(_) => base_codec::json_null() })])
+    let original = base_codec::json_obj([("runtime",base_codec::json_str(job.runtime)),("speed",base_codec::json_str(job.speed)),("fast",handoff_flag(job.fast)),("tui",handoff_flag(job.tui)),("agyFileInput",handoff_flag(job.agy_file_input)),("context",match base_codec::json_parse(job.context) { Ok(v) => v; Err(_) => base_codec::json_null() })])
     let (target,pending_reply) = resolved_model_target(original,job.pending_reply,rt,model)
-    CrossStationHandoffJob::{..job,runtime:rt,model,pending_reply,speed:field(target,"speed"),fast:json_flag(prop(target,"fast")),tui:json_flag(prop(target,"tui")),
+    CrossStationHandoffJob::{..job,runtime:rt,model,pending_reply,speed:field(target,"speed"),fast:json_flag(prop(target,"fast")),tui:json_flag(prop(target,"tui")),agy_file_input:json_flag(prop(target,"agyFileInput")),
       context:if prop(target,"context") is Num(_,_) { base_codec::json_stringify(prop(target,"context")) } else { "" }}
   } else { job }
   if job.explicit_to != "" && !explicit_found {
@@ -619,7 +619,8 @@ fn execute_cross_station_handoff_with(
     } else if wire_fast == Some(false) {
       sess_fields.push(("fast", base_codec::json_bool(false)))
     }
-    if job.reason == "model_change" { sess_fields.push(("tui",handoff_flag(job.tui))) }
+    if job.reason == "model_change" { sess_fields.push(("tui",handoff_flag(job.tui))); sess_fields.push(("agyFileInput",handoff_flag(job.agy_file_input))) }
+    else if job.runtime == "agy" && job.agy_file_input is Some(b) { sess_fields.push(("agyFileInput",base_codec::json_bool(b))) }
     if job.hub_connect_id != "" { sess_fields.push(("hubConnectId", base_codec::json_str(job.hub_connect_id))) }
     let prep_req = base_codec::json_obj([
       ("method", base_codec::json_str(HANDOFF_PREPARE)), ("workspace", base_codec::json_str(job.ws)),
@@ -897,7 +898,7 @@ fn try_submit_cross_station_handoff(
     title: text_column(elig.row, "title"), created_by: text_column(elig.row, "created_by"),
     runtime: field(target,"runtime"), model: field(target,"model"),
     effort: field(target,"effort"), speed: field(target,"speed"),
-    fast: json_flag(prop(target,"fast")), tui: json_flag(prop(target,"tui")),
+    fast: json_flag(prop(target,"fast")), tui: json_flag(prop(target,"tui")), agy_file_input: json_flag(prop(target,"agyFileInput")),
     context: if change.is_some() && prop(target,"context") is Num(_,_) { base_codec::json_stringify(prop(target,"context")) } else if change.is_some() { "" } else { text_column(elig.row,"context") }, workspace_path: text_column(elig.row, "workspace"),
     origin_link: handoff_session_link(cloud, elig.ws, here, key),
     origin_message_count: elig.origin_message_count,

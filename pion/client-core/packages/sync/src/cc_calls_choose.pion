@@ -432,9 +432,8 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       ("fast", present::cj_opt_bool(now.fast)),
     ]
     present::push_speed(next, now.speed)
-    if now.tui {
-      next.push(("tui", base_codec::json_bool(true)))
-    }
+    if now.tui { next.push(("tui", base_codec::json_bool(true))) }
+    present::push_agy_file(next, now.agy_file_input)
     next.push(("context", present::cj_opt_num(now.context)))
     next.push(("profile", present::cj_opt_str(now.profile)))
     next.push(("profiles", match now.profiles { Some(ps) => present::ch_str_arr(ps); None => base_codec::Json::Null }))
@@ -495,7 +494,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     if ch_given(params, "profile") && !ch_given(params, "profiles") {
       set("profiles", base_codec::Json::Null)
     }
-    let given = ["effort", "profile", "profiles", "fast", "speed", "tui", "context"]
+    let given = ["effort", "profile", "profiles", "fast", "speed", "tui", "agyFileInput", "context"]
     for i in 0..<given.length() {
       if ch_given(params, given[i]) {
         set(given[i], present::cj_at(params, given[i]))
@@ -506,6 +505,9 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     }
     if cj_string(base_codec::json_obj(next), "runtime") != Some("claude") {
       drop("tui")
+    }
+    if cj_string(base_codec::json_obj(next), "runtime") != Some("agy") {
+      drop("agyFileInput")
     }
     if agg is Some(a) {
       let cur = base_codec::json_obj(next)
@@ -555,6 +557,11 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     if cj_string(final_next, "runtime") == Some("claude") {
       match present::cj_bool(params, "tui") {
         Some(t) => self.choose_pending(scope_ws).tui = Some(t)
+        None => ()
+      }
+    } else if cj_string(final_next, "runtime") == Some("agy") {
+      match present::cj_bool(params, "agyFileInput") {
+        Some(a) => self.choose_pending(scope_ws).agy_file_input = Some(a)
         None => ()
       }
     }
@@ -700,6 +707,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   }
   let mut fast = r.fast
   let mut tui = r.tui
+  let mut agy_file_input = r.agy_file_input
   let mut speed = r.speed
   let mut context = r.context
   let missing = r.entry.is_none() || runtime.is_none()
@@ -731,6 +739,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     profiles = match present::cj_get(saved, "profiles") { Some(base_codec::Json::Arr(xs)) => Some(present::ch_strings(xs)); _ => None }
     fast = present::cj_bool(saved, "fast")
     tui = present::cj_true(saved, "tui")
+    agy_file_input = present::agy_file_opt(saved)
     speed = present::model_speed_of(present::cj_get(saved, "speed"))
     context = present::cj_num(saved, "context")
   } else if missing && carry.is_none() {
@@ -750,6 +759,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       effort = present::cj_text(c, "effort")
       fast = present::cj_bool(c, "fast")
       tui = present::cj_true(c, "tui")
+      agy_file_input = present::agy_file_opt(c)
       context = present::cj_num(c, "context")
       // (its speed as carried alone, never this station's own beside a carried `fast`)
       speed = present::model_speed_of(present::cj_get(c, "speed"))
@@ -853,6 +863,9 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   present::push_speed(ask, speed)
   if tui && runtime == Some("claude") {
     ask.push(("tui", base_codec::json_bool(true)))
+  }
+  if runtime == Some("agy") {
+    ask.push(("agyFileInput", base_codec::json_bool(agy_file_input.unwrap_or(self.device_agy_file_input(scope_ws)))))
   }
   match effort {
     Some(e) => ask.push(("effort", base_codec::json_str(e)))
@@ -1118,6 +1131,7 @@ fn choose_combo_views(cs : Array[base_codec::Json]) -> base_codec::Json {
     ]
     present::push_speed(fs, present::model_speed_of(present::cj_get(c, "speed")))
     if present::cj_true(c, "tui") { fs.push(("tui", base_codec::json_bool(true))) }
+    present::push_agy_file(fs, present::agy_file_opt(c))
     for k in ["context", "name", "text", "selected"] { fs.push((k, present::cj_at(c, k))) }
     out.push(base_codec::json_obj(fs))
   }

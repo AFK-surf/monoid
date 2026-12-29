@@ -1,0 +1,88 @@
+// Per-device default and per-choice resolution helpers for Antigravity file input (`agyFileInput`).
+
+import "base_codec"
+import "present"
+
+/// Device default for new Antigravity chats (`device/choice.defaultAgyFileInput`), falling back to the
+/// workspace-level `workspaceSettings.agyFileInput` when this device has never set one explicitly.
+fn ClientCore::device_agy_file_input(self : ClientCore, scope_ws : String) -> Bool {
+  match self.choose_record("defaultAgyFileInput") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => self.agy_file_input(scope_ws)
+  }
+}
+
+/// `setDefaultAgyFileInput` (`pick.defaultAgyFileInput`): the device's preference for new AGY chats.
+fn ClientCore::choose_set_default_agy_file_input(self : ClientCore, on : Bool) -> Unit {
+  self.choose_put("defaultAgyFileInput", Some(base_codec::json_bool(on)))
+}
+
+/// Apply the pending new chat's or device default's `agyFileInput` to `kept` (mirroring `choose_with_tui`).
+/// Do not fall back to `kept` so toggling `pick.defaultAgyFileInput` immediately applies to new chats.
+fn ClientCore::choose_with_agy_file(self : ClientCore, scope_ws : String, kept : base_codec::Json) -> base_codec::Json {
+  let next = match self.choose.next.get(scope_ws) {
+    Some(p) => p.agy_file_input.unwrap_or(self.device_agy_file_input(scope_ws))
+    None => self.device_agy_file_input(scope_ws)
+  }
+  present::cj_with(kept, "agyFileInput", base_codec::json_bool(next))
+}
+
+/// Resolve `new_agy_file` for the pick panel (mirroring `new_tui`).
+fn panel_new_agy_file(
+  is_new : Bool,
+  can_context : Bool,
+  bound_model : Bool,
+  pending : Option[ChooseNext],
+  device_agy_file : Bool,
+) -> Option[Bool] {
+  if !is_new || !can_context || bound_model { return None }
+  match pending {
+    Some(p) => Some(p.agy_file_input.unwrap_or(device_agy_file))
+    None => Some(device_agy_file)
+  }
+}
+
+/// Resolve `agyFileInput` for a model row's usual label.
+fn panel_agy_file_for(
+  can_context : Bool,
+  current_option : Bool,
+  new_agy_file : Option[Bool],
+  src : base_codec::Json,
+) -> Option[Bool] {
+  if !can_context { return None }
+  if current_option || new_agy_file.is_none() { present::agy_file_opt(src) } else { new_agy_file }
+}
+
+/// Append the short "As file" label to a `format_usual` summary when `agy_file_input == Some(true)`.
+fn push_usual_agy_file(parts : Array[String], agy_file_input : Option[Bool], lang : String) -> Unit {
+  if agy_file_input == Some(true) {
+    parts.push(i18n::tr(lang, "core-logic.choose.agy_file_input"))
+  }
+}
+
+/// Return a copy of `u` with `agy_file_input` replaced.
+fn usual_with_agy_file(u : UsualR, agy_file_input : Option[Bool]) -> UsualR {
+  UsualR::{ runtime: u.runtime, effort: u.effort, tui: u.tui, agy_file_input, speed: u.speed, fast: u.fast, context: u.context }
+}
+
+/// Resolve `agyFileInput` for the pick panel:
+/// - `draft.agyFileInput` if explicitly changed in this panel session
+/// - pending new chat override (for `new` without a bound preset model)
+/// - `value.agyFileInput` if explicitly set on the session/preset
+/// - `device_agy_file_input` for `new` without a bound model, else `ws_agy_file_input`
+fn resolve_panel_agy_file_input(
+  available : Bool,
+  draft : base_codec::Json,
+  value : base_codec::Json,
+  new_agy_file : Option[Bool],
+  ws_agy_file : Bool,
+) -> Bool {
+  if !available { return false }
+  match present::agy_file_opt(draft) {
+    Some(b) => b
+    None => match new_agy_file {
+      Some(b) => b
+      None => present::agy_file_opt(value).unwrap_or(ws_agy_file)
+    }
+  }
+}

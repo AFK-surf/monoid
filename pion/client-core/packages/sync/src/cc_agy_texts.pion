@@ -267,10 +267,10 @@ fn ClientCore::agy_kept_whole_k(self : ClientCore, id : String, k : (Option[Byte
 
 // ── a message to such a chat (`views/calls.ts`) ──
 
-/// `#agyTarget`: whether a message to this chat goes as a file its agent reads (its workspace's `agyFileInput` on):
-/// one of its agents is an Antigravity one, as the chats kept here say them (its row's `runtime` and `agents[].runtime`,
-/// read at once on a cold start; the rows of the sessions its thread names), or a chat asked for here is to be one (the
-/// runtime asked, else its preset's, as its station lists it).
+/// `#agyTarget`: whether a message to this chat goes as a file its agent reads.
+/// Pending chat: if `agy`, checks `ask.agyFileInput`, then the preset's `model.agyFileInput`, then workspace setting.
+/// Existing chat/session: checks each `runtime == "agy"` row/agent; an explicit `agyFileInput: Bool(b)` wins,
+/// otherwise falls back to `self.agy_file_input(ws)` (any enabled agy target returns `true`).
 fn ClientCore::agy_target(
   self : ClientCore,
   station : String,
@@ -278,9 +278,7 @@ fn ClientCore::agy_target(
   session : Option[String],
   cache~ : Option[SendTargetCache] = None,
 ) -> Bool {
-  if !self.agy_file_input(choose_scope_of(station)) {
-    return false
-  }
+  let ws_default = self.agy_file_input(choose_scope_of(station))
   match session {
     Some(s) =>
     if s.starts_with(PENDING_PREFIX) {
@@ -288,9 +286,14 @@ fn ClientCore::agy_target(
         Some(op) => match op.ask { Some(a) => a; None => base_codec::json_null() }
         None => base_codec::json_null()
       }
-      match base_codec::json_get(ask, "runtime") {
-        Some(base_codec::Json::Str(r)) => if r.length() > 0 { return r == "agy" }
-        _ => ()
+      let device_default = self.device_agy_file_input(choose_scope_of(station))
+      let ask_rt = match base_codec::json_get(ask, "runtime") {
+        Some(base_codec::Json::Str(r)) if r.length() > 0 => Some(r)
+        _ => None
+      }
+      if ask_rt is Some(r) && r != "agy" { return false }
+      if ask_rt == Some("agy") {
+        if present::agy_file_opt(ask) is Some(b) { return b }
       }
       match base_codec::json_get(ask, "preset") {
         Some(base_codec::Json::Str(preset)) =>
@@ -305,12 +308,20 @@ fn ClientCore::agy_target(
           }
           for i in 0..<listed.length() {
             if cj_string(listed[i], "id") == Some(preset) {
-              return cj_string(listed[i], "runtime") == Some("agy")
+              if cj_string(listed[i], "runtime") != Some("agy") {
+                if ask_rt.is_none() { return false }
+                continue
+              }
+              return match present::agy_file_opt(ask) {
+                Some(b) => b
+                None => present::agy_file_opt(present::cj_at(listed[i], "model")).unwrap_or(device_default)
+              }
             }
           }
         }
         _ => ()
       }
+      if ask_rt == Some("agy") { return device_default }
       return false
     }
     None => ()
@@ -381,20 +392,20 @@ fn ClientCore::agy_target(
     }
     None => ()
   }
-  let runs_agy = fn(row : base_codec::Json) -> Bool {
-    if cj_string(row, "runtime") == Some("agy") {
+  let runs_agy_file = fn(row : base_codec::Json) -> Bool {
+    if cj_string(row, "runtime") == Some("agy") && present::agy_file_opt(row).unwrap_or(ws_default) {
       return true
     }
     let agents = present::cj_arr(row, "agents")
     for i in 0..<agents.length() {
-      if cj_string(agents[i], "runtime") == Some("agy") {
+      if cj_string(agents[i], "runtime") == Some("agy") && present::agy_file_opt(agents[i]).unwrap_or(ws_default) {
         return true
       }
     }
     false
   }
   for i in 0..<rows.length() {
-    if runs_agy(rows[i]) {
+    if runs_agy_file(rows[i]) {
       return true
     }
   }
@@ -409,7 +420,7 @@ fn ClientCore::agy_target(
         base_codec::JsonParseResult::Ok(j) => {
           let agents = present::cj_arr(j, "agents")
           for a in 0..<agents.length() {
-            if cj_string(agents[a], "key") == Some(keys[i]) && cj_string(agents[a], "runtime") == Some("agy") {
+            if cj_string(agents[a], "key") == Some(keys[i]) && cj_string(agents[a], "runtime") == Some("agy") && present::agy_file_opt(agents[a]).unwrap_or(ws_default) {
               return true
             }
           }
