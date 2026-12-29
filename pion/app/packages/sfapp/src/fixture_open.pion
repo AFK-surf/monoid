@@ -248,9 +248,9 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
       dui.job_tab = if mode == "chat-job-schedule-config" { 1 } else { 0 }
       open_job(src, r, "j-sched")
     }
-    "chat-stuck-unified-dialog" | "chat-stuck-unified-remote-dialog" => {
+    "chat-stuck-unified-dialog" | "chat-stuck-unified-remote-dialog" | "chat-stuck-jobs-leave-dialog" | "chat-stuck-jobs-move-dialog" | "chat-stuck-jobs-paused-dialog" => {
       sf::set_words(sfbase::fill)
-      sfpages::open_chat_stuck_switch_fixture(src, r)
+      sfpages::open_chat_stuck_switch_fixture(src, r, initial_job_mode=if mode == "chat-stuck-jobs-move-dialog" { "move" } else { "leave" })
     }
     _ => ()
   }

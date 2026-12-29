@@ -387,6 +387,7 @@ fn ClientCore::switch_station_apply(
   host : TopicHost,
   auth_actions~ : Bool = false,
   rate_limit_actions~ : Bool = false,
+  active_jobs_handoff~ : Bool = false,
 ) -> (core_bus::TypedChatView, Option[core_bus::TypedChatSwitchStation]) {
   if out.archived || out.offline || out.moving.is_some() {
     return (out, None)
@@ -703,7 +704,7 @@ fn ClientCore::switch_station_apply(
     }
     None => ()
   }
-  let ranked : Array[(String, String, account_rules::SwitchFit)] = []
+  let ranked : Array[(String, String, account_rules::SwitchFit, Bool)] = []
   for s in self.choose_ws_stations(ws) {
     let id = cj_string(s, "id").unwrap_or("")
     if id == "" || id == here_id {
@@ -723,6 +724,7 @@ fn ClientCore::switch_station_apply(
     if !self.station_switches_chats_cached(addr) {
       continue
     }
+    let target_active_jobs = self.station_handoffs_active_jobs_of(addr)
     let name = cj_string(s, "name").unwrap_or(id)
     let fit = match self.choose_readable_profiles(addr) {
       Some(profiles) => match account_rules::profile_list_fit(profiles, runtime, model, now_ms, present::profile_quota, present::team_refuses, ws=ws) {
@@ -738,7 +740,7 @@ fn ClientCore::switch_station_apply(
       }
       None => continue
     }
-    ranked.push((name, id, fit))
+    ranked.push((name, id, fit, target_active_jobs))
   }
   let opt_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
     match present::cj_num(j, k) {
@@ -755,8 +757,29 @@ fn ClientCore::switch_station_apply(
   if ranked.length() == 0 && !has_local && !has_skip_or_clock {
     return (out, None)
   }
-  // Stable insertion sort: the best fit, then the most quota left (known before unknown), then by name.
-  let before = fn(a : (String, String, account_rules::SwitchFit), b : (String, String, account_rules::SwitchFit)) -> Bool {
+  let aj_opt = match base_codec::json_get(last_turn_json, "activeJobs") {
+    Some(aj) => match (opt_i64(aj, "total"), opt_i64(aj, "runningJobs"), opt_i64(aj, "portServices"), opt_i64(aj, "runningSchedules"), opt_i64(aj, "pausedSchedules")) {
+      (Some(total), Some(running_jobs), Some(port_services), Some(running_schedules), Some(paused_schedules)) => Some(core_bus::TypedTurnActiveJobs::{
+        total,
+        running_jobs,
+        port_services,
+        running_schedules,
+        paused_schedules,
+      })
+      _ => None
+    }
+    None => None
+  }
+  let prefer_active_jobs = match aj_opt {
+    Some(aj) => aj.total > 0L && active_jobs_handoff
+    None => false
+  }
+  // Stable insertion sort: when active jobs are present and supported, capable targets come before older disabled ones;
+  // then the best fit, then the most quota left (known before unknown), then by name.
+  let before = fn(a : (String, String, account_rules::SwitchFit, Bool), b : (String, String, account_rules::SwitchFit, Bool)) -> Bool {
+    if prefer_active_jobs && a.3 != b.3 {
+      return a.3
+    }
     if a.2.rank != b.2.rank {
       return a.2.rank < b.2.rank
     }
@@ -780,6 +803,7 @@ fn ClientCore::switch_station_apply(
       fit: t.2.fit,
       profile: if t.2.profile != "" { Some(t.2.profile) } else { None },
       left: match t.2.left { Some(l) => Some(l.to_int64()); None => None },
+      handoff_active_jobs: if t.3 { Some(true) } else { None },
     })
   }
   let pos_i64 = fn(j : base_codec::Json, k : String) -> Option[Int64] {
@@ -787,19 +811,6 @@ fn ClientCore::switch_station_apply(
       Some(n) if n > 0.0 => Some(n.to_int64())
       _ => None
     }
-  }
-  let aj_opt = match base_codec::json_get(last_turn_json, "activeJobs") {
-    Some(aj) => match (opt_i64(aj, "total"), opt_i64(aj, "runningJobs"), opt_i64(aj, "portServices"), opt_i64(aj, "runningSchedules"), opt_i64(aj, "pausedSchedules")) {
-      (Some(total), Some(running_jobs), Some(port_services), Some(running_schedules), Some(paused_schedules)) => Some(core_bus::TypedTurnActiveJobs::{
-        total,
-        running_jobs,
-        port_services,
-        running_schedules,
-        paused_schedules,
-      })
-      _ => None
-    }
-    None => None
   }
   (
     out,
@@ -813,6 +824,7 @@ fn ClientCore::switch_station_apply(
       reset_at_source: cj_string(last_turn_json, "resetAtSource"),
       retry_at: opt_i64(last_turn_json, "retryAt"),
       active_jobs: aj_opt,
+      active_jobs_handoff: if active_jobs_handoff { Some(true) } else { None },
       local_accounts: if is_rl && rate_limit_actions && local_accounts_arr.length() > 0 { Some(core_bus::Rows::of(local_accounts_arr)) } else { None },
       own_recovered: if is_rl && rate_limit_actions { own_recovered } else { None },
       profile_pinned: if is_rl && rate_limit_actions && profile_pinned { Some(true) } else { None },
@@ -852,6 +864,21 @@ fn ClientCore::station_switches_chats_cached(self : ClientCore, addr : String) -
       v
     }
     sql::SqlResult::Ok(None) => store::station_switches_chats(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
+    sql::SqlResult::Err(_) => false
+  }
+}
+
+/// Read whether peer station `addr` advertises `handoffActiveJobs` (from `station_part.chat` or overview).
+fn ClientCore::station_handoffs_active_jobs_of(self : ClientCore, addr : String) -> Bool {
+  if !self.can_read_station(addr) {
+    return false
+  }
+  if !self.db.verified_tables.contains("station_part") {
+    return store::station_handoffs_active_jobs(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
+  }
+  match store::station_view_part_text_result(self.db, addr, "chat") {
+    sql::SqlResult::Ok(Some(text)) => store::station_handoffs_active_jobs(store::station_part_parsed(text))
+    sql::SqlResult::Ok(None) => store::station_handoffs_active_jobs(self.choose_overview(addr).unwrap_or(base_codec::Json::Null))
     sql::SqlResult::Err(_) => false
   }
 }

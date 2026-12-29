@@ -143,6 +143,8 @@ fn job_kind(job : Job) -> String {
     ConnectRefused(_) => "ConnectRefused"
     EmptyWorkspace(_) => "EmptyWorkspace"
     JobLogRead(_, _, _, _) => "JobLogRead"
+    LeftJobsAsk(_) => "LeftJobsAsk"
+    HandoffMovePrecheck(_) => "HandoffMovePrecheck"
     AdminJobStat(_) => "AdminJobStat"
     AdminListChatsStat(_) => "AdminListChatsStat"
     ClearEndedUnlink(_) => "ClearEndedUnlink"

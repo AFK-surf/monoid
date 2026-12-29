@@ -1,6 +1,7 @@
 import "codec"
 import "collections"
 import "settings"
+import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
@@ -40,7 +41,7 @@ test "a chat stuck on its quota is one row: 立即重试, 停止等待, and 在�
   for label in ["立即重试", "停止等待", "在其他 station 继续"] {
     if !(t.query(.Button, label=label) is Some(_)) { panic("missing: " + label) }
   }
-  for later in ["切换并继续", "以后账号用不了时，自动切换到其他 station"] {
+  for later in ["切换并继续", "账号用不了时，自动切换 station"] {
     if t.find(later) is Some(_) { panic("shown before it is asked: " + later) }
   }
   // when it goes on by itself, and where there is some now: the provider's own words fold
@@ -52,7 +53,7 @@ test "a chat stuck on its quota is one row: 立即重试, 停止等待, and 在�
   stuck_press(t, "在其他 station 继续")
   let read = collections::arr_map(stuck_called(calls, "profile.quota"), fn(c) { settings::text(Some(c.params), "station") + " " + settings::text(Some(c.params), "id") })
   if read.length() != 0 { panic("open-time profile.quota fan-out must be 0, got: " + read.join(", ")) }
-  for now in ["切换并继续", "取消", "Cedar", "剩余 84%", "剩余 31%", "以后账号用不了时，自动切换到其他 station"] {
+  for now in ["切换并继续", "取消", "Cedar", "剩余 84%", "剩余 31%", "账号用不了时，自动切换 station"] {
     if !(t.find(now) is Some(_)) { panic("not asked: " + now) }
   }
   if collections::arr_filter(t.words(), fn(w) { w.0.contains("额度用完了") }).length() != 1 { panic("the row changed under the dialog") }
@@ -76,7 +77,7 @@ test "a stuck chat's row: ticking unlockAuto enables it; 停止等待 stops wait
   t.run_for(ui::move_most_ms)
   stuck_press(t, "在其他 station 继续")
   stuck_press(t, "Cedar")
-  stuck_press(t, "以后账号用不了时，自动切换到其他 station")
+  stuck_press(t, "账号用不了时，自动切换 station")
   stuck_press(t, "切换并继续")
   let asked = stuck_called(calls, "session.handoff")
   if asked.length() != 1 { panic("session.handoff not asked once") }
@@ -111,7 +112,7 @@ test "fb293_pr3 single-layer station dialog: active_jobs blocks cards & primary 
   tr.run_for(ui::move_most_ms)
   if stuck_called(rcalls, "profile.quota").length() != 0 { panic("0-job dialog must not fan out profile.quota on open") }
   if tr.get(.Button, label="切换并继续").disabled { panic("0-job dialog must enable primary button 切换并继续") }
-  if !(tr.find("以后账号用不了时，自动切换到其他 station") is Some(_)) { panic("0-job dialog missing unlockAuto checkbox") }
+  if !(tr.find("账号用不了时，自动切换 station") is Some(_)) { panic("0-job dialog missing unlockAuto checkbox") }
   stuck_press(tr, "切换并继续")
   let handoffs = stuck_called(rcalls, "session.handoff")
   if handoffs.length() != 1 { panic("expected 1 session.handoff call, got \{handoffs.length()}") }
@@ -156,7 +157,7 @@ test "fb293_pr3 single-layer station dialog at 320x568: both active-jobs and 0-j
   stuck_faults(t, "320x568 blocked dialog")
   // 2) 0-job ready state
   let tr = screen_in("chat-stuck-unified-remote-dialog", ("small", 320.0, 568.0, 2, ""), "zh", loc="src/sfapp/switch_station_wbtest_test.pion:158@stillfail")
-  for want in ["Maple", "Cedar", "以后账号用不了时，自动切换到其他 station", "切换并继续"] {
+  for want in ["Maple", "Cedar", "账号用不了时，自动切换 station", "切换并继续"] {
     if !(tr.find(want) is Some(_)) { panic("320x568 0-job missing: " + want) }
   }
   if tr.get(.Button, label="切换并继续").disabled { panic("320x568 0-job primary button must be enabled") }
@@ -807,4 +808,98 @@ test "station-chats-batch: more chats than the panel has room for, the last one 
     let faults = t.audit().join("; ")
     if faults != "" { panic("\{at}: \{faults}") }
   }
+}
+
+///|
+test "fb293_pr4 active-jobs progressive disclosure: leave default, move toggle, unlockAuto=false, paused-only copy, old target card disabled" {
+  // 1) Running job + running schedule, default `leave`, unlockAuto=false
+  let calls_leave : Array[Made] = []
+  let tl = decide_core(calls_leave, "chat-stuck-jobs-leave-dialog", wide=true)
+  tl.run_for(ui::move_most_ms)
+  if stuck_called(calls_leave, "profile.quota").length() != 0 { panic("jobs-leave dialog must not fan out profile.quota") }
+  for want in ["Maple", "Cedar", "1 个运行中任务，1 个定时任务", "留在原 station", "连文件一起迁移", "继续运行，结果自动发回，文件保留", "账号用不了时，自动切换 station", "切换并继续"] {
+    if !(tl.find(want) is Some(_)) { panic("jobs-leave dialog missing: " + want + "; words=" + collections::arr_map(tl.words(), fn(x) { x.0 }).join("|")) }
+  }
+  if tl.get(.Button, label="切换并继续").disabled { panic("jobs-leave dialog must enable primary button") }
+  if tl.find("不会自动重跑") is Some(_) { panic("jobs-leave dialog says what a move does before it is chosen") }
+  if !(tl.query(.Radio, label="留在原 station", checked=.On) is Some(_)) { panic("jobs-leave dialog must keep the jobs where they are unless asked") }
+  stuck_faults(tl, "jobs-leave dialog")
+  stuck_press(tl, "切换并继续")
+  let hl = stuck_called(calls_leave, "session.handoff")
+  if hl.length() != 1 { panic("expected 1 session.handoff for leave, got \{hl.length()}") }
+  let pl = Some(hl[0].params)
+  if !(settings::text(pl, "to") == "st2" && settings::text(pl, "activeJobs") == "leave" && !settings::flag(pl, "unlockAuto") && settings::flag(pl, "resumeUnanswered")) {
+    panic("jobs-leave must send to=st2 activeJobs=leave unlockAuto=false resumeUnanswered=true")
+  }
+
+  // 2) Selecting `move` says what stops, in place of what staying does, and sends activeJobs="move"
+  let calls_move : Array[Made] = []
+  let tm = decide_core(calls_move, "chat-stuck-jobs-leave-dialog", wide=true)
+  tm.run_for(ui::move_most_ms)
+  stuck_press(tm, "连文件一起迁移")
+  if !(tm.query(.Radio, label="连文件一起迁移", checked=.On) is Some(_)) { panic("pressing the move option does not choose it") }
+  if !(tm.find("运行中的任务会停止，不会自动重跑") is Some(_)) { panic("jobs-move dialog must say that running jobs stop and are not run again") }
+  if tm.find("继续运行") is Some(_) { panic("jobs-move dialog still says the jobs go on running") }
+  stuck_faults(tm, "jobs-move dialog")
+  stuck_press(tm, "切换并继续")
+  let hm = stuck_called(calls_move, "session.handoff")
+  if hm.length() != 1 { panic("expected 1 session.handoff for move, got \{hm.length()}") }
+  let pm = Some(hm[0].params)
+  if !(settings::text(pm, "to") == "st2" && settings::text(pm, "activeJobs") == "move" && !settings::flag(pm, "unlockAuto")) {
+    panic("jobs-move must send to=st2 activeJobs=move unlockAuto=false")
+  }
+
+  // 3) Paused-only schedule + mixed old target (Cedar disabled individually with old-version note)
+  let calls_paused : Array[Made] = []
+  let tp = decide_core(calls_paused, "chat-stuck-jobs-paused-dialog", wide=true)
+  tp.run_for(ui::move_most_ms)
+  for want in ["1 个已暂停的定时任务", "保持暂停，文件保留", "版本过旧，暂不支持带后台任务切换"] {
+    if !(tp.find(want) is Some(_)) { panic("jobs-paused dialog missing: " + want + "; words=" + collections::arr_map(tp.words(), fn(x) { x.0 }).join("|")) }
+  }
+  if tp.find("继续运行") is Some(_) { panic("a paused schedule is said to go on running") }
+  stuck_press(tp, "连文件一起迁移")
+  if !(tp.find("迁移后保持暂停") is Some(_)) || tp.find("停止，") is Some(_) { panic("jobs-paused dialog must say that a moved schedule stays paused, and that nothing stops") }
+  // Tapping disabled old station Cedar must NOT switch selection away from Maple
+  stuck_press(tp, "Cedar")
+  stuck_press(tp, "切换并继续")
+  let hp = stuck_called(calls_paused, "session.handoff")
+  if hp.length() != 1 || settings::text(Some(hp[0].params), "to") != "st2" {
+    panic("disabled old target Cedar must not be selectable; expected to=st2")
+  }
+}
+
+///|
+test "the background jobs' choice on a phone: every word of it whole, and the auto-switch tick, above the buttons with nothing scrolled, in every language" {
+  let key = fn(k : String) -> String { "web-main.chat.switchStation." + k }
+  // (what is wrong in each language, width and state, all said at once)
+  let wrong : Array[String] = []
+  for w in [320.0, 390.0] {
+    for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+      for way in [("chat-stuck-jobs-leave-dialog", "leaveTitle", "leaveNote"), ("chat-stuck-jobs-move-dialog", "moveTitle", "moveNoteRunning"), ("chat-stuck-jobs-paused-dialog", "leaveTitle", "leaveNotePaused")] {
+        let at = "\{w.to_int()}x568 \{lang} \{way.0}"
+        let t = screen_in(way.0, ("small", w, 568.0, 2, ""), lang, loc="src/sfapp/switch_station_wbtest_test.pion@stillfail")
+        let options = [sf::t(key("jobsMode.leaveTitle")), sf::t(key("jobsMode.moveTitle"))]
+        // (side by side: options too wide for the line are one button that opens a menu, the other way unseen)
+        for o in options {
+          if !(t.query(.Radio, label=o) is Some(_)) { wrong.push("\{at}: not side by side, no option \{o}") }
+        }
+        if !(t.query(.Radio, label=sf::t(key("jobsMode." + way.1)), checked=.On) is Some(_)) { wrong.push("\{at}: \{way.1} is not the one chosen") }
+        let foot = t.get(.Button, label=sf::t(key("go"))).rect.1
+        for said in [options[0], options[1], sf::t(key("jobsMode." + way.2)), sf::t(key("auto"))] {
+          match t.rect_of(said) {
+            Some((_, y, _, h)) => if y + h > foot { wrong.push("\{at}: \{said} ends at \{y + h}, under the buttons at \{foot}") }
+            Option::None => wrong.push("\{at}: not said: \{said}")
+          }
+          // (a word cut short keeps its beginning, then a mark)
+          for r in t.text_runs() {
+            if r.text.length() > 1 && r.text.ends_with("…") && said.starts_with(r.text.replace("…", "")) { wrong.push("\{at}: cut short: \{r.text}") }
+          }
+        }
+        for faults in [t.corner_faults(), t.audit(), t.first_line_faults(), t.line_start_faults(), t.squeeze_faults(), t.fixed_outgrown(), t.words_over_now()] {
+          for f in faults { wrong.push("\{at}: \{f}") }
+        }
+      }
+    }
+  }
+  if !wrong.is_empty() { panic("\{wrong.length()} wrong:\n" + wrong.join("\n")) }
 }

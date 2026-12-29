@@ -649,7 +649,7 @@ pub fn move_job_stop_said(t : sql_db::Db, op : String, session : String, job_id 
 /// false (nothing written) where it is no schedule of that chat running or paused. The newest MOVE_JOB_STOPS_KEPT kept.
 pub fn move_job_stop_in_tx(t : sql_db::Db, op : String, session : String, job_id : String, snapshot : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
   let n = t.run(
-    "UPDATE jobs SET state = 'stopped', ended_at = ?3, paused = 0, next_run_at = NULL WHERE id = ?1 AND session_key = ?2 AND kind = 'schedule' AND state IN ('running', 'paused') AND (?4 = '' OR move_lease IS NULL OR move_lease = '' OR move_lease = ?4)",
+    "UPDATE jobs SET state = 'stopped', ended_at = ?3, paused = 0, next_run_at = NULL WHERE id = ?1 AND session_key = ?2 AND kind = 'schedule' AND state IN ('running', 'paused') AND (?4 = '' OR ?4 LIKE 'hm:%' OR move_lease IS NULL OR move_lease = '' OR move_lease = ?4)",
     [base_codec::json_str(job_id), base_codec::json_str(session), sql_db::int64_to_json(now_ms), base_codec::json_str(op)],
   )?
   if n == 0 { return Ok(false) }
@@ -659,7 +659,7 @@ pub fn move_job_stop_in_tx(t : sql_db::Db, op : String, session : String, job_id
       [base_codec::json_str(op), base_codec::json_str(session), base_codec::json_str(job_id), base_codec::json_str(snapshot), sql_db::int64_to_json(now_ms)],
     )?
     let _ = t.run(
-      "DELETE FROM move_job_stops WHERE rowid IN (SELECT rowid FROM move_job_stops ORDER BY rowid DESC LIMIT -1 OFFSET ?1)",
+      "DELETE FROM move_job_stops WHERE op NOT LIKE 'hm:%' AND rowid IN (SELECT rowid FROM move_job_stops WHERE op NOT LIKE 'hm:%' ORDER BY rowid DESC LIMIT -1 OFFSET ?1)",
       [base_codec::json_int(MOVE_JOB_STOPS_KEPT)],
     )?
   }

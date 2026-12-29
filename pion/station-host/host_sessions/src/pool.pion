@@ -285,6 +285,8 @@ enum Job {
   ConnectRefused(ConnectRefusedJob)
   EmptyWorkspace(EmptyWorkspaceJob)
   JobLogRead(String,Int,String,host_http::Pending)
+  LeftJobsAsk(LeftJobsAsk)
+  HandoffMovePrecheck(HandoffMovePrecheckJob)
   AdminJobStat(AdminJobStatJob)
   AdminListChatsStat(AdminListChatsStatJob)
   ClearEndedUnlink(ClearEndedUnlinkJob)
@@ -766,6 +768,8 @@ fn WaitPool::run_worker(
         }
       }
       Some(AdminJobStat(job)) => job.run(w)
+      Some(LeftJobsAsk(job)) => job.run()
+      Some(HandoffMovePrecheck(job)) => job.run()
       Some(AdminListChatsStat(job)) => job.run()
       Some(ClearEndedUnlink(job)) => job.run()
       Some(PrepareMessage(job)) => job.run(w)
@@ -1032,6 +1036,8 @@ fn refuse_wait_job(job : Job) -> Unit {
     ConnectRefused(j) => j.refuse()
     EmptyWorkspace(j) => j.finish(None, ArchiveStep::Done(None))
     JobLogRead(_, _, rid, done) => if rid != "" { answer(rid, Err("station stopping"), done) } else { let _ = done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
+    LeftJobsAsk(j) => j.refuse()
+    HandoffMovePrecheck(j) => j.refuse()
     AdminJobStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     AdminListChatsStat(j) => { let _ = j.done.send(reply(503, "{\"error\":\"station is stopping\"}")) }
     ClearEndedUnlink(j) => j.refuse()

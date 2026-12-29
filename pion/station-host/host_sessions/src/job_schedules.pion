@@ -141,7 +141,7 @@ fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices 
   }
   if f.mode == "wake" {
     schedule_tell(jobs, notices, f.session, job_runs::schedule_wake_text(f.name, f.job_id, f.prompt, f.manual), f.run_id)
-    if f.run_id != "" && !notices.holds_run(f.session, f.run_id) {
+    if f.run_id != "" && !notices.holds_run(f.session, f.run_id) && !left_job_notice_holds_run(db, f.session, f.run_id) {
       let _ = settle_unheld_schedule_run(db, jobs, f.job_id, f.session, f.run_id, now, log_err~)
     }
     note_job_committed(jobs, f.job_id, prev_running=Some(prev_running))
@@ -200,7 +200,7 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
     }
     if !woke { return false }
     schedule_tell(jobs, notices, row.session_key, job_runs::schedule_wake_text(row.name, job_id, prompt, manual), run)
-    let settled = if run != "" && !notices.holds_run(row.session_key, run) {
+    let settled = if run != "" && !notices.holds_run(row.session_key, run) && !left_job_notice_holds_run(db, row.session_key, run) {
       settle_unheld_schedule_run(db, jobs, job_id, row.session_key, run, now, log_err~)
     } else {
       false
@@ -253,7 +253,7 @@ fn schedule_job_start(db : sql_db::Db, jobs : station_jobs::JobManager, session 
 // that write. Where a job of its id is here already (jobs.ts `adoptSchedule`, store `insertSchedule`): one of another
 // chat or kind refused; one running or paused taken as it is (none: a move asked again); one stopped taken up again
 // with all this says where `restore` (it moving back, or a move undone), else refused. Its id.
-fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : String, session : String, name : String, command : String, cwd : String, spec_json : String, prompt : String, next : Option[Int64], now : Int64, summary~ : String = "", paused~ : Bool = false, last_slot~ : String = "", run_count~ : Int64 = 0L, runs~ : Array[base_codec::Json] = [], over~ : Bool = false, restore~ : Bool = false, move_lease~ : String = "", owner~ : Option[TurnOwner] = None) -> Result[Option[String], String] {
+fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : String, session : String, name : String, command : String, cwd : String, spec_json : String, prompt : String, next : Option[Int64], now : Int64, summary~ : String = "", paused~ : Bool = false, last_slot~ : String = "", run_count~ : Int64 = 0L, runs~ : Array[base_codec::Json] = [], over~ : Bool = false, restore~ : Bool = false, move_lease~ : String = "", owner~ : Option[TurnOwner] = None, handoff_move_id~ : String = "", applied_meta~ : Option[Array[(Bool, Int64)]] = None) -> Result[Option[String], String] {
   let seed = match (jobs.backend.random_token)() { Ok(t) if t.length() >= 40 => t; _ => return Err("could not make the job's id") }
   let id = if id_given != "" { id_given } else { "job_" + seed.slice(0, 8) }
   let row = station_store::JobRecord::{
@@ -263,11 +263,20 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
   }
   // ("" made or taken up again; "kept" as it is; else why not)
   match db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    if handoff_move_id != "" && id_given != "" {
+      if let Some(prev) = applied_handoff_schedule_lookup_in_tx(t, handoff_move_id, id_given)? {
+        match applied_meta { Some(out) => out.push(prev); None => () }
+        return Ok("kept")
+      }
+    }
     match t.first("SELECT session_key, kind, state FROM jobs WHERE id = ?1", [base_codec::json_str(id)])? {
       Some(here) => {
         if text_column(here, "session_key") != session || text_column(here, "kind") != "schedule" { return Ok("a job " + id + " is here already") }
         let state = text_column(here, "state")
-        if state == "running" || state == "paused" { return Ok("kept") }
+        if state == "running" || state == "paused" {
+          if handoff_move_id != "" { applied_handoff_schedule_record_in_tx(t, handoff_move_id, id, false, now)? }
+          return Ok("kept")
+        }
         if state != "stopped" || !restore { return Ok("job " + id + " is " + state + " here") }
         match session_handoff_blocks_job_start(t, owner, session) {
           Some(msg) => return Ok(msg)
@@ -300,6 +309,7 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
     )?
     if runs.length() > 0 || run_count > 0L { job_runs::schedule_runs_adopt_in_tx(t, id, run_count, runs, now)? }
     if paused { let _ = job_runs::schedule_pause_in_tx(t, id)? } else if over { let _ = job_runs::schedule_over_in_tx(t, id, now)? }
+    if handoff_move_id != "" { applied_handoff_schedule_record_in_tx(t, handoff_move_id, id, over, now)? }
     Ok("")
   }) {
     Ok("") => {
@@ -510,7 +520,7 @@ fn up_jobs_in_reply(w : World, db : sql_db::Db, jobs : station_jobs::JobManager,
   reply(200, base_codec::json_stringify(base_codec::json_arr(arr)))
 }
 
-let SCHEDULE_CARRIED_EXTRA_COLUMNS : String = "COALESCE(schedule_json, '') AS schedule_json, COALESCE(prompt, '') AS prompt, paused, last_slot, COALESCE(summary, '') AS summary, run_count"
+let SCHEDULE_CARRIED_EXTRA_COLUMNS : String = "COALESCE(schedule_json, '') AS schedule_json, COALESCE(prompt, '') AS prompt, paused, last_slot, COALESCE(summary, '') AS summary, run_count, next_run_at"
 let SCHEDULE_CARRIED_COLUMNS : String = SCHEDULE_VIEW_COLUMNS + ", " + SCHEDULE_CARRIED_EXTRA_COLUMNS
 
 // Schedule `r` (its row, SCHEDULE_CARRIED_COLUMNS) as a move carries it.
@@ -526,6 +536,7 @@ fn schedule_carried_row(db : sql_db::Db, r : Map[String, base_codec::Json]) -> O
         ("summary", base_codec::json_str(text_column(r, "summary"))),
         ("id", base_codec::json_str(text_column(r, "id"))),
         ("runCount", base_codec::json_int64(int_column(r, "run_count"))),
+        ("nextRunAt", sql_db::int64_to_json(int_column(r, "next_run_at"))),
         ("runs", base_codec::json_arr(job_runs::schedule_runs_carried(db, text_column(r, "id")))),
       ])))
       Some(base_codec::json_obj(fields))
@@ -563,7 +574,7 @@ fn schedule_stop_for_move(db : sql_db::Db, jobs : station_jobs::JobManager, sess
     if text_column(row, "session_key") != session { return Ok((MoveStop::Gone(""), false)) }
     if state != "running" && state != "paused" { return Ok((MoveStop::Gone(state), false)) }
     let lease = text_column(row, "move_lease")
-    if op != "" && lease != "" && lease != op { return Ok((MoveStop::Gone(state), false)) }
+    if op != "" && !op.starts_with("hm:") && lease != "" && lease != op { return Ok((MoveStop::Gone(state), false)) }
     let snap = match schedule_carried_row(t, row) { Some(up) => carried_of_up(session, up); None => return Ok((MoveStop::Gone(state), false)) }
     if !job_runs::move_job_stop_in_tx(t, op, session, id, base_codec::json_stringify(snap), now)? { return Ok((MoveStop::Gone(state), false)) }
     Ok((MoveStop::Stopped(snap), state == "running"))
@@ -596,48 +607,32 @@ fn move_stop_kill_failed_reply() -> host_http::Reply {
 }
 
 // Handles `Command::StopScheduleForMove`: defers the 200 reply into `pending` while `jobs.once_group_active(id)`
-// holds for the stopped schedule (including matching replayed stops, without touching a newly re-adopted lease).
-fn handle_stop_schedule_for_move(
-  db : sql_db::Db,
-  jobs : station_jobs::JobManager,
-  pending : Array[PendingMoveStop],
-  sess : String,
-  id : String,
-  op : String,
-  now : Int64,
-  done : host_http::Pending,
-) -> Option[host_http::Reply] {
+// holds for the stopped schedule (including matching replayed stops and `hm:` Gone stops).
+fn handle_stop_schedule_for_move(db : sql_db::Db, jobs : station_jobs::JobManager, pending : Array[PendingMoveStop], sess : String, id : String, op : String, now : Int64, done : host_http::Pending) -> Option[host_http::Reply] {
   match schedule_stop_for_move(db, jobs, sess, id, op, now) {
-    Ok(MoveStop::Stopped(snap)) => {
-      if jobs.once_group_kill_failed(id) {
-        Some(move_stop_kill_failed_reply())
-      } else if jobs.once_group_active(id) {
-        pending.push(PendingMoveStop::{ job_id: id, snap, done, plain_ok: false })
-        None
-      } else {
-        Some(move_stop_ok_reply(snap))
-      }
-    }
+    Ok(MoveStop::Stopped(snap)) =>
+    if jobs.once_group_kill_failed(id) { Some(move_stop_kill_failed_reply()) }
+    else if jobs.once_group_active(id) { pending.push(PendingMoveStop::{ job_id: id, snap, done, plain_ok: false }); None }
+    else { Some(move_stop_ok_reply(snap)) }
     Ok(MoveStop::Replayed(snap)) => {
       let still_draining = match db.first("SELECT state, COALESCE(move_lease, '') AS move_lease FROM jobs WHERE id = ?1 AND kind = 'schedule'", [base_codec::json_str(id)]) {
         Ok(Some(r)) => {
           let lease = text_column(r, "move_lease")
-          text_column(r, "state") == "stopped" && (op == "" || lease == "" || lease == op) && jobs.once_group_active(id)
+          text_column(r, "state") == "stopped" && (op == "" || op.starts_with("hm:") || lease == "" || lease == op) && jobs.once_group_active(id)
         }
         _ => false
       }
       if still_draining {
-        if jobs.once_group_kill_failed(id) {
-          Some(move_stop_kill_failed_reply())
-        } else {
-          pending.push(PendingMoveStop::{ job_id: id, snap, done, plain_ok: false })
-          None
-        }
-      } else {
-        Some(move_stop_ok_reply(snap))
-      }
+        if jobs.once_group_kill_failed(id) { Some(move_stop_kill_failed_reply()) }
+        else { pending.push(PendingMoveStop::{ job_id: id, snap, done, plain_ok: false }); None }
+      } else { Some(move_stop_ok_reply(snap)) }
     }
-    Ok(MoveStop::Gone(state)) => Some(reply(200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("gone", base_codec::json_bool(true)), ("state", base_codec::json_str(state))]))))
+    Ok(MoveStop::Gone(state)) => {
+      let gone_body = base_codec::json_obj([("ok", base_codec::json_bool(true)), ("gone", base_codec::json_bool(true)), ("state", base_codec::json_str(state))])
+      if op.starts_with("hm:") && jobs.once_group_kill_failed(id) { Some(move_stop_kill_failed_reply()) }
+      else if op.starts_with("hm:") && jobs.once_group_active(id) { pending.push(PendingMoveStop::{ job_id: id, snap: gone_body, done, plain_ok: true }); None }
+      else { Some(reply(200, base_codec::json_stringify(gone_body))) }
+    }
     Err(e) => Some(reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
   }
 }
@@ -677,7 +672,11 @@ fn flush_pending_move_stops(jobs : station_jobs::JobManager, pending : Array[Pen
     } else if jobs.once_group_active(p.job_id) {
       kept.push(p)
     } else {
-      let _ = p.done.send(if p.plain_ok { reply(200, "{\"ok\":true}") } else { move_stop_ok_reply(p.snap) })
+      let _ = p.done.send(if p.plain_ok {
+        if p.snap is Obj(_) { reply(200, base_codec::json_stringify(p.snap)) } else { reply(200, "{\"ok\":true}") }
+      } else {
+        move_stop_ok_reply(p.snap)
+      })
     }
   }
   pending.truncate(0)
@@ -690,24 +689,6 @@ fn fail_pending_move_stops_stopping(pending : Array[PendingMoveStop]) -> Unit {
     let _ = p.done.send(reply(503, "{\"error\":\"station stopping\"}"))
   }
   pending.truncate(0)
-}
-
-// A schedule a move brought here (jobs.ts `adoptSchedule`): kept as it was there, its next run the next to come from
-// now, paused where it was.
-fn schedule_adopt(db : sql_db::Db, jobs : station_jobs::JobManager, session : String, name : String, command : String, cwd : String, carried : base_codec::Json, now : Int64, owner~ : Option[TurnOwner] = None) -> Result[String, String] {
-  let w = match host_shim::world() { Some(w) => w; None => return Err("the station is stopping") }
-  let spec = match job_runs::schedule_of_json(field(carried, "json")) { Some(s) => s; None => return Err("its schedule cannot be read here") }
-  let source = field(carried, "id")
-  let next = job_runs::next_run_after(w, spec, now)
-  let runs = match base_codec::json_get(carried, "runs") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
-  let run_count = match base_codec::json_get(carried, "runCount") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
-  match schedule_insert(db, jobs, source, session, name, command, cwd, job_runs::schedule_json(spec), field(carried, "prompt"), next, now,
-    summary=field(carried, "summary"), paused=base_codec::json_get(carried, "paused") is Some(Bool(true)), last_slot=field(carried, "lastSlot"),
-    run_count=run_count, runs=runs, over=next.is_none(), restore=base_codec::json_get(carried, "restore") is Some(Bool(true)), move_lease=field(carried, "lease"), owner=owner) {
-    Ok(Some(id)) => Ok(id)
-    Ok(None) => Ok(source)
-    Err(e) => Err(e)
-  }
 }
 
 // The runs of schedules' commands the process before left under way (none runs here yet): failed, cut off by its

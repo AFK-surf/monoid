@@ -320,11 +320,20 @@ fn handoff_handle_chat_prepare(
   }
   // (handed back with no turn run elsewhere: its own runtime session goes on, with nothing to read back)
   let goes_on = was_handed && handoff_goes_on_here(prev_session, last_ran, here, admit_rt, admit_prof.id)
-  let note = if goes_on { "" } else {
+  let base_note = if goes_on { "" } else {
     format_cross_station_handoff_note(
       origin_name, origin_link, if here_name != "" { here_name } else { here }, reason,
       anchor_name, anchor_path, chain, origin_msg_count, origin_path~,
     )
+  }
+  let left_jobs = prop(request, "leftJobs")
+  let left_jobs_note = format_left_jobs_note(left_jobs)
+  let note = if base_note != "" && left_jobs_note != "" {
+    base_note + "\n\n" + left_jobs_note
+  } else if left_jobs_note != "" {
+    left_jobs_note
+  } else {
+    base_note
   }
   let coming_ws = "coming:" + ws
   let link = handoff_session_link(cloud, ws, here, session_key)
@@ -464,6 +473,8 @@ fn handoff_handle_chat_prepare(
       ("chain", base_codec::json_arr(chain)),
       ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
       (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
+      ("leftJobs", left_jobs),
+      ("leftJobSources", prop(request, "leftJobSources")),
     ])
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record=in_meta))?
     Ok(in_meta)
@@ -590,6 +601,17 @@ fn handoff_chat_activate_db(
     match t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)]) {
       Ok(n) => { if n > 0 { cleared_moved = true } }
       Err(e) => return Err(e.message)
+    }
+    ix(clear_left_jobs_session_in_tx(t, session_key))?
+    let here_id = field(meta, "here").trim()
+    for src in values(prop(meta, "leftJobSources")) {
+      let st = field(src, "station").trim()
+      if st != "" && st != here_id { ix(record_left_jobs_source_in_tx(t, session_key, st, field(src, "stationName").trim(), eff_now))? }
+    }
+    let lj_meta = prop(meta, "leftJobs")
+    let lj_origin = field(lj_meta, "originStation").trim()
+    if lj_origin != "" && lj_origin != here_id {
+      ix(record_left_jobs_source_in_tx(t, session_key, lj_origin, field(lj_meta, "originName").trim(), eff_now))?
     }
     match (match w_opt { Some(w) => Some(w); None => host_shim::world() }) {
       Some(w) => changed_jobs = ix(job_runs::resume_suspended_schedules_in_tx(w, t, session_key, eff_now))?

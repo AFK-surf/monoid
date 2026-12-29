@@ -50,6 +50,8 @@ pub let JOB_RUNS_SCHEMA : ImmArray[String] = [
   // (what each move back's stop of a schedule did here, by the `op` its asker keeps: schedule_store.pion
   // `move_job_stop_said`)
   "CREATE TABLE IF NOT EXISTS move_job_stops (op TEXT PRIMARY KEY, session_key TEXT NOT NULL, job_id TEXT NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL)",
+  "CREATE TABLE IF NOT EXISTS remote_schedule_runs (turn_id TEXT NOT NULL, session TEXT NOT NULL, source_station TEXT NOT NULL, ws TEXT NOT NULL, run_id TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0, ended_at INTEGER, outcome TEXT, detail TEXT, next_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (turn_id, source_station, run_id))",
+  "CREATE INDEX IF NOT EXISTS remote_schedule_runs_pending ON remote_schedule_runs (settled, ended_at, next_at)",
 ]
 
 // With outcome fixed, the index returns pending wakes in rowid order. Never build it over a large history at open.
@@ -235,7 +237,7 @@ fn RunsDb::first(self : RunsDb, sql : String, params : Array[base_codec::Json]) 
 /// What a store with no table yet (a test's, one a station from before made) reads as none, `none`.
 fn absent[T](r : Result[T, sql_db::SqlError], none : T) -> Result[T, sql_db::SqlError] {
   match r {
-    Err(e) if e.message.contains("no such table: job_runs") || e.message.contains("no such column: bound_at") => Ok(none)
+    Err(e) if e.message.contains("no such table: job_runs") || e.message.contains("no such table: remote_schedule_runs") || e.message.contains("no such column: bound_at") => Ok(none)
     _ => r
   }
 }
@@ -321,10 +323,15 @@ pub fn job_runs_inherit(db : RunsDb, key : String, turn : String, kind : String)
   if kind == "title" {
     return Ok(0)
   }
-  absent((db.run)(
+  let n = absent((db.run)(
     "UPDATE job_runs SET turn_id = ?1 WHERE turn_id IS NOT NULL AND outcome = 'running' AND turn_id != ?1 AND EXISTS (SELECT 1 FROM turns t WHERE t.id = job_runs.turn_id AND t.session_key = ?2 AND t.ended_at IS NOT NULL)",
     [base_codec::json_str(turn), base_codec::json_str(key)],
-  ), 0)
+  ), 0)?
+  let _ = absent((db.run)(
+    "UPDATE OR IGNORE remote_schedule_runs SET turn_id = ?1 WHERE session = ?2 AND settled = 0 AND ended_at IS NULL AND turn_id != ?1 AND EXISTS (SELECT 1 FROM turns t WHERE t.id = remote_schedule_runs.turn_id AND t.session_key = ?2 AND t.ended_at IS NOT NULL AND COALESCE(t.declared, '') = '' AND COALESCE(t.outcome, '') NOT IN ('failed', 'aborted'))",
+    [base_codec::json_str(turn), base_codec::json_str(key)],
+  ), 0)?
+  Ok(n)
 }
 
 /// What came of the runs turn `turn` took as it ends `outcome` (`detail` why, `declared` the state it said): a turn that

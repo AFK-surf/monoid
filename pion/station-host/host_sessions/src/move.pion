@@ -59,6 +59,8 @@ pub enum MoveTurn {
   Back(String,String,String,String,String,String,Bool,Option[host_runtime::WaitChan[String]],Bool,String)
   // Another station asking this one to hand a chat back to it.
   Asked(host_mesh::PeerRequest)
+  // Single-chat handoff with activeJobs == "move" (handoff_move.pion).
+  HandoffMove(HandoffMoveSpec)
   // What the peers' thread left to look at (`pending`): chats shown here, logins a borrower is done with.
   Pending
 }
@@ -1013,6 +1015,7 @@ fn MoveHandle::hand_with(
   no_history : Bool = false,
   keys_override : Option[Array[String]] = None,
   moved_connects~ : Array[String] = [],
+  handover_id~ : String = "",
 ) -> Result[Unit,String] {
   self.set("moving",base_codec::json_obj([("module",base_codec::json_str("chats")),("id",base_codec::json_str(key)),("label",base_codec::json_str(key)),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
   let mut connects_to_carry : Array[base_codec::Json] = []
@@ -1035,7 +1038,7 @@ fn MoveHandle::hand_with(
     Err(e) => return Err(e.message)
   }
   // (HandOut always acquires the orthogonal move lock via `hooks.hold`; stopped-state is forgotten & released only after peer `handover.show` succeeds)
-  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:"h-" + host_upkeep::random_hex(8),to:to,to_name:name,ws:ws,keys:keys,lang:lang,stopped_for:stopped_for,no_history:no_history}
+  let o = host_upkeep::HandOut::{data:data,here:here,home:home,id:if handover_id != "" { handover_id } else { "h-" + host_upkeep::random_hex(8) },to:to,to_name:name,ws:ws,keys:keys,lang:lang,stopped_for:stopped_for,no_history:no_history}
   self.shown.begin(o.id,ws,to,name,keys)
   // (stop & keep any running jobs of the chat's sessions in move/jobs.log before holding the room, Node `jobs.ts:86`)
   let kept_jobs : Array[String] = []
@@ -1091,6 +1094,8 @@ fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : h
     unshown: fn(id : String, ws : String, to : String, to_name : String, keys : Array[String]) -> Unit { self.shown.unshown(id,ws,to,to_name,keys) },
     settled: fn(id : String) -> Unit { self.shown.end(id) },
   }))
+  if self.shutting_down() { return }
+  self.settle_handoff_move_pending(w, data, base.in_turn(), box)
   if self.shutting_down() { return }
   self.wake_usage_sync(only)
   let plane = base.in_turn()
@@ -1198,6 +1203,10 @@ fn MoveHandle::drain_turns_on_shutdown(self : MoveHandle, w : World, data : Stri
         let what = if module == "" { "station" } else { module }
         self.ended(w, data, ws, "back", from, by, key, [], failed_item(what, if key != "" { key } else { ws }, stopping), [], wait_done=wait_done, asked_module=module)
       }
+      HandoffMove(spec) => {
+        chat_failures_record(data, spec.ws, spec.key, spec.to, stopping, clock_now_ms(w), to_name=spec.to_name)
+        self.ended(w, data, spec.ws, "move", spec.to, spec.by, spec.key, [], failed_item("chats", spec.key, stopping), [], asked_module="chats")
+      }
     }
   }
   match first { Some(t) => finish(t); None => () }
@@ -1246,6 +1255,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
     let lang = host_upkeep::config_lang(w,data)
     match next {
       Some(Go(to,_,_,_,_,_,_,_,_,_,_,_,_,_)) | Some(Back(to,_,_,_,_,_,_,_,_,_)) => self.settle_all(w,data,plane,box,to,order=order)
+      Some(HandoffMove(spec)) => self.settle_all(w,data,plane,box,spec.to,order=order)
       Some(Asked(req)) => self.settle_all(w,data,plane,box,req.peer,order=order)
       Some(Pending) | None => ()
     }
@@ -1270,6 +1280,13 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         let update_hold = host_runtime::UpdateHold::acquire()
         self.sizes.set_quiet(true)
         self.run_back(w,data,lang,plane,box,from,ws,module,key,by,with_needs,wait_done,ask_history,history)
+        self.sizes.set_quiet(false)
+        update_hold.release()
+      }
+      Some(HandoffMove(spec)) => {
+        let update_hold = host_runtime::UpdateHold::acquire()
+        self.sizes.set_quiet(true)
+        self.run_handoff_move(w,data,lang,plane,box,spec)
         self.sizes.set_quiet(false)
         update_hold.release()
       }

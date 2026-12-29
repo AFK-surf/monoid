@@ -88,6 +88,7 @@ pub fn PlaneInbox::ask_cancel_reply(
   request : base_codec::Json,
   bytes : Option[Bytes],
   allow_rig : Bool = false,
+  timeout_ms~ : Int64 = 75000L,
 ) -> PeerReply {
   if host_runtime::cancelled(stop) {
     return PeerReply::{
@@ -102,7 +103,7 @@ pub fn PlaneInbox::ask_cancel_reply(
   }
   let queue = ReplyQueue::new(1)
   let _ = self.ask_to(ws, peer, request, bytes, Reply::{ queue: queue, token: 0L, wake: 0L }, allow_rig=allow_rig)
-  wait_peer_reply_full(stop, queue, 75000L)
+  wait_peer_reply_full(stop, queue, timeout_ms)
 }
 
 pub fn PlaneInbox::ask_cancel(

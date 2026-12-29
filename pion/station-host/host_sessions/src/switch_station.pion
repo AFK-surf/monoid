@@ -113,7 +113,15 @@ fn handle_member_handoff(
     Err(_) => return said(400, "invalid JSON body")
   }
   let to = field(body, "to").trim()
-  let unlock_auto = switch_json_bool(body, "unlockAuto", true)
+  let active_jobs = field(body, "activeJobs").trim()
+  if active_jobs != "" && active_jobs != "leave" && active_jobs != "move" {
+    return said(400, "activeJobs must be \"leave\" or \"move\"")
+  }
+  let unlock_auto = if active_jobs != "" {
+    prop(body, "unlockAuto") is Bool(true)
+  } else {
+    switch_json_bool(body, "unlockAuto", true)
+  }
   let resume_unanswered = switch_json_bool(body, "resumeUnanswered", true)
   let here = field(read_cloud_doc(w, owner.data), "station")
   if to != "" && here != "" && to == here {
@@ -122,6 +130,9 @@ fn handle_member_handoff(
   let change = match parse_peer_change(prop(body, "settings")) {
     Ok(c) => c
     Err(e) => return said(400, e.message)
+  }
+  if active_jobs != "" && change is Some(_) {
+    return said(400, "activeJobs cannot be combined with settings")
   }
   if let Some(c) = change {
     if to == "" { return said(400, "a station to run the model on is required") }
@@ -150,15 +161,21 @@ fn handle_member_handoff(
       return coded(409, "a linked chat cannot move alone", "station.refused.chat.modelLinked")
     }
   }
-  // (a job stays with the files it runs in: left here, it would tell its end to nobody)
-  match session_active_jobs_summary(db, key, jobs=jobs) {
-    Ok(sum) if sum.has_any() => {
-      let n = sum.total()
-      let code_key = if change is Some(_) { "station.refused.chat.modelJobs" } else { "station.refused.chat.handoffJobs" }
-      return coded(409, "the chat has jobs up", code_key, args=[("n", base_codec::json_str(n.to_string()))])
+  if active_jobs == "move" {
+    return handle_member_handoff_move(w, db, owner, ask, key, to, unlock_auto, resume_unanswered, jobs=jobs)
+  }
+  let allow_active_jobs_leave = active_jobs == "leave"
+  // (a job stays with the files it runs in: unless explicitly left behind with activeJobs="leave")
+  if !allow_active_jobs_leave {
+    match session_active_jobs_summary(db, key, jobs=jobs) {
+      Ok(sum) if sum.has_any() => {
+        let n = sum.total()
+        let code_key = if change is Some(_) { "station.refused.chat.modelJobs" } else { "station.refused.chat.handoffJobs" }
+        return coded(409, "the chat has jobs up", code_key, args=[("n", base_codec::json_str(n.to_string()))])
+      }
+      Ok(_) => ()
+      Err(e) => return said(500, e)
     }
-    Ok(_) => ()
-    Err(e) => return said(500, e)
   }
   match try_submit_cross_station_handoff(
     Some(w),
@@ -176,6 +193,8 @@ fn handle_member_handoff(
     unlock_auto=unlock_auto,
     resume_unanswered=resume_unanswered,
     allow_pinned_manual=true,
+    jobs~,
+    allow_active_jobs_leave~,
   ) {
     Ok(_) => later_reply(owner.data)
     Err(err) => unmoved_refused(err)

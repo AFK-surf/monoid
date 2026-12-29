@@ -599,7 +599,7 @@ fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRe
   job_view_with(clock_now_ms(w), fn(p : Int) -> Bool { probe_port_ready(w, p) }, db, data, job)
 }
 
-fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None, owner~ : Option[TurnOwner] = None) -> Option[base_codec::Json] {
+fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending, waits~ : Option[WaitPool] = None, owner~ : Option[TurnOwner] = None, plane~ : Option[host_mesh::PlaneInbox] = None, ws~ : String = "") -> Option[base_codec::Json] {
   if tool == "job_list" {
     let raw_limit = station_common::json_int_field(args, "limit").unwrap_or(100)
     let limit = if raw_limit < 1 { 1 } else if raw_limit > 500 { 500 } else { raw_limit }
@@ -617,6 +617,27 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
         if a.0 > b.0 { -1 } else if a.0 < b.0 { 1 } else { 0 }
       })
       break
+    }
+    let sources = match list_left_jobs_sources(db, session) {
+      Ok(xs) => xs
+      Err(e) => return Some(text_result("failed to read remote left-job sources: " + e.message, true))
+    }
+    if sources.length() > 0 && ws != "" {
+      match (waits, plane, owner) {
+        (Some(wp), Some(p), Some(o)) => {
+          let local_arr : Array[base_codec::Json] = []
+          for item in all { local_arr.push(item.1) }
+          if wp.submit(Job::LeftJobsAsk(LeftJobsAsk::{
+            plane: p,
+            stop: o.stop,
+            kind: LeftJobsAskKind::McpList(done, base_codec::json_stringify(rpc_id), ws, session, base_codec::json_stringify(base_codec::json_arr(local_arr)), ImmArray::from_array(sources), offset, limit),
+          })) {
+            return None
+          }
+          return Some(text_result("failed to query remote left jobs: station busy; retry shortly", true))
+        }
+        _ => return Some(text_result("failed to query remote left jobs: mesh plane unavailable", true))
+      }
     }
     if offset >= all.length() { return Some(text_result("No jobs.", false)) }
     let end = if offset + limit < all.length() { offset + limit } else { all.length() }
@@ -670,6 +691,26 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
   }
   let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
   let id = query.id
+  let remote_station = field(args, "station").trim()
+  if remote_station != "" && (tool == "job_stop" || tool == "job_manage") {
+    let action = if tool == "job_stop" { "stop" } else { field(args, "action").trim() }
+    if action != "stop" && action != "pause" && action != "resume" {
+      return Some(text_result("remote left-job control only supports stop, pause, or resume", true))
+    }
+    match (waits, plane, owner) {
+      (Some(wp), Some(p), Some(o)) if ws != "" => {
+        if wp.submit(Job::LeftJobsAsk(LeftJobsAsk::{
+          plane: p,
+          stop: o.stop,
+          kind: LeftJobsAskKind::McpControl(done, base_codec::json_stringify(rpc_id), ws, session, id, remote_station, action),
+        })) {
+          return None
+        }
+        return Some(text_result("the station is busy; ask again shortly", true))
+      }
+      _ => return Some(text_result("remote station control unavailable", true))
+    }
+  }
   let job = match known_job(db, jobs, id) {
     Some(j) if j.session == session => j
     Some(_) => return Some(text_result("job " + id + " is another session's", true))
@@ -813,11 +854,11 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
 // of the job is opened with them in the same transaction (job_runs: `running` till the turn its notice is handed to
 // ends), and only once that is kept is the notice queued, carrying the run (`notices.waking`), so the turn that takes
 // it binds it (`commit_pending_input`): a notice refused here is never told.
-fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, notices~ : Option[InboxNotices] = None) -> host_http::Reply {
-  job_notice_at(db,jobs,auth,body,clock_now_ms(w),notices=notices)
+fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, notices~ : Option[InboxNotices] = None, here~ : String = "", home_ws~ : String = "") -> host_http::Reply {
+  job_notice_at(db,jobs,auth,body,clock_now_ms(w),notices=notices,here=here,home_ws=home_ws)
 }
 
-fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, notices~ : Option[InboxNotices] = None) -> host_http::Reply {
+fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, notices~ : Option[InboxNotices] = None, here~ : String = "", home_ws~ : String = "") -> host_http::Reply {
   let (job_id, said) = match jobs.notify_said(auth,body.to_bytes()) {
     Ok(p) => p
     // (a schedule's command, run once with its job's token: the job is the store's, never the manager's)
@@ -829,28 +870,46 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   let token = auth.slice(7,auth.length())
   let text = station_store::job_notice_text(body)
   let was_running = job_store_state(db, job_id) == "running"
-  let result = db.tx(fn(t : sql_db::Db) -> Result[(Bool,String),sql_db::SqlError] {
+  let result = db.tx(fn(t : sql_db::Db) -> Result[(Bool,String,Bool),sql_db::SqlError] {
     let row = match t.first(
       "SELECT j.id,j.session_key FROM jobs j LEFT JOIN sessions s ON s.key=j.session_key WHERE j.token=? AND (j.session_key LIKE 'remote:%' OR (s.key IS NOT NULL AND s.archived_at IS NULL))",
       [base_codec::json_str(token)],
     )? { Some(r) => r; None => return Err(reject("job no longer active")) }
     let id = text_column(row,"id")
     station_store::add_job_notice_in_tx(t,id,now,text)?
-    let remote = text_column(row,"session_key").starts_with("remote:")
+    let skey = text_column(row,"session_key")
+    let remote = skey.starts_with("remote:")
     let run = if remote { "" } else { job_runs::job_run_open_in_tx(t,id,"notify",now,text)? }
-    match notices { Some(n) if !remote => n.ahead_in_tx(t,text_column(row,"session_key"),job_says(db,jobs,job_id,said),run,now)?; _ => () }
-    Ok((remote,run))
+    let mut left_enqueued = false
+    if !remote {
+      let msg = job_says(db,jobs,job_id,said)
+      if notices_live(t, skey)? {
+        match notices { Some(n) => n.ahead_in_tx(t,skey,msg,run,now)?; None => () }
+      } else {
+        let origin_id = if here != "" { here } else { "local" }
+        let nid = if run != "" { origin_id + ":run:" + run } else { "" }
+        left_enqueued = enqueue_left_job_notice_in_tx(t, here, home_ws, skey, msg, now, run, job_id=id, kind="job", notice_id=nid)?
+      }
+    }
+    Ok((remote,run,left_enqueued))
   })
   match result {
-    Ok((remote,run)) => {
-      match notices { Some(n) => n.waking = run; None => () }
-      if jobs.get(job_id).is_some() { jobs.notify_tell(job_id,said,now) } else {
-        match station_store::get_job(db, job_id) {
-          Ok(Some(r)) => (jobs.on_notify)(r.session_key, job_says(db, jobs, job_id, said))
-          _ => ()
+    Ok((remote,run,left_enqueued)) => {
+      if left_enqueued {
+        match jobs.get(job_id) {
+          Some(j) => j.notices.push(station_jobs::JobNotice::{ at: now, text: text })
+          None => ()
         }
+      } else {
+        match notices { Some(n) => n.waking = run; None => () }
+        if jobs.get(job_id).is_some() { jobs.notify_tell(job_id,said,now) } else {
+          match station_store::get_job(db, job_id) {
+            Ok(Some(r)) => (jobs.on_notify)(r.session_key, job_says(db, jobs, job_id, said))
+            _ => ()
+          }
+        }
+        match notices { Some(n) => n.waking = ""; None => () }
       }
-      match notices { Some(n) => n.waking = ""; None => () }
       // (its run told as committed, a local job's as a remote one's)
       if remote || run != "" { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
       reply(200,"{\"ok\":true}")
