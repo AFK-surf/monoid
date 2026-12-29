@@ -83,7 +83,7 @@ struct ScreenPacer {
   mut sent : Array[PaceSample]
   mut latest_ack : Int64
   mut last_ack_at : Double
-  mut last_trip : Option[Double]
+  mut last_trip : Option[(Double, Double)]
   mut last_trend_trip : Option[(Double, Double)]
   mut jitter : Double
   mut smooth_queue : Double
@@ -321,17 +321,13 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
   self.viewer_waits = pace_window(self.viewer_waits,now-PACE_RTT_WINDOW,keep_tail=true)
   let net = pace_max(0.0, raw - viewer)
   let trip = pace_max(0.0, net - stall_delta)
-  let sample_clean = stall_delta == 0.0 && monotonic_sample
   let baseline = self.rtt()
-  if sample_clean {
-    let prev_trip = self.last_trip
-    if let Some(before) = prev_trip {
-      let delta = (trip-before).abs()
+  if monotonic_sample {
+    if let Some((prev_trip, prev_net)) = self.last_trip {
+      let delta = pace_max(0.0, pace_max(trip - prev_net, prev_trip - net))
       self.jitter += 0.125*(pace_min(delta,50.0)-self.jitter)
     }
-    self.last_trip = Some(trip)
-  }
-  if monotonic_sample {
+    self.last_trip = Some((trip, net))
     self.trips.push(PaceSample::{at:now,value:net})
     self.lower_trips.push(PaceSample::{at:now,value:trip})
   }
