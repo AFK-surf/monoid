@@ -55,8 +55,8 @@ fn warm_runner_id(runtime : String, key : String) -> Option[String] {
 // ended; what is said of it then, Node's agent snapshot, "" for none).
 struct WarmBackgroundWatch {
   state_fd : Int
-  holding : () -> Bool
-  poll : () -> Bool
+  holding : () -> Option[Bool]
+  poll : () -> Option[Bool]
 }
 
 struct WarmAgent {
@@ -137,7 +137,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         p.sign_in_opened_at = opened
       }
       let bg = if spec.runtime is Agy && state.fd >= 0 {
-        Some(WarmBackgroundWatch::{ state_fd: state.fd, holding: fn() -> Bool { state.tracker.holding }, poll: fn() -> Bool { state.poll(clock_now_ms(w)) } })
+        Some(WarmBackgroundWatch::{ state_fd: state.fd, holding: fn() -> Option[Bool] { state.known_holding() }, poll: fn() -> Option[Bool] { state.poll(clock_now_ms(w)) } })
       } else {
         None
       }

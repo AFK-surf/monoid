@@ -227,10 +227,10 @@ test "going_tasks protects adopted idle runners under high/critical pressure unt
   wpm_rm_dir(dir)
 }
 
-fn wpm_agy_agent(holding : Bool) -> WarmAgent {
+fn wpm_agy_agent(holding : Option[Bool]) -> WarmAgent {
   WarmAgent::{
     idle: None,
-    bg: Some(WarmBackgroundWatch::{ state_fd: -1, holding: fn() -> Bool { holding }, poll: fn() -> Bool { false } }),
+    bg: Some(WarmBackgroundWatch::{ state_fd: -1, holding: fn() -> Option[Bool] { holding }, poll: fn() -> Option[Bool] { None } }),
     turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { Ok(()) },
     leavable: fn() -> Bool { true },
     close: fn(_ : Bool) -> String { "" },
@@ -276,7 +276,7 @@ test "tell_background reports empty tasks for agy when idle without WarmBackgrou
     let input = RunnerInput::{ ..base_in, key, sessions: owner.box }
 
     // 1. Holding: emits BackgroundTasks(AGY_BACKGROUND) and WarmBackground(true), sparing the runner.
-    tell_background(wpm_agy_agent(true), input, r.stamp)
+    tell_background(wpm_agy_agent(Some(true)), input, r.stamp)
     let held_reqs = wpm_drain_requests(owner.box)
     debug_assert(held_reqs.length() == 2, label + ": holding emits 2 requests, got " + held_reqs.length().to_string())
     match held_reqs[0] {
@@ -303,7 +303,7 @@ test "tell_background reports empty tasks for agy when idle without WarmBackgrou
     background_left(owner, key, AGY_BACKGROUND)
     background_taken_up(owner, key, r.stamp)
     debug_assert(owner.failover.going_tasks.contains(key), label + ": stale going_tasks present")
-    tell_background(wpm_agy_agent(false), input, r.stamp)
+    tell_background(wpm_agy_agent(Some(false)), input, r.stamp)
     let idle_reqs = wpm_drain_requests(owner.box)
     debug_assert(idle_reqs.length() == 1, label + ": idle emits only BackgroundTasks([]), got " + idle_reqs.length().to_string())
     match idle_reqs[0] {
@@ -321,6 +321,7 @@ test "tell_background reports empty tasks for agy when idle without WarmBackgrou
       debug_assert(evict_all_idle(w, owner) == 1 && host_runtime::cancelled(r.stop), label + ": evict_all_idle evicts agy after empty report")
     }
     let _ = owner.warm.remove(key)
+    r.box.release(w)
     base_in.inbox.release(w)
     base_in.sessions.release(w)
     base_in.events.release(w)
@@ -329,4 +330,120 @@ test "tell_background reports empty tasks for agy when idle without WarmBackgrou
   owner.box.release(w)
   owner.events.release(w)
   wpm_rm_dir(dir)
+}
+
+test "agy unknown stop report preserves going_tasks until first valid idle report" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/warm-agy-unknown-stop-" + station_sys::random_hex(6).unwrap_or("000000")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  let meminfo = dir + "/meminfo"
+  let no_psi = dir + "/no-psi"
+  let total_kib = 16777216L
+  let sep = path_sep(station_sys::os_name())
+  let sid = "22222222-2222-4222-8222-222222222222"
+
+  let mw = host_upkeep::MemoryWatch::new()
+  let owner = TurnOwner::{ ..wt_test_owner(dir), warm_count: 4, warm_grace: 30L * 60000L }
+  owner.failover.memory_pressure = Some(mw)
+
+  for pressure_case in [("high", 1048576L), ("critical", 524288L)] {
+    let (label, avail_kib) = pressure_case
+    wpm_write_meminfo(meminfo, total_kib, avail_kib)
+    mw.sample(meminfo, no_psi)
+    debug_assert(mw.pressure() == label && effective_warm_cap(owner) == 0, label + " pressure active")
+
+    let key = "sess-unknown-" + label
+    let state_dir = station_drivers::agy_state_dir(dir, key, "leaf-1", sep)
+    let state_file = state_dir + sep + sid + ".json"
+    let state = match agy_state_in(Some(state_dir), dir, key) { Ok(s) => s; Err(e) => panic(e) }
+    state.tracker.session_id = sid
+    state.sync(1000L)
+    debug_assert(state.known_holding().is_none(), label + ": missing report leaves known_holding None")
+
+    let bg = WarmBackgroundWatch::{
+      state_fd: state.fd,
+      holding: fn() -> Option[Bool] { state.known_holding() },
+      poll: fn() -> Option[Bool] { state.poll(2000L) },
+    }
+    let agent = WarmAgent::{
+      idle: None,
+      bg: Some(bg),
+      turn: fn(_ : WarmTurn, _ : Array[TurnFailKind]) -> Result[Unit, String] { Ok(()) },
+      leavable: fn() -> Bool { true },
+      close: fn(_ : Bool) -> String { "" },
+      outlived: None,
+      sign_in_expired: None,
+      credential_lease: None,
+    }
+
+    let r = we_mk_runner("agy-unk-" + label, 10L)
+    owner.warm.set(key, r)
+    background_left(owner, key, AGY_BACKGROUND)
+    background_taken_up(owner, key, r.stamp)
+    let base_in = warm_input(sid)
+    let input = RunnerInput::{ ..base_in, key, sessions: owner.box }
+
+    // Missing report: tell_background emits nothing and preserves going_tasks under pressure.
+    tell_background(agent, input, r.stamp)
+    debug_assert(wpm_drain_requests(owner.box).length() == 0, label + ": missing report emits 0 requests")
+    debug_assert(owner.failover.going_tasks.contains(key), label + ": missing report keeps going_tasks")
+    let (_, ev_miss) = trim_warm_runners_at(owner, 100L)
+    debug_assert(ev_miss == 0 && !host_runtime::cancelled(r.stop), label + ": trim spares runner on missing report")
+    debug_assert(evict_all_idle(w, owner) == 0 && !host_runtime::cancelled(r.stop), label + ": evict_all_idle spares runner on missing report")
+
+    // Malformed report: still None, emits nothing, preserves going_tasks.
+    debug_assert(station_sys::write_file_atomic(state_file, "not-json".to_bytes()), label + ": write malformed")
+    debug_assert((bg.poll)().is_none(), label + ": malformed report keeps poll None")
+    tell_background(agent, input, r.stamp)
+    debug_assert(wpm_drain_requests(owner.box).length() == 0, label + ": malformed report emits 0 requests")
+    debug_assert(owner.failover.going_tasks.contains(key), label + ": malformed report keeps going_tasks")
+
+    // First valid idle report: None -> Some(false) clears going_tasks and allows eviction.
+    let last_holding : Option[Bool] = (bg.holding)()
+    debug_assert(last_holding.is_none(), label + ": last_holding starts None")
+    debug_assert(station_sys::write_file_atomic(state_file, ("{\"conversationId\":\"" + sid + "\",\"fullyIdle\":true,\"at\":2000}\n").to_bytes()), label + ": write valid idle")
+    let now_holding = (bg.poll)()
+    debug_assert(now_holding == Some(false) && now_holding != last_holding, label + ": None -> Some(false) transition")
+    tell_background(agent, input, r.stamp)
+    let idle_reqs = wpm_drain_requests(owner.box)
+    debug_assert(idle_reqs.length() == 1, label + ": valid idle emits only BackgroundTasks([])")
+    match idle_reqs[0] {
+      BackgroundTasks(k, st, tasks) => {
+        debug_assert(k == key && st == r.stamp && tasks == "[]", label + ": valid idle payload []")
+        debug_assert(background_said(owner, k, st, tasks), label + ": valid idle background_said ok")
+      }
+      _ => panic(label + ": expected BackgroundTasks([]) on first valid idle report")
+    }
+    debug_assert(!owner.failover.going_tasks.contains(key), label + ": valid idle clears going_tasks")
+    if label == "high" {
+      let (_, ev_after) = trim_warm_runners_at(owner, 100L)
+      debug_assert(ev_after == 1 && host_runtime::cancelled(r.stop), label + ": trim evicts after valid idle report")
+    } else {
+      debug_assert(evict_all_idle(w, owner) == 1 && host_runtime::cancelled(r.stop), label + ": evict_all_idle evicts after valid idle report")
+    }
+
+    let _ = owner.warm.remove(key)
+    state.close(w)
+    r.box.release(w)
+    base_in.inbox.release(w)
+    base_in.sessions.release(w)
+    base_in.events.release(w)
+  }
+
+  // Subsequent malformed report after a valid busy report keeps Some(true).
+  let busy_key = "sess-busy-corrupt"
+  let busy_dir = station_drivers::agy_state_dir(dir, busy_key, "leaf-1", sep)
+  let busy_file = busy_dir + sep + sid + ".json"
+  let busy_state = match agy_state_in(Some(busy_dir), dir, busy_key) { Ok(s) => s; Err(e) => panic(e) }
+  busy_state.tracker.session_id = sid
+  debug_assert(station_sys::write_file_atomic(busy_file, ("{\"conversationId\":\"" + sid + "\",\"fullyIdle\":false,\"at\":1000}\n").to_bytes()), "write valid busy")
+  busy_state.sync(1000L)
+  debug_assert(busy_state.known_holding() == Some(true), "valid busy sets Some(true)")
+  debug_assert(station_sys::write_file_atomic(busy_file, "{broken".to_bytes()), "write corrupt after busy")
+  debug_assert(busy_state.poll(2000L) == Some(true), "corrupt after busy keeps Some(true)")
+  busy_state.close(w)
+
+  owner.box.release(w)
+  owner.events.release(w)
+  rl_rm_tree(dir)
 }
