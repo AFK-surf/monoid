@@ -192,7 +192,7 @@ fn command_name(cmd : Command) -> String {
     Command::StartJobRaw(_, _, _, _, _, _) => "StartJobRaw"
     Command::ListSessionJobs(_) => "ListSessionJobs"
     Command::UpJobsIn(_) => "UpJobsIn"
-    Command::CheckHandoffMoveReady(_, _, _) => "CheckHandoffMoveReady"
+    Command::CheckHandoffMoveReady(_, _, _, _) => "CheckHandoffMoveReady"
     Command::PushLocalNotice(_, _) => "PushLocalNotice"
     Command::StopSessionJobs(_) => "StopSessionJobs"
     Command::StopAllJobs(_) => "StopAllJobs"

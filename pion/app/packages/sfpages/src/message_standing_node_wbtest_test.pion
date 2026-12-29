@@ -52,7 +52,7 @@ fn st_line(s : Standing) -> String {
     .Retries(at) => " (retries \{at.to_int()})"
     .GoesOn(at) => " (goes on \{at.to_int()})"
     .Refills(at) => " (refills \{at.to_int()})"
-    .GoesOnOrRefills(rt, rs) => " (goes on \{rt.to_int()} / refills \{rs.to_int()})"
+    .RetriesAndRefills(rt, rs) => " (retries \{rt.to_int()} / refills \{rs.to_int()})"
   }
   let goes = if s.goes == "" { "" } else { ", " + s.goes }
   let note = if s.note == "" { "" } else { " / " + s.note.split("\n").join(" / ") }
@@ -104,7 +104,7 @@ fn st_table() -> Array[(sfbase::Message, Option[core_bus::TypedChatSwitchStation
     (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置"), again=true), Option::None, "stopped: Codex 太旧了 [重试] 软件设置"),
     (nt_msg(words="Codex 太旧了", failed=true, state="stopped", software=st_software("settings", "软件设置")), Option::None, "stopped: Codex 太旧了 [软件设置]"),
     // (another station is the way on wherever there is one; 忽略 where nothing else puts it away)
-    (quota("refill", 7200000.0, ""), Some(st_switch()), "waits: 额度用完了 (goes on 7200000) / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 立即重试 停止等待"),
+    (quota("refill", 7200000.0, ""), Some(st_switch()), "waits: 额度用完了 (refills 7200000) / Maple 还有 84% 额度，可以现在过去接着做 [去 Maple 接着做] 立即重试 停止等待"),
     (quota("stopped", 0.0, ""), Some(st_switch(two=true)), "stopped: 额度用完了 / Maple 还有 84% 额度，可以现在过去接着做 [在其他 station 继续] 继续 忽略"),
     // (nobody stands there any more, something still to do about it)
     (nt_msg(words="Codex 太旧了", failed=true, software=st_software("update", "更新")), Option::None, "stopped: Codex 太旧了 [更新]"),

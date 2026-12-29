@@ -475,7 +475,7 @@ fn ops_session_request(op : String, params : base_codec::Json) -> OpResult {
       "POST",
       "/sessions/",
       "/handoff",
-      Some(p_pick(params, ["to", "unlockAuto", "resumeUnanswered", "settings", "activeJobs"])),
+      Some(p_pick(params, ["to", "unlockAuto", "resumeUnanswered", "settings", "activeJobs", "expectedActiveJobs"])),
       OpEffect::Session(p_word(params, "key")),
     )
     "session.unlockAuto" => make_station_op(params, "POST", "/sessions/unlock-auto", Some(p_pick(params, ["keys", "all"])), OpEffect::None)

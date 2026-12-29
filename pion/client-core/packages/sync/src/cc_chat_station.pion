@@ -366,7 +366,7 @@ fn ClientCore::with_chat_station(
   }
   match self.stuck_refills_at(station, out, row_agents, host.now_ms.to_double()) {
     Some((session, at)) => {
-      out = with_refill_at(out, session, at.to_int64())
+      out = with_refill_at(out, session, at.to_int64(), host.now_ms)
       self.chat_again_in(at - host.now_ms.to_double(), host.now_ms)
     }
     None => ()

@@ -110,6 +110,52 @@ fn switch_stage_words(st : Option[core_bus::TypedChatHandoffStage]) -> String {
 /// chat may change station by itself from now on (defaulting to off). Where it has background jobs, whether they stay or
 /// go with it is a second, quieter choice under the cards (a segmented control, what the chosen way comes to under it);
 /// stations that cannot take them block switching, said over the cards.
+///|
+/// Extracts live `activeJobs` attached to a 409 `session.handoff` error (either top-level or inside `errorCode`).
+fn switch_error_active_jobs(e : codec::Json) -> Option[core_bus::TypedTurnActiveJobs] {
+  let aj_opt = match settings::field(Some(e), "activeJobs") {
+    Some(codec::Json::Object(fs)) => Some(codec::Json::Object(fs))
+    _ => match settings::field(settings::field(Some(e), "errorCode"), "activeJobs") {
+      Some(codec::Json::Object(fs)) => Some(codec::Json::Object(fs))
+      _ => Option::None
+    }
+  }
+  let num_i64 = fn(obj : Option[codec::Json], k : String) -> Option[Int64] {
+    match settings::field(obj, k) {
+      Some(codec::Json::Number(n, _)) => Some(n.to_int64())
+      _ => Option::None
+    }
+  }
+  match (
+    num_i64(aj_opt, "total"),
+    num_i64(aj_opt, "runningJobs"),
+    num_i64(aj_opt, "portServices"),
+    num_i64(aj_opt, "runningSchedules"),
+    num_i64(aj_opt, "pausedSchedules"),
+  ) {
+    (Some(total), Some(running_jobs), Some(port_services), Some(running_schedules), Some(paused_schedules)) =>
+    Some(core_bus::TypedTurnActiveJobs::{ total, running_jobs, port_services, running_schedules, paused_schedules })
+    _ => Option::None
+  }
+}
+
+///|
+/// Encodes the currently displayed `activeJobs` snapshot as `expectedActiveJobs` for station-side drift detection.
+fn switch_expected_active_jobs_json(aj : Option[core_bus::TypedTurnActiveJobs]) -> codec::Json {
+  let (total, rj, ps, rs, psc) = match aj {
+    Some(j) => (j.total, j.running_jobs, j.port_services, j.running_schedules, j.paused_schedules)
+    Option::None => (0L, 0L, 0L, 0L, 0L)
+  }
+  settings::obj([
+    ("total", codec::Json::Number(total.to_double(), Option::None)),
+    ("runningJobs", codec::Json::Number(rj.to_double(), Option::None)),
+    ("portServices", codec::Json::Number(ps.to_double(), Option::None)),
+    ("runningSchedules", codec::Json::Number(rs.to_double(), Option::None)),
+    ("pausedSchedules", codec::Json::Number(psc.to_double(), Option::None)),
+  ])
+}
+
+///|
 fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : core_bus::TypedChatSwitchStation, initial_job_mode~ : String = "leave") -> Unit {
   let loc = "src/sfpages/chat_switch_station_node.pion@stillfail"
   let sw_targets = sfbase::switch_targets(sw)
@@ -130,6 +176,7 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
     }
   })
   let refused : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
+  let refreshed_active_jobs : signals::Signal[Option[core_bus::TypedTurnActiveJobs]] = signals::signal(Option::None)
   let refusal_words = st_problem_bad.then(ui::text_style(dark=ui::text_patch(color=.Over(.Danger, .A(.Fg, .O25)))))
   let shown = signals::ref_new(true)
   let initial_bound = signals::ref_new(false)
@@ -146,9 +193,12 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
     }
   }
   let live_active_jobs = fn() -> Option[core_bus::TypedTurnActiveJobs] {
-    match live_sw() {
-      Some(now) => now.active_jobs
-      Option::None => Option::None
+    match refreshed_active_jobs.get() {
+      Some(j) => Some(j)
+      Option::None => match live_sw() {
+        Some(now) => now.active_jobs
+        Option::None => Option::None
+      }
     }
   }
   let active_jobs_count = fn() -> Int64 {
@@ -273,7 +323,13 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
       ("resumeUnanswered", codec::Json::True),
     ]
     if signals::untracked(show_jobs_choice) {
-      params.push(("activeJobs", settings::str(signals::untracked(fn() { job_mode.get() }))))
+      let mode = signals::untracked(fn() { job_mode.get() })
+      params.push(("activeJobs", settings::str(mode)))
+      if mode == "move" {
+        params.push(("expectedActiveJobs", switch_expected_active_jobs_json(signals::untracked(live_active_jobs))))
+      }
+    } else if signals::untracked(active_jobs_count) == 0L {
+      params.push(("expectedActiveJobs", switch_expected_active_jobs_json(Option::None)))
     }
     (src.call)("session.handoff", settings::obj(params), fn(res) {
       match res {
@@ -296,6 +352,21 @@ fn open_chat_stuck_switch(src : sfbase::Source, here : MessageNodeHere, sw : cor
           ui::haptic(.Reject)
           running.set(false)
           last_stage.set(Option::None)
+          match switch_error_active_jobs(e) {
+            Some(live_aj) => {
+              refreshed_active_jobs.set(Some(live_aj))
+              if !signals::untracked(fn() { target_id_eligible(picked.get()) }) {
+                let first = signals::untracked(fn() {
+                  match collections::arr_iter(targets()).find_first(fn(t) { target_eligible(t) }) {
+                    Some(t) => t.id
+                    Option::None => ""
+                  }
+                })
+                picked.set(first)
+              }
+            }
+            Option::None => ()
+          }
           if shown.v {
             refused.set(sfbase::error_words(e))
           } else {

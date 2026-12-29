@@ -575,9 +575,17 @@ fn ClientCore::call_station_read(
           let _ = self.etag_cache.delete(eff_etag_key)
         }
         let err = station_http_error(lang, reply.status, reply.body, origin=self.cloud_origin)
-        // (the memory page reads the code, not the words it was said in: a skill gone is not a station from before)
+        // (the memory page reads the code, not the words it was said in: a skill gone is not a station from before;
+        // session.handoff 409 carries errorCode + live activeJobs so the switch dialog refreshes in place)
         match (req.effect, station_error_code(reply.body)) {
           (OpEffect::Memory, Some(c)) => protocol::CoreEvent::CodedErr(id, err, c, None)
+          (_, Some(c)) if call_name == "session.handoff" => {
+            let coded = match base_codec::json_get(station_body(reply.body), "activeJobs") {
+              Some(base_codec::Json::Obj(fs)) => j_set_field(c, "activeJobs", base_codec::Json::Obj(fs))
+              _ => c
+            }
+            protocol::CoreEvent::CodedErr(id, err, coded, None)
+          }
           _ => protocol::CoreEvent::Err(id, err)
         }
       }

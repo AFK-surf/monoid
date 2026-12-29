@@ -23,7 +23,7 @@ pub enum Command {
   StartJobRaw(String, String, String, String, Option[Int], Bool)
   ListSessionJobs(String)
   UpJobsIn(String)
-  CheckHandoffMoveReady(String, String, Int64)
+  CheckHandoffMoveReady(String, String, Int64, Option[ExpectedActiveJobs])
   PushLocalNotice(String, String)
   StopSessionJobs(String)
   StopAllJobs(String)

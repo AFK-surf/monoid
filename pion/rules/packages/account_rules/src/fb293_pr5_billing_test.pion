@@ -1,0 +1,68 @@
+import "base_codec"
+
+fn pr5_ar_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("fb293_pr5_billing: " + what) }
+}
+
+test "fb293_pr5: subscription_only filters billed-per-use profiles in fit, refill, and local_usable_accounts" {
+  let metered = ar_parse("{\"id\":\"p-api\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"enabled\":true,\"billedPerUse\":true,\"check\":{\"state\":\"ok\",\"checkedAt\":2000},\"quota\":{\"state\":\"ok\",\"checkedAt\":2000,\"windows\":[{\"usedPercent\":10,\"resetsAt\":900000}]}}")
+  let metered_env = ar_parse("{\"id\":\"p-env\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"enabled\":true,\"access\":{\"kind\":\"env\",\"provider\":\"anthropic\"},\"check\":{\"state\":\"ok\",\"checkedAt\":2000},\"quota\":{\"state\":\"ok\",\"checkedAt\":2000,\"windows\":[{\"usedPercent\":15,\"resetsAt\":800000}]}}")
+  let sub_spent = ar_parse("{\"id\":\"p-sub\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"enabled\":true,\"billedPerUse\":false,\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"checkedAt\":1000,\"windows\":[{\"usedPercent\":100,\"resetsAt\":600000}]}}")
+
+  // 1) profile_list_fit: subscription_only=true skips metered profiles even when they have plenty of quota.
+  pr5_ar_must(
+    profile_list_fit([metered, metered_env], "claude", "claude-sonnet-4-6", 1000.0, ar_raw_quota, ar_no_refuse, subscription_only=true).is_none(),
+    "subscription_only=true must reject metered-only target",
+  )
+  // subscription_only=false (explicit metered source) still selects metered target.
+  match profile_list_fit([metered], "claude", "claude-sonnet-4-6", 1000.0, ar_raw_quota, ar_no_refuse, subscription_only=false) {
+    Some(f) => pr5_ar_must(f.profile == "p-api", "metered source should pick p-api")
+    None => pr5_ar_must(false, "metered source must find metered target")
+  }
+
+  // 2) profile_list_refill: subscription_only=true ignores metered profiles' reset timestamps.
+  let metered_spent = ar_parse("{\"id\":\"p-api-spent\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"models\":[\"claude-sonnet-4-6\"],\"enabled\":true,\"billedPerUse\":true,\"quota\":{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100,\"resetsAt\":200000}]}}")
+  pr5_ar_must(
+    profile_list_refill([metered_spent, sub_spent], "claude", "claude-sonnet-4-6", 1000.0, ar_raw_quota, subscription_only=true) == Some(600000.0),
+    "subscription_only=true refill must ignore earlier metered reset",
+  )
+  pr5_ar_must(
+    profile_list_refill([metered_spent], "claude", "claude-sonnet-4-6", 1000.0, ar_raw_quota, subscription_only=true).is_none(),
+    "subscription_only=true refill on metered-only must be None",
+  )
+
+  // 3) local_usable_accounts: subscription_only=true must not report a metered other account as other_ok.
+  let u_sub = local_usable_accounts(
+    [sub_spent, metered],
+    "p-sub",
+    false,
+    [],
+    "claude",
+    "claude-sonnet-4-6",
+    "ws-1",
+    "rate_limit",
+    1000.0,
+    3000.0,
+    ar_raw_quota,
+    ar_no_refuse,
+    subscription_only=true,
+  )
+  pr5_ar_must(!u_sub.own_ok && !u_sub.other_ok, "subscription_only=true must not count metered other account as usable")
+
+  let u_api = local_usable_accounts(
+    [sub_spent, metered],
+    "p-sub",
+    false,
+    [],
+    "claude",
+    "claude-sonnet-4-6",
+    "ws-1",
+    "rate_limit",
+    1000.0,
+    3000.0,
+    ar_raw_quota,
+    ar_no_refuse,
+    subscription_only=false,
+  )
+  pr5_ar_must(u_api.other_ok, "subscription_only=false may count metered other account as usable")
+}

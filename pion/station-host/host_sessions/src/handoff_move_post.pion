@@ -480,9 +480,29 @@ fn format_adopt_schedule_failed_notice(name : String, id : String, err : String)
   "<schedule-adopt-failed-on-move>Scheduled job \"" + name + "\" (" + id + ") could not be adopted on the new station after migration (" + err + "). Review and recreate it if needed.</schedule-adopt-failed-on-move>"
 }
 
+enum ScheduleStartErr {
+  Rejected(String)
+  Retryable(String)
+}
+
+fn is_transient_schedule_start_err(e : String) -> Bool {
+  e.starts_with("transient:") || e.contains("handing off") || e.contains("stopping") || e.contains("busy") || e.contains("locked") || e.contains("SQLITE_BUSY")
+}
+
+fn classify_move_job_start_reply(res : Result[base_codec::Json, host_upkeep::PeerFail]) -> Result[base_codec::Json, ScheduleStartErr] {
+  match res {
+    Ok(ans) => Ok(ans)
+    Err(host_upkeep::PeerFail::Refused(e)) =>
+    if is_transient_schedule_start_err(e) { Err(ScheduleStartErr::Retryable(e)) } else { Err(ScheduleStartErr::Rejected(e)) }
+    Err(host_upkeep::PeerFail::Unreached(e)) => Err(ScheduleStartErr::Retryable(e))
+  }
+}
+
 /// Post-move job disposition (`restart_plain_jobs == false`):
 /// - Schedules: sent to `adopt_schedule` (`move.job.start` -> `AdoptSchedule`); uses target `adoptedAt`
-///   (fallback `now`) to detect missed trigger slots or expired one-shots.
+///   (fallback `now`) to detect missed trigger slots or expired one-shots. Explicit business rejections
+///   emit a terminal failure notice; transient/uncertain network or dropped-ACK errors return `false`
+///   without emitting a terminal notice so `handoff_move_pending` and `move_job_stops` stay intact for retry.
 /// - Plain commands & port services: NEVER calls `start_plain_job` / `StartJobRaw` and NEVER enters `move/jobs.log`;
 ///   sends structured station notice with mapped `cwd`, `port`, and log tail.
 /// - Uses deterministic `move_id`-based notice IDs; returns `true` iff every required notice was persisted/ACKed.
@@ -494,7 +514,7 @@ fn handoff_move_post_jobs_with(
   stopped_plains : Array[base_codec::Json],
   now : Int64,
   restart_plain_jobs : Bool,
-  adopt_schedule : (base_codec::Json) -> Result[base_codec::Json, String],
+  adopt_schedule : (base_codec::Json) -> Result[base_codec::Json, ScheduleStartErr],
   send_notice : (String, String) -> Bool,
   read_tail : (String) -> String,
 ) -> Bool {
@@ -523,13 +543,16 @@ fn handoff_move_post_jobs_with(
           }
         }
       }
-      Err(err) => {
+      Err(ScheduleStartErr::Rejected(err)) => {
         if !send_notice(
           move_id + ":sched-err:" + item_key,
           format_adopt_schedule_failed_notice(sched_name, sched_id, err),
         ) {
           all_ok = false
         }
+      }
+      Err(ScheduleStartErr::Retryable(_)) => {
+        all_ok = false
       }
     }
   }
@@ -663,12 +686,20 @@ fn peer_handoff_move_post_at(
   }
   let unlock_auto = prop(ask, "unlockAuto") is Bool(true)
   let resume_unanswered = prop(ask, "resumeUnanswered") is Bool(true)
+  let subscription_only = match base_codec::json_get(ask, "subscriptionOnly") {
+    Some(Bool(b)) => b
+    _ => true
+  }
   let rt = { let r = text_column(srow, "runtime"); if r != "" { r } else { "claude" } }
   let model_opt = optional(text_column(srow, "model"))
   let speed = handoff_speed(rt, handoff_row_to_json(srow))
   let cfg = base_codec::json_obj(read_config_fields_local(data))
-  let local_prof = match handoff_admit_local(w_opt, db, owner, cfg, optional(home_ws), now, rt, model_opt, ws, speed=speed, exact=true, by_person=true) {
-    Ok((_, p)) => p.id
+  match prop(cfg, "profiles") {
+    Arr(xs) if xs.length() > 0 => ()
+    _ => return Err(reject("no usable local account on target station: no profile configured"))
+  }
+  let (admitted_rt, local_prof) = match handoff_admit_local(w_opt, db, owner, cfg, optional(home_ws), now, rt, model_opt, ws, speed=speed, subscription_only~, exact=false, by_person=true) {
+    Ok((art, p)) => (art, p.id)
     Err(e) => return Err(reject("no usable local account on target station: " + e))
   }
   let here_id = match w_opt { Some(w) => field(read_cloud_doc(w, data), "station"); None => "" }
@@ -692,8 +723,30 @@ fn peer_handoff_move_post_at(
     if unlock_auto {
       session_stations_write_in_tx(t, key, SessionStations::{ auto: true, stations: [] })?
     }
-    if station_store::set_session_profile(t, key, local_prof, false, allow_pinned=true)? == 0 {
-      return Err(reject("failed to bind local account on target station"))
+    if admitted_rt == rt {
+      if station_store::set_session_profile(t, key, local_prof, false, allow_pinned=true)? == 0 {
+        return Err(reject("failed to bind local account on target station"))
+      }
+    } else {
+      let effort = text_column(srow, "effort")
+      let pinned = int_column(srow, "profile_pinned") != 0L
+      let ctx_int_opt : Option[Int] = match sql_db::row_val(srow, "context") {
+        Num(n, _) => Some(n.to_int())
+        _ => None
+      }
+      if station_store::set_session_runtime(t, key, admitted_rt, local_prof, pinned, model_opt, optional(effort), None, ctx_int_opt, allow_pinned=true)? == 0 {
+        return Err(reject("failed to switch runtime and bind local account on target station"))
+      }
+      let _ = t.run_opened_view_session(
+        "UPDATE sessions SET runtime_session_id = NULL, afresh = 1 WHERE key = ?1",
+        [base_codec::json_str(key)],
+        key,
+        true,
+      )?
+      let sess_j = handoff_row_to_json(srow)
+      if admitted_rt == "mar" || (base_codec::string_in(FAST_RUNTIMES, admitted_rt) && handoff_explicit_off(sess_j)) {
+        match handoff_prepare_flags(t, key, admitted_rt, sess_j, speed, copy_tui=false) { Ok(_) => (); Err(e) => return Err(reject(e)) }
+      }
     }
     for src in values(prop(ask, "leftJobSources")) {
       let st = field(src, "station").trim()

@@ -515,9 +515,13 @@ pub fn profile_list_fit(
   quota_of : (base_codec::Json) -> base_codec::Json,
   team_refuses : (base_codec::Json, String) -> Bool,
   ws~ : String = "",
+  subscription_only~ : Bool = false,
 ) -> Option[SwitchFit] {
   let mut best : Option[SwitchFit] = None
   for p in profiles {
+    if subscription_only && profile_is_billed_per_use(p) {
+      continue
+    }
     let rank = match profile_runs_rank(p, runtime, model, ws~) {
       Some(r) => r
       None => continue
@@ -547,9 +551,13 @@ pub fn profile_list_refill(
   now_ms : Double,
   quota_of : (base_codec::Json) -> base_codec::Json,
   ws~ : String = "",
+  subscription_only~ : Bool = false,
 ) -> Option[Double] {
   let mut at : Option[Double] = None
   for p in profiles {
+    if subscription_only && profile_is_billed_per_use(p) {
+      continue
+    }
     if profile_runs_rank(p, runtime, model, ws~).is_none() {
       continue
     }
@@ -591,11 +599,16 @@ pub fn local_usable_accounts(
   now_ms : Double,
   quota_of : (base_codec::Json) -> base_codec::Json,
   team_refuses : (base_codec::Json, String) -> Bool,
+  subscription_only~ : Bool = false,
 ) -> LocalUsable {
   let mut own_ok = false
   let mut other_ok = false
   for p in profiles {
     let id = ar_str(p, "id").unwrap_or("")
+    let is_own = own_profile != "" && id == own_profile
+    if !is_own && subscription_only && profile_is_billed_per_use(p) {
+      continue
+    }
     if profile_pinned && (own_profile == "" || id != own_profile) {
       continue
     }
@@ -612,7 +625,6 @@ pub fn local_usable_accounts(
     if team_refuses(p, model) {
       continue
     }
-    let is_own = own_profile != "" && id == own_profile
     let is_rl = reason == "rate_limit" || reason == "limit"
     let fresh = if own_profile == "" || is_own {
       if is_rl {
