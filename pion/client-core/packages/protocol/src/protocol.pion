@@ -572,7 +572,11 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
     return Some([
       ("scope", ParamKind::PStr, ParamHow::HReq),
       ("query", ParamKind::PObj, ParamHow::HSkip),
+      ("includeMeta", ParamKind::PBool, ParamHow::HSkipFalse),
       ("includeTitle", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("includeStations", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("includePeople", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("includeFolders", ParamKind::PBool, ParamHow::HSkipFalse),
       ("maxBytes", ParamKind::PU32, ParamHow::HSkip),
     ])
   }

@@ -141,6 +141,40 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
   // brought over first where the tape has it behind
   let draft = new_frame_draft(frame, w)
   let wr = signals::untracked(fn() { sfbase::writing(src, draft) })
+  if frame.stays is Option::None {
+    let apply_prefill = fn() {
+      signals::untracked(fn() {
+        match sfbase::take_new_chat_prefill() {
+          Some(pf) => {
+            if pf.folder != "" {
+              sfbase::set_new_chat_folder(w.id, Some(pf.folder))
+            }
+            if pf.tags.length() > 0 {
+              sfbase::set_new_chat_tags(w.id, pf.tags)
+            }
+            if pf.station != "" {
+              let body = collections::ordered_map_from_array([
+                ("station", codec::Json::String(pf.station)),
+                ("scope", codec::Json::String(w.id)),
+              ])
+              (src.call)("newChat.pick", codec::Json::Object(body), fn(_) { })
+            }
+            let seed = if pf.prompt != "" { pf.prompt } else { pf.title }
+            if seed != "" && sfbase::writing_is_empty(wr) {
+              sfbase::writing_set_text(src, draft, seed, caret=sfbase::refs_editor_len(seed))
+            }
+          }
+          Option::None => ()
+        }
+      })
+    }
+    apply_prefill()
+    v.reacts(sfbase::has_new_chat_prefill, fn(ready) {
+      if ready {
+        apply_prefill()
+      }
+    })
+  }
   v.key_context("Chat")
   .on_action("composer.focus", fn(e) {
     (sfbase::page_for_key.v)(e.at)
@@ -780,12 +814,13 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       settings::field(v, "pick") is Option::None || settings::text(v, "runtime") == "" || settings::field(v, "model") is Option::None,
       settings::text((on.station)(), "name") != "",
       sfbase::new_chat_folder(on.w.id),
+      sfbase::new_chat_tags(on.w.id),
       sfbase::workspace_feature_allowed(on.w.id, "presets"),
       sfbase::workspace_feature_allowed(on.w.id, "profiles"),
     )
   }
   row.pick(key, at_once=true, fn(r, k) {
-    let (held, address, waiting, none, named, folder, presets, profiles) = k
+    let (held, address, waiting, none, named, folder, tags, presets, profiles) = k
     if floating {
       sf::style_node(r, fn() { new_choosers_row() }, loc="src/sfpages/new_chat_node.pion@stillfail")
     } else {
@@ -808,7 +843,24 @@ fn new_choosers_node(row : view::View, on : NewOn, floating : Bool) -> Unit {
       return
     }
     let own = local_first_is(on)
-    if !own { new_chat_folder_capsule(r, on.src, on.w.id, folder, floating) }
+    if !own {
+      new_chat_folder_capsule(r, on.src, on.w.id, folder, floating)
+      for tg in tags {
+        let tag_name = tg
+        new_capsule_node(r, fn() { "#" + tag_name }, floating, fn() { false }, fn(_) {
+          let next : Array[String] = []
+          for cur in sfbase::new_chat_tags(on.w.id) {
+            if cur != tag_name { next.push(cur) }
+          }
+          sfbase::set_new_chat_tags(on.w.id, next)
+        }, fn(b) {
+          let l = "src/sfpages/new_chat_node.pion@stillfail"
+          b.row(.Is(true), loc=l).gap(.Is(ui::Space::px(.S1)), loc=l).lines_up(.Is(Some(.Middle)), loc=l) |> ignore
+          sf::words_node(b, fn() { "#" + tag_name }, fn() { new_capsule_words }, loc=l).shrink(.Is(1.0), loc=l).min_width(.Is(Some(0.0)), loc=l).cuts(.Is(true), loc=l).allow_ellipsis(.Is(true), loc=l) |> ignore
+          pb_invar_icon_node(b, "close", 12.0, .By(fn() { sf::theme().p.subtle })).shrink(.Is(0.0), loc=l) |> ignore
+        })
+      }
+    }
     // (预设 none where the workspace's org hid presets from the person)
     if presets && !own {
       new_preset_control_node(r, on, address, floating)

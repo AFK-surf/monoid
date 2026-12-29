@@ -35,6 +35,17 @@ test "a folder plan: folders given and new kept, a model's made-up chats, names 
   let want = "{\"newFolders\":[{\"name\":\"Billing\",\"note\":\"" + xs(500) + "\"}],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"},{\"station\":\"s1\",\"thread\":2,\"project\":\"Docs\"},{\"station\":\"s2\",\"thread\":1,\"project\":\"Billing\"},{\"station\":\"s2\",\"thread\":2,\"project\":\"Billing\"}]}"
   debug_assert(got == want, got)
   debug_assert(sanitize_plan("no plan here", input).is_none(), "no plan")
+  debug_assert(sanitize_plan("{}", input).is_none(), "missing moves is rejected")
+  debug_assert(sanitize_plan("{\"moves\":[{}]}", input).is_none(), "all-empty moves object is rejected")
+  debug_assert(sanitize_plan("{\"moves\":[{\"station\":\"unknown\",\"thread\":99,\"project\":\"Ops\"}]}", input).is_none(), "unknown-only moves is rejected")
+  match sanitize_plan("{\"moves\":[{},{\"station\":\"unknown\",\"thread\":99,\"project\":\"Ops\"},{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]}", input) {
+    Some(p) => debug_assert(organize_plan_json(p) == "{\"newFolders\":[],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]}", organize_plan_json(p))
+    None => panic("mixed valid and invalid moves keeps valid entries")
+  }
+  match sanitize_plan("{\"moves\":[]}", input) {
+    Some(p) => debug_assert(organize_plan_json(p) == "{\"newFolders\":[],\"moves\":[]}", organize_plan_json(p))
+    None => panic("explicit empty moves array is a valid empty plan")
+  }
   let worded = match sanitize_plan("Here: {\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]} done", input) { Some(p) => organize_plan_json(p); None => panic("worded") }
   debug_assert(worded == "{\"newFolders\":[],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]}", worded)
   let folders = StringBuilder()
@@ -395,7 +406,7 @@ test "a folder plan's decision fallback: retries next profile, skips failed prof
       if c.profile == "p1" {
         Err(attempt_elsewhere("api", "boom"))
       } else if c.profile == "p2" {
-        Ok("not json at all")
+        Ok("{}")
       } else {
         Ok("{\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]}")
       }
@@ -407,6 +418,27 @@ test "a folder plan's decision fallback: retries next profile, skips failed prof
   match res {
     Some(plan) => debug_assert(organize_plan_json(plan) == "{\"newFolders\":[],\"moves\":[{\"station\":\"s1\",\"thread\":1,\"project\":\"Ops\"}]}", organize_plan_json(plan))
     None => panic("expected fallback completion plan")
+  }
+
+  // 1b) Explicit {"moves":[]} is accepted as a valid empty plan without falling back.
+  let empty_calls : Array[String] = []
+  let empty_res = organize_try_completions(
+    [organize_completion("e1", "qwen-flash"), organize_completion("e2", "gpt-6-mini")],
+    input,
+    false,
+    1000L + ORGANIZE_TIMEOUT_US,
+    stop,
+    fn() -> Int64 { 1000L },
+    fn(c : Completion, _until_us : Int64) -> Result[String, Attempt] {
+      empty_calls.push(c.profile)
+      Ok("{\"moves\":[]}")
+    },
+    fn(_msg : String) -> Unit {},
+  )
+  debug_assert(empty_calls == ["e1"], "explicit empty moves stops at first candidate: " + empty_calls.join(","))
+  match empty_res {
+    Some(plan) => debug_assert(organize_plan_json(plan) == "{\"newFolders\":[],\"moves\":[]}", organize_plan_json(plan))
+    None => panic("expected valid empty plan")
   }
 
   // 2) Attempt count capped at ORGANIZE_ATTEMPTS (5).

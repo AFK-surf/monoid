@@ -99,8 +99,16 @@ pub fn clp_chat_wire_bytes(c : TypedClpChat) -> Int {
   strip_null_fields(json::to_string(c)).to_bytes().length()
 }
 
+pub fn clp_station_wire_bytes(s : TypedClpStation) -> Int {
+  strip_null_fields(json::to_string(s)).to_bytes().length()
+}
+
 pub fn clp_person_wire_bytes(p : TypedClpPerson) -> Int {
   strip_null_fields(json::to_string(p)).to_bytes().length()
+}
+
+pub fn clp_folder_wire_bytes(f : TypedClpFolder) -> Int {
+  strip_null_fields(json::to_string(f)).to_bytes().length()
 }
 
 pub fn clp_tag_wire_bytes(t : String) -> Int {

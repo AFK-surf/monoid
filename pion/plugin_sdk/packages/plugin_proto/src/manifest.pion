@@ -65,7 +65,7 @@ pub let UI_FILE_EXTS : ImmArray[String] = [".html", ".htm", ".md", ".markdown", 
 pub let HOOK_EVENTS : ImmArray[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
-pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "chats.title", "members.public", "stations.meta"]
+pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "chats.title", "members.public", "stations.meta", "folders.read"]
 pub let PROVIDER_KINDS : ImmArray[String] = ["credentials", "signal", "stt", "runtime"]
 /// How a runtime provider talks to its external agent process (`stdio` subprocess or `http_sse` HTTP stream).
 pub let RUNTIME_TRANSPORTS : ImmArray[String] = ["stdio", "http_sse"]
