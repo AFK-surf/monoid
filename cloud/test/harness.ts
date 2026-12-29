@@ -330,6 +330,12 @@ export async function harness(
   let afkActiveKid = "afk-1";
   let afkPublishedKids = [afkActiveKid];
   let afkKeysFetched = 0;
+  let afkClockOffsetSec = 0;
+  let afkJwksStatus = 200;
+  let afkJwksGate: Promise<void> | null = null;
+  let afkOnJwksFetch: ((count: number) => void) | null = null;
+  let afkOnTokenFetch: (() => void) | null = null;
+  const afkNow = () => now() + afkClockOffsetSec;
   const mails: MailMessage[] = [];
   // Sign in with Apple stand-in: Apple's RS256 signing key, the team's ES256 client_secret key, one-time codes and revoked refresh tokens.
   const apple = options.apple ? await (appleKeys ??= generateKeyPair("RS256")) : null;
@@ -453,6 +459,9 @@ export async function harness(
           }
           if (url.pathname === "/keys") {
             afkKeysFetched++;
+            afkOnJwksFetch?.(afkKeysFetched);
+            if (afkJwksGate) await afkJwksGate;
+            if (afkJwksStatus !== 200) return new MFResponse(null, { status: afkJwksStatus });
             const defaults: Record<string, unknown>[] = afkPublishedKids.map((kid) => ({
               kty: "AKP",
               alg: "ML-DSA-87",
@@ -468,7 +477,8 @@ export async function harness(
             codes.delete(body.get("code") ?? "");
             if (!code || body.get("client_secret") !== "afk-secret" || body.get("client_id") !== "afk-client" || await digest(body.get("code_verifier") ?? "") !== code.challenge ||
                 ![origin, ...(options.guests ?? []).map(g => (g as { origin: string }).origin)].some(o => body.get("redirect_uri") === o + "/v1/auth/afk/callback")) return new MFResponse(null, { status: 401 });
-            const claims: Record<string, unknown> = { iss: url.origin, aud: "afk-client", iat: now(), exp: now() + 300, sub: code.sub, email: code.sub + "@example.test", email_verified: true, nonce: code.nonce, ...code.claims };
+            afkOnTokenFetch?.();
+            const claims: Record<string, unknown> = { iss: url.origin, aud: "afk-client", iat: afkNow(), exp: afkNow() + 300, sub: code.sub, email: code.sub + "@example.test", email_verified: true, nonce: code.nonce, ...code.claims };
             if (code.invalid === "algorithm" || code.invalid === "rs256") {
               const alg = code.invalid === "algorithm" ? "HS256" : "RS256";
               const key = code.invalid === "algorithm" ? new Uint8Array(32) : privateKey;
@@ -953,6 +963,23 @@ export async function harness(
       rotate(kid: string, keepOld = false) {
         afkActiveKid = kid;
         afkPublishedKids = keepOld ? [...new Set([...afkPublishedKids, kid])] : [kid];
+      },
+      setJwksStatus(status: number) {
+        afkJwksStatus = status;
+      },
+      setJwksGate(gate: Promise<void> | null, onFetch?: (count: number) => void) {
+        afkJwksGate = gate;
+        afkOnJwksFetch = onFetch ?? null;
+      },
+      setOnTokenFetch(onFetch: (() => void) | null) {
+        afkOnTokenFetch = onFetch;
+      },
+      now: afkNow,
+      async advance(seconds: number) {
+        afkClockOffsetSec += seconds;
+        const res = await fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
+        if (!res.ok) throw new Error(`advance failed: ${res.status}`);
+        await res.body?.cancel();
       },
       keysFetched: () => afkKeysFetched,
       rsaPublicJwk: () => publicJwk,

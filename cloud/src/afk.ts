@@ -49,20 +49,20 @@ function validKid(value: unknown): value is string {
 }
 
 type Provider = { issuer: string; authorization: URL; token: URL; jwksUri: URL };
-type JwksCache = { jwksUri: string; keys: Map<string, Uint8Array>; expires: number };
+type JwksCache = { keys: Map<string, Uint8Array>; expires: number };
 
 let cached: { provider: Provider; expires: number } | undefined;
 let unavailable: { issuer: string; until: number } | undefined;
-let jwksCache: JwksCache | undefined;
-let jwksRefreshCooldownUntil = 0;
-let jwksInFlight: { jwksUri: string; promise: Promise<Map<string, Uint8Array>> } | undefined;
+const jwksCaches = new Map<string, JwksCache>();
+const jwksCooldowns = new Map<string, number>();
+const jwksInFlight = new Map<string, Promise<Map<string, Uint8Array>>>();
 
 export function resetAfkCacheForTests(): void {
   cached = undefined;
   unavailable = undefined;
-  jwksCache = undefined;
-  jwksRefreshCooldownUntil = 0;
-  jwksInFlight = undefined;
+  jwksCaches.clear();
+  jwksCooldowns.clear();
+  jwksInFlight.clear();
 }
 
 export async function afkProvider(env: Env): Promise<Provider> {
@@ -111,7 +111,7 @@ async function fetchAfkJwks(jwksUri: URL): Promise<Map<string, Uint8Array>> {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const entry = item as Record<string, unknown>;
     if (entry.kty !== GRANT_MLDSA87_KTY || entry.alg !== MLDSA87_ALG) continue;
-    if (entry.use !== undefined && entry.use !== null && entry.use !== "sig") continue;
+    if (entry.use !== undefined && entry.use !== "sig") continue;
     if (!validKid(entry.kid) || typeof entry.pub !== "string") continue;
     const pub = decodeBase64UrlStrict(entry.pub);
     if (!pub || pub.byteLength !== MLDSA87_PUBLIC_KEY_BYTES) continue;
@@ -122,49 +122,44 @@ async function fetchAfkJwks(jwksUri: URL): Promise<Map<string, Uint8Array>> {
   return keys;
 }
 
-async function loadAfkJwks(jwksUri: URL, forceRefresh: boolean): Promise<Map<string, Uint8Array>> {
-  const href = jwksUri.href;
+async function loadAfkJwks(cacheKey: string, jwksUri: URL, forceRefresh: boolean): Promise<Map<string, Uint8Array>> {
+  // Reuse an in-flight refresh before checking or writing cooldown so concurrent callbacks share one fetch.
+  const existing = jwksInFlight.get(cacheKey);
+  if (existing) return existing;
   const now = clock.now();
-  if (forceRefresh) {
-    if (jwksRefreshCooldownUntil > now) throw new Error("afk_jwks_cooldown");
-    jwksRefreshCooldownUntil = now + JWKS_REFRESH_COOLDOWN_MS;
-  }
-  if (jwksInFlight?.jwksUri === href) return jwksInFlight.promise;
+  if ((jwksCooldowns.get(cacheKey) ?? 0) > now) throw new Error("afk_jwks_cooldown");
+  if (forceRefresh) jwksCooldowns.set(cacheKey, now + JWKS_REFRESH_COOLDOWN_MS);
   const promise = fetchAfkJwks(jwksUri).then(
     (keys) => {
-      jwksCache = { jwksUri: href, keys, expires: clock.now() + CACHE_TTL_MS };
+      jwksCaches.set(cacheKey, { keys, expires: clock.now() + CACHE_TTL_MS });
+      if (!forceRefresh) jwksCooldowns.delete(cacheKey);
       return keys;
     },
     (error) => {
-      if (!forceRefresh) jwksRefreshCooldownUntil = Math.max(jwksRefreshCooldownUntil, clock.now() + JWKS_REFRESH_COOLDOWN_MS);
+      jwksCooldowns.set(cacheKey, Math.max(jwksCooldowns.get(cacheKey) ?? 0, clock.now() + JWKS_REFRESH_COOLDOWN_MS));
       throw error;
     },
   ).finally(() => {
-    if (jwksInFlight?.promise === promise) jwksInFlight = undefined;
+    if (jwksInFlight.get(cacheKey) === promise) jwksInFlight.delete(cacheKey);
   });
-  jwksInFlight = { jwksUri: href, promise };
+  jwksInFlight.set(cacheKey, promise);
   return promise;
 }
 
-async function lookupAfkKey(jwksUri: URL, kid: string): Promise<Uint8Array> {
-  const href = jwksUri.href;
+async function lookupAfkKey(issuer: string, jwksUri: URL, kid: string): Promise<Uint8Array> {
+  const cacheKey = `${issuer}\0${jwksUri.href}`;
   const now = clock.now();
-  const current = jwksCache?.jwksUri === href ? jwksCache : undefined;
+  const current = jwksCaches.get(cacheKey);
   if (current && current.expires > now) {
     const hit = current.keys.get(kid);
     if (hit) return hit;
-    const refreshed = await loadAfkJwks(jwksUri, true);
+    const refreshed = await loadAfkJwks(cacheKey, jwksUri, true);
     const key = refreshed.get(kid);
     if (!key) throw new Error("invalid_afk_identity");
     return key;
   }
-  if (current && jwksRefreshCooldownUntil > now) {
-    const stale = current.keys.get(kid);
-    if (stale) return stale;
-    throw new Error("afk_jwks_cooldown");
-  }
-  if (!current && jwksRefreshCooldownUntil > now) throw new Error("afk_jwks_cooldown");
-  const keys = await loadAfkJwks(jwksUri, false);
+  if (current) jwksCaches.delete(cacheKey);
+  const keys = await loadAfkJwks(cacheKey, jwksUri, false);
   const key = keys.get(kid);
   if (!key) throw new Error("invalid_afk_identity");
   return key;
@@ -239,14 +234,14 @@ export async function afkIdentity(env: Env, code: string, verifier: string, nonc
   ) {
     throw new Error("invalid_afk_identity");
   }
-  const pubKey = await lookupAfkKey(provider.jwksUri, header.kid);
+  const pubKey = await lookupAfkKey(provider.issuer, provider.jwksUri, header.kid);
   let verified = false;
   try {
     verified = ml_dsa87.verify(sigBytes, encoder.encode(`${hB64}.${pB64}`), pubKey);
   } catch {
     verified = false;
   }
-  if (!verified) throw new Error("invalid_afk_identity");
+  if (!verified || payload.exp <= nowSeconds()) throw new Error("invalid_afk_identity");
   return { issuer: provider.issuer, externalSub: payload.sub, email, name: typeof payload.name === "string" ? payload.name.slice(0, 120) : "",
     picture: typeof payload.picture === "string" && URL.canParse(payload.picture) && new URL(payload.picture).protocol === "https:" ? payload.picture.slice(0, 1024) : "" };
 }

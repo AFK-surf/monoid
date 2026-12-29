@@ -274,16 +274,18 @@ test("AFK rejects RS256 downgrade even when the JWKS also carries a valid RSA pu
   const h = await harness({ afk: true, loginLimitTimes: 8, afkJwks: (keys) => [...keys, h.afk.rsaPublicJwk()] });
   t.after(() => h.close());
   assert.equal((await login(h, "usr_ok"))?.subject, "usr_ok");
+  assert.equal(h.afk.keysFetched(), 1);
   assert.equal(await login(h, "usr_rs", {}, "rs256"), null);
   assert.equal(await login(h, "usr_rs_kid", {}, "rs256", { kid: "afk-1" }), null);
   assert.equal(await login(h, "usr_hs", {}, "algorithm"), null);
   assert.equal(await login(h, "usr_none", {}, "none"), null);
+  assert.equal(h.afk.keysFetched(), 1);
 });
 
 test("AFK rejects crit, embedded key headers, tampered payloads or signatures, and future nbf", async t => {
   const h = await harness({ afk: true, loginLimitTimes: 16 });
   t.after(() => h.close());
-  for (const invalid of ["crit", "jwk", "tamper-sig", "short-sig", "tamper-payload"]) {
+  for (const invalid of ["crit", "jwk", "short-sig"]) {
     assert.equal(await login(h, "usr_bad", {}, invalid), null, invalid);
   }
   for (const header of [
@@ -298,7 +300,15 @@ test("AFK rejects crit, embedded key headers, tampered payloads or signatures, a
     assert.equal(await login(h, "usr_bad", {}, undefined, { header }), null, JSON.stringify(header));
   }
   assert.equal(await login(h, "usr_nbf", { nbf: h.now() + 31 }), null);
+  // None of the invalid headers, signature lengths, or claims should have triggered a JWKS fetch.
+  assert.equal(h.afk.keysFetched(), 0);
+  // Well-formed tokens with tampered payloads or signatures fetch JWKS once and fail verification.
+  for (const invalid of ["tamper-sig", "tamper-payload"]) {
+    assert.equal(await login(h, "usr_bad", {}, invalid), null, invalid);
+  }
+  assert.equal(h.afk.keysFetched(), 1);
   assert.equal((await login(h, "usr_nbf_ok", { nbf: h.now() + 30 }))?.subject, "usr_nbf_ok");
+  assert.equal(h.afk.keysFetched(), 1);
 });
 
 test("AFK refreshes JWKS once on key rotation and rate-limits unknown forged kids", async t => {
@@ -363,4 +373,82 @@ test("AFK JWKS skips unrelated key types and rejects documents with no valid ML-
   const empty = await harness({ afk: true, afkJwks: () => [{ kty: "RSA", alg: "RS256", kid: "old", n: "abc", e: "AQAB" }] });
   t.after(() => empty.close());
   assert.equal(await login(empty, "usr_empty"), null);
+});
+
+test("AFK JWKS rejects use: null keys", async t => {
+  const h = await harness({ afk: true, afkJwks: (keys) => keys.map((key) => ({ ...key, use: null })) });
+  t.after(() => h.close());
+  assert.equal(await login(h, "usr_null_use"), null);
+  assert.equal(h.afk.keysFetched(), 1);
+});
+
+test("AFK fails closed when an expired JWKS fails to refresh, including during cooldown", async t => {
+  const h = await harness({ afk: true, loginLimitTimes: 8 });
+  t.after(() => h.close());
+  assert.equal((await login(h, "usr_warm"))?.subject, "usr_warm");
+  assert.equal(h.afk.keysFetched(), 1);
+
+  // Move both the Worker clock and mock issuer clock past the 600 s JWKS TTL.
+  await h.afk.advance(601);
+  h.afk.setJwksStatus(500);
+  // First attempt after expiry tries to refresh and fails.
+  assert.equal(await login(h, "usr_expired_1"), null);
+  assert.equal(h.afk.keysFetched(), 2);
+  // Second attempt inside the 30 s cooldown must fail closed without serving the stale key or refetching.
+  assert.equal(await login(h, "usr_expired_2"), null);
+  assert.equal(h.afk.keysFetched(), 2);
+
+  // After the cooldown ends and JWKS recovers, a fresh token succeeds.
+  await h.afk.advance(31);
+  h.afk.setJwksStatus(200);
+  assert.equal((await login(h, "usr_recovered"))?.subject, "usr_recovered");
+  assert.equal(h.afk.keysFetched(), 3);
+});
+
+test("AFK coalesces concurrent callbacks for the same rotated kid into one JWKS fetch", async t => {
+  const h = await harness({ afk: true, loginLimitTimes: 8 });
+  t.after(() => h.close());
+  assert.equal((await login(h, "usr_init"))?.subject, "usr_init");
+  assert.equal(h.afk.keysFetched(), 1);
+
+  const prepare = async (sub: string) => {
+    const { response, verifier, state } = await start(h);
+    assert.equal(response.status, 302);
+    const auth = new URL(response.headers.get("location")!);
+    const code = randomSecret(), id = auth.searchParams.get("state")!;
+    h.codes.set(code, { sub, nonce: auth.searchParams.get("nonce")!, challenge: auth.searchParams.get("code_challenge")! });
+    const cookie = response.headers.get("set-cookie")!.split(";")[0]!;
+    return { path: `/v1/auth/afk/callback?state=${id}&code=${code}`, cookie, verifier, state };
+  };
+  const first = await prepare("usr_rot_1");
+  const second = await prepare("usr_rot_2");
+
+  let releaseGate!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
+  let resolveBothTokens!: () => void;
+  const bothTokens = new Promise<void>((resolve) => { resolveBothTokens = resolve; });
+  let tokensSeen = 0;
+  h.afk.setOnTokenFetch(() => {
+    if (++tokensSeen === 2) resolveBothTokens();
+  });
+  let resolveJwksStarted!: () => void;
+  const jwksStarted = new Promise<void>((resolve) => { resolveJwksStarted = resolve; });
+  h.afk.rotate("afk-2");
+  h.afk.setJwksGate(gate, () => resolveJwksStarted());
+
+  const run = async (flow: Awaited<ReturnType<typeof prepare>>) => {
+    const back = await h.fetch(flow.path, { headers: { cookie: flow.cookie }, redirect: "manual" });
+    assert.equal(back.status, 302);
+    const finish = new URL(back.headers.get("location")!);
+    assert.equal(finish.searchParams.get("state"), flow.state);
+    return exchange(h, finish, flow.verifier);
+  };
+  const p1 = run(first);
+  const p2 = run(second);
+  await Promise.all([bothTokens, jwksStarted]);
+  releaseGate();
+  const [t1, t2] = await Promise.all([p1, p2]);
+  assert.equal(t1?.subject, "usr_rot_1");
+  assert.equal(t2?.subject, "usr_rot_2");
+  assert.equal(h.afk.keysFetched(), 2);
 });
