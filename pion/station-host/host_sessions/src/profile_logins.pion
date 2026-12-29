@@ -98,10 +98,12 @@ struct ProfileLogins {
   mut update_hold : Option[host_runtime::UpdateHold]
   /// New sign-ins' homes to remove once their account's own Chrome ended (never one under a Chrome still there).
   homes_after_browser : Array[(host_connects::LoginPageLife,String)]
-  /// Explicit upstream egress proxy URLs, local loopback TCP proxy handles, and egress timezones keyed by login id.
+  /// Explicit upstream egress proxy URLs, local loopback TCP proxy handles, egress timezones, and launch-socket pairs keyed by login id.
   login_egress_proxy_url : Map[String, String]
   login_egress_proxy_handle : Map[String, String]
   login_egress_timezone : Map[String, String]
+  login_launch_socket : Map[String, String]
+  login_launch_key : Map[String, String]
 }
 
 fn open_profile_logins(
@@ -145,6 +147,8 @@ fn open_profile_logins(
     login_egress_proxy_url: Map::new(),
     login_egress_proxy_handle: Map::new(),
     login_egress_timezone: Map::new(),
+    login_launch_socket: Map::new(),
+    login_launch_key: Map::new(),
   }
 }
 
@@ -162,6 +166,8 @@ fn ProfileLogins::clear_login_egress(self : ProfileLogins, id : String) -> Unit 
   self.close_login_egress_proxy(id)
   let _ = self.login_egress_proxy_url.remove(id)
   let _ = self.login_egress_timezone.remove(id)
+  let _ = self.login_launch_socket.remove(id)
+  let _ = self.login_launch_key.remove(id)
 }
 
 fn ProfileLogins::finish_login_egress_after_settle(self : ProfileLogins, p : ProfileLogin) -> Unit {
@@ -822,6 +828,13 @@ fn ProfileLogins::launch_login(self : ProfileLogins, id : String, runtime : Stri
       Some(u) => self.login_egress_proxy_url.set(id, u)
       None => ()
     }
+    match (launch_socket, launch_key) {
+      (Some(sock), Some(key)) => {
+        self.login_launch_socket.set(id, sock)
+        self.login_launch_key.set(id, key)
+      }
+      _ => ()
+    }
     None
   } else {
     match egress_proxy_url {
@@ -1297,6 +1310,22 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin,
 }
 
 fn ProfileLogins::save_settled_profile(self : ProfileLogins, w : World, p : ProfileLogin, profile_id : String, dest : String, made : base_codec::Json, notify_share : Bool) -> Unit {
+  // Install temporary login egress override BEFORE persisting config.json so concurrent readers
+  // never observe the new profile without its egress binding; roll back on config write failure.
+  let ov_url = self.login_egress_proxy_url.get(p.id)
+  let ov_ls = self.login_launch_socket.get(p.id)
+  let ov_lk = self.login_launch_key.get(p.id)
+  let has_ov = ov_url.is_some() || (ov_ls.is_some() && ov_lk.is_some())
+  if has_ov {
+    host_upkeep::pool_login_egress_override_set(
+      self.data,
+      profile_id,
+      ov_url.unwrap_or(""),
+      timezone=self.login_egress_timezone.get(p.id),
+      launch_socket=ov_ls,
+      launch_key=ov_lk,
+    )
+  }
   let saved = host_upkeep::update_config(w, self.data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let next : Array[base_codec::Json] = []
     match base_codec::json_get(base_codec::json_obj(cfg), "profiles") {
@@ -1310,16 +1339,13 @@ fn ProfileLogins::save_settled_profile(self : ProfileLogins, w : World, p : Prof
   match saved {
     Ok(_) => {
       p.created = Some(profile_id)
-      match self.login_egress_proxy_url.get(p.id) {
-        Some(u) => host_upkeep::pool_login_egress_override_set(self.data, profile_id, u, timezone=self.login_egress_timezone.get(p.id))
-        None => ()
-      }
       self.clear_login_egress(p.id)
       if notify_share {
         match self.share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::LoginUpdated(profile_id)) }; None => () }
       }
     }
     Err(e) => {
+      if has_ov { host_upkeep::pool_login_egress_override_clear(self.data, profile_id) }
       self.clear_login_egress(p.id)
       let _ = (station_jobs::sys_fs().remove_dir_all)(dest)
       p.create_error = Some(e)
@@ -1455,6 +1481,8 @@ fn ProfileLogins::close(self : ProfileLogins) -> Unit {
   self.login_egress_proxy_url.clear()
   self.login_egress_proxy_handle.clear()
   self.login_egress_timezone.clear()
+  self.login_launch_socket.clear()
+  self.login_launch_key.clear()
   self.pending.clear()
   self.interactive.clear()
   self.vibe.clear()

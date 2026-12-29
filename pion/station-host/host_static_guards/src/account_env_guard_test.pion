@@ -11,6 +11,7 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_sessions/actor_watch.pion", "start_sample", "child_spawn", 1, "", "no account's"),
   ("host_sessions/agy_catalog.pion", "agy_catalog", "with_child", 1, "agy_catalog", "a catalog"),
   ("host_sessions/bridge_common.pion", "bridge_spawn_and_run", "with_child", 1, "", "no account's"),
+  ("host_sessions/cage_http.pion", "cage_http_run_spawn", "child_spawn", 1, "", "launch-socket internal-http helper inside monoid-cage (ExplicitDirect, proxy env stripped)"),
   ("host_sessions/claude_oauth.pion", "claude_creds_save", "run_status_cmd", 1, "", "this machine's user name and Keychain"),
   ("host_sessions/claude_oauth.pion", "claude_creds_save", "child_spawn", 1, "", "this machine's user name and Keychain"),
   ("host_sessions/claude_token.pion", "claude_probe", "child_spawn", 1, "claude_probe", "a probe"),
