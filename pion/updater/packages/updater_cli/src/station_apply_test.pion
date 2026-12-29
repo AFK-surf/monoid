@@ -292,60 +292,15 @@ test "parse_station_receipt, is_valid_run_id, stand_down, and rollback predicate
   let _ = updater_sys::rm_rf(dir)
 }
 
-test "service disabled detection helpers are exact and fail open" {
-  let unit = "[Service]\nEnvironment=STILLFAIL_DATA=/home/u/.stillfail\n"
-  let unit_q = "[Service]\nEnvironment=\"STILLFAIL_DATA=/home/u/.stillfail\"\n"
-  let unit_other = "[Service]\nEnvironment=STILLFAIL_DATA=/home/u/.stillfail-other\n"
-  debug_assert(systemd_unit_owns_data_sa(unit, "/home/u/.stillfail"), "plain env owns data")
-  debug_assert(systemd_unit_owns_data_sa(unit_q, "/home/u/.stillfail"), "quoted env owns data")
-  debug_assert(!systemd_unit_owns_data_sa(unit_other, "/home/u/.stillfail"), "prefix path does not own data")
-  debug_assert(!systemd_unit_owns_data_sa(unit, ""), "empty data never owns unit")
-
-  debug_assert(parse_systemd_is_enabled_output("disabled\n"), "systemd disabled")
-  debug_assert(parse_systemd_is_enabled_output("  masked \r\n"), "systemd masked")
-  debug_assert(!parse_systemd_is_enabled_output("enabled\n"), "systemd enabled")
-  debug_assert(!parse_systemd_is_enabled_output("enabled-runtime\n"), "systemd enabled-runtime")
-  debug_assert(!parse_systemd_is_enabled_output("static\n"), "systemd static")
-  debug_assert(!parse_systemd_is_enabled_output("not-found\n"), "systemd not-found")
-  debug_assert(!parse_systemd_is_enabled_output("Failed to connect to bus\n"), "systemd error fails open")
-  debug_assert(!parse_systemd_is_enabled_output(""), "systemd empty fails open")
-
-  let plist = "<plist><dict><key>Label</key><string>fail.still.station</string><key>EnvironmentVariables</key><dict><key>STILLFAIL_DATA</key>\n  <string>/Users/a&amp;b/.stillfail</string></dict></dict></plist>"
-  debug_assert(parse_launchd_plist_owned_label(plist, "/Users/a&b/.stillfail") == "fail.still.station", "plist owned label extracted")
-  debug_assert(parse_launchd_plist_owned_label(plist, "/Users/a&b/.stillfail-other") == "", "plist prefix path ignored")
-  let disabled_out = "disabled services = {\n\t\"fail.still.station.extra\" => disabled\n\t\"fail.still.station\" => disabled\n}\n"
-  debug_assert(parse_launchd_disabled_output(disabled_out, "fail.still.station"), "launchd exact disabled")
-  debug_assert(parse_launchd_disabled_output("\t\"fail.still.station\" => true\n", "fail.still.station"), "launchd exact true")
-  debug_assert(!parse_launchd_disabled_output("\t\"fail.still.station.extra\" => disabled\n", "fail.still.station"), "launchd prefix does not match")
-  debug_assert(!parse_launchd_disabled_output("\t\"fail.still.station\" => enabled\n", "fail.still.station"), "launchd enabled")
-  debug_assert(!parse_launchd_disabled_output("", "fail.still.station"), "launchd empty fails open")
-
-  // Dual plist (station + rescue sharing STILLFAIL_DATA): rescue state never affects station decision.
-  let rescue_plist = "<plist><dict><key>Label</key><string>fail.still.rescue</string><key>EnvironmentVariables</key><dict><key>STILLFAIL_DATA</key><string>/Users/a&amp;b/.stillfail</string></dict></dict></plist>"
-  let dual = [
-    ("fail.still.station.plist", plist),
-    ("fail.still.rescue.plist", rescue_plist),
-  ]
-  debug_assert(
-    is_launchd_station_disabled(dual, "/Users/a&b/.stillfail", "\"fail.still.station\" => disabled\n\"fail.still.rescue\" => enabled\n"),
-    "station disabled with rescue enabled counts as disabled",
-  )
-  debug_assert(
-    !is_launchd_station_disabled(dual, "/Users/a&b/.stillfail", "\"fail.still.station\" => enabled\n\"fail.still.rescue\" => disabled\n"),
-    "only rescue disabled does not count as station disabled",
-  )
-  debug_assert(
-    !is_launchd_station_disabled([("fail.still.rescue.plist", rescue_plist)], "/Users/a&b/.stillfail", "\"fail.still.rescue\" => disabled\n"),
-    "rescue-only plist ignored",
-  )
-
-  debug_assert(parse_windows_task_disabled_output("disabled\r\n"), "win disabled")
-  debug_assert(!parse_windows_task_disabled_output("enabled\r\n"), "win enabled")
-  debug_assert(!parse_windows_task_disabled_output(""), "win empty fails open")
-
-  let dir = join_path(default_work_dir(), "sa-fb-clean-" + updater_sys::random_hex(6))
+test "user stopped sentinel and run fallback cleanup" {
+  let dir = join_path(default_work_dir(), "sa-stopped-" + updater_sys::random_hex(6))
   let run_dir = join_path(dir, "run")
   debug_assert(updater_sys::mkdir_p(run_dir), "mkdir run_dir")
+  debug_assert(!is_user_stopped(dir), "missing stopped sentinel returns false")
+  let stopped_path = join_path(dir, "stopped")
+  debug_assert(updater_sys::write_text_atomic(stopped_path, ""), "write stopped sentinel")
+  debug_assert(is_user_stopped(dir), "present stopped sentinel returns true")
+
   let own_run_fb = join_path(run_dir, "update.fallback.501.json")
   let shared_fb = join_path(run_dir, "update.fallback.json")
   debug_assert(updater_sys::write_text_atomic(own_run_fb, "{\"run\":\"501\",\"script\":\"/nope\"}\n"), "write run fb")

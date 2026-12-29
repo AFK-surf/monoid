@@ -3145,23 +3145,12 @@ EOF
         echo "E2E 4n-2f PASS: notify_err dead-station heals, live-launcher notify_err=skipped (no FAIL_SIGUSR2_SO), post-swap supersede skips fallback, and pass-1 copy failure exits 75"
       fi
 
-      # 4n-2g: P1 regressions for OS service-disabled guard before dead-station self-heal.
+      # 4n-2g: P1 regressions for <data>/stopped sentinel before dead-station self-heal.
       if [ "$(uname -s)" = "Linux" ]; then
-        T23GA="$sa_work/e2e-sa-service-enabled-dead"
-        mkdir -p "$T23GA/data/app" "$T23GA/data/run" "$T23GA/bin" "$T23GA/xdg/systemd/user"
+        T23GA="$sa_work/e2e-sa-no-stopped-dead"
+        mkdir -p "$T23GA/data/app" "$T23GA/data/run" "$T23GA/bin"
         make_fake_rescue "$T23GA/data"
         printf '0.1.100\n' > "$T23GA/data/app/VERSION"
-        printf '[Service]\nEnvironment=STILLFAIL_DATA=%s/data\n' "$T23GA" > "$T23GA/xdg/systemd/user/stillfail-station.service"
-        cat > "$T23GA/bin/systemctl" <<EOF
-#!/bin/sh
-echo "systemctl \$*" >> "$T23GA/systemctl.log"
-if [ "\$1" = "--user" ] && [ "\$2" = "is-enabled" ] && [ "\$3" = "stillfail-station.service" ]; then
-  echo "enabled"
-  exit 0
-fi
-exit 1
-EOF
-        chmod +x "$T23GA/bin/systemctl"
         make_station_tar "$T23GA/src" "$T23GA/release.tar" "0.1.101"
         SHA2GA="$(sa_sha256 "$T23GA/release.tar")"
         printf '{"run":"1040","at":1040}\n' > "$T23GA/data/run/update.started"
@@ -3193,7 +3182,7 @@ exec "$REAL_CKSUM_GA" "\$@"
 EOF
         chmod +x "$T23GA/bin/cksum"
         set +e
-        XDG_CONFIG_HOME="$T23GA/xdg" PATH="$T23GA/bin:$PATH" "$BIN" station-apply \
+        PATH="$T23GA/bin:$PATH" "$BIN" station-apply \
           --data "$T23GA/data" --app "$T23GA/data/app" \
           --archive "$T23GA/release.tar" --sha256 "$SHA2GA" \
           --channel stable --run 1040 --handoff-wait-ms 500 --poll-ms 25 \
@@ -3203,7 +3192,6 @@ EOF
         wait "$REAPER_PID" 2>/dev/null || true
         [ "$rc2ga" = "0" ] || { echo "FAIL 4n-2g(A): expected rc=0, got $rc2ga" >&2; cat "$T23GA/data/run/update.log" >&2 || true; exit 1; }
         grep -qF "SIGUSR2 failed for pid $DEAD_PID" "$T23GA/data/run/update.log"
-        grep -qF "systemctl --user is-enabled stillfail-station.service" "$T23GA/systemctl.log"
         wait_file_eq "$T23GA/healed.count" "healed-enabled" 40 0.05
         sleep 0.15
         [ "$(wc -l < "$T23GA/healed.count" | tr -d ' ')" = "1" ] || { echo "FAIL 4n-2g(A): expected exactly 1 self-heal, got $(cat "$T23GA/healed.count")" >&2; exit 1; }
@@ -3212,21 +3200,11 @@ EOF
         [ "$(cat "$T23GA/data/app/VERSION")" = "0.1.101" ]
         sa_assert_clean "$T23GA/data"
 
-        T23GB1="$sa_work/e2e-sa-service-disabled-notify"
-        mkdir -p "$T23GB1/data/app" "$T23GB1/data/run" "$T23GB1/bin" "$T23GB1/xdg/systemd/user" "$T23GB1/stillfail-handed.1041"
+        T23GB1="$sa_work/e2e-sa-stopped-notify"
+        mkdir -p "$T23GB1/data/app" "$T23GB1/data/run" "$T23GB1/bin" "$T23GB1/stillfail-handed.1041"
         make_fake_rescue "$T23GB1/data"
         printf '0.1.100\n' > "$T23GB1/data/app/VERSION"
-        printf '[Service]\nEnvironment=STILLFAIL_DATA=%s/data\n' "$T23GB1" > "$T23GB1/xdg/systemd/user/stillfail-station.service"
-        cat > "$T23GB1/bin/systemctl" <<EOF
-#!/bin/sh
-echo "systemctl \$*" >> "$T23GB1/systemctl.log"
-if [ "\$1" = "--user" ] && [ "\$2" = "is-enabled" ] && [ "\$3" = "stillfail-station.service" ]; then
-  echo "disabled"
-  exit 1
-fi
-exit 1
-EOF
-        chmod +x "$T23GB1/bin/systemctl"
+        : > "$T23GB1/data/stopped"
         make_station_tar "$T23GB1/src" "$T23GB1/stillfail-handed.1041/release.tar" "0.1.101"
         SHA2GB1="$(sa_sha256 "$T23GB1/stillfail-handed.1041/release.tar")"
         printf '{"run":"1041","at":1041}\n' > "$T23GB1/data/run/update.started"
@@ -3261,7 +3239,7 @@ exec "$REAL_CKSUM_GB1" "\$@"
 EOF
         chmod +x "$T23GB1/bin/cksum"
         set +e
-        XDG_CONFIG_HOME="$T23GB1/xdg" PATH="$T23GB1/bin:$PATH" "$BIN" station-apply \
+        PATH="$T23GB1/bin:$PATH" "$BIN" station-apply \
           --data "$T23GB1/data" --app "$T23GB1/data/app" \
           --archive "$T23GB1/stillfail-handed.1041/release.tar" --sha256 "$SHA2GB1" \
           --channel stable --run 1041 --handoff-wait-ms 500 --poll-ms 25 \
@@ -3271,33 +3249,23 @@ EOF
         wait "$REAPER_PID" 2>/dev/null || true
         [ "$rc2gb1" = "0" ] || { echo "FAIL 4n-2g(B1): expected rc=0, got $rc2gb1" >&2; cat "$T23GB1/data/run/update.log" >&2 || true; exit 1; }
         grep -qF "SIGUSR2 failed for pid $DEAD_PID" "$T23GB1/data/run/update.log"
-        grep -qF "service explicitly disabled by user (" "$T23GB1/data/run/update.log"
+        grep -qF "user stop sentinel present (" "$T23GB1/data/run/update.log"
         grep -qF "skipping dead-station self-heal" "$T23GB1/data/run/update.log"
-        grep -qF "systemctl --user is-enabled stillfail-station.service" "$T23GB1/systemctl.log"
-        [ ! -e "$T23GB1/healed" ] || { echo "FAIL 4n-2g(B1): disabled service spawned fallback" >&2; exit 1; }
+        [ ! -e "$T23GB1/healed" ] || { echo "FAIL 4n-2g(B1): stopped station spawned fallback" >&2; exit 1; }
         [ ! -e "$T23GB1/data/run/update.fallback.1041.json" ] || { echo "FAIL 4n-2g(B1): run fallback record not removed" >&2; exit 1; }
         [ -f "$T23GB1/data/run/update.fallback.json" ] || { echo "FAIL 4n-2g(B1): foreign shared fallback record lost" >&2; exit 1; }
         [ ! -e "$T23GB1/stillfail-handed.1041" ] || { echo "FAIL 4n-2g(B1): handed archive dir not cleaned" >&2; exit 1; }
         [ "$(cat "$T23GB1/data/run/update.exit")" = "0" ] || { echo "FAIL 4n-2g(B1): expected update.exit=0" >&2; exit 1; }
         [ "$(cat "$T23GB1/data/run/update.exit.1041")" = "0" ] || { echo "FAIL 4n-2g(B1): expected update.exit.1041=0" >&2; exit 1; }
         [ "$(cat "$T23GB1/data/app/VERSION")" = "0.1.101" ]
+        [ -f "$T23GB1/data/stopped" ] || { echo "FAIL 4n-2g(B1): stopped sentinel was removed" >&2; exit 1; }
         sa_assert_clean "$T23GB1/data"
 
-        T23GB2="$sa_work/e2e-sa-service-masked-timeout"
-        mkdir -p "$T23GB2/data/app" "$T23GB2/data/run" "$T23GB2/bin" "$T23GB2/xdg/systemd/user"
+        T23GB2="$sa_work/e2e-sa-stopped-timeout"
+        mkdir -p "$T23GB2/data/app" "$T23GB2/data/run" "$T23GB2/bin"
         make_fake_rescue "$T23GB2/data"
         printf '0.1.100\n' > "$T23GB2/data/app/VERSION"
-        printf '[Service]\nEnvironment=STILLFAIL_DATA=%s/data\n' "$T23GB2" > "$T23GB2/xdg/systemd/user/stillfail-station.service"
-        cat > "$T23GB2/bin/systemctl" <<EOF
-#!/bin/sh
-echo "systemctl \$*" >> "$T23GB2/systemctl.log"
-if [ "\$1" = "--user" ] && [ "\$2" = "is-enabled" ] && [ "\$3" = "stillfail-station.service" ]; then
-  echo "masked"
-  exit 1
-fi
-exit 1
-EOF
-        chmod +x "$T23GB2/bin/systemctl"
+        : > "$T23GB2/data/stopped"
         make_station_tar "$T23GB2/src" "$T23GB2/release.tar" "0.1.101"
         SHA2GB2="$(sa_sha256 "$T23GB2/release.tar")"
         printf '{"run":"1042","at":1042}\n' > "$T23GB2/data/run/update.started"
@@ -3308,7 +3276,7 @@ EOF
 EOF
         start_fake_launcher "$T23GB2/launcher.c" "$T23GB2/data" "$T23GB2/data/run" 2620 "die"
         set +e
-        XDG_CONFIG_HOME="$T23GB2/xdg" PATH="$T23GB2/bin:$PATH" "$BIN" station-apply \
+        PATH="$T23GB2/bin:$PATH" "$BIN" station-apply \
           --data "$T23GB2/data" --app "$T23GB2/data/app" \
           --archive "$T23GB2/release.tar" --sha256 "$SHA2GB2" \
           --channel stable --run 1042 --handoff-wait-ms 500 --poll-ms 25 \
@@ -3318,18 +3286,18 @@ EOF
         sa_cleanup
         [ "$rc2gb2" = "0" ] || { echo "FAIL 4n-2g(B2): expected rc=0, got $rc2gb2" >&2; cat "$T23GB2/data/run/update.log" >&2 || true; exit 1; }
         grep -qF "handoff timed out" "$T23GB2/data/run/update.log"
-        grep -qF "service explicitly disabled by user (" "$T23GB2/data/run/update.log"
+        grep -qF "user stop sentinel present (" "$T23GB2/data/run/update.log"
         grep -qF "skipping dead-station self-heal" "$T23GB2/data/run/update.log"
-        grep -qF "systemctl --user is-enabled stillfail-station.service" "$T23GB2/systemctl.log"
-        [ ! -e "$T23GB2/healed" ] || { echo "FAIL 4n-2g(B2): masked service spawned fallback" >&2; exit 1; }
+        [ ! -e "$T23GB2/healed" ] || { echo "FAIL 4n-2g(B2): stopped station spawned fallback" >&2; exit 1; }
         [ ! -e "$T23GB2/data/run/update.fallback.1042.json" ] || { echo "FAIL 4n-2g(B2): run fallback record not removed" >&2; exit 1; }
         [ "$(cat "$T23GB2/data/run/update.exit")" = "0" ] || { echo "FAIL 4n-2g(B2): expected update.exit=0" >&2; exit 1; }
         [ "$(cat "$T23GB2/data/run/update.exit.1042")" = "0" ] || { echo "FAIL 4n-2g(B2): expected update.exit.1042=0" >&2; exit 1; }
         [ "$(cat "$T23GB2/data/app/VERSION")" = "0.1.101" ]
+        [ -f "$T23GB2/data/stopped" ] || { echo "FAIL 4n-2g(B2): stopped sentinel was removed" >&2; exit 1; }
         sa_assert_clean "$T23GB2/data"
-        echo "E2E 4n-2g PASS: enabled service heals once; disabled/masked services skip self-heal, delete run fallback, and exit 0"
+        echo "E2E 4n-2g PASS: absent stopped heals once; present stopped skips self-heal on notify_err and timeout, deletes run fallback, and exits 0"
       else
-        echo "E2E 4n-2g SKIP: Linux systemctl test"
+        echo "E2E 4n-2g SKIP: Linux stopped sentinel test"
       fi
 
       # 4n-12: Real abi=3;rev=1 -> abi=4;rev=2 first upgrade relays to new updater and preserves <app>/node + <data>/node/v*;

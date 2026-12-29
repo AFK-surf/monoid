@@ -215,235 +215,148 @@ test("Windows installer reads and clears STILLFAIL_FORCE_RESTART, forwards on ha
     assert.match(script, /WriteAllText\(\$revTmp, \$rev \+ "`n",/);
     assert.match(script, /\$existingOld = Get-ChildItem -LiteralPath \$data -Directory -Filter 'app\.old-\*' -ErrorAction SilentlyContinue \| Where-Object \{ \$_\.Name -match '\^app\\\.old-\\d\{10\}\(-\[0-9a-f\]\+\)\?\$' -and \(Test-Path -LiteralPath \(Join-Path \$_\.FullName 'VERSION'\)\) -and \(\(Get-Content \(Join-Path \$_\.FullName 'VERSION'\) -Raw\)\.Trim\(\) -ne \$newVer\) \} \| Sort-Object LastWriteTimeUtc -Descending \| Select-Object -First 1/);
     assert.match(script, /\$swap\.aside = \$existingOld\.FullName/);
-    assert.match(script, /function Test-AutoHealTaskDisabled/);
-    assert.match(script, /Get-ScheduledTask -TaskPath '\\' -TaskName \$task/);
-    assert.match(script, /if \(Test-AutoHealTaskDisabled\)/);
+    assert.match(script, /function Test-AutoHealUserStopped/);
+    assert.match(script, /Test-Path -LiteralPath \(Join-Path \$data 'stopped'\)/);
+    assert.match(script, /if \(-not \(\$runId -and \$forceRestart\)\) \{\n    Remove-Item \(Join-Path \$data 'stopped'\)/);
+    assert.match(script, /if \(Test-AutoHealUserStopped\)/);
     assert.match(script, /restored previous release and skipping restart\./);
-    assert.match(script, /is explicitly disabled; skipping restart\./);
+    assert.match(script, /stopped newly started service\./);
+    assert.doesNotMatch(script, /Get-ScheduledTask -TaskPath '\\\\' -TaskName \$task/);
+    assert.doesNotMatch(script, /Test-AutoHealTaskDisabled/);
   }
 });
 
-test("Unix auto-update self-heal respects explicitly disabled systemd services while manual reinstall still enables", () => {
-  const { m, data, base, stop } = setupSameVersionLinuxStation();
-  try {
-    const unitDir = join(m.home, ".config", "systemd", "user");
-    mkdirSync(unitDir, { recursive: true });
-    writeFileSync(
-      join(unitDir, "stillfail-station.service"),
-      `[Service]\nEnvironment=STILLFAIL_DATA=${data}\n`,
-    );
-    writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
-    execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
-    for (const state of ["disabled", "masked"]) {
-      writeFileSync(
-        join(m.root, "stub", "systemctl"),
-        `#!/bin/sh
-echo "systemctl $*" >> "$HOME/said"
-if [ "$1" = "--user" ] && [ "$2" = "is-enabled" ]; then
-  echo "${state}"
-  exit 1
-fi
-exit 0
-`,
-        { mode: 0o755 },
-      );
+test("Unix auto-update self-heal honors <data>/stopped sentinel and manual install clears it", () => {
+  // 1) Auto-heal with <data>/stopped present skips start, keeps sentinel, exits 0, releases install.lock.
+  {
+    const { m, data, base, stop } = setupSameVersionLinuxStation();
+    try {
+      const unitDir = join(m.home, ".config", "systemd", "user");
+      mkdirSync(unitDir, { recursive: true });
+      writeFileSync(join(unitDir, "stillfail-station.service"), `[Service]\nEnvironment=STILLFAIL_DATA=${data}\n`);
+      writeFileSync(join(data, "stopped"), "");
+      writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
+      execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
       writeFileSync(join(m.home, "said"), "");
       writeFileSync(join(data, "run", "update.started"), '{"run":"501","at":501}\n');
-      const healed = m.run([], {
-        STILLFAIL_UPDATE_RUN: "501",
+      const res = m.run([], { STILLFAIL_UPDATE_RUN: "501", STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1" });
+      assert.equal(res.status, 0, res.out);
+      assert.match(res.out, /Station was stopped by user \(.*\/stopped\); skipping restart\./);
+      assert.doesNotMatch(res.said, /systemctl --user enable/);
+      assert.doesNotMatch(res.said, /systemctl --user restart/);
+      assert.equal(existsSync(join(data, "stopped")), true, "auto-heal preserves <data>/stopped");
+      assert.equal(existsSync(join(data, "run", "install.lock")), false, "install.lock released on exit 0");
+    } finally {
+      stop();
+      m.done();
+    }
+  }
+
+  // 2) Auto-heal with <data>/stopped absent enables and restarts whether or not a prior unit exists.
+  for (const withPriorUnit of [true, false]) {
+    const { m, data, base, stop } = setupSameVersionLinuxStation();
+    try {
+      const unitDir = join(m.home, ".config", "systemd", "user");
+      if (withPriorUnit) {
+        mkdirSync(unitDir, { recursive: true });
+        writeFileSync(join(unitDir, "stillfail-station.service"), `[Service]\nEnvironment=STILLFAIL_DATA=${data}\n`);
+      }
+      writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
+      execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
+      writeFileSync(join(m.home, "said"), "");
+      writeFileSync(join(data, "run", "update.started"), '{"run":"502","at":502}\n');
+      const res = m.run([], { STILLFAIL_UPDATE_RUN: "502", STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1" });
+      assert.equal(res.status, 0, res.out);
+      assert.match(res.said, /systemctl --user enable stillfail-station\.service/);
+      assert.match(res.said, /systemctl --user restart stillfail-station\.service/);
+    } finally {
+      stop();
+      m.done();
+    }
+  }
+
+  // 3) <data>/stopped appears during wait_station_ready: post-start check stops the newly started service and exits 0.
+  {
+    const { m, data, base, stop } = setupSameVersionLinuxStation();
+    try {
+      const unitDir = join(m.home, ".config", "systemd", "user");
+      mkdirSync(unitDir, { recursive: true });
+      writeFileSync(join(unitDir, "stillfail-station.service"), `[Service]\nEnvironment=STILLFAIL_DATA=${data}\n`);
+      writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
+      execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
+      writeFileSync(
+        join(m.root, "stub", "systemctl"),
+        `#!/bin/sh
+echo "systemctl $*" >> "$HOME/said"
+if [ "$1" = "--user" ] && [ "$2" = "restart" ]; then
+  : > "${data}/stopped"
+  printf '{"pid": %s, "startedAt": 1700000009999, "handoff": 1, "drain": 1, "renew": 1}' "${process.pid}" > "${data}/run/station.json"
+  exit 0
+fi
+exit 0
+`,
+        { mode: 0o755 },
+      );
+      writeFileSync(join(m.home, "said"), "");
+      writeFileSync(join(data, "run", "update.started"), '{"run":"503","at":503}\n');
+      const res = m.run([], {
+        STILLFAIL_UPDATE_RUN: "503",
         STILLFAIL_FORCE_RESTART: "1",
         STILLFAIL_HANDOFF_WAIT: "1",
+        STILLFAIL_START_WAIT: "2",
       });
-      assert.equal(healed.status, 0, healed.out);
-      assert.match(healed.out, new RegExp(`explicitly disabled \\(${state}\\); skipping restart\\.`));
-      assert.doesNotMatch(healed.said, /systemctl --user enable/);
-      assert.doesNotMatch(healed.said, /systemctl --user restart/);
-      assert.equal(existsSync(join(data, "run", "install.lock")), false, "install.lock released on exit 0");
-
-      // Manual reinstall (no STILLFAIL_UPDATE_RUN) must still enable and restart even when disabled.
-      writeFileSync(join(m.home, "said"), "");
-      const manual = m.run([], { STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1" });
-      assert.equal(manual.status, 0, manual.out);
-      assert.match(manual.said, /systemctl --user enable stillfail-station\.service/);
-      assert.match(manual.said, /systemctl --user restart stillfail-station\.service/);
-    }
-  } finally {
-    stop();
-    m.done();
-  }
-});
-
-test("Unix auto-update self-heal never enables or restarts when disabled during daemon-reload, wait_station_ready, or pre-service rollback", () => {
-  // 1) Disabled during daemon-reload: re-check before restart skips both enable and restart.
-  {
-    const { m, data, base, stop } = setupSameVersionLinuxStation();
-    try {
-      const unitDir = join(m.home, ".config", "systemd", "user");
-      const flag = join(m.root, "disabled-now");
-      mkdirSync(unitDir, { recursive: true });
-      writeFileSync(join(unitDir, "stillfail-station.service"), `[Service]\nEnvironment=STILLFAIL_DATA=${data}\n`);
-      writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
-      execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
-      writeFileSync(
-        join(m.root, "stub", "systemctl"),
-        `#!/bin/sh
-echo "systemctl $*" >> "$HOME/said"
-if [ "$1" = "--user" ] && [ "$2" = "daemon-reload" ]; then
-  touch "${flag}"
-  exit 0
-fi
-if [ "$1" = "--user" ] && [ "$2" = "is-enabled" ]; then
-  if [ -f "${flag}" ]; then echo "disabled"; exit 1; fi
-  echo "enabled"; exit 0
-fi
-exit 0
-`,
-        { mode: 0o755 },
-      );
-      writeFileSync(join(m.home, "said"), "");
-      writeFileSync(join(data, "run", "update.started"), '{"run":"601","at":601}\n');
-      const res = m.run([], { STILLFAIL_UPDATE_RUN: "601", STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1" });
       assert.equal(res.status, 0, res.out);
-      assert.match(res.out, /explicitly disabled \(disabled\); skipping restart\./);
-      assert.doesNotMatch(res.said, /systemctl --user enable/);
-      assert.doesNotMatch(res.said, /systemctl --user restart/);
+      assert.match(res.out, /stopped newly started service\./);
+      assert.match(res.said, /systemctl --user stop stillfail-station\.service/);
+      assert.equal(existsSync(join(data, "stopped")), true);
     } finally {
       stop();
       m.done();
     }
   }
 
-  // 2) Disabled during wait_station_ready: rollback_restart restores old app without re-enabling or restarting.
-  {
-    const { m, data, base, stop } = setupSameVersionLinuxStation();
-    try {
-      const unitDir = join(m.home, ".config", "systemd", "user");
-      const flag = join(m.root, "disabled-in-wait");
-      mkdirSync(unitDir, { recursive: true });
-      writeFileSync(join(unitDir, "stillfail-station.service"), `[Service]\nEnvironment=STILLFAIL_DATA=${data}\n`);
-      writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
-      execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
-      writeFileSync(
-        join(m.root, "stub", "systemctl"),
-        `#!/bin/sh
-echo "systemctl $*" >> "$HOME/said"
-if [ "$1" = "--user" ] && [ "$2" = "show" ]; then
-  touch "${flag}"
-  echo "inactive"
-  exit 0
-fi
-if [ "$1" = "--user" ] && [ "$2" = "is-enabled" ]; then
-  if [ -f "${flag}" ]; then echo "disabled"; exit 1; fi
-  echo "enabled"; exit 0
-fi
-exit 0
-`,
-        { mode: 0o755 },
-      );
-      writeFileSync(join(m.home, "said"), "");
-      writeFileSync(join(data, "run", "update.started"), '{"run":"602","at":602}\n');
-      const res = m.run([], { STILLFAIL_UPDATE_RUN: "602", STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1", STILLFAIL_START_WAIT: "2" });
-      assert.equal(res.status, 0, res.out);
-      assert.match(res.out, /restored previous release and skipping restart\./);
-      assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "same-v1\n");
-      assert.doesNotMatch(res.said, /systemctl --user enable/);
-      assert.equal((res.said.match(/systemctl --user restart/g) ?? []).length, 1, "no second restart in rollback");
-    } finally {
-      stop();
-      m.done();
-    }
-  }
-
-  // 3) Failure before service section (ln -sf fails) entering rollback_restart: restores old app without restarting disabled service.
+  // 4) Pre-service failure (ln -sf fails) with <data>/stopped present: rollback_restart restores old app and skips restart.
   {
     const { m, data, base, stop } = setupSameVersionLinuxStation();
     try {
       const unitDir = join(m.home, ".config", "systemd", "user");
       mkdirSync(unitDir, { recursive: true });
       writeFileSync(join(unitDir, "stillfail-station.service"), `[Service]\nEnvironment=STILLFAIL_DATA=${data}\n`);
+      writeFileSync(join(data, "stopped"), "");
       writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
       execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
-      writeFileSync(
-        join(m.root, "stub", "ln"),
-        `#!/bin/sh
-exit 1
-`,
-        { mode: 0o755 },
-      );
-      writeFileSync(
-        join(m.root, "stub", "systemctl"),
-        `#!/bin/sh
-echo "systemctl $*" >> "$HOME/said"
-if [ "$1" = "--user" ] && [ "$2" = "is-enabled" ]; then
-  echo "disabled"
-  exit 1
-fi
-exit 0
-`,
-        { mode: 0o755 },
-      );
+      writeFileSync(join(m.root, "stub", "ln"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       writeFileSync(join(m.home, "said"), "");
-      writeFileSync(join(data, "run", "update.started"), '{"run":"603","at":603}\n');
-      const res = m.run([], { STILLFAIL_UPDATE_RUN: "603", STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1" });
+      writeFileSync(join(data, "run", "update.started"), '{"run":"504","at":504}\n');
+      const res = m.run([], { STILLFAIL_UPDATE_RUN: "504", STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1" });
       assert.equal(res.status, 0, res.out);
       assert.match(res.out, /restored previous release and skipping restart\./);
       assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "same-v1\n");
       assert.doesNotMatch(res.said, /systemctl --user enable/);
       assert.doesNotMatch(res.said, /systemctl --user restart/);
+      assert.equal(existsSync(join(data, "stopped")), true);
     } finally {
       stop();
       m.done();
     }
   }
-});
 
-test("Unix launchd auto_heal_service_disabled checks ownership, exit code, and exact 3-field awk match", () => {
-  const src = installScript("https://ember.test");
-  const fnMatch = src.match(/auto_heal_disabled_why=""[\s\S]*?\nauto_heal_service_disabled\(\) \{[\s\S]*?\n\}/);
-  assert.ok(fnMatch, "auto_heal_service_disabled helper exists in install.ts");
-  const helper = fnMatch[0];
-  const runHelper = (printOut: string, printRc: number, plistBody: string, runId: string, forceRestart: string) => {
-    const tmpDir = execFileSync("mktemp", ["-d"], { encoding: "utf8" }).trim();
-    const plistPath = join(tmpDir, "fail.still.station.plist");
-    writeFileSync(plistPath, plistBody);
+  // 5) Manual install (no STILLFAIL_UPDATE_RUN) clears <data>/stopped and enables/starts normally.
+  {
+    const { m, data, base, stop } = setupSameVersionLinuxStation();
     try {
-      const res = execFileSync(
-        "sh",
-        [
-          "-c",
-          `set -eu
-use_launchd() { return 0; }
-user_systemd() { return 1; }
-xml() { printf '%s' "$1" | sed -e 's/&/\\&amp;/g' -e 's/</\\&lt;/g' -e 's/>/\\&gt;/g'; }
-id() { echo 501; }
-launchctl() { printf '%s\\n' "$PRINT_OUT"; return "$PRINT_RC"; }
-label="fail.still.station"
-data="/Users/u/.stillfail"
-plist="$PLIST_PATH"
-run_id="$RUN_ID"
-force_restart="$FORCE_RESTART"
-${helper}
-if auto_heal_service_disabled; then echo "disabled"; else echo "not-disabled"; fi
-`,
-        ],
-        {
-          encoding: "utf8",
-          env: { ...process.env, PRINT_OUT: printOut, PRINT_RC: String(printRc), PLIST_PATH: plistPath, RUN_ID: runId, FORCE_RESTART: forceRestart },
-        },
-      );
-      return res.trim();
+      writeFileSync(join(data, "stopped"), "");
+      writeFileSync(join(base, "stillfail", "VERSION"), "new-v2\n");
+      execFileSync("tar", ["-czf", join(m.root, "release.tar.gz"), "-C", base, "stillfail"]);
+      writeFileSync(join(m.home, "said"), "");
+      const res = m.run([], { STILLFAIL_FORCE_RESTART: "1", STILLFAIL_HANDOFF_WAIT: "1" });
+      assert.equal(res.status, 0, res.out);
+      assert.equal(existsSync(join(data, "stopped")), false, "manual install clears <data>/stopped");
+      assert.match(res.said, /systemctl --user enable stillfail-station\.service/);
+      assert.match(res.said, /systemctl --user restart stillfail-station\.service/);
     } finally {
-      execFileSync("rm", ["-rf", tmpDir]);
+      stop();
+      m.done();
     }
-  };
-  const ownedPlist = "<plist><dict><key>STILLFAIL_DATA</key><string>/Users/u/.stillfail</string></dict></plist>";
-  const foreignPlist = "<plist><dict><key>STILLFAIL_DATA</key><string>/Users/u/.other</string></dict></plist>";
-  assert.equal(runHelper('\t"fail.still.station" => disabled', 0, ownedPlist, "501", "1"), "disabled");
-  assert.equal(runHelper('\t"fail.still.station" => true', 0, ownedPlist, "501", "1"), "disabled");
-  assert.equal(runHelper('\t"fail.still.station" => disabled extra', 0, ownedPlist, "501", "1"), "not-disabled");
-  assert.equal(runHelper('\t"fail.still.station" => disabled', 1, ownedPlist, "501", "1"), "not-disabled");
-  assert.equal(runHelper('\t"fail.still.station.extra" => disabled', 0, ownedPlist, "501", "1"), "not-disabled");
-  assert.equal(runHelper('\t"fail.still.station" => disabled', 0, foreignPlist, "501", "1"), "not-disabled");
-  assert.equal(runHelper('\t"fail.still.station" => enabled', 0, ownedPlist, "501", "1"), "not-disabled");
-  assert.equal(runHelper('\t"fail.still.station" => disabled', 0, ownedPlist, "", "1"), "not-disabled");
+  }
 });

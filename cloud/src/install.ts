@@ -1988,29 +1988,8 @@ stop_pid() {
   kill -9 "$sp" 2>/dev/null || true
   for _ in 1 2 3; do kill -0 "$sp" 2>/dev/null || return 0; sleep 1; done
 }
-auto_heal_disabled_why=""
-auto_heal_service_disabled() {
-  auto_heal_disabled_why=""
-  [ -n "$run_id" ] && [ -n "$force_restart" ] || return 1
-  if use_launchd; then
-    [ -f "$plist" ] || return 1
-    grep -qF "<key>STILLFAIL_DATA</key><string>$(xml "$data")</string>" "$plist" 2>/dev/null || return 1
-    ld_out=$(launchctl print-disabled "gui/$(id -u)" 2>/dev/null) || return 1
-    printf '%s\\n' "$ld_out" | awk -v lbl="\\"$label\\"" 'NF == 3 && $1 == lbl && $2 == "=>" && ($3 == "disabled" || $3 == "true") { found = 1 } END { exit !found }'
-  elif user_systemd; then
-    [ -f "$unit_dir/$unit" ] || return 1
-    { grep -qxF "Environment=STILLFAIL_DATA=$data" "$unit_dir/$unit" 2>/dev/null || grep -qxF "Environment=\\"STILLFAIL_DATA=$data\\"" "$unit_dir/$unit" 2>/dev/null; } || return 1
-    unit_enabled=$(systemctl --user is-enabled "$unit" 2>/dev/null || true)
-    case "$unit_enabled" in
-      disabled|masked)
-        auto_heal_disabled_why="$unit_enabled"
-        return 0
-        ;;
-      *) return 1 ;;
-    esac
-  else
-    return 1
-  fi
+auto_heal_user_stopped() {
+  [ -n "$run_id" ] && [ -n "$force_restart" ] && [ -f "$data/stopped" ]
 }
 rollback_restart() {
   rb_why="$1"
@@ -2042,26 +2021,15 @@ rollback_restart() {
       fi
       [ -e "$app/bin/stillfail" ] && ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" 2>/dev/null || true
     fi
-    if auto_heal_service_disabled; then
-      if [ -n "$auto_heal_disabled_why" ]; then
-        echo "Service $unit is explicitly disabled ($auto_heal_disabled_why); restored previous release and skipping restart."
-      else
-        echo "Service $label is explicitly disabled; restored previous release and skipping restart."
-      fi
+    if auto_heal_user_stopped; then
+      echo "Station was stopped by user ($data/stopped); restored previous release and skipping restart."
       exit 0
     fi
     rb_start_ok=yes
     if use_launchd; then
       if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
         put_plist "$tmp/service.old" "$plist" || rb_start_ok=""
-        if [ -n "$run_id" ] && [ -n "$force_restart" ]; then
-          if auto_heal_service_disabled; then
-            echo "Service $label is explicitly disabled; restored previous release and skipping restart."
-            exit 0
-          fi
-        else
-          launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
-        fi
+        launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
         rb_boot=""
         for _ in 1 2 3 4 5; do launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { rb_boot=yes; break; }; sleep 1; done
         [ -n "$rb_boot" ] || rb_start_ok=""
@@ -2083,10 +2051,6 @@ rollback_restart() {
       if [ -n "$had_prev_service" ] && [ -f "$tmp/service.old" ]; then
         cp "$tmp/service.old" "$unit_dir/$unit" || rb_start_ok=""
         systemctl --user daemon-reload 2>/dev/null || rb_start_ok=""
-        if auto_heal_service_disabled; then
-          echo "Service $unit is explicitly disabled ($auto_heal_disabled_why); restored previous release and skipping restart."
-          exit 0
-        fi
         systemctl --user restart "$unit" 2>/dev/null || rb_start_ok=""
       else
         if [ -n "$service_written" ]; then
@@ -2197,6 +2161,9 @@ mkdir -p "$HOME/.local/bin" || rollback_restart "failed to create bin directory"
 ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "failed to link command"
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
+if [ -z "$run_id" ] || [ -z "$force_restart" ]; then
+  rm -f "$data/stopped"
+fi
 
 # Wait for the new launcher+station to publish a fresh \`startedAt\` receipt (written only after Node/station takes over)
 # with a live PID. Returns 0 on verified takeover, 1 on premature crash/timeout.
@@ -2240,8 +2207,8 @@ if [ -n "$handed" ]; then
   name_station
   ensure_rescue
 elif use_launchd; then
-  if auto_heal_service_disabled; then
-    echo "Service $label is explicitly disabled; skipping restart."
+  if auto_heal_user_stopped; then
+    echo "Station was stopped by user ($data/stopped); skipping restart."
     exit 0
   fi
   mkdir -p "$(dirname "$plist")" || rollback_restart "failed to create LaunchAgents directory"
@@ -2250,17 +2217,8 @@ elif use_launchd; then
   fi
   service_written=yes
   started=""
-  if [ -n "$run_id" ] && [ -n "$force_restart" ]; then
-    # Never call launchctl enable during auto-update self-heal; if stopped between put_plist
-    # and bootstrap, launchd leaves the service disabled.
-    if auto_heal_service_disabled; then
-      echo "Service $label is explicitly disabled; skipping restart."
-      exit 0
-    fi
-  else
-    # (stopped from the app, the service is disabled: enabled, or bootstrap would load it and never start it)
-    launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
-  fi
+  # (stopped from the app, the service is disabled: enabled, or bootstrap would load it and never start it)
+  launchctl enable "gui/$(id -u)/$label" 2>/dev/null || true
   for _ in 1 2 3 4 5; do
     launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null && { started=yes; break; }
     sleep 2
@@ -2274,10 +2232,15 @@ elif use_launchd; then
       rollback_restart "launchd station did not become ready"
     fi
   fi
+  if auto_heal_user_stopped; then
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    echo "Station was stopped by user ($data/stopped); stopped newly started service."
+    exit 0
+  fi
 else
   if user_systemd; then
-    if auto_heal_service_disabled; then
-      echo "Service $unit is explicitly disabled ($auto_heal_disabled_why); skipping restart."
+    if auto_heal_user_stopped; then
+      echo "Station was stopped by user ($data/stopped); skipping restart."
       exit 0
     fi
     mkdir -p "$unit_dir" || rollback_restart "failed to create systemd user directory"
@@ -2285,22 +2248,8 @@ else
       rollback_restart "failed to write systemd unit"
     fi
     service_written=yes
-    if [ -n "$run_id" ] && [ -n "$force_restart" ]; then
-      if ! systemctl --user daemon-reload; then
-        rollback_restart "systemctl daemon-reload"
-      fi
-      # Never call systemctl --user enable during auto-update self-heal; re-check right before restart.
-      if auto_heal_service_disabled; then
-        echo "Service $unit is explicitly disabled ($auto_heal_disabled_why); skipping restart."
-        exit 0
-      fi
-      if ! systemctl --user restart "$unit"; then
-        rollback_restart "systemctl restart"
-      fi
-    else
-      if ! { systemctl --user daemon-reload && systemctl --user enable "$unit" >/dev/null 2>&1 && systemctl --user restart "$unit"; }; then
-        rollback_restart "systemctl restart"
-      fi
+    if ! { systemctl --user daemon-reload && systemctl --user enable "$unit" >/dev/null 2>&1 && systemctl --user restart "$unit"; }; then
+      rollback_restart "systemctl restart"
     fi
     if [ -d "$app.old" ]; then
       if ! wait_station_ready systemd; then
@@ -2308,12 +2257,21 @@ else
         rollback_restart "systemd station did not become ready (\${unit_state:-unknown})"
       fi
     fi
+    if auto_heal_user_stopped; then
+      systemctl --user stop "$unit" 2>/dev/null || true
+      echo "Station was stopped by user ($data/stopped); stopped newly started service."
+      exit 0
+    fi
     # Also with no one logged in (a server): the user's services start with the machine.
     loginctl enable-linger "$(id -un)" 2>/dev/null || lingering="no"
   elif [ -n "\${STILLFAIL_CONTAINER:-}" ]; then
     # (the container's entrypoint starts it once install.lock is released; container trial rollback is out of scope here)
     in_container="yes"
   else
+    if auto_heal_user_stopped; then
+      echo "Station was stopped by user ($data/stopped); skipping restart."
+      exit 0
+    fi
     nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
     new_pid=$!
     echo "$new_pid" > "$data/stillfail.pid"
@@ -2321,6 +2279,11 @@ else
       if ! wait_station_ready nohup; then
         rollback_restart "station failed to start"
       fi
+    fi
+    if auto_heal_user_stopped; then
+      stop_pid "$new_pid"
+      echo "Station was stopped by user ($data/stopped); stopped newly started process."
+      exit 0
     fi
     no_service="yes"
   fi

@@ -1529,36 +1529,8 @@ function PutBack([string]$why) {
   }
 }
 
-function Test-AutoHealTaskDisabled {
-  if (-not $runId -or -not $forceRestart) { return $false }
-  try {
-    $t = Get-ScheduledTask -TaskPath '\\' -TaskName $task -ErrorAction SilentlyContinue
-    if (-not $t) { return $false }
-    $dn = $data.Replace('/', '\\').TrimEnd('\\')
-    $an = $app.Replace('/', '\\').TrimEnd('\\')
-    $hasPath = {
-      param([string]$hay, [string]$target)
-      if (-not $hay -or -not $target) { return $false }
-      $esc = [regex]::Escape($target)
-      return ($hay -imatch ('"' + $esc + '(\\\\|"|$)')) -or ($hay -imatch ('(^|[\\s=])' + $esc + '(\\\\|\\s+--|$)'))
-    }
-    $owned = $false
-    foreach ($ac in @($t.Actions)) {
-      $wd = ([string]$ac.WorkingDirectory).Replace('/', '\\').TrimEnd('\\')
-      $ex = ([string]$ac.Execute).Replace('/', '\\')
-      $ar = ([string]$ac.Arguments).Replace('/', '\\')
-      if (($dn -and $wd -and $wd.Equals($dn, [StringComparison]::OrdinalIgnoreCase)) -or
-          ($an -and $ex -and ($ex.Equals($an, [StringComparison]::OrdinalIgnoreCase) -or $ex.StartsWith($an + '\\', [StringComparison]::OrdinalIgnoreCase))) -or
-          (& $hasPath $ar $dn) -or
-          (& $hasPath $ar $an)) {
-        $owned = $true
-        break
-      }
-    }
-    return [bool]($owned -and (([string]$t.State -eq 'Disabled') -or ($t.Settings -and $t.Settings.Enabled -eq $false)))
-  } catch {
-    return $false
-  }
+function Test-AutoHealUserStopped {
+  return [bool]($runId -and $forceRestart -and (Test-Path -LiteralPath (Join-Path $data 'stopped')))
 }
 
 function RollbackRestart([string]$why) {
@@ -1569,8 +1541,8 @@ function RollbackRestart([string]$why) {
       Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
     }
     PutBack $why
-    if (Test-AutoHealTaskDisabled) {
-      Say ('Scheduled task "' + $task + '" is explicitly disabled; restored previous release and skipping restart.')
+    if (Test-AutoHealUserStopped) {
+      Say ('Station was stopped by user (' + (Join-Path $data 'stopped') + '); restored previous release and skipping restart.')
       $tells.end = 'done'
       exit 0
     }
@@ -1764,6 +1736,9 @@ try {
   KeepApart $task
   # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
   Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
+  if (-not ($runId -and $forceRestart)) {
+    Remove-Item (Join-Path $data 'stopped') -ErrorAction SilentlyContinue
+  }
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (-not $binApart -and -not (($userPath -split ';') -contains $bin)) {
     [Environment]::SetEnvironmentVariable('Path', ((@($bin) + @($userPath -split ';' | Where-Object { $_ })) -join ';'), 'User')
@@ -1779,8 +1754,8 @@ try {
 # over runs on as its task started it.
 $byTask = $true
 if (-not $handed) {
-  if (Test-AutoHealTaskDisabled) {
-    Say ('Scheduled task "' + $task + '" is explicitly disabled; skipping restart.')
+  if (Test-AutoHealUserStopped) {
+    Say ('Station was stopped by user (' + (Join-Path $data 'stopped') + '); skipping restart.')
     $tells.end = 'done'
     exit 0
   }
@@ -1798,6 +1773,11 @@ if (-not $handed) {
   } catch {
     $why = $_.Exception.Message
     [Console]::Error.WriteLine(__SAY(cloud.install.win.taskFailed, why=$why))
+    if (Test-AutoHealUserStopped) {
+      Say ('Station was stopped by user (' + (Join-Path $data 'stopped') + '); skipping restart.')
+      $tells.end = 'done'
+      exit 0
+    }
     try {
       $startedProc = Start-Process -FilePath $launch -ArgumentList $arguments -WindowStyle Hidden -PassThru
       $null = $startedProc.Handle
@@ -1824,6 +1804,14 @@ if (-not $handed) {
     if (-not $healthy) {
       RollbackRestart 'station failed to become ready after restart'
     }
+  }
+  if (Test-AutoHealUserStopped) {
+    if ($usedTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
+    if ($startedProc -and -not $startedProc.HasExited) { Stop-Process -Id $startedProc.Id -Force -ErrorAction SilentlyContinue }
+    & $ours | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Say ('Station was stopped by user (' + (Join-Path $data 'stopped') + '); stopped newly started service.')
+    $tells.end = 'done'
+    exit 0
   }
 }
 CleanupOld
