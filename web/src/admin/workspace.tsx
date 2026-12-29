@@ -123,9 +123,11 @@ function WorkspaceShown({ account, id, close, w, bones = false }: { account: Acc
         {enterprise.WorkspaceOrgActions && <enterprise.WorkspaceOrgActions account={account} id={id} workspace={w} bones={bones} />}
         {w.enrollable && <Button icon={Plus} onClick={() => setEnrolling(true)}>{t("web-pages.admin.ws.addStation")}</Button>}
         {/* (a core from before says no plan: nor would its cloud take owners put in) */}
-        {w.customLimits !== undefined && <Button icon={UserPlus} onClick={() => setOwning(true)}>{t("web-pages.admin.ws.addOwners")}</Button>}
+        {w.customLimits !== undefined && !w.org && <Button icon={UserPlus} onClick={() => setOwning(true)}>{t("web-pages.admin.ws.addOwners")}</Button>}
         {w.limits && <Button onClick={() => setLimiting(true)}>{t("web-pages.admin.ws.limits")}</Button>}
         <Button variant="danger" onClick={() => setDeleting(true)}>{t("web-pages.settings.workspace.delete")}</Button>
+        {/* (an organization's workspace takes no owners of its own: its cloud refuses them) */}
+        {w.org && <p className={css.actionsNote}>{t("web-pages.admin.ws.orgOwners")}</p>}
       </div>
       {enrolling && <EnrollDialog account={account} workspace={id} onClose={() => setEnrolling(false)} />}
       {owning && <AddOwnersDialog account={account} workspace={id} onClose={() => setOwning(false)} />}
