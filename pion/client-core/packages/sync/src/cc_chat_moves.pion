@@ -743,3 +743,10 @@ pub fn ClientCore::call_chat_target(self : ClientCore, name : String, event : Co
   if thread <= 0 || !station.contains("/") || self.any_moving(station) || !self.can_read_station(station) { return None }
   Some((station, thread))
 }
+
+fn ClientCore::moved_read_guard(self : ClientCore) -> (sql::Sql, store::DbGuard, Bool) {
+  let db = self.db
+  let g = store::DbGuard::new(["moved"], require_trusted=false)
+  let ok = !(g.settle(db) is store::DbSettle::Unusable)
+  (db, g, ok)
+}

@@ -157,7 +157,8 @@ pub struct StationRowsMemo {
   choose_row_parts : Map[String, (Int64, Option[base_codec::Json])]
   mut chat_parts : Map[String, base_codec::Json]
   mut chat_parts_absent : Map[String, Bool]
-  mut chat_parts_db_id : Int
+  mut chat_parts_db : Option[sql::Sql]
+  chat_parts_guard : store::DbGuard
   mut chat_parts_stamps : Map[String, (Int64, Int64)]
   alerts_by_ws : Map[String, Map[String, base_codec::Json]]
   mut alerts_gen : (Int, Int64)
@@ -184,7 +185,8 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
     choose_row_parts: Map::new(),
     chat_parts: Map::new(),
     chat_parts_absent: Map::new(),
-    chat_parts_db_id: -1,
+    chat_parts_db: None,
+    chat_parts_guard: store::DbGuard::new(["station_part"], require_trusted=false),
     chat_parts_stamps: Map::new(),
     alerts_by_ws: Map::new(),
     alerts_gen: (-1, -1L),
@@ -204,9 +206,10 @@ pub fn StationRowsMemo::new() -> StationRowsMemo {
 
 /// What the rows read of the stations' tables: their write generations (non-overview `station` docs preserve `station_ov_gen`).
 fn rows_tables_of(db : sql::Sql) -> String {
+  let g = store::DbGuard::new(["station_part", "station_fit", "station_part_profiles"], require_trusted=false)
+  if g.settle(db) is store::DbSettle::Unusable { return "" }
   db.id.to_string() + "/" + store::station_overview_gen_sync(db).to_string() + "/" +
-  db.table_generation("station_part").to_string() + "/" + db.table_generation("station_fit").to_string() + "/" +
-  db.table_generation("station_part_profiles").to_string()
+  g.losses.to_string() + "/" + g.gen_at(0).to_string() + "/" + g.gen_at(1).to_string() + "/" + g.gen_at(2).to_string()
 }
 
 /// What the rows read of the stations' tables on this core.
@@ -225,6 +228,7 @@ fn ClientCore::rows_accounted_now(self : ClientCore) -> Unit {
 /// unaccounted write on another station is never swallowed.
 fn ClientCore::rows_account_step(self : ClientCore, station : String, before : String, after : String, delta : Option[OverviewDelta] = None) -> Unit {
   self.overview_cache.drop_borrow_delta(station, delta)
+  if before.length() == 0 || after.length() == 0 { return }
   if !self.db.is_read_only() && self.overview_cache.borrow_accounted == before {
     self.overview_cache.borrow_accounted = after
   }
@@ -269,11 +273,16 @@ fn ClientCore::station_homes_cached(self : ClientCore, ws : String) -> Map[Strin
 
 /// What every row of `ws` is made of alike.
 fn ClientCore::rows_whole(self : ClientCore, ws : String, host : TopicHost, owner : Bool, in_beta : Bool) -> String {
-  let g = fn(t : String) -> String { self.db.table_generation(t).to_string() }
+  let g = store::DbGuard::new(["workspace"], require_trusted=false)
+  let ws_sig = if g.settle(self.db) is store::DbSettle::Unusable {
+    "-1/-1"
+  } else {
+    g.losses.to_string() + "/" + g.gen_at(0).to_string()
+  }
   ws + "\u{1}" + host.lang + "\u{1}" + self.cloud_origin + "\u{1}" + host.utc_offset_min.to_string() + "\u{1}" +
   owner.to_string() + "\u{1}" + in_beta.to_string() + "\u{1}" + self.choose_role(ws) + "\u{1}" + self.viewer_sub + "\u{1}" +
   self.auth.workspace_auth_gen(ws).to_string() + "\u{1}" +
-  g("workspace") + "\u{1}" + self.overview_cache.row_epoch.to_string()
+  ws_sig + "\u{1}" + self.overview_cache.row_epoch.to_string()
 }
 
 /// A station's listing as its row reads it.
@@ -329,18 +338,25 @@ fn StationRowsMemo::clear(self : StationRowsMemo) -> Unit {
   self.fits_checked.clear()
   self.kept_by_ws.clear()
   self.choose_row_parts.clear()
-  self.chat_parts.clear()
-  self.chat_parts_absent.clear()
+  self.clear_chat_parts()
   self.last_seen_kept.clear()
   self.last_seen_db_id = -1
   self.last_seen_gen = -1L
+}
+
+fn StationRowsMemo::same_chat_parts_db(self : StationRowsMemo, db : sql::Sql) -> Bool {
+  match self.chat_parts_db {
+    Some(d) => physical_equal(d, db)
+    None => false
+  }
 }
 
 fn StationRowsMemo::clear_chat_parts(self : StationRowsMemo) -> Unit {
   self.chat_parts.clear()
   self.chat_parts_absent.clear()
   self.chat_parts_stamps.clear()
-  self.chat_parts_db_id = -1
+  self.chat_parts_db = None
+  self.chat_parts_guard.clear()
 }
 
 fn StationRowsMemo::forget_chat_part(self : StationRowsMemo, st : String) -> Unit {
@@ -351,12 +367,6 @@ fn StationRowsMemo::forget_chat_part(self : StationRowsMemo, st : String) -> Uni
 
 fn StationRowsMemo::has_chat_part(self : StationRowsMemo, st : String) -> Bool {
   self.chat_parts.contains(st) || self.chat_parts_absent.contains(st)
-}
-
-// Only guard the batch in flight. Overview triggers write station_part without a separate table bump.
-// Direct writes to the part do not advance the overview generation.
-fn chat_parts_batch_gen(db : sql::Sql) -> (Int, Int64, Int64) {
-  (db.id, store::station_overview_gen_sync(db), db.table_generation("station_part"))
 }
 
 /// Share only the raw, stored part. Recheck access and show pending changes on each read.
@@ -409,10 +419,13 @@ fn ClientCore::chat_row_part(self : ClientCore, st : String) -> Option[base_code
   let db = self.db
   if db.is_closed() || !workspace_db_trusted(db) { return self.overview_part(st, "part") }
   let memo = self.overview_cache.station_rows
-  if memo.chat_parts_db_id != db.id {
+  if !(memo.same_chat_parts_db(db) && memo.chat_parts_guard.same_epoch(db)) {
     memo.clear_chat_parts()
-    memo.chat_parts_db_id = db.id
+    memo.chat_parts_db = Some(db)
+    let _ = memo.chat_parts_guard.settle(db)
   }
+  let row_guard = store::DbGuard::new(["station_part"], require_trusted=false)
+  let row_ok = !(row_guard.settle(db) is store::DbSettle::Unusable)
   let stamp = chat_part_stamp(db, st)
   let hit = memo.chat_parts_stamps.get(st) == Some(stamp) && memo.has_chat_part(st)
   if !hit {
@@ -422,9 +435,9 @@ fn ClientCore::chat_row_part(self : ClientCore, st : String) -> Option[base_code
     memo.forget_chat_part(st)
   }
   let shown = self.chat_station_part(st, hit, memo.chat_parts, memo.chat_parts_absent)
-  if db.is_closed() || !workspace_db_trusted(db) || memo.chat_parts_db_id != db.id || self.db.id != db.id {
+  if !row_ok || !row_guard.same_epoch(db) || !workspace_db_trusted(db) || !memo.same_chat_parts_db(db) || !physical_equal(db, self.db) {
     memo.clear_chat_parts()
-  } else if chat_part_stamp(db, st) != stamp || !self.can_read_station_key(st, "chats:" + st) {
+  } else if !row_guard.is_current(db) || chat_part_stamp(db, st) != stamp || !self.can_read_station_key(st, "chats:" + st) {
     memo.forget_chat_part(st)
   } else if memo.has_chat_part(st) {
     memo.chat_parts_stamps.set(st, stamp)
@@ -437,9 +450,10 @@ fn ClientCore::chat_station_parts(self : ClientCore, stations : Array[views::Sta
   let memo = self.overview_cache.station_rows
   let db = self.db
   let trusted = !db.is_closed() && workspace_db_trusted(db)
-  if trusted && memo.chat_parts_db_id != db.id {
+  if trusted && !(memo.same_chat_parts_db(db) && memo.chat_parts_guard.same_epoch(db)) {
     memo.clear_chat_parts()
-    memo.chat_parts_db_id = db.id
+    memo.chat_parts_db = Some(db)
+    let _ = memo.chat_parts_guard.settle(db)
   }
   let keep : Map[String, base_codec::Json] = Map::new()
   let shown : Map[String, base_codec::Json] = Map::new()
@@ -461,9 +475,16 @@ fn ClientCore::chat_station_parts(self : ClientCore, stations : Array[views::Sta
     }
   }
   let read = if missing.length() > 1 {
-    let before = chat_parts_batch_gen(db)
+    let ov_before = store::station_overview_gen_sync(db)
+    let batch_guard = store::DbGuard::new(["station_part"], require_trusted=false)
+    let batch_ok = !(batch_guard.settle(db) is store::DbSettle::Unusable)
     match store::station_part_batch(db, missing, "part") {
-      sql::SqlResult::Ok(m) => if !db.is_closed() && before == chat_parts_batch_gen(db) { Some(m) } else { None }
+      sql::SqlResult::Ok(m) =>
+      if batch_ok && batch_guard.is_current(db) && store::station_overview_gen_sync(db) == ov_before {
+        Some(m)
+      } else {
+        None
+      }
       sql::SqlResult::Err(_) => None
     }
   } else {
@@ -475,7 +496,7 @@ fn ClientCore::chat_station_parts(self : ClientCore, stations : Array[views::Sta
       None => ()
     }
   }
-  if !trusted || db.is_closed() || !workspace_db_trusted(db) || memo.chat_parts_db_id != db.id || self.db.id != db.id {
+  if !trusted || db.is_closed() || !workspace_db_trusted(db) || !memo.same_chat_parts_db(db) || !memo.chat_parts_guard.same_epoch(db) || !physical_equal(db, self.db) {
     memo.clear_chat_parts()
     return shown
   }

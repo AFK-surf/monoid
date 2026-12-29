@@ -1,0 +1,577 @@
+// Regression tests for Wave 13D-5 DbGuard + physical_equal migrations:
+//   - cc_station_rows_memo: rows_tables_of, rows_account_step, rows_whole, chat_row_part, chat_station_parts
+//   - cc_pc_accounts / cc_pc_settle: PcState guards, pc_check_profile_generation, pc_settle, pc_settle_left, pc_stamp, pc_roster
+//   - cc_topics_chat / cc_chat_moves: moved_read_guard and moved_proved_none
+// Every stood_in db_cell capture is cleared and every core/handle/shell is stopped, closed, and disposed.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+
+fn w226_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w226_r23_rows_pc_chat_test: " + msg)
+  }
+}
+
+fn w226_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("w226_r23_rows_pc_chat_test: " + what + ": " + e.message)
+  }
+}
+
+fn w226_open_db(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
+  let db = w226_ok(store::open_account_db(sh.sh, name), "open " + name).db
+  (sh, db)
+}
+
+fn w226_open_stood_in(
+  rt : effect::Runtime,
+  name : String,
+  hook : (sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit,
+) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let backing = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(backing, name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = backing.answer(op, args)
+      hook(backing, op, args)
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = w226_ok(store::open_account_db(sh, name), "open stood_in " + name).db
+  (backing, db)
+}
+
+fn w226_sql_of(args : base_codec::Json) -> String {
+  match base_codec::json_get(args, "sql") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn w226_ran_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn w226_core_with_db(rt : effect::Runtime, db : sql::Sql, ws : String, st : String) -> ClientCore {
+  let core = ClientCore::new(ws, st, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(ws, st)
+  core
+}
+
+fn w226_seed_ws(db : sql::Sql, ws : String, st_id : String, name : String) -> Unit {
+  let doc = base_codec::json_obj([
+    ("id", base_codec::json_str(ws)),
+    ("name", base_codec::json_str(name)),
+    ("rev", base_codec::json_int(1)),
+    ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str(st_id)),
+        ("name", base_codec::json_str("Station " + st_id)),
+        ("online", base_codec::json_bool(true)),
+        ("joined", base_codec::json_bool(true)),
+      ]),
+    ])),
+  ])
+  let _ = w226_ok(store::upsert_workspace(db, ws, base_codec::json_stringify(doc), confirmed=Some(1000L)), "seed ws " + ws)
+}
+
+fn w226_rollback_check(
+  db : sql::Sql,
+  label : String,
+  during : () -> Bool,
+) -> Unit {
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let invalidated = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      invalidated[0] = during()
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  w226_must(saw_rb[0], label + ": observe_writes saw ROLLBACK")
+  w226_must(rb_delta[0] == 1L, label + ": soon_rollback_count bumped before observer")
+  w226_must(invalidated[0], label + ": guard invalidated during ROLLBACK observer")
+}
+
+fn w226_host() -> TopicHost {
+  TopicHost::{ now_ms: 1200000L, utc_offset_min: 0, lang: "en", viewer_email: "lin@example.com", is_online: Some(fn(_ : String) -> Bool { true }) }
+}
+
+fn w226_attach_pc_station(core : ClientCore, st : FileStation, ws : String, addr : String, profiles : Array[base_codec::Json]) -> Unit {
+  core.attach_station_transport(addr, st.transport(), workspace=ws)
+  core.note_station_link(addr, ConnectionState::Connected)
+  let _ = w226_ok(
+    core.db.run(
+      "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+      params=[base_codec::json_str(addr), base_codec::json_str(pcs_overview(profiles, 0))],
+    ),
+    "seed station " + addr,
+  )
+}
+
+test "w226 rows_tables_of, rows_account_step, and rows_whole: rollback epoch, read-only, closed, and empty-string refusal" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = w226_open_db(rt, "w226-rows-meta")
+  let core = w226_core_with_db(rt, db, OPS_WS, pcs_address(1))
+  let h = w226_host()
+
+  let t0 = rows_tables_of(db)
+  w226_must(t0.length() > 0, "rows_tables_of non-empty when writable")
+  let w0 = core.rows_whole(OPS_WS, h, true, false)
+  w226_must(!w0.contains("\u{1}-1/-1\u{1}"), "rows_whole encodes live workspace guard when writable")
+
+  // ROLLBACK window moves both rows_tables_of and rows_whole before observer returns.
+  let t_during = [""]
+  let w_during = [""]
+  w226_rollback_check(db, "rows_tables_of+rows_whole", fn() -> Bool {
+    t_during[0] = rows_tables_of(db)
+    w_during[0] = core.rows_whole(OPS_WS, h, true, false)
+    t_during[0] != t0 && t_during[0].length() > 0 && w_during[0] != w0 && !w_during[0].contains("\u{1}-1/-1\u{1}")
+  })
+
+  // Empty before/after must never be treated as a matching hit advancing accounted or borrow_accounted.
+  core.overview_cache.station_rows.accounted = ""
+  core.overview_cache.borrow_accounted = ""
+  core.rows_account_step(pcs_address(1), "", "non-empty-after")
+  w226_must(core.overview_cache.station_rows.accounted == "", "empty before does not advance accounted")
+  w226_must(core.overview_cache.borrow_accounted == "", "empty before does not advance borrow_accounted")
+
+  core.overview_cache.station_rows.accounted = "kept-before"
+  core.overview_cache.borrow_accounted = "kept-before"
+  core.rows_account_step(pcs_address(1), "kept-before", "")
+  w226_must(core.overview_cache.station_rows.accounted == "kept-before", "empty after does not clear accounted")
+  w226_must(core.overview_cache.borrow_accounted == "kept-before", "empty after does not clear borrow_accounted")
+
+  // Read-only and closed handles return "" for rows_tables_of and "-1/-1" for rows_whole.
+  db.set_read_only(true)
+  w226_must(rows_tables_of(db) == "", "read-only rows_tables_of is empty")
+  w226_must(core.rows_whole(OPS_WS, h, true, false).contains("\u{1}-1/-1\u{1}"), "read-only rows_whole encodes -1/-1")
+  db.set_read_only(false)
+  w226_must(rows_tables_of(db).length() > 0, "writable rows_tables_of restored")
+
+  core.stop()
+  db.close()
+  w226_must(rows_tables_of(db) == "", "closed rows_tables_of is empty")
+  w226_must(core.rows_whole(OPS_WS, h, true, false).contains("\u{1}-1/-1\u{1}"), "closed rows_whole encodes -1/-1")
+  sh.dispose()
+}
+
+test "w226 chat_row_part and chat_station_parts: shell collision, rollback window, read-only, closed, and mid-read guards" {
+  let rt = effect::Runtime::new()
+  let a = ch_st("st-a")
+  let b = ch_st("st-b")
+  let (sh1, db1) = w226_open_db(rt, "w226-cp-1")
+  let (sh2, db2) = w226_open_db(rt, "w226-cp-2")
+  w226_must(db1.id == db2.id && db1.soon_rollback_count() == db2.soon_rollback_count(), "independent shells collide")
+  let core = w226_core_with_db(rt, db1, CF_WS, a)
+  let _ = core.membership.bind_station(CF_WS, b)
+  mt_run(db1, "INSERT INTO station_part (address, part, part_rev) VALUES (?, '{\"running\":1}', 1)", params=[base_codec::json_str(a)])
+  mt_run(db1, "INSERT INTO station_part (address, part, part_rev) VALUES (?, '{\"running\":2}', 1)", params=[base_codec::json_str(b)])
+  mt_run(db2, "INSERT INTO station_part (address, part, part_rev) VALUES (?, '{\"running\":99}', 1)", params=[base_codec::json_str(a)])
+  mt_run(db2, "INSERT INTO station_part (address, part, part_rev) VALUES (?, '{\"running\":88}', 1)", params=[base_codec::json_str(b)])
+
+  let memo = core.overview_cache.station_rows
+  let briefs = [cf_brief(a, "A"), cf_brief(b, "B")]
+  let s1 = core.chat_station_parts(briefs)
+  w226_must(j_int(s1.get(a).unwrap_or(base_codec::Json::Null), "running", fallback=-1) == 1, "db1 initial a")
+  w226_must(memo.chat_parts_db.is_some() && memo.chat_parts_guard.is_current(db1), "memo bound to db1")
+
+  // Unrelated station write preserves a's cached entry across calls (same_epoch).
+  let hit_start = sh1.ran.length()
+  let _ = core.chat_row_part(a)
+  w226_must(sh1.ran.length() == hit_start, "hot chat_row_part hits with 0 SQL")
+
+  // Symmetric SqliteShell collision must isolate via physical_equal.
+  core.db = db2
+  let s2 = core.chat_station_parts(briefs)
+  w226_must(j_int(s2.get(a).unwrap_or(base_codec::Json::Null), "running", fallback=-1) == 99, "colliding db2 reads own a")
+  w226_must(memo.same_chat_parts_db(db2) && !memo.same_chat_parts_db(db1), "memo rebound to db2")
+
+  // ROLLBACK window invalidates chat_parts_guard.same_epoch.
+  w226_rollback_check(db2, "chat_parts_guard", fn() -> Bool { !memo.chat_parts_guard.same_epoch(db2) })
+  let _ = core.chat_row_part(b)
+  w226_must(memo.chat_parts_guard.same_epoch(db2), "memo re-settled after rollback")
+
+  // Read-only clears memo.chat_parts_db and drops entries.
+  db2.set_read_only(true)
+  let _ = core.chat_station_parts(briefs)
+  w226_must(memo.chat_parts_db.is_none() && memo.chat_parts.length() == 0 && !memo.chat_parts_guard.is_valid(), "read-only clears chat_parts memo")
+  db2.set_read_only(false)
+
+  // Mid-read hooks via Shell::stood_in for batch write, row write, rollback, and handle switch.
+  let mode = [""]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let alt_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let hook_hits = [0]
+  let (sh_m, db_m) = w226_open_stood_in(rt, "w226-cp-hook", fn(_backing : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if mode[0] == "" { return }
+    let q = w226_sql_of(args)
+    if (mode[0] == "batch-write" || mode[0] == "batch-rollback" || mode[0] == "batch-switch") && op == "sql.all" && q.contains("FROM json_each(?1) AS j LEFT JOIN station_part") {
+      let cur = mode[0]
+      mode[0] = ""
+      hook_hits[0] += 1
+      if cur == "batch-write" {
+        match db_cell[0] {
+          Some(d) => { let _ = d.run("UPDATE station_part SET part='{\"running\":42}' WHERE address=?", params=[base_codec::json_str(a)]) }
+          None => ()
+        }
+      } else if cur == "batch-rollback" {
+        match db_cell[0] { Some(d) => d.rollback_soon(); None => () }
+      } else if cur == "batch-switch" {
+        match (core_cell[0], alt_cell[0]) { (Some(c), Some(alt)) => c.db = alt; _ => () }
+      }
+    } else if (mode[0] == "row-write" || mode[0] == "row-rollback" || mode[0] == "row-switch") && op == "sql.all" && q.contains("FROM station_part") && q.contains("WHERE address") {
+      let cur = mode[0]
+      mode[0] = ""
+      hook_hits[0] += 1
+      if cur == "row-write" {
+        match db_cell[0] {
+          Some(d) => { let _ = d.run("UPDATE station_part SET part='{\"running\":55}' WHERE address=?", params=[base_codec::json_str(a)]) }
+          None => ()
+        }
+      } else if cur == "row-rollback" {
+        match db_cell[0] { Some(d) => d.rollback_soon(); None => () }
+      } else if cur == "row-switch" {
+        match (core_cell[0], alt_cell[0]) { (Some(c), Some(alt)) => c.db = alt; _ => () }
+      }
+    }
+  })
+  let core_m = w226_core_with_db(rt, db_m, CF_WS, a)
+  let _ = core_m.membership.bind_station(CF_WS, b)
+  mt_run(db_m, "INSERT INTO station_part (address, part, part_rev) VALUES (?, '{\"running\":10}', 1)", params=[base_codec::json_str(a)])
+  mt_run(db_m, "INSERT INTO station_part (address, part, part_rev) VALUES (?, '{\"running\":20}', 1)", params=[base_codec::json_str(b)])
+  db_cell[0] = Some(db_m)
+  alt_cell[0] = Some(db2)
+  core_cell[0] = Some(core_m)
+  let memo_m = core_m.overview_cache.station_rows
+
+  // Batch write invalidates batch_guard -> discards stale batch map and falls back to per-station read.
+  mode[0] = "batch-write"
+  let got_bw = core_m.chat_station_parts(briefs)
+  w226_must(hook_hits[0] == 1, "batch-write hook fired")
+  w226_must(j_int(got_bw.get(a).unwrap_or(base_codec::Json::Null), "running", fallback=-1) == 42, "batch-write discarded stale batch result")
+
+  // Batch rollback clears memo completely (touch station_part inside soon_tx so row_cache misses and SQL hits stood_in).
+  memo_m.clear_chat_parts()
+  let _ = db_m.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("UPDATE station_part SET part = part WHERE address = ?", params=[base_codec::json_str(a)])
+  })
+  mode[0] = "batch-rollback"
+  let _ = core_m.chat_station_parts(briefs)
+  w226_must(hook_hits[0] == 2 && memo_m.chat_parts_db.is_none() && memo_m.chat_parts.length() == 0, "batch-rollback clears memo")
+
+  // Batch handle switch clears memo completely.
+  memo_m.clear_chat_parts()
+  let _ = db_m.run("UPDATE station_part SET part = part WHERE address = ?", params=[base_codec::json_str(a)])
+  mode[0] = "batch-switch"
+  let _ = core_m.chat_station_parts(briefs)
+  w226_must(hook_hits[0] == 3 && memo_m.chat_parts_db.is_none() && memo_m.chat_parts.length() == 0, "batch-switch clears memo")
+  core_m.db = db_m
+
+  // Single-row mid-read write forgets st; rollback and handle switch clear memo.
+  memo_m.clear_chat_parts()
+  let _ = db_m.run("UPDATE station_part SET part = part WHERE address = ?", params=[base_codec::json_str(a)])
+  mode[0] = "row-write"
+  let _ = core_m.chat_row_part(a)
+  w226_must(hook_hits[0] == 4 && !memo_m.has_chat_part(a), "row-write forgets a via row_guard")
+
+  memo_m.clear_chat_parts()
+  let _ = db_m.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("UPDATE station_part SET part = part WHERE address = ?", params=[base_codec::json_str(a)])
+  })
+  mode[0] = "row-rollback"
+  let _ = core_m.chat_row_part(a)
+  w226_must(hook_hits[0] == 5 && memo_m.chat_parts_db.is_none() && memo_m.chat_parts.length() == 0, "row-rollback clears memo")
+
+  memo_m.clear_chat_parts()
+  let _ = db_m.run("UPDATE station_part SET part = part WHERE address = ?", params=[base_codec::json_str(a)])
+  mode[0] = "row-switch"
+  let _ = core_m.chat_row_part(a)
+  w226_must(hook_hits[0] == 6 && memo_m.chat_parts_db.is_none() && memo_m.chat_parts.length() == 0, "row-switch clears memo")
+
+  // Always clear captures before disposing.
+  db_cell[0] = None
+  alt_cell[0] = None
+  core_cell[0] = None
+  core.stop()
+  core_m.stop()
+  db1.close()
+  db2.close()
+  db_m.close()
+  sh1.dispose()
+  sh2.dispose()
+  sh_m.dispose()
+}
+
+test "w226 PcState guards, pc_settle, pc_settle_left, and pc_roster: collision, rollback, read-only, and mid-read switch" {
+  let rt = effect::Runtime::new()
+  let (core, sh1) = pcs_open(rt, 2)
+  let db1 = core.db
+  let (sh2, db2) = w226_open_db(rt, "w226-pc-2")
+  w226_seed_ws(db2, OPS_WS, "st1", "Other")
+  w226_must(db1.id == db2.id, "independent shells share db.id")
+
+  // Warm pc_check_profile_generation and pc_roster.
+  core.pc_check_profile_generation()
+  w226_must(core.pc.db is Some(bound) && physical_equal(bound, db1), "pc.db bound to db1")
+  w226_must(core.pc.profile_guard.is_current(db1) && core.pc.account_guard.is_current(db1), "pc guards settled on db1")
+
+  let r1 = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("w226: no roster 1") }
+  w226_must(physical_equal(r1.db, db1) && r1.guard_.is_current(db1), "roster bound to db1")
+
+  // Cross-workspace whole/partial invalidation treats colliding roster handle as sharing.
+  let w_orig = match core.pw_whole(OPS_WS, r1) { Some(w) => w; None => panic("w226: no pw_whole") }
+  let r_colliding = PcRoster::{ db: db2, guard_: store::DbGuard::new(["workspace"], require_trusted=false), stamp: r1.stamp, sig: "", list: [], by_address: Map::new(), by_id: Map::new() }
+  core.pc.rosters.set("ws-collide", r_colliding)
+  core.pc.whole.set("ws-collide", w_orig)
+  let ps = pcs_profiles(1)
+  ps[0] = pcs_sub("p-1", "Renamed", "1@example.com", true)
+  pf_station_profiles(core, rt, 1, ps)
+  w226_must(core.pc.whole.get("ws-collide").is_none(), "colliding roster handle treated as sharing on pc_profile write")
+
+  // Switching core.db to colliding db2 invalidates profile_sums/lists and resets guards onto db2.
+  let reading0 = core.pc.parsed_reading
+  core.pc.whole.set(OPS_WS, w_orig)
+  let dummy_sums : Map[String, (base_codec::Json, String)] = Map::new()
+  dummy_sums.set("p", (base_codec::Json::Null, "s"))
+  core.pc.profile_sums.set(pcs_address(1), dummy_sums)
+  core.db = db2
+  core.pc_check_profile_generation()
+  w226_must(core.pc.parsed_reading == reading0 + 1L && core.pc.profile_sums.length() == 0 && core.pc.whole.length() == 0, "handle switch resets pc caches")
+  w226_must(core.pc.db is Some(b2) && physical_equal(b2, db2), "pc.db rebound to db2")
+
+  // pc_roster rejects cached r1 via physical_equal.
+  let r2 = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("w226: no roster 2") }
+  w226_must(physical_equal(r2.db, db2) && r2.list.length() == 1 && r1.list.length() == 2, "pc_roster rejects colliding db1 entry")
+
+  // ROLLBACK window invalidates profile_guard, account_guard, and roster guard.
+  w226_rollback_check(db2, "pc guards", fn() -> Bool {
+    !core.pc.profile_guard.is_current(db2) && !core.pc.account_guard.is_current(db2) && !r2.guard_.is_current(db2)
+  })
+
+  // Read-only clears pc.db and refuses caching pc_roster.
+  core.pc.rosters.set(OPS_WS, r2)
+  db2.set_read_only(true)
+  core.pc_check_profile_generation()
+  w226_must(core.pc.db.is_none() && !core.pc.profile_guard.is_valid() && !core.pc.account_guard.is_valid(), "read-only clears pc guards")
+  let r_ro = core.pc_roster(OPS_WS)
+  w226_must(r_ro.is_some() && !core.pc.rosters.contains(OPS_WS), "read-only pc_roster uncached and evicted")
+  db2.set_read_only(false)
+
+  // Mid-read workspace mutation, rollback, and handle switch during pc_roster must not cache.
+  let mode = [""]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let alt_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let hook_hits = [0]
+  let (sh_p, db_p) = w226_open_stood_in(rt, "w226-pc-hook", fn(_backing : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if mode[0] == "" { return }
+    let q = w226_sql_of(args)
+    if (mode[0] == "ws-write" || mode[0] == "ws-rollback" || mode[0] == "ws-switch") && op == "sql.all" && q.contains("FROM workspace") {
+      let cur = mode[0]
+      mode[0] = ""
+      hook_hits[0] += 1
+      if cur == "ws-write" {
+        match db_cell[0] {
+          Some(d) => { let _ = d.run("UPDATE workspace SET json = json WHERE id = ?", params=[base_codec::json_str(OPS_WS)]) }
+          None => ()
+        }
+      } else if cur == "ws-rollback" {
+        match db_cell[0] { Some(d) => d.rollback_soon(); None => () }
+      } else if cur == "ws-switch" {
+        match (core_cell[0], alt_cell[0]) { (Some(c), Some(alt)) => c.db = alt; _ => () }
+      }
+    } else if mode[0] == "settle-switch" && op == "sql.all" && q.contains("FROM pc_dirty") {
+      mode[0] = ""
+      hook_hits[0] += 1
+      match (core_cell[0], alt_cell[0]) { (Some(c), Some(alt)) => c.db = alt; _ => () }
+    } else if mode[0] == "left-switch" && op == "sql.all" && q.contains("FROM pc_dirty") {
+      mode[0] = ""
+      hook_hits[0] += 1
+      match (core_cell[0], alt_cell[0]) { (Some(c), Some(alt)) => c.db = alt; _ => () }
+    }
+  })
+  let st_f = FileStation::new()
+  let core_p = w226_core_with_db(rt, db_p, OPS_WS, pcs_address(1))
+  w226_seed_ws(db_p, OPS_WS, "st1", "HookWS")
+  w226_attach_pc_station(core_p, st_f, OPS_WS, pcs_address(1), pcs_profiles(1))
+  db_cell[0] = Some(db_p)
+  alt_cell[0] = Some(db2)
+  core_cell[0] = Some(core_p)
+
+  mode[0] = "ws-write"
+  let _ = core_p.pc_roster(OPS_WS)
+  w226_must(hook_hits[0] == 1 && !core_p.pc.rosters.contains(OPS_WS), "ws-write during pc_roster not cached")
+
+  let _ = db_p.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("UPDATE workspace SET json = json WHERE id = ?", params=[base_codec::json_str(OPS_WS)])
+  })
+  mode[0] = "ws-rollback"
+  let _ = core_p.pc_roster(OPS_WS)
+  w226_must(hook_hits[0] == 2 && !core_p.pc.rosters.contains(OPS_WS), "ws-rollback during pc_roster not cached")
+
+  let _ = db_p.run("UPDATE workspace SET json = json WHERE id = ?", params=[base_codec::json_str(OPS_WS)])
+  mode[0] = "ws-switch"
+  let _ = core_p.pc_roster(OPS_WS)
+  w226_must(hook_hits[0] == 3 && !core_p.pc.rosters.contains(OPS_WS), "ws-switch during pc_roster not cached")
+  core_p.db = db_p
+
+  // Handle switch during pc_settle in_soon_tx forgets parsed state without advancing guards.
+  core_p.pc_check_profile_generation()
+  let rp = match core_p.pc_roster(OPS_WS) { Some(r) => r; None => panic("w226: no roster p") }
+  core_p.pc.soon_pending = true
+  mode[0] = "settle-switch"
+  core_p.pc_settle(OPS_WS)
+  w226_must(hook_hits[0] == 4, "settle-switch hook fired")
+  w226_must(core_p.pc.db.is_none() && !core_p.pc.profile_guard.is_valid() && !core_p.pc.account_guard.is_valid() && !core_p.pc.soon_pending, "pc_settle switch clears guards without advancing")
+
+  // Handle switch during pc_settle_left in_soon_tx forgets parsed state without advancing guards.
+  core_p.db = db_p
+  core_p.pc_check_profile_generation()
+  core_p.pc.soon_pending = true
+  let left = PcRegroupLeft::{ sig: rp.sig, plain: [], plain_at: 0, shares: [], shares_at: 0, keys: [], keys_seen: Map::new(), keys_at: 0, allowed: Map::new(), heads: Map::new() }
+  mode[0] = "left-switch"
+  core_p.pc_settle_left(OPS_WS, rp, left, false)
+  w226_must(hook_hits[0] == 5, "left-switch hook fired")
+  w226_must(core_p.pc.db.is_none() && !core_p.pc.profile_guard.is_valid() && !core_p.pc.account_guard.is_valid() && !core_p.pc.soon_pending, "pc_settle_left switch clears guards without advancing")
+
+  db_cell[0] = None
+  alt_cell[0] = None
+  core_cell[0] = None
+  core.stop()
+  core_p.stop()
+  db2.close()
+  db_p.close()
+  sh1.dispose()
+  sh2.dispose()
+  sh_p.dispose()
+}
+
+test "w226 moved_read_guard: read-only, closed, rollback window, and mid-read moved write/rollback/switch force fallback" {
+  let rt = effect::Runtime::new()
+  let st = CF_WS + "/st0"
+  let (sh_alt, db_alt) = w226_open_db(rt, "w226-moved-alt")
+  let mode = [""]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let alt_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let hook_hits = [0]
+  let (sh, db) = w226_open_stood_in(rt, "w226-moved-main", fn(_backing : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if mode[0] == "" { return }
+    let q = w226_sql_of(args)
+    if op == "sql.all" && q.contains("SELECT session FROM moved WHERE station = ? AND thread = ?") {
+      let cur = mode[0]
+      mode[0] = ""
+      hook_hits[0] += 1
+      if cur == "moved-write" {
+        match db_cell[0] {
+          Some(d) => {
+            let _ = d.run(
+              "INSERT INTO moved (station, session, thread, there_station, there, at, came) VALUES (?, 'other-sess', 99, ?, NULL, 1000, 0)",
+              params=[base_codec::json_str(st), base_codec::json_str(st)],
+            )
+          }
+          None => ()
+        }
+      } else if cur == "moved-rollback" {
+        match db_cell[0] { Some(d) => d.rollback_soon(); None => () }
+      } else if cur == "moved-switch" {
+        match (core_cell[0], alt_cell[0]) { (Some(c), Some(alt)) => c.db = alt; _ => () }
+      }
+    }
+  })
+  let core = w226_core_with_db(rt, db, CF_WS, st)
+  db_cell[0] = Some(db)
+  alt_cell[0] = Some(db_alt)
+  core_cell[0] = Some(core)
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st)), ("thread", base_codec::json_int(7))] }
+  let host = w226_host()
+  mt_run(db, "INSERT INTO chat (station, id, archived, ord, session, title, last_active, mine, state, json) VALUES (?, 'c7', 0, 1, 'sess-7', 'T7', 100, 1, 'open', '{\"id\":\"c7\",\"title\":\"T7\",\"thread\":7}')", params=[base_codec::json_str(st)])
+
+  // Clean miss proves moved_proved_none=true: project_chat_by_params performs only 1 moved lookup total.
+  let s0 = sh.ran.length()
+  let _ = core.answer_chat_topic(1L, topic, host, for_sub=false)
+  let q_clean = w226_ran_count(sh, s0, "SELECT session FROM moved WHERE station = ? AND thread = ?")
+  w226_must(q_clean == 1, "clean miss queries moved once (moved_proved_none=true), got " + q_clean.to_string())
+
+  // Read-only handle: moved_ok=false -> forces moved re-query in project_chat_by_params (2 lookups).
+  db.set_read_only(true)
+  let s_ro = sh.ran.length()
+  let _ = core.answer_chat_topic(2L, topic, host, for_sub=false)
+  let q_ro = w226_ran_count(sh, s_ro, "SELECT session FROM moved WHERE station = ? AND thread = ?")
+  w226_must(q_ro == 2, "read-only forces moved_proved_none=false (2 lookups), got " + q_ro.to_string())
+  db.set_read_only(false)
+
+  // ROLLBACK observation window invalidates moved_read_guard.
+  let (m_db, m_guard, m_ok) = core.moved_read_guard()
+  w226_must(m_ok && physical_equal(m_db, db) && m_guard.is_current(db), "moved_read_guard settled")
+  w226_rollback_check(db, "moved_read_guard", fn() -> Bool { !m_guard.is_current(db) })
+
+  // Mid-read moved write forces moved_proved_none=false.
+  mode[0] = "moved-write"
+  let s_w = sh.ran.length()
+  let _ = core.answer_chat_topic(3L, topic, host, for_sub=false)
+  let q_w = w226_ran_count(sh, s_w, "SELECT session FROM moved WHERE station = ? AND thread = ?")
+  w226_must(hook_hits[0] == 1 && q_w == 2, "mid-read moved write forces fallback (2 lookups), got " + q_w.to_string())
+
+  // Mid-read rollback forces moved_proved_none=false (bump moved row inside soon_tx so row_cache misses).
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("UPDATE moved SET at = at WHERE station = ? AND session = 'other-sess'", params=[base_codec::json_str(st)])
+  })
+  mode[0] = "moved-rollback"
+  let s_rb = sh.ran.length()
+  let _ = core.answer_chat_topic(4L, topic, host, for_sub=false)
+  let q_rb = w226_ran_count(sh, s_rb, "SELECT session FROM moved WHERE station = ? AND thread = ?")
+  w226_must(hook_hits[0] == 2 && q_rb == 2, "mid-read rollback forces fallback (2 lookups), got " + q_rb.to_string())
+
+  // Mid-read handle switch forces moved_proved_none=false (second lookup runs on db_alt / sh_alt).
+  let _ = db.run("UPDATE moved SET at = at WHERE station = ? AND session = 'other-sess'", params=[base_codec::json_str(st)])
+  mode[0] = "moved-switch"
+  let s_sw = sh.ran.length()
+  let s_alt = sh_alt.ran.length()
+  let _ = core.answer_chat_topic(5L, topic, host, for_sub=false)
+  let q_sw = w226_ran_count(sh, s_sw, "SELECT session FROM moved WHERE station = ? AND thread = ?")
+  let q_alt = w226_ran_count(sh_alt, s_alt, "SELECT session FROM moved WHERE station = ? AND thread = ?")
+  w226_must(hook_hits[0] == 3 && q_sw == 1 && q_alt == 1, "mid-read handle switch forces fallback (1 on sh + 1 on sh_alt), got " + q_sw.to_string() + "+" + q_alt.to_string())
+
+  db_cell[0] = None
+  alt_cell[0] = None
+  core_cell[0] = None
+  core.stop()
+  db.close()
+  db_alt.close()
+  let (_, g_closed, ok_closed) = core.moved_read_guard()
+  w226_must(!ok_closed && !g_closed.is_valid(), "closed moved_read_guard unusable")
+  sh.dispose()
+  sh_alt.dispose()
+}
