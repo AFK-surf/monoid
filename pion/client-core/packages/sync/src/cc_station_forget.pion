@@ -6,12 +6,14 @@ import "protocol"
 import "sql"
 import "store"
 
+let STATION_INVENTORY_TABLES : Array[String] = ["station", "list", "chat", "session", "thread", "job", "slack_app", "outbox", "pending", "first", "changing", "draft"]
+
 /// The station inventory in `db/account.ts`. Seek past each distinct address in the workspace's key range,
 /// so an unchanged roster costs one indexed lookup per station and table, even with many held chat rows.
-fn station_inventory_sql() -> String {
+fn station_inventory_sql_for(tables : Array[String]) -> String {
   let walks : Array[String] = []
   let reads : Array[String] = []
-  for table in ["station", "list", "chat", "session", "thread", "job", "slack_app", "outbox", "pending", "first", "changing", "draft"] {
+  for table in tables {
     let name = "station_inventory_" + table
     let col = if table == "station" { "address" } else { "station" }
     let seek = "SELECT " + col + " FROM " + table + " WHERE " + col
@@ -23,6 +25,8 @@ fn station_inventory_sql() -> String {
   }
   "WITH RECURSIVE " + walks.join(", ") + " " + reads.join(" UNION ")
 }
+
+fn station_inventory_sql() -> String { station_inventory_sql_for(STATION_INVENTORY_TABLES) }
 
 /// Tables this device writes rows of a station into of its own, whatever its link (a draft, a message queued, a chat
 /// being made or changed): a write to any of them since a workspace was found clean may be of a station outside its
@@ -90,18 +94,23 @@ fn ClientCore::cloud_stations_gone(
     }
     _ => ()
   }
-  match was_clean {
-    Some(c) if self.inventory_still_clean(c) => {
-      // (every kept row was of `c.wanted`, and a station linked outside it since let it go: what left it is all that goes)
-      for st in c.wanted.keys() {
-        if wanted.get(st).is_none() { gone.set(st, true) }
+  let mut inv_tables = STATION_INVENTORY_TABLES
+  if let Some(c) = was_clean {
+    if physical_equal(c.db, self.db) {
+      if let Some(dirty) = c.guard_.dirty_tables(self.db) {
+        // (every kept row was of `c.wanted`, and a station linked outside it since let it go: what left it is all that goes)
+        for st in c.wanted.keys() {
+          if wanted.get(st).is_none() { gone.set(st, true) }
+        }
+        if dirty.length() == 0 {
+          if self.links_only_of(prefix, wanted) { clean.push(wanted) }
+          return sql::SqlResult::Ok(gone.keys())
+        }
+        inv_tables = dirty
       }
-      if self.links_only_of(prefix, wanted) { clean.push(wanted) }
-      return sql::SqlResult::Ok(gone.keys())
     }
-    _ => ()
   }
-  let rows = match b.all(station_inventory_sql(), params=bounds) {
+  let rows = match b.all(station_inventory_sql_for(inv_tables), params=bounds) {
     sql::SqlResult::Ok(rs) => rs
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }

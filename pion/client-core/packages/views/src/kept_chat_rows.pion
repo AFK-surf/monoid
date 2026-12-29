@@ -108,37 +108,14 @@ fn kept_prefix_label(station : String) -> String {
 // A null lookup key skips even the primary key seek. An ON condition alone is tested after that seek.
 // A shared prefix binds directly. Otherwise parse the station map once on the first hit.
 fn listed_payload_sql(active_only : Bool, shared : Bool, per_row_bypass : Bool = false) -> String {
-  if per_row_bypass {
-    let active = if active_only { "" } else { "j.value->>1=0 AND " }
-    let prefix = if shared { "?2" } else { "(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station))" }
-    let archived = if active_only { "0" } else { "j.value->>1" }
-    return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
-    "LEFT JOIN chat_row r ON " + active + "r.station=CASE WHEN j.value->>3 IS NULL THEN j.value->>0 END AND r.id=j.value->>2 " +
-    "AND instr(r.key," + prefix + ")=1 AND r.whole<>'' " +
-    "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=" + archived + " AND c.id=j.value->>2"
-  }
-  if active_only && shared {
-    return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
-    "LEFT JOIN chat_row r ON r.station=j.value->>0 AND r.id=j.value->>2 " +
-    "AND instr(r.key,?2)=1 AND r.whole<>'' " +
-    "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=0 AND c.id=j.value->>2"
-  }
-  if active_only {
-    return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
-    "LEFT JOIN chat_row r ON r.station=j.value->>0 AND r.id=j.value->>2 " +
-    "AND instr(r.key,(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station)))=1 AND r.whole<>'' " +
-    "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=0 AND c.id=j.value->>2"
-  }
-  if shared {
-    return "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
-    "LEFT JOIN chat_row r ON j.value->>1=0 AND r.station=j.value->>0 AND r.id=j.value->>2 " +
-    "AND instr(r.key,?2)=1 AND r.whole<>'' " +
-    "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=j.value->>1 AND c.id=j.value->>2"
-  }
+  let active = if active_only { "" } else { "j.value->>1=0 AND " }
+  let station = if per_row_bypass { "CASE WHEN j.value->>3 IS NULL THEN j.value->>0 END" } else { "j.value->>0" }
+  let prefix = if shared { "?2" } else { "(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station))" }
+  let archived = if active_only { "0" } else { "j.value->>1" }
   "SELECT j.key,c.json,c.unread,r.key,r.whole,r.sent FROM json_each(?1) j " +
-  "LEFT JOIN chat_row r ON j.value->>1=0 AND r.station=j.value->>0 AND r.id=j.value->>2 " +
-  "AND instr(r.key,(SELECT jsonb(?2)) ->> ('$.k' || hex(r.station)))=1 AND r.whole<>'' " +
-  "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=j.value->>1 AND c.id=j.value->>2"
+  "LEFT JOIN chat_row r ON " + active + "r.station=" + station + " AND r.id=j.value->>2 " +
+  "AND instr(r.key," + prefix + ")=1 AND r.whole<>'' " +
+  "LEFT JOIN chat c ON c.station=CASE WHEN r.key IS NULL THEN j.value->>0 END AND c.archived=" + archived + " AND c.id=j.value->>2"
 }
 
 // Find owners by their covering indexes before the payload join. If a lookup

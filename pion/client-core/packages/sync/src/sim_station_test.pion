@@ -3089,7 +3089,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         }
       }
     }
-  } else if stmt_id == queries.q_station_inventory_sql {
+  } else if stmt_id == queries.q_station_inventory_sql || stmt.starts_with("WITH RECURSIVE station_inventory_") {
     let prefix = p_str(p, 0)
     let addresses : Map[String, Bool] = Map::new()
     for key in self.station_docs.keys() {
