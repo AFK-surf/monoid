@@ -1243,8 +1243,9 @@ class TestCiPlanPionStationMain(unittest.TestCase):
                 self.assertIn(f"station_host_sessions={expected}", out.splitlines(), f"main {event}: {path}")
 
         # pion-station-main.yml's station-host must gate on host_unit (never host_engines) and exclude host_sessions,
-        # pion-station-main.yml's station-host-sessions runs hub_rig and station-host-upkeep the host_mesh/host_connects
-        # unit tests: Linux host_sessions unit tests are pipeline.yml's gate-blocking station-host-sessions' alone.
+        # pion-station-main.yml's station-host-sessions runs hub_rig + host_mesh, station-host-upkeep runs host_upkeep,
+        # and station-host-connects runs host_connects unit tests + connects contract: Linux host_sessions unit tests
+        # are pipeline.yml's gate-blocking station-host-sessions' alone.
         wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         m = re.search(r"^  station-host:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
         self.assertIsNotNone(m, "pion-station-main.yml must define station-host")
@@ -1267,8 +1268,16 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pionc test --json --timings --package host_upkeep pion/station-host",
             upkeep_block,
         )
-        self.assertIn("pionc test --json --timings --package host_connects pion/station-host", upkeep_block)
+        self.assertNotIn("--package host_connects", upkeep_block)
         self.assertNotIn("--package host_mesh", upkeep_block)
+
+        m_connects = re.search(r"^  station-host-connects:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
+        self.assertIsNotNone(m_connects, "pion-station-main.yml must define station-host-connects")
+        connects_block = m_connects.group(1)
+        self.assertIn("needs.pion-main-unit.outputs.host_upkeep == 'true'", connects_block)
+        self.assertIn("pionc test --json --timings --package host_connects pion/station-host", connects_block)
+        self.assertNotIn("--package host_upkeep", connects_block)
+        self.assertNotIn("--package host_mesh", connects_block)
 
         m_sched = re.search(r"^  station-host-sessions:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf_text, re.M)
         self.assertIsNotNone(m_sched, "pion-station-main.yml must define station-host-sessions")
@@ -1314,6 +1323,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         routed_linux = {
             "station-host", "station-host-sessions", "station-host-portable",
             "station-host-linux-bin", "station-host-e2e", "station-host-token", "station-host-upkeep",
+            "station-host-connects",
             "station-host-engines", "station-host-rows-parity", "pion-main-unit", "wait-shell",
             "launcher-guards-and-harness",
         }
@@ -1329,7 +1339,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         )
         sqlite_jobs = {
             "station-host", "station-host-sessions", "station-host-linux-bin",
-            "station-host-token", "station-host-upkeep",
+            "station-host-token", "station-host-upkeep", "station-host-connects",
         }
         forbidden_minimal_image_tokens = ("JAVA_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "javac")
         for name, expected_runner in non_linux.items():
@@ -1637,10 +1647,10 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             self.assertNotIn("host_upkeep", main_changed, p)
 
         # Anti-drift: parse pion/station-host/**/pion.toml and prove host_main is outside the transitive
-        # dependency closure of every root package built/tested by station-host-upkeep and station-host-sessions.
+        # dependency closure of every root package built/tested by station-host-upkeep, station-host-connects, and station-host-sessions.
         wf = WORKFLOW_PATH.read_text(encoding="utf-8")
         roots: set[str] = set()
-        for job_name in ("station-host-upkeep", "station-host-sessions"):
+        for job_name in ("station-host-upkeep", "station-host-connects", "station-host-sessions"):
             m = re.search(rf"^  {job_name}:\n([\s\S]*?)(?=^  [a-zA-Z0-9_-]+:|\Z)", wf, re.M)
             self.assertIsNotNone(m, f"missing job {job_name}")
             code = "\n".join(ln.split("#", 1)[0] for ln in m.group(1).splitlines())

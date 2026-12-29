@@ -2861,6 +2861,13 @@ test("pion-station-main Linux reach writers refresh incrementally with fail-clos
       label: "host_upkeep",
       helperMarker: 'select_reach_args "host_upkeep" "$upkeep_reach_dir/host_upkeep.json" "$upkeep_reach_dir/ext.sha256" "$upkeep_ext_now"',
     },
+    {
+      name: "station-host-connects",
+      stepId: "connects",
+      saveName: "Save station-host-connects reach cache (main / workflow_dispatch)",
+      label: "host_connects",
+      helperMarker: 'select_reach_args "host_connects" "$connects_reach_dir/host_connects.json" "-" "-"',
+    },
   ] as const;
 
   const expectedKeyIf =
@@ -2904,8 +2911,6 @@ test("pion-station-main Linux reach writers refresh incrementally with fail-clos
     const helperUses = script.split(job.helperMarker).length - 1;
     assert.equal(helperUses, 2, `${job.name}: select_reach_args must guard both PR/MQ and main push/dispatch`);
     if (job.name === "station-host-upkeep") {
-      const connectsUses = script.split('select_reach_args "host_connects" "$upkeep_reach_dir/host_connects.json" "-" "-"').length - 1;
-      assert.equal(connectsUses, 2, "station-host-upkeep: host_connects must use select_reach_args in both branches");
       assert.match(
         script,
         /select_reach_args "host_upkeep"[\s\S]*?\[ "\$\{#selected_reach_args\[@\]\}" -eq 0 \] \|\| upkeep_use_aff=1/,

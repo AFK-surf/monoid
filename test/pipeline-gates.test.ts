@@ -2154,13 +2154,15 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
   assert.doesNotMatch(combinedBuild, /PION_NO_PROVENANCE=1.*build\.sh/);
 });
 
-test("pion-station-main: station-host-sessions and station-host-upkeep run every host_upkeep suite, each once", () => {
+test("pion-station-main: station-host-sessions, station-host-upkeep, and station-host-connects run every host_upkeep suite, each once", () => {
   const sessions = jobBlock(stationMain, "station-host-sessions");
   const upkeep = jobBlock(stationMain, "station-host-upkeep");
+  const connects = jobBlock(stationMain, "station-host-connects");
   const gate = "needs.pion-main-unit.outputs.host_upkeep == 'true'";
-  assert.ok(sessions.includes(gate) && upkeep.includes(gate), "both run under the plan's host_upkeep");
+  assert.ok(sessions.includes(gate) && upkeep.includes(gate) && connects.includes(gate), "all three run under the plan's host_upkeep");
   assert.match(sessions, /^    needs: \[pion-main-unit, wait-shell\]$/m);
   assert.match(upkeep, /^    needs: \[pion-main-unit, wait-shell\]$/m);
+  assert.match(connects, /^    needs: \[pion-main-unit, wait-shell\]$/m);
   const suites: [string, RegExp][] = [
     ["hub_rig", /pionc build pion\/station-host\/tests\/hub_rig /],
     ["host_mesh unit", /pionc test --json --timings --package host_mesh pion\/station-host/],
@@ -2181,30 +2183,33 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   ];
   const count = (text: string, re: RegExp) => text.split("\n").filter((l) => re.test(l)).length;
   for (const [name, re] of suites) {
-    assert.equal(count(sessions, re) + count(upkeep, re), 1, `${name} runs in exactly one of the two jobs`);
+    assert.equal(count(sessions, re) + count(upkeep, re) + count(connects, re), 1, `${name} runs in exactly one of the three jobs`);
   }
   const upkeepGuard = /pionc test --json --timings --package host_static_guards pion\/station-host --jobs 4 --filter "each periodic step has one caller" --filter "parity\(storage-classes\): every top-level name"/;
   assert.equal(count(sessions, upkeepGuard), 0, "host_upkeep reach guard is not station-host-sessions'");
+  assert.equal(count(connects, upkeepGuard), 0, "host_upkeep reach guard is not station-host-connects'");
   assert.equal(count(upkeep, upkeepGuard), 1, "host_upkeep reach guard runs once in station-host-upkeep");
   const guardAt = upkeep.search(upkeepGuard);
   assert.ok(upkeep.slice(Math.max(0, guardAt - 400), guardAt).includes('if [ "$rc_u" -eq 0 ] && [ "$upkeep_use_aff" -eq 1 ]; then'), "host_upkeep reach guard only runs when affected-from is used");
   for (const flag of ["--core-part-a", "--core-part-b --without-feishu-r2-profile", "--feishu-wsr", "--r2-parity", "--account-profile", "--linux-desktop-media-portal", "--linux-desktop-media-rest", "--comma-ws", "--tail-only --without-x11", "--x11-desktop-e2e", "--read-lane-skills", "--wave7b"]) {
-    assert.equal(count(upkeep, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-upkeep`);
+    assert.equal(count(connects, new RegExp(`"\\$hc_bin" ${flag}( |$)`)), 1, `host_connects tests ${flag} in station-host-connects`);
   }
-  // station-host-upkeep compiles two things at once at most beside its host_upkeep unit tests' (four cores): the
-  // host_upkeep contract and the vault, runtime, streams, plugins, devices and mesh contracts are station-host-sessions'.
+  // station-host-upkeep runs host_upkeep unit tests alone on 4 cores; host_connects and its unit tests live in
+  // station-host-connects, and the host_upkeep/vault/runtime/streams/plugins/devices/mesh contracts live in station-host-sessions.
   for (const re of [/pionc build pion\/station-host\/host_upkeep\/tests\/contract /, /pionc build pion\/station-host\/host_vault\/tests /,
     /pionc run pion\/station-host\/tests\/runtime /, /pionc run pion\/station-host\/tests\/streams /, /pionc run pion\/station-host\/host_plugins\/tests /,
     /pionc run pion\/station-host\/host_devices\/tests\/integration /, /pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/]) {
     assert.ok(count(sessions, re) > 0, `${re} in station-host-sessions`);
   }
   // The host_mesh unit tests run in station-host-sessions after the mesh contract, on the CAS it filled;
-  // the host_connects unit tests in station-host-upkeep after the host_connects tests built, on the CAS they filled
-  // there: neither job compiles more than two things at once.
+  // the host_connects unit tests in station-host-connects after the host_connects tests built, on the CAS they filled
+  // there.
   const meshUnit = /pionc test --json --timings --package host_mesh pion\/station-host/;
   const connectsUnit = /pionc test --json --timings --package host_connects pion\/station-host/;
   assert.equal(count(upkeep, meshUnit), 0, "host_mesh unit tests are not station-host-upkeep's");
+  assert.equal(count(connects, meshUnit), 0, "host_mesh unit tests are not station-host-connects'");
   assert.equal(count(sessions, connectsUnit), 0, "host_connects unit tests are not station-host-sessions'");
+  assert.equal(count(upkeep, connectsUnit), 0, "host_connects unit tests are not station-host-upkeep'");
   const meshAt = sessions.search(/pionc run pion\/station-host\/host_mesh\/integration -- --presence-tools/);
   assert.ok(meshAt >= 0 && sessions.search(meshUnit) > meshAt, "host_mesh unit tests run after the mesh contract");
   // The mesh contract and the host_mesh unit tests take hub_rig's lane once it no longer builds (written after hub_rig's
@@ -2216,8 +2221,8 @@ test("pion-station-main: station-host-sessions and station-host-upkeep run every
   }
   const devicesAt = sessions.search(/pionc run pion\/station-host\/host_devices\/tests\/integration /);
   assert.ok(devicesAt > upkeepBuilt, "the vault..devices contracts stay in the host_upkeep contract's lane");
-  const hcBuilt = upkeep.search(/pionc build pion\/station-host\/host_connects\/tests /);
-  assert.ok(hcBuilt >= 0 && upkeep.search(connectsUnit) > hcBuilt, "host_connects unit tests run after the host_connects tests built");
+  const hcBuilt = connects.search(/pionc build pion\/station-host\/host_connects\/tests /);
+  assert.ok(hcBuilt >= 0 && connects.search(connectsUnit) > hcBuilt, "host_connects unit tests run after the host_connects tests built");
   assert.match(sessions, /archive-rs:linux-x64/);
   // (ARCHIVE_RS, with the runner and the cli, is exported once the natives' own inbox is ensured, before hub_rig's
   // shards or the Node suites start)
@@ -2249,7 +2254,7 @@ test("pion-station-main: every Linux station-host job and pipeline's host compil
     assert.deepEqual(keys, [two, one, "pion-station-host-toolchain-${{ runner.os }}-"], `${name}: restore-keys`);
   };
   const hostJobs = ["station-host", "station-host-sessions", "station-host-portable", "station-host-linux-bin",
-    "station-host-upkeep"];
+    "station-host-upkeep", "station-host-connects"];
   for (const job of hostJobs) hostKeys(jobBlock(stationMain, job), job);
   // (station-host-token builds no host, only the client core, with pion/app/TOOLCHAIN's compiler: apptools.yml's key)
   const token = jobBlock(stationMain, "station-host-token");
@@ -5359,7 +5364,7 @@ test("pipeline.yml and pion-station-main.yml only write persistent caches on ref
       checkMainRestoreTwin(".github/workflows/pion-station-main.yml", jobName, steps, save);
     }
   }
-  assert.equal(psmBoth, 8, "expected 8 split actions/cache@v6 steps in pion-station-main.yml");
+  assert.equal(psmBoth, 9, "expected 9 split actions/cache@v6 steps in pion-station-main.yml");
   const mainOnlyPipelineJobs = [
     "natives-mac-reader",
     "natives-mac-station-pion",
@@ -5453,6 +5458,7 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
     "station-host-e2e",
     "station-host-token",
     "station-host-upkeep",
+    "station-host-connects",
     "station-host-engines",
     "station-host-rows-parity",
     "launcher-guards-and-harness",
