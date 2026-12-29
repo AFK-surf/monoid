@@ -1096,7 +1096,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
                     eof_pending[0] = None
                     let _ = done_sig.succeed(reconnect)
                   }
-                  None => maybe_reconcile()
+                  None => {
+                    maybe_reconcile()
+                    reconcile_target[0] = -1
+                  }
                 }
               }
               burst_fiber[0] = Some(
