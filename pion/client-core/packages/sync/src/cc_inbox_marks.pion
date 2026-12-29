@@ -13,6 +13,14 @@ fn im_str(j : base_codec::Json, k : String) -> String {
   cj_string(j, k).unwrap_or("")
 }
 
+fn im_first(j : base_codec::Json, keys : Array[String], fallback : String = "") -> String {
+  for k in keys {
+    let v = im_str(j, k)
+    if v.length() > 0 { return v }
+  }
+  fallback
+}
+
 /// FNV-1a 32-bit hex hash matching `shortErrHash` in `inbox-marks.ts`.
 fn inbox_short_err_hash(text : String) -> String {
   let mut h : Int64 = 0x811c9dc5L
@@ -300,33 +308,15 @@ fn inbox_done_tie(rank : (String) -> Int, a : base_codec::Json, b : base_codec::
   if sa < sb { -1 } else if sa > sb { 1 } else { 0 }
 }
 
-fn inbox_mk_system_item(
-  kind : String,
-  source : String,
-  ws : String,
-  station : String,
-  station_name : String,
-  title : String,
-  what : String,
-  dismiss_key : String,
-  route : String,
-  target_station : String,
-  target_id : String,
-  at : Int64,
-) -> base_codec::Json {
-  let target_fields : Array[(String, base_codec::Json)] = [("route", base_codec::json_str(route))]
-  if target_station.length() > 0 {
-    target_fields.push(("station", base_codec::json_str(target_station)))
-  }
-  if target_id.length() > 0 {
-    target_fields.push(("id", base_codec::json_str(target_id)))
-  }
+fn inbox_mk_system_item(source : String, ws : String, title : String, what : String, dismiss_key : String, target_id : String, at : Int64) -> base_codec::Json {
+  let target_fields : Array[(String, base_codec::Json)] = [("route", base_codec::json_str("security"))]
+  if target_id.length() > 0 { target_fields.push(("id", base_codec::json_str(target_id))) }
   base_codec::json_obj([
-    ("kind", base_codec::json_str(kind)),
+    ("kind", base_codec::json_str("wait")),
     ("source", base_codec::json_str(source)),
     ("workspace", base_codec::json_str(ws)),
-    ("station", base_codec::json_str(station)),
-    ("stationName", base_codec::json_str(station_name)),
+    ("station", base_codec::json_str("")),
+    ("stationName", base_codec::json_str("")),
     ("title", base_codec::json_str(title)),
     ("what", base_codec::json_str(what)),
     ("dismissKey", base_codec::json_str(dismiss_key)),
@@ -363,68 +353,22 @@ fn ClientCore::inbox_system_items(
   // 1 & 2. Device pairing (`pairing[]`), pending approvals (`pendingApprovals[]`), and vault key asks (`asks[]`)
   // matching `LockPromptsView` in `shapes/lock.ts` and `VaultKeyAsk` in `shapes/vault.ts`.
   let inputs = match shared { Some(v) => v; None => self.inbox_system_inputs(now) }
-  for pairing in inputs.pairing {
-    if !inbox_prompt_targets_ws(pairing, ws, joined, is_primary) { continue }
-    let pid = {
-      let a = im_str(pairing, "device")
-      if a.length() > 0 { a } else {
-        let b = im_str(pairing, "code")
-        if b.length() > 0 { b } else { "pair" }
-      }
-    }
-    let title = {
-      let a = im_str(pairing, "deviceText")
-      if a.length() > 0 { a } else {
-        let b = im_str(pairing, "label")
-        if b.length() > 0 { b } else {
-          let c = im_str(pairing, "name")
-          if c.length() > 0 { c } else { "Device pairing" }
-        }
-      }
-    }
-    let code = {
-      let a = im_str(pairing, "code")
-      if a.length() > 0 { a } else { im_str(pairing, "deviceCode") }
-    }
-    let what = if code.length() > 0 { "Code " + code } else { im_str(pairing, "email") }
-    let at = inbox_to_ms(pairing, "created_at", now)
-    self.inbox_sys_until_note("lock_pair:" + ws + ":" + pid, pairing)
-    out.push(inbox_mk_system_item(
-      "wait", "lock_pair", ws, "", "", title, what,
-      "lock_pair:" + ws + ":" + pid,
-      "security", "", pid, at,
-    ))
+  for p in inputs.pairing {
+    if !inbox_prompt_targets_ws(p, ws, joined, is_primary) { continue }
+    let pid = im_first(p, ["device", "code"], fallback="pair")
+    let code = im_first(p, ["code", "deviceCode"])
+    let dk = "lock_pair:" + ws + ":" + pid
+    self.inbox_sys_until_note(dk, p)
+    out.push(inbox_mk_system_item("lock_pair", ws, im_first(p, ["deviceText", "label", "name"], fallback="Device pairing"),
+      if code.length() > 0 { "Code " + code } else { im_str(p, "email") }, dk, pid, inbox_to_ms(p, "created_at", now)))
   }
   for pa in inputs.pending {
     if !inbox_prompt_targets_ws(pa, ws, joined, is_primary) { continue }
-    let pid = {
-      let a = im_str(pa, "id")
-      if a.length() > 0 { a } else {
-        let b = im_str(pa, "device")
-        if b.length() > 0 { b } else { "pending" }
-      }
-    }
-    let title = {
-      let a = im_str(pa, "deviceText")
-      if a.length() > 0 { a } else {
-        let b = im_str(pa, "label")
-        if b.length() > 0 { b } else {
-          let c = im_str(pa, "name")
-          if c.length() > 0 { c } else { "Pending approval" }
-        }
-      }
-    }
-    let what = {
-      let a = im_str(pa, "email")
-      if a.length() > 0 { a } else { im_str(pa, "deviceCode") }
-    }
-    let at = inbox_to_ms(pa, "created_at", now)
-    self.inbox_sys_until_note("lock_pending:" + ws + ":" + pid, pa)
-    out.push(inbox_mk_system_item(
-      "wait", "lock_pending", ws, "", "", title, what,
-      "lock_pending:" + ws + ":" + pid,
-      "security", "", pid, at,
-    ))
+    let pid = im_first(pa, ["id", "device"], fallback="pending")
+    let dk = "lock_pending:" + ws + ":" + pid
+    self.inbox_sys_until_note(dk, pa)
+    out.push(inbox_mk_system_item("lock_pending", ws, im_first(pa, ["deviceText", "label", "name"], fallback="Pending approval"),
+      im_first(pa, ["email", "deviceCode"]), dk, pid, inbox_to_ms(pa, "created_at", now)))
   }
   for ask in inputs.asks {
     let aws = im_str(ask, "workspace")
@@ -436,23 +380,9 @@ fn ClientCore::inbox_system_items(
     let vault = im_str(ask, "vault")
     let device = im_str(ask, "device")
     let raw_at = match base_codec::json_get(ask, "at") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
-    let at_ms = inbox_to_ms(ask, "at", now)
-    let title = {
-      let a = im_str(ask, "vaultName")
-      if a.length() > 0 { a } else if vault.length() > 0 { vault } else { "Vault key request" }
-    }
-    let what = {
-      let a = im_str(ask, "deviceText")
-      if a.length() > 0 { a } else {
-        let b = im_str(ask, "ownerName")
-        if b.length() > 0 { b } else { im_str(ask, "ownerEmail") }
-      }
-    }
-    out.push(inbox_mk_system_item(
-      "wait", "vault_ask", ws, "", "", title, what,
-      "vault_ask:" + ws + ":" + vault + ":" + device + ":" + raw_at.to_string(),
-      "security", "", vault + ":" + device, at_ms,
-    ))
+    out.push(inbox_mk_system_item("vault_ask", ws, im_first(ask, ["vaultName", "vault"], fallback="Vault key request"),
+      im_first(ask, ["deviceText", "ownerName", "ownerEmail"]),
+      "vault_ask:" + ws + ":" + vault + ":" + device + ":" + raw_at.to_string(), vault + ":" + device, inbox_to_ms(ask, "at", now)))
   }
   out
 }

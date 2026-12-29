@@ -142,8 +142,16 @@ fn MarksMemo::preload_cold(
   lang : String,
   prefs : Option[base_codec::Json],
   summary_keys : Option[(String) -> Array[String]],
+  before_workspaces : Option[(Array[String]) -> Unit] = None,
 ) -> sql::SqlResult[Array[MarksWorkspaceInfo]] {
   let merged : Array[MarksWorkspaceInfo] = []
+  let ws_ids : Array[String] = []
+  for wr in ws_rows {
+    if allow_workspace is Some(pred) && !pred(wr.id) { continue }
+    merged.push(wr)
+    if before_workspaces.is_some() { ws_ids.push(wr.id) }
+  }
+  if before_workspaces is Some(f) && ws_ids.length() > 0 { f(ws_ids) }
   let cold : Array[String] = []
   let rows_needed : Map[String, Bool] = Map::new()
   // (what each station kept as counts must read of its rows besides, where its counts may serve)
@@ -152,14 +160,7 @@ fn MarksMemo::preload_cold(
   db.verified_tables.contains(store::CHAT_MARKS_ROW) && db.verified_tables.contains("chat_marks") && !db.indexes_later.contains("chat_marks")
   // (whether a workspace made whole names it: its rows' state lines made as they are read, and its order kept)
   let need : Map[String, Bool] = Map::new()
-  for wr in ws_rows {
-    match allow_workspace {
-      Some(pred) => if !pred(wr.id) {
-        continue
-      }
-      None => ()
-    }
-    merged.push(wr)
+  for wr in merged {
     let whole = !marks_ws_summary(summary, summary_need_items, wr.id)
     let mut keys : Option[Array[String]] = None
     let mut ws_wants : Option[Map[String, Option[MarksSumWant]]] = None
