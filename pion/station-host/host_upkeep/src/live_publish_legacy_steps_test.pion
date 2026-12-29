@@ -101,12 +101,14 @@ fn llu_run_cross_gen_archive_steps(bundle : Bool, contend : Bool) -> Unit {
     // may list `head/` once (`inv<=1`), while all other locked inventory ops stay 0.
     debug_assert(locked_non_head_inv_ops == 0, label + ": locked_non_head_inv_ops=" + locked_non_head_inv_ops.to_string())
     debug_assert(counts.locked_inv_ops <= 1 && counts.locked_inv_ops <= counts.head_puts, label + ": expected <=1 head/ LIST under contended retry, got inv=" + counts.locked_inv_ops.to_string() + " head_puts=" + counts.head_puts.to_string())
+    debug_assert(counts.head_puts >= 2, label + ": expected >=2 head PUTs under contended retry, got " + counts.head_puts.to_string())
+    debug_assert(counts.unlocked_verify_ops >= counts.head_puts, label + ": expected unlocked verify ops >= head PUTs, got " + counts.unlocked_verify_ops.to_string())
   } else {
     debug_assert(counts.locked_legacy_gets == 0, label + ": locked_legacy_gets=" + counts.locked_legacy_gets.to_string())
     debug_assert(counts.locked_inv_ops == 0, label + ": locked_inv_ops=" + counts.locked_inv_ops.to_string())
+    debug_assert(counts.head_puts >= 10, label + ": expected >=10 stepped head PUTs, got " + counts.head_puts.to_string())
+    debug_assert(counts.unlocked_verify_ops >= 10, label + ": expected >=10 unlocked verify ops, got " + counts.unlocked_verify_ops.to_string())
   }
-  debug_assert(counts.head_puts >= 10, label + ": expected >=10 stepped head PUTs, got " + counts.head_puts.to_string())
-  debug_assert(counts.unlocked_verify_ops >= 10, label + ": expected >=10 unlocked verify ops, got " + counts.unlocked_verify_ops.to_string())
   debug_assert(counts.locked_log_puts == 0, label + ": locked_log_puts=" + counts.locked_log_puts.to_string())
   debug_assert(counts.locked_verify_ops == 0, label + ": locked_verify_ops=" + counts.locked_verify_ops.to_string())
   debug_assert(counts.locked_non_idx_deletes == 0, label + ": locked_non_idx_deletes=" + counts.locked_non_idx_deletes.to_string())

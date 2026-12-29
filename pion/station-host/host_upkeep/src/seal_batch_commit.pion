@@ -64,28 +64,35 @@ fn seal_check_known_once(stager : SealStagedPass, id : String) -> Result[Bool, S
   Ok(true)
 }
 
+fn seal_open_plan(
+  arch : CloudArchive, db : sql_db::Db, t : station_replica::NormalizedS3Target,
+  ws : String, origin : String, client : station_replica::S3Client, sink : station_replica::ReplicaSink,
+  wait_ms : Option[Int64], try_only : Bool, op : String, claim_op : String, retries_exhausted_err : String,
+) -> Result[(Catalog, Int, Int), String] {
+  let until = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
+  let waited = fn() { match until { Some(at) => clock_monotonic_us() >= at; None => false } }
+  catalog_open_plan_unlocked(
+    client, Some(sink), db, t, ws, origin, arch.cfg.origin, (arch.cfg.formerly)(), arch.cfg.backup,
+    fn() { arch.is_stopping() }, fn() { arch.is_stopping() || waited() },
+    fn() { arch.catalog(db, t, ws, origin) },
+    try_only=try_only, on_wait=arch.cfg.yield_asks, op=op, claim_op=claim_op,
+    max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
+    stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
+    retries_exhausted_err=retries_exhausted_err,
+  )
+}
+
 fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result[Unit, String] {
   let try_only = match stager.wait_ms { Some(ms) => ms <= 0L; None => false }
-  let until = match stager.wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
-  let waited = fn() { match until { Some(at) => clock_monotonic_us() >= at; None => false } }
-  let res = with_catalog_write_lock(stager.t, stager.ws, stager.origin, fn() { arch.is_stopping() || waited() }, fn() {
-    let fresh = arch.catalog(stager.db, stager.t, stager.ws, stager.origin)?
-    fresh.loaded_limit = SEAL_LOADED_LIMIT
-    fresh.ensure_warm_loaded_capacity()
-    Ok((fresh, catalog_mod_seq(stager.t, stager.ws, stager.origin)))
-  }, try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_refresh")
-  match res {
-    Ok((fresh, seq)) => {
-      fresh.seed_unchanged_leaves(stager.cat_snapshot)
-      stager.cat_snapshot.release_caches()
-      stager.cat_snapshot = fresh
-      stager.snapshot_mod_seq = seq
-      stager.last_cat[0] = Some(fresh)
-      Ok(())
-    }
-    Err(e) if e == catalog_wait_cancelled && !arch.is_stopping() => Err(catalog_busy)
-    Err(e) => Err(e)
-  }
+  let (fresh, seq, _) = seal_open_plan(arch, stager.db, stager.t, stager.ws, stager.origin,
+    stager.client, stager.sink, stager.wait_ms, try_only, "seal_batch_refresh",
+    "seal_batch_refresh_claim", SEAL_RETRY_SENTINEL)?
+  fresh.seed_unchanged_leaves(stager.cat_snapshot)
+  stager.cat_snapshot.release_caches()
+  stager.cat_snapshot = fresh
+  stager.snapshot_mod_seq = seq
+  stager.last_cat[0] = Some(fresh)
+  Ok(())
 }
 
 fn seal_verify_reused(cat : Catalog, reused : Array[SealReusedEntry]) -> Result[Bool, String] {
@@ -616,7 +623,10 @@ fn seal_delete_paths_best_effort(
   }
 }
 
-fn seal_verify_carried_z_unlocked(stager : SealStagedPass, carry : SealCarry, now_ms : Int64) -> Result[Bool, String] {
+fn seal_verify_carried_z_unlocked(
+  stager : SealStagedPass, carry : SealCarry, now_ms : Int64,
+  allow_stale_fallback : Bool = false, mod_seq_changed : () -> Bool = fn() { false },
+) -> Result[Bool, String] {
   let mut need = false
   let check_path = fn(path : String) -> Result[Bool, String] {
     if stager.verified_sweep_paths.contains(path) { return Ok(false) }
@@ -628,14 +638,15 @@ fn seal_verify_carried_z_unlocked(stager : SealStagedPass, carry : SealCarry, no
       Err(e) => Err(e)
     }
   }
+  let on_stale = fn() -> Bool { allow_stale_fallback && mod_seq_changed() }
   for c in stager.cas_order {
-    match check_path(c.path) { Ok(true) => need = true; Ok(false) => (); Err(e) if e == SEAL_RETRY_SENTINEL => return Ok(false); Err(e) => return Err(e) }
+    match check_path(c.path) { Ok(true) => need = true; Ok(false) => (); Err(e) if e == SEAL_RETRY_SENTINEL => return Ok(on_stale()); Err(e) => return Err(e) }
   }
   for b in stager.bundles {
-    match check_path(b.path) { Ok(true) => need = true; Ok(false) => (); Err(e) if e == SEAL_RETRY_SENTINEL => return Ok(false); Err(e) => return Err(e) }
+    match check_path(b.path) { Ok(true) => need = true; Ok(false) => (); Err(e) if e == SEAL_RETRY_SENTINEL => return Ok(on_stale()); Err(e) => return Err(e) }
   }
   for ch in stager.chats {
-    match check_path(ch.path) { Ok(true) => need = true; Ok(false) => (); Err(e) if e == SEAL_RETRY_SENTINEL => return Ok(false); Err(e) => return Err(e) }
+    match check_path(ch.path) { Ok(true) => need = true; Ok(false) => (); Err(e) if e == SEAL_RETRY_SENTINEL => return Ok(on_stale()); Err(e) => return Err(e) }
   }
   if !need { return Ok(true) }
   seal_verify_staged_unlocked(stager, carry, false, now_ms)
@@ -665,19 +676,9 @@ fn CloudArchive::seal_batch_taking(
   let mut out : Result[(Array[station_store::CloudReceipt], Int, Array[String]), String] = Err("Archive cancelled")
   while true {
     // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
-    let until_1a = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
-    let waited_1a = fn() { match until_1a { Some(at) => clock_monotonic_us() >= at; None => false } }
     let sink_1a = match self.sink_of(t) { Ok(s) => s; Err(e) => { out = Err(e); break } }
-    let plan_res = catalog_open_plan_unlocked(
-      self.client_of(t), Some(sink_1a), db, t, ws, self.cfg.origin, self.cfg.origin, (self.cfg.formerly)(), self.cfg.backup,
-      fn() { self.is_stopping() }, fn() { self.is_stopping() || waited_1a() },
-      fn() { self.catalog(db, t, ws, self.cfg.origin) },
-      try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_plan", claim_op="seal_batch_claim",
-      max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
-      stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
-      retries_exhausted_err="S3 catalog changed repeatedly during seal",
-    )
-    let plan = match plan_res {
+    let plan = match seal_open_plan(self, db, t, ws, self.cfg.origin, self.client_of(t), sink_1a,
+      wait_ms, try_only, "seal_batch_plan", "seal_batch_claim", "S3 catalog changed repeatedly during seal") {
       Ok((cat, mod_seq, sweep_seq)) => SealPlan::{ cat: cat, mod_seq: mod_seq, sweep_seq: sweep_seq }
       Err(e) => { out = Err(e); break }
     }
@@ -703,8 +704,11 @@ fn CloudArchive::seal_batch_taking(
       out = Ok(([], stager.took, carry.all_paths))
       break
     }
+    let allow_retry = retries < SEAL_MAX_COMMIT_RETRIES
     if retries > 0 && !self.is_stopping() {
-      match seal_verify_carried_z_unlocked(stager, carry, stager.client.catalog_time()) {
+      match seal_verify_carried_z_unlocked(stager, carry, stager.client.catalog_time(),
+        allow_stale_fallback=!allow_retry,
+        mod_seq_changed=fn() { catalog_mod_seq(t, ws, self.cfg.origin) != plan.mod_seq }) {
         Ok(true) => ()
         Ok(false) => {
           seal_cleanup_stale_prewritten(self, db, t, ws, last_cat[0], stager, carry)
@@ -720,7 +724,6 @@ fn CloudArchive::seal_batch_taking(
     // Phase 2: short lock with an independent wait_ms budget to verify/merge and commit.
     let seal_stats_cat : Array[Option[Catalog]] = [None]
     let seal_contended : Array[Bool] = [false]
-    let allow_retry = retries < SEAL_MAX_COMMIT_RETRIES
     let pre_contended = catalog_mod_seq(t, ws, self.cfg.origin) != plan.mod_seq
     let commit_res = if self.is_stopping() {
       Err("Archive cancelled")

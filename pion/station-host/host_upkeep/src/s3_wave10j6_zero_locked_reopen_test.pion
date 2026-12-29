@@ -611,3 +611,167 @@ fn hf6_verify_fallback_2048() -> Unit {
     "hf6 fb reopen=" + fb_reopen.to_string() + " u_p=" + fb_u_p.to_string() + " l_r=" + fb_l_r.to_string())
   brd_rm_rf(fb.rig.root)
 }
+
+fn w10j6_r9_z404_attempt(attempt : Int) -> Bool {
+  let rig = LpuRig::new("w10j6-p1-r9z404-" + attempt.to_string())
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let plain = lpu_level(target, base_send)
+  let open = fn() { lpu_open(plain.client) }
+  let (cas_files, pages_n) = w10d_seed_pure_cas_split(rig, plain, open, 60)
+  debug_assert(pages_n >= 40, "seeded split catalog")
+  let added = rig.parts("w10j6-p1-new-" + attempt.to_string() + "-", 1, small=false)
+  let mut new_h = ""
+  for h in added.keys() { new_h = h; break }
+  let next_cas = cas_files.copy()
+  next_cas.set(new_h, added[new_h])
+  let head = lps_head(10L, next_cas, Map::new())
+  let mut r1_cas_key = ""
+  let mut z_bucket = ""
+  let mut c_bucket = ""
+  let mut f_bucket = ""
+  let mut z_old_pid = ""
+  let mut z_seq = 0
+  let mut round = 0
+  let mut locked_open_before_cap = 0
+  let mut locked_heads = 0
+  let mut saw_z_404 = false
+  let mut in_side = false
+  let rotate_z = fn() -> Unit {
+    in_side = true
+    let r = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+      let sc = open()
+      if r1_cas_key == "" {
+        c_bucket = sc.bucket("c:" + new_h)
+        f_bucket = sc.bucket("f:" + new_h)
+        sc.set("x:" + crypto::sha256_hex(("r1-x-" + z_seq.to_string()).to_bytes()).slice(0, 32), Some(crypto::sha256_hex("ok".to_bytes())))?
+        z_seq += 1
+      } else {
+        if z_bucket == "" { z_bucket = sc.bucket("z:" + r1_cas_key) }
+        let mut k = "z:w10j6-dummy-" + z_seq.to_string()
+        while sc.bucket(k) != z_bucket {
+          z_seq += 1
+          k = "z:w10j6-dummy-" + z_seq.to_string()
+        }
+        z_seq += 1
+        z_old_pid = sc.pages.get(z_bucket).unwrap_or("")
+        sc.set(k, Some("1700000000000"))?
+      }
+      sc.commit([], 1700000001000L + z_seq.to_int64() * 1000L)
+    }, try_only=true, op="w10j6_r9_side")
+    in_side = false
+    debug_assert(r.is_ok(), "rotate_z commit ok")
+  }
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    if !in_side && catalog_write_locks_held() > 0 && method == "HEAD" { locked_heads += 1 }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/cas/") && r1_cas_key == "" {
+      r1_cas_key = key
+    }
+    let resp = base_send(method, url, h, body)
+    if !in_side && round == LIVE_MAX_COMMIT_RETRIES + 1 && method == "GET" && z_old_pid != "" && key.contains("/idx/") && dcu_idx_id(key) == z_old_pid {
+      match resp { Ok(r) if r.status == 404 => saw_z_404 = true; _ => () }
+    }
+    resp
+  }
+  let level = lpu_level(target, send)
+  let open_cat = fn() -> Result[Catalog, String] {
+    if round <= LIVE_MAX_COMMIT_RETRIES && catalog_write_locks_held() > 0 { locked_open_before_cap += 1 }
+    Ok(lpu_open(level.client))
+  }
+  let open_plan = fn() -> Result[LiveInit, String] {
+    round += 1
+    let cat = open_cat()?
+    cat.loaded_limit = LIVE_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
+    cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    let view = LiveView::new(level.client, "w1", ORIGIN, cat)?
+    Ok(LiveInit::{
+      cat: cat, view: view,
+      mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    })
+  }
+  let got = live_publish(
+    level, rig.root, head, open_cat,
+    fn(hs) {
+      if round <= LIVE_MAX_COMMIT_RETRIES + 1 { rotate_z() }
+      let out : Map[String, String] = Map::new()
+      for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+      Ok(out)
+    },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false, open_plan=Some(open_plan),
+  )
+  match got {
+    Ok(n) => debug_assert(n == 0, "round 9 anti-starvation fallback must commit Ok(0), got Ok(" + n.to_string() + ")")
+    Err(e) => panic("round 9 anti-starvation fallback must commit Ok(0), got Err(" + e + ")")
+  }
+  debug_assert(round == LIVE_MAX_COMMIT_RETRIES + 1, "expected 9 rounds, got " + round.to_string())
+  debug_assert(locked_open_before_cap == 0, "expected 0 locked open_catalog before cap, got " + locked_open_before_cap.to_string())
+  debug_assert(locked_heads == 0, "expected 0 locked HEADs, got " + locked_heads.to_string())
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  let distinct = z_bucket != "" && z_bucket != c_bucket && z_bucket != f_bucket
+  if distinct {
+    debug_assert(r1_cas_key != "" && z_old_pid != "" && saw_z_404,
+      "expected round 9 z: leaf 404, cas=" + r1_cas_key + " pid=" + z_old_pid + " saw_z_404=" + saw_z_404.to_string())
+  }
+  brd_rm_rf(rig.root)
+  distinct
+}
+
+test "s3_wave10j6: round 9 anti-starvation fallback survives rotated z: leaf 404 and commits" (w : World) {
+  station_sys::set_world(w)
+  let mut verified = false
+  for attempt in 0..<20 {
+    if w10j6_r9_z404_attempt(attempt) { verified = true; break }
+  }
+  debug_assert(verified, "failed to pick cold z: bucket distinct from c:/f: within 20 attempts")
+}
+
+test "s3_wave10j6: seal_refresh_snapshot performs zero locked S3 HTTP calls" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = rig.add_archived("j6-ref-0", 1L, 1000L, "rt-0")
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let base_send = rig.bucket.send("kept")
+  let mut locked_http = 0
+  let mut saw_z_404 = false
+  let mut z_obj_key = ""
+  let cloud = sbu_custom_cloud(rig, fn(method, url, h, body) {
+    if catalog_write_locks_held() > 0 { locked_http += 1 }
+    let resp = base_send(method, url, h, body)
+    if z_obj_key != "" && method == "GET" && sbu_key_from_url("kept", url) == z_obj_key {
+      match resp { Ok(r) if r.status == 404 => saw_z_404 = true; _ => () }
+    }
+    resp
+  })
+  let t = cloud.targets(true)[0]
+  let seed_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(seed_cat.set("z:seed", Some(rig.now_ref[0].to_string())))
+  live_ok(seed_cat.commit([], rig.now_ref[0]))
+  let plan_cat = live_ok(cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
+  let plan = SealPlan::{ cat: plan_cat, mod_seq: catalog_mod_seq(t, "ws", CA_ORIGIN), sweep_seq: catalog_sweep_seq(t, "ws", CA_ORIGIN) }
+  let stager = live_ok(seal_run_stage(cloud, plan, rig.db, t, "ws", ["j6-ref-0"], SealCarry::new(), None, [Some(plan_cat)]))
+  locked_http = 0
+  live_ok(seal_refresh_snapshot(stager, cloud))
+  debug_assert(locked_http == 0, "seal_refresh_snapshot must issue 0 locked S3 HTTP calls, got " + locked_http.to_string())
+  let target_p = if stager.cas_order.length() > 0 { stager.cas_order[0].path } else if stager.bundles.length() > 0 { stager.bundles[0].path } else { stager.chats[0].path }
+  let stale_cat = stager.cat_snapshot
+  let z_id = stale_cat.pages.get(stale_cat.bucket("z:" + target_p)).unwrap_or(stale_cat.pages.get("").unwrap_or(""))
+  debug_assert(z_id != "", "seeded catalog has page for z:")
+  z_obj_key = stale_cat.path(z_id)
+  let _ = rig.bucket.objects.remove(z_obj_key)
+  let now_ms = stager.client.catalog_time()
+  stale_cat.loaded.clear()
+  debug_assert(live_ok(seal_verify_carried_z_unlocked(stager, SealCarry::new(), now_ms, allow_stale_fallback=false, mod_seq_changed=fn() { true })) == false, "rounds 1-8 retry unlocked on stale z:")
+  stale_cat.loaded.clear()
+  debug_assert(live_ok(seal_verify_carried_z_unlocked(stager, SealCarry::new(), now_ms, allow_stale_fallback=true, mod_seq_changed=fn() { false })) == false, "fallback retries when mod_seq unchanged")
+  stale_cat.loaded.clear()
+  debug_assert(live_ok(seal_verify_carried_z_unlocked(stager, SealCarry::new(), now_ms, allow_stale_fallback=true, mod_seq_changed=fn() { true })) == true, "final fallback proceeds into lock on stale z: + changed mod_seq")
+  debug_assert(saw_z_404, "expected real HTTP 404 on z: page")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

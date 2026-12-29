@@ -544,7 +544,7 @@ test "zero locked io: contended uncached prior defers with Retry(false), retries
   debug_assert(live_ok(res) == 0, "contended publish retries unlocked and converges")
   debug_assert(committed_side && side_ok, "concurrent commit ran during Phase 1B")
   debug_assert(saw_contended_reopen == 0, "expected 0 locked contended fence GETs before unlocked retry, got " + saw_contended_reopen.to_string())
-  debug_assert(unlocked_head >= 2, "expected unlocked HEAD on both initial and retry passes, got " + unlocked_head.to_string())
+  debug_assert(unlocked_head >= 1, "expected unlocked HEAD on retry pass without wasted round-1 prewrite, got " + unlocked_head.to_string())
   debug_assert(locked_head == 0 && locked_range_get == 0,
     "expected 0 locked HEADs/Range GETs across contended retry, got head=" + locked_head.to_string() + " range=" + locked_range_get.to_string())
   let after = lpu_open(plain.client)

@@ -1,5 +1,6 @@
 // Unlocked batch sweep verification and lock-time defer-or-check adoption helpers for `live_publish`.
 // Also hosts `LiveView::publish_prewritten`, which reuses `PrewrittenPublishPlan` on `!contended && pw_head=hit`.
+import "host_runtime"
 import "station_replica"
 
 // Locked callers must pass `defer_sweep_head=true`; only unlocked callers (`live_prewrite_pass`)
@@ -105,6 +106,7 @@ fn live_verify_staged_unlocked(
   carry : LiveCarry,
   now_ms : Int64,
   check_z : Bool = false,
+  allow_stale_fallback : Bool = false,
 ) -> Result[Bool, String] {
   let cat = plan.cat
   let check_start_ms = cat.client.catalog_time()
@@ -155,7 +157,7 @@ fn live_verify_staged_unlocked(
       match is_z_marked(c.path) {
         Ok(true) => { cas_need.push(c); cas_paths.push(c.path) }
         Ok(false) => ()
-        Err(e) if e == LIVE_PRECHECK_RETRY => return Ok(false)
+        Err(e) if e == LIVE_PRECHECK_RETRY => if allow_stale_fallback { cas_need.push(c); cas_paths.push(c.path) } else { return Ok(false) }
         Err(e) => return Err(e)
       }
     }
@@ -164,7 +166,7 @@ fn live_verify_staged_unlocked(
       match is_z_marked(b.path) {
         Ok(true) => { b_need.push(b); b_paths.push(b.path) }
         Ok(false) => ()
-        Err(e) if e == LIVE_PRECHECK_RETRY => return Ok(false)
+        Err(e) if e == LIVE_PRECHECK_RETRY => if allow_stale_fallback { b_need.push(b); b_paths.push(b.path) } else { return Ok(false) }
         Err(e) => return Err(e)
       }
     }
@@ -174,7 +176,7 @@ fn live_verify_staged_unlocked(
       match is_z_marked(l.path) {
         Ok(true) => { log_need.push(l); log_paths.push(l.path) }
         Ok(false) => ()
-        Err(e) if e == LIVE_PRECHECK_RETRY => return Ok(false)
+        Err(e) if e == LIVE_PRECHECK_RETRY => if allow_stale_fallback { log_need.push(l); log_paths.push(l.path) } else { return Ok(false) }
         Err(e) => return Err(e)
       }
     }
@@ -536,4 +538,83 @@ fn LiveView::publish_prewritten(
   heads.clear()
   for g in pp.kept.keys() { heads.set(g, pp.kept[g]) }
   Ok(())
+}
+
+// Unlocked `a:` archive reference precheck for CAS/chunk entries this pass expects to release.
+// Zero extra overhead when stepping on a whole head or when no stored entry is dropped.
+fn live_precheck_releases(
+  level : S3Level, head : station_replica::Head, tf : Map[String,Int64],
+  open_catalog : () -> Result[Catalog,String], plan : LivePlan, stager : LiveStagedPass,
+  allow_contended_retry : Bool = false,
+) -> Result[Option[ArchiveReleaseCheck],String] {
+  if plan.hot && stager.missing > 0 { return Ok(None) }
+  let stepped_on_whole = match plan.current {
+    Some(old) => stager.stepped && !old.head.partial
+    None => false
+  }
+  if stepped_on_whole { return Ok(None) }
+  let expected_meta : Map[String,station_replica::FileMeta] = plan.meta.copy()
+  for hash in stager.meta.keys() {
+    let m = stager.meta[hash]
+    if stager.present.contains(m.stored_sha256) { expected_meta.set(hash,m) }
+  }
+  let expected_chunks : Map[String,Bool] = Map::new()
+  for hash in tf.keys() {
+    if plan.inv.present.contains(hash) || stager.present.contains(hash) || expected_meta.contains(hash) { expected_chunks.set(hash,true) }
+  }
+  let wire_partial = head.partial || plan.partial || stager.stepped
+  let retire_older = plan.retire_planned && !wire_partial && stager.missing == 0
+  let before = plan.view.refs(plan.heads)
+  let kept : Map[String,LiveHead] = Map::new()
+  for g in plan.heads.keys() {
+    if !live_replaces(g,head.gen,retire_older) { kept.set(g,plan.heads[g]) }
+  }
+  kept.set(head.gen,LiveHead::{has_file_meta:true,head:head,meta:expected_meta,key:"",legacy:false,digest:"",logs:Map::new(),chunks:expected_chunks,manifests:Map::new()})
+  let after = plan.view.refs(kept)
+  let candidates : Map[String,Bool] = Map::new()
+  for hash in before.stored.keys() {
+    if !after.stored.contains(hash) { candidates.set("c:"+hash,true) }
+  }
+  if candidates.length() == 0 { return Ok(None) }
+  let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
+  if stop() { return Err(S3_STOPPED) }
+  let refresh = fn() -> Result[(Catalog, Int), String] {
+    let fresh = s3_step("fence",fn() {
+      with_catalog_write_lock(level.client.target,head.workspace,head.origin,stop,
+        fn() -> Result[(Catalog, Int), String] {
+          let c = s3_step("catalog",open_catalog)?
+          c.loaded_limit = LIVE_LOADED_LIMIT
+          c.ensure_warm_loaded_capacity()
+          c.opened_limit = CATALOG_WARM_OPENED_LIMIT
+          c.seed_unchanged_leaves(plan.cat)
+          c.seed_packs(plan.cat)
+          Ok((c, catalog_mod_seq(level.client.target,head.workspace,head.origin)))
+        },op="live_publish_refresh")
+    })?
+    Ok(fresh)
+  }
+  let mut check_cat = plan.cat
+  let mut check_seq = plan.mod_seq
+  // If Phase 1B ran long enough for another writer to commit, skip unlocked when retries remain;
+  // only the final anti-starvation pass refreshes under lock so stale `A*` leaves stay accurate.
+  let map_err = fn(e : String) -> Result[Option[ArchiveReleaseCheck],String] {
+    if e == S3_STOPPED || stop() { Err(S3_STOPPED) }
+    else if e == live_stale { Err(live_stale) }
+    else if live_is_stale_read_error(e) { Err(LIVE_PRECHECK_RETRY) }
+    else { Err(e) }
+  }
+  if catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq {
+    if allow_contended_retry { return Err(LIVE_PRECHECK_RETRY) }
+    match refresh() { Ok((c, seq)) => { check_cat = c; check_seq = seq }; Err(re) => return map_err(re) }
+  }
+  match check_cat.precheck_archive_releases(candidates,stop=stop) {
+    Ok(chk) => Ok(Some(chk))
+    Err(e) if e != S3_STOPPED && !stop() && live_is_stale_read_error(e) &&
+    catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq => {
+      if allow_contended_retry { return Err(LIVE_PRECHECK_RETRY) }
+      let (cat, _) = match refresh() { Ok(pair) => pair; Err(re) => return map_err(re) }
+      match cat.precheck_archive_releases(candidates,stop=stop) { Ok(chk) => Ok(Some(chk)); Err(re) => map_err(re) }
+    }
+    Err(e) => map_err(e)
+  }
 }

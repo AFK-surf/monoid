@@ -284,7 +284,7 @@ test "live_publish refreshes across more than 8 cumulative bundle 404s on distin
   brd_rm_rf(rig.root)
 }
 
-test "live_publish reuses archive-only attachment under continuous unrelated commits with zero retries" (w : World) {
+test "live_publish reuses archive-only attachment under continuous unrelated commits via anti-starvation fallback" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("lpc-arch-reuse-p1")
   let base_send = rig.bucket.send(rig.target.bucket)

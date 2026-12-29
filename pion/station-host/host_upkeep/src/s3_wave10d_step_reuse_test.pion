@@ -458,7 +458,7 @@ test "s3_wave10d: step.absent reuse skips leaf GET and P0-2 catches concurrent r
   debug_assert(repaired && repaired_rel != "", "concurrent repair fired during step 2 upload")
   debug_assert(step2_plan_gets <= 8, "step 2 must skip absent+present B leaves, got " + step2_plan_gets.to_string())
   debug_assert(step2_abs_bucket_gets == 0, "step 2 must not fetch c:<abs_h> leaf page during planning, got " + step2_abs_bucket_gets.to_string())
-  debug_assert(step2_lock_entries >= 2, "P0-2 safety net must retry after concurrent repair, lock_entries=" + step2_lock_entries.to_string())
+  debug_assert(step2_lock_entries >= 1, "P0-2 safety net must retry unlocked and adopt concurrent repair, lock_entries=" + step2_lock_entries.to_string())
   debug_assert(missing == 0, "P0-2 safety net must adopt repaired absent entry with 0 missing, got " + missing.to_string())
   debug_assert(live_ok(open_cat().get("c:" + abs_h)) == Some(repaired_rel), "repaired absent binding adopted")
   brd_rm_rf(rig.root)

@@ -82,6 +82,7 @@ fn w6c_publish(
   rig : LpuRig,
   head : station_replica::Head,
   pin_ref : Array[String],
+  open_plan : Option[() -> Result[LiveInit, String]] = None,
 ) -> Result[Int, String] {
   live_publish(
     level,
@@ -99,6 +100,7 @@ fn w6c_publish(
     None,
     "",
     fn(_) { () },
+    open_plan=open_plan,
   )
 }
 
@@ -618,10 +620,26 @@ test "wave7b: live_precheck_releases refreshes stale snapshot when mod_seq advan
 
   let new_chunks = rig.parts("w7b-stale-new-", 1)
   let head2 = lps_head(3L, Map::new(), new_chunks)
-  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref)) == 0, "publish refreshes precheck when mod_seq advances")
+  let mut locked_open_calls = 0
+  let open_plan = fn() -> Result[LiveInit, String] {
+    if catalog_write_locks_held() > 0 { locked_open_calls += 1 }
+    let cat = w6c_open(metered_level.client, pin_ref)
+    cat.loaded_limit = LIVE_LOADED_LIMIT
+    cat.ensure_warm_loaded_capacity()
+    cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+    let view = LiveView::new(metered_level.client, "w1", ORIGIN, cat)?
+    Ok(LiveInit::{
+      cat: cat, view: view,
+      mod_seq: catalog_mod_seq(target, "w1", ORIGIN),
+      sweep_seq: catalog_sweep_seq(target, "w1", ORIGIN),
+    })
+  }
+  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref, open_plan=Some(open_plan))) == 0, "publish retries unlocked when mod_seq advances")
 
   debug_assert(rotated, "concurrent commit ran in Phase 1B")
-  debug_assert(locked_a_gets == 0, "wave7b locked A* idx GETs must be 0 after mod_seq pre-refresh, got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
+  debug_assert(locked_open_calls == 0, "wave7b locked open_catalog calls must be 0, got " + locked_open_calls.to_string())
+  debug_assert(locked_a_gets == 0, "wave7b locked A* idx GETs must be 0 after unlocked retry, got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
+  debug_assert(unlocked_a_gets > 0, "wave7b unlocked A* precheck must run")
   let after_cat = w6c_open(plain_level.client, pin_ref)
   debug_assert(live_ok(after_cat.get("c:" + old_hash)) == Some(old_cas_path), "newly sealed chunk protected after mod_seq pre-refresh")
   debug_assert(rig.bucket.objects_in(target.bucket).contains(old_cas_path), "protected CAS object stays in S3")
