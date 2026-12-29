@@ -1,0 +1,383 @@
+// Dual-waiter wakeup regression tests for shared borrowed logins.
+// Covers cold/warm Codex, reversed waiter order, distinct Claude one-time tokens,
+// cancellation, active/login_starts turn replacement, transient/non-transient errors,
+// warm topping failure, and two login_starts sharing one loan.
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+fn bdw_cfg(dir : String, runtime : String) -> String {
+  "{\"language\":\"en\",\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"name\":\"B\",\"runtime\":\"" + runtime + "\",\"home\":\"" + dir + "/bp\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\",\"hostName\":\"example-peer\",\"id\":\"sh-x\",\"workspaces\":[\"" + BPR_WS + "\"]}}]}"
+}
+
+fn bdw_ok_json(raw : String) -> host_mesh::PeerAnswer {
+  host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }, None)
+}
+
+fn bdw_launcher(s : Scope, launches : Channel[ActorRunnerRequest], told : Channel[String]) -> Unit {
+  spawn(s, fn() -> Unit {
+    while true {
+      match launches.recv() {
+        Some(r) => {
+          let _ = told.send(r.launch.key + ":" + r.launch.runtime + ":" + r.launch.credential)
+          let _ = r.reply.send(Ok(()))
+        }
+        None => break
+      }
+    }
+  })
+}
+
+fn bdw_drain_loan_reply(owner : TurnOwner) -> Result[host_mesh::PeerAnswer, String] {
+  let got = match owner.borrow.replies.recv_timeout(10000L) {
+    Ok(Some(r)) => r
+    _ => panic("loan reply did not arrive")
+  }
+  let res = got.result
+  debug_assert(owner.borrow.replies.try_send(got), "requeue loan reply")
+  res
+}
+
+fn bdw_answer_codex(w : World, owner : TurnOwner, loan : host_mesh::Reply, until : Int64, left_ms : Int64) -> Unit {
+  cxl_login(owner.data, left_ms, w)
+  let mock = match disk_json(w, owner.data + "/bp/auth.json") { Ok(j) => prop(j, "tokens"); _ => panic("fixture") }
+  loan.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
+    ("runtime", base_codec::json_str("codex")),
+    ("tokens", mock),
+    ("expiresAt", base_codec::json_int64(until)),
+  ]), None)))
+}
+
+fn bdw_answer_claude(loan : host_mesh::Reply, until : Int64, token : String) -> Unit {
+  loan.tell(Ok(bdw_ok_json("{\"runtime\":\"claude\",\"token\":\"" + token + "\",\"expiresAt\":" + until.to_string() + "}")))
+}
+
+fn bdw_run_rig(
+  w : World,
+  name : String,
+  runtime : String,
+  body : (Scope, SessionEngine, sql_db::Db, TurnOwner, ProfileDoor, Channel[host_mesh::Reply], Channel[String], AtomicInt, Int64) -> Unit,
+) -> Unit {
+  station_sys::set_world(w)
+  let (dir, engine, db) = bpr_station("bdw-" + name, ["s1", "s2"])
+  if runtime != "codex" {
+    debug_assert(db.run("UPDATE sessions SET runtime=?1", [base_codec::json_str(runtime)]).is_ok(), "set runtime")
+  }
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", bdw_cfg(dir, runtime).to_bytes()), "cfg")
+  debug_assert(
+    station_sys::mkdir_p(dir + "/share") &&
+    station_sys::write_file_atomic(
+      dir + "/share/state.json",
+      ("{\"borrowed\":{\"sh-x\":{\"host\":\"peer\",\"workspace\":\"" + BPR_WS + "\"}}}").to_bytes(),
+    ),
+    "share state",
+  )
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let held : Channel[host_mesh::Reply] = Channel::new(8)
+    let ready : Channel[Bool] = Channel::new(1)
+    let lend_count = AtomicInt::new(0)
+    let until = clock_now_ms(w) + 86400000L * 9L
+    spawn(s, fn() -> Unit {
+      let mut announced = false
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(bdw_ok_json("{\"current\":true,\"station\":\"station-b\",\"home\":\"" + BPR_WS + "\",\"workspaces\":[{\"workspace\":\"" + BPR_WS + "\",\"stations\":[\"station-b\",\"peer\"]}]}")))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+            let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+            let method = field(body, "method")
+            if method == "share.lend" {
+              let _ = lend_count.fetch_add(1)
+              let _ = held.try_send(reply)
+            } else if method == "share.version" {
+              reply.tell(Ok(bdw_ok_json("{\"version\":1}")))
+              if !announced { announced = true; let _ = ready.send(true) }
+            } else {
+              reply.tell(Ok(bdw_ok_json("{\"ok\":true}")))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    debug_assert(ready.recv_timeout(10000L) == Ok(Some(true)), "share ready")
+    let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+    let told : Channel[String] = Channel::new(16)
+    bdw_launcher(s, launches, told)
+    let clock = ActorClock::new(clock_now_ms(w), 0L)
+    let owner = br_clock_owner(bpr_owner(dir, share, launches), clock)
+    let (door, _) = br_make_door(dir)
+    wire_failover_profile_hooks(db, owner, door, w_opt=Some(w), now_fn=fn() -> Int64 { owner.wall_ms(w) })
+    debug_assert(share.send(host_upkeep::ShareMsg::Events(owner.borrow.share_events)), "share events")
+    body(s, engine, db, owner, door, held, told, lend_count, until)
+    for key in owner.active.keys() { owner.active[key].input.release(w) }
+    unwire_failover_profile_hooks(owner, door)
+    launches.close()
+    share.stop()
+    plane.input.close()
+  })
+  engine.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn bdw_start_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
+  let row = ma_row(db, "SELECT * FROM sessions WHERE key='" + key + "'")
+  debug_assert(e.start_turn_for(clock_now_ms(w), turn, base_codec::json_str(key), "nudge", base_codec::json_obj([]), quiet=true).is_ok(), "turn row " + key)
+  debug_assert(start_runner(w, s, e, db, owner, row, key, turn, "more", false).is_ok(), "start " + key)
+}
+
+fn bdw_drain_and_resume(
+  w : World,
+  s : Scope,
+  e : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  door : ProfileDoor,
+  settle : (Scope, String, String, Option[String], TurnFailKind) -> Unit,
+) -> Array[String] {
+  let ready_after_drain : Array[String] = []
+  let woke = drain_borrow_wake(w, s, e, db, owner, door, fn() -> Unit { () })
+  debug_assert(woke, "expected drain_borrow_wake to report change")
+  for k in ready_login_starts(owner, None) { ready_after_drain.push(k) }
+  resume_login_starts(w, s, e, db, owner, None, settle)
+  settle_borrowed_failover_waiters(Some(w), Some(s), e, db, owner, owner.wall_ms(w))
+  warm_lent(w, s, db, owner)
+  ready_after_drain
+}
+
+fn bdw_codex_dual_case(w : World, warm : Bool, reversed : Bool) -> Unit {
+  let ls_key = if reversed { "s2" } else { "s1" }
+  let pk_key = if reversed { "s1" } else { "s2" }
+  let pk_thread = if reversed { 1L } else { 2L }
+  let name = (if warm { "warm" } else { "cold" }) + (if reversed { "-rev" } else { "-fwd" })
+  bdw_run_rig(w, name, "codex", fn(s, e, db, owner, door, held, told, lend_count, until) {
+    if warm { cxl_serve(owner); cxl_login(owner.data, 60000L, w) }
+    bdw_start_turn(w, s, e, db, owner, ls_key, "t-ls")
+    debug_assert(owner.failover.login_starts.contains(ls_key), "login_start parked")
+    debug_assert(retry_failed(w, s, e, db, owner, pk_key, bpr_body(pk_thread)).is_ok() && bpr_kept(owner, pk_key), "manual retry parked")
+    debug_assert(bpr_asks(owner) == 1, "one shared loan in flight")
+    let loan1 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan1") }
+    bdw_answer_codex(w, owner, loan1, until, CODEX_LENT_RENEW_MS + 3600000L)
+    debug_assert(bdw_drain_loan_reply(owner).is_ok(), "loan1 ok")
+    let settled : Array[String] = []
+    let settle = fn(_s : Scope, key : String, _t : String, _err : Option[String], _fk : TurnFailKind) -> Unit { settled.push(key) }
+    let ready1 = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    debug_assert(ready1.contains(ls_key), name + ": login_start kept ready across replay_parked")
+    debug_assert(settled.length() == 0, name + ": no spurious failure")
+    if warm {
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 2 && sent.join(",").contains(ls_key + ":codex:") && sent.join(",").contains(pk_key + ":codex:"), name + ": both launched on one loan: " + sent.join(","))
+      debug_assert(lend_count.load() == 1 && bpr_asks(owner) == 0 && !owner.failover.login_starts.contains(ls_key), name + ": no second lend or leftover wait")
+      return
+    }
+    let first = bpr_launched(told)
+    debug_assert(first.length() == 1 && first[0].starts_with(pk_key + ":codex:"), name + ": parked launched first: " + first.join(","))
+    debug_assert(bpr_asks(owner) == 1 && owner.failover.login_starts.contains(ls_key), name + ": login_start asked for loan2 instead of hanging")
+    let loan2 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic(name + ": loan2") }
+    bdw_answer_codex(w, owner, loan2, until, CODEX_LENT_RENEW_MS + 7200000L)
+    debug_assert(bdw_drain_loan_reply(owner).is_ok(), "loan2 ok")
+    let ready2 = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    debug_assert(ready2.contains(ls_key), name + ": ready on loan2")
+    let second = bpr_launched(told)
+    debug_assert(second.length() == 1 && second[0].starts_with(ls_key + ":codex:"), name + ": login_start launched on loan2: " + second.join(","))
+    debug_assert(lend_count.load() == 2 && bpr_asks(owner) == 0 && !owner.failover.login_starts.contains(ls_key) && settled.length() == 0, name + ": clean finish")
+  })
+}
+
+test "borrow dual waiter: cold codex wakes login_start after parked retry consumes loan1" (w : World) {
+  bdw_codex_dual_case(w, false, false)
+}
+
+test "borrow dual waiter: warm codex wakes login_start without a second loan" (w : World) {
+  bdw_codex_dual_case(w, true, false)
+}
+
+test "borrow dual waiter: reversed s1 parked and s2 login_start" (w : World) {
+  bdw_codex_dual_case(w, false, true)
+}
+
+test "borrow dual waiter: cold claude gives distinct one-time tokens to parked and login_start" (w : World) {
+  bdw_run_rig(w, "claude-tok", "claude", fn(s, e, db, owner, door, held, told, lend_count, until) {
+    bdw_start_turn(w, s, e, db, owner, "s1", "t-ls")
+    debug_assert(retry_failed(w, s, e, db, owner, "s2", bpr_body(2L)).is_ok() && bpr_kept(owner, "s2"), "s2 parked")
+    let loan1 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan1") }
+    bdw_answer_claude(loan1, until, "tok-1")
+    debug_assert(bdw_drain_loan_reply(owner).is_ok(), "loan1 ok")
+    let settled : Array[String] = []
+    let settle = fn(_s : Scope, key : String, _t : String, _err : Option[String], _fk : TurnFailKind) -> Unit { settled.push(key) }
+    let ready1 = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    debug_assert(ready1 == ["s1"], "s1 kept ready")
+    let first = bpr_launched(told)
+    debug_assert(first.length() == 1 && first[0].starts_with("s2:claude:"), "s2 launched first: " + first.join(","))
+    debug_assert(match owner.borrow.lent_given.get(bpr_loan()) { Some((tok, _)) => tok == "tok-1"; None => false }, "s2 got tok-1 alone")
+    debug_assert(bpr_asks(owner) == 1 && owner.failover.login_starts.contains("s1"), "s1 requested loan2")
+    let loan2 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan2") }
+    bdw_answer_claude(loan2, until, "tok-2")
+    debug_assert(bdw_drain_loan_reply(owner).is_ok(), "loan2 ok")
+    let _ = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    let second = bpr_launched(told)
+    debug_assert(second.length() == 1 && second[0].starts_with("s1:claude:"), "s1 launched on loan2: " + second.join(","))
+    debug_assert(match owner.borrow.lent_given.get(bpr_loan()) { Some((tok, _)) => tok == "tok-2"; None => false }, "s1 got distinct tok-2")
+    debug_assert(lend_count.load() == 2 && bpr_asks(owner) == 0 && settled.length() == 0, "clean finish")
+  })
+}
+
+test "borrow dual waiter: cancellation before wake and after snapshot both settle cleanly" (w : World) {
+  for after_snapshot in [false, true] {
+    let label = if after_snapshot { "cancel-after" } else { "cancel-before" }
+    bdw_run_rig(w, label, "codex", fn(s, e, db, owner, door, held, told, lend_count, until) {
+      bdw_start_turn(w, s, e, db, owner, "s1", "t-ls")
+      debug_assert(retry_failed(w, s, e, db, owner, "s2", bpr_body(2L)).is_ok() && bpr_kept(owner, "s2"), "s2 parked")
+      let loan1 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan1") }
+      bdw_answer_codex(w, owner, loan1, until, CODEX_LENT_RENEW_MS + 3600000L)
+      debug_assert(bdw_drain_loan_reply(owner).is_ok(), "loan1 ok")
+      let settled : Array[String] = []
+      let settle = fn(_s : Scope, key : String, _t : String, err : Option[String], _fk : TurnFailKind) -> Unit {
+        settled.push(key + ":" + err.unwrap_or("none"))
+      }
+      if !after_snapshot {
+        host_runtime::cancel(owner.active["s1"].stop)
+        drain_waiting_login_starts(w, s, owner, settle, db=Some(db))
+        let _ = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+      } else {
+        debug_assert(drain_borrow_wake(w, s, e, db, owner, door, fn() -> Unit { () }), "wake")
+        debug_assert(ready_login_starts(owner, None) == ["s1"], "snapshotted before cancel")
+        host_runtime::cancel(owner.active["s1"].stop)
+        resume_login_starts(w, s, e, db, owner, None, settle)
+      }
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 1 && sent[0].starts_with("s2:codex:"), label + ": only s2 launched: " + sent.join(","))
+      debug_assert(settled == ["s1:none"] && lend_count.load() == 1 && bpr_asks(owner) == 0, label + ": s1 settled with no retry")
+      debug_assert(!owner.failover.login_starts.contains("s1") && owner.borrow.woken_login_starts.length() == 0, label + ": snapshot cleared")
+    })
+  }
+}
+
+test "borrow dual waiter: replaced active run and replaced login_start turn are not hijacked" (w : World) {
+  bdw_run_rig(w, "owner-replaced-active", "codex", fn(s, e, db, owner, door, held, told, lend_count, until) {
+    bdw_start_turn(w, s, e, db, owner, "s1", "t-ls")
+    debug_assert(retry_failed(w, s, e, db, owner, "s2", bpr_body(2L)).is_ok() && bpr_kept(owner, "s2"), "s2 parked")
+    let loan1 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan1") }
+    bdw_answer_codex(w, owner, loan1, until, CODEX_LENT_RENEW_MS + 3600000L)
+    debug_assert(bdw_drain_loan_reply(owner).is_ok(), "loan1 ok")
+    debug_assert(drain_borrow_wake(w, s, e, db, owner, door, fn() -> Unit { () }), "wake")
+    let old_input = owner.active["s1"].input
+    let replacement = match held_run(BPR_PROFILE, "t-other", [], "") { Ok(r) => r; Err(err) => panic(err) }
+    owner.active_put("s1", replacement)
+    old_input.release(w)
+    let settled : Array[String] = []
+    resume_login_starts(w, s, e, db, owner, None, fn(_s : Scope, key : String, _t : String, _e : Option[String], _fk : TurnFailKind) -> Unit { settled.push(key) })
+    debug_assert(match owner.active.get("s1") { Some(r) => r.turn == "t-other"; None => false }, "replacement run kept")
+    debug_assert(settled.length() == 0 && lend_count.load() == 1 && bpr_asks(owner) == 0 && owner.borrow.woken_login_starts.length() == 0, "no stray launch or ask")
+    debug_assert(bpr_launched(told).length() == 1, "only s2 launched")
+  })
+  bdw_run_rig(w, "owner-replaced-st", "codex", fn(s, e, db, owner, door, held, told, lend_count, until) {
+    bdw_start_turn(w, s, e, db, owner, "s1", "t-ls")
+    debug_assert(retry_failed(w, s, e, db, owner, "s2", bpr_body(2L)).is_ok() && bpr_kept(owner, "s2"), "s2 parked")
+    let loan1 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan1") }
+    bdw_answer_codex(w, owner, loan1, until, CODEX_LENT_RENEW_MS + 3600000L)
+    debug_assert(bdw_drain_loan_reply(owner).is_ok(), "loan1 ok")
+    debug_assert(drain_borrow_wake(w, s, e, db, owner, door, fn() -> Unit { () }), "wake")
+    let prev = owner.failover.login_starts["s1"]
+    let row2 = prev.row.copy()
+    row2.set("ws", base_codec::json_str("W2"))
+    owner.failover.login_starts.set("s1", LoginStart::{ ..prev, row: row2, turn: "t-ls-2" })
+    debug_assert(ready_login_starts(owner, None).length() == 0, "stale turn snapshot must not wake t-ls-2")
+    let settled : Array[String] = []
+    resume_login_starts(w, s, e, db, owner, None, fn(_s : Scope, key : String, _t : String, _e : Option[String], _fk : TurnFailKind) -> Unit { settled.push(key) })
+    debug_assert(match owner.failover.login_starts.get("s1") { Some(st) => st.turn == "t-ls-2"; None => false }, "t-ls-2 remains waiting")
+    debug_assert(settled.length() == 0 && lend_count.load() == 1 && bpr_asks(owner) == 0 && owner.borrow.woken_login_starts.length() == 0, "cleanly cleared")
+    debug_assert(bpr_launched(told).length() == 1, "only s2 launched")
+  })
+}
+
+test "borrow dual waiter: non-transient and transient errors terminate without hanging" (w : World) {
+  bdw_run_rig(w, "err-non-transient", "codex", fn(s, e, db, owner, door, held, told, lend_count, _until) {
+    bdw_start_turn(w, s, e, db, owner, "s1", "t-ls")
+    debug_assert(retry_failed(w, s, e, db, owner, "s2", bpr_body(2L)).is_ok() && bpr_kept(owner, "s2"), "s2 parked")
+    let loan1 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan1") }
+    loan1.tell_refused("cannot be renewed now")
+    let res1 = bdw_drain_loan_reply(owner)
+    debug_assert(match res1 { Err(err) => !is_transient_borrow_not_lent_error(err); Ok(_) => false }, "loan1 non-transient err")
+    let settled : Array[String] = []
+    let settle = fn(_s : Scope, key : String, _t : String, err : Option[String], _fk : TurnFailKind) -> Unit {
+      settled.push(key + ":" + err.unwrap_or("none"))
+    }
+    let ready1 = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    debug_assert(ready1 == ["s1"], "s1 woken after s2 consumed non-transient err")
+    debug_assert(bpr_said(db, 2L).length() == 1 && bpr_said(db, 2L)[0].starts_with("⚠️ "), "s2 told refusal")
+    debug_assert(bpr_asks(owner) == 1 && owner.failover.login_starts.contains("s1"), "s1 re-asked loan2")
+    let loan2 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan2") }
+    loan2.tell_refused("cannot be renewed now")
+    debug_assert(bdw_drain_loan_reply(owner).is_err(), "loan2 refused")
+    let _ = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    debug_assert(settled.length() == 1 && settled[0].starts_with("s1:"), "s1 settled on loan2 refusal")
+    debug_assert(bpr_launched(told).length() == 0 && lend_count.load() == 2 && bpr_asks(owner) == 0 && !owner.failover.login_starts.contains("s1"), "no orphan")
+  })
+  bdw_run_rig(w, "err-transient", "codex", fn(s, e, db, owner, door, held, told, lend_count, _until) {
+    bdw_start_turn(w, s, e, db, owner, "s1", "t-ls")
+    debug_assert(retry_failed(w, s, e, db, owner, "s2", bpr_body(2L)).is_ok() && bpr_kept(owner, "s2"), "s2 parked")
+    let loan1 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan1") }
+    loan1.tell_refused("the station is busy")
+    let res1 = bdw_drain_loan_reply(owner)
+    debug_assert(match res1 { Err(err) => is_transient_borrow_not_lent_error(err); Ok(_) => false }, "loan1 transient err")
+    let settled : Array[String] = []
+    let settle = fn(_s : Scope, key : String, _t : String, err : Option[String], _fk : TurnFailKind) -> Unit {
+      settled.push(key + ":" + err.unwrap_or("none"))
+    }
+    let ready1 = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    debug_assert(ready1 == ["s1"], "s1 woken on transient err")
+    debug_assert(settled.length() == 1 && settled[0].starts_with("s1:"), "s1 settled on transient err")
+    debug_assert(bpr_launched(told).length() == 0 && lend_count.load() == 1 && bpr_asks(owner) == 0 && !owner.failover.login_starts.contains("s1"), "no orphan or loop")
+  })
+}
+
+test "borrow dual waiter: warm codex topping error and two login_starts both finish" (w : World) {
+  bdw_run_rig(w, "warm-topping-err", "codex", fn(s, e, db, owner, door, held, told, lend_count, _until) {
+    cxl_serve(owner)
+    cxl_login(owner.data, 60000L, w)
+    bdw_start_turn(w, s, e, db, owner, "s1", "t-ls")
+    debug_assert(retry_failed(w, s, e, db, owner, "s2", bpr_body(2L)).is_ok() && bpr_kept(owner, "s2"), "s2 parked")
+    let loan1 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan1") }
+    loan1.tell_refused("the station is busy")
+    debug_assert(bdw_drain_loan_reply(owner).is_err(), "loan1 err")
+    let settled : Array[String] = []
+    let settle = fn(_s : Scope, key : String, _t : String, _err : Option[String], _fk : TurnFailKind) -> Unit { settled.push(key) }
+    let ready1 = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    debug_assert(ready1 == ["s1"], "s1 kept ready")
+    debug_assert(bpr_launched(told).length() == 1 && bpr_asks(owner) == 1 && owner.failover.login_starts.contains("s1"), "s2 launched, s1 re-asked topping loan2")
+    let loan2 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan2") }
+    loan2.tell_refused("the station is busy")
+    debug_assert(bdw_drain_loan_reply(owner).is_err(), "loan2 err")
+    let _ = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    let sent2 = bpr_launched(told)
+    debug_assert(sent2.length() == 1 && sent2[0].starts_with("s1:codex:"), "s1 launched after loan2: " + sent2.join(","))
+    debug_assert(lend_count.load() == 2 && bpr_asks(owner) == 0 && !owner.failover.login_starts.contains("s1") && settled.length() == 0, "clean finish")
+  })
+  bdw_run_rig(w, "two-login-starts", "codex", fn(s, e, db, owner, door, held, told, lend_count, until) {
+    bdw_start_turn(w, s, e, db, owner, "s1", "t-ls-1")
+    bdw_start_turn(w, s, e, db, owner, "s2", "t-ls-2")
+    debug_assert(owner.failover.login_starts.contains("s1") && owner.failover.login_starts.contains("s2") && bpr_asks(owner) == 1, "both share loan1")
+    let loan1 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan1") }
+    bdw_answer_codex(w, owner, loan1, until, CODEX_LENT_RENEW_MS + 3600000L)
+    debug_assert(bdw_drain_loan_reply(owner).is_ok(), "loan1 ok")
+    let settled : Array[String] = []
+    let settle = fn(_s : Scope, key : String, _t : String, _err : Option[String], _fk : TurnFailKind) -> Unit { settled.push(key) }
+    let ready1 = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    debug_assert(ready1.length() == 2, "both snapshotted")
+    debug_assert(bpr_launched(told).length() == 1 && bpr_asks(owner) == 1 && owner.failover.login_starts.length() == 1, "one launched, other asked loan2")
+    let loan2 = match held.recv_timeout(10000L) { Ok(Some(r)) => r; _ => panic("loan2") }
+    bdw_answer_codex(w, owner, loan2, until, CODEX_LENT_RENEW_MS + 7200000L)
+    debug_assert(bdw_drain_loan_reply(owner).is_ok(), "loan2 ok")
+    let _ = bdw_drain_and_resume(w, s, e, db, owner, door, settle)
+    debug_assert(bpr_launched(told).length() == 1 && lend_count.load() == 2 && bpr_asks(owner) == 0 && owner.failover.login_starts.length() == 0 && settled.length() == 0, "both launched cleanly")
+  })
+}
