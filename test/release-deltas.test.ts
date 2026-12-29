@@ -1048,6 +1048,148 @@ describe("release-deltas", { concurrency: 2 }, () => {
     assert.match(mergeDeltas(w.rel).warnings.join(" "), /invalid earlier/);
     assert.deepEqual(json(w.rel, feed).earlier, f.earlier);
   });
+
+  test("--no-deltas + --platform copies immutable stable archives, emits zero deltas, preserves earlier, and clears preset deltas on merge", async (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), "release-deltas-nodeltas-"));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const pub = join(tmp, "pub"), rel = join(tmp, "rel"), into = join(tmp, "into");
+    const stableNames = { linux: "stillfail-station-linux-x64.tar.gz", win: "stillfail-station-win32-x64.zip" };
+    const prev = station(pub, 100, stableNames);
+    const { words: _pw, ...prevFeed } = prev;
+    put(pub, "station.json", prevFeed);
+    const now = station(rel, 101, stableNames);
+    const { words: nowWords, ...nowFeed } = now;
+    put(rel, "station.json", nowFeed);
+
+    // Pre-seed a corrupted archive at the same immutable path in a reused --into directory:
+    // --no-deltas must overwrite it byte-for-byte with the verified local package.
+    const linuxArchive = `station/archive/stable/101-${nowWords.builds["linux-x64"].sha256}-linux-x64.tar.gz`;
+    const winArchive = `station/archive/stable/101-${nowWords.builds["win32-x64"].sha256}-win32-x64.zip`;
+    put(into, linuxArchive, Buffer.from("corrupted-stale-archive"));
+
+    const cli = await cliAsync(rel, pub, "--into", into, "--platform", "linux-x64,win32-x64", "--no-deltas");
+    assert.match(cli.out, /station linux-x64 101: skipped deltas \(--no-deltas\); package/);
+    assert.match(cli.out, /station win32-x64 101: skipped deltas \(--no-deltas\); package/);
+
+    const produced = Object.keys(snapshot(into)).sort();
+    assert.ok(!produced.some((f) => f.endsWith(".delta")), `expected zero .delta files, got ${produced.join(", ")}`);
+    assert.ok(readFileSync(join(into, linuxArchive)).equals(readFileSync(join(rel, stableNames.linux))));
+    assert.ok(readFileSync(join(into, winArchive)).equals(readFileSync(join(rel, stableNames.win))));
+
+    const expectedEarlier = [{ version: prevFeed.version, release: prevFeed.release, signature: prevFeed.signature, key: prevFeed.key }];
+    for (const platform of ["linux-x64", "win32-x64"]) {
+      assert.deepEqual(json(into, `station.deltas.${platform}.json`), { earlier: expectedEarlier, platform, deltas: [] });
+    }
+
+    // Merge into a station.json pre-populated with stale deltas: output must omit `deltas` and preserve `earlier`.
+    const mergeDir = join(tmp, "merge");
+    cpSync(into, mergeDir, { recursive: true });
+    put(mergeDir, "station.json", {
+      ...nowFeed,
+      deltas: {
+        "linux-x64": [{ from: 100, file: "station/archive/stable/101-stale-linux-x64.from-100-0000000000000000.delta", sha256: "a".repeat(64), size: 123, base: "b".repeat(64) }],
+        "win32-x64": [{ from: 100, file: "station/archive/stable/101-stale-win32-x64.from-100-0000000000000000.delta", sha256: "c".repeat(64), size: 456, base: "d".repeat(64) }],
+      },
+    });
+    const mergedRes = mergeDeltas(mergeDir);
+    assert.deepEqual(mergedRes.warnings, []);
+    const merged = json(mergeDir, "station.json");
+    assert.equal("deltas" in merged, false, "merged station.json must omit deltas key");
+    assert.deepEqual(merged.earlier, expectedEarlier);
+  });
+
+  test("--no-deltas still emits empty fragment and clears preset deltas when earlier is empty", async (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), "release-deltas-nodeltas-empty-earlier-"));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const pub = join(tmp, "pub"), rel = join(tmp, "rel"), into = join(tmp, "into");
+    mkdirSync(pub, { recursive: true });
+    const stableNames = { linux: "stillfail-station-linux-x64.tar.gz", win: "stillfail-station-win32-x64.zip" };
+    const { words: _w, ...nowFeed } = station(rel, 101, stableNames);
+    put(rel, "station.json", nowFeed);
+
+    await run(rel, pub, false, { platforms: ["linux-x64"], noDeltas: true, into });
+    assert.deepEqual(json(into, "station.deltas.linux-x64.json"), { earlier: [], platform: "linux-x64", deltas: [] });
+
+    put(into, "station.json", {
+      ...nowFeed,
+      deltas: {
+        "linux-x64": [{ from: 100, file: "station/archive/stable/101-stale-linux-x64.from-100-0000000000000000.delta", sha256: "a".repeat(64), size: 123, base: "b".repeat(64) }],
+      },
+    });
+    assert.deepEqual(mergeDeltas(into).warnings, []);
+    const merged = json(into, "station.json");
+    assert.equal("deltas" in merged, false, "merged station.json must omit deltas key even when earlier is empty");
+    assert.equal("earlier" in merged, false);
+  });
+
+  test("--no-deltas fails closed and omits fragment when a platform package is missing or fails sha256 verification", async (t) => {
+    const tmp = mkdtempSync(join(tmpdir(), "release-deltas-nodeltas-failclosed-"));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    const pub = join(tmp, "pub"), relMissing = join(tmp, "rel-missing"), relBadSha = join(tmp, "rel-badsha");
+    const stableNames = { linux: "stillfail-station-linux-x64.tar.gz", win: "stillfail-station-win32-x64.zip" };
+    const { words: _pw, ...prevFeed } = station(pub, 100, stableNames);
+    put(pub, "station.json", prevFeed);
+
+    // Case 1: win32-x64 package missing locally even when remote pub has an identical file at the same path
+    const { words: _w1, ...feed1 } = station(relMissing, 101, stableNames);
+    put(relMissing, "station.json", feed1);
+    const winBytes = readFileSync(join(relMissing, stableNames.win));
+    put(pub, stableNames.win, winBytes);
+    rmSync(join(relMissing, stableNames.win));
+    const intoMissing = join(tmp, "into-missing");
+    // Pre-populate stale fragment in reused output dir: must be removed on failure
+    put(intoMissing, "station.deltas.win32-x64.json", { earlier: [], platform: "win32-x64", deltas: [] });
+    const r1 = await runResult(relMissing, pub, false, { platforms: ["linux-x64", "win32-x64"], noDeltas: true, into: intoMissing });
+    assert.match(r1.err, /station win32-x64: no deltas:.*is missing locally/);
+    assert.equal(r1.failed, 1);
+    assert.equal(existsSync(join(intoMissing, "station.deltas.linux-x64.json")), true);
+    assert.equal(existsSync(join(intoMissing, "station.deltas.win32-x64.json")), false, "missing platform must not emit fragment and must clean stale one");
+
+    // CLI must exit 1 under --no-deltas when a platform fails
+    const cliFail = await node(relMissing, "--releases", pub, "--into", join(tmp, "into-cli-fail"), "--platform", "win32-x64", "--no-deltas");
+    assert.equal(cliFail.status, 1, "CLI --no-deltas must exit 1 on platform failure");
+
+    // Case 2: linux-x64 package sha256 mismatch with identical byte length (flip 1 byte)
+    const { words: _w2, ...feed2 } = station(relBadSha, 101, stableNames);
+    put(relBadSha, "station.json", feed2);
+    const flipped = Buffer.from(readFileSync(join(relBadSha, stableNames.linux)));
+    flipped[flipped.length - 1] = (flipped[flipped.length - 1]! ^ 0xff) & 0xff;
+    writeFileSync(join(relBadSha, stableNames.linux), flipped);
+    const intoBadSha = join(tmp, "into-badsha");
+    const r2 = await runResult(relBadSha, pub, false, { platforms: ["linux-x64", "win32-x64"], noDeltas: true, into: intoBadSha });
+    assert.match(r2.err, /station linux-x64: no deltas:.*not the one its feed names/);
+    assert.equal(r2.failed, 1);
+    assert.equal(existsSync(join(intoBadSha, "station.deltas.linux-x64.json")), false, "sha256-mismatched platform must not emit fragment");
+    assert.equal(existsSync(join(intoBadSha, "station.deltas.win32-x64.json")), true);
+
+    // Case 3: default mode (!noDeltas) regression guard: when a platform fails but earlier is non-empty,
+    // it still emits { earlier, platform, deltas: [] } as before
+    const intoDefault = join(tmp, "into-default");
+    await runResult(relBadSha, pub, false, { platforms: ["linux-x64"], into: intoDefault });
+    assert.deepEqual(json(intoDefault, "station.deltas.linux-x64.json"), {
+      earlier: [{ version: prevFeed.version, release: prevFeed.release, signature: prevFeed.signature, key: prevFeed.key }],
+      platform: "linux-x64",
+      deltas: [],
+    });
+
+    // Case 4: --no-deltas fails closed (exit 1 + stale fragment removed) when published station.json is bad JSON
+    const badPub = join(tmp, "bad-pub");
+    put(badPub, "station.json", "{not-valid-json");
+    const intoBadPub = join(tmp, "into-bad-pub");
+    put(intoBadPub, "station.deltas.linux-x64.json", { earlier: [], platform: "linux-x64", deltas: [] });
+    const cliBadPub = await node(relBadSha, "--releases", badPub, "--into", intoBadPub, "--platform", "linux-x64", "--no-deltas");
+    assert.equal(cliBadPub.status, 1, "CLI --no-deltas must exit 1 when published station.json is invalid JSON");
+    assert.equal(existsSync(join(intoBadPub, "station.deltas.linux-x64.json")), false, "stale fragment must be deleted on feed error");
+
+    // Case 5: --no-deltas fails closed (exit 1 + stale fragment removed) when local release dir has no station feed
+    const emptyRel = join(tmp, "empty-rel");
+    mkdirSync(emptyRel, { recursive: true });
+    const intoEmptyRel = join(tmp, "into-empty-rel");
+    put(intoEmptyRel, "station.deltas.linux-x64.json", { earlier: [], platform: "linux-x64", deltas: [] });
+    const cliNoFeed = await node(emptyRel, "--releases", pub, "--into", intoEmptyRel, "--platform", "linux-x64", "--no-deltas");
+    assert.equal(cliNoFeed.status, 1, "CLI --no-deltas must exit 1 when no station feed is present");
+    assert.equal(existsSync(join(intoEmptyRel, "station.deltas.linux-x64.json")), false, "stale fragment must be deleted when no station feed is found");
+  });
 });
 
 // This test changes the environment inherited by every child process.
