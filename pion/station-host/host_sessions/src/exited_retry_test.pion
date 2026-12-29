@@ -1,0 +1,906 @@
+// Tests for `launch-socket:` stderr capture, `classify_exited_cause`, tiered `TurnFailKind::Exited` retries,
+// restart count restoration, `GO_ON_AFTER_NETWORK` continuation, and structured exit notices.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sessions_actors"
+import "sql_db"
+import "station_drivers"
+import "station_store"
+import "station_sys"
+
+fn er_notice_key(db : sql_db::Db, turn : String) -> String {
+  let r = ma_row(db, "SELECT e.notice FROM turns t JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n WHERE t.id='" + turn + "'")
+  match base_codec::json_parse(text_column(r, "notice")) {
+    Ok(v) => field(v, "key")
+    Err(e) => panic("invalid notice json: " + e)
+  }
+}
+
+test "launch_socket_err_line extracts and sanitizes first launch-socket line" {
+  let raw = "noise before\nlaunch-socket: control socket disconnected\x07\x1b\nlaunch-socket: second\n".to_bytes()
+  debug_assert(launch_socket_err_line(raw) == "launch-socket: control socket disconnected", "extract first sanitized line")
+
+  let mut long_line = "launch-socket: "
+  for _ in 0..<240 { long_line = long_line + "x" }
+  let capped = launch_socket_err_line(long_line.to_bytes())
+  debug_assert(capped.length() == 200, "capped at 200 chars, got " + capped.length().to_string())
+
+  debug_assert(launch_socket_err_line("plain stderr without marker\n".to_bytes()) == "", "no marker returns empty")
+  debug_assert(append_launch_socket_err("code 127", "launch-socket: control socket disconnected") == "code 127; launch-socket: control socket disconnected", "appends with semicolon")
+  debug_assert(append_launch_socket_err("code 126", "launch-socket: connect failed") == "code 126; launch-socket: connect failed", "appends on 126")
+  debug_assert(append_launch_socket_err("code 137", "launch-socket: early warning") == "code 137", "must not mask 137")
+  debug_assert(append_launch_socket_err("code 1", "launch-socket: early warning") == "code 1", "must not mask generic exit")
+  debug_assert(append_launch_socket_err("", "launch-socket: connect failed") == "launch-socket: connect failed", "empty detail omits semicolon")
+  debug_assert(append_launch_socket_err("code 127; launch-socket: already here", "launch-socket: second") == "code 127; launch-socket: already here", "does not duplicate")
+}
+
+test "stream_turn_with attaches first launch-socket stderr line on Exited" (w : World) {
+  station_sys::set_world(w)
+  let seq = [0]
+  let fk = [TurnFailKind::Other]
+  let res = stream_turn_with(
+    None,
+    "",
+    warm_input("s-ls"),
+    ActiveCredential::{ token: None, known: false },
+    "",
+    fn(_ : String) -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[AgentOutput, String] {
+      seq[0] = seq[0] + 1
+      if seq[0] == 1 { Ok(AgentOutput::ErrorStream("launch-socket: control socket disconnected\n".to_bytes())) }
+      else { Ok(AgentOutput::Exited("code 127")) }
+    },
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    fn(_ : Int64) -> Unit { () },
+    fail_kind=fk,
+  )
+  let msg = match res { Err(m) => m; Ok(_) => panic("expected exit error") }
+  debug_assert(fk[0] is TurnFailKind::Exited, "sets Exited kind")
+  debug_assert(msg == "claude exited (code 127; launch-socket: control socket disconnected) during the turn", "got: " + msg)
+}
+
+test "classify_exited_cause maps exact exit causes with token boundaries" {
+  debug_assert(classify_exited_cause("claude exited (code 127; launch-socket: control socket disconnected) during the turn") is ExitedCause::CageDisconnected, "cage disconnect")
+  debug_assert(classify_exited_cause("code 126") is ExitedCause::LaunchFailed, "126 launch failed")
+  debug_assert(classify_exited_cause("launch-socket: connect /tmp/cage.sock failed: Connection refused") is ExitedCause::LaunchFailed, "launch-socket connect failure")
+  debug_assert(classify_exited_cause("launch_socket unavailable (/tmp/cage.sock): not a Unix domain socket") is ExitedCause::LaunchFailed, "launch_socket unavailable -> LaunchFailed")
+  debug_assert(is_launch_socket_unavailable_error("launch_socket unavailable (/tmp/cage.sock): not a Unix domain socket"), "matches unavailable prefix")
+  debug_assert(!is_launch_socket_unavailable_error("launch_socket refused: bad path"), "rejects refused")
+  debug_assert(!is_launch_socket_unavailable_error("launch_socket unavailable: cannot resolve station executable"), "rejects unresolvable executable")
+  for s in ["code 137", "signal KILL", "signal SIGKILL", "signal 9", "code 143", "signal TERM", "signal SIGTERM", "signal 15"] {
+    debug_assert(classify_exited_cause("claude exited (" + s + ") during the turn") is ExitedCause::Killed, s + " -> Killed")
+  }
+  for s in ["code 139", "code 135", "signal SEGV", "signal SIGSEGV", "signal BUS", "signal SIGBUS"] {
+    debug_assert(classify_exited_cause("claude exited (" + s + ") during the turn") is ExitedCause::Other, s + " -> Other (not mislabeled Killed)")
+    debug_assert(is_fatal_crash("claude exited (" + s + ") during the turn"), s + " -> fatal crash")
+  }
+  for s in ["code 1", "code 127", "code 1370", "signal 99", "code 1260", ""] {
+    debug_assert(classify_exited_cause(s) is ExitedCause::Other, s + " -> Other")
+    debug_assert(!is_fatal_crash(s), s + " -> not fatal crash")
+  }
+  debug_assert(exited_notice_key("code 137") == "station.notice.exitedKilled", "notice killed")
+  debug_assert(exited_notice_key("code 137", exhausted=true) == "station.notice.exitedKilled", "notice killed ignores exhausted")
+  debug_assert(exited_notice_key("launch-socket: control socket disconnected") == "station.notice.exitedCage", "notice cage")
+  debug_assert(exited_notice_key("launch-socket: control socket disconnected", exhausted=true) == "station.notice.exitedCageExhausted", "notice cage exhausted")
+  debug_assert(exited_notice_key("code 126") == "station.notice.exitedLaunch", "notice launch")
+  debug_assert(exited_notice_key("code 126", exhausted=true) == "station.notice.exitedLaunchExhausted", "notice launch exhausted")
+  debug_assert(exited_notice_key("launch_socket unavailable (/tmp/cage.sock): not a Unix domain socket") == "station.notice.exitedLaunch", "notice unavailable")
+  debug_assert(exited_notice_key("launch_socket unavailable (/tmp/cage.sock): not a Unix domain socket", exhausted=true) == "station.notice.exitedLaunchExhausted", "notice unavailable exhausted")
+  debug_assert(exited_notice_key("code 1") == "station.notice.exited", "notice other")
+  debug_assert(exited_notice_key("code 1", exhausted=true) == "station.notice.exitedExhausted", "notice other exhausted")
+  let (_, n_unavail) = failed_turn_notice_payload("launch_socket unavailable (/tmp/cage.sock): not a Unix domain socket", kind=TurnFailKind::Other)
+  debug_assert(match n_unavail.notice { Some(j) => field(match base_codec::json_parse(j) { Ok(v) => v; Err(_) => base_codec::json_null() }, "key") == "station.notice.exitedLaunch"; None => false }, "TurnFailKind::Other unavailable -> exitedLaunch")
+  let (_, n_unavail_ex) = failed_turn_notice_payload("launch_socket unavailable (/tmp/cage.sock): not a Unix domain socket", kind=TurnFailKind::Other, exited_exhausted=true)
+  debug_assert(match n_unavail_ex.notice { Some(j) => field(match base_codec::json_parse(j) { Ok(v) => v; Err(_) => base_codec::json_null() }, "key") == "station.notice.exitedLaunchExhausted"; None => false }, "TurnFailKind::Other unavailable exhausted -> exitedLaunchExhausted")
+}
+
+test "exited retry: tiered retries, ExitedRetries persistence across restart, no retry on Killed/mid-turn" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("exited-retry-tiered")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+
+  // 1) CageDisconnected with zero output retries up to EXITED_RETRY_MOST then emits exitedCage
+  fo_seed_session(db, "s-cage", "claude", "cc1", 0, "NULL", "opus")
+  let cage_err = "claude exited (code 127; launch-socket: control socket disconnected) during the turn"
+  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+    let tid = "t-cage-" + i.to_string()
+    r2_seed_turn(db, "s-cage", tid, "cc1", "message", now + i.to_int64() * 100_000L)
+    owner.active.set("s-cage", Running::{ ..r2_make_run("cc1", tid, ["cc1"]), opening: true })
+    let retried = actor_handle_ended_with(Some(w), None, engine, db, owner, "s-cage", tid, Some(cage_err), dir, now + i.to_int64() * 100_000L + 10L, mono + i.to_int64() * 100_000L + 10L, fail_kind=TurnFailKind::Exited)
+    debug_assert(retried, "cage retry " + i.to_string())
+    debug_assert(owner.retries.count_of(RetryCountKind::ExitedRetries, "s-cage") == i + 1, "cage count incremented")
+    let row = ma_row(db, "SELECT outcome,declared,detail FROM turns WHERE id='" + tid + "'")
+    debug_assert(is_retrying_wait(row) && is_exited_retry_wait(row), "exited_retry wait persisted")
+    debug_assert(er_notice_key(db, tid) == "station.notice.exitedRetrying", "exitedRetrying notice")
+  }
+  // Restart restores ExitedRetries from DB so retry budget is not reset.
+  let restarted = wt_test_owner(dir)
+  restarted.waiting.set("s-cage", WaitingTimer::{ due_mono_ms: mono + 500_000L, seconds: 60L })
+  net_waits_taken(db, restarted, ["s-cage"])
+  debug_assert(restarted.retries.count_of(RetryCountKind::ExitedRetries, "s-cage") == sessions_actors::EXITED_RETRY_MOST, "restored exited_retries count")
+  debug_assert(net_try_of(restarted, "s-cage").is_some(), "exited_waits_taken registers net_wait after restart")
+  r2_seed_turn(db, "s-cage", "t-cage-final", "cc1", "message", now + 300_000L)
+  restarted.active.set("s-cage", Running::{ ..r2_make_run("cc1", "t-cage-final", ["cc1"]), opening: true })
+  let final_retried = actor_handle_ended_with(Some(w), None, engine, db, restarted, "s-cage", "t-cage-final", Some(cage_err), dir, now + 300_010L, mono + 300_010L, fail_kind=TurnFailKind::Exited)
+  debug_assert(!final_retried, "cage stops after EXITED_RETRY_MOST")
+  debug_assert(restarted.retries.count_of(RetryCountKind::ExitedRetries, "s-cage") == 0, "count cleared after exhaustion")
+  debug_assert(er_notice_key(db, "t-cage-final") == "station.notice.exitedCageExhausted", "final notice is exitedCageExhausted")
+
+  // 2) CageDisconnected after producing output uses exited_resume_wait (no keep_start, so GO_ON_AFTER_NETWORK resumes)
+  fo_seed_session(db, "s-cage-mid", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-cage-mid", "t-cm", "cc1", "message", now)
+  owner.active.set("s-cage-mid", Running::{ ..r2_make_run("cc1", "t-cm", ["cc1"]), opening: true, prompt: "orig prompt" })
+  ledger_note_tool_call(owner, "s-cage-mid", "t-cm")
+  let mid_retried = actor_handle_ended_with(Some(w), None, engine, db, owner, "s-cage-mid", "t-cm", Some(cage_err), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited)
+  debug_assert(mid_retried, "cage mid-turn retries")
+  debug_assert(take_kept_start(owner, "s-cage-mid", "t-cm") is None, "mid-turn cage retry must not resend original prompt")
+  debug_assert(er_notice_key(db, "t-cm") == "station.notice.exitedRetrying", "mid-turn cage retrying notice")
+
+  // 3) LaunchFailed (code 126) retries without output, stops after output
+  fo_seed_session(db, "s-launch", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-launch", "t-l1", "cc1", "message", now)
+  owner.active.set("s-launch", Running::{ ..r2_make_run("cc1", "t-l1", ["cc1"]), opening: true })
+  debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-launch", "t-l1", Some("claude exited (code 126) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "126 retries before output")
+
+  fo_seed_session(db, "s-launch-out", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-launch-out", "t-lo", "cc1", "message", now)
+  owner.active.set("s-launch-out", Running::{ ..r2_make_run("cc1", "t-lo", ["cc1"]), opening: false })
+  ledger_note_tool_call(owner, "s-launch-out", "t-lo")
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-launch-out", "t-lo", Some("claude exited (code 126) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "126 does not retry after output")
+  debug_assert(er_notice_key(db, "t-lo") == "station.notice.exitedLaunch", "126 notice is exitedLaunch")
+
+  // 4) Other: opening + zero output retries; non-opening stops with station.notice.exited
+  fo_seed_session(db, "s-other-open", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-other-open", "t-oo", "cc1", "message", now)
+  owner.active.set("s-other-open", Running::{ ..r2_make_run("cc1", "t-oo", ["cc1"]), opening: true })
+  debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-other-open", "t-oo", Some("claude exited (code 1) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "other opening zero-output retries")
+
+  fo_seed_session(db, "s-other-mid", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-other-mid", "t-om", "cc1", "message", now)
+  owner.active.set("s-other-mid", Running::{ ..r2_make_run("cc1", "t-om", ["cc1"]), opening: false })
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-other-mid", "t-om", Some("claude exited (code 1) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "other non-opening does not retry")
+  debug_assert(er_notice_key(db, "t-om") == "station.notice.exited", "other notice is exited")
+
+  // 5) Killed (137/143/SIGKILL/SIGTERM) and fatal crashes (139/135/SEGV/BUS) never retry even when opening with zero output
+  fo_seed_session(db, "s-killed", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-killed", "t-k", "cc1", "message", now)
+  owner.active.set("s-killed", Running::{ ..r2_make_run("cc1", "t-k", ["cc1"]), opening: true })
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-killed", "t-k", Some("claude exited (code 137) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "killed never retries")
+  debug_assert(er_notice_key(db, "t-k") == "station.notice.exitedKilled", "killed notice is exitedKilled")
+
+  fo_seed_session(db, "s-segv", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-segv", "t-segv", "cc1", "message", now)
+  owner.active.set("s-segv", Running::{ ..r2_make_run("cc1", "t-segv", ["cc1"]), opening: true })
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-segv", "t-segv", Some("claude exited (code 139) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "segv never retries")
+  debug_assert(er_notice_key(db, "t-segv") == "station.notice.exited", "segv notice is exited, not exitedKilled")
+
+  // 5b) Real Claude launch failure with written_id_for + opening:false retries EXITED_RETRY_MOST times and marks WORDS_UNREAD
+  fo_seed_session(db, "s-cc-126", "claude", "cc1", 0, "NULL", "opus")
+  let p_mark = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000.001", deferred_marks: [] }
+  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+    let tid = "t-cc126-" + i.to_string()
+    r2_seed_turn(db, "s-cc-126", tid, "cc1", "message", now + i.to_int64() * 100_000L)
+    let _ = written_id_for(db, "s-cc-126", tid, p_mark, now + i.to_int64() * 100_000L)
+    owner.active.set("s-cc-126", Running::{ ..r2_make_run("cc1", tid, ["cc1"]), opening: false, pending: None })
+    debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-cc-126", tid, Some("claude exited (code 126) during the turn"), dir, now + i.to_int64() * 100_000L + 10L, mono + i.to_int64() * 100_000L + 10L, fail_kind=TurnFailKind::Exited), "126 retries with written_id + opening:false #" + i.to_string())
+    let row = ma_row(db, "SELECT detail FROM turns WHERE id='" + tid + "'")
+    debug_assert(text_column(row, "detail").ends_with(WORDS_UNREAD), "non-opening exited_start_again appends WORDS_UNREAD")
+  }
+  r2_seed_turn(db, "s-cc-126", "t-cc126-final", "cc1", "message", now + 300_000L)
+  let _ = written_id_for(db, "s-cc-126", "t-cc126-final", p_mark, now + 300_000L)
+  owner.active.set("s-cc-126", Running::{ ..r2_make_run("cc1", "t-cc126-final", ["cc1"]), opening: false, pending: None })
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-cc-126", "t-cc126-final", Some("claude exited (code 126) during the turn"), dir, now + 300_010L, mono + 300_010L, fail_kind=TurnFailKind::Exited), "126 stops after EXITED_RETRY_MOST")
+  debug_assert(er_notice_key(db, "t-cc126-final") == "station.notice.exitedLaunchExhausted", "126 exhausted notice is exitedLaunchExhausted")
+
+  // 5c) Concurrent exited retries register net_wait="" so net_apart staggers wakeups by >= NET_WAKE_APART_MS
+  fo_seed_session(db, "s-stagger-a", "claude", "cc1", 0, "NULL", "opus")
+  fo_seed_session(db, "s-stagger-b", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-stagger-a", "t-sa", "cc1", "message", now)
+  r2_seed_turn(db, "s-stagger-b", "t-sb", "cc1", "message", now)
+  owner.active.set("s-stagger-a", Running::{ ..r2_make_run("cc1", "t-sa", ["cc1"]), opening: true })
+  owner.active.set("s-stagger-b", Running::{ ..r2_make_run("cc1", "t-sb", ["cc1"]), opening: true })
+  debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-stagger-a", "t-sa", Some(cage_err), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "stagger a")
+  debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-stagger-b", "t-sb", Some(cage_err), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "stagger b")
+  let due_a = match net_try_of(owner, "s-stagger-a") { Some(t) => t; None => panic("stagger a net_wait missing") }
+  let due_b = match net_try_of(owner, "s-stagger-b") { Some(t) => t; None => panic("stagger b net_wait missing") }
+  debug_assert(due_b - due_a >= NET_WAKE_APART_MS || due_a - due_b >= NET_WAKE_APART_MS, "exited retries staggered apart")
+
+  // 6) ExitedRetries survives an Exited turn end in net_turn_ended, clears on completion
+  owner.retries.set_count(RetryCountKind::ExitedRetries, "s-keep", 1)
+  net_turn_ended(Some(w), db, owner, "s-keep", "claude", Some("claude exited (code 126) during the turn"), TurnFailKind::Exited, now, mono)
+  debug_assert(owner.retries.count_of(RetryCountKind::ExitedRetries, "s-keep") == 1, "exited does not clear ExitedRetries")
+  net_turn_ended(Some(w), db, owner, "s-keep", "claude", None, TurnFailKind::Other, now + 10L, mono + 10L)
+  debug_assert(owner.retries.count_of(RetryCountKind::ExitedRetries, "s-keep") == 0, "completion clears ExitedRetries")
+
+  engine.close()
+  db.close()
+}
+
+fn er_seed_entry_and_delivery(db : sql_db::Db, key : String, thread : Int64, n : Int, ts : String, text : String, at : Int64, delivered_at : Option[Int64]) -> InputMark {
+  debug_assert(db.run(
+    "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',?3)",
+    [sql_db::int64_to_json(thread), base_codec::json_str(key), sql_db::int64_to_json(at)],
+  ).is_ok(), "seed thread_sessions " + key)
+  let d_val = match delivered_at { Some(d) => sql_db::int64_to_json(d); None => base_codec::json_null() }
+  debug_assert(db.run(
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(?1,?2,?3,'message','person','lin@example.com',?4,?5)",
+    [sql_db::int64_to_json(thread), base_codec::json_int(n), base_codec::json_str(ts), base_codec::json_str(text), sql_db::int64_to_json(at)],
+  ).is_ok(), "seed entry " + ts)
+  debug_assert(db.run(
+    "INSERT INTO deliveries(session,thread,n,delivered_at) VALUES(?1,?2,?3,?4)",
+    [base_codec::json_str(key), sql_db::int64_to_json(thread), base_codec::json_int(n), d_val],
+  ).is_ok(), "seed delivery " + ts)
+  InputMark::{ letter: false, thread: sql_db::int64_to_json(thread), n: base_codec::json_int(n) }
+}
+
+test "exited retry: !run.opening requeues unread A, pairs A+B, delivers A once on timer, restores notices, and keeps declared state" (w : World) {
+  station_sys::set_world(w)
+  let err_cases = [
+    ("126", "claude exited (code 126) during the turn"),
+    ("cage", "claude exited (code 127; launch-socket: control socket disconnected) during the turn"),
+  ]
+  for pair in err_cases {
+    let (tag, err_msg) = pair
+    let (dir, db, owner, engine) = nr_setup("exited-rq-" + tag)
+    let now : Int64 = 1_800_000_000_000L
+    let mono : Int64 = 50_000L
+
+    // Case 1: User sends A -> auto-retry -> user sends B while waiting -> batch carries BOTH A and B
+    let k_ab = "s-ab-" + tag
+    fo_seed_session(db, k_ab, "claude", "cc1", 0, "NULL", "opus")
+    let thr_ab = int_column(ma_row(db, "SELECT id FROM threads WHERE home='" + k_ab + "' LIMIT 1"), "id")
+    r2_seed_turn(db, k_ab, "t-ab", "cc1", "message", now)
+    let m_a = er_seed_entry_and_delivery(db, k_ab, thr_ab, 1, "1800000000.001", "msg A", now, Some(now + 5L))
+    let p_a = PendingInput::{ deliveries: [m_a], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1800000000.001", deferred_marks: [] }
+    ledger_record_commit(owner, k_ab, "t-ab", CommittedInputBatch::{ pending: p_a, at: now + 5L, notices: [], bound_runs: [], cmft_frames: [], had_read_back: false, initial: true })
+    owner.active.set(k_ab, Running::{ ..r2_make_run("cc1", "t-ab", ["cc1"]), opening: false, pending: None })
+    debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, k_ab, "t-ab", Some(err_msg), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), tag + " ab triggers retry")
+    let t_ab_row = ma_row(db, "SELECT detail FROM turns WHERE id='t-ab'")
+    debug_assert(!text_column(t_ab_row, "detail").ends_with(WORDS_UNREAD), tag + " requeued cleanly without WORDS_UNREAD")
+    debug_assert(db.first("SELECT 1 FROM deliveries WHERE session=?1 AND n=1 AND delivered_at IS NULL", [base_codec::json_str(k_ab)]) is Ok(Some(_)), tag + " A requeued")
+    debug_assert(owner.failed_input.contains(k_ab), tag + " A held until retry or B")
+    // User sends B while waiting (after the station notice at n=2)
+    let _ = er_seed_entry_and_delivery(db, k_ab, thr_ab, 3, "1800000000.002", "msg B", now + 20L, None)
+    let batches_ab = match pending_batches(db, owner.notices, data=dir) { Ok(bs) => bs; Err(e) => panic(e.message) }
+    let mut found_ab = false
+    for b in batches_ab {
+      if text_column(b.session, "key") == k_ab {
+        found_ab = true
+        debug_assert(b.deliveries.length() == 2, tag + " batch carries both A and B, got " + b.deliveries.length().to_string())
+      }
+    }
+    debug_assert(found_ab, tag + " found A+B batch")
+
+    // Case 2: No B sent -> retry timer due -> clears failed_input and delivers A exactly once
+    let k_one = "s-one-" + tag
+    fo_seed_session(db, k_one, "claude", "cc1", 0, "NULL", "opus")
+    let thr_one = int_column(ma_row(db, "SELECT id FROM threads WHERE home='" + k_one + "' LIMIT 1"), "id")
+    r2_seed_turn(db, k_one, "t-one", "cc1", "message", now)
+    let m_one = er_seed_entry_and_delivery(db, k_one, thr_one, 1, "1800000000.010", "only A", now, Some(now + 5L))
+    let p_one = PendingInput::{ deliveries: [m_one], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1800000000.010", deferred_marks: [] }
+    ledger_record_commit(owner, k_one, "t-one", CommittedInputBatch::{ pending: p_one, at: now + 5L, notices: [], bound_runs: [], cmft_frames: [], had_read_back: false, initial: true })
+    owner.active.set(k_one, Running::{ ..r2_make_run("cc1", "t-one", ["cc1"]), opening: false, pending: None })
+    debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, k_one, "t-one", Some(err_msg), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), tag + " one triggers retry")
+    let due_one = match owner.waiting.get(k_one) { Some(t) => t.due_mono_ms; None => panic(tag + " waiting timer missing") }
+    let t_one_row = ma_row(db, "SELECT * FROM turns WHERE id='t-one'")
+    debug_assert(model_input(db, owner, k_one) && is_exited_retry_wait(t_one_row), tag + " holds A for retry timer")
+    // Simulate timer due (fire_due_waiting clears failed_input when model_input is true)
+    debug_assert(due_one > mono, tag + " future due_mono_ms")
+    clear_failed_input(owner, k_one)
+    let batches_one = match pending_batches(db, owner.notices, data=dir) { Ok(bs) => bs; Err(e) => panic(e.message) }
+    let mut one_count = 0
+    for b in batches_one {
+      if text_column(b.session, "key") == k_one { one_count = b.deliveries.length() }
+    }
+    debug_assert(one_count == 1, tag + " retry timer delivers A exactly once, got " + one_count.to_string())
+
+    // Case 3: Notice-only batch (background job / child chat ended) is restored and held until retry
+    let k_n = "s-note-" + tag
+    fo_seed_session(db, k_n, "claude", "cc1", 0, "NULL", "opus")
+    r2_seed_turn(db, k_n, "t-note", "cc1", "message", now)
+    let job_note = InboxNotice::{ id: 42L, at: now, text: "background job finished", run: "", owes: None, kept: None }
+    let p_n = PendingInput::{ deliveries: [], notices_upto: 42L, choices: [], widgets: [], moved: false, newest: "notice:42", deferred_marks: [] }
+    ledger_record_commit(owner, k_n, "t-note", CommittedInputBatch::{ pending: p_n, at: now + 5L, notices: [job_note], bound_runs: [], cmft_frames: [], had_read_back: false, initial: true })
+    owner.active.set(k_n, Running::{ ..r2_make_run("cc1", "t-note", ["cc1"]), opening: false, pending: None })
+    debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, k_n, "t-note", Some(err_msg), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), tag + " notice triggers retry")
+    let restored_notes = owner.notices.pending.get(k_n).unwrap_or([])
+    debug_assert(restored_notes.length() == 1 && restored_notes[0].text == "background job finished", tag + " background notice restored")
+    debug_assert(owner.failed_input.contains(k_n), tag + " restored notice held until retry timer")
+    debug_assert(!text_column(ma_row(db, "SELECT detail FROM turns WHERE id='t-note'"), "detail").ends_with(WORDS_UNREAD), tag + " notice requeued without WORDS_UNREAD")
+
+    // Case 4: Already declared terminal state (all_done / need_help / final) must NOT retry even on CageDisconnected
+    for decl in ["all_done", "need_help", "final"] {
+      let k_d = "s-decl-" + tag + "-" + decl
+      fo_seed_session(db, k_d, "claude", "cc1", 0, "NULL", "opus")
+      r2_seed_turn(db, k_d, "t-" + k_d, "cc1", "message", now)
+      debug_assert(db.run("UPDATE turns SET declared=?1 WHERE id=?2", [base_codec::json_str(decl), base_codec::json_str("t-" + k_d)]).is_ok(), "set declared")
+      owner.active.set(k_d, Running::{ ..r2_make_run("cc1", "t-" + k_d, ["cc1"]), opening: false })
+      debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, k_d, "t-" + k_d, Some(err_msg), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), tag + " declared " + decl + " must not retry")
+      debug_assert(text_column(ma_row(db, "SELECT declared FROM turns WHERE id='t-" + k_d + "'"), "declared") == decl, tag + " preserves declared " + decl)
+    }
+
+    engine.close()
+    db.close()
+  }
+
+  // opener_owed recognizes exited_retry prefix identically to exited
+  debug_assert(owed_reader_cut("exited_retry: claude exited (code 127; launch-socket: control socket disconnected) during the turn"), "owed_reader_cut recognizes exited_retry")
+  debug_assert(owed_reader_cut("exited: claude exited (code 127) during the turn"), "owed_reader_cut still recognizes exited")
+}
+
+test "exited retry: LaunchSocketErrCapture buffers across chunks and finish handles missing newline" {
+  let cap = LaunchSocketErrCapture::new()
+  cap.push("noise before\nlaunch-soc".to_bytes())
+  debug_assert(cap.found == "", "partial marker not locked before completion")
+  cap.push("ket: control socket disconnected\nmore".to_bytes())
+  debug_assert(cap.finish() == "launch-socket: control socket disconnected", "cross-chunk line captured")
+
+  let cap_no_nl = LaunchSocketErrCapture::new()
+  cap_no_nl.push("launch-soc".to_bytes())
+  cap_no_nl.push("ket: connect failed".to_bytes())
+  debug_assert(cap_no_nl.finish() == "launch-socket: connect failed", "finish scans trailing line without newline")
+
+  let cap_long = LaunchSocketErrCapture::new()
+  let mut noise = ""
+  for _ in 0..<700 { noise = noise + "a" }
+  cap_long.push((noise + "launch-soc").to_bytes())
+  cap_long.push("ket: dial timeout".to_bytes())
+  debug_assert(cap_long.finish() == "launch-socket: dial timeout", "long prefix still captures split marker")
+
+  cap_long.reset()
+  debug_assert(cap_long.finish() == "", "reset clears found and tail")
+}
+
+test "exited retry: launch_socket unavailable retries twice, keeps KeptStart, then emits exitedLaunchExhausted" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("exited-open-unavail")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let unavail = "launch_socket unavailable (/tmp/cage.sock): not a Unix domain socket"
+  fo_seed_session(db, "s-unavail", "claude", "cc1", 0, "NULL", "opus")
+
+  // Refused error must NOT retry.
+  debug_assert(!exited_open_failed(Some(w), engine, db, owner, "s-unavail", "t-ref", None, "launch_socket refused: bad path", now, mono), "refused does not retry")
+
+  // Unavailable retries EXITED_RETRY_MOST times; kept start updates its turn id.
+  let mut prev_turn = "t-kept-0"
+  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+    let tid = "t-unavail-" + i.to_string()
+    r2_seed_turn(db, "s-unavail", tid, "cc1", "message", now + i.to_int64() * 100_000L)
+    let k_opt = Some(KeptStart::{ turn: prev_turn, kind: "resume", prompt: "kept prompt" })
+    debug_assert(exited_open_failed(Some(w), engine, db, owner, "s-unavail", tid, None, unavail, now + i.to_int64() * 100_000L + 10L, mono + i.to_int64() * 100_000L + 10L, kept=k_opt), "unavailable retry #" + i.to_string())
+    debug_assert(owner.retries.count_of(RetryCountKind::ExitedRetries, "s-unavail") == i + 1, "exited retry count incremented")
+    let took = take_kept_start(owner, "s-unavail", tid)
+    debug_assert(match took { Some(k) => k.turn == tid && k.prompt == "kept prompt"; None => false }, "KeptStart rebound to failed turn " + tid)
+    prev_turn = tid
+  }
+  r2_seed_turn(db, "s-unavail", "t-unavail-final", "cc1", "message", now + 300_000L)
+  debug_assert(!exited_open_failed(Some(w), engine, db, owner, "s-unavail", "t-unavail-final", None, unavail, now + 300_010L, mono + 300_010L), "stops after EXITED_RETRY_MOST")
+  debug_assert(finish_with(Some(w), engine, db, "s-unavail", "t-unavail-final", Some(unavail), now + 300_020L, fail_kind=TurnFailKind::Other, data=dir, owner=Some(owner)).is_ok(), "finish final unavail")
+  debug_assert(er_notice_key(db, "t-unavail-final") == "station.notice.exitedLaunchExhausted", "final unavailable notice is exitedLaunchExhausted")
+
+  engine.close()
+  db.close()
+}
+
+test "exited retry: handle_turn_written zero-output code 1 retries; tool call or steer blocks retry" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("exited-after-written")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+
+  // 1) Initial prompt written (`opening` -> false, `initial_acked` -> true, no steer): code 1 retries and requeues A
+  fo_seed_session(db, "s-aw-ok", "claude", "cc1", 0, "NULL", "opus")
+  let thr_ok = int_column(ma_row(db, "SELECT id FROM threads WHERE home='s-aw-ok' LIMIT 1"), "id")
+  r2_seed_turn(db, "s-aw-ok", "t-aw-ok", "cc1", "message", now)
+  let m_ok = er_seed_entry_and_delivery(db, "s-aw-ok", thr_ok, 1, "1800000000.100", "initial A", now, None)
+  let p_ok = PendingInput::{ deliveries: [m_ok], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1800000000.100", deferred_marks: [] }
+  owner.active.set("s-aw-ok", Running::{ ..r2_make_run("cc1", "t-aw-ok", ["cc1"]), opening: true, pending: Some(p_ok) })
+  debug_assert(handle_turn_written(db, owner, "s-aw-ok", "t-aw-ok", now + 5L).is_ok(), "written ok")
+  debug_assert(!owner.active["s-aw-ok"].opening, "opening cleared by handle_turn_written")
+  debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-aw-ok", "t-aw-ok", Some("claude exited (code 1) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "code 1 retries after initial handle_turn_written")
+  debug_assert(db.first("SELECT 1 FROM deliveries WHERE session='s-aw-ok' AND n=1 AND delivered_at IS NULL", []) is Ok(Some(_)), "initial A requeued")
+
+  // 2) After a tool call: code 1 does NOT retry
+  fo_seed_session(db, "s-aw-tool", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-aw-tool", "t-aw-tool", "cc1", "message", now)
+  owner.active.set("s-aw-tool", Running::{ ..r2_make_run("cc1", "t-aw-tool", ["cc1"]), opening: true, pending: None })
+  debug_assert(handle_turn_written(db, owner, "s-aw-tool", "t-aw-tool", now + 5L).is_ok(), "written tool")
+  ledger_note_tool_call(owner, "s-aw-tool", "t-aw-tool")
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-aw-tool", "t-aw-tool", Some("claude exited (code 1) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "tool call blocks code 1 retry")
+  debug_assert(er_notice_key(db, "t-aw-tool") == "station.notice.exited", "tool call emits non-exhausted exited")
+
+  // 3) After a mid-turn steer commit (`first == false`): code 1 does NOT retry
+  fo_seed_session(db, "s-aw-steer", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-aw-steer", "t-aw-steer", "cc1", "message", now)
+  owner.active.set("s-aw-steer", Running::{ ..r2_make_run("cc1", "t-aw-steer", ["cc1"]), opening: true, pending: None })
+  debug_assert(handle_turn_written(db, owner, "s-aw-steer", "t-aw-steer", now + 5L).is_ok(), "written initial")
+  debug_assert(acknowledge(db, owner, "s-aw-steer", owner.active["s-aw-steer"], now + 6L).is_ok(), "mid-turn steer ack")
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-aw-steer", "t-aw-steer", Some("claude exited (code 1) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "mid-turn steer blocks code 1 retry")
+  debug_assert(er_notice_key(db, "t-aw-steer") == "station.notice.exited", "steer emits non-exhausted exited")
+
+  // 4) Even if ledger says initial_acked && !had_steer, a row in written_steers blocks code 1 retry
+  fo_seed_session(db, "s-aw-ws", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-aw-ws", "t-aw-ws", "cc1", "message", now)
+  owner.active.set("s-aw-ws", Running::{ ..r2_make_run("cc1", "t-aw-ws", ["cc1"]), opening: true, pending: None })
+  debug_assert(handle_turn_written(db, owner, "s-aw-ws", "t-aw-ws", now + 5L).is_ok(), "written initial ws")
+  debug_assert(db.exec(WRITTEN_STEERS_DDL).is_ok(), "create written_steers")
+  debug_assert(db.run("INSERT INTO written_steers(session,turn,kind,thread,n) VALUES('s-aw-ws','t-aw-ws',0,1,1)", []).is_ok(), "insert written_steers row")
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-aw-ws", "t-aw-ws", Some("claude exited (code 1) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "written_steers row blocks code 1 retry")
+  debug_assert(er_notice_key(db, "t-aw-ws") == "station.notice.exited", "written_steers emits non-exhausted exited")
+
+  engine.close()
+  db.close()
+}
+
+test "exited retry: handover JSON and SQLite fallback preserve ExitedRetries count" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("exited-handover")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let cage_err = "claude exited (code 127; launch-socket: control socket disconnected) during the turn"
+  fo_seed_session(db, "s-ho", "claude", "cc1", 0, "NULL", "opus")
+  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+    let tid = "t-ho-" + i.to_string()
+    r2_seed_turn(db, "s-ho", tid, "cc1", "message", now + i.to_int64() * 100_000L)
+    owner.active.set("s-ho", Running::{ ..r2_make_run("cc1", tid, ["cc1"]), opening: true })
+    debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-ho", tid, Some(cage_err), dir, now + i.to_int64() * 100_000L + 10L, mono + i.to_int64() * 100_000L + 10L, fail_kind=TurnFailKind::Exited), "ho retry #" + i.to_string())
+  }
+  let snap = retry_handover_snapshot(owner)
+  debug_assert(snap.exited_retries.get("s-ho") == Some(sessions_actors::EXITED_RETRY_MOST), "handover_snapshot includes exited_retries=2")
+  let snaps = left_running(db, dir, now + 200_000L, [], Map::new(), now_mono=mono + 200_000L, waiting=Some(owner.waiting), exited_retries=snap.exited_retries)
+  let ef = handed_exited_failures(snaps)
+  debug_assert(ef.get("s-ho") == Some(sessions_actors::EXITED_RETRY_MOST), "left_running emits exitedFailures=2")
+  let (_, nw, _) = handed_silent_state(snaps)
+  let ho_owner = wt_test_owner(dir)
+  let handed = ClaimedHandover::{ ..ClaimedHandover::none(dir), has_snapshot: true, exited_failures: ef, net_waiting: nw }
+  restore_silent_retry_state(ho_owner, handed)
+  debug_assert(ho_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-ho") == sessions_actors::EXITED_RETRY_MOST, "restore_silent_retry_state restores ExitedRetries=2")
+  r2_seed_turn(db, "s-ho", "t-ho-final", "cc1", "message", now + 300_000L)
+  ho_owner.active.set("s-ho", Running::{ ..r2_make_run("cc1", "t-ho-final", ["cc1"]), opening: true })
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, ho_owner, "s-ho", "t-ho-final", Some(cage_err), dir, now + 300_010L, mono + 300_010L, fail_kind=TurnFailKind::Exited), "no 3rd retry after handover")
+  debug_assert(er_notice_key(db, "t-ho-final") == "station.notice.exitedCageExhausted", "exhausted after handover emits exitedCageExhausted")
+
+  // SQLite fallback in restore_handed when handed.exited_failures is empty (older station)
+  fo_seed_session(db, "s-ho-sql", "claude", "cc1", 0, "NULL", "opus")
+  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+    let tid = "t-hosql-" + i.to_string()
+    r2_seed_turn(db, "s-ho-sql", tid, "cc1", "message", now + i.to_int64() * 100_000L)
+    owner.active.set("s-ho-sql", Running::{ ..r2_make_run("cc1", tid, ["cc1"]), opening: true })
+    let _ = actor_handle_ended_with(Some(w), None, engine, db, owner, "s-ho-sql", tid, Some(cage_err), dir, now + i.to_int64() * 100_000L + 10L, mono + i.to_int64() * 100_000L + 10L, fail_kind=TurnFailKind::Exited)
+  }
+  let sql_owner = wt_test_owner(dir)
+  let turns_map : Map[String, String] = Map::new()
+  turns_map.set("s-ho-sql", "t-hosql-run")
+  let handed_old = ClaimedHandover::{ ..ClaimedHandover::none(dir), has_snapshot: true, turns: turns_map }
+  restore_handed(db, sql_owner, handed_old, now + 200_000L, mono + 200_000L)
+  debug_assert(sql_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-ho-sql") == sessions_actors::EXITED_RETRY_MOST, "restore_handed falls back to exited_tries_told")
+
+  engine.close()
+  db.close()
+}
+
+test "exited retry: waiting_timers sends GO_ON_AFTER_EXITED for exited_retry waits" (w : World) {
+  bpr_run(w, "exited-go-on-prompt", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1_700_000_000_000L, 200L)
+    let owner = br_clock_owner(base, clock)
+    r2_seed_turn(db, "s1", "t-ex-1", BPR_PROFILE, "message", clock.now_wall())
+    owner.active.set("s1", Running::{ ..r2_make_run(BPR_PROFILE, "t-ex-1", [BPR_PROFILE]), opening: true })
+    ledger_note_tool_call(owner, "s1", "t-ex-1")
+    let cage_err = "claude exited (code 127; launch-socket: control socket disconnected) during the turn"
+    let retried = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", "t-ex-1", Some(cage_err), owner.data, clock.now_wall(), clock.now_mono(), fail_kind=TurnFailKind::Exited)
+    debug_assert(retried && owner.waiting.contains("s1"), "mid-turn cage exit waits for retry")
+    clock.advance(owner.waiting["s1"].seconds * 1000L)
+    owner.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+    owner.borrow.lent.set(bpr_loan(), Ok("{}"))
+    owner.borrow.lent_at.set(bpr_loan(), clock_now_ms(w))
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let launched = bpr_launched(told)
+    debug_assert(launched.length() == 1 && launched[0].contains(station_drivers::GO_ON_AFTER_EXITED), "expected GO_ON_AFTER_EXITED, got: " + launched.join("|"))
+  })
+}
+
+test "exited retry: numbered steer receipt (Wrote -> Through) deletes written_steers yet still blocks code 1 retry" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("exited-numbered-steer")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  fo_seed_session(db, "s-num-st", "claude", "cc1", 0, "NULL", "opus")
+  let thr = int_column(ma_row(db, "SELECT id FROM threads WHERE home='s-num-st' LIMIT 1"), "id")
+  r2_seed_turn(db, "s-num-st", "t-num-st", "cc1", "message", now)
+  let m_a = er_seed_entry_and_delivery(db, "s-num-st", thr, 1, "1800000000.201", "initial A", now, None)
+  let p_a = PendingInput::{ deliveries: [m_a], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1800000000.201", deferred_marks: [] }
+  let run = Running::{ ..r2_make_run("cc1", "t-num-st", ["cc1"]), opening: true, steerable: true, pending: Some(p_a), queue: steer_queue("claude") }
+  owner.active.set("s-num-st", run)
+  debug_assert(handle_turn_written(db, owner, "s-num-st", "t-num-st", now + 5L).is_ok(), "initial written")
+  // Steer B arrives with seq=1: Wrote records written_steers, Through commits (initial: false) and deletes written_steers.
+  let m_b = er_seed_entry_and_delivery(db, "s-num-st", thr, 2, "1800000000.202", "steer B", now + 6L, None)
+  let p_b = PendingInput::{ deliveries: [m_b], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1800000000.202", deferred_marks: [] }
+  run.queue.seq = 1
+  run.pending = Some(p_b)
+  debug_assert(batch_receipt(db, owner, "s-num-st", "t-num-st", 1, BatchReceipt::Wrote, now + 7L).is_ok(), "steer wrote")
+  debug_assert(batch_receipt(db, owner, "s-num-st", "t-num-st", 1, BatchReceipt::Through, now + 8L).is_ok(), "steer through")
+  debug_assert(db.first("SELECT 1 FROM written_steers WHERE session='s-num-st' AND turn='t-num-st' LIMIT 1", []) is Ok(None), "written_steers cleared on Through")
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-num-st", "t-num-st", Some("claude exited (code 1) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "read numbered steer blocks code 1 retry")
+  debug_assert(db.first("SELECT 1 FROM deliveries WHERE session='s-num-st' AND delivered_at IS NULL LIMIT 1", []) is Ok(None), "neither A nor B requeued")
+  debug_assert(er_notice_key(db, "t-num-st") == "station.notice.exited", "non-exhausted exited notice")
+  engine.close()
+  db.close()
+}
+
+test "exited retry: direct_stdio_exchange preserves exit code and split launch-socket stderr on eof" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("exited-direct-stdio")
+  let home = dir + "/home"
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let ib_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let ib = match ib_r { Ok(m) => m; Err(e) => panic(e) }
+  let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let ev = match ev_r { Ok(m) => m; Err(e) => panic(e) }
+  let rq_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let rq = match rq_r { Ok(m) => m; Err(e) => panic(e) }
+
+  let run_case = fn(step_outputs : Array[AgentOutput], tid : String) -> (String, TurnFailKind) {
+    let idx = [0]
+    let st = PluginRuntimeState::new("p1", home, "/work", "s-" + tid, "", "", "")
+    st.ready = true
+    let io = AgentIo::{
+      read: fn() -> Result[AgentOutput, String] {
+        let i = idx[0]
+        idx[0] = i + 1
+        if i < step_outputs.length() { Ok(step_outputs[i]) } else { Ok(AgentOutput::Closed) }
+      },
+      write: fn(_l : String) -> Result[Unit, String] { Ok(()) },
+      consumed: fn(_b : Int64) -> Unit { () },
+      pid: 0,
+      has_pending: fn() -> Bool { false },
+    }
+    let spec = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp, home, None), program: "rt", args: [].to_imm() }
+    let fk = [TurnFailKind::Other]
+    let res = direct_stdio_exchange(st, io, spec, "go", pr3_input(dir, home, tid, host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), fk)
+    let msg = match res { Err(m) => m; Ok(_) => panic(tid + " expected Err") }
+    (msg, fk[0])
+  }
+
+  // (a) Split stderr + Exited("code 127") -> CageDisconnected resume even after tool call
+  let (msg_cage, fk_cage) = run_case([
+    AgentOutput::ErrorStream("launch-soc".to_bytes()),
+    AgentOutput::ErrorStream("ket: control socket disconnected\n".to_bytes()),
+    AgentOutput::Exited("code 127"),
+  ], "t-ds-cage")
+  debug_assert(fk_cage is TurnFailKind::Exited && msg_cage.contains("code 127; launch-socket: control socket disconnected"), "cage msg: " + msg_cage)
+  fo_seed_session(db, "s-ds-cage", "acp", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-ds-cage", "t-ds-cage", "cc1", "message", now)
+  owner.active.set("s-ds-cage", Running::{ ..r2_make_run("cc1", "t-ds-cage", ["cc1"]), opening: true })
+  debug_assert(handle_turn_written(db, owner, "s-ds-cage", "t-ds-cage", now + 5L).is_ok(), "written cage")
+  ledger_note_tool_call(owner, "s-ds-cage", "t-ds-cage")
+  debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-ds-cage", "t-ds-cage", Some(msg_cage), dir, now + 10L, mono + 10L, fail_kind=fk_cage), "direct stdio cage resumes after tool call")
+
+  // (b) Closed without Exited carrying split stderr still preserves launch-socket marker
+  let (msg_closed, fk_closed) = run_case([
+    AgentOutput::ErrorStream("launch-soc".to_bytes()),
+    AgentOutput::ErrorStream("ket: control socket disconnected".to_bytes()),
+    AgentOutput::Closed,
+  ], "t-ds-closed")
+  debug_assert(fk_closed is TurnFailKind::Exited && msg_closed.contains("launch-socket: control socket disconnected"), "closed msg: " + msg_closed)
+
+  // (c) No stderr + Exited("code 137") and Exited("code 139") never auto-retry even zero-output after Written
+  for pair in [("137", "station.notice.exitedKilled"), ("139", "station.notice.exited")] {
+    let (code, expected_key) = pair
+    let tid = "t-ds-" + code
+    let (msg, fk) = run_case([AgentOutput::Exited("code " + code)], tid)
+    debug_assert(fk is TurnFailKind::Exited && msg.contains("code " + code), code + " msg: " + msg)
+    let k = "s-ds-" + code
+    fo_seed_session(db, k, "acp", "cc1", 0, "NULL", "opus")
+    r2_seed_turn(db, k, tid, "cc1", "message", now)
+    owner.active.set(k, Running::{ ..r2_make_run("cc1", tid, ["cc1"]), opening: true })
+    debug_assert(handle_turn_written(db, owner, k, tid, now + 5L).is_ok(), code + " written")
+    debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, k, tid, Some(msg), dir, now + 10L, mono + 10L, fail_kind=fk), code + " never retries")
+    debug_assert(er_notice_key(db, tid) == expected_key, code + " notice key")
+  }
+
+  ib.release(w)
+  ev.release(w)
+  rq.release(w)
+  engine.close()
+  db.close()
+}
+
+test "exited retry: stale handover rebind drops old exited_failures" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("exited-rebind")
+  let now : Int64 = 1_800_000_000_000L
+  fo_seed_session(db, "s-rb", "claude", "cc1", 0, "NULL", "opus")
+  debug_assert(db.exec("UPDATE sessions SET running=1 WHERE key='s-rb'").is_ok(), "running=1")
+  r2_seed_turn(db, "s-rb", "t-rb-1", "cc1", "message", now)
+  debug_assert(db.exec("UPDATE turns SET ended_at=" + (now + 100L).to_string() + ", outcome='completed' WHERE id='t-rb-1'").is_ok(), "end t1")
+  r2_seed_turn(db, "s-rb", "t-rb-2", "cc1", "message", now + 200L)
+  let turns : Map[String, String] = Map::new()
+  turns.set("s-rb", "t-rb-1")
+  let ef : Map[String, Int] = Map::new()
+  ef.set("s-rb", sessions_actors::EXITED_RETRY_MOST)
+  let handed = ClaimedHandover::{ ..ClaimedHandover::none(dir), has_snapshot: true, turns, exited_failures: ef }
+  reconcile_claimed_handover(db, handed)
+  debug_assert(handed.turns.get("s-rb") == Some("t-rb-2"), "rebound to t-rb-2")
+  debug_assert(!handed.exited_failures.contains("s-rb"), "stale exited_failures cleared on rebind")
+  restore_handed(db, owner, handed, now + 300L, 50_000L)
+  debug_assert(owner.retries.count_of(RetryCountKind::ExitedRetries, "s-rb") == 0, "no stale exited retries carried to t-rb-2")
+  engine.close()
+  db.close()
+}
+
+test "exited retry: overload_inputs_taken holds old inputs across restart, fires once, wakes on new message" (w : World) {
+  bpr_run(w, "exited-restart-hold", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1_800_000_000_000L, 200L)
+    let owner = br_clock_owner(base, clock)
+    let thr = int_column(ma_row(db, "SELECT id FROM threads WHERE home='s1' LIMIT 1"), "id")
+    let n0 = int_column(ma_row(db, "SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread=" + thr.to_string()), "m").to_int()
+    let n_a = n0 + 1
+    r2_seed_turn(db, "s1", "t-rh-1", BPR_PROFILE, "message", clock.now_wall())
+    let m_a = er_seed_entry_and_delivery(db, "s1", thr, n_a, "1800000000.301", "old msg A", clock.now_wall(), None)
+    let p_a = PendingInput::{ deliveries: [m_a], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1800000000.301", deferred_marks: [] }
+    owner.active.set("s1", Running::{ ..r2_make_run(BPR_PROFILE, "t-rh-1", [BPR_PROFILE]), opening: true, pending: Some(p_a) })
+    debug_assert(handle_turn_written(db, owner, "s1", "t-rh-1", clock.now_wall() + 5L).is_ok(), "written A")
+    let retried = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", "t-rh-1", Some("claude exited (code 126) during the turn"), owner.data, clock.now_wall() + 10L, clock.now_mono() + 10L, fail_kind=TurnFailKind::Exited)
+    debug_assert(retried && owner.waiting.contains("s1"), "enters exited_retry wait")
+    let row = ma_row(db, "SELECT wait_for FROM turns WHERE id='t-rh-1'")
+    let words_ex = host_upkeep::config_lang(w, owner.data).tr("station.wait.exited", [])
+    let words_net = host_upkeep::config_lang(w, owner.data).tr("station.wait.network", [])
+    debug_assert(text_column(row, "wait_for") == words_ex && text_column(row, "wait_for") != words_net, "wait_for uses station.wait.exited")
+
+    // Restart: fresh owner restores waiting timer & runs overload_inputs_taken.
+    let restarted = br_clock_owner(base, clock)
+    restore_waiting_timers(db, restarted, Map::new(), clock.now_wall() + 20L, clock.now_mono() + 20L)
+    overload_inputs_taken(db, restarted)
+    debug_assert(restarted.waiting.contains("s1") && restarted.failed_input.contains("s1"), "restart holds old input during exited_retry wait")
+    debug_assert(deliver_pending(w, s, engine, db, restarted).is_ok(), "deliver_pending before due")
+    debug_assert(bpr_launched(told).length() == 0, "does not deliver old msg A before retry timer due")
+
+    // Timer due: delivers A exactly once.
+    clock.advance(restarted.waiting["s1"].due_mono_ms - clock.now_mono())
+    restarted.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+    restarted.borrow.lent.set(bpr_loan(), Ok("{}"))
+    restarted.borrow.lent_at.set(bpr_loan(), clock_now_ms(w))
+    fire_due_waiting(w, s, engine, db, restarted, clock.now_mono())
+    let launched = bpr_launched(told)
+    debug_assert(launched.length() == 1 && launched[0].contains("old msg A"), "timer delivers old msg A once, got: " + launched.join("|"))
+  })
+
+  // New message arriving during a restarted exited_retry wait wakes immediately.
+  bpr_run(w, "exited-restart-wake", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1_800_000_000_000L, 200L)
+    let thr = int_column(ma_row(db, "SELECT id FROM threads WHERE home='s1' LIMIT 1"), "id")
+    let n0 = int_column(ma_row(db, "SELECT COALESCE(MAX(n), 0) AS m FROM entries WHERE thread=" + thr.to_string()), "m").to_int()
+    let ended_at = clock.now_wall() + 100L
+    r2_seed_turn(db, "s1", "t-rh-2", BPR_PROFILE, "message", ended_at - 10L)
+    let _ = er_seed_entry_and_delivery(db, "s1", thr, n0 + 1, "1800000000.305", "old msg C", ended_at - 20L, None)
+    debug_assert(db.run("UPDATE turns SET ended_at=?1, outcome='failed', declared='waiting', wait_seconds=60, detail='exited_retry: code 126' WHERE id='t-rh-2'", [sql_db::int64_to_json(ended_at)]).is_ok(), "seed wait")
+    let _ = er_seed_entry_and_delivery(db, "s1", thr, n0 + 2, "1800000000.306", "new msg D", ended_at + 50L, None)
+    clock.advance(160L)
+    let restarted2 = br_clock_owner(base, clock)
+    restore_waiting_timers(db, restarted2, Map::new(), clock.now_wall(), clock.now_mono())
+    overload_inputs_taken(db, restarted2)
+    debug_assert(!restarted2.failed_input.contains("s1"), "new message after ended_at is not held")
+    restarted2.borrow.slot_ready.set("s1", (BPR_PROFILE, Ok("{}")))
+    restarted2.borrow.lent.set(bpr_loan(), Ok("{}"))
+    restarted2.borrow.lent_at.set(bpr_loan(), clock_now_ms(w))
+    debug_assert(deliver_pending(w, s, engine, db, restarted2).is_ok(), "deliver_pending wakes immediately")
+    let launched2 = bpr_launched(told)
+    debug_assert(launched2.length() == 1 && launched2[0].contains("new msg D"), "new message wakes immediately: " + launched2.join("|"))
+  })
+}
+
+test "exited retry: configure during exited_retry wait resumes with GO_ON_AFTER_EXITED" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("exited-configure-resume")
+  let now : Int64 = 1_800_000_000_000L
+  fo_seed_session(db, "s-cfg", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-cfg", "t-cfg", "cc1", "message", now)
+  debug_assert(db.run("UPDATE turns SET ended_at=?1, outcome='failed', declared='waiting', wait_seconds=60, detail='exited_retry: launch-socket: control socket disconnected' WHERE id='t-cfg'", [sql_db::int64_to_json(now + 10L)]).is_ok(), "seed exited wait")
+  owner.waiting.set("s-cfg", WaitingTimer::{ due_mono_ms: 99_999L, seconds: 60L })
+  let before = RunShown::{ ..RunShown::empty(), runtime: "claude", profile: "cc1", model: Some("opus") }
+  let after = RunShown::{ ..before, model: Some("sonnet") }
+  let eff = ConfigureEffect::{ before, after, updated: true, afresh_only: false, by: "lin@example.com", afresh: None }
+  let got = [""]
+  after_session_configured_with(
+    Some(w),
+    db,
+    owner,
+    "s-cfg",
+    eff,
+    now + 20L,
+    on_resume=Some(fn(_s : Option[Scope], _r : Map[String, base_codec::Json], _t : Int64, words : String) -> Bool {
+      got[0] = words
+      true
+    }),
+  )
+  debug_assert(got[0] == station_drivers::GO_ON_AFTER_EXITED, "expected GO_ON_AFTER_EXITED, got: " + got[0])
+  debug_assert(!owner.waiting.contains("s-cfg"), "waiting timer cleared on resume")
+  engine.close()
+  db.close()
+}
+
+test "exited retry: read numbered steer blocks code 126 retry and resumes cage disconnect without redelivering A+B" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("exited-steer-progressed")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+
+  let setup_turn = fn(key : String, tid : String) -> Unit {
+    fo_seed_session(db, key, "claude", "cc1", 0, "NULL", "opus")
+    let thr = int_column(ma_row(db, "SELECT id FROM threads WHERE home='" + key + "' LIMIT 1"), "id")
+    r2_seed_turn(db, key, tid, "cc1", "message", now)
+    let m_a = er_seed_entry_and_delivery(db, key, thr, 1, "1800000000.401", "initial A", now, None)
+    let p_a = PendingInput::{ deliveries: [m_a], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1800000000.401", deferred_marks: [] }
+    let run = Running::{ ..r2_make_run("cc1", tid, ["cc1"]), opening: true, steerable: true, prompt: "initial A", pending: Some(p_a), queue: steer_queue("claude") }
+    owner.active.set(key, run)
+    debug_assert(handle_turn_written(db, owner, key, tid, now + 5L).is_ok(), key + " initial written")
+    let m_b = er_seed_entry_and_delivery(db, key, thr, 2, "1800000000.402", "steer B", now + 6L, None)
+    let p_b = PendingInput::{ deliveries: [m_b], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1800000000.402", deferred_marks: [] }
+    run.queue.seq = 1
+    run.pending = Some(p_b)
+    debug_assert(batch_receipt(db, owner, key, tid, 1, BatchReceipt::Wrote, now + 7L).is_ok(), key + " steer wrote")
+    debug_assert(batch_receipt(db, owner, key, tid, 1, BatchReceipt::Through, now + 8L).is_ok(), key + " steer through")
+    debug_assert(db.first("SELECT 1 FROM written_steers WHERE session=?1 AND turn=?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(tid)]) is Ok(None), key + " written_steers deleted on Through")
+  }
+
+  // (1) code 126 after read steer B: must NOT retry, A+B stay delivered, emits exitedLaunch
+  setup_turn("s-st-126", "t-st-126")
+  debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, owner, "s-st-126", "t-st-126", Some("claude exited (code 126) during the turn"), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "code 126 after steer does not retry")
+  debug_assert(db.first("SELECT 1 FROM deliveries WHERE session='s-st-126' AND delivered_at IS NULL LIMIT 1", []) is Ok(None), "code 126 keeps A and B delivered")
+  debug_assert(er_notice_key(db, "t-st-126") == "station.notice.exitedLaunch", "code 126 after steer emits exitedLaunch")
+
+  // (2) CageDisconnected after read steer B: resumes via exited_resume_wait (no keep_start), A+B stay delivered
+  setup_turn("s-st-cage", "t-st-cage")
+  let cage_err = "claude exited (code 127; launch-socket: control socket disconnected) during the turn"
+  debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-st-cage", "t-st-cage", Some(cage_err), dir, now + 10L, mono + 10L, fail_kind=TurnFailKind::Exited), "cage disconnect after steer resumes")
+  debug_assert(owner.waiting.contains("s-st-cage"), "cage disconnect enters exited_retry wait")
+  debug_assert(take_kept_start(owner, "s-st-cage", "t-st-cage") is None, "cage disconnect after steer uses GO_ON_AFTER_EXITED resume, not keep_start")
+  debug_assert(db.first("SELECT 1 FROM deliveries WHERE session='s-st-cage' AND delivered_at IS NULL LIMIT 1", []) is Ok(None), "cage disconnect keeps A and B delivered")
+
+  engine.close()
+  db.close()
+}
+
+test "exited retry: async launch_dir_looked path retries launch_socket unavailable twice then exhausts, rejects relative path" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, engine) = nr_setup("ex-als")
+  let cwd = dir + "/cwd"
+  debug_assert(station_sys::mkdir_p(cwd) && station_sys::mkdir_p(dir + "/share"), "mkdir cwd/share")
+  let now : Int64 = 1_800_000_000_000L
+  let mono : Int64 = 50_000L
+  let missing_sock = dir + "/m.sock"
+  let spec0 = station_drivers::DriverLaunchSpec::{
+    runtime: station_drivers::RuntimeKind::Claude,
+    program: "claude",
+    args: ["--print", "hi"].to_imm(),
+    env: [("HOME", dir)].to_imm(),
+    cwd,
+    bridge_script: None,
+    mcp_config_json: None,
+    settings_json: None,
+    setup_json: None,
+    patch_yaml: None,
+    opening_meta_json: None,
+    rules_dir: None,
+    silent_subagents_enabled: false,
+    pty_mode: false,
+    no_local_tools: false,
+    codex_turn_tier: None,
+  }
+  let real_err = match apply_pool_egress_route_to_launch(
+    host_upkeep::PoolEgressRoute::EgressProxy("http://u:p@127.0.0.1:1", []),
+    spec0,
+    w=Some(w),
+    launch_socket=Some(("cc1", missing_sock)),
+    os_name="linux",
+  ) {
+    Err(e) => e
+    Ok(_) => panic("expected launch_socket unavailable error")
+  }
+  debug_assert(is_launch_socket_unavailable_error(real_err), "real error matches prefix: " + real_err)
+  debug_assert(turn_fail_reason(TurnFailKind::Other, real_err) is station_drivers::FailureReason::Exited, "turn_fail_reason maps unavailable to Exited")
+  debug_assert(turn_fail_reason(TurnFailKind::Model, real_err) is station_drivers::FailureReason::Exited, "turn_fail_reason maps Model+unavailable to Exited")
+
+  // opening exited_start_again stamps deliveries.held_turn and keeps KeptStart when pending is None
+  fo_seed_session(db, "s-open-stamp", "claude", "cc1", 0, "NULL", "opus")
+  let thr_os = int_column(ma_row(db, "SELECT id FROM threads WHERE home='s-open-stamp' LIMIT 1"), "id")
+  r2_seed_turn(db, "s-open-stamp", "t-os-1", "cc1", "message", now)
+  let m_os = er_seed_entry_and_delivery(db, "s-open-stamp", thr_os, 1, "1800000000.501", "pending open", now, None)
+  let p_os = PendingInput::{ deliveries: [m_os], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1800000000.501", deferred_marks: [] }
+  owner.active.set("s-open-stamp", Running::{ ..r2_make_run("cc1", "t-os-1", ["cc1"]), opening: true, pending: Some(p_os) })
+  debug_assert(exited_start_again(Some(w), engine, db, owner, "s-open-stamp", owner.active["s-open-stamp"], real_err, 0, 30L, now + 10L, mono + 10L), "opening stamp retry")
+  debug_assert(text_column(ma_row(db, "SELECT held_turn FROM deliveries WHERE session='s-open-stamp' AND n=1"), "held_turn") == "t-os-1", "opening exited_start_again stamps deliveries.held_turn")
+  fo_seed_session(db, "s-open-kept", "claude", "cc1", 0, "NULL", "opus")
+  r2_seed_turn(db, "s-open-kept", "t-ok-1", "cc1", "message", now)
+  owner.active.set("s-open-kept", Running::{ ..r2_make_run("cc1", "t-ok-1", ["cc1"]), opening: true, pending: None, prompt: "keep me" })
+  debug_assert(exited_start_again(Some(w), engine, db, owner, "s-open-kept", owner.active["s-open-kept"], real_err, 0, 30L, now + 10L, mono + 10L), "opening kept retry")
+  debug_assert(match take_kept_start(owner, "s-open-kept", "t-ok-1") { Some(k) => k.prompt == "keep me"; None => false }, "opening exited_start_again preserves KeptStart")
+
+  // Real launch_dir_looked -> resume_login_starts -> settle_ended path
+  let codex_home = dir + "/codex-home"
+  debug_assert(station_sys::mkdir_p(codex_home), "mkdir codex-home")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let async_owner = TurnOwner::{ ..owner, port: 12345, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  let config_json = "{\"profiles\":[{\"id\":\"cx1\",\"runtime\":\"codex\",\"label\":\"cx1\",\"home\":\"" + codex_home + "\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", config_json.to_bytes()), "write config.json")
+  let seed_async_session = fn(key : String) -> Map[String, base_codec::Json] {
+    fo_seed_session(db, key, "codex", "cx1", 0, "NULL", "gpt-5")
+    debug_assert(db.run("UPDATE sessions SET cwd=?1, ws=?2 WHERE key=?3", [base_codec::json_str(cwd), base_codec::json_str(host_mesh::LOCAL_WORKSPACE), base_codec::json_str(key)]).is_ok(), "set cwd and local ws")
+    ma_row(db, "SELECT * FROM sessions WHERE key='" + key + "'")
+  }
+  let run_async_round = fn(srow : Map[String, base_codec::Json], key : String, tid : String, sock : String, step : Int) -> Unit {
+    let _ = async_owner.waiting.remove(key)
+    let pool_json = "{\"revision\":1,\"role\":\"pool\",\"egress_strict\":true,\"account_egress\":{\"cx1\":{\"proxy_url\":\"http://u:p@127.0.0.1:1\",\"launch_socket\":\"" + sock + "\"}}}"
+    debug_assert(station_sys::write_file_atomic(dir + "/share/pool.json", pool_json.to_bytes(), mode=384), "write pool.json")
+    r2_seed_turn(db, key, tid, "cx1", "message", now + step.to_int64() * 100_000L)
+    let st = LoginStart::{
+      row: srow,
+      key,
+      turn: tid,
+      given: "hi",
+      compact: false,
+      prior: ["cx1"],
+      cmft_prepared: None,
+      afresh_note: None,
+      resume_id: "",
+      plan_row: srow,
+      prompt: "hi",
+      pending_long: false,
+      mark: "",
+    }
+    debug_assert(wait_login_start_with(async_owner, st, fn() -> Result[Unit, String] { Ok(()) }).is_ok(), "wait_login_start " + tid)
+    let _ = launch_dir_waiting(async_owner, srow)
+    scope(w, fn(s : Scope) -> Unit {
+      let settle_ended = fn(sc : Scope, k : String, t : String, err : Option[String], fk : TurnFailKind) -> Unit {
+        let _ = actor_handle_ended_with(Some(w), Some(sc), engine, db, async_owner, k, t, err, dir, now + step.to_int64() * 100_000L + 10L, mono + step.to_int64() * 100_000L + 10L, fail_kind=fk)
+      }
+      launch_dir_looked(
+        s,
+        async_owner,
+        key,
+        "",
+        fn(sc : Scope) -> Unit { resume_login_starts(w, sc, engine, db, async_owner, Some("cx1"), settle_ended) },
+        fn(_sc : Scope) -> Unit { () },
+      )
+    })
+  }
+
+  // Relative launch_socket fails immediately without retry on all OSes.
+  let rel_row = seed_async_session("s-async-rel")
+  run_async_round(rel_row, "s-async-rel", "t-async-rel", "relative/cage.sock", 0)
+  debug_assert(!async_owner.waiting.contains("s-async-rel"), "relative launch_socket does not retry")
+  debug_assert(async_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-async-rel") == 0, "relative launch_socket leaves ExitedRetries at 0")
+  let rel_detail = text_column(ma_row(db, "SELECT detail FROM turns WHERE id='t-async-rel'"), "detail")
+  debug_assert(rel_detail.contains("invalid launch_socket") && !rel_detail.starts_with("exited_retry:"), "relative launch_socket detail: " + rel_detail)
+
+  // On Linux, missing launch_socket hits real pool_launch_socket_check through resume_login_starts for 2 retries then exhausts.
+  if station_sys::os_name() == "linux" {
+    let words_ex = host_upkeep::config_lang(w, dir).tr("station.wait.exited", [])
+    let miss_row = seed_async_session("s-async-miss")
+    run_async_round(miss_row, "s-async-miss", "t-am-0", missing_sock, 1)
+    let d0 = ma_row(db, "SELECT wait_for,detail FROM turns WHERE id='t-am-0'")
+    let d0_detail = text_column(d0, "detail")
+    debug_assert(async_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-async-miss") == 1 && async_owner.waiting.contains("s-async-miss"), "async round 1 retries, detail=" + d0_detail)
+    debug_assert(er_notice_key(db, "t-am-0") == "station.notice.exitedRetrying", "async round 1 retrying notice")
+    debug_assert(text_column(d0, "wait_for") == words_ex, "async round 1 wait_for")
+    debug_assert(d0_detail.starts_with("exited_retry: launch_socket unavailable ("), "async round 1 detail: " + d0_detail)
+    run_async_round(miss_row, "s-async-miss", "t-am-1", missing_sock, 2)
+    let d1 = text_column(ma_row(db, "SELECT detail FROM turns WHERE id='t-am-1'"), "detail")
+    debug_assert(async_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-async-miss") == 2 && async_owner.waiting.contains("s-async-miss"), "async round 2 retries, detail=" + d1)
+    debug_assert(d1.starts_with("exited_retry: launch_socket unavailable ("), "async round 2 detail: " + d1)
+    run_async_round(miss_row, "s-async-miss", "t-am-2", missing_sock, 3)
+    let d2 = text_column(ma_row(db, "SELECT detail FROM turns WHERE id='t-am-2'"), "detail")
+    debug_assert(async_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-async-miss") == 0 && !async_owner.waiting.contains("s-async-miss"), "async round 3 stops retrying, detail=" + d2)
+    debug_assert(d2.contains("launch_socket unavailable ("), "async round 3 detail: " + d2)
+    debug_assert(er_notice_key(db, "t-am-2") == "station.notice.exitedLaunchExhausted", "async round 3 emits exitedLaunchExhausted")
+  }
+
+  engine.close()
+  db.close()
+}

@@ -567,7 +567,7 @@ fn warm_session(w : World, stamp : String, link : RunnerSocket, stop : host_runt
     retry_open=retry_open,
     force_fold=force_fold,
     stamp=stamp,
-    broken=fn() -> Bool { link.broke.is_some() },
+    broken=fn() -> Bool { link.broke.is_some() || link.exited },
     run=fn() -> Option[String] { link.said_run() },
   )
   wait.close(w)

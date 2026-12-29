@@ -136,7 +136,10 @@ fn closing_runner(owner : TurnOwner, key : String) -> String {
 // connection. Answers whether it is so. As the station leaves its workspace its process is let be, and nothing begins here.
 fn written_steers_ended(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, log_err : (String) -> Unit) -> Bool {
   let id = if run.queue.lost != "" { run.queue.lost } else { closing_runner(owner, key) }
-  let lost = id != "" && written_steers_kept(db).unwrap_or(false) && !(db.first("SELECT 1 FROM written_steers WHERE session=?1 AND turn=?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(run.turn)]) is Ok(None))
+  let check_ws = id != "" || owner.failover.turn_deliveries.contains(key)
+  let had_ws = check_ws && written_steers_kept(db).unwrap_or(false) && !(db.first("SELECT 1 FROM written_steers WHERE session=?1 AND turn=?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(run.turn)]) is Ok(None))
+  if had_ws { ledger_note_steer_commit(owner, key, run.turn) }
+  let lost = id != "" && had_ws
   let mut held = false
   if lost {
     let away = owner.suspending.get(key) == Some(run.turn)

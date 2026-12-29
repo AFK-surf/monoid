@@ -88,7 +88,7 @@ test "chatparts start_left_failed: never while its last turn waits for its stati
     base_codec::json_obj([("outcome", said(outcome)), ("declared", said(declared)), ("detail", said(detail))])
   }
   for process in ["coldFailed", "warmFailed"] {
-    for why in ["network: reset", "overloaded: server_overloaded", "borrow_not_lent: its station did not answer"] {
+    for why in ["network: reset", "overloaded: server_overloaded", "borrow_not_lent: its station did not answer", "exited_retry: launch-socket: control socket disconnected"] {
       assert(!start_left_failed(process, turn("failed", "waiting", why)))
       // (its tries spent)
       assert(start_left_failed(process, turn("failed", "", why)))

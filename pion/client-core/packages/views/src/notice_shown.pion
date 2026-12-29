@@ -651,7 +651,7 @@ pub fn mark_turn_notices(
     } else {
       let compacted = failed && any_of(["context"]) && context_compacted_since(session, nv_int(turn, "endedAt"), agents.length() == 1 && compacted_at > about_seq)
       let marks : Array[String] = match state {
-        "retry" => if !any_of(["overloaded", "network"]) {
+        "retry" => if !any_of(["overloaded", "network", "exited_retry"]) {
           []
         } else if retries_waiting {
           ["againSession", "retrySession"]

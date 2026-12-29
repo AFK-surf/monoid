@@ -300,6 +300,108 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
   stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind, tasks=tasks, backgrounds=backgrounds, names=names, reads=reads)
 }
 
+// Extracts and sanitizes the first `launch-socket: ...` diagnostic line from stderr bytes (max 200 chars, no control chars).
+fn launch_socket_err_line(bytes : Bytes) -> String {
+  let raw = bytes.to_string()
+  let at = raw.index_of("launch-socket: ")
+  if at < 0 { return "" }
+  let rest = raw.slice(at, raw.length())
+  let end = match (rest.index_of("\n"), rest.index_of("\r")) {
+    (a, b) if a >= 0 && b >= 0 => if a < b { a } else { b }
+    (a, _) if a >= 0 => a
+    (_, b) if b >= 0 => b
+    _ => rest.length()
+  }
+  let line = rest.slice(0, end)
+  let clean = StringBuilder::new()
+  let mut i = 0
+  let mut count = 0
+  while i < line.length() && count < 200 {
+    let b = line.code_unit_at(i)
+    if b >= 32 && b != 127 {
+      if b < 128 {
+        clean.write_string(line.slice(i, i + 1))
+        i += 1
+      } else {
+        let step = if b >= 240 { 4 } else if b >= 224 { 3 } else if b >= 192 { 2 } else { 1 }
+        let next_i = if i + step <= line.length() { i + step } else { line.length() }
+        clean.write_string(line.slice(i, next_i))
+        i = next_i
+      }
+      count += 1
+    } else {
+      i += 1
+    }
+  }
+  clean.to_string().trim()
+}
+
+let LAUNCH_SOCKET_TAIL_CAP : Int = 512
+
+// Line-buffered capture of the first `launch-socket: ...` stderr line across chunk boundaries.
+struct LaunchSocketErrCapture {
+  mut found : String
+  mut tail : String
+}
+
+fn LaunchSocketErrCapture::new() -> LaunchSocketErrCapture {
+  LaunchSocketErrCapture::{ found: "", tail: "" }
+}
+
+fn LaunchSocketErrCapture::push(self : LaunchSocketErrCapture, bytes : Bytes) -> Unit {
+  if self.found != "" { return }
+  let combined = self.tail + bytes.to_string()
+  let mut start = 0
+  let mut i = 0
+  while i < combined.length() {
+    let c = combined.code_unit_at(i)
+    if c == 10 || c == 13 {
+      let got = launch_socket_err_line(combined.slice(start, i).to_bytes())
+      if got != "" {
+        self.found = got
+        self.tail = ""
+        return
+      }
+      start = i + 1
+    }
+    i += 1
+  }
+  let rem = combined.slice(start, combined.length())
+  let at = rem.index_of("launch-socket: ")
+  self.tail = if at >= 0 {
+    let end = if at + LAUNCH_SOCKET_TAIL_CAP <= rem.length() { at + LAUNCH_SOCKET_TAIL_CAP } else { rem.length() }
+    rem.slice(at, end)
+  } else if rem.length() > LAUNCH_SOCKET_TAIL_CAP {
+    rem.slice(rem.length() - LAUNCH_SOCKET_TAIL_CAP, rem.length())
+  } else {
+    rem
+  }
+}
+
+fn LaunchSocketErrCapture::finish(self : LaunchSocketErrCapture) -> String {
+  if self.found == "" && self.tail != "" {
+    let got = launch_socket_err_line(self.tail.to_bytes())
+    if got != "" { self.found = got }
+    self.tail = ""
+  }
+  self.found
+}
+
+fn LaunchSocketErrCapture::reset(self : LaunchSocketErrCapture) -> Unit {
+  self.found = ""
+  self.tail = ""
+}
+
+fn append_launch_socket_err(detail : String, launch_socket_err : String) -> String {
+  if launch_socket_err == "" || detail.contains("launch-socket: ") { return detail }
+  if detail == "" { return launch_socket_err }
+  let lower = station_common::ascii_lower(detail)
+  if lower.contains("code 126") || lower.contains("code 127") {
+    return detail + "; " + launch_socket_err
+  }
+  detail
+}
+
 // How long a process that ended its reply may be silent before a message in its queue is taken as not read. It takes one
 // up in tens of milliseconds.
 let CARRIED_STEER_MS : Int64 = 30000L
@@ -323,6 +425,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
   let mut renewed = false
   let mut refused = false
   let mut limited = false
+  let launch_socket_err = LaunchSocketErrCapture::new()
   let mut auth_failure : Option[String] = None
   let mut assistant_auth_error : Option[String] = None
   let compact_error : Array[String] = [""]
@@ -363,7 +466,10 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
       }
     }
     match scanner.claude_read(read)? {
-      Stderr(bytes) => { if bytes.to_string().contains("rate_limit_error") { limited = true } }
+      Stderr(bytes) => {
+        if bytes.to_string().contains("rate_limit_error") { limited = true }
+        launch_socket_err.push(bytes)
+      }
       Line(item) => {
         if carried_ms >= 0L { carried_ms = now_ms() }
         let line = match item {
@@ -590,7 +696,8 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         }
         if limited { return Err("claude exited during the turn: rate_limit_error") }
         if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Exited }
-        if detail != "" { return Err("claude exited (" + detail + ") during the turn") }
+        let why = append_launch_socket_err(detail, launch_socket_err.finish())
+        if why != "" { return Err("claude exited (" + why + ") during the turn") }
         return Err("claude exited during the turn")
       }
       Disconnected => {
