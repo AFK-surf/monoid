@@ -761,18 +761,6 @@ pub fn pool_egress_cgroup_for(
   Ok(None)
 }
 
-/// Resolves the optional Linux `launch_socket` configured in `account_egress` (or active login override)
-/// for a profile, returning `(launch_key, socket_path)`.
-pub fn pool_egress_launch_socket_for(
-  w : Option[World],
-  data : String,
-  profile_id : String,
-  share_id~ : String = "",
-  now_ms~ : Int64 = -1L,
-) -> Result[Option[(String, String)], String] {
-  pool_egress_resolve_for(w, data, profile_id, share_id=share_id, now_ms=now_ms).1
-}
-
 /// Resolves the optional IANA `timezone` configured in `account_egress` for a profile.
 /// While a temporary login egress override is active, returns that override's `timezone`
 /// (`Some(tz)` when set, or `None` to suppress stale `account_egress` timezone); otherwise

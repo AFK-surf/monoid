@@ -192,7 +192,11 @@ pub fn account_egress_via(w : World, data : String, id : String, url : String) -
     _ => ()
   }
   let borrowed = match entry { Obj(_) => Some(is_pool_borrowed_profile(entry)); _ => None }
-  match pool_egress_for(Some(w), data, id, share_id=jstr(jget(entry, "share"), "id"), pool_borrowed=borrowed) {
+  let (route, ls_res) = pool_egress_resolve_for(Some(w), data, id, share_id=jstr(jget(entry, "share"), "id"), pool_borrowed=borrowed)
+  // Fail closed if launch_socket / launch_key metadata is corrupted, while preserving EgressProxy for
+  // Copilot HTTP/SSE callers (`share_copilot.pion`, `copilot_door.pion`) that do not run inside CLI cage.
+  let _ = ls_res?
+  match route {
     PoolEgressRoute::EgressProxy(upstream, hosts) => if pool_egress_url_matches_hosts(url, hosts) { return Ok((1, upstream)) }
     PoolEgressRoute::EgressBind(source_ip, _, hosts) => if pool_egress_url_matches_hosts(url, hosts) {
       return Ok((1, pool_egress_ensure_bind_proxy(source_ip, hosts)?))

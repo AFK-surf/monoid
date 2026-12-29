@@ -335,8 +335,8 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
       10000,
       65536,
     )
+    let _ = tcp_close(w, lfd)
   })
-  let _ = tcp_close(w, lfd)
   match cancel_res {
     Ok(_) => panic("cancelled helper must return Err")
     Err(e) => debug_assert(e.contains("cancelled"), "expected cancelled error: " + e)
@@ -369,8 +369,8 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
       10000,
       65536,
     )
+    let _ = tcp_close(w, lfd_big)
   })
-  let _ = tcp_close(w, lfd_big)
   match big_res {
     Ok(_) => panic("cancelled large-stdin helper must return Err")
     Err(e) => debug_assert(e.contains("cancelled"), "expected cancelled error on large stdin: " + e)
@@ -398,11 +398,28 @@ test "cage_http: spawn helper handles ok, error, bad exit, invalid JSON, and can
       10000,
       65536,
     )
+    let _ = tcp_close(w, lfd_eof)
   })
-  let _ = tcp_close(w, lfd_eof)
   match eof_res {
     Ok(_) => panic("stdout-closed hanging helper must return Err on cancel")
     Err(e) => debug_assert(e.contains("cancelled"), "expected cancelled error on stdout-closed hang: " + e)
+  }
+
+  // 8. Pure deadline timeout without cancellation returns "timed out" promptly
+  let to_res = cage_http_run_spawn(
+    w,
+    host_runtime::CancelToken::new(),
+    ["/bin/sh", "-c", "sleep 30"],
+    dir,
+    env_set,
+    "{}",
+    100,
+    65536,
+    grace_ms=50,
+  )
+  match to_res {
+    Ok(_) => panic("timed-out helper must return Err")
+    Err(e) => debug_assert(e.contains("timed out"), "expected timed out error: " + e)
   }
 
   // 8. stdout_cap allows JSON-escaped expansion up to 2x most + overhead (capped at 128 MiB)
@@ -440,12 +457,13 @@ test "cage_http: profile_logins save_settled_profile writes launch_socket overri
   debug_assert(p.created == Some("prof-new"), "profile created")
   debug_assert(logins.login_launch_socket.get(p.id).is_none() && logins.login_launch_key.get(p.id).is_none(), "login maps cleared after settle")
 
-  // Verify POOL_LOGIN_EGRESS_OVERRIDE now serves (lkey, sock) for prof-new!
-  match host_upkeep::pool_egress_launch_socket_for(Some(w), dir, "prof-new", now_ms=1000L) {
+  // Verify POOL_LOGIN_EGRESS_OVERRIDE now serves (lkey, sock) on Linux and fails closed on darwin!
+  match host_upkeep::pool_egress_resolve_for(Some(w), dir, "prof-new", now_ms=1000L, os_name="linux").1 {
     Ok(Some((k, s))) => debug_assert(k == lkey && s == sock, "fresh login override serves launch_key and launch_socket")
     Ok(None) => panic("expected Some from fresh login override, got None")
     Err(e) => panic("expected Some from fresh login override, got Err: " + e)
   }
+  debug_assert(host_upkeep::pool_egress_resolve_for(Some(w), dir, "prof-new", now_ms=1000L, os_name="darwin").1.is_err(), "non-linux refuses cage-only override")
   debug_assert(host_upkeep::pool_egress_timezone_for(Some(w), dir, "prof-new", now_ms=1000L) == Some("Asia/Tokyo"), "timezone preserved in override")
 
   host_upkeep::pool_login_egress_override_clear_all(dir)
@@ -475,11 +493,12 @@ test "cage_http: pool_logins pool_end marks launch_socket-only override done or 
   let done_snap = pool_snapshot_json("plg_re_1", "claude", "prof-re", "done", None, None, None, 100L, 200L, 0L)
   logins.pool_end(entry, done_snap, keep=false)
   let now = host_shim::wall_ms()
-  match host_upkeep::pool_egress_launch_socket_for(Some(w), dir, "prof-re", now_ms=now) {
+  match host_upkeep::pool_egress_resolve_for(Some(w), dir, "prof-re", now_ms=now, os_name="linux").1 {
     Ok(Some((k, s))) => debug_assert(k == lkey && s == sock, "override stays active after done")
     _ => panic("expected active override after done")
   }
-  match host_upkeep::pool_egress_launch_socket_for(Some(w), dir, "prof-re", now_ms=now + host_upkeep::POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS + 1L) {
+  debug_assert(host_upkeep::pool_egress_resolve_for(Some(w), dir, "prof-re", now_ms=now, os_name="darwin").1.is_err(), "non-linux refuses cage-only override after done")
+  match host_upkeep::pool_egress_resolve_for(Some(w), dir, "prof-re", now_ms=now + host_upkeep::POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS + 1L, os_name="linux").1 {
     Ok(None) => ()
     _ => panic("expected override to expire after TTL once marked done")
   }
@@ -495,7 +514,7 @@ test "cage_http: pool_logins pool_end marks launch_socket-only override done or 
   }
   let fail_snap = pool_snapshot_json("plg_re_2", "claude", "prof-re2", "failed", None, None, Some("failed"), 100L, 200L, 0L)
   logins.pool_end(entry2, fail_snap, keep=false)
-  match host_upkeep::pool_egress_launch_socket_for(Some(w), dir, "prof-re2", now_ms=now) {
+  match host_upkeep::pool_egress_resolve_for(Some(w), dir, "prof-re2", now_ms=now, os_name="linux").1 {
     Ok(None) => ()
     _ => panic("expected override cleared on failed login")
   }

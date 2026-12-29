@@ -34,6 +34,8 @@ test "internal_http: request JSON validation and response encoding" {
     }
     Err(e) => panic("valid minimal request rejected: " + e)
   }
+  let ok_15 = parse_internal_http_req("{\"method\":\"ABCDEFGHIJKLMNO\",\"url\":\"https://api.example.com/v1\"}")
+  debug_assert(ok_15.is_ok(), "15-byte method accepted")
   let ok_full = parse_internal_http_req(
     "{\"method\":\"POST\",\"url\":\"http://127.0.0.1:8080/tok\",\"headers\":[[\"Authorization\",\"Bearer abc\"],[\"X-Test\",\"1\"]],\"body\":\"hello\",\"timeout_ms\":5000,\"most\":4096}",
   )
@@ -50,7 +52,7 @@ test "internal_http: request JSON validation and response encoding" {
     "[]",
     "{\"method\":\"\",\"url\":\"https://example.com\"}",
     "{\"method\":\"GET\\u0000\",\"url\":\"https://example.com\"}",
-    "{\"method\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"url\":\"https://example.com\"}",
+    "{\"method\":\"ABCDEFGHIJKLMNOP\",\"url\":\"https://example.com\"}",
     "{\"method\":\"GET\",\"url\":\"https://example.com/\\u0000\"}",
     "{\"method\":\"GET\",\"url\":\"ftp://example.com\"}",
     "{\"method\":\"GET\",\"url\":\"file:///etc/passwd\"}",

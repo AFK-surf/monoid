@@ -65,7 +65,7 @@ fn parse_internal_http_req(raw : String) -> Result[InternalHttpReq, String] {
   let method = match base_codec::json_get(doc, "method") {
     Some(Str(s)) => {
       let m = s.trim()
-      if !is_http_token(m, 32) {
+      if !is_http_token(m, 15) {
         return Err("invalid HTTP method")
       }
       m
