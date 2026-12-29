@@ -29,10 +29,10 @@ fn OoStation::stopping(self : OoStation) -> Unit {
 
 // Its runner is gone at `at`, so it ends, as the actor has it: said nowhere of one that goes on after it.
 fn OoStation::ends_so(self : OoStation, at : Int64) -> Unit {
-  let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, "c", "t1", None, self.data, at, 10000L, on_stopping=fn(_ : Option[Scope], run : Running) -> Unit {
-    let of = stopped_of(self.owner, "c", run)
+  let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, "c", "t1", None, self.data, at, 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
+    let goes_on = self.owner.switching.contains("c") || self.owner.clearing.contains("c")
     let _ = self.owner.switching.remove("c")
-    let _ = finish_stopped_with(None, self.engine, self.db, self.data, "c", "t1", at, say=of.is_some(), owner=of)
+    let _ = finish_stopped_with(None, self.engine, self.db, self.data, "c", "t1", at, say=!goes_on)
   })
 }
 
@@ -61,10 +61,15 @@ fn OoStation::stops_again(self : OoStation, w : World) -> Int {
   match station_store::hub_inbox_load_pending_actions(self.db) { Ok(left) => left.length(); Err(e) => panic(e.message) }
 }
 
-// As it starts, before it first looks at what leaders are owed, what is still asked to stop and runs no more is ended.
-fn OoStation::starts(self : OoStation, at : Int64) -> Unit {
+// As it starts, before it first looks at what leaders are owed, what is still asked to stop and runs no more is ended
+// (`codex`: one of a Codex app-server that is gone).
+fn OoStation::starts(self : OoStation, at : Int64, codex~ : Option[World] = None) -> Unit {
   let (stops, _, _, _) = prepare_adopt_stop_intents(self.db, Map::new(), false, false, fn(why : String) -> Unit { panic(why) })
   debug_assert(stops.get("c") == Some("t1"), "asked still")
+  if codex is Some(w) {
+    self.owner.left.set("codex-cc", LeftRunner::{ due: 99999L, key: "", agent: "{\"profile\":\"cc\",\"sessions\":[\"c\"]}" })
+    scope(w, fn(s : Scope) -> Unit { follow_codex_turns(w, s, self.engine, self.db, self.owner, stops, stop_requested=stops) })
+  }
   finish_unadopted_stop_requested_with(None, self.engine, self.db, self.owner, stops, at, fn(_ : String) -> Unit { () })
   self.owner.notices.look = true
 }
@@ -149,8 +154,9 @@ test "opener_owed: a stopped turn whose end is owed is ended by what writes that
 }
 
 test "opener_owed: a leader hears once of a stop that its chat's station ends as it stops, or as it starts next, and never of an archived chat's" (w : World) {
-  // (`by`: as it stops, that turn's runner let go of in time or not; as it starts after a kill, its store taking that or not)
-  for by in ["stop", "stop, late", "start", "start, locked"] { for archived in [false, true] {
+  // (`by`: as it stops, that turn's runner let go of in time or not; as it starts after a kill, its store taking that or not,
+  // or a Codex one)
+  for by in ["stop", "stop, late", "start", "start, locked", "start, Codex"] { for archived in [false, true] {
     let how = by + (if archived { ", archived" } else { "" })
     let before = or_station(w)
     let at = remote_now()
@@ -164,12 +170,17 @@ test "opener_owed: a leader hears once of a stop that its chat's station ends as
     }
     debug_assert((int_column(ot_turn(before.db, "c", "t1"), "ended_at") == at) == by.starts_with("stop"), how + ": ended as it stopped")
     let a = before.next(w)
-    if by == "start, locked" { owe_locked(a.db, fn() -> Unit { a.starts(at) }) } else { a.starts(at) }
+    match by {
+      "start, locked" => owe_locked(a.db, fn() -> Unit { a.starts(at) })
+      "start, Codex" => a.starts(at, codex=Some(w))
+      _ => a.starts(at)
+    }
     a.settles()
     let times = if archived { 0 } else { 1 }
     let told = a.heard("p")
     debug_assert(told.length() == times && (archived || told[0].contains("was stopped by a person")), how + ": " + told.join("|"))
-    debug_assert(int_column(ot_turn(a.db, "c", "t1"), "ended_at") == at && a.engine.owed.telling.length() == 0, how + ": ended")
+    let ended = int_column(ot_turn(a.db, "c", "t1"), "ended_at")
+    debug_assert((ended == at || (by == "start, Codex" && ended > 0L)) && a.engine.owed.telling.length() == 0, how + ": ended")
     let then = a.next(w)
     debug_assert(then.heard("p").length() == times, how + ", in the next process: " + then.heard("p").join("|"))
     then.close()
@@ -180,29 +191,33 @@ test "opener_owed: a leader hears once of a turn stopped that its chat is told n
   // (at its account's hour, which it waits for: the actor says so itself)
   let a = or_station(w)
   a.stopping()
-  debug_assert(finish_stopped_with(None, a.engine, a.db, a.data, "c", "t1", remote_now(), say=false, owner=Some(a.owner)).is_ok(), "ended")
+  let _ = actor_handle_ended_with(None, None, a.engine, a.db, a.owner, "c", "t1", None, a.data, remote_now(), 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
+    debug_assert(finish_stopped_with(None, a.engine, a.db, a.data, "c", "t1", remote_now(), say=false).is_ok(), "ended")
+    a.owner.opener = None
+  })
   let then = a.next(w)
   debug_assert(then.heard("p").length() == 1 && then.heard("p")[0].contains("was stopped by a person"), then.heard("p").join("|"))
   then.close()
 }
 
 test "opener_owed: a stop that ends no turn, or one held for another station's account, or one that goes on by itself keeps nothing for a leader" (w : World) {
-  // ("over": the store has that turn as over by then, and its leader is told as its runner goes. Of one held none is told,
-  // nor of one that a change of its run stopped, or an "afresh")
-  for how in ["over", "held", "goes on", "goes on afresh"] {
+  // ("over": the store has that turn as over by then, and its leader is told as its runner goes, not as its station "stops".
+  // Of one held none is told, nor of one that a change of its run stopped, or an "afresh")
+  for how in ["over", "over, stops", "held", "goes on", "goes on afresh"] {
     let a = or_station(w)
     a.stopping()
     match how {
-      "over" => jno_must_run(a.db, "UPDATE turns SET ended_at=2000,outcome='aborted' WHERE id='t1'", [])
       "goes on" => a.owner.switching.set("c", "t1")
       "goes on afresh" => a.owner.clearing.set("c", ("t1", true))
-      _ => debug_assert(finish_stopped_with(None, a.engine, a.db, a.data, "c", "t1", remote_now()).is_ok(), "ended")
+      "held" => debug_assert(finish_stopped_with(None, a.engine, a.db, a.data, "c", "t1", remote_now()).is_ok(), "ended")
+      _ => jno_must_run(a.db, "UPDATE turns SET ended_at=2000,outcome='aborted' WHERE id='t1'", [])
     }
-    if how != "held" { a.ends_so(remote_now()) }
+    if how == "over, stops" { let _ = settle_for_handover_at(None, a.engine, a.db, a.owner, a.owner.box, remote_now, wait_ms=0L) } else if how != "held" { a.ends_so(remote_now()) }
     debug_assert(int_column(ot_turn(a.db, "c", "t1"), "ended_at") > 0L, how + ": ended")
     a.owner.notices.look = true
     a.settles()
-    debug_assert(a.engine.owed.telling.length() == 0 && a.heard("p").length() == (if how == "over" { 1 } else { 0 }), how + ": " + a.heard("p").join("|"))
+    let (kept, heard) = (a.engine.owed.telling.length(), a.heard("p"))
+    debug_assert(if how == "over" { heard.length() == 1 } else { kept == 0 && heard.length() == 0 }, how + ": " + heard.join("|"))
     a.close()
   }
 }

@@ -154,7 +154,7 @@ fn run_thread_command(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
   thread_command_asked(s, db, key, thread, n, at, fn(s : Scope) -> Unit {
     if cmd is Stop { let _ = owner.failover.turn_ends.stops_told.remove(key) }
     let upto = thread_command_bound(db, thread, n)
-    do_thread_command(w, s, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, jobs, upto~, ended~) }, fn(s : Scope) -> Result[Unit, CompactRefusal] { compact_chat(w, s, e, db, owner, key) })
+    do_thread_command(w, s, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, jobs, upto~, ended~, clears=cmd is Clear) }, fn(s : Scope) -> Result[Unit, CompactRefusal] { compact_chat(w, s, e, db, owner, key) })
   }, fn(s : Scope) -> Unit {
     match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () }
   }, owner=Some(owner), with_it=if cmd is Stop { Some(end) } else { None })

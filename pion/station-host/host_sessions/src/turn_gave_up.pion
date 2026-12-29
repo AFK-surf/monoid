@@ -23,9 +23,6 @@ struct TurnEnds {
   // The `-stop` yet to be done that the last turn ended as stopped for, its chat told so with that end, by session, until it
   // is done: it says nothing more then (own_start.pion `stop_yet_to_do`).
   stops_told : Map[String, String]
-  // The turn that a `-clear` ends as it waits, by session, no person having stopped it: what its chat was told does not rest
-  // for that (notices_rest.pion).
-  cleared : Map[String, String]
   // The run its runner said it is of the last turn told to have failed, by session, until its end is taken in
   // (stop_lookback.pion).
   failed_on : Map[String, (String, String)]
@@ -61,7 +58,7 @@ struct PendingConnectSettle {
 }
 
 fn TurnEnds::new() -> TurnEnds {
-  TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), stops_told: Map::new(), cleared: Map::new(), failed_on: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new(), no_mcp_turns: Map::new(), no_mcp_answers: Map::new(), pending_connect_settle: Map::new() }
+  TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), stops_told: Map::new(), failed_on: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new(), no_mcp_turns: Map::new(), no_mcp_answers: Map::new(), pending_connect_settle: Map::new() }
 }
 
 fn note_runtime_mode(owner : TurnOwner, key : String, turn : String, has_mcp : Bool) -> Unit {

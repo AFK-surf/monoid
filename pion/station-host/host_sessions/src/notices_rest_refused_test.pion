@@ -146,7 +146,7 @@ fn NrChat::goes(self : NrChat, s : Scope, lock : NrLock) -> Unit {
   lock.step(1)
   let _ = actor_handle_ended_with(Some(w), Some(s), self.engine, db, owner, "chat", turn, None, self.dir, self.clock.now_wall(), self.clock.now_mono(), on_stopping=fn(s : Option[Scope], run : Running) -> Unit {
     lock.step(2)
-    let _ = finish_stopped(w, self.engine, db, self.dir, "chat", turn, owner=stopped_of(owner, "chat", run))
+    let _ = finish_stopped(w, self.engine, db, self.dir, "chat", turn)
     let _ = clear_after_stopped(w, db, owner, "chat", turn)
     given(s)
   }, on_finished=given)
@@ -234,6 +234,25 @@ test "notices rest: a store that refuses every change for a while, whenever that
   }
 }
 
+test "notices rest: what comes while the turn that a stop ends is at work yet rests with the rest, what comes once that is over begins a turn" (w : World) {
+  // ("killed" or "handed": its station goes before that turn is over, which ends in the next process, or as it hands over)
+  for stop in ["pressed", "pressed twice", "done", "from the hub"] { for next in ["here", "killed", "handed"] {
+    let at = stop + ", " + next
+    nr_run(w, "at work yet " + at, fn(s : Scope, chat : NrChat) -> Unit {
+      chat.has(s, "beside", false, "", fn() -> Unit { chat.told("the build", "c1") })
+      chat.stops(s, if stop == "pressed twice" { "pressed" } else { stop })
+      chat.clock.advance(1000L)
+      chat.told("the tests", "")
+      if stop == "pressed twice" { chat.stops(s, "pressed") }
+      chat.told("", "c2")
+      if next == "here" { chat.turn_over(s, "stopped") } else { chat.restarts(s, next == "handed", fn() -> Unit {}) }
+      chat.begins(s, "", at)
+      chat.told("the deploy", "c3")
+      chat.begins(s, "1: the build, words of c1, the tests, words of c2, the deploy, words of c3", at + ", told since")
+    })
+  } }
+}
+
 test "notices rest: a turn that a person stopped, found open by the next process, ends by that stop there: what was told till that turn was over rests, and nothing told since" (w : World) {
   // (killed as it was "at work", or once it was "over", the store taking nothing as it ended: "stopped again" after that)
   for has in ["at work", "over", "over, stopped again"] { for told in ["the tests", "words of c2"] {
@@ -305,21 +324,26 @@ test "notices rest: what rings again as a turn since the stop is about to begin 
   } }
 }
 
-test "notices rest: what comes after a stop begins a turn though the store has yet to take that stop" (w : World) {
-  for told in ["the tests", "words of c2"] {
-    nr_run(w, "yet to take " + told, fn(s : Scope, chat : NrChat) -> Unit {
+test "notices rest: what comes after a stop begins a turn though the store has yet to take that stop, and the end of the turn that it ends" (w : World) {
+  // ("killed": its station goes first, so nothing says there when its chat was stopped)
+  for told in ["the tests", "words of c2"] { for next in ["here", "handed", "killed"] {
+    let at = told + ", " + next
+    nr_run(w, "yet to take " + at, fn(s : Scope, chat : NrChat) -> Unit {
       let lock = chat.locks(1, 3)
-      chat.has(s, "beside", false, "the build", fn() -> Unit { chat.told("the build", "") })
+      chat.has(s, "beside", false, "", fn() -> Unit { chat.told("the build", "") })
+      nt_refuses(chat.db, "")
       chat.stops(s, "pressed")
       chat.goes(s, lock)
       lock.step(3)
-      sched_must(!chat.owner.notices.rouses("chat") && chat.owner.notices.unsaved_stops.contains("chat"), told + ", it has yet to")
+      sched_must(!chat.owner.notices.rouses("chat") && chat.owner.notices.unsaved_stops.contains("chat"), at + ", it has yet to")
       chat.clock.advance(1L)
       if told == "the tests" { chat.told(told, "") } else { chat.told("", "c2") }
-      chat.begins(s, "1: the build, " + told, told)
+      jno_must_run(chat.db, "DROP TRIGGER no_stop", [])
+      if next != "here" { chat.restarts(s, next == "handed", fn() -> Unit {}) }
+      chat.begins(s, "1: the build, " + told, at)
       let _ = lock.other.close()
     })
-  }
+  } }
 }
 
 test "notices rest: what a turn since the stop had and did not read begins the next, all at once, though the store takes no note of that" (w : World) {

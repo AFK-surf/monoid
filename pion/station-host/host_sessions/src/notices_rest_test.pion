@@ -3,6 +3,7 @@
 // begins next. The helpers are own_start_at_end_test.pion's and opener_owed_given_test.pion's.
 
 import "base_codec"
+import "host_mesh"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -125,7 +126,7 @@ fn NrChat::turn_over(self : NrChat, s : Scope, how : String) -> Unit {
   }
   let given = fn(s : Option[Scope]) -> Unit { if let Some(s) = s { sched_must(deliver_pending(self.w, s, self.engine, self.db, owner).is_ok(), "given") } }
   let _ = actor_handle_ended_with(Some(self.w), Some(s), self.engine, self.db, owner, "chat", turn, why, self.dir, now, self.clock.now_mono(), fail_kind=kind, on_stopping=fn(s : Option[Scope], run : Running) -> Unit {
-    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn, owner=stopped_of(owner, "chat", run)).is_ok(), "stopped")
+    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn).is_ok(), "stopped")
     given(s)
   }, on_finished=given)
 }
@@ -134,7 +135,7 @@ fn NrChat::turn_over(self : NrChat, s : Scope, how : String) -> Unit {
 fn NrChat::stopped_unseen(self : NrChat, turn : String) -> Unit {
   let owner = self.owner
   let _ = actor_handle_ended_with(Some(self.w), None, self.engine, self.db, owner, "chat", turn, None, self.dir, self.clock.now_wall(), self.clock.now_mono(), on_stopping=fn(_ : Option[Scope], run : Running) -> Unit {
-    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn, owner=stopped_of(owner, "chat", run)).is_err(), "not written")
+    sched_must(finish_stopped(self.w, self.engine, self.db, self.dir, "chat", turn).is_err(), "not written")
   })
 }
 
@@ -419,7 +420,7 @@ test "notices rest: with what was said since gone again as it waits for room on 
   }
 }
 
-test "notices rest: a stop takes effect as it is done: what is told till its `-stop` is rests too, though the turn that ended by it was over" (w : World) {
+test "notices rest: a `-stop` that is done late rests what is told till then too, though the turn that ended by it was over" (w : World) {
   for has in ["at work", "at work, written"] { for next in ["here", "killed", "handed"] {
     let at = has + ", " + next
     nr_run(w, "late " + at, fn(s : Scope, chat : NrChat) -> Unit {
@@ -464,10 +465,26 @@ test "notices rest: a turn that its account's hour ends is stopped by no person,
   }
 }
 
+// Its context is cleared: by a person on its pages, or (`said`) by its thread's `-clear`.
+fn NrChat::clears(self : NrChat, said : Bool) -> Unit {
+  let (w, db, owner, path) = (self.w, self.db, self.owner, "/sessions/chat/clear")
+  scope(w, fn(s : Scope) -> Unit {
+    if said {
+      hcr_says(db, "-clear")
+      owner.inbox_changed = true
+      sched_must(deliver_pending(w, s, self.engine, db, owner).is_ok(), "asked for")
+      cr_commands(w, s, self.engine, db, owner, self.dir)
+    } else {
+      let ask = host_mesh::MemberAsk::new(viewer_as("owner", BPR_WS, true), "POST", path, "{}", "{}", 1L, host_mesh::PlaneInbox::new())
+      sched_must(member_route(w, s, self.engine, db, waiting_jobs(self.dir), owner, None, open_member_events(self.dir, db, None), ask, path, "").status == 200, "cleared")
+    }
+  })
+}
+
 test "notices rest: a clear that ends a turn which waits is no stop, but with a person's beside it, whichever came first" (w : World) {
-  // (nor is it one "twice", or as its turn was being stopped for a change of its run ("switched"), a new conversation
-  // ("afresh") or its account's hour)
-  for how in ["cleared", "cleared, nothing since", "cleared twice", "switched, then cleared", "afresh, then cleared", "its hour, then cleared", "cleared, then stopped", "stopped, then cleared", "cleared, a stop said"] { for next in ["here", "killed"] {
+  // (nor is it one "said" in its thread, or "twice", or as its turn was being stopped for a change of its run ("switched"), a
+  // new conversation ("afresh") or its account's hour)
+  for how in ["cleared", "cleared, nothing since", "cleared twice", "clear said", "switched, then cleared", "afresh, then cleared", "its hour, then cleared", "cleared, then stopped", "clear said, then stopped", "stopped, then cleared", "stopped, then clear said", "cleared, a stop said"] { for next in ["here", "killed"] {
     let goes_on = !how.contains("stop")
     // (where it goes on a turn has begun with them by then)
     if goes_on && next == "killed" { continue }
@@ -479,17 +496,16 @@ test "notices rest: a clear that ends a turn which waits is no stop, but with a 
         sched_must(owner.notices.keep_in(db).is_ok(), "kept")
         chat.goes_by(owner)
         chat.told("the build", "c1")
-        let stop = fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, "chat", waiting_jobs(chat.dir)) }
-        if how.starts_with("stopped") { sched_must(stop().is_ok(), "stopped") }
+        let stop = fn() -> Unit { sched_must(stop_session(w, db, owner, "chat", waiting_jobs(chat.dir)).is_ok(), "stopped") }
+        if how.starts_with("stopped") { stop() }
         if how.starts_with("switched") { sched_must(stop_for_switch_now(db, owner, "chat"), how) }
         if how.starts_with("afresh") { sched_must(stop_for_afresh(db, owner, "chat"), how) }
         if how.starts_with("its hour") { sched_must(stop_quietly(db, owner, "chat", fn(turn : String) -> Unit { owner.failover.rate_cap_stops.set("chat", (turn, "p1", 10, 10)) }), how) }
-        for _ in 0..<(if how == "cleared twice" { 2 } else { 1 }) { sched_must(clear_session(w, db, owner, "chat", "", "en", stop).is_ok(), "cleared") }
-        if how.ends_with("stopped") { sched_must(stop().is_ok(), "stopped") }
-        if how.ends_with("said") { chat.says(20L, "-stop") }
+        for _ in 0..<(if how == "cleared twice" { 2 } else { 1 }) { chat.clears(how.contains("clear said")) }
+        if how.ends_with("stopped") { stop() }
+        if how.ends_with("a stop said") { chat.says(20L, "-stop") }
         if !how.ends_with("nothing since") { chat.told("the tests", "c2") }
       })
-      sched_must(!chat.owner.failover.turn_ends.cleared.contains("chat"), at + ", over")
       if next == "killed" { chat.next() }
       chat.begins(s, if goes_on { "1: the build, words of c1" + (if how.ends_with("nothing since") { "" } else { ", the tests, words of c2" }) } else { "" }, at)
     })

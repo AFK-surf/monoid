@@ -214,12 +214,10 @@ test "a stopped turn whose end the store does not take as the station starts is 
     let fails : Array[String] = []
     let next = wt_test_owner(owner.data)
     next.failover.owed = engine.owed
-    cac_check(next.notices.push(db, CO_KEY, "the build", 2000L, kept=false) is Ok(true), "told")
     let stops : Map[String, String] = Map::new()
     stops.set(CO_KEY, "t1")
     finish_unadopted_stop_requested_with(None, engine, db, next, stops, 3000L, fn(why : String) -> Unit { fails.push(why) })
     cac_check(fails.length() == 1 && engine.owed.by.get(CO_KEY) is Some(o) && o.turn == "t1" && o.status == "aborted", how + ": owed, " + fails.join(", "))
-    cac_check(next.notices.waits_for(CO_KEY) && !next.notices.rouses(CO_KEY), how + ": what it was told rests")
     if how == "not read" { co_put(db, "ALTER TABLE turns RENAME COLUMN away TO session_key", []) }
     let went = sa_starts(w, engine, db, owner.data, fails~)
     cac_check(went == ["resumed t2"] && sa_stands(db, "t1") == "under way|" + STOPPED_DETAIL, how + ": left alone, " + went.join(", ") + ", " + sa_stands(db, "t1"))

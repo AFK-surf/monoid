@@ -378,10 +378,7 @@ fn peer_owed(r : Remoting, cloud : base_codec::Json, ws : String, ask : base_cod
 }
 
 // When leader `to` of `ask` is told what it says: since it was last stopped (notices_rest.pion `leader_told`).
-fn asked_at(r : Remoting, ask : base_codec::Json) -> Int64 {
-  r.notices.save_stops()
-  r.notices.told_since(field(ask,"to"),remote_now())
-}
+fn asked_at(r : Remoting, ask : base_codec::Json) -> Int64 { r.notices.told_since(field(ask,"to"),remote_now()) }
 
 fn peer_notice_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, peer : String, ask : base_codec::Json, on_changed : (String) -> Unit, on_notify : (String, String) -> Unit, on_owed~ : Option[(String, String, OwedToOpener) -> Unit] = None, at~ : Int64 = remote_now()) -> Result[base_codec::Json,sql_db::SqlError] {
   let parent = field(ask,"to")

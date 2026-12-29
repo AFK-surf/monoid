@@ -56,16 +56,17 @@ struct InboxNotices {
   save_again : TryAgain
   mut meta_index_ready : Bool
   mut defer_optional_ddl : Bool
-  // When a person last stopped each chat, and what the store has yet to take of that (notices_rest.pion): how these stand,
-  // and (`stops_void`) that nothing it says of any stands.
+  // When a person last stopped each chat, the chats where the turn that this ends is at work here yet, and what the store has
+  // yet to take of these stops (notices_rest.pion): how they stand, and (`stops_void`) that nothing it says of any stands.
   mut stops : Map[String, ChatStop]
+  ending : Map[String, Bool]
   unsaved_stops : Map[String, Bool]
   mut stops_void : Bool
   stops_again : TryAgain
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new()}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new()}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.

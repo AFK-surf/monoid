@@ -44,12 +44,14 @@ fn TurnOwner::active_put(self : TurnOwner, key : String, run : Running) -> Unit 
     // (one that has its prompt already: notices_rest.pion)
     if !run.opening { self.notices.rest_over(key, turn=run.turn) }
   }
+  self.notices.ends(key, if self.stopping.get(key) == Some(run.turn) { run.turn } else { "" })
   self.procs_moved()
 }
 
 fn TurnOwner::active_drop(self : TurnOwner, key : String) -> Unit {
   keep_held(self, key)
   let _ = self.active.remove(key)
+  self.notices.ends(key, "")
   self.procs_moved()
 }
 

@@ -862,7 +862,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let _ = actor_handle_ended_with(Some(w),Some(s),engine,db,owner,key,turn,error,data,owner.wall_ms(w),owner.mono_ms(),fail_kind=fail_kind,slack_live=slack_live,lengths=Some(lengths),on_stopping=fn(s_opt : Option[Scope], run : Running) -> Unit {
           cancel_model_switch(owner,key,turn~)
           let usage_gen = counter.changed_seq(key)
-          let of = stopped_of(owner,key,run)
           let switched = owner.switching.get(key) == Some(turn)
           if switched { let _ = owner.switching.remove(key) }
           // (a person's afresh stopped it before it said a state: never said stopped, rotated, gone on with after)
@@ -874,7 +873,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             _ => None
           }
-          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none(),lengths=Some(lengths),owner=of) { Err(e) => io_eprintln(w,e); _ => () }
+          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none(),lengths=Some(lengths)) { Err(e) => io_eprintln(w,e); _ => () }
           match rate_stopped {
             Some((p, used, lim)) => rate_cap_pause_after_stop(w,db,owner,key,run.thread_id,p,used,lim,owner.wall_ms(w),turn=turn)
             None => ()
@@ -2943,7 +2942,9 @@ fn actor_handle_ended_with(
     clear_no_mcp_runtime_turn(owner, key, turn)
     // (its opener told, read before its end lets its state go; not of one that goes on at once, nor of an archived
     // chat's, told as it was archived)
-    let told = if is_compact || goes_on_after(owner, key, turn) || session_archived(db, key) { None } else { Some(stopped_opener_state(db, key, turn)) }
+    let goes_on = owner.switching.get(key) == Some(turn) || (match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false })
+    let told = if is_compact || goes_on || session_archived(db, key) { None } else { Some(stopped_opener_state(db, key, turn)) }
+    match (owner.opener, told) { (Some(_), Some((state, words))) => engine.owed.tells(key, turn, state, words, now_ms); _ => () }
     on_stopping(s_opt, run)
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false

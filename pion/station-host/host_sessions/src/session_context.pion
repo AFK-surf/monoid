@@ -300,11 +300,9 @@ fn clear_session_at(
     }
     Some(run) => {
       if !turn_waits(db,key,run.turn) { return Err((409,busy)) }
-      let theirs = owner.stopping.get(key) == Some(run.turn) && !stopped_for_else(owner,key,run.turn)
       owner.clearing.set(key,(run.turn,read_back))
       match stop() {
-        // (its turn ends as stopped, and by no person: `TurnEnds::cleared`)
-        Ok(_) => { if !theirs { owner.failover.turn_ends.cleared.set(key,run.turn) }; return Ok(()) }
+        Ok(_) => return Ok(())
         Err(e) => {
           let _ = owner.clearing.remove(key)
           return Err(e)
@@ -385,7 +383,6 @@ fn clear_after_stopped(w : World, db : sql_db::Db, owner : TurnOwner, key : Stri
 fn clear_after_stopped_at(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, said : String, now_ms : Int64) -> Result[Bool,(Int,String)] {
   let (kept,read_back) = match owner.clearing.get(key) { Some(c) => c; None => return Ok(false) }
   let _ = owner.clearing.remove(key)
-  let _ = owner.failover.turn_ends.cleared.remove(key)
   if kept != turn || owner.active.contains(key) { return Ok(false) }
   let left = match db.first("SELECT runtime_session_id FROM sessions WHERE key=?1",[base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r,"runtime_session_id")

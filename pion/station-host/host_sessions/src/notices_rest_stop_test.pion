@@ -79,10 +79,57 @@ test "notices rest: one that a turn has as its chat is stopped rests once that t
     first.rest("live", 2000L, turn="t1")
     let n = if when.contains("next") { nk_open(db) } else { first }
     let since = when.starts_with("after")
-    if since { nk_push(db, n, "since", at=2100L); n.rest_over("live", turn="t2"); ns_had(db, n, "t2", 2200L) }
+    // (that turn's runner is gone from here by then)
+    if since { n.ends("live", ""); nk_push(db, n, "since", at=2100L); n.rest_over("live", turn="t2"); ns_had(db, n, "t2", 2200L) }
     ns_unread(db, n, "t1")
     debug_assert(n.waits_for("live"), at + ": it waits again")
     ns_rouses(db, n, if since { "had" } else { "" }, at)
+    db.close()
+  }
+}
+
+test "notices rest: what comes while the turn that a stop ends is at work yet is told as of that stop, and what comes once it is over since that" {
+  let db = notices_store()
+  let n = nk_open(db)
+  let owner = nk_owner(n)
+  let puts = fn(owner : TurnOwner, turn : String, opening : Bool, stops : Bool) -> Unit {
+    if stops { owner.stopping.set("live", turn) }
+    owner.active_put("live", Running::{ ..r2_make_run("p1", turn, ["p1"]), opening })
+  }
+  puts(owner, "t1", false, false)
+  // (what begins a turn once it was told one more after each step, the clock set back now and then)
+  let steps : Array[(String, Int64, String, () -> Unit)] = [
+    ("at work", 1000L, "0", fn() -> Unit {}),
+    ("to stop", 2100L, "", fn() -> Unit { n.rest("live", 2000L, turn="t1") }),
+    ("to stop, by the clock before that", 1500L, "", fn() -> Unit {}),
+    ("its runner put in place", 2200L, "", fn() -> Unit { puts(owner, "t1", true, true) }),
+    ("to stop, asked again", 2300L, "", fn() -> Unit { n.rest("live", 1800L, turn="t1") }),
+    ("to stop, one that rests rung again", 2500L, "", fn() -> Unit { debug_assert(n.told_again("live", n.pending["live"][0], 2400L), "rung again") }),
+    ("over", 1900L, "6", fn() -> Unit { owner.active_drop("live") }),
+    ("the next, to go on on another run", 2600L, "6|7", fn() -> Unit { puts(owner, "t2", true, true) }),
+  ]
+  for i, c in steps {
+    (c.3)()
+    nk_push(db, n, i.to_string(), at=c.1)
+    ns_rouses(db, n, c.2, c.0)
+  }
+  // (a compaction's stop ends no turn)
+  n.rest("live", 3000L)
+  nk_push(db, n, "8", at=3100L)
+  ns_rouses(db, n, "8", "no turn to end")
+  db.close()
+  // (the next process takes that turn up: as one to stop, or as any other, the store not saying of the turn that it is.
+  // `again`: a person stops the chat once more before it has that turn)
+  for c in [(true, false), (true, true), (false, false)] {
+    let (stops, again) = c
+    let db = notices_store()
+    nk_open(db).rest("live", 2000L, turn="t1")
+    let next = nk_open(db)
+    nk_push(db, next, "before it is", at=2050L)
+    if again { next.rest("live", 2060L) }
+    puts(nk_owner(next), "t1", false, stops)
+    nk_push(db, next, "after that", at=2100L)
+    ns_rouses(db, next, if again { "" } else if stops { "before it is" } else { "before it is|after that" }, "taken up, to stop " + stops.to_string() + ", again " + again.to_string())
     db.close()
   }
 }
