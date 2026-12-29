@@ -204,7 +204,8 @@ try {
     host.frame(1280, 800, 2, host.clock);
     await new Promise((r) => setTimeout(r, 5));
   }
-  if (catalogRequests.length !== 1) throw new Error("expected one core catalog request");
+  // Cold start to the sign-in page uses embedded literals without blocking on a catalog download.
+  if (catalogRequests.length > 1) throw new Error("expected at most one core catalog request");
 } catch (e) {
   failed = e;
 }

@@ -25,6 +25,9 @@ test "a safe-mode device and notices without codes need only the reader's catalo
     "\u{001e}core-views.notice.cleared\u{001f}Context cleared\u{001f}"
   })
   i18n::use_catalog("en")
+  assert_eq(requests.length().to_string(), "0")
+  assert(i18n::has_key("en", "web-pages.security.appDevice"))
+  assert_eq(requests.join(","), "en")
   let inp = views::SafeModeInput::{
     available: true, viewer_sub: "owner", viewer_role: "owner", device_id: "here", device_kind: "web",
     device_sign_key: None, personal_standing: "member", personal_unbound: false, signer_unsaid: false,
