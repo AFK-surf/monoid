@@ -524,6 +524,16 @@ fn InboxNotices::load_kept_texts(self : InboxNotices, db : sql_db::Db, key : Str
   (ready, missing.length() > 0)
 }
 
+/// Those that their chats let go of before their words could be read, looked for once more: as the station stops, for the next
+/// process knows only what the store has.
+fn InboxNotices::let_go_last(self : InboxNotices, db : sql_db::Db) -> Unit {
+  for key in self.given.keys() {
+    let notes : Array[InboxNotice] = []
+    for n in self.given.get(key).unwrap_or([]) { if n.kept is Some(k) && !k.text_loaded && k.let_go.length() > 0 { notes.push(n) } }
+    let _ = self.load_kept_texts(db, key, notes)
+  }
+}
+
 fn InboxNotices::drop_missing_kept(self : InboxNotices, key : String, missing : Array[InboxNotice]) -> Unit {
   if missing.length() == 0 { return }
   notes_less(self.given, key, missing)

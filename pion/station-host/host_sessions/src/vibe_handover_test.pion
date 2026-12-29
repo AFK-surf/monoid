@@ -222,6 +222,7 @@ fn VhTurn::next(self : VhTurn, from : ClaimedHandover, blind~ : Bool = false, di
   let said = fn(why : String) -> Unit { if !self.refuses { wm_log(why) } }
   let mark = unread_taken_up(db, o.notices, "p", run, said)
   o.active.set("p", run)
+  ledger_mark_adopted(o, "p", run.turn)
   let (p, input, sent) = vh_follows(b, run, self.marks, agent)
   if mark != "" { let _ = vibe_marks_taken(p, input, mark) }
   if run.queue.asking {
@@ -245,20 +246,21 @@ fn VhTurn::in_store(self : VhTurn, text : String) -> Bool {
 // Each of `steps`, with ", " between: what is written ("one", or the station's own "reminder"), what Vibe says of it ("one
 // taken", "one refused", "one read"; "late": its station goes before it heard so), "waits": it is written nothing yet,
 // "handed": the next process has the turn ("handed blind": and keeps no notice), "killed": so, with nothing handed over
-// ("killed dim": and cannot read their words till "readable").
+// ("handed dim", "killed dim": and cannot read their words till "readable").
 // "refuse", "take": the store takes no write, and does again, what it is owed first ("handed and takes": as the next process
 // starts). "unreadable", "readable": what it keeps of the notices ("unreadable owed": of what `p` is owed) cannot be read,
-// and can again. "locked", "unlocked": another writes to its store, and is done. "looked at": the station looks at them
-// again, where it was asked to. "leave": the room is left.
-// "over", "stop", "fail": the turn is over, by itself, as a person stops it, or failed ("stop and leave": and the room is
-// left before the station looks at what that turn gives back); "idle": the next process, no turn under way; "next": another
-// turn is, in the same process.
+// and can again. "locked", "unlocked": another writes to its store ("shut": and none else can read it), and is done.
+// "looked at": the station looks at them again, where it was asked to. "leave": the room is left.
+// "over", "stop", "fail", "limit": the turn is over, by itself, as a person stops it, or failed, by a limit with nothing
+// done ("stop and leave": and the room is left before the station looks at what that turn gives back); "idle": the next
+// process, no turn under way; "next": another turn is, in the same process.
 fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
   for step in steps.split(", ") {
     let said = step.split(" ")
     match step {
       "handed" => self.next(self.hands())
       "handed blind" => self.next(self.hands(), blind=true)
+      "handed dim" => self.next(self.hands(), dim=true)
       "killed" | "killed dim" => {
         for x in self.names.keys() { if !self.kept.contains(x) { self.lost.set(x, true) } }
         self.next(ClaimedHandover::none(self.a.data + "/run"), dim=step == "killed dim")
@@ -272,19 +274,19 @@ fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
       }
       "unreadable" | "unreadable owed" => cl_away(self.a.db, if step == "unreadable" { "station_notices" } else { "opener_owed" })
       "readable" | "readable owed" => { cl_read(self.a.db, if step == "readable" { "station_notices" } else { "opener_owed" }); self.settles() }
-      "locked" => {
+      "locked" | "shut" => {
         jno_must_run(self.a.db, "UPDATE turns SET declared='all_done' WHERE id='p2'", [])
         let _ = owe_no_wait(self.a.engine)
         sched_must(self.a.db.set_busy_timeout_ms(0).is_ok(), "no wait")
         let other = match sqlite_ffi::Db::open(self.a.db.path(), sqlite_ffi::OPEN_READWRITE) { Ok(d) => d; Err(e) => panic(e.message) }
-        sched_must(other.exec("BEGIN IMMEDIATE").is_ok(), "locked")
+        sched_must(other.exec(if step == "shut" { "BEGIN EXCLUSIVE" } else { "BEGIN IMMEDIATE" }).is_ok(), step)
         self.locked = Some(other)
       }
       "unlocked" => { match self.locked { Some(other) => { let _ = other.close() }; None => () }; self.locked = None }
       "looked at" => owed_look(self.a.remote, self.a.db, self.a.owner)
       "leave" => self.leaves(steps)
-      "over" | "stop" | "fail" | "stop and leave" => {
-        self.finishes(stopped=said[0] == "stop", error=if step == "fail" { Some("no model here") } else { None })
+      "over" | "stop" | "fail" | "limit" | "stop and leave" => {
+        if step == "limit" { self.finishes(error=Some("limit: 5-hour limit reached"), kind=TurnFailKind::RateLimit) } else { self.finishes(stopped=said[0] == "stop", error=if step == "fail" { Some("no model here") } else { None }) }
         if said.contains("leave") { self.leaves(steps) }
         owed_look(self.a.remote, self.a.db, self.a.owner)
       }
@@ -310,7 +312,7 @@ fn VhTurn::does(self : VhTurn, steps : String) -> Unit {
   }
 }
 
-fn VhTurn::finishes(self : VhTurn, stopped~ : Bool = false, error~ : Option[String] = None) -> Unit {
+fn VhTurn::finishes(self : VhTurn, stopped~ : Bool = false, error~ : Option[String] = None, kind~ : TurnFailKind = TurnFailKind::Other) -> Unit {
   let (w, e, data, db, o, turn) = (self.w, self.a.engine, self.a.data, self.a.db, self.a.owner, self.run.turn)
   // (its bridge answers what it has in flight before the turn is over)
   if !stopped && error.is_none() && self.p.warm.vibe_in_flight is Some((id, _)) {
@@ -319,8 +321,8 @@ fn VhTurn::finishes(self : VhTurn, stopped~ : Bool = false, error~ : Option[Stri
   self.ended = true
   if stopped {
     sched_must(stop_session_at(db, o, "p", waiting_jobs(data), self.now(), fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stopped")
-  } else if self.locked.is_none() { jno_must_run(db, "UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(turn)]) }
-  let _ = actor_handle_ended_with(if stopped { Some(w) } else { None }, None, e, db, o, "p", turn, error, data, self.now(), 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
+  } else if self.locked.is_none() && !(kind is RateLimit) { jno_must_run(db, "UPDATE turns SET declared='all_done' WHERE id=?1", [base_codec::json_str(turn)]) }
+  let _ = actor_handle_ended_with(if stopped { Some(w) } else { None }, None, e, db, o, "p", turn, error, data, self.now(), 10000L, fail_kind=kind, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
     sched_must(finish_stopped_with(Some(w), e, db, data, "p", turn, self.now()).is_ok(), "stopped")
   })
 }
@@ -713,10 +715,13 @@ test "vibe handover: a wake is let go of though what was told cannot be read as 
     "stop and leave",
     "unreadable, stop, readable, leave",
   ] { all.push(before + ", " + then) } }
-  for before in ["killed dim", "handed, killed dim"] { for then in [
+  for before in ["handed dim", "handed, handed dim", "killed dim", "handed, killed dim"] { for then in [
     "readable, leave",
     "leave, readable",
     "leave, readable, one read",
+    // (the station goes before it looks again)
+    "leave, readable, handed",
+    "leave, readable, handed, one read",
     "leave, readable, looked at, handed",
     "leave, readable, looked at, killed",
     "one refused, readable, leave",

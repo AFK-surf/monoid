@@ -71,11 +71,12 @@ fn vh_tells(w : World, rows : Array[(String, Array[(String, String)])]) -> Unit 
 test "vibe handover: what it read while the store took no note of that is told again at most once, as one that it may have read" (w : World) {
   let handed_on = [("owed", "words?"), ("marks, notices", ""), ("all", "note letter words?")]
   vh_tells(w, [
-    ("one, one taken, refuse, one read, handed, take", handed_on),
+    // (its station wrote it itself: noted with the rest of that write or not at all)
+    ("one, one taken, refuse, one read, handed, take", [("owed, marks, notices", "words?"), ("all", "note letter words?")]),
     ("one, one taken, handed, refuse, one read, handed, take", handed_on),
-    ("refuse, one, one taken, one read, handed, take", handed_on),
+    ("refuse, one, one taken, one read, handed, take", [("owed, marks", "words?"), ("notices", ""), ("all", "note letter words?")]),
     ("refuse, one, one taken, handed, one read, handed, take", handed_on),
-    ("one, one taken, refuse, one read, handed, handed, take", [("owed", "words?"), ("marks, notices", "job? wake?"), ("all", "note letter job? wake? words?")]),
+    ("one, one taken, refuse, one read, handed, handed, take", [("owed", "words?"), ("marks, notices", "job? wake? words?"), ("all", "note letter job? wake? words?")]),
     ("one, one taken, handed, refuse, one read, killed, take", [("owed", "words?"), ("marks, notices", ""), ("all", "job? wake? words? room?")]),
     ("one, one taken, handed, refuse, one read, over, take", [("owed", "words?"), ("marks, notices", "note letter"), ("all", "note letter words?")]),
     ("one, one taken, handed, refuse, one read, fail, take", [("owed", "held: words?"), ("marks, notices", "held: note letter job? wake? room?"), ("all", "held: note letter job? wake? words? room?")]),
@@ -86,8 +87,19 @@ test "vibe handover: what it read while the store took no note of that is told a
     ("one, one taken, killed, refuse, one read, fail, take", [("owed", "held: job? wake? words?"), ("marks, notices", ""), ("all", "held: note letter job? wake? words?")]),
     // (its station has the turn all along: of what is in memory alone nothing says that it was read)
     ("one, one taken, refuse, one read, over, take", [("owed, all", "note letter words? room"), ("marks, notices", "note letter room")]),
-    ("one, one taken, refuse, one read, fail, take", [("owed, all", "held: note letter job? wake? words? room"), ("marks, notices", "held: note letter job? wake? room")]),
-    ("one, one taken, refuse, one read, stop, take", [("owed", "held: job? wake? words? room"), ("marks, notices", "held: job? wake? room")]),
+    ("one, one taken, refuse, one read, fail, take", [("owed, marks, notices, all", "held: note letter job? wake? words? room")]),
+    ("one, one taken, refuse, one read, stop, take", [("owed, marks, notices", "held: job? wake? words? room")]),
+  ])
+}
+
+test "vibe handover: a turn that a limit ends with nothing done gives back all that it was written, whatever the store took note of, but what a process before it was told is read" (w : World) {
+  vh_tells(w, [
+    ("one, one taken, one read, limit", [("", "held: note letter job wake words room")]),
+    ("one, one taken, refuse, one read, take, limit", [("owed, marks, notices, all", "held: note letter job wake words room")]),
+    ("one, one taken, refuse, one read, limit, take", [("owed, marks, notices, all", "held: note letter job? wake? words? room")]),
+    ("one, one taken, handed, one read, limit", [("", "")]),
+    ("one, one taken, handed, refuse, one read, take, limit", [("owed, marks, notices, all", "")]),
+    ("one, one taken, refuse, one read, handed, take, limit", [("owed, marks, notices", "held: words?"), ("all", "note letter words?")]),
   ])
 }
 
@@ -236,6 +248,11 @@ test "vibe handover: what it was written is told again, all of it together, thou
     ("one, one taken, killed, unreadable, fail, readable", "held: note letter job? wake? words?"),
     ("one, one taken, handed, locked, over, unlocked", "note letter job wake words? room"),
     ("one, one taken, handed, one read, locked, over, unlocked", ""),
+    // (a store that none can read is not told that the turn is over: what its chat is owed waits for the station's next start)
+    ("one, one taken, handed, shut, over, unlocked", "note letter job wake room"),
+    ("one, one taken, handed, one read, shut, over, unlocked", ""),
+    ("one, one taken, killed, shut, over, unlocked", "note letter job? wake?"),
+    ("one, one taken, shut, over, unlocked", "note letter job wake words room"),
     ("one, one taken, locked, fail, unlocked", "held: note letter job? wake? words? room"),
     ("one, one taken, killed, locked, fail, unlocked", "held: note letter job? wake? words?"),
     ("one, one taken, killed, handed, locked, fail, unlocked", "held: note letter job? wake? words?"),

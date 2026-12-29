@@ -128,15 +128,14 @@ fn owed_unread_names(db : sql_db::Db, notices : InboxNotices, key : String, turn
 
 /// `key`'s agent said in `turn` that it read what it was written under `name`: that turn's, as if handed to it.
 /// `numbered`: its name is a number, which the next process of a Codex or MAR gives again, so it is this turn's alone, and
-/// not kept once it was read.
-fn owed_read_named(db : sql_db::Db, notices : InboxNotices, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
+/// not kept once it was read. `with_it`: those that are noted in one with the rest of the write.
+fn owed_read_named(db : sql_db::Db, notices : InboxNotices, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false, with_it~ : Array[InboxNotice] = []) -> Result[Unit, sql_db::SqlError] {
   if name == "" { return Ok(()) }
   for r in notices.owed_unread_of(db, key)? {
     if field(prop(r.1, "written"), "name") != name || (numbered && owed_written_in(r.1) != turn) { continue }
     let id = job_runs::opener_owed_id_of(r.1)
+    if owed_among(with_it, id) { continue }
     let _ = job_runs::opener_owed_given(job_runs::RunsDb::of(db), key, r.0, id, turn, if numbered { "" } else { name }, at)?
-    // (it waits no more, whatever the store takes of what came with it)
-    notices.drop_owed(key, id)
   }
   notices.kept_read_named(db, key, turn, name, at, numbered~)
 }
@@ -195,11 +194,12 @@ let OWED_UNREADABLE : String = ""
 fn InboxNotices::owed_over(self : InboxNotices, db : sql_db::Db, key : String, turn : String, how : UnreadTurn, went : (String, Bool) -> GivenOver) -> Result[Unit, sql_db::SqlError] {
   let owes = match self.owed_unread_of(db, key) {
     Ok(xs) => xs
-    Err(e) => {
-      // (told by the next look that can read them, `owed_look`)
+    Err(_) => {
+      // (told by the next look that can read them, `owed_look`. What came with them does not wait for that: where nothing can
+      // be read, the turn's end is not noted either, and nothing would say later that it is over)
       self.look = true
       if unread_failed(how) { self.mark_failed_owed(key, OWED_UNREADABLE) }
-      return Err(e)
+      return Ok(())
     }
   }
   // (each is looked at again whatever comes of it, and which of them failed with the turn is known before the first write

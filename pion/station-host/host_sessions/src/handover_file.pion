@@ -1613,6 +1613,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   // (a turn that goes on: what of its acks the store did not take even now)
   for key in owner.active.keys() { e.owed.owe_given(given_unnoted(owner, key, owner.active[key], wall_now())) }
   // (a turn under way is handed on without what it was told: the store alone says that)
+  owner.notices.let_go_last(db)
   owner.notices.save_kept(wait_ms=STOP_LOCKS_MS)
   settle_owed_ends(w_opt, e, db, owner, owner.mono_ms(), all=true, lengths~)
   (handed, told)
