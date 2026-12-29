@@ -355,9 +355,14 @@ fn give_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : Tu
 }
 
 // Whether a turn of `key` is under way, or one is to begin by itself.
-fn goes_on_here(owner : TurnOwner, key : String) -> Bool {
-  owner.active.contains(key) || owner.waiting.contains(key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) || owner.failover.cap_queue.get(key).is_some() || resume_kept(owner, key)
+fn goes_on_here(owner : TurnOwner, key : String) -> Bool { owner.active.contains(key) || begins_by_itself(owner, key) }
+
+fn begins_by_itself(owner : TurnOwner, key : String) -> Bool {
+  owner.waiting.contains(key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) || owner.failover.cap_queue.get(key).is_some() || resume_kept(owner, key)
 }
+
+// Whether `key` waits for something here, whether the store says so, does not say so yet, or never will.
+fn waits_here(owner : TurnOwner, key : String) -> Bool { begins_by_itself(owner, key) || owner.failover.owed.ends_waiting(key) }
 
 // What `key` waits for, taken up from the store as a start does (`restore_waiting_timers`), to the same deadline: it came
 // here, or its context was compacted, which ends no turn. Asked of one that left too: none for one handed on, archived or

@@ -45,15 +45,42 @@ fn opener_of_end(owner : TurnOwner, key : String, turn : String, asked_before : 
 }
 
 // What the opener of a chat is told of a turn stopped in it: the state it had said, else that it was stopped
-// (actor_run_turn.pion `ended`).
-fn stopped_opener_state(db : sql_db::Db, key : String, turn : String) -> (String,String) {
+// (actor_run_turn.pion `ended`). `hour`: by no person but for its account's hour, in these words (`rate_cap_stop_words`): its
+// chat stands still till it is written to, which its opener may do.
+fn stopped_opener_state(db : sql_db::Db, key : String, turn : String, hour~ : String = "") -> (String,String) {
+  let unsaid = if hour == "" { ("stopped","") } else { ("failed",hour) }
   match db.first("SELECT declared,need FROM turns WHERE id=?1 AND session_key=?2",[base_codec::json_str(turn),base_codec::json_str(key)]) {
     Ok(Some(r)) => match opener_state(text_column(r,"declared"),None,text_column(r,"need")) {
       Some((state,words)) if state != "failed" => (state,words)
-      _ => ("stopped","")
+      _ => unsaid
     }
-    _ => ("stopped","")
+    _ => unsaid
   }
+}
+
+// A person stopped chat `key` with no turn at work, called off its next try, or cleared or archived it: what it waited for, or
+// what waited for it, was let go of, and its leader would wait on. (A turn that was held is told as it ends:
+// `settle_waiting_turn`.)
+fn idle_stop_told(owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
+  match owner.opener { Some(tell) => tell("stop:" + key + ":" + now_ms.to_string(),key,"stopped",""); None => () }
+}
+
+// The same where what a person stopped of chat `key`, `run`, tells nobody as it ends: a compaction, something having waited
+// beside it (`waited`), or a start kept for its login or its folder, whose turn is yet to begin (`again`: stopped already).
+fn untold_stop_told(owner : TurnOwner, key : String, run : Running, waited : Bool, again : Bool, now_ms : Int64) -> Unit {
+  if if owner.borrow.compacts(key,run) { waited } else { !again && owner.failover.login_holds.contains(key) } { idle_stop_told(owner,key,now_ms) }
+}
+
+// What chat `key` waits for is over as a person archives it (`drain_archived`): what is waited for here, or as its store has it
+// yet, a compaction having let go of it till that is over.
+fn wait_archived_told(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Unit {
+  let waits = waits_here(owner,key) || owner.failover.tools.retry_due.contains(key) || is_waiting_in_db(db,key) is Ok(true)
+  let ends = match owner.active.get(key) {
+    // (told by its turn, but one kept for its login or its folder has none)
+    Some(run) => if owner.borrow.compacts(key,run) { waits } else { run.turn == "" }
+    None => waits && peek_suspended_turn(owner,key) is None
+  }
+  if ends { idle_stop_told(owner,key,now_ms) }
 }
 
 // What the leader of a chat is told where its context could not be compacted (`compact_failed_told`): no end of a turn, so

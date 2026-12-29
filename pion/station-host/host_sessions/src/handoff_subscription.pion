@@ -341,14 +341,13 @@ fn stop_moving_turn(owner : TurnOwner, key : String) -> Bool {
   }
 }
 
-/// `key` was stopped on its way to another station (`stop_moving_turn`), its chat told so at once (`told`) or not: its turn,
-/// which ends as that does, tells of this stop only where it was not (`TurnEnds::stop_taken`).
-fn moving_stop_told(db : sql_db::Db, owner : TurnOwner, key : String, told : Bool) -> Unit {
-  let turn = match standing_turn(db, key) {
-    Ok(Some(last)) if told && sql_db::row_val(last, "ended_at") is Null => Some(text_column(last, "id"))
-    _ => None
-  }
-  owner.failover.turn_ends.stop_taken(key, turn)
+/// `key` was stopped on its way to another station (`stop_moving_turn`), its chat told so at once (`told`) or not: the turn that
+/// was to go on there, which ends as that does, tells of this stop only where it was not (`TurnEnds::stop_taken`). Whether that
+/// is open yet: its leader is told as it ends, else of what this stop let go of, now (`idle_stop_told`).
+fn moving_stop_told(db : sql_db::Db, owner : TurnOwner, key : String, told : Bool) -> Bool {
+  let last = match standing_turn(db, key) { Ok(Some(row)) => Some(row); _ => None }
+  owner.failover.turn_ends.stop_taken(key, match last { Some(row) if told => Some(text_column(row, "id")); _ => None })
+  last is Some(row) && sql_db::row_val(row, "ended_at") is Null
 }
 
 /// Whether a person stopped the turn held for handoff `token` of session `key`, the mark taken out.
@@ -380,7 +379,8 @@ fn rate_limit_handoff_failed_settle(
   // (no station had one free: none is asked again for a while, `handoff_in_cooldown`)
   if subscription_only && !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, say=!owner.failover.turn_ends.take_stop_told(key, turn)) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, say=!owner.failover.turn_ends.take_stop_told(key, turn), tells=true) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    owner.notices.look = true
     return true
   }
   if !subscription_only || retain_in_flight { return false }
@@ -460,7 +460,8 @@ fn auth_handoff_failed_settle(
 ) -> Bool {
   if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, say=!owner.failover.turn_ends.take_stop_told(key, turn)) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, say=!owner.failover.turn_ends.take_stop_told(key, turn), tells=true) { Err(e) => io_eprintln(w, e); Ok(_) => () }
+    owner.notices.look = true
     return true
   }
   if !subscription_only || retain_in_flight { return false }

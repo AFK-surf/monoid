@@ -25,7 +25,8 @@ struct TurnEnds {
   // The `-stop` yet to be done that the last turn ended as stopped for, its chat told so with that end, by session, until it
   // is done: it says nothing more then (own_start.pion `stop_yet_to_do`). Or what a person stopped whose chat was told of that
   // before it ends: it says nothing more of it either, but of a later stop it does (`stop_taken`). That is a compaction asked
-  // for before such a `-stop`, or a turn on its way to another station (handoff_subscription.pion `moving_stop_told`).
+  // for before such a `-stop`, or what was to go on at another station, a turn held for that or a wait that was over
+  // (handoff_subscription.pion `moving_stop_told`).
   stops_told : Map[String, String]
   // The run its runner said it is of the last turn told to have failed, by session, until its end is taken in
   // (stop_lookback.pion).
@@ -333,7 +334,7 @@ fn stop_pending_connect_settle(db : sql_db::Db, owner : TurnOwner, key : String,
   }
   let _ = owner.failover.turn_ends.pending_connect_settle.remove(key)
   host_runtime::cancel(pending.cancel)
-  settle_waiting_turn(db, owner, key, pending.run.turn, "stopped", "other: stopped", now_ms)
+  settle_waiting_turn(db, owner, key, pending.run.turn, "stopped", "other: stopped", now_ms, tells=Some(stopped_opener_state(db, key, pending.run.turn)))
   true
 }
 

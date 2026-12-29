@@ -471,7 +471,8 @@ fn take_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {
   match take_auth_recheck_waiter(owner, key) { Some(wt) => Some(wt.run.turn); None => None }
 }
 
-fn settle_waiting_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, outcome : String, detail : String, now_ms : Int64) -> Unit {
+// `tells`: what the leader of its chat, told nothing while it was held, hears of its end.
+fn settle_waiting_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, outcome : String, detail : String, now_ms : Int64, tells~ : Option[(String, String)] = None) -> Unit {
   owner.release_slot(key)
   let _ = owner.nudging.remove(key)
   if db.run_outflow_session(
@@ -484,12 +485,13 @@ fn settle_waiting_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
   surface_asked(db, owner, key)
   owner.inbox_changed = true
   wake_turn_waiters(owner, key)
+  match (owner.opener, tells) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
 }
 
 fn stop_suspended_auth_turn(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Bool {
   match take_suspended_turn(owner, key) {
     Some(turn) => {
-      settle_waiting_turn(db, owner, key, turn, "aborted", "other: stopped", now_ms)
+      settle_waiting_turn(db, owner, key, turn, "aborted", "other: stopped", now_ms, tells=Some(stopped_opener_state(db, key, turn)))
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
       true
     }
@@ -497,9 +499,10 @@ fn stop_suspended_auth_turn(db : sql_db::Db, owner : TurnOwner, key : String, no
   }
 }
 
-fn abort_auth_recheck_for_session(db : sql_db::Db, owner : TurnOwner, key : String, detail : String, now_ms : Int64) -> Unit {
+// (`by_person`: its leader is told, as of a stop)
+fn abort_auth_recheck_for_session(db : sql_db::Db, owner : TurnOwner, key : String, detail : String, now_ms : Int64, by_person~ : Bool = false) -> Unit {
   match take_suspended_turn(owner, key) {
-    Some(turn) => settle_waiting_turn(db, owner, key, turn, "aborted", detail, now_ms)
+    Some(turn) => settle_waiting_turn(db, owner, key, turn, "aborted", detail, now_ms, tells=if by_person { Some(stopped_opener_state(db, key, turn)) } else { None })
     None => ()
   }
 }
@@ -525,7 +528,7 @@ fn settle_pending_launches(owner : TurnOwner, profile : Option[String], settle :
 
 fn fail_auth_recheck_for_profile(db : sql_db::Db, owner : TurnOwner, profile_id : String, detail : String, now_ms : Int64) -> Unit {
   settle_pending_launches(owner, Some(profile_id), fn(key, turn) {
-    settle_waiting_turn(db, owner, key, turn, "failed", detail, now_ms)
+    settle_waiting_turn(db, owner, key, turn, "failed", detail, now_ms, tells=Some(("failed", detail)))
   })
   let waiters = match owner.failover.auth_recheck_waiters.get(profile_id) {
     Some(xs) => {
@@ -535,7 +538,7 @@ fn fail_auth_recheck_for_profile(db : sql_db::Db, owner : TurnOwner, profile_id 
     None => return
   }
   for wt in waiters {
-    settle_waiting_turn(db, owner, wt.key, wt.run.turn, "failed", detail, now_ms)
+    settle_waiting_turn(db, owner, wt.key, wt.run.turn, "failed", detail, now_ms, tells=Some(("failed", detail)))
   }
 }
 

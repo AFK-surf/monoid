@@ -474,6 +474,12 @@ fn clear_stopped_auto_compact(db : Option[sql_db::Db], key : String) -> Unit {
   }
 }
 
+// Whether what is under way in session `key` is a compaction, or its place is held for one.
+fn Borrowing::compacts(self : Borrowing, key : String, run : Running) -> Bool {
+  for p in self.parked { if p.1 is ParkedCompact(k, _) && k == key { return true } }
+  run.compact
+}
+
 // What session `key` kept while its login was read, let go of (a stop).
 fn Borrowing::drop_parked_of(self : Borrowing, key : String) -> Unit {
   let kept : Array[(String,Parked)] = []

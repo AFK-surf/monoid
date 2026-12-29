@@ -1013,11 +1013,21 @@ fn handle_pre_turn_exhausted_failed(
 ) -> Unit {
   owner.failover.handoff_failed_at.set(key, now_ms)
   owner.failover.handoff_skip_preturn.set(key, "skip")
-  if retain_in_flight { return }
   let has_pending = match station_store::has_pending_db(db, key) {
     Ok(v) => v
     Err(_) => true
   }
+  if stopped {
+    // (a wait over that it was to go on with there, which no turn here is held for: its chat and its leader are told now, but
+    // where that stop let go of something else, or its person has said more since)
+    let told = owner.failover.turn_ends.stops_told.contains(key)
+    owner.failover.turn_ends.stop_taken(key, None)
+    if turn != "" && !told && !has_pending {
+      if post_session_notice(w, db, data, key, "station.notice.stopped") is Err(e) { io_eprintln(w, e.message) }
+      idle_stop_told(owner, key, now_ms)
+    }
+  }
+  if retain_in_flight { return }
   if has_pending {
     match deliver_pending(w, s, engine, db, owner, only_keys=Some([key])) {
       Err(e) => io_eprintln(w, e)

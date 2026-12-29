@@ -188,16 +188,20 @@ test "opener_owed: a leader hears once of a stop that its chat's station ends as
 }
 
 test "opener_owed: a leader hears once of a turn stopped that its chat is told nothing of, its station killed as the end of that was written" (w : World) {
-  // (at its account's hour, which it waits for: the actor says so itself)
-  let a = or_station(w)
-  a.stopping()
-  let _ = actor_handle_ended_with(None, None, a.engine, a.db, a.owner, "c", "t1", None, a.data, remote_now(), 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
-    debug_assert(finish_stopped_with(None, a.engine, a.db, a.data, "c", "t1", remote_now(), say=false).is_ok(), "ended")
-    a.owner.opener = None
-  })
-  let then = a.next(w)
-  debug_assert(then.heard("p").length() == 1 && then.heard("p")[0].contains("was stopped by a person"), then.heard("p").join("|"))
-  then.close()
+  // (told already as it was stopped, or, `hour`, told by the actor itself of its account's hour, which its leader hears of too)
+  for hour in [false, true] {
+    let a = or_station(w)
+    a.stopping()
+    if hour { a.owner.failover.rate_cap_stops.set("c", ("t1", "p1", 10, 10)) }
+    let _ = actor_handle_ended_with(None, None, a.engine, a.db, a.owner, "c", "t1", None, a.data, remote_now(), 10000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
+      debug_assert(finish_stopped_with(None, a.engine, a.db, a.data, "c", "t1", remote_now(), say=false).is_ok(), "ended")
+      a.owner.opener = None
+    })
+    let then = a.next(w)
+    let heard = then.heard("p")
+    debug_assert(heard.length() == 1 && heard[0].contains(if hour { "stopped with an error: " } else { "was stopped by a person" }) && heard[0].contains("10/10") == hour, heard.join("|"))
+    then.close()
+  }
 }
 
 test "opener_owed: a stop that ends no turn, or one held for another station's account, or one that goes on by itself keeps nothing for a leader" (w : World) {

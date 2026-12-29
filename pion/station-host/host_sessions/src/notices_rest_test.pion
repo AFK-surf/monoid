@@ -130,9 +130,11 @@ fn nr_run(w : World, name : String, f : (Scope, NrChat) -> Unit, hourly~ : Bool 
 }
 
 fn NrChat::goes_by(self : NrChat, owner : TurnOwner) -> Unit {
+  let remote = rk_remote(self.w, self.engine, self.db, owner)
   self.owner = owner
   self.engine.owed.notices = Some(owner.notices)
-  self.remote = rk_remote(self.w, self.engine, self.db, owner)
+  self.remote = remote
+  owner.opener = Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remote.tell_opener(turn, child, state, words) })
 }
 
 // The station's next process: killed, or (`handed`) with what the one before handed over.

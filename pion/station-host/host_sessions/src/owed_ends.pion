@@ -118,7 +118,7 @@ fn OwedEnds::ends_waiting(self : OwedEnds, key : String, failed~ : Bool = false)
 }
 
 // The wait `key`'s turn ended in is let go of before the store took that end: it is to be written as one of a wait that was
-// stopped (`stop_wait_in_db`), and its leader told nothing of it. Whether it ended in one.
+// stopped (`stop_wait_in_db`), and its leader told nothing of it but of that stop (`idle_stop_told`). Whether it ended in one.
 fn OwedEnds::wait_stopped(self : OwedEnds, key : String) -> Bool {
   if !self.ends_waiting(key) { return false }
   let o = self.by[key]

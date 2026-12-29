@@ -353,9 +353,12 @@ fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String,
     Ok(true) => {
       if !read_back {
         if stopped { wait_stopped(owner,key,held=theirs) }
-        let _ = waits_let_go(owner,key)
-        if owner.failover.tools.cancel_retry(key) { told_session(owner,key) }
+        let waited = waits_let_go(owner,key) || stopped
+        let tools = owner.failover.tools.cancel_retry(key)
+        if tools { told_session(owner,key) }
         if gives { clear_failed_input(owner,key) }
+        // (a turn that it ended told its leader as it ended)
+        if waited || tools { idle_stop_told(owner,key,now_ms) }
       }
       context_cleared(owner,key,read_back)
       Ok(())

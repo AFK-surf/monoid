@@ -845,8 +845,10 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
     owner.archived.push(archived)
     match owner.warm.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
     match owner.active.get(archived) { Some(run) => host_runtime::cancel(run.stop); None => () }
-    abort_auth_recheck_for_session(db, owner, archived, "other: archived", now)
-    stop_turn_as_archived(db, owner, archived, by_person=caller.is_none() && !by_agent)
+    let by_person = caller.is_none() && !by_agent
+    if by_person { wait_archived_told(db, owner, archived, now) }
+    abort_auth_recheck_for_session(db, owner, archived, "other: archived", now, by_person~)
+    stop_turn_as_archived(db, owner, archived, by_person~)
     end_left_of(owner,archived)
     background_forgotten(owner,archived)
     abandon_session_retries(owner,archived)
