@@ -130,12 +130,13 @@ fn acp_emit_live(input : RunnerInput, secrets : Array[String]) -> (String) -> Un
 // One turn of an ACP runtime (acp.ts: Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build), its process started for
 // it: `initialize` (what the runtime asks then: acp_runtimes.pion `initialized`), `session/load` of the session it
 // keeps or `session/new`, what it runs with (`opened`), then the prompt, ended by its answer.
-fn acp_init_initial_lease(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchSpec, input : RunnerInput, profile_id : String) -> Unit {
+fn acp_init_initial_lease(w : World, p : AcpProcess, spec : station_drivers::DriverLaunchSpec, input : RunnerInput, profile_id : String, now_ms~ : Option[Int64] = None) -> Unit {
   let borrowed = profile_id != "" && borrowed_profile(w, input.data, profile_id)
+  let now = match now_ms { Some(t) => t; None => clock_now_ms(w) }
   let (until, opened) = if spec.runtime is Vibe {
-    vibe_initial_lease(w, borrowed, input.profile_home, clock_now_ms(w))
+    vibe_initial_lease(w, borrowed, input.profile_home, now)
   } else {
-    agy_initial_lease(borrowed, input.profile_home, clock_now_ms(w))
+    agy_initial_lease(borrowed, input.profile_home, now)
   }
   p.sign_in_until = until
   p.sign_in_opened_at = opened

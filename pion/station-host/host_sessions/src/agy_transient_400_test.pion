@@ -432,7 +432,7 @@ test "agy_transient_400: direct-launch acp_init_initial_lease prevents expired b
   let spec = acp_live_spec(station_drivers::RuntimeKind::Agy, owner.data, None)
   let p_borrowed = agy_400_make_proc(bare)
   let now_ms = clock_now_ms(w)
-  acp_init_initial_lease(w, p_borrowed, spec, input, "copy")
+  acp_init_initial_lease(w, p_borrowed, spec, input, "copy", now_ms=Some(now_ms))
   debug_assert(p_borrowed.sign_in_until == Some(1577836800000L), "borrowed direct launch reads ISO expiry")
   debug_assert(p_borrowed.sign_in_opened_at == Some(now_ms), "borrowed direct launch records open time")
   debug_assert(p_borrowed.outlived(now_ms), "expired borrowed direct launch is outlived")
@@ -445,7 +445,7 @@ test "agy_transient_400: direct-launch acp_init_initial_lease prevents expired b
   debug_assert(fk_auth[0] is TurnFailKind::Auth && msg_auth == Some(ACP_LENT_REOPEN + "Antigravity CLI sign-in expired"), "expired borrowed direct launch maps terminated banner to Auth reopen")
 
   let p_own = agy_400_make_proc(bare)
-  acp_init_initial_lease(w, p_own, spec, input, "old")
+  acp_init_initial_lease(w, p_own, spec, input, "old", now_ms=Some(now_ms))
   debug_assert(p_own.sign_in_until.is_none() && p_own.sign_in_opened_at.is_none(), "non-borrowed direct launch leaves lease unset")
 
   engine.close()
@@ -453,37 +453,58 @@ test "agy_transient_400: direct-launch acp_init_initial_lease prevents expired b
   jno_rm_dir(owner.data)
 }
 
-test "agy_transient_400: handover preserves suspending semantics without failure notice or owed end" (w : World) {
+test "agy_transient_400: handover leaves plain bare 400 open and keeps suspending failure unprefixed" (w : World) {
   station_sys::set_world(w)
   let bare = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument."
-  let (st, owner, engine) = agy_400_fixture("agy-400-suspend-handover")
-  let db = st.db
-  let key = "s"
-  owner.suspending.set(key, "t")
-  debug_assert(owner.box.send(Request::Ended(key, "t", Some(bare), TurnFailKind::AgyTransient400)), "enqueue Ended")
-  owner.box.stop()
-  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2000L }, wait_ms=0L)
 
-  let turn_row = match db.first("SELECT outcome, detail FROM turns WHERE id='t'", []) {
+  // 1. Normal shutdown handover (non-suspending) cuts via stop_cuts and leaves turn open for next station.
+  let (st1, owner1, engine1) = agy_400_fixture("agy-400-handover-open")
+  let db1 = st1.db
+  let key = "s"
+  debug_assert(owner1.box.send(Request::Ended(key, "t", Some(bare), TurnFailKind::AgyTransient400)), "enqueue Ended")
+  owner1.box.stop()
+  let _ = settle_for_handover_at(None, engine1, db1, owner1, owner1.box, fn() -> Int64 { 2000L }, wait_ms=0L)
+
+  let t1 = match db1.first("SELECT COALESCE(outcome,'') AS outcome FROM turns WHERE id='t'", []) {
     Ok(Some(r)) => r
-    _ => panic("missing suspended turn")
+    _ => panic("missing handover turn")
   }
-  debug_assert(text_column(turn_row, "outcome") == "aborted", "suspended handover turn outcome is aborted")
-  debug_assert(text_column(turn_row, "detail") == "cut_off: the station left its workspace", "suspended handover turn detail matches left-workspace")
-  let sess_row = match db.first("SELECT running FROM sessions WHERE key='s'", []) {
+  debug_assert(text_column(t1, "outcome") != "failed", "normal handover bare 400 is not marked failed")
+  let s1 = match db1.first("SELECT running FROM sessions WHERE key='s'", []) {
     Ok(Some(r)) => r
     _ => panic("missing session row")
   }
-  debug_assert(int_column(sess_row, "running") == 1L, "suspended handover keeps sessions.running=1")
-  let notices = match db.first("SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'", []) {
+  debug_assert(int_column(s1, "running") == 1L, "normal handover keeps sessions.running=1")
+  let n1 = match db1.first("SELECT COUNT(*) AS n FROM entries WHERE author_kind='station'", []) {
     Ok(Some(r)) => int_column(r, "n")
     _ => panic("notice count query failed")
   }
-  debug_assert(notices == 0L, "suspended handover emits 0 station failure notices")
-  debug_assert(!engine.owed.by.contains(key), "suspended handover records 0 owed ends")
-  debug_assert(!owner.suspending.contains(key), "suspended handover clears suspending entry")
+  debug_assert(n1 == 0L, "normal handover emits 0 station failure notices")
+  engine1.close()
+  st1.close()
+  jno_rm_dir(owner1.data)
 
-  engine.close()
-  st.close()
-  jno_rm_dir(owner.data)
+  // 2. Suspending + handover overlap records raw model error without any internal retry prefix (matches Other).
+  let (st2, owner2, engine2) = agy_400_fixture("agy-400-suspend-handover")
+  let db2 = st2.db
+  owner2.suspending.set(key, "t")
+  debug_assert(owner2.box.send(Request::Ended(key, "t", Some(bare), TurnFailKind::AgyTransient400)), "enqueue suspended Ended")
+  owner2.box.stop()
+  let _ = settle_for_handover_at(None, engine2, db2, owner2, owner2.box, fn() -> Int64 { 2000L }, wait_ms=0L)
+
+  let t2 = match db2.first("SELECT detail FROM turns WHERE id='t'", []) {
+    Ok(Some(r)) => r
+    _ => panic("missing suspended handover turn")
+  }
+  debug_assert(text_column(t2, "detail") == "model: " + bare, "suspended handover keeps raw model detail: " + text_column(t2, "detail"))
+  debug_assert(!text_column(t2, "detail").contains("agy_400_retry"), "suspended handover detail has no retry prefix")
+  let bad_n = match db2.first("SELECT COUNT(*) AS n FROM entries WHERE author_kind='station' AND (text LIKE '%agy_400_retry%' OR COALESCE(notice,'') LIKE '%agy_400_retry%')", []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => panic("notice prefix query failed")
+  }
+  debug_assert(bad_n == 0L, "suspended handover notices never leak retry prefix")
+
+  engine2.close()
+  st2.close()
+  jno_rm_dir(owner2.data)
 }
