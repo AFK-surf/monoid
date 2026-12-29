@@ -258,9 +258,6 @@ fn block_page_phrases() -> Array[String] {
 /// claude.ts `classifyResult`: what failed a turn whose result was an error, by what it said.
 pub fn classify_result(text : String) -> String {
   let lower = jscase::lower(text)
-  if refused(text) {
-    return "refused"
-  }
   if jscase::has_word(lower, "402") || any_contains(lower, credit_limit_phrases()) {
     return "rate_limit"
   }
@@ -272,13 +269,16 @@ pub fn classify_result(text : String) -> String {
     lower.contains("token") ||
     lower.contains("scope") {
       return "auth"
-    } else if any_contains(lower, refused_phrases()) {
+    } else if refused(text) || any_contains(lower, refused_phrases()) {
       return "refused"
     } else if any_contains(lower, block_page_phrases()) {
       return "blocked"
     } else {
       return "denied"
     }
+  }
+  if refused(text) {
+    return "refused"
   }
   if lower.contains("authenticat") ||
   lower.contains("api key") ||
@@ -316,9 +316,6 @@ pub fn classify_result(text : String) -> String {
 /// using the same 403 split as `classify_result`.
 pub fn auth_failure_reason(text : String) -> String {
   let lower = jscase::lower(text)
-  if refused(text) {
-    return "refused"
-  }
   if jscase::has_word(lower, "401") {
     return "auth"
   }
@@ -327,13 +324,16 @@ pub fn auth_failure_reason(text : String) -> String {
     lower.contains("token") ||
     lower.contains("scope") {
       return "auth"
-    } else if any_contains(lower, refused_phrases()) {
+    } else if refused(text) || any_contains(lower, refused_phrases()) {
       return "refused"
     } else if any_contains(lower, block_page_phrases()) {
       return "blocked"
     } else {
       return "denied"
     }
+  }
+  if refused(text) {
+    return "refused"
   }
   "auth"
 }

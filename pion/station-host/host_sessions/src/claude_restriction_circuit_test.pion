@@ -600,3 +600,131 @@ test "claude_restriction_circuit: api_retry 403 kind, API completion 403/open-er
   store.close()
   rl_rm_tree(dir)
 }
+
+test "claude_restriction_circuit: R3 stream Disconnected after api_retry 403, open_attempt_error 403 stop, and overtaken HostSaid timeout settles ok" (w : World) {
+  station_sys::set_world(w)
+
+  // 1. P1-1: Real stream_turn_with receiving api_retry 403 Access denied + Disconnected returns TurnFailKind::Denied.
+  let run_dir = rl_temp_dir("pr-a1-r3-runner")
+  let stop = host_runtime::CancelToken::new()
+  let (input1, _, _) = rdl_make_input(run_dir, "k-r3-1", "t-r3-1", "", "", "", "", false, stop)
+  let cred1 = ActiveCredential::{ token: None, known: true }
+  let fk1 : Array[TurnFailKind] = [TurnFailKind::Other]
+  let mut step1 = 0
+  let res1 = stream_turn_with(
+    None,
+    rdl_prompt_json("hi"),
+    input1,
+    cred1,
+    "11111111-1111-4111-8111-111111111111",
+    fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[AgentOutput, String] {
+      step1 += 1
+      if step1 == 1 {
+        Ok(Out("{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"Access denied\"}\n".to_bytes()))
+      } else {
+        Ok(Closed)
+      }
+    },
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    fn(_n : Int64) -> Unit { () },
+    fail_kind=fk1,
+  )
+  debug_assert(res1 == Err("403 Access denied"), "api_retry 403 + Disconnected msg: " + match res1 { Ok(_) => "ok"; Err(e) => e })
+  debug_assert(fk1[0] is TurnFailKind::Denied, "api_retry 403 Access denied + Disconnected must set TurnFailKind::Denied")
+
+  // Bare 403 api_retry (missing error field) + Disconnected -> "403" and TurnFailKind::Denied (never synthesized auth).
+  let (input2, _, _) = rdl_make_input(run_dir, "k-r3-2", "t-r3-2", "", "", "", "", false, stop)
+  let cred2 = ActiveCredential::{ token: None, known: true }
+  let fk2 : Array[TurnFailKind] = [TurnFailKind::Other]
+  let mut step2 = 0
+  let res2 = stream_turn_with(
+    None,
+    rdl_prompt_json("hi"),
+    input2,
+    cred2,
+    "11111111-1111-4111-8111-111111111111",
+    fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[AgentOutput, String] {
+      step2 += 1
+      if step2 == 1 {
+        Ok(Out("{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1}\n".to_bytes()))
+      } else {
+        Ok(Closed)
+      }
+    },
+    BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES),
+    fn(_n : Int64) -> Unit { () },
+    fail_kind=fk2,
+  )
+  debug_assert(res2 == Err("403"), "bare 403 api_retry msg: " + match res2 { Ok(_) => "ok"; Err(e) => e })
+  debug_assert(fk2[0] is TurnFailKind::Denied, "bare 403 api_retry must set TurnFailKind::Denied")
+  rl_rm_tree(run_dir)
+
+  // 2. P1-2: open_attempt_error("403 Access denied") stops Poke immediately without trying c2;
+  //    complete_http_error on Cloudflare HTML keeps concise summary without dumping HTML.
+  let open_403 = open_attempt_error("403 Access denied")
+  debug_assert(open_403.reason == "denied" && !open_403.retryable, "open_attempt_error 403 Access denied -> denied & not retryable")
+  let cf_html = "<!doctype html><html><head><title>Just a moment...</title></head><body>Cloudflare attention required</body></html>"
+  let cf_att = complete_http_error(403, cf_html)
+  debug_assert(cf_att.reason == "blocked" && !cf_att.retryable && cf_att.message == "403 blocked", "complete_http_error concise blocked summary: " + cf_att.message)
+
+  let poke_db = lrm_open_mem()
+  let poke_dir = lrm_tmp_dir("pr-a1-r3-poke")
+  let poke_cfg = ij_claude_cfg([("c1", "\"claude-haiku-5-5\""), ("c2", "\"claude-haiku-5-5\"")])
+  let poke_cands = pick_candidates_at(poke_db, poke_dir, poke_cfg, [ij_session_row("s1", "claude", "c1", "")], Some("w1"), 1800000000000L, fn(_, _, _) { true })
+  let tried_p : Array[String] = []
+  let res_p = run_intent_candidates(
+    poke_cands,
+    host_runtime::CancelToken::new(),
+    fn() -> Int64 { 1000L },
+    50000000L,
+    fn(c : Candidate, _u : Int64) -> Result[String, Attempt] {
+      tried_p.push(c.ip.p.id)
+      Err(open_attempt_error("403 Access denied"))
+    },
+    fn(_c : Candidate, _a : Attempt) -> Unit { () },
+  )
+  debug_assert(res_p is Err("failed") && tried_p == ["c1"], "open 403 Access denied stops Poke immediately: " + tried_p.join(","))
+  poke_db.close()
+  lrm_rm_dir(poke_dir)
+
+  // 3. P2-5: Same-gen out-of-order HostSaid(why="timeout") overtaken by newer ok reply settles as retry (true)
+  //    instead of falsely failing/switching, while a non-overtaken timeout still settles as false.
+  let bor_dir = rl_temp_dir("pr-a1-r3-ooo-timeout")
+  let bor_cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("bx")),
+      ("runtime", base_codec::json_str("claude")),
+      ("home", base_codec::json_str("homes/bx")),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ("share", base_codec::json_obj([("borrowed", base_codec::json_bool(true)), ("host", base_codec::json_str("H")), ("id", base_codec::json_str("sh-bx"))])),
+    ])])),
+  ])
+  debug_assert(station_sys::write_file_atomic(bor_dir + "/config.json", base_codec::json_stringify(bor_cfg).to_bytes(), mode=384), "write bor config")
+  let (bor_door, bor_pool) = br_make_door(bor_dir)
+  let bor_db = sched_db()
+  let bor_owner = wt_test_owner(bor_dir)
+  let ov = fn(_v : Option[host_mesh::Viewer]) -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  debug_assert(bor_door.submit_ask_host_limited("bx", true, None, recheck_prior=Some(1000L)), "enqueue recheck")
+  debug_assert(bor_door.submit_ask_host("bx", false, None), "enqueue later routine")
+  let jobs = ajq_drain_pool_jobs(bor_pool)
+  let recheck_tok = jobs[0].ask
+  let later_tok = jobs[1].ask
+  let ok_host = br_ok_status_json("bx", 5000L)
+  let _ = bor_door.done_result(w, bor_db, bor_owner, HostSaid(later_tok, "bx", false, ok_host, "", false), ov)
+  let stale_timeout_done = HostSaid(recheck_tok, "bx", true, "", "timeout", true)
+  let (acc_to, _) = bor_door.done_result(w, bor_db, bor_owner, stale_timeout_done, ov)
+  debug_assert(acc_to && bor_door.tokens.last_host_said_overtaken, "overtaken timeout HostSaid sets last_host_said_overtaken")
+  debug_assert(
+    auth_recheck_decision(bor_db, stale_timeout_done, acc_to, overtaken=bor_door.tokens.last_host_said_overtaken) == Some(("bx", true, false)),
+    "overtaken timeout HostSaid must retry against newer DB ok instead of failing",
+  )
+  // Real (non-overtaken) timeout still settles as false.
+  debug_assert(
+    auth_recheck_decision(bor_db, stale_timeout_done, true, overtaken=false) == Some(("bx", false, false)),
+    "real timeout HostSaid still fails recheck",
+  )
+  bor_db.close()
+  rl_rm_tree(bor_dir)
+}

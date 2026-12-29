@@ -662,7 +662,7 @@ fn pop_next_auth_recheck_waiter(owner : TurnOwner, id : String, stale_only : Boo
   found
 }
 
-fn auth_recheck_decision(db : sql_db::Db, done : ProfileDone, accepted : Bool, profile_missing~ : Bool = false) -> Option[(String, Bool, Bool)] {
+fn auth_recheck_decision(db : sql_db::Db, done : ProfileDone, accepted : Bool, profile_missing~ : Bool = false, overtaken~ : Bool = false) -> Option[(String, Bool, Bool)] {
   match done {
     Checked(_, pid, _, _, _, _, _) => {
       if !accepted {
@@ -680,7 +680,7 @@ fn auth_recheck_decision(db : sql_db::Db, done : ProfileDone, accepted : Bool, p
     HostSaid(_, pid, _, _, why, is_recheck) => {
       if !is_recheck { return None }
       if !accepted { return Some((pid, false, !profile_missing)) }
-      if why != "" { return Some((pid, false, false)) }
+      if why != "" && !overtaken { return Some((pid, false, false)) }
       let (chk, q) = status_of(db, pid)
       let st = match chk { Some(c) => field(c, "state"); None => "" }
       Some((pid, st == "ok" && !stored_is_restricted_blocked(q), false))
@@ -852,12 +852,13 @@ fn settle_auth_recheck_waiters(
   tokens : TokenQuotas,
   done : ProfileDone,
   accepted : Bool,
+  overtaken~ : Bool = false,
 ) -> Unit {
   let profile_missing = match done {
     Checked(_, pid, _, _, _, _, _) | HostSaid(_, pid, _, _, _, true) if !accepted => profile_from_config(Some(w), owner.data, pid).is_none()
     _ => false
   }
-  let (id, should_retry, stale_only) = match auth_recheck_decision(db, done, accepted, profile_missing=profile_missing) {
+  let (id, should_retry, stale_only) = match auth_recheck_decision(db, done, accepted, profile_missing=profile_missing, overtaken=overtaken) {
     Some(v) => v
     None => return
   }

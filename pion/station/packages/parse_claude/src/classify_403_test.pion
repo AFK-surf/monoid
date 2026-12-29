@@ -78,4 +78,36 @@ test "parse_claude: system api_retry 403 frames split into auth, refused, blocke
     ["{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"403 OAuth token does not meet scope requirement\"}"],
     "403 OAuth token api_retry -> auth",
   )
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"\"}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"denied\",\"message\":\"403\"}"],
+    "bare 403 api_retry with empty error stays denied",
+  )
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"denied\",\"message\":\"403\"}"],
+    "bare 403 api_retry without error field stays denied",
+  )
+  assert_eq_str(
+    auth_failure_reason("403 Forbidden: OAuth token scope"),
+    "auth",
+    "403 Forbidden with OAuth token scope stays auth",
+  )
+  assert_eq_str(
+    classify_result("403 Forbidden: OAuth token scope"),
+    "auth",
+    "classify_result 403 Forbidden with OAuth token scope stays auth",
+  )
 }
