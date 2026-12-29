@@ -31,7 +31,7 @@ function edgeCache(): Cache | undefined {
 }
 
 function edgeCacheOrigin(env: Env): string | null {
-  const raw = env.PUBLIC_ORIGIN?.trim();
+  const raw = env.CANONICAL_ORIGIN?.trim() || env.PUBLIC_ORIGIN?.trim();
   if (!raw) return null;
   try {
     const url = new URL(raw);
@@ -41,51 +41,51 @@ function edgeCacheOrigin(env: Env): string | null {
   }
 }
 
-function discoveryCacheRequest(env: Env, issuer: string): Request {
+function discoveryCacheRequest(env: Env, issuer: string): Request | null {
   const origin = edgeCacheOrigin(env);
-  const url = origin
-    ? `${origin}/__internal/afk-oidc/discovery?issuer=${encodeURIComponent(issuer)}`
-    : `${issuer}/.well-known/openid-configuration`;
-  return new Request(url, { method: "GET" });
+  if (!origin) return null;
+  return new Request(`${origin}/__internal/afk-oidc/discovery?issuer=${encodeURIComponent(issuer)}`, { method: "GET" });
 }
 
-function jwksCacheRequest(env: Env, jwksUri: URL): Request {
+function jwksCacheRequest(env: Env, jwksUri: URL): Request | null {
   const origin = edgeCacheOrigin(env);
-  const url = origin
-    ? `${origin}/__internal/afk-oidc/jwks?uri=${encodeURIComponent(jwksUri.href)}`
-    : jwksUri.href;
-  return new Request(url, { method: "GET" });
+  if (!origin) return null;
+  return new Request(`${origin}/__internal/afk-oidc/jwks?uri=${encodeURIComponent(jwksUri.href)}`, { method: "GET" });
 }
 
-async function readEdgeCache<T>(request: Request, parse: (text: string) => T): Promise<{ value: T; expires: number } | undefined> {
+async function readEdgeCache<T>(request: Request | null, parse: (text: string) => T): Promise<{ value: T; expires: number } | undefined> {
+  if (!request) return undefined;
   const cache = edgeCache();
   if (!cache) return undefined;
   try {
     const hit = await cache.match(request);
     if (!hit) return undefined;
-    if (!hit.ok) {
+    if (hit.status !== 200) {
+      void hit.body?.cancel().catch(() => {});
+      return undefined;
+    }
+    const cachedAtRaw = hit.headers.get(CACHED_AT_HEADER);
+    if (cachedAtRaw === null) {
       void hit.body?.cancel().catch(() => {});
       return undefined;
     }
     const now = clock.now();
-    let expires = now + CACHE_TTL_MS;
-    const cachedAtRaw = hit.headers.get(CACHED_AT_HEADER);
-    if (cachedAtRaw !== null) {
-      const cachedAt = Number(cachedAtRaw);
-      if (!Number.isFinite(cachedAt) || cachedAt > now || cachedAt + CACHE_TTL_MS <= now) {
-        void hit.body?.cancel().catch(() => {});
-        return undefined;
-      }
-      expires = cachedAt + CACHE_TTL_MS;
+    const cachedAt = Number(cachedAtRaw);
+    if (!Number.isFinite(cachedAt) || cachedAt > now || cachedAt + CACHE_TTL_MS <= now) {
+      void hit.body?.cancel().catch(() => {});
+      return undefined;
     }
+    const expires = cachedAt + CACHE_TTL_MS;
     const text = await readText(hit, MAX_JSON_BYTES);
+    if (expires <= clock.now()) return undefined;
     return { value: parse(text), expires };
   } catch {
     return undefined;
   }
 }
 
-async function writeEdgeCache(request: Request, text: string): Promise<void> {
+async function writeEdgeCache(request: Request | null, text: string, cachedAt: number): Promise<void> {
+  if (!request) return;
   const cache = edgeCache();
   if (!cache) return;
   try {
@@ -96,7 +96,7 @@ async function writeEdgeCache(request: Request, text: string): Promise<void> {
         headers: {
           "content-type": "application/json",
           "cache-control": `public, max-age=${CACHE_TTL_SECONDS}`,
-          [CACHED_AT_HEADER]: String(clock.now()),
+          [CACHED_AT_HEADER]: String(cachedAt),
         },
       }),
     );
@@ -137,15 +137,19 @@ type Provider = { issuer: string; authorization: URL; token: URL; jwksUri: URL }
 type JwksCache = { keys: Map<string, Uint8Array>; expires: number };
 
 let cached: { provider: Provider; expires: number } | undefined;
+let discoveryVersion = 0;
 let unavailable: { issuer: string; until: number } | undefined;
 const jwksCaches = new Map<string, JwksCache>();
+const jwksVersions = new Map<string, number>();
 const jwksCooldowns = new Map<string, number>();
 const jwksInFlight = new Map<string, Promise<Map<string, Uint8Array>>>();
 
 export function resetAfkCacheForTests(): void {
   cached = undefined;
+  discoveryVersion = 0;
   unavailable = undefined;
   jwksCaches.clear();
+  jwksVersions.clear();
   jwksCooldowns.clear();
   jwksInFlight.clear();
 }
@@ -153,7 +157,7 @@ export function resetAfkCacheForTests(): void {
 function parseProviderDoc(issuer: string, text: string): Provider {
   const doc = parseJsonObject(text);
   if (!doc || doc.issuer !== issuer) throw new Error("invalid_afk_issuer");
-  if (Array.isArray(doc.id_token_signing_alg_values_supported) && !doc.id_token_signing_alg_values_supported.includes(MLDSA87_ALG)) {
+  if (!Array.isArray(doc.id_token_signing_alg_values_supported) || !doc.id_token_signing_alg_values_supported.includes(MLDSA87_ALG)) {
     throw new Error("invalid_afk_alg");
   }
   return {
@@ -192,21 +196,27 @@ export async function afkProvider(env: Env): Promise<Provider> {
   try {
     endpoint(issuer);
     const cacheRequest = discoveryCacheRequest(env, issuer);
+    const startVersion = discoveryVersion;
     const fromEdge = await readEdgeCache(cacheRequest, (text) => parseProviderDoc(issuer, text));
-    if (fromEdge) {
+    // Re-check isolate memory after awaiting edge cache so a late cold snapshot never overwrites a fresher entry.
+    if (cached?.provider.issuer === issuer && cached.expires > clock.now()) return cached.provider;
+    if (fromEdge && discoveryVersion === startVersion) {
+      discoveryVersion++;
       cached = { provider: fromEdge.value, expires: fromEdge.expires };
       if (unavailable?.issuer === issuer) unavailable = undefined;
       return fromEdge.value;
     }
     const response = await fetch(`${issuer}/.well-known/openid-configuration`, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
-    if (!response.ok) {
+    if (response.status !== 200) {
       void response.body?.cancel();
       throw new Error("afk_discovery_failed");
     }
     const text = await readText(response, MAX_JSON_BYTES);
     const provider = parseProviderDoc(issuer, text);
-    await writeEdgeCache(cacheRequest, text);
-    cached = { provider, expires: clock.now() + CACHE_TTL_MS };
+    const cachedAt = clock.now();
+    await writeEdgeCache(cacheRequest, text, cachedAt);
+    discoveryVersion++;
+    cached = { provider, expires: cachedAt + CACHE_TTL_MS };
     if (unavailable?.issuer === issuer) unavailable = undefined;
     return provider;
   } catch (error) {
@@ -215,16 +225,17 @@ export async function afkProvider(env: Env): Promise<Provider> {
   }
 }
 
-async function fetchAfkJwks(env: Env, jwksUri: URL): Promise<Map<string, Uint8Array>> {
+async function fetchAfkJwks(env: Env, jwksUri: URL): Promise<{ keys: Map<string, Uint8Array>; expires: number }> {
   const response = await fetch(jwksUri, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
-  if (!response.ok) {
+  if (response.status !== 200) {
     void response.body?.cancel();
     throw new Error("afk_jwks_failed");
   }
   const text = await readText(response, MAX_JSON_BYTES);
   const keys = parseJwksDoc(text);
-  await writeEdgeCache(jwksCacheRequest(env, jwksUri), text);
-  return keys;
+  const cachedAt = clock.now();
+  await writeEdgeCache(jwksCacheRequest(env, jwksUri), text, cachedAt);
+  return { keys, expires: cachedAt + CACHE_TTL_MS };
 }
 
 async function loadAfkJwks(env: Env, cacheKey: string, jwksUri: URL, forceRefresh: boolean): Promise<Map<string, Uint8Array>> {
@@ -235,8 +246,9 @@ async function loadAfkJwks(env: Env, cacheKey: string, jwksUri: URL, forceRefres
   if ((jwksCooldowns.get(cacheKey) ?? 0) > now) throw new Error("afk_jwks_cooldown");
   if (forceRefresh) jwksCooldowns.set(cacheKey, now + JWKS_REFRESH_COOLDOWN_MS);
   const promise = fetchAfkJwks(env, jwksUri).then(
-    (keys) => {
-      jwksCaches.set(cacheKey, { keys, expires: clock.now() + CACHE_TTL_MS });
+    ({ keys, expires }) => {
+      jwksVersions.set(cacheKey, (jwksVersions.get(cacheKey) ?? 0) + 1);
+      jwksCaches.set(cacheKey, { keys, expires });
       if (!forceRefresh) jwksCooldowns.delete(cacheKey);
       return keys;
     },
@@ -264,8 +276,28 @@ async function lookupAfkKey(env: Env, issuer: string, jwksUri: URL, kid: string)
     return key;
   }
   if (current) jwksCaches.delete(cacheKey);
+  const startVersion = jwksVersions.get(cacheKey) ?? 0;
   const fromEdge = await readEdgeCache(jwksCacheRequest(env, jwksUri), parseJwksDoc);
-  if (fromEdge) {
+  // If another callback started refreshing while we waited on caches.default, reuse that refresh directly.
+  const inFlight = jwksInFlight.get(cacheKey);
+  if (inFlight) {
+    const keys = await inFlight;
+    const key = keys.get(kid);
+    if (!key) throw new Error("invalid_afk_identity");
+    return key;
+  }
+  // Never overwrite a newer isolate memory cache with a stale edge snapshot.
+  const updated = jwksCaches.get(cacheKey);
+  if (updated && updated.expires > clock.now()) {
+    const hit = updated.keys.get(kid);
+    if (hit) return hit;
+    const refreshed = await loadAfkJwks(env, cacheKey, jwksUri, true);
+    const key = refreshed.get(kid);
+    if (!key) throw new Error("invalid_afk_identity");
+    return key;
+  }
+  if (fromEdge && (jwksVersions.get(cacheKey) ?? 0) === startVersion) {
+    jwksVersions.set(cacheKey, startVersion + 1);
     jwksCaches.set(cacheKey, { keys: fromEdge.value, expires: fromEdge.expires });
     const hit = fromEdge.value.get(kid);
     if (hit) return hit;
