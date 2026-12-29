@@ -20,11 +20,10 @@ import "views"
 /// through, which only the numbered commit callback can advance. A missed generation,
 /// changed endpoint or authorization starts a new run and drops all its prefixes.
 struct PageEntryRun {
-  losses : Int64
-  db_id : Int
+  db : sql::Sql
+  entry_guard : store::DbGuard
   ws : String
   auth : Int
-  mut entry_gen : Int64
   mut through : Int
   started : Int64
   mut used : Int64
@@ -49,7 +48,7 @@ pub struct ChatPagesState {
   // each chat's things merged (`#thingsKept`), a few chats' at most (`THINGS_KEPT`)
   things_kept : Map[String, ThingsKept]
   // each chat's pictures merged for `imageNear` alone (of `entry_media_rows`), a few chats' at most (`THINGS_KEPT`)
-  pending_media : Array[(Int, Int64, base_codec::Json)]
+  pending_media : Array[(sql::Sql, store::DbGuard, base_codec::Json)]
   media_kept : Map[String, ThingsKept]
   mut things_tick : Int
   // how many times a chat's things were read of SQLite (`entry_things_rows`), for tests that count them
@@ -291,12 +290,21 @@ pub fn ClientCore::chat_held(self : ClientCore, st : String, th : Int) -> (Int, 
   // Keep actual endpoints, even if the summary is already ahead of storage.
   let (count, lo, hi) = match self.current_entry_run(st, th) {
     Some(run) if run.span.is_some() => run.span.unwrap_or((0, 0, 0))
-    _ => match store::entry_coverage(self.db, st, th) {
-      sql::SqlResult::Err(_) => return (0, head, false)
-      sql::SqlResult::Ok(span) => {
-        let run = self.page_entry_run(st, th, span.2)
-        run.span = Some(span)
-        span
+    _ => {
+      let cov_db = self.db
+      let cov_guard = store::DbGuard::new(["entry"], require_trusted=false)
+      let cov_ok = cov_guard.settle(cov_db) is store::DbSettle::Reset
+      match store::entry_coverage(cov_db, st, th) {
+        sql::SqlResult::Err(_) => return (0, head, false)
+        sql::SqlResult::Ok(span) => {
+          if cov_ok && physical_equal(cov_db, self.db) && cov_guard.is_current(self.db) {
+            let run = self.page_entry_run(st, th, span.2)
+            if physical_equal(run.db, self.db) && run.entry_guard.is_current(self.db) {
+              run.span = Some(span)
+            }
+          }
+          span
+        }
       }
     }
   }
@@ -620,14 +628,14 @@ fn ClientCore::page_md(self : ClientCore, st : String, th : Int) -> (String) -> 
 }
 
 fn PageEntryRun::usable(self : PageEntryRun, db : sql::Sql) -> Bool {
-  !db.is_closed() && !db.is_read_only() && self.db_id == db.id && self.losses == db.soon_rollback_count()
+  physical_equal(self.db, db) && !db.is_closed() && !db.is_read_only() && self.entry_guard.same_db(db) && self.entry_guard.losses == db.soon_rollback_count()
 }
 
 fn ClientCore::current_entry_run(self : ClientCore, st : String, th : Int) -> Option[PageEntryRun] {
   let key = st + "\u{1}" + th.to_string()
   match self.chat_page_reads.entry_runs.get(key) {
     Some(run) if !run.usable(self.db) => { self.chat_page_reads.entry_runs.remove(key); None }
-    Some(run) if run.entry_gen == self.db.table_generation("entry") &&
+    Some(run) if run.entry_guard.is_current(self.db) &&
     run.ws == self.membership.station_workspace(st, fallback_ws=self.workspace) && run.auth == self.auth.workspace_auth_gen(run.ws) => Some(run)
     _ => None
   }
@@ -648,9 +656,11 @@ fn ClientCore::page_entry_run(self : ClientCore, st : String, th : Int, through 
   let key = st + "\u{1}" + th.to_string()
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   let auth = self.auth.workspace_auth_gen(ws)
-  let entry_gen = self.db.table_generation("entry")
-  let run = PageEntryRun::{ losses: self.db.soon_rollback_count(), db_id: self.db.id, ws, auth, entry_gen, through, started: pages.entry_tick, used: pages.entry_tick, span: None, people: None, legacy: None }
-  if !run.usable(self.db) { return run }
+  let db = self.db
+  let entry_guard = store::DbGuard::new(["entry"], require_trusted=false)
+  let guard_ok = entry_guard.settle(db) is store::DbSettle::Reset
+  let run = PageEntryRun::{ db, entry_guard, ws, auth, through, started: pages.entry_tick, used: pages.entry_tick, span: None, people: None, legacy: None }
+  if !guard_ok { return run }
   pages.entry_runs.set(key, run)
   if pages.entry_runs.length() > 16 {
     let mut oldest = key
@@ -671,17 +681,32 @@ fn ClientCore::page_entry_run(self : ClientCore, st : String, th : Int, through 
 
 fn ClientCore::outline_people_cached(self : ClientCore, st : String, th : Int, of : Int) -> Array[present::PersonMeta] {
   if of <= 0 { return [] }
+  let snap_db = self.db
+  let snap_guard = store::DbGuard::new(["entry"], require_trusted=false)
+  let snap_ok = snap_guard.settle(snap_db) is store::DbSettle::Reset
   // The summary and a caller's ceiling can run ahead of SQLite. The run
   // tracks the actual end even when this reader asks for a shorter prefix.
   let held_last = match self.current_entry_run(st, th) {
     Some(r) => r.through
-    None => match store::log_max_n(self.db, "entry", st, th) {
+    None => match store::log_max_n(snap_db, "entry", st, th) {
       sql::SqlResult::Ok(n) => n
       sql::SqlResult::Err(_) => return []
     }
   }
   let bound = if of < held_last { of } else { held_last }
   if bound <= 0 { return [] }
+  if !(snap_ok && physical_equal(snap_db, self.db) && snap_guard.is_current(self.db)) {
+    self.chat_page_reads.outline_sql_reads += 1
+    return match store::people_outline(self.db, st, th, bound, low=1) {
+      sql::SqlResult::Ok(rows) => {
+        self.chat_page_reads.count_history("person", rows.length())
+        let out : Array[present::PersonMeta] = []
+        for r in rows { out.push(present::PersonMeta::{ seq: r.0, at: r.1, author: r.2 }) }
+        out
+      }
+      sql::SqlResult::Err(_) => []
+    }
+  }
   let run = self.page_entry_run(st, th, held_last)
   let (latest, metas) = match run.people {
     Some(p) => p
@@ -700,11 +725,16 @@ fn ClientCore::outline_people_cached(self : ClientCore, st : String, th : Int, o
   match store::people_outline(self.db, st, th, bound, low=latest + 1) {
     sql::SqlResult::Ok(rows) => {
       self.chat_page_reads.count_history("person", rows.length())
+      let out : Array[present::PersonMeta] = []
+      for m in metas { out.push(m) }
       for r in rows {
-        metas.push(present::PersonMeta::{ seq: r.0, at: r.1, author: r.2 })
+        out.push(present::PersonMeta::{ seq: r.0, at: r.1, author: r.2 })
       }
-      run.people = Some((bound, metas))
-      metas
+      if snap_ok && physical_equal(snap_db, self.db) && physical_equal(run.db, self.db) &&
+      snap_guard.is_current(self.db) && run.entry_guard.is_current(self.db) {
+        run.people = Some((bound, out))
+      }
+      out
     }
     sql::SqlResult::Err(_) => []
   }

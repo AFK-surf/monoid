@@ -608,7 +608,7 @@ test "T4: archive_page_put on station A preserves station B opened_meta, opened_
   let (k0, c0) = onc_check(s, db, all, core.opened_meta, "t4 warm")
   onc_must(k0 == 0 && c0 == 0, "t4 warm 0 SQL")
   // Warm job_chats_memo and queue a real opened_pack pending entry for ws/b.
-  let _ = core.job_chats_memo.guard_.settle(db)
+  core.job_chats_memo.sync(db)
   let items_b : Array[base_codec::Json] = []
   for i in 0..<32 {
     items_b.push(base_codec::json_obj([("station", base_codec::json_str("b")), ("session", base_codec::json_str("sb-" + i.to_string()))]))
