@@ -26,6 +26,22 @@ pub fn DbGuard::new(tables : Array[String], require_trusted~ : Bool = true) -> D
   DbGuard::{ tables: names, require_trusted, db_id: -1, losses: 0L, gens, valid: false }
 }
 
+/// Project this guard onto a single tracked table by index, preserving `require_trusted`,
+/// `db_id`, `losses`, `gens[index]`, and `valid` (returns an invalid empty guard if out of range).
+pub fn DbGuard::for_table(self : DbGuard, index : Int) -> DbGuard {
+  if index < 0 || index >= self.tables.length() || index >= self.gens.length() {
+    return DbGuard::{ tables: [], require_trusted: self.require_trusted, db_id: -1, losses: 0L, gens: [], valid: false }
+  }
+  DbGuard::{
+    tables: [self.tables[index]],
+    require_trusted: self.require_trusted,
+    db_id: self.db_id,
+    losses: self.losses,
+    gens: [self.gens[index]],
+    valid: self.valid,
+  }
+}
+
 pub fn DbGuard::clear(self : DbGuard) -> Unit {
   self.valid = false
 }

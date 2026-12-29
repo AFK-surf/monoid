@@ -101,3 +101,85 @@ test "keyed cache: step advances exact single-table delta and fails closed on di
   db2.close()
   untrusted.close()
 }
+
+test "keyed cache: DbGuard::for_table projects single table and rejects out-of-range indices" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let sh2 = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, _ : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(2))]))
+      }
+      shell::AskResult::Ok(base_codec::json_obj([]))
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db2 = match sql::Sql::open(sh2, "rc-test-2") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open db2 failed: " + e.message)
+  }
+  db2.verified_tables.set("station_fit", true)
+  rc_must(db.id != db2.id, "distinct db ids")
+  let g = DbGuard::new(["thread", "entry", "chat"])
+  rc_must(g.settle(db) is DbSettle::Reset, "settle multi")
+  let entry_g = g.for_table(1)
+  rc_must(
+    entry_g.is_valid() &&
+    entry_g.require_trusted &&
+    entry_g.tables.length() == 1 &&
+    entry_g.tables[0] == "entry" &&
+    entry_g.gens.length() == 1 &&
+    entry_g.gens[0] == g.gens[1] &&
+    entry_g.db_id == g.db_id &&
+    entry_g.losses == g.losses &&
+    entry_g.is_current(db),
+    "valid trusted projection",
+  )
+  // Out-of-range indices return invalid empty guards while preserving require_trusted.
+  let neg_g = g.for_table(-1)
+  let oob_g = g.for_table(3)
+  rc_must(
+    !neg_g.is_valid() && neg_g.tables.length() == 0 && neg_g.gens.length() == 0 && neg_g.db_id == -1 && neg_g.losses == 0L && neg_g.require_trusted && !neg_g.is_current(db),
+    "negative index",
+  )
+  rc_must(
+    !oob_g.is_valid() && oob_g.tables.length() == 0 && oob_g.gens.length() == 0 && oob_g.db_id == -1 && oob_g.losses == 0L && oob_g.require_trusted && !oob_g.is_current(db),
+    "len index",
+  )
+  // require_trusted=false is preserved by for_table.
+  let g_untrusted = DbGuard::new(["thread", "entry"], require_trusted=false)
+  rc_must(g_untrusted.settle(db) is DbSettle::Reset, "settle untrusted")
+  let u_entry = g_untrusted.for_table(1)
+  let u_oob = g_untrusted.for_table(2)
+  rc_must(!u_entry.require_trusted && u_entry.is_current(db) && !u_oob.require_trusted && !u_oob.is_valid(), "preserve require_trusted=false")
+  // Different db handle does not match.
+  rc_must(!entry_g.is_current(db2), "other handle")
+  // Writing to `entry` invalidates the projected guard.
+  let _ = unwrap_s(db.run("UPDATE entry SET n = n WHERE 0", []))
+  rc_must(!entry_g.is_current(db) && !u_entry.is_current(db), "entry write invalidates")
+  // Deferred rollback invalidates a freshly projected guard.
+  rc_must(g.settle(db) is DbSettle::Reset, "resettle for rollback")
+  let rb_entry = g.for_table(1)
+  rc_must(rb_entry.is_current(db), "rb_entry current before rollback")
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE account_doc SET id = id WHERE 0", [])
+  })
+  db.rollback_soon()
+  rc_must(!rb_entry.is_current(db), "rollback invalidates")
+  // Read-only invalidates trusted projection; untrusted projection still rejects read-only per DbGuard::usable.
+  rc_must(g.settle(db) is DbSettle::Reset && g_untrusted.settle(db) is DbSettle::Reset, "resettle for ro")
+  let ro_t = g.for_table(1)
+  let ro_u = g_untrusted.for_table(1)
+  db.set_read_only(true)
+  rc_must(!ro_t.is_current(db) && !ro_u.is_current(db), "read-only invalidates")
+  db.set_read_only(false)
+  // Close invalidates projected guard.
+  rc_must(g.settle(db) is DbSettle::Reset, "resettle for close")
+  let cl_entry = g.for_table(1)
+  db.close()
+  rc_must(!cl_entry.is_current(db), "close invalidates")
+  db2.close()
+  m.dispose()
+}

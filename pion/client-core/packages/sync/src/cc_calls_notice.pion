@@ -536,13 +536,30 @@ fn ClientCore::notice_entry_step(self : ClientCore, reply : Option[(Int64, Optio
   }
   if !self.notice_stands(st, fence) || !self.entry_current(st, walk) { return answer(true) }
   // During the first descent the indexed maximum is recorded after
-  // the point miss. An unchanged generation proves that same miss.
+  // the point miss. An unchanged guard proves that same miss.
+  let mut checked_miss = false
+  let mut miss_db = self.db
+  let miss_guard = store::DbGuard::new(["entry"], require_trusted=false)
+  let mut miss_ok = false
   match (seq, walk.maximum) {
-    (Some(_), Some((stamp, _))) if stamp == self.db.table_generation("entry") => ()
-    (Some(n), _) if self.entry_present(st, th, n, n) != Some(false) => return answer(false)
+    (Some(_), Some((guard_, _))) if physical_equal(self.db, walk.db) && guard_.is_current(self.db) => ()
+    (Some(n), _) => {
+      checked_miss = true
+      miss_db = self.db
+      miss_ok = miss_guard.settle(miss_db) is store::DbSettle::Reset
+      if self.entry_present(st, th, n, n) != Some(false) { return answer(false) }
+    }
     _ => ()
   }
   let top = match self.entry_top(st, th, walk) { Some(n) => n; None => return answer(false) }
+  if checked_miss && (!miss_ok || !physical_equal(miss_db, self.db) || !miss_guard.is_current(self.db)) {
+    walk.maximum = None
+    if !self.notice_stands(st, fence) || !self.entry_current(st, walk) { return answer(true) }
+    match seq {
+      Some(n) if self.entry_present(st, th, n, n) != Some(false) => return answer(false)
+      _ => ()
+    }
+  }
   let last = match self.entry_last(st, th, walk) {
     Some(n) => if n > raised { n } else { raised }
     None => return answer(false)
@@ -580,6 +597,7 @@ fn ClientCore::notice_entry_step(self : ClientCore, reply : Option[(Int64, Optio
     }
     _ => return answer(false)
   }
+  if !self.notice_stands(st, fence) || !self.entry_current(st, walk) { return answer(true) }
   let handle = self.read_entries_page_k(st, th, entries_path(th, read), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     let valid = self.notice_stands(st, fence) && self.entry_current(st, walk)
     match reply {
