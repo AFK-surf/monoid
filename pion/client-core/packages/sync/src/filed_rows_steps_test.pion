@@ -194,7 +194,7 @@ test "filed rows: collapsed and tail inherited mine rows match whole across sort
   let base_jreads = core.rows_memo.json_reads
   gp_must(base_mine == 1, "primed mine check")
   // Flip all remaining explicit `$.mine: true` rows in collapsed `f2` (`c5..c11`) to inherited: all 17 ArcApartRow
-  // columns stay identical, so `kept.picked` must invalidate via `mine_guard.is_current(db)`, re-check `$.mine`, and
+  // columns stay identical, so `kept.picked` must invalidate via `mine_by_st.is_current(db)`, re-check `$.mine`, and
   // drop `c5..c11` from `slim` (+7 whole JSON reads on a fresh pass).
   for id in ["c5", "c6", "c7", "c8", "c9", "c10", "c11"] {
     st_set_mine_json(core, id, "json_remove(json, '$.mine')")
@@ -514,7 +514,16 @@ test "filed rows: dual-workspace subscriptions preserve X mine_by_st across Y re
     let _ = gp_call(core, 989, "chats.window", "{\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\",\"rows\":30}")
     let _ = gp_call(core, 990, "chats.window", "{\"scope\":\"" + ws_y + "\",\"groupBy\":\"arc\",\"rows\":30}")
     let _ = core.handle_wire("{\"id\":9,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}}")
-    let _ = core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws_y + "\",\"groupBy\":\"arc\"}}")
+    let y_initial = match core.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"" + ws_y + "\",\"groupBy\":\"arc\"}}") {
+      Some((t, _)) => t
+      None => panic("Y subscribe answered later")
+    }
+    let y_events = core.drain_pending_wire_events()
+    let mut y_pushed = y_initial.contains("\"id\":10") && y_initial.contains("y0")
+    for ev in y_events {
+      if ev.0.contains("\"id\":10") && ev.0.contains("y0") { y_pushed = true }
+    }
+    gp_must(y_pushed, "N=" + n.to_string() + " Y subscription must receive initial push containing y0")
     let _ = core.drain_frame()
     let _ = core.drain_pending_wire_events()
     let (_, path_x0, _, cold_mine_x) = st_ask_ws(core, shell, OPS_WS, 30, false)
@@ -554,4 +563,106 @@ test "filed rows: dual-workspace subscriptions preserve X mine_by_st across Y re
     gp_must(after_flip == whole_flip, "N=" + n.to_string() + " f0 flip matches whole: " + fc_differ(after_flip, whole_flip))
     shell.dispose()
   }
+}
+
+fn st_rowid_at(core : ClientCore, st : String, id : String) -> Int64 {
+  match core.db.all("SELECT rowid FROM chat WHERE station = ?1 AND id = ?2", params=[base_codec::json_str(st), base_codec::json_str(id)]) {
+    sql::SqlResult::Ok(rows) if rows.length() > 0 => sql::col_int64(rows[0], 0)
+    sql::SqlResult::Ok(_) => panic("missing rowid for " + st + "/" + id)
+    sql::SqlResult::Err(e) => panic("rowid query failed for " + st + "/" + id + ": " + e.message)
+  }
+}
+
+test "filed rows: two-station 300-round renames keep steady 2 mine_by_st buckets" {
+  let row_a = fn_row("a0", 1, "f1", FC_NOW - 1000L, FC_NOW - 1000L, unread=true)
+  let other_a = present::cj_with(fn_row("other_a", 2, "", FC_NOW, FC_NOW, unread=false), "mine", base_codec::json_bool(false))
+  let row_b = fn_row("b0", 1, "f1", FC_NOW - 2000L, FC_NOW - 2000L, unread=true)
+  let (core, shell, rt) = fn_setup([[other_a, row_a], [row_b]], ["f1"])
+  pa_collapse(core, 991, "\\\"folder:f1\\\"")
+  let (_, p0, _, cold_mine) = st_ask(core, shell, 30, false)
+  gp_must(p0 == "narrow" && cold_mine == 1, "cold path=" + p0 + " mine=" + cold_mine.to_string())
+  gp_must(core.rows_memo.filed_mine_station_count() == 2, "expected 2 station buckets")
+  for round in 0..<300 {
+    let label = "Other " + round.to_string()
+    let from = shell.ran.length()
+    let renamed = present::cj_with(fn_row("other_a", 2, "", FC_NOW, FC_NOW, unread=false), "title", base_codec::json_str(label))
+    let renamed = present::cj_with(renamed, "mine", base_codec::json_bool(false))
+    st_emit_shared(core, rt, renamed)
+    let (after, pa, _, _) = st_ask(core, shell, 30, false, reset=false)
+    let (mine_sql, _, _) = fn_count_stmt(shell, from, views::FILED_MINE_CHECK)
+    gp_must(pa == "narrow" && mine_sql == 0, "round " + round.to_string() + " mine_sql=" + mine_sql.to_string())
+    gp_must(after.contains(label), "round " + round.to_string() + " missing " + label)
+    gp_must(core.rows_memo.filed_mine_station_count() == 2, "round " + round.to_string() + " bucket count drifted: " + core.rows_memo.filed_mine_station_count().to_string())
+  }
+  shell.dispose()
+}
+
+test "filed rows: 129-station eviction mid-check never publishes stale picked for old-station omitted mine" {
+  let st_c = pa_station(0)
+  let st_a = pa_station(1)
+  let row_c = fn_row("c0", 1, "f1", FC_NOW - 1000L, FC_NOW - 1000L, unread=true)
+  let row_a = fn_row("a0", 2, "f1", FC_NOW - 2000L, FC_NOW - 2000L, unread=true)
+  let (core, shell, rt) = fn_setup([[row_c], [row_a]], ["f1"])
+  let c0_rid = st_rowid_at(core, st_c, "c0")
+  let a0_rid = st_rowid_at(core, st_a, "a0")
+  gp_must(c0_rid < a0_rid, "expected rowid(C) < rowid(A): " + c0_rid.to_string() + " vs " + a0_rid.to_string())
+  let ws_fill = "01WS_FILL"
+  let st_defs : Array[String] = []
+  for i in 0..<127 {
+    st_defs.push("{\"id\":\"s" + i.to_string() + "\",\"online\":true}")
+  }
+  let _ = store::upsert_workspace(
+    core.db,
+    ws_fill,
+    "{\"id\":\"" + ws_fill + "\",\"name\":\"Fill\",\"rev\":2,\"members\":[],\"stations\":[" + st_defs.join(",") + "]}",
+    confirmed=Some(2000L),
+  )
+  st_exec(
+    core,
+    "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < 127) " +
+    "INSERT INTO chat (station, id, archived, ord, thread, session, last_active, mine, running, asks, tone, unread, hidden, led, made, created_at, pin_folder, json) " +
+    "SELECT ?1 || '/s' || i, 'm' || i, 0, i + 1, i + 100, 'm' || i, ?2 - (i + 1) * 1000, 1, 0, 0, 'done', 1, 0, 0, 8, ?2 - (i + 1) * 1000, 'ff', " +
+    "'{\"id\":\"m' || i || '\",\"session\":\"m' || i || '\",\"thread\":' || (i + 100) || ',\"title\":\"m' || i || '\",\"lastActiveAt\":' || (?2 - (i + 1) * 1000) || ',\"createdAt\":' || (?2 - (i + 1) * 1000) || ',\"mine\":true,\"unread\":true,\"agents\":[],\"tags\":[],\"pinFolder\":\"ff\",\"pinFolderAt\":1}' " +
+    "FROM n",
+    [base_codec::json_str(ws_fill), base_codec::json_int64(FC_NOW)],
+  )
+  gp_must(core.db.flush_soon() is sql::SqlResult::Ok(_), "fill rows flushed")
+  let _ = gp_call(core, 520, "folder.create", "{\"scope\":\"" + ws_fill + "\",\"id\":\"ff\",\"name\":\"ff\"}")
+  pa_collapse(core, 992, "\\\"folder:f1\\\"")
+  let _ = gp_call(core, 993, "prefs.set", "{\"groupCollapsed\":{\"" + ws_fill + "\":\"{\\\"d\\\":false,\\\"x\\\":[\\\"folder:ff\\\"]}\"}}")
+  // Step 1: prime X -> ring holds [C, A].
+  let (_, px0, _, x0_mine) = st_ask_ws(core, shell, OPS_WS, 30, false)
+  gp_must(px0 == "narrow" && x0_mine == 1, "initial X path=" + px0 + " mine=" + x0_mine.to_string())
+  gp_must(core.rows_memo.filed_mine_station_count() == 2, "initial X bucket count")
+  // Step 2: query 127 filler stations -> evicts C, leaves A oldest in the 128-slot ring.
+  let (_, pf0, _, f0_mine) = st_ask_ws(core, shell, ws_fill, 30, false, reset=false)
+  gp_must(pf0 == "narrow" && f0_mine == 1, "fill path=" + pf0 + " mine=" + f0_mine.to_string())
+  gp_must(core.rows_memo.filed_mine_station_count() == 128, "expected full 128 buckets, got " + core.rows_memo.filed_mine_station_count().to_string())
+  // Step 3: re-query X -> hits A, misses C, refilling C evicts A (mine_incomplete=true must withhold picked).
+  let from_re = shell.ran.length()
+  let (_, px1, _, _) = st_ask_ws(core, shell, OPS_WS, 30, false, reset=false)
+  let (re_mine, _, re_param) = fn_count_stmt(shell, from_re, views::FILED_MINE_CHECK)
+  gp_must(px1 == "narrow" && re_mine == 1 && re_param == "[" + c0_rid.to_string() + "]", "re-query X expected only C (" + c0_rid.to_string() + "), got mine=" + re_mine.to_string() + " param=" + re_param)
+  // Step 4: old-station compatible chat-shared on A omits $.mine and sends hidden:false.
+  let from_old = shell.ran.length()
+  let a_old = with_field(fn_row("a0", 2, "f1", FC_NOW - 2000L, FC_NOW - 2000L, unread=true), "mine", None)
+  let a_old = present::cj_with(a_old, "hidden", base_codec::json_bool(false))
+  match core.station_events(st_a) {
+    Some(ev) => {
+      match ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(a_old) }]) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => panic("st_a apply_sse_batch failed: " + e.message)
+      }
+    }
+    None => panic("no station A stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+  let (after_old, p_old, _, _) = st_ask_ws(core, shell, OPS_WS, 30, false, reset=false)
+  let (old_mine, _, old_param) = fn_count_stmt(shell, from_old, views::FILED_MINE_CHECK)
+  let whole_old = st_ask_whole_keep(core, shell, 30)
+  gp_must(p_old == "narrow" && old_mine == 1, "after A omitted mine, expected 1 check, got " + old_mine.to_string())
+  gp_must(old_param == "[" + a0_rid.to_string() + "]", "expected only A (" + a0_rid.to_string() + "), got " + old_param)
+  gp_must(after_old == whole_old, "X after A omitted mine matches whole: " + fc_differ(after_old, whole_old))
+  shell.dispose()
 }
