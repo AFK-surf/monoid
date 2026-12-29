@@ -268,6 +268,7 @@ const STATION_ROW_WRITE = [
   /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_guarded_upsert(?:_parts)?\s*\(\s*"station(?:_fit|_part(?:_profiles)?)?"/g,
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_page_clean_put\s*\(\s*\)/g,
+  /(?<![A-Za-z0-9_])(?<!fn\s+)upsert_station_overview_in_burst\s*\(/g,
 ];
 const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
 const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc_in_burst|upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
@@ -280,8 +281,8 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
   "packages/store/src/station_parts.pion": 2,
-  // (1 guarded `station_fit` upsert definition + 2 `sql_station_page_clean_put()` calls in `write_station_page_clean` / `write_station_page_clean_in_burst`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
-  "packages/store/src/station_page_docs.pion": 3,
+  // (1 guarded `station_fit` upsert definition + 2 `sql_station_page_clean_put()` calls in `write_station_page_clean` / `write_station_page_clean_in_burst` + 1 `upsert_station_doc_in_burst` call in `upsert_station_overview_in_burst` updating warm page caches via `station_brief_committed` while callers clear baselines and tell `OverlayApplied`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
+  "packages/store/src/station_page_docs.pion": 4,
   // The station upsert, both projections and deletion of stale fit shapes share the SSE transaction and OverviewChanged.
   "packages/store/src/station_parts_project.pion": 6,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
@@ -296,7 +297,7 @@ const STATION_ROW_WRITERS = {
   "packages/sync/src/overview_fit.pion": 2,
   // (a station's updates kept: `overview_changed` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/cc_calls_software.pion": 1,
-  // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go + `rows_account_step`)
+  // (an overview a call answered with via `upsert_station_overview_in_burst`: clears baselines, tells `OverlayApplied(…, "overview", "overview")`, and calls `rows_account_step`)
   "packages/sync/src/cc_calls_choose.pion": 1,
   // (writes only `CONTACT_DOC` (`memory\nlastSeen`) via `run_soon` and calls `station_brief_cache_preserved`)
   "packages/sync/src/cc_station_contact.pion": 1,
@@ -404,7 +405,6 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/thread_writes.pion": 1,
   "packages/store/src/transcript.pion": 8,
   "packages/sync/src/cc_attachment_revision.pion": 2,
-  "packages/sync/src/cc_calls_choose.pion": 1,
   "packages/sync/src/cc_calls_notice.pion": 1,
   "packages/sync/src/cc_chat_moves.pion": 2,
   "packages/sync/src/cc_chat_open_at.pion": 2,
@@ -435,9 +435,7 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_thread_list.pion": 9,
   "packages/sync/src/cc_topics_chat.pion": 2,
   "packages/sync/src/cc_topics_workspace.pion": 3,
-  "packages/sync/src/cc_vault_asks.pion": 1,
   "packages/sync/src/cc_vault_lock.pion": 1,
-  "packages/sync/src/cc_workspace_doc.pion": 1,
   "packages/sync/src/local_outbox_pending.pion": 5,
   "packages/sync/src/local_outbox_writes.pion": 2,
   "packages/sync/src/outbox_kept.pion": 3,
@@ -449,10 +447,9 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/station_events_snapshot.pion": 12,
   "packages/sync/src/station_events_sse.pion": 2,
   "packages/sync/src/station_events_stream.pion": 2,
-  "packages/sync/src/station_marks_whole.pion": 1,
   "packages/sync/src/station_opened_write.pion": 1,
   "packages/sync/src/station_session_hot.pion": 3,
-  "packages/sync/src/station_shared_row.pion": 12,
+  "packages/sync/src/station_shared_row.pion": 8,
   "packages/views/src/chat_list_overlays.pion": 1,
   "packages/views/src/chat_list_reuse.pion": 1,
   "packages/views/src/chat_view_params.pion": 2,
@@ -4255,6 +4252,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       "packages/store/src/h.pion": 'let P : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["json"])\n// sql_guarded_upsert("station", [], [])\npub fn sql_guarded_upsert(table : String) -> String {\n  table\n}\n',
       "packages/sync/src/p.pion": 'fn w() {\n  db.run_typed(store::sql_station_page_clean_put(), [])\n}\n',
       "packages/store/src/p_def.pion": '// store::sql_station_page_clean_put()\npub fn sql_station_page_clean_put() -> String {\n  ""\n}\n',
+      "packages/sync/src/ov.pion": 'fn w() {\n  store::upsert_station_overview_in_burst(b, st, ov, 1000L)\n}\n',
+      "packages/store/src/ov_def.pion": '// store::upsert_station_overview_in_burst(b, st, ov, 1L)\npub fn upsert_station_overview_in_burst(b : sql::Burst) -> sql::SqlResult[Int] {\n  sql::SqlResult::Ok(1)\n}\n',
     };
     const r = (rel) => src[rel];
     assert(checkStationRowWriters(["packages/store/src/g.pion"], r, { "packages/store/src/g.pion": 2 }).length === 0, "rule 13: sql_guarded_upsert(\"station\") and sql_guarded_upsert_parts(\"station_part\") counted");
@@ -4262,6 +4261,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkStationRowWriters(["packages/store/src/h.pion"], r, {}).length === 0, "rule 13: station_profile, a comment and the definition are no station write");
     assert(checkStationRowWriters(["packages/sync/src/p.pion"], r, {}).length === 1, "rule 13: an unlisted sql_station_page_clean_put() call fails");
     assert(checkStationRowWriters(["packages/store/src/p_def.pion"], r, {}).length === 0, "rule 13: a comment or definition of sql_station_page_clean_put is no station write");
+    assert(checkStationRowWriters(["packages/sync/src/ov.pion"], r, {}).length === 1, "rule 13: an unlisted upsert_station_overview_in_burst(...) call fails");
+    assert(checkStationRowWriters(["packages/store/src/ov_def.pion"], r, {}).length === 0, "rule 13: a comment or definition of upsert_station_overview_in_burst is no station write");
   }
   // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
   {

@@ -281,3 +281,79 @@ test "station_overview_write_in_burst: n>0 commits, n==0 preserves all, Err leav
   }
   db.close()
 }
+
+test "upsert_station_overview_in_burst: Ok updates warm page cache with confirmed, Err leaves caches untouched" {
+  let m = RowCacheMockDb::new()
+  let db = rc_open(m)
+  let a = "ws/a"
+  let b = "ws/b"
+  let updated = base_codec::json_obj([
+    ("id", base_codec::json_str("a")),
+    ("name", base_codec::json_str("inline-a")),
+    ("online", base_codec::json_bool(true)),
+  ])
+
+  // 1. Ok with confirmed=99L: updates station_brief json + confirmed and preserves usage/last_seen.
+  let g0 = swh_seed_all_caches(db, a, b)
+  let r_ok = sql::Burst::new(db).in_tx(fn(burst : sql::Burst) -> sql::SqlResult[Int] {
+    upsert_station_overview_in_burst(burst, a, updated, 99L)
+  })
+  swh_must(r_ok is sql::SqlResult::Ok(1), "Ok returns Ok(1)")
+  let g1 = station_page_cache_gen(db)
+  swh_must(g1 == g0 + 1L, "Ok bumped station gen")
+  swh_must(swh_cache_gen(db, "station_brief") == Some(g1), "Ok kept station_brief warm")
+  swh_must(swh_cache_gen(db, "station_usage_gen") == Some(g1), "Ok preserved station_usage_gen")
+  swh_must(swh_cache_gen(db, "station_last_seen_gen") == Some(g1), "Ok preserved station_last_seen_gen")
+  match db.row_caches.get("station_brief") {
+    Some((_, map)) => match map.get(page_cache_row_key(a)) {
+      Some((confirmed, json)) => swh_must(confirmed == Some(99L) && json.contains("\"inline-a\""), "Ok updated brief json and confirmed")
+      None => swh_must(false, "Ok missing brief entry for a")
+    }
+    None => swh_must(false, "Ok missing station_brief")
+  }
+
+  // 2. Ok with a newer confirmed timestamp (105L): updates both json and confirmed.
+  let updated2 = base_codec::json_obj([
+    ("id", base_codec::json_str("a")),
+    ("name", base_codec::json_str("inline-a-2")),
+    ("online", base_codec::json_bool(false)),
+  ])
+  let r_next = sql::Burst::new(db).in_tx(fn(burst : sql::Burst) -> sql::SqlResult[Int] {
+    upsert_station_overview_in_burst(burst, a, updated2, 105L)
+  })
+  swh_must(r_next is sql::SqlResult::Ok(1), "confirmed=105L returns Ok(1)")
+  let g2 = station_page_cache_gen(db)
+  swh_must(swh_cache_gen(db, "station_brief") == Some(g2), "confirmed=105L kept station_brief warm")
+  match db.row_caches.get("station_brief") {
+    Some((_, map)) => match map.get(page_cache_row_key(a)) {
+      Some((confirmed, json)) => swh_must(confirmed == Some(105L) && json.contains("\"inline-a-2\""), "confirmed=105L updated brief json and confirmed")
+      None => swh_must(false, "confirmed=105L missing brief entry for a")
+    }
+    None => swh_must(false, "confirmed=105L missing station_brief")
+  }
+
+  // 3. Err: does not advance or overwrite any warm cache guard.
+  let g3 = swh_seed_all_caches(db, a, b)
+  let ov3 = overview_row_gen_now(db)
+  m.fail_writes = true
+  let r_err = sql::Burst::new(db).in_tx(fn(burst : sql::Burst) -> sql::SqlResult[Int] {
+    upsert_station_overview_in_burst(burst, a, updated, 123L)
+  })
+  m.fail_writes = false
+  swh_must(r_err is sql::SqlResult::Err(_), "Err propagated")
+  swh_must(swh_cache_gen(db, "station_brief") == Some(g3), "Err skipped station_brief")
+  swh_must(swh_cache_gen(db, "station_ov_gen") == Some(ov3), "Err skipped station_ov_gen")
+  swh_must(swh_cache_gen(db, "station_usage_gen") == Some(g3), "Err skipped station_usage_gen")
+  swh_must(swh_cache_gen(db, "station_last_seen_gen") == Some(g3), "Err skipped station_last_seen_gen")
+  swh_must(swh_cache_gen(db, OVERVIEW_ROW_GEN) == Some(ov3), "Err skipped OVERVIEW_ROW_GEN")
+  swh_must(swh_cache_gen(db, CACHE_STATION_HAS_OVERVIEW) == Some(g3), "Err skipped CACHE_STATION_HAS_OVERVIEW")
+  swh_must(swh_cache_gen(db, PART_TRIG_GEN) == Some(g3), "Err skipped PART_TRIG_GEN")
+  match db.row_caches.get("station_brief") {
+    Some((_, map)) => match map.get(page_cache_row_key(a)) {
+      Some((confirmed, json)) => swh_must(confirmed == Some(10L) && json.contains("\"old-a\""), "Err kept old brief json and confirmed")
+      None => swh_must(false, "Err missing brief entry for a")
+    }
+    None => swh_must(false, "Err missing station_brief")
+  }
+  db.close()
+}
