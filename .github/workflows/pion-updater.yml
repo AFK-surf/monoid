@@ -7,7 +7,6 @@ on:
       - "pion/updater/**"
       - "pion/base/packages/base_codec/**"
       - "pion/base/pion.toml"
-      - "pion/base/pion.lock"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "shared/release-keys.ts"
@@ -27,7 +26,6 @@ on:
       - "pion/updater/**"
       - "pion/base/packages/base_codec/**"
       - "pion/base/pion.toml"
-      - "pion/base/pion.lock"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "shared/release-keys.ts"
@@ -108,14 +106,9 @@ jobs:
           path: ~/.cache/zig
           key: pion-updater-zig-runtimes-v1-0.16.0-linux-x64-linux-arm64-win32-x64-win32-arm64
 
-      - name: Restore Pion git checkouts
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion/git
-          key: pion-updater-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/updater/pion.lock') }}
-          restore-keys: |
-            pion-updater-git-v1-
-            pion-station-git-v2-
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: natives-updater-linux-cross }
 
       - name: Configure git auth for private Pion packages
         env:
@@ -179,6 +172,11 @@ jobs:
         with:
           path: ~/.cache/zig
           key: ${{ steps.zig-runtimes.outputs.cache-primary-key }}
+
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: natives-updater-linux-cross, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -261,14 +259,9 @@ jobs:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
 
-      - name: Restore Pion git checkouts
-        uses: actions/cache/restore@v6
-        with:
-          path: ~/.cache/pion/git
-          key: pion-updater-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/updater/pion.lock') }}
-          restore-keys: |
-            pion-updater-git-v1-
-            pion-station-git-v2-
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: natives-updater-macos }
 
       - name: Configure git auth for private Pion packages
         env:
@@ -317,6 +310,11 @@ jobs:
             pion/app/out/mac/stillfail-updater-darwin-arm64
             ~/.cache/pion-station-toolchain
           key: app-mac-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN', 'pion/station/scripts/ensure-pionc.sh') }}
+
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: natives-updater-macos, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
 
       - name: Warn if job exceeded 60s budget
         if: always()
