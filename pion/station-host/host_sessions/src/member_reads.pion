@@ -369,7 +369,11 @@ pub fn answer_read_at_with_cancel(
     }
   }
   if host_runtime::cancelled(cancel) {
-    return generic(503, "read cancelled")
+    match got {
+      Ok(_) => return generic(503, "read cancelled")
+      Err(readops_core::ReadError::App(m)) if m == "station stopping" => return generic(503, "read cancelled")
+      Err(_) => ()
+    }
   }
   if got.is_ok() {
     enqueue_read_signals(signals)
