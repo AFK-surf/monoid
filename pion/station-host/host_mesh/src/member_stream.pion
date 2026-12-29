@@ -10,7 +10,7 @@ import "station_mesh"
 // each part written after the one before is, until the part that serves it ends it or it goes: the device closed it,
 // its door went, or it fell more than `STREAM_BEHIND` behind (its next stream goes on from the last id it heard).
 
-let STREAM_BEHIND : Int = 4194304
+pub let STREAM_BEHIND : Int = 4194304
 
 struct MemberStream {
   conn : Int64
@@ -300,6 +300,7 @@ fn Plane::stream_more(self : Plane, token : Int64, text : String, end : Bool) ->
     }
     if end { st.ending = true }
     if st.raw_queued + st.queued > STREAM_BEHIND {
+      self.warn_stream_behind(self.conn_via(st.conn), st.raw_queued + st.queued, STREAM_BEHIND)
       self.stream_cut(token, st)
       return
     }
@@ -317,6 +318,7 @@ fn Plane::stream_push(self : Plane, token : Int64, part : Bytes, end : Bool) -> 
   }
   if end { st.ending = true }
   if st.queued > STREAM_BEHIND {
+    self.warn_stream_behind(self.conn_via(st.conn), st.queued, STREAM_BEHIND)
     self.stream_cut(token, st)
     return
   }
