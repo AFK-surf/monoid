@@ -378,7 +378,7 @@ fn Plane::hub_peer_lost(self : Plane, now : Int64, secs : Int64, why : String) -
   // so hub_peer_tick never expires/replies/ACKs an undelivered event while disconnected.
   for token in h.inbound.keys() {
     match h.inbound.get(token) {
-      Some(work) if work.seq == 0L || work.retry_at > 0L => {
+      Some(work) if work.seq == 0L || work.retry_at > 0L || work.waiting > 0 => {
         let _ = h.inbound.remove(token)
         let _ = take_hub_handler_outcome(token)
       }

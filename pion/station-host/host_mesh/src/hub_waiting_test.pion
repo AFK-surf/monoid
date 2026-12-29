@@ -18,10 +18,10 @@ fn hw_link(p : Plane, handle : Int) -> Unit {
   p.hub.machine.connectors = true
 }
 
-fn hw_event(p : Plane, seq : Int, now : Int64, text : String = "") -> Unit {
+fn hw_event(p : Plane, seq : Int, now : Int64, text : String = "", msg : String = "") -> Unit {
   p.hub_peer_in(base_codec::json_obj([
     ("workspace", base_codec::json_str("w1")), ("from", base_codec::json_str("hub")), ("seq", base_codec::json_int(seq)),
-    ("msgId", base_codec::json_str("m" + seq.to_string())),
+    ("msgId", base_codec::json_str(if msg != "" { msg } else { "m" + seq.to_string() })),
     ("request", base_codec::json_obj([("type", base_codec::json_str("connect.event")), ("event", base_codec::json_obj([("n", base_codec::json_int(seq)), ("text", base_codec::json_str(text))]))])),
   ]), true, now, 1L)
 }
@@ -72,6 +72,28 @@ test "an event coming while others wait goes behind them, though a slot is free"
   let seqs : Array[Int64] = []
   for item in hw_taken(q) { seqs.push(item.1) }
   debug_assert(seqs == [(MAX_EXCHANGES + 1).to_int64(), (MAX_EXCHANGES + 2).to_int64()], "the older first")
+}
+
+test "a message given again under a newer number while it waits is handled once, both numbers acknowledged or neither" (w : World) {
+  station_sys::set_world(w)
+  let last = MAX_EXCHANGES + 1
+  for lost in [false, true] {
+    let (p, q) = hw_plane("/hub-wait-again")
+    for seq in 1..=last { hw_event(p, seq, 0L) }
+    hw_event(p, last + 1, 0L, msg="m" + last.to_string())
+    debug_assert(p.hub_inbound_load().waiting == 1, "joined to the one that waits")
+    for item in hw_taken(q) { p.answered(item.0, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }
+    if lost {
+      p.hub_disconnect(1L, 1L, "lost")
+      debug_assert(p.hub.inbound.length() == 0, "nothing waits past the link")
+    }
+    p.hub_peer_tick(2L, 1L)
+    let taken = hw_taken(q)
+    debug_assert(taken.length() == (if lost { 0 } else { 1 }), "handled once, or left to the hub")
+    for item in taken { p.answered(item.0, Ok(PeerAnswer::of(base_codec::json_obj([]), None))) }
+    let acked = if lost { MAX_EXCHANGES } else { last + 1 }
+    debug_assert(p.hub.machine.inbox.acked == acked.to_int64(), "acknowledged up to " + p.hub.machine.inbox.acked.to_string())
+  }
 }
 
 test "an event that waited has the whole time of a handler once handed on" (w : World) {
