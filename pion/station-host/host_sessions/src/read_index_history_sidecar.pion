@@ -1,6 +1,6 @@
 // Background builder for the persistent transcript `history_sidecar` 3-byte inverted index
 // (`<data>/search-index/history-v2-<gen>.db` with atomic `<data>/search-index/history-current`).
-// Scheduled strictly after `KEY_JOBS_SEARCH_SIDECAR` and before `KEY_HISTORY_PREFILTER`.
+// Scheduled strictly after `KEY_JOBS_SEARCH_SIDECAR`.
 //
 // Invariants:
 // - ZERO writes to `stillfail.db` (uses only short read-only snapshots to enumerate hot sessions
@@ -574,6 +574,9 @@ fn ReadIndexBuilder::step_history_sidecar(
           if !was_new {
             state.logged_empty_fid = None
           }
+          if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn) {
+            return Ok(false)
+          }
           return Ok(true)
         }
         Err(e) => {
@@ -615,6 +618,9 @@ fn ReadIndexBuilder::step_history_sidecar(
           state.logged_empty_fid = Some(cur_fid)
           emit_history_sidecar_build_log(w_opt, log_fn, "skipped", "empty", 0L, 0, 0, 0, 0, 0, 0L, 0L)
         }
+      }
+      if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn) {
+        return Ok(false)
       }
       Ok(true)
     }

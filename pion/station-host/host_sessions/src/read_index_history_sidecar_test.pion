@@ -34,7 +34,6 @@ fn rhs_tmp(tag : String) -> String {
 
 fn rhs_cleanup(dir : String) -> Unit {
   builders_search::clear_history_sidecar_urgent_queue()
-  builders_search::clear_history_prefilter_warm_queue()
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
@@ -313,8 +312,6 @@ test "read_index_history_sidecar: priority, strict parsers, zero main-db write, 
   station_sys::set_world(w)
   host_shim::set_world(w)
   builders_search::clear_history_sidecar_urgent_queue()
-  builders_search::clear_history_prefilter_cache()
-  builders_search::clear_history_prefilter_warm_queue()
   let dir = rhs_tmp("prio")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let prof = dir + "/prof"
@@ -333,24 +330,20 @@ test "read_index_history_sidecar: priority, strict parsers, zero main-db write, 
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
 
-  // Priority order: KEY_JOBS_SEARCH_SIDECAR < KEY_HISTORY_SIDECAR < KEY_HISTORY_PREFILTER.
+  // Priority order: KEY_JOBS_SEARCH_SIDECAR < KEY_HISTORY_SIDECAR.
   let keys = startup_preenqueue_keys()
   let mut jsc_idx = -1
   let mut hs_idx = -1
-  let mut pf_idx = -1
   for i in 0..<keys.length() {
     if keys[i] == KEY_JOBS_SEARCH_SIDECAR { jsc_idx = i }
     if keys[i] == KEY_HISTORY_SIDECAR { hs_idx = i }
-    if keys[i] == KEY_HISTORY_PREFILTER { pf_idx = i }
   }
-  debug_assert(jsc_idx >= 0 && hs_idx > jsc_idx && pf_idx > hs_idx, "priority order in startup_preenqueue_keys")
+  debug_assert(jsc_idx >= 0 && hs_idx > jsc_idx, "priority order in startup_preenqueue_keys")
   b.finish_work(ReadIndexWork::JobEnds)
-  b.enqueue_keys([KEY_HISTORY_PREFILTER, KEY_HISTORY_SIDECAR, KEY_JOBS_SEARCH_SIDECAR])
+  b.enqueue_keys([KEY_HISTORY_SIDECAR, KEY_JOBS_SEARCH_SIDECAR])
   debug_assert(b.next_work() is ReadIndexWork::JobsSearchSidecar, "JobsSearchSidecar first")
   b.finish_work(ReadIndexWork::JobsSearchSidecar)
   debug_assert(b.next_work() is ReadIndexWork::HistorySidecar, "HistorySidecar second")
-  b.finish_work(ReadIndexWork::HistorySidecar)
-  debug_assert(b.next_work() is ReadIndexWork::HistoryPrefilter, "HistoryPrefilter third")
 
   // Strict parsers reject traversal, gen=0, leading zero, legacy v1, and other sidecars.
   debug_assert(builders_search::parse_history_sidecar_gen_filename("history-v2-1.db") == Some(1L), "valid gen 1")
@@ -378,11 +371,11 @@ test "read_index_history_sidecar: priority, strict parsers, zero main-db write, 
   rhs_write(sidx_dir + "/jobs-v1-1.db", "keep-jobs")
   rhs_write(sidx_dir + "/history-bloom-v1.db", "keep-bloom")
 
-  // 6-tuple wake routes KEY_HISTORY_SIDECAR.
+  // 5-tuple wake routes KEY_HISTORY_SIDECAR.
   register_search_index_enqueuer_for(b)
-  debug_assert(b.search_asks.try_send((false, false, false, false, true, false)), "send history_sidecar ask")
+  debug_assert(b.search_asks.try_send((false, false, false, false, true)), "send history_sidecar ask")
   b.take_search_asks()
-  debug_assert(b.next_work() is ReadIndexWork::HistorySidecar, "6-tuple wakes HistorySidecar")
+  debug_assert(b.next_work() is ReadIndexWork::HistorySidecar, "5-tuple wakes HistorySidecar")
   unregister_search_index_enqueuer_for(db_path)
 
   // Observe stillfail.db data_version across a full ReadIndexBuilder build via a second reader connection.
@@ -404,7 +397,7 @@ test "read_index_history_sidecar: priority, strict parsers, zero main-db write, 
   debug_assert(sql_db::file_stat_of(sidx_dir + "/history-v1-1.seal").is_none(), "legacy history-v1-1.seal removed")
   debug_assert(sql_db::file_stat_of(sidx_dir + "/v1-1.db").is_some(), "entries v1-1.db preserved")
   debug_assert(sql_db::file_stat_of(sidx_dir + "/jobs-v1-1.db").is_some(), "jobs-v1-1.db preserved")
-  debug_assert(sql_db::file_stat_of(sidx_dir + "/history-bloom-v1.db").is_some(), "history-bloom-v1.db preserved")
+  debug_assert(sql_db::file_stat_of(sidx_dir + "/history-bloom-v1.db").is_none(), "legacy history-bloom-v1.db removed after publish")
   for l in logs {
     debug_assert(!l.contains("rs1.jsonl") && !l.contains(dir) && !l.contains("alpha"), "log must be zero-PII: " + l)
   }
@@ -419,8 +412,6 @@ test "read_index_history_sidecar: parity, mixed zst+active fallback, rare miss 0
   station_sys::set_world(w)
   host_shim::set_world(w)
   builders_search::clear_history_sidecar_urgent_queue()
-  builders_search::clear_history_prefilter_cache()
-  builders_search::clear_history_prefilter_warm_queue()
   let dir = rhs_tmp("e2e")
   debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
   let prof = dir + "/prof"

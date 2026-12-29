@@ -1,0 +1,33 @@
+// Shared transcript file-stamp fingerprint and racy-write stability window.
+
+pub let HISTORY_RACY_WINDOW_MS : Int64 = 2000L
+
+/// File fingerprint matching `station_fs_ops::TextFileStamp` without adding a crate edge to `builders_search`.
+pub struct HistFileStamp {
+  pub is_zst : Bool
+  pub size : Int64
+  pub ino : Int64
+  pub mtime_ms : Int64
+  pub mtime_nsec : Int
+  pub ctime_ms : Int64
+  pub ctime_nsec : Int
+}
+
+pub fn HistFileStamp::eq(self : HistFileStamp, other : HistFileStamp) -> Bool {
+  self.is_zst == other.is_zst &&
+  self.size == other.size &&
+  self.ino == other.ino &&
+  self.mtime_ms == other.mtime_ms &&
+  self.mtime_nsec == other.mtime_nsec &&
+  self.ctime_ms == other.ctime_ms &&
+  self.ctime_nsec == other.ctime_nsec
+}
+
+/// Racy-clean guard: actively written or newly touched files always scan live.
+/// `wall_ms` must be Unix epoch milliseconds (e.g. `host_shim::wall_ms()`), never monotonic time.
+pub fn hist_stamp_is_stable(stamp : HistFileStamp, wall_ms : Int64) -> Bool {
+  stamp.size > 0L &&
+  stamp.mtime_ms > 0L &&
+  wall_ms - stamp.mtime_ms >= HISTORY_RACY_WINDOW_MS &&
+  (stamp.ctime_ms <= 0L || wall_ms - stamp.ctime_ms >= HISTORY_RACY_WINDOW_MS)
+}
