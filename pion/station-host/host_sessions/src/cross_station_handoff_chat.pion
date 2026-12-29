@@ -187,7 +187,18 @@ fn handoff_is_native_surface(surf : String) -> Bool {
 
 fn handoff_row_to_json(row : Map[String, base_codec::Json]) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = []
-  for k in row.keys() { fs.push((k, row[k])) }
+  let has_camel = row.contains("agyFileInput")
+  for k in row.keys() {
+    fs.push((k, row[k]))
+    if k == "agy_file_input" && !has_camel {
+      let mapped = match row[k] {
+        Num(n, _) => base_codec::json_bool(n != 0.0)
+        Bool(b) => base_codec::json_bool(b)
+        _ => base_codec::json_null()
+      }
+      fs.push(("agyFileInput", mapped))
+    }
+  }
   base_codec::json_obj(fs)
 }
 

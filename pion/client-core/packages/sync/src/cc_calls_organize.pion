@@ -64,7 +64,7 @@ fn ClientCore::organize_chats(self : ClientCore, ws : String, include_classified
     let row = match base_codec::json_parse(raw_json) { base_codec::JsonParseResult::Ok(j) => j; _ => continue }
     let thread = match base_codec::json_get(row, "thread") { Some(base_codec::Json::Num(n, _)) => n; _ => continue }
     let title = organize_title(row)
-    let snippet = organize_snippet(row)
+    let snippet = self.organize_snippet(station, row)
     let at = station.index_of("/")
     let fs : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(if at >= 0 { station.slice(at + 1, station.length()) } else { station })),
@@ -113,9 +113,15 @@ fn organize_title(row : base_codec::Json) -> String {
   ""
 }
 
-/// `organizeSnippet`: what it last said, at most 160 characters.
-fn organize_snippet(row : base_codec::Json) -> String {
-  let last = organize_str(base_codec::json_get(row, "last").unwrap_or(base_codec::Json::Null), "text").trim()
+/// `organizeSnippet`: what it last said, at most 160 characters (falling back to cached `AgyTexts` for older stations).
+fn ClientCore::organize_snippet(self : ClientCore, station : String, row : base_codec::Json) -> String {
+  let raw_last = base_codec::json_get(row, "last").unwrap_or(base_codec::Json::Null)
+  let text = organize_str(raw_last, "text").trim()
+  let last = if text != "" {
+    text
+  } else {
+    self.resolve_agy_last_text(station, row).unwrap_or("").trim()
+  }
   present::js_slice16(last, 0, 160)
 }
 

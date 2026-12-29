@@ -1907,7 +1907,7 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
           first_line(l)
         }, loc="src/controls/menu_node.pion@ui")
         |> ignore
-        lines.box(fn(u) {
+        lines.show(fn() { menu_note(extra) != "" }, at_once=true, fn(u) {
           u
           .padding(.By(fn() {
             let w = (if lead() { menu_check_w + gap() } else { 0.0 }) +
@@ -1924,7 +1924,6 @@ fn menu_row_node(b : view::View, menu : headless::Menu, item : () -> MenuItem, k
           }, loc="src/controls/menu_node.pion@ui")
           |> ignore
         }, loc="src/controls/menu_node.pion@ui")
-        |> ignore
       }, loc="src/controls/menu_node.pion@ui")
       |> ignore
     }

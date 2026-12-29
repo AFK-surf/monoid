@@ -275,23 +275,28 @@ pub fn agy_words_of(raw : base_codec::Json, agents : Array[base_codec::Json], re
     Some(f) => f
     None => return None
   }
+  let drop_file = fn() -> Array[base_codec::Json] {
+    let rest : Array[base_codec::Json] = []
+    let mut dropped = false
+    for i in 0..<atts.length() {
+      if !dropped && base_codec::json_eq(atts[i], file) {
+        dropped = true
+        continue
+      }
+      rest.push(atts[i])
+    }
+    rest
+  }
+  match base_codec::json_get(raw, "agyText") {
+    Some(base_codec::Json::Str(words)) if words.length() > 0 => return Some((words, drop_file()))
+    _ => ()
+  }
   let path = match base_codec::json_get(file, "path") {
     Some(base_codec::Json::Str(p)) => p
     _ => return None
   }
   match (reads.agy_text)(path) {
-    Some(words) => {
-      let rest : Array[base_codec::Json] = []
-      let mut dropped = false
-      for i in 0..<atts.length() {
-        if !dropped && base_codec::json_eq(atts[i], file) {
-          dropped = true
-          continue
-        }
-        rest.push(atts[i])
-      }
-      Some((words, rest))
-    }
+    Some(words) => Some((words, drop_file()))
     None => {
       let mut owner : Option[base_codec::Json] = None
       for i in 0..<agents.length() {

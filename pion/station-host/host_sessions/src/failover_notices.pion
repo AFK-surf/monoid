@@ -194,6 +194,7 @@ struct ConfigureEffect {
 
 fn session_configured_log(key : String, eff : ConfigureEffect) -> Option[(String, Array[(String, base_codec::Json)])] {
   if eff.afresh_only {
+    if eff.afresh.is_none() { return None }
     let afresh_val = match eff.afresh {
       Some(Bool(b)) => base_codec::json_bool(b)
       _ => base_codec::json_str("station's")

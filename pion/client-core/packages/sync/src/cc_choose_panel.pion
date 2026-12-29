@@ -457,27 +457,15 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   if elsewhere_fast.is_none() && present::fast_runtime(Some(on_name)) && selected_offers("fast") { fast_available = true }
   let offers_tui = can_context
   let claude_mode_available = offers_tui && on_name == "claude" && (agg.is_none() || auto_offers(mid, on_name, "tui"))
-  let device_tui = offers_tui && (match self.choose_record("defaultTui") { Some(base_codec::Json::Bool(true)) => true; _ => false })
-  let bound_model = match self.choose_bound(scope_ws) {
-    Some((_, Some(_), _)) => true
-    _ => false
-  }
+  let device_tui = offers_tui && (self.choose_record("defaultTui") is Some(base_codec::Json::Bool(true)))
+  let bound_model = match self.choose_bound(scope_ws) { Some((_, Some(_), _)) => true; _ => false }
   let new_tui : Option[Bool] = if is_new && offers_tui && !bound_model {
-    match self.choose.next.get(scope_ws) {
-      Some(p) => match p.tui { Some(t) => Some(t); None => Some(device_tui) }
-      None => Some(device_tui)
-    }
-  } else {
-    None
-  }
+    match self.choose.next.get(scope_ws) { Some(p) => Some(p.tui.unwrap_or(device_tui)); None => Some(device_tui) }
+  } else { None }
+  let (agy_file_input_available, device_agy_file, new_agy_file, agy_file_input, agy_fallback) = self.panel_agy_file_state(scope_ws, overview, agg, mid, on_name, can_context, is_new, is_preset, is_board, bound_model, draft, value, lang)
   let tui = claude_mode_available && (if present::cj_in(draft, "tui") {
     present::cj_true(draft, "tui")
-  } else {
-    match new_tui {
-      Some(t) => t
-      None => present::cj_true(value, "tui")
-    }
-  })
+  } else { match new_tui { Some(t) => t; None => present::cj_true(value, "tui") } })
   let ultrafast_offered_for = fn(candidates : Array[base_codec::Json], id : String) -> Bool {
     auto_offers(Some(id), "codex", "ultrafast") || ov_ix.uf_offered_for(candidates, id, asked, multi)
   }
@@ -526,11 +514,11 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   next_fields.push(("fast", present::cj_opt_bool(fast)))
   present::push_speed(next_fields, speed)
-  if tui {
-    next_fields.push(("tui", base_codec::json_bool(true)))
-  }
+  if tui { next_fields.push(("tui", base_codec::json_bool(true))) }
+  if agy_file_input_available { next_fields.push(("agyFileInput", base_codec::json_bool(agy_file_input))) }
   next_fields.push(("context", present::cj_opt_num(context)))
   let next = base_codec::json_obj(next_fields)
+  let agy_file_changed = agy_file_input_available && agy_file_input != present::agy_file_opt(value).unwrap_or(agy_fallback)
   let mut changed = false
   if !none_picked {
     // (an unsupported non-standard speed let go of on MAR is no edit of the person's; an explicit switch to/from Standard is)
@@ -541,6 +529,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       let f = present::CHOOSE_FIELDS[i]
       if (lost && (f == "fast" || f == "speed")) || (std_norm && f == "speed") { continue }
       if same_acct && (f == "profile" || f == "profiles") { continue }
+      if f == "agyFileInput" {
+        if agy_file_changed { changed = true }
+        continue
+      }
       if !present::cj_eq(present::cj_at(next, f), present::cj_at(value, f)) {
         changed = true
       }
@@ -563,10 +555,13 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     out.push(("fastUnavailable", base_codec::json_bool(true)))
   }
   if claude_mode_available {
-    if device_tui {
-      out.push(("defaultTui", base_codec::json_bool(true)))
-    }
+    if device_tui { out.push(("defaultTui", base_codec::json_bool(true))) }
     out.push(("claudeModeAvailable", base_codec::json_bool(true)))
+  }
+  if agy_file_input_available {
+    out.push(("defaultAgyFileInput", base_codec::json_bool(device_agy_file)))
+    out.push(("agyFileInputAvailable", base_codec::json_bool(true)))
+    if agy_file_changed { out.push(("agyFileInputChanged", base_codec::json_bool(true))) }
   }
   if ultrafast_available {
     out.push(("ultrafastAvailable", base_codec::json_bool(true)))
@@ -582,9 +577,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   }
   draft_fields.push(("fast", present::cj_opt_bool(fast)))
   present::push_speed(draft_fields, speed)
-  if tui {
-    draft_fields.push(("tui", base_codec::json_bool(true)))
-  }
+  if tui { draft_fields.push(("tui", base_codec::json_bool(true))) }
+  if agy_file_input_available { draft_fields.push(("agyFileInput", base_codec::json_bool(agy_file_input))) }
   draft_fields.push(("context", present::cj_opt_num(context)))
   // The most context it can be kept to, each said ("" its whole window, first), and the one picked.
   let custom_ctx : Option[Double] = if can_context && on_name == "mar" {
@@ -919,9 +913,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
           Some(e) => parts.push(present::effort_label(e, lang))
           None => ()
         }
-        if u.tui {
-          parts.push("TUI")
-        }
+        if u.tui { parts.push("TUI") }
+        push_usual_agy_file(parts, u.agy_file_input, lang)
         if fallback_speed || (u.speed == Some("ultrafast") && (u.runtime != Some("codex") || !codex_ultrafast)) {
           parts.push(i18n::tr(lang, "core-logic.choose.speed.ultrafast_fallback"))
         } else if u.speed == Some("ultrafast") {
@@ -1114,9 +1107,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     let ran : Option[base_codec::Json] = if current_option {
       let fs : Array[(String, base_codec::Json)] = [("runtime", present::cj_opt_str(on)), ("effort", present::cj_opt_str(effort)), ("fast", present::cj_opt_bool(fast))]
       present::push_speed(fs, speed)
-      if tui {
-        fs.push(("tui", base_codec::json_bool(true)))
-      }
+      if tui { fs.push(("tui", base_codec::json_bool(true))) }
+      present::push_agy_file(fs, if agy_file_input_available { Some(agy_file_input) } else { None })
       fs.push(("context", present::cj_opt_num(context)))
       Some(base_codec::json_obj(fs))
     } else {
@@ -1134,7 +1126,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     }
     let r : Option[present::Resolved] = match ran {
       None => None
-      Some(rn) => Some(present::resolve_choice_entry(Some(opt), ran_choice(id, if fixed { present::cj_at(value, "runtime") } else { present::cj_at(rn, "runtime") }, rn, tui_for(rn))))
+      Some(rn) => Some(present::resolve_choice_entry(Some(opt), ran_choice(id, if fixed { present::cj_at(value, "runtime") } else { present::cj_at(rn, "runtime") }, rn, tui_for(rn), agy_file=panel_agy_file_for(can_context, current_option, new_agy_file, rn))))
     }
     let usual_text = format_usual(opt, match r { Some(rr) => Some(usual_of(rr)); None => None }, false, opt_ultrafast)
     // (`usualMost` bounds what this option displays as a non-current row)
@@ -1143,7 +1135,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       Some(h) => {
         let hr : Option[present::Resolved] = if current_option {
           let htui : Option[Bool] = if offers_tui { match new_tui { None => Some(present::cj_true(h, "tui")); Some(t) => Some(t) } } else { None }
-          Some(present::resolve_choice_entry(Some(opt), ran_choice(id, if fixed { present::cj_at(value, "runtime") } else { present::cj_at(h, "runtime") }, h, htui)))
+          let hagy : Option[Bool] = if can_context { match new_agy_file { None => present::agy_file_opt(h); Some(a) => Some(a) } } else { None }
+          Some(present::resolve_choice_entry(Some(opt), ran_choice(id, if fixed { present::cj_at(value, "runtime") } else { present::cj_at(h, "runtime") }, h, htui, agy_file=hagy)))
         } else {
           r
         }
@@ -1152,7 +1145,10 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
             let u = usual_of(hrr)
             usual_most = wider_usual(usual_most, format_usual(opt, Some(u), false, opt_ultrafast))
             if is_new && offers_tui && !bound_model && panel_tui && hrr.runtime == Some("claude") && !hrr.tui {
-              usual_most = wider_usual(usual_most, format_usual(opt, Some(UsualR::{ runtime: u.runtime, effort: u.effort, tui: true, speed: u.speed, fast: u.fast, context: u.context }), false, opt_ultrafast))
+              usual_most = wider_usual(usual_most, format_usual(opt, Some(UsualR::{ runtime: u.runtime, effort: u.effort, tui: true, agy_file_input: u.agy_file_input, speed: u.speed, fast: u.fast, context: u.context }), false, opt_ultrafast))
+            }
+            if can_context && hrr.runtime == Some("agy") && hrr.agy_file_input != Some(true) {
+              usual_most = wider_usual(usual_most, format_usual(opt, Some(usual_with_agy_file(u, Some(true))), false, opt_ultrafast))
             }
             if hrr.runtime == Some("codex") && hrr.speed == Some("ultrafast") && present::ch_has(switch_rts, "codex") {
               if codex_can_ultrafast {
@@ -1229,6 +1225,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
               }
             }
             let best_tui = at == "claude" && panel_tui
+            let best_agy_file : Option[Bool] = if at == "agy" && can_context { Some(true) } else { None }
             let mut best_ctx : Option[Double] = None
             let mut best_ctx_label : Option[PickLabel] = None
             if can_context {
@@ -1271,11 +1268,11 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
             let rt_switched = can_switch_rt && switched.contains(at)
             for si in 0..<cands.length() {
               let (sc_speed, sc_fast, sc_fb, sc_uf) = cands[si]
-              let has_any = rt_switched || best_eff.is_some() || best_tui || sc_fast.is_some() || sc_speed.is_some() || best_ctx.is_some()
+              let has_any = rt_switched || best_eff.is_some() || best_tui || best_agy_file == Some(true) || sc_fast.is_some() || sc_speed.is_some() || best_ctx.is_some()
               if !has_any {
                 continue
               }
-              bound = wider_usual(bound, format_usual(opt, Some(UsualR::{ runtime: Some(at), effort: best_eff, tui: best_tui, speed: sc_speed, fast: sc_fast, context: best_ctx }), sc_fb, sc_uf))
+              bound = wider_usual(bound, format_usual(opt, Some(UsualR::{ runtime: Some(at), effort: best_eff, tui: best_tui, agy_file_input: best_agy_file, speed: sc_speed, fast: sc_fast, context: best_ctx }), sc_fb, sc_uf))
             }
           }
           if reusable { candidates.set(candidate_key, bound) }
@@ -1292,9 +1289,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       Some(rr) => {
         let fs : Array[(String, base_codec::Json)] = [("runtime", present::cj_opt_str(rr.runtime)), ("effort", present::cj_opt_str(rr.effort)), ("fast", present::cj_opt_bool(rr.fast))]
         present::push_speed(fs, rr.speed)
-        if rr.tui {
-          fs.push(("tui", base_codec::json_bool(true)))
-        }
+        if rr.tui { fs.push(("tui", base_codec::json_bool(true))) }
+        present::push_agy_file(fs, rr.agy_file_input)
         fs.push(("context", if can_context { present::cj_opt_num(rr.context) } else { base_codec::Json::Null }))
         base_codec::json_obj(fs)
       }
@@ -1310,6 +1306,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     fast,
     speed,
     tui,
+    agy_file_input: if agy_file_input_available { Some(agy_file_input) } else { None },
     context,
     profile,
     profiles,
@@ -1353,9 +1350,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   } else {
     i18n::tr(lang, "core-logic.choose.save.unchanged")
   }
-  if changed && tui {
-    save_text = save_text + " · TUI"
-  }
+  if changed && tui { save_text = save_text + " · TUI" }
+  if changed && agy_file_input_available && agy_file_input { save_text = save_text + " · " + i18n::tr(lang, "core-logic.choose.agy_file_input") }
   if changed && (fast_available || fast_unavailable) {
     save_text = save_text + " · " + choose_speed_text(fast, speed, lang)
   }

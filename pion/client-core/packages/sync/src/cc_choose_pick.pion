@@ -278,6 +278,7 @@ fn ClientCore::choose_now_of(self : ClientCore, station : String, o : present::C
       if present::cj_true(s, "tui") {
         value.push(("tui", base_codec::json_bool(true)))
       }
+      present::push_agy_file(value, present::agy_file_opt(s))
       value.push(("context", present::cj_opt_num(present::context_of(present::cj_get(s, "context")))))
       // A chat row can name the model without saying which accounts the session allows.
       if ch_any_field(s, ["profile", "profiles", "profilePinned"]) {
@@ -719,6 +720,9 @@ fn ClientCore::choose_usual(
       if present::cj_true(n, "tui") {
         fields.push(("tui", base_codec::json_bool(true)))
       }
+      if present::cj_text(n, "runtime") == Some("agy") {
+        present::push_agy_file(fields, present::agy_file_opt(n))
+      }
       fields.push(("context", base_codec::Json::Null))
       Some(base_codec::json_obj(fields))
     }
@@ -739,6 +743,9 @@ fn ClientCore::choose_keep_usual(self : ClientCore, scope_ws : String, choice : 
   present::push_speed(fields, present::model_speed_of(present::cj_get(choice, "speed")))
   if present::cj_true(choice, "tui") {
     fields.push(("tui", base_codec::json_bool(true)))
+  }
+  if present::cj_text(choice, "runtime") == Some("agy") {
+    present::push_agy_file(fields, present::agy_file_opt(choice))
   }
   fields.push(("context", present::cj_opt_num(present::context_of(present::cj_get(choice, "context")))))
   self.choose_put("ws:" + scope_ws + ":usual:" + m, Some(base_codec::json_obj(fields)))
@@ -977,17 +984,18 @@ struct UsualR {
   runtime : Option[String]
   effort : Option[String]
   tui : Bool
+  agy_file_input : Option[Bool]
   speed : Option[String]
   fast : Option[Bool]
   context : Option[Double]
 }
 
 fn usual_of(r : present::Resolved) -> UsualR {
-  UsualR::{ runtime: r.runtime, effort: r.effort, tui: r.tui, speed: r.speed, fast: r.fast, context: r.context }
+  UsualR::{ runtime: r.runtime, effort: r.effort, tui: r.tui, agy_file_input: r.agy_file_input, speed: r.speed, fast: r.fast, context: r.context }
 }
 
-/// A choice of fields as `resolve` takes one (`{ model, runtime, effort, fast, speed?, tui?, context }`).
-fn ran_choice(model : String, runtime : base_codec::Json, ran : base_codec::Json, tui : Option[Bool]) -> base_codec::Json {
+/// A choice of fields as `resolve` takes one (`{ model, runtime, effort, fast, speed?, tui?, agyFileInput?, context }`).
+fn ran_choice(model : String, runtime : base_codec::Json, ran : base_codec::Json, tui : Option[Bool], agy_file : Option[Bool] = None) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
     ("model", base_codec::json_str(model)),
     ("runtime", runtime),
@@ -999,6 +1007,7 @@ fn ran_choice(model : String, runtime : base_codec::Json, ran : base_codec::Json
     Some(true) => fields.push(("tui", base_codec::json_bool(true)))
     _ => ()
   }
+  present::push_agy_file(fields, agy_file)
   fields.push(("context", present::cj_at(ran, "context")))
   base_codec::json_obj(fields)
 }

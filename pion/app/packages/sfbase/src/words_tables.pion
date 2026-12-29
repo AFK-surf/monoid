@@ -1533,6 +1533,10 @@ let words_keys : String =
 "web-main.mode.single.description\u{1e}" +
 "web-main.mode.single.label\u{1e}" +
 "web-main.model.account\u{1e}" +
+"web-main.model.agyFileInput\u{1e}" +
+"web-main.model.agyFileInputDirect\u{1e}" +
+"web-main.model.agyFileInputFile\u{1e}" +
+"web-main.model.agyFileInputNote\u{1e}" +
 "web-main.model.allModels\u{1e}" +
 "web-main.model.auto\u{1e}" +
 "web-main.model.borrowed\u{1e}" +
@@ -1542,6 +1546,7 @@ let words_keys : String =
 "web-main.model.confirm\u{1e}" +
 "web-main.model.context\u{1e}" +
 "web-main.model.current\u{1e}" +
+"web-main.model.defaultAgyFileInput\u{1e}" +
 "web-main.model.defaultEffort\u{1e}" +
 "web-main.model.defaultTui\u{1e}" +
 "web-main.model.effort\u{1e}" +
@@ -2736,7 +2741,6 @@ let words_keys : String =
 "web-pages.addProfile.region\u{1e}" +
 "web-pages.addProfile.station\u{1e}" +
 "web-pages.admin.hub\u{1e}" +
-"web-pages.agyFileInput.note\u{1e}" +
 "web-pages.appearance.archive.note\u{1e}" +
 "web-pages.appearance.language.failed\u{1e}" +
 "web-pages.appearance.theme.title\u{1e}" +
@@ -7390,6 +7394,10 @@ let zh_packed : String =
 "它看到的所有 thread 都进入同一个会话，适合长期值守的助手\u{1e}" +
 "所有 thread 共用一个会话\u{1e}" +
 "账号\u{1e}" +
+"抗审核\u{1e}" +
+"关\u{1e}" +
+"开\u{1e}" +
+"通过发送文件实现\u{1e}" +
 "全部模型\u{1e}" +
 "自动\u{1e}" +
 "已发起分享，账号同步到此 station 后可用\u{1e}" +
@@ -7399,6 +7407,7 @@ let zh_packed : String =
 "确认\u{1e}" +
 "上下文\u{1e}" +
 "当前\u{1e}" +
+"新对话默认开启抗审核\u{1e}" +
 "默认深度\u{1e}" +
 "新对话默认使用 TUI\u{1e}" +
 "思考深度\u{1e}" +
@@ -8593,7 +8602,6 @@ let zh_packed : String =
 "区域\u{1e}" +
 "添加到 station\u{1e}" +
 "Monoid Hub\u{1e}" +
-"发给 Antigravity 的消息改成临时文件，由 agent 自己读；聊天里仍显示原文\u{1e}" +
 "做完、没有待你决定的事、你也读过的对话，在侧栏里变淡。只对这台设备生效\u{1e}" +
 "「{language}」的文字还没下载下来，先用现在的语言。检查网络，连上后会自动换过去\u{1e}" +
 "主题\u{1e}" +
@@ -13247,6 +13255,10 @@ let zh_tw_packed : String =
 "它看到的所有 thread 都進入同一個會話，適合長期值守的助手\u{1e}" +
 "所有 thread 共用一個會話\u{1e}" +
 "帳號\u{1e}" +
+"抗審核\u{1e}" +
+"關\u{1e}" +
+"開\u{1e}" +
+"透過傳送檔案實現\u{1e}" +
 "全部模型\u{1e}" +
 "自動\u{1e}" +
 "已發起分享，帳號同步到此 station 後可用\u{1e}" +
@@ -13256,6 +13268,7 @@ let zh_tw_packed : String =
 "確認\u{1e}" +
 "上下文\u{1e}" +
 "目前\u{1e}" +
+"新對話預設開啟抗審核\u{1e}" +
 "預設深度\u{1e}" +
 "新對話預設使用 TUI\u{1e}" +
 "思考深度\u{1e}" +
@@ -14450,7 +14463,6 @@ let zh_tw_packed : String =
 "區域\u{1e}" +
 "新增至 station\u{1e}" +
 "Monoid Hub\u{1e}" +
-"傳給 Antigravity 的訊息改成暫存檔，由 agent 自己讀；對話裡仍顯示原文\u{1e}" +
 "做完、沒有待你決定的事、你也讀過的對話，在側欄裡變淡。只對這台裝置生效\u{1e}" +
 "「{language}」的文字還沒下載下來，先用現在的語言。檢查網路，連上後會自動換過去\u{1e}" +
 "主題\u{1e}" +
@@ -19104,6 +19116,10 @@ let en_packed : String =
 "Every thread it sees shares one session. Suited to an always-on assistant.\u{1e}" +
 "One shared session\u{1e}" +
 "Account\u{1e}" +
+"Anti-filter\u{1e}" +
+"Off\u{1e}" +
+"On\u{1e}" +
+"Sent as a text file\u{1e}" +
 "All models\u{1e}" +
 "Auto\u{1e}" +
 "Sharing started; the account can be used once it reaches this station\u{1e}" +
@@ -19113,6 +19129,7 @@ let en_packed : String =
 "Confirm\u{1e}" +
 "Context\u{1e}" +
 "Current\u{1e}" +
+"Enable by default for new chats\u{1e}" +
 "Default effort\u{1e}" +
 "Use TUI by default for new chats\u{1e}" +
 "Effort\u{1e}" +
@@ -20307,7 +20324,6 @@ let en_packed : String =
 "Region\u{1e}" +
 "Add to station\u{1e}" +
 "Monoid Hub\u{1e}" +
-"Messages to Antigravity go as temporary files the agent reads; chats still show the text\u{1e}" +
 "Fades a chat in the sidebar once it is done, nothing waits for your decision and you have read it. Only on this device\u{1e}" +
 "{language} text couldn’t be downloaded yet, so the current language stays for now. Check your connection. It will switch by itself once you’re back online\u{1e}" +
 "Theme\u{1e}" +
@@ -24961,6 +24977,10 @@ let ja_packed : String =
 "表示されるすべてのスレッドで 1 つのセッションを共有します。常駐アシスタントに適しています。\u{1e}" +
 "全スレッドで 1 つのセッション\u{1e}" +
 "アカウント\u{1e}" +
+"検閲回避\u{1e}" +
+"オフ\u{1e}" +
+"オン\u{1e}" +
+"ファイル送信で実現\u{1e}" +
 "モデル一覧\u{1e}" +
 "自動\u{1e}" +
 "共有を開始しました。アカウントがこの station に同期されると利用できます\u{1e}" +
@@ -24970,6 +24990,7 @@ let ja_packed : String =
 "確定\u{1e}" +
 "コンテキスト\u{1e}" +
 "現在\u{1e}" +
+"新規チャットでデフォルトでオン\u{1e}" +
 "デフォルトの深さ\u{1e}" +
 "新規チャットでデフォルトで TUI を使用\u{1e}" +
 "思考の深さ\u{1e}" +
@@ -26164,7 +26185,6 @@ let ja_packed : String =
 "リージョン\u{1e}" +
 "station に追加\u{1e}" +
 "Monoid Hub\u{1e}" +
-"Antigravity へのメッセージを一時ファイルにし、agent が読み込みます。チャットには原文が表示されます\u{1e}" +
 "完了し、あなたの判断待ちがなく、既読のチャットをサイドバーで薄く表示します。このデバイスにのみ適用されます\u{1e}" +
 "「{language}」の文言をまだダウンロードできていないため、今の言語のまま表示します。接続を確認してください。つながると自動で切り替わります\u{1e}" +
 "テーマ\u{1e}" +
@@ -30818,6 +30838,10 @@ let ko_packed : String =
 "확인하는 모든 스레드가 하나의 세션을 공유합니다. 상시 대기하는 어시스턴트에 적합합니다.\u{1e}" +
 "모든 스레드가 하나의 세션 공유\u{1e}" +
 "계정\u{1e}" +
+"검열 우회\u{1e}" +
+"끔\u{1e}" +
+"켬\u{1e}" +
+"파일 전송으로 구현\u{1e}" +
 "전체 모델\u{1e}" +
 "자동\u{1e}" +
 "공유가 시작되었으며 계정이 이 station에 동기화되면 사용할 수 있습니다\u{1e}" +
@@ -30827,6 +30851,7 @@ let ko_packed : String =
 "확인\u{1e}" +
 "컨텍스트\u{1e}" +
 "현재\u{1e}" +
+"새 대화에서 기본으로 켜기\u{1e}" +
 "기본 추론 깊이\u{1e}" +
 "새 대화에서 기본적으로 TUI 사용\u{1e}" +
 "추론 깊이\u{1e}" +
@@ -32021,7 +32046,6 @@ let ko_packed : String =
 "리전\u{1e}" +
 "station에 추가\u{1e}" +
 "Monoid Hub\u{1e}" +
-"Antigravity로 보내는 메시지를 임시 파일로 전달해 agent가 읽습니다. 대화에는 원문이 표시됩니다\u{1e}" +
 "완료되었고 결정할 일이 없으며 이미 읽은 대화를 사이드바에서 흐리게 표시합니다. 이 기기에만 적용됩니다\u{1e}" +
 "“{language}” 문구를 아직 내려받지 못해 지금 언어를 그대로 씁니다. 네트워크를 확인해 주세요. 연결되면 자동으로 바뀝니다\u{1e}" +
 "테마\u{1e}" +

@@ -60,9 +60,18 @@ fn set_created_chat_options(db : sql_db::Db, key : String, runtime : String, ask
     }
     match raw_fast { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
   }
-  let _ = db.run("UPDATE sessions SET speed=?2, fast=?3, context=?4, profile_pinned=?5, tui=?6 WHERE key=?1",[
+  let agy_file_val = if runtime == "agy" {
+    match prop(model,"agyFileInput") {
+      Bool(b) => base_codec::json_int(if b { 1 } else { 0 })
+      _ => base_codec::json_null()
+    }
+  } else {
+    base_codec::json_null()
+  }
+  let _ = db.run("UPDATE sessions SET speed=?2, fast=?3, context=?4, profile_pinned=?5, tui=?6, agy_file_input=?7 WHERE key=?1",[
     base_codec::json_str(key),nullable_text(speed),fast,context,base_codec::json_int(if pinned { 1 } else { 0 }),
     base_codec::json_int(if tui || prop(model,"tui") is Bool(true) { 1 } else { 0 }),
+    agy_file_val,
   ])?
   Ok(())
 }

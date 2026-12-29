@@ -450,6 +450,10 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
       base_codec::Json::Bool(true) => v.push(("fromBot", base_codec::json_bool(true)))
       _ => ()
     }
+    match readops_core::field(r, "agy_text") {
+      base_codec::Json::Str(s) if s != "" => v.push(("agyText", base_codec::json_str(s)))
+      _ => ()
+    }
   }
   v
 }

@@ -109,7 +109,7 @@ fn said_at(e : String) -> String {
 }
 
 fn said_text(e : String) -> String {
-  "coalesce(CASE json_type(" + e + ".json, '$.text') WHEN 'text' THEN json_extract(" + e + ".json, '$.text') END, '')"
+  "coalesce(CASE json_type(" + e + ".json, '$.text') WHEN 'text' THEN NULLIF(json_extract(" + e + ".json, '$.text'), '') END, CASE json_type(" + e + ".json, '$.agyText') WHEN 'text' THEN json_extract(" + e + ".json, '$.agyText') END, '')"
 }
 
 fn said_upsert() -> String {
@@ -179,12 +179,28 @@ pub fn sql_said_drop_trigger() -> String {
   "END;"
 }
 
-/// Whether an existing `said_drop` trigger DDL already uses the covering `e.n IN (...)` subquery.
+/// Whether an existing `said_drop` trigger DDL already uses the covering `e.n IN (...)` subquery and `$.agyText`.
 pub fn sql_said_drop_current(ddl : String) -> Bool {
   ddl_has_all(ddl, SAID_DROP_CURRENT)
 }
 
-let SAID_DROP_CURRENT : Array[String] = ["e.n IN ("]
+let SAID_DROP_CURRENT : Array[String] = ["e.n IN (", "$.agyText"]
+
+/// DDL creating the `said_put` trigger.
+pub fn sql_said_put_trigger() -> String {
+  "CREATE TRIGGER IF NOT EXISTS said_put AFTER INSERT ON entry WHEN " + said_says("new") + "\n" +
+  "BEGIN\n" +
+  "  INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, " + said_seq("new") + ", new.n, " + said_at("new") + ", " + said_text("new") + ")\n" +
+  "  " + said_upsert() + ";\n" +
+  "END;"
+}
+
+/// Whether an existing `said_put` trigger DDL already falls back to `$.agyText`.
+pub fn sql_said_put_current(ddl : String) -> Bool {
+  ddl_has_all(ddl, SAID_PUT_CURRENT)
+}
+
+let SAID_PUT_CURRENT : Array[String] = ["$.agyText"]
 
 /// DDL creating `said` table and its `said_put` / `said_drop` triggers without indexes (O(1) on cold open).
 pub fn sql_ensure_said_tables_triggers() -> String {
@@ -193,11 +209,7 @@ pub fn sql_ensure_said_tables_triggers() -> String {
   "  n INTEGER NOT NULL, at INTEGER, text TEXT NOT NULL,\n" +
   "  UNIQUE (station, thread, seq)\n" +
   ");\n" +
-  "CREATE TRIGGER IF NOT EXISTS said_put AFTER INSERT ON entry WHEN " + said_says("new") + "\n" +
-  "BEGIN\n" +
-  "  INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, " + said_seq("new") + ", new.n, " + said_at("new") + ", " + said_text("new") + ")\n" +
-  "  " + said_upsert() + ";\n" +
-  "END;\n" +
+  sql_said_put_trigger() + "\n" +
   sql_said_drop_trigger()
 }
 
@@ -212,11 +224,7 @@ pub fn sql_ensure_said_ddl() -> String {
   sql_said_station_at_index() + ";\n" +
   sql_entry_edit_index() + ";\n" +
   sql_entry_person_index() + ";\n" +
-  "CREATE TRIGGER IF NOT EXISTS said_put AFTER INSERT ON entry WHEN " + said_says("new") + "\n" +
-  "BEGIN\n" +
-  "  INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, " + said_seq("new") + ", new.n, " + said_at("new") + ", " + said_text("new") + ")\n" +
-  "  " + said_upsert() + ";\n" +
-  "END;\n" +
+  sql_said_put_trigger() + "\n" +
   sql_said_drop_trigger()
 }
 
@@ -569,6 +577,18 @@ pub fn upgrade_entry_edit(db : sql::Sql) -> Unit {
   })
 }
 
+/// Best-effort in-place upgrade of `said_put` trigger without touching or backfilling `said`.
+pub fn upgrade_said_put(db : sql::Sql) -> Unit {
+  let burst = sql::Burst::new(db)
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.exec("DROP TRIGGER IF EXISTS said_put") {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    b.exec(sql_said_put_trigger())
+  })
+}
+
 /// Best-effort in-place upgrade of `said_drop` trigger without touching or backfilling `said`.
 pub fn upgrade_said_drop(db : sql::Sql) -> Unit {
   let burst = sql::Burst::new(db)
@@ -629,6 +649,11 @@ pub fn ensure_said(db : sql::Sql, defer_non_empty~ : Bool = false) -> sql::SqlRe
       (false, false)
     }
   }
+  let drop_old_said_put = match db.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'said_put'") {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) =>
+    rows.length() > 0 && !sql_said_put_current(sql::col_text(rows[0], 0))
+  }
   let drop_old_said_drop = match db.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'said_drop'") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) =>
@@ -646,6 +671,12 @@ pub fn ensure_said(db : sql::Sql, defer_non_empty~ : Bool = false) -> sql::SqlRe
   let entry_empty = !defer_non_empty || table_is_empty(db, "SELECT 1 FROM entry WHERE station >= '' LIMIT 1")
   let burst = sql::Burst::new(db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if drop_old_said_put {
+      match b.exec("DROP TRIGGER IF EXISTS said_put") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
     if drop_old_said_drop {
       match b.exec("DROP TRIGGER IF EXISTS said_drop") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

@@ -22,10 +22,10 @@ fn co_pool_new(w : World, name : String) -> CoPool {
   let (engine, db, _, _) = co_station("pool-" + name, CO_LIMIT_8, 3)
   let dir = match db.path() { p => if p.ends_with("/stillfail.db") { p.slice(0, p.length() - 13) } else { p } }
   let _ = db.exec("DELETE FROM latest_thread_change_ids")
-  cr_assert_table_cols(db, "sessions", 35)
+  cr_assert_table_cols(db, "sessions", 36)
   cr_assert_table_cols(db, "threads", 24)
   cr_assert_table_cols(db, "thread_sessions", 5)
-  cr_assert_table_cols(db, "entries", 23)
+  cr_assert_table_cols(db, "entries", 24)
   cr_assert_table_cols(db, "turns", 25)
   let base_triggers : Map[String, Bool] = Map::new()
   match db.all("SELECT name FROM sqlite_master WHERE type='trigger'", []) {

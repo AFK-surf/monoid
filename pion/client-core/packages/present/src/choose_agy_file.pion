@@ -1,0 +1,37 @@
+// Helpers for per-session/preset Antigravity file-input (`agyFileInput`) option handling in model choices.
+// `None` means unset (inherit workspace setting or device default); `Some(false)` is explicit Direct mode.
+
+import "base_codec"
+import "i18n"
+
+pub fn agy_file_opt(v : base_codec::Json) -> Option[Bool] {
+  cj_bool(v, "agyFileInput")
+}
+
+pub fn push_agy_file(out : Array[(String, base_codec::Json)], v : Option[Bool]) -> Unit {
+  match v { Some(b) => out.push(("agyFileInput", base_codec::json_bool(b))); None => () }
+}
+
+pub fn set_bound_agy_file(fields : Array[(String, base_codec::Json)], pm : base_codec::Json) -> Unit {
+  match cj_bool(pm, "agyFileInput") {
+    Some(b) => base_codec::json_obj_set(fields, "agyFileInput", base_codec::json_bool(b))
+    None => {
+      let kept : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        if fields[i].0 != "agyFileInput" { kept.push(fields[i]) }
+      }
+      fields.clear()
+      for i in 0..<kept.length() { fields.push(kept[i]) }
+    }
+  }
+}
+
+pub fn agy_file_combo_key(v : base_codec::Json) -> String {
+  if cj_true(v, "agyFileInput") { "a1" } else { "a0" }
+}
+
+pub fn push_agy_file_label(parts : Array[String], v : base_codec::Json, lang : String) -> Unit {
+  if cj_true(v, "agyFileInput") {
+    parts.push(i18n::tr(lang, "core-logic.choose.agy_file_input"))
+  }
+}

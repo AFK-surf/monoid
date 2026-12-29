@@ -257,6 +257,28 @@ fn marks_fingerprint(
   }
 }
 
+/// Replace `raw.last.text` with hydrated Antigravity file text when `last.text` is empty and `resolve` returns `Some(words)`.
+pub fn with_agy_last_text(
+  station : String,
+  raw : base_codec::Json,
+  resolve : (String, base_codec::Json) -> Option[String],
+) -> base_codec::Json {
+  match base_codec::json_get(raw, "last") {
+    Some(last_obj) => match last_obj {
+      base_codec::Json::Obj(_) => {
+        let t = match j_opt_str_any(last_obj, "text") { Some(s) => s; None => "" }
+        if nv_trim(t).length() > 0 { return raw }
+        match resolve(station, raw) {
+          Some(words) => nv_set(raw, "last", nv_set(last_obj, "text", base_codec::json_str(words)))
+          None => raw
+        }
+      }
+      _ => raw
+    }
+    None => raw
+  }
+}
+
 fn listed_chat_preview(last_obj : base_codec::Json, lang : String) -> String {
   let raw_text0 = match j_opt_str_any(last_obj, "text") {
     Some(t) => t
@@ -597,6 +619,7 @@ pub fn project_chats(
   personal_collapsed : Bool = false,
   out_personal_loose : Option[Array[PersonalLooseSummary]] = None,
   filed : Option[FiledAsk] = None,
+  agy_last_text : Option[(String, base_codec::Json) -> Option[String]] = None,
 ) -> sql::SqlResult[core_bus::TypedChatsView] {
   // (`unread_only` is the filter's `unread`, as the topic said it before its other filters)
   let filter = ChatFilter::{
@@ -1128,6 +1151,7 @@ pub fn project_chats(
           memo.rows_made += 1
           let raw = match held { Some(_) => parse_json_or_null(raw_json_str); None => raw }
           let raw = if row_answered_now { row_answered(raw) } else { raw }
+          let raw = match agy_last_text { Some(f) => with_agy_last_text(wr.station, raw, f); None => raw }
           let (row_json, eff_pin, eff_last, eff_arch, ck) = build_listed_chat(
             st_brief,
             multi_station,
@@ -1176,7 +1200,7 @@ pub fn project_chats(
           }
           _ => made()
         }
-        if db.verified_tables.contains("chat_row") && !row_overlaid && !entry.answered && by_source.contains(memo_key(wr.station, wr.id)) {
+        if db.verified_tables.contains("chat_row") && !row_overlaid && !entry.answered && by_source.contains(memo_key(wr.station, wr.id)) && !entry_agy_unhydrated(entry.raw_json, entry.row, lang) {
           match listed_prefixes.get(wr.station) {
             Some(prefix) => memo.queue_listed(wr, listed_key(prefix, wr, thread_opt, marks, db_unread), entry)
             None => ()

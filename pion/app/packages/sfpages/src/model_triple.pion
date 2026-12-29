@@ -565,6 +565,7 @@ fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool 
   let draft = settings::field(v, "draft")
   let acp = settings::text(draft, "runtime") == "acp" && settings::text(draft, "profile") != ""
   let mode_only = settings::flag(v, "claudeModeAvailable") && settings::flag(draft, "tui") != settings::flag(value, "tui")
+  let agy_file_only = settings::flag(v, "agyFileInputAvailable") && settings::flag(v, "agyFileInputChanged")
   let clear_mar_fast = settings::text(value, "runtime") == "mar" &&
   settings::text(draft, "runtime") == "mar" &&
   settings::text(draft, "model") != "" &&
@@ -574,7 +575,7 @@ fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool 
   (settings::text(value, "speed") == "fast" || (settings::text(value, "speed") == "" && settings::flag(value, "fast"))) &&
   !settings::flag(draft, "fast") &&
   settings::flag(v, "fastUnavailable")
-  (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only || clear_mar_fast)
+  (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only || agy_file_only || clear_mar_fast)
 }
 
 /// Whether what is picked is used up or out of reach here while another station has it: which to run on is confirmed even
@@ -693,8 +694,8 @@ fn pick_model(src : sfbase::Source, station : String, of : String, contents : Tr
   } else {
     match settings::field(option, "usual") {
       Some(codec::Json::Object(u)) => {
-        for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
-          if of != "new" || k != "tui" {
+        for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
+          if of != "new" || (k != "tui" && k != "agyFileInput") {
             p.set(k, collections::ordered_map_get_mapkey(u, k).unwrap_or(codec::Json::Null))
           }
         }
@@ -1610,7 +1611,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
   // sidekick, how it is shown; triple_run_chips's "column". What it runs on stays at the foot beside who runs it)
   let run_lines = fn() {
     let p = v()
-    (if has_speed() { 1 } else { 0 }) + (if all_contexts().is_empty() { 0 } else { 1 }) + (if settings::items(p, "sidekicks").is_empty() { 0 } else { 1 }) + (if settings::flag(p, "claudeModeAvailable") { 1 } else { 0 })
+    (if has_speed() { 1 } else { 0 }) + (if all_contexts().is_empty() { 0 } else { 1 }) + (if settings::items(p, "sidekicks").is_empty() { 0 } else { 1 }) + (if settings::flag(p, "claudeModeAvailable") { 1 } else { 0 }) + (if settings::flag(p, "agyFileInputAvailable") { 1 } else { 0 })
   }
   let has_params = fn() { !all_efforts().is_empty() || has_speed() || (!sheet && run_lines() > 0) || (sheet && !all_contexts().is_empty()) }
   let search_step = fn(delta : Int) {
@@ -2489,6 +2490,9 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
       if settings::flag(p, "claudeModeAvailable") {
         w = sf::dmax(w, line(sf::t("web-main.model.claudeMode"), ["Print", "TUI"]))
       }
+      if settings::flag(p, "agyFileInputAvailable") {
+        w = sf::dmax(w, line(sf::t("web-main.model.agyFileInput"), [sf::t("web-main.model.agyFileInputDirect"), sf::t("web-main.model.agyFileInputFile")]))
+      }
     }
     w.ceil()
   }, same=fn(a, b) { a == b }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -3168,6 +3172,43 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
       |> ignore
     }, loc="src/sfpages/model_triple.pion@stillfail")
   }
+  let agy_file_part = fn() {
+    row.show(fn() { settings::flag(v(), "agyFileInputAvailable") }, fn(x) {
+      if line { sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail") }
+      let head = sf::t("web-main.model.agyFileInput")
+      let direct = sf::t("web-main.model.agyFileInputDirect")
+      let as_file = sf::t("web-main.model.agyFileInputFile")
+      let now = fn() { if settings::flag(settings::field(v(), "draft"), "agyFileInput") { as_file } else { direct } }
+      triple_chip_node(line=sheet, column=column, x, head, now, option_count=fn() { 3 }, words_min_w=fn(b) {
+        if line {
+          0.0
+        } else {
+          b.words_redone() |> ignore
+          let meta = sf::node_sp(b, sf::theme().t.meta)
+          sf::dmax(sf::node_words_w(direct, meta, weight=500), sf::node_words_w(as_file, meta, weight=500)).ceil()
+        }
+      }, fn(c) {
+        let chosen = if settings::flag(settings::field(signals::untracked(v), "draft"), "agyFileInput") { "on" } else { "off" }
+        let choices = [
+          sf::choice("off", direct),
+          sf::choice("on", as_file, note=sf::t("web-main.model.agyFileInputNote")),
+        ]
+        sf::pick(head, choices, chosen, fn(k) {
+          pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("agyFileInput", if k == "on" { codec::Json::True } else { codec::Json::False })]; collections::ordered_map_from_array(pairs) }))
+        }, from=.Node(c), search=false, tick=sf::pick_tick(
+          sf::t("web-main.model.defaultAgyFileInput"),
+          fn() { settings::flag(v(), "defaultAgyFileInput") },
+          fn(next) {
+            (src.call)("pick.defaultAgyFileInput", codec::Json::Object(collections::ordered_map_from_array([("agyFileInput", if next { codec::Json::True } else { codec::Json::False })])), fn(res) {
+              if res is Err(e) { sfbase::toast_later(sf::t("web-main.pick.failed", args=[("error", sfbase::error_words(e))])) }
+            })
+          },
+          note=fn() { "" },
+        ))
+      })
+      |> ignore
+    }, loc="src/sfpages/model_triple.pion@stillfail")
+  }
   if !sheet && !column { who_part() }
   row.show(fn() { !sheet && !column && settings::items(v(), "efforts").is_empty() && settings::text(v(), "effortNote") != "" }, fn(x) { triple_effort_note_node(x, v, false) }, loc="src/sfpages/model_triple.pion@stillfail")
   // what it runs on where its model runs on more than one, beside who runs it (2026-11-02 用户「运行时不应该放那个
@@ -3257,7 +3298,10 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     })
     |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
-  if column { mode_part() }
+  if column {
+    mode_part()
+    agy_file_part()
+  }
   // how much context it is kept to: on 小屏 a footer capsule; on 中屏/大屏 shown directly in the right parameter column
   row.show(fn() { sheet || (column && !settings::items(v(), "contexts").is_empty()) }, fn(x) {
     sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail")
@@ -3284,6 +3328,7 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
   if sheet {
     side_part()
     mode_part()
+    agy_file_part()
     who_part()
   }
 }
@@ -3348,6 +3393,9 @@ fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : Str
     }
     if settings::flag(v(), "claudeModeAvailable") {
       out.push(("mode", sf::t("web-main.model.claudeMode"), if settings::flag(draft, "tui") { "TUI" } else { "Print" }))
+    }
+    if settings::flag(v(), "agyFileInputAvailable") {
+      out.push(("agyFileInput", sf::t("web-main.model.agyFileInput"), sf::t(if settings::flag(draft, "agyFileInput") { "web-main.model.agyFileInputFile" } else { "web-main.model.agyFileInputDirect" })))
     }
     out
   }
@@ -3547,7 +3595,7 @@ fn triple_combo_is_usual(x : Option[codec::Json], usual : Option[codec::Json]) -
   for k in ["runtime", "effort", "speed"] {
     if settings::text(x, k) != settings::text(usual, k) { return false }
   }
-  settings::flag(x, "fast") == settings::flag(usual, "fast") && settings::flag(x, "tui") == settings::flag(usual, "tui") && settings::number(x, "context") == settings::number(usual, "context")
+  settings::flag(x, "fast") == settings::flag(usual, "fast") && settings::flag(x, "tui") == settings::flag(usual, "tui") && settings::flag(x, "agyFileInput") == settings::flag(usual, "agyFileInput") && settings::number(x, "context") == settings::number(usual, "context")
 }
 
 ///|
@@ -3564,7 +3612,7 @@ fn triple_run_line() -> ui::Style {
 fn triple_hub_chips(pick : Option[codec::Json], sheet : Bool) -> Bool {
   let effort_info = settings::items(pick, "efforts").is_empty() && settings::text(pick, "effortNote") != ""
   let runtimes = !settings::flag(pick, "runtimeFixed") && settings::items(pick, "runtimes").length() > 1
-  effort_info || runtimes || !settings::items(pick, "sidekicks").is_empty() || settings::flag(pick, "claudeModeAvailable") || (sheet && (settings::flag(pick, "fastAvailable") || settings::flag(pick, "fastUnavailable") || !settings::items(pick, "contexts").is_empty()))
+  effort_info || runtimes || !settings::items(pick, "sidekicks").is_empty() || settings::flag(pick, "claudeModeAvailable") || settings::flag(pick, "agyFileInputAvailable") || (sheet && (settings::flag(pick, "fastAvailable") || settings::flag(pick, "fastUnavailable") || !settings::items(pick, "contexts").is_empty()))
 }
 
 fn triple_foot_visible(src : sfbase::Source, station : String, of : String, contents : TriplePanel) -> Bool {
@@ -4191,7 +4239,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
   let params = fn() {
     let xx = signals::untracked(x)
     let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("model", codec::Json::String(settings::text(xx, "model")))])
-    for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
+    for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
       p.set(k, settings::field(xx, k).unwrap_or(codec::Json::Null))
     }
     p
@@ -4214,7 +4262,7 @@ fn triple_combo_row_node(r : view::View, src : sfbase::Source, station : String,
     let p = params()
     if !signals::untracked(own) {
       let now = settings::field(signals::untracked(o), "usual")
-      for k in ["runtime", "effort", "fast", "speed", "tui", "context"] {
+      for k in ["runtime", "effort", "fast", "speed", "tui", "agyFileInput", "context"] {
         p.set(k, settings::field(now, k).unwrap_or(codec::Json::Null))
       }
     }
@@ -4312,7 +4360,8 @@ fn triple_combo_key(x : Option[codec::Json]) -> String {
     Some(codec::Json::Number(n, _)) => n.to_int64().to_string()
     _ => ""
   }
-  "combo/" + settings::text(x, "model") + "/" + settings::text(x, "runtime") + "/" + settings::text(x, "effort") + "/" + fast + "/" + context + (if settings::flag(x, "tui") { "/tui" } else { "" })
+  let agy_key = match settings::field(x, "agyFileInput") { Some(codec::Json::True) => "/agy1"; Some(codec::Json::False) => "/agy0"; _ => "" }
+  "combo/" + settings::text(x, "model") + "/" + settings::text(x, "runtime") + "/" + settings::text(x, "effort") + "/" + fast + "/" + context + (if settings::flag(x, "tui") { "/tui" } else { "" }) + agy_key
 }
 
 ///|

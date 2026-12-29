@@ -237,3 +237,38 @@ test "said_drop edit subquery hits COVERING INDEX entry_edit and delete VM steps
     "delete VM steps grew too fast: 50-row=" + steps_50.to_string() + " 2000-row=" + steps_2000.to_string()
   )
 }
+
+test "said_put/said_drop index $.agyText and agy_entries_in_thread skips non-person and agyText rows" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sd-agy-text")
+  let db = sdr_ok(store::open_account_db(s.sh, "sd-agy-text")).db
+  // Downgrade said_put to pre-agyText trigger and verify reopen upgrades it in place.
+  sdr_ok(db.exec(
+    "DROP TRIGGER said_put;\n" +
+    "CREATE TRIGGER said_put AFTER INSERT ON entry WHEN json_extract(new.json, '$.kind') = 'message' BEGIN " +
+    "INSERT INTO said (station, thread, seq, n, at, text) VALUES (new.station, new.thread, new.n, new.n, json_extract(new.json, '$.at'), coalesce(json_extract(new.json, '$.text'), '')); END;"
+  ))
+  db.close()
+
+  let db2 = sdr_ok(store::open_account_db(s.sh, "sd-agy-text")).db
+  let put_ddl = sql::col_text(sdr_ok(db2.all("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'said_put'"))[0], 0)
+  sdr_must(store::sql_said_put_current(put_ddl), "said_put upgraded for $.agyText")
+
+  let agy_name = "pasted-text-a9f10000-1111-4222-8333-444444444444.txt"
+  let agy_att = "[{\"name\":\"" + agy_name + "\",\"path\":\"/w/" + agy_name + "\",\"size\":5}]"
+  sdr_put(db2, 5, 1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"text\":\"\",\"agyText\":\"hello-agy\",\"attachments\":" + agy_att + "}")
+  sdr_put(db2, 5, 2, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":20,\"text\":\"\",\"attachments\":" + agy_att + "}")
+  sdr_put(db2, 5, 3, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"at\":30,\"text\":\"\",\"attachments\":" + agy_att + "}")
+  sdr_put(db2, 5, 4, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":40,\"text\":\"plain\",\"attachments\":" + agy_att + "}")
+  sdr_must(sdr_said(db2, 5) == "1:1:10:hello-agy|2:2:20:|3:3:30:|4:4:40:plain", "said indexed agyText: " + sdr_said(db2, 5))
+
+  let hits = sdr_ok(store::agy_entries_in_thread(db2, "ws/a", 5))
+  sdr_must(hits.length() == 1 && hits[0].0 == 2, "agy_entries_in_thread returns only unhydrated person entry #2")
+
+  // Delete an unrelated row; said_drop keeps agyText for seq 1.
+  sdr_del(db2, 5, 3)
+  sdr_must(sdr_said(db2, 5).contains("1:1:10:hello-agy"), "said_drop preserves agyText")
+
+  db2.close()
+  s.dispose()
+}

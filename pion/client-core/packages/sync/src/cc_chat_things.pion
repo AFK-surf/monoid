@@ -450,7 +450,15 @@ fn ClientCore::things_drawn(self : ClientCore, c : ThingsKept, st : String, th :
   let more : Array[base_codec::Json] = []
   for i in start..<c.some.length() {
     let m = c.some[i]
-    if !images || present::cj_arr(m, "attachments").length() > 0 { more.push(m) }
+    if !images || present::cj_arr(m, "attachments").length() > 0 {
+      if images {
+        more.push(m)
+      } else {
+        let (expanded, agy_pending) = self.resolve_agy_entry(st, agents, m)
+        if agy_pending { drawn.provisional = true }
+        more.push(expanded)
+      }
+    }
   }
   if images {
     let viewer = present::cj_with(people.viewer, "id", base_codec::json_str(sub))

@@ -58,6 +58,7 @@ pub struct NewSession {
   pub context : Option[Int64]
   pub speed : Option[String]
   pub tui : Bool
+  pub agy_file_input : Option[Bool]
 }
 
 /// A new session of `key` on `connect` with nothing said beyond what every one has (its `sess_scope`, `runtime`, `profile`,
@@ -67,7 +68,7 @@ pub fn new_session(key : String, connect : String, sess_scope : String, runtime 
     key: key, connect: connect, sess_scope: sess_scope, title: None, created_by: None, created_by_sub: None, runtime: runtime,
     profile: profile, model: None, effort: None, workspace: workspace, cwd: None, token: token, created_at: now,
     last_active_at: now, ws: None, told_notes: told_notes,
-    profile_pinned: None, profiles: None, runtime_session_id: None, fast: None, context: None, speed: None, tui: false,
+    profile_pinned: None, profiles: None, runtime_session_id: None, fast: None, context: None, speed: None, tui: false, agy_file_input: None,
   }
 }
 
@@ -313,8 +314,8 @@ pub fn insert_session_in(t : sql_db::Db, s : NewSession) -> Result[Unit, sql_db:
   }
   // (a session made: what is kept of its key alone may move to its workspace, `sql_db::usage_range_sessions`)
   match t.run_usage_session(
-    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, profile_pinned, profiles, model, effort, workspace, cwd, runtime_session_id, token, created_at, last_active_at, told_notes, fast, ws, context, speed, tui)" +
-    " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, profile_pinned, profiles, model, effort, workspace, cwd, runtime_session_id, token, created_at, last_active_at, told_notes, fast, ws, context, speed, tui, agy_file_input)" +
+    " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
     [
       base_codec::json_str(s.key),
       base_codec::json_str(own_name(s.connect)),
@@ -339,6 +340,7 @@ pub fn insert_session_in(t : sql_db::Db, s : NewSession) -> Result[Unit, sql_db:
       opt_i64_to_json(s.context),
       opt_str_to_json(s.speed),
       base_codec::json_int(if s.tui { 1 } else { 0 }),
+      opt_bool_to_json(s.agy_file_input),
     ],
     s.key,
   ) {
@@ -929,8 +931,8 @@ pub fn format_message_ts(at_ms : Int64, seq : Int64) -> String {
   sb.to_string()
 }
 
-let ENTRY_INSERT_SQL : String = "INSERT INTO entries (thread, n, kind, ts, author_kind, author, agent_identity, text, attachments, quotes, declared, at, client, options, card, proposal, profile, runtime, change, notice, from_bot)" +
-" VALUES (?1, ?2, 'message', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+let ENTRY_INSERT_SQL : String = "INSERT INTO entries (thread, n, kind, ts, author_kind, author, agent_identity, text, attachments, quotes, declared, at, client, options, card, proposal, profile, runtime, change, notice, from_bot, agy_text)" +
+" VALUES (?1, ?2, 'message', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
 
 pub fn insert_message_in_tx(
   t : sql_db::Db,
@@ -939,6 +941,7 @@ pub fn insert_message_in_tx(
   notice : Option[EntryNotice] = None,
   from_bot : Bool = false,
   mentioned_out~ : Option[Array[String]] = None,
+  agy_text : Option[String] = None,
 ) -> Result[(Int64, Bool), sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(msg.thread)
   let explicit_ts : Option[String] = msg.ts
@@ -1004,10 +1007,11 @@ pub fn insert_message_in_tx(
     opt_str_to_json(n_change),
     opt_str_to_json(n_code),
     if from_bot { base_codec::json_int(1) } else { base_codec::json_null() },
+    match agy_text { Some(s) if s != "" => base_codec::json_str(s); _ => base_codec::json_null() },
   ]
   match t.run_thread_entry(ENTRY_INSERT_SQL, entry_params, msg.thread) {
     Ok(_) => ()
-    Err(e) if e.message.contains("from_bot") => {
+    Err(e) if e.message.contains("from_bot") || e.message.contains("agy_text") => {
       ensure_entries_from_bot_column(t)?
       let _ = t.run_thread_entry(ENTRY_INSERT_SQL, entry_params, msg.thread)?
     }
@@ -1017,12 +1021,16 @@ pub fn insert_message_in_tx(
     let _ = deliver_in_tx(t, msg.thread, next_n, deliver_to[i], msg.at)?
   }
   let _ = bring_back_in_tx(t, msg.thread, msg.author_kind, msg.author)?
-  match (mentioned_out, msg.text) {
-    (Some(out), Some(txt)) => {
-      let mvs = readops_chats::record_thread_mentions_in_tx(t, msg.thread, next_n, msg.at, msg.author_kind, msg.author, txt)?
-      for mv in mvs { out.push(mv) }
+  match mentioned_out {
+    Some(out) => {
+      let raw_txt = msg.text.unwrap_or("")
+      let mention_txt = if raw_txt != "" { raw_txt } else { agy_text.unwrap_or("") }
+      if mention_txt != "" {
+        let mvs = readops_chats::record_thread_mentions_in_tx(t, msg.thread, next_n, msg.at, msg.author_kind, msg.author, mention_txt)?
+        for mv in mvs { out.push(mv) }
+      }
     }
-    _ => ()
+    None => ()
   }
   Ok((next_n, true))
 }
@@ -1033,6 +1041,7 @@ pub fn Store::insert_message(
   deliver_to : Array[String] = [],
   notice : Option[EntryNotice] = None,
   from_bot : Bool = false,
+  agy_text : Option[String] = None,
 ) -> Result[(Int64, Bool), sql_db::SqlError] {
   // Read-only fast path before acquiring the write lock (matches Node Store.insertMessage):
   // an already-recorded message ts returns immediately even while another writer holds BEGIN IMMEDIATE.
@@ -1047,7 +1056,7 @@ pub fn Store::insert_message(
     None => ()
   }
   with_write_tx(self.db, "st_insert_message", fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] {
-    insert_message_in_tx(t, msg, deliver_to=deliver_to, notice=notice, from_bot=from_bot)
+    insert_message_in_tx(t, msg, deliver_to=deliver_to, notice=notice, from_bot=from_bot, agy_text=agy_text)
   })
 }
 

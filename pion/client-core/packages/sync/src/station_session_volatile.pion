@@ -26,7 +26,7 @@ fn summary_is_running(summary : base_codec::Json, process : Option[String]) -> B
 fn summary_diff_key(k : String) -> String {
   match k {
     "key" | "connect" | "scope" | "title" | "createdBy" | "runtime" | "profile" | "profilePinned" | "model" | "effort"
-    | "fast" | "afresh" | "runtimeSessionId" | "workspace" | "tui" | "speed" | "cwd" | "profiles" | "context" | "contextBefore"
+    | "fast" | "afresh" | "runtimeSessionId" | "workspace" | "tui" | "agyFileInput" | "speed" | "cwd" | "profiles" | "context" | "contextBefore"
     | "compactions" | "compactionTimes" | "running" | "createdAt" | "lastActiveAt" | "lastActive" | "archivedAt" | "archivedBy"
     | "shownAt" | "from" | "conv" | "boundTo" | "process" | "startFailed" | "turns" | "workMs" | "pending" | "waits" | "firstText"
     | "lastTurn" | "creator" | "participants" | "contextActions" | "watch" | "transcriptLength" | "transcriptAnew" | "usage" | "stationAuto" | "handoffStage" => k

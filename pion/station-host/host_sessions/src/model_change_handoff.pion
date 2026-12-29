@@ -188,7 +188,8 @@ fn apply_handoff_target(original : base_codec::Json,change : Option[base_codec::
     }
   }
   let tui = if rt == "claude" { json_flag(base_codec::json_get(c,"tui").unwrap_or(prop(original,"tui"))) } else { None }
-  with_key(with_key(next,"fast",handoff_flag(fast)),"tui",handoff_flag(tui))
+  let agy_file_input = if rt == "agy" { json_flag(base_codec::json_get(c,"agyFileInput").unwrap_or(prop(original,"agyFileInput"))) } else { None }
+  with_key(with_key(with_key(next,"fast",handoff_flag(fast)),"tui",handoff_flag(tui)),"agyFileInput",handoff_flag(agy_file_input))
 }
 
 fn handoff_flag(value : Option[Bool]) -> base_codec::Json {
@@ -455,14 +456,20 @@ fn handoff_prepare_flags(t : sql_db::Db, key : String, rt : String, sess : base_
     set
   }
   let fast = settings_flag(handoff_flag(kept))
+  let agy_file_input = if rt == "agy" { settings_flag(prop(sess,"agyFileInput")) } else { base_codec::json_null() }
   if copy_tui {
     let tui = if rt == "claude" { settings_flag(prop(sess,"tui")) } else { base_codec::json_null() }
-    match t.run("UPDATE sessions SET fast=?1,tui=?2 WHERE key=?3",[fast,tui,base_codec::json_str(key)]) {
+    match t.run("UPDATE sessions SET fast=?1,tui=?2,agy_file_input=?3 WHERE key=?4",[fast,tui,agy_file_input,base_codec::json_str(key)]) {
       Ok(_) => Ok(())
       Err(e) => Err(e.message)
     }
   } else {
-    match t.run("UPDATE sessions SET fast=?1 WHERE key=?2",[fast,base_codec::json_str(key)]) {
+    let sql = if rt == "agy" && base_codec::json_get(sess,"agyFileInput").is_some() {
+      t.run("UPDATE sessions SET fast=?1,agy_file_input=?2 WHERE key=?3",[fast,agy_file_input,base_codec::json_str(key)])
+    } else {
+      t.run("UPDATE sessions SET fast=?1 WHERE key=?2",[fast,base_codec::json_str(key)])
+    }
+    match sql {
       Ok(_) => Ok(())
       Err(e) => Err(e.message)
     }
@@ -510,7 +517,7 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   if base_codec::json_get(args,"runtime").is_none() && base_codec::json_get(args,"model").is_none() { return local(s) }
   let c = match parse_peer_change(args) { Ok(Some(v)) => v; Ok(None) => return local(s); Err(e) => return Some(settings_refused(e.message,args)) }
   if field(c,"runtime") == "acp" || field(c,"profile") != "" || values(prop(c,"profiles")).length() > 0 { return local(s) }
-  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,context FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local(s) }
+  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,agy_file_input,context FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local(s) }
   if text_column(row,"runtime") == "acp" || int_column(row,"profile_pinned") != 0L || parse_session_profiles(row).length() > 0 { return local(s) }
   let home = failover_home_ws(Some(w),owner.data).unwrap_or("")
   let ws = optional(text_column(row,"ws")).unwrap_or(home)

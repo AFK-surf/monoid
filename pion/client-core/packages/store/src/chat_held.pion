@@ -1426,6 +1426,22 @@ pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : Str
   result
 }
 
+/// Person entries in `(station, thread)` whose `text` is empty, `agyText` is absent, and JSON carries an Antigravity
+/// file input attachment (`pasted-text-a9f10000-`). Uses `entry_person_row` when ready (else the `entry_person` index predicate).
+pub fn agy_entries_in_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[(Int, String)]] {
+  let q = if db.verified_tables.contains(ENTRY_PERSON_READY) {
+    "SELECT e.n, e.json FROM entry_person_row p JOIN entry e ON e.station = p.station AND e.thread = p.thread AND e.n = p.n " +
+    "WHERE p.station = ? AND p.thread = ? AND coalesce(json_extract(e.json, '$.text'), '') = '' " +
+    "AND json_extract(e.json, '$.agyText') IS NULL AND e.json LIKE '%pasted-text-a9f10000-%' ORDER BY e.n"
+  } else {
+    "SELECT e.n, e.json FROM entry e WHERE e.station = ? AND e.thread = ? " +
+    "AND json_extract(e.json, '$.kind') = 'message' AND json_extract(e.json, '$.authorKind') = 'person' " +
+    "AND coalesce(json_extract(e.json, '$.text'), '') = '' AND json_extract(e.json, '$.agyText') IS NULL " +
+    "AND e.json LIKE '%pasted-text-a9f10000-%' ORDER BY e.n"
+  }
+  held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
+}
+
 /// The number of a held message whose timestamp a quote names (`logs.ts` `messageAt`).
 pub fn message_at(db : sql::Sql, station : String, thread : Int, ts : String) -> Option[Int] {
   let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Text(ts)]

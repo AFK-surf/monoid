@@ -15,6 +15,7 @@ import "present"
 struct ChooseNext {
   key : String
   mut tui : Option[Bool]
+  mut agy_file_input : Option[Bool]
 }
 
 /// A model borrowed from a control's panel on its way (`#lent`): its control and how it was picked.
@@ -47,6 +48,7 @@ struct ChooseState {
   saving : Map[String, Int]
   saving_accounts : Map[String, Bool]
   saved_next : Map[String, base_codec::Json]
+  saved_agy : Map[String, SavedAgyTarget]
   drop_after_save : Map[String, Bool]
   // (what was drafted as the newest save was asked of its station: what a panel picked over it goes back to, `asked`)
   asked : Map[String, base_codec::Json]
@@ -194,6 +196,7 @@ fn ChooseState::new() -> ChooseState {
     saving: Map::new(),
     saving_accounts: Map::new(),
     saved_next: Map::new(),
+    saved_agy: Map::new(),
     drop_after_save: Map::new(),
     asked: Map::new(),
     turns: Map::new(),
@@ -260,6 +263,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.saving.clear()
   self.saving_accounts.clear()
   self.saved_next.clear()
+  self.saved_agy.clear()
   self.drop_after_save.clear()
   self.asked.clear()
   self.next.clear()
@@ -324,6 +328,7 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   maps_drop(choose_keys_where(self.saving, pick_of), fn(k : String) -> Unit { self.saving.remove(k) })
   maps_drop(choose_keys_where(self.saving_accounts, pick_of), fn(k : String) -> Unit { self.saving_accounts.remove(k) })
   maps_drop(choose_keys_where(self.saved_next, pick_of), fn(k : String) -> Unit { self.saved_next.remove(k) })
+  maps_drop(choose_keys_where(self.saved_agy, pick_of), fn(k : String) -> Unit { self.saved_agy.remove(k) })
   maps_drop(choose_keys_where(self.drop_after_save, pick_of), fn(k : String) -> Unit { self.drop_after_save.remove(k) })
   maps_drop(choose_keys_where(self.asked, pick_of), fn(k : String) -> Unit { self.asked.remove(k) })
   maps_drop(choose_keys_where(self.hub_rev, pick_of), fn(k : String) -> Unit { self.hub_rev.remove(k) })
@@ -1067,7 +1072,7 @@ fn ClientCore::choose_pending(self : ClientCore, scope_ws : String) -> ChooseNex
   match self.choose.next.get(scope_ws) {
     Some(p) => p
     None => {
-      let p = ChooseNext::{ key: self.pending_key_made(), tui: None }
+      let p = ChooseNext::{ key: self.pending_key_made(), tui: None, agy_file_input: None }
       self.choose.next.set(scope_ws, p)
       p
     }

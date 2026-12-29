@@ -597,7 +597,19 @@ fn op_row_line_and_tone(
 }
 
 fn op_last_preview(raw : base_codec::Json, lang : String, ctx : Option[OpenedItemCtx]) -> String {
-  let text = views::plain_text_preview(hw_s(raw, "text"), lang=lang)
+  let raw_text = hw_s(raw, "text")
+  let eff_text = if js_trim(raw_text).length() == 0 {
+    match ctx {
+      Some(c) => match c.agy_last_text {
+        Some(f) => f(raw).unwrap_or(raw_text)
+        None => raw_text
+      }
+      None => raw_text
+    }
+  } else {
+    raw_text
+  }
+  let text = views::plain_text_preview(eff_text, lang=lang)
   let cut = if cp_len(text) > OPENED_LAST_MOST { cp_head(text, OPENED_LAST_MOST) + "…" } else { text }
   if cut.length() == 0 {
     match ctx { Some(c) => c.file_label; None => i18n::tr(lang, "core-views.file") }
@@ -738,9 +750,10 @@ pub struct OpenedItemCtx {
   decision_empty_word : String
   // (`op_shaped_agent` of each `(runtime, model, effort)`, in `lang`: the same for every row)
   shaped_agents : Map[String, Option[core_bus::TypedChatRowAgent]]
+  pub agy_last_text : Option[(base_codec::Json) -> Option[String]]
 }
 
-pub fn OpenedItemCtx::of(lang : String) -> OpenedItemCtx {
+pub fn OpenedItemCtx::of(lang : String, agy_last_text : Option[(base_codec::Json) -> Option[String]] = None) -> OpenedItemCtx {
   OpenedItemCtx::{
     lang,
     untitled: views::chat_untitled(lang),
@@ -749,6 +762,7 @@ pub fn OpenedItemCtx::of(lang : String) -> OpenedItemCtx {
     done_label: i18n::tr(lang, "core-views.present.done"),
     decision_empty_word: i18n::tr(lang, "core-logic.decisions.line.empty"),
     shaped_agents: Map::new(),
+    agy_last_text,
   }
 }
 

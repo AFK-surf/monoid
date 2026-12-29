@@ -503,6 +503,7 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     effort,
     fast: tv_bool(raw, "fast"),
     tui: tv_bool(raw, "tui"),
+    agy_file_input: match base_codec::json_get(raw, "agyFileInput") { Some(base_codec::Json::Bool(b)) => Some(b); _ => None },
     speed: tv_str(raw, "speed"),
     afresh: tv_bool(raw, "afresh"),
     context: tv_u32(raw, "context"),
