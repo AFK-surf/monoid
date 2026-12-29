@@ -200,9 +200,12 @@ test "P1-3 & P1-4: stopWait persists abort across restart, rooms.held preserves 
   let data = scratch("wt-stop-held")
   let db = wt_setup_db(data)
   let owner = wt_test_owner(data)
-  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('chat:stop','ember','chat:stop','claude','cc','m','/tmp','t1',0,100,100,'ws1'),('chat:held','ember','chat:held','claude','cc','m','/tmp','t2',0,100,100,'ws1'),('chat:keep','ember','chat:keep','claude','cc','m','/tmp','t3',0,100,100,'ws2')", [])
+  let _ = db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('chat:stop','ember','chat:stop','claude','cc','m','/tmp','t1',0,100,100,'ws1'),('chat:held','ember','chat:held','claude','cc','m','/tmp','t2',0,100,100,'ws1'),('chat:keep','ember','chat:keep','claude','cc','m','/tmp','t3',0,100,100,'ws2'),('chat:back','ember','chat:back','claude','cc','m','/tmp','t4',0,100,100,'ws1')", [])
   let _ = db.run("INSERT INTO turns(id,session_key,kind,outcome,declared,wait_seconds,wait_watch,started_at,ended_at) VALUES('ts','chat:stop','message','completed','waiting',20,0,1000,10000),('th','chat:held','message','completed','waiting',10,0,1000,10000),('tk','chat:keep','message','completed','waiting',25,0,1000,10000)", [])
+  // (a person stopped its turn before, and the clock was set back since)
+  let _ = db.run("INSERT INTO turns(id,session_key,kind,outcome,declared,wait_seconds,started_at,ended_at,let_be) VALUES('tb','chat:back','message','aborted',NULL,NULL,2000,3000,1),('tc','chat:back','message','completed','waiting',60,1000,1500,NULL)", [])
 
+  arm_waiting_after_turn(db, owner, "chat:back", "tc", 5000L)
   arm_waiting_after_turn(db, owner, "chat:stop", "ts", 5000L)
   arm_waiting_after_turn(db, owner, "chat:held", "th", 5000L)
   arm_waiting_after_turn(db, owner, "chat:keep", "tk", 5000L)
@@ -225,11 +228,13 @@ test "P1-3 & P1-4: stopWait persists abort across restart, rooms.held preserves 
 
   // Per-workspace downgrade stops ws1 (including DB stopWait) and keeps ws2.
   cancel_waiting_for_downgrade(db, owner, ["ws1"], "ws1", false)
-  debug_assert(!owner.waiting.contains("chat:held") && owner.waiting.contains("chat:keep"), "downgrade ws1 only")
+  debug_assert(!owner.waiting.contains("chat:held") && !owner.waiting.contains("chat:back") && owner.waiting.contains("chat:keep"), "downgrade ws1 only")
   debug_assert(wait_left(db, "chat:held", 11000L) == None, "downgraded session stopWait persisted")
-  // (no person let that one be)
+  // (no person let that one be, and what one did let be stays so)
   let let_be = fn(turn : String) -> Int64 { match db.first("SELECT let_be FROM turns WHERE id=?1", [base_codec::json_str(turn)]) { Ok(Some(r)) => int_column(r, "let_be"); _ => -1L } }
-  debug_assert(let_be("th") == 0L && let_be("ts") == 1L, "let be by a person alone")
+  debug_assert(let_be("th") <= 0L && let_be("tc") <= 0L && let_be("ts") == 1L && let_be("tb") == 1L, "let be by a person alone")
+  cancel_waiting_for_downgrade(db, owner, [], "", true)
+  debug_assert(!owner.waiting.contains("chat:keep") && wait_left(db, "chat:keep", 11000L) == None && let_be("tk") <= 0L, "nor as the station leaves all it is in")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

@@ -64,12 +64,6 @@ fn stands_asked_again(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlE
   Ok(())
 }
 
-/// What session `key` waits for is stopped by the station itself, as it leaves its workspace: no person let be what it was given.
-fn wait_left_behind(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
-  let _ = stop_waiting_session(db, owner, key)
-  let _ = stands_asked_again(db, key)
-}
-
 /// What people said to session ?1 in the threads that go, read `by` what was handed to it. `more`: what else is read of each.
 fn handoff_said(by : String, more~ : String = "") -> String {
   "SELECT d.thread,d.n,d.delivered_at,d.turn AS turn,t.channel,t.thread_ts,e.ts,e.author,e.text,e.attachments" + more + " FROM deliveries d" + by +

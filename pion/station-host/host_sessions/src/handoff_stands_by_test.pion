@@ -241,6 +241,31 @@ test "handoff_stands_by: a turn that was only to name the chat is not gone on wi
   debug_assert(hsb_stands(b) == stood && hsb_told(b) == "" && hsb_waits(b) == "", "here: " + stood + ", there: " + hsb_stands(b) + ", told: " + hsb_told(b) + ", waits: " + hsb_waits(b))
   a.db.close()
   b.db.close()
+  // (nor is one that was given something as it ran, which its agent took up, or has yet to read)
+  for row in [("a message", true), ("a job's end", true), ("a message", false)] {
+    let (given, read) = row
+    let a = hsb_first("stands-named-given", "outcome='completed', declared='all_done'")
+    let b = hsb_other("stands-named-given", 9000L)
+    host_runtime::cancel(b.owner.stop)
+    let stood = hsb_stands(a)
+    lr_run(a, "INSERT INTO turns(id,session_key,kind,started_at,thread) SELECT 'named',?1,'title',7000,id FROM threads WHERE home=?1")
+    let run = Running::{ ..r2_make_run("cc", "named", ["cc"]), steerable: true, queue: steer_queue("claude") }
+    a.owner.active.set(LR_KEY, run)
+    if given == "a message" { ha_said(a, 4) } else { debug_assert(a.owner.notices.push(a.db, LR_KEY, "job 7 is over", 8004L) is Ok(true), "told") }
+    debug_assert(pt_deliver(w, a.db, a.owner, LR_KEY, [], [], 8010L).is_ok() && batch_receipt(a.db, a.owner, LR_KEY, "named", 1, BatchReceipt::Wrote, 8020L).is_ok() && run.queue.written.length() == 1, given + ": written")
+    if read {
+      debug_assert(batch_receipt(a.db, a.owner, LR_KEY, "named", 1, BatchReceipt::Echo, 8030L).is_ok() && run.queue.written.length() == 0, given + ": read")
+      lr_run(a, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT id,5,'message','m-5','agent','agent','on it',8040 FROM threads WHERE home=?1")
+    }
+    let _ = a.owner.active.remove(LR_KEY)
+    hsb_goes(w, a, b, 9000L, cut="named", reason="rate_limit")
+    let goes_on = hsb_told(b) == station_drivers::GO_ON_AFTER_SPENT && hsb_stands(b).starts_with("named: aborted, " + TURN_HANDED_OFF) && hsb_waits(b) == ""
+    let waits = hsb_told(b) == "" && hsb_stands(b) == stood && hsb_waits(b) == "4"
+    debug_assert(if read { goes_on } else { waits }, given + (if read { "" } else { " not read" }) + ": there: " + hsb_stands(b) + ", told: " + hsb_told(b) + ", waits: " + hsb_waits(b))
+    run.input.release(w)
+    a.db.close()
+    b.db.close()
+  }
   // (what became of it on the second station, before it goes on to the third)
   for what in ["nothing", "a stop", "a turn"] {
     let a = hsb_first("stands-twice", "ended_at=NULL")
