@@ -63,6 +63,16 @@ pub fn DbGuard::same_epoch(self : DbGuard, db : sql::Sql) -> Bool {
   self.same_db(db) && self.usable(db) && self.losses == db.soon_rollback_count()
 }
 
+/// Zero-allocation single-table check matching `db.id`, usability, rollback epoch, and tracked table generation at `index`.
+/// Callers must pair with `physical_equal` to prevent independent-shell `db.id` collisions.
+pub fn DbGuard::is_current_at(self : DbGuard, db : sql::Sql, index : Int) -> Bool {
+  self.same_epoch(db) &&
+  index >= 0 &&
+  index < self.tables.length() &&
+  index < self.gens.length() &&
+  db.table_generation(self.tables[index]) == self.gens[index]
+}
+
 pub fn DbGuard::gen_at(self : DbGuard, index : Int) -> Int64 {
   if !self.valid || index < 0 || index >= self.gens.length() { return -1L }
   self.gens[index]

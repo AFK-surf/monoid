@@ -750,7 +750,7 @@ pub fn project_chats(
   if memo.stops() { return memo.stopped() }
   for pair in sides.moved { moved_set.set(memo_key(pair.0, pair.1), true) }
   for k in sides.apart { apart_sessions.push(k) }
-  list.reconcile_moved(db, station_addrs, moved_set, if made_ok && made_guard.for_table(3).is_current(db) { made_guard.gens[3] } else { -1L })
+  list.reconcile_moved(db, station_addrs, moved_set, if made_ok && made_guard.is_current_at(db, 3) { made_guard.gen_at(3) } else { -1L })
   // (only what the list shows of them: one listed, or an empty `chat.create` not sent, is no row, so it keeps no read
   // of the list from being taken again as it was, `has_pending`)
   let mut pending_shown = 0
