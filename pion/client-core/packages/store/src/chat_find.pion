@@ -270,7 +270,6 @@ pub fn chat_find_parts_row_within(db : sql::Sql, b : Option[sql::Budget], statio
 }
 
 /// What finds one chat, as `views::listed_search_find` makes it of its record.
-#derive(Eq)
 pub struct ChatFindMade {
   pub station : String
   pub id : String
@@ -390,7 +389,7 @@ pub struct ChatFindRowPlan {
   pub station : String
   pub id : String
   pub cid : Int64
-  pub made : Option[ChatFindMade]
+  pub mut made : Option[ChatFindMade]
   /// Its grams are those written already (`CHAT_FIND_GRAMS_MADE` of the same `title` and `rest`): no gram statement.
   pub same_grams : Bool
   pub del_k0 : Array[String]

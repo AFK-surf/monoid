@@ -335,6 +335,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   }
   self.ensure_search_chat_observer()
   let key = self.chat_find_key()
+  let mut read_b = b
   match s.find_chunk_run {
     Some(run) =>
     if run.key != key {
@@ -349,35 +350,44 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
         sql::Within::Refused(why) => return store::MaintStepped::Refused(why)
         sql::Within::Failed(e) => return store::maint_failed(e)
         sql::Within::Done(rows) => {
-          let same = if rows.length() == 1 {
+          let mut same = false
+          if rows.length() == 1 {
             let r = rows[0]
             match (run.plan.made, r.json) {
-              (None, None) => true
-              (Some(m), Some(j)) => m == views::listed_search_find(m.station, m.id, r.thread, r.last_active, views::parse_chat_find_doc(j), self.lang)
-              _ => false
+              (None, None) => same = true
+              (Some(m), Some(j)) => {
+                let next = views::listed_search_find(m.station, m.id, r.thread, r.last_active, views::parse_chat_find_doc(j), self.lang)
+                if m.title == next.title && m.rest == next.rest {
+                  run.plan.made = Some(next)
+                  same = true
+                }
+              }
+              _ => ()
             }
-          } else {
-            false
           }
           if same {
             run.gen = s.chat_table_gen.gen
             run.more_after = true
             s.find_planned = None
-            let wb = match b {
-              Some(bb) => match bb.ms {
-                Some(ms) => {
-                  let spent = self.rt.now() - t0
-                  if spent >= ms { return store::MaintStepped::Out }
-                  Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
-                }
-                None => b
-              }
-              None => None
-            }
-            return self.chat_find_chunk_step(wb, run, inline=inline)
+          } else {
+            s.find_chunk_run = None
+            s.find_planned = None
           }
-          s.find_chunk_run = None
-          s.find_planned = None
+          let rem_b = match b {
+            Some(bb) => match bb.ms {
+              Some(ms) => {
+                let spent = self.rt.now() - t0
+                if spent >= ms { return store::MaintStepped::Out }
+                Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
+              }
+              None => b
+            }
+            None => None
+          }
+          if same {
+            return self.chat_find_chunk_step(rem_b, run, inline=inline)
+          }
+          read_b = rem_b
         }
       }
     }
@@ -391,7 +401,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     }
     None => ()
   }
-  let records = match store::chat_find_unmade_within(self.db, b, key, n) {
+  let records = match store::chat_find_unmade_within(self.db, read_b, key, n) {
     sql::Within::Done(rs) => rs
     sql::Within::Out(_) => return store::MaintStepped::Out
     sql::Within::Refused(why) => return store::MaintStepped::Refused(why)

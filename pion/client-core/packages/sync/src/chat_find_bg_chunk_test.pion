@@ -363,6 +363,136 @@ test "chat.find bg: controlled step-budget Out shrinks chunk without advancing c
   s.dispose()
 }
 
+fn bg_bump_active(core : ClientCore, id : String, ts : Int64) -> Unit {
+  let gen0 = core.station_searches.chat_table_gen.gen
+  match core.db.run(
+    "UPDATE chat SET last_active = ?1, json = json_set(json, '$.lastActiveAt', ?1) WHERE station = ?2 AND archived = 0 AND id = ?3",
+    params=[base_codec::json_int64(ts), base_codec::json_str(CB_STATION), base_codec::json_str(id)],
+  ) {
+    sql::SqlResult::Ok(changed) => bg_must(changed == 1, "bump active changed 1 row: " + changed.to_string())
+    sql::SqlResult::Err(e) => panic("chat_find_bg_chunk_test: bump active: " + e.message)
+  }
+  bg_must(core.station_searches.chat_table_gen.gen > gen0, "bump active advanced chat_table_gen")
+}
+
+fn bg_find_last_active(db : sql::Sql, id : String) -> Int64 {
+  let out = [-1L]
+  match db.query_each(
+    "SELECT last_active FROM chat_find WHERE station = ?1 AND id = ?2",
+    [sql::SqlParam::Text(CB_STATION), sql::SqlParam::Text(id)],
+    fn(r : sql::SqlRow) -> Bool { out[0] = r.col_int64(0); false },
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("chat_find_bg_chunk_test: last_active: " + e.message)
+  }
+  out[0]
+}
+
+test "chat.find bg: two oversized rows survive active-row last_active updates and persist latest timestamp" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let whole = ck_whole(rt, s, "acct-bg-la-whole", fn(c : ClientCore) {
+    bg_put_rows(c, [(0, 0x4E00, 360), (1, 0x5200, 360)])
+  })
+  let core = cb_core(rt, s, "acct-bg-la")
+  bg_put_rows(core, [(0, 0x4E00, 360), (1, 0x5200, 360)])
+  let b = bg_web_budget()
+  let latest : Map[String, Int64] = Map::new()
+  latest.set("c-0", 1000L)
+  latest.set("c-1", 1001L)
+  let mut next_ts = 5000L
+  let mut steps = 0
+  let mut done = false
+  while steps < 20 {
+    let from = s.ran.length()
+    let stepped = core.chat_find_maint_step(Some(b), 8, inline=false)
+    let g = bg_gram_writes(s, from)
+    bg_must(g <= CHAT_FIND_GRAM_CHUNK, "active-bump step " + steps.to_string() + " wrote " + g.to_string())
+    steps += 1
+    match stepped {
+      store::MaintStepped::More(false) => { done = true; break }
+      store::MaintStepped::More(true) =>
+      match core.station_searches.find_chunk_run {
+        Some(run) => {
+          next_ts += 10L
+          bg_bump_active(core, run.plan.id, next_ts)
+          latest.set(run.plan.id, next_ts)
+        }
+        None => ()
+      }
+      store::MaintStepped::Out => panic("chat_find_bg_chunk_test: unexpected Out in active-bump")
+      store::MaintStepped::Refused(why) => panic("chat_find_bg_chunk_test: refused " + why)
+      store::MaintStepped::Failed(kind) => panic("chat_find_bg_chunk_test: failed " + kind)
+    }
+  }
+  bg_must(done, "converged under active-row last_active bumps (steps=" + steps.to_string() + ")")
+  bg_must(!core.chat_find_left() && ck_check(core.db, "bg last_active") == 0, "all rows complete")
+  bg_must(core.station_searches.find_chunk_run.is_none() && core.station_searches.find_planned.is_none(), "runs cleared")
+  bg_must(cb_grams(core.db) == whole, "grams match whole build")
+  let la0 = latest.get("c-0").unwrap_or(0L)
+  let la1 = latest.get("c-1").unwrap_or(0L)
+  bg_must(la0 > 1000L || la1 > 1001L, "at least one active row bumped")
+  bg_must(bg_find_last_active(core.db, "c-0") == la0, "c-0 persisted latest last_active: " + bg_find_last_active(core.db, "c-0").to_string() + " vs " + la0.to_string())
+  bg_must(bg_find_last_active(core.db, "c-1") == la1, "c-1 persisted latest last_active: " + bg_find_last_active(core.db, "c-1").to_string() + " vs " + la1.to_string())
+  let found = match store::chat_find_walk(core.db, store::ChatFindWhich::Titled, core.chat_find_key(), [CB_STATION], [], "", 0, 10) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("chat_find_bg_chunk_test: sort walk: " + e.message)
+  }
+  let want_first = if la0 >= la1 { "c-0" } else { "c-1" }
+  bg_must(found.length() == 2 && found[0].id == want_first, "sorted by latest last_active: want " + want_first)
+  core.stop()
+  s.dispose()
+}
+
+struct BgClock {
+  mut now : Int64
+  mut recheck_ms : Int64
+  mut seen : Int
+  shells : Array[sqlite_shell::SqliteShell]
+}
+
+fn BgClock::look(self : BgClock) -> Int64 {
+  if self.shells.length() > 0 {
+    let s = self.shells[0]
+    while self.seen < s.ran.length() {
+      if s.ran[self.seen].contains("AND f.gram_made = ?4") {
+        self.now = self.now + self.recheck_ms
+      }
+      self.seen += 1
+    }
+  }
+  self.now
+}
+
+test "chat.find bg: mismatched PK recheck that spends step ms returns Out without unmade rescan" {
+  let clock = BgClock::{ now: 1000L, recheck_ms: 0L, seen: 0, shells: [] }
+  let rt = effect::Runtime::live(fn() -> Int64 { clock.look() })
+  let s = sqlite_shell::SqliteShell::new(rt)
+  clock.shells.push(s)
+  let core = cb_core(rt, s, "acct-bg-recheck-out")
+  bg_put_rows(core, [(0, 0x4E00, 360)])
+  let b = bg_web_budget()
+  let st0 = core.chat_find_maint_step(Some(b), 4, inline=false)
+  bg_must(st0 is store::MaintStepped::More(true) && core.station_searches.find_chunk_run.is_some(), "entered chunk run")
+  // Change target title so PK recheck finds mismatch, and advance clock past budget during recheck
+  bg_put_rows(core, [(0, 0x6200, 360)])
+  clock.recheck_ms = store::MAINT_STEP_MS_WEB + 5L
+  let from = s.ran.length()
+  let st1 = core.chat_find_maint_step(Some(b), 4, inline=false)
+  bg_must(st1 is store::MaintStepped::Out, "returned Out when recheck spent step ms")
+  bg_must(core.station_searches.find_chunk_run.is_none(), "mismatched find_chunk_run cleared")
+  bg_must(core.station_searches.find_planned.is_none(), "find_planned cleared")
+  let mut saw_recheck = false
+  for i in from..<s.ran.length() {
+    if s.ran[i].contains("AND f.gram_made = ?4") { saw_recheck = true }
+    bg_must(!s.ran[i].contains("f.key < ?1"), "no unmade rescan after exhausted recheck: " + s.ran[i])
+  }
+  bg_must(saw_recheck, "PK recheck executed")
+  core.stop()
+  clock.shells.clear()
+  s.dispose()
+}
+
 test "chat.find bg: forced mode b=None writes full batch without gram cap" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
