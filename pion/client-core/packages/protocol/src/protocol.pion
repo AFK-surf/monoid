@@ -568,6 +568,14 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "pluginChats" {
     return Some([("workspace", req_s.0, req_s.1), ("session", ParamKind::PStr, ParamHow::HSkip)])
   }
+  if name == "chatListPluginData" {
+    return Some([
+      ("scope", ParamKind::PStr, ParamHow::HReq),
+      ("query", ParamKind::PObj, ParamHow::HSkip),
+      ("includeTitle", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("maxBytes", ParamKind::PU32, ParamHow::HSkip),
+    ])
+  }
   if name == "sttSession" {
     return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
   }
@@ -706,7 +714,8 @@ pub fn is_view(t : Topic) -> Bool {
   n == "chatThings" || n == "chatOutline" || n == "chatSubchats" || n == "imageNear" || n == "longJobs" ||
   n == "workspaceMarks" || n == "decisions" || n == "usage" || n == "usageRecap" || n == "usageWorkload" || n == "agentRates" || n == "fleet" ||
   n == "stationUpdates" || n == "settings" || n == "resources" ||
-  n == "workspaceWays" || n == "folders" || n == "folder" || n == "projects" || n == "project" || n == "tags" || n == "hub"
+  n == "workspaceWays" || n == "folders" || n == "folder" || n == "projects" || n == "project" || n == "tags" || n == "hub" ||
+  n == "chatListPluginData"
 }
 
 /// Sensitive topics (`client/core-ts/src/topic-policy.ts:91-231`):
@@ -733,6 +742,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "plugins" ||
   n == "plugin" ||
   n == "pluginChats" ||
+  n == "chatListPluginData" ||
   n == "sttSession" ||
   n == "vaultItems" ||
   n == "vaultUses" ||

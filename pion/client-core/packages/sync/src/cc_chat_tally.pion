@@ -287,6 +287,28 @@ pub fn ClientCore::chat_tally_refresh(
     for name in ["shareIn", "projects", "project", "tags"] {
       out.push(ChatRefresh::All(name))
     }
+    let clp_ws : Array[String] = []
+    if !t.all_dirty {
+      for sc in t.scopes {
+        if sc.st_ws.length() > 0 && !clp_ws.contains(sc.st_ws) {
+          clp_ws.push(sc.st_ws)
+        }
+      }
+      for key in t.keys {
+        let ws = self.membership.station_workspace(key.0, fallback_ws=self.workspace)
+        if ws.length() > 0 && !clp_ws.contains(ws) {
+          clp_ws.push(ws)
+        }
+      }
+    }
+    if t.all_dirty || clp_ws.length() == 0 {
+      out.push(ChatRefresh::All("chatListPluginData"))
+    } else {
+      out.push(ChatRefresh::Topic("chatListPluginData", fn(topic : protocol::Topic) -> Bool {
+        let sc = topic_text(topic, "scope")
+        sc.length() == 0 || sc == "all" || clp_ws.contains(sc)
+      }))
+    }
     let search_only : (protocol::Topic) -> Bool = if t.all_dirty {
       fn(_topic : protocol::Topic) -> Bool { true }
     } else {
@@ -338,7 +360,7 @@ pub fn ClientCore::chat_tally_refresh(
       "chats", "chat", "chatSubchats", "shareIn", "projects", "project", "tags", "agentCard", "pick", "workspaceMarks",
     ]
     if t.chats {
-      for name in ["chatSearch", "search", "profileDetail"] {
+      for name in ["chatSearch", "search", "profileDetail", "chatListPluginData"] {
         covered.push(name)
       }
     }

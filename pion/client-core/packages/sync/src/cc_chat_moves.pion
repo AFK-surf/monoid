@@ -227,7 +227,7 @@ fn ClientCore::refresh_chat_moves(self : ClientCore, st : String, destinations :
   }
   self.tell_chat_move(st, [])
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    t.name == "chats" || folder_topic_in(t, [st]) ||
+    t.name == "chats" || t.name == "chatListPluginData" || folder_topic_in(t, [st]) ||
     ((t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch") && self.chat_topic_matches(t, matches))
   })
 }
@@ -674,7 +674,7 @@ fn ClientCore::finish_incoming_chat_moves(self : ClientCore, changes : Array[(St
     self.tell_chat_move(station, affected.get(station).unwrap_or([]))
   }
   self.push_subs_where(fn(t : protocol::Topic) -> Bool {
-    t.name == "chats" || folder_topic_in(t, affected.keys()) || ((t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch") &&
+    t.name == "chats" || t.name == "chatListPluginData" || folder_topic_in(t, affected.keys()) || ((t.name == "chat" || t.name == "chatRow" || t.name == "chatWatch") &&
       self.chat_topic_matches(t, fn(address : String) -> Bool { affected.contains(address) }))
   })
 }

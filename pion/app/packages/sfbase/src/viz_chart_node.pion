@@ -1728,11 +1728,13 @@ pub fn viz_structured_svg_markup(store : VizWidgetStore, shapes : Array[codec::J
 fn viz_render_structured_svg(
   parent : view::View,
   store : VizWidgetStore,
+  hears : VizHears,
   obj : collections::OrderedMap[String, codec::Json],
   path : String,
   vb_w : Double,
   vb_h : Double,
   in_row : Bool,
+  chat : Option[VizInline],
 ) -> Unit {
   let shapes = viz_json_arr(obj, "shapes")
   // (as many words as shapes at most: what chat_post's check holds an agent to)
@@ -1758,6 +1760,78 @@ fn viz_render_structured_svg(
         })
       }, loc="src/sfbase/viz_chart_node.pion@stillfail")
       |> ignore
+      // Interactive hotspots for structured shapes (`rect` / `circle` / `ellipse`) with `chatKey` or `id`
+      for s_item in collections::array_slice_clamp(shapes, 0, 64) {
+        match s_item {
+          codec::Json::Object(so) => {
+            let s_chat_key = viz_json_str(so, "chatKey", "")
+            let s_id = viz_json_str(so, "id", "")
+            if s_chat_key == "" && s_id == "" { continue }
+            let skind = sf::lower(viz_json_str(so, "type", viz_json_str(so, "kind", "")))
+            if skind != "rect" && skind != "circle" && skind != "ellipse" { continue }
+            let shape_rect = fn() -> (Double, Double, Double, Double, Double) {
+              let op = viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "opacity"), 1.0)
+              let (sx, sy, sw, sh) = match skind {
+                "rect" => (
+                  viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "x"), 0.0),
+                  viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "y"), 0.0),
+                  viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "w"), viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "width"), 0.0)),
+                  viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "h"), viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "height"), 0.0)),
+                )
+                "circle" => {
+                  let cx = viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "cx"), viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "x"), 0.0))
+                  let cy = viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "cy"), viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "y"), 0.0))
+                  let r = viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "r"), 8.0)
+                  (cx - r, cy - r, r * 2.0, r * 2.0)
+                }
+                _ => {
+                  let cx = viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "cx"), 0.0)
+                  let cy = viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "cy"), 0.0)
+                  let rx = viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "rx"), 10.0)
+                  let ry = viz_eval_num_json(store, collections::ordered_map_get_mapkey(so, "ry"), 6.0)
+                  (cx - rx, cy - ry, rx * 2.0, ry * 2.0)
+                }
+              }
+              let x0 = sf::dmax(0.0, sx)
+              let y0 = sf::dmax(0.0, sy)
+              let x1 = sf::dmin(safe_w, sx + sw)
+              let y1 = sf::dmin(safe_h, sy + sh)
+              let cw = if sw > 0.0 { sf::dmax(0.0, x1 - x0) } else { 0.0 }
+              let ch = if sh > 0.0 { sf::dmax(0.0, y1 - y0) } else { 0.0 }
+              (x0, y0, cw, ch, op)
+            }
+            let ev_obj = so
+            canvas.show(fn() {
+              let r = shape_rect()
+              r.4 > 0.0 && r.2 > 0.0 && r.3 > 0.0
+            }, fn(holder) {
+              let hit_label = if s_chat_key != "" { s_chat_key } else { s_id }
+              sf::action_box_node(holder, fn() { hit_label }, fn(_) {
+                if s_chat_key != "" {
+                  match store.chat_slot {
+                    Some(slot) => (slot.open)(s_chat_key)
+                    Option::None => ()
+                  }
+                } else {
+                  viz_run_action(store, hears, ev_obj, chat?=chat)
+                }
+              }, fn(hit) {
+                hit.over(.Is(true), loc="src/sfbase/viz_chart_node.pion@stillfail")
+                .offset(.By(fn() {
+                  let r = shape_rect()
+                  (r.0 / safe_w * actual_w(), r.1 / safe_h * actual_h())
+                }), loc="src/sfbase/viz_chart_node.pion@stillfail")
+                .width(.By(fn() { Some(shape_rect().2 / safe_w * actual_w()) }), loc="src/sfbase/viz_chart_node.pion@stillfail")
+                .height(.By(fn() { Some(shape_rect().3 / safe_h * actual_h()) }), loc="src/sfbase/viz_chart_node.pion@stillfail")
+                .radius(.Is(if skind == "circle" || skind == "ellipse" { 999.0 } else { 2.0 }), loc="src/sfbase/viz_chart_node.pion@stillfail")
+                |> ignore
+              }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+              |> ignore
+            }, loc="src/sfbase/viz_chart_node.pion@stillfail")
+          }
+          _ => ()
+        }
+      }
       // Native font text overlay (reactive coordinates)
       for t_item in texts {
         match t_item {

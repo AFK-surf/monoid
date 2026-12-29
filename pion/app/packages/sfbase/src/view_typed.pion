@@ -283,3 +283,8 @@ pub fn joinable_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedJoinab
 pub fn chat_feedback_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatFeedbackView] {
   match view_said("chatFeedback", v) { Some(core_bus::TypedView::ChatFeedback(x)) => Some(x); _ => Option::None }
 }
+
+/// A dictionary-normalized chat-list plugin window (`chatListPluginData`), from native bus, `last_said`, or JSON wire/fixture.
+pub fn chat_list_plugin_data_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatListPluginDataView] {
+  match view_said("chatListPluginData", v) { Some(core_bus::TypedView::ChatListPluginData(x)) => Some(x); _ => Option::None }
+}

@@ -107,15 +107,18 @@ test "widget contract: views.sidebar_applet v1alpha1's node types and their keys
     "switch|toggle|check|checkbox: bind checked disabled key label note state_key subtitle title value",
     "button|action|btn: action args bind busy by call event followUp follow_up icon id inc into key label max min openUrl open_url prompt result_key set state_key text toggle tone value variant wasmCall wasm_call",
     "chart: center center_value chart color grid height items items[].color items[].label items[].name items[].note items[].text items[].tone items[].value label labels legend max min reference reference_label series series[].color series[].label series[].name series[].points series[].tone series[].values stacked subtitle title tone unit values",
-    "spark|sparkline: color height tone values width", "svg: height shapes svg texts viewBox width xml", "divider|sep|hr: ",
+    "spark|sparkline: color height tone values width", "svg: height shapes shapes[].chatKey shapes[].id svg texts viewBox width xml", "divider|sep|hr: ",
     "slider: bind disabled key label max min state_key step unit value",
     "stepper: bind disabled key label max min state_key step unit value",
     "segmented: bind items items[].id items[].label items[].value key label options options[].id options[].label options[].value state_key value",
     "diff: after before items items[].kind items[].text items[].type label legend segments segments[].kind segments[].text segments[].type title",
-    "range_bar|timeline: highlight_overlap items label lanes lanes[].color lanes[].detail lanes[].end lanes[].label lanes[].start lanes[].tone lanes[].value_text max min overlap rows ticks title unit",
+    "range_bar|timeline: highlight_overlap items label lanes lanes[].chatKey lanes[].color lanes[].detail lanes[].end lanes[].id lanes[].label lanes[].start lanes[].tone lanes[].value_text max min now overlap rows ticks title unit",
     "link: detail href label subtitle title url",
     "rows: items items[].children items[].detail items[].icon items[].id items[].meta items[].meta[].icon items[].meta[].text items[].meta[].tone items[].note items[].open items[].openUrl items[].stats items[].stats[].text items[].stats[].tone items[].title items[].tone",
     "patch: patch", "pages: items items[].children items[].title items[].width",
+    "scroll: axis minWidth min_width",
+    "lanes: colMinWidth col_min_width columns columns[].badge columns[].children columns[].count columns[].id columns[].title columns[].tone gap",
+    "chat_section: emptyText empty_text keys variant",
   ]
   let said = viz_widget_vocabulary()
   pvt_must(said.length() == golden.length(), "the types' count")
@@ -192,6 +195,9 @@ test "widget contract: every type of the vocabulary, by each of its names, is dr
   samples.set("patch", "\"patch\":\"@@ -1 +1 @@\\n-a\\n+b\",")
   samples.set("pages", "\"items\":[{\"title\":\"P\",\"children\":[\"a\"]}],")
   samples.set("link", "\"url\":\"https://example.com\",\"label\":\"Docs\",")
+  samples.set("scroll", "\"axis\":\"x\",\"minWidth\":420,\"children\":[{\"type\":\"text\",\"text\":\"Wide\"}],")
+  samples.set("lanes", "\"columns\":[{\"id\":\"todo\",\"title\":\"Todo\",\"count\":1,\"children\":[{\"type\":\"text\",\"text\":\"Item\"}]}],")
+  samples.set("chat_section", "\"variant\":\"card\",\"keys\":[\"missing\"],\"emptyText\":\"No chats\",")
   for t in viz_widget_vocabulary() {
     let names = t.0.split("|")
     let rest = match samples.get(names[0]) {
@@ -307,4 +313,340 @@ test "a button's label and a details' title: said in the app's words only where 
   pvt_must(none(pva_render(pva_typed("button", "\"icon\":\"plus\",\"text\":\"\",")), "操作"), "an empty text stays empty")
   pvt_must(pva_render(pva_typed("details", "\"children\":[\"a\"],")).contains("详情"), "no title: the app's word")
   pvt_must(none(pva_render(pva_typed("details", "\"title\":\"\",\"children\":[\"a\"],")), "详情"), "an empty title stays empty")
+}
+
+test "chat_list: pv_fit_ui_data enforces 16 KiB with nowMs, adjusts cursor, and refuses oversized empty envelope" {
+  let make_chat = fn(i : Int) -> proto::Json {
+    proto::obj([
+      ("k", proto::js("ws1/st1/s-c" + i.to_string())),
+      ("s", proto::ji(0L)),
+      ("st", proto::js("working")),
+      ("p", proto::Json::Arr([])),
+      ("t", proto::Json::Arr([])),
+      ("ca", proto::ji(1000L)),
+      ("at", proto::ji(2000L)),
+      ("u", proto::Json::Bool(false)),
+      ("m", proto::Json::Bool(true)),
+      ("pin", proto::Json::Bool(false)),
+      ("title", proto::js("A longish chat title padding item " + i.to_string() + " xxxxxxxxxxxxxxxx")),
+    ])
+  }
+  // 1. Trimming adjusts page.cursor cleanly (20 -> trimmed to N, cursor offset matches N, <= 16,384 B).
+  let rows : Array[proto::Json] = []
+  for i in 0..<200 {
+    rows.push(make_chat(i))
+  }
+  let big_fields : Array[(String, proto::Json)] = [
+    ("rev", proto::ji(1L)),
+    ("nowMs", proto::ji(1700000000000L)),
+    ("stations", proto::Json::Arr([])),
+    ("people", proto::Json::Arr([])),
+    ("tags", proto::Json::Arr([])),
+    ("folders", proto::Json::Arr([])),
+    ("chats", proto::Json::Arr(rows)),
+    ("page", proto::obj([("total", proto::ji(200L)), ("truncated", proto::Json::Bool(true)), ("cursor", proto::js("c1:deadbeef:7:200"))])),
+    ("policy", proto::obj([("mineOnly", proto::Json::Bool(false)), ("canWrite", proto::Json::Bool(true))])),
+  ]
+  match pv_fit_ui_data(big_fields) {
+    Ok(out) => {
+      let bytes = proto::json_text(proto::obj(out)).to_bytes().length()
+      pvt_must(bytes <= proto::CHAT_LIST_WINDOW_MAX_BYTES, "fitted <= 16384 B, got " + bytes.to_string())
+      let mut kept = -1
+      let mut cur = ""
+      let mut trunc = false
+      for f in out {
+        if f.0 == "chats" {
+          if f.1 is proto::Json::Arr(xs) { kept = xs.length() }
+        } else if f.0 == "page" {
+          if f.1 is proto::Json::Obj(pfs) {
+            for pf in pfs {
+              if pf.0 == "truncated" && pf.1 is proto::Json::Bool(b) { trunc = b }
+              if pf.0 == "cursor" && pf.1 is proto::Json::Str(s) { cur = s }
+            }
+          }
+        }
+      }
+      pvt_must(trunc, "truncated true after trim")
+      pvt_must(kept > 0 && kept < 200, "trimmed some rows: " + kept.to_string())
+      pvt_must(cur == "c1:deadbeef:7:" + kept.to_string(), "cursor adjusted to kept count " + kept.to_string() + ", got " + cur)
+    }
+    Err(e) => panic("expected fit Ok, got Err: " + e)
+  }
+  // 2. Huge state (> 16 KiB with empty chats) must return Err, never emit oversized payload.
+  let pad = StringBuilder()
+  for _i in 0..<17000 {
+    pad.write_char('x')
+  }
+  let huge_state : Array[(String, proto::Json)] = [
+    ("rev", proto::ji(2L)),
+    ("nowMs", proto::ji(1700000000000L)),
+    ("chats", proto::Json::Arr([make_chat(0)])),
+    ("page", proto::obj([("total", proto::ji(1L)), ("truncated", proto::Json::Bool(false))])),
+    ("state", proto::obj([("blob", proto::js(pad.to_string()))])),
+  ]
+  match pv_fit_ui_data(huge_state) {
+    Ok(_) => panic("huge state must fail fit check")
+    Err(_) => ()
+  }
+  // 3. Trimming a non-zero-offset last page (cursor=None) emits canonical c1:<qfp>:<snapVer>:<startOffset+kept>, NEVER bare decimal.
+  let last_rows : Array[proto::Json] = []
+  for i in 0..<20 {
+    last_rows.push(make_chat(i))
+  }
+  let pad14k = StringBuilder()
+  for _i in 0..<14500 {
+    pad14k.write_char('z')
+  }
+  let last_page_fields : Array[(String, proto::Json)] = [
+    ("rev", proto::ji(3L)),
+    ("nowMs", proto::ji(1700000000000L)),
+    ("chats", proto::Json::Arr(last_rows)),
+    ("page", proto::obj([("total", proto::ji(30L)), ("truncated", proto::Json::Bool(false))])),
+    ("state", proto::obj([("blob", proto::js(pad14k.to_string()))])),
+  ]
+  match pv_fit_ui_data(last_page_fields, qfp="aabbccdd", snap_ver=11L, start_offset=10) {
+    Ok(out) => {
+      let mut kept = -1
+      let mut cur = ""
+      for f in out {
+        if f.0 == "chats" && f.1 is proto::Json::Arr(xs) { kept = xs.length() }
+        if f.0 == "page" && f.1 is proto::Json::Obj(pfs) {
+          for pf in pfs {
+            if pf.0 == "cursor" && pf.1 is proto::Json::Str(s) { cur = s }
+          }
+        }
+      }
+      pvt_must(kept > 0 && kept < 20, "last page trimmed: " + kept.to_string())
+      pvt_must(cur == "c1:aabbccdd:11:" + (10 + kept).to_string(), "expected canonical c1 cursor with startOffset+kept, got " + cur)
+    }
+    Err(e) => panic("expected last page fit Ok, got Err: " + e)
+  }
+  // 4. Without qfp metadata and no old cursor, pv_adjust_trimmed_cursor returns None (no bare decimal).
+  pvt_must(pv_adjust_trimmed_cursor(Option::None, 5, 5, "", 0L, 0) is Option::None, "no bare decimal cursor")
+  // 5. pv_clp_decode strips hostRows/qfp/snapVer/startOffset from Wasm fields while returning host metadata.
+  let raw_with_host = match codec::parse_json("{\"stations\":[],\"people\":[],\"tags\":[],\"folders\":[],\"chats\":[],\"page\":{\"total\":1,\"truncated\":false},\"policy\":{\"mineOnly\":false,\"canWrite\":true},\"qfp\":\"abcd1234\",\"snapVer\":9,\"startOffset\":10,\"hostRows\":[{\"key\":\"ws1/st1/s-arc\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"id\":\"arc\",\"session\":\"s-arc\",\"title\":\"Archived Row\",\"state\":\"done\",\"stateLead\":\"\",\"tone\":\"\",\"unread\":false,\"pinned\":false,\"archived\":true,\"tags\":[\"rel\"],\"peopleText\":\"\",\"ago\":\"2h\",\"lastActiveAt\":5000,\"lastSeq\":12}]}") {
+    Ok(j) => j
+    Err(_) => panic("parse raw_with_host")
+  }
+  match pv_clp_decode(raw_with_host) {
+    Ok(dec) => {
+      for f in dec.fields {
+        pvt_must(f.0 != "hostRows" && f.0 != "qfp" && f.0 != "snapVer" && f.0 != "startOffset", "host-only leaked into Wasm fields: " + f.0)
+      }
+      pvt_must(dec.host_rows.length() == 1 && dec.host_rows[0].title == "Archived Row", "host_rows parsed")
+      pvt_must(dec.qfp == "abcd1234" && dec.snap_ver == 9L && dec.start_offset == 10, "meta parsed")
+    }
+    Err(e) => panic("pv_clp_decode failed: " + e)
+  }
+  // 6. plugin_chat_list_data_budget shrinks for large state and fails when envelope leaves < 256 B.
+  plugin_views_clear()
+  let bv = plugin_view_of("ws1", "st1", "example.budget", "board")
+  match plugin_chat_list_data_budget(bv, 1280, 800, false) {
+    Ok(b) => pvt_must(b > 15000 && b < 16384, "small state budget: " + b.to_string())
+    Err(e) => panic("budget err: " + e)
+  }
+  viz_state_apply(bv.store, collections::ordered_map_from_array([("blob", codec::Json::String(pad.to_string()))]), fn(_) { false }) |> ignore
+  match plugin_chat_list_data_budget(bv, 1280, 800, false) {
+    Ok(b) => panic("huge state must fail budget check, got " + b.to_string())
+    Err(_) => ()
+  }
+  plugin_views_clear()
+}
+
+test "chat_list: scroll axis=xy scrolls both horizontally and vertically without accidental click" {
+  plugin_views_clear()
+  let store = plugin_view_of("ws1", "st1", "example.xy", "v").store
+  let clicks : Array[String] = []
+  store.on_event = Some(fn(ev) { clicks.push(ev.stringify()) })
+  let rows_json = StringBuilder()
+  rows_json.write_string("{\"type\":\"scroll\",\"axis\":\"xy\",\"minWidth\":740,\"children\":[")
+  for i in 0..<28 {
+    if i > 0 { rows_json.write_char(',') }
+    rows_json.write_string("{\"type\":\"button\",\"id\":\"b")
+    rows_json.write_string(i.to_string())
+    rows_json.write_string("\",\"label\":\"Row ")
+    rows_json.write_string(i.to_string())
+    rows_json.write_string("\"}")
+  }
+  rows_json.write_string("]}")
+  let node = pva_node(rows_json.to_string())
+  let tt = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=260.0, platform=2, loc="src/sfbase/plugin_view_api_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.height(.Is(Some(260.0)), loc="src/sfbase/plugin_view_api_test.pion@stillfail").width(.Is(Some(390.0)), loc="src/sfbase/plugin_view_api_test.pion@stillfail") |> ignore
+    root.box(fn(b) {
+      b.height(.Is(Some(260.0)), loc="src/sfbase/plugin_view_api_test.pion@stillfail").width(.Is(Some(390.0)), loc="src/sfbase/plugin_view_api_test.pion@stillfail") |> ignore
+      viz_render_node(b, store, viz_plugin_hears(), node, "xy", 0)
+    }, loc="src/sfbase/plugin_view_api_test.pion@stillfail") |> ignore
+  })
+  tt.draw()
+  let y_of = fn(label : String) -> Double {
+    match tt.find(label) {
+      Some(b) => b.1
+      Option::None => panic("missing " + label)
+    }
+  }
+  let x_of = fn(label : String) -> Double {
+    match tt.find(label) {
+      Some(b) => b.0
+      Option::None => panic("missing " + label)
+    }
+  }
+  let x0 = x_of("Row 0")
+  let y0 = y_of("Row 0")
+  // Horizontal drag moves x left and must NOT trigger a click
+  tt.drag(300.0, 40.0, 120.0, 40.0, steps=8)
+  tt.draw()
+  let x1 = x_of("Row 0")
+  pvt_must(x1 < x0 - 20.0, "xy horizontal drag must shift x left: " + x0.to_string() + " -> " + x1.to_string())
+  pvt_must(clicks.length() == 0, "horizontal drag must not click button")
+  // Vertical wheel (145pt) moves y up
+  tt.wheel(195.0, 120.0, 145.0)
+  tt.draw()
+  let y1 = y_of("Row 0")
+  pvt_must(y1 < y0 - 20.0, "xy vertical wheel must shift y up: " + y0.to_string() + " -> " + y1.to_string())
+  // Further scroll reaches last row (Row 27)
+  tt.wheel(195.0, 120.0, 2000.0)
+  tt.draw()
+  let r27_y = y_of("Row 27")
+  pvt_must(r27_y >= 0.0 && r27_y < 260.0, "Row 27 must be visible after scroll, y=" + r27_y.to_string())
+  plugin_views_clear()
+}
+
+test "chat_list: all 14 scroll axis/minWidth/child combinations render without panic" {
+  let combos : Array[String] = [
+    "{\"type\":\"scroll\",\"axis\":\"x\",\"children\":[{\"type\":\"text\",\"text\":\"A\"}]}",
+    "{\"type\":\"scroll\",\"axis\":\"x\",\"minWidth\":420,\"children\":[{\"type\":\"text\",\"text\":\"A\"}]}",
+    "{\"type\":\"scroll\",\"axis\":\"y\",\"children\":[{\"type\":\"text\",\"text\":\"A\"}]}",
+    "{\"type\":\"scroll\",\"axis\":\"y\",\"minWidth\":420,\"children\":[{\"type\":\"text\",\"text\":\"A\"}]}",
+    "{\"type\":\"scroll\",\"axis\":\"xy\",\"children\":[{\"type\":\"text\",\"text\":\"Value\"}]}",
+    "{\"type\":\"scroll\",\"axis\":\"xy\",\"minWidth\":420,\"children\":[{\"type\":\"text\",\"text\":\"Value\"}]}",
+    "{\"type\":\"scroll\",\"axis\":\"xy\",\"children\":[{\"type\":\"chat_section\",\"keys\":[\"missing\"],\"emptyText\":\"Empty\"}]}",
+    "{\"type\":\"scroll\",\"axis\":\"xy\",\"minWidth\":420,\"children\":[{\"type\":\"chat_section\",\"keys\":[\"missing\"],\"emptyText\":\"Empty\"}]}",
+    "{\"type\":\"scroll\",\"axis\":\"x\",\"children\":[]}",
+    "{\"type\":\"scroll\",\"axis\":\"y\",\"children\":[]}",
+    "{\"type\":\"scroll\",\"axis\":\"xy\",\"children\":[]}",
+    "{\"type\":\"scroll\",\"axis\":\"xy\",\"minWidth\":0,\"children\":[{\"type\":\"text\",\"text\":\"Z\"}]}",
+    "{\"type\":\"scroll\",\"axis\":\"bogus\",\"children\":[{\"type\":\"text\",\"text\":\"B\"}]}",
+    "{\"type\":\"scroll\",\"children\":[{\"type\":\"text\",\"text\":\"D\"}]}",
+  ]
+  for spec in combos {
+    let out = pva_render(pva_node(spec))
+    pvt_must(out.length() >= 0, "rendered without panic: " + spec)
+  }
+}
+
+test "chat_list: svg hotspots skip invisible/off-canvas shapes and react to state" {
+  let make_svg = fn(x_expr : String, opacity : String) -> codec::Json {
+    pva_node("{\"type\":\"svg\",\"width\":400,\"height\":200,\"shapes\":[{\"type\":\"rect\",\"id\":\"hit\",\"x\":" + x_expr + ",\"y\":20,\"w\":65,\"h\":60,\"opacity\":" + opacity + ",\"fill\":\"#3b82f6\"}]}")
+  }
+  let hits : Array[String] = []
+  let run_tap = fn(node : codec::Json, initial_x : Int, moved_x : Option[Int], tap_x : Double, tap_y : Double) -> Int {
+    hits.clear()
+    plugin_views_clear()
+    let store = plugin_view_of("ws1", "st1", "example.svg", "v").store
+    store.on_event = Some(fn(ev) {
+      hits.push(ev.stringify())
+    })
+    viz_state_apply(store, collections::ordered_map_from_array([("rx", codec::Json::Number(initial_x.to_double(), Option::None))]), fn(_) { false }) |> ignore
+    let tt = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=400.0, h=200.0, platform=0, loc="src/sfbase/plugin_view_api_test.pion@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      root.box(fn(b) { viz_render_node(b, store, viz_plugin_hears(), node, "r", 0) }, loc="src/sfbase/plugin_view_api_test.pion@stillfail") |> ignore
+    })
+    tt.draw()
+    match moved_x {
+      Some(nx) => {
+        viz_state_apply(store, collections::ordered_map_from_array([("rx", codec::Json::Number(nx.to_double(), Option::None))]), fn(_) { false }) |> ignore
+        tt.draw()
+      }
+      Option::None => ()
+    }
+    tt.tap(tap_x, tap_y)
+    tt.draw()
+    plugin_views_clear()
+    hits.length()
+  }
+  // Off-canvas rect must not receive presses
+  pvt_must(run_tap(make_svg("-90", "1"), 0, Option::None, 45.0, 55.0) == 0, "off-canvas skipped")
+  // Zero-opacity rect must not receive presses
+  pvt_must(run_tap(make_svg("0", "0"), 0, Option::None, 45.0, 55.0) == 0, "opacity 0 skipped")
+  // Reactive x: moving from 0 -> 150 moves the hotspot to (195, 55) and clears (45, 55)
+  pvt_must(run_tap(make_svg("\"{rx}\"", "1"), 0, Some(150), 45.0, 55.0) == 0, "old x=0 cleared after move")
+  pvt_must(run_tap(make_svg("\"{rx}\"", "1"), 0, Some(150), 195.0, 55.0) == 1, "new x=150 hit after move")
+}
+
+test "chat_list: UiAction RPC contracts, tag queue merging, capabilities, and OP_UI_DATA patch never self-reschedules" {
+  let v = plugin_view_of("ws1", "st1", "example.cl-act", "board")
+  v.slot = "chat_list"
+  v.slot_sig.set("chat_list")
+  let calls : Array[(String, String)] = []
+  let new_chat_hits : Array[Int] = [0]
+  let src = made_source(call=fn(name, params, reply) {
+    calls.push((name, params.stringify()))
+    reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+  })
+  v.src = Some(src)
+  v.on_new_chat = Some(fn() { new_chat_hits[0] += 1 })
+  let base_item = chat_item(codec::Json::Null)
+  let item = ChatItem::{
+    ..base_item,
+    id: "c1",
+    session: "s-c1",
+    station: "ws1/st1",
+    station_name: "Willow",
+    title: "T",
+    unread: true,
+    thread: Some(7.0),
+    last_seq: Some(20.0),
+    tags: ["ui"],
+    pinned: Some(false),
+  }
+  v.authorized_chats.set("ws1/st1/s-c1", item)
+  // chat.archive sends station + session + archived (refuses missing bool)
+  pv_run_ui_action(v, "chat.archive", proto::obj([("key", proto::js("ws1/st1/s-c1"))]))
+  pvt_must(v.refused.contains("chat.archive: missing bool archived"), "archive refuses missing bool")
+  pv_run_ui_action(v, "chat.archive", proto::obj([("key", proto::js("ws1/st1/s-c1")), ("archived", proto::Json::Bool(true))]))
+  pvt_must(calls.length() == 1 && calls[0].0 == "chat.archive" && calls[0].1.contains("\"session\":\"s-c1\"") && calls[0].1.contains("\"archived\":true"), "archive contract: " + (if calls.length() > 0 { calls[0].1 } else { "none" }))
+  // chat.mark_read sends station + thread + seq
+  pv_run_ui_action(v, "chat.mark_read", proto::obj([("key", proto::js("ws1/st1/s-c1"))]))
+  pvt_must(calls.length() == 2 && calls[1].0 == "chat.read" && calls[1].1.contains("\"thread\":7") && calls[1].1.contains("\"seq\":20"), "mark_read contract: " + calls[1].1)
+  // chat.new calls on_new_chat
+  pv_run_ui_action(v, "chat.new", proto::obj([]))
+  pvt_must(new_chat_hits[0] == 1, "chat.new invoked on_new_chat")
+  // chat.set_tags merges consecutive adds in order via classify queue
+  pv_run_ui_action(v, "chat.set_tags", proto::obj([("key", proto::js("ws1/st1/s-c1")), ("add", proto::Json::Arr([proto::js("red")]))]))
+  pv_run_ui_action(v, "chat.set_tags", proto::obj([("key", proto::js("ws1/st1/s-c1")), ("add", proto::Json::Arr([proto::js("green")]))]))
+  let last_call = calls[calls.length() - 1]
+  pvt_must(last_call.0 == "chat.classify" && last_call.1.contains("\"red\"") && last_call.1.contains("\"green\""), "consecutive set_tags merged: " + last_call.1)
+  // OP_UI_DATA replying with ui_patch (and no tree) must NOT bump data_query_ver
+  let qv0 = v.data_query_ver.untracked()
+  let stage = pv_stage()
+  stage.patch.set("x", codec::Json::Number(1.0, Option::None))
+  pv_shown(v, proto::OP_UI_DATA, stage, 0)
+  pvt_must(v.data_query_ver.untracked() == qv0, "OP_UI_DATA ui_patch must not self-reschedule")
+  // OP_UI_EVENT replying with ui_patch (no tree) still bumps data_query_ver
+  let stage2 = pv_stage()
+  stage2.patch.set("y", codec::Json::Number(2.0, Option::None))
+  pv_shown(v, proto::OP_UI_EVENT, stage2, 0)
+  pvt_must(v.data_query_ver.untracked() == qv0 + 1, "OP_UI_EVENT ui_patch bumps data_query_ver")
+  // Missing thread/seq refuses chat.mark_read
+  let item_no_th = ChatItem::{ ..item, id: "c2", session: "s-c2", thread: Option::None, last_seq: Option::None }
+  v.authorized_chats.set("ws1/st1/s-c2", item_no_th)
+  pv_run_ui_action(v, "chat.mark_read", proto::obj([("key", proto::js("ws1/st1/s-c2"))]))
+  pvt_must(v.refused.contains("chat.mark_read: missing thread/seq"), "mark_read refuses missing thread/seq")
+  // OP_UI_INIT capabilities include SDK fine-grained ui.action:* and workspace.read:*
+  let z64 = "0000000000000000000000000000000000000000000000000000000000000000"
+  let mtext = "{\"schema\":1,\"abi\":\"monoid-plugin-v1\",\"id\":\"example.cl-act\",\"name\":\"CL\",\"version\":\"0.1.0\",\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + z64 + "\"},\"capabilities\":{\"workspaceRead\":[\"chats.meta\"],\"uiActions\":[\"chat.archive\"]},\"contributes\":{\"views\":[{\"id\":\"board\",\"title\":\"Board\",\"slot\":\"chat_list\"}]}}"
+  match proto::parse_manifest(mtext) {
+    Ok(m) => {
+      v.manifest = Some(m)
+      let init_txt = proto::json_text(proto::obj(pv_init_fields(v)))
+      pvt_must(init_txt.contains("\"ui.data\""), "init caps include ui.data: " + init_txt)
+      pvt_must(init_txt.contains("\"ui.action:chat.archive\""), "init caps include ui.action:chat.archive: " + init_txt)
+      pvt_must(init_txt.contains("\"workspace.read:chats.meta\""), "init caps include workspace.read:chats.meta: " + init_txt)
+    }
+    Err(_) => panic("manifest parse failed")
+  }
+  plugin_views_clear()
 }

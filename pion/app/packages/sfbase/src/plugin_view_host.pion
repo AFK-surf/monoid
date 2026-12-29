@@ -101,8 +101,10 @@ pub struct PluginView {
   shell : Int
   /// What its requests are asked through, as the page showing it has it.
   mut src : Option[Source]
-  /// The manifest slot this view runs under (`sidebar_applet` or `main_page`).
+  /// The manifest slot this view runs under (`sidebar_applet`, `main_page`, or `chat_list`).
   mut slot : String
+  /// Reactive slot signal so `plugin_view_node` tracks async slot transitions.
+  pub slot_sig : signals::Signal[String]
   /// The module's SHA-256 the registry named as it was handed (none yet: "").
   mut sha : String
   /// The entry (`<module SHA-256>:<installed epoch>`) it was loaded of ("": none, or not by plugin_view_follow).
@@ -142,6 +144,43 @@ pub struct PluginView {
   pub refused : Array[String]
   /// What it logged, the latest 16.
   pub logs : Array[String]
+  /// Monotonic `OP_UI_DATA` revision counter for `views.chat_list`.
+  mut data_rev : Int64
+  /// Last `Effect::UiQuery` object requested by a `views.chat_list` plugin.
+  mut data_query : proto::Json
+  /// Reactive bump signal incremented whenever `data_query` changes.
+  pub data_query_ver : signals::Signal[Int]
+  /// Dedup signature of the last `OP_UI_DATA` payload delivered (excluding `rev`/`nowMs`).
+  mut last_data_sig : String
+  /// Authorized workspace `ChatItem`s keyed by `<station>/<session-or-id>` (merged `host_rows` + `live_chats`).
+  pub authorized_chats : collections::OrderedMap[String, ChatItem]
+  /// Host-only rows delivered beside `chatListPluginData` (`hostRows`, never sent to Wasm).
+  pub host_rows : collections::OrderedMap[String, ChatItem]
+  /// Live rows from workspace `chats(all)` topic (take precedence over `host_rows`).
+  pub live_chats : collections::OrderedMap[String, ChatItem]
+  /// Content signature of `authorized_chats` (to bump `authorized_chats_ver` only on actual changes).
+  mut authorized_chats_sig : String
+  /// Reactive bump signal for `authorized_chats` so `chat_section` hot-updates without re-calling Wasm.
+  pub authorized_chats_ver : signals::Signal[Int]
+  /// Reactive bump signal incremented whenever `OP_UI_INIT` loads a fresh instance (including same-page reload).
+  pub load_gen : signals::Signal[Int]
+  /// Whether `PluginViewState::Failed` originated from a `chatListPluginData` topic/budget error (allows recovery).
+  pub mut data_topic_failed : Bool
+  /// Currently selected chat key (e.g. open in split pane).
+  pub selected_chat : signals::Signal[String]
+  /// Stable host content width/height reported to `views.chat_list` (avoids per-frame animation calls).
+  pub host_layout_w : signals::Signal[Int]
+  pub host_layout_h : signals::Signal[Int]
+  /// Optional host hook invoked when opening a chat (`(ref, beside)`).
+  pub mut on_chat_open : Option[(ChatRef, Bool) -> Unit]
+  /// Optional host hook invoked for `chat.new`.
+  pub mut on_new_chat : Option[() -> Unit]
+  /// Optional host hook invoked when closing/clearing any host split pane.
+  pub mut on_split_clear : Option[() -> Unit]
+  /// Optional host hook invoked when a `UiAction` RPC fails.
+  pub mut on_action_error : Option[(String) -> Unit]
+  /// Optional host hook invoked after validating a `UiAction`.
+  pub mut on_chat_action : Option[(String, proto::Json) -> Unit]
 }
 
 ///|
@@ -249,6 +288,8 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     tree_ver: signals::signal(0),
     wasm_error: signals::signal(""),
     on_event: Option::None,
+    active_lane: signals::signal(""),
+    chat_slot: Option::None,
   }
   let v = PluginView::{
     key,
@@ -260,6 +301,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     shell,
     src: Option::None,
     slot: "sidebar_applet",
+    slot_sig: signals::signal("sidebar_applet"),
     sha: "",
     entry: "",
     asked: "",
@@ -282,6 +324,25 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     pages: plugin_pages_new(),
     refused: [],
     logs: [],
+    data_rev: 0L,
+    data_query: proto::obj([]),
+    data_query_ver: signals::signal(0),
+    last_data_sig: "",
+    authorized_chats: collections::ordered_map_new(),
+    host_rows: collections::ordered_map_new(),
+    live_chats: collections::ordered_map_new(),
+    authorized_chats_sig: "",
+    authorized_chats_ver: signals::signal(0),
+    load_gen: signals::signal(0),
+    data_topic_failed: false,
+    selected_chat: signals::signal(""),
+    host_layout_w: signals::signal(0),
+    host_layout_h: signals::signal(0),
+    on_chat_open: Option::None,
+    on_new_chat: Option::None,
+    on_split_clear: Option::None,
+    on_action_error: Option::None,
+    on_chat_action: Option::None,
   }
   store.on_event = Some(fn(ev) {
     plugin_view_event(v, ev, plugin_pages_pressed(v))
@@ -344,12 +405,61 @@ fn plugin_view_drop(v : PluginView) -> Unit {
   }
 }
 
+fn plugin_view_reset_chat_list_state(v : PluginView, clear_callbacks~ : Bool = false) -> Unit {
+  v.selected_chat.set("")
+  v.last_data_sig = ""
+  v.data_query = proto::obj([])
+  v.data_topic_failed = false
+  v.store.active_lane.set("")
+  v.host_rows.clear()
+  if clear_callbacks {
+    v.live_chats.clear()
+  }
+  if v.authorized_chats.length() > 0 || v.authorized_chats_sig != "" {
+    v.authorized_chats.clear()
+    v.authorized_chats_sig = ""
+    v.authorized_chats_ver.set(v.authorized_chats_ver.untracked() + 1)
+  }
+  match v.on_split_clear {
+    Some(f) => f()
+    Option::None => ()
+  }
+  if clear_callbacks {
+    v.on_chat_open = Option::None
+    v.on_new_chat = Option::None
+    v.on_split_clear = Option::None
+    v.on_action_error = Option::None
+    v.on_chat_action = Option::None
+  }
+}
+
+///|
+/// Stops the running instance before reloading another module/epoch on the same mounted page,
+/// preserving page-level callbacks (`on_chat_open`, `on_new_chat`, `on_split_clear`, etc.).
+pub fn plugin_view_reload_stop(v : PluginView) -> Unit {
+  pv_cut(v)
+  plugin_view_drop(v)
+  plugin_view_reset_chat_list_state(v, clear_callbacks=false)
+  v.bytes = Option::None
+  v.manifest = Option::None
+  v.released = false
+  v.sha = ""
+  v.entry = ""
+  v.asked = ""
+  v.tree = Option::None
+  v.api_refused = ""
+  v.embed.set(PluginViewEmbed::None)
+  plugin_pages_reset(v)
+  v.state.set(PluginViewState::Loading)
+}
+
 ///|
 /// Stops the view at once: its instance and module let go of; it shows why (PluginViewState::Stopped) till it is
 /// loaded again.
 pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
   pv_cut(v)
   plugin_view_drop(v)
+  plugin_view_reset_chat_list_state(v, clear_callbacks=true)
   v.bytes = Option::None
   v.manifest = Option::None
   v.released = false
@@ -387,9 +497,12 @@ pub fn plugin_views_release_idle(include_shown : Bool) -> Unit {
 pub fn plugin_view_left(v : PluginView) -> Unit {
   v.mounts -= 1
   v.left = v.mounts <= 0
-  if v.mounts <= 0 && v.inst is Some(_) {
-    plugin_view_drop(v)
-    v.released = v.bytes is Some(_)
+  if v.mounts <= 0 {
+    plugin_view_reset_chat_list_state(v, clear_callbacks=true)
+    if v.inst is Some(_) {
+      plugin_view_drop(v)
+      v.released = v.bytes is Some(_)
+    }
   }
 }
 
@@ -420,6 +533,15 @@ pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, gr
       v.released = false
       // (what the one before said of a tree is not drawn from this one's state)
       v.tree = Option::None
+      v.last_data_sig = ""
+      v.data_query = proto::obj([])
+      v.data_topic_failed = false
+      v.host_rows.clear()
+      v.selected_chat.set("")
+      match v.on_split_clear {
+        Some(f) => f()
+        Option::None => ()
+      }
     }
   }
   pv_run(v, proto::OP_UI_INIT, pv_init_fields(v), 0)
@@ -477,43 +599,63 @@ fn pv_init_fields(v : PluginView) -> Array[(String, proto::Json)] {
     }
     Option::None => ()
   }
-  let caps : Array[proto::Json] = []
-  for c in plugin_view_capabilities() {
-    caps.push(proto::js(c))
-  }
-  if v.slot == "main_page" {
-    match v.manifest {
-      Some(m) => {
-        if m.capabilities.ui_services.length() > 0 {
-          caps.push(proto::js("ui.service"))
-        }
-        if m.capabilities.ui_files.length() > 0 {
-          caps.push(proto::js("ui.file"))
-        }
-      }
-      Option::None => ()
+  let cap_names : Array[String] = []
+  let push_cap = fn(c : String) {
+    if !cap_names.contains(c) {
+      cap_names.push(c)
     }
+  }
+  for c in plugin_view_capabilities() {
+    push_cap(c)
   }
   match v.manifest {
-    Some(m) if proto::view_reaches_out(m, v.slot) => {
-      if m.capabilities.http.outbound.length() > 0 {
-        caps.push(proto::js("net.http"))
-      }
-      if collections::arr_any(m.capabilities.secrets, fn(s) { s.signin is Some(_) }) {
-        caps.push(proto::js("secret.signin"))
+    Some(m) => {
+      for c in proto::surface_capabilities_for_slot(m, proto::OpClass::Ui, v.slot) {
+        push_cap(c)
       }
     }
-    _ => ()
+    Option::None => ()
+  }
+  if v.slot == "chat_list" {
+    push_cap("ui.data")
+  }
+  let caps : Array[proto::Json] = []
+  for c in cap_names {
+    caps.push(proto::js(c))
   }
   fields.push(("capabilities", proto::Json::Arr(caps)))
   fields
 }
 
 ///|
-/// A view that did not open (Unopened) asked again for its tree.
-pub fn plugin_view_retry(v : PluginView) -> Unit {
+/// A view that did not open (Unopened) asked again for its tree, or a failed `chat_list` view
+/// asked to clear its dedup signature, bump its query version, and refresh `chatListPluginData`.
+pub fn plugin_view_retry(v : PluginView, win_w? : Int, win_h? : Int) -> Unit {
   if v.state.untracked() is PluginViewState::Unopened(_) && v.bytes is Some(_) {
     pv_run(v, proto::OP_UI_INIT, pv_init_fields(v), 0) |> ignore
+    return
+  }
+  if v.slot == "chat_list" && (v.data_topic_failed || v.state.untracked() is PluginViewState::Failed(_)) {
+    v.last_data_sig = ""
+    match v.src {
+      Some(src) => {
+        let hw = v.host_layout_w.untracked()
+        let hh = v.host_layout_h.untracked()
+        let ww = if hw > 0 { hw } else { win_w.unwrap_or(1280) }
+        let wh = if hh > 0 { hh } else { win_h.unwrap_or(800) }
+        let eff_w = if ww > 0 { ww } else { 1280 }
+        let eff_h = if wh > 0 { wh } else { 800 }
+        match plugin_chat_list_data_budget(v, eff_w, eff_h, eff_w < 720) {
+          Ok(budget) => {
+            let (dname, dparams) = plugin_chat_list_data_asked(v, max_bytes=budget)
+            (src.refresh)(dname, dparams)
+          }
+          Err(_) => ()
+        }
+      }
+      Option::None => ()
+    }
+    v.data_query_ver.set(v.data_query_ver.untracked() + 1)
   }
 }
 
@@ -535,7 +677,7 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
   }
   let mut slot = ""
   for c in asked.contributes.views {
-    if (c.slot == "sidebar_applet" || c.slot == "main_page") && c.id == v.view {
+    if (c.slot == "sidebar_applet" || c.slot == "main_page" || c.slot == "chat_list") && c.id == v.view {
       slot = c.slot
       break
     }
@@ -553,7 +695,7 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
   }
   let mut matched : Option[(String, String)] = Option::None
   for c in m.contributes.views {
-    if (c.slot == "sidebar_applet" || c.slot == "main_page") && c.id == v.view {
+    if (c.slot == "sidebar_applet" || c.slot == "main_page" || c.slot == "chat_list") && c.id == v.view {
       matched = Some((c.slot, c.title))
       break
     }
@@ -561,6 +703,7 @@ fn pv_check(v : PluginView, sha : String, text : String, granted : String, bytes
   match matched {
     Some((s, t)) => {
       v.slot = s
+      v.slot_sig.set(s)
       v.title.set(if t.length() > 0 { t } else { m.name })
     }
     Option::None => return Err(PvRefused::Checks("no plugin view `" + v.view + "` granted"))
@@ -812,19 +955,30 @@ fn pv_state_proto(v : PluginView) -> proto::Json {
 struct PvStage {
   mut root : Option[proto::Json]
   mut embed : Option[PluginViewEmbed]
+  mut next_query : Option[proto::Json]
+  ui_actions : Array[(String, proto::Json)]
   patch : collections::OrderedMap[String, codec::Json]
   asks : Array[(Int, proto::Effect)]
 }
 
 ///|
 fn pv_stage() -> PvStage {
-  PvStage::{ root: Option::None, embed: Option::None, patch: collections::ordered_map_new(), asks: [] }
+  PvStage::{ root: Option::None, embed: Option::None, next_query: Option::None, ui_actions: [], patch: collections::ordered_map_new(), asks: [] }
 }
 
 ///|
-/// Runs `op` with `fields` (and `nowMs`) as a chain of its own, `press` the person's it is of (0: none).
+/// Runs `op` with `fields` (and `nowMs` if not already present) as a chain of its own, `press` the person's it is of (0: none).
 fn pv_run(v : PluginView, op : Int, fields : Array[(String, proto::Json)], press : Int) -> Result[Unit, String] {
-  fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
+  let mut has_now = false
+  for f in fields {
+    if f.0 == "nowMs" {
+      has_now = true
+      break
+    }
+  }
+  if !has_now {
+    fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
+  }
   pv_go(v, pv_chain(op, press), op, proto::json_text(proto::obj(fields)))
 }
 
@@ -841,9 +995,12 @@ fn pv_go(v : PluginView, c : PvChain, op : Int, req : String) -> Result[Unit, St
   let steps = c.steps
   match pv_steps(v, c, m, bytes, stage, op, req) {
     Ok(_) => {
-      pv_shown(v, stage, c.press)
+      pv_shown(v, c.op, stage, c.press)
       c.shown = true
       v.state.set(PluginViewState::Live)
+      if c.op == proto::OP_UI_INIT {
+        v.load_gen.set(v.load_gen.untracked() + 1)
+      }
       pv_send(v, c, stage.asks)
       Ok(())
     }
@@ -977,6 +1134,36 @@ fn pv_take(v : PluginView, op : Int, m : proto::Manifest, stage : PvStage, effec
       proto::Effect::HttpRequest(id, _, _, _, _, _, _) => pv_take_ask(v, op, m, stage, e, id, results)
       proto::Effect::UiSignin(id, _, _) => pv_take_ask(v, op, m, stage, e, id, results)
       proto::Effect::UiDraftFollowup(_) => pv_keep(v.refused, "ui_draft")
+      proto::Effect::UiQuery(q) =>
+      match proto::check_ui_query_in_op(m, op, q) {
+        Ok(_) =>
+        match proto::check_effect(m, proto::OpClass::Ui, e) {
+          Ok(_) => stage.next_query = Some(q)
+          Err(pe) => {
+            pv_keep(v.refused, "ui_query: " + pe.message)
+            return Err("ui_query: " + pe.message)
+          }
+        }
+        Err(pe) => {
+          pv_keep(v.refused, "ui_query: " + pe.message)
+          return Err("ui_query: " + pe.message)
+        }
+      }
+      proto::Effect::UiAction(action, payload) =>
+      match proto::check_ui_action_in_op(m, op, action) {
+        Ok(_) =>
+        match proto::check_effect(m, proto::OpClass::Ui, e) {
+          Ok(_) => stage.ui_actions.push((action, payload))
+          Err(pe) => {
+            pv_keep(v.refused, "ui_action: " + pe.message)
+            return Err("ui_action: " + pe.message)
+          }
+        }
+        Err(pe) => {
+          pv_keep(v.refused, "ui_action: " + pe.message)
+          return Err("ui_action: " + pe.message)
+        }
+      }
       proto::Effect::UiEmbed(ek, station, target, root) =>
       if v.slot != "main_page" {
         pv_keep(v.refused, "ui_embed: main_page only")
@@ -1034,8 +1221,8 @@ fn pv_put_all(into : collections::OrderedMap[String, codec::Json], from : collec
 }
 
 ///|
-/// What a step staged, shown: its state, then its tree. `press`: the person's press it is of (0: none).
-fn pv_shown(v : PluginView, stage : PvStage, press : Int) -> Unit {
+/// What a step staged, shown: its state, then its tree. `op`: the originating host op; `press`: the person's press it is of (0: none).
+fn pv_shown(v : PluginView, op : Int, stage : PvStage, press : Int) -> Unit {
   // (the whole patch at once, by what the state comes to with all of it (checked as the press was taken), never key by
   // key: a key let go of after one added would make the one between too large)
   viz_state_apply(v.store, stage.patch, fn(_) { false }) |> ignore
@@ -1068,6 +1255,20 @@ fn pv_shown(v : PluginView, stage : PvStage, press : Int) -> Unit {
       v.embed.set(PluginViewEmbed::None)
     }
   }
+  let need_data = match stage.next_query {
+    Some(q) => {
+      v.data_query = q
+      true
+    }
+    Option::None => op == proto::OP_UI_EVENT && v.slot == "chat_list" && !stage.patch.is_empty() && stage.root is Option::None && v.tree is Option::None
+  }
+  if need_data {
+    v.last_data_sig = ""
+    v.data_query_ver.set(v.data_query_ver.untracked() + 1)
+  }
+  for ua in stage.ui_actions {
+    pv_run_ui_action(v, ua.0, ua.1)
+  }
 }
 
 ///|
@@ -1081,7 +1282,7 @@ fn pv_codec(j : proto::Json) -> codec::Json {
 ///|
 /// What happened in the view (viz_run_action_map's event for press `press` of the person's, or the app's own for none,
 /// 0): its `OP_UI_EVENT`, the view's state beside it.
-fn plugin_view_event(v : PluginView, ev : codec::Json, press : Int) -> Unit {
+pub fn plugin_view_event(v : PluginView, ev : codec::Json, press : Int) -> Unit {
   match v.state.untracked() {
     PluginViewState::Live | PluginViewState::Failed(_) => ()
     _ => return

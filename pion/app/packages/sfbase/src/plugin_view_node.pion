@@ -77,6 +77,13 @@ pub fn plugin_place_icon(src : Source, ws : String, place : String) -> String {
           return if icon != "" { icon } else { "boxes" }
         }
       }
+      for cl in settings::items(r, "chatListViews") {
+        let m = Some(cl)
+        if settings::text(m, "id") == vid {
+          let icon = settings::text(m, "icon")
+          return if icon != "" { icon } else { "boxes" }
+        }
+      }
     }
   }
   "boxes"
@@ -113,6 +120,15 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
           out.push(("plugin:" + id + "/" + vid, label))
         }
       }
+      for cl in settings::items(r, "chatListViews") {
+        let m = Some(cl)
+        let vid = settings::text(m, "id")
+        if vid != "" {
+          let title = settings::text(m, "title")
+          let label = if title != "" { title } else { shown }
+          out.push(("plugin:" + id + "/" + vid, label))
+        }
+      }
     }
   }
   out
@@ -134,7 +150,8 @@ pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
   }
   let in_applets = collections::arr_iter(settings::items(pv, "views")).any(fn(x) { x == codec::Json::String(view) })
   let in_pages = collections::arr_iter(settings::items(pv, "mainPages")).any(fn(x) { settings::text(Some(x), "id") == view })
-  if !in_applets && !in_pages {
+  let in_chat_lists = collections::arr_iter(settings::items(pv, "chatListViews")).any(fn(x) { settings::text(Some(x), "id") == view })
+  if !in_applets && !in_pages && !in_chat_lists {
     return "removed"
   }
   ""
@@ -171,9 +188,9 @@ pub fn plugin_view_follow(src : Source, v : PluginView, ws : String, station : S
   if entry == v.entry || entry == v.asked || entry == v.api_refused {
     return
   }
-  // (another module named, or another manifest of it: the one running stops before the next is asked)
+  // (another module named, or another manifest of it: stop the running instance while keeping mounted page callbacks)
   if v.sha != "" {
-    plugin_view_stop(v, "")
+    plugin_view_reload_stop(v)
   }
   v.state.set(PluginViewState::Loading)
   v.asked = entry
@@ -252,7 +269,7 @@ pub fn plugin_view_words(v : PluginView) -> String {
 /// to be had, nothing read. `page`: which of its two pages (plugin_view_pages.pion) is drawn, where each is one of the
 /// stack's; else both are drawn here, the second in the first's place. `in_use`: whether back is this place's to take
 /// (none: always), where another panel over it can have it.
-pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String, page? : PluginViewPage, embed? : (view::View, PluginViewEmbed) -> Unit, in_use? : () -> Bool) -> Unit {
+pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id : String, view : String, of? : String, page? : PluginViewPage, embed? : (view::View, PluginViewEmbed) -> Unit, in_use? : () -> Bool, on_fallback? : () -> Unit, on_chat_open? : (ChatRef, Bool) -> Unit, on_new_chat? : () -> Unit, on_split_clear? : () -> Unit, on_view? : (PluginView) -> Unit) -> Unit {
   let page = match page { Some(p) => p, None => PluginViewPage::Both }
   let in_use = match in_use { Some(f) => f, None => fn() { true } }
   let station = fn(w : String) {
@@ -288,11 +305,122 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
       return
     }
     let v = plugin_view_of(w, st, id, view)
+    plugin_view_bind_chat_slot(v)
+    let bind_page_callbacks = fn() {
+      match on_chat_open {
+        Some(f) => v.on_chat_open = Some(f)
+        Option::None => ()
+      }
+      match on_new_chat {
+        Some(f) => v.on_new_chat = Some(f)
+        Option::None => ()
+      }
+      match on_split_clear {
+        Some(f) => v.on_split_clear = Some(f)
+        Option::None => ()
+      }
+    }
+    match on_view {
+      Some(f) => f(v)
+      Option::None => ()
+    }
     p.box(fn(root) {
       v.mounts += 1
       root.owns(fn() { plugin_view_left(v) }) |> ignore
       let (name, params) = plugin_ask(w, st, id)
       root.reacts(fn() { src.topic(name, params).get() }, fn(read) { plugin_view_follow(src, v, w, st, read) })
+      // When a mounted page enters `Live` (or recovers from a transient `plugin` error, initial failure, or
+      // disable->enable cycle which cleared callbacks while stopped), bind this page's callbacks. Leaving this off
+      // while `Stopped` avoids pre-binding callbacks when re-entering a disabled board.
+      root.reacts(fn() { (v.state.get(), v.load_gen.get()) }, fn(sl) {
+        if sl.0 is PluginViewState::Live && v.mounts > 0 {
+          bind_page_callbacks()
+        }
+      }, at_start=true)
+      // Keep `authorized_chats` synced independently so row renames/updates hot-update `chat_section`
+      // without re-invoking Wasm. Always read `state`, `slot_sig`, and `load_gen` unconditionally first
+      // so async module arrivals and same-page reloads are tracked!
+      root.reacts(fn() {
+        let st_now = v.state.get()
+        let slot_now = v.slot_sig.get()
+        let _ = v.load_gen.get()
+        if slot_now == "chat_list" && st_now is PluginViewState::Live {
+          let (cparams, _) = chats_asked_said(w, "all")
+          src.topic("chats", cparams).get().value
+        } else {
+          Option::None
+        }
+      }, fn(cval) {
+        if v.slot == "chat_list" && v.state.untracked() is PluginViewState::Live {
+          plugin_view_sync_authorized_chats(v, cval)
+        }
+      })
+      // Reactive `OP_UI_DATA` push for `views.chat_list`: read `state`, `slot_sig`, and `load_gen`
+      // unconditionally first, compute remaining budget for core, and handle both `value` and `error`
+      // (clearing stale cards on error and recovering cleanly when error clears).
+      root.reacts(fn() {
+        let st_now = v.state.get()
+        let slot_now = v.slot_sig.get()
+        let lg = v.load_gen.get()
+        let active = st_now is PluginViewState::Live || (st_now is PluginViewState::Failed(_) && v.data_topic_failed)
+        if slot_now == "chat_list" && active {
+          let qv = v.data_query_ver.get()
+          let hw = v.host_layout_w.get()
+          let hh = v.host_layout_h.get()
+          let ww = if hw > 0 { hw } else { root.window_w().to_int() }
+          let wh = if hh > 0 { hh } else { root.window_h().to_int() }
+          let eff_w = if ww > 0 { ww } else { 1280 }
+          let eff_h = if wh > 0 { wh } else { 800 }
+          let _ = v.selected_chat.get()
+          match plugin_chat_list_data_budget(v, eff_w, eff_h, eff_w < 720) {
+            Err(bmsg) => (Option::None, Some(bmsg), eff_w, eff_h, qv, lg)
+            Ok(budget) => {
+              let (dname, dparams) = plugin_chat_list_data_asked(v, max_bytes=budget)
+              let ds = src.topic(dname, dparams).get()
+              let err_msg = match ds.error {
+                Some(e) => {
+                  let m = settings::text(Some(e), "message")
+                  Some(if m != "" { m } else { settings::text(Some(e), "code") })
+                }
+                Option::None => Option::None
+              }
+              (ds.value, err_msg, eff_w, eff_h, qv, lg)
+            }
+          }
+        } else {
+          (Option::None, Option::None, 0, 0, 0, lg)
+        }
+      }, fn(snap) {
+        if v.slot != "chat_list" {
+          return
+        }
+        // Ignore stale callbacks belonging to a previous instance generation.
+        if snap.5 != v.load_gen.untracked() {
+          return
+        }
+        match snap.1 {
+          Some(emsg) => {
+            plugin_view_fail_data(v, if emsg != "" { emsg } else { "chatListPluginData failed" })
+            return
+          }
+          Option::None => ()
+        }
+        match snap.0 {
+          Some(dval) => {
+            if v.data_topic_failed {
+              v.data_topic_failed = false
+              v.state.set(PluginViewState::Live)
+            }
+            if v.state.untracked() is PluginViewState::Live {
+              match plugin_view_push_data(v, dval, snap.2, snap.3, snap.2 < 720) {
+                Ok(_) => ()
+                Err(msg) => plugin_view_fail_data(v, msg)
+              }
+            }
+          }
+          Option::None => ()
+        }
+      })
       sf::style_node(root, fn() { viz_root_col() }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       if embed is Some(_) {
         root.grow(.Is(1.0), loc="src/sfbase/plugin_view_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
@@ -304,13 +432,21 @@ pub fn plugin_view_node(parent : view::View, src : Source, ws : () -> String, id
           if v.state.get() is PluginViewState::Failed(_) || v.state.get() is PluginViewState::Unopened(_) { sf::body.then(sf::bad) } else { sf::caption }
         }, loc="src/sfbase/plugin_view_node.pion@stillfail")
         |> ignore
-        // (no tree of its own to press again)
-        note.show(fn() { v.state.get() is PluginViewState::Unopened(_) }, fn(again) {
-          sf::button_node(again, fn() { sf::t("common.retry") }, fn() { plugin_view_retry(v) }, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+        // Recovery buttons on error/unopened/stopped: Retry and Switch back to native list
+        note.show(fn() { v.state.get() is PluginViewState::Unopened(_) || v.state.get() is PluginViewState::Failed(_) || (on_fallback is Some(_) && v.state.get() is PluginViewState::Stopped(_)) }, fn(again) {
+          sf::style_node(again, fn() { ui::style(row=true, gap=.S2, pt=.S2) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+          again.show(fn() { v.state.get() is PluginViewState::Unopened(_) || v.state.get() is PluginViewState::Failed(_) }, fn(rb) {
+            sf::button_node(rb, fn() { sf::t("common.retry") }, fn() { plugin_view_retry(v, win_w=root.window_w().to_int(), win_h=root.window_h().to_int()) }, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+          }, loc="src/sfbase/plugin_view_node.pion@stillfail")
+          match on_fallback {
+            Some(fb) =>
+            sf::button_node(again, fn() { sf::t("web-pages.plugins.view.nativeList") }, fb, tone=.Ghost, loc="src/sfbase/plugin_view_node.pion@stillfail") |> ignore
+            Option::None => ()
+          }
         }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       }, loc="src/sfbase/plugin_view_node.pion@stillfail")
       root.show(at_once=true, fn() { !(v.signin.get() is PluginSigninShown::None) }, fn(panel) { plugin_view_signin_node(panel, v) }, loc="src/sfbase/plugin_view_node.pion@stillfail")
-      root.show(at_once=true, fn() { v.signin.get() is PluginSigninShown::None && (v.state.get() is PluginViewState::Live || v.state.get() is PluginViewState::Failed(_)) }, fn(t) {
+      root.show(at_once=true, fn() { v.signin.get() is PluginSigninShown::None && (v.state.get() is PluginViewState::Live || (v.state.get() is PluginViewState::Failed(_) && !v.data_topic_failed)) }, fn(t) {
         // (whether the second stands in the first's place: where each is a page of the stack, the second is there)
         let layered = fn() { page is PluginViewPage::Both && v.pages.open.get() }
         match embed {

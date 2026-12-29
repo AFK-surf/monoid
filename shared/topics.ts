@@ -191,6 +191,8 @@ export const TOPICS = {
   plugin: { workspace: S, station: S, id: S },
   /// The chats a workspace's plugins are connected to, of all its stations (cc_plugin_chats.pion); one chat's alone where it names the session.
   pluginChats: { workspace: S, session: ["string", "skip"] },
+  /// Dictionary-normalized chat-list plugin window (`views.chat_list` v1alpha1).
+  chatListPluginData: { scope: S, query: ["object", "skip"], includeTitle: ["bool", "skipFalse"], maxBytes: ["u32", "skip"] },
   /// A speech-to-text session this device began on a station (`plugin.stt.start`), what it heard so far (views/plugin-stt.ts).
   sttSession: { workspace: S, station: S, id: S },
   vaultItems: { workspace: S, vault: S },

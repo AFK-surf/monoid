@@ -168,6 +168,7 @@ export type Topic =
   // Where this person's AI says each monoid.link chat it is in stands.
   | { topic: "linkRooms"; workspace: string }
   | { topic: "pluginChats"; workspace: string; session?: string }
+  | { topic: "chatListPluginData"; scope: string; query?: Record<string, unknown>; includeTitle?: boolean; maxBytes?: number }
   | { topic: "vaultGrants"; workspace: string; vault?: string; item?: string };
 
 /** A chat as a page shows it (`client.focus`): by its thread, or its key before it has one; `end`: its end in view. */
