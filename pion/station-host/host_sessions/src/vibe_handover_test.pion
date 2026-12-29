@@ -361,20 +361,27 @@ test "vibe handover: what is not in flight is not taken for read with what is, a
 test "vibe handover: what was on its way as its turn failed is held, as with nothing handed over, till something else comes" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
-  for steps in ["one", "one, handed", "one, handed, handed"] { for others in [0, 1, 4] {
-    let at = steps + ", " + others.to_string()
-    let t = vh_turn(w, "failed-" + at.replace(", ", "-"), others)
-    t.does(steps)
+  // (a job's end alone or all that one write can hold, and whether the turn did something before it failed)
+  for hands in [0, 1, 2] { for others in [0, 1, 4] { for alone in [false, true] { for did in [false, true] {
+    let at = [hands.to_string(), others.to_string(), alone.to_string(), did.to_string()].join("-")
+    let t = vh_turn(w, "failed-" + at, others)
+    if alone {
+      sched_must(t.a.owner.notices.push(t.a.db, "p", "job one", t.now()) is Ok(true), "told")
+      sched_must(pt_deliver(w, t.a.db, t.a.owner, "p", [], [], t.now()).is_ok(), "given")
+      t.goes("one", wm_taken(t.run))
+    } else { t.does("one") }
+    for _ in 0..<hands { t.does("handed") }
     let (db, o) = (t.a.db, t.a.owner)
+    if did { o.failover.worked.set("p", "p2") }
     let _ = actor_handle_ended_with(None, None, t.a.engine, db, o, "p", "p2", Some("no model here"), t.a.data, t.now(), 10000L)
     owed_look(t.a.remote, db, o)
     let started : Array[String] = []
     sched_must(pt_deliver(w, db, o, "p", [], started, t.now()).is_ok() && started.length() == 0, at + ": held: " + started.join("|"))
     dreg_insert_incoming(db, "p", false, 90, "go on", t.now())
     sched_must(pt_deliver(w, db, o, "p", [], started, t.now()).is_ok() && started.length() == 1, at + ": goes on")
-    for words in vh_words("one") { sched_must(count_occurrences(started[0], words) == 1, at + ": with all of it: " + started[0]) }
+    for words in (if alone { ["job one"] } else { vh_words("one") }) { sched_must(count_occurrences(started[0], words) == 1, at + ": with all of it: " + started[0]) }
     t.a.close()
-  } }
+  } } } }
 }
 
 test "vibe handover: what is owed to its chat goes by what the store says, though that could not be read as the station started" (w : World) {
