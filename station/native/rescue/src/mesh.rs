@@ -377,6 +377,11 @@ pub async fn bind_endpoint(
         .net_report_config(iroh::NetReportConfig::minimal())
         .transport_config(rescue_transport_config());
     if let Some(addr) = cfg.bind_addr {
+        if addr.ip().is_loopback() {
+            // A loopback socket cannot receive WAN-mapped traffic; disable portmapper so tests
+            // do not probe the router over UPnP/PCP or pollute loopback addresses.
+            builder = builder.portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
+        }
         builder = builder
             .clear_ip_transports()
             .bind_addr(addr)
@@ -417,6 +422,10 @@ pub(crate) async fn serve(
         allow_loopback: relay_state.disabled,
     };
     let mut addr_watcher = endpoint.watch_addr();
+    let mut addr_watcher_open = true;
+    let mut direct_refresh: Option<tokio::task::JoinHandle<crate::direct::LocalInterfaceSnapshot>> =
+        None;
+    let mut direct_refresh_pending = false;
 
     loop {
         tokio::select! {
@@ -425,18 +434,44 @@ pub(crate) async fn serve(
                     break;
                 }
             }
-            addr_res = addr_watcher.updated() => {
-                if let Ok(next_addr) = addr_res {
-                    let raw: Vec<String> = next_addr.ip_addrs().map(ToString::to_string).collect();
-                    let next_direct = crate::direct::validate_direct_candidates(&raw, direct_policy).accepted;
-                    direct_addrs_sync.maybe_sync(next_direct, Instant::now(), |addrs| {
-                        crate::identity::write_direct_addrs(
-                            &ops.data_dir,
-                            &ops.rescue_id,
-                            addrs,
-                            now_ms(),
-                        )
-                    });
+            addr_res = addr_watcher.updated(), if addr_watcher_open => {
+                match addr_res {
+                    Ok(_) => {
+                        if direct_refresh.is_none() {
+                            direct_refresh =
+                                Some(tokio::spawn(crate::direct::capture_interface_snapshot()));
+                        } else {
+                            direct_refresh_pending = true;
+                        }
+                    }
+                    Err(_) => {
+                        addr_watcher_open = false;
+                    }
+                }
+            }
+            refresh_res = async {
+                match direct_refresh.as_mut() {
+                    Some(h) => h.await,
+                    None => std::future::pending().await,
+                }
+            }, if direct_refresh.is_some() => {
+                direct_refresh = None;
+                let snapshot = refresh_res.unwrap_or_default();
+                let raw: Vec<SocketAddr> = endpoint.addr().ip_addrs().copied().collect();
+                let next_direct =
+                    crate::direct::select_published_direct_addrs(&raw, &snapshot, direct_policy);
+                direct_addrs_sync.maybe_sync(next_direct, Instant::now(), |addrs| {
+                    crate::identity::write_direct_addrs(
+                        &ops.data_dir,
+                        &ops.rescue_id,
+                        addrs,
+                        now_ms(),
+                    )
+                });
+                if direct_refresh_pending {
+                    direct_refresh_pending = false;
+                    direct_refresh =
+                        Some(tokio::spawn(crate::direct::capture_interface_snapshot()));
                 }
             }
             _ = &mut stability_sleep, if !elapsed_60s => {
@@ -451,16 +486,12 @@ pub(crate) async fn serve(
             }
             _ = trim_tick.tick() => {
                 linux_malloc_trim();
-                let raw: Vec<String> = endpoint.addr().ip_addrs().map(ToString::to_string).collect();
-                let next_direct = crate::direct::validate_direct_candidates(&raw, direct_policy).accepted;
-                direct_addrs_sync.maybe_sync(next_direct, Instant::now(), |addrs| {
-                    crate::identity::write_direct_addrs(
-                        &ops.data_dir,
-                        &ops.rescue_id,
-                        addrs,
-                        now_ms(),
-                    )
-                });
+                if direct_refresh.is_none() {
+                    direct_refresh =
+                        Some(tokio::spawn(crate::direct::capture_interface_snapshot()));
+                } else {
+                    direct_refresh_pending = true;
+                }
             }
             _ = relay_tick.tick() => {
                 let token = crate::identity::read_relay_token(&ops.data_dir);
@@ -495,6 +526,9 @@ pub(crate) async fn serve(
                 });
             }
         }
+    }
+    if let Some(h) = direct_refresh.take() {
+        h.abort();
     }
     let mode = *shutdown.borrow();
     endpoint.close().await;

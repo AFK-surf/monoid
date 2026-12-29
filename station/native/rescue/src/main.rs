@@ -232,29 +232,30 @@ fn main() {
                     }
                 };
                 // Persist validated rescue-owned UDP bind addresses for the main station to sign in `binding v2`.
-                let raw_bind_addrs: Vec<String> = endpoint
-                    .addr()
-                    .ip_addrs()
-                    .map(ToString::to_string)
-                    .collect();
                 let direct_policy = direct::DirectDialPolicy {
                     allow_loopback: test_no_relays,
                 };
-                let validated_bind = direct::validate_direct_candidates(&raw_bind_addrs, direct_policy);
+                #[cfg(debug_assertions)]
+                let mut test_raw_bind_addrs = Vec::new();
+                let published_bind = direct::collect_published_direct_addrs(direct_policy, || {
+                    let addrs: Vec<std::net::SocketAddr> =
+                        endpoint.addr().ip_addrs().copied().collect();
+                    #[cfg(debug_assertions)]
+                    {
+                        test_raw_bind_addrs = addrs.clone();
+                    }
+                    addrs
+                })
+                .await;
                 let mut direct_addrs_sync = mesh::DirectAddrsSyncState::new();
-                direct_addrs_sync.maybe_sync(
-                    validated_bind.accepted,
-                    std::time::Instant::now(),
-                    |addrs| identity::write_direct_addrs(&data, &rescue_id, addrs, audit::now_ms()),
-                );
+                direct_addrs_sync.maybe_sync(published_bind, std::time::Instant::now(), |addrs| {
+                    identity::write_direct_addrs(&data, &rescue_id, addrs, audit::now_ms())
+                });
                 #[cfg(debug_assertions)]
                 if let Ok(addr_file) = std::env::var("STILLFAIL_RESCUE_TEST_ADDR_FILE") {
                     if !addr_file.is_empty() {
-                        let addrs: Vec<String> = endpoint
-                            .addr()
-                            .ip_addrs()
-                            .map(|a| a.to_string())
-                            .collect();
+                        let addrs: Vec<String> =
+                            test_raw_bind_addrs.iter().map(|a| a.to_string()).collect();
                         let payload = serde_json::json!({
                             "id": rescue_id,
                             "pid": std::process::id(),
