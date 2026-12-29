@@ -683,7 +683,7 @@ fn ClientCore::notice_context(self : ClientCore, station : String, overview : ba
     let out = present::cj_string(profile(id), "name")
     self.spent_end("chat.project.notices", from)
     out
-  }), run_change=Some(present::run_change_fields))
+  }), run_change=Some(present::run_change_fields), offset_at=self.utc_offset_at)
 }
 
 /// What a chat's agents are said with beyond their records (`views::ChatReads`): their models' short names as the

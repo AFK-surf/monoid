@@ -610,8 +610,7 @@ fn PublishProjectStepper::project_one_message(self : PublishProjectStepper, i : 
   let mut msg_notice : Option[core_bus::TypedNoticeShown] = None
   let mut msg_reportable : Option[Bool] = None
   if system_flag {
-    let own_code = match base_codec::json_get(raw, "noticeCode") { Some(base_codec::Json::Obj(f)) => Some(base_codec::Json::Obj(f)); _ => None }
-    let code = if text == fields.text { own_code } else { None }
+    let code = if text == fields.text { notice_code_for_reader(raw, self.now_ms, self.utc_offset_min, self.notice_ctx.offset_at) } else { None }
     let (nb, np, nr, nn, ni, nrep) = notice_fields_of(raw, text, self.notice_ctx, self.lang, code=code)
     msg_by = nb
     msg_profile = np

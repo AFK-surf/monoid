@@ -24,10 +24,29 @@ pub fn floor_div(a : Int64, b : Int64) -> Int64 {
   }
 }
 
+/// Use the offset at the instant being shown when the host can supply it.
+fn device_offset(offset_at : Option[(Int64) -> Int], utc_offset_min : Int, ms : Int64) -> Int {
+  match offset_at {
+    Some(f) => f(ms)
+    None => utc_offset_min
+  }
+}
+
 /// Exact port of `client/core-ts/src/util.ts` `localDay(ms, offsetMin)`.
 pub fn local_day(ms : Int64, utc_offset_min : Int) -> Int64 {
   let at = ms + utc_offset_min.to_int64() * fv_min_ms
   floor_div(at, fv_day_ms)
+}
+
+/// The day number that `local_parts` converts to this date. A day past the end of the month rolls into the next.
+fn days_from_civil(y_in : Int, m_in : Int, d_in : Int) -> Int64 {
+  let y = (if m_in <= 2 { y_in - 1 } else { y_in }).to_int64()
+  let era = floor_div(y, 400L)
+  let yoe = y - era * 400L
+  let mp = (if m_in > 2 { m_in - 3 } else { m_in + 9 }).to_int64()
+  let doy = (153L * mp + 2L) / 5L + d_in.to_int64() - 1L
+  let doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+  era * 146097L + doe - 719468L
 }
 
 /// Exact port of `client/core-ts/src/util.ts` `local(ms, offsetMin)`:
@@ -98,6 +117,10 @@ pub fn format_day_label(ms : Int64, now_ms : Int64, utc_offset_min : Int, lang :
     return i18n::tr(lang, key)
   }
   format_month_day(month, day, lang)
+}
+
+fn fv_pad2(n : Int) -> String {
+  if n < 10 { "0" + n.to_string() } else { n.to_string() }
 }
 
 /// Writes `n` (0..99) in ASCII digits: two, or (`pad` false) as few as it takes.
