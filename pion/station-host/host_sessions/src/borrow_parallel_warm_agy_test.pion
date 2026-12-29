@@ -976,16 +976,20 @@ fn bpwa_batch_run(w : World, name : String, opening : Bool, lend_ok : Bool) -> U
     }
     debug_assert(!owner.failover.login_holds.contains(k2) && !owner.failover.login_starts.contains(k2) && owner.borrow.parked.length() == 0, name + ": s2 woken and settled")
     debug_assert(!owner.borrow.lent_woken.contains(bpwa_loan()), name + ": lent_woken cleaned up")
-    if !opening && lend_ok {
+    if lend_ok {
       let mut lc = 0
       while lend_calls.try_recv() is Ok(Some(_)) { lc += 1 }
       debug_assert(lc >= 2, name + ": invalidated Ok forces a fresh share.lend instead of reusing cached Ok")
-      debug_assert(k2_boxes.length() == 1 && k2_boxes[0].try_recv() is Ok(Some(_)), name + ": s2 restarted on warm box after fresh Ok")
-      debug_assert(owner.active.contains(k2) && !owner.borrow.slot_held.contains(k2), name + ": s2 running without holding refused slot")
+      if !opening {
+        debug_assert(k2_boxes.length() == 1 && k2_boxes[0].try_recv() is Ok(Some(_)), name + ": s2 restarted on warm box after fresh Ok")
+        debug_assert(owner.active.contains(k2) && !owner.borrow.slot_held.contains(k2), name + ": s2 running without holding refused slot")
+      } else {
+        debug_assert(owner.active.contains(k2) && owner.borrow.slot_held.contains(k2) && !owner.borrow.asking(bpwa_loan()) && ended.length() == 0, name + ": opening s2 restarted after fresh Ok without stranding")
+      }
     } else {
       debug_assert(!owner.active.contains(k2) && int_column(bpwa_srow(db, k2), "running") == 0L && !owner.borrow.slot_held.contains(k2), name + ": s2 ended cleanly, not stranded")
+      if opening { debug_assert(ended.length() == 1, name + ": opening s2 settled once") }
     }
-    if opening { debug_assert(ended.length() == 1, name + ": opening s2 settled once") }
     let s1_last = bpwa_last_turn(db, key)
     debug_assert(!owner.active.contains(key) && !box.waiting() && bpwa_turn_count(db, key) == before + 1L && text_column(s1_last, "outcome") == "failed" && text_column(s1_last, "detail").contains(refuse), name + ": s1 reached failed terminal with refusal")
     unwire_failover_profile_hooks(owner, door)
