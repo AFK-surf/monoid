@@ -497,11 +497,13 @@ test "fb293_pr3: local login wait, unrelated loan, remote capacity and targeted 
     }
     debug_assert(newest3 != "", "found batch 3")
     fail_input(owner, "s-borrow-park", newest3)
+    debug_assert(stands_let_be(db, "s-borrow-park").is_ok(), "they had let it be")
     match reassign_session(w, s, engine, db, owner, "s-borrow-park", "{\"thread\":3,\"seq\":2,\"unpin\":true,\"profile\":\"p-borrow\"}") {
       Ok(_) => ()
       Err((_, e)) => debug_assert(false, "borrow SlotClaim ParkedWait must return Ok(()), got: " + e)
     }
     debug_assert(fo_session_profile(db, "s-borrow-park") == "p-borrow" && fb293_pinned(db, "s-borrow-park") == 0 && owner.borrow.slot_asking.contains("s-borrow-park") && owner.failover.explicit_target.contains("s-borrow-park"), "borrow SlotClaim parked cleanly without rollback and kept explicit_target lock")
+    debug_assert(db.first("SELECT let_be FROM turns WHERE id='t3'", []) is Ok(Some(r)) && int_column(r, "let_be") == 0L, "asked for again by the switch, no turn begun yet")
 
     let _ = owner.borrow.slot_asking.remove("s-borrow-park")
     debug_assert(!owner.waiting.contains("s-borrow-park"), "slot wait has no ordinary timer")

@@ -563,9 +563,9 @@ test "handoff_named: what a recovery found of another move of a chat changes not
     let next = owner.failover.handoff_recover_next_mono
     let none : ImmArray[(String, String)] = ImmArray::from_array([])
     let old : ImmArray[(String, String)] = ImmArray::from_array([(LR_KEY, "h-1")])
-    for what in ["completed", "aborted"] {
+    for what in ["completed", "aborted", "went"] {
       scope(w, fn(s : Scope) -> Unit {
-        handle_cross_station_handoff_recovered(w, s, engine, a.db, owner, if what == "completed" { old } else { none }, if what == "aborted" { old } else { none }, 0)
+        handle_cross_station_handoff_recovered(w, s, engine, a.db, owner, if what == "completed" { old } else { none }, if what == "aborted" { old } else { none }, 0, went=if what == "went" { old } else { none })
       })
       debug_assert(moving_here(owner, LR_KEY) && handoff_read_json(path).is_some() && lr_one(a, "SELECT ws AS v FROM sessions WHERE key=?1") == "ws-1", kind + ", " + what + ": on its way still")
       debug_assert(owner.failover.handoff_recover_next_mono == next, kind + ", " + what + ": the next look stands")
@@ -586,17 +586,21 @@ test "handoff_named: a thread that went stays held here while its session cannot
   jno_must_run(db, "INSERT INTO deliveries(thread,n,session) SELECT id,1,'s-1' FROM threads", [])
   debug_assert(handoff_write_json(handoff_out_path(dir, "s-1"), csh_went("s-1", "h-1", "there", "om_1", ["m-1"])), "its record")
   owner.failover.handoff_in_flight.set("s-1", -1L)
-  let settled = fn() -> String {
-    scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_recovered(w, s, engine, db, owner, [("s-1", "h-1")], [], 0) })
+  let its : ImmArray[(String, String)] = ImmArray::from_array([("s-1", "h-1")])
+  let none : ImmArray[(String, String)] = ImmArray::from_array([])
+  let settled = fn(told : Bool) -> String {
+    scope(w, fn(s : Scope) -> Unit { handle_cross_station_handoff_recovered(w, s, engine, db, owner, if told { its } else { none }, none, 0, went=if told { none } else { its }) })
     chr_text(db, "SELECT ws || (SELECT CASE WHEN delivered_at IS NULL THEN ', waits' ELSE ', given' END FROM deliveries) AS v FROM sessions", []) +
     (if moving_here(owner, "s-1") && handoff_read_json(handoff_out_path(dir, "s-1")).is_some() { ", held" } else { "" })
   }
   jno_must_run(db, "CREATE TRIGGER no_way BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'no way'); END", [])
-  let left = settled()
+  let left = settled(false)
   debug_assert(left == "ws-1, waits, held" && owner.failover.handoff_recover_next_mono > 0L, "as it was, and looked at again: " + left)
   jno_must_run(db, "DROP TRIGGER no_way", [])
-  let left = settled()
-  debug_assert(left == "handed:ws-1, given", "let go of here: " + left)
+  let left = settled(false)
+  debug_assert(left == "handed:ws-1, given, held", "let go of here: " + left)
+  let left = settled(true)
+  debug_assert(left == "handed:ws-1, given", "settled once its target is told: " + left)
   engine.close()
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

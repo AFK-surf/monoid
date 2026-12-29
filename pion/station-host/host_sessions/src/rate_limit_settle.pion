@@ -230,7 +230,9 @@ fn resolve_rate_limit_reset_at(db : sql_db::Db, profile : String, model : String
   }
 }
 
+/// Why a chat that is at its limit was not handed on, for its notice (`rate_limit_skip_reason_key`): "" where nobody is to be told why.
 fn handoff_submit_error_to_reason(err : String) -> String {
+  if err == HANDOFF_NOTHING_OWED { return "" }
   if err == "active_jobs" { return "active_jobs" }
   if err == "query_error" || err.starts_with("query_error:") { return "query_error" }
   if err.contains("live room") { return "in_link_room" }

@@ -123,7 +123,7 @@ test "nudge_undeclared clears premature all_done when unposted ordinary text rac
   let db = unposted_test_db(dir)
   let owner = wt_test_owner(dir)
   // Simulate race: all_done already committed in DB, then ordinary text arrived before turn end.
-  let _ = db.exec("UPDATE turns SET declared='all_done', need='回答了进度' WHERE id='t1'")
+  let _ = db.exec("UPDATE turns SET declared='all_done', need='回答了进度', end_seq=1 WHERE id='t1'")
   let run = r2_make_run("p1", "t1", ["p1"])
   owner.active.set("s1", run)
   note_live_said(owner, "s1", live_text_start("s1", "txt-race"))
@@ -137,8 +137,8 @@ test "nudge_undeclared clears premature all_done when unposted ordinary text rac
     let nudged = nudge_undeclared(w, s, engine, db, owner, "s1", run)
     debug_assert(!nudged, "maxNudges=0 falls back directly")
   })
-  let t_row = match db.first("SELECT declared FROM turns WHERE id='t1'", []) { Ok(Some(r)) => r; _ => panic("missing t1") }
-  debug_assert(text_column(t_row, "declared") == "", "premature all_done cleared: " + text_column(t_row, "declared"))
+  let t_row = match db.first("SELECT declared,end_seq FROM turns WHERE id='t1'", []) { Ok(Some(r)) => r; _ => panic("missing t1") }
+  debug_assert(text_column(t_row, "declared") == "" && sql_db::row_val(t_row, "end_seq") is Null, "premature all_done cleared, and that it said it: " + text_column(t_row, "declared"))
   let e_row = match db.first("SELECT text FROM entries WHERE thread=10 AND author_kind='station' ORDER BY n DESC LIMIT 1", []) { Ok(Some(r)) => r; _ => panic("nothing said") }
   debug_assert(text_column(e_row, "text").contains("> 完整进度：4/62 已验收。"), "the station quotes unposted text: " + text_column(e_row, "text"))
 

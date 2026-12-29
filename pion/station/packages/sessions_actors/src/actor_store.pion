@@ -19,6 +19,8 @@ import "sql_db"
 /// other chats' outflowChats answers stands.
 pub struct StoreDb {
   pub schedule_result : Option[(String, String, Int64) -> Result[Unit, sql_db::SqlError]]
+  // What its host notes of a turn, by its id, with the write that begins it and (`true`) the one that ends it.
+  pub turn_marked : Option[(String, Bool) -> Result[Unit, sql_db::SqlError]]
   pub has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]]
   pub all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   pub run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
@@ -37,6 +39,7 @@ pub fn StoreDb::new(
 ) -> StoreDb {
   StoreDb::{
     schedule_result: None,
+    turn_marked: None,
     has_schemas: None,
     all,
     run,
@@ -52,11 +55,16 @@ pub fn StoreDb::new(
 fn store_db_of(
   db : sql_db::Db,
   schedule_result : Option[(sql_db::Db, String, String, Int64) -> Result[Unit, sql_db::SqlError]],
+  turn_marked : Option[(sql_db::Db, String, Bool) -> Result[Unit, sql_db::SqlError]],
   tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError],
 ) -> StoreDb {
   StoreDb::{
     schedule_result: match schedule_result {
       Some(note) => Some(fn(id : String, result : String, at : Int64) -> Result[Unit, sql_db::SqlError] { note(db, id, result, at) })
+      None => None
+    },
+    turn_marked: match turn_marked {
+      Some(mark) => Some(fn(id : String, over : Bool) -> Result[Unit, sql_db::SqlError] { mark(db, id, over) })
       None => None
     },
     has_schemas: Some(fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) }),
@@ -82,13 +90,17 @@ fn store_db_of(
   }
 }
 
-pub fn StoreDb::from_db(db : sql_db::Db, schedule_result~ : Option[(sql_db::Db, String, String, Int64) -> Result[Unit, sql_db::SqlError]] = None) -> StoreDb {
-  store_db_of(db, None, fn(
+pub fn StoreDb::from_db(
+  db : sql_db::Db,
+  schedule_result~ : Option[(sql_db::Db, String, String, Int64) -> Result[Unit, sql_db::SqlError]] = None,
+  turn_marked~ : Option[(sql_db::Db, String, Bool) -> Result[Unit, sql_db::SqlError]] = None,
+) -> StoreDb {
+  store_db_of(db, None, None, fn(
     body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
   ) -> Result[base_codec::Json, sql_db::SqlError] {
     db.tx_err(
       fn(tx_db : sql_db::Db) -> Result[base_codec::Json, sql_db::SqlError] {
-        body(store_db_of(tx_db, schedule_result, fn(
+        body(store_db_of(tx_db, schedule_result, turn_marked, fn(
           _nested : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
         ) -> Result[base_codec::Json, sql_db::SqlError] {
           Err(sql_db::sql_error(1, "nested tx_err not supported"))
@@ -121,6 +133,7 @@ fn turn_ended_in(
     [at, outcome, detail, declared, wait_seconds, id],
     of_turn,
   )?
+  if let Some(mark) = tx.turn_marked { mark(str_val(id), true)? }
   let _ = turns_run(
     tx,
     "UPDATE turns SET declared = 'final', wait_seconds = NULL WHERE id = ? AND declared IN ('block', 'need_help', 'need_human', 'need_decision') AND about_n IS NOT NULL AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)",
@@ -652,6 +665,7 @@ pub fn ActorsGen::local_store_with_db(
         ],
         arg_at(args, 1),
       )?
+      if let Some(mark) = tx.turn_marked { mark(str_val(arg_at(args, 0)), false)? }
       let _ = job_runs::job_runs_inherit(job_runs::RunsDb::new(tx.all, tx.run), str_val(arg_at(args, 1)), str_val(arg_at(args, 0)), str_val(arg_at(args, 2)))?
       // (its session at work from this write on, where asked: a turn that is here and that nothing ran, its process gone by
       // then, is one cut off as the next sees it)

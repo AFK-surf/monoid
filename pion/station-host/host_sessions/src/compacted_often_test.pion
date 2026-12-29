@@ -58,6 +58,7 @@ fn co_says_ask(told : String, times : Int, limit : Int) -> Bool {
 // The turn says the state `args`: what it is answered at once.
 fn co_says(w : World, db : sql_db::Db, owner : TurnOwner, args : Array[(String, base_codec::Json)]) -> String {
   let answer : Channel[host_http::Reply] = Channel::new(1)
+  if let Some(run) = owner.active.get(CO_KEY) { owner.called(run.queue) }
   match chat_state_called(w, host_runtime::CancelToken::new(), WaitPool::new(1, 4), db, owner, CO_KEY, base_codec::json_int(1), base_codec::json_obj(args), host_http::Pending::waiting(answer)) {
     Some(said) => base_codec::json_stringify(said)
     None => panic("answered later")
@@ -463,6 +464,7 @@ test "the last state a turn says counts: an ask lets go of the wait before it, a
   let as_done = fn() -> String { co_says(w, db, owner, [("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("shipped"))]) }
   cac_check(!co_waits(w, db, owner, 900, "build 42").contains("isError") && co_mid_wait(owner), "it waits")
   cac_check(!co_asks(w, db, owner).contains("isError") && !co_mid_wait(owner) && co_leaves(db, owner), "it asks")
+  cac_check(db.first("SELECT 1 FROM turns WHERE id='t1' AND state_seq=4", []) is Ok(Some(_)), "with its second call")
 
   // (the station after this one follows it to its end: told of the wait that this one had, or of none)
   for handed in [true, false] {

@@ -355,7 +355,7 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
   let known : Map[String, Bool] = Map::new()
   for b in q.written {
     if names.contains(b.id) {
-      q.echoes.set(b.seq, true)
+      if !q.was_read(b.seq) { q.echoes.set(b.seq, q.hears()) }
       named = true
       known.set(b.id, true)
       if !q.exact {
@@ -387,7 +387,7 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
   if some {
     q.seq += 1
     rest.push(WrittenInput::{ seq: q.seq, notices_after: 0L, pending: p, text: "", id: "" })
-    q.echoes.set(q.seq, true)
+    q.echoes.set(q.seq, q.hears())
   }
   q.written = rest
   if p.deliveries.length() > 0 { q.said = true }

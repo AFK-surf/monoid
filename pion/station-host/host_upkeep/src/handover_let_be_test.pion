@@ -93,6 +93,18 @@ test "a chat let be as a restart cut it off is not offered there once handed ove
   a.close(); b.close(); a2.close(); b2.close()
 }
 
+// (host_sessions turn_order.pion: a turn's threads are numbered here, and what they moved with has a number of its own there)
+test "what a turn declared and read goes along by its numbers, and nothing of which threads here it posted in" {
+  let a = lb_station_a(false)
+  lb_check(a.run("UPDATE turns SET read_seq=3,state_seq=4,end_seq=4,posted='{\"7\":4}' WHERE id='t0'", []).is_ok(), "its numbers")
+  let (b, _) = lb_hand_over(a, true)
+  match b.first("SELECT read_seq||' '||state_seq||' '||end_seq||' '||COALESCE(posted,'none') AS v FROM turns WHERE id='t0'", []) {
+    Ok(Some(r)) => lb_check(sql_db::row_val(r, "v") is Str("3 4 4 none"), "there: " + base_codec::json_stringify(sql_db::row_val(r, "v")))
+    _ => panic("its turn there")
+  }
+  a.close(); b.close()
+}
+
 test "handed to a station from before, a chat let be goes without it: offered there again" {
   let a = lb_station_a(true)
   let (b, went) = lb_hand_over(a, false)

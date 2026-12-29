@@ -231,7 +231,8 @@ struct ConnectPostCommitted {
 }
 
 fn is_missing_turn_seq_col_err(e : sql_db::SqlError) -> Bool {
-  e.message.contains("no such column: state_seq") || e.message.contains("no such column: progress_seq")
+  for column in ["state_seq", "progress_seq", "end_seq", "read_seq", "posted"] { if e.message.contains("no such column: " + column) { return true } }
+  false
 }
 
 fn with_turn_seq_tx[T](wdb : sql_db::Db, f : (sql_db::Db) -> Result[T, sql_db::SqlError]) -> Result[T, sql_db::SqlError] {
@@ -306,6 +307,7 @@ fn connect_post_record_turn_state_in_tx(
   created_new : Bool,
   require_pending_card : Bool = false,
 ) -> Result[ConnectPostCommitted, sql_db::SqlError] {
+  posted_in_tx(t, job.turn_id, default_tid, job.asked)?
   let out = connect_post_record_state_in_tx(t, job, parsed_args, default_tid, default_n, default_ts, target_label, created_new, require_pending_card=require_pending_card)?
   // (conversations.ts: what its `title` named, after what was posted and recorded)
   let offered = if default_tid > 0L { card_post_said(job.card_raw, default_ts) } else { "" }
@@ -409,8 +411,10 @@ fn connect_post_record_state_in_tx(
         about_ts = base_codec::json_null()
       }
     }
-    match t.first_outflow_session(
-      "UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8,state_seq=COALESCE(state_seq,0)+1,progress_seq=COALESCE(progress_seq,0)+1 WHERE id=?9 AND ended_at IS NULL RETURNING state_seq,progress_seq",
+    match says_state_in_tx(
+      t,
+      job.session,
+      job.turn_id,
       [
         base_codec::json_str(job.state),
         base_codec::json_str(job.why),
@@ -420,16 +424,15 @@ fn connect_post_record_state_in_tx(
         about_th,
         about_n,
         about_ts,
-        base_codec::json_str(job.turn_id),
       ],
-      job.session,
+      job.asked,
     )? {
-      Some(sr) => {
-        decl_seq = match sql_db::row_val(sr, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L }
-        progress_seq = match sql_db::row_val(sr, "progress_seq") { Num(d, _) => d.to_int64(); _ => 0L }
-        state_recorded = true
+      Stands(at, progress) => { decl_seq = at; progress_seq = progress; state_recorded = true }
+      Over => return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but the turn ended before its state was recorded.", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid: default_tid })
+      other => {
+        let pseq = bump_turn_progress_seq_in_tx(t, job.turn_id)?
+        return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but state was not recorded: " + other.why_not(), decl_seq: 0L, progress_seq: pseq, state_recorded: false, tid: default_tid })
       }
-      None => return Ok(ConnectPostCommitted::{ n: 0L, text: "Posted to " + target_label + ", but the turn ended before its state was recorded.", decl_seq: 0L, progress_seq: 0L, state_recorded: false, tid: default_tid })
     }
   } else if job.turn_id != "" {
     // Plain progress posts bump `progress_seq` ONLY (never `state_seq`), preserving active waiting timers.

@@ -18,6 +18,7 @@ fn dreg_arm_wait(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
     ("for", base_codec::json_str("dreg-fixture")),
     ("seconds", base_codec::json_int(secs)),
   ])
+  owner.called(owner.active[key].queue)
   let result = post_state_at(db, owner, key, args, false, at, now_mono_ms=at)
   debug_assert(!(prop(result, "isError") is Bool(true)), base_codec::json_stringify(result))
   let row = dreg_turn_row(db, key, turn)
