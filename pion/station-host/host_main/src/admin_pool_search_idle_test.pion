@@ -35,6 +35,7 @@ test "AdminPool closes idle SearchReadConn during continuous non-search tasks wi
     "seed db",
   )
   db.close()
+  let base_conns = sqlite_ffi::table_use().0
 
   let stop = host_runtime::CancelToken::new()
   let handover = AtomicInt::new(0)
@@ -56,12 +57,23 @@ test "AdminPool closes idle SearchReadConn during continuous non-search tasks wi
     let pool = AdminPool::new(1, 8)
     let clock = Mutex::new(1000L)
     let set_clock = fn(t : Int64) -> Unit { let _ = clock.lock(); clock.set(t); clock.unlock() }
-    let read_clock = fn() -> Int64 { let v = clock.lock(); clock.unlock(); v }
-    let base_conns = sqlite_ffi::table_use().0
+    let looks = AtomicInt::new(0)
+    let read_clock = fn() -> Int64 { let _ = looks.fetch_add(1); let v = clock.lock(); clock.unlock(); v }
     let non_search = fn() -> Unit {
       let ch : Channel[host_http::Reply] = Channel::new(1)
       debug_assert(pool.submit(AdminTask::AccountsState(host_http::Pending::waiting(ch))), "submit AccountsState")
       debug_assert(ch.recv_timeout(2000L) is Ok(Some(_)), "AccountsState reply")
+    }
+    // Whether the worker keeps a connection open: after a task that is no search it looks at its clock for that alone
+    // (`SearchReadConn::close_if_idle`), which is over once its next task began. The count of the process's connections does not
+    // tell: the actors beside it open and close their own at any time.
+    let keeps_conn = fn() -> Bool {
+      non_search()
+      non_search()
+      let was = looks.load()
+      non_search()
+      non_search()
+      looks.load() != was
     }
     let run_search = fn() -> Unit {
       let ch : Channel[host_http::Reply] = Channel::new(1)
@@ -106,35 +118,30 @@ test "AdminPool closes idle SearchReadConn during continuous non-search tasks wi
       run_search()
       // Second search opens the clean resident connection (1000ms) and keeps it warm.
       run_search()
-      non_search()
-      let got_open = sqlite_ffi::table_use().0
-      debug_assert(got_open == base_conns + 1L, "AdminPool search keeps conn warm: base=" + base_conns.to_string() + " got=" + got_open.to_string())
+      debug_assert(keeps_conn(), "AdminPool search keeps conn warm")
 
       // Inside hot window (29999ms idle): non-search tasks keep conn open; next search stays warm.
       set_clock(30999L)
-      non_search()
-      non_search()
-      debug_assert(sqlite_ffi::table_use().0 == base_conns + 1L, "AdminPool conn stays open inside 30s hot window")
+      debug_assert(keeps_conn(), "AdminPool conn stays open inside 30s hot window")
       run_search()
-      non_search()
-      debug_assert(sqlite_ffi::table_use().0 == base_conns + 1L, "second admin search keeps conn warm")
+      debug_assert(keeps_conn(), "second admin search keeps conn warm")
 
       // Past 30s idle (60999ms): non-search task closes SearchReadConn while recv_timeout is 600s.
       set_clock(60999L)
-      non_search()
-      non_search()
-      debug_assert(sqlite_ffi::table_use().0 == base_conns, "non-search admin task closed idle SearchReadConn")
+      debug_assert(!keeps_conn(), "non-search admin task closed idle SearchReadConn")
 
       // Subsequent search cleanly reopens.
       run_search()
-      non_search()
-      debug_assert(sqlite_ffi::table_use().0 == base_conns + 1L, "admin search reopens after idle close")
+      debug_assert(keeps_conn(), "admin search reopens after idle close")
 
       pool.stop()
     })
-    debug_assert(sqlite_ffi::table_use().0 == base_conns, "AdminPool worker exit closes SearchReadConn")
   })
   sessions.release(w)
+  // (the actors are over too, and those they kept for a next task are let go of here)
+  sql_db::drop_brief()
+  let left_open = sqlite_ffi::table_use().0
+  debug_assert(left_open == base_conns, "AdminPool worker exit closes SearchReadConn: " + left_open.to_string() + " open, " + base_conns.to_string() + " before")
   let _ = wt_live_remove_tree(dir)
   match ran {
     Ok(_) => ()
