@@ -615,12 +615,15 @@ pub fn usage_csv_result(
       let p_item = ucsv_get_item(people_map, people_order, rr.person_key, rr.person_name)
       ucsv_add(p_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 
-      let c_item = if rr.chat_key == USAGE_DELETED_CHATS {
-        ucsv_get_item(chats_map, chats_order, rr.chat_key, env.deleted_chat_name, deleted=true)
-      } else if rr.chat_key == USAGE_CMFT_MANAGED {
-        ucsv_get_item(chats_map, chats_order, rr.chat_key, env.cmft_managed_name)
-      } else {
-        ucsv_get_item(chats_map, chats_order, rr.chat_key, views::chat_title_or_new(cj_string(rr.known, "title"), lang))
+      let c_item = match chats_map.get(rr.chat_key) {
+        Some(ci) => ci
+        None => if rr.chat_key == USAGE_DELETED_CHATS {
+          ucsv_get_item(chats_map, chats_order, rr.chat_key, env.deleted_chat_name, deleted=true)
+        } else if rr.chat_key == USAGE_CMFT_MANAGED {
+          ucsv_get_item(chats_map, chats_order, rr.chat_key, env.cmft_managed_name)
+        } else {
+          ucsv_get_item(chats_map, chats_order, rr.chat_key, views::chat_title_or_new(cj_string(rr.known, "title"), lang))
+        }
       }
       ucsv_add(c_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 

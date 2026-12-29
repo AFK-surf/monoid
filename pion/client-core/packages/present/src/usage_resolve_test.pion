@@ -58,17 +58,43 @@ fn ur_t_pick(
   UsagePick::{ split, only, day, all: false, prices: false, auto_to_owner }
 }
 
-fn ur_t_item_by_key(view : base_codec::Json, list_key : String, item_key : String) -> Option[base_codec::Json] {
+fn ur_t_list_items(view : base_codec::Json, list_key : String) -> Array[base_codec::Json] {
   for list in cj_arr(view, "lists") {
     if cj_string(list, "key").unwrap_or("") == list_key {
-      for it in cj_arr(list, "items") {
-        if cj_string(it, "key").unwrap_or("") == item_key {
-          return Some(it)
-        }
-      }
+      return cj_arr(list, "items")
+    }
+  }
+  []
+}
+
+fn ur_t_item_by_key(view : base_codec::Json, list_key : String, item_key : String) -> Option[base_codec::Json] {
+  for it in ur_t_list_items(view, list_key) {
+    if cj_string(it, "key").unwrap_or("") == item_key {
+      return Some(it)
     }
   }
   None
+}
+
+fn ur_t_split_lines(s : String, sep : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut start = 0
+  let slen = s.length()
+  let klen = sep.length()
+  let mut i = 0
+  while i + klen <= slen {
+    if s.slice(i, i + klen) == sep {
+      out.push(s.slice(start, i))
+      start = i + klen
+      i = start
+    } else {
+      i += 1
+    }
+  }
+  if start < slen {
+    out.push(s.slice(start, slen))
+  }
+  out
 }
 
 test "usage_window clamps days [1,30] and validates only and day filters" {
@@ -112,22 +138,58 @@ test "cross-station heard merge keeps highest score and fills email/picture in u
     ])),
     ("threads", base_codec::json_obj([("2", ur_t_parse("{\"title\":\"T2\"}"))])),
   ])
-  // Higher score wins over bare id-only entry.
+  let s3_tie_doc = base_codec::json_obj([
+    ("from", base_codec::json_int64(now - 60L * 86400000L)),
+    ("since", base_codec::json_int64(now - 60L * 86400000L)),
+    ("rows", base_codec::json_arr([])),
+    ("people", base_codec::json_obj([
+      ("u-1", ur_t_parse("{\"id\":\"u-1\",\"name\":\"Later\",\"email\":\"later@example.com\",\"picture\":\"https://p/later\"}")),
+    ])),
+  ])
+  let s4_low_doc = base_codec::json_obj([
+    ("from", base_codec::json_int64(now - 60L * 86400000L)),
+    ("since", base_codec::json_int64(now - 60L * 86400000L)),
+    ("rows", base_codec::json_arr([])),
+    ("people", base_codec::json_obj([
+      ("u-1", ur_t_parse("{\"id\":\"u-1\",\"name\":\"Lower\",\"email\":\"lower@example.com\"}")),
+    ])),
+  ])
+  // Higher score wins over bare id-only entry; equal or lower scores keep the first winner.
   ur_t_must(usage_person_score(ur_t_parse("{\"id\":\"u-1\",\"name\":\"u-1\"}")) == 0, "id-only score 0")
+  ur_t_must(usage_person_score(ur_t_parse("{\"id\":\"u-1\",\"name\":\"Lower\",\"email\":\"lower@example.com\"}")) == 6, "email+name score 6")
   ur_t_must(usage_person_score(ur_t_parse("{\"id\":\"u-1\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"picture\":\"https://p/lin\"}")) == 7, "full score 7")
 
-  let sources = [ur_t_src("ws/a", "A", s1_doc), ur_t_src("ws/b", "B", s2_doc)]
+  let sources = [ur_t_src("ws/a", "A", s1_doc), ur_t_src("ws/b", "B", s2_doc), ur_t_src("ws/c", "C", s3_tie_doc), ur_t_src("ws/d", "D", s4_low_doc)]
   let env = UsageResolveEnv::of(sources, me, [], [], "en")
   let merged = env.person_of(uv_json_obj_to_map(cj_at(s1_doc, "people")), Some("u-1")).unwrap_or(base_codec::Json::Null)
   ur_t_must(cj_string(merged, "name") == Some("Local Nick"), "here non-email field preserved")
-  ur_t_must(cj_string(merged, "email") == Some("lin@example.com"), "email filled from heard")
-  ur_t_must(cj_string(merged, "picture") == Some("https://p/lin"), "picture filled from heard")
+  ur_t_must(cj_string(merged, "email") == Some("lin@example.com"), "first highest-score email kept over equal/lower candidates")
+  ur_t_must(cj_string(merged, "picture") == Some("https://p/lin"), "first highest-score picture kept over equal/lower candidates")
 
   let view = uv_said(usage_view(sources, 7, now, offset, me, [], lang="en"))
-  let lin_v = ur_t_item_by_key(view, "people", "lin@example.com")
-  ur_t_must(lin_v.is_some(), "usage_view merged u-1 into lin@example.com across stations")
+  let people_items = ur_t_list_items(view, "people")
+  ur_t_must(people_items.length() == 1, "usage_view people list must have exactly 1 merged item")
+  let lin_v = people_items[0]
+  ur_t_must(cj_string(lin_v, "key") == Some("lin@example.com"), "merged key is lin@example.com")
+  ur_t_must(cj_string(lin_v, "title") == Some("Local Nick"), "merged title preserves Local Nick")
+  ur_t_must(cj_string(lin_v, "costText") == Some("$5.00"), "merged costText combines A ($2) and B ($3) = $5.00")
+  ur_t_must(ur_t_item_by_key(view, "people", "u-1").is_none(), "usage_view must not emit standalone u-1")
+
   let csv = cj_string(usage_csv(sources, "ws", 7, now, offset, me, [], lang="en"), "csv").unwrap_or("")
-  ur_t_must(csv.contains("people,lin@example.com,"), "usage_csv merged u-1 into lin@example.com across stations: " + csv)
+  let people_rows : Array[String] = []
+  for line in ur_t_split_lines(csv, "\r\n") {
+    if line.starts_with("people,") {
+      people_rows.push(line)
+    }
+  }
+  ur_t_must(people_rows.length() == 1, "usage_csv people section must have exactly 1 row, got:\n" + csv)
+  let cols = ur_t_split_lines(people_rows[0], ",")
+  ur_t_must(cols.length() >= 12, "usage_csv people row has >= 12 columns: " + people_rows[0])
+  ur_t_must(cols[1] == "lin@example.com", "csv key is lin@example.com: " + people_rows[0])
+  ur_t_must(cols[4] == "2", "csv calls is 2: " + people_rows[0])
+  ur_t_must(cols[10] == "240", "csv total_tokens is 240: " + people_rows[0])
+  ur_t_must(cols[11] == "5.000000", "csv total_est_usd is 5.000000: " + people_rows[0])
+  ur_t_must(!csv.contains("people,u-1,"), "usage_csv must not emit standalone u-1 row:\n" + csv)
 }
 
 test "None and Some(\"\") person references stay distinct in UsageStationResolver cache" {
@@ -229,6 +291,7 @@ test "usage_view rollup and detail paths match after shared resolver extraction"
       ur_t_row(today, Some("lin@example.com"), Some(1), "s-1", "p1", "gpt-6", 2.5, calls=2),
       ur_t_row(today, Some(USAGE_AUTOMATED), Some(2), "s-auto", "p1", "gpt-6", 1.5, calls=1),
       ur_t_row(today, Some("ghost"), None, "cmft:99", "p1", "gpt-6", 0.5, calls=1),
+      ur_t_row(today, Some("ghost"), None, "channel:cmft:99", "p1", "gpt-6", 0.75, calls=1),
     ])),
     ("people", base_codec::json_obj([
       ("lin@example.com", ur_t_parse("{\"id\":\"lin@example.com\",\"name\":\"Lin\",\"email\":\"lin@example.com\"}")),
@@ -245,9 +308,44 @@ test "usage_view rollup and detail paths match after shared resolver extraction"
     None => panic("expected rollup")
   }
   for auto_to_owner in [false, true] {
-    let pick = ur_t_pick(auto_to_owner=auto_to_owner)
+    let pick = ur_t_pick(split=Some("chats"), auto_to_owner=auto_to_owner)
     let v_det = uv_said(usage_view([ur_t_src("ws/a", "A", doc)], 7, now, offset, me, members, pick=pick, lang="en"))
     let v_rol = uv_said(usage_view([ur_t_src("ws/a", "A", rollup)], 7, now, offset, me, members, pick=pick, lang="en"))
+    match ur_t_item_by_key(v_det, "chats", USAGE_DELETED_CHATS) {
+      Some(it) => ur_t_must(cj_string(it, "costText") == Some("$0.50"), "deleted/all costText must be $0.50")
+      None => panic("expected deleted/all bucket in chats list")
+    }
+    match ur_t_item_by_key(v_det, "chats", USAGE_CMFT_MANAGED) {
+      Some(it) => ur_t_must(cj_string(it, "costText") == Some("$0.75"), "cmft/managed costText must be $0.75")
+      None => panic("expected cmft/managed bucket in chats list")
+    }
     ur_t_must(protocol::json_equal(v_det, v_rol), "rollup vs detail mismatch for auto_to_owner=" + auto_to_owner.to_string())
   }
+}
+
+test "resolve_row short-circuits on only models before caches while honoring track_owner" {
+  let now = 1790928000000L
+  let today = usage_local_day(now, 480)
+  let row = ur_t_row(today, Some(USAGE_AUTOMATED), Some(1), "s-auto", "p1", "gpt-6", 1.0)
+  let doc = base_codec::json_obj([
+    ("rows", base_codec::json_arr([row])),
+    ("people", base_codec::json_obj([
+      ("owner-1", ur_t_parse("{\"id\":\"owner-1\",\"name\":\"Owner\",\"email\":\"owner@example.com\"}")),
+    ])),
+    ("owners", base_codec::json_obj([("s-auto", base_codec::json_str("owner-1"))])),
+    ("threads", base_codec::json_obj([("1", ur_t_parse("{\"title\":\"Auto\"}"))])),
+    ("profiles", base_codec::json_obj([("p1", ur_t_parse("{\"name\":\"Acct\"}"))])),
+  ])
+  let env = UsageResolveEnv::of([ur_t_src("ws/a", "A", doc)], ur_t_parse("{\"id\":\"v\"}"), [], [], "en")
+  let res_track = UsageStationResolver::from_doc(env, "ws/a", doc)
+  let hit_track = res_track.resolve_row(row, Some(("models", "other-model")), false, true)
+  ur_t_must(hit_track.is_none(), "mismatched model filter returns None")
+  ur_t_must(res_track.has_auto_owner, "track_owner=true records owner even when models filter skips row")
+  ur_t_must(res_track.people_cache.length() == 0 && res_track.thread_cache.length() == 0 && res_track.profile_cache.length() == 0, "short-circuit skips person/thread/profile caches (track_owner=true)")
+
+  let res_notrack = UsageStationResolver::from_doc(env, "ws/a", doc)
+  let hit_notrack = res_notrack.resolve_row(row, Some(("models", "other-model")), false, false)
+  ur_t_must(hit_notrack.is_none(), "mismatched model filter returns None (track_owner=false)")
+  ur_t_must(!res_notrack.has_auto_owner, "track_owner=false leaves has_auto_owner false")
+  ur_t_must(res_notrack.people_cache.length() == 0 && res_notrack.thread_cache.length() == 0 && res_notrack.profile_cache.length() == 0, "short-circuit skips person/thread/profile caches (track_owner=false)")
 }
