@@ -1,5 +1,6 @@
 // What an agent of another chat posted into a person's Feishu chat is given to that chat's own agent as the person writes
-// there, ahead of their words, and once (hub.ts `acceptInTurn`). Until then it is kept there, and wakes nobody.
+// there, ahead of their words, and once (hub.ts `acceptInTurn`), wherever the chat is by then. Until then it is kept there,
+// and wakes nobody.
 
 import "base_codec"
 import "host_connects"
@@ -75,9 +76,9 @@ fn fng_given(db : sql_db::Db, said : Array[String]) -> String {
   out.join(" | ")
 }
 
-test "an agent is given what another chat's agent posted in its Feishu chat, once the person writes there" (w : World) {
-  host_shim::set_world(w)
-  let dir = rc_test_dir("fng-note")
+/// A station with a Feishu and a Slack connect, and the chat of `chat:sender`.
+fn fng_station(tag : String) -> (String, sql_db::Db) {
+  let dir = rc_test_dir(tag)
   let db = hhp_init_station(dir)
   let hub = base_codec::json_obj([("id", base_codec::json_str("hc-feishu-1")), ("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str("ws-1"))])
   efc_check(remote_connect_learn(dir, "fs-hub", station_mesh::HUB_PEER, hub, wire_id="hc-feishu-1").is_ok(), "the connect")
@@ -91,6 +92,12 @@ test "an agent is given what another chat's agent posted in its Feishu chat, onc
     ).is_ok(),
     "the sender's chat",
   )
+  (dir, db)
+}
+
+test "an agent is given what another chat's agent posted in its Feishu chat, once the person writes there" (w : World) {
+  host_shim::set_world(w)
+  let (dir, db) = fng_station("fng-note")
   let said = ["the first note", "the second note", "the third note", "the first answer", "the second answer", "only kept", "the third answer"]
   // To a person who never wrote: their chat has no agent yet, and their answer begins it.
   fng_note(db, dir, "om_root", "the first note", 2000L)
@@ -109,9 +116,10 @@ test "an agent is given what another chat's agent posted in its Feishu chat, onc
   fng_note(db, dir, "om_note_3", "the third note", 2500L)
   efc_check(!fng_says(db, dir, "om_a3", "only kept", 2600L, addressed=false), "not given")
   efc_check(fpr_count(db, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE delivered_at IS NULL") == 0, "the third note waits for no agent")
-  efc_check(fng_says(db, dir, "om_a4", "the third answer", 2700L), "the third answer")
+  // (the same words once more, now to the bot: its agent gets them for the first time)
+  efc_check(fng_says(db, dir, "om_a3", "only kept", 2650L), "given now")
   let third = fng_given(db, said)
-  efc_check(third == "fs-hub:oc_dm:om_root: the third note | fs-hub:oc_dm:om_root: the third answer", "the third note, then the answer: " + third)
+  efc_check(third == "fs-hub:oc_dm:om_root: the third note | fs-hub:oc_dm:om_root: only kept", "the third note, then the words: " + third)
   // What it wrote to another chat, a letter that another agent there was given, and what lies in another chat under the
   // same number, are not for it.
   let chat = match db.first("SELECT id FROM threads WHERE thread_ts='om_root'", []) { Ok(Some(r)) => da_ok(row_id(r, "id"), "id"); _ => panic("the person's chat") }
@@ -119,7 +127,7 @@ test "an agent is given what another chat's agent posted in its Feishu chat, onc
   let _ = da_ok(append_letter(db, there, "fs-hub:oc_dm:om_root", "its own letter", "out", "Weekly report", 2800L), "sent")
   let _ = da_ok(append_letter(db, there, "chat:sender", "for another agent", "in", "Weekly report", 2810L, to=["chat:sender"]), "given to another")
   let last = fn(thread : Int64) -> Int { fpr_count(db, "SELECT COALESCE(MAX(n),0) AS n FROM letters WHERE thread=" + thread.to_string()) }
-  while last(1L) < last(chat) { let _ = da_ok(append_letter(db, base_codec::json_int(1), "chat:other", "in another chat", "in", "Weekly report", 2820L), "kept there") }
+  while last(1L) < last(chat) { let _ = da_ok(append_letter(db, base_codec::json_int(1), "chat:other", "in another chat", "in", "Weekly report", 2820L, aside=true), "kept there") }
   let _ = fng_given(db, said)
   efc_check(fng_says(db, dir, "om_a5", "the fourth answer", 2900L), "the fourth answer")
   let fourth = fng_given(db, ["its own letter", "for another agent", "in another chat", "the fourth answer"])
@@ -129,12 +137,87 @@ test "an agent is given what another chat's agent posted in its Feishu chat, onc
   efc_check(fng_says(db, dir, "om_a6", "the fifth answer", 4000L), "the fifth answer")
   let many = fng_given(db, ["note number 10", "note number 11", "note number 30", "the fifth answer"])
   efc_check(many == "fs-hub:oc_dm:om_root: note number 11 | fs-hub:oc_dm:om_root: note number 30 | fs-hub:oc_dm:om_root: the fifth answer", "the newest 20: " + many)
+  // Other letters that came since count among those 20; what its agent wrote does not, but no more than 200 are looked at.
+  let mut at = 4010L
+  for since in [("in", 19, true), ("in", 20, false), ("out", 199, true), ("out", 200, false)] {
+    let (way, count, gives) = since
+    let name = way + " " + count.to_string()
+    fng_note(db, dir, "om_note_" + name, "an older note", at)
+    for _i in 0..<count { let _ = da_ok(append_letter(db, there, "chat:other", "a letter", way, "Weekly report", at + 1L), name) }
+    efc_check(fng_says(db, dir, "om_b_" + name, "an answer", at + 2L), name)
+    let got = fng_given(db, ["an older note", "an answer"])
+    efc_check(got == (if gives { "fs-hub:oc_dm:om_root: an older note | " } else { "" }) + "fs-hub:oc_dm:om_root: an answer", name + " letters later: " + got)
+    at += 10L
+  }
+  // Words that the platform sends again, given already or waiting, answer nothing that was posted since.
+  fng_note(db, dir, "om_note_7", "a later note", 4100L)
+  let _ = fng_says(db, dir, "om_a6", "the fifth answer", 4200L)
+  efc_check(fng_given(db, ["a later note", "the fifth answer"]) == "", "nothing for words it was given")
+  efc_check(fng_says(db, dir, "om_a7", "the sixth answer", 4300L), "the sixth answer")
+  let sixth = fng_given(db, ["a later note", "the sixth answer"])
+  efc_check(sixth == "fs-hub:oc_dm:om_root: a later note | fs-hub:oc_dm:om_root: the sixth answer", "the note with the answer: " + sixth)
+  efc_check(fng_says(db, dir, "om_a8", "the seventh answer", 4400L), "the seventh answer")
+  fng_note(db, dir, "om_note_8", "the last note", 4500L)
+  let _ = fng_says(db, dir, "om_a8", "the seventh answer", 4600L)
+  let seventh = fng_given(db, ["the last note", "the seventh answer"])
+  efc_check(seventh == "fs-hub:oc_dm:om_root: the seventh answer", "the waiting words alone: " + seventh)
+  efc_check(fng_says(db, dir, "om_a9", "the eighth answer", 4700L), "the eighth answer")
+  let eighth = fng_given(db, ["the last note", "the eighth answer"])
+  efc_check(eighth == "fs-hub:oc_dm:om_root: the last note | fs-hub:oc_dm:om_root: the eighth answer", "the last note with its answer: " + eighth)
   // A letter that lies in a thread of another platform is no such note.
   efc_check(fng_says(db, dir, "50.1", "the first word", 5000L, slack=true), "the first word")
   let elsewhere = match db.first("SELECT id FROM threads WHERE thread_ts='50.1'", []) { Ok(Some(r)) => da_ok(row_id(r, "id"), "id"); _ => panic("the Slack thread") }
-  let _ = da_ok(append_letter(db, sql_db::int64_to_json(elsewhere), "chat:sender", "a letter there", "in", "Weekly report", 5100L), "kept")
+  let _ = da_ok(append_letter(db, sql_db::int64_to_json(elsewhere), "chat:sender", "a letter there", "in", "Weekly report", 5100L, aside=true), "kept")
   efc_check(fng_says(db, dir, "50.2", "the second word", 5200L, slack=true), "the second word")
   let words = fng_given(db, ["the first word", "a letter there", "the second word"])
   efc_check(words == "sl-hub:C1:50.1: the first word | sl-hub:C1:50.1: the second word", "no note there: " + words)
   db.close()
+}
+
+/// The person's chat goes from station `from` to `to`, as a move between them takes it.
+fn fng_moves(from : sql_db::Db, to : sql_db::Db) -> Unit {
+  let key = "fs-hub:oc_dm:om_root"
+  let thread = match from.first("SELECT id FROM threads WHERE thread_ts='om_root'", []) { Ok(Some(r)) => sql_db::row_val(r, "id"); _ => panic("the person's chat") }
+  let mut came = station_store::HandoverImportState::new("st-from", "/from", "/to", "coming:ws-1", here_station=Some("st-to"))
+  came.connects.set("fs-hub", "fs-hub")
+  for page in [("sessions", base_codec::json_str(key)), ("threads", thread), ("thread_sessions", thread), ("entries", thread), ("letters", thread), ("deliveries", base_codec::json_str(key))] {
+    let (table, of) = page
+    let rows = da_ok(station_store::chat_page(from, table, of, keys=[key]), table)
+    came = da_ok(station_store::import_rows_tx(to, came, table, rows), table).1
+  }
+  efc_check(from.exec("UPDATE sessions SET ws='handed:ws-1' WHERE key='" + key + "'").is_ok(), "it left")
+  efc_check(to.exec("UPDATE sessions SET ws='ws-1' WHERE key='" + key + "'").is_ok(), "it is there")
+}
+
+test "a note goes along with its chat to another station and back, and is given once, where the person writes" (w : World) {
+  host_shim::set_world(w)
+  let (dir_a, a) = fng_station("fng-here")
+  let (dir_b, b) = fng_station("fng-there")
+  let said = ["the first note", "the second note", "the third note", "the first answer", "the second answer", "the third answer", "the fourth answer"]
+  let given = fn(db : sql_db::Db) -> String { fng_given(db, said).replace("fs-hub:oc_dm:om_root: ", "") }
+  fng_note(a, dir_a, "om_root", "the first note", 2000L)
+  efc_check(fng_says(a, dir_a, "om_a1", "the first answer", 2100L), "the first answer")
+  efc_check(given(a) == "the first note | the first answer", "given here")
+  // (as many words as notes: what is taken along of a message is never taken for the note of its number)
+  efc_check(fng_says(a, dir_a, "om_a1b", "one thing more", 2110L), "one thing more")
+  let _ = given(a)
+  fng_note(a, dir_a, "om_note_2", "the second note", 2200L)
+  fng_moves(a, b)
+  efc_check(given(b) == "", "it wakes nobody there")
+  efc_check(fng_says(b, dir_b, "om_a2", "the second answer", 2300L), "the second answer")
+  let there = given(b)
+  efc_check(there == "the second note | the second answer", "there, what waited alone: " + there)
+  // (this one waits on as the chat comes back here, where the person writes nothing, and goes there once more)
+  fng_note(b, dir_b, "om_note_3", "the third note", 2400L)
+  fng_moves(b, a)
+  fng_moves(a, b)
+  efc_check(fng_says(b, dir_b, "om_a3", "the third answer", 2500L), "the third answer")
+  let once_more = given(b)
+  efc_check(once_more == "the third note | the third answer", "there once more, what waited alone: " + once_more)
+  fng_moves(b, a)
+  efc_check(fng_says(a, dir_a, "om_a4", "the fourth answer", 2600L), "the fourth answer")
+  let back = given(a)
+  efc_check(back == "the fourth answer", "back here, no note is left: " + back)
+  a.close()
+  b.close()
 }

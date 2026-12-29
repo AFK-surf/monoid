@@ -1381,6 +1381,18 @@ fn import_session_row(
   Ok(1)
 }
 
+/// Letter `n` of `thread` was given where its chat was meanwhile: it is put aside no more here either (`LETTER_ASIDE`). What
+/// was here is kept for a hand-over called off: another chat may live in that thread.
+pub fn letter_given_there(db : sql_db::Db, next : HandoverImportState, thread : Int64, n : Int64) -> Result[Unit, sql_db::SqlError] {
+  match db.first("SELECT * FROM letters WHERE thread = ?1 AND n = ?2 AND " + LETTER_ASIDE_SQL, [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)])? {
+    Some(was) => {
+      record_before_row_keys(next, "letters", ["thread", "n"], was)
+      letter_given_in_tx(db, thread, n)
+    }
+    None => Ok(())
+  }
+}
+
 fn import_entry_or_letter_row(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -1422,6 +1434,7 @@ fn import_entry_or_letter_row(
     None => ()
   }
   if cur_linear && same_matches {
+    if !is_entries && !letter_aside(r) { letter_given_there(db, next, tm.local_id, was)? }
     return Ok(0)
   }
   let onward = cur_linear && !has_same && was == last + 1.to_int64()
@@ -1508,6 +1521,7 @@ fn import_entry_or_letter_row(
           set_pair_i64(tm.ns, was, existing_n)
         } else {
           set_pair_i64(tm.ls, was, existing_n)
+          if !letter_aside(r) { letter_given_there(db, next, tm.local_id, existing_n)? }
         }
         next.threads[tidx] = HandoverThreadMap::{
           remote_id: tm.remote_id,
@@ -2234,6 +2248,9 @@ pub fn drop_import_in_tx(
     let (tbl, old_row) = state.before_rows[i]
     if tbl == "threads" {
       let _ = restore_thread_if_untouched(db, state, old_row)?
+    } else if tbl == "letters" {
+      // (in its place: a letter put in anew would be a newer one, its rowid says)
+      let _ = update_row_tolerant(db, tbl, ["thread", "n"], old_row)?
     } else {
       let _ = replace_row_tolerant(db, tbl, old_row)?
     }

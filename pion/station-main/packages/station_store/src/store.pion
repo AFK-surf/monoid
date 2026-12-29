@@ -405,6 +405,28 @@ pub fn deliver_letter_in_tx(t : sql_db::Db, thread : Int64, n : Int64, session :
   Ok(added)
 }
 
+/// Said on a letter (`letters.letter`) that was given to nobody: it is put aside till its chat's person writes there, whose
+/// agent gets it then (host_sessions `give_notes_in_tx`). Nothing else says so, a missing `letter_deliveries` row the least: a
+/// chat that goes to another station takes along what waits, not what it was given. A station from before keeps the mark as it
+/// is and gives nobody the letter.
+pub let LETTER_ASIDE : String = "aside"
+
+/// Whether a letter (its `letter`) is put aside: in SQL, and of a row in hand.
+pub let LETTER_ASIDE_SQL : String = "CASE WHEN json_valid(letter) THEN json_extract(letter, '$." + LETTER_ASIDE + "') END IS NOT NULL"
+
+pub fn letter_aside(row : Map[String, base_codec::Json]) -> Bool {
+  match sql_db::row_val(row, "letter") {
+    Str(s) => match base_codec::json_parse(s) { Ok(j) => base_codec::json_get(j, LETTER_ASIDE).is_some(), Err(_) => false }
+    _ => false
+  }
+}
+
+/// Letter `n` of `thread` was given: it is put aside no more.
+pub fn letter_given_in_tx(t : sql_db::Db, thread : Int64, n : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run("UPDATE letters SET letter = json_remove(letter, '$." + LETTER_ASIDE + "') WHERE thread = ?1 AND n = ?2 AND " + LETTER_ASIDE_SQL, [sql_db::int64_to_json(thread), sql_db::int64_to_json(n)])?
+  Ok(())
+}
+
 fn mark_active_in_tx(t : sql_db::Db, session : String, now : Int64) -> Result[Unit, sql_db::SqlError] {
   let _ = t.run("UPDATE sessions SET last_active_at = MAX(last_active_at, ?1) WHERE key = ?2", [sql_db::int64_to_json(now), base_codec::json_str(session)])?
   Ok(())
