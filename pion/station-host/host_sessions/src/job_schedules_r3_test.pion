@@ -230,7 +230,7 @@ test "r3 p2-2: settle checks job_id, waking marks only first NULL->0, and OnceRu
   occ_run(db, "INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome,trigger_text) VALUES('r_retry','j_other','schedule',1,'running','wake after cmd')")
   occ_run(db, "CREATE TRIGGER trig_abort_exit BEFORE UPDATE OF exit_code ON job_runs BEGIN SELECT RAISE(ABORT, 'forced'); END")
   let fake_child = station_sys::ChildProcess::{ handle: 0L, pid: 1 }
-  spy_jobs.once_exited.push(station_jobs::OnceRun::{ job_id: "j_other", child: fake_child, pgid: 1, run_id: "r_retry", prompt: "wake after cmd", manual: false, code: 0 })
+  spy_jobs.once_exited.push(station_jobs::OnceRun::{ job_id: "j_other", child: fake_child, pgid: 1, run_id: "r_retry", prompt: "wake after cmd", manual: false, code: 0, stop_deadline_at: None, kill_failed: false })
   let errs : Array[String] = []
   let wait1 = schedules_wait(db, spy_jobs, notices, t0 + 100L, log_err=fn(m : String) -> Unit { errs.push(m) })
   js_must(wait1 == 1000L, "retry waits SCHEDULE_RETRY_MS, got " + wait1.to_string())

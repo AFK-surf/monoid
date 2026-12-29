@@ -42,6 +42,7 @@ Set the shared `World` once before filesystem access in each entry point and tes
 - Async child process manager:
   - `PROC_EXPLICIT_ENV`; `ChildProcess::kill` signals through the handle, with no PID-reuse window.
   - Windows `STS_PROC_NEW_PGID` creates processes `CREATE_SUSPENDED`, assigns a Job Object without `KILL_ON_JOB_CLOSE` before `ResumeThread` (fail-closed), and ends the whole process tree non-blockingly with `TerminateJobObject`.
+  - Windows job logs must be opened by the parent with pure `FILE_APPEND_DATA` (no `FILE_WRITE_DATA`) and inherited directly as stdout/stderr, never redirected via MSYS `exec >>` (which causes NUL-padded holes after in-place truncation).
 - Signals, `process_usage`, `sts_exec_replace`, `sts_resolve_host_for_tunnel`, machine/OS/PSI (C11 in `station_sys.c`).
 - Keep the stream table lock separate from each file lock. Close removes the handle from use immediately. The last borrower closes the file outside the table lock.
   - POSIX: `O_NONBLOCK` + `S_ISREG` guard against FIFOs, `O_NOFOLLOW` on `.part` writes.

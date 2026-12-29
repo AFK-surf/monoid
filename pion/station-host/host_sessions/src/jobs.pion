@@ -30,11 +30,17 @@ enum PendingJobStart {
   Admin(String, String, String, String, Option[Int], Bool, host_http::Pending)
 }
 
+struct AdminStopWaiter {
+  send : (host_http::Reply) -> Unit
+  on_stopped : Option[() -> Unit]
+}
+
 // Child exits arrive through the native event queue. Only adopted processes,
 // stop deadlines and service restarts need a clock between those events.
 struct JobSchedule {
   adopted : station_jobs::AdoptedJobs
   stop_waiters : Map[String,Array[(String,host_http::Pending)]]
+  admin_stop_waiters : Map[String,Array[AdminStopWaiter]]
   mut pending_starts : Array[PendingJobStart]
   mut next_check : Int64
   mut through : Int64
@@ -47,17 +53,40 @@ struct JobSchedule {
 }
 
 fn JobSchedule::new(hooks : Option[HookFeed] = None) -> JobSchedule {
-  JobSchedule::{ adopted: station_jobs::AdoptedJobs::new(), stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks, notices: None, sync_stop_capture: None }
+  JobSchedule::{ adopted: station_jobs::AdoptedJobs::new(), stop_waiters: Map::new(), admin_stop_waiters: Map::new(), pending_starts: [], next_check: 0L, through: -1L, hooks, notices: None, sync_stop_capture: None }
+}
+
+fn is_terminal_job_state(s : String) -> Bool {
+  s == "stopped" || s == "exited" || s == "failed"
+}
+
+fn job_store_state_res(db : sql_db::Db, id : String) -> Result[Option[String], String] {
+  if id == "" { return Ok(None) }
+  match db.first("SELECT state FROM jobs WHERE id = ?1 LIMIT 1", [base_codec::json_str(id)]) {
+    Ok(Some(r)) => Ok(Some(text_column(r, "state")))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
+fn job_stop_already_persisted_same_token(db : sql_db::Db, j : station_jobs::JobRecord) -> Result[Bool, String] {
+  match station_store::get_job(db, j.id) {
+    Ok(Some(r)) => Ok(r.state == "stopped" && r.token == j.token && r.ran_at == j.ran_at)
+    Ok(None) => Ok(false)
+    Err(e) => Err(e.message)
+  }
 }
 
 fn job_stop_already_persisted(db : sql_db::Db, j : station_jobs::JobRecord) -> Bool {
-  j.state is Stopped && job_store_state(db, j.id) == "stopped"
+  j.state is Stopped && match job_stop_already_persisted_same_token(db, j) {
+    Ok(true) => true
+    _ => false
+  }
 }
 
 fn job_store_state(db : sql_db::Db, id : String) -> String {
-  if id == "" { return "" }
-  match db.first("SELECT state FROM jobs WHERE id = ?1 LIMIT 1", [base_codec::json_str(id)]) {
-    Ok(Some(r)) => text_column(r, "state")
+  match job_store_state_res(db, id) {
+    Ok(Some(s)) => s
     _ => ""
   }
 }
@@ -81,7 +110,7 @@ fn wire_job_sse(jobs : station_jobs::JobManager, events : MemberEvents, next~ : 
 fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now : Int64, warm : Int64, on_adopted_ended : Option[() -> Unit] = None) -> Int64 {
   // (a schedule's command's group asked to end is made to after its grace: `end_once`)
   if jobs.groups_ending() && self.through < now + station_jobs::JOB_STOP_GRACE_MS { self.through = now + station_jobs::JOB_STOP_GRACE_MS }
-  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 && !jobs.groups_ending() { return warm }
+  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 && self.admin_stop_waiters.length()==0 && !jobs.groups_ending() { return warm }
   let ending_due = match jobs.next_ending_group_ms(now) { Some(0L) => true; _ => false }
   if now>=self.next_check || ending_due {
     let mut adopted_ended = false
@@ -104,11 +133,11 @@ fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now :
     if adopted_ended {
       match on_adopted_ended { Some(f) => f(); None => () }
     }
-    let interval = if self.stop_waiters.length() > 0 { 50L } else { 250L }
+    let interval = if self.stop_waiters.length() > 0 || self.admin_stop_waiters.length() > 0 || jobs.groups_ending() { 50L } else { 250L }
     self.next_check=now+interval
     if now>=self.through { self.through = -1L }
   }
-  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 && !jobs.groups_ending() { return warm }
+  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 && self.admin_stop_waiters.length()==0 && !jobs.groups_ending() { return warm }
   let left = self.next_check-now
   if warm<0L || left<warm { left } else { warm }
 }
@@ -118,6 +147,10 @@ fn JobSchedule::stop_pending_replies(self : JobSchedule) -> Unit {
     for pair in self.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) }
   }
   self.stop_waiters.clear()
+  for id in self.admin_stop_waiters.keys() {
+    for waiter in self.admin_stop_waiters[id] { (waiter.send)(reply(503,"{\"error\":\"station stopping\"}")) }
+  }
+  self.admin_stop_waiters.clear()
   let queued = self.pending_starts
   self.pending_starts = []
   for item in queued {
@@ -258,12 +291,49 @@ fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persi
       }
     }
   }
+  match schedule.admin_stop_waiters.get(j.id) {
+    None => ()
+    Some(waiters) => {
+      let _ = schedule.admin_stop_waiters.remove(j.id)
+      let rep = match persist_err {
+        None => reply(200, "{\"ok\":true}")
+        Some(msg) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(msg))])))
+      }
+      for waiter in waiters {
+        if persist_err is None {
+          match waiter.on_stopped {
+            Some(cb) => cb()
+            None => ()
+          }
+        }
+        (waiter.send)(rep)
+      }
+    }
+  }
 }
 
 fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord, jobs~ : Option[station_jobs::JobManager] = None, also~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Option[String] {
   let saved = saved_job(j)
   let was_running = job_store_state(db, j.id) == "running"
-  let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token),process_started_at=j.start_time_ms,queued=saved.queued,started_at=Some(saved.started_at),also~) {
+  let check_gen = !(j.state is station_jobs::JobState::Running)
+  let err = match station_store::update_job_state(
+    db,
+    j.id,
+    saved.state,
+    saved.pgid,
+    saved.exit_code,
+    saved.ended_at,
+    saved.ran_at,
+    Some(saved.restarts),
+    Some(saved.token),
+    process_started_at=j.start_time_ms,
+    queued=saved.queued,
+    started_at=Some(saved.started_at),
+    also~,
+    check_ran_at=check_gen,
+    expected_ran_at=if check_gen { saved.ran_at } else { None },
+    reject_stopped=(check_gen && !(j.state is station_jobs::JobState::Stopped)),
+  ) {
     Ok(true) => None
     Ok(false) => Some("job row missing in store")
     Err(e) => Some(e.message)
@@ -355,6 +425,16 @@ fn job_proc_backend(w : World, data : String) -> station_jobs::ProcBackend {
         Err(msg) => Err(msg)
       }
     },
+    spawn_proc_log: Some(fn(event_id : Int64, opts : station_sys::SpawnOptions, log_path : String) -> Result[station_sys::ChildProcess, String] {
+      match resolve_job_spawn_options(opts, windows, fn(env) {
+        host_runtime::posix_shell_with(env, windows, station_sys::env_get, fn(path : String) -> Bool {
+          match station_sys::stat_raw_err(path) { Ok(raw) => raw.starts_with("file|"); Err(_) => false }
+        })
+      }) {
+        Ok(resolved) => real.spawn_to_log(event_id, resolved, Some(log_path))
+        Err(msg) => Err(msg)
+      }
+    }),
     base_env: fn() -> Array[String] {
       let station : Array[(String, String)] = []
       for entry in (real.base_env)() {
@@ -1122,14 +1202,30 @@ fn JobUpkeepJob::run_with(
   for id in self.running_ids { rids.push(id) }
   let rlogs : Array[String] = []
   for p in self.running_logs { rlogs.push(p) }
-  let result = self.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> station_jobs::JobUpkeepResult {
-    // (the pass is given a map of its own and what it leaves is kept: `kt` itself never leaves the lock)
-    let ends : Map[String, Int64] = Map::new()
-    for id in kt.keys() { ends.set(id, kt[id]) }
-    let result = station_jobs::upkeep_files_with_ends(fs, self.jobs_dir, rids, rlogs, self.now_ms, lookup, known_terminal=Some(ends))
-    kt.clear()
-    for id in ends.keys() { kt.set(id, ends[id]) }
-    result
+  let result = station_jobs::with_job_logs_upkeep_lock(fn() -> station_jobs::JobUpkeepResult {
+    self.known_terminal.with_lock(fn(kt : Map[String, Int64]) -> station_jobs::JobUpkeepResult {
+      // (the pass is given a map of its own and what it leaves is kept: `kt` itself never leaves the lock)
+      let ends : Map[String, Int64] = Map::new()
+      for id in kt.keys() { ends.set(id, kt[id]) }
+      let vol_total = match station_ops::disk_space(self.jobs_dir) {
+        Some(d) => Some(d.total)
+        None => None
+      }
+      let result = station_jobs::upkeep_files_with_ends(
+        fs,
+        self.jobs_dir,
+        rids,
+        rlogs,
+        self.now_ms,
+        lookup,
+        known_terminal=Some(ends),
+        max_total_bytes=Some(station_jobs::job_logs_total_cap(vol_total)),
+        is_file_busy=station_sys::file_has_open_handles,
+      )
+      kt.clear()
+      for id in ends.keys() { kt.set(id, ends[id]) }
+      result
+    })
   })
   let body = base_codec::json_stringify(base_codec::json_obj([("capped", base_codec::json_int(result.capped))]))
   for w in self.waiters {
@@ -1292,9 +1388,23 @@ fn submit_job_upkeep(
 ) -> Bool {
   let rids : Array[String] = []
   let rlogs : Array[String] = []
+  let seen_rids : Map[String, Bool] = Map::new()
   for j in jobs.up_jobs() {
-    rids.push(j.id)
-    rlogs.push(j.log_path)
+    if !seen_rids.contains(j.id) {
+      seen_rids.set(j.id, true)
+      rids.push(j.id)
+      rlogs.push(j.log_path)
+    }
+  }
+  for oid in jobs.active_once_job_ids() {
+    if !seen_rids.contains(oid) {
+      seen_rids.set(oid, true)
+      rids.push(oid)
+      match jobs.get(oid) {
+        Some(j) => rlogs.push(j.log_path)
+        None => rlogs.push(nodepath::join(jobs.fs.sep, [jobs.jobs_dir, "logs", oid + ".log"]))
+      }
+    }
   }
   let job = JobUpkeepJob::{
     db_path: data + "/stillfail.db",

@@ -5,7 +5,9 @@ import "station_sys"
 fn activity_test_jobs(dir : String) -> station_jobs::JobManager {
   let backend = station_jobs::ProcBackend::{
     spawn_proc: fn(_ : Int64, _ : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] { panic("no spawn") },
+    spawn_proc_log: None,
     kill_handle: fn(_ : station_sys::ChildProcess, _ : Int, _ : Bool) -> Int { panic("no handle") },
+    group_alive_handle: None,
     close_handle: fn(_ : station_sys::ChildProcess) -> Bool { panic("no handle") },
     kill_pid: fn(_ : Int, _ : Int, _ : Bool) -> Int { panic("no signals") },
     proc_start_time_ms: fn(_ : Int) -> Option[Int64] { None },
@@ -150,6 +152,9 @@ test "job activity: jobByToken and jobEnded use registered records across duplic
   let find = fn(token : String) -> base_codec::Json { dispatch("jobByToken", [base_codec::json_str(token)]) }
   for id in ["a", "b", "c"] {
     let j = station_jobs::JobRecord::{ ..d8p_job_record(id, None, false), session: "remote:w:p:s", token: "same" }
+    if id == "c" {
+      debug_assert(station_store::insert_job(db, saved_job(j)).is_ok(), "insert " + id)
+    }
     debug_assert(jobs.load_from_store(j) && !jobs.load_from_store(j), "register once")
     debug_assert(field(find("same"), "id") == id, "last registered wins")
   }
@@ -188,7 +193,10 @@ test "job catalog RPC keeps strict running thresholds and port replies across jo
   debug_assert(at(80) is Null && enough("", 0) && enough("missing", -1), "empty catalog")
   let a = station_jobs::JobRecord::{ ..d8p_job_record("a", Some(80), false), session: "", queued: true }
   let b = station_jobs::JobRecord::{ ..d8p_job_record("b", Some(80), false), session: "b" }
-  for j in [a, b] { debug_assert(jobs.load_from_store(j), "register") }
+  for j in [a, b] {
+    debug_assert(station_store::insert_job(db, saved_job(j)).is_ok(), "insert " + j.id)
+    debug_assert(jobs.load_from_store(j), "register")
+  }
   debug_assert(enough("", 2) && enough("b", 1) && !enough("b", 2), "empty scope means global")
   debug_assert(base_codec::json_stringify(at(80)) == base_codec::json_stringify(job_row(b)), "newer wins tie")
   jobs.set_started_at(a, b.started_at + 1L)

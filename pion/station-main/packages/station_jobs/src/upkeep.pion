@@ -9,6 +9,21 @@ pub let DAY_MS : Int64 = (24 * 3600000).to_int64()
 pub let STATION_LOG_CAP : Int64 = 64.to_int64() * MIB
 pub let UPDATE_LOG_CAP : Int64 = 16.to_int64() * MIB
 pub let JOB_LOG_CAP : Int64 = 64.to_int64() * MIB
+pub let JOB_LOGS_TOTAL_CAP : Int64 = 1024.to_int64() * MIB
+pub let JOB_LOGS_TOTAL_MIN_CAP : Int64 = 256.to_int64() * MIB
+pub let JOB_LOGS_SOFT_CAP : Int64 = 256.to_int64() * MIB
+pub let JOB_LOGS_LOW_CAP : Int64 = 64.to_int64() * MIB
+
+pub fn job_logs_total_cap(vol_total : Option[Int64]) -> Int64 {
+  match vol_total {
+    Some(total) if total > 0L => {
+      let pct = total / 100L
+      let clamped = if pct < JOB_LOGS_TOTAL_MIN_CAP { JOB_LOGS_TOTAL_MIN_CAP } else { pct }
+      if clamped < JOB_LOGS_TOTAL_CAP { clamped } else { JOB_LOGS_TOTAL_CAP }
+    }
+    _ => JOB_LOGS_TOTAL_CAP
+  }
+}
 pub let WAL_CAP : Int64 = 128.to_int64() * MIB
 pub let THUMBS_CAP : Int64 = 512.to_int64() * MIB
 pub let CONFIG_BACKUPS_KEPT : Int = 3

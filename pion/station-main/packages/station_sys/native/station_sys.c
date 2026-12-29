@@ -1159,7 +1159,9 @@ static int win_create_overlapped_pipe(int child_is_reader, int child_inheritable
         FILE_ATTRIBUTE_NORMAL,
         NULL);
     if (child == INVALID_HANDLE_VALUE) {
+        DWORD open_err = GetLastError();
         CloseHandle(parent);
+        SetLastError(open_err);
         return 0;
     }
     *out_parent = parent;
@@ -1528,7 +1530,7 @@ static wchar_t *win_resolve_program_pathext(const char *program) {
     return wprog;
 }
 
-int64_t sts_proc_spawn(
+int64_t sts_proc_spawn_with_log(
     uint64_t event_id,
     const char *program,
     const uint8_t *args_nul,
@@ -1537,6 +1539,7 @@ int64_t sts_proc_spawn(
     int64_t env_len,
     const char *cwd,
     uint32_t flags,
+    const char *log_path,
     int64_t *out_pid,
     char *err_buf,
     int64_t err_cap) {
@@ -1599,11 +1602,65 @@ int64_t sts_proc_spawn(
         (flags & STS_PROC_PIPE_STDERR) != 0
     };
     int pipes_ok = 1;
-    for (int i = 0; i < 3; i++) {
+    DWORD setup_err = 0;
+    int use_log_file = (!pipe_flags[1] && !pipe_flags[2] && log_path != NULL && log_path[0] != '\0');
+    if (use_log_file) {
+        wchar_t *wlog = utf8_to_wide(log_path);
+        if (wlog == NULL) {
+            pipes_ok = 0;
+            setup_err = ERROR_NOT_ENOUGH_MEMORY;
+        } else {
+            DWORD pre_attrs = GetFileAttributesW(wlog);
+            if (pre_attrs != INVALID_FILE_ATTRIBUTES && (pre_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                free(wlog);
+                pipes_ok = 0;
+                setup_err = ERROR_ACCESS_DENIED;
+            } else {
+                SECURITY_ATTRIBUTES sa_inherit = { sizeof(sa_inherit), NULL, TRUE };
+                HANDLE log_h = CreateFileW(
+                    wlog,
+                    FILE_APPEND_DATA | SYNCHRONIZE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    &sa_inherit,
+                    OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                    NULL);
+                DWORD open_err = (log_h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+                free(wlog);
+                if (log_h == INVALID_HANDLE_VALUE) {
+                    pipes_ok = 0;
+                    setup_err = open_err;
+                } else {
+                    int safe_log = (GetFileType(log_h) == FILE_TYPE_DISK);
+                    if (safe_log) {
+                        FILE_ATTRIBUTE_TAG_INFO tag_info;
+                        memset(&tag_info, 0, sizeof(tag_info));
+                        if (!GetFileInformationByHandleEx(log_h, FileAttributeTagInfo, &tag_info, sizeof(tag_info))) {
+                            safe_log = 0;
+                        } else if ((tag_info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 &&
+                                   (tag_info.ReparseTag & 0x20000000u) != 0) {
+                            safe_log = 0;
+                        }
+                    }
+                    if (!safe_log) {
+                        CloseHandle(log_h);
+                        pipes_ok = 0;
+                        setup_err = ERROR_ACCESS_DENIED;
+                    } else {
+                        child_h[1] = log_h;
+                        child_h[2] = log_h;
+                    }
+                }
+            }
+        }
+    }
+    for (int i = 0; pipes_ok && i < 3; i++) {
+        if (use_log_file && (i == 1 || i == 2)) continue;
         if (pipe_flags[i]) {
             HANDLE parent = NULL, child = NULL;
             if (!win_create_overlapped_pipe(i == 0, 1, &parent, &child)) {
                 pipes_ok = 0;
+                setup_err = GetLastError();
                 break;
             }
             mine_h[i] = parent;
@@ -1612,8 +1669,25 @@ int64_t sts_proc_spawn(
             child_h[i] = win_open_nul();
             if (child_h[i] == INVALID_HANDLE_VALUE) {
                 pipes_ok = 0;
+                setup_err = GetLastError();
                 break;
             }
+        }
+    }
+
+    HANDLE inherit_list[3];
+    DWORD inherit_count = 0;
+    if (pipes_ok) {
+        for (int i = 0; i < 3; i++) {
+            if (child_h[i] == INVALID_HANDLE_VALUE) continue;
+            int dup = 0;
+            for (DWORD j = 0; j < inherit_count; j++) {
+                if (inherit_list[j] == child_h[i]) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (!dup) inherit_list[inherit_count++] = child_h[i];
         }
     }
 
@@ -1622,9 +1696,24 @@ int64_t sts_proc_spawn(
     if (pipes_ok) {
         InitializeProcThreadAttributeList(NULL, 1, 0, &attr_size);
         attr_list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attr_size);
-        if (attr_list == NULL ||
-            !InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size) ||
-            !UpdateProcThreadAttribute(attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, child_h, sizeof(child_h), NULL, NULL)) {
+        if (attr_list == NULL) {
+            setup_err = ERROR_NOT_ENOUGH_MEMORY;
+            pipes_ok = 0;
+        } else if (!InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size)) {
+            setup_err = GetLastError();
+            free(attr_list);
+            attr_list = NULL;
+            pipes_ok = 0;
+        } else if (!UpdateProcThreadAttribute(
+                       attr_list,
+                       0,
+                       PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                       inherit_list,
+                       (SIZE_T)inherit_count * sizeof(HANDLE),
+                       NULL,
+                       NULL)) {
+            setup_err = GetLastError();
+            DeleteProcThreadAttributeList(attr_list);
             free(attr_list);
             attr_list = NULL;
             pipes_ok = 0;
@@ -1645,7 +1734,7 @@ int64_t sts_proc_spawn(
     DWORD cflags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
                    ((flags & STS_PROC_NEW_PGID) ? (CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED) : 0);
     BOOL ok = pipes_ok && CreateProcessW(NULL, wline, NULL, NULL, TRUE, cflags, wenv, wcwd, &siex.StartupInfo, &pi);
-    DWORD err = ok ? 0 : GetLastError();
+    DWORD err = ok ? 0 : (pipes_ok ? GetLastError() : setup_err);
     /* The memory fence's variable as the child has it (its environment is `wenv` whole, or this process's). */
     char fence_buf[SF_JOB_MEMORY_ENV_CAP];
     const char *fence_env = ok && (flags & STS_PROC_NEW_PGID) != 0 ? sf_job_memory_env_of(wenv, fence_buf) : NULL;
@@ -1655,9 +1744,15 @@ int64_t sts_proc_spawn(
         free(attr_list);
     }
     for (int i = 0; i < 3; i++) {
-        if (child_h[i] != INVALID_HANDLE_VALUE) {
-            CloseHandle(child_h[i]);
+        if (child_h[i] == INVALID_HANDLE_VALUE) continue;
+        int already = 0;
+        for (int j = 0; j < i; j++) {
+            if (child_h[j] == child_h[i]) {
+                already = 1;
+                break;
+            }
         }
+        if (!already) CloseHandle(child_h[i]);
     }
     free(wline);
     free(wenv);
@@ -1818,6 +1913,22 @@ int64_t sts_proc_spawn(
     return id;
 }
 
+int64_t sts_proc_spawn(
+    uint64_t event_id,
+    const char *program,
+    const uint8_t *args_nul,
+    int64_t args_len,
+    const uint8_t *env_nul,
+    int64_t env_len,
+    const char *cwd,
+    uint32_t flags,
+    int64_t *out_pid,
+    char *err_buf,
+    int64_t err_cap) {
+    return sts_proc_spawn_with_log(
+        event_id, program, args_nul, args_len, env_nul, env_len, cwd, flags, NULL, out_pid, err_buf, err_cap);
+}
+
 static win_proc_t *win_proc_get(int64_t handle) {
     if (handle <= 0) return NULL;
     size_t b = (size_t)((uint64_t)handle % STS_HANDLE_BUCKETS);
@@ -1923,6 +2034,33 @@ int32_t sts_proc_kill_handle(int64_t handle, int32_t sig, int32_t group) {
     return rc;
 }
 
+int32_t sts_proc_group_alive_handle(int64_t handle) {
+    win_proc_t *p = win_proc_get(handle);
+    if (p == NULL) return -1;
+    int32_t alive = 0;
+    AcquireSRWLockExclusive(&p->kill_lock);
+    if (p->h_job != NULL) {
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info;
+        memset(&info, 0, sizeof(info));
+        if (QueryInformationJobObject(
+                p->h_job,
+                JobObjectBasicAccountingInformation,
+                &info,
+                sizeof(info),
+                NULL)) {
+            alive = info.ActiveProcesses > 0 ? 1 : 0;
+        } else {
+            // Fail closed: never fall back to the already-exited leader handle when job accounting fails.
+            alive = -1;
+        }
+    } else {
+        alive = (!p->exited && WaitForSingleObject(p->h_proc, 0) == WAIT_TIMEOUT) ? 1 : 0;
+    }
+    ReleaseSRWLockExclusive(&p->kill_lock);
+    win_proc_unref(p);
+    return alive;
+}
+
 int32_t sts_proc_close(int64_t handle) {
     win_proc_t *p = (win_proc_t *)ht_take(STS_HK_PROC, handle);
     if (p == NULL) return 0;
@@ -1947,15 +2085,15 @@ int32_t sts_proc_kill(int32_t pid, int32_t sig, int32_t group) {
         HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
         if (h == NULL) {
             DWORD err = GetLastError();
-            if (err == ERROR_ACCESS_DENIED) return 0;
+            // Only ERROR_INVALID_PARAMETER proves the PID does not exist; any other
+            // failure (access denied, handle exhaustion, etc.) conservatively reports alive.
             if (err == ERROR_INVALID_PARAMETER) return -3;
-            return -1;
+            return 0;
         }
         DWORD wr = WaitForSingleObject(h, 0);
         CloseHandle(h);
-        if (wr == WAIT_TIMEOUT) return 0;
         if (wr == WAIT_OBJECT_0) return -3;
-        return -1;
+        return 0;
     }
     if (group) {
         // Probe target existence first so already-exited PIDs return -3 (ESRCH) immediately.
@@ -3771,7 +3909,7 @@ static void reset_child_signals(void) {
     sigprocmask(SIG_SETMASK, &none, NULL);
 }
 
-int64_t sts_proc_spawn(
+int64_t sts_proc_spawn_with_log(
     uint64_t event_id,
     const char *program,
     const uint8_t *args_nul,
@@ -3780,9 +3918,11 @@ int64_t sts_proc_spawn(
     int64_t env_len,
     const char *cwd,
     uint32_t flags,
+    const char *log_path,
     int64_t *out_pid,
     char *err_buf,
     int64_t err_cap) {
+    (void)log_path;
     if (program == NULL || program[0] == '\0') {
         copy_err(err_buf, err_cap, "empty program");
         return -1;
@@ -3986,6 +4126,22 @@ int64_t sts_proc_spawn(
     return id;
 }
 
+int64_t sts_proc_spawn(
+    uint64_t event_id,
+    const char *program,
+    const uint8_t *args_nul,
+    int64_t args_len,
+    const uint8_t *env_nul,
+    int64_t env_len,
+    const char *cwd,
+    uint32_t flags,
+    int64_t *out_pid,
+    char *err_buf,
+    int64_t err_cap) {
+    return sts_proc_spawn_with_log(
+        event_id, program, args_nul, args_len, env_nul, env_len, cwd, flags, NULL, out_pid, err_buf, err_cap);
+}
+
 int32_t sts_proc_write_stdin(int64_t handle, const uint8_t *data, int64_t len) {
     if (len < 0) return 0;
     posix_proc_t *p = posix_proc_get(handle);
@@ -4059,6 +4215,23 @@ int32_t sts_proc_kill_handle(int64_t handle, int32_t sig, int32_t group) {
     pthread_mutex_unlock(&p->kill_lock);
     posix_proc_unref(p);
     return res;
+}
+
+int32_t sts_proc_group_alive_handle(int64_t handle) {
+    posix_proc_t *p = posix_proc_get(handle);
+    if (p == NULL) return -1;
+    int32_t alive = 0;
+    pthread_mutex_lock(&p->kill_lock);
+    if (p->new_pgid && !p->reaped && !p->kill_revoked) {
+        int rc = kill(-p->pid, 0);
+        alive = (rc == 0 || errno == EPERM) ? 1 : 0;
+    } else if (!p->exited && !p->kill_revoked) {
+        int rc = kill(p->new_pgid ? -p->pid : p->pid, 0);
+        alive = (rc == 0 || errno == EPERM) ? 1 : 0;
+    }
+    pthread_mutex_unlock(&p->kill_lock);
+    posix_proc_unref(p);
+    return alive;
 }
 
 int32_t sts_proc_close(int64_t handle) {
@@ -5396,6 +5569,35 @@ int32_t sts_available_parallelism(void) {
 #endif
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     return n > 0 ? (int32_t)(n > INT32_MAX ? INT32_MAX : n) : 1;
+#endif
+}
+
+int32_t sts_file_has_open_handles(const char *path) {
+#ifdef _WIN32
+    if (path == NULL || path[0] == '\0') return 0;
+    wchar_t *wpath = utf8_to_wide(path);
+    if (wpath == NULL) return 1;
+    HANDLE h = CreateFileW(
+        wpath,
+        FILE_WRITE_DATA | SYNCHRONIZE,
+        0,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
+    DWORD err = (h == INVALID_HANDLE_VALUE) ? GetLastError() : 0;
+    free(wpath);
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        return 0;
+    }
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+        return 0;
+    }
+    return 1;
+#else
+    (void)path;
+    return 0;
 #endif
 }
 

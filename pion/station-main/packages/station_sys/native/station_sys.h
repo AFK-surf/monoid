@@ -83,9 +83,23 @@ int64_t sts_proc_spawn(
     int64_t *out_pid,
     char *err_buf,
     int64_t err_cap);
+int64_t sts_proc_spawn_with_log(
+    uint64_t event_id,
+    const char *program,
+    const uint8_t *args_nul,
+    int64_t args_len,
+    const uint8_t *env_nul,
+    int64_t env_len,
+    const char *cwd,
+    uint32_t flags,
+    const char *log_path,
+    int64_t *out_pid,
+    char *err_buf,
+    int64_t err_cap);
 int32_t sts_proc_write_stdin(int64_t handle, const uint8_t *data, int64_t len);
 int32_t sts_proc_close_stdin(int64_t handle);
 int32_t sts_proc_kill_handle(int64_t handle, int32_t sig, int32_t group);
+int32_t sts_proc_group_alive_handle(int64_t handle);
 int32_t sts_proc_close(int64_t handle);
 int32_t sts_proc_kill(int32_t pid, int32_t sig, int32_t group);
 int64_t sts_proc_start_time_ms(int32_t pid);
@@ -179,6 +193,10 @@ char *sts_win_build_batch_cmdline(
 // (`lstat(short_dir)` is non-symlink dir owned by `geteuid()` with mode `0700`, and
 // `lstat(sock_path)` is `S_IFSOCK`). Returns 1 if unlinked, 0 otherwise (always 0 on Windows).
 int32_t sts_unlink_private_short_socket(const char *short_dir, const char *sock_path);
+
+// On Windows, probes whether `path` is currently held open by another handle (returns 1 on
+// ERROR_SHARING_VIOLATION when opening exclusively with dwShareMode=0). Always returns 0 on POSIX.
+int32_t sts_file_has_open_handles(const char *path);
 
 // Free any buffer returned by `sts_*`.
 void sts_free(void *ptr);

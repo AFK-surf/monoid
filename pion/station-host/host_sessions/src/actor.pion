@@ -1569,7 +1569,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if answered_now(ask,connects_door.route(w,s,engine,db,owner,ask,profiles.pending_overviews,member_events=Some(remoting.events))) { return }
                 if answered_now(ask,machine.route(w,owner,waits,ask)) { return }
                 let shared_etags : Array[String] = []
-                let raw_r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews),etag_out=Some(shared_etags),lengths=Some(lengths)) { Some(x) => x; None => return }
+                let raw_r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask,passwords=passwords,control_fd=control_fd,app=app,updates=ops.updates,previews=Some(previews),etag_out=Some(shared_etags),lengths=Some(lengths),schedule=Some(schedule),pending_move_stops=Some(pending_move_stops)) { Some(x) => x; None => return }
                 // (what an archived session forwarded closed before it is answered: told the plane first, in order)
                 drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
                 answer_member_s1a_or_projected(ask, raw_r, if shared_etags.length() > 0 { Some(shared_etags[0]) } else { None })
@@ -2016,7 +2016,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                         Some(r) => r
                         None => continue
                       }
-                      Ok(false) => admin_stop_job(w,db,jobs,id)
+                      Ok(false) => match admin_stop_job_async(w,db,jobs,schedule,id,done,remoting=Some(remoting)) {
+                        Some(r) => r
+                        None => continue
+                      }
                       Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
                     }
                   }

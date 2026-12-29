@@ -1,0 +1,308 @@
+// Unit tests for terminal job log single-file tail capping, `known_terminal` cache bypass for
+// oversized logs, total terminal log budget eviction order, fail-closed `failed_ids` & DB-absent
+// fresh-job protection, write-failure preservation, busy-file in-place truncation, and Windows
+// local `JobManager` handle draining.
+
+fn ulb_fs(now : Int64) -> (MemFs, FsPort) {
+  let mfs = MemFs::new(now)
+  mfs.put_dir("/data/jobs/logs")
+  mfs.put_dir("/data/jobs/exit")
+  mfs.put_dir("/data/jobs/state")
+  (mfs, mfs.to_port())
+}
+
+fn ulb_repeat(ch : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(ch) }
+  sb.to_string()
+}
+
+test "upkeep log budget: normal-sized known_terminal log skips DB lookup; oversized cached log re-verifies DB before capping" {
+  let now = 100L * 86400000L
+  let (mfs, fs) = ulb_fs(now)
+  mfs.put_file("/data/jobs/logs/small1.log", "tiny-log")
+  let kt : Map[String, Int64] = Map::new()
+  kt.set("small1", now - 5000L)
+  let asked : Array[Array[String]] = []
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  db.set("small1", ("exited", Some(now - 5000L)))
+  db.set("t1", ("exited", Some(now - 5000L)))
+  let lookup = fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    asked.push(ids)
+    let out : Map[String, (String, Option[Int64])] = Map::new()
+    for id in ids { match db.get(id) { Some(v) => out.set(id, v); None => () } }
+    Ok(out)
+  }
+  let r0 = upkeep_files_with_ends(fs, "/data/jobs", [], [], now, lookup, known_terminal=Some(kt), log_cap=32L)
+  debug_assert(asked.length() == 0, "normal-sized cached terminal log skips DB lookup")
+  debug_assert(r0.capped == 0, "normal-sized log not capped")
+
+  // Oversized cached terminal log must re-verify against DB before tail-capping.
+  mfs.put_file("/data/jobs/logs/t1.log", "head-" + ulb_repeat("A", 100) + "-TAIL12345")
+  mfs.put_file("/data/jobs/exit/t1", "0")
+  kt.set("t1", now - 5000L)
+  let r = upkeep_files_with_ends(fs, "/data/jobs", [], [], now, lookup, known_terminal=Some(kt), log_cap=32L)
+  debug_assert(asked.length() == 1 && asked[0] == ["t1"], "oversized cached log re-verified in DB before capping")
+  debug_assert(r.capped == 1, "oversized cached terminal log counted as capped")
+  let content = (fs.read_file)("/data/jobs/logs/t1.log").unwrap_or("")
+  debug_assert(content.length() == 32, "capped to exact log_cap bytes, got " + content.length().to_string())
+  debug_assert(content.ends_with("-TAIL12345"), "tail bytes preserved")
+  debug_assert((fs.lstat)("/data/jobs/logs/t1.log.1") is None, "no extra .1 backup created for terminal log")
+  debug_assert((fs.lstat)("/data/jobs/exit/t1").is_some(), "exit file untouched")
+}
+
+test "upkeep log budget: cached log reactivated as running is neither capped nor counted in total_bytes" {
+  let now = 100L * 86400000L
+  let (mfs, fs) = ulb_fs(now)
+  let log_a = ulb_repeat("A", 300)
+  let log_b = ulb_repeat("B", 150)
+  mfs.put_file("/data/jobs/logs/a.log", log_a)
+  mfs.put_file("/data/jobs/logs/b.log", log_b)
+  let kt : Map[String, Int64] = Map::new()
+  kt.set("a", now - 20000L)
+  kt.set("b", now - 10000L)
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  // `a` transitioned back to `running` in DB despite stale cache; `b` is terminal and fits alone within budget 200.
+  db.set("a", ("running", None))
+  db.set("b", ("exited", Some(now - 10000L)))
+  let _ = upkeep_files_with_ends(
+    fs,
+    "/data/jobs",
+    [],
+    [],
+    now,
+    fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+      let out : Map[String, (String, Option[Int64])] = Map::new()
+      for id in ids { match db.get(id) { Some(v) => out.set(id, v); None => () } }
+      Ok(out)
+    },
+    known_terminal=Some(kt),
+    max_total_bytes=Some(200L),
+    log_cap=100L,
+  )
+  debug_assert((fs.read_file)("/data/jobs/logs/a.log") == Some(log_a), "reactivated cached job a must not be truncated")
+  debug_assert(!kt.contains("a"), "reactivated job a evicted from known_terminal cache")
+  debug_assert((fs.lstat)("/data/jobs/logs/b.log").is_some(), "terminal job b must not be evicted because a's bytes were excluded from total_bytes")
+}
+
+test "upkeep log budget: sub-cap cached log reactivated as running does not inflate total_bytes to evict terminal log" {
+  let now = 100L * 86400000L
+  let (mfs, fs) = ulb_fs(now)
+  let log_a = ulb_repeat("A", 90)
+  let log_b = ulb_repeat("B", 20)
+  mfs.put_file("/data/jobs/logs/a.log", log_a)
+  mfs.put_file("/data/jobs/logs/b.log", log_b)
+  let kt : Map[String, Int64] = Map::new()
+  kt.set("a", now - 20000L)
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  db.set("a", ("running", None))
+  db.set("b", ("exited", Some(now - 10000L)))
+  let _ = upkeep_files_with_ends(
+    fs,
+    "/data/jobs",
+    [],
+    [],
+    now,
+    fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+      let out : Map[String, (String, Option[Int64])] = Map::new()
+      for id in ids { match db.get(id) { Some(v) => out.set(id, v); None => () } }
+      Ok(out)
+    },
+    known_terminal=Some(kt),
+    max_total_bytes=Some(100L),
+    log_cap=100L,
+  )
+  debug_assert((fs.read_file)("/data/jobs/logs/a.log") == Some(log_a), "running cached job a preserved")
+  debug_assert(!kt.contains("a"), "running job a dropped from known_terminal")
+  debug_assert((fs.read_file)("/data/jobs/logs/b.log") == Some(log_b), "terminal job b (20B <= 100B) preserved after excluding a (90B)")
+}
+
+test "upkeep log budget: busy terminal log is truncated in place and never deleted" {
+  let now = 100L * 86400000L
+  let (mfs, fs) = ulb_fs(now)
+  mfs.put_file("/data/jobs/logs/busy1.log", ulb_repeat("Z", 120))
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  db.set("busy1", ("exited", Some(now - 5000L)))
+  let busy_seen : Array[String] = []
+  let r = upkeep_files_with_ends(
+    fs,
+    "/data/jobs",
+    [],
+    [],
+    now,
+    fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+      let out : Map[String, (String, Option[Int64])] = Map::new()
+      for id in ids { match db.get(id) { Some(v) => out.set(id, v); None => () } }
+      Ok(out)
+    },
+    max_total_bytes=Some(16L),
+    is_file_busy=fn(p : String) -> Bool { p.ends_with("busy1.log") },
+    on_busy_log=fn(p : String) -> Unit { busy_seen.push(p) },
+    log_cap=64L,
+  )
+  debug_assert(r.capped == 1, "busy oversized log counted as capped")
+  debug_assert(busy_seen.length() >= 1, "busy log callback invoked")
+  match (fs.lstat)("/data/jobs/logs/busy1.log") {
+    Some(st) => debug_assert(st.size == 0L, "busy log truncated to 0 in place, got " + st.size.to_string())
+    None => panic("busy log must never be deleted")
+  }
+}
+
+test "upkeep log budget: total cap removes .1.tmp then oldest .1 then oldest .log, preserving running, failed_ids, fresh DB-absent, exit and state" {
+  let now = 100L * 86400000L
+  let (mfs, fs) = ulb_fs(now)
+  mfs.put_file("/data/jobs/logs/run1.log", ulb_repeat("R", 500))
+  mfs.put_file("/data/jobs/logs/fresh1.log", ulb_repeat("N", 500))
+  mfs.put_file("/data/jobs/logs/old1.log.1.tmp", ulb_repeat("T", 50))
+  mfs.put_file("/data/jobs/logs/old1.log.1", ulb_repeat("1", 200))
+  mfs.put_file("/data/jobs/logs/old1.log", ulb_repeat("2", 200))
+  mfs.put_file("/data/jobs/exit/old1", "0")
+  mfs.put_file("/data/jobs/state/old1.json", "{\"id\":\"old1\"}")
+  mfs.put_file("/data/jobs/logs/mid1.log.1", ulb_repeat("3", 200))
+  mfs.put_file("/data/jobs/logs/mid1.log", ulb_repeat("4", 200))
+  mfs.put_file("/data/jobs/logs/new1.log", ulb_repeat("5", 200))
+
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  db.set("old1", ("exited", Some(now - 30000L)))
+  db.set("mid1", ("exited", Some(now - 20000L)))
+  db.set("new1", ("exited", Some(now - 10000L)))
+  // fresh1 is intentionally absent from DB with mtime == now (< JOB_FILES_ORPHAN_MS)
+
+  let _ = upkeep_files_with_ends(
+    fs,
+    "/data/jobs",
+    ["run1"],
+    ["/data/jobs/logs/run1.log"],
+    now,
+    fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+      let out : Map[String, (String, Option[Int64])] = Map::new()
+      for id in ids { match db.get(id) { Some(v) => out.set(id, v); None => () } }
+      Ok(out)
+    },
+    max_total_bytes=Some(400L),
+    log_cap=1024L,
+  )
+  let exists = fn(p : String) -> Bool { (fs.lstat)(p).is_some() }
+  debug_assert(exists("/data/jobs/logs/run1.log"), "running job log untouched")
+  debug_assert(exists("/data/jobs/logs/fresh1.log"), "fresh DB-absent job log protected before orphan window")
+  debug_assert(!exists("/data/jobs/logs/old1.log.1.tmp"), "stale .1.tmp removed")
+  debug_assert(!exists("/data/jobs/logs/old1.log.1"), "oldest .1 removed first")
+  debug_assert(!exists("/data/jobs/logs/mid1.log.1"), "newer .1 removed before .log")
+  debug_assert(!exists("/data/jobs/logs/old1.log"), "oldest .log removed to fit 400B budget")
+  debug_assert(exists("/data/jobs/logs/mid1.log"), "mid1.log kept within 400B budget")
+  debug_assert(exists("/data/jobs/logs/new1.log"), "newest .log kept within 400B budget")
+  debug_assert(exists("/data/jobs/exit/old1"), "exit file never removed by log budget")
+  debug_assert(exists("/data/jobs/state/old1.json"), "state file never removed by log budget")
+
+  // DB error keeps files fail-closed even when cached in known_terminal.
+  let kt : Map[String, Int64] = Map::new()
+  kt.set("mid1", now - 20000L)
+  kt.set("new1", now - 10000L)
+  let _ = upkeep_files_with_ends(
+    fs,
+    "/data/jobs",
+    ["run1"],
+    ["/data/jobs/logs/run1.log"],
+    now,
+    fn(_ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] { Err("database is locked") },
+    known_terminal=Some(kt),
+    max_total_bytes=Some(100L),
+    log_cap=1024L,
+  )
+  debug_assert(exists("/data/jobs/logs/mid1.log") && exists("/data/jobs/logs/new1.log"), "cached logs never deleted when DB re-verification fails")
+}
+
+test "upkeep log budget: non-pressure cap_tail_in_place write failure preserves original log" {
+  let now = 100L * 86400000L
+  let (mfs, base_fs) = ulb_fs(now)
+  let orig = "preserve-me-" + ulb_repeat("X", 100)
+  mfs.put_file("/data/jobs/logs/e1.log", orig)
+  let fail_fs = FsPort::{
+    ..base_fs,
+    write_file_mode: fn(_p : String, _b : Bytes, _m : Int, _a : Bool) -> Bool { false },
+  }
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  db.set("e1", ("exited", Some(now - 5000L)))
+  let _ = upkeep_files_with_ends(
+    fail_fs,
+    "/data/jobs",
+    [],
+    [],
+    now,
+    fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+      let out : Map[String, (String, Option[Int64])] = Map::new()
+      for id in ids { match db.get(id) { Some(v) => out.set(id, v); None => () } }
+      Ok(out)
+    },
+    log_cap=32L,
+  )
+  debug_assert((base_fs.read_file)("/data/jobs/logs/e1.log") == Some(orig), "original log must stay intact on write failure")
+}
+
+test "upkeep log budget: job_logs_total_cap clamps 1% of volume between 256 MiB and 1 GiB" {
+  let gib = 1024L * MIB
+  debug_assert(job_logs_total_cap(None) == JOB_LOGS_TOTAL_CAP, "default 1 GiB")
+  debug_assert(job_logs_total_cap(Some(10L * gib)) == JOB_LOGS_TOTAL_MIN_CAP, "10 GiB -> 256 MiB floor")
+  debug_assert(job_logs_total_cap(Some(50L * gib)) == 512L * MIB, "50 GiB -> 512 MiB (1%)")
+  debug_assert(job_logs_total_cap(Some(500L * gib)) == JOB_LOGS_TOTAL_CAP, "500 GiB -> 1 GiB cap")
+}
+
+test "windows JobManager: ProcExit drains Job Object handle until group_alive_status == 0 before closing and finalizing" {
+  let mfs = MemFs::new(1000L)
+  let fs = FsPort::{ ..mfs.to_port(), sep: "\\" }
+  let kills : Array[(Int, Int)] = []
+  let closed : Array[Int] = []
+  let group_status = [1]
+  let log_paths_seen : Array[String] = []
+  let backend = ProcBackend::{
+    spawn_proc: fn(_ev : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      Ok(station_sys::ChildProcess::{ handle: 77L, pid: 77 })
+    },
+    spawn_proc_log: Some(fn(_ev : Int64, _opts : station_sys::SpawnOptions, lp : String) -> Result[station_sys::ChildProcess, String] {
+      log_paths_seen.push(lp)
+      Ok(station_sys::ChildProcess::{ handle: 77L, pid: 77 })
+    }),
+    kill_handle: fn(cp : station_sys::ChildProcess, sig : Int, _group : Bool) -> Int {
+      kills.push((cp.pid, sig))
+      0
+    },
+    group_alive_handle: Some(fn(_cp : station_sys::ChildProcess) -> Int { group_status[0] }),
+    close_handle: fn(cp : station_sys::ChildProcess) -> Bool {
+      closed.push(cp.pid)
+      true
+    },
+    kill_pid: fn(_pid : Int, _sig : Int, _group : Bool) -> Int { panic("must not fall back to kill_pid on Windows handle drain") },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(1000L) },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("0123456789abcdef0123456789abcdef") },
+  }
+  let jm = JobManager::new("C:\\data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let req = JobStartRequest::{
+    session: "s1", name: "win-drain", command: "echo hi", cwd: "C:\\data",
+    port: None, watch: false, id: Some("jw1"), queued: false, screen: false, small: false, pipe_stdio: false,
+  }
+  let job = match jm.start(req, 1000L) { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(log_paths_seen.length() == 1 && log_paths_seen[0].ends_with("jw1.log"), "Windows spawn passes log_path natively")
+  let ev_id = jm.next_event_id - 1L
+  let _ = jm.stop("jw1", 1100L, true)
+  debug_assert(job.state is JobState::Stopping, "job enters Stopping on stop")
+
+  // ProcExit fires while grandchild is still active (group_status == 1): handle must stay open and job stays Stopping.
+  let handled = jm.handle_sys_event(ev_id, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 1, signal: 0, signal_name: "" }), 1200L)
+  debug_assert(handled, "ProcExit handled")
+  debug_assert(closed.length() == 0, "handle must not close while group_alive_status != 0")
+  debug_assert(job.state is JobState::Stopping, "job must stay Stopping until group drains")
+  debug_assert(jm.groups_ending(), "groups_ending true while draining")
+
+  // Even past deadline, query error (-1) must fail closed and retry instead of silently marking Stopped.
+  group_status[0] = -1
+  let _ = jm.tick_stops(1200L + JOB_STOP_GRACE_MS + 100L)
+  debug_assert(closed.length() == 0 && job.state is JobState::Stopping, "query error fails closed")
+
+  // Once kernel confirms ActiveProcesses == 0, tick_stops closes handle and finalizes Stopped.
+  group_status[0] = 0
+  let _ = jm.tick_stops(1200L + JOB_STOP_GRACE_MS + 200L)
+  debug_assert(closed == [77], "handle closed once group_alive_status == 0")
+  debug_assert(job.state is JobState::Stopped, "job finalized Stopped only after group drained")
+  debug_assert(!jm.groups_ending(), "groups_ending false after drain")
+}

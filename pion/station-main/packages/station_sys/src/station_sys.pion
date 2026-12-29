@@ -6,7 +6,7 @@ import "host_shim"
 extern "C" fn sts_fs_watch_open(event_id : Int64, dir_path : Ptr) -> Int64
 extern "C" fn sts_fs_watch_close(handle : Int64) -> Int
 
-extern "C" fn sts_proc_spawn(
+extern "C" fn sts_proc_spawn_with_log(
   event_id : Int64,
   program : Ptr,
   args_nul : Ptr,
@@ -15,6 +15,7 @@ extern "C" fn sts_proc_spawn(
   env_len : Int64,
   cwd : Ptr,
   flags : Int,
+  log_path : Ptr,
   out_pid : Ptr,
   err_buf : Ptr,
   err_cap : Int64,
@@ -22,6 +23,7 @@ extern "C" fn sts_proc_spawn(
 extern "C" fn sts_proc_write_stdin(handle : Int64, data : Ptr, len : Int64) -> Int
 extern "C" fn sts_proc_close_stdin(handle : Int64) -> Int
 extern "C" fn sts_proc_kill_handle(handle : Int64, sig : Int, group : Int) -> Int
+extern "C" fn sts_proc_group_alive_handle(handle : Int64) -> Int
 extern "C" fn sts_proc_close(handle : Int64) -> Int
 extern "C" fn sts_proc_kill(pid : Int, sig : Int, group : Int) -> Int
 extern "C" fn sts_proc_start_time_ms(pid : Int) -> Int64
@@ -340,10 +342,18 @@ fn check_nul_spawn(opts : SpawnOptions) -> Option[String] {
   None
 }
 
-pub fn proc_spawn(event_id : Int64, opts : SpawnOptions) -> Result[ChildProcess, String] {
+pub fn proc_spawn(
+  event_id : Int64,
+  opts : SpawnOptions,
+  log_path : Option[String] = None,
+) -> Result[ChildProcess, String] {
   match check_nul_spawn(opts) {
     Some(err) => return Err(err)
     None => ()
+  }
+  match log_path {
+    Some(p) if p.contains("\x00") => return Err("log path contains a NUL byte")
+    _ => ()
   }
   let args_buf = encode_nul_list(opts.args)
   let env_buf = match opts.env {
@@ -356,7 +366,8 @@ pub fn proc_spawn(event_id : Int64, opts : SpawnOptions) -> Result[ChildProcess,
   let err_buf = unsafe { ptr_alloc(err_cap.to_int64()) }
   let flags = spawn_flags(opts)
 
-  let h = unsafe { sts_proc_spawn(
+  let log_str = log_path.unwrap_or("")
+  let h = unsafe { sts_proc_spawn_with_log(
     event_id,
     opts.program.as_cstr(),
     bytes_data_ptr(args_buf),
@@ -365,12 +376,14 @@ pub fn proc_spawn(event_id : Int64, opts : SpawnOptions) -> Result[ChildProcess,
     env_buf.length().to_int64(),
     opts.cwd.as_cstr(),
     flags,
+    log_str.as_cstr(),
     out_pid,
     err_buf,
     err_cap.to_int64(),
   ) }
   let _ = opts.program.length()
   let _ = opts.cwd.length()
+  let _ = log_str.length()
   let _ = args_buf.length()
   let _ = env_buf.length()
 
@@ -400,6 +413,14 @@ pub fn ChildProcess::close_stdin(self : ChildProcess) -> Bool {
 
 pub fn ChildProcess::kill(self : ChildProcess, sig : Int, group : Bool) -> Int {
   unsafe { sts_proc_kill_handle(self.handle, sig, if group { 1 } else { 0 }) }
+}
+
+pub fn ChildProcess::group_alive_status(self : ChildProcess) -> Int {
+  unsafe { sts_proc_group_alive_handle(self.handle) }
+}
+
+pub fn ChildProcess::group_alive(self : ChildProcess) -> Bool {
+  self.group_alive_status() != 0
 }
 
 pub fn ChildProcess::close(self : ChildProcess) -> Bool {
@@ -725,10 +746,17 @@ pub fn resolve_host_for_tunnel(
 }
 
 extern "C" fn sts_unlink_private_short_socket(short_dir : Ptr, sock_path : Ptr) -> Int
+extern "C" fn sts_file_has_open_handles(path : Ptr) -> Int
 
 pub fn unlink_private_short_socket(short_dir : String, sock_path : String) -> Bool {
   let rc = unsafe { sts_unlink_private_short_socket(short_dir.as_cstr(), sock_path.as_cstr()) }
   let _ = short_dir.length()
   let _ = sock_path.length()
+  rc != 0
+}
+
+pub fn file_has_open_handles(path : String) -> Bool {
+  let rc = unsafe { sts_file_has_open_handles(path.as_cstr()) }
+  let _ = path.length()
   rc != 0
 }
