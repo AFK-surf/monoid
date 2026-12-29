@@ -174,7 +174,7 @@ test "a host started again is told what is held once no claim is under way, and 
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
 
-test "a station whose hub link came back asks each host of its copies what it has, once a welcome, and takes a slot that opened meanwhile" (w : World) {
+test "a station whose hub link came back asks each host of its copies what it has, once, when the link has stood a while, and takes a slot that opened meanwhile" (w : World) {
   station_sys::set_world(w)
   let (root, me, s) = spc_setup("slot-rejoin")
   // The plane's word on the rosters after a change of them (a welcome of the hub is one), as a pass hears it.
@@ -199,18 +199,34 @@ test "a station whose hub link came back asks each host of its copies what it ha
   let view_of = fn(id : String) -> String { s.slots_view.with_lock(fn(view) { let raw = view.get(id).unwrap_or(""); raw }) }
   debug_assert(view_of("sh-1") == "1:1", "last heard full: " + view_of("sh-1"))
   s.slot_freed.store(0)
+  let wait = SLOT_REJOIN_SETTLE_MS + host_mesh::hub_rejoin_spread_ms(me, SLOT_REJOIN_SPREAD_MS)
+  debug_assert(wait >= SLOT_REJOIN_SETTLE_MS && wait < SLOT_REJOIN_SETTLE_MS + SLOT_REJOIN_SPREAD_MS, "a station's own wait")
   debug_assert(renewals(500L).length() == 0, "a change of the rosters with no welcome asks nothing")
   s.plane.hub_welcomed()
-  debug_assert(renewals(1000L).length() == 0, "the process's first welcome: nothing was heard before it")
+  debug_assert(renewals(1000L).length() == 0 && renewals(1000L + wait).length() == 0, "the process's first welcome: nothing was heard before it")
+  // The link came back: no host is asked at once (its own link may not be back), and one that came back again
+  // meanwhile is waited for anew.
+  let back = 1000000L
   s.plane.hub_welcomed()
-  let to = renewals(2000L)
+  debug_assert(renewals(back).length() == 0, "not asked as the link comes back")
+  debug_assert(s.slots.delay(back) == wait, "woken when it is due: " + s.slots.delay(back).to_string())
+  s.plane.hub_welcomed()
+  debug_assert(renewals(back + 5000L).length() == 0 && renewals(back + wait).length() == 0, "back again: waited for anew")
+  let to = renewals(back + 5000L + wait)
   debug_assert(to.join(",") == "st-host,st-other", "each host asked once, whatever copies of its are here: " + to.join(","))
   debug_assert(view_of("sh-1") == "1:1", "what was last heard stands until the host answers")
-  debug_assert(renewals(2001L).length() == 0, "once a welcome")
-  let mut asked = 0L
-  for tok in s.asks.keys() { match s.asks[tok] { SlotRenewed(host) if host == "st-host" => asked = tok; _ => () } }
+  debug_assert(renewals(back + 5000L + wait + 1L).length() == 0 && renewals(back + 5000L + 2L * wait).length() == 0, "once")
+  let token_of = fn(of : String) -> Int64 {
+    let mut found = 0L
+    for tok in s.asks.keys() { match s.asks[tok] { SlotRejoined(host) if host == of => found = tok; _ => () } }
+    found
+  }
+  // A host whose own link to the hub is not back yet (or that sleeps): the hub says it has no link to it. It is not
+  // put down as away, which would pass its copies over with nothing left to ask it.
+  s.handle_heard(Some(w), host_mesh::PeerReply::{ token: token_of("st-other"), result: Err("no_link"), refused: false, unreached: true, stopped: false, stopping: false, no_bytes: false })
+  debug_assert(!s.is_host_unreachable_now("st-other"), "a host not reached on this ask is not put down as away")
   let answer = share_json("{\"ok\":true,\"slots\":{\"sh-1\":{\"otherActive\":0,\"cap\":1}},\"slotEpoch\":\"ep-1\"}")
-  s.handle_heard(Some(w), host_mesh::PeerReply::{ token: asked, result: Ok(host_mesh::PeerAnswer::of(answer, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
+  s.handle_heard(Some(w), host_mesh::PeerReply::{ token: token_of("st-host"), result: Ok(host_mesh::PeerAnswer::of(answer, None)), refused: false, unreached: false, stopped: false, stopping: false, no_bytes: false })
   debug_assert(view_of("sh-1") == "0:1" && s.slot_freed.load() == 1, "the slot opened while the link was away is taken in: " + view_of("sh-1"))
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }

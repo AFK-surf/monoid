@@ -1123,13 +1123,7 @@ fn IndexKeeper::due(self : IndexKeeper, now : Int64) -> Int64 {
 
 // How far a station's whole build is put off past REJOIN_SETTLE_MS after the hub link came back: its own share of
 // REJOIN_SPREAD_MS, by its id, the same each time.
-fn rejoin_spread_ms(station : String) -> Int64 {
-  let share = match base_codec::hex_decode(crypto::sha256_hex(station.to_bytes()).slice(0, 4)) {
-    Some(b) if b.length() == 2 => b[0].to_int() * 256 + b[1].to_int()
-    _ => 0
-  }
-  REJOIN_SPREAD_MS * share.to_int64() / 65536L
-}
+fn rejoin_spread_ms(station : String) -> Int64 { host_mesh::hub_rejoin_spread_ms(station, REJOIN_SPREAD_MS) }
 
 // The hub link came back: the next whole build of an index followed, the one of its hour, is brought forward to
 // `settle` from now, or to `every` after its last where that is later (so a link coming back again and again builds it
@@ -1140,11 +1134,26 @@ fn keeper_rejoin(x : WsIndex, settle : Int64, every : Int64, now : Int64) -> Uni
   if at < x.hourly_at { x.hourly_at = at } // timer: burst debouncing
 }
 
+// The hub welcomed this station for the first time since it started. Whether an index followed is to read again the
+// stations a build left unread, its tries begun anew: only where they are spent (none is under way), which is a hub
+// that was long in being reached, those stations not read for want of it. A start that reached its hub at once left
+// none unread, or has a try under way: nothing more is read on it.
+fn keeper_first_welcome(x : WsIndex) -> Bool {
+  if !x.started || !x.has_unread || x.retry_at != 0L { return false }
+  x.attempts = 0
+  true
+}
+
 // The rosters changed, the hub having welcomed this station's socket `welcomes` times by then. Where that is a link
-// that came back (host_mesh `hub_came_back`), every index followed is built whole again (`keeper_rejoin`).
+// that came back (host_mesh `hub_came_back`), every index followed is built whole again (`keeper_rejoin`); where it
+// is the first welcome, what was left unread for want of the hub is read (`keeper_first_welcome`).
 fn IndexKeeper::rejoined(self : IndexKeeper, welcomes : Int, now : Int64) -> Unit {
   let back = host_mesh::hub_came_back(self.hub_welcomes, welcomes)
+  let first = welcomes > self.hub_welcomes && !back
   if welcomes > self.hub_welcomes { self.hub_welcomes = welcomes }
+  if first {
+    for ws in self.all.keys() { if keeper_first_welcome(self.all[ws]) { self.build_unread(ws, self.all[ws]) } }
+  }
   if !back { return }
   let (settle, every) = match self.rejoin {
     Some(r) => r

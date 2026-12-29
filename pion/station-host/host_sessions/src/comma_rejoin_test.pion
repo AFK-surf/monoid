@@ -1,4 +1,5 @@
-// The whole build after the hub link came back (comma_indexes.pion `keeper_rejoin`, `rejoin_spread_ms`).
+// The whole build after the hub link came back (comma_indexes.pion `keeper_rejoin`, `rejoin_spread_ms`), and what the
+// first welcome reads (`keeper_first_welcome`).
 
 test "comma-rejoin: a link that came back brings the hour's whole build forward, once, and no oftener than REJOIN_EVERY_MS" {
   let hour = 3600000L
@@ -49,4 +50,31 @@ test "comma-rejoin: each station has its own share of the spread, the same each 
     let ms = rejoin_spread_ms(id)
     debug_assert(ms >= 0L && ms < REJOIN_SPREAD_MS, "within the spread: " + ms.to_string())
   }
+}
+
+test "comma-rejoin: a first welcome that came late reads the stations left unread, their tries begun anew, and reads nothing on a start that reached its hub" {
+  // The station started with no hub: its build left the others unread, and every try of them was spent before the
+  // hub was reached.
+  let late = us_index()
+  late.has_unread = true
+  late.attempts = UNREAD_RETRY_MAX_ATTEMPTS
+  late.retry_at = 0L
+  debug_assert(keeper_first_welcome(late) && late.attempts == 0, "read now, not at the hour")
+  late.db.close()
+  // A try of them is under way: it reads them.
+  let trying = us_index()
+  trying.has_unread = true
+  trying.attempts = 2
+  trying.retry_at = 1700000005000L
+  debug_assert(!keeper_first_welcome(trying) && trying.attempts == 2, "the try under way is left to it")
+  trying.db.close()
+  // The start that reached its hub at once: none unread.
+  let read = us_index()
+  debug_assert(!keeper_first_welcome(read), "nothing unread, nothing read")
+  read.db.close()
+  let idle = us_index()
+  idle.started = false
+  idle.has_unread = true
+  debug_assert(!keeper_first_welcome(idle), "no build of an index no connect follows")
+  idle.db.close()
 }

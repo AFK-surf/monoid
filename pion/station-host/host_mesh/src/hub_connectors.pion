@@ -27,6 +27,16 @@ pub fn PlaneInbox::hub_welcomes(self : PlaneInbox) -> Int { self.hub_welcome_cou
 /// welcome is none: nothing was heard before it, and what a part reads as it starts is read then.
 pub fn hub_came_back(seen : Int, welcomes : Int) -> Bool { welcomes > seen && welcomes >= 2 }
 
+/// A station's own share of `span`, by its id, the same each time (as `hub_retry_delay` spreads the tries of a link):
+/// what the stations a hub lost together do once it has them back is not done by all of them at once.
+pub fn hub_rejoin_spread_ms(station : String, span : Int64) -> Int64 {
+  let share = match base_codec::hex_decode(crypto::sha256_hex(station.to_bytes()).slice(0, 4)) {
+    Some(b) if b.length() == 2 => b[0].to_int() * 256 + b[1].to_int()
+    _ => 0
+  }
+  span * share.to_int64() / 65536L
+}
+
 /// The hub welcomed the socket (the plane's own word, and a test's standing in for it).
 pub fn PlaneInbox::hub_welcomed(self : PlaneInbox) -> Unit { let _ = self.hub_welcome_count.fetch_add(1) }
 
