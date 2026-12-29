@@ -1,0 +1,195 @@
+// Shared open/backfill/maintenance lifecycle for `entry` companion tables (`entry_media`, `entry_person_row`, `entry_thing`).
+// Each companion keeps its own DDL, predicate, projection, and subtle behavior flags in `EntryCompanionSpec`.
+import "base_codec"
+import "sql"
+
+/// How a companion interacts with a legacy covering index on `entry`.
+enum EntryLegacyIndex {
+  None
+  /// Try `index` first and fall back to scanning `entry` when missing or unusable (`entry_person`).
+  Fallback(String)
+  /// Gate backfill on `seen_key`, skip range delete when indexed, and drop `index` when done (`entry_things`).
+  Retire(String, String)
+}
+
+struct EntryCompanionSpec {
+  table : String
+  ready_key : String
+  fill_key : String
+  defs : Array[(String, String)]
+  pred : String
+  insert_cols : String
+  select_cols : String
+  rebuild_all : Bool
+  delete_empty_if_pending : Bool
+  ready_short_circuit : Bool
+  legacy : EntryLegacyIndex
+}
+
+fn entry_companion_drop_if_present(b : sql::Burst, defs : Map[String, String], table : String, name : String) -> sql::SqlResult[Unit] {
+  if !defs.contains(name) { return sql::SqlResult::Ok(()) }
+  let stmt = if name == table { "DROP TABLE " } else { "DROP TRIGGER " }
+  if b.exec(stmt + name) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  sql::SqlResult::Ok(())
+}
+
+fn entry_companion_open(db : sql::Sql, spec : EntryCompanionSpec, defs : Map[String, String], pending : Bool, writable : Bool) -> sql::SqlResult[Unit] {
+  db.verified_tables.remove(spec.ready_key)
+  db.verified_tables.remove(spec.fill_key)
+  let changed : Array[(String, String)] = []
+  for pair in spec.defs {
+    if defs.get(pair.0) != Some(pair.1.replace(" IF NOT EXISTS", "")) { changed.push(pair) }
+  }
+  let has_seen = match spec.legacy {
+    EntryLegacyIndex::Retire(seen, _) => db.verified_tables.contains(seen)
+    _ => false
+  }
+  if changed.length() == 0 {
+    if !pending { db.verified_tables.set(spec.ready_key, true) }
+    if writable && (pending || has_seen) { db.verified_tables.set(spec.fill_key, true) }
+    return sql::SqlResult::Ok(())
+  }
+  if !writable { return sql::SqlResult::Ok(()) }
+  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+    let to_apply = if spec.rebuild_all { spec.defs } else { changed }
+    if spec.rebuild_all {
+      let mut i = to_apply.length()
+      while i > 0 {
+        i -= 1
+        if entry_companion_drop_if_present(b, defs, spec.table, to_apply[i].0) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+    }
+    for pair in to_apply {
+      if !spec.rebuild_all {
+        if entry_companion_drop_if_present(b, defs, spec.table, pair.0) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      if b.exec(pair.1) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    let any = [false]
+    let empty = match b.query_each("SELECT 1 FROM entry WHERE station >= '' LIMIT 1", [], fn(_r : sql::SqlRow) -> Bool {
+      any[0] = true
+      false
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => !any[0]
+    }
+    if empty {
+      if !spec.delete_empty_if_pending || pending {
+        if b.run_typed("DELETE FROM meta WHERE key = ?", [sql::SqlParam::Text(spec.fill_key)]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+    } else if b.run_typed(sql_meta_put(), [sql::SqlParam::Text(spec.fill_key), sql::SqlParam::Text("1")]) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(empty)
+  })
+  match res {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(empty) => {
+      if empty { db.verified_tables.set(spec.ready_key, true) }
+      if !empty || has_seen { db.verified_tables.set(spec.fill_key, true) }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+fn entry_companion_step_in(db : sql::Sql, spec : EntryCompanionSpec, n : Int) -> sql::SqlResult[Bool] {
+  let key = sql::SqlParam::Text(spec.fill_key)
+  let cursor = match row_typed(db, "SELECT value FROM meta WHERE key = ?", [key], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(v)) => parse_said_cursor(v)
+    _ => {
+      if spec.legacy is EntryLegacyIndex::Retire(seen, idx) && db.verified_tables.contains(seen) {
+        if db.exec("DROP INDEX IF EXISTS " + idx) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      return sql::SqlResult::Ok(false)
+    }
+  }
+  let after : Array[sql::SqlParam] = []
+  let lower = match cursor {
+    Some((st, th, seq)) => {
+      after.push(sql::SqlParam::Text(st))
+      after.push(sql::SqlParam::Int(th))
+      after.push(sql::SqlParam::Int(seq))
+      "(station, thread, n) > (?, ?, ?)"
+    }
+    None => "station >= ''"
+  }
+  let page_params = after.copy()
+  page_params.push(sql::SqlParam::Int(n))
+  let mut count = 0
+  let last : Array[(String, Int, Int)] = []
+  let collect = fn(r : sql::SqlRow) -> Bool {
+    count += 1
+    last.clear()
+    last.push((r.col_text(0), r.col_int(1), r.col_int(2)))
+    true
+  }
+  let filter = " AND (" + spec.pred + ")"
+  let (idx_initial, idx_name, fallback) = match spec.legacy {
+    EntryLegacyIndex::None => (false, "", false)
+    EntryLegacyIndex::Fallback(idx) => (true, idx, true)
+    EntryLegacyIndex::Retire(seen, idx) => (db.verified_tables.contains(seen), idx, false)
+  }
+  let mut use_index = idx_initial
+  let idx_source = "entry INDEXED BY " + idx_name
+  if use_index {
+    let idx_page = "SELECT station, thread, n FROM " + idx_source + " WHERE " + lower + filter + " ORDER BY station, thread, n LIMIT ?"
+    match db.query_each(idx_page, page_params, collect) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) if fallback && (e.message.contains("no such index") || e.message.contains("cannot use index")) => {
+        use_index = false
+        count = 0
+        last.clear()
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  if !use_index {
+    let raw_page = "SELECT station, thread, n FROM entry WHERE " + lower + " ORDER BY station, thread, n LIMIT ?"
+    if db.query_each(raw_page, page_params, collect) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  if last.length() > 0 {
+    let (end_st, end_th, end_n) = last[0]
+    let bounds = after.copy()
+    bounds.push(sql::SqlParam::Text(end_st))
+    bounds.push(sql::SqlParam::Int(end_th))
+    bounds.push(sql::SqlParam::Int(end_n))
+    let range = lower + " AND (station, thread, n) <= (?, ?, ?)"
+    if !spec.rebuild_all && !use_index {
+      if db.run_typed("DELETE FROM " + spec.table + " WHERE " + range, params=bounds) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    }
+    let from = if use_index { idx_source } else { "entry" }
+    // uncounted: only writes companion tables (entry_media, entry_person_row, entry_thing), none counted in log_bytes.
+    let insert = "INSERT OR IGNORE INTO " + spec.table + " " + spec.insert_cols + " SELECT " + spec.select_cols + " FROM " + from + " WHERE " + range + filter
+    if db.run_typed(insert, params=bounds) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    if count == n && n > 0 {
+      let end = [base_codec::json_str(end_st), base_codec::json_int(end_th), base_codec::json_int(end_n)]
+      if db.run_typed("UPDATE meta SET value = ? WHERE key = ?", params=[sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(end))), key]) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+      return sql::SqlResult::Ok(true)
+    }
+  }
+  if db.run_typed("DELETE FROM meta WHERE key = ?", params=[key]) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  if spec.legacy is EntryLegacyIndex::Retire(_, idx) {
+    if db.exec("DROP INDEX IF EXISTS " + idx) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  sql::SqlResult::Ok(false)
+}
+
+fn maint_entry_companion(db : sql::Sql, b : Option[sql::Budget], spec : EntryCompanionSpec, n : Int) -> MaintStepped {
+  if spec.ready_short_circuit && db.verified_tables.contains(spec.ready_key) {
+    db.verified_tables.remove(spec.fill_key)
+    return MaintStepped::More(false)
+  }
+  let step = maint_stepped_of(maint_within(db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { entry_companion_step_in(d, spec, n) }), fn(more : Bool) -> Bool { more })
+  match step {
+    MaintStepped::More(false) => {
+      if spec.legacy is EntryLegacyIndex::Retire(seen, _) { db.verified_tables.remove(seen) }
+      db.verified_tables.remove(spec.fill_key)
+      db.verified_tables.set(spec.ready_key, true)
+    }
+    _ => ()
+  }
+  step
+}
