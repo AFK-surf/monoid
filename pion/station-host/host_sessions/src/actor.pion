@@ -2318,7 +2318,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   Checked(_, id, _, _, _, _, _) | HostSaid(_, id, _, _, _, true) if owner.failover.auth_recheck_waiters.contains(id) => { let _ = profiles.flush_status_writes(db, owner.mono_ms()) }
                   _ => ()
                 }
-                settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,accepted)
+                settle_auth_recheck_waiters(w,s,engine,db,owner,profiles.tokens,done,accepted,overtaken=profiles.tokens.last_host_said_overtaken)
                 link_profiled(w,db,owner,profiles,remoting,done)
                 drain_link_starts(s)
                 if limit_answered(owner, done) { let _ = profiles.flush_status_writes(db, owner.mono_ms()) }

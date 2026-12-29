@@ -25,12 +25,25 @@ struct Attempt {
 }
 
 fn attempt_failed(reason : String, message : String) -> Attempt {
-  let retryable = ["auth","refused","blocked","denied","rate_limit","overloaded","model","exited"].contains(reason)
+  let restricted = station_drivers::provider_account_restricted(message)
+  let retryable = !restricted && ["auth","rate_limit","overloaded","model","exited"].contains(reason)
   Attempt::{reason:reason,message:message,retryable:retryable,skip:reason != "model",timeout:false}
 }
 
 // One that never got to a turn of the model's (an open, a prompt, a request refused, a process gone): tried on another.
 fn attempt_elsewhere(reason : String, message : String) -> Attempt { Attempt::{reason:reason,message:message,retryable:true,skip:true,timeout:false} }
+
+fn open_attempt_error(msg : String) -> Attempt {
+  let trimmed = msg.trim()
+  if trimmed != "" && station_drivers::provider_account_restricted(trimmed) {
+    return attempt_failed("denied", head_chars(trimmed, 200))
+  }
+  let reason = parse_claude::classify_result(trimmed)
+  if ["refused", "blocked", "denied"].contains(reason) {
+    return attempt_failed(reason, if reason == "blocked" { "403 blocked" } else { head_chars(trimmed, 160) })
+  }
+  attempt_elsewhere("open", msg)
+}
 
 fn attempt_timeout() -> Attempt { Attempt::{reason:"timeout",message:"timed out",retryable:false,skip:false,timeout:true} }
 
@@ -318,7 +331,7 @@ fn codex_infer_exchange(
             let _ = send("thread/unsubscribe", base_codec::json_obj([("threadId", base_codec::json_str(thread_id))]), CodexInferStep::UnsubscribeRetry)
             return Err(attempt_failed("mcp_exposed", "cannot open a text-only Codex session"))
           }
-          return Err(attempt_elsewhere("open", field(prop(frame, "error"), "message")))
+          return Err(open_attempt_error(field(prop(frame, "error"), "message")))
         }
         match pending_step {
           CodexInferStep::Init => {
@@ -484,6 +497,27 @@ fn complete_text_body(model : String, instructions : String, input : String, max
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
+fn complete_http_error(status : Int, body : String) -> Attempt {
+  let msg = body.trim()
+  if msg != "" && station_drivers::provider_account_restricted(msg) {
+    return attempt_failed("denied", head_chars(msg, 200))
+  }
+  if status == 403 {
+    let reason = parse_claude::auth_failure_reason("403 " + msg)
+    if ["refused", "blocked", "denied"].contains(reason) {
+      let summary = if reason == "blocked" {
+        "403 blocked"
+      } else if msg != "" {
+        head_chars("403 " + msg, 160)
+      } else {
+        "403 " + reason
+      }
+      return attempt_failed(reason, summary)
+    }
+  }
+  attempt_elsewhere("api", "title completion failed")
+}
+
 fn complete_text(w : World, data : String, c : Completion, instructions : String, input : String, max_tokens : Int, deadline_us : Int64, station : host_runtime::CancelToken) -> Result[String,Attempt] {
   let headers : Array[(String,String)] = []
   for h in c.headers {
@@ -501,7 +535,7 @@ fn complete_text(w : World, data : String, c : Completion, instructions : String
     Ok(r) => r
     Err(_) => return Err(if host_runtime::cancelled(station) { attempt_timeout() } else { attempt_elsewhere("api","title completion failed") })
   }
-  if status < 200 || status > 299 { return Err(attempt_elsewhere("api","title completion failed")) }
+  if status < 200 || status > 299 { return Err(complete_http_error(status, text)) }
   let answer = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return Err(attempt_elsewhere("api","title completion missing")) }
   let message = match prop(answer,"choices") { Arr(xs) if xs.length() > 0 => prop(xs[0],"message"); _ => base_codec::json_null() }
   match (prop(message,"content"),prop(message,"tool_calls")) {
