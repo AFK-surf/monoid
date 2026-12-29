@@ -13,8 +13,9 @@
 //     person shared that login with B, a message, a rename and a pin asked of it while it moves refused with nothing
 //     written, each in effect once on B after; 2k one on a login that cannot be shared: refused, moved after that login
 //     was moved by itself, back on A while it is on B;
-//   3 faults, each on a chat of its own and from a state checked clean: n none (a 300 MB room moved with its needs), a B
-//     killed in the first pass, b A killed while the chat is held, c B killed as
+//   3 faults, each on a chat of its own and from a state checked clean (each part that moves a single chat shares A's
+//     login with the target station first and unshares it on exit, as a person does): n none (a 300 MB room moved with
+//     its needs), a B killed in the first pass, b A killed while the chat is held, c B killed as
 //     it took the chat, d move.stop in the first pass, e C without room, f A handed over to a fresh process (SIGUSR2 to
 //     its launcher) in an agent's turn and in a move's;
 //   3h C on a sparse volume over the floor, its disk filled by allocation once a chat's first pass began there: the
@@ -614,17 +615,66 @@ const failuresOf = (l: J): { item: string; error: string }[] =>
   Array.isArray(l?.failures) && l.failures.length > 0 ? l.failures.map((f: J) => ({ item: named(f.item ?? "-"), error: String(f.error) })) : l?.failed ? [{ item: named(l.failed.item ?? "-"), error: String(l.failed.error) }] : [];
 /// What a turn said of item `id` failing ("chats <key>"), else of the first that failed; "" where none did.
 const failedWhy = (l: J, id?: string) => (failuresOf(l).find((f) => id === undefined || f.item === id) ?? (id === undefined ? undefined : failuresOf(l)[0]))?.error ?? "";
-/// A failed turn's `last.lent` against A's login as it is now: what it lists lent must still be lent (A's login shared
-/// with the other), none once the lending was taken back (`489f4480e`: `last.lent` is what the turn left lent).
-async function lentLeft(l: J): Promise<void> {
+/// The Claude logins of station `n` as its config has them, each with its share.
+const claudeLogins = (n: Name): { id: string; share: J }[] =>
+  (JSON.parse(readFileSync(`${DATA[n]}/config.json`, "utf8")).profiles ?? []).filter((p: J) => p.runtime === "claude").map((p: J) => ({ id: p.id, share: p.share ?? null }));
+const loginsText = (to: Name) => `A's ${brief(claudeLogins("A"))}; ${to}'s ${brief(claudeLogins(to))}`;
+/// The share id of A's login when A hosts it for A and `to` alone and `to` borrows it from A.
+function sharedWith(to: Name, login = "cc"): string | undefined {
+  if (idOf(to) === "" || !existsSync(`${DATA.A}/config.json`) || !existsSync(`${DATA[to]}/config.json`)) return undefined;
+  const here = claudeLogins("A").find((p) => p.id === login)?.share;
+  if (here == null || here.borrowed === true || [...(here.allow ?? [])].sort().join() !== [aId, idOf(to)].sort().join()) return undefined;
+  return claudeLogins(to).some((p) => p.share?.id === here.id && p.share.borrowed === true && p.share.host === aId) ? here.id : undefined;
+}
+/// Under explicit sharing, a single-chat move never lends or moves the login: `last.lent` is empty, no account moved,
+/// A still hosts the same share for `to`, and `to` still borrows it.
+function notAutoLent(l: J, to: Name, share: string): void {
   const lent = ((l?.lent ?? []) as J[]).map((x: J) => (typeof x === "string" ? x : named(x)));
-  const shared = (JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).filter((p: J) => p.share != null && p.share.borrowed !== true && (p.share.allow ?? []).length > 0);
-  log(`  the turn's lent ${brief(lent)}; A's logins shared now ${brief(shared.map((p: J) => ({ id: p.id, allow: p.share.allow })))}`);
-  if (lent.length > 0 && shared.length === 0) throw new Error(`the turn lists ${lent.join(", ")} lent, and A lends nothing now`);
+  const moved = doneOf(l).filter((d) => d.module === "accounts");
+  log(`  the turn's lent ${brief(lent)}; moved accounts ${brief(moved)}; ${loginsText(to)}`);
+  if (lent.length > 0) throw new Error(`the turn lists ${lent.join(", ")} lent; a move never auto-lends`);
+  if (moved.length > 0) throw new Error(`the turn moved accounts ${brief(moved)}`);
+  if (sharedWith(to) !== share) throw new Error(`login share changed (expected ${share}): ${loginsText(to)}`);
+}
+/// Share A's login with `to` by hand (profile.share, for A and `to` alone) and wait until `to` borrows it.
+function shareLoginFor(label: string, to: Name, onShare?: (id: string) => void, login = "cc"): Promise<boolean> {
+  return check(`${label}: the login shared with ${to} by hand (profile.share, for A and ${to} alone): A still hosts it, ${to} borrows it`, async () => {
+    await a.call("profile.share", { station: A, id: login, on: true, allow: [aId, idOf(to)] });
+    log(`  waiting for ${to} to borrow it`);
+    const share = await whenChanged([DATA.A, DATA[to]], () => sharedWith(to, login), 30_000, () => `not shared and borrowed: ${loginsText(to)}`);
+    log(`  ${loginsText(to)}`);
+    onShare?.(share);
+  });
+}
+/// Unshare A's login (profile.share off) and wait until live `peers` drop their borrowed copy.
+async function unshareLoginFor(label: string, peers: Name[], login = "cc"): Promise<void> {
+  if (!existsSync(`${DATA.A}/config.json`) || !alive("A")) return;
+  if (!claudeLogins("A").some((p) => p.id === login && p.share !== null)) return;
+  const livePeers = peers.filter((n) => existsSync(`${DATA[n]}/config.json`) && alive(n));
+  await check(`${label}: end: A's login unshared (profile.share off)${livePeers.length > 0 ? `: ${livePeers.join(", ")} keeps no copy of it` : ""}`, async () => {
+    await a.call("profile.share", { station: A, id: login, on: false });
+    if (livePeers.length > 0) log(`  waiting for ${livePeers.join(", ")} to let go of its copy`);
+    await whenChanged(
+      [DATA.A, ...livePeers.map((n) => DATA[n])],
+      () => [...claudeLogins("A").filter((p) => p.id === login), ...livePeers.flatMap((n) => claudeLogins(n))].every((p) => p.share === null),
+      30_000,
+      () => `still shared or borrowed: ${(["A" as Name, ...livePeers]).map((n) => `${n}'s ${brief(claudeLogins(n))}`).join("; ")}`,
+    );
+    log(`  ${(["A" as Name, ...livePeers]).map((n) => `${n}'s ${brief(claudeLogins(n))}`).join("; ")}`);
+  });
+}
+/// Run a part with A's login explicitly shared with `to`, then unshared on exit so each E2E_MOVE_ONLY part stands alone.
+async function withShared(label: string, to: Name, body: (share: string) => Promise<void>): Promise<void> {
+  let share = "";
+  try {
+    if (await shareLoginFor(label, to, (id) => { share = id; })) await body(share);
+  } finally {
+    await unshareLoginFor(label, [to]);
+  }
 }
 const outcome = (l: J) => `done [${(l?.done ?? []).map(named).join(", ")}]${(l?.lent ?? []).length > 0 ? ` lent [${l.lent.map(named).join(", ")}]` : ""} refused [${(l?.refused ?? []).map((r: J) => `${named(r.item)}: ${r.why}`).join(" | ")}] failed ${failuresOf(l).length > 0 ? failuresOf(l).map((f) => `${f.item}: ${f.error}`).join(" | ") : "none"}${l?.stoppedBy !== undefined ? ` stoppedBy ${l.stoppedBy}` : ""}`;
-/// Chat `key` back on A from where it is, with what moved with it (its account, its jobs, its repository): the page's
-/// 全部迁回, `move.back {all}` from A's page, until it is live on A and its agent answers there.
+/// Chat `key` back on A from where it is, with what moved with it (its jobs, its repository, or its account in a whole
+/// move): the page's 全部迁回, `move.back {all}` from A's page, until it is live on A and its agent answers there.
 async function home(key: string): Promise<void> {
   for (const n of ["B", "C"] as Name[]) {
     if (!existsSync(`${DATA[n]}/stillfail.db`) || standing(n, key) !== "live") continue;
@@ -926,16 +976,10 @@ try {
   // refused until then ──
   if (part("2") && k2 !== "") {
     limit("2", 900);
-    // (A's one login, the harness's, and the Claude logins of a station as its config has them, each with its share)
     const login = "cc";
-    const logins = (n: Name): { id: string; share: J }[] => (JSON.parse(readFileSync(`${DATA[n]}/config.json`, "utf8")).profiles ?? []).filter((p: J) => p.runtime === "claude").map((p: J) => ({ id: p.id, share: p.share ?? null }));
-    const loginsText = () => `A's ${brief(logins("A"))}; B's ${brief(logins("B"))}`;
-    /// The share of A's login where it is as the person made it, for A and B alone: A hosts it, B borrows it of A.
-    const sharedWithB = (): string | undefined => {
-      const here = logins("A").find((p) => p.id === login)?.share;
-      if (here == null || here.borrowed === true || [...(here.allow ?? [])].sort().join() !== [aId, bId].sort().join()) return undefined;
-      return logins("B").some((p) => p.share?.id === here.id && p.share.borrowed === true && p.share.host === aId) ? here.id : undefined;
-    };
+    const logins = claudeLogins;
+    const loginsTextB = () => loginsText("B");
+    const sharedWithB = (): string | undefined => sharedWith("B", login);
     let share = "";
     let arrived = false;
     let movedWith: { module: string; id: string }[] = [];
@@ -963,23 +1007,23 @@ try {
     const rid = runtimeId("A", k2) ?? "";
     await check("2: its login shared with nobody: the move is refused in words, nothing of it written on A or B", async () => {
       before = texts(await untilChat(k2, (v) => v?.messages && v));
-      const had = loginsText();
+      const had = loginsTextB();
       if ([...logins("A"), ...logins("B")].some((p) => p.share !== null)) throw new Error(`a login is shared before the drill shares one: ${had}`);
       const l = await moveChat(k2, "B");
-      log(`  ${outcome(l)}; ${standings(k2)}; ${loginsText()}`);
+      log(`  ${outcome(l)}; ${standings(k2)}; ${loginsTextB()}`);
       // (station.move.why.accountNeedsShare, in the station's language)
       if (!/未共享|not shared/i.test(failedWhy(l, `chats ${k2}`))) throw new Error(`not refused for its login: ${outcome(l)}`);
       if ((l.done ?? []).length > 0 || (l.lent ?? []).length > 0) throw new Error(`something went all the same: ${outcome(l)}`);
       if (standing("A", k2) !== "live" || standing("B", k2) !== "none") throw new Error(standings(k2));
       const begun = (["A", "B"] as Name[]).flatMap((n) => [...handovers(n, "out"), ...handovers(n, "in")].filter((o) => (o.keys ?? []).includes(k2)).map((o) => `${n} ${o.id} ${o.step}`));
       if (begun.length > 0) throw new Error(`a hand-over was begun: ${brief(begun)}`);
-      if (loginsText() !== had) throw new Error(`the logins changed: ${loginsText()}; before ${had}`);
+      if (loginsTextB() !== had) throw new Error(`the logins changed: ${loginsTextB()}; before ${had}`);
     });
     await check("2: the login shared with B by hand (profile.share, for A and B alone): A still hosts it, B borrows it", async () => {
       await a.call("profile.share", { station: A, id: login, on: true, allow: [aId, bId] });
       log("  waiting for B to borrow it");
-      share = await whenChanged([DATA.A, DATA.B], sharedWithB, 30_000, () => `not shared and borrowed: ${loginsText()}`);
-      log(`  ${loginsText()}`);
+      share = await whenChanged([DATA.A, DATA.B], sharedWithB, 30_000, () => `not shared and borrowed: ${loginsTextB()}`);
+      log(`  ${loginsTextB()}`);
     });
     await check("2: the chat moved to B (move.start with what it needs), its turn ending with it there", async () => {
       for (const t of turns().filter((t) => t.session === rid)) log(`  before the move, handed on ${at(t.cwd)}: ${t.text.replace(/\s+/g, " ").slice(0, 100)}`);
@@ -1004,10 +1048,10 @@ try {
     });
     if (arrived) {
       await check("2: its login, shared already, neither lent nor moved with it: A still hosts it, B borrows it by the same share", async () => {
-        log(`  lent ${brief(lentWith)}; moved ${brief(movedWith)}; ${loginsText()}`);
+        log(`  lent ${brief(lentWith)}; moved ${brief(movedWith)}; ${loginsTextB()}`);
         if (movedWith.some((x) => x.module === "accounts")) throw new Error(`the login moved: ${brief(movedWith)}`);
         if (lentWith.length > 0) throw new Error(`said lent: ${brief(lentWith)}`);
-        if (sharedWithB() !== share) throw new Error(`not as it was shared (${share}): ${loginsText()}`);
+        if (sharedWithB() !== share) throw new Error(`not as it was shared (${share}): ${loginsTextB()}`);
       });
       await check("2: the device lists the chat once, on B", () => listedOnceOn(k2, "B"));
       await check("2: a message, a rename and a pin asked while it was moving: each refused (chat_moving), nothing of them written on A or B", async () => {
@@ -1139,10 +1183,10 @@ try {
           log(`  B's row: ${brief(onB)}`);
           await listedOnceOn(k2, "A");
         });
-        // (what a move lent is taken back as its chat is home; what a person shared is theirs to end)
+        // (a login shared by a person stays shared when its chat comes home; only turning sharing off ends it)
         await check("2: back on A, the login still shared with B as the person shared it", async () => {
-          log(`  ${loginsText()}`);
-          if (sharedWithB() !== share) throw new Error(`not as it was shared (${share}): ${loginsText()}`);
+          log(`  ${loginsTextB()}`);
+          if (sharedWithB() !== share) throw new Error(`not as it was shared (${share}): ${loginsTextB()}`);
         });
       }
     }
@@ -1150,8 +1194,8 @@ try {
       await check("2: end: A as part 2 found it, its login shared with nobody (profile.share off): B keeps no copy of it", async () => {
         await a.call("profile.share", { station: A, id: login, on: false });
         log("  waiting for B to let go of its copy");
-        await whenChanged([DATA.A, DATA.B], () => [...logins("A"), ...logins("B")].every((p) => p.share === null), 30_000, () => `still shared or borrowed: ${loginsText()}`);
-        log(`  ${loginsText()}`);
+        await whenChanged([DATA.A, DATA.B], () => [...logins("A"), ...logins("B")].every((p) => p.share === null), 30_000, () => `still shared or borrowed: ${loginsTextB()}`);
+        log(`  ${loginsTextB()}`);
       });
     }
   }
@@ -1414,7 +1458,7 @@ try {
 
   // ── 6: a chat moved to a station that still holds a retired copy of it (what this morning's failed retirement left
   // on the real target, of every chat) and back ──
-  if (part("6") && (limit("6", 900), await clean("6"))) {
+  if (part("6") && (limit("6", 900), await clean("6"))) await withShared("6", "B", async () => {
     /// Each file of `room` (relative path) by a digest of its bytes.
     const snapshot = (room: string): Map<string, string> => {
       const m = new Map<string, string>();
@@ -1584,10 +1628,10 @@ try {
         });
       }
     }
-  }
+  });
   // ── 6b: a chat whose key is live on both stations (moved A→B, then put back in sight on A by hand): A's page shows it
   // as one that cannot move, in words, and a move asked anyway is refused, nothing of B changed ──
-  if (part("6b") && (limit("6b", 600), await clean("6b"))) {
+  if (part("6b") && (limit("6b", 600), await clean("6b"))) await withShared("6b", "B", async () => {
     let kl = "";
     const keep = join(DATA.A, `move-live-${tag}.json`); // The hand-over files are renamed beside this snapshot.
     const live = (mode: "live" | "restore") => execFileSync(process.execPath, ["--no-warnings", join(dirname(new URL(import.meta.url).pathname), "move-live.ts"), process.env.E2E_SF_SRC!, DATA.A, kl, mode, keep], { encoding: "utf8", timeout: 120_000 }).trim();
@@ -1640,10 +1684,10 @@ try {
       }
       await home(kl).catch((e) => log(`  6b's chat not brought home: ${String(e).slice(0, 300)}`));
     }
-  }
+  });
 
   // ── 3: faults ──
-  if (part("3n") && (limit("3n", 900), await clean("3n"))) {
+  if (part("3n") && (limit("3n", 900), await clean("3n"))) await withShared("3n", "B", async (share) => {
     // (drill-move-7's 3b: a chat's first pass cut half a second after its login moved, B's answer's stream reset, with
     // nothing killed; this is that alone)
     let key = "";
@@ -1653,11 +1697,12 @@ try {
       const l = await moveChat(key, "B");
       const o = outOf(key);
       log(`  ${outcome(l)}; its hand-over ${o?.id} ${o?.step}: ${o?.error ?? ""} (${o?.done ?? "?"} of ${o?.total ?? "?"} bytes); steps ${brief(steps.A!.of(o?.id ?? "").map((s) => `${s.step}${s.held ? "*" : ""}+${s.at - t0}`))}`);
+      notAutoLent(l, "B", share);
       if (standing("B", key) !== "live") throw new Error(`${standings(key)}; ${outcome(l)}`);
     });
     if (key !== "") await endsWell("3n", key);
-  }
-  if (part("3a") && (limit("3a", 900), await clean("3a"))) {
+  });
+  if (part("3a") && (limit("3a", 900), await clean("3a"))) await withShared("3a", "B", async (share) => {
     let key = "";
     let failedLent: J = null;
     await check("3a: B killed (SIGKILL, its machine as it loses power) during the chat's first pass, started again", async () => {
@@ -1675,10 +1720,10 @@ try {
         await up("B");
       }
     });
-    if (failedLent !== null) await check("3a: the failed turn lists no login lent, its lending taken back", () => lentLeft(failedLent));
+    if (failedLent !== null) await check("3a: the failed turn neither lends nor moves the login; A still hosts it and B still borrows it", () => notAutoLent(failedLent, "B", share));
     if (key !== "") await endsWell("3a", key);
-  }
-  if (part("3b") && (limit("3b", 900), await clean("3b"))) {
+  });
+  if (part("3b") && (limit("3b", 900), await clean("3b"))) await withShared("3b", "B", async () => {
     let key = "";
     await check("3b: A killed while the chat is held (its second pass), started again", async () => {
       key = await faultChat("f3b", 300);
@@ -1699,8 +1744,8 @@ try {
       }
     });
     if (key !== "") await endsWell("3b", key);
-  }
-  if (part("3c") && (limit("3c", 900), await clean("3c"))) {
+  });
+  if (part("3c") && (limit("3c", 900), await clean("3c"))) await withShared("3c", "B", async () => {
     let key = "";
     let note = "";
     await check("3c: B killed just after it took the chat (A says it went), started again; a message said meanwhile", async () => {
@@ -1740,8 +1785,8 @@ try {
       });
     }
     if (key !== "") await endsWell("3c", key);
-  }
-  if (part("3d") && (limit("3d", 900), await clean("3d"))) {
+  });
+  if (part("3d") && (limit("3d", 900), await clean("3d"))) await withShared("3d", "B", async () => {
     let key = "";
     await check("3d: move.stop during the first pass: the chat here and working, last.stoppedBy says who", async () => {
       key = await faultChat("f3d", 300);
@@ -1755,125 +1800,131 @@ try {
       if (standing("A", key) !== "live") throw new Error(standings(key));
     });
     if (key !== "") await endsWell("3d", key);
-  }
+  });
   if (part("3e") && (limit("3e", 900), await clean("3e"))) {
     let unmount: (() => void) | undefined;
-    /// The logins moved to C with a chat's needs (its chat refused or not): brought back each before C goes.
+    let share = "";
+    /// Any login unexpectedly moved to C (none under explicit sharing): brought back before C goes.
     const toC = new Set<string>();
     try {
-      let key = "";
-      let freeBefore = 0;
-      await check("3e: C enrolled with its data on a small volume of its own", async () => {
-        cId = await enroll("C", "move-small");
-        C = `${ws}/${cId}`;
-        stationDo("second-stop", "third");
-        // (a station keeps 1 GB free past what a chat takes, replica/retire.ts HEADROOM, handover.ts's `need`: C has room for a
-        // small chat and not for a big one; drill 10's 120 MB took none)
-        unmount = mountMoveVolume(WORK, DATA.C, 1600, "drillsmall");
-        // (a login of C's own, so a chat made there answers with nothing moved to it)
-        addLogin("C", "cc-c");
-        stationDo("again", "third");
-        await a.until({ topic: "stations", scope: ws }, (v) => (v ?? []).find((s: J) => s.id === cId && s.online), 120_000);
-        const s = statfsSync(DATA.C);
-        freeBefore = Number(s.bavail) * Number(s.bsize);
-        log(`  C ${cId}: ${(freeBefore / 1024 / 1024).toFixed(0)} MB free`);
-      });
-      if (cId !== "" && unmount !== undefined) {
-        let tooBig: J = null;
-        await check("3e: a chat larger than C's free room: refused before it is held, saying what to do, or failed with the chat working on A and C clean", async () => {
-          key = await faultChat("f3e", Math.ceil((freeBefore - 1024 * 1048576) / 1048576) + 60, 300);
-          const t0 = Date.now();
-          await a.call("move.start", { station: A, to: cId, module: "chats", item: key, withNeeds: true });
-          const l = await turnEnds("A", t0);
-          for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
-          const o = outOf(key);
-          const why = failedWhy(l, `chats ${key}`) || (l.refused ?? []).map((r: J) => r.why).join(" | ");
-          log(`  ${outcome(l)}; its hand-over ${o?.step} held=${o?.held}`);
-          if (standing("A", key) !== "live") throw new Error(standings(key));
-          if (o !== null && o.held !== false) throw new Error("it was held before it was refused");
-          // (the station's words in either language: station.move.why.noRoom, zh 「…先在那边腾出空间，或换一台 station」)
-          if (!/free|room|space|腾出|空间/i.test(why)) throw new Error(`what it said does not say what to do about room: ${why}`);
+      try {
+        let key = "";
+        let freeBefore = 0;
+        await check("3e: C enrolled with its data on a small volume of its own", async () => {
+          cId = await enroll("C", "move-small");
+          C = `${ws}/${cId}`;
+          stationDo("second-stop", "third");
+          // (a station keeps 1 GB free past what a chat takes, replica/retire.ts HEADROOM, handover.ts's `need`: C has room for a
+          // small chat and not for a big one; drill 10's 120 MB took none)
+          unmount = mountMoveVolume(WORK, DATA.C, 1600, "drillsmall");
+          // (a login of C's own, so a chat made there answers with nothing moved to it)
+          addLogin("C", "cc-c");
+          stationDo("again", "third");
+          await a.until({ topic: "stations", scope: ws }, (v) => (v ?? []).find((s: J) => s.id === cId && s.online), 120_000);
           const s = statfsSync(DATA.C);
-          const free = Number(s.bavail) * Number(s.bsize);
-          log(`  C free before ${(freeBefore / 1048576).toFixed(0)} MB, after ${(free / 1048576).toFixed(0)} MB`);
-          await whenChanged([`${DATA.C}/replica`], () => !handovers("C", "in").some((i) => (i.keys ?? []).includes(key) && i.step === "coming") && true, 120_000, () => `C's hand-over in: ${brief(handovers("C", "in"))}`);
-          if (free < freeBefore - 20 * 1048576) throw new Error(`C has ${((freeBefore - free) / 1048576).toFixed(0)} MB less free than before`);
-          tooBig = l;
+          freeBefore = Number(s.bavail) * Number(s.bsize);
+          log(`  C ${cId}: ${(freeBefore / 1024 / 1024).toFixed(0)} MB free`);
         });
-        if (tooBig !== null) await check("3e: the too-big chat's failed turn lists no login lent, its lending taken back", () => lentLeft(tooBig));
-        if (key !== "") {
-          await check("3e: the chat answers on A, listed once there", async () => {
-            await listedOnceOn(key, "A");
-            const said = await say(key, `drill-note:f3e-${tag}`, `drill-noted f3e-${tag}`);
-            if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "A") throw new Error(said);
+        if (cId !== "" && unmount !== undefined) {
+          const shared = await shareLoginFor("3e", "C", (id) => { share = id; });
+          if (shared) {
+            let tooBig: J = null;
+            await check("3e: a chat larger than C's free room: refused before it is held, saying what to do, or failed with the chat working on A and C clean", async () => {
+              key = await faultChat("f3e", Math.ceil((freeBefore - 1024 * 1048576) / 1048576) + 60, 300);
+              const t0 = Date.now();
+              await a.call("move.start", { station: A, to: cId, module: "chats", item: key, withNeeds: true });
+              const l = await turnEnds("A", t0);
+              for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
+              const o = outOf(key);
+              const why = failedWhy(l, `chats ${key}`) || (l.refused ?? []).map((r: J) => r.why).join(" | ");
+              log(`  ${outcome(l)}; its hand-over ${o?.step} held=${o?.held}`);
+              if (standing("A", key) !== "live") throw new Error(standings(key));
+              if (o !== null && o.held !== false) throw new Error("it was held before it was refused");
+              // (the station's words in either language: station.move.why.noRoom, zh 「…先在那边腾出空间，或换一台 station」)
+              if (!/free|room|space|腾出|空间/i.test(why)) throw new Error(`what it said does not say what to do about room: ${why}`);
+              const s = statfsSync(DATA.C);
+              const free = Number(s.bavail) * Number(s.bsize);
+              log(`  C free before ${(freeBefore / 1048576).toFixed(0)} MB, after ${(free / 1048576).toFixed(0)} MB`);
+              await whenChanged([`${DATA.C}/replica`], () => !handovers("C", "in").some((i) => (i.keys ?? []).includes(key) && i.step === "coming") && true, 120_000, () => `C's hand-over in: ${brief(handovers("C", "in"))}`);
+              if (free < freeBefore - 20 * 1048576) throw new Error(`C has ${((freeBefore - free) / 1048576).toFixed(0)} MB less free than before`);
+              tooBig = l;
+            });
+            if (tooBig !== null) await check("3e: the too-big chat's failed turn neither lends nor moves the login; A still hosts it and C still borrows it", () => notAutoLent(tooBig, "C", share));
+            if (key !== "") {
+              await check("3e: the chat answers on A, listed once there", async () => {
+                await listedOnceOn(key, "A");
+                const said = await say(key, `drill-note:f3e-${tag}`, `drill-noted f3e-${tag}`);
+                if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "A") throw new Error(said);
+              });
+            }
+            // (the larger of 20 GiB and a tenth of its disk, handover.ts `floorOf`, is a reminder, not a limit: C, on 1.6 GB,
+            // far below it, still takes a small chat that leaves HEADROOM free there)
+            await check("3e: a small chat's move to C, below the floor but leaving HEADROOM: it goes and answers on C", async () => {
+              const small = await newChat(`f3e-small-${tag}`);
+              const t0 = Date.now();
+              await a.call("move.start", { station: A, to: cId, module: "chats", item: small, withNeeds: true });
+              const l = await turnEnds("A", t0);
+              for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
+              log(`  ${outcome(l)}`);
+              const why = failedWhy(l, `chats ${small}`) || (l.refused ?? []).map((r: J) => r.why).join(" | ");
+              if (why !== "") throw new Error(`refused below the floor: ${why}`);
+              notAutoLent(l, "C", share);
+              if (standing("C", small) !== "live") throw new Error(standings(small));
+              const said = await say(small, `drill-note:f3e-small-${tag}`, `drill-noted f3e-small-${tag}`);
+              if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "C") throw new Error(said);
+            });
+          }
+          await check("3e: C still works where it needs no room for a chat: a chat made on C answers there, and C answers its move page", async () => {
+            const { key: made } = await a.call("chat.create", { station: C, runtime: "claude", profile: "cc-c" });
+            await a.call("chat.send", { station: C, session: made, text: `drill-note:f3e-c-${tag}` });
+            const v = await a.until({ topic: "chat", station: C, session: made }, (v) => failedSend(v, `drill-note:f3e-c-${tag}`) ?? texts(v).find((t) => t.startsWith(`drill-noted f3e-c-${tag}`)), 120_000);
+            if (typeof v !== "string") throw new Error(`what was said on C did not go: ${v.failed}`);
+            if (at(/cwd=(\S+)/.exec(v)?.[1] ?? "") !== "C") throw new Error(v);
+            const t0 = Date.now();
+            const page = await a.until({ topic: "stationMove", station: C, to: aId, module: "chats" }, (p) => p?.modules && p, 60_000);
+            await a.answered(cId, "/move", t0, 10_000, true);
+            log(`  answered on C: ${v.slice(0, 120)}; C's move page: ${talliesText(page)}`);
           });
         }
-        // (the larger of 20 GiB and a tenth of its disk, handover.ts `floorOf`, is a reminder, not a limit: C, on 1.6 GB,
-        // far below it, still takes a small chat that leaves HEADROOM free there)
-        await check("3e: a small chat's move to C, below the floor but leaving HEADROOM: it goes and answers on C", async () => {
-          const small = await newChat(`f3e-small-${tag}`);
+      } finally {
+        // Bring back chats moved to C (and any login unexpectedly moved there) before taking C down.
+        // Under explicit sharing, A stays host of the login and C only borrows it.
+        if (cId !== "") {
           const t0 = Date.now();
-          await a.call("move.start", { station: A, to: cId, module: "chats", item: small, withNeeds: true });
-          const l = await turnEnds("A", t0);
-          for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
-          log(`  ${outcome(l)}`);
-          const why = failedWhy(l, `chats ${small}`) || (l.refused ?? []).map((r: J) => r.why).join(" | ");
-          if (why !== "") throw new Error(`refused below the floor: ${why}`);
-          if (standing("C", small) !== "live") throw new Error(standings(small));
-          const said = await say(small, `drill-note:f3e-small-${tag}`, `drill-noted f3e-small-${tag}`);
-          if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "C") throw new Error(said);
-        });
-        await check("3e: C still works where it needs no room for a chat: a chat made on C answers there, and C answers its move page", async () => {
-          const { key: made } = await a.call("chat.create", { station: C, runtime: "claude", profile: "cc-c" });
-          await a.call("chat.send", { station: C, session: made, text: `drill-note:f3e-c-${tag}` });
-          const v = await a.until({ topic: "chat", station: C, session: made }, (v) => failedSend(v, `drill-note:f3e-c-${tag}`) ?? texts(v).find((t) => t.startsWith(`drill-noted f3e-c-${tag}`)), 120_000);
-          if (typeof v !== "string") throw new Error(`what was said on C did not go: ${v.failed}`);
-          if (at(/cwd=(\S+)/.exec(v)?.[1] ?? "") !== "C") throw new Error(v);
-          const t0 = Date.now();
-          const page = await a.until({ topic: "stationMove", station: C, to: aId, module: "chats" }, (p) => p?.modules && p, 60_000);
-          await a.answered(cId, "/move", t0, 10_000, true);
-          log(`  answered on C: ${v.slice(0, 120)}; C's move page: ${talliesText(page)}`);
+          await a.call("move.back", { station: A, from: cId, all: true }).then(() => turnEnds("A", t0, 120_000)).then((l) => log(`  what moved to C brought back: ${outcome(l)}`), (e) => log(`  what moved to C not brought back: ${String(e).slice(0, 300)}`));
+          // A failed chat should leave no login hosted on C under explicit sharing. Retry any unexpectedly there before taking C down.
+          const thereOnC = await a.until({ topic: "stationMove", station: A, to: cId, module: "accounts" }, (v) => v?.modules && v, 30_000)
+            .then((v) => (v.modules.find((m: J) => m.id === "accounts")?.items ?? []).filter((x: J) => x.state === "there" || x.state === "failed").map((x: J) => x.id as string), () => [] as string[]);
+          log(`  logins moved to C: ${[...toC].join(", ") || "none"}; A's page to C says there: ${thereOnC.join(", ") || "none"}`);
+          for (const id of new Set([...thereOnC, ...toC])) {
+            const have = (JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).map((p: J) => brief(p.share ?? p.id));
+            const t1 = Date.now();
+            await a.call("move.back", { station: A, from: cId, module: "accounts", item: id }).then(() => turnEnds("A", t1, 120_000)).then((l) => log(`  ${id} back from C: ${outcome(l)}; A's profiles were ${have.join(", ")}`), (e) => log(`  ${id} not back from C: ${String(e).slice(0, 300)}`));
+          }
+        }
+        try {
+          if (cId !== "") stationDo("second-stop", "third");
+          unmount?.();
+          if (cId !== "") {
+            await a.call("workspace.removeStation", { account: a.sub, workspace: ws, station: cId }).catch((e) => log(`  C not taken out: ${e}`));
+            stationDo("second-down", "third");
+          }
+        } catch (e) {
+          log(`  C's end: ${String(e).slice(0, 300)}`);
+        }
+      }
+      // Under explicit sharing, A stays host of the login and C only borrows it; removing C must not lose A's host login.
+      if (cId !== "") {
+        await check("3e: C gone: A still hosts its login (not lost when the borrowing station leaves)", async () => {
+          const usable = () => (JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).filter((p: J) => p.id === "cc" && p.share?.borrowed !== true);
+          // (a borrowed copy is taken away once A hears its host left, some seconds after: waited for, at most 30 s)
+          const lost = await whenChanged([DATA.A], () => usable().length === 0, 30_000, () => "kept").then(() => true, () => false);
+          log(`  A's profiles: ${brief((JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).map((p: J) => ({ id: p.id, share: p.share ?? null })), 400)}`);
+          if (lost) throw new Error("A lost its host login when C left the workspace");
         });
       }
     } finally {
-      // (what moved to C, a login with a chat's needs among it, brought back before C is taken away with it: drill 9's
-      // login went A→C with 3e's refused chat and was deleted with C)
-      if (cId !== "") {
-        const t0 = Date.now();
-        await a.call("move.back", { station: A, from: cId, all: true }).then(() => turnEnds("A", t0, 120_000)).then((l) => log(`  what moved to C brought back: ${outcome(l)}`), (e) => log(`  what moved to C not brought back: ${String(e).slice(0, 300)}`));
-        // A failed chat can leave a login it needs on C. Retry each remaining login before taking C down.
-        // (a login shared as it moved is named `share:…` after its move, accounts.ts: what A's page to C says is there)
-        const thereOnC = await a.until({ topic: "stationMove", station: A, to: cId, module: "accounts" }, (v) => v?.modules && v, 30_000)
-          .then((v) => (v.modules.find((m: J) => m.id === "accounts")?.items ?? []).filter((x: J) => x.state === "there" || x.state === "failed").map((x: J) => x.id as string), () => [] as string[]);
-        log(`  logins moved to C: ${[...toC].join(", ") || "none"}; A's page to C says there: ${thereOnC.join(", ") || "none"}`);
-        for (const id of new Set([...thereOnC, ...toC])) {
-          const have = (JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).map((p: J) => brief(p.share ?? p.id));
-          const t1 = Date.now();
-          await a.call("move.back", { station: A, from: cId, module: "accounts", item: id }).then(() => turnEnds("A", t1, 120_000)).then((l) => log(`  ${id} back from C: ${outcome(l)}; A's profiles were ${have.join(", ")}`), (e) => log(`  ${id} not back from C: ${String(e).slice(0, 300)}`));
-        }
-      }
-      try {
-        if (cId !== "") stationDo("second-stop", "third");
-        unmount?.();
-        if (cId !== "") {
-          await a.call("workspace.removeStation", { account: a.sub, workspace: ws, station: cId }).catch((e) => log(`  C not taken out: ${e}`));
-          stationDo("second-down", "third");
-        }
-      } catch (e) {
-        log(`  C's end: ${String(e).slice(0, 300)}`);
-      }
-    }
-    // (drill 24: 3e moved a chat to C with its login, the chat came back alone, the login stayed hosted on C, A borrowing
-    // it, and as C left the workspace A's copy was taken away: the next part found A with no login (RESTORED BY HAND).
-    // The login is A's to keep: shared, not moved, its host stays where it was. Held until that lands, and after.)
-    if (cId !== "") {
-      await check("3e: C gone: A still has its login (what went to C with a chat is not lost with C)", async () => {
-        const usable = () => (JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).filter((p: J) => p.id === "cc" && p.share?.borrowed !== true);
-        // (a borrowed copy is taken away once A hears its host left, some seconds after: waited for, at most 30 s)
-        const lost = await whenChanged([DATA.A], () => usable().length === 0, 30_000, () => "kept").then(() => true, () => false);
-        log(`  A's profiles: ${brief((JSON.parse(readFileSync(`${DATA.A}/config.json`, "utf8")).profiles ?? []).map((p: J) => ({ id: p.id, share: p.share ?? null })), 400)}`);
-        if (lost) throw new Error("A has no login of its own any more: it went to C with a chat and was lost with C");
-      });
+      await unshareLoginFor("3e", ["C"]);
     }
   }
   // ── 3h: C's disk filled while a chat's files are going (the floor looks only before they go) ──
@@ -1887,6 +1938,7 @@ try {
       return Number(s.bavail) * Number(s.bsize);
     };
     const GiB = 1024 ** 3;
+    let share = "";
     const toC = new Set<string>();
     /// `bytes` of C's volume taken at once by allocation, none of it written (macOS F_PREALLOCATE, then the file's size
     /// set: the inner volume's free space falls, the sparse image under it does not grow); where that does not take the
@@ -1937,46 +1989,50 @@ try {
         if (freeBefore < 21 * GiB) throw new Error(`C's volume has ${(freeBefore / GiB).toFixed(2)} GiB free: not over the floor (20 GiB) with a chat's room`);
       });
       if (cId !== "" && unmount !== undefined) {
-        await check("3h: C's volume filled once the first pass began: the hand-over fails, the chat on A answering, nothing of it on C", async () => {
-          key = await faultChat("f3h", 1000, 400);
-          const t0 = Date.now();
-          await a.call("move.start", { station: A, to: cId, module: "chats", item: key, withNeeds: true });
-          await firstPass(key, t0, "C");
-          const free0 = freeOn(DATA.C);
-          const how = await take(free0 - 64 * 1048576);
-          const free1 = freeOn(DATA.C);
-          log(`  C's volume: ${(free0 / 1048576).toFixed(0)} MB free as the first pass began, ${(free1 / 1048576).toFixed(0)} MB once filled (${how}); this machine's disk ${(freeOn(WORK) / GiB).toFixed(1)} GiB free`);
-          if (free1 > 256 * 1048576) throw new Error(`C's volume not filled: ${(free1 / 1048576).toFixed(0)} MB free`);
-          const l = await turnEnds("A", t0, 600_000);
-          for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
-          const o = outOf(key);
-          log(`  ${outcome(l)}; its hand-over ${o?.step} ${o?.error ?? ""}`);
-          if ((l.done ?? []).some((d: J) => named(d) === `chats ${key}`)) throw new Error(`moved though C's disk was full: ${outcome(l)}`);
-          // (C's own write failing is C's refusal, in numbers: station.move.why.fullThere, its error's code and what is free
-          // there now; never the words of a station that did not answer)
-          const why = failedWhy(l, `chats ${key}`) || (l.refused ?? []).map((r: J) => r.why).join(" | ");
-          if (/没有应答|did not answer|not answer/i.test(why)) throw new Error(`told as a station that did not answer: ${why}`);
-          if (!/ENOSPC|EDQUOT|EROFS/.test(why) || !/\d+(?:\.\d+)?\s*(?:GB|GiB|MB)/.test(why)) throw new Error(`not C's full disk in numbers (its error's code, what is free there): ${why}`);
-          if (standing("A", key) !== "live") throw new Error(standings(key));
-          await whenChanged([`${DATA.C}/replica`], () => !handovers("C", "in").some((i) => (i.keys ?? []).includes(key) && i.step === "coming") && true, 120_000, () => `C's hand-over in: ${brief(handovers("C", "in"))}`);
-          if (standing("C", key) !== "none") throw new Error(`C has ${standing("C", key)} of it`);
-          const said = await say(key, `drill-note:f3h-${tag}`, `drill-noted f3h-${tag}`);
-          if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "A") throw new Error(said);
-        });
-        await check("3h: the filler gone, C's room comes back (nothing of the chat left there) and the chat moves there and back", async () => {
-          rmSync(filler(), { force: true });
-          // (APFS gives back what a file took as it gets to it, not at its unlink: drill 36 read C 24 GB short at once)
-          await whenChanged([], () => freeOn(DATA.C) >= freeBefore - 100 * 1048576, 120_000, () => "", 1000).catch(() => {});
-          const free = freeOn(DATA.C);
-          log(`  C free before ${(freeBefore / 1048576).toFixed(0)} MB, now ${(free / 1048576).toFixed(0)} MB`);
-          if (free < freeBefore - 100 * 1048576) throw new Error(`C has ${((freeBefore - free) / 1048576).toFixed(0)} MB less free than before: what was placed of the chat stayed`);
-          const l = await moveChat(key, "C");
-          for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
-          if (standing("C", key) !== "live") throw new Error(`${standings(key)}; ${outcome(l)}`);
-          const said = await say(key, `drill-note:f3h-c-${tag}`, `drill-noted f3h-c-${tag}`);
-          if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "C") throw new Error(said);
-          await home(key);
-        });
+        if (await shareLoginFor("3h", "C", (id) => { share = id; })) {
+          await check("3h: C's volume filled once the first pass began: the hand-over fails, the chat on A answering, nothing of it on C", async () => {
+            key = await faultChat("f3h", 1000, 400);
+            const t0 = Date.now();
+            await a.call("move.start", { station: A, to: cId, module: "chats", item: key, withNeeds: true });
+            await firstPass(key, t0, "C");
+            const free0 = freeOn(DATA.C);
+            const how = await take(free0 - 64 * 1048576);
+            const free1 = freeOn(DATA.C);
+            log(`  C's volume: ${(free0 / 1048576).toFixed(0)} MB free as the first pass began, ${(free1 / 1048576).toFixed(0)} MB once filled (${how}); this machine's disk ${(freeOn(WORK) / GiB).toFixed(1)} GiB free`);
+            if (free1 > 256 * 1048576) throw new Error(`C's volume not filled: ${(free1 / 1048576).toFixed(0)} MB free`);
+            const l = await turnEnds("A", t0, 600_000);
+            for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
+            const o = outOf(key);
+            log(`  ${outcome(l)}; its hand-over ${o?.step} ${o?.error ?? ""}`);
+            if ((l.done ?? []).some((d: J) => named(d) === `chats ${key}`)) throw new Error(`moved though C's disk was full: ${outcome(l)}`);
+            // (C's own write failing is C's refusal, in numbers: station.move.why.fullThere, its error's code and what is free
+            // there now; never the words of a station that did not answer)
+            const why = failedWhy(l, `chats ${key}`) || (l.refused ?? []).map((r: J) => r.why).join(" | ");
+            if (/没有应答|did not answer|not answer/i.test(why)) throw new Error(`told as a station that did not answer: ${why}`);
+            if (!/ENOSPC|EDQUOT|EROFS/.test(why) || !/\d+(?:\.\d+)?\s*(?:GB|GiB|MB)/.test(why)) throw new Error(`not C's full disk in numbers (its error's code, what is free there): ${why}`);
+            if (standing("A", key) !== "live") throw new Error(standings(key));
+            notAutoLent(l, "C", share);
+            await whenChanged([`${DATA.C}/replica`], () => !handovers("C", "in").some((i) => (i.keys ?? []).includes(key) && i.step === "coming") && true, 120_000, () => `C's hand-over in: ${brief(handovers("C", "in"))}`);
+            if (standing("C", key) !== "none") throw new Error(`C has ${standing("C", key)} of it`);
+            const said = await say(key, `drill-note:f3h-${tag}`, `drill-noted f3h-${tag}`);
+            if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "A") throw new Error(said);
+          });
+          await check("3h: the filler gone, C's room comes back (nothing of the chat left there) and the chat moves there and back", async () => {
+            rmSync(filler(), { force: true });
+            // (APFS gives back what a file took as it gets to it, not at its unlink: drill 36 read C 24 GB short at once)
+            await whenChanged([], () => freeOn(DATA.C) >= freeBefore - 100 * 1048576, 120_000, () => "", 1000).catch(() => {});
+            const free = freeOn(DATA.C);
+            log(`  C free before ${(freeBefore / 1048576).toFixed(0)} MB, now ${(free / 1048576).toFixed(0)} MB`);
+            if (free < freeBefore - 100 * 1048576) throw new Error(`C has ${((freeBefore - free) / 1048576).toFixed(0)} MB less free than before: what was placed of the chat stayed`);
+            const l = await moveChat(key, "C");
+            for (const d of doneOf(l)) if (d.module === "accounts") toC.add(d.id);
+            notAutoLent(l, "C", share);
+            if (standing("C", key) !== "live") throw new Error(`${standings(key)}; ${outcome(l)}`);
+            const said = await say(key, `drill-note:f3h-c-${tag}`, `drill-noted f3h-c-${tag}`);
+            if (at(/cwd=(\S+)/.exec(said)?.[1] ?? "") !== "C") throw new Error(said);
+            await home(key);
+          });
+        }
       }
     } finally {
       rmSync(filler(), { force: true });
@@ -1999,9 +2055,10 @@ try {
         log(`  C's end: ${String(e).slice(0, 300)}`);
       }
       cId = "";
+      await unshareLoginFor("3h", ["C"]);
     }
   }
-  if (part("3f") && (limit("3f", 900), await clean("3f"))) {
+  if (part("3f") && (limit("3f", 900), await clean("3f"))) await withShared("3f", "B", async () => {
 
     /// A handed over to a fresh Node by its launcher (SIGUSR2, what an update does once it goes ahead), until the new
     /// one says it has taken over.
@@ -2052,7 +2109,7 @@ try {
     });
     if (k3 !== "") await endsWell("3f", k3);
     log("SKIP 3f: the station's own self-update waits for a move's turn (updates/holds.ts): not built, the harness's stations have autoUpdate off and no newer release to update to; only the launcher's handover (SIGUSR2) is reachable, above");
-  }
+  });
 
   // ── 4: everything to B and all back ──
   if (part("4") && (limit("4", 3600), await clean("4"))) {
@@ -2229,9 +2286,8 @@ try {
       }
       return null;
     };
-    /// Whether A's login is lent to B now (A's config: cc shared with B, A its host), and the chats of a connect on B by
-    /// whose they are: moved from A (named as A names them) or begun there (`<id>@<A's id>`, B's name of a connect it took).
-    const lentToB = () => (cfgOf("A").profiles ?? []).some((p: J) => p.id === "cc" && p.share != null && p.share.borrowed !== true && (p.share.allow ?? []).some((x: string) => bId.startsWith(x) || x.startsWith(bId.slice(0, 8))));
+    /// The chats of a connect on B by whose they are: moved from A (named as A names them) or begun there (`<id>@<A's
+    /// id>`, B's name of a connect it took).
     const onB = (id: string) => ({ fromA: chatsOn("B", id).filter((k) => k.startsWith(`${id}:`)), begun: sql("B", `select key from sessions where key like ${lit(`${itemOf(id)}:%`)} and archived_at is null and (ws is null or (ws not like 'handed:%' and ws not like 'coming:%'))`).map((r) => r.key as string) });
     /// How many of the app's sockets an envelope was acknowledged on.
     const ackedOn = (id: string) => sl.sockets.filter((s) => s.acked.has(id)).map((s) => `${s.station}#${s.n}`);
@@ -2296,15 +2352,19 @@ try {
         if (cwdOf(c2) !== "A") throw new Error(`the second answered from ${cwdOf(c2)}: ${c2.params.text}`);
       });
     }
-    if (k1 !== "" && k2 !== "") {
-      let moved = false;
-      await check("4s: its chat moved alone to B: the connect stays on A, nothing posted into the thread by the move", async () => {
-        const before = sl.posted(CH, t1).length;
-        const l = await moveChat(k1, "B");
-        log(`  ${outcome(l)}; ${standings(k1)}; holds ${holds(dk).join(",")}; sockets ${sockets()}`);
-        if (standing("B", k1) !== "live") throw new Error(`not on B: ${standings(k1)}; ${outcome(l)}`);
-        if ((l.done ?? []).some((d: J) => named(d).startsWith("connects "))) throw new Error(`the connect went with it: ${outcome(l)}`);
-        moved = true;
+    let share4s = "";
+    try {
+      const shared4s = ok && await shareLoginFor("4s", "B", (id) => { share4s = id; });
+      if (shared4s && k1 !== "" && k2 !== "") {
+        let moved = false;
+        await check("4s: its chat moved alone to B: the connect stays on A, nothing posted into the thread by the move", async () => {
+          const before = sl.posted(CH, t1).length;
+          const l = await moveChat(k1, "B");
+          log(`  ${outcome(l)}; ${standings(k1)}; holds ${holds(dk).join(",")}; sockets ${sockets()}`);
+          if (standing("B", k1) !== "live") throw new Error(`not on B: ${standings(k1)}; ${outcome(l)}`);
+          notAutoLent(l, "B", share4s);
+          if ((l.done ?? []).some((d: J) => named(d).startsWith("connects "))) throw new Error(`the connect went with it: ${outcome(l)}`);
+          moved = true;
         if (holds(dk).join() !== "A") throw new Error(`the connect is on ${holds(dk).join(",") || "none"}`);
         const after = sl.posted(CH, t1).slice(before);
         if (after.length > 0) throw new Error(`posted into its thread by the move: ${brief(after.map((c) => `${c.station}: ${c.params.text}`))}`);
@@ -2429,11 +2489,10 @@ try {
               log(`  ${k.slice(-17)} back: ${outcome(l)}; ${standings(k)}`);
               if (standing("A", k) !== "live") throw new Error(`${k} not back: ${standings(k)}; ${outcome(l)}`);
             }
-            // (the login it was lent for k1 and k2 stays lent while what the connect's move took there, and what was
-            // begun there on it, runs on it: move.uses)
+            // Under explicit sharing, A stays host of the login and B keeps borrowing the same share.
             const still = onB(dk);
-            log(`  on B still: ${still.fromA.length} moved from A, ${still.begun.length} begun there; A's login lent to B: ${lentToB()}`);
-            if (still.fromA.length + still.begun.length > 0 && !lentToB()) throw new Error(`A took its login back with chats on B still on it: ${brief(still)}`);
+            log(`  on B still: ${still.fromA.length} moved from A, ${still.begun.length} begun there; ${loginsText("B")}`);
+            if (sharedWith("B") !== share4s) throw new Error(`login share changed (expected ${share4s}): ${loginsText("B")}`);
             if (holds(dk).join() !== "A") {
               const l = await backConnect(dk, "B");
               log(`  the connect back: ${outcome(l)}; holds ${holds(dk).join(",")}`);
@@ -2459,7 +2518,7 @@ try {
     }
 
     // ── its faults, as part 3 has them for chats ──
-    if (k1 !== "" && holds(dk).join() === "A") {
+    if (shared4s && k1 !== "" && holds(dk).join() === "A") {
       let t3 = "";
       let k3 = "";
       await check("4s fault: B killed between a chat's move and the connect's: told in the thread while B is down, the connect stays A's, answered from B once B is back", async () => {
@@ -2537,10 +2596,10 @@ try {
           if (answersTo(t1, `drill-gated s${tag} `).length !== 1) throw new Error(`answered ${answersTo(t1, `drill-gated s${tag} `).length}×`);
         });
       } else fail("4s fault: A handed over while a routed thread is answered on B", new Error(`not run: it needs the connect on A and its chat on B, and the connect is on ${holds(dk).join(",") || "none"}, the chat ${standings(k1)}`));
-    } else fail("4s faults", new Error(`not run: they begin with the connect on A, and it is on ${holds(dk).join(",") || "none"}${k1 === "" ? ", no chat of it made" : ""}`));
+    } else if (shared4s) fail("4s faults", new Error(`not run: they begin with the connect on A, and it is on ${holds(dk).join(",") || "none"}${k1 === "" ? ", no chat of it made" : ""}`));
 
     // ── a single-session connect: not routed, so it goes first, its chat stopped, and what Slack says meanwhile kept ──
-    {
+    if (shared4s) {
       let ks = "";
       let ts1 = "";
       await check("4s single: a single-session Slack connect's chat on A answered", async () => {
@@ -2571,6 +2630,7 @@ try {
           }
           log(`  ${outcome(l)}; ${standings(ks)}; holds ${holds(dks).join(",")}; sockets ${sockets(APP1)}`);
           if (standing("B", ks) !== "live" || holds(dks).join() !== "B") throw new Error(`${standings(ks)}, the connect ${holds(dks).join(",") || "none"}'s`);
+          notAutoLent(l, "B", share4s);
           const order = (l.done ?? []).map(named);
           if (order.indexOf(`connects ${itemOf(dks)}`) > order.indexOf(`chats ${ks}`)) throw new Error(`the chat before its connect: ${order.join(", ")}`);
           const last = words.at(-1)!;
@@ -2600,13 +2660,13 @@ try {
         });
       }
     }
-    await check("4s: the login lent while chats on B run on it, taken back once they are back (moved from A, or begun there and moved to A)", async () => {
+    if (shared4s) await check("4s: after all Slack chats return to A (moved from A, or begun on B and moved to A), A still hosts the explicitly shared login", async () => {
       for (const id of [dk, dks]) {
         if (holds(id).join() === "B") await backConnect(id, "B").then((l) => log(`  ${id} back: ${outcome(l)}`));
       }
       const before = { dk: onB(dk), dks: onB(dks) };
-      log(`  on B: ${brief(before)}; lent to B: ${lentToB()}`);
-      if ([...before.dk.fromA, ...before.dk.begun, ...before.dks.fromA, ...before.dks.begun].length > 0 && !lentToB()) throw new Error(`not lent with chats on B on it: ${brief(before)}`);
+      log(`  on B: ${brief(before)}; ${loginsText("B")}`);
+      if (sharedWith("B") !== share4s) throw new Error(`login share changed (expected ${share4s}): ${loginsText("B")}`);
       for (const k of [...before.dk.fromA, ...before.dks.fromA]) {
         const l = await moveBack(k, "B");
         if (standing("A", k) !== "live") throw new Error(`${k} not back: ${standings(k)}; ${outcome(l)}`);
@@ -2618,12 +2678,16 @@ try {
         await a.call("move.start", { station: B, to: aId, module: "chats", item: k, withNeeds: true });
         const l = await turnEnds("B", t0);
         if (chatsOn("B", k.split(":")[0]!).includes(k)) throw new Error(`${k} still on B: ${outcome(l)}`);
+        if ((l.lent ?? []).length > 0) throw new Error(`moving ${k} back to A listed lent: ${outcome(l)}`);
       }
       const left = { dk: onB(dk), dks: onB(dks) };
-      log(`  then on B: ${brief(left)}`);
-      await whenChanged([DATA.A], () => !lentToB(), 120_000, () => `still lent to B: ${brief((cfgOf("A").profiles ?? []).map((p: J) => ({ id: p.id, share: p.share ?? null })))}; on B ${brief(left)}`, 1000);
-      log("  A's login taken back");
+      log(`  then on B: ${brief(left)}; ${loginsText("B")}`);
+      if ([...left.dk.fromA, ...left.dk.begun, ...left.dks.fromA, ...left.dks.begun].length > 0) throw new Error(`chats left on B: ${brief(left)}`);
+      if (sharedWith("B") !== share4s) throw new Error(`explicit share changed after all chats returned (expected ${share4s}): ${loginsText("B")}`);
     });
+    } finally {
+      await unshareLoginFor("4s", ["B"]);
+    }
     log("SKIP 4s: a Comma connect moved: not built, the harness has no Comma stand-in (and Feishu's routed connect is Slack's path with another platform's client, not driven here)");
 
     await check("4s: every message said in Slack answered exactly once (but those said to a station that was down, which need not be)", async () => {
@@ -2671,20 +2735,23 @@ try {
     const many = Number(process.env.E2E_MOVE_CHATS ?? 2384);
     const manyShown = Math.round((many * 149) / 2384);
     const wholeOnly = process.env.E2E_MOVE_WHOLE_ONLY === "1";
-    await check("5: one chat with a 500 MB / 5,000-file room: its first pass and its pause, measured", async () => {
-      const key = await newChat(`big-${tag}`);
-      const t1 = Date.now();
-      fill(roomOn("A", key)!, "bulk", 5000, 100 * 1024);
-      log(`  room made in ${((Date.now() - t1) / 1000).toFixed(1)} s`);
-      const t0 = Date.now();
-      await a.call("move.start", { station: A, to: bId, module: "chats", item: key, withNeeds: true });
-      const l = await turnEnds("A", t0, 1_800_000);
-      const s = steps.A!.of(outOf(key)?.id ?? "");
-      const heldAt = s.find((x) => x.held)?.at;
-      const goneAt = s.find((x) => x.step === "gone" || x.step === "done")?.at;
-      measured(`500 MB / 5,000 files: first pass ${heldAt ? ((heldAt - t0) / 1000).toFixed(1) : "?"} s, held ${heldAt && goneAt ? ((goneAt - heldAt) / 1000).toFixed(2) : "?"} s, turn ${((Date.now() - t0) / 1000).toFixed(1)} s (${outcome(l)})`);
-      if (standing("B", key) !== "live") throw new Error(`${standings(key)}; ${outcome(l)}`);
-      await home(key);
+    await withShared("5", "B", async (share) => {
+      await check("5: one chat with a 500 MB / 5,000-file room: its first pass and its pause, measured", async () => {
+        const key = await newChat(`big-${tag}`);
+        const t1 = Date.now();
+        fill(roomOn("A", key)!, "bulk", 5000, 100 * 1024);
+        log(`  room made in ${((Date.now() - t1) / 1000).toFixed(1)} s`);
+        const t0 = Date.now();
+        await a.call("move.start", { station: A, to: bId, module: "chats", item: key, withNeeds: true });
+        const l = await turnEnds("A", t0, 1_800_000);
+        const s = steps.A!.of(outOf(key)?.id ?? "");
+        const heldAt = s.find((x) => x.held)?.at;
+        const goneAt = s.find((x) => x.step === "gone" || x.step === "done")?.at;
+        measured(`500 MB / 5,000 files: first pass ${heldAt ? ((heldAt - t0) / 1000).toFixed(1) : "?"} s, held ${heldAt && goneAt ? ((goneAt - heldAt) / 1000).toFixed(2) : "?"} s, turn ${((Date.now() - t0) / 1000).toFixed(1)} s (${outcome(l)})`);
+        notAutoLent(l, "B", share);
+        if (standing("B", key) !== "live") throw new Error(`${standings(key)}; ${outcome(l)}`);
+        await home(key);
+      });
     });
     /// A's chats brought to `live` shown and `archived` archived, what lacks made by the station's own store while A
     /// is stopped (e2e/move-seed.ts), then A started again and online.
@@ -3160,7 +3227,8 @@ try {
         }
       });
     };
-    for (const round of [{ id: "8", told: false }, { id: "8r", told: true }]) {
+    await withShared("8", "B", async () => {
+      for (const round of [{ id: "8", told: false }, { id: "8r", told: true }]) {
       const d = new Device(`A${round.id}`);
       let k8 = "";
       let away = false;
@@ -3231,7 +3299,8 @@ try {
         if (aDown) await up("A").catch((e) => log(`  A not up again: ${e.message}`));
         if (k8 !== "") await home(k8).catch((e) => log(`  ${k8.slice(-8)} not brought home: ${e.message}`));
       }
-    }
+      }
+    });
   }
 
   // ── 9: chats moved one turn each, back to back, while a station is handed to its next process again and again ──
@@ -3438,7 +3507,7 @@ try {
   };
   const tallies: string[] = [];
   let met9 = 0;
-  if (part("9") && (limit("9", 5400), await clean("9"))) {
+  if (part("9") && (limit("9", 5400), await clean("9"))) await withShared("9", "B", async () => {
     const perBatch = Number(process.env.E2E_MOVE_9_CHATS ?? 6);
     // (one batch at the pace of a station handed over as soon as it took over, both at once: the invariant alone, as
     // nearly every move of it fails, on any build)
@@ -3521,7 +3590,7 @@ try {
       if (met9 === 0) throw new Error("no hand-over of any batch began on a process with its next one started: the part tested nothing");
       log(`  ${met9} in all`);
     });
-  }
+  });
 } catch (e) {
   fail("the run", e);
 }
