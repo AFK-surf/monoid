@@ -1,0 +1,11 @@
+// A move of a chat is told between its two stations, and each goes on by what the other said.
+import "sql_db"
+
+/// One step of a move in the store, on the disk before anybody is told of it, or a file that said it till now goes: a power cut
+/// takes back what was committed since the last checkpoint, and nothing that the other station went on by may be.
+fn handoff_step[T](db : sql_db::Db, step : (sql_db::Db) -> Result[T, String]) -> Result[T, String] {
+  ix(db.set_synchronous_full())?
+  let done = db.tx_err(step, fn(e : sql_db::SqlError) -> String { e.message })
+  let _ = db.set_synchronous_normal()
+  done
+}

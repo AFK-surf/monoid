@@ -95,7 +95,7 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
   let (key, handoff_id) = (field(meta, "session"), field(meta, "handoffId"))
   if field(meta, "kind") != "chat" || handoff_id == "" || ix(station_store::handed_in(db, handoff_id))?.is_some() { return Ok(()) }
   let said = without_key(meta, "refused")
-  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     let row = handoff_ws_of(t, key)?
     let live = match row { Some(at) => !handoff_ws_is_inactive(at); None => false }
     if field(meta, "state") == "active" || live {
@@ -112,7 +112,7 @@ fn handoff_take_in_record(db : sql_db::Db, owner : TurnOwner, meta : base_codec:
     }
     if coming_here(owner, key) { return Err("the chat comes here with its files") }
     ix(station_store::handed_in_keep(t, handoff_id, key, station_store::HANDED_STAGED, record=said))
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
 }
 
 /// Begins the chat of record `meta` here, as `handoff_chat_activate_db` says. `jobs`: who tells of the schedules that go on with
@@ -247,7 +247,7 @@ fn handoff_let_go_of_staged(owner : TurnOwner, session_key : String, ws_dir : St
 fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, session_key : String, handoff_id : String) -> Bool {
   let k = base_codec::json_str(session_key)
   let mut ws_dir = ""
-  let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let cleanup = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     match t.first("SELECT workspace FROM sessions WHERE key=?1", [k]) {
       Ok(Some(r)) => ws_dir = text_column(r, "workspace")
       Ok(None) => ()
@@ -271,7 +271,7 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
       }
     }
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   if cleanup.is_ok() { enqueue_usage_maintenance() }
   if !handoff_let_go_of_staged(owner, session_key, ws_dir, cleanup) { return false }
   handoff_unkeep_staged(data, session_key, handoff_id)
@@ -287,7 +287,7 @@ fn handoff_chat_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : Stri
   let was_handed = prop(meta, "wasHanded") is Bool(true)
   let mut ws_dir = ""
   let _ = station_store::ensure_opener_owed(db)
-  let cleanup = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let cleanup = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     match handoff_staged_chat(t, session_key)? { Some(m) if field(m, "handoffId") == handoff_id => (); _ => return Ok(()) }
     match t.first("SELECT ws, workspace FROM sessions WHERE key=?1", [k]) {
       Ok(Some(r)) if text_column(r, "ws") == "coming:" + ws => if was_handed {
@@ -300,7 +300,7 @@ fn handoff_chat_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : Stri
       Err(e) => return Err(e.message)
     }
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_OVER))
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   if cleanup.is_ok() {
     if was_handed { host_upkeep::invalidate_archive_watermark() }
     enqueue_usage_maintenance()

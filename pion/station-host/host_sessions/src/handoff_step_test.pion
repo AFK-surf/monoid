@@ -1,0 +1,101 @@
+// Whatever a move writes in the store of either station is on the disk before the other one is told of it, or a file goes that
+// said it till now (handoff_step.pion).
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+/// The writes in a store since it is watched, each transaction by its first one: those that a power cut does not take back, and
+/// those that it does.
+struct HstWrites {
+  kept : Array[String]
+  loose : Array[String]
+}
+
+fn hst_watch(db : sql_db::Db) -> HstWrites {
+  let seen = HstWrites::{ kept: [], loose: [] }
+  let mut full = false
+  let mut inside = false
+  let mut first = ""
+  let wrote = fn(sql : String) -> Unit { if full { seen.kept.push(sql) } else { seen.loose.push(sql) } }
+  db.set_query_observer(Some(fn(said : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    let sql = said.trim()
+    if sql.starts_with("PRAGMA synchronous") { full = sql.contains("FULL"); return }
+    if sql.starts_with("BEGIN") { inside = true; first = ""; return }
+    if sql.starts_with("ROLLBACK") { inside = false; return }
+    if sql.starts_with("COMMIT") {
+      inside = false
+      if first != "" { wrote(first) }
+      return
+    }
+    let writes = sql.starts_with("INSERT") || sql.starts_with("UPDATE") || sql.starts_with("DELETE") || sql.starts_with("REPLACE") || sql.starts_with("CREATE")
+    if !writes { return }
+    if !inside { wrote(sql) } else if first == "" { first = sql }
+  }))
+  seen
+}
+
+/// Since it was looked at last, `seen` has `kept` steps that a power cut leaves as they are, and none that it does not.
+fn hst_steps(seen : HstWrites, kept : Int, what : String) -> Unit {
+  debug_assert(seen.loose.length() == 0 && seen.kept.length() == kept, what + ": " + seen.kept.length().to_string() + " kept: " + seen.kept.join(" | ") + "; loose: " + seen.loose.join(" | "))
+  seen.kept.clear()
+}
+
+test "handoff_step: a power cut takes back nothing of a chat's move that the other station was told of" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("step")
+  let b = lr_station("step", "station-b")
+  let (at_a, at_b) = (hst_watch(a.db), hst_watch(b.db))
+  let (id, said) = hrc_went(w, a, b)
+  at_a.loose.clear() // (a person said a message on its way)
+  hst_steps(at_a, 1, "it went")
+  hst_steps(at_b, 2, "staged, with its rows")
+  // (first by the word that it went alone, then by all that its last station had to say)
+  debug_assert(hrc_told(w, b, id, base_codec::json_null()).is_ok(), "begins")
+  hst_steps(at_b, 1, "began")
+  debug_assert(hrc_told(w, b, id, said).is_ok(), "told the rest")
+  hst_steps(at_b, 1, "told the rest")
+  debug_assert(handoff_chat_finalize_source_db(a.db, LR_KEY, "ws-1", 12000L) is Ok(true), "settled")
+  hst_steps(at_a, 1, "settled where it was")
+  let half = lr_stage(w, b, a, 20000L)
+  hst_steps(at_a, 2, "staged on its way back")
+  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", handoff_abort_request("ws-1", half.handoff_id, LR_KEY)).is_ok(), "let go of")
+  hst_steps(at_a, 1, "let go of")
+  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", handoff_abort_request("ws-1", "h-none", LR_KEY)).is_ok(), "one that never came")
+  hst_steps(at_a, 1, "one that never came")
+  let before = base_codec::json_obj([("kind", base_codec::json_str("chat")), ("session", base_codec::json_str("chat:c-gone")), ("handoffId", base_codec::json_str("h-before")), ("state", base_codec::json_str("active")), ("workspace", base_codec::json_str("ws-1"))])
+  debug_assert(handoff_take_in_record(a.db, a.owner, before).is_ok(), "what a file from before says")
+  hst_steps(at_a, 1, "what a file from before says")
+  a.db.close()
+  b.db.close()
+}
+
+test "handoff_step: a power cut takes back nothing of a platform thread's move that the other station was told of" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("step")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  csh_chat_seed_profile_ok(db)
+  csh_seed_session(db, "s-went", "feishu-1", "feishu:feishu-1", "oc_1", "om_went", 0, 2)
+  let owner = wt_test_owner(dir)
+  let seen = hst_watch(db)
+  let first = chr_prepare(db, owner, dir, chr_prepare_req("h-1", "om_1", "", ""), 10000L)
+  hst_steps(seen, 1, "staged")
+  let ask = base_codec::json_obj([("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("h-1")), ("session", base_codec::json_str(first)), ("triggeringMessages", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_1")), ("ts", base_codec::json_str("om_said")), ("text", base_codec::json_str("said"))])]))])
+  debug_assert(handoff_handle_activate(db, owner, dir, "station-a", "ws-1", ask, 11000L).is_ok(), "begins")
+  hst_steps(seen, 1, "began")
+  let half = chr_prepare(db, owner, dir, chr_prepare_req("h-2", "om_2", "", ""), 12000L)
+  hst_steps(seen, 1, "another staged")
+  debug_assert(handoff_handle_abort(db, owner, dir, "station-a", "ws-1", without_key(handoff_abort_request("ws-1", "h-2", half), "once")).is_ok(), "let go of")
+  hst_steps(seen, 1, "let go of")
+  debug_assert(handoff_local_route_cas_db(db, "station-b", "feishu-1", "oc_1", "om_went", "station-c", "station-b").is_ok(), "its route is another's")
+  hst_steps(seen, 1, "its route is another's")
+  let back = base_codec::json_obj([("expectedStation", base_codec::json_str("station-c")), ("station", base_codec::json_str("station-d"))])
+  debug_assert(handle_connect_route_cas_or_read_db(db, "station-b", "feishu-1", "oc_1", "om_went", back).is_ok(), "asked by another station")
+  hst_steps(seen, 1, "asked by another station")
+  debug_assert(handoff_connect_finalize_source_db(db, "s-went", "ws-1", 13000L).is_ok(), "retired")
+  hst_steps(seen, 1, "retired where it was")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -225,7 +225,7 @@ fn handoff_chat_commit_source_db_deltas(
   stands~ : base_codec::Json = base_codec::json_null(),
 ) -> Result[base_codec::Json, String] {
   if handoff_id != "" && handoff_is_abandoned(data, handoff_id)? { return Err("handoff was already abandoned") }
-  db.tx_err(fn(t : sql_db::Db) -> Result[base_codec::Json, String] {
+  handoff_step(db, fn(t : sql_db::Db) -> Result[base_codec::Json, String] {
     let srow = match t.first("SELECT ws, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
       Ok(Some(r)) => r
       _ => return Err("session no longer exists")
@@ -278,7 +278,7 @@ fn handoff_chat_commit_source_db_deltas(
     handoff_chat_delta_fits(deltas)?
     handoff_chat_keep_commit(path, rec, thread_a, thread_b, deltas)?
     Ok(deltas)
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
 }
 
 /// Fence 4 source-side DB finalization after B confirms `activate`: hides S_A as `handed:<ws>` and marks deliveries. Nothing of
@@ -286,7 +286,7 @@ fn handoff_chat_commit_source_db_deltas(
 /// it brought along is this station's to give. Whether it is gone there still. An error changed nothing: a message left to wait
 /// here would be given again once the chat came back.
 fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64, to~ : String = "") -> Result[Bool, String] {
-  let gone = db.tx_err(fn(t : sql_db::Db) -> Result[Bool, String] {
+  let gone = handoff_step(db, fn(t : sql_db::Db) -> Result[Bool, String] {
     match t.first("SELECT 1 FROM sessions s JOIN handed_over h ON h.session=s.key WHERE s.key=?1 AND COALESCE(s.ws,'') NOT LIKE 'coming:%' AND (?2='' OR h.station=?2)", [base_codec::json_str(key), base_codec::json_str(to)]) {
       Ok(Some(_)) => ()
       Ok(None) => return Ok(false)
@@ -313,7 +313,7 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
     // (nor do its schedules run here meanwhile)
     ix(job_runs::suspend_handed_schedules_in_tx(t, key, now_ms))?
     Ok(true)
-  }, fn(e : sql_db::SqlError) -> String { e.message })?
+  })?
   enqueue_usage_maintenance()
   Ok(gone)
 }

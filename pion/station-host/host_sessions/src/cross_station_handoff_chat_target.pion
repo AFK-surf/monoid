@@ -329,7 +329,7 @@ fn handoff_handle_chat_prepare(
   let coming_ws = "coming:" + ws
   let link = handoff_session_link(cloud, ws, here, session_key)
   let mut tid_out = 0L
-  let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[base_codec::Json, String] {
+  let write_res = handoff_step(db, fn(t : sql_db::Db) -> Result[base_codec::Json, String] {
     // (a move with its files writes on a thread of its own: this stages only what is as it was read above)
     if handoff_ws_of(t, session_key)? != (if was_handed { Some("handed:" + ws) } else { None }) {
       return Err("session is already staging in another handoff")
@@ -467,7 +467,7 @@ fn handoff_handle_chat_prepare(
     ])
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record=in_meta))?
     Ok(in_meta)
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   let in_meta = write_res?
   enqueue_usage_maintenance()
   handoff_lease(owner, session_key)
@@ -532,7 +532,7 @@ fn handoff_handle_chat_rows(
   let mut total = 0
   for tb in tables { total = total + values(prop(tb, "rows")).length() }
   if total > HANDOFF_CHAT_PAGE_LIMIT { return Err("too many rows in single page") }
-  let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let write_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     handoff_chat_must_be_staged(t, session_key, handoff_id, ws)?
     for tb in tables {
       let tname = field(tb, "table")
@@ -541,7 +541,7 @@ fn handoff_handle_chat_rows(
       }
     }
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_STAGED, record=with_key(meta, "lastPage", base_codec::json_str(page))))
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   write_res?
   handoff_lease(owner, session_key)
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
@@ -573,7 +573,7 @@ fn handoff_chat_activate_db(
   let stands = prop(said, HANDOFF_DELTAS[6])
   let words = field(stands, "goesOn")
   let mut by_itself = false
-  let done = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let done = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     let handoff_id = field(meta, "handoffId")
     handoff_chat_must_be_staged(t, session_key, handoff_id, ws)?
     for kv in [("entries", 0), ("deliveries", 1), ("letters", 2), ("letter_deliveries", 3)] {
@@ -659,7 +659,7 @@ fn handoff_chat_activate_db(
     by_itself = words != "" && !ix(station_store::has_pending_db(t, session_key))?
     if by_itself { ix(notices.ahead_in_tx(t, session_key, words, "", eff_now))? }
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   if done is Err(_) { notices.ahead = None }
   done?
   if by_itself { let _ = notices.push(db, session_key, words, eff_now) }
@@ -702,7 +702,7 @@ fn handoff_handle_chat_activate(
   let tid = handoff_json_i64(meta, "thread", 0L)
   if state == station_store::HANDED_STAGED { return Ok(ok_reply(tid, true, handoff_chat_begin(db, owner, data, meta, request, jobs~, now_ms~, w_opt~)?)) }
   let mut added_deliveries = 0
-  let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let tx_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     // (a move with its files writes on a thread of its own: the chat may have gone on by one since that was read)
     let now = match ix(station_store::handed_in(t, handoff_id))? { Some(h) if h.state == station_store::HANDED_BEGAN => h; _ => return Ok(()) }
     // (on its way from here nobody writes in it: its last station asks again, once it went or was taken back)
@@ -723,7 +723,7 @@ fn handoff_handle_chat_activate(
       }
     }
     ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_WHOLE, record=now.record))
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   tx_res?
   Ok(ok_reply(tid, added_deliveries > 0, false))
 }

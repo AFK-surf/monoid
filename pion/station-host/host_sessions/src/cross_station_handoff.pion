@@ -696,7 +696,7 @@ fn handoff_local_route_cas_db(
   station : String,
   expected : String,
 ) -> Result[Unit, String] {
-  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     let cur = match t.first(
       "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
       [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],
@@ -709,7 +709,7 @@ fn handoff_local_route_cas_db(
       return Err("thread route conflict: expected " + expected + ", owned by " + cur)
     }
     route_connect_thread_db(t, here, cid, ch, tts, Some(station))
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
 }
 
 fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOwner) -> Unit {

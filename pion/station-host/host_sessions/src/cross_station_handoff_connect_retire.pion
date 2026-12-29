@@ -20,7 +20,7 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
   let mut moved_pins = false
   let k = base_codec::json_str(key)
   let now = sql_db::int64_to_json(now_ms)
-  db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     match t.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [now, k]) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -89,7 +89,7 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
       Err(e) => return Err(e.message)
     }
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })?
+  })?
   enqueue_usage_maintenance()
   Ok((moved, next_anchor, moved_pins))
 }

@@ -453,7 +453,7 @@ fn handoff_handle_prepare(
   let base_surface = handoff_target_base_surface(db, data, local_connect, kind, described, hint_surf)
   let link = handoff_session_link(cloud, ws, here, session_key)
   let bound_tids : Array[Int64] = []
-  let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let write_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     match station_store::insert_session_in(
       t,
       station_store::NewSession::{
@@ -557,7 +557,7 @@ fn handoff_handle_prepare(
         ("createdAt", sql_db::int64_to_json(now_ms)),
       ]),
     )
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   match write_res {
     Ok(_) => ()
     Err(e) => { handoff_unkeep_staged(data, session_key, handoff_id); return Err(e) }
@@ -610,7 +610,7 @@ fn handoff_handle_activate(
   let default_author = text_column(row, "created_by")
   let msgs = values(prop(request, "triggeringMessages"))
   let touched_tids : Array[Int64] = []
-  let tx_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+  let tx_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     for m in msgs {
       let ch = field(m, "channel")
       let tts = field(m, "threadTs")
@@ -662,7 +662,7 @@ fn handoff_handle_activate(
       }
     }
     Ok(())
-  }, fn(e : sql_db::SqlError) -> String { e.message })
+  })
   tx_res?
   for tid in touched_tids { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
   // (its record alone says it may run: while that cannot be written it is asked again, and takes the same words once)
@@ -712,9 +712,9 @@ fn handoff_handle_abort(
     }
     Some(h) => return answer(false, h.state != station_store::HANDED_OVER)
     None if prop(request, "once") is Bool(true) => {
-      db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+      handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
         ix(station_store::handed_in_keep(t, handoff_id, session_key, station_store::HANDED_OVER))
-      }, fn(e : sql_db::SqlError) -> String { e.message })?
+      })?
       return answer(false, false)
     }
     None => ()
