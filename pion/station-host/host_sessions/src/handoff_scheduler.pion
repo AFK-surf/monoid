@@ -30,6 +30,11 @@ fn handoff_local(db : sql_db::Db, owner : TurnOwner, here : String, ws : String,
   HandoffLocal::{ input:base_codec::json_stringify(input), account:text_column(row,"profile") }
 }
 
+// The local model-change check and the worker must ignore an editable classification alike.
+fn handoff_project(thread : base_codec::Json) -> String {
+  if handoff_json_i64(thread, "project_locked", 0L) == 1L { field(thread, "project") } else { "" }
+}
+
 fn handoff_request(key : String, here : String, reason : String, runtime : String, model : String, account : String, connect : String, surface : String, channel : String, ts : String, speed~ : String = "", project~ : String = "", preset_id~ : String = "", labels~ : Option[form::Json] = None) -> base_codec::Json {
   let session = base_codec::json_obj([
     ("key",base_codec::json_str(key)),("surface",base_codec::json_str(surface)),

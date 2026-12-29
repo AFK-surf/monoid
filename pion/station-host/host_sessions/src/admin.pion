@@ -329,7 +329,7 @@ fn parse_open_local_options(
     []
   }
   let stations = match base_codec::json_get(asked, "stationScope") {
-    Some(kept) if member_scope => session_stations_of_wire(kept, here=here_station)
+    Some(kept) if member_scope && !(kept is Null) => session_stations_of_wire(kept, here=here_station)
     _ => session_stations_asked(asked, raw_preset, here=here_station)
   }
   Ok(OpenLocalOptions::{ speed, fast, context, tui, preset_id: effective_preset_id, preset_name, preset_to_write, bound_accounts, stations })

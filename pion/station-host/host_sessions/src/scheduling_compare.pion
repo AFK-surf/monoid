@@ -145,7 +145,7 @@ fn SchedCase::requester(self : SchedCase) -> String { for kv in self.named { if 
 fn SchedCase::asked(self : SchedCase, key : String) -> base_codec::Json {
   if self.kind == "session_handoff" {
     let of = fn(name : String) -> String { for kv in self.named { if kv.0 == name { return kv.1 } }; "" }
-    return handoff_request(key,self.station,"rate_limit",self.runtime,of("model"),"",of("connectId"),if of("source") == "chat" { "chat" } else { "slack" },of("channel"),"",speed=of("speed"))
+    return handoff_request(key,self.station,"rate_limit",self.runtime,of("model"),"",of("connectId"),if of("source") == "chat" { "chat" } else { "slack" },of("channel"),"",speed=of("speed"),project=of("project"),preset_id=of("presetId"))
   }
   let request : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str(self.kind)),("key",base_codec::json_str(key))]
   if self.kind == "chat_placement" { request.push(("event",base_codec::json_str("place"))) }

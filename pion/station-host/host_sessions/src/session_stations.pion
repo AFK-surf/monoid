@@ -40,7 +40,7 @@ fn scope_field(j : base_codec::Json, key : String) -> Option[form::Json] {
 /// Keep an invalid selector, even null: its presence must keep refusing every destination after a round trip.
 fn session_stations_of_wire(j : base_codec::Json, here~ : String = "") -> readops_views::StationScope {
   let selector = scope_field(j, "selector")
-  let tags = scope_field(j, "tags")
+  let tags = match scope_field(j, "tags") { Some(form::Json::Null) => None; other => other }
   let raw = prop(j, "stations")
   let ids = readops_views::session_stations_list(raw)
   let malformed = match raw { Null => false; Arr(xs) => xs.length() > 0 && ids.length() == 0; _ => true }
@@ -79,10 +79,22 @@ fn session_stations_admits(s : readops_views::StationScope, here : String, id : 
   id != here && (s.stations.length() == 0 || s.stations.contains(id))
 }
 
+fn session_stations_match(s : readops_views::StationScope, desc : base_codec::Json, has_preset~ : Bool = false) -> Bool {
+  session_stations_refusal(s, desc, has_preset).is_none()
+}
+
 /// Check before an account, a score or a plugin sees this peer. A pre-scope target would lose those fields.
-fn session_stations_match(s : readops_views::StationScope, desc : base_codec::Json) -> Bool {
-  if (s.unscoped || s.tags.is_some() || s.selector.is_some()) && !(prop(desc, HANDOFF_CHAT_SCOPE_FLAG) is Bool(true)) { return false }
-  guard s.selector is Some(sel) else { return true }
+fn session_stations_refusal(s : readops_views::StationScope, desc : base_codec::Json, has_preset : Bool) -> Option[String] {
+  if (has_preset || s.unscoped || s.tags.is_some() || s.selector.is_some()) && !(prop(desc, HANDOFF_CHAT_SCOPE_FLAG) is Bool(true)) {
+    return Some("does not support " + HANDOFF_CHAT_SCOPE_FLAG + ". Update the target station or choose a newer one.")
+  }
+  if s.selector is Some(sel) && !session_station_selector_matches(sel, desc) {
+    return Some("does not match this chat's station selector. Choose a station with matching labels and egress group.")
+  }
+  None
+}
+
+fn session_station_selector_matches(sel : form::Json, desc : base_codec::Json) -> Bool {
   let scheduling = prop(desc, "scheduling")
   guard scheduling is Obj(_) else { return false }
   let labels = match prop(scheduling, "labels") {
@@ -119,9 +131,14 @@ fn backfill_session_stations(db : sql_db::Db, here : String) -> Result[Unit, sql
   if id == "" || db.first("SELECT 1 FROM session_stations_backfill WHERE id=1", [])?.is_some() { return Ok(()) }
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if t.run("INSERT OR IGNORE INTO session_stations_backfill(id) VALUES(1)", [])? == 0 { return Ok(()) }
+    // Fill locks written while the station id was unknown. Archived chats also need their lock on restore.
+    let _ = t.run(
+      "UPDATE session_stations SET stations=json_array(?1) WHERE auto=0 AND unscoped=0 AND selector IS NULL AND stations IS NULL",
+      [base_codec::json_str(id)],
+    )?
     let _ = t.run(
       "INSERT INTO session_stations(session, auto, stations) SELECT s.key, 0, json_array(?1) FROM sessions s " +
-      "WHERE s.archived_at IS NULL AND s.connect IN ('chat','stillfail','ember') " +
+      "WHERE s.connect IN ('chat','stillfail','ember') " +
       "AND (s.ws IS NULL OR (s.ws NOT GLOB 'handed:*' AND s.ws NOT GLOB 'coming:*' AND s.ws NOT GLOB 'retired:*')) " +
       "AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) " +
       "AND NOT EXISTS (SELECT 1 FROM session_stations ss WHERE ss.session=s.key)",

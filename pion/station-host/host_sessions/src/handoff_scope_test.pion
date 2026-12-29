@@ -44,7 +44,7 @@ fn hs_probe(
   })
 }
 
-test "handoff scope: once after enrollment, only live native chats without rows get locks, atomically" (w : World) {
+test "handoff scope: once after enrollment, native chats keep their locks even after unarchiving, atomically" (w : World) {
   station_sys::set_world(w)
   let (dir, db) = cso_station("scope-upgrade")
   for name in ["chat", "stillfail", "ember", "old-auto", "archived", "handed", "coming", "retired", "external"] {
@@ -69,11 +69,13 @@ test "handoff scope: once after enrollment, only live native chats without rows 
   debug_assert(db.exec("DROP TRIGGER fail_backfill").is_ok(), "allow backfill")
   resume_handoffs(w, db, owner, pool, "station-a")
   debug_assert(owner.failover.handoff_pool.is_some() && owner.failover.handoff_here == "station-a", "ready after commit")
-  for name in ["chat", "stillfail", "ember"] {
+  for name in ["chat", "stillfail", "ember", "archived"] {
     let s = session_stations_read(db, name)
     debug_assert(s.single_lock() && !s.auto && s.stations == ["station-a"], "locked " + name)
   }
-  for name in ["archived", "handed", "coming", "retired", "external"] { debug_assert(ss_rows(db, name) == 0L, "untouched " + name) }
+  for name in ["handed", "coming", "retired", "external"] { debug_assert(ss_rows(db, name) == 0L, "untouched " + name) }
+  debug_assert(db.exec("UPDATE sessions SET archived_at=NULL WHERE key='archived'").is_ok(), "unarchive")
+  debug_assert(!readops_views::station_autos_of(db, ["archived"]).get("archived").unwrap_or(true), "unarchiving never enables a move")
   debug_assert(session_stations_read(db, "old-auto").auto, "kept existing choice")
   let _ = csh_chat_seed_native(db, dir, "new", "ws-1", 1)
   db.close()
@@ -82,6 +84,24 @@ test "handoff scope: once after enrollment, only live native chats without rows 
   debug_assert(ss_rows(next, "new") == 0L && session_stations_read(next, "new").unscoped, "never repeat the backfill")
   debug_assert(session_stations_read(next, "chat").stations == ["station-a"], "never replace a lock")
   next.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff scope: a lock made before enrollment can be rebound and unlocked" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = cso_station("scope-enroll")
+  let key = "chat:c-early"
+  let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+  hs_open_scope(db, key, "{}", here="")
+  let early = session_stations_read(db, key)
+  debug_assert(early.single_lock() && early.stations.length() == 0 && !early.allows_auto(), "locked until enrollment")
+  debug_assert(backfill_session_stations(db, "station-a").is_ok(), "enroll")
+  debug_assert(session_stations_read(db, key).stations == ["station-a"], "fill the lock with the real station")
+  debug_assert(hs_probe(db, dir, key, tid, "", reason="manual", to="station-b").deferred, "a person may rebind it")
+  let req = sw_member_ask(host_mesh::PlaneInbox::new(), 1L, "ws-1", "POST", "/sessions/unlock-auto", body="{\"keys\":[\"chat:c-early\"]}")
+  let res = sw_parse(handle_member_unlock_auto(db, hs_owner(dir), req))
+  debug_assert(sw_num(prop(res, "unlocked")) == 1.0 && session_stations_read(db, key).auto, "bulk unlock after enrollment")
+  db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
@@ -120,6 +140,52 @@ test "handoff scope: the same unscoped chat follows policy and explicit lists an
   debug_assert(pick(edge) == "" && !hs_probe(db, dir, key, tid, edge, reason="model_change").deferred, "a single lock")
   ss_keep_auto(db, key)
   debug_assert(hs_probe(db, dir, key, tid, "", modern=false).deferred && pick(strict) == "", "legacy automatic moves still obey enforced policy")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff scope: a preset alone needs a modern peer even in automatic mode" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = cso_station("scope-preset")
+  let key = "chat:c-preset"
+  let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+  ss_keep_auto(db, key)
+  debug_assert(hs_probe(db, dir, key, tid, "", modern=false).deferred, "no preset on a legacy chat")
+  debug_assert(db.exec("UPDATE sessions SET handoff_preset='docs'").is_ok(), "preset")
+  let peers = model_peers(db, dir, cso_cloud("station-a"), "", key, "ws-1")
+  debug_assert(peers is Some(access) && access.has_preset, "the peer model list must apply the same capability gate")
+  debug_assert(!hs_probe(db, dir, key, tid, "", modern=false).deferred, "never drop a trusted preset")
+  debug_assert(hs_probe(db, dir, key, tid, "").deferred, "a capable peer keeps it")
+  let why = hs_probe(db, dir, key, tid, "", reason="manual", to="station-b", modern=false).error
+  debug_assert(why.contains(HANDOFF_CHAT_SCOPE_FLAG), why)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff scope: explicit moves distinguish list, scope capability, selector and handoff support" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = cso_station("scope-refusals")
+  let key = "chat:c-refuse"
+  let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+  let refusal = fn(raw : String, desc : base_codec::Json) -> String {
+    let job = NativeChatHandoffJob::{
+      ..csh_chat_make_job(dir, db, key, tid, [("station-b", "B")], 20000L),
+      station_scope_json: raw, reason: "manual", explicit_to: "station-b", defer_transfer: true,
+    }
+    execute_native_chat_handoff_with(job, fn(_, _) { Ok(desc) }).error
+  }
+  let peer = hs_describe("core")
+  let listed = "{\"stations\":[\"station-a\",\"station-c\"]}"
+  let why = refusal(listed, peer)
+  debug_assert(why.contains("station list") && why.contains("unlockAuto"), why)
+  let selector = "{\"selector\":" + HS_SELECTOR + "}"
+  for raw in ["{\"unscoped\":true}", "{\"autoStation\":true,\"tags\":" + HS_TAGS + "}", selector] {
+    let old = refusal(raw, hs_describe("core", modern=false))
+    debug_assert(old.contains(HANDOFF_CHAT_SCOPE_FLAG), old)
+  }
+  debug_assert(refusal(selector, peer).contains("station selector"), "wrong labels on a capable peer")
+  let legacy = refusal(selector, without_key(peer, "sessionChatHandoff"))
+  debug_assert(legacy.contains("does not support sessionChatHandoff") && !legacy.contains(HANDOFF_CHAT_SCOPE_FLAG), legacy)
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -210,8 +276,8 @@ test "handoff scope: new scopes and trusted presets survive prepare, an old send
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
 }
 
-fn hs_open_scope(db : sql_db::Db, key : String, body : String, member~ : Bool = true) -> Unit {
-  let opts = match parse_open_local_options("claude", sched_j(body), fn(_) { None }, here_station="station-a", member_scope=member) {
+fn hs_open_scope(db : sql_db::Db, key : String, body : String, member~ : Bool = true, here~ : String = "station-a") -> Unit {
+  let opts = match parse_open_local_options("claude", sched_j(body), fn(_) { None }, here_station=here, member_scope=member) {
     Ok(o) => o
     Err(_) => panic("bad opening request " + body)
   }
@@ -233,6 +299,10 @@ test "handoff scope: only members specify stationScope, legacy omission still lo
   for omitted in ["{}", "{\"autoStation\":false}", "{\"draft\":true}", "{\"stationScope\":{\"autoStation\":false,\"stations\":[]}}"] {
     debug_assert(keep(omitted).stations == ["station-a"], "single selection " + omitted)
   }
+  debug_assert(keep("{\"autoStation\":true,\"stationScope\":null}").auto, "null scope keeps legacy autoStation")
+  debug_assert(keep("{\"stationScope\":{\"unscoped\":true,\"tags\":null}}").unscoped && ss_rows(db, key) == 0L, "null tags are absent")
+  let invalid = keep("{\"stationScope\":{\"autoStation\":true,\"tags\":null,\"selector\":null}}")
+  debug_assert(invalid.tags.is_none() && invalid.selector.is_some() && !invalid.allows_auto(), "a null selector still denies")
   let free = "{\"stationScope\":{\"unscoped\":true}}"
   hs_open_scope(db, key, free, member=false)
   debug_assert(session_stations_read(db, key).single_lock(), "a non-member cannot set stationScope")

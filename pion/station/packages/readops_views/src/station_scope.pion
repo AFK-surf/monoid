@@ -90,7 +90,8 @@ pub fn StationScope::allows_auto(self : StationScope) -> Bool {
 }
 
 pub fn StationScope::single_lock(self : StationScope) -> Bool {
-  self.selector.is_none() && self.stations.length() == 1 && self.valid()
+  // Before enrollment the lock has no id yet. It still takes an explicit user action to move it.
+  self.selector.is_none() && !self.auto && !self.unscoped && self.stations.length() <= 1 && self.valid()
 }
 
 fn scope_json(row : Map[String, base_codec::Json], key : String) -> Option[form::Json] {

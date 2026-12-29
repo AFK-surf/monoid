@@ -12,6 +12,7 @@ pub struct ModelPeers {
   pub here : String
   pub allowed : ImmArray[String]
   pub station_scope_json : String
+  pub has_preset : Bool
 }
 
 fn model_peers(db : sql_db::Db, data : String, cloud : base_codec::Json, cid : String, key : String, workspace : String) -> Option[ModelPeers] {
@@ -19,10 +20,15 @@ fn model_peers(db : sql_db::Db, data : String, cloud : base_codec::Json, cid : S
   let here = field(cloud,"station")
   let mut ws = optional(workspace).unwrap_or(home)
   let mut station_scope_json = ""
+  let mut has_preset = false
   let native = key != "" && (match handoff_session_is_native_chat(db,key) { Ok(v) => v; Err(_) => return None })
   let (auto,allowed) = if native {
     let kept = match readops_views::session_station_scope(db, key) { Ok(s) => s; Err(_) => return None }
     if !kept.allows_auto() { return None }
+    has_preset = match db.first("SELECT handoff_preset FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+      Ok(Some(row)) => text_column(row,"handoff_preset") != ""
+      _ => return None
+    }
     station_scope_json = base_codec::json_stringify(session_stations_wire(kept))
     (true,kept.stations)
   } else {
@@ -52,7 +58,7 @@ fn model_peers(db : sql_db::Db, data : String, cloud : base_codec::Json, cid : S
   } else if !auto {
     match sched_policy_standing(db,ws) { Ok(p) if p.enforced().is_some() => (); _ => return None }
   }
-  Some(ModelPeers::{ws,here,allowed:allowed.to_imm(),station_scope_json})
+  Some(ModelPeers::{ws,here,allowed:allowed.to_imm(),station_scope_json,has_preset})
 }
 
 fn model_peer_ids(access : ModelPeers, roster : base_codec::Json) -> Array[String] {
@@ -116,7 +122,7 @@ fn peer_models(plane : Option[host_mesh::PlaneInbox], stop : host_runtime::Cance
   }
   for i in 0..<ids.length() {
     if let Some(d) = replies.get(i.to_int64()) {
-      if native is Some(s) && !session_stations_match(s, d) { continue }
+      if native is Some(s) && !session_stations_match(s, d, has_preset=peers.has_preset) { continue }
       for c in described_models(d) { out.push(c) }
     }
   }
