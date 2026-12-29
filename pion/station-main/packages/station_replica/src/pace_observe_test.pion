@@ -37,8 +37,26 @@ test "s3: DeleteObjects, a conditional fence PUT and a multipart completion are 
   let taken : Array[Int] = []
   let sent : Array[String] = []
   // A pace at its floor with the ceiling on: every paced slice would wait 10 s.
+  let mut pending_wait = true
   let floor_pace = S3Pace::{
-    take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { taken.push(n); 10000.0 },
+    wait_prior: fn(_c : Double, _at : Double, _r : Array[RttSample]) -> Double {
+      if pending_wait {
+        pending_wait = false
+        return 10000.0
+      }
+      0.0
+    },
+    snapshot: fn(_c : Double, _at : Double, _r : Array[RttSample]) -> PaceStart {
+      PaceStart::{ epoch: 0, seq: 0, floor: 0.0, paced: false }
+    },
+    record_sent: fn(n : Int, _s : PaceStart, _c : Double, _at : Double, _r : Array[RttSample]) -> PaceTicket {
+      taken.push(n)
+      PaceTicket::none()
+    },
+    wait_target: fn(_t : PaceTicket, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+    charge_only: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Unit {
+      taken.push(n)
+    },
     rate: fn() -> Double { 1000000.0 },
     now_ms: fn() -> Double { 0.0 },
     rtts: fn() -> Array[RttSample] { [] },
@@ -73,7 +91,7 @@ test "s3: DeleteObjects, a conditional fence PUT and a multipart completion are 
   debug_assert(sent == ["POST", "PUT", "POST"], "all sent")
   // An ordinary upload still takes its turn at the pace.
   debug_assert(client.object_request("PUT", "k", Map::new(), "bytes".to_bytes()).is_ok(), "paced PUT")
-  debug_assert(sleeps == [10000.0], "an upload waits its turn")
+  debug_assert(sleeps == [pace_adjust_ms], "an upload waits its turn in <=250ms steps")
 }
 
 // A pace brought to its ceiling over `n` connections at their bases, then given `up` of them raised by `raised`: the

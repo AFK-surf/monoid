@@ -84,7 +84,8 @@ test "phase3 replica-pace: exact Pace burst wait count, LEDBAT backoff/recovery,
   let mut rem = body_len
   while rem > 0 {
     let chunk = if rem > slice { slice } else { rem }
-    let wms = pace.take_wait_ms(chunk, 1000000.0, 0.0, [])
+    pace.charge_only(chunk, 1000000.0, 0.0, [])
+    let wms = pace.wait_prior_ms(1000000.0, 0.0, [])
     if wms > 0.0 {
       waits = waits + 1
     }

@@ -97,7 +97,7 @@ fn S3Client::complete_multipart(self : S3Client, key : String, id : String, part
   let extra : Map[String, String] = Map::new()
   extra.set("content-type", "application/xml")
   extra.set("accept-encoding", "identity")
-  // (the parts' list once every part went at the pace: counted, never waiting, `pace_request_body`)
+  // (the parts' list once every part went at the pace: counted, never waiting)
   let res = self.request("POST", key, query, sb.to_string().to_bytes(), extra, limit=65536, wait=false)?
   if res.status != 200 { return Err(s3_status_error(res.status, res.body)) }
   s3_check_body(res, 65536)?

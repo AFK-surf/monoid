@@ -2350,7 +2350,7 @@ test "BrokerClient::test_connection probes read-only list, validates XML, surfac
   assert(cancelled_reqs == 0)
 }
 
-test "BrokerClient honors pace_request_body and abort_send during upload" {
+test "BrokerClient honors upload pacing and abort_send during upload" {
   let cfg = e2e_ok_str(BrokerConfig::new(
     "https://broker.example.test",
     "domain-pace",
@@ -2360,7 +2360,7 @@ test "BrokerClient honors pace_request_body and abort_send during upload" {
     presign_ttl_sec=180L,
     max_object_bytes=broker_default_max_object_bytes,
   ))
-  let payload = Bytes::new(pace_slice * 2 + 13)
+  let payload = Bytes::new(65536 * 2 + 13)
   let sha = crypto::sha256_hex(payload)
   let key = "backup/ws/objects/cas/paced.enc"
   let now = 1700000000000L
@@ -2380,12 +2380,27 @@ test "BrokerClient honors pace_request_body and abort_send during upload" {
 
   // Case 1: pacing sleeps for every slice and upload succeeds.
   let mut paced_bytes = 0
+  let mut ok_waits = 0
   let mut sleeps = 0
   let mut puts = 0
   let ok_pace = S3Pace::{
-    take_wait: fn(n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double {
+    wait_prior: fn(_ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double {
+      if ok_waits < 3 {
+        ok_waits += 1
+        return 10.0
+      }
+      0.0
+    },
+    snapshot: fn(_ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> PaceStart {
+      PaceStart::{ epoch: 0, seq: 0, floor: 0.0, paced: false }
+    },
+    record_sent: fn(n : Int, _s : PaceStart, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> PaceTicket {
       paced_bytes += n
-      10.0
+      PaceTicket::none()
+    },
+    wait_target: fn(_t : PaceTicket, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 0.0 },
+    charge_only: fn(n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Unit {
+      paced_bytes += n
     },
     rate: fn() -> Double { 1048576.0 },
     now_ms: fn() -> Double { now.to_double() },
@@ -2424,7 +2439,11 @@ test "BrokerClient honors pace_request_body and abort_send during upload" {
   let mut cancel_posts = 0
   let mut cancel_puts = 0
   let cancel_pace = S3Pace::{
-    take_wait: fn(_n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 25.0 },
+    wait_prior: fn(_c : Double, _t : Double, _r : Array[RttSample]) -> Double { 25.0 },
+    snapshot: fn(_c : Double, _t : Double, _r : Array[RttSample]) -> PaceStart { PaceStart::{ epoch: 0, seq: 0, floor: 0.0, paced: false } },
+    record_sent: fn(_n : Int, _s : PaceStart, _c : Double, _t : Double, _r : Array[RttSample]) -> PaceTicket { PaceTicket::none() },
+    wait_target: fn(_tgt : PaceTicket, _c : Double, _t : Double, _r : Array[RttSample]) -> Double { 0.0 },
+    charge_only: fn(_n : Int, _c : Double, _t : Double, _r : Array[RttSample]) -> Unit { () },
     rate: fn() -> Double { 1048576.0 },
     now_ms: fn() -> Double { now.to_double() },
     rtts: fn() -> Array[RttSample] { [] },
@@ -2461,7 +2480,11 @@ test "BrokerClient honors pace_request_body and abort_send during upload" {
   let mut flip_posts = 0
   let mut flip_puts = 0
   let flip_pace = S3Pace::{
-    take_wait: fn(_n : Int, _ceiling : Double, _now : Double, _rtts : Array[RttSample]) -> Double { 5.0 },
+    wait_prior: fn(_c : Double, _t : Double, _r : Array[RttSample]) -> Double { 5.0 },
+    snapshot: fn(_c : Double, _t : Double, _r : Array[RttSample]) -> PaceStart { PaceStart::{ epoch: 0, seq: 0, floor: 0.0, paced: false } },
+    record_sent: fn(_n : Int, _s : PaceStart, _c : Double, _t : Double, _r : Array[RttSample]) -> PaceTicket { PaceTicket::none() },
+    wait_target: fn(_tgt : PaceTicket, _c : Double, _t : Double, _r : Array[RttSample]) -> Double { 0.0 },
+    charge_only: fn(_n : Int, _c : Double, _t : Double, _r : Array[RttSample]) -> Unit { () },
     rate: fn() -> Double { 1048576.0 },
     now_ms: fn() -> Double { now.to_double() },
     rtts: fn() -> Array[RttSample] { [] },
@@ -2512,27 +2535,43 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
   let ceiling = bytes_per_second(0.1) // 12500.0 B/s
   assert(ceiling == 12500.0)
 
-  // Main case: real Pace::new() waits ~335.29s BEFORE presign-put is minted with 180s TTL.
+  // Main case: real Pace::new() with prior 4 MiB in flight waits ~335.29s BEFORE presign-put is minted with 180s TTL.
   let pacer = Pace::new()
   let mut now_ms = start_ms
+  let seed_start = pacer.snapshot_start(ceiling, now_ms.to_double(), [])
+  let _ = pacer.record_sent(payload.length(), seed_start, ceiling, now_ms.to_double(), [])
   let mut paced_bytes = 0
   let mut pace_calls_after_presign = 0
+  let mut settle_sleeps_after_presign = 0
   let mut presign_at = 0L
   let mut put_at = 0L
   let mut grant_expires = 0L
   let mut presign_count = 0
   let mut put_count = 0
   let pace_cfg = S3Pace::{
-    take_wait: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Double {
+    wait_prior: fn(c : Double, t : Double, rtts : Array[RttSample]) -> Double {
       if presign_count > 0 { pace_calls_after_presign += 1 }
+      pacer.wait_prior_ms(c, t, rtts)
+    },
+    snapshot: fn(c : Double, t : Double, rtts : Array[RttSample]) -> PaceStart {
+      pacer.snapshot_start(c, t, rtts)
+    },
+    record_sent: fn(n : Int, s : PaceStart, c : Double, t : Double, rtts : Array[RttSample]) -> PaceTicket {
       paced_bytes += n
-      pacer.take_wait_ms(n, c, t, rtts)
+      pacer.record_sent(n, s, c, t, rtts)
+    },
+    wait_target: fn(tgt : PaceTicket, c : Double, t : Double, rtts : Array[RttSample]) -> Double {
+      pacer.wait_target_ms(tgt, c, t, rtts)
+    },
+    charge_only: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Unit {
+      paced_bytes += n
+      pacer.charge_only(n, c, t, rtts)
     },
     rate: fn() -> Double { ceiling },
     now_ms: fn() -> Double { now_ms.to_double() },
     rtts: fn() -> Array[RttSample] { [] },
     sleep: fn(ms : Double) -> Bool {
-      if presign_count > 0 { pace_calls_after_presign += 1 }
+      if presign_count > 0 { settle_sleeps_after_presign += 1 }
       let whole = ms.to_int64()
       let step = if whole.to_double() < ms { whole + 1L } else { whole }
       now_ms += step
@@ -2581,11 +2620,15 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
   assert(presign_at >= start_ms + 335000L)
   assert(put_count == 1 && presign_count == 1)
   assert(put_at < grant_expires)
+  assert(now_ms - start_ms >= 670000L)
   assert(pace_calls_after_presign == 0)
+  assert(settle_sleeps_after_presign > 0)
 
   // Subcase 1: abort_send cancels mid-pace (at ~10s) with zero presign-put and zero PUT.
   let pacer_abort = Pace::new()
   let mut abort_now = start_ms
+  let s_abort = pacer_abort.snapshot_start(ceiling, abort_now.to_double(), [])
+  let _ = pacer_abort.record_sent(payload.length(), s_abort, ceiling, abort_now.to_double(), [])
   let mut abort_flag = false
   let mut abort_posts = 0
   let mut abort_puts = 0
@@ -2599,7 +2642,11 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
     },
     abort_send=Some(fn() { abort_flag }),
     pace=Some(S3Pace::{
-      take_wait: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_abort.take_wait_ms(n, c, t, rtts) },
+      wait_prior: fn(c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_abort.wait_prior_ms(c, t, rtts) },
+      snapshot: fn(c : Double, t : Double, rtts : Array[RttSample]) -> PaceStart { pacer_abort.snapshot_start(c, t, rtts) },
+      record_sent: fn(n : Int, s : PaceStart, c : Double, t : Double, rtts : Array[RttSample]) -> PaceTicket { pacer_abort.record_sent(n, s, c, t, rtts) },
+      wait_target: fn(tgt : PaceTicket, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_abort.wait_target_ms(tgt, c, t, rtts) },
+      charge_only: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Unit { pacer_abort.charge_only(n, c, t, rtts) },
       rate: fn() -> Double { ceiling },
       now_ms: fn() -> Double { abort_now.to_double() },
       rtts: fn() -> Array[RttSample] { [] },
@@ -2619,6 +2666,8 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
   // Subcase 2: pace.sleep returns false mid-pace with zero presign-put and zero PUT.
   let pacer_slp = Pace::new()
   let mut slp_now = start_ms
+  let s_slp = pacer_slp.snapshot_start(ceiling, slp_now.to_double(), [])
+  let _ = pacer_slp.record_sent(payload.length(), s_slp, ceiling, slp_now.to_double(), [])
   let mut slp_posts = 0
   let mut slp_puts = 0
   let slp_client = BrokerClient::new(
@@ -2630,7 +2679,11 @@ test "BrokerClient pre-paces 4 MiB at 0.1 Mbps (~335s) before minting presigned 
       Err("must not send")
     },
     pace=Some(S3Pace::{
-      take_wait: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_slp.take_wait_ms(n, c, t, rtts) },
+      wait_prior: fn(c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_slp.wait_prior_ms(c, t, rtts) },
+      snapshot: fn(c : Double, t : Double, rtts : Array[RttSample]) -> PaceStart { pacer_slp.snapshot_start(c, t, rtts) },
+      record_sent: fn(n : Int, s : PaceStart, c : Double, t : Double, rtts : Array[RttSample]) -> PaceTicket { pacer_slp.record_sent(n, s, c, t, rtts) },
+      wait_target: fn(tgt : PaceTicket, c : Double, t : Double, rtts : Array[RttSample]) -> Double { pacer_slp.wait_target_ms(tgt, c, t, rtts) },
+      charge_only: fn(n : Int, c : Double, t : Double, rtts : Array[RttSample]) -> Unit { pacer_slp.charge_only(n, c, t, rtts) },
       rate: fn() -> Double { ceiling },
       now_ms: fn() -> Double { slp_now.to_double() },
       rtts: fn() -> Array[RttSample] { [] },
@@ -2815,4 +2868,196 @@ test "sink_get_ranges_s3 enforces ETag, size bounds, and mid-read error semantic
     Err(S3ErrorKind::Cancelled) => ()
     _ => panic("expected Cancelled")
   }
+}
+
+test "BrokerClient presign failure, cancel before send, and expiry leave zero ghost debt" {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "https://broker.example.test",
+    "domain-ghost",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ))
+  let payload = Bytes::new(4194304)
+  let sha = crypto::sha256_hex(payload)
+  let key = "backup/ws/objects/cas/ghost4m.enc"
+  let ceiling = bytes_per_second(0.1)
+  let p = Pace::new()
+  let mut now_ms = 1700000000000L
+  let mk_pace = fn() -> S3Pace {
+    S3Pace::{
+      wait_prior: fn(c : Double, t : Double, r : Array[RttSample]) -> Double { p.wait_prior_ms(c, t, r) },
+      snapshot: fn(c : Double, t : Double, r : Array[RttSample]) -> PaceStart { p.snapshot_start(c, t, r) },
+      record_sent: fn(n : Int, s : PaceStart, c : Double, t : Double, r : Array[RttSample]) -> PaceTicket { p.record_sent(n, s, c, t, r) },
+      wait_target: fn(tgt : PaceTicket, c : Double, t : Double, r : Array[RttSample]) -> Double { p.wait_target_ms(tgt, c, t, r) },
+      charge_only: fn(n : Int, c : Double, t : Double, r : Array[RttSample]) -> Unit { p.charge_only(n, c, t, r) },
+      rate: fn() -> Double { ceiling },
+      now_ms: fn() -> Double { now_ms.to_double() },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(_ms : Double) -> Bool { true },
+    }
+  }
+  let c503 = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now_ms },
+    fn(_m : String, _u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(mk_pace()),
+  )
+  debug_assert(c503.put_immutable(key, payload).is_err(), "presign 503 fails")
+  debug_assert(p.wait_prior_ms(ceiling, now_ms.to_double(), []) == 0.0, "presign 503 leaves 0 ghost debt")
+
+  let c_exp = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now_ms },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        let g = base_codec::json_stringify(base_codec::json_obj([
+          ("url", base_codec::json_str("https://storage.example.test/" + key + "?sig=exp")),
+          ("method", base_codec::json_str("PUT")),
+          ("key", base_codec::json_str(key)),
+          ("sha256", base_codec::json_str(sha)),
+          ("maxBytes", base_codec::json_int64(payload.length().to_int64())),
+          ("issuedAtMs", base_codec::json_int64(now_ms)),
+          ("expiresAtMs", base_codec::json_int64(now_ms + 180000L)),
+          ("headers", base_codec::json_obj([
+            ("if-none-match", base_codec::json_str("*")),
+            ("x-sf-sha256", base_codec::json_str(sha)),
+          ])),
+        ]))
+        now_ms += 180001L
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("content-type", "application/json")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: g.to_bytes() })
+      }
+      Err("must not PUT expired grant")
+    },
+    pace=Some(mk_pace()),
+  )
+  match c_exp.put_immutable(key, payload) {
+    Err(S3ErrorKind::Auth) => ()
+    _ => panic("expected Auth on expired grant")
+  }
+  debug_assert(p.wait_prior_ms(ceiling, now_ms.to_double(), []) == 0.0, "expired grant leaves 0 ghost debt")
+
+  let c_cancel = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now_ms },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        let g = base_codec::json_stringify(base_codec::json_obj([
+          ("url", base_codec::json_str("https://storage.example.test/" + key + "?sig=ok")),
+          ("method", base_codec::json_str("PUT")),
+          ("key", base_codec::json_str(key)),
+          ("sha256", base_codec::json_str(sha)),
+          ("maxBytes", base_codec::json_int64(payload.length().to_int64())),
+          ("issuedAtMs", base_codec::json_int64(now_ms)),
+          ("expiresAtMs", base_codec::json_int64(now_ms + 180000L)),
+          ("headers", base_codec::json_obj([
+            ("if-none-match", base_codec::json_str("*")),
+            ("x-sf-sha256", base_codec::json_str(sha)),
+          ])),
+        ]))
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("content-type", "application/json")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: g.to_bytes() })
+      }
+      Err(S3_CANCELLED_BEFORE_SEND)
+    },
+    pace=Some(mk_pace()),
+  )
+  match c_cancel.put_immutable(key, payload) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled on S3_CANCELLED_BEFORE_SEND")
+  }
+  debug_assert(p.wait_prior_ms(ceiling, now_ms.to_double(), []) == 0.0, "pre-send cancel leaves 0 ghost Broker PUT debt")
+}
+
+test "BrokerClient does not re-queue 180s presigned PUT when concurrent upload charges debt during presign" {
+  let cfg = e2e_ok_str(BrokerConfig::new(
+    "https://broker.example.test",
+    "domain-r3-p1a",
+    "backup",
+    e2e_token,
+    e2e_key_hex,
+    presign_ttl_sec=180L,
+    max_object_bytes=broker_default_max_object_bytes,
+  ))
+  let payload = Bytes::new(4194304)
+  let sha = crypto::sha256_hex(payload)
+  let key = "backup/ws/objects/cas/concurrent-presign.enc"
+  let start_ms = 1700000000000L
+  let ceiling = bytes_per_second(0.1) // 12500 B/s -> 4 MiB = 335544.32 ms
+  let p = Pace::new()
+  let mut now_ms = start_ms
+  let mut presign_done = false
+  let mut put_at = 0L
+  let mut grant_expires = 0L
+  let mut pre_put_sleeps = 0
+  let mut settle_sleeps = 0
+  let mut put_done = false
+  let pace_cfg = S3Pace::{
+    wait_prior: fn(c : Double, t : Double, r : Array[RttSample]) -> Double { p.wait_prior_ms(c, t, r) },
+    snapshot: fn(c : Double, t : Double, r : Array[RttSample]) -> PaceStart { p.snapshot_start(c, t, r) },
+    record_sent: fn(n : Int, s : PaceStart, c : Double, t : Double, r : Array[RttSample]) -> PaceTicket { p.record_sent(n, s, c, t, r) },
+    wait_target: fn(tgt : PaceTicket, c : Double, t : Double, r : Array[RttSample]) -> Double { p.wait_target_ms(tgt, c, t, r) },
+    charge_only: fn(n : Int, c : Double, t : Double, r : Array[RttSample]) -> Unit { p.charge_only(n, c, t, r) },
+    rate: fn() -> Double { ceiling },
+    now_ms: fn() -> Double { now_ms.to_double() },
+    rtts: fn() -> Array[RttSample] { [] },
+    sleep: fn(ms : Double) -> Bool {
+      if presign_done && !put_done { pre_put_sleeps += 1 }
+      if put_done { settle_sleeps += 1 }
+      let whole = ms.to_int64()
+      let step = if whole.to_double() < ms { whole + 1L } else { whole }
+      now_ms += step
+      true
+    },
+  }
+  let client = BrokerClient::new(
+    cfg,
+    fn() -> Int64 { now_ms },
+    fn(m : String, u : String, _h : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      if m == "POST" && u.ends_with("/v1/replica/presign-put") {
+        // Concurrent upload A charges 4 MiB @ 0.1 Mbps (335s debt) DURING B's presign-put round-trip.
+        let sa = p.snapshot_start(ceiling, now_ms.to_double(), [])
+        let _ = p.record_sent(payload.length(), sa, ceiling, now_ms.to_double(), [])
+        presign_done = true
+        grant_expires = now_ms + 180000L
+        let g = base_codec::json_stringify(base_codec::json_obj([
+          ("url", base_codec::json_str("https://storage.example.test/" + key + "?sig=r3")),
+          ("method", base_codec::json_str("PUT")),
+          ("key", base_codec::json_str(key)),
+          ("sha256", base_codec::json_str(sha)),
+          ("maxBytes", base_codec::json_int64(payload.length().to_int64())),
+          ("issuedAtMs", base_codec::json_int64(now_ms)),
+          ("expiresAtMs", base_codec::json_int64(grant_expires)),
+          ("headers", base_codec::json_obj([
+            ("if-none-match", base_codec::json_str("*")),
+            ("x-sf-sha256", base_codec::json_str(sha)),
+          ])),
+        ]))
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("content-type", "application/json")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: g.to_bytes() })
+      }
+      if m == "PUT" {
+        put_at = now_ms
+        put_done = true
+        let hdrs : Map[String, String] = Map::new()
+        hdrs.set("etag", "\"r3\"")
+        return Ok(S3HttpResponse::{ status: 200, headers: hdrs, body: Bytes::new(0) })
+      }
+      Err("unexpected")
+    },
+    pace=Some(pace_cfg),
+  )
+  debug_assert(client.put_immutable(key, payload).is_ok(), "B succeeds without expiring 180s presigned PUT")
+  debug_assert(pre_put_sleeps == 0 && put_at == start_ms && put_at < grant_expires, "B sends PUT immediately with 0 pre-PUT sleep")
+  debug_assert(settle_sleeps > 0, "B settles post-PUT")
+  // A + B = 8 MiB (8,388,608 B) at 12,500 B/s - 250ms burst = 670,838.64 ms.
+  debug_assert(now_ms - start_ms >= 670800L, "shared ledger accounts both A and B: elapsed=" + (now_ms - start_ms).to_string())
 }

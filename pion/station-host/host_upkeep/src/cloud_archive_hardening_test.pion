@@ -629,9 +629,17 @@ test "cloud hardening: uploads take the backup's one shared rate" (w : World) {
   let taken : Array[Int] = []
   let cloud = rig.cloud(pace=fn() -> Option[station_replica::S3Pace] {
     Some(station_replica::S3Pace::{
-      take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double {
+      wait_prior: fn(_c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double { 0.0 },
+      snapshot: fn(_c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> station_replica::PaceStart {
+        station_replica::PaceStart::{ epoch: 0, seq: 0, floor: 0.0, paced: false }
+      },
+      record_sent: fn(n : Int, _s : station_replica::PaceStart, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> station_replica::PaceTicket {
         taken.push(n)
-        0.0
+        station_replica::PaceTicket::none()
+      },
+      wait_target: fn(_t : station_replica::PaceTicket, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double { 0.0 },
+      charge_only: fn(n : Int, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Unit {
+        taken.push(n)
       },
       rate: fn() -> Double { 1000000.0 },
       now_ms: fn() -> Double { 0.0 },

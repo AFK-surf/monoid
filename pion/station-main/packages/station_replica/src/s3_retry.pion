@@ -3,6 +3,19 @@
 // Never retries POST, DELETE, conditional PUT (`if-match` / `if-none-match`), or cancelled requests.
 
 pub let S3_IDEMPOTENT_RETRIES : Int = 3
+pub let S3_CANCELLED_BEFORE_SEND : String = "S3 request cancelled before send"
+pub let S3_PRE_SEND_PREFIX : String = "__s3_pre_send__:"
+
+/// Strips pre-send sentinel prefixes so callers distinguish zero-byte transport failures from entered attempts.
+pub fn strip_pre_send_error(e : String) -> (Bool, String) {
+  if e == S3_CANCELLED_BEFORE_SEND {
+    (true, "S3 request cancelled")
+  } else if e.starts_with(S3_PRE_SEND_PREFIX) {
+    (true, e.slice(S3_PRE_SEND_PREFIX.length(), e.length()))
+  } else {
+    (false, e)
+  }
+}
 
 pub fn s3_retry_backoff_ms(attempt : Int) -> Int {
   if attempt <= 0 {
@@ -43,7 +56,7 @@ fn S3Client::sleep_before_retry(self : S3Client, attempt : Int) -> Bool {
   }
 }
 
-fn S3Client::send_with_retry(
+fn S3Client::send_with_retry_ex(
   self : S3Client,
   method_name : String,
   key : String,
@@ -51,43 +64,52 @@ fn S3Client::send_with_retry(
   body : Bytes,
   hdrs : Map[String, String],
   limit : Int,
-) -> Result[S3HttpResponse, S3ErrorKind] {
+) -> (Result[S3HttpResponse, S3ErrorKind], Bool) {
   let max_retries = if self.retry_max > 0 && s3_is_idempotent_request(method_name, hdrs) {
     self.retry_max
   } else {
     0
   }
   let mut attempt = 0
+  let mut any_entered = false
   while true {
     let signed = sign_s3_request(self.target, method_name, key, query, body, hdrs, (self.now_ms)())
     // A local transport option. The host takes it out before it builds the HTTP headers.
     if limit > 0 { signed.headers.set(":response-limit", limit.to_string()) }
     match (self.send)(method_name, signed.url, signed.headers, body) {
       Ok(res) => {
+        any_entered = true
         if attempt < max_retries && s3_is_retryable_status(res.status) && self.can_retry_now() {
           if !self.sleep_before_retry(attempt) {
-            return Err(S3ErrorKind::Cancelled)
+            return (Err(S3ErrorKind::Cancelled), any_entered)
           }
           attempt = attempt + 1
           continue
         }
-        if res.status >= 200 && res.status < 300 { check_version_headers(res.headers)? }
-        return Ok(res)
+        if res.status >= 200 && res.status < 300 {
+          match check_version_headers(res.headers) {
+            Ok(_) => ()
+            Err(e) => return (Err(e), any_entered)
+          }
+        }
+        return (Ok(res), any_entered)
       }
-      Err(msg) => {
+      Err(raw_msg) => {
+        let (is_pre_send, msg) = strip_pre_send_error(raw_msg)
+        if !is_pre_send { any_entered = true }
         if msg == "S3 request cancelled" {
-          return Err(S3ErrorKind::Cancelled)
+          return (Err(S3ErrorKind::Cancelled), any_entered)
         }
         if attempt < max_retries && self.can_retry_now() {
           if !self.sleep_before_retry(attempt) {
-            return Err(S3ErrorKind::Cancelled)
+            return (Err(S3ErrorKind::Cancelled), any_entered)
           }
           attempt = attempt + 1
           continue
         }
-        return Err(S3ErrorKind::Offline)
+        return (Err(S3ErrorKind::Offline), any_entered)
       }
     }
   }
-  Err(S3ErrorKind::Offline)
+  (Err(S3ErrorKind::Offline), any_entered)
 }

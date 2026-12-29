@@ -1030,7 +1030,8 @@ test "pace adaptive rate limiting" {
   assert(bytes_per_second(0.0) == 0.0)
   let pace = Pace::new()
   // Unpaced returns 0 wait.
-  assert(pace.take_wait_ms(65536, 0.0, 1000.0, []) == 0.0)
+  pace.charge_only(65536, 0.0, 1000.0, [])
+  assert(pace.wait_prior_ms(0.0, 1000.0, []) == 0.0)
   // Baseline RTT = 20ms, then spike to 120ms (delay = 100ms > TARGET_MS=60ms) -> backs off.
   let r1 = pace.rate(1000000.0, 1000.0, [RttSample::{ key: "p1", ms: 20.0 }])
   let r2 = pace.rate(1000000.0, 1300.0, [RttSample::{ key: "p1", ms: 120.0 }])
@@ -1344,6 +1345,26 @@ test "s3 multipart upload succeeds above threshold and aborts on part or complet
   debug_assert(cancel_aborted.length() == 1 && cancel_aborted[0] == "up-cancel", "cancelled multipart still issues AbortMultipartUpload via abort_send")
 }
 
+fn sr_test_s3_pace(
+  p : Pace,
+  rate : () -> Double,
+  now_ms : () -> Double,
+  rtts : () -> Array[RttSample],
+  sleep : (Double) -> Bool,
+) -> S3Pace {
+  S3Pace::{
+    wait_prior: fn(c : Double, at : Double, r : Array[RttSample]) -> Double { p.wait_prior_ms(c, at, r) },
+    snapshot: fn(c : Double, at : Double, r : Array[RttSample]) -> PaceStart { p.snapshot_start(c, at, r) },
+    record_sent: fn(n : Int, s : PaceStart, c : Double, at : Double, r : Array[RttSample]) -> PaceTicket { p.record_sent(n, s, c, at, r) },
+    wait_target: fn(tgt : PaceTicket, c : Double, at : Double, r : Array[RttSample]) -> Double { p.wait_target_ms(tgt, c, at, r) },
+    charge_only: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Unit { p.charge_only(n, c, at, r) },
+    rate: rate,
+    now_ms: now_ms,
+    rtts: rtts,
+    sleep: sleep,
+  }
+}
+
 test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abort" {
   let target = NormalizedS3Target::{
     ws: "ws1", legacy: true,
@@ -1363,11 +1384,11 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
     encryption_key: "0000000000000000000000000000000000000000000000000000000000000000",
     include_transcripts: true,
   }
-  let body_len = pace_slice * 5 + 7
+  let body_len = 65536 * 5 + 7
   let payload = Bytes::new(body_len)
   for i in 0..<body_len { payload[i] = 7.to_byte() }
 
-  // 1. Exact Node replica-pace.test.ts:150-165 vector: 6 slices at 1_000_000 B/s with now=0 -> 3 waits.
+  // 1. Single PUT acquires immediately (0 pre-sleep) and settles remaining 77.687ms after send.
   let waits : Array[Double] = []
   let mut sent_len = -1
   let mut sent_cl = ""
@@ -1382,28 +1403,18 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
       sent_te = hs.contains("transfer-encoding")
       Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
     },
-    pace=Some(S3Pace::{
-      take_wait: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Double { pace.take_wait_ms(n, c, at, r) },
-      rate: fn() -> Double { 1000000.0 },
-      now_ms: fn() -> Double { 0.0 },
-      rtts: fn() -> Array[RttSample] { [] },
-      sleep: fn(ms : Double) -> Bool {
-        waits.push(ms)
-        true
-      },
-    }),
+    pace=Some(sr_test_s3_pace(pace, fn() { 1000000.0 }, fn() { 0.0 }, fn() { [] }, fn(ms) { waits.push(ms); true })),
   )
-  debug_assert(client.object_request("PUT", "k", Map::new(), payload).is_ok(), "paced PUT ok")
+  debug_assert(client.object_request("PUT", "k", Map::new(), payload).is_ok(), "paced PUT 1 ok")
   debug_assert(sent_len == body_len && sent_cl == body_len.to_string() && !sent_te, "exact length and non-chunked")
-  debug_assert(waits.length() == 3, "exact 3 slice waits past 250ms burst")
+  debug_assert(waits.length() == 1, "single PUT settles remaining debt once past 250ms burst")
 
-  // 2. Differential LEDBAT RTT backoff check: compare identical uploads under low RTT (0ms delay)
+  // 2. Differential LEDBAT RTT backoff check: compare 2 consecutive uploads under low RTT (0ms delay)
   //    vs high RTT (180ms queuing delay > 60ms target) at the same 1_000_000 B/s ceiling.
   let run_with_rtt = fn(spike_rtt : Double) -> (Double, Double) {
     let mut clock = 0.0
     let mut total_wait = 0.0
     let p = Pace::new()
-    // Seed 20ms base RTT at t=0, then sample `spike_rtt` at t=300ms (past 250ms adjust window).
     let _ = p.delay(0.0, [RttSample::{ key: "peer1", ms: 20.0 }])
     clock = 300.0
     let c = S3Client::new(
@@ -1412,19 +1423,14 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
       fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
         Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
       },
-      pace=Some(S3Pace::{
-        take_wait: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Double { p.take_wait_ms(n, c, at, r) },
-        rate: fn() -> Double { 1000000.0 },
-        now_ms: fn() -> Double { clock },
-        rtts: fn() -> Array[RttSample] { [RttSample::{ key: "peer1", ms: spike_rtt }] },
-        sleep: fn(ms : Double) -> Bool {
-          total_wait = total_wait + ms
-          clock = clock + ms
-          true
-        },
-      }),
+      pace=Some(sr_test_s3_pace(p, fn() { 1000000.0 }, fn() { clock }, fn() { [RttSample::{ key: "peer1", ms: spike_rtt }] }, fn(ms) {
+        total_wait = total_wait + ms
+        clock = clock + ms
+        true
+      })),
     )
-    debug_assert(c.object_request("PUT", "k-ledbat", Map::new(), payload).is_ok(), "LEDBAT differential PUT ok")
+    debug_assert(c.object_request("PUT", "k-ledbat-1", Map::new(), payload).is_ok(), "LEDBAT differential PUT 1 ok")
+    debug_assert(c.object_request("PUT", "k-ledbat-2", Map::new(), payload).is_ok(), "LEDBAT differential PUT 2 ok")
     let final_rate = p.rate(1000000.0, clock, [RttSample::{ key: "peer1", ms: spike_rtt }])
     (total_wait, final_rate)
   }
@@ -1433,7 +1439,7 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
   debug_assert(high_rate < low_rate, "LEDBAT high RTT queuing delay reduces effective rate below low RTT")
   debug_assert(high_wait > low_wait * 1.25, "LEDBAT high RTT queuing delay produces materially longer total wait")
 
-  // 3. Cancellation during pacing aborts immediately with Cancelled and sends 0 HTTP requests.
+  // 3. Cancellation during pacing aborts immediately with Cancelled, sends 0 HTTP requests, and adds no debt.
   let mut http_calls = 0
   let cancel_pace = Pace::new()
   let c3 = S3Client::new(
@@ -1443,19 +1449,298 @@ test "s3 pace enforces per-64KiB slice waits, LEDBAT RTT backoff, and cancel abo
       http_calls = http_calls + 1
       Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
     },
-    pace=Some(S3Pace::{
-      take_wait: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Double { cancel_pace.take_wait_ms(n, c, at, r) },
-      rate: fn() -> Double { 1000000.0 },
-      now_ms: fn() -> Double { 0.0 },
-      rtts: fn() -> Array[RttSample] { [] },
-      sleep: fn(_ms : Double) -> Bool { false },
-    }),
+    pace=Some(sr_test_s3_pace(cancel_pace, fn() { 1000000.0 }, fn() { 0.0 }, fn() { [] }, fn(_ms) { false })),
   )
+  let seed_c3 = cancel_pace.snapshot_start(1000000.0, 0.0, [])
+  let _ = cancel_pace.record_sent(body_len, seed_c3, 1000000.0, 0.0, [])
+  let debt_before = cancel_pace.wait_prior_ms(1000000.0, 0.0, [])
   match c3.object_request("PUT", "k3", Map::new(), payload) {
     Err(S3ErrorKind::Cancelled) => ()
     _ => panic("expected Cancelled on cancelled pace sleep")
   }
-  debug_assert(http_calls == 0, "cancelled pace sleep sends zero HTTP requests")
+  let debt_after = cancel_pace.wait_prior_ms(1000000.0, 0.0, [])
+  debug_assert(http_calls == 0, "cancelled second PUT sends zero HTTP requests")
+  debug_assert(debt_after == debt_before, "cancelled PUT does not charge shared budget")
+}
+
+test "Pace single-ledger byte integral: max(pace, send), slow uplink zero sleep, dynamic speed-up, wait=false, shared concurrency" {
+  let target = NormalizedS3Target::{
+    ws: "ws", legacy: true,
+    include_attachments: true,
+    id: "acq",
+    name: "acq",
+    kind: "s3",
+    endpoint: "https://s3.example.test",
+    region: "auto",
+    bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
+    prefix: "p",
+    force_path_style: true,
+    access_key_id: "ak",
+    secret_access_key: "sk",
+    encryption_key: "0000000000000000000000000000000000000000000000000000000000000000",
+    include_transcripts: true,
+  }
+  let four_mb = Bytes::new(4000000)
+
+  // 1. Fast network: 3 x 4 MB at 8 Mbps (1 MB/s), wire send takes 2400 ms -> settle tops each up to max(pace, send).
+  let p1 = Pace::new()
+  let mut t1 = 0.0
+  let s1 : Array[Double] = []
+  let c1 = S3Client::new(
+    target,
+    fn() -> Int64 { t1.to_int64() },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      t1 = t1 + 2400.0
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(sr_test_s3_pace(p1, fn() { 1000000.0 }, fn() { t1 }, fn() { [] }, fn(ms) { t1 = t1 + ms; true })),
+  )
+  debug_assert(c1.object_request("PUT", "f1", Map::new(), four_mb).is_ok(), "fast PUT 1 ok")
+  s1.push(t1)
+  debug_assert(c1.object_request("PUT", "f2", Map::new(), four_mb).is_ok(), "fast PUT 2 ok")
+  s1.push(t1)
+  debug_assert(c1.object_request("PUT", "f3", Map::new(), four_mb).is_ok(), "fast PUT 3 ok")
+  s1.push(t1)
+  debug_assert(s1[0] == 3750.0, "PUT 1 total 3750ms (burst absorbed), got " + s1[0].to_string())
+  debug_assert(s1[1] == 7750.0, "PUT 2 total +4000ms (exact 8 Mbps), got " + s1[1].to_string())
+  debug_assert(s1[2] == 11750.0, "PUT 3 total +4000ms (exact 8 Mbps), got " + s1[2].to_string())
+
+  // 2. Slow network: 3 x 4 MB at 8 Mbps (1 MB/s), wire send takes 4500 ms -> zero double-throttling.
+  let p2 = Pace::new()
+  let mut t2 = 0.0
+  let mut s2 = 0.0
+  let c2 = S3Client::new(
+    target,
+    fn() -> Int64 { t2.to_int64() },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      t2 = t2 + 4500.0
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(sr_test_s3_pace(p2, fn() { 1000000.0 }, fn() { t2 }, fn() { [] }, fn(ms) { s2 = s2 + ms; t2 = t2 + ms; true })),
+  )
+  debug_assert(c2.object_request("PUT", "s1", Map::new(), four_mb).is_ok(), "slow PUT 1 ok")
+  debug_assert(c2.object_request("PUT", "s2", Map::new(), four_mb).is_ok(), "slow PUT 2 ok")
+  debug_assert(c2.object_request("PUT", "s3", Map::new(), four_mb).is_ok(), "slow PUT 3 ok")
+  debug_assert(s2 == 0.0, "slow network adds 0 ms sleep, got " + s2.to_string())
+
+  // 3. Dynamic speed-up during post-send settle: 4 MB at 0.1 Mbps switches to 8 Mbps at t=5000ms.
+  //    Single-PUT return timestamp and shared ledger wait_prior_ms == 0.0 match to the exact ms.
+  let p3 = Pace::new()
+  let mut t3 = 0.0
+  let mut rate3 = bytes_per_second(0.1)
+  let c3 = S3Client::new(
+    target,
+    fn() -> Int64 { t3.to_int64() },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(sr_test_s3_pace(p3, fn() { rate3 }, fn() { t3 }, fn() { [] }, fn(ms) {
+      t3 = t3 + ms
+      if t3 >= 5000.0 && rate3 != bytes_per_second(8.0) {
+        rate3 = bytes_per_second(8.0)
+        p3.note_ceiling(rate3, t3)
+      }
+      true
+    })),
+  )
+  debug_assert(c3.object_request("PUT", "d1", Map::new(), four_mb).is_ok(), "dynamic speed-up PUT ok")
+  debug_assert(p3.wait_prior_ms(rate3, t3, []) == 0.0, "shared ledger cleared at exact same ms PUT returned")
+  debug_assert(t3 >= 8934.3 && t3 <= 8934.5, "exact closed-form completion ~8934.375ms, got " + t3.to_string())
+
+  // 4. Control request wait=false never sleeps and charges shared debt.
+  let p4 = Pace::new()
+  let s4 = p4.snapshot_start(1000000.0, 0.0, [])
+  let _ = p4.record_sent(1000000, s4, 1000000.0, 0.0, [])
+  p4.charge_only(100000, 1000000.0, 0.0, [])
+  let w4 = p4.wait_prior_ms(1000000.0, 0.0, [])
+  debug_assert(w4 == 850.0, "wait=false charged +100ms onto 750ms debt = 850ms, got " + w4.to_string())
+
+  // 5. Two clients sharing one Pace stay strictly capped with no concurrent burst.
+  let p5 = Pace::new()
+  let mut t5 = 0.0
+  let one_mb = Bytes::new(1000000)
+  let mk_shared = fn() -> S3Client {
+    S3Client::new(
+      target,
+      fn() -> Int64 { t5.to_int64() },
+      fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+        Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+      },
+      pace=Some(sr_test_s3_pace(p5, fn() { 1000000.0 }, fn() { t5 }, fn() { [] }, fn(ms) { t5 = t5 + ms; true })),
+    )
+  }
+  let ca = mk_shared()
+  let cb = mk_shared()
+  debug_assert(ca.object_request("PUT", "a1", Map::new(), one_mb).is_ok(), "A1 ok")
+  debug_assert(cb.object_request("PUT", "b1", Map::new(), one_mb).is_ok(), "B1 ok")
+  debug_assert(ca.object_request("PUT", "a2", Map::new(), one_mb).is_ok(), "A2 ok")
+  debug_assert(cb.object_request("PUT", "b2", Map::new(), one_mb).is_ok(), "B2 ok")
+  // 4 MB at 1 MB/s with 250 ms initial burst: 4th send settles at 4000 - 250 = 3750 ms.
+  debug_assert(t5 == 3750.0, "shared pace constrains alternating clients to 3750ms, got " + t5.to_string())
+
+  // 6. Idle single 4 MiB @ 0.1 Mbps PUT settles full ~335.29s on fast wire.
+  let p6 = Pace::new()
+  let mut t6 = 0.0
+  let four_mib = Bytes::new(4194304)
+  let c6 = S3Client::new(
+    target,
+    fn() -> Int64 { t6.to_int64() },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+    },
+    pace=Some(sr_test_s3_pace(p6, fn() { bytes_per_second(0.1) }, fn() { t6 }, fn() { [] }, fn(ms) { t6 = t6 + ms; true })),
+  )
+  debug_assert(c6.object_request("PUT", "single-4m", Map::new(), four_mib).is_ok(), "single 4 MiB PUT ok")
+  debug_assert(t6 > 335000.0 && t6 < 336000.0, "single 4 MiB @ 0.1 Mbps settles ~335.29s, got " + t6.to_string())
+
+  // 7. ByoS3 pre-send cancellation never mutates shared ledger, preserving concurrent control write debt.
+  let p7 = Pace::new()
+  let c7 = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      p7.charge_only(100000, 1000000.0, 0.0, [])
+      Err(S3_CANCELLED_BEFORE_SEND)
+    },
+    pace=Some(sr_test_s3_pace(p7, fn() { 1000000.0 }, fn() { 0.0 }, fn() { [] }, fn(_ms) { true })),
+  )
+  match c7.object_request("PUT", "pre-cancel", Map::new(), four_mb) {
+    Err(S3ErrorKind::Cancelled) => ()
+    _ => panic("expected Cancelled on S3_CANCELLED_BEFORE_SEND")
+  }
+  debug_assert(p7.wait_prior_ms(1000000.0, 0.0, []) == 0.0, "pre-send cancel leaves 0 wait")
+  let s7 = p7.snapshot_start(1000000.0, 0.0, [])
+  let t7 = p7.record_sent(200000, s7, 1000000.0, 0.0, [])
+  debug_assert(p7.wait_target_ms(t7, 1000000.0, 0.0, []) == 50.0, "concurrent control write 100KB debt preserved (+200KB - 250KB burst = 50ms)")
+
+  // 8. R3 P1 ② (rate decrease): 4,194,660 B @ 8 Mbps for [0, 4400ms], cut to 0.1 Mbps at 4400ms, returns at 4500ms -> 0 extra sleep!
+  let p8 = Pace::new()
+  let r8_hi = bytes_per_second(8.0) // 1,000,000 B/s
+  let r8_lo = bytes_per_second(0.1) // 12,500 B/s
+  let s8 = p8.snapshot_start(r8_hi, 0.0, [])
+  // [0, 4400ms] earned 4,400,000 B under 8 Mbps.
+  p8.note_ceiling(r8_lo, 4400.0)
+  // [4400, 4500ms] earned 1,250 B under 0.1 Mbps -> total earned 4,401,250 B >= 4,194,660 B.
+  let t8 = p8.record_sent(4194660, s8, r8_lo, 4500.0, [])
+  debug_assert(t8.target == -1.0, "rate decrease mid-PUT never re-prices past 4.4s; expected -1.0, got " + t8.target.to_string())
+
+  // 9. R3 P2 ①: S3_PRE_SEND_PREFIX ("wake fd failed") strips prefix and charges 0 when no attempt enters transport;
+  //    charges normally when attempt 0 enters transport and attempt 1 fails pre-send.
+  let p9a = Pace::new()
+  let c9a = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      Err(S3_PRE_SEND_PREFIX + "wake fd failed")
+    },
+    retry_max=0,
+    pace=Some(sr_test_s3_pace(p9a, fn() { 1000000.0 }, fn() { 0.0 }, fn() { [] }, fn(_ms) { true })),
+  )
+  match c9a.object_request("PUT", "pre-send-fail", Map::new(), four_mb) {
+    Err(S3ErrorKind::Offline) => ()
+    _ => panic("expected Offline on pre-send transport error")
+  }
+  debug_assert(p9a.wait_prior_ms(1000000.0, 0.0, []) == 0.0, "all pre-send failures leave 0 ghost debt")
+  let (e9_pre, e9_msg) = strip_pre_send_error(S3_PRE_SEND_PREFIX + "wake fd failed")
+  debug_assert(e9_pre && e9_msg == "wake fd failed", "strip_pre_send_error strips prefix cleanly")
+
+  let p9b = Pace::new()
+  let mut a9b = 0
+  let c9b = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      a9b += 1
+      if a9b == 1 { Err("timeout after send") } else { Err(S3_PRE_SEND_PREFIX + "wake fd failed") }
+    },
+    retry_max=1,
+    retry_sleep=Some(fn(_ms : Int) -> Bool { true }),
+    pace=Some(sr_test_s3_pace(p9b, fn() { 1000000.0 }, fn() { 0.0 }, fn() { [] }, fn(_ms) { true })),
+  )
+  match c9b.object_request("PUT", "retry-after-send", Map::new(), four_mb) {
+    Err(S3ErrorKind::Offline) => ()
+    _ => panic("expected Offline after retry")
+  }
+  debug_assert(a9b == 2 && p9b.wait_prior_ms(1000000.0, 0.0, []) > 0.0, "entered attempt 0 is charged even when attempt 1 fails pre-send")
+
+  // 10. R3 P2 ②: non-zero timestamps a=0, b=500, c=1000: A snapshots at a, C does wait=false control write at b,
+  //     A cancels pre-send at c -> remaining debt matches standalone C-only reference with 0 error.
+  let p10 = Pace::new()
+  let p10_ref = Pace::new()
+  let _sa10 = p10.snapshot_start(1000000.0, 0.0, [])
+  p10.charge_only(400000, 1000000.0, 500.0, [])
+  p10_ref.charge_only(400000, 1000000.0, 500.0, [])
+  let d10 = p10.wait_prior_ms(1000000.0, 1000.0, [])
+  let d10_ref = p10_ref.wait_prior_ms(1000000.0, 1000.0, [])
+  debug_assert(d10 == d10_ref, "cancelled A at c=1000 leaves exact standalone C debt: " + d10.to_string() + " vs " + d10_ref.to_string())
+  // Also verify with larger control write that is still in debt at c=1000 (1,000,000 B at b=500 -> 250ms debt at c=1000).
+  let p10b = Pace::new()
+  let p10b_ref = Pace::new()
+  let _sa10b = p10b.snapshot_start(1000000.0, 0.0, [])
+  p10b.charge_only(1000000, 1000000.0, 500.0, [])
+  p10b_ref.charge_only(1000000, 1000000.0, 500.0, [])
+  let d10b = p10b.wait_prior_ms(1000000.0, 1000.0, [])
+  let d10b_ref = p10b_ref.wait_prior_ms(1000000.0, 1000.0, [])
+  debug_assert(d10b == d10b_ref && d10b == 250.0, "non-zero timestamp control debt exact: " + d10b.to_string() + " vs " + d10b_ref.to_string())
+
+  // 11. R4 P1 ① Lindley sequence-ordered matrix (8 Mbps = 1,000,000 B/s, burst = 250,000 B, no RTT):
+  //     Forward (B@4600, A@4700) and reverse (A@4700, B@4800) produce identical wait & spent = 8,444,345.
+  let pf = Pace::new()
+  let bf = pf.snapshot_start(1000000.0, 0.0, [])
+  let af = pf.snapshot_start(1000000.0, 4500.0, [])
+  let tbf = pf.record_sent(4194660, bf, 1000000.0, 4600.0, [])
+  let taf = pf.record_sent(4194345, af, 1000000.0, 4700.0, [])
+  debug_assert(tbf.target == -1.0 && taf.target == 8444345.0, "forward matrix targets exact")
+  debug_assert(pf.wait_target_ms(taf, 1000000.0, 4700.0, []) == 3744.345, "forward A wait exact 3744.345ms")
+  debug_assert(pf.spent_bytes == 8444345.0, "forward spent exact 8444345")
+
+  let pr = Pace::new()
+  let br = pr.snapshot_start(1000000.0, 0.0, [])
+  let ar = pr.snapshot_start(1000000.0, 4500.0, [])
+  let tar = pr.record_sent(4194345, ar, 1000000.0, 4700.0, [])
+  let tbr = pr.record_sent(4194660, br, 1000000.0, 4800.0, [])
+  debug_assert(tbr.target == -1.0 && tar.target == 8444345.0, "reverse matrix targets exact")
+  debug_assert(pr.wait_target_ms(tar, 1000000.0, 4800.0, []) == 3644.345, "reverse A wait exact 3644.345ms")
+  debug_assert(pr.spent_bytes == 8444345.0, "reverse spent exact 8444345")
+
+  // spent == floor_A (B=4,500,000 -> 4,250,000 == floor_A)
+  let peq = Pace::new()
+  let beq = peq.snapshot_start(1000000.0, 0.0, [])
+  let aeq = peq.snapshot_start(1000000.0, 4500.0, [])
+  let _ = peq.record_sent(4194345, aeq, 1000000.0, 4700.0, [])
+  let _ = peq.record_sent(4500000, beq, 1000000.0, 4800.0, [])
+  debug_assert(peq.spent_bytes == 8444345.0, "spent == floor_A exact")
+
+  // spent > floor_A reverse overflow + interleaved charge_only(10,000): sleeping A cursor rises live to 8,944,345 then +10,000.
+  let pov = Pace::new()
+  let bov = pov.snapshot_start(1000000.0, 0.0, [])
+  let aov = pov.snapshot_start(1000000.0, 4500.0, [])
+  let taov = pov.record_sent(4194345, aov, 1000000.0, 4700.0, [])
+  pov.charge_only(10000, 1000000.0, 4750.0, [])
+  let _ = pov.record_sent(5000000, bov, 1000000.0, 4800.0, [])
+  debug_assert(pov.wait_target_ms(taov, 1000000.0, 4800.0, []) == 4144.345, "reverse overflow lifts A wait to 4144.345ms")
+  debug_assert(pov.spent_bytes == 8954345.0, "interleaved charge_only preserved at tail: 8954345")
+
+  // 12. R4 P1 ②: 0 -> 2 Mbps transition leaves unpaced-started in-flight B exempt, while new A is paced with LEDBAT slow start.
+  let p12 = Pace::new()
+  let b12 = p12.snapshot_start(0.0, 0.0, [])
+  debug_assert(!b12.paced, "unpaced snapshot marked paced=false")
+  let tb12 = p12.record_sent(4194660, b12, 250000.0, 20000.0, [])
+  debug_assert(tb12.target == -1.0 && p12.current_rate().is_none(), "in-flight unpaced B returns none without touching cur_rate")
+  let a12 = p12.snapshot_start(250000.0, 21000.0, [])
+  let ta12 = p12.record_sent(250000, a12, 250000.0, 21000.0, [])
+  debug_assert(a12.paced && ta12.target > 0.0, "new request A after enabling limit is paced normally")
+
+  // 13. R4 P2 ①: 0.1 -> 0 -> 0.1 Mbps epoch bump invalidates pre-reset ticket.
+  let p13 = Pace::new()
+  let b13 = p13.snapshot_start(12500.0, 100.0, [])
+  let tb13 = p13.record_sent(4000000, b13, 12500.0, 100.0, [])
+  debug_assert(tb13.target > 0.0, "ticket issued under 0.1 Mbps")
+  p13.note_ceiling(0.0, 150.0)
+  p13.note_ceiling(12500.0, 300.0)
+  debug_assert(p13.wait_target_ms(tb13, 12500.0, 350.0, []) == 0.0, "old ticket invalidated by epoch reset")
 }
 
 test "evictArchivedAfterDays: 7 by default, a whole number of days 0..3650, said in the view, refused otherwise" {
@@ -1495,12 +1780,18 @@ test "pace adaptive rate limiting leaves the next send unchanged after refusing 
   let rate = 1000000.0
   let initial = [RttSample::{ key:"keeper", ms:10.0 }]
   let late = [RttSample::{ key:"keeper", ms:400.0 }]
-  debug_assert(actual.take_wait_ms(4096,rate,0.0,initial) == ordinary.take_wait_ms(4096,rate,0.0,initial), "same initial rate and debt")
-  debug_assert(!actual.try_take(2000000,rate,300.0,late), "decline an upload that would wait")
-  debug_assert(actual.take_wait_ms(200000,rate,301.0,initial) == ordinary.take_wait_ms(200000,rate,301.0,initial), "no reservation or rate change from the declined upload")
-  debug_assert(actual.try_take(4096,rate,10000.0,initial), "the shared burst admits an immediate upload")
-  let _ = ordinary.take_wait_ms(4096,rate,10000.0,initial)
-  debug_assert(actual.take_wait_ms(200000,rate,10001.0,initial) == ordinary.take_wait_ms(200000,rate,10001.0,initial), "success consumes the same shared capacity")
+  actual.charge_only(4096, rate, 0.0, initial)
+  ordinary.charge_only(4096, rate, 0.0, initial)
+  debug_assert(actual.wait_prior_ms(rate, 0.0, initial) == ordinary.wait_prior_ms(rate, 0.0, initial), "same initial rate and debt")
+  debug_assert(!actual.try_take(2000000, rate, 300.0, late), "decline an upload that would wait")
+  actual.charge_only(200000, rate, 301.0, initial)
+  ordinary.charge_only(200000, rate, 301.0, initial)
+  debug_assert(actual.wait_prior_ms(rate, 301.0, initial) == ordinary.wait_prior_ms(rate, 301.0, initial), "no reservation or rate change from the declined upload")
+  debug_assert(actual.try_take(4096, rate, 10000.0, initial), "the shared burst admits an immediate upload")
+  ordinary.charge_only(4096, rate, 10000.0, initial)
+  actual.charge_only(200000, rate, 10001.0, initial)
+  ordinary.charge_only(200000, rate, 10001.0, initial)
+  debug_assert(actual.wait_prior_ms(rate, 10001.0, initial) == ordinary.wait_prior_ms(rate, 10001.0, initial), "success consumes the same shared capacity")
 }
 
 test "light file sizes are safe integers and survive both head codecs" {

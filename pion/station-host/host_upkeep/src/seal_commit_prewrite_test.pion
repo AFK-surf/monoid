@@ -50,10 +50,26 @@ fn w7a_floor_pace(
   unlocked_sleeps : Array[Int],
   taken_total : Array[Int],
 ) -> station_replica::S3Pace {
+  let mut slept_for_put = false
   station_replica::S3Pace::{
-    take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double {
+    wait_prior: fn(_c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double {
+      if !slept_for_put {
+        slept_for_put = true
+        return 1000.0
+      }
+      slept_for_put = false
+      0.0
+    },
+    snapshot: fn(_c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> station_replica::PaceStart {
+      station_replica::PaceStart::{ epoch: 0, seq: 0, floor: 0.0, paced: false }
+    },
+    record_sent: fn(n : Int, _s : station_replica::PaceStart, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> station_replica::PaceTicket {
       taken_total[0] = taken_total[0] + n
-      1000.0
+      station_replica::PaceTicket::none()
+    },
+    wait_target: fn(_t : station_replica::PaceTicket, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Double { 0.0 },
+    charge_only: fn(n : Int, _c : Double, _at : Double, _r : Array[station_replica::RttSample]) -> Unit {
+      taken_total[0] = taken_total[0] + n
     },
     rate: fn() -> Double { 1000000.0 },
     now_ms: fn() -> Double { 0.0 },

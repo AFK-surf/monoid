@@ -46,10 +46,6 @@ pub struct UploadPace {
 
 pub fn UploadPace::new() -> UploadPace { UploadPace::{ state: Mutex::new(station_replica::Pace::new()) } }
 
-fn UploadPace::take_wait_ms(self : UploadPace, bytes : Int, ceiling : Double, now : Double, rtts : Array[station_replica::RttSample]) -> Double {
-  self.state.with_lock(fn(pace) { pace.take_wait_ms(bytes, ceiling, now, rtts) })
-}
-
 fn UploadPace::try_take(self : UploadPace, bytes : Int, ceiling : Double, now : Double, rtts : Array[station_replica::RttSample]) -> Bool {
   self.state.with_lock(fn(pace) { pace.try_take(bytes, ceiling, now, rtts) })
 }
@@ -80,9 +76,13 @@ pub fn upload_rtts() -> Array[station_replica::RttSample] {
 let UPLOAD_MBPS_CACHED : Mutex[Map[String, Double]] = Mutex::new(Map::new())
 
 /// Keeps `config`'s `backup.uploadMbps` as `data`'s rate now (`config` the whole config.json as written or read).
+/// Lock order is strictly `UPLOAD_PACE.state -> UPLOAD_MBPS_CACHED` to prevent stale ceilings from overwriting live rates.
 pub fn note_upload_mbps(data : String, config : base_codec::Json) -> Unit {
   let mbps = station_replica::read_backup_config(config).upload_mbps
-  UPLOAD_MBPS_CACHED.with_lock(fn(m) { m.set(data, mbps) })
+  UPLOAD_PACE.state.with_lock(fn(p) {
+    UPLOAD_MBPS_CACHED.with_lock(fn(m) { m.set(data, mbps) })
+    p.note_ceiling(station_replica::bytes_per_second(mbps), (clock_monotonic_us() / 1000L).to_double())
+  })
 }
 
 /// Reads `data`'s config.json again into the kept rate; one that cannot be read leaves it as it was.
@@ -125,6 +125,22 @@ fn try_close_upload(bytes : Int, mbps : Double) -> Bool {
   upload_pace().try_take(bytes,ceiling,(clock_monotonic_us()/1000L).to_double(),rtts)
 }
 
+fn s3_pace_log_stats(
+  rate_opt : Option[Double],
+  ceiling : Double,
+  now : Double,
+  delay : Double,
+  most : Double,
+  samples_n : Int,
+  log : (String) -> Unit,
+) -> Unit {
+  let word = match rate_opt {
+    Some(r) => UPLOAD_PACE_WATCH.with_lock(fn(watch) { pace_slow_word_from(watch, r, ceiling, now, delay, most, samples_n) })
+    None => None
+  }
+  match word { Some(line) => log(line); None => () }
+}
+
 pub fn s3_pace(
   w : Option[World],
   stop : host_runtime::CancelToken,
@@ -135,18 +151,47 @@ pub fn s3_pace(
   log : (String) -> Unit = fn(line) { host_runtime::log_out(line + "\n") },
 ) -> station_replica::S3Pace {
   station_replica::S3Pace::{
-    take_wait: fn(n : Int, ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Double {
-      let (wait, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
-        let wait = p.take_wait_ms(n, ceiling, now, samples)
+    wait_prior: fn(_ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Double {
+      let (wait, live_ceiling, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
+        let live_ceiling = station_replica::bytes_per_second(mbps())
+        let wait = p.wait_prior_ms(live_ceiling, now, samples)
         let (delay, most, samples_n) = p.last_delay_stats()
-        (wait, p.current_rate(), delay, most, samples_n)
+        (wait, live_ceiling, p.current_rate(), delay, most, samples_n)
       })
-      let word = match rate_opt {
-        Some(r) => UPLOAD_PACE_WATCH.with_lock(fn(watch) { pace_slow_word_from(watch, r, ceiling, now, delay, most, samples_n) })
-        None => None
-      }
-      match word { Some(line) => log(line); None => () }
+      s3_pace_log_stats(rate_opt, live_ceiling, now, delay, most, samples_n, log)
       wait
+    },
+    snapshot: fn(_ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> station_replica::PaceStart {
+      pace.state.with_lock(fn(p) {
+        let live_ceiling = station_replica::bytes_per_second(mbps())
+        p.snapshot_start(live_ceiling, now, samples)
+      })
+    },
+    record_sent: fn(bytes : Int, start : station_replica::PaceStart, _ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> station_replica::PaceTicket {
+      let (ticket, live_ceiling, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
+        let live_ceiling = station_replica::bytes_per_second(mbps())
+        let ticket = p.record_sent(bytes, start, live_ceiling, now, samples)
+        let (delay, most, samples_n) = p.last_delay_stats()
+        (ticket, live_ceiling, p.current_rate(), delay, most, samples_n)
+      })
+      s3_pace_log_stats(rate_opt, live_ceiling, now, delay, most, samples_n, log)
+      ticket
+    },
+    wait_target: fn(ticket : station_replica::PaceTicket, _ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Double {
+      let (wait, live_ceiling, rate_opt, delay, most, samples_n) = pace.state.with_lock(fn(p) {
+        let live_ceiling = station_replica::bytes_per_second(mbps())
+        let wait = p.wait_target_ms(ticket, live_ceiling, now, samples)
+        let (delay, most, samples_n) = p.last_delay_stats()
+        (wait, live_ceiling, p.current_rate(), delay, most, samples_n)
+      })
+      s3_pace_log_stats(rate_opt, live_ceiling, now, delay, most, samples_n, log)
+      wait
+    },
+    charge_only: fn(bytes : Int, _ceiling : Double, now : Double, samples : Array[station_replica::RttSample]) -> Unit {
+      pace.state.with_lock(fn(p) {
+        let live_ceiling = station_replica::bytes_per_second(mbps())
+        p.charge_only(bytes, live_ceiling, now, samples)
+      })
     },
     // (read as each slice goes: a rate changed in the settings holds the upload under way at once)
     rate: fn() -> Double { station_replica::bytes_per_second(mbps()) },
@@ -172,19 +217,19 @@ fn s3_send_with_timeout(
   headers : Map[String, String],
   body : Bytes,
 ) -> Result[station_replica::S3HttpResponse, String] {
-  if host_runtime::cancelled(stop) { return Err("S3 request cancelled") }
+  if host_runtime::cancelled(stop) { return Err(station_replica::S3_CANCELLED_BEFORE_SEND) }
   let limit = station_replica::take_s3_limit(headers)
   let lines = StringBuilder()
   for key in headers.keys() {
     let value = headers[key]
     if value.contains("\r") || value.contains("\n") || value.contains("\x00") {
-      return Err("invalid S3 HTTP header")
+      return Err(station_replica::S3_PRE_SEND_PREFIX + "invalid S3 HTTP header")
     }
     lines.write_string(key + ": " + value + "\n")
   }
   let raw_headers = lines.to_string()
   let wake = host_runtime::subscribe(stop)
-  if wake < 0 { return Err("cannot watch S3 request cancellation") }
+  if wake < 0 { return Err(station_replica::S3_PRE_SEND_PREFIX + "cannot watch S3 request cancellation") }
   let out = unsafe { ptr_alloc(12L) }
   let most = if limit > 0 {
     limit

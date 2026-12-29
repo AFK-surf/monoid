@@ -1,7 +1,6 @@
 // Shared backup upload rate limiter with LEDBAT-style queuing-delay backoff over peer RTTs.
-// 1:1 aligned with `station/src/replica/pace.ts`.
+// Single source of truth: cumulative byte budget integral (`budget_bytes`) vs charged cursor (`spent_bytes`).
 
-pub let pace_slice : Int = 65536
 pub let pace_burst_ms : Double = 250.0
 pub let pace_target_ms : Double = 60.0
 pub let pace_adjust_ms : Double = 250.0
@@ -28,9 +27,40 @@ struct RttBase {
   mut before : Double
 }
 
+/// Read-only snapshot taken before sending so pre-send failures never touch the limiter.
+pub struct PaceStart {
+  pub epoch : Int
+  pub seq : Int
+  pub floor : Double
+  pub paced : Bool
+}
+
+/// Ticket returned by `record_sent` referencing an entry in the sequence-ordered Lindley ledger.
+pub struct PaceTicket {
+  pub epoch : Int
+  pub seq : Int
+  pub target : Double
+}
+
+pub fn PaceTicket::none() -> PaceTicket { PaceTicket::{ epoch: -1, seq: 0, target: -1.0 } }
+
+struct PaceEntry {
+  seq : Int
+  floor : Double
+  bytes : Double
+}
+
 pub struct Pace {
-  mut free_at : Double
-  mut has_free : Bool
+  mut budget_bytes : Double
+  mut spent_bytes : Double
+  mut settled_spent : Double
+  mut has_settled : Bool
+  mut entries : Array[PaceEntry]
+  mut epoch : Int
+  mut next_seq : Int
+  mut last_at : Double
+  mut has_budget : Bool
+  mut active_rate : Double
   mut cur_rate : Option[Double]
   mut adjusted_at : Double
   mut has_adjusted : Bool
@@ -43,8 +73,16 @@ pub struct Pace {
 
 pub fn Pace::new() -> Pace {
   Pace::{
-    free_at: 0.0,
-    has_free: false,
+    budget_bytes: 0.0,
+    spent_bytes: 0.0,
+    settled_spent: 0.0,
+    has_settled: false,
+    entries: [],
+    epoch: 0,
+    next_seq: 0,
+    last_at: 0.0,
+    has_budget: false,
+    active_rate: 0.0,
     cur_rate: None,
     adjusted_at: 0.0,
     has_adjusted: false,
@@ -168,18 +206,174 @@ pub fn Pace::rate(self : Pace, ceiling : Double, now : Double, rtts : Array[RttS
   r
 }
 
-/// Computes how many milliseconds a caller sending `n` bytes must wait under `ceiling` (0.0 if unpaced or immediate).
-pub fn Pace::take_wait_ms(self : Pace, n : Int, ceiling : Double, now : Double, rtts : Array[RttSample]) -> Double {
-  if !(ceiling > 0.0) || n <= 0 {
+fn Pace::integrate(self : Pace, now : Double) -> Unit {
+  if self.has_budget {
+    let dt = if now > self.last_at { now - self.last_at } else { 0.0 }
+    self.budget_bytes = self.budget_bytes + (dt / 1000.0) * self.active_rate
+    if now > self.last_at { self.last_at = now }
+  } else {
+    self.has_budget = true
+    self.last_at = now
+  }
+}
+
+fn Pace::reset_unpaced(self : Pace) -> Unit {
+  let had_state = self.active_rate > 0.0 ||
+  self.cur_rate.is_some() ||
+  self.has_settled ||
+  self.entries.length() > 0 ||
+  self.spent_bytes > self.budget_bytes
+  if had_state { self.epoch = self.epoch + 1 }
+  self.entries = []
+  self.settled_spent = self.budget_bytes
+  self.has_settled = false
+  self.spent_bytes = self.budget_bytes
+  self.active_rate = 0.0
+  self.cur_rate = None
+}
+
+fn Pace::fold_entries(self : Pace, upto_seq : Int) -> Double {
+  let mut cur = self.settled_spent
+  let mut has = self.has_settled
+  let mut target = -1.0
+  for i in 0..<self.entries.length() {
+    let e = self.entries[i]
+    let base = if has && cur > e.floor { cur } else { e.floor }
+    cur = base + e.bytes
+    has = true
+    if e.seq == upto_seq { target = cur }
+  }
+  self.spent_bytes = if has { cur } else { self.budget_bytes }
+  target
+}
+
+fn Pace::insert_entry(self : Pace, seq : Int, floor : Double, bytes : Double) -> Double {
+  let entry = PaceEntry::{ seq: seq, floor: floor, bytes: bytes }
+  let mut pos = self.entries.length()
+  while pos > 0 && self.entries[pos - 1].seq > seq {
+    pos = pos - 1
+  }
+  self.entries.push(entry)
+  let mut j = self.entries.length() - 1
+  while j > pos {
+    self.entries[j] = self.entries[j - 1]
+    j = j - 1
+  }
+  self.entries[pos] = entry
+  let target = self.fold_entries(seq)
+  if self.entries.length() > 64 {
+    let first = self.entries[0]
+    let base = if self.has_settled && self.settled_spent > first.floor { self.settled_spent } else { first.floor }
+    self.settled_spent = base + first.bytes
+    self.has_settled = true
+    let kept : Array[PaceEntry] = []
+    for k in 1..<self.entries.length() { kept.push(self.entries[k]) }
+    self.entries = kept
+  }
+  target
+}
+
+fn Pace::advance(self : Pace, now : Double, ceiling : Double, rtts : Array[RttSample]) -> Double {
+  self.integrate(now)
+  if !(ceiling > 0.0) {
+    self.reset_unpaced()
     return 0.0
   }
   let r = self.rate(ceiling, now, rtts)
-  let burst_floor = now - pace_burst_ms
-  let start = if self.has_free && self.free_at > burst_floor { self.free_at } else { burst_floor }
-  self.free_at = start + (n.to_double() * 1000.0) / r
-  self.has_free = true
-  let wait = self.free_at - now
-  if wait > 0.0 { wait } else { 0.0 }
+  self.active_rate = r
+  r
+}
+
+/// Applies a live ceiling change at `now` after integrating earned bytes under the previous `active_rate`.
+pub fn Pace::note_ceiling(self : Pace, ceiling : Double, now : Double) -> Unit {
+  if !self.has_budget { return }
+  self.integrate(now)
+  if !(ceiling > 0.0) {
+    self.reset_unpaced()
+    return
+  }
+  if self.cur_rate.is_none() { return }
+  if self.last_delay < 0.0 {
+    self.cur_rate = Some(ceiling)
+    self.active_rate = ceiling
+    return
+  }
+  let floor = if pace_floor < ceiling { pace_floor } else { ceiling }
+  let r = match self.cur_rate {
+    Some(prev) => {
+      if prev < floor { floor } else if prev > ceiling { ceiling } else { prev }
+    }
+    None => ceiling
+  }
+  self.cur_rate = Some(r)
+  self.active_rate = r
+}
+
+/// Returns how many milliseconds of existing debt remain without charging new bytes.
+pub fn Pace::wait_prior_ms(self : Pace, ceiling : Double, now : Double, rtts : Array[RttSample]) -> Double {
+  let r = self.advance(now, ceiling, rtts)
+  if !(r > 0.0) || (!self.has_settled && self.entries.length() == 0) { return 0.0 }
+  let debt = self.spent_bytes - self.budget_bytes
+  if debt > 0.0 { (debt * 1000.0) / r } else { 0.0 }
+}
+
+/// Takes a read-only starting cursor before sending without modifying ledger entries.
+pub fn Pace::snapshot_start(self : Pace, ceiling : Double, now : Double, rtts : Array[RttSample]) -> PaceStart {
+  let r = self.advance(now, ceiling, rtts)
+  if !(r > 0.0) { return PaceStart::{ epoch: self.epoch, seq: 0, floor: 0.0, paced: false } }
+  self.next_seq = self.next_seq + 1
+  let burst_floor = self.budget_bytes - r * pace_burst_ms / 1000.0
+  PaceStart::{ epoch: self.epoch, seq: self.next_seq, floor: burst_floor, paced: true }
+}
+
+/// Records `bytes` after transport entry; returns a `PaceTicket` when waiting is needed, else `PaceTicket::none()`.
+pub fn Pace::record_sent(
+  self : Pace,
+  bytes : Int,
+  start : PaceStart,
+  ceiling : Double,
+  now : Double,
+  rtts : Array[RttSample],
+) -> PaceTicket {
+  if !start.paced || start.epoch != self.epoch { return PaceTicket::none() }
+  let r = self.advance(now, ceiling, rtts)
+  if bytes <= 0 || !(r > 0.0) || start.epoch != self.epoch { return PaceTicket::none() }
+  let target = self.insert_entry(start.seq, start.floor, bytes.to_double())
+  if target > self.budget_bytes {
+    PaceTicket::{ epoch: self.epoch, seq: start.seq, target: target }
+  } else {
+    PaceTicket::none()
+  }
+}
+
+/// Returns how many milliseconds remain until `budget_bytes` reaches `ticket`'s live Lindley cursor.
+pub fn Pace::wait_target_ms(
+  self : Pace,
+  ticket : PaceTicket,
+  ceiling : Double,
+  now : Double,
+  rtts : Array[RttSample],
+) -> Double {
+  let r = self.advance(now, ceiling, rtts)
+  if !(r > 0.0) || ticket.target < 0.0 || ticket.epoch != self.epoch { return 0.0 }
+  let target = if ticket.seq > 0 {
+    let live = self.fold_entries(ticket.seq)
+    if live > ticket.target { live } else { ticket.target }
+  } else {
+    ticket.target
+  }
+  let rem = target - self.budget_bytes
+  if rem > 0.0 { (rem * 1000.0) / r } else { 0.0 }
+}
+
+/// Charges `bytes` for a non-waiting control write (`wait=false`).
+pub fn Pace::charge_only(self : Pace, bytes : Int, ceiling : Double, now : Double, rtts : Array[RttSample]) -> Unit {
+  if bytes <= 0 { return }
+  let r = self.advance(now, ceiling, rtts)
+  if !(r > 0.0) { return }
+  self.next_seq = self.next_seq + 1
+  let burst_floor = self.budget_bytes - r * pace_burst_ms / 1000.0
+  let _ = self.insert_entry(self.next_seq, burst_floor, bytes.to_double())
 }
 
 /// The rate the last adjustment left (None: not worked out yet), under no ceiling.
@@ -233,15 +427,33 @@ pub fn PaceSlowWatch::observe(self : PaceSlowWatch, now : Double, rate : Double,
 /// Take bytes only if they fit the same rate and burst now. A refused send leaves the limiter untouched.
 pub fn Pace::try_take(self : Pace, n : Int, ceiling : Double, now : Double, rtts : Array[RttSample]) -> Bool {
   if !(ceiling > 0.0) || n <= 0 { return true }
-  let bases : Map[String,RttBase] = Map::new()
+  let bases : Map[String, RttBase] = Map::new()
   for key in self.bases.keys() {
     let b = self.bases[key]
-    bases.set(key,RttBase::{first:b.first,half:b.half,least:b.least,before:b.before})
+    bases.set(key, RttBase::{ first: b.first, half: b.half, least: b.least, before: b.before })
   }
-  let trial = Pace::{ ..self, bases: bases }
-  if trial.take_wait_ms(n,ceiling,now,rtts) > 0.0 { return false }
-  self.free_at = trial.free_at
-  self.has_free = trial.has_free
+  let entries : Array[PaceEntry] = []
+  for i in 0..<self.entries.length() {
+    let e = self.entries[i]
+    entries.push(PaceEntry::{ seq: e.seq, floor: e.floor, bytes: e.bytes })
+  }
+  let trial = Pace::{ ..self, bases: bases, entries: entries }
+  let r = trial.advance(now, ceiling, rtts)
+  if !(r > 0.0) { return true }
+  trial.next_seq = trial.next_seq + 1
+  let burst_floor = trial.budget_bytes - r * pace_burst_ms / 1000.0
+  let cand = trial.insert_entry(trial.next_seq, burst_floor, n.to_double())
+  if cand > trial.budget_bytes { return false }
+  self.budget_bytes = trial.budget_bytes
+  self.spent_bytes = trial.spent_bytes
+  self.settled_spent = trial.settled_spent
+  self.has_settled = trial.has_settled
+  self.entries = trial.entries
+  self.epoch = trial.epoch
+  self.next_seq = trial.next_seq
+  self.last_at = trial.last_at
+  self.has_budget = trial.has_budget
+  self.active_rate = trial.active_rate
   self.cur_rate = trial.cur_rate
   self.adjusted_at = trial.adjusted_at
   self.has_adjusted = trial.has_adjusted
@@ -250,4 +462,69 @@ pub fn Pace::try_take(self : Pace, n : Int, ceiling : Double, now : Double, rtts
   self.last_max_delay = trial.last_max_delay
   self.last_samples = trial.last_samples
   true
+}
+
+fn pace_sends_body(method_name : String, body_len : Int) -> Bool {
+  method_name != "GET" && method_name != "HEAD" && method_name != "DELETE" && body_len > 0
+}
+
+fn pace_sleep_loop(
+  p : S3Pace,
+  abort_send : Option[() -> Bool],
+  step_ms : (Double, Double, Array[RttSample]) -> Double,
+) -> Result[Unit, S3ErrorKind] {
+  let mut fake_advance = 0.0
+  while true {
+    match abort_send { Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled); _ => () }
+    let ceiling = (p.rate)()
+    if !(ceiling > 0.0) { return Ok(()) }
+    let raw_now = (p.now_ms)()
+    let rem = step_ms(ceiling, raw_now + fake_advance, (p.rtts)())
+    if !(rem > 0.0001) { return Ok(()) }
+    let wait_ms = if rem > pace_adjust_ms { pace_adjust_ms } else { rem }
+    if !(p.sleep)(wait_ms) { return Err(S3ErrorKind::Cancelled) }
+    match abort_send { Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled); _ => () }
+    if (p.now_ms)() <= raw_now { fake_advance = fake_advance + wait_ms }
+  }
+  Ok(())
+}
+
+fn pace_wait_prior_body(
+  pace : Option[S3Pace],
+  method_name : String,
+  body_len : Int,
+  abort_send~ : Option[() -> Bool] = None,
+  wait~ : Bool = true,
+) -> Result[Unit, S3ErrorKind] {
+  if !wait || !pace_sends_body(method_name, body_len) { return Ok(()) }
+  let p = match pace { Some(v) => v; None => return Ok(()) }
+  pace_sleep_loop(p, abort_send, fn(c, now, rtts) { (p.wait_prior)(c, now, rtts) })
+}
+
+fn pace_snapshot_body(pace : Option[S3Pace], method_name : String, body_len : Int) -> PaceStart {
+  if !pace_sends_body(method_name, body_len) { return PaceStart::{ epoch: -1, seq: 0, floor: 0.0, paced: false } }
+  let p = match pace { Some(v) => v; None => return PaceStart::{ epoch: -1, seq: 0, floor: 0.0, paced: false } }
+  (p.snapshot)((p.rate)(), (p.now_ms)(), (p.rtts)())
+}
+
+fn pace_record_body(pace : Option[S3Pace], method_name : String, body_len : Int, start : PaceStart) -> PaceTicket {
+  if !pace_sends_body(method_name, body_len) { return PaceTicket::none() }
+  let p = match pace { Some(v) => v; None => return PaceTicket::none() }
+  (p.record_sent)(body_len, start, (p.rate)(), (p.now_ms)(), (p.rtts)())
+}
+
+fn pace_wait_target_body(
+  pace : Option[S3Pace],
+  ticket : PaceTicket,
+  abort_send~ : Option[() -> Bool] = None,
+) -> Result[Unit, S3ErrorKind] {
+  if ticket.target < 0.0 { return Ok(()) }
+  let p = match pace { Some(v) => v; None => return Ok(()) }
+  pace_sleep_loop(p, abort_send, fn(c, now, rtts) { (p.wait_target)(ticket, c, now, rtts) })
+}
+
+fn pace_charge_body(pace : Option[S3Pace], method_name : String, body_len : Int) -> Unit {
+  if !pace_sends_body(method_name, body_len) { return }
+  let p = match pace { Some(v) => v; None => return }
+  (p.charge_only)(body_len, (p.rate)(), (p.now_ms)(), (p.rtts)())
 }

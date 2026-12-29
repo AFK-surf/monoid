@@ -14,13 +14,71 @@ test "s3_pace: a changed backup.uploadMbps holds the very next slice" (w : World
   let paced = s3_pace(None, host_runtime::CancelToken::new(), pace, fn() { mbps }, fn() -> Array[station_replica::RttSample] { [] },
     log=fn(_) { () })
   debug_assert((paced.rate)() == 1000000.0, "8 Mbps: 1 MB/s")
-  debug_assert((paced.take_wait)(1000000, (paced.rate)(), 0.0, []) == 750.0, "one second's bytes past the burst")
+  let s0 = (paced.snapshot)((paced.rate)(), 0.0, [])
+  let target0 = (paced.record_sent)(1000000, s0, (paced.rate)(), 0.0, [])
+  debug_assert(target0.target > 0.0, "first upload records 750ms debt past burst")
   mbps = 1.0
   debug_assert((paced.rate)() == 125000.0, "the new rate is read at once")
-  debug_assert((paced.take_wait)(125000, (paced.rate)(), 750.0, []) == 1000.0,
-    "the next slice goes at the new ceiling (at the old one it would have waited 125 ms)")
+  pace.state.with_lock(fn(p) { p.note_ceiling((paced.rate)(), 0.0) })
+  let wait1 = (paced.wait_prior)((paced.rate)(), 0.0, [])
+  debug_assert(wait1 == 6000.0,
+    "debt is rescaled immediately under the new ceiling (750KB / 125KB/s = 6000ms), got " + wait1.to_string())
+  let s1 = (paced.snapshot)((paced.rate)(), 6000.0, [])
+  let target1 = (paced.record_sent)(125000, s1, (paced.rate)(), 6000.0, [])
+  debug_assert(target1.target > 0.0, "after 6000ms debt drains, next 125KB records new target")
+  let wait2 = (paced.wait_target)(target1, (paced.rate)(), 6000.0, [])
+  debug_assert(wait2 == 1000.0,
+    "the next slice goes at the new ceiling (1000ms for 125KB at 125KB/s, not 125ms), got " + wait2.to_string())
+  // Passing a stale ceiling (12_500 B/s) after mbps updated to 8.0 Mbps reads live 1_000_000 B/s inside lock.
+  mbps = 8.0
+  pace.state.with_lock(fn(p) { p.note_ceiling(1000000.0, 6000.0) })
+  let wait_stale = (paced.wait_target)(target1, 12500.0, 6000.0, [])
+  debug_assert(wait_stale == 125.0,
+    "stale _ceiling ignored inside lock; 125KB at live 8 Mbps = 125ms, got " + wait_stale.to_string())
   mbps = 0.0
   debug_assert((paced.rate)() == 0.0, "0: unpaced at once")
+}
+
+test "UploadPace: two-thread concurrent single-ledger accounting and control write" (w : World) {
+  station_sys::set_world(w)
+  let pace = UploadPace::new()
+  let ceiling = 1000000.0
+  // Seed 1,000,000 B at t=0 -> 250,000 B burst, 750,000 B debt (750ms).
+  let s0 = pace.state.with_lock(fn(p) { p.snapshot_start(ceiling, 0.0, []) })
+  let t0 = pace.state.with_lock(fn(p) { p.record_sent(1000000, s0, ceiling, 0.0, []) })
+  debug_assert(t0.target > 0.0, "seed owes bytes past burst")
+  // Two real threads snapshot concurrently at t=0 and record 100,000 B each, plus one control write 100,000 B.
+  let ready : Channel[Int] = Channel::new(2)
+  let go : Channel[Int] = Channel::new(2)
+  let done : Channel[Double] = Channel::new(2)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = ready.send(1)
+      let _ = go.recv()
+      let st = pace.state.with_lock(fn(p) { p.snapshot_start(ceiling, 0.0, []) })
+      let tgt = pace.state.with_lock(fn(p) { p.record_sent(100000, st, ceiling, 0.0, []) })
+      let _ = done.send(tgt.target)
+    })
+    spawn(s, fn() -> Unit {
+      let _ = ready.send(2)
+      let _ = go.recv()
+      let st = pace.state.with_lock(fn(p) { p.snapshot_start(ceiling, 0.0, []) })
+      let tgt = pace.state.with_lock(fn(p) { p.record_sent(100000, st, ceiling, 0.0, []) })
+      let _ = done.send(tgt.target)
+    })
+    let _ = ready.recv()
+    let _ = ready.recv()
+    let _ = go.send(1)
+    let _ = go.send(2)
+  })
+  let r1 = done.recv().unwrap_or(-1.0)
+  let r2 = done.recv().unwrap_or(-1.0)
+  debug_assert(r1 > 0.0 && r2 > 0.0, "both concurrent sends recorded debt")
+  // Control write wait=false adds 100,000 B without overwriting either concurrent send.
+  pace.state.with_lock(fn(p) { p.charge_only(100000, ceiling, 0.0, []) })
+  // Total = 1,000,000 + 100,000 + 100,000 + 100,000 = 1,300,000 B; burst 250,000 B -> debt 1,050ms.
+  let wait_ms = pace.state.with_lock(fn(p) { p.wait_prior_ms(ceiling, 0.0, []) })
+  debug_assert(wait_ms == 1050.0, "no concurrent write lost: expected 1050ms, got " + wait_ms.to_string())
 }
 
 fn bpo_set_mbps(w : World, data : String, mbps : Double) -> Unit {

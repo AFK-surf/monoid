@@ -599,9 +599,12 @@ pub struct S3DeleteResult {
 /// Optional upload pacer attached to `S3Client` (1:1 with `S3ClientOptions.pace` in `s3.ts`).
 /// `sleep` returns `true` when the wait completes, or `false` if cancelled.
 pub struct S3Pace {
-  /// The shared `Pace::take_wait_ms` (every upload of a backup takes from one rate: the copies' and the cloud
-  /// archive's alike, from their own threads).
-  pub take_wait : (Int, Double, Double, Array[RttSample]) -> Double
+  /// The shared single-ledger `Pace` hooks (copies and cloud archive share one budget across threads).
+  pub wait_prior : (Double, Double, Array[RttSample]) -> Double
+  pub snapshot : (Double, Double, Array[RttSample]) -> PaceStart
+  pub record_sent : (Int, PaceStart, Double, Double, Array[RttSample]) -> PaceTicket
+  pub wait_target : (PaceTicket, Double, Double, Array[RttSample]) -> Double
+  pub charge_only : (Int, Double, Double, Array[RttSample]) -> Unit
   pub rate : () -> Double
   pub now_ms : () -> Double
   pub rtts : () -> Array[RttSample]
@@ -679,53 +682,6 @@ fn s3_status_error(status : Int, body : Bytes) -> S3ErrorKind {
   }
 }
 
-fn pace_request_body(
-  pace : Option[S3Pace],
-  method_name : String,
-  body_len : Int,
-  abort_send~ : Option[() -> Bool] = None,
-  // false: a small control request (a fence, a deletion, a completion) is counted in the shared rate but never sleeps
-  // for it, so a commit that holds the catalog lock is not held behind uploads at the pace's floor.
-  wait~ : Bool = true,
-) -> Result[Unit, S3ErrorKind] {
-  let sends = method_name != "GET" && method_name != "HEAD" && method_name != "DELETE"
-  if !sends || body_len <= 0 {
-    return Ok(())
-  }
-  let p = match pace {
-    Some(v) => v
-    None => return Ok(())
-  }
-  let mut rem = body_len
-  while rem > 0 {
-    match abort_send {
-      Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
-      _ => ()
-    }
-    let ceiling = (p.rate)()
-    if !(ceiling > 0.0) {
-      return Ok(())
-    }
-    let chunk = if rem > pace_slice { pace_slice } else { rem }
-    let wait_ms = (p.take_wait)(chunk, ceiling, (p.now_ms)(), (p.rtts)())
-    if wait && wait_ms > 0.0 {
-      if !(p.sleep)(wait_ms) {
-        return Err(S3ErrorKind::Cancelled)
-      }
-      match abort_send {
-        Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
-        _ => ()
-      }
-    }
-    rem = rem - chunk
-  }
-  Ok(())
-}
-
-fn S3Client::pace_body(self : S3Client, method_name : String, body_len : Int, wait~ : Bool = true) -> Result[Unit, S3ErrorKind] {
-  pace_request_body(self.pace, method_name, body_len, wait=wait)
-}
-
 fn S3Client::request(
   self : S3Client,
   method_name : String,
@@ -748,8 +704,18 @@ fn S3Client::request(
   if method_name == "PUT" || method_name == "POST" {
     hdrs.set("content-length", body.length().to_string())
   }
-  self.pace_body(method_name, body.length(), wait=wait)?
-  self.send_with_retry(method_name, key, query, body, hdrs, limit)
+  if wait {
+    pace_wait_prior_body(self.pace, method_name, body.length(), wait=true)?
+    let start = pace_snapshot_body(self.pace, method_name, body.length())
+    let (res, entered) = self.send_with_retry_ex(method_name, key, query, body, hdrs, limit)
+    let target = if entered { pace_record_body(self.pace, method_name, body.length(), start) } else { PaceTicket::none() }
+    let ok = res?
+    pace_wait_target_body(self.pace, target)?
+    return Ok(ok)
+  }
+  let (res, entered) = self.send_with_retry_ex(method_name, key, query, body, hdrs, limit)
+  if entered { pace_charge_body(self.pace, method_name, body.length()) }
+  res
 }
 
 fn S3Client::abort_multipart(self : S3Client, key : String, upload_id : String) -> Unit {
@@ -905,7 +871,7 @@ pub fn S3Client::delete_objects(self : S3Client, keys : Array[String]) -> Result
     let extra : Map[String, String] = Map::new()
     extra.set("content-md5", content_md5)
     extra.set("content-type", "application/xml")
-    // (a control request of a few KB: counted, never waiting, `pace_request_body`)
+    // (a control request of a few KB: counted, never waiting)
     let res = match self.request("POST", "", query, body, extra, wait=false) {
       Ok(r) => r
       Err(e) => return Err(e)

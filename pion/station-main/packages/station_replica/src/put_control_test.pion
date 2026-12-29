@@ -5,8 +5,27 @@
 test "put_control: ByoS3 and CloudBroker count in shared S3Pace with zero sleeps" {
   let sleeps : Array[Double] = []
   let taken : Array[Int] = []
+  let mut slept_for_put = false
   let floor_pace = S3Pace::{
-    take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { taken.push(n); 5000.0 },
+    wait_prior: fn(_c : Double, _at : Double, _r : Array[RttSample]) -> Double {
+      if !slept_for_put {
+        slept_for_put = true
+        return 5000.0
+      }
+      slept_for_put = false
+      0.0
+    },
+    snapshot: fn(_c : Double, _at : Double, _r : Array[RttSample]) -> PaceStart {
+      PaceStart::{ epoch: 0, seq: 0, floor: 0.0, paced: false }
+    },
+    record_sent: fn(n : Int, _s : PaceStart, _c : Double, _at : Double, _r : Array[RttSample]) -> PaceTicket {
+      taken.push(n)
+      PaceTicket::none()
+    },
+    wait_target: fn(_t : PaceTicket, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { 0.0 },
+    charge_only: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Unit {
+      taken.push(n)
+    },
     rate: fn() -> Double { 1000000.0 },
     now_ms: fn() -> Double { 0.0 },
     rtts: fn() -> Array[RttSample] { [] },
@@ -121,7 +140,7 @@ test "put_control: ByoS3 and CloudBroker count in shared S3Pace with zero sleeps
 
   // Regular put_immutable on both sinks must still wait on the pace limiter.
   debug_assert((s3_sink.put_immutable)("p/objects/cas/" + sha + ".enc", body).is_ok(), "ByoS3 put_immutable ok")
-  debug_assert(sleeps.length() == 1 && sleeps[0] == 5000.0, "ByoS3 put_immutable must sleep when paced")
+  debug_assert(sleeps.length() == 1 && sleeps[0] == pace_adjust_ms, "ByoS3 put_immutable must sleep when paced")
   debug_assert((b_sink.put_immutable)(b_obj_key, body).is_ok(), "CloudBroker put_immutable ok")
-  debug_assert(sleeps.length() == 2 && sleeps[1] == 5000.0, "CloudBroker put_immutable must sleep when paced")
+  debug_assert(sleeps.length() == 2 && sleeps[1] == pace_adjust_ms, "CloudBroker put_immutable must sleep when paced")
 }

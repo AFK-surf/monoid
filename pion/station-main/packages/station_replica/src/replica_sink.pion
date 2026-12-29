@@ -686,7 +686,7 @@ fn staging_base_of_key(key : String, prefix~ : String = "") -> String {
   sb.to_string()
 }
 
-fn BrokerClient::broker_request(
+fn BrokerClient::broker_request_ex(
   self : BrokerClient,
   method_name : String,
   url : String,
@@ -696,19 +696,22 @@ fn BrokerClient::broker_request(
   authenticated~ : Bool = true,
   pace~ : Bool = true,
   wait~ : Bool = true,
-) -> Result[S3HttpResponse, S3ErrorKind] {
+) -> (Result[S3HttpResponse, S3ErrorKind], Bool) {
   match self.abort_send {
-    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    Some(aborted) if aborted() => return (Err(S3ErrorKind::Cancelled), false)
     _ => ()
   }
   if contains_secret_value(url, self.config.encryption_key) {
-    return Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker"))
+    return (Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker")), false)
   }
   let hdrs : Map[String, String] = Map::new()
   for k in extra_headers.keys() {
     let v = extra_headers.get(k).unwrap_or("")
+    if !authenticated && contains_secret_value(v, self.config.auth_token) {
+      return (Err(S3ErrorKind::ProtocolError("Refusing to send broker token to presigned URL")), false)
+    }
     if contains_secret_value(v, self.config.encryption_key) {
-      return Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker"))
+      return (Err(S3ErrorKind::ProtocolError("Refusing to send backup encryption key to broker")), false)
     }
     hdrs.set(k, v)
   }
@@ -721,31 +724,49 @@ fn BrokerClient::broker_request(
   if limit > 0 {
     hdrs.set(":response-limit", limit.to_string())
   }
-  if pace {
-    pace_request_body(self.pace, method_name, body.length(), abort_send=self.abort_send, wait=wait)?
-  }
   match self.abort_send {
-    Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
+    Some(aborted) if aborted() => return (Err(S3ErrorKind::Cancelled), false)
     _ => ()
   }
+  let has_body = pace && pace_sends_body(method_name, body.length())
   match (self.send)(method_name, url, hdrs, body) {
     Ok(res) => {
+      if has_body { pace_charge_body(self.pace, method_name, body.length()) }
       if res.status >= 200 && res.status < 300 {
-        check_version_headers(res.headers)?
+        match check_version_headers(res.headers) {
+          Ok(_) => ()
+          Err(e) => return (Err(e), true)
+        }
       }
-      Ok(res)
+      (Ok(res), true)
     }
-    Err(msg) => {
+    Err(raw_msg) => {
+      let (is_pre_send, msg) = strip_pre_send_error(raw_msg)
+      let entered = !is_pre_send
+      if has_body && entered { pace_charge_body(self.pace, method_name, body.length()) }
       if msg == "S3 request cancelled" {
-        Err(S3ErrorKind::Cancelled)
+        (Err(S3ErrorKind::Cancelled), entered)
       } else {
         match self.abort_send {
-          Some(aborted) if aborted() => Err(S3ErrorKind::Cancelled)
-          _ => Err(S3ErrorKind::Offline)
+          Some(aborted) if aborted() => (Err(S3ErrorKind::Cancelled), entered)
+          _ => (Err(S3ErrorKind::Offline), entered)
         }
       }
     }
   }
+}
+
+fn BrokerClient::broker_request(
+  self : BrokerClient,
+  method_name : String,
+  url : String,
+  extra_headers : Map[String, String],
+  body : Bytes,
+  limit~ : Int = 0,
+  authenticated~ : Bool = true,
+  pace~ : Bool = true,
+) -> Result[S3HttpResponse, S3ErrorKind] {
+  self.broker_request_ex(method_name, url, extra_headers, body, limit=limit, authenticated=authenticated, pace=pace).0
 }
 
 fn BrokerClient::object_url(self : BrokerClient, key : String) -> String {
@@ -973,9 +994,10 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
     Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
     _ => ()
   }
-  // Complete upload pacing BEFORE hashing or minting the short-lived presigned PUT
-  // so low bandwidth caps (e.g. 0.1 Mbps) cannot expire the 180s grant prior to sending.
-  pace_request_body(self.pace, "PUT", body.length(), abort_send=self.abort_send, wait=wait)?
+  // Wait for prior debt BEFORE hashing or minting the short-lived presigned PUT
+  // without reserving new bytes, so low bandwidth caps cannot expire the 180s grant
+  // and failed/cancelled presign calls leave zero ghost debt.
+  pace_wait_prior_body(self.pace, "PUT", body.length(), abort_send=self.abort_send, wait=wait)?
   match self.abort_send {
     Some(aborted) if aborted() => return Err(S3ErrorKind::Cancelled)
     _ => ()
@@ -1035,8 +1057,23 @@ pub fn BrokerClient::put_immutable(self : BrokerClient, key : String, body : Byt
   if (self.now_ms)() >= grant.expires_at_ms {
     return Err(S3ErrorKind::Auth)
   }
-  let res = self.broker_request("PUT", grant.url, put_headers, body, limit=65536, authenticated=false, pace=false)?
-  let tag = put_result(res)?
+  // Never re-queue behind concurrent debt after minting the 180s presigned URL:
+  // snapshot the cursor, send immediately, record bytes only if transport entered, then settle.
+  let start = if wait { pace_snapshot_body(self.pace, "PUT", body.length()) } else { PaceStart::{ epoch: -1, seq: 0, floor: 0.0, paced: false } }
+  let (res, entered) = self.broker_request_ex("PUT", grant.url, put_headers, body, limit=65536, authenticated=false, pace=false)
+  let target = if entered {
+    if wait {
+      pace_record_body(self.pace, "PUT", body.length(), start)
+    } else {
+      pace_charge_body(self.pace, "PUT", body.length())
+      PaceTicket::none()
+    }
+  } else {
+    PaceTicket::none()
+  }
+  let ok = res?
+  pace_wait_target_body(self.pace, target, abort_send=self.abort_send)?
+  let tag = put_result(ok)?
   Ok(S3Write::{ size: size, sha256: sha, etag: write_tag(tag) })
 }
 
@@ -1074,7 +1111,7 @@ pub fn BrokerClient::put_conditional(self : BrokerClient, key : String, body : B
   }
   let url = self.config.endpoint + route + "?domain=" + rfc3986_encode(self.config.domain) + "&key=" + rfc3986_encode(key)
   // (small fence pages: counted, never waiting, as `S3Client::put_conditional`'s)
-  let res = self.broker_request("PUT", url, headers, body, limit=65536, wait=false)?
+  let res = self.broker_request("PUT", url, headers, body, limit=65536)?
   if res.status != 200 {
     return Err(s3_status_error(res.status, res.body))
   }
@@ -1103,7 +1140,7 @@ pub fn BrokerClient::publish_fence(self : BrokerClient, req : FencePublishReques
     }
     _ => headers.set("if-none-match", "*")
   }
-  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/fence/publish", headers, req.body, limit=65536, wait=false)?
+  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/fence/publish", headers, req.body, limit=65536)?
   if res.status != 200 {
     return Err(s3_status_error(res.status, res.body))
   }
@@ -1209,7 +1246,7 @@ pub fn BrokerClient::delete_retired(self : BrokerClient, req : FenceDeleteReques
   headers.set("x-sf-base", req.base)
   headers.set("x-sf-pin", format_fence_pin_header(req.pin))
   headers.set("x-sf-root", req.root.unwrap_or("-"))
-  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/gc/delete", headers, payload.to_bytes(), wait=false)?
+  let res = self.broker_request("POST", self.config.endpoint + "/v1/replica/gc/delete", headers, payload.to_bytes())?
   if res.status != 200 {
     return Err(s3_status_error(res.status, res.body))
   }

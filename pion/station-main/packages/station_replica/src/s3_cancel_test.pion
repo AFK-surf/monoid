@@ -39,26 +39,36 @@ test "s3 cancelled request and pace sleep return Cancelled while transport failu
     Err(S3ErrorKind::Offline) => ()
     _ => panic("expected Offline on real transport failure")
   }
-  let payload = Bytes::new(pace_slice * 5 + 7)
+  let payload = Bytes::new(65536 * 5 + 7)
   let pace = Pace::new()
+  let mut pace_http_calls = 0
   let pace_client = S3Client::new(
     target,
     fn() -> Int64 { 0L },
     fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      pace_http_calls = pace_http_calls + 1
       Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
     },
     pace=Some(S3Pace::{
-      take_wait: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Double { pace.take_wait_ms(n, c, at, r) },
+      wait_prior: fn(c : Double, at : Double, r : Array[RttSample]) -> Double { pace.wait_prior_ms(c, at, r) },
+      snapshot: fn(c : Double, at : Double, r : Array[RttSample]) -> PaceStart { pace.snapshot_start(c, at, r) },
+      record_sent: fn(n : Int, s : PaceStart, c : Double, at : Double, r : Array[RttSample]) -> PaceTicket { pace.record_sent(n, s, c, at, r) },
+      wait_target: fn(t : PaceTicket, c : Double, at : Double, r : Array[RttSample]) -> Double { pace.wait_target_ms(t, c, at, r) },
+      charge_only: fn(n : Int, c : Double, at : Double, r : Array[RttSample]) -> Unit { pace.charge_only(n, c, at, r) },
       rate: fn() -> Double { 1000000.0 },
       now_ms: fn() -> Double { 0.0 },
       rtts: fn() -> Array[RttSample] { [] },
       sleep: fn(_ms : Double) -> Bool { false },
     }),
   )
+  // Seed prior debt directly; cancelled PUT waits on debt and sends 0 HTTP requests.
+  let seed_start = pace.snapshot_start(1000000.0, 0.0, [])
+  let _ = pace.record_sent(payload.length(), seed_start, 1000000.0, 0.0, [])
   match pace_client.object_request("PUT", "p/paced", Map::new(), payload) {
     Err(S3ErrorKind::Cancelled) => ()
     _ => panic("expected Cancelled on cancelled pace sleep")
   }
+  debug_assert(pace_http_calls == 0, "cancelled PUT must send 0 HTTP requests")
 }
 
 test "S3StreamUploader reports cancelled on cancel and offline on transport failure" {
