@@ -385,83 +385,179 @@ test "parse_station_apply_marker_bytes and read_binary_station_apply_abi handle 
   let _ = updater_sys::rm_rf(dir)
 }
 
-test "parse_pending_fallback, is_dead_station, fallback_spawn_args, and claim_pending_fallback" {
+fn make_fallback_json(script : String, given : Array[(String, String)], run : String, at : Int64 = 42L) -> String {
+  let pairs : Array[base_codec::Json] = []
+  for i in 0..<given.length() {
+    pairs.push(base_codec::json_arr([base_codec::json_str(given[i].0), base_codec::json_str(given[i].1)]))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("script", base_codec::json_str(script)),
+    ("given", base_codec::json_arr(pairs)),
+    ("version", base_codec::json_str("0.1.2")),
+    ("at", base_codec::json_int64(at)),
+    ("run", base_codec::json_str(run)),
+  ]))
+}
+
+test "parse_pending_fallback, station liveness, wrappers, sweep, and claim_pending_fallback" {
+  let is_win = updater_sys::os_name() == "windows"
   debug_assert(is_dead_station(false, false), "both dead heals")
   debug_assert(!is_dead_station(true, false), "prev alive delegates")
   debug_assert(!is_dead_station(false, true), "cur alive delegates")
   debug_assert(!is_dead_station(true, true), "both alive delegates")
 
-  let (up, ua) = fallback_spawn_args("/tmp/install.sh", false)
-  debug_assert(up == "/bin/sh" && ua.length() == 2 && ua[0] == "/bin/sh" && ua[1] == "/tmp/install.sh", "unix fallback cmd")
-  let (wp, wa) = fallback_spawn_args("C:\\d\\install.ps1", true)
-  debug_assert(wp == "powershell.exe" && wa.length() == 7 && wa[0] == "powershell.exe" && wa[5] == "-File" && wa[6] == "C:\\d\\install.ps1", "windows fallback cmd")
+  // Self PID is alive, but updater_cli exe is not a station binary -> rejected by is_station_pid_alive.
+  let self_pid = updater_sys::pid()
+  debug_assert(!is_station_pid_alive(self_pid, "/tmp/d", "/tmp/d/app", is_win), "non-station pid rejected")
+  debug_assert(!is_healthy_receipt_alive(Some(StationReceipt::{ pid: self_pid, started_at: 100L, handoff: 1L, renew: 1L }), "/tmp/d", "/tmp/d/app", is_win), "non-station receipt rejected")
+  debug_assert(!is_healthy_receipt_alive(Some(StationReceipt::{ pid: self_pid, started_at: 0L, handoff: 1L, renew: 1L }), "/tmp/d", "/tmp/d/app", is_win), "startedAt=0 receipt rejected")
+  debug_assert(!is_healthy_receipt_alive(None, "/tmp/d", "/tmp/d/app", is_win), "missing receipt rejected")
+  debug_assert(!is_late_station_ready(Some(StationReceipt::{ pid: self_pid, started_at: 101L, handoff: 1L, renew: 1L }), 100L, "/tmp/d", "/tmp/d/app", is_win), "late non-station pid rejected")
+  debug_assert(!is_late_station_ready(Some(StationReceipt::{ pid: self_pid, started_at: 0L, handoff: 1L, renew: 1L }), 100L, "/tmp/d", "/tmp/d/app", is_win), "late startedAt=0 rejected")
 
-  // Valid matching run, empty run, extra fields, empty given.
-  match parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[[\"K1\",\"V1\"],[\"K2\",\"V2\"]],\"version\":\"0.1.2\",\"at\":42,\"run\":\"100\"}", "100") {
+  let (up, ua) = unix_fallback_wrapper_args("/tmp/install.sh", "/tmp/d/run", "100")
+  debug_assert(up == "/bin/sh" && ua.length() == 7 && ua[0] == "/bin/sh" && ua[1] == "-c" && ua[3] == "--" && ua[4] == "/tmp/install.sh" && ua[5] == "/tmp/d/run" && ua[6] == "100", "unix detached wrapper args")
+
+  let ps_cands = windows_powershell_candidates("D:\\Win\\")
+  debug_assert(ps_cands.length() == 2 && ps_cands[0] == "D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" && ps_cands[1] == "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "explicit powershell candidates")
+  let ps_default = windows_powershell_candidates("")
+  debug_assert(ps_default.length() == 1 && ps_default[0] == "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "default powershell path")
+
+  let ps_body = build_windows_fallback_script(
+    "C:\\Users\\a'b\\.monoid",
+    "C:\\Users\\a'b\\.monoid\\app",
+    "C:\\Users\\a'b\\.monoid\\run",
+    "1023",
+    "C:\\tmp\\install.ps1",
+    [("STILLFAIL_ARCHIVE", "C:\\tmp\\r.zip"), ("STILLFAIL_FORCE_RESTART", "0"), ("STILLFAIL_UPDATE_BASE", "stale")],
+    "C:\\Users\\a'b\\.monoid\\run\\update-fallback-1023.ps1",
+    "Monoid station update",
+    false,
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+  )
+  debug_assert(ps_body.starts_with(ps_bom() + "param([switch]$Elevated)"), "ps1 starts with BOM and param")
+  debug_assert(ps_body.contains("a''b"), "ps_quote escapes single quote")
+  debug_assert(ps_body.contains("'STILLFAIL_FORCE_RESTART', '1'"), "ps1 forces STILLFAIL_FORCE_RESTART=1")
+  debug_assert(ps_body.contains("'STILLFAIL_UPDATE_RUN', $runId"), "ps1 sets STILLFAIL_UPDATE_RUN")
+  debug_assert(ps_body.contains("STILLFAIL_UPDATE_BASE") && ps_body.contains("STILLFAIL_INSTALLER_HANDED") && ps_body.contains("STILLFAIL_UPDATER_HANDED"), "ps1 clears inherited handed/base vars")
+  debug_assert(ps_body.contains("$code -eq 77") && ps_body.contains("-RunLevel Highest") && ps_body.contains("Start-ScheduledTask"), "ps1 retries exit 77 via elevated scheduled task")
+  debug_assert(ps_body.contains("update.exit.") && ps_body.contains("update.started"), "ps1 guards update.exit with update.started")
+
+  // Valid matching run and empty-to-empty run.
+  match parse_pending_fallback(make_fallback_json("/tmp/a.sh", [("K1", "V1"), ("K2", "V2")], "100"), "100") {
     Ok(fb) => {
       debug_assert(fb.script == "/tmp/a.sh" && fb.run == "100" && fb.given.length() == 2, "valid matching fallback")
       debug_assert(fb.given[0].0 == "K1" && fb.given[0].1 == "V1" && fb.given[1].0 == "K2" && fb.given[1].1 == "V2", "parsed given pairs")
     }
     Err(e) => debug_assert(false, "expected valid fallback, got: " + e)
   }
-  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[],\"run\":\"\"}", "100").is_ok(), "empty run allowed")
+  debug_assert(parse_pending_fallback(make_fallback_json("/tmp/a.sh", [], ""), "").is_ok(), "empty run matches empty run_id")
+  debug_assert(parse_pending_fallback(make_fallback_json("/tmp/a.sh", [], ""), "100").is_err(), "empty fb.run rejected for non-empty run_id")
 
-  // Rejected payloads: corrupt, non-object, bad script, bad/mismatched run, bad given.
+  // Rejected payloads: corrupt, non-object, bad script, bad/mismatched run, bad given, NUL bytes.
   debug_assert(parse_pending_fallback("{bad", "100").is_err(), "corrupt json rejected")
   debug_assert(parse_pending_fallback("[]", "100").is_err(), "array json rejected")
-  debug_assert(parse_pending_fallback("{\"script\":\"\",\"given\":[],\"run\":\"100\"}", "100").is_err(), "empty script rejected")
+  debug_assert(parse_pending_fallback(make_fallback_json("", [], "100"), "100").is_err(), "empty script rejected")
   debug_assert(parse_pending_fallback("{\"script\":123,\"given\":[],\"run\":\"100\"}", "100").is_err(), "non-string script rejected")
   debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[]}", "100").is_err(), "missing run rejected")
   debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[],\"run\":100}", "100").is_err(), "non-string run rejected")
-  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[],\"run\":\"999\"}", "100").is_err(), "mismatched run rejected")
-  debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[],\"run\":\"100\"}", "").is_err(), "non-empty fb.run rejected for empty run_id")
+  debug_assert(parse_pending_fallback(make_fallback_json("/tmp/a.sh", [], "999"), "100").is_err(), "mismatched run rejected")
+  debug_assert(parse_pending_fallback(make_fallback_json("/tmp/a.sh", [], "100"), "").is_err(), "non-empty fb.run rejected for empty run_id")
   debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":{},\"run\":\"100\"}", "100").is_err(), "non-array given rejected")
   debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[[\"only\"]],\"run\":\"100\"}", "100").is_err(), "1-tuple given rejected")
   debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[[\"k\",1]],\"run\":\"100\"}", "100").is_err(), "non-string given value rejected")
   debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a\\u0000.sh\",\"given\":[],\"run\":\"100\"}", "100").is_err(), "NUL in script rejected")
   debug_assert(parse_pending_fallback("{\"script\":\"/tmp/a.sh\",\"given\":[[\"k\",\"v\\u0000\"]],\"run\":\"100\"}", "100").is_err(), "NUL in given rejected")
 
-  // Filesystem claim tests.
+  // Filesystem claim, priority, restore-on-mismatch, and stale sweep tests (JSON via json_stringify for Windows backslashes).
   let dir = join_path(default_work_dir(), "sa-fb-" + updater_sys::random_hex(6))
   let run_dir = join_path(dir, "run")
   debug_assert(updater_sys::mkdir_p(run_dir), "mkdir fb run dir")
-  let fb_path = join_path(run_dir, PENDING_FALLBACK_FILE)
+  let shared_fb = join_path(run_dir, PENDING_FALLBACK_FILE)
+  let per_run_fb = join_path(run_dir, "update.fallback.100.json")
   let script = join_path(dir, "install.sh")
+  let script2 = join_path(dir, "install2.sh")
   let script_dir = join_path(dir, "script-dir")
   debug_assert(updater_sys::mkdir_p(script_dir), "mkdir script dir")
 
-  // Missing fallback file.
-  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "missing fallback rejected")
+  debug_assert(claim_pending_fallback(run_dir, "100", is_win).is_err(), "missing fallback rejected")
+  debug_assert(!has_valid_pending_fallback(run_dir, "100"), "has_valid_pending_fallback false when missing")
 
-  // Mismatched run leaves fallback file untouched.
   debug_assert(updater_sys::write_text_atomic(script, "#!/bin/sh\nexit 0\n"), "write script")
-  debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + script + "\",\"given\":[],\"run\":\"999\"}"), "write mismatch fb")
-  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "mismatch claim rejected")
-  debug_assert(updater_sys::exists(fb_path), "mismatch must not delete fallback file")
+  debug_assert(updater_sys::write_text_atomic(script2, "#!/bin/sh\nexit 0\n"), "write script2")
 
-  // Missing or directory script rejected without consuming fallback file.
-  debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + join_path(dir, "missing.sh") + "\",\"given\":[],\"run\":\"100\"}"), "write missing script fb")
-  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "missing script rejected")
-  debug_assert(updater_sys::exists(fb_path), "missing script leaves fallback file")
-  debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + script_dir + "\",\"given\":[],\"run\":\"100\"}"), "write dir script fb")
-  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "directory script rejected")
+  // Mismatched shared fallback stays intact.
+  debug_assert(updater_sys::write_text_atomic(shared_fb, make_fallback_json(script, [], "999")), "write mismatch fb")
+  debug_assert(claim_pending_fallback(run_dir, "100", is_win).is_err(), "mismatch claim rejected")
+  debug_assert(updater_sys::exists(shared_fb), "mismatch must not delete shared fallback")
 
-  if updater_sys::os_name() != "windows" {
+  // restore_shared_fallback restores B's record when destination is absent and never overwrites existing destination.
+  let b_claim = shared_fb + ".claim-1700000000-dead"
+  debug_assert(updater_sys::rename(shared_fb, b_claim), "move shared aside")
+  debug_assert(restore_shared_fallback(b_claim, shared_fb, is_win), "restores when missing")
+  debug_assert(updater_sys::exists(shared_fb) && !updater_sys::exists(b_claim), "shared restored cleanly")
+  debug_assert(updater_sys::write_text_atomic(b_claim, make_fallback_json(script2, [], "888")), "write competing claim")
+  debug_assert(!restore_shared_fallback(b_claim, shared_fb, is_win), "must not overwrite existing shared")
+  debug_assert(updater_sys::read_file_text(shared_fb).unwrap_or("").contains("999"), "existing shared intact")
+  let _ = updater_sys::rm_rf(b_claim)
+
+  // Missing, directory, or symlink script rejected without consuming fallback.
+  debug_assert(updater_sys::write_text_atomic(shared_fb, make_fallback_json(join_path(dir, "missing.sh"), [], "100")), "write missing script fb")
+  debug_assert(!has_valid_pending_fallback(run_dir, "100"), "missing script invalid")
+  debug_assert(claim_pending_fallback(run_dir, "100", is_win).is_err(), "missing script rejected")
+  debug_assert(updater_sys::exists(shared_fb), "missing script leaves fallback file")
+  debug_assert(updater_sys::write_text_atomic(shared_fb, make_fallback_json(script_dir, [], "100")), "write dir script fb")
+  debug_assert(claim_pending_fallback(run_dir, "100", is_win).is_err(), "directory script rejected")
+
+  if !is_win {
     let script_link = join_path(dir, "install-link.sh")
     debug_assert(updater_sys::symlink(script, script_link), "symlink script")
-    debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + script_link + "\",\"given\":[],\"run\":\"100\"}"), "write symlink script fb")
-    debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "symlink script rejected")
+    debug_assert(updater_sys::write_text_atomic(shared_fb, make_fallback_json(script_link, [], "100")), "write symlink script fb")
+    debug_assert(claim_pending_fallback(run_dir, "100", is_win).is_err(), "symlink script rejected")
   }
 
-  // Valid claim consumes update.fallback.json once and leaves no claim temp file behind.
-  debug_assert(updater_sys::write_text_atomic(fb_path, "{\"script\":\"" + script + "\",\"given\":[[\"A\",\"B\"]],\"run\":\"100\"}"), "write valid fb")
-  match claim_pending_fallback(run_dir, "100") {
-    Ok(fb) => debug_assert(fb.script == script && fb.given.length() == 1 && fb.given[0].0 == "A" && fb.given[0].1 == "B", "claimed valid fb")
-    Err(e) => debug_assert(false, "expected valid claim, got: " + e)
+  // Per-run update.fallback.100.json takes priority over shared update.fallback.json, and claim_path stays until caller deletes it.
+  debug_assert(updater_sys::write_text_atomic(shared_fb, make_fallback_json(script2, [], "999")), "write B shared")
+  debug_assert(updater_sys::write_text_atomic(per_run_fb, make_fallback_json(script, [("A", "B")], "100")), "write A per-run")
+  debug_assert(has_valid_pending_fallback(run_dir, "100"), "per-run fallback valid")
+  match claim_pending_fallback(run_dir, "100", is_win) {
+    Ok((fb, claim_path)) => {
+      debug_assert(fb.script == script && fb.given.length() == 1 && fb.given[0].0 == "A" && fb.given[0].1 == "B", "claimed per-run fb")
+      debug_assert(!updater_sys::exists(per_run_fb), "per-run moved to claim")
+      debug_assert(updater_sys::exists(claim_path), "claim kept until spawn_detached succeeds")
+      debug_assert(updater_sys::exists(shared_fb), "B shared untouched")
+      let _ = updater_sys::rm_rf(claim_path)
+    }
+    Err(e) => debug_assert(false, "expected per-run claim, got: " + e)
   }
-  debug_assert(!updater_sys::exists(fb_path), "claimed fallback file deleted")
-  debug_assert(updater_sys::list_entries(run_dir).length() == 0, "no claim temp files left behind")
-  debug_assert(claim_pending_fallback(run_dir, "100").is_err(), "second claim fails")
+  debug_assert(claim_pending_fallback(run_dir, "100", is_win).is_err(), "second claim fails")
+
+  // sweep_stale_fallback_files removes >1h old claim and old per-run records while keeping fresh/current/started ones.
+  let now_sec = updater_sys::wall_unix()
+  let old_sec = now_sec - 7200L
+  let old_ms = old_sec * 1000L
+  let fresh_ms = now_sec * 1000L
+  let stale_claim = join_path(run_dir, "update.fallback.100.json.claim-" + old_sec.to_string() + "-aaaa")
+  let fresh_claim = join_path(run_dir, "update.fallback.100.json.claim-" + now_sec.to_string() + "-bbbb")
+  let stale_run_fb = join_path(run_dir, "update.fallback." + old_ms.to_string() + ".json")
+  let current_run_fb = join_path(run_dir, "update.fallback." + (old_ms + 1L).to_string() + ".json")
+  let started_run_fb = join_path(run_dir, "update.fallback." + (old_ms + 2L).to_string() + ".json")
+  let fresh_run_fb = join_path(run_dir, "update.fallback." + fresh_ms.to_string() + ".json")
+  debug_assert(updater_sys::write_text_atomic(stale_claim, "{}"), "write stale claim")
+  debug_assert(updater_sys::write_text_atomic(fresh_claim, "{}"), "write fresh claim")
+  debug_assert(updater_sys::write_text_atomic(stale_run_fb, make_fallback_json(script, [], old_ms.to_string(), at=old_ms)), "write stale run fb")
+  debug_assert(updater_sys::write_text_atomic(current_run_fb, make_fallback_json(script, [], (old_ms + 1L).to_string(), at=old_ms + 1L)), "write current run fb")
+  debug_assert(updater_sys::write_text_atomic(started_run_fb, make_fallback_json(script, [], (old_ms + 2L).to_string(), at=old_ms + 2L)), "write started run fb")
+  debug_assert(updater_sys::write_text_atomic(fresh_run_fb, make_fallback_json(script, [], fresh_ms.to_string(), at=fresh_ms)), "write fresh run fb")
+  debug_assert(updater_sys::write_text_atomic(join_path(run_dir, "update.started"), "{\"run\":\"" + (old_ms + 2L).to_string() + "\"}"), "write started")
+  sweep_stale_fallback_files(run_dir, (old_ms + 1L).to_string())
+  debug_assert(!updater_sys::exists(stale_claim), "stale claim removed")
+  debug_assert(updater_sys::exists(fresh_claim), "fresh claim kept")
+  debug_assert(!updater_sys::exists(stale_run_fb), "stale old run fb removed")
+  debug_assert(updater_sys::exists(current_run_fb), "current run fb kept")
+  debug_assert(updater_sys::exists(started_run_fb), "active update.started run fb kept")
+  debug_assert(updater_sys::exists(fresh_run_fb), "fresh run fb kept")
+  debug_assert(updater_sys::exists(shared_fb), "shared fb kept")
 
   let _ = updater_sys::rm_rf(dir)
 }

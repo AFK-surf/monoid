@@ -24,7 +24,10 @@ pub let STATION_APPLY_ABI : Int = 4
 pub let STATION_APPLY_REV : Int = 1
 let STATION_APPLY_ABI_MARKER : String = "stillfail-station-apply-abi=4;rev=1;"
 let PENDING_FALLBACK_FILE : String = "update.fallback.json"
-let FALLBACK_EXTRA_WAIT_MS : Int64 = 300000L
+let PENDING_FALLBACK_WAIT_MS : Int64 = 2000L
+let PENDING_FALLBACK_POLL_MS : Int64 = 50L
+let FALLBACK_STALE_SEC : Int64 = 3600L
+let MIN_REAL_UNIX_MS : Int64 = 1000000000000L
 let INSTALL_MUTEX_PREFIX : String = "stillfail-install"
 let SERVICE_TEMPLATE_REV_FILE : String = "service-template-rev"
 let SERVICE_TEMPLATE_REV_PREFIX : String = "# STILLFAIL_SERVICE_TEMPLATE_REV="
@@ -276,7 +279,7 @@ fn cleanup_stage_if_owned(data : String, stage_root : String) -> Unit {
   }
 }
 
-fn sweep_stage_dirs(run_dir : String) -> Unit {
+fn sweep_stage_dirs(run_dir : String, current_run_id : String = "") -> Unit {
   if !updater_sys::is_dir(run_dir) {
     return
   }
@@ -285,6 +288,85 @@ fn sweep_stage_dirs(run_dir : String) -> Unit {
     let name = entries[i]
     if name.starts_with(".stage-") && name.length() > 7 {
       let _ = updater_sys::rm_rf(join_path(run_dir, name))
+    }
+  }
+  sweep_stale_fallback_files(run_dir, current_run_id)
+}
+
+fn started_run_id(run_dir : String) -> String {
+  match updater_sys::read_file_text(join_path(run_dir, "update.started")) {
+    Some(text) => match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "run") {
+        Some(base_codec::Json::Str(r)) => r
+        _ => ""
+      }
+      base_codec::JsonParseResult::Err(_) => ""
+    }
+    None => ""
+  }
+}
+
+fn parse_claim_timestamp_sec(name : String) -> Option[Int64] {
+  let idx = name.index_of(".claim-")
+  if idx < 0 {
+    return None
+  }
+  let rest = name.slice(idx + 7, name.length())
+  let dash = rest.index_of("-")
+  if dash <= 0 {
+    return None
+  }
+  parse_nonneg_i64(rest.slice(0, dash))
+}
+
+fn is_stale_fallback_json(path : String, now_ms : Int64) -> Bool {
+  match updater_sys::read_file_text(path) {
+    Some(text) => match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => {
+        let at = j_i64(j, "at", 0L)
+        at >= MIN_REAL_UNIX_MS && now_ms - at > FALLBACK_STALE_SEC * 1000L
+      }
+      base_codec::JsonParseResult::Err(_) => false
+    }
+    None => false
+  }
+}
+
+fn sweep_stale_fallback_files(run_dir : String, current_run_id : String) -> Unit {
+  if !updater_sys::is_dir(run_dir) {
+    return
+  }
+  let now_sec = updater_sys::wall_unix()
+  let now_ms = now_sec * 1000L
+  let active_run = started_run_id(run_dir)
+  let entries = updater_sys::list_entries(run_dir)
+  for i in 0..<entries.length() {
+    let name = entries[i]
+    let full = join_path(run_dir, name)
+    if name.starts_with("update.fallback") && name.contains(".claim-") {
+      let stale = match parse_claim_timestamp_sec(name) {
+        Some(ts) => ts >= 1000000000L && now_sec - ts > FALLBACK_STALE_SEC
+        None => is_stale_fallback_json(full, now_ms)
+      }
+      if stale {
+        let _ = updater_sys::rm_rf(full)
+      }
+    } else if name.starts_with("update.fallback.") &&
+    name.ends_with(".json") &&
+    name != PENDING_FALLBACK_FILE {
+      let run_part = name.slice(16, name.length() - 5)
+      if run_part.length() > 0 &&
+      is_valid_run_id(run_part) &&
+      run_part != current_run_id &&
+      run_part != active_run {
+        let run_stale = match parse_nonneg_i64(run_part) {
+          Some(ts_ms) => ts_ms >= MIN_REAL_UNIX_MS && now_ms - ts_ms > FALLBACK_STALE_SEC * 1000L
+          None => false
+        }
+        if run_stale || is_stale_fallback_json(full, now_ms) {
+          let _ = updater_sys::rm_rf(full)
+        }
+      }
     }
   }
 }
@@ -412,15 +494,64 @@ fn should_rollback_after_handoff_failure(
   has_handoff_failed && prev_alive && cur_started == prev_started
 }
 
+fn is_station_pid_alive(pid : Int64, data : String, app : String, is_win : Bool) -> Bool {
+  if pid <= 0L || !updater_sys::pid_alive(pid) {
+    return false
+  }
+  let exe = updater_sys::pid_exe_path(pid).unwrap_or("")
+  is_station_exe_path(exe, data, app, is_win)
+}
+
+fn is_healthy_receipt_alive(
+  rec : Option[StationReceipt],
+  data : String,
+  app : String,
+  is_win : Bool,
+) -> Bool {
+  match rec {
+    Some(cur) => cur.started_at > 0L && is_station_pid_alive(cur.pid, data, app, is_win)
+    None => false
+  }
+}
+
+fn is_late_station_ready(
+  cur : Option[StationReceipt],
+  prev_started_at : Int64,
+  data : String,
+  app : String,
+  is_win : Bool,
+) -> Bool {
+  match cur {
+    Some(c) => {
+      c.started_at > 0L &&
+      c.started_at != prev_started_at &&
+      is_station_pid_alive(c.pid, data, app, is_win)
+    }
+    None => false
+  }
+}
+
 fn is_dead_station(prev_alive : Bool, cur_alive : Bool) -> Bool {
   !prev_alive && !cur_alive
 }
 
-fn is_receipt_alive(rec : Option[StationReceipt]) -> Bool {
-  match rec {
-    Some(cur) => cur.pid > 0L && updater_sys::pid_alive(cur.pid)
+fn has_matching_update_started(run_dir : String, run_id : String) -> Bool {
+  if run_id.length() == 0 {
+    return false
+  }
+  match updater_sys::read_file_text(join_path(run_dir, "update.started")) {
+    Some(text) => text.contains("\"run\":\"" + run_id + "\"")
     None => false
   }
+}
+
+fn pending_fallback_candidates(run_dir : String, run_id : String) -> Array[(String, Bool)] {
+  let out : Array[(String, Bool)] = []
+  if run_id.length() > 0 && is_valid_run_id(run_id) {
+    out.push((join_path(run_dir, "update.fallback." + run_id + ".json"), false))
+  }
+  out.push((join_path(run_dir, PENDING_FALLBACK_FILE), true))
+  out
 }
 
 fn contains_nul(s : String) -> Bool {
@@ -450,7 +581,7 @@ fn parse_pending_fallback(text : String, run_id : String) -> Result[PendingFallb
     Some(base_codec::Json::Str(r)) => r
     _ => return Err("update.fallback.json missing string run")
   }
-  if run.length() > 0 && run != run_id {
+  if run != run_id {
     return Err("update.fallback.json run mismatch: expected " + run_id + ", got " + run)
   }
   let given : Array[(String, String)] = []
@@ -478,51 +609,419 @@ fn parse_pending_fallback(text : String, run_id : String) -> Result[PendingFallb
   Ok(PendingFallback::{ script, given, run })
 }
 
-fn claim_pending_fallback(run_dir : String, run_id : String) -> Result[PendingFallback, String] {
-  let fb_path = join_path(run_dir, PENDING_FALLBACK_FILE)
-  if updater_sys::path_kind(fb_path) != updater_sys::PathKind::File {
-    return Err("update.fallback.json missing or not a regular file")
-  }
-  let peek_text = match updater_sys::read_file_text(fb_path) {
-    Some(t) => t
-    None => return Err("update.fallback.json unreadable")
-  }
-  let peek_fb = match parse_pending_fallback(peek_text, run_id) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  if updater_sys::path_kind(peek_fb.script) != updater_sys::PathKind::File {
-    return Err("fallback script missing or not a regular file: " + peek_fb.script)
-  }
-  let rand = updater_sys::random_hex(4)
-  let suffix = if rand.length() > 0 { rand } else { updater_sys::pid().to_string() }
-  let claim_path = fb_path + ".claim-" + suffix
-  if !updater_sys::rename(fb_path, claim_path) {
-    return Err("failed to claim update.fallback.json")
-  }
-  let claimed_res = match updater_sys::read_file_text(claim_path) {
-    Some(t) => match parse_pending_fallback(t, run_id) {
-      Ok(v) => {
-        if updater_sys::path_kind(v.script) == updater_sys::PathKind::File {
-          Ok(v)
-        } else {
-          Err("fallback script missing or not a regular file: " + v.script)
-        }
-      }
-      Err(e) => Err(e)
+fn has_valid_pending_fallback(run_dir : String, run_id : String) -> Bool {
+  let cands = pending_fallback_candidates(run_dir, run_id)
+  for i in 0..<cands.length() {
+    let fb_path = cands[i].0
+    if updater_sys::path_kind(fb_path) != updater_sys::PathKind::File {
+      continue
     }
-    None => Err("claimed update.fallback.json unreadable")
+    match updater_sys::read_file_text(fb_path) {
+      Some(t) => match parse_pending_fallback(t, run_id) {
+        Ok(fb) => {
+          if updater_sys::path_kind(fb.script) == updater_sys::PathKind::File {
+            return true
+          }
+        }
+        Err(_) => ()
+      }
+      None => ()
+    }
   }
-  let _ = updater_sys::rm_rf(claim_path)
-  claimed_res
+  false
 }
 
-fn fallback_spawn_args(script : String, is_win : Bool) -> (String, Array[String]) {
-  if is_win {
-    ("powershell.exe", ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script])
-  } else {
-    ("/bin/sh", ["/bin/sh", script])
+fn json_string_run_field(text : String) -> Option[String] {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "run") {
+      Some(base_codec::Json::Str(r)) => Some(r)
+      _ => None
+    }
+    base_codec::JsonParseResult::Err(_) => None
   }
+}
+
+fn rename_fallback(src : String, dst : String, is_win : Bool) -> Bool {
+  if is_win {
+    updater_sys::rename_retry(src, dst, REPLACE_RETRY_MS)
+  } else {
+    updater_sys::rename(src, dst)
+  }
+}
+
+fn restore_shared_fallback(claim_path : String, fb_path : String, is_win : Bool) -> Bool {
+  if updater_sys::path_kind(fb_path) == updater_sys::PathKind::Missing {
+    rename_fallback(claim_path, fb_path, is_win)
+  } else {
+    false
+  }
+}
+
+fn claim_pending_fallback(
+  run_dir : String,
+  run_id : String,
+  is_win : Bool,
+) -> Result[(PendingFallback, String), String] {
+  let cands = pending_fallback_candidates(run_dir, run_id)
+  let mut last_err = "no valid pending fallback record"
+  for i in 0..<cands.length() {
+    let fb_path = cands[i].0
+    let is_shared = cands[i].1
+    let label = path_basename(fb_path)
+    if updater_sys::path_kind(fb_path) != updater_sys::PathKind::File {
+      last_err = label + " missing or not a regular file"
+      continue
+    }
+    let peek_text = match updater_sys::read_file_text(fb_path) {
+      Some(t) => t
+      None => {
+        last_err = label + " unreadable"
+        continue
+      }
+    }
+    let peek_fb = match parse_pending_fallback(peek_text, run_id) {
+      Ok(v) => v
+      Err(e) => {
+        last_err = e
+        continue
+      }
+    }
+    if updater_sys::path_kind(peek_fb.script) != updater_sys::PathKind::File {
+      last_err = "fallback script missing or not a regular file: " + peek_fb.script
+      continue
+    }
+    let rand = updater_sys::random_hex(4)
+    let suffix = if rand.length() > 0 { rand } else { updater_sys::pid().to_string() }
+    let claim_path = fb_path + ".claim-" + updater_sys::wall_unix().to_string() + "-" + suffix
+    if !rename_fallback(fb_path, claim_path, is_win) {
+      last_err = "failed to claim " + label
+      continue
+    }
+    if updater_sys::path_kind(claim_path) != updater_sys::PathKind::File {
+      let _ = updater_sys::rm_rf(claim_path)
+      last_err = "claimed " + label + " is not a regular file"
+      continue
+    }
+    let claimed_text = match updater_sys::read_file_text(claim_path) {
+      Some(t) => t
+      None => {
+        if is_shared {
+          let _ = restore_shared_fallback(claim_path, fb_path, is_win)
+        } else {
+          let _ = updater_sys::rm_rf(claim_path)
+        }
+        last_err = "claimed " + label + " unreadable"
+        continue
+      }
+    }
+    match parse_pending_fallback(claimed_text, run_id) {
+      Ok(v) => {
+        if updater_sys::path_kind(v.script) == updater_sys::PathKind::File {
+          return Ok((v, claim_path))
+        }
+        let _ = updater_sys::rm_rf(claim_path)
+        last_err = "fallback script missing or not a regular file: " + v.script
+      }
+      Err(e) => {
+        if is_shared {
+          match json_string_run_field(claimed_text) {
+            Some(other_run) if other_run != run_id => {
+              let _ = restore_shared_fallback(claim_path, fb_path, is_win)
+              return Err(e)
+            }
+            _ => {
+              let _ = updater_sys::rm_rf(claim_path)
+            }
+          }
+        } else {
+          let _ = updater_sys::rm_rf(claim_path)
+        }
+        last_err = e
+      }
+    }
+  }
+  Err(last_err)
+}
+
+fn is_forced_fallback_env_key(key : String) -> Bool {
+  key == "STILLFAIL_DATA" ||
+  key == "STILLFAIL_FORCE_RESTART" ||
+  key == "STILLFAIL_UPDATE_RUN" ||
+  key == "STILLFAIL_INSTALLER_HANDED" ||
+  key == "STILLFAIL_UPDATER_HANDED" ||
+  key == "STILLFAIL_UPDATE_BASE"
+}
+
+fn set_fallback_env(
+  given : Array[(String, String)],
+  data : String,
+  run_id : String,
+) -> Result[Unit, String] {
+  for i in 0..<given.length() {
+    let kv = given[i]
+    if kv.0.length() > 0 && !is_forced_fallback_env_key(kv.0) {
+      if !updater_sys::setenv(kv.0, kv.1) {
+        return Err("setenv failed for " + kv.0)
+      }
+    }
+  }
+  if !updater_sys::setenv("STILLFAIL_DATA", data) {
+    return Err("setenv failed for STILLFAIL_DATA")
+  }
+  if !updater_sys::setenv("STILLFAIL_FORCE_RESTART", "1") {
+    return Err("setenv failed for STILLFAIL_FORCE_RESTART")
+  }
+  if !updater_sys::setenv("STILLFAIL_UPDATE_RUN", run_id) {
+    return Err("setenv failed for STILLFAIL_UPDATE_RUN")
+  }
+  if !updater_sys::setenv("STILLFAIL_INSTALLER_HANDED", "") {
+    return Err("setenv failed for STILLFAIL_INSTALLER_HANDED")
+  }
+  if !updater_sys::setenv("STILLFAIL_UPDATER_HANDED", "") {
+    return Err("setenv failed for STILLFAIL_UPDATER_HANDED")
+  }
+  if !updater_sys::setenv("STILLFAIL_UPDATE_BASE", "") {
+    return Err("setenv failed for STILLFAIL_UPDATE_BASE")
+  }
+  Ok(())
+}
+
+fn unix_fallback_wrapper_args(
+  script : String,
+  run_dir : String,
+  run_id : String,
+) -> (String, Array[String]) {
+  let wrapper =
+  "exec </dev/null >>\"$2/update.log\" 2>&1; " +
+  "sh \"$1\"; s=$?; " +
+  "w=\"$2/update.exit.writing.$$\"; " +
+  "case \"$3:$(cat \"$2/update.started\" 2>/dev/null)\" in :*|*:|*\"\\\"run\\\":\\\"$3\\\"\"*) " +
+  "printf '%s\\n' \"$s\" > \"$w\" && mv -f -- \"$w\" \"$2/update.exit\" ;; esac; " +
+  "[ -z \"$3\" ] || { printf '%s\\n' \"$s\" > \"$w\" && mv -f -- \"$w\" \"$2/update.exit.$3\"; }"
+  ("/bin/sh", ["/bin/sh", "-c", wrapper, "--", script, run_dir, run_id])
+}
+
+fn ps_quote(s : String) -> String {
+  "'" + s.replace("'", "''") + "'"
+}
+
+fn ps_bom() -> String {
+  let b = Bytes::new(3)
+  b[0] = 0xEF as Byte
+  b[1] = 0xBB as Byte
+  b[2] = 0xBF as Byte
+  b.to_string()
+}
+
+fn windows_powershell_candidates(sys_root : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut root = updater::trim_ascii(sys_root)
+  while root.length() > 0 && (root.ends_with("\\") || root.ends_with("/")) {
+    root = root.slice(0, root.length() - 1)
+  }
+  let suffix = "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+  let fallback = "C:\\Windows" + suffix
+  if root.length() > 0 {
+    let cand = root + suffix
+    out.push(cand)
+    if updater::ascii_lower(cand) != updater::ascii_lower(fallback) {
+      out.push(fallback)
+    }
+  } else {
+    out.push(fallback)
+  }
+  out
+}
+
+fn resolve_windows_powershell() -> String {
+  let cands = windows_powershell_candidates(env_nonempty("SystemRoot"))
+  for i in 0..<cands.length() {
+    if updater_sys::exists(cands[i]) {
+      return cands[i]
+    }
+  }
+  cands[0]
+}
+
+fn windows_default_task(data : String) -> String {
+  let mut end = data.length()
+  while end > 0 && (data.code_unit_at(end - 1) == 47 || data.code_unit_at(end - 1) == 92) {
+    end = end - 1
+  }
+  let trimmed = data.slice(0, end)
+  let leaf = updater::ascii_lower(path_basename(trimmed))
+  if leaf == ".monoid" { "Monoid station" } else { "still.fail station" }
+}
+
+fn read_windows_task_config(data : String) -> (String, Bool) {
+  let mut task = windows_default_task(data)
+  let mut admin = false
+  match updater_sys::read_file_text(join_path(data, "windows.json")) {
+    Some(text) => match base_codec::json_parse(updater::trim_ascii(strip_utf8_bom_and_cr(text))) {
+      base_codec::JsonParseResult::Ok(j) => {
+        match base_codec::json_get(j, "task") {
+          Some(base_codec::Json::Str(t)) if t.length() > 0 => task = t
+          _ => ()
+        }
+        if base_codec::json_get(j, "admin") is Some(base_codec::Json::Bool(true)) {
+          admin = true
+        }
+      }
+      base_codec::JsonParseResult::Err(_) => ()
+    }
+    None => ()
+  }
+  (task + " update", admin)
+}
+
+fn windows_fallback_wrapper_path(run_dir : String, run_id : String) -> String {
+  if run_id.length() > 0 && is_valid_run_id(run_id) {
+    join_path(run_dir, "update-fallback-" + run_id + ".ps1")
+  } else {
+    join_path(run_dir, "update-fallback-" + updater_sys::pid().to_string() + ".ps1")
+  }
+}
+
+fn build_windows_fallback_script(
+  data : String,
+  app : String,
+  run_dir : String,
+  run_id : String,
+  fb_script : String,
+  given : Array[(String, String)],
+  wrapper_path : String,
+  task_name : String,
+  start_admin : Bool,
+  ps_exe : String,
+) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string(ps_bom())
+  sb.write_string("param([switch]$Elevated)\r\n")
+  sb.write_string("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n")
+  sb.write_string("$ErrorActionPreference = 'Stop'\r\n")
+  sb.write_string("$data = " + ps_quote(data) + "\r\n")
+  sb.write_string("$app = " + ps_quote(app) + "\r\n")
+  sb.write_string("$run = " + ps_quote(run_dir) + "\r\n")
+  sb.write_string("$runId = " + ps_quote(run_id) + "\r\n")
+  sb.write_string("$fbScript = " + ps_quote(fb_script) + "\r\n")
+  sb.write_string("$wrapper = " + ps_quote(wrapper_path) + "\r\n")
+  sb.write_string("$taskName = " + ps_quote(task_name) + "\r\n")
+  sb.write_string("$ps = " + ps_quote(ps_exe) + "\r\n")
+  sb.write_string("$startAdmin = " + (if start_admin { "$true" } else { "$false" }) + "\r\n")
+  sb.write_string("$log = Join-Path $run 'update.log'\r\n")
+  for i in 0..<given.length() {
+    let kv = given[i]
+    if kv.0.length() > 0 && !is_forced_fallback_env_key(kv.0) {
+      sb.write_string("[Environment]::SetEnvironmentVariable(" + ps_quote(kv.0) + ", " + ps_quote(kv.1) + ", 'Process')\r\n")
+    }
+  }
+  sb.write_string("[Environment]::SetEnvironmentVariable('STILLFAIL_DATA', $data, 'Process')\r\n")
+  sb.write_string("[Environment]::SetEnvironmentVariable('STILLFAIL_FORCE_RESTART', '1', 'Process')\r\n")
+  if run_id.length() > 0 {
+    sb.write_string("[Environment]::SetEnvironmentVariable('STILLFAIL_UPDATE_RUN', $runId, 'Process')\r\n")
+  } else {
+    sb.write_string("Remove-Item -LiteralPath 'Env:STILLFAIL_UPDATE_RUN' -ErrorAction SilentlyContinue\r\n")
+  }
+  sb.write_string("foreach ($k in 'STILLFAIL_INSTALLER_HANDED', 'STILLFAIL_UPDATER_HANDED', 'STILLFAIL_UPDATE_BASE') { Remove-Item -LiteralPath \"Env:$k\" -ErrorAction SilentlyContinue }\r\n")
+  sb.write_string("function Write-LogLine([string]$msg) { try { Add-Content -LiteralPath $log -Value $msg -Encoding UTF8 } catch {} }\r\n")
+  sb.write_string("function Write-AtomicText([string]$dst, [string]$val) {\r\n")
+  sb.write_string("  $tmp = $dst + '.writing.' + $PID\r\n")
+  sb.write_string("  Set-Content -LiteralPath $tmp -Value $val -Encoding ASCII\r\n")
+  sb.write_string("  Move-Item -LiteralPath $tmp -Destination $dst -Force\r\n")
+  sb.write_string("}\r\n")
+  sb.write_string("function Write-FallbackExit([int]$exitCode) {\r\n")
+  sb.write_string("  $mine = $true\r\n")
+  sb.write_string("  if ($runId) {\r\n")
+  sb.write_string("    $began = Get-Content -LiteralPath (Join-Path $run 'update.started') -Raw -ErrorAction SilentlyContinue\r\n")
+  sb.write_string("    $mine = -not $began -or $began.Contains('\"run\":\"' + $runId + '\"')\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  if ($mine) { Write-AtomicText (Join-Path $run 'update.exit') ([string]$exitCode) }\r\n")
+  sb.write_string("  if ($runId) { Write-AtomicText (Join-Path $run ('update.exit.' + $runId)) ([string]$exitCode) }\r\n")
+  sb.write_string("}\r\n")
+  sb.write_string("function Read-WinAdminTask {\r\n")
+  sb.write_string("  $cfgTask = $taskName\r\n")
+  sb.write_string("  $cfgAdmin = $false\r\n")
+  sb.write_string("  $wj = Join-Path $data 'windows.json'\r\n")
+  sb.write_string("  if (Test-Path -LiteralPath $wj) {\r\n")
+  sb.write_string("    try {\r\n")
+  sb.write_string("      $raw = (Get-Content -LiteralPath $wj -Raw -Encoding UTF8).TrimStart([char]0xFEFF).Trim()\r\n")
+  sb.write_string("      $obj = $raw | ConvertFrom-Json\r\n")
+  sb.write_string("      if ($obj.task) { $cfgTask = ([string]$obj.task) + ' update' }\r\n")
+  sb.write_string("      if ($obj.admin -eq $true) { $cfgAdmin = $true }\r\n")
+  sb.write_string("    } catch {}\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  return @{ task = $cfgTask; admin = $cfgAdmin }\r\n")
+  sb.write_string("}\r\n")
+  sb.write_string("function Start-ElevatedFallbackTask([string]$tName) {\r\n")
+  sb.write_string("  $hiddenSrc = Join-Path $app 'mesh\\target\\release\\stillfail-station-w.exe'\r\n")
+  sb.write_string("  $hidden = Join-Path $run 'stillfail-run-w.exe'\r\n")
+  sb.write_string("  $hiddenNew = Join-Path $run 'stillfail-run-w.new.exe'\r\n")
+  sb.write_string("  $useHidden = $false\r\n")
+  sb.write_string("  if (Test-Path -LiteralPath $hiddenSrc) {\r\n")
+  sb.write_string("    Copy-Item -LiteralPath $hiddenSrc -Destination $hiddenNew -Force\r\n")
+  sb.write_string("    Get-Process -Name 'stillfail-run-w' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $hidden } | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue\r\n")
+  sb.write_string("    Move-Item -LiteralPath $hiddenNew -Destination $hidden -Force\r\n")
+  sb.write_string("    $useHidden = $true\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  $installCopy = Join-Path $run 'install.ps1'\r\n")
+  sb.write_string("  if ($fbScript -ine $installCopy) { try { Copy-Item -LiteralPath $fbScript -Destination $installCopy -Force } catch {} }\r\n")
+  sb.write_string("  if ($useHidden) {\r\n")
+  sb.write_string("    $action = New-ScheduledTaskAction -Execute $hidden -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + $wrapper + '\" -Elevated') -WorkingDirectory $run\r\n")
+  sb.write_string("  } else {\r\n")
+  sb.write_string("    $action = New-ScheduledTaskAction -Execute $ps -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + $wrapper + '\" -Elevated') -WorkingDirectory $run\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 7) -MultipleInstances Queue\r\n")
+  sb.write_string("  $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest\r\n")
+  sb.write_string("  Register-ScheduledTask -TaskName $tName -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n")
+  sb.write_string("  Start-ScheduledTask -TaskName $tName\r\n")
+  sb.write_string("}\r\n")
+  sb.write_string("$keepWrapper = $false\r\n")
+  sb.write_string("try {\r\n")
+  sb.write_string("  if ($startAdmin -and -not $Elevated) {\r\n")
+  sb.write_string("    Start-ElevatedFallbackTask $taskName\r\n")
+  sb.write_string("    $keepWrapper = $true\r\n")
+  sb.write_string("    return\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  $targetScript = $fbScript\r\n")
+  sb.write_string("  if ($Elevated) {\r\n")
+  sb.write_string("    $installCopy = Join-Path $run 'install.ps1'\r\n")
+  sb.write_string("    if (Test-Path -LiteralPath $installCopy) { $targetScript = $installCopy }\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  $outTmp = Join-Path $run ('update-fallback.' + $PID + '.out')\r\n")
+  sb.write_string("  $errTmp = Join-Path $run ('update-fallback.' + $PID + '.err')\r\n")
+  sb.write_string("  $code = 1\r\n")
+  sb.write_string("  try {\r\n")
+  sb.write_string("    $p = Start-Process -FilePath $ps -ArgumentList '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ('\"' + $targetScript + '\"') -RedirectStandardOutput $outTmp -RedirectStandardError $errTmp -NoNewWindow -PassThru\r\n")
+  sb.write_string("    $null = $p.Handle\r\n")
+  sb.write_string("    $p.WaitForExit()\r\n")
+  sb.write_string("    $code = $p.ExitCode\r\n")
+  sb.write_string("  } finally {\r\n")
+  sb.write_string("    foreach ($tf in $outTmp, $errTmp) {\r\n")
+  sb.write_string("      if (Test-Path -LiteralPath $tf) {\r\n")
+  sb.write_string("        $said = Get-Content -LiteralPath $tf -Raw -Encoding UTF8 -ErrorAction SilentlyContinue\r\n")
+  sb.write_string("        if ($said) { Write-LogLine $said }\r\n")
+  sb.write_string("        Remove-Item -LiteralPath $tf -Force -ErrorAction SilentlyContinue\r\n")
+  sb.write_string("      }\r\n")
+  sb.write_string("    }\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  if (-not $Elevated -and $code -eq 77) {\r\n")
+  sb.write_string("    $cfg = Read-WinAdminTask\r\n")
+  sb.write_string("    if ($cfg.admin) {\r\n")
+  sb.write_string("      $taskName = $cfg.task\r\n")
+  sb.write_string("      Start-ElevatedFallbackTask $cfg.task\r\n")
+  sb.write_string("      $keepWrapper = $true\r\n")
+  sb.write_string("      return\r\n")
+  sb.write_string("    }\r\n")
+  sb.write_string("  }\r\n")
+  sb.write_string("  Write-FallbackExit $code\r\n")
+  sb.write_string("} catch {\r\n")
+  sb.write_string("  Write-LogLine ($_ | Out-String)\r\n")
+  sb.write_string("  Write-FallbackExit 76\r\n")
+  sb.write_string("} finally {\r\n")
+  sb.write_string("  if ($Elevated) { try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop } catch {} }\r\n")
+  sb.write_string("  if (-not $keepWrapper) { Remove-Item -LiteralPath $wrapper -Force -ErrorAction SilentlyContinue }\r\n")
+  sb.write_string("}\r\n")
+  sb.to_string()
 }
 
 fn write_update_exit(run_dir : String, run_id : String, code : Int) -> Unit {
@@ -1916,6 +2415,25 @@ fn cmd_station_apply(args : Array[String]) -> Int {
     }
   }
 
+  // 8.5. For host-initiated updates, require a valid pending fallback record on disk before swapping `<app>`.
+  if has_matching_update_started(run_dir, opts.run_id) {
+    let fb_deadline = updater_sys::mono_ms() + PENDING_FALLBACK_WAIT_MS
+    let mut fb_ready = has_valid_pending_fallback(run_dir, opts.run_id)
+    while !fb_ready && updater_sys::mono_ms() < fb_deadline {
+      updater_sys::sleep_ms(PENDING_FALLBACK_POLL_MS)
+      fb_ready = has_valid_pending_fallback(run_dir, opts.run_id)
+    }
+    if !fb_ready {
+      return fallback_exit(
+        opts,
+        run_dir,
+        stage_root,
+        Some(lk),
+        "pending fallback record missing before swap",
+      )
+    }
+  }
+
   // 9. Atomic directory swap.
   let t_swap0 = updater_sys::mono_ms()
   let old_path = match swap_staged_into_app(staged, opts.app, is_win) {
@@ -1962,8 +2480,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
           last_cur_started = cur.started_at
           if cur.started_at > 0L &&
           cur.started_at != rec.started_at &&
-          cur.pid > 0L &&
-          updater_sys::pid_alive(cur.pid) {
+          is_station_pid_alive(cur.pid, opts.data, opts.app, is_win) {
             handed_ok = true
             break
           }
@@ -1990,8 +2507,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
           last_cur_started = cur.started_at
           if cur.started_at > 0L &&
           cur.started_at != rec.started_at &&
-          cur.pid > 0L &&
-          updater_sys::pid_alive(cur.pid) {
+          is_station_pid_alive(cur.pid, opts.data, opts.app, is_win) {
             handed_ok = true
           }
         }
@@ -2002,8 +2518,14 @@ fn cmd_station_apply(args : Array[String]) -> Int {
 
   let handoff_ms = elapsed_ms(t_handoff0)
   if !handed_ok {
+    let cur_rec = read_station_receipt(run_dir)
+    if is_late_station_ready(cur_rec, rec.started_at, opts.data, opts.app, is_win) {
+      handed_ok = true
+    }
+  }
+  if !handed_ok {
     let has_failed = updater_sys::exists(handoff_failed_path)
-    let prev_alive = updater_sys::pid_alive(rec.pid)
+    let prev_alive = is_station_pid_alive(rec.pid, opts.data, opts.app, is_win)
     if should_rollback_after_handoff_failure(
       notify_err,
       has_failed,
@@ -2015,40 +2537,43 @@ fn cmd_station_apply(args : Array[String]) -> Int {
       let rb_note = if rolled { " (rolled back)" } else { " (rollback failed)" }
       return fail_hard(opts, run_dir, stage_root, Some(lk), fail_reason + rb_note)
     }
-    let cur_alive = is_receipt_alive(read_station_receipt(run_dir))
+    let cur_alive = is_healthy_receipt_alive(read_station_receipt(run_dir), opts.data, opts.app, is_win)
     if is_dead_station(prev_alive, cur_alive) {
-      match claim_pending_fallback(run_dir, opts.run_id) {
-        Ok(fb) => {
-          // Consume update.fallback.json once, release install.lock, and keep opts.archive and
-          // old_path (app.old) intact so STILLFAIL_FORCE_RESTART=1 can verify and rollback on failure.
-          sa_log(opts, "no live station after exit 76 (" + fail_reason + "); self-healing via fallback installer")
+      if !should_write_main_exit(run_dir, opts.run_id) {
+        sa_log(opts, "superseded before dead-station fallback; skipping fallback")
+        cleanup_stage_if_owned(opts.data, stage_root)
+        release_install_lock(lk)
+        if opts.write_exit && opts.run_id.length() > 0 && is_valid_run_id(opts.run_id) {
+          let _ = write_text(join_path(run_dir, "update.exit." + opts.run_id), "0\n")
+        }
+        return 0
+      }
+      match claim_pending_fallback(run_dir, opts.run_id, is_win) {
+        Ok((fb, claim_path)) => {
+          // Claim first, then release install.lock (preserving opts.archive and app.old), then spawn
+          // the fallback detached so pass-1 outer timeouts cannot kill it and the detached wrapper
+          // is the sole writer of update.exit / update.exit.<run>. Delete claim_path only on success.
+          sa_log(opts, "no live station after exit 76 (" + fail_reason + "); spawning detached fallback installer")
           cleanup_stage_if_owned(opts.data, stage_root)
           release_install_lock(lk)
-          for i in 0..<fb.given.length() {
-            let kv = fb.given[i]
-            if kv.0.length() > 0 {
-              let _ = updater_sys::setenv(kv.0, kv.1)
-            }
-          }
-          let _ = updater_sys::setenv("STILLFAIL_DATA", opts.data)
-          let _ = updater_sys::setenv("STILLFAIL_FORCE_RESTART", "1")
-          let _ = updater_sys::setenv("STILLFAIL_INSTALLER_HANDED", "")
-          let _ = updater_sys::setenv("STILLFAIL_UPDATER_HANDED", "")
-          let (prog, fb_args) = fallback_spawn_args(fb.script, is_win)
-          match updater_sys::spawn_wait(
-            prog,
-            fb_args,
-            timeout_ms=opts.handoff_wait_ms + FALLBACK_EXTRA_WAIT_MS,
-          ) {
-            Ok(0) => {
-              sa_log(opts, "dead-station exit 76 self-healed via fallback installer")
-              if opts.write_exit {
-                write_update_exit(run_dir, opts.run_id, 0)
-              }
-              return 0
-            }
-            Ok(code) => {
-              let emsg = "dead-station exit 76 fallback installer exited with " + code.to_string()
+          if is_win {
+            let ps_exe = resolve_windows_powershell()
+            let (task_name, start_admin) = read_windows_task_config(opts.data)
+            let wrapper_path = windows_fallback_wrapper_path(run_dir, opts.run_id)
+            let ps_body = build_windows_fallback_script(
+              opts.data,
+              opts.app,
+              run_dir,
+              opts.run_id,
+              fb.script,
+              fb.given,
+              wrapper_path,
+              task_name,
+              start_admin,
+              ps_exe,
+            )
+            if !write_text(wrapper_path, ps_body) {
+              let emsg = "dead-station exit 76 failed writing Windows fallback wrapper (claim kept: " + claim_path + ")"
               sa_log(opts, emsg)
               updater_sys::write_stderr("station-apply: " + emsg + "\n")
               if opts.write_exit {
@@ -2056,14 +2581,55 @@ fn cmd_station_apply(args : Array[String]) -> Int {
               }
               return EX_NEEDS_RESTART
             }
-            Err(e) => {
-              let emsg = "dead-station exit 76 fallback installer failed: " + e
-              sa_log(opts, emsg)
-              updater_sys::write_stderr("station-apply: " + emsg + "\n")
-              if opts.write_exit {
-                write_update_exit(run_dir, opts.run_id, EX_NEEDS_RESTART)
+            match updater_sys::spawn_detached(
+              ps_exe,
+              [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", wrapper_path],
+            ) {
+              Ok(pid) => {
+                let _ = updater_sys::rm_rf(claim_path)
+                sa_log(opts, "dead-station exit 76 spawned detached fallback installer pid=" + pid.to_string())
+                return 0
               }
-              return EX_NEEDS_RESTART
+              Err(e) => {
+                let _ = updater_sys::rm_rf(wrapper_path)
+                let emsg = "dead-station exit 76 failed spawning detached fallback installer (claim kept: " + claim_path + "): " + e
+                sa_log(opts, emsg)
+                updater_sys::write_stderr("station-apply: " + emsg + "\n")
+                if opts.write_exit {
+                  write_update_exit(run_dir, opts.run_id, EX_NEEDS_RESTART)
+                }
+                return EX_NEEDS_RESTART
+              }
+            }
+          } else {
+            match set_fallback_env(fb.given, opts.data, opts.run_id) {
+              Ok(_) => ()
+              Err(e) => {
+                let emsg = "dead-station exit 76 " + e + " (claim kept: " + claim_path + ")"
+                sa_log(opts, emsg)
+                updater_sys::write_stderr("station-apply: " + emsg + "\n")
+                if opts.write_exit {
+                  write_update_exit(run_dir, opts.run_id, EX_NEEDS_RESTART)
+                }
+                return EX_NEEDS_RESTART
+              }
+            }
+            let (prog, fb_args) = unix_fallback_wrapper_args(fb.script, run_dir, opts.run_id)
+            match updater_sys::spawn_detached(prog, fb_args) {
+              Ok(pid) => {
+                let _ = updater_sys::rm_rf(claim_path)
+                sa_log(opts, "dead-station exit 76 spawned detached fallback installer pid=" + pid.to_string())
+                return 0
+              }
+              Err(e) => {
+                let emsg = "dead-station exit 76 failed spawning detached fallback installer (claim kept: " + claim_path + "): " + e
+                sa_log(opts, emsg)
+                updater_sys::write_stderr("station-apply: " + emsg + "\n")
+                if opts.write_exit {
+                  write_update_exit(run_dir, opts.run_id, EX_NEEDS_RESTART)
+                }
+                return EX_NEEDS_RESTART
+              }
             }
           }
         }
@@ -2104,7 +2670,7 @@ fn cmd_station_apply(args : Array[String]) -> Int {
   clean_old_app_dirs(parent_dir(opts.app), path_basename(opts.app))
   let _ = updater_sys::rm_rf(join_path(opts.data, "app.before-replace"))
   cleanup_stage_if_owned(opts.data, stage_root)
-  sweep_stage_dirs(run_dir)
+  sweep_stage_dirs(run_dir, current_run_id=opts.run_id)
   cleanup_handed_archive_dir(opts.archive)
   prune_legacy_node_dirs(join_path(opts.data, "node"), keep_node_leaf)
   let self_base = path_basename(self_exe)
