@@ -15,6 +15,7 @@ struct ChooseSourcedMade {
   station : String
   ws : String
   raw : base_codec::Json
+  served : base_codec::Json
   opts : Array[base_codec::Json]
   mut models_key : String
   has_accounts : Bool
@@ -122,13 +123,13 @@ fn ClientCore::choose_cached_sourced_entry(
   minute : Int64,
   stations : Array[present::ChooseStation],
   allow_thin : Bool = true,
-) -> Option[(Array[base_codec::Json], Bool, String, Int64, Option[present::AutoSourceCaps], Map[String, Array[base_codec::Json]])] {
+) -> Option[(Array[base_codec::Json], Bool, String, Int64, base_codec::Json, Option[present::AutoSourceCaps], Map[String, Array[base_codec::Json]])] {
   let key = choose_sourced_cache_key(addr, ws, joined)
   match self.choose.sourced_made.get(key) {
     Some(m) if (allow_thin || m.has_accounts) && m.models_key != "" && m.minute == minute && m.lang == self.lang && physical_equal(m.raw, raw) && (!m.used_stations || same_source_stations(m.stations, stations)) =>
     match self.choose.models_made.get(m.models_key) {
       Some(mm) if (allow_thin || mm.has_accounts) && mm.minute == minute && mm.lang == self.lang && physical_equal(mm.raw, raw) && physical_equal(mm.list, m.opts) =>
-      Some((m.options, m.used_stations, m.models_key, m.now, m.caps, m.lazy_accounts))
+      Some((m.options, m.used_stations, m.models_key, m.now, m.served, m.caps, m.lazy_accounts))
       _ => None
     }
     _ => None
@@ -146,7 +147,7 @@ fn ClientCore::choose_cached_sourced_for(
   allow_thin : Bool = true,
 ) -> Option[(Array[base_codec::Json], Bool, String)] {
   match self.choose_cached_sourced_entry(addr, ws, joined, raw, minute, stations, allow_thin=allow_thin) {
-    Some((options, used_stations, models_key, _, _, _)) => Some((options, used_stations, models_key))
+    Some((options, used_stations, models_key, _, _, _, _)) => Some((options, used_stations, models_key))
     None => None
   }
 }
@@ -208,7 +209,7 @@ fn ClientCore::choose_auto_thin_source(
     self.evict_auto_caches_for_models_key(models_key)
   }
   self.choose.models_runs += 1
-  let (options, used_stations, caps_val) = present::station_models_sourced_caps(served, now, self.lang, stations, source_cap_index(ix))
+  let (options, used_stations, caps_val) = present::station_models_sourced_caps(served, now, self.lang, stations, source_cap_index(ix), source_overview=Some(raw))
   let caps = Some(caps_val)
   let lazy_accounts : Map[String, Array[base_codec::Json]] = Map::new()
   self.choose.models_made.set(models_key, ChooseModelsMade::{ raw, minute, now, lang: self.lang, has_accounts: false, list: options })
@@ -222,6 +223,7 @@ fn ClientCore::choose_auto_thin_source(
     station: addr,
     ws,
     raw,
+    served,
     opts: options,
     models_key,
     has_accounts: false,
@@ -247,19 +249,14 @@ fn ClientCore::choose_sourced_options_tracked(
 ) -> (Array[base_codec::Json], Bool) {
   let now = self.choose_now()
   let minute = now / 60000L
+  let eff = choose_effective_joined(raw, ws, Some(joined))
   let effective_mk = if models_key != "" {
     models_key
   } else {
-    let k_j = choose_models_key(addr, ws, Some(joined))
-    match self.choose.models_made.get(k_j) {
-      Some(mm) if mm.has_accounts && mm.minute == minute && mm.lang == self.lang && physical_equal(mm.raw, raw) && physical_equal(mm.list, opts) => k_j
-      _ => {
-        let k_n = choose_models_key(addr, ws, None)
-        match self.choose.models_made.get(k_n) {
-          Some(mm) if mm.has_accounts && mm.minute == minute && mm.lang == self.lang && physical_equal(mm.raw, raw) && physical_equal(mm.list, opts) => k_n
-          _ => ""
-        }
-      }
+    let k_eff = choose_models_key(addr, ws, eff)
+    match self.choose.models_made.get(k_eff) {
+      Some(mm) if mm.has_accounts && mm.minute == minute && mm.lang == self.lang && physical_equal(mm.raw, raw) && physical_equal(mm.list, opts) => k_eff
+      _ => ""
     }
   }
   let key = choose_sourced_cache_key(addr, ws, joined)
@@ -274,6 +271,7 @@ fn ClientCore::choose_sourced_options_tracked(
     None => ()
   }
   let (options, used_stations) = present::sourced_options_tracked(opts, raw, stations, self.lang)
+  let served = choose_served_overview(raw, ws, eff)
   if !self.choose.sourced_made.contains(key) && self.choose.sourced_made.length() >= CHOOSE_SOURCED_CACHE_CAP {
     self.choose.sourced_made.clear()
   }
@@ -284,6 +282,7 @@ fn ClientCore::choose_sourced_options_tracked(
     station: addr,
     ws,
     raw,
+    served,
     opts,
     models_key: effective_mk,
     has_accounts: true,

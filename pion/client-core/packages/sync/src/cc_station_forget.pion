@@ -244,8 +244,11 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
 }
 
 fn ClientCore::forget_station_memory(self : ClientCore, stations : Array[String]) -> Array[String] {
-  self.forget_update_downs(fn(st : String) -> Bool { stations.contains(st) })
-  let parents = self.drop_station_memory(stations, fn(st : String) -> Bool { stations.contains(st) })
+  let station_set : Map[String, Bool] = Map::new()
+  for st in stations { station_set.set(st, true) }
+  let owns = fn(st : String) -> Bool { station_set.contains(st) }
+  self.forget_update_downs(owns)
+  let parents = self.drop_station_memory(stations, owns)
   self.pills.drop_stations(stations, "")
   self.usage_memo.drop_stations(stations)
   self.inbox_drop_stations(stations)

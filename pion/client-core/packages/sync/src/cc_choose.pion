@@ -1390,6 +1390,7 @@ fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : ba
   let minute = now / 60000L
   let key = choose_models_key(addr, ws, effective_joined)
   let mut same_thin = false
+  let mut use_now = now
   match self.choose.models_made.get(key) {
     Some(m) if m.minute == minute && m.lang == self.lang => {
       if m.has_accounts {
@@ -1402,6 +1403,7 @@ fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : ba
         }
       } else if physical_equal(m.raw, raw) || json_text_same(m.raw, raw) {
         same_thin = true
+        use_now = m.now
       }
     }
     _ => ()
@@ -1412,8 +1414,8 @@ fn ClientCore::choose_models_of_keyed(self : ClientCore, addr : String, raw : ba
   }
   self.choose.models_runs += 1
   let served = choose_served_overview(raw, ws, effective_joined)
-  let list = present::station_models(served, now, self.lang)
-  self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, now, lang: self.lang, has_accounts: true, list })
+  let list = present::station_models(served, use_now, self.lang)
+  self.choose.models_made.set(key, ChooseModelsMade::{ raw, minute, now: use_now, lang: self.lang, has_accounts: true, list })
   (list, key)
 }
 

@@ -87,13 +87,14 @@ fn station_models_build(
   sort : Bool,
   stations : Option[Array[ChooseStation]],
   cap_index : Option[SourceCapIndex] = None,
+  source_overview : Option[base_codec::Json] = None,
 ) -> (Array[base_codec::Json], Bool, Option[AutoSourceCaps]) {
   let track_source = stations.is_some()
   let source_stations = stations.unwrap_or([])
   let mut any_lent = false
   let by_id : Map[String, base_codec::Json] = Map::new()
   if track_source {
-    let all = all_profiles_of(overview)
+    let all = all_profiles_of(source_overview.unwrap_or(overview))
     for q in 0..<all.length() {
       if !cj_false(all[q], "enabled") && cj_string(cj_at(all[q], "share"), "role") == Some("user") {
         any_lent = true
@@ -418,8 +419,9 @@ pub fn station_models_sourced(
   now : Int64,
   lang : String,
   stations : Array[ChooseStation],
+  source_overview : Option[base_codec::Json] = None,
 ) -> (Array[base_codec::Json], Bool) {
-  let (out, used, _) = station_models_build(overview, now, lang, false, true, Some(stations))
+  let (out, used, _) = station_models_build(overview, now, lang, false, true, Some(stations), source_overview=source_overview)
   (out, used)
 }
 
@@ -430,8 +432,9 @@ pub fn station_models_sourced_caps(
   lang : String,
   stations : Array[ChooseStation],
   cap_index : SourceCapIndex,
+  source_overview : Option[base_codec::Json] = None,
 ) -> (Array[base_codec::Json], Bool, AutoSourceCaps) {
-  let (out, used, caps) = station_models_build(overview, now, lang, false, true, Some(stations), cap_index=Some(cap_index))
+  let (out, used, caps) = station_models_build(overview, now, lang, false, true, Some(stations), cap_index=Some(cap_index), source_overview=source_overview)
   (out, used, caps.unwrap_or(empty_auto_source_caps()))
 }
 
@@ -463,33 +466,54 @@ pub fn station_option_accounts(
   let keys_of : Map[String, String] = Map::new()
   let opt_key = if is_acp_only { "acp\u{0}" + m } else { catalog_key(keys_of, m) }
   let fallback_ej = ch_str_arr(reasoning_fallback(rt))
-  let matched : Array[ModelAccount] = []
-  for p in available_profiles_of(overview) {
-    let rts = sorted_set_keep(ch_strings(cj_arr(p, "runtimes")))
-    if rts.length() == 0 || !ch_has(rts, rt) { continue }
-    let ms = ch_strings(cj_arr(p, "models"))
-    if ms.is_empty() { continue }
-    let p_is_acp_only = rts.length() == 1 && rts[0] == "acp"
-    let mut hit = false
-    for j in 0..<ms.length() {
-      let k = if p_is_acp_only { "acp\u{0}" + ms[j] } else { catalog_key(keys_of, ms[j]) }
-      if k == opt_key {
-        hit = true
-        break
+  let avail = available_profiles_of(overview)
+  let gather_for = fn(target_key : String) -> (Array[ModelAccount], Option[String]) {
+    let out : Array[ModelAccount] = []
+    let mut first_spelling : Option[String] = None
+    for p in avail {
+      let rts = sorted_set_keep(ch_strings(cj_arr(p, "runtimes")))
+      if rts.length() == 0 || !ch_has(rts, rt) { continue }
+      let ms = ch_strings(cj_arr(p, "models"))
+      if ms.is_empty() { continue }
+      let p_is_acp_only = rts.length() == 1 && rts[0] == "acp"
+      let mut hit = false
+      for j in 0..<ms.length() {
+        let k = if p_is_acp_only { "acp\u{0}" + ms[j] } else { catalog_key(keys_of, ms[j]) }
+        if k == target_key {
+          if first_spelling.is_none() { first_spelling = Some(ms[j]) }
+          hit = true
+          break
+        }
+      }
+      if hit {
+        let def_eff = if rts.length() == 1 { Some(fallback_ej) } else { None }
+        out.push(model_account(p, rts, ms, lang, keys_of, default_efforts=def_eff))
       }
     }
-    if hit {
-      let def_eff = if rts.length() == 1 { Some(fallback_ej) } else { None }
-      matched.push(model_account(p, rts, ms, lang, keys_of, default_efforts=def_eff))
+    (out, first_spelling)
+  }
+  let (matched0, _) = gather_for(opt_key)
+  let (matched, m_eff) = if matched0.is_empty() && !is_acp_only && rt == "devin" {
+    match split_devin_fusion(opt_key) {
+      Some((_, lead_key, side)) => match devin_fusion_sides_for(lead_key) {
+        Some(sides) if ch_has(sides, side) => {
+          let (lm, sp) = gather_for(lead_key)
+          (lm, sp.unwrap_or(lead_key))
+        }
+        _ => (matched0, m)
+      }
+      None => (matched0, m)
     }
+  } else {
+    (matched0, m)
   }
   if matched.is_empty() { return [] }
   let words : Map[String, Array[String]] = Map::new()
   let sorted_matched = ps_stable_sort(matched, model_account_order)
   let lines : Array[base_codec::Json] = []
   for account in sorted_matched {
-    let rep = profile_levels(account.profile, rt, Some(m), account.catalog, index=Some(account.efforts))
-    let line = account.allowance(m, keys_of, words, now, lang, true).1
+    let rep = profile_levels(account.profile, rt, Some(m_eff), account.catalog, index=Some(account.efforts))
+    let line = account.allowance(m_eff, keys_of, words, now, lang, true).1
     match rep {
       Some(xs) => lines.push(cj_with(line, "efforts", ch_str_arr(xs)))
       None =>

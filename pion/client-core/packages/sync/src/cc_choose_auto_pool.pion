@@ -36,7 +36,12 @@ struct AutoSource {
 fn AutoSource::accounts_of(self : AutoSource, o : base_codec::Json, rt : String) -> Array[base_codec::Json] {
   let existing = present::cj_arr(present::cj_at(o, "accounts"), rt)
   if existing.length() > 0 { return existing }
-  let key = auto_option_key(o) + "\u{1}" + rt
+  let base_key = auto_caps_key(o, rt)
+  let key = if present::cj_true(o, "acpDefault") {
+    base_key + "\u{1}" + cj_string(o, "acpProfile").unwrap_or("")
+  } else {
+    base_key
+  }
   match self.lazy_accounts.get(key) {
     Some(xs) => return xs
     None => ()
@@ -508,8 +513,7 @@ fn ClientCore::choose_auto_source_for(
     _ => ()
   }
   match self.choose_cached_sourced_entry(addr, ws, joined, raw, minute, stations, allow_thin=true) {
-    Some((options, used_stations, models_key, cached_now, caps, lazy_accounts)) => {
-      let served = choose_served_overview(raw, ws, choose_effective_joined(raw, ws, Some(joined)))
+    Some((options, used_stations, models_key, cached_now, served, caps, lazy_accounts)) => {
       return (AutoSource::{ row, addr, raw, served, now: cached_now, lang: self.lang, options, ix: self.choose_ov_index_cached(addr, raw), caps, lazy_accounts }, used_stations, models_key, raw)
     }
     None => ()
