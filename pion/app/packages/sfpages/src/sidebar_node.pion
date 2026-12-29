@@ -1439,6 +1439,7 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
       .Flow | .Active => on_toggle_collapse(gk)
     }
   }
+  let search_untucked = signals::ref_new(0.0)
   v.scrolls_window(scroll, keys, follows_top=fn() { drop_follows_top(v, days) }, est_by=step, est_of=fn(k) {
     if k.starts_with("end/") { Some(end_room()) } else if ui::pointing() is .Finger && k.starts_with("fempty/folder:") && folders_writable(src, id) {
       Some(folder_head_touch_least + (if frame.at == .Whole { folder_kid_foot_whole } else { folder_kid_foot }))
@@ -1541,6 +1542,16 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
           let field = search_field_node(line, frame.at, reveal=reveal)
           // the list's first time with its rows: the search tucked over them out of view, the first line after it at the
           // foot of what covers the list (frame.under: a phone's top bar, not the room under it; a side column's band,
+          // Capture native-mode scroll position synchronously before `scroll.tucks` can run its `tuck_owed` snap, so
+          // restoring the tucked height on `native -> custom` never double-adds `tuck_at` while preserving any scrolling
+          // done in native mode.
+          let restore_target = if search_untucked.v > 0.0 {
+            let target = signals::untracked(fn() { scroll.at(line.tree) }) + search_untucked.v
+            search_untucked.v = 0.0
+            Some(target)
+          } else {
+            Option::None
+          }
           // the room over the list), there once scrolled to (Scroll::tucks: as far as the room over the list and the
           // field's line come to past that foot)
           scroll.tucks(field, fn() {
@@ -1549,6 +1560,35 @@ fn chats_pane_node(v : view::View, lane : view::View, src : sfbase::Source, id :
               sf::ListAt::Whole => (frame.under)()
             }
           }, kept=fn() { tucked.get() })
+          let last_tuck = signals::ref_new(0.0)
+          line.reacts(fn() { scroll.tuck_height() }, fn(th) {
+            if signals::untracked(fn() { tucked.get() }) {
+              last_tuck.v = th
+            }
+          })
+          match restore_target {
+            Some(target) => {
+              let restored = signals::ref_new(false)
+              field.reacts(fn() { field.laid_size_told() is Some(_) }, fn(laid) {
+                if laid && !restored.v {
+                  restored.v = true
+                  scroll.put(target)
+                }
+              })
+            }
+            None => ()
+          }
+          line.owns(fn() {
+            if !signals::untracked(fn() { search_tucked(read().0) }) && last_tuck.v > 0.0 {
+              let at = signals::untracked(fn() { scroll.at(line.tree) })
+              if at > 0.0 {
+                let next = sf::dmax(0.0, at - last_tuck.v)
+                scroll.put(next)
+                search_untucked.v = at - next
+              }
+            }
+          })
+          |> ignore
         }
         "wait" => list_waiting_node(line, src, read, frame.at, tips, stint)
         "fbar" => folders_bar_node(line, src, id, frame.at)

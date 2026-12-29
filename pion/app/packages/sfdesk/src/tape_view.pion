@@ -55,6 +55,7 @@ struct TapeGoes {
   mut col : FixedArray[Double]
   mut behind : FixedArray[Double]
   mut rest : signals::Signal[Bool]
+  mut rest_end : Double
   mut end_due : () -> Unit
   mut last_side : signals::Signal[Option[SideOf]]
   mut said : signals::Signal[Int]
@@ -66,6 +67,11 @@ struct TapeGoes {
   mut room_of : Option[() -> TapeRoom]
   mut ready : (sfbase::Page) -> Bool
   mut most : Double
+  mut bar_way : motion::Way
+  mut bar_in : FixedArray[Double]
+  mut bar_gap : FixedArray[Double]
+  mut bar_said : signals::Signal[Int]
+  mut bar_init : Bool
 }
 
 ///|
@@ -92,12 +98,19 @@ fn tape_goes_reset() -> Unit {
   tape_goes.end_due = fn() { }
   tape_page_wait.reset()
   tape_goes.way.put(1.0, loc="src/sfdesk/tape_view.pion@stillfail")
+  tape_goes.bar_way.put(1.0, loc="src/sfdesk/tape_view.pion@stillfail")
   for a in [tape_goes.x, tape_goes.page, tape_goes.col, tape_goes.behind] {
     for i in 0..<a.length() {
       a[i] = 0.0
     }
   }
+  tape_goes.bar_in[0] = 0.0
+  tape_goes.bar_in[1] = 0.0
+  tape_goes.bar_gap[0] = 0.0
+  tape_goes.bar_gap[1] = 0.0
+  tape_goes.bar_init = false
   tape_goes.rest.set(true)
+  tape_goes.rest_end = -1.0
   tape_goes.last_side.set(Option::None)
   tape_goes.pull_x0 = 0.0
   tape_goes.node = Option::None
@@ -428,6 +441,63 @@ fn tape_moves_from(at : Double, change : () -> Unit, velocity_px? : Double) -> U
 }
 
 ///|
+/// Redirect an in-flight tape move at `at` after `change` (e.g. a mid-flight rail flip) over the remaining duration
+/// to the fixed original deadline (`tape_goes.rest_end`) without calling `tape_rest_at` or extending `tape_covered`.
+/// Uses a cubic Hermite tween carrying current horizontal velocity (clamped to `[0, 2]` in normalized time so reversals
+/// ease out gently from zero slope instead of jumping with `ease=.Out`'s 3.5 initial slope).
+fn tape_retarget_in_flight(at : Double, change : () -> Unit) -> Unit {
+  signals::untracked(fn() {
+    let x = tape_x_at(tape_room_now(), at)
+    let page = tape_page_at(at)
+    let col = tape_col_at(at)
+    let behind = [tape_behind_at(TapePane::Side, at), tape_behind_at(TapePane::Page, at), tape_behind_at(TapePane::Panel, at)]
+    let old_vx = if tape_goes.way.goes_at(at) {
+      (tape_goes.x[1] - tape_goes.x[0]) * tape_goes.way.at(at).1
+    } else {
+      0.0
+    }
+    let prev_end = if tape_goes.rest_end >= 0.0 { tape_goes.rest_end } else { tape_goes.way.ends_at() }
+    change()
+    let to = tape_to_of(tape_room_now())
+    if to == tape_committed() {
+      return
+    }
+    let rem_ms = if prev_end >= 0.0 { prev_end - at } else { 0.0 }
+    if rem_ms <= 1.0 || ui::reduced_motion() {
+      tape_put(to)
+      return
+    }
+    tape_goes.x[0] = x
+    tape_goes.x[1] = to.x
+    tape_goes.page[0] = page
+    tape_goes.page[1] = to.page
+    if (to.page - page).abs() > 0.5 {
+      match sfbase::app.nav.top() {
+        .Chat(r) => sfbase::column_sets_off(r.station + "\u{1}" + r.session)
+        _ => ()
+      }
+    }
+    tape_goes.col[0] = col
+    tape_goes.col[1] = to.col
+    for i in 0..<3 {
+      tape_goes.behind[2 * i] = behind[i]
+      tape_goes.behind[2 * i + 1] = to.behind[i]
+    }
+    let dx = to.x - x
+    let rem_s = rem_ms / 1000.0
+    let v0 = if dx.abs() > 1.0 { sf::dmax(0.0, sf::dmin(2.0, old_vx * rem_s / dx)) } else { 0.0 }
+    tape_goes.way.put(0.0, loc="src/sfdesk/tape_view.pion@stillfail")
+    tape_goes.way.go(
+      1.0,
+      motion::tween_to(duration=rem_ms, ease=fn(u) { (v0 - 2.0) * u * u * u + (3.0 - 2.0 * v0) * u * u + v0 * u }),
+      at=at,
+      loc="src/sfdesk/tape_view.pion@stillfail",
+    )
+    tape_said()
+  })
+}
+
+///|
 /// Where what the tape moves goes changed with no cause of a move (the window, an edge dragged, the keyboard, a side
 /// panel shown as its chat's view came): there at once, the move going on (if one goes) for the rest of it.
 fn tape_put(to : TapeTo) -> Unit {
@@ -471,13 +541,16 @@ fn tape_rest_at(end : Double) -> Unit {
   tape_goes.end_due = fn() { }
   match tape_goes.node {
     Some(n) if end >= 0.0 => {
+      tape_goes.rest_end = end
       tape_goes.rest.set(false)
       tape_goes.end_due = n.at_moment(end, fn() {
+        tape_goes.rest_end = -1.0
         tape_goes.rest.set(true)
         tape_left()
       }, loc="src/sfdesk/tape_view.pion@stillfail")
     }
     _ => {
+      tape_goes.rest_end = -1.0
       tape_goes.rest.set(true)
       tape_left()
     }
@@ -769,7 +842,8 @@ fn wide_back_left(held : signals::Ref[Option[WideBack]], hint : BackHint, at : D
 /// the page; another chat shown while a panel was in use: its page, not the panel open in it: 2026-10-25, the
 /// chat in the middle is what one comes to; a panel shown as its view comes is not one opened), then what was asked
 /// taken (tape_take_ask); with no move set out, where things go changed by what is no cause of a move put there at once.
-fn tape_settle(chat : String, open : String, known : Bool, at : Double) -> Unit {
+fn tape_settle(chat : String, open : String, known : Bool, at : Double, same_size? : Bool) -> Unit {
+  let same_size = match same_size { Some(v) => v, None => false }
   signals::untracked(fn() {
     if wide.tape_ask.get() is Option::None {
       if chat != wide.tape_chat.get() {
@@ -790,7 +864,11 @@ fn tape_settle(chat : String, open : String, known : Bool, at : Double) -> Unit 
     if !tape_take_ask(at) {
       let to = tape_to_of(tape_room_now())
       if to != tape_committed() {
-        tape_put(to)
+        if !tape_goes.rest.untracked() && !wide.edge_held.untracked() && wide.tape_pull.untracked() is Option::None && same_size {
+          tape_retarget_in_flight(at, fn() { () })
+        } else {
+          tape_put(to)
+        }
       }
     }
   })
@@ -942,13 +1020,14 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
   // the sidebar as it was left (side_take), once the prefs are read: the tape moved to it from where it is then, as the
   // sidebar is (brand.tsx moveSidebar, 380 ms); not the width the edge drags, which is followed at once
   let side_took = signals::ref_new(false)
+  let side_kind = signals::ref_new("")
   v.reacts(fn() {
     match sfbase::workspace_in_view(src).0 {
-      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => w.id + side_kept_key()
-      _ => ""
+      Some(w) if src.topic("prefs", collections::ordered_map_new()).get().value is Some(_) => (w.id, side_kept_key())
+      _ => ("", "")
     }
   }, fn(key) {
-    if key == "" {
+    if key.0 == "" {
       return
     }
     let take = fn() {
@@ -957,15 +1036,88 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
         Option::None => ()
       }
     }
-    if side_took.v && !wide.edge_held.get() {
+    let rail_changed = side_took.v && key.1 != side_kind.v
+    if rail_changed {
+      if wide.edge_held.untracked() {
+        wide.edge_held.set(false)
+      }
+      if !tape_goes.rest.untracked() {
+        tape_retarget_in_flight(v.cause_at(), take)
+      } else {
+        take()
+        tape_put(tape_to_of(tape_room_now()))
+      }
+    } else if side_took.v && !wide.edge_held.get() {
       tape_moves_from(v.cause_at(), take)
     } else {
       take()
     }
     side_took.v = true
+    side_kind.v = key.1
   })
+  // Decoupled per-window bar_in / bar_gap interpolation: snaps immediately when stationary or when system_bars
+  // changes in the same frame (preventing scroll-offset clamping and collapse rebounds), and interpolates over the
+  // remaining in-flight tape duration on pure mid-flight capability flips without touching tape_goes.rest.
+  let bar_along = fn(a : FixedArray[Double], t : Double) -> Double {
+    a[0] + (a[1] - a[0]) * tape_goes.bar_way.value_at(t)
+  }
+  let last_bars = signals::ref_new(signals::untracked(ui::system_bars))
+  v.reacts(fn() { (bar_in_now(), bar_gap_now(), ui::system_bars()) }, fn(target) {
+    let (ti, tg, bars) = target
+    let bars_changed = bars != last_bars.v
+    last_bars.v = bars
+    if !tape_goes.bar_init {
+      tape_goes.bar_init = true
+      tape_goes.bar_in[0] = ti
+      tape_goes.bar_in[1] = ti
+      tape_goes.bar_gap[0] = tg
+      tape_goes.bar_gap[1] = tg
+      tape_goes.bar_way.put(1.0, loc="src/sfdesk/tape_view.pion@stillfail")
+      return
+    }
+    if ti == tape_goes.bar_in[1] && tg == tape_goes.bar_gap[1] {
+      return
+    }
+    let at = v.cause_at()
+    let ci = bar_along(tape_goes.bar_in, at)
+    let cg = bar_along(tape_goes.bar_gap, at)
+    let prev_end = if tape_goes.rest_end >= 0.0 { tape_goes.rest_end } else { tape_goes.way.ends_at() }
+    let rem_ms = if prev_end >= 0.0 { prev_end - at } else { 0.0 }
+    if ui::reduced_motion() || tape_goes.rest.untracked() || bars_changed || rem_ms <= 1.0 {
+      tape_goes.bar_in[0] = ti
+      tape_goes.bar_in[1] = ti
+      tape_goes.bar_gap[0] = tg
+      tape_goes.bar_gap[1] = tg
+      tape_goes.bar_way.put(1.0, loc="src/sfdesk/tape_view.pion@stillfail")
+    } else {
+      tape_goes.bar_in[0] = ci
+      tape_goes.bar_in[1] = ti
+      tape_goes.bar_gap[0] = cg
+      tape_goes.bar_gap[1] = tg
+      tape_goes.bar_way.put(0.0, loc="src/sfdesk/tape_view.pion@stillfail")
+      tape_goes.bar_way.go(1.0, motion::tween_to(duration=rem_ms), at=at, loc="src/sfdesk/tape_view.pion@stillfail")
+    }
+    tape_goes.bar_said.set(tape_goes.bar_said.untracked() + 1)
+  })
+  let bar_in_at = fn(n : view::View) -> Double {
+    tape_goes.bar_said.get() |> ignore
+    if tape_goes.bar_in[0] == tape_goes.bar_in[1] {
+      return tape_goes.bar_in[1]
+    }
+    tape_goes.bar_way.said()
+    bar_along(tape_goes.bar_in, n.drawn_while(fn(t) { tape_goes.bar_way.goes_at(t) }))
+  }
+  let bar_gap_at = fn(n : view::View) -> Double {
+    tape_goes.bar_said.get() |> ignore
+    if tape_goes.bar_gap[0] == tape_goes.bar_gap[1] {
+      return tape_goes.bar_gap[1]
+    }
+    tape_goes.bar_way.said()
+    bar_along(tape_goes.bar_gap, n.drawn_while(fn(t) { tape_goes.bar_way.goes_at(t) }))
+  }
   // the tape as each change has it, at its moment (tape_settle): what is asked of it, what the shown chat and its side
   // panel ask, the page waited for come or its wait over, where things go
+  let last_win = signals::ref_new(signals::untracked(fn() { v.window() }))
   v.reacts(fn() {
     let top = tape_top()
     let chat = match top {
@@ -989,7 +1141,10 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     (chat, open, known, wide.tape_ask.get(), tape_page_ready(), tape_to_of(tape_room_now()))
   }, fn(said) {
     let (chat, open, known, _, _, _) = said
-    tape_settle(chat, open, known, v.cause_at())
+    let cur_win = signals::untracked(fn() { v.window() })
+    let same_size = cur_win == last_win.v
+    last_win.v = cur_win
+    tape_settle(chat, open, known, v.cause_at(), same_size=same_size)
   })
   // (a chat's detail asked as a page put beside its chat as it comes on top, before a frame builds it: after the tape's
   // reaction, so the tape takes the page come and then its chat's panel opened, which comes over, as when the page was
@@ -1056,7 +1211,7 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       tape_in_use(side, TapePane::Side)
       tape_quiet_cycles(side, TapePane::Side)
       tape_swipes(side, TapePane::Side)
-      let side_geom_c = signals::computed(fn(_) { tape_side_geom(side) }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
+      let side_geom_c = signals::computed(fn(_) { tape_side_geom(side, bar_in=bar_in_at(side), bar_gap=bar_gap_at(side)) }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
       let side_ground_c = signals::computed(fn(_) { tape_side_ground(side) }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
       let rail_geom_c = signals::computed(fn(_) { rail_at_tape(apart_ground()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/tape_view.pion@stillfail")
       side.owns(fn() {
@@ -1114,8 +1269,8 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       }), loc="src/sfdesk/tape_view.pion@stillfail")
       |> ignore
       tape_swipes(page, TapePane::Page)
-      tape_panel_box(page, TapePane::Page, 0.0, fn(pane) { tape_page_pane(pane, src) })
-      tape_cover(page, TapePane::Page, fn() { tape_panel_room(page) })
+      tape_panel_box(page, TapePane::Page, 0.0, fn(pane) { tape_page_pane(pane, src) }, bar_in=bar_in_at)
+      tape_cover(page, TapePane::Page, fn() { tape_panel_room(page, bar_in=bar_in_at(page)) })
     }, loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
     // a chat's side panel, 8 from the page's, while it is open or closes
@@ -1133,14 +1288,14 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
       .laid_nowhere(.By(fn() { tape_shown_side() is Option::None }), loc="src/sfdesk/tape_view.pion@stillfail")
       .width(.By(fn() {
         let r = tape_room_now()
-        Some(bar_gap_now() + r.panel_w + r.under)
+        Some(bar_gap_at(panel) + r.panel_w + r.under)
       }), loc="src/sfdesk/tape_view.pion@stillfail")
       |> ignore
       tape_swipes(panel, TapePane::Panel)
-      tape_panel_box(panel, TapePane::Panel, bar_gap_now(), fn(pane) { tape_side_node(pane, src) })
+      tape_panel_box(panel, TapePane::Panel, bar_gap_now(), fn(pane) { tape_side_node(pane, src) }, bar_in=bar_in_at)
       tape_cover(panel, TapePane::Panel, fn() {
-        let (_, t, _, b) = tape_panel_room(panel)
-        (bar_gap_now(), t, 0.0, b)
+        let (_, t, _, b) = tape_panel_room(panel, bar_in=bar_in_at(panel))
+        (bar_gap_at(panel), t, 0.0, b)
       })
     }, loc="src/sfdesk/tape_view.pion@stillfail")
     // the edges, the tree's, over the panels: what is done with them taken at each event's moment, how they look drawn
@@ -1150,8 +1305,12 @@ pub fn tape_view(v : view::View, src : sfbase::Source, ready~ : (sfbase::Page) -
     row.box(fn(edges) {
       edges.over(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail") |> ignore
       // (the one in the other's place at once: what a finger takes at the tape's edge, nothing that is seen open)
-      edges.show(at_once=true, fn() { wide.tape_at.get() == Side }, fn(e) {
-        tape_side_edge(e, edges, src, tips, edges_on.side)
+      // Key by `side_kept_key()` so a native-rail handoff/fallback cleanly tears down and rebuilds the
+      // edge node, discarding pointer capture, double-tap history, `held`, and over-drag pull visuals.
+      edges.pick(at_once=true, fn() { if wide.tape_at.get() == Side { side_kept_key() } else { "" } }, fn(e, k) {
+        if k != "" {
+          tape_side_edge(e, edges, src, tips, edges_on.side)
+        }
       }, loc="src/sfdesk/tape_view.pion@stillfail")
       edges.show(at_once=true, fn() { wide.tape_at.get() == Panel && tape_shown_side() is Some(_) }, fn(e) {
         tape_panel_edge(e, edges, tips, edges_on.panel)
@@ -1202,10 +1361,13 @@ pub fn tape_behind_now(p : TapePane, t : Double) -> Double {
 ///|
 /// The room round a panel in column `n` (the page's, the side panel's): from the bars, 6 in, and before it what is
 /// between it and the one before (the side panel's 8 from the page's).
-fn tape_panel_room(n : view::View) -> (Double, Double, Double, Double) {
+fn tape_panel_room(n : view::View, bar_in? : Double) -> (Double, Double, Double, Double) {
   let r = tape_room_now()
   let wh = n.window_h()
-  (0.0, r.panel_top, 0.0, sf::dmax(0.0, wh - r.panel_top - r.panel_h))
+  let bi = match bar_in { Some(v) => v, None => bar_in_now() }
+  let top = r.top + bi
+  let h = sf::dmax(0.0, sf::dmax(0.0, wh - r.top - r.foot) - 2.0 * bi)
+  (0.0, top, 0.0, sf::dmax(0.0, wh - top - h))
 }
 
 ///|
@@ -1230,7 +1392,7 @@ fn tape_quiet_cycles(n : view::View, p : TapePane) -> Unit {
 ///|
 /// The panel `p` in column `n`, its room round it (tape_panel_room) and `before` it (the side panel's 8 from the
 /// page's), what `held` puts in it; in use as the keyboard has it while it is the one in use (tape_in_use).
-fn tape_panel_box(n : view::View, p : TapePane, before : Double, held : (view::View) -> Unit) -> Unit {
+fn tape_panel_box(n : view::View, p : TapePane, before : Double, held : (view::View) -> Unit, bar_in? : (view::View) -> Double) -> Unit {
   n.box(fn(room) {
     tape_in_use(room, p)
     if p != TapePane::Page {
@@ -1239,7 +1401,8 @@ fn tape_panel_box(n : view::View, p : TapePane, before : Double, held : (view::V
     room
     .over(.Is(true), loc="src/sfdesk/tape_view.pion@stillfail")
     .padding(.By(fn() {
-      let (_, t, _, b) = tape_panel_room(n)
+      let bi = match bar_in { Some(f) => Some(f(room)), None => None }
+      let (_, t, _, b) = tape_panel_room(room, bar_in?=bi)
       (before, t, 0.0, b)
     }), loc="src/sfdesk/tape_view.pion@stillfail")
     |> ignore
@@ -1433,13 +1596,15 @@ fn tape_covered(p : TapePane) -> Bool {
 /// Where the sidebar's panel on the tape lays its sidebar out as node `side` (its column) is drawn: as dock_node
 /// lays it out (dock_side_at, the tape's look), in the column's own room. Geometry only (ground is separate so drag
 /// dimming does not re-evaluate layout bindings).
-fn tape_side_geom(side : view::View) -> SideAt {
+fn tape_side_geom(side : view::View, bar_in? : Double, bar_gap? : Double) -> SideAt {
   let r = tape_room_now()
+  let bi = match bar_in { Some(v) => v, None => bar_in_now() }
+  let bg = match bar_gap { Some(v) => v, None => bar_gap_now() }
   let col = tape_col_in(side)
-  let s = sf::dmax(0.0, col - rail_left() - bar_in_now() - bar_gap_now() - rail_more())
+  let s = sf::dmax(0.0, col - rail_left() - bi - bg - rail_more())
   let top = if side_full_height(false) { 0.0 } else { r.top }
   // (its top row the tape's, its band the bar's, as tape_under says them: side_brand_h)
-  SideAt::{ ..dock_side_at(false, false, s, col, top, r.foot, 0.0, side.window_h(), Option::None), ground: apart_ground(), brand: side_brand_h(false, r.top), band: 1.0, list_brand: side_brand_h(false, r.top), list_band: 1.0, tape: true }
+  SideAt::{ ..dock_side_at(false, false, s, col, top, r.foot, 0.0, side.window_h(), Option::None, bar_in=bi, bar_gap=bg), ground: apart_ground(), brand: side_brand_h(false, r.top), band: 1.0, list_brand: side_brand_h(false, r.top), list_band: 1.0, tape: true }
 }
 
 ///|
@@ -1753,6 +1918,7 @@ fn tape_side_edge(n : view::View, holder : view::View, src : sfbase::Source, tip
       tape_take_ask(at) |> ignore
     }, tips=tips, side=.Right, pull=pull, loc="src/sfdesk/tape_view.pion@stillfail")
   })
+  n.owns(fn() { wide.edge_held.set(false) }) |> ignore
 }
 
 ///|

@@ -370,10 +370,10 @@ fn dock_size(bar : Bool, f : FoldLook, col : Double, top : Double, foot : Double
 /// Where the sidebar stands in the block, in what holds the block, as dock lays it out with the same (`fold`, else the
 /// tape's look): SideAt (whether what is in it is drawn: open, shown a while, or on its way to the bar, and some width
 /// to it). Beside the rail as wide as the rail is drawn (rail_box_w), or none beside the system's tabs (native_on).
-fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double, foot : Double, x : Double, height : Double, fold : Option[(FoldLook, Bool)]) -> SideAt {
+fn dock_side_at(bar : Bool, peek : Bool, s : Double, col : Double, top : Double, foot : Double, x : Double, height : Double, fold : Option[(FoldLook, Bool)], bar_in? : Double, bar_gap? : Double) -> SideAt {
   let f = match fold {
     Some((f, _)) => f
-    Option::None => fold_look_tape(s, col, top, foot)
+    Option::None => fold_look_tape(s, col, top, foot, bar_in?=bar_in, bar_gap?=bar_gap)
   }
   let moving = fold is Some((_, true))
   let (dock_w, dock_h) = dock_size(bar, f, col, top, foot, height)

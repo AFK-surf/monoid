@@ -363,10 +363,12 @@ fn fold_look_of(r : PaneRoom, shift : Double) -> FoldLook {
 /// What the block is shown as on the tape (a panel of its own, apart from the page: 6 from the window's edges, 8 from
 /// the page's panel, its line and the closed bar's shadow), the sidebar `s` wide in its column `col`, the bars `top` and
 /// `foot` clear: where it closes from as the tape is left for a place with no sidebar of its own (pane_view).
-fn fold_look_tape(s : Double, col : Double, top : Double, foot : Double, x? : Double) -> FoldLook {
+fn fold_look_tape(s : Double, col : Double, top : Double, foot : Double, x? : Double, bar_in? : Double, bar_gap? : Double) -> FoldLook {
   let x = match x { Some(v) => v, None => 0.0 }
+  let bi = match bar_in { Some(v) => v, None => bar_in_now() }
+  let bg = match bar_gap { Some(v) => v, None => bar_gap_now() }
 
-  FoldLook::{ ..fold_look_of(PaneRoom::{ gated: false, bare: false, crowded: false, on_fold: Option::None, bar: false, peek: false, s: s, top: top, foot: foot }, 0.0), x: x, col: col, ml: bar_in_now(), mt: bar_in_now(), mr: bar_gap_now(), mb: bar_in_now(), line: 1.0, blur: closed_shadow.0, fall: closed_shadow.1, shade: closed_shadow.2, glass: 0.0, ground: apart_ground() }
+  FoldLook::{ ..fold_look_of(PaneRoom::{ gated: false, bare: false, crowded: false, on_fold: Option::None, bar: false, peek: false, s: s, top: top, foot: foot }, 0.0), x: x, col: col, ml: bi, mt: bi, mr: bg, mb: bi, line: 1.0, blur: closed_shadow.0, fall: closed_shadow.1, shade: closed_shadow.2, glass: 0.0, ground: apart_ground() }
 }
 
 ///|

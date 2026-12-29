@@ -2746,3 +2746,706 @@ test "the settings' list beside a page: the places the rail has are left to it o
   let left = collections::arr_filter([("stations", "Station"), ("connects", "连接"), ("profiles", "Profile"), ("usage", "用量")], fn(p) { !railed.contains(p.0) })
   if !(railed.contains("stations") && rows(desk) == collections::arr_map(left, fn(p) { p.1 })) { panic("desktop: " + rows(desk).join(",") + " beside " + railed.join(",")) }
 }
+
+///|
+test "toggling nav_able on window change re-picks shell and same-size disable never sends non-empty bar on Frame 1 (60/120 fps)" {
+  for mode in [("1", 1000.0 / 60.0), ("0", 1000.0 / 60.0), ("0", 1000.0 / 120.0)] {
+    let (reduce, period) = mode
+    new_run()
+    let src = sffixture::fixture("place-profiles-sum-a")
+    open_fixture_over("place-profiles-sum-a", src)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=440.0, h=956.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", reduce)], loc="src/sfapp/duo_wbtest_test.pion:2757@stillfail")
+    t.set_frame_period(period)
+    t.run_for(ui::move_most_ms)
+    if sf::native_on() {
+      panic("expected native tabs off on narrow phone with nav_able=false")
+    }
+    if !(t.query(.Tab, label="Profile") is Some(_)) {
+      panic("expected custom bottom bar Profile tab on narrow_shell")
+    }
+    // Flip nav_able to true on window change (e.g. Duo fold/unfold):
+    // desk_shells_tree must re-pick .Taped, unmount narrow_shell, and mount at the native-bar width.
+    t.set_nav_able(true)
+    t.resize(441.0, 956.0)
+    t.run_for(ui::move_most_ms)
+    if !sf::native_on() || t.nav_said().contains("\"groups\":[]") {
+      panic("expected native tabs on after nav_able=true: " + t.nav_said())
+    }
+    if t.query(.Tab, label="Profile") is Some(_) {
+      panic("custom bottom bar remained mounted alongside native tabs after nav_able=true")
+    }
+    // Same-size nav_able=false flip with same-frame navigation: Frame 1 must immediately send an empty bar,
+    // never a non-empty native bar to a disabled host.
+    let host = hostapi::host()
+    let prev_bar = host.nv_bar
+    let sent_when_disabled : Array[String] = []
+    let able = signals::ref_new(false)
+    host.nv_able = fn() { able.v }
+    host.nv_bar = fn(spec) {
+      if !able.v && !spec.contains("\"groups\":[]") {
+        sent_when_disabled.push(spec)
+      }
+      prev_bar(spec)
+    }
+    sfbase::go_place("connects")
+    hostapi::request_frame()
+    t.draw()
+    if !sent_when_disabled.is_empty() {
+      panic("Frame 1 sent non-empty native bar while nav_bar_able()=false: " + sent_when_disabled[0])
+    }
+    if !t.nav_said().contains("\"groups\":[]") {
+      panic("expected Frame 1 to clear native tabs when nav_bar_able()=false: " + t.nav_said())
+    }
+    t.run_for(ui::move_most_ms)
+    if sf::native_on() {
+      panic("expected native_on=false after settling disabled flip")
+    }
+    if !(t.query(.Tab, label="Profile") is Some(_)) {
+      panic("expected custom bottom bar restored after nav_able=false")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "retained Taped (669x951) and host-refusal (440x956, 956x440) nav_able flips settle cleanly under default motion" {
+  let cases = [
+    (669.0, 951.0, true, 1000.0 / 60.0),
+    (669.0, 951.0, true, 1000.0 / 120.0),
+    (440.0, 956.0, false, 1000.0 / 60.0),
+    (440.0, 956.0, false, 1000.0 / 120.0),
+    (956.0, 440.0, false, 1000.0 / 60.0),
+  ]
+  for tc in cases {
+    let (w, h, accept, period) = tc
+    new_run()
+    let src = sffixture::fixture("place-profiles-sum-a")
+    open_fixture_over("place-profiles-sum-a", src)
+    let able = signals::ref_new(false)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2825@stillfail")
+    t.set_frame_period(period)
+    let host = hostapi::host()
+    let prev_bar = host.nv_bar
+    host.nv_able = fn() { able.v }
+    host.nv_bar = fn(spec) {
+      let _ = prev_bar(spec)
+      if accept { 1 } else { 0 }
+    }
+    t.run_for(ui::move_most_ms)
+    able.v = true
+    t.resize(w + 1.0, h)
+    t.run_for(ui::move_most_ms)
+    if sf::native_on() != accept {
+      panic("expected native_on=" + accept.to_string() + " after nav_able=true flip")
+    }
+    able.v = false
+    t.resize(w, h)
+    t.run_for(ui::move_most_ms)
+    if sf::native_on() {
+      panic("expected native_on=false after flipping nv_able back to false")
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "regular phone in landscape with nav_able=false does not hand native tab bar to host" {
+  new_run()
+  let src = sffixture::fixture("chat")
+  open_fixture_over("chat", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=956.0, h=440.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "1")], loc="src/sfapp/duo_wbtest_test.pion:2856@stillfail")
+  t.run_for(ui::move_most_ms)
+  let said = t.nav_said()
+  if sf::native_on() || (said != "" && !said.contains("\"groups\":[]")) {
+    panic("regular phone in landscape with nav_able=false must not hand native tab bar: " + said)
+  }
+  t.dispose()
+}
+
+///|
+test "flipping nav_able mid-drag or mid-double-tap on sidebar edge does not overwrite opposite rail saved width" {
+  // 1) Mid-drag Dragging/Dropped must not overwrite the opposite rail's saved width.
+  new_run()
+  let src = sffixture::fixture("chat")
+  open_fixture_over("chat", src)
+  let saved = collections::ordered_map_from_array([("\nside", codec::Json::String("214")), ("\ntabs", codec::Json::String("298"))])
+  (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(saved))])), sfbase::answer_unread)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2873@stillfail")
+  t.set_frame_period(1000.0 / 60.0)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::wide.side_w.get() != 214.0 {
+    panic("expected initial non-native sidebar width 214, got " + sfdesk::wide.side_w.get().to_string())
+  }
+  let (ex, _, ew, _) = t.get(.Separator, label="调整侧边栏宽度").rect
+  let x = ex + ew / 2.0
+  t.press_at(x, 300.0)
+  t.run_for(ui::long_press_ms)
+  t.move_to(x + 16.0, 300.0)
+  t.draw()
+  if sfdesk::wide.side_w.get() != 230.0 {
+    panic("expected dragged width 230 before nav_able flip, got " + sfdesk::wide.side_w.get().to_string())
+  }
+  // Flip nav_able while the pointer is still held down on the sidebar edge.
+  t.set_nav_able(true)
+  t.resize(670.0, 951.0)
+  t.run_for(ui::move_most_ms)
+  t.move_to(x + 24.0, 300.0)
+  t.release(x + 24.0, 300.0)
+  t.run_for(ui::move_most_ms)
+  if sfdesk::wide.side_w.get() != 298.0 {
+    panic("mid-drag nav_able flip clobbered native rail width: expected 298, got " + sfdesk::wide.side_w.get().to_string())
+  }
+  let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+  let tabs_w = settings::text(settings::field(prefs, "sidebars"), "\ntabs")
+  if tabs_w != "298" {
+    panic("mid-drag nav_able flip overwrote saved \\ntabs pref: got " + tabs_w)
+  }
+  t.dispose()
+
+  // 2) Positive control: normal double-tap on the actual seam (ex + 2) without a nav_able flip resets width to 240.
+  for start_able in [false, true] {
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    let saved = collections::ordered_map_from_array([("\nside", codec::Json::String("214")), ("\ntabs", codec::Json::String("273"))])
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(saved))])), sfbase::answer_unread)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=start_able, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2911@stillfail")
+    t.run_for(ui::move_most_ms)
+    let (ex, _, _, _) = t.get(.Separator, label="调整侧边栏宽度").rect
+    let x = ex + 2.0
+    t.press_at(x, 300.0)
+    t.release(x, 300.0)
+    t.draw()
+    if !(t.query(.Separator, label="调整侧边栏宽度") is Some(_)) {
+      panic("divider unmounted after first seam tap in positive control")
+    }
+    t.press_at(x, 300.0)
+    t.release(x, 300.0)
+    t.run_for(ui::move_most_ms)
+    let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+    let key = if start_able { "\ntabs" } else { "\nside" }
+    let cur = settings::text(settings::field(prefs, "sidebars"), key)
+    if cur != "240" {
+      panic("normal seam double-tap did not reset " + key + " to 240: got " + cur)
+    }
+    t.dispose()
+  }
+
+  // 3) Mid-double-tap (.Twice) on the actual seam across a nav_able flip must not reset either rail to 240.
+  for tc in [(false, 1000.0 / 60.0), (true, 1000.0 / 60.0), (false, 1000.0 / 120.0), (true, 1000.0 / 120.0)] {
+    let (start_able, period) = tc
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    let saved = collections::ordered_map_from_array([("\nside", codec::Json::String("214")), ("\ntabs", codec::Json::String("273"))])
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(saved))])), sfbase::answer_unread)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=start_able, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2942@stillfail")
+    t.set_frame_period(period)
+    t.run_for(ui::move_most_ms)
+    let (ex, _, _, _) = t.get(.Separator, label="调整侧边栏宽度").rect
+    let x = ex + 2.0
+    t.press_at(x, 300.0)
+    t.release(x, 300.0)
+    t.draw()
+    if !(t.query(.Separator, label="调整侧边栏宽度") is Some(_)) {
+      panic("divider unmounted after first seam tap")
+    }
+    t.press_at(x, 300.0)
+    t.set_nav_able(!start_able)
+    t.resize(670.0, 951.0)
+    t.draw()
+    t.draw()
+    if !(t.query(.Separator, label="调整侧边栏宽度") is Some(_)) {
+      panic("divider unmounted across nav_able flip")
+    }
+    t.release(x, 300.0)
+    t.run_for(ui::move_most_ms)
+    let prefs = src.topic("prefs", collections::ordered_map_new()).get().value
+    let side_w = settings::text(settings::field(prefs, "sidebars"), "\nside")
+    let tabs_w = settings::text(settings::field(prefs, "sidebars"), "\ntabs")
+    if side_w != "214" || tabs_w != "273" {
+      panic("mid-double-tap nav_able flip clobbered saved widths: side=" + side_w + " tabs=" + tabs_w)
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "same-size nav_able false -> true recovery from Reading and SignedOut enters Taped and sends native bar on Frame 1" {
+  for mode in ["reading", "signed_out"] {
+    for period in [1000.0 / 60.0, 1000.0 / 120.0] {
+      new_run()
+      let base = sffixture::fixture("home")
+      let held = signals::signal(true, same=fn(a, b) { a == b })
+      let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+        if held.get() && mode == "reading" && name == "workspaces" {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        } else if held.get() && mode == "signed_out" && name == "accounts" {
+          sfbase::Topic::{ value: Some(codec::Json::Array([])), error: Option::None, version: 1 }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      } }
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=440.0, h=956.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:2985@stillfail")
+      t.set_frame_period(period)
+      t.run_for(ui::move_most_ms)
+      if sf::native_able() || sf::native_on() {
+        panic("expected native_able/on false while " + mode)
+      }
+      // Flip capability to true without changing window size or system bars, then finish reading / sign-in.
+      t.set_nav_able(true)
+      held.set(false)
+      settings::fixture_changed()
+      hostapi::request_frame()
+      t.draw()
+      if !sf::native_able() || !sf::native_on() {
+        panic("expected Frame 1 native_able/on true after " + mode + " recovery")
+      }
+      if t.nav_said().contains("\"groups\":[]") || !t.nav_said().contains("place/chats") {
+        panic("expected non-empty native bar on Frame 1 after " + mode + " recovery: " + t.nav_said())
+      }
+      if !(shell_is(src, 440.0) is Taped) {
+        panic("expected Taped shell on Frame 1 after " + mode + " recovery")
+      }
+      t.run_for(ui::move_most_ms)
+      t.dispose()
+    }
+  }
+}
+
+///|
+test "floating-bar repaint observing nav_able=false clears displayed native bar on Frame 1 and converges" {
+  for period in [1000.0 / 60.0, 1000.0 / 120.0] {
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3026@stillfail")
+    t.set_frame_period(period)
+    t.run_for(ui::move_most_ms)
+    // Flip nav_able to false without resizing or changing system bars; floating-bar repaint must clear and converge.
+    t.set_nav_able(false)
+    hostapi::request_frame()
+    t.check_looks(false)
+    t.draw()
+    if !t.nav_said().contains("\"groups\":[]") {
+      panic("expected floating-bar repaint to clear native bar on Frame 1, got: " + t.nav_said())
+    }
+    if sf::native_able() || sf::native_on() {
+      panic("expected native_able/on false after floating-bar disable convergence")
+    }
+    t.run_for(ui::move_most_ms)
+    t.dispose()
+  }
+}
+
+///|
+test "stationary nav_able flip and host refusal keep foreground taps and horizontal drags responsive" {
+  // 1) Host advertises nav_able=true then refuses nv_bar: foreground sidebar tap and Page horizontal drag must not be swallowed.
+  for period in [1000.0 / 60.0, 1000.0 / 120.0] {
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    let able = signals::ref_new(false)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3055@stillfail")
+    t.set_frame_period(period)
+    let host = hostapi::host()
+    let prev_bar = host.nv_bar
+    host.nv_able = fn() { able.v }
+    host.nv_bar = fn(spec) {
+      let _ = prev_bar(spec)
+      0
+    }
+    t.run_for(ui::move_most_ms)
+    able.v = true
+    t.resize(670.0, 951.0)
+    t.run_for(50.0)
+    // Tap second visible chat row on Side: must switch chat immediately.
+    let before_top = sfbase::app.nav.top()
+    t.tap_text("首页的列表改成按天分组")
+    t.run_for(50.0)
+    if sfbase::app.nav.top() == before_top {
+      panic("host-refusal flip swallowed foreground sidebar tap")
+    }
+    // Move to Page, trigger another refused flip, and verify horizontal drag on Page enters Side at 50 ms.
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(ui::move_most_ms)
+    able.v = false
+    t.resize(669.0, 951.0)
+    t.run_for(50.0)
+    able.v = true
+    t.resize(670.0, 951.0)
+    t.run_for(50.0)
+    t.press_at(350.0, 400.0)
+    t.move_to(450.0, 400.0)
+    t.draw()
+    t.move_to(550.0, 400.0)
+    t.draw()
+    t.release(550.0, 400.0)
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Side {
+      panic("host-refusal flip swallowed foreground horizontal drag on Page")
+    }
+    t.dispose()
+  }
+
+  // 2) Unrefused stationary nav_able flip (214/298): horizontal drag on Page 50 ms after flip must enter Side.
+  for tc in [(false, 1000.0 / 60.0), (true, 1000.0 / 60.0), (false, 1000.0 / 120.0), (true, 1000.0 / 120.0)] {
+    let (start_able, period) = tc
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    let saved = collections::ordered_map_from_array([("\nside", codec::Json::String("214")), ("\ntabs", codec::Json::String("298"))])
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(saved))])), sfbase::answer_unread)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, platform=1, nav_able=start_able, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3108@stillfail")
+    t.set_frame_period(period)
+    t.run_for(ui::move_most_ms)
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(ui::move_most_ms)
+    t.set_nav_able(!start_able)
+    t.resize(670.0, 951.0)
+    t.run_for(50.0)
+    t.press_at(350.0, 400.0)
+    t.move_to(450.0, 400.0)
+    t.draw()
+    t.move_to(550.0, 400.0)
+    t.draw()
+    t.release(550.0, 400.0)
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Side {
+      panic("stationary nav_able flip (start_able=" + start_able.to_string() + ") swallowed foreground horizontal drag on Page at 50 ms")
+    }
+    t.dispose()
+  }
+}
+
+test "hot-enabling nav_able with system_bars aligns 文件夹 header with native cold-start at 2x and 3x" {
+  let folder_y = fn(t : ui::Tester) -> Double {
+    for s in t.semantics() {
+      if !s.hidden && s.label.contains("文件夹") && s.rect.3 > 0.0 {
+        return s.rect.1
+      }
+    }
+    panic("missing visible 文件夹 heading in semantics: " + t.semantics_dump())
+  }
+  for scale in [2.0, 3.0] {
+    // 1) Native cold-start reference at 669x951 with system_bars(top=20, bottom=84).
+    new_run()
+    let src_ref = sffixture::fixture("chat")
+    open_fixture_over("chat", src_ref)
+    let t_ref = ui::Tester::new(fn(c) { view(c, src_ref) }, tree=app_tree(src_ref), w=669.0, h=951.0, scale=scale, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3140@stillfail")
+    ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+    t_ref.run_for(ui::move_most_ms)
+    let ref_y = folder_y(t_ref)
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    t_ref.dispose()
+
+    // 2) Hot-flip from nav_able=false: settle on Page, expand to Side, enable nav_able + system_bars at 167 ms.
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, scale=scale, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3151@stillfail")
+    t.run_for(ui::move_most_ms)
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(ui::move_most_ms)
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+    t.run_for(167.0)
+    t.set_nav_able(true)
+    ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    let hot_y = folder_y(t)
+    if (hot_y - ref_y).abs() > 1.0 {
+      panic("hot-flip 文件夹 header y=" + hot_y.to_string() + " drifted from native cold-start y=" + ref_y.to_string() + " at scale=" + scale.to_string())
+    }
+    match codec::parse_json(t.nav_said()) {
+      Ok(codec::Json::Object(obj)) => {
+        match obj.get("floating") {
+          Some(codec::Json::Array(arr)) => {
+            if arr.is_empty() {
+              panic("expected non-empty floating array in nav_said: " + t.nav_said())
+            }
+            for item in arr {
+              if item is codec::Json::Object(fo) {
+                let fy = match fo.get("y") {
+                  Some(codec::Json::Number(v, _)) => v
+                  _ => 0.0
+                }
+                let fh = match fo.get("h") {
+                  Some(codec::Json::Number(v, _)) => v
+                  _ => 0.0
+                }
+                if fh > 0.0 && fy + fh > hot_y + 0.5 {
+                  panic("native floating button (" + fy.to_string() + ".." + (fy + fh).to_string() + ") overlaps 文件夹 header at y=" + hot_y.to_string() + " (scale=" + scale.to_string() + ")")
+                }
+              }
+            }
+          }
+          _ => panic("missing floating array in nav_said: " + t.nav_said())
+        }
+      }
+      _ => panic("invalid nav_said json: " + t.nav_said())
+    }
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    t.dispose()
+  }
+}
+
+test "mid-expansion and collapse same-size nav_able flips at 669x951 settle without height jumps or rebounds (60/120 fps)" {
+  for tc in [(true, 1000.0 / 60.0, true), (false, 1000.0 / 60.0, true), (true, 1000.0 / 120.0, true), (false, 1000.0 / 120.0, true), (false, 1000.0 / 60.0, false), (true, 1000.0 / 60.0, false)] {
+    let (start_able, period, expanding) = tc
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, scale=3.0, platform=1, nav_able=start_able, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3188@stillfail")
+    t.set_frame_period(period)
+    if start_able {
+      ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+    } else {
+      ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    }
+    t.run_for(ui::move_most_ms)
+    if expanding {
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+      t.run_for(ui::move_most_ms)
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+    } else {
+      sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    }
+    t.run_for(100.0)
+    t.set_nav_able(!start_able)
+    if !start_able {
+      ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+    } else {
+      ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    }
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    let expected = if expanding { sfdesk::TapePane::Side } else { sfdesk::TapePane::Page }
+    if sfdesk::wide.tape_at.get() != expected {
+      panic("mid-flight nav_able flip did not settle on expected pane")
+    }
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    t.dispose()
+  }
+}
+
+test "mid-flight nav_able flips preserve original foreground unlock deadline for taps and drags (60/120 fps)" {
+  for tc in [(240, 240, 1000.0 / 60.0), (214, 298, 1000.0 / 60.0), (214, 298, 1000.0 / 120.0)] {
+    let (w_side, w_tabs, period) = tc
+    // 1) Page -> Side with nav_able=false at 167 ms: tap second chat row at 400 ms must switch chat (not swallowed).
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    let saved = collections::ordered_map_from_array([("\nside", codec::Json::String(w_side.to_string())), ("\ntabs", codec::Json::String(w_tabs.to_string()))])
+    (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("sidebars", codec::Json::Object(saved))])), sfbase::answer_unread)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, scale=2.0, platform=1, nav_able=true, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3235@stillfail")
+    t.set_frame_period(period)
+    ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+    t.run_for(ui::move_most_ms)
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(ui::move_most_ms)
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+    t.run_for(167.0)
+    t.set_nav_able(false)
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    t.run_for(233.0)
+    let before_top = sfbase::app.nav.top()
+    t.tap_text("首页的列表改成按天分组")
+    t.run_for(50.0)
+    if sfbase::app.nav.top() == before_top {
+      panic("mid-flight Page->Side nav_able flip delayed foreground unlock and swallowed tap at 400 ms (widths=" + w_side.to_string() + "/" + w_tabs.to_string() + ")")
+    }
+    // 2) Side -> Page with nav_able=true at 167 ms: horizontal drag on Page at 400 ms must enter Side.
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(167.0)
+    t.set_nav_able(true)
+    ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+    t.run_for(233.0)
+    t.press_at(350.0, 400.0)
+    t.move_to(450.0, 400.0)
+    t.draw()
+    t.move_to(550.0, 400.0)
+    t.draw()
+    t.release(550.0, 400.0)
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Side {
+      panic("mid-flight Side->Page nav_able flip delayed foreground unlock and swallowed drag at 400 ms (widths=" + w_side.to_string() + "/" + w_tabs.to_string() + ")")
+    }
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    t.dispose()
+  }
+}
+
+test "stationary round-trip nav_able flip preserves short-list scroll offset in Comma and Default look with search open" {
+  let folder_y = fn(t : ui::Tester) -> Double {
+    for s in t.semantics() {
+      if !s.hidden && s.label.contains("文件夹") && s.rect.3 > 0.0 {
+        return s.rect.1
+      }
+    }
+    panic("missing visible 文件夹 heading")
+  }
+  // 1) Comma look (669x951, 2x): wheel 8 pt, custom -> native -> custom must preserve 文件夹 Y.
+  new_run()
+  let src_c_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
+  let src_c = fn() {
+    match src_c_ref.v {
+      Some(s) => s
+      None => {
+        let s = sffixture::fixture("chat")
+        open_fixture_over("chat", s)
+        src_c_ref.v = Some(s)
+        s
+      }
+    }
+  }
+  let tc = ui::Tester::new(fn(c) { view(c, src_c()) }, tree=fn(root) { app_tree(src_c())(root) }, w=669.0, h=951.0, scale=2.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("STILLFAIL_LOOK", "comma"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3285@stillfail")
+  tc.run_for(ui::move_most_ms)
+  tc.wheel(140.0, 400.0, 8.0)
+  tc.run_for(ui::move_most_ms)
+  let comma_before = folder_y(tc)
+  tc.set_nav_able(true)
+  tc.resize(670.0, 951.0)
+  tc.run_for(ui::move_most_ms)
+  tc.set_nav_able(false)
+  tc.resize(669.0, 951.0)
+  tc.run_for(ui::move_most_ms)
+  let comma_after = folder_y(tc)
+  if (comma_after - comma_before).abs() > 0.5 {
+    panic("Comma round-trip nav_able flip shifted 文件夹 y from " + comma_before.to_string() + " to " + comma_after.to_string())
+  }
+  tc.dispose()
+
+  // 2) Default look with search manually pulled open: wheel 8 pt, custom -> native -> custom must preserve 文件夹 Y.
+  new_run()
+  let src_d = sffixture::fixture("chat")
+  open_fixture_over("chat", src_d)
+  let td = ui::Tester::new(fn(c) { view(c, src_d) }, tree=app_tree(src_d), w=669.0, h=951.0, scale=2.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3305@stillfail")
+  td.run_for(ui::move_most_ms)
+  // Pull search open via negative wheel at top, then wheel down 8 pt.
+  td.wheel(140.0, 400.0, -80.0)
+  td.run_for(ui::move_most_ms)
+  td.wheel(140.0, 400.0, 8.0)
+  td.run_for(ui::move_most_ms)
+  let def_before = folder_y(td)
+  td.set_nav_able(true)
+  ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+  td.run_for(ui::move_most_ms)
+  td.set_nav_able(false)
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  td.run_for(ui::move_most_ms)
+  let def_after = folder_y(td)
+  if (def_after - def_before).abs() > 0.5 {
+    panic("Default look (search open) round-trip nav_able flip shifted 文件夹 y from " + def_before.to_string() + " to " + def_after.to_string())
+  }
+  td.dispose()
+
+  // 3) Default look starting normally tucked (tuck=38): wheel +8 pt -> custom -> native -> custom must preserve 文件夹 Y,
+  //    and additional scrolling done in native mode must also be preserved on return to custom.
+  new_run()
+  let src_t = sffixture::fixture("chat")
+  open_fixture_over("chat", src_t)
+  let tt = ui::Tester::new(fn(c) { view(c, src_t) }, tree=app_tree(src_t), w=669.0, h=951.0, scale=2.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3345@stillfail")
+  tt.run_for(ui::move_most_ms)
+  tt.wheel(140.0, 400.0, 8.0)
+  tt.run_for(ui::move_most_ms)
+  let tucked_before = folder_y(tt)
+  tt.set_nav_able(true)
+  ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+  tt.run_for(ui::move_most_ms)
+  let tucked_mid = folder_y(tt)
+  tt.set_nav_able(false)
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  tt.run_for(ui::move_most_ms)
+  let tucked_after = folder_y(tt)
+  if (tucked_after - tucked_before).abs() > 0.5 {
+    panic("Default look (tucked +8pt) round-trip nav_able flip shifted 文件夹 y from " + tucked_before.to_string() + " (mid=" + tucked_mid.to_string() + ") to " + tucked_after.to_string())
+  }
+  tt.dispose()
+
+  // 4) Default look manually pulled open, then scrolled >= 38 pt (50 pt, re-tucking to 38):
+  //    custom -> native -> custom must preserve 文件夹 Y without dropping 38 pt.
+  new_run()
+  let src_r = sffixture::fixture("chat")
+  open_fixture_over("chat", src_r)
+  let tr = ui::Tester::new(fn(c) { view(c, src_r) }, tree=app_tree(src_r), w=669.0, h=951.0, scale=2.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3368@stillfail")
+  tr.run_for(ui::move_most_ms)
+  tr.wheel(140.0, 400.0, -80.0)
+  tr.run_for(ui::move_most_ms)
+  tr.wheel(140.0, 400.0, 50.0)
+  tr.run_for(ui::move_most_ms)
+  let retucked_before = folder_y(tr)
+  tr.set_nav_able(true)
+  ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+  tr.run_for(ui::move_most_ms)
+  tr.set_nav_able(false)
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  tr.run_for(ui::move_most_ms)
+  let retucked_after = folder_y(tr)
+  if (retucked_after - retucked_before).abs() > 0.5 {
+    panic("Default look (pulled-open then +50pt re-tucked) round-trip nav_able flip shifted 文件夹 y from " + retucked_before.to_string() + " to " + retucked_after.to_string())
+  }
+  tr.dispose()
+}
+
+///|
+test "Duo: same-size 60Hz mid-flight nav_able enable has no single-frame jump and preserves deadline" {
+  for flip_ms in [166.67, 183.33, 200.0] {
+    new_run()
+    let src = sffixture::fixture("chat")
+    open_fixture_over("chat", src)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, scale=2.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3395@stillfail")
+    t.set_frame_period(1000.0 / 60.0)
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    t.run_for(ui::move_most_ms)
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+    t.run_for(ui::move_most_ms)
+    sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+    t.run_for(flip_ms)
+    t.set_nav_able(true)
+    ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+    t.run_for(400.0 - flip_ms)
+    let before_top = sfbase::app.nav.top()
+    t.tap_text("首页的列表改成按天分组")
+    t.run_for(50.0)
+    if sfbase::app.nav.top() == before_top {
+      panic("mid-flight Page->Side nav_able enable at " + flip_ms.to_string() + "ms delayed foreground unlock at 400ms")
+    }
+    ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+    t.dispose()
+  }
+
+  // Rapid back-to-back mid-flight toggles must not accumulate deadline rounding drift.
+  new_run()
+  let src = sffixture::fixture("chat")
+  open_fixture_over("chat", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=669.0, h=951.0, scale=2.0, platform=1, nav_able=false, corners_held=false, env=[("STILLFAIL_LOCALE", "zh"), ("INVAR_REDUCE_MOTION", "0")], loc="src/sfapp/duo_wbtest_test.pion:3421@stillfail")
+  t.set_frame_period(1000.0 / 60.0)
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  t.run_for(ui::move_most_ms)
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  t.run_for(ui::move_most_ms)
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+  t.run_for(83.33)
+  t.set_nav_able(true)
+  ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+  t.run_for(50.0)
+  t.set_nav_able(false)
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  t.run_for(50.0)
+  t.set_nav_able(true)
+  ui::set_system_bars(20.0, 84.0, 0.0, 0.0)
+  t.run_for(50.0)
+  t.set_nav_able(false)
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  t.run_for(400.0 - 233.33)
+  let before_top = sfbase::app.nav.top()
+  t.tap_text("首页的列表改成按天分组")
+  t.run_for(50.0)
+  if sfbase::app.nav.top() == before_top {
+    panic("rapid back-to-back mid-flight nav_able toggles drifted foreground unlock past 400ms")
+  }
+  ui::set_system_bars(0.0, 0.0, 0.0, 0.0)
+  t.dispose()
+}

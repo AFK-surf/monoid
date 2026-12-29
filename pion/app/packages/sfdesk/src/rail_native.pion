@@ -108,6 +108,13 @@ fn native_workspace_placed(c : ui::Ctx) -> Unit {
   floating_ctx.v = Some(c)
   floating_scheduled.v = false
   guard floating_bar.v is Some(bar) else { return }
+  if !hostapi::nav_bar_able() && sf::native_on() {
+    floating_bar.v = Option::None
+    native_floating_sent.v = Option::None
+    hostapi::nav_bar_none()
+    native_frame_sync()
+    return
+  }
   // While a full-window overlay (`bare`) is active, the host hides floating buttons in place. Preserve
   // `native_floating` so closing `bare` immediately re-sends the cached items on `nav_frame` instead of
   // emptying them for one frame and tearing down/recreating native glass buttons.
@@ -155,7 +162,9 @@ fn native_workspace_placed(c : ui::Ctx) -> Unit {
     _ => ()
   }
   native_floating_sent.v = Some(floating)
-  hostapi::nav_bar(hostapi::NavBar::{ ..bar, floating }) |> ignore
+  if hostapi::nav_bar_able() {
+    hostapi::nav_bar(hostapi::NavBar::{ ..bar, floating }) |> ignore
+  }
 }
 
 ///|
@@ -488,9 +497,31 @@ fn nav_logged() -> Bool {
 // moved to 00_init_order.pion: nav_log_on
 
 ///|
+/// Syncs the window's `native_able` signal and expected `native_bars.on` state when the window changes,
+/// so `desk_shells_tree` re-picks on rotation/fold/resize and `Taped` mounts directly at the native-bar
+/// sidebar width without a mid-transition wrap jump (while still preserving host-refusal fallback via `nav_untaken`).
+pub fn native_frame_sync() -> Unit {
+  let able = sf::native_able_sync()
+  if !able {
+    nav_untaken.v = false
+    if signals::untracked(fn() { sf::native_bars.on.get() }) {
+      sf::native_bars.on.set(false)
+      sf::native_bars.side.set(0.0)
+    }
+  } else if !signals::untracked(fn() { sf::native_bars.on.get() }) && !nav_untaken.v {
+    sf::native_bars.on.set(true)
+    native_side_now()
+  }
+}
+
+///|
 /// A frame of the app, `body`: the system's bars as it wants them handed to the host once it is drawn (only as they
 /// change: @hostapi.nav_bar), the page's actions in them, none where it wants none (a phone's frame).
 pub fn nav_frame(body : () -> Unit) -> Unit {
+  // Sync capability bidirectionally before `nav_held` and `body()` on real business rebuilds
+  // (e.g. `.Reading` / `.SignedOut` -> signed-in, `go_place`, `true -> false -> true`) so
+  // `desk_shells_tree`, `native_frame`, and `nav_hold` observe live `hostapi::nav_bar_able()` on Frame 1.
+  native_frame_sync()
   // (held by the tape while it shows: its frame is the window's tree's, what is under its panels built as what it reads
   // changes, not each frame: tape_view.mbt)
   nav_want.v = (nav_held.v)()
@@ -499,7 +530,7 @@ pub fn nav_frame(body : () -> Unit) -> Unit {
   // without them (the cards on the tape with no room for its column, the page past the window's edge) and the next
   // with them; what came of it said as the frame ends, as it hands them. Not counted on after a frame that left it
   // without them: one it refused, or one that handed none)
-  if !signals::untracked(fn() { sf::native_bars.on.get() }) && sf::native_able() && !nav_untaken.v {
+  if !signals::untracked(fn() { sf::native_bars.on.get() }) && sf::native_able() && hostapi::nav_bar_able() && !nav_untaken.v {
     sf::native_bars.on.set(true)
   }
   floating_bar.v = Option::None
@@ -569,18 +600,31 @@ pub fn nav_frame(body : () -> Unit) -> Unit {
       } else {
         rail_nav(src, w, all, card)
       }
-      let on = hostapi::nav_bar(bar)
+      let live_able = hostapi::nav_bar_able()
+      let on = if live_able {
+        hostapi::nav_bar(bar)
+      } else {
+        hostapi::nav_bar_none()
+        false
+      }
       sf::native_bars.on.set(on)
-      nav_untaken.v = sf::native_able() && !on
+      nav_untaken.v = live_able && sf::native_able() && !on
       floating_bar.v = Some(bar)
       native_floating_sent.v = Some(bar.floating)
       native_side_now()
+      if !live_able && signals::untracked(fn() { sf::native_able() }) {
+        ui::after_frame_app(fn() { native_frame_sync() })
+      }
     }
     Option::None => {
       hostapi::nav_bar_none()
-      nav_untaken.v = sf::native_able()
+      let live_able = hostapi::nav_bar_able()
+      nav_untaken.v = live_able && sf::native_able()
       sf::native_bars.on.set(false)
       sf::native_bars.side.set(0.0)
+      if !live_able && signals::untracked(fn() { sf::native_able() }) {
+        ui::after_frame_app(fn() { native_frame_sync() })
+      }
     }
   }
 }
@@ -822,7 +866,9 @@ fn tab_kept_key(ws : String, tab : String) -> String {
 /// what it is handed as the frame ends (nav_frame), the screen's corners the cards follow, what was chosen in the
 /// bars since the last frame done.
 fn native_frame(c : ui::Ctx, src : sfbase::Source, w : sfbase::Workspace, all : Array[sfbase::Workspace]) -> Unit {
-  nav_want.v = Some((src, w, all))
+  if sf::native_able() && hostapi::nav_bar_able() {
+    nav_want.v = Some((src, w, all))
+  }
   // (read so: this island built again as the bar's places change, the tabs handed anew: rail_nav)
   native_slots(src, w.id) |> ignore
   column_short.set(sf::native_side() && c.window_size().0 < column_short_below)
