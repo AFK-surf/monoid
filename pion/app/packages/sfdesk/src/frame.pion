@@ -1015,6 +1015,14 @@ fn land(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
   if sfbase::app.nav.depth() != 1 || sfbase::app.nav.top() != .Home || sfbase::chat_view_of(src, w.id) != "" {
     return
   }
+  // If we fell back from the board or a disabled/uninstalled/rejected chat-list plugin, restore the previously open
+  // chat and clear the stale plugin selection so re-enabling does not desync `lit_place` vs. `choice`.
+  if board_back_to_chat(w) {
+    if sfbase::chat_view_raw(src, w.id) != "" {
+      sfbase::set_chat_view(src, w.id, "")
+    }
+    return
+  }
   // come back to the chats (a chat closed, settings left): a new chat, as the web's empty place is
   if wide.landed.get() == w.id {
     sfbase::app.nav.push(sfbase::Page::NewChat)

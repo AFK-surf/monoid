@@ -127,31 +127,60 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
 
 ///|
 /// The chat-list views (`contributes.views[]` of slot `chat_list`) of workspace `ws`'s enabled, `ready` plugins:
-/// each `(place, label, icon)` where `place` is `plugin:<id>/<view>`.
+/// each `(place, label, icon)` where `place` is `plugin:<id>/<view>`. Paginates across all registry pages using
+/// `total`/`pageSize`.
 pub fn plugin_chat_lists(src : Source, ws : String) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   guard plugins_on(ws) && workspace_feature_allowed(ws, "plugins") else { return out }
   let station = plugin_views_station(src, ws)
   guard station != "" else { return out }
-  let (name, params) = plugins_ask(ws, station, 0)
-  for row in settings::items(src.topic(name, params).get().value, "plugins") {
-    let r = Some(row)
-    if settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
-      let id = settings::text(r, "id")
-      let shown = if settings::text(r, "name") != "" { settings::text(r, "name") } else { id }
-      for cl in settings::items(r, "chatLists") {
-        let m = Some(cl)
-        let vid = settings::text(m, "id")
-        if vid != "" {
-          let title = settings::text(m, "title")
-          let label = if title != "" { title } else { shown }
-          let icon = settings::text(m, "icon")
-          out.push(("plugin:" + id + "/" + vid, label, if icon != "" { icon } else { "boxes" }))
+  let mut page = 0
+  while page < 32 {
+    let (name, params) = plugins_ask(ws, station, page)
+    let page_val = src.topic(name, params).get().value
+    for row in settings::items(page_val, "plugins") {
+      let r = Some(row)
+      if settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
+        let id = settings::text(r, "id")
+        let shown = if settings::text(r, "name") != "" { settings::text(r, "name") } else { id }
+        for cl in settings::items(r, "chatLists") {
+          let m = Some(cl)
+          let vid = settings::text(m, "id")
+          if vid != "" {
+            let title = settings::text(m, "title")
+            let label = if title != "" { title } else { shown }
+            let icon = settings::text(m, "icon")
+            out.push(("plugin:" + id + "/" + vid, label, if icon != "" { icon } else { "boxes" }))
+          }
         }
       }
     }
+    let total = settings::number(page_val, "total").to_int()
+    let page_size = settings::number(page_val, "pageSize").to_int()
+    if page_size <= 0 || (page + 1) * page_size >= total {
+      break
+    }
+    page = page + 1
   }
   out
+}
+
+///|
+/// Whether all registry pages for `(ws, station)` have arrived (`total`/`pageSize`).
+pub fn plugin_chat_lists_complete(src : Source, ws : String, station : String) -> Bool {
+  let mut page = 0
+  while page < 32 {
+    let (name, params) = plugins_ask(ws, station, page)
+    let page_val = src.topic(name, params).get().value
+    guard page_val is Some(codec::Json::Object(_)) else { return false }
+    let total = settings::number(page_val, "total").to_int()
+    let page_size = settings::number(page_val, "pageSize").to_int()
+    if page_size <= 0 || (page + 1) * page_size >= total {
+      return true
+    }
+    page = page + 1
+  }
+  true
 }
 
 ///|

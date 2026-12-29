@@ -137,10 +137,14 @@ struct BoardHere {
 // kept across runs: put back by board_reset as a run starts
 // moved to 00_init_order.pion: board_written
 
+// monoid-process-global: per-workspace write sequence for `set_chat_view` so a late rejected `prefs.set` never clobbers a newer view selection.
+let board_views_seq : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+
 ///|
 /// As at the start: nothing chosen here, nothing open or started.
 pub fn board_reset() -> Unit {
   board_views_here.clear()
+  board_views_seq.clear()
   board_groups_here.clear()
   board_empty_here.clear()
   board_drafts_here.clear()
@@ -228,11 +232,10 @@ fn board_of_ws(ws : String, v : codec::Json) -> codec::Json {
 }
 
 ///|
-/// The chat-list view chosen for workspace `ws` on this device (`""` for the default list, `"board"` for the built-in
-/// board, or `"plugin:<id>/<view>"` for a `views.chat_list` plugin view), kept in the prefs' `boardViews`.
-pub fn chat_view_of(src : Source, ws : String) -> String {
+/// Raw persisted/local `boardViews` choice for workspace `ws` before availability checks.
+pub fn chat_view_raw(src : Source, ws : String) -> String {
   board_rev.get() |> ignore
-  let chosen = match collections::ordered_map_get_mapkey(board_views_here, ws) {
+  match collections::ordered_map_get_mapkey(board_views_here, ws) {
     Some(v) => v
     Option::None =>
     match board_kept(src, "boardViews", ws) {
@@ -240,27 +243,32 @@ pub fn chat_view_of(src : Source, ws : String) -> String {
       _ => ""
     }
   }
+}
+
+///|
+/// The chat-list view chosen for workspace `ws` on this device (`""` for the default list, `"board"` for the built-in
+/// board, or `"plugin:<id>/<view>"` for a `views.chat_list` plugin view), kept in the prefs' `boardViews`.
+pub fn chat_view_of(src : Source, ws : String) -> String {
+  let chosen = chat_view_raw(src, ws)
   if chosen == "board" {
     if board_feature.get() && workspace_feature_allowed(ws, "board") { "board" } else { "" }
-  } else if plugin_place_of(chosen) is Some(_) {
+  } else if plugin_place_of(chosen) is Some((pid, vid)) {
     if !plugins_on(ws) || !workspace_feature_allowed(ws, "plugins") {
       return ""
     }
     let station = plugin_views_station(src, ws)
     if station != "" {
-      let (name, params) = plugins_ask(ws, station, 0)
-      match src.topic(name, params).get().value {
-        Some(codec::Json::Object(o)) => {
-          // Only fall back when page 0 covers the entire registry (more == 0); do not evict a valid plugin on page 1+.
-          let more = match collections::ordered_map_get_mapkey(o, "more") {
-            Some(codec::Json::Number(n, _)) => n.to_int()
-            _ => 0
-          }
-          if more == 0 && !collections::arr_iter(plugin_chat_lists(src, ws)).any(fn(it) { it.0 == chosen }) {
-            return ""
-          }
-        }
+      if collections::arr_iter(plugin_chat_lists(src, ws)).any(fn(it) { it.0 == chosen }) {
+        return chosen
+      }
+      // Also check the single-plugin topic by ID so plugins beyond page 0 stay reachable while pages load.
+      let (pname, pparams) = plugin_ask(ws, station, pid)
+      match src.topic(pname, pparams).get().value {
+        Some(pv) if plugin_view_stops(Some(pv), vid) == "" => return chosen
         _ => ()
+      }
+      if plugin_chat_lists_complete(src, ws, station) {
+        return ""
       }
     }
     chosen
@@ -274,6 +282,8 @@ pub fn chat_view_of(src : Source, ws : String) -> String {
 pub fn set_chat_view(src : Source, ws : String, view : String) -> Unit {
   let prev = collections::ordered_map_get_mapkey(board_views_here, ws)
   let stored = if view == "board" || plugin_place_of(view) is Some(_) { view } else { "" }
+  let seq = collections::ordered_map_get_mapkey(board_views_seq, ws).unwrap_or(0) + 1
+  board_views_seq.set(ws, seq)
   board_views_here.set(ws, stored)
   board_rev.set(board_rev.untracked() + 1)
   (src.call)(
@@ -285,11 +295,14 @@ pub fn set_chat_view(src : Source, ws : String, view : String) -> Unit {
     ),
     fn(res) {
       if res is Err(_) {
-        match prev {
-          Some(p) => board_views_here.set(ws, p)
-          Option::None => board_views_here.remove(ws)
+        // Only roll back if no newer `set_chat_view` for `ws` superseded this request.
+        if collections::ordered_map_get_mapkey(board_views_seq, ws) == Some(seq) {
+          match prev {
+            Some(p) => board_views_here.set(ws, p)
+            Option::None => board_views_here.remove(ws)
+          }
+          board_rev.set(board_rev.untracked() + 1)
         }
-        board_rev.set(board_rev.untracked() + 1)
       }
     },
   )

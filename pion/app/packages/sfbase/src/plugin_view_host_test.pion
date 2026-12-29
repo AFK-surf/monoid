@@ -956,3 +956,190 @@ test "viz_cap_tree_walk counts nodes inside lanes, scroll, and chat_section" {
     Option::None => panic("expected capped tree")
   }
 }
+
+///|
+test "chat.set_tags rejects invalid/whitespace tags, rolls back to confirmed set on Err, and guards archived deltas" {
+  let raw_json = match codec::parse_json(
+    "{\"id\":\"ws1/st/s3\",\"session\":\"s3\",\"thread\":3003,\"station\":\"ws1/st\",\"title\":\"T\",\"tags\":[]}",
+  ) {
+    Ok(j) => j
+    Err(_) => panic("bad json")
+  }
+  let item = chat_item(raw_json)
+  let by_key : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  by_key.set("ws1/st/s3", item)
+  let calls : Array[String] = []
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = made_source(call=fn(name, params, cb) {
+    calls.push(name + ":" + params.stringify())
+    pending.push(cb)
+  })
+  // Whitespace-only add and >3 tag replace must be rejected with 0 RPCs.
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([("key", codec::Json::String("ws1/st/s3")), ("add", codec::Json::Array([codec::Json::String("   ")]))]),
+  )
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([
+      ("key", codec::Json::String("ws1/st/s3")),
+      (
+        "tags",
+        codec::Json::Array([
+          codec::Json::String("t1"),
+          codec::Json::String("t2"),
+          codec::Json::String("t3"),
+          codec::Json::String("t4"),
+        ]),
+      ),
+    ]),
+  )
+  pvt_must(calls.length() == 0, "invalid tag inputs must not send chat.classify, got " + calls.length().to_string())
+  // Write 1 ("a") succeeds, write 2 ("b") fails -> rollback keeps confirmed ["a"], so write 3 ("c") sends ["a","c"].
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([("key", codec::Json::String("ws1/st/s3")), ("add", codec::Json::Array([codec::Json::String("a")]))]),
+  )
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([("key", codec::Json::String("ws1/st/s3")), ("add", codec::Json::Array([codec::Json::String("b")]))]),
+  )
+  let cb1 = collections::arr_remove(pending, 0)
+  cb1(Ok(codec::Json::Null))
+  let cb2 = collections::arr_remove(pending, 0)
+  cb2(Err(settings::obj([("message", codec::Json::String("boom"))])))
+  chat_list_dispatch_action(
+    src,
+    by_key,
+    "chat.set_tags",
+    settings::obj([("key", codec::Json::String("ws1/st/s3")), ("add", codec::Json::Array([codec::Json::String("c")]))]),
+  )
+  let cb3 = collections::arr_remove(pending, 0)
+  cb3(Ok(codec::Json::Null))
+  pvt_must(calls.length() == 3, "expected 3 classify calls, got " + calls.length().to_string())
+  pvt_must(calls[2].contains("\"tags\":[\"a\",\"c\"]"), "must preserve confirmed tag a after failed b: " + calls[2])
+  // Archived target: incremental add must be rejected; full replacement with thread succeeds.
+  let arch_targets : collections::OrderedMap[String, ChatActionTarget] = collections::ordered_map_new()
+  arch_targets.set(
+    "ws1/st/s3",
+    ChatActionTarget::{
+      station: "ws1/st",
+      session: "s3",
+      title: "Archived",
+      station_name: "ws1/st",
+      thread: Some(3004.0),
+      tags: Option::None,
+      archived: true,
+    },
+  )
+  chat_list_dispatch_target_action(
+    src,
+    arch_targets,
+    "chat.set_tags",
+    settings::obj([("key", codec::Json::String("ws1/st/s3")), ("add", codec::Json::Array([codec::Json::String("x")]))]),
+  )
+  pvt_must(calls.length() == 3, "archived incremental add must be rejected")
+  chat_list_dispatch_target_action(
+    src,
+    arch_targets,
+    "chat.set_tags",
+    settings::obj([("key", codec::Json::String("ws1/st/s3")), ("tags", codec::Json::Array([codec::Json::String("x")]))]),
+  )
+  let cb4 = collections::arr_remove(pending, 0)
+  cb4(Ok(codec::Json::Null))
+  pvt_must(calls.length() == 4 && calls[3].contains("\"thread\":3004"), "archived full replacement must use archive thread: " + calls[3])
+}
+
+///|
+test "chat_list_build_data excludes created_at=0 in sort=created window and stops cursor on budget exhaustion" {
+  let arch = VizChatMeta::{
+    key: "st/a1",
+    title: "Archived",
+    subtitle: "",
+    station: "st",
+    station_name: "ST",
+    state: "done",
+    tone: "",
+    people: [],
+    tags: [],
+    created_at: 0L,
+    active_at: 1500L,
+    parent: "",
+    folder: "",
+    unread: false,
+    mention: false,
+    pin: false,
+    archived: true,
+    mine: false,
+  }
+  let q = settings::obj([
+    ("scope", codec::Json::String("archived")),
+    ("sort", codec::Json::String("created")),
+    ("sinceMs", codec::Json::Number(1000.0, Option::None)),
+    ("untilMs", codec::Json::Number(2000.0, Option::None)),
+  ])
+  let data = chat_list_build_data([arch], Some(q), 1L, 10000L, false, "wide", "")
+  pvt_must(proto::jarr(data, "chats").length() == 0, "created_at=0 must not match sort=created time window")
+  // Exhaust byte budget completely so even 1 degraded row cannot fit: truncated must be false (no cursor loop).
+  let blocked = chat_list_build_data([arch], Some(settings::obj([("scope", codec::Json::String("archived"))])), 1L, 10000L, false, "wide", "", state_bytes=proto::CHAT_LIST_WINDOW_MAX_BYTES)
+  match proto::jget(blocked, "page") {
+    Some(p) => {
+      let trunc = match proto::jget(p, "truncated") {
+        Some(proto::Json::Bool(b)) => b
+        _ => true
+      }
+      pvt_must(!trunc && proto::jget(p, "cursor") is Option::None, "budget exhaustion must not emit truncated cursor loop")
+    }
+    Option::None => panic("missing page")
+  }
+}
+
+///|
+test "chat_list_normalize_state distinguishes stageless block need_human from done" {
+  let need_it = chat_item(
+    match codec::parse_json("{\"id\":\"s/1\",\"session\":\"1\",\"station\":\"s\",\"state\":\"block\",\"stateLead\":\"need\",\"stage\":\"\",\"agents\":[{\"id\":\"a1\"}]}") {
+      Ok(j) => j
+      Err(_) => panic("bad json")
+    },
+  )
+  let dec_it = chat_item(
+    match codec::parse_json("{\"id\":\"s/2\",\"session\":\"2\",\"station\":\"s\",\"state\":\"block\",\"stage\":\"\",\"decision\":{\"text\":\"Approve?\"},\"agents\":[{\"id\":\"a1\"}]}") {
+      Ok(j) => j
+      Err(_) => panic("bad json")
+    },
+  )
+  let done_block = chat_item(
+    match codec::parse_json("{\"id\":\"s/3\",\"session\":\"3\",\"station\":\"s\",\"state\":\"block\",\"stage\":\"\",\"agents\":[{\"id\":\"a1\"}]}") {
+      Ok(j) => j
+      Err(_) => panic("bad json")
+    },
+  )
+  pvt_must(chat_list_normalize_state(need_it) == "need_human", "stageless block+stateLead=need -> need_human")
+  pvt_must(chat_list_normalize_state(dec_it) == "need_human", "stageless block+decision.text -> need_human")
+  pvt_must(chat_list_normalize_state(done_block) == "done", "stageless plain block -> done")
+}
+
+///|
+test "set_chat_view ignores stale prefs.set failure after a newer selection" {
+  board_reset()
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = made_source(call=fn(_name, _params, cb) { pending.push(cb) })
+  set_chat_view(src, "ws-seq", "board")
+  set_chat_view(src, "ws-seq", "plugin:demo/view")
+  // First call fails late; second call succeeds -> must remain "plugin:demo/view".
+  let cb1 = collections::arr_remove(pending, 0)
+  cb1(Err(codec::Json::Null))
+  pvt_must(chat_view_raw(src, "ws-seq") == "plugin:demo/view", "stale Err must not clobber newer set_chat_view")
+  let cb2 = collections::arr_remove(pending, 0)
+  cb2(Ok(codec::Json::Null))
+  pvt_must(chat_view_raw(src, "ws-seq") == "plugin:demo/view", "newer Ok retains selection")
+  board_reset()
+}

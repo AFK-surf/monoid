@@ -1,6 +1,6 @@
 # Working in `pion/app/packages/sfbase` (for agents)
 
-- A workspace plugin's view runs only at the `views.sidebar_applet` or `views.main_page` API this app speaks
+- A workspace plugin's view runs only at the `views.sidebar_applet`, `views.main_page`, or `views.chat_list` API this app speaks
   (`plugin_view_api`, through `plugin_proto`'s `check_surface_api`; its alpha only while the workspace's plugins are on, `plugins_on`),
   checked before its module is audited or compiled: one of another version stops in place with its words, no memory
   held, and its module is not asked for again while it is the one named. `OP_UI_INIT` says `hostApi` (the newest of

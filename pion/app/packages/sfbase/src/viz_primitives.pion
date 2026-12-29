@@ -740,7 +740,7 @@ fn viz_render_range_bar(
           for li in 0..<lane_objs.length() {
             ends.box(fn(cell) {
               sf::style_node(cell, fn() { ui::style(h=viz_fixed_len(viz_lane_h), justify=.JCenter, align=.AEnd) }, loc="src/sfbase/viz_primitives.pion@stillfail")
-              sf::read_words_node(cell, fn() { texts.get()[li] }, viz_tabular_caption, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
+              sf::read_words_node(cell, fn() { texts.get()[li] }, fn() { viz_tabular_caption().then(ui::text_style(max_lines=1)) }, loc="src/sfbase/viz_primitives.pion@stillfail") |> ignore
             }, loc="src/sfbase/viz_primitives.pion@stillfail")
             |> ignore
           }

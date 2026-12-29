@@ -348,6 +348,7 @@ struct DesiredTagsState {
   base_live : Array[String]
   sent_sets : Array[Array[String]]
   visit : Int
+  confirmed : Option[Array[String]]
 }
 
 ///|
@@ -407,13 +408,50 @@ fn classify_drain(src : Source, key : String) -> Unit {
             if info_error != "" {
               toast_later(info_error)
             }
+            let ok_tags : Array[String] = []
+            match body {
+              codec::Json::Object(bo) =>
+              match collections::ordered_map_get_mapkey(bo, "tags") {
+                Some(codec::Json::Array(arr)) => {
+                  for item in arr {
+                    match item {
+                      codec::Json::String(s) => ok_tags.push(s)
+                      _ => ()
+                    }
+                  }
+                }
+                _ => ()
+              }
+              _ => ()
+            }
+            match collections::ordered_map_get_mapkey(classify_desired_tags, key) {
+              Some(st) =>
+              classify_desired_tags.set(key, DesiredTagsState::{
+                desired: st.desired,
+                base_live: st.base_live,
+                sent_sets: st.sent_sets,
+                visit: st.visit,
+                confirmed: Some(ok_tags),
+              })
+              Option::None => ()
+            }
             done(ClassifyResult::{ ok: true, error: "", info_error: info_error })
           }
           Err(e) => {
             let msg = settings::text(Some(e), "message")
             let remaining = collections::opt_map_or(collections::ordered_map_get_mapkey(classify_queues, key), 0, fn(qq) { qq.length() })
             if remaining == 0 {
-              classify_desired_tags.remove(key)
+              match collections::ordered_map_get_mapkey(classify_desired_tags, key) {
+                Some(st) if st.confirmed is Some(conf) =>
+                classify_desired_tags.set(key, DesiredTagsState::{
+                  desired: conf.copy(),
+                  base_live: st.base_live,
+                  sent_sets: st.sent_sets,
+                  visit: st.visit,
+                  confirmed: Some(conf),
+                })
+                _ => classify_desired_tags.remove(key)
+              }
             }
             done(ClassifyResult::{
               ok: false,
@@ -471,7 +509,7 @@ pub fn classify_reconcile_tags(station : String, thread : Double, live_tags : Ar
 }
 
 ///|
-fn classify_tag_base(key : String, current_tags : Array[String]) -> (Array[String], Array[String], Array[Array[String]], Int) {
+fn classify_tag_base(key : String, current_tags : Array[String]) -> (Array[String], Array[String], Array[Array[String]], Int, Option[Array[String]]) {
   let cur_visit = collections::ordered_map_get_mapkey(classify_tag_visits, key).unwrap_or(0)
   match collections::ordered_map_get_mapkey(classify_desired_tags, key) {
     Some(st) =>
@@ -480,15 +518,15 @@ fn classify_tag_base(key : String, current_tags : Array[String]) -> (Array[Strin
       current_tags == st.desired ||
       (current_tags != st.base_live && !st.sent_sets.contains(current_tags))) {
       classify_desired_tags.remove(key)
-      (current_tags.copy(), current_tags.copy(), [], cur_visit)
+      (current_tags.copy(), current_tags.copy(), [], cur_visit, Option::None)
     } else if st.visit != cur_visit {
       // Reopened chat while an older visit's write is still in-flight:
       // adopt the new visit's live baseline and assign the new edit to `cur_visit` while preserving queue serialization.
-      (current_tags.copy(), current_tags.copy(), [], cur_visit)
+      (current_tags.copy(), current_tags.copy(), [], cur_visit, Option::None)
     } else {
-      (st.desired.copy(), st.base_live, st.sent_sets.copy(), st.visit)
+      (st.desired.copy(), st.base_live, st.sent_sets.copy(), st.visit, st.confirmed)
     }
-    Option::None => (current_tags.copy(), current_tags.copy(), [], cur_visit)
+    Option::None => (current_tags.copy(), current_tags.copy(), [], cur_visit, Option::None)
   }
 }
 
@@ -515,7 +553,7 @@ pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_
   let on_done = match on_done { Some(v) => v, None => fn(_) { } }
 
   let key = station + "\u{1}" + thread.to_int().to_string()
-  let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
+  let (base, base_live, sent_sets, visit, confirmed) = classify_tag_base(key, current_tags)
   let mut found = false
   let next : Array[String] = []
   for t in base {
@@ -533,7 +571,7 @@ pub fn chat_toggle_tag(src : Source, station : String, thread : Double, current_
     next.push(tag)
   }
   sent_sets.push(next.copy())
-  classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit })
+  classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit, confirmed: confirmed })
   classify_tag_change(src, station, thread, chat, tag, next, on_done)
 }
 
@@ -543,10 +581,10 @@ pub fn chat_remove_tag(src : Source, station : String, thread : Double, current_
   let on_done = match on_done { Some(v) => v, None => fn(_) { } }
 
   let key = station + "\u{1}" + thread.to_int().to_string()
-  let (base, base_live, sent_sets, visit) = classify_tag_base(key, current_tags)
+  let (base, base_live, sent_sets, visit, confirmed) = classify_tag_base(key, current_tags)
   let next = collections::arr_filter(base, fn(t) { t != tag })
   sent_sets.push(next.copy())
-  classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit })
+  classify_desired_tags.set(key, DesiredTagsState::{ desired: next, base_live: base_live, sent_sets: sent_sets, visit: visit, confirmed: confirmed })
   classify_tag_change(src, station, thread, chat, tag, next, on_done)
 }
 

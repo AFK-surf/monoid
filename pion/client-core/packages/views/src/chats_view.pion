@@ -1011,15 +1011,17 @@ pub fn project_chats(
           if base_codec::json_get(state, "dbUnread").is_none() { need.push(wr); continue }
           let unread = j_opt_int(state, "dbUnread")
           let session = if saved.session.length() > 0 { saved.session } else { wr.id }
-          let last = match j_opt_int64(state, "lastActive") {
+          let state_la = j_opt_int64(state, "lastActive")
+          let last = match state_la {
             Some(v) if v > wr.last_active => v
             _ => wr.last_active
           }
-          let expected_la : Option[Int64] = if last > 0L { Some(last) } else { None }
-          let saved_la = saved.last_active_at.unwrap_or(0L)
-          if saved.last_active_at != expected_la && last < saved_la {
-            need.push(wr)
-            continue
+          let expected_la : Option[Int64] = if last > 0L {
+            Some(last)
+          } else if state_la.is_some() {
+            None
+          } else {
+            saved.last_active_at
           }
           let state_ca = match j_opt_int64(state, "createdAt") {
             Some(v) if v > 0L => Some(v)

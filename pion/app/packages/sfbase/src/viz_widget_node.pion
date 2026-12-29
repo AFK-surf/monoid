@@ -104,6 +104,7 @@ pub fn viz_widget_states_clear() -> Unit {
 ///|
 fn viz_drop_place(place : String) -> Unit {
   viz_close_frame(place)
+  viz_chat_meta_clear(place)
   collections::arr_retain(viz_widget_stores, fn(s) {
     if s.key != place { return true }
     if s.wasm is Some(inst) {
@@ -1101,8 +1102,11 @@ fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : VizCap) -> Option[co
       // (the one list it draws as nodes, as viz_children_of picks it: its first of `body`, `children`, `items`,
       // `options` with any in it; a tabs' tabs, its `items` else its `options`; a fallback; a callout's `body` of words
       // never a node)
+      let is_scroll = viz_widget_canonical(kind) == "scroll"
       let drawn = if is_tabs {
         viz_first_filled(obj, if is_pages { ["items"] } else { ["items", "options"] })
+      } else if is_scroll {
+        viz_first_filled(obj, ["children"])
       } else if viz_kind_holds_nodes(kind) {
         viz_first_filled(obj, ["body", "children", "items", "options"])
       } else {

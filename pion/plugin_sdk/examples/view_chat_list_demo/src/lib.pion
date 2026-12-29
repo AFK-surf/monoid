@@ -664,6 +664,18 @@ fn render_gantt(
     }
     rows[j] = cur
   }
+  let fmt_dur = fn(ms : Int64) -> String {
+    let d = if ms < 0L { 0L } else { ms }
+    if d < 60_000L {
+      (d / 1000L).to_string() + "s"
+    } else if d < 3_600_000L {
+      (d / 60_000L).to_string() + "m"
+    } else if d < 86_400_000L {
+      (d / 3_600_000L).to_string() + "h"
+    } else {
+      (d / 86_400_000L).to_string() + "d"
+    }
+  }
   let lanes : Array[proto::Json] = Array::with_capacity(nr)
   for r in rows {
     lanes.push(
@@ -671,6 +683,7 @@ fn render_gantt(
         ("label", proto::js(r.1)),
         ("start", proto::ji(r.2)),
         ("end", proto::ji(r.3)),
+        ("value_text", proto::js(fmt_dur(r.3 - r.2))),
         ("tone", proto::js(r.4)),
         ("chatKey", proto::js(r.5)),
       ]),
@@ -681,7 +694,6 @@ fn render_gantt(
     ("title", proto::js(if use_tag { "标签时间轴" } else { "成员时间轴" })),
     ("min", proto::ji(min_ts)),
     ("max", proto::ji(if has_bounds { max_ts } else { now_ms })),
-    ("unit", proto::js("ms")),
     ("lanes", proto::Json::Arr(lanes)),
   ])
   (proto::obj([("type", proto::js("scroll")), ("axis", proto::js("x")), ("children", proto::Json::Arr([bar]))]), lanes.length())
