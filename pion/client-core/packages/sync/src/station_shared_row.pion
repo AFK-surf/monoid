@@ -174,33 +174,43 @@ fn marks_json_of(
 }
 
 /// The whole marks a `GET /marks` answer last wrote with its tag: what a `304` of that tag replays, with no read of
-/// `shared_mark`, while neither it nor `shared_meta` was written since (their generations as it was written).
+/// `shared_mark`, while the same handle holds valid `shared_mark` and `shared_meta` guards (`store::DbGuard`).
 struct MarksKept {
   payload : base_codec::Json
   viewer : SharedViewer
   tag : (String, String)
-  marks_gen : Int64
-  meta_gen : Int64
+  db : sql::Sql
+  guard_ : store::DbGuard
   mut json : Option[base_codec::Json]
 }
 
 fn StationEvents::keep_whole_marks(self : StationEvents, payload : base_codec::Json, viewer : SharedViewer, tag : Option[(String, String)]) -> Unit {
   self.woke.marks_kept = match tag {
-    Some(t) => Some(MarksKept::{ payload, viewer, tag: t, marks_gen: self.db.table_generation("shared_mark"), meta_gen: self.db.table_generation("shared_meta"), json: None })
+    Some(t) => {
+      let g = store::DbGuard::new(["shared_mark", "shared_meta"], require_trusted=false)
+      match g.settle(self.db) {
+        store::DbSettle::Kept | store::DbSettle::Reset =>
+        Some(MarksKept::{ payload, viewer, tag: t, db: self.db, guard_: g, json: None })
+        store::DbSettle::Unusable => None
+      }
+    }
     None => None
   }
 }
 
 /// What a `304` of the held marks `tag` replays (`reconstruct_marks_json_from_db` of what is kept), and the
-/// `shared_mark` generation it is exactly what is kept at, where it is (`apply_marks_to_db`'s `kept_gen`): the
+/// `shared_mark` guard it is exactly what is kept at, where it is (`apply_marks_to_db`'s `kept_guard`): the
 /// marks this run last wrote with that tag, made in memory where nothing wrote either table since, else read once.
-fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag : (String, String)) -> Option[(base_codec::Json, Option[Int64])] {
-  let marks_gen = self.db.table_generation("shared_mark")
+fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag : (String, String)) -> Option[(base_codec::Json, Option[SharedMarkGuard])] {
+  let snap_db = self.db
+  let snap_guard = store::DbGuard::new(["shared_mark", "shared_meta"], require_trusted=false)
+  let snap_ok = snap_guard.settle(snap_db) is store::DbSettle::Reset
+  let marks_guard = shared_mark_guard(snap_db)
   match self.woke.marks_kept {
-    Some(kept) if self.shared_viewer.is_some() && same_email(kept.viewer.me, viewer_email) && kept.tag.0 == tag.0 && kept.tag.1 == tag.1 &&
-    kept.marks_gen == marks_gen && kept.meta_gen == self.db.table_generation("shared_meta") =>
+    Some(kept) if marks_guard.is_some() && self.shared_viewer.is_some() && same_email(kept.viewer.me, viewer_email) && kept.tag.0 == tag.0 && kept.tag.1 == tag.1 &&
+    physical_equal(kept.db, self.db) && kept.guard_.is_current(self.db) =>
     match kept.json {
-      Some(j) => return Some((j, Some(marks_gen)))
+      Some(j) => return Some((j, marks_guard))
       None => match kept_marks_rows(kept.payload) {
         Some(rows) => {
           let selves : Array[base_codec::Json] = []
@@ -210,7 +220,7 @@ fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag 
           // (one that says what it keeps otherwise than it reads back is read as it is kept, as before)
           if lossless[0] {
             kept.json = Some(j)
-            return Some((j, Some(marks_gen)))
+            return Some((j, marks_guard))
           }
         }
         None => ()
@@ -220,7 +230,26 @@ fn StationEvents::marks_replay(self : StationEvents, viewer_email : String, tag 
   }
   let lossless = [true]
   match self.reconstruct_marks_json_from_db(viewer_email, lossless~) {
-    Some(j) => Some((j, if lossless[0] { Some(marks_gen) } else { None }))
+    Some(j) =>
+    if snap_ok {
+      if !physical_equal(snap_db, self.db) || !snap_guard.is_current(self.db) {
+        return None
+      }
+      let replay_guard = if lossless[0] {
+        match marks_guard {
+          Some(g) if shared_mark_guard_matches(g, self.db) => marks_guard
+          _ => None
+        }
+      } else {
+        None
+      }
+      Some((j, replay_guard))
+    } else {
+      if !physical_equal(snap_db, self.db) || self.db.is_closed() {
+        return None
+      }
+      Some((j, None))
+    }
     None => None
   }
 }

@@ -18,7 +18,7 @@ pub fn StationEvents::apply_marks_to_db(
   pending_auth_confirm : Bool = true,
   marks_tag : Option[(String, String)] = None,
   marks_epoch : Option[Int] = None,
-  kept_gen : Option[Int64] = None,
+  kept_guard : Option[SharedMarkGuard] = None,
   defer_slice : Option[Array[StagedSharedSlice]] = None,
 ) -> sql::SqlResult[Array[String]] {
   if !valid_station_marks(answer) {
@@ -72,7 +72,7 @@ pub fn StationEvents::apply_marks_to_db(
   let res = self.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(SharedViewer, Bool)] {
     let (was_hidden_known, was_muted_known) = self.shared_visibility_in_burst(b)
     let targets = if is_whole {
-      match self.apply_whole_marks_in_burst(b, payload, affected, seen, kept_gen=if journal.length() == 0 && !floor_raises_reads(answer, self.woke.reads_confirmed) { kept_gen } else { None }) {
+      match self.apply_whole_marks_in_burst(b, payload, affected, seen, kept_guard=if journal.length() == 0 && !floor_raises_reads(answer, self.woke.reads_confirmed) { kept_guard } else { None }) {
         sql::SqlResult::Ok(value) => value
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       }

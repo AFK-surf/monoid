@@ -687,9 +687,9 @@ pub fn SyncScheduler::fetch_marks_k(
         let start_link_uid_box : Array[Int] = [0]
         let start_admitted_box : Array[Int64] = [0L]
         let start_acct_box : Array[Int64] = [0L]
-        // (the `shared_mark` generation a `304`'s replay is exactly what is kept at: `marks_replay`)
+        // (the `shared_mark` guard a `304`'s replay is exactly what is kept at: `marks_replay`)
         let marks_epoch : Array[Option[Int]] = [None]
-        let replay_gen_box : Array[Option[Int64]] = [None]
+        let replay_guard_box : Array[Option[SharedMarkGuard]] = [None]
         let reply_marks_tag_box : Array[Option[(String, String)]] = [None]
         let start_marks_dirty_box : Array[Int] = [0]
         let do_fetch_io = fn(fk : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
@@ -707,7 +707,7 @@ pub fn SyncScheduler::fetch_marks_k(
           self.events.marks_reads.set(ticket[0], Map::new())
           fence[0] = self.shared_read_fence()
           reply_marks_tag_box[0] = None
-          replay_gen_box[0] = None
+          replay_guard_box[0] = None
           start_marks_dirty_box[0] = self.events.woke.marks_dirty_gen
           let want_email = self.events.answered_as()
           let want_scope = self.events.marks_sync_scope(want_email)
@@ -785,8 +785,8 @@ pub fn SyncScheduler::fetch_marks_k(
                   _ => None
                 }
                 match recon {
-                  Some((j, gen)) => {
-                    replay_gen_box[0] = gen
+                  Some((j, mg)) => {
+                    replay_guard_box[0] = mg
                     reply_marks_tag_box[0] = cur_tag
                     fk(effect::Exit::Succeeded(j))
                   }
@@ -816,7 +816,7 @@ pub fn SyncScheduler::fetch_marks_k(
           }
           let staged = self.events.has_staged_shared()
           let handoff : Array[StagedSharedSlice] = []
-          match self.events.apply_marks_to_db(j, is_whole, marks_epoch=marks_epoch[0], scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=self.shared_read_fence(), pending_auth_confirm=self.is_pending_auth_confirm(), marks_tag=marks_tag, kept_gen=if marks_tag.is_some() { replay_gen_box[0] } else { None }, defer_slice=if is_whole && !self.events.shared_list_read { Some(handoff) } else { None }) {
+          match self.events.apply_marks_to_db(j, is_whole, marks_epoch=marks_epoch[0], scoped_sessions=sessions, scoped_threads=threads, journal=journal, shared_fence=self.shared_read_fence(), pending_auth_confirm=self.is_pending_auth_confirm(), marks_tag=marks_tag, kept_guard=if marks_tag.is_some() { replay_guard_box[0] } else { None }, defer_slice=if is_whole && !self.events.shared_list_read { Some(handoff) } else { None }) {
             sql::SqlResult::Err(e) => fail(e.to_string())
             sql::SqlResult::Ok(affected) => {
               if is_whole && staged && handoff.length() == 0 && !self.events.shared_refetch {

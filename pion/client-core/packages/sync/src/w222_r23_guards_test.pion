@@ -1,0 +1,1085 @@
+// Regression tests for Wave 13D-1 `DbGuard` migrations (`upsert_station_overview_in_burst`, `VaultAskMemo`,
+// `KeptWorkspace`, `SharedMarkGuard`, and `MarksKept`). Every independent `SqliteShell` is retained and disposed
+// after closing its `Sql`.
+
+import "base_codec"
+import "effect"
+import "mesh"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn w222_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("w222_r23_guards_test: " + msg)
+  }
+}
+
+fn w222_open_db(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: open: " + e.message)
+  }
+  (sh, db)
+}
+
+fn w222_ws(i : Int) -> String {
+  "01ARZ3NDEKTSV4RRFFQ69G5W" + "ABCDEFGHJK".slice(i, i + 1) + "W"
+}
+
+fn w222_ran_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn w222_rollback_check(
+  db : sql::Sql,
+  guard_ : store::DbGuard,
+  label : String,
+  extra_ok : () -> Bool,
+  during_cb : () -> Unit = fn() -> Unit {},
+) -> Unit {
+  let rb0 = db.soon_rollback_count()
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM chat_row WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let gens_same = [false]
+  let current_during = [true]
+  let extra_during = [true]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      gens_same[0] = guard_.matches_gens(db, guard_.gens)
+      current_during[0] = guard_.is_current(db)
+      extra_during[0] = extra_ok()
+      during_cb()
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  w222_must(saw_rb[0], label + ": observe_writes saw ROLLBACK")
+  w222_must(rb_delta[0] == 1L, label + ": soon_rollback_count bumped before ROLLBACK observer")
+  w222_must(gens_same[0], label + ": table gens unchanged during ROLLBACK observer")
+  w222_must(!current_during[0], label + ": DbGuard already invalid during ROLLBACK observer")
+  w222_must(!extra_during[0], label + ": caller guard already invalid during ROLLBACK observer")
+}
+
+fn w222_vault_core(rt : effect::Runtime, db : sql::Sql, ws_name : String) -> ClientCore {
+  let k = lw_keys()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = ClientCore::new(LW_WS, LW_WS + "/" + LW_ST, rt, db, st.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  core.membership.set_role(LW_WS, "owner")
+  let g = lw_genesis(k, LW_WS)
+  match core.apply_lock_chain([g], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("w222_r23_guards_test: genesis: " + e)
+  }
+  let _ = core.set_device_identity(lw_pub_hex(k.a1_base), Some(ed25519_key_id(k.a1_sign)))
+  core.set_lock_signer(Some(fn(b : Bytes) -> Option[Bytes] {
+    let (_, sig) = mesh::ed25519_sign(k.a1_sign, b)
+    Some(sig)
+  }))
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"" + ws_name + "\",\"members\":[{\"sub\":\"u-alice\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"}]}"
+  match store::upsert_workspace(db, LW_WS, raw, confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: upsert vault ws: " + e.message)
+  }
+  core.set_vault_host(h.host())
+  core
+}
+
+fn w222_ws_json(ws : String, name : String, rev : Int) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("id", base_codec::json_str(ws)),
+    ("name", base_codec::json_str(name)),
+    ("rev", base_codec::json_int(rev)),
+    ("role", base_codec::json_str("owner")),
+    ("stations", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("st0")),
+        ("name", base_codec::json_str("Station Zero")),
+      ]),
+    ])),
+  ]))
+}
+
+fn w222_overview_json(id : String, name : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(name)),
+    ("online", base_codec::json_bool(true)),
+  ])
+}
+
+fn w222_marks_payload(pins : Array[(String, Int)]) -> base_codec::Json {
+  let obj : Array[(String, base_codec::Json)] = []
+  for p in pins {
+    obj.push((p.0, base_codec::json_int(p.1)))
+  }
+  base_codec::json_obj([
+    ("pins", base_codec::json_obj(obj)),
+  ])
+}
+
+fn w222_mark_val(db : sql::Sql, station : String, kind : String, k : String) -> Option[String] {
+  match db.all("SELECT v FROM shared_mark WHERE station = ? AND kind = ? AND k = ?", params=[
+    base_codec::json_str(station),
+    base_codec::json_str(kind),
+    base_codec::json_str(k),
+  ]) {
+    sql::SqlResult::Ok(rows) => if rows.length() > 0 { Some(sql::col_text(rows[0], 0)) } else { None }
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: mark val: " + e.message)
+  }
+}
+
+fn w222_pin_in_json(j : base_codec::Json, key : String) -> Option[Int] {
+  match base_codec::json_get(j, "pins") {
+    Some(pins) => match base_codec::json_get(pins, key) {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+      _ => None
+    }
+    None => None
+  }
+}
+
+test "w222 upsert_station_overview_in_burst: hot station_brief matches cold SQLite read for json and confirmed" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = w222_open_db(rt, "w222-ov-parity")
+  let ws = w222_ws(2)
+  let st = ws + "/st0"
+  let initial = w222_overview_json("st0", "Initial")
+  let updated = w222_overview_json("st0", "Updated")
+
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::upsert_station_overview_in_burst(b, st, initial, 100L)
+  }) {
+    sql::SqlResult::Ok(1) => ()
+    _ => panic("w222_r23_guards_test: seed initial overview failed")
+  }
+  // Warm `station_brief` cache before the update.
+  let warmed = match store::station_page_documents(db, ws, "brief") {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: warm brief: " + e.message)
+  }
+  w222_must(warmed.length() == 1 && warmed[0].confirmed == Some(100L) && warmed[0].json.contains("\"Initial\""), "warmed initial brief")
+
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::upsert_station_overview_in_burst(b, st, updated, 999L)
+  }) {
+    sql::SqlResult::Ok(1) => ()
+    _ => panic("w222_r23_guards_test: upsert updated overview failed")
+  }
+
+  // Hot read hits warm cache with 0 SQL and matches both invalidated read and independent handle cold read.
+  let at_hot = sh.ran.length()
+  let hot_rows = match store::station_page_documents(db, ws, "brief") {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: hot brief: " + e.message)
+  }
+  w222_must(w222_ran_count(sh, at_hot, "FROM station") == 0, "hot brief read uses 0 station SQL")
+  w222_must(hot_rows.length() == 1 && hot_rows[0].confirmed == Some(999L) && hot_rows[0].json.contains("\"Updated\""), "hot brief has updated json and confirmed=999L")
+
+  db.invalidate_caches()
+  let reloaded = match store::station_page_documents(db, ws, "brief") {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: reloaded brief: " + e.message)
+  }
+  w222_must(reloaded.length() == 1 && reloaded[0].confirmed == hot_rows[0].confirmed && reloaded[0].json == hot_rows[0].json, "invalidated read matches hot brief")
+
+  let cold_db = match store::open_account_db(sh.sh, "w222-ov-parity") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: open cold handle: " + e.message)
+  }
+  let cold_rows = match store::station_page_documents(cold_db, ws, "brief") {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: cold brief: " + e.message)
+  }
+  w222_must(cold_rows.length() == 1 && cold_rows[0].confirmed == Some(999L) && cold_rows[0].json == hot_rows[0].json, "second handle cold read matches hot brief")
+
+  cold_db.close()
+  db.close()
+  sh.dispose()
+}
+
+test "w222 VaultAskMemo: workspace write, soon_rollback, read-only/closed, and account reset" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = w222_open_db(rt, "w222-vam-1")
+  let core = w222_vault_core(rt, db, "W1")
+
+  let m0 = core.vault_ask_memo_for(LW_WS)
+  w222_must(physical_equal(m0.db, db) && m0.ws_guard.is_current(db), "m0 holds active db and current ws_guard")
+  match core.vault.ask_memo.get(LW_WS) {
+    Some(kept) => w222_must(physical_equal(kept, m0), "m0 cached in ask_memo")
+    None => panic("w222_r23_guards_test: expected m0 cached")
+  }
+  let m0_hit = core.vault_ask_memo_for(LW_WS)
+  w222_must(physical_equal(m0_hit, m0), "warm lookup hits m0")
+
+  // Writing `workspace` invalidates m0.ws_guard and rebuilds a fresh memo.
+  match store::upsert_workspace(db, LW_WS, w222_ws_json(LW_WS, "W2", 2), confirmed=Some(2000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: update ws: " + e.message)
+  }
+  w222_must(!m0.ws_guard.is_current(db), "workspace write invalidates m0.ws_guard")
+  let m1 = core.vault_ask_memo_for(LW_WS)
+  w222_must(!physical_equal(m1, m0) && m1.ws_guard.is_current(db), "workspace write rebuilds m1")
+
+  // Read-only handle invalidates m1, does not cache, and clears stale cached entry.
+  db.set_read_only(true)
+  w222_must(!m1.ws_guard.is_current(db), "read-only invalidates m1.ws_guard")
+  let m_ro = core.vault_ask_memo_for(LW_WS)
+  w222_must(!physical_equal(m_ro, m1) && !m_ro.ws_guard.is_valid(), "read-only memo has invalid ws_guard")
+  w222_must(core.vault.ask_memo.get(LW_WS).is_none(), "read-only does not retain ask_memo entry")
+  db.set_read_only(false)
+
+  // Account reset clears ask_memo so no old Sql handle stays pinned.
+  let m2 = core.vault_ask_memo_for(LW_WS)
+  w222_must(core.vault.ask_memo.get(LW_WS).is_some() && m2.ws_guard.is_current(db), "m2 cached before reset")
+  core.clear_account_scoped_runtime_state()
+  w222_must(core.vault.ask_memo.length() == 0, "clear_account_scoped_runtime_state clears ask_memo")
+
+  // Closed handle invalidates m3, leaves ws_guard invalid, and does not cache.
+  let m3 = core.vault_ask_memo_for(LW_WS)
+  w222_must(core.vault.ask_memo.get(LW_WS).is_some(), "m3 cached before close")
+  core.stop()
+  db.close()
+  w222_must(!m3.ws_guard.is_current(db), "closed db invalidates m3.ws_guard")
+  let m_closed = core.vault_ask_memo_for(LW_WS)
+  w222_must(!physical_equal(m_closed, m3) && !m_closed.ws_guard.is_valid(), "closed memo has invalid ws_guard")
+  w222_must(core.vault.ask_memo.get(LW_WS).is_none(), "closed db does not retain ask_memo entry")
+  sh.dispose()
+
+  // Deferred rollback check on an isolated mini-rig with real lookup inside ROLLBACK observer.
+  let (sh_rb, db_rb) = w222_open_db(rt, "w222-vam-rb")
+  let core_rb = w222_vault_core(rt, db_rb, "W-rb")
+  let m_rb = core_rb.vault_ask_memo_for(LW_WS)
+  let missed_during = [false]
+  w222_rollback_check(
+    db_rb,
+    m_rb.ws_guard,
+    "VaultAskMemo",
+    fn() -> Bool { physical_equal(m_rb.db, db_rb) && m_rb.ws_guard.is_current(db_rb) },
+    during_cb=fn() -> Unit {
+      let m_during = core_rb.vault_ask_memo_for(LW_WS)
+      missed_during[0] = !physical_equal(m_during, m_rb)
+    },
+  )
+  w222_must(missed_during[0], "ROLLBACK observer lookup rejected stale VaultAskMemo")
+  let m_after_rb = core_rb.vault_ask_memo_for(LW_WS)
+  w222_must(!physical_equal(m_after_rb, m_rb), "soon_rollback forces fresh VaultAskMemo")
+  core_rb.stop()
+  db_rb.close()
+  sh_rb.dispose()
+}
+
+test "w222 VaultAskMemo: mid-read workspace mutation never caches stale memo" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "w222-vam-mid")
+  let mutate_on_read = [false]
+  let fail_vault_read = [false]
+  let vault_read_failed = [false]
+  let fired = [false]
+  let update_ok = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let mutated_ws = w222_ws_json(LW_WS, "Mutated", 9)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_vault_read[0] && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q.contains("workspace_pref") {
+          vault_read_failed[0] = true
+          return shell::AskResult::Err(shell::ShellError::{ message: "injected vault read error" })
+        }
+      }
+      let res = s.answer(op, args)
+      if mutate_on_read[0] && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q.contains("workspace_pref") {
+          mutate_on_read[0] = false
+          fired[0] = true
+          match db_cell[0] {
+            Some(d) => {
+              match d.run(
+                "UPDATE workspace SET json = ? WHERE id = ?",
+                params=[base_codec::json_str(mutated_ws), base_codec::json_str(LW_WS)],
+              ) {
+                sql::SqlResult::Ok(1) => update_ok[0] = true
+                _ => ()
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match store::open_account_db(sh, "w222-vam-mid") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: open mid vault: " + e.message)
+  }
+  db_cell[0] = Some(db)
+  let core = w222_vault_core(rt, db, "Initial")
+  db.invalidate_caches()
+  mutate_on_read[0] = true
+  let m_stale = core.vault_ask_memo_for(LW_WS)
+  w222_must(fired[0] && update_ok[0], "mid-read workspace UPDATE returned Ok(1) during vault_ask_memo_for")
+  match store::get_workspace(db, LW_WS) {
+    sql::SqlResult::Ok(Some(row)) => w222_must(row.json == mutated_ws, "mid-read UPDATE persisted mutated workspace row")
+    _ => panic("w222_r23_guards_test: expected mutated workspace row")
+  }
+  w222_must(!m_stale.ws_guard.is_valid(), "mid-read mutated VaultAskMemo keeps invalid ws_guard")
+  w222_must(core.vault.ask_memo.get(LW_WS).is_none(), "mid-read mutated VaultAskMemo is not stored in ask_memo")
+
+  let m_next = core.vault_ask_memo_for(LW_WS)
+  w222_must(!physical_equal(m_next, m_stale) && m_next.ws_guard.is_current(db), "next VaultAskMemo rebuilds with valid guard")
+  w222_must(core.vault.ask_memo.get(LW_WS).is_some(), "rebuilt VaultAskMemo is cached")
+
+  // Removing the vault host clears any previously warmed ask_memo entry.
+  core.vault.host = None
+  let m_no_host = core.vault_ask_memo_for(LW_WS)
+  w222_must(!m_no_host.able && !m_no_host.ws_guard.is_valid(), "host removal yields unable invalid memo")
+  w222_must(core.vault.ask_memo.get(LW_WS).is_none(), "host removal clears warmed ask_memo entry")
+
+  // Re-warm with host, then fail vault_held read and verify warmed ask_memo entry is cleared.
+  core.set_vault_host(VtHost::new().host())
+  let m_rewarmed = core.vault_ask_memo_for(LW_WS)
+  w222_must(m_rewarmed.ws_guard.is_current(db) && core.vault.ask_memo.get(LW_WS).is_some(), "rewarmed ask_memo before read error")
+  core.vault.held_kept.clear()
+  db.invalidate_caches()
+  fail_vault_read[0] = true
+  let m_read_err = core.vault_ask_memo_for(LW_WS)
+  fail_vault_read[0] = false
+  w222_must(vault_read_failed[0] && m_read_err.h.is_none() && !m_read_err.ws_guard.is_valid(), "vault read error yields invalid memo with h=None")
+  w222_must(core.vault.ask_memo.get(LW_WS).is_none(), "vault read error clears warmed ask_memo entry")
+
+  db_cell[0] = None
+  core.stop()
+  db.close()
+  s.dispose()
+}
+
+test "w222 VaultAskMemo: symmetric independent shells colliding on (db.id, workspace_gen, vault_pref_gen, losses)" {
+  let rt = effect::Runtime::new()
+  let (sh1, db1) = w222_open_db(rt, "w222-vam-c1")
+  let (sh2, db2) = w222_open_db(rt, "w222-vam-c2")
+  let core1 = w222_vault_core(rt, db1, "Alpha")
+  let core2 = w222_vault_core(rt, db2, "Beta")
+
+  let m1 = core1.vault_ask_memo_for(LW_WS)
+  let m1_hit = core1.vault_ask_memo_for(LW_WS)
+  w222_must(physical_equal(m1_hit, m1), "db1 memo hot-hits before switch")
+  let m2_probe = core2.vault_ask_memo_for(LW_WS)
+  w222_must(
+    db1.id == db2.id &&
+    m1.ws_guard.gens[0] == m2_probe.ws_guard.gens[0] &&
+    store::vault_pref_gen(db1) == store::vault_pref_gen(db2) &&
+    m1.pref_gen == m2_probe.pref_gen &&
+    db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "symmetric independent shells collide on (db.id, workspace_gen, vault_pref_gen, losses)",
+  )
+
+  core1.db = db2
+  let m2 = core1.vault_ask_memo_for(LW_WS)
+  w222_must(!physical_equal(m2, m1) && physical_equal(m2.db, db2), "db1->db2 rejects m1 despite collision")
+
+  core1.db = db1
+  let m1_again = core1.vault_ask_memo_for(LW_WS)
+  w222_must(!physical_equal(m1_again, m2) && physical_equal(m1_again.db, db1), "db2->db1 rejects m2 despite collision")
+
+  core1.stop()
+  core2.stop()
+  db1.close()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "w222 KeptWorkspace: write, same-text re-arm, soon_rollback, read-only/closed, and untrusted workspace_docs_while" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = w222_open_db(rt, "w222-kw-1")
+  let ws = w222_ws(0)
+  let doc1 = w222_ws_json(ws, "Alpha", 1)
+  let doc2 = w222_ws_json(ws, "Beta", 2)
+  let doc3 = w222_ws_json(ws, "Gamma", 3)
+  let core = ClientCore::new(ws, ws + "/st0", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  match store::upsert_workspace(db, ws, doc1, confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: seed kw doc1: " + e.message)
+  }
+
+  let k0 = match core.station_searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k0: " + e.message)
+  }
+  w222_must(physical_equal(k0.db, db) && k0.guard_.is_current(db), "k0 holds db and current guard")
+
+  // Different text write invalidates k0 and parses once.
+  let p0 = core.station_searches.workspace_parses
+  match store::upsert_workspace(db, ws, doc2, confirmed=Some(2000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: seed kw doc2: " + e.message)
+  }
+  w222_must(!k0.guard_.is_current(db), "workspace write invalidates k0.guard_")
+  let k1 = match core.station_searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k1: " + e.message)
+  }
+  w222_must(!physical_equal(k1, k0) && core.station_searches.workspace_parses == p0 + 1L, "doc2 parsed once into k1")
+
+  // Same-text write re-arms k1.guard_ without re-parsing, and subsequent hit runs 0 SQL.
+  let p1 = core.station_searches.workspace_parses
+  match db.run("UPDATE workspace SET json = json WHERE id = ?", params=[base_codec::json_str(ws)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: same-text write: " + e.message)
+  }
+  w222_must(!k1.guard_.is_current(db), "same-text write breaks k1.guard_ until re-read")
+  let k1_rearmed = match core.station_searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k1_rearmed: " + e.message)
+  }
+  w222_must(physical_equal(k1_rearmed, k1) && core.station_searches.workspace_parses == p1, "same-text write reuses k1 without re-parsing")
+  w222_must(k1_rearmed.guard_.is_current(db), "same-text write re-armed k1.guard_ on writable handle")
+  let at_hit = sh.ran.length()
+  let k1_hit = match core.station_searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k1_hit: " + e.message)
+  }
+  w222_must(physical_equal(k1_hit, k1) && w222_ran_count(sh, at_hit, store::sql_workspace_one()) == 0, "re-armed guard hits with 0 SQL")
+
+  // Read-only handle never false-hits (even inside workspace_docs_while) and keeps guard invalid while avoiding re-parse on same text.
+  let other = match store::open_account_db(sh.sh, "w222-kw-1") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: open other: " + e.message)
+  }
+  db.set_read_only(true)
+  let p_ro = core.station_searches.workspace_parses
+  core.workspace_docs_while(fn() -> Unit {
+    let at_ro1 = sh.ran.length()
+    let k_ro1 = match core.station_searches.workspace_kept(db, ws) {
+      sql::SqlResult::Ok(k) => k
+      sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_ro1: " + e.message)
+    }
+    w222_must(!k_ro1.guard_.is_valid() && physical_equal(k_ro1, k1), "read-only same-text leaves guard invalid and avoids re-parse")
+    w222_must(w222_ran_count(sh, at_ro1, store::sql_workspace_one()) == 1, "read-only read 1 executes SQL inside workspace_docs_while")
+    w222_must(core.station_searches.workspace_parses == p_ro, "read-only same-text did not re-parse")
+
+    match store::upsert_workspace(other, ws, doc3, confirmed=Some(3000L)) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("w222_r23_guards_test: other write doc3: " + e.message)
+    }
+    let at_ro2 = sh.ran.length()
+    let k_ro2 = match core.station_searches.workspace_kept(db, ws) {
+      sql::SqlResult::Ok(k) => k
+      sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_ro2: " + e.message)
+    }
+    w222_must(w222_ran_count(sh, at_ro2, store::sql_workspace_one()) == 1, "read-only read 2 still reads SQL inside workspace_docs_while")
+    w222_must(!k_ro2.guard_.is_valid() && k_ro2.text == Some(doc3), "read-only saw external doc3 inside workspace_docs_while")
+  })
+  db.set_read_only(false)
+
+  // Untrusted writable handle: workspace_docs_while clears k.guard_, re-reads once on entry, then hits 0 SQL within scope.
+  db.verified_tables.remove("station_fit")
+  let k_untrusted = match core.station_searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_untrusted: " + e.message)
+  }
+  w222_must(k_untrusted.guard_.is_valid() && k_untrusted.text == Some(doc3), "untrusted writable handle warmed k_untrusted")
+  match store::upsert_workspace(other, ws, doc1, confirmed=Some(4000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: other write doc1: " + e.message)
+  }
+  core.workspace_docs_while(fn() -> Unit {
+    w222_must(!k_untrusted.guard_.is_valid(), "workspace_docs_while clears k.guard_ on untrusted handle")
+    let at_u1 = sh.ran.length()
+    let k_u1 = match core.station_searches.workspace_kept(db, ws) {
+      sql::SqlResult::Ok(k) => k
+      sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_u1: " + e.message)
+    }
+    w222_must(w222_ran_count(sh, at_u1, store::sql_workspace_one()) == 1 && k_u1.text == Some(doc1), "untrusted scope first read fetches doc1")
+    let at_u2 = sh.ran.length()
+    let k_u2 = match core.station_searches.workspace_kept(db, ws) {
+      sql::SqlResult::Ok(k) => k
+      sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_u2: " + e.message)
+    }
+    w222_must(physical_equal(k_u2, k_u1) && w222_ran_count(sh, at_u2, store::sql_workspace_one()) == 0, "untrusted scope second read hits 0 SQL")
+  })
+  other.close()
+
+  // Warm a live k_live before close (without clearing workspace_docs) and verify close invalidates k_live in place.
+  db.verified_tables.set("station_fit", true)
+  let k_live = match core.station_searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_live: " + e.message)
+  }
+  w222_must(k_live.guard_.is_current(db), "k_live current before close")
+  core.stop()
+  db.close()
+  w222_must(!k_live.guard_.is_current(db), "closed db invalidates live k_live.guard_")
+  w222_must(core.station_searches.workspace_kept(db, ws) is sql::SqlResult::Err(_), "closed db workspace_kept returns Err")
+
+  // Account reset drops workspace_docs.
+  core.clear_account_scoped_runtime_state()
+  w222_must(core.station_searches.workspace_docs.length() == 0, "clear_account_scoped_runtime_state clears workspace_docs")
+  sh.dispose()
+
+  // Deferred rollback check on an isolated mini-rig verifying post-rollback SQL re-read.
+  let (sh_rb, db_rb) = w222_open_db(rt, "w222-kw-rb")
+  let core_rb = ClientCore::new(ws, ws + "/st0", rt, db_rb, SimStation::new(rt).transport(), fn() -> Unit {})
+  match store::upsert_workspace(db_rb, ws, doc1, confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: rb seed: " + e.message)
+  }
+  let k_rb = match core_rb.station_searches.workspace_kept(db_rb, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_rb: " + e.message)
+  }
+  let old_rb_guard = k_rb.guard_
+  let during_rb_ok = [false]
+  w222_rollback_check(
+    db_rb,
+    old_rb_guard,
+    "KeptWorkspace",
+    fn() -> Bool { physical_equal(k_rb.db, db_rb) && k_rb.guard_.is_current(db_rb) },
+    during_cb=fn() -> Unit {
+      db_rb.invalidate_caches()
+      let at_during = sh_rb.ran.length()
+      let k_during = match core_rb.station_searches.workspace_kept(db_rb, ws) {
+        sql::SqlResult::Ok(k) => k
+        sql::SqlResult::Err(e) => panic("w222_r23_guards_test: during-rb workspace_kept: " + e.message)
+      }
+      w222_must(w222_ran_count(sh_rb, at_during, store::sql_workspace_one()) > 0, "during-rb workspace_kept ran SELECT")
+      w222_must(!physical_equal(k_during.guard_, old_rb_guard), "during-rb workspace_kept replaced guard instance")
+      w222_must(k_during.guard_.losses == db_rb.soon_rollback_count(), "during-rb guard carries new losses")
+      w222_must(k_during.guard_.is_current(db_rb), "during-rb guard is current")
+      during_rb_ok[0] = true
+    },
+  )
+  w222_must(during_rb_ok[0], "ROLLBACK observer workspace_kept re-read SQL and replaced guard with new losses")
+  w222_must(!old_rb_guard.is_current(db_rb), "old KeptWorkspace guard stays invalid after soon_rollback")
+  core_rb.stop()
+  db_rb.close()
+  sh_rb.dispose()
+}
+
+test "w222 KeptWorkspace: mid-read workspace mutation prevents stamping stale text on fresh guard" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "w222-kw-mid")
+  let ws = w222_ws(3)
+  let doc_a = w222_ws_json(ws, "A", 1)
+  let doc_b = w222_ws_json(ws, "B", 2)
+  let mutate_on_read = [false]
+  let fired = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if mutate_on_read[0] && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q.contains("FROM workspace WHERE id = ?") {
+          mutate_on_read[0] = false
+          fired[0] = true
+          match db_cell[0] {
+            Some(d) => {
+              let _ = d.run(
+                "UPDATE workspace SET json = ? WHERE id = ?",
+                params=[base_codec::json_str(doc_b), base_codec::json_str(ws)],
+              )
+            }
+            None => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match store::open_account_db(sh, "w222-kw-mid") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: open kw mid: " + e.message)
+  }
+  db_cell[0] = Some(db)
+  let searches = StationSearches::new(fn() -> Unit {})
+
+  // 1. Fresh-parse path: read returns doc_a while DB changes to doc_b mid-read.
+  match store::upsert_workspace(db, ws, doc_a, confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: seed doc_a: " + e.message)
+  }
+  db.invalidate_caches()
+  mutate_on_read[0] = true
+  fired[0] = false
+  let k_fresh = match searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_fresh: " + e.message)
+  }
+  w222_must(fired[0], "fresh-parse mid-read mutation fired")
+  w222_must(k_fresh.text == Some(doc_a) && !k_fresh.guard_.is_valid(), "fresh-parse mid-read mutation leaves guard invalid on stale doc_a")
+  let k_b = match searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_b: " + e.message)
+  }
+  w222_must(k_b.text == Some(doc_b) && k_b.guard_.is_current(db), "next trusted read sees doc_b with valid guard")
+
+  // 2. Same-text reuse path: reset DB to doc_a, warm cache, invalidate guard, mutate to doc_b during re-read of doc_a.
+  searches.workspace_docs.clear()
+  match store::upsert_workspace(db, ws, doc_a, confirmed=Some(2000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: reset doc_a: " + e.message)
+  }
+  let k_warm = match searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_warm: " + e.message)
+  }
+  match db.run("UPDATE workspace SET json = json WHERE id = ?", params=[base_codec::json_str(ws)]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: bump same-text: " + e.message)
+  }
+  db.invalidate_caches()
+  mutate_on_read[0] = true
+  fired[0] = false
+  let k_same = match searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_same: " + e.message)
+  }
+  w222_must(fired[0], "same-text mid-read mutation fired")
+  w222_must(physical_equal(k_same, k_warm) && !k_same.guard_.is_valid(), "same-text mid-read mutation clears guard instead of re-arming")
+  let k_b2 = match searches.workspace_kept(db, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: k_b2: " + e.message)
+  }
+  w222_must(k_b2.text == Some(doc_b) && k_b2.guard_.is_current(db), "next trusted read after same-text race sees doc_b")
+
+  db_cell[0] = None
+  db.close()
+  s.dispose()
+}
+
+test "w222 KeptWorkspace: independent shells colliding on (db.id, workspace_gen, losses) never false-hit (different or same text)" {
+  let rt = effect::Runtime::new()
+  let (sh1, db1) = w222_open_db(rt, "w222-kw-c1")
+  let (sh2, db2) = w222_open_db(rt, "w222-kw-c2")
+  let ws = w222_ws(1)
+  let doc1 = w222_ws_json(ws, "Alpha", 1)
+  let doc2 = w222_ws_json(ws, "Beta", 1)
+  match store::upsert_workspace(db1, ws, doc1, confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: kw c1 seed: " + e.message)
+  }
+  match store::upsert_workspace(db2, ws, doc2, confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: kw c2 seed: " + e.message)
+  }
+  let searches = StationSearches::new(fn() -> Unit {})
+  let k1 = match searches.workspace_kept(db1, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: kw c1 k1: " + e.message)
+  }
+  let g2 = store::DbGuard::new(["workspace"], require_trusted=false)
+  w222_must(g2.settle(db2) is store::DbSettle::Reset, "probe kw db2")
+  w222_must(
+    db1.id == db2.id && k1.guard_.gens[0] == g2.gens[0] && db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "independent shells collide on (db.id, workspace_gen, losses)",
+  )
+  w222_must(k1.text == Some(doc1), "db1 returns Alpha")
+
+  let k2 = match searches.workspace_kept(db2, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: kw c2 k2: " + e.message)
+  }
+  w222_must(!physical_equal(k2, k1) && k2.text == Some(doc2), "db1->db2 rejects k1 and reads Beta")
+
+  let k1_back = match searches.workspace_kept(db1, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: kw c1 back: " + e.message)
+  }
+  w222_must(!physical_equal(k1_back, k2) && k1_back.text == Some(doc1), "db2->db1 rejects k2 and reads Alpha")
+
+  // Same text on two distinct handles with colliding metadata must still not reuse k1_back.
+  match store::upsert_workspace(db2, ws, doc1, confirmed=Some(1000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: kw c2 same doc1: " + e.message)
+  }
+  match store::upsert_workspace(db1, ws, doc1, confirmed=Some(2000L)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: kw c1 align gen: " + e.message)
+  }
+  let k1_same = match searches.workspace_kept(db1, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: kw c1 same: " + e.message)
+  }
+  let g2_same = store::DbGuard::new(["workspace"], require_trusted=false)
+  w222_must(g2_same.settle(db2) is store::DbSettle::Reset, "probe kw db2 same")
+  w222_must(
+    db1.id == db2.id && k1_same.guard_.gens[0] == g2_same.gens[0] && db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "same-text independent shells collide on (db.id, workspace_gen, losses)",
+  )
+  let k2_same = match searches.workspace_kept(db2, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: kw c2 same: " + e.message)
+  }
+  w222_must(!physical_equal(k2_same, k1_same) && physical_equal(k2_same.db, db2), "same-text db1->db2 does not reuse k1_same")
+
+  db1.close()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "w222 SharedMarkGuard and MarksKept: fast-path, write, soon_rollback, read-only/closed, write error, and A/B/A" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = w222_open_db(rt, "w222-sm-1")
+  let c = ClientCore::new("ws", TS_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let tag = ("etag-1", c.events.marks_sync_scope(c.events.answered_as()))
+  match c.events.apply_marks_to_db(w222_marks_payload([("s-1", 100)]), true, marks_tag=Some(tag)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: seed marks: " + e.message)
+  }
+
+  // Fast-path skip when SharedMarkGuard is current: 0 SQL statements touch shared_mark.
+  let g0 = match shared_mark_guard(db) {
+    Some(g) => g
+    None => panic("w222_r23_guards_test: expected g0")
+  }
+  w222_must(shared_mark_guard_matches(g0, db), "g0 matches db")
+  let at_fast = sh.ran.length()
+  let _ = cue_in(c, fn(burst : sql::Burst) -> sql::SqlResult[MarkTargets] {
+    c.events.apply_whole_marks_in_burst(burst, w222_marks_payload([("s-1", 999)]), [], Map::new(), kept_guard=Some(g0))
+  })
+  w222_must(w222_ran_count(sh, at_fast, "shared_mark") == 0, "matching SharedMarkGuard skips shared_mark SQL")
+  w222_must(w222_mark_val(db, TS_ST, "pin", "s-1") == Some("100"), "fast-path kept existing mark value")
+
+  // Writing shared_mark invalidates g0 and forces apply_whole_marks_in_burst to apply the new payload.
+  let _ = cue_in(c, fn(burst : sql::Burst) -> sql::SqlResult[Unit] {
+    upsert_shared_mark_in_burst(burst, TS_ST, "pin", "s-1", Some("101"))
+  })
+  w222_must(!shared_mark_guard_matches(g0, db), "shared_mark write invalidates g0")
+  let _ = cue_in(c, fn(burst : sql::Burst) -> sql::SqlResult[MarkTargets] {
+    c.events.apply_whole_marks_in_burst(burst, w222_marks_payload([("s-1", 200)]), [], Map::new(), kept_guard=Some(g0))
+  })
+  w222_must(w222_mark_val(db, TS_ST, "pin", "s-1") == Some("200"), "stale SharedMarkGuard did not skip update")
+
+  // Warm marks_kept with etag-2 and verify A/B/A alternating two stations replays each station's own marks.
+  let tag2 = ("etag-2", c.events.marks_sync_scope(c.events.answered_as()))
+  match c.events.apply_marks_to_db(w222_marks_payload([("s-1", 200)]), true, marks_tag=Some(tag2)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: seed etag-2: " + e.message)
+  }
+  let c_b = ClientCore::new("ws", "ws/st-b", rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let tag_b = ("etag-b", c_b.events.marks_sync_scope(c_b.events.answered_as()))
+  match c_b.events.apply_marks_to_db(w222_marks_payload([("s-b", 303)]), true, marks_tag=Some(tag_b)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: seed st-b: " + e.message)
+  }
+  match c.events.marks_replay(c.events.answered_as(), tag2) {
+    Some((j_a1, Some(rg_a1))) => w222_must(w222_pin_in_json(j_a1, "s-1") == Some(200) && shared_mark_guard_matches(rg_a1, db), "A replay returns 200 with valid guard")
+    _ => panic("w222_r23_guards_test: expected A replay guard")
+  }
+  match c_b.events.marks_replay(c_b.events.answered_as(), tag_b) {
+    Some((j_b, Some(rg_b))) => w222_must(w222_pin_in_json(j_b, "s-b") == Some(303) && shared_mark_guard_matches(rg_b, db), "B replay returns 303 with valid guard")
+    _ => panic("w222_r23_guards_test: expected B replay guard")
+  }
+  match c.events.marks_replay(c.events.answered_as(), tag2) {
+    Some((j_a2, Some(rg_a2))) => w222_must(w222_pin_in_json(j_a2, "s-1") == Some(200) && shared_mark_guard_matches(rg_a2, db), "second A replay returns 200 with valid guard")
+    _ => panic("w222_r23_guards_test: expected second A replay guard")
+  }
+
+  // Read-only test based on a fresh live guard: marks_replay MUST return Some((_, None)).
+  let g_ro_live = match shared_mark_guard(db) {
+    Some(g) => g
+    None => panic("w222_r23_guards_test: expected g_ro_live")
+  }
+  w222_must(shared_mark_guard_matches(g_ro_live, db), "g_ro_live current before read-only")
+  db.set_read_only(true)
+  w222_must(shared_mark_guard(db).is_none(), "read-only shared_mark_guard returns None")
+  w222_must(!shared_mark_guard_matches(g_ro_live, db), "read-only invalidates live g_ro_live")
+  match c.events.marks_replay(c.events.answered_as(), tag2) {
+    Some((j_ro, None)) => w222_must(w222_pin_in_json(j_ro, "s-1") == Some(200), "read-only marks_replay reads disk and returns None guard")
+    _ => panic("w222_r23_guards_test: read-only marks_replay must return Some((_, None))")
+  }
+  db.set_read_only(false)
+
+  // Closed test based on a fresh live guard.
+  let g_close_live = match shared_mark_guard(db) {
+    Some(g) => g
+    None => panic("w222_r23_guards_test: expected g_close_live")
+  }
+  w222_must(shared_mark_guard_matches(g_close_live, db), "g_close_live current before close")
+  c_b.stop()
+  c.stop()
+  db.close()
+  w222_must(shared_mark_guard(db).is_none(), "closed shared_mark_guard returns None")
+  w222_must(!shared_mark_guard_matches(g_close_live, db), "closed invalidates live g_close_live")
+  w222_must(!(c.events.marks_replay(c.events.answered_as(), tag2) is Some((_, Some(_)))), "closed marks_replay never returns a valid guard")
+  sh.dispose()
+
+  // Write failure must not advance marks_kept cache.
+  let s_err = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s_err, "w222-sm-err")
+  let fail_mark_write = [false]
+  let sh_err = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if fail_mark_write[0] && op == "sql.run" && cj_string(args, "sql").unwrap_or("").contains("shared_mark") {
+        return shell::AskResult::Err(shell::ShellError::{ message: "injected shared_mark error" })
+      }
+      s_err.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_err = match store::open_account_db(sh_err, "w222-sm-err") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: open sm err: " + e.message)
+  }
+  let c_err = ClientCore::new("ws", TS_ST, rt, db_err, SimStation::new(rt).transport(), fn() -> Unit {})
+  let tag_ok = ("etag-ok", c_err.events.marks_sync_scope(c_err.events.answered_as()))
+  match c_err.events.apply_marks_to_db(w222_marks_payload([("s-1", 50)]), true, marks_tag=Some(tag_ok)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: seed ok marks: " + e.message)
+  }
+  let g_err0 = match shared_mark_guard(db_err) { Some(g) => g; None => panic("w222_r23_guards_test: expected g_err0") }
+  fail_mark_write[0] = true
+  let fail_res = c_err.events.apply_marks_to_db(w222_marks_payload([("s-1", 777)]), true, marks_tag=Some(("etag-fail", c_err.events.marks_sync_scope(c_err.events.answered_as()))))
+  fail_mark_write[0] = false
+  w222_must(fail_res is sql::SqlResult::Err(_), "shared_mark write error propagated")
+  w222_must(w222_mark_val(db_err, TS_ST, "pin", "s-1") == Some("50"), "failed write left DB at 50")
+  match c_err.events.woke.marks_kept {
+    Some(mk) => w222_must(mk.tag == tag_ok, "failed write did not replace marks_kept tag")
+    None => ()
+  }
+  w222_must(!shared_mark_guard_matches(g_err0, db_err), "failed write invalidated prior guard fail-closed")
+  let at_err_replay = s_err.ran.length()
+  match c_err.events.marks_replay(c_err.events.answered_as(), tag_ok) {
+    Some((j_ok, _)) => w222_must(w222_pin_in_json(j_ok, "s-1") == Some(50), "failed write did not poison marks_kept")
+    None => panic("w222_r23_guards_test: expected ok marks_replay after failed write")
+  }
+  w222_must(w222_ran_count(s_err, at_err_replay, "shared_mark") > 0, "failed write forced marks_replay to re-read disk")
+  c_err.stop()
+  db_err.close()
+  s_err.dispose()
+
+  // Deferred rollback check on an isolated mini-rig including marks_replay inside ROLLBACK observer.
+  let (sh_rb, db_rb) = w222_open_db(rt, "w222-sm-rb")
+  let c_rb = ClientCore::new("ws", TS_ST, rt, db_rb, SimStation::new(rt).transport(), fn() -> Unit {})
+  let tag_rb = ("etag-rb", c_rb.events.marks_sync_scope(c_rb.events.answered_as()))
+  match c_rb.events.apply_marks_to_db(w222_marks_payload([("s-1", 10)]), true, marks_tag=Some(tag_rb)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: rb seed marks: " + e.message)
+  }
+  // Confirm marks_kept is warm (0 shared_mark SQL) before rollback.
+  let at_warm = sh_rb.ran.length()
+  match c_rb.events.marks_replay(c_rb.events.answered_as(), tag_rb) {
+    Some((j_warm, Some(_))) => w222_must(w222_pin_in_json(j_warm, "s-1") == Some(10), "warm marks_replay before rollback")
+    _ => panic("w222_r23_guards_test: expected warm marks_replay before rollback")
+  }
+  w222_must(w222_ran_count(sh_rb, at_warm, "shared_mark") == 0, "warm marks_replay reads 0 shared_mark SQL")
+  let g_rb = match shared_mark_guard(db_rb) {
+    Some(g) => g
+    None => panic("w222_r23_guards_test: expected g_rb")
+  }
+  let replayed_from_disk = [false]
+  w222_rollback_check(
+    db_rb,
+    g_rb.guard_,
+    "SharedMarkGuard",
+    fn() -> Bool { shared_mark_guard_matches(g_rb, db_rb) },
+    during_cb=fn() -> Unit {
+      let at_during = sh_rb.ran.length()
+      let _ = c_rb.events.marks_replay(c_rb.events.answered_as(), tag_rb)
+      replayed_from_disk[0] = w222_ran_count(sh_rb, at_during, "shared_mark") > 0
+    },
+  )
+  w222_must(replayed_from_disk[0], "ROLLBACK observer marks_replay rejected stale marks_kept and read disk")
+  let _ = cue_in(c_rb, fn(burst : sql::Burst) -> sql::SqlResult[MarkTargets] {
+    c_rb.events.apply_whole_marks_in_burst(burst, w222_marks_payload([("s-1", 20)]), [], Map::new(), kept_guard=Some(g_rb))
+  })
+  w222_must(w222_mark_val(db_rb, TS_ST, "pin", "s-1") == Some("20"), "soon_rollback forced update despite g_rb")
+  c_rb.stop()
+  db_rb.close()
+  sh_rb.dispose()
+}
+
+test "w222 SharedMarkGuard and MarksKept: independent shells colliding on (db.id, gens, losses) never false-hit" {
+  let rt = effect::Runtime::new()
+  let (sh1, db1) = w222_open_db(rt, "w222-sm-c1")
+  let (sh2, db2) = w222_open_db(rt, "w222-sm-c2")
+  let c1 = ClientCore::new("ws", TS_ST, rt, db1, SimStation::new(rt).transport(), fn() -> Unit {})
+  let c2 = ClientCore::new("ws", TS_ST, rt, db2, SimStation::new(rt).transport(), fn() -> Unit {})
+  let tag = ("etag-col", c1.events.marks_sync_scope(c1.events.answered_as()))
+
+  match c1.events.apply_marks_to_db(w222_marks_payload([("s-1", 1)]), true, marks_tag=Some(tag)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: seed c1 marks: " + e.message)
+  }
+  match c2.events.apply_marks_to_db(w222_marks_payload([("s-1", 2)]), true, marks_tag=Some(tag)) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: seed c2 marks: " + e.message)
+  }
+  let g1 = match shared_mark_guard(db1) { Some(g) => g; None => panic("w222_r23_guards_test: expected g1") }
+  let g2 = match shared_mark_guard(db2) { Some(g) => g; None => panic("w222_r23_guards_test: expected g2") }
+  let mk1 = match c1.events.woke.marks_kept { Some(m) => m; None => panic("w222_r23_guards_test: expected mk1") }
+  let mk2 = match c2.events.woke.marks_kept { Some(m) => m; None => panic("w222_r23_guards_test: expected mk2") }
+  w222_must(
+    db1.id == db2.id &&
+    g1.guard_.gens[0] == g2.guard_.gens[0] &&
+    mk1.guard_.gens[0] == mk2.guard_.gens[0] &&
+    mk1.guard_.gens[1] == mk2.guard_.gens[1] &&
+    db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "independent shells collide on (db.id, shared_mark_gen, shared_meta_gen, losses)",
+  )
+
+  // MarksKept collision: switching c1.events.db to db2 must return db2's pin=2 instead of db1's cached pin=1.
+  c1.events.db = db2
+  match c1.events.marks_replay(c1.events.answered_as(), tag) {
+    Some((j_sw, Some(rg_sw))) => {
+      w222_must(w222_pin_in_json(j_sw, "s-1") == Some(2), "marks_replay on db2 returned 2, not stale 1")
+      w222_must(shared_mark_guard_matches(rg_sw, db2), "marks_replay guard matches db2")
+    }
+    _ => panic("w222_r23_guards_test: expected marks_replay on db2")
+  }
+  c1.events.db = db1
+
+  // SharedMarkGuard collision: db1 -> db2 must not skip applying s-2 even with colliding metadata.
+  w222_must(!shared_mark_guard_matches(g1, db2), "db1->db2 rejects g1")
+  let _ = cue_in(c2, fn(burst : sql::Burst) -> sql::SqlResult[MarkTargets] {
+    c2.events.apply_whole_marks_in_burst(burst, w222_marks_payload([("s-1", 2), ("s-2", 20)]), [], Map::new(), kept_guard=Some(g1))
+  })
+  w222_must(w222_mark_val(db2, TS_ST, "pin", "s-2") == Some("20"), "db2 wrote s-2 instead of false-skipping")
+
+  // Re-align shared_mark_gen on both sides, then verify db2 -> db1 also rejects g2_now.
+  let _ = cue_in(c1, fn(burst : sql::Burst) -> sql::SqlResult[MarkTargets] {
+    c1.events.apply_whole_marks_in_burst(burst, w222_marks_payload([("s-1", 10)]), [], Map::new())
+  })
+  let g1_now = match shared_mark_guard(db1) { Some(g) => g; None => panic("w222_r23_guards_test: expected g1_now") }
+  let g2_now = match shared_mark_guard(db2) { Some(g) => g; None => panic("w222_r23_guards_test: expected g2_now") }
+  w222_must(
+    db1.id == db2.id && g1_now.guard_.gens[0] == g2_now.guard_.gens[0] && db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "re-aligned shells collide on (db.id, shared_mark_gen, losses)",
+  )
+  w222_must(!shared_mark_guard_matches(g2_now, db1), "db2->db1 rejects g2_now")
+  let _ = cue_in(c1, fn(burst : sql::Burst) -> sql::SqlResult[MarkTargets] {
+    c1.events.apply_whole_marks_in_burst(burst, w222_marks_payload([("s-1", 10), ("s-3", 30)]), [], Map::new(), kept_guard=Some(g2_now))
+  })
+  w222_must(w222_mark_val(db1, TS_ST, "pin", "s-3") == Some("30"), "db1 wrote s-3 instead of false-skipping")
+
+  c1.stop()
+  c2.stop()
+  db1.close()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "w222 marks_replay: cold 304 discards torn soon_tx read on rollback and refetches unconditional 200" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "w222-cold-304-rb")
+  let rollback_on_read = [false]
+  let fired = [false]
+  let restored_1001 = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if rollback_on_read[0] && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q.contains(SMF_FULL) {
+          rollback_on_read[0] = false
+          fired[0] = true
+          match db_cell[0] {
+            Some(d) => {
+              d.rollback_soon()
+              restored_1001[0] = w222_mark_val(d, SMF_ST, "pin", "c-1") == Some("1001")
+            }
+            None => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match store::open_account_db(sh, "w222-cold-304-rb") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: open cold 304 rb: " + e.message)
+  }
+  db_cell[0] = Some(db)
+
+  // 1. Seed 200 marks via the real scheduler (pin c-1 = 1001, valid viewer and tag).
+  let payload_1001 = base_codec::json_obj([
+    ("me", base_codec::json_str(SMF_ME)),
+    ("pins", base_codec::json_obj([("c-1", base_codec::json_int(1001))])),
+  ])
+  let st = SmfStation::{ marks: [payload_1001], log: [] }
+  let warm = smf_link(db, st)
+  smf_fetch(rt, warm)
+  w222_must(st.log.length() == 1 && !st.log[0].0 && st.log[0].1 == 200, "initial 200 marks fetch")
+  w222_must(w222_mark_val(db, SMF_ST, "pin", "c-1") == Some("1001"), "seeded pin c-1 = 1001")
+
+  // 2. Build a cold link reusing db, stage uncommitted c-1 = 2002 in soon_tx (tag untouched).
+  let cold = smf_link(db, st)
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    upsert_shared_mark_in_burst(tx, SMF_ST, "pin", "c-1", Some("2002"))
+  })
+  w222_must(w222_mark_val(db, SMF_ST, "pin", "c-1") == Some("2002"), "staged pin c-1 = 2002 in open soon_tx")
+
+  // 3. Direct marks_replay check: torn read rolled back mid-read returns outer None.
+  let tag = (SMF_TAG, cold.ev.marks_sync_scope(SMF_ME))
+  rollback_on_read[0] = true
+  fired[0] = false
+  restored_1001[0] = false
+  w222_must(cold.ev.marks_replay(SMF_ME, tag).is_none(), "direct cold marks_replay returns None when rolled back mid-read")
+  w222_must(fired[0] && restored_1001[0], "direct rollback fired and restored 1001")
+
+  // 4. Full scheduler cold 304 check: torn 2002 discarded, scheduler refetches unconditional 200 with 1001.
+  let cold_sched = smf_link(db, st)
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    upsert_shared_mark_in_burst(tx, SMF_ST, "pin", "c-1", Some("2002"))
+  })
+  w222_must(w222_mark_val(db, SMF_ST, "pin", "c-1") == Some("2002"), "re-staged pin c-1 = 2002 in open soon_tx")
+  rollback_on_read[0] = true
+  fired[0] = false
+  restored_1001[0] = false
+  smf_fetch(rt, cold_sched)
+  w222_must(fired[0] && restored_1001[0], "scheduler cold 304 rollback fired and restored 1001")
+  w222_must(
+    st.log.length() == 3 && st.log[1].0 && st.log[1].1 == 304 && !st.log[2].0 && st.log[2].1 == 200,
+    "cold 304 fell back to unconditional GET /marks 200",
+  )
+  w222_must(w222_mark_val(db, SMF_ST, "pin", "c-1") == Some("1001"), "DB stays at 1001 after unconditional refetch")
+
+  // 5. Subsequent warm 304 replays 1001 with valid guard.
+  smf_fetch(rt, cold_sched)
+  w222_must(st.log.length() == 4 && st.log[3].0 && st.log[3].1 == 304, "next read hits warm 304")
+  w222_must(w222_mark_val(db, SMF_ST, "pin", "c-1") == Some("1001"), "warm 304 kept 1001")
+  match cold_sched.ev.marks_replay(SMF_ME, (SMF_TAG, cold_sched.ev.marks_sync_scope(SMF_ME))) {
+    Some((j_ok, Some(rg_ok))) => w222_must(w222_pin_in_json(j_ok, "c-1") == Some(1001) && shared_mark_guard_matches(rg_ok, db), "warm marks_replay returns 1001 with valid guard")
+    _ => panic("w222_r23_guards_test: expected warm marks_replay after recovery")
+  }
+
+  db_cell[0] = None
+  db.close()
+  s.dispose()
+}
