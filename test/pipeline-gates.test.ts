@@ -2134,7 +2134,8 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
   assert.doesNotMatch(mqPack, /PION_NO_PROVENANCE=1.*build\.sh/);
 
   const macCache = readFileSync(new URL("../.github/workflows/macos-pion-cache.yml", import.meta.url), "utf8");
-  const warmBuild = macCache.slice(macCache.indexOf("            macos-build)"), macCache.indexOf("          esac"));
+  const warmBuildStart = macCache.indexOf("            macos-build)");
+  const warmBuild = macCache.slice(warmBuildStart, macCache.indexOf("          esac", warmBuildStart));
   const warmDebugBuilds = warmBuild.split("\n").filter((l) => /pionc build pion\/station-host\//.test(l));
   assert.equal(warmDebugBuilds.length, 6, "six debug pionc build calls in macos-pion-cache.yml macos-build");
   for (const line of warmDebugBuilds) {
@@ -2142,6 +2143,15 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
   }
   assert.doesNotMatch(warmBuild, /export PION_NO_PROVENANCE/);
   assert.doesNotMatch(warmBuild, /PION_NO_PROVENANCE=1.*build\.sh/);
+
+  const combinedBuild = macCache.slice(macCache.indexOf("id: warm-build"));
+  const combinedDebugBuilds = combinedBuild.split("\n").filter((l) => /pionc build pion\/station-host\//.test(l));
+  assert.equal(combinedDebugBuilds.length, 6, "six debug pionc build calls in macos-pion-cache.yml warm-combined");
+  for (const line of combinedDebugBuilds) {
+    assert.match(line, /^\s+PION_NO_PROVENANCE=1 pionc build pion\/station-host\//, `inline PION_NO_PROVENANCE=1 on: ${line.trim()}`);
+  }
+  assert.doesNotMatch(combinedBuild, /export PION_NO_PROVENANCE/);
+  assert.doesNotMatch(combinedBuild, /PION_NO_PROVENANCE=1.*build\.sh/);
 });
 
 test("pion-station-main: station-host-sessions and station-host-upkeep run every host_upkeep suite, each once", () => {
@@ -5261,6 +5271,14 @@ test("a cache of pionc's git checkouts is keyed by its pionc's pin beside the lo
         seen++;
         const key = String(step.with?.key);
         const at = `${file}::${name}: ${key}`;
+        if (key === "${{ needs.check.outputs.git_key }}") {
+          const checkSteps = doc.jobs?.check?.steps ?? [];
+          assert.ok(
+            checkSteps.some((s) => s.run?.includes("hash.mjs")),
+            `${at} is made by check's hash.mjs`,
+          );
+          continue;
+        }
         if (made[key]) {
           assert.ok(runs(made[key]), `${at} is made by ${made[key]}`);
           continue;

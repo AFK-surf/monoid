@@ -1444,7 +1444,7 @@ test("macos-pion-cache.yml stays in sync with pipeline.yml hosted macOS station-
     assert.match(blk, /^          lookup-only: true$/m);
   }
   assert.match(warmer, /id: hit-reach-macos[\s\S]*?restore-keys:\s*\|\s*\n\s*\$\{\{ steps\.keys\.outputs\.reach_macos_prefix \}\}\n/);
-  assert.match(warmer, /sparse-checkout: &station-host-paths \|[\s\S]*?\n {12}client\n/, "macos-pion-cache.yml sparse-checkout must include client/Cargo.toml and client/Cargo.lock");
+  assert.match(warmer, /(?:INPUT_SPARSE_CHECKOUT|sparse-checkout): &station-host-paths \|[\s\S]*?\n {12}client\n/, "macos-pion-cache.yml sparse-checkout must include client/Cargo.toml and client/Cargo.lock");
   const checkJob = warmer.slice(warmer.indexOf("\n  check:\n"), warmer.indexOf("\n  warm:\n"));
   assert.match(checkJob, /- uses: \.\/\.github\/actions\/node/, "check job must use pinned Node 24 for scripts/native.ts");
   const keysStep = warmer.match(/id: keys[\s\S]*?run: \|\n((?: {10}.*\n)+)/)?.[1];
@@ -1486,6 +1486,9 @@ echo ${shellKey}
     assert.equal(kv.cas_macos, "pion-cas-v2-pipeline-station-host-macos-hash_not_rev-srcs");
     assert.equal(kv.cas_sessions, "pion-cas-v2-pipeline-station-host-macos-sessions-hash_not_rev-srcs");
     assert.equal(kv.cas_build, "pion-cas-v2-pipeline-station-host-macos-build-hash_not_rev-srcs");
+    assert.equal(kv.cas_macos_prefix, "pion-cas-v2-pipeline-station-host-macos-hash_not_rev-");
+    assert.equal(kv.cas_sessions_prefix, "pion-cas-v2-pipeline-station-host-macos-sessions-hash_not_rev-");
+    assert.equal(kv.cas_build_prefix, "pion-cas-v2-pipeline-station-host-macos-build-hash_not_rev-");
     assert.equal(kv.reach_macos_prefix, `pion-station-reach-station-host-macos-darwin-arm64-v2-${rev}-${shellKey}`, "reach_macos_prefix must use 40-char git rev and 24-char shell_key");
   } finally {
     rmSync(reachTmp, { recursive: true, force: true });
@@ -1534,7 +1537,17 @@ echo ${shellKey}
   const refs = warmer.split("\n").filter((l) => l.includes("inputs.ref"));
   assert.equal(refs.length, 4, "the input itself is read by the group, two conditions and one variable: never put into a script or a checkout");
   const checkouts = warmer.split("\n      - ").filter((step) => step.startsWith("uses: actions/checkout@"));
-  assert.deepEqual(checkouts.map((step) => /^          ref: (.+)$/m.exec(step)?.[1]), ["${{ steps.branch.outputs.sha }}", "${{ needs.check.outputs.sha }}"]);
+  assert.deepEqual(
+    checkouts.map((step) => /^          ref: (.+)$/m.exec(step)?.[1]),
+    ["${{ steps.branch.outputs.sha }}", "${{ needs.check.outputs.sha }}", "${{ needs.check.outputs.sha }}"],
+  );
+  // All three jobs use seeded cone-mode sparse checkout and never pass inputs.ref into INPUT_REF.
+  const seededSteps = warmer.split("\n      - ").filter((step) => step.startsWith("name: Seeded sparse checkout\n"));
+  assert.equal(seededSteps.length, 3, "check, warm, and warm-combined all use seeded sparse checkout");
+  assert.deepEqual(
+    seededSteps.map((step) => /^          INPUT_REF: (.+)$/m.exec(step)?.[1]),
+    ["${{ steps.branch.outputs.sha || github.sha }}", "${{ needs.check.outputs.sha || github.sha }}", "${{ github.sha }}"],
+  );
   const refTmp = mkdtempSync(join(tmpdir(), "mac-cache-ref-"));
   try {
     // (GitHub's answer, by the path asked for)
@@ -1562,7 +1575,50 @@ echo ${shellKey}
     rmSync(refTmp, { recursive: true, force: true });
   }
   assert.match(warmer, /matrix\.refresh_reach == true/, "install step must run when refresh_reach is set");
-  assert.match(warmer, /^    if: needs\.check\.result == 'success' && needs\.check\.outputs\.slots != '\[\]'$/m);
+  assert.match(warmer, /^    if: needs\.check\.result == 'success' && needs\.check\.outputs\.combined != 'true' && needs\.check\.outputs\.slots != '\[\]'$/m);
+  assert.match(warmer, /^    if: needs\.check\.result == 'success' && needs\.check\.outputs\.combined == 'true'$/m);
+
+  // Validate combined routing matrix extracted straight from check's plan step.
+  const combinedExpr = warmer.match(/SLOTS_JSON="\$slots" node -e '([\s\S]*?)' > "\$RUNNER_TEMP\/plan-meta"/)?.[1];
+  assert.ok(combinedExpr, "combined routing script present in check plan step");
+  const planMetaFor = (event: string, ref: string, missed: string[] = [], branch = "") => {
+    const slots = slotsFor(event, missed, branch);
+    const env: Record<string, string> = {
+      GITHUB_EVENT_NAME: event,
+      GITHUB_REF: ref,
+      BRANCH_SHA: branch,
+      SLOTS_JSON: JSON.stringify(slots),
+    };
+    for (const key of ["GIT", "TC", "MACOS", "SESSIONS", "BUILD", "REACH_MACOS"]) {
+      env[`HIT_${key}`] = missed.includes(key) ? "" : "true";
+    }
+    const ran = spawnSync(process.execPath, ["-e", combinedExpr], { env, encoding: "utf8" });
+    assert.equal(ran.status, 0, ran.stderr);
+    return Object.fromEntries(ran.stdout.trim().split("\n").map((l) => {
+      const i = l.indexOf("=");
+      return [l.slice(0, i), l.slice(i + 1)];
+    }));
+  };
+  assert.deepEqual(
+    planMetaFor("schedule", "refs/heads/main", ["MACOS", "SESSIONS", "BUILD"]),
+    { combined: "true", need_macos: "true", need_sessions: "true", need_build: "true", refresh_reach: "false" },
+  );
+  assert.deepEqual(
+    planMetaFor("push", "refs/heads/main", ["MACOS", "BUILD"]),
+    { combined: "true", need_macos: "true", need_sessions: "false", need_build: "true", refresh_reach: "false" },
+  );
+  assert.deepEqual(
+    planMetaFor("schedule", "refs/heads/main", ["REACH_MACOS", "BUILD"]),
+    { combined: "true", need_macos: "true", need_sessions: "false", need_build: "true", refresh_reach: "true" },
+  );
+  assert.equal(planMetaFor("schedule", "refs/heads/main", ["MACOS"]).combined, "false", "single slot uses warm");
+  assert.equal(planMetaFor("schedule", "refs/heads/main", ["REACH_MACOS"]).combined, "false", "single reach miss uses warm");
+  assert.equal(planMetaFor("schedule", "refs/heads/main", ["SESSIONS"]).combined, "false", "single sessions miss uses warm");
+  assert.equal(planMetaFor("schedule", "refs/heads/main", ["GIT", "MACOS", "SESSIONS", "BUILD"]).combined, "false", "cold git uses parallel warm");
+  assert.equal(planMetaFor("schedule", "refs/heads/main", ["TC", "MACOS", "SESSIONS", "BUILD"]).combined, "false", "cold tc uses parallel warm");
+  assert.equal(planMetaFor("workflow_dispatch", "refs/heads/main", ["MACOS", "SESSIONS", "BUILD"], branchSha).combined, "false", "branch dispatch uses parallel warm");
+  assert.equal(planMetaFor("workflow_dispatch", "refs/heads/release/1.0", ["MACOS", "SESSIONS", "BUILD"]).combined, "false", "release branch uses parallel warm");
+  assert.equal(planMetaFor("schedule", "refs/heads/main", []).combined, "false", "all hits run neither warm job");
 
   // Keep macos-build pionc build targets in exact lockstep with pipeline.yml's station-host-macos-build.
   const buildJobStart = pipeline.indexOf("\n  station-host-macos-build:\n");
@@ -1571,10 +1627,46 @@ echo ${shellKey}
   const buildJob = pipeline.slice(buildJobStart, buildJobEnd < 0 ? undefined : buildJobStart + 1 + buildJobEnd);
   const extractTargets = (src: string) =>
     [...src.matchAll(/pionc build (pion\/station-host\/[^\s]+)/g)].map((m) => m[1]!).sort();
+  const warmJobBlock = warmer.slice(warmer.indexOf("\n  warm:\n"), warmer.indexOf("\n  warm-combined:\n"));
+  const warmCombinedBlock = warmer.slice(warmer.indexOf("\n  warm-combined:\n"));
   const pipelineTargets = extractTargets(buildJob);
-  const warmerTargets = extractTargets(warmer);
   assert.ok(pipelineTargets.length >= 6, `expected >= 6 pionc build targets in station-host-macos-build, got ${pipelineTargets.length}`);
-  assert.deepEqual(warmerTargets, pipelineTargets, "macos-pion-cache.yml macos-build targets must match pipeline.yml");
+  assert.deepEqual(extractTargets(warmJobBlock), pipelineTargets, "macos-pion-cache.yml warm macos-build targets must match pipeline.yml");
+  assert.deepEqual(extractTargets(warmCombinedBlock), pipelineTargets, "macos-pion-cache.yml warm-combined macos-build targets must match pipeline.yml");
+
+  // warm-combined must keep literal ~/.cache/pion/cas paths, exact 6-key names, 1536 MB compile cap, 640 MB pack-ci, and no git/tc saves.
+  assert.match(warmCombinedBlock, /^    timeout-minutes: 8$/m);
+  assert.match(warmCombinedBlock, /PION_CACHE_MAX_MB: '1536'/);
+  assert.match(warmCombinedBlock, /JOB_END=\$\(\( now \+ 8 \* 60 - 5 \)\)/);
+  assert.doesNotMatch(warmCombinedBlock, /key: \$\{\{ needs\.check\.outputs\.(git_key|tc_key) \}\}[\s\S]{0,120}actions\/cache\/save/);
+  const combinedSaves = warmCombinedBlock.split("\n      - ").filter((s) => s.includes("uses: actions/cache/save@v6"));
+  assert.equal(combinedSaves.length, 4, "warm-combined saves only cas_macos, reach_macos, cas_sessions, cas_build");
+  const casSaves = combinedSaves.filter((s) => s.includes("needs.check.outputs.cas_"));
+  assert.deepEqual(
+    casSaves.map((s) => /^          key: (.+)$/m.exec(s)?.[1]),
+    [
+      "${{ needs.check.outputs.cas_macos }}",
+      "${{ needs.check.outputs.cas_sessions }}",
+      "${{ needs.check.outputs.cas_build }}",
+    ],
+  );
+  for (const s of casSaves) {
+    assert.equal(/^          path: (.+)$/m.exec(s)?.[1]?.trim(), "~/.cache/pion/cas");
+    assert.match(s, /timeout-minutes: 1/);
+  }
+  const combinedCasRestores = warmCombinedBlock.split("\n      - ").filter((s) => s.startsWith("id: restore-cas-"));
+  assert.equal(combinedCasRestores.length, 3);
+  for (const r of combinedCasRestores) {
+    assert.equal(/^          path: (.+)$/m.exec(r)?.[1]?.trim(), "~/.cache/pion/cas");
+  }
+  const packCalls = warmCombinedBlock.match(/cache pack-ci --cache-dir "\$HOME\/\.cache\/pion\/cas" --drop-testbin --drop-ssa --max-mb 640 --git-dir "\$pack_no_git"/g) ?? [];
+  assert.equal(packCalls.length, 3, "each warm-combined slot packs CAS to 640 MB before save");
+  const slotOrder = [
+    warmCombinedBlock.indexOf("id: warm-macos"),
+    warmCombinedBlock.indexOf("id: warm-sessions"),
+    warmCombinedBlock.indexOf("id: warm-build"),
+  ];
+  assert.ok(slotOrder[0]! > 0 && slotOrder[0]! < slotOrder[1]! && slotOrder[1]! < slotOrder[2]!, "warm-combined executes macos -> macos-sessions -> macos-build serially");
 
   // GitHub scopes a manual release save to the branch. The pipeline must restore the same key and path.
   const dispatch = "github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/release/')";
@@ -1639,6 +1731,8 @@ echo ${shellKey}
   const warmerMacosBlock = warmer.slice(warmer.indexOf("            macos)\n"), warmer.indexOf("            macos-sessions)\n"));
   const warmerSessionsBlock = warmer.slice(warmer.indexOf("            macos-sessions)\n"), warmer.indexOf("            macos-build)\n"));
   assert.deepEqual(extractExtList(warmerMacosBlock), extractExtList(macUnitJob), "station-host-macos ext_now list must stay synced between pipeline.yml and macos-pion-cache.yml");
+  const combinedMacosStep = warmCombinedBlock.slice(warmCombinedBlock.indexOf("id: warm-macos"), warmCombinedBlock.indexOf("id: warm-sessions"));
+  assert.deepEqual(extractExtList(combinedMacosStep), extractExtList(macUnitJob), "warm-combined ext_now list must stay synced with pipeline.yml");
   assert.match(warmerMacosBlock, /--exclude host_sessions pion\/station-host --jobs 8 --write-reach "\$reach_out" \$\{reach_args\[@\]\+"\$\{reach_args\[@\]\}"\}/, "macos-pion-cache.yml must publish darwin-arm64 station-host-macos reach snapshot on main with optional incremental --affected-from");
   assert.match(warmerMacosBlock, /select_reach_args "station-host-macos" "\$prev_reach" "\$prev_ext" "\$ext_now"/);
   assert.match(macUnitJob, /--affected-from "\$reach_in"/, "station-host-macos must consume darwin-arm64 reach snapshot");
@@ -1672,7 +1766,7 @@ echo ${shellKey}
   for (const script of ["ci_core_reach.py", "ci_mq_artifact.py", "ci_plan_pion_ui.py"]) {
     assert.ok(pipelinePaths.includes(`/pion/app/scripts/${script}`), `pipeline.yml checks out ${script}`);
   }
-  const warmerPathsMatch = /sparse-checkout: &station-host-paths \|\n((?: {12}.*\n)+)/.exec(warmer);
+  const warmerPathsMatch = /(?:INPUT_SPARSE_CHECKOUT|sparse-checkout): &station-host-paths \|\n((?: {12}.*\n)+)/.exec(warmer);
   assert.ok(warmerPathsMatch, "macos-pion-cache.yml defines cone-mode &station-host-paths");
   assert.doesNotMatch(warmer, /sparse-checkout-cone-mode:\s*false/, "macos-pion-cache.yml uses cone mode");
   const warmerPaths = warmerPathsMatch[1]!.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -1851,6 +1945,7 @@ echo ${shellKey}
     }
   }
   assert.deepEqual(missingCachePaths.sort(), [], "macos-pion-cache.yml on.push.paths must cover all station-host c_sources and local headers");
+  assert.ok(pushPaths.includes("scripts/macos-pion-cache-cas-merge.py"), "macos-pion-cache.yml on.push.paths must include scripts/macos-pion-cache-cas-merge.py");
 
   const out = plan(".github/workflows/macos-pion-cache.yml");
   assert.equal(out.station_tests, "false");

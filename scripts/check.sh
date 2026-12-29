@@ -808,6 +808,9 @@ if part ts; then
   if touches '^\.github/workflows/mq-cancel-stale\.yml$|^scripts/(test-)?mq-cancel-stale\.py$'; then
     step "merge_group stale-run canceller" python3 -m unittest -v scripts/test-mq-cancel-stale.py
   fi
+  if touches '^\.github/workflows/macos-pion-cache\.yml$|^scripts/(test-)?macos-pion-cache-cas-merge\.py$'; then
+    step "macos-pion-cache CAS delta merger" python3 -m unittest -v scripts/test-macos-pion-cache-cas-merge.py
+  fi
   # pion-ui.yml's planner held to what each job reads, over the whole checkout (pion-ui-check's is sparse); full or
   # all alone, as its git repositories of its own take a few seconds.
   if [ $full = 1 ] && touches '^\.github/|(^|/)pion\.toml$|^scripts/native\.ts$|^pion/app/scripts/(test_)?ci_plan_pion_ui\.py$'; then
