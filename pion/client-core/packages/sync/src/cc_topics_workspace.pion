@@ -572,26 +572,8 @@ fn ClientCore::profile_rows_sig(self : ClientCore, ws : String, infos : Array[pr
       pr_write_sig_entry(sb, s.address, s.id, s.name, s.online, s.joined, false, can_ch, false, false, false, "")
       continue
     }
-    let row = ws_station_row(by_id, listed, s.id)
-    let unprotected = match safe {
-      Some((named, _)) => !present::ch_has(named, s.id)
-      None => false
-    }
-    let block = if unprotected { self.choose_safe_mode_block(s.address, Some(row)) } else { base_codec::Json::Null }
-    pr_write_sig_entry(
-      sb,
-      s.address,
-      s.id,
-      s.name,
-      s.online,
-      s.joined,
-      true,
-      can_ch,
-      unprotected,
-      unprotected && cj_string(block, "reason") == Some("tooOld"),
-      unprotected && present::cj_true(block, "canProtect"),
-      cj_string(row, "mode").unwrap_or(""),
-    )
+    let (unprotected, too_old, can_protect, mode) = self.profile_station_meta(s, listed, safe, by_id)
+    pr_write_sig_entry(sb, s.address, s.id, s.name, s.online, s.joined, true, can_ch, unprotected, too_old, can_protect, mode)
   }
   sb.to_string()
 }
@@ -618,6 +600,17 @@ fn ClientCore::profile_rows_sig_from_stations(
 }
 
 /// What the list made of every station's part is made of, as one text: what `ProfileRowsKept` is held under.
+fn ClientCore::profile_rows_stamp_of(self : ClientCore, db_id : Int, ov_gen : Int64, g : store::DbGuard, ok : Bool, rev : (Int64, Int64), auth : Int, sig : String) -> String {
+  let g_losses = if ok { g.losses.to_string() } else { "-1" }
+  let g0 = if ok { g.gens[0].to_string() } else { "-1" }
+  let g1 = if ok { g.gens[1].to_string() } else { "-1" }
+  let g2 = if ok { g.gens[2].to_string() } else { "-1" }
+  [
+    "parts", db_id.to_string(), ov_gen.to_string(), g_losses, g0, g1, g2, rev.0.to_string(), rev.1.to_string(),
+    auth.to_string(), self.lang, self.cloud_origin, sig,
+  ].join("\u{1}")
+}
+
 fn ClientCore::profile_rows_stamp(self : ClientCore, ws : String, infos : Array[present::StationInfo]) -> String {
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && self.can_read_workspace(ws)
   let addrs : Array[String] = []
@@ -625,14 +618,7 @@ fn ClientCore::profile_rows_stamp(self : ClientCore, ws : String, infos : Array[
   let (ov_gen, g, ok) = self.profile_rows_snap()
   let rev = self.overview_readings.workspace_profiles_rev_of(self.db.id, ws, addrs)
   let auth = if ws.length() > 0 { self.auth.workspace_auth_gen(ws) } else { self.auth.aggregate_auth_gen() }
-  let g_losses = if ok { g.losses.to_string() } else { "-1" }
-  let g0 = if ok { g.gens[0].to_string() } else { "-1" }
-  let g1 = if ok { g.gens[1].to_string() } else { "-1" }
-  let g2 = if ok { g.gens[2].to_string() } else { "-1" }
-  [
-    "parts", self.db.id.to_string(), ov_gen.to_string(), g_losses, g0, g1, g2, rev.0.to_string(), rev.1.to_string(),
-    auth.to_string(), self.lang, self.cloud_origin, self.profile_rows_sig(ws, infos, scope_ok),
-  ].join("\u{1}")
+  self.profile_rows_stamp_of(self.db.id, ov_gen, g, ok, rev, auth, self.profile_rows_sig(ws, infos, scope_ok))
 }
 
 /// A broad notice can change any station's contribution. Recheck every list, retaining its rows
@@ -794,8 +780,27 @@ fn ClientCore::profile_rows_cached(
   if !edits_empty { self.profiles_yield_now = None }
   let list = pr_list_key(if overview_only { "profilesOverview" } else { "profiles" }, ws)
   let gives_way = self.profiles_yield_now.is_some()
+  let sig_box : Array[String] = []
+  let get_sig = fn() {
+    if sig_box.length() == 0 { sig_box.push(self.profile_rows_sig(ws, infos, scope_ok)) }
+    sig_box[0]
+  }
+  let after_snap = fn() {
+    let (nov, ng, nok) = self.profile_rows_snap()
+    let iok = snap_ok && nok && physical_equal(db0, self.db) && nov == overview_gen &&
+    pre_guard.for_table(0).is_current(self.db) &&
+    pre_guard.for_table(2).is_current(self.db)
+    (nov, ng, nok, iok)
+  }
+  let stamp = fn(fresh : Bool) {
+    if fresh {
+      let (nov, ng, nok, iok) = after_snap()
+      if iok { return self.profile_rows_stamp_of(self.db.id, nov, ng, nok, profiles_rev, auth, get_sig()) }
+    }
+    self.profile_rows_stamp_of(db0.id, overview_gen, pre_guard, snap_ok, profiles_rev, auth, get_sig())
+  }
   let going = match self.profiles_resume.rows.get(list) {
-    Some(p) if edits_empty && p.stamp == self.profile_rows_stamp(ws, infos) => Some(p)
+    Some(p) if edits_empty && p.stamp == stamp(false) => Some(p)
     _ => None
   }
   self.profiles_resume.rows.remove(list)
@@ -805,18 +810,18 @@ fn ClientCore::profile_rows_cached(
     _ => None
   }
   match was {
-    Some(kept) if snap_ok && !kept.stale && physical_equal(kept.db, db0) && kept.overview_gen == overview_gen && kept.guard_.is_current(db0) && kept.profiles_rev == profiles_rev && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => {
-      if gives_way { self.profiles_making(self.profile_rows_stamp(ws, infos), true) }
+    Some(kept) if snap_ok && !kept.stale && physical_equal(kept.db, db0) && kept.overview_gen == overview_gen && kept.guard_.is_current(db0) && kept.profiles_rev == profiles_rev && kept.sig == get_sig() => {
+      if gives_way { self.profiles_making(stamp(false), true) }
       return Ok(kept)
     }
     _ => ()
   }
-  if gives_way { self.profiles_making(self.profile_rows_stamp(ws, infos), going.is_some()) }
+  if gives_way { self.profiles_making(stamp(false), going.is_some()) }
   // (the stations' parts the other list of the workspace was made of where it stands as this one would: the same
   // generations, language, origin, authorization and stations, so the page showing both reads them once)
   let other = if physical_equal(cache, self.profile_rows_memo) { self.profiles_overview_rows_memo } else { self.profile_rows_memo }
   let shared = match other.get(ws) {
-    Some(o) if edits_empty && snap_ok && !o.stale && physical_equal(o.db, db0) && o.overview_gen == overview_gen && o.guard_.is_current(db0) && o.profiles_rev == profiles_rev && o.lang == self.lang && o.origin == self.cloud_origin && o.scope_ok == scope_ok && o.auth == auth && o.sig.length() > 0 && o.sig == self.profile_rows_sig(ws, infos, scope_ok) => Some(o.parts)
+    Some(o) if edits_empty && snap_ok && !o.stale && physical_equal(o.db, db0) && o.overview_gen == overview_gen && o.guard_.is_current(db0) && o.profiles_rev == profiles_rev && o.lang == self.lang && o.origin == self.cloud_origin && o.scope_ok == scope_ok && o.auth == auth && o.sig.length() > 0 && o.sig == get_sig() => Some(o.parts)
     _ => None
   }
   let parts = match (going, shared) {
@@ -826,7 +831,7 @@ fn ClientCore::profile_rows_cached(
       Ok(ps) => ps
       Err(e) => {
         // (its stations' rows made so far are held by `profile_parts`, written beside them: nothing more of it here)
-        if self.profiles_yielded { self.profiles_gave_way(self.profile_rows_stamp(ws, infos), false) }
+        if self.profiles_yielded { self.profiles_gave_way(stamp(true), false) }
         return Err(e)
       }
     }
@@ -834,11 +839,8 @@ fn ClientCore::profile_rows_cached(
   let same_db = physical_equal(db0, self.db)
   // (the stations' parts as they were: the list as it was)
   match was {
-    Some(kept) if same_db && physical_equal(kept.db, self.db) && pr_same_parts(kept.parts, parts) && kept.sig == self.profile_rows_sig(ws, infos, scope_ok) => {
-      let (next_ov, next_guard, next_ok) = self.profile_rows_snap()
-      let inputs_ok = snap_ok && next_ok && next_ov == overview_gen &&
-      pre_guard.for_table(0).is_current(self.db) &&
-      pre_guard.for_table(2).is_current(self.db)
+    Some(kept) if same_db && physical_equal(kept.db, self.db) && pr_same_parts(kept.parts, parts) && kept.sig == get_sig() => {
+      let (next_ov, next_guard, _, inputs_ok) = after_snap()
       if physical_equal(db0, self.db) {
         if inputs_ok {
           kept.overview_gen = next_ov
@@ -865,7 +867,7 @@ fn ClientCore::profile_rows_cached(
   let stop = fn() -> Bool {
     if !self.profiles_give_way_after() { return false }
     // (stamped once the parts are read: what reading them wrote is of its own making)
-    let stamp = self.profile_rows_stamp(ws, infos)
+    let stamp = stamp(true)
     pr_partial_room(self.profiles_resume.rows, list)
     self.profiles_resume.rows.set(list, PrPartial::{ stamp, parts, built, memo })
     self.profiles_gave_way(stamp, true)
@@ -887,10 +889,7 @@ fn ClientCore::profile_rows_cached(
   } else {
     present::as_shaped("ListNote", present::cj_at(listed, "wait"), tolerant=true)
   }
-  let (post_ov, post_guard, post_ok) = self.profile_rows_snap()
-  let inputs_ok = snap_ok && post_ok && physical_equal(db0, self.db) && post_ov == overview_gen &&
-  pre_guard.for_table(0).is_current(self.db) &&
-  pre_guard.for_table(2).is_current(self.db)
+  let (post_ov, post_guard, _, inputs_ok) = after_snap()
   if !inputs_ok { post_guard.clear() }
   let entry = ProfileRowsKept::{
     db: self.db,
@@ -991,7 +990,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     Err(why) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: why }))
   }
   let (from, upto) = match window { Some((f, u)) => (f, u); None => (0, all_items.length()) }
-  let stamp = if self.profiles_yield_now.is_some() { self.profile_rows_stamp(ws_scope, infos) } else { "" }
+  let stamp = if self.profiles_yield_now.is_some() { self.profile_rows_stamp_of(kept.db.id, kept.overview_gen, kept.guard_, !kept.stale, kept.profiles_rev, kept.auth, kept.sig) } else { "" }
   let shape = fn(wi : Int, c : present::PresentClock) -> Option[base_codec::Json] {
     let item = all_items[wi]
     let r = pw_shaped(present::cj_string(item, "key").unwrap_or(""), item, c, kept.shaped_rows)
