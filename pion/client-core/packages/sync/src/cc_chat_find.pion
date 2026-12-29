@@ -52,11 +52,11 @@ let CHAT_FIND_PLAN_MS : Int64 = 15L
 /// `gen` and key `key` (either moved, the plan is let go of and the row read again), `at` grams of it written, and
 /// whether rows were left after it as its step read them.
 struct ChatFindChunkRun {
-  gen : Int64
+  mut gen : Int64
   key : String
   plan : store::ChatFindRowPlan
   mut at : Int
-  more_after : Bool
+  mut more_after : Bool
 }
 
 /// At most this many searches are kept at once (one a question asked: a few a menu or ⌘K shown).
@@ -336,10 +336,46 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   self.ensure_search_chat_observer()
   let key = self.chat_find_key()
   match s.find_chunk_run {
-    Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
-      return self.chat_find_chunk_step(b, run, inline=inline)
-    } else {
+    Some(run) =>
+    if run.key != key {
       s.find_chunk_run = None
+    } else if run.gen == s.chat_table_gen.gen {
+      return self.chat_find_chunk_step(b, run, inline=inline)
+    } else if run.at == 0 {
+      s.find_chunk_run = None
+    } else {
+      match store::chat_find_parts_row_within(self.db, b, run.plan.station, run.plan.id, run.plan.cid) {
+        sql::Within::Out(_) => return store::MaintStepped::Out
+        sql::Within::Refused(why) => return store::MaintStepped::Refused(why)
+        sql::Within::Failed(e) => return store::maint_failed(e)
+        sql::Within::Done(row) => {
+          let same = match (run.plan.made, row) {
+            (None, Some((_, _, None))) => true
+            (Some(m), Some((th, la, Some(j)))) =>
+            store::chat_find_made_eq(m, views::listed_search_find(m.station, m.id, th, la, views::parse_chat_find_doc(j), self.lang))
+            _ => false
+          }
+          if same {
+            run.gen = s.chat_table_gen.gen
+            run.more_after = true
+            s.find_planned = None
+            let wb = match b {
+              Some(bb) => match bb.ms {
+                Some(ms) => {
+                  let spent = self.rt.now() - t0
+                  if spent >= ms { return store::MaintStepped::Out }
+                  Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
+                }
+                None => b
+              }
+              None => None
+            }
+            return self.chat_find_chunk_step(wb, run, inline=inline)
+          }
+          s.find_chunk_run = None
+          s.find_planned = None
+        }
+      }
     }
     None => ()
   }

@@ -267,6 +267,51 @@ fn chat_find_unmade_whole(db : sql::Sql, key : String, most : Int) -> sql::Withi
   }
 }
 
+let CHAT_FIND_PARTS_ROW_READ : String = "SELECT c.thread, c.last_active, c.json FROM chat_find AS f LEFT JOIN chat AS c ON c.station = f.station AND c.archived = 0 AND c.id = f.id WHERE f.station = ?1 AND f.id = ?2 AND f.rowid = ?3 AND f.key = '' AND f.gram_made = ?4"
+
+fn chat_find_parts_row_whole(db : sql::Sql, station : String, id : String, cid : Int64) -> sql::Within[Option[(Option[Int], Int64, Option[String])]] {
+  match rows_typed(
+    db,
+    CHAT_FIND_PARTS_ROW_READ,
+    [sql::SqlParam::Text(station), sql::SqlParam::Text(id), sql::SqlParam::Int64(cid), sql::SqlParam::Int(CHAT_FIND_GRAMS_PARTS)],
+    fn(r : sql::SqlRow) -> (Option[Int], Int64, Option[String]) {
+      (match r.col_opt_int64(0) { Some(t) => Some(t.to_int()); None => None }, r.col_opt_int64(1).unwrap_or(0L), r.col_opt_text(2))
+    },
+  ) {
+    sql::SqlResult::Ok(rs) => sql::Within::Done(if rs.length() > 0 { Some(rs[0]) } else { None })
+    sql::SqlResult::Err(e) => sql::Within::Failed(e)
+  }
+}
+
+/// Primary-key point recheck of an in-progress `CHAT_FIND_GRAMS_PARTS` row under `b` (never scans the table).
+pub fn chat_find_parts_row_within(
+  db : sql::Sql, b : Option[sql::Budget], station : String, id : String, cid : Int64,
+) -> sql::Within[Option[(Option[Int], Int64, Option[String])]] {
+  let budget = match b {
+    Some(budget) if budget.ms.is_some() || budget.give_way => budget
+    _ => return chat_find_parts_row_whole(db, station, id, cid)
+  }
+  let read = sql::budget(steps=if budget.ms.is_some() { budget.steps } else { None }, ms=budget.ms, give_way=budget.give_way)
+  match db.all_within(
+    read,
+    CHAT_FIND_PARTS_ROW_READ,
+    [base_codec::json_str(station), base_codec::json_str(id), base_codec::json_int64(cid), base_codec::json_int(CHAT_FIND_GRAMS_PARTS)],
+  ) {
+    sql::Within::Done(rows) =>
+    if rows.length() == 0 {
+      sql::Within::Done(None)
+    } else {
+      let r = rows[0]
+      let th = match sql::col_opt_int64(r, 0) { Some(t) => Some(t.to_int()); None => None }
+      sql::Within::Done(Some((th, sql::col_opt_int64(r, 1).unwrap_or(0L), sql::col_opt_text(r, 2))))
+    }
+    sql::Within::Refused(why) if why == MAINT_NO_BUDGETS => chat_find_parts_row_whole(db, station, id, cid)
+    sql::Within::Refused(why) => sql::Within::Refused(why)
+    sql::Within::Out(j) => sql::Within::Out(j)
+    sql::Within::Failed(e) => sql::Within::Failed(e)
+  }
+}
+
 /// What finds one chat, as `views::listed_search_find` makes it of its record.
 pub struct ChatFindMade {
   pub station : String
@@ -279,6 +324,12 @@ pub struct ChatFindMade {
   pub shared : String
   pub title : String
   pub rest : String
+}
+
+pub fn chat_find_made_eq(a : ChatFindMade, b : ChatFindMade) -> Bool {
+  a.station == b.station && a.id == b.id && a.thread == b.thread && a.last_active == b.last_active &&
+  a.flags == b.flags && a.session == b.session && a.agents == b.agents && a.shared == b.shared &&
+  a.title == b.title && a.rest == b.rest
 }
 
 /// Extract deduplicated 1-grams and adjacent 2-grams over Unicode scalar values (whitespace resets `prev`),
