@@ -552,3 +552,176 @@ test "a chat linked by its thread and handed to another station is asked of that
   laa_must(said.contains("42:archived=[{\"runtime\":\"codex\",\"maker\":\"openai\"}]") && said.contains("t:42:archived=[{\"runtime\":\"codex\",\"maker\":\"openai\"}]"), "both links drawn: " + said)
   s.dispose()
 }
+
+fn laa_titles(drawn : base_codec::Json) -> String {
+  let parts : Array[String] = []
+  let ms = match base_codec::json_get(drawn, "messages") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  for m in ms {
+    let cs = match base_codec::json_get(m, "chats") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+    for c in cs {
+      let id = j_str(c, "href").replace("https://app.still.fail/o/ws/a/", "")
+      parts.push(id + "=" + j_str(c, "title"))
+    }
+  }
+  parts.join(";")
+}
+
+fn laa_named_row(id : String, thread : Int, named : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(id)),
+    ("title", base_codec::json_str("")),
+    ("thread", base_codec::json_int(thread)),
+    ("named", named),
+    ("agents", base_codec::json_arr([laa_agent("codex", "gpt-6.3-astra")])),
+    ("archived", base_codec::json_obj([("at", base_codec::json_int64(1_790_000_000_000L))])),
+  ])
+}
+
+test "modern station named rows resolve real titles in chat_linked_meta and draw without refetching" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, station) = laa_core(rt, s, "laa-named-titles")
+  let ids = ["nm-title", "nm-auto", "nm-first", "nm-chan"]
+  let view = laa_view(ids)
+  let memo = DrawReads::new()
+  let _ = laa_draw(core, view, memo)
+  let _ = rt.run_ready()
+  let asked = laa_asked(station, "/chats?archived=1")
+  laa_must(asked.length() == 1, "one batched request: " + asked.join(" | "))
+  let rows = [
+    laa_named_row("nm-title", 1101, base_codec::json_obj([
+      ("thread", base_codec::json_obj([
+        ("surface", base_codec::json_str("chat")),
+        ("title", base_codec::json_str("Manual Title")),
+        ("autoTitle", base_codec::json_str("Auto Fallback")),
+      ])),
+      ("firstText", base_codec::json_str("ignored first text")),
+      ("channelName", base_codec::json_null()),
+    ])),
+    laa_named_row("nm-auto", 1102, base_codec::json_obj([
+      ("thread", base_codec::json_obj([
+        ("surface", base_codec::json_str("chat")),
+        ("title", base_codec::json_null()),
+        ("autoTitle", base_codec::json_str("Resolved Auto Title")),
+      ])),
+      ("firstText", base_codec::json_str("first message body")),
+      ("channelName", base_codec::json_null()),
+    ])),
+    laa_named_row("nm-first", 1103, base_codec::json_obj([
+      ("thread", base_codec::json_obj([
+        ("surface", base_codec::json_str("slack")),
+        ("title", base_codec::json_null()),
+        ("autoTitle", base_codec::json_null()),
+      ])),
+      ("firstText", base_codec::json_str("<@U123> Deploy hotfix\nsecond line")),
+      ("channelName", base_codec::json_str("eng")),
+    ])),
+    laa_named_row("nm-chan", 1104, base_codec::json_obj([
+      ("thread", base_codec::json_obj([
+        ("surface", base_codec::json_str("feishu:group")),
+        ("title", base_codec::json_null()),
+        ("autoTitle", base_codec::json_null()),
+      ])),
+      ("firstText", base_codec::json_str("")),
+      ("channelName", base_codec::json_str("Release Ops")),
+    ])),
+  ]
+  station.answer("GET", asked[0], 200, laa_rows(rows))
+  let _ = rt.run_ready()
+  let now = rt.now()
+  for pair in [("nm-title", "Manual Title"), ("nm-auto", "Resolved Auto Title"), ("nm-first", "Deploy hotfix"), ("nm-chan", "Release Ops")] {
+    let (id, want) = pair
+    match laa_meta(core.db, id) {
+      Some(m) => laa_must(m.found && !m.provisional && m.title == Some(want) && !m.checks_at(now), id + " stored title")
+      None => panic(id + " missing from chat_linked_meta")
+    }
+  }
+  let titles = laa_titles(laa_draw(core, view, memo))
+  let _ = rt.run_ready()
+  laa_must(
+    titles.contains("nm-title=Manual Title") &&
+    titles.contains("nm-auto=Resolved Auto Title") &&
+    titles.contains("nm-first=Deploy hotfix") &&
+    titles.contains("nm-chan=Release Ops") &&
+    !titles.contains("New chat"),
+    "drawn real titles: " + titles,
+  )
+  laa_must(laa_asked(station, "/chats?archived=1").length() == 1, "no refetch after resolving named titles")
+  s.dispose()
+}
+
+test "truly untitled archived chat stores empty string, renders New chat, and does not loop refetch" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, station) = laa_core(rt, s, "laa-untitled")
+  let view = laa_view(["nm-empty"])
+  let memo = DrawReads::new()
+  let _ = laa_draw(core, view, memo)
+  let _ = rt.run_ready()
+  let asked = laa_asked(station, "/chats?archived=1")
+  laa_must(asked == ["/chats?archived=1&session=nm-empty"], "initial fetch: " + asked.join(" | "))
+  let row = laa_named_row("nm-empty", 1105, base_codec::json_obj([
+    ("thread", base_codec::json_obj([
+      ("surface", base_codec::json_str("chat")),
+      ("title", base_codec::json_null()),
+      ("autoTitle", base_codec::json_null()),
+    ])),
+    ("firstText", base_codec::json_str("ignored for chat surface")),
+    ("channelName", base_codec::json_null()),
+  ]))
+  station.answer("GET", asked[0], 200, laa_rows([row]))
+  let _ = rt.run_ready()
+  let now = rt.now()
+  match laa_meta(core.db, "nm-empty") {
+    Some(m) => laa_must(m.found && !m.provisional && m.title == Some("") && !m.checks_at(now), "stored Some(\"\") without refetch")
+    None => panic("nm-empty missing from chat_linked_meta")
+  }
+  let titles = laa_titles(laa_draw(core, view, memo))
+  let _ = rt.run_ready()
+  laa_must(titles.contains("nm-empty=New chat"), "renders New chat: " + titles)
+  laa_must(laa_asked(station, "/chats?archived=1").length() == 1, "untitled row does not loop refetch")
+  s.dispose()
+}
+
+test "legacy chat_linked_meta row with NULL title self-heals on show and stops refetching" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, station) = laa_core(rt, s, "laa-heal-null")
+  let now = rt.now()
+  let stale = store::ChatLinkedMeta::archived_of(
+    "legacy-1", None, Some(1106),
+    "{\"~slim\":1,\"agents\":[{\"runtime\":\"codex\",\"model\":\"gpt-6.3-astra\"}]}",
+    now, provisional=false,
+  )
+  laa_must(stale.checks_at(now), "legacy NULL title row must recheck even at now")
+  let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::put_linked_meta_in_burst(b, "ws/a", "legacy-1", stale)
+  }))
+  let view = laa_view(["legacy-1"])
+  let memo = DrawReads::new()
+  let _ = laa_draw(core, view, memo)
+  let _ = rt.run_ready()
+  let asked = laa_asked(station, "/chats?archived=1")
+  laa_must(asked == ["/chats?archived=1&session=legacy-1"], "stale NULL title triggers refetch: " + asked.join(" | "))
+  let row = laa_named_row("legacy-1", 1106, base_codec::json_obj([
+    ("thread", base_codec::json_obj([
+      ("surface", base_codec::json_str("chat")),
+      ("title", base_codec::json_null()),
+      ("autoTitle", base_codec::json_str("Healed Subchat Title")),
+    ])),
+    ("firstText", base_codec::json_str("")),
+    ("channelName", base_codec::json_null()),
+  ]))
+  station.answer("GET", asked[0], 200, laa_rows([row]))
+  let _ = rt.run_ready()
+  match laa_meta(core.db, "legacy-1") {
+    Some(m) => laa_must(m.found && !m.provisional && m.title == Some("Healed Subchat Title") && !m.checks_at(rt.now()), "healed row stored")
+    None => panic("legacy-1 missing after heal")
+  }
+  let titles = laa_titles(laa_draw(core, view, memo))
+  let _ = rt.run_ready()
+  laa_must(titles.contains("legacy-1=Healed Subchat Title"), "healed title drawn: " + titles)
+  laa_must(laa_asked(station, "/chats?archived=1").length() == 1, "no refetch after healing")
+  s.dispose()
+}
