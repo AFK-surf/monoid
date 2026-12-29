@@ -39,6 +39,22 @@ fn cmf_find_acct(doc : base_codec::Json, sub : String) -> Option[views::StoredAc
   }
 }
 
+fn cmf_snapshot_summary(list : Array[views::StoredAccount], sessions : Map[String, String]) -> String {
+  let parts : Array[String] = []
+  for a in list {
+    let sid = match sessions.get(a.sub) { Some(s) => s; None => "" }
+    parts.push(a.sub + ":" + a.refresh + ":" + a.access_expires.to_string() + ":" + sid)
+  }
+  parts.join(",")
+}
+
+fn cmf_disk_summary(doc : base_codec::Json) -> String {
+  match parse_stored_accounts_strict(doc) {
+    Some(xs) => cmf_snapshot_summary(xs, parse_stored_account_sessions(doc))
+    None => "<invalid>"
+  }
+}
+
 fn cmf_sessions_doc(entries : Array[(views::StoredAccount, String)]) -> base_codec::Json {
   let accts : Array[views::StoredAccount] = []
   let sids : Map[String, String] = Map::new()
@@ -51,8 +67,20 @@ fn cmf_sessions_doc(entries : Array[(views::StoredAccount, String)]) -> base_cod
   serialize_stored_accounts(accts, sessions=Some(sids))
 }
 
-fn cmf_seed_unwritten(rt : effect::Runtime, disk : Array[base_codec::Json], full : Array[Bool], mem : Array[String]) -> (AccountRefreshCoordinator, AccountRefreshHost) {
-  disk[0] = cmf_sessions_doc([(cmf_acct("u-a", "R1"), "sid-a"), (cmf_acct("u-b", "B1"), "sid-b")])
+fn cmf_seed_unwritten(
+  rt : effect::Runtime,
+  disk : Array[base_codec::Json],
+  full : Array[Bool],
+  mem : Array[String],
+  u_a_first : Bool = true,
+) -> (AccountRefreshCoordinator, AccountRefreshHost) {
+  let a_entry = (cmf_acct("u-a", "R1"), "sid-a")
+  let b_entry = (cmf_acct("u-b", "B1"), "sid-b")
+  disk[0] = if u_a_first {
+    cmf_sessions_doc([a_entry, b_entry])
+  } else {
+    cmf_sessions_doc([b_entry, a_entry])
+  }
   let coord = AccountRefreshCoordinator::new()
   let host = AccountRefreshHost::{
     read_accounts_k: fn(rk : (HostStorageRead) -> Unit) -> Unit { rk(HostStorageRead::Found(disk[0])) },
@@ -82,6 +110,13 @@ fn cmf_seed_unwritten(rt : effect::Runtime, disk : Array[base_codec::Json], full
     None => panic("missing u-a on seeded disk")
   }
   (coord, host)
+}
+
+fn cmf_me_state_tag(cs : CloudSync) -> String {
+  "r=" + cs.is_me_reconcile_running().to_string() +
+  ",rf=" + cs.me_rec.running_fiber.is_some().to_string() +
+  ",p=" + cs.has_pending_me_reconcile().to_string() +
+  ",tf=" + cs.me_rec.retry_fiber.is_some().to_string()
 }
 
 test "membership_cas_me_finish: upsert and migrate pre/post check counts and disk error matrix" {
@@ -217,7 +252,7 @@ test "membership_cas_me_finish: upsert and migrate pre/post check counts and dis
     }
   }
 
-  // 5. Absent matrix: upsert creates; promote returns ACCOUNT_GONE; forget returns Absent; rollback returns false.
+  // 5. Absent matrix: empty-sub rollback skips read; absent rollback/forget/promote write 0.
   disk_state[0] = HostStorageRead::Absent
   writes[0] = 0
   reads[0] = 0
@@ -250,30 +285,110 @@ test "membership_cas_me_finish: upsert and migrate pre/post check counts and dis
   cmf_must(reads[0] == 3 && writes[0] == 0, "empty-sub rollback skipped read; absent ops wrote 0")
   cmf_must(abs_outs == ["empty_sub_false", "rb_false", "fg_absent", "pr_gone"], "absent outcomes mismatch: " + abs_outs.join(","))
 
-  // 6. upsert profile fallback + migrate expiry guard.
-  disk_state[0] = HostStorageRead::Found(cmf_sessions_doc([(cmf_acct("u-a", "R1", expires=200L, name="Lin", picture="https://pic.example/lin"), "sid-a"), (cmf_acct("u-b", "B1"), "sid-b")]))
+  // 5b. Independent Absent creation paths for upsert and migrate.
+  disk_state[0] = HostStorageRead::Absent
+  last_doc[0] = base_codec::json_null()
+  reads[0] = 0
+  writes[0] = 0
+  let up_abs_cbs : Array[String] = []
   let _ = rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    coord.upsert_account_cas_k(read_k, write_k, views::StoredAccount::{ sub: "u-a", email: "u-a@example.com", name: "", picture: "", access: "acc-R2", refresh: "R2", access_expires: 300L }, "sid-a-new", fn(_r) -> Unit {
+    coord.upsert_account_cas_k(read_k, write_k, cmf_acct("u-new", "N1", expires=120L, name="New", picture="https://pic.example/new"), "sid-new", fn(r) -> Unit {
+      match r {
+        Ok((list, sids)) => up_abs_cbs.push("ok:" + cmf_snapshot_summary(list, sids))
+        Err(e) => up_abs_cbs.push("err:" + e)
+      }
       fk(effect::Exit::Succeeded(()))
     })
   })
   let _ = rt.run_ready()
+  cmf_must(reads[0] == 1 && writes[0] == 1 && up_abs_cbs == ["ok:u-new:N1:120:sid-new"], "upsert on Absent created account")
+  cmf_must(cmf_disk_summary(last_doc[0]) == "u-new:N1:120:sid-new", "upsert on Absent persisted account and session")
+
+  disk_state[0] = HostStorageRead::Absent
+  last_doc[0] = base_codec::json_null()
+  reads[0] = 0
+  writes[0] = 0
+  let mig_abs_cbs : Array[String] = []
+  let _ = rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    coord.migrate_account_cas_k(read_k, write_k, cmf_acct("u-mig", "M1", expires=150L), "sid-mig", fn(r) -> Unit {
+      match r {
+        Ok((list, sids)) => mig_abs_cbs.push("ok:" + cmf_snapshot_summary(list, sids))
+        Err(e) => mig_abs_cbs.push("err:" + e)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  cmf_must(reads[0] == 1 && writes[0] == 1 && mig_abs_cbs == ["ok:u-mig:M1:150:sid-mig"], "migrate on Absent created account")
+  cmf_must(cmf_disk_summary(last_doc[0]) == "u-mig:M1:150:sid-mig", "migrate on Absent persisted account and session")
+
+  // 6. upsert profile fallback + migrate expiry guard (older kept with write +1, newer replaced keeping session).
+  disk_state[0] = HostStorageRead::Found(cmf_sessions_doc([
+    (cmf_acct("u-a", "R1", expires=200L, name="Lin", picture="https://pic.example/lin"), "sid-a"),
+    (cmf_acct("u-b", "B1", expires=100L), "sid-b"),
+  ]))
+  reads[0] = 0
+  writes[0] = 0
+  let up_cbs : Array[String] = []
+  let _ = rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    coord.upsert_account_cas_k(
+      read_k,
+      write_k,
+      views::StoredAccount::{ sub: "u-a", email: "u-a@example.com", name: "", picture: "", access: "acc-R2", refresh: "R2", access_expires: 300L },
+      "sid-a-new",
+      fn(r) -> Unit {
+        match r {
+          Ok((list, sids)) => up_cbs.push("ok:" + cmf_snapshot_summary(list, sids))
+          Err(e) => up_cbs.push("err:" + e)
+        }
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  let _ = rt.run_ready()
+  cmf_must(reads[0] == 1 && writes[0] == 1, "upsert fallback performed 1 read and 1 write")
+  cmf_must(up_cbs == ["ok:u-a:R2:300:sid-a-new,u-b:B1:100:sid-b"], "upsert returned updated pair")
+  cmf_must(cmf_disk_summary(last_doc[0]) == "u-a:R2:300:sid-a-new,u-b:B1:100:sid-b", "upsert persisted order, tokens, and session")
   match cmf_find_acct(last_doc[0], "u-a") {
-    Some(a) => cmf_must(a.name == "Lin" && a.picture == "https://pic.example/lin" && a.refresh == "R2", "upsert keeps fallback name/picture and updates tokens")
+    Some(a) => cmf_must(a.name == "Lin" && a.picture == "https://pic.example/lin", "upsert preserved fallback name and picture")
     None => panic("missing u-a after upsert")
   }
-  cmf_must(parse_stored_account_sessions(last_doc[0]).get("u-a") == Some("sid-a-new"), "upsert updates session")
+
+  // migrate with older expiry (250 < 300): callback Ok, reads +1, writes +1, retains disk R2/300/sid-a-new.
+  let reads_before_old = reads[0]
+  let writes_before_old = writes[0]
+  let mig_old_cbs : Array[String] = []
   let _ = rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    coord.migrate_account_cas_k(read_k, write_k, cmf_acct("u-a", "R-old", expires=250L), "sid-ignored", fn(_r) -> Unit {
+    coord.migrate_account_cas_k(read_k, write_k, cmf_acct("u-a", "R-old", expires=250L), "sid-ignored", fn(r) -> Unit {
+      match r {
+        Ok((list, sids)) => mig_old_cbs.push("ok:" + cmf_snapshot_summary(list, sids))
+        Err(e) => mig_old_cbs.push("err:" + e)
+      }
       fk(effect::Exit::Succeeded(()))
     })
   })
   let _ = rt.run_ready()
-  match cmf_find_acct(last_doc[0], "u-a") {
-    Some(a) => cmf_must(a.refresh == "R2" && a.access_expires == 300L, "migrate does not overwrite newer expiry")
-    None => panic("missing u-a after stale migrate")
-  }
-  cmf_must(parse_stored_account_sessions(last_doc[0]).get("u-a") == Some("sid-a-new"), "migrate keeps existing session")
+  cmf_must(reads[0] == reads_before_old + 1 && writes[0] == writes_before_old + 1, "older migrate read once and wrote once")
+  cmf_must(mig_old_cbs == ["ok:u-a:R2:300:sid-a-new,u-b:B1:100:sid-b"], "older migrate returned unchanged disk snapshot")
+  cmf_must(cmf_disk_summary(last_doc[0]) == "u-a:R2:300:sid-a-new,u-b:B1:100:sid-b", "older migrate kept disk tokens, expiry, order, and session")
+
+  // migrate with newer expiry (400 > 300): callback Ok, reads +1, writes +1, replaces tokens while keeping sid-a-new.
+  let reads_before_new = reads[0]
+  let writes_before_new = writes[0]
+  let mig_new_cbs : Array[String] = []
+  let _ = rt.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    coord.migrate_account_cas_k(read_k, write_k, cmf_acct("u-a", "R3", expires=400L), "sid-ignored", fn(r) -> Unit {
+      match r {
+        Ok((list, sids)) => mig_new_cbs.push("ok:" + cmf_snapshot_summary(list, sids))
+        Err(e) => mig_new_cbs.push("err:" + e)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.run_ready()
+  cmf_must(reads[0] == reads_before_new + 1 && writes[0] == writes_before_new + 1, "newer migrate read once and wrote once")
+  cmf_must(mig_new_cbs == ["ok:u-a:R3:400:sid-a-new,u-b:B1:100:sid-b"], "newer migrate returned replaced tokens with existing session")
+  cmf_must(cmf_disk_summary(last_doc[0]) == "u-a:R3:400:sid-a-new,u-b:B1:100:sid-b", "newer migrate persisted replaced tokens with existing session")
 }
 
 test "membership_cas_me_finish: unwritten overlay visible to rollback, promote, and forget" {
@@ -307,14 +422,15 @@ test "membership_cas_me_finish: unwritten overlay visible to rollback, promote, 
   })
   let _ = rt1.run_ready()
   cmf_must(rb_res == ["false", "true"] && writes1[0] == 1 && coord1.unwritten.length() == 0, "rollback with R2 succeeds and clears unwritten")
-  cmf_must(cmf_find_acct(disk1[0], "u-a").is_none() && cmf_find_acct(disk1[0], "u-b").is_some(), "rollback removed u-a and preserved sibling")
+  cmf_must(cmf_disk_summary(disk1[0]) == "u-b:B1:100:sid-b", "rollback removed u-a and preserved sibling on disk")
 
-  // 2. promote sees unwritten R2: wrong session -> ACCOUNT_GONE; matching session puts R2 at head and clears unwritten.
+  // 2. promote starts with [u-b, u-a]: wrong session -> ACCOUNT_GONE; matching session moves u-a(R2) to head on disk and clears unwritten.
   let rt2 = effect::Runtime::new()
   let disk2 : Array[base_codec::Json] = [base_codec::json_null()]
   let full2 = [true]
   let mem2 = ["R1"]
-  let (coord2, host2) = cmf_seed_unwritten(rt2, disk2, full2, mem2)
+  let (coord2, host2) = cmf_seed_unwritten(rt2, disk2, full2, mem2, u_a_first=false)
+  cmf_must(cmf_disk_summary(disk2[0]) == "u-b:B1:100:sid-b,u-a:R1:100:sid-a", "promote seeded with u-b first")
   full2[0] = false
   let writes2 = [0]
   let wr2 = fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
@@ -334,16 +450,22 @@ test "membership_cas_me_finish: unwritten overlay visible to rollback, promote, 
   let _ = rt2.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     coord2.promote_account_cas_k(host2.read_accounts_k, wr2, cmf_acct("u-a", "R1"), "sid-a", fn(r) -> Unit {
       match r {
-        Ok((list, _, head, head_sid)) => pr_res.push(head.sub + ":" + head.refresh + ":" + head_sid + ":" + list[0].sub)
+        Ok((list, sids, head, head_sid)) =>
+        pr_res.push(head.sub + ":" + head.refresh + ":" + head_sid + "|" + cmf_snapshot_summary(list, sids))
         Err(e) => pr_res.push("err:" + e)
       }
       fk(effect::Exit::Succeeded(()))
     })
   })
   let _ = rt2.run_ready()
-  cmf_must(pr_res == [ACCOUNT_GONE + ": u-a", "u-a:R2:sid-a:u-a"] && writes2[0] == 1 && coord2.unwritten.length() == 0, "promote writes R2 at head and clears unwritten")
+  cmf_must(
+    pr_res == [ACCOUNT_GONE + ": u-a", "u-a:R2:sid-a|u-a:R2:999999:sid-a,u-b:B1:100:sid-b"],
+    "promote returned [u-a(R2), u-b(B1)] with both sessions",
+  )
+  cmf_must(writes2[0] == 1 && coord2.unwritten.length() == 0, "promote wrote once and cleared unwritten")
+  cmf_must(cmf_disk_summary(disk2[0]) == "u-a:R2:999999:sid-a,u-b:B1:100:sid-b", "promote persisted [u-a(R2), u-b(B1)] and both sessions to disk")
 
-  // 3. forget: wrong session -> Replaced (0 writes, unwritten kept); matching session -> Removed (clears unwritten).
+  // 3a. forget u-a: wrong session -> Replaced (0 writes, unwritten kept); matching session -> Removed (clears unwritten).
   let rt3 = effect::Runtime::new()
   let disk3 : Array[base_codec::Json] = [base_codec::json_null()]
   let full3 = [true]
@@ -383,7 +505,36 @@ test "membership_cas_me_finish: unwritten overlay visible to rollback, promote, 
   })
   let _ = rt3.run_ready()
   cmf_must(fg_res == ["replaced", "removed"] && writes3[0] == 1 && coord3.unwritten.length() == 0, "forget matching session removes and clears unwritten")
-  cmf_must(cmf_find_acct(disk3[0], "u-a").is_none() && cmf_find_acct(disk3[0], "u-b").is_some(), "forget removed u-a and preserved u-b")
+  cmf_must(cmf_disk_summary(disk3[0]) == "u-b:B1:100:sid-b", "forget removed u-a and preserved u-b and sid-b on disk")
+
+  // 3b. forget sibling u-b while u-a has unwritten R2: disk keeps u-a(R2) and sid-a, drops u-b and sid-b, clears unwritten.
+  let rt4 = effect::Runtime::new()
+  let disk4 : Array[base_codec::Json] = [base_codec::json_null()]
+  let full4 = [true]
+  let mem4 = ["R1"]
+  let (coord4, host4) = cmf_seed_unwritten(rt4, disk4, full4, mem4)
+  full4[0] = false
+  let writes4 = [0]
+  let wr4 = fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
+    writes4[0] += 1
+    disk4[0] = doc
+    wk(Ok(()))
+  }
+  let fg_sib : Array[String] = []
+  let _ = rt4.fork(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    coord4.forget_account_cas_k(host4.read_accounts_k, wr4, "u-b", "sid-b", fn(r) -> Unit {
+      match r {
+        Ok(ForgetOutcome::Removed) => fg_sib.push("removed")
+        Ok(ForgetOutcome::Absent) => fg_sib.push("absent")
+        Ok(ForgetOutcome::Replaced) => fg_sib.push("replaced")
+        Err(e) => fg_sib.push("err:" + e)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt4.run_ready()
+  cmf_must(fg_sib == ["removed"] && writes4[0] == 1 && coord4.unwritten.length() == 0, "forget sibling removed u-b and cleared unwritten")
+  cmf_must(cmf_disk_summary(disk4[0]) == "u-a:R2:999999:sid-a", "forget sibling persisted u-a(R2) and sid-a on disk")
 }
 
 fn cmf_outcome_tag(o : MeOutcome) -> String {
@@ -399,21 +550,22 @@ fn cmf_outcome_tag(o : MeOutcome) -> String {
   }
 }
 
-test "membership_cas_me_finish: MeReconciler terminal, dirty-no-retry, dirty-retry, and stale 403 paths" {
-  // 1. SessionInvalidated clears running/running_fiber/pending and wakes BOTH batch and pending waiters.
+test "membership_cas_me_finish: MeReconciler terminal, dirty-no-retry, transient-retry, and stale 403 paths" {
+  // 1. SessionInvalidated clears running/running_fiber/pending/retry_fiber, reports before notifying both waiters.
   let h1 = WlsHarness::new()
   let cs1 = CloudSync::new(h1.sh, h1.db, "https://cloud.example", token="tok-1", bound_sub="u-lin", bound_session="s-1")
-  let fails1 : Array[String] = []
+  let ev1 : Array[String] = []
   let refresh1 : Array[Option[(MeRefreshResult) -> Unit]] = [None]
   cs1.set_commit_hooks(
     on_me_unauthorized_res=Some(fn(done : (MeRefreshResult) -> Unit) -> Unit { refresh1[0] = Some(done) }),
-    on_me_failed=Some(fn(code : String, msg : String) -> Unit { fails1.push(code + ":" + msg) }),
+    on_me_failed=Some(fn(code : String, msg : String) -> Unit {
+      ev1.push("fail:" + code + ":" + msg + "|" + cmf_me_state_tag(cs1))
+    }),
   )
-  let outs1 : Array[String] = []
-  cs1.reconcile_me_k(fn(o) -> Unit { outs1.push("b:" + cmf_outcome_tag(o)) }, full=true, user_asked=true)
+  cs1.reconcile_me_k(fn(o) -> Unit { ev1.push("b:" + cmf_outcome_tag(o) + "|" + cmf_me_state_tag(cs1)) }, full=true, user_asked=true)
   let _ = h1.rt.run_ready()
   let f1 = h1.take_fetch()
-  cs1.reconcile_me_k(fn(o) -> Unit { outs1.push("p:" + cmf_outcome_tag(o)) }, full=true, user_asked=false)
+  cs1.reconcile_me_k(fn(o) -> Unit { ev1.push("p:" + cmf_outcome_tag(o) + "|" + cmf_me_state_tag(cs1)) }, full=true, user_asked=false)
   let _ = h1.rt.run_ready()
   cmf_must(cs1.is_me_reconcile_running() && cs1.has_pending_me_reconcile(), "both running and pending set")
   h1.reply_fetch(f1.0, 401, "expired")
@@ -422,61 +574,81 @@ test "membership_cas_me_finish: MeReconciler terminal, dirty-no-retry, dirty-ret
     None => panic("expected refresh hook")
   }
   let _ = h1.rt.run_ready()
-  cmf_must(!cs1.is_me_reconcile_running() && !cs1.has_pending_me_reconcile() && cs1.me_rec.running_fiber.is_none(), "SessionInvalidated cleared all reconciler state")
-  cmf_must(outs1 == ["b:unauth:revoked", "p:unauth:revoked"], "both waiters woken: " + outs1.join(","))
-  cmf_must(fails1 == ["unauthorized:revoked"], "SessionInvalidated reported failure once")
+  cmf_must(
+    !cs1.is_me_reconcile_running() && !cs1.has_pending_me_reconcile() && cs1.me_rec.running_fiber.is_none() && cs1.me_rec.retry_fiber.is_none(),
+    "SessionInvalidated cleared all reconciler state including retry_fiber",
+  )
+  cmf_must(
+    ev1 == [
+      "fail:unauthorized:revoked|r=false,rf=false,p=false,tf=false",
+      "b:unauth:revoked|r=false,rf=false,p=false,tf=false",
+      "p:unauth:revoked|r=false,rf=false,p=false,tf=false",
+    ],
+    "SessionInvalidated event order mismatch: " + ev1.join(" ; "),
+  )
   h1.advance(60000L)
   cmf_must(h1.fetches.length() == 0, "SessionInvalidated scheduled no retry")
 
-  // 2. NotBeta clears running/running_fiber/pending, wakes BOTH batch and pending waiters, fires on_me_answered_ok, no failure.
+  // 2. NotBeta fires on_me_answered_ok before clearing state, clears running/running_fiber/pending/retry_fiber, wakes both waiters, no failure.
   let h2 = WlsHarness::new()
   let cs2 = CloudSync::new(h2.sh, h2.db, "https://cloud.example", token="tok-1", bound_sub="u-lin", bound_session="s-1")
-  let ok2 = [0]
-  let fails2 : Array[String] = []
+  let ev2 : Array[String] = []
   cs2.set_commit_hooks(
     on_me_not_beta_res=Some(fn(_sub : String, _s : Int64) -> Result[Bool, String] { Ok(true) }),
-    on_me_answered_ok=Some(fn() -> Unit { ok2[0] += 1 }),
-    on_me_failed=Some(fn(code : String, msg : String) -> Unit { fails2.push(code + ":" + msg) }),
+    on_me_answered_ok=Some(fn() -> Unit { ev2.push("ok|" + cmf_me_state_tag(cs2)) }),
+    on_me_failed=Some(fn(code : String, msg : String) -> Unit { ev2.push("fail:" + code + ":" + msg + "|" + cmf_me_state_tag(cs2)) }),
   )
-  let outs2 : Array[String] = []
-  cs2.reconcile_me_k(fn(o) -> Unit { outs2.push("b:" + cmf_outcome_tag(o)) }, full=true, user_asked=true)
+  cs2.reconcile_me_k(fn(o) -> Unit { ev2.push("b:" + cmf_outcome_tag(o) + "|" + cmf_me_state_tag(cs2)) }, full=true, user_asked=true)
   let _ = h2.rt.run_ready()
   let f2 = h2.take_fetch()
-  cs2.reconcile_me_k(fn(o) -> Unit { outs2.push("p:" + cmf_outcome_tag(o)) }, full=true, user_asked=true)
+  cs2.reconcile_me_k(fn(o) -> Unit { ev2.push("p:" + cmf_outcome_tag(o) + "|" + cmf_me_state_tag(cs2)) }, full=true, user_asked=true)
   let _ = h2.rt.run_ready()
   h2.reply_fetch(f2.0, 403, "{\"error\":\"not_beta\"}")
-  cmf_must(!cs2.is_me_reconcile_running() && !cs2.has_pending_me_reconcile() && cs2.me_rec.running_fiber.is_none(), "NotBeta cleared all reconciler state")
-  cmf_must(ok2[0] == 1 && fails2.length() == 0, "NotBeta fired on_me_answered_ok and no failure")
-  cmf_must(outs2 == ["b:not_beta", "p:not_beta"], "both waiters woken as not_beta: " + outs2.join(","))
+  cmf_must(
+    !cs2.is_me_reconcile_running() && !cs2.has_pending_me_reconcile() && cs2.me_rec.running_fiber.is_none() && cs2.me_rec.retry_fiber.is_none(),
+    "NotBeta cleared all reconciler state including retry_fiber",
+  )
+  cmf_must(
+    ev2 == [
+      "ok|r=true,rf=true,p=true,tf=false",
+      "b:not_beta|r=false,rf=false,p=false,tf=false",
+      "p:not_beta|r=false,rf=false,p=false,tf=false",
+    ],
+    "NotBeta event order mismatch: " + ev2.join(" ; "),
+  )
 
-  // 3. 401 no-hook, 401 already-retried, and 429 keep pending dirty with no background retry timer.
+  // 3a. 401 no-hook keeps pending dirty with no background retry timer.
   let h3 = WlsHarness::new()
   let cs3 = CloudSync::new(h3.sh, h3.db, "https://cloud.example", token="tok-1", bound_sub="u-lin", bound_session="s-1")
-  let unauth_err3 = [0]
-  let fails3 : Array[String] = []
+  let ev3 : Array[String] = []
   cs3.set_commit_hooks(
-    on_unauthorized_err=Some(fn(_e : CloudHttpError) -> Unit { unauth_err3[0] += 1 }),
-    on_me_failed=Some(fn(code : String, msg : String) -> Unit { fails3.push(code + ":" + msg) }),
+    on_unauthorized_err=Some(fn(_e : CloudHttpError) -> Unit { ev3.push("unauth_err|" + cmf_me_state_tag(cs3)) }),
+    on_me_failed=Some(fn(code : String, msg : String) -> Unit { ev3.push("fail:" + code + ":" + msg + "|" + cmf_me_state_tag(cs3)) }),
   )
-  cs3.request_me_reconcile(true)
+  cs3.reconcile_me_k(fn(o) -> Unit { ev3.push("w:" + cmf_outcome_tag(o) + "|" + cmf_me_state_tag(cs3)) }, full=true, user_asked=false)
   let _ = h3.rt.run_ready()
   let f3a = h3.take_fetch()
   h3.reply_fetch(f3a.0, 401, "no hook")
-  cmf_must(!cs3.is_me_reconcile_running() && cs3.me_rec.running_fiber.is_none() && cs3.has_pending_me_reconcile(), "401 no-hook keeps pending dirty and clears running")
-  cmf_must(unauth_err3[0] == 1 && fails3.length() == 1 && fails3[0].starts_with("unauthorized:"), "401 no-hook called hooks")
+  cmf_must(
+    !cs3.is_me_reconcile_running() && cs3.me_rec.running_fiber.is_none() && cs3.has_pending_me_reconcile() && cs3.me_rec.retry_fiber.is_none(),
+    "401 no-hook keeps pending dirty and clears running with no retry_fiber",
+  )
+  cmf_must(ev3.length() == 3 && ev3[0] == "unauth_err|r=true,rf=true,p=false,tf=false", "401 no-hook called on_unauthorized_err first")
+  cmf_must(ev3[1].starts_with("fail:unauthorized:") && ev3[1].ends_with("|r=false,rf=false,p=true,tf=false"), "401 no-hook reported failure after clearing running and merging pending: " + ev3[1])
+  cmf_must(ev3[2].starts_with("w:unauth:") && ev3[2].ends_with("|r=false,rf=false,p=true,tf=false"), "401 no-hook notified waiter last: " + ev3[2])
   h3.advance(60000L)
   cmf_must(h3.fetches.length() == 0, "401 no-hook schedules no retry timer")
 
-  // 401 already-retried via on_me_unauthorized_res.
+  // 3b. 401 already-retried keeps pending dirty with no background retry timer.
   let h4 = WlsHarness::new()
   let cs4 = CloudSync::new(h4.sh, h4.db, "https://cloud.example", token="tok-1", bound_sub="u-lin", bound_session="s-1")
   let refresh4 : Array[Option[(MeRefreshResult) -> Unit]] = [None]
-  let fails4 : Array[String] = []
+  let ev4 : Array[String] = []
   cs4.set_commit_hooks(
     on_me_unauthorized_res=Some(fn(done : (MeRefreshResult) -> Unit) -> Unit { refresh4[0] = Some(done) }),
-    on_me_failed=Some(fn(code : String, msg : String) -> Unit { fails4.push(code + ":" + msg) }),
+    on_me_failed=Some(fn(code : String, msg : String) -> Unit { ev4.push("fail:" + code + ":" + msg + "|" + cmf_me_state_tag(cs4)) }),
   )
-  cs4.request_me_reconcile(true)
+  cs4.reconcile_me_k(fn(o) -> Unit { ev4.push("w:" + cmf_outcome_tag(o) + "|" + cmf_me_state_tag(cs4)) }, full=true, user_asked=false)
   let _ = h4.rt.run_ready()
   let f4a = h4.take_fetch()
   h4.reply_fetch(f4a.0, 401, "first")
@@ -488,29 +660,74 @@ test "membership_cas_me_finish: MeReconciler terminal, dirty-no-retry, dirty-ret
   let _ = h4.rt.run_ready()
   let f4b = h4.take_fetch()
   h4.reply_fetch(f4b.0, 401, "second")
-  cmf_must(!cs4.is_me_reconcile_running() && cs4.me_rec.running_fiber.is_none() && cs4.has_pending_me_reconcile(), "401 already-retried keeps pending dirty and clears running")
-  cmf_must(fails4.length() == 1 && fails4[0].starts_with("unauthorized:"), "401 already-retried reported failure")
+  cmf_must(
+    !cs4.is_me_reconcile_running() && cs4.me_rec.running_fiber.is_none() && cs4.has_pending_me_reconcile() && cs4.me_rec.retry_fiber.is_none(),
+    "401 already-retried keeps pending dirty and clears running with no retry_fiber",
+  )
+  cmf_must(ev4.length() == 2 && ev4[0].starts_with("fail:unauthorized:") && ev4[0].ends_with("|r=false,rf=false,p=true,tf=false"), "401 already-retried reported failure first: " + ev4.join(" ; "))
+  cmf_must(ev4[1].starts_with("w:unauth:") && ev4[1].ends_with("|r=false,rf=false,p=true,tf=false"), "401 already-retried notified waiter last: " + ev4.join(" ; "))
   h4.advance(60000L)
   cmf_must(h4.fetches.length() == 0, "401 already-retried schedules no retry timer")
 
-  // 429 background stays dirty without timer; 429 with pending user_asked immediately schedules next.
+  // 3c. 401 TransientFailed exercises arm_me_transient_retry: fail sees tf=false, waiter sees tf=true, retry fires at 2000ms.
+  let ht = WlsHarness::new()
+  let cst = CloudSync::new(ht.sh, ht.db, "https://cloud.example", token="tok-1", bound_sub="u-lin", bound_session="s-1")
+  let refresh_t : Array[Option[(MeRefreshResult) -> Unit]] = [None]
+  let ev_t : Array[String] = []
+  cst.set_commit_hooks(
+    on_me_unauthorized_res=Some(fn(done : (MeRefreshResult) -> Unit) -> Unit { refresh_t[0] = Some(done) }),
+    on_me_failed=Some(fn(code : String, msg : String) -> Unit { ev_t.push("fail:" + code + ":" + msg + "|" + cmf_me_state_tag(cst)) }),
+  )
+  cst.reconcile_me_k(fn(o) -> Unit { ev_t.push("w:" + cmf_outcome_tag(o) + "|" + cmf_me_state_tag(cst)) }, full=true, user_asked=false)
+  let _ = ht.rt.run_ready()
+  let ft1 = ht.take_fetch()
+  ht.reply_fetch(ft1.0, 401, "expired")
+  match refresh_t[0] {
+    Some(done) => { refresh_t[0] = None; done(MeRefreshResult::TransientFailed("refresh 503")) }
+    None => panic("expected refresh hook for TransientFailed")
+  }
+  let _ = ht.rt.run_ready()
+  cmf_must(
+    !cst.is_me_reconcile_running() && cst.me_rec.running_fiber.is_none() && cst.has_pending_me_reconcile() && cst.me_rec.retry_fiber.is_some(),
+    "TransientFailed kept pending dirty and armed retry_fiber",
+  )
+  cmf_must(
+    ev_t == [
+      "fail:unauthorized:refresh 503|r=false,rf=false,p=true,tf=false",
+      "w:unauth:refresh 503|r=false,rf=false,p=true,tf=true",
+    ],
+    "TransientFailed event order mismatch: " + ev_t.join(" ; "),
+  )
+  ht.advance(1999L)
+  cmf_must(ht.fetches.length() == 0, "TransientFailed waits full 2000ms backoff")
+  ht.advance(1L)
+  cmf_must(ht.fetches.length() == 1, "TransientFailed retries at 2000ms")
+  let ft2 = ht.take_fetch()
+  ht.reply_fetch(ft2.0, 200, wls_me_body("u-lin", []))
+  cmf_must(!cst.is_me_reconcile_running() && !cst.has_pending_me_reconcile() && cst.me_rec.retry_fiber.is_none(), "TransientFailed retry settled cleanly")
+
+  // 3d. 429 background stays dirty without timer; 429 with pending user_asked immediately schedules next.
   let h5 = WlsHarness::new()
   let cs5 = CloudSync::new(h5.sh, h5.db, "https://cloud.example", token="tok-1", bound_sub="u-lin", bound_session="s-1")
-  let limited5 : Array[Option[Int]] = []
-  let fails5 : Array[String] = []
+  let ev5 : Array[String] = []
   cs5.set_commit_hooks(
-    on_me_limited=Some(fn(ra : Option[Int]) -> Unit { limited5.push(ra) }),
-    on_me_failed=Some(fn(code : String, msg : String) -> Unit { fails5.push(code + ":" + msg) }),
+    on_me_limited=Some(fn(ra : Option[Int]) -> Unit { ev5.push("limited:" + ra.unwrap_or(-1).to_string() + "|" + cmf_me_state_tag(cs5)) }),
+    on_me_failed=Some(fn(code : String, msg : String) -> Unit { ev5.push("fail:" + code + ":" + msg + "|" + cmf_me_state_tag(cs5)) }),
   )
-  cs5.request_me_reconcile(true)
+  cs5.reconcile_me_k(fn(o) -> Unit { ev5.push("w:" + cmf_outcome_tag(o) + "|" + cmf_me_state_tag(cs5)) }, full=true, user_asked=false)
   let _ = h5.rt.run_ready()
   let f5a = h5.take_fetch()
   h5.reply_fetch(f5a.0, 429, "slow down", headers=[("retry-after", "5")])
-  cmf_must(!cs5.is_me_reconcile_running() && cs5.me_rec.running_fiber.is_none() && cs5.has_pending_me_reconcile(), "429 keeps pending dirty and clears running")
-  cmf_must(limited5 == [Some(5000)] && fails5.length() == 1 && fails5[0].starts_with("rate_limited:"), "429 called on_me_limited and on_me_failed")
+  cmf_must(
+    !cs5.is_me_reconcile_running() && cs5.me_rec.running_fiber.is_none() && cs5.has_pending_me_reconcile() && cs5.me_rec.retry_fiber.is_none(),
+    "429 keeps pending dirty and clears running with no retry_fiber",
+  )
+  cmf_must(ev5.length() == 3 && ev5[0] == "limited:5000|r=true,rf=true,p=false,tf=false", "429 called on_me_limited first")
+  cmf_must(ev5[1].starts_with("fail:rate_limited:") && ev5[1].ends_with("|r=false,rf=false,p=true,tf=false"), "429 reported failure second: " + ev5[1])
+  cmf_must(ev5[2] == "w:limited:5000|r=false,rf=false,p=true,tf=false", "429 notified waiter third: " + ev5[2])
   h5.advance(60000L)
   cmf_must(h5.fetches.length() == 0, "429 background schedules no retry timer")
-  // Now queue a user_asked waiter while a background round is in-flight; 429 must immediately schedule next.
+
   let fg_outs5 : Array[String] = []
   cs5.wake_me_reconciler()
   let _ = h5.rt.run_ready()
@@ -562,7 +779,9 @@ test "membership_cas_me_finish: MeReconciler terminal, dirty-no-retry, dirty-ret
         f6_reqs.push((id, auth))
         return
       }
-      sh6_box[0].answer(id, base_codec::json_null())
+      if sh6_box.length() > 0 {
+        sh6_box[0].answer(id, base_codec::json_null())
+      }
     },
     fn(op : String, _params : base_codec::Json) -> shell::AskResult {
       if op == "sql.open" {
@@ -592,6 +811,7 @@ test "membership_cas_me_finish: MeReconciler terminal, dirty-no-retry, dirty-ret
   cs6.set_origin_and_token("", "tok-new")
   cs6.note_token_rotated()
   let _ = rt6.run_ready()
+  cmf_must(f6_reqs.length() == 1, "token rotation during in-flight GET did not spawn a second fetch")
   sh6.answer(
     f6a_id,
     base_codec::json_obj([("status", base_codec::json_int(403)), ("headers", base_codec::json_arr([]))]),
@@ -606,5 +826,8 @@ test "membership_cas_me_finish: MeReconciler terminal, dirty-no-retry, dirty-ret
     bytes=Some(wls_me_body("u-lin", []).to_bytes()),
   )
   let _ = rt6.run_ready()
-  cmf_must(!cs6.is_me_reconcile_running() && !cs6.has_pending_me_reconcile(), "follow-up settled cleanly")
+  cmf_must(outs6 == ["stale"], "follow-up did not emit duplicate Stale")
+  cmf_must(!cs6.is_me_reconcile_running() && !cs6.has_pending_me_reconcile() && cs6.me_rec.retry_fiber.is_none(), "follow-up settled cleanly")
+  // Break the test shell strong reference cycle (`sh6_box -> sh6 -> handler -> sh6_box`).
+  sh6_box.clear()
 }
