@@ -465,8 +465,163 @@ test "fb293_pr5: c2 edge cases — kept_waits billing, mixed-version movePost fl
   let ask_no_exp = sw_member_ask(plane, 512L, "ws-1", "POST", "/sessions/" + key_d + "/handoff", body="{\"to\":\"st-b\",\"activeJobs\":\"move\"}")
   let rep_no_exp = handle_member_handoff(w, db, owner, ask_no_exp, key_d)
   pr5_must(rep_no_exp.status == 409 && rep_no_exp.body.contains("station.refused.chat.activeJobsChanged"), "move without expectedActiveJobs when jobs exist must return 409 activeJobsChanged: " + rep_no_exp.body)
-  let pre202 = handoff_move_pre202_drift_reply(dir, key_d, Some(ExpectedActiveJobs::{ total: 2, running_jobs: 1, port_services: 0, running_schedules: 1, paused_schedules: 0 }))
+  let pre202 = handoff_move_pre202_drift_reply(dir, key_d, ExpectedActiveJobs::{ total: 2, running_jobs: 1, port_services: 0, running_schedules: 1, paused_schedules: 0 })
   pr5_must(match pre202 { Some(r) => r.status == 409 && r.body.contains("station.refused.chat.activeJobsChanged"); None => false }, "pre-202 drift recheck must return 409 activeJobsChanged")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr5: c3 — manual subscription mixed-version gate, SQL transient error preservation, and unconditional 5-dim move drift" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr5-c3")
+  let db = csh_chat_db(dir)
+  let owner = csh_chat_owner(dir)
+
+  // 1) Manual subscription_only=true native chat handoff rejects old peer with only sessionSubscriptionHandoff
+  //    (missing HANDOFF_MOVE_POST_GUARDS_FLAG), and accepts new peer advertising both.
+  let old_sub_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    ("sessionSubscriptionHandoff", base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("claude")),
+          ("billing", base_codec::json_str("subscription")),
+          ("usable", base_codec::json_bool(true)),
+          ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ]),
+      ])),
+    ])),
+  ])
+  let new_sub_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    ("sessionSubscriptionHandoff", base_codec::json_bool(true)),
+    (HANDOFF_MOVE_POST_GUARDS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("claude")),
+          ("billing", base_codec::json_str("subscription")),
+          ("usable", base_codec::json_bool(true)),
+          ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ]),
+      ])),
+    ])),
+  ])
+  pr5_must(!handoff_target_supports_subscription(old_sub_desc, true), "manual subscription handoff must reject peer lacking HANDOFF_MOVE_POST_GUARDS_FLAG")
+  pr5_must(handoff_target_supports_subscription(old_sub_desc, false), "auto subscription handoff still accepts peer with sessionSubscriptionHandoff")
+  pr5_must(handoff_target_supports_subscription(new_sub_desc, true), "manual subscription handoff accepts peer advertising HANDOFF_MOVE_POST_GUARDS_FLAG")
+
+  let key_sub = "chat:c-pr5-c3-sub"
+  let tid_sub = pr4_seed_session(db, dir, key_sub, "ws-1")
+  let box_sub : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let manual_sub_job = NativeChatHandoffJob::{
+    token: 71L, data: dir, here: "st-a", here_name: "Willow", key: key_sub, ws: "ws-1", home_ws: "ws-1",
+    reason: "manual", explicit_to: "st-old", active_turn: false, defer_transfer: false, infer_runtime: false,
+    local: HandoffLocal::{ input: "", account: "" }, policy_json: "", plugins: None,
+    home_thread_id: tid_sub, thread_json: "{\"id\":1,\"surface\":\"chat\",\"channel\":\"CHAT\",\"thread_ts\":\"ts\"}",
+    session_json: "{\"key\":\"chat:c-pr5-c3-sub\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\"}",
+    runtime: "claude", model: "claude-sonnet-4-6", workspace_path: dir + "/workspaces/" + key_sub,
+    origin_link: "", origin_message_count: 1L, agent_led: false,
+    station_scope_json: "{\"autoStation\":true,\"stations\":[]}",
+    candidates: ImmArray::from_array([("st-old", "Old")]), now_ms: 5000L,
+    stop: host_runtime::CancelToken::new(), plane: None, box: box_sub,
+    turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None,
+    subscription_only: true, refused: "", resume_unanswered: false, exact_model: false, jobs_block: "",
+    allow_active_jobs_leave: false, left_jobs_json: "", left_job_sources_json: "",
+  }
+  let mut prepare_hit_old = false
+  let out_old = execute_native_chat_handoff_with(manual_sub_job, fn(_to, req) {
+    if field(req, "method") == HANDOFF_CHAT_PREPARE { prepare_hit_old = true }
+    Ok(old_sub_desc)
+  })
+  pr5_must(!out_old.ok && !prepare_hit_old, "manual subscription_only native handoff must skip old peer before prepare")
+  let mut prepare_hit_new = false
+  let _ = execute_native_chat_handoff_with(NativeChatHandoffJob::{ ..manual_sub_job, explicit_to: "st-new", candidates: ImmArray::from_array([("st-new", "New")]) }, fn(_to, req) {
+    if field(req, "method") == HANDOFF_CHAT_PREPARE {
+      prepare_hit_new = true
+      return Err("stop_after_prepare_reached")
+    }
+    Ok(new_sub_desc)
+  })
+  pr5_must(prepare_hit_new, "manual subscription_only native handoff must reach prepare on new peer with HANDOFF_MOVE_POST_GUARDS_FLAG")
+
+  // 2) Non-busy/non-locked SQL error in session_handoff_blocks_job_start_checked propagates as "transient: " -> Retryable.
+  let dir_sql = csh_chat_dir("pr5-c3-sql")
+  let db_sql = csh_chat_db(dir_sql)
+  let jobs_sql = station_jobs::JobManager::new(
+    dir_sql, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let key_sql = "chat:c-pr5-c3-sql"
+  let _ = pr4_seed_session(db_sql, dir_sql, key_sql, "ws-1")
+  let now_sql = fb293_clock_ms()
+  let sched_spec = match job_runs::parse_schedule(w, "*/5 * * * *", "UTC", "wake", now_sql) { Ok(s) => job_runs::schedule_json(s); Err(e) => panic(e) }
+  let carried_sql = base_codec::json_obj([
+    ("id", base_codec::json_str("sched-c3-sql")),
+    ("json", base_codec::json_str(sched_spec)),
+    ("prompt", base_codec::json_str("ping")),
+  ])
+  let _ = db_sql.run("DROP TABLE handed_over", [])
+  let adopt_err = match schedule_adopt(db_sql, jobs_sql, key_sql, "ping", "", dir_sql, carried_sql, now_sql, owner=Some(owner)) {
+    Err(e) => e
+    Ok(_) => ""
+  }
+  pr5_must(adopt_err.starts_with("transient: "), "schedule_adopt SQL error without busy/locked must be prefixed with transient:, got: " + adopt_err)
+  pr5_must(classify_move_job_start_reply(Err(host_upkeep::PeerFail::Refused(adopt_err))) is Err(ScheduleStartErr::Retryable(_)), "transient SQL error must classify as Retryable")
+  db_sql.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_sql)
+
+  // 3a) Zero-job move with missing, negative, fractional, or mismatched-sum expectedActiveJobs MUST return 409.
+  let key_zero = "chat:c-pr5-c3-zero"
+  let _ = pr4_seed_session(db, dir, key_zero, "ws-1")
+  let plane = host_mesh::PlaneInbox::new()
+  let bad_bodies = [
+    "{\"to\":\"st-b\",\"activeJobs\":\"move\"}",
+    "{\"to\":\"st-b\",\"activeJobs\":\"move\",\"expectedActiveJobs\":{\"total\":-1,\"runningJobs\":-1,\"portServices\":0,\"runningSchedules\":0,\"pausedSchedules\":0}}",
+    "{\"to\":\"st-b\",\"activeJobs\":\"move\",\"expectedActiveJobs\":{\"total\":1.5,\"runningJobs\":1.5,\"portServices\":0,\"runningSchedules\":0,\"pausedSchedules\":0}}",
+    "{\"to\":\"st-b\",\"activeJobs\":\"move\",\"expectedActiveJobs\":{\"total\":1,\"runningJobs\":1,\"portServices\":0,\"runningSchedules\":1,\"pausedSchedules\":0}}",
+  ]
+  for i in 0..<bad_bodies.length() {
+    let ask = sw_member_ask(plane, 600L + i.to_int64(), "ws-1", "POST", "/sessions/" + key_zero + "/handoff", body=bad_bodies[i])
+    let rep = handle_member_handoff(w, db, owner, ask, key_zero)
+    pr5_must(rep.status == 409 && rep.body.contains("station.refused.chat.activeJobsChanged"), "bad expectedActiveJobs[" + i.to_string() + "] must return 409 activeJobsChanged: " + rep.body)
+  }
+
+  // 3b) check_handoff_move_ready_reply rejects 0->1 command drift atomically WITHOUT reserving handoff_in_flight.
+  let key_ready = "chat:c-pr5-c3-ready"
+  let _ = pr4_seed_session(db, dir, key_ready, "ws-1")
+  fb293_seed_job(db, "j-ready-1", key_ready, "running", None, None)
+  let exp_zero = ExpectedActiveJobs::{ total: 0, running_jobs: 0, port_services: 0, running_schedules: 0, paused_schedules: 0 }
+  let rep_ready = check_handoff_move_ready_reply(w, db, owner, key_ready, "ws-1", -901L, expected_active_jobs=Some(exp_zero))
+  pr5_must(rep_ready.status == 409 && rep_ready.body.contains("station.refused.chat.activeJobsChanged"), "check_handoff_move_ready_reply must return 409 on 0->1 drift: " + rep_ready.body)
+  pr5_must(!owner.failover.handoff_in_flight.contains(key_ready), "failed check_handoff_move_ready_reply must NOT reserve handoff_in_flight")
+
+  // 3c) 1 port service confirmed -> 1 running plain command (same cmd count=1, same total=1) MUST be blocked
+  //     at entry (handle_member_handoff) and CheckHandoffMoveReady.
+  let key_swap = "chat:c-pr5-c3-swap"
+  let _ = pr4_seed_session(db, dir, key_swap, "ws-1")
+  fb293_seed_job(db, "j-plain-swap", key_swap, "running", None, None)
+  let exp_port1 = ExpectedActiveJobs::{ total: 1, running_jobs: 0, port_services: 1, running_schedules: 0, paused_schedules: 0 }
+  let ask_swap = sw_member_ask(plane, 620L, "ws-1", "POST", "/sessions/" + key_swap + "/handoff", body="{\"to\":\"st-b\",\"activeJobs\":\"move\",\"expectedActiveJobs\":{\"total\":1,\"runningJobs\":0,\"portServices\":1,\"runningSchedules\":0,\"pausedSchedules\":0}}")
+  let rep_swap_entry = handle_member_handoff(w, db, owner, ask_swap, key_swap)
+  pr5_must(rep_swap_entry.status == 409 && rep_swap_entry.body.contains("station.refused.chat.activeJobsChanged"), "port->plain swap must return 409 at entry: " + rep_swap_entry.body)
+  let rep_swap_ready = check_handoff_move_ready_reply(w, db, owner, key_swap, "ws-1", -902L, expected_active_jobs=Some(exp_port1))
+  pr5_must(rep_swap_ready.status == 409 && rep_swap_ready.body.contains("station.refused.chat.activeJobsChanged"), "port->plain swap must return 409 at CheckHandoffMoveReady: " + rep_swap_ready.body)
+  pr5_must(!owner.failover.handoff_in_flight.contains(key_swap), "port->plain swap at CheckHandoffMoveReady must NOT reserve handoff_in_flight")
+  let carried = base_codec::json_obj([("id", base_codec::json_str("j-port-1")), ("port", base_codec::json_int(8080))])
+  let exp_running = ExpectedActiveJobs::{ total: 1, running_jobs: 1, port_services: 0, running_schedules: 0, paused_schedules: 0 }
+  pr5_must(!handoff_snapshot_drifted([], [carried], exp_running), "a running job with a port must pass on_snapshot")
+  pr5_must(!handoff_snapshot_drifted([], [carried], exp_port1), "an exited port service must pass on_snapshot")
+  let exp_paused = ExpectedActiveJobs::{ total: 1, running_jobs: 0, port_services: 0, running_schedules: 0, paused_schedules: 1 }
+  let running = base_codec::json_obj([("schedule", base_codec::json_obj([("paused", base_codec::json_bool(false))]))])
+  pr5_must(handoff_snapshot_drifted([running], [], exp_paused), "paused to running schedule swap must fail on_snapshot")
+  pr5_must(handoff_snapshot_drifted([], [carried], exp_paused), "an extra command must fail even at the same total")
+
+  let counts = base_codec::json_obj([("limit", base_codec::json_int(100000000)), ("over", base_codec::json_int(100000001))])
+  pr5_must(switch_json_nonneg_int(counts, "limit") is Some(100000000), "accept the count limit")
+  pr5_must(switch_json_nonneg_int(counts, "over") is None, "reject counts above the limit before summing")
 
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)

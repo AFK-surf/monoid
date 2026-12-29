@@ -278,7 +278,7 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
           return Ok("kept")
         }
         if state != "stopped" || !restore { return Ok("job " + id + " is " + state + " here") }
-        match session_handoff_blocks_job_start(t, owner, session) {
+        match session_handoff_blocks_job_start_checked(t, owner, session)? {
           Some(msg) => return Ok(msg)
           None => ()
         }
@@ -289,7 +289,7 @@ fn schedule_insert(db : sql_db::Db, jobs : station_jobs::JobManager, id_given : 
         )?
       }
       None => {
-        match session_handoff_blocks_job_start(t, owner, session) {
+        match session_handoff_blocks_job_start_checked(t, owner, session)? {
           Some(msg) => return Ok(msg)
           None => ()
         }

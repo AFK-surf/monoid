@@ -26,7 +26,7 @@ pub struct HandoffMoveSpec {
   pub unlock_auto : Bool
   pub resume_unanswered : Bool
   pub subscription_only : Bool
-  pub expected_active_jobs : Option[ExpectedActiveJobs]
+  pub expected_active_jobs : ExpectedActiveJobs
   pub restart_plain_jobs : Bool
   pub skip_accounts : Bool
 }
@@ -46,7 +46,7 @@ struct HandoffMovePrecheckJob {
   model : String
   speed : String
   subscription_only : Bool
-  expected_active_jobs : Option[ExpectedActiveJobs]
+  expected_active_jobs : ExpectedActiveJobs
   unlock_auto : Bool
   resume_unanswered : Bool
 }
@@ -199,10 +199,7 @@ fn HandoffMovePrecheckJob::run(self : HandoffMovePrecheckJob) -> Unit {
     self.ask.answer(rep.status, "application/json", rep.body)
     return
   }
-  let to_name = match station_of(self.plane, self.ws, self.to) {
-    Some((_, n)) if n != "" => n
-    _ => self.to
-  }
+  let to_name = match station_of(self.plane, self.ws, self.to) { Some((_, n)) if n != "" => n; _ => self.to }
   if !self.moves.take(self.ws) {
     self.ask.answer(409, "application/json", "{\"error\":\"another move is already in progress on this station\"}")
     return
@@ -251,7 +248,7 @@ fn handle_member_handoff_move(
   resume_unanswered : Bool,
   jobs~ : Option[station_jobs::JobManager] = None,
   subscription_only~ : Bool = true,
-  expected_active_jobs~ : Option[ExpectedActiveJobs] = None,
+  expected_active_jobs~ : ExpectedActiveJobs,
 ) -> host_http::Reply {
   let _ = jobs
   if to == "" {
@@ -315,7 +312,7 @@ fn handle_member_handoff_move(
 }
 
 /// Actor-thread atomic readiness check + reservation using caller-chosen `tok` BEFORE stopping any job.
-fn check_handoff_move_ready_reply(w : World, db : sql_db::Db, owner : TurnOwner, key : String, expected_ws : String, tok : Int64) -> host_http::Reply {
+fn check_handoff_move_ready_reply(w : World, db : sql_db::Db, owner : TurnOwner, key : String, expected_ws : String, tok : Int64, expected_active_jobs~ : Option[ExpectedActiveJobs] = None, jobs~ : Option[station_jobs::JobManager] = None) -> host_http::Reply {
   if tok == 0L { return unmoved_refused("invalid reservation token") }
   if owner.active.contains(key) || owner.failover.handoff_in_flight.contains(key) || owner.rooms.is_exclusive(key) || owner.rooms.held(key) || owner.rooms.writing(key) {
     return unmoved_refused("session is busy or already moving")
@@ -345,6 +342,12 @@ fn check_handoff_move_ready_reply(w : World, db : sql_db::Db, owner : TurnOwner,
     Ok(Some(_)) => return unmoved_refused("native chat has active relayed external thread(s)")
     Err(e) => return said(500, e.message)
     Ok(None) => ()
+  }
+  if let Some(exp) = expected_active_jobs {
+    match session_active_jobs_summary(db, key, jobs=jobs) {
+      Ok(sum) => if active_jobs_drifted(sum, exp) { return handoff_active_jobs_409("active background jobs changed before migration", "station.refused.chat.activeJobsChanged", sum) }
+      Err(e) => return said(500, e)
+    }
   }
   owner.failover.handoff_in_flight.set(key, tok)
   reply(200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("token", sql_db::int64_to_json(tok))])))
@@ -538,7 +541,7 @@ fn MoveHandle::run_handoff_move(
     false
   }
   // 1) Atomic actor-thread readiness check & reservation BEFORE touching any job.
-  let ready_rep = ask_jobs_timeout(box, Command::CheckHandoffMoveReady(spec.key, spec.ws, reserve_tok), 10000L)
+  let ready_rep = ask_jobs_timeout(box, Command::CheckHandoffMoveReady(spec.key, spec.ws, reserve_tok, Some(spec.expected_active_jobs)), 10000L)
   if ready_rep.status != 200 {
     // Always attempt bounded release in case CheckHandoffMoveReady timed out after being enqueued.
     let _ = release_reserve()
@@ -677,11 +680,8 @@ fn MoveHandle::run_handoff_move(
     },
     deadline_ok=fn() -> Bool { clock_monotonic_us() / 1000L < stop_deadline },
     on_snapshot=fn(all_scheds : Array[base_codec::Json], all_plains : Array[base_codec::Json]) -> Result[Unit, String] {
-      if let Some(exp) = spec.expected_active_jobs {
-        let exp_cmds = exp.running_jobs + exp.port_services
-        if all_plains.length() > exp_cmds || (all_scheds.length() + all_plains.length() > exp.total) {
-          return Err("active background jobs changed before migration")
-        }
+      if handoff_snapshot_drifted(all_scheds, all_plains, spec.expected_active_jobs) {
+        return Err("active background jobs changed before migration")
       }
       let snap = build_payload(all_plains)
       match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {

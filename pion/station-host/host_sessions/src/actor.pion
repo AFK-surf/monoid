@@ -2045,7 +2045,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     reply(200, base_codec::json_stringify(base_codec::json_arr(arr)))
                   }
                   UpJobsIn(joined) => up_jobs_in_reply(w, db, jobs, joined)
-                  CheckHandoffMoveReady(skey, expected_ws, tok) => check_handoff_move_ready_reply(w, db, owner, skey, expected_ws, tok)
+                  CheckHandoffMoveReady(skey, expected_ws, tok, exp_aj) => check_handoff_move_ready_reply(w, db, owner, skey, expected_ws, tok, expected_active_jobs=exp_aj, jobs=Some(jobs))
                   PushLocalNotice(skey, text) => {
                     match remoting.notify_checked(skey, text) {
                       Ok(true) => reply(200, "{\"ok\":true}")
