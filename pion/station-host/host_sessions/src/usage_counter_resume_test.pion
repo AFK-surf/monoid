@@ -85,11 +85,8 @@ fn ucq_body(calls : Int) -> Bytes {
   sb.to_string().to_bytes()
 }
 
-/// A process's first pass, told to stop at its `at`-th place (0: never), and whether it said it was whole.
-fn ucq_process(dir : String, at : Int, run : UcqRun) -> Bool {
-  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-  let _ = db.exec("PRAGMA synchronous = OFF;")
-  let _ = db.set_no_ckpt_on_close(true)
+/// A pass on an open connection, told to stop at its `at`-th place (0: never), and whether it said it was whole.
+fn ucq_process_on(db : sql_db::Db, dir : String, at : Int, run : UcqRun) -> Bool {
   let stop = host_runtime::CancelToken::new()
   let reached = fn() -> Unit { if run.events.fetch_add(1) + 1 == at { host_runtime::cancel(stop) } }
   let real = builders_core::ShellClient::new()
@@ -115,8 +112,15 @@ fn ucq_process(dir : String, at : Int, run : UcqRun) -> Bool {
   let state = readops_core::ReaderState::new(client, "/")
   let r = uc.sweep_once(db, counter, state, dir, 1L, UCX_AT, [], [""], true, [("", 1L)], fn(m : String) -> Unit { panic(m) }, stop=Some(stop))
   db.set_query_observer(None)
-  db.close()
+  debug_assert(db.exec("BEGIN; ROLLBACK;").is_ok(), "stopped pass left open transaction")
   r.is_ok()
+}
+
+fn ucq_attach(dir : String) -> sql_db::Db {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("PRAGMA synchronous = OFF;")
+  let _ = db.set_no_ckpt_on_close(true)
+  db
 }
 
 fn ucq_new_run() -> UcqRun {
@@ -124,32 +128,36 @@ fn ucq_new_run() -> UcqRun {
 }
 
 /// Every call recorded, one by one, and what `session_usage` says of each session.
-fn ucq_totals(dir : String) -> String {
-  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+fn ucq_totals(db : sql_db::Db) -> String {
   let sb = StringBuilder::new()
   for r in db.all("SELECT session || ' ' || COUNT(*) || ' ' || SUM(input) || ' ' || SUM(output) AS v FROM usage GROUP BY session ORDER BY session", []).unwrap_or([]) { sb.write_string(text_column(r, "v") + "\n") }
   for r in db.all("SELECT session || ' ' || json_extract(usage,'$.modelCalls') || ' ' || json_extract(usage,'$.inputTokens') || ' ' || json_extract(usage,'$.outputTokens') AS v FROM session_usage ORDER BY session", []).unwrap_or([]) { sb.write_string(text_column(r, "v") + "\n") }
-  db.close()
   sb.to_string()
 }
 
 fn ucq_every_place(w : World, kept : UcqKept) -> Unit {
   host_shim::set_world(w)
   let root = uc_tmp_dir("counter-resume")
+  let body = ucq_body(kept.calls())
   debug_assert(host_native::acquire_shell(root + "/shell"), "acquire_shell")
   let dir = root + "/data"
   debug_assert(station_sys::mkdir_p(dir), "mkdir")
-  ucq_store(root, dir, ucq_body(kept.calls()), kept)
+  ucq_store(root, dir, body, kept)
   // (a pass only reads the transcripts: each place begins from the store alone as it was before any pass)
-  let db = dir + "/stillfail.db"
+  let db_path = dir + "/stillfail.db"
   let before = root + "/before.db"
-  debug_assert(station_sys::lstat_raw(db + "-wal") is None && station_sys::clone_file(db, before, true).is_ok(), "keep the store")
+  debug_assert(station_sys::lstat_raw(db_path + "-wal") is None && station_sys::clone_file(db_path, before, true).is_ok(), "keep the store")
   let begin_again = fn() -> Unit {
-    for log in ["-wal", "-shm"] { let _ = station_sys::unlink(db + log) }
-    debug_assert(station_sys::clone_file(before, db, false).is_ok(), "the store as it was")
+    for log in ["-wal", "-shm"] { let _ = station_sys::unlink(db_path + log) }
+    debug_assert(station_sys::clone_file(before, db_path, false).is_ok(), "the store as it was")
   }
-  debug_assert(ucq_process(dir, 0, ucq_new_run()), "a pass nothing stops is whole")
-  let want = ucq_totals(dir)
+  let want = {
+    let d = ucq_attach(dir)
+    debug_assert(ucq_process_on(d, dir, 0, ucq_new_run()), "a pass nothing stops is whole")
+    let t = ucq_totals(d)
+    d.close()
+    t
+  }
   debug_assert(want.contains(ucx_key(0) + " " + kept.calls().to_string() + " "), "every call counted: " + want)
   let mut at = 1
   let mut stops = 0
@@ -157,8 +165,9 @@ fn ucq_every_place(w : World, kept : UcqKept) -> Unit {
   let lost : Array[String] = []
   while true {
     begin_again()
+    let d = ucq_attach(dir)
     let run = ucq_new_run()
-    let said_whole = ucq_process(dir, at, run)
+    let said_whole = ucq_process_on(d, dir, at, run)
     let told = run.events.load() >= at
     // (a push and the close of what it was unpacking may still be asked for, refused at once)
     if told {
@@ -167,10 +176,11 @@ fn ucq_every_place(w : World, kept : UcqKept) -> Unit {
         late.push("stopped at " + at.to_string() + ": pieces read after " + run.parts_after.load().to_string() + ", shell asked after " + run.asked_after.load().to_string())
       }
       // (the next process stopped too, as it takes up a file part read; then one that is not)
-      let _ = ucq_process(dir, at % 7 + 1, ucq_new_run())
-      debug_assert(ucq_process(dir, 0, ucq_new_run()), "the last pass is whole")
+      let _ = ucq_process_on(d, dir, at % 7 + 1, ucq_new_run())
+      debug_assert(ucq_process_on(d, dir, 0, ucq_new_run()), "the last pass is whole")
     }
-    let got = ucq_totals(dir)
+    let got = ucq_totals(d)
+    d.close()
     if got != want { lost.push("stopped at " + at.to_string() + (if said_whole { ", said whole" } else { "" }) + ": " + got) }
     if !told { break }
     at += 1
