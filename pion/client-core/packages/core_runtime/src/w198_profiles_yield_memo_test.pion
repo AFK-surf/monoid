@@ -3,10 +3,11 @@ struct W198Trace {
   pi_batches : Array[Array[base_codec::Json]]
   mut cold_sql : Int
   mut held_sql : Int
+  mut kp_sql : Int
 }
 
 fn W198Trace::new() -> W198Trace {
-  W198Trace::{ sp_batches: [], pi_batches: [], cold_sql: 0, held_sql: 0 }
+  W198Trace::{ sp_batches: [], pi_batches: [], cold_sql: 0, held_sql: 0, kp_sql: 0 }
 }
 
 fn W198Trace::clear(self : W198Trace) -> Unit {
@@ -14,6 +15,7 @@ fn W198Trace::clear(self : W198Trace) -> Unit {
   self.pi_batches.clear()
   self.cold_sql = 0
   self.held_sql = 0
+  self.kp_sql = 0
 }
 
 fn w198_pi_source(q : String) -> Bool {
@@ -27,6 +29,7 @@ fn w198_trace_sh(base : Harness, s : sqlite_shell::SqliteShell, tr : W198Trace) 
         let q = present::cj_string(args, "sql").unwrap_or("")
         if q.contains("pi.digest,pi.row FROM t LEFT JOIN profile_item") { tr.cold_sql += 1 }
         if q.contains("pi.digest FROM t LEFT JOIN profile_item") { tr.held_sql += 1 }
+        if q.contains("FROM station AS s LEFT JOIN profile_row r") { tr.kp_sql += 1 }
         if py_source(q) || w198_pi_source(q) {
           let params = present::cj_arr(args, "params")
           if params[0] is base_codec::Json::Str(t) && rh_json(t) is base_codec::Json::Arr(slots) {
@@ -139,9 +142,9 @@ test "w198 cold 300-slot yield saves partial memo and avoids cold SQL or pi.row 
   }
   unsafe { pion_rt_test_set_queued(0L, 0L) }
   pf_must(py_hash(f) == want, "w198 cold resumed SHA matches alone")
-  // (nine turns read the slots left, one more goes on from every row made; the accounts are merged and shaped a few a
-  // turn after, asking no slot again)
-  pf_must(tr.held_sql == 10 && turns > 10 && turns < 60, "ten resume turns used ITEMS_MADE_HELD_SQL: " + turns.to_string() + " " + tr.held_sql.to_string())
+  // Yield cursor retains `kept_profiles_stmt` rows and `items_made` progress across turns, so resume turns
+  // rerun neither `kept_profiles_stmt` nor `ITEMS_MADE_HELD_SQL`.
+  pf_must(tr.held_sql == 0 && tr.kp_sql == 0 && turns > 10 && turns < 60, "resume turns reused cursor with 0 held_sql and 0 kp_sql: " + turns.to_string() + " " + tr.held_sql.to_string() + " " + tr.kp_sql.to_string())
   pf_must(tr.cold_sql == 0 && tr.pi_batches.is_empty(), "resume turns read 0 cold SQL and 0 pi.row blobs")
   pf_must(w198_sizes(tr.sp_batches) == "32,32,32,32,32,32,32,32,12", "nine resume chunks after first 32")
   pf_close(f, "w198 cold resumed")
