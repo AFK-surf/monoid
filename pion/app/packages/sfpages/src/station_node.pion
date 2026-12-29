@@ -48,7 +48,18 @@ pub fn station_node(v : view::View, core : settings::Core, src : sfbase::Source,
       station_env_open.remove(address, loc="src/sfpages/station_node.pion@stillfail")
     }
   }
-  v.when_active(while_covered=true, fn() { cancel_proxy }) |> ignore
+  v.when_active(while_covered=true, fn() {
+    let stop = v.reacts_while(fn() {
+      ui::reactive_window_id() == sfbase::current_shell() && station_proxy_target.get() is Some((to, stay)) && to == address && stay == sfbase::app.nav.top_stay()
+    }, fn(wanted) {
+      if wanted {
+        station_proxy_target.set(Option::None)
+        settings::station_parts.put(address, "settings")
+        station_env_open.put(address, .FromProxy)
+      }
+    })
+    fn() { stop(); cancel_proxy() }
+  }) |> ignore
   v.reacts(fn() { settings::station_parts.get(address) }, fn(part) {
     if part != Some("settings") { cancel_proxy() }
   }, at_start=false)

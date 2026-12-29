@@ -25,8 +25,39 @@ fn station_page_reset() -> Unit {
   env_forms.clear()
   env_forms_made.v = 0
   env_drafts.clear()
+  station_proxy_target.set(Option::None)
   station_env_open.clear(loc="src/sfpages/station_page.pion@stillfail")
   rs_shown.clear(loc="src/sfpages/station_page.pion@stillfail")
+}
+
+///|
+/// Only the station that opens on this visit may select Settings. A detached chat must leave
+/// the other window alone when it has a dialog up, even if the station is already visible.
+let station_proxy_target : sfbase::ShellSignal[Option[(String, (Int, Int))]] = sfbase::ShellSignal::new(signals::signal(Option::None))
+
+///|
+let init_station_proxy : Unit = {
+  sfbase::shell_kept_signal(station_proxy_target, fn() { signals::signal(Option::None) })
+}
+
+///|
+fn open_station_proxy(address : String) -> Unit {
+  let shell = sfbase::current_shell()
+  if sfbase::window_asks_first(shell) { return }
+  station_proxy_target.set(Option::None)
+  let page = sfbase::Page::Setting(.Station(address))
+  sfbase::open_page(page)
+  if sfbase::app.nav.top() == page || sfbase::chat_asked_here() is Some(_) {
+    station_proxy_target.set(Some((address, sfbase::app.nav.top_stay())))
+  }
+}
+
+///|
+/// A new tab choice supersedes a station tab that the chat has not shown yet.
+pub fn station_tab_changing(r : sfbase::ChatRef) -> Unit {
+  if station_proxy_target.untracked() is Some(_) && signals::untracked(fn() { sfbase::app.nav.top() }) is .Chat(here) && here.station == r.station && here.session == r.session {
+    station_proxy_target.set(Option::None)
+  }
 }
 
 ///|

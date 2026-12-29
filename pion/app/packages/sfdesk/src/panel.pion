@@ -231,6 +231,7 @@ fn side_change_from(src : sfbase::Source, r : sfbase::ChatRef, action : String, 
     "close" => collections::arr_iter(tabs).any(fn(t) { Option::Some(t) != tab })
     _ => false
   }
+  sfpages::station_tab_changing(r)
   side_changing(sfpages::chat_key(r), tabs, front, any)
   // (opened from none: as wide as its first tab has it, a page of the open web's wider, kept so while it is open)
   if tabs.is_empty() && any {
