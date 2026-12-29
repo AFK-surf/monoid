@@ -184,8 +184,16 @@ fn ClientCore::stuck_refills_at(self : ClientCore, station : String, out : core_
 }
 
 /// The chat page `out`, the notice the agent `session` is stuck at saying when its quota is given again
-/// (`TypedNoticeStanding.at`).
+/// (`TypedNoticeStanding.at`) and syncing late quota refill time to `out.switch_station.reset_at`.
 fn with_refill_at(out : core_bus::TypedChatView, session : String, at : Int64) -> core_bus::TypedChatView {
+  let mut sw_changed = false
+  let next_sw = match out.switch_station {
+    Some(sw) if sw.session == session && (sw.reset_at is None || sw.reset_at.unwrap_or(0L) > at) => {
+      sw_changed = true
+      Some(core_bus::TypedChatSwitchStation::{ ..sw, reset_at: Some(at) })
+    }
+    other => other
+  }
   let msgs = out.messages.items
   let mut i = msgs.length()
   while i > 0 {
@@ -196,10 +204,13 @@ fn with_refill_at(out : core_bus::TypedChatView, session : String, at : Int64) -
         let next = msgs.to_array()
         let said = core_bus::TypedNoticeStanding::{ ..standing, at: Some(at) }
         next[i] = core_bus::TypedChatMessage::{ ..msgs[i], notice: Some(core_bus::TypedNoticeShown::{ ..notice, standing: Some(said) }) }
-        return core_bus::TypedChatView::{ ..out, messages: core_bus::Rows::of(next) }
+        return core_bus::TypedChatView::{ ..out, messages: core_bus::Rows::of(next), switch_station: next_sw }
       }
       _ => ()
     }
+  }
+  if sw_changed {
+    return core_bus::TypedChatView::{ ..out, switch_station: next_sw }
   }
   out
 }
@@ -674,10 +685,27 @@ fn ClientCore::switch_station_apply(
   let mut own_recovered : Option[Bool] = None
   // Do not suggest another station when this station already has a freshly verified usable account for the session,
   // unless `rateLimitActions` is advertised on a rate_limit/limit failure (unified local + remote switch entry).
+  // Fail-closed billing scope: only a session whose own profile is explicitly billed-per-use may expand to metered keys.
   self.transcripts.chat_accounts.reading.set(self.page_station(station), true)
-  match self.choose_readable_profiles(station) {
+  let mut own_is_billed = false
+  let local_profiles_opt = self.choose_readable_profiles(station)
+  if own_profile != "" {
+    match local_profiles_opt {
+      Some(local_profiles) => {
+        for p in local_profiles {
+          if cj_string(p, "id") == Some(own_profile) {
+            own_is_billed = account_rules::profile_is_billed_per_use(p)
+            break
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let subscription_only = !own_is_billed
+  match local_profiles_opt {
     Some(local_profiles) => {
-      let usable = account_rules::local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms, present::profile_quota, present::team_refuses)
+      let usable = account_rules::local_usable_accounts(local_profiles, own_profile, profile_pinned, kept, runtime, model, ws, reason, last_turn_at, now_ms, present::profile_quota, present::team_refuses, subscription_only~)
       if is_rl && rate_limit_actions {
         if usable.own_ok && own_profile != "" {
           own_recovered = Some(true)
@@ -727,11 +755,11 @@ fn ClientCore::switch_station_apply(
     let target_active_jobs = self.station_handoffs_active_jobs_of(addr)
     let name = cj_string(s, "name").unwrap_or(id)
     let fit = match self.choose_readable_profiles(addr) {
-      Some(profiles) => match account_rules::profile_list_fit(profiles, runtime, model, now_ms, present::profile_quota, present::team_refuses, ws=ws) {
+      Some(profiles) => match account_rules::profile_list_fit(profiles, runtime, model, now_ms, present::profile_quota, present::team_refuses, ws=ws, subscription_only~) {
         Some(f) => f
         None => {
           // (offered as its quota is given again)
-          match account_rules::profile_list_refill(profiles, runtime, model, now_ms, present::profile_quota, ws=ws) {
+          match account_rules::profile_list_refill(profiles, runtime, model, now_ms, present::profile_quota, ws=ws, subscription_only~) {
             Some(at) => self.chat_again_in(at - now_ms, host.now_ms)
             None => ()
           }

@@ -52,7 +52,7 @@ fn st_line(s : Standing) -> String {
     .Retries(at) => " (retries \{at.to_int()})"
     .GoesOn(at) => " (goes on \{at.to_int()})"
     .Refills(at) => " (refills \{at.to_int()})"
-    .GoesOnOrRefills(rt, rs) => " (goes on \{rt.to_int()} / refills \{rs.to_int()})"
+    .RetriesAndRefills(rt, rs) => " (retries \{rt.to_int()} / refills \{rs.to_int()})"
   }
   let goes = if s.goes == "" { "" } else { ", " + s.goes }
   let note = if s.note == "" { "" } else { " / " + s.note.split("\n").join(" / ") }

@@ -1,0 +1,356 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_shim"
+import "job_runs"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn pr5_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("fb293_pr5: " + what) }
+}
+
+fn pr5_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    Ok(j) => j
+    Err(_) => base_codec::json_null()
+  }
+}
+
+fn pr5_num(j : base_codec::Json, k : String) -> Int {
+  match base_codec::json_get(j, k) {
+    Some(Num(n, _)) => n.to_int()
+    _ => -1
+  }
+}
+
+fn pr5_write_profiles_config(dir : String, profiles : Array[base_codec::Json]) -> Unit {
+  let cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr(profiles)),
+    ("connects", base_codec::json_arr([])),
+  ])
+  let _ = station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes())
+}
+
+fn pr5_metered_profile(dir : String, id : String, rt : String, model : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str(rt)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str(rt)])),
+    ("home", base_codec::json_str(dir + "/home-" + id)),
+    ("model", base_codec::json_str(model)),
+    ("models", base_codec::json_arr([base_codec::json_str(model)])),
+    ("apiKey", base_codec::json_str("sk-ant-test-key")),
+    ("enabled", base_codec::json_bool(true)),
+  ])
+}
+
+fn pr5_sub_profile(dir : String, id : String, rt : String, model : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str(rt)),
+    ("runtimes", base_codec::json_arr([base_codec::json_str(rt)])),
+    ("home", base_codec::json_str(dir + "/home-" + id)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("model", base_codec::json_str(model)),
+    ("models", base_codec::json_arr([base_codec::json_str(model)])),
+    ("enabled", base_codec::json_bool(true)),
+  ])
+}
+
+test "fb293_pr5: Gap 1 & Gap 2 — subscription_only, unknown accountSummary rejection, and cross-runtime movePost admission" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr5-gap1-gap2")
+  let db = csh_chat_db(dir)
+  let owner = csh_chat_owner(dir)
+  let key = "chat:c-pr5-g12"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+
+  // 1) Gap 2: handoff_move_precheck_with rejects missing accountSummary ("unknown") BEFORE stopping any job.
+  let r_unknown = handoff_move_precheck_with(
+    "ws-1",
+    "st-b",
+    "claude",
+    "claude-sonnet-4-6",
+    "",
+    fn(_to : String, req : base_codec::Json) {
+      if field(req, "method") == CONNECT_DESCRIBE_METHOD {
+        Ok(base_codec::json_obj([
+          ("sessionChatHandoff", base_codec::json_bool(true)),
+          (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+        ]))
+      } else {
+        Ok(base_codec::json_obj([("on", base_codec::json_bool(true))]))
+      }
+    },
+    subscription_only=true,
+  )
+  pr5_must(
+    match r_unknown { Err(e) => e.contains("unknown"); Ok(_) => false },
+    "precheck must reject missing accountSummary (unknown) before stopping jobs",
+  )
+
+  // 2) Gap 1: handoff_move_precheck_with rejects metered-only target when subscription_only=true,
+  //    and accepts it when subscription_only=false (metered source).
+  let metered_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("claude")),
+          ("billing", base_codec::json_str("metered")),
+          ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ]),
+      ])),
+    ])),
+  ])
+  let ask_metered = fn(_to : String, req : base_codec::Json) {
+    if field(req, "method") == CONNECT_DESCRIBE_METHOD {
+      Ok(metered_desc)
+    } else {
+      Ok(base_codec::json_obj([("on", base_codec::json_bool(true))]))
+    }
+  }
+  pr5_must(
+    handoff_move_precheck_with("ws-1", "st-b", "claude", "claude-sonnet-4-6", "", ask_metered, subscription_only=true).is_err(),
+    "precheck with subscription_only=true must reject metered-only target",
+  )
+  pr5_must(
+    handoff_move_precheck_with("ws-1", "st-b", "claude", "claude-sonnet-4-6", "", ask_metered, subscription_only=false).is_ok(),
+    "precheck with subscription_only=false must accept metered target",
+  )
+
+  // 3) Gap 1: peer_handoff_move_post_at rejects metered-only target when subscriptionOnly is true OR omitted (fail-closed),
+  //    and admits when subscriptionOnly=false; handoff_session_subscription_only covers subscription/unknown/metered sessions.
+  pr5_write_profiles_config(dir, [
+    pr5_metered_profile(dir, "prof-api", "claude", "claude-sonnet-4-6"),
+    pr5_sub_profile(dir, "prof-sub", "claude", "claude-sonnet-4-6"),
+  ])
+  let _ = db.run("UPDATE sessions SET profile = 'prof-sub' WHERE key = ?1", [base_codec::json_str(key)])
+  pr5_must(handoff_session_subscription_only(Some(w), db, dir, key), "subscription session must yield subscription_only=true")
+  let _ = db.run("UPDATE sessions SET profile = 'prof-missing' WHERE key = ?1", [base_codec::json_str(key)])
+  pr5_must(handoff_session_subscription_only(Some(w), db, dir, key), "unknown profile session must fail-closed to subscription_only=true")
+  pr5_must(handoff_session_subscription_only(Some(w), db, dir, "chat:no-such-session"), "missing session must fail-closed to subscription_only=true")
+  let _ = db.run("UPDATE sessions SET profile = 'prof-api' WHERE key = ?1", [base_codec::json_str(key)])
+  pr5_must(!handoff_session_subscription_only(Some(w), db, dir, key), "confirmed metered API key session must yield subscription_only=false")
+
+  pr5_write_profiles_config(dir, [pr5_metered_profile(dir, "prof-api", "claude", "claude-sonnet-4-6")])
+  let _ = db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, quota_json) VALUES('prof-api','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  pr5_must(
+    peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("moveId", base_codec::json_str("mv-sub-1")), ("subscriptionOnly", base_codec::json_bool(true))]), 2000L).is_err(),
+    "movePost with subscriptionOnly=true must refuse metered-only target",
+  )
+  pr5_must(
+    peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("moveId", base_codec::json_str("mv-sub-omitted"))]), 2000L).is_err(),
+    "movePost with omitted subscriptionOnly must fail-closed on metered-only target",
+  )
+  pr5_must(
+    peer_handoff_move_post_at(Some(w), db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key)), ("moveId", base_codec::json_str("mv-api-ok")), ("subscriptionOnly", base_codec::json_bool(false))]), 2000L).is_ok(),
+    "movePost with subscriptionOnly=false must admit metered target",
+  )
+
+  // 4) Gap 2: Cross-runtime-only target (source codex -> target claude explicitly supporting model)
+  //    passes BOTH precheck AND movePost, updating runtime='claude' and clearing runtime_session_id=NULL.
+  let key_xr = "chat:c-pr5-xr"
+  let _ = pr4_seed_session(db, dir, key_xr, "ws-1")
+  let _ = db.run("UPDATE sessions SET runtime = 'codex', model = 'gpt-5.4', runtime_session_id = 'old-codex-sid', effort = 'high' WHERE key = ?1", [base_codec::json_str(key_xr)])
+  let xr_desc = base_codec::json_obj([
+    ("sessionChatHandoff", base_codec::json_bool(true)),
+    (HANDOFF_CHAT_ACTIVE_JOBS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([
+      ("accountSummary", base_codec::json_arr([
+        base_codec::json_obj([
+          ("runtime", base_codec::json_str("claude")),
+          ("billing", base_codec::json_str("subscription")),
+          ("models", base_codec::json_arr([base_codec::json_str("gpt-5.4")])),
+        ]),
+      ])),
+    ])),
+  ])
+  pr5_must(
+    handoff_move_precheck_with("ws-1", "st-b", "codex", "gpt-5.4", "", fn(_to, req) {
+      if field(req, "method") == CONNECT_DESCRIBE_METHOD { Ok(xr_desc) } else { Ok(base_codec::json_obj([("on", base_codec::json_bool(true))])) }
+    }, subscription_only=true).is_ok(),
+    "cross-runtime precheck must accept claude target explicitly declaring gpt-5.4",
+  )
+  pr5_write_profiles_config(dir, [pr5_sub_profile(dir, "prof-xr", "claude", "gpt-5.4")])
+  fo_set_status(db, "prof-xr", ccpp_check_ok(3000L, "[\"gpt-5.4\"]", "prof-xr"), ccpp_quota_ok(3000L, 0, 0))
+  match peer_handoff_move_post_at(None, db, owner, dir, "ws-1", "ws-1", base_codec::json_obj([("session", base_codec::json_str(key_xr)), ("moveId", base_codec::json_str("mv-xr-1")), ("subscriptionOnly", base_codec::json_bool(true))]), 3000L) {
+    Ok(_) => ()
+    Err(e) => pr5_must(false, "cross-runtime movePost must succeed: " + e.message)
+  }
+  match db.first("SELECT runtime, profile, runtime_session_id, afresh FROM sessions WHERE key = ?1", [base_codec::json_str(key_xr)]) {
+    Ok(Some(r)) => {
+      pr5_must(text_column(r, "runtime") == "claude", "runtime must update to claude, got: " + text_column(r, "runtime"))
+      pr5_must(text_column(r, "profile") == "prof-xr", "profile must bind to prof-xr")
+      pr5_must(sql_db::row_val(r, "runtime_session_id") is Null, "incompatible runtime_session_id must be cleared to NULL")
+      pr5_must(int_column(r, "afresh") == 1L, "afresh must be 1 on cross-runtime switch")
+    }
+    _ => pr5_must(false, "missing cross-runtime session row")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr5: Gap 3 — move.job.start Retryable preserves pending & move_job_stops, dropped ACK retries idempotently, Rejected emits terminal notice" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = csh_chat_dir("pr5-gap3")
+  let db = csh_chat_db(dir)
+  pr5_must(job_runs::install_job_runs(db).is_ok(), "job_runs schema")
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let key = "chat:c-pr5-g3"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  let hid = "h-pr5-g3"
+  let sched_spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "command", 1000L) {
+    Ok(s) => job_runs::schedule_json(s)
+    Err(e) => panic("parse_schedule: " + e)
+  }
+  let carried = with_handoff_move_id(base_codec::json_obj([
+    ("session", base_codec::json_str(key)),
+    ("name", base_codec::json_str("hourly-check")),
+    ("command", base_codec::json_str("echo ok")),
+    ("cwd", base_codec::json_str(dir)),
+    ("schedule", base_codec::json_obj([
+      ("id", base_codec::json_str("js-g3")),
+      ("json", base_codec::json_str(sched_spec)),
+      ("prompt", base_codec::json_str("")),
+      ("paused", base_codec::json_bool(false)),
+      ("nextRunAt", sql_db::int64_to_json(50000L)),
+    ])),
+  ]), hid)
+  pr5_must(save_handoff_move_pending(db, hid, key, "ws-1", "st-b", "", "{\"stoppedCommands\":[]}", 1000L).is_ok(), "save pending")
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS move_job_stops (op TEXT NOT NULL, session_key TEXT NOT NULL, job_id TEXT NOT NULL, snapshot TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (op, session_key, job_id))")
+  pr5_must(db.run(
+    "INSERT INTO move_job_stops(op, session_key, job_id, snapshot, created_at) VALUES(?1, ?2, 'js-g3', ?3, 1000)",
+    [base_codec::json_str("hm:" + hid + ":js-g3"), base_codec::json_str(key), base_codec::json_str(base_codec::json_stringify(carried))],
+  ).is_ok(), "seed move_job_stops")
+  let _ = db.run("INSERT OR REPLACE INTO handed_over(session, station, handoff, ws, at) VALUES(?1, 'st-b', ?2, 'ws-1', 1000)", [base_codec::json_str(key), base_codec::json_str(hid)])
+
+  // 1) Target offline/timeout (Retryable): returns false, emits 0 terminal notices, keeps pending + move_job_stops!
+  let notices : Array[(String, String)] = []
+  let ok1 = handoff_move_post_jobs_with(
+    dir, dir, hid, [carried], [], 10000L, false,
+    fn(_) { Err(ScheduleStartErr::Retryable("station unreachable")) },
+    fn(nid, txt) { notices.push((nid, txt)); true },
+    fn(_) { "" },
+  )
+  pr5_must(!ok1 && notices.length() == 0, "Retryable must return false and emit no terminal failure notice")
+  let settled1 = settle_handoff_move_pending_with(
+    db,
+    fn(_) { HandoffOutStatus::Done },
+    fn(_, _, _, _, _) { Ok(false) },
+    fn(_, _) { [] },
+    fn(_, _) { true },
+  )
+  pr5_must(settled1 == 0, "settle must not clear pending when post_jobs returns false")
+  pr5_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = ?1", [base_codec::json_str(hid)]) is Ok(Some(_)), "handoff_move_pending must remain intact")
+  pr5_must(db.first("SELECT 1 FROM move_job_stops WHERE op = ?1", [base_codec::json_str("hm:" + hid + ":js-g3")]) is Ok(Some(_)), "move_job_stops must remain intact")
+
+  // 2) Dropped ACK: target actually adopted schedule via handoffMoveId, first reply dropped (Retryable),
+  //    second retry hits applied_handoff_schedules idempotency and succeeds without duplicating schedule!
+  let target_dir = dir + "/target"
+  let _ = station_sys::mkdir_p(target_dir)
+  let target_db = csh_chat_db(target_dir)
+  pr5_must(job_runs::install_job_runs(target_db).is_ok(), "target job_runs schema")
+  let _ = pr4_seed_session(target_db, target_dir, key, "ws-1")
+  let target_jobs = station_jobs::JobManager::new(target_dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let mut drop_once = true
+  let adopt_target = fn(c : base_codec::Json) -> Result[base_codec::Json, ScheduleStartErr] {
+    let sc = prop(c, "schedule")
+    let adopt_arg = base_codec::json_obj([
+      ("id", base_codec::json_str(field(sc, "id"))),
+      ("json", base_codec::json_str(field(sc, "json"))),
+      ("prompt", base_codec::json_str("")),
+      ("paused", base_codec::json_bool(false)),
+      ("restore", base_codec::json_bool(true)),
+      ("handoffMoveId", base_codec::json_str(field(sc, "handoffMoveId"))),
+    ])
+    match schedule_adopt_with_meta(target_db, target_jobs, key, field(c, "name"), field(c, "command"), field(c, "cwd"), adopt_arg, 11000L) {
+      Ok((aid, aover, aat)) => {
+        if drop_once {
+          drop_once = false
+          return Err(ScheduleStartErr::Retryable("dropped ACK"))
+        }
+        Ok(base_codec::json_obj([("id", base_codec::json_str(aid)), ("over", base_codec::json_bool(aover)), ("adoptedAt", sql_db::int64_to_json(aat))]))
+      }
+      Err(e) => Err(ScheduleStartErr::Rejected(e))
+    }
+  }
+  let ok_drop = handoff_move_post_jobs_with(dir, target_dir, hid, [carried], [], 11000L, false, adopt_target, fn(nid, txt) { notices.push((nid, txt)); true }, fn(_) { "" })
+  pr5_must(!ok_drop && notices.length() == 0, "dropped ACK must return false with no terminal notice; ok_drop=" + ok_drop.to_string() + " notices=" + notices.length().to_string() + (if notices.length() > 0 { " first=" + notices[0].1 } else { "" }))
+  let settled2 = settle_handoff_move_pending_with(
+    db,
+    fn(_) { HandoffOutStatus::Done },
+    fn(h, s, _, _, _) {
+      let scheds = load_handoff_stopped_schedules(db, h, s).unwrap_or([])
+      Ok(handoff_move_post_jobs_with(dir, target_dir, h, scheds, [], 12000L, false, adopt_target, fn(nid, txt) { notices.push((nid, txt)); true }, fn(_) { "" }))
+    },
+    fn(_, _) { [] },
+    fn(_, _) { true },
+  )
+  pr5_must(settled2 == 1, "retry after dropped ACK must succeed and settle pending")
+  pr5_must(db.first("SELECT 1 FROM handoff_move_pending WHERE handover_id = ?1", [base_codec::json_str(hid)]) is Ok(None), "pending cleaned up after success")
+  pr5_must(db.first("SELECT 1 FROM move_job_stops WHERE op = ?1", [base_codec::json_str("hm:" + hid + ":js-g3")]) is Ok(None), "move_job_stops cleaned up after success")
+  match target_db.first("SELECT COUNT(*) AS c FROM jobs WHERE session_key = ?1 AND kind = 'schedule'", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => pr5_must(int_column(r, "c") == 1L, "dropped ACK retry must not duplicate schedule")
+    _ => pr5_must(false, "failed to count adopted schedules")
+  }
+  target_db.close()
+
+  // 3) Explicit business rejection (Rejected): emits terminal failure notice and returns true so caller cleans up.
+  let rej_notices : Array[(String, String)] = []
+  let ok_rej = handoff_move_post_jobs_with(
+    dir, dir, "h-pr5-rej", [carried], [], 13000L, false,
+    fn(_) { Err(ScheduleStartErr::Rejected("invalid schedule")) },
+    fn(nid, txt) { rej_notices.push((nid, txt)); true },
+    fn(_) { "" },
+  )
+  pr5_must(ok_rej && rej_notices.length() == 1 && rej_notices[0].1.contains("<schedule-adopt-failed-on-move>"), "Rejected must emit terminal notice and return true")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "fb293_pr5: Gap 4 — 409 returns live activeJobs and expectedActiveJobs drift rejects move before stopping any job" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("pr5-gap4")
+  let db = csh_chat_db(dir)
+  let owner = csh_chat_owner(dir)
+  let key = "chat:c-pr5-g4"
+  let _ = pr4_seed_session(db, dir, key, "ws-1")
+  pr4_seed_schedule_job(db, "j-sched-live", key, "nightly", "running")
+  fb293_seed_job(db, "j-cmd-live", key, "running", None, None)
+  let plane = host_mesh::PlaneInbox::new()
+  let make_ask = fn(body : String) -> host_mesh::MemberAsk {
+    sw_member_ask(plane, 501L, "ws-1", "POST", "/sessions/" + key + "/handoff", body~)
+  }
+
+  // 1) Bare handoff (no activeJobs) -> 409 station.refused.chat.handoffJobs WITH live activeJobs JSON.
+  let rep_bare = handle_member_handoff(w, db, owner, make_ask("{\"to\":\"st-b\"}"), key)
+  pr5_must(rep_bare.status == 409, "bare handoff with live jobs must return 409")
+  let bare_j = pr5_parse(rep_bare.body)
+  pr5_must(field(prop(bare_j, "errorCode"), "key") == "station.refused.chat.handoffJobs", "bare 409 errorCode key")
+  pr5_must(pr5_num(prop(bare_j, "activeJobs"), "total") == 2, "bare 409 must attach live activeJobs.total=2: " + rep_bare.body)
+  pr5_must(pr5_num(prop(bare_j, "activeJobs"), "runningJobs") == 1, "bare 409 must attach runningJobs=1")
+  pr5_must(pr5_num(prop(bare_j, "activeJobs"), "runningSchedules") == 1, "bare 409 must attach runningSchedules=1")
+
+  // 2) Move with stale expectedActiveJobs (user only saw 1 schedule, 0 running commands) -> 409 station.refused.chat.activeJobsChanged
+  //    with live activeJobs JSON and ZERO jobs stopped.
+  let stale_body = "{\"to\":\"st-b\",\"activeJobs\":\"move\",\"expectedActiveJobs\":{\"total\":1,\"runningJobs\":0,\"portServices\":0,\"runningSchedules\":1,\"pausedSchedules\":0}}"
+  let rep_drift = handle_member_handoff(w, db, owner, make_ask(stale_body), key)
+  pr5_must(rep_drift.status == 409, "move with newly appeared running command must return 409, got " + rep_drift.status.to_string())
+  let drift_j = pr5_parse(rep_drift.body)
+  pr5_must(field(prop(drift_j, "errorCode"), "key") == "station.refused.chat.activeJobsChanged", "drift 409 must use activeJobsChanged code: " + rep_drift.body)
+  pr5_must(pr5_num(prop(drift_j, "activeJobs"), "runningJobs") == 1, "drift 409 must carry live runningJobs=1")
+  match db.first("SELECT state FROM jobs WHERE id = 'j-cmd-live'", []) {
+    Ok(Some(r)) => pr5_must(text_column(r, "state") == "running", "live running command must NOT be stopped on drift 409")
+    _ => pr5_must(false, "missing j-cmd-live")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

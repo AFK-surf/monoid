@@ -8,6 +8,7 @@ import "host_mesh"
 import "host_upkeep"
 import "sql_db"
 import "station_common"
+import "station_ops"
 
 let HANDOFF_BATCH_MAX_IN_FLIGHT : Int = 2
 let HANDOFF_BATCH_POOL_RETRY_MS : Int64 = 1000L
@@ -88,6 +89,48 @@ fn switch_load_session_auto_map(db : sql_db::Db) -> Map[String, Bool] {
   out
 }
 
+fn switch_parse_expected_active_jobs(body : base_codec::Json) -> Option[(Int, Int)] {
+  match base_codec::json_get(body, "expectedActiveJobs") {
+    Some(Obj(_)) => {
+      let aj = prop(body, "expectedActiveJobs")
+      match (
+        base_codec::json_get(aj, "total"),
+        base_codec::json_get(aj, "runningJobs"),
+        base_codec::json_get(aj, "portServices"),
+      ) {
+        (Some(Num(t, _)), Some(Num(rj, _)), Some(Num(ps, _))) => Some((t.to_int(), rj.to_int() + ps.to_int()))
+        _ => None
+      }
+    }
+    _ => None
+  }
+}
+
+fn handoff_active_jobs_409(text : String, code_key : String, sum : ActiveJobsSummary) -> host_http::Reply {
+  let code = station_ops::notice_code(code_key, args=[("n", base_codec::json_str(sum.total().to_string()))])
+  host_http::Reply::{
+    status: 409,
+    body: base_codec::json_stringify(base_codec::json_obj([
+      ("error", base_codec::json_str(text)),
+      ("errorCode", code),
+      ("activeJobs", sum.to_json()),
+    ])),
+  }
+}
+
+/// Fail-closed billing-scope check for cross-station handoff: returns `true` (subscription-only)
+/// unless the session's current profile is explicitly confirmed to be billed per use.
+fn handoff_session_subscription_only(w_opt : Option[World], db : sql_db::Db, data : String, key : String) -> Bool {
+  let row = match db.first("SELECT runtime, profile FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => return true
+  }
+  let rt = { let r = text_column(row, "runtime"); if r != "" { r } else { "claude" } }
+  let prof_id = text_column(row, "profile")
+  let cfg = base_codec::json_obj(read_config_fields_local(data))
+  !handoff_profile_is_billed_api(w_opt, cfg, data, prof_id, rt)
+}
+
 fn switch_session_in_viewer_ws(row : Map[String, base_codec::Json], viewer : host_mesh::Viewer) -> Bool {
   let ws_raw = text_column(row, "ws")
   if handoff_ws_is_inactive(ws_raw) { return false }
@@ -140,7 +183,7 @@ fn handle_member_handoff(
       return said(400, "the target station picks the account")
     }
   }
-  let row = match db.first("SELECT key, ws, archived_at, connect, running FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+  let row = match db.first("SELECT key, ws, archived_at, connect, running, runtime, profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     _ => return coded(404, "unknown session " + key, "station.refused.chat.gone")
   }
@@ -161,17 +204,34 @@ fn handle_member_handoff(
       return coded(409, "a linked chat cannot move alone", "station.refused.chat.modelLinked")
     }
   }
+  // Fail-closed billing scope: only a session confirmed on a billed-per-use API key may expand to metered targets.
+  let subscription_only = if change is None {
+    handoff_session_subscription_only(Some(w), db, owner.data, key)
+  } else {
+    false
+  }
   if active_jobs == "move" {
-    return handle_member_handoff_move(w, db, owner, ask, key, to, unlock_auto, resume_unanswered, jobs=jobs)
+    let expected_active_jobs = switch_parse_expected_active_jobs(body)
+    if let Some((exp_total, exp_cmds)) = expected_active_jobs {
+      match session_active_jobs_summary(db, key, jobs=jobs) {
+        Ok(sum) => {
+          let live_cmds = sum.running_jobs + sum.port_services
+          if (live_cmds > 0 && exp_cmds == 0) || sum.total() > exp_total {
+            return handoff_active_jobs_409("active background jobs changed before migration", "station.refused.chat.activeJobsChanged", sum)
+          }
+        }
+        Err(e) => return said(500, e)
+      }
+    }
+    return handle_member_handoff_move(w, db, owner, ask, key, to, unlock_auto, resume_unanswered, jobs=jobs, subscription_only~, expected_active_jobs~)
   }
   let allow_active_jobs_leave = active_jobs == "leave"
   // (a job stays with the files it runs in: unless explicitly left behind with activeJobs="leave")
   if !allow_active_jobs_leave {
     match session_active_jobs_summary(db, key, jobs=jobs) {
       Ok(sum) if sum.has_any() => {
-        let n = sum.total()
         let code_key = if change is Some(_) { "station.refused.chat.modelJobs" } else { "station.refused.chat.handoffJobs" }
-        return coded(409, "the chat has jobs up", code_key, args=[("n", base_codec::json_str(n.to_string()))])
+        return handoff_active_jobs_409("the chat has jobs up", code_key, sum)
       }
       Ok(_) => ()
       Err(e) => return said(500, e)
@@ -190,6 +250,7 @@ fn handle_member_handoff(
     TurnFailKind::Other,
     Some(HandoffReply::MemberHandoff(ask)),
     change~,
+    subscription_only~,
     unlock_auto=unlock_auto,
     resume_unanswered=resume_unanswered,
     allow_pinned_manual=true,
@@ -347,6 +408,7 @@ fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner
       }
       Ok(_) => ()
     }
+    let subscription_only = handoff_session_subscription_only(w_opt, db, owner.data, item.key)
     match try_submit_cross_station_handoff(
       w_opt,
       db,
@@ -359,6 +421,7 @@ fn drain_handoff_batch(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner
       "",
       TurnFailKind::Other,
       None,
+      subscription_only~,
       unlock_auto=item.unlock_auto,
       resume_unanswered=item.resume_unanswered,
       allow_pinned_manual=true,

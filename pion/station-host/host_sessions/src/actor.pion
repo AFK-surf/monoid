@@ -2174,10 +2174,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                       Ok(j) => (field(j, "to").trim(), prop(j, "moveTurn") is Bool(true))
                       Err(_) => ("", false)
                     }
+                    let subscription_only = handoff_session_subscription_only(Some(w), db, owner.data, key)
                     match session_active_jobs_summary(db, key, jobs=Some(jobs)) {
                       Ok(sum) if sum.has_any() => coded(409, "the chat has jobs up", "station.refused.chat.handoffJobs", args=[("n", base_codec::json_str(sum.total().to_string()))])
                       Err(e) => said(500, e)
-                      Ok(_) => match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), allow_pinned_manual=true, move_turn=move_turn) {
+                      Ok(_) => match try_submit_cross_station_handoff(Some(w), db, owner, key, "manual", to, clock_now_ms(w), "", "", TurnFailKind::Other, Some(HandoffReply::ManualMove(done)), subscription_only~, allow_pinned_manual=true, move_turn=move_turn) {
                         Ok(_) => continue
                         Err(err) => unmoved_refused(err)
                       }

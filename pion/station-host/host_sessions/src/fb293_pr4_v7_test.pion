@@ -438,7 +438,7 @@ test "fb293_pr4: v9 regressions (StopScheduleForMove concurrent user-stop isolat
       ])
       match schedule_adopt_with_meta(db, jobs, key, field(c, "name"), field(c, "command"), field(c, "cwd"), adopt_arg, past_now + 6000L) {
         Ok((aid, aover, aat)) => Ok(base_codec::json_obj([("id", base_codec::json_str(aid)), ("over", base_codec::json_bool(aover)), ("adoptedAt", sql_db::int64_to_json(aat))]))
-        Err(e) => Err(e)
+        Err(e) => Err(ScheduleStartErr::Rejected(e))
       }
     },
     fn(_, _) { missed_notices = missed_notices + 1; true },

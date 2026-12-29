@@ -24,6 +24,8 @@ pub struct HandoffMoveSpec {
   pub repo_urls : ImmArray[String]
   pub unlock_auto : Bool
   pub resume_unanswered : Bool
+  pub subscription_only : Bool
+  pub expected_active_jobs : Option[(Int, Int)]
   pub restart_plain_jobs : Bool
   pub skip_accounts : Bool
 }
@@ -42,6 +44,8 @@ struct HandoffMovePrecheckJob {
   runtime : String
   model : String
   speed : String
+  subscription_only : Bool
+  expected_active_jobs : Option[(Int, Int)]
   unlock_auto : Bool
   resume_unanswered : Bool
 }
@@ -111,14 +115,15 @@ fn handoff_move_precheck_with(
   speed : String,
   ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
   repo_urls~ : Array[String] = [],
+  subscription_only~ : Bool = false,
 ) -> Result[base_codec::Json, String] {
   let desc = ask_fn(to, build_connect_describe_request(ws))?
   if !(prop(desc, "sessionChatHandoff") is Bool(true)) || !(prop(desc, HANDOFF_CHAT_ACTIVE_JOBS_FLAG) is Bool(true)) {
     return Err("target station " + to + " does not support active-jobs migration (" + HANDOFF_CHAT_ACTIVE_JOBS_FLAG + ")")
   }
-  let cap = peer_summary_capacity(desc, runtime, optional(model), speed=speed)
-  if cap == "none" {
-    return Err("target station " + to + " has no usable account or capacity for this chat")
+  let cap = peer_summary_capacity(desc, runtime, optional(model), subscription_only=subscription_only, speed=speed)
+  if cap != "usable" {
+    return Err("target station " + to + " has no usable account or capacity for this chat (" + cap + ")")
   }
   let open_ans = ask_fn(to, base_codec::json_obj([
     ("method", base_codec::json_str("move.open")),
@@ -182,6 +187,7 @@ fn HandoffMovePrecheckJob::run(self : HandoffMovePrecheckJob) -> Unit {
       match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
     },
     repo_urls=urls,
+    subscription_only=self.subscription_only,
   )
   match check {
     Err(e) => {
@@ -208,6 +214,8 @@ fn HandoffMovePrecheckJob::run(self : HandoffMovePrecheckJob) -> Unit {
     repo_urls: ImmArray::from_array(urls),
     unlock_auto: self.unlock_auto,
     resume_unanswered: self.resume_unanswered,
+    subscription_only: self.subscription_only,
+    expected_active_jobs: self.expected_active_jobs,
     restart_plain_jobs: false,
     skip_accounts: true,
   }
@@ -239,6 +247,8 @@ fn handle_member_handoff_move(
   unlock_auto : Bool,
   resume_unanswered : Bool,
   jobs~ : Option[station_jobs::JobManager] = None,
+  subscription_only~ : Bool = true,
+  expected_active_jobs~ : Option[(Int, Int)] = None,
 ) -> host_http::Reply {
   let _ = jobs
   if to == "" {
@@ -294,7 +304,7 @@ fn handle_member_handoff_move(
   let speed = handoff_speed(runtime, handoff_row_to_json(srow))
   let by = if ask.viewer.email != "" { ask.viewer.email } else { ask.viewer.sub }
   if !pool.submit(Job::HandoffMovePrecheck(HandoffMovePrecheckJob::{
-    ask, moves, plane, stop: owner.stop, data: owner.data, ws, to, key, by, viewer_manages: ask.viewer.manages(), runtime, model, speed, unlock_auto, resume_unanswered,
+    ask, moves, plane, stop: owner.stop, data: owner.data, ws, to, key, by, viewer_manages: ask.viewer.manages(), runtime, model, speed, subscription_only, expected_active_jobs, unlock_auto, resume_unanswered,
   })) {
     return said(503, "station is busy; retry shortly")
   }
@@ -363,6 +373,10 @@ fn run_handoff_move_post_and_jobs(
   to : String,
   payload : base_codec::Json,
 ) -> Result[Bool, String] {
+  let subscription_only = match base_codec::json_get(payload, "subscriptionOnly") {
+    Some(Bool(b)) => b
+    _ => true
+  }
   let post_req = base_codec::json_obj([
     ("method", base_codec::json_str(HANDOFF_MOVE_POST_METHOD)),
     ("workspace", base_codec::json_str(ws)),
@@ -371,6 +385,7 @@ fn run_handoff_move_post_and_jobs(
     ("sourceStation", base_codec::json_str(here)),
     ("unlockAuto", base_codec::json_bool(prop(payload, "unlockAuto") is Bool(true))),
     ("resumeUnanswered", base_codec::json_bool(prop(payload, "resumeUnanswered") is Bool(true))),
+    ("subscriptionOnly", base_codec::json_bool(subscription_only)),
     ("leftJobSources", prop(payload, "leftJobSources")),
   ])
   let mut post_res : Result[base_codec::Json, String] = Err("movePost not attempted")
@@ -443,13 +458,18 @@ fn run_handoff_move_post_and_jobs(
     stopped_plains,
     clock_now_ms(w),
     false,
-    fn(carried : base_codec::Json) -> Result[base_codec::Json, String] {
-      ask_station(lang, plane, ws, to, base_codec::json_obj([
+    fn(carried : base_codec::Json) -> Result[base_codec::Json, ScheduleStartErr] {
+      match ask_peer(lang, plane, ws, to, base_codec::json_obj([
         ("method", base_codec::json_str("move.job.start")),
         ("workspace", base_codec::json_str(ws)),
         ("fromData", base_codec::json_str(data)),
         ("job", restoring(with_handoff_move_id(carried, handover_id))),
-      ]), None)
+      ])) {
+        Ok(ans) => Ok(ans)
+        Err(host_upkeep::PeerFail::Refused(e)) =>
+        if is_transient_schedule_start_err(e) { Err(ScheduleStartErr::Retryable(e)) } else { Err(ScheduleStartErr::Rejected(e)) }
+        Err(host_upkeep::PeerFail::Unreached(e)) => Err(ScheduleStartErr::Retryable(e))
+      }
     },
     send_notice,
     read_tail,
@@ -620,6 +640,7 @@ fn MoveHandle::run_handoff_move(
       ("stoppedCommands", base_codec::json_arr(plains)),
       ("unlockAuto", base_codec::json_bool(spec.unlock_auto)),
       ("resumeUnanswered", base_codec::json_bool(spec.resume_unanswered)),
+      ("subscriptionOnly", base_codec::json_bool(spec.subscription_only)),
       ("leftJobSources", base_codec::json_arr(left_sources_arr)),
     ])
   }
@@ -657,7 +678,12 @@ fn MoveHandle::run_handoff_move(
       false
     },
     deadline_ok=fn() -> Bool { clock_monotonic_us() / 1000L < stop_deadline },
-    on_snapshot=fn(_all_scheds : Array[base_codec::Json], all_plains : Array[base_codec::Json]) -> Result[Unit, String] {
+    on_snapshot=fn(all_scheds : Array[base_codec::Json], all_plains : Array[base_codec::Json]) -> Result[Unit, String] {
+      if let Some((exp_total, exp_cmds)) = spec.expected_active_jobs {
+        if (all_plains.length() > 0 && exp_cmds == 0) || (all_scheds.length() + all_plains.length() > exp_total) {
+          return Err("active background jobs changed before migration")
+        }
+      }
       let snap = build_payload(all_plains)
       match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
         Ok(db) => {

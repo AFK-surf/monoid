@@ -186,8 +186,8 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[core_bus::TypedChatSwitc
     let agent = standing_agent(m, key, v)
     let sw_clock : StandingClock = match sw {
       Some(s) => match (s.retry_at, s.reset_at) {
-        (Some(rt), Some(rs)) => .GoesOnOrRefills(rt.to_double(), rs.to_double())
-        (Some(at), Option::None) => .GoesOn(at.to_double())
+        (Some(rt), Some(rs)) => .RetriesAndRefills(rt.to_double(), rs.to_double())
+        (Some(at), Option::None) => .Retries(at.to_double())
         (Option::None, Some(at)) => .Refills(at.to_double())
         _ => .NoClock
       }
@@ -236,13 +236,22 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[core_bus::TypedChatSwitc
     // (a wait stopped puts the offer away too: nothing more to say it with)
     ways.push(let_go)
   }
+  let fallback_reset_at : Option[Int64] = match stands {
+    Some(st) if st.state == "stopped" || st.state == "refill" => st.at
+    _ => Option::None
+  }
   let clock : StandingClock = match sw {
-    Some(s) if (s.reason == "limit" || s.reason == "rate_limit") && (s.retry_at is Some(_) || s.reset_at is Some(_)) =>
-    match (s.retry_at, s.reset_at) {
-      (Some(rt), Some(rs)) => .GoesOnOrRefills(rt.to_double(), rs.to_double())
-      (Some(at), Option::None) => .GoesOn(at.to_double())
-      (Option::None, Some(at)) => .Refills(at.to_double())
-      _ => .NoClock
+    Some(s) if (s.reason == "limit" || s.reason == "rate_limit") && (s.retry_at is Some(_) || s.reset_at is Some(_) || fallback_reset_at is Some(_)) => {
+      let eff_reset = match s.reset_at {
+        Some(rs) => Some(rs)
+        Option::None => fallback_reset_at
+      }
+      match (s.retry_at, eff_reset) {
+        (Some(rt), Some(rs)) => .RetriesAndRefills(rt.to_double(), rs.to_double())
+        (Some(at), Option::None) => .Retries(at.to_double())
+        (Option::None, Some(at)) => .Refills(at.to_double())
+        _ => .NoClock
+      }
     }
     _ => match stands {
       Some(st) => match (st.state, st.at) {
