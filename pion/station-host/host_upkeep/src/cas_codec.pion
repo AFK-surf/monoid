@@ -1,5 +1,6 @@
 import "builders_replica"
 import "host_native"
+import "host_runtime"
 import "station_replica"
 
 /// Match the reader export's bulk zstd frame, including the window and content size.
@@ -21,19 +22,55 @@ fn cas_pack(plain : Bytes, recode : Bool = false) -> (station_replica::FileMeta,
     stored_sha256:p.stored_sha256,stored_size:p.bytes.length().to_int64(),codec:p.codec },p.bytes)
 }
 
-fn cas_attachment_load(path : String, meta : station_replica::FileMeta, kept : Option[Bytes],
-  check : () -> Result[Unit,String]) -> () -> Result[Bytes,String] {
-  fn() -> Result[Bytes,String] {
+fn cas_attachment_load(
+  path : String,
+  meta : station_replica::FileMeta,
+  kept : Option[Bytes],
+  check : () -> Result[Unit, String],
+  data : String = "",
+  stop : Option[host_runtime::CancelToken] = None,
+  trust_kept : Bool = false,
+) -> () -> Result[Bytes, String] {
+  fn() -> Result[Bytes, String] {
     check()?
+    if trust_kept {
+      match kept { Some(bytes) => return Ok(bytes); None => () }
+    }
     let size = meta.orig_size.to_int()
-    let input = match read_verified_own(path,meta.orig_sha256,size)? {
+    let input = match read_verified_own(path, meta.orig_sha256, size, data=data, stop=stop)? {
       Some(bytes) if bytes.length() == size => bytes
       _ => return Err("Attachment changed before packing")
     }
     match kept {
       Some(bytes) => Ok(bytes)
       None if meta.codec == "raw" => Ok(input)
-      None => { let (_,bytes) = cas_pack(input,recode=meta.codec == "precomp2+zstd"); Ok(bytes) }
+      None => { let (_, bytes) = cas_pack(input, recode=meta.codec == "precomp2+zstd"); Ok(bytes) }
+    }
+  }
+}
+
+fn live_attachment_reload_loader(
+  first : () -> Result[Bytes, String],
+  meta : station_replica::FileMeta,
+  path : String,
+  hash : String,
+  again : () -> Result[Option[String], String],
+  on_chunk_miss : (String, String, String, String) -> Unit,
+  data : String = "",
+  stop : Option[host_runtime::CancelToken] = None,
+) -> () -> Result[Bytes, String] {
+  fn() -> Result[Bytes, String] {
+    match first() {
+      Ok(b) => Ok(b)
+      Err(e) if e == S3_STOPPED => Err(e)
+      Err(_) => match again()? {
+        Some(p) => match cas_attachment_load(p, meta, None, fn() { Ok(()) }, data=data, stop=stop)() {
+          Ok(b) => Ok(b)
+          Err(e) if e == S3_STOPPED => Err(e)
+          Err(_) => s3_missing_chunk_bytes(on_chunk_miss, "reload_err", hash, "read_err", p)
+        }
+        None => s3_missing_chunk_bytes(on_chunk_miss, "reload_none", hash, "", path)
+      }
     }
   }
 }

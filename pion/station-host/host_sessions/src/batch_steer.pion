@@ -45,12 +45,14 @@ struct SteerQueue {
   // The runner whose connection broke under the turn, or that was not seen to end with it ("" none): it may read what it
   // was written still (written_held.pion `written_steers_ended`).
   mut lost : String
+  // Its turn was compacted, and has yet to be told to ask for a new conversation, or that none is due (`tell_to_ask`).
+  mut ask_due : Bool
 }
 
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, read_seq: None, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "" }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, read_seq: None, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "", ask_due: false }
 }
 
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
@@ -208,6 +210,8 @@ fn RunnerInput::receipt(self : RunnerInput, seq : Int, receipt : BatchReceipt) -
 fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, seq : Int, receipt : BatchReceipt, at : Int64) -> Result[Bool, sql_db::SqlError] {
   let r = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return Ok(false) }
   let q = r.queue
+  // (the station's own line, refused by itself: the turn is given the next one, and what people say, as ever)
+  if seq == 0 && receipt is Rejected { r.direct_ack = 0; return Ok(should_deliver_after_turn_ack(db, owner, key, r)) }
   if !q.numbered || seq <= 0 || seq > q.seq || r.reminder_hides() { return Ok(false) }
   match receipt {
     Wrote | Took(_) => {

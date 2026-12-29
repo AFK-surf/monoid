@@ -46,17 +46,20 @@ fn ar_writes(w : World, db : sql_db::Db, owner : TurnOwner, n : Int, notice : Bo
 
 // Its runner tells that what was written last, or `before` it, is written, or read, as the station hears it: whether the store took it.
 // What it did not take is owed, and tried again by `ar_again`.
-fn ar_says(db : sql_db::Db, owner : TurnOwner, read : Bool, before~ : Int = 0) -> Bool {
+fn ar_says(db : sql_db::Db, owner : TurnOwner, read : Bool, before~ : Int = 0) -> Bool { ar_tells(db, owner, read, before~).is_some() }
+
+// The same, with whether its inbox is looked at for it.
+fn ar_tells(db : sql_db::Db, owner : TurnOwner, read : Bool, before~ : Int = 0) -> Option[Bool] {
   let q = owner.active[CO_KEY].queue
   if q.numbered {
     let receipt = if !read { if q.exact { BatchReceipt::Wrote } else { BatchReceipt::Took("41") } } else if q.codex { BatchReceipt::Echo } else { BatchReceipt::Through }
-    let took = batch_receipt(db, owner, CO_KEY, "t1", q.seq - before, receipt, 1700L).is_ok()
-    if !took { note_owed_steer_receipt(owner, CO_KEY, "t1", q.seq - before, receipt, 1700L, 1700L) }
-    return took
+    if let Ok(more) = batch_receipt(db, owner, CO_KEY, "t1", q.seq - before, receipt, 1700L) { return Some(more) }
+    note_owed_steer_receipt(owner, CO_KEY, "t1", q.seq - before, receipt, 1700L, 1700L)
+    return None
   }
-  let took = (if read { handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1700L) } else { handle_turn_written(db, owner, CO_KEY, "t1", 1700L) }).is_ok()
-  if !took { note_owed_turn_ack(owner, CO_KEY, "t1", if read { OwedAckKind::Read } else { OwedAckKind::Written }, 1700L, 1700L) }
-  took
+  if let Ok(more) = if read { handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1700L) } else { handle_turn_written(db, owner, CO_KEY, "t1", 1700L) } { return Some(more) }
+  note_owed_turn_ack(owner, CO_KEY, "t1", if read { OwedAckKind::Read } else { OwedAckKind::Written }, 1700L, 1700L)
+  None
 }
 
 fn ar_again(db : sql_db::Db, owner : TurnOwner) -> Unit {

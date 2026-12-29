@@ -1,0 +1,98 @@
+// Pure unit tests for cold-archive fallback path gating in `Exporter::sources`.
+
+fn w10k_fake_lstat(entries : Map[String, String]) -> (String) -> Option[String] {
+  fn(path : String) -> Option[String] { entries.get(path) }
+}
+
+fn w10k_fake_real(links : Map[String, String]) -> (String) -> Option[String] {
+  fn(path : String) -> Option[String] { links.get(path) }
+}
+
+test "s3 wave10k: cold_archive_has_path_pure gates canonical rooms, nested paths, and symlinks" {
+  let data = "/data"
+  let room = data + "/sessions/chat/c1"
+  let archive = room + "/workspace.tar.zst"
+  let entries : Map[String, String] = Map::new()
+  entries.set(data + "/sessions", "dir")
+  entries.set(data + "/sessions/chat", "dir")
+  entries.set(room, "dir")
+  entries.set(archive, "file")
+
+  // Canonical nested paths hit when workspace.tar.zst is a regular file.
+  debug_assert(cold_archive_has_path_pure(data, room + "/workspace/uploads/a.png", "/", w10k_fake_lstat(entries)), "uploads/a.png")
+  debug_assert(cold_archive_has_path_pure(data, room + "/workspace/sub/dir/b.txt", "/", w10k_fake_lstat(entries)), "sub/dir/b.txt")
+  // Empty relative path (workspace dir itself) is rejected.
+  debug_assert(!cold_archive_has_path_pure(data, room + "/workspace", "/", w10k_fake_lstat(entries)), "workspace dir itself rejected")
+  // Traversal escaping workspace is rejected.
+  debug_assert(!cold_archive_has_path_pure(data, room + "/workspace/../secret.png", "/", w10k_fake_lstat(entries)), "escape rejected")
+  // Normalized internal dot-dot staying inside workspace resolves and hits.
+  debug_assert(cold_archive_has_path_pure(data, room + "/workspace/tmp/../uploads/a.png", "/", w10k_fake_lstat(entries)), "normalized inside workspace")
+  // Empty data_dir is rejected.
+  debug_assert(!cold_archive_has_path_pure("", room + "/workspace/a.png", "/", w10k_fake_lstat(entries)), "empty data rejected")
+
+  // External path with a fake workspace.tar.zst beside it must be rejected.
+  let ext_entries : Map[String, String] = Map::new()
+  ext_entries.set("/tmp/other/workspace.tar.zst", "file")
+  ext_entries.set("/data2/sessions", "dir")
+  ext_entries.set("/data2/sessions/chat", "dir")
+  ext_entries.set("/data2/sessions/chat/c1", "dir")
+  ext_entries.set("/data2/sessions/chat/c1/workspace.tar.zst", "file")
+  debug_assert(!cold_archive_has_path_pure(data, "/tmp/other/workspace/a.png", "/", w10k_fake_lstat(ext_entries)), "external path rejected")
+  debug_assert(!cold_archive_has_path_pure(data, "/data2/sessions/chat/c1/workspace/a.png", "/", w10k_fake_lstat(ext_entries)), "prefix collision rejected")
+
+  // Missing archive returns false.
+  let no_arch : Map[String, String] = Map::new()
+  no_arch.set(data + "/sessions", "dir")
+  no_arch.set(data + "/sessions/chat", "dir")
+  no_arch.set(room, "dir")
+  debug_assert(!cold_archive_has_path_pure(data, room + "/workspace/uploads/a.png", "/", w10k_fake_lstat(no_arch)), "missing archive")
+
+  // Symlink or directory replacing workspace.tar.zst is rejected.
+  let link_arch : Map[String, String] = Map::new()
+  link_arch.set(data + "/sessions", "dir")
+  link_arch.set(data + "/sessions/chat", "dir")
+  link_arch.set(room, "dir")
+  link_arch.set(archive, "link")
+  debug_assert(!cold_archive_has_path_pure(data, room + "/workspace/uploads/a.png", "/", w10k_fake_lstat(link_arch)), "symlink archive rejected")
+  link_arch.set(archive, "dir")
+  debug_assert(!cold_archive_has_path_pure(data, room + "/workspace/uploads/a.png", "/", w10k_fake_lstat(link_arch)), "dir archive rejected")
+
+  // Symlink on sessions, surface, or chat is rejected.
+  let link_dir : Map[String, String] = Map::new()
+  link_dir.set(data + "/sessions", "dir")
+  link_dir.set(data + "/sessions/chat", "link")
+  link_dir.set(room, "dir")
+  link_dir.set(archive, "file")
+  debug_assert(!cold_archive_has_path_pure(data, room + "/workspace/uploads/a.png", "/", w10k_fake_lstat(link_dir)), "symlink surface rejected")
+  link_dir.set(data + "/sessions/chat", "dir")
+  link_dir.set(room, "link")
+  debug_assert(!cold_archive_has_path_pure(data, room + "/workspace/uploads/a.png", "/", w10k_fake_lstat(link_dir)), "symlink room rejected")
+  link_dir.set(data + "/sessions", "link")
+  link_dir.set(room, "dir")
+  debug_assert(!cold_archive_has_path_pure(data, room + "/workspace/uploads/a.png", "/", w10k_fake_lstat(link_dir)), "symlink sessions rejected")
+
+  // Symlinked data_dir above /sessions/ aligns cleanly while symlinked sessions/ stays rejected.
+  let links : Map[String, String] = Map::new()
+  links.set("/link-data", data)
+  links.set(data, data)
+  links.set("/other-data", "/other-data")
+  debug_assert(cold_archive_has_path_pure("/link-data", "/link-data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(entries), real_of=w10k_fake_real(links)), "symlink data_dir aligned")
+  debug_assert(cold_archive_has_path_pure(data, "/link-data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(entries), real_of=w10k_fake_real(links)), "symlink path prefix aligned")
+  debug_assert(!cold_archive_has_path_pure(data, "/other-data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(entries), real_of=w10k_fake_real(links)), "foreign root rejected")
+  let sym_sess : Map[String, String] = Map::new()
+  sym_sess.set("/sym-data/sessions", "link")
+  sym_sess.set("/sym-data/sessions/chat", "dir")
+  sym_sess.set("/sym-data/sessions/chat/c1", "dir")
+  sym_sess.set("/sym-data/sessions/chat/c1/workspace.tar.zst", "file")
+  links.set("/sym-data", "/sym-data")
+  debug_assert(!cold_archive_has_path_pure("/sym-data", "/sym-data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(sym_sess), real_of=w10k_fake_real(links)), "symlink sessions under real data rejected")
+
+  // Windows-style C:/ paths work even when sep is "/".
+  let win_entries : Map[String, String] = Map::new()
+  win_entries.set("C:/data/sessions", "dir")
+  win_entries.set("C:/data/sessions/chat", "dir")
+  win_entries.set("C:/data/sessions/chat/c1", "dir")
+  win_entries.set("C:/data/sessions/chat/c1/workspace.tar.zst", "file")
+  debug_assert(cold_archive_has_path_pure("C:/data", "c:/data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(win_entries)), "C:/ path with slash sep")
+  debug_assert(!cold_archive_has_path_pure("C:/data", "/data/sessions/chat/c1/workspace/uploads/a.png", "/", w10k_fake_lstat(win_entries)), "drive vs posix mismatch rejected")
+}

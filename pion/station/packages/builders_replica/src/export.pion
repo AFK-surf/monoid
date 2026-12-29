@@ -5014,6 +5014,202 @@ pub fn Exporter::last_sources_steps(self : Exporter) -> Int {
   self.sources_steps
 }
 
+fn cold_archive_rel_segs_ok(segs : Array[String]) -> Bool {
+  if segs.length() == 0 {
+    return false
+  }
+  for i in 0..<segs.length() {
+    let seg = segs[i]
+    if seg == "" || seg == "." || seg == ".." {
+      return false
+    }
+  }
+  true
+}
+
+fn cold_archive_norm_parts(path : String, sep : String) -> Option[Array[String]] {
+  let win = sep == "\\"
+  let win_abs = is_win_abs_path(path)
+  if path == "" || path.contains("\x00") {
+    return None
+  }
+  let pb = path.to_bytes()
+  if !win && !win_abs && (pb[0].to_int() & 0xFF) != 47 {
+    return None
+  }
+  let out : Array[String] = []
+  let floor = if win_abs { 1 } else { 0 }
+  let mut start = 0
+  for i in 0..<(pb.length() + 1) {
+    let is_sep = i == pb.length() || (pb[i].to_int() & 0xFF) == 47 || ((win || win_abs) && (pb[i].to_int() & 0xFF) == 92)
+    if !is_sep {
+      continue
+    }
+    let seg = slice_bytes(pb, start, i)
+    start = i + 1
+    if seg == "" || seg == "." {
+      continue
+    }
+    if seg == ".." {
+      if out.length() > floor {
+        let _ = out.pop()
+      }
+    } else {
+      out.push(seg)
+    }
+  }
+  Some(out)
+}
+
+fn cold_archive_join_parts(parts : Array[String], n : Int, sep : String, win_abs : Bool = false) -> String {
+  if sep != "\\" && !win_abs {
+    let sb = StringBuilder::new()
+    for i in 0..<n {
+      sb.write_string("/")
+      sb.write_string(parts[i])
+    }
+    if n == 0 { "/" } else { sb.to_string() }
+  } else {
+    let sb = StringBuilder::new()
+    for i in 0..<n {
+      if i > 0 {
+        sb.write_string(sep)
+      }
+      sb.write_string(parts[i])
+    }
+    sb.to_string()
+  }
+}
+
+fn cold_archive_join_child(base : String, seg : String, sep : String) -> String {
+  if base == sep { sep + seg } else { base + sep + seg }
+}
+
+fn cold_archive_parts_eq(a : Array[String], b : Array[String], n : Int, ci : Bool) -> Bool {
+  if n != b.length() {
+    return false
+  }
+  for i in 0..<n {
+    let x = if ci { str_to_ascii_lower(a[i]) } else { a[i] }
+    let y = if ci { str_to_ascii_lower(b[i]) } else { b[i] }
+    if x != y {
+      return false
+    }
+  }
+  true
+}
+
+fn cold_archive_has_path_pure(
+  data_dir : String,
+  path : String,
+  sep : String,
+  lstat_kind : (String) -> Option[String],
+  real_of : (String) -> Option[String] = fn(_ : String) -> Option[String] { None },
+) -> Bool {
+  if data_dir == "" {
+    return false
+  }
+  let d_win_abs = is_win_abs_path(data_dir)
+  let p_win_abs = is_win_abs_path(path)
+  if d_win_abs != p_win_abs {
+    return false
+  }
+  let dparts = match cold_archive_norm_parts(data_dir, sep) {
+    Some(p) => p
+    None => return false
+  }
+  let pparts = match cold_archive_norm_parts(path, sep) {
+    Some(p) => p
+    None => return false
+  }
+  // Must match `<data_dir>/sessions/<surface>/<chat>/workspace/<rel...>`.
+  if pparts.length() < 5 {
+    return false
+  }
+  let ci = sep == "\\" || d_win_abs
+  let d_str = cold_archive_join_parts(dparts, dparts.length(), sep, d_win_abs)
+  let real_str = real_of(if d_win_abs && dparts.length() == 1 { d_str + sep } else { d_str })
+  let r_win_abs = match real_str {
+    Some(r) => is_win_abs_path(r)
+    None => d_win_abs
+  }
+  let root_parts = match real_str {
+    Some(r) => match cold_archive_norm_parts(r, sep) {
+      Some(rp) => rp
+      None => dparts
+    }
+    None => dparts
+  }
+  for i in 0..<(pparts.length() - 4) {
+    let sessions_seg = if ci { str_to_ascii_lower(pparts[i]) } else { pparts[i] }
+    let ws_seg = if ci { str_to_ascii_lower(pparts[i + 3]) } else { pparts[i + 3] }
+    if sessions_seg != "sessions" || ws_seg != "workspace" {
+      continue
+    }
+    let mut matched = cold_archive_parts_eq(pparts, dparts, i, ci) || cold_archive_parts_eq(pparts, root_parts, i, ci)
+    if !matched {
+      let pfx = cold_archive_join_parts(pparts, i, sep, p_win_abs)
+      let pfx_arg = if p_win_abs && i == 1 { pfx + sep } else { pfx }
+      match real_of(pfx_arg) {
+        Some(r) => match cold_archive_norm_parts(r, sep) {
+          Some(rp) => if cold_archive_parts_eq(rp, root_parts, rp.length(), ci) { matched = true }
+          None => ()
+        }
+        None => ()
+      }
+    }
+    if !matched {
+      continue
+    }
+    if !cold_archive_rel_segs_ok([pparts[i + 1], pparts[i + 2]]) {
+      return false
+    }
+    let rel : Array[String] = []
+    for j in (i + 4)..<pparts.length() {
+      rel.push(pparts[j])
+    }
+    if !cold_archive_rel_segs_ok(rel) {
+      return false
+    }
+    let base_root = cold_archive_join_parts(root_parts, root_parts.length(), sep, r_win_abs)
+    let sessions_dir = cold_archive_join_child(base_root, pparts[i], sep)
+    let surface_dir = cold_archive_join_child(sessions_dir, pparts[i + 1], sep)
+    let room = cold_archive_join_child(surface_dir, pparts[i + 2], sep)
+    for d in [sessions_dir, surface_dir, room] {
+      match lstat_kind(d) {
+        Some("dir") => ()
+        _ => return false
+      }
+    }
+    let archive = cold_archive_join_child(room, "workspace.tar.zst", sep)
+    return match lstat_kind(archive) {
+      Some("file") => true
+      _ => false
+    }
+  }
+  false
+}
+
+fn Exporter::cold_archive_has_path(self : Exporter, path : String) -> Bool {
+  if self.data_dir == "" {
+    return false
+  }
+  let resolved_data = self.files.resolve(self.data_dir)
+  let resolved_path = self.files.resolve(path)
+  cold_archive_has_path_pure(
+    resolved_data,
+    resolved_path,
+    self.files.sep,
+    fn(p : String) -> Option[String] {
+      match self.files.lstat(p) {
+        Some((k, _, _, _)) => Some(k)
+        None => None
+      }
+    },
+    fn(p : String) -> Option[String] { self.files.real(p) },
+  )
+}
+
 pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_json::JValue, String] {
   self.sources_steps = 0
   self.sources_misses.clear()
@@ -5098,7 +5294,16 @@ pub fn Exporter::sources(self : Exporter, hashes : Array[String]) -> Result[js_j
         }
         match self.chunk_remade(h, hashes) {
           Ok(true) => out.push((h, jval_str(chunk)))
-          Ok(false) => ()
+          Ok(false) => {
+            for pi in 0..<paths.length() {
+              let path = paths[pi]
+              self.sources_steps = self.sources_steps + 1
+              if self.cold_archive_has_path(path) {
+                out.push((h, jval_str(path)))
+                break
+              }
+            }
+          }
           Err(e) => return Err(e)
         }
       }

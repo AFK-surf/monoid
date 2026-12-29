@@ -791,7 +791,12 @@ fn Mesh::dial(
   match self.links.get(pk) {
     Some(op) =>
     match op.result {
-      Some(Opened::Open(before)) => self.count(place.peer, before)
+      Some(Opened::Open(before)) => {
+        self.count(place.peer, before)
+        if !before.close_sent && !before.released_idle && before.ended().is_none() {
+          self.retire(place, before)
+        }
+      }
       // (one still dialled is put out as it is replaced: its span said cancelled, its waiters failed, its dials ended)
       None => cancel_opening(op)
       _ => ()
@@ -1084,8 +1089,8 @@ fn Mesh::let_go(self : Mesh, place : Place, reason : String) -> Unit {
     }
     None => ()
   }
-  self.release_pinned()
   self.end_race(place)
+  self.release_pinned()
   self.unheed_replaced(pk, "left")
   self.changed()
   self.tell_health(place)
@@ -1118,6 +1123,13 @@ fn Mesh::said(self : Mesh, link : Link) -> Unit {
       }
     }
     self.live = kept
+    match link.pin {
+      Some(p) =>
+      if !self.closed && self.pinned.contains(p) {
+        self.release_pinned()
+      }
+      None => ()
+    }
     self.eased()
   }
 }

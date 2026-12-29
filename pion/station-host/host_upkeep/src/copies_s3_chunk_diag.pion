@@ -145,6 +145,10 @@ fn s3_oversized_attachment_line(target_id : String, hash : String) -> String {
   "copies: S3 target=" + s3_target_tag(target_id) + " skipped attachment hash=" + s3_hash8(hash) + " size=>256MiB reason=oversized"
 }
 
+fn s3_cold_unreadable_attachment_line(target_id : String, hash : String) -> String {
+  "copies: S3 target=" + s3_target_tag(target_id) + " skipped attachment hash=" + s3_hash8(hash) + " reason=cold_unreadable"
+}
+
 fn s3_hard_evicts_line(target_id : String, delta : Int) -> String {
   "copies: S3 target=" + s3_target_tag(target_id) + " chunk_cache_hard_evicts=" + delta.to_string()
 }
@@ -166,11 +170,18 @@ fn s3_note_hard_evicts(state : S3Keeping, log_err : (String) -> Unit, target_id 
   log_err(s3_hard_evicts_line(target_id, delta))
 }
 
-fn s3_try_read_chunk(path : String, hash : String) -> Result[(Option[Bytes], String), S3Failure] {
-  match read_verified_own(path, hash, PLACE_MOST) {
+fn s3_try_read_chunk(
+  path : String,
+  hash : String,
+  data : String = "",
+  stop : Option[host_runtime::CancelToken] = None,
+) -> Result[(Option[Bytes], String), S3Failure] {
+  match read_verified_own(path, hash, PLACE_MOST, data=data, stop=stop) {
     Ok(Some(bytes)) => Ok((Some(bytes), ""))
     Ok(None) => Ok((None, "origin_missing"))
+    Err(e) if e == S3_STOPPED => Err(s3_failed(S3_STOPPED))
     Err(e) if e == "too large" => Ok((None, "oversized"))
+    Err(e) if e.starts_with(COLD_ARCHIVE_UNREADABLE_PREFIX) => Ok((None, "cold_unreadable"))
     Err(e) if e.starts_with("hash mismatch") => Ok((None, "hash_changed"))
     Err(e) if e.starts_with("a link") || e.starts_with("not a file") => Ok((None, "origin_not_file"))
     Err(e) if e.starts_with("unreadable:") => Err(s3_failed("Cannot read a file from the local copy (reason=unreadable)"))

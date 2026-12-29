@@ -569,6 +569,8 @@ struct WakeHedge {
   mut settled : Bool
   // the dial's caller went (interrupted): every link that comes through after is closed, never kept
   mut cancelled : Bool
+  // winner handed to won, cleared once won.wait_k delivers or cancels it
+  mut winner : Option[Link]
   // the dials under way, interrupted with the caller; let go of once the dial is answered
   mut fibers : Array[effect::Fiber[Unit]]
 }
@@ -593,14 +595,16 @@ fn Mesh::dial_hedged_k(
   let network_gen = self.network_generation
   let ready : effect::Deferred[Unit] = effect::Deferred::new()
   let releases = self.releases(place.peer, link_scope=place.link_scope)
-  let st = WakeHedge::{ main_done: false, settled: false, cancelled: false, fibers: [] }
+  let st = WakeHedge::{ main_done: false, settled: false, cancelled: false, winner: None, fibers: [] }
   let won : effect::Deferred[Link] = effect::Deferred::new()
   let abort : effect::Deferred[Unit] = effect::Deferred::new()
   // (a link through: the dial's, else a way beside it; closed once its caller went or the mesh closed)
   let take = fn(link : Link) -> Unit {
     if st.cancelled || self.closed {
       link.close()
+      self.release_pinned()
     } else if won.succeed(link) {
+      st.winner = Some(link)
       st.settled = true
       let _ = abort.succeed(())
     } else {
@@ -686,6 +690,7 @@ fn Mesh::dial_hedged_k(
           let relay = r
           if self.is_off(place, relay) { continue }
           let way = self.fork_place_dial(place, "mesh way dial", fn(hk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            let produced : Array[Option[Link]] = [None]
             effect::race_first_k(
               fn(dk : (effect::Exit[Option[Link]]) -> Unit) -> Unit {
                 self.dial_pinned_k(
@@ -695,7 +700,10 @@ fn Mesh::dial_hedged_k(
                   fresh,
                   fn(dex : effect::Exit[Link]) -> Unit {
                     match dex {
-                      effect::Exit::Succeeded(link) => dk(effect::Exit::Succeeded(Some(link)))
+                      effect::Exit::Succeeded(link) => {
+                        produced[0] = Some(link)
+                        dk(effect::Exit::Succeeded(Some(link)))
+                      }
                       effect::Exit::Interrupted => dk(effect::Exit::Interrupted)
                       effect::Exit::Failed(_) => dk(effect::Exit::Succeeded(None))
                     }
@@ -713,17 +721,32 @@ fn Mesh::dial_hedged_k(
               },
               fn(dex : effect::Exit[Option[Link]]) -> Unit {
                 match dex {
-                  effect::Exit::Interrupted => {
-                    hk(effect::Exit::Interrupted)
-                    return
+                  effect::Exit::Succeeded(Some(link)) => {
+                    produced[0] = None
+                    if self.way_off(place, link) {
+                      link.close()
+                      self.release_pinned()
+                    } else {
+                      take(link)
+                    }
                   }
-                  effect::Exit::Succeeded(Some(link)) =>
-                  if self.way_off(place, link) {
-                    link.close()
-                  } else {
-                    take(link)
+                  other => {
+                    match produced[0] {
+                      Some(l) => {
+                        produced[0] = None
+                        l.close()
+                        self.release_pinned()
+                      }
+                      None => ()
+                    }
+                    match other {
+                      effect::Exit::Interrupted => {
+                        hk(effect::Exit::Interrupted)
+                        return
+                      }
+                      _ => ()
+                    }
                   }
-                  _ => ()
                 }
                 hk(effect::Exit::Succeeded(()))
               },
@@ -745,12 +768,26 @@ fn Mesh::dial_hedged_k(
         st.settled = true
         let _ = abort.succeed(())
         let _ = won.fail(under_str("unreached", "dial cancelled"))
+        match st.winner {
+          Some(l) => {
+            st.winner = None
+            l.close()
+          }
+          None => ()
+        }
         let under_way = st.fibers
         st.fibers = []
         for f in under_way {
           f.interrupt()
         }
+        self.release_pinned()
         k(effect::Exit::Interrupted)
+      }
+      effect::Exit::Succeeded(link) => {
+        st.winner = None
+        // (answered: what is still under way goes on, a way beside the link it brings, never interrupted)
+        st.fibers = []
+        k(effect::Exit::Succeeded(link))
       }
       other => {
         // (answered: what is still under way goes on, a way beside the link it brings, never interrupted)

@@ -35,14 +35,21 @@ fn compacted_enough(db : sql_db::Db, owner : TurnOwner, key : String) -> Option[
   }
 }
 
-/// Tells the turn `run` of `key`, compacted just now, to ask for a new conversation, if it was compacted often enough: whether it was
-/// told. Not a turn that said its state, which ends by itself, nor one of which that is not read.
+/// Tells the turn `run` of `key` to ask for a new conversation, if it was compacted since it was last told (`ask_due`), and often enough:
+/// whether it was told. One that has yet to read what was said to it, as in a busy chat what came during the compaction, is told once it
+/// has, after what waits for it then (`deliver_pending_with`). Not a turn that said its state, which ends by itself, nor one of which that
+/// is not read.
 fn tell_to_ask(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, now_ms : Int64) -> Bool {
-  if turn_state_read(db, key, run.turn) != Some(false) { return false }
-  match compacted_enough(db, owner, key) {
+  if !run.queue.ask_due || !takes_words(owner, key, run) || turn_state_read(db, key, run.turn) != Some(false) { return false }
+  let told = match compacted_enough(db, owner, key) {
     Some((times, limit, _)) => steer_notice(owner, run, ask_note(times, limit), now_ms)
-    None => false
+    None => { run.queue.ask_due = false; return false }
   }
+  if told {
+    run.queue.ask_due = false
+    if owner.long_chat_pending.get(key) == Some("") { let _ = owner.long_chat_pending.remove(key) }
+  }
+  told
 }
 
 fn ask_note(times : Int64, limit : Int64) -> String {

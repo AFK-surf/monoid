@@ -1,6 +1,7 @@
 // Read the authenticated directory and the requested frame. Copy only surviving
 // frames when compacting a bundle. See station/src/replica/catalog-bundles.ts.
 import "base_codec"
+import "host_runtime"
 import "station_common"
 import "station_replica"
 
@@ -54,13 +55,16 @@ fn Catalog::stage_small(self : Catalog, hash : String, raw_size : Int, session :
 }
 
 fn Catalog::attachment_loader(self : Catalog, path : String, meta : station_replica::FileMeta,
-  packed : Bytes, check : () -> Result[Unit,String] = fn() { Ok(()) }) -> () -> Result[Bytes,String] {
-  let kept = if meta.codec != "raw" && packed.length() <= self.attachment_budget {
+  packed : Bytes, check : () -> Result[Unit,String] = fn() { Ok(()) },
+  data : String = "", stop : Option[host_runtime::CancelToken] = None,
+  trust_kept : Bool = false) -> () -> Result[Bytes,String] {
+  let keep = (meta.codec != "raw" || trust_kept) && packed.length() <= self.attachment_budget
+  let kept = if keep {
     let copy = bytes_concat([packed],packed.length())
     self.attachment_budget -= copy.length()
     Some(copy)
   } else { None }
-  cas_attachment_load(path,meta,kept,check)
+  cas_attachment_load(path,meta,kept,check,data=data,stop=stop,trust_kept=trust_kept && keep)
 }
 
 fn Catalog::forget_small(self : Catalog, hash : String) -> Result[Unit,String] {

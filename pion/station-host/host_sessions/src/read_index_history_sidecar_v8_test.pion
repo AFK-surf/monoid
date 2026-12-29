@@ -201,9 +201,47 @@ test "history_sidecar_v8: resumable staged cold build, force_rebuild, and exact-
   debug_assert(snap2.next_bid - snap1.next_bid == snap2.blocks_count, "zero wasted bids during force_rebuild resume")
   debug_assert(rhsv8_count_orphan_blocks(hp) == 0L, "zero orphan blocks after force_rebuild")
 
-  // 1d. Exact-EOF pre-flip cancel boundary (live_meta.size == srec.indexed_size): 0 loop reads, flips status=0.
+  // 1d. Exact-EOF pre-flip cancel boundary (live_meta.size == srec.indexed_size == srec.observed_size):
+  // build a file of exact `eof_idx` bytes and cancel at the final pre-flip check; resume runs 0 reads and 0 bids.
+  let f_eof_probe = dir + "/eof_probe.jsonl"
+  let _ = rhsv8_write_rich(f_eof_probe, 4718592L, "V8_EOF_HEAD_01", "V8_EOF_MID_02", "V8_EOF_TAIL_03")
+  let mut eof_p1 = 0
+  match wr.index_file(
+    f_eof_probe,
+    "claude",
+    now_ms=wall,
+    world=Some(w),
+    trust_append_only=true,
+    wall_ms=wall,
+    is_cancelled=Some(fn() -> Bool { eof_p1 = eof_p1 + 1; eof_p1 > 12 }),
+  ) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled for eof probe")
+  }
+  let rows_probe = rhsv8_read_rows_for_path(hp, f_eof_probe)
+  debug_assert(rows_probe.length() == 1 && rows_probe[0].4 == 1, "eof probe staged row present")
+  let eof_idx = rows_probe[0].1
   let f_eof = dir + "/eof_boundary.jsonl"
-  let _ = rhsv8_write_rich(f_eof, 4718592L, "V8_EOF_HEAD_01", "V8_EOF_MID_02", "V8_EOF_TAIL_03")
+  let probe_fd = match fs::open_read(w, f_eof_probe) { Ok(fd) => fd; Err(_) => panic("open eof probe") }
+  let exact_buf = Bytes::new(eof_idx.to_int())
+  let mut rpos = 0
+  while rpos < exact_buf.length() {
+    let take = if exact_buf.length() - rpos < 262144 { exact_buf.length() - rpos } else { 262144 }
+    let tmp = Bytes::new(take)
+    match fs::read_at(w, probe_fd, rpos.to_int64(), tmp) {
+      Ok(n) if n > 0 => {
+        tmp.blit_to(exact_buf, 0, rpos, n)
+        rpos = rpos + n
+      }
+      _ => panic("read_at eof probe failed")
+    }
+  }
+  let _ = fs::close(w, probe_fd)
+  debug_assert(fs::write_file(w, f_eof, exact_buf).is_ok(), "write exact eof_idx file")
+  let _ = fs::remove_file(w, f_eof_probe)
+  let _ = wr.index_file(f_eof_probe, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall)
+
+  let eof_chunks = ((eof_idx + 262143L) / 262144L).to_int()
   let mut eof_c1 = 0
   match wr.index_file(
     f_eof,
@@ -212,33 +250,16 @@ test "history_sidecar_v8: resumable staged cold build, force_rebuild, and exact-
     world=Some(w),
     trust_append_only=true,
     wall_ms=wall,
-    is_cancelled=Some(fn() -> Bool { eof_c1 = eof_c1 + 1; eof_c1 > 12 }),
+    is_cancelled=Some(fn() -> Bool { eof_c1 = eof_c1 + 1; eof_c1 > eof_chunks }),
   ) {
     Err("cancelled") => ()
-    _ => panic("expected cancelled for eof boundary")
+    _ => panic("expected pre-flip cancel on exact-EOF file")
   }
+  debug_assert(eof_c1 == eof_chunks + 1 && wr.has_in_session_staged(), "cancelled right at final pre-flip check")
   let rows_eof = rhsv8_read_rows_for_path(hp, f_eof)
-  debug_assert(rows_eof.length() == 1 && rows_eof[0].4 == 1, "eof staged row present")
+  debug_assert(rows_eof.length() == 1 && rows_eof[0].4 == 1 && rows_eof[0].1 == eof_idx && rows_eof[0].2 == eof_idx, "staged row at exact EOF")
   let eof_fid = rows_eof[0].0
-  let eof_idx = rows_eof[0].1
-  // Truncate file to exact srec.indexed_size so resume observes live_meta.size == srec.indexed_size.
-  debug_assert(station_sys::truncate_in_place(f_eof, eof_idx), "truncate to exact srec.indexed_size")
   let snap_pre_eof = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
-  // First cancel at the final pre-flip check itself (1st check since loop runs 0 iterations).
-  let mut eof_pre_flip = 0
-  match wr.index_file(
-    f_eof,
-    "claude",
-    now_ms=wall,
-    world=Some(w),
-    trust_append_only=true,
-    wall_ms=wall,
-    is_cancelled=Some(fn() -> Bool { eof_pre_flip = eof_pre_flip + 1; true }),
-  ) {
-    Err("cancelled") => ()
-    _ => panic("expected pre-flip cancel")
-  }
-  debug_assert(eof_pre_flip == 1 && wr.has_in_session_staged(), "pre-flip cancel preserves staged row with 0 loop reads")
   // Now let the exact-EOF flip succeed with 0 new chunks read and 0 new bids allocated.
   let mut eof_c2 = 0
   match wr.index_file(
@@ -529,7 +550,7 @@ test "history_sidecar_v8: chunked large delta commits observed_size==indexed_siz
     Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(_, _, _)) => panic("must NOT fall back to full rebuild")
     _ => panic("expected IndexedDelta on large append")
   }
-  debug_assert(wr.last_committed_while_growing(), "chunked delta sets last_committed_while_growing")
+  debug_assert(wr.last_delta_partial_cap() && !wr.last_committed_while_growing(), "chunked delta sets last_delta_partial_cap only")
   let rows1 = rhsv8_read_rows_for_path(hp, fpath)
   debug_assert(rows1.length() == 1 && rows1[0].1 == idx1 && rows1[0].2 == idx1 && idx1 < full_sz, "observed_size == indexed_size < full_sz")
 
@@ -552,7 +573,7 @@ test "history_sidecar_v8: chunked large delta commits observed_size==indexed_siz
       _ => panic("expected IndexedDelta while catching up tail")
     }
   }
-  debug_assert(steps >= 1 && !wr.last_committed_while_growing(), "tail caught up and cleared growing flag")
+  debug_assert(steps >= 1 && !wr.last_delta_partial_cap() && !wr.last_committed_while_growing(), "tail caught up and cleared partial/growing flags")
   let rows2 = rhsv8_read_rows_for_path(hp, fpath)
   debug_assert(rows2.length() == 1 && rows2[0].1 == full_sz && rows2[0].2 == full_sz, "final indexed_size == observed_size == full_sz")
   let s2 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
@@ -582,7 +603,7 @@ test "history_sidecar_v8: chunked large delta commits observed_size==indexed_siz
   }
   let ds_r1 = rhsv8_read_rows_for_path(hp, f_strict_d)
   debug_assert(ds_r1.length() == 1 && ds_r1[0].1 == ds_idx1 && ds_r1[0].2 == ds_idx1 && ds_r1[0].3 == 0, "strict chunked delta sets obs==idx and trust_level==0")
-  debug_assert(wr.last_committed_while_growing(), "strict chunked delta sets growing flag")
+  debug_assert(wr.last_delta_partial_cap() && !wr.last_committed_while_growing(), "strict chunked delta sets partial cap flag only")
   for _ in 0..<8 {
     match wr.index_file(f_strict_d, "claude", now_ms=wall, world=Some(w), trust_append_only=false, wall_ms=wall) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(_, _, sz)) if sz == ds_full_sz => break
@@ -593,7 +614,7 @@ test "history_sidecar_v8: chunked large delta commits observed_size==indexed_siz
   }
   let s_ds2 = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
   debug_assert((s_ds2.next_bid - s_ds0.next_bid) == (s_ds2.blocks_count - s_ds0.blocks_count), "zero dead bids in strict chunked delta")
-  debug_assert(!wr.last_committed_while_growing(), "strict catch-up clears growing flag")
+  debug_assert(!wr.last_delta_partial_cap() && !wr.last_committed_while_growing(), "strict catch-up clears partial/growing flags")
 
   wr.close()
   host_native::release_shell()
@@ -632,7 +653,7 @@ test "history_sidecar_v8: growing/chunked commit keeps racy_retry until Exact an
   }
   debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 published")
 
-  // Append > 250k postings so urgent step performs chunked delta and retains racy_retry (force_rebuild=false).
+  // Append > 250k postings so urgent step performs chunked delta and re-enqueues directly on urgent queue (0 backoff).
   let app_sb = StringBuilder::new()
   let mut app_b = 0L
   let mut i = 200000
@@ -648,18 +669,16 @@ test "history_sidecar_v8: growing/chunked commit keeps racy_retry until Exact an
 
   builders_search::enqueue_history_sidecar_path(fpath, runtime="claude", force_rebuild=false)
   let _ = b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w))
-  debug_assert(st.racy_retry.length() == 1, "chunked delta retained racy_retry item")
-  debug_assert(st.racy_retry[0].0 == fpath && !st.racy_retry[0].3 && st.racy_retry[0].4 == 0, "racy_retry has force_rebuild=false, attempts=0")
+  debug_assert(builders_search::history_sidecar_urgent_pending() == 1 && st.racy_retry.length() == 0, "chunked delta continues via urgent queue without racy_retry backoff")
 
-  // Advance virtual clock until racy_retry auto-drains the tail and reaches Exact.
+  // Drain remaining segments continuously without advancing virtual clock.
   for _ in 0..<12 {
-    now_v = now_v + 65000L
     let _ = b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w))
-    if st.racy_retry.length() == 0 && st.writer.is_none() {
+    if builders_search::history_sidecar_urgent_pending() == 0 && st.racy_retry.length() == 0 {
       break
     }
   }
-  debug_assert(st.racy_retry.length() == 0, "racy_retry drained once file settled")
+  debug_assert(builders_search::history_sidecar_urgent_pending() == 0 && st.racy_retry.length() == 0, "urgent continuation drained without backoff")
   let hp = builders_search::history_sidecar_db_path(dir, 1L)
   let final_rows = rhsv8_read_rows_for_path(hp, fpath)
   debug_assert(final_rows.length() == 1 && final_rows[0].1 == full_sz && final_rows[0].2 == full_sz, "file caught up to full_sz")

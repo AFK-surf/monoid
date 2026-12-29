@@ -450,7 +450,21 @@ test "history_sidecar: packer marks >4 MiB line and >16384 gram overflow as unin
   hsc_expect(p.staged_blocks.length() == 1, "one overflow block")
   hsc_expect(p.staged_blocks[0].unindexed && p.staged_blocks[0].grams.length() == 0, "gram overflow sets unindexed=1 with 0 grams")
 
-  // >4 MiB single line
+  // >4 MiB raw line with large non-searchable payload (e.g. base64 image) and small searchable text stays indexed.
+  let p_b64 = HistoryBlockPacker::new("claude", hsc_mock_parse, 0L, ReadState::new(), false)
+  let b64_blob = hsc_repeat_ascii("QUJD", 1100000)
+  let b64_line = "{\"type\":\"assistant\",\"text\":\"base64 image small searchable note\",\"image_data\":\"" + b64_blob + "\"}\n"
+  let b64_b = b64_line.to_bytes()
+  hsc_expect(b64_b.length().to_int64() > HISTORY_MAX_SINGLE_LINE_BYTES, "base64 raw line exceeds 4 MiB")
+  match p_b64.feed_line(0L, b64_b, b64_b.length() - 1, b64_b.length()) {
+    Ok(()) => ()
+    Err(e) => panic("base64 line feed: " + e)
+  }
+  p_b64.flush_open()
+  hsc_expect(p_b64.staged_blocks.length() == 1, "base64 line fits in one block")
+  hsc_expect(!p_b64.staged_blocks[0].unindexed && p_b64.staged_blocks[0].grams.length() > 0, ">4 MiB raw line with small searchable text stays indexed")
+
+  // >4 MiB searchable text single line still sets unindexed=1.
   let p_huge = HistoryBlockPacker::new("claude", hsc_mock_parse, 0L, ReadState::new(), false)
   let huge_txt = hsc_repeat_ascii("x", 4300000)
   let hline = "{\"type\":\"assistant\",\"text\":\"" + huge_txt + "\"}\n"
@@ -461,7 +475,7 @@ test "history_sidecar: packer marks >4 MiB line and >16384 gram overflow as unin
     Err(e) => panic("huge line feed: " + e)
   }
   hsc_expect(p_huge.staged_blocks.length() == 1, "huge line occupies its own block")
-  hsc_expect(p_huge.staged_blocks[0].unindexed && p_huge.staged_blocks[0].grams.length() == 0, ">4 MiB single line sets unindexed=1")
+  hsc_expect(p_huge.staged_blocks[0].unindexed && p_huge.staged_blocks[0].grams.length() == 0, ">4 MiB searchable text sets unindexed=1")
 }
 
 test "history_sidecar: urgent queue deduplicates and upgrades force_rebuild" {

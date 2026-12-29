@@ -482,9 +482,10 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
 }
 
 // After `Written` clears `run.pending` or `Read` clears `run.unread`, re-trigger `deliver_pending` whenever the
-// running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy.
+// running turn can be steered and `key` has queued input (a message, letter, or notice) that was skipped while busy,
+// or the turn has yet to be told to ask for a new conversation (`tell_to_ask`).
 fn should_deliver_after_turn_ack(db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
-  run.can_send_batch() && has_pending_delivery(db, key, notices=Some(owner.notices))
+  run.can_send_batch() && (run.queue.ask_due || has_pending_delivery(db, key, notices=Some(owner.notices)))
 }
 
 // Handles `Request::Written(key, turn)`: commits opening turns immediately, or pairs mid-turn steers with
@@ -1275,6 +1276,13 @@ fn deliver_pending_with(
           Err(err) => fails(err)
         }
       }
+    }
+  }
+  // (last, so that what people said goes first: a turn that was given some of it now is told once it read that. Not by a look
+  // that may have left some of it unseen, a step or one held up: a whole one follows)
+  if step.is_none() && !owner.failover.look_again.held_up() {
+    for key in owner.active.keys() {
+      match only_keys { Some(ks) if !ks.contains(key) => (); _ => { let _ = tell_to_ask(db, owner, key, owner.active[key], now_ms) } }
     }
   }
   if failed.length() > 0 { Err(failed[0]) } else { Ok(()) }

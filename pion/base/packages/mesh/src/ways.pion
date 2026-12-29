@@ -523,14 +523,29 @@ fn Mesh::live_ways(self : Mesh, place : Place) -> Array[Way] {
     Some(w) => w
     None => return []
   }
+  let cur_uid = match self.links.get(place.map_key()) {
+    Some(op) =>
+    match op.result {
+      Some(Opened::Open(l)) => l.uid
+      _ => -1
+    }
+    None => -1
+  }
   let live : Array[Way] = []
+  let retire_list : Array[Link] = []
   for i in 0..<ws.all.length() {
-    if ws.all[i].link.usable() {
-      live.push(ws.all[i])
+    let w = ws.all[i]
+    if w.link.usable() {
+      live.push(w)
+    } else if w.link.uid != cur_uid && !w.link.close_sent && !w.link.released_idle && w.link.ended().is_none() {
+      retire_list.push(w.link)
     }
   }
   if live.length() != ws.all.length() {
     ws.all = live
+  }
+  for i in 0..<retire_list.length() {
+    self.retire(place, retire_list[i])
   }
   live
 }
@@ -1050,8 +1065,17 @@ fn Mesh::promote(self : Mesh, place : Place, way : Way, why : String) -> Unit {
   }
   end()
   self.end_race(place)
-  match self.current(place.peer, link_scope=place.link_scope) {
-    Some(before) => self.count(place.peer, before)
+  match self.links.get(pk) {
+    Some(op) =>
+    match op.result {
+      Some(Opened::Open(before)) => {
+        self.count(place.peer, before)
+        if before.uid != way.link.uid && !before.usable() && !before.close_sent && !before.released_idle && before.ended().is_none() {
+          self.retire(place, before)
+        }
+      }
+      _ => ()
+    }
     None => ()
   }
   let taken = Opening::new(place, way.link.credentials, false, renew_credentials=way.link.renew_credentials)
@@ -1105,6 +1129,11 @@ fn Mesh::lost_direct(self : Mesh, place : Place, stayed : Int64) -> Option[Int64
 }
 
 fn Mesh::retire(self : Mesh, place : Place, link : Link) -> Unit {
+  for i in 0..<self.retiring.length() {
+    if self.retiring[i].uid == link.uid {
+      return
+    }
+  }
   let ws = self.ways_at(place)
   let kept : Array[Way] = []
   for i in 0..<ws.all.length() {

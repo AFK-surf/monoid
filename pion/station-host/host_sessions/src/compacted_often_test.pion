@@ -1,7 +1,8 @@
-// One turn compacted as often as `afreshAfterCompactions` says (compacted_often.pion): its agent is told at each compaction from there on
-// to ask for a new conversation, and what it asks stands in its turn's own row before it is answered, until it says something else, or
-// reads something (afresh_read_test.pion). Never where the station does not go on afresh, or while something would be lost. What becomes
-// of it: afresh_asked_test.pion. The whole way through the actor: the hub rig's `long-turn-afresh`.
+// One turn compacted as often as `afreshAfterCompactions` says (compacted_often.pion): its agent is told to ask for a new conversation at
+// each compaction from there on, or as soon as it read what it had yet to read then, and what waits for it. What it asks stands in its
+// turn's own row before it is answered, until it says something else, or reads something (afresh_read_test.pion). Never where the station
+// does not go on afresh, or while something would be lost. What becomes of it: afresh_asked_test.pion. The whole way through the actor:
+// the hub rig's `long-turn-afresh`.
 
 import "base_codec"
 import "host_http"
@@ -180,7 +181,221 @@ test "a turn is not told to ask where it would be refused, nor once it said its 
   engine3.close()
 }
 
-test "a turn that takes no words now is told to ask at its next compaction, and of a long chat with its next prompt as ever" (w : World) {
+// A chat of `co_station` on `runtime`, in which `messages` messages were said, and its turn.
+fn co_on(w : World, at : String, runtime : String, messages : Int) -> (SessionEngine, sql_db::Db, TurnOwner, Running) {
+  station_sys::set_world(w)
+  let (engine, db, owner, _) = co_station("on-" + at.replace(" ", "-").replace(",", "").replace(":", ""), CO_LIMIT_8, messages)
+  co_put(db, "UPDATE sessions SET runtime=?1", [base_codec::json_str(runtime)])
+  let run = Running::{ ..owner.active[CO_KEY], queue: steer_queue(runtime) }
+  owner.active.set(CO_KEY, run)
+  (engine, db, owner, run)
+}
+
+// It is compacted, and told nothing now: of a long chat with its next prompt.
+fn co_deaf(db : sql_db::Db, owner : TurnOwner, run : Running, messages : Int, at : String) -> Unit {
+  cac_check(handle_compacted(db, owner, CO_KEY, "t1", now_ms=1600L) == (messages > 20) && wm_taken(run) == "", at + "told nothing now")
+  cac_check(owner.long_chat_pending.contains(CO_KEY) == (messages > 20), at + "a long chat's note is kept")
+}
+
+// Its inbox is looked at, as its station does where a receipt asks for that: what it is given first.
+fn co_looks(w : World, db : sql_db::Db, owner : TurnOwner, run : Running, at : String) -> String {
+  cac_check(pt_deliver(w, db, owner, CO_KEY, [], [], 1750L).is_ok(), at + "looked at")
+  wm_taken(run)
+}
+
+// It is told to ask as its inbox is looked at, and nothing else, now or with its next prompt.
+fn co_hears_ask(w : World, db : sql_db::Db, owner : TurnOwner, run : Running, at : String) -> Unit {
+  let told = co_looks(w, db, owner, run, at)
+  cac_check(co_says_ask(told, 8, 8), at + "told to ask: " + told)
+  cac_check(wm_taken(run) == "" && !owner.long_chat_pending.contains(CO_KEY), at + "that alone")
+}
+
+// The station's own word, given last, is written and read: whether its inbox is looked at for that.
+fn co_read_word(db : sql_db::Db, owner : TurnOwner) -> Bool {
+  cac_check(handle_turn_written(db, owner, CO_KEY, "t1", 1800L).is_ok(), "written")
+  handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1800L) is Ok(true)
+}
+
+test "a turn compacted with words it has yet to read is told to ask as soon as it read them, once" (w : World) {
+  for runtime in ["claude", "codex", "mar", "vibe", "copilot", "agy"] { for notice in [false, true] { for written in [false, true] { for messages in [3, 21] {
+    let at = runtime + (if notice { ", a notice" } else { ", a message" }) + (if written { ", written" } else { "" }) + " in " + messages.to_string() + ": "
+    let (engine, db, owner, run) = co_on(w, at, runtime, messages)
+    let _ = ar_writes(w, db, owner, 1, notice, at)
+    if written { cac_check(ar_says(db, owner, false), at + "written") }
+    co_deaf(db, owner, run, messages, at)
+    if !written { cac_check(ar_says(db, owner, false), at + "written now") }
+    cac_check(co_looks(w, db, owner, run, at) == "", at + "not before it read them")
+    cac_check(ar_tells(db, owner, true) is Some(true) && ar_noted(db, owner, 1, notice), at + "read")
+    // (a look at another chat's)
+    cac_check(pt_deliver(w, db, owner, "chat:c2", [], [], 1750L).is_ok() && wm_taken(run) == "", at + "not by that")
+    co_hears_ask(w, db, owner, run, at)
+    cac_check(!co_read_word(db, owner) && co_looks(w, db, owner, run, at) == "", at + "not again")
+    let _ = ar_writes(w, db, owner, 2, notice, at)
+    cac_check(ar_says(db, owner, false) && ar_tells(db, owner, true) is Some(false) && co_looks(w, db, owner, run, at) == "", at + "nor by what it reads next")
+    engine.close()
+  } } } }
+}
+
+test "a busy turn is given first what waits for it, and told to ask once it read that too" (w : World) {
+  for runtime in ["claude", "codex", "mar", "vibe", "copilot", "agy"] {
+    let at = "waits, " + runtime + ": "
+    let (engine, db, owner, run) = co_on(w, at, runtime, 3)
+    let _ = ar_writes(w, db, owner, 1, false, at)
+    cac_check(ar_says(db, owner, false), at + "written")
+    co_deaf(db, owner, run, 3, at)
+    co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,2,?1)", [base_codec::json_str(CO_KEY)])
+    cac_check(ar_tells(db, owner, true) is Some(true), at + "read")
+    let given = co_looks(w, db, owner, run, at)
+    cac_check(given.contains("msg") && !given.contains("has been compacted") && wm_taken(run) == "", at + "the message alone: " + given)
+    cac_check(ar_says(db, owner, false) && co_looks(w, db, owner, run, at) == "", at + "written, not read")
+    cac_check(ar_tells(db, owner, true) is Some(true) && ar_noted(db, owner, 2, false), at + "read too")
+    co_hears_ask(w, db, owner, run, at)
+    engine.close()
+  }
+}
+
+test "a busy turn is told to ask only once a command of its chat is done, and not one that this stopped" (w : World) {
+  for said in ["-compact", "-stop"] {
+    let at = said + ": "
+    let (engine, db, owner, run) = co_on(w, at, "copilot", 3)
+    let _ = ar_writes(w, db, owner, 1, false, at)
+    cac_check(ar_says(db, owner, false), at + "written")
+    co_deaf(db, owner, run, 3, at)
+    co_put(db, "UPDATE entries SET text=?1 WHERE thread=5 AND n=2", [base_codec::json_str(said)])
+    co_put(db, "INSERT INTO deliveries(thread,n,session) VALUES(5,2,?1)", [base_codec::json_str(CO_KEY)])
+    cac_check(ar_tells(db, owner, true) is Some(true), at + "read")
+    let asked : Array[String] = []
+    let looked = deliver_pending_with_bare(w, db, owner, Some([CO_KEY]), fn(_, _, _) {}, fn(_) { true }, fn(_) { None }, fn(_, _, _, _, _) { true }, fn(_) {}, fn(_, _, _, _, _, _, _, _) { panic("a turn begun") }, 1750L,
+      on_command=Some(fn(key, cmd, _mark) { asked.push(key); owner.rooms.schedule_thread_command(key, cmd, 5L, 2L) }))
+    cac_check(looked.is_ok() && asked.length() == 1 && wm_taken(run) == "", at + "asked for, not done")
+    // (no receipt follows it: its inbox is looked at as it is done)
+    cac_check(owner.rooms.take_pending_thread_command().is_some() && take_thread_command(db, CO_KEY, 5L, 2L, 1760L), at + "done")
+    if said == "-stop" {
+      owner.stopping.set(CO_KEY, "t1")
+      cac_check(co_looks(w, db, owner, run, at) == "", at + "stopped, told nothing")
+    } else { co_hears_ask(w, db, owner, run, at) }
+    engine.close()
+  }
+}
+
+test "a busy turn is told to ask by no look that left what waits for it unseen, but by the one that follows" (w : World) {
+  // (three chats, the busy one's last: a step as the station begins to serve has time for the first two, and another's write
+  // holds the store as the first one's turn is begun)
+  for how in ["a step", "held up"] { for said in ["go on", "-stop", ""] {
+    let at = how + ", " + (if said == "" { "nothing waits" } else { said }) + ": "
+    cu_run(w, "asks-" + how.replace(" ", "-") + "-" + said.replace(" ", "-"), 3, fn(s, r) {
+      let (db, owner, steps) = (r.db, r.owner, r.owner.failover.catch_up)
+      let kept = match station_sys::read_file_strict(owner.data + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("config.json") }
+      cac_config(owner.data, kept.replace("{\"language\"", "{\"afreshAfterCompactions\":8,\"language\""))
+      co_put(db, "UPDATE sessions SET runtime_session_id='rs-3',compactions=8,running=1 WHERE key='c3'", [])
+      co_put(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t3','c3','input',100)", [])
+      let run = Running::{ ..waiting_run("t3", host_runtime::CancelToken::new()), queue: steer_queue("claude") }
+      owner.active.set("c3", run)
+      let reads = fn(seq : Int) -> Bool { batch_receipt(db, owner, "c3", "t3", seq, BatchReceipt::Wrote, 1600L).is_ok() && batch_receipt(db, owner, "c3", "t3", seq, BatchReceipt::Through, 1700L) is Ok(true) }
+      cu_waits(r, 3, 1, "hi")
+      cac_check(pt_deliver(w, db, owner, "c3", [], [], 1500L).is_ok() && wm_taken(run).contains("hi"), at + "given")
+      for i in [1, 2] { cu_waits(r, i, 1, "hi") }
+      if said != "" { cu_waits(r, 3, 2, said) }
+      let _ = handle_compacted(db, owner, "c3", "t3", now_ms=1550L)
+      cac_check(wm_taken(run) == "" && reads(1), at + "read since it was compacted")
+      if how == "a step" {
+        steps.begin(owner.mono_ms())
+        cac_check(cu_deliver(w, s, r).is_ok() && steps.on == (said != ""), at + "the first step")
+        cu_is(cu_begun(r), "c1,c2", at + "in it")
+      } else {
+        co_put(db, "CREATE TRIGGER la_full BEFORE INSERT ON turns WHEN NEW.session_key='c1' BEGIN SELECT RAISE(ABORT,'database is locked'); END", [])
+        let mut now = 0L
+        db.enable_global_timing(true)
+        db.set_timing_clock(Some(fn() -> Int64 { now += LOOK_LOCKED_MS * 1000L; now }))
+        cac_check(cu_deliver(w, s, r) is Err(_), at + "held up")
+        db.set_timing_clock(None)
+        db.enable_global_timing(false)
+        la_turns_taken(db)
+        cu_is(cu_begun(r), "", at + "in it")
+      }
+      cac_check(wm_taken(run) == "" && !owner.rooms.thread_command_waits("c3"), at + "told nothing by that")
+      if how == "a step" { while steps.delay(owner.mono_ms()) == 0L { cac_check(cu_step(w, s, r).is_ok(), at + "the next step") } } else {
+        r.clock.advance(LOOK_AGAIN_FIRST_MS)
+        cac_check(cu_deliver(w, s, r).is_ok(), at + "made again")
+      }
+      if said == "-stop" { cac_check(owner.rooms.thread_command_waits("c3") && wm_taken(run) == "", at + "that is asked for, and nothing told") } else {
+        if said != "" {
+          let given = wm_taken(run)
+          cac_check(given.contains(said) && !given.contains("has been compacted") && wm_taken(run) == "", at + "the message alone: " + given)
+          cac_check(reads(2) && cu_deliver(w, s, r).is_ok(), at + "read too")
+        }
+        let told = wm_taken(run)
+        cac_check(co_says_ask(told, 8, 8) && wm_taken(run) == "", at + "told to ask: " + told)
+      }
+    })
+  } }
+}
+
+test "a turn compacted while anything else keeps it from taking words is told to ask once it takes some" (w : World) {
+  for how in ["begins", "reminded", "reminded, read before written", "taken up", "full", "said its state", "read, not noted"] {
+    let at = how + ": "
+    let (engine, db, owner, run) = co_on(w, at, "codex", 21)
+    match how {
+      "begins" => { run.opening = true; run.pending = Some(no_input()) }
+      "reminded" | "reminded, read before written" => cac_check(run.steer_direct(user_line("a reminder"), 1500L) && wm_taken(run) != "", "reminded")
+      "taken up" => run.queue.asking = true
+      "full" => { cac_check(run.input.try_send("a") && run.input.try_send("b"), "two lines yet to be written") }
+      "said its state" => cac_check(!co_waits(w, db, owner, 900, "build 42").contains("isError"), "it waits")
+      _ => { let _ = ar_writes(w, db, owner, 1, false, at); cac_check(ar_says(db, owner, false), "written") }
+    }
+    if how == "full" || how == "said its state" {
+      // (of the long chat it may be told as ever)
+      let _ = handle_compacted(db, owner, CO_KEY, "t1", now_ms=1600L)
+      for _n in 0..<2 { cac_check(!wm_taken(run).contains("has been compacted"), at + "not told to ask now") }
+      if run.direct_in_flight() { let _ = co_read_word(db, owner) }
+    } else { co_deaf(db, owner, run, 21, at) }
+    if how != "full" { cac_check(co_looks(w, db, owner, run, at) == "", at + "nor by a look") }
+    let looks = match how {
+      "begins" => handle_turn_written(db, owner, CO_KEY, "t1", 1700L) is Ok(true)
+      "reminded" => co_read_word(db, owner)
+      "reminded, read before written" => handle_turn_read(db, owner, CO_KEY, "t1", at_ms=1700L).is_ok() && co_looks(w, db, owner, run, at) == "" && handle_turn_written(db, owner, CO_KEY, "t1", 1700L) is Ok(true)
+      "taken up" => written_marks_told(db, owner, CO_KEY, "t1", "", 1700L, wm_log)
+      "full" => true
+      "read, not noted" => {
+        cac_check(db.set_busy_timeout_ms(0).is_ok(), "no wait for a lock")
+        owe_locked(db, fn() -> Unit { cac_check(!ar_says(db, owner, true) && wm_taken(run) == "", at + "refused") })
+        settle_owed_acks(None, db, owner, 1800L, all=true)
+      }
+      _ => { let _ = ar_writes(w, db, owner, 1, false, at); ar_says(db, owner, false) && ar_tells(db, owner, true) is Some(true) }
+    }
+    cac_check(looks, at + "its inbox is looked at")
+    co_hears_ask(w, db, owner, run, at)
+    engine.close()
+  }
+}
+
+test "a turn that takes no more words, or needs none, is not told to ask by what it reads later" (w : World) {
+  for how in ["refused", "stopped", "moving", "station stopping", "under it"] {
+    let at = how + ": "
+    let (engine, db, owner, run) = co_on(w, at, "codex", 3)
+    let _ = ar_writes(w, db, owner, 1, false, at)
+    cac_check(ar_says(db, owner, false), at + "written")
+    if how == "under it" { co_put(db, "UPDATE sessions SET compactions=7", []) }
+    co_deaf(db, owner, run, 3, at)
+    match how {
+      "refused" => run.steerable = false
+      "stopped" => owner.stopping.set(CO_KEY, "t1")
+      "moving" => owner.failover.handoff_in_flight.set(CO_KEY, 42L)
+      "station stopping" => host_runtime::cancel(owner.stop)
+      _ => ()
+    }
+    cac_check(ar_says(db, owner, true) && ar_noted(db, owner, 1, false) && co_looks(w, db, owner, run, at) == "", at + "read, told nothing")
+    // (what is not due as it is looked at is not till the next compaction)
+    if how == "under it" {
+      co_put(db, "UPDATE sessions SET compactions=8", [])
+      let _ = ar_writes(w, db, owner, 2, false, at)
+      cac_check(ar_says(db, owner, false) && ar_tells(db, owner, true) is Some(false) && co_looks(w, db, owner, run, at) == "", at + "nor of a number that it was not told at")
+    }
+    engine.close()
+  }
+}
+
+test "a turn that takes no words now is told of a long chat with its next prompt as ever" (w : World) {
   station_sys::set_world(w)
   for messages in [3, 21] { for how in ["not now", "refused", "stopped"] {
     let (engine, db, owner, input) = co_station("deaf-" + messages.to_string() + "-" + how.replace(" ", "-"), CO_LIMIT_8, messages)
@@ -235,7 +450,9 @@ test "what a turn asks for stands in its own row before it is answered, and noth
   cac_check(poll_mid_turn_waits(db, owner, 9_000_000L) == 0 && !(input.try_recv() is Ok(Some(_))) && co_stands(db) == CO_ASKED, "told nothing while it does, however long")
   // (a post says no such state)
   let post = base_codec::json_stringify(post_state_at(db, owner, CO_KEY, base_codec::json_obj([("to", base_codec::json_str("CHAT/100.000001")), ("text", base_codec::json_str("bye")), ("kind", base_codec::json_str("afresh")), ("done", base_codec::json_str("x"))]), true, 2000L))
-  cac_check(post.contains("\"isError\":true") && post.contains("declare all_done, need_human or waiting"), "with a post: " + post)
+  cac_check(post.contains("\"isError\":true") && post.contains("declare all_done, need_human or waiting\""), "with a post: " + post)
+  let misnamed = co_says(w, db, owner, [("kind", base_codec::json_str("new")), ("done", base_codec::json_str("x"))])
+  cac_check(misnamed.contains("\"isError\":true") && misnamed.contains("declare all_done, need_human or waiting, or afresh where a station notice asked for it\"") && co_stands(db) == CO_ASKED, "misnamed: " + misnamed)
   engine.close()
 }
 

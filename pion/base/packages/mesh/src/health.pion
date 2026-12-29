@@ -365,7 +365,10 @@ fn Mesh::race_k(
     let parent = traced()
     end()
     match won {
-      Won::Old => race.let_go()
+      Won::Old => {
+        race.let_go()
+        self.release_pinned()
+      }
       Won::Neither =>
       match self.links.get(place.map_key()) {
         Some(cur) =>
@@ -725,6 +728,7 @@ fn Mesh::end_race(self : Mesh, place : Place) -> Unit {
     None => ()
   }
   race.let_go()
+  self.release_pinned()
 }
 
 fn Mesh::switch(self : Mesh, place : Place, opening : Opening, old : Link, next : Link) -> Unit {

@@ -162,21 +162,30 @@ fn told_long_chat(db : sql_db::Db, key : String) -> Option[String] {
 // `long-chat.test.ts`: when context compacts in a long chat (> LONG_CHAT messages), steer the active
 // steerable turn immediately with a station notice; otherwise (or if steer is refused) queue a one-shot
 // note to prepend to the next prompt in `start_runner`, consumed only once `Request::Written` confirms delivery.
-// A turn told to ask for a new conversation (`tell_to_ask`) is told that alone: the new one reads the chat back, and doing so here
-// would only bring on the next compaction.
+// A turn told to ask for a new conversation (`tell_to_ask`), now or once it takes words again, is told that alone: the new one reads
+// the chat back, and doing so here would only bring on the next compaction.
 fn handle_compacted(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms~ : Int64 = 0L) -> Bool {
   let run = match owner.active.get(key) {
-    Some(run) if (turn == "" || run.turn == turn) && run.can_steer_now() && !owner.stopping.contains(key) && !moving_here(owner, key) => Some(run)
+    Some(run) if turn == "" || run.turn == turn => Some(run)
     _ => None
   }
-  if run is Some(r) && tell_to_ask(db, owner, key, r, now_ms) { return true }
+  if run is Some(r) {
+    r.queue.ask_due = true
+    if tell_to_ask(db, owner, key, r, now_ms) { return true }
+  }
   let long_note = match told_long_chat(db, key) {
     Some(n) => n
     None => return false
   }
-  if run is Some(r) && steer_notice(owner, r, long_note, now_ms) { return true }
+  if run is Some(r) && takes_words(owner, key, r) && steer_notice(owner, r, long_note, now_ms) { return true }
   owner.long_chat_pending.set(key, "")
   true
+}
+
+// Whether the turn `run` of `key` can be told something now: not while it has yet to read what it was given before, nor as it is
+// stopped, or may be by a command of its chat that waits (what is told to it then would begin another).
+fn takes_words(owner : TurnOwner, key : String, run : Running) -> Bool {
+  run.can_steer_now() && !owner.stopping.contains(key) && !owner.rooms.thread_command_waits(key) && !moving_here(owner, key) && !owner.leaving()
 }
 
 // `text` said to the turn under way as every station notice is (actor_run_events.pion `longChat`, `nextTs`): whether it was.
