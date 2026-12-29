@@ -1,0 +1,2202 @@
+// Regression tests for `store::DbGuard` + `physical_equal` write-bracket guards across:
+//   - `outbox_kept.pion` (`outbox_write_guard`, `outbox_write_gen_pair`, `notify_outbox_write`,
+//     `write_thread_outbox_in_burst`)
+//   - `local_outbox_pending.pion` (`stage_pending_reconcile_in_burst`, `stage_entry_reconcile_in_burst`)
+//   - `cc_chat_station.pion` (`settle_chat_outbox`)
+//   - `local_outbox_writes.pion` (`changing_tx`)
+//   - `cc_chat_moves.pion` (`keep_moved_event`)
+//   - `cc_read_asked.pion` (`show_read_asked_ids`, `undo_read_asked_if`)
+// Covers normal hot paths, `ROLLBACK` observer windows on unrelated tables, read-only and closed
+// handles, and mid-write handle swaps colliding on `db.id` across independent shells.
+// Every `stood_in` capture cell is cleared and every core, handle, and shell is stopped/closed/disposed.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "views"
+import "wire"
+
+let OMR_WS : String = "ws-omr"
+let OMR_ST : String = "ws-omr/st1"
+let OMR_ST2 : String = "ws-omr/st2"
+
+fn omr_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("omr_guard_test: " + msg)
+  }
+}
+
+fn omr_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("omr_guard_test: " + what + ": " + e.message)
+  }
+}
+
+fn omr_gen(db : sql::Sql, table : String) -> Int64 {
+  let g = store::DbGuard::new([table], require_trusted=false)
+  if g.settle(db) == store::DbSettle::Unusable || !g.is_valid() {
+    return -1L
+  }
+  g.gen_at(0)
+}
+
+fn omr_ran_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn omr_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("omr_guard_test: bad json: " + e.to_string())
+  }
+}
+
+fn omr_open_stood_in(
+  rt : effect::Runtime,
+  name : String,
+  hook_cell : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]],
+) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let backing = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(backing, name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = backing.answer(op, args)
+      match hook_cell[0] {
+        Some(f) => f(backing, op, args)
+        None => ()
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = omr_ok(store::open_account_db(sh, name), "open " + name).db
+  (backing, db)
+}
+
+fn omr_arg_sql(args : base_codec::Json) -> String {
+  match base_codec::json_get(args, "sql") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn omr_seed_ws_stations(db : sql::Sql) -> Unit {
+  let stations = base_codec::json_arr([
+    base_codec::json_obj([
+      ("id", base_codec::json_str("st1")),
+      ("name", base_codec::json_str("S1")),
+      ("online", base_codec::json_bool(true)),
+      ("joined", base_codec::json_bool(true)),
+    ]),
+    base_codec::json_obj([
+      ("id", base_codec::json_str("st2")),
+      ("name", base_codec::json_str("S2")),
+      ("online", base_codec::json_bool(true)),
+      ("joined", base_codec::json_bool(true)),
+    ]),
+  ])
+  let ws = base_codec::json_obj([
+    ("id", base_codec::json_str(OMR_WS)),
+    ("name", base_codec::json_str("W")),
+    ("rev", base_codec::json_int(1)),
+    ("role", base_codec::json_str("owner")),
+    ("members", base_codec::json_arr([])),
+    ("stations", stations),
+  ])
+  let _ = omr_ok(store::upsert_workspace(db, OMR_WS, base_codec::json_stringify(ws), confirmed=Some(1000L)), "seed ws")
+  for st in [OMR_ST, OMR_ST2] {
+    let _ = omr_ok(
+      db.run(
+        "INSERT INTO station (address, kind, json, confirmed) VALUES (?, 'overview', ?, 1)",
+        params=[base_codec::json_str(st), base_codec::json_str("{\"name\":\"S\",\"sessions\":[]}")],
+      ),
+      "seed station " + st,
+    )
+  }
+}
+
+fn omr_core(rt : effect::Runtime, db : sql::Sql) -> ClientCore {
+  let sim = SimStation::new(rt)
+  let core = ClientCore::new(OMR_WS, OMR_ST, rt, db, sim.transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.attach_station_transport(OMR_ST, sim.transport(), workspace=OMR_WS)
+  core.attach_station_transport(OMR_ST2, sim.transport(), workspace=OMR_WS)
+  omr_seed_ws_stations(core.db)
+  core
+}
+
+fn omr_read_outbox_raw(db : sql::Sql, st : String, th : Int) -> Option[String] {
+  let rows = omr_ok(
+    db.all(store::sql_outbox_one(), params=[base_codec::json_str(st), base_codec::json_int(th)]),
+    "read outbox row",
+  )
+  if rows.length() == 0 { None } else { Some(sql::col_text(rows[0], 2)) }
+}
+
+fn omr_read_meta(db : sql::Sql, key : String) -> Option[String] {
+  let rows = omr_ok(
+    db.all("SELECT value FROM meta WHERE key = ?", params=[base_codec::json_str(key)]),
+    "read meta " + key,
+  )
+  if rows.length() == 0 { None } else { Some(sql::col_text(rows[0], 0)) }
+}
+
+fn omr_seed_outbox_row(db : sql::Sql, st : String, th : Int, raw : String) -> Unit {
+  let _ = omr_ok(
+    db.run(sql_outbox_put(), params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_str(raw)]),
+    "seed outbox row",
+  )
+}
+
+fn omr_read_pending_raw(db : sql::Sql, ck : String, st : String) -> Option[String] {
+  let rows = omr_ok(
+    db.all(store::sql_pending_one(), params=[base_codec::json_str(ck), base_codec::json_str(st)]),
+    "read pending row",
+  )
+  if rows.length() == 0 { None } else { Some(sql::col_text(rows[0], 2)) }
+}
+
+fn omr_seed_pending_row(db : sql::Sql, op : PendingChatOp) -> Unit {
+  let _ = omr_ok(
+    db.run(sql_pending_put(), params=[
+      base_codec::json_str(op.client_key),
+      base_codec::json_str(op.station),
+      base_codec::json_str(pending_row_json(op)),
+    ]),
+    "seed pending row",
+  )
+}
+
+fn omr_pausing_transport(posts : Array[String], puts : Array[String]) -> StationTransport {
+  StationTransport::{
+    request_k: fn(method : String, path : String, _hdrs : Array[(String, String)], _body : Bytes, _k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if method == "POST" { posts.push(path) }
+      if method == "PUT" { puts.push(path) }
+    },
+    stream_k: fn(_path : String, _hdrs : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {},
+  }
+}
+
+fn omr_core_with_transport(rt : effect::Runtime, db : sql::Sql, tr : StationTransport) -> ClientCore {
+  let core = ClientCore::new(OMR_WS, OMR_ST, rt, db, tr, fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.attach_station_transport(OMR_ST, tr, workspace=OMR_WS)
+  core.attach_station_transport(OMR_ST2, tr, workspace=OMR_WS)
+  omr_seed_ws_stations(core.db)
+  core
+}
+
+fn omr_msg(st : String, th : Int, key : String, text : String, state : String = "queued") -> OutboxMessage {
+  OutboxMessage::{
+    station: st,
+    id: key,
+    client_key: key,
+    thread: th,
+    author: "lin@example.com",
+    text,
+    created_at: 1000L,
+    state,
+    seq: None,
+    final_failed: false,
+    unreached: false,
+    error: None,
+    raw_json: base_codec::json_obj([
+      ("id", base_codec::json_str(key)),
+      ("clientKey", base_codec::json_str(key)),
+      ("text", base_codec::json_str(text)),
+      ("createdAt", base_codec::json_int64(1000L)),
+      ("state", base_codec::json_str(state)),
+    ]),
+  }
+}
+
+fn omr_seed_chat(
+  db : sql::Sql,
+  st : String,
+  id : String,
+  session : String,
+  th : Int,
+  unread : Int,
+  tone : Option[String],
+  seq : Int,
+) -> Unit {
+  let obj = base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("session", base_codec::json_str(session)),
+    ("thread", base_codec::json_int(th)),
+    ("title", base_codec::json_str("Chat " + id)),
+    ("last", base_codec::json_obj([("seq", base_codec::json_int(seq))])),
+  ])
+  let tone_p = match tone {
+    Some(t) => base_codec::json_str(t)
+    None => base_codec::json_null()
+  }
+  let _ = omr_ok(
+    db.run(
+      "INSERT INTO chat (station, archived, id, ord, session, thread, unread, tone, json) VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?)",
+      params=[
+        base_codec::json_str(st),
+        base_codec::json_str(id),
+        base_codec::json_int(th),
+        base_codec::json_str(session),
+        base_codec::json_int(th),
+        base_codec::json_int(unread),
+        tone_p,
+        base_codec::json_str(base_codec::json_stringify(obj)),
+      ],
+    ),
+    "seed chat " + id,
+  )
+}
+
+fn omr_rollback_window_check(
+  db : sql::Sql,
+  table : String,
+  label : String,
+  inside : () -> Unit,
+) -> Unit {
+  let pre = store::DbGuard::new([table], require_trusted=false)
+  omr_must(pre.settle(db) != store::DbSettle::Unusable && pre.is_valid(), label + ": pre guard valid")
+  let gen0 = pre.gen_at(0)
+  let rb0 = db.soon_rollback_count()
+  let _ = omr_ok(
+    db.in_soon_tx(
+      fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} },
+      fn(tx : sql::Burst) -> sql::SqlResult[Int] { tx.run("DELETE FROM workspace_pref WHERE 0", params=[]) },
+    ),
+    label + ": open soon tx on unrelated table",
+  )
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let gen_same = [false]
+  let epoch_valid = [true]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      gen_same[0] = pre.matches_gens(db, [gen0])
+      epoch_valid[0] = pre.same_epoch(db)
+      inside()
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  omr_must(saw_rb[0], label + ": saw ROLLBACK observer")
+  omr_must(rb_delta[0] == 1L, label + ": soon_rollback_count incremented by 1")
+  omr_must(gen_same[0], label + ": target table gen unchanged during ROLLBACK observer")
+  omr_must(!epoch_valid[0], label + ": pre guard epoch invalid during ROLLBACK observer")
+}
+
+fn omr_seed_marks_baseline(core : ClientCore, backing : sqlite_shell::SqliteShell) -> Unit {
+  let _ = backing
+  let _ = omr_ok(
+    views::project_workspace_marks(
+      core.db,
+      "lin@example.com",
+      viewer_id="u-lin",
+      lang="zh",
+      memo=Some(core.workspace_marks),
+      summary=true,
+    ),
+    "seed workspace marks",
+  )
+}
+
+fn omr_marks_outbox_scans(core : ClientCore, backing : sqlite_shell::SqliteShell) -> Int {
+  let r0 = backing.ran.length()
+  let _ = omr_ok(
+    views::project_workspace_marks(
+      core.db,
+      "lin@example.com",
+      viewer_id="u-lin",
+      lang="zh",
+      memo=Some(core.workspace_marks),
+      summary=true,
+    ),
+    "read workspace marks",
+  )
+  omr_ran_count(backing, r0, store::sql_outbox_all())
+}
+
+fn omr_marks_changing_scans(core : ClientCore, backing : sqlite_shell::SqliteShell) -> Int {
+  let r0 = backing.ran.length()
+  let _ = omr_ok(
+    views::project_workspace_marks(
+      core.db,
+      "lin@example.com",
+      viewer_id="u-lin",
+      lang="zh",
+      memo=Some(core.workspace_marks),
+      summary=true,
+    ),
+    "read workspace marks for changing",
+  )
+  omr_ran_count(backing, r0, "FROM changing")
+}
+
+fn omr_changing_cache_gen(db : sql::Sql) -> Int64 {
+  match db.row_caches.get("changing_station") {
+    Some((g, _)) => g
+    None => -1L
+  }
+}
+
+fn omr_read_unread(db : sql::Sql, st : String, id : String) -> Int {
+  let rows = omr_ok(
+    db.all("SELECT unread FROM chat WHERE station = ? AND archived = 0 AND id = ?", params=[
+      base_codec::json_str(st),
+      base_codec::json_str(id),
+    ]),
+    "read unread",
+  )
+  omr_must(rows.length() == 1, "expected 1 chat row for " + id)
+  sql::col_int(rows[0], 0)
+}
+
+fn omr_count_outbox_resolved(core : ClientCore) -> Int {
+  let evs = core.outbox.take()
+  let mut n = 0
+  for ev in evs {
+    if ev is CoreEvent::OutboxResolved(_, _, _, _) { n += 1 }
+  }
+  n
+}
+
+fn omr_count_thread_read(core : ClientCore) -> Int {
+  let evs = core.outbox.take()
+  let mut n = 0
+  for ev in evs {
+    if ev is CoreEvent::ThreadReadChanged(_, _, _, _) { n += 1 }
+  }
+  n
+}
+
+fn omr_opened_raw_seed(core : ClientCore, st : String, parent : String) -> base_codec::Json {
+  omr_seed_chat(core.db, st, parent, parent, 7, 1, Some("done"), 3)
+  let _ = omr_ok(
+    core.db.run(
+      "INSERT INTO chat_opened (station, id, archived, json) VALUES (?, ?, 0, ?)",
+      params=[
+        base_codec::json_str(st),
+        base_codec::json_str(parent),
+        base_codec::json_str("[{\"session\":\"child-1\"}]"),
+      ],
+    ),
+    "seed chat_opened",
+  )
+  let row = omr_parse("{\"id\":\"" + parent + "\",\"~opened\":[1,0,0]}")
+  let _ = core.chat_opened_raw(st, row)
+  row
+}
+
+test "outbox write guards: normal paths advance marks and rollback, read-only, closed, and swapped handles skip" {
+  let rt = effect::Runtime::new()
+  let hook_a : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let hook_b : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (sh_a, db_a) = omr_open_stood_in(rt, "omr-outbox-a", hook_a)
+  let (sh_b, db_b) = omr_open_stood_in(rt, "omr-outbox-b", hook_b)
+  omr_must(db_a.id == db_b.id && !physical_equal(db_a, db_b), "independent shells collide on db.id")
+
+  let core = omr_core(rt, db_a)
+  let ob = core.local_outbox
+  let events : Array[(String, Int, Int64, Int64)] = []
+  ob.on_outbox_db_changed = Some(fn(st : String, th : Int, b : Int64, a : Int64) -> Unit {
+    events.push((st, th, b, a))
+    core.workspace_marks.outbox_changed(st, th, b, a)
+  })
+  omr_seed_marks_baseline(core, sh_a)
+
+  // 1. write_thread_outbox_in_burst (put + delete)
+  let m1 = omr_msg(OMR_ST, 11, "ob-k1", "hello")
+  let _ = ob.queue_message(m1)
+  let g0 = omr_gen(db_a, "outbox")
+  let _ = omr_ok(
+    sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob.write_thread_outbox_in_burst(b, OMR_ST, 11) }),
+    "write_thread_outbox put",
+  )
+  let g1 = omr_gen(db_a, "outbox")
+  omr_must(events.length() == 1 && events[0].2 == g0 && events[0].3 == g1 && g1 > g0, "put emits valid gen pair")
+  omr_must(omr_marks_outbox_scans(core, sh_a) == 0, "marks uses incremental outbox path after put")
+
+  let _ = ob.remove_queued_message_in_thread(OMR_ST, 11, "ob-k1")
+  let _ = omr_ok(
+    sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob.write_thread_outbox_in_burst(b, OMR_ST, 11) }),
+    "write_thread_outbox delete",
+  )
+  omr_must(events.length() == 2 && events[1].2 == g1 && events[1].3 > g1, "delete emits valid gen pair")
+  omr_must(omr_marks_outbox_scans(core, sh_a) == 0, "marks uses incremental outbox path after delete")
+
+  // 2. stage_pending_reconcile_in_burst (transfer op.queue -> outbox) + stage_entry_reconcile_in_burst (delete outbox)
+  let q_item = base_codec::json_obj([
+    ("id", base_codec::json_str("p-k1")),
+    ("clientKey", base_codec::json_str("p-k1")),
+    ("text", base_codec::json_str("queued text")),
+    ("createdAt", base_codec::json_int64(2000L)),
+    ("state", base_codec::json_str("queued")),
+  ])
+  let op = PendingChatOp::{
+    station: OMR_ST,
+    client_key: "new:omr-1",
+    title: "Pending",
+    created_at: 2000L,
+    ask: None,
+    place_ask: None,
+    from_station: None,
+    made: Some(("sess-omr-1", 12)),
+    failed: None,
+    failed_code: None,
+    listed: false,
+    making: false,
+    unsent: false,
+    queue: [q_item],
+    inbox_done: false,
+  }
+  ob.queue_pending(op)
+  let ev_before_pend = events.length()
+  let _ = omr_ok(
+    sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      ob.reconcile_pending_chat_in_burst(b, "sess-omr-1", "new:omr-1", station=Some(OMR_ST))
+    }),
+    "reconcile_pending_chat_in_burst",
+  )
+  omr_must(events.length() == ev_before_pend + 1 && events[ev_before_pend].1 == 12, "pending transfer notifies outbox")
+  omr_must(omr_marks_outbox_scans(core, sh_a) == 0, "marks incremental after pending transfer")
+
+  let ev_before_ent = events.length()
+  let _ = omr_ok(
+    sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      ob.stage_entry_reconcile_in_burst(b, OMR_ST, 12, 1, "p-k1")
+    }),
+    "stage_entry_reconcile_in_burst",
+  )
+  omr_must(events.length() == ev_before_ent + 1 && events[ev_before_ent].1 == 12, "entry reconcile notifies outbox")
+  omr_must(omr_marks_outbox_scans(core, sh_a) == 0, "marks incremental after entry reconcile")
+
+  // 3. settle_chat_outbox (put + delete)
+  let settled_put = views::SettledOutbox::{
+    kept: [base_codec::json_obj([("id", base_codec::json_str("s-k1")), ("text", base_codec::json_str("hi")), ("state", base_codec::json_str("queued"))])],
+    arrived: [],
+    arrived_send_keys: [],
+    arrived_inline_paths: [],
+    changed: true,
+  }
+  let _ = omr_ok(core.settle_chat_outbox(OMR_ST, 13, settled_put), "settle_chat_outbox put")
+  omr_must(omr_marks_outbox_scans(core, sh_a) == 0, "marks incremental after settle_chat_outbox put")
+  let settled_del = views::SettledOutbox::{ kept: [], arrived: [], arrived_send_keys: [], arrived_inline_paths: [], changed: true }
+  let _ = omr_ok(core.settle_chat_outbox(OMR_ST, 13, settled_del), "settle_chat_outbox delete")
+  omr_must(omr_marks_outbox_scans(core, sh_a) == 0, "marks incremental after settle_chat_outbox delete")
+
+  // 4. Mid-write swap (db.id collision) on write_thread_outbox_in_burst & settle_chat_outbox
+  // (ROLLBACK observer window tests run on isolated DB/core in the dedicated test below.)
+  let ev_swap = events.length()
+  let m2 = omr_msg(OMR_ST, 14, "ob-k2", "swap")
+  let _ = ob.queue_message(m2)
+  let armed_a = [true]
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_a[0] = false
+      ob.db = db_b
+    }
+  })
+  let sw_wr_res = sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob.write_thread_outbox_in_burst(b, OMR_ST, 14) })
+  hook_a[0] = None
+  omr_must(!armed_a[0], "write_thread_outbox swap hook fired")
+  omr_must(sw_wr_res is sql::SqlResult::Err(_), "write_thread_outbox swap returns Err and rolls back")
+  omr_must(!physical_equal(db_a, ob.db), "swap installed db_b")
+  omr_must(events.length() == ev_swap, "swap suppressed notify_outbox_write")
+  ob.db = db_a
+
+  // 5b. settle_chat_outbox mid-write swap skips marks advance AND local settlement side effects.
+  let inline_uploads : Array[(String, String, String)] = []
+  ob.on_inline_uploaded = fn(st : String, path : String, text : String) -> Unit { inline_uploads.push((st, path, text)) }
+  let _ = ob.queue_message(omr_msg(OMR_ST, 15, "ob-sw-arr", "arrived"))
+  let _ = ob.queue_message(omr_msg(OMR_ST, 15, "ob-sw-kept", "old"))
+  let settled_sw = views::SettledOutbox::{
+    kept: [base_codec::json_obj([("id", base_codec::json_str("ob-sw-kept")), ("text", base_codec::json_str("new")), ("state", base_codec::json_str("queued"))])],
+    arrived: [("ob-sw-arr", 9)],
+    arrived_send_keys: ["ob-sw-arr"],
+    arrived_inline_paths: [Some("/inline/sw.png")],
+    changed: true,
+  }
+  omr_seed_marks_baseline(core, sh_a)
+  let _ = core.outbox.take()
+  let inline_sw0 = inline_uploads.length()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_a[0] = false
+      core.db = db_b
+    }
+  })
+  let sw_settle_res = core.settle_chat_outbox(OMR_ST, 15, settled_sw)
+  hook_a[0] = None
+  omr_must(!armed_a[0], "settle_chat_outbox swap hook fired")
+  omr_must(sw_settle_res is sql::SqlResult::Err(_), "settle_chat_outbox swap returns Err")
+  omr_must(ob.outbox_entry(OMR_ST, 15, "ob-sw-arr").is_some(), "swap did not retire arrived message")
+  match ob.outbox_entry(OMR_ST, 15, "ob-sw-kept") {
+    Some(kept_m) => omr_must(j_str(kept_m.raw_json, "text") == "old", "swap did not adopt_kept new json")
+    None => panic("omr_guard_test: ob-sw-kept unexpectedly missing after swap")
+  }
+  omr_must(inline_uploads.length() == inline_sw0, "swap did not call on_inline_uploaded")
+  omr_must(omr_count_outbox_resolved(core) == 0, "swap did not emit OutboxResolved")
+  core.db = db_a
+  // Swap left `outbox_notified_gen` unadvanced, so marks falls back to full scan instead of trusting a stale/foreign gen.
+  omr_must(omr_marks_outbox_scans(core, sh_a) == 1, "settle_chat_outbox swap forces fail-closed marks reload")
+
+  // 5c. P1-1: settle_chat_outbox +2 jump via soon before-commit writing thread B fails closed and keeps both A and B.
+  omr_seed_chat(db_a, OMR_ST, "ch-21", "ch-21", 21, 0, None, 1)
+  omr_seed_chat(db_a, OMR_ST, "ch-22", "ch-22", 22, 0, None, 1)
+  let _ = ob.queue_message(omr_msg(OMR_ST, 21, "ob-a-arr", "a-arr"))
+  let _ = ob.queue_message(omr_msg(OMR_ST, 21, "ob-a-fail", "a-fail"))
+  let settled_jump = views::SettledOutbox::{
+    kept: [base_codec::json_obj([("id", base_codec::json_str("ob-a-fail")), ("text", base_codec::json_str("a-fail")), ("state", base_codec::json_str("failed"))])],
+    arrived: [("ob-a-arr", 10)],
+    arrived_send_keys: ["ob-a-arr"],
+    arrived_inline_paths: [Some("/inline/a.png")],
+    changed: true,
+  }
+  omr_seed_marks_baseline(core, sh_a)
+  let _ = core.outbox.take()
+  let inline_j0 = inline_uploads.length()
+  let (pre_jump, pre_jump_ok) = outbox_write_guard(db_a)
+  let g_jump0 = pre_jump.gen_at(0)
+  let _ = omr_ok(
+    db_a.in_soon_tx(
+      fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} },
+      fn(tx : sql::Burst) -> sql::SqlResult[Int] { tx.run("DELETE FROM workspace_pref WHERE 0", params=[]) },
+    ),
+    "open soon tx before settle jump",
+  )
+  db_a.on_soon_before_commit("omr-outbox-b", fn(tx : sql::Burst) -> sql::SqlResult[Unit] {
+    match tx.run(sql_outbox_put(), params=[
+      base_codec::json_str(OMR_ST),
+      base_codec::json_int(22),
+      base_codec::json_str("[{\"id\":\"ob-b-fail\",\"text\":\"b-fail\",\"state\":\"failed\"}]"),
+    ]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  })
+  let _ = omr_ok(core.settle_chat_outbox(OMR_ST, 21, settled_jump), "settle_chat_outbox +2 jump")
+  omr_must(omr_gen(db_a, "outbox") == g_jump0 + 2L, "outbox gen jumped by exactly +2 across before-commit")
+  omr_must(outbox_write_gen_pair(db_a, db_a, pre_jump, pre_jump_ok).is_none(), "outbox_write_gen_pair rejects +2 jump")
+  // Same persisted handle: local settlement MUST still apply even when marks falls back to full reload.
+  omr_must(ob.outbox_entry(OMR_ST, 21, "ob-a-arr").is_none(), "+2 jump still retired arrived message on persisted handle")
+  omr_must(inline_uploads.length() == inline_j0 + 1, "+2 jump still fired on_inline_uploaded")
+  omr_must(omr_count_outbox_resolved(core) == 1, "+2 jump still emitted OutboxResolved")
+  let r_jump = sh_a.ran.length()
+  let marks_jump = omr_ok(
+    views::project_workspace_marks(
+      core.db,
+      "lin@example.com",
+      viewer_id="u-lin",
+      lang="zh",
+      memo=Some(core.workspace_marks),
+      summary=true,
+    ),
+    "project marks summary after +2 jump",
+  )
+  omr_must(omr_ran_count(sh_a, r_jump, store::sql_outbox_all()) == 1, "+2 jump forced fail-closed outbox reload")
+  let ws_jump = base_codec::json_get(base_codec::json_get(marks_jump, "workspaces").unwrap_or(base_codec::Json::Null), OMR_WS).unwrap_or(base_codec::Json::Null)
+  let alert_jump = match base_codec::json_get(ws_jump, "alert") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => -1
+  }
+  omr_must(alert_jump == 2, "+2 jump summary alert counts both thread A and thread B, got " + alert_jump.to_string())
+  let marks_jump_full = omr_ok(
+    views::project_workspace_marks(
+      core.db,
+      "lin@example.com",
+      viewer_id="u-lin",
+      lang="zh",
+      memo=Some(core.workspace_marks),
+      summary=false,
+    ),
+    "project marks detail after +2 jump",
+  )
+  let marks_jump_text = base_codec::json_stringify(marks_jump_full)
+  omr_must(marks_jump_text.contains("ch-21"), "+2 jump marks keeps thread A (ch-21)")
+  omr_must(marks_jump_text.contains("ch-22"), "+2 jump marks keeps thread B (ch-22)")
+  let _ = omr_ok(
+    sql::Burst::new(db_a).in_tx(fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+      tx.run(sql_outbox_delete(), params=[base_codec::json_str(OMR_ST), base_codec::json_int(22)])
+    }),
+    "cleanup thread 22",
+  )
+
+  // 5d. Entry read-only settle_chat_outbox on same open handle skips SQL & marks advance while still completing local settlement.
+  let _ = ob.queue_message(omr_msg(OMR_ST, 16, "ob-ro-arr", "ro-arr"))
+  let _ = ob.queue_message(omr_msg(OMR_ST, 16, "ob-ro-kept", "old"))
+  let _ = omr_ok(
+    sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob.write_thread_outbox_in_burst(b, OMR_ST, 16) }),
+    "seed thread 16 before entry ro settle",
+  )
+  let th16_ro_orig = omr_read_outbox_raw(db_a, OMR_ST, 16)
+  let settled_ro = views::SettledOutbox::{
+    kept: [base_codec::json_obj([("id", base_codec::json_str("ob-ro-kept")), ("text", base_codec::json_str("new")), ("state", base_codec::json_str("queued"))])],
+    arrived: [("ob-ro-arr", 11)],
+    arrived_send_keys: ["ob-ro-arr"],
+    arrived_inline_paths: [Some("/inline/ro.png")],
+    changed: true,
+  }
+  let _ = core.outbox.take()
+  let inline_ro0 = inline_uploads.length()
+  db_a.set_read_only(true)
+  let r_ro_settle = sh_a.ran.length()
+  let _ = omr_ok(core.settle_chat_outbox(OMR_ST, 16, settled_ro), "settle_chat_outbox entry ro")
+  omr_must(omr_ran_count(sh_a, r_ro_settle, store::sql_outbox_one()) == 0, "entry read-only skipped outbox_set_aside_on")
+  omr_must(omr_ran_count(sh_a, r_ro_settle, "INTO outbox") == 0, "entry read-only skipped outbox SQL write")
+  omr_must(omr_read_outbox_raw(db_a, OMR_ST, 16) == th16_ro_orig, "entry read-only left SQLite outbox row unchanged")
+  omr_must(ob.outbox_entry(OMR_ST, 16, "ob-ro-arr").is_none(), "entry read-only still retired arrived message")
+  match ob.outbox_entry(OMR_ST, 16, "ob-ro-kept") {
+    Some(kept_m) => omr_must(j_str(kept_m.raw_json, "text") == "new", "entry read-only still applied adopt_kept")
+    None => panic("omr_guard_test: ob-ro-kept missing after entry read-only settle")
+  }
+  omr_must(inline_uploads.length() == inline_ro0 + 1, "entry read-only still fired on_inline_uploaded")
+  omr_must(omr_count_outbox_resolved(core) == 1, "entry read-only still emitted OutboxResolved")
+  db_a.set_read_only(false)
+
+  // 6. Mid-write read-only toggle and pre-existing read-only / closed handles
+  omr_seed_marks_baseline(core, sh_a)
+  let ev_ro = events.length()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_a[0] = false
+      db_a.set_read_only(true)
+    }
+  })
+  let ro_wr_res = sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob.write_thread_outbox_in_burst(b, OMR_ST, 14) })
+  hook_a[0] = None
+  omr_must(!armed_a[0], "write_thread_outbox mid-write ro hook fired")
+  omr_must(ro_wr_res is sql::SqlResult::Err(_), "write_thread_outbox mid-write ro returns Err")
+  omr_must(events.length() == ev_ro, "mid-write read-only suppressed notify_outbox_write")
+  let (_, ro_ok) = outbox_write_guard(db_a)
+  omr_must(!ro_ok, "read-only handle yields unusable outbox guard")
+  let pre_ro_wr = sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob.write_thread_outbox_in_burst(b, OMR_ST, 14) })
+  omr_must(pre_ro_wr is sql::SqlResult::Err(_), "write_thread_outbox pre-existing ro returns Err")
+  db_a.set_read_only(false)
+
+  // 7. Mid-write rollback_soon inside deferred batch returns Err and suppresses notify_outbox_write
+  let ev_mid_rb = events.length()
+  let rb_before_ob = db_a.soon_rollback_count()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_a[0] = false
+      db_a.rollback_soon()
+    }
+  })
+  let rb_wr_res = db_a.in_soon_tx(
+    fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} },
+    fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob.write_thread_outbox_in_burst(b, OMR_ST, 14) },
+  )
+  hook_a[0] = None
+  omr_must(!armed_a[0], "write_thread_outbox mid-write rollback hook fired")
+  omr_must(rb_wr_res is sql::SqlResult::Err(_), "write_thread_outbox mid-write rollback returns Err")
+  omr_must(db_a.soon_rollback_count() == rb_before_ob + 1L, "mid-write outbox rollback incremented soon_rollback_count")
+  omr_must(events.length() == ev_mid_rb, "mid-write outbox rollback suppressed notify_outbox_write")
+
+  db_b.close()
+  let (_, closed_ok) = outbox_write_guard(db_b)
+  omr_must(!closed_ok, "closed handle yields unusable outbox guard")
+  omr_must(ob.write_thread_outbox_in_burst(sql::Burst::in_step(db_b), OMR_ST, 14) is sql::SqlResult::Err(_), "write_thread_outbox closed handle returns Err")
+
+  // 8. Mid-write swap during `outbox_set_aside_on` leaves `db_b` row intact and skips A settlement, memo, and pump.
+  let hook_c : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let hook_d : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (sh_c, db_c) = omr_open_stood_in(rt, "omr-outbox-c", hook_c)
+  let (sh_d, db_d) = omr_open_stood_in(rt, "omr-outbox-d", hook_d)
+  let posts_c : Array[String] = []
+  let puts_c : Array[String] = []
+  let core_c = omr_core_with_transport(rt, db_c, omr_pausing_transport(posts_c, puts_c))
+  let ob_c = core_c.local_outbox
+  let inline_c : Array[(String, String, String)] = []
+  ob_c.on_inline_uploaded = fn(st : String, path : String, text : String) -> Unit { inline_c.push((st, path, text)) }
+
+  // 8-pos: positive control — normal `settle_chat_outbox` with `online = true` genuinely sends 1 POST and holds the lane in flight.
+  ob_c.station_down = fn(_s : String) -> Bool { false }
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 16, "ob-ok-arr", "ok-arr"))
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 16, "ob-ok-next", "ok-next", state="sending"))
+  let settled_ok_pos = views::SettledOutbox::{
+    kept: [],
+    arrived: [("ob-ok-arr", 11)],
+    arrived_send_keys: ["ob-ok-arr"],
+    arrived_inline_paths: [None],
+    changed: true,
+  }
+  ob_c.online = true
+  let _ = omr_ok(core_c.settle_chat_outbox(OMR_ST, 16, settled_ok_pos), "settle_chat_outbox pump positive control")
+  let _ = rt.run_ready()
+  let ok_next_err = match ob_c.outbox_entry(OMR_ST, 16, "ob-ok-next") {
+    Some(nm) => nm.state + ":" + nm.error.unwrap_or("")
+    None => "missing"
+  }
+  omr_must(posts_c.length() == 1, "positive control: settle_chat_outbox pumped 1 POST, got " + posts_c.length().to_string() + " next=" + ok_next_err)
+  let fk16 = thread_flight_key(OMR_ST, 16)
+  omr_must(ob_c.in_flight_threads.get(fk16).is_some() && ob_c.delivering_threads.get(fk16).is_some(), "positive control: thread 16 delivering in flight")
+  posts_c.clear()
+  ob_c.online = false
+
+  let b_orig = "[{\"id\":\"b-orig\",\"text\":\"b-orig\",\"state\":\"queued\"}]"
+  omr_seed_outbox_row(db_d, OMR_ST, 17, b_orig)
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 17, "ob-sa-arr", "sa-arr"))
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 17, "ob-sa-kept", "old"))
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 17, "ob-sa-next", "next", state="sending"))
+  let settled_sa = views::SettledOutbox::{
+    kept: [base_codec::json_obj([("id", base_codec::json_str("ob-sa-kept")), ("text", base_codec::json_str("new")), ("state", base_codec::json_str("queued"))])],
+    arrived: [("ob-sa-arr", 12)],
+    arrived_send_keys: ["ob-sa-arr"],
+    arrived_inline_paths: [Some("/inline/sa.png")],
+    changed: true,
+  }
+  let memo_sa = views::ChatMessages::new()
+  ob_c.online = true
+  let _ = core_c.outbox.take()
+  let armed_c = [true]
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.all" && omr_arg_sql(args).contains("FROM outbox WHERE station = ? AND thread = ?") {
+      armed_c[0] = false
+      core_c.db = db_d
+      ob_c.db = db_d
+    }
+  })
+  let sa_sw_res = core_c.settle_chat_outbox(OMR_ST, 17, settled_sa, memo=Some(memo_sa))
+  let _ = rt.run_ready()
+  hook_c[0] = None
+  omr_must(!armed_c[0], "settle_chat_outbox set_aside swap hook fired")
+  omr_must(sa_sw_res is sql::SqlResult::Err(_), "settle_chat_outbox set_aside swap returns Err")
+  omr_must(omr_read_outbox_raw(db_d, OMR_ST, 17) == Some(b_orig), "set_aside swap left db_d outbox row untouched")
+  omr_must(ob_c.outbox_entry(OMR_ST, 17, "ob-sa-arr").is_some(), "set_aside swap did not retire arrived message")
+  match ob_c.outbox_entry(OMR_ST, 17, "ob-sa-kept") {
+    Some(kept_m) => omr_must(j_str(kept_m.raw_json, "text") == "old", "set_aside swap did not adopt_kept")
+    None => panic("omr_guard_test: ob-sa-kept missing after set_aside swap")
+  }
+  omr_must(inline_c.length() == 0, "set_aside swap skipped on_inline_uploaded")
+  omr_must(memo_sa.delivered.get(12).is_none(), "set_aside swap skipped memo.remember")
+  omr_must(omr_count_outbox_resolved(core_c) == 0, "set_aside swap skipped OutboxResolved")
+  omr_must(posts_c.length() == 0 && ob_c.in_flight_threads.get(thread_flight_key(OMR_ST, 17)).is_none() && ob_c.delivering_threads.get(thread_flight_key(OMR_ST, 17)).is_none(), "set_aside swap sent 0 POSTs")
+  core_c.db = db_c
+  ob_c.db = db_c
+  ob_c.online = false
+
+  // 8b. Mid-write `rollback_soon` on `settle_chat_outbox` skips memo, pump, retire, inline_uploaded, and OutboxResolved.
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 18, "ob-rb-arr", "rb-arr"))
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 18, "ob-rb-kept", "old"))
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 18, "ob-rb-next", "next", state="sending"))
+  let settled_rb = views::SettledOutbox::{
+    kept: [base_codec::json_obj([("id", base_codec::json_str("ob-rb-kept")), ("text", base_codec::json_str("new")), ("state", base_codec::json_str("queued"))])],
+    arrived: [("ob-rb-arr", 13)],
+    arrived_send_keys: ["ob-rb-arr"],
+    arrived_inline_paths: [Some("/inline/rb.png")],
+    changed: true,
+  }
+  let memo_rb = views::ChatMessages::new()
+  ob_c.online = true
+  let _ = core_c.outbox.take()
+  posts_c.clear()
+  let rb_sc0 = db_c.soon_rollback_count()
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_c[0] = false
+      db_c.rollback_soon()
+    }
+  })
+  let rb_settle_res = db_c.in_soon_tx(
+    fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} },
+    fn(_tx : sql::Burst) -> sql::SqlResult[Unit] { core_c.settle_chat_outbox(OMR_ST, 18, settled_rb, memo=Some(memo_rb)) },
+  )
+  let _ = rt.run_ready()
+  hook_c[0] = None
+  omr_must(!armed_c[0], "settle_chat_outbox mid-write rollback hook fired")
+  omr_must(rb_settle_res is sql::SqlResult::Err(_), "settle_chat_outbox mid-write rollback returns Err")
+  omr_must(db_c.soon_rollback_count() == rb_sc0 + 1L, "settle_chat_outbox mid-write rollback bumped rollback count")
+  omr_must(ob_c.outbox_entry(OMR_ST, 18, "ob-rb-arr").is_some(), "mid-write rollback did not retire arrived message")
+  match ob_c.outbox_entry(OMR_ST, 18, "ob-rb-kept") {
+    Some(kept_m) => omr_must(j_str(kept_m.raw_json, "text") == "old", "mid-write rollback did not adopt_kept")
+    None => panic("omr_guard_test: ob-rb-kept missing after mid-write rollback")
+  }
+  omr_must(inline_c.length() == 0, "mid-write rollback skipped on_inline_uploaded")
+  omr_must(memo_rb.delivered.get(13).is_none(), "mid-write rollback skipped memo.remember")
+  omr_must(omr_count_outbox_resolved(core_c) == 0, "mid-write rollback skipped OutboxResolved")
+  omr_must(posts_c.length() == 0 && ob_c.in_flight_threads.get(thread_flight_key(OMR_ST, 18)).is_none() && ob_c.delivering_threads.get(thread_flight_key(OMR_ST, 18)).is_none(), "mid-write rollback sent 0 POSTs")
+  ob_c.online = false
+
+  // 8c. Mid-write `close()` on `settle_chat_outbox` skips memo, pump, retire, inline_uploaded, and OutboxResolved.
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 19, "ob-cl-arr", "cl-arr"))
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 19, "ob-cl-kept", "old"))
+  let _ = ob_c.queue_message(omr_msg(OMR_ST, 19, "ob-cl-next", "next", state="sending"))
+  let settled_cl = views::SettledOutbox::{
+    kept: [base_codec::json_obj([("id", base_codec::json_str("ob-cl-kept")), ("text", base_codec::json_str("new")), ("state", base_codec::json_str("queued"))])],
+    arrived: [("ob-cl-arr", 14)],
+    arrived_send_keys: ["ob-cl-arr"],
+    arrived_inline_paths: [Some("/inline/cl.png")],
+    changed: true,
+  }
+  let memo_cl = views::ChatMessages::new()
+  ob_c.online = true
+  let _ = core_c.outbox.take()
+  posts_c.clear()
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_c[0] = false
+      db_c.close()
+    }
+  })
+  let cl_settle_res = core_c.settle_chat_outbox(OMR_ST, 19, settled_cl, memo=Some(memo_cl))
+  let _ = rt.run_ready()
+  hook_c[0] = None
+  omr_must(!armed_c[0], "settle_chat_outbox mid-write close hook fired")
+  omr_must(cl_settle_res is sql::SqlResult::Err(_), "settle_chat_outbox mid-write close returns Err")
+  omr_must(ob_c.outbox_entry(OMR_ST, 19, "ob-cl-arr").is_some(), "mid-write close did not retire arrived message")
+  match ob_c.outbox_entry(OMR_ST, 19, "ob-cl-kept") {
+    Some(kept_m) => omr_must(j_str(kept_m.raw_json, "text") == "old", "mid-write close did not adopt_kept")
+    None => panic("omr_guard_test: ob-cl-kept missing after mid-write close")
+  }
+  omr_must(inline_c.length() == 0, "mid-write close skipped on_inline_uploaded")
+  omr_must(memo_cl.delivered.get(14).is_none(), "mid-write close skipped memo.remember")
+  omr_must(omr_count_outbox_resolved(core_c) == 0, "mid-write close skipped OutboxResolved")
+  omr_must(posts_c.length() == 0 && ob_c.in_flight_threads.get(thread_flight_key(OMR_ST, 19)).is_none() && ob_c.delivering_threads.get(thread_flight_key(OMR_ST, 19)).is_none(), "mid-write close sent 0 POSTs")
+  ob_c.online = false
+
+  // 9. P1-4: `stage_entry_reconcile_in_burst` (PUT retaining `e2` + DELETE) & `stage_pending_reconcile_in_burst`
+  //    return Err, roll back both `pending` and `outbox`, never stage on invalid handles, and succeed cleanly on retry.
+  let (sh_e, db_e) = omr_open_stood_in(rt, "omr-outbox-e", hook_c)
+  let (sh_f, db_f) = omr_open_stood_in(rt, "omr-outbox-f", hook_d)
+  let core_e = omr_core(rt, db_e)
+  let ob_e = core_e.local_outbox
+  let _ = ob_e.queue_message(omr_msg(OMR_ST, 30, "e1", "first"))
+  let _ = ob_e.queue_message(omr_msg(OMR_ST, 30, "e2", "second"))
+  let _ = omr_ok(
+    sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_e.write_thread_outbox_in_burst(b, OMR_ST, 30) }),
+    "seed thread 30 for entry reconcile PUT",
+  )
+  let th30_orig = omr_read_outbox_raw(db_e, OMR_ST, 30).unwrap_or("")
+  // Entry read-only on `stage_entry_reconcile_in_burst` (thread 29) reconciles in memory without writing SQLite.
+  let _ = ob_e.queue_message(omr_msg(OMR_ST, 29, "e-ro-mem", "mem-only"))
+  let _ = omr_ok(
+    sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_e.write_thread_outbox_in_burst(b, OMR_ST, 29) }),
+    "seed thread 29 for entry ro reconcile",
+  )
+  let th29_orig = omr_read_outbox_raw(db_e, OMR_ST, 29)
+  let _ = core_e.outbox.take()
+  db_e.set_read_only(true)
+  let er_entry_ro = sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_e.stage_entry_reconcile_in_burst(b, OMR_ST, 29, 1, "e-ro-mem") })
+  omr_must(er_entry_ro is sql::SqlResult::Ok(_), "entry reconcile on entry read-only returns Ok")
+  ob_e.commit_staged_pending()
+  omr_must(ob_e.outbox_entry(OMR_ST, 29, "e-ro-mem").is_none(), "entry reconcile on entry read-only retired in memory")
+  omr_must(omr_count_outbox_resolved(core_e) == 1, "entry reconcile on entry read-only emitted OutboxResolved")
+  omr_must(omr_read_outbox_raw(db_e, OMR_ST, 29) == th29_orig, "entry reconcile on entry read-only left SQLite row unchanged")
+  db_e.set_read_only(false)
+
+  // Mid-write read-only on `stage_entry_reconcile_in_burst` (PUT retaining `e2`) returns Err and rolls back.
+  let _ = core_e.outbox.take()
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_c[0] = false
+      db_e.set_read_only(true)
+    }
+  })
+  let er_put_ro = sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_e.stage_entry_reconcile_in_burst(b, OMR_ST, 30, 1, "e1") })
+  hook_c[0] = None
+  omr_must(!armed_c[0], "entry reconcile PUT mid-write ro hook fired")
+  omr_must(er_put_ro is sql::SqlResult::Err(_), "entry reconcile PUT mid-write read-only returns Err")
+  ob_e.commit_staged_pending()
+  db_e.set_read_only(false)
+  omr_must(omr_read_outbox_raw(db_e, OMR_ST, 30) == Some(th30_orig), "entry reconcile PUT mid-write read-only rolled back outbox")
+  omr_must(ob_e.outbox_entry(OMR_ST, 30, "e1").is_some(), "entry reconcile PUT mid-write read-only kept e1 queued")
+  omr_must(omr_count_outbox_resolved(core_e) == 0, "entry reconcile PUT mid-write read-only emitted no OutboxResolved")
+
+  let b_e_orig = "[{\"id\":\"b-e-orig\",\"text\":\"b-e-orig\",\"state\":\"queued\"}]"
+  omr_seed_outbox_row(db_f, OMR_ST, 30, b_e_orig)
+  let _ = core_e.outbox.take()
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_c[0] = false
+      ob_e.db = db_f
+    }
+  })
+  let er_put_sw = sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_e.stage_entry_reconcile_in_burst(b, OMR_ST, 30, 1, "e1") })
+  hook_c[0] = None
+  omr_must(!armed_c[0], "entry reconcile PUT swap hook fired")
+  omr_must(er_put_sw is sql::SqlResult::Err(_), "entry reconcile PUT swap returns Err")
+  ob_e.commit_staged_pending()
+  omr_must(omr_read_outbox_raw(db_e, OMR_ST, 30) == Some(th30_orig), "entry reconcile PUT swap rolled back outbox")
+  omr_must(ob_e.outbox_entry(OMR_ST, 30, "e1").is_some(), "entry reconcile PUT swap kept e1 queued")
+  omr_must(omr_count_outbox_resolved(core_e) == 0, "entry reconcile PUT swap emitted no OutboxResolved")
+  omr_must(omr_read_outbox_raw(db_f, OMR_ST, 30) == Some(b_e_orig), "entry reconcile PUT swap left db_f intact")
+  ob_e.db = db_e
+
+  // Retry PUT entry reconcile once writable -> succeeds and emits 1 OutboxResolved.
+  let _ = omr_ok(
+    sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_e.stage_entry_reconcile_in_burst(b, OMR_ST, 30, 1, "e1") }),
+    "entry reconcile PUT retry",
+  )
+  ob_e.commit_staged_pending()
+  omr_must(ob_e.outbox_entry(OMR_ST, 30, "e1").is_none() && ob_e.outbox_entry(OMR_ST, 30, "e2").is_some(), "entry reconcile PUT retry removed e1 and kept e2")
+  omr_must(omr_count_outbox_resolved(core_e) == 1, "entry reconcile PUT retry emitted 1 OutboxResolved")
+
+  let _ = ob_e.queue_message(omr_msg(OMR_ST, 31, "e-del", "only"))
+  let _ = omr_ok(
+    sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_e.write_thread_outbox_in_burst(b, OMR_ST, 31) }),
+    "seed thread 31 for entry reconcile DELETE",
+  )
+  let th31_orig = omr_read_outbox_raw(db_e, OMR_ST, 31).unwrap_or("")
+  let b_d_orig = "[{\"id\":\"b-d-orig\",\"text\":\"b-d-orig\",\"state\":\"queued\"}]"
+  omr_seed_outbox_row(db_f, OMR_ST, 31, b_d_orig)
+  let _ = core_e.outbox.take()
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("DELETE FROM outbox") {
+      armed_c[0] = false
+      ob_e.db = db_f
+    }
+  })
+  let er_del_sw = sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_e.stage_entry_reconcile_in_burst(b, OMR_ST, 31, 1, "e-del") })
+  hook_c[0] = None
+  omr_must(!armed_c[0], "entry reconcile DELETE swap hook fired")
+  omr_must(er_del_sw is sql::SqlResult::Err(_), "entry reconcile DELETE swap returns Err")
+  ob_e.commit_staged_pending()
+  omr_must(omr_read_outbox_raw(db_e, OMR_ST, 31) == Some(th31_orig), "entry reconcile DELETE swap rolled back outbox")
+  omr_must(ob_e.outbox_entry(OMR_ST, 31, "e-del").is_some(), "entry reconcile DELETE swap kept e-del queued")
+  omr_must(omr_count_outbox_resolved(core_e) == 0, "entry reconcile DELETE swap emitted no OutboxResolved")
+  omr_must(omr_read_outbox_raw(db_f, OMR_ST, 31) == Some(b_d_orig), "entry reconcile DELETE swap left db_f intact")
+  ob_e.db = db_e
+
+  let q_ro = base_codec::json_obj([
+    ("id", base_codec::json_str("q-ro")),
+    ("clientKey", base_codec::json_str("q-ro")),
+    ("text", base_codec::json_str("pending text")),
+    ("createdAt", base_codec::json_int64(3000L)),
+    ("state", base_codec::json_str("queued")),
+  ])
+  let op_ro = PendingChatOp::{
+    station: OMR_ST,
+    client_key: "new:omr-ro",
+    title: "Pending RO",
+    created_at: 3000L,
+    ask: None,
+    place_ask: None,
+    from_station: None,
+    made: Some(("sess-ro", 32)),
+    failed: None,
+    failed_code: None,
+    listed: false,
+    making: false,
+    unsent: false,
+    queue: [q_ro],
+    inbox_done: false,
+  }
+  ob_e.queue_pending(op_ro)
+  omr_seed_pending_row(db_e, op_ro)
+  let pend_orig = omr_read_pending_raw(db_e, "new:omr-ro", OMR_ST).unwrap_or("")
+  db_e.set_read_only(true)
+  let pend_ro_res = sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_e.reconcile_pending_chat_in_burst(b, "sess-ro", "new:omr-ro", station=Some(OMR_ST))
+  })
+  omr_must(pend_ro_res is sql::SqlResult::Err(_), "pending reconcile pre-existing read-only refuses write")
+  ob_e.commit_staged_pending()
+  omr_must(ob_e.pending_of("new:omr-ro").is_some(), "pending reconcile read-only kept pending op")
+  omr_must(ob_e.outbox_entry(OMR_ST, 32, "q-ro").is_none(), "pending reconcile read-only did not stage transfer")
+  db_e.set_read_only(false)
+
+  // Mid-write read-only during `stage_pending_reconcile_in_burst` returns Err and rolls back both tables.
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_c[0] = false
+      db_e.set_read_only(true)
+    }
+  })
+  let pend_mid_ro = sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_e.reconcile_pending_chat_in_burst(b, "sess-ro", "new:omr-ro", station=Some(OMR_ST))
+  })
+  hook_c[0] = None
+  omr_must(!armed_c[0], "pending reconcile mid-write read-only hook fired")
+  omr_must(pend_mid_ro is sql::SqlResult::Err(_), "pending reconcile mid-write read-only returns Err")
+  ob_e.commit_staged_pending()
+  db_e.set_read_only(false)
+  omr_must(omr_read_pending_raw(db_e, "new:omr-ro", OMR_ST) == Some(pend_orig), "pending reconcile mid-write read-only rolled back pending")
+  omr_must(omr_read_outbox_raw(db_e, OMR_ST, 32).is_none(), "pending reconcile mid-write read-only rolled back outbox")
+  omr_must(ob_e.pending_of("new:omr-ro").is_some(), "pending reconcile mid-write read-only kept pending op")
+  omr_must(ob_e.outbox_entry(OMR_ST, 32, "q-ro").is_none(), "pending reconcile mid-write read-only did not stage transfer")
+
+  let b_p_orig = "[{\"id\":\"b-p-orig\",\"text\":\"b-p-orig\",\"state\":\"queued\"}]"
+  omr_seed_outbox_row(db_f, OMR_ST, 32, b_p_orig)
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO outbox") {
+      armed_c[0] = false
+      ob_e.db = db_f
+    }
+  })
+  let pend_sw_res = sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_e.reconcile_pending_chat_in_burst(b, "sess-ro", "new:omr-ro", station=Some(OMR_ST))
+  })
+  hook_c[0] = None
+  omr_must(!armed_c[0], "pending reconcile swap hook fired")
+  omr_must(pend_sw_res is sql::SqlResult::Err(_), "pending reconcile swap returns Err")
+  ob_e.commit_staged_pending()
+  omr_must(omr_read_pending_raw(db_e, "new:omr-ro", OMR_ST) == Some(pend_orig), "pending reconcile swap rolled back pending")
+  omr_must(omr_read_outbox_raw(db_e, OMR_ST, 32).is_none(), "pending reconcile swap rolled back outbox")
+  omr_must(ob_e.pending_of("new:omr-ro").is_some(), "pending reconcile swap kept pending op")
+  omr_must(ob_e.outbox_entry(OMR_ST, 32, "q-ro").is_none(), "pending reconcile swap did not stage transfer")
+  omr_must(omr_read_outbox_raw(db_f, OMR_ST, 32) == Some(b_p_orig), "pending reconcile swap left db_f intact")
+  ob_e.db = db_e
+
+  // Retry non-empty pending reconcile once writable -> transfers q-ro once and deletes pending.
+  let _ = omr_ok(
+    sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      ob_e.reconcile_pending_chat_in_burst(b, "sess-ro", "new:omr-ro", station=Some(OMR_ST))
+    }),
+    "pending reconcile retry",
+  )
+  ob_e.commit_staged_pending()
+  omr_must(ob_e.pending_of("new:omr-ro").is_none() && omr_read_pending_raw(db_e, "new:omr-ro", OMR_ST).is_none(), "pending reconcile retry removed pending")
+  omr_must(ob_e.outbox_entry(OMR_ST, 32, "q-ro").is_some() && omr_read_outbox_raw(db_e, OMR_ST, 32).unwrap_or("").contains("q-ro"), "pending reconcile retry transferred q-ro")
+
+  // Empty-queue `stage_pending_reconcile_in_burst` invalidation after `DELETE FROM pending` returns Err and rolls back.
+  let op_empty = PendingChatOp::{
+    station: OMR_ST,
+    client_key: "new:omr-empty",
+    title: "Pending Empty",
+    created_at: 4000L,
+    ask: None,
+    place_ask: None,
+    from_station: None,
+    made: Some(("sess-empty", 33)),
+    failed: None,
+    failed_code: None,
+    listed: false,
+    making: false,
+    unsent: false,
+    queue: [],
+    inbox_done: false,
+  }
+  ob_e.queue_pending(op_empty)
+  omr_seed_pending_row(db_e, op_empty)
+  let pend_emp_orig = omr_read_pending_raw(db_e, "new:omr-empty", OMR_ST).unwrap_or("")
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("DELETE FROM pending") {
+      armed_c[0] = false
+      ob_e.db = db_f
+    }
+  })
+  let pend_emp_sw = sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_e.reconcile_pending_chat_in_burst(b, "sess-empty", "new:omr-empty", station=Some(OMR_ST))
+  })
+  hook_c[0] = None
+  omr_must(!armed_c[0], "empty pending reconcile swap hook fired")
+  omr_must(pend_emp_sw is sql::SqlResult::Err(_), "empty pending reconcile swap returns Err")
+  ob_e.commit_staged_pending()
+  omr_must(omr_read_pending_raw(db_e, "new:omr-empty", OMR_ST) == Some(pend_emp_orig), "empty pending reconcile swap rolled back pending")
+  omr_must(ob_e.pending_of("new:omr-empty").is_some(), "empty pending reconcile swap kept pending in memory")
+  ob_e.db = db_e
+
+  // 10. `local_outbox_moved` (`move_chat_work`): if `write_thread_outbox_in_burst` fails mid-move,
+  //     source thread DELETE rolls back and in-memory message stays on source thread (no lost message).
+  let mv_msg = omr_msg(OMR_ST, 40, "mv-ob-1", "do not lose me")
+  let _ = ob_e.queue_message(mv_msg)
+  let _ = omr_ok(
+    sql::Burst::new(db_e).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_e.write_thread_outbox_in_burst(b, OMR_ST, 40) }),
+    "seed source thread 40 for move rollback",
+  )
+  let src40_orig = omr_read_outbox_raw(db_e, OMR_ST, 40).unwrap_or("")
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("DELETE FROM outbox") {
+      armed_c[0] = false
+      ob_e.db = db_f
+    }
+  })
+  let moved_ok = ob_e.move_chat_work(
+    rt,
+    OMR_ST,
+    "sess-mv-ob",
+    Some(40),
+    store::ChatLocation::{ station: OMR_ST2, session: "sess-mv-ob", thread: Some(41) },
+  )
+  hook_c[0] = None
+  omr_must(!armed_c[0], "move_chat_work source DELETE swap hook fired")
+  omr_must(!moved_ok, "move_chat_work returned false on invalidated outbox write")
+  omr_must(omr_read_outbox_raw(db_e, OMR_ST, 40) == Some(src40_orig), "move_chat_work rolled back source thread DELETE")
+  omr_must(omr_read_outbox_raw(db_e, OMR_ST2, 41).is_none(), "move_chat_work did not write destination outbox")
+  omr_must(ob_e.outbox_entry(OMR_ST, 40, "mv-ob-1").is_some(), "move_chat_work restored source message in memory")
+  ob_e.db = db_e
+
+  hook_a[0] = None
+  hook_b[0] = None
+  hook_c[0] = None
+  hook_d[0] = None
+  ob.on_outbox_db_changed = None
+  ob.on_inline_uploaded = fn(_st : String, _path : String, _text : String) -> Unit {}
+  ob_c.on_inline_uploaded = fn(_st : String, _path : String, _text : String) -> Unit {}
+  core_e.stop()
+  core_c.stop()
+  core.stop()
+  db_a.close()
+  db_c.close()
+  db_d.close()
+  db_e.close()
+  db_f.close()
+  sh_a.dispose()
+  sh_b.dispose()
+  sh_c.dispose()
+  sh_d.dispose()
+  sh_e.dispose()
+  sh_f.dispose()
+}
+
+test "changing_tx guard: normal path advances cache and callback; rollback, read-only, closed, and swap fail closed" {
+  let rt = effect::Runtime::new()
+  let hook_a : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let hook_b : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (sh_a, db_a) = omr_open_stood_in(rt, "omr-changing-a", hook_a)
+  let (sh_b, db_b) = omr_open_stood_in(rt, "omr-changing-b", hook_b)
+  omr_must(db_a.id == db_b.id && !physical_equal(db_a, db_b), "independent shells collide on db.id")
+
+  let core = omr_core(rt, db_a)
+  let ob = core.local_outbox
+  let seen : Array[(Int, Int, Int64, Int64)] = []
+  ob.on_changing_db_changed = Some(fn(db_id : Int, rows : Array[(String, Int, Option[store::ChangingRow])], b : Int64, a : Int64) -> Unit {
+    seen.push((db_id, rows.length(), b, a))
+    core.workspace_marks.changing_changed(db_id, rows, b, a)
+  })
+  // Seed both changing row cache and marks baseline.
+  let _ = omr_ok(store::changing_for_chat_row(db_a, OMR_ST), "seed changing st1")
+  let _ = omr_ok(store::changing_for_chat_row(db_a, OMR_ST2), "seed changing st2")
+  omr_seed_marks_baseline(core, sh_a)
+
+  // 1. Normal multi-row changing_tx
+  let c0 = omr_changing_cache_gen(db_a)
+  let _ = omr_ok(
+    ob.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] {
+      match w.write(OMR_ST, 1, Some("{\"kind\":\"pin\"}")) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => w.write(OMR_ST, 2, Some("{\"kind\":\"rename\"}"))
+      }
+    }),
+    "normal changing_tx",
+  )
+  let c1 = omr_changing_cache_gen(db_a)
+  omr_must(seen.length() == 1 && seen[0].0 == db_a.id && seen[0].1 == 2 && seen[0].2 == c0 && seen[0].3 == c1 && c1 == c0 + 2L, "changing_tx callback and cache advanced")
+  let r_untouched = sh_a.ran.length()
+  let _ = omr_ok(store::changing_for_chat_row(db_a, OMR_ST2), "untouched st2 stays cached")
+  omr_must(omr_ran_count(sh_a, r_untouched, "FROM changing") == 0, "untouched st2 served from cache")
+  omr_must(omr_marks_changing_scans(core, sh_a) == 0, "marks changing stays incremental")
+
+  // 2. Mid-write swap (db.id collision) (ROLLBACK observer window runs in isolated test below)
+  let _ = omr_ok(store::changing_for_chat_row(db_a, OMR_ST), "re-seed changing st1")
+  let _ = omr_ok(store::changing_for_chat_row(db_b, OMR_ST), "seed db_b changing st1")
+  let ca_before = omr_changing_cache_gen(db_a)
+  let cb_before = omr_changing_cache_gen(db_b)
+  let seen_swap = seen.length()
+  let armed_a = [true]
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO changing") {
+      armed_a[0] = false
+      ob.db = db_b
+    }
+  })
+  let _ = omr_ok(
+    ob.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] { w.write(OMR_ST, 4, Some("{\"kind\":\"swap\"}")) }, single=true),
+    "swap changing_tx",
+  )
+  hook_a[0] = None
+  omr_must(!armed_a[0], "changing_tx swap hook fired")
+  omr_must(seen.length() == seen_swap, "swap suppressed on_changing_db_changed")
+  omr_must(omr_changing_cache_gen(db_a) == ca_before && omr_changing_cache_gen(db_b) == cb_before, "swap advanced neither db_a nor db_b cache")
+  ob.db = db_a
+
+  // 4. Mid-write read-only toggle and closed handle
+  let _ = omr_ok(store::changing_for_chat_row(db_a, OMR_ST), "re-seed ro changing st1")
+  let seen_ro = seen.length()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO changing") {
+      armed_a[0] = false
+      db_a.set_read_only(true)
+    }
+  })
+  let _ = omr_ok(
+    ob.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] { w.write(OMR_ST, 5, Some("{\"kind\":\"ro\"}")) }, single=true),
+    "ro changing_tx",
+  )
+  hook_a[0] = None
+  omr_must(!armed_a[0], "changing_tx mid-write ro hook fired")
+  // `set_read_only(true)` clears `row_caches` (-1L) and must never fire `on_changing_db_changed` or advance the cache.
+  omr_must(seen.length() == seen_ro && omr_changing_cache_gen(db_a) == -1L, "mid-write read-only suppressed changing_tx advance")
+  db_a.set_read_only(false)
+
+  // 5. Mid-write rollback_soon inside deferred batch suppresses changing_tx advance
+  let _ = omr_ok(store::changing_for_chat_row(db_a, OMR_ST), "re-seed rb changing st1")
+  let ca_mid_rb = omr_changing_cache_gen(db_a)
+  let seen_mid_rb = seen.length()
+  let rb_before_ch = db_a.soon_rollback_count()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO changing") {
+      armed_a[0] = false
+      db_a.rollback_soon()
+    }
+  })
+  let _ = db_a.in_soon_tx(
+    fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} },
+    fn(_tx : sql::Burst) -> sql::SqlResult[Unit] {
+      ob.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] { w.write(OMR_ST, 7, Some("{\"kind\":\"mid-rb\"}")) }, single=true)
+    },
+  )
+  hook_a[0] = None
+  omr_must(!armed_a[0], "changing_tx mid-write rollback hook fired")
+  omr_must(db_a.soon_rollback_count() == rb_before_ch + 1L, "mid-write changing rollback incremented soon_rollback_count")
+  omr_must(seen.length() == seen_mid_rb && omr_changing_cache_gen(db_a) == ca_mid_rb, "mid-write rollback suppressed changing_tx advance")
+
+  db_b.close()
+  ob.db = db_b
+  let seen_closed = seen.length()
+  let _ = ob.changing_tx(fn(w : ChangingWrites) -> sql::SqlResult[Unit] { w.write(OMR_ST, 6, Some("{\"kind\":\"closed\"}")) }, single=true)
+  omr_must(seen.length() == seen_closed, "closed handle suppressed changing_tx advance")
+  ob.db = db_a
+
+  hook_a[0] = None
+  hook_b[0] = None
+  ob.on_changing_db_changed = None
+  core.stop()
+  db_a.close()
+  sh_a.dispose()
+  sh_b.dispose()
+}
+
+test "keep_moved_event guard: normal move counts chat write; rollback, read-only, closed, and swap taint with 0L" {
+  let rt = effect::Runtime::new()
+  let hook_a : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let hook_b : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (sh_a, db_a) = omr_open_stood_in(rt, "omr-move-a", hook_a)
+  let (sh_b, db_b) = omr_open_stood_in(rt, "omr-move-b", hook_b)
+  omr_must(db_a.id == db_b.id && !physical_equal(db_a, db_b), "independent shells collide on db.id")
+
+  let core = omr_core(rt, db_a)
+  let ev = core.events
+  omr_seed_chat(db_a, OMR_ST, "mv-1", "sess-mv-1", 21, 0, None, 1)
+  omr_seed_chat(db_a, OMR_ST, "mv-2", "sess-mv-2", 22, 0, None, 1)
+  omr_seed_chat(db_a, OMR_ST, "mv-3", "sess-mv-3", 23, 0, None, 1)
+
+  // 1. Normal move deleting 1 chat row -> delta = 1L, untracked = 2
+  ev.rows_told_clear()
+  let p1 = omr_parse("{\"session\":\"sess-mv-1\",\"station\":\"st2\",\"thread\":21,\"there\":101}")
+  let r1 = omr_ok(sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p1) }), "move mv-1")
+  omr_must(r1.is_some(), "mv-1 committed")
+  omr_must(ev.rows_told_chat_writes == 1L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mv-1 counted 1 untracked chat write")
+
+  // 2. Normal move deleting 0 chat rows -> delta = 0L, untracked = 2
+  ev.rows_told_clear()
+  let p0 = omr_parse("{\"session\":\"sess-absent\",\"station\":\"st2\",\"thread\":29,\"there\":109}")
+  let r0 = omr_ok(sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p0) }), "move absent")
+  omr_must(r0.is_some(), "absent move committed")
+  omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "absent move tainted untracked with 0L")
+
+  // 3. Mid-write handle swap (db.id collision) -> taints untracked with 0L (no cross-DB write count)
+  //    (ROLLBACK observer window runs in isolated test below)
+  ev.rows_told_clear()
+  let armed_a = [true]
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("DELETE FROM chat WHERE station = ? AND session = ?") {
+      armed_a[0] = false
+      ev.db = db_b
+    }
+  })
+  let p2 = omr_parse("{\"session\":\"sess-mv-2\",\"station\":\"st2\",\"thread\":22,\"there\":102}")
+  let r2 = omr_ok(sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p2) }), "move swap")
+  hook_a[0] = None
+  omr_must(!armed_a[0], "move swap hook fired")
+  omr_must(r2.is_some(), "mv-2 returned payload")
+  omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "swap tainted untracked with 0L")
+  ev.db = db_a
+
+  // 5. Mid-write read-only toggle -> taints untracked with 0L
+  ev.rows_told_clear()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("DELETE FROM chat WHERE station = ? AND session = ?") {
+      armed_a[0] = false
+      db_a.set_read_only(true)
+    }
+  })
+  let p3 = omr_parse("{\"session\":\"sess-mv-3\",\"station\":\"st2\",\"thread\":23,\"there\":103}")
+  let r3 = omr_ok(sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p3) }), "move ro")
+  hook_a[0] = None
+  omr_must(!armed_a[0], "move mid-write ro hook fired")
+  omr_must(r3.is_some(), "mv-3 returned payload")
+  omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mid-write read-only tainted untracked with 0L")
+  db_a.set_read_only(false)
+
+  // 6. Mid-write rollback_soon inside deferred batch -> taints untracked with 0L
+  omr_seed_chat(db_a, OMR_ST, "mv-rb", "sess-mv-rb", 25, 0, None, 1)
+  ev.rows_told_clear()
+  let rb_before_mv = db_a.soon_rollback_count()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("DELETE FROM chat WHERE station = ? AND session = ?") {
+      armed_a[0] = false
+      db_a.rollback_soon()
+    }
+  })
+  let p_rb = omr_parse("{\"session\":\"sess-mv-rb\",\"station\":\"st2\",\"thread\":25,\"there\":105}")
+  let _ = db_a.in_soon_tx(
+    fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} },
+    fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p_rb) },
+  )
+  hook_a[0] = None
+  omr_must(!armed_a[0], "move mid-write rollback hook fired")
+  omr_must(db_a.soon_rollback_count() == rb_before_mv + 1L, "mid-write move rollback incremented soon_rollback_count")
+  omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mid-write rollback tainted untracked with 0L")
+
+  // 7. Mid-write close -> taints untracked with 0L
+  omr_seed_chat(db_b, OMR_ST, "mv-4", "sess-mv-4", 24, 0, None, 1)
+  ev.db = db_b
+  ev.rows_told_clear()
+  let armed_b = [true]
+  hook_b[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_b[0] && op == "sql.run" && omr_arg_sql(args).contains("DELETE FROM chat WHERE station = ? AND session = ?") {
+      armed_b[0] = false
+      db_b.close()
+    }
+  })
+  let p4 = omr_parse("{\"session\":\"sess-mv-4\",\"station\":\"st2\",\"thread\":24,\"there\":104}")
+  let _ = ev.keep_moved_event(sql::Burst::in_step(db_b), p4)
+  hook_b[0] = None
+  omr_must(!armed_b[0], "move mid-write close hook fired")
+  omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mid-write close tainted untracked with 0L")
+  ev.db = db_a
+
+  // 8. P1-5: same-burst write to station B's `chat` row makes `after - before != expected_chat_writes`,
+  //    so `take_rows_told` skips `on_written_alone` and station B's `hot_chats` does NOT serve stale `"Old Title"`.
+  //    Seed station A's move sources BEFORE warming station B's `hot_chats`.
+  omr_seed_chat(db_a, OMR_ST, "mv-pos", "sess-mv-pos", 25, 0, None, 1)
+  omr_seed_chat(db_a, OMR_ST, "mv-b", "sess-mv-b", 26, 0, None, 1)
+  guard core.station_events(OMR_ST2) is Some(ev2) else { panic("omr_guard_test: missing ev2") }
+  let make_sb1 = fn(title : String, sum : String) -> wire::Event {
+    let raw = "{\"id\":\"sb-1\",\"mineOf\":[],\"digest\":\"d-" + sum + "\",\"thread\":201,\"session\":\"sess-sb-1\",\"title\":\"" + title +
+    "\",\"lastActiveAt\":1797200001000,\"summary\":\"" + sum + "\",\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\",\"statusText\":\"t1\"}]}"
+    wire::Event::{ id: None, name: "chat-shared", data: raw }
+  }
+  let _ = omr_ok(ev2.apply_sse_batch([make_sb1("Old Title", "s1")]), "seed station B sb-1")
+  let _ = omr_ok(ev2.apply_sse_batch([make_sb1("Old Title", "s2")]), "warm station B hot_chats")
+  omr_must(ev2.rd.hot_chats.rows.contains(hot_key(0, "sb-1")) && ev2.rd.hot_chats.stands(db_a), "precondition: ev2 hot_chats holds standing sb-1")
+
+  let orig_written_alone = ev.rd.on_written_alone
+  let written_alone_calls = [0]
+  ev.rd.on_written_alone = fn(st : String, table : String, b0 : Int64, a0 : Int64) -> Unit {
+    written_alone_calls[0] = written_alone_calls[0] + 1
+    orig_written_alone(st, table, b0, a0)
+  }
+  // Positive control: clean move with no extra write carries station B's `hot_chats` forward.
+  let _ = omr_ok(
+    ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-moved", data: "{\"session\":\"sess-mv-pos\",\"station\":\"st2\",\"thread\":25,\"there\":105}" }]),
+    "positive control chat-moved without extra write",
+  )
+  omr_must(written_alone_calls[0] == 1, "positive control: clean move fired on_written_alone once")
+  omr_must(ev2.rd.hot_chats.stands(db_a), "positive control: ev2 hot_chats still stands after clean move")
+
+  written_alone_calls[0] = 0
+  let sb_new_json = "{\"id\":\"sb-1\",\"session\":\"sess-sb-1\",\"thread\":201,\"title\":\"New Title\"}"
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("DELETE FROM chat WHERE station = ? AND session = ?") {
+      armed_a[0] = false
+      let _ = omr_ok(
+        db_a.run(
+          "UPDATE chat SET json = ? WHERE station = ? AND id = 'sb-1'",
+          params=[base_codec::json_str(sb_new_json), base_codec::json_str(OMR_ST2)],
+        ),
+        "inject station B chat write",
+      )
+    }
+  })
+  let _ = omr_ok(
+    ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-moved", data: "{\"session\":\"sess-mv-b\",\"station\":\"st2\",\"thread\":26,\"there\":106}" }]),
+    "apply chat-moved with same-burst station B write",
+  )
+  hook_a[0] = None
+  ev.rd.on_written_alone = orig_written_alone
+  omr_must(!armed_a[0], "same-burst station B write hook fired")
+  omr_must(written_alone_calls[0] == 0, "unexpected chat write delta suppressed on_written_alone")
+  omr_must(!ev2.rd.hot_chats.stands(db_a), "station B hot_chats invalidated instead of serving stale Old Title")
+  match omr_ok(store::get_chat_by_key(db_a, OMR_ST2, 0, "sb-1"), "reread sb-1") {
+    Some(rec) => omr_must(rec.json.contains("New Title"), "rereading sb-1 returns New Title")
+    None => panic("omr_guard_test: sb-1 missing after move")
+  }
+
+  hook_a[0] = None
+  hook_b[0] = None
+  core.stop()
+  db_a.close()
+  sh_a.dispose()
+  sh_b.dispose()
+}
+
+test "read-asked guards: normal clear and undo advance caches; rollback, read-only, closed, and swap fail closed" {
+  let rt = effect::Runtime::new()
+  let hook_a : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let hook_b : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (sh_a, db_a) = omr_open_stood_in(rt, "omr-read-a", hook_a)
+  let (sh_b, db_b) = omr_open_stood_in(rt, "omr-read-b", hook_b)
+  omr_must(db_a.id == db_b.id && !physical_equal(db_a, db_b), "independent shells collide on db.id")
+
+  let core = omr_core(rt, db_a)
+  let _ = omr_opened_raw_seed(core, OMR_ST, "p1")
+
+  // 1. Normal show_read_asked_ids advances opened_kept.raw_chat_gen
+  let raw0 = core.opened_kept.raw_chat_gen
+  let (shown, ids) = omr_ok(core.show_read_asked_ids(OMR_ST, 7, 3), "show_read_asked_ids normal")
+  omr_must(shown && ids == ["p1"], "normal clear returned p1")
+  omr_must(omr_read_unread(db_a, OMR_ST, "p1") == 0, "p1 marked read")
+  omr_must(core.opened_kept.raw_chat_gen > raw0, "opened_over_unread advanced raw_chat_gen")
+
+  // 2. Normal undo_read_asked advances opened_kept.raw_chat_gen
+  let raw1 = core.opened_kept.raw_chat_gen
+  let undone = core.undo_read_asked()
+  omr_must(undone.length() == 1 && undone[0].1 == 7, "normal undo restored thread 7")
+  omr_must(omr_read_unread(db_a, OMR_ST, "p1") == 1, "p1 restored unread")
+  omr_must(core.opened_kept.raw_chat_gen > raw1, "opened_over_undo_unread advanced raw_chat_gen")
+
+  // 3. Mid-write swap (db.id collision) during show_read_asked_ids skips opened_over_unread, note_read_asked, and ThreadReadChanged
+  //    (ROLLBACK observer window runs in isolated test below so `ensure_search_chat_observer` is never cleared on `db_a`.)
+  let _ = omr_opened_raw_seed(core, OMR_ST, "p2")
+  let raw_sw = core.opened_kept.raw_chat_gen
+  core.events.woke.reads_asked.remove(7)
+  let _ = core.outbox.take()
+  let armed_a = [true]
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 0") {
+      armed_a[0] = false
+      core.db = db_b
+    }
+  })
+  let swap_show_res = core.show_read_asked_ids(OMR_ST, 7, 3)
+  hook_a[0] = None
+  omr_must(!armed_a[0], "show_read_asked_ids swap hook fired")
+  omr_must(swap_show_res is sql::SqlResult::Err(_), "swap invalidated and rolled back show_read_asked_ids")
+  omr_must(core.opened_kept.raw_chat_gen == raw_sw, "swap skipped opened_over_unread advance")
+  omr_must(core.events.woke.reads_asked.get(7).is_none(), "swap skipped note_read_asked")
+  omr_must(omr_count_thread_read(core) == 0, "swap skipped ThreadReadChanged")
+  core.db = db_a
+  omr_must(omr_read_unread(db_a, OMR_ST, "p2") == 1, "swap rolled back p2 unread=0")
+  // Seed a clean read-asked entry for thread 7 (`p2`) so 4b and step 5 start from a persisted entry.
+  let (shown_seed, ids_seed) = omr_ok(core.show_read_asked_ids(OMR_ST, 7, 3), "seed p2 read-asked for 4b")
+  omr_must(shown_seed && ids_seed.length() == 2 && ids_seed.contains("p1") && ids_seed.contains("p2"), "seeded p1+p2 read-asked cleanly")
+  let _ = omr_ok(db_a.flush_soon(), "flush after show_read_asked_ids seed")
+
+  // 4b. Existing read-asked entry with cleared.length() == 0: same handle still calls note_read_asked; swap skips it.
+  let (shown_same, ids_same) = omr_ok(core.show_read_asked_ids(OMR_ST, 7, 5), "show_read_asked_ids existing same handle")
+  omr_must(shown_same && ids_same.length() == 0, "existing read-asked returned found=true and empty ids")
+  omr_must(core.events.woke.reads_asked.get(7) == Some(5), "same-handle existing entry keeps note_read_asked")
+  let _ = core.outbox.take()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.all" && omr_arg_sql(args).contains("FROM meta WHERE key = ?") {
+      armed_a[0] = false
+      core.db = db_b
+    }
+  })
+  let _ = omr_ok(core.show_read_asked_ids(OMR_ST, 7, 9), "show_read_asked_ids existing swap")
+  hook_a[0] = None
+  omr_must(!armed_a[0], "existing read-asked swap hook fired")
+  omr_must(core.events.woke.reads_asked.get(7) == Some(5), "swap skipped note_read_asked on existing entry")
+  omr_must(omr_count_thread_read(core) == 0, "swap skipped ThreadReadChanged on existing entry")
+  core.db = db_a
+
+  // 5. Mid-write swap (db.id collision) during undo_read_asked_if skips ALL downstream side effects
+  let raw_u_sw = core.opened_kept.raw_chat_gen
+  core.read_recovery.asked.set(rr_thread_key(OMR_ST, 7), true)
+  core.events.woke.reads_asked.set(7, 5)
+  let _ = core.outbox.take()
+  omr_seed_marks_baseline(core, sh_a)
+  omr_seed_ws_stations(db_b)
+  // Align db_b's `soon_rollback_count` and `chat` generation with db_a's seeded marks baseline without changing rows.
+  let target_rb = db_a.soon_rollback_count()
+  let mut rb_align = 0
+  while db_b.soon_rollback_count() < target_rb && rb_align < 64 {
+    let _ = omr_ok(
+      db_b.in_soon_tx(
+        fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} },
+        fn(tx : sql::Burst) -> sql::SqlResult[Int] { tx.run("DELETE FROM workspace_pref WHERE 0", params=[]) },
+      ),
+      "align db_b rollback count open",
+    )
+    db_b.rollback_soon()
+    rb_align += 1
+  }
+  omr_must(db_b.soon_rollback_count() == target_rb, "db_b soon_rollback_count aligned with db_a")
+  let target_chat_gen = omr_gen(db_a, "chat")
+  let mut bump_guard = 0
+  while omr_gen(db_b, "chat") < target_chat_gen && bump_guard < 64 {
+    let _ = omr_ok(db_b.run("UPDATE chat SET unread = unread WHERE 0", params=[]), "align db_b chat gen")
+    bump_guard += 1
+  }
+  omr_must(omr_gen(db_b, "chat") == target_chat_gen, "db_b chat gen aligned with seeded marks baseline")
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 1") {
+      armed_a[0] = false
+      core.db = db_b
+    }
+  })
+  let undone_sw = core.undo_read_asked()
+  hook_a[0] = None
+  omr_must(!armed_a[0], "undo_read_asked swap hook fired")
+  omr_must(undone_sw.length() == 0, "swap returned empty undone list")
+  omr_must(core.opened_kept.raw_chat_gen == raw_u_sw, "swap skipped opened_over_undo_unread advance")
+  omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 7)).is_some(), "swap preserved read_recovery.asked")
+  omr_must(core.events.woke.reads_asked.get(7) == Some(5), "swap preserved woke.reads_asked")
+  omr_must(omr_count_thread_read(core) == 0, "swap emitted no ThreadReadChanged")
+  // Verify workspace_marks stayed clean against db_b (no cross-handle `workspace_marks.changed` call).
+  let r_marks0 = sh_b.ran.length()
+  let _ = omr_ok(
+    views::project_workspace_marks(
+      db_b,
+      "lin@example.com",
+      viewer_id="u-lin",
+      lang="zh",
+      memo=Some(core.workspace_marks),
+      summary=true,
+    ),
+    "check db_b marks not dirtied",
+  )
+  omr_must(omr_ran_count(sh_b, r_marks0, "FROM chat") + omr_ran_count(sh_b, r_marks0, "JOIN chat") == 0, "swap did not dirty workspace_marks on db_b")
+  // Sensitivity check: once we explicitly dirty `workspace_marks`, projecting on `db_b` DOES scan `chat`.
+  core.workspace_marks.changed(OMR_ST, ["p2"])
+  let r_marks1 = sh_b.ran.length()
+  let _ = omr_ok(
+    views::project_workspace_marks(
+      db_b,
+      "lin@example.com",
+      viewer_id="u-lin",
+      lang="zh",
+      memo=Some(core.workspace_marks),
+      summary=true,
+    ),
+    "check db_b marks scans once dirtied",
+  )
+  omr_must(omr_ran_count(sh_b, r_marks1, "FROM chat") + omr_ran_count(sh_b, r_marks1, "JOIN chat") >= 1, "sensitivity: explicit dirty triggers chat scan on db_b")
+  core.db = db_a
+
+  // 6. Mid-write read-only toggle during show_read_asked_ids skips opened_over_unread, note_read_asked, and ThreadReadChanged
+  omr_seed_chat(db_a, OMR_ST, "p3", "p3", 8, 1, Some("done"), 3)
+  let _ = omr_ok(
+    db_a.run(
+      "INSERT INTO chat_opened (station, id, archived, json) VALUES (?, 'p3', 0, ?)",
+      params=[base_codec::json_str(OMR_ST), base_codec::json_str("[{\"session\":\"child-3\"}]")],
+    ),
+    "seed chat_opened p3",
+  )
+  let _ = core.chat_opened_raw(OMR_ST, omr_parse("{\"id\":\"p3\",\"~opened\":[1,0,0]}"))
+  let raw_ro = core.opened_kept.raw_chat_gen
+  core.events.woke.reads_asked.remove(8)
+  let _ = core.outbox.take()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 0") {
+      armed_a[0] = false
+      db_a.set_read_only(true)
+    }
+  })
+  let _ = core.show_read_asked_ids(OMR_ST, 8, 3)
+  hook_a[0] = None
+  omr_must(!armed_a[0], "show_read_asked_ids mid-write ro hook fired")
+  omr_must(core.opened_kept.raw_chat_gen == raw_ro, "mid-write read-only skipped opened_over_unread")
+  omr_must(core.events.woke.reads_asked.get(8).is_none(), "mid-write read-only skipped note_read_asked")
+  omr_must(omr_count_thread_read(core) == 0, "mid-write read-only skipped ThreadReadChanged")
+  db_a.set_read_only(false)
+  omr_seed_chat(db_a, OMR_ST, "p4", "p4", 9, 1, Some("done"), 3)
+  let _ = omr_ok(
+    db_a.run(
+      "INSERT INTO chat_opened (station, id, archived, json) VALUES (?, 'p4', 0, ?)",
+      params=[base_codec::json_str(OMR_ST), base_codec::json_str("[{\"session\":\"child-4\"}]")],
+    ),
+    "seed chat_opened p4",
+  )
+  let _ = core.chat_opened_raw(OMR_ST, omr_parse("{\"id\":\"p4\",\"~opened\":[1,0,0]}"))
+  let raw_rb = core.opened_kept.raw_chat_gen
+  core.events.woke.reads_asked.remove(9)
+  let _ = core.outbox.take()
+  db_a.set_read_only(true)
+  // On a read-only handle `Sql::run` is a no-op `Ok(0)`; `DbGuard` must block all downstream side effects and leave `p4` unread.
+  let _ = core.show_read_asked_ids(OMR_ST, 9, 3)
+  omr_must(omr_read_unread(db_a, OMR_ST, "p4") == 1, "pre-existing read-only left p4 unread")
+  omr_must(core.opened_kept.raw_chat_gen == raw_rb, "pre-existing read-only show did not advance raw_chat_gen")
+  omr_must(core.events.woke.reads_asked.get(9).is_none(), "pre-existing read-only skipped note_read_asked")
+  omr_must(omr_count_thread_read(core) == 0, "pre-existing read-only skipped ThreadReadChanged")
+  db_a.set_read_only(false)
+  // Pre-existing read-only undo_read_asked() with a real persisted read-asked row (p6 on thread 11) must return [] and keep state.
+  omr_seed_chat(db_a, OMR_ST, "p6", "p6", 11, 1, Some("done"), 3)
+  let _ = omr_ok(core.show_read_asked_ids(OMR_ST, 11, 3), "clear p6 for pre-existing ro undo")
+  let _ = omr_ok(db_a.flush_soon(), "flush p6 read-asked")
+  core.read_recovery.asked.set(rr_thread_key(OMR_ST, 11), true)
+  core.events.woke.reads_asked.set(11, 3)
+  let _ = core.outbox.take()
+  let raw_uro_pre = core.opened_kept.raw_chat_gen
+  db_a.set_read_only(true)
+  omr_must(core.undo_read_asked().length() == 0, "pre-existing read-only leaves undo empty")
+  omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 11)).is_some(), "pre-existing read-only preserved read_recovery.asked")
+  omr_must(core.events.woke.reads_asked.get(11) == Some(3), "pre-existing read-only preserved woke.reads_asked")
+  omr_must(omr_count_thread_read(core) == 0, "pre-existing read-only undo emitted no ThreadReadChanged")
+  omr_must(core.opened_kept.raw_chat_gen == raw_uro_pre, "pre-existing read-only undo did not advance raw_chat_gen")
+  db_a.set_read_only(false)
+  // Clean up p6 read-asked before step 7 so later undo tests target p5 cleanly.
+  let _ = core.undo_read_asked()
+  omr_must(omr_read_unread(db_a, OMR_ST, "p6") == 1, "cleanup undo restored p6")
+
+  // 7. Mid-write rollback_soon during show_read_asked_ids skips opened_over_unread, note_read_asked, and ThreadReadChanged
+  let _ = core.chat_opened_raw(OMR_ST, omr_parse("{\"id\":\"p4\",\"~opened\":[1,0,0]}"))
+  let raw_rb2 = core.opened_kept.raw_chat_gen
+  let rb_before_rd = db_a.soon_rollback_count()
+  let _ = core.outbox.take()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 0") {
+      armed_a[0] = false
+      db_a.rollback_soon()
+    }
+  })
+  let _ = core.show_read_asked_ids(OMR_ST, 9, 3)
+  hook_a[0] = None
+  omr_must(!armed_a[0], "mid-write read-asked rollback hook fired")
+  omr_must(db_a.soon_rollback_count() == rb_before_rd + 1L, "mid-write read-asked rollback incremented soon_rollback_count")
+  omr_must(core.opened_kept.raw_chat_gen == raw_rb2, "mid-write rollback skipped opened_over_unread")
+  omr_must(core.events.woke.reads_asked.get(9).is_none(), "mid-write rollback skipped note_read_asked")
+  omr_must(omr_count_thread_read(core) == 0, "mid-write rollback skipped ThreadReadChanged")
+
+  // 8. Mid-write read-only toggle during undo_read_asked_if skips opened_over_undo_unread advance
+  omr_seed_chat(db_a, OMR_ST, "p5", "p5", 10, 1, Some("done"), 3)
+  let _ = omr_ok(
+    db_a.run(
+      "INSERT INTO chat_opened (station, id, archived, json) VALUES (?, 'p5', 0, ?)",
+      params=[base_codec::json_str(OMR_ST), base_codec::json_str("[{\"session\":\"child-5\"}]")],
+    ),
+    "seed chat_opened p5",
+  )
+  let _ = omr_ok(core.show_read_asked_ids(OMR_ST, 10, 3), "clear p5 for undo ro test")
+  let _ = omr_ok(db_a.flush_soon(), "flush before undo ro")
+  let _ = core.chat_opened_raw(OMR_ST, omr_parse("{\"id\":\"p5\",\"~opened\":[1,0,0]}"))
+  let raw_uro = core.opened_kept.raw_chat_gen
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 1") {
+      armed_a[0] = false
+      db_a.set_read_only(true)
+    }
+  })
+  let _ = core.undo_read_asked()
+  hook_a[0] = None
+  omr_must(!armed_a[0], "mid-write undo read-only hook fired")
+  omr_must(core.opened_kept.raw_chat_gen == raw_uro, "mid-write read-only skipped opened_over_undo_unread advance")
+  db_a.set_read_only(false)
+
+  // 9. Closed handle refuses clear and undo without advancing caches
+  // (`ensure_search_chat_observer` clears `opened_kept.raw_chat_gen` to `-1L` when switching to `db_b`.)
+  db_b.close()
+  core.db = db_b
+  omr_must(core.show_read_asked_ids(OMR_ST, 8, 3) is sql::SqlResult::Err(_), "closed handle fails show_read_asked_ids")
+  omr_must(core.undo_read_asked().length() == 0, "closed handle returns empty undo")
+  omr_must(core.opened_kept.raw_chat_gen == -1L, "closed handle did not advance raw_chat_gen")
+  core.db = db_a
+  core.ensure_search_chat_observer()
+
+  // 10. P1-2: unrelated `chat` write after `meta` write skips `opened_over_unread`
+  //     while STILL calling `note_read_asked` and emitting `ThreadReadChanged`.
+  omr_seed_chat(db_a, OMR_ST, "p-u", "p-u", 20, 1, Some("done"), 3)
+  let _ = omr_ok(
+    db_a.run(
+      "INSERT INTO chat_opened (station, id, archived, json) VALUES (?, 'p-u', 0, ?)",
+      params=[base_codec::json_str(OMR_ST), base_codec::json_str("[{\"session\":\"child-u\"}]")],
+    ),
+    "seed chat_opened p-u",
+  )
+  let _ = core.chat_opened_raw(OMR_ST, omr_parse("{\"id\":\"p-u\",\"~opened\":[1,0,0]}"))
+  let raw_u0 = core.opened_kept.raw_chat_gen
+  omr_must(raw_u0 >= 0L, "precondition: raw_u0 primed before unrelated chat bump")
+  core.events.woke.reads_asked.remove(20)
+  let _ = core.outbox.take()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("INTO meta") {
+      armed_a[0] = false
+      let _ = omr_ok(db_a.run("UPDATE chat SET unread = unread WHERE 0", params=[]), "unrelated chat bump after meta")
+    }
+  })
+  let (shown_u, ids_u) = omr_ok(core.show_read_asked_ids(OMR_ST, 20, 3), "show_read_asked_ids unrelated chat bump")
+  hook_a[0] = None
+  omr_must(!armed_a[0], "unrelated chat bump hook fired")
+  omr_must(shown_u && ids_u == ["p-u"], "unrelated chat bump still reports Ok((true, [p-u]))")
+  omr_must(core.opened_kept.raw_chat_gen == raw_u0, "unrelated chat bump skipped opened_over_unread advance: got " + core.opened_kept.raw_chat_gen.to_string() + " want " + raw_u0.to_string())
+  omr_must(core.events.woke.reads_asked.get(20) == Some(3), "unrelated chat bump still updated woke.reads_asked")
+  omr_must(omr_count_thread_read(core) == 1, "unrelated chat bump still emitted ThreadReadChanged")
+  let _ = omr_ok(db_a.flush_soon(), "flush p-u")
+  let _ = core.undo_read_asked()
+
+  // 11. P1-2: pre-existing read-only returns `Ok((false, []))` and `park_read` skips `read_recovery.asked`.
+  omr_seed_chat(db_a, OMR_ST, "p-ro2", "p-ro2", 21, 1, Some("done"), 3)
+  let _ = core.outbox.take()
+  db_a.set_read_only(true)
+  let (shown_ro2, ids_ro2) = omr_ok(core.show_read_asked_ids(OMR_ST, 21, 3), "pre-existing ro returns false")
+  omr_must(!shown_ro2 && ids_ro2.length() == 0, "pre-existing ro returned Ok((false, []))")
+  core.park_read(OMR_ST, OMR_WS, 21, 3)
+  omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 21)).is_none(), "park_read pre-existing ro did not register read_recovery.asked")
+  db_a.set_read_only(false)
+
+  // 12. P1-2 + R4: handle swap during `park_read`'s `show_read_asked_ids` leaves 0 residue in
+  //     `queued_target`, `parked`, `viewer_marks`, and `read_recovery.asked` and emits no `ThreadReadChanged`.
+  let hook_c : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let hook_d : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (sh_c, db_c) = omr_open_stood_in(rt, "omr-read-c", hook_c)
+  let (sh_d, db_d) = omr_open_stood_in(rt, "omr-read-d", hook_d)
+  let posts_r : Array[String] = []
+  let puts_r : Array[String] = []
+  let core_c = omr_core_with_transport(rt, db_c, omr_pausing_transport(posts_r, puts_r))
+  omr_seed_chat(db_c, OMR_ST, "p-pk", "p-pk", 22, 1, Some("done"), 3)
+  let _ = core_c.outbox.take()
+  let armed_c = [true]
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 0") {
+      armed_c[0] = false
+      core_c.db = db_d
+    }
+  })
+  core_c.park_read(OMR_ST, OMR_WS, 22, 3)
+  hook_c[0] = None
+  let rk22 = rr_thread_key(OMR_ST, 22)
+  let mk22 = rr_mark_key(OMR_ST, 22)
+  omr_must(!armed_c[0], "park_read swap hook fired")
+  omr_must(core_c.read_recovery.queued_target.get(rk22).is_none(), "park_read swap left no queued_target")
+  omr_must(core_c.read_recovery.parked.get(rk22).is_none(), "park_read swap left no parked entry")
+  omr_must(core_c.viewer_marks.reads.get(mk22).is_none(), "park_read swap left no viewer_marks read")
+  omr_must(core_c.read_recovery.asked.get(rk22).is_none(), "park_read swap did not register read_recovery.asked")
+  omr_must(omr_count_thread_read(core_c) == 0, "park_read swap emitted no ThreadReadChanged")
+  core_c.db = db_c
+  let _ = omr_ok(db_c.flush_soon(), "flush after park_read swap")
+
+  // 12b. R4: online `call_chat_read` swapping handle during `show_read_asked_ids` returns `CoreEvent::Err`,
+  //      sends 0 PUTs, and never hangs.
+  omr_seed_chat(db_c, OMR_ST, "p-onl", "p-onl", 25, 1, Some("done"), 3)
+  core_c.live = true
+  core_c.local_outbox.online = true
+  puts_r.clear()
+  let read_params = base_codec::json_obj([
+    ("station", base_codec::json_str(OMR_ST)),
+    ("thread", base_codec::json_int(25)),
+    ("seq", base_codec::json_int(3)),
+    ("keep", base_codec::json_bool(false)),
+  ])
+  let read_req = protocol::CoreRequest::Call(99L, "chat.read", read_params, None)
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 0") {
+      armed_c[0] = false
+      core_c.db = db_d
+    }
+  })
+  let read_reply = core_c.call_chat_read(read_req, 99L, "chat.read", read_params, None)
+  hook_c[0] = None
+  omr_must(!armed_c[0], "online call_chat_read swap hook fired")
+  omr_must(read_reply is Some(protocol::CoreEvent::Err(99L, _)), "online call_chat_read swap returned immediate CoreEvent::Err")
+  omr_must(puts_r.length() == 0, "online call_chat_read swap sent 0 PUTs")
+  core_c.db = db_c
+  core_c.live = false
+  core_c.local_outbox.online = false
+  let _ = omr_ok(db_c.flush_soon(), "flush after online call_chat_read swap")
+
+  // 13. P1-2: existing read-asked entry closed after reading `meta` returns `Ok((false, []))` and skips `note_read_asked`.
+  omr_seed_chat(db_c, OMR_ST, "p-ex", "p-ex", 23, 1, Some("done"), 3)
+  let _ = omr_ok(core_c.show_read_asked_ids(OMR_ST, 23, 3), "seed existing read-asked p-ex")
+  let _ = omr_ok(db_c.flush_soon(), "flush p-ex")
+  core_c.events.woke.reads_asked.remove(23)
+  let _ = core_c.outbox.take()
+  armed_c[0] = true
+  hook_c[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_c[0] && op == "sql.all" && omr_arg_sql(args).contains("FROM meta WHERE key = ?") {
+      armed_c[0] = false
+      db_c.close()
+    }
+  })
+  let (shown_ex, ids_ex) = omr_ok(core_c.show_read_asked_ids(OMR_ST, 23, 9), "existing entry close after meta read")
+  hook_c[0] = None
+  omr_must(!armed_c[0], "existing entry close hook fired")
+  omr_must(!shown_ex && ids_ex.length() == 0, "existing entry close returned Ok((false, []))")
+  omr_must(core_c.events.woke.reads_asked.get(23).is_none(), "existing entry close skipped note_read_asked")
+  omr_must(omr_count_thread_read(core_c) == 0, "existing entry close emitted no ThreadReadChanged")
+
+  // 14. P1-3: 2-row `undo_read_asked_if` turning read-only after row 1 rolls back BOTH rows, keeps meta & recovery,
+  //     and retries cleanly once writable again.
+  omr_seed_chat(db_a, OMR_ST, "u1", "u1", 16, 1, Some("done"), 3)
+  omr_seed_chat(db_a, OMR_ST, "u2", "u2", 16, 1, Some("done"), 3)
+  let (sh_16, ids_16) = omr_ok(core.show_read_asked_ids(OMR_ST, 16, 3), "clear u1+u2")
+  omr_must(sh_16 && ids_16.length() == 2, "cleared both u1 and u2")
+  let _ = omr_ok(db_a.flush_soon(), "flush u1+u2 read-asked")
+  omr_must(omr_read_unread(db_a, OMR_ST, "u1") == 0 && omr_read_unread(db_a, OMR_ST, "u2") == 0, "u1 and u2 initially read")
+  core.read_recovery.asked.set(rr_thread_key(OMR_ST, 16), true)
+  core.events.woke.reads_asked.set(16, 3)
+  let _ = core.outbox.take()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 1") {
+      armed_a[0] = false
+      db_a.set_read_only(true)
+    }
+  })
+  let u_partial = core.undo_read_asked()
+  hook_a[0] = None
+  omr_must(!armed_a[0], "2-row undo mid-write ro hook fired")
+  omr_must(u_partial.length() == 0, "2-row undo mid-write ro returned []")
+  db_a.set_read_only(false)
+  omr_must(omr_read_unread(db_a, OMR_ST, "u1") == 0 && omr_read_unread(db_a, OMR_ST, "u2") == 0, "2-row undo rolled back BOTH rows")
+  let meta_after_rb = omr_read_meta(db_a, "read-asked").unwrap_or("")
+  omr_must(meta_after_rb.contains("u1") && meta_after_rb.contains("u2"), "2-row undo rollback kept read-asked meta")
+  omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 16)).is_some(), "2-row undo rollback kept read_recovery.asked")
+  omr_must(core.events.woke.reads_asked.get(16) == Some(3), "2-row undo rollback kept woke.reads_asked")
+  omr_must(omr_count_thread_read(core) == 0, "2-row undo rollback emitted no ThreadReadChanged")
+
+  let u_retry = core.undo_read_asked()
+  omr_must(u_retry.length() == 1 && u_retry[0].1 == 16, "2-row undo retry succeeded")
+  omr_must(omr_read_unread(db_a, OMR_ST, "u1") == 1 && omr_read_unread(db_a, OMR_ST, "u2") == 1, "2-row undo retry restored both rows")
+  let meta_after_ok = omr_read_meta(db_a, "read-asked").unwrap_or("")
+  omr_must(!meta_after_ok.contains("u1") && !meta_after_ok.contains("u2"), "2-row undo retry cleared read-asked meta")
+  omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 16)).is_none(), "2-row undo retry cleared read_recovery.asked")
+  omr_must(core.events.woke.reads_asked.get(16).is_none(), "2-row undo retry cleared woke.reads_asked")
+  omr_must(omr_count_thread_read(core) == 1, "2-row undo retry emitted ThreadReadChanged")
+
+  // 15. Positive control after all negative cases: normal clear + undo still advance `raw_chat_gen`.
+  omr_seed_chat(db_a, OMR_ST, "p7", "p7", 24, 1, Some("done"), 3)
+  let _ = omr_ok(
+    db_a.run(
+      "INSERT INTO chat_opened (station, id, archived, json) VALUES (?, 'p7', 0, ?)",
+      params=[base_codec::json_str(OMR_ST), base_codec::json_str("[{\"session\":\"child-7\"}]")],
+    ),
+    "seed chat_opened p7",
+  )
+  let _ = core.chat_opened_raw(OMR_ST, omr_parse("{\"id\":\"p7\",\"~opened\":[1,0,0]}"))
+  let raw_pos0 = core.opened_kept.raw_chat_gen
+  let (sh_pos, ids_pos) = omr_ok(core.show_read_asked_ids(OMR_ST, 24, 3), "positive control clear p7")
+  omr_must(sh_pos && ids_pos == ["p7"], "positive control cleared p7")
+  omr_must(core.opened_kept.raw_chat_gen > raw_pos0, "positive control: clear still advances raw_chat_gen")
+  let raw_pos1 = core.opened_kept.raw_chat_gen
+  let u_pos = core.undo_read_asked()
+  omr_must(u_pos.length() == 1 && u_pos[0].1 == 24, "positive control undid p7")
+  omr_must(core.opened_kept.raw_chat_gen > raw_pos1, "positive control: undo still advances raw_chat_gen")
+
+  // 16. R4+R5: `show_read_asked_ids` rejects concurrent `chat` write between SELECT and UPDATE,
+  //     rolls back `chat` + `meta` on mid-write `rollback_soon` after `flush_soon()`, rejects nested call inside an
+  //     outer plain transaction without mutating `chat` or `meta`, and returns `Err` on mid-write `set_read_only(true)`
+  //     (note: `sql.pion`'s `set_read_only(true)` commits an open `in_soon_tx` batch via `flush_soon()` — non-target).
+  omr_seed_chat(db_a, OMR_ST, "p-race", "p-race", 26, 1, Some("done"), 3)
+  let _ = omr_ok(db_a.flush_soon(), "flush before select-update race")
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.all" && omr_arg_sql(args).contains("FROM chat") && omr_arg_sql(args).contains("unread") {
+      armed_a[0] = false
+      let _ = omr_ok(db_a.run("UPDATE chat SET unread = unread WHERE 0", params=[]), "concurrent chat write between SELECT and UPDATE")
+    }
+  })
+  let race_res = core.show_read_asked_ids(OMR_ST, 26, 3)
+  hook_a[0] = None
+  omr_must(!armed_a[0], "show_read_asked_ids SELECT-to-UPDATE race hook fired")
+  omr_must(race_res is sql::SqlResult::Err(_), "show_read_asked_ids SELECT-to-UPDATE race returns Err")
+  omr_must(omr_read_unread(db_a, OMR_ST, "p-race") == 1, "SELECT-to-UPDATE race left p-race unread")
+  omr_must(!omr_read_meta(db_a, "read-asked").unwrap_or("").contains("p-race"), "SELECT-to-UPDATE race left meta unchanged")
+
+  let _ = omr_ok(db_a.flush_soon(), "flush before mid-write rollback_soon")
+  core.events.woke.reads_asked.remove(26)
+  let _ = core.outbox.take()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 0") {
+      armed_a[0] = false
+      db_a.rollback_soon()
+    }
+  })
+  let rb_race_res = core.show_read_asked_ids(OMR_ST, 26, 3)
+  hook_a[0] = None
+  omr_must(!armed_a[0], "show_read_asked_ids mid-write rollback_soon hook fired")
+  omr_must(rb_race_res is sql::SqlResult::Err(_), "show_read_asked_ids mid-write rollback_soon returns Err")
+  omr_must(omr_read_unread(db_a, OMR_ST, "p-race") == 1, "mid-write rollback_soon rolled back chat")
+  omr_must(!omr_read_meta(db_a, "read-asked").unwrap_or("").contains("p-race"), "mid-write rollback_soon rolled back meta")
+  omr_must(core.events.woke.reads_asked.get(26).is_none(), "mid-write rollback_soon skipped note_read_asked")
+  omr_must(omr_count_thread_read(core) == 0, "mid-write rollback_soon skipped ThreadReadChanged")
+
+  // Nested `show_read_asked_ids` inside an open outer plain transaction returns `Err` (cannot start nested BEGIN)
+  // and leaves `p-race` unread and `meta` untouched.
+  let _ = omr_ok(db_a.flush_soon(), "flush before outer plain-tx")
+  let plain_nested_res = sql::Burst::new(db_a).in_tx(fn(b_outer : sql::Burst) -> sql::SqlResult[(Bool, Array[String])] {
+    match b_outer.run("DELETE FROM workspace_pref WHERE 0", params=[]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => core.show_read_asked_ids(OMR_ST, 26, 3)
+    }
+  })
+  omr_must(plain_nested_res is sql::SqlResult::Err(_), "nested show_read_asked_ids inside plain tx returns Err")
+  omr_must(omr_read_unread(db_a, OMR_ST, "p-race") == 1, "nested plain tx left p-race unread")
+  omr_must(!omr_read_meta(db_a, "read-asked").unwrap_or("").contains("p-race"), "nested plain tx left meta unchanged")
+
+  // Mid-write `set_read_only(true)` inside `show_read_asked_ids` returns `Err` and skips `note_read_asked`/`ThreadReadChanged`.
+  omr_seed_chat(db_a, OMR_ST, "p-mid-ro", "p-mid-ro", 28, 1, Some("done"), 3)
+  let _ = omr_ok(db_a.flush_soon(), "flush before mid-write read-only")
+  core.events.woke.reads_asked.remove(28)
+  let _ = core.outbox.take()
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("UPDATE chat SET unread = 0") {
+      armed_a[0] = false
+      db_a.set_read_only(true)
+    }
+  })
+  let mid_ro_res = core.show_read_asked_ids(OMR_ST, 28, 3)
+  hook_a[0] = None
+  omr_must(!armed_a[0], "show_read_asked_ids mid-write read-only hook fired")
+  omr_must(mid_ro_res is sql::SqlResult::Err(_), "show_read_asked_ids mid-write read-only returns Err")
+  omr_must(core.events.woke.reads_asked.get(28).is_none(), "mid-write read-only skipped note_read_asked")
+  omr_must(omr_count_thread_read(core) == 0, "mid-write read-only skipped ThreadReadChanged")
+  db_a.set_read_only(false)
+
+  // 17. R4: `undo_read_asked_if` turning read-only (and swapping) right after `read_asked_write` (`INTO meta`)
+  //     returns Err, rolls back `meta` + `chat`, and retries cleanly once writable.
+  omr_seed_chat(db_a, OMR_ST, "u3", "u3", 27, 1, Some("done"), 3)
+  let (sh_27, ids_27) = omr_ok(core.show_read_asked_ids(OMR_ST, 27, 3), "clear u3")
+  omr_must(sh_27 && ids_27 == ["u3"], "cleared u3")
+  let _ = omr_ok(db_a.flush_soon(), "flush u3")
+  core.read_recovery.asked.set(rr_thread_key(OMR_ST, 27), true)
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("meta") {
+      armed_a[0] = false
+      db_a.set_read_only(true)
+    }
+  })
+  let u3_ro = core.undo_read_asked()
+  hook_a[0] = None
+  omr_must(!armed_a[0], "undo post-meta-write ro hook fired")
+  omr_must(u3_ro.length() == 0, "undo post-meta-write ro returned []")
+  db_a.set_read_only(false)
+  omr_must(omr_read_unread(db_a, OMR_ST, "u3") == 0, "undo post-meta-write ro rolled back chat")
+  omr_must(omr_read_meta(db_a, "read-asked").unwrap_or("").contains("u3"), "undo post-meta-write ro rolled back meta")
+  omr_must(core.read_recovery.asked.get(rr_thread_key(OMR_ST, 27)).is_some(), "undo post-meta-write ro kept read_recovery.asked")
+
+  let (sh_e2, db_e2) = omr_open_stood_in(rt, "omr-read-e2", hook_d)
+  armed_a[0] = true
+  hook_a[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed_a[0] && op == "sql.run" && omr_arg_sql(args).contains("meta") {
+      armed_a[0] = false
+      core.db = db_e2
+    }
+  })
+  let u3_sw = core.undo_read_asked()
+  hook_a[0] = None
+  omr_must(!armed_a[0], "undo post-meta-write swap hook fired")
+  omr_must(u3_sw.length() == 0, "undo post-meta-write swap returned []")
+  core.db = db_a
+  core.ensure_search_chat_observer()
+  omr_must(omr_read_unread(db_a, OMR_ST, "u3") == 0, "undo post-meta-write swap rolled back chat")
+  omr_must(omr_read_meta(db_a, "read-asked").unwrap_or("").contains("u3"), "undo post-meta-write swap rolled back meta")
+  let u3_retry = core.undo_read_asked()
+  omr_must(u3_retry.length() == 1 && u3_retry[0].1 == 27, "undo post-meta-write retry restored u3")
+  omr_must(omr_read_unread(db_a, OMR_ST, "u3") == 1, "undo post-meta-write retry set u3 unread=1")
+  omr_must(!omr_read_meta(db_a, "read-asked").unwrap_or("").contains("u3"), "undo post-meta-write retry cleared meta")
+  db_e2.close()
+  sh_e2.dispose()
+
+  hook_a[0] = None
+  hook_b[0] = None
+  hook_c[0] = None
+  hook_d[0] = None
+  core_c.stop()
+  core.stop()
+  db_a.close()
+  db_c.close()
+  db_d.close()
+  sh_a.dispose()
+  sh_b.dispose()
+  sh_c.dispose()
+  sh_d.dispose()
+}
+
+test "rollback observer windows: isolated unrelated-table rollbacks invalidate pre-settled guards" {
+  let rt = effect::Runtime::new()
+  let hook : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (sh, db) = omr_open_stood_in(rt, "omr-rb-iso", hook)
+  let core = omr_core(rt, db)
+  let ob = core.local_outbox
+
+  // 1. Outbox write guard + notify_outbox_write
+  let ob_events : Array[(String, Int, Int64, Int64)] = []
+  ob.on_outbox_db_changed = Some(fn(st : String, th : Int, b : Int64, a : Int64) -> Unit { ob_events.push((st, th, b, a)) })
+  let (pre_rb, pre_rb_ok) = outbox_write_guard(db)
+  omr_must(pre_rb_ok, "isolated outbox pre_rb_ok")
+  omr_rollback_window_check(db, "outbox", "outbox rollback", fn() -> Unit {
+    omr_must(outbox_write_gen_pair(db, db, pre_rb, pre_rb_ok).is_none(), "pair rejected during ROLLBACK observer")
+    ob.notify_outbox_write(db, db, pre_rb, pre_rb_ok, OMR_ST, 11)
+  })
+  omr_must(ob_events.length() == 0, "no outbox notification emitted during ROLLBACK observer")
+
+  // 2. changing_tx guard
+  let ch_seen : Array[(Int, Int, Int64, Int64)] = []
+  ob.on_changing_db_changed = Some(fn(db_id : Int, rows : Array[(String, Int, Option[store::ChangingRow])], b : Int64, a : Int64) -> Unit {
+    ch_seen.push((db_id, rows.length(), b, a))
+  })
+  let _ = omr_ok(store::changing_for_chat_row(db, OMR_ST), "seed changing iso")
+  let c_rb = omr_changing_cache_gen(db)
+  let pre_ch_rb = store::DbGuard::new(["changing"], require_trusted=false)
+  omr_must(pre_ch_rb.settle(db) != store::DbSettle::Unusable && pre_ch_rb.is_valid(), "pre_ch_rb valid")
+  omr_rollback_window_check(db, "changing", "changing rollback", fn() -> Unit {
+    omr_must(!pre_ch_rb.same_epoch(db), "changing guard invalid during ROLLBACK observer")
+    let ch_before = pre_ch_rb.gen_at(0)
+    store::changing_cache_advance(db, [OMR_ST], ch_before, ch_before + 1L)
+  })
+  omr_must(ch_seen.length() == 0, "changing_tx callback untouched across ROLLBACK observer")
+  omr_must(omr_changing_cache_gen(db) == c_rb, "changing cache unchanged across ROLLBACK observer")
+
+  // 3. keep_moved_event guard
+  let pre_mv_rb = store::DbGuard::new(["chat"], require_trusted=false)
+  omr_must(pre_mv_rb.settle(db) != store::DbSettle::Unusable && pre_mv_rb.is_valid(), "pre_mv_rb valid")
+  core.events.rows_told_clear()
+  omr_rollback_window_check(db, "chat", "move rollback window", fn() -> Unit {
+    omr_must(!pre_mv_rb.same_epoch(db), "move chat guard invalid during ROLLBACK observer")
+    if pre_mv_rb.same_epoch(db) {
+      core.events.note_untracked_chat_write(1L)
+    } else {
+      core.events.note_untracked_chat_write(0L)
+    }
+  })
+  omr_must(core.events.rows_told_chat_writes == 0L && core.events.rows_told_untracked == 2 && core.events.untracked_archived, "move rollback observer tainted with 0L")
+
+  // 4. read-asked guard
+  let _ = omr_opened_raw_seed(core, OMR_ST, "rb-p1")
+  let pre_rd_rb = store::DbGuard::new(["chat"], require_trusted=false)
+  omr_must(pre_rd_rb.settle(db) != store::DbSettle::Unusable && pre_rd_rb.is_valid(), "pre_rd_rb valid")
+  let raw_rd_rb = core.opened_kept.raw_chat_gen
+  omr_rollback_window_check(db, "chat", "read-asked rollback window", fn() -> Unit {
+    omr_must(!pre_rd_rb.same_epoch(db), "read-asked chat guard invalid during ROLLBACK observer")
+    omr_must(core.opened_kept.raw_chat_gen == raw_rd_rb, "opened_kept raw_chat_gen unchanged during ROLLBACK observer")
+  })
+
+  hook[0] = None
+  ob.on_outbox_db_changed = None
+  ob.on_changing_db_changed = None
+  core.stop()
+  db.close()
+  sh.dispose()
+}
+
+test "read-only open handle SSE replay: reconciles persisted outbox and empty-queue pending without sql_failed loop" {
+  let rt = effect::Runtime::new()
+  let hook : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (sh, db) = omr_open_stood_in(rt, "omr-ro-sse", hook)
+  let core_w = omr_core(rt, db)
+  let ob_w = core_w.local_outbox
+
+  // Seed persisted outbox message, empty-queue pending chat, and corrupt pending row while writable.
+  let _ = ob_w.queue_message(omr_msg(OMR_ST, 50, "ro-sse-msg", "hi"))
+  let _ = omr_ok(
+    sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob_w.write_thread_outbox_in_burst(b, OMR_ST, 50) }),
+    "seed persisted outbox row",
+  )
+  let op_ro_sse = PendingChatOp::{
+    station: OMR_ST,
+    client_key: "new:ro-sse-chat",
+    title: "RO SSE Chat",
+    created_at: 5000L,
+    ask: None,
+    place_ask: None,
+    from_station: None,
+    made: Some(("c-ro-51", 51)),
+    failed: None,
+    failed_code: None,
+    listed: false,
+    making: false,
+    unsent: false,
+    queue: [],
+    inbox_done: false,
+  }
+  omr_seed_pending_row(db, op_ro_sse)
+  let op_ro_lf = PendingChatOp::{ ..op_ro_sse, client_key: "new:ro-sse-lf", made: Some(("c-ro-52", 52)) }
+  omr_seed_pending_row(db, op_ro_lf)
+  let _ = omr_ok(
+    db.run(sql_pending_put(), params=[base_codec::json_str("new:ro-corrupt"), base_codec::json_str(OMR_ST), base_codec::json_str("not-json")]),
+    "seed corrupt pending row",
+  )
+  let outbox_orig = omr_read_outbox_raw(db, OMR_ST, 50)
+  let pending_orig = omr_read_pending_raw(db, "new:ro-sse-chat", OMR_ST)
+  let corrupt_orig = omr_read_pending_raw(db, "new:ro-corrupt", OMR_ST)
+  let _ = omr_ok(db.flush_soon(), "flush before switching read-only")
+  core_w.stop()
+
+  // Switch the same open handle to read-only and load into a fresh core (simulating an older app opening a newer DB).
+  db.set_read_only(true)
+  let core_ro = omr_core(rt, db)
+  let ob_ro = core_ro.local_outbox
+  let _ = omr_ok(ob_ro.load_from_db(), "load_from_db on read-only")
+  omr_must(ob_ro.outbox_entry(OMR_ST, 50, "ro-sse-msg").is_some(), "loaded persisted outbox message")
+  omr_must(ob_ro.pending_of("new:ro-sse-chat").is_some(), "loaded persisted empty-queue pending chat")
+  let _ = core_ro.outbox.take()
+
+  let _ = omr_ok(
+    core_ro.events.apply_sse_batch([
+      wire::Event::{
+        id: Some("sse-ro-1"),
+        name: "chat-shared",
+        data: "{\"id\":\"c-ro-51\",\"session\":\"c-ro-51\",\"thread\":51,\"title\":\"RO Echo\",\"clientKey\":\"new:ro-sse-chat\",\"said\":{}}",
+      },
+      wire::Event::{
+        id: Some("sse-ro-2"),
+        name: "thread",
+        data: "{\"id\":50,\"entries\":[{\"thread\":50,\"n\":1,\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"hi\",\"clientKey\":\"ro-sse-msg\",\"at\":4}]}",
+      },
+    ]),
+    "apply SSE echoes on read-only handle",
+  )
+  omr_must(!core_ro.events.woke.sql_failed_in_stream, "read-only SSE replay did not set sql_failed_in_stream")
+  omr_must(ob_ro.outbox_entry(OMR_ST, 50, "ro-sse-msg").is_none(), "read-only SSE replay retired outbox message in memory")
+  omr_must(omr_count_outbox_resolved(core_ro) == 1, "read-only SSE replay emitted OutboxResolved")
+  omr_must(omr_read_outbox_raw(db, OMR_ST, 50) == outbox_orig, "read-only SSE replay left SQLite outbox intact")
+  // `apply_shared_row` skips `on_chat_client_key` when read-only `INSERT` reports `put.changed == false`;
+  // verify `stage_pending_reconcile_in_burst` directly on the same read-only handle (as `pending_answered` calls it).
+  let ro_pend_res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_ro.reconcile_pending_chat_in_burst(b, "c-ro-51", "new:ro-sse-chat", station=Some(OMR_ST))
+  })
+  omr_must(ro_pend_res is sql::SqlResult::Ok(_), "read-only empty-queue pending reconcile returns Ok")
+  ob_ro.commit_staged_pending()
+  omr_must(ob_ro.pending_of("new:ro-sse-chat").is_none(), "read-only empty-queue pending op resolved in memory")
+  omr_must(omr_read_pending_raw(db, "new:ro-sse-chat", OMR_ST) == pending_orig, "read-only empty-queue pending reconcile left SQLite pending intact")
+
+  // `pending_load_failed` read-only lookup handles valid pending rows and skips deleting corrupt rows without failing.
+  ob_ro.pending_load_failed = true
+  let ro_lf_res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_ro.reconcile_pending_chat_in_burst(b, "c-ro-52", "new:ro-sse-lf", station=Some(OMR_ST))
+  })
+  omr_must(ro_lf_res is sql::SqlResult::Ok(_), "pending_load_failed read-only valid row returns Ok")
+  ob_ro.commit_staged_pending()
+  let ro_corrupt_res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_ro.reconcile_pending_chat_in_burst(b, "c-ro-53", "new:ro-corrupt", station=Some(OMR_ST))
+  })
+  omr_must(ro_corrupt_res is sql::SqlResult::Ok(_), "pending_load_failed read-only corrupt row returns Ok")
+  omr_must(omr_read_pending_raw(db, "new:ro-corrupt", OMR_ST) == corrupt_orig, "pending_load_failed read-only left corrupt pending row intact")
+
+  db.set_read_only(false)
+  hook[0] = None
+  core_ro.stop()
+  db.close()
+  sh.dispose()
+}
