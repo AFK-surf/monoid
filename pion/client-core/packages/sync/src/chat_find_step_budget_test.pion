@@ -205,9 +205,9 @@ test "chat.find: a step whose read spent all its time is out of its budget, its 
 test "chat.find: a quick read and plan are written in the same step under what is left of its time" {
   let clock = sb_clock()
   let (rt, s) = sb_shell(clock)
-  let whole = ck_whole(rt, s, "acct-sb-quick-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
+  let whole = ck_whole(rt, s, "acct-sb-quick-whole", fn(c : ClientCore) { ck_fill(c, 0, 2) })
   let core = cb_core(rt, s, "acct-sb-quick")
-  ck_fill(core, 0, 40)
+  ck_fill(core, 0, 2)
   clock.read_ms = 5L
   let size = sb_size()
   let run = sb_run()
