@@ -325,7 +325,7 @@ fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, h
         side_tab_open(src, r, "things")
       })
     }, loc="src/sfdesk/chat_info_node.pion@stillfail")
-    t.show(fn() { said().files }, fn(row) {
+    t.show(fn() { said().files && !sfbase::view_only_at(r.station) }, fn(row) {
       info_row_node(row, "folder", fn() { sf::t("web-pages.chat.files") }, fn() { "" }, fn() {
         done()
         side_toggle(src, r, "files")

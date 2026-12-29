@@ -233,10 +233,6 @@ fn resolve_api_connect(
   }
   let wanted = if named_id != "" { named_id } else if own != "chat" { own } else { "" }
   if own_feishu && wanted == "" {
-    let owned = starter_owned_feishu_connects(db, data, session, want_ws, home_ws)
-    if owned.length() > 0 {
-      return Ok(ApiConnect::{id:owned[0].id,station:"",plane:None})
-    }
     let shared = shared_feishu_connects(data, want_ws, home_ws)
     if shared.length() == 1 {
       let s = shared[0]

@@ -76,6 +76,7 @@ fn wire_live_cloud_sync(
   cs.set_has_pending_auth_confirm_getter(fn(ws : String) -> Bool {
     sess.core.workspace_cloud_confirm_pending(ws)
   })
+  cs.set_on_device_access(Some(fn(ws : String, said : sync::DeviceAccessSaid) -> Unit { runtime_device_access(sess, cs, ws, said) }))
   cs.set_on_socket_down(
     Some(fn(msg : String, retry_at : Int64) -> Unit {
       if sess.stopped || sess.core.membership.is_session_invalidated() {

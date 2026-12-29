@@ -1,0 +1,59 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfbase"
+import "ui"
+
+// 通用助手 on a Feishu connect's page: a workspace's owners and admins turn it, everyone else is told only while it is
+// on, and nobody sees it where the station says none of it (no organization that keeps conversations to their own, or a
+// station from before).
+
+///|
+/// The Feishu connect's page as its station says `shared` of it, for `role` in its workspace, its calls in `calls`.
+fn shared_page(role : String, shared : Option[Bool], calls : Array[(String, codec::Json)]) -> ui::Tester {
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 390.0, platform=2, mode="settings-connect-feishu", h=2600.0, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    }, topic_read: fn(name, params) {
+      let topic = base.topic(name, params).get().snapshot()
+      guard name == "workspace" && topic.value is Some(codec::Json::Object(o)) else { return topic }
+      let next = o.copy()
+      next.set("role", codec::Json::String(role))
+      sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(next)) }
+    } }
+  }, ready=fn() { settings::fixture_feishu_shared.v = shared })
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "a Feishu connect's 通用助手: its workspace's owners and admins turn it, on and off again" {
+  let label = "通用助手"
+  for role in ["owner", "admin"] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = shared_page(role, Some(false), calls)
+    if !(t.find("开启后，本工作区受隔离限制的会话可共享此飞书助手") is Some(_)) { panic("\{role}: what it does is not said") }
+    for on in [true, false] {
+      t.click(.Switch, label=label)
+      t.run_for(ui::move_most_ms)
+      let puts = collections::arr_filter(calls, fn(c) { c.0 == "connect.put" })
+      let last = Some(puts[puts.length() - 1].1)
+      if settings::flag(settings::field(settings::field(last, "input"), "feishu"), "shared") != on { panic("\{role}: " + puts[puts.length() - 1].1.stringify()) }
+      if !(settings::fixture_feishu_shared.v == Some(on) && aw_stands(t, label) == (on, false, false)) { panic("\{role}: not \{on} once answered") }
+    }
+  }
+}
+
+///|
+test "a Feishu connect's 通用助手: a member is told only while it is on, and nobody where the station says none of it" {
+  let label = "通用助手"
+  let on = shared_page("member", Some(true), [])
+  if !(on.find(label) is Some(_) && on.query(.Switch, label=label) is Option::None) { panic("a member is told, with nothing to turn:\n" + on.semantics_dump()) }
+  for c in [("member", Some(false)), ("member", Option::None), ("owner", Option::None)] {
+    let (role, shared) = c
+    let t = shared_page(role, shared, [])
+    if !(t.find("在话题内回复私聊消息") is Some(_)) { panic("\{role}: the page is not there") }
+    if !(t.find(label) is Option::None && t.query(.Switch, label=label) is Option::None) { panic("\{role}: offered where it stands for nothing") }
+  }
+}

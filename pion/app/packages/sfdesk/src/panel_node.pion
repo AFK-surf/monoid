@@ -898,10 +898,14 @@ fn side_files_tab(front : String) -> Option[String] {
 fn side_files_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, station : String, foot : () -> ui::Style, tips : sf::TipLayer, action_src? : sfbase::Source) -> Unit {
   q.box(fn(s) {
     s.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail").clips(.Is(true), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
-    s.pick(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { w.id }) }, fn(p, id) {
-      guard id is Some(ws) else { return }
+    s.pick(fn() { collections::opt_map(sfbase::workspace_in_view(src).0, fn(w) { (w.id, sfbase::view_only_at(r.station)) }) }, fn(p, id) {
+      guard id is Some((ws, view_only)) else { return }
       p.grow(.Is(1.0), loc="src/sfdesk/panel_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
-      if station == "" {
+      if view_only {
+        // (a tab kept from before the org let this device read alone, or one a link opens: said why, never empty)
+        p.lies_along(.Is(.Middle), loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
+        sf::empty_state_node(p, "folder", fn() { sf::t("web-pages.deviceAccess.filesTitle") }, note=fn() { sf::t("web-pages.deviceAccess.filesLead") }, loc="src/sfdesk/panel_node.pion@stillfail") |> ignore
+      } else if station == "" {
         files_tab_node(p, src, ws, tabs_key(r), sfbase::chat_live_station(src, r), foot, tips, action_src?=action_src)
       } else {
         files_tab_node(p, src, ws, tabs_key(r), station, foot, tips, only_station=true, scope_=station_files_scope(r, station), action_src?=action_src)

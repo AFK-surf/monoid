@@ -322,6 +322,7 @@ _HOST_PR_DIRECT_EXACT = frozenset({
     "pion/app/scripts/check-terminal.sh",
     "pion/app/scripts/check-zero-hermes.sh",
     "pion/app/scripts/linux.sh",
+    "pion/station/scripts/ensure-pionc.sh",
     "pion/app/scripts/env.sh",
     "pion/app/scripts/link-stillfail.sh",
     "pion/app/scripts/build-stillfail.sh",
@@ -484,9 +485,10 @@ _APP_LEAF_PACKAGE_GROUPS: dict[str, tuple[str, ...]] = {
     "stillfail_host": ("ui_check", "host", "host_win"),
 }
 
-# Explicit consumer groups for existing `pion/app/scripts/*` files (excluding `ALL_TRIGGER_EXACT`; unknown new files under
+# Explicit consumer groups for the app build scripts (excluding `ALL_TRIGGER_EXACT`; unknown new files under
 # `pion/app/scripts/` continue to fail open).
 _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
+    "pion/station/scripts/ensure-pionc.sh": ("host",),  # Linux host runtime
     "pion/app/scripts/android-pion.sh": ("ui_check", "host"),
     "pion/app/scripts/android.sh": ("ui_check",),
     "pion/app/scripts/bench-android.sh": ("ui_check",),

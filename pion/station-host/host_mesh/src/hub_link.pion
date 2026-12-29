@@ -740,7 +740,7 @@ fn hub_refusal_words(error : String, token : String) -> String {
 fn Plane::hub_input(self : Plane, input : station_mesh::HubInput, now : Int64, secs : Int64) -> Unit {
   match input {
     Challenge(nonce) => self.hub_challenge(nonce, now, secs)
-    Welcome => { self.inbox.set_hub_connectors(self.hub.machine.connectors); self.hub.welcomed_at = now; let _ = self.hub_sync_carried(secs); self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.reset_records_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
+    Welcome => { self.inbox.set_hub_connectors(self.hub.machine.connectors); self.inbox.hub_welcomed(); self.hub.welcomed_at = now; let _ = self.hub_sync_carried(secs); self.rosters_changed(); self.reset_marks_sync_on_hub_change(); self.reset_records_on_hub_change(); self.hub_answers_welcome(now); self.hub_peer_welcome(secs) }
     Send(json) => self.hub_send_text(json)
     Control(json) => self.hub_peer_frame(json, now, secs)
     Stream(frame) if frame.id >= station_mesh::HUB_CONNECTOR_STREAM_START => self.hub_connector_frame(frame, now, secs)

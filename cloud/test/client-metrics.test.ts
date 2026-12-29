@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test from "node:test";
 import { ERRORS, extractClientMetrics, mergeMetrics, emptyMetrics, type ClientMetricsDelta } from "../src/client-metrics.ts";
-import { CLIENT_KEEP, CLIENT_SLOT, clientMetricsView, slotOf, type ClientMetricsView } from "../src/client-metrics-view.ts";
+import { initClientMetrics, putClientMetrics } from "../src/client-metrics-store.ts";
+import { CLIENT_KEEP, CLIENT_SLOT, DIM_SLOT, clientMetricsView, slotOf, type ClientMetricsView } from "../src/client-metrics-view.ts";
 import { HUB_METRICS, type HubLoad } from "../src/hub-load.ts";
 import { hubSlot } from "../src/hub-load-view.ts";
 import { harness } from "./harness.ts";
@@ -436,4 +438,174 @@ test("push.received and push.bring aggregate delivery and prefetch metrics witho
   assert.equal(delta.metrics.histograms.push_delivery?.reduce((a, b) => a + b, 0), 2);
   // One successful push_bring sample (420 ms).
   assert.equal(delta.metrics.histograms.push_bring?.reduce((a, b) => a + b, 0), 1);
+});
+
+function metricsDb() {
+  const db = new DatabaseSync(":memory:");
+  let dimSelects = 0;
+  let dimCounts = 0;
+  let dimWrites = 0;
+  const sql = {
+    exec(query: string, ...args: SQLInputValue[]) {
+      if (query.includes("client_metrics_dims")) {
+        if (/COUNT\(\*\)/i.test(query)) dimCounts++;
+        else if (/^\s*SELECT\b/i.test(query)) dimSelects++;
+        else if (/^\s*INSERT\b/i.test(query)) dimWrites++;
+      }
+      if (/^\s*SELECT\b/i.test(query)) {
+        const rows = db.prepare(query).all(...args);
+        return { toArray: () => rows, one: () => rows[0] };
+      }
+      if (args.length === 0) db.exec(query);
+      else db.prepare(query).run(...args);
+      return { toArray: () => [], one: () => undefined };
+    },
+  } as unknown as SqlStorage;
+  initClientMetrics(sql);
+  const reset = () => { dimSelects = 0; dimCounts = 0; dimWrites = 0; };
+  const stats = () => ({ dimSelects, dimCounts, dimWrites });
+  const readDims = (bucket: number, kind: string) => new Map(
+    (db.prepare("SELECT dim, data FROM client_metrics_dims WHERE bucket = ? AND kind = ?").all(bucket, kind) as { dim: string; data: string }[])
+      .map((r) => [r.dim, JSON.parse(r.data)]),
+  );
+  const seed = (bucket: number, kind: string, count: number, prefix = "seed-") => {
+    const insert = db.prepare("INSERT INTO client_metrics_dims (bucket, kind, dim, data) VALUES (?, ?, ?, ?)");
+    for (let i = 0; i < count; i++) insert.run(bucket, kind, `${prefix}${i}`, JSON.stringify({ samples: 1, bytes: 10, ms: 2 }));
+  };
+  return { db, sql, reset, stats, readDims, seed };
+}
+
+test("putClientMetrics coalesces custom relay hostnames into custom or other at every DIM_CAP boundary", () => {
+  const now = 1_796_000_000;
+  const bucket = slotOf(now, DIM_SLOT);
+  const official = new Set(["relay-official.still.fail"]);
+  const customBatch = (n: number): ClientMetricsDelta => ({
+    metrics: emptyMetrics(),
+    dims: Array.from({ length: n }, (_, i) => ({
+      kind: "via" as const, dim: `priv-${i}.internal.example`, samples: 1, bytes: 100, ms: 5, speed: [i % 2, 1 - (i % 2)],
+    })),
+  });
+
+  // 1) size < DIM_CAP: all 12 custom hostnames coalesce into one "custom" row.
+  const under = metricsDb();
+  under.reset();
+  putClientMetrics(under.sql, customBatch(12), now, official);
+  assert.deepEqual(under.stats(), { dimSelects: 1, dimCounts: 1, dimWrites: 1 });
+  assert.deepEqual(under.readDims(bucket, "via").get("custom"), { samples: 12, bytes: 1200, ms: 60, speed: [6, 6] });
+  under.db.close();
+
+  // 2) size === DIM_CAP - 1: "custom" takes slot 128 without creating "other".
+  const edge = metricsDb();
+  edge.seed(bucket, "via", 127);
+  edge.reset();
+  putClientMetrics(edge.sql, customBatch(12), now, official);
+  assert.deepEqual(edge.stats(), { dimSelects: 1, dimCounts: 1, dimWrites: 1 });
+  const edgeRows = edge.readDims(bucket, "via");
+  assert.equal(edgeRows.size, 128);
+  assert.equal(edgeRows.has("other"), false);
+  assert.deepEqual(edgeRows.get("custom"), { samples: 12, bytes: 1200, ms: 60, speed: [6, 6] });
+  edge.db.close();
+
+  // 3) size === DIM_CAP without existing "custom": all 12 fold into one "other" write.
+  const full = metricsDb();
+  full.seed(bucket, "via", 128);
+  full.reset();
+  putClientMetrics(full.sql, customBatch(12), now, official);
+  assert.deepEqual(full.stats(), { dimSelects: 2, dimCounts: 1, dimWrites: 1 });
+  const fullRows = full.readDims(bucket, "via");
+  assert.equal(fullRows.has("custom"), false);
+  assert.deepEqual(fullRows.get("other"), { samples: 12, bytes: 1200, ms: 60, speed: [6, 6] });
+  full.db.close();
+
+  // 4) size === DIM_CAP with existing "custom": updates "custom" in place with zero COUNT(*) and no "other".
+  const existingCustom = metricsDb();
+  existingCustom.seed(bucket, "via", 127);
+  existingCustom.db.prepare("INSERT INTO client_metrics_dims (bucket, kind, dim, data) VALUES (?, 'via', 'custom', ?)").run(
+    bucket, JSON.stringify({ samples: 3, bytes: 30, ms: 6, speed: [2, 1] }),
+  );
+  existingCustom.reset();
+  putClientMetrics(existingCustom.sql, customBatch(12), now, official);
+  assert.deepEqual(existingCustom.stats(), { dimSelects: 1, dimCounts: 0, dimWrites: 1 });
+  const customRows = existingCustom.readDims(bucket, "via");
+  assert.equal(customRows.has("other"), false);
+  assert.deepEqual(customRows.get("custom"), { samples: 15, bytes: 1230, ms: 66, speed: [8, 7] });
+  existingCustom.db.close();
+});
+
+test("putClientMetrics batches preloads across IN_BATCH, caches DIM_CAP count, and merges overflow with explicit other", () => {
+  const now = 1_796_000_000;
+  const bucket = slotOf(now, DIM_SLOT);
+  const store = metricsDb();
+  store.seed(bucket, "version", 127);
+  store.db.prepare("INSERT INTO client_metrics_dims (bucket, kind, dim, data) VALUES (?, 'version', 'other', ?)").run(
+    bucket, JSON.stringify({ samples: 5, bytes: 50, ms: 10, sync_n: 2, sync_fail: 1, sync: [1, 1] }),
+  );
+
+  // 150 unseen dims + 2 existing dims + 1 explicit "other" -> 152 non-"other" dims => ceil(152 / 96) = 2 preload queries.
+  const delta: ClientMetricsDelta = {
+    metrics: emptyMetrics(),
+    dims: [
+      { kind: "version", dim: "seed-0", samples: 2, bytes: 20, ms: 4, sync_n: 1, sync_fail: 0, sync: [0, 1] },
+      { kind: "version", dim: "seed-126", samples: 3, bytes: 30, ms: 6, sync_n: 1, sync_fail: 1, sync: [1] },
+      { kind: "version", dim: "other", samples: 4, bytes: 40, ms: 8, sync_n: 3, sync_fail: 1, sync: [2, 1] },
+      ...Array.from({ length: 150 }, (_, i) => ({
+        kind: "version" as const, dim: `new-${i}`, samples: 1, bytes: 10, ms: 2,
+        speed: [i % 2, 1 - (i % 2)], sync_n: 1, sync_fail: i % 3 === 0 ? 1 : 0, sync: [1],
+      })),
+    ],
+  };
+
+  store.reset();
+  putClientMetrics(store.sql, delta, now);
+  // 2 batched preloads + 1 "other" SELECT; 1 COUNT(*); 2 existing + 1 slot-128 + 1 "other" writes.
+  assert.deepEqual(store.stats(), { dimSelects: 3, dimCounts: 1, dimWrites: 4 });
+
+  const rows = store.readDims(bucket, "version");
+  assert.equal(rows.size, 129); // 128 non-"other" + "other"
+  assert.deepEqual(rows.get("seed-0"), { samples: 3, bytes: 30, ms: 6, sync_n: 1, sync_fail: 0, sync: [0, 1] });
+  assert.deepEqual(rows.get("seed-126"), { samples: 4, bytes: 40, ms: 8, sync_n: 1, sync_fail: 1, sync: [1] });
+  assert.deepEqual(rows.get("new-0"), { samples: 1, bytes: 10, ms: 2, speed: [0, 1], sync_n: 1, sync_fail: 1, sync: [1] });
+  assert.equal(rows.has("new-1"), false);
+  assert.deepEqual(rows.get("other"), {
+    samples: 5 + 4 + 149,
+    bytes: 50 + 40 + 1490,
+    ms: 10 + 8 + 298,
+    speed: [75, 74],
+    sync_n: 2 + 3 + 149,
+    sync_fail: 1 + 1 + 49,
+    sync: [1 + 2 + 149, 1 + 1],
+  });
+
+  // Empty delta.dims touches zero client_metrics_dims statements.
+  store.reset();
+  putClientMetrics(store.sql, { metrics: emptyMetrics(), dims: [] }, now);
+  assert.deepEqual(store.stats(), { dimSelects: 0, dimCounts: 0, dimWrites: 0 });
+
+  // "other"-only batch skips preload and COUNT(*).
+  store.reset();
+  putClientMetrics(store.sql, { metrics: emptyMetrics(), dims: [{ kind: "version", dim: "other", samples: 1, bytes: 1, ms: 1 }] }, now);
+  assert.deepEqual(store.stats(), { dimSelects: 1, dimCounts: 0, dimWrites: 1 });
+  assert.equal(store.readDims(bucket, "version").get("other").samples, 159);
+  store.db.close();
+});
+
+test("RelayLoad DO caps and merges overflow dimensions with explicit other", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const db = await object(h);
+  const delta: ClientMetricsDelta = {
+    metrics: emptyMetrics(),
+    dims: [
+      ...Array.from({ length: 130 }, (_, i) => ({ kind: "version" as const, dim: `v-${i}`, samples: 1, bytes: 0, ms: 0 })),
+      { kind: "version", dim: "other", samples: 2, bytes: 0, ms: 0 },
+    ],
+  };
+  await db.recordClientMetrics(delta);
+  const rows = (await db.clientMetricsRows()).dims as { bucket: number; kind: string; dim: string; data: string }[];
+  assert.equal(rows.filter((r) => r.kind === "version" && r.dim !== "other").length, 128);
+  const other = rows.find((r) => r.kind === "version" && r.dim === "other")!;
+  assert.equal((JSON.parse(other.data) as { samples: number }).samples, 4);
+  const shown = (await db.clientMetricsView()).day.dims.version!;
+  assert.equal(shown.at(-1)?.name, "other");
+  assert.equal(shown.reduce((sum, row) => sum + row.samples, 0), 132);
 });

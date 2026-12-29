@@ -237,7 +237,7 @@ fn ChatExistingRow::creator_and_time_unchanged(self : ChatExistingRow, merged : 
   if arc_pin_folder(Some(prev)) != arc_pin_folder(Some(merged)) { return false }
   match (base_codec::json_get(prev, "creator"), base_codec::json_get(merged, "creator")) {
     (None, None) => true
-    (Some(a), Some(b)) => physical_equal(a, b) || base_codec::json_stringify(a) == base_codec::json_stringify(b)
+    (Some(a), Some(b)) => base_codec::json_stringify_equal(a, b)
     _ => false
   }
 }

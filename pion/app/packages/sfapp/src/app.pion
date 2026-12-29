@@ -1220,6 +1220,15 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       Option::None => ()
     }
   })
+  // (the org of the workspace in view keeps this device out: what is open over its pages, a picture, a sheet, a menu, put
+  // down at once, what says so in their place: PaneGate's Device)
+  // (and a notice's chat in the drawer over them, of whichever workspace)
+  root.reacts(fn() {
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) if sfbase::workspace_device_out(w.id) => true
+      _ => match notice_drawer_chat.get() { Some(r) => sfbase::workspace_device_out(settings::workspace_of(r.station)), None => false }
+    }
+  }, fn(out) { if out { close_overlays() } })
   // Keep the prefs reader with the tree from its first read, including before the first frame is built.
   host_reacts(root, wid, fn() {
     let p = src.topic("prefs", collections::ordered_map_new()).get().value
@@ -1847,6 +1856,29 @@ fn lone_tree(v : view::View, src : sfbase::Source) -> Unit {
   })
   // (the notification center's: its end over its chat, sfdesk's window_center.pion; else its page's alone)
   sfdesk::window_center_frame(v, src, wid, fn(at) { lone_pages(at, src, wid, shown) })
+  lone_device_node(v, src, shown)
+}
+
+///|
+/// Over all of a window of its own whose page's workspace keeps this device out (sfbase's device_out_of): what says so and
+/// what to do, the window's own buttons and the band that drags it as they were.
+fn lone_device_node(v : view::View, src : sfbase::Source, shown : signals::Signal[Option[sfbase::Page]]) -> Unit {
+  v.pick(at_once=true, fn() {
+    match shown.get() {
+      Some(p) => match sfbase::device_out_of(p, "") { Some(ws) => sfbase::workspace_among(src, ws), None => None }
+      None => None
+    }
+  }, fn(q, of) {
+    guard of is Some(w) else { return }
+    q.over(.Is(true), loc="src/sfapp/app.pion@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfapp/app.pion@stillfail").presses(.Is(true)) |> ignore
+    let core = signals::untracked(fn() { sfbase::settings_core(src, w) })
+    signals::untracked(close_overlays)
+    sfpages::device_access_node(q, core, signals::untracked(fn() { settings::here_of(core, w.id, w.name) }), clear=window_band_now, foot=nav_foot) |> ignore
+    q.box(fn(b) {
+      b.over(.Is(true), loc="src/sfapp/app.pion@stillfail").height(.By(fn() { Some(window_band_now()) }), loc="src/sfapp/app.pion@stillfail").presses(.Is(true)).moves_window(.Is(true)) |> ignore
+    }, loc="src/sfapp/app.pion@stillfail")
+    |> ignore
+  }, loc="src/sfapp/app.pion@stillfail")
 }
 
 ///|
@@ -1857,6 +1889,8 @@ fn lone_pages(v : view::View, src : sfbase::Source, wid : Int, shown : signals::
     sfpages::screen_revokes_now() |> ignore
     sfbase::workspace_owners_version.get() |> ignore
     match shown.get() {
+      // (its workspace's org keeps this device out: none of it, what says so over all of the window: lone_device_node)
+      Some(p) if sfbase::device_out_of(p, "") is Some(_) => None
       Some(sfbase::Page::Screen(at)) =>
       match sfbase::window_here_owner_state(wid, at.station, screen=at.screen) {
         .Matched => Some((sfbase::Page::Screen(at), 0))
@@ -2261,7 +2295,7 @@ pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur
 }
 
 ///|
-/// Show the safe-mode confirmation wait or first-station setup in place of the workspace page.
+/// Show what keeps this device out, the safe-mode confirmation wait or first-station setup in place of the workspace page.
 /// Keep Home's top bar so settings and the workspace switcher stay available without the bottom bar.
 fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Core, gate : sfbase::PaneGate) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
@@ -2275,7 +2309,9 @@ fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Co
         // (the top bar lies over the page's top: its column stays out from under it, home_top_bar_node's height)
         let clear = fn() { status_top_now(p.window_w()) + bar_h_now() }
         let here = fn() { settings::here_of(core, w.id, w.name) }
-        if gate == .NoStation {
+        if gate == .Device {
+          sfpages::device_access_node(p, core, here(), clear=clear, foot=nav_foot) |> ignore
+        } else if gate == .NoStation {
           sfpages::first_station_gate_node(p, core, here, clear=clear, foot=nav_foot) |> ignore
         } else {
           sfpages::lock_wait_node(p, core, here(), clear=clear) |> ignore

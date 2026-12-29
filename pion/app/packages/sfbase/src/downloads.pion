@@ -233,6 +233,7 @@ pub fn downloads_reset() -> Unit {
 /// downloaded by the core: one under way or ready is that one, a failed one starts again. `from`: where it was opened
 /// (Viewer::opened_from), listed with it.
 pub fn download_start(src : Source, station : String, key : String, name : String, size : Double, from? : codec::Json, answer? : (Result[codec::Json, codec::Json]) -> Unit, purpose? : String, mime? : String) -> Unit {
+  if view_only_refuses(station) { return }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key)), ("name", codec::Json::String(name)), ("size", codec::Json::Number(size, Option::None))])
   match from {
     Some(f) => p.set("from", f)
@@ -245,6 +246,7 @@ pub fn download_start(src : Source, station : String, key : String, name : Strin
 /// A file of a station's drive (`root`, `path`; its `name`, its `size` and `mtime` as its folder lists it, 0 where not
 /// known) downloaded by the core: one under way or ready is that one, a failed one starts again.
 pub fn download_start_drive(src : Source, station : String, root : String, path : String, name : String, size : Double, mtime : Double, purpose? : String, mime? : String) -> Unit {
+  if view_only_refuses(station) { return }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path)), ("name", codec::Json::String(name)), ("size", codec::Json::Number(size, Option::None)), ("mtime", codec::Json::Number(mtime, Option::None))])
   dl_start(src, p, dl_intent_drive(station, root, path, false), purpose.unwrap_or(""), mime.unwrap_or(""), answer_unread)
 }
@@ -253,6 +255,7 @@ pub fn download_start_drive(src : Source, station : String, root : String, path 
 /// A folder of a station's drive downloaded by the core, zipped on the station first (`name`: what the zip is called
 /// until the station says).
 pub fn download_start_zip(src : Source, station : String, root : String, path : String, name : String, purpose? : String, mime? : String) -> Unit {
+  if view_only_refuses(station) { return }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path)), ("name", codec::Json::String(name)), ("zip", codec::Json::True)])
   dl_start(src, p, dl_intent_drive(station, root, path, true), purpose.unwrap_or(""), mime.unwrap_or(""), answer_unread)
 }
@@ -333,6 +336,9 @@ pub fn download_of_drive(src : Source, station : String, root : String, path : S
 ///|
 /// The core's download `id`, failed (or waiting for its station), tried again now.
 pub fn download_retry(src : Source, id : String) -> Unit {
+  for row in signals::untracked(fn() { downloads_listed(src) }) {
+    if row.id == id && view_only_refuses(row.station) { return }
+  }
   (src.call)("download.retry", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id))])), answer_unread)
 }
 
@@ -673,6 +679,7 @@ fn open_file_here(at : String, name : String) -> Unit {
 /// the system's default browser: the file itself where it is on this device, else downloaded here first (`from`:
 /// download_start's) and opened once saved. Made in a press's handler.
 pub fn open_in_browser(src : Source, station : String, key : String, name : String, size : Double, path : String, title : String, from? : codec::Json) -> Unit {
+  if view_only_refuses(station) { return }
   file_here(src, station, key, name, size, path, fn(at) {
     if at != "" {
       open_file_here(at, title)

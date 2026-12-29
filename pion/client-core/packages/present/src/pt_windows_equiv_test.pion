@@ -1,0 +1,266 @@
+// Equivalence tests for single-pass `pt_windows` and preallocated `cj_with*`/`cj_without`.
+// Compares byte-for-byte serialized JSON against the original 7x `cj_with` reference implementation.
+// Uses `panic` so assertions run under `--release` builds.
+
+import "base_codec"
+import "views"
+
+fn ref_pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_codec::Json] {
+  let marks = views::window_marks_for(list, c.lang)
+  let made : Array[(Int, base_codec::Json)] = []
+  for i in 0..<list.length() {
+    let w = list[i]
+    let used = match cj_num(w, "usedPercent") {
+      Some(u) => u
+      None => 0.0
+    }
+    let (mark, order) = marks[i]
+    let (left, level) = pt_left_level(used)
+    let mut out = w
+    out = cj_with(out, "label", base_codec::json_str(views::window_name_for(w, c.lang)))
+    out = cj_with(out, "mark", base_codec::json_str(mark))
+    out = cj_with(out, "order", base_codec::json_int(order))
+    out = cj_with(out, "left", base_codec::json_int64(left))
+    out = cj_with(out, "level", base_codec::json_str(level))
+    out = kept_window_refills(out, c)
+    made.push((order, out))
+  }
+  let out : Array[base_codec::Json] = []
+  let taken : Array[Bool] = []
+  for _ in 0..<made.length() {
+    taken.push(false)
+  }
+  for _ in 0..<made.length() {
+    let mut best = -1
+    for i in 0..<made.length() {
+      if !taken[i] && (best < 0 || made[i].0 < made[best].0) {
+        best = i
+      }
+    }
+    taken[best] = true
+    out.push(made[best].1)
+  }
+  out
+}
+
+fn pwe_check(list : Array[base_codec::Json], c : PresentClock, label : String) -> Unit {
+  let got = base_codec::json_stringify(base_codec::json_arr(pt_windows(list, c)))
+  let want = base_codec::json_stringify(base_codec::json_arr(ref_pt_windows(list, c)))
+  if got != want {
+    panic(label + ": got " + got + ", want " + want)
+  }
+}
+
+fn pwe_eq(got : base_codec::Json, want : String, label : String) -> Unit {
+  let s = base_codec::json_stringify(got)
+  if s != want {
+    panic(label + ": got " + s + ", want " + want)
+  }
+}
+
+test "pt_windows matches 7x cj_with key order, duplicate keys, resetShort, and non-Obj inputs" {
+  let c = PresentClock::{ now: 1790000000000L, offset_min: 480, lang: "zh", origin: "https://example.invalid" }
+  // Existing managed keys at head/middle must stay in place rather than moving to tail
+  let w_head_mid = base_codec::json_obj([
+    ("label", base_codec::json_str("5h")),
+    ("extraA", base_codec::json_int(1)),
+    ("refillShort", base_codec::json_str("old-short")),
+    ("usedPercent", base_codec::json_num(100.0)),
+    ("refills", base_codec::json_str("old-refills")),
+    ("resetsAt", base_codec::json_int64(1790003600000L)),
+    ("extraB", base_codec::json_bool(true)),
+  ])
+  pwe_check([w_head_mid], c, "head/mid keys with left==0 and resetsAt")
+
+  // Verify exact key order explicitly (not just against ref)
+  let got_single = pt_windows([w_head_mid], c)[0]
+  let want_keys = ["label", "extraA", "refillShort", "usedPercent", "refills", "resetsAt", "extraB", "mark", "order", "left", "level"]
+  match got_single {
+    base_codec::Json::Obj(fs) => {
+      if fs.length() != want_keys.length() {
+        panic("head/mid key count: got " + fs.length().to_string())
+      }
+      for i in 0..<want_keys.length() {
+        if fs[i].0 != want_keys[i] {
+          panic("head/mid key[" + i.to_string() + "]: got " + fs[i].0 + ", want " + want_keys[i])
+        }
+      }
+    }
+    _ => panic("expected Json::Obj")
+  }
+
+  // Duplicate keys: every duplicate occurrence must be replaced in place
+  let w_dups = base_codec::json_obj([
+    ("label", base_codec::json_str("5h")),
+    ("left", base_codec::json_int(9)),
+    ("mid", base_codec::json_str("x")),
+    ("label", base_codec::json_str("5h-dup")),
+    ("refillShort", base_codec::json_str("s1")),
+    ("left", base_codec::json_int(8)),
+    ("refillShort", base_codec::json_str("s2")),
+    ("usedPercent", base_codec::json_num(100.0)),
+    ("resetsAt", base_codec::json_int64(1790007200000L)),
+    ("order", base_codec::json_int(99)),
+    ("order", base_codec::json_int(100)),
+  ])
+  pwe_check([w_dups], c, "duplicate managed keys with left==0 and resetsAt")
+
+  // left == 0 without resetsAt: refills=null and refillShort is NOT added (existing kept)
+  let w_zero_no_reset = base_codec::json_obj([
+    ("kind", base_codec::json_str("5h")),
+    ("usedPercent", base_codec::json_num(100.0)),
+  ])
+  let w_zero_no_reset_existing_short = base_codec::json_obj([
+    ("kind", base_codec::json_str("5h")),
+    ("refillShort", base_codec::json_str("keep-me")),
+    ("usedPercent", base_codec::json_num(100.0)),
+  ])
+  pwe_check([w_zero_no_reset, w_zero_no_reset_existing_short], c, "left==0 without resetsAt")
+  let kept_short = pt_windows([w_zero_no_reset_existing_short], c)[0]
+  match base_codec::json_get(kept_short, "refillShort") {
+    Some(base_codec::Json::Str(s)) if s == "keep-me" => ()
+    other => panic("refillShort without resetsAt must stay unchanged, got " + (match other { Some(v) => base_codec::json_stringify(v); None => "<none>" }))
+  }
+
+  // left > 0 with resetsAt: refillShort is NOT set (existing kept)
+  let w_nonzero_reset = base_codec::json_obj([
+    ("kind", base_codec::json_str("week")),
+    ("refillShort", base_codec::json_str("keep-nonzero")),
+    ("usedPercent", base_codec::json_num(40.0)),
+    ("resetsAt", base_codec::json_int64(1790086400000L)),
+  ])
+  pwe_check([w_nonzero_reset], c, "left>0 with resetsAt")
+
+  // Non-Obj inputs
+  pwe_check([base_codec::Json::Null, base_codec::json_int(42), base_codec::json_str("raw"), base_codec::json_arr([])], c, "non-Obj inputs")
+
+  // Multi-window stable sort with equal order values and mixed states
+  let multi = [
+    base_codec::json_obj([("kind", base_codec::json_str("week")), ("usedPercent", base_codec::json_num(95.0)), ("resetsAt", base_codec::json_int64(1790500000000L)), ("tag", base_codec::json_str("w1"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("5h")), ("usedPercent", base_codec::json_num(100.0)), ("resetsAt", base_codec::json_int64(1790001800000L)), ("tag", base_codec::json_str("h1"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("week")), ("usedPercent", base_codec::json_num(75.0)), ("tag", base_codec::json_str("w2"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("5h")), ("usedPercent", base_codec::json_num(10.0)), ("tag", base_codec::json_str("h2"))]),
+  ]
+  pwe_check(multi, c, "multi-window stable sort")
+  let c_en = PresentClock::{ now: 1790000000000L, offset_min: 0, lang: "en", origin: "https://example.invalid" }
+  pwe_check(multi, c_en, "multi-window stable sort en")
+  pwe_check([], c, "empty window list")
+}
+
+test "cj_with, cj_with_all, and cj_without preserve key order and duplicate semantics" {
+  let obj = base_codec::json_obj([("a", base_codec::json_int(1)), ("b", base_codec::json_int(2)), ("a", base_codec::json_int(3))])
+  pwe_eq(cj_with(obj, "a", base_codec::json_int(9)), "{\"a\":9,\"b\":2,\"a\":9}", "cj_with replace dup")
+  pwe_eq(cj_with(obj, "c", base_codec::json_int(4)), "{\"a\":1,\"b\":2,\"a\":3,\"c\":4}", "cj_with append")
+  pwe_eq(cj_with(base_codec::Json::Null, "k", base_codec::json_int(1)), "{\"k\":1}", "cj_with non-obj")
+  pwe_eq(cj_with_all(obj, [("b", base_codec::json_int(20)), ("c", base_codec::json_int(30))]), "{\"a\":1,\"b\":20,\"a\":3,\"c\":30}", "cj_with_all")
+  pwe_eq(cj_with_all(base_codec::Json::Null, [("x", base_codec::json_int(1))]), "{\"x\":1}", "cj_with_all non-obj")
+  pwe_eq(cj_without(obj, "a"), "{\"b\":2}", "cj_without")
+  pwe_eq(cj_without(base_codec::Json::Null, "a"), "{}", "cj_without non-obj")
+}
+
+test "pt_windows preserves cross-tier interleaved order weekly and rolling 300m" {
+  let c = PresentClock::{ now: 1790000000000L, offset_min: 480, lang: "zh", origin: "https://example.invalid" }
+  let interleaved = [
+    base_codec::json_obj([("kind", base_codec::json_str("weekly")), ("usedPercent", base_codec::json_num(10.0)), ("tag", base_codec::json_str("w1"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("rolling")), ("minutes", base_codec::json_int(300)), ("usedPercent", base_codec::json_num(20.0)), ("tag", base_codec::json_str("r1"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("weekly")), ("usedPercent", base_codec::json_num(30.0)), ("tag", base_codec::json_str("w2"))]),
+    base_codec::json_obj([("kind", base_codec::json_str("rolling")), ("minutes", base_codec::json_int(300)), ("usedPercent", base_codec::json_num(40.0)), ("tag", base_codec::json_str("r2"))]),
+  ]
+  pwe_check(interleaved, c, "cross-tier interleaved weekly+rolling(300)")
+  let got = pt_windows(interleaved, c)
+  let want_tags = ["r1", "r2", "w1", "w2"]
+  let want_orders = [0, 0, 2, 2]
+  if got.length() != 4 {
+    panic("interleaved length: got " + got.length().to_string())
+  }
+  for i in 0..<4 {
+    match (cj_string(got[i], "tag"), cj_num(got[i], "order")) {
+      (Some(t), Some(o)) =>
+      if t != want_tags[i] || o.to_int() != want_orders[i] {
+        panic("interleaved[" + i.to_string() + "]: got (" + t + "," + o.to_int().to_string() + ")")
+      }
+      _ => panic("interleaved missing tag/order at " + i.to_string())
+    }
+  }
+}
+
+test "pt_times_obj, pt_times, pt_present_reset, and pt_stamp preserve semantics across edge cases" {
+  let c = PresentClock::{ now: 1790000000000L, offset_min: 480, lang: "zh", origin: "https://example.invalid" }
+  // Array with mixed primitives and nested objects/arrays
+  let arr = base_codec::json_arr([
+    base_codec::Json::Null,
+    base_codec::json_bool(true),
+    base_codec::json_int(7),
+    base_codec::json_str("plain"),
+    base_codec::json_obj([("id", base_codec::json_str("x")), ("createdAt", base_codec::json_int64(1790000000000L))]),
+    base_codec::json_arr([base_codec::json_str("leaf"), base_codec::json_obj([("lastActiveAt", base_codec::json_int64(1789996400000L))])]),
+  ])
+  let arr_out = present_times(arr, c)
+  match arr_out {
+    base_codec::Json::Arr(xs) => {
+      if xs.length() != 6 { panic("arr len mismatch") }
+      if !(xs[0] is base_codec::Json::Null) || !(xs[1] is base_codec::Json::Bool(true)) { panic("primitive array items altered") }
+      if cj_at(cj_at(xs[4], "time"), "createdAt") is base_codec::Json::Null { panic("missing nested object stamp") }
+      match xs[5] {
+        base_codec::Json::Arr(inner) =>
+        if cj_at(cj_at(inner[1], "time"), "lastActiveAt") is base_codec::Json::Null { panic("missing nested array stamp") }
+        _ => panic("expected nested array")
+      }
+    }
+    _ => panic("expected array")
+  }
+  // Primitive-only array returns exact same reference
+  let prim_arr = base_codec::json_arr([base_codec::Json::Null, base_codec::json_bool(false), base_codec::json_int(1), base_codec::json_str("s")])
+  if !physical_equal(present_times(prim_arr, c), prim_arr) {
+    panic("primitive array must return same reference")
+  }
+  // Duplicate stamp key & existing time field merge (last duplicate wins via json_obj_set)
+  let dup_obj = base_codec::json_obj([
+    ("name", base_codec::json_str("row")),
+    ("flag", base_codec::json_bool(false)),
+    ("empty", base_codec::Json::Null),
+    ("createdAt", base_codec::json_int64(1789990000000L)),
+    ("createdAt", base_codec::json_int64(1790000000000L)),
+    ("time", base_codec::json_obj([("existing", base_codec::json_bool(true))])),
+  ])
+  let dup_out = present_times(dup_obj, c)
+  let time_obj = cj_at(dup_out, "time")
+  if !(cj_at(time_obj, "existing") is base_codec::Json::Bool(true)) {
+    panic("existing time field must be preserved")
+  }
+  if cj_num(cj_at(time_obj, "createdAt"), "at") != Some(1790000000000.0) {
+    panic("duplicate createdAt stamp must keep last value")
+  }
+  // pt_present_reset with all 10 optional fields populated (exceeds initial cap 9 safely) and minimal fields
+  let reset_full = base_codec::json_obj([
+    ("id", base_codec::json_str("r1")),
+    ("kind", base_codec::json_str("weekly")),
+    ("model", base_codec::json_str("Opus")),
+    ("left", base_codec::json_int(2)),
+    ("expiries", base_codec::json_arr([base_codec::json_int64(1790100000000L), base_codec::json_str("bad")])),
+    ("usable", base_codec::json_bool(false)),
+  ])
+  let reset_shown = pt_present_reset(reset_full, c)
+  if cj_string(reset_shown, "id") != Some("r1") || cj_string(reset_shown, "kind") != Some("weekly") || cj_string(reset_shown, "model") != Some("Opus") || cj_at(reset_shown, "refills") is base_codec::Json::Null {
+    panic("pt_present_reset full fields missing")
+  }
+  match cj_at(reset_shown, "expiries") {
+    base_codec::Json::Arr(ex) => if ex.length() != 1 { panic("pt_present_reset expiries filter failed") }
+    _ => panic("pt_present_reset expiries must be array")
+  }
+  let reset_min = base_codec::json_obj([("kind", base_codec::json_str("credit")), ("left", base_codec::json_int(0))])
+  let min_shown = pt_present_reset(reset_min, c)
+  if !(cj_at(min_shown, "refills") is base_codec::Json::Null) || !(cj_at(min_shown, "id") is base_codec::Json::Null) {
+    panic("pt_present_reset minimal fields unexpected")
+  }
+  // pt_stamp caches >8 distinct stamps (growing past initial cap 8) and shares physical reference on repeat
+  let made = pt_made_new()
+  let s0 = pt_stamp(1790000001000.0, c, made, false)
+  for i in 1..<12 {
+    let _ = pt_stamp(1790000001000.0 + (i * 60000).to_double(), c, made, false)
+  }
+  let s0_again = pt_stamp(1790000001000.0, c, made, false)
+  if !physical_equal(s0, s0_again) {
+    panic("pt_stamp must return cached physical reference after growth past 8")
+  }
+}

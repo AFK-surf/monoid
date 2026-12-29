@@ -575,7 +575,7 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
       // (turning it on or off, whether it must be mentioned, its mode: what its overview says as asked; a token, a
       // binding, an owner, where it starts are the station's to say)
       // (whether its new conversations show, `show` or none said as none: `connects.ts`; a Feishu connect's direct
-      // threads, where its overview says them)
+      // threads, or whether it is shared, where its overview says them)
       let input = present::cj_at(params, "input")
       if !put_only(input, ["enabled", "requireMention", "mode", "defaultVisibility", "feishu"]) {
         return None
@@ -597,10 +597,14 @@ fn put_plan(name : String, params : base_codec::Json, shown : (PutAt) -> base_co
       }
       match present::cj_get(input, "feishu") {
         None => ()
-        Some(f) =>
-        match (present::cj_get(f, "directThreads"), present::cj_get(present::cj_at(shown(at), "feishu"), "directThreads")) {
-          (Some(base_codec::Json::Bool(b)), Some(base_codec::Json::Bool(_))) if put_only(f, ["directThreads"]) => sets.push(put_set("feishu.directThreads", base_codec::json_bool(b)))
-          _ => return None
+        Some(f) => {
+          for key in ["directThreads", "shared"] {
+            match (present::cj_get(f, key), present::cj_get(present::cj_at(shown(at), "feishu"), key)) {
+              (Some(base_codec::Json::Bool(b)), Some(base_codec::Json::Bool(_))) if put_only(f, [key]) => sets.push(put_set("feishu." + key, base_codec::json_bool(b)))
+              (None, _) if put_only(f, ["directThreads", "shared"]) => ()
+              _ => return None
+            }
+          }
         }
       }
       if sets.length() == 0 { None } else { Some(PutPlan::{ at, sets }) }

@@ -150,7 +150,7 @@ fn center_inbox(src : sfbase::Source, w : sfbase::Workspace) -> CenterInbox {
   if settings::field(src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value, "workspaces") is Some(codec::Json::Object(by)) {
     for ws in collections::ordered_map_keys_iter(by).to_array() {
       let mark = collections::ordered_map_get_mapkey(by, ws)
-      if !attention_heard(mark) { continue }
+      if !attention_counts(ws, mark) { continue }
       for i in settings::items(mark, "snoozedItems") { off.push(row(ws, i, .Later)) }
     }
   }

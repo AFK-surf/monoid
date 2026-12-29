@@ -1133,7 +1133,8 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     if finder.v.released.get() { return None }
     match workspace() {
       Some(w) => {
-        if finder.v.kind.get() == "command" { return None }
+        // (nor what it kept of one whose org keeps this device out: what can be done alone)
+        if finder.v.kind.get() == "command" || sfbase::workspace_device_out(w.id) { return None }
         let params = search_params(w.id, query.get())
         Some((params, src.topic("search", params).get()))
       }

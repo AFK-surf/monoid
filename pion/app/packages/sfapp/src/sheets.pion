@@ -1880,6 +1880,8 @@ fn notice_chat_title(src : sfbase::Source, r : sfbase::ChatRef) -> String {
 /// If the notice drawer is already open, tapping a notice for the same chat keeps it in place, and tapping another
 /// chat switches the drawer content smoothly without stacking a second sheet.
 fn open_notice_chat_sheet(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
+  // (its workspace's org keeps this device out: opened as a page is, which says why)
+  if signals::untracked(fn() { sfbase::workspace_device_out(settings::workspace_of(r.station)) }) { return false }
   match notice_drawer_open.v {
     Some((_, shown)) => {
       sfbase::close_now()

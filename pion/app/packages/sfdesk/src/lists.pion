@@ -490,7 +490,7 @@ fn todo_all(src : sfbase::Source, w : sfbase::Workspace) -> Int {
         let it = collections::ordered_map_iter_lazy(by)
         while true {
           match (it.next)() {
-            Some((_, mark)) => if attention_heard(Some(mark)) { n += attention_mark_count(Some(mark)) }
+            Some((ws, mark)) => if attention_counts(ws, Some(mark)) { n += attention_mark_count(Some(mark)) }
             Option::None => break
           }
         }

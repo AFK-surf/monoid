@@ -455,3 +455,228 @@ test("the pool cutoff remains authoritative after reassignment", (t) => {
   assert.equal(f.db.stationScheduleEpoch("st_1", fresh), cutoff);
   assert.equal(f.stations.pushTargets("st_1", [], null, true, fresh)?.workspace, "ws_new");
 });
+
+test("pushTargets batches >96 unique emails, pre-initializes empty lists, and caps per email newest-first", (t) => {
+  setClockMs(t, 1_700_000_000_000);
+  const f = makeFixture();
+  t.after(() => f.sqlite.close());
+
+  f.addWorkspaceWithStation("ws_1", "st_1");
+  f.addWorkspaceWithStation("ws_other", "st_other");
+  // Non-member with push rows must yield [] in ws_1.
+  f.addMember("ws_other", "outsider", "outsider@example.test", "member");
+  f.db.run(
+    "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, 'outsider', 'so_0', 'web', 'https://push.example/outsider/0', 'k', 'a', 1700000001, 'en', 'monoid')",
+    encodeTime(1_700_000_001_000, 10) + "0000000000000000",
+  );
+
+  let seq = 0;
+  const expectedHeavy: string[] = [];
+  const emails: string[] = [];
+  for (let i = 0; i < 120; i++) {
+    const email = i === 0 ? "outsider@example.test" : `user_${String(i).padStart(3, "0")}@example.test`;
+    emails.push(email);
+    if (i === 0) continue; // outsider in ws_other
+    if (i === 1) continue; // unknown email with no users row
+    const sub = `u_${i}`;
+    f.addMember("ws_1", sub, i === 2 ? "User_002@Example.test" : email, "member");
+    if (i === 2) continue; // member with zero push rows
+    const count = i === 3 ? LIMITS.pushPerUser + 5 : 2;
+    for (let d = 0; d < count; d++) {
+      seq++;
+      const id = encodeTime(1_700_000_010_000 + seq * 1000, 10) + "0000000000000000";
+      const endpoint = `https://push.example/u${i}/d${d}`;
+      f.db.run(
+        "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, ?, ?, 'web', ?, 'k', 'a', ?, 'en', 'monoid')",
+        id,
+        sub,
+        `s_${i}_${d}`,
+        endpoint,
+        1_700_000_010 + seq,
+      );
+      if (i === 3) expectedHeavy.push(endpoint);
+    }
+  }
+  expectedHeavy.reverse();
+
+  // Mixed-case duplicates must deduplicate into 120 unique emails and 2 batched queries.
+  const input = [...emails, "USER_002@EXAMPLE.TEST", "USER_003@EXAMPLE.TEST"];
+  const ran: { sql: string; argCount: number }[] = [];
+  const origRows = f.db.rows.bind(f.db);
+  f.db.rows = (query, ...args) => {
+    ran.push({ sql: query, argCount: args.length });
+    return origRows(query, ...args);
+  };
+
+  const targets = f.stations.pushTargets("st_1", input, "ws_1", false);
+  assert.ok(targets);
+  assert.equal(Object.keys(targets.devices).length, 120);
+  for (const email of emails) {
+    assert.equal(Object.hasOwn(targets.devices, email), true, `missing key for ${email}`);
+  }
+  assert.deepEqual(targets.devices["outsider@example.test"], []);
+  assert.deepEqual(targets.devices["user_001@example.test"], []);
+  assert.deepEqual(targets.devices["user_002@example.test"], []);
+  assert.deepEqual(
+    targets.devices["user_003@example.test"]!.map((r) => (r.kind === "web" ? r.endpoint : "")),
+    expectedHeavy.slice(0, LIMITS.pushPerUser),
+  );
+  assert.equal(targets.devices["user_119@example.test"]!.length, 2);
+
+  const batchQueries = ran.filter((r) => r.sql.includes("email_lower IN ("));
+  assert.equal(batchQueries.length, 2, "120 unique emails must take ceil(120/96) = 2 queries");
+  assert.equal(ran.length, 4, "expected memberships + lowerEmails + 2 batched device queries");
+  for (const r of ran) {
+    assert.ok(r.argCount <= 100, `query exceeded 100 bind params: ${r.argCount}`);
+  }
+
+  // Empty email list issues zero email_lower IN queries.
+  ran.length = 0;
+  const empty = f.stations.pushTargets("st_1", [], "ws_1", false);
+  assert.deepEqual(empty?.devices, {});
+  assert.equal(ran.filter((r) => r.sql.includes("email_lower IN (")).length, 0);
+});
+
+test("pushTargets keeps exact newest-first order across accounts sharing an email past pushPerUser", (t) => {
+  setClockMs(t, 1_700_000_000_000);
+  const f = makeFixture();
+  t.after(() => f.sqlite.close());
+
+  f.addWorkspaceWithStation("ws_1", "st_1");
+  f.addMember("ws_1", "sub_a", "Shared@Example.test", "member");
+  f.addMember("ws_1", "sub_b", "shared@example.test", "member");
+
+  const expected: string[] = [];
+  for (let i = 0; i < LIMITS.pushPerUser + 8; i++) {
+    const sub = i % 2 === 0 ? "sub_a" : "sub_b";
+    const id = encodeTime(1_700_000_000_000 + (i + 1) * 1000, 10) + "0000000000000000";
+    const endpoint = `https://push.example/${sub}/${i}`;
+    f.db.run(
+      "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, ?, ?, 'web', ?, 'k', 'a', ?, 'en', 'monoid')",
+      id,
+      sub,
+      `sid_${i}`,
+      endpoint,
+      1_700_000_000 + i,
+    );
+    expected.push(endpoint);
+  }
+  expected.reverse();
+
+  const targets = f.stations.pushTargets("st_1", ["SHARED@example.test"], "ws_1", false);
+  assert.ok(targets);
+  assert.deepEqual(
+    targets.devices["shared@example.test"]!.map((r) => (r.kind === "web" ? r.endpoint : "")),
+    expected.slice(0, LIMITS.pushPerUser),
+  );
+});
+
+test("pushTargets batches >96 superseded normalDevices emails, keeps displaced Monoid rows, and preserves empty keys", (t) => {
+  setClockMs(t, 1_700_000_000_000);
+  const f = makeFixture();
+  t.after(() => f.sqlite.close());
+
+  f.addWorkspaceWithStation("ws_1", "st_1");
+  let seq = 0;
+  const emails: string[] = [];
+  const supersededEmails: string[] = [];
+  const displacedMonoidIds: string[] = [];
+  const displacedEmail = "sup_000@example.test";
+  const vanishedEmail = "sup_001@example.test";
+
+  // 100 superseded emails (crosses IN_BATCH = 96 in normalDevices too).
+  for (let i = 0; i < 100; i++) {
+    const email = `sup_${String(i).padStart(3, "0")}@example.test`;
+    const sub = `sup_${i}`;
+    emails.push(email);
+    supersededEmails.push(email);
+    f.addMember("ws_1", sub, email, "member");
+
+    const monoidCount = i === 0 ? 2 : 1;
+    for (let m = 0; m < monoidCount; m++) {
+      seq++;
+      const id = encodeTime(1_700_000_000_000 + seq * 10, 10) + "0000000000000000";
+      f.db.run(
+        "INSERT INTO push (id, sub, sid, kind, token, app, created, lang, product) VALUES (?, ?, ?, 'fcm', ?, 'monoid-build', ?, 'en', 'monoid')",
+        id,
+        sub,
+        `sm_${i}_${m}`,
+        `tok_m_${i}_${m}`,
+        1_700_000_000 + seq,
+      );
+      if (i === 0) displacedMonoidIds.push(id);
+    }
+
+    const sfCount = i === 0 ? LIMITS.pushPerUser : 1;
+    for (let s = 0; s < sfCount; s++) {
+      seq++;
+      const id = encodeTime(1_700_000_100_000 + seq * 10, 10) + "0000000000000000";
+      f.db.run(
+        "INSERT INTO push (id, sub, sid, kind, token, app, created, lang, product) VALUES (?, ?, ?, 'fcm', ?, 'stillfail', ?, 'en', 'stillfail')",
+        id,
+        sub,
+        `ss_${i}_${s}`,
+        `tok_s_${i}_${s}`,
+        1_700_000_100 + seq,
+      );
+    }
+  }
+  displacedMonoidIds.reverse();
+
+  // 10 normal web emails and 10 zero-row emails (must appear in devices, not normalDevices).
+  for (let i = 0; i < 10; i++) {
+    const email = `web_${i}@example.test`;
+    const sub = `web_${i}`;
+    emails.push(email);
+    f.addMember("ws_1", sub, email, "member");
+    seq++;
+    const id = encodeTime(1_700_000_200_000 + seq * 10, 10) + "0000000000000000";
+    f.db.run(
+      "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, product) VALUES (?, ?, ?, 'web', ?, 'k', 'a', ?, 'en', 'monoid')",
+      id,
+      sub,
+      `sw_${i}`,
+      `https://push.example/web/${i}`,
+      1_700_000_200 + seq,
+    );
+  }
+  for (let i = 0; i < 10; i++) {
+    emails.push(`empty_${i}@example.test`);
+  }
+
+  const ran: { sql: string; argCount: number }[] = [];
+  const origRows = f.db.rows.bind(f.db);
+  f.db.rows = (query, ...args) => {
+    ran.push({ sql: query, argCount: args.length });
+    const rows = origRows(query, ...args);
+    // Simulate sup_001 losing all registrations between the moved scan and the normalDevices query
+    // so the test asserts normalDevices[vanishedEmail] stays pre-initialized to [].
+    if (query.startsWith("SELECT DISTINCT sub, kind, app, product FROM push")) {
+      f.db.run("DELETE FROM push WHERE sub = 'sup_1'");
+    }
+    return rows;
+  };
+
+  const targets = f.stations.pushTargets("st_1", emails, "ws_1", false);
+  assert.ok(targets?.normalDevices);
+  assert.equal(Object.keys(targets.devices).length, 120);
+  assert.deepEqual(Object.keys(targets.normalDevices).sort(), [...supersededEmails].sort());
+
+  // Displaced Monoid rows must re-enter normalDevices in newest-first order while devices keeps the 32 still.fail rows.
+  assert.equal(targets.devices[displacedEmail]!.length, LIMITS.pushPerUser);
+  assert.equal(targets.devices[displacedEmail]!.every((r) => r.kind === "fcm" && r.app === "stillfail"), true);
+  assert.deepEqual(targets.normalDevices[displacedEmail]!.map((r) => r.id), displacedMonoidIds);
+  assert.equal(targets.moved?.some((m) => m.kind === "fcm" && m.sub === "sup_0"), true);
+
+  // An email whose normalDevices query yields zero rows must still keep an explicit [] entry.
+  assert.equal(Object.hasOwn(targets.normalDevices, vanishedEmail), true);
+  assert.deepEqual(targets.normalDevices[vanishedEmail], []);
+
+  const deviceBatchQueries = ran.filter((r) => r.sql.includes("email_lower IN (") && !r.sql.includes("EXISTS"));
+  const normalBatchQueries = ran.filter((r) => r.sql.includes("email_lower IN (") && r.sql.includes("EXISTS"));
+  assert.equal(deviceBatchQueries.length, 2, "120 emails must take ceil(120/96) = 2 device queries");
+  assert.equal(normalBatchQueries.length, 2, "100 superseded emails must take ceil(100/96) = 2 normalDevices queries");
+  for (const r of ran) {
+    assert.ok(r.argCount <= 100, `query exceeded 100 bind params: ${r.argCount}`);
+  }
+});

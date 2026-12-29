@@ -418,6 +418,16 @@ test "ops_request_equiv: screen, machineLogin, signin, cloud and ops_more" {
   oeq_invalid("org.createProvisionKey", "{}", "missing org")
   oeq_invalid("org.createProvisionKey", "{\"org\":\"o1\"}", "missing account")
 
+  // (nothing the caller says beside what the cloud takes is passed on: whether files may be saved is an administrator's to say)
+  oeq_ok("org.device_request.create", "{\"account\":\"acc1\",\"org\":\"a/b?c#d\",\"workspace\":\"w1\",\"device_key\":\"k1\",\"key_kind\":\"base\",\"kind\":\"app\",\"label\":\"Maple\",\"reason\":\"r1\",\"duration_hours\":168,\"no_download\":false}", cl, "POST", "/v1/orgs/a%2Fb%3Fc%23d/devices/requests", "{\"device_key\":\"k1\",\"key_kind\":\"base\",\"kind\":\"app\",\"label\":\"Maple\",\"reason\":\"r1\",\"duration_hours\":168}", eff_none)
+  oeq_invalid("org.device_request.create", "{}", "missing org")
+  oeq_invalid("org.device_request.create", "{\"org\":\"o1\"}", "missing device_key")
+  oeq_invalid("org.device_request.create", "{\"org\":\"o1\",\"device_key\":\"k1\"}", "missing reason")
+  oeq_invalid("org.device_request.create", "{\"org\":\"o1\",\"device_key\":\"k1\",\"reason\":\"r1\"}", "missing account")
+  oeq_ok("org.device_request.mine", "{\"account\":\"acc1\",\"org\":\"a/b?c#d\"}", cl, "GET", "/v1/orgs/a%2Fb%3Fc%23d/devices/mine", "null", eff_none)
+  oeq_invalid("org.device_request.mine", "{}", "missing org")
+  oeq_invalid("org.device_request.mine", "{\"org\":\"o1\"}", "missing account")
+
   oeq_ok("invitation.accept", "{\"account\":\"acc1\",\"id\":\"a/b?c#d\"}", cl, "POST", "/v1/invitations/a%2Fb%3Fc%23d/accept", "null", eff_none)
   oeq_ok("invitation.accept", "{\"account\":\"acc1\",\"token\":\"t1\"}", cl, "POST", "/v1/invitations/accept", "{\"token\":\"t1\"}", eff_none)
   oeq_invalid("invitation.accept", "{\"id\":123}", "missing id")

@@ -1,0 +1,107 @@
+// An organization's device policy, end to end from a station's dial (`device_access.pion`): the cloud's refusal of the
+// credential it asked for stands on the workspace's row, the dial fails as any refused one, the ask is made again as
+// `/v1/events` opens and never by itself, and the credential that comes lets the device in.
+
+import "effect"
+import "mesh"
+import "protocol"
+import "sync"
+
+fn dva_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("runtime device access: " + what)
+  }
+}
+
+/// `a`'s workspace read as one of an organization's.
+fn dva_org_came(h : Harness, sess : RuntimeSession, a : AccountInfo) -> Unit {
+  match sess.cloud {
+    Some(cs) => cs.trigger_me_reconcile()
+    None => panic("no cloud")
+  }
+  let _ = h.rt.run_ready()
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", a.access, 200, sl_me(a, [SL_WP]))
+  let _ = h.rt.run_ready()
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WP, a.access) {
+    Some(c) => h.reply(c, 200, sl_ws(a, SL_WP, SL_STP).replace("\"rev\":1", "\"rev\":1,\"org\":{\"id\":\"org-acme\",\"name\":\"Acme Robotics\"}"))
+    None => panic("the workspace was not read")
+  }
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+}
+
+/// The `workspaces` topic as it stands, in words.
+fn dva_rows(sess : RuntimeSession) -> String {
+  let out : Array[String] = []
+  if let Some(v) = sess.core.own_workspaces_value() {
+    for e in v.accounts.items {
+      for w in e.workspaces.items {
+        out.push(w.id + " " + (match w.device_blocked { Some(b) => b.code + " " + b.org; None => "in" }) + (if w.no_download == Some(true) { " read-only" } else { "" }))
+      }
+    }
+  }
+  out.join(",")
+}
+
+/// A station's ask for the workspace's credential, answered `status` and `body`: the dial's code, or "ok".
+fn dva_dial(h : Harness, sess : RuntimeSession, status : Int, body : String) -> String {
+  let out : Array[String] = []
+  let claim = sync::EndpointClaim::{ device: "dev-1", proof: "sig" }
+  let _ = h.rt.fork_quiet_named("cred", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    runtime_station_get_cred_k(sess, SL_WP, sess.core.account_epoch, "dev-1", true, claim, fn(ex : effect::Exit[String]) -> Unit {
+      out.push(match ex {
+        effect::Exit::Succeeded(_) => "ok"
+        effect::Exit::Failed(e) => mesh::code_of(e)
+        _ => "interrupted"
+      })
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = h.rt.run_ready()
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + SL_WP + "/credential") {
+    Some(req) => h.reply(req, status, body)
+    None => panic("no credential asked for")
+  }
+  let _ = h.rt.run_ready()
+  dva_must(out.length() == 1, "the dial was answered once")
+  out[0]
+}
+
+test "runtime device access: each refusal of a dial's credential stands on the workspace, and the credential that comes lets it in" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let sess = sl_session(h, a, [a])
+  dva_org_came(h, sess, a)
+  dva_must(!sess.core.device_blocked_in(SL_WP), "nothing said yet")
+  for code in ["device_not_approved", "device_off_network_blocked", "device_revoked", "device_exception_expired"] {
+    let failed = dva_dial(h, sess, 403, "{\"error\":\"" + code + "\"}")
+    dva_must(failed != "ok" && sess.core.device_blocked_in(SL_WP), code + " keeps it out: " + failed)
+    dva_must((dva_rows(sess) == SL_WP + " " + code + " org-acme"), code + " is on its row")
+  }
+  dva_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + SL_WP + "/credential") == 0, "never asked again by itself")
+  let let_in = dva_dial(h, sess, 200, "{\"credential\":\"c1\",\"issued_at\":1700000000,\"expires_at\":4102444800,\"relay_url\":\"https://r1.example\",\"no_download\":true}")
+  dva_must(let_in == "ok" && !sess.core.device_blocked_in(SL_WP), "let in: " + let_in)
+  dva_must((dva_rows(sess) == SL_WP + " in read-only"), "to read alone")
+  stop_runtime_session(sess)
+}
+
+test "runtime device access: only a workspace this device is kept out of is asked about again" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let sess = sl_session(h, a, [a])
+  dva_org_came(h, sess, a)
+  let asked : Array[String] = []
+  sess.core.set_device_access_ask(Some(fn(ws : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+    asked.push(ws)
+    k(Ok(()))
+  }))
+  device_access_recheck(sess)
+  dva_must(asked.length() == 0, "let in, nothing asked")
+  let _ = dva_dial(h, sess, 403, "{\"error\":\"device_not_approved\"}")
+  let _ = h.rt.run_ready()
+  dva_must(asked.length() == 0, "kept out, nothing asked by itself")
+  send(h, sess, "{\"id\":200,\"call\":\"client.wake\",\"params\":{\"away\":40000}}")
+  let _ = h.rt.run_ready()
+  dva_must(asked == [SL_WP], "asked once as the app comes back: " + asked.join(","))
+  stop_runtime_session(sess)
+}

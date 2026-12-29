@@ -106,6 +106,7 @@ export const CONNECT_SHAPES: Record<string, Shape> = {
     ["domain", "String", { doc: "feishu | lark" }],
     ["threads", opt("bool"), { doc: "Thread mode: each thread of a group its own conversation, answered in it." }],
     ["directThreads", opt("bool"), { doc: "A direct chat in threads: each message there begins one, its own conversation, answered in it." }],
+    ["shared", opt("bool"), { doc: "Whether its workspace's administrators share it with every conversation there; said, off too, where the organization keeps each conversation to its own Feishu." }],
     ["console", opt("String"), { doc: "The app's page in the developer console (core)." }],
   ], { doc: "A Feishu (or Lark) connect's app." }),
   WeixinConnect: struct([

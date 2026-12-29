@@ -485,6 +485,7 @@ pub fn fixture_garden(mode : String) -> codec::Json {
 ///|
 /// The made-up settings as a run starts (reset): none changed, no sheet or scroll to put up.
 fn fixture_reset() -> Unit {
+  fixture_feishu_shared.v = Option::None
   fx_sched.v = ""
   fx_sched_on.v = false
   fx_referral.v = ""
@@ -3164,6 +3165,10 @@ fn fx_connect_as(kind : String) -> codec::Json {
       }
       if feishu {
         o.set("feishu", obj([("appId", str("cli_a7f3e9b2c41d500e")), ("appSecret", str("…9c2b")), ("domain", str("feishu")), ("directThreads", codec::Json::False), ("console", str("https://open.feishu.cn/app/cli_a7f3e9b2c41d500e"))]))
+        match (fixture_feishu_shared.v, o.get("feishu")) {
+          (Some(on), Some(codec::Json::Object(fe))) => fe.set("shared", if on { codec::Json::True } else { codec::Json::False })
+          _ => ()
+        }
         o.set("statusText", str(tr("core-logic.format.connection.connected")))
         o.set("modeWords", fx_mode_words(true))
         o.set("modeText", str(tr("web-main.mode.feishu.multi.label")))
@@ -6057,6 +6062,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       fx_hub_bind.v = field(field(p, "config"), "bind")
       fx_changed()
       Some(Ok(obj([("id", str(text(p, "id")))])))
+    }
+    "connect.put" if field(field(field(p, "input"), "feishu"), "shared") is Some(_) => {
+      fixture_feishu_shared.v = Some(flag(field(field(p, "input"), "feishu"), "shared"))
+      fx_changed()
+      Some(Ok(obj([])))
     }
     "connect.put" if field(field(p, "input"), "defaultVisibility") is Some(_) => {
       fx_visibility.v = text(field(p, "input"), "defaultVisibility")

@@ -150,6 +150,7 @@ fn standing_ways(n : sfbase::Message, state : String, goes_on : Bool) -> Array[S
     }
   }
   let mends = ways.length() > 0
+  if n.notice_proxy_action != "" { ways.push(.Proxy(n.notice_proxy_action)) }
   if n.profile != "" && n.notice_profile_action != "" { ways.push(.Profile(n.notice_profile_action)) }
   if mends {
     ()
@@ -298,7 +299,7 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
   // (a page it opens is there whatever the chat's station does)
   let opens_page = fn(a : StandingAct) {
     match a {
-      .Profile(_) => true
+      .Profile(_) | .Proxy(_) => true
       .Software(s) => s.kind == "settings"
       _ => false
     }
@@ -354,6 +355,7 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
       .Install(i) => install_runtime(src, station, i)
       .DismissFailure(failure) => sfbase::dismiss_failure(src, settings::workspace_of(station), failure, of_station=station)
       .Software(s) => software_notice_act(src, signals::untracked(fn() { (row.offline)() }), station, s)
+      .Proxy(_) => open_station_proxy(station)
       .Profile(_) =>
       match signals::untracked(m) {
         Some(n) => sfbase::open_page(.Setting(settings::Route::Profile(station, n.profile)))

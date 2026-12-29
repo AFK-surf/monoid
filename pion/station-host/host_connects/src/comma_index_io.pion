@@ -35,6 +35,8 @@ pub enum CommaIndexAsk {
   Read(String, String, String, Channel[Result[String, String]], Int64)
   // (by workspace, what its other stations are told of this station's reads) the reads moved on
   Active(String)
+  // (how many times the hub welcomed this station's socket, host_mesh `PlaneInbox::hub_welcomes`) the rosters changed
+  HubWelcomed(Int)
 }
 
 enum IndexStep {

@@ -94,6 +94,21 @@ pub struct TypedWorkspaceInvitation {
   pub expires_at : Option[Int64]
 }
 
+/// An organization's device policy keeping this device out of its workspace, as the cloud refused it (`code`), by which
+/// of the device's keys (`key_kind`: "base" or "endpoint"); `checks`: how often it was asked again since.
+#derive(Eq, Json)
+pub struct TypedDeviceBlocked {
+  pub code : String
+  #json(default = "")
+  pub org : String
+  #json(default = "")
+  pub device_key : String
+  #json(default = "")
+  pub key_kind : String
+  #json(default = 0)
+  pub checks : Int
+}
+
 #derive(Eq, Json)
 pub struct TypedWorkspaceSummary {
   pub id : String
@@ -110,6 +125,9 @@ pub struct TypedWorkspaceSummary {
   pub ui_config : Option[TypedWorkspaceUiConfig]
   pub features : Option[TypedFlags]
   pub garden : Option[TypedWorkspaceGarden]
+  pub device_blocked : Option[TypedDeviceBlocked]
+  /// Only where this device may read alone, nothing downloaded.
+  pub no_download : Option[Bool]
 }
 
 #derive(Eq, Json)

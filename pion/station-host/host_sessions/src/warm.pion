@@ -52,11 +52,30 @@ struct WarmRunner {
   lease : Option[station_drivers::CredentialLease]
 }
 
-fn warm_policy(w : World, data : String) -> (Int,Int64) {
-  let cfg = match disk_json(w,data+"/config.json") { Ok(c) => c; Err(_) => return (4,1800000L) }
-  let count = match prop(cfg,"maxWarmClaude") { Num(n,_) if n>=0.0 => n.to_int(); _ => 4 }
+let WARM_SLOT_MEM_BYTES : Int64 = 1610612736L // 1.5 GiB per slot; worst-case idle pool stays within ~20% of RAM
+
+fn default_warm_cap(total_bytes : Int64) -> Int {
+  if total_bytes <= 0L { return 4 }
+  // Check the upper bound before converting to Int so huge 64-bit values never overflow.
+  if total_bytes >= 24L * WARM_SLOT_MEM_BYTES { return 24 }
+  let n = (total_bytes / WARM_SLOT_MEM_BYTES).to_int()
+  if n < 4 { 4 } else { n }
+}
+
+fn warm_policy(w : World, data : String, total_bytes~ : Int64 = 0L) -> (Int,Int64) {
+  let fallback = default_warm_cap(total_bytes)
+  let cfg = match disk_json(w,data+"/config.json") { Ok(c) => c; Err(_) => return (fallback,1800000L) }
+  let count = match prop(cfg,"maxWarmClaude") { Num(n,_) if n>=0.0 => n.to_int(); _ => fallback }
   let grace = match prop(cfg,"warmMinutes") { Num(n,_) if n>=0.0 => (n*60000.0).to_int64(); _ => 1800000L }
   (count,grace)
+}
+
+fn effective_warm_cap(owner : TurnOwner) -> Int {
+  if owner.warm_count <= 0 { return 0 }
+  match owner.failover.memory_pressure {
+    Some(mw) if mw.paused() => 0
+    _ => owner.warm_count
+  }
 }
 
 fn trim_left_runners(owner : TurnOwner, now : Int64) -> Int64 {
@@ -93,14 +112,16 @@ fn trim_warm_runners_at(owner : TurnOwner, now : Int64) -> (Int64, Int) {
   let idle : Array[WarmRunner] = []
   for key in owner.warm.keys() {
     let r = owner.warm[key]
-    if r.idle_at >= 0L && !r.holding_background && !host_runtime::cancelled(r.stop) { idle.push(r) }
+    // Also skip runners with recorded `going_tasks`: an adopted runner starts with `holding_background=false` until
+    // its driver reports `WarmBackground(true)` on a later actor turn (`settle_background` -> `trim_warm`).
+    if r.idle_at >= 0L && !r.holding_background && !owner.failover.going_tasks.contains(key) && !host_runtime::cancelled(r.stop) { idle.push(r) }
   }
   // (oldest first: few, one per session)
   for i in 1..<idle.length() {
     let mut j = i
     while j > 0 && idle[j-1].idle_at > idle[j].idle_at { let t = idle[j]; idle[j] = idle[j-1]; idle[j-1] = t; j = j - 1 }
   }
-  let cap = if owner.warm_count > 0 { owner.warm_count } else { 0 }
+  let cap = effective_warm_cap(owner)
   let mut excess = idle.length() - cap
   let mut evicted = 0
   for r in idle {
@@ -127,7 +148,7 @@ fn evict_all_idle(w : World, owner : TurnOwner) -> Int {
   let mut evicted = 0
   for key in owner.warm.keys() {
     let r = owner.warm[key]
-    if r.idle_at >= 0L && !r.holding_background && !host_runtime::cancelled(r.stop) {
+    if r.idle_at >= 0L && !r.holding_background && !owner.failover.going_tasks.contains(key) && !host_runtime::cancelled(r.stop) {
       host_runtime::cancel(r.stop)
       evicted = evicted + 1
     }

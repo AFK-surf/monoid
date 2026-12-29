@@ -119,6 +119,11 @@ case "$PLATFORM" in
     OS=linux
     case "$(uname -m)" in aarch64|arm64) TARGET=arm64 ;; *) TARGET=amd64_sysv ;; esac
     CC_CMD="${CC:-cc}"
+    if [ "$TARGET" = amd64_sysv ]; then
+      compiler="$REPO_ROOT/pion/station/scripts/ensure-pionc.sh"
+      # shellcheck disable=SC2086
+      CC_CMD="$CC_CMD $(sh "$compiler" --linux-x64-cpu $CC_CMD)"
+    fi
     NM=nm
     ;;
   windows)
@@ -557,6 +562,9 @@ case "$PLATFORM" in
     # (GNU ld reads archives once in order: the core's parts call back into the UI's library, mb_post)
     # shellcheck disable=SC2086
     $CC_CMD -o "$OUT" -Wl,--start-group "$LIB" "$RT" "$@" -Wl,--end-group -Wl,--gc-sections $LINUX_ICF_FLAGS
+    if [ "$TARGET" = amd64_sysv ]; then
+      sh "$compiler" --verify-linux-x64 "$OUT" "$LIB" "$RT" "$TERM_OBJ"
+    fi
     ;;
   windows)
     "$CXX" -fuse-ld=lld -o "$OUT" "$RT" "$LIB" "$@" -Wl,/STACK:16777216
