@@ -58,46 +58,10 @@ fn ClientCore::wire_station_hooks(
   events.woke.archive_outbox = Some(local_outbox)
   events.woke.parts = self.stream_parts
   events.on_entry_numbers = fn(before, after, numbers, removed) -> Unit {
-    if db.is_closed() || db.is_read_only() { reads.entry_runs.clear(); return }
-    // A thread's entries deleted whole break the chain of upserts each suffix stands on (`suffix_valid`).
-    if removed.length() == 0 { history.entry_suffix_committed(db.id, station, before, after, numbers) }
-    history.entry_span_committed_pairs(db, station, before, after, numbers, removed=removed, writes=events.last_entry_write_stmts)
-    if reads.entry_runs.length() == 0 || after <= before { return }
-    // A thread deleted whole holds no run, whatever was put of it in the same burst.
-    for th in removed { reads.entry_runs.remove(station + "\u{1}" + th.to_string()) }
-    // Only ordered runs carry over. on_entries_committed covers deletes and unnumbered writes.
-    for pair in numbers {
-      let key = station + "\u{1}" + pair.0.to_string()
-      match reads.entry_runs.get(key) {
-        Some(c) if c.usable(db) && c.through < 2147483647 && pair.1 == c.through + 1 && (c.entry_guard.carry(db, 0, before, after) || c.entry_guard.gen_at(0) == after) => {
-          c.through = pair.1
-          match c.span {
-            Some((n, lo, _)) => c.span = Some((n + 1, if n == 0 { pair.1 } else { lo }, pair.1))
-            None => ()
-          }
-        }
-        Some(_) => reads.entry_runs.remove(key)
-        None => ()
-      }
-    }
+    self.handle_entry_numbers(db, station, events, reads, history, before, after, numbers, removed)
   }
   events.on_entries_committed = fn(before, after, threads) -> Unit {
-    if db.is_closed() || db.is_read_only() { reads.entry_runs.clear(); return }
-    if after > before && threads.length() > 0 { store::entry_answer_gen_written(db, before, after, station, threads) }
-    if after == before || reads.entry_runs.length() == 0 { return }
-    for th in threads {
-      let key = station + "\u{1}" + th.to_string()
-      match reads.entry_runs.get(key) {
-        Some(c) if after > before && c.usable(db) && c.entry_guard.gen_at(0) == after => ()
-        _ => reads.entry_runs.remove(key)
-      }
-    }
-    for key in reads.entry_runs.keys() {
-      match reads.entry_runs.get(key) {
-        Some(c) if c.usable(db) && c.entry_guard.carry(db, 0, before, after) => ()
-        _ => ()
-      }
-    }
+    self.handle_entries_committed(db, station, events, reads, before, after, threads)
   }
   let pages = self.chat_pages
   events.on_revision_due = fn(th) {

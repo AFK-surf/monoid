@@ -1,0 +1,1206 @@
+// Regression tests for HistoryState DbGuard and physical_equal handle binding:
+//   - entry_spans (cc_history / cc_history_span / cc_history_holes / cc_history_focus)
+//   - thread_lasts (cc_history_span / cc_history_focus)
+//   - EntrySuffix / entry_upserts (cc_history_holes / cc_entry_gap / cc_attachment_revision / cc_station_hooks)
+//   - log_indices (log_indices / cc_history_span)
+//   - soon_losses (history_sync_losses)
+// Covers read-only long-thread termination, stale summary rejection, symmetric independent SqliteShell db.id
+// collisions, ROLLBACK observation windows with unchanged table generations, read-only/closed handles, stood_in
+// mid-read/mid-write mutations/rollbacks/handle switches, warm 0-SQL hits, and cross-station thread_since preservation.
+// Every stood_in capture cell is cleared to None and every core/db/shell is stopped, closed, and disposed.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+let HG_WS : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+let HG_ST : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV/s1"
+let HG_ST2 : String = "01ARZ3NDEKTSV4RRFFQ69G5FAV/s2"
+
+fn hg_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_guards_test: " + msg)
+  }
+}
+
+fn hg_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("history_guards_test: " + what + ": " + e.message)
+  }
+}
+
+fn hg_gen(db : sql::Sql, table : String) -> Int64 {
+  let g = store::DbGuard::new([table], require_trusted=false)
+  hg_must(g.settle(db) != store::DbSettle::Unusable, "guard settled on writable " + table)
+  g.gen_at(0)
+}
+
+fn hg_bump_table(db : sql::Sql, table : String) -> Unit {
+  let q = match table {
+    "entry" => "UPDATE entry SET json = json WHERE 0"
+    "thread" => "UPDATE thread SET json = json WHERE 0"
+    _ => panic("unexpected table " + table)
+  }
+  let _ = hg_ok(db.run(q, params=[]), "bump " + table)
+}
+
+fn hg_align_table_gen(a : sql::Sql, b : sql::Sql, table : String) -> Unit {
+  while hg_gen(a, table) < hg_gen(b, table) { hg_bump_table(a, table) }
+  while hg_gen(b, table) < hg_gen(a, table) { hg_bump_table(b, table) }
+}
+
+fn hg_open_db(rt : effect::Runtime, name : String) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
+  let db = hg_ok(store::open_account_db(sh.sh, name), "open " + name).db
+  (sh, db)
+}
+
+fn hg_open_stood_in(
+  rt : effect::Runtime,
+  name : String,
+  hook : (sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit,
+) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let backing = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(backing, name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = backing.answer(op, args)
+      hook(backing, op, args)
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = hg_ok(store::open_account_db(sh, name), "open stood_in " + name).db
+  (backing, db)
+}
+
+fn hg_sql_of(args : base_codec::Json) -> String {
+  match base_codec::json_get(args, "sql") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn hg_core(rt : effect::Runtime, db : sql::Sql) -> ClientCore {
+  let core = ClientCore::new(HG_WS, HG_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(HG_WS, HG_ST)
+  let _ = core.membership.bind_station(HG_WS, HG_ST2)
+  core
+}
+
+fn hg_seed_thread(db : sql::Sql, st : String, id : Int, last : Int, cloud_evicted : Bool = false) -> Unit {
+  let body = if cloud_evicted { "{\"cloudEvicted\":true}" } else { "{}" }
+  let _ = hg_ok(
+    db.run(
+      "INSERT OR REPLACE INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, 1, ?, 0, 0, 1000, 1000, 'chat', 's1', ?)",
+      params=[base_codec::json_str(st), base_codec::json_int(id), base_codec::json_int(last), base_codec::json_str(body)],
+    ),
+    "seed thread",
+  )
+}
+
+fn hg_seed_entry(db : sql::Sql, st : String, th : Int, n : Int, text : String = "hello") -> Unit {
+  let raw = base_codec::json_stringify(base_codec::json_obj([
+    ("thread", base_codec::json_int(th)),
+    ("n", base_codec::json_int(n)),
+    ("kind", base_codec::json_str("message")),
+    ("author", base_codec::json_str("lin@example.com")),
+    ("authorKind", base_codec::json_str("person")),
+    ("at", base_codec::json_int(1000 + n)),
+    ("text", base_codec::json_str(text)),
+  ]))
+  let _ = hg_ok(
+    db.run(
+      "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)",
+      params=[base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(n), base_codec::json_str(raw)],
+    ),
+    "seed entry",
+  )
+}
+
+fn hg_seed_revision_pending(db : sql::Sql, st : String, th : Int, goal : Int64) -> Unit {
+  let _ = hg_ok(
+    sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      store::upsert_station_doc_in_burst(b, st, "memory\nattachmentPending/" + th.to_string(), "[" + goal.to_string() + ",0]")
+    }),
+    "seed pending revision",
+  )
+}
+
+fn hg_entry_page_json(th : Int, n : Int, last : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("last", base_codec::json_int(last)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(th)),
+        ("n", base_codec::json_int(n)),
+        ("kind", base_codec::json_str("message")),
+        ("author", base_codec::json_str("lin@example.com")),
+        ("authorKind", base_codec::json_str("person")),
+        ("at", base_codec::json_int(2000 + n)),
+        ("text", base_codec::json_str("msg-" + n.to_string())),
+      ]),
+    ])),
+  ])
+}
+
+fn hg_revised_row(th : Int, n : Int, path : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("thread", base_codec::json_int(th)),
+    ("n", base_codec::json_int(n)),
+    ("kind", base_codec::json_str("message")),
+    ("author", base_codec::json_str("lin@example.com")),
+    ("authorKind", base_codec::json_str("person")),
+    ("at", base_codec::json_int(1000 + n)),
+    ("text", base_codec::json_str("hello")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([
+        ("name", base_codec::json_str("f.txt")),
+        ("path", base_codec::json_str(path)),
+        ("size", base_codec::json_int(4)),
+      ]),
+    ])),
+  ])
+}
+
+fn hg_trigger_unrelated_rollback(db : sql::Sql) -> Unit {
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM meta WHERE 0", params=[])
+  })
+  db.rollback_soon()
+}
+
+/// Trigger a deferred ROLLBACK touching only unrelated `meta`, verifying that `entry` and `thread`
+/// generations stay unchanged while `soon_rollback_count()` advances by 1 before the observer runs.
+fn hg_rollback_check(db : sql::Sql, label : String, during : () -> Bool) -> Unit {
+  let rb0 = db.soon_rollback_count()
+  let e0 = hg_gen(db, "entry")
+  let t0 = hg_gen(db, "thread")
+  let _ = db.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM meta WHERE 0", params=[])
+  })
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let gens_same = [false]
+  let invalidated = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db.soon_rollback_count() - rb0
+      gens_same[0] = hg_gen(db, "entry") == e0 && hg_gen(db, "thread") == t0
+      invalidated[0] = during()
+    }
+  })
+  db.rollback_soon()
+  db.observe_writes(fn(_ : String) -> Unit {})
+  hg_must(saw_rb[0], label + ": saw ROLLBACK")
+  hg_must(rb_delta[0] == 1L, label + ": soon_rollback_count bumped before observer")
+  hg_must(gens_same[0], label + ": entry and thread generations unchanged during ROLLBACK")
+  hg_must(invalidated[0], label + ": invalidated during ROLLBACK observer")
+}
+
+fn hg_ran_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut count = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { count += 1 }
+  }
+  count
+}
+
+fn hg_overlay_count(core : ClientCore, what : String) -> Int {
+  let mut n = 0
+  for ev in core.outbox.take() {
+    match ev {
+      CoreEvent::OverlayApplied(_, _, tag) if tag == what => n += 1
+      _ => ()
+    }
+  }
+  n
+}
+
+test "history guards: read-only long thread scans at most 512 rows per turn without caching" {
+  let rt = effect::Runtime::new()
+  let win_rows = [0]
+  let max_win_rows = [0]
+  let (sh, db) = hg_open_stood_in(rt, "hg-ro-long", fn(_b : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if op == "sql.all" && hg_sql_of(args).contains("ORDER BY n DESC LIMIT") {
+      let _ = win_rows
+    }
+  })
+  // Wrap a fresh backing shell so we can inspect exact result row counts per window query.
+  let ro_backing = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(ro_backing, "hg-ro-long-b")
+  let ro_sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = ro_backing.answer(op, args)
+      if op == "sql.all" && hg_sql_of(args).contains("ORDER BY n DESC LIMIT") {
+        match res {
+          shell::AskResult::Ok(base_codec::Json::Arr(rows)) => {
+            let n = rows.length()
+            win_rows[0] = n
+            if n > max_win_rows[0] { max_win_rows[0] = n }
+          }
+          _ => ()
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let ro_db = hg_ok(store::open_account_db(ro_sh, "hg-ro-long-b"), "open ro-long-b").db
+  hg_seed_thread(ro_db, HG_ST, 7, 1026)
+  hg_seed_entry(ro_db, HG_ST, 7, 1)
+  let _ = hg_ok(
+    ro_db.run(
+      "WITH RECURSIVE ns(n) AS (VALUES(3) UNION ALL SELECT n + 1 FROM ns WHERE n < 1026) INSERT INTO entry (station, thread, n, json) SELECT ?, 7, n, '{\"kind\":\"message\"}' FROM ns",
+      params=[base_codec::json_str(HG_ST)],
+    ),
+    "seed long thread with gap at 2",
+  )
+  ro_db.set_read_only(true)
+  let core = hg_core(rt, ro_db)
+
+  // Background scan yields after <= 512 rows on turn 1 and converges in <= 3 turns with zero shared caching.
+  win_rows[0] = 0
+  max_win_rows[0] = 0
+  let first_bg = core.history_entries_read(HG_ST, 7)
+  let probes = core.history_link(HG_ST).hole_probes
+  hg_must(first_bg.is_none() && probes.length() == 1 && !probes.failed && probes.ro_cursors.length() == 1, "ro bg turn 1 yields with local cursor")
+  hg_must(win_rows[0] == HISTORY_HOLE_WINDOW, "ro bg turn 1 scanned exactly 512 rows")
+  hg_must(core.history.entry_spans.length() == 0 && core.history.suffixes.length() == 0 && core.history.active_suffixes.length() == 0 && core.history.thread_last_held == 0, "ro bg turn 1 writes zero shared cache")
+
+  let mut bg_found : Option[HistoryRead] = None
+  let mut bg_turns = 1
+  while bg_found.is_none() && bg_turns < 5 {
+    bg_turns += 1
+    win_rows[0] = 0
+    match core.history_probe_step(HG_ST, probes) {
+      Some(r) => bg_found = Some(r)
+      None => hg_must(!probes.failed && probes.length() == 1 && win_rows[0] <= HISTORY_HOLE_WINDOW, "ro bg intermediate turn bounded")
+    }
+  }
+  match bg_found {
+    Some(HistoryRead::Entries(7, TRead::Range(2, 2, false))) => ()
+    _ => hg_must(false, "ro bg converged to Range(2, 2)")
+  }
+  hg_must(bg_turns <= 3 && max_win_rows[0] <= HISTORY_HOLE_WINDOW && probes.length() == 0 && probes.ro_cursors.length() == 0, "ro bg converged within 3 bounded turns and cleared cursor")
+  hg_must(core.history.entry_spans.length() == 0 && core.history.suffixes.length() == 0 && core.history.active_suffixes.length() == 0, "ro bg wrote zero shared cache")
+
+  // Foreground walk yields More after <= 512 rows and converges within 3 turns.
+  max_win_rows[0] = 0
+  let walk = core.entry_walk(HG_ST)
+  let fg1 = core.entry_next(HG_ST, 7, 1026, ENTRIES_PAGE, walk)
+  hg_must(fg1 is EntryGap::More && walk.ro_cursor.is_some() && walk.proof.is_none(), "ro fg turn 1 returns More with local cursor")
+  let mut fg_found : Option[EntryGap] = None
+  let mut fg_turns = 1
+  while fg_found.is_none() && fg_turns < 5 {
+    fg_turns += 1
+    match core.entry_next(HG_ST, 7, 1026, ENTRIES_PAGE, walk) {
+      EntryGap::More => ()
+      other => fg_found = Some(other)
+    }
+  }
+  match fg_found {
+    Some(EntryGap::Page(TRead::Range(2, 2, false))) => ()
+    _ => hg_must(false, "ro fg converged to Range(2, 2)")
+  }
+  hg_must(fg_turns <= 3 && max_win_rows[0] <= HISTORY_HOLE_WINDOW && walk.ro_cursor.is_none() && walk.proof.is_none(), "ro fg bounded and cleared cursor")
+  hg_must(core.history.suffixes.length() == 0 && core.history.active_suffixes.length() == 0, "ro fg wrote zero shared cache")
+
+  // Switching handle, exiting read-only, or closing clears local RO cursor immediately.
+  let walk2 = core.entry_walk(HG_ST)
+  hg_must(core.entry_next(HG_ST, 7, 1026, ENTRIES_PAGE, walk2) is EntryGap::More && walk2.ro_cursor.is_some(), "seed ro fg cursor")
+  ro_db.set_read_only(false)
+  let _ = core.entry_next(HG_ST, 7, 1026, ENTRIES_PAGE, walk2)
+  hg_must(walk2.ro_cursor.is_none(), "exiting read-only clears walk.ro_cursor")
+
+  ro_db.set_read_only(true)
+  let p2 = HoleProbes::new()
+  p2.push(7)
+  hg_must(core.history_probe_step(HG_ST, p2).is_none() && p2.ro_cursors.length() == 1, "seed ro probe cursor")
+  core.db = db
+  p2.ro_sync(core.db)
+  hg_must(p2.ro_cursors.length() == 0, "handle switch/writable clears probes.ro_cursors")
+  core.db = ro_db
+  ro_db.close()
+  p2.ro_sync(ro_db)
+  hg_must(p2.ro_cursors.length() == 0, "closed handle clears probes.ro_cursors")
+
+  core.stop()
+  db.close()
+  sh.dispose()
+  ro_backing.dispose()
+}
+
+test "history guards: symmetric independent SqliteShell db.id collisions aligned on all metadata" {
+  let rt = effect::Runtime::new()
+  let (sh1, db1) = hg_open_db(rt, "hg-col-1")
+  let (sh2, db2) = hg_open_db(rt, "hg-col-2")
+
+  hg_seed_thread(db1, HG_ST, 7, 10)
+  hg_seed_entry(db1, HG_ST, 7, 1)
+  hg_seed_entry(db1, HG_ST, 7, 2)
+  hg_seed_entry(db1, HG_ST, 7, 3)
+  hg_seed_thread(db2, HG_ST, 7, 99)
+  hg_seed_entry(db2, HG_ST, 7, 1)
+  hg_seed_entry(db2, HG_ST, 7, 3)
+
+  // Align entry/thread generations and rollback counts so only physical handle identity distinguishes db1 and db2.
+  hg_align_table_gen(db1, db2, "entry")
+  hg_align_table_gen(db1, db2, "thread")
+  hg_must(
+    db1.id == db2.id && !physical_equal(db1, db2) &&
+    hg_gen(db1, "entry") == hg_gen(db2, "entry") &&
+    hg_gen(db1, "thread") == hg_gen(db2, "thread") &&
+    db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "two independent shells collide on (db.id, entry_gen, thread_gen, losses)",
+  )
+
+  let core = hg_core(rt, db1)
+  let _ = core.history_entries_read(HG_ST, 7)
+  let _ = core.thread_position_read(HG_ST, 7)
+  hg_must(core.entry_span_cached(HG_ST, 7) == Some(Some((1, 3, 3))), "db1 span cached")
+  hg_must(core.thread_position_cached(HG_ST, 7) == Some((10, false)), "db1 thread_last cached")
+  let suf1 = core.history_suffix(HG_ST, 7, 3)
+  suf1.low = 1
+  core.history_keep_suffix(entry_span_key(HG_ST, 7), suf1, false)
+  hg_must(core.history.suffixes.contains(entry_span_key(HG_ST, 7)), "db1 suffix cached")
+
+  // Real entry_tail proof on db1 must be rejected on aligned colliding db2.
+  let walk = core.entry_walk(HG_ST)
+  let t1 = core.entry_tail(HG_ST, 7, 3, walk)
+  hg_must(t1 is Some(s1) && s1.low == 1 && walk.proof.is_some(), "db1 entry_tail hit low=1 at high=3")
+  walk.cursor = Some(EntrySuffix::{ db: db1, guard_: suf1.guard_.copy(), low: 2, high: 2, used: 1L })
+
+  core.db = db2
+  core.sync_thread_lasts_if_present(HG_ST)
+  hg_must(core.history.thread_lasts.length() == 0 && core.history.thread_last_db.is_none(), "sync_thread_lasts_if_present clears colliding handle")
+  hg_must(core.entry_span_cached(HG_ST, 7).is_none(), "db2 rejects colliding db1 entry_span")
+  hg_must(core.thread_position_cached(HG_ST, 7).is_none(), "db2 rejects colliding db1 thread_last")
+  let suf2 = core.history_suffix(HG_ST, 7, 3)
+  hg_must(suf2.low == 3 && !physical_equal(suf2.db, db1), "db2 rejects colliding db1 EntrySuffix at same high=3")
+  let t2 = core.entry_tail(HG_ST, 7, 3, walk)
+  hg_must(t2 is Some(s2) && s2.low == 3 && walk.cursor.is_none(), "entry_tail rejects colliding proof and resets walk.cursor")
+  hg_must(!core.history.suffix_valid(db2, suf1, suf2), "suffix_valid rejects colliding db directly")
+  hg_must(core.thread_position_read(HG_ST, 7) == Some((99, false)), "db2 reads its own position 99")
+  let _ = core.history_entries_read(HG_ST, 7)
+  hg_must(core.entry_span_cached(HG_ST, 7) == Some(Some((1, 3, 2))), "db2 caches its own span (hole at 2)")
+
+  // Reverse collision (db2 -> db1) with aligned entry/thread gens again.
+  hg_align_table_gen(db1, db2, "entry")
+  hg_align_table_gen(db1, db2, "thread")
+  core.db = db1
+  hg_must(core.entry_span_cached(HG_ST, 7).is_none(), "db1 rejects colliding db2 entry_span")
+  hg_must(core.thread_position_cached(HG_ST, 7).is_none(), "db1 rejects colliding db2 thread_last")
+  let _ = core.history_entries_read(HG_ST, 7)
+  hg_must(core.entry_span_cached(HG_ST, 7) == Some(Some((1, 3, 3))), "db1 recached span")
+  let b_col = hg_gen(db2, "entry")
+  hg_bump_table(db2, "entry")
+  let a_col = hg_gen(db2, "entry")
+  core.history.entry_span_committed_pairs(db2, HG_ST, b_col, a_col, [(7, 2)])
+  hg_must(core.history.entry_spans.length() == 0 && !core.history.entry_span_guard.is_valid(), "colliding entry_span_committed_pairs clears spans")
+
+  // revision_page on colliding ev.db must fail closed, write zero rows to EITHER db, and emit no side effects.
+  let _ = core.history_entries_read(HG_ST, 7)
+  hg_must(core.entry_span_cached(HG_ST, 7) == Some(Some((1, 3, 3))), "db1 span warm before colliding revision")
+  hg_seed_revision_pending(db2, HG_ST, 7, 2L)
+  let ev = core.events
+  let cut_before = ev.revisions.cut
+  let written = [0]
+  ev.on_entry_written = fn(_th : Int, _n : Int, _ed : Option[Int]) -> Unit { written[0] += 1 }
+  let _ = core.outbox.take()
+  ev.db = db2
+  hg_must(!core.revision_page(ev, 7, false, 0L, 2L, 2L, [hg_revised_row(7, 1, "rev-col")]), "colliding revision_page returns false")
+  hg_must(ev.revisions.cut == cut_before && written[0] == 0 && hg_overlay_count(core, "chat_window") == 0, "colliding revision_page blocked side effects")
+  // Verify zero writes landed in EITHER db1 or db2, and revision cursor stayed untouched.
+  let db1_row = hg_ok(db1.all("SELECT json FROM entry WHERE station = ? AND thread = 7 AND n = 1", params=[base_codec::json_str(HG_ST)]), "read db1 row")
+  let db2_row = hg_ok(db2.all("SELECT json FROM entry WHERE station = ? AND thread = 7 AND n = 1", params=[base_codec::json_str(HG_ST)]), "read db2 row")
+  let db2_rev = hg_ok(db2.all(store::sql_station_doc_one(), params=[base_codec::json_str(HG_ST), base_codec::json_str("memory\nattachmentRevision/7")]), "read db2 rev")
+  hg_must(db1_row.length() == 1 && !sql::col_text(db1_row[0], 0).contains("rev-col"), "db1 entry untouched")
+  hg_must(db2_row.length() == 1 && !sql::col_text(db2_row[0], 0).contains("rev-col"), "db2 entry untouched")
+  hg_must(db2_rev.length() == 0, "db2 revision cursor untouched")
+  ev.db = db1
+  hg_must(core.history.entry_spans.length() == 0, "colliding revision_page cleared db1 span")
+
+  // history_sync_losses binds physical sql::Sql handle.
+  core.db = db1
+  core.history_sync_losses()
+  let link = core.history_link(HG_ST)
+  link.asked.set("k", true)
+  core.db = db2
+  hg_trigger_unrelated_rollback(db2)
+  core.history_sync_losses()
+  hg_must(link.asked.contains("k"), "soon_losses rebinds cleanly on colliding handle")
+  core.db = db1
+  core.history_sync_losses()
+  hg_rollback_check(db1, "history_sync_losses", fn() -> Bool {
+    core.history_sync_losses()
+    !link.asked.contains("k")
+  })
+
+  core.stop()
+  db1.close()
+  db2.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "history guards: log_indices rejects colliding handles, invalidate_caches, closed, and ROLLBACK" {
+  let rt = effect::Runtime::new()
+  let (sh1, db1) = hg_open_db(rt, "hg-li-1")
+  let (sh2, db2) = hg_open_db(rt, "hg-li-2")
+  hg_seed_thread(db1, HG_ST, 7, 2)
+  hg_seed_entry(db1, HG_ST, 7, 1)
+  hg_seed_entry(db1, HG_ST, 7, 2)
+  hg_seed_thread(db2, HG_ST, 7, 3)
+  hg_seed_entry(db2, HG_ST, 7, 1)
+  hg_seed_entry(db2, HG_ST, 7, 3)
+  hg_align_table_gen(db1, db2, "entry")
+  hg_align_table_gen(db1, db2, "thread")
+  while db1.write_generation() < db2.write_generation() { hg_bump_table(db1, "entry") }
+  while db2.write_generation() < db1.write_generation() { hg_bump_table(db2, "entry") }
+  hg_must(
+    db1.id == db2.id && hg_gen(db1, "entry") == hg_gen(db2, "entry") &&
+    db1.write_generation() == db2.write_generation() &&
+    db1.soon_rollback_count() == db2.soon_rollback_count(),
+    "two shells collide on (db.id, entry_gen, write_generation, losses)",
+  )
+
+  let core = hg_core(rt, db1)
+  let ns1 = core.entry_numbers(HG_ST, 7)
+  hg_must(ns1 == [1, 2], "db1 entry_numbers cached [1, 2]")
+  hg_must(core.entry_span_cached(HG_ST, 7) == Some(Some((1, 2, 2))), "entry_span_cached reads db1 log_indices")
+
+  // Switch to colliding db2: must not serve db1's contiguous [1, 2].
+  core.db = db2
+  hg_must(core.entry_span_cached(HG_ST, 7).is_none(), "db2 rejects colliding db1 log_indices via entry_span_cached")
+  let ns2 = core.entry_numbers(HG_ST, 7)
+  hg_must(ns2 == [1, 3], "db2 reads its own [1, 3]")
+  hg_must(core.entry_span_cached(HG_ST, 7) == Some(Some((1, 3, 2))), "db2 span reflects gap count 2")
+
+  // invalidate_caches bumps the entry table generation with unchanged write_generation and soon_rollback_count.
+  let li_key = log_index_key(HG_ST, "7", true)
+  let wg_inv = db2.write_generation()
+  let rb_inv = db2.soon_rollback_count()
+  let eg_inv = hg_gen(db2, "entry")
+  hg_must(core.log_indices.get(db2, li_key, wg_inv).is_some(), "log_indices warm before invalidate_caches")
+  db2.invalidate_caches()
+  hg_must(db2.write_generation() == wg_inv && db2.soon_rollback_count() == rb_inv && hg_gen(db2, "entry") > eg_inv, "invalidate_caches moved entry gen alone")
+  hg_must(core.log_indices.get(db2, li_key, wg_inv).is_none(), "log_indices evicted by invalidate_caches via DbGuard")
+
+  // ROLLBACK observation window with unchanged write_generation invalidates log_indices solely via losses.
+  let rb0 = db2.soon_rollback_count()
+  let e0 = hg_gen(db2, "entry")
+  let t0 = hg_gen(db2, "thread")
+  let _ = db2.in_soon_tx(fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(tx : sql::Burst) -> sql::SqlResult[Int] {
+    tx.run("DELETE FROM meta WHERE 0", params=[])
+  })
+  let _ = core.entry_numbers(HG_ST, 7)
+  let wg0 = db2.write_generation()
+  hg_must(core.log_indices.get(db2, li_key, wg0).is_some(), "log_indices warm before ROLLBACK")
+  core.history.entry_spans.clear()
+  let saw_rb = [false]
+  let rb_delta = [0L]
+  let gens_same = [false]
+  let wg_same = [false]
+  let li_evicted = [false]
+  db2.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" {
+      saw_rb[0] = true
+      rb_delta[0] = db2.soon_rollback_count() - rb0
+      gens_same[0] = hg_gen(db2, "entry") == e0 && hg_gen(db2, "thread") == t0
+      wg_same[0] = db2.write_generation() == wg0
+      li_evicted[0] = core.entry_span_cached(HG_ST, 7).is_none() && core.log_indices.get(db2, li_key, wg0).is_none()
+    }
+  })
+  db2.rollback_soon()
+  db2.observe_writes(fn(_ : String) -> Unit {})
+  hg_must(saw_rb[0], "log_indices: saw ROLLBACK")
+  hg_must(rb_delta[0] == 1L, "log_indices: soon_rollback_count bumped before observer")
+  hg_must(gens_same[0], "log_indices: entry and thread generations unchanged during ROLLBACK")
+  hg_must(wg_same[0], "log_indices: write_generation unchanged during ROLLBACK")
+  hg_must(li_evicted[0], "log_indices: invalidated during ROLLBACK observer solely via losses")
+
+  // LogIndices::committed rejects handle mismatch, colliding db, mismatched after, read-only, and closed.
+  let _ = core.entry_numbers(HG_ST, 7)
+  let wg1 = db2.write_generation()
+  core.log_indices.committed(db1, db2, li_key, wg1, wg1, [4], None)
+  hg_must(core.log_indices.total == 0, "committed with write_db != current_db clears cache")
+  let _ = core.entry_numbers(HG_ST, 7)
+  let wg1b = db2.write_generation()
+  core.log_indices.committed(db1, db1, li_key, wg1b, wg1b, [4], None)
+  hg_must(core.log_indices.get(db2, li_key, wg1b).is_none(), "committed with colliding db drops stale entry")
+  let _ = core.entry_numbers(HG_ST, 7)
+  let wg2 = db2.write_generation()
+  core.log_indices.committed(db2, db2, li_key, wg2, wg2 + 5L, [4], None)
+  hg_must(core.log_indices.get(db2, li_key, wg2).is_none(), "committed with mismatched after drops entry")
+  let _ = core.entry_numbers(HG_ST, 7)
+  let wg3 = db2.write_generation()
+  db2.set_read_only(true)
+  core.log_indices.committed(db2, db2, li_key, wg3, wg3, [4], None)
+  hg_must(core.log_indices.total == 0, "committed on read-only drops entry")
+  db2.set_read_only(false)
+
+  // Closed handle refused by both get and committed.
+  let _ = core.entry_numbers(HG_ST, 7)
+  let wg_cl = db2.write_generation()
+  hg_must(core.log_indices.get(db2, li_key, wg_cl).is_some(), "warm before close")
+  core.stop()
+  db2.close()
+  hg_must(core.log_indices.get(db2, li_key, wg_cl).is_none(), "closed get returns None")
+  core.log_indices.committed(db2, db2, li_key, wg_cl, wg_cl, [4], None)
+  hg_must(core.log_indices.total == 0, "closed committed clears entry")
+  db1.close()
+  sh1.dispose()
+  sh2.dispose()
+}
+
+test "history guards: ROLLBACK observation window invalidates spans, thread_lasts, suffixes, and commit pairs" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = hg_open_db(rt, "hg-rb")
+  hg_seed_thread(db, HG_ST, 7, 10)
+  hg_seed_entry(db, HG_ST, 7, 1)
+  hg_seed_entry(db, HG_ST, 7, 2)
+  let core = hg_core(rt, db)
+
+  let _ = core.history_entries_read(HG_ST, 7)
+  let _ = core.thread_position_read(HG_ST, 7)
+  let suf = core.history_suffix(HG_ST, 7, 2)
+  suf.low = 1
+  core.history_keep_suffix(entry_span_key(HG_ST, 7), suf, false)
+
+  // Real upsert builds entry_upserts chain before rollback.
+  let e_before = hg_gen(db, "entry")
+  hg_seed_entry(db, HG_ST, 7, 3)
+  let e_after = hg_gen(db, "entry")
+  core.history.entry_suffix_committed(db, HG_ST, e_before, e_after, [(7, 3)])
+  core.history.entry_span_committed_pairs(db, HG_ST, e_before, e_after, [(7, 3)])
+  let prev_suf = EntrySuffix::{ db: suf.db, guard_: suf.guard_.copy(), low: suf.low, high: suf.high, used: suf.used }
+  hg_must(core.entry_span_cached(HG_ST, 7) == Some(Some((1, 3, 3))), "span warm")
+  hg_must(core.thread_position_cached(HG_ST, 7) == Some((10, false)), "thread_last warm")
+  hg_must(core.history.suffix_valid(db, prev_suf, suf), "suffix valid before rollback")
+
+  let span_rb_ok = [false]
+  let thread_rb_ok = [false]
+  let suffix_rb_ok = [false]
+  hg_rollback_check(db, "all caches", fn() -> Bool {
+    span_rb_ok[0] = !core.history.entry_span_guard.is_current(db) && core.entry_span_cached(HG_ST, 7).is_none()
+    thread_rb_ok[0] = core.thread_position_cached(HG_ST, 7).is_none()
+    let fresh_suf = core.history_suffix(HG_ST, 7, 3)
+    suffix_rb_ok[0] = fresh_suf.low == 3 && !core.history.suffix_valid(db, prev_suf, fresh_suf)
+    span_rb_ok[0] && thread_rb_ok[0] && suffix_rb_ok[0]
+  })
+
+  // entry_span_committed_pairs directly inside a ROLLBACK observer (gens unchanged, losses +1).
+  let _ = core.history_entries_read(HG_ST, 7)
+  let g_pre_rb = hg_gen(db, "entry")
+  hg_rollback_check(db, "entry_span_committed_pairs", fn() -> Bool {
+    core.history.entry_span_committed_pairs(db, HG_ST, g_pre_rb, g_pre_rb, [])
+    core.history.entry_spans.length() == 0 && !core.history.entry_span_guard.is_valid()
+  })
+
+  // thread_last_raise does not skip raise() after ROLLBACK observation window.
+  let _ = core.thread_position_read(HG_ST, 7)
+  let raised = [false]
+  hg_rollback_check(db, "thread_last_raise", fn() -> Bool {
+    core.thread_last_raise(HG_ST, 7, 5, fn() -> Unit { raised[0] = true })
+    raised[0]
+  })
+
+  core.stop()
+  db.close()
+  sh.dispose()
+}
+
+test "history guards: read-only and closed handles refuse cache reuse and writeback" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = hg_open_db(rt, "hg-ro")
+  hg_seed_thread(db, HG_ST, 7, 10)
+  hg_seed_entry(db, HG_ST, 7, 1)
+  hg_seed_entry(db, HG_ST, 7, 2)
+  let core = hg_core(rt, db)
+
+  let _ = core.history_entries_read(HG_ST, 7)
+  let _ = core.thread_position_read(HG_ST, 7)
+  let suf = core.history_suffix(HG_ST, 7, 2)
+  suf.low = 1
+  core.history_keep_suffix(entry_span_key(HG_ST, 7), suf, false)
+
+  db.set_read_only(true)
+  hg_must(core.entry_span_cached(HG_ST, 7).is_none(), "ro entry_span_cached none")
+  hg_must(core.thread_position_cached(HG_ST, 7).is_none(), "ro thread_position_cached none")
+  let ro_suf = core.history_suffix(HG_ST, 7, 2)
+  hg_must(ro_suf.low == 2 && !ro_suf.guard_.is_valid(), "ro history_suffix returns one-shot unguarded suffix")
+  core.history_keep_suffix(entry_span_key(HG_ST, 7), ro_suf, false)
+  hg_must(!core.history.suffixes.contains(entry_span_key(HG_ST, 7)), "ro history_keep_suffix refuses writeback")
+  let _ = core.history_entries_read(HG_ST, 7)
+  hg_must(core.history.entry_spans.length() == 0, "ro history_entries_read does not cache")
+  let _ = core.thread_position_read(HG_ST, 7)
+  hg_must(core.history.thread_lasts.length() == 0, "ro thread_position_read does not cache")
+  let sums : Map[Int, store::EntryFillSummary] = Map::new()
+  hg_must(core.history_slice_summaries(HG_ST, [7], sums), "ro history_slice_summaries still reads")
+  hg_must(sums.get(7).is_some() && core.history.entry_spans.length() == 0 && core.history.thread_lasts.length() == 0, "ro slice does not cache")
+
+  db.set_read_only(false)
+  let _ = core.history_entries_read(HG_ST, 7)
+  let _ = core.thread_position_read(HG_ST, 7)
+  let suf_w = core.history_suffix(HG_ST, 7, 2)
+  core.history_keep_suffix(entry_span_key(HG_ST, 7), suf_w, false)
+
+  core.stop()
+  db.close()
+  hg_must(core.entry_span_cached(HG_ST, 7).is_none(), "closed entry_span_cached none")
+  hg_must(core.thread_position_cached(HG_ST, 7).is_none(), "closed thread_position_cached none")
+  let cl_suf = core.history_suffix(HG_ST, 7, 2)
+  hg_must(!cl_suf.guard_.is_valid(), "closed history_suffix invalid guard")
+  core.history_keep_suffix(entry_span_key(HG_ST, 7), cl_suf, false)
+  hg_must(!core.history.suffixes.contains(entry_span_key(HG_ST, 7)), "closed history_keep_suffix refuses writeback")
+  let sums_cl : Map[Int, store::EntryFillSummary] = Map::new()
+  hg_must(!core.history_slice_summaries(HG_ST, [7], sums_cl), "closed history_slice_summaries returns false")
+
+  sh.dispose()
+}
+
+test "history guards: stood_in mid-read mutations block stale summaries and cache writes" {
+  let rt = effect::Runtime::new()
+  let (alt_sh, alt_db) = hg_open_db(rt, "hg-mid-alt")
+  hg_seed_thread(alt_db, HG_ST, 7, 50)
+  hg_seed_entry(alt_db, HG_ST, 7, 1)
+
+  let mode = [""]
+  let hits = [0]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let alt_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let (sh, db) = hg_open_stood_in(rt, "hg-mid", fn(_b : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if op != "sql.all" || mode[0] == "" { return }
+    let q = hg_sql_of(args)
+    match (db_cell[0], alt_cell[0], core_cell[0]) {
+      (Some(d), Some(alt), Some(c)) => match mode[0] {
+        "entry-write" if q.contains("FROM json_each") && q.contains("entry") => {
+          mode[0] = ""; hits[0] += 1; hg_seed_entry(d, HG_ST, 7, 9)
+        }
+        "entry-cloud-evict" if q.contains("FROM json_each") && q.contains("entry") => {
+          mode[0] = ""; hits[0] += 1; hg_seed_thread(d, HG_ST, 7, 10, cloud_evicted=true)
+        }
+        "entry-rollback" if q.contains("FROM json_each") && q.contains("entry") => {
+          mode[0] = ""; hits[0] += 1; hg_trigger_unrelated_rollback(d)
+        }
+        "entry-switch" if q.contains("FROM json_each") && q.contains("entry") => {
+          mode[0] = ""; hits[0] += 1; c.db = alt
+        }
+        "warm-entry-write" if q.contains("FROM thread AS t") => {
+          mode[0] = ""; hits[0] += 1; hg_seed_entry(d, HG_ST, 7, 11)
+        }
+        "warm-thread-switch" if q.contains("FROM thread AS t") => {
+          mode[0] = ""; hits[0] += 1; c.db = alt
+        }
+        "thread-write" if q.contains("FROM thread AS t") => {
+          mode[0] = ""; hits[0] += 1; hg_seed_thread(d, HG_ST, 7, 88)
+        }
+        "thread-rollback" if q.contains("FROM thread AS t") => {
+          mode[0] = ""; hits[0] += 1; hg_trigger_unrelated_rollback(d)
+        }
+        "thread-switch" if q.contains("FROM thread AS t") => {
+          mode[0] = ""; hits[0] += 1; c.db = alt
+        }
+        "slice-entry-write" if q.contains("FROM json_each") && q.contains("entry") => {
+          mode[0] = ""; hits[0] += 1; hg_seed_entry(d, HG_ST, 7, 12)
+        }
+        "slice-thread-write" if q.contains("FROM json_each") && q.contains("entry") => {
+          mode[0] = ""; hits[0] += 1; hg_seed_thread(d, HG_ST, 7, 77)
+        }
+        "slice-cloud-evict" if q.contains("FROM json_each") && q.contains("entry") => {
+          mode[0] = ""; hits[0] += 1; hg_seed_thread(d, HG_ST, 7, 10, cloud_evicted=true)
+        }
+        "slice-rollback" if q.contains("FROM json_each") && q.contains("entry") => {
+          mode[0] = ""; hits[0] += 1; hg_trigger_unrelated_rollback(d)
+        }
+        "slice-switch" if q.contains("FROM json_each") && q.contains("entry") => {
+          mode[0] = ""; hits[0] += 1; c.db = alt
+        }
+        "window-write" if q.contains("ORDER BY n DESC LIMIT") => {
+          mode[0] = ""; hits[0] += 1; hg_seed_entry(d, HG_ST, 7, 15)
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  })
+
+  hg_seed_thread(db, HG_ST, 7, 10)
+  hg_seed_entry(db, HG_ST, 7, 1)
+  hg_seed_entry(db, HG_ST, 7, 2)
+  let core = hg_core(rt, db)
+  db_cell[0] = Some(db)
+  alt_cell[0] = Some(alt_db)
+  core_cell[0] = Some(core)
+
+  // 1. Cold history_entries_read: returns None (0 HistoryRead dispatched) and refuses caching.
+  for m in ["entry-write", "entry-cloud-evict", "entry-rollback", "entry-switch"] {
+    core.db = db
+    core.history.clear()
+    mode[0] = m
+    hg_must(core.history_entries_read(HG_ST, 7).is_none(), m + " returns None without dispatching read")
+    hg_must(mode[0] == "", m + " fired")
+    if m == "entry-switch" {
+      hg_must(core.history.entry_spans.length() == 0, m + " refused caching")
+      core.db = db
+    } else {
+      hg_must(core.entry_span_cached(HG_ST, 7).is_none(), m + " refused caching stale span")
+    }
+  }
+
+  // 2. Warm span hit + positive non-evicted dispatch + mid-read entry mutation or handle switch.
+  core.db = db
+  core.history.clear()
+  hg_seed_thread(db, HG_ST, 7, 10)
+  core.entry_span_put(HG_ST, 7, hg_gen(db, "entry"), Some((1, 2, 2)))
+  hg_must(core.history_entries_read(HG_ST, 7) is Some(HistoryRead::Entries(7, TRead::After(2))), "warm positive non-evicted dispatches After(2)")
+  for m in ["warm-entry-write", "warm-thread-switch"] {
+    core.db = db
+    core.history.clear()
+    let g_e = hg_gen(db, "entry")
+    core.entry_span_put(HG_ST, 7, g_e, Some((1, 2, 2)))
+    mode[0] = m
+    hg_must(core.history_entries_read(HG_ST, 7).is_none(), m + " returns None on stale warm summary")
+    hg_must(mode[0] == "", m + " fired")
+
+    core.db = db
+    core.history.clear()
+    let g_e2 = hg_gen(db, "entry")
+    core.entry_span_put(HG_ST, 7, g_e2, Some((1, 2, 2)))
+    let probes = HoleProbes::new()
+    probes.push(7)
+    mode[0] = m
+    hg_must(core.history_probe_step(HG_ST, probes).is_none() && probes.failed && probes.length() == 1, m + " probe fails closed and requeues")
+    hg_must(mode[0] == "", m + " probe fired")
+  }
+
+  // 3. thread_position_read mid-read write / rollback / handle switch: returns None and refuses caching.
+  for m in ["thread-write", "thread-rollback", "thread-switch"] {
+    core.db = db
+    core.history.clear()
+    mode[0] = m
+    hg_must(core.thread_position_read(HG_ST, 7).is_none(), m + " returns None")
+    hg_must(mode[0] == "", m + " fired")
+    if m == "thread-switch" {
+      hg_must(core.history.thread_last_held == 0, m + " refused caching")
+      hg_must(core.thread_position_cached(HG_ST, 7).is_none(), m + " alt has no cached position")
+      core.db = db
+      hg_must(core.thread_position_cached(HG_ST, 7).is_none(), m + " original db has no cached position")
+    } else {
+      hg_must(core.thread_position_cached(HG_ST, 7).is_none(), m + " refused caching stale position")
+    }
+  }
+
+  // 4. history_slice_summaries dual-table guards: all mutations return false and publish neither half.
+  for m in ["slice-entry-write", "slice-thread-write", "slice-cloud-evict", "slice-rollback", "slice-switch"] {
+    core.db = db
+    core.history.clear()
+    mode[0] = m
+    let sums : Map[Int, store::EntryFillSummary] = Map::new()
+    hg_must(!core.history_slice_summaries(HG_ST, [7], sums), m + " returns false")
+    hg_must(mode[0] == "" && core.history.entry_spans.length() == 0 && core.history.thread_last_held == 0, m + " published neither half")
+  }
+
+  // 5. entry_window mid-read write refuses keeping suffix.
+  core.db = db
+  core.history.clear()
+  let suf = core.history_suffix(HG_ST, 7, 2)
+  mode[0] = "window-write"
+  let step = core.history_hole_window(HG_ST, 7, suf)
+  core.history_keep_suffix(entry_span_key(HG_ST, 7), suf, step is HoleStep::Below)
+  hg_must(mode[0] == "" && step is HoleStep::Error && !suf.guard_.is_valid() && !core.history.suffixes.contains(entry_span_key(HG_ST, 7)), "window-write cleared suffix and refused keep")
+
+  hg_must(hits[0] == 17, "all 17 stood_in read injections fired, got " + hits[0].to_string())
+  db_cell[0] = None
+  alt_cell[0] = None
+  core_cell[0] = None
+  core.stop()
+  db.close()
+  alt_db.close()
+  sh.dispose()
+  alt_sh.dispose()
+}
+
+test "history guards: mid-write handle switch blocks all post-write success side effects" {
+  let rt = effect::Runtime::new()
+  let (alt_sh, alt_db) = hg_open_db(rt, "hg-wr-alt")
+  hg_seed_thread(alt_db, HG_ST, 7, 10)
+  hg_seed_entry(alt_db, HG_ST, 7, 1)
+
+  let mode = [""]
+  let hits = [0]
+  let alt_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let (sh, db) = hg_open_stood_in(rt, "hg-wr", fn(_b : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if mode[0] == "" { return }
+    let q = hg_sql_of(args)
+    match (alt_cell[0], core_cell[0]) {
+      (Some(alt), Some(c)) => match mode[0] {
+        "apply-switch" if op == "sql.run" && q.contains("INTO entry") => {
+          mode[0] = ""; hits[0] += 1; c.db = alt
+        }
+        "group-switch" if op == "sql.run" && q.contains("INTO entry") => {
+          mode[0] = ""; hits[0] += 1; c.db = alt
+        }
+        "rev-switch" if op == "sql.all" && q.contains("SELECT json FROM entry WHERE") => {
+          mode[0] = ""; hits[0] += 1; c.events.db = alt
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  })
+
+  hg_seed_thread(db, HG_ST, 7, 10)
+  hg_seed_entry(db, HG_ST, 7, 1)
+  hg_seed_entry(db, HG_ST, 7, 2)
+  let core = hg_core(rt, db)
+  alt_cell[0] = Some(alt_db)
+  core_cell[0] = Some(core)
+
+  // 1. history_apply mid-write switch blocks side effects, clears caches, and returns None.
+  let _ = core.history_entries_read(HG_ST, 7)
+  let _ = core.entry_numbers(HG_ST, 7)
+  let _ = core.page_entry_run(HG_ST, 7, 2)
+  core.events.dirty_threads.set(7, true)
+  let written = [0]
+  core.events.on_entry_written = fn(_th : Int, _n : Int, _ed : Option[Int]) -> Unit { written[0] += 1 }
+  let _ = core.outbox.take()
+  mode[0] = "apply-switch"
+  let r1 = core.history_apply(HG_ST, HistoryRead::Entries(7, TRead::After(2)), 200, hg_entry_page_json(7, 3, 3))
+  hg_must(mode[0] == "" && r1.is_none(), "history_apply switch returned None")
+  hg_must(
+    written[0] == 0 && core.events.dirty_threads.contains(7) && hg_overlay_count(core, "chat_window") == 0 &&
+    core.history.entry_spans.length() == 0 && core.chat_page_reads.entry_runs.length() == 0 && core.log_indices.total == 0,
+    "history_apply switch blocked side effects and cleared caches",
+  )
+
+  // 2. history_apply_entries_group mid-write switch blocks side effects, clears caches, and returns [].
+  core.db = db
+  core.events.db = db
+  let _ = core.history_entries_read(HG_ST, 7)
+  let _ = core.entry_numbers(HG_ST, 7)
+  let _ = core.page_entry_run(HG_ST, 7, 3)
+  core.events.dirty_threads.set(7, true)
+  written[0] = 0
+  let _ = core.outbox.take()
+  mode[0] = "group-switch"
+  let r2 = core.history_apply_entries_group(HG_ST, [(7, TRead::After(3), hg_entry_page_json(7, 4, 4))], true)
+  hg_must(mode[0] == "" && r2.length() == 0, "history_apply_entries_group switch returned []")
+  hg_must(
+    written[0] == 0 && core.events.dirty_threads.contains(7) && hg_overlay_count(core, "chat_window") == 0 &&
+    core.history.entry_spans.length() == 0 && core.chat_page_reads.entry_runs.length() == 0 && core.log_indices.total == 0,
+    "history_apply_entries_group switch blocked side effects and cleared caches",
+  )
+
+  // 3. revision_page mid-tx switch blocks moved, on_entry_written, OverlayApplied, and clears caches.
+  core.db = db
+  core.events.db = db
+  let _ = core.history_entries_read(HG_ST, 7)
+  let _ = core.entry_numbers(HG_ST, 7)
+  let _ = core.page_entry_run(HG_ST, 7, 4)
+  hg_seed_revision_pending(db, HG_ST, 7, 2L)
+  let cut0 = core.events.revisions.cut
+  written[0] = 0
+  let _ = core.outbox.take()
+  mode[0] = "rev-switch"
+  hg_must(!core.revision_page(core.events, 7, false, 0L, 2L, 2L, [hg_revised_row(7, 1, "sw-path")]), "rev-switch returns false")
+  hg_must(
+    mode[0] == "" && core.events.revisions.cut == cut0 && written[0] == 0 && hg_overlay_count(core, "chat_window") == 0 &&
+    core.history.entry_spans.length() == 0 && core.chat_page_reads.entry_runs.length() == 0 && core.log_indices.total == 0,
+    "rev-switch blocked side effects and cleared caches",
+  )
+
+  // 4. Hook closures reject stale captured db after core.db switches.
+  core.db = db
+  core.events.db = db
+  let _ = core.page_entry_run(HG_ST, 7, 4)
+  hg_must(core.chat_page_reads.entry_runs.length() == 1, "entry_run seeded")
+  core.db = alt_db
+  (core.events.on_entry_numbers)(0L, 1L, [(7, 5)], [])
+  hg_must(core.chat_page_reads.entry_runs.length() == 0, "on_entry_numbers cleared entry_runs on switched db")
+  core.db = db
+  let _ = core.page_entry_run(HG_ST, 7, 4)
+  core.db = alt_db
+  (core.events.on_entries_committed)(0L, 1L, [7])
+  hg_must(core.chat_page_reads.entry_runs.length() == 0, "on_entries_committed cleared entry_runs on switched db")
+
+  hg_must(hits[0] == 3, "all 3 stood_in write injections fired, got " + hits[0].to_string())
+  alt_cell[0] = None
+  core_cell[0] = None
+  core.events.db = db
+  core.db = db
+  core.stop()
+  db.close()
+  alt_db.close()
+  sh.dispose()
+  alt_sh.dispose()
+}
+
+test "history guards: warm 0-SQL hits, commit advances, and cross-station thread_since preservation" {
+  let rt = effect::Runtime::new()
+  let (sh, db) = hg_open_db(rt, "hg-warm")
+  hg_seed_thread(db, HG_ST, 1, 5)
+  hg_seed_thread(db, HG_ST, 2, 6)
+  hg_seed_thread(db, HG_ST2, 1, 10)
+  hg_seed_entry(db, HG_ST, 1, 1)
+  hg_seed_entry(db, HG_ST, 1, 2)
+  let core = hg_core(rt, db)
+
+  // Warm entry_spans + thread_lasts hit with 0 SQL (direct ran.length comparison).
+  let s1 : Map[Int, store::EntryFillSummary] = Map::new()
+  hg_must(core.history_slice_summaries(HG_ST, [1], s1), "cold slice")
+  let at_warm = sh.ran.length()
+  let s2 : Map[Int, store::EntryFillSummary] = Map::new()
+  hg_must(core.history_slice_summaries(HG_ST, [1], s2), "warm slice")
+  hg_must(sh.ran.length() == at_warm, "warm hit ran 0 SQL statements")
+
+  // history_apply advances entry_spans and suffix normally.
+  let suf = core.history_suffix(HG_ST, 1, 2)
+  suf.low = 1
+  core.history_keep_suffix(entry_span_key(HG_ST, 1), suf, false)
+  let _ = core.history_apply(HG_ST, HistoryRead::Entries(1, TRead::After(2)), 200, hg_entry_page_json(1, 3, 3))
+  hg_must(core.entry_span_cached(HG_ST, 1) == Some(Some((1, 3, 3))), "history_apply advanced span")
+  hg_must(suf.low == 1 && suf.high == 3, "history_apply advanced suffix")
+
+  // history_apply_entries_group advances entry_spans and suffix normally.
+  let _ = core.history_apply_entries_group(HG_ST, [(1, TRead::After(3), hg_entry_page_json(1, 4, 4))], true)
+  hg_must(core.entry_span_cached(HG_ST, 1) == Some(Some((1, 4, 4))), "history_apply_entries_group advanced span")
+  hg_must(suf.high == 4, "history_apply_entries_group advanced suffix")
+
+  // Watched cross-station thread write preserves unrelated threads and stations.
+  let w1 = match store::watch_thread_list(db, HG_ST) { Some(w) => w; None => panic("watch st1") }
+  let w2 = match store::watch_thread_list(db, HG_ST2) { Some(w) => w; None => panic("watch st2") }
+  hg_must(core.thread_position_read(HG_ST, 1) == Some((5, false)), "warm st1#1")
+  hg_must(core.thread_position_read(HG_ST, 2) == Some((6, false)), "warm st1#2")
+  hg_must(core.thread_position_read(HG_ST2, 1) == Some((10, false)), "warm st2#1")
+  let _ = hg_ok(
+    sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      store::thread_run(b, HG_ST, 2, "row", "UPDATE thread SET last = 20 WHERE station = ? AND id = ?", params=[base_codec::json_str(HG_ST), base_codec::json_int(2)])
+    }),
+    "update st1#2",
+  )
+  hg_must(core.thread_position_cached(HG_ST, 1) == Some((5, false)), "st1#1 preserved via thread_since")
+  hg_must(core.thread_position_cached(HG_ST, 2).is_none(), "st1#2 invalidated via thread_since")
+  hg_must(core.thread_position_cached(HG_ST2, 1) == Some((10, false)), "st2#1 preserved across st1 write")
+  hg_must(core.thread_position_read(HG_ST, 2) == Some((20, false)), "st1#2 reads new 20")
+  w1.release()
+  w2.release()
+
+  core.stop()
+  db.close()
+  sh.dispose()
+}
+
+test "history guards: read-only writes, mid-batch fallback switch, extra-delete delta, and dispatch gate" {
+  let rt = effect::Runtime::new()
+  let (alt_sh, alt_db) = hg_open_db(rt, "hg-r3-alt")
+  hg_seed_thread(alt_db, HG_ST, 7, 10)
+  hg_seed_entry(alt_db, HG_ST, 7, 1)
+
+  let mode = [""]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let alt_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let (sh, db) = hg_open_stood_in(rt, "hg-r3", fn(_b : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if mode[0] == "" { return }
+    let q = hg_sql_of(args)
+    match (db_cell[0], alt_cell[0], core_cell[0]) {
+      (Some(d), Some(alt), Some(c)) => match mode[0] {
+        "group-fallback-switch" if op == "sql.run" && q.contains("INTO entry") => {
+          mode[0] = ""; c.db = alt
+        }
+        "extra-delete" if op == "sql.run" && q.contains("INTO entry") => {
+          mode[0] = ""; let _ = d.run("DELETE FROM entry WHERE station = ? AND thread = 999", params=[base_codec::json_str(HG_ST)])
+        }
+        "carry-shared-guard" if op == "sql.all" && q.contains("ORDER BY n DESC LIMIT") => {
+          mode[0] = ""
+          let b = hg_gen(d, "entry")
+          hg_seed_entry(d, HG_ST, 7, 200)
+          let a = hg_gen(d, "entry")
+          c.history.suffix_generation(d, b, a)
+        }
+        "evict-during-window" if op == "sql.all" && q.contains("ORDER BY n DESC LIMIT") => {
+          mode[0] = ""
+          hg_seed_thread(d, HG_ST, 7, 1026, cloud_evicted=true)
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  })
+  hg_seed_thread(db, HG_ST, 7, 10)
+  hg_seed_entry(db, HG_ST, 7, 1)
+  hg_seed_entry(db, HG_ST, 7, 2)
+  hg_seed_entry(db, HG_ST, 999, 1)
+  let core = hg_core(rt, db)
+  db_cell[0] = Some(db)
+  alt_cell[0] = Some(alt_db)
+  core_cell[0] = Some(core)
+
+  // 1. Read-only letters revision & clientKey history_apply emit zero OverlayApplied/OutboxResolved and keep outbox queue.
+  hg_seed_revision_pending(db, HG_ST, 7, 2L)
+  let _ = core.local_outbox.queue_message(OutboxMessage::{
+    station: HG_ST,
+    thread: 7,
+    id: "local-ck-ro",
+    client_key: "ck-ro",
+    author: "lin@example.com",
+    text: "pending",
+    created_at: 1000L,
+    state: "sending",
+    seq: None,
+    final_failed: false,
+    unreached: false,
+    error: None,
+    raw_json: base_codec::json_obj([
+      ("id", base_codec::json_str("local-ck-ro")),
+      ("clientKey", base_codec::json_str("ck-ro")),
+      ("text", base_codec::json_str("pending")),
+      ("createdAt", base_codec::json_int(1000)),
+    ]),
+  })
+  db.set_read_only(true)
+  let _ = core.outbox.take()
+  hg_must(!core.revision_page(core.events, 7, true, 0L, 2L, 2L, [hg_revised_row(7, 1, "ro-let")]), "ro letters revision returns false")
+  let ck_page = base_codec::json_obj([
+    ("last", base_codec::json_int(3)),
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("thread", base_codec::json_int(7)),
+        ("n", base_codec::json_int(3)),
+        ("kind", base_codec::json_str("message")),
+        ("author", base_codec::json_str("lin@example.com")),
+        ("authorKind", base_codec::json_str("person")),
+        ("at", base_codec::json_int(2003)),
+        ("text", base_codec::json_str("ack")),
+        ("clientKey", base_codec::json_str("ck-ro")),
+      ]),
+    ])),
+  ])
+  hg_must(core.history_apply(HG_ST, HistoryRead::Entries(7, TRead::After(2)), 200, ck_page).is_none(), "ro clientKey history_apply returns None")
+  let mut saw_resolved = false
+  let mut saw_overlay = false
+  for ev in core.outbox.take() {
+    match ev {
+      CoreEvent::OutboxResolved(_, _, _, _) => saw_resolved = true
+      CoreEvent::OverlayApplied(_, _, "chat_window") => saw_overlay = true
+      _ => ()
+    }
+  }
+  hg_must(!saw_resolved && !saw_overlay, "ro writes emitted zero OutboxResolved and OverlayApplied")
+  hg_must(core.local_outbox.outbox_entry(HG_ST, 7, "ck-ro").is_some(), "ro clientKey preserved outbox queue")
+  db.set_read_only(false)
+
+  // 2. Three-page group (valid, malformed, valid) switching core.db mid-write writes zero rows to alt_db and leaves no open tx.
+  let bad_page = base_codec::json_obj([("entries", base_codec::json_str("bad"))])
+  mode[0] = "group-fallback-switch"
+  let gr = core.history_apply_entries_group(
+    HG_ST,
+    [(7, TRead::After(2), hg_entry_page_json(7, 3, 3)), (7, TRead::After(3), bad_page), (7, TRead::After(4), hg_entry_page_json(7, 4, 4))],
+    true,
+  )
+  hg_must(mode[0] == "" && gr.length() == 0, "3-page fallback switch aborted")
+  let alt_rows = hg_ok(alt_db.all("SELECT n FROM entry WHERE station = ? AND thread = 7 ORDER BY n", params=[base_codec::json_str(HG_ST)]), "read alt rows")
+  hg_must(alt_rows.length() == 1 && sql::col_int(alt_rows[0], 0) == 1 && !alt_db.has_soon_open(), "alt_db has zero rows written and no open soon tx")
+  core.db = db
+
+  // 3. Extra DELETE during 1-row INSERT (after - before == 2 != 1) invalidates ALL proofs together.
+  let _ = core.history_entries_read(HG_ST, 7)
+  let _ = core.entry_numbers(HG_ST, 7)
+  let _ = core.page_entry_run(HG_ST, 7, 2)
+  let suf = core.history_suffix(HG_ST, 7, 2)
+  suf.low = 1
+  core.history_keep_suffix(entry_span_key(HG_ST, 7), suf, false)
+  mode[0] = "extra-delete"
+  let er = core.events.apply_thread_entries(7, hg_entry_page_json(7, 5, 5), quiet=true)
+  hg_must(mode[0] == "" && er is sql::SqlResult::Err(_), "extra-delete delta mismatch failed closed")
+  hg_must(
+    core.history.entry_spans.length() == 0 && core.history.suffixes.length() == 0 &&
+    core.history.entry_upserts.is_none() && core.chat_page_reads.entry_runs.length() == 0 &&
+    core.log_indices.total == 0,
+    "extra-delete delta mismatch invalidated all proofs together",
+  )
+
+  // 4. Independent pre guard rejects mid-read write even if callback carried shared.guard_.
+  let suf_c = core.history_suffix(HG_ST, 7, 5)
+  core.history_keep_suffix(entry_span_key(HG_ST, 7), suf_c, false)
+  mode[0] = "carry-shared-guard"
+  hg_must(core.entry_window(HG_ST, 7, suf_c) is GapSuffix::Failed && mode[0] == "", "entry_window rejected carried shared guard")
+
+  // 5. Concurrent cloudEvicted=true during long-thread entry_window discards planned HistoryRead.
+  hg_seed_thread(db, HG_ST, 7, 1026)
+  hg_seed_entry(db, HG_ST, 7, 1)
+  let _ = hg_ok(
+    db.run(
+      "WITH RECURSIVE ns(n) AS (VALUES(3) UNION ALL SELECT n + 1 FROM ns WHERE n < 1026) INSERT OR REPLACE INTO entry (station, thread, n, json) SELECT ?, 7, n, '{\"kind\":\"message\"}' FROM ns",
+      params=[base_codec::json_str(HG_ST)],
+    ),
+    "seed long thread for evict-during-window",
+  )
+  core.history.clear()
+  mode[0] = "evict-during-window"
+  let ev_read = core.history_entries_read(HG_ST, 7)
+  hg_must(mode[0] == "" && ev_read.is_none(), "cloudEvicted flip during entry_window blocked HistoryRead")
+  hg_must(!core.history_entry_dispatch_allowed(HG_ST, HistoryRead::Entries(7, TRead::Latest)), "dispatch gate blocks cloudEvicted")
+
+  // 6. history_thread_behind distinguishes None (invalidation) from Some(false) (cloudEvicted).
+  hg_must(core.history_thread_behind(HG_ST, 7) == Some(false), "cloudEvicted returns Some(false)")
+  hg_seed_thread(db, HG_ST, 7, 1030, cloud_evicted=false)
+  let link = core.history_link(HG_ST)
+  let behind : Map[Int, Bool] = Map::new()
+  behind.set(7, true)
+  link.catching = Some(HistoryCatching::{ epoch: 1, tallied: true, tallying: false, caught: Map::new(), behind, boosted: Map::new() })
+  hg_must(core.history_thread_behind(HG_ST, 7) == Some(true), "active behind thread returns Some(true)")
+  core.db = alt_db
+  hg_must(core.history_thread_behind(HG_ST, 7) == Some(true), "switched alt_db returns Some(true)")
+  alt_db.close()
+  hg_must(core.history_thread_behind(HG_ST, 7).is_none(), "closed db returns None")
+  hg_must(!core.history_caught_up_mark(HG_ST, 7, false) && behind.contains(7), "None keeps thread pending in behind")
+  core.db = db
+
+  // 7. Entry_numbers_checked returns None on SQL error instead of [] -> Latest.
+  db.close()
+  hg_must(core.entry_numbers_checked(HG_ST, 7).is_none(), "closed db entry_numbers_checked returns None")
+
+  // 8. Hook collision with aligned generations, core.db=A, events.db=B, (0, 0, []), and unrelated entry_run.
+  let (c1_sh, c1_db) = hg_open_db(rt, "hg-hk-1")
+  let (c2_sh, c2_db) = hg_open_db(rt, "hg-hk-2")
+  hg_align_table_gen(c1_db, c2_db, "entry")
+  let hk_core = hg_core(rt, c1_db)
+  let _ = hk_core.page_entry_run(HG_ST, 9, 2)
+  hg_must(hk_core.chat_page_reads.entry_runs.length() == 1, "unrelated entry_run seeded")
+  let bg = hg_gen(c2_db, "entry")
+  hk_core.events.db = c2_db
+  hk_core.events.with_entry_write(c2_db, c2_db.soon_rollback_count(), 0, 0, fn() -> Unit {
+    (hk_core.events.on_entries_committed)(bg, bg, [])
+  })
+  hg_must(hk_core.chat_page_reads.entry_runs.length() == 0, "hook cleared entry_runs on aligned write_db != core.db")
+  hk_core.events.db = c1_db
+  hk_core.stop()
+  c1_db.close()
+  c2_db.close()
+  c1_sh.dispose()
+  c2_sh.dispose()
+
+  db_cell[0] = None
+  alt_cell[0] = None
+  core_cell[0] = None
+  core.stop()
+  sh.dispose()
+  alt_sh.dispose()
+}

@@ -206,10 +206,19 @@ fn ClientCore::revision_page(
 ) -> Bool {
   let st = ev.station
   let key = th.to_string()
-  let before = ev.db.table_generation("entry")
+  let db0 = self.db
+  if !sql_usable(db0) || !physical_equal(db0, ev.db) {
+    self.invalidate_entry_proofs()
+    return false
+  }
+  let pre_entry = store::DbGuard::new(["entry"], require_trusted=false)
+  if pre_entry.settle(db0) == store::DbSettle::Unusable {
+    self.invalidate_entry_proofs()
+    return false
+  }
   let changed : Array[Int] = []
   let more = [false]
-  let res = sql::Burst::new(ev.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
+  let res = sql::Burst::new(db0).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let target = match read_revision(b, st, PENDING_KIND + key) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(Some(pair)) => pair
@@ -288,25 +297,44 @@ fn ClientCore::revision_page(
   match res {
     sql::SqlResult::Err(_) => { ev.burst_rolled_back(); false }
     sql::SqlResult::Ok(applied) => {
-      ev.burst_committed()
-      if !applied { return false }
+      if !applied {
+        ev.burst_committed()
+        return false
+      }
+      if letters || changed.length() == 0 {
+        if !physical_equal(db0, ev.db) || !physical_equal(db0, self.db) || !sql_usable(db0) || !pre_entry.is_current(db0) {
+          ev.burst_rolled_back()
+          self.invalidate_entry_proofs()
+          return false
+        }
+        ev.burst_committed()
+      } else {
+        // Each entry written again in place is one known upsert of a number already held: spans and suffixes keep,
+        // and a page read of it goes as any write (`on_entries_committed`), never taken for one appended.
+        let after_entry = store::DbGuard::new(["entry"], require_trusted=false)
+        if !physical_equal(db0, ev.db) || !physical_equal(db0, self.db) || !sql_usable(db0) || !pre_entry.same_epoch(db0) ||
+        after_entry.settle(db0) == store::DbSettle::Unusable || !after_entry.is_valid() ||
+        !entry_write_delta_ok(pre_entry.gen_at(0), after_entry.gen_at(0), changed.length(), 0) {
+          ev.burst_rolled_back()
+          self.invalidate_entry_proofs()
+          return false
+        }
+        let pairs : Array[(Int, Int)] = []
+        for n in changed { pairs.push((th, n)) }
+        let before_gen = pre_entry.gen_at(0)
+        let after_gen = after_entry.gen_at(0)
+        self.history.entry_suffix_committed(db0, st, before_gen, after_gen, pairs, after_guard=Some(after_entry))
+        self.history.entry_span_committed_pairs(db0, st, before_gen, after_gen, pairs)
+        ev.with_entry_write(db0, db0.soon_rollback_count(), changed.length(), 0, fn() -> Unit {
+          (ev.on_entries_committed)(before_gen, after_gen, [th])
+        })
+        ev.burst_committed()
+        for n in changed { (ev.on_entry_written)(th, n, None) }
+      }
       // After commit: a page of the thread read meanwhile is read again whenever
       // any revised row arrived (even if absent locally), but not on an empty missing tail.
       if rows.length() > 0 { ev.revisions.moved(th) }
       if changed.length() > 0 {
-        if !letters {
-          // Each entry written again in place is one known upsert of a number already held: spans and suffixes keep,
-          // and a page read of it goes as any write (`on_entries_committed`), never taken for one appended.
-          let pairs : Array[(Int, Int)] = []
-          for n in changed { pairs.push((th, n)) }
-          let now = ev.db.table_generation("entry")
-          if !ev.db.is_read_only() {
-            self.history.entry_suffix_committed(ev.db.id, st, before, now, pairs)
-            self.history.entry_span_committed_pairs(ev.db, st, before, now, pairs)
-          }
-          (ev.on_entries_committed)(before, now, [th])
-          for n in changed { (ev.on_entry_written)(th, n, None) }
-        }
         self.page_thread_changed(st, th)
         self.outbox.tell(CoreEvent::OverlayApplied(st, th.to_string(), "chat_window"))
       }

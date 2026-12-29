@@ -41,10 +41,11 @@ struct EntryWalk {
   mut maximum : Option[(store::DbGuard, Int)]
   mut proof : Option[EntrySuffix]
   mut cursor : Option[EntrySuffix]
+  mut ro_cursor : Option[(String, Int, EntrySuffix)]
 }
 
 fn ClientCore::entry_walk(self : ClientCore, st : String) -> EntryWalk {
-  EntryWalk::{ db: self.db, run_epoch: self.run_epoch, station_epoch: self.local_outbox.station_epoch(st), last: None, maximum: None, proof: None, cursor: None }
+  EntryWalk::{ db: self.db, run_epoch: self.run_epoch, station_epoch: self.local_outbox.station_epoch(st), last: None, maximum: None, proof: None, cursor: None, ro_cursor: None }
 }
 
 fn ClientCore::entry_current(self : ClientCore, st : String, walk : EntryWalk) -> Bool {
@@ -52,6 +53,10 @@ fn ClientCore::entry_current(self : ClientCore, st : String, walk : EntryWalk) -
 }
 
 fn ClientCore::entry_present(self : ClientCore, st : String, th : Int, lo : Int, hi : Int) -> Option[Bool] {
+  let db0 = self.db
+  let pre = store::DbGuard::new(["entry"], require_trusted=false)
+  let pre_ok = pre.settle(db0) != store::DbSettle::Unusable
+  let pre_ro = db0.is_read_only()
   let args = [base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(lo)]
   let query = if lo == hi {
     "SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n = ?"
@@ -59,10 +64,17 @@ fn ClientCore::entry_present(self : ClientCore, st : String, th : Int, lo : Int,
     args.push(base_codec::json_int(hi))
     "SELECT 1 FROM entry WHERE station = ? AND thread = ? AND n BETWEEN ? AND ? LIMIT 1"
   }
-  match self.db.all(query, params=args) {
+  let res = match db0.all(query, params=args) {
     sql::SqlResult::Ok(rows) => Some(rows.length() > 0)
-    sql::SqlResult::Err(_) => None
+    sql::SqlResult::Err(_) => return None
   }
+  if !physical_equal(db0, self.db) || db0.is_closed() { return None }
+  if pre_ok {
+    if !pre.is_current(self.db) { return None }
+  } else if !(pre_ro && self.db.is_read_only()) {
+    return None
+  }
+  res
 }
 
 /// All three requests name keys missing at planning time. Only a committed key in that
@@ -122,11 +134,17 @@ fn ClientCore::entry_max(self : ClientCore, st : String, th : Int) -> Option[Int
   match store::log_max_n(db, "entry", st, th) {
     sql::SqlResult::Err(_) => None
     sql::SqlResult::Ok(0) => {
-      if !physical_equal(db, self.db) { return None }
+      if !physical_equal(db, self.db) || db.is_closed() { return None }
+      if guard_ok && !g.is_current(self.db) { return None }
       match self.entry_present(st, th, 0, 0) {
-        Some(true) => Some(0)
+        Some(true) => {
+          if guard_ok && !g.is_current(self.db) { return None }
+          Some(0)
+        }
         Some(false) => {
-          if guard_ok && physical_equal(db, self.db) && g.is_current(self.db) {
+          if !physical_equal(db, self.db) || db.is_closed() { return None }
+          if guard_ok {
+            if !g.is_current(self.db) { return None }
             self.entry_span_put(st, th, g.gens[0], None)
           }
           Some(-1)
@@ -142,30 +160,48 @@ fn ClientCore::entry_max(self : ClientCore, st : String, th : Int) -> Option[Int
 /// run can miss a whole burst. The primary key makes a count exact
 /// between the two runs, and we never count more than one window.
 fn ClientCore::entry_tail(self : ClientCore, st : String, th : Int, high : Int, walk : EntryWalk) -> Option[EntrySuffix] {
+  if self.db.is_read_only() || self.db.is_closed() {
+    walk.proof = None
+    walk.cursor = None
+    return None
+  }
   let key = entry_span_key(st, th)
   let active = self.history.active_suffixes.contains(key)
   let shared = self.history_suffix(st, th, high)
   self.history_keep_suffix(key, shared, active)
   match walk.proof {
-    Some(p) if p.db_id == shared.db_id && self.history.suffix_valid(shared.db_id, p.gen, shared.gen) => {
+    Some(p) if self.history.suffix_valid(shared.db, p, shared) => {
       if p.high <= high && p.low < shared.low {
         let gap = shared.low - p.high - 1
         if gap <= 0 {
           shared.low = p.low
         } else if gap <= HISTORY_HOLE_WINDOW {
+          let db0 = self.db
+          let pre = store::DbGuard::new(["entry"], require_trusted=false)
+          let pre_ok = pre.settle(db0) != store::DbSettle::Unusable
           let args = [base_codec::json_str(st), base_codec::json_int(th), base_codec::json_int(p.high), base_codec::json_int(shared.low)]
-          match self.db.all("SELECT COUNT(n) FROM entry WHERE station = ? AND thread = ? AND n > ? AND n < ?", params=args) {
+          match db0.all("SELECT COUNT(n) FROM entry WHERE station = ? AND thread = ? AND n > ? AND n < ?", params=args) {
             sql::SqlResult::Ok(rows) if rows.length() == 1 => {
+              if !physical_equal(db0, self.db) || db0.is_closed() || !pre_ok || !pre.is_current(self.db) ||
+              (shared.guard_.is_valid() && (!physical_equal(shared.db, db0) || !shared.guard_.is_current(self.db))) {
+                shared.guard_.clear()
+                walk.proof = None
+                walk.cursor = None
+                return None
+              }
               if sql::col_int(rows[0], 0) == gap { shared.low = p.low }
             }
-            _ => return None
+            _ => {
+              shared.guard_.clear()
+              return None
+            }
           }
         }
       }
     }
     _ => walk.cursor = None
   }
-  walk.proof = Some(shared)
+  walk.proof = if shared.guard_.is_valid() && physical_equal(shared.db, self.db) && shared.guard_.is_current(self.db) { Some(shared) } else { None }
   Some(shared)
 }
 
@@ -173,13 +209,50 @@ fn ClientCore::entry_tail(self : ClientCore, st : String, th : Int, high : Int, 
 /// below the hole, if any. Keyset pagination stops at the first discontinuity.
 fn ClientCore::entry_suffix(self : ClientCore, st : String, th : Int, top : Int, walk : EntryWalk) -> GapSuffix {
   if top <= 0 { return GapSuffix::Found(1, None) }
+  let db0 = self.db
+  if db0.is_closed() {
+    walk.ro_cursor = None
+    return GapSuffix::Failed
+  }
+  if db0.is_read_only() {
+    walk.proof = None
+    walk.cursor = None
+    let high = match self.entry_top(st, th, walk) { Some(n) => n; None => { walk.ro_cursor = None; return GapSuffix::Failed } }
+    if top > high { walk.ro_cursor = None; return GapSuffix::Missing }
+    let ro = match walk.ro_cursor {
+      Some((cst, cth, c)) if cst == st && cth == th && physical_equal(c.db, db0) && c.high == top => c
+      _ => {
+        walk.ro_cursor = None
+        if top < high {
+          match self.entry_present(st, th, top, top) {
+            Some(true) => ()
+            Some(false) => return GapSuffix::Missing
+            None => return GapSuffix::Failed
+          }
+        }
+        let g = store::DbGuard::new(["entry"], require_trusted=false)
+        let _ = g.settle(db0)
+        EntrySuffix::{ db: db0, guard_: g, low: top, high: top, used: 0L }
+      }
+    }
+    let res = self.entry_window(st, th, ro)
+    match res {
+      GapSuffix::More if !db0.is_closed() && physical_equal(db0, self.db) && db0.is_read_only() => walk.ro_cursor = Some((st, th, ro))
+      _ => walk.ro_cursor = None
+    }
+    return res
+  }
+  walk.ro_cursor = None
   let high = match self.entry_top(st, th, walk) { Some(n) => n; None => return GapSuffix::Failed }
   if top > high { return GapSuffix::Missing }
   let shared = match self.entry_tail(st, th, high, walk) { Some(s) => s; None => return GapSuffix::Failed }
   if top == high { return self.entry_window(st, th, shared) }
   // A lower ceiling must never replace the highest suffix.
   let cursor = match walk.cursor {
-    Some(c) if c.high == top => c
+    Some(c) if physical_equal(c.db, shared.db) && c.high == top => {
+      c.guard_ = shared.guard_.copy()
+      c
+    }
     _ => {
       if top < shared.low {
         match self.entry_present(st, th, top, top) {
@@ -188,7 +261,7 @@ fn ClientCore::entry_suffix(self : ClientCore, st : String, th : Int, top : Int,
           None => return GapSuffix::Failed
         }
       }
-      EntrySuffix::{ db_id: self.db.id, gen: shared.gen, low: top, high: top, used: shared.used }
+      EntrySuffix::{ db: shared.db, guard_: shared.guard_.copy(), low: top, high: top, used: shared.used }
     }
   }
   if shared.low < cursor.low { cursor.low = shared.low }
