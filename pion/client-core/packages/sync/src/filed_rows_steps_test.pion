@@ -6,6 +6,7 @@ import "effect"
 import "sql"
 import "sqlite_shell"
 import "store"
+import "wire"
 
 /// `filed` chats in folders (one in seven asks, one in eleven is not made yet, a third is unread) and `other` listed
 /// ones in none, each with a mark: half of them ask, half are not made yet.
@@ -296,5 +297,100 @@ test "filed rows: hidden, led, and non-live folders with unread mine rows run 0 
   gp_must(path == "narrow", "path: " + path)
   gp_must(mine_sql == 0, "hidden/led/non-live unread mine rows must run 0 mine check SQL, got " + mine_sql.to_string())
   gp_must(narrow == whole, "narrow vs whole: " + fc_differ(narrow, whole))
+  shell.dispose()
+}
+
+fn st_emit_shared(core : ClientCore, rt : effect::Runtime, row : base_codec::Json) -> Unit {
+  match core.station_events(pa_station(0)) {
+    Some(ev) => {
+      let _ = ev.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(row) }])
+    }
+    None => panic("no station stream")
+  }
+  rt.advance(200)
+  let _ = core.drain_frame()
+}
+
+test "filed rows: unrelated chat-shared title edit keeps mine_check O(1) at N=100 and N=300" {
+  for n in [100, 300] {
+    let rows : Array[base_codec::Json] = []
+    rows.push(present::cj_with(fn_row("other", 1, "", FC_NOW, FC_NOW, unread=false), "mine", base_codec::json_bool(false)))
+    for i in 0..<n {
+      let at = FC_NOW - (i + 1).to_int64() * 1000L
+      rows.push(fn_row("f" + i.to_string(), i + 2, "f1", at, at, unread=true))
+    }
+    let (core, shell, rt) = fn_setup([rows], ["f1"])
+    pa_collapse(core, 980, "\\\"folder:f1\\\"")
+    let (_, path0, _, cold_mine) = st_ask(core, shell, 30, false)
+    gp_must(path0 == "narrow" && cold_mine == 1, "N=" + n.to_string() + " cold path=" + path0 + " mine_sql=" + cold_mine.to_string())
+    let (_, _, warm_sql, warm_mine) = st_ask(core, shell, 30, false, reset=false)
+    gp_must(warm_sql == 0 && warm_mine == 0, "N=" + n.to_string() + " warm sql=" + warm_sql.to_string() + " mine=" + warm_mine.to_string())
+    // Capture before apply_sse_batch so synchronous cc_station_hooks refresh is included in the count.
+    let from = shell.ran.length()
+    let renamed = present::cj_with(fn_row("other", 1, "", FC_NOW, FC_NOW, unread=false), "title", base_codec::json_str("Other Renamed"))
+    let renamed = present::cj_with(renamed, "mine", base_codec::json_bool(false))
+    st_emit_shared(core, rt, renamed)
+    let (after, after_path, _, _) = st_ask(core, shell, 30, false, reset=false)
+    let (mine_sql, _, _) = fn_count_stmt(shell, from, views::FILED_MINE_CHECK)
+    gp_must(after_path == "narrow" && mine_sql == 0, "N=" + n.to_string() + " unrelated rename must run 0 FILED_MINE_CHECK, got " + mine_sql.to_string())
+    let (whole, _, _, _) = st_ask(core, shell, 30, true)
+    gp_must(after == whole, "N=" + n.to_string() + " unrelated rename matches whole: " + fc_differ(after, whole))
+    shell.dispose()
+  }
+}
+
+fn st_ask_whole_keep(core : ClientCore, shell : sqlite_shell::SqliteShell, window : Int) -> String {
+  let kept = core.rows_memo
+  let (out, _, _, _) = st_ask(core, shell, window, true)
+  core.rows_memo = kept
+  out
+}
+
+test "filed rows: target chat-shared mine flip (bits 3->6->3 and null) invalidates only that row" {
+  let n = 100
+  let rows : Array[base_codec::Json] = []
+  for i in 0..<n {
+    let at = FC_NOW - (i + 1).to_int64() * 1000L
+    rows.push(fn_row("f" + i.to_string(), i + 1, "f1", at, at, unread=true))
+  }
+  let (core, shell, rt) = fn_setup([rows], ["f1"])
+  pa_collapse(core, 985, "\\\"folder:f1\\\"")
+  let (_, _, _, cold_mine) = st_ask(core, shell, 30, false)
+  gp_must(cold_mine == 1, "cold check primed all 100 rows")
+  let base_jreads = core.rows_memo.json_reads
+  // Verify full-batch step count with a fresh reset so our targeted step bound is grounded.
+  let from_full = shell.ran.length()
+  let _ = st_ask(core, shell, 30, false)
+  let (_, full_steps, _) = fn_count_stmt(shell, from_full, views::FILED_MINE_CHECK)
+  // Step 1: flip f0 from explicit mine=true (bits=3) to omitted $.mine (bits=6, column stays mine=1 inherited).
+  let from_inh = shell.ran.length()
+  let f0_at = FC_NOW - 1000L
+  let inh_row = present::cj_with(fn_row("f0", 1, "f1", f0_at, f0_at, unread=true), "id", base_codec::json_str("f0"))
+  let inh_row = with_field(inh_row, "mine", None)
+  st_emit_shared(core, rt, inh_row)
+  let (after_inh, p_inh, _, _) = st_ask(core, shell, 30, false, reset=false)
+  let (inh_sql, inh_steps, _) = fn_count_stmt(shell, from_inh, views::FILED_MINE_CHECK)
+  let whole_inh = st_ask_whole_keep(core, shell, 30)
+  gp_must(p_inh == "narrow" && inh_sql == 1, "bits 3->6 must run 1 targeted check, got " + inh_sql.to_string())
+  gp_must(inh_steps * 4L < full_steps, "bits 3->6 must probe only f0, not all 100 rows: target=" + inh_steps.to_string() + " full=" + full_steps.to_string())
+  gp_must(after_inh == whole_inh, "bits 3->6 matches whole: " + fc_differ(after_inh, whole_inh))
+  // Step 2: flip f0 back to explicit mine=true (bits=3) — mine_check still holds f1..f99.
+  let from_exp = shell.ran.length()
+  st_emit_shared(core, rt, fn_row("f0", 1, "f1", f0_at, f0_at, unread=true))
+  let (after_exp, p_exp, _, _) = st_ask(core, shell, 30, false, reset=false)
+  let (exp_sql, exp_steps, _) = fn_count_stmt(shell, from_exp, views::FILED_MINE_CHECK)
+  let whole_exp = st_ask_whole_keep(core, shell, 30)
+  gp_must(p_exp == "narrow" && exp_sql == 1, "bits 6->3 must run 1 targeted check, got " + exp_sql.to_string())
+  gp_must(exp_steps * 4L < full_steps, "bits 6->3 must probe only f0, not all 100 rows: target=" + exp_steps.to_string() + " full=" + full_steps.to_string())
+  gp_must(after_exp == whole_exp, "bits 6->3 matches whole: " + fc_differ(after_exp, whole_exp))
+  // Step 3: direct SQL edit setting $.mine = null (span break) clears cache, drops f1 from slim (+1 fresh json read).
+  st_set_mine_json(core, "f1", "json_set(json, '$.mine', json('null'))")
+  let (after_null, _, _, null_mine) = st_ask(core, shell, 30, false, reset=false)
+  let (fresh_null, _, _, fresh_null_mine) = st_ask(core, shell, 30, false)
+  let fresh_null_jreads = core.rows_memo.json_reads
+  let whole_null = st_ask_whole_keep(core, shell, 30)
+  gp_must(null_mine == 1 && fresh_null_mine == 1, "$.mine null must invalidate cache and re-check: " + null_mine.to_string() + "/" + fresh_null_mine.to_string())
+  gp_must(fresh_null_jreads == base_jreads + 1, "$.mine null dropped f1 from slim: got " + fresh_null_jreads.to_string() + " vs " + (base_jreads + 1).to_string())
+  gp_must(after_null == whole_null && fresh_null == whole_null, "$.mine null matches whole: " + fc_differ(after_null, whole_null))
   shell.dispose()
 }
