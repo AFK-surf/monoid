@@ -114,6 +114,21 @@ fn begin_restore(w : World, s : Scope, owner : TurnOwner, key : String) -> Unit 
   }) })
 }
 
+// Session `row` of what waits for it, read in one snapshot with that, says as its `cloud_evicted_at` that its chat is in its
+// cloud archive still, also where its transcripts are back alone (a look at its history brings no more): the turn waits for
+// all of it, or it would be given a message without what goes with it (`notes_before`). Only what its own conversation put
+// away counts, by its receipt: a restore brings back no other's.
+fn mark_chat_away(db : sql_db::Db, row : Map[String,base_codec::Json]) -> Unit {
+  if !(sql_db::row_val(row,"cloud_evicted_at") is Null) { return }
+  let key = text_column(row,"key")
+  let conv = text_column(row,"conv")
+  let away = db.first(
+    "SELECT t.cloud_evicted_at FROM cloud_archives a CROSS JOIN thread_sessions m CROSS JOIN threads t WHERE a.conversation_key=?1 AND a.evicted_at IS NOT NULL AND m.session=?2 AND t.id=m.thread AND t.cloud_evicted_at IS NOT NULL LIMIT 1",
+    [base_codec::json_str(if conv == "" { key } else { conv }), base_codec::json_str(key)],
+  )
+  match away { Ok(Some(r)) => row.set("cloud_evicted_at", sql_db::row_val(r,"cloud_evicted_at")); _ => () }
+}
+
 // Starts a cold-workspace restore if needed WITHOUT consuming any stored restore failure.
 // Returns `true` when a restore is now in flight (caller should skip starting a turn yet),
 // `false` when not cold or a prior failure is waiting to be consumed once all pre-turn gates pass.
@@ -142,8 +157,8 @@ fn files_kick(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
 // `consume_restore_error`, so any deferral — rooms/tiers/auth/CMFT — never drops the failure).
 fn files_wait(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json]) -> Option[String] {
   if !(sql_db::row_val(row,"archived_at") is Null) { return None }
-  // (its transcripts in its cloud archive wait as a cold room does: `restore_session` brings them back first, hub.ts
-  // `restoreArchive` with `cloudHere`)
+  // (what is in its cloud archive, its transcripts or its chat, waits as a cold room does: `restore_session` brings it
+  // back first, hub.ts `restoreArchive` with `cloudHere`)
   let away = !(sql_db::row_val(row,"cloud_evicted_at") is Null)
   if !away {
     let room = match host_upkeep::session_room(owner.data,text_column(row,"workspace")) { Some(r) => r; None => return None }
