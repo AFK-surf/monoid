@@ -1129,6 +1129,17 @@ test("iroh explicitly rejects native-only options and redacts binding exceptions
   endpoint.relayStatus = () => { throw new Error(relay) };
   await reject("iroh.connect", dial, "iroh operation failed");
   assert.deepEqual(h.ask("iroh.relayStatus", handle), { error: "iroh query failed" });
+  endpoint.connect = async () => { throw new Error("stream reset by peer") };
+  await reject("iroh.connect", dial, "iroh operation failed: stream reset by peer");
+  endpoint.connect = async () => { throw new Error(`dial ${relay}${bind.relayToken} failed: connection refused`) };
+  await reject("iroh.connect", dial, "iroh operation failed: dial <url> failed: connection refused");
+  endpoint.connect = async () => { throw new Error("   ") };
+  await reject("iroh.connect", dial, "iroh operation failed");
+  const longDetail = "reset ".repeat(50).trim();
+  endpoint.connect = async () => { throw new Error(longDetail) };
+  await reject("iroh.connect", dial, `iroh operation failed: ${longDetail.slice(0, 200).trimEnd()}`);
+  endpoint.relayStatus = () => { throw new Error("endpoint unavailable") };
+  assert.deepEqual(h.ask("iroh.relayStatus", handle), { error: "iroh query failed: endpoint unavailable" });
   h.stop();
 });
 

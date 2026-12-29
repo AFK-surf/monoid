@@ -52,7 +52,34 @@ export type LoadIroh = () => Promise<{
 }>;
 
 const end = '{"end":true}';
+const IROH_ERROR_MAX_CHARS = 200;
 class ShellError extends Error {}
+
+function sanitizeIrohDetail(raw: string): string {
+  const redacted = raw
+    .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, "<url>")
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer <…>")
+    .replace(/[A-Za-z0-9+/=_-]{16,}/g, token => {
+      if (token.length >= 40) return "<…>";
+      if (/^[0-9a-fA-F]+$/.test(token)) return "<…>";
+      if (/[A-Z]/.test(token) && /[0-9]/.test(token)) return "<…>";
+      return token;
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!redacted) return "";
+  if (!/[a-zA-Z0-9]/.test(redacted.replace(/<(?:url|…)>/g, ""))) return "";
+  return redacted.length > IROH_ERROR_MAX_CHARS ? redacted.slice(0, IROH_ERROR_MAX_CHARS).trimEnd() : redacted;
+}
+
+function formatIrohError(error: unknown, fallback: string): Error {
+  if (error instanceof ShellError) return error;
+  if (error instanceof Error) {
+    const detail = sanitizeIrohDetail(error.message);
+    if (detail) return new Error(`${fallback}: ${detail}`);
+  }
+  return new Error(fallback);
+}
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new ShellError("no handle");
   return value;
@@ -137,7 +164,7 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
       }
       throw new ShellError("unsupported iroh operation");
     } catch (error) {
-      throw error instanceof ShellError ? error : new Error("iroh query failed");
+      throw formatIrohError(error, "iroh query failed");
     }
   }
 
@@ -393,7 +420,7 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
     ask,
     call(op: string, args: Args, body: Uint8Array | undefined, call: NetworkCall) {
       void operate(op, args, body, call).catch(error => {
-        call.fail(error instanceof ShellError ? error : new Error("iroh operation failed"));
+        call.fail(formatIrohError(error, "iroh operation failed"));
       });
     },
     shutdown() {

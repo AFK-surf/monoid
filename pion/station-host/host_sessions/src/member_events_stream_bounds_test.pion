@@ -1,0 +1,95 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+fn mesb_repeat(chunk : String, count : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<count { sb.write_string(chunk) }
+  sb.to_string()
+}
+
+fn mesb_take_streamed(inbox : host_mesh::PlaneInbox) -> (Int, String, String) {
+  match inbox.input.try_recv() {
+    Ok(Some(Streamed(_, status, headers, first, _))) => (status, headers, first)
+    _ => panic("expected PlaneMessage::Streamed")
+  }
+}
+
+fn mesb_take_more(inbox : host_mesh::PlaneInbox) -> String {
+  match inbox.input.try_recv() {
+    Ok(Some(More(_, text, _))) => text
+    _ => panic("expected PlaneMessage::More")
+  }
+}
+
+test "events: oversized EventLog replay past EVENTS_STREAM_FRAME_MAX degrades to 200 missed instead of exceeding STREAM_BEHIND" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("stream-bounds-replay")
+  let viewer = viewer_of("w1", true, "member")
+  let since = ev.log.at()
+  // Fill > 4 MiB (past both EVENTS_STREAM_FRAME_MAX 2 MiB and STREAM_BEHIND 4 MiB).
+  let big_pad = mesb_repeat("a", 65536)
+  for i in 0..<72 {
+    let payload = base_codec::json_obj([("i", base_codec::json_int(i)), ("pad", base_codec::json_str(big_pad))])
+    ev.tell("chat-changed", payload, to([("workspace", base_codec::json_str("w1"))]), None)
+  }
+  let (_, _, kept_bytes) = ev.log.live_sizes()
+  ds_must(kept_bytes > host_mesh::STREAM_BEHIND, "log holds > STREAM_BEHIND bytes: " + kept_bytes.to_string())
+  ds_must(ev.log.seq_of(since).is_some(), "since cursor is still within EventLog retention")
+
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?since=" + since, "{}", "", 1L, inbox)
+  ds_must(ev.open_ready(ask, true, fn(_) { Some("{\"station\":\"s1\"}") }), "open_ready succeeds")
+  let (status, headers, first) = mesb_take_streamed(inbox)
+  ds_must(status == 200, "HTTP 200")
+  ds_must(!headers.contains("stillfail-resumed"), "not resumed when replay overflows frame cap: " + headers)
+  ds_must(first.contains("event: missed\ndata: {}\n\n"), "emits event: missed")
+  ds_must(first.contains("id: " + ev.log.at() + "\n\n"), "emits current head id")
+  ds_must(!first.contains("event: replay-end"), "no replay-end on missed fallback")
+  ds_must(!first.contains("event: overview"), "no overview attached to missed opening")
+  ds_must(first.to_bytes().length() < 512, "opening stays tiny: " + first.to_bytes().length().to_string())
+  ds_must(!ev.told_overviews.contains(overview_key(viewer, "")), "told_overviews cleared on missed")
+  ev.gone(1L)
+  ev.db.close()
+}
+
+test "events: oversized overview_on_resume degrades to 200 missed without attaching large overview" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("stream-bounds-resume-ov")
+  let viewer = viewer_of("w1", true, "member")
+  let since = ev.log.at()
+  // Single overview > 2 MiB (past EVENTS_STREAM_FRAME_MAX).
+  let huge_ov = "{\"station\":\"s1\",\"pad\":\"" + mesb_repeat("b", 2200000) + "\"}"
+  ds_must(huge_ov.to_bytes().length() > EVENTS_STREAM_FRAME_MAX, "overview exceeds EVENTS_STREAM_FRAME_MAX")
+
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events?since=" + since, "{}", "", 2L, inbox)
+  ds_must(ev.open_ready(ask, true, fn(_) { Some(huge_ov) }), "open_ready succeeds")
+  let (status, headers, first) = mesb_take_streamed(inbox)
+  ds_must(status == 200, "HTTP 200")
+  ds_must(!headers.contains("stillfail-resumed"), "not resumed when overview_on_resume overflows")
+  ds_must(first.contains("event: missed\ndata: {}\n\n"), "emits event: missed")
+  ds_must(!first.contains("event: overview"), "does not attach oversized overview")
+  ds_must(first.to_bytes().length() < 512, "opening stays tiny: " + first.to_bytes().length().to_string())
+  ds_must(!ev.told_overviews.contains(overview_key(viewer, "")), "told_overviews stays absent")
+  ev.gone(2L)
+  ev.db.close()
+}
+
+test "events: live tell_member_overviews degrades oversized overview frame to event: missed" (w : World) {
+  station_sys::set_world(w)
+  let ev = lr_events("stream-bounds-live-ov")
+  let viewer = viewer_of("w1", true, "member")
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(viewer, "GET", "/events", "{}", "", 3L, inbox)
+  ds_must(ev.open_ready(ask, true, fn(_) { None }), "open_ready succeeds")
+  let _ = mesb_take_streamed(inbox)
+
+  let huge_ov = OverviewDoc::read("{\"station\":\"s1\",\"pad\":\"" + mesb_repeat("c", 2200000) + "\"}")
+  ev.tell_member_overviews(fn(_) { Some(huge_ov) })
+  let pushed = mesb_take_more(inbox)
+  ds_must(pushed == "event: missed\ndata: {}\n\n", "oversized live overview degrades to event: missed, got len=" + pushed.to_bytes().length().to_string())
+  ds_must(!ev.told_overviews.contains(overview_key(viewer, "")), "told_overviews cleared after missed fallback")
+  ev.gone(3L)
+  ev.db.close()
+}
