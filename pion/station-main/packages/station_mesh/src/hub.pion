@@ -96,6 +96,15 @@ pub fn hub_is_tell(method : String) -> Bool {
   base_codec::string_in(HUB_TELL_METHODS, method)
 }
 
+/// Tells that say only "what I hold changed, read it again". The hub keeps none of them for a station that can wake,
+/// and does not wake it for them: it answers the tell `sleeping` (monoid-hub `never_wakes`). So an ask of one answered
+/// `sleeping` is not told through the mailbox, which would be refused the same way: the teller keeps what was not taken.
+pub let HUB_UNKEPT_TELL_METHODS : ImmArray[String] = ["comma.changed", "share.slots"]
+
+pub fn hub_tell_unkept(method : String) -> Bool {
+  base_codec::string_in(HUB_UNKEPT_TELL_METHODS, method)
+}
+
 /// Whether a request to `station` goes by iroh whatever the hub: bytes with it (`has_bytes`), a file asked whole,
 /// the roster, `replica.*`, a method of streams.
 pub fn hub_iroh_only(station : String, request : base_codec::Json, has_bytes : Bool) -> Bool {
@@ -149,6 +158,8 @@ pub enum HubFailure {
   /// By iroh (a station from before the hub), and where iroh does not reach it either (`NoLink`), told through its
   /// mailbox.
   IrohThenTell
+  /// A tell the hub keeps for no station asleep (`HUB_UNKEPT_TELL_METHODS`): not told, its teller keeps it.
+  Asleep
   /// The hub waited out the station's answer: not reached, though it may have taken the request (as a direct ask
   /// timed out after it was written), so never asked again another way.
   TimedOut
@@ -181,6 +192,9 @@ pub fn hub_failure_route(code : String, method : String, fallback : Bool) -> Hub
   }
   if code == "no_link" && fallback {
     return if hub_is_tell(method) { HubFailure::IrohThenTell } else { HubFailure::Iroh }
+  }
+  if code == "sleeping" && hub_tell_unkept(method) {
+    return HubFailure::Asleep
   }
   if code == "no_link" || code == "sleeping" {
     return if hub_is_tell(method) { HubFailure::Tell } else { HubFailure::NoLink }

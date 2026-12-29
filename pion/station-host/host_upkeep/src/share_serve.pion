@@ -9,6 +9,13 @@ import "station_ops"
 fn answer_json(req : host_mesh::PeerRequest, v : base_codec::Json) -> Unit { req.answer(Ok(host_mesh::PeerAnswer::of(v,None))) }
 
 fn Sharing::serve(self : Sharing, w : Option[World], req : host_mesh::PeerRequest) -> Unit {
+  let peer = req.peer
+  self.serve_one(w,req)
+  // (after its answer, which may have said the counts itself: share_slots_asleep.pion)
+  self.slots_heard_from(sh_now(w),peer)
+}
+
+fn Sharing::serve_one(self : Sharing, w : Option[World], req : host_mesh::PeerRequest) -> Unit {
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid share request")); return } }
   let method = jstr(request,"method")
   let id = jstr(request,"id")

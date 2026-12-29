@@ -620,8 +620,15 @@ fn Plane::hub_peer_result(self : Plane, frame : base_codec::Json, kind : String,
   }
   let code = hub_text(frame, "code")
   let why = station_common::json_str_field(frame, "error").unwrap_or(code)
-  if ask.telling { ask.answer.tell(Err(why)); return }
+  if ask.telling {
+    // (a tell the hub keeps for no station asleep, refused where the ask before it said `no_link`: the same word as
+    // where the ask said `sleeping`)
+    if code == "sleeping" && station_mesh::hub_tell_unkept(hub_text(ask.request, "method")) { ask.answer.tell_unreached(PEER_ASLEEP) }
+    else { ask.answer.tell(Err(why)) }
+    return
+  }
   match station_mesh::hub_failure_route(code, hub_text(ask.request, "method"), ask.fallback) {
+    Asleep => ask.answer.tell_unreached(PEER_ASLEEP)
     Iroh => self.hub_fallback(ask, now, secs, why, false, sent=code == "hub_down")
     IrohThenTell => self.hub_fallback(ask, now, secs, why, true)
     Tell => self.hub_peer_tell(ask, now)

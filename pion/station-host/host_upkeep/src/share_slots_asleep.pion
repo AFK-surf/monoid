@@ -1,0 +1,49 @@
+import "host_mesh"
+
+// A hosted share's slot counts and a station asleep.
+//
+// The hub keeps no `share.slots` for a station that can wake and does not wake it for one (station_mesh
+// `HUB_UNKEPT_TELL_METHODS`), so a push to a station asleep is answered `host_mesh::PEER_ASLEEP` and tells nothing.
+// Such a station stays not told (no `last_told`), but is not asked again at every change of the counts. It is told:
+// - by the answer to its own claim, renewal or copy (`SlotBook::answered`), which says the counts as they stand;
+// - once this station hears any `share.*` request of it (`Sharing::slots_heard_from`): it is awake;
+// - else by the first change of the counts SLOT_ASLEEP_AGAIN_MS after it was last asked (no timer: a station of which
+//   nothing is heard and whose counts do not change is asked nothing).
+// What a station was not told never lets it in past a cap: a turn on a shared account claims a slot of this station
+// first, and the claim's answer says the counts as they stand. A station that slept wakes as a new process holding no
+// counts at all. One the hub only took for asleep (its link down, its process still up) may read an account as full
+// that has room meanwhile, until one of the three above tells it.
+
+// A push answered. Not taken: forgotten as told, so that it is told again; of a station asleep, not at every change.
+// (An answer to an older push than the last is of counts no longer said: it changes nothing.)
+fn SlotBook::pushed(self : SlotBook, now : Int64, tkey : String, sig : String, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
+  let why = match result { Ok(_) => return; Err(e) => e }
+  if self.last_told.get(tkey) != Some(sig) { return }
+  let _ = self.last_told.remove(tkey)
+  if why == host_mesh::PEER_ASLEEP { self.asleep.set(tkey, now + SLOT_ASLEEP_AGAIN_MS) }
+}
+
+// Whether the station of `tkey` is asleep and not to be asked yet. Past that, it is asked again as any station not told.
+fn SlotBook::asleep_now(self : SlotBook, tkey : String, now : Int64) -> Bool {
+  match self.asleep.get(tkey) {
+    Some(until) if now < until => true
+    Some(_) => { let _ = self.asleep.remove(tkey); false }
+    None => false
+  }
+}
+
+// `peer` was heard from, so it is awake: the counts it was not told while asleep are told now.
+fn Sharing::slots_heard_from(self : Sharing, now : Int64, peer : String) -> Unit {
+  let suffix = "\x00" + peer
+  let ids : Array[String] = []
+  for k in self.slots.asleep.keys() { if k.ends_with(suffix) { ids.push(k.slice(0, k.length() - suffix.length())) } }
+  if ids.length() == 0 { return }
+  for id in ids { let _ = self.slots.asleep.remove(id + suffix) }
+  let idx = self.build_slot_index()
+  idx.count_remote(self.slots, now)
+  for ak in idx.shares_by_ak.keys() {
+    let mut owed = false
+    for pair in idx.shares_by_ak[ak] { if ids.contains(pair.0) { owed = true; break } }
+    if owed { self.broadcast_slots_for_account(idx, ak, "", now~) }
+  }
+}

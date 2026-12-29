@@ -6,6 +6,8 @@ fn SlotBook::answered(self : SlotBook, id : String, peer : String, sig : String)
   let tkey = id + "\x00" + peer
   // (what it was told of a Team account's limits stands till it is told anew: share_team_limits.pion)
   self.last_told.set(tkey, sig + team_sig_of(self.last_told.get(tkey).unwrap_or("")))
+  // (answered its counts just now: awake, and told)
+  let _ = self.asleep.remove(tkey)
   match self.counted.get(id) {
     Some(m) => m.set(peer, true)
     None => { let m : Map[String, Bool] = Map::new(); m.set(peer, true); self.counted.set(id, m) }
@@ -29,6 +31,9 @@ fn Sharing::clear_hosted_slots_for_share(self : Sharing, now : Int64, id : Strin
   let told : Array[String] = []
   for k in self.slots.last_told.keys() { if k.starts_with(prefix) { told.push(k) } }
   for k in told { let _ = self.slots.last_told.remove(k) }
+  let slept : Array[String] = []
+  for k in self.slots.asleep.keys() { if k.starts_with(prefix) { slept.push(k) } }
+  for k in slept { let _ = self.slots.asleep.remove(k) }
   let _ = self.slots.counted.remove(id)
   if affected.length() > 0 {
     let idx = self.build_slot_index()
