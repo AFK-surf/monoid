@@ -78,15 +78,34 @@ fn codex_host_is_usable(path : String, os : String) -> Bool {
   }
 }
 
+fn codex_parent_of(path : String, os : String) -> String {
+  let backslash = os == "win32"
+  let mut i = path.length() - 1
+  while i > 0 && path.code_unit_at(i) != 47 && (!backslash || path.code_unit_at(i) != 92) { i = i - 1 }
+  if i <= 0 { "/" } else { path.slice(0, i) }
+}
+
+fn codex_component(path : String, os : String) -> String {
+  let backslash = os == "win32"
+  let mut i = path.length()
+  while i > 0 && path.code_unit_at(i - 1) != 47 && (!backslash || path.code_unit_at(i - 1) != 92) { i = i - 1 }
+  path.slice(i, path.length())
+}
+
 // ChatGPT's bundled Codex keeps its main executable in CodexCLI.app, while the code mode host lives in the
-// sibling bin directory of codex-cli. Derive that root from the executable layout so an unrelated parent package
-// cannot supply a host for this Codex.
-fn codex_bundled_root(binary : String) -> Option[String] {
-  let normalized = binary.replace("\\", "/")
-  let root = if normalized.ends_with("/CodexCLI.app/Contents/MacOS/codex") || normalized.ends_with("/CodexCLI.app/Contents/MacOS/codex.exe") {
-    parent_of(parent_of(parent_of(parent_of(binary))))
-  } else if normalized.ends_with("/bin/codex") || normalized.ends_with("/bin/codex.exe") || normalized.ends_with("/codex-resources/codex") || normalized.ends_with("/codex-resources/codex.exe") {
-    parent_of(parent_of(binary))
+// sibling bin directory of codex-cli. Derive that root from parent directory components so an unrelated parent
+// package cannot supply a host for this Codex.
+fn codex_bundled_root(binary : String, os : String) -> Option[String] {
+  let executable_dir = codex_parent_of(binary, os)
+  let executable_dir_name = codex_component(executable_dir, os)
+  let root = if executable_dir_name == "bin" || executable_dir_name == "codex-resources" {
+    codex_parent_of(executable_dir, os)
+  } else if executable_dir_name == "MacOS" {
+    let contents = codex_parent_of(executable_dir, os)
+    if codex_component(contents, os) != "Contents" { return None }
+    let app = codex_parent_of(contents, os)
+    if codex_component(app, os) != "CodexCLI.app" { return None }
+    codex_parent_of(app, os)
   } else {
     return None
   }
@@ -103,7 +122,7 @@ fn codex_bundled_root(binary : String) -> Option[String] {
 // Codex chooses the first existing regular file. A non-executable first candidate must not fall through to the next.
 fn codex_host_candidate(binary : String, os : String) -> String {
   let sibling = parent_of(binary) + "/" + codex_host_name(os)
-  match codex_bundled_root(binary) {
+  match codex_bundled_root(binary, os) {
     Some(root) => {
       for relative in ["codex-resources", "bin"] {
         let candidate = root + "/" + relative + "/" + codex_host_name(os)
