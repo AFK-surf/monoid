@@ -145,6 +145,8 @@ test "try_start_native_updater_result_with reuses matching ABI copy in place, re
   let abi2_b = ("fake-bin-b " + p + "2;rev=1;").to_bytes()
   let abi2_r2 = ("fake-bin-r2 " + p + "2;rev=2;").to_bytes()
   let abi3 = ("fake-bin-3 " + p + "3;rev=1;").to_bytes()
+  let abi4_r1 = ("fake-bin-4r1 " + p + "4;rev=1;").to_bytes()
+  let abi4_r2 = ("fake-bin-4r2 " + p + "4;rev=2;").to_bytes()
 
   debug_assert(parse_station_apply_marker_bytes(abi2_a) == Some((2, 1)), "parse abi=2 rev=1")
   debug_assert(parse_station_apply_marker_bytes((p + "123456;rev=654321;").to_bytes()) == Some((123456, 654321)), "parse 6 digits")
@@ -319,7 +321,34 @@ test "try_start_native_updater_result_with reuses matching ABI copy in place, re
     Err(e) => panic("expected rev refresh success: " + e)
   }
 
-  // 6) app_abi > run_abi -> triggers atomic refresh.
+  // 5c) Same abi=4 with run_rev=1 and app_rev=2 -> refreshes run/stillfail-apply atomically.
+  debug_assert(station_sys::write_file_atomic(copy_bin, abi4_r1), "seed copy_bin abi4_r1")
+  debug_assert(station_sys::chmod(copy_bin, 493), "chmod copy_bin abi4_r1")
+  debug_assert(station_sys::write_file_atomic(updater, abi4_r2), "write updater abi4_r2")
+  let mut abi4_rev_writes = 0
+  match try_start_native_updater_result_with(
+    w, "linux", u.data, None, u.data, u.app, script, given, "1.0.2", 2012L,
+    exists_fn, read_fn, read_bytes_fn, lstat_fn,
+    fn(path, data, mode) -> Bool {
+      abi4_rev_writes += 1
+      station_sys::write_file_atomic(path, data, mode=mode)
+    },
+    chmod_fn,
+    fn(_p, _a, _s, _u, _l) -> Bool { true },
+  ) {
+    Ok(_) => {
+      debug_assert(abi4_rev_writes == 1, "abi=4 rev=1->2 must refresh copy_bin")
+      match read_bytes_fn(copy_bin) {
+        Ok(b) => debug_assert(b == abi4_r2, "refreshed copy_bin has abi4_r2 bytes")
+        Err(_) => panic("failed reading abi4 rev-refreshed copy_bin")
+      }
+    }
+    Err(e) => panic("expected abi4 rev refresh success: " + e)
+  }
+
+  // 6) app_abi > run_abi -> triggers atomic refresh (re-seed abi2_a so this tests 2->3, not 4->3).
+  debug_assert(station_sys::write_file_atomic(copy_bin, abi2_a), "re-seed copy_bin abi2_a before case 6")
+  debug_assert(station_sys::chmod(copy_bin, 493), "chmod copy_bin abi2_a before case 6")
   debug_assert(station_sys::write_file_atomic(updater, abi3), "write updater abi3")
   let mut upgrade_writes = 0
   match try_start_native_updater_result_with(
