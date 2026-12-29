@@ -428,6 +428,7 @@ struct JsonParser {
   n : Int
   mut pos : Int
   mut depth : Int
+  mut err : String
   /// The hash (`key_hash_step`) of the key `parse_key` read last.
   mut key_hash : Int
   /// Objects begun so far: keys are kept in `keys` from the second on, so a parse of one object makes no table.
@@ -445,7 +446,12 @@ struct JsonParser {
 }
 
 fn JsonParser::of(text : String) -> JsonParser {
-  JsonParser::{ s: text, n: text.length(), pos: 0, depth: 0, key_hash: 0, objs: 0, keys: [], esc: None, zero: None, empty: None }
+  JsonParser::{ s: text, n: text.length(), pos: 0, depth: 0, err: "", key_hash: 0, objs: 0, keys: [], esc: None, zero: None, empty: None }
+}
+
+fn JsonParser::fail(self : JsonParser, msg : String) -> Json {
+  self.err = msg
+  Json::Null
 }
 
 let JSON_KEYS_N : Int = 128
@@ -738,7 +744,7 @@ fn JsonParser::empty_v(self : JsonParser) -> Json {
   }
 }
 
-fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
+fn JsonParser::parse_number(self : JsonParser) -> Json {
   let start = self.pos
   let mut neg = false
   if self.peek() == 45 {
@@ -768,23 +774,23 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
       sig_digits += 1
     }
   } else {
-    return JsonParseResult::Err("invalid number")
+    return self.fail("invalid number")
   }
   let next = self.peek()
   if next != 46 && next != 101 && next != 69 {
     // Fast path 1: safe integer (|n| <= 2^53 - 1, excluding -0) without slice or strtod.
     if int_is_zero {
       if !neg {
-        return JsonParseResult::Ok(self.zero_v())
+        return self.zero_v()
       }
     } else if sig_digits <= 15 || (sig_digits == 16 && acc <= JSON_SAFE_INT_MAX_I64) {
       let d = if neg { (-acc).to_double() } else { acc.to_double() }
-      return JsonParseResult::Ok(Json::Num(d, ""))
+      return Json::Num(d, "")
     }
     let raw = self.s.slice(start, self.pos)
     return match raw.to_double() {
-      Some(d) => JsonParseResult::Ok(Json::Num(d, raw))
-      None => JsonParseResult::Err("number out of range")
+      Some(d) => Json::Num(d, raw)
+      None => self.fail("number out of range")
     }
   }
   // A fraction or an exponent keeps its source text (`repr`): writing a double back out takes a shortest
@@ -793,7 +799,7 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
     self.pos += 1
     let f0 = self.peek()
     if f0 < 48 || f0 > 57 {
-      return JsonParseResult::Err("invalid fraction")
+      return self.fail("invalid fraction")
     }
     while self.pos < self.n {
       let c = self.s.code_unit_at(self.pos)
@@ -811,7 +817,7 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
       self.pos += 1
     }
     if self.peek() < 48 || self.peek() > 57 {
-      return JsonParseResult::Err("invalid exponent")
+      return self.fail("invalid exponent")
     }
     while self.pos < self.n {
       let c = self.s.code_unit_at(self.pos)
@@ -823,44 +829,45 @@ fn JsonParser::parse_number(self : JsonParser) -> JsonParseResult {
   }
   let raw = self.s.slice(start, self.pos)
   match raw.to_double() {
-    Some(d) => JsonParseResult::Ok(Json::Num(d, raw))
-    None => JsonParseResult::Err("number out of range")
+    Some(d) => Json::Num(d, raw)
+    None => self.fail("number out of range")
   }
 }
 
-fn JsonParser::parse_array(self : JsonParser) -> JsonParseResult {
+fn JsonParser::parse_array(self : JsonParser) -> Json {
   self.pos += 1
   self.skip_ws()
   if self.peek() == 93 {
     self.pos += 1
-    return JsonParseResult::Ok(Json::Arr([]))
+    return Json::Arr([])
   }
   let items : Array[Json] = Array::with_capacity(4)
   while true {
-    match self.parse_value() {
-      JsonParseResult::Err(e) => return JsonParseResult::Err(e)
-      JsonParseResult::Ok(v) => items.push(v)
+    let v = self.parse_value()
+    if self.err != "" {
+      return Json::Null
     }
+    items.push(v)
     self.skip_ws()
     let sep = self.peek()
     if sep == 44 {
       self.pos += 1
     } else if sep == 93 {
       self.pos += 1
-      return JsonParseResult::Ok(Json::Arr(items))
+      return Json::Arr(items)
     } else {
-      return JsonParseResult::Err("expected ',' or ']'")
+      return self.fail("expected ',' or ']'")
     }
   }
-  JsonParseResult::Err("expected ',' or ']'")
+  self.fail("expected ',' or ']'")
 }
 
-fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
+fn JsonParser::parse_object(self : JsonParser) -> Json {
   self.pos += 1
   self.skip_ws()
   if self.peek() == 125 {
     self.pos += 1
-    return JsonParseResult::Ok(Json::Obj([]))
+    return Json::Obj([])
   }
   self.objs += 1
   let fields : Array[(String, Json)] = Array::with_capacity(4)
@@ -873,30 +880,30 @@ fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
     self.skip_ws()
     let key = match self.parse_key() {
       Some(k) => k
-      None => return JsonParseResult::Err("expected object key")
+      None => return self.fail("expected object key")
     }
     let bit = key_bit(self.key_hash)
     self.skip_ws()
     if self.peek() != 58 {
-      return JsonParseResult::Err("expected ':'")
+      return self.fail("expected ':'")
     }
     self.pos += 1
-    match self.parse_value() {
-      JsonParseResult::Err(e) => return JsonParseResult::Err(e)
-      JsonParseResult::Ok(v) =>
-      match seen {
-        Some(m) => obj_map_put(fields, m, key, v)
-        None =>
-        if (mask & bit) == 0L {
-          mask = mask | bit
-          fields.push((key, v))
-        } else if fields.length() < OBJ_SCAN_MOST {
-          json_obj_set(fields, key, v)
-        } else {
-          let m = obj_places(fields)
-          obj_map_put(fields, m, key, v)
-          seen = Some(m)
-        }
+    let v = self.parse_value()
+    if self.err != "" {
+      return Json::Null
+    }
+    match seen {
+      Some(m) => obj_map_put(fields, m, key, v)
+      None =>
+      if (mask & bit) == 0L {
+        mask = mask | bit
+        fields.push((key, v))
+      } else if fields.length() < OBJ_SCAN_MOST {
+        json_obj_set(fields, key, v)
+      } else {
+        let m = obj_places(fields)
+        obj_map_put(fields, m, key, v)
+        seen = Some(m)
       }
     }
     self.skip_ws()
@@ -905,50 +912,50 @@ fn JsonParser::parse_object(self : JsonParser) -> JsonParseResult {
       self.pos += 1
     } else if sep == 125 {
       self.pos += 1
-      return JsonParseResult::Ok(Json::Obj(fields))
+      return Json::Obj(fields)
     } else {
-      return JsonParseResult::Err("expected ',' or '}'")
+      return self.fail("expected ',' or '}'")
     }
   }
-  JsonParseResult::Err("expected ',' or '}'")
+  self.fail("expected ',' or '}'")
 }
 
-fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
+fn JsonParser::parse_value(self : JsonParser) -> Json {
   self.skip_ws()
   let c = self.peek()
   if c < 0 {
-    return JsonParseResult::Err("unexpected end of JSON")
+    return self.fail("unexpected end of JSON")
   }
   if c == 110 {
     if self.word_at("null") {
       self.pos += 4
-      return JsonParseResult::Ok(Json::Null)
+      return Json::Null
     }
-    return JsonParseResult::Err("expected null")
+    return self.fail("expected null")
   }
   if c == 116 {
     if self.word_at("true") {
       self.pos += 4
-      return JsonParseResult::Ok(Json::Bool(true))
+      return Json::Bool(true)
     }
-    return JsonParseResult::Err("expected true")
+    return self.fail("expected true")
   }
   if c == 102 {
     if self.word_at("false") {
       self.pos += 5
-      return JsonParseResult::Ok(Json::Bool(false))
+      return Json::Bool(false)
     }
-    return JsonParseResult::Err("expected false")
+    return self.fail("expected false")
   }
   if c == 34 {
     match self.parse_string() {
-      Some(str_v) => return JsonParseResult::Ok(if str_v.length() == 0 { self.empty_v() } else { Json::Str(str_v) })
-      None => return JsonParseResult::Err("invalid string")
+      Some(str_v) => return if str_v.length() == 0 { self.empty_v() } else { Json::Str(str_v) }
+      None => return self.fail("invalid string")
     }
   }
   if c == 91 || c == 123 {
     if self.depth >= JSON_PARSE_MAX_DEPTH {
-      return JsonParseResult::Err("JSON nesting depth limit exceeded")
+      return self.fail("JSON nesting depth limit exceeded")
     }
     self.depth += 1
     let r = if c == 91 { self.parse_array() } else { self.parse_object() }
@@ -960,16 +967,15 @@ fn JsonParser::parse_value(self : JsonParser) -> JsonParseResult {
 
 pub fn json_parse(text : String) -> JsonParseResult {
   let p = JsonParser::of(text)
-  match p.parse_value() {
-    JsonParseResult::Err(e) => JsonParseResult::Err(e)
-    JsonParseResult::Ok(v) => {
-      p.skip_ws()
-      if p.pos != p.n {
-        JsonParseResult::Err("trailing characters after JSON")
-      } else {
-        JsonParseResult::Ok(v)
-      }
-    }
+  let v = p.parse_value()
+  if p.err != "" {
+    return JsonParseResult::Err(p.err)
+  }
+  p.skip_ws()
+  if p.pos != p.n {
+    JsonParseResult::Err("trailing characters after JSON")
+  } else {
+    JsonParseResult::Ok(v)
   }
 }
 

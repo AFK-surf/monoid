@@ -519,3 +519,46 @@ test "JSON numbers append the same bytes as json_num_repr" {
     }
   }
 }
+
+test "json parse: exact error messages, nested error propagation, trailing text, and depth reset" {
+  let cases = [
+    ("", "unexpected end of JSON"),
+    ("   ", "unexpected end of JSON"),
+    ("nul", "expected null"),
+    ("tru", "expected true"),
+    ("fal", "expected false"),
+    ("\"unterminated", "invalid string"),
+    ("-", "invalid number"),
+    ("+1", "invalid number"),
+    (".5", "invalid number"),
+    ("1.", "invalid fraction"),
+    ("-1.", "invalid fraction"),
+    ("1e", "invalid exponent"),
+    ("1E+", "invalid exponent"),
+    ("1e-", "invalid exponent"),
+    ("[1 2]", "expected ',' or ']'"),
+    ("[1,", "unexpected end of JSON"),
+    ("[1,[2,1.]]", "invalid fraction"),
+    ("[1,{\"a\":tru}]", "expected true"),
+    ("{1:2}", "expected object key"),
+    ("{\"a\" 1}", "expected ':'"),
+    ("{\"a\":1 \"b\":2}", "expected ',' or '}'"),
+    ("{\"a\":{\"b\":[1,1e]}}", "invalid exponent"),
+    ("{\"a\":\"bad", "invalid string"),
+    ("1 2", "trailing characters after JSON"),
+    ("01", "trailing characters after JSON"),
+    ("1.2.3", "trailing characters after JSON"),
+    ("{} []", "trailing characters after JSON"),
+    ("\"a\"x", "trailing characters after JSON"),
+  ]
+  for item in cases {
+    let (raw, want) = item
+    match json_parse(raw) {
+      JsonParseResult::Err(got) => jn_assert(got == want, "for " + raw + ": got '" + got + "', want '" + want + "'")
+      JsonParseResult::Ok(v) => panic("expected err '" + want + "' for " + raw + ", got: " + json_stringify(v))
+    }
+  }
+  let p = JsonParser::of("[{\"a\":[1,1.]}]")
+  let _ = p.parse_value()
+  jn_assert(p.depth == 0 && p.err == "invalid fraction", "depth must unwind symmetrically on nested error")
+}
