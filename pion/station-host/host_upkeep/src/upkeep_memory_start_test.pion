@@ -21,6 +21,7 @@ test "upkeep start samples host memory synchronously before returning" (w : Worl
     pressure = h.memory.pressure()
     h.stop()
   })
+  host_native::release_shell()
   let _ = unsafe { upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), root.as_cstr(), -1, 30000) }
   debug_assert(total > 0L, "UpkeepHandle::start must sample total_bytes synchronously, got " + total.to_string())
   debug_assert(
