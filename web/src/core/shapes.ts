@@ -714,6 +714,8 @@ export interface PrefsView {
 	 * named by their path (folders are named all the same).
 	 */
 	dropFiles?: Record<string, boolean>;
+	/** Antigravity chats whose messages go as temporary pasted-text files otherwise than the workspace's `agyFileInput` says, by `<station>:<session>`: true as files, false as plain text. */
+	agyFileInputChats?: Record<string, boolean>;
 	/**
 	 * How a station's files are listed on this device: each place's view (`page`: the files' page, `tab`: a
 	 * chat's 文件 tab; tree, columns or list, none: list for the page and columns for the tab), their order (`sort`: name, time, size or kind, `-down`

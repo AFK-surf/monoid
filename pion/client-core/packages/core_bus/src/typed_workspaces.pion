@@ -124,6 +124,8 @@ pub struct TypedWorkspaceSummary {
   pub org : Option[TypedWorkspaceOrg]
   pub ui_config : Option[TypedWorkspaceUiConfig]
   pub features : Option[TypedFlags]
+  #json(rename = "agyFileInput")
+  pub agy_file_input : Option[Bool]
   pub garden : Option[TypedWorkspaceGarden]
   pub device_blocked : Option[TypedDeviceBlocked]
   /// Only where this device may read alone, nothing downloaded.

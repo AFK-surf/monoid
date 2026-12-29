@@ -70,16 +70,18 @@ fn ClientCore::ws_features_list(self : ClientCore, value : core_bus::TypedWorksp
     let wss : Array[core_bus::TypedWorkspaceSummary] = []
     let mut any = false
     for w in entry.workspaces.items {
-      let said = match self.ws_settings_held(w.id) {
-        Some(h) => views::workspace_features_flags(h.settings)
-        None => None
+      let (said, agy_on) = match self.ws_settings_held(w.id) {
+        Some(h) => (
+          views::workspace_features_flags(h.settings),
+          match h.settings { Some(s) if s.agy_file_input => Some(true); _ => None },
+        )
+        None => (None, None)
       }
-      match said {
-        Some(fs) => {
-          any = true
-          wss.push(core_bus::TypedWorkspaceSummary::{ ..w, features: Some(fs) })
-        }
-        None => wss.push(w)
+      if said.is_some() || agy_on.is_some() {
+        any = true
+        wss.push(core_bus::TypedWorkspaceSummary::{ ..w, features: said, agy_file_input: agy_on })
+      } else {
+        wss.push(w)
       }
     }
     entries.push(if any { core_bus::TypedWorkspaceAccount::{ ..entry, workspaces: core_bus::Rows::of(wss) } } else { entry })
@@ -140,6 +142,7 @@ fn ClientCore::ws_settings_take(self : ClientCore, ws : String, given : views::W
     }
     None => given
   }
+  let agy_moved = match held.settings { Some(was) => was.agy_file_input != now.agy_file_input; None => now.agy_file_input }
   let features_moved = !views::workspace_features_same(held.settings, now)
   self.ws_settings_seq += 1
   // (the workspace's ways page says whether its Antigravity messages go as files)
@@ -149,7 +152,7 @@ fn ClientCore::ws_settings_take(self : ClientCore, ws : String, given : views::W
   if self.ws_settings_manager(ws) { self.carry_stations(ws, besides, owed, reached) }
   self.ws_settings_write(ws, views::WorkspaceSettingsHeld::{ sub: held.sub, settings: Some(now), owed, met: held.met })
   // (what is on for everyone is said on the workspace's own row, which every window reads)
-  if features_moved { self.refresh_topic_out("workspaces") }
+  if features_moved || agy_moved { self.refresh_topic_out("workspaces") }
   for address in reached { self.carry_workspace_settings(address) }
 }
 

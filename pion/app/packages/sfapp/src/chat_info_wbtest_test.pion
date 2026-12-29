@@ -162,3 +162,181 @@ test "大屏: the chat's bar shows five of its people at most, +n for the rest; 
   t.run_for(ui::move_most_ms)
   if !(t.find("7 人") is Some(_)) { panic("assertion failed at chat_info_wbtest.mbt:156: \{repr_array(collections::arr_map(collections::arr_map(t.words(), fn(w) { w.0 }), fn(x) { utf16::debug_quote(x) }))}") }
 }
+
+///|
+/// Overrides the fixture chat's first agent to `runtime: "agy"` and optionally marks `ws1` as having workspace-wide
+/// `agyFileInput` enabled on `workspaces`.
+fn agy_chat_over(ws_on : Bool) -> (String, sfbase::Topic) -> sfbase::Topic {
+  fn(name, tp) {
+    if name == "chat" {
+      guard tp.value is Some(codec::Json::Object(m)) else { return tp }
+      let o = m.copy()
+      match o.get("agents") {
+        Some(codec::Json::Array(xs)) if xs.length() > 0 => {
+          let next : Array[codec::Json] = []
+          for i = 0; i < xs.length(); i = i + 1 {
+            if i == 0 {
+              match xs[i] {
+                codec::Json::Object(am) => {
+                  let ao = am.copy()
+                  match ao.get("session") {
+                    Some(codec::Json::Object(sm)) => {
+                      let so = sm.copy()
+                      so.set("runtime", codec::Json::String("agy"))
+                      ao.set("session", codec::Json::Object(so))
+                    }
+                    _ => ()
+                  }
+                  next.push(codec::Json::Object(ao))
+                }
+                other => next.push(other)
+              }
+            } else {
+              next.push(xs[i])
+            }
+          }
+          o.set("agents", codec::Json::Array(next))
+        }
+        _ => ()
+      }
+      return sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(o)) }
+    }
+    if ws_on && name == "workspaces" {
+      guard tp.value is Some(codec::Json::Array(accs)) else { return tp }
+      let next_accs : Array[codec::Json] = []
+      for acc in accs {
+        match acc {
+          codec::Json::Object(am) => {
+            let ao = am.copy()
+            match ao.get("workspaces") {
+              Some(codec::Json::Array(wss)) => {
+                let next_wss : Array[codec::Json] = []
+                for w in wss {
+                  match w {
+                    codec::Json::Object(wm) if settings::text(Some(w), "id") == "ws1" => {
+                      let wo = wm.copy()
+                      wo.set("agyFileInput", codec::Json::True)
+                      next_wss.push(codec::Json::Object(wo))
+                    }
+                    other => next_wss.push(other)
+                  }
+                }
+                ao.set("workspaces", codec::Json::Array(next_wss))
+              }
+              _ => ()
+            }
+            next_accs.push(codec::Json::Object(ao))
+          }
+          other => next_accs.push(other)
+        }
+      }
+      return sfbase::Topic::{ ..tp, value: Some(codec::Json::Array(next_accs)) }
+    }
+    tp
+  }
+}
+
+///|
+/// Fixture chat that forwards `prefs.set` to the underlying fixture so toggles update the live `prefs` topic.
+fn live_bar_chat(calls : Array[Made], mode~ : String = "chat", w~ : Double = 1280.0, h~ : Double = 800.0, platform~ : Int = 0, over~ : (String, sfbase::Topic) -> sfbase::Topic = fn(_, t) { t }) -> ui::Tester {
+  new_run()
+  let base = sffixture::fixture(mode)
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if name == "prefs.set" {
+      (base.call)(name, params, done)
+    } else {
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+    }
+  }, topic_read: fn(name, params) { over(name, base.topic(name, params).get().snapshot()) } }
+  open_fixture_over(mode, src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_info_wbtest_test.pion:240:11-240:100@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "大屏: non-Antigravity chat info hides per-chat agyFileInput switch; Antigravity chat shows it and toggles via prefs.set" {
+  let plain_calls : Array[Made] = []
+  let plain = bar_chat(plain_calls)
+  plain.click(.Button, label="对话信息")
+  plain.run_for(ui::move_most_ms)
+  if !(plain.find(sf::t("web-pages.agyFileInput.chatTitle")) is Option::None) {
+    panic("non-agy chat must not show agyFileInput switch")
+  }
+
+  let calls : Array[Made] = []
+  let t = live_bar_chat(calls, over=agy_chat_over(false))
+  t.click(.Button, label="对话信息")
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("web-pages.agyFileInput.chatTitle")) is Some(_)) {
+    panic("agy chat info must show per-chat agyFileInput switch")
+  }
+  if !(t.find(sf::t("web-pages.agyFileInput.chatDefaultOff")) is Some(_)) {
+    panic("agy chat info must show workspace default off note")
+  }
+  t.click(.Switch, label=sf::t("web-pages.agyFileInput.chatTitle"))
+  t.run_for(ui::move_most_ms)
+  let sets = named(calls, "prefs.set")
+  if !(sets.length() == 1) { panic("expected 1 prefs.set call, got " + sets.length().to_string()) }
+  if !(settings::field(settings::field(Some(sets[0].params), "agyFileInputChats"), "ws1/st1:s-c1") is Some(codec::Json::True)) {
+    panic("expected agyFileInputChats[ws1/st1:s-c1] = true")
+  }
+  if !(t.find(sf::t("web-pages.agyFileInput.chatOverrideOn")) is Some(_)) {
+    panic("expected override-on note after toggling on")
+  }
+  // Toggling back off matches workspace default (off) and clears the per-chat override to null.
+  t.click(.Switch, label=sf::t("web-pages.agyFileInput.chatTitle"))
+  t.run_for(ui::move_most_ms)
+  let sets2 = named(calls, "prefs.set")
+  if !(sets2.length() == 2) { panic("expected 2 prefs.set calls, got " + sets2.length().to_string()) }
+  if !(settings::field(settings::field(Some(sets2[1].params), "agyFileInputChats"), "ws1/st1:s-c1") is Some(codec::Json::Null)) {
+    panic("expected agyFileInputChats[ws1/st1:s-c1] = null when returning to workspace default")
+  }
+  if !(t.find(sf::t("web-pages.agyFileInput.chatDefaultOff")) is Some(_)) {
+    panic("expected default-off note after clearing override")
+  }
+}
+
+///|
+test "大屏: Antigravity chat info reflects workspace agyFileInput default on and overrides off per chat" {
+  let calls : Array[Made] = []
+  let t = live_bar_chat(calls, over=agy_chat_over(true))
+  t.click(.Button, label="对话信息")
+  t.run_for(ui::move_most_ms)
+  if !(t.find(sf::t("web-pages.agyFileInput.chatDefaultOn")) is Some(_)) {
+    panic("expected default-on note when workspace agyFileInput is on")
+  }
+  t.click(.Switch, label=sf::t("web-pages.agyFileInput.chatTitle"))
+  t.run_for(ui::move_most_ms)
+  let sets = named(calls, "prefs.set")
+  if !(sets.length() == 1) { panic("expected 1 prefs.set call") }
+  if !(settings::field(settings::field(Some(sets[0].params), "agyFileInputChats"), "ws1/st1:s-c1") is Some(codec::Json::False)) {
+    panic("expected agyFileInputChats[ws1/st1:s-c1] = false when overriding workspace default on")
+  }
+  if !(t.find(sf::t("web-pages.agyFileInput.chatOverrideOff")) is Some(_)) {
+    panic("expected override-off note after toggling off")
+  }
+}
+
+///|
+test "iOS: Antigravity chat info sheet shows per-chat agyFileInput switch and toggles via prefs.set" {
+  let calls : Array[Made] = []
+  let t = live_bar_chat(calls, mode="chat-info", w=390.0, h=844.0, platform=1, over=agy_chat_over(false))
+  if !(t.find(sf::t("web-pages.agyFileInput.chatTitle")) is Some(_)) {
+    panic("iOS agy chat info sheet must show per-chat agyFileInput switch")
+  }
+  if !(t.find(sf::t("web-pages.agyFileInput.chatDefaultOff")) is Some(_)) {
+    panic("iOS agy chat info sheet must show default-off note")
+  }
+  t.click(.Switch, label=sf::t("web-pages.agyFileInput.chatTitle"))
+  t.run_for(ui::move_most_ms)
+  let sets = named(calls, "prefs.set")
+  if !(sets.length() == 1) { panic("expected 1 prefs.set call on iOS") }
+  if !(settings::field(settings::field(Some(sets[0].params), "agyFileInputChats"), "ws1/st1:s-c1") is Some(codec::Json::True)) {
+    panic("expected agyFileInputChats[ws1/st1:s-c1] = true on iOS")
+  }
+  if !(t.find(sf::t("web-pages.agyFileInput.chatOverrideOn")) is Some(_)) {
+    panic("expected override-on note on iOS")
+  }
+}

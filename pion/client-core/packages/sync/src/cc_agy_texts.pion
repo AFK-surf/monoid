@@ -267,10 +267,51 @@ fn ClientCore::agy_kept_whole_k(self : ClientCore, id : String, k : (Option[Byte
 
 // ── a message to such a chat (`views/calls.ts`) ──
 
-/// `#agyTarget`: whether a message to this chat goes as a file its agent reads (its workspace's `agyFileInput` on):
-/// one of its agents is an Antigravity one, as the chats kept here say them (its row's `runtime` and `agents[].runtime`,
-/// read at once on a cold start; the rows of the sessions its thread names), or a chat asked for here is to be one (the
-/// runtime asked, else its preset's, as its station lists it).
+/// Per-chat `agyFileInput` overrides from device prefs (`prefs.agyFileInputChats`), none when absent or empty.
+fn ClientCore::agy_file_input_chat_map(self : ClientCore) -> Option[Array[(String, base_codec::Json)]] {
+  let prefs = match self.current_prefs_doc() {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(_) => return None
+  }
+  match base_codec::json_get(prefs, "agyFileInputChats") {
+    Some(base_codec::Json::Obj(fs)) if fs.length() > 0 => Some(fs)
+    _ => None
+  }
+}
+
+/// First matching `<station>:<session>` boolean override in `overrides`.
+fn agy_chat_override(
+  overrides : Option[Array[(String, base_codec::Json)]],
+  stations : Array[String],
+  keys : Array[String],
+) -> Option[Bool] {
+  let fs = match overrides {
+    Some(xs) => xs
+    None => return None
+  }
+  for st in stations {
+    if st.length() == 0 { continue }
+    for k in keys {
+      if k.length() == 0 { continue }
+      let target = st + ":" + k
+      for kv in fs {
+        if kv.0 == target {
+          match kv.1 {
+            base_codec::Json::Bool(b) => return Some(b)
+            _ => ()
+          }
+        }
+      }
+    }
+  }
+  None
+}
+
+/// `#agyTarget`: whether a message to this chat goes as a file its agent reads (the chat's per-chat
+/// `prefs.agyFileInputChats` override when set, else its workspace's `agyFileInput`): one of its agents is an
+/// Antigravity one, as the chats kept here say them (its row's `runtime` and `agents[].runtime`, read at once on a cold
+/// start; the rows of the sessions its thread names), or a chat asked for here is to be one (the runtime asked, else
+/// its preset's, as its station lists it).
 fn ClientCore::agy_target(
   self : ClientCore,
   station : String,
@@ -278,12 +319,21 @@ fn ClientCore::agy_target(
   session : Option[String],
   cache~ : Option[SendTargetCache] = None,
 ) -> Bool {
-  if !self.agy_file_input(choose_scope_of(station)) {
+  let ws_on = self.agy_file_input(choose_scope_of(station))
+  let overrides = self.agy_file_input_chat_map()
+  if !ws_on && overrides.is_none() {
     return false
   }
   match session {
     Some(s) =>
     if s.starts_with(PENDING_PREFIX) {
+      let enabled = match agy_chat_override(overrides, [station], [s]) {
+        Some(v) => v
+        None => ws_on
+      }
+      if !enabled {
+        return false
+      }
       let ask = match self.local_outbox.pending_of(s) {
         Some(op) => match op.ask { Some(a) => a; None => base_codec::json_null() }
         None => base_codec::json_null()
@@ -317,13 +367,42 @@ fn ClientCore::agy_target(
   }
   let rows : Array[base_codec::Json] = []
   let keys : Array[String] = []
+  let override_keys : Array[String] = []
+  let override_stations : Array[String] = [station]
   let checked_sessions : Map[String, Bool] = Map::new()
+  let note_override_key = fn(k : String) -> Unit {
+    if k.length() > 0 && !override_keys.contains(k) { override_keys.push(k) }
+  }
+  let note_override_station = fn(st : String) -> Unit {
+    if st.length() > 0 && !override_stations.contains(st) { override_stations.push(st) }
+  }
   let note_row = fn(rec : store::ChatRecord, j : base_codec::Json) -> Unit {
     rows.push(j)
-    if rec.id.length() > 0 { checked_sessions.set(rec.id, true) }
+    if rec.id.length() > 0 {
+      checked_sessions.set(rec.id, true)
+      note_override_key(rec.id)
+    }
     match cj_string(j, "session") {
-      Some(s) if s.length() > 0 => checked_sessions.set(s, true)
+      Some(s) if s.length() > 0 => {
+        checked_sessions.set(s, true)
+        note_override_key(s)
+      }
       _ => ()
+    }
+    let agents = present::cj_arr(j, "agents")
+    for i in 0..<agents.length() {
+      match cj_string(agents[i], "key") {
+        Some(k) => note_override_key(k)
+        None => ()
+      }
+    }
+    match base_codec::json_get(j, "from") {
+      Some(from_obj) =>
+      match cj_string(from_obj, "station") {
+        Some(st) => note_override_station(st)
+        None => ()
+      }
+      None => ()
     }
   }
   let row_of = fn(r : sql::SqlResult[Option[store::ChatRecord]]) -> Unit {
@@ -339,6 +418,7 @@ fn ClientCore::agy_target(
   match session {
     Some(s) => {
       keys.push(s)
+      note_override_key(s)
       checked_sessions.set(s, true)
       row_of(store::get_chat_by_session_any(self.db, station, s))
     }
@@ -348,7 +428,10 @@ fn ClientCore::agy_target(
     let members = present::cj_arr(j, "sessions")
     for i in 0..<members.length() {
       match cj_string(members[i], "session") {
-        Some(k) => if k.length() > 0 && !keys.contains(k) { keys.push(k) }
+        Some(k) => {
+          if k.length() > 0 && !keys.contains(k) { keys.push(k) }
+          note_override_key(k)
+        }
         None => ()
       }
     }
@@ -380,6 +463,13 @@ fn ClientCore::agy_target(
       }
     }
     None => ()
+  }
+  let enabled = match agy_chat_override(overrides, override_stations, override_keys) {
+    Some(v) => v
+    None => ws_on
+  }
+  if !enabled {
+    return false
   }
   let runs_agy = fn(row : base_codec::Json) -> Bool {
     if cj_string(row, "runtime") == Some("agy") {

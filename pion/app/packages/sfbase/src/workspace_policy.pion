@@ -44,6 +44,12 @@ let workspace_view_only_known : collections::OrderedMap[String, Bool] = collecti
 let workspace_device_blocks : collections::OrderedMap[String, core_bus::TypedDeviceBlocked] = collections::ordered_map_new()
 
 ///|
+// kept across runs: cleared in reset
+// monoid-process-global: Workspaces with workspace-wide Antigravity file input enabled belong to workspace IDs across
+// all windows of the account.
+let workspace_agy_file_input_known : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+
+///|
 /// Every feature a workspace's org can hide from its people (`ClientFeatureKey`, cloud `types.ts`).
 // monoid-process-global: a table of constants, never written.
 pub let client_feature_keys : Array[String] = [
@@ -110,6 +116,11 @@ fn workspace_policy_note(ws : String, w : core_bus::TypedWorkspaceSummary) -> (B
     }
     hidden_moved = true
   }
+  let agy_on = w.agy_file_input == Some(true)
+  if collections::ordered_map_get_mapkey(workspace_agy_file_input_known, ws).unwrap_or(false) != agy_on {
+    if agy_on { workspace_agy_file_input_known.set(ws, true) } else { workspace_agy_file_input_known.remove(ws) }
+    hidden_moved = true
+  }
   (org_moved, hidden_moved)
 }
 
@@ -137,19 +148,32 @@ fn workspace_policy_keep(seen : Map[String, Bool]) -> (Bool, Bool) {
   for id in out {
     workspace_device_blocks.remove(id)
   }
-  (!orgs.is_empty(), !hid.is_empty() || !told.is_empty() || !only.is_empty() || !out.is_empty())
+  let agys = collections::ordered_map_keys_iter(workspace_agy_file_input_known).filter(fn(id) { seen.get(id).is_none() }).collect()
+  for id in agys {
+    workspace_agy_file_input_known.remove(id)
+  }
+  (!orgs.is_empty(), !hid.is_empty() || !told.is_empty() || !only.is_empty() || !out.is_empty() || !agys.is_empty())
 }
 
 ///|
 /// As at the start: nothing held of any workspace's org or hidden features; whether anything was.
 fn workspace_policy_reset() -> Bool {
-  let had = !workspace_org_meta.is_empty() || !workspace_hidden_known.is_empty() || !workspace_features_known.is_empty() || !workspace_view_only_known.is_empty() || !workspace_device_blocks.is_empty()
+  let had = !workspace_org_meta.is_empty() || !workspace_hidden_known.is_empty() || !workspace_features_known.is_empty() || !workspace_view_only_known.is_empty() || !workspace_device_blocks.is_empty() || !workspace_agy_file_input_known.is_empty()
   workspace_device_blocks.clear()
   workspace_view_only_known.clear()
   workspace_features_known.clear()
+  workspace_agy_file_input_known.clear()
   workspace_org_meta.clear()
   workspace_hidden_known.clear()
   had
+}
+
+///|
+/// Whether workspace `ws` currently has workspace-wide Antigravity file input enabled (`workspaceSettings.agyFileInput`).
+pub fn workspace_agy_file_input(ws : String) -> Bool {
+  let _ = workspace_ui_config_version.get()
+  guard ws != "" else { return false }
+  collections::ordered_map_get_mapkey(workspace_agy_file_input_known, ws).unwrap_or(false)
 }
 
 ///|

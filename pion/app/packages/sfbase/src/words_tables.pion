@@ -2736,6 +2736,11 @@ let words_keys : String =
 "web-pages.addProfile.region\u{1e}" +
 "web-pages.addProfile.station\u{1e}" +
 "web-pages.admin.hub\u{1e}" +
+"web-pages.agyFileInput.chatDefaultOff\u{1e}" +
+"web-pages.agyFileInput.chatDefaultOn\u{1e}" +
+"web-pages.agyFileInput.chatOverrideOff\u{1e}" +
+"web-pages.agyFileInput.chatOverrideOn\u{1e}" +
+"web-pages.agyFileInput.chatTitle\u{1e}" +
 "web-pages.agyFileInput.note\u{1e}" +
 "web-pages.appearance.archive.note\u{1e}" +
 "web-pages.appearance.language.failed\u{1e}" +
@@ -8593,6 +8598,11 @@ let zh_packed : String =
 "区域\u{1e}" +
 "添加到 station\u{1e}" +
 "Monoid Hub\u{1e}" +
+"跟随工作区默认（关），仅本对话生效\u{1e}" +
+"跟随工作区默认（开），仅本对话生效\u{1e}" +
+"仅本对话关闭（已覆盖工作区默认）\u{1e}" +
+"仅本对话开启（已覆盖工作区默认）\u{1e}" +
+"消息走文件读取\u{1e}" +
 "发给 Antigravity 的消息改成临时文件，由 agent 自己读；聊天里仍显示原文\u{1e}" +
 "做完、没有待你决定的事、你也读过的对话，在侧栏里变淡。只对这台设备生效\u{1e}" +
 "「{language}」的文字还没下载下来，先用现在的语言。检查网络，连上后会自动换过去\u{1e}" +
@@ -14450,6 +14460,11 @@ let zh_tw_packed : String =
 "區域\u{1e}" +
 "新增至 station\u{1e}" +
 "Monoid Hub\u{1e}" +
+"跟隨工作區預設（關），僅本對話生效\u{1e}" +
+"跟隨工作區預設（開），僅本對話生效\u{1e}" +
+"僅本對話關閉（已覆蓋工作區預設）\u{1e}" +
+"僅本對話開啟（已覆蓋工作區預設）\u{1e}" +
+"訊息改由檔案讀取\u{1e}" +
 "傳給 Antigravity 的訊息改成暫存檔，由 agent 自己讀；對話裡仍顯示原文\u{1e}" +
 "做完、沒有待你決定的事、你也讀過的對話，在側欄裡變淡。只對這台裝置生效\u{1e}" +
 "「{language}」的文字還沒下載下來，先用現在的語言。檢查網路，連上後會自動換過去\u{1e}" +
@@ -20307,6 +20322,11 @@ let en_packed : String =
 "Region\u{1e}" +
 "Add to station\u{1e}" +
 "Monoid Hub\u{1e}" +
+"Following workspace default (Off) · this chat only\u{1e}" +
+"Following workspace default (On) · this chat only\u{1e}" +
+"Off for this chat (overrides workspace default)\u{1e}" +
+"On for this chat (overrides workspace default)\u{1e}" +
+"Send messages as files\u{1e}" +
 "Messages to Antigravity go as temporary files the agent reads; chats still show the text\u{1e}" +
 "Fades a chat in the sidebar once it is done, nothing waits for your decision and you have read it. Only on this device\u{1e}" +
 "{language} text couldn’t be downloaded yet, so the current language stays for now. Check your connection. It will switch by itself once you’re back online\u{1e}" +
@@ -26164,6 +26184,11 @@ let ja_packed : String =
 "リージョン\u{1e}" +
 "station に追加\u{1e}" +
 "Monoid Hub\u{1e}" +
+"ワークスペースの既定（オフ）に従う・このチャットのみ\u{1e}" +
+"ワークスペースの既定（オン）に従う・このチャットのみ\u{1e}" +
+"このチャットのみオフ（ワークスペースの既定を上書き）\u{1e}" +
+"このチャットのみオン（ワークスペースの既定を上書き）\u{1e}" +
+"メッセージをファイル経由で送信\u{1e}" +
 "Antigravity へのメッセージを一時ファイルにし、agent が読み込みます。チャットには原文が表示されます\u{1e}" +
 "完了し、あなたの判断待ちがなく、既読のチャットをサイドバーで薄く表示します。このデバイスにのみ適用されます\u{1e}" +
 "「{language}」の文言をまだダウンロードできていないため、今の言語のまま表示します。接続を確認してください。つながると自動で切り替わります\u{1e}" +
@@ -32021,6 +32046,11 @@ let ko_packed : String =
 "리전\u{1e}" +
 "station에 추가\u{1e}" +
 "Monoid Hub\u{1e}" +
+"워크스페이스 기본값(꺼짐) 따름 · 이 대화만 적용\u{1e}" +
+"워크스페이스 기본값(켜짐) 따름 · 이 대화만 적용\u{1e}" +
+"이 대화만 꺼짐 (워크스페이스 기본값 재정의)\u{1e}" +
+"이 대화만 켜짐 (워크스페이스 기본값 재정의)\u{1e}" +
+"메시지를 파일로 전달\u{1e}" +
 "Antigravity로 보내는 메시지를 임시 파일로 전달해 agent가 읽습니다. 대화에는 원문이 표시됩니다\u{1e}" +
 "완료되었고 결정할 일이 없으며 이미 읽은 대화를 사이드바에서 흐리게 표시합니다. 이 기기에만 적용됩니다\u{1e}" +
 "“{language}” 문구를 아직 내려받지 못해 지금 언어를 그대로 씁니다. 네트워크를 확인해 주세요. 연결되면 자동으로 바뀝니다\u{1e}" +

@@ -414,7 +414,7 @@ fn prefs_single_map_update(
   // Only handle simple fields and chatTabs here; complex normalizers keep the general path.
   match field {
     "chatTabs" | "sidebars" | "previewSizes" | "remoteTabs" | "filesTabs" | "openChat" | "lastChat" |
-    "jobsSeen" | "saveTo" | "webPartitions" | "qcc" | "trouble" | "moveTo" | "dropFiles" |
+    "jobsSeen" | "saveTo" | "webPartitions" | "qcc" | "trouble" | "moveTo" | "dropFiles" | "agyFileInputChats" |
     "driveViews" | "driveFavorites" | "driveFavoritesHidden" | "resume" | "lockNotice" | "rails" |
     "boardDrafts" | "speechConfig" => ()
     _ => return None
@@ -466,6 +466,10 @@ fn prefs_single_map_update(
         entry = base_codec::json_obj(new_fs)
       }
       _ => return None
+    }
+  } else if field == "agyFileInputChats" {
+    if !(entry is base_codec::Json::Bool(_)) {
+      return Some(Err("invalid:agyFileInputChats." + sk))
     }
   } else if field == "jobsSeen" {
     match entry {
