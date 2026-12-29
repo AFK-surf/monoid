@@ -342,6 +342,10 @@ fn handoff_chat_unstage_in_tx(t : sql_db::Db, session_key : String, ws : String,
     session_key,
     true,
   ))?
+  if let Some(kept) = base_codec::json_get(prev, "stationScope") {
+    handoff_cleared(session_stations_write_in_tx(t, session_key, session_stations_of_wire(kept)))?
+    handoff_cleared(t.run("UPDATE sessions SET handoff_preset=?1 WHERE key=?2", [handoff_json_opt_val(prev, "handoff_preset"), k]))?
+  }
   // (the session it had here, taken away as it was staged: a record from before does not say it)
   if base_codec::json_get(prev, "runtime_session_id").is_some() {
     handoff_cleared(t.run(

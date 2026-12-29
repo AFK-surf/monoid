@@ -110,6 +110,13 @@ fn cr_assert_table_cols(db : sql_db::Db, table : String, expected : Int) -> Unit
   sched_must(rows.length() == expected, "pool schema drift on " + table + ": expected " + expected.to_string() + " cols, got " + rows.length().to_string())
 }
 
+fn cr_assert_chat_columns(db : sql_db::Db) -> Unit {
+  cr_assert_table_cols(db, "sessions", 36)
+  cr_assert_table_cols(db, "threads", 24)
+  cr_assert_table_cols(db, "thread_sessions", 5)
+  cr_assert_table_cols(db, "entries", 23)
+}
+
 fn cr_reset_engine(engine : SessionEngine) -> Unit {
   debug_assert(engine.hooks.submit.is_none() && engine.owed.spans.is_none(), "pool engine must not have hooks.submit or owed.spans attached")
   let owed = engine.owed
@@ -142,10 +149,7 @@ fn cr_drop_temp_objects(db : sql_db::Db) -> Unit {
 
 fn cr_pool_new(name : String) -> CrPool {
   let (dir, engine, db) = cr_station("pool-" + name, true)
-  cr_assert_table_cols(db, "sessions", 35)
-  cr_assert_table_cols(db, "threads", 24)
-  cr_assert_table_cols(db, "thread_sessions", 5)
-  cr_assert_table_cols(db, "entries", 23)
+  cr_assert_chat_columns(db)
   cr_assert_table_cols(db, "profile_status", 5)
   cr_assert_table_cols(db, "scheduling_policy", 4)
   CrPool::{
@@ -258,7 +262,7 @@ fn cr_pool_use(pool : CrPool, hourly : Bool) -> (String, SessionEngine, sql_db::
       let _ = t.run("DELETE FROM sessions WHERE key!='chat'", [])?
     }
     let s_ok = t.first(
-      "SELECT 1 FROM sessions WHERE key='chat' AND connect='ember' AND scope='chat' AND title IS NULL AND created_by IS NULL AND runtime='claude' AND profile='p1' AND profile_pinned=?1 AND profiles IS NULL AND model='claude-opus-4-1' AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rt-chat' AND workspace=?2 AND token='tok-chat' AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws='W1' AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL",
+      "SELECT 1 FROM sessions WHERE key='chat' AND connect='ember' AND scope='chat' AND title IS NULL AND created_by IS NULL AND runtime='claude' AND profile='p1' AND profile_pinned=?1 AND profiles IS NULL AND model='claude-opus-4-1' AND effort IS NULL AND fast IS NULL AND speed IS NULL AND tui IS NULL AND afresh IS NULL AND context IS NULL AND context_before IS NULL AND compactions IS NULL AND runtime_session_id='rt-chat' AND workspace=?2 AND token='tok-chat' AND running=0 AND created_at=1 AND last_active_at=1 AND archived_at IS NULL AND archived_by IS NULL AND shown_at IS NULL AND cwd IS NULL AND original_runtime IS NULL AND conv IS NULL AND told_notes IS NULL AND ws='W1' AND came_from IS NULL AND began_on IS NULL AND cloud_evicted_at IS NULL AND handoff_preset IS NULL",
       [base_codec::json_int(pinned), base_codec::json_str(workdir)],
     )?.is_some()
     if !s_ok {

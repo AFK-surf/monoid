@@ -145,7 +145,7 @@ fn SchedCase::requester(self : SchedCase) -> String { for kv in self.named { if 
 fn SchedCase::asked(self : SchedCase, key : String) -> base_codec::Json {
   if self.kind == "session_handoff" {
     let of = fn(name : String) -> String { for kv in self.named { if kv.0 == name { return kv.1 } }; "" }
-    return handoff_request(key,self.station,"rate_limit",self.runtime,of("model"),"",of("connectId"),if of("source") == "chat" { "chat" } else { "slack" },of("channel"),"",speed=of("speed"))
+    return handoff_request(key,self.station,"rate_limit",self.runtime,of("model"),"",of("connectId"),if of("source") == "chat" { "chat" } else { "slack" },of("channel"),"",speed=of("speed"),project=of("project"),preset_id=of("presetId"))
   }
   let request : Array[(String,base_codec::Json)] = [("kind",base_codec::json_str(self.kind)),("key",base_codec::json_str(key))]
   if self.kind == "chat_placement" { request.push(("event",base_codec::json_str("place"))) }
@@ -250,6 +250,8 @@ struct SchedReport {
   changes : Array[String]
   watch : Array[String]
   whole : Bool
+  // Handoffs only add warnings. A partial preview must still let a person change or remove the rule.
+  handoff_whole : Bool
 }
 
 // The cases of `kind` beside what everyone asks for, or None where they could not all be found.
@@ -291,7 +293,9 @@ fn SchedCompare::report(self : SchedCompare, was : base_codec::Json, now : base_
   let chats = found(self.cover("chat_placement",SCHED_CHAT_FIELDS,runtimes,room))
   let tasks = found(self.cover("compute_task",SCHED_TASK_FIELDS,[""],room))
   let routes = found(self.cover("turn_account_route",SCHED_ROUTE_FIELDS,runtimes,room))
-  let leaves = found(self.cover("session_handoff",SCHED_HANDOFF_FIELDS,runtimes,room,always=SCHED_HANDOFF_ALWAYS))
+  let handoffs = self.cover("session_handoff",SCHED_HANDOFF_FIELDS,runtimes,room,always=SCHED_HANDOFF_ALWAYS)
+  let handoff_whole = handoffs.is_some()
+  let leaves = handoffs.unwrap_or([])
   // Whether what everyone asks for of `runtime` is decided otherwise than now.
   let moves = fn(asks : Array[SchedAsk], runtime : String) -> Bool {
     for a in asks { if a.runtime == runtime && a.named.length() == 0 && a.minute is None { return true } }
@@ -392,7 +396,7 @@ fn SchedCompare::report(self : SchedCompare, was : base_codec::Json, now : base_
   }
   let rest = common.length() + ruled.length() - listed.length()
   if rest > 0 { effects.push("- " + w.tr("station.scheduling.card.moreCases",[("n",rest.to_string())])) }
-  if hosts.length() > 0 && unrouted.length() == 0 && whole { effects.push("- " + w.tr("station.scheduling.card.routesSame",[])) }
+  if hosts.length() > 0 && unrouted.length() == 0 && whole && handoff_whole { effects.push("- " + w.tr("station.scheduling.card.routesSame",[])) }
   let unheld = watch.length()
   for part in [common,ruled] { for l in part { for id in l.alone {
     if watch.length() - unheld < SCHED_COMPARE_LINES_MOST { watch.push(w.tr("station.scheduling.card.offlineLost",[("station",self.name(id)),("what",self.line_said(l))])) }
@@ -407,7 +411,7 @@ fn SchedCompare::report(self : SchedCompare, was : base_codec::Json, now : base_
     said.push("- " + c.line(w,c.shown([was,now],decided),fn(id : String) -> String { self.name(id) }))
   }
   if changes.length() > said.length() { said.push("- " + w.tr("station.scheduling.card.more",[("n",(changes.length() - said.length()).to_string())])) }
-  SchedReport::{lost:lost,effects:effects,changes:said,watch:watch,whole:whole}
+  SchedReport::{lost:lost,effects:effects,changes:said,watch:watch,whole:whole,handoff_whole:handoff_whole}
 }
 
 // A comparison on the wait pool, everything it needs as text.
@@ -494,7 +498,7 @@ fn SchedCompareJob::made(self : SchedCompareJob, plugins : Option[host_plugins::
   // (a policy only tried out, or turned off, is not held back: what would lose its place is said)
   for l in report.lost { if watch.length() < SCHED_COMPARE_LOST_MOST { watch.push("- " + w.tr("station.scheduling.card.lost",[("what",l.0)])) } }
   if report.lost.length() > watch.length() { watch.push("- " + w.tr("station.scheduling.card.moreCases",[("n",(report.lost.length() - watch.length()).to_string())])) }
-  if !report.whole { watch.push("- " + w.tr("station.scheduling.card.cut",[])) }
+  if !report.whole || !report.handoff_whole { watch.push("- " + w.tr("station.scheduling.card.cut",[])) }
   for l in report.watch { watch.push("- " + l) }
   if self.old.length() > 0 {
     let old : Array[String] = []

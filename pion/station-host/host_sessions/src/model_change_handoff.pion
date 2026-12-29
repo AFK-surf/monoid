@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_upkeep"
+import "readops_views"
 import "sched_core"
 import "sql_db"
 import "station_drivers"
@@ -479,15 +480,17 @@ fn handoff_custom(policy : SchedRoutePolicy, request : base_codec::Json, now : I
 }
 
 fn model_change_request(db : sql_db::Db, row : Map[String,base_codec::Json], key : String, here : String, target : base_codec::Json) -> Result[base_codec::Json,sql_db::SqlError] {
-  let thread = match db.first("SELECT t.surface,t.channel,t.thread_ts,m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY m.rowid DESC LIMIT 1",[base_codec::json_str(key)])? {
+  let thread = match db.first("SELECT t.surface,t.channel,t.thread_ts,t.project,t.project_locked,m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY m.rowid DESC LIMIT 1",[base_codec::json_str(key)])? {
     Some(r) => handoff_row_to_json(r)
-    None => match db.first("SELECT surface,channel,thread_ts FROM threads WHERE home=?1 ORDER BY id LIMIT 1",[base_codec::json_str(key)])? {
+    None => match db.first("SELECT surface,channel,thread_ts,project,project_locked FROM threads WHERE home=?1 ORDER BY id LIMIT 1",[base_codec::json_str(key)])? {
       Some(r) => handoff_row_to_json(r)
       None => base_codec::json_null()
     }
   }
   let cid = if handoff_is_native_surface(field(thread,"surface")) { text_column(row,"connect") } else { optional(field(thread,"connect")).unwrap_or(text_column(row,"connect")) }
-  Ok(handoff_request(key,here,"model_change",field(target,"runtime"),field(target,"model"),text_column(row,"profile"),cid,field(thread,"surface"),field(thread,"channel"),field(thread,"thread_ts"),speed=field(target,"speed")))
+  let kept = readops_views::session_station_scope(db,key)?
+  Ok(handoff_request(key,here,"model_change",field(target,"runtime"),field(target,"model"),text_column(row,"profile"),cid,field(thread,"surface"),field(thread,"channel"),field(thread,"thread_ts"),speed=field(target,"speed"),
+    project=handoff_project(thread),preset_id=text_column(row,"handoff_preset"),labels=kept.tags))
 }
 
 // Concurrency alone can wait locally. Use the same strict health checks as target admission.
@@ -510,7 +513,7 @@ fn settings_submit(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db
   if base_codec::json_get(args,"runtime").is_none() && base_codec::json_get(args,"model").is_none() { return local(s) }
   let c = match parse_peer_change(args) { Ok(Some(v)) => v; Ok(None) => return local(s); Err(e) => return Some(settings_refused(e.message,args)) }
   if field(c,"runtime") == "acp" || field(c,"profile") != "" || values(prop(c,"profiles")).length() > 0 { return local(s) }
-  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,context FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local(s) }
+  let row = match db.first("SELECT ws,connect,runtime,model,profile,profiles,profile_pinned,speed,fast,tui,context,handoff_preset FROM sessions WHERE key=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return local(s) }
   if text_column(row,"runtime") == "acp" || int_column(row,"profile_pinned") != 0L || parse_session_profiles(row).length() > 0 { return local(s) }
   let home = failover_home_ws(Some(w),owner.data).unwrap_or("")
   let ws = optional(text_column(row,"ws")).unwrap_or(home)

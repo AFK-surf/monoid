@@ -275,6 +275,42 @@ test "scheduling policy compare: what cannot all be tried is refused before it i
   match job.made(None) { Err(e) => sched_must(e.contains("several smaller steps"), e); Ok(_) => panic("proposed though not all of it was tried") }
 }
 
+test "scheduling policy compare: handoff project and opening preset changes reach the decision" (w : World) {
+  for term in [("project", "atlas"), ("presetId", "editing")] {
+    let rule = sct_rule("stay", "session_handoff", "nowhere", more=",\"" + term.0 + "\":\"" + term.1 + "\"")
+    match sct_made(w, SchedPolicy::none(), sct_policy("enforce", rule + "," + sct_any())) {
+      Ok(card) => sched_must(card.contains("move to another station") && card.contains(term.1), "a handoff lost for " + term.0 + ": " + card)
+      Err(e) => panic(e)
+    }
+  }
+}
+
+test "scheduling policy compare: an unmodeled label condition cannot hide a changed fallback" (w : World) {
+  let filtered = sct_rule("private", "session_handoff", "main", more=",\"handoffLabels\":{\"matchLabels\":{\"data\":\"private\"}}")
+  let rules = fn(pool : String) -> String { filtered + "," + sct_rule("fallback", "session_handoff", pool) + "," + sct_any() }
+  let before = sct_stood(sct_policy("enforce", rules("")))
+  let after = sct_policy("enforce", rules("nowhere"))
+  let cover = fn(kind : String, fields : ImmArray[String]) -> Option[Array[SchedAsk]] {
+    sched_cover(before.policy(), sched_kept(after).policy(), kind, fields, ["claude"], 0, SchedRoom::{ left: 1000 })
+  }
+  sched_must(cover("session_handoff", SCHED_HANDOFF_FIELDS).is_none(), "label selectors require a label map, not a string list")
+  sched_must(cover("chat_placement", SCHED_CHAT_FIELDS).is_some(), "other kinds cannot match handoff labels")
+  for made in [
+    sct_made(w, SchedPolicy::none(), after),
+    sct_made(w, before, after),
+    sct_made(w, before, sct_policy("enforce", rules("").replace("\"data\":\"private\"", "\"data\":\"internal\""))),
+    sct_made(w, before, sct_policy("enforce", filtered + "," + sct_atlas(""))),
+    sct_made(w, before, sct_policy("enforce", sct_any())),
+    sct_made(w, before, sct_policy("shadow", rules("nowhere"))),
+  ] {
+    match made {
+      Ok(card) => sched_must(card.contains(spt_words().tr("station.scheduling.card.cut", [])) && !card.contains(spt_words().tr("station.scheduling.card.routesSame", [])), card)
+      Err(e) => panic(e)
+    }
+  }
+  sct_refused(sct_made(w, before, sct_policy("enforce", filtered + "," + sct_atlas("nowhere"))), "atlas", "a chat still needs a place")
+}
+
 test "scheduling policy compare: a chat that could go to another station as its account runs out, and no longer can, is said, never refused" (w : World) {
   let said = fn(card : String, on : String) -> Bool { card.contains(spt_words().tr("station.scheduling.card.handoffLost", [("what", spt_words().tr("station.scheduling.card.route", [("station", on), ("what", "Claude Code")]))])) }
   let any = sct_any()

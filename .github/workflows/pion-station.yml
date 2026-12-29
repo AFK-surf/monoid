@@ -11,6 +11,9 @@ on:
       - "pion/station-test-harness/pion.lock"
       - "pion/station-test-harness/packages/station_readops_harness/**"
       - "pion/base/**"
+      - "pion/rules/packages/form/**"
+      - "pion/sched/pion.toml"
+      - "pion/sched/packages/sched_core/**"
       - "scripts/native.ts"
       - "scripts/wait-shell.sh"
       - "scripts/acquire-pipeline-natives.sh"
@@ -348,6 +351,7 @@ jobs:
             !/pion/*/
             /pion/base/
             /pion/rules/
+            /pion/sched/
             /pion/station/
             /pion/station-main/
             /pion/station-test-harness/
@@ -843,6 +847,7 @@ jobs:
             !/pion/*/
             /pion/base/
             /pion/rules/
+            /pion/sched/
             /pion/station/
             /pion/cli/
             /pion/runner/

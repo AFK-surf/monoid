@@ -1,0 +1,44 @@
+import "form"
+
+fn handoff_policy(extra : String) -> form::Json {
+  parse("{\"version\":1,\"rules\":[{\"id\":\"private\",\"match\":{\"kind\":[\"session_handoff\"]" + extra + "}}]}")
+}
+
+test "handoff labels omitted or empty keep the policy bytes and hash" {
+  let (text, hash) = match canonical_policy_json(handoff_policy("")) {
+    Ok(c) => c
+    Err(e) => panic(form::json_stringify(e))
+  }
+  sched_must(hash == "5fc2cc6ff8ced7ed7dc7062d185c1e04371d291b95f8777a7dc94d26b9b3595b", hash + " " + text)
+  for empty in ["{}", "null", "{\"matchLabels\":{},\"matchExpressions\":[]}"] {
+    match canonical_policy_json(handoff_policy(",\"handoffLabels\":" + empty)) {
+      Ok(c) => sched_must(c.0 == text && c.1 == hash, "empty matcher: " + empty)
+      Err(e) => panic(form::json_stringify(e))
+    }
+  }
+}
+
+test "handoff labels match the controlled map with the shared expression operators" {
+  let matcher = ",\"handoffLabels\":{\"matchLabels\":{\"class\":\"private\"},\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"In\",\"values\":[\"east\",\"west\"]},{\"key\":\"archived\",\"operator\":\"DoesNotExist\"}]}"
+  let policy = handoff_policy(matcher)
+  let normalized = match canonical_policy_json(policy) {
+    Ok(c) => c
+    Err(e) => panic(form::json_stringify(e))
+  }
+  match canonical_policy_json(parse(normalized.0)) {
+    Ok(c) => sched_must(c.0 == normalized.0 && c.1 == normalized.1, "same bytes and hash after policy sync")
+    Err(e) => panic(form::json_stringify(e))
+  }
+  let choose = fn(labels : String) -> String {
+    let req = parse("{\"kind\":\"session_handoff\",\"stationId\":\"a\",\"tags\":{\"class\":\"private\",\"zone\":\"west\"}" + labels + "}")
+    let out = decide_json(form::Json::Obj([("policy", policy), ("request", req), ("world", parse("{}"))]))
+    path_str(out, "trace.matchedRuleId")
+  }
+  sched_must(choose(",\"handoffLabels\":{\"class\":\"private\",\"zone\":\"west\"}") == "private", "both terms hold")
+  for miss in ["", ",\"handoffLabels\":{\"class\":\"private\"}", ",\"handoffLabels\":{\"zone\":\"west\"}", ",\"handoffLabels\":{\"class\":\"private\",\"zone\":\"east\",\"archived\":\"true\"}"] {
+    sched_must(choose(miss) == "builtin:session_handoff", "a missing term or unrelated tags cannot select the rule: " + miss)
+  }
+  for bad in ["true", "{\"egressGroup\":\"x\"}", "{\"matchLabels\":{\"zone\":2}}", "{\"matchExpressions\":[{\"key\":\"zone\",\"operator\":\"In\"}]}"] {
+    sched_must(canonical_policy_json(handoff_policy(",\"handoffLabels\":" + bad)) is Err(_), "invalid matcher: " + bad)
+  }
+}

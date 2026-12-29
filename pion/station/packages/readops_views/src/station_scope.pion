@@ -1,0 +1,147 @@
+// The session half of native chat placement. Summaries and the writer must agree even on corrupt scopes.
+// A missing row leaves all choices to policy. An unreadable one grants no choices.
+import "base_codec"
+import "form"
+import "readops_core"
+import "sched_core"
+import "sql_db"
+
+pub struct StationScope {
+  pub auto : Bool
+  pub stations : Array[String]
+  pub selector : Option[form::Json]
+  pub tags : Option[form::Json]
+  pub unscoped : Bool
+}
+
+pub fn station_scope(
+  auto~ : Bool = false,
+  stations~ : Array[String] = [],
+  selector~ : Option[form::Json] = None,
+  tags~ : Option[form::Json] = None,
+  unscoped~ : Bool = false,
+) -> StationScope {
+  let labels = match tags { Some(form::Json::Obj(entries)) if entries.length() == 0 => None; _ => tags }
+  StationScope::{
+    auto: auto && stations.length() == 0,
+    stations, selector, tags: labels,
+    unscoped: unscoped && !auto && stations.length() == 0 && selector.is_none(),
+  }
+}
+
+/// A station id as the roster names it: an address `<ws>/<station>` taken for its last part.
+pub fn session_station_bare(s : String) -> String {
+  let t = s.trim()
+  let mut at = 0
+  for i in 0..<t.length() {
+    if t.code_unit_at(i) == 47 { at = i + 1 }
+  }
+  t.slice(at, t.length())
+}
+
+/// The most stations a chat is kept to, and the longest id taken (a longer one is none of the workspace's).
+pub let SESSION_STATIONS_MOST : Int = 64
+let SESSION_STATION_ID_MOST : Int = 128
+
+pub fn session_stations_list(j : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  match j {
+    Arr(items) => {
+      for item in items {
+        if out.length() >= SESSION_STATIONS_MOST { break }
+        match item {
+          Str(v) => {
+            let id = session_station_bare(v)
+            if id != "" && id.to_bytes().length() <= SESSION_STATION_ID_MOST && !seen.contains(id) {
+              seen.set(id, true)
+              out.push(id)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn valid_station_selector(sel : form::Json) -> Bool {
+  match sched_core::validate_share_selector_json(sel) {
+    form::Json::Arr(errors) => errors.length() == 0
+    _ => false
+  }
+}
+
+pub fn StationScope::valid(self : StationScope) -> Bool {
+  if self.selector is Some(sel) && !valid_station_selector(sel) { return false }
+  match self.tags {
+    None => true
+    Some(tags) => valid_station_selector(form::Json::Obj([("matchLabels", tags)]))
+  }
+}
+
+/// A list narrows even a selector. One station never permits automatic moves.
+pub fn StationScope::allows_auto(self : StationScope) -> Bool {
+  if !self.valid() { return false }
+  if self.stations.length() > 0 { return self.stations.length() >= 2 }
+  self.auto || self.unscoped || self.selector.is_some()
+}
+
+pub fn StationScope::single_lock(self : StationScope) -> Bool {
+  // Before enrollment the lock has no id yet. It still takes an explicit user action to move it.
+  self.selector.is_none() && !self.auto && !self.unscoped && self.stations.length() <= 1 && self.valid()
+}
+
+fn scope_json(row : Map[String, base_codec::Json], key : String) -> Option[form::Json] {
+  match sql_db::row_val(row, key) {
+    Null => None
+    Str(raw) => Some(form::parse_json(raw).unwrap_or(form::Json::Null))
+    _ => Some(form::Json::Null)
+  }
+}
+
+fn scope_row(row : Map[String, base_codec::Json]) -> Result[StationScope, sql_db::SqlError] {
+  let ids = match sql_db::row_val(row, "stations") {
+    Null => []
+    Str(raw) => match base_codec::json_parse(raw) {
+      Ok(Arr(xs)) => {
+        let ids = session_stations_list(base_codec::json_arr(xs))
+        if xs.length() > 0 && ids.length() == 0 { return Err(sql_db::sql_error(1, "invalid session station ids")) }
+        ids
+      }
+      _ => return Err(sql_db::sql_error(1, "invalid session station list"))
+    }
+    _ => return Err(sql_db::sql_error(1, "invalid session station list"))
+  }
+  Ok(station_scope(
+    auto=sql_db::row_int(row, "auto") == 1, stations=ids, unscoped=sql_db::row_int(row, "unscoped") == 1,
+    selector=scope_json(row, "selector"), tags=scope_json(row, "tags"),
+  ))
+}
+
+pub fn session_station_scope(db : sql_db::Db, key : String) -> Result[StationScope, sql_db::SqlError] {
+  match db.first("SELECT auto, stations, selector, tags, unscoped FROM session_stations WHERE session=?1", [base_codec::json_str(key)])? {
+    Some(row) => scope_row(row)
+    None => Ok(station_scope(unscoped=true))
+  }
+}
+
+/// One indexed batch for just the keys in the answer. Omit stationAuto on a store without the table.
+pub fn station_autos_of(db : sql_db::Db, keys : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  if keys.length() == 0 || !db.has_schema("table", "session_stations").unwrap_or(false) { return out }
+  match db.all(SESSION_STATIONS_OF_SQL, [readops_core::key_set_json(keys)]) {
+    Ok(rows) => {
+      for key in keys { out.set(key, true) }
+      for row in rows {
+        if sql_db::row_val(row, "session") is Str(key) {
+          out.set(key, match scope_row(row) { Ok(kept) => kept.allows_auto(); Err(_) => false })
+        }
+      }
+    }
+    Err(_) => { for key in keys { out.set(key, false) } }
+  }
+  out
+}

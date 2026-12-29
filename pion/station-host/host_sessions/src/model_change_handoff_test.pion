@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_http"
 import "host_mesh"
+import "readops_views"
 import "sql_db"
 import "station_jobs"
 import "station_sys"
@@ -56,7 +57,7 @@ test "model change: no local write before a decision, scope, reject, queue, stay
   let key = "chat:c-settings"
   let _ = csh_chat_seed_native(db,dir,key,"ws1",1)
   let _ = db.run("UPDATE sessions SET profile='a',model='old' WHERE key=?1",[base_codec::json_str(key)])
-  ss_keep(db,key,SessionStations::{auto:false,stations:["st1","st2"]})
+  ss_keep(db,key,readops_views::station_scope(stations=["st1","st2"]))
   let peer = hs_dir("model-target")
   hs_config(peer,false,false)
   let target = hs_store(peer)
@@ -256,6 +257,41 @@ test "a person's move takes the account an automatic one passes over, never one 
   debug_assert(!admit(true),"used up")
   fo_set_status(db,"a","{\"state\":\"login\"}","{}")
   debug_assert(!admit(true),"logged out")
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "model change: a matching handoff rule uses the opening preset, locked project and controlled labels before a local switch" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("model-controlled")
+  hs_config(dir,false,false)
+  let store = hs_store(dir)
+  let db = store.db
+  let owner = hs_owner(dir)
+  let eng = r2_test_engine(dir,owner.events)
+  let key = "chat:c-model-rule"
+  let _ = csh_chat_seed_native(db,dir,key,"ws1",1)
+  hs_open_scope(db,key,"{\"presetCopy\":{\"id\":\"trusted\",\"name\":\"Docs\"},\"stationScope\":{\"autoStation\":true,\"tags\":" + HS_TAGS + "}}")
+  debug_assert(db.exec("UPDATE sessions SET profile='a',model='old'; UPDATE threads SET project='Docs',project_locked=1").is_ok(),"local model and locked project")
+  let rule = "{\"version\":1,\"mode\":\"enforce\",\"rules\":[{\"id\":\"docs\",\"match\":{\"kind\":\"session_handoff\",\"project\":\"Docs\",\"presetId\":\"trusted\",\"handoffLabels\":{\"matchLabels\":{\"data\":\"private\"}}},\"scheduler\":\"example.sched_model_router\",\"tiers\":[{\"name\":\"all\"}]}]}"
+  debug_assert(sched_policy_merge(db,"ws1",sched_kept(rule)).is_ok(),"router policy")
+  let args = sched_j("{\"runtime\":\"claude\",\"model\":\"opus\"}")
+  debug_assert(model_change_local_usable(w,db,owner,"ws1","ws1",args,clock_now_ms(w)),"a usable local account would short-circuit")
+  scope(w,fn(s : Scope) -> Unit {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let result = settings_submit(w,s,eng,db,owner,key,args,"local",LocalSettings(host_http::Pending::waiting(ch)))
+    debug_assert(result.is_none() && hs_take_job(owner) is Some(("model_change",false,true)),"consult the matching scheduler first")
+    debug_assert(text_column(hs_row(db,key),"model") == "old","nothing applied locally")
+  })
+  debug_assert(db.exec("UPDATE thread_sessions SET left_at=1001").is_ok(),"use the home thread")
+  let request = fn() -> base_codec::Json {
+    match model_change_request(db,hs_row(db,key),key,"st1",args) { Ok(r) => r; Err(e) => panic(e.message) }
+  }
+  let req = request()
+  debug_assert(field(req,"project") == "Docs" && field(req,"presetId") == "trusted" && field(prop(req,"handoffLabels"),"data") == "private","same inputs through home")
+  debug_assert(db.exec("UPDATE threads SET project_locked=0").is_ok() && field(request(),"project") == "","ignore classification")
+  debug_assert(db.exec("DROP TABLE session_stations").is_ok() && model_change_request(db,hs_row(db,key),key,"st1",args).is_err(),"scope read errors stop the shortcut")
+  eng.close()
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

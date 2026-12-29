@@ -49,7 +49,7 @@ fn created_context(ask : base_codec::Json, model : base_codec::Json, runtime : O
   Ok((cap,low_context_warning(name,window,cap)))
 }
 
-fn set_created_chat_options(db : sql_db::Db, key : String, runtime : String, ask : base_codec::Json, model : base_codec::Json, context : base_codec::Json, pinned : Bool, tui : Bool) -> Result[Unit,sql_db::SqlError] {
+fn set_created_chat_options(db : sql_db::Db, key : String, runtime : String, ask : base_codec::Json, model : base_codec::Json, context : base_codec::Json, pinned : Bool, tui : Bool, here : String) -> Result[Unit,sql_db::SqlError] {
   let speed = created_speed(runtime,ask,model)
   if speed != "" && !["standard","fast","ultrafast"].contains(speed) { return Err(reject("speed must be standard, fast or ultrafast")) }
   validate_runtime_speed(runtime,speed)?
@@ -64,7 +64,8 @@ fn set_created_chat_options(db : sql_db::Db, key : String, runtime : String, ask
     base_codec::json_str(key),nullable_text(speed),fast,context,base_codec::json_int(if pinned { 1 } else { 0 }),
     base_codec::json_int(if tui || prop(model,"tui") is Bool(true) { 1 } else { 0 }),
   ])?
-  Ok(())
+  // A tool opening a chat locally or over the mesh cannot supply its scope, even via a preset.
+  session_stations_write_in_tx(db, key, session_stations_lock(here))
 }
 
 fn nullable_text(text : String) -> base_codec::Json {
@@ -251,7 +252,7 @@ fn peer_create(w : World, r : Remoting, cloud : base_codec::Json, ws : String, p
     } else {
       match prop(ask,"led") { Bool(b) => base_codec::json_int(if b { 1 } else { 0 }); _ => base_codec::json_null() }
     }
-    set_created_chat_options(db,child,runtime,ask,model_copy,cap,runtime=="acp" || named_profile!="" || preset_accounts(model_copy).length()==1,method=="session.create.preset.tui")?
+    set_created_chat_options(db,child,runtime,ask,model_copy,cap,runtime=="acp" || named_profile!="" || preset_accounts(model_copy).length()==1,method=="session.create.preset.tui",field(cloud, "station"))?
     keep_preset_accounts(db,child,model_copy)?
     let sub = field(ask,"createdBySub").trim()
     if sub != "" {

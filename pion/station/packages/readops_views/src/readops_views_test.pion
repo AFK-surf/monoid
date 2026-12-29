@@ -257,3 +257,34 @@ test "entries tight_range reads a page's numbers as one range only where they li
   assert(tight_range([base_codec::json_int(1), base_codec::json_str("2")]) is None)
   assert(tight_range([base_codec::json_int(1), base_codec::json_num(1.5)]) is None)
 }
+
+test "station scope: row constraints override automatic flags and unreadable values fail closed" {
+  let row : Map[String, base_codec::Json] = Map::new()
+  let allows = fn() -> Bool {
+    match scope_row(row) { Ok(s) => s.allows_auto(); Err(_) => false }
+  }
+  assert(!allows())
+  row.set("unscoped", base_codec::json_int(1))
+  row.set("tags", base_codec::json_str("{\"class\":\"private\"}"))
+  assert(allows())
+  for invalid in ["not-json", "null", "[]", "{\"class\":42}"] {
+    row.set("tags", base_codec::json_str(invalid))
+    assert(!allows())
+  }
+  row.set("tags", base_codec::json_null())
+  row.set("auto", base_codec::json_int(1))
+  row.set("stations", base_codec::json_str("[\"east\",\"ws/east\"]"))
+  assert(!allows())
+  row.set("stations", base_codec::json_str("[\"east\",\"west\"]"))
+  assert(allows())
+  for invalid in ["not-json", "null", "{}", "{\"matchLabels\":{\"zone\":true}}"] {
+    row.set("selector", base_codec::json_str(invalid))
+    assert(!allows())
+  }
+  row.set("selector", base_codec::json_str("{\"egressGroup\":\"office\"}"))
+  assert(allows())
+  for invalid in ["not-json", "null", "{}", "[false]"] {
+    row.set("stations", base_codec::json_str(invalid))
+    assert(!allows())
+  }
+}

@@ -24,12 +24,11 @@
   nobody back, and an account with no other to go to still runs what a person says. An account left out for its circuit
   alone stays in every world and summary with `circuit` "open", so a rule spills over on `circuit_open`; a station that
   refuses a connect's chat for its circuits alone stays in that placement with them open, as a full one stays in as full.
-- A native chat is handed to another station by itself (a limit, spent subscriptions, a failover) only where its opener
-  left it to automatic assignment or to several stations, and then only to those (`session_stations.pion`, carried
-  with it on every hop); one with no row, a store from before's too, stays where it is, and only a person moves it
-  (a manual move or a model change in settings under an enforced policy). A model change still obeys a list of
-  several stations. Never read the list from a chat's workspace: its agent writes there. Why: chats put on one
-  station were moved off it unasked.
+- Automatic and model moves of native chats require both the session scope and workspace policy. No row means
+  policy alone. At enrollment preserve old locks once, even for archived chats. Lock older apps' omitted choices
+  and old senders' empty scopes. Members may unlock a plain lock or extend a list, never bypass a selector. Require
+  `sessionChatHandoffScope` for selectors, controlled labels, opening presets or unscoped chats. Never use thread
+  tags, editable projects or chat files for placement. Why: chats put on one station were moved off it unasked.
 - A chat's automatic retry never goes back to a Gemini Team account that refused it, whatever profile or station has
   it: a handoff carries them by hash (`handoff_refused.pion`), each pick for a chat that was handed here passes them
   over (`select_profile_with_config`'s `exclude_key`, or `refused` where it gives none), and a station that does not

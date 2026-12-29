@@ -4153,6 +4153,9 @@ jobs:
             /pion/base/**
             /pion/rules/**
             /pion/fullstack/**
+            /pion/sched/packages/sched_core/**
+            /pion/sched/pion.toml
+            /pion/sched/pion.lock
             /pion/station/packages/**
             /pion/station-main/packages/station_store/**
             /pion/station-main/packages/station_ops/**
@@ -4205,7 +4208,7 @@ jobs:
             --exclude-dir pion/app/web/ --exclude-dir pion/app/windows/ \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
             HEAD:pion/station/packages HEAD:pion/plugin_registry/packages/plugin_registry \
-            HEAD:pion/plugin_sdk/packages/plugin_proto HEAD:pion/fullstack \
+            HEAD:pion/plugin_sdk/packages/plugin_proto HEAD:pion/fullstack HEAD:pion/sched/packages/sched_core \
             HEAD:pion/station-main/packages/station_store HEAD:pion/station-main/packages/station_ops \
             HEAD:pion/station-main/packages/station_common HEAD:pion/station-main/packages/station_sys)" || exit 1
           test "${#src_hash}" -eq 16

@@ -129,10 +129,16 @@ class PlanPionUiTest(unittest.TestCase):
         ])
         self.assertEqual(res, {k: False for k in ALL_KEYS})
 
-    def test_sched_runs_rules_sched_alone(self) -> None:
-        # (pion-rules-sched tests pion/rules and pion/sched under its own rules_sched group)
+    def test_reader_links_sched_core_for_fullstack(self) -> None:
+        src = "pion/sched/packages/sched_core/src/decide.pion"
+        for p in (src, "pion/sched/pion.toml", "pion/sched/pion.lock"):
+            self.assertEqual({k for k, v in plan_paths([p], main=True).items() if v}, {"rules_sched", "fullstack"}, p)
+        self.assertEqual({k for k, v in plan_paths([src], event="merge_group").items() if v}, {"rules_sched", "fullstack"})
+        self.assertFalse(plan_paths([src], event="pull_request")["fullstack"])
+
+    def test_other_sched_inputs_run_rules_sched_alone(self) -> None:
         for p in (
-            "pion/sched/packages/sched_core/src/decide.pion",
+            "pion/sched/packages/sched_core/decide_test.pion",
             "pion/sched/vectors/conformance.json",
             "pion/sched/packages/sched_plugin/src/runtime.pion",
             "pion/plugin_sdk/examples/sched_vn_affinity/manifest.json",
@@ -4358,6 +4364,7 @@ class MainPushTest(unittest.TestCase):
         for path, expected in (
             ("pion/station-main/packages/station_sys/src/a.pion", {"fullstack"}),
             ("pion/sched/src/a.pion", set()),
+            ("pion/sched/packages/sched_core/src/decide.pion", {"fullstack"}),
             ("pion/app/README.md", set()),
             ("pion/application/src/a.pion", set()),
         ):

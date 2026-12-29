@@ -1,140 +1,172 @@
-// Which stations a native chat (`chat`, `stillfail`, `ember`) may be handed to by itself, as its opener chose it in the
-// new chat's control: automatic assignment (`autoStation`), or two or more stations (`stations`, a preset's). Kept in
-// `session_stations` (station_store core_ddl), carried to every station it is handed to (`stationScope` of
-// `session.handoff.chat.prepare`), so a chat keeps it however often it moves. A chat with no row (one opened on one
-// station, by an agent, by a station from before) stays where it is: only a person moves it ("manual" or "model_change"
-// under an enforced policy). Never read of a chat's workspace, which its agent writes.
+// Only the member's opening request, a member move and the authenticated handoff can set a native chat's scope.
+// A workspace file or thread classification cannot grant a move. The reader and writer share the row semantics.
 import "base_codec"
+import "form"
+import "readops_views"
+import "sched_core"
 import "sql_db"
+import "station_rules_bridge"
+import "station_store"
 
-struct SessionStations {
-  auto : Bool
-  // (bare station ids, each once)
-  stations : Array[String]
+let HANDOFF_CHAT_SCOPE_FLAG : String = "sessionChatHandoffScope"
+
+fn session_stations_lock(here : String, tags~ : Option[form::Json] = None) -> readops_views::StationScope {
+  let id = readops_views::session_station_bare(here)
+  readops_views::station_scope(stations=if id == "" { [] } else { [id] }, tags~)
 }
 
-fn session_stations_none() -> SessionStations {
-  SessionStations::{ auto: false, stations: [] }
-}
-
-/// A station id as the roster names it: an address `<ws>/<station>` taken for its last part.
-fn session_station_bare(s : String) -> String {
-  let t = s.trim()
-  let mut at = 0
-  for i in 0..<t.length() {
-    if t.code_unit_at(i) == 47 { at = i + 1 }
-  }
-  t.slice(at, t.length())
-}
-
-/// The most stations a chat is kept to, and the longest id taken (a longer one is none of the workspace's).
-let SESSION_STATIONS_MOST : Int = 64
-let SESSION_STATION_ID_MOST : Int = 128
-
-fn session_stations_list(j : base_codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  let seen : Map[String, Bool] = Map::new()
-  match j {
-    Arr(items) => {
-      for item in items {
-        if out.length() >= SESSION_STATIONS_MOST { break }
-        match item {
-          Str(v) => {
-            let id = session_station_bare(v)
-            if id != "" && id.to_bytes().length() <= SESSION_STATION_ID_MOST && !seen.contains(id) {
-              seen.set(id, true)
-              out.push(id)
-            }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
-/// What a new chat's ask (`autoStation`, `stations`) leaves to automatic handoff. Only where it says no `autoStation`
-/// (an app from before says only its preset's) is the preset it was opened with read; `false` keeps it off whatever
-/// the preset says.
-fn session_stations_asked(asked : base_codec::Json, preset : Option[base_codec::Json]) -> SessionStations {
+/// Older apps omit autoStation on a single selection. Resolve that omission here, before storage.
+fn session_stations_asked(asked : base_codec::Json, preset : Option[base_codec::Json], here~ : String = "") -> readops_views::StationScope {
   let said = prop(asked, "autoStation")
-  if said is Bool(true) { return SessionStations::{ auto: true, stations: [] } }
-  let listed = session_stations_list(prop(asked, "stations"))
-  if listed.length() >= 2 { return SessionStations::{ auto: false, stations: listed } }
-  if said is Bool(false) { return session_stations_none() }
-  match preset {
-    Some(p) => session_stations_of_preset(p)
-    None => session_stations_none()
+  if said is Bool(true) { return readops_views::station_scope(auto=true) }
+  let listed = readops_views::session_stations_list(prop(asked, "stations"))
+  if listed.length() >= 2 { return readops_views::station_scope(stations=listed) }
+  if !(said is Bool(false)) && preset is Some(p) {
+    if prop(p, "autoStation") is Bool(true) { return readops_views::station_scope(auto=true) }
+    let ids = readops_views::session_stations_list(prop(p, "stations"))
+    if field(p, "station").trim() == "" && ids.length() >= 2 { return readops_views::station_scope(stations=ids) }
+  }
+  session_stations_lock(here)
+}
+
+fn scope_field(j : base_codec::Json, key : String) -> Option[form::Json] {
+  match base_codec::json_get(j, key) {
+    Some(value) => Some(station_rules_bridge::base_to_form(value))
+    None => None
   }
 }
 
-fn session_stations_of_preset(p : base_codec::Json) -> SessionStations {
-  if prop(p, "autoStation") is Bool(true) { return SessionStations::{ auto: true, stations: [] } }
-  // (a preset bound to one station names it alone: `station`)
-  if field(p, "station").trim() != "" { return session_stations_none() }
-  let listed = session_stations_list(prop(p, "stations"))
-  if listed.length() >= 2 { SessionStations::{ auto: false, stations: listed } } else { session_stations_none() }
+/// Only an explicit unscoped marker can mean no restriction. An old sender's false/empty means stay at the receiver.
+/// Keep an invalid selector, even null: its presence must keep refusing every destination after a round trip.
+fn session_stations_of_wire(j : base_codec::Json, here~ : String = "") -> readops_views::StationScope {
+  let selector = scope_field(j, "selector")
+  let tags = match scope_field(j, "tags") { Some(form::Json::Null) => None; other => other }
+  let raw = prop(j, "stations")
+  let ids = readops_views::session_stations_list(raw)
+  let malformed = match raw { Null => false; Arr(xs) => xs.length() > 0 && ids.length() == 0; _ => true }
+  if malformed { return readops_views::station_scope(selector=Some(form::Json::Null), tags~) }
+  let auto = prop(j, "autoStation") is Bool(true)
+  let unscoped = prop(j, "unscoped") is Bool(true)
+  if !unscoped && !auto && ids.length() == 0 && selector.is_none() { return session_stations_lock(here, tags~) }
+  readops_views::station_scope(auto~, stations=ids, selector~, tags~, unscoped~)
 }
 
-/// What a peer's `stationScope` says (`session.handoff.chat.prepare`); none from a station from before.
-fn session_stations_of_wire(j : base_codec::Json) -> SessionStations {
-  if prop(j, "autoStation") is Bool(true) { return SessionStations::{ auto: true, stations: [] } }
-  let listed = session_stations_list(prop(j, "stations"))
-  if listed.length() >= 2 { SessionStations::{ auto: false, stations: listed } } else { session_stations_none() }
-}
-
-fn session_stations_wire(s : SessionStations) -> base_codec::Json {
+fn session_station_ids(s : readops_views::StationScope) -> base_codec::Json {
   let ids : Array[base_codec::Json] = []
   for id in s.stations { ids.push(base_codec::json_str(id)) }
-  base_codec::json_obj([("autoStation", base_codec::json_bool(s.auto)), ("stations", base_codec::json_arr(ids))])
+  base_codec::json_arr(ids)
 }
 
-/// Whether a chat so kept may be handed to another station by itself: left to automatic assignment, or of two or
-/// more stations (each named once, so one at least is another than this).
-fn session_stations_allow_auto(s : SessionStations) -> Bool {
-  s.auto || s.stations.length() >= 2
+fn session_stations_wire(s : readops_views::StationScope) -> base_codec::Json {
+  let fields = [("autoStation", base_codec::json_bool(s.auto)), ("stations", session_station_ids(s))]
+  if s.unscoped { fields.push(("unscoped", base_codec::json_bool(true))) }
+  if let Some(sel) = s.selector { fields.push(("selector", station_rules_bridge::form_to_base(sel))) }
+  if let Some(tags) = s.tags { fields.push(("tags", station_rules_bridge::form_to_base(tags))) }
+  base_codec::json_obj(fields)
 }
 
-/// Whether station `id` may take a chat so kept by itself (`here` never).
-fn session_stations_admits(s : SessionStations, here : String, id : String) -> Bool {
-  if id == here { return false }
-  if s.auto { return true }
-  s.stations.length() >= 2 && s.stations.contains(id)
+/// A person's explicit unlock may extend the list. It never removes a selector or replaces controlled labels.
+fn session_stations_unlock(s : readops_views::StationScope, to : String) -> readops_views::StationScope {
+  if s.single_lock() { return readops_views::station_scope(auto=true, tags=s.tags) }
+  if s.stations.length() == 0 || !s.valid() { return s }
+  let ids = match session_station_ids(s) { Arr(ids) => ids; _ => [] }
+  ids.push(base_codec::json_str(to))
+  readops_views::station_scope(stations=readops_views::session_stations_list(base_codec::json_arr(ids)), selector=s.selector, tags=s.tags)
 }
 
-/// Writes what session `key` is kept to (in a transaction of its caller's): none for one that stays where it is.
-fn session_stations_write_in_tx(t : sql_db::Db, key : String, s : SessionStations) -> Result[Unit, sql_db::SqlError] {
+/// Filter roster ids after checking the session once, before probing any peer.
+fn session_stations_admits(s : readops_views::StationScope, here : String, id : String) -> Bool {
+  id != here && (s.stations.length() == 0 || s.stations.contains(id))
+}
+
+fn session_stations_match(s : readops_views::StationScope, desc : base_codec::Json, has_preset~ : Bool = false) -> Bool {
+  session_stations_refusal(s, desc, has_preset).is_none()
+}
+
+/// Check before an account, a score or a plugin sees this peer. A pre-scope target would lose those fields.
+fn session_stations_refusal(s : readops_views::StationScope, desc : base_codec::Json, has_preset : Bool) -> Option[String] {
+  if (has_preset || s.unscoped || s.tags.is_some() || s.selector.is_some()) && !(prop(desc, HANDOFF_CHAT_SCOPE_FLAG) is Bool(true)) {
+    return Some("does not support " + HANDOFF_CHAT_SCOPE_FLAG + ". Update the target station or choose a newer one.")
+  }
+  if s.selector is Some(sel) && !session_station_selector_matches(sel, desc) {
+    return Some("does not match this chat's station selector. Choose a station with matching labels and egress group.")
+  }
+  None
+}
+
+fn session_station_selector_matches(sel : form::Json, desc : base_codec::Json) -> Bool {
+  let scheduling = prop(desc, "scheduling")
+  guard scheduling is Obj(_) else { return false }
+  let labels = match prop(scheduling, "labels") {
+    Obj(ls) => base_codec::json_obj(ls)
+    Null => base_codec::json_obj([])
+    _ => return false
+  }
+  sched_core::matches_share_selector_json(sel, station_rules_bridge::base_to_form(labels), field(scheduling, "egressGroup"))
+}
+
+fn scope_column(v : Option[form::Json]) -> base_codec::Json {
+  match v { None => base_codec::json_null(); Some(j) => base_codec::json_str(form::json_stringify(j)) }
+}
+
+fn session_stations_write_in_tx(t : sql_db::Db, key : String, s : readops_views::StationScope) -> Result[Unit, sql_db::SqlError] {
   let k = base_codec::json_str(key)
-  if !s.auto && s.stations.length() < 2 {
+  if s.unscoped && !s.auto && s.stations.length() == 0 && s.selector.is_none() && s.tags.is_none() {
     let _ = t.run("DELETE FROM session_stations WHERE session=?1", [k])?
     return Ok(())
   }
-  let ids : Array[base_codec::Json] = []
-  for id in s.stations { ids.push(base_codec::json_str(id)) }
-  let listed = if s.auto { base_codec::json_null() } else { base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids))) }
+  let listed = if s.stations.length() == 0 { base_codec::json_null() } else { base_codec::json_str(base_codec::json_stringify(session_station_ids(s))) }
   let _ = t.run(
-    "INSERT INTO session_stations(session, auto, stations) VALUES(?1, ?2, ?3) ON CONFLICT(session) DO UPDATE SET auto=excluded.auto, stations=excluded.stations",
-    [k, base_codec::json_int(if s.auto { 1 } else { 0 }), listed],
+    "INSERT INTO session_stations(session, auto, stations, selector, tags, unscoped) VALUES(?1, ?2, ?3, ?4, ?5, ?6) " +
+    "ON CONFLICT(session) DO UPDATE SET auto=excluded.auto, stations=excluded.stations, selector=excluded.selector, tags=excluded.tags, unscoped=excluded.unscoped",
+    [k, base_codec::json_int(if s.auto { 1 } else { 0 }), listed, scope_column(s.selector), scope_column(s.tags), base_codec::json_int(if s.unscoped { 1 } else { 0 })],
   )?
   Ok(())
 }
 
-/// What session `key` is kept to: none (where it is) with no row, a store from before's too, or a store that cannot be
-/// read. One indexed read: it runs on the sessions actor before turns.
-fn session_stations_read(db : sql_db::Db, key : String) -> SessionStations {
-  match db.first("SELECT auto, stations FROM session_stations WHERE session=?1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => {
-      if int_column(r, "auto") != 0L { return SessionStations::{ auto: true, stations: [] } }
-      let listed = match base_codec::json_parse(text_column(r, "stations")) {
-        Ok(j) => session_stations_list(j)
-        Err(_) => []
-      }
-      SessionStations::{ auto: false, stations: listed }
+/// Before the first turn on the upgraded store, make the old implicit single-station choices explicit.
+/// A station not yet enrolled defers the transaction. Two overlapping hosts serialize on the marker insert.
+fn backfill_session_stations(db : sql_db::Db, here : String) -> Result[Unit, sql_db::SqlError] {
+  let id = readops_views::session_station_bare(here)
+  if id == "" || db.first("SELECT 1 FROM session_stations_backfill WHERE id=1", [])?.is_some() { return Ok(()) }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if t.run("INSERT OR IGNORE INTO session_stations_backfill(id) VALUES(1)", [])? == 0 { return Ok(()) }
+    // Fill locks written while the station id was unknown. Archived chats also need their lock on restore.
+    let _ = t.run(
+      "UPDATE session_stations SET stations=json_array(?1) WHERE auto=0 AND unscoped=0 AND selector IS NULL AND stations IS NULL",
+      [base_codec::json_str(id)],
+    )?
+    let _ = t.run(
+      "INSERT INTO session_stations(session, auto, stations) SELECT s.key, 0, json_array(?1) FROM sessions s " +
+      "WHERE s.connect IN ('chat','stillfail','ember') " +
+      "AND (s.ws IS NULL OR (s.ws NOT GLOB 'handed:*' AND s.ws NOT GLOB 'coming:*' AND s.ws NOT GLOB 'retired:*')) " +
+      "AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) " +
+      "AND NOT EXISTS (SELECT 1 FROM session_stations ss WHERE ss.session=s.key)",
+      [base_codec::json_str(id)],
+    )?
+    Ok(())
+  })
+}
+
+fn prepare_session_store(db : sql_db::Db, here : String) -> Result[Unit, sql_db::SqlError] {
+  station_store::ensure_job_runs(db)?
+  backfill_session_stations(db, here)
+}
+
+/// Enrollment may follow actor startup. Publish the pool only after the locks and marker commit.
+/// A failed transaction leaves the pool unavailable until a subsequent roster event retries it.
+fn resume_handoffs(w : World, db : sql_db::Db, owner : TurnOwner, pool : WaitPool, here : String) -> Unit {
+  if here == "" { return }
+  if owner.failover.handoff_here != here || owner.failover.handoff_pool.is_none() {
+    owner.failover.handoff_pool = None
+    if let Err(e) = backfill_session_stations(db, here) {
+      io_eprintln(w, "cannot prepare session scopes: " + e.message)
+      return
     }
-    _ => session_stations_none()
+    owner.failover.handoff_here = here
+    owner.failover.handoff_pool = Some(pool)
   }
+  maybe_submit_handoff_recover(db, owner, here, owner.mono_ms())
 }
 
 fn session_is_native_connect(row : Map[String, base_codec::Json]) -> Bool {

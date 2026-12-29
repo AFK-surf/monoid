@@ -389,6 +389,19 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
     assert.ok(list?.includes(anchor), "the merge base's PION_READER_INPUTS lists pion/rules/packages/usage_summary");
     readerSource = readerSource.replace(list!, list!.replace(anchor, anchor + PERSON_MATCH));
   }
+  // The reader now validates session scopes. Add only its two new dependencies to an older base's key.
+  const readerInputs = /const PION_READER_INPUTS = \[\n[\s\S]*?\n\];/.exec(readerSource)?.[0];
+  if (!readerInputs?.includes('"pion/sched/packages/sched_core"')) {
+    const production = (dir: string) => [
+      dir, ...["*_test.pion", "AGENTS.md", "CLAUDE.md", "README.md"].map((file) => ":(exclude,glob)" + dir + "/**/" + file),
+    ];
+    const extra = [
+      ...production("pion/rules/packages/form"), "pion/sched/pion.toml", ...production("pion/sched/packages/sched_core"),
+    ].map((line) => "  " + JSON.stringify(line) + ",\n").join("");
+    const anchor = '  "pion/rules/packages/person_match",\n';
+    assert.ok(readerInputs?.includes(anchor), "the merge base's reader lists person_match");
+    readerSource = readerSource.replace(readerInputs!, readerInputs!.replace(anchor, extra + anchor));
+  }
   const readerScript = readerSource === source ? baseScript : keying(tmp, "native-base-reader.ts", readerSource);
   // Only the Rust-to-Pion cutover changes the runner recipe. Keep the base's Ghostty wrapper and other keys.
   let runnerScript = baseScript;

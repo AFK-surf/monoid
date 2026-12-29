@@ -670,6 +670,8 @@ pub struct Request {
   connect_id : String
   preset_id : String
   project : String
+  ///| Labels assigned by the chat opener for handoff, independent of thread classification.
+  handoff_labels : form::Json
   channel : String
   requester : String
   runtime : String
@@ -714,6 +716,7 @@ pub fn request_of(v : form::Json) -> Request {
     connect_id: jstr(v, "connectId", ""),
     preset_id: jstr(v, "presetId", ""),
     project: jstr(v, "project", ""),
+    handoff_labels: jfield(v, "handoffLabels"),
     channel: jstr(v, "channel", ""),
     requester: jstr(v, "requester", ""),
     runtime: jstr(v, "runtime", ""),

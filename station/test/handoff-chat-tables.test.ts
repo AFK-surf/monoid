@@ -79,7 +79,7 @@ const STATION_LOCAL = [
   "session_chat_scopes", "session_count_groups", "session_count_meta", "session_count_replaced",
   "session_count_seen", "session_count_totals", "session_first", "session_list_meta", "session_list_replaced",
   "session_list_rows", "session_recover_session_stage", "session_recover_turn_stage", "session_recover_wait_meta",
-  "session_recover_waits", "session_turns", "session_turns_guard", "session_up_job_meta", "session_up_job_replaced",
+  "session_recover_waits", "session_stations_backfill", "session_turns", "session_turns_guard", "session_up_job_meta", "session_up_job_replaced",
   "session_up_job_rows", "session_up_job_scopes", "session_work", "session_work_from", "sidebar_orders",
   "sidebar_said", "signin_save_lookup", "signin_save_pending", "signin_save_progress", "slack_stops", "station_home_ws", "thread_people", "thread_state", "turn_sync_seq",
   "turn_sync_seq_meta", "turn_workload_by_id", "turn_workload_ended",

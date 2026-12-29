@@ -305,6 +305,9 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", 30002L, to="station-b") is Ok(true) && ws_of_a() == "handed:ws-1", "gone: " + ws_of_a())
   let owner_a = csh_chat_owner(dir_a)
   let cloud_a = base_codec::json_obj([("station", base_codec::json_str("station-a")), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
+  let before = hs_restriction("{\"selector\":" + HS_SELECTOR + ",\"tags\":" + HS_TAGS + "}")
+  ss_keep(db_a, key, before)
+  jno_must_run(db_a, "UPDATE sessions SET handoff_preset='original' WHERE key=?1", [base_codec::json_str(key)])
   let back_prep = base_codec::json_obj([
     ("method", base_codec::json_str(HANDOFF_CHAT_PREPARE)), ("workspace", base_codec::json_str("ws-1")),
     ("handoffId", base_codec::json_str("hid-back-1")),
@@ -317,6 +320,7 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   debug_assert(handoff_handle_chat_prepare(Some(w), db_a, owner_a, dir_a, cloud_a, "station-a", "A", "station-b", "ws-1", back_prep, 35000L).is_ok(), "bounce-back prepare ok")
   let ws_during = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
   debug_assert(ws_during == "coming:ws-1", "bounce-back staged as coming:ws-1")
+  debug_assert(session_stations_read(db_a, key).single_lock() && text_column(hs_row(db_a, key), "handoff_preset") == "", "old sender staged a plain lock")
   // (the hand-over that took it away told only now that it is shown there)
   debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", 35001L, to="station-b") is Ok(false), "told late")
   let ws_told = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
@@ -331,6 +335,7 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   let a_count_after = match db_a.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid_a)]) { Ok(Some(r)) => int_column(r, "c"); _ => 0L }
   debug_assert(ws_restored == "handed:ws-1", "bounce-back abort restored handed:ws-1, got " + ws_restored)
   debug_assert(a_count_after == 650L, "bounce-back abort preserved all 650 historical entries")
+  debug_assert(ss_scope_json(session_stations_read(db_a, key)) == ss_scope_json(before) && text_column(hs_row(db_a, key), "handoff_preset") == "original", "abort restores scope and preset")
   // (here again: told once more, it stays shown)
   jno_must_run(db_a, "DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(key)])
   jno_must_run(db_a, "UPDATE sessions SET ws='ws-1' WHERE key=?1", [base_codec::json_str(key)])

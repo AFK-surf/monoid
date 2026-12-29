@@ -327,6 +327,14 @@
           "why": "made by triggers from sessions.ws (session-counts.ts, session-list-index.ts, usage-chat-stats.ts), as sessions.ws: tier 3, no change mends it",
           "rows": 1
         },
+        "session_stations [app]: row only in pion": {
+          "why": "Node 0.1.17960 leaves a single-station chat without a row. Pion records the same lock at creation or on first enrollment (session_stations.pion) as auto=0 with this station alone in stations. On rollback Node reads it as a single-station lock. Keep it to distinguish chats that follow workspace policy: tier 3, no change mends it",
+          "rows": 1
+        },
+        "session_stations [moved]: row only in pion": {
+          "why": "Node 0.1.17960 leaves a single-station chat without a row. Pion records the same lock at creation or on first enrollment (session_stations.pion) as auto=0 with this station alone in stations. On rollback Node reads it as a single-station lock. Keep it to distinguish chats that follow workspace policy: tier 3, no change mends it",
+          "rows": 1
+        },
         "sessions.workspace [slack]: differs": {
           "why": "a Slack session's room: Node <channel>-<thread_ts with - for .> (internal.ts:33 sessionRoomDirOf), Pion <connect>_<channel>_<thread_ts> (connects_live.pion:257). Made once, as the session is made (hub.ts:3114, connects_live.pion:257); every reader after reads sessions.workspace as kept (ops/storage.ts:504 pruneOrphanRooms, replica/handover.ts:1884), so a session made by either is found by the other; tier 3, no change mends it",
           "rows": 1
@@ -509,6 +517,10 @@
           "why": "the station's notices of a thread's commands (stopped, compacted, cleared): Node keeps entries.agent_identity the JSON text 'null', Pion SQL NULL; the reader writes \"agentIdentity\": null for the one and leaves the field out for the other (readops_views entries.pion:323-327), and both cores read a missing field as null (client/core-ts entries.ts:99 field(), pion/client-core present chat_pages.pion:45 cp_field); tier 3, no change mends it",
           "rows": 1
         },
+        "session_stations [app]: row only in pion": {
+          "why": "Node 0.1.17960 leaves a single-station chat without a row. Pion records the same lock at creation or on first enrollment (session_stations.pion) as auto=0 with this station alone in stations. On rollback Node reads it as a single-station lock. Keep it to distinguish chats that follow workspace policy: tier 3, no change mends it",
+          "rows": 1
+        },
         "turns.kind [app]: differs": {
           "why": "a person's message's turn: Node kind 'input', Pion 'message' (pending_turns.pion:812). Node reads it only to give a turn of no person its starter (usage.ts:207, builders_usage readops.pion:291), and Pion writes the person (pending_turns.pion:809-810); Node's actor branches on kind only for turns it starts (a turn taken over brings its kind in the hand-over, actor_run_lifecycle.pion:2340-2344); Pion's host never reads 'input' or 'message' (failover_recheck.pion:275, silent_progress.pion:72); tier 3, no change mends it",
           "rows": 2
@@ -576,6 +588,10 @@
         "read session app turns[].kind: differs": {
           "why": "as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
           "rows": 3
+        },
+        "session_stations [app]: row only in pion": {
+          "why": "Node 0.1.17960 leaves a single-station chat without a row. Pion records the same lock at creation or on first enrollment (session_stations.pion) as auto=0 with this station alone in stations. On rollback Node reads it as a single-station lock. Keep it to distinguish chats that follow workspace policy: tier 3, no change mends it",
+          "rows": 1
         },
         "turns.kind [app]: differs": {
           "why": "a person's message's turn: Node kind 'input', Pion 'message' (pending_turns.pion:812). Node reads it only to give a turn of no person its starter (usage.ts:207, builders_usage readops.pion:291), and Pion writes the person (pending_turns.pion:809-810); Node's actor branches on kind only for turns it starts (a turn taken over brings its kind in the hand-over, actor_run_lifecycle.pion:2340-2344); Pion's host never reads 'input' or 'message' (failover_recheck.pion:275, silent_progress.pion:72); tier 3, no change mends it",

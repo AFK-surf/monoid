@@ -362,7 +362,9 @@ fn handoff_open(w : World, db : sql_db::Db, owner : TurnOwner, events : MemberEv
       let (prof, model) = match profile { Ok(p) => p; Err(e) => return fail(0, e) }
       let model_j = match model { Some(m) => base_codec::json_str(m); None => match prof.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() } }
       let made = db.tx(fn(t : sql_db::Db) -> Result[(String, Int64), sql_db::SqlError] {
-        new_chat(w, t, owner.data, field(o, "title"), base_codec::json_str(by), base_codec::json_str(pick.0), base_codec::json_str(prof.id), model_j, base_codec::json_null(), match ws { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }, clock_now_ms(w), fixed_id=id)
+        let pair = new_chat(w, t, owner.data, field(o, "title"), base_codec::json_str(by), base_codec::json_str(pick.0), base_codec::json_str(prof.id), model_j, base_codec::json_null(), match ws { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }, clock_now_ms(w), fixed_id=id)?
+        session_stations_write_in_tx(t, pair.0, session_stations_lock(owner.failover.handoff_here))?
+        Ok(pair)
       })
       match made {
         Ok(p) => {

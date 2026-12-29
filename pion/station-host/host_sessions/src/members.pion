@@ -387,7 +387,7 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
   let author = if viewer.email != "" { viewer.email } else { viewer.sub }
   match (ask.method,n) {
     ("POST",2) if parts[1] == "sessions" => {
-      let made = open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane,creator_sub=viewer.sub,events=Some(events))
+      let made = open_local(w,db,owner,ask.body,author,Some(viewer.workspace),lang=ask_lang(ask),plane=plane,creator_sub=viewer.sub,events=Some(events),member_scope=true)
       warm_for_first_message(w,s,db,owner,ask.body,made)
       made
     }

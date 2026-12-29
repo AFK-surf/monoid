@@ -209,13 +209,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     engine.close()
     return Ok(())
   }
-  if let Err(e) = station_store::ensure_job_runs(db) {
+  let startup_station = field(read_cloud_doc(w, data), "station")
+  if let Err(e) = prepare_session_store(db, startup_station) {
     let _ = db.stop_off()
     signal_ready(false)
     set_active_read_cancel(None)
     engine.close()
     if host_runtime::cancelled(stop) { return Ok(()) }
-    return Err("cannot prepare jobs: " + e.message)
+    return Err("cannot prepare jobs and session scopes: " + e.message)
   }
   match open_station_said(db) { Ok(_) => (); Err(e) => io_eprintln(w, "station notices will not be said in their threads: " + e.message) }
   let schedule = JobSchedule::new(Some(engine.hooks))
@@ -396,10 +397,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     owner.failover.waits = Some(waits)
     owner.failover.launch_drive = remoting.connects_drive
     let catch_up = owner.failover.catch_up
-    owner.failover.handoff_pool = Some(connect_pool)
+    if startup_station != "" { owner.failover.handoff_pool = Some(connect_pool) }
     owner.failover.handoff_plane = plane
     owner.failover.handoff_plugins = plugins
-    owner.failover.handoff_here = field(remoting.cloud_state(), "station")
+    owner.failover.handoff_here = startup_station
     owner.failover.tell_work = Some(fn(key : String, event : base_codec::Json) -> Unit { remoting.tell_work(key, event) })
     owner.failover.tell_live = Some(fn(name : String, payload : base_codec::Json, to : base_codec::Json) -> Unit {
       remoting.events.tell_now(name, payload, to)
@@ -640,7 +641,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       grants.start(w,s,runs,spawner=Some((sessions_spawner,slot_grants)))
       decisions.start(w,s,runs,spawner=Some((sessions_spawner,slot_decisions)))
       handoff_load_prepared_on_start(db, data, owner)
-      maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), owner.mono_ms())
+      resume_handoffs(w, db, owner, connect_pool, field(remoting.cloud_state(), "station"))
       comma_rpc_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_comma_rpc)))
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
@@ -1642,11 +1643,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 route_intents_tidy_logged(w,db,data,plane)
                 // (a workspace left or joined: its connects stopped or started, connects/part.ts `left`/`changed`)
                 let _ = connects_reload.send(host_connects::ConnectsCtl::Reload)
-                let cloud_here_rc = field(remoting.cloud_state(), "station")
-                if cloud_here_rc != "" {
-                  owner.failover.handoff_here = cloud_here_rc
-                  maybe_submit_handoff_recover(db, owner, cloud_here_rc, owner.mono_ms())
-                }
+                resume_handoffs(w, db, owner, connect_pool, field(remoting.cloud_state(), "station"))
                 if owner.failover.handoff_prepared.length() > 0 {
                   owner.failover.handoff_sweep_backoff_ms = 0L
                   owner.failover.handoff_sweep_next_mono = 0L

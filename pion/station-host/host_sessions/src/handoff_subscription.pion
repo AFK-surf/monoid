@@ -5,6 +5,7 @@
 // (`HandoffParkedRun`) until the handoff's end says whether it goes on here on the key.
 import "base_codec"
 import "readops_chats"
+import "readops_views"
 import "sql_db"
 import "station_jobs"
 
@@ -237,17 +238,17 @@ fn handoff_auto_decision(
     return HandoffAutoDecision::{ allowed: true, primary: "", active_jobs: None, query_error: "" }
   }
   if session_is_native_connect(row) {
-    if session_stations_allow_auto(session_stations_read(db, eff_key)) {
-      return HandoffAutoDecision::{ allowed: true, primary: "", active_jobs: None, query_error: "" }
+    return match readops_views::session_station_scope(db, eff_key) {
+      Err(e) => HandoffAutoDecision::{ allowed: false, primary: "query_error", active_jobs: None, query_error: e.message }
+      Ok(kept) if kept.allows_auto() => HandoffAutoDecision::{ allowed: true, primary: "", active_jobs: None, query_error: "" }
+      Ok(_) => HandoffAutoDecision::{ allowed: false, primary: "single_station", active_jobs: None, query_error: "" }
     }
-    return HandoffAutoDecision::{ allowed: false, primary: "single_station", active_jobs: None, query_error: "" }
   }
   HandoffAutoDecision::{ allowed: false, primary: "non_routed", active_jobs: None, query_error: "" }
 }
 
 /// Whether session `row` may be handed to another station by itself (spent subscriptions): a pool to do it, not pinned
-/// nor kept to listed accounts, a routed connect's, or a native chat its opener left to automatic assignment or to
-/// several stations (`session_stations.pion`): one opened on one station stays there.
+/// nor kept to listed accounts, a routed connect's or a native chat whose scope permits automatic handoff.
 fn handoff_session_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], pinned : Bool) -> Bool {
   handoff_auto_decision(db, owner, row, text_column(row, "key"), pinned, 0L, check_cooldown=false).allowed
 }
