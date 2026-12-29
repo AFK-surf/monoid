@@ -1,0 +1,117 @@
+// A letter to a chat that the station archived by itself brings the chat back, as a message does (store.ts `#bringBack`),
+// written here or on another station: its agent is given the letter, after those kept before it that nobody read, and
+// members' lists are told. A chat that a person archived takes none, and says so.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Session `key` and its chat archived by `by`, with a letter in thread `thread` that came since and that nobody read.
+fn lb_archived(db : sql_db::Db, thread : Int64, key : String, by : String) -> Unit {
+  let _ = da_ok(db.run("UPDATE sessions SET running=0",[]), "idle")
+  let _ = da_ok(station_store::archive_session(db, key, 100L, by=by), "archived")
+  let tid = sql_db::int64_to_json(thread)
+  let _ = da_ok(db.run("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(?1,1,'l1','agent','x','the first letter',110,'{\"way\":\"in\",\"title\":\"x\"}')",[tid]), "a letter nobody read")
+  debug_assert(da_ok(station_store::deliver_letter_in_tx(db, thread, 1L, key, 110L), "waits"), "it waits")
+  debug_assert(lb_given(db) == "", "an archived chat is given nothing: " + lb_given(db))
+}
+
+// The letters that the next turn of each chat is given, each by its last line.
+fn lb_given(db : sql_db::Db) -> String {
+  let out : Array[String] = []
+  for b in da_ok(pending_batches(db, InboxNotices::new()), "what waits") {
+    for m in b.messages {
+      let lines = m.trim().split("\n")
+      out.push(text_column(b.session, "key") + ": " + lines[lines.length() - 2])
+    }
+  }
+  out.join(" | ")
+}
+
+// Whether session `key` and the chats it takes part in are out of the lists.
+fn lb_put_away(db : sql_db::Db, key : String) -> (Bool, Bool) {
+  match db.first("SELECT s.archived_at, (SELECT MAX(t.hidden_at) FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=s.key) hidden_at FROM sessions s WHERE s.key=?1",[base_codec::json_str(key)]) {
+    Ok(Some(r)) => (!(sql_db::row_val(r,"archived_at") is Null), !(sql_db::row_val(r,"hidden_at") is Null))
+    _ => panic("no session " + key)
+  }
+}
+
+test "a letter written here brings back a chat the station archived, not one a person did" (w : World) {
+  station_sys::set_world(w)
+  let db = da_store()
+  lb_archived(db, 2L, "b", station_store::AUTO)
+  let rows : Array[base_codec::Json] = []
+  match letter_here(db, "a", "b", "the second letter", 200L, base_codec::json_null(), on_rows=soe_sink(rows)) {
+    Ok(said) => debug_assert(said == "Sent to b.", said)
+    Err(e) => panic(e.message)
+  }
+  debug_assert(lb_put_away(db, "b") == (false, false), "b and its chat shown again")
+  debug_assert(lb_given(db) == "b: the first letter | b: the second letter", "both given, in order: " + lb_given(db))
+  let told = cct_seen(rows)
+  debug_assert(told.starts_with("{\"type\":\"thread\",\"id\":2} {\"type\":\"session\",\"key\":\"b\"} {\"type\":\"letters\",\"id\":2,"), "the lists told: " + told)
+  // One that nothing had archived is brought back by nothing.
+  rows.clear()
+  debug_assert(letter_here(db, "a", "b", "the third letter", 210L, base_codec::json_null(), on_rows=soe_sink(rows)).is_ok(), "a third")
+  debug_assert(!cct_seen(rows).contains("\"type\":\"thread\""), "no list told: " + cct_seen(rows))
+  db.close()
+  // Archived by hand: refused, and nothing kept or told.
+  let db = da_store()
+  lb_archived(db, 2L, "b", station_store::MANUAL)
+  rows.clear()
+  match letter_here(db, "a", "b", "the second letter", 200L, base_codec::json_null(), on_rows=soe_sink(rows)) {
+    Err(e) => debug_assert(e.message == ARCHIVED_BY_HAND_WORDS, e.message)
+    Ok(said) => panic("a chat archived by hand took a letter: " + said)
+  }
+  debug_assert(lb_put_away(db, "b") == (true, true) && lb_given(db) == "" && rows.length() == 0, "left as it was: " + cct_seen(rows))
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, "no letter kept")
+  db.close()
+}
+
+// A letter from another station to `chat-target` here, the chat archived by `by`, with an agent beside it that a person
+// archived: the answer, then what the actor is told. `only`: sent by a share, to the one chat it gives.
+fn lb_from_peer(w : World, tag : String, by : String, only : Option[Int64], look : (sql_db::Db, Result[Unit, String], String) -> Unit) -> Unit {
+  let data = dhi_dir("back-" + tag)
+  let ws = "01HDDDDDDDDDDDDDDDDDDDDDDD"
+  let db = dhi_init_db(data, ws, "chat-target")
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,archived_at,archived_by) VALUES('beside','ember','thread','claude','cc','/w/beside','beside',1,1,'" + ws + "',50,'manual');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'beside','ember',1);",
+    ).is_ok(),
+    "an agent beside it",
+  )
+  lb_archived(db, 1L, "chat-target", by)
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(16)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let req = host_mesh::PeerRequest::local(ws, "st-peer", dhi_letter_body(ws, "chat-target", "s-1", "the second letter"), host_mesh::PlaneInbox::new())
+  let answer = match letter_from_peer_local(w, data, ws, req, only_thread=only, box=Some(box)) {
+    Answered(Ok(_)) => Ok(())
+    AnsweredRejected(e) => Err(e)
+    _ => panic("neither taken nor refused")
+  }
+  let told = match box.try_recv() { Ok(Some(Request::SharesChanged(raw))) => raw; _ => "" }
+  look(db, answer, told)
+  debug_assert(lb_put_away(db, "beside").0, "the agent a person archived stays away")
+  debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM letter_deliveries WHERE session='beside'") == 0, "and is given nothing")
+  db.close()
+}
+
+test "a letter from another station brings back a chat the station archived, not one a person did" (w : World) {
+  station_sys::set_world(w)
+  for only in [("any", None), ("shared", Some(1L))] {
+    lb_from_peer(w, only.0 + "-auto", station_store::AUTO, only.1, fn(db : sql_db::Db, answer : Result[Unit, String], told : String) -> Unit {
+      match answer { Ok(_) => (); Err(e) => panic(only.0 + ": refused: " + e) }
+      debug_assert(lb_put_away(db, "chat-target") == (false, false), only.0 + ": shown again")
+      debug_assert(lb_given(db) == "chat-target: the first letter | chat-target: the second letter", only.0 + ": both given, in order: " + lb_given(db))
+      debug_assert(told.starts_with("[{\"type\":\"thread\",\"id\":1},{\"type\":\"session\",\"key\":\"chat-target\"},{\"type\":\"letters\",\"id\":1,"), only.0 + ": the lists told: " + told)
+    })
+    lb_from_peer(w, only.0 + "-hand", station_store::MANUAL, only.1, fn(db : sql_db::Db, answer : Result[Unit, String], told : String) -> Unit {
+      debug_assert(answer == Err(ARCHIVED_BY_HAND_WORDS), only.0 + ": refused in the words for it")
+      debug_assert(lb_put_away(db, "chat-target") == (true, true) && lb_given(db) == "" && told == "", only.0 + ": left as it was: " + told)
+      debug_assert(br_count(db, "SELECT COUNT(*) AS n FROM letters") == 1, only.0 + ": no letter kept")
+    })
+  }
+}

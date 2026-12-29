@@ -410,8 +410,7 @@ fn keep_letter_out(db : sql_db::Db, heads : LetterHeads, sent : base_codec::Json
     match t.first("SELECT id,surface FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(key)])? {
       Some(own) => {
         let (title, link) = (field(sent, "title"), field(sent, "link"))
-        let n = append_letter(t, sql_db::row_val(own, "id"), key, heads.went(text_column(own, "surface"), title, link, field(sent, "text")), "out", title, now, link=link)?
-        letter_change_in_tx(t, sql_db::row_val(own, "id"), n, told)?
+        let _ = append_letter(t, sql_db::row_val(own, "id"), key, heads.went(text_column(own, "surface"), title, link, field(sent, "text")), "out", title, now, link=link, told~)?
       }
       None => ()
     }

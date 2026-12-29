@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_sessions"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // Wave 4 Hub / Relay / Tools / Routes parity suites driven through real `host_sessions::run` (`actor.pion::run`).
@@ -124,7 +125,8 @@ fn suite_relay_conversation_wave4(w : World) -> Unit {
 
 // 2. hub-tools.test.ts:
 // Live MCP tool dispatch through real `actor.pion::run`:
-// - `session_send`: chat A sends a letter to chat B, waking chat B's real turn with sender link and body.
+// - `session_send`: chat A sends a letter to chat B, which the station had archived by itself: chat B is shown again, and its
+//   real turn begins with sender link and body.
 // - `chat_post` text card + `withdraw`: posts a card, then withdraws it cleanly.
 // - `chat_list` / `chat_history` / `chat_read`: returns real SQLite-backed results.
 fn suite_hub_tools_live_wave4(w : World) -> Unit {
@@ -194,7 +196,10 @@ fn suite_hub_tools_live_wave4(w : World) -> Unit {
     let ent_after_wd = rig.http(host_sessions::Command::Entries(tid_a))
     rig_assert(ent_after_wd.status == 200, "Entries after withdraw 200")
 
-    // 2) `session_send` from chat A -> chat B wakes chat B's live actor turn!
+    // 2) `session_send` from chat A -> chat B, archived by the station, wakes chat B's live actor turn!
+    let db_away = rig.db()
+    rig_assert(station_store::archive_session(db_away, key_b, rig.clock.now_wall(), by=station_store::AUTO).is_ok(), "chat B archived by the station")
+    db_away.close()
     let send_rep = rig.mcp_ok(ta.credential, "session_send", base_codec::json_obj([
       ("to", base_codec::json_str(key_b)),
       ("text", base_codec::json_str("sync payload from chat A")),
@@ -220,6 +225,10 @@ fn suite_hub_tools_live_wave4(w : World) -> Unit {
     let tb = rig.wait_turn()
     rig_assert(tb.key == key_b, "tb is chat B, got " + tb.key)
     rig_assert(tb.prompt.contains("sync payload from chat A"), "chat B received session_send body: " + tb.prompt)
+    let db_back = rig.db()
+    let shown = db_back.first("SELECT 1 FROM sessions s JOIN threads t ON t.home=s.key WHERE s.key=?1 AND s.archived_at IS NULL AND t.hidden_at IS NULL", [base_codec::json_str(key_b)])
+    db_back.close()
+    rig_assert(shown is Ok(Some(_)), "chat B is in the lists again")
     tb.mark_written()
     let _ = rig.mcp_ok(tb.credential, "chat_state", base_codec::json_obj([
       ("kind", base_codec::json_str("all_done")),
