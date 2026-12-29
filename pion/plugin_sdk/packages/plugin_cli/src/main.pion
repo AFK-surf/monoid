@@ -47,6 +47,16 @@ fn manifest_refused(issues : Array[proto::Issue], wasm : Bytes, sha : String) ->
 
 /// The whole verification, as data (no I/O).
 pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
+  verify_with(manifest_text, wasm, true)
+}
+
+/// Structural + SHA-256 + capability pre-audit without requiring a shipped host for the plugin's
+/// extension points (used by CI for unshipped protocol examples).
+pub fn audit_only(manifest_text : String, wasm : Bytes) -> Verdict {
+  verify_with(manifest_text, wasm, false)
+}
+
+fn verify_with(manifest_text : String, wasm : Bytes, require_shipped : Bool) -> Verdict {
   let sha = crypto::sha256_hex(wasm)
   let lines : Array[String] = []
   let m = match proto::parse_manifest(manifest_text) {
@@ -58,7 +68,7 @@ pub fn verify(manifest_text : String, wasm : Bytes) -> Verdict {
   // schedule hook of an old protocol, which a registry still reads) or a point this build does not know is a warning,
   // and the package is refused only where none of its surfaces would run anywhere.
   let (api, runs) = surface_issues(m)
-  if runs == 0 {
+  if require_shipped && runs == 0 {
     return manifest_refused(api, wasm, sha)
   }
   let audit = proto::audit_wasm(m, wasm, sha)
@@ -175,6 +185,7 @@ pub fn stamp(manifest_text : String, sha : String) -> Result[String, String] {
 
 fn usage(world : World) -> Int {
   io_eprintln(world, "usage: monoid-plugin verify [--json] <manifest.json> <plugin.wasm>")
+  io_eprintln(world, "       monoid-plugin audit [--json] <manifest.json> <plugin.wasm>")
   io_eprintln(world, "       monoid-plugin stamp <manifest.json> <plugin.wasm>")
   io_eprintln(world, "       monoid-plugin hash <file>")
   2
@@ -210,7 +221,7 @@ pub fn main(world : World) -> Int {
       }
     }
   }
-  if (cmd == "verify" || cmd == "stamp") && args.length() == 3 {
+  if (cmd == "verify" || cmd == "audit" || cmd == "stamp") && args.length() == 3 {
     let text = match fs_read(world, args[1]) {
       Ok(t) => t
       Err(e) => {
@@ -241,7 +252,7 @@ pub fn main(world : World) -> Int {
         }
       }
     }
-    let v = verify(text, wasm)
+    let v = if cmd == "audit" { audit_only(text, wasm) } else { verify(text, wasm) }
     if as_json {
       io_println(world, proto::json_text(v.report))
     } else {

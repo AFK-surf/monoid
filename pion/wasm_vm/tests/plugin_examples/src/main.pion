@@ -548,6 +548,65 @@ fn Run::runtime_http_sse(self : Run) -> Unit {
   self.said(name, g)
 }
 
+fn bench_chat_list_json(n : Int, distinct_stations : Int) -> String {
+  let states = ["need_human", "working", "waiting", "done"]
+  let sb = StringBuilder::new()
+  sb.write_string("[")
+  for i in 0..<n {
+    if i > 0 {
+      sb.write_string(",")
+    }
+    let si = i % distinct_stations
+    let sname = if si == 1 || si == 2 { "DevBox" } else { "Station-" + si.to_string() }
+    sb.write_string("{\"key\":\"chat_")
+    sb.write_string(i.to_string())
+    sb.write_string("\",\"state\":\"")
+    sb.write_string(states[i % 4])
+    sb.write_string("\",\"station\":\"st_")
+    sb.write_string(si.to_string())
+    sb.write_string("\",\"stationName\":\"")
+    sb.write_string(sname)
+    sb.write_string("\"}")
+  }
+  sb.write_string("]")
+  sb.to_string()
+}
+
+fn Run::view_chat_list(self : Run) -> Unit {
+  let name = "view_chat_list_demo"
+  let text = self.manifest(name)
+  let manifest = match proto::parse_manifest(text) {
+    Ok(m) => m
+    Err(_) => panic(name + ": manifest.json is not valid")
+  }
+  let g = self.load(name, manifest)
+  // 1. OP_UI_INIT preserves restored groupBy: "station"
+  let r0 = g.invoke(proto::OP_UI_INIT, "{\"state\":{\"groupBy\":\"station\"},\"hostApi\":\"v1alpha1\",\"capabilities\":[\"ui.action\"],\"nowMs\":1}")
+  self.ck(r0.contains("\"groupBy\":\"station\""), name + ": init preserves groupBy=station")
+  // 2. OP_UI_DATA with same-name distinct station IDs (st_1 and st_2 both named DevBox)
+  let c16 = bench_chat_list_json(16, 4)
+  let r1 = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c16 + ",\"state\":{\"groupBy\":\"station\"},\"nowMs\":2}")
+  self.ck(r1.contains("\"id\":\"station_st_1\"") && r1.contains("\"id\":\"station_st_2\""), name + ": same-name stations keep distinct column ids")
+  // 3. OP_UI_EVENT patches state only without wiping tree
+  let r2 = g.invoke(proto::OP_UI_EVENT, "{\"event\":{\"id\":\"group_state\"},\"nowMs\":3}")
+  self.ck(r2.contains("\"groupBy\":\"state\"") && !r2.contains("ui_set_tree"), name + ": event patches state without blanking tree")
+  // 4. OP_UI_DATA after state switch renders state columns
+  let r3 = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c16 + ",\"state\":{\"groupBy\":\"state\"},\"nowMs\":4}")
+  self.ck(r3.contains("\"id\":\"need_human\""), name + ": data after switch renders state columns")
+  // 5. Bounded 200-chat window with 200 distinct stations caps columns at 16 (station_other) and stays under declared 10M fuel budget
+  let c200_200 = bench_chat_list_json(proto::CHAT_LIST_WINDOW_MAX_CHATS, 200)
+  let r_cap = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c200_200 + ",\"state\":{\"groupBy\":\"station\"},\"totalChats\":500,\"truncated\":true,\"nowMs\":5}")
+  self.ck(r_cap.contains("\"id\":\"station_other\"") && r_cap.contains("显示 200/500"), name + ": 200 distinct stations cap at station_other with 200/500 window badge")
+  // 6. 1000-chat workspace delivered as a bounded 200-chat window in state + station modes stays under 10M fuel
+  let c200_8 = bench_chat_list_json(proto::CHAT_LIST_WINDOW_MAX_CHATS, 8)
+  let r_w1 = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c200_8 + ",\"state\":{\"groupBy\":\"state\"},\"totalChats\":1000,\"truncated\":true,\"nowMs\":6}")
+  let r_w2 = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c200_8 + ",\"state\":{\"groupBy\":\"station\"},\"totalChats\":1000,\"truncated\":true,\"nowMs\":7}")
+  self.ck(r_w1.contains("\"id\":\"need_human\"") && r_w2.contains("\"id\":\"station_st_0\""), name + ": 1000-chat bounded window renders both modes")
+  self.ck(g.fuel_most < manifest.limits.fuel_per_call, name + ": peak fuel " + g.fuel_most.to_string() + " < " + manifest.limits.fuel_per_call.to_string())
+  self.ck(g.inst.memory_size() <= manifest.limits.max_memory_pages * 65536L, name + ": memory within limit")
+  self.said(name, g)
+}
+
 fn main(world : World) -> Int {
   let argv = world_args(world)
   if argv.length() != 3 {
@@ -560,6 +619,7 @@ fn main(world : World) -> Int {
   run.connect()
   run.runtime_acp()
   run.runtime_http_sse()
+  run.view_chat_list()
   for f in run.failures {
     io_println(world, "FAIL\t" + f)
   }

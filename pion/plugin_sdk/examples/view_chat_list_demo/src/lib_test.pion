@@ -98,3 +98,35 @@ test "view_chat_list_demo: ungranted ui action is refused by policy" {
   let out = hh.call(proto::OP_UI_EVENT, proto::obj([("event", proto::obj([("id", proto::js("new_chat"))]))]))
   ck(out.is_done() && hh.violations.length() == 1 && hh.ui_actions.length() == 0, "refused when not granted")
 }
+
+test "view_chat_list_demo: 200 distinct stations cap at 16 columns with overflow and windowed totalChats badge" {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  let chats : Array[proto::Json] = []
+  for i in 0..<200 {
+    chats.push(
+      proto::obj([
+        ("key", proto::js("chat_" + i.to_string())),
+        ("state", proto::js("working")),
+        ("station", proto::js("st_" + i.to_string())),
+        ("stationName", proto::js("Station " + i.to_string())),
+      ]),
+    )
+  }
+  let req = proto::obj([
+    ("chats", proto::Json::Arr(chats)),
+    ("state", proto::obj([("groupBy", proto::js("station"))])),
+    ("totalChats", proto::ji(1000L)),
+    ("truncated", proto::Json::Bool(true)),
+  ])
+  let out = hh.call(proto::OP_UI_DATA, req)
+  ck(out.is_done(), "done")
+  let tree = hh.ui_tree.unwrap()
+  let text = proto::json_text(tree)
+  ck(text.contains("显示 200/1000"), "window badge reflects 200/1000: " + text)
+  let children = proto::jarr(tree, "children")
+  let cols = proto::jarr(children[1], "columns")
+  ck(cols.length() == MAX_COLUMNS, "columns capped at 16, got " + cols.length().to_string())
+  let last = cols[cols.length() - 1]
+  ck(proto::jstr_or(last, "id", "") == "station_other", "overflow column is station_other")
+  ck(proto::jint(last, "count") == Some(185L), "overflow count is 200 - 15 = 185")
+}

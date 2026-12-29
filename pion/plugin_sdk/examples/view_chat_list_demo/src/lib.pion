@@ -10,9 +10,13 @@ import "plugin_proto" as proto
 import "plugin_sdk" as sdk
 
 pub let GROUP_BY : String = "groupBy"
+/// Maximum chats processed per `OP_UI_DATA` window, matching `proto::CHAT_LIST_WINDOW_MAX_CHATS`.
+pub let MAX_WINDOW_CHATS : Int = proto::CHAT_LIST_WINDOW_MAX_CHATS
+/// Maximum total columns rendered in station mode (15 distinct stations + 1 `"station_other"` overflow column).
+pub let MAX_COLUMNS : Int = proto::CHAT_LIST_MAX_COLUMNS
 /// Maximum chat keys materialized per column in one rendered tree so large workspaces stay well inside fuel limits.
 /// Each column still reports its full `count`.
-pub let MAX_KEYS_PER_COLUMN : Int = 40
+pub let MAX_KEYS_PER_COLUMN : Int = proto::CHAT_LIST_MAX_KEYS_PER_COLUMN
 
 pub fn group_by_of(state : proto::Json) -> String {
   let g = proto::jstr_or(state, GROUP_BY, "state")
@@ -68,11 +72,16 @@ fn state_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
   let mut working_n = 0
   let mut waiting_n = 0
   let mut done_n = 0
+  let mut seen = 0
   for c in chats {
+    if seen >= MAX_WINDOW_CHATS {
+      break
+    }
     let key = proto::jstr_or(c, "key", "")
     if key.length() == 0 {
       continue
     }
+    seen += 1
     let st = proto::jstr_or(c, "state", "")
     if st == "need_human" || st == "attention" {
       need_n += 1
@@ -97,16 +106,24 @@ fn state_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
 }
 
 fn station_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
+  let max_named = MAX_COLUMNS - 1
   let index_by_id : Map[String, Int] = Map([])
   let ids : Array[String] = []
   let titles : Array[String] = []
   let counts : Array[Int] = []
   let buckets : Array[Array[String]] = []
+  let mut other_n = 0
+  let other_keys : Array[String] = []
+  let mut seen = 0
   for c in chats {
+    if seen >= MAX_WINDOW_CHATS {
+      break
+    }
     let key = proto::jstr_or(c, "key", "")
     if key.length() == 0 {
       continue
     }
+    seen += 1
     let raw_id = proto::jstr_or(c, "station", "")
     let sid = if raw_id.length() > 0 { raw_id } else { "_unassigned" }
     let sname = proto::jstr_or(c, "stationName", "")
@@ -116,19 +133,26 @@ fn station_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
         counts[idx] += 1
         push_capped(buckets[idx], key)
       }
-      None => {
+      None =>
+      if ids.length() < max_named {
         let idx = ids.length()
         index_by_id.set(sid, idx)
         ids.push(sid)
         titles.push(title)
         counts.push(1)
         buckets.push([key])
+      } else {
+        other_n += 1
+        push_capped(other_keys, key)
       }
     }
   }
   let cols : Array[proto::Json] = []
   for i, sid in ids {
     cols.push(column_node("station_" + sid, titles[i], counts[i], buckets[i]))
+  }
+  if other_n > 0 {
+    cols.push(column_node("station_other", "其他机器", other_n, other_keys))
   }
   if cols.length() == 0 {
     cols.push(column_node("empty", "暂无对话", 0, []))
@@ -137,9 +161,28 @@ fn station_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
 }
 
 pub fn render_tree(group_by : String, chats : Array[proto::Json]) -> proto::Json {
+  render_tree_windowed(group_by, chats, chats.length(), false)
+}
+
+pub fn render_tree_windowed(group_by : String, chats : Array[proto::Json], total_chats : Int, truncated : Bool) -> proto::Json {
   let cols = if group_by == "station" { station_columns(chats) } else { state_columns(chats) }
   let state_var = if group_by == "state" { "primary" } else { "secondary" }
   let station_var = if group_by == "station" { "primary" } else { "secondary" }
+  let bar_children : Array[proto::Json] = [
+    button("按状态", "group_state", state_var),
+    button("按机器", "group_station", station_var),
+    button("新建对话", "new_chat", "secondary"),
+  ]
+  let shown = if chats.length() > MAX_WINDOW_CHATS { MAX_WINDOW_CHATS } else { chats.length() }
+  if truncated || total_chats > shown {
+    let total = if total_chats > shown { total_chats } else { shown }
+    bar_children.push(
+      proto::obj([
+        ("type", proto::js("badge")),
+        ("text", proto::js("显示 " + shown.to_string() + "/" + total.to_string())),
+      ]),
+    )
+  }
   proto::obj([
     ("type", proto::js("col")),
     (
@@ -147,14 +190,7 @@ pub fn render_tree(group_by : String, chats : Array[proto::Json]) -> proto::Json
       proto::Json::Arr([
         proto::obj([
           ("type", proto::js("row")),
-          (
-            "children",
-            proto::Json::Arr([
-              button("按状态", "group_state", state_var),
-              button("按机器", "group_station", station_var),
-              button("新建对话", "new_chat", "secondary"),
-            ]),
-          ),
+          ("children", proto::Json::Arr(bar_children)),
         ]),
         proto::obj([
           ("type", proto::js("scroll_columns")),
@@ -182,8 +218,11 @@ fn on_data(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   ignore(ctx)
   let state = proto::jget(req, "state").unwrap_or(proto::Json::Null)
   let g = group_by_of(state)
+  let chats = chats_of(req)
+  let total = proto::jint(req, "totalChats").map(fn(n) { n.to_int() }).unwrap_or(chats.length())
+  let truncated = proto::jbool(req, "truncated").unwrap_or(chats.length() > MAX_WINDOW_CHATS)
   let fx = sdk::effects()
-  fx.ui_tree(render_tree(g, chats_of(req)))
+  fx.ui_tree(render_tree_windowed(g, chats, total, truncated))
   fx.finish()
 }
 

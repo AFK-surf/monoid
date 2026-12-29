@@ -24,6 +24,14 @@ fn wire(op : Int, point : String, request : Array[String], data : Array[String],
   OpWire::{ op, point, request, optional, data }
 }
 
+/// Bounded window limits for `OP_UI_DATA` (`views.chat_list`): hosts deliver at most one
+/// bounded window per call (with `totalChats` / `truncated` / `cursor` metadata when a workspace
+/// holds more chats) so guest JSON parsing and column layout stay within the default 10M fuel budget.
+pub let CHAT_LIST_WINDOW_MAX_CHATS : Int = 200
+pub let CHAT_LIST_WINDOW_MAX_BYTES : Int = 131072
+pub let CHAT_LIST_MAX_COLUMNS : Int = 16
+pub let CHAT_LIST_MAX_KEYS_PER_COLUMN : Int = 40
+
 /// Every operation of `monoid-plugin-v1` and its wire. (A function, not a package `let`, which a guest would build as
 /// it starts.)
 pub fn op_wires() -> Array[OpWire] {
@@ -53,7 +61,7 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_UI_INIT, "views.sidebar_applet", ["state", "hostApi", "capabilities", "nowMs"], [], optional=["locale"]),
     wire(OP_UI_EVENT, "views.sidebar_applet", ["event", "nowMs"], []),
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),
-    wire(OP_UI_DATA, "views.chat_list", ["chats", "state", "nowMs"], [], optional=["stations", "folders", "selectedChat", "width"]),
+    wire(OP_UI_DATA, "views.chat_list", ["chats", "state", "nowMs"], [], optional=["stations", "folders", "selectedChat", "width", "totalChats", "truncated", "cursor"]),
     wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], [], optional=["wsConns"]),
     wire(OP_CONNECT_START, "connect", start, []),
     wire(OP_CONNECT_STOP, "connect", connect([]), []),

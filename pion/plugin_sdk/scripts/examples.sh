@@ -76,6 +76,9 @@ for ex in $unshipped_examples; do
     echo "FAIL: unshipped example $ex failed for an unexpected reason" >&2
     exit 1
   }
+  "$out/monoid-plugin" audit --json "$manifest" "$wasm" > "$out/$ex.audit.json"
+  grep -q '"sha256Match":true' "$out/$ex.audit.json"
+  grep -q '"pionRtImports":0' "$out/$ex.audit.json"
   bytes=$(wc -c < "$wasm" | tr -d ' ')
   own="max_bytes_$ex"
   most="${!own:-$max_bytes}"
