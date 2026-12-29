@@ -2300,8 +2300,6 @@ lane_sa_main() {
       SA_PID=""
       H1_WATCHER_PID=""
       H1_REAPER_PID=""
-      H1_NEW_LAUNCHER_PID=""
-      H1_NEW_PID_FILE=""
       H2_REAPER_PID=""
       kill_and_wait_pid() {
         local _p="$1"
@@ -2314,16 +2312,10 @@ lane_sa_main() {
         kill_and_wait_pid "${SA_PID:-}"
         kill_and_wait_pid "${H1_WATCHER_PID:-}"
         kill_and_wait_pid "${H1_REAPER_PID:-}"
-        if [ -z "${H1_NEW_LAUNCHER_PID:-}" ] && [ -n "${H1_NEW_PID_FILE:-}" ] && [ -s "$H1_NEW_PID_FILE" ]; then
-          H1_NEW_LAUNCHER_PID="$(cat "$H1_NEW_PID_FILE" 2>/dev/null || true)"
-        fi
-        kill_and_wait_pid "${H1_NEW_LAUNCHER_PID:-}"
         kill_and_wait_pid "${H2_REAPER_PID:-}"
         SA_PID=""
         H1_WATCHER_PID=""
         H1_REAPER_PID=""
-        H1_NEW_LAUNCHER_PID=""
-        H1_NEW_PID_FILE=""
         H2_REAPER_PID=""
       }
       trap sa_cleanup EXIT
@@ -3335,16 +3327,25 @@ EOF
 EOF
       cp "$FAKE_LAUNCHER_BIN" "$T23H1/data/app/stillfail-station-fake"
       chmod +x "$T23H1/data/app/stillfail-station-fake"
-      H1_NEW_PID_FILE="$T23H1/new.pid"
       "$LAUNCHER_REAPER_BIN" "$T23H1/data/app/stillfail-station-fake" "$T23H1/data/run" 2710 \
         "$T23H1/kill-trigger" "$T23H1/reaped" "$T23H1/old.pid" &
       H1_REAPER_PID=$!
       wait_file_grep "$T23H1/data/run/station.json" '"startedAt":2710' 40 0.05
       wait_file_pid "$T23H1/old.pid" 40 0.05
       OLD_PID="$(cat "$T23H1/old.pid")"
-      # Spawn the restarted launcher from a watcher outside `cksum` so `run_capture`'s
-      # process-group teardown cannot kill the new launcher before pre-swap re-read.
+      # Supervise the restarted launcher in a watcher outside `cksum` so `run_capture`'s
+      # process-group teardown cannot kill it, and its direct parent always kills and waits it.
       (
+        new_pid=""
+        watch_cleanup() {
+          if [ -n "$new_pid" ] && [ "$new_pid" -gt 1 ] 2>/dev/null; then
+            kill "$new_pid" 2>/dev/null || true
+            wait "$new_pid" 2>/dev/null || true
+            new_pid=""
+          fi
+        }
+        trap 'watch_cleanup' EXIT
+        trap 'watch_cleanup; exit 143' TERM INT
         end=$(( $(date +%s) + 10 ))
         while [ ! -f "$T23H1/restart-trigger" ]; do
           [ "$(date +%s)" -ge "$end" ] && exit 1
@@ -3357,13 +3358,15 @@ EOF
           sleep 0.02
         done
         "$T23H1/data/app/stillfail-station-fake" "$T23H1/data/run" 2720 ok "$T23H1/new.sig" </dev/null >/dev/null 2>&1 &
-        echo $! > "$T23H1/new.pid"
+        new_pid=$!
         end=$(( $(date +%s) + 5 ))
         while ! grep -q '"startedAt":2720' "$T23H1/data/run/station.json" 2>/dev/null; do
           [ "$(date +%s)" -ge "$end" ] && exit 1
           sleep 0.02
         done
         : > "$T23H1/restart-done"
+        wait "$new_pid" 2>/dev/null || true
+        new_pid=""
       ) &
       H1_WATCHER_PID=$!
       REAL_CKSUM_H1="$(command -v cksum)"
@@ -3389,20 +3392,10 @@ EOF
         --log "$T23H1/data/run/update.log" --write-exit
       rc2h1=$?
       set -e
-      if [ ! -f "$T23H1/restart-trigger" ]; then
-        kill_and_wait_pid "$H1_WATCHER_PID"
-      else
-        wait "$H1_WATCHER_PID" 2>/dev/null || true
-      fi
+      kill_and_wait_pid "$H1_WATCHER_PID"
       H1_WATCHER_PID=""
       wait "$H1_REAPER_PID" 2>/dev/null || true
       H1_REAPER_PID=""
-      if [ -s "$H1_NEW_PID_FILE" ]; then
-        H1_NEW_LAUNCHER_PID="$(cat "$H1_NEW_PID_FILE" 2>/dev/null || true)"
-        kill_and_wait_pid "$H1_NEW_LAUNCHER_PID"
-      fi
-      H1_NEW_LAUNCHER_PID=""
-      H1_NEW_PID_FILE=""
       [ "$rc2h1" = "0" ] || { echo "FAIL 4n-2h(1): expected rc=0, got $rc2h1" >&2; cat "$T23H1/data/run/update.log" >&2 || true; exit 1; }
       ! grep -qF "SIGUSR2 failed for pid $OLD_PID" "$T23H1/data/run/update.log" || { echo "FAIL 4n-2h(1): signaled stale PID $OLD_PID" >&2; exit 1; }
       [ -f "$T23H1/new.sig" ] || { echo "FAIL 4n-2h(1): new launcher did not receive SIGUSR2" >&2; exit 1; }
@@ -3414,11 +3407,11 @@ EOF
       sa_assert_clean "$T23H1/data"
 
       T23H2="$sa_work/e2e-sa-preswap-dead"
-      mkdir -p "$T23H2/data/app" "$T23H2/data/run" "$T23H2/bin"
+      mkdir -p "$T23H2/data/app" "$T23H2/data/run" "$T23H2/bin" "$T23H2/stillfail-handed.1044"
       make_fake_rescue "$T23H2/data"
       printf '0.1.100\n' > "$T23H2/data/app/VERSION"
-      make_station_tar "$T23H2/src" "$T23H2/release.tar" "0.1.101"
-      SHA2H2="$(sa_sha256 "$T23H2/release.tar")"
+      make_station_tar "$T23H2/src" "$T23H2/stillfail-handed.1044/release.tar" "0.1.101"
+      SHA2H2="$(sa_sha256 "$T23H2/stillfail-handed.1044/release.tar")"
       printf '{"run":"1044","at":1044}\n' > "$T23H2/data/run/update.started"
       printf '#!/bin/sh\necho bad > "%s/healed"\n' "$T23H2" > "$T23H2/fallback.sh"
       chmod +x "$T23H2/fallback.sh"
@@ -3446,7 +3439,7 @@ EOF
       set +e
       PATH="$T23H2/bin:$PATH" "$BIN" station-apply \
         --data "$T23H2/data" --app "$T23H2/data/app" \
-        --archive "$T23H2/release.tar" --sha256 "$SHA2H2" \
+        --archive "$T23H2/stillfail-handed.1044/release.tar" --sha256 "$SHA2H2" \
         --channel stable --run 1044 --handoff-wait-ms 500 --poll-ms 25 \
         --log "$T23H2/data/run/update.log" --write-exit
       rc2h2=$?
@@ -3458,7 +3451,7 @@ EOF
       [ "$(cat "$T23H2/data/run/update.exit")" = "75" ] || { echo "FAIL 4n-2h(2): expected update.exit=75" >&2; exit 1; }
       [ "$(cat "$T23H2/data/run/update.exit.1044")" = "75" ] || { echo "FAIL 4n-2h(2): expected update.exit.1044=75" >&2; exit 1; }
       [ -f "$T23H2/data/run/update.fallback.1044.json" ] || { echo "FAIL 4n-2h(2): fallback record was removed" >&2; exit 1; }
-      [ -f "$T23H2/release.tar" ] || { echo "FAIL 4n-2h(2): archive was removed" >&2; exit 1; }
+      [ -f "$T23H2/stillfail-handed.1044/release.tar" ] || { echo "FAIL 4n-2h(2): handed archive was removed" >&2; exit 1; }
       [ ! -e "$T23H2/healed" ] || { echo "FAIL 4n-2h(2): unexpected fallback self-heal" >&2; exit 1; }
       [ "$(cat "$T23H2/data/app/VERSION")" = "0.1.100" ]
       [ ! -e "$T23H2/data/app.old" ] || { echo "FAIL 4n-2h(2): app.old exists after pre-swap fallback" >&2; exit 1; }

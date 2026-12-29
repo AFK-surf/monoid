@@ -1727,7 +1727,7 @@ try {
   KeepApart $task
   # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
   Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
-  if (-not $runId -and -not $env:STILLFAIL_SELF_HEAL) {
+  if (-not $runId -and -not $env:STILLFAIL_SELF_HEAL -and -not $env:STILLFAIL_BACKGROUND_UPDATE) {
     $stoppedPath = Join-Path $data 'stopped'
     if (Test-Path -LiteralPath $stoppedPath -PathType Leaf) {
       $stoppedItem = Get-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue

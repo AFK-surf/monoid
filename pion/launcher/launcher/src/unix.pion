@@ -315,8 +315,6 @@ fn advance_check(w : World, s : State, t : Int64, buf : ReadBuf) -> Unit {
 }
 
 extern "C" fn remove_path(p : Ptr) -> Int = "unlink"
-extern "C" fn stat_regular_file(p : Ptr) -> Ptr = "sf_stat_regular_file"
-extern "C" fn remove_regular_file_if_snapshot(p : Ptr, expected : Ptr) -> Int = "sf_remove_regular_file_if_snapshot"
 
 extern "C" fn pid() -> Int = "getpid"
 extern "C" fn ppid() -> Int = "getppid"

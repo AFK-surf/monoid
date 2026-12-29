@@ -2994,9 +2994,9 @@ test("Windows Extract-ZipMember and Expand-ZipFast handle single-member handoff 
   }
 });
 
-test("manual Windows install removes regular non-reparse stopped sentinel while background runId and self-heal preserve it", { skip: !powershell && "no PowerShell" }, async () => {
+test("manual Windows install removes regular non-reparse stopped sentinel while background runId, self-heal, and background update preserve it", { skip: !powershell && "no PowerShell" }, async () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
-  const block = /Remove-Item \(Join-Path \$data 'uninstalled'\) -ErrorAction SilentlyContinue\n(  if \(-not \$runId -and -not \$env:STILLFAIL_SELF_HEAL\) \{[\s\S]*?\n  \})/.exec(script)?.[1];
+  const block = /Remove-Item \(Join-Path \$data 'uninstalled'\) -ErrorAction SilentlyContinue\n(  if \(-not \$runId -and -not \$env:STILLFAIL_SELF_HEAL -and -not \$env:STILLFAIL_BACKGROUND_UPDATE\) \{[\s\S]*?\n  \})/.exec(script)?.[1];
   assert.ok(block, "Windows stopped cleanup block found");
   const dir = mkdtempSync(join(tmpdir(), "win-install-stopped-"));
   const decoy = join(dir, "decoy");
@@ -3008,7 +3008,8 @@ test("manual Windows install removes regular non-reparse stopped sentinel while 
     const manualLink = join(dir, "manual-link");
     const bgFile = join(dir, "bg-file");
     const healFile = join(dir, "heal-file");
-    for (const d of [manualFile, manualDir, manualLink, bgFile, healFile]) mkdirSync(d, { recursive: true });
+    const bgEnvFile = join(dir, "bg-env-file");
+    for (const d of [manualFile, manualDir, manualLink, bgFile, healFile, bgEnvFile]) mkdirSync(d, { recursive: true });
     writeFileSync(join(manualFile, "stopped"), "");
     mkdirSync(join(manualDir, "stopped"));
     const target = join(dir, "target.txt");
@@ -3022,6 +3023,7 @@ test("manual Windows install removes regular non-reparse stopped sentinel while 
     }
     writeFileSync(join(bgFile, "stopped"), "");
     writeFileSync(join(healFile, "stopped"), "");
+    writeFileSync(join(bgEnvFile, "stopped"), "");
     const psFile = join(dir, "run.ps1");
     writeFileSync(
       psFile,
@@ -3030,6 +3032,7 @@ test("manual Windows install removes regular non-reparse stopped sentinel while 
           "$ErrorActionPreference = 'Stop'",
           loadCmdlets,
           "Remove-Item -LiteralPath 'Env:STILLFAIL_SELF_HEAL' -ErrorAction SilentlyContinue",
+          "Remove-Item -LiteralPath 'Env:STILLFAIL_BACKGROUND_UPDATE' -ErrorAction SilentlyContinue",
           `$data = '${q(manualFile)}'; $runId = ''`,
           block,
           `$data = '${q(manualDir)}'; $runId = ''`,
@@ -3038,6 +3041,9 @@ test("manual Windows install removes regular non-reparse stopped sentinel while 
           `$data = '${q(bgFile)}'; $runId = '12345'`,
           block,
           `$data = '${q(healFile)}'; $runId = ''; $env:STILLFAIL_SELF_HEAL = '1'`,
+          block,
+          `Remove-Item -LiteralPath 'Env:STILLFAIL_SELF_HEAL' -ErrorAction SilentlyContinue`,
+          `$data = '${q(bgEnvFile)}'; $runId = ''; $env:STILLFAIL_BACKGROUND_UPDATE = '1'`,
           block,
           "Write-Output 'STOPPED_OK'",
         ].join("\n") +
@@ -3062,6 +3068,7 @@ test("manual Windows install removes regular non-reparse stopped sentinel while 
     }
     assert.equal(existsSync(join(bgFile, "stopped")), true, "background update preserves stopped");
     assert.equal(existsSync(join(healFile, "stopped")), true, "self-heal install preserves stopped");
+    assert.equal(existsSync(join(bgEnvFile, "stopped")), true, "STILLFAIL_BACKGROUND_UPDATE=1 preserves stopped");
     assert.equal(readFileSync(join(decoy, "stopped"), "utf8"), "decoy", "decoy STILLFAIL_DATA untouched");
   } finally {
     rmSync(dir, { recursive: true, force: true });

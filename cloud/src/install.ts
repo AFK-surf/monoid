@@ -2154,7 +2154,7 @@ mkdir -p "$HOME/.local/bin" || rollback_restart "failed to create bin directory"
 ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "failed to link command"
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
-if [ -z "$run_id" ] && [ -z "\${STILLFAIL_SELF_HEAL:-}" ] && [ ! -L "$data/stopped" ] && [ -f "$data/stopped" ]; then
+if [ -z "$run_id" ] && [ -z "\${STILLFAIL_SELF_HEAL:-}" ] && [ -z "\${STILLFAIL_BACKGROUND_UPDATE:-}" ] && [ ! -L "$data/stopped" ] && [ -f "$data/stopped" ]; then
   rm -f "$data/stopped" 2>/dev/null || true
 fi
 

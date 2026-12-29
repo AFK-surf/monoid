@@ -87,6 +87,7 @@ test "Windows rollback checks the installed build and passes the verified zip to
   let named = match base_codec::json_parse(back_read(marker)) { Ok(j) => match base_codec::json_get(j, "run") { Some(Str(r)) => r; _ => panic("run") }; Err(e) => panic(e) }
   debug_assert(ps.contains("$env:STILLFAIL_UPDATE_RUN = '" + named + "'\r\n") && ps.contains("$began.Contains('\"run\":\"" + named + "\"')") && ps.contains("(Join-Path $run 'update.exit." + named + "')"), "its own exit")
   debug_assert(ps.starts_with(ps_bom()) && ps.contains("Unregister-ScheduledTask -TaskName 'Lin''s station update'"), "wrapper")
+  debug_assert(ps.contains("$env:STILLFAIL_BACKGROUND_UPDATE = '1'\r\n"), "background update env")
   for kv in [("ARCHIVE", archive), ("ORIGIN", source.origin), ("CHANNEL", "beta"), ("RELEASE_SHA256", plan.build.sha256),
     ("NODE_SHA256", plan.build.node_sha256), ("INSTALL_LANG", "en"), ("DATA", data)] {
     debug_assert(ps.contains("$env:STILLFAIL_" + kv.0 + " = " + ps_quote(kv.1) + "\r\n"), kv.0)

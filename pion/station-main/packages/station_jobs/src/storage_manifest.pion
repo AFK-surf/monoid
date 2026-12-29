@@ -64,7 +64,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("weixin-registrations.json", StorageClass::Authoritative, "WeChat's QR registrations"),
     manifest_entry("windows.json", StorageClass::Authoritative, "Windows' install settings"),
     manifest_entry("uninstalled", StorageClass::Authoritative, "taken away here, its data kept"),
-    manifest_entry("stopped", StorageClass::Authoritative, "stopped from the app here, background self-heal stays off until started again"),
+    manifest_entry("stopped", StorageClass::Authoritative, "stopped from the app here; background self-heal stays off until explicitly started, reinstalled, or uninstalled"),
     manifest_entry("drive-grant.key", StorageClass::Authoritative, "the drive's grant key"),
     manifest_entry("app", StorageClass::Authoritative, "the station's release"),
     manifest_entry("app.before-replace", StorageClass::BoundedEphemeral, "official release backup kept before local replacement", reclaim=Some("removed on official update or stillfail replace --revert")),
