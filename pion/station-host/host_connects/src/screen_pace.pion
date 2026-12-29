@@ -84,7 +84,7 @@ struct ScreenPacer {
   mut latest_ack : Int64
   mut last_ack_at : Double
   mut last_trip : Option[Double]
-  mut last_trend_trip : Option[Double]
+  mut last_trend_trip : Option[(Double, Double)]
   mut jitter : Double
   mut smooth_queue : Double
   mut queue_streak : Int
@@ -358,18 +358,24 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
         if dt > PACE_TRENDLINE_IDLE_RESET_MS { self.reset_trendline(now) }
       } else if dt > PACE_TRENDLINE_IDLE_RESET_MS {
         self.reset_trendline(now)
-        self.last_trend_trip = if sample_clean { Some(trip) } else { None }
+        self.last_trend_trip = Some((trip, net))
       } else {
         let over_half = queue > budget * 0.5
         let prev_trend_trip = self.last_trend_trip
         trend_overuse = match prev_trend_trip {
-          Some(before) => {
-            let trend_trip = pace_min(net, pace_max(trip, before))
-            self.last_trend_trip = Some(trend_trip)
-            self.update_trendline(now, dt, trend_trip - before, over_half) && over_half && self.trendline_active(now)
+          Some((prev_lo, prev_hi)) => {
+            let (delta, next_lo, next_hi) = if trip > prev_hi {
+              (trip - prev_hi, trip, trip)
+            } else if net < prev_lo {
+              (net - prev_lo, net, net)
+            } else {
+              (0.0, pace_max(prev_lo, trip), pace_min(prev_hi, net))
+            }
+            self.last_trend_trip = Some((next_lo, next_hi))
+            self.update_trendline(now, dt, delta, over_half) && over_half && self.trendline_active(now)
           }
           None => {
-            self.last_trend_trip = Some(net)
+            self.last_trend_trip = Some((trip, net))
             false
           }
         }
@@ -381,7 +387,7 @@ fn ScreenPacer::ack(self : ScreenPacer, stamp : Int64, viewer_ms : Double, now :
       self.queuing(now, severe)
     } else if (self.smooth_queue <= budget*0.7 || queue <= budget*0.5) && self.trend_overuse_ms < 0.0 { self.steady(now) }
   } else {
-    if sample_clean && !behind_key { self.last_trend_trip = Some(trip) }
+    if monotonic_sample && !behind_key { self.last_trend_trip = Some((trip, net)) }
     self.steady(now)
   }
   self.last_ack_at = if self.last_ack_at == PACE_NEVER { now } else { pace_max(self.last_ack_at, now) }

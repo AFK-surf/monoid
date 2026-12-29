@@ -98,14 +98,14 @@ test "stall-rtt(3): stall_delta > 0 clamps trendline reference without fake grad
     p.sent_frame(stall_test_frame(ts, sent_at, bytes=30000), stalled=stalled)
     let _ = p.ack(ts, 0.0, sent_at + 50.0, stalled=stalled)
   }
-  debug_assert(p.rtt() == Some(50.0) && p.last_trend_trip == Some(50.0) && p.jitter == 0.0, "baseline 50 ms")
+  debug_assert(p.rtt() == Some(50.0) && p.last_trend_trip == Some((50.0, 50.0)) && p.jitter == 0.0, "baseline 50 ms")
 
   // Overlapping stall: raw=50 ms, stall_delta=35 ms -> [trip, net] = [15, 50] straddles prior 50 ms.
   ts += 1L
   p.sent_frame(stall_test_frame(ts, 200.0, bytes=30000), stalled=stalled)
   stalled += 35.0
   let _ = p.ack(ts, 0.0, 250.0, stalled=stalled)
-  debug_assert(p.last_trend_trip == Some(50.0), "overlapping stall straddling 50 ms keeps last_trend_trip at 50 ms")
+  debug_assert(p.last_trend_trip == Some((50.0, 50.0)), "overlapping stall straddling 50 ms keeps last_trend_trip at 50 ms")
   debug_assert(p.trend_acc_delay == 0.0, "overlapping stall produces zero phantom delta")
   debug_assert(p.trend_overuse_ms == -1.0 && p.trend_overuse_count == 0, "overlapping stall does not trigger trend overuse")
   debug_assert(p.jitter == 0.0 && p.rtt() == Some(50.0) && p.last_trip == Some(50.0), "stall_delta > 0 preserves RTT/jitter/last_trip")
@@ -115,13 +115,13 @@ test "stall-rtt(3): stall_delta > 0 clamps trendline reference without fake grad
   p.sent_frame(stall_test_frame(ts, 220.0, bytes=30000), stalled=stalled)
   stalled += 35.0
   let _ = p.ack(ts, 0.0, 305.0, stalled=stalled)
-  debug_assert(p.last_trend_trip == Some(50.0) && p.trend_acc_delay == 0.0, "serial stall straddling 50 ms produces zero phantom delta")
+  debug_assert(p.last_trend_trip == Some((50.0, 50.0)) && p.trend_acc_delay == 0.0, "serial stall straddling 50 ms produces zero phantom delta")
 
   // Next clean frame (monotonically after 305 ms) sees delta=0 and stays clean.
   ts += 1L
   p.sent_frame(stall_test_frame(ts, 320.0, bytes=30000), stalled=stalled)
   let _ = p.ack(ts, 0.0, 370.0, stalled=stalled)
-  debug_assert(p.last_trend_trip == Some(50.0) && p.trend_acc_delay == 0.0, "clean frame after stalls stays at 0 acc delay")
+  debug_assert(p.last_trend_trip == Some((50.0, 50.0)) && p.trend_acc_delay == 0.0, "clean frame after stalls stays at 0 acc delay")
   debug_assert(p.trend_overuse_ms == -1.0 && p.trend_overuse_count == 0 && p.jitter == 0.0, "clean frame stays clean")
 
   for i in 0..=180 {
@@ -153,7 +153,7 @@ test "stall-rtt(4): real congestion overlapping stall_delta > 0 still cuts rate"
     stalled += 30.0
     let _ = p.ack(ts, 30.0, sent_at + 260.0, stalled=stalled)
     debug_assert(p.rtt() == Some(10.0), "stalled congested ack must not alter clean 10 ms baseline")
-    debug_assert(p.last_trend_trip == Some(200.0), "clamped trend reference advances to guaranteed lower bound 200 ms")
+    debug_assert(p.last_trend_trip == Some((200.0, 200.0)), "clamped trend reference advances to guaranteed lower bound 200 ms")
   }
   debug_assert(p.rate < 12000000.0, "real severe congestion with stall_delta > 0 must still cut rate: got " + p.rate.to_string())
 }
@@ -166,10 +166,10 @@ test "stall-rtt(5): first-ACK stall records upper bound, invalid viewer_ms zeroe
   debug_assert(ack1.is_some() && p1.first_ack == Some(240.0), "first stalled ack still returns flight and sets first_ack")
   debug_assert(p1.outstanding.length() == 0 && p1.latest_ack == 1L, "outstanding cleared and latest_ack updated")
   debug_assert(p1.rtt() == Some(240.0), "first stalled ack records upper bound net=240 ms: got " + stall_test_opt(p1.rtt()))
-  debug_assert(p1.last_trip.is_none() && p1.last_trend_trip.is_none(), "first stalled ack does not seed last_trip or last_trend_trip")
+  debug_assert(p1.last_trip.is_none() && p1.last_trend_trip == Some((40.0, 240.0)), "first stalled ack skips last_trip and records [trip, net] trend interval")
   p1.sent_frame(stall_test_frame(2L, 250.0, bytes=10000), stalled=200.0)
   let _ = p1.ack(2L, 0.0, 290.0, stalled=200.0)
-  debug_assert(p1.rtt() == Some(40.0) && p1.last_trip == Some(40.0) && p1.last_trend_trip == Some(40.0), "second clean ack heals rtt to 40 ms")
+  debug_assert(p1.rtt() == Some(40.0) && p1.last_trip == Some(40.0) && p1.last_trend_trip == Some((40.0, 40.0)) && p1.trend_acc_delay == 0.0, "second clean ack heals rtt to 40 ms with 0 trend drift")
 
   // 5b: Oversized, negative, NaN, +Inf, and -Inf viewer_ms are all zeroed.
   let nan_v = 0.0 / 0.0
@@ -201,7 +201,7 @@ test "stall-rtt(5): first-ACK stall records upper bound, invalid viewer_ms zeroe
   p4.sent_frame(stall_test_frame(1L, 60.0, bytes=10000), stalled=0.0)
   let _ = p4.ack(1L, 15.0, 100.0, stalled=0.0)
   debug_assert(p4.viewer_waits[p4.viewer_waits.length() - 1].value == 15.0, "frame 1 viewer_waits tail is 15 ms")
-  debug_assert(p4.rtt() == Some(25.0) && p4.last_trend_trip == Some(25.0), "p4 baseline established at 25 ms")
+  debug_assert(p4.rtt() == Some(25.0) && p4.last_trend_trip == Some((25.0, 25.0)), "p4 baseline established at 25 ms")
   p4.sent_frame(stall_test_frame(2L, 500.0, bytes=10000), stalled=0.0)
   let _ = p4.ack(2L, 20.0, 200.0, stalled=0.0)
   debug_assert(p4.rtt() == Some(25.0) && p4.last_trip == Some(25.0) && p4.last_trend_trip.is_none() && p4.jitter == 0.0, "now < newest.at does not pollute RTT/jitter/trend")
@@ -222,7 +222,7 @@ test "stall-rtt(6): zero stall_delta preserves exact viewer, trip, rtt, and jitt
   debug_assert(p.viewer_waits[p.viewer_waits.length() - 1].value == 0.0 && p.last_trip == Some(22.0) && p.rtt() == Some(20.0) && p.jitter == 2.09375, "frame 3")
   p.sent_frame(stall_test_frame(4L, 300.0, bytes=10000), stalled=0.0)
   let _ = p.ack(4L, 60.0, 350.0, stalled=0.0)
-  debug_assert(p.viewer_waits[p.viewer_waits.length() - 1].value == 0.0 && p.last_trip == Some(50.0) && p.rtt() == Some(20.0) && p.jitter == 5.33203125 && p.last_trend_trip == Some(50.0), "frame 4")
+  debug_assert(p.viewer_waits[p.viewer_waits.length() - 1].value == 0.0 && p.last_trip == Some(50.0) && p.rtt() == Some(20.0) && p.jitter == 5.33203125 && p.last_trend_trip == Some((50.0, 50.0)), "frame 4")
 }
 
 test "stall-rtt(7): P1-1 continuous stall from startup still establishes RTT and cuts rate under congestion" {
@@ -622,14 +622,17 @@ test "stall-rtt(13): trendline clamping preserves timely congestion cuts under o
   }
   debug_assert(fifo_cut_at >= 1000 && fifo_cut_at - 1000 <= 350 && fifo_stalled_before_cut >= 1, "13c: 60 fps FIFO with periodic 1 ms stall cuts promptly: cut=" + fifo_cut_at.to_string() + " stalled=" + fifo_stalled_before_cut.to_string())
 
-  // 13d: Long idle (> PACE_TRENDLINE_IDLE_RESET_MS) followed by stalled ACK resets trendline and does not seed lower bound.
+  // 13d: Long idle (> PACE_TRENDLINE_IDLE_RESET_MS) followed by stalled ACK resets trendline and seeds [trip, net] interval.
   let pi = ScreenPacer::new(12000000.0, 0)
   pi.configure(1920, 1080, 12000000.0)
   pi.sent_frame(stall_test_frame(1L, 0.0, bytes=20000), stalled=0.0)
   let _ = pi.ack(1L, 0.0, 10.0, stalled=0.0)
   pi.sent_frame(stall_test_frame(2L, 7000.0, bytes=20000), stalled=0.0)
   let _ = pi.ack(2L, 0.0, 7050.0, stalled=35.0)
-  debug_assert(pi.last_trend_trip.is_none() && pi.trend_samples.length() == 0, "13d: post-idle stalled ack clears trendline instead of seeding 15 ms lower bound")
+  debug_assert(pi.last_trend_trip == Some((15.0, 50.0)) && pi.trend_samples.length() == 0, "13d: post-idle stalled ack resets trendline and seeds [15, 50] interval")
+  pi.sent_frame(stall_test_frame(3L, 7060.0, bytes=20000), stalled=35.0)
+  let _ = pi.ack(3L, 0.0, 7110.0, stalled=35.0)
+  debug_assert(pi.last_trend_trip == Some((50.0, 50.0)) && pi.trend_acc_delay == 0.0, "13d: clean 50 ms ack narrows [15, 50] with 0 drift")
 
   // 13e: Continuous 1 ms stalls every 68 ms on a 68 ms RTT link (every ACK stalled) after startup, keyframe, and >500 ms idle.
   for mode in 0..<3 {
@@ -679,5 +682,74 @@ test "stall-rtt(13): trendline clamping preserves timely congestion cuts under o
       if t >= ramp_at && c_cut < 0 && pc.rate < 4000000.0 { c_cut = t }
     }
     debug_assert(c_cut >= ramp_at && c_cut - ramp_at <= 500 && c_stalled_acks >= 5, "13e(mode=" + mode.to_string() + "): continuous 1 ms stall sub-budget ramp cuts promptly: cut=" + c_cut.to_string() + " stalled_acks=" + c_stalled_acks.to_string())
+  }
+
+  // 13f: Keyframe -> 100 ms serial host stall -> clean frame -> +2 ms/frame sub-budget ramp must have 0 negative drift and cut promptly.
+  let pk = ScreenPacer::new(4000000.0, 60)
+  pk.configure(1920, 1080, 4000000.0)
+  let mut kts = 0L
+  let mut k_stalled = 0.0
+  let mut k_step = 0
+  let mut k_cut = -1
+  let k_due : Array[Int] = []
+  let k_ts : Array[Int64] = []
+  for t in 0..=4500 {
+    let now = t.to_double()
+    if t == 1147 { k_stalled += 100.0 }
+    while k_due.length() > 0 {
+      let mut best = 0
+      for i in 1..<k_due.length() {
+        if k_due[i] < k_due[best] { best = i }
+      }
+      if k_due[best] > t { break }
+      let _ = pk.ack(k_ts[best], 0.0, now, stalled=k_stalled)
+      if t == 1166 {
+        debug_assert(pk.trend_acc_delay == 0.0, "13f: clean frame after keyframe+100ms serial stall must have 0 negative drift: got " + pk.trend_acc_delay.to_string())
+      }
+      let _ = k_due.remove(best)
+      let _ = k_ts.remove(best)
+    }
+    if t % 17 == 0 && (t < 1038 || t >= 1156) && pk.may_send(now, stalled=k_stalled) {
+      kts += 1000L
+      let is_key = t == 1020
+      pk.sent_frame(stall_test_frame(kts, now, bytes=10000, key=is_key), stalled=k_stalled)
+      let rtt = if t == 1037 {
+        110
+      } else if t >= 1173 {
+        k_step += 1
+        let q = k_step * 2
+        10 + (if q > 40 { 40 } else { q })
+      } else {
+        10
+      }
+      k_due.push(t + rtt)
+      k_ts.push(kts)
+    }
+    if t >= 1173 && k_cut < 0 && pk.rate < 4000000.0 { k_cut = t }
+  }
+  debug_assert(k_cut >= 1173 && k_cut - 1173 <= 450, "13f: sub-budget ramp after keyframe+100ms serial stall cuts promptly: cut=" + k_cut.to_string())
+
+  // 13f(2): 6 periodic keyframe + 100 ms serial stall cycles accumulate 0 negative drift.
+  let pk2 = ScreenPacer::new(4000000.0, 60)
+  pk2.configure(1920, 1080, 4000000.0)
+  let mut k2_ts = 0L
+  let mut k2_st = 0.0
+  let mut k2_now = 0.0
+  for cycle in 0..<6 {
+    let _ = cycle
+    k2_ts += 1L
+    pk2.sent_frame(stall_test_frame(k2_ts, k2_now, bytes=10000, key=true), stalled=k2_st)
+    let _ = pk2.ack(k2_ts, 0.0, k2_now + 10.0, stalled=k2_st)
+    k2_now += 20.0
+    k2_ts += 1L
+    pk2.sent_frame(stall_test_frame(k2_ts, k2_now, bytes=10000), stalled=k2_st)
+    k2_st += 100.0
+    let _ = pk2.ack(k2_ts, 0.0, k2_now + 110.0, stalled=k2_st)
+    k2_now += 120.0
+    k2_ts += 1L
+    pk2.sent_frame(stall_test_frame(k2_ts, k2_now, bytes=10000), stalled=k2_st)
+    let _ = pk2.ack(k2_ts, 0.0, k2_now + 10.0, stalled=k2_st)
+    k2_now += 20.0
+    debug_assert(pk2.trend_acc_delay == 0.0, "13f(2): periodic keyframe+serial stall keeps 0 drift: got " + pk2.trend_acc_delay.to_string())
   }
 }
