@@ -197,13 +197,16 @@ pub fn unarchive_session(
 
 /// Something new said in thread `thread_id`, a message or a letter another chat's agent sent in, brings what it is about
 /// back into the lists (store.ts `#bringBack`): the chat, where the station archived it by itself, and the sessions
-/// archived so that hear it (each of the thread) or said it. What a person archived stays so, and the station's own words
-/// bring nothing back. What came back is returned, for its writer to tell.
+/// archived so that hear it or said it. Each session of the thread hears a message. A letter is heard by those it is
+/// given to (`given_to`) alone: another, that left the thread, would only wake to what waits in its other chats. What a
+/// person archived stays so, and the station's own words bring nothing back. What came back is returned, for its writer
+/// to tell.
 pub fn bring_back_in_tx(
   t : sql_db::Db,
   thread_id : Int64,
   author_kind : String,
   author : String,
+  given_to : Option[Array[String]] = None,
 ) -> Result[ArchiveOutcome, sql_db::SqlError] {
   let back = ArchiveOutcome::{ sessions: [], home_threads: [], threads: [], leaders: [], opened_parents: [] }
   if author_kind == "station" { return Ok(back) }
@@ -213,13 +216,19 @@ pub fn bring_back_in_tx(
     _ => return Ok(back)
   }
   let agent = if author_kind == "agent" { Some(author) } else { None }
+  let (hear, whose) = match given_to {
+    Some(keys) => ("SELECT value FROM json_each(?1)", base_codec::json_str(json_str_arr(keys)))
+    None => ("SELECT session FROM thread_sessions WHERE thread = ?1", tid_j)
+  }
   let archived = t.all(
-    "SELECT key FROM sessions WHERE archived_at IS NOT NULL AND archived_by IS NOT 'manual'" +
-    " AND (key IN (SELECT session FROM thread_sessions WHERE thread = ?1) OR key = ?2)",
-    [tid_j, opt_str_to_json(agent)],
+    "SELECT key FROM sessions WHERE archived_at IS NOT NULL AND archived_by IS NOT 'manual' AND (key IN (" + hear + ") OR key = ?2)",
+    [whose, opt_str_to_json(agent)],
   )?
   for row in archived {
-    let one = unarchive_session(t, row_str(row, "key", ""))?
+    let key = row_str(row, "key", "")
+    // (one of the same conversation brought it back with itself)
+    if back.sessions.contains(key) { continue }
+    let one = unarchive_session(t, key)?
     for k in one.sessions { push_unique_str(back.sessions, k) }
     for k in one.leaders { push_unique_str(back.leaders, k) }
     for k in one.opened_parents { push_unique_str(back.opened_parents, k) }

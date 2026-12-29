@@ -321,20 +321,25 @@ fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlErr
   }
 }
 
-// Writes a letter into `thread`'s own log of them (store.ts `insertLetter`). One coming in brings its chat back as a
-// message does, where the station archived it by itself: an archived chat's agent is given nothing, and its sender would
-// be told the letter was sent. The letter and what came back are put in `told`, for members' streams once committed.
-fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "", told~ : Array[base_codec::Json] = []) -> Result[base_codec::Json,sql_db::SqlError] {
+// Writes a letter into `thread`'s own log of them (store.ts `insertLetter`) and gives it to the sessions `to`. Those that
+// the station archived by itself come back with their chats, as for a message: an archived chat's agent is given nothing,
+// and the sender would be told that the letter was sent. One given to nobody (its sender's own copy, a note to a person)
+// brings nothing back. The letter and what came back are put in `told`, for members' streams once committed.
+fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64, attachments : base_codec::Json = base_codec::json_null(), link : String = "", ts : String = "", to : Array[String] = [], told~ : Array[base_codec::Json] = []) -> Result[Unit,sql_db::SqlError] {
   let metadata = base_codec::json_obj([("way",base_codec::json_str(way)),("title",base_codec::json_str(title)),("link",nullable_text(link))])
   let count = match db.first("SELECT COALESCE(MAX(n),0)+1 next FROM letters WHERE thread=?",[thread])? { Some(r) => row_id(r,"next")?; None => 1L }
   let eff_ts = if ts != "" { ts } else { station_store::format_message_ts(now,count) }
   let row = db.first("INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter,attachments) VALUES(?1,?2,?3,'agent',?4,?5,?6,?7,?8) RETURNING *",
     [thread,sql_db::int64_to_json(count),base_codec::json_str(eff_ts),base_codec::json_str(sender),base_codec::json_str(text),sql_db::int64_to_json(now),base_codec::json_str(base_codec::json_stringify(metadata)),attachments])?
   let kept = match row { Some(r) => r; None => return Err(reject("letter was not stored")) }
-  let back = station_store::bring_back_in_tx(db,json_id(thread)?,"agent",sender)?
-  told.extend(archive_change_rows(back.threads,back.sessions,back.leaders,opened_parents=back.opened_parents))
+  if to.length() > 0 {
+    let id = json_id(thread)?
+    for key in to { let _ = station_store::deliver_letter_in_tx(db,id,count,key,now)? }
+    let back = station_store::bring_back_in_tx(db,id,"agent",sender,given_to=Some(to))?
+    told.extend(archive_change_rows(back.threads,back.sessions,back.leaders,opened_parents=back.opened_parents))
+  }
   told.push(base_codec::json_obj([("type",base_codec::json_str("letters")),("id",thread),("letters",base_codec::json_arr([readops_views::letter_entry_view(kept)]))]))
-  Ok(sql_db::row_val(kept,"n"))
+  Ok(())
 }
 
 fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter, caller_ws : String = "", target_ws : Option[String] = None, home_ws : String = "", on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, data~ : String = "") -> base_codec::Json {
@@ -367,13 +372,12 @@ fn letter_here(db : sql_db::Db, sender : String, to : String, given : String, no
     let title = headed_as(t,sender,text_column(row,"sender_title"),own_ws,optional(text_column(row,"ws")).unwrap_or(heads.home),now)?
     let link = heads.link(t,sender)?
     let surface = match t.first("SELECT surface FROM threads WHERE id=?1",[tid])? { Some(r) => text_column(r,"surface"); None => "" }
-    let n = append_letter(t,tid,sender,heads.came(surface,title,link,text),"in",title,now,attachments=attachments,link=link,told~)?
-    for key in targets { let _ = station_store::deliver_letter_in_tx(t,json_id(tid)?,json_id(n)?,key,now)? }
+    append_letter(t,tid,sender,heads.came(surface,title,link,text),"in",title,now,attachments=attachments,link=link,to=targets,told~)?
     match t.first("SELECT id,surface FROM threads WHERE home=?1 ORDER BY id DESC LIMIT 1",[from])? {
       Some(own) => {
         let their = text_column(row,"title")
         let their_link = heads.link(t,to)?
-        let _ = append_letter(t,sql_db::row_val(own,"id"),sender,heads.went(text_column(own,"surface"),their,their_link,text),"out",their,now,attachments=attachments,link=their_link,told~)?
+        append_letter(t,sql_db::row_val(own,"id"),sender,heads.went(text_column(own,"surface"),their,their_link,text),"out",their,now,attachments=attachments,link=their_link,told~)?
       }
       None => ()
     }
@@ -731,6 +735,8 @@ fn peer_message_tx(t : sql_db::Db, data : String, home : String, req : host_mesh
     can_accept_letter(t,key)?
     targets.push(key)
   }
+  // (a shared chat that its agents left: kept for nobody, its sender would be told that it was sent)
+  if targets.length() == 0 { return Err(reject("no agent takes part in that chat")) }
   let attachments = claims.attachments
   let surface = text_column(row,"surface")
   match opener {
@@ -742,10 +748,7 @@ fn peer_message_tx(t : sql_db::Db, data : String, home : String, req : host_mesh
       // (the opening message: its thread told changed, its devices reading it: store.ts `addEntries`)
       told.push(comma_thread_row(tid))
     }
-    None => {
-      let n = append_letter(t,tid,author,opening_named(lang,title,link,surface=surface)+"\n\n"+text,"in",title,now,attachments=attachments,link=link,told~)?
-      for key in targets { let _ = station_store::deliver_letter_in_tx(t,json_id(tid)?,json_id(n)?,key,now)? }
-    }
+    None => append_letter(t,tid,author,opening_named(lang,title,link,surface=surface)+"\n\n"+text,"in",title,now,attachments=attachments,link=link,to=targets,told~)?
   }
   if hub_key.is_some() || relay_key.is_some() {
     hub_inbox_commit_tx(t, hub_key, now, relay_key~)?
