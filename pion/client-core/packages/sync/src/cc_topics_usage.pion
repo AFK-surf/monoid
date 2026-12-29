@@ -103,11 +103,14 @@ fn ClientCore::no_chat_err(self : ClientCore, id : Int64) -> Option[protocol::Co
   Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "http_404", message: i18n::tr(self.lang, "core-views.error.no_chat") }))
 }
 
-fn ClientCore::usage_profile_accounts(self : ClientCore, ws_scope : String) -> (Array[base_codec::Json], String) {
+fn ClientCore::usage_profile_accounts(self : ClientCore, ws_scope : String, need_sig : Bool = true) -> (Array[base_codec::Json], String) {
   match self.page_stations(0L, ws_scope) {
     Ok(infos) => match self.profile_rows_cached(self.profiles_overview_rows_memo, ws_scope, infos, true) {
       Ok(kept) => {
         let accounts = present::cj_arr(kept.listed, "items")
+        if !need_sig {
+          return (accounts, "")
+        }
         let sig = match kept.usage_meta_sig {
           Some(s) => s
           None => {
@@ -167,7 +170,7 @@ fn ClientCore::station_usage_doc_cached(
   st : String,
   can_trust_gen : Bool,
   offline : Bool = false,
-  preloaded : Option[Map[String, Option[store::StationDocRow]]] = None,
+  preloaded : Option[PreloadedUsageDocs] = None,
 ) -> UsageDocCached {
   if can_trust_gen {
     match self.usage_memo.get_doc(st) {
@@ -207,7 +210,7 @@ fn ClientCore::station_usage_doc_cached(
       self.usage_memo.put_doc(st, entry)
       entry
     }
-    _ => {
+    sql::SqlResult::Ok(None) => {
       let entry = self.usage_unread_entry()
       if can_trust_gen {
         self.usage_memo.put_doc(st, entry)
@@ -216,6 +219,7 @@ fn ClientCore::station_usage_doc_cached(
       }
       entry
     }
+    sql::SqlResult::Err(_) => self.usage_unread_entry()
   }
 }
 
@@ -294,8 +298,8 @@ fn ClientCore::collect_usage_sources(
   let mut batch_rollups : Map[String, String] = Map::new()
   let mut has_local_usage : Map[String, Bool] = Map::new()
   let mut rollup_key_opt : Option[String] = None
-  let mut preloaded_docs : Option[Map[String, Option[store::StationDocRow]]] = None
-  let parsed_rollups : Map[String, base_codec::Json] = Map::new()
+  let mut preloaded_docs : Option[PreloadedUsageDocs] = None
+  let parsed_rollups : Map[String, (base_codec::Json, Bool, Bool)] = Map::new()
   match rollup_day {
     Some((rday, roff)) => {
       let rkey = present::usage_rollup_key(roff, days=rollup_days)
@@ -328,19 +332,21 @@ fn ClientCore::collect_usage_sources(
       }
       if db_fetch_addrs.length() > 0 {
         let mut summaries_ok = false
+        let summary_order : Array[(String, Option[base_codec::Json])] = []
+        let summary_set : Map[String, Bool] = Map::new()
         let stale_summary_addrs : Array[String] = []
-        let stale_set : Map[String, Bool] = Map::new()
         match store::usage_summaries(self.db, db_fetch_addrs, ws=ws_scope) {
           sql::SqlResult::Ok(summaries) => {
             summaries_ok = true
             for st in summaries.keys() {
               let summary = cctu_parse_or_null(summaries.get(st).unwrap_or(""))
               let rollup = present::cj_at(summary, "rollup")
+              summary_set.set(st, true)
               if j_int(summary, "tz") == roff && present::is_usage_rollup(rollup) && present::rollup_covers_today(rollup, rday) {
-                mem_hits.set(st, self.memo_daily_summary(st, rollup, roff))
+                summary_order.push((st, Some(rollup)))
               } else {
+                summary_order.push((st, None))
                 stale_summary_addrs.push(st)
-                stale_set.set(st, true)
               }
             }
           }
@@ -348,8 +354,9 @@ fn ClientCore::collect_usage_sources(
         }
         let need_rollup_addrs : Array[String] = []
         for a in db_fetch_addrs {
-          if !mem_hits.contains(a) && !stale_set.contains(a) { need_rollup_addrs.push(a) }
+          if !summary_set.contains(a) { need_rollup_addrs.push(a) }
         }
+        let absent_addrs : Array[String] = []
         match store::usage_rollups_with_local_batch(self.db, need_rollup_addrs, rkey, check_local) {
           sql::SqlResult::Ok((rollups, local)) => {
             batch_rollups = rollups
@@ -357,52 +364,60 @@ fn ClientCore::collect_usage_sources(
             if can_trust_gen && check_local && summaries_ok {
               for a in need_rollup_addrs {
                 if !rollups.contains(a) && !local.contains(a) && !self.usage_memo.is_rollup_fallback(a, roff, rday) {
-                  self.usage_memo.remember_absent(a)
+                  absent_addrs.push(a)
                 }
               }
             }
           }
           sql::SqlResult::Err(_) => ()
         }
-        let fallback_addrs : Array[String] = []
-        for st in stale_summary_addrs { fallback_addrs.push(st) }
+        let fallback_reqs : Array[(String, Bool)] = []
+        for st in stale_summary_addrs { fallback_reqs.push((st, false)) }
         for a in need_rollup_addrs {
           match batch_rollups.get(a) {
             Some(raw) => {
-              let mem_ok = !can_trust_gen && match self.usage_memo.get_rollup(a, rkey) {
+              let mem_ok = !can_trust_gen && match self.usage_memo.rollups.get(usage_rollup_memo_key(a, rkey)) {
                 Some((k, hit)) => k == rkey && hit.raw_json == Some(raw) && present::rollup_covers_today(hit.raw_doc, rday)
                 None => false
               }
               if !mem_ok {
                 let doc = cctu_parse_or_null(raw)
-                parsed_rollups.set(a, doc)
-                if !present::is_usage_rollup(doc) || !present::rollup_covers_today(doc, rday) {
-                  fallback_addrs.push(a)
+                let valid = present::is_usage_rollup(doc)
+                let covers = valid && present::rollup_covers_today(doc, rday)
+                parsed_rollups.set(a, (doc, valid, covers))
+                if !covers {
+                  fallback_reqs.push((a, false))
                 }
               }
             }
             None => if !check_local || self.usage_memo.is_rollup_fallback(a, roff, rday) {
-              fallback_addrs.push(a)
+              fallback_reqs.push((a, false))
             }
           }
         }
-        if fallback_addrs.length() > 0 {
-          preloaded_docs = self.preload_usage_station_docs(fallback_addrs, can_trust_gen)
+        if fallback_reqs.length() > 0 {
+          preloaded_docs = self.preload_usage_station_docs(fallback_reqs, can_trust_gen)
         }
-        for st in stale_summary_addrs {
-          mem_hits.set(st, self.station_usage_doc_cached(st, can_trust_gen, preloaded=preloaded_docs))
+        for item in summary_order {
+          match item {
+            (st, Some(rollup)) => mem_hits.set(st, self.memo_daily_summary(st, rollup, roff))
+            (st, None) => mem_hits.set(st, self.station_usage_doc_cached(st, can_trust_gen, preloaded=preloaded_docs))
+          }
+        }
+        for a in absent_addrs {
+          self.usage_memo.remember_absent(a)
         }
       }
     }
     None => {
-      let preload_addrs : Array[String] = []
+      let preload_reqs : Array[(String, Bool)] = []
       for b in briefs {
         let allowed = scope_ok && self.can_read_station_key(b.address, "chats:" + b.address)
         if allowed && !(online_only_values && !b.online) && self.usage_error_now(b.address).is_none() {
-          preload_addrs.push(b.address)
+          preload_reqs.push((b.address, !b.online))
         }
       }
-      preloaded_docs = self.preload_usage_station_docs(preload_addrs, can_trust_gen)
+      preloaded_docs = self.preload_usage_station_docs(preload_reqs, can_trust_gen)
     }
   }
   let pending_rollups : Array[String] = []
@@ -538,13 +553,13 @@ fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : proto
   // (the chats the running jobs ran from name, of every station, read together before the view asks: `job_chats`)
   let job_chats = self.job_chats("fleet")
   let fleet_here : Map[String, Bool] = Map::new()
-  let fleet_addrs : Array[String] = []
+  let fleet_reqs : Array[(String, Bool)] = []
   for b in briefs {
     fleet_here.set(b.address, true)
-    if allowed.contains(b.address) { fleet_addrs.push(b.address) }
+    if allowed.contains(b.address) { fleet_reqs.push((b.address, false)) }
   }
   let fleet_can_trust_gen = self.db.verified_tables.contains("station_fit") && !self.db.is_read_only()
-  let fleet_preloaded = self.preload_usage_station_docs(fleet_addrs, fleet_can_trust_gen)
+  let fleet_preloaded = self.preload_usage_station_docs(fleet_reqs, fleet_can_trust_gen)
   for b in briefs {
     let st = b.address
     let st_ok = allowed.contains(st)
@@ -851,7 +866,7 @@ fn ClientCore::call_usage_csv(self : ClientCore, id : Int64, params : base_codec
   }
   let now_ms = usage_effective_now(raw_now, max_day_ms)
   let members = present::cj_arr(ws_doc, "members")
-  let (accounts, _) = self.usage_profile_accounts(ws_scope)
+  let (accounts, _) = self.usage_profile_accounts(ws_scope, need_sig=false)
   match present::usage_csv_result(
     sources,
     ws_scope,
@@ -1118,7 +1133,10 @@ fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : p
     _ => self.station
   }
   let mut th_opt : Option[Int] = usage_topic_int(topic, "thread")
-  let mut sess_opt : Option[String] = usage_topic_session(topic)
+  let mut sess_opt : Option[String] = match topic.param("session") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => usage_topic_str(topic, "key")
+  }
   if th_opt.is_none() && sess_opt.is_none() {
     return Some(protocol::CoreEvent::Waiting(id))
   }

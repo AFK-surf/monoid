@@ -1,7 +1,9 @@
 // Regression tests for batched `station` doc preloading across `usage`, `fleet`, `rollup_day=Some(...)`,
-// `daily_control`/`daily_details` fallback, SQL failure fail-open, and `!can_trust_gen` refresh.
+// 65-station LRU simulation, single-station fast path, `daily_control`/`daily_details` fallback,
+// SQL failure fail-open, and `!can_trust_gen` refresh.
 
 import "base_codec"
+import "core_bus"
 import "crypto"
 import "effect"
 import "present"
@@ -16,8 +18,20 @@ fn udbp_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn udbp_doc_cost(doc : base_codec::Json) -> Double {
-  present::cj_num(present::cj_arr(doc, "rows")[0], "cost").unwrap_or(-1.0)
+fn udbp_doc_calls(doc : base_codec::Json) -> Int {
+  let rows = present::cj_arr(doc, "rows")
+  udbp_must(rows.length() > 0, "expected non-empty rows")
+  match present::cj_num(rows[0], "calls") {
+    Some(n) => n.to_int()
+    None => panic("missing numeric calls on row[0]: " + base_codec::json_stringify(rows[0]))
+  }
+}
+
+fn udbp_source_calls(src : present::UsageSource, label : String) -> Int {
+  match src.value {
+    present::UsageRead::Said(j) => udbp_doc_calls(j)
+    _ => panic(label + ": expected UsageRead::Said")
+  }
 }
 
 fn udbp_is_point_lookup(q : String) -> Bool {
@@ -99,18 +113,18 @@ fn udbp_seed_daily_snap(
   core.usage_memo.remove_rollup(addr)
 }
 
-fn udbp_doc_with_runs(core : ClientCore, now : Int64, cost : Int, run_session : String) -> base_codec::Json {
+fn udbp_doc_with_runs(core : ClientCore, now : Int64, calls : Int, run_session : String) -> base_codec::Json {
   let runs = base_codec::json_arr([
     base_codec::json_obj([
       ("at", base_codec::json_int64(now - 60000L)),
       ("session", base_codec::json_str(run_session)),
-      ("cost", base_codec::json_int(cost)),
+      ("cost", base_codec::json_int(calls)),
     ]),
   ])
-  present::cj_with(udk_doc(core, now, cost), "remoteRuns", runs)
+  present::cj_with(udk_doc(core, now, calls), "remoteRuns", runs)
 }
 
-test "udbp: legacy usage cold read batches 10 stations into 1 station query and matches per-station reads" {
+test "udbp: legacy usage cold read batches 10 stations in 2-phase query and matches per-station reads" {
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
@@ -128,9 +142,8 @@ test "udbp: legacy usage cold read batches 10 stations into 1 station query and 
     batched_view = uv_said(core.usage_topic_value(topic, false))
   })
   udbp_must(point == 0, "expected 0 point station lookups for 10 legacy stations, got " + point.to_string())
-  udbp_must(batch == 1, "expected 1 batch station lookup for 10 legacy stations, got " + batch.to_string())
+  udbp_must(batch == 2, "expected 2 batch station lookups (index + usage) for 10 legacy stations, got " + batch.to_string())
 
-  // Compare against fresh un-preloaded per-station reads.
   let briefs = core.briefs_or_overview_fallback(OPS_WS, true)
   core.usage_memo.clear()
   let expected_sources : Array[present::UsageSource] = []
@@ -156,41 +169,35 @@ test "udbp: legacy usage cold read batches 10 stations into 1 station query and 
     indexes=expected_indexes,
   ))
   udbp_must(present::cj_eq(present::cj_at(batched_view, "tiles"), present::cj_at(expected, "tiles")), "batched tiles match per-station reads")
-  udbp_must(present::cj_eq(present::cj_at(batched_view, "days"), present::cj_at(expected, "days")), "batched days match per-station reads")
+  let batched_daily = present::cj_arr(batched_view, "daily")
+  udbp_must(batched_daily.length() > 0, "expected non-empty daily rows")
+  udbp_must(present::cj_eq(present::cj_at(batched_view, "daily"), present::cj_at(expected, "daily")), "batched daily matches per-station reads")
   sh.dispose()
 }
 
-test "udbp: daily usage batch preload covers complete, offline previous.head, offline legacy fallback, online pending, legacy, and empty" {
+test "udbp: daily usage 2-phase batch preload covers complete, offline previous.head, offline legacy fallback, online pending, legacy, and empty" {
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = udk_core(rt, sh, "udbp-daily-mix", now, udbp_stations(6))
-  // st1, st2 offline; others online.
   core.set_choose_host(fn(a : String) -> Bool { a != OPS_WS + "/st1" && a != OPS_WS + "/st2" }, fn() -> Int64 { now })
 
-  // st0: complete daily with usage_head0 (online)
   udbp_seed_daily_snap(core, OPS_WS + "/st0", udk_doc(core, now, 10), "usage_head0", true, base_codec::Json::Null, true)
 
-  // st1: incomplete daily with previous pointing to usage_head1 (offline -> returns previous rows)
   let prev_doc = udk_doc(core, now, 21)
   udbp_seed_daily_snap(core, OPS_WS + "/st1", prev_doc, "usage_head1", true, base_codec::Json::Null, true)
   let prev_index = match core.daily_control(OPS_WS + "/st1") { Some(j) => j; None => panic("missing st1 prev index") }
   let previous = base_codec::json_obj([("head", present::cj_at(prev_index, "head")), ("blocks", present::cj_at(prev_index, "blocks"))])
   udbp_seed_daily_snap(core, OPS_WS + "/st1", udk_doc(core, now, 99), "usage_head0", false, previous, false)
 
-  // st2: incomplete daily with no previous, legacy usage row (offline -> falls back to legacy usage)
   let st2_legacy = udk_doc(core, now, 32)
   let _ = store::upsert_station_doc(core.db, OPS_WS + "/st2", "usage", base_codec::json_stringify(st2_legacy), confirmed=Some(now))
   udbp_seed_daily_snap(core, OPS_WS + "/st2", udk_doc(core, now, 88), "usage_head0", false, base_codec::Json::Null, false)
 
-  // st3: incomplete daily with no previous (online -> detailsPreparing)
   udbp_seed_daily_snap(core, OPS_WS + "/st3", udk_doc(core, now, 43), "usage_head0", false, base_codec::Json::Null, false)
 
-  // st4: legacy usage only
   let st4_legacy = udk_doc(core, now, 54)
   let _ = store::upsert_station_doc(core.db, OPS_WS + "/st4", "usage", base_codec::json_stringify(st4_legacy), confirmed=Some(now))
-
-  // st5: empty
 
   let briefs = core.briefs_or_overview_fallback(OPS_WS, true)
   let mut sources : Array[present::UsageSource] = []
@@ -199,22 +206,16 @@ test "udbp: daily usage batch preload covers complete, offline previous.head, of
     sources = srcs
   })
   udbp_must(point == 0, "expected 0 point station lookups in mixed daily path, got " + point.to_string())
-  udbp_must(batch <= 2, "expected at most 2 batch station lookups in mixed daily path, got " + batch.to_string())
+  udbp_must(batch == 2, "expected 2 batch station lookups in mixed daily path, got " + batch.to_string())
 
-  let row_cost = fn(i : Int) -> Double {
-    match sources[i].value {
-      present::UsageRead::Said(j) => present::cj_num(present::cj_arr(j, "rows")[0], "cost").unwrap_or(-1.0)
-      _ => -1.0
-    }
-  }
-  udbp_must(row_cost(0) == udbp_doc_cost(udk_doc(core, now, 10)), "st0 complete daily: " + row_cost(0).to_string())
-  udbp_must(row_cost(1) == udbp_doc_cost(prev_doc), "st1 offline previous.head: " + row_cost(1).to_string())
-  udbp_must(row_cost(2) == udbp_doc_cost(st2_legacy), "st2 offline legacy fallback: " + row_cost(2).to_string())
+  udbp_must(udbp_source_calls(sources[0], "st0") == 10, "st0 complete daily calls == 10")
+  udbp_must(udbp_source_calls(sources[1], "st1") == 21, "st1 offline previous.head calls == 21")
+  udbp_must(udbp_source_calls(sources[2], "st2") == 32, "st2 offline legacy fallback calls == 32")
   match sources[3].value {
     present::UsageRead::Said(j) => udbp_must(j_bool(j, "detailsPreparing"), "st3 online incomplete pending")
     _ => panic("st3 should be detailsPreparing")
   }
-  udbp_must(row_cost(4) == udbp_doc_cost(st4_legacy), "st4 legacy only: " + row_cost(4).to_string())
+  udbp_must(udbp_source_calls(sources[4], "st4") == 54, "st4 legacy only calls == 54")
   match sources[5].value {
     present::UsageRead::Unread => ()
     _ => panic("st5 empty should be Unread")
@@ -222,15 +223,16 @@ test "udbp: daily usage batch preload covers complete, offline previous.head, of
   sh.dispose()
 }
 
-test "udbp: rollup_day=Some batches degraded summary/rollup stations without point lookups and keeps corrupt bookkeeping" {
+test "udbp: rollup_day=Some batches degraded maxDay>today/corrupt stations, hits valid summary, records absent and pending" {
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = udk_core(rt, sh, "udbp-rollup-fallback", now, udbp_stations(5))
+  let core = udk_core(rt, sh, "udbp-rollup-fallback", now, udbp_stations(7))
   let day = present::usage_local_day(now, core.utc_offset_min)
   let rkey = present::usage_rollup_key(core.utc_offset_min, days=7)
-  let stale_doc = udk_doc(core, now - 3L * USAGE_DAY_MS, 5)
-  let stale_rollup = match present::build_usage_rollup(stale_doc, core.utc_offset_min, days=7) { Some(v) => v; None => panic("stale rollup") }
+  let future_doc = udk_doc(core, now + USAGE_DAY_MS, 5)
+  let future_rollup = match present::build_usage_rollup(future_doc, core.utc_offset_min, days=7) { Some(v) => v; None => panic("future rollup") }
+  udbp_must(!present::rollup_covers_today(future_rollup, day), "future maxDay rollup must fail rollup_covers_today")
   let fresh_doc = udk_doc(core, now, 7)
   let fresh_rollup = match present::build_usage_rollup(fresh_doc, core.utc_offset_min, days=7) { Some(v) => v; None => panic("fresh rollup") }
 
@@ -238,20 +240,25 @@ test "udbp: rollup_day=Some batches degraded summary/rollup stations without poi
   let _ = store::upsert_station_doc(core.db, OPS_WS + "/st0", "usage", base_codec::json_stringify(udk_doc(core, now, 11)), confirmed=Some(now))
   let _ = store::upsert_station_doc(core.db, OPS_WS + "/st0", "usage_summary", base_codec::json_stringify(base_codec::json_obj([("tz", base_codec::json_int(core.utc_offset_min + 60)), ("rollup", fresh_rollup)])), confirmed=Some(now))
 
-  // st1: usage_summary with stale rollup + legacy usage
+  // st1: usage_summary with maxDay > today + legacy usage
   let _ = store::upsert_station_doc(core.db, OPS_WS + "/st1", "usage", base_codec::json_stringify(udk_doc(core, now, 12)), confirmed=Some(now))
-  let _ = store::upsert_station_doc(core.db, OPS_WS + "/st1", "usage_summary", base_codec::json_stringify(base_codec::json_obj([("tz", base_codec::json_int(core.utc_offset_min)), ("rollup", stale_rollup)])), confirmed=Some(now))
+  let _ = store::upsert_station_doc(core.db, OPS_WS + "/st1", "usage_summary", base_codec::json_stringify(base_codec::json_obj([("tz", base_codec::json_int(core.utc_offset_min)), ("rollup", future_rollup)])), confirmed=Some(now))
 
   // st2: corrupt usage_rollup JSON + legacy usage
   let _ = store::upsert_station_doc(core.db, OPS_WS + "/st2", "usage", base_codec::json_stringify(udk_doc(core, now, 13)), confirmed=Some(now))
   let _ = store::put_usage_rollup(core.db, OPS_WS + "/st2", rkey, "{corrupt")
 
-  // st3: stale usage_rollup (does not cover today) + legacy usage
+  // st3: usage_rollup with maxDay > today + legacy usage
   let _ = store::upsert_station_doc(core.db, OPS_WS + "/st3", "usage", base_codec::json_stringify(udk_doc(core, now, 14)), confirmed=Some(now))
-  let _ = store::put_usage_rollup(core.db, OPS_WS + "/st3", rkey, base_codec::json_stringify(stale_rollup))
+  let _ = store::put_usage_rollup(core.db, OPS_WS + "/st3", rkey, base_codec::json_stringify(future_rollup))
 
-  // st4: valid fresh usage_rollup covering today (no legacy usage needed)
+  // st4: valid fresh usage_rollup + decoy legacy usage (must hit rollup, not legacy 99)
+  let _ = store::upsert_station_doc(core.db, OPS_WS + "/st4", "usage", base_codec::json_stringify(udk_doc(core, now, 99)), confirmed=Some(now))
   let _ = store::put_usage_rollup(core.db, OPS_WS + "/st4", rkey, base_codec::json_stringify(fresh_rollup))
+
+  // st5: no rollup, no summary, no usage -> recorded in absent_usage
+  // st6: no rollup, no summary, has legacy usage -> _rollupPending
+  let _ = store::upsert_station_doc(core.db, OPS_WS + "/st6", "usage", base_codec::json_stringify(udk_doc(core, now, 17)), confirmed=Some(now))
 
   let briefs = core.briefs_or_overview_fallback(OPS_WS, true)
   let mut sources : Array[present::UsageSource] = []
@@ -260,7 +267,7 @@ test "udbp: rollup_day=Some batches degraded summary/rollup stations without poi
     sources = srcs
   })
   udbp_must(point == 0, "expected 0 point station lookups on degraded rollup fallback, got " + point.to_string())
-  udbp_must(batch == 1, "expected 1 batch station lookup on degraded rollup fallback, got " + batch.to_string())
+  udbp_must(batch == 2, "expected 2 batch station lookups on degraded rollup fallback, got " + batch.to_string())
   udbp_must(core.usage_memo.corrupt_rollups.contains(OPS_WS + "/st2"), "corrupt_rollups must record st2")
   let table = store::usage_rollup_table(rkey)
   let has_key = match core.usage_memo.corrupt_keys.get(OPS_WS + "/st2") {
@@ -268,17 +275,27 @@ test "udbp: rollup_day=Some batches degraded summary/rollup stations without poi
     None => false
   }
   udbp_must(has_key, "corrupt_keys must record rollup table for st2")
-  udbp_must(sources.length() == 5, "all 5 sources returned")
+  udbp_must(sources.length() == 7, "all 7 sources returned")
   for i in 0..<4 {
-    match sources[i].value {
-      present::UsageRead::Said(j) => udbp_must(udbp_doc_cost(j) == udbp_doc_cost(udk_doc(core, now, 11 + i)), "st" + i.to_string() + " fallback doc")
-      _ => panic("st" + i.to_string() + " should serve fallback doc")
-    }
+    udbp_must(udbp_source_calls(sources[i], "st" + i.to_string()) == 11 + i, "st" + i.to_string() + " fallback calls")
+  }
+  match sources[4].value {
+    present::UsageRead::Said(j) => udbp_must(present::is_usage_rollup(j), "st4 must serve fresh rollup instead of legacy usage")
+    _ => panic("st4 should serve fresh rollup")
+  }
+  udbp_must(core.usage_memo.absent_usage.contains(OPS_WS + "/st5"), "st5 must be recorded in absent_usage")
+  match sources[5].value {
+    present::UsageRead::Unread => ()
+    _ => panic("st5 should be Unread")
+  }
+  match sources[6].value {
+    present::UsageRead::Said(j) => udbp_must(present::cj_true(j, "_rollupPending"), "st6 must be _rollupPending")
+    _ => panic("st6 should be _rollupPending")
   }
   sh.dispose()
 }
 
-test "udbp: fleet batches offline station reads in its second loop without point lookups" {
+test "udbp: fleet batches offline station reads in its second loop and preserves real runs/calls" {
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
@@ -289,26 +306,32 @@ test "udbp: fleet batches offline station reads in its second loop without point
     let _ = store::upsert_station_doc(core.db, addr, "usage", base_codec::json_stringify(udbp_doc_with_runs(core, now, (i + 1) * 5, "sess-" + i.to_string())), confirmed=Some(now))
   }
   let fleet = protocol::Topic::{ name: "fleet", params: [("scope", base_codec::json_str(OPS_WS))] }
+  let mut v1 : Option[core_bus::TypedFleetView] = None
   let (point1, batch1, _) = udbp_count_reads(core.db, fn() -> Unit {
     match core.evaluate_fleet_topic(1L, fleet) {
-      Some(protocol::CoreEvent::View(_, _)) => ()
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Fleet(v))) => v1 = Some(v)
       _ => panic("fleet round 1 failed")
     }
   })
   udbp_must(point1 == 0, "fleet round 1 expected 0 point lookups, got " + point1.to_string())
-  udbp_must(batch1 >= 1, "fleet round 1 expected batch lookup, got " + batch1.to_string())
+  udbp_must(batch1 >= 2, "fleet round 1 expected 2-phase batch lookups, got " + batch1.to_string())
+  let view1 = match v1 { Some(v) => v; None => panic("missing fleet view 1") }
+  udbp_must(view1.tasks == Some(2), "fleet round 1 expected 2 online remote runs, got " + view1.tasks.unwrap_or(-1).to_string())
+  udbp_must(view1.week.is_some(), "fleet round 1 expected week stats from calls")
 
-  // Evict offline stations only and verify round 2 batches them in fleet's second loop.
   core.usage_memo.remove_doc(OPS_WS + "/st2")
   core.usage_memo.remove_doc(OPS_WS + "/st3")
+  let mut v2 : Option[core_bus::TypedFleetView] = None
   let (point2, batch2, _) = udbp_count_reads(core.db, fn() -> Unit {
     match core.evaluate_fleet_topic(2L, fleet) {
-      Some(protocol::CoreEvent::View(_, _)) => ()
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::Fleet(v))) => v2 = Some(v)
       _ => panic("fleet round 2 failed")
     }
   })
   udbp_must(point2 == 0, "fleet round 2 expected 0 point lookups, got " + point2.to_string())
-  udbp_must(batch2 == 1, "fleet round 2 expected 1 batch lookup for offline stations, got " + batch2.to_string())
+  udbp_must(batch2 == 2, "fleet round 2 expected 2 batch lookups for offline stations, got " + batch2.to_string())
+  let view2 = match v2 { Some(v) => v; None => panic("missing fleet view 2") }
+  udbp_must(view2 == view1, "fleet round 2 view must match round 1")
   sh.dispose()
 }
 
@@ -316,14 +339,33 @@ test "udbp: SQL failure in preload returns None and fails open without caching U
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = udk_core(rt, sh, "udbp-sql-err", now, [("st0", "Alpha")])
-  let addr = OPS_WS + "/st0"
+  let core = udk_core(rt, sh, "udbp-sql-err", now, [("st0", "Alpha"), ("st1", "Beta")])
+  let addr0 = OPS_WS + "/st0"
+  let addr1 = OPS_WS + "/st1"
   let _ = core.db.exec("DROP TABLE station")
-  let pre = core.preload_usage_station_docs([addr], true)
+  let pre = core.preload_usage_station_docs([(addr0, false), (addr1, false)], true)
   udbp_must(pre.is_none(), "preload must return None on SQL error")
-  let entry = core.station_usage_doc_cached(addr, true, preloaded=pre)
+  let entry = core.station_usage_doc_cached(addr0, true, preloaded=pre)
   udbp_must(j_bool(entry.raw_doc, "detailsPreparing"), "SQL error must surface detailsPreparing")
-  udbp_must(core.usage_memo.get_doc(addr).is_none(), "SQL error must never be memoized as Unread")
+  udbp_must(core.usage_memo.get_doc(addr0).is_none(), "SQL error must never be memoized as Unread")
+  sh.dispose()
+}
+
+test "udbp: missing usage_index Ok(None) followed by usage SQL Err does not cache Unread" {
+  let now = 1796990400000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = udk_core(rt, sh, "udbp-usage-sql-err", now, [("st0", "Alpha")])
+  let addr = OPS_WS + "/st0"
+  let docs : Map[String, Option[store::StationDocRow]] = Map::new()
+  docs.set(store::station_doc_key(addr, "usage_index"), None)
+  let indexes : Map[String, Option[base_codec::Json]] = Map::new()
+  indexes.set(addr, Some(base_codec::Json::Null))
+  let pre = PreloadedUsageDocs::{ docs, indexes }
+  let _ = core.db.exec("DROP TABLE station")
+  let entry = core.station_usage_doc_cached(addr, true, preloaded=Some(pre))
+  udbp_must(entry.read is present::UsageRead::Unread, "usage SQL error returns Unread entry")
+  udbp_must(core.usage_memo.get_doc(addr).is_none(), "usage SQL error must never be memoized as Unread")
   sh.dispose()
 }
 
@@ -337,27 +379,27 @@ test "udbp: missing keys in preloaded map fall back to store::get_station_doc" {
   let _ = store::upsert_station_doc(core.db, addr0, "usage", base_codec::json_stringify(udk_doc(core, now, 7)), confirmed=Some(now))
   udbp_seed_daily_snap(core, addr1, udk_doc(core, now, 9), "usage_head0", true, base_codec::Json::Null, true)
 
-  // Station completely absent from preloaded map.
   let mut got0 = base_codec::Json::Null
   let (point0, _, _) = udbp_count_reads(core.db, fn() -> Unit {
-    got0 = core.station_usage_doc_cached(addr0, true, preloaded=Some(Map::new())).raw_doc
+    let empty = PreloadedUsageDocs::{ docs: Map::new(), indexes: Map::new() }
+    got0 = core.station_usage_doc_cached(addr0, true, preloaded=Some(empty)).raw_doc
   })
   udbp_must(point0 >= 1, "absent station must fall back to DB point lookup")
-  udbp_must(udbp_doc_cost(got0) == udbp_doc_cost(udk_doc(core, now, 7)), "absent station reads real legacy row")
+  udbp_must(udbp_doc_calls(got0) == 7, "absent station reads real legacy calls == 7")
 
-  // usage_index present, usage_head0 intentionally omitted from preloaded map.
-  let partial : Map[String, Option[store::StationDocRow]] = Map::new()
+  let partial_docs : Map[String, Option[store::StationDocRow]] = Map::new()
   match store::get_station_doc(core.db, addr1, kind="usage_index") {
-    sql::SqlResult::Ok(opt) => partial.set(store::station_doc_key(addr1, "usage_index"), opt)
+    sql::SqlResult::Ok(opt) => partial_docs.set(store::station_doc_key(addr1, "usage_index"), opt)
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  partial.set(store::station_doc_key(addr1, "usage"), None)
+  partial_docs.set(store::station_doc_key(addr1, "usage"), None)
+  let partial = PreloadedUsageDocs::{ docs: partial_docs, indexes: Map::new() }
   let mut got1 = base_codec::Json::Null
   let (point1, _, _) = udbp_count_reads(core.db, fn() -> Unit {
     got1 = core.station_usage_doc_cached(addr1, true, preloaded=Some(partial)).raw_doc
   })
   udbp_must(point1 == 1, "omitted head key must fall back to exactly 1 point lookup, got " + point1.to_string())
-  udbp_must(udbp_doc_cost(got1) == udbp_doc_cost(udk_doc(core, now, 9)), "omitted head key reads real daily row")
+  udbp_must(udbp_doc_calls(got1) == 9, "omitted head key reads real daily calls == 9")
   sh.dispose()
 }
 
@@ -365,23 +407,101 @@ test "udbp: untrusted gen (!can_trust_gen) reuses identical raw_json and refresh
   let now = 1796990400000L
   let rt = effect::Runtime::new_at(None, now)
   let sh = sqlite_shell::SqliteShell::new(rt)
-  let core = udk_core(rt, sh, "udbp-untrusted-gen", now, [("st0", "Alpha")])
+  let core = udk_core(rt, sh, "udbp-untrusted-gen", now, [("st0", "Alpha"), ("st1", "Beta")])
   let addr = OPS_WS + "/st0"
+  let other = OPS_WS + "/st1"
   let _ = store::upsert_station_doc(core.db, addr, "usage", base_codec::json_stringify(udk_doc(core, now, 15)), confirmed=Some(now))
-  let pre1 = core.preload_usage_station_docs([addr], false)
+  let _ = store::upsert_station_doc(core.db, other, "usage", base_codec::json_stringify(udk_doc(core, now, 20)), confirmed=Some(now))
+  let reqs = [(addr, false), (other, false)]
+  let pre1 = core.preload_usage_station_docs(reqs, false)
   let e1 = core.station_usage_doc_cached(addr, false, preloaded=pre1)
-  udbp_must(udbp_doc_cost(e1.raw_doc) == udbp_doc_cost(udk_doc(core, now, 15)), "initial cost 15")
+  udbp_must(udbp_doc_calls(e1.raw_doc) == 15, "initial calls == 15")
 
-  // Identical DB row -> reuses rev.
-  let pre2 = core.preload_usage_station_docs([addr], false)
+  let pre2 = core.preload_usage_station_docs(reqs, false)
   let e2 = core.station_usage_doc_cached(addr, false, preloaded=pre2)
   udbp_must(e2.rev == e1.rev, "unchanged raw_json reuses memo entry")
 
-  // External SQLite update -> refreshes rev and value.
   let _ = store::upsert_station_doc(core.db, addr, "usage", base_codec::json_stringify(udk_doc(core, now, 42)), confirmed=Some(now + 1000L))
-  let pre3 = core.preload_usage_station_docs([addr], false)
+  let pre3 = core.preload_usage_station_docs(reqs, false)
   let e3 = core.station_usage_doc_cached(addr, false, preloaded=pre3)
   udbp_must(e3.rev > e1.rev, "changed raw_json advances rev")
-  udbp_must(udbp_doc_cost(e3.raw_doc) == udbp_doc_cost(udk_doc(core, now, 42)), "refreshed cost 42")
+  udbp_must(udbp_doc_calls(e3.raw_doc) == 42, "refreshed calls == 42")
+  sh.dispose()
+}
+
+test "udbp: 65-station reverse order simulates LRU without mutating doc_lru and batches only 2 misses" {
+  let now = 1796990400000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = udk_core(rt, sh, "udbp-lru-65-rev", now, udbp_stations(65))
+  for i in 0..<65 {
+    let addr = OPS_WS + "/st" + i.to_string()
+    let _ = store::upsert_station_doc(core.db, addr, "usage", base_codec::json_stringify(udk_doc(core, now, i + 1)), confirmed=Some(now))
+  }
+  let briefs = core.briefs_or_overview_fallback(OPS_WS, true)
+  udbp_must(briefs.length() == 65, "expected 65 briefs, got " + briefs.length().to_string())
+  udbp_must(core.ensure_usage_memo_synced(), "expected can_trust_gen before warming")
+  // Warm briefs[64]..briefs[1] (64 entries: briefs[64] oldest, briefs[1] newest).
+  let mut idx = 64
+  while idx >= 1 {
+    let _ = core.station_usage_doc_cached(briefs[idx].address, true)
+    idx -= 1
+  }
+  let lru_before = core.usage_memo.doc_lru.copy()
+  let reqs : Array[(String, Bool)] = []
+  for b in briefs { reqs.push((b.address, false)) }
+  let pre = match core.preload_usage_station_docs(reqs, true) {
+    Some(p) => p
+    None => panic("expected preload for [briefs[0], briefs[64]]")
+  }
+  udbp_must(pre.indexes.length() == 2, "expected only 2 stations preloaded, got " + pre.indexes.length().to_string())
+  udbp_must(pre.indexes.contains(briefs[0].address) && pre.indexes.contains(briefs[64].address), "expected exactly briefs[0] and briefs[64]")
+  udbp_must(core.usage_memo.doc_lru == lru_before, "preload must not mutate doc_lru")
+  let rev_before = core.usage_memo.next_rev
+  let (point, batch, _) = udbp_count_reads(core.db, fn() -> Unit {
+    let _ = core.collect_usage_sources(OPS_WS, briefs, true, false)
+  })
+  udbp_must(point == 0, "65-station reverse expected 0 point lookups, got " + point.to_string())
+  udbp_must(batch == 2, "65-station reverse expected 2 batch lookups, got " + batch.to_string())
+  udbp_must(core.usage_memo.next_rev - rev_before == 2L, "65-station reverse expected next_rev +2, got " + (core.usage_memo.next_rev - rev_before).to_string())
+  sh.dispose()
+}
+
+test "udbp: 65-station same order batches all 65 misses on second pass with 0 point lookups" {
+  let now = 1796990400000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = udk_core(rt, sh, "udbp-lru-65-same", now, udbp_stations(65))
+  for i in 0..<65 {
+    let addr = OPS_WS + "/st" + i.to_string()
+    let _ = store::upsert_station_doc(core.db, addr, "usage", base_codec::json_stringify(udk_doc(core, now, i + 1)), confirmed=Some(now))
+  }
+  let briefs = core.briefs_or_overview_fallback(OPS_WS, true)
+  let (p1, b1, _) = udbp_count_reads(core.db, fn() -> Unit {
+    let _ = core.collect_usage_sources(OPS_WS, briefs, true, false)
+  })
+  udbp_must(p1 == 0 && b1 == 2, "pass 1 expected 0 point / 2 batch, got " + p1.to_string() + "/" + b1.to_string())
+
+  let rev_after_p1 = core.usage_memo.next_rev
+  let (p2, b2, _) = udbp_count_reads(core.db, fn() -> Unit {
+    let _ = core.collect_usage_sources(OPS_WS, briefs, true, false)
+  })
+  udbp_must(p2 == 0 && b2 == 2, "pass 2 expected 0 point / 2 batch, got " + p2.to_string() + "/" + b2.to_string())
+  udbp_must(core.usage_memo.next_rev - rev_after_p1 == 65L, "pass 2 expected all 65 stations reloaded, got " + (core.usage_memo.next_rev - rev_after_p1).to_string())
+  sh.dispose()
+}
+
+test "udbp: single-station preload returns None to use direct point lookup fast path" {
+  let now = 1796990400000L
+  let rt = effect::Runtime::new_at(None, now)
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = udk_core(rt, sh, "udbp-single-fast", now, [("st0", "Alpha")])
+  let addr = OPS_WS + "/st0"
+  let _ = store::upsert_station_doc(core.db, addr, "usage", base_codec::json_stringify(udk_doc(core, now, 33)), confirmed=Some(now))
+  let briefs = core.briefs_or_overview_fallback(OPS_WS, true)
+  let (point, batch, _) = udbp_count_reads(core.db, fn() -> Unit {
+    let _ = core.collect_usage_sources(OPS_WS, briefs, true, false)
+  })
+  udbp_must(batch == 0 && point == 2, "single station expected 0 batch / 2 point, got " + batch.to_string() + "/" + point.to_string())
   sh.dispose()
 }

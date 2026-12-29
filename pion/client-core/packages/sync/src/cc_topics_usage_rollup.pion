@@ -35,8 +35,8 @@ fn ClientCore::station_usage_rollup_from_batch(
   batch_rollups : Map[String, String],
   has_local_usage : Map[String, Bool],
   pending_out : Array[String],
-  preloaded : Option[Map[String, Option[store::StationDocRow]]] = None,
-  parsed_rollups : Option[Map[String, base_codec::Json]] = None,
+  preloaded : Option[PreloadedUsageDocs] = None,
+  parsed_rollups : Option[Map[String, (base_codec::Json, Bool, Bool)]] = None,
 ) -> UsageDocCached {
   match mem_hits.get(st) {
     Some(hit) => return hit
@@ -56,15 +56,23 @@ fn ClientCore::station_usage_rollup_from_batch(
           _ => ()
         }
       }
-      let doc = match parsed_rollups {
-        Some(m) => match m.get(st) { Some(d) => d; None => cctu_parse_or_null(raw) }
-        None => cctu_parse_or_null(raw)
+      let cached_parsed = match parsed_rollups {
+        Some(m) => m.get(st)
+        None => None
       }
-      if present::is_usage_rollup(doc) {
+      let (doc, is_valid, covers_today) = match cached_parsed {
+        Some(t) => t
+        None => {
+          let d = cctu_parse_or_null(raw)
+          let v = present::is_usage_rollup(d)
+          (d, v, v && present::rollup_covers_today(d, today))
+        }
+      }
+      if is_valid {
         self.usage_memo.next_rev += 1L
         let entry = UsageDocCached::{ raw_json: if can_trust_gen { None } else { Some(raw) }, raw_doc: doc, read: present::UsageRead::Said(doc), index: None, rev: self.usage_memo.next_rev }
         self.usage_memo.put_rollup(st, rkey, entry)
-        if present::rollup_covers_today(doc, today) {
+        if covers_today {
           return entry
         }
       } else if self.can_backfill_usage_rollup(rkey) && !self.usage_memo.is_rollup_fallback(st, offset, today) {
