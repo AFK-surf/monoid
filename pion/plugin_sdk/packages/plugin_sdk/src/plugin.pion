@@ -774,6 +774,10 @@ pub fn Plugin::handle(self : Plugin, op : Int, req_text : String) -> String {
       None => proto::result_text(unsupported(op))
     }
   }
+  // Enforce OP_UI_DATA byte-size ceiling before JSON parsing so oversized payloads fail in O(1).
+  if op == proto::OP_UI_DATA && req_text.length() > proto::CHAT_LIST_WINDOW_MAX_BYTES {
+    return proto::result_text(err("payload_too_large", "OP_UI_DATA payload exceeds CHAT_LIST_WINDOW_MAX_BYTES"))
+  }
   let text = if req_text.length() == 0 { "{}" } else { req_text }
   let parsed = if proto::op_class(op) is proto::OpClass::Sched {
     proto::parse_json_memo(text, SCHED_MEMO)
@@ -787,6 +791,9 @@ pub fn Plugin::handle(self : Plugin, op : Int, req_text : String) -> String {
   let req = match parsed {
     Ok(j) => j
     Err(e) => return proto::result_text(err("bad_request", e))
+  }
+  if op == proto::OP_UI_DATA && proto::jarr(req, "chats").length() > proto::CHAT_LIST_WINDOW_MAX_CHATS {
+    return proto::result_text(err("payload_too_large", "OP_UI_DATA chats exceed CHAT_LIST_WINDOW_MAX_CHATS"))
   }
   match (proto::op_class(op), self.sched) {
     (proto::OpClass::Sched, Some(h)) => sched_answer_text(h, op, req)

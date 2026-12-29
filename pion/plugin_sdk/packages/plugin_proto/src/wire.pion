@@ -26,9 +26,11 @@ fn wire(op : Int, point : String, request : Array[String], data : Array[String],
 
 /// Bounded window limits for `OP_UI_DATA` (`views.chat_list`): hosts deliver at most one
 /// bounded window per call (with `totalChats` / `truncated` / `cursor` metadata when a workspace
-/// holds more chats) so guest JSON parsing and column layout stay within the default 10M fuel budget.
+/// holds more chats) and `plugin_sdk` enforces both `CHAT_LIST_WINDOW_MAX_BYTES` (before JSON
+/// parsing) and `CHAT_LIST_WINDOW_MAX_CHATS` so even worst-case escaped multi-byte/surrogate-pair
+/// payloads stay comfortably within the default 10M fuel budget.
 pub let CHAT_LIST_WINDOW_MAX_CHATS : Int = 200
-pub let CHAT_LIST_WINDOW_MAX_BYTES : Int = 131072
+pub let CHAT_LIST_WINDOW_MAX_BYTES : Int = 32768
 pub let CHAT_LIST_MAX_COLUMNS : Int = 16
 pub let CHAT_LIST_MAX_KEYS_PER_COLUMN : Int = 40
 

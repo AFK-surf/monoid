@@ -122,11 +122,51 @@ test "view_chat_list_demo: 200 distinct stations cap at 16 columns with overflow
   ck(out.is_done(), "done")
   let tree = hh.ui_trees[0]
   let text = proto::json_text(tree)
-  ck(text.contains("显示 200/1000"), "window badge reflects 200/1000: " + text)
+  // 15 named station columns (1 key each) + 1 overflow column (capped at 40 keys) = 55 emitted keys
+  ck(text.contains("显示 55/1000"), "window badge reflects emitted 55/1000: " + text)
   let children = proto::jarr(tree, "children")
   let cols = proto::jarr(children[1], "columns")
   ck(cols.length() == MAX_COLUMNS, "columns capped at 16, got " + cols.length().to_string())
   let last = cols[cols.length() - 1]
   ck(proto::jstr_or(last, "id", "") == "station_other", "overflow column is station_other")
   ck(proto::jint(last, "count") == Some(185L), "overflow count is 200 - 15 = 185")
+}
+
+test "view_chat_list_demo: single-station 45 chats cap emitted keys at 40 and show 40/45 badge" {
+  let hh = harness::Harness::of_text(MANIFEST, fn(op : Int, req : String) -> String { plugin().handle(op, req) })
+  let chats : Array[proto::Json] = []
+  for i in 0..<45 {
+    chats.push(
+      proto::obj([
+        ("key", proto::js("chat_" + i.to_string())),
+        ("state", proto::js("working")),
+        ("station", proto::js("st_only")),
+        ("stationName", proto::js("OnlyBox")),
+      ]),
+    )
+  }
+  let req = proto::obj([
+    ("chats", proto::Json::Arr(chats)),
+    ("state", proto::obj([("groupBy", proto::js("station"))])),
+  ])
+  ck(hh.call(proto::OP_UI_DATA, req).is_done(), "done")
+  let text = proto::json_text(hh.ui_trees[0])
+  ck(text.contains("显示 40/45"), "single-station cap badge shows 40/45: " + text)
+}
+
+test "view_chat_list_demo: OP_UI_DATA rejects payloads exceeding max bytes or max chats" {
+  let p = plugin()
+  let pad = StringBuilder::new()
+  for _ in 0..<(proto::CHAT_LIST_WINDOW_MAX_BYTES + 1) {
+    pad.write_string(" ")
+  }
+  let big_res = p.handle(proto::OP_UI_DATA, pad.to_string())
+  ck(big_res.contains("payload_too_large"), "oversized payload rejected before parse: " + big_res)
+  let many : Array[proto::Json] = []
+  for i in 0..<(proto::CHAT_LIST_WINDOW_MAX_CHATS + 1) {
+    many.push(proto::obj([("key", proto::js("k" + i.to_string()))]))
+  }
+  let over_count = proto::json_text(proto::obj([("chats", proto::Json::Arr(many)), ("state", proto::obj([]))]))
+  let count_res = p.handle(proto::OP_UI_DATA, over_count)
+  ck(count_res.contains("payload_too_large"), "over-count chats rejected: " + count_res)
 }

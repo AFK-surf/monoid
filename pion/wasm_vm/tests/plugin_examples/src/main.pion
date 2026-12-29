@@ -572,6 +572,73 @@ fn bench_chat_list_json(n : Int, distinct_stations : Int) -> String {
   sb.to_string()
 }
 
+/// Builds a worst-case JSON surrogate-pair escaped (`\uD83C\uDF0F` = 🌏) + CJK `OP_UI_DATA`
+/// payload packed right up to `CHAT_LIST_WINDOW_MAX_BYTES` (32,768 B).
+fn bench_surrogate_window_req(group_by : String) -> String {
+  let states = ["need_human", "working", "waiting", "done"]
+  let prefix = "{\"chats\":["
+  let suffix = "],\"state\":{\"groupBy\":\"" + group_by + "\"},\"totalChats\":500,\"truncated\":true,\"nowMs\":9}"
+  let max_body = proto::CHAT_LIST_WINDOW_MAX_BYTES - prefix.length() - suffix.length()
+  let sb = StringBuilder::new()
+  sb.write_string(prefix)
+  let mut used = 0
+  let mut i = 0
+  while i < proto::CHAT_LIST_WINDOW_MAX_CHATS {
+    // 8× escaped UTF-16 surrogate pairs (\uD83C\uDF0F) + CJK in stationName
+    let item = (if i > 0 { "," } else { "" }) +
+    "{\"key\":\"c" + i.to_string() +
+    "\",\"state\":\"" + states[i % 4] +
+    "\",\"station\":\"s" + (i % 20).to_string() +
+    "\",\"stationName\":\"节点\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F\\uD83C\\uDF0F" + (i % 20).to_string() + "\"}"
+    if used + item.length() > max_body {
+      break
+    }
+    sb.write_string(item)
+    used += item.length()
+    i += 1
+  }
+  sb.write_string(suffix)
+  sb.to_string()
+}
+
+fn ui_tree_of_result(raw : String) -> (Option[proto::Json], Int, Int) {
+  let mut tree : Option[proto::Json] = None
+  let mut tree_count = 0
+  let mut patch_count = 0
+  match proto::parse_result(raw) {
+    Ok(proto::InvokeResult::Pending(fxs, _)) => {
+      for fx in fxs {
+        match fx {
+          proto::Effect::UiSetTree(t) => {
+            tree = Some(t)
+            tree_count += 1
+          }
+          proto::Effect::UiPatchState(_) => patch_count += 1
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  (tree, tree_count, patch_count)
+}
+
+fn tree_columns(tree : proto::Json) -> Array[proto::Json] {
+  let children = proto::jarr(tree, "children")
+  if children.length() < 2 {
+    return []
+  }
+  proto::jarr(children[1], "columns")
+}
+
+fn column_keys(col : proto::Json) -> Array[proto::Json] {
+  let children = proto::jarr(col, "children")
+  if children.length() == 0 {
+    return []
+  }
+  proto::jarr(children[0], "keys")
+}
+
 fn Run::view_chat_list(self : Run) -> Unit {
   let name = "view_chat_list_demo"
   let text = self.manifest(name)
@@ -579,32 +646,115 @@ fn Run::view_chat_list(self : Run) -> Unit {
     Ok(m) => m
     Err(_) => panic(name + ": manifest.json is not valid")
   }
-  let g = self.load(name, manifest)
-  // 1. OP_UI_INIT preserves restored groupBy: "station"
-  let r0 = g.invoke(proto::OP_UI_INIT, "{\"state\":{\"groupBy\":\"station\"},\"hostApi\":\"v1alpha1\",\"capabilities\":[\"ui.action\"],\"nowMs\":1}")
-  self.ck(r0.contains("\"groupBy\":\"station\""), name + ": init preserves groupBy=station")
-  // 2. OP_UI_DATA with same-name distinct station IDs (st_1 and st_2 both named DevBox)
+  let mut peak_fuel = 0L
+  // Scenario 1 (fresh instance): INIT -> DATA (same-name stations) -> EVENT (patch only, 0 UiTree) -> DATA (state)
+  let g1 = self.load(name, manifest)
+  let r0 = g1.invoke(proto::OP_UI_INIT, "{\"state\":{\"groupBy\":\"station\"},\"hostApi\":\"v1alpha1\",\"capabilities\":[\"ui.action\"],\"nowMs\":1}")
+  let (_, t0n, p0n) = ui_tree_of_result(r0)
+  self.ck(t0n == 1 && p0n == 1 && r0.contains("\"groupBy\":\"station\""), name + ": init emits tree + preserves groupBy=station")
   let c16 = bench_chat_list_json(16, 4)
-  let r1 = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c16 + ",\"state\":{\"groupBy\":\"station\"},\"nowMs\":2}")
-  self.ck(r1.contains("\"id\":\"station_st_1\"") && r1.contains("\"id\":\"station_st_2\""), name + ": same-name stations keep distinct column ids")
-  // 3. OP_UI_EVENT patches state only without wiping tree
-  let r2 = g.invoke(proto::OP_UI_EVENT, "{\"event\":{\"id\":\"group_state\"},\"nowMs\":3}")
-  self.ck(r2.contains("\"groupBy\":\"state\"") && !r2.contains("ui_set_tree"), name + ": event patches state without blanking tree")
-  // 4. OP_UI_DATA after state switch renders state columns
-  let r3 = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c16 + ",\"state\":{\"groupBy\":\"state\"},\"nowMs\":4}")
-  self.ck(r3.contains("\"id\":\"need_human\""), name + ": data after switch renders state columns")
-  // 5. Bounded 200-chat window with 200 distinct stations caps columns at 16 (station_other) and stays under declared 10M fuel budget
+  let r1 = g1.invoke(proto::OP_UI_DATA, "{\"chats\":" + c16 + ",\"state\":{\"groupBy\":\"station\"},\"nowMs\":2}")
+  let (t1, t1n, _) = ui_tree_of_result(r1)
+  let cols1 = match t1 {
+    Some(t) => tree_columns(t)
+    None => []
+  }
+  self.ck(t1n == 1 && cols1.length() == 4 && r1.contains("\"id\":\"station_st_1\"") && r1.contains("\"id\":\"station_st_2\""), name + ": same-name stations keep 4 distinct column ids")
+  let r2 = g1.invoke(proto::OP_UI_EVENT, "{\"event\":{\"id\":\"group_state\"},\"nowMs\":3}")
+  let (_, t2n, p2n) = ui_tree_of_result(r2)
+  self.ck(t2n == 0 && p2n == 1 && r2.contains("\"groupBy\":\"state\""), name + ": event emits 1 UiPatch and 0 UiTree effects")
+  let r3 = g1.invoke(proto::OP_UI_DATA, "{\"chats\":" + c16 + ",\"state\":{\"groupBy\":\"state\"},\"nowMs\":4}")
+  let (t3, t3n, _) = ui_tree_of_result(r3)
+  let cols3 = match t3 {
+    Some(t) => tree_columns(t)
+    None => []
+  }
+  self.ck(t3n == 1 && cols3.length() == 4 && proto::jstr_or(cols3[0], "id", "") == "need_human", name + ": data after switch renders 4 state columns")
+  if g1.fuel_most > peak_fuel {
+    peak_fuel = g1.fuel_most
+  }
+
+  // Scenario 2 (fresh instance): 200 distinct stations -> 16 columns, station_other count=185 & keys=40, emitted=55 -> badge 55/500
+  let g2 = self.load(name, manifest)
   let c200_200 = bench_chat_list_json(proto::CHAT_LIST_WINDOW_MAX_CHATS, 200)
-  let r_cap = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c200_200 + ",\"state\":{\"groupBy\":\"station\"},\"totalChats\":500,\"truncated\":true,\"nowMs\":5}")
-  self.ck(r_cap.contains("\"id\":\"station_other\"") && r_cap.contains("显示 200/500"), name + ": 200 distinct stations cap at station_other with 200/500 window badge")
-  // 6. 1000-chat workspace delivered as a bounded 200-chat window in state + station modes stays under 10M fuel
-  let c200_8 = bench_chat_list_json(proto::CHAT_LIST_WINDOW_MAX_CHATS, 8)
-  let r_w1 = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c200_8 + ",\"state\":{\"groupBy\":\"state\"},\"totalChats\":1000,\"truncated\":true,\"nowMs\":6}")
-  let r_w2 = g.invoke(proto::OP_UI_DATA, "{\"chats\":" + c200_8 + ",\"state\":{\"groupBy\":\"station\"},\"totalChats\":1000,\"truncated\":true,\"nowMs\":7}")
-  self.ck(r_w1.contains("\"id\":\"need_human\"") && r_w2.contains("\"id\":\"station_st_0\""), name + ": 1000-chat bounded window renders both modes")
-  self.ck(g.fuel_most < manifest.limits.fuel_per_call, name + ": peak fuel " + g.fuel_most.to_string() + " < " + manifest.limits.fuel_per_call.to_string())
-  self.ck(g.inst.memory_size() <= manifest.limits.max_memory_pages * 65536L, name + ": memory within limit")
-  self.said(name, g)
+  let r_cap = g2.invoke(proto::OP_UI_DATA, "{\"chats\":" + c200_200 + ",\"state\":{\"groupBy\":\"station\"},\"totalChats\":500,\"truncated\":true,\"nowMs\":5}")
+  let (t_cap, _, _) = ui_tree_of_result(r_cap)
+  let cols_cap = match t_cap {
+    Some(t) => tree_columns(t)
+    None => []
+  }
+  let mut emitted_cap = 0
+  for col in cols_cap {
+    emitted_cap += column_keys(col).length()
+  }
+  let last_cap = if cols_cap.length() > 0 { cols_cap[cols_cap.length() - 1] } else { proto::Json::Null }
+  self.ck(
+    cols_cap.length() == proto::CHAT_LIST_MAX_COLUMNS &&
+    proto::jstr_or(last_cap, "id", "") == "station_other" &&
+    proto::jint(last_cap, "count") == Some(185L) &&
+    column_keys(last_cap).length() == proto::CHAT_LIST_MAX_KEYS_PER_COLUMN &&
+    emitted_cap == 55 &&
+    r_cap.contains("显示 55/500"),
+    name + ": 200 distinct stations cap at 16 cols / 40 overflow keys / 55 emitted (55/500)",
+  )
+  if g2.fuel_most > peak_fuel {
+    peak_fuel = g2.fuel_most
+  }
+
+  // Scenario 3 (fresh instance): 45 chats in 1 station -> 1 column, count=45, keys=40 -> badge 40/45
+  let g3 = self.load(name, manifest)
+  let c45_1 = bench_chat_list_json(45, 1)
+  let r_one = g3.invoke(proto::OP_UI_DATA, "{\"chats\":" + c45_1 + ",\"state\":{\"groupBy\":\"station\"},\"nowMs\":6}")
+  let (t_one, _, _) = ui_tree_of_result(r_one)
+  let cols_one = match t_one {
+    Some(t) => tree_columns(t)
+    None => []
+  }
+  self.ck(
+    cols_one.length() == 1 &&
+    proto::jint(cols_one[0], "count") == Some(45L) &&
+    column_keys(cols_one[0]).length() == proto::CHAT_LIST_MAX_KEYS_PER_COLUMN &&
+    r_one.contains("显示 40/45"),
+    name + ": single-station 45 chats cap keys at 40 and show 40/45 badge",
+  )
+  if g3.fuel_most > peak_fuel {
+    peak_fuel = g3.fuel_most
+  }
+
+  // Scenario 4 (fresh instances): worst-case escaped surrogate-pair (\uD83C\uDF0F) + CJK payload right up to 32 KiB in state & station modes
+  let g4s = self.load(name, manifest)
+  let sur_state = bench_surrogate_window_req("state")
+  self.ck(sur_state.length() <= proto::CHAT_LIST_WINDOW_MAX_BYTES && sur_state.length() > proto::CHAT_LIST_WINDOW_MAX_BYTES - 512, name + ": surrogate state fixture fills 32 KiB window")
+  let r_sur_s = g4s.invoke(proto::OP_UI_DATA, sur_state)
+  let (_, t_sur_s_n, _) = ui_tree_of_result(r_sur_s)
+  self.ck(t_sur_s_n == 1 && g4s.fuel_most < manifest.limits.fuel_per_call, name + ": 32 KiB surrogate-pair payload in state mode ok (" + g4s.fuel_most.to_string() + " fuel)")
+  if g4s.fuel_most > peak_fuel {
+    peak_fuel = g4s.fuel_most
+  }
+
+  let g4m = self.load(name, manifest)
+  let sur_station = bench_surrogate_window_req("station")
+  let r_sur_m = g4m.invoke(proto::OP_UI_DATA, sur_station)
+  let (_, t_sur_m_n, _) = ui_tree_of_result(r_sur_m)
+  self.ck(t_sur_m_n == 1 && g4m.fuel_most < manifest.limits.fuel_per_call, name + ": 32 KiB surrogate-pair payload in station mode ok (" + g4m.fuel_most.to_string() + " fuel)")
+  if g4m.fuel_most > peak_fuel {
+    peak_fuel = g4m.fuel_most
+  }
+
+  // Scenario 5 (fresh instance): > CHAT_LIST_WINDOW_MAX_BYTES (32,769 B) rejected BEFORE JSON parse with tiny fuel, and >200 chats rejected
+  let g5 = self.load(name, manifest)
+  let pad = StringBuilder::new()
+  for _ in 0..<(proto::CHAT_LIST_WINDOW_MAX_BYTES + 1) {
+    pad.write_string(" ")
+  }
+  let r_big = g5.invoke(proto::OP_UI_DATA, pad.to_string())
+  self.ck(r_big.contains("payload_too_large") && g5.fuel_most < 500000L, name + ": >32 KiB OP_UI_DATA rejected before parse (" + g5.fuel_most.to_string() + " fuel)")
+  let c201 = bench_chat_list_json(proto::CHAT_LIST_WINDOW_MAX_CHATS + 1, 1)
+  let r_many = g5.invoke(proto::OP_UI_DATA, "{\"chats\":" + c201 + ",\"state\":{\"groupBy\":\"state\"},\"nowMs\":10}")
+  self.ck(r_many.contains("payload_too_large"), name + ": >200 chats OP_UI_DATA rejected")
+  self.ck(peak_fuel < manifest.limits.fuel_per_call, name + ": overall peak fuel " + peak_fuel.to_string() + " < " + manifest.limits.fuel_per_call.to_string())
+  self.ck(g4m.inst.memory_size() <= manifest.limits.max_memory_pages * 65536L, name + ": memory within limit")
+  self.said(name, g4m)
 }
 
 fn main(world : World) -> Int {

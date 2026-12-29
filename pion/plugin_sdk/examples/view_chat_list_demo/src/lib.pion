@@ -3,8 +3,9 @@
 // primitives (`scroll_columns` + `chat_section`) and triggering host actions (`chat.open`,
 // `chat.archive`, `chat.new`) through `UiAction`.
 //
-// Like `view_counter_demo`, the plugin stays stateless across calls: the host keeps the
-// view state (`groupBy`) and pushes fresh `chats` metadata via `OP_UI_INIT` / `OP_UI_DATA`.
+// Like `view_counter_demo`, the plugin stays stateless across calls: `OP_UI_INIT` restores
+// the view state (`groupBy`) and renders an empty shell, and the host pushes bounded chat
+// metadata windows via `OP_UI_DATA`.
 
 import "plugin_proto" as proto
 import "plugin_sdk" as sdk
@@ -63,7 +64,7 @@ fn push_capped(dst : Array[String], key : String) -> Unit {
   }
 }
 
-fn state_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
+fn state_columns(chats : Array[proto::Json]) -> (Array[proto::Json], Int) {
   let need : Array[String] = []
   let working : Array[String] = []
   let waiting : Array[String] = []
@@ -97,15 +98,19 @@ fn state_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
       push_capped(done, key)
     }
   }
-  [
-    column_node("need_human", "待处理", need_n, need),
-    column_node("working", "进行中", working_n, working),
-    column_node("waiting", "等待中", waiting_n, waiting),
-    column_node("done", "已完成", done_n, done),
-  ]
+  let emitted = need.length() + working.length() + waiting.length() + done.length()
+  (
+    [
+      column_node("need_human", "待处理", need_n, need),
+      column_node("working", "进行中", working_n, working),
+      column_node("waiting", "等待中", waiting_n, waiting),
+      column_node("done", "已完成", done_n, done),
+    ],
+    emitted,
+  )
 }
 
-fn station_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
+fn station_columns(chats : Array[proto::Json]) -> (Array[proto::Json], Int) {
   let max_named = MAX_COLUMNS - 1
   let index_by_id : Map[String, Int] = Map([])
   let ids : Array[String] = []
@@ -148,16 +153,19 @@ fn station_columns(chats : Array[proto::Json]) -> Array[proto::Json] {
     }
   }
   let cols : Array[proto::Json] = []
+  let mut emitted = 0
   for i, sid in ids {
+    emitted += buckets[i].length()
     cols.push(column_node("station_" + sid, titles[i], counts[i], buckets[i]))
   }
   if other_n > 0 {
+    emitted += other_keys.length()
     cols.push(column_node("station_other", "其他机器", other_n, other_keys))
   }
   if cols.length() == 0 {
     cols.push(column_node("empty", "暂无对话", 0, []))
   }
-  cols
+  (cols, emitted)
 }
 
 pub fn render_tree(group_by : String, chats : Array[proto::Json]) -> proto::Json {
@@ -165,7 +173,7 @@ pub fn render_tree(group_by : String, chats : Array[proto::Json]) -> proto::Json
 }
 
 pub fn render_tree_windowed(group_by : String, chats : Array[proto::Json], total_chats : Int, truncated : Bool) -> proto::Json {
-  let cols = if group_by == "station" { station_columns(chats) } else { state_columns(chats) }
+  let (cols, emitted) = if group_by == "station" { station_columns(chats) } else { state_columns(chats) }
   let state_var = if group_by == "state" { "primary" } else { "secondary" }
   let station_var = if group_by == "station" { "primary" } else { "secondary" }
   let bar_children : Array[proto::Json] = [
@@ -173,13 +181,13 @@ pub fn render_tree_windowed(group_by : String, chats : Array[proto::Json], total
     button("按机器", "group_station", station_var),
     button("新建对话", "new_chat", "secondary"),
   ]
-  let shown = if chats.length() > MAX_WINDOW_CHATS { MAX_WINDOW_CHATS } else { chats.length() }
-  if truncated || total_chats > shown {
-    let total = if total_chats > shown { total_chats } else { shown }
+  let total = if total_chats > chats.length() { total_chats } else { chats.length() }
+  if truncated || total > emitted {
+    let denom = if total > emitted { total } else { emitted }
     bar_children.push(
       proto::obj([
         ("type", proto::js("badge")),
-        ("text", proto::js("显示 " + shown.to_string() + "/" + total.to_string())),
+        ("text", proto::js("显示 " + emitted.to_string() + "/" + denom.to_string())),
       ]),
     )
   }
