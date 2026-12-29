@@ -319,7 +319,8 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     return store::MaintStepped::More(false)
   }
   if self.chat_find_filling() {
-    s.find_chunk_run = None; s.find_planned = None
+    s.find_chunk_run = None
+    s.find_planned = None
     match store::chat_find_fill_at(self.db) {
       Some(at) =>
       return match store::maint_within(self.db, b, fn(d : sql::Sql) -> sql::SqlResult[Bool] { store::chat_find_fill_part(d, at, n) }) {
@@ -367,24 +368,26 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   }
   let (plans, cut) = self.chat_find_plans(records, cap)
   let more = cut || records.length() >= n
+  // Activity-only updates change no grams. Count before opening a write transaction.
+  let mut grams = 0
+  if b.is_some() {
+    for plan in plans { grams += plan.grams() }
+  }
   // (reading and planning spent half the step's time or more: written from the next step on, never in this one)
   let wb = match (b, step_ms) {
     (Some(bb), Some(ms)) => {
       let spent = self.rt.now() - t0
-      // Activity-only updates change no grams. Defer heavy batches before opening a write transaction.
-      let mut grams = 0
-      for plan in plans { grams += plan.grams() }
-      if spent >= ms / 2L || grams > s.find_gram_chunk {
+      if spent >= ms / 2L || (inline && grams > s.find_gram_chunk) {
         return self.chat_find_held_over(key, plans, more, spent >= ms)
       }
       Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
     }
     _ => b
   }
-  if b.is_some() && plans.length() == 1 && plans[0].grams() > s.find_gram_chunk {
-    let run = ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more }
-    s.find_chunk_run = Some(run)
-    return self.chat_find_chunk_step(wb, run, inline=inline)
+  if b.is_some() && grams > s.find_gram_chunk {
+    let run = ChatFindPlannedRun::{ gen: s.chat_table_gen.gen, key, plans, at: 0, more_after: more }
+    s.find_planned = Some(run)
+    return self.chat_find_planned_step(wb, run, n, inline=inline)
   }
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []

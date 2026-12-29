@@ -1,6 +1,7 @@
 // Background `chat.find` steps respect `s.find_gram_chunk` across multi-row batches
 // (`cc_chat_find.pion` `chat_find_maint_step`, `cc_station_search.pion` `chat_find_planned_step`),
-// preventing Web OPFS long commits when several rows sum past `CHAT_FIND_GRAM_CHUNK`.
+// preventing Web OPFS long commits when several rows sum past `CHAT_FIND_GRAM_CHUNK`, while still
+// committing a bounded prefix on a fast step so unrelated `chat` table writes cannot livelock progress.
 
 import "base_codec"
 import "effect"
@@ -18,10 +19,9 @@ fn bg_web_budget() -> sql::Budget {
   sql::budget(steps=Some(store::MAINT_STEP_STEPS), ms=Some(store::MAINT_STEP_MS_WEB), give_way=false)
 }
 
-/// Count total grams bound into `chat_find_gram` INSERT/DELETE statements recorded in `s.ran[from..]`.
-/// Also checks per `BEGIN..COMMIT` transaction span if `BEGIN` statements are recorded.
+/// Max grams bound into `chat_find_gram` INSERT/DELETE statements inside any transaction span in `s.ran[from..]`.
 fn bg_gram_writes(s : sqlite_shell::SqliteShell, from : Int) -> Int {
-  let mut total = 0
+  let mut max_tx = 0
   let mut tx_grams = 0
   let mut in_tx = false
   for i in from..<s.ran.length() {
@@ -30,8 +30,8 @@ fn bg_gram_writes(s : sqlite_shell::SqliteShell, from : Int) -> Int {
       in_tx = true
       tx_grams = 0
     } else if q.starts_with("COMMIT") || q.starts_with("END") || q.starts_with("ROLLBACK") {
-      if in_tx && tx_grams > total {
-        total = tx_grams
+      if in_tx && tx_grams > max_tx {
+        max_tx = tx_grams
       }
       in_tx = false
       tx_grams = 0
@@ -41,7 +41,7 @@ fn bg_gram_writes(s : sqlite_shell::SqliteShell, from : Int) -> Int {
           base_codec::Json::Str(arr_json) =>
           match base_codec::json_parse(arr_json) {
             base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) =>
-            if in_tx { tx_grams += xs.length() } else { total += xs.length() }
+            if in_tx { tx_grams += xs.length() } else { max_tx += xs.length() }
             _ => ()
           }
           _ => ()
@@ -49,19 +49,10 @@ fn bg_gram_writes(s : sqlite_shell::SqliteShell, from : Int) -> Int {
       }
     }
   }
-  if in_tx && tx_grams > total {
-    total = tx_grams
+  if in_tx && tx_grams > max_tx {
+    max_tx = tx_grams
   }
-  total
-}
-
-fn bg_has_write(s : sqlite_shell::SqliteShell, from : Int) -> Bool {
-  for i in from..<s.ran.length() {
-    if sb_writes(s.ran[i]) {
-      return true
-    }
-  }
-  false
+  max_tx
 }
 
 fn bg_put_rows(core : ClientCore, specs : Array[(Int, Int, Int)]) -> Unit {
@@ -70,6 +61,16 @@ fn bg_put_rows(core : ClientCore, specs : Array[(Int, Int, Int)]) -> Unit {
     ck_put(core, sp.0, ck_letters(sp.1, sp.2), "")
   }
   let _ = core.db.exec("COMMIT")
+}
+
+fn bg_bump_unrelated_ord(core : ClientCore, ord : Int) -> Unit {
+  match core.db.run(
+    "UPDATE chat SET ord = ? WHERE station = ? AND archived = 0 AND id = 'c-99'",
+    params=[base_codec::json_int(ord), base_codec::json_str(CB_STATION)],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("chat_find_bg_chunk_test: bump ord: " + e.message)
+  }
 }
 
 fn bg_assert_searchable(core : ClientCore, needle : String, want_id : String) -> Unit {
@@ -81,50 +82,51 @@ fn bg_assert_searchable(core : ClientCore, needle : String, want_id : String) ->
   bg_must(found.length() == 1 && found[0].id == want_id, "search hit for " + want_id + ": " + found.length().to_string())
 }
 
-test "chat.find bg: multi-row batch exceeding CHAT_FIND_GRAM_CHUNK stays within chunk per tx" {
+test "chat.find bg: multi-row batch exceeding CHAT_FIND_GRAM_CHUNK writes bounded prefix immediately and stays within chunk per tx" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = cb_core(rt, s, "acct-bg-multi")
   // 4 chats, 130 distinct CJK chars each -> ~260+ grams per chat, > 1000 grams total
   bg_put_rows(core, [(0, 0x4E00, 130), (1, 0x5000, 130), (2, 0x5200, 130), (3, 0x5400, 130)])
-  let total_expected = cb_count(core.db, "SELECT count(*) FROM chat_find_gram")
-  bg_must(total_expected == 0, "grams start empty")
+  bg_must(cb_count(core.db, "SELECT count(*) FROM chat_find_gram") == 0, "grams start empty")
 
   let b = bg_web_budget()
   let mut steps = 0
-  let mut max_tx_grams = 0
-  let mut sum_tx_grams = 0
+  let mut max_attempt_grams = 0
+  let mut committed_grams = 0
   let mut write_steps = 0
   while steps < 50 {
     let from = s.ran.length()
     let stepped = core.chat_find_maint_step(Some(b), 8, inline=false)
-    let tx_grams = bg_gram_writes(s, from)
+    let attempt_grams = bg_gram_writes(s, from)
+    if attempt_grams > max_attempt_grams { max_attempt_grams = attempt_grams }
+    bg_must(attempt_grams <= CHAT_FIND_GRAM_CHUNK, "step " + steps.to_string() + " attempted " + attempt_grams.to_string() + " grams > " + CHAT_FIND_GRAM_CHUNK.to_string())
     if steps == 0 {
-      bg_must(!bg_has_write(s, from), "first bg step defers heavy batch without opening write tx")
-      bg_must(core.station_searches.find_planned.is_some(), "heavy batch held in find_planned")
+      bg_must(attempt_grams > 0 && !(stepped is store::MaintStepped::Out), "first fast bg step commits bounded prefix immediately: " + attempt_grams.to_string())
+      bg_must(core.station_searches.find_planned.is_some(), "tail remains in find_planned")
     }
-    if tx_grams > 0 {
-      write_steps += 1
-      sum_tx_grams += tx_grams
-      if tx_grams > max_tx_grams { max_tx_grams = tx_grams }
-    }
-    bg_must(tx_grams <= CHAT_FIND_GRAM_CHUNK, "step " + steps.to_string() + " wrote " + tx_grams.to_string() + " grams > " + CHAT_FIND_GRAM_CHUNK.to_string())
-    steps += 1
     match stepped {
-      store::MaintStepped::More(false) => break
-      store::MaintStepped::More(true) | store::MaintStepped::Out => ()
+      store::MaintStepped::More(more) => {
+        if attempt_grams > 0 {
+          write_steps += 1
+          committed_grams += attempt_grams
+        }
+        steps += 1
+        if !more { break }
+      }
+      store::MaintStepped::Out => steps += 1
       store::MaintStepped::Refused(why) => panic("chat_find_bg_chunk_test: refused " + why)
       store::MaintStepped::Failed(kind) => panic("chat_find_bg_chunk_test: failed " + kind)
     }
   }
   bg_must(write_steps >= 2, "multi-row batch split across at least 2 write steps: " + write_steps.to_string())
-  bg_must(sum_tx_grams > CHAT_FIND_GRAM_CHUNK, "total grams exceed chunk limit: " + sum_tx_grams.to_string())
-  bg_must(max_tx_grams <= CHAT_FIND_GRAM_CHUNK, "max tx grams capped: " + max_tx_grams.to_string())
+  bg_must(committed_grams > CHAT_FIND_GRAM_CHUNK, "total grams exceed chunk limit: " + committed_grams.to_string())
+  bg_must(max_attempt_grams <= CHAT_FIND_GRAM_CHUNK, "max attempted tx grams capped: " + max_attempt_grams.to_string())
   bg_must(!core.chat_find_left(), "no rows left")
   bg_must(core.station_searches.find_planned.is_none(), "find_planned cleared")
   bg_must(core.station_searches.find_chunk_run.is_none(), "find_chunk_run cleared")
   bg_must(ck_check(core.db, "bg multi") == 0, "all rows complete")
-  bg_must(cb_count(core.db, "SELECT count(*) FROM chat_find_gram") == sum_tx_grams, "gram table matches written count")
+  bg_must(cb_count(core.db, "SELECT count(*) FROM chat_find_gram") == committed_grams, "gram table matches committed count")
   bg_assert_searchable(core, ck_letters(0x4E00, 2), "c-0")
   bg_assert_searchable(core, ck_letters(0x5000, 2), "c-1")
   bg_assert_searchable(core, ck_letters(0x5200, 2), "c-2")
@@ -143,29 +145,31 @@ test "chat.find bg: mixed big row and small row splits big row into ChatFindChun
   let b = bg_web_budget()
   let mut steps = 0
   let mut saw_chunk_run = false
-  let mut max_tx_grams = 0
-  let mut sum_tx_grams = 0
+  let mut max_attempt_grams = 0
+  let mut committed_grams = 0
   while steps < 50 {
     let from = s.ran.length()
     let stepped = core.chat_find_maint_step(Some(b), 4, inline=false)
     if core.station_searches.find_chunk_run.is_some() {
       saw_chunk_run = true
     }
-    let tx_grams = bg_gram_writes(s, from)
-    sum_tx_grams += tx_grams
-    if tx_grams > max_tx_grams { max_tx_grams = tx_grams }
-    bg_must(tx_grams <= CHAT_FIND_GRAM_CHUNK, "mixed step " + steps.to_string() + " wrote " + tx_grams.to_string() + " grams")
+    let attempt_grams = bg_gram_writes(s, from)
+    if attempt_grams > max_attempt_grams { max_attempt_grams = attempt_grams }
+    bg_must(attempt_grams <= CHAT_FIND_GRAM_CHUNK, "mixed step " + steps.to_string() + " attempted " + attempt_grams.to_string() + " grams")
     steps += 1
     match stepped {
-      store::MaintStepped::More(false) => break
-      store::MaintStepped::More(true) | store::MaintStepped::Out => ()
+      store::MaintStepped::More(more) => {
+        committed_grams += attempt_grams
+        if !more { break }
+      }
+      store::MaintStepped::Out => ()
       store::MaintStepped::Refused(why) => panic("chat_find_bg_chunk_test: refused " + why)
       store::MaintStepped::Failed(kind) => panic("chat_find_bg_chunk_test: failed " + kind)
     }
   }
   bg_must(saw_chunk_run, "big row entered ChatFindChunkRun")
-  bg_must(sum_tx_grams > 900, "big + small grams written: " + sum_tx_grams.to_string())
-  bg_must(max_tx_grams <= CHAT_FIND_GRAM_CHUNK, "max tx grams capped: " + max_tx_grams.to_string())
+  bg_must(committed_grams > 900, "big + small grams committed: " + committed_grams.to_string())
+  bg_must(max_attempt_grams <= CHAT_FIND_GRAM_CHUNK, "max tx grams capped: " + max_attempt_grams.to_string())
   bg_must(!core.chat_find_left(), "no rows left")
   bg_must(core.station_searches.find_planned.is_none(), "find_planned cleared")
   bg_must(core.station_searches.find_chunk_run.is_none(), "find_chunk_run cleared")
@@ -173,6 +177,94 @@ test "chat.find bg: mixed big row and small row splits big row into ChatFindChun
   bg_must(ck_check(core.db, "bg mixed") == 0, "all rows complete")
   bg_assert_searchable(core, ck_letters(0x4E00, 2), "c-1")
   bg_assert_searchable(core, ck_letters(0x6000, 2), "c-0")
+  core.stop()
+  s.dispose()
+}
+
+test "chat.find bg: unrelated ord updates between steps do not livelock multi-row batches" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cb_core(rt, s, "acct-bg-ord-multi")
+  // Seed an already-indexed unrelated chat c-99 whose ord is bumped between every step
+  bg_put_rows(core, [(99, 0x7000, 4)])
+  let _ = core.chat_find_maint_step(None, 8, inline=false)
+  bg_must(!core.chat_find_left(), "seed row indexed")
+
+  bg_put_rows(core, [(0, 0x4E00, 130), (1, 0x5000, 130), (2, 0x5200, 130), (3, 0x5400, 130)])
+  let b = bg_web_budget()
+  let mut steps = 0
+  let mut max_attempt_grams = 0
+  let mut done = false
+  while steps < 10 {
+    let from = s.ran.length()
+    let stepped = core.chat_find_maint_step(Some(b), 8, inline=false)
+    let attempt_grams = bg_gram_writes(s, from)
+    if attempt_grams > max_attempt_grams { max_attempt_grams = attempt_grams }
+    bg_must(attempt_grams > 0 && attempt_grams <= CHAT_FIND_GRAM_CHUNK, "step " + steps.to_string() + " must make bounded progress: " + attempt_grams.to_string())
+    steps += 1
+    match stepped {
+      store::MaintStepped::More(false) => { done = true; break }
+      store::MaintStepped::More(true) => bg_bump_unrelated_ord(core, steps + 10)
+      store::MaintStepped::Out => panic("chat_find_bg_chunk_test: unexpected Out")
+      store::MaintStepped::Refused(why) => panic("chat_find_bg_chunk_test: refused " + why)
+      store::MaintStepped::Failed(kind) => panic("chat_find_bg_chunk_test: failed " + kind)
+    }
+  }
+  bg_must(done, "converged despite ord updates every step (steps=" + steps.to_string() + ")")
+  bg_must(max_attempt_grams <= CHAT_FIND_GRAM_CHUNK, "max tx grams capped: " + max_attempt_grams.to_string())
+  bg_must(!core.chat_find_left(), "no rows left")
+  bg_must(core.station_searches.find_planned.is_none(), "find_planned cleared")
+  bg_must(core.station_searches.find_chunk_run.is_none(), "find_chunk_run cleared")
+  bg_must(ck_check(core.db, "bg ord multi") == 0, "all rows complete")
+  bg_assert_searchable(core, ck_letters(0x4E00, 2), "c-0")
+  bg_assert_searchable(core, ck_letters(0x5000, 2), "c-1")
+  bg_assert_searchable(core, ck_letters(0x5200, 2), "c-2")
+  bg_assert_searchable(core, ck_letters(0x5400, 2), "c-3")
+  core.stop()
+  s.dispose()
+}
+
+test "chat.find bg: single oversized row finishes in 2 steps without extra deferral under periodic ord updates" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cb_core(rt, s, "acct-bg-ord-single")
+  bg_put_rows(core, [(99, 0x7000, 4)])
+  let _ = core.chat_find_maint_step(None, 8, inline=false)
+  bg_must(!core.chat_find_left(), "seed row indexed")
+
+  // Single 360-char row (> 700 grams) finishes in 2 steps (512 + remainder), zero empty deferral step
+  bg_put_rows(core, [(0, 0x4E00, 360)])
+  let b = bg_web_budget()
+  let mut steps = 0
+  let mut done = false
+  let mut committed_grams = 0
+  while steps < 4 {
+    let from = s.ran.length()
+    let stepped = core.chat_find_maint_step(Some(b), 4, inline=false)
+    let attempt_grams = bg_gram_writes(s, from)
+    bg_must(attempt_grams > 0 && attempt_grams <= CHAT_FIND_GRAM_CHUNK, "single step " + steps.to_string() + " wrote " + attempt_grams.to_string())
+    steps += 1
+    match stepped {
+      store::MaintStepped::More(false) => { committed_grams += attempt_grams; done = true; break }
+      store::MaintStepped::More(true) => {
+        committed_grams += attempt_grams
+        if steps % 2 == 0 {
+          bg_bump_unrelated_ord(core, steps + 20)
+        }
+      }
+      store::MaintStepped::Out => panic("chat_find_bg_chunk_test: unexpected Out")
+      store::MaintStepped::Refused(why) => panic("chat_find_bg_chunk_test: refused " + why)
+      store::MaintStepped::Failed(kind) => panic("chat_find_bg_chunk_test: failed " + kind)
+    }
+  }
+  bg_must(done && steps == 2, "single 360-char row finished in 2 steps: done=" + done.to_string() + " steps=" + steps.to_string())
+  bg_must(committed_grams > 700, "full oversized row committed: " + committed_grams.to_string())
+  bg_must(!core.chat_find_left(), "no rows left")
+  bg_must(core.station_searches.find_planned.is_none(), "find_planned cleared")
+  bg_must(core.station_searches.find_chunk_run.is_none(), "find_chunk_run cleared")
+  bg_must(core.station_searches.find_gram_chunk == CHAT_FIND_GRAM_CHUNK, "find_gram_chunk restored")
+  bg_must(ck_check(core.db, "bg ord single") == 0, "row complete")
+  bg_assert_searchable(core, ck_letters(0x4E00, 2), "c-0")
   core.stop()
   s.dispose()
 }
@@ -192,16 +284,19 @@ test "chat.find bg: forced mode b=None writes full batch without gram cap" {
   bg_must(ck_check(direct.db, "force direct") == 0, "direct forced complete")
   direct.stop()
 
-  // Deferred find_planned drained with b=None
+  // Budgeted step commits bounded prefix and leaves tail (> CHAT_FIND_GRAM_CHUNK) in find_planned; b=None drains tail unrestricted
   let planned = cb_core(rt, s, "acct-bg-force-planned")
   bg_put_rows(planned, [(0, 0x4E00, 130), (1, 0x5000, 130), (2, 0x5200, 130), (3, 0x5400, 130)])
+  let from0 = s.ran.length()
   let _ = planned.chat_find_maint_step(Some(bg_web_budget()), 8, inline=false)
-  bg_must(planned.station_searches.find_planned.is_some(), "planned run created")
+  let g0 = bg_gram_writes(s, from0)
+  bg_must(g0 > 0 && g0 <= CHAT_FIND_GRAM_CHUNK, "first budgeted step wrote bounded prefix: " + g0.to_string())
+  bg_must(planned.station_searches.find_planned.is_some(), "tail remains in find_planned")
   let from2 = s.ran.length()
   let st2 = planned.chat_find_maint_step(None, 8, inline=false)
   let g2 = bg_gram_writes(s, from2)
   bg_must(st2 is store::MaintStepped::More(false), "planned forced finished in one step")
-  bg_must(g2 == g1, "planned forced wrote full batch: " + g2.to_string() + " vs " + g1.to_string())
+  bg_must(g2 > CHAT_FIND_GRAM_CHUNK && g0 + g2 == g1, "planned forced drained full tail: " + g0.to_string() + " + " + g2.to_string() + " vs " + g1.to_string())
   bg_must(planned.station_searches.find_planned.is_none(), "find_planned cleared")
   bg_must(!planned.chat_find_left(), "planned forced converged")
   bg_must(ck_check(planned.db, "force planned") == 0, "planned forced complete")
