@@ -22,7 +22,9 @@ let HANDOFF_DONE_WITH : String = "SELECT 1 FROM (SELECT ended_at FROM turns WHER
 /// `cut`: the turn that the move cuts off at `now_ms`, for `reason`. Asked before the chat is anybody else's. Null: nothing.
 fn handoff_stands_by(db : sql_db::Db, owner : TurnOwner, key : String, thread : Int64, cut : String, reason : String, now_ms : Int64) -> Result[base_codec::Json, String] {
   let none = base_codec::json_null()
-  let row = match ix(before_pause(db, key))? { Some(r) => r; None => return Ok(none) }
+  // (one that was only to name the chat is nothing to go on with: the one before it is)
+  let names = ix(db.first("SELECT 1 FROM turns WHERE id=?1 AND kind='title'", [base_codec::json_str(cut)]))?.is_some()
+  let row = match ix(before_pause(db, key, but=if names { cut } else { "" }))? { Some(r) => r; None => return Ok(none) }
   let id = text_column(row, "id")
   let mut turn = without_key(without_key(handoff_row_to_json(row), "thread"), "about_thread")
   if int_column(row, "about_thread") != thread { turn = without_key(without_key(turn, "about_n"), "about_ts") }
@@ -32,6 +34,9 @@ fn handoff_stands_by(db : sql_db::Db, owner : TurnOwner, key : String, thread : 
     // (as `end_or_owe` writes it here once the chat went)
     for kv in [("ended_at", sql_db::int64_to_json(now_ms)), ("outcome", base_codec::json_str("aborted")), ("detail", base_codec::json_str(TURN_HANDED_OFF)), ("declared", none), ("wait_seconds", none)] { turn = with_key(turn, kv.0, kv.1) }
     if reason == "auth" { station_drivers::GO_ON_AFTER_FAILOVER } else { station_drivers::GO_ON_AFTER_SPENT }
+  } else if detail == TURN_HANDED_OFF && owner.notices.rouses(key) {
+    // (cut off by the move that brought it here, and it did not go on yet: what the station told it stays here)
+    station_drivers::GO_ON_AFTER_SPENT
   } else {
     match ix(goes_on_in_store(db, owner, key))? {
       Some((ResumeWake(_, words, _, _, _, _), _)) => if words == "" { cut_off_words(db, owner, key) } else { words }

@@ -688,45 +688,23 @@ fn fm_remap_cluster_indexed_tables(
   }
   let _ = t.run("UPDATE entries SET n=-n WHERE thread=?1 AND n<0", [keep_j])?
 
-  // 2. Remap deliveries (preserving delivered_at; on a duplicate the earliest it was given, else put aside, else waiting).
+  // 2. Remap deliveries, each row whole, as it says in which turn it was given too. Of the rows of one message for one session
+  // the one given the earliest stays, else one put aside, else one that waits.
   if t.has_schema("table", "deliveries")? {
-    let drows = t.all("SELECT thread, n, session, delivered_at FROM deliveries WHERE thread IN (" + all_clause + ")", [])?
-    if drows.length() > 0 {
-      let merged_deliv : Map[String, (Int64, String, Option[Int64])] = Map::new()
-      for dr in drows {
-        let old_th = fm_i64(dr, "thread")
-        let old_n = fm_i64(dr, "n")
-        let sess = fm_str(dr, "session")
-        let del_at = json_i64(sql_db::row_val(dr, "delivered_at"))
-        match n_map.get(old_th.to_string() + ":" + old_n.to_string()) {
-          Some(new_n) => {
-            let dk = new_n.to_string() + "\n" + sess
-            match merged_deliv.get(dk) {
-              None => merged_deliv.set(dk, (new_n, sess, del_at))
-              Some((_, _, prev_at)) => {
-                let best_at = match (prev_at, del_at) {
-                  (Some(a), Some(b)) => Some(if b < 0L || (a >= 0L && a < b) { a } else { b })
-                  (Some(a), None) => Some(a)
-                  (None, Some(b)) => Some(b)
-                  (None, None) => None
-                }
-                merged_deliv.set(dk, (new_n, sess, best_at))
-              }
-            }
-          }
-          None => ()
-        }
-      }
-      let _ = t.run("DELETE FROM deliveries WHERE thread IN (" + all_clause + ")", [])?
-      for dk in merged_deliv.keys() {
-        let (new_n, sess, del_at) = merged_deliv[dk]
-        let del_j = match del_at { Some(v) => sql_db::int64_to_json(v); None => base_codec::json_null() }
-        let _ = t.run(
-          "INSERT OR IGNORE INTO deliveries(thread, n, session, delivered_at) VALUES(?1,?2,?3,?4)",
-          [keep_j, sql_db::int64_to_json(new_n), base_codec::json_str(sess), del_j],
-        )?
+    let drows = t.all("SELECT rowid AS at, thread, n, session FROM deliveries WHERE thread IN (" + all_clause + ") ORDER BY delivered_at IS NULL, delivered_at<0, abs(delivered_at), rowid", [])?
+    let kept : Map[String, Bool] = Map::new()
+    for dr in drows {
+      let at = sql_db::row_val(dr, "at")
+      let new_n = n_map.get(fm_i64(dr, "thread").to_string() + ":" + fm_i64(dr, "n").to_string()).unwrap_or(0L)
+      let dk = new_n.to_string() + "\n" + fm_str(dr, "session")
+      if new_n == 0L || kept.contains(dk) {
+        let _ = t.run("DELETE FROM deliveries WHERE rowid=?1", [at])?
+      } else {
+        kept.set(dk, true)
+        let _ = t.run("UPDATE deliveries SET thread=?1, n=?2 WHERE rowid=?3", [keep_j, sql_db::int64_to_json(-new_n), at])?
       }
     }
+    let _ = t.run("UPDATE deliveries SET n=-n WHERE thread=?1 AND n<0", [keep_j])?
   }
 
   // 3. Remap deferred_files (PK: thread, n, file_id).

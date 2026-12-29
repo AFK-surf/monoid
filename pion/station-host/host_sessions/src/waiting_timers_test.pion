@@ -227,6 +227,9 @@ test "P1-3 & P1-4: stopWait persists abort across restart, rooms.held preserves 
   cancel_waiting_for_downgrade(db, owner, ["ws1"], "ws1", false)
   debug_assert(!owner.waiting.contains("chat:held") && owner.waiting.contains("chat:keep"), "downgrade ws1 only")
   debug_assert(wait_left(db, "chat:held", 11000L) == None, "downgraded session stopWait persisted")
+  // (no person let that one be)
+  let let_be = fn(turn : String) -> Int64 { match db.first("SELECT let_be FROM turns WHERE id=?1", [base_codec::json_str(turn)]) { Ok(Some(r)) => int_column(r, "let_be"); _ => -1L } }
+  debug_assert(let_be("th") == 0L && let_be("ts") == 1L, "let be by a person alone")
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

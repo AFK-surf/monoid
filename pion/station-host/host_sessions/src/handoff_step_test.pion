@@ -21,7 +21,7 @@ fn hst_watch(db : sql_db::Db) -> HstWrites {
   let wrote = fn(sql : String) -> Unit { if full { seen.kept.push(sql) } else { seen.loose.push(sql) } }
   db.set_query_observer(Some(fn(said : String, _p : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
     let sql = said.trim()
-    if sql.starts_with("PRAGMA synchronous") { full = sql.contains("FULL"); return }
+    if sql.starts_with("PRAGMA synchronous") { full = sql == "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON"; return }
     if sql.starts_with("BEGIN") { inside = true; first = ""; return }
     if sql.starts_with("ROLLBACK") { inside = false; return }
     if sql.starts_with("COMMIT") {

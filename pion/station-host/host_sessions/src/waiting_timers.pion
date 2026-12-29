@@ -518,7 +518,7 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
   if rig_only {
     let keys : Array[String] = []
     for k in owner.waiting.keys() { keys.push(k) }
-    for k in keys { let _ = stop_waiting_session(db, owner, k) }
+    for k in keys { wait_left_behind(db, owner, k) }
     return
   }
   if due_ws.length() == 0 || owner.waiting.length() == 0 { return }
@@ -535,7 +535,7 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
     }
     if due_set.contains(ws) { drop.push(key) }
   }
-  for key in drop { let _ = stop_waiting_session(db, owner, key) }
+  for key in drop { wait_left_behind(db, owner, key) }
 }
 
 // Arms the waiting timer for `key` if `turn` ended with `declared = 'waiting'` and eligible `outcome`

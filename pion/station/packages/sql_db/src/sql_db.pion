@@ -366,6 +366,8 @@ pub struct Db {
   mut iter_publish_on_exit : Bool
   mut raw_handle_exposed : Bool
   mut no_ckpt_on_close : Bool
+  /// Its commits are synced past the drive's own cache (`set_synchronous_full` `drive`).
+  mut past_drive : Bool
   /// A budget armed on the connection by a call `*_within` (meter.pion's contract): no test ceiling armed beside it.
   mut armed : Bool
   /// The test's ceiling armed for the statement stepping now (`meter_start`), and whether it ran out.
@@ -1055,6 +1057,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     iter_publish_on_exit: false,
     raw_handle_exposed: false,
     no_ckpt_on_close: no_ckpt_before || NO_CKPT_ON_CLOSE_ALL.load() != 0,
+    past_drive: false,
     armed: false,
     strict_armed: false,
     strict_out: None,
@@ -1348,6 +1351,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     iter_publish_on_exit: false,
     raw_handle_exposed: false,
     no_ckpt_on_close: false,
+    past_drive: false,
     armed: false,
     strict_armed: false,
     strict_out: None,
@@ -2443,12 +2447,17 @@ pub fn Db::set_synchronous_off(self : Db) -> Result[Unit, SqlError] {
 
 /// Syncs at a WAL checkpoint, not every commit (`PRAGMA synchronous = NORMAL`), moving no write generation.
 pub fn Db::set_synchronous_normal(self : Db) -> Result[Unit, SqlError] {
-  self.conn_pragmas("PRAGMA synchronous = NORMAL")
+  // (said only where it was set: it makes SQLite prepare every statement anew)
+  self.conn_pragmas(if self.past_drive { "PRAGMA synchronous = NORMAL; PRAGMA fullfsync = OFF" } else { "PRAGMA synchronous = NORMAL" })?
+  self.past_drive = false
+  Ok(())
 }
 
-/// Syncs every transaction commit (`PRAGMA synchronous = FULL`), moving no write generation.
-pub fn Db::set_synchronous_full(self : Db) -> Result[Unit, SqlError] {
-  self.conn_pragmas("PRAGMA synchronous = FULL")
+/// Syncs every transaction commit (`PRAGMA synchronous = FULL`), moving no write generation. `drive`: past the drive's own cache
+/// too, which a sync on macOS leaves as it is, and a power cut empties (`PRAGMA fullfsync`, nothing on another system).
+pub fn Db::set_synchronous_full(self : Db, drive~ : Bool = false) -> Result[Unit, SqlError] {
+  if drive { self.past_drive = true }
+  self.conn_pragmas(if drive { "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON" } else { "PRAGMA synchronous = FULL" })
 }
 
 /// Truncates the journal left after a checkpoint to at most `bytes` (`PRAGMA journal_size_limit`, -1 none), moving no

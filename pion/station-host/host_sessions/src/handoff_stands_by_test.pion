@@ -230,6 +230,33 @@ test "handoff_stands_by: what a limit, a dead login or a restart cut off goes on
   } }
 }
 
+test "handoff_stands_by: a turn that was only to name the chat is not gone on with, and what did not go on yet does where it goes next" (w : World) {
+  station_sys::set_world(w)
+  let a = hsb_first("stands-named", "outcome='completed', declared='need_human', need='a choice'")
+  let b = hsb_other("stands-named", 9000L)
+  host_runtime::cancel(b.owner.stop)
+  let stood = hsb_stands(a)
+  lr_run(a, "INSERT INTO turns(id,session_key,kind,started_at,thread) SELECT 'named',?1,'title',7000,id FROM threads WHERE home=?1")
+  hsb_goes(w, a, b, 9000L, cut="named", reason="rate_limit")
+  debug_assert(hsb_stands(b) == stood && hsb_told(b) == "" && hsb_waits(b) == "", "here: " + stood + ", there: " + hsb_stands(b) + ", told: " + hsb_told(b) + ", waits: " + hsb_waits(b))
+  a.db.close()
+  b.db.close()
+  // (what became of it on the second station, before it goes on to the third)
+  for what in ["nothing", "a stop", "a turn"] {
+    let a = hsb_first("stands-twice", "ended_at=NULL")
+    let b = hsb_other("stands-twice", 9000L)
+    let c = hsb_at(lr_station("stands-twice", "station-c"), 9000L)
+    for s in [b, c] { host_runtime::cancel(s.owner.stop) }
+    lr_run(a, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT id,4,'message','m-4','agent','agent','half of it',8004 FROM threads WHERE home=?1")
+    hsb_goes(w, a, b, 9000L, cut="t-1", reason="rate_limit")
+    if what == "a stop" { b.owner.notices.rest(LR_KEY, 9100L) }
+    if what == "a turn" { lr_run(b, hsb_done("t-2", "message", 9200, "'all_done'")) }
+    hsb_goes(w, b, c, 10000L)
+    debug_assert(hsb_told(c) == (if what == "nothing" { station_drivers::GO_ON_AFTER_SPENT } else { "" }), what + ": told on the third: " + hsb_told(c))
+    for s in [a, b, c] { s.db.close() }
+  }
+}
+
 test "handoff_stands_by: what was said last is given to its agent once more there only where it was not done with that here" (w : World) {
   station_sys::set_world(w)
   let spent = station_drivers::GO_ON_AFTER_SPENT

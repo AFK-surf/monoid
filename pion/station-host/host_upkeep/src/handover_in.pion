@@ -612,7 +612,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
   if pages.length() == 0 || all > HANDOVER_ROWS_MOST { return Err(bad) }
   let page = jstr(request,"page")
   let keys = strs(jget(meta,"keys"))
-  let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let db = store_of_pages(self.data)?
   let mut needs_held = false
   for p in pages { if p.0 == "turns" || p.0 == "deliveries" || p.0 == "letter_deliveries" { needs_held = true; break } }
   if needs_held { let _ = station_store::ensure_held_columns(db) }

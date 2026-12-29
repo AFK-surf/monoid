@@ -329,6 +329,9 @@ test "handoff_owed: what was given and is not settled goes along, with what wait
     ("1 old( 2 says read )silent", "2"),
     ("1 old( )silent 2 old( says )failed", "1 2"),
     ("1 ( says )silent 2 old( )failed", "2"),
+    // (nor does it say in which turn it gave a message: one that was given to a turn of this station's goes by when)
+    ("1 ( says older 2 read newer )silent", "2"),
+    ("1 ( says older 2 read newer says )silent", ""),
     // (so does one that such a station began or ended, but for what it was given here where it ended here)
     ("1 old( says newer )silent", ""),
     ("1 old( newer 2 asks read sent )silent", "2"),
