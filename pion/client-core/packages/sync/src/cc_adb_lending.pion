@@ -108,16 +108,28 @@ fn ClientCore::adb_end_grant_offer(self : ClientCore, st : String, keep_tunnels 
   }
 }
 
+fn ClientCore::adb_offer_valid_base(self : ClientCore, offer : AdbOffer) -> Bool {
+  offer.live && !offer.lifetime.is_closed() && self.adb_lends() && (!offer.manual || self.rt.now() < offer.until) &&
+  self.adb_cap_valid(offer.station, offer.cap) && self.write_refused(offer.station).is_none()
+}
+
+fn ClientCore::adb_offer_valid_with_wanted(self : ClientCore, offer : AdbOffer, wanted : Map[String, Bool]) -> Bool {
+  if !self.adb_offer_valid_base(offer) {
+    return false
+  }
+  if !offer.manual && (!self.adb.on || !wanted.contains(offer.station)) { return false }
+  true
+}
+
 fn ClientCore::adb_offer_valid(self : ClientCore, offer : AdbOffer) -> Bool {
-  if !offer.live || offer.lifetime.is_closed() || !self.adb_lends() || (offer.manual && self.rt.now() >= offer.until) ||
-  !self.adb_cap_valid(offer.station, offer.cap) || self.write_refused(offer.station).is_some() {
+  if !self.adb_offer_valid_base(offer) {
     return false
   }
   if !offer.manual && (!self.adb.on || !self.adb_wanted().contains(offer.station)) { return false }
   true
 }
 
-fn ClientCore::adb_reconcile_lends(self : ClientCore, wanted : Array[String]) -> Unit {
+fn ClientCore::adb_reconcile_lends(self : ClientCore, wanted : Array[String], wanted_set~ : Option[Map[String, Bool]] = None) -> Unit {
   match self.adb.manual_offer {
     Some(offer) if !self.adb_offer_valid(offer) => self.adb_stop_manual(why=self.adb_ended_why(offer))
     _ => ()
@@ -126,9 +138,15 @@ fn ClientCore::adb_reconcile_lends(self : ClientCore, wanted : Array[String]) ->
     Some(p) if self.adb_lends() && self.adb.on => Some(p)
     _ => None
   }
+  let in_wanted = fn(st : String) -> Bool {
+    match wanted_set {
+      Some(set) => set.contains(st)
+      None => wanted.contains(st)
+    }
+  }
   for st in self.adb.grant_offers.keys() {
     match self.adb.grant_offers.get(st) {
-      Some(o) if ports.is_none() || !wanted.contains(st) || !self.adb_cap_valid(st, o.cap) || self.write_refused(st).is_some() => self.adb_end_grant_offer(st)
+      Some(o) if ports.is_none() || !in_wanted(st) || !self.adb_cap_valid(st, o.cap) || self.write_refused(st).is_some() => self.adb_end_grant_offer(st)
       _ => ()
     }
   }
@@ -203,13 +221,17 @@ fn ClientCore::adb_renew_offers(self : ClientCore) -> Unit {
     // (none: nothing to offer again, why the last one ended still said)
     None => ()
   }
-  for st in self.adb.grant_offers.keys() {
-    match self.adb.grant_offers.get(st) {
-      Some(o) if self.adb_offer_valid(o) => {
-        self.adb_end_grant_offer(st, keep_tunnels=true)
-        self.adb.grant_offers.set(st, self.adb_open_offer(st, o.ports, o.cap, 0L, false, tunnels=Some(o.tunnels)))
+  let grant_keys = self.adb.grant_offers.keys()
+  if grant_keys.length() > 0 {
+    let (_, wanted_set) = self.adb_wanted_with_set()
+    for st in grant_keys {
+      match self.adb.grant_offers.get(st) {
+        Some(o) if self.adb_offer_valid_with_wanted(o, wanted_set) => {
+          self.adb_end_grant_offer(st, keep_tunnels=true)
+          self.adb.grant_offers.set(st, self.adb_open_offer(st, o.ports, o.cap, 0L, false, tunnels=Some(o.tunnels)))
+        }
+        _ => self.adb_end_grant_offer(st)
       }
-      _ => self.adb_end_grant_offer(st)
     }
   }
   self.adb_sync()
