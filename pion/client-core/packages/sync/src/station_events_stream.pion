@@ -1068,7 +1068,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             }
           }
           let limit = if self.woke.burst_slice_limit > 0 { self.woke.burst_slice_limit } else { DEFAULT_EVENTS_BURST_SLICE }
-          if !burst_draining[0] && !sse_chunk_needs_slicing(evs, limit) && self.woke.is_page_waiting.is_none() {
+          if !burst_draining[0] && !sse_chunk_needs_slicing(evs, limit) && self.woke.is_page_waiting.is_none() && !self.sse_open_waiting_now() {
             match self.sse_applied(evs, stream_cap, expected_uid) {
               Ok(true) => maybe_reconcile()
               Ok(false) | Err(_) => abort_stream()

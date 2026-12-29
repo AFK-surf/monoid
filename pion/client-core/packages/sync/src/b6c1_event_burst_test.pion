@@ -464,8 +464,9 @@ test "b6c1 event-burst [8]: cross-slice coalesced overview-patch never advances 
     rt.advance(1)
     let _ = rt.run_ready()
   }
-  b6c1_eb_must(heard_at_yield1[0] == Some("abcdef.16"), "slice 1 yield cursor must be abcdef.16 (NOT abcdef.22!), got " + heard_at_yield1[0].unwrap_or("none"))
-  b6c1_eb_must(store::heard_read(db, "ws", "ws/st-ord") == Some("abcdef.16"), "persisted heard stayed at abcdef.16 without skipping abcdef.17..abcdef.21")
+  // `overview-patch` is isolated into its own slice, so slice 1 stops at abcdef.1 before abcdef.2..22.
+  b6c1_eb_must(heard_at_yield1[0] == Some("abcdef.1"), "slice 1 yield cursor must be abcdef.1 (NOT abcdef.22!), got " + heard_at_yield1[0].unwrap_or("none"))
+  b6c1_eb_must(store::heard_read(db, "ws", "ws/st-ord") == Some("abcdef.1"), "persisted heard stayed at abcdef.1 without skipping abcdef.2..abcdef.21")
   ev.stop()
   let _ = rt.run_ready()
 }

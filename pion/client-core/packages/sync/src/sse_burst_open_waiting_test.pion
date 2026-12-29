@@ -1,0 +1,302 @@
+// Tests for SSE burst preemption on `StreamParts.open_waiting`, `overview-patch` heavy slicing,
+// unified `sse_applied` telemetry on burst slices, and lifecycle cleanup during `pre_deferred` sleep.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "shell"
+import "sql"
+import "store"
+
+fn sbw_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("sse_burst_open_waiting_test failed: " + msg)
+  }
+}
+
+fn sbw_make_ev(
+  rt : effect::Runtime,
+  name : String,
+  open_wait : () -> Bool,
+  notes : Array[String],
+  ov_writes : Array[Int],
+  stream_on_chunk : Array[Option[(Bytes) -> Unit]],
+  stream_on_done : Array[Option[(effect::Exit[Unit]) -> Unit]],
+  tracker : Option[AuthGenTracker] = None,
+  note_apply_kind : Option[(String, Int64, Int64) -> Unit] = None,
+  entry_writes : Array[Int] = [0],
+) -> (StationEvents, sql::Sql) {
+  let sim = SimAccountDb::new(rt)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.run" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(s)) => {
+            if s.contains("INTO station ") { ov_writes[0] += 1 }
+            if s.contains("INTO entry ") { entry_writes[0] += 1 }
+          }
+          _ => ()
+        }
+      }
+      sim.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("sql open failed")
+  }
+  let ob : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(fn() -> Unit {})
+  let tr = StationTransport::{
+    request_k: fn(_m, _p, _h, _b, k) -> Unit { k(effect::Exit::Failed(effect::EffectError::Custom("unused"))) },
+    stream_k: fn(_p, _h, on_chunk, k) -> Unit {
+      stream_on_chunk[0] = Some(on_chunk)
+      stream_on_done[0] = Some(k)
+    },
+  }
+  let ev = StationEvents::new("ws", "ws/" + name, db, ob, tr)
+  match tracker {
+    Some(t) => ev.set_auth_tracker(t)
+    None => ()
+  }
+  ev.woke.parts = Some(StreamParts::new(
+    fn() -> Int64 { rt.now() },
+    fn(part : String, _from : Int64, _to : Int64) -> Unit { notes.push(part) },
+    note_apply_kind=note_apply_kind,
+    open_waiting=Some(open_wait),
+  ))
+  (ev, db)
+}
+
+fn sbw_chunk(box : Array[Option[(Bytes) -> Unit]]) -> (Bytes) -> Unit {
+  match box[0] { Some(f) => f; None => panic("no stream chunk callback") }
+}
+
+fn sbw_done(box : Array[Option[(effect::Exit[Unit]) -> Unit]]) -> (effect::Exit[Unit]) -> Unit {
+  match box[0] { Some(f) => f; None => panic("no stream done callback") }
+}
+
+fn sbw_burst(count : Int, prefix : String) -> Bytes {
+  let sb = StringBuilder::new()
+  for i in 0..<count {
+    sb.write_string("id: " + prefix + "." + (i + 1).to_string() + "\n")
+    sb.write_string("event: thread\n")
+    sb.write_string("data: {\"id\":7,\"entries\":[{\"n\":" + (i + 1).to_string() + ",\"kind\":\"msg\",\"text\":\"m" + (i + 1).to_string() + "\"}]}\n\n")
+  }
+  sb.to_string().to_bytes()
+}
+
+test "sse_burst_open_waiting [1]: chunk arriving while open_waiting defers all DB writes until release" {
+  let rt = effect::Runtime::new()
+  let waiting : Array[Bool] = [true]
+  let notes : Array[String] = []
+  let ov_writes : Array[Int] = [0]
+  let entry_writes : Array[Int] = [0]
+  let yields : Array[Int] = []
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let on_done_box : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev, db) = sbw_make_ev(rt, "sbw-1", fn() -> Bool { waiting[0] }, notes, ov_writes, on_chunk_box, on_done_box, entry_writes=entry_writes)
+  ev.set_burst_slice(16, fn(told : Int, _h : Option[String]) -> Unit { yields.push(told) })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let on_chunk = match on_chunk_box[0] { Some(f) => f; None => panic("no stream") }
+  // Small chunk (3 events <= slice=16) must bypass fast-path and pre-defer with 0 applied events.
+  on_chunk(sbw_burst(3, "a1"))
+  let _ = rt.run_ready()
+  sbw_must(entry_writes[0] == 0, "no events written while open_waiting before release, got " + entry_writes[0].to_string())
+  sbw_must(ev.last_event_id.is_none(), "last_event_id stays None while pre-deferred")
+  sbw_must(yields.length() == 0, "pure pre-deferral (processed=0) skips on_burst_yield")
+  // Release open_waiting: all 3 events drain and cursor reaches a1.3.
+  waiting[0] = false
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sbw_must(entry_writes[0] == 3, "all 3 events applied after release, got " + entry_writes[0].to_string())
+  sbw_must(ev.last_event_id == Some("a1.3"), "cursor reached a1.3")
+  let heard_now = store::heard_read(db, "ws", "ws/sbw-1")
+  sbw_must(heard_now == Some("a1.3"), "heard persisted at a1.3, got " + heard_now.unwrap_or("none"))
+  ev.stop()
+  let _ = rt.run_ready()
+}
+
+test "sse_burst_open_waiting [2]: constant open_waiting never starves SSE" {
+  let rt = effect::Runtime::new()
+  let notes : Array[String] = []
+  let ov_writes : Array[Int] = [0]
+  let entry_writes : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let on_done_box : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev, _db) = sbw_make_ev(rt, "sbw-2", fn() -> Bool { true }, notes, ov_writes, on_chunk_box, on_done_box, entry_writes=entry_writes)
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let on_chunk = match on_chunk_box[0] { Some(f) => f; None => panic("no stream") }
+  on_chunk(sbw_burst(4, "a2"))
+  let _ = rt.run_ready()
+  sbw_must(entry_writes[0] == 0, "first turn pre-defers with 0 writes")
+  // After 1 tick (pre_deferred=true), exactly 1 event advances; next tick pre-defers again.
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sbw_must(entry_writes[0] == 1 && ev.last_event_id == Some("a2.1"), "pre_deferred advances 1 event, got " + entry_writes[0].to_string())
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sbw_must(entry_writes[0] == 1, "resets pre_deferred after progress, pre-deferring again")
+  for _ in 0..<8 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
+  sbw_must(entry_writes[0] == 4 && ev.last_event_id == Some("a2.4"), "all 4 events drained without livelock, got " + entry_writes[0].to_string())
+  ev.stop()
+  let _ = rt.run_ready()
+}
+
+test "sse_burst_open_waiting [3]: open_waiting flipping true mid-burst yields immediately at slice boundary" {
+  let rt = effect::Runtime::new()
+  let waiting : Array[Bool] = [false]
+  let notes : Array[String] = []
+  let ov_writes : Array[Int] = [0]
+  let entry_writes : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let on_done_box : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev, _db) = sbw_make_ev(rt, "sbw-3", fn() -> Bool { waiting[0] }, notes, ov_writes, on_chunk_box, on_done_box, entry_writes=entry_writes)
+  let yields : Array[Int] = []
+  ev.set_burst_slice(2, fn(told : Int, _h : Option[String]) -> Unit {
+    yields.push(told)
+    if told == 2 { waiting[0] = true }
+  })
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let on_chunk = match on_chunk_box[0] { Some(f) => f; None => panic("no stream") }
+  on_chunk(sbw_burst(6, "a3"))
+  let _ = rt.run_ready()
+  sbw_must(entry_writes[0] == 2 && ev.last_event_id == Some("a3.2"), "first slice applied 2 events before flip")
+  // Next tick sees open_waiting == true -> pre-defers without applying slice 2.
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sbw_must(entry_writes[0] == 2 && yields.length() == 1, "mid-burst open_waiting preempted before event 3")
+  waiting[0] = false
+  for _ in 0..<6 {
+    rt.advance(1)
+    let _ = rt.run_ready()
+  }
+  sbw_must(entry_writes[0] == 6 && ev.last_event_id == Some("a3.6"), "remaining events drained after release")
+  ev.stop()
+  let _ = rt.run_ready()
+}
+
+test "sse_burst_open_waiting [4]: overview-patch isolates into its own slice and records apply telemetry" {
+  let rt = effect::Runtime::new()
+  let notes : Array[String] = []
+  let kinds : Array[String] = []
+  let ov_writes : Array[Int] = [0]
+  let on_chunk_box : Array[Option[(Bytes) -> Unit]] = [None]
+  let on_done_box : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev, _db) = sbw_make_ev(
+    rt,
+    "sbw-4",
+    fn() -> Bool { false },
+    notes,
+    ov_writes,
+    on_chunk_box,
+    on_done_box,
+    note_apply_kind=Some(fn(kind : String, _from : Int64, _to : Int64) -> Unit { kinds.push(kind) }),
+  )
+  ev.start(rt)
+  let _ = rt.run_ready()
+  let on_chunk = match on_chunk_box[0] { Some(f) => f; None => panic("no stream") }
+  // Seed initial overview so overview-patch updates it cleanly.
+  on_chunk("id: op.0\nevent: overview\ndata: {\"counts\":{\"sessions\":0,\"running\":0}}\n\n".to_bytes())
+  let _ = rt.run_ready()
+  notes.clear()
+  kinds.clear()
+  ov_writes[0] = 0
+  let chunk = (
+    "id: op.1\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":1,\"kind\":\"msg\",\"text\":\"a\"}]}\n\n" +
+    "id: op.2\nevent: overview-patch\ndata: {\"set\":{\"counts\":{\"sessions\":2,\"running\":1}},\"del\":[]}\n\n" +
+    "id: op.3\nevent: thread\ndata: {\"id\":7,\"entries\":[{\"n\":2,\"kind\":\"msg\",\"text\":\"b\"}]}\n\n"
+  ).to_bytes()
+  on_chunk(chunk)
+  let _ = rt.run_ready()
+  sbw_must(ov_writes[0] == 0, "overview-patch must not share first slice with leading thread event")
+  sbw_must(ev.last_event_id == Some("op.1"), "first slice stopped at op.1 before overview-patch, got " + ev.last_event_id.unwrap_or("none"))
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sbw_must(ov_writes[0] == 1 && ev.last_event_id == Some("op.2"), "overview-patch applied alone in second slice, got " + ev.last_event_id.unwrap_or("none"))
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sbw_must(ev.last_event_id == Some("op.3"), "trailing thread applied in third slice")
+  let mut apply_notes = 0
+  for n in notes { if n == "apply" { apply_notes += 1 } }
+  sbw_must(apply_notes == 3, "expected 3 sse:apply notes across 3 burst slices, got " + apply_notes.to_string())
+  sbw_must(kinds.contains("overview_patch"), "expected overview_patch kind note from sliced burst")
+  ev.stop()
+  let _ = rt.run_ready()
+}
+
+test "sse_burst_open_waiting [5]: stop, authGen rotation, and EOF during pre_deferred sleep" {
+  // 5a: stop() during pre_deferred sleep applies 0 events and leaks nothing.
+  let rt_a = effect::Runtime::new()
+  let notes_a : Array[String] = []
+  let ov_a : Array[Int] = [0]
+  let entries_a : Array[Int] = [0]
+  let chunk_a : Array[Option[(Bytes) -> Unit]] = [None]
+  let done_a : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev_a, _db_a) = sbw_make_ev(rt_a, "sbw-5a", fn() -> Bool { true }, notes_a, ov_a, chunk_a, done_a, entry_writes=entries_a)
+  ev_a.start(rt_a)
+  let _ = rt_a.run_ready()
+  sbw_chunk(chunk_a)(sbw_burst(3, "a"))
+  let _ = rt_a.run_ready()
+  ev_a.stop()
+  for _ in 0..<5 {
+    rt_a.advance(1)
+    let _ = rt_a.run_ready()
+  }
+  sbw_must(entries_a[0] == 0 && ev_a.last_event_id.is_none(), "stop during pre_deferred applies 0 events")
+
+  // 5b: authGen bump during pre_deferred sleep drops stale events without advancing heard.
+  let rt_b = effect::Runtime::new()
+  let tracker = AuthGenTracker::new()
+  tracker.ensure_workspace("ws")
+  let notes_b : Array[String] = []
+  let ov_b : Array[Int] = [0]
+  let entries_b : Array[Int] = [0]
+  let chunk_b : Array[Option[(Bytes) -> Unit]] = [None]
+  let done_b : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev_b, db_b) = sbw_make_ev(rt_b, "sbw-5b", fn() -> Bool { true }, notes_b, ov_b, chunk_b, done_b, tracker=Some(tracker), entry_writes=entries_b)
+  ev_b.start(rt_b)
+  let _ = rt_b.run_ready()
+  sbw_chunk(chunk_b)(sbw_burst(3, "b"))
+  let _ = rt_b.run_ready()
+  let _ = tracker.bump_workspace("ws")
+  for _ in 0..<5 {
+    rt_b.advance(1)
+    let _ = rt_b.run_ready()
+  }
+  sbw_must(entries_b[0] == 0 && ev_b.last_event_id.is_none(), "authGen bump during pre_deferred drops stale events")
+  sbw_must(store::heard_read(db_b, "ws", "ws/sbw-5b").is_none(), "SQLite heard unchanged on stale abort")
+  ev_b.stop()
+  let _ = rt_b.run_ready()
+
+  // 5c: EOF during pre_deferred sleep still drains all queued events before closing.
+  let rt_c = effect::Runtime::new()
+  let waiting_c : Array[Bool] = [true]
+  let notes_c : Array[String] = []
+  let ov_c : Array[Int] = [0]
+  let entries_c : Array[Int] = [0]
+  let chunk_c : Array[Option[(Bytes) -> Unit]] = [None]
+  let done_c : Array[Option[(effect::Exit[Unit]) -> Unit]] = [None]
+  let (ev_c, db_c) = sbw_make_ev(rt_c, "sbw-5c", fn() -> Bool { waiting_c[0] }, notes_c, ov_c, chunk_c, done_c, entry_writes=entries_c)
+  ev_c.start(rt_c)
+  let _ = rt_c.run_ready()
+  sbw_chunk(chunk_c)(sbw_burst(3, "c"))
+  sbw_done(done_c)(effect::Exit::Succeeded(()))
+  let _ = rt_c.run_ready()
+  sbw_must(entries_c[0] == 0, "EOF during pre_deferred keeps backlog queued")
+  waiting_c[0] = false
+  rt_c.advance(1)
+  let _ = rt_c.run_ready()
+  sbw_must(entries_c[0] == 3 && ev_c.last_event_id == Some("c.3"), "EOF finished after draining backlog to c.3")
+  sbw_must(store::heard_read(db_c, "ws", "ws/sbw-5c") == Some("c.3"), "heard persisted at c.3 after EOF drain")
+  ev_c.stop()
+  let _ = rt_c.run_ready()
+}
