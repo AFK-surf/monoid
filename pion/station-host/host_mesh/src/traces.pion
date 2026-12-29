@@ -733,6 +733,7 @@ fn message_span_attrs(fields : base_codec::Json) -> Array[(String, TraceAttr)] {
           "stillfail.path" => ["direct", "relay", "hub", "local"]
           "stillfail.outcome" => ["began", "steered", "silent", "failed", "stopped", "refused", "kept", "handover", "dropped"]
           "stillfail.hold" => ["account", "login", "busy", "paused", "files", "server", "handoff", "retry", "other"]
+          "stillfail.hold_detail" => ["explicit_mismatch", "explicit_unselectable", "team_limit", "cap_queue", "slot_claim", "slot_capped", "explicit_slot_err", "explicit_lend_err", "explicit_login_refused"]
           "stillfail.step" => ["admit", "prepare", "card", "store", "starting", "busy", "stopping"]
           "stillfail.opening" => ["load", "new"]
           "error.type" => ["busy", "readonly", "io", "corrupt", "full", "constraint", "unready", "other"]
