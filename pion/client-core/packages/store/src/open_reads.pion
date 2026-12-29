@@ -637,44 +637,107 @@ pub enum ListedOwnerDelta {
   Invalidate
 }
 
-// A station's tag is the session generation at which its owner list content last changed. The payload is `""` for
-// legacy sentinel notes, or a JSON array of `[row_key, owner_key, owner_ws]` entries (`"[]"` when empty). Only the
-// outer generation advances across writes known to leave that list unchanged.
+// A station's tag is the session generation at which its owner list content last changed. `row_caches` stays the sole
+// generation/version truth: `""` is a sentinel note (absent from `db.listed_owners_caches`), and `"s"` pairs with a
+// structured `ListedOwnersBuf` in `db.listed_owners_caches` stored oldest-first with tombstones for O(1) amortized
+// Prepend/Update/Remove. Only the outer generation advances across writes known to leave that list unchanged.
 let CACHE_SESSION_LISTED_OWNERS : String = "session_listed_owners"
+let LISTED_OWNERS_MARKER_STRUCT : String = "s"
+let LISTED_OWNERS_COMPACT_MIN : Int = 64
 
-fn encode_listed_owners(entries : Array[(String, Option[String], Option[String])]) -> String {
-  let out : Array[base_codec::Json] = []
-  for e in entries {
-    let ok = match e.1 { Some(k) => base_codec::json_str(k); None => base_codec::Json::Null }
-    let ow = match e.2 { Some(w) => base_codec::json_str(w); None => base_codec::Json::Null }
-    out.push(base_codec::json_arr([base_codec::json_str(e.0), ok, ow]))
-  }
-  base_codec::json_stringify(base_codec::json_arr(out))
-}
-
-fn decode_listed_owners(payload : String) -> Option[Array[(String, Option[String], Option[String])]] {
-  let items = match base_codec::json_parse(payload) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
-    _ => return None
-  }
-  let out : Array[(String, Option[String], Option[String])] = []
-  for it in items {
-    match it {
-      base_codec::Json::Arr(cols) if cols.length() == 3 => {
-        let rk = match cols[0] { base_codec::Json::Str(s) => s; _ => return None }
-        let ok = match cols[1] { base_codec::Json::Str(s) => Some(s); base_codec::Json::Null => None; _ => return None }
-        let ow = match cols[2] { base_codec::Json::Str(s) => Some(s); base_codec::Json::Null => None; _ => return None }
-        out.push((rk, ok, ow))
-      }
-      _ => return None
+fn listed_owners_rows_for_gen(db : sql::Sql, gen : Int64) -> Map[String, (Option[Int64], String)] {
+  match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+    Some((g, m)) if g == gen => m
+    _ => {
+      db.listed_owners_caches.clear()
+      Map::new()
     }
   }
-  Some(out)
+}
+
+fn listed_owners_drop_st(
+  db : sql::Sql,
+  rows : Map[String, (Option[Int64], String)],
+  st : String,
+) -> Unit {
+  rows.remove(st)
+  db.listed_owners_caches.remove(st)
+}
+
+fn listed_owners_set_bounded(
+  db : sql::Sql,
+  rows : Map[String, (Option[Int64], String)],
+  gen : Int64,
+  st : String,
+  buf : Option[sql::ListedOwnersBuf],
+) -> Unit {
+  if rows.length() >= ROW_CACHE_MAX && !rows.contains(st) {
+    rows.clear()
+    db.listed_owners_caches.clear()
+  }
+  match buf {
+    Some(b) => {
+      db.listed_owners_caches.set(st, b)
+      rows.set(st, (Some(gen), LISTED_OWNERS_MARKER_STRUCT))
+    }
+    None => {
+      db.listed_owners_caches.remove(st)
+      rows.set(st, (Some(gen), ""))
+    }
+  }
+  db.row_caches.set(CACHE_SESSION_LISTED_OWNERS, (gen, rows))
+}
+
+fn build_listed_owners_buf(
+  entries : Array[(String, Option[String], Option[String])],
+) -> Option[sql::ListedOwnersBuf] {
+  let n = entries.length()
+  let rev : Array[Option[(String, Option[String], Option[String])]] = []
+  let index : Map[String, Int] = Map::new()
+  for i in 0..<n {
+    let e = entries[n - 1 - i]
+    if index.contains(e.0) { return None }
+    index.set(e.0, i)
+    rev.push(Some(e))
+  }
+  Some(sql::ListedOwnersBuf::{ entries: rev, index, live: n })
+}
+
+fn compact_listed_owners_buf(buf : sql::ListedOwnersBuf) -> sql::ListedOwnersBuf {
+  let kept : Array[Option[(String, Option[String], Option[String])]] = []
+  let index : Map[String, Int] = Map::new()
+  for slot in buf.entries {
+    if slot is Some(e) {
+      index.set(e.0, kept.length())
+      kept.push(Some(e))
+    }
+  }
+  sql::ListedOwnersBuf::{ entries: kept, index, live: kept.length() }
+}
+
+fn listed_owners_store_entries(
+  db : sql::Sql,
+  gen : Int64,
+  st : String,
+  entries : Array[(String, Option[String], Option[String])],
+) -> Unit {
+  match build_listed_owners_buf(entries) {
+    Some(buf) => {
+      let rows = listed_owners_rows_for_gen(db, gen)
+      listed_owners_set_bounded(db, rows, gen, st, Some(buf))
+    }
+    None =>
+    match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+      Some((g, rows)) if g == gen => listed_owners_drop_st(db, rows, st)
+      _ => db.listed_owners_caches.clear()
+    }
+  }
 }
 
 pub fn session_listed_owners_note(db : sql::Sql, read_gen : Int64, st : String) -> Unit {
   if !db.is_closed() && row_cache_trusted(db) && db.table_generation("session") == read_gen {
-    projection_put(db, CACHE_SESSION_LISTED_OWNERS, read_gen, read_gen, st, "")
+    let rows = listed_owners_rows_for_gen(db, read_gen)
+    listed_owners_set_bounded(db, rows, read_gen, st, None)
   }
 }
 
@@ -685,29 +748,37 @@ pub fn session_listed_owners_store(
   entries : Array[(String, Option[String], Option[String])],
 ) -> Unit {
   if !db.is_closed() && row_cache_trusted(db) {
-    projection_put(db, CACHE_SESSION_LISTED_OWNERS, read_gen, read_gen, st, encode_listed_owners(entries))
+    listed_owners_store_entries(db, read_gen, st, entries)
   }
 }
 
 pub fn session_listed_owners_valid(db : sql::Sql, st : String, cached_gen : Int64) -> Bool {
-  projection_hit(db, CACHE_SESSION_LISTED_OWNERS, db.table_generation("session"), cached_gen, st).is_some()
+  match projection_hit(db, CACHE_SESSION_LISTED_OWNERS, db.table_generation("session"), cached_gen, st) {
+    Some(marker) if marker == LISTED_OWNERS_MARKER_STRUCT => db.listed_owners_caches.contains(st)
+    Some(_) => true
+    None => false
+  }
 }
 
 pub fn session_listed_owners_cached(db : sql::Sql, cur_gen : Int64, st : String) -> Option[(Int64, Array[base_codec::Json])] {
   if db.is_closed() || !row_cache_trusted(db) { return None }
-  let (rev_tag, payload) = match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
+  let rev_tag = match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
     Some((gen, rows)) if gen == cur_gen => match rows.get(st) {
-      Some((Some(tag), text)) if text != "" => (tag, text)
+      Some((Some(tag), text)) if text == LISTED_OWNERS_MARKER_STRUCT => tag
       _ => return None
     }
     _ => return None
   }
-  let entries = match decode_listed_owners(payload) {
-    Some(xs) => xs
+  let buf = match db.listed_owners_caches.get(st) {
+    Some(b) => b
     None => return None
   }
   let owners : Array[base_codec::Json] = []
-  for e in entries { owners.push(session_owner_json(e.1, e.2)) }
+  let mut i = buf.entries.length()
+  while i > 0 {
+    i -= 1
+    if buf.entries[i] is Some(e) { owners.push(session_owner_json(e.1, e.2)) }
+  }
   Some((rev_tag, owners))
 }
 
@@ -730,7 +801,7 @@ pub fn session_listed_owners_preserved(db : sql::Sql, before_session_gen : Int64
   let after = match session_moved_once(db, before_session_gen) { Some(g) => g; None => return }
   match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
     Some((gen, rows)) if gen == before_session_gen => {
-      if invalidate_st && st is Some(key) { rows.remove(key) }
+      if invalidate_st && st is Some(key) { listed_owners_drop_st(db, rows, key) }
       db.row_caches.set(CACHE_SESSION_LISTED_OWNERS, (after, rows))
     }
     _ => ()
@@ -744,12 +815,7 @@ pub fn session_listed_owners_publish_after_write(
   entries : Array[(String, Option[String], Option[String])],
 ) -> Unit {
   let after = match session_moved_once(db, before_session_gen) { Some(g) => g; None => return }
-  let rows = match db.row_caches.get(CACHE_SESSION_LISTED_OWNERS) {
-    Some((gen, m)) if gen == after => m
-    _ => Map::new()
-  }
-  row_cache_bounded_set(rows, st, (Some(after), encode_listed_owners(entries)))
-  db.row_caches.set(CACHE_SESSION_LISTED_OWNERS, (after, rows))
+  listed_owners_store_entries(db, after, st, entries)
 }
 
 fn session_listed_owners_apply_at(
@@ -764,72 +830,81 @@ fn session_listed_owners_apply_at(
     Some((gen, rows)) if gen == before_session_gen => {
       match delta {
         ListedOwnerDelta::Unchanged => ()
-        ListedOwnerDelta::Invalidate => rows.remove(st)
+        ListedOwnerDelta::Invalidate => listed_owners_drop_st(db, rows, st)
         ListedOwnerDelta::Prepend(ok, ow) =>
         match rows.get(st) {
           None => ()
-          Some((_, "")) => rows.remove(st)
-          Some((Some(_), payload)) =>
-          match decode_listed_owners(payload) {
-            None => rows.remove(st)
-            Some(entries) => {
-              let mut dup = false
-              for e in entries { if e.0 == row_key { dup = true; break } }
-              if dup {
-                rows.remove(st)
-              } else {
-                let next : Array[(String, Option[String], Option[String])] = [(row_key, ok, ow)]
-                for e in entries { next.push(e) }
-                rows.set(st, (Some(after), encode_listed_owners(next)))
-              }
+          Some((Some(_), text)) if text == LISTED_OWNERS_MARKER_STRUCT =>
+          match db.listed_owners_caches.get(st) {
+            None => listed_owners_drop_st(db, rows, st)
+            Some(buf) =>
+            if buf.index.contains(row_key) {
+              listed_owners_drop_st(db, rows, st)
+            } else {
+              let idx = buf.entries.length()
+              buf.entries.push(Some((row_key, ok, ow)))
+              buf.index.set(row_key, idx)
+              buf.live += 1
+              rows.set(st, (Some(after), LISTED_OWNERS_MARKER_STRUCT))
             }
           }
-          Some((None, _)) => rows.remove(st)
+          _ => listed_owners_drop_st(db, rows, st)
         }
         ListedOwnerDelta::Update(ok, ow) =>
         match rows.get(st) {
           None => ()
-          Some((_, "")) => rows.remove(st)
-          Some((Some(_), payload)) =>
-          match decode_listed_owners(payload) {
-            None => rows.remove(st)
-            Some(entries) => {
-              let mut found = -1
-              for i in 0..<entries.length() {
-                if entries[i].0 == row_key { found = i; break }
-              }
-              if found < 0 {
-                rows.remove(st)
-              } else if entries[found].1 != ok || entries[found].2 != ow {
-                entries[found] = (row_key, ok, ow)
-                rows.set(st, (Some(after), encode_listed_owners(entries)))
+          Some((Some(_), text)) if text == LISTED_OWNERS_MARKER_STRUCT =>
+          match db.listed_owners_caches.get(st) {
+            None => listed_owners_drop_st(db, rows, st)
+            Some(buf) =>
+            match buf.index.get(row_key) {
+              None => listed_owners_drop_st(db, rows, st)
+              Some(idx) =>
+              if idx < 0 || idx >= buf.entries.length() {
+                listed_owners_drop_st(db, rows, st)
+              } else {
+                match buf.entries[idx] {
+                  Some((rk, old_ok, old_ow)) if rk == row_key =>
+                  if old_ok != ok || old_ow != ow {
+                    buf.entries[idx] = Some((row_key, ok, ow))
+                    rows.set(st, (Some(after), LISTED_OWNERS_MARKER_STRUCT))
+                  }
+                  _ => listed_owners_drop_st(db, rows, st)
+                }
               }
             }
           }
-          Some((None, _)) => rows.remove(st)
+          _ => listed_owners_drop_st(db, rows, st)
         }
         ListedOwnerDelta::Remove =>
         match rows.get(st) {
           None => ()
-          Some((_, "")) => rows.remove(st)
-          Some((Some(_), payload)) =>
-          match decode_listed_owners(payload) {
-            None => rows.remove(st)
-            Some(entries) => {
-              let mut found = -1
-              for i in 0..<entries.length() {
-                if entries[i].0 == row_key { found = i; break }
-              }
-              if found >= 0 {
-                let next : Array[(String, Option[String], Option[String])] = []
-                for i in 0..<entries.length() {
-                  if i != found { next.push(entries[i]) }
+          Some((Some(_), text)) if text == LISTED_OWNERS_MARKER_STRUCT =>
+          match db.listed_owners_caches.get(st) {
+            None => listed_owners_drop_st(db, rows, st)
+            Some(buf) =>
+            match buf.index.get(row_key) {
+              None => ()
+              Some(idx) =>
+              if idx < 0 || idx >= buf.entries.length() {
+                listed_owners_drop_st(db, rows, st)
+              } else {
+                match buf.entries[idx] {
+                  Some((rk, _, _)) if rk == row_key => {
+                    buf.entries[idx] = None
+                    buf.index.remove(row_key)
+                    buf.live -= 1
+                    if buf.entries.length() > LISTED_OWNERS_COMPACT_MIN && buf.live * 2 < buf.entries.length() {
+                      db.listed_owners_caches.set(st, compact_listed_owners_buf(buf))
+                    }
+                    rows.set(st, (Some(after), LISTED_OWNERS_MARKER_STRUCT))
+                  }
+                  _ => listed_owners_drop_st(db, rows, st)
                 }
-                rows.set(st, (Some(after), encode_listed_owners(next)))
               }
             }
           }
-          Some((None, _)) => rows.remove(st)
+          _ => listed_owners_drop_st(db, rows, st)
         }
       }
       db.row_caches.set(CACHE_SESSION_LISTED_OWNERS, (after, rows))

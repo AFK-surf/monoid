@@ -557,10 +557,11 @@ test "listed_owners: uncached write-only station skips row_cache publish without
   let other = "other/st"
   let b = sql::Burst::new(db)
 
-  // Blank DB: write-only station never creates session_listed_owners cache map.
+  // Blank DB: write-only station never creates session_listed_owners cache map or structured buffer.
   ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("u0", Some("/u0"), 1, None, 10)]))
   ems_ok(b.commit())
   lop_must(db.row_caches.get("session_listed_owners").is_none(), "blank DB must not allocate session_listed_owners")
+  lop_must(db.listed_owners_caches.length() == 0, "blank DB must not allocate listed_owners_caches")
 
   // Warm `other` only; `st` remains uncached.
   ems_ok(store::sessions_put_in_burst(b, other, [lop_summary("o0", Some("/o0"), 1, None, 10)]))
@@ -786,11 +787,228 @@ test "listed_owners: publish_after_write wraps safely at ROW_CACHE_MAX" {
     None => 0
   }
   lop_must(after_len == 1 && lop_owners_cache_has(db, st_over) && !lop_owners_cache_has(db, "cap-0"), "wrapped cleanly at ROW_CACHE_MAX, got len=" + after_len.to_string())
+  lop_must(db.listed_owners_caches.length() == 1 && db.listed_owners_caches.contains(st_over) && !db.listed_owners_caches.contains("cap-0"), "listed_owners_caches wrapped in lockstep")
 
   c.transcripts.listed_sessions_cache.clear()
   let (_, qov) = lop_check_matches_cold(s, c, cold, st_over, "overflow station read")
   lop_must(qov == 0, "overflow station must hit cache with 0 SQL, got " + qov.to_string())
 
   cold.close()
+  s.dispose()
+}
+
+test "listed_owners: structured order, tombstone compaction, dup/absent fail-closed, note overwrite" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-compact")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-compact")).db
+  let db = c.db
+  let st = EMS_ST
+  let b = sql::Burst::new(db)
+
+  // Seed 80 sessions so bulk removal crosses compact threshold (>64 and live*2 < len).
+  let init : Array[base_codec::Json] = []
+  for i in 0..<80 {
+    init.push(lop_summary("c" + i.to_string(), Some("/ws/" + (i % 5).to_string()), 1, None, 100 + i))
+  }
+  ems_ok(store::sessions_put_in_burst(b, st, init))
+  ems_ok(b.commit())
+  let _ = lop_check_matches_cold(s, c, cold, st, "compact seed")
+
+  // Prepend 4 new sessions.
+  for j in 0..<4 {
+    let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("p" + j.to_string(), Some("/p/" + j.to_string()), 1, None, 500 + j)))
+  }
+  ems_ok(b.commit())
+  let (_, qp) = lop_check_matches_cold(s, c, cold, st, "after 4 prepends")
+  lop_must(qp == 0, "prepends run 0 SQL")
+
+  // Update unchanged keeps rev_tag; update changed advances rev_tag.
+  let gen_before_same = lop_cached_gen(c, st)
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("p2", Some("/p/2"), 2, None, 600)))
+  ems_ok(b.commit())
+  let (_, qu_same) = lop_check_matches_cold(s, c, cold, st, "update same owner")
+  lop_must(qu_same == 0 && lop_cached_gen(c, st) == gen_before_same, "unchanged owner keeps rev_tag")
+
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("p2", Some("/p/2-moved"), 3, None, 601)))
+  ems_ok(b.commit())
+  let (_, qu_chg) = lop_check_matches_cold(s, c, cold, st, "update changed owner")
+  lop_must(qu_chg == 0 && lop_cached_gen(c, st) != gen_before_same, "changed owner advances rev_tag")
+
+  // Remove 43 sessions (84 -> 41 live; 41*2 = 82 < 84 triggers compaction).
+  for i in 0..<43 {
+    ems_ok(c.events.remove_hot_session_in_burst(b, "c" + i.to_string()))
+  }
+  ems_ok(b.commit())
+  match db.listed_owners_caches.get(st) {
+    Some(buf) => lop_must(buf.live == 41 && buf.entries.length() == 41 && buf.index.length() == 41, "compaction rebuilt dense buf, got live=" + buf.live.to_string() + " len=" + buf.entries.length().to_string() + " idx=" + buf.index.length().to_string())
+    None => lop_must(false, "structured buf missing after compaction")
+  }
+  let (_, q_after_compact) = lop_check_matches_cold(s, c, cold, st, "after compaction")
+  lop_must(q_after_compact == 0, "compacted buf reads with 0 SQL")
+
+  // Follow-up Prepend / Update / Remove after compaction match cold DB verbatim with 0 SQL.
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("after-c", Some("/ac"), 1, None, 700)))
+  let _ = ems_ok(c.events.put_summary_in_burst(b, lop_summary("c50", Some("/c50-moved"), 4, None, 701)))
+  ems_ok(c.events.remove_hot_session_in_burst(b, "p1"))
+  ems_ok(c.events.remove_hot_session_in_burst(b, "c79"))
+  ems_ok(b.commit())
+  let (_, q_follow) = lop_check_matches_cold(s, c, cold, st, "follow-up ops after compaction")
+  lop_must(q_follow == 0, "follow-up ops run 0 SQL")
+
+  // Remove absent key keeps rev_tag unchanged.
+  let gen_rm_miss = lop_cached_gen(c, st)
+  ems_ok(c.events.remove_hot_session_in_burst(b, "never-existed"))
+  ems_ok(b.commit())
+  let (_, q_rm_miss) = lop_check_matches_cold(s, c, cold, st, "remove absent")
+  lop_must(q_rm_miss == 0 && lop_cached_gen(c, st) == gen_rm_miss, "remove absent keeps rev_tag")
+
+  // Duplicate row_key in store / publish_after_write fails closed without populating listed_owners_caches.
+  let gen_dup = db.table_generation("session")
+  store::session_listed_owners_store(db, gen_dup, "dup-st", [
+    ("same", Some("k1"), Some("/w1")),
+    ("same", Some("k2"), Some("/w2")),
+  ])
+  lop_must(!lop_owners_cache_has(db, "dup-st") && !db.listed_owners_caches.contains("dup-st"), "store dup row_key fails closed")
+  let gen_dup2 = db.table_generation("session")
+  ems_ok(b.run("INSERT INTO session(station,key,listed,ord,summary) VALUES ('dup-pub','d1',1,0,'{\"key\":\"d1\",\"workspace\":\"/d1\"}')"))
+  ems_ok(b.commit())
+  store::session_listed_owners_publish_after_write(db, gen_dup2, "dup-pub", [
+    ("d1", Some("d1"), Some("/d1")),
+    ("d1", Some("d1"), Some("/d1b")),
+  ])
+  lop_must(!lop_owners_cache_has(db, "dup-pub") && !db.listed_owners_caches.contains("dup-pub"), "publish dup row_key fails closed")
+
+  // Re-warm st then test Prepend duplicate row_key fails closed (drops both maps).
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before dup prepend")
+  let g_dp = db.table_generation("session")
+  ems_ok(b.run("UPDATE session SET ord = ord WHERE station = ? AND key = 'c50'", params=[base_codec::json_str(st)]))
+  ems_ok(b.commit())
+  store::session_summary_caches_preserved_one(db, g_dp, st, "c50", true, "{}", false, owner_delta=Some(store::ListedOwnerDelta::Prepend(Some("x"), Some("/x"))))
+  lop_must(!lop_owners_cache_has(db, st) && !db.listed_owners_caches.contains(st), "dup Prepend fails closed")
+
+  // Update of absent row_key fails closed (drops both maps).
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before update miss")
+  let g_um = db.table_generation("session")
+  ems_ok(b.run("UPDATE session SET ord = ord WHERE station = ? AND key = 'c50'", params=[base_codec::json_str(st)]))
+  ems_ok(b.commit())
+  store::session_summary_caches_preserved_one(db, g_um, st, "no-such-row", true, "{}", false, owner_delta=Some(store::ListedOwnerDelta::Update(Some("x"), Some("/x"))))
+  lop_must(!lop_owners_cache_has(db, st) && !db.listed_owners_caches.contains(st), "Update miss fails closed")
+
+  // session_listed_owners_note overwriting existing structured st removes listed_owners_caches[st].
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before note overwrite")
+  lop_must(db.listed_owners_caches.contains(st), "structured buf present before note overwrite")
+  store::session_listed_owners_note(db, db.table_generation("session"), st)
+  lop_must(lop_owners_cache_has(db, st) && !db.listed_owners_caches.contains(st), "note overwrite drops structured buf")
+
+  // Invalidate and preserved(..., invalidate_st=true) drop both maps.
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before invalidate")
+  let g_inv = db.table_generation("session")
+  ems_ok(b.run("UPDATE session SET ord = ord WHERE station = ? AND key = 'c50'", params=[base_codec::json_str(st)]))
+  ems_ok(b.commit())
+  store::session_summary_caches_preserved_one(db, g_inv, st, "c50", true, "{}", false, owner_delta=Some(store::ListedOwnerDelta::Invalidate))
+  lop_must(!lop_owners_cache_has(db, st) && !db.listed_owners_caches.contains(st), "Invalidate drops both maps")
+
+  let _ = lop_check_matches_cold(s, c, cold, st, "rewarm before preserved drop")
+  let g_pr = db.table_generation("session")
+  ems_ok(b.run("UPDATE session SET ord = ord WHERE station = ? AND key = 'c50'", params=[base_codec::json_str(st)]))
+  ems_ok(b.commit())
+  store::session_listed_owners_preserved(db, g_pr, Some(st), true)
+  lop_must(!lop_owners_cache_has(db, st) && !db.listed_owners_caches.contains(st), "preserved invalidate drops both maps")
+
+  cold.close()
+  s.dispose()
+}
+
+test "listed_owners: manual row_caches.clear fails closed without returning stale listed_owners_caches" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-manual-clear")
+  let cold = ems_ok(store::open_account_db(s.sh, "lop-manual-clear")).db
+  let db = c.db
+  let st = EMS_ST
+  let b = sql::Burst::new(db)
+
+  ems_ok(store::sessions_put_in_burst(b, st, [lop_summary("m1", Some("/old"), 1, None, 100)]))
+  ems_ok(b.commit())
+  let _ = lop_check_matches_cold(s, c, cold, st, "warm before manual clear")
+  lop_must(db.listed_owners_caches.contains(st), "structured buf populated")
+
+  // Simulate external caller clearing row_caches without touching listed_owners_caches.
+  db.row_caches.clear()
+  c.transcripts.listed_sessions_cache.clear()
+  let cur_gen = db.table_generation("session")
+  lop_must(store::session_listed_owners_cached(db, cur_gen, st).is_none(), "cached read fails closed after row_caches.clear")
+  lop_must(!store::session_listed_owners_valid(db, st, cur_gen), "valid check fails closed after row_caches.clear")
+
+  // Also ensure a stale entry left in listed_owners_caches is purged on next note/store/publish.
+  db.listed_owners_caches.set("ghost", sql::ListedOwnersBuf::{ entries: [Some(("g", Some("g"), Some("/ghost")))], index: Map::new(), live: 1 })
+  store::session_listed_owners_note(db, cur_gen, "other-note")
+  lop_must(!db.listed_owners_caches.contains("ghost") && db.listed_owners_caches.length() == 0, "note clears stale listed_owners_caches when row_caches missing")
+
+  // Mutate via direct SQLite read-back after clearing both caches.
+  db.row_caches.clear()
+  let _ = lop_check_matches_cold(s, c, cold, st, "fresh read after manual clear")
+  // If listed_owners_caches alone is missing while row_caches has "s", both cached and valid fail closed.
+  db.listed_owners_caches.remove(st)
+  c.transcripts.listed_sessions_cache.clear()
+  let gen_now = db.table_generation("session")
+  lop_must(store::session_listed_owners_cached(db, gen_now, st).is_none(), "cached fails closed when struct buf missing")
+  lop_must(!store::session_listed_owners_valid(db, st, gen_now), "valid fails closed when struct buf missing")
+  let (_, q_miss) = lop_check_matches_cold(s, c, cold, st, "reloads SQL when struct buf missing")
+  lop_must(q_miss == 1 && db.listed_owners_caches.contains(st), "SQL reload restores struct buf")
+
+  cold.close()
+  s.dispose()
+}
+
+test "listed_owners: same-generation ROW_CACHE_MAX wrap clears both maps for store, note, and publish_after_write" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let c = ems_core(rt, s, "lop-wrap-all")
+  let db = c.db
+  let b = sql::Burst::new(db)
+
+  let check_invariants = fn(label : String, expected_rows : Int, expected_bufs : Int) -> Unit {
+    let rows_len = match db.row_caches.get("session_listed_owners") {
+      Some((_, rows)) => rows.length()
+      None => 0
+    }
+    let bufs_len = db.listed_owners_caches.length()
+    lop_must(rows_len == expected_rows && bufs_len == expected_bufs && bufs_len <= rows_len, label + ": rows=" + rows_len.to_string() + " bufs=" + bufs_len.to_string())
+  }
+
+  // 1. store wrap at same generation.
+  let g0 = db.table_generation("session")
+  for i in 0..<1024 {
+    store::session_listed_owners_store(db, g0, "s-" + i.to_string(), [("k", Some("k"), Some("/w"))])
+  }
+  check_invariants("before store wrap", 1024, 1024)
+  store::session_listed_owners_store(db, g0, "s-over", [("k", Some("k"), Some("/w"))])
+  check_invariants("after store wrap", 1, 1)
+  lop_must(!db.listed_owners_caches.contains("s-0") && db.listed_owners_caches.contains("s-over"), "store wrap purged old station")
+
+  // 2. note wrap at same generation.
+  for i in 0..<1023 {
+    store::session_listed_owners_store(db, g0, "n-" + i.to_string(), [("k", Some("k"), Some("/w"))])
+  }
+  check_invariants("before note wrap", 1024, 1024)
+  store::session_listed_owners_note(db, g0, "n-over")
+  check_invariants("after note wrap", 1, 0)
+  lop_must(!db.listed_owners_caches.contains("s-over") && !db.listed_owners_caches.contains("n-0"), "note wrap purged all old structured buffers")
+
+  // 3. publish_after_write wrap at same generation `after`.
+  let before_gen = db.table_generation("session")
+  ems_ok(b.run("INSERT INTO session(station,key,listed,ord,summary) VALUES ('p-over','ov',1,0,'{\"key\":\"ov\",\"workspace\":\"/ov\"}')"))
+  ems_ok(b.commit())
+  let after_gen = db.table_generation("session")
+  for i in 0..<1024 {
+    store::session_listed_owners_store(db, after_gen, "p-" + i.to_string(), [("k", Some("k"), Some("/w"))])
+  }
+  check_invariants("before publish wrap", 1024, 1024)
+  store::session_listed_owners_publish_after_write(db, before_gen, "p-over", [("ov", Some("ov"), Some("/ov"))])
+  check_invariants("after publish wrap", 1, 1)
+  lop_must(!db.listed_owners_caches.contains("p-0") && db.listed_owners_caches.contains("p-over"), "publish wrap purged old station")
+
   s.dispose()
 }
