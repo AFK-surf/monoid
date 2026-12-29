@@ -468,6 +468,29 @@ test "tool-waits-stop: local session_history, PeerRead session_history, timeline
   debug_assert(conn_mr.memory_cache.entries.length() == 0, "memory_cache must remain empty on cancel")
   db_mr.close()
 
+  // 8. session_usage_tool & session_usage_on return READ_STOPPED when stop is signalled.
+  let usage_stop = IndexStop::new()
+  usage_stop.say()
+  match session_usage_tool(dir, "s1", stop=Some(usage_stop)) {
+    Err(e) => debug_assert(e == READ_STOPPED, "session_usage_tool err: " + e)
+    Ok(v) => panic("session_usage_tool must stop, got: " + v)
+  }
+  let db_su = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let usage_mid_stop = IndexStop::new()
+  let mut usage_fired = false
+  db_su.set_query_observer(Some(fn(_sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+    if rows >= 0 && !usage_fired {
+      usage_fired = true
+      usage_mid_stop.say()
+    }
+  }))
+  match session_usage_on(db_su, dir, "s1", Some(usage_mid_stop)) {
+    Err(e) => debug_assert(e == READ_STOPPED, "session_usage_on err: " + e)
+    Ok(v) => panic("session_usage_on must stop mid-read, got: " + v)
+  }
+  debug_assert(usage_fired, "session_usage_on triggered mid-read stop")
+  db_su.close()
+
   uc_rm_rf(dir)
 }
 
