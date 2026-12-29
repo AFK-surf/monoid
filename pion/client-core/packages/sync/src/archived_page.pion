@@ -30,6 +30,49 @@ struct ArchivedPage {
 }
 
 let ARCHIVE_AFTER : String = "SELECT id, ord FROM chat WHERE station = ? AND archived = 1 AND ord > ? ORDER BY ord LIMIT ?"
+let CHAT_ORD_UPDATE_ONE : String = "UPDATE chat SET ord = ? WHERE station = ? AND archived = ? AND id = ?"
+let CHAT_ORD_UPDATE_BATCH : String = "UPDATE chat SET ord = u.ord FROM (SELECT json_extract(j.value, '$[0]') AS id, json_extract(j.value, '$[1]') AS ord FROM json_each(?1) AS j LIMIT -1 OFFSET 0) AS u WHERE chat.station = ?2 AND chat.archived = ?3 AND chat.id = u.id"
+
+/// Apply `(id, ord)` updates for one `(station, archived)` scope: single-row fast path, or chunked
+/// `json_each` batch update (falling back to single-row for a non-finite ordinal or 1-row tail).
+fn batch_update_chat_ord(b : sql::Burst, station : String, archived : Int, rows : Array[(String, Double)]) -> sql::SqlResult[Int] {
+  let len = rows.length()
+  if len == 0 { return sql::SqlResult::Ok(0) }
+  let st = sql::SqlParam::Text(station)
+  let arch = sql::SqlParam::Int(archived)
+  if len == 1 {
+    return b.run_typed(CHAT_ORD_UPDATE_ONE, params=[sql::SqlParam::Double(rows[0].1), st, arch, sql::SqlParam::Text(rows[0].0)])
+  }
+  let mut total = 0
+  let step = sql::chunk_most()
+  let mut at = 0
+  while at < len {
+    let end = if at + step < len { at + step } else { len }
+    let chunk : Array[base_codec::Json] = []
+    let mut all_finite = end - at >= 2
+    if all_finite {
+      for i in at..<end {
+        if !rows[i].1.is_finite() { all_finite = false; break }
+        chunk.push(base_codec::json_arr([base_codec::json_str(rows[i].0), base_codec::json_num(rows[i].1)]))
+      }
+    }
+    if all_finite {
+      match b.run_typed(CHAT_ORD_UPDATE_BATCH, params=[sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(chunk))), st, arch]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) => total += n
+      }
+    } else {
+      for i in at..<end {
+        match b.run_typed(CHAT_ORD_UPDATE_ONE, params=[sql::SqlParam::Double(rows[i].1), st, arch, sql::SqlParam::Text(rows[i].0)]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(n) => total += n
+        }
+      }
+    }
+    at = end
+  }
+  sql::SqlResult::Ok(total)
+}
 
 fn archive_first_ord(b : sql::Burst, station : String, after : Option[Double], ids : Map[String, Bool], size : Int) -> sql::SqlResult[Option[Double]] {
   let (query, params) = match after {
@@ -202,7 +245,8 @@ fn archive_local_layout(lo : Double, bound_hi : Option[Double], size : Int, move
 
 // Read one untouched row beyond the cap to distinguish an upper bound from the end of the archive.
 // Finish the cursor before moving any of its index entries.
-fn archive_rebalance(b : sql::Burst, st : sql::SqlParam, lo : Double, ids : Map[String, Bool], size : Int) -> sql::SqlResult[Option[(Array[Double], Bool)]] {
+fn archive_rebalance(b : sql::Burst, station : String, lo : Double, ids : Map[String, Bool], size : Int) -> sql::SqlResult[Option[(Array[Double], Bool)]] {
+  let st = sql::SqlParam::Text(station)
   let moved : Array[(String, Double)] = []
   let mut layout : Option[(Array[Double], Array[Double])] = None
   let mut capped = false
@@ -241,17 +285,14 @@ fn archive_rebalance(b : sql::Burst, st : sql::SqlParam, lo : Double, ids : Map[
         }
         moved[j] = row
       }
-      let mut changed = false
+      let moves : Array[(String, Double)] = []
       for i in 0..<moved.length() {
-        match b.run_typed(
-          "UPDATE chat SET ord = ? WHERE station = ? AND archived = 1 AND id = ?",
-          params=[sql::SqlParam::Double(places[i]), st, sql::SqlParam::Text(moved[i].0)],
-        ) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(n) => if n > 0 { changed = true }
-        }
+        moves.push((moved[i].0, places[i]))
       }
-      sql::SqlResult::Ok(Some((page, changed)))
+      match batch_update_chat_ord(b, station, 1, moves) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(n) => sql::SqlResult::Ok(Some((page, n > 0)))
+      }
     }
   }
 }
@@ -410,7 +451,7 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
         places = cand
       } else {
         let local = match (page.prev_ord, first) {
-          (Some(lo), Some(_)) => match archive_rebalance(b, st, lo, ids, size) {
+          (Some(lo), Some(_)) => match archive_rebalance(b, station, lo, ids, size) {
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
             sql::SqlResult::Ok(result) => result
           }
@@ -444,9 +485,10 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
       }
     }
     let written : Array[base_codec::Json] = []
+    let ord_batch : Array[(String, Double)] = []
     for i in 0..<items.length() {
       let (id, row) = items[i]
-      match upsert_chat_change_in_burst(b, station, row, docs, place=Some(places[i]), replace=true, known=Some(known), diffs~, source=ChatWriteSource::Archived) {
+      match upsert_chat_change_in_burst(b, station, row, docs, place=Some(places[i]), replace=true, known=Some(known), diffs~, source=ChatWriteSource::Archived, ord_batch=Some(ord_batch)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(put) => {
           if put.changed {
@@ -463,6 +505,9 @@ fn archive_page_put(b : sql::Burst, station : String, page : ArchivedPage, confi
           }
         }
       }
+    }
+    if ord_batch.length() > 0 && batch_update_chat_ord(b, station, 1, ord_batch) is sql::SqlResult::Err(e) {
+      return sql::SqlResult::Err(e)
     }
     // (each row written writes no other: their marks as they now are, read once after them all, 0 where none is)
     if written.length() > 0 {
