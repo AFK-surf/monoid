@@ -200,9 +200,8 @@ pub struct ChatFindRecord {
 }
 
 /// What `chat_find_unmade` reads: `chat_find_recent`'s two ranges either side of `?1`, each record by its key.
-let CHAT_FIND_UNMADE_SELECT : String = "SELECT f.station, f.id, c.thread, c.last_active, c.json, f.rowid, f.gram_made, f.title, f.rest FROM chat_find AS f LEFT JOIN chat AS c ON c.station = f.station AND c.archived = 0 AND c.id = f.id "
-let CHAT_FIND_UNMADE_READ : String = CHAT_FIND_UNMADE_SELECT + "WHERE (f.key < ?1 OR f.key > ?1) LIMIT ?2"
-let CHAT_FIND_PARTS_ROW_READ : String = CHAT_FIND_UNMADE_SELECT + "WHERE f.station = ?1 AND f.id = ?2 AND f.rowid = ?3 AND f.key = '' AND f.gram_made = ?4"
+let CHAT_FIND_UNMADE_READ : String = "SELECT f.station, f.id, c.thread, c.last_active, c.json, f.rowid, f.gram_made, f.title, f.rest FROM chat_find AS f LEFT JOIN chat AS c ON c.station = f.station AND c.archived = 0 AND c.id = f.id WHERE (f.key < ?1 OR f.key > ?1) LIMIT ?2"
+let CHAT_FIND_PARTS_ROW_READ : String = "SELECT f.station, f.id, c.thread, c.last_active, c.json, f.rowid, f.gram_made, f.title, f.rest FROM chat_find AS f LEFT JOIN chat AS c ON c.station = f.station AND c.archived = 0 AND c.id = f.id WHERE f.station = ?1 AND f.id = ?2 AND f.rowid = ?3 AND f.key = '' AND f.gram_made = ?4"
 
 fn chat_find_rows_typed(db : sql::Sql, stmt : String, params : Array[sql::SqlParam]) -> sql::SqlResult[Array[ChatFindRecord]] {
   rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> ChatFindRecord {
