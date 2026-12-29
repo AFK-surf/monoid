@@ -210,6 +210,51 @@ fn credit_limit_phrases() -> Array[String] {
   ]
 }
 
+fn base_auth_words() -> Array[String] {
+  [
+    "unauthorized",
+    "authenticat",
+    "not logged in",
+    "sign in",
+    "log in",
+    "api key",
+    "permission_denied",
+    "invalid credential",
+    "bearer token",
+    "invalid_token",
+    "invalid_grant",
+    "token expired",
+    "expired token",
+    "expiredtoken",
+    "can't receive replies",
+    "cannot receive replies",
+    "verification portal",
+    "disabled in this account for violation of terms of service",
+  ]
+}
+
+fn refused_phrases() -> Array[String] {
+  [
+    "request not allowed",
+    "unsupported_country",
+    "unsupported country",
+    "not available in your region",
+    "region is not supported",
+    "not authorized in this region",
+    "user location is not supported",
+  ]
+}
+
+fn block_page_phrases() -> Array[String] {
+  [
+    "<html",
+    "<!doctype html",
+    "attention required",
+    "just a moment",
+    "cloudflare",
+  ]
+}
+
 /// claude.ts `classifyResult`: what failed a turn whose result was an error, by what it said.
 pub fn classify_result(text : String) -> String {
   let lower = jscase::lower(text)
@@ -219,9 +264,23 @@ pub fn classify_result(text : String) -> String {
   if jscase::has_word(lower, "402") || any_contains(lower, credit_limit_phrases()) {
     return "rate_limit"
   }
-  if jscase::has_word(lower, "401") ||
-  jscase::has_word(lower, "403") ||
-  lower.contains("authenticat") ||
+  if jscase::has_word(lower, "401") {
+    return "auth"
+  }
+  if jscase::has_word(lower, "403") {
+    if any_contains(lower, base_auth_words()) ||
+    lower.contains("token") ||
+    lower.contains("scope") {
+      return "auth"
+    } else if any_contains(lower, refused_phrases()) {
+      return "refused"
+    } else if any_contains(lower, block_page_phrases()) {
+      return "blocked"
+    } else {
+      return "denied"
+    }
+  }
+  if lower.contains("authenticat") ||
   lower.contains("api key") ||
   lower.contains("can't receive replies") ||
   lower.contains("cannot receive replies") ||
@@ -292,42 +351,9 @@ pub fn failure_of(
   limit : Array[String] = [],
 ) -> String {
   let lower = jscase::lower(text)
-  let base_auth : Array[String] = [
-    "unauthorized",
-    "authenticat",
-    "not logged in",
-    "sign in",
-    "log in",
-    "api key",
-    "permission_denied",
-    "invalid credential",
-    "bearer token",
-    "invalid_token",
-    "invalid_grant",
-    "token expired",
-    "expired token",
-    "expiredtoken",
-    "can't receive replies",
-    "cannot receive replies",
-    "verification portal",
-    "disabled in this account for violation of terms of service",
-  ]
-  let refused_words : Array[String] = [
-    "request not allowed",
-    "unsupported_country",
-    "unsupported country",
-    "not available in your region",
-    "region is not supported",
-    "not authorized in this region",
-    "user location is not supported",
-  ]
-  let block_page : Array[String] = [
-    "<html",
-    "<!doctype html",
-    "attention required",
-    "just a moment",
-    "cloudflare",
-  ]
+  let base_auth = base_auth_words()
+  let refused_words = refused_phrases()
+  let block_page = block_page_phrases()
   let base_limit : Array[String] = [
     "rate limit",
     "rate_limit",

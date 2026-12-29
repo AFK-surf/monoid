@@ -11,6 +11,7 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "parse_claude"
 import "sql_db"
 import "station_drivers"
 import "station_jobs"
@@ -281,5 +282,164 @@ test "claude_restriction_circuit: Claude subscription models_due uses 24h while 
   debug_assert(door.models_due(db, claude_p, start + CLAUDE_MODELS_EVERY_MS), "claude due at 24h")
 
   db.close()
+  rl_rm_tree(dir)
+}
+
+test "claude_restriction_circuit: real parse_claude 403 classification feeds circuit breaker and Poke stop" (w : World) {
+  station_sys::set_world(w)
+  let cf_403 = "HTTP 403 <html><title>Just a moment...</title>Cloudflare</html>"
+  let bare_403 = "API Error: 403 Access denied"
+  debug_assert(parse_claude::classify_result(cf_403) == "blocked", "Cloudflare 403 classifies as blocked")
+  debug_assert(parse_claude::classify_result(bare_403) == "denied", "bare 403 classifies as denied")
+  debug_assert(parse_claude::classify_result(PR_A1_ORG_DISABLED) == "denied", "org-disabled 403 classifies as denied")
+
+  // Poke `ended` / `attempt_failed` receives non-retryable outcomes from real `parse_claude::classify_result`.
+  let h = Heard::{ said: "", text_id: "", used_tool: false, most: 4096, stop_at_tool: false }
+  match ended(h, Err(cf_403), false) {
+    Err(a) => debug_assert(a.reason == "blocked" && !a.retryable, "Cloudflare 403 -> blocked & not retryable")
+    Ok(_) => panic("expected Err for Cloudflare 403")
+  }
+  match ended(h, Err(bare_403), false) {
+    Err(a) => debug_assert(a.reason == "denied" && !a.retryable, "bare 403 -> denied & not retryable")
+    Ok(_) => panic("expected Err for bare 403")
+  }
+  match ended(h, Err(PR_A1_ORG_DISABLED), false) {
+    Err(a) => debug_assert(a.reason == "denied" && !a.retryable, "org-disabled 403 -> denied & not retryable")
+    Ok(_) => panic("expected Err for org-disabled 403")
+  }
+
+  // Chosen model stops immediately on restricted or refused/denied/blocked without falling back to Haiku.
+  let db = lrm_open_mem()
+  let data = lrm_tmp_dir("pr-a1-poke-chosen")
+  let cfg = ij_claude_cfg([
+    ("c1", "\"claude-haiku-5-5\",\"claude-opus-5-5\""),
+    ("c2", "\"claude-haiku-5-5\",\"claude-opus-5-5\""),
+  ])
+  let allow_all = fn(_ : String, _ : Option[String], _ : Option[String]) -> Bool { true }
+  let cands = pick_candidates_at(
+    db, data, cfg, [ij_session_row("s1", "claude", "c1", "")], Some("w1"), 1800000000000L, allow_all,
+    chosen=chosen_model("claude", "claude-opus-5-5"),
+  )
+  for hard_fail in [
+    attempt_failed("auth", PR_A1_ORG_DISABLED),
+    attempt_failed("refused", "403 Request not allowed"),
+    attempt_failed("denied", bare_403),
+    attempt_failed("blocked", cf_403),
+  ] {
+    let tried : Array[String] = []
+    let stop = host_runtime::CancelToken::new()
+    let res = run_intent_candidates(
+      cands,
+      stop,
+      fn() -> Int64 { 1000L },
+      50000000L,
+      fn(c : Candidate, _u : Int64) -> Result[String, Attempt] {
+        tried.push(c.ip.p.id + ":" + c.model.unwrap_or("") + ":" + c.tier)
+        Err(hard_fail)
+      },
+      fn(_c : Candidate, _a : Attempt) -> Unit { () },
+    )
+    debug_assert(res is Err("failed"), "chosen hard failure must abort Poke immediately")
+    debug_assert(tried.length() == 1 && tried[0] == "c1:claude-opus-5-5:chosen", "must not fall back to Haiku: " + tried.join(","))
+  }
+  db.close()
+  lrm_rm_dir(data)
+}
+
+test "claude_restriction_circuit: twin profiles excluded on restriction, passive turns still record restriction, and stale HostSaid never wakes" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr-a1-twins")
+  ssr_write_cloud(dir, "st-host", "Host-Station")
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    ("workspace", base_codec::json_str("ws1")),
+    ("workspaces", base_codec::json_arr([base_codec::json_str("ws1")])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-a")),
+        ("name", base_codec::json_str("a@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-a")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-twin")),
+        ("name", base_codec::json_str("a-twin@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-twin")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc-b")),
+        ("name", base_codec::json_str("b@example.com")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc-b")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(dir)
+  let (door, _pool) = br_make_door(dir)
+  let eng = r2_test_engine(dir, owner.events)
+  wire_failover_profile_hooks(db, owner, door, now_fn=fn() -> Int64 { 20000L })
+
+  let ok_q = "{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":10}],\"checkedAt\":1000}"
+  let chk_shared = "{\"state\":\"ok\",\"account\":\"acct-shared-1\",\"models\":[\"claude-sonnet-4-6\"],\"checkedAt\":1000}"
+  let chk_other = "{\"state\":\"ok\",\"account\":\"acct-other-2\",\"models\":[\"claude-sonnet-4-6\"],\"checkedAt\":1000}"
+  fo_set_status(db, "cc-a", chk_shared, ok_q)
+  fo_set_status(db, "cc-twin", chk_shared, ok_q)
+  fo_set_status(db, "cc-b", chk_other, ok_q)
+
+  // 1. P1-3 (auth_failure_outcome): restricting cc-a skips cc-twin (same confirmed account_key) and switches to cc-b.
+  fo_seed_session(db, "s-twin-1", "claude", "cc-a", 0, "NULL", "claude-sonnet-4-6")
+  match auth_failure_outcome(None, db, owner, "s-twin-1", "cc-a", "message", PR_A1_ORG_DISABLED, 20000L, tried=[]) {
+    AuthSwitched(next_id, _, _) => debug_assert(next_id == "cc-b", "must skip cc-twin and switch to cc-b, got " + next_id)
+    _ => panic("expected AuthSwitched to cc-b")
+  }
+
+  // 2. P1-3 (settle_auth_recheck_failed_switch): suspended turn on restricted cc-a skips cc-twin and switches to cc-b.
+  fo_set_status(db, "cc-a", chk_shared, ok_q)
+  fo_set_status(db, "cc-twin", chk_shared, ok_q)
+  fo_set_status(db, "cc-b", chk_other, ok_q)
+  fo_seed_session(db, "s-twin-2", "claude", "cc-a", 0, "NULL", "claude-sonnet-4-6")
+  let wt = SuspendedAuthTurn::{
+    key: "s-twin-2",
+    run: r2_make_run("cc-a", "t-twin-2", []),
+    error_msg: PR_A1_ORG_DISABLED,
+    fail_kind: TurnFailKind::Denied,
+    login_gen: 1L,
+    suspended_at_mono_ms: 0L,
+  }
+  let switched : Array[String] = []
+  let on_start = Some(fn(row : Map[String, base_codec::Json], _t : String, _p : String, _tr : Array[String]) -> Result[Unit, String] {
+    switched.push(text_column(row, "profile"))
+    Ok(())
+  })
+  debug_assert(settle_auth_recheck_failed_switch(None, None, eng, db, owner, wt, 21000L, on_start), "settle_auth_recheck_failed_switch resumed on cc-b")
+  debug_assert(switched.length() == 1 && switched[0] == "cc-b", "suspended switch must skip cc-twin and pick cc-b, got " + switched.join(","))
+
+  // 3. P2-1: passive turn kinds (nudge/title/refill) still record restriction before returning AuthStop.
+  for kind in ["nudge", "title", "refill"] {
+    fo_set_status(db, "cc-a", chk_shared, ok_q)
+    let out = auth_failure_outcome(None, db, owner, "s-twin-1", "cc-a", kind, PR_A1_ORG_DISABLED, 22000L, tried=[])
+    debug_assert(out is AuthStop, kind + " must return AuthStop")
+    debug_assert(stored_is_restricted_blocked(status_of(db, "cc-a").1), kind + " must still persist restricted blocked status")
+  }
+
+  // 4. P2-2: stale HostSaid (!accepted) never wakes even when DB still shows check=ok & quota=ok.
+  fo_set_status(db, "cc-b", chk_other, ok_q)
+  let done_host = ProfileDone::HostSaid(1L, "cc-b", true, "{}", "", true)
+  debug_assert(auth_recheck_decision(db, done_host, false) == Some(("cc-b", false, true)), "stale HostSaid must not wake")
+  debug_assert(auth_recheck_decision(db, done_host, false, profile_missing=true) == Some(("cc-b", false, false)), "stale HostSaid with missing profile settles all")
+  debug_assert(auth_recheck_decision(db, done_host, true) == Some(("cc-b", true, false)), "accepted ok HostSaid wakes")
+
+  unwire_failover_profile_hooks(owner, door)
+  store.close()
   rl_rm_tree(dir)
 }

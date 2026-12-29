@@ -1755,7 +1755,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
           limit_moved = self.on_limit_quota_settled(Some(w), db, owner, id, eff_acc, quota_last_ok_checked_at(out_j), failed, owner.wall_ms(w))
         }
       }
-      changed || limit_moved
+      return (!stale, changed || limit_moved)
     }
     Shared(token,_) => { match self.asker(token) { Some(a) => self.answer_overview(a, Direct, overview_for(Some(a.viewer))); None => () }; true }
     ProfileMoved(token,there) => self.finish_profile_move(token, Ok(there), overview_for)

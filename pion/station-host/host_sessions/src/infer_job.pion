@@ -147,7 +147,12 @@ fn run_intent_candidates(
       Err(a) => a
     }
     on_fail(c, outcome)
-    if c.chosen { continue }
+    if c.chosen {
+      if station_drivers::provider_account_restricted(outcome.message) || ["refused", "blocked", "denied"].contains(outcome.reason) {
+        return Err("failed")
+      }
+      continue
+    }
     if outcome.timeout { return Err("timeout") }
     if !outcome.retryable { return Err("failed") }
     if outcome.skip { failed.push(c.ip.p.id) }
