@@ -323,6 +323,19 @@ fn chat_part_stamp(db : sql::Sql, st : String) -> (Int64, Int64) {
   (store::station_part_trig_gen_sync(db, st), store::station_part_col_gen_sync(db, st, "part"))
 }
 
+fn StationRowsMemo::clear(self : StationRowsMemo) -> Unit {
+  self.rows.clear()
+  self.homes.clear()
+  self.fits_checked.clear()
+  self.kept_by_ws.clear()
+  self.choose_row_parts.clear()
+  self.chat_parts.clear()
+  self.chat_parts_absent.clear()
+  self.last_seen_kept.clear()
+  self.last_seen_db_id = -1
+  self.last_seen_gen = -1L
+}
+
 fn StationRowsMemo::clear_chat_parts(self : StationRowsMemo) -> Unit {
   self.chat_parts.clear()
   self.chat_parts_absent.clear()

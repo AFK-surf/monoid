@@ -1,0 +1,192 @@
+// Regression tests for `newChat.place` / `newChat.create` read-scope reuse (`new_chat_read_once`),
+// lazy `choose_overview(station)` reads in `choose_ask_on`, and `StationRowsMemo::clear`.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "present"
+
+fn ncp_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("newchat_place_scope_test: " + msg) }
+}
+
+fn ncp_reset_cold(core : ClientCore) -> Unit {
+  core.overview_cache.clear_entries()
+  core.overview_cache.reset_counters()
+}
+
+test "newChat.place and newChat.create build station rows once per synchronous planning call" {
+  // 1) Async newChat.place on multi-station auto workspace
+  let rt1 = effect::Runtime::new()
+  let (core1, _, oak1) = cp_core(rt1, ChStation::new())
+  ncp_reset_cold(core1)
+  ncp_must(ch_call(core1, 1, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p1\"}").is_none(), "async newChat.place queued")
+  let rm1 = core1.overview_cache.station_rows_made
+  ncp_must(rm1 == 3, "newChat.place station_rows_made=" + rm1.to_string() + " want 3")
+  ncp_must(core1.overview_cache.scope_depth == 0, "newChat.place scope_depth leaked")
+  let _ = rt1.run_ready()
+  oak1.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt1.run_ready()
+  ncp_must(cp_at(ch_later(core1, 1)) == ch_st("st3"), "newChat.place resolves to st3")
+
+  // 2) Sync fallback newChat.place (route == Some(false))
+  let rt2 = effect::Runtime::new()
+  let (core2, _, _) = cp_core(rt2, ChStation::new())
+  core2.choose.place_routes.set(ch_st("st3"), ChooseRoute::{ link: 0, route: Some(false), ahead: false })
+  ncp_reset_cold(core2)
+  let sync_place = ch_ok(core2, 2, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:p2\"}")
+  let rm2 = core2.overview_cache.station_rows_made
+  ncp_must(ch_s(sync_place, "station") == ch_st("st3"), "sync newChat.place resolves to st3")
+  ncp_must(rm2 == 3, "sync newChat.place station_rows_made=" + rm2.to_string() + " want 3")
+  ncp_must(core2.overview_cache.scope_depth == 0, "sync newChat.place scope_depth leaked")
+
+  // 3) newChat.create with place=true (async planning segment; offline skips synchronous dispatch)
+  let rt3 = effect::Runtime::new()
+  let (core3, _, _) = cp_core(rt3, ChStation::new())
+  core3.local_outbox.online = false
+  ncp_reset_cold(core3)
+  let created_async = ch_ok(core3, 3, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:c1\",\"place\":true}")
+  let rm3 = core3.overview_cache.station_rows_made
+  ncp_must(ch_s(created_async, "station") == ch_st("st3"), "newChat.create(place=true) returns ok")
+  ncp_must(rm3 == 3, "newChat.create(place=true,offline) station_rows_made=" + rm3.to_string() + " want 3")
+  ncp_must(core3.overview_cache.scope_depth == 0, "newChat.create(place=true) scope_depth leaked")
+
+  // 3b) newChat.create with place=true online: 1 pass in plan (3) + 1 pass in place_pending_chat (3) after DB write
+  let rt3b = effect::Runtime::new()
+  let (core3b, _, _) = cp_core(rt3b, ChStation::new())
+  ncp_reset_cold(core3b)
+  let created_online = ch_ok(core3b, 30, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:c1b\",\"place\":true}")
+  let rm3b = core3b.overview_cache.station_rows_made
+  ncp_must(ch_s(created_online, "station") == ch_st("st3"), "newChat.create(place=true,online) returns ok")
+  ncp_must(rm3b == 6, "newChat.create(place=true,online) station_rows_made=" + rm3b.to_string() + " want 6")
+  ncp_must(core3b.overview_cache.scope_depth == 0, "newChat.create(place=true,online) scope_depth leaked")
+
+  // 4) newChat.create with place=false (choose_place_here async segment)
+  let rt4 = effect::Runtime::new()
+  let (core4, _, oak4) = cp_core(rt4, ChStation::new())
+  ncp_reset_cold(core4)
+  ncp_must(ch_call(core4, 4, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:c2\"}").is_none(), "newChat.create(place=false) queued")
+  let rm4 = core4.overview_cache.station_rows_made
+  ncp_must(rm4 == 3, "newChat.create(place=false) station_rows_made=" + rm4.to_string() + " want 3")
+  ncp_must(core4.overview_cache.scope_depth == 0, "newChat.create(place=false) scope_depth leaked")
+  let _ = rt4.run_ready()
+  oak4.answer("POST", "/scheduling/place", 200, CP_OFF)
+  let _ = rt4.run_ready()
+  ncp_must(ch_text(ch_later(core4, 4), ["ok", "station"]) == ch_st("st3"), "newChat.create(place=false) succeeds")
+
+  // 5) newChat.create with pre-placed placement (policy=false and policy=true): 1 pass in plan (3) + 1 in choose_used after write (3)
+  for policy in [false, true] {
+    let rt5 = effect::Runtime::new()
+    let (core5, _, _) = cp_core(rt5, ChStation::new())
+    let gen = cp_gen(core5)
+    core5.choose.placements.set("new:pp", ChoosePlacement::{ station: ch_st("st3"), policy, gen, carry: None })
+    ncp_reset_cold(core5)
+    let made = ch_ok(core5, 5, "newChat.create", "{\"station\":\"" + ch_st("st3") + "\",\"key\":\"new:pp\"}")
+    let rm5 = core5.overview_cache.station_rows_made
+    ncp_must(ch_s(made, "station") == ch_st("st3"), "pre-placed create ok")
+    ncp_must(rm5 == 6, "pre-placed policy=" + policy.to_string() + " station_rows_made=" + rm5.to_string() + " want 6")
+    ncp_must(core5.overview_cache.scope_depth == 0, "pre-placed scope_depth leaked")
+  }
+}
+
+test "real SQLite: newChat.place, newChat.create(place=true), and agg preview parse zero full overviews" {
+  let (core, dbs, _) = ns_open(3)
+  core.choose_put("ws:" + OPS_WS + ":preset", None)
+  let st = pcs_address(1)
+  ce_unwarm(core)
+  ncp_reset_cold(core)
+  let preview = match core.choose_ask_on(st, "new", None, preview=true) {
+    Ok(a) => a
+    Err(e) => panic("real sqlite preview failed: " + e.message)
+  }
+  ncp_must(present::cj_text(preview, "model").is_some(), "preview resolved model")
+  ncp_must(core.overview_cache.overviews_read == 0, "agg preview overviews_read=" + core.overview_cache.overviews_read.to_string() + " want 0")
+
+  // Run newChat.place cold on real SQLite (ns_open sets schedulingEnforced=true so it sends /scheduling/place async).
+  ncp_reset_cold(core)
+  let _ = ch_call(core, 1, "newChat.place", "{\"scope\":\"" + OPS_WS + "\",\"station\":\"" + st + "\",\"key\":\"new:rs1\"}")
+  ncp_must(core.overview_cache.station_rows_made == 3, "real sqlite place station_rows_made=" + core.overview_cache.station_rows_made.to_string() + " want 3")
+  ncp_must(core.overview_cache.overviews_read == 0, "real sqlite place overviews_read=" + core.overview_cache.overviews_read.to_string() + " want 0")
+  ncp_must(core.overview_cache.scope_depth == 0, "real sqlite place scope_depth leaked")
+
+  // Run newChat.create(place=true) cold on real SQLite.
+  core.local_outbox.online = false
+  ncp_reset_cold(core)
+  let created = ch_ok(core, 2, "newChat.create", "{\"station\":\"" + st + "\",\"key\":\"new:rs2\",\"place\":true}")
+  ncp_must(ch_s(created, "station") == st, "real sqlite create(place=true) ok")
+  ncp_must(core.overview_cache.station_rows_made == 3, "real sqlite create station_rows_made=" + core.overview_cache.station_rows_made.to_string() + " want 3")
+  ncp_must(core.overview_cache.overviews_read == 0, "real sqlite create overviews_read=" + core.overview_cache.overviews_read.to_string() + " want 0")
+  ncp_must(core.overview_cache.scope_depth == 0, "real sqlite create scope_depth leaked")
+  dbs.dispose()
+}
+
+test "choose_ask_on reads full overview lazily for missing, ultrafast, and agyFileInput branches" {
+  // 1) missing && carry.is_none() triggers lazy overview read for unavailable_profiles error
+  let rt_m = effect::Runtime::new()
+  let core_m = ch_core(rt_m, ChStation::new())
+  ch_overview(core_m, "st1", "{\"profiles\":[{\"id\":\"p1\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"check\":{\"state\":\"failed\"}}]}")
+  ncp_reset_cold(core_m)
+  match core_m.choose_ask_on(ch_st("st1"), "new", None) {
+    Err(e) => ncp_must(e.message == i18n::tr(core_m.lang, "core-logic.choose.error.unavailable_profiles"), "missing error: " + e.message)
+    Ok(v) => panic("expected unavailable_profiles, got " + base_codec::json_stringify(v))
+  }
+  ncp_must(core_m.overview_cache.overviews_read >= 1, "missing branch must read overview lazily")
+
+  // 2) ultrafast unavailable (non-preview, carry forces agg.is_none()) triggers lazy overview read
+  let rt_u = effect::Runtime::new()
+  let core_u = ch_core(rt_u, ChStation::new())
+  ch_overview(core_u, "st1", "{\"profiles\":[{\"id\":\"p2\",\"runtimes\":[\"codex\"],\"models\":[\"gpt-6-astra\"],\"fast\":false,\"check\":{\"codexUltrafastModels\":[]}}]}")
+  let ultra_carry = base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str("gpt-6-astra")), ("speed", base_codec::json_str("ultrafast"))])
+  ncp_reset_cold(core_u)
+  match core_u.choose_ask_on(ch_st("st1"), "new", Some(ultra_carry)) {
+    Err(e) => ncp_must(e.message == i18n::tr(core_u.lang, "core-logic.choose.error.ultrafast_unavailable"), "ultrafast error: " + e.message)
+    Ok(v) => panic("expected ultrafast_unavailable, got " + base_codec::json_stringify(v))
+  }
+  ncp_must(core_u.overview_cache.overviews_read >= 1, "ultrafast branch must read overview lazily")
+
+  // 3) agyFileInput (non-auto / carry forces agg.is_none()) triggers lazy overview read and reflects station capability
+  let rt_a = effect::Runtime::new()
+  let core_a = ch_core(rt_a, ChStation::new())
+  ch_overview(core_a, "st1", "{\"features\":[\"sessionAgyFileInput\"],\"profiles\":[{\"id\":\"pa\",\"runtimes\":[\"agy\"],\"models\":[\"gemini-4-neon\"],\"check\":{\"state\":\"ok\"}}]}")
+  let agy_carry = base_codec::json_obj([("runtime", base_codec::json_str("agy")), ("model", base_codec::json_str("gemini-4-neon")), ("agyFileInput", base_codec::json_bool(true))])
+  ncp_reset_cold(core_a)
+  let agy_ask = match core_a.choose_ask_on(ch_st("st1"), "new", Some(agy_carry)) {
+    Ok(a) => a
+    Err(e) => panic("agy ask failed: " + e.message)
+  }
+  ncp_must(present::cj_bool(agy_ask, "agyFileInput") == Some(true), "agyFileInput preserved: " + base_codec::json_stringify(agy_ask))
+  ncp_must(core_a.overview_cache.overviews_read >= 1, "agyFileInput branch must read overview lazily")
+}
+
+test "StationRowsMemo::clear empties all memo maps and resets db/gen stamps in clear_entries and drop_stations" {
+  let cache = OverviewCache::new()
+  cache.station_rows.fits_checked.set("ws/a", true)
+  cache.station_rows.choose_row_parts.set("ws/a", (1L, None))
+  cache.station_rows.chat_parts.set("ws/a", base_codec::Json::Null)
+  cache.station_rows.chat_parts_absent.set("ws/a", true)
+  cache.station_rows.last_seen_kept.set("ws/a", Some(2.0))
+  cache.station_rows.last_seen_db_id = 7
+  cache.station_rows.last_seen_gen = 99L
+  cache.clear_entries()
+  ncp_must(
+    cache.station_rows.fits_checked.length() == 0 &&
+    cache.station_rows.choose_row_parts.length() == 0 &&
+    cache.station_rows.chat_parts.length() == 0 &&
+    cache.station_rows.chat_parts_absent.length() == 0 &&
+    cache.station_rows.last_seen_kept.length() == 0 &&
+    cache.station_rows.last_seen_db_id == -1 &&
+    cache.station_rows.last_seen_gen == -1L,
+    "clear_entries clears StationRowsMemo",
+  )
+
+  cache.station_rows.fits_checked.set("ws/b", true)
+  cache.station_rows.last_seen_db_id = 3
+  cache.station_rows.last_seen_gen = 42L
+  cache.drop_stations(fn(st : String) -> Bool { st == "ws/b" })
+  ncp_must(
+    cache.station_rows.fits_checked.length() == 0 &&
+    cache.station_rows.last_seen_db_id == -1 &&
+    cache.station_rows.last_seen_gen == -1L,
+    "drop_stations clears StationRowsMemo",
+  )
+}
