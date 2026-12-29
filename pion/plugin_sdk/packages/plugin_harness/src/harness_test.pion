@@ -450,3 +450,31 @@ test "harness: random_bytes is bounded" {
   ck(res[0] == "random_len" && res[1] == "random_len" && res[2] == "random_len", "out of range refused")
   ck(res[3].starts_with("ok") && res[4].starts_with("ok"), "0..1024 served")
 }
+
+test "harness: OP_UI_DATA omits config so exact 16384B payload passes through unchanged" {
+  let mut seen_len = -1
+  let mut had_config = true
+  let h = Harness::of_text(manifest_text(), fn(op : Int, t : String) -> String {
+    if op == proto::OP_UI_DATA {
+      seen_len = t.length()
+      had_config = t.contains("\"config\"")
+    }
+    done(proto::Json::Null)
+  })
+  h.set_now(1000L)
+  let base = "{\"rev\":1,\"chats\":[],\"state\":{\"pad\":\"\"},\"nowMs\":1000}"
+  let need = proto::CHAT_LIST_WINDOW_MAX_BYTES - base.length()
+  let pad = StringBuilder::new()
+  for _ in 0..<need {
+    pad.write_string("x")
+  }
+  let req = proto::obj([
+    ("rev", proto::ji(1L)),
+    ("chats", proto::Json::Arr([])),
+    ("state", proto::obj([("pad", proto::js(pad.to_string()))])),
+    ("nowMs", proto::ji(1000L)),
+  ])
+  ck(proto::json_text(req).length() == proto::CHAT_LIST_WINDOW_MAX_BYTES, "exact 16384B fixture")
+  ck(h.call(proto::OP_UI_DATA, req).is_done(), "OP_UI_DATA call succeeded")
+  ck(seen_len == proto::CHAT_LIST_WINDOW_MAX_BYTES && !had_config, "exact 16384B without config, got " + seen_len.to_string())
+}

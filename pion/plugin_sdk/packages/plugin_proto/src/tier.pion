@@ -97,7 +97,7 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
   if caps.ui_actions.length() > 0 {
     let mut t = Tier::Tier1PureWorkspace
     for act in caps.ui_actions {
-      if act != "chat.open" {
+      if ui_action_is_mutating(act) {
         t = Tier::Tier2Networked
         break
       }

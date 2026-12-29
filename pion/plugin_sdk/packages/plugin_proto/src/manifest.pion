@@ -54,8 +54,8 @@ pub let DEFAULT_CONCURRENT_OPS : Int64 = 4L
 pub let MAX_KV_BYTES : Int64 = 16777216L
 
 pub let VIEW_SLOTS : ImmArray[String] = ["message_card", "sidebar_applet", "main_page", "chat_list", "settings_panel"]
-/// Host actions a `chat_list` view may request via `capabilities.uiActions` and `Effect::UiAction`.
-pub let UI_ACTIONS : ImmArray[String] = ["chat.open", "chat.archive", "chat.new", "chat.pin", "chat.mark_read"]
+/// Host actions a view may request via `capabilities.uiActions` and `Effect::UiAction`.
+pub let UI_ACTIONS : ImmArray[String] = ["chat.open", "chat.archive", "chat.new", "chat.pin", "chat.mark_read", "chat.set_tags"]
 /// Built-in rail icon names a plugin view may declare (`ViewContrib.icon`).
 pub let VIEW_ICONS : ImmArray[String] = [
   "boxes", "chart", "watch", "terminal", "folder", "file", "monitor", "server", "plug", "quota", "star", "bell", "list",
@@ -65,7 +65,7 @@ pub let UI_FILE_EXTS : ImmArray[String] = [".html", ".htm", ".md", ".markdown", 
 pub let HOOK_EVENTS : ImmArray[String] = [
   "chat.created", "chat.state_changed", "turn.started", "turn.completed", "job.ended", "card.answered",
 ]
-pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "members.public", "stations.meta"]
+pub let WORKSPACE_READ : ImmArray[String] = ["projects", "chats.meta", "chats.title", "members.public", "stations.meta"]
 pub let PROVIDER_KINDS : ImmArray[String] = ["credentials", "signal", "stt", "runtime"]
 /// How a runtime provider talks to its external agent process (`stdio` subprocess or `http_sse` HTTP stream).
 pub let RUNTIME_TRANSPORTS : ImmArray[String] = ["stdio", "http_sse"]
@@ -1640,29 +1640,8 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
       v.add(p, "unused", "host-mediated service/file embeds require a `main_page` view")
     }
   }
-  if capabilities.ui_actions.length() > 0 && unknown_points.length() == 0 {
-    let mut has_chat_list = false
-    for vw in contributes.views {
-      if vw.slot == "chat_list" {
-        has_chat_list = true
-        break
-      }
-    }
-    if !has_chat_list {
-      v.add("capabilities.uiActions", "unused", "ui actions require a `chat_list` view")
-    }
-  }
-  let mut has_chat_list_view = false
-  let mut has_other_view_slot = false
-  for vw in contributes.views {
-    if vw.slot == "chat_list" {
-      has_chat_list_view = true
-    } else if vw.slot.length() > 0 {
-      has_other_view_slot = true
-    }
-  }
-  if has_chat_list_view && has_other_view_slot {
-    v.add("contributes.views", "ambiguous_view_slots", "a manifest contributing `chat_list` views cannot mix other view slots")
+  if capabilities.ui_actions.length() > 0 && unknown_points.length() == 0 && contributes.views.length() == 0 {
+    v.add("capabilities.uiActions", "unused", "ui actions require a view")
   }
   let m = Manifest::{ id, version, name, summary, wasm, contributes, capabilities, limits, api_versions, unknown_points }
   match contributes.sched {

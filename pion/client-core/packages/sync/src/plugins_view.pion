@@ -410,7 +410,7 @@ pub fn plugin_tier_of_grant(key : String, params : Array[String]) -> String {
     "ui.actions" => {
       let mut mutating = false
       for act in params {
-        if act != "chat.open" {
+        if proto::ui_action_is_mutating(act) {
           mutating = true
           break
         }
