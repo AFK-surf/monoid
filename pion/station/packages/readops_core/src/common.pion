@@ -898,3 +898,13 @@ pub fn is_agy_file_input_name(name : String) -> Bool {
   }
   true
 }
+
+/// Whether the `merged` view projects `agy_text` (which `station_store` only builds after
+/// `entries.agy_text` exists). Reads the already-cached `sqlite_master_sql("view", "merged")`
+/// populated by `merged_read_ready` / `words_of`, costing zero extra SQLite VM steps.
+pub fn merged_has_agy_text(db : sql_db::Db) -> Bool {
+  match db.sqlite_master_sql("view", "merged") {
+    Ok(Some(sql)) => sql.contains("agy_text")
+    _ => false
+  }
+}

@@ -277,11 +277,7 @@ pub fn last_said_text(
         Err(e) => return Err(readops_core::map_step_err(e))
       }
       if ready {
-        let has_agy_merged = match sp_db.has_columns([("merged", "agy_text")]) {
-          Ok(cs) => cs.length() > 0 && cs[0]
-          Err(_) => false
-        }
-        let q = if has_agy_merged {
+        let q = if readops_core::merged_has_agy_text(sp_db) {
           "SELECT COALESCE(NULLIF(m.text, ''), m.agy_text) AS t FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.thread = ?"
         } else {
           "SELECT m.text AS t FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.said_n WHERE t.thread = ?"
@@ -860,14 +856,7 @@ pub fn search_chat_list_at(
           WORDS_MERGED
         }
         let direct = words != WORDS_MERGED
-        let scan_agy = if texts {
-          match sp_db.has_columns([("entries", "agy_text"), ("merged", "agy_text")]) {
-            Ok(cs) => cs.length() == 2 && cs[0] && (direct || cs[1])
-            Err(_) => false
-          }
-        } else {
-          false
-        }
+        let scan_agy = texts && readops_core::merged_has_agy_text(sp_db)
         match sp_db.each_row(search_scan_sql(false, texts, direct, scoped, project_mode, archived_mode, agy=scan_agy), params, fn(cur : sql_db::RowCursor) -> Unit {
           rows.push(SearchRow::{
             id: cur.json(0), title: cur.json(1), auto_title: cur.json(2), created_by: cur.json(3), created_at: cur.json(4),
@@ -1012,10 +1001,7 @@ pub fn search_chat_list_at(
             Ok(w) => w
             Err(e) => return Err(readops_core::map_sql_err(e))
           }
-          let has_agy_col = match sp_db.has_columns([("entries", "agy_text"), ("merged", "agy_text")]) {
-            Ok(cs) => cs.length() == 2 && cs[0] && (batch_words != WORDS_MERGED || cs[1])
-            Err(_) => false
-          }
+          let has_agy_col = readops_core::merged_has_agy_text(sp_db)
           let batch_sql = if batch_words == WORDS_MERGED {
             if has_agy_col { SEARCH_CHAT_TEXTS_BATCH_AGY_SQL } else { SEARCH_CHAT_TEXTS_BATCH_SQL }
           } else {

@@ -481,10 +481,7 @@ fn listed_message(
       Err(e) => Err(e)
     }
   }
-  let has_agy_merged = match db.has_columns([("merged", "agy_text")]) {
-    Ok(cols) => cols.length() > 0 && cols[0]
-    Err(_) => false
-  }
+  let has_agy_merged = readops_core::merged_has_agy_text(db)
   let q = if has_agy_merged { readops_core::LISTED_LAST_SAID_AT_AGY_SQL } else { readops_core::LISTED_LAST_SAID_AT_SQL }
   match readops_core::one(db, q, [thread, n]) {
     Ok(Some(row)) => Ok(readops_core::to_message(row))
@@ -584,10 +581,7 @@ pub fn listed_threads(
       let last_said_by : Map[String, base_codec::Json] = Map::new()
       let first_text_by : Map[String, base_codec::Json] = Map::new()
       if merged_ready {
-        let has_agy_merged = match sp_db.has_columns([("merged", "agy_text")]) {
-          Ok(cols) => cols.length() > 0 && cols[0]
-          Err(_) => false
-        }
+        let has_agy_merged = readops_core::merged_has_agy_text(sp_db)
         let last_rows = match ids_param {
           None => {
             let q = if has_agy_merged { readops_core::LISTED_LAST_SAID_ALL_AGY_SQL } else { readops_core::LISTED_LAST_SAID_ALL_SQL }
