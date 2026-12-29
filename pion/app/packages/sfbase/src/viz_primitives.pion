@@ -475,8 +475,10 @@ fn viz_range_nice_ticks(lo : Double, hi : Double) -> Array[Double] {
 fn viz_render_range_bar(
   parent : view::View,
   store : VizWidgetStore,
+  hears : VizHears,
   obj : collections::OrderedMap[String, codec::Json],
   in_row : Bool,
+  chat : Option[VizInline],
 ) -> Unit {
   let title = viz_json_str(obj, "title", viz_json_str(obj, "label", ""))
   let unit = viz_json_str(obj, "unit", "")
@@ -553,6 +555,38 @@ fn viz_render_range_bar(
   // (the domain, and what each lane says at its end, made once as what they read changes and shared by every lane:
   // never each lane's own pass over all of them)
   let dom = signals::computed_ref(fn(_) { compute_domain() })
+  let two_d = fn(n : Int64) -> String { if n < 10L { "0" + n.to_string() } else { n.to_string() } }
+  let epoch_parts = fn(ms_d : Double) -> (Int64, Int64, Int64, Int64) {
+    let ms = ms_d.to_int64()
+    let day_ms = 86400000L
+    let mut z = ms / day_ms
+    let rem = ms % day_ms
+    let day_rem = if rem < 0L { z -= 1L; rem + day_ms } else { rem }
+    let hour = day_rem / 3600000L
+    let min = (day_rem % 3600000L) / 60000L
+    z += 719468L
+    let era = (if z >= 0L { z } else { z - 146096L }) / 146097L
+    let doe = z - era * 146097L
+    let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+    let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+    let mp = (5L * doy + 2L) / 153L
+    let day = doy - (153L * mp + 2L) / 5L + 1L
+    let month = if mp < 10L { mp + 3L } else { mp - 9L }
+    (month, day, hour, min)
+  }
+  let fmt_md = fn(ms_d : Double) -> String {
+    let (m, d, _, _) = epoch_parts(ms_d)
+    two_d(m) + "/" + two_d(d)
+  }
+  let fmt_ms_range = fn(a : Double, b : Double) -> String {
+    let (m1, d1, h1, mn1) = epoch_parts(a)
+    let (m2, d2, h2, mn2) = epoch_parts(b)
+    if m1 == m2 && d1 == d2 {
+      two_d(m1) + "/" + two_d(d1) + " " + two_d(h1) + ":" + two_d(mn1) + "–" + two_d(h2) + ":" + two_d(mn2)
+    } else {
+      two_d(m1) + "/" + two_d(d1) + "–" + two_d(m2) + "/" + two_d(d2)
+    }
+  }
   let texts = signals::computed_ref(fn(_) {
     let (dmin, _, _, _) = dom.get()
     let u = viz_interp(store, unit)
@@ -564,7 +598,11 @@ fn viz_render_range_bar(
         let s_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "start"), dmin)
         let e_v = viz_eval_num_json(store, collections::ordered_map_get_mapkey(lo, "end"), s_v)
         let (a, b) = if s_v <= e_v { (s_v, e_v) } else { (e_v, s_v) }
-        viz_fmt_clean_double(a) + "–" + viz_fmt_clean_double(b) + (if u != "" { " " + u } else { "" })
+        if u == "ms" && a >= 1.0e11 {
+          fmt_ms_range(a, b)
+        } else {
+          viz_fmt_clean_double(a) + "–" + viz_fmt_clean_double(b) + (if u != "" { " " + u } else { "" })
+        }
       }
     })
   })
@@ -692,6 +730,8 @@ fn viz_render_range_bar(
           }, loc="src/sfbase/viz_primitives.pion@stillfail")
           for idx, lo in lane_objs {
             let l_tone = viz_json_str(lo, "tone", viz_json_str(lo, "color", ""))
+            let l_chat_key = viz_json_str(lo, "chatKey", "")
+            let l_id = viz_json_str(lo, "id", "")
             let lane_y = viz_lane_h * idx.to_double()
             let bounds = fn() -> (Double, Double) {
               let (dmin, _, _, _) = dom.get()
@@ -716,6 +756,51 @@ fn viz_render_range_bar(
                 if t == "" { sf::theme().p.text } else { viz_tone_color(t, idx) }
               }), loc="src/sfbase/viz_primitives.pion@stillfail")
               .radius(.Is(viz_lane_bar_h * 0.5), loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
+              if l_chat_key != "" {
+                seg.on_press(fn() {
+                  match store.chat_slot {
+                    Some(slot) => (slot.open)(l_chat_key)
+                    Option::None => ()
+                  }
+                })
+                |> ignore
+              } else if l_id != "" {
+                let ev_obj = lo
+                seg.on_press(fn() {
+                  viz_run_action(store, hears, ev_obj, chat?=chat)
+                })
+                |> ignore
+              }
+            }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+          }
+          // Optional `now` vertical reference line
+          if collections::ordered_map_contains_mapkey(obj, "now") {
+            let now_json = collections::ordered_map_get_mapkey(obj, "now")
+            tracks.box(fn(now_line) {
+              now_line.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .offset(.By(fn() {
+                let nv = viz_eval_num_json(store, now_json, dom.get().0)
+                (sf::dclamp(to_x(nv) - 1.0, 0.0, track_w() - 2.0), 0.0)
+              }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .width(.Is(Some(2.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .height(.Is(Some(lanes_h)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .ground(.By(fn() { sf::theme().p.red }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .radius(.Is(1.0), loc="src/sfbase/viz_primitives.pion@stillfail")
+              |> ignore
+            }, loc="src/sfbase/viz_primitives.pion@stillfail")
+            |> ignore
+            tracks.box(fn(now_dot) {
+              now_dot.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .offset(.By(fn() {
+                let nv = viz_eval_num_json(store, now_json, dom.get().0)
+                (sf::dclamp(to_x(nv) - 3.0, 0.0, track_w() - 6.0), -3.0)
+              }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .width(.Is(Some(6.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .height(.Is(Some(6.0)), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .ground(.By(fn() { sf::theme().p.red }), loc="src/sfbase/viz_primitives.pion@stillfail")
+              .radius(.Is(3.0), loc="src/sfbase/viz_primitives.pion@stillfail")
               |> ignore
             }, loc="src/sfbase/viz_primitives.pion@stillfail")
             |> ignore
@@ -743,8 +828,11 @@ fn viz_render_range_bar(
           let (_, _, ticks, _) = dom.get()
           collections::arr_mapi(ticks, fn(i, tv) { (i, tv) })
         }, fn(p) { p.0 }, fn(tw, p) {
-          let words = fn() { viz_fmt_clean_double(p.get().1) }
-          let box_w = 40.0
+          let words = fn() {
+            let tv = p.get().1
+            if viz_interp(store, unit) == "ms" && tv >= 1.0e11 { fmt_md(tv) } else { viz_fmt_clean_double(tv) }
+          }
+          let box_w = 56.0
           tw.over(.Is(true), loc="src/sfbase/viz_primitives.pion@stillfail")
           .width(.Is(Some(box_w)), loc="src/sfbase/viz_primitives.pion@stillfail")
           .offset(.By(fn() {

@@ -43,7 +43,7 @@ pub fn chat_columns(j : String) -> Array[(String, String)] {
 pub let CHAT_MADE : String = "8"
 
 /// `chat_columns`' expression of `name` of the JSON `j`.
-fn chat_column_of(name : String, j : String) -> String {
+pub fn chat_column_of(name : String, j : String) -> String {
   for c in chat_columns(j) {
     if c.0 == name { return c.1 }
   }

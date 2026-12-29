@@ -1,0 +1,933 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "plugin_proto" as proto
+import "settings"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// Host runtime bridge for `views.chat_list` plugins: reactive `OP_UI_DATA` push with monotonic `rev`,
+// dedup, and <= 16 KiB bounding; authorized `ChatItem` lookup for `chat_section`; and validated `UiAction`
+// / `UiQuery` dispatch.
+
+///|
+/// Compute the remaining `OP_UI_DATA` payload budget after reserving space for host-injected fields
+/// (`rev`, `layout`, `selectedChat`, `state`, and a 13-digit `nowMs`). Returns `Err` when the host
+/// envelope itself leaves fewer than 256 bytes for the core window.
+pub fn plugin_chat_list_data_budget(v : PluginView, layout_w : Int, layout_h : Int, compact : Bool) -> Result[Int, String] {
+  let selected = v.selected_chat.untracked()
+  let overhead_fields : Array[(String, proto::Json)] = [
+    ("rev", proto::ji(9999999999L)),
+    ("layout", proto::obj([
+      ("width", proto::ji(layout_w.to_int64())),
+      ("height", proto::ji(layout_h.to_int64())),
+      ("compact", proto::Json::Bool(compact)),
+    ])),
+    ("state", pv_state_proto(v)),
+    ("nowMs", proto::ji(9999999999999L)),
+  ]
+  if selected != "" {
+    overhead_fields.push(("selectedChat", proto::js(selected)))
+  }
+  let overhead = proto::json_text(proto::obj(overhead_fields)).to_bytes().length() + 16
+  let budget = proto::CHAT_LIST_WINDOW_MAX_BYTES - overhead
+  if budget < 256 {
+    return Err("OP_UI_DATA host envelope exceeds " + proto::CHAT_LIST_WINDOW_MAX_BYTES.to_string() + " bytes")
+  }
+  Ok(budget)
+}
+
+///|
+/// Build the `chatListPluginData` topic query parameters for a `chat_list` plugin view.
+pub fn plugin_chat_list_data_asked(v : PluginView, max_bytes~ : Int = 15360) -> (String, collections::OrderedMap[String, codec::Json]) {
+  let clamped = if max_bytes < 256 { 256 } else if max_bytes > 15360 { 15360 } else { max_bytes }
+  let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("scope", codec::Json::String(v.ws)),
+    ("maxBytes", codec::Json::Number(clamped.to_double(), Option::None)),
+  ])
+  let q_codec = pv_codec(v.data_query)
+  if q_codec is codec::Json::Object(qo) && qo.length() > 0 {
+    params.set("query", q_codec)
+  }
+  let include_title = match v.manifest {
+    Some(m) => m.capabilities.workspace_read.contains("chats.title")
+    Option::None => false
+  }
+  if include_title {
+    params.set("includeTitle", codec::Json::True)
+  }
+  ("chatListPluginData", params)
+}
+
+///|
+/// Ensure `v.store.chat_slot` is connected to `v.authorized_chats`, `v.selected_chat`, and `v.authorized_chats_ver`.
+pub fn plugin_view_bind_chat_slot(v : PluginView) -> Unit {
+  v.store.chat_slot = Some(VizChatSlot::{
+    lookup: fn(key : String) -> Option[ChatItem] {
+      collections::ordered_map_get_mapkey(v.authorized_chats, key)
+    },
+    open: fn(key : String) -> Unit {
+      guard collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else { return }
+      v.selected_chat.set(key)
+      match v.on_chat_open {
+        Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }, true)
+        Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })
+      }
+    },
+    selected: fn() -> String { v.selected_chat.get() },
+    version: fn() -> Int { v.authorized_chats_ver.get() },
+  })
+}
+
+///|
+/// Build a host `ChatItem` from a host-only `TypedClpHostRow` carried beside `chatListPluginData`.
+fn chat_item_from_clp_host_row(hr : core_bus::TypedClpHostRow) -> ChatItem {
+  ChatItem::{
+    ..chat_item(codec::Json::Null),
+    id: hr.id,
+    session: hr.session,
+    thread: match hr.thread { Some(th) => Some(th.to_double()); Option::None => Option::None },
+    title: hr.title,
+    unread: hr.unread,
+    station: hr.station,
+    station_name: hr.stationName,
+    state: hr.state,
+    tone: hr.tone,
+    state_lead: hr.stateLead,
+    last_seq: match hr.lastSeq { Some(s) => Some(s.to_double()); Option::None => Option::None },
+    people_text: hr.peopleText,
+    swipe_archive: hr.archived,
+    ago: hr.ago,
+    tags: hr.tags.items.to_array(),
+    pinned: Some(hr.pinned),
+    hidden: Some(false),
+  }
+}
+
+///|
+fn pv_authorized_chats_sig(m : collections::OrderedMap[String, ChatItem]) -> String {
+  let sig_buf = StringBuilder()
+  let it_sig = collections::ordered_map_iter_lazy(m)
+  while true {
+    match (it_sig.next)() {
+      Some((k, item)) => {
+        sig_buf.write_string(k)
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.title)
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.state)
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.state_lead)
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.tone)
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(if item.unread { "1" } else { "0" })
+        sig_buf.write_string(if item.pinned == Some(true) { "1" } else { "0" })
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.station_name)
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.people_text)
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(item.tags.join(","))
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(match item.last_seq { Some(s) => s.to_string(), Option::None => "" })
+        sig_buf.write_char('\u{1}')
+        sig_buf.write_string(match item.thread { Some(th) => th.to_string(), Option::None => "" })
+        sig_buf.write_char('\u{2}')
+      }
+      None => break
+    }
+  }
+  sig_buf.to_string()
+}
+
+///|
+/// Merge `v.host_rows` (current plugin window rows from core, covering beyond-first-window and archived)
+/// with `v.live_chats` (fresh rows from `chats(all)`, taking precedence when present).
+fn plugin_view_rebuild_authorized_chats(v : PluginView) -> Unit {
+  let next : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  let it_h = collections::ordered_map_iter_lazy(v.host_rows)
+  while true {
+    match (it_h.next)() {
+      Some((k, item)) => next.set(k, item)
+      None => break
+    }
+  }
+  let it_l = collections::ordered_map_iter_lazy(v.live_chats)
+  while true {
+    match (it_l.next)() {
+      Some((k, item)) => next.set(k, item)
+      None => break
+    }
+  }
+  let next_sig = pv_authorized_chats_sig(next)
+  if next_sig == v.authorized_chats_sig {
+    return
+  }
+  v.authorized_chats.clear()
+  let it = collections::ordered_map_iter_lazy(next)
+  while true {
+    match (it.next)() {
+      Some((k, item)) => v.authorized_chats.set(k, item)
+      None => break
+    }
+  }
+  v.authorized_chats_sig = next_sig
+  v.authorized_chats_ver.set(v.authorized_chats_ver.untracked() + 1)
+}
+
+///|
+/// Clear all chat-list data state and transition to `PluginViewState::Failed(msg)` on topic/budget errors
+/// so stale cards or empty boards are never shown as live results.
+pub fn plugin_view_fail_data(v : PluginView, msg : String) -> Unit {
+  v.host_rows.clear()
+  if v.authorized_chats.length() > 0 || v.authorized_chats_sig != "" {
+    v.authorized_chats.clear()
+    v.authorized_chats_sig = ""
+    v.authorized_chats_ver.set(v.authorized_chats_ver.untracked() + 1)
+  }
+  v.selected_chat.set("")
+  match v.on_split_clear {
+    Some(f) => f()
+    Option::None => ()
+  }
+  v.last_data_sig = ""
+  v.data_topic_failed = true
+  v.state.set(PluginViewState::Failed(msg))
+}
+
+///|
+/// Refresh `v.live_chats` from the workspace's `chats` topic value and rebuild `v.authorized_chats`
+/// (merged with `v.host_rows`). Handles both native typed bus (`chats_typed_of`) and JSON shapes.
+pub fn plugin_view_sync_authorized_chats(v : PluginView, chats_val : Option[codec::Json]) -> Unit {
+  let next : collections::OrderedMap[String, ChatItem] = collections::ordered_map_new()
+  let add_item = fn(item : ChatItem) {
+    let key_id = if item.session != "" { item.session } else { item.id }
+    if key_id != "" {
+      next.set(item.station + "/" + key_id, item)
+    }
+  }
+  match chats_val {
+    Some(cv) =>
+    match chats_typed_of(cv) {
+      Some(snap) => {
+        match snap.groups {
+          Some(gs) => {
+            for g in gs.items {
+              for t in g.items.items {
+                add_item(chat_item_from_typed(t))
+              }
+            }
+          }
+          Option::None => ()
+        }
+        for d in snap.days.items {
+          for t in d.items.items {
+            add_item(chat_item_from_typed(t))
+          }
+        }
+      }
+      Option::None =>
+      match cv {
+        codec::Json::Object(o) => {
+          match collections::ordered_map_get_mapkey(o, "groups") {
+            Some(codec::Json::Array(gs)) => {
+              for g in gs {
+                for row in settings::items(Some(g), "items") {
+                  add_item(chat_item(row))
+                }
+              }
+            }
+            _ => ()
+          }
+          match collections::ordered_map_get_mapkey(o, "days") {
+            Some(codec::Json::Array(ds)) => {
+              for d in ds {
+                for row in settings::items(Some(d), "items") {
+                  add_item(chat_item(row))
+                }
+              }
+            }
+            _ => ()
+          }
+          match collections::ordered_map_get_mapkey(o, "items") {
+            Some(codec::Json::Array(arr)) => {
+              for row in arr {
+                add_item(chat_item(row))
+              }
+            }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    Option::None => ()
+  }
+  v.live_chats.clear()
+  let it_l = collections::ordered_map_iter_lazy(next)
+  while true {
+    match (it_l.next)() {
+      Some((k, item)) => v.live_chats.set(k, item)
+      None => break
+    }
+  }
+  plugin_view_rebuild_authorized_chats(v)
+}
+
+///|
+struct ClpDecoded {
+  fields : Array[(String, proto::Json)]
+  host_rows : Array[ChatItem]
+  qfp : String
+  snap_ver : Int64
+  start_offset : Int
+}
+
+fn pv_is_clp_host_only_key(k : String) -> Bool {
+  k == "hostRows" || k == "qfp" || k == "snapVer" || k == "startOffset"
+}
+
+fn pv_parse_host_row_json(j : proto::Json) -> Option[ChatItem] {
+  let obj = match j {
+    proto::Json::Obj(fs) => fs
+    _ => return Option::None
+  }
+  let f_str = fn(name : String) -> String {
+    for pair in obj {
+      if pair.0 == name {
+        if pair.1 is proto::Json::Str(s) { return s }
+      }
+    }
+    ""
+  }
+  let f_bool = fn(name : String) -> Bool {
+    for pair in obj {
+      if pair.0 == name {
+        if pair.1 is proto::Json::Bool(b) { return b }
+      }
+    }
+    false
+  }
+  let f_opt_d = fn(name : String) -> Option[Double] {
+    for pair in obj {
+      if pair.0 == name {
+        match pair.1 {
+          proto::Json::Num(ns) =>
+          match pv_parse_int64_dec(ns) {
+            Some(n) => return Some(n.to_double())
+            Option::None => ()
+          }
+          proto::Json::Int(n) => return Some(n.to_double())
+          _ => ()
+        }
+      }
+    }
+    Option::None
+  }
+  let f_tags = fn() -> Array[String] {
+    let out : Array[String] = []
+    for pair in obj {
+      if pair.0 == "tags" {
+        if pair.1 is proto::Json::Arr(xs) {
+          for x in xs {
+            if x is proto::Json::Str(t) { out.push(t) }
+          }
+        }
+      }
+    }
+    out
+  }
+  let key = f_str("key")
+  if key == "" {
+    return Option::None
+  }
+  let hr = core_bus::TypedClpHostRow::{
+    key,
+    station: f_str("station"),
+    stationName: f_str("stationName"),
+    id: f_str("id"),
+    session: f_str("session"),
+    thread: match f_opt_d("thread") { Some(d) => Some(d.to_int64()); Option::None => Option::None },
+    title: f_str("title"),
+    state: f_str("state"),
+    stateLead: f_str("stateLead"),
+    tone: f_str("tone"),
+    unread: f_bool("unread"),
+    pinned: f_bool("pinned"),
+    archived: f_bool("archived"),
+    tags: core_bus::Rows::of(f_tags()),
+    peopleText: f_str("peopleText"),
+    ago: f_str("ago"),
+    lastActiveAt: match f_opt_d("lastActiveAt") { Some(d) => d.to_int64(); Option::None => 0L },
+    lastSeq: match f_opt_d("lastSeq") { Some(d) => Some(d.to_int64()); Option::None => Option::None },
+  }
+  Some(chat_item_from_clp_host_row(hr))
+}
+
+///|
+/// Decode a `chatListPluginData` topic value into Wasm-bound `proto::Json` fields (strictly stripping
+/// host-only `hostRows`, `qfp`, `snapVer`, `startOffset`) plus extracted host metadata.
+fn pv_clp_decode(data_val : codec::Json) -> Result[ClpDecoded, String] {
+  match chat_list_plugin_data_of(Some(data_val)) {
+    Some(tv) => {
+      let host_rows : Array[ChatItem] = match tv.hostRows {
+        Some(rs) => {
+          let out : Array[ChatItem] = []
+          for hr in rs.items {
+            out.push(chat_item_from_clp_host_row(hr))
+          }
+          out
+        }
+        Option::None => []
+      }
+      let qfp = tv.qfp.unwrap_or("")
+      let snap_ver = tv.snapVer.unwrap_or(0L)
+      let start_offset = tv.startOffset.unwrap_or(0)
+      let wire_only = core_bus::TypedChatListPluginDataView::{
+        ..tv,
+        hostRows: Option::None,
+        qfp: Option::None,
+        snapVer: Option::None,
+        startOffset: Option::None,
+      }
+      let text = core_bus::view_text(core_bus::TypedView::ChatListPluginData(wire_only)).1
+      match proto::parse_json(text) {
+        Ok(proto::Json::Obj(fs)) => {
+          let wire_fs : Array[(String, proto::Json)] = []
+          for f in fs {
+            if !pv_is_clp_host_only_key(f.0) {
+              wire_fs.push(f)
+            }
+          }
+          Ok(ClpDecoded::{ fields: wire_fs, host_rows, qfp, snap_ver, start_offset })
+        }
+        _ => Err("invalid typed chatListPluginData")
+      }
+    }
+    Option::None =>
+    match data_val {
+      codec::Json::Object(_) =>
+      match proto::parse_json(data_val.stringify()) {
+        Ok(proto::Json::Obj(fs)) => {
+          let wire_fs : Array[(String, proto::Json)] = []
+          let host_rows : Array[ChatItem] = []
+          let mut qfp = ""
+          let mut snap_ver = 0L
+          let mut start_offset = 0
+          for f in fs {
+            if f.0 == "hostRows" {
+              if f.1 is proto::Json::Arr(xs) {
+                for x in xs {
+                  match pv_parse_host_row_json(x) {
+                    Some(item) => host_rows.push(item)
+                    Option::None => ()
+                  }
+                }
+              }
+            } else if f.0 == "qfp" {
+              if f.1 is proto::Json::Str(s) { qfp = s }
+            } else if f.0 == "snapVer" {
+              match f.1 {
+                proto::Json::Int(n) => snap_ver = n
+                proto::Json::Num(ns) =>
+                match pv_parse_int64_dec(ns) {
+                  Some(n) => snap_ver = n
+                  Option::None => ()
+                }
+                _ => ()
+              }
+            } else if f.0 == "startOffset" {
+              match f.1 {
+                proto::Json::Int(n) => start_offset = n.to_int()
+                proto::Json::Num(ns) =>
+                match pv_parse_int64_dec(ns) {
+                  Some(n) => start_offset = n.to_int()
+                  Option::None => ()
+                }
+                _ => ()
+              }
+            } else {
+              wire_fs.push(f)
+            }
+          }
+          Ok(ClpDecoded::{ fields: wire_fs, host_rows, qfp, snap_ver, start_offset })
+        }
+        _ => Err("invalid chatListPluginData object")
+      }
+      _ => Err("invalid chatListPluginData object")
+    }
+  }
+}
+
+///|
+fn pv_parse_int64_dec(s : String) -> Option[Int64] {
+  if s.length() == 0 {
+    return Option::None
+  }
+  let mut acc = 0L
+  for i in 0..<s.length() {
+    let ch = s.code_unit_at(i)
+    if ch < 48 || ch > 57 {
+      return Option::None
+    }
+    acc = acc * 10L + (ch - 48).to_int64()
+  }
+  Some(acc)
+}
+
+///|
+/// Adjust a `page.cursor` when the host trims `dropped` trailing chats from an `OP_UI_DATA` envelope.
+/// Always emits canonical `c1:<qfp>:<snapVer>:<offset>` when metadata is available, and NEVER fabricates
+/// a bare decimal cursor.
+fn pv_adjust_trimmed_cursor(
+  old : Option[String],
+  dropped : Int,
+  kept : Int,
+  qfp : String,
+  snap_ver : Int64,
+  start_offset : Int,
+) -> Option[String] {
+  if dropped <= 0 {
+    return old
+  }
+  if qfp != "" {
+    let next_off = start_offset + kept
+    return if next_off >= 0 { Some("c1:" + qfp + ":" + snap_ver.to_string() + ":" + next_off.to_string()) } else { Option::None }
+  }
+  match old {
+    Some(c) if c.starts_with("c1:") => {
+      let parts = c.split(":")
+      if parts.length() == 4 {
+        match pv_parse_int64_dec(parts[3]) {
+          Some(off) => {
+            let next_off = off - dropped.to_int64()
+            if next_off > 0L {
+              return Some(parts[0] + ":" + parts[1] + ":" + parts[2] + ":" + next_off.to_string())
+            }
+          }
+          Option::None => ()
+        }
+      }
+      Option::None
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// Check whether the complete `OP_UI_DATA` envelope (including `rev`, `nowMs`, `layout`, `selectedChat`,
+/// and `state`) fits `CHAT_LIST_WINDOW_MAX_BYTES`, trimming trailing `chats` and adjusting `page.cursor`
+/// using canonical `c1:<qfp>:<snapVer>:<offset>` cursors.
+/// Returns `Err` instead of emitting an oversized payload or a zero-progress empty window.
+fn pv_fit_ui_data(
+  fields : Array[(String, proto::Json)],
+  qfp~ : String = "",
+  snap_ver~ : Int64 = 0L,
+  start_offset~ : Int = 0,
+) -> Result[Array[(String, proto::Json)], String] {
+  let max_b = proto::CHAT_LIST_WINDOW_MAX_BYTES
+  let text_len = fn(fs : Array[(String, proto::Json)]) -> Int {
+    proto::json_text(proto::obj(fs)).to_bytes().length()
+  }
+  if text_len(fields) <= max_b {
+    return Ok(fields)
+  }
+  let mut chats_idx = -1
+  let mut page_idx = -1
+  let mut orig_len = 0
+  let mut old_cursor : Option[String] = Option::None
+  for idx in 0..<fields.length() {
+    if fields[idx].0 == "chats" {
+      chats_idx = idx
+      if fields[idx].1 is proto::Json::Arr(xs) {
+        orig_len = xs.length()
+      }
+    } else if fields[idx].0 == "page" {
+      page_idx = idx
+      if fields[idx].1 is proto::Json::Obj(pfs) {
+        for pf in pfs {
+          if pf.0 == "cursor" {
+            if pf.1 is proto::Json::Str(cs) && cs != "" {
+              old_cursor = Some(cs)
+            }
+          }
+        }
+      }
+    }
+  }
+  if chats_idx < 0 || orig_len == 0 {
+    return Err("OP_UI_DATA exceeds " + max_b.to_string() + " bytes")
+  }
+  let out = fields.copy()
+  let mut kept = orig_len
+  while text_len(out) > max_b && kept > 0 {
+    kept -= 1
+    match fields[chats_idx].1 {
+      proto::Json::Arr(xs) => {
+        let next_xs : Array[proto::Json] = []
+        for j in 0..<kept {
+          next_xs.push(xs[j])
+        }
+        out[chats_idx] = ("chats", proto::Json::Arr(next_xs))
+      }
+      _ => break
+    }
+    if page_idx >= 0 {
+      match fields[page_idx].1 {
+        proto::Json::Obj(pfs) => {
+          let next_p : Array[(String, proto::Json)] = []
+          let mut saw_t = false
+          let mut saw_c = false
+          let adj = pv_adjust_trimmed_cursor(old_cursor, orig_len - kept, kept, qfp, snap_ver, start_offset)
+          for pf in pfs {
+            if pf.0 == "truncated" {
+              next_p.push(("truncated", proto::Json::Bool(true)))
+              saw_t = true
+            } else if pf.0 == "cursor" {
+              match adj {
+                Some(nc) => next_p.push(("cursor", proto::js(nc)))
+                Option::None => ()
+              }
+              saw_c = true
+            } else {
+              next_p.push(pf)
+            }
+          }
+          if !saw_t {
+            next_p.push(("truncated", proto::Json::Bool(true)))
+          }
+          if !saw_c {
+            match adj {
+              Some(nc) => next_p.push(("cursor", proto::js(nc)))
+              Option::None => ()
+            }
+          }
+          out[page_idx] = ("page", proto::Json::Obj(next_p))
+        }
+        _ => ()
+      }
+    }
+  }
+  if kept == 0 || text_len(out) > max_b {
+    return Err("OP_UI_DATA exceeds " + max_b.to_string() + " bytes")
+  }
+  Ok(out)
+}
+
+///|
+/// Push a dictionary-normalized `chatListPluginData` window to a live `chat_list` plugin view via `OP_UI_DATA` (`0x0204`).
+/// Syncs host-only `hostRows` into `v.authorized_chats` (never serialized to Wasm), deduplicates unchanged snapshots
+/// (ignoring `rev`/`nowMs`), and guarantees the final serialized envelope is `<= 16,384 B`.
+pub fn plugin_view_push_data(
+  v : PluginView,
+  data_val : codec::Json,
+  layout_w : Int,
+  layout_h : Int,
+  compact : Bool,
+) -> Result[Unit, String] {
+  if v.slot != "chat_list" {
+    return Ok(())
+  }
+  match v.state.untracked() {
+    PluginViewState::Live => ()
+    _ => return Ok(())
+  }
+  let decoded = pv_clp_decode(data_val)?
+  v.host_rows.clear()
+  for hr in decoded.host_rows {
+    let key_id = if hr.session != "" { hr.session } else { hr.id }
+    if key_id != "" {
+      v.host_rows.set(hr.station + "/" + key_id, hr)
+    }
+  }
+  plugin_view_rebuild_authorized_chats(v)
+  let selected = v.selected_chat.untracked()
+  let layout = proto::obj([
+    ("width", proto::ji(layout_w.to_int64())),
+    ("height", proto::ji(layout_h.to_int64())),
+    ("compact", proto::Json::Bool(compact)),
+  ])
+  let sig_fields : Array[(String, proto::Json)] = []
+  for f in decoded.fields {
+    if f.0 != "rev" && f.0 != "nowMs" {
+      sig_fields.push(f)
+    }
+  }
+  sig_fields.push(("layout", layout))
+  if selected != "" {
+    sig_fields.push(("selectedChat", proto::js(selected)))
+  }
+  sig_fields.push(("state", pv_state_proto(v)))
+  let dedup_sig = proto::json_text(proto::obj(sig_fields))
+  if dedup_sig == v.last_data_sig {
+    return Ok(())
+  }
+  let next_rev = v.data_rev + 1L
+  let fields : Array[(String, proto::Json)] = [("rev", proto::ji(next_rev))]
+  for f in sig_fields {
+    fields.push(f)
+  }
+  fields.push(("nowMs", proto::ji((plugin_view_clock.v)())))
+  let bounded = pv_fit_ui_data(fields, qfp=decoded.qfp, snap_ver=decoded.snap_ver, start_offset=decoded.start_offset)?
+  v.data_rev = next_rev
+  let res = pv_run(v, proto::OP_UI_DATA, bounded, 0)
+  if res is Ok(_) {
+    v.last_data_sig = dedup_sig
+  }
+  res
+}
+
+fn pv_report_action_error(v : PluginView, msg : String) -> Unit {
+  if msg == "" {
+    return
+  }
+  pv_keep(v.refused, msg)
+  match v.on_action_error {
+    Some(f) => f(msg)
+    Option::None => toast_later(msg)
+  }
+}
+
+///|
+/// Dispatch a validated `Effect::UiAction` from `pv_shown`, enforcing workspace chat authorization
+/// and native RPC contracts before notifying any host callback.
+fn pv_run_ui_action(v : PluginView, action : String, payload : proto::Json) -> Unit {
+  let p_field = fn(key : String) -> Option[proto::Json] {
+    match payload {
+      proto::Json::Obj(fs) => {
+        for pair in fs {
+          if pair.0 == key {
+            return Some(pair.1)
+          }
+        }
+        Option::None
+      }
+      _ => Option::None
+    }
+  }
+  let p_str = fn(key : String) -> String {
+    match p_field(key) {
+      Some(proto::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  let p_opt_bool = fn(key : String) -> Option[Bool] {
+    match p_field(key) {
+      Some(proto::Json::Bool(b)) => Some(b)
+      _ => Option::None
+    }
+  }
+  let notify_action = fn() {
+    match v.on_chat_action {
+      Some(f) => {
+        f(action, payload)
+        true
+      }
+      Option::None => false
+    }
+  }
+  match action {
+    "chat.open" => {
+      let key = p_str("key")
+      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
+        pv_keep(v.refused, "chat.open: unauthorized")
+        return
+      }
+      let beside = match p_field("beside") {
+        Some(proto::Json::Bool(b)) => b
+        Option::None => true
+        Some(_) => {
+          pv_keep(v.refused, "chat.open: beside must be bool")
+          return
+        }
+      }
+      let _ = notify_action()
+      v.selected_chat.set(key)
+      match v.on_chat_open {
+        Some(f) => f(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }, beside)
+        Option::None => open_chat(ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })
+      }
+    }
+    "chat.new" => {
+      if notify_action() {
+        return
+      }
+      match v.on_new_chat {
+        Some(f) => f()
+        Option::None => open_page(Page::NewChat)
+      }
+    }
+    "chat.archive" => {
+      let key = p_str("key")
+      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
+        pv_keep(v.refused, "chat.archive: unauthorized")
+        return
+      }
+      guard p_opt_bool("archived") is Some(archived) else {
+        pv_keep(v.refused, "chat.archive: missing bool archived")
+        return
+      }
+      if notify_action() {
+        return
+      }
+      guard v.src is Some(src) else { return }
+      let body = collections::ordered_map_from_array([
+        ("station", codec::Json::String(item.station)),
+        ("session", codec::Json::String(item.session)),
+        ("archived", if archived { codec::Json::True } else { codec::Json::False }),
+      ])
+      match item.thread {
+        Some(th) => body.set("thread", codec::Json::Number(th, Option::None))
+        Option::None => ()
+      }
+      (src.call)("chat.archive", codec::Json::Object(body), fn(res) {
+        match res {
+          Err(e) => pv_report_action_error(v, "chat.archive: " + settings::text(Some(e), "message"))
+          Ok(_) => ()
+        }
+      })
+    }
+    "chat.pin" => {
+      let key = p_str("key")
+      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
+        pv_keep(v.refused, "chat.pin: unauthorized")
+        return
+      }
+      guard p_opt_bool("pinned") is Some(pinned) else {
+        pv_keep(v.refused, "chat.pin: missing bool pinned")
+        return
+      }
+      if notify_action() {
+        return
+      }
+      guard v.src is Some(src) else { return }
+      chat_pin(src, item, pinned)
+    }
+    "chat.mark_read" => {
+      let key = p_str("key")
+      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
+        pv_keep(v.refused, "chat.mark_read: unauthorized")
+        return
+      }
+      guard (item.thread, item.last_seq) is (Some(th), Some(seq)) else {
+        pv_keep(v.refused, "chat.mark_read: missing thread/seq")
+        return
+      }
+      if notify_action() {
+        return
+      }
+      guard v.src is Some(src) else { return }
+      let body = collections::ordered_map_from_array([
+        ("station", codec::Json::String(item.station)),
+        ("thread", codec::Json::Number(th, Option::None)),
+        ("seq", codec::Json::Number(seq, Option::None)),
+      ])
+      (src.call)("chat.read", codec::Json::Object(body), fn(res) {
+        match res {
+          Err(e) => pv_report_action_error(v, "chat.mark_read: " + settings::text(Some(e), "message"))
+          Ok(_) => ()
+        }
+      })
+    }
+    "chat.set_tags" => {
+      let key = p_str("key")
+      guard key != "" && collections::ordered_map_get_mapkey(v.authorized_chats, key) is Some(item) else {
+        pv_keep(v.refused, "chat.set_tags: unauthorized")
+        return
+      }
+      guard item.thread is Some(th) else {
+        pv_keep(v.refused, "chat.set_tags: missing thread")
+        return
+      }
+      let adds : Array[String] = []
+      let rems : Array[String] = []
+      match p_field("add") {
+        Option::None => ()
+        Some(proto::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              proto::Json::Str(t) if t != "" => adds.push(t)
+              _ => {
+                pv_keep(v.refused, "chat.set_tags: invalid add entry")
+                return
+              }
+            }
+          }
+        }
+        Some(_) => {
+          pv_keep(v.refused, "chat.set_tags: add must be array")
+          return
+        }
+      }
+      match p_field("remove") {
+        Option::None => ()
+        Some(proto::Json::Arr(xs)) => {
+          for x in xs {
+            match x {
+              proto::Json::Str(t) if t != "" => rems.push(t)
+              _ => {
+                pv_keep(v.refused, "chat.set_tags: invalid remove entry")
+                return
+              }
+            }
+          }
+        }
+        Some(_) => {
+          pv_keep(v.refused, "chat.set_tags: remove must be array")
+          return
+        }
+      }
+      if notify_action() {
+        return
+      }
+      guard v.src is Some(src) else { return }
+      let tkey = item.station + "\u{1}" + th.to_int().to_string()
+      let (base, base_live, sent_sets, visit) = classify_tag_base(tkey, item.tags)
+      let next_tags = base.copy()
+      for t in adds {
+        if !next_tags.contains(t) {
+          next_tags.push(t)
+        }
+      }
+      if rems.length() > 0 {
+        collections::arr_retain(next_tags, fn(t) { !rems.contains(t) })
+      }
+      if next_tags.length() > tags_max {
+        pv_report_action_error(v, "chat.set_tags: too many tags")
+        return
+      }
+      sent_sets.push(next_tags.copy())
+      classify_desired_tags.set(tkey, DesiredTagsState::{ desired: next_tags.copy(), base_live, sent_sets, visit })
+      chat_classify(src, item.station, th, next_tags, on_done=fn(res) {
+        if !res.ok {
+          pv_report_action_error(v, "chat.set_tags: " + res.error)
+        }
+      })
+    }
+    _ => pv_keep(v.refused, "ui_action: " + action)
+  }
+}
+
+///|
+/// Whether `place` (`plugin:<id>/<view>`) is a full-width `chat_list` plugin view in workspace `ws`.
+pub fn plugin_place_is_chat_list(src : Source, ws : String, place : String) -> Bool {
+  guard plugins_on(ws) else { return false }
+  guard plugin_place_of(place) is Some((id, vid)) else { return false }
+  let station = plugin_views_station(src, ws)
+  guard station != "" else { return false }
+  let (name, params) = plugins_ask(ws, station, 0)
+  for row in settings::items(src.topic(name, params).get().value, "plugins") {
+    let r = Some(row)
+    if settings::text(r, "id") == id && settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
+      for cl in settings::items(r, "chatListViews") {
+        if settings::text(Some(cl), "id") == vid {
+          return true
+        }
+      }
+    }
+  }
+  false
+}

@@ -676,14 +676,18 @@ fn render_gantt(
       ]),
     )
   }
-  let bar = proto::obj([
+  let bar_fields : Array[(String, proto::Json)] = [
     ("type", proto::js("range_bar")),
     ("title", proto::js(if use_tag { "标签时间轴" } else { "成员时间轴" })),
     ("min", proto::ji(min_ts)),
     ("max", proto::ji(if has_bounds { max_ts } else { now_ms })),
     ("unit", proto::js("ms")),
     ("lanes", proto::Json::Arr(lanes)),
-  ])
+  ]
+  if now_ms > 0L {
+    bar_fields.push(("now", proto::ji(now_ms)))
+  }
+  let bar = proto::Json::Obj(bar_fields)
   (proto::obj([("type", proto::js("scroll")), ("axis", proto::js("x")), ("children", proto::Json::Arr([bar]))]), lanes.length())
 }
 

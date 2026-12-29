@@ -73,6 +73,10 @@ struct VizWidgetStore {
   wasm_error : signals::Signal[String]
   // Where a press's event goes instead of a mini-program: a workspace plugin's view (plugin_view_host.pion).
   mut on_event : Option[(codec::Json) -> Unit]
+  // Last active column id for `lanes` across wide/narrow transitions.
+  active_lane : signals::Signal[String]
+  // Host-injected chat lookup/open bridge for `chat_section`, `range_bar`, and structured `svg` nodes.
+  pub mut chat_slot : Option[VizChatSlot]
 }
 
 ///|
@@ -975,7 +979,7 @@ fn viz_first_filled(obj : collections::OrderedMap[String, codec::Json], keys : A
 /// one of no type (a column) or of a type this app does not draw; every other type's are its data.
 fn viz_kind_holds_nodes(kind : String) -> Bool {
   match viz_widget_canonical(kind) {
-    "" | "col" | "row" | "grid" | "card" | "show" | "details" => true
+    "" | "col" | "row" | "grid" | "card" | "show" | "details" | "scroll" | "lanes" => true
     k => !viz_widget_known_type(k)
   }
 }
@@ -1041,11 +1045,14 @@ fn viz_cap_tree_walk(node : codec::Json, depth : Int, rem : VizCap) -> Option[co
       }
       // (a `pages` holds its pages as a tabs its tabs, and is its first alone, as it is drawn: plugin_pages_of)
       let is_pages = viz_widget_canonical(kind) == "pages"
-      let is_tabs = is_pages || viz_widget_canonical(kind) == "tabs"
+      let is_lanes = viz_widget_canonical(kind) == "lanes"
+      let is_tabs = is_pages || is_lanes || viz_widget_canonical(kind) == "tabs"
       // (the one list it draws as nodes, as viz_children_of picks it: its first of `body`, `children`, `items`,
       // `options` with any in it; a tabs' tabs, its `items` else its `options`; a fallback; a callout's `body` of words
       // never a node)
-      let drawn = if is_tabs {
+      let drawn = if is_lanes {
+        "columns"
+      } else if is_tabs {
         viz_first_filled(obj, if is_pages { ["items"] } else { ["items", "options"] })
       } else if viz_kind_holds_nodes(kind) {
         viz_first_filled(obj, ["body", "children", "items", "options"])
@@ -1409,6 +1416,8 @@ fn viz_store_of(key : String, widget : VizWidget, external_state : codec::Json) 
     tree_ver: signals::signal(0),
     wasm_error: signals::signal(""),
     on_event: Option::None,
+    chat_slot: Option::None,
+    active_lane: signals::signal(""),
   }
   viz_state_take(store, viz_extract_state_map(external_state), fn(_) { false }) |> ignore
   match widget.wasm_bytes {
@@ -2419,7 +2428,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           |> ignore
         }
         "grid" => {
-          let cols = collections::int_clamp(viz_json_int(obj, "cols", 2), min=1, max=4)
+          let cols = collections::int_clamp(viz_json_int(obj, "cols", 2), min=1, max=7)
           // (columns flat on a card stand further apart, as nothing else parts them)
           let gap = viz_json_num(obj, "gap", if in_card { 16.0 } else { 10.0 })
           let children = viz_admitted_children(viz_children_of(obj))
@@ -3175,7 +3184,10 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
         "stepper" => viz_render_stepper(parent, store, hears, obj, path, chat, in_row)
         "segmented" => viz_render_segmented(parent, store, hears, obj, path, chat, in_row)
         "diff" => viz_render_diff(parent, store, obj, in_row)
-        "range_bar" => viz_render_range_bar(parent, store, obj, in_row)
+        "range_bar" => viz_render_range_bar(parent, store, hears, obj, in_row, chat)
+        "scroll" => viz_render_scroll(parent, store, hears, obj, path, depth, chat, in_row, in_card)
+        "lanes" => viz_render_lanes(parent, store, hears, obj, path, depth, chat, in_row, in_card)
+        "chat_section" => viz_render_chat_section(parent, store, obj, in_row)
         "link" => viz_render_link(parent, store, obj, in_row)
         "rows" => viz_render_rows(parent, store, hears, obj, path, depth, chat, in_row, in_card)
         "patch" => viz_render_patch(parent, obj, in_row)
@@ -3218,7 +3230,7 @@ fn viz_render_node(parent : view::View, store : VizWidgetStore, hears : VizHears
           let h_fallback = viz_json_num(obj, "height", 120.0)
           let (vb_w, vb_h) = viz_parse_viewbox(viz_json_str(obj, "viewBox", ""), w_fallback, h_fallback)
           if collections::ordered_map_contains_mapkey(obj, "shapes") || collections::ordered_map_contains_mapkey(obj, "texts") {
-            viz_render_structured_svg(parent, store, obj, path + "/svg", vb_w, vb_h, in_row)
+            viz_render_structured_svg(parent, store, hears, obj, path + "/svg", vb_w, vb_h, in_row, chat)
           } else {
             let raw = viz_json_str(obj, "svg", viz_json_str(obj, "xml", ""))
             viz_svg_node(parent, path + "/svg", fn() { (viz_prepare_svg(viz_interp(store, raw), vb_w, vb_h), vb_w, vb_h) }, in_row=in_row)

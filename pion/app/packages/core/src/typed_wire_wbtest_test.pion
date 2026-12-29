@@ -50,6 +50,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
     Some(core_bus::TypedView::LinkRooms(_)) => "linkRooms;" + head.stringify()
     Some(core_bus::TypedView::PluginChats(_)) => "pluginChats;" + head.stringify()
+    Some(core_bus::TypedView::ChatListPluginData(_)) => "chatListPluginData;" + head.stringify()
     Some(core_bus::TypedView::Handover(_)) => "handover;" + head.stringify()
     Some(core_bus::TypedView::Workspaces(_)) => "workspaces;" + head.stringify()
     Some(core_bus::TypedView::Memberships(_)) => "memberships;" + head.stringify()

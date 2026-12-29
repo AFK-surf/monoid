@@ -1,0 +1,874 @@
+// Dictionary-normalized `chatListPluginData` subscription topic for `views.chat_list` (`v1alpha1`).
+// Uses indexed queries over `chat` / `chat_tag` (`chat_recent`, `chat_mine`, `chat_watched`, `chat_unread`,
+// `chat_tag_window`, `chat_tag_unread`) and strictly enforces `chats_mine_only` before building any window.
+
+import "base_codec"
+import "core_bus"
+import "i18n"
+import "present"
+import "protocol"
+import "sql"
+import "store"
+
+let CLP_DEFAULT_MAX_BYTES : Int = 15360
+let CLP_HARD_MAX_BYTES : Int = 16384
+let CLP_MIN_MAX_BYTES : Int = 256
+let CLP_DEFAULT_LIMIT : Int = 200
+let CLP_MAX_LIMIT : Int = 200
+let CLP_MAX_TAGS : Int = 16
+let CLP_TITLE_MAX_BYTES : Int = 48
+
+struct ClpQuery {
+  q_scope : String
+  tags : Array[String]
+  tag_all : Bool
+  unread : Bool
+  since_ms : Int64
+  until_ms : Int64
+  sort : String
+  limit : Int
+  cursor : Option[String]
+}
+
+struct ClpRow {
+  station : String
+  archived : Int
+  id : String
+  session : Option[String]
+  pinned_at : Option[Int64]
+  last_active : Int64
+  unread : Option[Int]
+  mine : Int
+  running : Int
+  tone : Option[String]
+  asks : Int
+  watched : Int
+  folder : Option[String]
+  json : String
+  thread : Option[Int64]
+}
+
+fn clp_in_order(xs : Array[String]) -> String {
+  if xs.length() == 0 {
+    return ""
+  }
+  let sb = StringBuilder::new()
+  sb.write_char('\u{1}')
+  for x in xs {
+    sb.write_string(x)
+    sb.write_char('\u{1}')
+  }
+  sb.to_string()
+}
+
+fn clp_topic_is_archived(topic : protocol::Topic) -> Bool {
+  match topic.param("query") {
+    Some(base_codec::Json::Obj(fs)) =>
+    match base_codec::json_obj_get(fs, "scope") {
+      Some(base_codec::Json::Str(s)) => s == "archived"
+      _ => false
+    }
+    _ => false
+  }
+}
+
+fn clp_query_fingerprint(q : ClpQuery) -> String {
+  let sorted_tags = q.tags.copy()
+  let nt = sorted_tags.length()
+  for i in 1..<nt {
+    let cur = sorted_tags[i]
+    let mut j = i
+    while j > 0 && sorted_tags[j - 1] > cur {
+      sorted_tags[j] = sorted_tags[j - 1]
+      j -= 1
+    }
+    sorted_tags[j] = cur
+  }
+  let canon = q.q_scope + "|" + sorted_tags.join(",") + "|" + (if q.tag_all { "all" } else { "any" }) +
+  "|" + (if q.unread { "1" } else { "0" }) + "|" + q.since_ms.to_string() + "|" + q.until_ms.to_string() +
+  "|" + q.sort
+  // FNV-1a 32-bit hash rendered as lowercase hex.
+  let mut h : Int64 = 2166136261L
+  let bs = canon.to_bytes()
+  for i in 0..<bs.length() {
+    h = (h ^ bs[i].to_int().to_int64()) * 16777619L
+    h = h & 4294967295L
+  }
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  let mut shift = 28
+  while shift >= 0 {
+    let nib = ((h >> shift) & 15L).to_int()
+    sb.write_char(hex.code_unit_at(nib).unsafe_to_char())
+    shift -= 4
+  }
+  sb.to_string()
+}
+
+fn clp_make_cursor(qfp : String, snap_ver : Int64, offset : Int) -> String {
+  "c1:" + qfp + ":" + snap_ver.to_string() + ":" + offset.to_string()
+}
+
+fn clp_resolve_cursor(cursor : Option[String], qfp : String, snap_ver : Int64) -> (Int, Bool) {
+  guard cursor is Some(c) && c.length() > 0 else { return (0, false) }
+  let parts = c.split(":")
+  if parts.length() != 4 || parts[0] != "c1" || parts[1] != qfp {
+    return (0, true)
+  }
+  match base_codec::parse_int64_str(parts[2]) {
+    Some(sv) if sv == snap_ver => ()
+    _ => return (0, true)
+  }
+  match base_codec::parse_int64_str(parts[3]) {
+    Some(v) if v >= 0L && v < 2147483647L => (v.to_int(), false)
+    _ => (0, true)
+  }
+}
+
+fn clp_parse_query(topic : protocol::Topic) -> Result[ClpQuery, String] {
+  let mut q_scope = "all"
+  let tags : Array[String] = []
+  let mut tag_all = false
+  let mut unread = false
+  let mut since_ms = 0L
+  let mut has_since = false
+  let mut until_ms = 0L
+  let mut has_until = false
+  let mut sort = "active_desc"
+  let mut limit = CLP_DEFAULT_LIMIT
+  let mut cursor : Option[String] = None
+  match topic.param("query") {
+    Some(base_codec::Json::Obj(fs)) => {
+      match base_codec::json_obj_get(fs, "scope") {
+        Some(base_codec::Json::Str(s)) =>
+        if s == "all" || s == "mine" || s == "watching" || s == "archived" {
+          q_scope = s
+        } else {
+          return Err("invalid query.scope: " + s)
+        }
+        Some(_) => return Err("query.scope must be a string")
+        None => ()
+      }
+      match base_codec::json_obj_get(fs, "tags") {
+        Some(base_codec::Json::Arr(xs)) => {
+          for x in xs {
+            if tags.length() >= CLP_MAX_TAGS {
+              break
+            }
+            match x {
+              base_codec::Json::Str(t) if t.length() > 0 && !tags.contains(t) => tags.push(t)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "tagMode") {
+        Some(base_codec::Json::Str(m)) =>
+        if m == "all" {
+          tag_all = true
+        } else if m == "any" {
+          tag_all = false
+        } else {
+          return Err("invalid query.tagMode: " + m)
+        }
+        Some(_) => return Err("query.tagMode must be a string")
+        None => ()
+      }
+      match base_codec::json_obj_get(fs, "unread") {
+        Some(base_codec::Json::Bool(b)) => unread = b
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "sinceMs") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n => {
+          since_ms = n.to_int64()
+          has_since = true
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "untilMs") {
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n == n => {
+          until_ms = n.to_int64()
+          has_until = true
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "sort") {
+        Some(base_codec::Json::Str(s)) =>
+        if s == "active" || s == "active_desc" {
+          sort = "active_desc"
+        } else if s == "created" || s == "created_desc" {
+          sort = "created_desc"
+        } else if s == "unread_first" {
+          sort = "unread_first"
+        } else {
+          return Err("invalid query.sort: " + s)
+        }
+        Some(_) => return Err("query.sort must be a string")
+        None => ()
+      }
+      match base_codec::json_obj_get(fs, "limit") {
+        Some(base_codec::Json::Num(n, _)) if n == n => {
+          let v = n.to_int()
+          limit = if v < 1 { 1 } else if v > CLP_MAX_LIMIT { CLP_MAX_LIMIT } else { v }
+        }
+        _ => ()
+      }
+      match base_codec::json_obj_get(fs, "cursor") {
+        Some(base_codec::Json::Str(c)) if c.length() > 0 => cursor = Some(c)
+        _ => ()
+      }
+    }
+    Some(base_codec::Json::Null) | None => ()
+    _ => return Err("query must be an object")
+  }
+  if has_since && has_until && since_ms > until_ms {
+    return Err("query.sinceMs must be <= query.untilMs")
+  }
+  Ok(ClpQuery::{ q_scope, tags, tag_all, unread, since_ms, until_ms, sort, limit, cursor })
+}
+
+fn clp_max_bytes(topic : protocol::Topic) -> Int {
+  match topic.param("maxBytes") {
+    Some(base_codec::Json::Num(n, _)) if n == n => {
+      let v = n.to_int()
+      if v < CLP_MIN_MAX_BYTES { CLP_MIN_MAX_BYTES } else if v > CLP_HARD_MAX_BYTES { CLP_HARD_MAX_BYTES } else { v }
+    }
+    _ => CLP_DEFAULT_MAX_BYTES
+  }
+}
+
+fn clp_row_status(doc : base_codec::Json, row : ClpRow) -> String {
+  let state_lead = j_str(doc, "stateLead")
+  if row.asks == 1 || row.tone == Some("ask") || row.tone == Some("failed") || state_lead == "ask" {
+    return "need_human"
+  }
+  if state_lead == "wait" || j_bool(doc, "waiting") {
+    return "waiting"
+  }
+  if row.running == 1 || row.tone == Some("busy") || j_str(doc, "state") == "run" {
+    return "working"
+  }
+  if row.watched == 1 {
+    return "watching"
+  }
+  "done"
+}
+
+fn clp_row_tags(doc : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for item in present::cj_arr(doc, "tags") {
+    match item {
+      base_codec::Json::Str(t) if t.length() > 0 && !out.contains(t) => out.push(t)
+      _ => ()
+    }
+  }
+  out
+}
+
+fn clp_matches_tags(row_tags : Array[String], want : Array[String], tag_all : Bool) -> Bool {
+  if want.length() == 0 {
+    return true
+  }
+  if tag_all {
+    for t in want {
+      if !row_tags.contains(t) {
+        return false
+      }
+    }
+    return true
+  }
+  for t in want {
+    if row_tags.contains(t) {
+      return true
+    }
+  }
+  false
+}
+
+fn clp_row_created_at(doc : base_codec::Json, fallback : Int64) -> Int64 {
+  match present::pt_u64(base_codec::json_get(doc, "createdAt")) {
+    Some(n) if n > 0.0 => n.to_int64()
+    _ => fallback
+  }
+}
+
+fn clp_row_people(doc : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(doc, "creator") {
+    Some(base_codec::Json::Obj(fs)) => {
+      let id = match base_codec::json_obj_get(fs, "id") {
+        Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+        _ => match base_codec::json_obj_get(fs, "email") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+          _ => ""
+        }
+      }
+      if id.length() > 0 && !out.contains(id) {
+        out.push(id)
+      }
+    }
+    _ => ()
+  }
+  for item in present::cj_arr(doc, "participants") {
+    match item {
+      base_codec::Json::Str(s) if s.length() > 0 && !out.contains(s) => out.push(s)
+      base_codec::Json::Obj(fs) => {
+        let id = match base_codec::json_obj_get(fs, "id") {
+          Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+          _ => match base_codec::json_obj_get(fs, "email") {
+            Some(base_codec::Json::Str(s)) if s.length() > 0 => s
+            _ => ""
+          }
+        }
+        if id.length() > 0 && !out.contains(id) {
+          out.push(id)
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+fn clp_intern_person(
+  people : Array[core_bus::TypedClpPerson],
+  index : Map[String, Int],
+  id : String,
+  name_of : (String) -> String,
+) -> Int {
+  match index.get(id) {
+    Some(i) => i
+    None => {
+      let idx = people.length()
+      let nm = name_of(id)
+      people.push(core_bus::TypedClpPerson::{ id, name: if nm.length() > 0 { nm } else { id } })
+      index.set(id, idx)
+      idx
+    }
+  }
+}
+
+fn clp_intern_tag(tags : Array[String], index : Map[String, Int], tag : String) -> Int {
+  match index.get(tag) {
+    Some(i) => i
+    None => {
+      let idx = tags.length()
+      tags.push(tag)
+      index.set(tag, idx)
+      idx
+    }
+  }
+}
+
+fn clp_read_rows(db : sql::Sql, stations : Array[String], q : ClpQuery, mine_forced : Bool) -> sql::SqlResult[Array[ClpRow]] {
+  if stations.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let archived = if q.q_scope == "archived" { 1 } else { 0 }
+  let (folder_col, _) = store::personal_folder_columns(db)
+  let folder_expr = if folder_col == "pin_folder" {
+    "c.pin_folder"
+  } else {
+    store::chat_column_of("pin_folder", "c.json")
+  }
+  let in_st = clp_in_order(stations)
+  let use_tag_idx = archived == 0 && q.tags.length() == 1
+  let (stmt, params) = if use_tag_idx {
+    let idx = if q.unread { "chat_tag_unread" } else { "chat_tag_window" }
+    let unread_sql = if q.unread { " AND t.unread = 1" } else { "" }
+    let s =
+    "SELECT c.station, c.archived, c.id, c.session, c.pinned_at, c.last_active, c.unread, c.mine, c.running, c.tone, coalesce(c.asks, 0), coalesce(c.watched, 0), " + folder_expr + ", c.json, c.thread " +
+    "FROM chat_tag AS t INDEXED BY " + idx + " " +
+    "JOIN chat AS c ON c.station = t.station AND c.archived = t.archived AND c.id = t.id " +
+    "WHERE t.archived = 0 AND t.tag = ?1 AND instr(?2, char(1) || t.station || char(1)) > 0" + unread_sql +
+    " AND (?3 = 0 OR t.mine = 1) AND (?4 = 0 OR t.watched = 1) AND t.hidden = 0 AND coalesce(c.hidden, 0) = 0 AND t.led = 0 " +
+    "ORDER BY t.pinned_at DESC, t.last_active DESC, t.station ASC, t.id ASC"
+    (s, [
+      sql::SqlParam::Text(q.tags[0]),
+      sql::SqlParam::Text(in_st),
+      sql::SqlParam::Int(if mine_forced { 1 } else { 0 }),
+      sql::SqlParam::Int(if q.q_scope == "watching" { 1 } else { 0 }),
+    ])
+  } else {
+    let indexed_clause = if archived == 1 {
+      ""
+    } else if q.q_scope == "watching" {
+      " INDEXED BY chat_watched"
+    } else if mine_forced {
+      " INDEXED BY chat_mine"
+    } else if q.unread {
+      " INDEXED BY chat_unread"
+    } else {
+      " INDEXED BY chat_recent"
+    }
+    let extra = if archived == 1 {
+      ""
+    } else if q.q_scope == "watching" {
+      " AND c.watched = 1"
+    } else if mine_forced {
+      " AND c.mine = 1 AND coalesce(c.led, 0) = 0"
+    } else if q.unread {
+      " AND c.unread = 1"
+    } else {
+      ""
+    }
+    let arch_sql = if archived == 1 { "c.archived = 1 AND coalesce(c.hidden, 0) = 0" } else { "c.archived = 0 AND coalesce(c.hidden, 0) = 0" }
+    let s =
+    "SELECT c.station, c.archived, c.id, c.session, c.pinned_at, c.last_active, c.unread, c.mine, c.running, c.tone, coalesce(c.asks, 0), coalesce(c.watched, 0), " + folder_expr + ", c.json, c.thread " +
+    "FROM chat AS c" + indexed_clause + " " +
+    "WHERE " + arch_sql + " AND instr(?1, char(1) || c.station || char(1)) > 0" + extra +
+    " AND (?2 = 0 OR c.mine = 1) AND (?3 = 0 OR c.unread = 1) AND (?4 = 0 OR coalesce(c.watched, 0) = 1) AND coalesce(c.led, 0) = 0 " +
+    "ORDER BY c.pinned_at DESC, c.last_active DESC, c.station ASC, c.id ASC"
+    (s, [
+      sql::SqlParam::Text(in_st),
+      sql::SqlParam::Int(if mine_forced { 1 } else { 0 }),
+      sql::SqlParam::Int(if q.unread { 1 } else { 0 }),
+      sql::SqlParam::Int(if q.q_scope == "watching" { 1 } else { 0 }),
+    ])
+  }
+  store::rows_typed(db, stmt, params, fn(r : sql::SqlRow) -> ClpRow {
+    ClpRow::{
+      station: r.col_text(0),
+      archived: r.col_int(1),
+      id: r.col_text(2),
+      session: r.col_opt_text(3),
+      pinned_at: r.col_opt_int64(4),
+      last_active: r.col_int64(5),
+      unread: r.col_opt_int(6),
+      mine: r.col_int(7),
+      running: r.col_int(8),
+      tone: r.col_opt_text(9),
+      asks: r.col_int(10),
+      watched: r.col_int(11),
+      folder: r.col_opt_text(12),
+      json: r.col_text(13),
+      thread: r.col_opt_int64(14),
+    }
+  })
+}
+
+fn clp_json_bytes(v : core_bus::TypedChatListPluginDataView) -> Int {
+  core_bus::view_text(core_bus::TypedView::ChatListPluginData(v)).1.to_bytes().length()
+}
+
+fn clp_cmp_pinned(a : Option[Int64], b : Option[Int64]) -> Int {
+  match (a, b) {
+    (Some(x), Some(y)) => if x > y { -1 } else if x < y { 1 } else { 0 }
+    (Some(_), None) => -1
+    (None, Some(_)) => 1
+    (None, None) => 0
+  }
+}
+
+fn clp_cmp_entry(
+  sort : String,
+  a : (ClpRow, base_codec::Json, Array[String], Int64, Int64),
+  b : (ClpRow, base_codec::Json, Array[String], Int64, Int64),
+) -> Int {
+  if sort == "created_desc" {
+    if a.3 > b.3 { return -1 }
+    if a.3 < b.3 { return 1 }
+  } else {
+    if sort == "unread_first" {
+      let ua = if a.0.unread.unwrap_or(0) > 0 { 1 } else { 0 }
+      let ub = if b.0.unread.unwrap_or(0) > 0 { 1 } else { 0 }
+      if ua > ub { return -1 }
+      if ua < ub { return 1 }
+    }
+    let pc = clp_cmp_pinned(a.0.pinned_at, b.0.pinned_at)
+    if pc != 0 { return pc }
+    if a.4 > b.4 { return -1 }
+    if a.4 < b.4 { return 1 }
+  }
+  if a.0.station < b.0.station { return -1 }
+  if a.0.station > b.0.station { return 1 }
+  if a.0.id < b.0.id { -1 } else if a.0.id > b.0.id { 1 } else { 0 }
+}
+
+fn clp_sort_filtered(
+  sort : String,
+  xs : Array[(ClpRow, base_codec::Json, Array[String], Int64, Int64)],
+) -> Unit {
+  let n = xs.length()
+  if n <= 1 {
+    return
+  }
+  let buf = xs.copy()
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      let mut k = left
+      while i < mid && j < right {
+        if clp_cmp_entry(sort, xs[i], xs[j]) <= 0 {
+          buf[k] = xs[i]
+          i += 1
+        } else {
+          buf[k] = xs[j]
+          j += 1
+        }
+        k += 1
+      }
+      while i < mid {
+        buf[k] = xs[i]
+        i += 1
+        k += 1
+      }
+      while j < right {
+        buf[k] = xs[j]
+        j += 1
+        k += 1
+      }
+      left += width * 2
+    }
+    for idx in 0..<n {
+      xs[idx] = buf[idx]
+    }
+    width *= 2
+  }
+}
+
+fn ClientCore::evaluate_chat_list_plugin_topic(
+  self : ClientCore,
+  id : Int64,
+  topic : protocol::Topic,
+) -> Option[protocol::CoreEvent] {
+  let ws = topic_text(topic, "scope")
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || ws.length() == 0 || !self.can_read_workspace(ws) {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "not_found",
+      message: i18n::tr(self.lang, "core-misc.account.no_access"),
+    }))
+  }
+  if self.membership.has_pending_auth_confirm(ws) {
+    self.ensure_confirmed_workspace_stations_refresh(ws, key_prefix="chats:")
+  }
+  let q = match clp_parse_query(topic) {
+    Ok(v) => v
+    Err(msg) =>
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "bad_params",
+      message: msg,
+    }))
+  }
+  let qfp = clp_query_fingerprint(q)
+  let snap_ver = opened_chat_gen(self.db)
+  let (start_offset, cursor_reset) = clp_resolve_cursor(q.cursor, qfp, snap_ver)
+  let reset_opt : Option[Bool] = if cursor_reset { Some(true) } else { None }
+  let include_title = match topic.param("includeTitle") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  let max_bytes = clp_max_bytes(topic)
+  let mine_only_policy = self.membership.chats_mine_only(ws)
+  let mine_forced = mine_only_policy || q.q_scope == "mine"
+  let can_write = !self.membership.is_revoked(ws) && !self.membership.is_unauthenticated()
+  let policy = core_bus::TypedClpPolicy::{ mineOnly: mine_only_policy, canWrite: can_write }
+
+  let briefs = self.confirmed_station_briefs(ws, lang=Some(self.lang))
+  let stations : Array[core_bus::TypedClpStation] = []
+  let station_idx : Map[String, Int] = Map::new()
+  let station_names : Map[String, String] = Map::new()
+  let addresses : Array[String] = []
+  for b in briefs {
+    if !self.can_read_station(b.address) {
+      continue
+    }
+    station_idx.set(b.address, stations.length())
+    station_names.set(b.address, b.name)
+    stations.push(core_bus::TypedClpStation::{ id: b.id, name: b.name, emoji: b.emoji, icon: b.icon })
+    addresses.push(b.address)
+  }
+
+  let folder_doc = self.folder_doc_now(ws)
+  let folders : Array[core_bus::TypedClpFolder] = []
+  let folder_seen : Map[String, Bool] = Map::new()
+  if base_codec::json_get(folder_doc, "folders") is Some(base_codec::Json::Obj(frows)) {
+    for pair in frows {
+      if j_bool(pair.1, "gone") {
+        continue
+      }
+      folders.push(core_bus::TypedClpFolder::{ id: pair.0, name: j_str(pair.1, "name") })
+      folder_seen.set(pair.0, true)
+    }
+  }
+
+  let raw_rows = match clp_read_rows(self.db, addresses, q, mine_forced) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) =>
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+
+  let filtered : Array[(ClpRow, base_codec::Json, Array[String], Int64, Int64)] = []
+  for row in raw_rows {
+    if mine_only_policy && row.mine != 1 {
+      continue
+    }
+    if !station_idx.contains(row.station) {
+      continue
+    }
+    let doc = match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => continue
+    }
+    let rtags = clp_row_tags(doc)
+    if !clp_matches_tags(rtags, q.tags, q.tag_all) {
+      continue
+    }
+    let at = match present::pt_u64(base_codec::json_get(doc, "lastActiveAt")) {
+      Some(n) if n > 0.0 => n.to_int64()
+      _ => row.last_active
+    }
+    let ca = clp_row_created_at(doc, at)
+    if q.since_ms > 0L && at < q.since_ms {
+      continue
+    }
+    if q.until_ms > 0L && at > q.until_ms {
+      continue
+    }
+    filtered.push((row, doc, rtags, ca, at))
+  }
+
+  clp_sort_filtered(q.sort, filtered)
+
+  let total = filtered.length()
+  let members = self.live_members_index(ws)
+  let member_names : Map[String, String] = Map::new()
+  for m in members.list {
+    let nm = j_str(m, "name")
+    if nm.length() == 0 {
+      continue
+    }
+    let mid = j_str(m, "id")
+    if mid.length() > 0 { member_names.set(mid, nm) }
+    let sub = j_str(m, "sub")
+    if sub.length() > 0 { member_names.set(sub, nm) }
+    let email = j_str(m, "email")
+    if email.length() > 0 { member_names.set(email, nm) }
+  }
+  let name_of = fn(pid : String) -> String {
+    match member_names.get(pid) {
+      Some(nm) => nm
+      None => pid
+    }
+  }
+
+  let people : Array[core_bus::TypedClpPerson] = []
+  let people_idx : Map[String, Int] = Map::new()
+  let tags : Array[String] = []
+  let tag_idx : Map[String, Int] = Map::new()
+  let chats : Array[core_bus::TypedClpChat] = []
+  let host_rows : Array[core_bus::TypedClpHostRow] = []
+  let mut truncated = false
+  let mut next_cursor : Option[String] = None
+  let start = if start_offset < total { start_offset } else { total }
+
+  // Precompute exact Wasm-bound envelope size (excluding host-only fields) in O(1) per row.
+  let empty_page = core_bus::TypedClpPage::{ total, truncated: false, cursor: None, reset: reset_opt }
+  let wire_empty = core_bus::TypedChatListPluginDataView::{
+    stations: core_bus::Rows::of(stations.copy()),
+    people: core_bus::Rows::of([]),
+    tags: core_bus::Rows::of([]),
+    folders: core_bus::Rows::of(folders.copy()),
+    chats: core_bus::Rows::of([]),
+    page: empty_page,
+    policy,
+    hostRows: None,
+    qfp: None,
+    snapVer: None,
+    startOffset: None,
+  }
+  let mut used_bytes = clp_json_bytes(wire_empty) - core_bus::clp_page_wire_bytes(empty_page)
+
+  let mut i = start
+  while i < total {
+    if chats.length() >= q.limit {
+      truncated = true
+      next_cursor = Some(clp_make_cursor(qfp, snap_ver, i))
+      break
+    }
+    let (row, doc, rtags, ca, at) = filtered[i]
+    let people_before = people.length()
+    let tags_before = tags.length()
+    let mut people_add = 0
+    let p_refs : Array[Int] = []
+    for pid in clp_row_people(doc) {
+      let before_n = people.length()
+      let idx = clp_intern_person(people, people_idx, pid, name_of)
+      if people.length() > before_n {
+        people_add += (if before_n > 0 { 1 } else { 0 }) + core_bus::clp_person_wire_bytes(people[idx])
+      }
+      p_refs.push(idx)
+    }
+    let mut tags_add = 0
+    let t_refs : Array[Int] = []
+    for tg in rtags {
+      let before_n = tags.length()
+      let idx = clp_intern_tag(tags, tag_idx, tg)
+      if tags.length() > before_n {
+        tags_add += (if before_n > 0 { 1 } else { 0 }) + core_bus::clp_tag_wire_bytes(tags[idx])
+      }
+      t_refs.push(idx)
+    }
+    let key_id = match row.session {
+      Some(s) if s.length() > 0 => s
+      _ => row.id
+    }
+    let parent = match base_codec::json_get(doc, "parent") {
+      Some(base_codec::Json::Str(p)) if p.length() > 0 => Some(p)
+      _ => None
+    }
+    let folder = match row.folder {
+      Some(f) if f.length() > 0 && folder_seen.contains(f) => Some(f)
+      _ => None
+    }
+    let raw_title = j_str(doc, "title")
+    let title = if include_title {
+      if raw_title.length() > 0 { Some(plugins_cut(raw_title, CLP_TITLE_MAX_BYTES)) } else { None }
+    } else {
+      None
+    }
+    let entry = core_bus::TypedClpChat::{
+      k: row.station + "/" + key_id,
+      s: station_idx.get(row.station).unwrap_or(-1),
+      st: clp_row_status(doc, row),
+      p: core_bus::Rows::of(p_refs),
+      t: core_bus::Rows::of(t_refs),
+      ca,
+      at,
+      parent,
+      u: row.unread.unwrap_or(0) > 0,
+      m: row.mine == 1,
+      pin: row.pinned_at.is_some(),
+      f: folder,
+      title,
+    }
+    let chat_add = (if chats.length() > 0 { 1 } else { 0 }) + core_bus::clp_chat_wire_bytes(entry)
+    let probe_truncated = (i + 1) < total
+    let probe_cursor = if probe_truncated { Some(clp_make_cursor(qfp, snap_ver, i + 1)) } else { None }
+    let probe_page_bytes = core_bus::clp_page_wire_bytes(core_bus::TypedClpPage::{
+      total,
+      truncated: probe_truncated,
+      cursor: probe_cursor,
+      reset: reset_opt,
+    })
+    if used_bytes + people_add + tags_add + chat_add + probe_page_bytes > max_bytes {
+      while people.length() > people_before {
+        match people.pop() {
+          Some(p) => people_idx.remove(p.id)
+          None => ()
+        }
+      }
+      while tags.length() > tags_before {
+        match tags.pop() {
+          Some(tg) => tag_idx.remove(tg)
+          None => ()
+        }
+      }
+      if chats.length() == 0 {
+        return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+          code: "payload_too_large",
+          message: "chatListPluginData budget too small for one row",
+        }))
+      }
+      truncated = true
+      next_cursor = Some(clp_make_cursor(qfp, snap_ver, i))
+      break
+    }
+    used_bytes += people_add + tags_add + chat_add
+    chats.push(entry)
+    let doc_ago = match base_codec::json_get(doc, "time") {
+      Some(tm) =>
+      match base_codec::json_get(tm, "lastActiveAt") {
+        Some(la) => j_str(la, "ago")
+        None => ""
+      }
+      None => ""
+    }
+    let last_seq = match base_codec::json_get(doc, "last") {
+      Some(l) =>
+      match present::pt_u64(base_codec::json_get(l, "seq")) {
+        Some(n) => Some(n.to_int64())
+        None => None
+      }
+      None => None
+    }
+    let thread = match row.thread {
+      Some(th) => Some(th)
+      None =>
+      match present::pt_u64(base_codec::json_get(doc, "thread")) {
+        Some(n) => Some(n.to_int64())
+        None => None
+      }
+    }
+    let st_name = match station_names.get(row.station) {
+      Some(nm) => nm
+      None => ""
+    }
+    let row_tone = match row.tone {
+      Some(tn) if tn.length() > 0 => tn
+      _ => j_str(doc, "tone")
+    }
+    host_rows.push(core_bus::TypedClpHostRow::{
+      key: entry.k,
+      station: row.station,
+      stationName: st_name,
+      id: row.id,
+      session: key_id,
+      thread,
+      title: raw_title,
+      state: j_str(doc, "state"),
+      stateLead: j_str(doc, "stateLead"),
+      tone: row_tone,
+      unread: entry.u,
+      pinned: entry.pin,
+      archived: row.archived == 1,
+      tags: core_bus::Rows::of(rtags),
+      peopleText: j_str(doc, "peopleText"),
+      ago: doc_ago,
+      lastActiveAt: at,
+      lastSeq: last_seq,
+    })
+    i += 1
+  }
+
+  let page = core_bus::TypedClpPage::{ total, truncated, cursor: next_cursor, reset: reset_opt }
+  let wire_check = core_bus::TypedChatListPluginDataView::{
+    stations: core_bus::Rows::of(stations.copy()),
+    people: core_bus::Rows::of(people.copy()),
+    tags: core_bus::Rows::of(tags.copy()),
+    folders: core_bus::Rows::of(folders.copy()),
+    chats: core_bus::Rows::of(chats.copy()),
+    page,
+    policy,
+    hostRows: None,
+    qfp: None,
+    snapVer: None,
+    startOffset: None,
+  }
+  if clp_json_bytes(wire_check) > max_bytes {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
+      code: "payload_too_large",
+      message: "chatListPluginData envelope exceeds maxBytes",
+    }))
+  }
+  let view = core_bus::TypedChatListPluginDataView::{
+    stations: core_bus::Rows::of(stations),
+    people: core_bus::Rows::of(people),
+    tags: core_bus::Rows::of(tags),
+    folders: core_bus::Rows::of(folders),
+    chats: core_bus::Rows::of(chats),
+    page,
+    policy,
+    hostRows: Some(core_bus::Rows::of(host_rows)),
+    qfp: Some(qfp),
+    snapVer: Some(snap_ver),
+    startOffset: Some(start),
+  }
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatListPluginData(view)))
+}

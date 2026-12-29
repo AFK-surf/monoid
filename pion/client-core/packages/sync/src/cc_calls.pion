@@ -47,7 +47,7 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
         protocol::CoreRequest::Subscribe(id, topic, keyed, None, None, gen)
       }
       let previous = self.router.active_sub_topic(id)
-      if topic.name == "archive" { self.archive_topics_moved(topic, opening=true) }
+      if topic.name == "archive" || (topic.name == "chatListPluginData" && clp_topic_is_archived(topic)) { self.archive_topics_moved(topic, opening=true) }
       let saved = self.profiles_yield_now
       let lists = topic.name == "profilesOverview" || (topic.name == "profiles" && topic.param("rows").is_none())
       if previous.is_some() || !lists { self.profiles_yield_now = None }
