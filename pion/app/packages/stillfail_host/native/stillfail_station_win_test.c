@@ -263,6 +263,131 @@ static void closing(void) {
   if (WaitForSingleObject(told, 10000) != WAIT_OBJECT_0) bad = 1, printf("a station that ended with no door was not told\n");
 }
 
+static void make_junction(const WCHAR *link, const WCHAR *target) {
+  WCHAR cmd[MAX_PATH * 4];
+  _snwprintf(cmd, MAX_PATH * 4, L"cmd.exe /c mklink /J \"%ls\" \"%ls\" >nul 2>&1", link, target);
+  STARTUPINFOW si = {sizeof si};
+  PROCESS_INFORMATION pi;
+  memset(&pi, 0, sizeof pi);
+  if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+
+static void moved_and_progress(void) {
+  WCHAR link[MAX_PATH], target[MAX_PATH], ps1[MAX_PATH * 2], read_target[MAX_PATH * 2];
+  as_monoid = 0;
+  profile();
+  _snwprintf(link, MAX_PATH, L"%ls\\.stillfail", home);
+  _snwprintf(target, MAX_PATH, L"%ls\\moved-data", home);
+  CreateDirectoryW(target, NULL);
+  make_junction(link, target);
+
+  // Valid junction -> local_read_junction + local_probe emits "at" and not "away"
+  if (!local_read_junction(link, read_target, MAX_PATH * 2) || _wcsicmp(read_target, target) != 0) {
+    bad = 1;
+    printf("local_read_junction failed: got '%ls' want '%ls'\n", read_target, target);
+  }
+  WCHAR tiny[8];
+  if (local_read_junction(link, tiny, 8)) {
+    bad = 1;
+    printf("local_read_junction should return 0 when buffer is too small (got '%ls')\n", tiny);
+  }
+  if (local_moves(link)) {
+    bad = 1;
+    printf("local_moves should be 0 when app\\bin\\stillfail.ps1 is missing\n");
+  }
+  WCHAR app_bin[MAX_PATH * 2];
+  _snwprintf(app_bin, MAX_PATH * 2, L"%ls\\app", target);
+  CreateDirectoryW(app_bin, NULL);
+  _snwprintf(app_bin, MAX_PATH * 2, L"%ls\\app\\bin", target);
+  CreateDirectoryW(app_bin, NULL);
+  _snwprintf(ps1, MAX_PATH * 2, L"%ls\\app\\bin\\stillfail.ps1", target);
+  FILE *f = _wfopen(ps1, L"wb");
+  if (f) {
+    fprintf(f, "# old script\nfunction Uninstall([bool] $purge) {}\n");
+    fclose(f);
+  }
+  if (local_moves(link)) {
+    bad = 1;
+    printf("local_moves should be 0 without function Move\n");
+  }
+  f = _wfopen(ps1, L"wb");
+  if (f) {
+    fprintf(f, "# new script\nfunction Move-StationData([string] $pick) {}\n");
+    fclose(f);
+  }
+  if (!local_moves(link)) {
+    bad = 1;
+    printf("local_moves should be 1 with function Move-StationData\n");
+  }
+
+  station_probe p;
+  memset(&p, 0, sizeof p);
+  local_probe(&p);
+  if (!p.body || !strstr(p.body, "\"at\":\"") || strstr(p.body, "\"away\":true") || !strstr(p.body, "\"moves\":true")) {
+    bad = 1;
+    printf("local_probe valid junction unexpected: %s\n", p.body ? p.body : "(null)");
+  }
+  free(p.body);
+  free(p.extra);
+
+  // Dangling junction -> local_probe emits "at" and "away":true
+  DeleteFileW(ps1);
+  RemoveDirectoryW(app_bin);
+  _snwprintf(app_bin, MAX_PATH * 2, L"%ls\\app", target);
+  RemoveDirectoryW(app_bin);
+  RemoveDirectoryW(target);
+  memset(&p, 0, sizeof p);
+  local_probe(&p);
+  if (!p.body || !strstr(p.body, "\"at\":\"") || !strstr(p.body, "\"away\":true") || strstr(p.body, "\"moves\":true")) {
+    bad = 1;
+    printf("local_probe dangling junction unexpected: %s\n", p.body ? p.body : "(null)");
+  }
+  free(p.body);
+  free(p.extra);
+  RemoveDirectoryW(link);
+
+  // Percent parser
+  if (local_parse_percent("0%") != 0 || local_parse_percent("42%") != 42 || local_parse_percent("100%") != 100 ||
+      local_parse_percent(" 75% ") != 75 || local_parse_percent("101%") != -1 || local_parse_percent("abc%") != -1 ||
+      local_parse_percent("50") != -1 || local_parse_percent("%") != -1) {
+    bad = 1;
+    printf("local_parse_percent mismatch\n");
+  }
+
+  // local_run(..., move=1): parses NN% into local_percent without clobbering local_said, maps exit 2..8 to move.<n>
+  AcquireSRWLockExclusive(&local_lock);
+  local_set(&local_said, L"kept");
+  local_percent = -1;
+  ReleaseSRWLockExclusive(&local_lock);
+  WCHAR cmd[256];
+  _snwprintf(cmd, 256, L"cmd.exe /c \"echo 15%%& echo 88%%& exit /b 4\"");
+  WCHAR *why = local_run(cmd, NULL, NULL, 1);
+  if (!why || wcscmp(why, L"move.4") != 0) {
+    bad = 1;
+    printf("local_run move exit 4 got '%ls'\n", why ? why : L"(null)");
+  }
+  free(why);
+  AcquireSRWLockShared(&local_lock);
+  int pct = local_percent;
+  int said_ok = local_said && wcscmp(local_said, L"kept") == 0;
+  ReleaseSRWLockShared(&local_lock);
+  if (pct != 88 || !said_ok) {
+    bad = 1;
+    printf("local_run move state mismatch: pct=%d said_ok=%d\n", pct, said_ok);
+  }
+  _snwprintf(cmd, 256, L"cmd.exe /c \"echo disk error& exit /b 9\"");
+  why = local_run(cmd, NULL, NULL, 1);
+  if (!why || wcscmp(why, L"move:disk error") != 0) {
+    bad = 1;
+    printf("local_run move exit 9 got '%ls'\n", why ? why : L"(null)");
+  }
+  free(why);
+}
+
 int main(int argc, char **argv) {
   WCHAR ping[MAX_PATH];
   ping_exe(ping);
@@ -318,6 +443,7 @@ int main(int argc, char **argv) {
 
   stopped();
   closing();
+  moved_and_progress();
 
   gone(root);
   if (!bad) printf("stillfail_station_win_test: which home each app looks after, what a stopped station leaves, and that its end is told\n");

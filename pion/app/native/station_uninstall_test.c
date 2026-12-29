@@ -92,6 +92,7 @@ int main(int argc, char **argv) {
   // the path a value: quoted for PowerShell (a ' doubled), the rest as it is, the function, then its call
   const char *data = "C:\\Users\\张 O'Neil 🙂\\.stillfail";
   char *c = station_uninstall_command(data);
+  CHECK(c && strlen(c) < 30000);
   CHECK(c && !strncmp(c, "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ", 90));
   // (nothing of the path in the command line itself)
   CHECK(c && !strstr(c, "Neil") && !strchr(c + 90, ' ') && !strchr(c, '\''));
