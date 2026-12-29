@@ -32,8 +32,8 @@ pub fn shape_of(name : String) -> Option[Shape] {
 }
 
 /// A shape by its id (`sh_name_id`), where `name` is its own or empty (an id
-/// `shapes_gen.pion` wrote, read as its own): a binary search of `SH_IDS`.
-fn sh_find(id : Int, name : String) -> Option[Shape] {
+/// `shapes_gen.pion` wrote, read as its own): the index in `SH_IDS`, or `-1`.
+fn sh_find_idx(id : Int, name : String) -> Int {
   let mut lo = 0
   let mut hi = SH_IDS.length()
   while lo < hi {
@@ -44,12 +44,19 @@ fn sh_find(id : Int, name : String) -> Option[Shape] {
     } else if at > id {
       hi = mid
     } else if name.length() == 0 || name == SH_NAMES[mid] {
-      return Some(SH_SHAPES[mid])
+      return mid
     } else {
-      return None
+      return -1
     }
   }
-  None
+  -1
+}
+
+/// A shape by its id (`sh_name_id`), where `name` is its own or empty (an id
+/// `shapes_gen.pion` wrote, read as its own): a binary search of `SH_IDS`.
+fn sh_find(id : Int, name : String) -> Option[Shape] {
+  let idx = sh_find_idx(id, name)
+  if idx >= 0 { Some(SH_SHAPES[idx]) } else { None }
 }
 
 /// The shape `name` is, which the table holds (read once, as a constant).
