@@ -583,3 +583,29 @@ test "plugin view: an answer told again as too large goes on from the step it ca
   pvt_must(pv_go(v, c, proto::OP_ASYNC_COMPLETE, "{}") is Err(_) && c.results[0] is proto::AsyncResult::Failed(_, "http_too_large", _), "told once more")
   pvt_must(c.steps > 3L && c.steps < 30L, "steps counted twice: " + c.steps.to_string())
 }
+
+test "set_chat_view ignores stale prefs.set failure after a newer selection" {
+  board_reset()
+  let pending : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let src = made_source(call=fn(_name, _params, cb) { pending.push(cb) })
+  set_chat_view(src, "ws-seq", "board")
+  set_chat_view(src, "ws-seq", "plugin:demo/view")
+  let cb1 = collections::arr_remove(pending, 0)
+  cb1(Err(codec::Json::Null))
+  pvt_must(chat_view_raw(src, "ws-seq") == "plugin:demo/view", "stale Err must not clobber newer set_chat_view")
+  let cb2 = collections::arr_remove(pending, 0)
+  cb2(Err(codec::Json::Null))
+  pvt_must(chat_view_raw(src, "ws-seq") == "board", "latest Err rolls back to prior selection")
+  board_reset()
+}
+
+test "plugin_is_chat_list_view requires chatListViews entry and rejects sidebar or mainPages" {
+  let pv = match codec::parse_json("{\"enabled\":true,\"state\":\"ready\",\"views\":[\"side\"],\"mainPages\":[{\"id\":\"page\"}],\"chatListViews\":[{\"id\":\"kanban\",\"title\":\"Kanban\"}]}") {
+    Ok(j) => Some(j)
+    Err(_) => panic("bad json")
+  }
+  pvt_must(plugin_is_chat_list_view(pv, "kanban"), "chatListViews entry accepted")
+  pvt_must(!plugin_is_chat_list_view(pv, "side"), "sidebar applet rejected")
+  pvt_must(!plugin_is_chat_list_view(pv, "page"), "mainPages entry rejected")
+  pvt_must(!plugin_is_chat_list_view(pv, "missing"), "missing view rejected")
+}

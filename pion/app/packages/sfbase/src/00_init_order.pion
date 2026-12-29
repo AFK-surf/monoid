@@ -355,7 +355,7 @@ let board_chat_key : String = "\nboardChat"
 pub let board_started : signals::Signal[Array[BoardStarted]] = signals::signal([])
 
 // origin: board.mbt:80:1:44:63
-let board_views_here : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
+let board_views_here : collections::OrderedMap[String, String] = collections::ordered_map_new()
 
 // origin: board.mbt:85:1:47:66
 let board_groups_here : collections::OrderedMap[String, String] = collections::ordered_map_new()

@@ -825,6 +825,7 @@ pub fn apply_prefs_patch_checked(
         if field == "boardViews" {
           match entry {
             base_codec::Json::Str("board") => ()
+            base_codec::Json::Str(s) if is_chat_list_plugin_view(s) => ()
             _ => return Err("invalid:boardViews." + sk)
           }
         }

@@ -135,6 +135,73 @@ pub fn plugin_rail_places(src : Source, ws : String) -> Array[(String, String)] 
 }
 
 ///|
+/// Enabled, ready `views.chat_list` plugin views for workspace `ws`, each as `(place, label, icon)` where
+/// `place = "plugin:<id>/<view>"`, scanned across all registry pages.
+pub fn plugin_chat_lists(src : Source, ws : String) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  guard plugins_on(ws) && workspace_feature_allowed(ws, "plugins") else { return out }
+  let station = plugin_views_station(src, ws)
+  guard station != "" else { return out }
+  let mut page = 0
+  while page < 32 {
+    let (name, params) = plugins_ask(ws, station, page)
+    let page_val = src.topic(name, params).get().value
+    for row in settings::items(page_val, "plugins") {
+      let r = Some(row)
+      if settings::flag(r, "enabled") && settings::text(r, "state") == "ready" {
+        let id = settings::text(r, "id")
+        let shown = if settings::text(r, "name") != "" { settings::text(r, "name") } else { id }
+        for cl in settings::items(r, "chatListViews") {
+          let m = Some(cl)
+          let vid = settings::text(m, "id")
+          if vid != "" {
+            let title = settings::text(m, "title")
+            let label = if title != "" { title } else { shown }
+            let icon = settings::text(m, "icon")
+            out.push(("plugin:" + id + "/" + vid, label, if icon != "" { icon } else { "boxes" }))
+          }
+        }
+      }
+    }
+    let total = settings::number(page_val, "total").to_int()
+    let page_size = settings::number(page_val, "pageSize").to_int()
+    if page_size <= 0 || (page + 1) * page_size >= total {
+      break
+    }
+    page = page + 1
+  }
+  out
+}
+
+///|
+/// Whether all registry pages for `(ws, station)` have arrived (`total`/`pageSize`), so an absent `views.chat_list`
+/// plugin view is definitively gone rather than still loading.
+pub fn plugin_chat_lists_complete(src : Source, ws : String, station : String) -> Bool {
+  let mut page = 0
+  while page < 32 {
+    let (name, params) = plugins_ask(ws, station, page)
+    let page_val = src.topic(name, params).get().value
+    guard page_val is Some(codec::Json::Object(_)) else { return false }
+    let total = settings::number(page_val, "total").to_int()
+    let page_size = settings::number(page_val, "pageSize").to_int()
+    if page_size <= 0 || (page + 1) * page_size >= total {
+      return true
+    }
+    page = page + 1
+  }
+  true
+}
+
+///|
+/// Whether a single-plugin topic value `pv` is enabled, ready, and exposes `view` specifically as a `chatListViews` entry.
+pub fn plugin_is_chat_list_view(pv : Option[codec::Json], view : String) -> Bool {
+  if plugin_view_stops(pv, view) != "" {
+    return false
+  }
+  collections::arr_iter(settings::items(pv, "chatListViews")).any(fn(x) { settings::text(Some(x), "id") == view })
+}
+
+///|
 /// Why the view's plugin may not run now, as the `plugin` topic's `pv` says it; "" where it may.
 pub fn plugin_view_stops(pv : Option[codec::Json], view : String) -> String {
   match pv {
