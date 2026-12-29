@@ -38,7 +38,9 @@ The query is empty for the initial list. It can contain up to 256 UTF-8 bytes.
 ```
 
 Use a stable ID unique across the plugin. Use 1 to 128 ASCII letters, digits, dots, underscores or hyphens.
-The IDs `.` and `..` are reserved. Use up to 128 UTF-8 bytes for the title and 160 for the optional detail.
+The IDs `.` and `..` are reserved. The title must fit both 128 UTF-8 bytes and 120 UTF-16 code units.
+Use printable text with at least one non-space character. Avoid square brackets, backticks and backslashes.
+The host skips invalid titles and saves valid titles in full. The optional detail can use up to 160 UTF-8 bytes.
 The host constructs `plugin-resource://<plugin-id>/<id>`. The guest cannot choose a URL or a notification target.
 
 The host uses up to three views from the first registry page. Each view can supply up to five results.

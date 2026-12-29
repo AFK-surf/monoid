@@ -1,3 +1,4 @@
+import "sf"
 import "ui"
 
 test "composer plugin: a long detail leaves the title its own line on a small screen" {
@@ -14,4 +15,14 @@ test "composer plugin: a long detail leaves the title its own line on a small sc
   t.draw()
   if t.find(title) is None { panic("missing title") }
   if !t.audit().is_empty() { panic("overflowing detail") }
+}
+
+test "composer plugin: installed views without titles explain the grant in every language" {
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    sf::set_language(Some(lang))
+    let note = plugin_grant_note("ui.view", ["composer_mentions", ""])
+    if !note.contains("@") || note.contains("composer_mentions") { panic(lang + " " + note) }
+    if plugin_grant_note("ui.view", ["composer_mentions", "Directory"]) != "Directory" { panic("named view") }
+  }
+  sf::set_language(Option::None)
 }

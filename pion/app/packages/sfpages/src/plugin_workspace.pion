@@ -131,6 +131,7 @@ fn plugin_grant_note(key : String, params : Array[String]) -> String {
     "secret.raw" if params.length() >= 2 => if params[1] != "" { params[1] } else { params[0] }
     // ([slot, title])
     "ui.view" if params.length() >= 2 && params[1] != "" => params[1]
+    "ui.view" if !params.is_empty() && params[0] == "composer_mentions" => settings::plugin_grant_words(key, params)
     _ => params.join(sep)
   }
 }

@@ -1704,7 +1704,7 @@ pub fn refs_pick_member(key : String, input : ui::Field, start : Int, name : Str
 }
 
 pub fn refs_pick_resource(key : String, input : ui::Field, start : Int, item : PluginMention) -> Unit {
-  if words::is_resource_ref(item.uri) {
+  if words::is_resource_ref(item.uri) && mention_title_valid(item.title) {
     refs_insert(key, input, start, "@", item.title, item.uri)
   }
 }
@@ -1719,7 +1719,7 @@ fn refs_insert(key : String, input : ui::Field, start : Int, prefix : String, ti
   }
   f.closed.set(start)
   f.at.set(Option::None)
-  let shown_title = ref_shown_title(title)
+  let shown_title = if words::is_resource_ref(link) { title } else { ref_shown_title(title) }
   // Use the picked chat's agents immediately, before its row has loaded.
   if agents is Some(xs) && ref_agents_key_of(link) is Some(k) {
     ref_agents_keep(k, xs)

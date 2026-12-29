@@ -20,15 +20,29 @@ test "composer plugin: the granted Wasm view answers @, a pick is atomic, and sw
     ("state", settings::str("ready")), ("wasmSha256", settings::str(sha)),
     ("composerMentions", codec::Json::Array([settings::obj([("id", settings::str("directory")), ("title", settings::str("企业资源"))])])),
   ])
-  let allowed = signals::signal(true, same=fn(a, b) { a == b })
+  let registry = signals::signal("ready", same=fn(a, b) { a == b })
   let reads = signals::ref_new(0)
   let src = sfbase::Source::{
     ..base,
     topic_read: fn(name, params) {
       let topic = base.topic(name, params).get().snapshot()
       match name {
-        "plugins" => sfbase::Topic::{ ..topic, value: Some(settings::obj([("plugins", codec::Json::Array([row]))])) }
-        "plugin" => sfbase::Topic::{ ..topic, value: if allowed.get() { Some(row) } else { Some(settings::obj([])) } }
+        "plugins" => {
+          let rows = match registry.get() {
+            "removed" => []
+            "disabled" => [settings::obj([("id", settings::str("monoid.example.directory")), ("enabled", codec::Json::False)])]
+            _ => [row]
+          }
+          sfbase::Topic::{ ..topic, value: Some(settings::obj([("plugins", codec::Json::Array(rows))])) }
+        }
+        "plugin" => {
+          let detail = match registry.get() {
+            "revoked" => settings::obj([("enabled", codec::Json::True), ("state", settings::str("ready"))])
+            "approval" => settings::obj([("enabled", codec::Json::True), ("state", settings::str("needs_reapproval"))])
+            _ => row
+          }
+          sfbase::Topic::{ ..topic, value: Some(detail) }
+        }
         _ => topic
       }
     },
@@ -62,15 +76,33 @@ test "composer plugin: the granted Wasm view answers @, a pick is atomic, and sw
   t.type_text("@搜索")
   t.run_for(ui::move_most_ms)
   if reads.v != 1 || t.find("李四") is None { panic("reopen") }
-  allowed.set(false)
+  registry.set("revoked")
   t.run_for(ui::move_most_ms)
   if t.find("李四") is Some(_) { panic("revoked") }
-  allowed.set(true)
+  registry.set("ready")
   t.run_for(ui::move_most_ms)
   if reads.v != 2 || t.find("李四") is None { panic("must reload after revocation") }
   sfbase::workspace_owner_set("ws1", "another-owner")
   t.run_for(ui::move_most_ms)
   if reads.v != 3 || t.find("李四") is None { panic("must remount under the new owner") }
+  let cached = sfbase::plugin_view_of("ws1", sfbase::plugin_views_station(src, "ws1"), "monoid.example.directory", "directory")
+  for reason in ["revoked", "disabled", "removed", "approval"] {
+    let before = reads.v
+    t.tap_text("搜索服务值班手册")
+    t.run_for(ui::move_most_ms)
+    if !(cached.state.get() is sfbase::PluginViewState::Live) { panic("normal close") }
+    registry.set(reason)
+    t.run_for(ui::move_most_ms)
+    if !(cached.state.get() is sfbase::PluginViewState::Stopped(_)) { panic("still cached after " + reason) }
+    registry.set("ready")
+    t.run_for(ui::move_most_ms)
+    if reads.v != before { panic("read while closed") }
+    t.backspace()
+    t.backspace()
+    t.type_text("@搜索")
+    t.run_for(ui::move_most_ms)
+    if reads.v != before + 1 || t.find("李四") is None { panic("no reload after " + reason) }
+  }
   t.backspace()
   t.backspace()
   t.type_text("张三")

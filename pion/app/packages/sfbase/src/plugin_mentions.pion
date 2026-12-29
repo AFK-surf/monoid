@@ -53,6 +53,44 @@ fn mention_view(s : MentionSource) -> PluginView {
   plugin_view_of(s.ws, s.station, s.plugin, s.vid)
 }
 
+// Keep only registry subscriptions while the module is cached. Never run the guest in this effect.
+fn mention_unwatch(v : PluginView) -> Unit {
+  if v.mention_watch is Some(off) {
+    v.mention_watch = Option::None
+    off()
+  }
+}
+
+fn mention_cache_invalid(src : Source, v : PluginView) -> Bool {
+  if plugin_view_owner(v.ws) != v.owner || !plugins_on(v.ws) || !workspace_feature_allowed(v.ws, "plugins") { return true }
+  let (name, params) = plugins_ask(v.ws, v.station, 0)
+  let list = src.topic(name, params).get()
+  if !list.kept() && list.value is Some(_) && list.error is None {
+    let granted = collections::arr_iter(settings::items(list.value, "plugins")).any(fn(row) {
+      settings::text(Some(row), "id") == v.plugin && plugin_view_stops(Some(row), v.view, mentions=true) == ""
+    })
+    if !granted { return true }
+  }
+  let (topic, args) = plugin_ask(v.ws, v.station, v.plugin)
+  let read = src.topic(topic, args).get()
+  if read.kept() { return false }
+  if read.error is Some(_) { return true }
+  if read.value is None { return false }
+  plugin_view_stops(read.value, v.view, mentions=true) != "" ||
+  v.entry != settings::text(read.value, "wasmSha256") + ":" + pv_epoch_of(read.value)
+}
+
+fn mention_watch_released(src : Source, v : PluginView) -> Unit {
+  mention_unwatch(v)
+  let off = signals::effect(fn() {
+    if mention_cache_invalid(src, v) {
+      signals::untracked(fn() { plugin_view_stop(v, "removed") })
+    }
+  }, loc="src/sfbase/plugin_mentions.pion@stillfail")
+  // The first read can already have stopped the view.
+  if v.bytes is None { off() } else { v.mention_watch = Some(off) }
+}
+
 // Mount only while the picker needs the view. Keep the answer with its composer.
 pub fn plugin_mention_search(box : view::View, src : Source, workspace : () -> String, query : () -> String) -> () -> Array[PluginMention] {
   let sources = signals::computed(fn(_) { mention_sources(src, workspace()) }, loc="src/sfbase/plugin_mentions.pion@stillfail")
@@ -67,6 +105,7 @@ pub fn plugin_mention_search(box : view::View, src : Source, workspace : () -> S
     let next : Array[PluginView] = []
     for s in rows {
       let v = mention_view(s)
+      mention_unwatch(v)
       v.mounts += 1
       next.push(v)
       plugin_view_follow(src, v, s.ws, s.station, s.read, mentions=true)
@@ -115,6 +154,16 @@ fn mention_query(v : PluginView, query : String) -> Array[PluginMention] {
   }
 }
 
+// A pick must round-trip as a single Markdown reference without changing its title.
+fn mention_title_valid(title : String) -> Bool {
+  if !proto::is_printable_text(title, 128) || title.contains("`") || title.contains("\\") { return false }
+  let units = words::words_units(title)
+  let n = units.length()
+  if !collections::arr_iter(units).any(fn(u) { !words::js_space_unit(u) }) { return false }
+  units.push(93) // closing bracket
+  words::words_title_at(units, 0, n + 1) == n
+}
+
 fn mention_items(plugin : String, source : String, data : proto::Json) -> Array[PluginMention] {
   guard proto::jget(data, "items") is Some(proto::Json::Arr(items)) else { return [] }
   let out : Array[PluginMention] = []
@@ -124,7 +173,7 @@ fn mention_items(plugin : String, source : String, data : proto::Json) -> Array[
     let uri = words::RESOURCE_PREFIX + plugin + "/" + id
     let title = proto::jstr_or(item, "title", "")
     let detail = proto::jstr_or(item, "detail", "")
-    if !words::is_resource_ref(uri) || title == "" || !proto::is_printable_text(title, 128) || !proto::is_printable_text(detail, 160) { continue }
+    if !words::is_resource_ref(uri) || !mention_title_valid(title) || !proto::is_printable_text(detail, 160) { continue }
     out.push(PluginMention::{ title, detail, source, uri })
   }
   out

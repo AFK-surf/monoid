@@ -41,7 +41,7 @@ import "wasm_vm"
 // version both speak) and `capabilities` (plugin_view_capabilities), each a field a view built before may ignore.
 //
 // Its linear memory is let go of as the mini-programs' is (viz_widget_release_idle) and as no page shows it any longer
-// (plugin_view_left: nothing follows its plugin then), and its module begun again as it is
+// (plugin_view_left: a cached mention view still observes its grant), and its module begun again as it is
 // next pressed (`monoid_plugin_init`, never `OP_UI_INIT` again: the tree and state shown are the app's). A plugin that
 // no longer may run here (turned off, uninstalled, quarantined, needing approval again, another module named, the core
 // refusing the module) is stopped at once (`plugin_view_stop`): its instance and module let go of, its memory 0.
@@ -122,6 +122,7 @@ pub struct PluginView {
   mut mounts : Int
   /// A page that showed it is gone and none shows it (plugin_view_left).
   mut left : Bool
+  mut mention_watch : Option[() -> Unit]
   /// The presses waiting for an answer, the oldest first.
   chains : Array[PvChain]
   mut signing : Option[PvSignin]
@@ -312,6 +313,7 @@ pub fn plugin_view_of(ws : String, station : String, plugin : String, view : Str
     released: false,
     mounts: 0,
     left: false,
+    mention_watch: Option::None,
     chains: [],
     signing: Option::None,
     signin: signals::signal(PluginSigninShown::None),
@@ -457,6 +459,7 @@ pub fn plugin_view_reload_stop(v : PluginView) -> Unit {
 /// Stops the view at once: its instance and module let go of; it shows why (PluginViewState::Stopped) till it is
 /// loaded again.
 pub fn plugin_view_stop(v : PluginView, why : String) -> Unit {
+  mention_unwatch(v)
   pv_cut(v)
   plugin_view_drop(v)
   plugin_view_reset_chat_list_state(v, clear_callbacks=true)
@@ -503,6 +506,9 @@ pub fn plugin_view_left(v : PluginView) -> Unit {
       plugin_view_drop(v)
       v.released = v.bytes is Some(_)
     }
+    if v.slot == "composer_mentions" && v.bytes is Some(_) && v.src is Some(src) {
+      mention_watch_released(src, v)
+    }
   }
 }
 
@@ -511,6 +517,7 @@ pub fn plugin_view_left(v : PluginView) -> Unit {
 /// grants' (`granted`), then begins it and asks it for its tree (`OP_UI_INIT`). Err: why it was refused, nothing begun
 /// (the view stopped), or why it did not open.
 pub fn plugin_view_load(v : PluginView, sha : String, manifest_text : String, granted : String, bytes : Bytes) -> Result[Unit, String] {
+  mention_unwatch(v)
   pv_cut(v)
   plugin_view_drop(v)
   v.embed.set(PluginViewEmbed::None)
