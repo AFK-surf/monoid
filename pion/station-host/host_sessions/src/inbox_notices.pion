@@ -35,10 +35,10 @@ struct InboxNotices {
   // The owed ones the process before handed on as not given to their agents yet, by id: told as new, no repeat. False: as
   // one that may have been read.
   unread : Map[String, Bool]
-  // Those of them that it said its agent has by a write that it has yet to read (owed_written.pion), and whether the store
-  // has yet to be told so (`save_kept`).
+  // Those of them that it said its agent has by a write that it has yet to read (owed_written.pion), and the store that has
+  // yet to be told so (`save_kept`).
   mut had : Array[OwedHad]
-  mut unsaved_had : Bool
+  mut unsaved_had : Option[sql_db::Db]
   // The sessions a turn of failed with something owed unread that is told anew: maps session key to the
   // highest `InboxNotice.id` belonging to the failed turn (`0L` if only `opener_owed` rows failed); held
   // until `owed_look` finishes lazy reload and classifies whether new input arrived (`owed_written.pion`).
@@ -71,7 +71,7 @@ struct InboxNotices {
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),had:[],unsaved_had:false,failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new()}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),had:[],unsaved_had:None,failed:Map::new(),failed_owed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_again:TryAgain::new(),meta_index_ready:false,defer_optional_ddl:false,stops:Map::new(),ending:Map::new(),unsaved_stops:Map::new(),stops_void:false,stops_again:TryAgain::new()}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.
@@ -175,15 +175,7 @@ fn InboxNotices::restore_front(self : InboxNotices, key : String, notes : Array[
   for note in notes { if note.kept is Some(k) && !k.text_loaded { need_load = true; break } }
   let ready_notes = if need_load {
     match self.store {
-      Some(db) => {
-        let (ready, missing, had_err) = self.load_kept_texts(db, notes)
-        if missing.length() > 0 {
-          self.drop_missing_kept(missing)
-          notes_less(self.given, key, missing)
-        }
-        if had_err { self.look = true }
-        ready
-      }
+      Some(db) => self.load_kept_texts(db, key, notes).0
       None => {
         let ready : Array[InboxNotice] = []
         for note in notes { if !(note.kept is Some(k) && !k.text_loaded) { ready.push(note) } }

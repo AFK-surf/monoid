@@ -82,12 +82,75 @@ test "vibe handover: how each turn of a chat it leads ended is told once, though
 // else what its station handed on alone says so.
 fn vo_written(w : World, name : String, noted~ : Bool = true) -> VhTurn {
   let t = vh_turn(w, name, 1)
-  t.a.ends("c", "one", at=t.now())
-  sched_must(pt_deliver(w, t.a.db, t.a.owner, "p", [], [], t.now()).is_ok(), "given")
-  t.goes("one", wm_taken(t.run))
   t.full = "owed"
-  t.does(if noted { "one taken" } else { "refuse, one taken, handed, take" })
+  t.told_end("one", noted~)
+  t.does(if noted { "one taken" } else { "one taken, handed, take" })
   t
+}
+
+// Turn `x` of the chat `p` leads ends, and `p` is written that, the store refusing from then on to say so where not `noted`.
+fn VhTurn::told_end(self : VhTurn, x : String, noted~ : Bool) -> Unit {
+  self.a.ends("c", x, at=self.now())
+  if !noted { self.does("refuse") }
+  sched_must(pt_deliver(self.w, self.a.db, self.a.owner, "p", [], [], self.now()).is_ok(), "given")
+  self.goes(x, wm_taken(self.run))
+}
+
+test "vibe handover: what the store says of an end that Vibe was written stands, and the hand-over's word only for what it lacks" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let says = fn(t : VhTurn, id : String) -> String { ot_said(t.a.db, "SELECT turn||' '||written||' '||name||' '||given_at AS said FROM opener_owed WHERE child='c' AND id LIKE '" + id + "%'") }
+  // (noted as it was written, or by the process that has it since)
+  for noted in [true, false] { for locked in [false, true] { for then in ["one read", ""] {
+    let at = [noted.to_string(), locked.to_string(), then].join(", ")
+    let t = vo_written(w, "stands-" + at.replace(", ", "-").replace(" ", "-"), noted~)
+    let was = says(t, "one")
+    let when = int_column(ma_row(t.a.db, "SELECT given_at FROM opener_owed WHERE child='c'"), "given_at")
+    sched_must(was.starts_with("p2 1 " + t.names["one"] + " ") && when > 1400L && when <= t.at, at + ": noted, and when: " + was)
+    for _ in 0..<2 {
+      let from = t.hands()
+      if locked { t.does("locked") }
+      t.next(from)
+      sched_must(says(t, "one") == was && t.a.owner.notices.save_delay(t.at) < 0L, at + ": written again: " + says(t, "one"))
+      if locked { t.does("unlocked") }
+    }
+    if then != "" { t.does(then) }
+    let next = t.ends()
+    sched_must(count_occurrences(next, "words of one") == if then == "" { 1 } else { 0 }, at + ": told again: " + next)
+    t.a.close()
+  } } }
+  // (beside one that it lacks, and one that it was told anew since)
+  let t = vo_written(w, "stands-beside")
+  let was = says(t, "one")
+  t.told_end("two", noted=false)
+  t.does("two taken, handed")
+  sched_must(says(t, "two") == " 0  0", "it lacks that: " + says(t, "two"))
+  jno_must_run(t.a.db, "CREATE TEMP TRIGGER stands BEFORE UPDATE ON opener_owed WHEN OLD.written=1 BEGIN SELECT RAISE(ABORT,'written again'); END", [])
+  t.does("take")
+  jno_must_run(t.a.db, "DROP TRIGGER stands", [])
+  sched_must(says(t, "one") == was && says(t, "two").starts_with("p2 1 " + t.names["two"] + " "), "that alone is noted: " + says(t, "one") + ", " + says(t, "two"))
+  let from = t.hands()
+  jno_must_run(t.a.db, "UPDATE opener_owed SET name='vibe:since',given_at=given_at+1 WHERE id LIKE 'one%'", [])
+  let since = says(t, "one")
+  t.next(from)
+  t.rounds()
+  sched_must(says(t, "one") == since, "it says otherwise since: " + says(t, "one") + ", not " + since)
+  t.does("one read")
+  let next = t.ends()
+  sched_must(count_occurrences(next, "words of one") == 1, "nor is that write read by what is read of another: " + next)
+  t.a.close()
+  // (one that it lacks, and cannot say as the next process takes the turn up)
+  let t = vh_turn(w, "stands-dark", 1)
+  t.full = "owed"
+  t.told_end("one", noted=false)
+  t.does("one taken")
+  let from = t.hands()
+  t.store_takes(true)
+  t.does("unreadable owed")
+  t.next(from)
+  t.does("readable owed")
+  sched_must(says(t, "one").starts_with("p2 1 " + t.names["one"] + " "), "it is noted once it can be: " + says(t, "one"))
+  t.a.close()
 }
 
 test "vibe handover: an end that its leader did not read is told as new, unless the station was killed: that may have been read" (w : World) {

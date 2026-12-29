@@ -38,7 +38,8 @@ fn plugin_chat_gone_if_moved(db : sql_db::Db, owner : TurnOwner, key : String) -
 /// Chat `key` was archived (or, `gone`, is no longer here): nothing of a plugin runs in it or wakes it.
 fn plugin_chat_left(db : sql_db::Db, owner : TurnOwner, key : String, gone~ : Bool = false) -> Unit {
   let tools = match plugin_tools_of(owner) { Some(t) => t; None => return }
-  let _ = unwake(owner, key, fn(text) { tools.bound.is_wake(key, text) })
+  let wakes = tools.bound.wakes(key)
+  let _ = unwake(owner, key, fn(text) { wakes.contains(text) })
   tools.bound.set_wake_turn(key, "")
   tools.chat_left(key, gone=gone)
   let _ = db.run("DELETE FROM plugin_chats WHERE session=?1", [base_codec::json_str(key)])
@@ -140,7 +141,8 @@ fn plugin_chats_route(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::Membe
     Err(e) => return Some(Some(said(500, e.message)))
     Ok(_) => ()
   }
-  let _ = unwake(owner, session, fn(text) { tools.bound.is_wake(session, text, plugin=plugin) })
+  let wakes = tools.bound.wakes(session, plugin=plugin)
+  let _ = unwake(owner, session, fn(text) { wakes.contains(text) })
   let _ = tools.chat_release(session, plugin)
   plugin_chat_changed(owner, session)
   Some(Some(reply(200, "{\"ok\":true}")))

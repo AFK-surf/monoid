@@ -145,7 +145,7 @@ test "notices_kept_lazy: metadata updates via kept_read_named, owe_save, kept_pu
   n.save_kept(due=true)
   debug_assert(nkl_db_text(db, row_id) == Some(big), "text intact after owe_save+save_kept")
   debug_assert(db.first("SELECT 1 FROM station_notices WHERE id=?1 AND turn IS NULL AND written=0 AND tries=1 AND again=1 AND given_at IS NULL", [sql_db::int64_to_json(row_id)]) is Ok(Some(_)), "metadata persisted after from()")
-  let bad_k = KeptNotice::{ id: 999L, row: 0L, call: false, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: false }
+  let bad_k = KeptNotice::{ id: 999L, row: 0L, call: false, tries: 0, again: false, turn: "", written: false, name: "", given_at: 0L, text_loaded: false, let_go: [] }
   let bad_n = InboxNotice::{ id: 999L, at: 1L, text: "", run: "", owes: None, kept: Some(bad_k) }
   debug_assert(kept_put(db, "live", bad_n, bad_k).is_err(), "kept_put refuses unloaded insert")
   db.close()

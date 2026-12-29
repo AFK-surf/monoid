@@ -23,6 +23,8 @@ struct OwedHad {
   key : String
   turn : String
   note : HandedNotice
+  // When this process took that up.
+  at : Int64
 }
 
 fn InboxNotices::owed_had(self : InboxNotices, key : String, id : String) -> Option[OwedHad] {
@@ -37,21 +39,30 @@ fn InboxNotices::owed_settled(self : InboxNotices, key : String, id : String, tu
   self.had = left
 }
 
-// `owed` of leader `key`, whatever the store lacks of it.
+// `owed` of leader `key`, with what the store lacks of it: one that it says a turn has stands as it says.
 fn InboxNotices::owed_as_had(self : InboxNotices, key : String, owed : base_codec::Json) -> base_codec::Json {
+  if owed_in_turn(owed) { return owed }
   let h = match self.owed_had(key, job_runs::opener_owed_id_of(owed)) { Some(h) => h; None => return owed }
-  let out = [("written", base_codec::json_obj([("turn", base_codec::json_str(h.turn)), ("name", base_codec::json_str(h.note.write)), ("at", sql_db::int64_to_json(h.note.at))]))]
-  if owed is Obj(fields) { for f in fields { if f.0 != "written" { out.push(f) } } }
+  let out = [("written", base_codec::json_obj([("turn", base_codec::json_str(h.turn)), ("name", base_codec::json_str(h.note.write)), ("at", sql_db::int64_to_json(h.at))]))]
+  if owed is Obj(fields) { for f in fields { out.push(f) } }
   base_codec::json_obj(out)
 }
 
-// The store is told by which write a turn here has each of those: it may have taken no note of that.
+// Whether the store lacks of any of them that a turn here has it, or cannot be read now.
+fn InboxNotices::lacks_had(self : InboxNotices, db : sql_db::Db, key : String) -> Bool {
+  match self.owed_unread_of(db, key) { Ok(xs) => { for x in xs { if !x.2 { return true } }; false }; Err(_) => true }
+}
+
+// It is told that of each it lacks that of, and by which write: what it says of the others stands.
 fn InboxNotices::save_had(self : InboxNotices, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let on = job_runs::RunsDb::of(db)
-  for h in self.had {
-    let id = h.note.owed_id()
-    for r in job_runs::opener_owed_to(on, h.key)? {
-      if job_runs::opener_owed_id_of(r.1) == id { let _ = job_runs::opener_owed_written(on, h.key, r.0, id, h.turn, h.note.write, h.note.at)? }
+  let keys : Map[String, Bool] = Map::new()
+  for h in self.had { keys.set(h.key, true) }
+  for key in keys.keys() {
+    for r in self.owed_unread_of(db, key)? {
+      let (child, owed, noted) = r
+      if noted { continue }
+      let (id, written) = (job_runs::opener_owed_id_of(owed), prop(owed, "written"))
+      let _ = job_runs::opener_owed_written(job_runs::RunsDb::of(db), key, child, id, field(written, "turn"), field(written, "name"), json_int64_field(written, "at"))?
     }
   }
   Ok(())
@@ -122,7 +133,10 @@ fn owed_read_named(db : sql_db::Db, notices : InboxNotices, key : String, turn :
   if name == "" { return Ok(()) }
   for r in notices.owed_unread_of(db, key)? {
     if field(prop(r.1, "written"), "name") != name || (numbered && owed_written_in(r.1) != turn) { continue }
-    let _ = job_runs::opener_owed_given(job_runs::RunsDb::of(db), key, r.0, job_runs::opener_owed_id_of(r.1), turn, if numbered { "" } else { name }, at)?
+    let id = job_runs::opener_owed_id_of(r.1)
+    let _ = job_runs::opener_owed_given(job_runs::RunsDb::of(db), key, r.0, id, turn, if numbered { "" } else { name }, at)?
+    // (it waits no more, whatever the store takes of what came with it)
+    notices.drop_owed(key, id)
   }
   notices.kept_read_named(db, key, turn, name, at, numbered~)
 }

@@ -85,9 +85,9 @@ test "vibe handover: what it read while the store took no note of that is told a
     ("one, one taken, killed, refuse, one read, over, take", [("owed", "words?"), ("marks, notices", ""), ("all", "note letter words?")]),
     ("one, one taken, killed, refuse, one read, fail, take", [("owed", "held: job? wake? words?"), ("marks, notices", ""), ("all", "held: note letter job? wake? words?")]),
     // (its station has the turn all along: of what is in memory alone nothing says that it was read)
-    ("one, one taken, refuse, one read, over, take", [("owed, all", "note letter words? room"), ("marks, notices", "note letter words room")]),
-    ("one, one taken, refuse, one read, fail, take", [("owed, all", "held: note letter job? wake? words? room"), ("marks, notices", "held: note letter job? wake? words room")]),
-    ("one, one taken, refuse, one read, stop, take", [("owed", "held: job? wake? words? room"), ("marks, notices", "held: job? wake? words room")]),
+    ("one, one taken, refuse, one read, over, take", [("owed, all", "note letter words? room"), ("marks, notices", "note letter room")]),
+    ("one, one taken, refuse, one read, fail, take", [("owed, all", "held: note letter job? wake? words? room"), ("marks, notices", "held: note letter job? wake? room")]),
+    ("one, one taken, refuse, one read, stop, take", [("owed", "held: job? wake? words? room"), ("marks, notices", "held: job? wake? room")]),
   ])
 }
 
@@ -100,7 +100,45 @@ test "vibe handover: the store is told by which write it has what it was written
     ("refuse, one, handed, take, killed, one taken, one read", whole),
     ("refuse, one, handed, take, one taken, killed, one read", whole),
     ("refuse, one, handed, one taken, take, killed, one read", whole),
+    // (what is owed is noted by a process too that could not read the notices as it started, and keeps none)
+    ("refuse, one, one taken, handed blind, take, killed, one read", [("owed", "")]),
+    ("refuse, one, handed blind, one taken, take, killed, one read", [("owed", "")]),
+    ("refuse, one, one taken, handed blind, handed, take, killed, one read", [("owed", "")]),
+    ("refuse, one, one taken, handed blind, handed blind, take, killed, one read", [("owed", "")]),
   ])
+}
+
+test "vibe handover: what cannot be read of what Vibe has as the next process starts holds back nothing else, and is told once it can" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  // (`dark`: whose words cannot be read)
+  for goes in ["handed", "killed"] { for dark in ["turn='p2'", "text='job one'"] { for says in ["", "one read", "one refused"] {
+    let at = [goes, dark, says].join(", ")
+    let t = vh_turn(w, "dark-" + goes + "-" + dark.length().to_string() + "-" + says.replace(" ", "-"), 1)
+    t.a.chat("q")
+    r2_seed_turn(t.a.db, "p", "p1", "cc", "input", WID_AT)
+    t.does("one, one taken")
+    // (one waits for it, and one comes back from a turn that is over)
+    jno_must_run(t.a.db, "UPDATE turns SET ended_at=1300,declared='all_done' WHERE id='p1'", [])
+    let _ = nkl_seed_given(t.a.db, "p", "p1", "u1", "the tests ended", 1200L, written=true)
+    for c in [("p", "the build ended"), ("q", "the deploy ended")] { sched_must(t.a.owner.notices.push(t.a.db, c.0, c.1, t.now()) is Ok(true), "told") }
+    let from = if goes == "handed" { Some(t.hands()) } else { None }
+    let words = "CASE WHEN " + dark + " THEN json('none') ELSE text END AS text"
+    jno_must_run(t.a.db, "CREATE TEMP VIEW station_notices AS SELECT id,session,at,run," + words + ",turn,name,given_at,written,tries,again,pending_call FROM main.station_notices", [])
+    match from { Some(f) => t.next(f); None => t.does("killed") }
+    let (db, o) = (t.a.db, t.a.owner)
+    sched_must(t.a.heard("q") == ["the deploy ended"], at + ": the other chat's waits for it: " + t.a.heard("q").join("|"))
+    sched_must(pt_deliver(w, db, o, "p", [], [], t.now()).is_ok(), "given")
+    let raw = wm_taken(t.run)
+    sched_must(count_occurrences(raw, "the build ended") == 1 && count_occurrences(raw, "the tests ended") == 1 && !raw.contains("job one"), at + ": what waits is given: " + raw)
+    t.goes("build", raw)
+    t.does("build taken, build read")
+    if says != "" { t.does(says) }
+    t.does("readable")
+    t.a.reads("q")
+    let went = t.over()
+    sched_must(went == if says == "one read" { "" } else { "one" }, at + ": told again [" + went + "]")
+  } } }
 }
 
 test "vibe handover: one told again into a turn under way is told no more once it is read, and says that it may have been read however often it goes" (w : World) {

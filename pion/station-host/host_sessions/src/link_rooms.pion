@@ -223,13 +223,14 @@ fn link_unwake(owner : TurnOwner, room : LinkRoom) -> Array[String] {
   unwake(owner, room.session, fn(text) { room.is_wake(text) })
 }
 
-/// The notices of `session` not taken yet that `is_wake` names, let go of and given back.
+/// The notices of `session` not taken yet that `is_wake` names, let go of and given back. It is asked of one whose words are
+/// not known yet as soon as they are.
 fn unwake(owner : TurnOwner, session : String, is_wake : (String) -> Bool) -> Array[String] {
   let notices = owner.notices
   let dropped : Array[InboxNotice] = []
   let texts : Array[String] = []
   // (one a station before handed on is in the store too, and there alone where that was killed since)
-  for waits in [notices.pending.get(session).unwrap_or([]), notices.unread_given(session)] {
+  for waits in [notices.pending.get(session).unwrap_or([]), notices.unread_given(session, is_wake)] {
     for note in waits { if is_wake(note.text) { dropped.push(note); texts.push(note.text) } }
   }
   if dropped.length() == 0 { return texts }
@@ -340,9 +341,11 @@ fn link_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, session 
         if s is Prepared { room.channel = "" }
         if s is Stopped(_) {
           // (its thread says them again as the room goes on)
-          for text in link_unwake(owner, room) {
-            match room.line { Some(line) => { let _ = line.ask(host_link::RoomAsk::NotTaken(text)) }; None => () }
-          }
+          let _ = unwake(owner, session, fn(text) {
+            let its = room.is_wake(text)
+            if its && room.line is Some(line) { let _ = line.ask(host_link::RoomAsk::NotTaken(text)) }
+            its
+          })
         }
         told_session(owner, session)
         told_link(owner, room)
@@ -375,7 +378,7 @@ fn link_untouched(db : sql_db::Db, owner : TurnOwner, room : LinkRoom) -> Bool {
 /// fixed sentences of the plugins bound to it (plugin_chats.pion), owes no state.
 fn link_took(owner : TurnOwner, key : String, turn : String, pending : PendingInput, first : Bool) -> Unit {
   let room = owner.link.rooms.get(key)
-  let tools = match plugin_tools_of(owner) { Some(t) if t.bound.wakes(key) => Some(t); _ => None }
+  let tools = match plugin_tools_of(owner) { Some(t) if t.bound.wakes(key).length() > 0 => Some(t); _ => None }
   if room.is_none() && tools.is_none() { return }
   let is_wake = fn(text : String) -> Bool {
     (match room { Some(r) => r.is_wake(text); None => false }) || (match tools { Some(t) => t.bound.is_wake(key, text); None => false })

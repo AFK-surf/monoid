@@ -160,10 +160,14 @@ fn VhTurn::settles(self : VhTurn) -> Unit {
   sched_must(self.refuses || self.locked.is_some() || notices.save_delay(self.at) < 0L, "it owes the store more")
 }
 
-// `p` leaves the room that rang: every ring it has yet to read is given back, and told no more.
+// `p` leaves the room that rang: every ring it has yet to read is given back, but one whose words its station cannot read,
+// and told no more.
 fn VhTurn::leaves(self : VhTurn, at : String) -> Unit {
-  let rang : Array[String] = []
-  for x in self.names.keys() { if !self.read.contains(x) && !self.lost.contains(x) { rang.push("room " + x) }; self.lost.set(x, true) }
+  let (rang, dark) : (Array[String], Array[String]) = ([], [])
+  for n in self.a.owner.notices.given.get("p").unwrap_or([]) {
+    if n.kept is Some(k) && !k.text_loaded { dark.push(text_column(ma_row(self.a.db, "SELECT text FROM main.station_notices WHERE id=" + k.row.to_string()), "text")) }
+  }
+  for x in self.names.keys() { if !self.read.contains(x) && !self.lost.contains(x) && !dark.contains("room " + x) { rang.push("room " + x) }; self.lost.set(x, true) }
   let back = unwake(self.a.owner, "p", fn(text) { text.starts_with("room ") })
   rang.sort()
   back.sort()
@@ -230,7 +234,7 @@ fn VhTurn::next(self : VhTurn, from : ClaimedHandover, blind~ : Bool = false, di
   self.input = input
   self.sent = sent
   take_up_notices(db, o, from.notices, at)
-  if blind { sched_must(o.notices.save_delay(at) < 0L, "it owes the store what it keeps none of") }
+  if blind { sched_must(o.notices.unsaved.length() + o.notices.dropped.length() == 0, "it owes the store what it keeps none of") }
   owed_look(b.remote, db, o)
 }
 
@@ -678,6 +682,8 @@ test "vibe handover: a wake let go of is told no more, though Vibe was written i
     ("one, handed, one refused, leave", "one"),
     ("one, handed, one taken, handed, handed, leave", "one"),
     ("one, one taken, handed, killed, leave", "one"),
+    ("one, one taken, handed, killed, leave, handed", "one"),
+    ("one, one taken, handed, killed, leave, killed", "one"),
     ("one, one taken, two, two taken, handed, one read, leave, two read", ""),
     ("one, one taken, two, two taken, handed, leave, two read", "one"),
     // (the store takes no note of it as it goes, or as it is left)
@@ -710,6 +716,9 @@ test "vibe handover: a wake is let go of though what was told cannot be read as 
   for before in ["killed dim", "handed, killed dim"] { for then in [
     "readable, leave",
     "leave, readable",
+    "leave, readable, one read",
+    "leave, readable, looked at, handed",
+    "leave, readable, looked at, killed",
     "one refused, readable, leave",
     "one refused, leave, readable",
     "stop, readable, leave",
@@ -722,7 +731,7 @@ test "vibe handover: a wake is let go of though what was told cannot be read as 
     t.does("one, one taken, " + steps)
     let next = t.ends()
     let want = if t.read.contains("one") { 0 } else { 1 }
-    sched_must(!next.contains("room one") && count_occurrences(next, "job one") == want && count_occurrences(next, "wake one") == want, steps + ": " + next)
+    sched_must(!next.contains("room one") && count_occurrences(next, "job one") == want && count_occurrences(next, "wake one") == want && !t.in_store("room one"), steps + ": " + next)
     t.a.close()
   }
 }
