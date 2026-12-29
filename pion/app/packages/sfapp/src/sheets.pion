@@ -2019,6 +2019,7 @@ fn promote_notice_sheet_if_open(next : sfbase::Page) -> Unit {
         _ => false
       }
       if !same_top && !same_next {
+        if !(next is .Chat(_)) { sfbase::activate_chat_workspace(c) }
         sfbase::stack_open(.Chat(c))
       }
     }

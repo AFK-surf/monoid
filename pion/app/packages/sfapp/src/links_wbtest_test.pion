@@ -295,27 +295,60 @@ test "iOS narrow: returning from a screen link returns to the originating chat" 
 }
 
 ///|
-test "a chat's link of another workspace tapped in a chat: that chat over this one, the workspace in view kept, back to this chat; never its Home in between" {
+test "an in-app chat or item link opens over this chat in its workspace and Back restores both" {
   for path in ["/w/ws2/s/st9/chats/s-x", "/o/ws2/st9/s-x"] {
     let calls : Array[Made] = []
     let t = links_core(calls, "chat")
     let here = top_chat()
-    let picked = sfbase::app.picked.get()
     sfbase::open_link("https://app.still.fail" + path)
-    // (each frame of its slide in: this chat still under it, nothing switched)
+    // The origin stays under the new chat through the slide, with no visit to Home.
     let from = t.time()
     while t.time() - from < ui::move_most_ms {
       t.run_for(ui::frame_period_default)
       let pages = sfbase::app.nav.pages()
       if !(pages.length() == 3) { panic("assert_eq failed at links_wbtest.mbt:207: " + path) }
       if !(pages[0] == .Home && pages[1] == sfbase::Page::Chat(collections::opt_unwrap(here))) { panic("assertion failed at links_wbtest.mbt:208: " + path) }
-      if !(sfbase::app.picked.get() == picked) { panic("assert_eq failed at links_wbtest.mbt:209: " + path) }
+      if sfbase::app.picked.get() != "ws2" { panic("expected ws2 during the slide: " + path) }
     }
     if !(top_chat() == Some(sfbase::chat_ref("ws2/st9", "s-x"))) { panic("assertion failed at links_wbtest.mbt:211: " + path) }
-    if !(named(calls, "prefs.set").length() == 0) { panic("assertion failed at links_wbtest.mbt:212: " + path) }
+    if collections::arr_map(named(calls, "prefs.set"), fn(c) { settings::text(Some(c.params), "workspace") }) != ["ws2"] { panic("expected one workspace write: " + path) }
     if !(sfbase::go_back()) { panic("assertion failed at links_wbtest.mbt:213: " + path) }
     t.run_for(ui::move_most_ms)
     if !(top_chat() == here) { panic("assertion failed at links_wbtest.mbt:215: " + path) }
+    if sfbase::app.picked.get() != "ws1" { panic("Back did not restore ws1: " + path) }
+  }
+}
+
+///|
+test "opening a chat directly, from a search hit or from a child changes workspace in one history step" {
+  for width in [390.0, 760.0, 1280.0] {
+    for way in ["open", "over", "found", "up"] {
+      let calls : Array[Made] = []
+      let t = links_core(calls, "chat", w=width, platform=if width == 390.0 { 2 } else { 0 })
+      let src = collections::opt_unwrap(sfbase::link_src.v)
+      let before = sfbase::app.nav.pages()
+      let target = sfbase::chat_ref("ws2/st9", "s-w1")
+      calls.clear()
+      match way {
+        "over" => sfbase::open_page_over(.Chat(target))
+        "found" => sfbase::open_chat_found(target, 5.0, ["合并"])
+        "up" => sfbase::open_chat_up(target)
+        _ => sfbase::open_chat(target)
+      }
+      t.run_for(ui::move_most_ms)
+      let after = sfbase::app.nav.pages()
+      if top_chat() != Some(target) || sfbase::app.picked.untracked() != "ws2" { panic("\{width} \{way}: not in the target workspace") }
+      let picks = collections::arr_filter(named(calls, "prefs.set"), fn(m) { settings::text(Some(m.params), "workspace") != "" })
+      if picks.length() != 1 { panic("\{width} \{way}: \{picks.length()} workspace writes") }
+      guard sfbase::history_back_step(src) is Some(back) else { panic("\{width} \{way}: missing Back") }
+      back()
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.pages() != before || sfbase::app.picked.untracked() != "ws1" { panic("\{width} \{way}: Back lost the origin") }
+      guard sfbase::history_forward_step(src) is Some(forward) else { panic("\{width} \{way}: missing Forward") }
+      forward()
+      t.run_for(ui::move_most_ms)
+      if sfbase::app.nav.pages() != after || sfbase::app.picked.untracked() != "ws2" { panic("\{width} \{way}: Forward missed the destination") }
+    }
   }
 }
 
@@ -340,6 +373,23 @@ test "a chat's link of a workspace the viewer is not in, tapped or from outside:
       t.run_for(ui::move_most_ms)
       if !(top_chat() == here) { panic("assertion failed at links_wbtest.mbt:238: " + msg) }
     }
+  }
+}
+
+///|
+test "taking a guest chat back from another window never selects its workspace" {
+  let calls : Array[Made] = []
+  let t = links_core(calls, "chat", w=1280.0, platform=0)
+  let src = collections::opt_unwrap(sfbase::link_src.v)
+  let picked = sfbase::app.picked.untracked()
+  calls.clear()
+  sfbase::open_item(src, "wsNOPE", "wsNOPE/st9", "s-x", None, None)
+  t.run_for(ui::move_most_ms)
+  if top_chat() != Some(sfbase::chat_ref("wsNOPE/st9", "s-x")) || sfbase::app.picked.untracked() != picked {
+    panic("opening the guest chat changed workspace")
+  }
+  if collections::arr_iter(named(calls, "prefs.set")).any(fn(m) { settings::text(Some(m.params), "workspace") != "" }) {
+    panic("saved the guest workspace")
   }
 }
 

@@ -167,6 +167,9 @@ let history_forward_said : signals::Ref[signals::Signal[Option[Spot]]] = signals
 // origin: app_history.mbt:57:1:32:51
 let history_now : signals::Ref[Option[Spot]] = signals::ref_new(Option::None)
 
+// The stack calls this while going back. Each window selects workspaces through its own source.
+let select_member_workspace : signals::Ref[(String, Bool) -> Unit] = signals::ref_new(fn(_, _) { })
+
 // origin: app_history.mbt:62:1:33:52
 let history_from : signals::Ref[Option[Spot]] = signals::ref_new(Option::None)
 
@@ -5880,6 +5883,7 @@ let init_window_shell : Unit = {
   })
   shell_kept_ref(window_ws_pin, fn() { "" })
   shell_kept_ref(shell, bare_shell)
+  shell_kept_ref(select_member_workspace, fn() { fn(_, _) { } })
   shell_kept_signal(beside_room_now, fn() { signals::signal(false) })
   shell_kept_ref(own_asked, fn() { "" })
   shell_kept_ref(window_tall, fn() { window_tall.v })

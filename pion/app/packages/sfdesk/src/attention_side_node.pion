@@ -298,17 +298,12 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     attention_panel_closed()
   }) |> ignore
   attention_let_go_settled(s, src)
-  s.pick(fn() { collections::opt_map(workspace(), fn(w) { w.id }) }, fn(q, _id) {
+  // A chat can change the active workspace. Keep the inbox list and its scroll offset across that change.
+  s.show(at_once=true, fn() { workspace() is Some(_) }, fn(q) {
     q.grow(.Is(1.0), loc="src/sfdesk/attention_side_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/attention_side_node.pion@stillfail") |> ignore
-    guard signals::untracked(workspace) is Some(w) else { return }
-    attention_let_go_stale_ws(q, src, w)
-    // what it shows of the stations' trouble looked at as it opens (kept: no longer lighting the bell)
-    attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
-    let trouble_now = station_trouble_words(src, w)
-    if trouble_now != "" {
-      trouble_keep(src, w, "seen", codec::Json::String(trouble_now))
-    }
-    trouble_forget(src, w)
+    guard signals::untracked(workspace) is Some(initial) else { return }
+    let active = signals::computed(fn(_) { workspace().unwrap_or(initial) }, same=fn(a, b) { a.id == b.id }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    q.owns(fn() { active.dispose() }) |> ignore
     side_top_node(q, fn() { at().brand })
     // (on the tape, the room 新建对话's row has over it there: clear of the panel's top corners)
     q.box(fn(gap) {
@@ -317,7 +312,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     |> ignore
     // (a minute's time for every row's at its end, one clock for the list)
     let minute = sf::countdown_now_node(q, src.now, fn() { 1.0e18 })
-    let flat_c = signals::computed(fn(_) { attention_flat_items(src, w) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
+    let flat_c = signals::computed(fn(_) { attention_flat_items(src, active.get()) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     let selected_key_c = signals::computed(fn(_) {
       match sfbase::app.nav.top() {
         .Chat(r) if sfbase::app.nav.pages()[0] == .Place("attention") => attention_selected_key(flat_c.get().0, r)
@@ -327,12 +322,22 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
     let items_c = signals::computed(fn(_) { collections::arr_map(flat_c.get().0, fn(x) { (x.0, x.2) }) }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     let unread = fn() { attention_unread_in(flat_c.get().0) }
     let read = fn() { attention_read_in(flat_c.get().0) }
-    attention_head_node(q, src, w, tips, at, unread, read)
+    q.pick(at_once=true, fn() { active.get().id }, fn(h, _) {
+      let w = signals::untracked(fn() { active.get() })
+      attention_let_go_stale_ws(h, src, w)
+      attention.trouble_seen = Some(trouble_kept(src, w, "seen"))
+      let trouble_now = station_trouble_words(src, w)
+      if trouble_now != "" {
+        trouble_keep(src, w, "seen", codec::Json::String(trouble_now))
+      }
+      trouble_forget(src, w)
+      attention_head_node(h, src, w, tips, at, unread, read)
+    }, loc="src/sfdesk/attention_side_node.pion@stillfail")
     // Keep notice data by key. PlaceLine needs only the keys for layout.
     let history = q.keyed_by(fn() {
       let rows : Array[(String, core_bus::TypedNotice)] = []
       if wide.attention_tab.get() == "history" {
-        for idx, n in attention_history_items(src, w) {
+        for idx, n in attention_history_items(src, active.get()) {
           let nid = match n.id {
             "" => n.tag + "@" + n.at.to_string() + "#" + idx.to_string()
             s => s
@@ -362,7 +367,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
         out.push(PlaceLine::{ key: "i/" + ws_id + "\u{1}" + attention_key(it), data: Some(payload) })
       }
       // (已延后 under 全部 alone: a filter lists what it says, nothing put off besides)
-      let snoozed = if tab == "all" { attention_snoozed_items(src, w) } else { [] }
+      let snoozed = if tab == "all" { attention_snoozed_items(src, active.get()) } else { [] }
       if snoozed.length() > 0 {
         out.push(PlaceLine::{ key: "sn/head", data: Some(codec::Json::Number(snoozed.length().to_double(), Option::None)) })
         if wide.attention_snoozed_open.get() {
@@ -409,19 +414,19 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
               let item = fn() { triple().2 }
               let ws_label = fn() {
                 let (id, name, _) = triple()
-                if id != w.id { name } else { "" }
+                if id != active.get().id { name } else { "" }
               }
               attention_item_node(b, src, item, ws_name=ws_label, now_at=minute, at=list_at, more=more, lit=fn() {
                 let sel = selected_key_c.get()
                 sel != "" && attention_key(item()) == sel
               }, done=fn(it) {
                 if !attention_is_system(it) {
-                  attention_advance(src, w, attention_chat(it))
+                  attention_advance(src, active.get(), attention_chat(it))
                 }
               }, tips=tips, fn() {
                 let (ws_id, _, it) = signals::untracked(triple)
                 if attention_is_system(it) {
-                  attention_open_system(src, w, ws_id, it)
+                  attention_open_system(src, active.get(), ws_id, it)
                 } else {
                   attention_open_beside(it, src=src)
                 }
@@ -454,7 +459,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
               }
               attention_item_node(b, src, fn() { triple().2 }, ws_name=fn() {
                 let (id, name, _) = triple()
-                if id != w.id { name } else { "" }
+                if id != active.get().id { name } else { "" }
               }, now_at=minute, snoozed=true, tips=tips, at=list_at, more=more, fn() {
                 let (ws_id, _, it) = signals::untracked(triple)
                 attention_snooze_item(src, ws_id, it, 0.0)
@@ -467,7 +472,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
                 last_n.v
               }
               attention_item_node(b, src, fn() { codec::Json::Null }, now_at=minute, history=notice_now, tips=tips, at=list_at, more=more, fn() {
-                attention_open_history(src, w, signals::untracked(notice_now))
+                attention_open_history(src, signals::untracked(notice_now))
               })
             }
             _ =>
@@ -497,7 +502,7 @@ fn attention_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer
       })
     }, fn(ready) {
       if ready {
-        attention_land(src, w)
+        attention_land(src, active.get())
       }
     })
   }, loc="src/sfdesk/attention_side_node.pion@stillfail")
@@ -543,7 +548,7 @@ fn attention_head_node(q : view::View, src : sfbase::Source, w : sfbase::Workspa
         } else if a.tape && !a.in_bar {
           sf::dmax(filter_bar_in, sf::tape_side_corners()[1].radius(a.roots) - att_head_key_side / 2.0)
         } else {
-          filter_bar_in
+          sf::dmax(filter_bar_in, sf::closed_bar_of(rail_closed_ground_in).radius(a.roots) - att_head_key_side / 2.0)
         }
         let pt = if comma_tape {
           sf::dmax(0.0, key_in - (a.brand + band_new_top + band_new_tape_over(at=a)))

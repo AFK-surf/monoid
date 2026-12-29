@@ -751,25 +751,21 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
     FindLine::Chat(ch) => {
       finder_history("query", finder.v.query)
       close()
-      // (one of another workspace: its workspace put in view first, by the source the search was asked of)
+      // The chat and its workspace are one history entry, even when returning to a result of this search.
       match finder_src.v {
-        Some(src) => {
-          if ch.outside_workspace == "" { finder_goes(src) }
-          sfbase::open_found_chat(src, ch)
-        }
+        Some(src) => sfbase::open_found_chat(src, ch)
         Option::None => sfbase::open_page(sfbase::Page::Chat(sfbase::chat_ref_of(ch.item)))
       }
     }
     .Message(m) => {
       finder_history("query", finder.v.query)
       close()
-      if finder_src.v is Some(src) { finder_goes(src) }
-      sfbase::open_chat_found(sfbase::chat_ref_of(m.chat), m.seq, words)
+      sfbase::open_chat_found(sfbase::chat_ref_of(m.chat), m.seq, words, search?=finder_src.v)
     }
     FindLine::Item(it) => {
       finder_history("query", finder.v.query)
       close()
-      if finder_src.v is Some(src) { finder_goes(src) }
+      if finder_src.v is Some(src) && !(it.open is Some(o) && o.chat is Some(_)) { finder_goes(src) }
       sfbase::open_found(it, src?=finder_src.v)
     }
     FindLine::Head(_) | .RecentHead | FindLine::Note(_) | .Wait(_, _) | FindLine::Said(_) => ()

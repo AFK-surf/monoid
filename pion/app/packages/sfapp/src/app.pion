@@ -583,7 +583,7 @@ pub fn view(c : ui::Ctx, src : sfbase::Source) -> Unit {
   }
   sfbase::held_build()
   c.after_build("held/end", fn() { sfbase::held_end() })
-  sfbase::shell_set(pages_shell(src, sfdesk::is_wide(c), c.window_size().0, fn() { c.moment() }))
+  sfbase::shell_set(pages_shell(src, sfdesk::is_wide(c), c.window_size().0, fn() { c.moment() }), src=src)
   sfdesk::window_zoom_keys(c, src)
   sfbase::appearance(c, src, page_dark(src))
   sfbase::faces(src, sfdesk::is_wide(c))
@@ -943,7 +943,7 @@ pub fn app_looks_told(root : view::View, src : sfbase::Source, words_set? : Bool
     if a.window_w > 0.0 {
       root_prefs_faces_runs.v = root_prefs_faces_runs.v + 1
       let wide = sfdesk::wide_at(a.window_w)
-      sfbase::shell_set(pages_shell(src, wide, a.window_w, fn() { root.cause_at() }))
+      sfbase::shell_set(pages_shell(src, wide, a.window_w, fn() { root.cause_at() }), src=src)
       settings::wide.v = wide
       ui::set_web_lines(wide)
       sfbase::faces(src, wide)

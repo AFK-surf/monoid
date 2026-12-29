@@ -169,13 +169,13 @@ pub fn go_to_quoted(src : Source, r : ChatRef, thread : Option[Double], shown : 
 ///|
 /// The chat `r` opened from a search at its message `seq`, the search's `words` marked there (Search.kt FoundRow,
 /// Switcher.tsx's found message).
-pub fn open_chat_found(r : ChatRef, seq : Double, words : Array[String]) -> Unit {
+pub fn open_chat_found(r : ChatRef, seq : Double, words : Array[String], search? : Source) -> Unit {
   // (the words said before the go-to, which a chat's page made as nodes and open takes as it is said)
   if words.length() > 0 {
     go_to_words.set(r.station + "\u{1}" + r.session, words)
   }
   go_to(r, seq, keep_place=false)
-  open_page(.Chat(r))
+  open_page_inner(.Chat(r), true, search?=search)
 }
 
 ///|

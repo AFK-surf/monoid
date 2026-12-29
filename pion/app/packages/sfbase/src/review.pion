@@ -104,7 +104,7 @@ pub fn review_next() -> Unit {
   let stop = r.stops[next]
   review_open(stop)
   signals::start_batch()
-  history_act(fn() { app.nav.replace(.Chat(stop.chat)) })
+  history_act(fn() { replace_chat(stop.chat, here=true) })
   review.set(Some(Review::{ ..r, at: next, stay: app.nav.top_stay() }))
   signals::end_batch()
   if r.on_enter is Some(f) { after_page_opens(fn() { f(stop) }) }

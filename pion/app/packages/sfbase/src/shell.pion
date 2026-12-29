@@ -276,7 +276,9 @@ pub fn page_left_under_top(p : Page) -> Unit {
 /// off); else put under the top and the top taken off over it. The top not a chat, opened as any page.
 pub fn open_chat_up(r : ChatRef) -> Unit {
   guard app.nav.top() is .Chat(_) else { return open_page(.Chat(r)) }
+  if in_workspace_window(chat_workspace_id(r), fn() { open_chat(r) }) { return }
   history_act(fn() {
+    activate_chat_workspace(r)
     let pages = app.nav.pages()
     for let mut k = pages.length() - 2; k >= 0; k = k - 1 {
       match pages[k] {
@@ -289,6 +291,17 @@ pub fn open_chat_up(r : ChatRef) -> Unit {
     }
     app.nav.pop_onto(Chat(r))
   })
+}
+
+///|
+/// Replace the chat in the current entry, as when moving between siblings on the phone.
+/// Keep Back going to the parent. The inbox and a detail moving to a side tab stay in this window.
+pub fn replace_chat(r : ChatRef, here~ : Bool = false) -> Unit {
+  if !here && in_workspace_window(chat_workspace_id(r), fn() { open_chat(r) }) { return }
+  signals::start_batch()
+  activate_chat_workspace(r)
+  app.nav.replace(.Chat(r))
+  signals::end_batch()
 }
 
 ///|
@@ -355,8 +368,12 @@ pub fn open_detail(src : Source, r : ChatRef, tab : String) -> Unit {
 ///|
 /// The pages' shell `s` said (each frame they are drawn, or as the app begins again): beside_room_now told where
 /// what it says of the side panel changed.
-pub fn shell_set(s : Shell) -> Unit {
+pub fn shell_set(s : Shell, src? : Source) -> Unit {
   shell.v = s
+  select_member_workspace.v = match src {
+    Some(source) => fn(ws, found) { activate_member_workspace(source, ws, found=found) }
+    None => fn(_, _) { }
+  }
   let room = signals::untracked(s.beside_room)
   if room != beside_room_now.untracked() {
     beside_room_now.set(room)

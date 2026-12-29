@@ -300,7 +300,7 @@ fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
   }, fn(top) {
     match top {
       Some((.History(r, key, entry), _, now, _)) => {
-        sfbase::app.nav.replace(sfbase::Page::Chat(r))
+        sfbase::replace_chat(r, here=true)
         match entry {
           Some(e) => sfpages::history_focus(sfbase::chat_live_station(src, r), key, e)
           Option::None => ()
@@ -349,7 +349,7 @@ fn tab_beside(src : sfbase::Source, station : String, session : String, tab : St
   if under {
     sfbase::app.nav.pop() |> ignore
   } else {
-    sfbase::app.nav.replace(sfbase::Page::Chat(r))
+    sfbase::replace_chat(r, here=true)
   }
   // (in a window of its own: that window to the front instead, sfbase's tab_window_front)
   if sfbase::tab_window_front(r, tab) is Some(_) {

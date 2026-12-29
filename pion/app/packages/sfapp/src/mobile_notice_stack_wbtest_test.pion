@@ -221,6 +221,7 @@ test "mobile: drawer full-screen button closes drawer, pushes chat onto nav stac
     if !(notice_drawer_open.v is Some(_)) || sfbase::app.nav.depth() != depth_before {
       panic("platform \{platform}: expected drawer open with nav depth unchanged")
     }
+    if mns_ws_id(src) != "ws1" { panic("preview switched workspace") }
     let full_label = sf::t("web-main.board.full")
     t.click(.Button, label=full_label)
     t.run_for(ui::move_most_ms)
@@ -235,6 +236,7 @@ test "mobile: drawer full-screen button closes drawer, pushes chat onto nav stac
       .Chat(r) if r.station == "ws2/st9" && r.session == "s-c2" => ()
       _ => panic("platform \{platform}: expected ws2/st9 s-c2 pushed full-screen on nav")
     }
+    if mns_ws_id(src) != "ws2" { panic("full-screen chat did not activate ws2") }
 
     t.back()
     t.run_for(ui::move_most_ms)
@@ -242,10 +244,35 @@ test "mobile: drawer full-screen button closes drawer, pushes chat onto nav stac
     if sfbase::app.nav.top() != .NewChat {
       panic("platform \{platform}: expected NewChat restored after full-screen back")
     }
+    if mns_ws_id(src) != "ws1" { panic("Back missed the draft's workspace") }
     let restored = sfbase::writing(src, "new:ws1").text.get()
     if restored != "全屏展开后仍要保留的草稿" {
       panic("platform \{platform}: expected NewChat draft preserved after full-screen back, got " + restored)
     }
+  }
+}
+
+///|
+test "mobile: a link from a drawer selects the drawer's workspace only when Back shows the drawer chat" {
+  for platform in [1, 2] {
+    new_run()
+    let calls : Array[Made] = []
+    let src = linear_source(sffixture::fixture("home"), calls)
+    let t = mns_tester(src, platform)
+    sfbase::open_page(.NewChat)
+    t.run_for(ui::move_most_ms)
+    calls.clear()
+    mns_tap_notice(t, "mns-return", "跨工作区通知", "/o/ws2/st9/s-c2\n2")
+    sfbase::open_link("https://app.still.fail/o/ws1/st1/s-c1")
+    t.run_for(ui::move_most_ms)
+    if mns_ws_id(src) != "ws1" || !(top_chat() is Some(chat) && chat.session == "s-c1") { panic("the link did not open over the drawer chat") }
+    if collections::arr_any(named(calls, "prefs.set"), fn(c) { settings::text(Some(c.params), "workspace") != "" }) { panic("the hidden drawer chat switched workspace") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if mns_ws_id(src) != "ws2" || !(top_chat() is Some(chat) && chat.session == "s-c2") { panic("Back missed the drawer chat or its workspace") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if mns_ws_id(src) != "ws1" || sfbase::app.nav.top() != .NewChat { panic("Back missed the original workspace or new chat") }
   }
 }
 
@@ -434,6 +461,26 @@ test "mobile: notices with service and history push over existing page without c
     if sfbase::app.nav.top() != .NewChat {
       panic("platform \{platform} history: expected NewChat restored after second back")
     }
+  }
+}
+
+///|
+test "mobile: a cross-workspace history notice selects the chat's workspace until Back uncovers the draft" {
+  for platform in [1, 2] {
+    new_run()
+    let src = sffixture::fixture("home")
+    let t = mns_tester(src, platform)
+    sfbase::open_page(.NewChat)
+    t.run_for(ui::move_most_ms)
+    let draft = sfbase::app.nav.pages()
+    mns_tap_notice(t, "mns-other-hist", "历史通知", "/w/ws2/s/st9/chats/s-w1?history=s-w1")
+    if mns_ws_id(src) != "ws2" || !(sfbase::app.nav.top() is .History(_, _, _)) { panic("history opened in the wrong workspace") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if mns_ws_id(src) != "ws2" || !(sfbase::app.nav.top() is .Chat(r) && r.station == "ws2/st9") { panic("the first Back should uncover the ws2 chat") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if mns_ws_id(src) != "ws1" || sfbase::app.nav.pages() != draft { panic("the second Back should uncover the ws1 draft") }
   }
 }
 

@@ -59,10 +59,10 @@ fn linear_order(calls : Array[Made], session : String, thread : Double) -> Unit 
 }
 
 ///|
-fn linear_open(calls : Array[Made]) -> ui::Tester {
+fn linear_open(calls : Array[Made], w~ : Double = 1280.0, h~ : Double = 800.0) -> ui::Tester {
   new_run()
   let src = linear_source(sffixture::fixture("triage-linear"), calls)
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=0, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
   t.host_says_finger(Some(false))
   t.run_for(ui::move_most_ms)
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="收件箱")).rect
@@ -417,7 +417,7 @@ test "attention_linear: opening a wait row also calls inbox.keep and floating dr
   if wait_keeps.length() == 0 {
     panic("expected opening wait row to call inbox.keep, calls: " + linear_names(calls).join(","))
   }
-  // Fold sidebar into peeking floating drawer and verify settings gear has symmetric 6pt top/right inset.
+  // The settings key shares the floating drawer's top right corner.
   let (bx, by, bw, bh) = collections::opt_unwrap(t.query(.Button, label="收件箱")).rect
   t.tap(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
@@ -425,6 +425,7 @@ test "attention_linear: opening a wait row also calls inbox.keep and floating dr
   t.move_to(bx + bw / 2.0, by + bh / 2.0)
   t.run_for(ui::move_most_ms)
   let gear = collections::opt_unwrap(t.query(.Button, label="通知设置"))
+  if t.corner_faults() != [] { panic(t.corner_faults().join(" | ")) }
   if gear.rect.1 <= 0.0 || gear.rect.2 != 28.0 || gear.rect.3 != 28.0 {
     panic("unexpected floating settings gear rect: " + gear.rect.0.to_string() + "," + gear.rect.1.to_string())
   }
@@ -550,7 +551,7 @@ test "attention_review_phone: the only unread chat opens without review" {
 }
 
 ///|
-test "attention_phone: cross-workspace chat opened from small-screen inbox returns to inbox without switching workspace" {
+test "attention_phone: the workspace follows the chat and each review stop, then Back restores the inbox" {
   // Both entry points: pushed from Home bell ([Home, Place("attention")]) and root tab ([Place("attention")]).
   for from_home in [true, false] {
     new_run()
@@ -572,6 +573,7 @@ test "attention_phone: cross-workspace chat opened from small-screen inbox retur
     }
     t.run_for(ui::move_most_ms)
     let before_pages = sfbase::app.nav.pages().copy()
+    let before_history = sfbase::history_tops()
     let ws_before = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
       Some(w) => w.id
       None => panic("missing initial workspace")
@@ -585,8 +587,8 @@ test "attention_phone: cross-workspace chat opened from small-screen inbox retur
       Some(w) => w.id
       None => ""
     }
-    if ws_in_chat != "ws1" {
-      panic("from_home=\{from_home}: opening ws2 chat hijacked workspace to " + ws_in_chat)
+    if ws_in_chat != "ws2" {
+      panic("from_home=\{from_home}: expected ws2 for the selected chat, got " + ws_in_chat)
     }
     match sfbase::app.nav.top() {
       .Chat(r) if r.station == "ws2/st9" && r.session == "s-w1" => ()
@@ -656,6 +658,7 @@ test "attention_phone: cross-workspace chat opened from small-screen inbox retur
         .Chat(r) if r.station == "ws1/st1" && r.session == "s-c1" => ()
         _ => panic("expected ws1 chat s-c1 after stepping from ws2 wait chat")
       }
+      if sfbase::app.picked.untracked() != "ws1" { panic("review left ws2 active at the ws1 stop") }
       let kept_ws1 = collections::arr_iter(calls).any(fn(c) {
         c.name == "inbox.keep" && settings::text(Some(c.params), "workspace") == "ws1"
       })
@@ -681,6 +684,7 @@ test "attention_phone: cross-workspace chat opened from small-screen inbox retur
     if sfbase::app.nav.pages() != before_pages {
       panic("from_home=\{from_home}: back did not restore inbox stack")
     }
+    if sfbase::history_tops() != before_history { panic("Back left a duplicate inbox entry after review") }
     if t.find("收件箱") is None {
       panic("from_home=\{from_home}: inbox not visible after back")
     }
@@ -691,13 +695,21 @@ test "attention_phone: cross-workspace chat opened from small-screen inbox retur
       if sfbase::app.nav.pages() != [.Home] {
         panic("second back did not return to ws1 Home")
       }
+    } else {
+      for ws in ["ws2", "ws1"] {
+        if !sfbase::go_forward(src) { panic("missing review step on Forward") }
+        t.run_for(ui::move_most_ms)
+        if sfbase::app.picked.untracked() != ws || !(top_chat() is Some(r) && settings::workspace_of(r.station) == ws) {
+          panic("Forward missed the review stop in " + ws)
+        }
+      }
     }
     sfbase::review_reset()
   }
 }
 
 ///|
-test "attention_phone: legacy full-page attention cross-workspace chat keeps workspace and returns to attention" {
+test "attention_phone: a chat over the legacy inbox selects its workspace and Back restores the inbox" {
   new_run()
   let base = sffixture::fixture("triage-home")
   let t = ui::Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_linear_wbtest_test.pion@stillfail")
@@ -715,7 +727,7 @@ test "attention_phone: legacy full-page attention cross-workspace chat keeps wor
     Some(w) => w.id
     None => ""
   }
-  if ws_in_chat != "ws1" { panic("legacy attention page hijacked workspace to " + ws_in_chat) }
+  if ws_in_chat != "ws2" { panic("expected ws2 over the legacy inbox, got " + ws_in_chat) }
   match sfbase::app.nav.top() {
     .Chat(r) if r.station == "ws2/st9" && r.session == "s-w1" => ()
     _ => panic("expected ws2 chat s-w1 on top")
@@ -734,23 +746,27 @@ test "attention_phone: legacy full-page attention cross-workspace chat keeps wor
 }
 
 ///|
-test "attention_linear: wide cross-workspace chat shows ws2 station in composer bar" {
+test "attention_linear: the wide inbox keeps its place, selects ws2 and shows the ws2 station" {
   let calls : Array[Made] = []
   let t = linear_open(calls)
+  let before = sfbase::app.nav.pages()
+  calls.clear()
   t.tap_text("请确认合并方案")
   t.run_for(ui::move_most_ms)
   match sfbase::app.nav.top() {
     .Chat(r) if r.station == "ws2/st9" && r.session == "s-w1" => ()
     _ => panic("expected wide cross-workspace ws2 chat s-w1 on top")
   }
-  let base_src = sffixture::fixture("triage-linear")
-  let ws_in_chat = match signals::untracked(fn() { sfbase::workspace_in_view(base_src).0 }) {
+  let src = collections::opt_unwrap(sfbase::link_src.v)
+  let ws_in_chat = match signals::untracked(fn() { sfbase::workspace_in_view(src).0 }) {
     Some(w) => w.id
     None => ""
   }
-  if ws_in_chat != "ws1" {
-    panic("wide ws2 chat switched workspace to " + ws_in_chat)
+  let selected = sfbase::app.nav.pages()
+  if ws_in_chat != "ws2" || selected.length() != 2 || selected[0] != .Place("attention") {
+    panic("expected ws2 with the inbox still open, got " + ws_in_chat)
   }
+  if collections::arr_filter(named(calls, "prefs.set"), fn(m) { settings::text(Some(m.params), "workspace") == "ws2" }).length() != 1 { panic("expected one switch to ws2") }
   if t.query(.Group, label="Oak") is None {
     panic("missing Oak station segment in wide cross-workspace composer bar")
   }
@@ -763,5 +779,130 @@ test "attention_linear: wide cross-workspace chat shows ws2 station in composer 
   }
   if !(t.corner_faults() == []) {
     panic("wide cross-ws chat corner faults: " + t.corner_faults().join("; "))
+  }
+  t.key(ui::key_of_char('['), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.picked.untracked() != "ws1" || sfbase::app.nav.pages() != before { panic("Back missed the original inbox chat or its workspace") }
+  t.key(ui::key_of_char(']'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  if sfbase::app.picked.untracked() != "ws2" || sfbase::app.nav.pages() != selected { panic("Forward missed the selected inbox chat or its workspace") }
+}
+
+///|
+test "attention_linear: a workspace change keeps the scrolled list in place through the click, both arrow keys and advance" {
+  let calls : Array[Made] = []
+  let t = linear_open(calls, h=520.0)
+  let row = "请确认合并方案"
+  let y = fn() {
+    guard collections::arr_iter(t.words()).find_first(fn(w) { w.1 < 380.0 && w.0 == row && w.5 > 0.5 }) is Some(word) else { panic("missing the inbox row") }
+    word.2
+  }
+  let start = y()
+  t.wheel(240.0, 275.0, 160.0)
+  t.run_for(ui::move_most_ms)
+  let scrolled = y()
+  if start - scrolled < 30.0 { panic("the inbox did not scroll: \{start} -> \{scrolled}") }
+  let check = fn(ws : String) {
+    let from = t.time()
+    while t.time() - from < ui::move_most_ms {
+      t.run_for(ui::frame_period_default)
+      if (y() - scrolled).abs() > 1.0 { panic("the inbox moved on the way to \{ws}: \{scrolled} -> \{y()}") }
+      if sfbase::app.picked.untracked() != ws || sfbase::app.nav.pages()[0] != .Place("attention") || !(sfbase::app.nav.top() is .Chat(r) && settings::workspace_of(r.station) == ws) {
+        panic("the selected chat and inbox disagree on \{ws}")
+      }
+    }
+  }
+  t.tap_text(row)
+  check("ws2")
+  t.key(ui::key_code_down, mods=ui::mod_alt)
+  check("ws1")
+  t.key(ui::key_code_up, mods=ui::mod_alt)
+  check("ws2")
+  let src = collections::opt_unwrap(sfbase::link_src.v)
+  sfdesk::attention_advance(src, collections::opt_unwrap(sfbase::workspace_in_view(src).0), collections::opt_unwrap(top_chat()))
+  check("ws1")
+}
+
+///|
+test "attention_linear: recent notifications keep the current filter and sidebar on medium and wide screens" {
+  for width in [768.0, 1280.0] {
+    let calls : Array[Made] = []
+    let t = linear_open(calls, w=width)
+    sfdesk::wide.attention_tab.set("history")
+    sfdesk::wide.attention_ws.set("ws2")
+    t.run_for(ui::move_most_ms)
+    let pane = sfdesk::wide.tape_at.untracked()
+    t.tap_text("请确认合并方案")
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.attention_tab.untracked() != "history" || sfdesk::wide.attention_ws.untracked() != "ws2" || sfdesk::wide.tape_at.untracked() != pane || t.find("最近通知记录") is None {
+      panic("\{width}: the history filter or the sidebar went away")
+    }
+    if sfbase::app.picked.untracked() != "ws2" || sfbase::app.nav.pages()[0] != .Place("attention") || !(top_chat() is Some(r) && r.station == "ws2/st9" && r.session == "s-w1") {
+      panic("\{width}: the recent notification did not select ws2 in the inbox")
+    }
+  }
+}
+
+///|
+test "attention_linear: the inbox opens the row without changing the target workspace's board preference" {
+  let t = linear_open([])
+  let src = collections::opt_unwrap(sfbase::link_src.v)
+  sfbase::board_feature.set(true)
+  sfbase::set_board_on(src, "ws2", true)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("请确认合并方案")
+  t.run_for(ui::move_most_ms)
+  if !sfbase::board_on_now(src) || sfbase::board_pick.get() is Some(_) || sfbase::app.nav.pages()[0] != .Place("attention") || !(top_chat() is Some(r) && r.station == "ws2/st9") {
+    panic("the board took over the inbox or lost its preference")
+  }
+}
+
+///|
+test "attention_linear: the workspace key, search, new chat and settings follow the selected inbox row" {
+  let d = menu_desk(mode="triage-linear")
+  d.t.run_for(ui::move_most_ms)
+  d.t.tap_text("请确认合并方案")
+  d.t.run_for(ui::move_most_ms)
+  if d.workspace(0) != "ws2" || d.t.query(.Button, label="个人") is None || d.t.query(.Button, label="星火工作室") is Some(_) { panic("the workspace key still shows the previous workspace") }
+  d.chosen("chat.switch", 0, by=Some('k'))
+  d.typed(0, "登录")
+  if !d.searched.contains("ws2 登录") || d.searched.contains("ws1 登录") { panic("wrong search scope: " + d.searched.join(", ")) }
+  d.t.key(ui::key_escape)
+  d.t.run_for(ui::move_most_ms)
+  d.chosen("chat.new", 0, by=Some('n'))
+  // The fixture's newChat topic offers Willow in ws1 and asks for a first station in ws2.
+  if sfbase::app.nav.top() != .NewChat || d.workspace(0) != "ws2" || d.t.find("添加第一台 station") is None || d.t.find("Willow") is Some(_) {
+    panic("⌘N did not open the new chat page for ws2")
+  }
+  d.chosen("settings", 0, by=Some(','))
+  if !settings_open() || d.workspace(0) != "ws2" { panic("settings left the chosen workspace") }
+}
+
+///|
+test "attention_linear: another workspace window keeps its place during triage and takes ordinary opens" {
+  new_run()
+  let calls : Array[Made] = []
+  let src = linear_source(sffixture::fixture("triage-linear"), calls)
+  let t = wsw_tester(src, 1000.0 / ui::frame_period_default)
+  t.host_says_finger(Some(false))
+  if !sfbase::workspace_window_open("ws2") { panic("could not open the second workspace") }
+  t.run_for(ui::move_most_ms)
+  let wid = collections::opt_unwrap(sfbase::workspace_window_of("ws2"))
+  let other = ws_seen(t, src, wid)
+  if !wsw_press(t, 0, "收件箱") { panic("no inbox in the first window") }
+  t.run_for(ui::move_most_ms)
+  let fronted = t.window_ids_fronted().length()
+  calls.clear()
+  t.in_window(0, fn() { t.tap_text("请确认合并方案") })
+  t.run_for(ui::move_most_ms)
+  let here = ws_seen(t, src, 0)
+  if here.0 != "ws1" || here.1.length() != 2 || here.1[0] != .Place("attention") || !(here.1[1] is .Chat(r) && r.station == "ws2/st9") { panic("triage left the first window's inbox") }
+  if ws_seen(t, src, wid) != other || t.window_ids_fronted().length() != fronted { panic("triage interrupted the other window") }
+  if collections::arr_any(named(calls, "prefs.set"), fn(m) { settings::text(Some(m.params), "workspace") != "" }) { panic("the inbox took the other window's workspace") }
+  let chat = sfbase::chat_ref("ws2/st9", "s-link")
+  t.in_window(0, fn() { sfbase::open_chat(chat) })
+  t.run_for(ui::move_most_ms)
+  if ws_seen(t, src, 0) != here || !ws_seen(t, src, wid).1.contains(.Chat(chat)) || t.window_ids_fronted().length() == fronted || collections::arr_last(t.window_ids_fronted()) != Some(wid) {
+    panic("the ordinary open did not go to the workspace window")
   }
 }
