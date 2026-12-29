@@ -83,7 +83,7 @@ pub fn write_usage_days(
     }
   }
   let address = sql::SqlParam::Text(st)
-  let before = db.table_generation("station")
+  let before = station_page_cache_gen(db)
   let result = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     for pair in bodies {
       match b.run_typed("INSERT OR IGNORE INTO usage_block (address, scope, digest, body) VALUES (?, ?, ?, ?)", params=[address, sql::SqlParam::Text(visibility), sql::SqlParam::Text(pair.0), sql::SqlParam::Text(pair.1)]) {

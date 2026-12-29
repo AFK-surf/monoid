@@ -47,15 +47,10 @@ pub fn prune_station_memory_kind(db : sql::Sql, station : String, kind : String,
     ties.sort()
     for i in keep..<ties.length() { evicted.push(ties[i]) }
   }
-  let before_gen = db.table_generation("station")
-  match db.run_typed(sql_station_link_previews_prune(), [sql::SqlParam::Text(station), sql::SqlParam::Text(json_str_array(evicted))]) {
-    sql::SqlResult::Ok(_) => {
-      station_brief_cache_preserved(db, before_gen)
-      station_usage_cache_preserved(db, before_gen)
-      station_last_seen_cache_preserved(db, before_gen)
-      station_overview_row_preserved(db, before_gen)
-      sql::SqlResult::Ok(())
-    }
+  match station_write_preserving_all(db, fn() -> sql::SqlResult[Int] {
+    db.run_typed(sql_station_link_previews_prune(), [sql::SqlParam::Text(station), sql::SqlParam::Text(json_str_array(evicted))])
+  }) {
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
   }
 }

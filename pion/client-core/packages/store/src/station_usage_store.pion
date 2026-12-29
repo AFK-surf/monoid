@@ -224,47 +224,38 @@ pub fn touch_station_confirmed_if_tag_matches(
   if db.is_read_only() {
     return TagConfirmResult::Matched
   }
-  let before_gen = db.table_generation("station")
   let outcome : Array[TagConfirmResult] = [TagConfirmResult::Mismatch]
-  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    match tag_of(b.db, address, kind) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(tag) =>
-      if tag != Some((sent_etag, sent_scope)) {
-        outcome[0] = TagConfirmResult::Mismatch
-        return sql::SqlResult::Ok(0)
-      }
-    }
-    match b.run_typed("UPDATE station SET confirmed = ? WHERE address = ? AND kind = ?", params=[
-      sql::SqlParam::Int64(confirmed),
-      sql::SqlParam::Text(address),
-      sql::SqlParam::Text(kind),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        outcome[0] = TagConfirmResult::Matched
-        sql::SqlResult::Ok(1)
-      }
-    }
-  })
+  let res = station_write_preserving_for_kind(
+    db,
+    kind,
+    fn(_n : Int) -> Bool { outcome[0] is TagConfirmResult::Matched },
+    fn() -> sql::SqlResult[Int] {
+      sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+        match tag_of(b.db, address, kind) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(tag) =>
+          if tag != Some((sent_etag, sent_scope)) {
+            outcome[0] = TagConfirmResult::Mismatch
+            return sql::SqlResult::Ok(0)
+          }
+        }
+        match b.run_typed("UPDATE station SET confirmed = ? WHERE address = ? AND kind = ?", params=[
+          sql::SqlParam::Int64(confirmed),
+          sql::SqlParam::Text(address),
+          sql::SqlParam::Text(kind),
+        ]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => {
+            outcome[0] = TagConfirmResult::Matched
+            sql::SqlResult::Ok(1)
+          }
+        }
+      })
+    },
+  )
   match res {
     sql::SqlResult::Err(e) => TagConfirmResult::Failed(e.message)
-    sql::SqlResult::Ok(_) => {
-      match outcome[0] {
-        TagConfirmResult::Matched => {
-          if kind != "overview" {
-            station_brief_cache_preserved(db, before_gen)
-            station_overview_row_preserved(db, before_gen)
-          } else {
-            keyed_gen_preserve_table(db, CACHE_STATION_HAS_OVERVIEW, "station", before_gen, exact_step=false)
-          }
-          if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
-          station_usage_cache_preserved(db, before_gen)
-        }
-        _ => ()
-      }
-      outcome[0]
-    }
+    sql::SqlResult::Ok(_) => outcome[0]
   }
 }
 
@@ -276,38 +267,34 @@ pub fn touch_station_confirmed(
   confirmed : Int64,
   tag : Option[(String, String)] = None,
 ) -> sql::SqlResult[Unit] {
-  let before_gen = db.table_generation("station")
-  let res = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    match b.run_typed("UPDATE station SET confirmed = ? WHERE address = ? AND kind = ?", params=[
-      sql::SqlParam::Int64(confirmed),
-      sql::SqlParam::Text(address),
-      sql::SqlParam::Text(kind),
-    ]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
-    match tag {
-      Some(_) =>
-      match write_sync_tag_in_burst(b, address, kind, tag) {
-        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(0)
-      }
-      None => sql::SqlResult::Ok(0)
-    }
-  })
+  let res = station_write_preserving_for_kind(
+    db,
+    kind,
+    fn(_n : Int) -> Bool { true },
+    fn() -> sql::SqlResult[Int] {
+      sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+        match b.run_typed("UPDATE station SET confirmed = ? WHERE address = ? AND kind = ?", params=[
+          sql::SqlParam::Int64(confirmed),
+          sql::SqlParam::Text(address),
+          sql::SqlParam::Text(kind),
+        ]) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+        match tag {
+          Some(_) =>
+          match write_sync_tag_in_burst(b, address, kind, tag) {
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+            sql::SqlResult::Ok(_) => sql::SqlResult::Ok(0)
+          }
+          None => sql::SqlResult::Ok(0)
+        }
+      })
+    },
+  )
   match res {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      if kind != "overview" {
-        station_brief_cache_preserved(db, before_gen)
-        station_overview_row_preserved(db, before_gen)
-      } else {
-        keyed_gen_preserve_table(db, CACHE_STATION_HAS_OVERVIEW, "station", before_gen, exact_step=false)
-      }
-      if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
-      station_usage_cache_preserved(db, before_gen)
-      sql::SqlResult::Ok(())
-    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
   }
 }
 

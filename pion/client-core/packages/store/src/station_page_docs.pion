@@ -669,3 +669,70 @@ pub fn station_part_alerts_for_ws(db : sql::Sql, ws : String) -> sql::SqlResult[
   " WHERE s.kind = 'overview' AND s.address >= ?1 AND s.address < ?2 AND json_valid(s.json)"
   read_alerts(fallback)
 }
+
+/// Run a non-overview `station` write and advance the four read-cache guards only on `Ok`.
+pub fn station_write_preserving_all[T](db : sql::Sql, write : () -> sql::SqlResult[T]) -> sql::SqlResult[T] {
+  let before_gen = station_page_cache_gen(db)
+  match write() {
+    sql::SqlResult::Ok(v) => {
+      station_brief_cache_preserved(db, before_gen)
+      station_usage_cache_preserved(db, before_gen)
+      station_last_seen_cache_preserved(db, before_gen)
+      station_overview_row_preserved(db, before_gen)
+      sql::SqlResult::Ok(v)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Run a `station` write for `kind` and preserve unaffected caches on `Ok` when `should_preserve` holds.
+fn station_write_preserving_for_kind[T](
+  db : sql::Sql,
+  kind : String,
+  should_preserve : (T) -> Bool,
+  write : () -> sql::SqlResult[T],
+) -> sql::SqlResult[T] {
+  let before_gen = station_page_cache_gen(db)
+  match write() {
+    sql::SqlResult::Ok(v) => {
+      if should_preserve(v) {
+        if kind != "overview" {
+          station_brief_cache_preserved(db, before_gen)
+          station_overview_row_preserved(db, before_gen)
+        } else {
+          keyed_gen_preserve_table(db, CACHE_STATION_HAS_OVERVIEW, "station", before_gen, exact_step=false)
+        }
+        if kind != "memory\nlastSeen" { station_last_seen_cache_preserved(db, before_gen) }
+        station_usage_cache_preserved(db, before_gen)
+      }
+      sql::SqlResult::Ok(v)
+    }
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+/// Run a `station` overview write inside `b`, updating warm page/overview caches when rows change
+/// or preserving all four read-cache guards on a 0-row no-op (`Err` leaves caches untouched).
+pub fn station_overview_write_in_burst(
+  b : sql::Burst,
+  address : String,
+  value : base_codec::Json,
+  write : () -> sql::SqlResult[Int],
+) -> sql::SqlResult[Int] {
+  let before_gen = station_page_cache_gen(b.db)
+  match write() {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => {
+      if n > 0 {
+        station_brief_committed(b.db, address, value, before_gen)
+        station_overview_row_written(b.db, address, before_gen, has_valid=Some(true))
+      } else {
+        station_brief_cache_preserved(b.db, before_gen)
+        station_usage_cache_preserved(b.db, before_gen)
+        station_last_seen_cache_preserved(b.db, before_gen)
+        station_overview_row_preserved(b.db, before_gen)
+      }
+      sql::SqlResult::Ok(n)
+    }
+  }
+}
