@@ -50,3 +50,31 @@ test "a safe-mode device and notices without codes need only the reader's catalo
   assert_eq(requests.join(","), "en")
   assert_eq(words(credits), "“example”에서 크레딧 사용을 시작했습니다(무제한)")
 }
+
+test "set_catalog_loader clears cached state and keeps preferred_lang for code_entry" {
+  i18n::use_catalog("en")
+  let reset_reqs : Array[String] = []
+  i18n::set_catalog_loader(fn(lang : String) -> String {
+    reset_reqs.push(lang)
+    "\u{001e}station.notice.failedWhy\u{001f}This turn failed: {why}\u{001f}"
+  })
+  assert(i18n::has_key("zh", "station.notice.failedWhy"))
+  assert_eq(reset_reqs.join(","), "zh")
+
+  let requests : Array[String] = []
+  i18n::set_catalog_loader(fn(lang : String) -> String {
+    if lang == "zh" { panic("unexpected zh load") }
+    requests.push(lang)
+    "\u{001e}station.notice.failedWhy\u{001f}This turn failed: {why}\u{001f}" +
+    "\u{001e}core-views.notice.failed\u{001f}This turn failed\u{001f}"
+  })
+  i18n::use_catalog("en")
+  assert_eq(requests.length().to_string(), "0")
+  let code = base_codec::json_obj([
+    ("key", base_codec::json_str("station.notice.failedWhy")),
+    ("args", base_codec::json_obj([("why", base_codec::json_str("timeout"))])),
+  ])
+  let notice = views::notice_shown("", Some(code), false, None, "en", "")
+  assert_eq(requests.join(","), "en")
+  assert_eq(words(notice), "This turn failed")
+}

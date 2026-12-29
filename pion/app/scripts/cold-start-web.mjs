@@ -205,7 +205,7 @@ try {
     await new Promise((r) => setTimeout(r, 5));
   }
   // Cold start to the sign-in page uses embedded literals without blocking on a catalog download.
-  if (catalogRequests.length > 1) throw new Error("expected at most one core catalog request");
+  if (catalogRequests.length !== 0) throw new Error("expected no core catalog request on cold start");
 } catch (e) {
   failed = e;
 }

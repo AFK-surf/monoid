@@ -7,6 +7,8 @@ let preferred_lang : Array[String] = ["zh"]
 pub fn set_catalog_loader(load : (String) -> String) -> Unit {
   loaders.clear()
   loaders.push(load)
+  catalogs.clear()
+  preferred_lang[0] = "zh"
 }
 
 /// The same records as the native catalog, with only the selected language after each key.
