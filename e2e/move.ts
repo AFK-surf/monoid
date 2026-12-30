@@ -3649,7 +3649,7 @@ try {
         answers.push({ key, said });
         log(`  ${phase}: ${key.slice(-8)} ${said.slice(0, 300)}`);
       }
-      const refusedA = answers.filter((x) => /409|已有一次迁移在进行|under way/.test(x.said));
+      const refusedA = answers.filter((x) => !/"restarting":\s*true/.test(x.said) && /409|已有一次迁移在进行|under way/.test(x.said));
       const unanswered = answers.filter((x) => x.said.startsWith("no answer"));
       tallies.push(`9a agent: ${answers.filter((x) => standing("B", x.key) === "live").length} of ${answers.length} on B after one call each, ${refusedA.length} answered as a move under way`);
       const status = await say(driver, `drill-move:${JSON.stringify({ action: "status", to: bId })}`, "drill-move: ", 300_000).catch((e) => `no answer: ${(e as Error).message}`);
