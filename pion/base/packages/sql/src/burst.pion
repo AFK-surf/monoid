@@ -322,7 +322,7 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
     }
     _ => ()
   }
-  if owner_is_active(self.db.tx_owner) || self.db.initializing {
+  if owner_is_soon(self.db.tx_owner) || (self.db.tx_owner is TxOwner::Within(_)) || self.db.initializing {
     if self.db.savepoint_owners.length() == 0 { self.db.savepoint_undo.clear() }
     let entry_owner = self.db.tx_owner
     let depth = self.db.savepoint_owners.length() + 1

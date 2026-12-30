@@ -301,14 +301,13 @@ test "tx_owner P1: unauthorized tx control rejected before flush and managed sav
   db.observe_writes(fn(_ : String) -> Unit {})
   txo_must(rel_hook[0] && !txo_ok(db.in_transaction(), "idle after observer tainted RELEASE"), "observer tainted RELEASE rolled back")
   // Managed savepoint rollback still succeeds when read_only is set; commit refuses and rolls back.
-  let ro_sp = Burst::new(db)
-  txo_ok(ro_sp.begin(), "plain for ro_sp")
+  let _ = txo_ok(db.run_soon("INSERT INTO t VALUES (10)", [], txo_sched()), "soon for ro_sp")
   let inner_sp = Burst::new(db)
   txo_ok(inner_sp.begin(), "inner_sp")
   db.set_read_only(true)
   let _ = txo_err(inner_sp.commit(), "inner_sp commit refused in read_only")
   txo_must(!inner_sp.is_open(), "inner_sp rolled back cleanly in read_only")
-  ro_sp.rollback()
+  db.rollback_soon()
   db.set_read_only(false)
   // PRAGMA wal_checkpoint does not bump generation or get skipped like a write, yet is blocked in read_only.
   let gen_ckpt = db.generation

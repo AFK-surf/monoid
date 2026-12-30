@@ -197,8 +197,6 @@ fn Sql::do_rollback_soon(self : Sql, force_loss : Bool = true) -> Unit {
 }
 
 pub fn Sql::has_soon_open(self : Sql) -> Bool { owner_is_soon(self.tx_owner) }
-pub fn Sql::has_active_tx(self : Sql) -> Bool { owner_is_active(self.tx_owner) }
-pub fn Sql::is_initializing(self : Sql) -> Bool { self.initializing }
 pub fn Sql::soon_batch(self : Sql) -> Int64 { self.soon_batches }
 pub fn Sql::in_savepoint(self : Sql) -> Bool { self.sp_depth() > 0 }
 
