@@ -1395,3 +1395,142 @@ test "router views: live goes Value without view tag then Delta on off-bus wire 
     _ => rv_must(false, "native bus must receive TypedView::Live")
   }
 }
+
+test "filesTabs off-bus normalizes to Value + unkeyed Delta and View<->Null (no view tag) while native bus stays TypedView::FilesTabs" {
+  rv_must(wire_delta_view("filesTabs", false), "filesTabs must normalize unkeyed")
+  rv_must(wire_delta_view("filesTabs", true), "filesTabs must normalize keyed")
+  let make_tabs = fn(path0 : String) -> core_bus::TypedView {
+    let p0 = core_bus::TypedFilesPane::{ station: "ws1/st1", root: "/", path: path0 }
+    let p1 = core_bus::TypedFilesPane::{ station: "ws1/st1", root: "/", path: "docs/specs/long-folder" }
+    core_bus::TypedView::FilesTabs(core_bus::TypedFilesTabsView::{
+      tabs: core_bus::Rows::of([
+        core_bus::TypedFilesTab::{ id: "t0", panes: core_bus::Rows::of([p0, p1]), front: 0L },
+        core_bus::TypedFilesTab::{ id: "t1", panes: core_bus::Rows::of([p1]), front: 0L },
+      ]),
+      current: "t0",
+      front: p0,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur : Array[Option[core_bus::TypedView]] = [None]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+    match cur[0] {
+      Some(v) => Some(CoreEvent::View(id, v))
+      None => Some(CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "filesTabs" }, fn(_) { () })
+  let req = "{\"id\":1,\"subscribe\":{\"topic\":\"filesTabs\",\"workspace\":\"ws1\"}}"
+  let wire0 = match r.handle_wire(req) {
+    Some((text, _)) => text
+    None => panic("missing filesTabs null response")
+  }
+  rv_must(!wire0.contains("\"view\":"), "off-bus filesTabs null must not include view tag: " + wire0)
+  rv_must(json_equal(rv_parse_json(wire0), rv_parse_json("{\"id\":1,\"value\":null}")), "filesTabs initial null mismatch: " + wire0)
+  // Null -> View
+  cur[0] = Some(make_tabs("src"))
+  let want1 = rv_parse_json("{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"},{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs/specs/long-folder\"}],\"front\":0},{\"id\":\"t1\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs/specs/long-folder\"}],\"front\":0}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"}}")
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, want1), "filesTabs Null->View mismatch")
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus filesTabs Null->View must not include view tag: " + frame)
+      rv_must(json_equal(apply(base_codec::json_null(), ops), want1), "filesTabs Null->View delta mismatch")
+    }
+    _ => rv_must(false, "expected Value or Delta on filesTabs Null->View")
+  }
+  // View -> View (strictly unkeyed Delta)
+  cur[0] = Some(make_tabs("lib"))
+  let want2 = rv_parse_json("{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"lib\"},{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs/specs/long-folder\"}],\"front\":0},{\"id\":\"t1\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs/specs/long-folder\"}],\"front\":0}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"lib\"}}")
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply(want1, ops), want2), "unkeyed filesTabs delta replay mismatch")
+    other => rv_must(false, "expected unkeyed Delta on filesTabs update: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // View -> Null
+  cur[0] = None
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, base_codec::Json::Null, None)) => ()
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus filesTabs View->Null must not include view tag: " + frame)
+      rv_must(json_equal(apply(want2, ops), base_codec::json_null()), "filesTabs View->Null delta mismatch")
+    }
+    _ => rv_must(false, "expected Null Value or Delta on filesTabs View->Null")
+  }
+  // Native bus stays TypedView::FilesTabs
+  cur[0] = Some(make_tabs("lib"))
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, Topic::{ name: "filesTabs", params: [("workspace", base_codec::json_str("ws1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::FilesTabs(v))) => rv_must(v.tabs.length() == 2 && v.front.path == "lib", "native filesTabs mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::FilesTabs")
+  }
+  cur[0] = None
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Value(2L, base_codec::Json::Null, None)) => ()
+    _ => rv_must(false, "native filesTabs View->Null mismatch")
+  }
+}
+
+test "drivePlace off-bus normalizes to Value + unkeyed Delta and View<->Null (no view tag) while native bus stays TypedView::DrivePlace" {
+  rv_must(wire_delta_view("drivePlace", false), "drivePlace must normalize unkeyed")
+  rv_must(wire_delta_view("drivePlace", true), "drivePlace must normalize keyed")
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let p1 = core_bus::TypedView::DrivePlace(core_bus::TypedDrivePlace::{ at: 120.0, of: Some(1000.0), changed: 1798619275483L })
+  let p2 = core_bus::TypedView::DrivePlace(core_bus::TypedDrivePlace::{ at: 480.0, of: None, changed: 1798619275999L })
+  let cur : Array[Option[core_bus::TypedView]] = [Some(p1)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+    match cur[0] {
+      Some(v) => Some(CoreEvent::View(id, v))
+      None => Some(CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "drivePlace" }, fn(_) { () })
+  let req = "{\"id\":1,\"subscribe\":{\"topic\":\"drivePlace\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"book.txt\"}}"
+  let wire1 = match r.handle_wire(req) {
+    Some((text, _)) => text
+    None => panic("missing drivePlace wire response")
+  }
+  rv_must(!wire1.contains("\"view\":"), "off-bus drivePlace must not include view tag: " + wire1)
+  let want1 = rv_parse_json("{\"id\":1,\"value\":{\"at\":120,\"of\":1000,\"changed\":1798619275483}}")
+  rv_must(json_equal(rv_parse_json(wire1), want1), "drivePlace initial frame mismatch: " + wire1)
+  let val1 = base_codec::json_get(want1, "value").unwrap_or(base_codec::Json::Null)
+  cur[0] = Some(p2)
+  let want2 = rv_parse_json("{\"at\":480,\"changed\":1798619275999}")
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply(val1, ops), want2), "unkeyed drivePlace delta replay mismatch")
+    other => rv_must(false, "expected unkeyed Delta on drivePlace update: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // View -> Null -> View
+  cur[0] = None
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, base_codec::Json::Null, None)) => ()
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus drivePlace View->Null must not include view tag: " + frame)
+      rv_must(json_equal(apply(want2, ops), base_codec::json_null()), "drivePlace View->Null delta mismatch")
+    }
+    _ => rv_must(false, "expected Null Value or Delta on drivePlace View->Null")
+  }
+  cur[0] = Some(p1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, val1), "expected Value on drivePlace Null->View")
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus drivePlace Null->View must not include view tag: " + frame)
+      rv_must(json_equal(apply(base_codec::json_null(), ops), val1), "drivePlace Null->View delta mismatch")
+    }
+    _ => rv_must(false, "expected Value or Delta on drivePlace Null->View")
+  }
+  // Native bus stays TypedView::DrivePlace
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, Topic::{ name: "drivePlace", params: [("station", base_codec::json_str("ws1/st1")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str("book.txt"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::DrivePlace(v))) => rv_must(v.at == 120.0 && v.of == Some(1000.0) && v.changed == 1798619275483L, "native drivePlace mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::DrivePlace")
+  }
+}
