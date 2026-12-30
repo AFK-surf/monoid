@@ -6,6 +6,7 @@
 // `COSB` line.
 
 import "base_codec"
+import "core_bus"
 import "crypto"
 import "effect"
 import "protocol"
@@ -117,6 +118,7 @@ fn cosb_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String)
 fn cosb_open(core : ClientCore, params : Array[(String, base_codec::Json)]) -> String {
   let topic = protocol::Topic::{ name: "chat", params }
   match core.answer_chat_topic(1L, topic, core.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => core_bus::view_text(core_bus::TypedView::Chat(v)).1
     Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
     Some(protocol::CoreEvent::Waiting(_)) => "waiting"
     _ => "none"
@@ -174,5 +176,100 @@ test "chat open sql bench: from the list with its session, at an unread place, t
     }
   }
   cosb_say("COSB" + cosb_part(s, "session", session) + cosb_part(s, "unread", unread) + cosb_part(s, "switch", switch))
+  s.dispose()
+}
+
+fn cosb_md_entry(th : Int, seq : Int, text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("n", base_codec::json_int(seq)),
+    ("thread", base_codec::json_int(th)),
+    ("ts", base_codec::json_str(th.to_string() + "." + seq.to_string())),
+    ("kind", base_codec::json_str("message")),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str(cosb_key(th))),
+    ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(1_790_000_000_000L + seq.to_int64() * 1000L)),
+  ])
+}
+
+fn cosb_md_edit(th : Int, seq : Int, target : Int, text : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("n", base_codec::json_int(seq)),
+    ("thread", base_codec::json_int(th)),
+    ("ts", base_codec::json_str(th.to_string() + "." + seq.to_string())),
+    ("kind", base_codec::json_str("edit")),
+    ("target", base_codec::json_int(target)),
+    ("authorKind", base_codec::json_str("agent")),
+    ("author", base_codec::json_str(cosb_key(th))),
+    ("text", base_codec::json_str(text)),
+    ("at", base_codec::json_int64(1_790_000_000_000L + seq.to_int64() * 1000L)),
+  ])
+}
+
+fn cosb_assert_edits_past_warm(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, weighted : Bool) -> String {
+  let core = cosb_core(rt, s, name)
+  if weighted {
+    core.chat_sub_snapshots.set(1L, ChatSubSnapshot::{ station: CO_ST, thread: Some(612), session: None, rows: 30, weighted: true })
+  }
+  let from = s.ran.length()
+  let view = match core.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(612))] }, core.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
+    _ => panic("expected chat view for weighted=" + weighted.to_string())
+  }
+  let to = s.ran.length()
+  let mut md_many = 0
+  let mut md_prefixes = 0
+  let mut md_one = 0
+  for i in from..<to {
+    let q = s.ran[i]
+    if q == store::sql_md_many() { md_many += 1 }
+    if q == store::sql_md_reading_prefixes() { md_prefixes += 1 }
+    if q == store::sql_md_one() { md_one += 1 }
+  }
+  let label = if weighted { "weighted" } else { "unweighted" }
+  if md_many != 1 || md_prefixes != 0 || md_one != 0 {
+    panic(label + ": expected md_many=1 md_prefixes=0 md_one=0, got " + md_many.to_string() + "/" + md_prefixes.to_string() + "/" + md_one.to_string())
+  }
+  let text = core_bus::view_text(core_bus::TypedView::Chat(view)).1
+  if !text.contains("edited-after-page-201") {
+    panic(label + ": missing folded edit text")
+  }
+  let mut has_md = false
+  for m in view.messages.items {
+    if m.md.is_some() { has_md = true }
+  }
+  if !has_md { panic(label + ": expected rendered markdown") }
+  crypto::sha256_hex(text.to_bytes()).slice(0, 16)
+}
+
+test "chat open with edits_past and warm md_kept runs one sql_md_many and zero prefix scans" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-chat-open-edits-past-warm"
+  let seed = co_open(rt, s, name, 1)
+  match seed.events.apply_snapshot(base_codec::json_arr([cosb_row(612)])) {
+    sql::SqlResult::Err(e) => panic("row: " + e.to_string())
+    _ => ()
+  }
+  cosb_thread(seed, 612, 300, Some(200))
+  let entries : Array[base_codec::Json] = []
+  for k in 1..<301 {
+    if k > 290 {
+      let target = 200 + (k - 290)
+      entries.push(cosb_md_edit(612, k, target, "**edited-after-page-" + target.to_string() + "**"))
+    } else {
+      entries.push(cosb_md_entry(612, k, "## msg " + k.to_string() + " `pre-edit-" + k.to_string() + "`"))
+    }
+  }
+  let _ = seed.events.apply_thread_entries(612, base_codec::json_obj([("last", base_codec::json_int(300)), ("entries", base_codec::json_arr(entries))]))
+  let _ = store::session_detail_put(seed.db, CO_ST, cosb_key(612), cosb_jobs(cosb_key(612)))
+  let _ = store::session_detail_put(seed.db, CO_ST, cosb_key(612) + "-b", cosb_jobs(cosb_key(612) + "-b"))
+  let warm = cosb_core(rt, s, name)
+  let _ = cosb_open(warm, [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(612))])
+  warm.flush_all_md_stores()
+  let _ = warm.db.flush_soon()
+  let sha_u = cosb_assert_edits_past_warm(rt, s, name, false)
+  let sha_w = cosb_assert_edits_past_warm(rt, s, name, true)
+  if cosb_on() { cosb_say("COSB_EDITS_PAST unweighted_sha=" + sha_u + " weighted_sha=" + sha_w) }
   s.dispose()
 }

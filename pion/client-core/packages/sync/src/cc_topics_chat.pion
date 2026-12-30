@@ -437,9 +437,13 @@ fn ClientCore::answer_chat_view(
     Some(th) => self.open_chat_page(final_st, th, window.weighted, held=Some(held), window_rows=window.rows)
     None => ChatPage::new(window.weighted)
   }
+  let need_md = match page.entries {
+    Some(_) => page.tail_changed
+    None => true
+  }
   let entries_from = self.spent_begin()
   let read = match eff_th {
-    Some(th) => Some(self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held)))
+    Some(th) => Some(self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held), preload_md=false))
     None => None
   }
   self.spent_end("chat.entries", entries_from)
@@ -453,7 +457,14 @@ fn ClientCore::answer_chat_view(
     Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     None => None
   }
-  let edits_past = self.page_edits_past(page, final_st, eff_th, entries)
+  let edits_past = self.page_edits_past(page, final_st, eff_th, entries, preload_md=!need_md)
+  // Preload Markdown once after `edits_past` is folded so overridden pre-edit text never triggers `sql_md_many` misses.
+  if need_md {
+    match entries {
+      Some(raw) => { let _ = store::preload_chat_entries_markdown(self.md_store_for(final_st), raw, edits_past~) }
+      None => ()
+    }
+  }
   let overview_from = self.spent_begin()
   let part = self.chat_overview(final_st)
   if self.chat_page_reads.deps.reading.is_some() {

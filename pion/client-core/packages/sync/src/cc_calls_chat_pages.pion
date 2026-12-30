@@ -134,7 +134,7 @@ fn ClientCore::open_chat_page(self : ClientCore, station : String, thread : Int,
   page
 }
 
-fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : Int, rows : Int, now : Int64, held : Option[ChatOpenHeld] = None) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : Int, rows : Int, now : Int64, held : Option[ChatOpenHeld] = None, preload_md~ : Bool = true) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
   let ahead = self.chat_only_ahead(st, th)
   if p.only_ahead && !ahead { self.note_chat_entry_opened(st, th) }
   p.only_ahead = ahead
@@ -144,7 +144,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
       // Read only the new contiguous tail after the writer commits. A gap remains
       // visible until its missing entry comes in, even if a later entry came first.
       let first = raw[raw.length() - 1].0 + 1
-      match store::chat_entry_range(self.md_store_for(st), th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }) {
+      match store::chat_entry_range(self.md_store_for(st), th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }, preload_md~) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok((tail, gap)) => {
           let joined = raw.copy()
@@ -158,10 +158,10 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
     }
     _ => ()
   }
-  if self.page_at_window(p, st, th, held) is Some(raw) { return sql::SqlResult::Ok(raw) }
+  if self.page_at_window(p, st, th, held, preload_md~) is Some(raw) { return sql::SqlResult::Ok(raw) }
   let md = self.md_store_for(st)
   let result = match p.first {
-    Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }) {
+    Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }, preload_md~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok((raw, gap)) => {
         if raw.length() == 0 && gap && p.last.is_none() {
@@ -169,7 +169,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
           p.has_gap = false
           p.at = None
           p.at_offset = None
-          self.read_opened_entries(st, th, now, rows, p.weighted)
+          self.read_opened_entries(st, th, now, rows, p.weighted, preload_md~)
         } else {
           p.has_gap = gap
           sql::SqlResult::Ok(raw)
@@ -178,7 +178,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
     }
     None => {
       p.has_gap = false
-      self.read_opened_entries(st, th, now, rows, p.weighted)
+      self.read_opened_entries(st, th, now, rows, p.weighted, preload_md~)
     }
   }
   match result {
@@ -196,7 +196,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
 /// read again only as its entries are read anew or one of them is edited past them (`invalidate_chat_entry`). A read
 /// that fails, or that `entry_edit` is not made for yet, leaves the page as its own entries say, and is made again with
 /// its next value.
-fn ClientCore::page_edits_past(self : ClientCore, p : ChatPage, st : String, thread : Option[Int], entries : Option[Array[(Int, base_codec::Json)]]) -> Array[(Int, base_codec::Json)] {
+fn ClientCore::page_edits_past(self : ClientCore, p : ChatPage, st : String, thread : Option[Int], entries : Option[Array[(Int, base_codec::Json)]], preload_md~ : Bool = true) -> Array[(Int, base_codec::Json)] {
   if p.last.is_none() && !p.has_gap {
     p.edits_past = None
     return []
@@ -204,7 +204,7 @@ fn ClientCore::page_edits_past(self : ClientCore, p : ChatPage, st : String, thr
   guard thread is Some(th) else { return [] }
   guard entries is Some(raw) else { return [] }
   if p.edits_past is Some((of, edits)) && physical_equal(of, raw) { return edits }
-  match store::chat_edits_past(self.md_store_for(st), th, raw) {
+  match store::chat_edits_past(self.md_store_for(st), th, raw, preload_md~) {
     sql::SqlResult::Ok(Some(edits)) => {
       p.edits_past = Some((raw, edits))
       edits

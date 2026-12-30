@@ -64,17 +64,19 @@ fn ClientCore::open_at_weighted(
 }
 
 /// `p`'s entries as its opening read them, taken once where they hold (the same chat and first, nothing written to
-/// `entry` since, none read yet), their trees read as a page read ahead of its view reads them.
-fn ClientCore::page_at_window(self : ClientCore, p : ChatPage, st : String, th : Int, held : Option[ChatOpenHeld]) -> Option[Array[(Int, base_codec::Json)]] {
+/// `entry` since, none read yet), their trees read as a page read ahead of its view reads them unless `preload_md` is false.
+fn ClientCore::page_at_window(self : ClientCore, p : ChatPage, st : String, th : Int, held : Option[ChatOpenHeld], preload_md~ : Bool = true) -> Option[Array[(Int, base_codec::Json)]] {
   guard held is Some(h) && h.at_window.length() > 0 else { return None }
   let (hs, hth, hdb, entry_guard, w) = h.at_window[0]
   h.at_window.clear()
   if !physical_equal(hdb, self.db) || !entry_guard.is_current(self.db) || hs != st || hth != th || p.entries.is_some() || p.first != Some(w.raw[0].0) {
     return None
   }
-  let _ = store::preload_chat_markdown(self.md_store_for(st), w.entries, w.raw)
-  if !physical_equal(hdb, self.db) || !entry_guard.is_current(self.db) || p.entries.is_some() || p.first != Some(w.raw[0].0) {
-    return None
+  if preload_md {
+    let _ = store::preload_chat_markdown(self.md_store_for(st), w.entries, w.raw)
+    if !physical_equal(hdb, self.db) || !entry_guard.is_current(self.db) || p.entries.is_some() || p.first != Some(w.raw[0].0) {
+      return None
+    }
   }
   p.has_gap = w.fwd_gap
   p.tail_changed = false
