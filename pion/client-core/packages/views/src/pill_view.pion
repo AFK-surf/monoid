@@ -3,39 +3,15 @@
 // Trouble shows at once; busy only once it has lasted `PILL_BUSY_MS` (or already lasted, as `status` slow has);
 // `back` ("已连接") for `PILL_BACK_MS` once all is well again after a busy or trouble was shown.
 
-import "base_codec"
 import "core_bus"
 import "i18n"
 
 pub let PILL_BUSY_MS : Int64 = 1500L
 pub let PILL_BACK_MS : Int64 = 1500L
 
-/// `pill.ts` `nothing()`: internal empty pill value `{ tone: null, text: null, items: [] }`.
-pub fn pill_nothing() -> base_codec::Json {
-  base_codec::json_obj([
-    ("tone", base_codec::json_null()),
-    ("text", base_codec::json_null()),
-    ("items", base_codec::json_arr([])),
-  ])
-}
-
-/// Wire-shaped `ConnectionView` (`shapes/common.ts`): omits `tone`, `text`, `detail` when `Null`/absent, keeps `items`.
-pub fn pill_shaped(v : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  match cl_str(v, "tone") {
-    Some(s) => out.push(("tone", base_codec::json_str(s)))
-    None => ()
-  }
-  match cl_str(v, "text") {
-    Some(s) => out.push(("text", base_codec::json_str(s)))
-    None => ()
-  }
-  match cl_str(v, "detail") {
-    Some(s) => out.push(("detail", base_codec::json_str(s)))
-    None => ()
-  }
-  out.push(("items", base_codec::json_arr(cl_arr(v, "items"))))
-  base_codec::json_obj(out)
+/// `pill.ts` `nothing()`: empty typed `ConnectionView` with no tone, text, detail, or items.
+pub fn pill_nothing() -> core_bus::TypedConnectionView {
+  core_bus::TypedConnectionView::{ tone: None, text: None, detail: None, items: core_bus::Rows::of([]) }
 }
 
 /// `pill.ts` `Timing`: tracks when an abnormal connection/status state began, whether it was shown, and `backUntil`.
@@ -53,9 +29,9 @@ pub fn PillTiming::new() -> PillTiming {
 pub fn PillTiming::step(
   self : PillTiming,
   now : Int64,
-  raw : Option[(base_codec::Json, Bool)],
+  raw : Option[(core_bus::TypedConnectionView, Bool)],
   lang : String = "zh",
-) -> (base_codec::Json, Option[Int64]) {
+) -> (core_bus::TypedConnectionView, Option[Int64]) {
   match raw {
     Some((value, lasted)) => {
       let since = match self.since {
@@ -65,7 +41,7 @@ pub fn PillTiming::step(
           now
         }
       }
-      let is_trouble = cl_str(value, "tone") == Some("trouble")
+      let is_trouble = value.tone == Some("trouble")
       if lasted || self.shown || is_trouble || now - since >= PILL_BUSY_MS {
         self.shown = true
         self.back_until = None
@@ -85,15 +61,21 @@ pub fn PillTiming::step(
         }
       }
       match self.back_until {
-        Some(until) if now < until => (
-          base_codec::json_obj([
-            ("tone", base_codec::json_str("back")),
-            ("text", base_codec::json_str(i18n::tr(lang, "core-misc.pill.back"))),
-            ("items", base_codec::json_arr([])),
-          ]),
-          Some(until - now),
-        )
-        _ => {
+        Some(until) => if now < until {
+          (
+            core_bus::TypedConnectionView::{
+              tone: Some("back"),
+              text: Some(i18n::tr(lang, "core-misc.pill.back")),
+              detail: None,
+              items: core_bus::Rows::of([]),
+            },
+            Some(until - now),
+          )
+        } else {
+          self.back_until = None
+          (pill_nothing(), None)
+        }
+        None => {
           self.back_until = None
           (pill_nothing(), None)
         }
@@ -102,53 +84,35 @@ pub fn PillTiming::step(
   }
 }
 
-fn status_items_json(status : Option[core_bus::TypedStatusView]) -> Array[base_codec::Json] {
-  match status {
-    Some(st) => {
-      let out : Array[base_codec::Json] = Array::with_capacity(st.items.length())
-      for item in st.items.items {
-        out.push(base_codec::json_obj([
-          ("state", base_codec::json_str(item.state)),
-          ("text", base_codec::json_str(item.text)),
-          ("detail", base_codec::json_str(item.detail)),
-        ]))
-      }
-      out
-    }
-    None => []
-  }
-}
-
 /// `pill.ts` `raw(link, status)`: what is not as it should be for a chat on a station, before timing decides.
 pub fn pill_raw(
-  link : Option[base_codec::Json],
+  link : Option[core_bus::TypedLinkShown],
   status : Option[core_bus::TypedStatusView],
   lang : String = "zh",
   cloud_origin : String = "",
-) -> Option[(base_codec::Json, Bool)] {
+) -> Option[(core_bus::TypedConnectionView, Bool)] {
   match link {
-    Some(base_codec::Json::Obj(_)) => {
-      let l = link.unwrap_or(base_codec::Json::Null)
-      let trouble = cl_str(l, "tone") == Some("trouble")
-      let text_j = match cl_str(l, "text") {
-        Some(t) => base_codec::json_str(t)
-        None => base_codec::json_null()
-      }
-      let detail_j = match cl_str(l, "detail") {
-        Some(d) => base_codec::json_str(d)
-        None => base_codec::json_null()
+    Some(l) => {
+      let trouble = l.tone == "trouble"
+      let items = if trouble {
+        core_bus::Rows::of([])
+      } else {
+        match status {
+          Some(st) => st.items
+          None => core_bus::Rows::of([])
+        }
       }
       return Some((
-        base_codec::json_obj([
-          ("tone", base_codec::json_str(if trouble { "trouble" } else { "busy" })),
-          ("text", text_j),
-          ("detail", detail_j),
-          ("items", base_codec::json_arr(if trouble { [] } else { status_items_json(status) })),
-        ]),
+        core_bus::TypedConnectionView::{
+          tone: Some(if trouble { "trouble" } else { "busy" }),
+          text: Some(l.text),
+          detail: l.detail,
+          items,
+        },
         false,
       ))
     }
-    _ => ()
+    None => ()
   }
   let st = match status {
     Some(v) => v
@@ -160,11 +124,12 @@ pub fn pill_raw(
       None => i18n::tr_branded(lang, cloud_origin, "core-misc.pill.cloud_down", [])
     }
     return Some((
-      base_codec::json_obj([
-        ("tone", base_codec::json_str("trouble")),
-        ("text", base_codec::json_str(txt)),
-        ("items", base_codec::json_arr(status_items_json(Some(st)))),
-      ]),
+      core_bus::TypedConnectionView::{
+        tone: Some("trouble"),
+        text: Some(txt),
+        detail: None,
+        items: st.items,
+      },
       true,
     ))
   }
@@ -174,11 +139,12 @@ pub fn pill_raw(
       None => ""
     }
     return Some((
-      base_codec::json_obj([
-        ("tone", base_codec::json_str("busy")),
-        ("text", base_codec::json_str(txt)),
-        ("items", base_codec::json_arr(status_items_json(Some(st)))),
-      ]),
+      core_bus::TypedConnectionView::{
+        tone: Some("busy"),
+        text: Some(txt),
+        detail: None,
+        items: st.items,
+      },
       true,
     ))
   }

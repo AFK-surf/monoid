@@ -283,3 +283,61 @@ test "status typed_view_same detects field changes, accepts omitted/null optiona
     if view_read("status", bad) is Some(_) { panic("invalid status accepted: " + bad) }
   }
 }
+
+test "connection typed_view_same, omit-on-None wire order, null-to-None decode, unknown skip, and invalid rejection" {
+  let raw = "{\"tone\":\"busy\",\"text\":\"Reconnecting\",\"detail\":\"Trying again\",\"items\":[{\"state\":\"slow\",\"text\":\"Cloud slow\",\"detail\":\"Paused\"}]}"
+  let _ = tv_whole("connection", raw, [
+    ("\"tone\":\"busy\"", "\"tone\":\"trouble\""),
+    ("\"text\":\"Reconnecting\"", "\"text\":\"Offline\""),
+    ("\"detail\":\"Trying again\"", "\"detail\":\"Retrying\""),
+    ("\"detail\":\"Paused\"", "\"detail\":\"Waiting\""),
+  ], [
+    ("\"items\":[{\"state\":\"slow\",\"text\":\"Cloud slow\",\"detail\":\"Paused\"}]", "\"tone\":\"busy\""),
+    ("\"detail\":\"Paused\"", "\"state\":\"slow\""),
+    ("\"state\":\"slow\",\"text\":\"Cloud slow\",\"detail\":\"Paused\"", "\"text\":\"Cloud slow\",\"detail\":\"Paused\""),
+    ("\"state\":\"slow\",\"text\":\"Cloud slow\",\"detail\":\"Paused\"", "\"state\":\"slow\",\"detail\":\"Paused\""),
+  ])
+  // Explicit null or omitted optional fields decode to None and are omitted on encode in fixed order.
+  let empty_want = "{\"items\":[]}"
+  guard view_read("connection", "{\"tone\":null,\"text\":null,\"detail\":null,\"items\":[]}") is Some(TypedView::Connection(a)) else { panic("null empty connection rejected") }
+  guard view_read("connection", "{\"items\":[],\"extra\":{\"nested\":[1,true]}}") is Some(TypedView::Connection(b)) else { panic("omitted + unknown key rejected") }
+  if a.tone is Some(_) || a.text is Some(_) || a.detail is Some(_) || a.items.length() != 0 { panic("null optionals not None") }
+  if !typed_view_same(TypedView::Connection(a), TypedView::Connection(b)) { panic("null vs omitted empty connection differed") }
+  if view_text(TypedView::Connection(a)).1 != empty_want { panic("empty wire: " + view_text(TypedView::Connection(a)).1) }
+  // Partial optionals keep fixed key order: tone, text, detail, items.
+  let partial = TypedView::Connection(TypedConnectionView::{
+    tone: None,
+    text: Some("Back"),
+    detail: None,
+    items: Rows::of([]),
+  })
+  if view_text(partial).1 != "{\"text\":\"Back\",\"items\":[]}" { panic("partial wire order: " + view_text(partial).1) }
+  let non_empty = TypedView::Connection(TypedConnectionView::{
+    tone: Some("trouble"),
+    text: Some("Down"),
+    detail: Some("Timeout"),
+    items: Rows::of([TypedStatusItem::{ state: "trouble", text: "Cloud", detail: "503" }]),
+  })
+  let ne_wire = view_text(non_empty).1
+  if ne_wire != "{\"tone\":\"trouble\",\"text\":\"Down\",\"detail\":\"Timeout\",\"items\":[{\"state\":\"trouble\",\"text\":\"Cloud\",\"detail\":\"503\"}]}" {
+    panic("non-empty wire order: " + ne_wire)
+  }
+  guard view_read("connection", ne_wire) is Some(ne_back) && typed_view_same(ne_back, non_empty) else {
+    panic("non-empty round-trip failed")
+  }
+  // Reject missing items, null items, wrong types for optional strings, and invalid StatusItem elements.
+  for bad in [
+    "{}",
+    "{\"tone\":\"busy\"}",
+    "{\"items\":null}",
+    "{\"tone\":123,\"items\":[]}",
+    "{\"tone\":true,\"items\":[]}",
+    "{\"text\":{},\"items\":[]}",
+    "{\"detail\":[],\"items\":[]}",
+    "{\"items\":[{\"state\":\"slow\",\"text\":\"x\"}]}",
+    "{\"items\":[{\"state\":\"slow\",\"text\":\"x\",\"detail\":null}]}",
+    "{\"items\":[null]}",
+  ] {
+    if view_read("connection", bad) is Some(_) { panic("invalid connection accepted: " + bad) }
+  }
+}
