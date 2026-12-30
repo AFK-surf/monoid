@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -108,6 +108,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::ImageNear(v) => ("imageNear", json::to_string(v))
     TypedView::ScreenCard(v) => ("screenCard", json::to_string(v))
     TypedView::Connection(v) => ("connection", json::to_string(v))
+    TypedView::BoardDrafts(v) => ("boardDrafts", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -221,6 +222,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "imageNear" => read_as(text, fn(v : TypedImageNearView) -> TypedView { TypedView::ImageNear(v) }, unread)
     "screenCard" => read_as(text, fn(v : TypedScreenCardView) -> TypedView { TypedView::ScreenCard(v) }, unread)
     "connection" => read_as(text, fn(v : TypedConnectionView) -> TypedView { TypedView::Connection(v) }, unread)
+    "boardDrafts" => read_as(text, fn(v : TypedBoardDraftsView) -> TypedView { TypedView::BoardDrafts(v) }, unread)
     _ => None
   }
 }

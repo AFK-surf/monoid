@@ -1471,3 +1471,47 @@ test "connection as sent is ConnectionView: empty, busy/trouble with detail & it
     panic("busy pill_raw wire mismatch: " + bu_wire)
   }
 }
+
+test "boardDrafts as sent is BoardDraftsView: empty, files/encoding, evaluator, and byte-exact vs as_shaped" {
+  let sent = fn(v : core_bus::TypedBoardDraftsView, what : String, raw : base_codec::Json) {
+    ans_is("BoardDraftsView", "boardDrafts", core_bus::TypedView::BoardDrafts(v), what, full=true)
+    let shaped = base_codec::json_stringify(present::as_shaped("BoardDraftsView", raw))
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::BoardDrafts(v))
+    if tname != "boardDrafts" || wire != shaped {
+      panic("boardDrafts wire mismatch vs as_shaped for " + what + ":\n  got:  " + wire + "\n  want: " + shaped)
+    }
+  }
+  sent(views::project_board_drafts([], ""), "empty", base_codec::json_obj([("drafts", base_codec::json_arr([]))]))
+  let d1 = views::BoardDraftRecord::live(
+    "d1", "alice", 1, 1000L, 1000L, "Ship", "ws1/st1", "Willow",
+    files=[views::DraftAttachment::{ id: "f1", name: "a.png", size: 42L }],
+  )
+  let d2 = views::BoardDraftRecord::live("d2", "alice", 1, 2000L, 2000L, "Review", "ws1/st2", "")
+  let d1_enc = views::BoardDraftRecord::{ ..d1, encoding: 1 }
+  let raw_full = base_codec::json_obj([
+    ("drafts", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("d2")), ("title", base_codec::json_str("Review")),
+        ("station", base_codec::json_str("ws1/st2")), ("stationName", base_codec::json_str("")),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("d1")), ("title", base_codec::json_str("Ship")),
+        ("station", base_codec::json_str("ws1/st1")), ("stationName", base_codec::json_str("Willow")),
+        ("files", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("f1")), ("name", base_codec::json_str("a.png"))])])),
+        ("encoding", base_codec::json_int(1)),
+      ]),
+    ])),
+  ])
+  sent(views::project_board_drafts([d1_enc, d2], "alice"), "full", raw_full)
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  match core.evaluate_board_drafts_topic(11L, protocol::Topic::{ name: "boardDrafts", params: [("scope", base_codec::json_str("ws1"))] }) {
+    Some(protocol::CoreEvent::View(11L, core_bus::TypedView::BoardDrafts(v))) => {
+      ans_is("BoardDraftsView", "boardDrafts", core_bus::TypedView::BoardDrafts(v), "evaluator", full=true)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::BoardDrafts)")
+  }
+  if core_bus::view_read("boardDrafts", "{}") is Some(_) { panic("missing drafts accepted") }
+  if core_bus::view_read("boardDrafts", "{\"drafts\":[{\"id\":\"d1\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":1.5}]}") is Some(_) { panic("fractional encoding accepted") }
+  if core_bus::view_read("boardDrafts", "{\"drafts\":[{\"id\":\"d1\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":9223372036854775808}]}") is Some(_) { panic("overflow encoding accepted") }
+}

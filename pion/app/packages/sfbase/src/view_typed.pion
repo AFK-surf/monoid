@@ -358,3 +358,8 @@ pub fn view_image_near(v : Option[codec::Json]) -> Option[core_bus::TypedImageNe
 pub fn screen_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedScreenCardView] {
   match view_said("screenCard", v) { Some(core_bus::TypedView::ScreenCard(x)) => Some(x); _ => Option::None }
 }
+
+/// A person's unstarted tasks of a workspace's 待派发 (`boardDrafts`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn board_drafts_view(v : Option[codec::Json]) -> Option[core_bus::TypedBoardDraftsView] {
+  match view_said("boardDrafts", v) { Some(core_bus::TypedView::BoardDrafts(x)) => Some(x); _ => Option::None }
+}

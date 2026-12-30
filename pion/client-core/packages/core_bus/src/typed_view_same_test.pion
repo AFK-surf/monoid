@@ -341,3 +341,108 @@ test "connection typed_view_same, omit-on-None wire order, null-to-None decode, 
     if view_read("connection", bad) is Some(_) { panic("invalid connection accepted: " + bad) }
   }
 }
+
+test "boardDrafts round-trips exact fields, handles null/omitted optionals, validates exact i64 encoding, ignores extra keys, and rejects bad shapes" {
+  let raw = "{\"drafts\":[{\"id\":\"d1\",\"title\":\"Ship\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\"}],\"encoding\":1},{\"id\":\"d2\",\"title\":\"\",\"station\":\"ws1/st2\",\"stationName\":\"\"}]}"
+  guard view_read("boardDrafts", raw) is Some(TypedView::BoardDrafts(view)) else {
+    panic("boardDrafts not read")
+  }
+  if !is_view_topic("boardDrafts") { panic("boardDrafts must be a view topic") }
+  if view_is_sensitive(TypedView::BoardDrafts(view)) { panic("boardDrafts must not be sensitive") }
+  let (name, text) = view_text(TypedView::BoardDrafts(view))
+  if name != "boardDrafts" || text != raw {
+    panic("boardDrafts round-trip mismatch:\ngot:  " + text + "\nwant: " + raw)
+  }
+  // Explicit null for optional `files` and `encoding` matches `shape_conform.pion` `SchTy::Opt` and normalizes to None.
+  let with_nulls = "{\"drafts\":[{\"id\":\"d2\",\"title\":\"\",\"station\":\"ws1/st2\",\"stationName\":\"\",\"files\":null,\"encoding\":null,\"extra\":true}]}"
+  guard view_read("boardDrafts", with_nulls) is Some(TypedView::BoardDrafts(vn)) else {
+    panic("boardDrafts explicit null optionals rejected")
+  }
+  let (_, vn_text) = view_text(TypedView::BoardDrafts(vn))
+  if vn_text != "{\"drafts\":[{\"id\":\"d2\",\"title\":\"\",\"station\":\"ws1/st2\",\"stationName\":\"\"}]}" {
+    panic("boardDrafts null/extra normalization mismatch: " + vn_text)
+  }
+  // Empty string fields and empty `files` array are preserved verbatim.
+  let empty_arr = "{\"drafts\":[{\"id\":\"\",\"title\":\"\",\"station\":\"\",\"stationName\":\"\",\"files\":[],\"encoding\":0}]}"
+  guard view_read("boardDrafts", empty_arr) is Some(TypedView::BoardDrafts(ve)) else {
+    panic("boardDrafts empty fields rejected")
+  }
+  if view_text(TypedView::BoardDrafts(ve)).1 != empty_arr {
+    panic("boardDrafts empty fields wire mismatch: " + view_text(TypedView::BoardDrafts(ve)).1)
+  }
+  // Exact Int64 bounds and integer decimals/exponents for `encoding`.
+  for pair in [
+    ("1.0", "1"),
+    ("1e1", "10"),
+    ("-0.0", "0"),
+    ("-9223372036854775808", "-9223372036854775808"),
+    ("9223372036854775807", "9223372036854775807"),
+  ] {
+    let s = "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":" + pair.0 + "}]}"
+    guard view_read("boardDrafts", s) is Some(TypedView::BoardDrafts(vi)) else {
+      panic("valid i64 encoding rejected: " + pair.0)
+    }
+    let want = "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":" + pair.1 + "}]}"
+    if view_text(TypedView::BoardDrafts(vi)).1 != want {
+      panic("encoding emit mismatch for " + pair.0 + ": " + view_text(TypedView::BoardDrafts(vi)).1)
+    }
+  }
+  // Extra unknown keys on view, draft, and file are ignored and stripped on emit.
+  let with_extra = "{\"drafts\":[{\"id\":\"d1\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"files\":[{\"id\":\"f1\",\"name\":\"a\",\"extraFile\":1}],\"extraDraft\":true}],\"extraView\":[]}"
+  guard view_read("boardDrafts", with_extra) is Some(TypedView::BoardDrafts(vx)) else {
+    panic("boardDrafts extra keys rejected")
+  }
+  if view_text(TypedView::BoardDrafts(vx)).1 != "{\"drafts\":[{\"id\":\"d1\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"files\":[{\"id\":\"f1\",\"name\":\"a\"}]}]}" {
+    panic("boardDrafts extra keys leaked: " + view_text(TypedView::BoardDrafts(vx)).1)
+  }
+  // Negative cases: missing required fields, null required fields, bad types, non-integer/overflow encoding.
+  for bad in [
+    "{}",
+    "null",
+    "[]",
+    "\"str\"",
+    "{\"drafts\":null}",
+    "{\"drafts\":\"bad\"}",
+    "{\"drafts\":[{}]}",
+    "{\"drafts\":[{\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\"}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"station\":\"s\",\"stationName\":\"n\"}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"stationName\":\"n\"}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\"}]}",
+    "{\"drafts\":[{\"id\":1,\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\"}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":null,\"station\":\"s\",\"stationName\":\"n\"}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":false,\"stationName\":\"n\"}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":[]}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"files\":\"x\"}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"files\":[{\"id\":\"f1\"}]}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"files\":[{\"name\":\"a\"}]}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"files\":[{\"id\":1,\"name\":\"a\"}]}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"files\":[{\"id\":\"f1\",\"name\":null}]}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":\"1\"}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":true}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":1.5}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":1e-1}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":9223372036854775808}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":-9223372036854775809}]}",
+    "{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":1e20}]}",
+  ] {
+    if view_read("boardDrafts", bad) is Some(_) { panic("invalid boardDrafts accepted: " + bad) }
+  }
+  // Equality across all fields.
+  let d0 = view.drafts.items[0]
+  let d1 = view.drafts.items[1]
+  let same = TypedView::BoardDrafts(TypedBoardDraftsView::{ drafts: Rows::of([d0, d1]) })
+  if !same_view(Some(TypedView::BoardDrafts(view)), Some(same)) { panic("same boardDrafts differed") }
+  for diff in [
+    TypedBoardDraft::{ ..d0, id: "dx" },
+    TypedBoardDraft::{ ..d0, title: "Other" },
+    TypedBoardDraft::{ ..d0, station: "ws1/st9" },
+    TypedBoardDraft::{ ..d0, station_name: "Oak" },
+    TypedBoardDraft::{ ..d0, files: None },
+    TypedBoardDraft::{ ..d0, encoding: None },
+    TypedBoardDraft::{ ..d0, encoding: Some(2L) },
+  ] {
+    let dv = TypedView::BoardDrafts(TypedBoardDraftsView::{ drafts: Rows::of([diff, d1]) })
+    if same_view(Some(TypedView::BoardDrafts(view)), Some(dv)) { panic("changed boardDrafts equated") }
+  }
+  if same_view(Some(TypedView::BoardDrafts(view)), None) { panic("boardDrafts equated with None") }
+}

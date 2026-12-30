@@ -421,3 +421,32 @@ test "screen_card_view_of is live non-lasting, decodes wire JSON, reads native m
   }
   if screen_card_view_of(Option::None) is Some(_) || screen_card_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "board_drafts_view decodes wire JSON, reads native mark and last_said, filters drafts in board_drafts_kept, and rejects bad shapes" {
+  board_reset()
+  let raw = "{\"drafts\":[{\"id\":\"d1\",\"title\":\"Ship\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\"}],\"encoding\":1},{\"id\":\"\",\"title\":\"Drop\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\"},{\"id\":\"d2\",\"title\":\"\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\"},{\"id\":\"d3\",\"title\":\"\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\",\"files\":[{\"id\":\"f2\",\"name\":\"b.png\"}],\"encoding\":2}]}"
+  guard board_drafts_view(Some(tt_codec(raw))) is Some(v) else { panic("wire boardDrafts not decoded") }
+  if v.drafts.length() != 4 || v.drafts.items[0].id != "d1" || v.drafts.items[0].encoding != Some(1L) {
+    panic("decoded boardDrafts wrong")
+  }
+  let mark = codec::Json::String("boardDrafts mark 1")
+  guard core_bus::view_read("boardDrafts", raw) is Some(view) else { panic("boardDrafts view_read") }
+  if core_bus::view_is_sensitive(view) { panic("boardDrafts must not be sensitive") }
+  guard dl_marked(mark, view, fn() { board_drafts_view(Some(mark)) }) == Some(v) else { panic("native mark mismatch") }
+  let params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))])
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() {
+    let kept = board_drafts_kept(src, "ws1")
+    if kept.length() != 2 || kept[0].id != "d1" || kept[0].encoding != 1 || kept[0].files.length() != 1 || kept[1].id != "d3" || kept[1].encoding != 1 {
+      panic("board_drafts_kept filter/encoding wrong: " + kept.length().to_string())
+    }
+    last_put(src, "boardDrafts", params, "boardDrafts", mark)
+  })
+  guard board_drafts_view(Some(mark)) == Some(v) else { panic("last_said mismatch") }
+  last_said_set([])
+  if board_drafts_view(Some(tt_codec("{}"))) is Some(_) { panic("incomplete boardDrafts accepted") }
+  if board_drafts_view(Some(tt_codec("{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":1.5}]}"))) is Some(_) { panic("fractional encoding accepted") }
+  if board_drafts_view(Option::None) is Some(_) || board_drafts_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
