@@ -389,7 +389,7 @@ pub fn without_passed(
   for m in messages {
     let stands = m.notice is Some(n) && n.standing.is_some()
     let over = left.contains(m.seq) || (m.created_at > 0L && gone_on > m.created_at)
-    if !m.system || stands || !over || !passing.contains(m.seq) { out.push(m) }
+    if stands || !over || !passing.contains(m.seq) { out.push(m) }
   }
   out
 }

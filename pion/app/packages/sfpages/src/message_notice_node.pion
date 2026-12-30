@@ -828,19 +828,18 @@ fn notice_words_room(v : view::View, src : sfbase::Source, here : MessageNodeHer
 fn notice_run_press_node(line : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, r : NoticeRun) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let open = r.open
-  // (a change that leaves out what the chat ran on is as wide as what is left, each row round it too, or how many more
-  // there are would stand off it: View::fits)
-  let sides = fn() { m().notice_sides is Some(_) }
   let does = fn() { if open() { sf::t("web-main.fold") } else { sf::t("common.notices.more", args=[("n", (r.others)().to_string())]) } }
   sf::action_box_node(line, fn() { if open() { does() } else { notice_label(m()) + " " + does() } }, fn(_) { (r.turn)() }, fn(p) {
     sf::style_node(p, fn() { notice_run_line() }, in_row=true, loc=loc)
     // (folded, as wide as the line at most, its words cut short in it; folded out, 收起 alone, which the newest's words
     // give way to)
-    p.shrink(.Is(0.0), loc=loc).max_width(.Is(Option::None), within=true, loc=loc).fits(.By(sides), loc=loc) |> ignore
+    p.shrink(.Is(0.0), loc=loc) |> ignore
     p.show(fn() { !open() }, along_row=true, fn(said) {
       sf::style_node(said, fn() { notice_line() }, in_row=true, loc=loc)
       notice_gives_way(said, cut=false)
-      said.fits(.By(sides), loc=loc) |> ignore
+      // (a change that leaves out what the chat ran on is as wide as what is left, or how many more there are would stand
+      // off it: View::fits)
+      said.fits(.By(fn() { m().notice_sides is Some(_) }), loc=loc) |> ignore
       notice_words_node(said, src, here, m, fn() { if sf::lit_in_node(p) { .Fg } else { .Muted } }, room=Option::None)
     }, loc=loc)
     p.box(fn(k) {

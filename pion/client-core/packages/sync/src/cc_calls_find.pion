@@ -163,17 +163,12 @@ fn ClientCore::notices_said(self : ClientCore, st : String, th : Int, chat : Opt
     sql::SqlResult::Ok(v) => v.messages.items
     sql::SqlResult::Err(_) => return []
   }
-  let said : Map[Int, Option[String]] = Map::new()
-  for m in shown { said.set(m.seq.to_int(), match m.notice { Some(n) => Some(views::notice_says(n)); None => None }) }
-  let out : Array[(Int, String)] = []
-  for g in given {
-    match said.get(g.0) {
-      Some(Some(text)) => out.push((g.0, text))
-      // (not a notice: found by its text)
-      Some(None) => ()
-      None => out.push((g.0, ""))
-    }
+  let said : Map[Int, String] = Map::new()
+  for m in shown {
+    if let Some(n) = m.notice { said.set(m.seq.to_int(), views::notice_says(n)) }
   }
+  let out : Array[(Int, String)] = []
+  for g in given { out.push((g.0, said.get(g.0).unwrap_or(""))) }
   out
 }
 

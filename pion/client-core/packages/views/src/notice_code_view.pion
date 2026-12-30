@@ -145,7 +145,7 @@ fn nc_note(entry : i18n::NoticeCodeClass, code : base_codec::Json, lang : String
     return ""
   }
   if entry.note != "why" {
-    return nc_note_line(i18n::tr_branded(lang, entry.note, origin, i18n::code_args_said(code, lang, origin, own=true)), true)
+    return i18n::tr_branded(lang, entry.note, origin, i18n::code_args_said(code, lang, origin, own=true))
   }
   for a in i18n::code_args_said(code, lang, origin) {
     if a.0 == "why" {

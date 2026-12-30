@@ -60,6 +60,8 @@ test "a notice of a place in a queue is there while an agent may wait for it, an
       ("its agent is at work", false, [], [(at_it, NW_RUNNING)], "1"),
       ("its agent did it", false, [], [did_it], "1"),
       ("its agent did it, on an earlier page", true, [], [did_it], "1"),
+      ("its agent did it, and another was stopped, it does not say at what", false, [], [did_it, (nw_turn("aborted", "other: stopped", 0, 1500), "")], "1"),
+      ("its agent did it, and another does nothing", false, [], [did_it, (nw_turn("completed", "", 0, 1000), "")], "1"),
       ("its agent began, and failed", false, [failed], [(nw_turn("failed", "other: boom", 3, 2500), "")], "1 3"),
     ] {
       let (what, newer, after, agents, want) = c
@@ -73,6 +75,10 @@ test "a notice of a place in a queue is there while an agent may wait for it, an
   let queued = nc_msg(2, "queued", 2000, extra=",\"noticeCode\":" + nc_code("station.notice.accountCapPaused", args=cap, failed=false))
   let one = nc_messages(nc_chat([afresh(1), queued, afresh(3)], nw_agents([(nw_turn("completed", "", 9, 3500), "")]), "{}"))
   nc_must(one.length() == 1 && j_opt_int(nc_notice(one[0]), "count") == Some(2) && j_opt_int(nc_notice(one[0]), "lastSeq") == Some(3), "one line of both: " + one.length().to_string())
+  // One whose station did not say when it was is of no time before another.
+  let undated = nc_msg(2, "queued", 0, extra=",\"noticeCode\":" + nc_code("station.notice.accountCapPaused", args=cap, failed=false))
+  let kept = nc_seqs(nc_chat([afresh(1), undated], nw_agents([did_it]), "{}"))
+  nc_must(kept == "1 2", "with no time of its own: " + kept)
   // A turn the hour's calls stopped is a failure of it, and what a station said in no code is only its text.
   let stopped = nc_msg(2, "⚠️ stopped", 2000, extra=",\"noticeCode\":" + nc_code("station.notice.accountRateCapStopped", args=cap))
   for kept in [stopped, nc_msg(2, "queued", 2000)] {

@@ -45,7 +45,7 @@ test "a chat stuck on its quota is one row: 立即重试, 停止等待, and 在�
     if t.find(later) is Some(_) { panic("shown before it is asked: " + later) }
   }
   // when it goes on by itself, and where there is some now: the provider's own words fold
-  for now in ["2 小时 14 分钟后接着做", "Maple 还有 84% 额度，可以现在过去接着做", "详情"] {
+  for now in ["2 小时 14 分钟后恢复。Maple 还有 84% 额度", "详情"] {
     if !(t.find(now) is Some(_)) { panic("not said: " + now) }
   }
   stuck_faults(t, "ways on")

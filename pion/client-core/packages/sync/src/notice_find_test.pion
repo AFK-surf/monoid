@@ -86,10 +86,21 @@ test "find in a chat: a notice is found by what its row says, and by what its st
 }
 
 test "find in a chat: a notice is found in the reader's language, whatever its station speaks" {
-  let core = nfd_core(2, cfn_agent("k", 1, 5000, outcome="completed", detail=""), lang="en")
+  let core = nfd_core(3, cfn_agent("k", 1, 5000, outcome="completed", detail=""), lang="en")
   nfd_said(core, 1, "person", "lin@example.com", "hello")
   nfd_notice(core, 2, "账号「maple.team01@example.com」已开始使用积分，当前剩余 1250", NFD_CREDITS)
-  nfd_finds(core, [("started using", "2x2"), ("Started maple", "2x2"), ("已开始", "2x1")])
+  nfd_notice(core, 3, "已换新上下文，当前任务在新上下文中先读回需要的内容再接着做", "{'key':'station.notice.afreshContinuing'}")
+  nfd_finds(core, [("started using", "2x2"), ("Started maple", "2x2"), ("已开始", "2x1"), ("context started", "3x2")])
+}
+
+test "find in a chat: each of several notices said alike in a row is found at its own place, none of them read as Markdown" {
+  let core = nfd_core(4, cfn_agent("k", 1, 5000, outcome="completed", detail=""))
+  // (the page says the three as one row)
+  for n in 1..=3 { nfd_notice(core, n, "⚠️ Station restarted and interrupted this turn", "{'key':'station.notice.cutOffRestart','failed':true}") }
+  nfd_said(core, 4, "ember", "station", "先看**设置**再试")
+  let read = core.md_fresh_chars()
+  nfd_finds(core, [("没做完", "1x1 2x1 3x1"), ("设置", "4x1")])
+  nfd_must(core.md_fresh_chars() == read, "Markdown read for a find: " + (core.md_fresh_chars() - read).to_string())
 }
 
 test "find in a chat: a place in a queue is found while an agent waits for it, and not once it had it" {
@@ -102,7 +113,7 @@ test "find in a chat: a place in a queue is found while an agent waits for it, a
     nfd_said(core, 1, "person", "lin@example.com", "开始吧")
     nfd_notice(core, 2, "⏳ 排队中：账号「Work」已达并发上限（8/8），有空位后自动启动", NFD_QUEUED)
     nfd_said(core, 3, "person", "lin@example.com", "好")
-    nfd_finds(core, [("任务满了", c.1), ("并发上限", c.1), ("好", "3x1")])
+    nfd_finds(core, [("有空位就开始", c.1), ("已经满了", c.1), ("并发上限", c.1), ("好", "3x1")])
   }
 }
 

@@ -81,7 +81,7 @@ test("what the table says of a key is only what a client knows", () => {
     if (entry.hidden !== undefined && (entry.hidden !== true || Object.keys(entry).length !== 1)) wrong.push(`${key}: hidden ${JSON.stringify(entry)}`);
     if (quotes !== undefined && quotes !== true) wrong.push(`${key}: quotes ${JSON.stringify(quotes)}`);
     if (passing !== undefined && passing !== true) wrong.push(`${key}: passing ${JSON.stringify(passing)}`);
-    if (passing !== undefined && then === undefined) wrong.push(`${key}: of a wait, and not what for`);
+    if (passing !== undefined && then === undefined && note === undefined) wrong.push(`${key}: of a wait, and not what for`);
     if (external !== undefined && external !== true && !(typeof external === "string" && RULES.has(external))) wrong.push(`${key}: external ${JSON.stringify(external)}`);
     if (profileAction !== undefined && profileAction !== "auth" && profileAction !== "refused") wrong.push(`${key}: profileAction ${JSON.stringify(profileAction)}`);
     if (profileAction !== undefined && external !== true) wrong.push(`${key}: a profile's failure is not still.fail's`);

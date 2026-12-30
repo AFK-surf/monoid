@@ -176,7 +176,7 @@ test "the notice a turn names says how its agent stands: when it goes on by itse
     (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), "retry", Some(31000), "稍后自动重试"),
     (nc_code("station.notice.overloaded"), nc_waiting("overloaded: 529", 600), "retry", Some(601000), "稍后自动重试"),
     (nc_code("station.notice.borrowHostOfflineRetrying", args=host), nc_waiting("borrow_not_lent: offline", 120), "host", None, "连上就接着做"),
-    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), "slot", None, "有空位就开始"),
+    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), "slot", None, ""),
     (nc_code("station.notice.rateLimit"), nc_turn("failed", "rate_limit: 429"), "refill", None, "恢复后接着做"),
     (nc_code("station.notice.accountRateCapPaused", args=cap, failed=false), nc_turn("failed", "other: rate_cap"), "calls", None, "降下来就接着做"),
     (nc_code("station.notice.failed"), nc_turn("failed", "other: boom"), "stopped", None, ""),
@@ -319,8 +319,7 @@ test "only the current queued turn's coded account choice offers both retry and 
       nc_must(j_bool(view, "offline") == !online && nc_seqs(view) == "2 3", "what it waits at and what it was told since, across a reconnect: " + nc_seqs(view))
       let n = nc_notice(ms[0])
       nc_must(j_str(n, "againSession") == "k" && j_str(n, "reassignSession") == "k", "both actions on the bound notice")
-      nc_must(j_str(n, "words") == "账号「Work」同时跑的任务满了，先排队" && j_str(n, "note").contains("最多同时跑 8 个"), "what it waits for, and what switching costs")
-      nc_must(j_str(nc_get(n, "standing"), "state") == "slot" && j_str(nc_get(n, "standing"), "then") == "有空位就开始", "waiting its turn")
+      nc_must(j_str(nc_get(n, "standing"), "state") == "slot" && base_codec::json_get(nc_get(n, "standing"), "then").is_none(), "waiting its turn, its words saying what then")
       nc_must(base_codec::json_get(ms[0], "noticeCode").is_none() && !j_bool(ms[0], "reportable"), "no code or report")
       let told = nc_notice(ms[1])
       nc_must(j_opt_str(told, "againSession").is_none() && j_opt_str(told, "reassignSession").is_none(), "nothing of what was not to be had")
@@ -329,6 +328,16 @@ test "only the current queued turn's coded account choice offers both retry and 
   for code in ["", offer("accountCapPaused"), offer("accountCapProtectionPaused"), choice.replace(",\"cap\":8", "")] {
     let ms = nc_messages(nc_chat([nc_msg(1, "hi", 1), nc_msg(2, "queued", 2, extra=code)], agent, "{}"))
     nc_must(j_str(nc_notice(ms[1]), "againSession") == "k" && j_opt_str(nc_notice(ms[1]), "reassignSession").is_none(), "old, absent or invalid code: retry only")
+  }
+  // (that it waits and goes on by itself, then all of why, and what may be done of it or what switching costs)
+  for said in [
+    ("accountCapPaused", "账号「Work」最多同时跑 8 个任务，已经满了，可以在账号设置里改"),
+    ("accountCapProtectionPaused", "账号「Work」在新号保护期，最多同时跑 8 个任务，可以在账号设置里关掉保护"),
+    ("accountCapChoice", "账号「Work」最多同时跑 8 个任务，已经满了。换账号会重开会话，聊天记录还在"),
+    ("accountCapProtectionChoice", "账号「Work」在新号保护期，最多同时跑 8 个任务。换账号会重开会话，聊天记录还在"),
+  ] {
+    let n = nc_notice(nc_messages(nc_chat([nc_msg(1, "hi", 1), nc_msg(2, "queued", 2, extra=offer(said.0))], agent, "{}"))[1])
+    nc_must(j_str(n, "words") == "排队中，有空位就开始" && j_str(n, "note") == said.1, said.0 + " says " + j_str(n, "words") + " / " + j_str(n, "note"))
   }
   let current = nc_msg(2, "queued", 20, extra=choice)
   let entries = [nc_msg(1, "hi", 5), current]
@@ -1345,8 +1354,8 @@ test "what a notice says comes by itself is what its agent waits for on the page
   for case in [
     (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), "", "retry", "稍后自动重试", "retry", "running run waits"),
     (nc_code("station.notice.borrowNotLentRetrying"), nc_waiting("borrow_not_lent: offline", 120), "", "host", "连上就接着做", "retry", "running run waits"),
-    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), "", "slot", "有空位就开始", "again", "queued run"),
-    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), said, "slot", "有空位就开始", "again", "queued run"),
+    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), "", "slot", "", "again", "queued run"),
+    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), said, "slot", "", "again", "queued run"),
     // (put off before it began: its station takes it up as the calls drop, whether something was said to it or not)
     (calls("Paused"), at_calls, "", "calls", "降下来就接着做", "again", "queued run"),
     (calls("Paused"), at_calls, said, "calls", "降下来就接着做", "", "queued run"),

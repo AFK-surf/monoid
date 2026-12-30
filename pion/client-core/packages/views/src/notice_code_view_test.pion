@@ -5,6 +5,7 @@
 // the chat does of a coded failure (another's, or a runtime's software).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "sql"
 import "store"
@@ -92,6 +93,12 @@ fn ncc_words(m : base_codec::Json) -> String {
 /// What a notice says beside what happened.
 fn ncc_note(m : base_codec::Json) -> String {
   j_str(ncc_notice(m), "note")
+}
+
+test "all a notice says, a line each: its row's words, how its agent goes on, what else there is to know, what it quotes, what changed and what failed, none twice" {
+  let n = notice_typed_of(ncc_parse("{\"words\":\"words\",\"note\":\"note\",\"said\":\"said\",\"lines\":[\"was\",\"is\",\"note\"],\"detail\":\"detail\"}"))
+  let standing = Some(core_bus::TypedNoticeStanding::{ session: "k", state: "slot", at: None, then: Some("then"), failure: None, dismissed: None })
+  ncc_same(notice_says(core_bus::TypedNoticeShown::{ ..n, standing }), "words\nthen\nnote\nsaid\nwas\nis\ndetail", "all of it")
 }
 
 test "quota notice: the date follows local midnight and the entry supplies the UTC date" {
