@@ -44,15 +44,13 @@ fn rhsv11_shm_header(db_path : String) -> (Bool, Int, Int, Int64, Int64) {
 
 let RHSV11_ALPHA : String = "abcdefghijklmnopqrstuvwxyz0123456789"
 
-fn rhsv11_tok5(seed : Int) -> String {
+fn rhsv11_write_tok5(sb : StringBuilder, seed : Int) -> Unit {
   let mut x = seed * 1103515245 + 12345
-  let mut s = ""
   for _ in 0..<5 {
     x = x * 1664525 + 1013904223
     let idx = ((x >> 16) & 0x7FFF) % 36
-    s = s + RHSV11_ALPHA.slice(idx, idx + 1)
+    sb.write_byte(RHSV11_ALPHA.code_unit_at(idx) as Byte)
   }
-  s
 }
 
 // Writes `blocks` * 32 JSONL entries with `tokens_per_line` pseudo-random 5-char tokens per line.
@@ -81,7 +79,7 @@ fn rhsv11_write_dense_jsonl(
       }
       let base = (file_seed * 1000003) + b * 4099 + e * 97
       for t in 0..<tokens_per_line {
-        sb.write_string(rhsv11_tok5(base + t * 31))
+        rhsv11_write_tok5(sb, base + t * 31)
         if t + 1 < tokens_per_line {
           sb.write_string(" ")
         }
