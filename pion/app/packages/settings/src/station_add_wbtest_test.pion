@@ -255,6 +255,20 @@ test "first station where there is nothing to relay to (station_relay 0, no stat
 }
 
 ///|
+test "first station with no code to wait on: 无人值守安装, then 返回 there: one box along its line, their words from one start" {
+  let t = first_page(first_core([], "owner"), 4, keys=6)
+  let at = fn(key : String) {
+    let (x, _, w, _) = t.get(.Button, label=tr(key)).rect
+    (x, w, collections::opt_unwrap(t.rect_of(tr(key))).0)
+  }
+  let was = at("android-settings.station.otherWays")
+  t.click(.Button, label=tr("android-settings.station.otherWays"))
+  t.run_for(ui::move_most_ms)
+  let now = at("android-settings.station.waysBack")
+  if now != was { panic("from \{was.0}, \{was.1} wide, its words from \{was.2}: then \{now.0}, \{now.1}, \{now.2}") }
+}
+
+///|
 test "first station on the desktop pairs the other machine and reuse buttons under the installer" {
   let t = first_page(first_core([], "owner", offered=true), 0)
   let (_, ay) = first_at(t, tr("web-pages.settings.thisMac.add"))

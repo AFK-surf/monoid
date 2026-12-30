@@ -1,5 +1,7 @@
 import "codec"
 import "collections"
+import "core_bus"
+import "motion"
 import "settings"
 import "sf"
 import "sfbase"
@@ -72,6 +74,36 @@ fn ow_t(key : String) -> () -> String {
 /// The button that says `key` pressed.
 fn ow_press(key : String) -> (ui::Tester) -> Unit {
   fn(t) { t.click(.Button, label=sf::t(key)) }
+}
+
+///|
+/// The boxes of the buttons of `t` that say `labels`, to a hundredth.
+fn ow_row(t : ui::Tester, labels : Array[String]) -> Array[(Double, Double, Double, Double)] {
+  let near = fn(v : Double) { (v * 100.0).round() / 100.0 }
+  collections::arr_map(labels, fn(l) {
+    let r = t.get(.Button, label=l).rect
+    (near(r.0), near(r.1), near(r.2), near(r.3))
+  })
+}
+
+///|
+/// `steps` of `t`, one after another: the first presses `labels[0]`'s button, the others are what comes of it. A ring
+/// turns in that button from the first to the last, it and the others of `labels` where they stood on every frame. How
+/// they stand.
+fn ow_turns(tag : String, t : ui::Tester, labels : Array[String], steps : Array[() -> Unit]) -> Array[(Double, Double, Double, Double)] {
+  let at = ow_row(t, labels)
+  for i in 0..<steps.length() {
+    let tag = "\{tag}, \{labels[0]}, step \{i}"
+    steps[i]()
+    let end = t.time() + ui::move_most_ms
+    while t.time() < end {
+      t.frame()
+      let now = ow_row(t, labels)
+      if now != at { panic("\{tag}: \{aw_moved(at, now)}") }
+    }
+    if aw_key_shows(t, labels[0]).1 is Option::None { panic("\{tag}: nothing turns in it") }
+  }
+  at
 }
 
 ///|
@@ -227,6 +259,411 @@ test "Bitwarden signed in to by a key or by a password: the words that change wh
     }) }, ow_t("web-pages.plugins.bitwarden.authApiKey"), ow_t("web-pages.plugins.bitwarden.authPassword"), ow_press("web-pages.plugins.bitwarden.authApiKey"), at=.Start)
   }
   sfbase::reset()
+}
+
+///|
+test "a sign-in's card, what is pressed on it on its way (1Password, Bitwarden, a login picked by hand, a code, 我已登录, its keeping tried again): a ring where its words were till that is done, it and what is beside it in one place throughout" {
+  let said = fn(more : Array[(String, codec::Json)]) {
+    let of_site = [("origin", settings::str("https://github.com")), ("farview", codec::Json::False), ("reason", settings::str("查看 PR #512 的 Actions 日志，把没过的那几步重新跑一遍，再看结果"))]
+    signin_post_with(more=collections::ordered_map_from_array(collections::arr_concat(of_site, more)))
+  }
+  let stage = fn(status : String) { said([("status", settings::str(status))]) }
+  for comma in [false, true] {
+    for w in [390.0, 760.0] {
+      let tag = "\{w}, Comma's look \{comma}"
+      let post = signals::signal(stage(""))
+      let card = fn(m : sfbase::Message, host : SignInHost, src : sfbase::Source) {
+        post.set(m)
+        let t = card_new(w, src, fn() { post.get() }, begun=fn() {
+          (signin_host(host))()
+          sf::set_comma_look(comma)
+        })
+        t.run_for(ui::move_most_ms)
+        t
+      }
+      let row = fn(words : Array[String]) { if comma { collections::arr_concat(words, ["取消"]) } else { words } }
+      let filling = fn() { post.set(stage("filling")) }
+      // (the calls `of` says held till they are answered, each other as `src` answers it)
+      let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+      let holds = fn(src : sfbase::Source, of : (String, codec::Json) -> Bool) {
+        held.clear()
+        sfbase::Source::{ ..src, call: fn(name, params, done) { if of(name, params) { held.push(done) } else { (src.call)(name, params, done) } } }
+      }
+      let answered = fn() { held[held.length() - 1](Ok(settings::obj([("filled", codec::Json::True)]))) }
+      let says = fn(t : ui::Tester, words : String) { if t.find(words) is Option::None { panic("\{tag}: \{words} not said") } }
+      let same = fn(what : String, was : Array[(Double, Double, Double, Double)], now : Array[(Double, Double, Double, Double)]) {
+        if was != now { panic("\{tag}, \{what}: \{aw_moved(was, now)}") }
+      }
+      // (1Password's one login, why it gave none the first time over them: asked again, sent, filled in, no other way in
+      // to be chosen meanwhile; then called off)
+      let t = card(stage(""), .OnePassword(signin_one_login, false, false), holds(signin_src(), fn(name, _) { name == "signin.fill" }))
+      let labels = row(["用 1Password 登录", "在画面中登录", "登录后存入密钥库"])
+      let gives = ui::fake_op.v
+      ui::fake_op.v = Some(fn(_) { (1, "", "cancelled") })
+      signin_press(t, "用 1Password 登录")
+      ui::fake_op.v = gives
+      ui::fake_op_pending.v = true
+      ow_turns(tag, t, labels, [fn() { t.click(.Button, label="用 1Password 登录") }]) |> ignore
+      says(t, "正在问 1Password…")
+      ow_turns(tag, t, labels, [fn() { ui::fake_op_pending.v = false }, filling, answered]) |> ignore
+      says(t, "正在登录")
+      if !t.get(.Button, label="在画面中登录").disabled { panic("\{tag}: 在画面中登录 to be pressed as it is filled in") }
+      let off = if comma { "取消" } else { "取消登录" }
+      let rest = collections::arr_filter(labels, fn(l) { l != off })
+      ow_turns(tag, t, collections::arr_concat([off], rest), [fn() { t.click(.Button, label=off) }]) |> ignore
+      // (Bitwarden's, one of its logins picked)
+      let t = card(stage(""), .OnePassword(signin_one_login, false, false), holds(signin_bitwarden_src([], fn(_) { Err(codec::Json::Null) }), fn(name, _) { name == "password.signinFill" }))
+      let labels = row(["用 Bitwarden 登录", "用 1Password 登录", "在画面中登录", "登录后存入密钥库"])
+      let at = ow_turns(tag, t, labels, [fn() { t.click(.Button, label="用 Bitwarden 登录") }])
+      says(t, "正在从 Bitwarden 取登录信息…")
+      if !t.get(.Button, label="登录后存入密钥库").disabled { panic("\{tag}: to be kept or not still chosen, Bitwarden asked with it") }
+      held[0](signin_bitwarden_matched("GitHub", "lin"))
+      t.run_for(ui::move_most_ms)
+      signin_press(t, "GitHub · lin")
+      if !t.get(.Button, label="登录后存入密钥库").disabled { panic("\{tag}: to be kept or not still chosen, one of Bitwarden's sent") }
+      same("Bitwarden's picked", at, ow_turns(tag, t, labels, [filling, answered]))
+      // (none of the site's, one picked by hand and confirmed in the dialog)
+      let t = card(stage(""), .NoManager, holds(signin_bitwarden_manual_src([], signin_manual_items(1)), fn(_, params) { settings::flag(Some(params), "confirmed") }))
+      signin_press(t, "用 Bitwarden 登录")
+      let labels = row(["手动选择条目", "在画面中登录", "登录后存入密钥库"])
+      let at = ow_row(t, labels)
+      for words in ["手动选择条目", "NPM Registry", "确认填入"] {
+        signin_press(t, words)
+        t.run_for(motion::dialog_ms)
+      }
+      same("one picked by hand", at, ow_turns(tag, t, labels, [filling, answered]))
+      // (1Password's so, its account not the one confirmed: confirmed once more, on the card)
+      let elsewhere = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]}]"
+      let t = card(stage(""), .OnePassword(elsewhere, false, false), holds(signin_src(), fn(name, _) { name == "signin.fill" }))
+      for words in ["用 1Password 登录", "手动选择条目", "NPM Registry", "确认填入"] {
+        signin_press(t, words)
+        t.run_for(motion::dialog_ms)
+      }
+      ow_turns(tag, t, row(["确认填入", "重新选择", "在画面中登录", "登录后存入密钥库"]), [fn() { t.click(.Button, label="确认填入") }, filling, answered]) |> ignore
+      if !t.get(.Button, label="重新选择").disabled { panic("\{tag}: another to be picked as it is filled in") }
+      // (a code the site asks, filled in from another device as 1Password was asked here: its field stays too, another
+      // typed in it meanwhile never sent)
+      let t = card(stage(""), .OnePassword(signin_one_login, true, false), holds(signin_src(), fn(name, _) { name == "signin.fill" }))
+      t.click(.Button, label="用 1Password 登录")
+      post.set(stage("code"))
+      t.run_for(ui::move_most_ms)
+      let typed = fn(code : String) {
+        let (x, y) = collections::opt_unwrap(t.find_last("验证码"))
+        t.tap(x, y)
+        t.type_text(code)
+        t.run_for(ui::move_most_ms)
+      }
+      typed("123456")
+      ow_turns(tag, t, row(["继续", "打开画面"]), [fn() { t.click(.Button, label="继续") }, filling, answered]) |> ignore
+      typed("654321")
+      t.enter()
+      t.run_for(ui::move_most_ms)
+      if held.length() != 1 { panic("\{tag}: \{held.length()} codes sent") }
+      // (the system's own list of logins asked for, on a phone)
+      let t = card(stage(""), .Autofill, signin_src())
+      let labels = row(["用密码管理器登录", "在画面中登录", "登录后存入密钥库"])
+      let at = ow_row(t, labels)
+      signin_press(t, "用密码管理器登录")
+      same("the system's list", at, ow_row(t, labels))
+      says(t, "在密码管理器里选一个 github.com 的登录")
+      // (signed in on the screen, said so: nothing turns in 我已登录 while the screen's opening is on its way, the same
+      // call on the same row)
+      let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None, same=fn(_, _) { false })
+      let told = holds(ow_over(signin_src(), fn(name, v) { if name == "doing" { doing.get() } else { v } }), fn(name, params) {
+        if name != "signin.self" { return false }
+        doing.set(aw_doing(name, settings::obj(collections::arr_map(["station", "id"], fn(k) { (k, settings::str(settings::text(Some(params), k))) }))))
+        true
+      })
+      let t = card(stage(""), .NoManager, told)
+      signin_press(t, "在画面中登录")
+      post.set(stage("person"))
+      t.run_for(ui::move_most_ms)
+      if aw_key_shows(t, "我已登录").1 is Some(_) { panic("\{tag}: 我已登录 turns, not pressed") }
+      ow_turns(tag, t, row(["我已登录", "打开画面"]), [fn() { t.click(.Button, label="我已登录") }]) |> ignore
+      answered()
+      // (its keeping, failed as it signed in, tried again)
+      let first = signals::ref_new(true)
+      let t = card(said([("status", settings::str("done")), ("keep", codec::Json::True), ("save", settings::str("r-save"))]), .NoManager, sfbase::Source::{ ..signin_src(), call: fn(name, _, done) {
+        if name == "vault.approve" && first.v {
+          first.v = false
+          done(Err(settings::str("密钥库已锁定")))
+        }
+      } })
+      ow_turns(tag, t, ["重试", "不存"], [fn() { t.click(.Button, label="重试") }]) |> ignore
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+/// A core that holds each `signin.fill` in `held`: what it is asked with, and what answers it.
+fn ow_signin_held(held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)]) -> sfbase::Source {
+  let base = signin_src()
+  sfbase::Source::{ ..base, call: fn(name, params, done) { if name == "signin.fill" { held.push((params, done)) } else { (base.call)(name, params, done) } } }
+}
+
+///|
+/// `code` typed in the field of `t`'s sign-in, and sent.
+fn ow_code_sent(t : ui::Tester, code : String) -> Unit {
+  let (x, y) = collections::opt_unwrap(t.find_last("验证码"))
+  t.tap(x, y)
+  t.type_text(code)
+  t.enter()
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "a code sent from a sign-in's card, whichever of its message and the station's answer comes first: a ring in 继续 till the message says how it went, or has said nothing for 3 s; another taken then, one sent for each" {
+  let stage = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status))])) }
+  for comma in [false, true] {
+    let post = signals::signal(stage("code"))
+    let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let t = card_new(760.0, ow_signin_held(held), fn() { post.get() }, begun=fn() {
+      (signin_host(.NoManager))()
+      sf::set_comma_look(comma)
+    })
+    t.run_for(ui::move_most_ms)
+    let filling = fn() { post.set(stage("filling")) }
+    let code = fn() { post.set(stage("code")) }
+    let answer = fn() { (held[held.length() - 1].1)(Ok(settings::obj([]))) }
+    let waits = fn() { t.run_for(1500.0) }
+    // (each: what comes in turn, and whether the ring turns still)
+    let orders = [
+      ("answered first", [(answer, true), (filling, true), (code, false)]),
+      ("never told it is filled in, soon after the first", [(answer, true), (waits, true), (waits, false)]),
+      ("filled in first", [(filling, true), (answer, true), (code, false)]),
+      ("asked again before the answer", [(filling, true), (code, false), (answer, false)]),
+    ]
+    for i in 0..<orders.length() {
+      let (name, steps) = orders[i]
+      let tag = "\{name}, Comma's look \{comma}"
+      ow_code_sent(t, "12345\{i}")
+      if held.length() != i + 1 { panic("\{tag}: \{held.length()} sent") }
+      for k in 0..<steps.length() {
+        let (step, turns) = steps[k]
+        step()
+        t.run_for(ui::move_most_ms)
+        if (aw_key_shows(t, "继续").1 is Some(_)) != turns { panic("\{tag}, step \{k}: a ring in 继续 \{!turns}") }
+      }
+    }
+    sf::set_comma_look(false)
+  }
+}
+
+///|
+test "a sign-in filled in from another device, or its card opened again as it is: 正在登录 there and no way in beside it, as ever; kept or not as it was sent with, in the code sent from here then too" {
+  let stage = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status)), ("keep", codec::Json::False)])) }
+  for comma in [false, true] {
+    for how in ["opened", "1Password asked here", "sent from here, its card opened again"] {
+      let tag = "\{how}, Comma's look \{comma}"
+      let post = signals::signal(stage(if how == "opened" { "filling" } else { "" }))
+      let shown = signals::signal(true)
+      let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+      let t = card_new(760.0, ow_signin_held(held), fn() { post.get() }, begun=fn() {
+        (signin_host(.OnePassword(signin_one_login, how == "1Password asked here", false)))()
+        sf::set_comma_look(comma)
+      }, body=Some(fn(b, here, core) { b.show(fn() { shown.get() }, fn(s) { message_card_node(s, here, core, fn() { post.get() }) }) }))
+      t.run_for(ui::move_most_ms)
+      if how != "opened" {
+        signin_press(t, "用 1Password 登录")
+        post.set(stage("filling"))
+        t.run_for(ui::move_most_ms)
+      }
+      if !held.is_empty() {
+        shown.set(false)
+        t.run_for(ui::move_most_ms)
+        shown.set(true)
+        (held[0].1)(Ok(settings::obj([])))
+        t.run_for(ui::move_most_ms)
+      }
+      let ways = collections::arr_filter(collections::arr_map(t.all(.Button), fn(b) { b.label }), fn(l) { l.contains("登录") && l != "取消登录" })
+      if ways != ["正在登录"] { panic("\{tag}: " + ways.join(", ")) }
+      if aw_key_shows(t, "正在登录").1 is Option::None { panic("\{tag}: nothing turns in 正在登录") }
+      post.set(stage("code"))
+      t.run_for(ui::move_most_ms)
+      held.clear()
+      ow_code_sent(t, "123456")
+      if held.length() != 1 || settings::field(Some(held[0].0), "keep") != Some(codec::Json::False) { panic("\{tag}: \{held.length()} codes sent, to be kept") }
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
+test "a sign-in's card away as what it sent is filled in, and back once a code is asked: nothing turns in it" {
+  let stage = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status))])) }
+  for first in ["answered", "away"] {
+    let post = signals::signal(stage(""))
+    let shown = signals::signal(true)
+    let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+    let t = card_new(760.0, ow_signin_held(held), fn() { post.get() }, begun=signin_host(.OnePassword(signin_one_login, false, false)), body=Some(fn(b, here, core) {
+      b.show(fn() { shown.get() }, fn(s) { message_card_node(s, here, core, fn() { post.get() }) })
+    }))
+    t.run_for(ui::move_most_ms)
+    signin_press(t, "用 1Password 登录")
+    post.set(stage("filling"))
+    t.run_for(ui::move_most_ms)
+    let answer = fn() { (held[0].1)(Ok(settings::obj([]))) }
+    if first == "answered" { answer() }
+    shown.set(false)
+    t.run_for(ui::move_most_ms)
+    if first == "away" { answer() }
+    post.set(stage("code"))
+    shown.set(true)
+    t.run_for(ui::move_most_ms)
+    if aw_key_shows(t, "继续").1 is Some(_) { panic("first \{first}: a ring in 继续, nothing sent") }
+  }
+}
+
+///|
+test "a sign-in another device sent not to be kept, asked for again: its menu says so here, and so does all that Bitwarden is asked" {
+  let calls : Array[(String, codec::Json)] = []
+  let again = signin_post_with(more=collections::ordered_map_from_array([("origin", settings::str("https://github.com")), ("farview", codec::Json::False), ("keep", codec::Json::False)]))
+  let t = card_new(760.0, signin_bitwarden_manual_src(calls, signin_manual_items(1)), fn() { again }, begun=signin_host(.NoManager))
+  t.run_for(ui::move_most_ms)
+  t.get(.Button, label="不存入密钥库") |> ignore
+  for words in ["用 Bitwarden 登录", "手动选择条目", "NPM Registry", "确认填入"] {
+    signin_press(t, words)
+    t.run_for(motion::dialog_ms)
+  }
+  let keeps = collections::arr_map(collections::arr_filter(calls, fn(c) { c.0 == "password.signinFill" }), fn(c) { settings::field(Some(c.1), "keep") })
+  if keeps != [Some(codec::Json::False), Some(codec::Json::False), Some(codec::Json::False)] { panic("\{keeps.length()} asked, one of them to keep it") }
+}
+
+///|
+/// A password's card in a column `w` wide, in `lang`, its words `scale` as large: 1Password, asked, gives none once
+/// `ui::fake_op_pending` is let go of.
+fn ow_password(w : Double, comma : Bool, lang : String, scale? : Double) -> ui::Tester {
+  let t = card_new(w, card_src("chat-signin"), fn() { signin_post_with() }, begun=fn() {
+    sf::presenters_reset()
+    sf::set_comma_look(comma)
+    sf::set_language(Some(lang))
+    ui::fake_op_pending.v = true
+    ui::fake_op.v = Some(fn(_) { (1, "", "cancelled") })
+  }, body=Some(fn(b, _, core) {
+    let none = fn() { "" }
+    settings::password_card_node(b, collections::opt_unwrap(core), fn() { "ws1" }, fn() { "q-1" }, fn() { "Demo" }, fn() { "https://example.com" }, fn() { "token" }, fn() { "env" }, fn() { "demo" }, fn() { "env" }, none, fn() { ("idle", 3600) }, fn() { "disabled" }, none, none, none, fn() { [] }, fn() { [] }, fn() { Option::None }, fn() { ("", "", 0) })
+  }))
+  t.set_font_scale(scale.unwrap_or(1.0))
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "a password's card in a narrow column, its words large: each of its buttons whole on it, the one that answers at the foot, before 1Password is asked, as it is and once it gave none" {
+  for comma in [false, true] {
+    for scale in [1.0, 1.3, 1.6, 2.0] {
+      let t = ow_password(360.0, comma, "zh", scale=scale)
+      let on_card = fn(when : String, answers : String) {
+        for b in t.all(.Button) {
+          if b.rect.0 < 16.0 || b.rect.0 + b.rect.2 > 344.0 { panic("words \{scale} as large, Comma's look \{comma}, \{when}: \{b.label} from \{b.rect.0} to \{b.rect.0 + b.rect.2}") }
+        }
+        if t.get(.Button, label=answers).rect.1 < t.get(.Button, label="手动填入").rect.1 { panic("words \{scale} as large, Comma's look \{comma}, \{when}: \{answers} over 手动填入") }
+      }
+      on_card("before", "用 1Password 取用")
+      t.click(.Button, label="用 1Password 取用")
+      t.run_for(ui::move_most_ms)
+      on_card("asked", "用 1Password 取用")
+      ui::fake_op_pending.v = false
+      t.frame()
+      t.run_for(ui::move_most_ms)
+      on_card("it gave none", "再试一次")
+    }
+  }
+  sf::set_comma_look(false)
+  sf::set_language(Option::None)
+}
+
+///|
+test "a password asked of 1Password on its card: 用 1Password 取用, then 再试一次 as it gave none, each a ring where its words were while it is asked: one box through all, 手动填入 beside it where it was" {
+  let use_ = ow_t("web-pages.passwords.ask.useOnePassword")
+  let again = ow_t("web-pages.passwords.ask.retry")
+  for comma in [false, true] {
+    for w in [360.0, 760.0] {
+      let tag = "\{w}, Comma's look \{comma}"
+      let page = fn(lang : String) { ow_password(w, comma, lang) }
+      ow_holds(tag, page, use_, again, fn(t) {
+        t.click(.Button, label=use_())
+        t.run_for(ui::move_most_ms)
+        ui::fake_op_pending.v = false
+      })
+      let t = page("zh")
+      let beside = fn(words : () -> String) { collections::arr_concat([words(), "手动填入"], if comma { ["拒绝"] } else { [] }) }
+      let at = ow_turns(tag, t, beside(use_), [fn() { t.click(.Button, label=use_()) }])
+      if t.find("正在问 1Password…") is Option::None { panic("\{tag}: what is asked not said") }
+      ui::fake_op_pending.v = false
+      // (its answer taken at a frame, then why it gave none come over them)
+      t.frame()
+      t.run_for(ui::move_most_ms)
+      ui::fake_op_pending.v = true
+      let then = ow_turns(tag, t, beside(again), [fn() { t.click(.Button, label=again()) }])
+      let along = fn(row : Array[(Double, Double, Double, Double)]) { collections::arr_map(row, fn(r) { (r.0, r.2, r.3) }) }
+      if along(then) != along(at) { panic("\{tag}: \{aw_moved(at, then)}") }
+      // (two found then, one picked: nothing over them any more)
+      ui::fake_op.v = Some(fn(_) { (0, "[{\"id\":\"a\",\"title\":\"Demo One\"},{\"id\":\"b\",\"title\":\"Demo Two\"}]", "") })
+      ui::fake_op_pending.v = false
+      t.frame()
+      t.run_for(ui::move_most_ms)
+      ui::fake_op_pending.v = true
+      t.click(.Button, label="Demo One")
+      t.run_for(ui::move_most_ms)
+      let last = ow_row(t, beside(use_))
+      if last != at { panic("\{tag}, one picked: \{aw_moved(at, last)}") }
+      sf::set_comma_look(false)
+      sf::set_language(Option::None)
+    }
+  }
+}
+
+///|
+test "a bot's token checked, then its connect added (Telegram, 飞书): one box through both; a press begun as it was to be checked, let go once it is, asks for neither" {
+  let marks = [codec::Json::String("typed"), codec::Json::String("checked")]
+  let verified = signals::signal(false)
+  let blank = { ..core_bus::TypedConnectFlow::blank(), title: "A step", back: "close", number: 2, total: 4 }
+  let flow = fn(step : String, ok : Bool) {
+    if step == "telegramToken" {
+      { ..blank, step, platform: Some("telegram"), telegram: { ..core_bus::TypedTelegramFlow::blank(), can_verify: true, verified: ok } }
+    } else {
+      { ..blank, step, platform: Some("feishu"), feishu: { ..core_bus::TypedFeishuFlow::blank(), way: "app", can_verify: true, verified: ok } }
+    }
+  }
+  let was = sfbase::chats_typed_lookup.v
+  for one in [("telegramToken", "web-pages.connect.telegram.verify"), ("feishuApp", "web-pages.connect.feishu.verify")] {
+    let (step, check) = one
+    sfbase::chats_typed_lookup.v = fn(v) {
+      if physical_equal(v, marks[0]) { Some(core_bus::TypedView::ConnectFlow(flow(step, false))) } else if physical_equal(v, marks[1]) { Some(core_bus::TypedView::ConnectFlow(flow(step, true))) } else { was(v) }
+    }
+    for w in [390.0, 1280.0] {
+      let calls : Array[(String, codec::Json)] = []
+      let page = fn(lang : String) {
+        verified.set(false)
+        let t = cw_tester(w, ["ws1/st1"], false, [], calls, topics=fn(name, _, got) {
+          if name == "connectFlow" { sfbase::Topic::{ ..got, value: Some(marks[if verified.get() { 1 } else { 0 }]) } } else { got }
+        })
+        sf::set_language(Some(lang))
+        t.draw()
+        cw_add(t)
+        t
+      }
+      ow_holds("\{step}, \{w}", page, ow_t(check), ow_t("web-pages.connect.addConnect"), fn(_) { verified.set(true) })
+      let asked = fn() { collections::arr_filter(collections::arr_map(calls, fn(c) { c.0 }), fn(c) { c == "connect.flow.verify" || c == "connect.flow.create" }).join(" ") }
+      let t = page("zh")
+      calls.clear()
+      let (x, y, bw, bh) = t.get(.Button, label=sf::t(check)).rect
+      let finger = fn(kind : Int) { t.touch_at(kind, x + bw / 2.0, y + bh / 2.0, t.time()) }
+      finger(0)
+      t.run_for(100.0)
+      verified.set(true)
+      t.run_for(ui::move_most_ms)
+      finger(2)
+      t.run_for(ui::move_most_ms)
+      if asked() != "" { panic("\{step}, \{w}: pressed as it was to be checked, asked \{asked()}") }
+      t.click(.Button, label=sf::t("web-pages.connect.addConnect"))
+      if asked() != "connect.flow.create" { panic("\{step}, \{w}: asked \{asked()}") }
+    }
+  }
+  sfbase::chats_typed_lookup.v = was
+  sf::set_language(Option::None)
 }
 
 ///|
