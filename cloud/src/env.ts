@@ -109,6 +109,8 @@ export interface Env {
   AFK_OIDC_CLIENT_ID?: string;
   AFK_OIDC_CLIENT_SECRET?: string;
   AFK_OIDC_NAME?: string;
+  /** Set to "1" (or "true") with AFK_OIDC_* configured to redirect straight to AFK instead of showing the chooser. */
+  AFK_OIDC_PRIMARY?: string;
   /** Sign in with Apple (apple.ts): the Services ID (web OAuth client_id), Apple Developer Team ID, Key ID and .p8 PEM private key. Unset: no Apple sign-in. */
   APPLE_CLIENT_ID?: string;
   APPLE_TEAM_ID?: string;
