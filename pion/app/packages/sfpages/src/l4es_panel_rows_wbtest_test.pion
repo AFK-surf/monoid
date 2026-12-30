@@ -143,6 +143,8 @@ test "cloud station: the last slot taken disables only the platform pool, switch
     })
     t.run_for(ui::move_most_ms)
     if !t.get(.Button, label="创建云端 Station").disabled || t.find("即开即用，4 核 8 GB Linux 云端环境。已达上限") is None { panic("wrong full plan") }
+    let alternate = t.rect_of(sf::t("android-settings.station.byCommand")).unwrap_or((0.0, 844.0, 0.0, 0.0))
+    if t.get(.Button, label="创建云端 Station").rect.1 <= alternate.1 { panic("a full plan must not come first on phones") }
     ws_press(t, .Button, "创建云端 Station")
     if collections::arr_iter(calls).any(fn(c) { c.0 == "workspace.addServerless" }) { panic("created over quota") }
     t.tap_text("自有 L4ES")
@@ -170,6 +172,8 @@ test "cloud station: a workspace with no quota and no binding stays dark, the pl
   if ws_l4es_offered(Some(settings::obj([]))) || ws_l4es_offered(Some(settings::obj([("cloud_station", settings::obj([("limit", codec::Json::Number(0.0, None))]))]))) { panic("unexpected offer") }
   let dark = setting_tester(.Stations, 1280.0, mode="settings-first-station", h=800.0)
   if dark.find("云端 Station") is Some(_) { panic("unexpected platform offer") }
+  let mac = settings::obj([("station", settings::str("st1")), ("system", settings::str("macos"))])
+  if serverless_state(mac) != "macOS · 标准" { panic("changed the workspace's own macOS label") }
   let calls : Array[(String, codec::Json)] = []
   let t = setting_tester(.Workspace, 1280.0, mode="settings-station-cloud", h=1000.0, over=fn(base) { ws_changing(base, calls) })
   if t.find("已用 1/2 台") is None { panic("quota missing on workspace row") }

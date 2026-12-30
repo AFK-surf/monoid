@@ -2842,6 +2842,7 @@ let words_keys : String =
 "web-pages.backup.replica.reconnect\u{1e}" +
 "web-pages.backup.replica.recover\u{1e}" +
 "web-pages.backup.replica.recoverNote\u{1e}" +
+"web-pages.backup.replica.recoverOffline\u{1e}" +
 "web-pages.backup.replica.recoveryError\u{1e}" +
 "web-pages.backup.replica.recoveryKey\u{1e}" +
 "web-pages.backup.replica.resume\u{1e}" +
@@ -2849,6 +2850,7 @@ let words_keys : String =
 "web-pages.backup.replica.saveNote\u{1e}" +
 "web-pages.backup.replica.storageFull\u{1e}" +
 "web-pages.backup.replica.sync\u{1e}" +
+"web-pages.backup.replica.temporary\u{1e}" +
 "web-pages.backup.replica.title\u{1e}" +
 "web-pages.backup.s3.about\u{1e}" +
 "web-pages.backup.s3.allCovered\u{1e}" +
@@ -8775,13 +8777,15 @@ let zh_packed : String =
 "重新连接\u{1e}" +
 "接入已有云备份\u{1e}" +
 "输入之前的恢复密钥可继续读取旧备份；留空将生成新密钥。\u{1e}" +
+"若离线 Station 已在备份，请先让它上线同步。继续会切换连接，输入原恢复密钥可读旧备份，留空将生成新密钥。\u{1e}" +
 "请输入 64 位恢复密钥，仅含数字和字母 A 到 F。\u{1e}" +
 "恢复密钥（可选）\u{1e}" +
 "继续使用\u{1e}" +
 "保存恢复密钥\u{1e}" +
 "密钥只显示一次，请保存好，恢复备份时要用。\u{1e}" +
-"{station} 云备份暂停，云端空间不足。\u{1e}" +
+"云备份空间已满。\u{1e}" +
 "同步到其余 {n} 台\u{1e}" +
+"{station} 云备份暂时失败。\u{1e}" +
 "Monoid 云备份\u{1e}" +
 "在此添加的对象存储会使用同一把端到端加密密钥，同步到全部 {n} 台在线 Station。\u{1f}在此添加的对象存储会自动开启端到端加密，并配置到这台在线 Station。\u{1e}" +
 "全部 {n} 台在线 Station 已配置\u{1e}" +
@@ -14708,13 +14712,15 @@ let zh_tw_packed : String =
 "重新連線\u{1e}" +
 "接入現有雲端備份\u{1e}" +
 "輸入先前的復原金鑰即可讀取舊備份，留空會產生新金鑰。\u{1e}" +
+"若離線的 Station 已在備份，請先讓它上線同步。繼續會切換連線，輸入原復原金鑰可讀取舊備份，留空會產生新金鑰。\u{1e}" +
 "請輸入 64 位復原金鑰，只能包含數字和字母 A 到 F。\u{1e}" +
 "復原金鑰（選填）\u{1e}" +
 "繼續使用\u{1e}" +
 "儲存復原金鑰\u{1e}" +
 "金鑰只會顯示一次，請妥善保存，還原備份時會用到。\u{1e}" +
-"{station} 雲端備份暫停，雲端空間不足。\u{1e}" +
+"雲端備份空間已滿。\u{1e}" +
 "同步至其餘 {n} 台\u{1e}" +
+"{station} 的雲端備份暫時失敗。\u{1e}" +
 "Monoid 雲端備份\u{1e}" +
 "在此新增的物件儲存會使用同一把端對端加密金鑰，同步到全部 {n} 台線上 Station。\u{1f}在此新增的物件儲存會自動開啟端對端加密，並設定到這台線上 Station。\u{1e}" +
 "全部 {n} 台線上 Station 已設定\u{1e}" +
@@ -20641,13 +20647,15 @@ let en_packed : String =
 "Reconnect\u{1e}" +
 "Use existing cloud backups\u{1e}" +
 "Enter your recovery key to read earlier backups, or leave this blank to create a new key.\u{1e}" +
+"If an offline Station already backs up here, bring it online to sync first. Continuing replaces the connection. Enter your recovery key to read earlier backups or leave the field blank for a new key.\u{1e}" +
 "Use all 64 characters of your key (0–9 and A–F).\u{1e}" +
 "Recovery key (optional)\u{1e}" +
 "Resume\u{1e}" +
 "Save your recovery key\u{1e}" +
 "Save this key to restore your backups. You’ll only see it once.\u{1e}" +
-"Cloud backup paused on {station}. You’re out of space.\u{1e}" +
+"Cloud backup storage is full.\u{1e}" +
 "Sync to {n} more\u{1e}" +
+"Cloud backup on {station} failed temporarily.\u{1e}" +
 "Monoid Cloud Backup\u{1e}" +
 "Storage added here uses one shared end-to-end encryption key across all {n} online stations.\u{1f}Storage added here is encrypted end-to-end and configured on this online station.\u{1e}" +
 "Configured on all {n} online stations\u{1e}" +
@@ -22649,7 +22657,7 @@ let en_packed : String =
 "Source\u{1e}" +
 "Linux with 2 cores and 4 GB\u{1e}" +
 "Cloud station\u{1e}" +
-"{ready} {usage}\u{1e}" +
+"{ready}. {usage}\u{1e}" +
 "Cancel\u{1e}" +
 "Verification code\u{1e}" +
 "Connect Monoid Garden\u{1e}" +
@@ -26574,13 +26582,15 @@ let ja_packed : String =
 "再接続\u{1e}" +
 "既存のバックアップに接続\u{1e}" +
 "以前のバックアップを読むには復旧キーを入力してください。空欄にすると新しいキーが作成されます。\u{1e}" +
+"バックアップ中の Station がオフラインなら、先にオンラインにして同期してください。続けると接続が切り替わります。以前のバックアップを読むには元の復旧キーを入力してください。空欄にすると新しいキーが作成されます。\u{1e}" +
 "復旧キーは数字と A～F の英字で 64 文字入力してください。\u{1e}" +
 "復旧キー（任意）\u{1e}" +
 "再開\u{1e}" +
 "復旧キーを保存\u{1e}" +
 "このキーは一度しか表示されません。クラウドから復元するために、安全な場所に保存してください。\u{1e}" +
-"空き容量が不足しているため {station} のバックアップは一時停止中です。\u{1e}" +
+"クラウドバックアップの空き容量がありません。\u{1e}" +
 "残り {n} 台に同期\u{1e}" +
+"{station} のクラウドバックアップが一時的に失敗しました。\u{1e}" +
 "Monoid クラウドバックアップ\u{1e}" +
 "ここで追加したストレージは共通のエンドツーエンド暗号化キーで、オンラインの全 {n} 台に設定されます。\u{1f}ここで追加したストレージはエンドツーエンド暗号化を有効にして、このオンライン Station に設定されます。\u{1e}" +
 "オンラインの全 {n} 台に設定済み\u{1e}" +
@@ -32507,13 +32517,15 @@ let ko_packed : String =
 "다시 연결\u{1e}" +
 "기존 클라우드 백업 연결\u{1e}" +
 "이전 백업을 읽으려면 기존 복구 키를 입력하세요. 비워 두면 새 키가 생성됩니다.\u{1e}" +
+"백업 중인 Station이 오프라인이면 먼저 온라인으로 전환해 동기화하세요. 계속하면 연결이 바뀝니다. 이전 백업을 읽으려면 기존 복구 키를 입력하세요. 비워 두면 새 키가 생성됩니다.\u{1e}" +
 "숫자와 A~F로 구성된 64자 복구 키를 입력하세요.\u{1e}" +
 "복구 키(선택 사항)\u{1e}" +
 "계속 사용\u{1e}" +
 "복구 키 저장\u{1e}" +
 "복구 키는 한 번만 표시됩니다. 클라우드 백업을 읽는 데 필요하니 안전한 곳에 보관하세요.\u{1e}" +
-"클라우드 공간이 부족해 {station}의 백업이 일시 중지됐습니다.\u{1e}" +
+"클라우드 백업 공간이 가득 찼습니다.\u{1e}" +
 "나머지 {n}대 동기화\u{1e}" +
+"{station}의 클라우드 백업이 일시적으로 실패했습니다.\u{1e}" +
 "Monoid 클라우드 백업\u{1e}" +
 "여기에 추가한 스토리지는 동일한 종단간 암호화 키로 온라인 Station {n}대 모두에 설정됩니다.\u{1f}여기에 추가한 스토리지는 종단간 암호화를 켜고 이 온라인 Station에 설정됩니다.\u{1e}" +
 "온라인 Station {n}대 모두에 설정됨\u{1e}" +
@@ -34515,7 +34527,7 @@ let ko_packed : String =
 "공급자\u{1e}" +
 "2코어 4 GB Linux\u{1e}" +
 "클라우드 Station\u{1e}" +
-"{ready} {usage}\u{1e}" +
+"{ready}. {usage}\u{1e}" +
 "취소\u{1e}" +
 "확인 코드\u{1e}" +
 "Monoid Garden 연결\u{1e}" +

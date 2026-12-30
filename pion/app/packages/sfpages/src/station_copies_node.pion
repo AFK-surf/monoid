@@ -474,6 +474,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     }
   }
   let station_copies = fn(address : String) -> Option[core_bus::TypedStationCopies] { station_copies_state(address).1 }
+  let offline = fn() { collections::arr_iter(stations_list()).any(fn(s) { !settings::flag(Some(s), "online") }) }
   let online_targets = fn() -> Array[(String, String, String, core_bus::TypedCopyBackup)] {
     let out : Array[(String, String, String, core_bus::TypedCopyBackup)] = []
     for s in stations_list() {
@@ -793,7 +794,7 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     if replica_visible(replica(), coverage) { ["replica", "stations", "s3"] } else { ["stations", "s3"] }
   }, fn(b, key) {
     match key {
-      "replica" => replica_node(b, core, here, replica, refresh, coverage, manager, applying)
+      "replica" => replica_node(b, core, here, replica, refresh, coverage, manager, offline, applying)
       "stations" =>
       sf::section_node(b, fn() { sf::t("web-pages.backup.stations.title") }, about=fn() { sf::t("web-pages.backup.stations.description") }, ends=fn(e) {
         e.show(fn() { manager() && online_targets().length() >= 2 }, fn(slot) {
@@ -1860,14 +1861,16 @@ pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup :
 
 ///|
 /// A Station returns the new recovery key once, when it first saves the encrypted target.
-fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, String)], cloud~ : Bool = false, failed~ : Int = 0) -> Unit {
+fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, String)], cloud~ : Bool = false, workspace~ : String = "", warning~ : String = "") -> Unit {
   let first_key = if keys.length() > 0 { keys[0].1 } else { "" }
   let all_text = collections::arr_map(keys, fn(p) { if cloud { replica_key_groups(p.1) } else { p.1 } }).join("\n")
   open_dialog_nodes(sf::t(if cloud { "web-pages.backup.replica.saveKey" } else { "web-pages.stations.copies.keyTitle" }), fn(v, _) {
-    if failed > 0 {
-      sf::words_node(v, fn() { sf::t("web-pages.backup.replica.applyFailed", args=[("n", failed.to_string())]) }, fn() { me_warn }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+    if warning != "" {
+      sf::words_node(v, fn() { warning }, fn() { me_warn }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
     }
-    sf::words_node(v, fn() { sf::t(if cloud { "web-pages.backup.replica.saveNote" } else { "web-pages.stations.copies.keyBody" }) }, fn() { st_memory }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+    sf::words_node(v, fn() {
+      copies_said_lines(workspace, sf::t(if cloud { "web-pages.backup.replica.saveNote" } else { "web-pages.stations.copies.keyBody" }))
+    }, fn() { st_memory }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
     v.box(fn(card) {
       sf::style_node(card, fn() { copies_key_card() }, loc="src/sfpages/station_copies_node.pion@stillfail")
       sf::words_node(card, fn() { all_text }, fn() { copies_key_words }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore

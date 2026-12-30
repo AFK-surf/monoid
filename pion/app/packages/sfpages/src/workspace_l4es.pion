@@ -54,6 +54,10 @@ fn cloud_quota(w : Option[codec::Json]) -> Option[codec::Json] {
   if settings::number(q, "limit") > 0.0 { q } else { None }
 }
 
+fn cloud_available(q : Option[codec::Json]) -> Bool {
+  settings::number(q, "used") < settings::number(q, "limit")
+}
+
 fn cloud_count(q : Option[codec::Json]) -> String {
   let used = settings::number(q, "used").to_int()
   let limit = settings::number(q, "limit").to_int()
@@ -231,7 +235,7 @@ fn serverless_state(m : codec::Json) -> String {
     cloud_spec(item)
   } else {
     let size = sf::t(if settings::text(item, "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
-    let size = if settings::text(item, "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " " + size } else { size }
+    let size = if settings::text(item, "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " · " + size } else { size }
     if starting { size + " · " + sf::t("web-pages.settings.serverless.starting") } else { size }
   }
 }
@@ -279,8 +283,7 @@ fn ServerlessForm::platform(self : ServerlessForm) -> Bool {
 }
 
 fn ServerlessForm::full(self : ServerlessForm) -> Bool {
-  let q = cloud_quota((self.workspace)())
-  self.platform() && settings::number(q, "used") >= settings::number(q, "limit")
+  self.platform() && !cloud_available(cloud_quota((self.workspace)()))
 }
 
 fn ServerlessForm::disabled(self : ServerlessForm) -> Bool {

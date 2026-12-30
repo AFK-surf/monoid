@@ -77,11 +77,11 @@ test "backup page syncs a partially covered S3 target to missing stations via co
 }
 
 ///|
-fn replica_test_status(configured : Bool, gib : Double, issued : Bool) -> codec::Json {
+fn replica_test_status(configured : Bool, gib : Double, issued : Bool, used~ : Double = 0.0, puts~ : Double = 9.0, limit~ : Double = 10.0) -> codec::Json {
   settings::obj([
     ("configured", copies_bool(configured)), ("storage_gib", codec::Json::Number(gib, None)),
-    ("has_token", copies_bool(issued)), ("used_bytes", codec::Json::Number(0.0, None)),
-    ("monthly_puts", codec::Json::Number(9.0, None)), ("monthly_puts_limit", codec::Json::Number(10.0, None)),
+    ("has_token", copies_bool(issued)), ("used_bytes", codec::Json::Number(used, None)),
+    ("monthly_puts", codec::Json::Number(puts, None)), ("monthly_puts_limit", codec::Json::Number(limit, None)),
   ])
 }
 
@@ -182,6 +182,7 @@ test "encrypted cloud backup: quiet by default, warn at 80% of writes, use one s
   replica_space(threshold, 0.0) != (0.0, false) || replica_space(threshold, 25.0) != (1.0, true) {
     panic("storage warning and bar must use the same quota")
   }
+  if replica_puts_full(Some(replica_test_status(true, 1.0, true, limit=0.0))) { panic("zero is not a write limit") }
   let message = fn(puts : Double) {
     replica_puts(Some(settings::obj([("monthly_puts", codec::Json::Number(puts, None)), ("monthly_puts_limit", codec::Json::Number(30000.0, None))])))
   }
@@ -335,6 +336,33 @@ test "encrypted cloud backup: confirm replacement and validate the optional reco
 }
 
 ///|
+test "encrypted cloud backup: warn before replacing an offline station's connection only if one exists" {
+  let saved = sf::comma_look_now()
+  for variant in [(true, true), (false, true), (true, false)] {
+    let (comma, issued) = variant
+    let t = setting_tester(.Backup, 390.0, platform=2, h=844.0, mode="settings-backup-cloud-recover", host=fn(_) { sf::set_comma_look(comma) }, over=fn(s) {
+      let base = ws_changing(s, [], stations=fn(v) {
+        guard v is Some(codec::Json::Array(rows)) else { return v }
+        Some(codec::Json::Array(collections::arr_map(rows, fn(row) {
+          if settings::text(Some(row), "id") == "st2" { ws_said(Some(row), "online", codec::Json::False).unwrap_or(row) } else { row }
+        })))
+      })
+      sfbase::Source::{ ..base, call: fn(name, params, done) {
+        if name == "workspace.replicaStatus" { done(Ok(replica_test_status(true, 50.0, issued, used=1.0, puts=0.0))) }
+        else { (base.call)(name, params, done) }
+      } }
+    })
+    t.click(.Button, label="继续使用")
+    presented_in(t)
+    let note = sf::t(if issued { "web-pages.backup.replica.recoverOffline" } else { "web-pages.backup.replica.recoverNote" })
+    if t.find(note) is None || t.find("令牌") is Some(_) { panic("wrong offline recovery note") }
+    if issued { cloud_audit(t, "offline recovery") }
+    sf::presenters_reset()
+  }
+  sf::set_comma_look(saved)
+}
+
+///|
 test "encrypted cloud backup: sync the broker alone and rotate existing target ids without replacing their encryption keys" {
   for rotate in [false, true] {
     let events : Array[String] = []
@@ -406,7 +434,7 @@ test "encrypted cloud backup: stop preserves R2 and waits for every station and 
             events.push(settings::text(Some(params), "station"))
             writes.push(params)
             if writes.length() != 2 || outcome == "success" { done(Ok(settings::obj([]))) }
-            else if outcome == "failed" { done(Err(settings::obj([("message", settings::str("failed"))]))) }
+            else if outcome == "failed" { done(Err(settings::obj([("message", settings::str("请先取消归档这些对话"))]))) }
             else { done(Err(force_backup_pending_error())) }
           }
           _ => (s.call)(name, params, done)
@@ -415,6 +443,7 @@ test "encrypted cloud backup: stop preserves R2 and waits for every station and 
     })
     replica_disable(t)
     if writes.length() != 2 { panic("expected two attempts " + events.join(",")) }
+    if outcome == "failed" && !sfbase::toast_words().contains("请先取消归档这些对话") { panic("lost the station's reason") }
     for write in writes {
       let kept = settings::items(Some(write), "s3")
       if kept.length() != 1 || settings::text(Some(kept[0]), "id") != "r2-1" || settings::text(Some(write), "expectedS3Version") != "read-at-open" {
@@ -496,12 +525,10 @@ test "encrypted cloud backup: editing or deleting personal R2 preserves the brok
 }
 
 ///|
-test "encrypted cloud backup: switching workspaces or accounts clears old usage and outstanding status replies" {
-  let active = signals::signal(("alice", "ws1"))
-  let stint = signals::signal(0)
+fn replica_switch_tester(active : signals::Signal[(String, String)], stint : signals::Signal[Int], over : (settings::Core) -> settings::Core) -> ui::Tester {
   let here = fn() {
     let (person, workspace) = active.get()
-    settings::Here::{ sub: person, email: person + "@example.com", name: person, person, picture: "", workspace }
+    settings::Here::{ sub: person, email: person + "@example.com", name: "Studio " + workspace, person, picture: "", workspace }
   }
   sfbase::reset()
   reset()
@@ -509,21 +536,53 @@ test "encrypted cloud backup: switching workspaces or accounts clears old usage 
   sffixture::fixture_reset()
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
+  settings::fixture_page("settings-backup-cloud")
   let source = sffixture::account_pages_over(sffixture::fixture("settings-backup-cloud"))
-  let base = sfbase::settings_core(source, rig_workspace)
-  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-  let core = settings::Core::{ ..base, call: fn(name, params, done) {
-    if name == "workspace.replicaStatus" {
-      if (settings::text(Some(params), "account"), settings::text(Some(params), "workspace")) != active.get() { panic("read for wrong scope") }
-      replies.push(done)
-    } else { (base.call)(name, params, done) }
-  } }
+  let core = over(sfbase::settings_core(source, rig_workspace))
   let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     backup_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: None, top: 0.0, foot: 0.0, named: false } }, stint=fn() { stint.get() })
+    sf::presented_nodes(root)
   }, w=1280.0, h=800.0, platform=0)
   t.draw()
   t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "encrypted cloud backup: a workspace switch during a write still shows the original workspace and key" {
+  let active = signals::signal(("alice", "ws1"))
+  let writes : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = replica_switch_tester(active, signals::signal(0), fn(base) {
+    settings::Core::{ ..base, call: fn(name, params, done) {
+      if name == "copies.setSettings" { writes.push(done) } else { (base.call)(name, params, done) }
+    } }
+  })
+  t.click(.Button, label="开启")
+  let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  (writes[0])(Ok(settings::obj([("generatedKeys", settings::obj([(replica_target_id("ws1"), settings::str(key))]))])))
+  active.set(("bob", "ws2"))
+  t.run_for(ui::move_most_ms)
+  (writes[1])(Err(settings::obj([("message", settings::str("Station 已离线"))])))
+  presented_in(t)
+  if t.find("保存恢复密钥") is None || t.find(replica_key_groups(key)) is None ||
+  t.find("Studio ws1") is None || t.find("Station 已离线") is None { panic("lost the key, its workspace or the partial failure") }
+  sf::presenters_reset()
+}
+
+///|
+test "encrypted cloud backup: switching workspaces or accounts clears old usage and outstanding status replies" {
+  let active = signals::signal(("alice", "ws1"))
+  let stint = signals::signal(0)
+  let replies : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let t = replica_switch_tester(active, stint, fn(base) {
+    settings::Core::{ ..base, call: fn(name, params, done) {
+      if name == "workspace.replicaStatus" {
+        if (settings::text(Some(params), "account"), settings::text(Some(params), "workspace")) != active.get() { panic("read for wrong scope") }
+        replies.push(done)
+      } else { (base.call)(name, params, done) }
+    } }
+  })
   (replies[0])(Ok(replica_test_status(true, 8.0, false)))
   t.run_for(ui::move_most_ms)
   if t.find("端到端加密，含 8 GB 空间") is None { panic("missing initial usage") }
@@ -581,21 +640,21 @@ test "encrypted cloud backup: show mismatched keys and station errors, ignore mi
           s3_targets_topic(s, name, query, fn(items) {
             let target = if second {
               let red = ws_said(Some(items[1]), "level", settings::str("red"))
-              let expired = ws_said(red, "statusLine", settings::str("token expired"))
+              let expired = ws_said(red, "statusLine", settings::str("S3 403: "))
               ws_said(expired, "keyFingerprint", settings::str(fp))
-            } else { ws_said(Some(items[1]), "error", settings::str("quota exceeded")) }
+            } else { ws_said(Some(items[1]), "error", settings::str("S3 429: ")) }
             [items[0], target.unwrap_or(codec::Json::Null)]
           })
         } }
     })
     t.run_for(ui::move_most_ms)
     let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
-    for message in ["2 台在线 Station 已开启", "Willow 云备份暂停，云端空间不足。", "Maple 云备份暂停，请重新连接。", "重新连接"] {
+    for message in ["2 台在线 Station 已开启", "Willow 云备份暂时失败。", "Maple 云备份暂停，请重新连接。", "重新连接"] {
       if !words.contains(message) { panic("missing actionable status " + message) }
     }
     let different = fp == "ba4f0052"
     if words.contains("各 Station 加密密钥不一致，无法共享同一份云备份") != different || words.contains("密钥指纹") ||
-    words.contains("token expired") || words.contains("quota exceeded") { panic("wrong warning for " + fp) }
+    words.contains("S3 403: ") || words.contains("S3 429: ") { panic("wrong warning for " + fp) }
     if different { cloud_audit(t, "divergent keys and failed cloud backups") }
   }
   sf::set_comma_look(saved)
@@ -720,15 +779,51 @@ test "encrypted cloud backup: two workspaces on one station keep distinct target
 
 /// Reconnecting a failed destination updates existing holders first. Never
 /// propagate a rejected change, expose its raw error, or replace recovery keys.
+test "encrypted cloud backup: only authentication failures offer repair, never limits or temporary failures" {
+  for message in ["S3 401: ", "S3 403", "HTTP 401", "403", "Unauthorized", "FORBIDDEN"] {
+    if !replica_auth_error(message) { panic("missed " + message) }
+  }
+  for issue in [
+    ("S3 429: ", 1073741824.0, 0.0, true, "云备份空间已满。", false),
+    ("S3 429: ", 0.0, 10.0, true, "本月写入次数已达上限（10 / 10）", false),
+    ("S3 429: ", 1073741823.0, 7.0, true, "Willow 云备份暂时失败。", false),
+    ("timeout after 1401 ms", 0.0, 0.0, true, "Willow 云备份暂时失败。", false),
+    ("S3 401: ", 0.0, 0.0, true, "Willow 云备份暂停，请重新连接。", true),
+    ("", 0.0, 0.0, false, "云备份已暂停，请重新连接。", true),
+  ] {
+    let (error, used, puts, token, expected, repair) = issue
+    let t = setting_tester(.Backup, 390.0, h=844.0, platform=2, mode="settings-backup-cloud-on", over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        s3_targets_topic(s, name, params, fn(items) {
+          [items[0], ws_said(Some(items[1]), "error", settings::str(error)).unwrap_or(codec::Json::Null)]
+        })
+      }, call: fn(name, params, done) {
+        if name == "workspace.replicaStatus" { done(Ok(replica_test_status(true, 1.0, token, used=used, puts=puts))) }
+        else { (s.call)(name, params, done) }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if t.find(expected) is None || (t.query(.Button, label="重新连接") is Some(_)) != repair ||
+    t.find("同步到其余 1 台") is Some(_) { panic("wrong advice for " + expected) }
+    if !repair {
+      t.click(.Button, label=sf::t("common.more"))
+      presented_in(t)
+      if t.find("停用云备份") is None || t.find("重新连接") is Some(_) { panic("misleading repair in menu") }
+      sf::presenters_reset()
+    }
+  }
+}
+
+///|
 test "encrypted cloud backup: repair a failed holder before syncing its settings to the rest" {
   for stop in ["", "issue", "write", "sync"] {
     let events : Array[String] = []
     let issued : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
-    let refusal = settings::obj([("message", settings::str("internal token failure"))])
+    let refusal = settings::obj([("message", settings::str("当前工作区无法访问云备份"))])
     let t = setting_tester(.Backup, 390.0, h=844.0, platform=2, mode="settings-backup-cloud-on", over=fn(s) {
       sfbase::Source::{ ..s, topic_read: fn(name, params) {
         s3_targets_topic(s, name, params, fn(items) {
-          [items[0], ws_said(Some(items[1]), "error", settings::str("internal token failure")).unwrap_or(codec::Json::Null)]
+          [items[0], ws_said(Some(items[1]), "error", settings::str("S3 401: ")).unwrap_or(codec::Json::Null)]
         })
       }, call: fn(name, params, done) {
         match name {
@@ -767,6 +862,6 @@ test "encrypted cloud backup: repair a failed holder before syncing its settings
     if stop == "" || stop == "sync" { expected.push("sync") }
     expected.push("read")
     if events != expected { panic("repair order " + events.join(",")) }
-    if collections::arr_iter(t.words()).any(fn(w) { w.0.contains("token") }) { panic("raw service message shown") }
+    if stop != "" && !sfbase::toast_words().contains("当前工作区无法访问云备份") { panic("lost the reason for " + stop) }
   }
 }

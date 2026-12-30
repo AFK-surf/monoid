@@ -55,11 +55,29 @@ fn replica_recover(status : Option[codec::Json]) -> Bool {
   replica_history(status) || settings::flag(status, "has_token")
 }
 
+fn replica_storage_full(status : Option[codec::Json]) -> Bool {
+  let quota = settings::number(status, "storage_gib")
+  quota > 0.0 && settings::number(status, "used_bytes") >= quota * 1073741824.0
+}
+
+fn replica_puts_full(status : Option[codec::Json]) -> Bool {
+  let limit = settings::number(status, "monthly_puts_limit")
+  limit > 0.0 && settings::number(status, "monthly_puts") >= limit
+}
+
+fn replica_blocked(status : Option[codec::Json], state : ReplicaCoverage) -> Bool {
+  state.read_only || settings::number(status, "storage_gib") <= 0.0 || replica_storage_full(status) || replica_puts_full(status)
+}
+
+fn replica_needs_reconnect(status : Option[codec::Json], state : ReplicaCoverage) -> Bool {
+  !settings::flag(status, "has_token") || collections::arr_iter(state.failures).any(fn(f) { f.1 })
+}
+
 fn replica_action(status : Option[codec::Json], state : ReplicaCoverage) -> String {
   if state.holders.is_empty() { return "enable" }
-  if state.read_only || settings::number(status, "storage_gib") <= 0.0 { return "" }
-  if !state.failures.is_empty() || !settings::flag(status, "has_token") { return "reconnect" }
-  if state.divergent_keys || state.missing.is_empty() || state.conflict { "" } else { "sync" }
+  if replica_blocked(status, state) { return "" }
+  if replica_needs_reconnect(status, state) { return "reconnect" }
+  if !state.failures.is_empty() || state.divergent_keys || state.missing.is_empty() || state.conflict { "" } else { "sync" }
 }
 
 fn replica_label(action : String, missing : Int, history : Bool) -> String {
@@ -75,7 +93,8 @@ fn replica_disabled(action : String, status : Option[codec::Json], state : Repli
   let empty = settings::number(status, "storage_gib") <= 0.0
   match action {
     "enable" => empty || !state.holders.is_empty() || state.missing.is_empty() || state.conflict
-    "reconnect" => empty || state.holders.is_empty() || state.read_only
+    "reconnect" => state.holders.is_empty() || replica_blocked(status, state) ||
+    (!state.failures.is_empty() && !replica_needs_reconnect(status, state))
     "sync" => state.target_id == "" || replica_action(status, state) != "sync"
     "disable" => state.read_only || (state.holders.is_empty() && !(replica_history(status) && settings::flag(status, "has_token")))
     _ => true
@@ -103,12 +122,12 @@ fn replica_key_valid(key : String) -> Bool {
   true
 }
 
-fn replica_enable_dialog(allowed : () -> Bool, run : (String) -> Unit) -> Unit {
+fn replica_enable_dialog(allowed : () -> Bool, offline : () -> Bool, run : (String) -> Unit) -> Unit {
   let field = ui::Field::new(text="")
   let key = fn() { utf16::to_lower(field.text().trim().replace(" ", "")) }
   let invalid = fn() { !replica_key_valid(key()) }
   open_dialog_nodes(sf::t("web-pages.backup.replica.recover"), fn(v, _) {
-    sf::words_node(v, fn() { sf::t("web-pages.backup.replica.recoverNote") }, fn() {
+    sf::words_node(v, fn() { sf::t(if offline() { "web-pages.backup.replica.recoverOffline" } else { "web-pages.backup.replica.recoverNote" }) }, fn() {
       ui::text_style(size=.Meta, leading=.L5, color=.Muted, balance=true, w=.Full)
     }, loc="src/sfpages/station_replica_node.pion@stillfail") |> ignore
     let label = fn() { sf::t("web-pages.backup.replica.recoveryKey") }
@@ -120,6 +139,7 @@ fn replica_enable_dialog(allowed : () -> Bool, run : (String) -> Unit) -> Unit {
   }, fn(v, shut) {
     let half = fn(button : view::View) {
       button.basis(.Is(Some(0.0))).grow(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+      if !sf::comma_look_now() { button.radius(.Is(sf::dialog_r - sf::dialog_foot_inset())) |> ignore }
     }
     half(sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, wrap=true))
     half(sf::button_node(v, fn() { sf::t("web-pages.backup.replica.enableConfirm") }, fn() {
@@ -139,6 +159,7 @@ fn replica_node(
   refresh : () -> Unit,
   coverage : signals::Computed[ReplicaCoverage],
   manager : () -> Bool,
+  offline : () -> Bool,
   applying : signals::Signal[Bool],
 ) -> Unit {
   let used = fn() { settings::number(status(), "used_bytes") }
@@ -177,7 +198,7 @@ fn replica_node(
       replica_start(core, h, which, snap, recovery, current, finish)
     }
     if which == "enable" && replica_recover(status()) {
-      replica_enable_dialog(allowed, run)
+      replica_enable_dialog(allowed, fn() { settings::flag(status(), "has_token") && coverage.get().holders.is_empty() && offline() }, run)
     } else if which == "disable" {
       let title = sf::t("web-pages.backup.replica.disable")
       settings::confirm(title, sf::t("web-pages.backup.replica.disableNote"), title, fn() { run("") }, danger=true)
@@ -301,9 +322,21 @@ struct ReplicaCoverage {
   missing : Array[(String, String, String, core_bus::TypedCopyBackup)]
   target_id : String
   divergent_keys : Bool
-  failures : Array[(String, Bool)]
+  failures : Array[(String, Bool)] // Station name and whether the service refused its credentials.
   read_only : Bool
   conflict : Bool
+}
+
+/// Station reports S3 failures as "S3 <status>[: ...]". A 429 alone cannot
+/// tell us which limit was reached. Only the workspace knows its usage.
+fn replica_auth_error(message : String) -> Bool {
+  let error = utf16::to_lower(message).trim()
+  if error.contains("unauthorized") || error.contains("forbidden") { return true }
+  let words = error.replace(":", " ").split(" ")
+  for i in 0..<words.length() {
+    if (words[i] == "401" || words[i] == "403") && (i == 0 || words[i - 1] == "s3" || words[i - 1] == "http") { return true }
+  }
+  false
 }
 
 fn replica_coverage(targets : Array[(String, String, String, core_bus::TypedCopyBackup)], domain : String) -> ReplicaCoverage {
@@ -327,7 +360,7 @@ fn replica_coverage(targets : Array[(String, String, String, core_bus::TypedCopy
         }
         let error = item.error.unwrap_or("").trim()
         if error != "" || item.level == "red" {
-          failures.push((t.2, error.contains("quota exceeded") || error.contains("replica_storage_limit")))
+          failures.push((t.2, replica_auth_error(if error == "" { item.status_line } else { error })))
         }
       }
       holders.push(t)
@@ -342,12 +375,17 @@ fn replica_coverage(targets : Array[(String, String, String, core_bus::TypedCopy
 fn replica_trouble(state : ReplicaCoverage, status : Option[codec::Json]) -> String {
   let lines : Array[String] = []
   if state.divergent_keys { lines.push(sf::t("web-pages.backup.replica.divergentKeys")) }
-  for failure in state.failures {
-    let (station, quota) = failure
-    lines.push(sf::t(if quota { "web-pages.backup.replica.storageFull" } else { "web-pages.backup.replica.backupFailed" }, args=[("station", station)]))
-  }
-  if state.failures.is_empty() && !state.holders.is_empty() && !settings::flag(status, "has_token") && settings::number(status, "storage_gib") > 0.0 {
-    lines.push(sf::t("web-pages.backup.replica.paused"))
+  if replica_storage_full(status) {
+    lines.push(sf::t("web-pages.backup.replica.storageFull"))
+  } else if !replica_puts_full(status) && settings::number(status, "storage_gib") > 0.0 {
+    if !settings::flag(status, "has_token") {
+      lines.push(sf::t("web-pages.backup.replica.paused"))
+    } else {
+      for failure in state.failures {
+        let (station, auth) = failure
+        lines.push(sf::t(if auth { "web-pages.backup.replica.backupFailed" } else { "web-pages.backup.replica.temporary" }, args=[("station", station)]))
+      }
+    }
   }
   lines.join("\n")
 }
@@ -388,7 +426,7 @@ fn replica_puts(status : Option[codec::Json]) -> String {
   let puts = settings::number(status, "monthly_puts")
   let limit = settings::number(status, "monthly_puts_limit")
   if limit <= 0.0 || puts < limit * 0.8 { return "" }
-  sf::t(if puts >= limit { "web-pages.backup.replica.putsFull" } else { "web-pages.backup.replica.puts" },
+  sf::t(if replica_puts_full(status) { "web-pages.backup.replica.putsFull" } else { "web-pages.backup.replica.puts" },
     args=[("n", format_excerpt_count(puts.to_int())), ("limit", format_excerpt_count(limit.to_int()))])
 }
 
@@ -417,10 +455,11 @@ fn replica_start(
   finish : () -> Unit,
 ) -> Unit {
   let params = replica_params(h)
-  let report = fn(ok : Int, failures : Int, _ : String) {
+  let failed_note = fn(n : Int) { sf::t("web-pages.backup.replica.applyFailed", args=[("n", n.to_string())]) }
+  let report = fn(ok : Int, failures : Int, error : String) {
     if current() {
-      if failures == 0 { backup_applied(core, ok, failures, "", 0) }
-      else { (core.say)(sf::t("web-pages.backup.replica.applyFailed", args=[("n", failures.to_string())])) }
+      if failures > 0 && error == "" { (core.say)(failed_note(failures)) }
+      else { backup_applied(core, ok, failures, error, 0) }
     }
     finish()
   }
@@ -435,7 +474,13 @@ fn replica_start(
     if !current() { finish(); return }
     (core.call)("workspace.revokeReplicaToken", params, fn(answer) {
       if current() {
-        (core.say)(sf::t(if answer is Ok(_) { "web-pages.backup.replica.disabled" } else { "web-pages.backup.replica.disableFailed" }))
+        match answer {
+          Ok(_) => (core.say)(sf::t("web-pages.backup.replica.disabled"))
+          Err(e) => {
+            let reason = settings::error_text(e)
+            (core.say)(if reason == "" { sf::t("web-pages.backup.replica.disableFailed") } else { reason })
+          }
+        }
       }
       finish()
     })
@@ -451,8 +496,9 @@ fn replica_start(
   (core.call)("workspace.issueReplicaToken", params, fn(answer) {
     if !current() { finish(); return }
     match answer {
-      Err(_) => {
-        (core.say)(sf::t("web-pages.backup.replica.issueFailed"))
+      Err(e) => {
+        let reason = settings::error_text(e)
+        (core.say)(if reason == "" { sf::t("web-pages.backup.replica.issueFailed") } else { reason })
         finish()
       }
       Ok(body) => {
@@ -479,8 +525,12 @@ fn replica_start(
           ]))
           backup_node_run_step_2(core, coverage.missing, signals::ref_new(entry), None, "", "Monoid Cloud", fn(ok, failed, error, keys) {
             if keys.is_empty() { report(ok, failed, error); return }
-            // The recovery sheet is the success message. A toast would cover its buttons.
-            if current() { copies_generated_key_dialog(core, keys, cloud=true, failed=failed) }
+            // The Station returns the key only once. Keep any partial failure on the same sheet.
+            let workspace = if current() { "" } else if h.name != "" { h.name } else { h.workspace }
+            let warning = if failed == 0 { "" } else if error == "" { failed_note(failed) } else {
+              sf::t("web-pages.backup.unified.failed", args=[("n", failed.to_string()), ("error", error)])
+            }
+            copies_generated_key_dialog(core, keys, cloud=true, workspace=workspace, warning=warning)
             finish()
           })
         }

@@ -473,13 +473,14 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
     match can {
       Some((_, true, _, false, _)) => first_station_l4es_node(e, core, here)
       Some((_, true, _, true, false)) => {
+        let quota = fn() { cloud_quota(ws().value) }
         settings::first_station_steps_node(
           e,
           core,
           signals::untracked(here),
           cloud=fn(slot, connect_ink) { first_station_l4es_node(slot, core, here, connect_ink=connect_ink) },
-          cloud_bound=fn() { serverless_ready(core, here()) },
-          cloud_first=fn() { cloud_quota(ws().value) is Some(_) },
+          cloud_bound=fn() { if quota() is Some(_) { cloud_available(quota()) } else { l4es_bound(core, here()) } },
+          cloud_first=fn() { cloud_available(quota()) },
           cloud_pending=fn() { !serverless_pending(core, here()).is_empty() },
           cloud_shown=fn() { ws_l4es_offered(ws().value) },
         )
