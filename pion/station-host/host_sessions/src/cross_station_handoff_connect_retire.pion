@@ -45,11 +45,15 @@ fn handoff_connect_finalize_source_db(
       if tid > 0L && !seen_went.contains(tid) { seen_went.set(tid, true); went_tids.push(tid) }
     }
     if preserve_session && to != "" {
-      match t.all("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL", [k]) {
-        Ok(rs) => { for r in rs { add_went(int_column(r, "thread")) } }
-        Err(e) => return Err(e.message)
+      let tmap_vals = values(thread_map_json)
+      if tmap_vals.length() > 0 {
+        for pair in tmap_vals { add_went(handoff_json_i64(pair, "from", 0L)) }
+      } else {
+        match t.all("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL", [k]) {
+          Ok(rs) => { for r in rs { add_went(int_column(r, "thread")) } }
+          Err(e) => return Err(e.message)
+        }
       }
-      for pair in values(thread_map_json) { add_went(handoff_json_i64(pair, "from", 0L)) }
     }
     match t.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [now, k]) {
       Ok(_) => ()
@@ -122,6 +126,16 @@ fn handoff_connect_finalize_source_db(
       if ix(t.has_schema("table", "handed_in"))? {
         ix(station_store::handed_in_left(t, key))?
         let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state='connect_edit'", [k]))?
+        for wtid in went_tids {
+          let has_live_other = match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [sql_db::int64_to_json(wtid), k]) {
+            Ok(Some(_)) => true
+            Ok(None) => false
+            Err(e) => return Err(e.message)
+          }
+          if !has_live_other {
+            let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='pending_edit'", [base_codec::json_str("pending_edit:" + wtid.to_string() + ":%")]))?
+          }
+        }
       }
       for wtid in went_tids {
         let wrec = base_codec::json_obj([

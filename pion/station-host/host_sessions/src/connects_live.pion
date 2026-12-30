@@ -398,6 +398,7 @@ fn handle_connect_inbound_in_db(
   // its way here; 0: it just came)
   went~ : String = "",
   since~ : Int64 = 0L,
+  event_at~ : Int64 = 0L,
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
@@ -436,7 +437,7 @@ fn handle_connect_inbound_in_db(
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
   if ev.kind == "slack-edit" {
-    let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~, data~, went~, since~)?
+    let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~, data~, went~, since~, event_at~)?
     return Ok(false)
   }
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
@@ -597,6 +598,9 @@ fn handle_connect_inbound_in_db(
       let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
       let use_origin = is_feishu_card && is_active_card_origin_session_in_tx(t, origin_session, target_ws_str, home_ws_str)?
       if use_origin {
+        if data != "" && handoff_out_is_switching(data, origin_session) {
+          return Err(sql_db::sql_error(0, "chat is moving"))
+        }
         target_key = origin_session
         match existing_opt {
           Some((found_tid, hidden_by)) => {
@@ -678,6 +682,7 @@ fn handle_connect_inbound_in_db(
                     restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
                     if hidden_by == "manual" { let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)? }
                     if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                      if data != "" && handoff_out_is_switching(data, target_key) { return Err(sql_db::sql_error(0, "chat is moving")) }
                       let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                     }
                   }
@@ -690,6 +695,7 @@ fn handle_connect_inbound_in_db(
                       restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
                     }
                     if !matches_null(sql_db::row_val(jrow, "left_at")) {
+                      if data != "" && handoff_out_is_switching(data, target_key) { return Err(sql_db::sql_error(0, "chat is moving")) }
                       let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                     }
                   }
@@ -699,6 +705,7 @@ fn handle_connect_inbound_in_db(
                   }
                   if !matches_null(sql_db::row_val(jrow, "left_at")) {
                     if !ev.is_mention { return Ok(false) }
+                    if data != "" && handoff_out_is_switching(data, target_key) { return Err(sql_db::sql_error(0, "chat is moving")) }
                     let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                   }
                 }
@@ -715,6 +722,7 @@ fn handle_connect_inbound_in_db(
                 if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
                 if !ensure_session_in_tx()? { return Ok(false) }
                 if hidden_by == "manual" { let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)? }
+                if data != "" && handoff_out_is_switching(data, key) { return Err(sql_db::sql_error(0, "chat is moving")) }
                 let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
               }
             }
@@ -731,6 +739,7 @@ fn handle_connect_inbound_in_db(
                 if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
                 if !ensure_session_in_tx()? { return Ok(false) }
                 // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
+                if data != "" && handoff_out_is_switching(data, key) { return Err(sql_db::sql_error(0, "chat is moving")) }
                 tid = station_store::open_thread(t, create_surf, ev.channel, ev.thread_ts, Some(person_of_inbound(ev)), now)?
                 begun.push(tid)
                 let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
@@ -796,7 +805,15 @@ fn handle_connect_inbound_in_db(
           }
           (existing_n, extra_files)
         }
-        None => { fresh.push(tid); let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot)?; said.push((tid, cloud_notify_person_entry_json(n, ev.author, final_text, now))); (n, final_files_json) }
+        None => {
+          fresh.push(tid)
+          let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot)?
+          if ev.message_ts != "" {
+            let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, n, now)?
+          }
+          said.push((tid, cloud_notify_person_entry_json(n, ev.author, final_text, now)))
+          (n, final_files_json)
+        }
       }
       if deferred_items.length() > 0 {
         let binding_id = station_connects::weixin_thread_binding_id(ev.channel, ev.thread_ts).unwrap_or("legacy")

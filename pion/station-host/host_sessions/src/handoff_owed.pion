@@ -376,7 +376,10 @@ fn handoff_threads_go(
         let delta_edits = if again { values(prop(rec, "deltaStagedEdits")) } else { [] }
         for ed in handoff_connect_read_staged_edits(t, key)? { delta_edits.push(ed) }
         next = with_key(next, "deltaStagedEdits", base_codec::json_arr(delta_edits))
-        let conf_ids = match handoff_record(handoff_in_path(owner.data, key))? { Some(in_rec) => handoff_connect_collect_confirmed_ids(in_rec); None => [] }
+        let conf_ids = match handoff_record(handoff_in_path(owner.data, key))? {
+          Some(in_rec) => handoff_connect_collect_confirmed_ids(handoff_connect_reconcile_in_record_in_db(t, key, in_rec))
+          None => []
+        }
         next = with_key(next, "confirmedHandoffIds", base_codec::json_arr(conf_ids))
       }
       going = next
@@ -440,6 +443,10 @@ fn handoff_take_in_tx(t : sql_db::Db, key : String, m : base_codec::Json, by : S
         "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, quotes, at) VALUES(?1,?2,'message',?3,'person',?4,?5,?6,?7,?8)",
         [tid_j, next, base_codec::json_str(ts), base_codec::json_str(author), base_codec::json_str(text), files, nullable_text(field(m, "quotes")), now],
       )?
+      let next_i64 = match next { Num(d, _) => d.to_int64(); _ => 0L }
+      if ts != "" && next_i64 > 0L {
+        let _ = flush_pending_edits_for_ts_in_tx(t, tid, ts, next_i64, now_ms)?
+      }
       next
     }
   }

@@ -470,6 +470,10 @@ fn handoff_connect_insert_row_in_tx(
       }
     }
     note_src_max(entry_n_map, src_n)
+    let msg_ts = field(row, "ts")
+    if field(row, "kind") == "message" && msg_ts != "" && inserted_n > 0L {
+      let _ = ix(flush_pending_edits_for_ts_in_tx(t, tid, msg_ts, inserted_n, handoff_json_i64(row, "at", 0L)))?
+    }
     if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
     return Ok(())
   }

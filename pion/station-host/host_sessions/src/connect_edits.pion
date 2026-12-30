@@ -77,14 +77,26 @@ fn as_edited(row : Map[String, base_codec::Json], last : Option[Map[String, base
 
 /// Has message `row` of thread `tid` (its `n`, `author_kind`, `author`, `text`, `attachments` and `quotes`) read `text` from here on, by an edit
 /// after its last one: with the files and quotes that it has, or with `files` where it has none. False: it reads so already.
-fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null()) -> Result[Bool, sql_db::SqlError] {
+fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L) -> Result[Bool, sql_db::SqlError] {
   let n = row_id(row, "n")?
   let last = last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(n))?
   let has = as_edited(row, last, "attachments")
   let brings = !matches_null(files) && matches_null(has)
-  if !brings && text_column(last.unwrap_or(row), "text") == text { return Ok(false) }
+  let eff_at = if event_at > 0L { event_at } else { now }
+  let mut next_text = text
+  if event_at > 0L {
+    let latest_at = match t.first("SELECT MAX(at) AS latest_at FROM entries WHERE thread=?1 AND target=?2 AND kind='edit'", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)])? {
+      Some(r) => station_store::json_i64(sql_db::row_val(r, "latest_at")).unwrap_or(0L)
+      None => 0L
+    }
+    if latest_at > event_at {
+      if !brings { return Ok(false) }
+      next_text = text_column(last.unwrap_or(row), "text")
+    }
+  }
+  if !brings && text_column(last.unwrap_or(row), "text") == next_text { return Ok(false) }
   let (kind, by) = (text_column(row, "author_kind"), text_column(row, "author"))
-  let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, if by != "" { by } else { author }, text, if brings { files } else { has }, as_edited(row, last, "quotes"), now)?
+  let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, if by != "" { by } else { author }, next_text, if brings { files } else { has }, as_edited(row, last, "quotes"), eff_at)?
   Ok(true)
 }
 
@@ -102,6 +114,7 @@ fn edit_inbound_in_db(
   data~ : String = "",
   went~ : String = "",
   since~ : Int64 = 0L,
+  event_at~ : Int64 = 0L,
 ) -> Result[Bool, String] {
   if hub_inbox_key.is_some() || hub_relay_key.is_some() {
     match station_store::hub_inbox_ensure(db) {
@@ -152,9 +165,10 @@ fn edit_inbound_in_db(
       }
       // During an unconfirmed preserved handoff window (`coming:<ws>` or self-activated without `historyConfirmed`),
       // durably stash inbound edits so they replay right after origin's tail edits land inside `activate`.
+      let eff_at = if event_at > 0L { event_at } else { now }
       if data != "" && stage_ws != "" {
         if let Some((sk, hid)) = handoff_connect_unconfirmed_for_thread_in_tx(t, data, ev.connect_id, tid, stage_ws, cid_head)? {
-          handoff_connect_stash_edit_in_tx(t, hid, sk, tid, ev.message_ts, ev.author, ev.text, now)?
+          handoff_connect_stash_edit_in_tx(t, hid, sk, tid, ev.message_ts, ev.author, ev.text, eff_at)?
           return Ok(true)
         }
       }
@@ -163,9 +177,14 @@ fn edit_inbound_in_db(
         [sql_db::int64_to_json(tid), base_codec::json_str(ev.message_ts)],
       )? {
         Some(r) => r
-        None => return Ok(false)
+        None => {
+          if ev.message_ts != "" {
+            stash_pending_edit_in_tx(t, tid, ev.message_ts, ev.author, ev.text, now, event_at)?
+          }
+          return Ok(false)
+        }
       }
-      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author)? { return Ok(false) }
+      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~)? { return Ok(false) }
       edited = tid
       Ok(true)
     }

@@ -499,21 +499,28 @@ fn handoff_connect_query_native_threads_ro(data : String, key : String) -> Resul
   res
 }
 
-/// Queries live native `CHAT` home thread specs under `BEGIN IMMEDIATE` so it strictly serializes
-/// against any concurrent `POST /threads` `conversation_chat_in_tx` write transaction.
-fn handoff_connect_query_native_threads_fenced(data : String, key : String) -> Result[Array[HandoffThreadSpec], String] {
+/// Queries live native `CHAT` home thread specs AND active external thread IDs under one
+/// `BEGIN IMMEDIATE` snapshot so Dekker fence #2 strictly serializes against concurrent
+/// `POST /threads` and external thread re-join / leave writes.
+fn handoff_connect_query_threads_fenced(data : String, key : String) -> Result[(Array[HandoffThreadSpec], Array[Int64]), String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
-    Err(e) => return Err("failed to open store for fenced native thread check: " + e.message)
+    Err(e) => return Err("failed to open store for fenced thread check: " + e.message)
   }
-  let mut out : Array[HandoffThreadSpec] = []
+  let mut native_out : Array[HandoffThreadSpec] = []
+  let ext_out : Array[Int64] = []
   let res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-    out = handoff_owned_native_home_threads_in_db(t, key)?
+    native_out = handoff_owned_native_home_threads_in_db(t, key)?
+    let rows = ix(t.all(
+      "SELECT m.thread FROM thread_sessions m JOIN threads th ON th.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL AND th.surface NOT IN ('chat','stillfail','ember')",
+      [base_codec::json_str(key)],
+    ))?
+    for r in rows { ext_out.push(int_column(r, "thread")) }
     Ok(())
   })
   db.close()
   res?;
-  Ok(out)
+  Ok((native_out, ext_out))
 }
 
 /// Verifies every thread in `expected_tmap` appears in `delta_wms`, and every ending `n` was actually

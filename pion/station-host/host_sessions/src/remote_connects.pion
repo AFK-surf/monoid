@@ -1602,11 +1602,12 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       // `slack-edit` retries to the new route instead of posting a group refusal notice)
       let went = if !from_hub || ev.kind == "slack-edit" { THREAD_WENT } else if is_hub_relay || ev.from_bot { "" } else { CONNECT_REFUSED + THREAD_WENT }
       // (the Hub keeps for this station what is said while it is away: that is on its way from then on)
-      let since = match station_store::json_i64(prop(request, "mailedAt")) { Some(at) if at > 0L && at < now => at; _ => now }
+      let event_at = match station_store::json_i64(prop(request, "mailedAt")) { Some(at) if at > 0L => at; _ => 0L }
+      let since = if event_at > 0L && event_at < now { event_at } else { now }
       let pick = fn() { match account { Some(f) => f(ev, bind); None => (None, "") } }
       let (picked, refused) = if workspace_channel(ev) { (None, "") } else { pick() }
       let eff_cfg = if workspace_channel(ev) || !(cfg_json is Null) { cfg_json } else { config_json_from_snapshot(data) }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~)
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~,event_at~)
     }
   }
 }
@@ -1629,6 +1630,33 @@ fn resolve_connect_event_surface(db : sql_db::Db, data : String, home_ws : Strin
     connect_base_surface(kind, relay_described_team(d))
   }
   Ok((local, surface))
+}
+
+/// Checks whether `peer` handed `sess` to this station via SQLite provenance (`came_from`/`began_on`)
+/// or (after retirement clears `came_from`) via `in-*.json`'s `origin.station` / `chain`.
+fn remote_hub_relay_peer_authorized(
+  db : sql_db::Db,
+  data : String,
+  sess : String,
+  peer : String,
+  came_from : String,
+  began_on : String,
+) -> Result[Bool, sql_db::SqlError] {
+  if station_store::hub_handover_peer_authorized(db, sess, peer, came_from, began_on)? {
+    return Ok(true)
+  }
+  Ok(match handoff_record(handoff_in_path(data, sess)) {
+    Ok(Some(in_rec)) => {
+      let mut ok = field(prop(in_rec, "origin"), "station") == peer
+      if !ok {
+        for hop in values(prop(in_rec, "chain")) {
+          if field(hop, "station") == peer { ok = true; break }
+        }
+      }
+      ok
+    }
+    _ => false
+  })
 }
 
 /// workspace.ts `taken`: an event of a connect another station runs, for a chat of its thread here.
@@ -1707,23 +1735,54 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     } else {
       "m.left_at IS NULL"
     }
-    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND " + left_or_went + " AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 AND NOT EXISTS (SELECT 1 FROM thread_sessions o JOIN sessions s ON s.key=o.session WHERE o.thread=m.thread AND o.connect=m.connect AND o.left_at IS NULL AND COALESCE(s.ws,'') NOT LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM handed_over g WHERE g.session=o.session)) ORDER BY h.at DESC LIMIT 1",args) {
-      Ok(Some(row)) => text_column(row,"station")
-      Ok(None) => ""
+    let (target, relay_sess, relay_came_from, relay_began_on) = match self.db.first("SELECT h.station, m.session, s.came_from, s.began_on FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND " + left_or_went + " AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 AND NOT EXISTS (SELECT 1 FROM thread_sessions o JOIN sessions so ON so.key=o.session WHERE o.thread=m.thread AND o.connect=m.connect AND o.left_at IS NULL AND COALESCE(so.ws,'') NOT LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM handed_over g WHERE g.session=o.session)) ORDER BY h.at DESC LIMIT 1",args) {
+      Ok(Some(row)) => (text_column(row,"station"), text_column(row,"session"), text_column(row,"came_from"), text_column(row,"began_on"))
+      Ok(None) => ("", "", "", "")
       Err(e) => {
         if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
         return
       }
     }
     if target != "" && target != here && !station_left(self.cloud_state(), req.workspace, target) {
-      if relayed { req.reject("This station has handed the Hub connector chat on"); return }
-      let mut out = without_key(with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true)), "hubRelayId")
-      // Derive `hubRelayId` strictly from transport-authenticated `hub_key` (never trust JSON input).
-      match hub_key {
-        Some(lk) => out = with_key(out, "hubRelayId", base_codec::json_str(hub_relay_id_of_local(lk)))
-        None => ()
+      let visited : Array[String] = []
+      for v in values(prop(request, "hubRelayVisited")) { if v is Str(vs) && vs != "" { visited.push(vs) } }
+      let mut fwd_relay_id = ""
+      if relayed {
+        if visited.contains(target) || visited.length() >= 8 {
+          req.reject("This station has handed the Hub connector chat on")
+          return
+        }
+        let peer_ok = match remote_hub_relay_peer_authorized(self.db, self.data, relay_sess, req.peer, relay_came_from, relay_began_on) {
+          Ok(v) => v
+          Err(e) => {
+            if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
+            return
+          }
+        }
+        if !peer_ok {
+          req.reject("Hub connector handover not found")
+          return
+        }
+        let raw_rid = field(request, "hubRelayId")
+        if raw_rid != "" {
+          match hub_relay_id_valid(raw_rid) {
+            Some(rid) => fwd_relay_id = rid
+            None => { req.reject("Hub connector handover not found"); return }
+          }
+        }
       }
-      let retry = if kind == "loginCode" || kind == "capAction" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
+      if !visited.contains(here) { visited.push(here) }
+      let mut out = without_key(with_key(with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true)),"hubRelayVisited",strs_json(visited)), "hubRelayId")
+      // Derive `hubRelayId` strictly from transport-authenticated `hub_key` on hop 1, else forward validated relay ID.
+      if from_hub {
+        match hub_key {
+          Some(lk) => out = with_key(out, "hubRelayId", base_codec::json_str(hub_relay_id_of_local(lk)))
+          None => ()
+        }
+      } else if relayed && fwd_relay_id != "" {
+        out = with_key(out, "hubRelayId", base_codec::json_str(fwd_relay_id))
+      }
+      let retry = if relayed || kind == "loginCode" || kind == "capAction" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
       self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit {
         match reply {
           // (a code is given once: the Hub's mailbox would give one answered with an error again, for as long as a day)
@@ -1755,8 +1814,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Ok(rows) => {
           let mut authorized = false
           for r in rows {
-            match station_store::hub_handover_peer_authorized(
+            match remote_hub_relay_peer_authorized(
               self.db,
+              self.data,
               text_column(r, "session"),
               req.peer,
               text_column(r, "came_from"),

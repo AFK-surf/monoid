@@ -349,7 +349,10 @@ fn execute_cross_station_handoff_with(
       Err(e) => return fail_why("connect host " + job.connect_host + " describe failed: " + e, false, "target_unreachable")
     }
   }
-  let prev_meta = handoff_read_json(handoff_in_path(job.data, job.key))
+  let prev_meta = match handoff_read_json(handoff_in_path(job.data, job.key)) {
+    Some(m) => Some(handoff_connect_reconcile_in_record_ro(job.data, job.key, m))
+    None => None
+  }
   let cooldown_origin = match prev_meta {
     Some(m) => {
       let rec_at = match base_codec::json_get(m, "receivedAt") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
@@ -721,12 +724,13 @@ fn execute_cross_station_handoff_with(
     }
     if !handoff_write_json(out_path, routing) { return called_off(not_kept, "", to_id) }
     if wall() - asked_at >= HANDOFF_PREPARED_TTL_MS { return called_off("route switch failed: this station was held up", "", to_id) }
-    // Dekker fence #2: after `out-*.json` enters `routing` (blocking `POST /threads` with 409)
-    // and before switching routes, take a short `BEGIN IMMEDIATE` snapshot to verify native `CHAT`
-    // home thread ownership did not gain a new room OR shrink due to a new live `conv` sibling.
+    // Dekker fence #2: after `out-*.json` enters `routing` (blocking `POST /threads` with 409
+    // and external thread re-joins with "chat is moving") and before switching routes, take a short
+    // `BEGIN IMMEDIATE` snapshot to verify both native `CHAT` home thread ownership and active
+    // external thread membership are bidirectionally unchanged.
     if use_preserve {
-      match handoff_connect_query_native_threads_fenced(job.data, job.key) {
-        Ok(live_nt) => {
+      match handoff_connect_query_threads_fenced(job.data, job.key) {
+        Ok((live_nt, live_ext)) => {
           let known_nt : Map[Int64, Bool] = Map::new()
           for nt in eff_native_threads { known_nt.set(nt.thread_id, true) }
           let live_map : Map[Int64, Bool] = Map::new()
@@ -739,8 +743,20 @@ fn execute_cross_station_handoff_with(
           if live_map.length() != known_nt.length() {
             return called_off("native thread ownership changed during handoff", "", to_id)
           }
+          let known_ext : Map[Int64, Bool] = Map::new()
+          for et in job.threads { known_ext.set(et.thread_id, true) }
+          let live_ext_map : Map[Int64, Bool] = Map::new()
+          for eid in live_ext {
+            live_ext_map.set(eid, true)
+            if !known_ext.contains(eid) {
+              return called_off("external thread membership changed during handoff", "", to_id)
+            }
+          }
+          if live_ext_map.length() != known_ext.length() {
+            return called_off("external thread membership changed during handoff", "", to_id)
+          }
         }
-        Err(e) => return called_off("native thread check failed: " + e, "", to_id)
+        Err(e) => return called_off("thread fence check failed: " + e, "", to_id)
       }
     }
     let mut route_err = ""

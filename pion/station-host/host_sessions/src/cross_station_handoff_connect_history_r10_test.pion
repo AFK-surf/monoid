@@ -276,7 +276,7 @@ test "cross_station_handoff_connect_history: (r10-p1-6,7,p2) sibling native fenc
   chh_must(handoff_write_json(handoff_out_path(dir_a, k7), base_codec::json_obj([("state", base_codec::json_str("preparing"))])), "set preparing")
   let r7_ok = ensure_conversation_chat_in_db(db_a, k7, "lin@example.com", "Allowed", now, data=dir_a)
   chh_must(r7_ok.is_ok(), "P1 #7: preparing allows conversation_chat_in_tx")
-  let fenced = match handoff_connect_query_native_threads_fenced(dir_a, k7) { Ok(v) => v; Err(e) => panic(e) }
+  let fenced = match handoff_connect_query_threads_fenced(dir_a, k7) { Ok(v) => v.0; Err(e) => panic(e) }
   chh_must(fenced.length() == 1, "P1 #7: fenced BEGIN IMMEDIATE query sees new room")
 
   // P2: reused shared external thread with wasHanded=true defers tags/project/title until activate.
