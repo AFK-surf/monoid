@@ -1066,8 +1066,8 @@ pub fn LocalOutbox::send_message(
   if immediate_deliver {
     msg.raw_json = j_set_field(msg.raw_json, "queued", base_codec::json_bool(false))
   }
-  let db0 = self.db
-  match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(st))
+  match self.in_fresh_station_tx(db0, st, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match self.keep_refused() {
       Some(e) => return sql::SqlResult::Err(e)
       None => ()
@@ -1076,8 +1076,8 @@ pub fn LocalOutbox::send_message(
   }) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) =>
-    if !physical_equal(self.db, db0) {
-      return sql::SqlResult::Err(shell::ShellError::{ message: "outbox database switched" })
+    if !self.same_outbox_ctx(db0, st, ep0) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "outbox station cleared" })
     }
   }
   let _ = self.queue_message(msg)
@@ -1142,11 +1142,18 @@ fn LocalOutbox::mark_message_transient_failed(
   msg.error = Some(code)
   msg.raw_json = outbox_raw_coded(msg.raw_json, error_code)
   let fk = thread_flight_key(msg.station, msg.thread)
-  match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(msg.station))
+  match self.in_fresh_station_tx(db0, msg.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
   }) {
-    sql::SqlResult::Ok(_) => self.refusal_dirty.remove(fk)
-    sql::SqlResult::Err(_) => self.refusal_dirty.set(fk, true)
+    sql::SqlResult::Ok(_) => {
+      if !self.same_outbox_ctx(db0, msg.station, ep0) { return }
+      self.refusal_dirty.remove(fk)
+    }
+    sql::SqlResult::Err(_) => {
+      if !self.same_outbox_ctx(db0, msg.station, ep0) { return }
+      self.refusal_dirty.set(fk, true)
+    }
   }
   self.tell_send_rollback(msg, code, recovery)
 }
@@ -1346,6 +1353,7 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
   // Re-arm transient `unreached` failed messages (never `final_failed` or non-unreached failed!).
   let messages = self.queued_messages.values()
   let (snaps, rearmed) = self.rearm_unreached_messages(messages)
+  let db0 = self.db
   if rearmed.length() > 0 {
     match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for i in 0..<rearmed.length() {
@@ -1356,13 +1364,15 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
       }
       sql::SqlResult::Ok(())
     }) {
-      sql::SqlResult::Err(e) => {
+      sql::SqlResult::Err(e) =>
+      if physical_equal(self.db, db0) {
         self.restore_rearmed_messages(snaps)
         (self.on_error)("sql_error", e.to_string())
       }
       sql::SqlResult::Ok(_) => ()
     }
   }
+  if !physical_equal(self.db, db0) || !self.online { return }
   let seen_threads : Map[String, Bool] = Map::new()
   let targets : Array[(String, Int)] = []
   for m in messages {
@@ -1398,8 +1408,9 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
   self.online = true
   let messages = self.messages_at.values(station)
   let (snaps, rearmed) = self.rearm_unreached_messages(messages)
+  let (db0, ep0) = (self.db, self.station_epoch(station))
   if rearmed.length() > 0 {
-    match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match self.in_fresh_station_tx(db0, station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for i in 0..<rearmed.length() {
         match self.write_thread_outbox_in_burst(b, rearmed[i].0, rearmed[i].1) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1408,13 +1419,15 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
       }
       sql::SqlResult::Ok(())
     }) {
-      sql::SqlResult::Err(e) => {
+      sql::SqlResult::Err(e) =>
+      if self.same_outbox_ctx(db0, station, ep0) {
         self.restore_rearmed_messages(snaps)
         (self.on_error)("sql_error", e.to_string())
       }
       sql::SqlResult::Ok(_) => ()
     }
   }
+  if !self.same_outbox_ctx(db0, station, ep0) || !self.online || self.transport_for(station).is_none() { return }
   let seen_threads : Map[Int, Bool] = Map::new()
   let targets : Array[Int] = []
   for m in messages {

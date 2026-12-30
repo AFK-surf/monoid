@@ -207,11 +207,13 @@ fn LocalOutbox::restore_for_send_done(self : LocalOutbox, rt : effect::Runtime, 
       msg.raw_json = j_without_keys(msg.raw_json, ["restore"])
     }
   }
-  match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(station))
+  match self.in_fresh_station_tx(db0, station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, station, thread)
   }) {
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => if !self.same_outbox_ctx(db0, station, ep0) { return }
     sql::SqlResult::Err(e) => {
+      if !self.same_outbox_ctx(db0, station, ep0) { return }
       for item in cleared {
         item.0.raw_json = item.1
       }

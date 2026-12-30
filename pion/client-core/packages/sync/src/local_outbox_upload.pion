@@ -261,10 +261,12 @@ fn LocalOutbox::keep_message_ack(
     let inline_done = self.settle_inline_ack_slot(slot, reply_body)
     self.set_message_state(m, "sent")
     m.seq = Some(n)
-    match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let (db0, ep0) = (self.db, self.station_epoch(st))
+    match self.in_fresh_station_tx(db0, st, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       self.write_thread_outbox_in_burst(b, st, th)
     }) {
       sql::SqlResult::Ok(_) => {
+        if !self.same_outbox_ctx(db0, st, ep0) { return false }
         self.set_awaiting(st, slot, false)
         self.outbox.tell(CoreEvent::OutboxResolved(st, th, key, n))
         match inline_done {
@@ -274,6 +276,7 @@ fn LocalOutbox::keep_message_ack(
         return true
       }
       sql::SqlResult::Err(_) => {
+        if !self.same_outbox_ctx(db0, st, ep0) { return false }
         self.detach_uploads(slot)
         self.set_message_state(m, prior)
         m.seq = seq
@@ -380,15 +383,18 @@ fn LocalOutbox::retry_inline_as_upload(
         ..cur,
         raw_json: ol_with(ol_with(cur.raw_json, "inlineFallbackKey", base_codec::json_str(fk_key)), "queued", base_codec::json_bool(true)),
       }
-      if !self.replace_queued_message(next) { return false }
-      match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        self.write_thread_outbox_in_burst(b, cur.station, cur.thread)
+      let (db0, ep0) = (self.db, self.station_epoch(cur.station))
+      match self.in_fresh_station_tx(db0, cur.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        if !self.holds_message(cur) {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "outbox message replaced" })
+        }
+        self.write_thread_outbox_in_burst(b, cur.station, cur.thread, replace=Some((cur, next)))
       }) {
-        sql::SqlResult::Ok(_) => ()
-        sql::SqlResult::Err(_) => {
-          let _ = self.replace_queued_message(cur)
+        sql::SqlResult::Ok(_) =>
+        if !self.same_outbox_ctx(db0, cur.station, ep0) || !self.replace_queued_if(cur, next) {
           return false
         }
+        sql::SqlResult::Err(_) => return false
       }
       self.dispatch_message(rt, next)
       true

@@ -18,6 +18,26 @@ fn LocalOutbox::in_fresh_outbox_tx[T](self : LocalOutbox, f : (sql::Burst) -> sq
   }
 }
 
+fn LocalOutbox::same_outbox_ctx(self : LocalOutbox, db0 : sql::Sql, station : String, epoch : Int64) -> Bool {
+  physical_equal(self.db, db0) && self.station_epoch(station) == epoch
+}
+
+fn LocalOutbox::in_fresh_station_tx[T](self : LocalOutbox, db0 : sql::Sql, station : String, epoch : Int64, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {
+  self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[T] {
+    if !self.same_outbox_ctx(db0, station, epoch) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "outbox station cleared" })
+    }
+    f(b)
+  })
+}
+
+fn delete_pending_row_in_burst(b : sql::Burst, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
 struct OutboxRearmSnapshot {
   msg : OutboxMessage
   state : String
@@ -69,15 +89,18 @@ fn LocalOutbox::mark_message_storage_failed(self : LocalOutbox, msg : OutboxMess
 
 fn LocalOutbox::persist_refused_and_pump(self : LocalOutbox, rt : effect::Runtime, msg : OutboxMessage, code : String, reason : String) -> Unit {
   let fk = thread_flight_key(msg.station, msg.thread)
-  match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(msg.station))
+  match self.in_fresh_station_tx(db0, msg.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
   }) {
     sql::SqlResult::Ok(_) => {
+      if !self.same_outbox_ctx(db0, msg.station, ep0) { return }
       self.refusal_dirty.remove(fk)
       self.tell_send_rollback(msg, code, reason)
       self.pump_thread(rt, msg.station, msg.thread)
     }
     sql::SqlResult::Err(_) => {
+      if !self.same_outbox_ctx(db0, msg.station, ep0) { return }
       // (held in memory, written before anything more of the thread goes, `flush_refusal_if_dirty`)
       self.refusal_dirty.set(fk, true)
       self.tell_send_rollback(msg, code, reason)
@@ -155,10 +178,12 @@ fn LocalOutbox::flush_refusal_if_dirty(self : LocalOutbox, station : String, thr
   if self.refusal_dirty.get(fk).is_none() {
     return true
   }
-  match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(station))
+  match self.in_fresh_station_tx(db0, station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, station, thread)
   }) {
     sql::SqlResult::Ok(_) => {
+      if !self.same_outbox_ctx(db0, station, ep0) { return false }
       self.refusal_dirty.remove(fk)
       true
     }
@@ -211,15 +236,17 @@ fn LocalOutbox::keep_delivering(self : LocalOutbox, msg : OutboxMessage) -> Bool
       _ => ()
     }
   }
+  let (db0, ep0) = (self.db, self.station_epoch(msg.station))
   let kept = match failed_err {
     Some(e) => sql::SqlResult::Err(e)
-    None => self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    None => self.in_fresh_station_tx(db0, msg.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
     })
   }
   match kept {
-    sql::SqlResult::Ok(_) => true
+    sql::SqlResult::Ok(_) => self.same_outbox_ctx(db0, msg.station, ep0)
     sql::SqlResult::Err(e) => {
+      if !self.same_outbox_ctx(db0, msg.station, ep0) { return false }
       msg.raw_json = was
       self.mark_message_storage_failed(msg, e)
       false
