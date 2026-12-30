@@ -415,11 +415,24 @@ fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_mult
     }
     StmtKind::MultiStmt =>
     if allow_multi && multi_stmt_has_kind(sql, false) {
-      if !self.closed && (self.probe_tx_open() is SqlResult::Ok(Some(false))) {
-        let _ = self.next_tx_gen()
-        self.tx_owner = TxOwner::Idle
-      } else {
-        self.enter_bare_tx(ro_before)
+      let can_change_tx = match sql_scan_stmts(sql) {
+        None => true
+        Some(stmts) => {
+          let mut c = false
+          for sp in stmts {
+            let k = classify_span(sql, sp.0, sp.1)
+            if k is StmtKind::TxBegin || k is StmtKind::TxCommit || k is StmtKind::TxRollback || k is StmtKind::Release { c = true; break }
+          }
+          c
+        }
+      }
+      if (self.tx_owner is TxOwner::Idle) || can_change_tx {
+        if !self.closed && (self.probe_tx_open() is SqlResult::Ok(Some(false))) {
+          let _ = self.next_tx_gen()
+          self.tx_owner = TxOwner::Idle
+        } else {
+          self.enter_bare_tx(ro_before)
+        }
       }
     }
   }

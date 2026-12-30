@@ -1240,3 +1240,43 @@ test "tx_owner R8: probe-backed multi-stmt control, ROLLBACK TRANSACTION TO, fat
   txo_must(new_undo_ran[0] == 1, "r8-4 new undo runs on its own rollback_soon")
   db.close()
 }
+
+test "tx_owner R9: preserve bare owner and taint on SAVEPOINT+ROLLBACK TO multi-stmt and fail-close run_soon" {
+  let st = TxoStand::new()
+  let db = txo_ok(Sql::open(st.shell, "txo-r9"), "open")
+
+  // Item 1: Tainted Bare keeps its ro_epoch taint across exec("SAVEPOINT s; ROLLBACK TO s").
+  txo_ok(db.exec("BEGIN"), "r9-1 begin")
+  let _ = txo_ok(db.run("INSERT INTO t VALUES (1)"), "r9-1 insert")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  txo_ok(db.exec("SAVEPOINT s; ROLLBACK TO s"), "r9-1 multi sp rollback-to")
+  let m1 = txo_err(db.exec("COMMIT"), "r9-1 commit must stay tainted")
+  txo_must(m1 == "sql transaction tainted read-only", "r9-1 err: " + m1)
+
+  // Item 2: Untainted Bare keeps its tx_gen / borrowed Burst valid across exec("SAVEPOINT s; ROLLBACK TO s").
+  txo_ok(db.exec("BEGIN"), "r9-2 begin")
+  let _ = txo_ok(db.in_soon_tx(txo_sched(), fn(borrowed : Burst) -> SqlResult[Int] {
+    txo_ok(db.exec("SAVEPOINT s; ROLLBACK TO s"), "r9-2 multi sp rollback-to")
+    let _ = txo_ok(borrowed.run("INSERT INTO t VALUES (2)"), "r9-2 borrowed still valid")
+    SqlResult::Ok(1)
+  }), "r9-2 in_soon_tx")
+  txo_ok(db.exec("COMMIT"), "r9-2 commit")
+
+  // Item 3: read_only=true fatal Bare rejects Sql::run_soon with fatal error instead of Ok(0).
+  txo_ok(db.exec("BEGIN"), "r9-3 begin")
+  st.fail_next_full = true
+  let _ = txo_err(db.run("INSERT INTO t VALUES (3)"), "r9-3 full")
+  st.fail_next_rb = true
+  let _ = txo_err(db.exec("COMMIT"), "r9-3 commit rb fails")
+  db.set_read_only(true)
+  let ops_3 = st.ops.length()
+  let m3 = txo_err(db.run_soon("INSERT INTO t VALUES (4)", [], txo_sched()), "r9-3 run_soon fatal ro")
+  txo_must(m3 == "sql transaction hit fatal error", "r9-3 err: " + m3)
+  for i in ops_3..<st.ops.length() {
+    txo_must(st.ops[i].0 != "sql.run" && st.ops[i].0 != "sql.exec", "r9-3 zero driver writes")
+  }
+  txo_ok(db.exec("ROLLBACK"), "r9-3 recovery")
+  db.set_read_only(false)
+  db.close()
+}

@@ -17,6 +17,9 @@ pub fn Sql::run_soon(
     return SqlResult::Err(shell::ShellError::{ message: "cannot start deferred transaction inside in_fresh_tx" })
   }
   if self.closed { return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" }) }
+  if owner_is_active(self.tx_owner) && self.tx_fatal_gen == owner_gen(self.tx_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "sql transaction hit fatal error" })
+  }
   if self.read_only { return SqlResult::Ok(0) }
   self.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
     b.run(stmt, params=params)
