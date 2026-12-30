@@ -526,6 +526,15 @@ test("first-party Rust production files scan only #[cfg(test)] / #[cfg(all(test,
     waits("#[cfg(test)] if flag { return; } else if let InputOp::Paste { .. } = op { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
     1,
   );
+  // Const generic blocks inside control-flow turbofish and generic path patterns before `=`.
+  assert.equal(
+    waits("#[cfg(test)] if a::<u8, { 1 + 1 }>() > { b() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if let None::<u8> = value { return; }\nstd::thread::sleep(d);", prod),
+    0,
+  );
   // Parameter / field attributes balance generics and stop at `,` without bleeding into production code.
   assert.equal(
     waits(

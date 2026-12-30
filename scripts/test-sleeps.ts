@@ -452,7 +452,7 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
       if (paren === 0 && bracket === 0 && brace === 0) return j - 1;
       if (bracket > 0) bracket--;
     } else if (t.text === "{") {
-      if (isCtrl && paren === 0 && bracket === 0 && brace === 0) {
+      if (isCtrl && paren === 0 && bracket === 0 && brace === 0 && angle === 0) {
         if (ctrlState === "pattern") {
           inCondBlock = true;
         } else if (ctrlState === "expr") {
@@ -519,7 +519,7 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
       } else if (isCtrl && ctrlState === "pattern" && lead !== "for" && angle === 0 && t.text === "=") {
         const prev = toks[j - 1]?.text;
         const next = toks[j + 1]?.text;
-        if (prev !== "=" && prev !== "!" && prev !== "<" && prev !== ">" && next !== "=" && next !== ">") {
+        if (prev !== "=" && prev !== "!" && prev !== "<" && (prev !== ">" || lastClosedGenericIdx === j - 1) && next !== "=" && next !== ">") {
           ctrlState = "expr";
         }
       }
