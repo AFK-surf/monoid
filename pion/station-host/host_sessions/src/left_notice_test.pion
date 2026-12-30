@@ -33,8 +33,8 @@ fn ln_older_store(db : sql_db::Db, at : String) -> Unit {
   debug_assert(station_store::init_schema(db, 1).is_ok() && builders_legacy::merged_read_ready(db) is Ok(false), at + ": not indexed yet")
 }
 
-fn ln_indexed(db : sql_db::Db, owner : TurnOwner, at : String) -> Unit {
-  run_legacy_edits_prep(owner.data + "/stillfail.db", host_runtime::CancelToken::new(), fn(_ : Int) -> Unit { () }, fn() -> Unit { () })
+fn ln_indexed(db : sql_db::Db, _owner : TurnOwner, at : String) -> Unit {
+  run_legacy_edits_prep(db.path(), host_runtime::CancelToken::new(), fn(_ : Int) -> Unit { () }, fn() -> Unit { () })
   debug_assert(builders_legacy::merged_read_ready(db) is Ok(true), at + ": indexed")
 }
 
@@ -625,7 +625,7 @@ fn ln_command_again(w : World, older : String) -> Unit {
   // gives, or does: a "command" alone, or its turn "alone"; and whether the first ask waits still. `older`: in a store of before
   // that reads no edits yet, each said some other way first. "its edits first": an edit is numbered before its message, as
   // two threads made one may leave it. "edited there": its platform says so before that index is made)
-  let pool = bpr_pool_new(w, "left-command-again", ["s1", "s2"])
+  let pool = bpr_pool_new(w, "left-command-again", ["s1", "s2"], shared=older != "")
   let run_one = fn(body : (Scope, SessionEngine, sql_db::Db, TurnOwner, Channel[String]) -> Unit) -> Unit {
     bpr_pool_run(pool, fn(s, engine, db, base, told) {
       body(s, engine, db, base, told)
