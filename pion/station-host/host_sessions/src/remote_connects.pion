@@ -2001,6 +2001,11 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     Ok(deliver) => {
       let is_dup = hub_dup.length() > 0 && hub_dup[0]
       if !is_dup {
+        // (a thread of the Hub's whose messages are taken again is told anew should one be refused, as of a connect here)
+        if from_hub && field(ev, "type") == "message" {
+          let (channel, thread_ts) = hub_message_thread(ev)
+          away_told_clear(away_key_of(req.workspace, field(request, "connect"), channel, thread_ts))
+        }
         // (each chat this event began, its rows committed: the plugins' `chat.created`)
         for k in made { chat_made(owner, k, now) }
         // (said by the station the chat begins on, whichever holds the connect: the one that passed it here says none)

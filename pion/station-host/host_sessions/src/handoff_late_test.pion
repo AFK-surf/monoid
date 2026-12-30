@@ -337,7 +337,7 @@ fn hl_of_hub(said : host_mesh::PlaneMessage) -> String {
   }
 }
 
-test "handoff_late: what the Hub kept for a station that was away as the thread went on is told to be said again, and is given again until that was told" (w : World) {
+test "handoff_late: each message that the Hub kept for a station that was away as the thread went on is told to be said again, and is given again until that was told" (w : World) {
   station_sys::set_world(w)
   let (ws, own, went) = ("ws-a", "hub-bot@hub.ws-a", THREAD_WENT)
   let told = away_key_of(ws, "hub-bot@hub", "CDEMO", "600.1")
@@ -358,26 +358,28 @@ test "handoff_late: what the Hub kept for a station that was away as the thread 
       jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-left',?1,10,90)", [base_codec::json_str(names[0])])
     }
     let (engine, plane, remoting, _) = hma_open_remoting(w, data, db, owner, "st-a", ws)
-    let pool = WaitPool::new(1, 4)
-    let mut n = 0
+    let pool = WaitPool::new(1, 8)
+    let posts : Map[Int, String] = Map::new()
+    // (the thread was told before that its chat was refused, which hides nothing that is told here)
+    debug_assert(away_told_should_post(told, false), "no thread is told before the first")
     scope(w, fn(s : Scope) -> Unit {
-      // (what comes, when the Hub kept it, what becomes of its notice, what that tells the thread, and what the Hub hears then)
+      // (which message comes, whether it mentions the agent, when the Hub kept it, what becomes of its notice, what that tells the
+      // thread, and what the Hub hears then: it gives one again until its thread was told)
       for row in [
-        ("a word", 499L, "no room for it", "", "again"),
-        ("a word", 499L, "the station stops before it", went, "again"),
-        ("a word", 499L, "it cannot be posted now", went, "again"),
-        ("a word", 499L, "posted", went, CONNECT_REFUSED + went),
-        // (a thread is told once until the agent is mentioned)
-        ("a word", 499L, "none", "", CONNECT_REFUSED + went),
-        ("a mention", 499L, "posted", went, CONNECT_REFUSED + went),
-        ("a word", 500L + THREAD_WENT_MS, "none", "", "taken"),
+        (1, false, 499L, "no room for it", "", "again"),
+        (1, false, 499L, "the station stops before it", went, "again"),
+        (1, false, 499L, "station mesh stopped", went, "again"),
+        (1, false, 499L, "connector call failed", went, "again"),
+        (1, false, 499L, "posted", went, CONNECT_REFUSED + went),
+        (2, false, 499L, "posted", went, CONNECT_REFUSED + went),
+        (3, true, 499L, "posted", went, CONNECT_REFUSED + went),
+        (4, false, 500L + THREAD_WENT_MS, "none", "", "taken"),
       ] {
-        let (what, kept, notice, says, hears) = row
-        n += 1
+        let (n, mention, kept, notice, says, hears) = row
         let ts = "600." + (n + 1).to_string()
-        let about = names.length().to_string() + (if left { " and one that left, " } else { ", " }) + n.to_string() + ": "
+        let about = names.length().to_string() + (if left { " and one that left, " } else { ", " }) + n.to_string() + ", " + notice + ": "
         owner.cmft.pool = if notice == "no room for it" { None } else { Some(pool) }
-        let body = with_key(hma_msg_req("hub-bot@hub", hma_hub_desc(ws), "CDEMO", "600.1", ts, "word " + ts, what == "a mention"), "mailedAt", base_codec::json_int64(kept))
+        let body = with_key(hma_msg_req("hub-bot@hub", hma_hub_desc(ws), "CDEMO", "600.1", ts, "word " + ts, mention), "mailedAt", base_codec::json_int64(kept))
         let _ = hl_hub_hears(plane)
         remoting.connect_event(w, s, engine, owner, hma_hub_req(ws, body, plane, "ws://hub-late.example/ws", "st-a", n.to_int64(), "late-" + ts), body)
         let mut heard = hl_hub_hears(plane)
@@ -387,9 +389,12 @@ test "handoff_late: what the Hub kept for a station that was away as the thread 
             if notice == "the station stops before it" { job.refuse() } else {
               spawn(s, fn() -> Unit { job.run(w, host_runtime::CancelToken::new()) })
               match plane.input.recv() {
-                Some(host_mesh::PlaneMessage::ConnectorAsk(_, "connect.call", _, reply)) => {
+                Some(host_mesh::PlaneMessage::ConnectorAsk(_, "connect.call", raw, reply)) => {
                   debug_assert(hl_hub_hears(plane) == "", about + "ticked off as its thread is being told")
-                  reply.tell(if notice == "posted" { Ok(host_mesh::PeerAnswer::of(base_codec::json_null(), None)) } else { Err("station mesh stopped") })
+                  let post = field(sched_j(raw), "idempotencyKey")
+                  debug_assert(post != "" && posts.get(n).unwrap_or(post) == post, about + "posted as another notice than before: " + post)
+                  posts.set(n, post)
+                  reply.tell(if notice == "posted" { Ok(host_mesh::PeerAnswer::of(base_codec::json_null(), None)) } else { Err(notice) })
                 }
                 _ => panic(about + "its thread is told nothing")
               }
@@ -405,6 +410,8 @@ test "handoff_late: what the Hub kept for a station that was away as the thread 
         debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='late-" + ts + "'") == (if hears == "taken" { 1 } else { 0 }), about + "ticked off here")
       }
     })
+    debug_assert(posts.length() == 3 && posts.get(1) != posts.get(2) && posts.get(2) != posts.get(3), "each message has a notice of its own")
+    debug_assert(away_told_should_post(told, false), "a thread whose message was taken is told anew")
     away_told_clear(told)
     debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries") == 0, "none is kept here, where nobody hears it")
     debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM thread_sessions WHERE left_at IS NULL") == 0, "the chat that left is not brought back")

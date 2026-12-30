@@ -512,7 +512,7 @@ test "a chat Monoid Hub hands here that this station refuses is told in its Hub 
   let mark = away_key_of("w1", "support@hub", "chan-9", "910.11")
   sched_must(hub_refused_post(ask, "support", "chan-9", "910.11", "n", away=mark) is Ok(_) && !away_told_should_post(mark, false), "posted: the mark stands")
   sched_must(hub_refused_post(failing, "support", "chan-9", "910.11", "n", away=mark) is Err(_) && away_told_should_post(mark, false), "not posted: the mark undone")
-  // What the Hub handed here is ticked off as its thread was told, or never can be; what could not be told now comes again.
+  // What the Hub handed here is ticked off as its thread was told; what could not be told comes again, whatever the Hub says of it.
   let thread = match job.hub { Some(h) => h; None => panic("a thread of the Hub") }
   let hears = fn() -> String {
     match plane.input.try_recv() {
@@ -523,7 +523,7 @@ test "a chat Monoid Hub hands here that this station refuses is told in its Hub 
   }
   sched_must(hears() == "nothing", "nothing is ticked off before")
   let ended : Array[(Result[base_codec::Json, String], String)] = [
-    (Ok(base_codec::json_null()), refused), (Err("channel_not_found"), refused), (Err("unavailable"), "again"),
+    (Ok(base_codec::json_null()), refused), (Err("connector call failed"), "again"), (Err("unavailable"), "again"),
     (Err("The Hub connector did not answer in time"), "again"), (Err("station stopping"), "again"), (Err("station mesh stopped"), "again"),
   ]
   for row in ended {
