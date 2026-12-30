@@ -166,6 +166,8 @@ pub struct TypedNoticeShown {
   pub count : Option[Int64]
   pub last_seq : Option[Int64]
   pub opened_chat : Option[Bool]
+  pub job_action : Option[String]
+  pub job_id : Option[String]
 }
 
 #derive(Eq, Json)
@@ -492,7 +494,7 @@ fn chat_msg_notice_stands(m : TypedChatMessage) -> Bool {
   if m.install.is_some() { return true }
   guard m.notice is Some(n) else { return false }
   if n.standing.is_some() || n.software.is_some() { return true }
-  let said = [n.note, n.said, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
+  let said = [n.note, n.said, n.proxy_action, n.job_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
   for v in said {
     if v.unwrap_or("") != "" { return true }
   }

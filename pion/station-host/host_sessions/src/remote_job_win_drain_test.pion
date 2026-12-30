@@ -232,9 +232,11 @@ test "remote win drain: jobEnded single-tx, missing/token-mismatch refusal, remo
 
   // (d) Production `Remoting::emit_job_exited` retry path via real `hosts.jobs.exited`:
   // trigger aborts `job_checks` -> first attempt rolls back and queues `exited_retries` (0 SSE, DB/mem stay running);
-  // drop trigger + advance clock + `remoting.fire` -> retries with `pgid=None`, commits `exited`, `failures == 2`, 1 SSE!
+  // drop trigger + advance clock + `remoting.fire` -> retries with `pgid=None`, commits `exited`, `failures == 1`, 1 SSE!
   let wj = station_jobs::JobRecord::{ ..d8p_job_record("j_watch_retry", None, true), pgid: Some(7777), token: "tok_wr" }
+  jsz_seed_session(st.db, "s1", Some("ws-1"))
   debug_assert(station_store::insert_job(st.db, saved_job(wj)).is_ok(), "insert watch retry job")
+  debug_assert(st.db.run("UPDATE jobs SET kind = 'schedule' WHERE id = 'j_watch_retry'", []).is_ok(), "mark retry job as schedule")
   debug_assert(st.remoting.jobs.load_from_store(wj), "load watch retry job")
   debug_assert(st.db.run("CREATE TRIGGER trig_fail_watch BEFORE INSERT ON job_checks BEGIN SELECT RAISE(ABORT, 'boom'); END", []).is_ok(), "install trigger")
   let sse_before = sse_seen.length()
@@ -255,7 +257,7 @@ test "remote win drain: jobEnded single-tx, missing/token-mismatch refusal, remo
     Ok(Some(r)) => match r.get("failures") { Some(Num(n, _)) => n.to_int(); _ => -1 }
     _ => -1
   }
-  debug_assert(fails == 2, "watch=true non-zero exit recorded urgent job_checks.failures == 2, got " + fails.to_string())
+  debug_assert(fails == 1, "schedule job non-zero exit recorded job_checks.failures == 1, got " + fails.to_string())
 
   // (e) `stopping=true` intent in `JobsCtx` survives transient `jobEnded` failure and commits `stopped` on retry.
   let stop_child = match station_sys::proc_spawn(77702L, station_sys::SpawnOptions::{

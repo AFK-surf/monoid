@@ -287,6 +287,8 @@ pub struct Message {
   pub notice_link : Int
   pub notice_profile_action : String
   pub notice_proxy_action : String
+  pub notice_job_action : String
+  pub notice_job_id : String
   pub notice_software : Option[core_bus::TypedNoticeSoftware]
   pub notice_md : Option[codec::Json]
   pub notice_retry_session : String

@@ -50,7 +50,7 @@ fn nc_why(code : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 fn nc_none() -> i18n::NoticeCodeClass {
-  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false }
+  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false, job_action: false }
 }
 
 /// What `notice-codes.json` says of a code as a notice, and the code its words are of: of a
@@ -303,6 +303,9 @@ pub fn notice_from_code(
   }
   if !failed && entry.opened_chat {
     out.push(("openedChat", base_codec::json_bool(true)))
+  }
+  if failed && entry.job_action {
+    out.push(("jobAction", base_codec::json_bool(true)))
   }
   Some(base_codec::json_obj(out))
 }
