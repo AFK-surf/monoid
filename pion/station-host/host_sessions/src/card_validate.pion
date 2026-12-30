@@ -54,6 +54,14 @@ fn is_schema_default_empty_card(value : base_codec::Json, kind~ : String = "") -
             }
             has_schema_placeholder_key = true
           }
+          "title" | "context" => {
+            if !is_blank_json_str(v) { return false }
+            has_schema_placeholder_key = true
+          }
+          "quote" => {
+            if !card_quote_is_blank_default(v) { return false }
+            has_schema_placeholder_key = true
+          }
           _ => return false
         }
       }
@@ -75,7 +83,7 @@ fn effective_card_arg(args : base_codec::Json) -> base_codec::Json {
 fn is_empty_optional_post_arg(name : String, value : base_codec::Json, kind : String) -> Bool {
   match name {
     "text" | "title" | "withdraw" | "reply_to" | "edit" => is_blank_json_str(value)
-    "files" => match value {
+    "files" | "quotes" => match value {
       Null => true
       Arr(xs) => xs.length() == 0
       _ => false
@@ -248,13 +256,22 @@ fn validate_and_serialize_card(value : base_codec::Json, data~ : String = "") ->
     if has_non_empty_json_arr(value, "questions") {
       return Err("card.questions is only allowed when card.type is \"questions\"")
     }
+    if !is_blank_json_str(prop(value, "title")) || !is_blank_json_str(prop(value, "context")) || !card_quote_is_blank_default(prop(value, "quote")) {
+      return Err("card.title, card.context, and card.quote are only allowed on options, questions, or text cards")
+    }
     if field(value, "login").trim() == "" { return Err("login card requires login id") }
     return Ok(base_codec::json_stringify(login_card_kept(value, data)))
   }
-  let card = match ConversationCard::from_json_value(normalize_option_recommended(value)) {
+  let raw_quote = prop(value, "quote")
+  if !card_quote_is_blank_default(raw_quote) {
+    let _ = parse_single_quote_ref(raw_quote, "card.quote", true)?
+  }
+  let card = match ConversationCard::from_json_value(strip_raw_card_quote_for_decode(normalize_option_recommended(value))) {
     Ok(c) => c
     Err(e) => return Err(e)
   }
+  let final_title = clean_card_title_opt(card.title)?
+  let final_context = clean_card_context_opt(card.context)?
   let is_multi = card.multiple == Some(true)
   if is_multi && card.kind != "options" {
     return Err("card.multiple is only allowed when card.type is \"options\"")
@@ -398,6 +415,9 @@ fn validate_and_serialize_card(value : base_codec::Json, data~ : String = "") ->
     options: final_options,
     multiple: if is_multi { Some(true) } else { None },
     questions: final_questions,
+    title: final_title,
+    context: final_context,
+    quote: None,
   }
   Ok(normalized.to_json())
 }

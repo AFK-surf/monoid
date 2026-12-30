@@ -330,6 +330,56 @@ fn project_card_questions(
   }
 }
 
+/// Projects an optional `card.quote` object onto `TypedQuote` for click-to-jump inside a decision card.
+fn project_card_quote(card : base_codec::Json) -> Option[core_bus::TypedQuote] {
+  match base_codec::json_get(card, "quote") {
+    Some(q) => {
+      let text = match trimmed_str(q, "text") {
+        Some(t) => t
+        None => return None
+      }
+      let author = trimmed_str(q, "author").unwrap_or("")
+      let ts = trimmed_str(q, "ts")
+      let role = trimmed_str(q, "role")
+      Some(core_bus::TypedQuote::{ author, text, comment: "", ts, role, file: None })
+    }
+    None => None
+  }
+}
+
+/// Parses Markdown AST (`context_md`) for any conversational decision card carrying `context`.
+pub fn card_context_md(messages : Array[core_bus::TypedChatMessage], md_store : store::MdStore, thread : Int, now_ms : Int64, origin~ : String = "") -> Array[core_bus::TypedChatMessage] {
+  let texts : Array[String] = []
+  for m in messages {
+    if let Some(c) = m.card {
+      if let Some(ctx) = c.context {
+        if ctx != "" { texts.push(ctx) }
+      }
+    }
+  }
+  if texts.length() == 0 {
+    return messages
+  }
+  md_preload_texts(md_store, texts)
+  let out : Array[core_bus::TypedChatMessage] = []
+  for m in messages {
+    match m.card {
+      Some(c) => match c.context {
+        Some(ctx) if ctx != "" => {
+          let (raw, _) = md_raw_for_origin(md_store, ctx, thread, now_ms, origin)
+          out.push(core_bus::TypedChatMessage::{
+            ..m,
+            card: Some(core_bus::TypedMessageCard::{ ..c, context_md: Some(core_bus::TypedMd::{ raw }) }),
+          })
+        }
+        _ => out.push(m)
+      }
+      None => out.push(m)
+    }
+  }
+  out
+}
+
 /// A card as the clients show it (`decisions.ts` `cardShown`): its type (`""` where it names none), its options only
 /// on an options card, its questions only on a questions card, its placeholder only on a text card, its login and
 /// station only on a login card.
@@ -363,6 +413,7 @@ pub fn project_card(
   } else {
     None
   }
+  let conversational = ctype == "options" || ctype == "questions" || ctype == "text"
   let out = core_bus::TypedMessageCard::{
     ..base_card,
     options: opts,
@@ -371,6 +422,9 @@ pub fn project_card(
     placeholder: if ctype == "text" { trimmed_str(card, "placeholder") } else { None },
     login: if ctype == "login" { trimmed_str(card, "login") } else { None },
     station: if ctype == "login" { trimmed_str(card, "station") } else { None },
+    title: if conversational { trimmed_str(card, "title") } else { None },
+    context: if conversational { trimmed_str(card, "context") } else { None },
+    quote: if conversational { project_card_quote(card) } else { None },
   }
   (out, opts)
 }

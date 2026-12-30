@@ -777,7 +777,10 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
     under
   }
   let shown_messages = if self.has_any_card {
-    place_approval_cards_after_reply(shown_messages, self.card_settled_at)
+    place_approval_cards_after_reply(
+      card_context_md(shown_messages, self.md_store, self.thread, self.now_ms, origin=self.notice_ctx.origin),
+      self.card_settled_at,
+    )
   } else { shown_messages }
   let chat_people_out = tv_chat_people(match self.thread_rec {
     Some(_) => j_arr(self.thread_json, "people")

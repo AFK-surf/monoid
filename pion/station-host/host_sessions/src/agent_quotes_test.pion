@@ -1,0 +1,277 @@
+// Unit tests for `chat_post.quotes`, decision card `title` / `context` / `quote`, and external transport fallbacks.
+
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_ops"
+
+fn is_valid_agent_quote_json(raw : String) -> Bool {
+  match base_codec::json_parse(raw) {
+    Ok(Arr(xs)) => xs.length() > 0 && xs.length() <= AGENT_QUOTES_MAX
+    _ => false
+  }
+}
+import "station_store"
+import "station_sys"
+
+fn aq_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic("bad json: " + e) }
+}
+
+fn aq_fixture(w : World, tag : String) -> (String, station_store::Store, sql_db::Db, String) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/aq-test-" + tag + "-" + station_sys::random_hex(6).unwrap_or("1")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::mkdir_p(dir + "/ws"), "mkdir")
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"name\":\"Runner\",\"email\":\"runner@example.com\",\"runtime\":\"claude\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), 384), "config")
+  let (store, db, key) = hpa_seed_db(dir)
+  (dir, store, db, key)
+}
+
+fn aq_end(dir : String, store : station_store::Store, db : sql_db::Db) -> Unit {
+  db.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn aq_insert_msg(
+  db : sql_db::Db,
+  thread : Int64,
+  n : Int64,
+  ts : String,
+  author_kind : String,
+  author : String,
+  text : String,
+  attachments~ : String = "[]",
+  agent_identity~ : String = "",
+) -> Unit {
+  let id_val = if agent_identity == "" { base_codec::json_null() } else { base_codec::json_str(agent_identity) }
+  let sql = "INSERT INTO entries (thread, n, kind, ts, author_kind, author, agent_identity, text, attachments, at) VALUES (?1, ?2, 'message', ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+  debug_assert(
+    db.run(sql, [
+      sql_db::int64_to_json(thread),
+      sql_db::int64_to_json(n),
+      base_codec::json_str(ts),
+      base_codec::json_str(author_kind),
+      base_codec::json_str(author),
+      id_val,
+      base_codec::json_str(text),
+      base_codec::json_str(attachments),
+      sql_db::int64_to_json(1700000000000L + n),
+    ]).is_ok(),
+    "insert entry " + ts,
+  )
+}
+
+fn aq_insert_edit(db : sql_db::Db, thread : Int64, n : Int64, target : Int64, text : String) -> Unit {
+  let sql = "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, at) VALUES (?1, ?2, 'edit', ?3, ?4, 'person', 'lin@example.com', ?5, '[]', ?6)"
+  debug_assert(
+    db.run(sql, [
+      sql_db::int64_to_json(thread),
+      sql_db::int64_to_json(n),
+      sql_db::int64_to_json(target),
+      base_codec::json_str("edit-" + n.to_string()),
+      base_codec::json_str(text),
+      sql_db::int64_to_json(1700000000000L + n),
+    ]).is_ok(),
+    "insert edit",
+  )
+}
+
+test "agent quotes: resolve, bare ts shorthand, dedupe, edit merge, attachment fallback, limits, cross-thread and spoof protection" (w : World) {
+  let (dir, store, db, _) = aq_fixture(w, "resolve")
+  // Seed messages in thread 1 and thread 2.
+  aq_insert_msg(db, 1L, 100L, "100.10", "person", "lin@example.com", "First line\nSecond line\nThird line")
+  aq_insert_msg(db, 1L, 101L, "100.11", "agent", "sess-a", "Old agent wording", agent_identity="{\"model\":\"opus\",\"effort\":\"high\",\"runtime\":\"claude\"}")
+  aq_insert_edit(db, 1L, 102L, 101L, "Updated line one\nUpdated line two")
+  aq_insert_msg(db, 1L, 103L, "100.12", "person", "kai@example.com", "", attachments="[{\"name\":\"report.pdf\",\"path\":\"p/1\"},{\"name\":\"shot.png\",\"path\":\"p/2\"}]")
+  aq_insert_msg(db, 2L, 200L, "200.99", "person", "other@example.com", "Secret from another thread")
+
+  // Valid mixed array: object with custom text, bare ts shorthand, duplicate ts (deduped), attachment-only message.
+  let raw_ok = aq_json("[{\"ts\":\"100.10\",\"text\":\"First line\"},\"100.11\",\"100.10\",{\"ts\":\"100.12\"}]")
+  let resolved = match resolve_agent_quotes_in_tx(db, 1L, raw_ok) {
+    Ok(Some(s)) => s
+    Ok(None) => panic("expected Some quotes")
+    Err(e) => panic("unexpected error: " + e)
+  }
+  debug_assert(is_valid_agent_quote_json(resolved), "valid json")
+  let arr = match aq_json(resolved) { Arr(xs) => xs; _ => panic("expected array") }
+  debug_assert(arr.length() == 3, "deduped to 3 items, got " + arr.length().to_string())
+  // Author derived from store, never spoofed.
+  debug_assert(field(arr[0], "ts") == "100.10" && field(arr[0], "text") == "First line" && field(arr[0], "role") == "person" && field(arr[0], "comment") == "", "quote 0")
+  // Latest edit merged + model label as agent author.
+  debug_assert(field(arr[1], "ts") == "100.11" && field(arr[1], "author") == "opus" && field(arr[1], "role") == "agent", "quote 1 author/role")
+  debug_assert(field(arr[1], "text") == "Updated line one\nUpdated line two", "quote 1 edited text: " + field(arr[1], "text"))
+  // Attachment-only fallback.
+  debug_assert(field(arr[2], "ts") == "100.12" && field(arr[2], "text") == "report.pdf, shot.png", "quote 2 attachment fallback")
+
+  // Empty array treated as None (strict schema compatibility).
+  match resolve_agent_quotes_in_tx(db, 1L, aq_json("[]")) {
+    Ok(None) => ()
+    other => panic("expected Ok(None) for [], got " + match other { Ok(Some(s)) => s; Err(e) => e; Ok(None) => "none" })
+  }
+
+  // Missing and cross-thread ts rejected.
+  debug_assert(resolve_agent_quotes_in_tx(db, 1L, aq_json("[\"999.99\"]")).is_err(), "missing ts rejected")
+  debug_assert(resolve_agent_quotes_in_tx(db, 1L, aq_json("[\"200.99\"]")).is_err(), "cross-thread ts rejected")
+
+  // Spoofed author field rejected.
+  debug_assert(resolve_agent_quotes_in_tx(db, 1L, aq_json("[{\"ts\":\"100.10\",\"author\":\"Fake Admin\"}]")).is_err(), "author spoof rejected")
+
+  // >6 quotes rejected.
+  debug_assert(resolve_agent_quotes_in_tx(db, 1L, aq_json("[\"100.10\",\"100.11\",\"100.12\",\"100.10\",\"100.11\",\"100.12\",\"100.10\"]")).is_err(), ">6 rejected")
+
+  // UTF-8 safe truncation for CJK + emoji.
+  let long_cjk = StringBuilder()
+  for _ in 0..<250 { long_cjk.write_string("中") }
+  let cjk_str = long_cjk.to_string()
+  let cut_cjk = truncate_utf8_chars(cjk_str, 120)
+  debug_assert(station_common::is_valid_utf8(cut_cjk.to_bytes()), "cjk valid utf8")
+  debug_assert(cut_cjk.to_bytes().length() == 360, "120 cjk chars = 360 bytes")
+
+  let long_emoji = StringBuilder()
+  for _ in 0..<25 { long_emoji.write_string("🚀") }
+  let cut_emoji = truncate_utf8_chars(long_emoji.to_string(), 10)
+  debug_assert(station_common::is_valid_utf8(cut_emoji.to_bytes()), "emoji valid utf8")
+  debug_assert(cut_emoji.to_bytes().length() == 40, "10 emoji = 40 bytes")
+
+  aq_end(dir, store, db)
+}
+
+test "card title, context, quote validation, strict defaults, and login rejection" (w : World) {
+  let (dir, store, db, _) = aq_fixture(w, "card")
+  aq_insert_msg(db, 1L, 100L, "100.50", "person", "lin@example.com", "Please keep the API stable")
+
+  // Known chat_post key + empty optional args.
+  debug_assert(is_known_chat_post_key("quotes"), "quotes is known key")
+  debug_assert(is_empty_optional_post_arg("quotes", aq_json("[]"), "final"), "empty quotes ignored")
+  debug_assert(is_empty_optional_post_arg("quotes", aq_json("null"), "final"), "null quotes ignored")
+
+  // Strict schema default empty card accepts blank title/context/quote.
+  debug_assert(is_schema_default_empty_card(aq_json("{\"type\":\"\",\"title\":\"\",\"context\":\"\",\"quote\":{\"ts\":\"\",\"text\":\"\"}}")), "blank defaults empty")
+  debug_assert(!is_schema_default_empty_card(aq_json("{\"type\":\"\",\"title\":\"Pick one\"}")), "non-empty title is not blank")
+
+  // Newline in card.title rejected.
+  let bad_title = aq_json("{\"type\":\"options\",\"title\":\"Line 1\\nLine 2\",\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}")
+  debug_assert(validate_and_serialize_card(bad_title).is_err(), "newline in title rejected")
+
+  // Valid options card keeps title and context and resolves card.quote in tx.
+  let ok_card_arg = aq_json("{\"type\":\"options\",\"title\":\"API rollout\",\"context\":\"See [plan](https://example.com/plan)\",\"quote\":{\"ts\":\"100.50\"},\"options\":[{\"label\":\"Ship\"},{\"label\":\"Hold\"}]}")
+  let serialized = match validate_and_serialize_card(ok_card_arg) {
+    Ok(s) => s
+    Err(e) => panic("validate options card failed: " + e)
+  }
+  let attached = match resolve_and_attach_card_quote_in_tx(db, 1L, ok_card_arg, serialized) {
+    Ok(s) => s
+    Err(e) => panic("attach card quote failed: " + e)
+  }
+  let card_obj = aq_json(attached)
+  debug_assert(field(card_obj, "title") == "API rollout", "title kept")
+  debug_assert(field(card_obj, "context") == "See [plan](https://example.com/plan)", "context kept")
+  let cq = prop(card_obj, "quote")
+  debug_assert(field(cq, "ts") == "100.50" && field(cq, "text") == "Please keep the API stable" && field(cq, "role") == "person", "card.quote resolved")
+
+  // Cross-thread card.quote rejected.
+  debug_assert(resolve_and_attach_card_quote_in_tx(db, 1L, aq_json("{\"type\":\"text\",\"quote\":\"999.1\"}"), "{\"type\":\"text\"}").is_err(), "missing card.quote rejected")
+
+  // Login card rejects non-empty title / context / quote.
+  debug_assert(validate_and_serialize_card(aq_json("{\"type\":\"login\",\"login\":\"l1\",\"title\":\"Sign in\"}")).is_err(), "login title rejected")
+  debug_assert(validate_and_serialize_card(aq_json("{\"type\":\"login\",\"login\":\"l1\",\"context\":\"Need auth\"}")).is_err(), "login context rejected")
+  debug_assert(validate_and_serialize_card(aq_json("{\"type\":\"login\",\"login\":\"l1\",\"quote\":\"100.50\"}")).is_err(), "login quote rejected")
+
+  // Text and questions cards also keep title and context.
+  let txt_card = match validate_and_serialize_card(aq_json("{\"type\":\"text\",\"title\":\"Target URL\",\"context\":\"Staging only\",\"placeholder\":\"https://...\"}")) {
+    Ok(s) => aq_json(s)
+    Err(e) => panic("text card failed: " + e)
+  }
+  debug_assert(field(txt_card, "title") == "Target URL" && field(txt_card, "context") == "Staging only", "text card title/context kept")
+
+  aq_end(dir, store, db)
+}
+
+test "external quotes and card context fallback: Feishu single reply_to vs multi/Slack prefix" (w : World) {
+  let (dir, store, db, _) = aq_fixture(w, "ext")
+  let none_files : Array[String] = []
+  let mbox = match host_runtime::Mailbox::new(8) { Ok(m) => m; Err(e) => panic("mailbox: " + e) }
+  let base_job = ConnectPostJob::{
+    stop: host_runtime::CancelToken::new(),
+    plane: None,
+    stands: None,
+    drive_state: None,
+    data: dir,
+    box: mbox,
+    comma_bridge: host_connects::CommaBridge::new(),
+    group_bridge: host_connects::GroupBridge::new(),
+    session: "sess-1",
+    connect_id: "fs1",
+    want_ws: "ws1",
+    home_ws: "ws1",
+    is_slack: false,
+    is_comma: false,
+    is_group: false,
+    is_weixin: false,
+    is_telegram: false,
+    is_plugin: false,
+    session_workspace: dir,
+    channel: "oc_1",
+    reply_ts_opt: Some("om_root"),
+    explicit_reply_to: None,
+    edit_ts_opt: None,
+    can_fold_opening: false,
+    existing_tid: 1L,
+    to: "oc_1/om_root",
+    text: "Done.",
+    files: none_files.to_imm(),
+    card_raw: Some("{\"type\":\"options\",\"title\":\"Deploy?\",\"context\":\"Prod traffic is low\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}"),
+    slack_card_raw: None,
+    quotes_raw: Some("[{\"author\":\"Lin\",\"text\":\"Ship tonight?\",\"ts\":\"om_123\",\"comment\":\"\",\"role\":\"person\"}]"),
+    kind: "",
+    state: "",
+    why: "",
+    about: None,
+    turn_id: "turn-1",
+    held_id: "",
+    identity: "{}",
+    is_progress: true,
+    args_str: "{}",
+    signin: None,
+    runtime_settle: None,
+    asked: 0L,
+    rid: "1",
+    done: host_http::Pending::waiting(Channel::new(1)),
+  }
+
+  // Feishu single non-`card-` quote with no explicit reply_to maps to reply_to without altering text.
+  let fs_job = external_quotes_fallback(base_job)
+  debug_assert(fs_job.explicit_reply_to == Some("om_123") && fs_job.text == "Done.", "feishu single quote -> reply_to")
+
+  // Feishu card- quote falls back to prefix.
+  let fs_card_q = external_quotes_fallback(ConnectPostJob::{
+    ..base_job,
+    quotes_raw: Some("[{\"author\":\"Lin\",\"text\":\"Old card\",\"ts\":\"card-1-2\",\"comment\":\"\"}]"),
+  })
+  debug_assert(fs_card_q.explicit_reply_to.is_none() && fs_card_q.text.starts_with("> Lin: Old card\n\nDone."), "card- quote prefixed")
+
+  // Slack & multi-quote always prepend `> author: excerpt` without altering base_job.text.
+  let sl_job = external_quotes_fallback(ConnectPostJob::{ ..base_job, is_slack: true })
+  debug_assert(sl_job.explicit_reply_to.is_none() && sl_job.text.starts_with("> Lin: Ship tonight?\n\nDone."), "slack quote prefixed")
+  debug_assert(base_job.text == "Done.", "original job untouched")
+
+  // Card context fallback prepends title + context for non-questions cards.
+  let ctx_job = external_card_context_fallback(base_job)
+  debug_assert(ctx_job.text == "**Deploy?**\nProd traffic is low\n\nDone.", "card context prepended: " + ctx_job.text)
+
+  // Questions card fallback includes title and context.
+  let q_job = external_questions_fallback(w, ConnectPostJob::{
+    ..base_job,
+    card_raw: Some("{\"type\":\"questions\",\"title\":\"Release Plan\",\"context\":\"Applies to v2\",\"questions\":[{\"question\":\"Env?\",\"options\":[{\"label\":\"Staging\"},{\"label\":\"Prod\"}]},{\"question\":\"Notify?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"),
+  })
+  debug_assert(q_job.card_raw.is_none(), "questions fallback clears card_raw")
+  debug_assert(q_job.text.contains("**Release Plan**") && q_job.text.contains("Applies to v2"), "questions fallback includes title/context")
+
+  aq_end(dir, store, db)
+}

@@ -1314,10 +1314,10 @@ fn persist_weixin_partial_outbound(
           author: job.session,
           agent_identity: Some(job.identity),
           text: Some(if outcome.delivered_text {
-            if is_questions_card_raw(job.card_raw) { job.text } else { outcome.delivered_text_body }
+            if is_questions_card_raw(job.card_raw) || job.quotes_raw.is_some() || has_card_context_raw(job.card_raw) { job.text } else { outcome.delivered_text_body }
           } else { "" }),
           attachments: outcome.delivered_attachments_json,
-          quotes: None,
+          quotes: job.quotes_raw,
           declared: None,
           client: None,
           card: if outcome.delivered_text { job.card_raw } else { None },
@@ -1420,8 +1420,10 @@ fn ConnectPostSent::send(self : ConnectPostSent, w : World, out : ConnectPostJob
 }
 
 fn ConnectPostSent::send_shown(self : ConnectPostSent, w : World, out : ConnectPostJob, staged_files : Array[String], forwards : Option[PeerForwards]) -> Unit {
-  let (db_text, db_card_raw) = if is_questions_card_raw(out.card_raw) { (Some(out.text), out.card_raw) } else { (None, None) }
+  let (db_text, db_card_raw) = if is_questions_card_raw(out.card_raw) || out.quotes_raw.is_some() || has_card_context_raw(out.card_raw) { (Some(out.text), out.card_raw) } else { (None, None) }
   let out = external_questions_fallback(w, out)
+  let out = external_card_context_fallback(out)
+  let out = external_quotes_fallback(out)
   match connect_post_open(out, staged_files) {
     Some(step) => PostedChat(self).go_on(w, step, forwards)
     None => self.posted(w, post_to_own_connect(w, out, staged_files, db_text~, db_card_raw~), forwards)
@@ -1713,6 +1715,36 @@ fn try_post_connect_async(
       (false, false, false, false, false, resolved_cid, new_feishu.unwrap_or(""), None, 0L)
     }
   }
+  let raw_quotes_arg = prop(args, "quotes")
+  let quotes_refs = match parse_agent_quote_refs(raw_quotes_arg) {
+    Ok(rs) => rs
+    Err(e) => return Some(Some(text_result(e, true)))
+  }
+  let card_quote_ref = match card_arg {
+    Null => None
+    v => match parse_single_quote_ref(prop(v, "quote"), "card.quote", true) {
+      Ok(r) => r
+      Err(e) => return Some(Some(text_result(e, true)))
+    }
+  }
+  if existing_tid == 0L && (quotes_refs.length() > 0 || card_quote_ref.is_some()) {
+    return Some(Some(text_result("cannot quote messages in a new conversation", true)))
+  }
+  let quotes_raw : Option[String] = if existing_tid > 0L && quotes_refs.length() > 0 {
+    match resolve_agent_quotes_in_tx(db, existing_tid, raw_quotes_arg, data=owner.data) {
+      Ok(qs) => qs
+      Err(e) => return Some(Some(text_result(e, true)))
+    }
+  } else {
+    None
+  }
+  let card_raw : Option[String] = match (card_raw, existing_tid > 0L && card_quote_ref.is_some()) {
+    (Some(cr), true) => match resolve_and_attach_card_quote_in_tx(db, existing_tid, card_arg, cr, data=owner.data) {
+      Ok(with_q) => Some(with_q)
+      Err(e) => return Some(Some(text_result(e, true)))
+    }
+    (other, _) => other
+  }
   if card_raw.is_some() && about.is_some() {
     return Some(Some(text_result("omit about when posting a new card", true)))
   }
@@ -1763,6 +1795,7 @@ fn try_post_connect_async(
     files: files_imm,
     card_raw: card_raw,
     slack_card_raw: if is_slack { slack_login_card_display(logins, own_station, want_ws, home_ws, card_raw) } else { None },
+    quotes_raw: quotes_raw,
     kind: kind,
     state: state,
     why: why,

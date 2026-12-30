@@ -1,0 +1,141 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// Unit tests for decision card context header rendering (single, multi, text, questions, bare zero-change)
+// and `chat_piece_sought` jump slice selection (bare card with prose jumps to 0; contextual card jumps to n-1).
+
+fn ccn_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn ccn_msg(seq : Double, text : String, card : codec::Json) -> sfbase::Message {
+  sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(seq, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts" + seq.to_int().to_string())),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String(text)),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(seq, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("Claude")),
+      ("agent", codec::Json::String("s-c1")),
+      ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+      ("runtime", codec::Json::String("claude")),
+    ]))),
+    ("card", card),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))),
+    ("asked", codec::Json::True),
+  ])))
+}
+
+fn ccn_options() -> codec::Json {
+  codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Ship now")), ("detail", codec::Json::String("Deploy v2"))])),
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Hold")), ("detail", codec::Json::String("Wait for review")), ("recommended", codec::Json::True)])),
+  ])
+}
+
+test "chat_piece_sought: bare card with prose jumps to 0, contextual card jumps to n-1" {
+  let bare_card = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("options", ccn_options()),
+  ]))
+  let ctx_card = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("title", codec::Json::String("Release v2?")),
+    ("context", codec::Json::String("Traffic is low right now.")),
+    ("options", ccn_options()),
+  ]))
+  let quote_card = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("quote", codec::Json::Object(collections::ordered_map_from_array([
+      ("ts", codec::Json::String("ts1")),
+      ("author", codec::Json::String("Lin")),
+      ("text", codec::Json::String("Ready to ship?")),
+      ("comment", codec::Json::String("")),
+    ]))),
+    ("options", ccn_options()),
+  ]))
+  let m_bare = ccn_msg(8.0, "Long explanation before three screenshots.", bare_card)
+  let m_bare_empty = ccn_msg(9.0, "   ", bare_card)
+  let m_ctx = ccn_msg(10.0, "Long explanation before three screenshots.", ctx_card)
+  let m_quote = ccn_msg(11.0, "Long explanation before three screenshots.", quote_card)
+
+  let rs = ChatBodyNow::{
+    keys: ["k"],
+    key_index: collections::ordered_map_from_array([("k", 0)]),
+    key_dup_last: collections::ordered_map_new(),
+    row_of: fn(_) { Option::None },
+    seqs: ChatSeqs::new(fn() { () }, fn(_) { Option::None }),
+    slices_of: fn(_) { 4 },
+  }
+  let row = ChatBodyRow::new(sfbase::Entry::Said(m_bare), .Apart)
+
+  ccn_must(chat_piece_sought(rs, "k", row, m_bare, true, "", [], 0) == 0, "bare multi-slice card with prose jumps to 0")
+  ccn_must(chat_piece_sought(rs, "k", row, m_bare_empty, true, "", [], 0) == 3, "bare card with empty prose jumps to n-1")
+  ccn_must(chat_piece_sought(rs, "k", row, m_ctx, true, "", [], 0) == 3, "card with title/context jumps to n-1")
+  ccn_must(chat_piece_sought(rs, "k", row, m_quote, true, "", [], 0) == 3, "card with quote jumps to n-1")
+}
+
+test "decision_card_header_node renders title/context/quote and stays empty for bare cards" {
+  let bare = ccn_msg(8.0, "Pick one", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("options", ccn_options()),
+  ])))
+  let ctx = ccn_msg(9.0, "Pick one", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("title", codec::Json::String("Deploy v2?")),
+    ("context", codec::Json::String("See [release plan](https://example.com/plan)")),
+    ("contextMd", codec::Json::Array([
+      codec::Json::Array([
+        codec::Json::String("p"),
+        codec::Json::Array([
+          codec::Json::String("See "),
+          codec::Json::Array([
+            codec::Json::String("a"),
+            codec::Json::Array([codec::Json::String("release plan")]),
+            codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("https://example.com/plan"))])),
+          ]),
+        ]),
+      ]),
+    ])),
+    ("quote", codec::Json::Object(collections::ordered_map_from_array([
+      ("ts", codec::Json::String("ts1")),
+      ("author", codec::Json::String("Lin")),
+      ("text", codec::Json::String("Ship tonight if green")),
+      ("comment", codec::Json::String("")),
+      ("role", codec::Json::String("person")),
+    ]))),
+    ("options", ccn_options()),
+  ])))
+  ccn_must(!decision_card_has_context(bare), "bare card has no context")
+  ccn_must(decision_card_has_context(ctx), "contextual card has context")
+
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
+  let src = dec_src(doing, calls)
+  let t_bare = dec_new(390.0, fn() { dec_view() }, fn(v, here) {
+    decision_options_node(v, src, here, fn() { bare })
+  }, platform=2)
+  let _ = t_bare.frame()
+  ccn_must(t_bare.audit().is_empty(), "bare card audit faults: " + t_bare.audit().join(" | "))
+  let t_ctx = dec_new(390.0, fn() { dec_view() }, fn(v, here) {
+    decision_options_node(v, src, here, fn() { ctx })
+  }, platform=2)
+  let _ = t_ctx.frame()
+  let txt_ctx = head_drawn(t_ctx)
+  ccn_must(txt_ctx.contains("Deploy v2?"), "header shows title: " + txt_ctx)
+  ccn_must(txt_ctx.contains("Ship tonight if green"), "header shows quote text: " + txt_ctx)
+  ccn_must(t_ctx.audit().is_empty(), "contextual card audit faults: " + t_ctx.audit().join(" | "))
+}

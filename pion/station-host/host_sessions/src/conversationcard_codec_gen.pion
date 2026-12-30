@@ -26,6 +26,18 @@ pub fn ConversationCard::to_json_value(self : ConversationCard) -> base_codec::J
     Some(_v) => _fields.push(("questions", { let _arr0 : Array[base_codec::Json] = []; for _i0 in 0..<_v.length() { _arr0.push(_v[_i0].to_json_value()) }; base_codec::json_arr(_arr0) }))
     None => ()
   }
+  match self.title {
+    Some(_v) => _fields.push(("title", base_codec::json_str(_v)))
+    None => ()
+  }
+  match self.context {
+    Some(_v) => _fields.push(("context", base_codec::json_str(_v)))
+    None => ()
+  }
+  match self.quote {
+    Some(_v) => _fields.push(("quote", _v.to_json_value()))
+    None => ()
+  }
   base_codec::json_obj(_fields)
 }
 
@@ -91,6 +103,33 @@ fn ConversationCard::_from_json_at(v : base_codec::Json, path : String) -> Resul
       Err(e) => return Err(e)
     }
   }
+  let f_title = match base_codec::json_obj_get(_fs, "title") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_str(_raw, path + "." + "title") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_context = match base_codec::json_obj_get(_fs, "context") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match codecgen_rt::as_str(_raw, path + "." + "context") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
+  let f_quote = match base_codec::json_obj_get(_fs, "quote") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match CardQuote::_from_json_at(_raw, path + "." + "quote") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
   Ok(ConversationCard::{
     kind: f_kind,
     assignee: f_assignee,
@@ -98,6 +137,9 @@ fn ConversationCard::_from_json_at(v : base_codec::Json, path : String) -> Resul
     options: f_options,
     multiple: f_multiple,
     questions: f_questions,
+    title: f_title,
+    context: f_context,
+    quote: f_quote,
   })
 }
 

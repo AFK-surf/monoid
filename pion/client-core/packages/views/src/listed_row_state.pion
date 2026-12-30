@@ -138,11 +138,19 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
   let card : Option[RowLine] = match card_of_row(row) {
     Some(p) if !j_bool(p, "dismissed") => {
       let given = lr_str(p, "text")
+      let card_obj = base_codec::json_get(p, "card").unwrap_or(base_codec::Json::Null)
+      let card_title = lr_non_empty(base_codec::json_get(card_obj, "title"))
       let message = lr_str(base_codec::json_get(p, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or("")
-      let card_line = match given { Some(g) => g; None => decision_line(message, lang) }
-      let what = match given {
-        Some(g) => if g.starts_with(lead_line) { g.slice(lead_line.length(), g.length()) } else { g }
-        None => ask_question(message, lang)
+      let (card_line, what) = match card_title {
+        Some(t) => (i18n::tr(lang, "core-logic.decisions.line", args=[("text", t)]), t)
+        None => {
+          let line = match given { Some(g) => g; None => decision_line(message, lang) }
+          let w = match given {
+            Some(g) => if g.starts_with(lead_line) { g.slice(lead_line.length(), g.length()) } else { g }
+            None => card_ask_summary(card_obj, message, lang)
+          }
+          (line, w)
+        }
       }
       let lead = if card_line.starts_with(word) {
         Some(RowLead::{ kind: "decision", text: Some(word), rest: card_line.slice(word.length(), card_line.length()) })
@@ -207,13 +215,19 @@ pub fn row_state_line(row : base_codec::Json, lang : String) -> Option[RowLine] 
 /// though only the one whose words it says is put in words, and nothing of the row or its agents is made again.
 pub fn row_state_what(row : base_codec::Json, agents : Array[session_state::RawSession], lang : String) -> String {
   let card : Option[String] = match card_of_row(row) {
-    Some(p) if !j_bool(p, "dismissed") => Some(match lr_str(p, "text") {
-      Some(g) => {
-        let lead_line = i18n::tr(lang, "core-logic.decisions.line", args=[("text", "")])
-        if g.starts_with(lead_line) { g.slice(lead_line.length(), g.length()) } else { g }
-      }
-      None => ask_question(lr_str(base_codec::json_get(p, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
-    })
+    Some(p) if !j_bool(p, "dismissed") => {
+      let card_obj = base_codec::json_get(p, "card").unwrap_or(base_codec::Json::Null)
+      Some(match lr_non_empty(base_codec::json_get(card_obj, "title")) {
+        Some(t) => t
+        None => match lr_str(p, "text") {
+          Some(g) => {
+            let lead_line = i18n::tr(lang, "core-logic.decisions.line", args=[("text", "")])
+            if g.starts_with(lead_line) { g.slice(lead_line.length(), g.length()) } else { g }
+          }
+          None => card_ask_summary(card_obj, lr_str(base_codec::json_get(p, "message").unwrap_or(base_codec::Json::Null), "text").unwrap_or(""), lang)
+        }
+      })
+    }
     _ => None
   }
   let mut at_work = false

@@ -594,7 +594,7 @@ fn connect_post_commit_in_tx(
       agent_identity: Some(job.identity),
       text: Some(job.text),
       attachments: posted_attachments,
-      quotes: None,
+      quotes: job.quotes_raw,
       declared: optional(job.state),
       client: None,
       card: job.card_raw,
