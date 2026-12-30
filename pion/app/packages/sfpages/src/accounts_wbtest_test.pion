@@ -5198,6 +5198,8 @@ test "批量管理 newest models come from each complete catalog and guard the p
   let newer = "claude-opus-5-6"
   let old = "claude-opus-5-5"
   let a = ProfileModelPages::{ head, rows: collections::ordered_map_from_array([(newer, row(newer, true)), (old, row(old, false))]), named: [], series: [("Opus", [newer, old])], complete: true }
+  let a_reordered = ProfileModelPages::{ ..a, rows: collections::ordered_map_from_array([(old, row(old, false)), (newer, row(newer, true))]) }
+  if a != a_reordered { panic("ProfileModelPages Eq must ignore rows insertion order") }
   let b = ProfileModelPages::{ ..a, rows: collections::ordered_map_from_array([(old, row(old, false))]), series: [("Opus", [old])] }
   guard pb_model_change(a, "latest", "") is ProfileChange::Put(delta) else { panic("missing delta") }
   if settings::strings(Some(delta), "enableModels") != [newer] || settings::strings(Some(delta), "disableModels") != [old] || settings::text(Some(delta), "expectedPolicy") != "allowlist" { panic("bad delta or stale policy") }

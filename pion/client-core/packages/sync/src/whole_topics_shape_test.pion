@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "core_bus"
+import "json"
 import "present"
 import "vault_core"
 import "views"
@@ -505,7 +506,7 @@ test "a profile's models as sent are ProfileModels: bare states match as_shaped,
   }
   let mut expected_first = 0
   let mut acc = 0
-  let mut idx = 0
+  let mut stopped = false
   for group in present::cj_arr_of(present::present_series(views::js_sort(raw_ids, protocol::compare_utf16), "en")) {
     let sname = present::cj_text(group, "name").unwrap_or("")
     for item in present::cj_arr(group, "models") {
@@ -522,14 +523,13 @@ test "a profile's models as sent are ProfileModels: bare states match as_shaped,
       ])
       let sz = pd_bytes(probe) + 1
       if expected_first > 0 && acc + sz > PROFILE_MODEL_PAGE_BYTES {
-        continue
+        stopped = true
+        break
       }
-      if expected_first == idx {
-        acc += sz
-        expected_first += 1
-      }
-      idx += 1
+      acc += sz
+      expected_first += 1
     }
+    if stopped { break }
   }
   let prof = base_codec::json_obj([
     ("id", base_codec::json_str("p1")),
@@ -550,5 +550,104 @@ test "a profile's models as sent are ProfileModels: bare states match as_shaped,
   let p1 = profile_models_page(prof, base_codec::json_null(), true, true, expected_first, "en", supported=false)
   if p1.has_more || p1.enabled_count.is_some() || p1.total_count.is_some() || p1.profile_model_policy.is_some() || p1.items.items.length() != 120 - expected_first {
     panic("page 1 mismatch")
+  }
+  // Exact 23,552 / 23,553 byte boundary test and long-short mixed order (must not skip an over-budget row).
+  let pm_probe_size = fn(mid : String, maker_id : String) -> Int {
+    let sname = present::cj_text(present::cj_arr_of(present::present_series([mid], "en"))[0], "name").unwrap_or("")
+    pd_bytes(base_codec::json_obj([
+      ("id", base_codec::json_str(mid)),
+      ("name", base_codec::json_str(present::model_name(mid, "en"))),
+      ("maker", base_codec::json_str(maker_id)),
+      ("series", base_codec::json_str(sname)),
+      ("named", base_codec::json_bool(false)),
+      ("added", base_codec::json_bool(false)),
+      ("disabled", base_codec::json_bool(false)),
+      ("saving", base_codec::json_bool(false)),
+    ])) + 1
+  }
+  let mk_prof = fn(ids : Array[String]) {
+    let arr : Array[base_codec::Json] = []
+    for mid in ids { arr.push(base_codec::json_str(mid)) }
+    base_codec::json_obj([
+      ("id", base_codec::json_str("p1")),
+      ("runtime", base_codec::json_str("claude")),
+      ("available", base_codec::json_arr(arr)),
+      ("named", base_codec::json_arr(arr)),
+      ("disabledModels", base_codec::json_arr([])),
+      ("modelsSaving", base_codec::json_arr([])),
+      ("modelPolicy", base_codec::json_str("allowlist")),
+    ])
+  }
+  let repeat_x = fn(n : Int) -> String {
+    let sb = StringBuilder::new()
+    for _ in 0..<n { sb.write_char('x') }
+    sb.to_string()
+  }
+  let id_a = "m-a"
+  let id_b = "m-b"
+  let base_pair = pm_probe_size(id_a, "") + pm_probe_size(id_b, "")
+  let mk_maker_id = fn(len : Int) -> String {
+    let s = repeat_x(len)
+    let resolved = present::cj_text(present::model_maker_said(Some(id_b), base_codec::json_obj([("maker", base_codec::json_str(s))]), "en"), "id").unwrap_or("")
+    if resolved != s { panic("expected lab_maker passthrough for " + s + ", got " + resolved) }
+    s
+  }
+  let fit_maker = mk_maker_id(PROFILE_MODEL_PAGE_BYTES - base_pair)
+  let over_maker = mk_maker_id(PROFILE_MODEL_PAGE_BYTES + 1 - base_pair)
+  if pm_probe_size(id_a, "") + pm_probe_size(id_b, fit_maker) != PROFILE_MODEL_PAGE_BYTES {
+    panic("exact 23552 precondition failed")
+  }
+  if pm_probe_size(id_a, "") + pm_probe_size(id_b, over_maker) != PROFILE_MODEL_PAGE_BYTES + 1 {
+    panic("exact 23553 precondition failed")
+  }
+  let makers_of = fn(m : String) {
+    base_codec::json_obj([(id_b, base_codec::json_obj([("maker", base_codec::json_str(m))]))])
+  }
+  let p_fit = profile_models_page(mk_prof([id_a, id_b]), makers_of(fit_maker), true, true, 0, "en")
+  if p_fit.has_more || p_fit.items.items.length() != 2 {
+    panic("exact 23552 must fit on one page: len=" + p_fit.items.items.length().to_string())
+  }
+  let p_over = profile_models_page(mk_prof([id_a, id_b]), makers_of(over_maker), true, true, 0, "en")
+  if !p_over.has_more || p_over.items.items.length() != 1 || p_over.next_cursor != Some("1") {
+    panic("exact 23553 must split after row 0: len=" + p_over.items.items.length().to_string())
+  }
+  // Long-short mixed order: short `m-a`, long over-budget `m-b-...`, short `m-c`. Page 0 must stop at `m-a`.
+  let id_c = "m-c"
+  let id_long = "m-b-" + repeat_x(PROFILE_MODEL_PAGE_BYTES / 2)
+  if pm_probe_size(id_a, "") + pm_probe_size(id_c, "") > PROFILE_MODEL_PAGE_BYTES || pm_probe_size(id_a, "") + pm_probe_size(id_long, "") <= PROFILE_MODEL_PAGE_BYTES {
+    panic("mixed test precondition failed")
+  }
+  let p_mix0 = profile_models_page(mk_prof([id_a, id_long, id_c]), base_codec::json_null(), true, true, 0, "en")
+  if !p_mix0.has_more || p_mix0.items.items.length() != 1 || p_mix0.items.items[0].id != id_a || p_mix0.next_cursor != Some("1") {
+    panic("mixed long-short must stop before over-budget row: len=" + p_mix0.items.items.length().to_string())
+  }
+  // Verify exact UTF-8 byte length parity between `json::to_string(TypedProfileModel)` and `base_codec::json_obj`
+  // on Chinese, emoji, quotes, backslashes, and control characters.
+  let tricky_samples = [
+    ("中文-模型", "名称 \"带引号\" \\反斜杠", "厂商🚀", "系列A"),
+    ("ctrl-id", "line1\nline2\t\r\u{0000}\u{0008}\u{000c}\u{001f}", "m\"k\\", "s\n1"),
+    ("emoji-🚀🎉", "a\\b\"c中文\u{0001}\u{0007}\u{000b}", "anthropic", "Claude"),
+  ]
+  for sample in tricky_samples {
+    let (tid, tname, tmaker, tseries) = sample
+    let typed_m = core_bus::TypedProfileModel::{
+      id: tid, name: tname, maker: tmaker, series: tseries,
+      named: false, added: false, disabled: false, saving: false,
+    }
+    let json_m = base_codec::json_obj([
+      ("id", base_codec::json_str(tid)),
+      ("name", base_codec::json_str(tname)),
+      ("maker", base_codec::json_str(tmaker)),
+      ("series", base_codec::json_str(tseries)),
+      ("named", base_codec::json_bool(false)),
+      ("added", base_codec::json_bool(false)),
+      ("disabled", base_codec::json_bool(false)),
+      ("saving", base_codec::json_bool(false)),
+    ])
+    let lb = pd_utf8_len(json::to_string(typed_m))
+    let lo = pd_bytes(json_m)
+    if lb != lo {
+      panic("escape byte len mismatch for " + tid + ": typed=" + lb.to_string() + " (" + json::to_string(typed_m) + ") vs base_codec=" + lo.to_string() + " (" + base_codec::json_stringify(json_m) + ")")
+    }
   }
 }

@@ -464,3 +464,76 @@ test "view_as_json_from reuses unchanged row Json pointers and matches view_as_j
   let gj1 = view_as_json_from(Some((g0, gj0)), g1)
   rv_must(json_equal(gj1, view_as_json(g1)), "group rename equals fresh")
 }
+
+fn rv_pm_row(id : String, name : String, named : Bool) -> core_bus::TypedProfileModel {
+  core_bus::TypedProfileModel::{ id, name, maker: "anthropic", series: "Claude", named, added: false, disabled: false, saving: false }
+}
+
+fn rv_pm(items : Array[core_bus::TypedProfileModel], reading : Bool) -> core_bus::TypedView {
+  core_bus::TypedView::ProfileModels(core_bus::TypedProfileModelsView::{
+    ..core_bus::TypedProfileModelsView::bare("fresh"),
+    items: core_bus::Rows::of(items),
+    enabled_count: Some(items.length()),
+    total_count: Some(items.length()),
+    models_reading: reading,
+  })
+}
+
+fn rv_pm_topic() -> Topic {
+  Topic::{ name: "profileModels", params: [("station", base_codec::json_str("ws1/st1")), ("id", base_codec::json_str("p1"))] }
+}
+
+test "router views: profileModels normalizes unkeyed to Value+Delta, deltas keyed by items.id, and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let rows0 = fn() { [rv_pm_row("m1", "Model 1", true), rv_pm_row("m2", "Model 2", false), rv_pm_row("m3", "Model 3", true)] }
+  let cur = [rv_pm(rows0(), false)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "profileModels" }, fn(_) { () })
+  // 1. Non-keyed first frame is Value without `"view":"profileModels"`.
+  let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.handle(CoreRequest::Subscribe(1L, rv_pm_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, j0), "unkeyed first value")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":\"profileModels\"") && !wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first")
+  }
+  // 2. Identical update is silent.
+  cur[0] = rv_pm(rows0(), false)
+  rv_must(r.refresh_sub(1L) is None, "identical unkeyed update is silent")
+  // 3. Changing only `modelsReading` emits Delta (not full page Value).
+  cur[0] = rv_pm(rows0(), true)
+  let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply_keyed(j0, ops), j1), "unkeyed modelsReading delta matches")
+    _ => rv_must(false, "expected unkeyed Delta when only modelsReading changes")
+  }
+  // 4. Keyed subscription emits incremental Delta keyed by `items.id`.
+  rv_must(r.handle(CoreRequest::Subscribe(2L, rv_pm_topic(), true, None, None, SubGen::none())) is Some(CoreEvent::Value(2L, _, None)), "keyed first Value")
+  let rows2 = fn() { [rv_pm_row("m1", "Model 1", true), rv_pm_row("m2", "Model 2 renamed", false), rv_pm_row("m3", "Model 3", true)] }
+  cur[0] = rv_pm(rows2(), true)
+  let j2 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(j1, ops), j2), "keyed items.id delta matches")
+      let op_wire = base_codec::json_stringify(base_codec::json_arr(ops))
+      rv_must(op_wire.contains("\"m2\"") && !op_wire.contains("\"m1\"") && !op_wire.contains("\"m3\""), "keyed delta touches only m2: " + op_wire)
+    }
+    _ => rv_must(false, "expected keyed Delta on item rename")
+  }
+  // 5. Native bus (`typed_whole`) keeps `TypedView::ProfileModels` intact.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, rv_pm_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ProfileModels(v))) => rv_must(v.models_reading && v.items.length() == 3, "native first TypedView")
+    _ => rv_must(false, "expected native TypedView::ProfileModels first")
+  }
+  cur[0] = rv_pm(rows2(), false)
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ProfileModels(v))) => rv_must(!v.models_reading, "native update stays TypedView")
+    _ => rv_must(false, "expected native TypedView::ProfileModels update")
+  }
+}

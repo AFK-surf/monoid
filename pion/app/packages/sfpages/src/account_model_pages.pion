@@ -20,10 +20,8 @@ fn ProfileModelPages::row(self : ProfileModelPages, id : String) -> Option[core_
 impl Eq for ProfileModelPages {
   fn equal(a : ProfileModelPages, b : ProfileModelPages) -> Bool {
     if a.head != b.head || a.named != b.named || a.series != b.series || a.complete != b.complete { return false }
-    let ak = a.rows.keys()
-    let bk = b.rows.keys()
-    if ak != bk { return false }
-    for k in ak {
+    if a.rows.length() != b.rows.length() { return false }
+    for k in a.rows.keys() {
       if a.rows.get(k) != b.rows.get(k) { return false }
     }
     true
