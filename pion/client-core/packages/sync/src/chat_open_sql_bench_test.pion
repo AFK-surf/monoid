@@ -308,14 +308,16 @@ test "chat open hot tail append preloads only the new tail row without full page
         if q == store::sql_md_many() {
           md_many_calls[0] += 1
           match base_codec::json_get(args, "params") {
-            Some(base_codec::Json::Arr(ps)) if ps.length() > 0 =>
-            match ps[0] {
-              base_codec::Json::Str(raw_keys) =>
-              match base_codec::json_parse(raw_keys) {
-                base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => md_many_keys[0] += ks.length()
+            Some(base_codec::Json::Arr(ps)) =>
+            if ps.length() > 0 {
+              match ps[0] {
+                base_codec::Json::Str(raw_keys) =>
+                match base_codec::json_parse(raw_keys) {
+                  base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => md_many_keys[0] += ks.length()
+                  _ => ()
+                }
                 _ => ()
               }
-              _ => ()
             }
             _ => ()
           }

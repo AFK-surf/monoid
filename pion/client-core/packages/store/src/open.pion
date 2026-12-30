@@ -390,19 +390,19 @@ pub fn preload_chat_markdown(
   keys
 }
 
-/// Preload Markdown trees once for `raw[from..]` folded with `edits_past` (final post-edit words only), reusing `built`.
-pub fn preload_chat_entries_markdown(store : MdStore, raw : Array[(Int, base_codec::Json)], built~ : Option[Array[Entry]] = None, edits_past~ : Array[(Int, base_codec::Json)] = [], from~ : Int = 0) -> Array[String] {
-  if from >= raw.length() { return [] }
-  let sub = if from <= 0 { raw } else { let s : Array[(Int, base_codec::Json)] = []; for i in from..<raw.length() { s.push(raw[i]) }; s }
-  let base = match built {
-    Some(es) if es.length() == sub.length() => es
-    _ => { let es : Array[Entry] = []; for e in sub { es.push(Entry::of_json(e.0, e.1)) }; es }
+/// Preload Markdown trees once for `raw` folded with `edits_past` (final post-edit words only), reusing `built`.
+pub fn preload_chat_entries_markdown(store : MdStore, raw : Array[(Int, base_codec::Json)], built~ : Option[Array[Entry]] = None, edits_past~ : Array[(Int, base_codec::Json)] = []) -> Array[String] {
+  if raw.length() == 0 { return [] }
+  let base = if built is Some(es) && es.length() == raw.length() {
+    es
+  } else {
+    let out : Array[Entry] = []
+    for e in raw { out.push(Entry::of_json(e.0, e.1)) }
+    out
   }
-  if edits_past.length() == 0 { return preload_chat_markdown(store, base, sub) }
-  let (first, all_raw, all_entries) = (sub[0].0, sub.copy(), base.copy())
-  for e in edits_past {
-    if from <= 0 || (chat_target(e.1) is Some(t) && t >= first) { all_raw.push(e); all_entries.push(Entry::of_json(e.0, e.1)) }
-  }
+  if edits_past.length() == 0 { return preload_chat_markdown(store, base, raw) }
+  let (all_raw, all_entries) = (raw.copy(), base.copy())
+  for e in edits_past { all_raw.push(e); all_entries.push(Entry::of_json(e.0, e.1)) }
   preload_chat_markdown(store, all_entries, all_raw)
 }
 

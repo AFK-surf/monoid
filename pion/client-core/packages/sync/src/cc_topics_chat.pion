@@ -437,9 +437,7 @@ fn ClientCore::answer_chat_view(
     Some(th) => self.open_chat_page(final_st, th, window.weighted, held=Some(held), window_rows=window.rows)
     None => ChatPage::new(window.weighted)
   }
-  let prev_len = match page.entries { Some(r) => r.length(); None => 0 }
-  let tail_bounded = page.entries.is_some() && page.tail_changed && (page.last.is_some() || page.has_gap)
-  let defer_md = page.entries.is_none() || tail_bounded
+  let defer_md = page.entries.is_none()
   let entries_from = self.spent_begin()
   let read = match eff_th {
     Some(th) => Some(self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held), preload_md=!defer_md))
@@ -461,8 +459,7 @@ fn ClientCore::answer_chat_view(
   if defer_md {
     let md_t = self.spent_begin()
     if entries is Some(raw) {
-      let from = if tail_bounded && raw.length() >= prev_len { prev_len } else { 0 }
-      let _ = store::preload_chat_entries_markdown(self.md_store_for(final_st), raw, built=Some(held.built_entries), edits_past~, from~)
+      let _ = store::preload_chat_entries_markdown(self.md_store_for(final_st), raw, built=Some(held.built_entries), edits_past~)
     }
     if held.at_window_check.length() > 0 {
       let (hdb, g, first) = held.at_window_check[0]
