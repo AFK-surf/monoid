@@ -281,9 +281,11 @@ test "Sql::failed advances any_table_gen only when tx actually rolled back and s
   if owner_is_active(db.tx_owner) { panic("single-stmt allow_multi=false must not activate tx_owner on embedded semicolon") }
   db.note_tx_sql("INSERT INTO t VALUES ('a;b')", allow_multi=true)
   if owner_is_active(db.tx_owner) { panic("lexical scanner must not split embedded quoted semicolon") }
+  in_tx[0] = true
   db.note_tx_sql("INSERT INTO t VALUES (1); BEGIN", allow_multi=true)
   if !(db.tx_owner is TxOwner::Bare(_)) { panic("multi-stmt BEGIN must activate Bare tx_owner") }
   db.tx_owner = TxOwner::Idle
+  in_tx[0] = false
   db.note_tx_sql("SELECT 1                                ", allow_multi=false)
   if owner_is_active(db.tx_owner) { panic("trailing-space SELECT allow_multi=false must keep Idle") }
   db.tx_owner = TxOwner::Bare(999L)

@@ -1015,14 +1015,16 @@ test "tx_owner R6: nested savepoint commit guard, in_tx replacement guard, ambig
     _ => panic("tx_owner_test: expected Within::Failed for r6-3b")
   }
 
-  // P2: Savepoint name stack avoids false bump on in-batch RELEASE; run with unterminated quote avoids bump; outer RELEASE still bumps.
+  // P2: Multi-statement tx control uses SQLite probe_tx_open() and conservatively bumps tx_gen; run("SELECT '") does not bump.
   txo_ok(db.exec("BEGIN"), "r6-4 begin")
   let borrowed_4 = Burst::in_step(db)
   txo_ok(db.exec("SAVEPOINT a; RELEASE a; SAVEPOINT b"), "r6-4 in-batch sp release")
-  let _ = txo_ok(borrowed_4.run("INSERT INTO t VALUES (10)"), "r6-4 borrowed still valid after in-batch release")
+  let m4a = txo_err(borrowed_4.run("INSERT INTO t VALUES (10)"), "r6-4 multi ctrl conservatively invalidated borrowed")
+  txo_must(m4a.contains("owner changed"), "r6-4a err: " + m4a)
+  let borrowed_4_run = Burst::in_step(db)
   st.fail_next_err = true
   let _ = txo_err(db.run("SELECT '"), "r6-4 failed run unterminated quote")
-  let _ = txo_ok(borrowed_4.run("INSERT INTO t VALUES (11)"), "r6-4 borrowed still valid after failed run")
+  let _ = txo_ok(borrowed_4_run.run("INSERT INTO t VALUES (11)"), "r6-4 borrowed still valid after failed run")
   txo_ok(db.exec("ROLLBACK"), "r6-4 cleanup 1")
 
   txo_ok(db.exec("SAVEPOINT a"), "r6-4 outer sp a")
@@ -1132,5 +1134,109 @@ test "tx_owner R7: non-ASCII savepoints, ROLLBACK TO stack pop, fatal Bare fail-
     _ => panic("tx_owner_test: expected Within::Failed for r7-3b")
   }
   txo_must(undo_host[0] == 1, "r7-3b undo still 1 after within_step end")
+  db.close()
+}
+
+test "tx_owner R8: probe-backed multi-stmt control, ROLLBACK TRANSACTION TO, fatal precedence, and undo ordering" {
+  let st = TxoStand::new()
+  let db = txo_ok(Sql::open(st.shell, "txo-r8"), "open")
+  let b = budget(ms=Some(100L))
+
+  // Item 1: Accented/mixed-quote multi-statement savepoint batch stays Bare when SQLite reports in_tx=true.
+  st.on_driver = fn(op : String, s : String) -> Unit {
+    if op == "sql.exec" && s.starts_with("SAVEPOINT ") { st.in_tx = true }
+  }
+  txo_ok(db.exec("SAVEPOINT \"é\"; ROLLBACK TO é; SAVEPOINT b; RELEASE b"), "r8-1 multi sp")
+  st.on_driver = fn(_ : String, _ : String) -> Unit {}
+  txo_must(txo_ok(db.in_transaction(), "r8-1 still in tx"), "r8-1 driver in tx")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  let m1 = txo_err(db.exec("COMMIT"), "r8-1 commit must stay tainted bare")
+  txo_must(m1 == "sql transaction tainted read-only", "r8-1 err: " + m1)
+
+  // Item 2 & 3: Fatal Bare rejects ROLLBACK TRANSACTION TO s and rejects writes/ROLLBACK TO/in_soon_tx even when read_only=true.
+  txo_ok(db.exec("BEGIN"), "r8-2 begin")
+  st.fail_next_full = true
+  let _ = txo_err(db.run("INSERT INTO t VALUES (1)"), "r8-2 full")
+  st.fail_next_rb = true
+  let _ = txo_err(db.exec("COMMIT"), "r8-2 commit rb fails")
+  let m2_rbto = txo_err(db.exec("ROLLBACK TRANSACTION TO s"), "r8-2 rollback transaction to")
+  txo_must(m2_rbto == "sql transaction hit fatal error", "r8-2 rbto err: " + m2_rbto)
+  db.set_read_only(true)
+  let ops_3 = st.ops.length()
+  let fired_3 = [false]
+  let m3_ins = txo_err(db.run("INSERT INTO t VALUES (2)"), "r8-3 ro fatal insert")
+  let m3_rbto = txo_err(db.exec("ROLLBACK TO s"), "r8-3 ro fatal rollback to")
+  let m3_soon = txo_err(db.in_soon_tx(txo_sched(), fn(_ : Burst) -> SqlResult[Int] { fired_3[0] = true; SqlResult::Ok(1) }), "r8-3 ro fatal in_soon_tx")
+  txo_must(
+    !fired_3[0] &&
+    m3_ins == "sql transaction hit fatal error" &&
+    m3_rbto == "sql transaction hit fatal error" &&
+    m3_soon == "sql transaction hit fatal error",
+    "r8-3 msgs: " + m3_ins + " | " + m3_rbto + " | " + m3_soon,
+  )
+  for i in ops_3..<st.ops.length() {
+    txo_must(st.ops[i].0 != "sql.run" && st.ops[i].0 != "sql.exec", "r8-3 zero driver writes/rbto")
+  }
+  txo_ok(db.exec("ROLLBACK"), "r8-3 recovery rollback allowed under ro fatal")
+  db.set_read_only(false)
+
+  // Item 3b: Already-open Burst::begin rejects fatal transaction even when read_only=true.
+  let open_b = Burst::new(db)
+  txo_ok(open_b.begin(), "r8-3b open plain burst")
+  st.fail_next_full = true
+  let _ = txo_err(open_b.run("INSERT INTO t VALUES (3)"), "r8-3b plain full")
+  db.set_read_only(true)
+  let m3_bbegin = txo_err(open_b.begin(), "r8-3b ro fatal open burst begin")
+  txo_must(m3_bbegin == "sql transaction hit fatal error", "r8-3b msg: " + m3_bbegin)
+  open_b.rollback()
+  db.set_read_only(false)
+
+  // Item 4: in_host_tx fallback ROLLBACK confirmed rolled back runs old undo BEFORE on_failure and does not drain new undo registered in on_failure.
+  let order_4 : Array[String] = []
+  let new_undo_ran = [0]
+  let wf4 = db.within_step(b, fn(wdb : Sql) -> SqlResult[Unit] {
+    let nb = Burst::new(wdb)
+    txo_ok(nb.begin(), "r8-4 nested sp")
+    wdb.on_savepoint_rollback(fn() -> Unit { order_4.push("old_undo") })
+    let fired_4 = [false]
+    wdb.observe_writes(fn(s : String) -> Unit {
+      if s == "ROLLBACK TO SAVEPOINT host_step" && !fired_4[0] {
+        fired_4[0] = true
+        st.fail_next_err = true
+        st.fail_next_rb = true
+        st.on_driver = fn(op : String, sql_s : String) -> Unit {
+          if op == "sql.exec" && sql_s == "ROLLBACK" { st.in_tx = false }
+        }
+      }
+    })
+    wdb.observe_errors(fn(_ : String) -> Unit {
+      if order_4.length() == 1 && order_4[0] == "old_undo" {
+        order_4.push("on_failure")
+        st.on_driver = fn(_ : String, _ : String) -> Unit {}
+        wdb.observe_errors(fn(_ : String) -> Unit {})
+        let _ = txo_ok(wdb.in_soon_tx(txo_sched(), fn(_ : Burst) -> SqlResult[Int] {
+          let nb2 = Burst::new(wdb)
+          txo_ok(nb2.begin(), "r8-4 new soon sp")
+          wdb.on_savepoint_rollback(fn() -> Unit { new_undo_ran[0] += 1 })
+          SqlResult::Ok(1)
+        }), "r8-4 new soon batch in on_failure")
+      }
+    })
+    let _ = txo_err(Burst::in_host_tx(wdb, fn(_ : Burst) -> SqlResult[Unit] {
+      SqlResult::Err(shell::ShellError::{ message: "r8-4 host abort" })
+    }), "r8-4 host abort")
+    wdb.observe_writes(fn(_ : String) -> Unit {})
+    txo_must(fired_4[0] && order_4.length() == 2 && order_4[0] == "old_undo" && order_4[1] == "on_failure", "r8-4 order")
+    txo_must(new_undo_ran[0] == 0, "r8-4 new undo not drained by outer in_host_tx")
+    SqlResult::Err(shell::ShellError::{ message: "r8-4 finish" })
+  })
+  match wf4 {
+    Within::Failed(_) => ()
+    _ => panic("tx_owner_test: unexpected Within result for r8-4")
+  }
+  txo_must(new_undo_ran[0] == 0, "r8-4 new undo intact after within_step")
+  db.rollback_soon()
+  txo_must(new_undo_ran[0] == 1, "r8-4 new undo runs on its own rollback_soon")
   db.close()
 }

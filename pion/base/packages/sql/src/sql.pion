@@ -508,7 +508,7 @@ fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> 
       self.tx_owner = TxOwner::Idle
       self.savepoint_owners.clear()
       self.host_sp_stack.clear()
-      self.savepoint_undo.clear()
+      if !self.settling { self.run_savepoint_undo(1) } else { self.savepoint_undo.clear() }
     }
   }
   if check_tx && had_soon && !self.closed && rolled_back {

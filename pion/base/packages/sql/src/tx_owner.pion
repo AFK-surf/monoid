@@ -283,7 +283,11 @@ fn classify_span(sql : String, start : Int, end : Int) -> StmtKind {
     "pragma" => classify_pragma(sql, p0, end)
     "begin" => StmtKind::TxBegin
     "commit" | "end" => StmtKind::TxCommit
-    "rollback" => if sql_read_kw(sql, p0, end).0 == "to" { StmtKind::RollbackTo } else { StmtKind::TxRollback }
+    "rollback" => {
+      let (w1, p1) = sql_read_kw(sql, p0, end)
+      let w2 = if w1 == "transaction" { sql_read_kw(sql, p1, end).0 } else { w1 }
+      if w2 == "to" { StmtKind::RollbackTo } else { StmtKind::TxRollback }
+    }
     "savepoint" => StmtKind::Savepoint
     "release" => StmtKind::Release
     _ => StmtKind::Write
@@ -377,7 +381,9 @@ fn sql_sp_name(sql : String, start : Int, end : Int, kind : StmtKind) -> Option[
   let mut p = sql_read_kw(sql, start, end).1
   if kind is StmtKind::Release { let (w1, p1) = sql_read_kw(sql, p, end); if w1 == "savepoint" { p = p1 } }
   else if kind is StmtKind::RollbackTo {
-    let (w1, p1) = sql_read_kw(sql, p, end); if w1 != "to" { return None }
+    let (w0, p0) = sql_read_kw(sql, p, end)
+    let (w1, p1) = if w0 == "transaction" { sql_read_kw(sql, p0, end) } else { (w0, p0) }
+    if w1 != "to" { return None }
     let (w2, p2) = sql_read_kw(sql, p1, end); p = if w2 == "savepoint" { p2 } else { p1 }
   }
   match sql_read_ident(sql, p, end) { Some((name, _)) => Some(name); None => None }
@@ -408,38 +414,12 @@ fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_mult
       self.tx_owner = TxOwner::Idle
     }
     StmtKind::MultiStmt =>
-    if allow_multi {
-      match sql_scan_stmts(sql) {
-        None => self.enter_bare_tx(ro_before)
-        Some(stmts) => {
-          let mut outer_tx = owner_is_active(self.tx_owner); let mut sim_open = outer_tx; let sp_names : Array[String] = []; let mut reentered = false; let mut saw_rel = false; let mut saw_outer_rel = false
-          for sp in stmts {
-            match classify_span(sql, sp.0, sp.1) {
-              StmtKind::TxBegin => { sim_open = true; outer_tx = true; reentered = true }
-              StmtKind::Savepoint => { if !sim_open || saw_outer_rel { reentered = true }; sim_open = true; sp_names.push(match sql_sp_name(sql, sp.0, sp.1, StmtKind::Savepoint) { Some(n) => n; None => "" }) }
-              StmtKind::Release => {
-                saw_rel = true; let nm = match sql_sp_name(sql, sp.0, sp.1, StmtKind::Release) { Some(n) => n; None => "" }
-                let mut hit = -1; let mut j = sp_names.length() - 1
-                while j >= 0 { if nm != "" && sp_names[j] == nm { hit = j; break }; j -= 1 }
-                if hit >= 0 { while sp_names.length() > hit { let _ = sp_names.pop() }; if !outer_tx && sp_names.length() == 0 { sim_open = false } }
-                else { saw_outer_rel = true; sp_names.clear(); if !outer_tx { sim_open = false } }
-              }
-              StmtKind::RollbackTo => {
-                let nm = match sql_sp_name(sql, sp.0, sp.1, StmtKind::RollbackTo) { Some(n) => n; None => "" }
-                let mut hit = -1; let mut j = sp_names.length() - 1
-                while j >= 0 { if nm != "" && sp_names[j] == nm { hit = j; break }; j -= 1 }
-                if hit >= 0 { while sp_names.length() > hit + 1 { let _ = sp_names.pop() } } else { sp_names.clear() }
-              }
-              StmtKind::TxCommit | StmtKind::TxRollback => { sim_open = false; outer_tx = false; sp_names.clear() }
-              _ => ()
-            }
-          }
-          if reentered { if sim_open { self.enter_bare_tx(ro_before) } else { let _ = self.next_tx_gen(); self.tx_owner = TxOwner::Idle } }
-          else if !sim_open { self.tx_owner = TxOwner::Idle }
-          if saw_rel && (self.tx_owner is TxOwner::Bare(_)) && self.sp_depth() == 0 && !self.closed && (self.probe_tx_open() is SqlResult::Ok(Some(false))) {
-            self.tx_owner = TxOwner::Idle
-          }
-        }
+    if allow_multi && multi_stmt_has_kind(sql, false) {
+      if !self.closed && (self.probe_tx_open() is SqlResult::Ok(Some(false))) {
+        let _ = self.next_tx_gen()
+        self.tx_owner = TxOwner::Idle
+      } else {
+        self.enter_bare_tx(ro_before)
       }
     }
   }
@@ -479,6 +459,11 @@ fn Sql::classify_and_gate(
     }
   }
   let bare_commit = (self.tx_owner is TxOwner::Bare(_)) && !internal_sp && is_commit_or_release(sql, kind)
+  if (self.tx_owner is TxOwner::Bare(g)) && self.tx_fatal_gen == g {
+    if is_pure_read { return GateAction::Proceed(kind) }
+    if bare_commit { return GateAction::RollbackAndErr("sql transaction hit fatal error") }
+    return if kind is StmtKind::TxRollback { GateAction::Proceed(kind) } else { GateAction::Reject("sql transaction hit fatal error") }
+  }
   if self.read_only {
     if is_pure_read { return GateAction::Proceed(kind) }
     if bare_commit { return GateAction::RollbackAndErr("sql handle read-only") }
@@ -487,11 +472,6 @@ fn Sql::classify_and_gate(
     if (kind is StmtKind::TxRollback || kind is StmtKind::RollbackTo) &&
     (owner_is_active(self.tx_owner) || self.sp_depth() > 0) { return GateAction::Proceed(kind) }
     return if is_query { GateAction::Reject("sql handle read-only") } else { GateAction::SkipOk }
-  }
-  if (self.tx_owner is TxOwner::Bare(g)) && self.tx_fatal_gen == g {
-    if is_pure_read { return GateAction::Proceed(kind) }
-    if bare_commit { return GateAction::RollbackAndErr("sql transaction hit fatal error") }
-    return if kind is StmtKind::TxRollback { GateAction::Proceed(kind) } else { GateAction::Reject("sql transaction hit fatal error") }
   }
   if bare_commit && self.tx_fatal_gen == owner_gen(self.tx_owner) { return GateAction::RollbackAndErr("sql transaction hit fatal error") }
   if bare_commit && self.is_tx_tainted() { return GateAction::RollbackAndErr("sql transaction tainted read-only") }

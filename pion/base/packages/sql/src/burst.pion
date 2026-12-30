@@ -245,8 +245,8 @@ pub fn Burst::in_host_tx[T](db : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[
               db.tx_owner = TxOwner::Idle
               db.savepoint_owners.clear()
             }
+            db.run_savepoint_undo(1)
           }
-          db.run_savepoint_undo(1)
         }
       }
     }
@@ -275,6 +275,9 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
   if self.db.settling { return SqlResult::Err(shell::ShellError::{ message: "sql transaction settling" }) }
   if self.db.undo_depth > 0 { return SqlResult::Err(shell::ShellError::{ message: "sql write refused during savepoint undo" }) }
   if self.retired { return SqlResult::Err(self.retired_err()) }
+  if owner_is_active(self.db.tx_owner) && self.db.tx_fatal_gen == owner_gen(self.db.tx_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "sql transaction hit fatal error" })
+  }
   if self.open {
     match self.bound_owner {
       Some(exp) => if !owner_same(self.db.tx_owner, exp) {
@@ -296,9 +299,6 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
       None => ()
     }
     return SqlResult::Ok(())
-  }
-  if owner_is_active(self.db.tx_owner) && self.db.tx_fatal_gen == owner_gen(self.db.tx_owner) {
-    return SqlResult::Err(shell::ShellError::{ message: "sql transaction hit fatal error" })
   }
   if self.db.read_only && !self.db.closed && !owner_is_active(self.db.tx_owner) {
     return SqlResult::Ok(())
