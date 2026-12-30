@@ -46,7 +46,16 @@ const L4ES_TOKEN_PURPOSE = "monoid-l4es-token";
 const GARDEN_TOKEN_PURPOSE = "garden-token";
 const GARDEN_GRANT_PURPOSE = "garden-grant";
 import { DirectoryRelays } from "./directory/relays";
-import { NO_ENTERPRISE, type DirectoryEnterprise, type SsoRequirement } from "./enterprise";
+import {
+  NO_ENTERPRISE,
+  type DirectoryEnterprise,
+  type OrgSsoFinalizeInput,
+  type OrgSsoFinalizeResult,
+  type OrgSsoLinkCandidate,
+  type OrgSsoLoginConfig,
+  type OrgSsoLoginResolution,
+  type SsoRequirement,
+} from "./enterprise";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
@@ -359,6 +368,26 @@ export class CoreDirectory extends DurableObject<Env> {
 
   federatedAccount(issuer: string, externalSub: string, email: string, fallback: string) {
     return this.#workspaces.federatedAccount(issuer, externalSub, email, fallback);
+  }
+
+  hasOrgSsoLogin(): boolean {
+    return this.enterprise.hasOrgSsoLogin?.() ?? false;
+  }
+
+  lookupOrgSsoForLogin(query: { org: string } | { email: string }): OrgSsoLoginConfig | null | Promise<OrgSsoLoginConfig | null> {
+    return this.enterprise.lookupOrgSsoForLogin?.(query) ?? null;
+  }
+
+  resolveOrgSsoLogin(input: { org: string; gen: number; issuer: string; oidcSub: string; oidcEmail?: string }): OrgSsoLoginResolution {
+    return this.enterprise.resolveOrgSsoLogin?.(input) ?? { status: "refused", code: "org_sso_unavailable" };
+  }
+
+  checkOrgSsoLinkCandidate(input: { org: string; gen: number; issuer: string; oidcSub: string; email: string }): OrgSsoLinkCandidate {
+    return this.enterprise.checkOrgSsoLinkCandidate?.(input) ?? { ok: false, code: "org_sso_unavailable" };
+  }
+
+  finalizeOrgSsoLogin(input: OrgSsoFinalizeInput): OrgSsoFinalizeResult | Promise<OrgSsoFinalizeResult> {
+    return this.enterprise.finalizeOrgSsoLogin?.(input) ?? { ok: false, code: "org_sso_unavailable" };
   }
 
   appleAccount(appleSub: string, email: string): { status: "linked" | "conflict"; account: { sub: string; email: string; name: string; picture: string } } | { status: "new" } {

@@ -169,6 +169,8 @@ export interface Env {
   REVIEW_ACCOUNTS?: string;
   /** Cloudflare Email Service's send_email binding (wrangler.jsonc), which sends the sign-in codes (mail.ts). */
   EMAIL?: Mailer;
+  /** Test-only escape hatch allowing `http://127.0.0.1` / `http://localhost` for org SSO OIDC endpoints. Never set in production. */
+  ORG_SSO_ALLOW_LOOPBACK?: string;
   /** The address the codes come from (its domain onboarded for sending). Unset, or without EMAIL: nobody signs in with
    * an email, and a sign-in goes straight to Google, as before there was another way. */
   EMAIL_FROM?: string;
