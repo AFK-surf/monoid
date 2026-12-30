@@ -542,7 +542,7 @@ fn short_device_id(device : String) -> String {
 
 // A member's device connected (serve.ts `serve`).
 fn Plane::member_accepted(self : Plane, handle : Int64, device : String, secs : Int64 = 0L) -> Unit {
-  if self.hub.sleep_committed {
+  if self.hub.sleep_committed || self.inbox.busy.is_sleep_committed() {
     self.release_accepted_conn(handle)
     let _ = self.issue(mesh_door::direct_conn_close(handle, 0, "station_sleeping"))
     return

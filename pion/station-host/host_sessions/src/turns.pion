@@ -586,6 +586,29 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 // input, thread and trigger its caller set go on with the run made now.
 // `login`: its local Claude login as its caller looked at it already (deliver_pending), taken as it is, not read again.
 fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, st : LoginStart, preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])], kept : Option[Running], login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
+  let gated = match owner.notices.sleep_plane {
+    Some(p) => {
+      if !p.try_begin_work() {
+        return Err("the station is going to sleep; try again shortly")
+      }
+      true
+    }
+    None => false
+  }
+  let res = start_runner_from_login_inner(w, s, e, db, owner, st, preplanned, kept, login=login, failure~)
+  if gated {
+    match owner.notices.sleep_plane {
+      Some(p) => {
+        if res.is_ok() { p.note_turn_running() }
+        p.end_begin_work()
+      }
+      None => ()
+    }
+  }
+  res
+}
+
+fn start_runner_from_login_inner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, st : LoginStart, preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])], kept : Option[Running], login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
   let row = st.row
   let key = st.key
   let turn = st.turn

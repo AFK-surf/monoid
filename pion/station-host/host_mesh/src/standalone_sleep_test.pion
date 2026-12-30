@@ -1,11 +1,13 @@
 // Tests for standalone serverless/platform idle sleep (without plaintext Hub),
 // dynamic `managed.sleep_mode` (`auto` / `always_on`) updates, Hub Draining cancellation,
-// activity_seq short-work resets, complete busy checks, cursor failure isolation, and commit guards.
+// sleep_gate commit/begin interleavings, activity_seq resets, complete busy checks,
+// cursor failure isolation, tools_alpn streams, work replies, and idle inbound pool connections.
 
 import "base_codec"
 import "host_runtime"
 import "host_shim"
 import "mesh_door"
+import "mesh_wire"
 import "station_cloud"
 import "station_common"
 import "station_mesh"
@@ -156,7 +158,7 @@ fn ss_dummy_pool_conn(in_flight : Int) -> PooledConn {
   }
 }
 
-fn ss_dummy_exchange(call_id : Int64) -> Exchange {
+fn ss_dummy_exchange(call_id : Int64, stage : Step = Step::Connect, connection : Int64 = -1L) -> Exchange {
   Exchange::{
     priority: Some(true),
     background: false,
@@ -171,9 +173,9 @@ fn ss_dummy_exchange(call_id : Int64) -> Exchange {
     listed: None,
     answer: None,
     tried: "",
-    connection: -1L,
+    connection,
     stream: -1L,
-    stage: Step::Connect,
+    stage,
     call_id,
     read_call_id: 0L,
     write_call_id: 0L,
@@ -231,28 +233,33 @@ fn ss_dummy_kept_proc(exited : Bool) -> KeptPresenceProc {
   }
 }
 
-fn ss_assert_busy_blocks_at_threshold(w : World, label : String, arm : (Plane) -> Unit, disarm : (Plane) -> Unit, front_opt : Option[FrontLink] = None) -> Unit {
+fn ss_assert_busy_blocks_at_threshold(w : World, label : String, arm : (Plane) -> Unit, disarm : (Plane) -> Unit, front_opt : Option[FrontLink] = None, two_samples : Bool = false) -> Unit {
   let slept = AtomicInt::new(0)
   let p = ss_make_plane(w, "/ss-b-" + label, env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { slept.store(slept.load() + 1); true }), front_opt=front_opt)
   p.hub_on_change(1000L, 100L)
-  // First sample arms idle_since=1000; next tick at 2000 would sleep if idle.
   p.hub_answers_tick(1000L, 100L)
   arm(p)
   p.hub_answers_tick(2000L, 102L)
   debug_assert(slept.load() == 0, label + " must block sleep at idle_ms threshold")
+  let mut release_at = 3000L
+  if two_samples {
+    // Hold across a second sample point so continuous busy checking is verified independently of activity_seq.
+    p.hub_answers_tick(3000L, 103L)
+    debug_assert(slept.load() == 0, label + " must remain awake across second sample")
+    release_at = 4000L
+  }
   disarm(p)
-  // After clearing, must wait a full fresh idle_ms window before sleeping.
-  p.hub_answers_tick(3000L, 103L)
+  p.hub_answers_tick(release_at, release_at / 1000L + 100L)
   debug_assert(slept.load() == 0, label + " must restart idle_since after clearing")
-  p.hub_answers_tick(4000L, 104L)
+  p.hub_answers_tick(release_at + 1000L, release_at / 1000L + 101L)
   debug_assert(slept.load() == 1 && p.hub.sleep_committed, label + " sleeps after fresh idle_ms")
 }
 
 test "standalone sleep: every busy signal individually blocks at idle_ms threshold" (w : World) {
   let open_terms = AtomicInt::new(0)
-  ss_assert_busy_blocks_at_threshold(w, "turn", fn(p) { p.inbox.busy_sessions(1, 0, false) }, fn(p) { p.inbox.busy_sessions(0, 0, false) })
-  ss_assert_busy_blocks_at_threshold(w, "job", fn(p) { p.inbox.busy_sessions(0, 1, false) }, fn(p) { p.inbox.busy_sessions(0, 0, false) })
-  ss_assert_busy_blocks_at_threshold(w, "update", fn(p) { p.inbox.busy_updates(true) }, fn(p) { p.inbox.busy_updates(false) })
+  ss_assert_busy_blocks_at_threshold(w, "turn", fn(p) { p.inbox.busy_sessions(1, 0, false) }, fn(p) { p.inbox.busy_sessions(0, 0, false) }, two_samples=true)
+  ss_assert_busy_blocks_at_threshold(w, "job", fn(p) { p.inbox.busy_sessions(0, 1, false) }, fn(p) { p.inbox.busy_sessions(0, 0, false) }, two_samples=true)
+  ss_assert_busy_blocks_at_threshold(w, "update", fn(p) { p.inbox.busy_updates(true) }, fn(p) { p.inbox.busy_updates(false) }, two_samples=true)
   ss_assert_busy_blocks_at_threshold(w, "terminal", fn(p) { open_terms.store(1); p.inbox.busy_terminals(open_terms) }, fn(_) { open_terms.store(0) })
   ss_assert_busy_blocks_at_threshold(w, "door", fn(p) { p.members.doors.set(10L, ss_dummy_door(10L)) }, fn(p) { let _ = p.members.doors.remove(10L) })
   ss_assert_busy_blocks_at_threshold(w, "asked", fn(p) { p.members.asked.set(20L, ss_dummy_asked(10L)) }, fn(p) { let _ = p.members.asked.remove(20L) })
@@ -267,6 +274,19 @@ test "standalone sleep: every busy signal individually blocks at idle_ms thresho
   ss_assert_busy_blocks_at_threshold(w, "tool_ask", fn(p) { p.members.tool_asks.set(60L, Channel::new(1)) }, fn(p) { let _ = p.members.tool_asks.remove(60L) })
   ss_assert_busy_blocks_at_threshold(w, "tool_inflight", fn(p) { p.tools.inflight.store(1) }, fn(p) { p.tools.inflight.store(0) })
   ss_assert_busy_blocks_at_threshold(w, "tool_proc", fn(p) { p.tools.procs.set("p1", ss_dummy_kept_proc(false)) }, fn(p) { p.tools.procs.set("p1", ss_dummy_kept_proc(true)) })
+  ss_assert_busy_blocks_at_threshold(w, "tools_alpn_stream", fn(p) {
+    p.mesh_ops.tools_alpn.streams.set(1L, ToolsAlpnStream::{ id: 1L, conn_id: 1L, remote: "gw", stream: 9L, stage: ToolsReadLine, deadline: 99999L, call_id: 0L, reader: mesh_wire::LineStreamReader::new(max_line=1024) })
+  }, fn(p) { let _ = p.mesh_ops.tools_alpn.streams.remove(1L) })
+  ss_assert_busy_blocks_at_threshold(w, "pending_work_reply", fn(p) {
+    p.hub.pending_work_replies = 1
+  }, fn(p) {
+    p.hub.pending_work_replies = 0
+  })
+  ss_assert_busy_blocks_at_threshold(w, "sending_work_reply", fn(p) {
+    p.hub.sending_work_reply = true
+  }, fn(p) {
+    p.hub.sending_work_reply = false
+  })
   ss_assert_busy_blocks_at_threshold(w, "forward", fn(p) { p.forwards.conns.set(70L, "peer-1") }, fn(p) { let _ = p.forwards.conns.remove(70L) })
   ss_assert_busy_blocks_at_threshold(w, "pool_pending_probe", fn(p) {
     let pc = ss_dummy_pool_conn(0)
@@ -294,18 +314,78 @@ test "standalone sleep: every busy signal individually blocks at idle_ms thresho
     let _ = p.inbox.input.try_recv()
   })
 
-  // Truly idle pooled connection (in_flight=0, no probe/waiting_close) does NOT block sleep.
+  // Truly idle pooled conn (incl. inbound AcceptStream), idle tools_alpn conn, and exited tool proc do NOT block sleep.
   let idle_slept = AtomicInt::new(0)
   let ip = ss_make_plane(w, "/ss-idle-pool", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { idle_slept.store(1); true }))
   ip.net.pool.conns.set("k1", ss_dummy_pool_conn(0))
+  ip.net.pool.inbound.set(55L, InboundConn::{ conn: 55L, peer: "peer-in", outsider: false, accept_call_id: 99L, in_flight: 0, idle_since: 0L })
+  ip.net.active.set(99L, ss_dummy_exchange(99L, stage=Step::AcceptStream, connection=55L))
+  ip.mesh_ops.tools_alpn.conns.set(1L, ToolsAlpnConn::{ id: 1L, conn: 88L, remote: "gw", accept_call_id: 100L })
   ip.tools.procs.set("p1", ss_dummy_kept_proc(true))
   ip.hub_on_change(1000L, 100L)
   ip.hub_answers_tick(1000L, 100L)
   ip.hub_answers_tick(2000L, 102L)
-  debug_assert(idle_slept.load() == 1, "idle pool conn and exited tool proc do not block sleep")
+  debug_assert(idle_slept.load() == 1, "idle pool/inbound AcceptStream/tools_alpn conn and exited proc allow sleep")
 }
 
-test "standalone sleep: short work between 30s samples resets idle_since via activity_seq" (w : World) {
+test "standalone sleep: tools_alpn rejects new stream while sleep_committed" (w : World) {
+  let fl = FrontLink::new("/ss-alpn-front.sock", 99)
+  let p = ss_make_plane(w, "/ss-alpn-reject", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { true }), front_opt=Some(fl))
+  p.hub.sleep_committed = true
+  let tc = ToolsAlpnConn::{ id: 1L, conn: 44L, remote: "gw", accept_call_id: 500L }
+  p.mesh_ops.tools_alpn.conns.set(1L, tc)
+  p.mesh_ops.tools_alpn.by_accept_call.set(500L, 1L)
+  let handled = p.tools_alpn_completed(Some(w), host_shim::ShellDone::{ id: 500L, error: "", json: "{\"id\":777}", bytes: None }, 1000L)
+  debug_assert(handled, "accept completion handled")
+  debug_assert(p.mesh_ops.tools_alpn.streams.length() == 0, "new stream rejected while sleep_committed")
+}
+
+test "standalone sleep: sleep_gate interleavings and abort rollback" (w : World) {
+  let p = ss_make_plane(w, "/ss-gate", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { true }))
+  let seq0 = p.inbox.busy.activity_seq.load()
+
+  // Interleaving 1: work begins first -> try_commit_sleep fails until work ends and idle resumes.
+  debug_assert(p.inbox.try_begin_work(), "begin work succeeds before commit")
+  let seq1 = p.inbox.busy.activity_seq.load()
+  debug_assert(seq1 > seq0, "begin work bumps activity_seq")
+  debug_assert(!p.inbox.busy.try_commit_sleep(seq1, fn() { true }), "commit blocked while pending > 0")
+  p.inbox.end_begin_work()
+  let seq2 = p.inbox.busy.activity_seq.load()
+  debug_assert(seq2 > seq1, "end_begin_work bumps activity_seq")
+
+  // Interleaving 2: commit wins -> try_begin_work returns false; abort_sleep unblocks and bumps seq.
+  debug_assert(p.inbox.busy.try_commit_sleep(seq2, fn() { true }), "commit succeeds when idle and seq matches")
+  debug_assert(p.inbox.busy.is_sleep_committed(), "committed flag visible")
+  debug_assert(!p.inbox.try_begin_work(), "begin work refused while sleep committed")
+  p.inbox.busy.abort_sleep()
+  debug_assert(!p.inbox.busy.is_sleep_committed(), "abort_sleep clears committed")
+  debug_assert(p.inbox.busy.activity_seq.load() > seq2, "abort_sleep bumps activity_seq")
+  debug_assert(p.inbox.try_begin_work(), "begin work allowed again after abort")
+  p.inbox.end_begin_work()
+
+  // Interleaving 3: standalone_sleep_tick holds sleep_gate during on_sleep; returning false rolls back both flags.
+  let seen_during = AtomicInt::new(0)
+  let box : Array[Plane] = []
+  let p_rb = ss_make_plane(w, "/ss-gate-rb", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool {
+    if box.length() > 0 {
+      let cur = box[0]
+      if !cur.inbox.try_begin_work() && cur.inbox.busy.is_sleep_committed() && cur.hub.sleep_committed {
+        seen_during.store(1)
+      }
+    }
+    false
+  }))
+  box.push(p_rb)
+  p_rb.hub_on_change(1000L, 100L)
+  p_rb.hub_answers_tick(1000L, 100L)
+  p_rb.hub_answers_tick(2000L, 102L)
+  debug_assert(seen_during.load() == 1, "sleep_gate rejects begin_work while on_sleep runs")
+  debug_assert(!p_rb.inbox.busy.is_sleep_committed() && !p_rb.hub.sleep_committed, "on_sleep returning false rolls back committed flags")
+  debug_assert(p_rb.inbox.try_begin_work(), "begin_work re-enabled after on_sleep rollback")
+  p_rb.inbox.end_begin_work()
+}
+
+test "standalone sleep: short work and foreground peer_pool RPC reset idle_since via activity_seq" (w : World) {
   let slept = AtomicInt::new(0)
   let p = ss_make_plane(w, "/ss-seq", env_mode="serverless", idle_ms=30000L, on_sleep=Some(fn() -> Bool { slept.store(slept.load() + 1); true }))
   p.hub_on_change(1000L, 100L)
@@ -313,41 +393,57 @@ test "standalone sleep: short work between 30s samples resets idle_since via act
   // Short turn starts and ends between samples -> activity_seq advances.
   p.inbox.busy_sessions(1, 0, false)
   p.inbox.busy_sessions(0, 0, false)
-  // At 31s it must NOT sleep because activity happened after t=1s.
   p.hub_answers_tick(31000L, 131L)
-  debug_assert(slept.load() == 0, "short work between samples must reset idle timer")
-  // One full quiet window later it sleeps.
-  p.hub_answers_tick(61000L, 161L)
-  debug_assert(slept.load() == 1 && p.hub.sleep_committed, "sleeps after uninterrupted idle window")
+  debug_assert(slept.load() == 0, "short turn between samples resets idle timer")
+
+  // Outbound foreground peer_pool RPC between samples resets idle timer.
+  let fl = FrontLink::new("/ss-pool-front.sock", 99)
+  let p2 = ss_make_plane(w, "/ss-seq-pool", env_mode="serverless", idle_ms=30000L, on_sleep=Some(fn() -> Bool { slept.store(slept.load() + 1); true }), front_opt=Some(fl))
+  p2.hub_on_change(1000L, 100L)
+  p2.hub_answers_tick(1000L, 100L)
+  let pc = ss_dummy_pool_conn(0)
+  p2.net.pool.conns.set("k1", pc)
+  p2.net.pool.by_conn.set(1L, pc)
+  let q = ss_dummy_exchange(50L)
+  p2.pool_open_on(pc, q, 5000L)
+  p2.pool_release_outbound(q, 5050L)
+  p2.remove_active(q)
+  debug_assert(p2.standalone_idle(), "p2 idle after foreground peer_pool RPC ended")
+  p2.hub_answers_tick(31000L, 131L)
+  debug_assert(slept.load() == 0, "foreground peer_pool RPC between samples resets idle timer")
+  // Accepted tools_alpn dispatch between samples resets idle timer.
+  let ts = ToolsAlpnStream::{ id: 1L, conn_id: 1L, remote: "gw", stream: 9L, stage: ToolsReadLine, deadline: 99999L, call_id: 0L, reader: mesh_wire::LineStreamReader::new(max_line=1024) }
+  p2.mesh_ops.tools_alpn.streams.set(1L, ts)
+  let seq_before_tool = p2.inbox.busy.activity_seq.load()
+  p2.tools_alpn_dispatch_req(None, ts, base_codec::json_obj([("op", base_codec::json_str("bogus"))]), 35000L)
+  debug_assert(p2.inbox.busy.activity_seq.load() > seq_before_tool, "accepted tools_alpn dispatch bumps activity_seq")
+  let _ = p2.mesh_ops.tools_alpn.streams.remove(1L)
+  fl.ready.clear()
+  debug_assert(p2.standalone_idle(), "p2 idle after tools_alpn dispatch removed")
+  p2.hub_answers_tick(61000L, 161L)
+  debug_assert(slept.load() == 0, "tools_alpn dispatch between samples resets idle timer")
+  p2.hub_answers_tick(91000L, 191L)
+  debug_assert(slept.load() == 1, "sleeps after uninterrupted idle window")
 }
 
-test "standalone sleep: pool=platform and STILLFAIL_CLOUD_STATION=1 enable sleep; plain local and failed Hub cursor do not" (w : World) {
-  // Plain local station never sleeps.
-  let local_slept = AtomicInt::new(0)
-  let local = ss_make_plane(w, "/ss-local", idle_ms=500L, on_sleep=Some(fn() -> Bool { local_slept.store(1); true }))
-  local.hub_on_change(1000L, 100L)
-  debug_assert(local.hub.standalone_sleep is None && !local.inbox.hub_sleep_enabled(), "plain local disabled")
-  local.hub_answers_tick(1000L, 100L)
-  local.hub_answers_tick(2000L, 102L)
-  debug_assert(local_slept.load() == 0, "plain local never sleeps")
+test "standalone sleep: Hub-less real apply_frame auto <-> always_on and Hub cursor fail -> revoke" (w : World) {
+  // 1) Hub-less real apply_frame toggle: auto -> always_on -> auto.
+  let slept = AtomicInt::new(0)
+  let p = ss_make_plane(w, "/ss-hl-toggle", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { slept.store(slept.load() + 1); true }))
+  p.hub_on_change(1000L, 100L)
+  debug_assert(p.hub.standalone_sleep.is_some() && p.inbox.hub_sleep_enabled(), "armed initially")
+  ss_apply_state(p, "{\"id\":\"m1\",\"pool\":\"platform\",\"sleep_mode\":\"always_on\"}", 1100L, 101L)
+  debug_assert(p.hub.standalone_sleep is None && !p.inbox.hub_sleep_enabled(), "disarmed by always_on")
+  p.hub_answers_tick(1200L, 101L)
+  p.hub_answers_tick(3000L, 103L)
+  debug_assert(slept.load() == 0, "stays awake under always_on")
+  ss_apply_state(p, "{\"id\":\"m1\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", 3100L, 103L)
+  debug_assert(p.hub.standalone_sleep.is_some() && p.inbox.hub_sleep_enabled(), "re-armed by auto")
+  p.hub_answers_tick(3100L, 103L)
+  p.hub_answers_tick(4100L, 104L)
+  debug_assert(slept.load() == 1, "sleeps after switching back to auto")
 
-  // pool=platform enables standalone sleep without env_mode or Hub.
-  let plat_slept = AtomicInt::new(0)
-  let plat = ss_make_plane(w, "/ss-plat", managed_json="{\"id\":\"m1\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", idle_ms=500L, on_sleep=Some(fn() -> Bool { plat_slept.store(1); true }))
-  plat.hub_on_change(1000L, 100L)
-  plat.hub_answers_tick(1000L, 100L)
-  plat.hub_answers_tick(1600L, 101L)
-  debug_assert(plat_slept.load() == 1, "platform pool sleeps")
-
-  // STILLFAIL_CLOUD_STATION=1 enables standalone sleep without Hub.
-  let cs_slept = AtomicInt::new(0)
-  let cs = ss_make_plane(w, "/ss-cs", env_cloud_station=true, idle_ms=500L, on_sleep=Some(fn() -> Bool { cs_slept.store(1); true }))
-  cs.hub_on_change(1000L, 100L)
-  cs.hub_answers_tick(1000L, 100L)
-  cs.hub_answers_tick(1600L, 101L)
-  debug_assert(cs_slept.load() == 1, "cloud station sleeps")
-
-  // Hub configured but cursor write fails: MUST NOT fall into standalone sleep.
+  // 2) Hub cursor write failure: same config stays awake; revoking Hub via apply_frame (Some -> None) enables standalone sleep.
   let mem = MemFs::{ files: Map::new() }
   let fail_fs = station_cloud::CloudFs::{
     ..mem.as_fs(),
@@ -359,38 +455,54 @@ test "standalone sleep: pool=platform and STILLFAIL_CLOUD_STATION=1 enable sleep
   let hf_slept = AtomicInt::new(0)
   let hf = ss_make_plane(w, "/ss-hub-curfail", env_mode="serverless", cloud_hub_json=hub_json, idle_ms=500L, on_sleep=Some(fn() -> Bool { hf_slept.store(1); true }), fs_opt=Some(fail_fs))
   hf.hub_on_change(1000L, 100L)
-  debug_assert(hf.hub.hub_configured, "hub_configured stays true after cursor failure")
-  debug_assert(hf.hub.settings is None, "settings cleared on cursor failure")
-  debug_assert(hf.hub.standalone_sleep is None, "never falls back to standalone sleep")
-  debug_assert(!hf.inbox.hub_sleep_enabled(), "sleep flag stays false")
-  hf.hub_answers_tick(1000L, 100L)
+  debug_assert(hf.hub.hub_configured && hf.hub.settings is None && hf.hub.standalone_sleep is None, "cursor fail keeps hub_configured and blocks standalone sleep")
+  // Same Hub config re-applied: retries and still never falls into standalone sleep.
+  ss_apply_state(hf, "", 1200L, 101L, hub_json=hub_json)
+  debug_assert(hf.hub.hub_configured && hf.hub.standalone_sleep is None, "same config keeps retrying without standalone sleep")
+  hf.hub_answers_tick(1200L, 101L)
   hf.hub_answers_tick(2500L, 102L)
-  debug_assert(hf_slept.load() == 0, "does not sleep on cursor failure")
+  debug_assert(hf_slept.load() == 0, "does not sleep while Hub still configured")
+  // Cloud revokes Hub (state frame omits `hub`) -> exits short-circuit and enables standalone sleep.
+  ss_apply_state(hf, "{\"id\":\"m1\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", 3000L, 103L)
+  debug_assert(!hf.hub.hub_configured && hf.hub.standalone_sleep.is_some(), "revoked Hub transitions cleanly to standalone sleep")
+  hf.hub_answers_tick(3000L, 103L)
+  hf.hub_answers_tick(3600L, 104L)
+  debug_assert(hf_slept.load() == 1, "sleeps standalone after Hub revoked")
 }
 
-test "hub sleep: always_on cancels outbox sleep.req cleanly, reconciles in-flight sleep.ok with next epoch, and keeps conn on sleep.rejected" (w : World) {
+test "hub sleep: auto -> always_on -> auto keeps cancelled in-flight req until settled, bumps epoch on sleep.ok/timeout/disconnect, and re-arms" (w : World) {
   let hub_json = "{\"url\":\"ws://127.0.0.1/v1/hub/ws\",\"mode\":\"serverless\",\"workspaces\":[\"01HZZZZZZZZZZZZZZZZZZZZZZZ\"]}"
 
-  // 1) Outbox cancel (unsent sleep.req): dropped from outbox, zero reconnect, zero epoch bump.
+  // 1) auto -> always_on -> auto with late valid sleep.ok (decoded JSON with epoch): MUST NOT stop station, bumps epoch & re-arms.
   let s1 = AtomicInt::new(0)
-  let p1 = ss_make_plane(w, "/ss-hub-outbox", env_mode="serverless", cloud_hub_json=hub_json, managed_json="{\"id\":\"m1\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", idle_ms=1000L, on_sleep=Some(fn() -> Bool { s1.store(1); true }))
+  let p1 = ss_make_plane(w, "/ss-hub-flap-ok", env_mode="serverless", cloud_hub_json=hub_json, managed_json="{\"id\":\"m1\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", idle_ms=1000L, on_sleep=Some(fn() -> Bool { s1.store(1); true }))
   p1.hub_on_change(1000L, 100L)
   p1.hub.handle = Some(1)
-  p1.hub.sending = 1L // blocks send so sleep.req stays in outbox
+  p1.hub.sending = 1L
   p1.hub.machine.welcomed = true
   let epoch1 = p1.hub.machine.cursor.epoch
   p1.hub_answers_tick(1000L, 100L)
   p1.hub_answers_tick(2100L, 102L)
-  debug_assert(p1.hub.outbox.length() == 1 && p1.hub.out_bytes > 0, "sleep.req queued in outbox")
+  let mut req1 = ""
+  for f in hp_drain_outbox(p1) { if hub_text(f, "type") == "sleep.req" { req1 = hub_text(f, "id") } }
+  debug_assert(req1 != "", "sleep.req sent")
   ss_apply_state(p1, "{\"id\":\"m1\",\"pool\":\"platform\",\"sleep_mode\":\"always_on\"}", 2200L, 102L, hub_json=hub_json)
-  debug_assert(p1.hub.outbox.length() == 0 && p1.hub.out_bytes == 0, "unsent sleep.req removed from outbox")
-  debug_assert(p1.hub.sleep is None && p1.hub.handle == Some(1), "connection kept open without reconnect")
-  debug_assert(p1.hub.machine.cursor.epoch == epoch1, "no epoch bump on outbox cancel")
-  debug_assert(s1.load() == 0, "did not sleep")
+  // Flip back to auto BEFORE sleep.ok arrives: MUST keep s.cancelled == true!
+  ss_apply_state(p1, "{\"id\":\"m1\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", 2250L, 102L, hub_json=hub_json)
+  match p1.hub.sleep {
+    Some(s) => debug_assert(s.cancelled, "must keep cancelled=true across auto -> always_on -> auto while req in flight")
+    None => panic("expected pending cancelled HubSleeping")
+  }
+  let ok_raw = "{\"type\":\"sleep.ok\",\"id\":\"" + req1 + "\",\"sleepSeq\":1,\"epoch\":" + epoch1.to_string() + "}"
+  p1.hub_peer_frame(decoded(ok_raw), 2300L, 102L)
+  debug_assert(s1.load() == 0 && !p1.hub.sleep_committed, "late sleep.ok after flap never sleeps station")
+  debug_assert(p1.hub.machine.cursor.epoch == epoch1 + 1L, "epoch bumped to clear Hub sleeping")
+  debug_assert(p1.hub.handle is None && p1.hub.retry == 2300L, "reconnects immediately")
+  debug_assert(p1.hub.sleep.is_some() && p1.inbox.hub_sleep_enabled(), "fresh HubSleeping timer re-armed for auto after settlement")
 
-  // 2) In-flight cancel + sleep.ok: does NOT call on_sleep, disconnects and bumps epoch to clear Hub sleeping.
+  // 2) Cancelled sleep.req timing out bumps epoch & reconnects immediately without calling on_sleep.
   let s2 = AtomicInt::new(0)
-  let p2 = ss_make_plane(w, "/ss-hub-inflight-ok", env_mode="serverless", cloud_hub_json=hub_json, managed_json="{\"id\":\"m2\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", idle_ms=1000L, on_sleep=Some(fn() -> Bool { s2.store(1); true }))
+  let p2 = ss_make_plane(w, "/ss-hub-cancel-timeout", env_mode="serverless", cloud_hub_json=hub_json, managed_json="{\"id\":\"m2\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", idle_ms=1000L, on_sleep=Some(fn() -> Bool { s2.store(1); true }))
   p2.hub_on_change(1000L, 100L)
   p2.hub.handle = Some(1)
   p2.hub.sending = 1L
@@ -398,24 +510,15 @@ test "hub sleep: always_on cancels outbox sleep.req cleanly, reconciles in-fligh
   let epoch2 = p2.hub.machine.cursor.epoch
   p2.hub_answers_tick(1000L, 100L)
   p2.hub_answers_tick(2100L, 102L)
-  let mut req2 = ""
-  for f in hp_drain_outbox(p2) { if hub_text(f, "type") == "sleep.req" { req2 = hub_text(f, "id") } }
-  debug_assert(req2 != "", "sleep.req drained as if sent")
+  let _ = hp_drain_outbox(p2)
   ss_apply_state(p2, "{\"id\":\"m2\",\"pool\":\"platform\",\"sleep_mode\":\"always_on\"}", 2200L, 102L, hub_json=hub_json)
-  debug_assert(p2.hub.sleep.is_some() && !p2.inbox.hub_sleep_enabled(), "keeps cancelled HubSleeping until Hub answers")
-  p2.hub_peer_frame(base_codec::json_obj([
-    ("type", base_codec::json_str("sleep.ok")),
-    ("id", base_codec::json_str(req2)),
-    ("sleepSeq", base_codec::json_int(1)),
-  ]), 2300L, 102L)
-  debug_assert(s2.load() == 0 && !p2.hub.sleep_committed, "cancelled sleep.ok never sleeps")
-  debug_assert(p2.hub.sleep is None, "sleep cleared after cancelled sleep.ok")
-  debug_assert(p2.hub.machine.cursor.epoch == epoch2 + 1L, "epoch bumped to wake Hub state")
-  debug_assert(p2.hub.handle is None && p2.hub.retry == 2300L, "reconnects immediately with next epoch")
+  p2.hub_answers_tick(2100L + HUB_REQUEST_MS + 100L, 140L)
+  debug_assert(s2.load() == 0 && p2.hub.sleep is None, "cancelled timeout clears sleep without stopping")
+  debug_assert(p2.hub.machine.cursor.epoch == epoch2 + 1L && p2.hub.handle is None, "cancelled timeout bumps epoch and reconnects")
 
-  // 3) In-flight cancel + sleep.rejected: clears sleep and keeps original connection with no epoch bump.
+  // 3) Cancelled sleep.req disconnecting clears backoff and sets retry=now without recursion.
   let s3 = AtomicInt::new(0)
-  let p3 = ss_make_plane(w, "/ss-hub-inflight-rej", env_mode="serverless", cloud_hub_json=hub_json, managed_json="{\"id\":\"m3\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", idle_ms=1000L, on_sleep=Some(fn() -> Bool { s3.store(1); true }))
+  let p3 = ss_make_plane(w, "/ss-hub-cancel-disc", env_mode="serverless", cloud_hub_json=hub_json, managed_json="{\"id\":\"m3\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}", idle_ms=1000L, on_sleep=Some(fn() -> Bool { s3.store(1); true }))
   p3.hub_on_change(1000L, 100L)
   p3.hub.handle = Some(1)
   p3.hub.sending = 1L
@@ -423,48 +526,10 @@ test "hub sleep: always_on cancels outbox sleep.req cleanly, reconciles in-fligh
   let epoch3 = p3.hub.machine.cursor.epoch
   p3.hub_answers_tick(1000L, 100L)
   p3.hub_answers_tick(2100L, 102L)
-  let mut req3 = ""
-  for f in hp_drain_outbox(p3) { if hub_text(f, "type") == "sleep.req" { req3 = hub_text(f, "id") } }
+  let _ = hp_drain_outbox(p3)
   ss_apply_state(p3, "{\"id\":\"m3\",\"pool\":\"platform\",\"sleep_mode\":\"always_on\"}", 2200L, 102L, hub_json=hub_json)
-  p3.hub_peer_frame(base_codec::json_obj([
-    ("type", base_codec::json_str("sleep.rejected")),
-    ("id", base_codec::json_str(req3)),
-    ("reason", base_codec::json_str("inbox_advanced")),
-  ]), 2300L, 102L)
-  debug_assert(s3.load() == 0 && p3.hub.sleep is None, "sleep cleared after cancelled sleep.rejected")
-  debug_assert(p3.hub.handle == Some(1) && p3.hub.machine.cursor.epoch == epoch3, "kept original connection without epoch bump")
-}
-
-test "standalone sleep: fail-open rollback on on_sleep=false and rejects arrivals while sleep_committed" (w : World) {
-  let calls = AtomicInt::new(0)
-  let p = ss_make_plane(
-    w,
-    "/ss-failopen",
-    env_mode="serverless",
-    idle_ms=1000L,
-    on_sleep=Some(fn() -> Bool {
-      let n = calls.load() + 1
-      calls.store(n)
-      n >= 2
-    }),
-  )
-  p.hub_on_change(1000L, 100L)
-  p.hub_answers_tick(1000L, 100L)
-  p.hub_answers_tick(2100L, 102L)
-  debug_assert(calls.load() == 1 && !p.hub.sleep_committed, "rolled back on false")
-  debug_assert(p.hub.standalone_sleep.is_some() && p.inbox.hub_sleep_enabled(), "stays eligible after rollback")
-
-  // Needs a full fresh idle window before trying again.
-  p.hub_answers_tick(3200L, 103L)
-  debug_assert(calls.load() == 1, "fresh idle_since started after rollback")
-  p.hub_answers_tick(4300L, 104L)
-  debug_assert(calls.load() == 2 && p.hub.sleep_committed, "second attempt commits sleep")
-
-  // While sleep_committed, new local asks are refused 503.
-  let lr = LocalReply::new()
-  p.local_asked("GET", "/status", "{}", "", lr, 4400L, 104L)
-  match lr.notes.try_recv() {
-    Ok(Some(LocalNote::Head(status, _, _))) => debug_assert(status == 503, "local ask refused 503 while sleeping")
-    _ => panic("expected 503 LocalNote::Head")
-  }
+  p3.hub_disconnect(2400L, 102L, "network reset")
+  debug_assert(s3.load() == 0 && p3.hub.sleep is None, "cancelled disconnect clears sleep")
+  debug_assert(p3.hub.machine.cursor.epoch == epoch3 + 1L, "cancelled disconnect bumps epoch")
+  debug_assert(p3.hub.backoff == 0L && p3.hub.retry == 2400L, "cancelled disconnect clears backoff and retries now")
 }

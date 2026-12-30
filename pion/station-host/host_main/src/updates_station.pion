@@ -105,8 +105,20 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
   if !fs_mkdir_p(w, run_dir) { return Err((500, "cannot create the station's run directory", None)) }
   let _ = fs_remove(w, run_dir + "/update.exit")
   let _ = fs_remove(w, run_dir + "/update.step")
+  match self.busy {
+    Some(plane) => if !plane.try_begin_work() {
+      return Err((503, "the station is going to sleep; try again shortly", None))
+    }
+    None => ()
+  }
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = Some(at); i.failed = None; i.done = None })
-  match self.busy { Some(plane) => plane.busy_updates(true); None => () }
+  match self.busy {
+    Some(plane) => {
+      plane.busy_updates(true)
+      plane.end_begin_work()
+    }
+    None => ()
+  }
   let data = self.data
   let app = self.app
   let door = self.door

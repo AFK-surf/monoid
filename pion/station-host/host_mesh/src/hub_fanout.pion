@@ -57,6 +57,11 @@ struct HubSleeping {
 
 // What keeps a station awake: a turn running, a job, a terminal open (hub-sleep.ts `idle`), an update under way. Each part says its own,
 // read by the plane as it samples; never waited on.
+pub struct SleepGate {
+  committed : Bool
+  pending : Int
+}
+
 pub struct StationBusy {
   turns : AtomicInt
   jobs : AtomicInt
@@ -65,20 +70,87 @@ pub struct StationBusy {
   hub_sleep_enabled : AtomicInt
   // Monotonic counter bumped on work transitions/arrivals so short work between 30s samples resets standalone idle sleep.
   activity_seq : AtomicInt
+  sleep_gate : Mutex[SleepGate]
   // The terminals' own count (host_connects `ConnectsHandle.open_terminals`), once told where it is.
   terminals : Mutex[Option[AtomicInt]]
   memory : HubMemoryBridge
 }
 
 pub fn StationBusy::new() -> StationBusy {
-  StationBusy::{ turns: AtomicInt::new(0), jobs: AtomicInt::new(0), working: AtomicInt::new(1), updates: AtomicInt::new(0), hub_sleep_enabled: AtomicInt::new(0), activity_seq: AtomicInt::new(0), terminals: Mutex::new(None), memory: HubMemoryBridge::new() }
+  StationBusy::{
+    turns: AtomicInt::new(0),
+    jobs: AtomicInt::new(0),
+    working: AtomicInt::new(1),
+    updates: AtomicInt::new(0),
+    hub_sleep_enabled: AtomicInt::new(0),
+    activity_seq: AtomicInt::new(0),
+    sleep_gate: Mutex::new(SleepGate::{ committed: false, pending: 0 }),
+    terminals: Mutex::new(None),
+    memory: HubMemoryBridge::new(),
+  }
 }
 
 pub fn StationBusy::note_activity(self : StationBusy) -> Unit {
   let _ = self.activity_seq.fetch_add(1)
 }
 
+pub fn StationBusy::try_begin_work(self : StationBusy) -> Bool {
+  self.sleep_gate.with_lock(fn(g) {
+    if g.committed { return false }
+    self.sleep_gate.set(SleepGate::{ committed: false, pending: g.pending + 1 })
+    self.note_activity()
+    true
+  })
+}
+
+pub fn StationBusy::end_begin_work(self : StationBusy) -> Unit {
+  self.sleep_gate.with_lock(fn(g) {
+    let next_p = if g.pending > 0 { g.pending - 1 } else { 0 }
+    self.sleep_gate.set(SleepGate::{ committed: g.committed, pending: next_p })
+    self.note_activity()
+  })
+}
+
+pub fn StationBusy::is_sleep_committed(self : StationBusy) -> Bool {
+  self.sleep_gate.with_lock(fn(g) { g.committed })
+}
+
+pub fn StationBusy::try_commit_sleep(self : StationBusy, expected_seq : Int, idle_check : () -> Bool) -> Bool {
+  self.sleep_gate.with_lock(fn(g) {
+    if g.committed || g.pending > 0 || self.any() || self.activity_seq.load() != expected_seq || !idle_check() {
+      return false
+    }
+    self.sleep_gate.set(SleepGate::{ committed: true, pending: g.pending })
+    true
+  })
+}
+
+pub fn StationBusy::abort_sleep(self : StationBusy) -> Unit {
+  self.sleep_gate.with_lock(fn(g) {
+    self.sleep_gate.set(SleepGate::{ committed: false, pending: g.pending })
+    self.note_activity()
+  })
+}
+
 pub fn PlaneInbox::note_activity(self : PlaneInbox) -> Unit {
+  self.busy.note_activity()
+}
+
+pub fn PlaneInbox::try_begin_work(self : PlaneInbox) -> Bool {
+  self.busy.try_begin_work()
+}
+
+pub fn PlaneInbox::end_begin_work(self : PlaneInbox) -> Unit {
+  self.busy.end_begin_work()
+}
+
+pub fn PlaneInbox::note_job_running(self : PlaneInbox) -> Unit {
+  if self.busy.jobs.load() <= 0 { self.busy.jobs.store(1) }
+  self.busy.note_activity()
+}
+
+pub fn PlaneInbox::note_turn_running(self : PlaneInbox) -> Unit {
+  if self.busy.turns.load() <= 0 { self.busy.turns.store(1) }
   self.busy.note_activity()
 }
 
@@ -195,6 +267,7 @@ fn Plane::hub_answered(self : Plane, frame : base_codec::Json, kind : String, no
         h.sleep = None
         self.inbox.busy.hub_sleep_enabled.store(0)
         self.hub_next_epoch(now, secs)
+        self.hub_sync_sleep_policy(now)
       } else {
         // (refused otherwise: as not let, though awake only once the hub is heard again as a later session)
         self.hub_sleep_unknown(s, "asking the hub to sleep failed: " + hub_text(frame, "code"), now, secs)
@@ -350,6 +423,7 @@ fn Plane::hub_answers_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
           h.sleep = None
           self.inbox.busy.hub_sleep_enabled.store(0)
           self.hub_next_epoch(now, secs)
+          self.hub_sync_sleep_policy(now)
         } else {
           self.hub_sleep_unknown(s, "the hub did not answer sleep.req in time", now, secs)
         }
@@ -393,6 +467,7 @@ fn Plane::hub_sleep_answered(self : Plane, s : HubSleeping, let_sleep : Bool, fr
     } else {
       self.said.push("sleep cancelled by always_on; the hub kept this station awake")
     }
+    self.hub_sync_sleep_policy(now)
     return
   }
   match s.state.answered(let_sleep, self.hub_idle()) {
@@ -436,8 +511,9 @@ fn Plane::hub_next_epoch(self : Plane, now : Int64, secs : Int64) -> Unit {
 }
 
 // The connection lost: a request of this file's under way fails, and a station asking to sleep is a later session.
-fn Plane::hub_answers_lost(self : Plane, why : String) -> Unit {
+fn Plane::hub_answers_lost(self : Plane, why : String) -> Bool {
   let h = self.hub
+  let mut reconnect_now = false
   self.hub_connector_asks_lost()
   // (a put not answered is not known kept: roll back optimistic dir_state and let the next sync say)
   let lost_puts = h.puts.keys()
@@ -467,6 +543,7 @@ fn Plane::hub_answers_lost(self : Plane, why : String) -> Unit {
         self.inbox.busy.hub_sleep_enabled.store(0)
         h.machine.cursor.epoch += 1L
         let _ = h.save_cursor()
+        reconnect_now = true
       } else if s.state.disconnected() {
         h.machine.cursor.epoch += 1L
         let _ = h.save_cursor()
@@ -474,15 +551,17 @@ fn Plane::hub_answers_lost(self : Plane, why : String) -> Unit {
     }
     None => ()
   }
+  reconnect_now
 }
 
 fn Plane::hub_answers_welcome(self : Plane, now : Int64) -> Unit {
   match self.hub.sleep {
     Some(s) => {
       if s.cancelled {
-        self.said.push("awake again as a later session; sleep stays disabled")
+        self.said.push("awake again as a later session; reconciling sleep policy")
         self.hub.sleep = None
         self.inbox.busy.hub_sleep_enabled.store(0)
+        self.hub_sync_sleep_policy(now)
         return
       }
       if s.state.unknown { self.said.push("awake again as a later session of this station") }

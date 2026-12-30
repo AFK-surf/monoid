@@ -99,8 +99,13 @@ fn Plane::hub_sync_sleep_policy(self : Plane, now : Int64) -> Unit {
         } else {
           match h.sleep {
             Some(s) => {
-              s.cancelled = false
-              self.inbox.busy.hub_sleep_enabled.store(1)
+              // Do NOT un-cancel an in-flight sleep.req on `auto -> always_on -> auto`:
+              // let the old request settle as cancelled first, then re-arm a fresh timer.
+              if !s.cancelled {
+                self.inbox.busy.hub_sleep_enabled.store(1)
+              } else {
+                self.inbox.busy.hub_sleep_enabled.store(0)
+              }
             }
             None => {
               h.sleep = hub_sleeping_of(cfg.mode, h.idle_ms)
@@ -142,17 +147,28 @@ fn Plane::hub_sync_sleep_policy(self : Plane, now : Int64) -> Unit {
 fn Plane::standalone_idle(self : Plane) -> Bool {
   if self.inbox.busy.any() || self.inbox.input.has_pending() { return false }
   match self.front { Some(f) if f.ready.length() > 0 => return false; _ => () }
+  if self.hub.pending_work_replies > 0 || self.hub.sending_work_reply { return false }
   if self.members.doors.length() > 0 || self.members.asked.length() > 0 || self.members.streams.length() > 0 || self.members.duplex.length() > 0 || self.members.local.length() > 0 || self.members.tool_asks.length() > 0 { return false }
-  if self.tools.is_busy() { return false }
+  if self.tools.is_busy() || self.mesh_ops.tools_alpn.streams.length() > 0 { return false }
   if self.forwards.by_local.length() > 0 || self.forwards.pending.length() > 0 || self.forwards.conns.length() > 0 || self.forwards.calls.length() > 0 || self.forwards.admitting.length() > 0 { return false }
-  if self.net.active.length() > 0 || self.net.waiting.length() > 0 || self.net.bus.pending.length() > 0 || self.net.bus.slot_waiting.length() > 0 || self.net.bus.rig_held.length() > 0 { return false }
+  if self.net.waiting.length() > 0 || self.net.bus.pending.length() > 0 || self.net.bus.slot_waiting.length() > 0 || self.net.bus.rig_held.length() > 0 { return false }
+  for id in self.net.active.keys() {
+    match self.net.active.get(id) {
+      Some(q) => {
+        if !(q.stage is AcceptStream && self.net.pool.inbound.contains(q.connection)) {
+          return false
+        }
+      }
+      None => ()
+    }
+  }
   if self.net.pool.is_busy() { return false }
   true
 }
 
 fn Plane::standalone_sleep_tick(self : Plane, now : Int64) -> Unit {
   let h = self.hub
-  if h.sleep_committed { return }
+  if h.sleep_committed || self.inbox.busy.is_sleep_committed() { return }
   let s = match h.standalone_sleep { Some(s) => s; None => return }
   if now < s.next_sample { return }
   s.next_sample = now + self.hub_sample_ms()
@@ -171,17 +187,16 @@ fn Plane::standalone_sleep_tick(self : Plane, now : Int64) -> Unit {
     }
   }
   if now - since < s.idle_ms { return }
-  // Flip `sleep_committed` before re-checking idle/activity so concurrent arrivals are rejected cleanly.
-  h.sleep_committed = true
-  if !self.standalone_idle() || self.inbox.busy.activity_seq.load() != seq {
-    h.sleep_committed = false
+  if !self.inbox.busy.try_commit_sleep(seq, fn() { self.standalone_idle() }) {
     s.idle_since = None
     s.idle_seq = self.inbox.busy.activity_seq.load()
     return
   }
+  h.sleep_committed = true
   let accepted = match h.on_sleep { Some(stop) => stop(); None => false }
   if !accepted {
     h.sleep_committed = false
+    self.inbox.busy.abort_sleep()
     s.idle_since = None
     s.idle_seq = self.inbox.busy.activity_seq.load()
     self.said.push("could not request standalone station shutdown; staying awake")

@@ -80,7 +80,7 @@ fn Plane::local_plane_route(self : Plane, viewer : Viewer, method : String, path
 }
 
 fn Plane::local_asked(self : Plane, method : String, path : String, headers : String, body : String, reply : LocalReply, now : Int64, secs : Int64) -> Unit {
-  if self.hub.sleep_committed {
+  if self.hub.sleep_committed || self.inbox.busy.is_sleep_committed() {
     local_whole(reply, 503, "application/json", "{\"error\":\"the station is going to sleep; try again shortly\"}")
     return
   }

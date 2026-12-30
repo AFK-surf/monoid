@@ -205,6 +205,7 @@ fn Plane::pool_open_on(self : Plane, pc : PooledConn, q : Exchange, now : Int64)
   q.sent_at = now
   q.probed = false
   pc.in_flight += 1
+  if !q.background { self.inbox.busy.note_activity() }
   q.deadline = now + (if q.listed.is_some() { LIST_MS } else { ANSWER_MS })
   self.exchange(q, Open, mesh_door::direct_conn_open_bi(pc.conn))
 }
@@ -680,6 +681,7 @@ fn Plane::pool_release_outbound(self : Plane, q : Exchange, now : Int64) -> Unit
   match self.pool_find_conn(conn) {
     Some(pc) => {
       if pc.in_flight > 0 { pc.in_flight -= 1 }
+      if !q.background { self.inbox.busy.note_activity() }
       if pc.in_flight == 0 { pc.idle_since = now }
     }
     None => ()

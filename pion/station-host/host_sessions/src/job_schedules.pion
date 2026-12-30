@@ -153,9 +153,23 @@ fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices 
     return
   }
   let job = match station_store::get_job(db, f.job_id) { Ok(Some(r)) => stored_job(r); _ => return }
+  let gated = match notices.sleep_plane {
+    Some(p) => {
+      if !p.try_begin_work() { return }
+      true
+    }
+    None => false
+  }
   match jobs.run_once(job, f.run_id, f.prompt, f.manual) {
-    Ok(_) => ()
+    Ok(_) => {
+      if gated {
+        match notices.sleep_plane { Some(p) => { p.note_job_running(); p.end_begin_work() }; None => () }
+      }
+    }
     Err(e) => {
+      if gated {
+        match notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+      }
       let words = job_runs::schedule_failed_text(f.name, f.job_id, 1L, e)
       let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         job_runs::schedule_run_skipped_in_tx(t, f.run_id, "failed", e, now)?

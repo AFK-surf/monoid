@@ -900,9 +900,10 @@ pub fn PresenceTools::handle_async(
             let _ = inflight.fetch_add(-1)
             return
           }
-          let _ = inflight.fetch_add(-1)
           let msg = PlaneMessage::ToolProcessStarted(call_id, ws_gen, id_tok, "")
-          if !inbox.input.send(move msg) {
+          let sent = inbox.input.send(move msg)
+          let _ = inflight.fetch_add(-1)
+          if !sent {
             let mut to_stop : Option[KeptPresenceProc] = None
             {
               let box = pending_mu.lock()
@@ -920,15 +921,15 @@ pub fn PresenceTools::handle_async(
         }
         Some(Err(e)) => {
           release_pending_reservation(pending_mu)
-          let _ = inflight.fetch_add(-1)
           let msg = PlaneMessage::ToolProcessStarted(call_id, ws_gen, 0L, base_codec::json_stringify(station_devices::dt_err("failed", e)))
           let _ = inbox.input.send(move msg)
+          let _ = inflight.fetch_add(-1)
         }
         None => {
           release_pending_reservation(pending_mu)
-          let _ = inflight.fetch_add(-1)
           let msg = PlaneMessage::ToolProcessStarted(call_id, ws_gen, 0L, base_codec::json_stringify(station_devices::dt_err("failed", "process failed to start")))
           let _ = inbox.input.send(move msg)
+          let _ = inflight.fetch_add(-1)
         }
       }
     })
@@ -975,9 +976,9 @@ pub fn PresenceTools::handle_async(
           Some(r) => r
           None => station_devices::dt_err("unknown_op", "unknown op " + op)
         }
-        let _ = inflight.fetch_add(-1)
         let msg = PlaneMessage::ToolResult(call_id, ws_gen, base_codec::json_stringify(resp))
         let _ = inbox.input.send(move msg)
+        let _ = inflight.fetch_add(-1)
       })
       None
     }

@@ -63,12 +63,30 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
       if !p.hub_completed(d,at,wall) && !p.front_completed(d) { p.dispatch_shell_done(w,d,at,wall,proc_scope=proc_scope) }
     }
     List(ws,name,reply) => p.lookup(ws,name,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
-    Ask(ws,peer,request,bytes,allow_rig,reply) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig)
-    AskMetered(ws,peer,request,bytes,reply,meter) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,meter=Some(meter))
-    AskBackground(ws,peer,request,bytes,allow_rig,reply) => p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig,background=true)
-    AskFile(ws,peer,request,handle,size,allow_rig,keep_nb,reply) => p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(station_sys::ReadOnlyFile::{handle:handle,size:size}),allow_rig=allow_rig,keep_on_no_bytes=keep_nb)
+    Ask(ws,peer,request,bytes,allow_rig,reply) => {
+      if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() { reply.tell_unreached("the station is going to sleep; try again shortly"); return false }
+      p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig)
+    }
+    AskMetered(ws,peer,request,bytes,reply,meter) => {
+      if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() { reply.tell_unreached("the station is going to sleep; try again shortly"); return false }
+      p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,meter=Some(meter))
+    }
+    AskBackground(ws,peer,request,bytes,allow_rig,reply) => {
+      if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() { reply.tell_unreached("the station is going to sleep; try again shortly"); return false }
+      p.ask(ws,peer,decoded(request),match bytes { Some(b) => Some(b.to_bytes()); None => None },None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,allow_rig=allow_rig,background=true)
+    }
+    AskFile(ws,peer,request,handle,size,allow_rig,keep_nb,reply) => {
+      let file = station_sys::ReadOnlyFile::{handle:handle,size:size}
+      if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() {
+        let _ = file.close()
+        reply.tell_unreached("the station is going to sleep; try again shortly")
+        return false
+      }
+      p.ask(ws,peer,decoded(request),None,None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(file),allow_rig=allow_rig,keep_on_no_bytes=keep_nb)
+    }
     ListControlled(reply) => reply.tell(Ok(PeerAnswer::of(p.controlled_list_json(), None)))
     AskControlled(ws,peer,request,bytes,reply) => {
+      if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() { reply.tell_unreached("the station is going to sleep; try again shortly"); return false }
       let body = match bytes { Some(b) => Some(b.to_bytes()); None => None }
       match p.ask_controlled_start(ws,peer,decoded(request),body,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L) {
         Ok(_) => ()
@@ -77,6 +95,11 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     }
     AskControlledFile(ws,peer,request,handle,size,reply) => {
       let file = station_sys::ReadOnlyFile::{handle:handle,size:size}
+      if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() {
+        let _ = file.close()
+        reply.tell_unreached("the station is going to sleep; try again shortly")
+        return false
+      }
       match p.ask_controlled_start(ws,peer,decoded(request),None,reply,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L,source=Some(file)) {
         Ok(_) => ()
         Err((e, unreached)) => {
@@ -91,7 +114,10 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     ServeOutside(queue,wake) => p.net.outside = Some((queue,wake))
     ReachShrunk => p.peer_exchanges_check(clock_now_ms(w)/1000L)
     ReachSaid => p.reach_heard(clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
-    Forward(request,to) => p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
+    Forward(request,to) => {
+      if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() { to.tell(Err("the station is going to sleep; try again shortly")); return false }
+      p.forward(request,to,clock_monotonic_us()/1000L,clock_now_ms(w)/1000L)
+    }
     RigTried(ws,rig,asked) => p.rig_tried(ws,rig,asked,now,secs)
     SendCloudFrame(frame) => p.handle_send_cloud_frame(frame,now,secs)
     SetRigRevokeSink(ch) => p.handle_set_rig_revoke_sink(ch)
@@ -168,7 +194,7 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     OrgRpcResult(call_id, req_ws_gen, status, resp_json) => { let _ = p.take_org_rpc_result(call_id, req_ws_gen, status, resp_json, now, secs) }
     LocalAsk(method, path, headers, body, reply) => p.local_asked(method, path, headers, body, reply, now, secs)
     ToolMemberAsk(viewer, method, path, body, reply) => {
-      if p.hub.sleep_committed {
+      if p.hub.sleep_committed || p.inbox.busy.is_sleep_committed() {
         let _ = reply.send((503, "{\"error\":\"the station is going to sleep; try again shortly\"}"))
         return false
       }

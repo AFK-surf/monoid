@@ -728,6 +728,8 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.reading=0L
   self.sending=0L
   self.queued.clear()
+  self.hub.pending_work_replies = 0
+  self.hub.sending_work_reply = false
   self.tools.ws_gen = self.tools.ws_gen + 1L
   self.synced_person_roots=Map::new()
   self.person_lock_retries.clear()
@@ -750,9 +752,25 @@ fn Plane::roster_grace_tick(self : Plane, now : Int64) -> Unit {
   }
 }
 
+fn is_work_reply_frame(text : String) -> Bool {
+  let typ = hub_text(decoded(text), "type")
+  typ == "tool_result" || typ == "org_rpc_reply"
+}
+
+fn Plane::queue_work_reply(self : Plane, text : String) -> Unit {
+  self.hub.pending_work_replies += 1
+  self.queued.push(text)
+}
+
 fn Plane::send_next(self : Plane,id : Int) -> Unit {
   if self.sending!=0L { return }
   let text=match self.queued.pop() { Some(t) => t; None => return }
+  if is_work_reply_frame(text) {
+    if self.hub.pending_work_replies > 0 { self.hub.pending_work_replies -= 1 }
+    self.hub.sending_work_reply = true
+  } else {
+    self.hub.sending_work_reply = false
+  }
   let args=socket_arg(id)
   args.push(("text",base_codec::json_str(text)))
   self.sending=self.call("ws.send",args)
@@ -856,6 +874,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
     if d.error == "the socket is closed" && self.reading != 0L { return }
     if d.error!="" { self.disconnect(None,d.error,now,secs); return }
     self.sending=0L
+    self.hub.sending_work_reply = false
     self.send_next(id)
   } else if d.id==self.reading {
     match station_http::decode_ws_next_done(d) {
@@ -934,27 +953,46 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         }
         match (w, applied.tool_call) {
           (Some(world), Some((call_id, req_j))) => {
-            match self.tools.handle_async(world, self.client.store, req_j, call_id, self.tools.ws_gen, self.inbox, self.members.sink.is_some(), self.client.key.id, proc_scope=proc_scope) {
-              Some(resp) => self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+            if self.hub.sleep_committed || self.inbox.busy.is_sleep_committed() {
+              self.queue_work_reply(base_codec::json_stringify(base_codec::json_obj([
                 ("type", base_codec::json_str("tool_result")),
                 ("id", base_codec::json_str(call_id)),
-                ("response", resp),
+                ("response", station_devices::dt_err("unavailable", "the station is going to sleep; try again shortly")),
               ])))
-              None => ()
+            } else {
+              self.inbox.busy.note_activity()
+              match self.tools.handle_async(world, self.client.store, req_j, call_id, self.tools.ws_gen, self.inbox, self.members.sink.is_some(), self.client.key.id, proc_scope=proc_scope) {
+                Some(resp) => self.queue_work_reply(base_codec::json_stringify(base_codec::json_obj([
+                  ("type", base_codec::json_str("tool_result")),
+                  ("id", base_codec::json_str(call_id)),
+                  ("response", resp),
+                ])))
+                None => ()
+              }
             }
           }
           _ => ()
         }
         match applied.org_rpc_call {
           Some((call_id, frame_j)) => {
-            match self.handle_org_rpc_async(call_id, frame_j, proc_scope=proc_scope) {
-              Some((status, body_j)) => self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+            if self.hub.sleep_committed || self.inbox.busy.is_sleep_committed() {
+              self.queue_work_reply(base_codec::json_stringify(base_codec::json_obj([
                 ("type", base_codec::json_str("org_rpc_reply")),
                 ("id", base_codec::json_str(call_id)),
-                ("status", base_codec::json_int(status)),
-                ("body", body_j),
+                ("status", base_codec::json_int(503)),
+                ("body", base_codec::json_obj([("error", base_codec::json_str("station_sleeping"))])),
               ])))
-              None => ()
+            } else {
+              self.inbox.busy.note_activity()
+              match self.handle_org_rpc_async(call_id, frame_j, proc_scope=proc_scope) {
+                Some((status, body_j)) => self.queue_work_reply(base_codec::json_stringify(base_codec::json_obj([
+                  ("type", base_codec::json_str("org_rpc_reply")),
+                  ("id", base_codec::json_str(call_id)),
+                  ("status", base_codec::json_int(status)),
+                  ("body", body_j),
+                ])))
+                None => ()
+              }
             }
           }
           None => ()
@@ -981,7 +1019,7 @@ fn Plane::take_org_rpc_result(self : Plane, call_id : String, req_ws_gen : Int64
   }
   match self.client.ws_handle {
     Some(ws_id) => {
-      self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+      self.queue_work_reply(base_codec::json_stringify(base_codec::json_obj([
         ("type", base_codec::json_str("org_rpc_reply")),
         ("id", base_codec::json_str(call_id)),
         ("status", base_codec::json_int(status)),
@@ -1004,7 +1042,7 @@ fn Plane::take_tool_result(self : Plane, call_id : String, req_ws_gen : Int64, r
   }
   match self.client.ws_handle {
     Some(ws_id) => {
-      self.queued.push(base_codec::json_stringify(base_codec::json_obj([
+      self.queue_work_reply(base_codec::json_stringify(base_codec::json_obj([
         ("type", base_codec::json_str("tool_result")),
         ("id", base_codec::json_str(call_id)),
         ("response", decoded(resp_json)),

@@ -130,6 +130,8 @@ struct HubRuntime {
   memory_puts : Map[Int64, HubMemoryPutWait]
   mut sleep : Option[HubSleeping]
   mut standalone_sleep : Option[StandaloneSleep]
+  mut pending_work_replies : Int
+  mut sending_work_reply : Bool
   idle_ms : Int64
   clock_ms : Option[() -> Int64]
 }
@@ -151,7 +153,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
     connector_streams: Map::new(), connector_next: station_mesh::HUB_CONNECTOR_STREAM_START,
     encoders_opening: Map::new(), packing: 0L, packed: None, output: [], output_at: 0, output_bytes: 0, pump_queue: station_common::FifoQueue::new(), pumping_pending: false,
     asks: Map::new(), inbound: Map::new(), heads: Map::new(), memory_loaded: Map::new(), memory_sync: Map::new(), state: Map::new(), dir_state: Map::new(), memory_state: Map::new(), describes: Map::new(), described: Map::new(), marks: load_hub_marks(fs, data), marks_sync: MarksSyncState::new(), records: WsRecordsPlane::new(data), sched: HubSched::new(), inbox_store: HubInboxStore::new(data, required=inbox_required), unpersisted_blocked: [], unreplayed: [], unreplayed_at: 0,
-    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, idle_ms, clock_ms,
+    fanouts: Map::new(), puts: Map::new(), dir_exchanges: Map::new(), memory_puts: Map::new(), sleep: None, standalone_sleep: None, pending_work_replies: 0, sending_work_reply: false, idle_ms, clock_ms,
   }
 }
 
@@ -375,7 +377,8 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
     None => ""
   }
   let at = h.now_ms(now)
-  if h.word == word {
+  let configured = info.is_some()
+  if h.word == word && h.hub_configured == configured {
     let was_reconfiguring = h.reconfigure_by != 0L
     h.reconfigure_by = 0L
     self.hub_sync_sleep_policy(at)
@@ -504,15 +507,21 @@ fn Plane::hub_disconnect(self : Plane, now : Int64, secs : Int64, why : String) 
   self.rosters_changed()
   self.reset_marks_sync_on_hub_change()
   self.reset_records_on_hub_change()
-  self.hub_answers_lost(why)
+  let reconnect_now = self.hub_answers_lost(why)
   self.hub_connector_streams_lost(why)
   self.hub_close_members()
   self.hub_peer_lost(now, secs, why)
   // A welcome alone does not end the backoff: a link lost right after each one would be opened again every second.
   if h.welcomed_at != 0L && now - h.welcomed_at >= HUB_SETTLED_MS { h.backoff = 0L }
   h.welcomed_at = 0L
-  h.backoff = if h.backoff == 0L { station_mesh::HUB_RECONNECT_MS } else { hub_smaller64(h.backoff * 2L, station_mesh::HUB_RECONNECT_MOST_MS) }
-  h.retry = now + hub_retry_delay(h.backoff, self.client.key.id)
+  if reconnect_now {
+    h.backoff = 0L
+    h.retry = now
+    self.hub_sync_sleep_policy(now)
+  } else {
+    h.backoff = if h.backoff == 0L { station_mesh::HUB_RECONNECT_MS } else { hub_smaller64(h.backoff * 2L, station_mesh::HUB_RECONNECT_MOST_MS) }
+    h.retry = now + hub_retry_delay(h.backoff, self.client.key.id)
+  }
 }
 
 fn Plane::hub_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
