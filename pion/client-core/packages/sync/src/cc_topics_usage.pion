@@ -1032,11 +1032,8 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
     let addr = b.address
     let sname = if b.name.length() > 0 { b.name } else { addr }
     let rate_doc = self.station_rates_value(addr)
-    for it in present::cj_arr(rate_doc, "items") {
-      match present::cj_string(it, "key") {
-        Some(k) => job_chats.want(addr, k)
-        None => ()
-      }
+    for it in rate_doc.items.items {
+      job_chats.want(addr, it.key)
     }
     sources.push(present::RateSource::{
       address: addr,

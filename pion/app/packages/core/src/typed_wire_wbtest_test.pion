@@ -136,6 +136,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::LockLive(_)) => "lockLive;" + head.stringify()
     Some(core_bus::TypedView::ShareIn(_)) => "shareIn;" + head.stringify()
     Some(core_bus::TypedView::LockPrompts(_)) => "lockPrompts;" + head.stringify()
+    Some(core_bus::TypedView::StationRates(_)) => "stationRates;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -2280,6 +2281,36 @@ test "lockPrompts typed view: native view_mark head round-trips through typed_of
       }
     }
     _ => panic("lockPrompts not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "stationRates typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let ss = client.subscribe("stationRates")
+  let sr_raw = "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":20},{\"key\":\"k2\",\"rate\":12.5}]}"
+  guard core_bus::view_read("stationRates", sr_raw) is Some(core_bus::TypedView::StationRates(sr_snap)) else { panic("bad stationRates view") }
+  let sr_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ss.id.to_int64(), core_bus::TypedView::StationRates(sr_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(sr_mark, Option::None) { panic("stationRates not taken") }
+  guard ss.value is Some(sr_head) else { panic("no stationRates value") }
+  guard sr_head is codec::Json::String(stag) && stag.starts_with("view ") else { panic("expected stationRates view_mark head") }
+  if tw_rows(ss.value) != "stationRates;" + sr_head.stringify() { panic("tw_rows stationRates") }
+  match typed_of(sr_head) {
+    Some(core_bus::TypedView::StationRates(v)) => {
+      if !physical_equal(v, sr_snap) || !v.online || !v.supported || v.items.length() != 2 || v.items.items[0].rate != 20.0 {
+        panic("stationRates mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::StationRates(v))
+      if tname != "stationRates" || wire != sr_raw { panic("stationRates wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("stationRates", wire), Some(core_bus::TypedView::StationRates(v))) {
+        panic("stationRates wire round-trip")
+      }
+    }
+    _ => panic("stationRates not found by head")
   }
   tw_off()
   serve_end()

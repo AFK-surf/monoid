@@ -1270,3 +1270,37 @@ test "lock_prompts_view reads native mark and wire JSON, is sensitive and non-la
   }
   if lock_prompts_view(Option::None) is Some(_) || lock_prompts_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "station_rates_view reads native mark, last_said, and wire JSON, and rejects invalid shapes" {
+  let raw = "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":20},{\"key\":\"k2\",\"rate\":12.5}]}"
+  guard station_rates_view(Some(tt_codec(raw))) is Some(sv) else { panic("wire stationRates not decoded") }
+  if !sv.online || !sv.supported || sv.items.length() != 2 || sv.items.items[0].key != "k1" || sv.items.items[0].rate != 20.0 || sv.items.items[1].rate != 12.5 {
+    panic("stationRates fields mismatch")
+  }
+  let mark = codec::Json::String("stationRates mark 1")
+  guard core_bus::view_read("stationRates", raw) is Some(view) else { panic("stationRates view_read") }
+  if core_bus::view_is_sensitive(view) { panic("stationRates must not be sensitive") }
+  guard dl_marked(mark, view, fn() { station_rates_view(Some(mark)) }) == Some(sv) else { panic("stationRates native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "stationRates", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = station_rates_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(sv) else { panic("stationRates last_said mismatch") }
+  for s in [
+    "{}",
+    "{\"online\":null,\"supported\":true,\"items\":[]}",
+    "{\"online\":true,\"supported\":null,\"items\":[]}",
+    "{\"online\":true,\"supported\":true,\"items\":null}",
+    "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":null}]}",
+  ] {
+    if station_rates_view(Some(tt_codec(s))) is Some(_) { panic("invalid stationRates accepted: " + s) }
+  }
+  for s in [
+    "{\"online\":true,\"online\":false,\"supported\":true,\"items\":[]}",
+    "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":1,\"rate\":2}]}",
+  ] {
+    if core_bus::view_read("stationRates", s) is Some(_) { panic("duplicate stationRates key accepted: " + s) }
+  }
+  if station_rates_view(Option::None) is Some(_) || station_rates_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

@@ -466,6 +466,11 @@ pub fn share_in_view(v : Option[codec::Json]) -> Option[core_bus::TypedShareInVi
   match view_said("shareIn", v) { Some(core_bus::TypedView::ShareIn(x)) => Some(x); _ => Option::None }
 }
 
+/// Live token output rates of one station (`stationRates`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn station_rates_view(v : Option[codec::Json]) -> Option[core_bus::TypedStationRatesView] {
+  match view_said("stationRates", v) { Some(core_bus::TypedView::StationRates(x)) => Some(x); _ => Option::None }
+}
+
 fn settings_seq_of(v : Option[codec::Json], key : String, get : (core_bus::TypedSettingsView) -> Int64) -> Option[Int64] {
   guard v is Some(value) else { return Option::None }
   if view_typed_existing(v) is Some(core_bus::TypedView::Settings(s)) {

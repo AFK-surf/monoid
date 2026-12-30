@@ -2264,3 +2264,82 @@ test "router views: lockPrompts normalizes keyed and unkeyed to Value without vi
     _ => rv_must(false, "native bus must receive TypedView::LockPrompts")
   }
 }
+
+test "stationRates: wire_delta_view covers unkeyed and keyed off-bus and keeps native TypedView" {
+  let base_raw = "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":20}]}"
+  let next_raw = "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":42},{\"key\":\"k2\",\"rate\":12.5}]}"
+  guard core_bus::view_read("stationRates", base_raw) is Some(core_bus::TypedView::StationRates(base)) else {
+    panic("bad base stationRates")
+  }
+  guard core_bus::view_read("stationRates", next_raw) is Some(core_bus::TypedView::StationRates(updated)) else {
+    panic("bad updated stationRates")
+  }
+  let want0 = rv_parse_json(base_raw)
+  let want1 = rv_parse_json(next_raw)
+  let cur : Array[core_bus::TypedStationRatesView] = [base]
+  let whole_flag : Array[Bool] = [false]
+  let topic = Topic::{ name: "stationRates", params: [("station", base_codec::json_str("ws1/st1"))] }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  r.set_topic_evaluator(fn(id : Int64, t : Topic) -> Option[CoreEvent] {
+    if t.name == "stationRates" {
+      Some(CoreEvent::View(id, core_bus::TypedView::StationRates(cur[0])))
+    } else {
+      None
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "stationRates" }, fn(_) { () })
+  rv_must(wire_delta_view("stationRates", false) && wire_delta_view("stationRates", true), "wire_delta_view must cover stationRates keyed=false and keyed=true")
+  // 1. Off-bus unkeyed (`keyed=false`)
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first stationRates mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed stationRates frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for stationRates")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical stationRates refresh must stay silent")
+  cur[0] = updated
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(ops.length() > 0, "unkeyed stationRates delta must be non-empty")
+      rv_must(json_equal(apply(want0, ops), want1), "unkeyed stationRates delta replay mismatch")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops, None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed stationRates delta frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected non-empty Delta on unkeyed stationRates update")
+  }
+  // 2. Off-bus keyed (`keyed=true`)
+  cur[0] = base
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first stationRates mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed stationRates frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for stationRates")
+  }
+  cur[0] = updated
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(ops.length() > 0, "keyed stationRates delta must be non-empty")
+      rv_must(json_equal(apply_keyed(want0, ops), want1), "keyed stationRates delta replay mismatch")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(2L, ops, None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed stationRates delta frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected non-empty Delta on keyed stationRates update")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::StationRates
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::StationRates(v))) => rv_must(v.online && v.supported && v.items.length() == 2 && v.items.items[0].rate == 42.0, "native first TypedView::StationRates")
+    _ => rv_must(false, "expected native TypedView::StationRates first")
+  }
+  cur[0] = base
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::StationRates(v))) => rv_must(v.items.length() == 1 && v.items.items[0].rate == 20.0, "native update stays TypedView::StationRates")
+    _ => rv_must(false, "expected native TypedView::StationRates update")
+  }
+}
