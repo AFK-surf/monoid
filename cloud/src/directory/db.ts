@@ -1,4 +1,4 @@
-import { CAP_ORG_AGENT_LIMITS, CAP_ORG_DEVICE_POLICY, CAP_ORG_NO_CLAUDE_ARTIFACTS, CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
+import { CAP_ORG_AGENT_LIMITS, CAP_ORG_DEVICE_POLICY, CAP_ORG_NO_CLAUDE_ARTIFACTS, CAP_ORG_NO_CLAUDE_ARTIFACTS_V2, CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
 import { NO_ENTERPRISE, type DirectoryEnterprise } from "../enterprise";
 import type { DirectoryCompute } from "./l4es";
 import type { StationGarden } from "./garden";
@@ -249,6 +249,7 @@ export class DirectoryDb {
     const notifyEnterprise = onewayChanged ||
       hasCap(prevCaps, CAP_ORG_AGENT_LIMITS) !== hasCap(caps, CAP_ORG_AGENT_LIMITS) ||
       hasCap(prevCaps, CAP_ORG_NO_CLAUDE_ARTIFACTS) !== hasCap(caps, CAP_ORG_NO_CLAUDE_ARTIFACTS) ||
+      hasCap(prevCaps, CAP_ORG_NO_CLAUDE_ARTIFACTS_V2) !== hasCap(caps, CAP_ORG_NO_CLAUDE_ARTIFACTS_V2) ||
       hasCap(prevCaps, CAP_ORG_DEVICE_POLICY) !== hasCap(caps, CAP_ORG_DEVICE_POLICY);
     this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
     if (notifyEnterprise) host.enterprise.onStationCapsChanged(station);
