@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_native"
+import "host_runtime"
 import "station_common"
 
 test "desk_parse_loopback_url and desk_config_from_values enforce strict loopback and key handling" {
@@ -111,16 +112,17 @@ test "desk_rpc_plan maps all 21 methods, encodes queries, rejects bad ids and no
     Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/escalations", "desk.escalations.list")
     _ => debug_assert(false, "desk.escalations.list")
   }
-  // 7. desk.kb.list
+  // 7. desk.kb.list (supports after_seq cursor, ignores unimplemented q)
   let kb_p = base_codec::json_obj([
     ("status", base_codec::json_str("pending")),
     ("scope", base_codec::json_str("global")),
     ("customer_id", base_codec::json_str("cust 1")),
-    ("q", base_codec::json_str("refund?")),
+    ("after_seq", base_codec::json_int(42)),
+    ("q", base_codec::json_str("ignored")),
     ("limit", base_codec::json_int(10)),
   ])
   match desk_rpc_plan("desk.kb.list", Some(kb_p)) {
-    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/kb/entries?status=pending&scope=global&customer_id=cust%201&q=refund%3F&limit=10", "desk.kb.list: " + p)
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/kb/entries?status=pending&scope=global&customer_id=cust%201&after_seq=42&limit=10", "desk.kb.list: " + p)
     _ => debug_assert(false, "desk.kb.list")
   }
   // 8. desk.kb.get
@@ -274,7 +276,56 @@ test "org_rpc_is_read_only_method allows all 11 read-only desk methods and rejec
   }
 }
 
-test "desk_forward_http end-to-end over real loopback server: auth, status passthrough, errors, size cap, timeout" (w : World) {
+fn mock_desk_parse_cl(head : String) -> Int {
+  for line in head.split("\r\n") {
+    if line.starts_with("Content-Length:") || line.starts_with("content-length:") {
+      let rest = line.slice(15, line.length()).trim()
+      match desk_parse_port(rest) {
+        Some(n) => return n
+        None => return 0
+      }
+    }
+  }
+  0
+}
+
+fn mock_desk_read_full_request(conn : Int64) -> String {
+  let mut buf = Bytes::new(0)
+  let mut header_end = -1
+  let mut want_total = -1
+  while true {
+    if header_end < 0 {
+      let s = buf.to_string()
+      let idx = s.index_of("\r\n\r\n")
+      if idx >= 0 {
+        header_end = idx + 4
+        let cl = mock_desk_parse_cl(s.slice(0, idx))
+        want_total = header_end + cl
+      }
+    }
+    if want_total >= 0 && buf.length() >= want_total { break }
+    match host_native::sock_read(conn, -1, 2000) {
+      Ok(piece) if piece.length() > 0 => {
+        buf = if buf.length() == 0 { piece } else { station_common::bytes_concat_all([buf, piece]) }
+      }
+      _ => break
+    }
+  }
+  buf.to_string()
+}
+
+test "desk_forward_http end-to-end over real loopback server: auth, status, chunked, boundaries, headers, cancel, unreachable" (w : World) {
+  // Reserve a closed port upfront so its listen.close settles well before we dial it at the end.
+  let (unused_listener, unused_port) = match host_native::sock_listen_local() {
+    Ok(pair) => pair
+    Err(e) => panic("sock_listen_local unused: " + e)
+  }
+  host_native::sock_listen_close(unused_listener)
+  let unused_ep = match desk_parse_loopback_url("http://127.0.0.1:" + unused_port.to_string()) {
+    Some(v) => v
+    None => panic("expected valid unused loopback endpoint")
+  }
+
   let (listener, port) = match host_native::sock_listen_local() {
     Ok(pair) => pair
     Err(e) => panic("sock_listen_local: " + e)
@@ -284,19 +335,17 @@ test "desk_forward_http end-to-end over real loopback server: auth, status passt
     None => panic("expected valid loopback endpoint")
   }
   let release_stall : Channel[Bool] = Channel::new(1)
+  let cancel_accepted : Channel[Bool] = Channel::new(1)
+  let release_cancel : Channel[Bool] = Channel::new(1)
   let captured : Channel[String] = Channel::new(4)
   scope(w, fn(sc : Scope) -> Unit {
     spawn(sc, fn() -> Unit {
-      for _ in 0..<5 {
+      for _ in 0..<12 {
         let conn = match host_native::sock_accept(listener, -1, 5000) {
           Ok(c) => c
           Err(_) => break
         }
-        let mut req_raw = ""
-        match host_native::sock_read(conn, -1, 2000) {
-          Ok(b) => req_raw = b.to_string()
-          Err(_) => ()
-        }
+        let req_raw = mock_desk_read_full_request(conn)
         if req_raw.starts_with("GET /v1/console/me ") {
           let _ = captured.send(req_raw)
           let body = "{\"ok\":true,\"role\":\"admin\"}"
@@ -307,18 +356,51 @@ test "desk_forward_http end-to-end over real loopback server: auth, status passt
           let body = "{\"error\":\"validation_failed\"}"
           let resp = "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
           let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/chunked-ok ") {
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n10\r\n{\"chunked\":true,\r\na\r\n\"count\":2}\r\n0\r\n\r\n"
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/chunked-large ") {
+          let pad : Array[String] = []
+          for _ in 0..<300 { pad.push("x") }
+          let chunk = "{\"d\":\"" + pad.join("") + "\"}"
+          let hex_len = "134"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + hex_len + "\r\n" + chunk + "\r\n0\r\n\r\n"
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/truncated-cl ") {
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"partial\":true"
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/truncated-chunked ") {
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n10\r\n{\"chunked\":true}"
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/exact-limit ") {
+          // Exactly 256 bytes: {"d":"` + 248 'a' + `"}
+          let pad : Array[String] = []
+          for _ in 0..<248 { pad.push("a") }
+          let body = "{\"d\":\"" + pad.join("") + "\"}"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/over-limit ") {
+          // Exactly 257 bytes: {"d":"` + 249 'a' + `"}
+          let pad : Array[String] = []
+          for _ in 0..<249 { pad.push("a") }
+          let body = "{\"d\":\"" + pad.join("") + "\"}"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/big-header ") {
+          // Oversized header (> 64 KiB) to trigger http1::HttpError::HeaderTooLarge
+          let pad : Array[String] = []
+          for _ in 0..<70000 { pad.push("h") }
+          let resp = "HTTP/1.1 200 OK\r\nX-Big: " + pad.join("") + "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
         } else if req_raw.starts_with("GET /v1/bad-json ") {
           let body = "<html>not json</html>"
           let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
           let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
-        } else if req_raw.starts_with("GET /v1/too-large ") {
-          let pad : Array[String] = []
-          for _ in 0..<600 { pad.push("a") }
-          let body = "{\"data\":\"" + pad.join("") + "\"}"
-          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
-          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
         } else if req_raw.starts_with("GET /v1/stall ") {
           let _ = release_stall.recv_timeout(3000L)
+        } else if req_raw.starts_with("GET /v1/cancel-read ") {
+          let _ = cancel_accepted.send(true)
+          let _ = release_cancel.recv_timeout(3000L)
         }
         host_native::sock_close(conn)
       }
@@ -336,7 +418,7 @@ test "desk_forward_http end-to-end over real loopback server: auth, status passt
       _ => debug_assert(false, "expected captured request 1")
     }
 
-    // 2) Non-2xx status code passthrough (422) + JSON POST body
+    // 2) Non-2xx status code passthrough (422) + complete POST JSON body
     let (st2, body2) = desk_forward_http(ep, "desk-secret-token-xyz", "POST", "/v1/sessions", "{\"title\":\"hello\"}")
     debug_assert(st2 == 422, "expected 422 passthrough, got " + st2.to_string())
     match base_codec::json_parse(body2) {
@@ -351,24 +433,63 @@ test "desk_forward_http end-to-end over real loopback server: auth, status passt
       _ => debug_assert(false, "expected captured request 2")
     }
 
-    // 3) Non-JSON response -> 502 desk_invalid_response (and secret never leaked)
+    // 3) Chunked normal JSON response -> 200
+    let (st_ch, body_ch) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/chunked-ok", "")
+    debug_assert(st_ch == 200, "chunked ok -> 200, got " + st_ch.to_string() + " " + body_ch)
+    match base_codec::json_parse(body_ch) {
+      Ok(j) => debug_assert(station_common::json_bool_field(j, "chunked") == Some(true), "chunked body decoded")
+      Err(_) => debug_assert(false, "expected valid chunked json")
+    }
+
+    // 4) Chunked oversized response -> 502 desk_response_too_large
+    let (st_chl, body_chl) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/chunked-large", "", max_response_bytes=256)
+    debug_assert(st_chl == 502 && body_chl == "{\"error\":\"desk_response_too_large\"}", "chunked too large -> 502, got " + st_chl.to_string() + " " + body_chl)
+
+    // 5) Truncated Content-Length -> 502 desk_invalid_response
+    let (st_tr1, body_tr1) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/truncated-cl", "")
+    debug_assert(st_tr1 == 502 && body_tr1 == "{\"error\":\"desk_invalid_response\"}", "truncated cl -> 502, got " + st_tr1.to_string() + " " + body_tr1)
+
+    // 6) Truncated chunked -> 502 desk_invalid_response
+    let (st_tr2, body_tr2) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/truncated-chunked", "")
+    debug_assert(st_tr2 == 502 && body_tr2 == "{\"error\":\"desk_invalid_response\"}", "truncated chunked -> 502, got " + st_tr2.to_string() + " " + body_tr2)
+
+    // 7) Exact boundary: 256 bytes allowed, 257 bytes rejected
+    let (st_eq, _) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/exact-limit", "", max_response_bytes=256)
+    debug_assert(st_eq == 200, "exact limit 256 -> 200, got " + st_eq.to_string())
+    let (st_ov, body_ov) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/over-limit", "", max_response_bytes=256)
+    debug_assert(st_ov == 502 && body_ov == "{\"error\":\"desk_response_too_large\"}", "over limit 257 -> 502, got " + st_ov.to_string() + " " + body_ov)
+
+    // 8) Oversized header -> 502 desk_response_too_large (HeaderTooLarge)
+    let (st_hdr, body_hdr) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/big-header", "")
+    debug_assert(st_hdr == 502 && body_hdr == "{\"error\":\"desk_response_too_large\"}", "big header -> 502 too large, got " + st_hdr.to_string() + " " + body_hdr)
+
+    // 9) Non-JSON response -> 502 desk_invalid_response (and secret never leaked)
     let (st3, body3) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/bad-json", "")
     debug_assert(st3 == 502 && body3 == "{\"error\":\"desk_invalid_response\"}", "bad json -> 502, got: " + st3.to_string() + " " + body3)
     debug_assert(!body3.contains("desk-secret-token-xyz"), "secret not leaked")
 
-    // 4) Oversized response -> 502 desk_response_too_large
-    let (st4, body4) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/too-large", "", max_response_bytes=256)
-    debug_assert(st4 == 502 && body4 == "{\"error\":\"desk_response_too_large\"}", "too large -> 502, got: " + st4.to_string() + " " + body4)
-
-    // 5) Timeout -> 504 outcome_unknown
+    // 10) Timeout -> 504 outcome_unknown
     let (st5, body5) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/stall", "", timeout_ms=150L)
     let _ = release_stall.send(true)
     debug_assert(st5 == 504 && body5 == "{\"error\":\"outcome_unknown\"}", "timeout -> 504, got: " + st5.to_string() + " " + body5)
+
+    // 11) Shutdown cancellation wakes blocked loopback read immediately -> 503 station_stopping
+    let stop_tok = host_runtime::CancelToken::new()
+    spawn(sc, fn() -> Unit {
+      let _ = cancel_accepted.recv_timeout(2000L)
+      host_runtime::cancel(stop_tok)
+    })
+    let t_cancel0 = desk_now_ms()
+    let (st_c, body_c) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/cancel-read", "", timeout_ms=10000L, stop=stop_tok)
+    let cancel_elapsed = desk_now_ms() - t_cancel0
+    let _ = release_cancel.send(true)
+    debug_assert(st_c == 503 && body_c == "{\"error\":\"station_stopping\"}", "cancel -> 503 station_stopping, got: " + st_c.to_string() + " " + body_c)
+    debug_assert(cancel_elapsed < 2000L, "cancel woke promptly, elapsed=" + cancel_elapsed.to_string())
   })
   host_native::sock_listen_close(listener)
 
-  // 6) Connection refused on closed port -> 503 desk_unreachable
-  let (st6, body6) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/healthz", "")
+  // 12) Connection refused on closed port -> 503 desk_unreachable
+  let (st6, body6) = desk_forward_http(unused_ep, "desk-secret-token-xyz", "GET", "/healthz", "")
   debug_assert(st6 == 503 && body6 == "{\"error\":\"desk_unreachable\"}", "closed port -> 503, got: " + st6.to_string() + " " + body6)
   debug_assert(!body6.contains("desk-secret-token-xyz"), "secret not leaked on unreachable")
 }

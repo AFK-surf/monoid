@@ -3,7 +3,7 @@
 // query encoding, bounded timeouts/body sizes, and secret-free error reporting.
 import "base_codec"
 import "host_native"
-import "host_shim"
+import "host_runtime"
 import "http1"
 import "station_common"
 import "station_sys"
@@ -188,7 +188,7 @@ fn desk_rpc_plan(method : String, params_raw : Option[base_codec::Json]) -> Desk
     }
     "desk.escalations.list" => DeskRpcPlan::Call("GET", "/v1/escalations", base_codec::json_null())
     "desk.kb.list" => {
-      let q = desk_build_query(params, ["status", "scope", "customer_id", "q", "limit"])
+      let q = desk_build_query(params, ["status", "scope", "customer_id", "after_seq", "limit"])
       DeskRpcPlan::Call("GET", "/v1/kb/entries" + q, base_codec::json_null())
     }
     "desk.kb.get" => match desk_safe_id(base_codec::json_get(params, "entry_id")) {
@@ -254,33 +254,41 @@ fn desk_err_reply(status : Int, code : String) -> (Int, String) {
   (status, base_codec::json_stringify(org_rpc_err(code)))
 }
 
+fn desk_now_ms() -> Int64 {
+  clock_monotonic_us() / 1000L
+}
+
 fn desk_remaining_ms(deadline : Int64) -> Int {
-  let left = deadline - host_shim::wall_ms()
+  let left = deadline - desk_now_ms()
   if left <= 0L { 0 } else if left > 60000L { 60000 } else { left.to_int() }
 }
 
-fn desk_dial_loopback(ep : DeskEndpoint, deadline : Int64) -> Result[Int64, (Int, String)] {
+fn desk_dial_loopback(ep : DeskEndpoint, deadline : Int64, wake : Int, stop : host_runtime::CancelToken) -> Result[Int64, (Int, String)] {
+  if host_runtime::cancelled(stop) { return Err(desk_err_reply(503, "station_stopping")) }
   let left1 = desk_remaining_ms(deadline)
   if left1 <= 0 { return Err(desk_err_reply(504, "outcome_unknown")) }
   let dial_ms1 = if left1 > DESK_DIAL_TIMEOUT_MS.to_int() { DESK_DIAL_TIMEOUT_MS.to_int() } else { left1 }
-  let t0 = host_shim::wall_ms()
-  match host_native::sock_dial(ep.dial_primary, ep.port, -1, dial_ms1) {
+  let t0 = desk_now_ms()
+  match host_native::sock_dial(ep.dial_primary, ep.port, wake, dial_ms1) {
     Ok(h) => return Ok(h)
     Err(_) => {
-      if host_shim::wall_ms() >= deadline || (host_shim::wall_ms() - t0) >= dial_ms1.to_int64() {
+      if host_runtime::cancelled(stop) { return Err(desk_err_reply(503, "station_stopping")) }
+      if desk_now_ms() >= deadline || (desk_now_ms() - t0) >= dial_ms1.to_int64() {
         return Err(desk_err_reply(504, "outcome_unknown"))
       }
     }
   }
   if ep.dial_fallback.length() > 0 {
+    if host_runtime::cancelled(stop) { return Err(desk_err_reply(503, "station_stopping")) }
     let left2 = desk_remaining_ms(deadline)
     if left2 <= 0 { return Err(desk_err_reply(504, "outcome_unknown")) }
     let dial_ms2 = if left2 > DESK_DIAL_TIMEOUT_MS.to_int() { DESK_DIAL_TIMEOUT_MS.to_int() } else { left2 }
-    let t1 = host_shim::wall_ms()
-    match host_native::sock_dial(ep.dial_fallback, ep.port, -1, dial_ms2) {
+    let t1 = desk_now_ms()
+    match host_native::sock_dial(ep.dial_fallback, ep.port, wake, dial_ms2) {
       Ok(h) => return Ok(h)
       Err(_) => {
-        if host_shim::wall_ms() >= deadline || (host_shim::wall_ms() - t1) >= dial_ms2.to_int64() {
+        if host_runtime::cancelled(stop) { return Err(desk_err_reply(503, "station_stopping")) }
+        if desk_now_ms() >= deadline || (desk_now_ms() - t1) >= dial_ms2.to_int64() {
           return Err(desk_err_reply(504, "outcome_unknown"))
         }
       }
@@ -289,10 +297,11 @@ fn desk_dial_loopback(ep : DeskEndpoint, deadline : Int64) -> Result[Int64, (Int
   Err(desk_err_reply(503, "desk_unreachable"))
 }
 
-fn desk_read_response(conn : Int64, deadline : Int64, max_response_bytes : Int) -> (Int, String) {
+fn desk_read_response(conn : Int64, deadline : Int64, max_response_bytes : Int, wake : Int, stop : host_runtime::CancelToken) -> (Int, String) {
   let mut held = Bytes::new(0)
   let mut head : Option[(http1::Response, Int)] = None
   while head is None {
+    if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
     match http1::parse_response(held) {
       Ok(http1::ParseStatus::Complete(r, used)) => {
         if r.status >= 100 && r.status < 200 && r.status != 101 {
@@ -303,6 +312,7 @@ fn desk_read_response(conn : Int64, deadline : Int64, max_response_bytes : Int) 
         break
       }
       Ok(http1::ParseStatus::Partial) => ()
+      Err(http1::HttpError::HeaderTooLarge) => return desk_err_reply(502, "desk_response_too_large")
       Err(_) => return desk_err_reply(502, "desk_invalid_response")
     }
     if held.length() > DESK_MAX_HEADER_BYTES {
@@ -310,9 +320,10 @@ fn desk_read_response(conn : Int64, deadline : Int64, max_response_bytes : Int) 
     }
     let r_ms = desk_remaining_ms(deadline)
     if r_ms <= 0 { return desk_err_reply(504, "outcome_unknown") }
-    match host_native::sock_read(conn, -1, r_ms) {
+    match host_native::sock_read(conn, wake, r_ms) {
       Err(_) => {
-        if host_shim::wall_ms() >= deadline { return desk_err_reply(504, "outcome_unknown") }
+        if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
+        if desk_now_ms() >= deadline { return desk_err_reply(504, "outcome_unknown") }
         return desk_err_reply(502, "desk_invalid_response")
       }
       Ok(piece) => {
@@ -345,12 +356,14 @@ fn desk_read_response(conn : Int64, deadline : Int64, max_response_bytes : Int) 
   let mut got = 0
   let mut ended = remaining == 0L
   while !ended {
+    if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
     if pending.length() == 0 {
       let r_ms = desk_remaining_ms(deadline)
       if r_ms <= 0 { return desk_err_reply(504, "outcome_unknown") }
-      match host_native::sock_read(conn, -1, r_ms) {
+      match host_native::sock_read(conn, wake, r_ms) {
         Err(_) => {
-          if host_shim::wall_ms() >= deadline { return desk_err_reply(504, "outcome_unknown") }
+          if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
+          if desk_now_ms() >= deadline { return desk_err_reply(504, "outcome_unknown") }
           return desk_err_reply(502, "desk_invalid_response")
         }
         Ok(piece) => {
@@ -370,6 +383,7 @@ fn desk_read_response(conn : Int64, deadline : Int64, max_response_bytes : Int) 
           Ok(http1::ChunkStep::Data(d)) => data.push(d)
           Ok(http1::ChunkStep::NeedMore) => break
           Ok(http1::ChunkStep::Done(_)) => { ended = true; break }
+          Err(http1::HttpError::HeaderTooLarge) => return desk_err_reply(502, "desk_response_too_large")
           Err(_) => return desk_err_reply(502, "desk_invalid_response")
         }
       }
@@ -407,44 +421,56 @@ fn desk_forward_http(
   body_s : String,
   timeout_ms~ : Int64 = DESK_HTTP_TIMEOUT_MS,
   max_response_bytes~ : Int = DESK_MAX_RESPONSE_BYTES,
+  stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(),
 ) -> (Int, String) {
-  let deadline = host_shim::wall_ms() + timeout_ms
-  let conn = match desk_dial_loopback(ep, deadline) {
-    Ok(h) => h
-    Err(reply) => return reply
-  }
-  let body_bytes = body_s.to_bytes()
-  let header_lines : Array[String] = [
-    http_method + " " + target + " HTTP/1.1",
-    "Host: " + ep.host_header,
-    "Accept: application/json",
-    "Accept-Encoding: identity",
-    "Connection: close",
-  ]
-  if bearer_key.length() > 0 {
-    header_lines.push("Authorization: Bearer " + bearer_key)
-  }
-  if body_bytes.length() > 0 {
-    header_lines.push("Content-Type: application/json")
-    header_lines.push("Content-Length: " + body_bytes.length().to_string())
-  }
-  let head_bytes = (header_lines.join("\r\n") + "\r\n\r\n").to_bytes()
-  let req_bytes = if body_bytes.length() > 0 {
-    station_common::bytes_concat_all([head_bytes, body_bytes])
-  } else {
-    head_bytes
-  }
-  let w_ms = desk_remaining_ms(deadline)
-  let reply = if w_ms <= 0 {
-    desk_err_reply(504, "outcome_unknown")
-  } else {
-    match host_native::sock_write(conn, req_bytes, -1, w_ms) {
-      Err(_) => {
-        if host_shim::wall_ms() >= deadline { desk_err_reply(504, "outcome_unknown") } else { desk_err_reply(503, "desk_unreachable") }
-      }
-      Ok(_) => desk_read_response(conn, deadline, max_response_bytes)
+  if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
+  let deadline = desk_now_ms() + timeout_ms
+  host_runtime::with_wake(stop, fn(wake : Int) -> (Int, String) {
+    let conn = match desk_dial_loopback(ep, deadline, wake, stop) {
+      Ok(h) => h
+      Err(reply) => return reply
     }
-  }
-  host_native::sock_close(conn)
-  reply
+    let body_bytes = body_s.to_bytes()
+    let header_lines : Array[String] = [
+      http_method + " " + target + " HTTP/1.1",
+      "Host: " + ep.host_header,
+      "Accept: application/json",
+      "Accept-Encoding: identity",
+      "Connection: close",
+    ]
+    if bearer_key.length() > 0 {
+      header_lines.push("Authorization: Bearer " + bearer_key)
+    }
+    if body_bytes.length() > 0 {
+      header_lines.push("Content-Type: application/json")
+      header_lines.push("Content-Length: " + body_bytes.length().to_string())
+    }
+    let head_bytes = (header_lines.join("\r\n") + "\r\n\r\n").to_bytes()
+    let req_bytes = if body_bytes.length() > 0 {
+      station_common::bytes_concat_all([head_bytes, body_bytes])
+    } else {
+      head_bytes
+    }
+    let w_ms = desk_remaining_ms(deadline)
+    let reply = if host_runtime::cancelled(stop) {
+      desk_err_reply(503, "station_stopping")
+    } else if w_ms <= 0 {
+      desk_err_reply(504, "outcome_unknown")
+    } else {
+      match host_native::sock_write(conn, req_bytes, wake, w_ms) {
+        Err(_) => {
+          if host_runtime::cancelled(stop) {
+            desk_err_reply(503, "station_stopping")
+          } else if desk_now_ms() >= deadline {
+            desk_err_reply(504, "outcome_unknown")
+          } else {
+            desk_err_reply(503, "desk_unreachable")
+          }
+        }
+        Ok(_) => desk_read_response(conn, deadline, max_response_bytes, wake, stop)
+      }
+    }
+    host_native::sock_close(conn)
+    reply
+  })
 }

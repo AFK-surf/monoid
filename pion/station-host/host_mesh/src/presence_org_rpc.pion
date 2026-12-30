@@ -2,6 +2,7 @@
 // Mirrors `station/src/accounts/org-rpc.ts`, dispatching typed `accounts.*` calls through the
 // existing `PlaneMessage::ToolMemberAsk` queue off the Plane actor thread.
 import "base_codec"
+import "host_runtime"
 import "station_cloud"
 import "station_common"
 
@@ -325,6 +326,9 @@ fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_co
       }
     }
   }
+  if self.tools.stopping.load() != 0 || host_runtime::cancelled(self.tools.stop_token) {
+    return Some((503, org_rpc_err("station_stopping")))
+  }
   let sc = match proc_scope {
     Some(v) => v
     None => return Some((503, org_rpc_err("station_starting")))
@@ -336,10 +340,11 @@ fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_co
   let ws_gen = self.tools.ws_gen
   let inbox = self.inbox
   let inflight = self.tools.inflight
+  let stop_token = self.tools.stop_token
   spawn(sc, fn() -> Unit {
     let (status, resp_json) = match dispatch {
       Desk(ep, bearer_key, http_method, target, body_s) => {
-        desk_forward_http(ep, bearer_key, http_method, target, body_s)
+        desk_forward_http(ep, bearer_key, http_method, target, body_s, stop=stop_token)
       }
       Accounts(http_method, path, body_s, project_kind) => {
         let reply : Channel[(Int, String)] = Channel::new(1)
