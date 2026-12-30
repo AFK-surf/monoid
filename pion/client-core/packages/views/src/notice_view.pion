@@ -153,7 +153,7 @@ fn profile_action_said(a : ProfileAction, name : Option[String]) -> (String, Str
     )
   }
   let words = match name {
-    Some(n) if n != "" => i18n::tr(a.lang, "core-views.notice.authNamed", [("name", n)])
+    Some(n) if n != "" => i18n::tr(a.lang, "core-views.notice.authNamed", [("name", i18n::account_short(n))])
     _ => i18n::tr(a.lang, "core-views.notice.authFailed")
   }
   (words, i18n::tr(a.lang, "core-views.notice.authNote"), i18n::tr(a.lang, "core-views.notice.signInAgain"))
@@ -558,10 +558,11 @@ fn overage_notice_of(words : String) -> Option[TextNotice] {
   for e in OVERAGE_NOTICES {
     match nv_groups(e.re, words, 2) {
       Some(m) => {
+        let profile = i18n::account_short(m[1])
         let said = if e.unlimited {
-          i18n::tr(e.lang, "core-views.notice.overageUnlimited", [("profile", m[1])])
+          i18n::tr(e.lang, "core-views.notice.overageUnlimited", [("profile", profile)])
         } else {
-          i18n::tr(e.lang, "core-views.notice.overage", [("profile", m[1]), ("credits", m[2])])
+          i18n::tr(e.lang, "core-views.notice.overage", [("profile", profile), ("credits", m[2])])
         }
         return Some(TextNotice::{ words: said, note: "" })
       }
@@ -639,7 +640,7 @@ fn account_cap_notice_of(words : String) -> Option[TextNotice] {
       Some(m) => {
         let cap = [("cap", m[3])]
         return Some(TextNotice::{
-          words: i18n::tr(e.lang, "core-views.notice.accountCap", [("profile", m[1])]),
+          words: i18n::tr(e.lang, "core-views.notice.accountCap", [("profile", i18n::account_short(m[1]))]),
           note: if e.protection { i18n::tr(e.lang, "core-views.notice.accountCapProtectionNote", cap) } else { i18n::tr(e.lang, "core-views.notice.accountCapNote", cap) },
         })
       }

@@ -12,12 +12,14 @@ import "ui"
 // screen changes in one frame (the user, 2026-10-31: 视频和图片展开收起有不少东西是瞬间变化的).
 
 ///|
-/// Whether the words of the first text node holding `s` show at all in the last frame (a glyph of their line drawn,
-/// not wholly see-through).
+/// Whether the first words that begin with `s` show at all in the last frame (a glyph of their line drawn, not wholly
+/// see-through). Begin, not hold: a player's 0:00 is held in the 00:00 of a notice in the chat behind it.
 fn words_show(t : ui::Tester, s : String) -> Bool {
-  match t.find(s) {
-    Some((x, y)) =>
-    collections::arr_iter(t.glyphs_shown()).any(fn(g) { g.1 <= y && y <= g.3 && (g.0 + g.2) / 2.0 > x - 150.0 && (g.0 + g.2) / 2.0 < x + 150.0 })
+  match collections::arr_get(collections::arr_filter(t.words(), fn(w) { w.0.starts_with(s) }), 0) {
+    Some(w) => {
+      let (x, y) = (w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+      collections::arr_iter(t.glyphs_shown()).any(fn(g) { g.1 <= y && y <= g.3 && (g.0 + g.2) / 2.0 > x - 150.0 && (g.0 + g.2) / 2.0 < x + 150.0 })
+    }
     Option::None => false
   }
 }

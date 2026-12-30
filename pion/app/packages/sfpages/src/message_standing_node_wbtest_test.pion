@@ -848,9 +848,10 @@ test "a row gives way to a quiet line as its agent goes on, and its ways on with
   let left = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)).0
   stands.set(false)
   t.run_for(ui::move_most_ms)
-  if nt_drawn(t) != words || st_button(t, "重试") != "none" { panic("gone on: " + nt_drawn(t)) }
-  let (x, _, w, _) = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0))
-  if (x + w / 2.0 - 195.0).abs() > 1.0 || x == left { panic("not in the chat's middle: from \{x}, \{w} wide") }
+  if nt_drawn(t) != "00:00 | " + words || st_button(t, "重试") != "none" { panic("gone on: " + nt_drawn(t)) }
+  let at = t.rect_of("00:00").unwrap_or((0.0, 0.0, 0.0, 0.0)).0
+  let x = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0)).0
+  if (at - row_side(390.0)).abs() > 0.5 || x == left { panic("not from the row's edge: its time from \{at}, its words from \{x}") }
 }
 
 ///|

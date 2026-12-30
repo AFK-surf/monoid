@@ -5189,29 +5189,44 @@ fn place_corner_mark() -> ui::Style {
   })
 }
 
-// origin: message.mbt:341:1:33:33
-fn notice_across() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter")
-}
-
 /// Facts in a row's room, clear of the time under a message of one's own.
 fn notice_facts() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter py=S1")
+  css_kept("w=Full gap=S1 align=AStart py=S1")
 }
 
-/// A fact's line: its words, then its arrow.
+/// The same of a run whose earlier facts fold: each part says how far it is from the next, or a folded one's gap would
+/// be there twice.
+fn notice_facts_folding() -> ui::Style {
+  css_kept("w=Full align=AStart py=S1")
+}
+
+/// A run's earlier facts, folded out between their count and the newest.
+fn notice_facts_earlier() -> ui::Style {
+  css_kept("w=Full gap=S1 align=AStart pt=S1")
+}
+
+/// A run's newest fact, under what folds.
+fn notice_fact_newest() -> ui::Style {
+  css_kept("w=Full pt=S1")
+}
+
+/// A fact: when it was, then what it says.
+fn notice_fact() -> ui::Style {
+  css_kept("row w=Full gap=S3 align=AStart")
+}
+
+/// What a fact says, in the rest of its row: its line alone, or that and what folds out under it.
+fn notice_fact_line() -> ui::Style {
+  css_kept("row w=Grow(1.0) min_w=S0 align=AStart")
+}
+
+fn notice_fact_said() -> ui::Style {
+  css_kept("w=Grow(1.0) min_w=S0 align=AStart")
+}
+
+/// A line that is pressed: its words, then its arrow.
 fn notice_line() -> ui::Style {
-  css_kept("row align=AStart justify=JCenter")
-}
-
-/// A folded run's line: its newest fact, then how many more there are.
-fn notice_line_folded() -> ui::Style {
-  css_kept("row align=ACenter justify=JCenter gap=S2")
-}
-
-/// What a folded run opens to: its facts, as far under its line as from each other.
-fn notice_folded() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter pt=S1")
+  css_kept("row align=AStart")
 }
 
 let notice_chevron : Double = 12.0
@@ -5221,7 +5236,7 @@ let notice_chevron_room : Double = 15.0
 
 // origin: message.mbt:352:1:32:32
 fn notice_sides() -> ui::Style {
-  css_kept("row align=AStart justify=JCenter gap=S1")
+  css_kept("row align=AStart gap=S1")
 }
 
 // origin: message.mbt:357:1:37:37
@@ -5236,10 +5251,15 @@ let notice_size : ui::TextSize = .Meta
 let notice_leading : ui::Leading = .L5
 
 // origin: message.mbt:372:1:36:36
+/// What a notice says, its lines about as long as each other where it takes several: no word stands alone on the last,
+/// away from the arrow after them.
 let notice_words : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, wrap=true, balance=true)
 
 /// A fact's words on one line, cut short.
 let notice_words_one : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, wrap=false)
+
+/// When a fact was, its figures as wide as each other.
+let notice_time : ui::TextStyle = notice_words_one.then(ui::text_style(color=.Subtle, tabular=true))
 
 /// 显示更早的 N 条 over a run's lines, 显示较新的 N 条 under them.
 let notice_more : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, weight=.Medium, color=.Muted, wrap=false)
@@ -5247,9 +5267,9 @@ let notice_more : ui::TextStyle = ui::text_style(size=notice_size, leading=notic
 // origin: message.mbt:381:1:37:37
 let notice_detail : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted)
 
-/// What stands behind a notice: under a fact, in the middle as it is; under an agent's row, from its words' start.
+/// What stands behind a notice, from its words' start: under a fact, nearer it than the next; under an agent's row.
 fn notice_behind_fact() -> ui::Style {
-  css_kept("w=Full gap=S1 align=ACenter pb=S1")
+  css_kept("w=Full gap=S1 align=AStart py=S1")
 }
 
 fn notice_behind() -> ui::Style {

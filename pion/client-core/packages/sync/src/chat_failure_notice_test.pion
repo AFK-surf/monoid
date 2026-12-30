@@ -84,15 +84,15 @@ test "quota notice: the open chat follows the device across time zones" {
   io_put_entry(core, 8, 1, b6a_json(entry))
   let page = cfn_open(core, 1)
   let first = cfn_notice(page)
-  let words = "额度已用完。后台任务仍在本站运行，未自动换站。预计 01-04 20:00 恢复，将于 01-03 23:00 自动重试" // non-ui: expected notice in Chinese
-  imt_must(cj_string(first, "words") == Some(words), b6a_json(first))
+  let note = "后台任务仍在本站运行，未自动换站。预计 01-04 20:00 恢复，将于 01-03 23:00 自动重试" // non-ui: expected notice in Chinese
+  imt_must(cj_string(first, "words") == Some("额度用完了") && cj_string(first, "note") == Some(note), b6a_json(first)) // non-ui: expected notice in Chinese
   imt_must(cj_string(first, "detail") == Some("429 at 12:00 UTC"), "the provider detail stays intact")
   let _ = ops_frames(core)
   let _ = core.take_device_touched()
   core.set_utc_offset(-480)
   imt_must(core.take_device_touched().contains("chat"), "the runtime must also refresh the open chat")
   let next = cfn_notice(b6a_follow(page, ops_frames(core), 1))
-  imt_must(cj_string(next, "words") == Some(words.replace("20:00", "04:00").replace("23:00", "07:00")), b6a_json(next))
+  imt_must(cj_string(next, "note") == Some(note.replace("20:00", "04:00").replace("23:00", "07:00")), b6a_json(next))
   imt_must(base_codec::json_eq(present::cj_at(first, "standing"), present::cj_at(next, "standing")), "the same turn still waits")
 }
 
@@ -107,8 +107,8 @@ test "quota notice: each clock uses the device offset at its own instant" {
     "'text':'⚠️ Out of quota','noticeCode':{'key':'station.notice.rateLimitWhen','failed':true," +
     "'args':{'when':{'key':'station.rateLimit.when.resetAndRetry','args':{'reset':'07:30 UTC','retry':'06:30 UTC'}}}}}")
   io_put_entry(core, 8, 1, b6a_json(entry))
-  let words = present::cj_text(cfn_notice(cfn_open(core, 1)), "words").unwrap_or("")
-  imt_must(words.contains("03-08 03:30") && words.contains("03-08 01:30") && !words.contains("UTC"), words)
+  let note = present::cj_text(cfn_notice(cfn_open(core, 1)), "note").unwrap_or("")
+  imt_must(note.contains("03-08 03:30") && note.contains("03-08 01:30") && !note.contains("UTC"), note)
 }
 
 fn cfn_write(core : ClientCore, id : Int, inbox : Bool, key : String) -> Unit {

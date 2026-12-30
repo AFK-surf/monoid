@@ -81,24 +81,31 @@ fn ncc_words(m : base_codec::Json) -> String {
   j_str(ncc_notice(m), "words")
 }
 
+/// What a notice says beside what happened.
+fn ncc_note(m : base_codec::Json) -> String {
+  j_str(ncc_notice(m), "note")
+}
+
 test "quota notice: the date follows local midnight and the entry supplies the UTC date" {
   let at = 1798553400000L // Dec 29 at 14:10 UTC
   let read = fn(when : String, offset : Int, now : Int64) -> String {
     let code = "{\"key\":\"station.notice.rateLimitWhen\",\"failed\":true,\"args\":{\"when\":" + when + "}}"
-    ncc_words(ncc_chat([ncc_msg(1, "⚠️ Out of quota", code~, at=Some(at))], "en", offset~, now~)[0])
+    let m = ncc_chat([ncc_msg(1, "⚠️ Out of quota", code~, at=Some(at))], "en", offset~, now~)[0]
+    ncc_same(ncc_words(m), "Ran out of quota", "what happened, true whenever it is read")
+    ncc_note(m)
   }
   let reset = "{\"key\":\"station.rateLimit.when.resetOnly\",\"args\":{\"reset\":\"16:05 UTC\"}}"
-  ncc_same(read(reset, 480, at), "Out of quota. Expected to reset around 12-30 00:05.", "crosses midnight in Shanghai")
-  ncc_same(read(reset, 345, at), "Out of quota. Expected to reset around 21:50.", "a quarter-hour offset")
-  ncc_same(read(reset, 480, at + 86400000L * 3L), "Out of quota. Expected to reset around 12-30 00:05.", "history keeps the original date")
+  ncc_same(read(reset, 480, at), "Expected to reset around 12-30 00:05", "crosses midnight in Shanghai")
+  ncc_same(read(reset, 345, at), "Expected to reset around 21:50", "a quarter-hour offset")
+  ncc_same(read(reset, 480, at + 86400000L * 3L), "Expected to reset around 12-30 00:05", "history keeps the original date")
   let retry = "{\"key\":\"station.rateLimit.when.retryOnly\",\"args\":{\"retry\":\"12-30 01:05 UTC\"}}"
-  ncc_same(read(retry, -480, at), "Out of quota. Reset time is currently unknown; will retry at 17:05.", "same day in Los Angeles")
+  ncc_same(read(retry, -480, at), "Reset time is currently unknown; will retry at 17:05", "same day in Los Angeles")
   let both = "{\"key\":\"station.rateLimit.when.resetAuto\",\"args\":{\"reset\":\"12-31 20:00 UTC\"}}"
-  ncc_same(read(both, 480, at), "Out of quota. Expected to reset around 01-01 04:00 and continue automatically.", "one clock crosses New Year")
+  ncc_same(read(both, 480, at), "Expected to reset around 01-01 04:00 and continue automatically", "one clock crosses New Year")
   let unknown = "{\"key\":\"station.rateLimit.when.unknown\"}"
-  ncc_same(read(unknown, 480, at), "Out of quota. Reset time is currently unknown; please retry later.", "unknown time")
+  ncc_same(read(unknown, 480, at), "Reset time is currently unknown; please retry later", "unknown time")
   let invalid = "{\"key\":\"station.rateLimit.when.resetOnly\",\"args\":{\"reset\":\"02-30 12:00 UTC\"}}"
-  ncc_same(read(invalid, 480, at), "Out of quota. Expected to reset around 02-30 12:00 UTC.", "do not invent a date")
+  ncc_same(read(invalid, 480, at), "Expected to reset around 02-30 12:00 UTC", "do not invent a date")
   let partial = "{\"key\":\"station.rateLimit.when.resetAndRetry\",\"args\":{\"reset\":\"16:05 UTC\",\"retry\":\"24:00 UTC\"}}"
   let unconverted = read(partial, 480, at)
   ncc_must(unconverted.contains("16:05 UTC") && unconverted.contains("24:00 UTC"), "keep both original clocks: " + unconverted)
@@ -110,7 +117,7 @@ test "quota notice: an edit supplies its own day and only quota arguments change
     "{\"key\":\"station.notice.rateLimitWhen\",\"failed\":true,\"args\":{\"when\":{\"key\":\"station.rateLimit.when.resetOnly\",\"args\":{\"reset\":\"16:05 UTC\"}}}}}")
   let now = 1798726200000L + 86400000L
   let page = ncc_chat([first, edit], "en", now~, offset=480)
-  ncc_same(ncc_words(page[0]), "Out of quota. Expected to reset around 12-31 00:05.", "the Dec 30 edit crosses midnight")
+  ncc_same(ncc_words(page[0]) + ": " + ncc_note(page[0]), "Ran out of quota: Expected to reset around 12-31 00:05", "the Dec 30 edit crosses midnight")
   let plain = ncc_msg(1, "Please check 16:05 UTC", at=Some(1798553400000L))
   ncc_same(ncc_words(ncc_chat([plain], "en", now~, offset=480)[0]), "Please check 16:05 UTC", "an uncoded notice")
 }
@@ -186,15 +193,24 @@ test "a failure's notice: what happened, why beside it, what failed said under i
   }
 }
 
-test "what happened to an agent's context, or to its Codex, says no more than that: nothing of what comes next" {
+test "what happened to an agent, its context, its account or its Codex, says no more than that: nothing of what comes next" {
+  let moved = fn(was : String, now : String) -> String { "{\"was\":\"" + was + "\",\"now\":\"" + now + "\"}" }
   for c in [
-    ("station.notice.afresh", "已换新上下文"), ("station.notice.afreshCold", "缓存过期了，已自动换新上下文"), // non-ui: the catalog's zh words, expected
-    ("station.notice.afreshCompactions", "上下文压缩了多次，已自动换新"), ("station.notice.afreshContinuing", "已换新上下文，任务接着做"), // non-ui: the catalog's zh words, expected
-    ("station.notice.afreshRefused", "Codex 拒绝了原来的上下文，已自动换新"), ("station.notice.afreshWaiting", "已换新上下文，等待和后台任务都保留了"), // non-ui: the catalog's zh words, expected
-    ("station.notice.cleared", "已清空上下文"), ("station.notice.codexUpdating", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
+    ("station.notice.afresh", "", "已换新上下文"), ("station.notice.afreshCold", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
+    ("station.notice.afreshCompactions", "", "已换新上下文"), ("station.notice.afreshContinuing", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
+    ("station.notice.afreshRefused", "", "已换新上下文"), ("station.notice.afreshWaiting", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
+    ("station.notice.cleared", "", "已清空上下文"), ("station.notice.codexUpdating", "", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
+    ("station.notice.resumedRestart", "", "station 重启过"), // non-ui: the catalog's zh words, expected
+    // (an account by what tells it from the one before)
+    ("station.notice.runAccountChanged", moved("ana@example.com", "lin.team@example.com"), "换到账号 lin.team"), // non-ui: the catalog's zh words, expected
+    ("station.notice.runAccountChanged", moved("lin@example.com", "lin@example.net"), "换到账号 lin@example.net"), // non-ui: the catalog's zh words, expected
+    ("station.notice.runAccountChanged", moved("ana@example.com", "Work"), "换到账号 Work"), // non-ui: the catalog's zh words, expected
+    ("station.notice.overageCreditsUnlimited", "{\"profile\":\"lin.team@example.com\"}", "lin.team 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
+    ("station.notice.overageCreditsUnlimited", "{\"profile\":\"Work @ home\"}", "Work @ home 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
   ] {
-    let n = ncc_notice(ncc_chat([ncc_msg(1, i18n::tr("en", c.0), code="{\"key\":\"" + c.0 + "\"}")], "zh")[0])
-    ncc_same(j_str(n, "words"), c.1, c.0)
+    let code = "{\"key\":\"" + c.0 + "\"" + (if c.1 == "" { "" } else { ",\"args\":" + c.1 }) + "}"
+    let n = ncc_notice(ncc_chat([ncc_msg(1, "what an older app reads", code~)], "zh")[0])
+    ncc_same(j_str(n, "words"), c.2, c.0)
     for more in ["note", "then", "detail"] { ncc_must(base_codec::json_get(n, more).is_none(), c.0 + " says " + more) }
   }
 }

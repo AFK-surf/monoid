@@ -13,11 +13,12 @@ import "view"
 import "words"
 
 // What still.fail itself says in a chat, as nodes of the window's tree, made once. One that still stands (sfbase's
-// notice_stands) is its agent's row (message_standing_node). Any other is a fact of the chat's, gone by: a quiet line in
-// the middle of the chat with no ground of its own, whole however long it is; pressed, when it was and what stands
-// behind it under it (what changed, a line each; what failed, as it was said; 复制, 上报). Many in a row fold into the
-// newest and how many more there are. Each is read through what it is given, as that changes; whether it is open, and
-// when its 复制 was pressed, is kept by the message (`opened`, `copied`: the caller's, by its ts), not on the nodes.
+// notice_stands) is its agent's row (message_standing_node). Any other is a fact of the chat's, gone by: a quiet line
+// from the chat's edge with no ground of its own, when it was and then what it says, whole however long it is; pressed,
+// where more is known of it, that under it (what changed, a line each; what failed, as it was said; 复制, 上报). Of many
+// in a row the newest stays, the earlier ones folded over it. Each is read through what it is given, as that changes;
+// whether it is open, and when its 复制 was pressed, is kept by the message (`opened`, `copied`: the caller's, by its
+// ts), not on the nodes.
 
 ///|
 /// What still.fail said, in its row's room (message_row_frame_node: `key`, its list's Entry::id; `side`, `top`), as `m`
@@ -25,13 +26,14 @@ import "words"
 /// fact, what an agent wrote last under it.
 fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> MessageRowNode {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  let dated = fn() { notice_dated(src, m().created_at) }
   message_row_frame_node(v, key, side, top, fn(r) {
     if here.picture is Some(_) {
       r.pick(fn() { sfbase::notice_fold_kind(m()) == 2 }, fn(p, is_opened) {
         if is_opened {
           opened_chat_single_node(p, src, here, m)
         } else {
-          notice_fact_node(p, src, here, m, opened, copied)
+          notice_fact_node(p, src, here, m, dated, opened, copied)
           p.show(fn() { m().notice_said != "" }, fn(w) { standing_said_node(w, here, m) }, loc=loc)
         }
       }, loc=loc)
@@ -53,7 +55,7 @@ fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
         opened_chat_single_node(p, src, here, m)
       } else {
         sf::style_node(p, fn() { notice_facts() }, loc=loc)
-        notice_fact_node(p, src, here, m, opened, copied)
+        notice_fact_node(p, src, here, m, dated, opened, copied)
       }
     }, loc=loc)
   })
@@ -533,7 +535,6 @@ fn opened_chat_run_node(
   let chat = here.station + "\u{1}" + here.session
   let run_key = fn() { notice_group_state_key(chat, g().first_ts, true) }
   let open = fn() { opened.get(run_key()).unwrap_or(false) }
-  let window = fn() { notice_group_window_of(run_key, fn() { g().count }) }
   let range = fn(lo : Int, hi : Int) { notice_group_range_of(g, loader, lo, hi) }
   let head_title = fn() { sf::t("common.notices.opened_many", args=[("n", g().count.to_string())]) }
   let is_sought = fn(one : sfbase::Message) -> Bool {
@@ -546,6 +547,9 @@ fn opened_chat_run_node(
   }
   let row_for_you = fn(one : () -> sfbase::Message) -> () -> String {
     fn() { if opened_for_person_in(one().notice_words) { sf::t("common.notices.opened_for_you") } else { "" } }
+  }
+  let row = fn(slot : view::View, one : () -> sfbase::Message) {
+    opened_chat_row_node(slot, src, here, one, trailing=Some(row_for_you(one)), sought=fn() { is_sought(one()) }, flash_at?=row_flash_at(one))
   }
   v.box(fn(card) {
     sf::style_node(card, opened_card_style, loc=loc)
@@ -579,15 +583,7 @@ fn opened_chat_run_node(
         let hidden = g().count - notice_run_whole
         if open() { sf::t("web-main.fold") } else { sf::t("common.notices.opened_more", args=[("n", (if hidden > 0 { hidden } else { 0 }).to_string())]) }
       }
-      sf::action_box_node(hdr_slot, fn() { head_title() + " " + more_label() }, fn(_) {
-        let k = signals::untracked(run_key)
-        let next = !opened.get(k).unwrap_or(false)
-        if !next {
-          notice_group_windows.put(k, (-1, -1))
-          notice_group_sought.put(k, "")
-        }
-        opened.put(k, next)
-      }, fn(hdr) {
+      sf::action_box_node(hdr_slot, fn() { head_title() + " " + more_label() }, fn(_) { notice_run_turned(opened, run_key) }, fn(hdr) {
         sf::style_node(hdr, fn() { ui::css("w=Full px=S2 py=S1_5 justify=JCenter").then(ui::style(radius=.Exact(opened_row_radius))) }, loc=loc)
         hdr.min_height(.By(fn() { if ui::pointing() is .Finger { Some(44.0) } else { Option::None } }), loc=loc) |> ignore
         sf::hover_ground_node(hdr)
@@ -619,76 +615,19 @@ fn opened_chat_run_node(
         if !has_fold {
           body.box(fn(list) {
             sf::style_node(list, fn() { ui::css("w=Full gap=S0_5") }, loc=loc)
-            list.each(fn() { range(0, g().count) }, fn(one) { one.ts }, fn(slot, one) {
-              opened_chat_row_node(slot, src, here, fn() { one.get() }, trailing=Some(row_for_you(fn() { one.get() })), sought=fn() { is_sought(one.get()) }, flash_at?=row_flash_at(fn() { one.get() }))
-            }, loc=loc)
+            list.each(fn() { range(0, g().count) }, fn(one) { one.ts }, fn(slot, one) { row(slot, fn() { one.get() }) }, loc=loc)
           }, loc=loc)
           |> ignore
           return
         }
-        let tail_start = fn() {
-          let n = g().count
-          if n > notice_run_whole { n - notice_run_whole } else { 0 }
-        }
         // Earlier N-3 rows fold smoothly above the pinned latest 3 rows.
-        body.box(fn(older_wrap) {
-          older_wrap.fills_across(.Is(true), loc=loc) |> ignore
-          sf::fold_part_node(older_wrap, open, fn(f) {
-            sf::style_node(f, fn() { ui::css("w=Full gap=S0_5 pb=S0_5") }, loc=loc)
-            let older_bounds = fn() -> (Int, Int, Int, Int) {
-              let cap = tail_start()
-              let (lo, hi, at_end) = window()
-              let o_lo = if lo < cap { lo } else { cap }
-              let o_hi = if hi < cap { hi } else { cap }
-              let (c_lo, c_hi) = if cap > 0 && o_lo >= o_hi {
-                let start = if cap > notice_group_page { cap - notice_group_page } else { 0 }
-                (start, cap)
-              } else {
-                (o_lo, o_hi)
-              }
-              let older_n = c_lo
-              let newer_n = if at_end || c_hi >= cap { 0 } else { cap - c_hi }
-              (c_lo, c_hi, older_n, newer_n)
-            }
-            f.show(fn() { older_bounds().2 > 0 }, fn(more) {
-              more.box(fn(mwrap) {
-                sf::style_node(mwrap, fn() { ui::css("w=Full px=S2 py=S1 align=AStart") }, loc=loc)
-                sf::link_node(mwrap, fn() { sf::t("common.notices.older", args=[("n", older_bounds().2.to_string())]) }, fn() {
-                  let (c_lo, c_hi, _, _) = signals::untracked(older_bounds)
-                  let (_, _, at_end) = signals::untracked(window)
-                  let cap = signals::untracked(tail_start)
-                  notice_group_windows.put(signals::untracked(run_key), (if c_lo > notice_group_page { c_lo - notice_group_page } else { 0 }, if at_end || c_hi >= cap { -1 } else { c_hi }))
-                }, style=fn() { notice_more }, loc=loc)
-                |> ignore
-              }, loc=loc)
-              |> ignore
-            }, loc=loc)
-            f.each(fn() {
-              let (o_lo, o_hi, _, _) = older_bounds()
-              range(o_lo, o_hi)
-            }, fn(one) { one.ts }, fn(slot, one) {
-              opened_chat_row_node(slot, src, here, fn() { one.get() }, trailing=Some(row_for_you(fn() { one.get() })), sought=fn() { is_sought(one.get()) }, flash_at?=row_flash_at(fn() { one.get() }))
-            }, loc=loc)
-            f.show(fn() { older_bounds().3 > 0 }, fn(more) {
-              more.box(fn(mwrap) {
-                sf::style_node(mwrap, fn() { ui::css("w=Full px=S2 py=S1 align=AStart") }, loc=loc)
-                sf::link_node(mwrap, fn() { sf::t("common.notices.newer", args=[("n", older_bounds().3.to_string())]) }, fn() {
-                  let (lo, hi, _) = signals::untracked(window)
-                  let n = signals::untracked(fn() { g().count })
-                  notice_group_windows.put(signals::untracked(run_key), (lo, if hi + notice_group_page < n { hi + notice_group_page } else { -1 }))
-                }, style=fn() { notice_more }, loc=loc)
-                |> ignore
-              }, loc=loc)
-              |> ignore
-            }, loc=loc)
-          }, loc=loc)
-        }, loc=loc)
-        |> ignore
+        notice_earlier_node(body, run_key, fn() { g().count }, notice_run_whole, range, open, fn() { ui::css("w=Full gap=S0_5 pb=S0_5") }, fn() { ui::css("w=Full px=S2 py=S1 align=AStart") }, row)
         body.box(fn(tail) {
           sf::style_node(tail, fn() { ui::css("w=Full gap=S0_5") }, loc=loc)
-          tail.each(fn() { range(tail_start(), g().count) }, fn(one) { one.ts }, fn(slot, one) {
-            opened_chat_row_node(slot, src, here, fn() { one.get() }, trailing=Some(row_for_you(fn() { one.get() })), sought=fn() { is_sought(one.get()) }, flash_at?=row_flash_at(fn() { one.get() }))
-          }, loc=loc)
+          tail.each(fn() {
+            let n = g().count
+            range(n - notice_run_whole, n)
+          }, fn(one) { one.ts }, fn(slot, one) { row(slot, fn() { one.get() }) }, loc=loc)
         }, loc=loc)
         |> ignore
       }, loc=loc)
@@ -704,145 +643,192 @@ fn opened_chat_run_node(
 let notice_group_page : Int = 20
 
 ///|
-/// The most facts in a row shown whole; more fold into the newest.
+/// The most facts in a row shown whole; of more, the newest alone, the earlier ones folded.
 let notice_run_whole : Int = 3
 
 ///|
-/// Facts in a row, a line each: up to notice_run_whole all of them; more, the newest on one line with how many others
-/// there are, pressed, all of them under it, notice_group_page at a time (`notice_group_windows`: which, by the run),
-/// the one gone to lit (`notice_group_sought`).
-fn notice_run_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, g : () -> sfbase::NoticeGroupInfo, loader : () -> Option[NoticeGroupLoader], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> Unit {
+/// The press that folds run `run_key`'s earlier notices out, or back in: which of them it showed
+/// (`notice_group_windows`) and the one gone to (`notice_group_sought`) let go of then.
+fn notice_run_turned(opened : sf::LiveMap[String, Bool], run_key : () -> String) -> Unit {
+  let k = signals::untracked(run_key)
+  let next = !opened.get(k).unwrap_or(false)
+  if !next {
+    notice_group_windows.put(k, (-1, -1))
+    notice_group_sought.put(k, "")
+  }
+  opened.put(k, next)
+}
+
+///|
+/// The notices of run `run_key` (`count` of them, read by `range`) before its `tail` newest, folded out in `at` while
+/// `open`, over those: notice_group_page at a time (`notice_group_windows`: which), a link over them to the older and
+/// one under them to the newer. `look`: their column; `link`: a link's place in it; `row`: one of them.
+fn notice_earlier_node(
+  at : view::View,
+  run_key : () -> String,
+  count : () -> Int,
+  tail : Int,
+  range : (Int, Int) -> Array[sfbase::Message],
+  open : () -> Bool,
+  look : () -> ui::Style,
+  link : () -> ui::Style,
+  row : (view::View, () -> sfbase::Message) -> Unit,
+) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
-  let chat = here.station + "\u{1}" + here.session
-  let run_key = fn() { notice_group_state_key(chat, g().first_ts, false) }
-  let open = fn() { opened.get(run_key()).unwrap_or(false) }
-  let window = fn() -> (Int, Int, Bool) { notice_group_window_of(run_key, fn() { g().count }) }
-  let range = fn(lo : Int, hi : Int) -> Array[sfbase::Message] { notice_group_range_of(g, loader, lo, hi) }
-  let lines = fn(at : view::View) {
-    let older = fn() { window().0 }
-    let newer = fn() {
-      let (_, hi, at_end) = window()
-      if at_end { 0 } else { g().count - hi }
-    }
-    at.show(fn() { older() > 0 }, fn(more) {
-      sf::link_node(more, fn() { sf::t("common.notices.older", args=[("n", older().to_string())]) }, fn() {
-        let (lo, hi, at_end) = signals::untracked(window)
-        notice_group_windows.put(signals::untracked(run_key), (if lo > notice_group_page { lo - notice_group_page } else { 0 }, if at_end { -1 } else { hi }))
-      }, style=fn() { notice_more }, loc=loc)
-      |> ignore
-    }, loc=loc)
-    at.each(fn() {
-      let (lo, hi, _) = window()
-      range(lo, hi)
-    }, fn(one) { one.ts }, fn(slot, one) {
-      notice_fact_node(slot, src, here, fn() { one.get() }, opened, copied, sought=fn() {
-        let s = notice_group_sought.get(run_key()).unwrap_or("")
-        s != "" && s == one.get().ts
-      })
-    }, loc=loc)
-    at.show(fn() { newer() > 0 }, fn(more) {
-      sf::link_node(more, fn() { sf::t("common.notices.newer", args=[("n", newer().to_string())]) }, fn() {
-        let (lo, hi, _) = signals::untracked(window)
-        let n = signals::untracked(fn() { g().count })
-        notice_group_windows.put(signals::untracked(run_key), (lo, if hi + notice_group_page < n { hi + notice_group_page } else { -1 }))
-      }, style=fn() { notice_more }, loc=loc)
+  let window = fn() { notice_group_window_of(run_key, count) }
+  let cap = fn() {
+    let n = count()
+    if n > tail { n - tail } else { 0 }
+  }
+  // (from where to where, how many before them, how many after)
+  let shown = fn() -> (Int, Int, Int, Int) {
+    let most = cap()
+    let (lo, hi, at_end) = window()
+    let from = if lo < most { lo } else { most }
+    let to = if hi < most { hi } else { most }
+    let (from, to) = if most > 0 && from >= to { (if most > notice_group_page { most - notice_group_page } else { 0 }, most) } else { (from, to) }
+    (from, to, from, if at_end || to >= most { 0 } else { most - to })
+  }
+  let page = fn(f : view::View, words : () -> String, there : () -> Bool, press : () -> Unit) {
+    f.show(there, fn(more) {
+      more.box(fn(room) {
+        sf::style_node(room, link, loc=loc)
+        sf::link_node(room, words, press, style=fn() { notice_more }, loc=loc) |> ignore
+      }, loc=loc)
       |> ignore
     }, loc=loc)
   }
-  v.box(fn(across) {
-    sf::style_node(across, fn() { notice_facts() }, loc=loc)
-    across.pick(fn() { g().count > notice_run_whole }, fn(b, folds) {
-      sf::style_node(b, fn() { notice_across() }, loc=loc)
-      if !folds {
-        lines(b)
-        return
-      }
-      let newest = signals::computed(fn(_) {
-        let n = g().count
-        let last = range(n - 1, n)
-        if last.length() > 0 { last[last.length() - 1] } else { chat_body_none }
-      }, same=fn(a, b) { a == b }, loc=loc)
-      let more = fn() { sf::t("common.notices.more", args=[("n", (g().count - 1).to_string())]) }
-      sf::action_box_node(b, fn() { notice_label(newest.get()) + " " + more() }, fn(_) {
-        let k = signals::untracked(run_key)
-        let next = !opened.get(k).unwrap_or(false)
-        if !next {
-          notice_group_windows.put(k, (-1, -1))
-          notice_group_sought.put(k, "")
-        }
-        opened.put(k, next)
-      }, fn(line) {
-        line.max_width(.Is(Option::None), within=true, loc=loc) |> ignore
-        let ink = fn() -> ui::Color { if sf::lit_node(line) { .Muted } else { .Subtle } }
-        line.pick(open, fn(p, on) {
-          sf::style_node(p, fn() { notice_line_folded() }, loc=loc)
-          p.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
-          if !on { notice_words_node(p, src, here, fn() { newest.get() }, ink, whole=false) }
-          // (what the press does, a step stronger than the facts it folds)
-          p.box(fn(k) {
-            sf::style_node(k, fn() { notice_line() }, in_row=true, loc=loc)
-            k.shrink(.Is(0.0), loc=loc) |> ignore
-            sf::words_node(k, fn() { if on { sf::t("web-main.fold") } else { more() } }, fn() { notice_words_one.then(ui::text_style(color=.Muted)) }, loc=loc) |> ignore
-            notice_chevron_node(k, if on { "chevron-up" } else { "chevron-down" })
-          }, loc=loc)
-          |> ignore
-        }, loc=loc)
-      }, expanded=open, loc=loc)
-      |> ignore
-      b.box(fn(under) {
-        under.fills_across(.Is(true), loc=loc) |> ignore
-        sf::fold_part_node(under, open, fn(f) {
-          sf::style_node(f, fn() { notice_folded() }, loc=loc)
-          lines(f)
-        }, loc=loc)
-      }, loc=loc)
-      |> ignore
+  at.box(fn(over) {
+    over.fills_across(.Is(true), loc=loc) |> ignore
+    sf::fold_part_node(over, open, fn(f) {
+      sf::style_node(f, look, loc=loc)
+      page(f, fn() { sf::t("common.notices.older", args=[("n", shown().2.to_string())]) }, fn() { shown().2 > 0 }, fn() {
+        let (from, to, _, _) = signals::untracked(shown)
+        let (_, _, at_end) = signals::untracked(window)
+        notice_group_windows.put(signals::untracked(run_key), (if from > notice_group_page { from - notice_group_page } else { 0 }, if at_end || to >= signals::untracked(cap) { -1 } else { to }))
+      })
+      f.each(fn() {
+        let (from, to, _, _) = shown()
+        range(from, to)
+      }, fn(one) { one.ts }, fn(slot, one) { row(slot, fn() { one.get() }) }, loc=loc)
+      page(f, fn() { sf::t("common.notices.newer", args=[("n", shown().3.to_string())]) }, fn() { shown().3 > 0 }, fn() {
+        let (lo, hi, _) = signals::untracked(window)
+        notice_group_windows.put(signals::untracked(run_key), (lo, if hi + notice_group_page < signals::untracked(count) { hi + notice_group_page } else { -1 }))
+      })
     }, loc=loc)
   }, loc=loc)
   |> ignore
 }
 
 ///|
-/// A fact of the chat's in `v`: its line in the middle, `⌄` after it where something stands behind it; pressed, when it
-/// was and what stands behind it under it. `sought`: whether it is the one gone to, lit then.
-fn notice_fact_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], sought? : () -> Bool) -> Unit {
+/// Facts in a row, a line each: up to notice_run_whole all of them; of more the newest, under how many there were before
+/// it, pressed, those too. Each says its day where the first of them is not today's: their words start at one place.
+fn notice_run_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, g : () -> sfbase::NoticeGroupInfo, loader : () -> Option[NoticeGroupLoader], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  let chat = here.station + "\u{1}" + here.session
+  let run_key = fn() { notice_group_state_key(chat, g().first_ts, false) }
+  let open = fn() { opened.get(run_key()).unwrap_or(false) }
+  let count = fn() { g().count }
+  let range = fn(lo : Int, hi : Int) -> Array[sfbase::Message] { notice_group_range_of(g, loader, lo, hi) }
+  let dated = signals::computed(fn(_) {
+    let first = range(0, 1)
+    first.length() > 0 && notice_dated(src, first[0].created_at)
+  }, same=fn(a, b) { a == b }, loc=loc)
+  let row = fn(slot : view::View, one : () -> sfbase::Message) {
+    notice_fact_node(slot, src, here, one, fn() { dated.get() }, opened, copied, sought=fn() {
+      let s = notice_group_sought.get(run_key()).unwrap_or("")
+      s != "" && s == one().ts
+    })
+  }
+  v.pick(fn() { count() > notice_run_whole }, fn(b, folds) {
+    if !folds {
+      sf::style_node(b, fn() { notice_facts() }, loc=loc)
+      b.each(fn() { range(0, count()) }, fn(one) { one.ts }, fn(slot, one) { row(slot, fn() { one.get() }) }, loc=loc)
+      return
+    }
+    sf::style_node(b, fn() { notice_facts_folding() }, loc=loc)
+    let earlier = fn() { sf::t("common.notices.earlier", args=[("n", (count() - 1).to_string())]) }
+    sf::action_box_node(b, earlier, fn(_) { notice_run_turned(opened, run_key) }, fn(line) {
+      sf::style_node(line, fn() { notice_line() }, loc=loc)
+      sf::words_node(line, earlier, fn() { notice_words_one.then(ui::text_style(color=if sf::lit_in_node(line) { .Fg } else { .Muted })) }, loc=loc) |> ignore
+      notice_chevron_node(line, open)
+    }, expanded=open, loc=loc)
+    |> ignore
+    notice_earlier_node(b, run_key, count, 1, range, open, fn() { notice_facts_earlier() }, fn() { notice_line() }, row)
+    let newest = signals::computed(fn(_) {
+      let n = count()
+      let last = range(n - 1, n)
+      if last.length() > 0 { last[last.length() - 1] } else { chat_body_none }
+    }, same=fn(a, b) { a == b }, loc=loc)
+    b.box(fn(last) {
+      sf::style_node(last, fn() { notice_fact_newest() }, loc=loc)
+      row(last, fn() { newest.get() })
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+}
+
+///|
+/// Whether a moment is said with its day: it is not today's, by the reader's clock.
+fn notice_dated(src : sfbase::Source, at : Double) -> Bool {
+  let (year, month, day, _, _) = settings::local_clock(at)
+  let (this_year, this_month, today, _, _) = settings::local_clock((src.now)())
+  year != this_year || month != this_month || day != today
+}
+
+///|
+/// When a fact was, by the reader's clock, as wide for every fact: 09:01, or with its day (`dated`) 12/30 09:01.
+fn notice_when(at : Double, dated : Bool) -> String {
+  let (_, month, day, hour, minute) = settings::local_clock(at)
+  let time = settings::two_figures(hour) + ":" + settings::two_figures(minute)
+  if dated { settings::two_figures(month) + "/" + settings::two_figures(day) + " " + time } else { time }
+}
+
+///|
+/// A fact of the chat's in `v`: when it was (its day too where `dated`), then its words from one place whatever they
+/// are, `⌄` after them where more is known of it; pressed, that under them. `sought`: whether it is the one gone to.
+fn notice_fact_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, dated : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], sought? : () -> Bool) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let open = fn() { opened.get(m().ts).unwrap_or(false) }
   let behind = fn() {
     let now = m()
-    now.reportable || now.notice_lines.length() > 0 || notice_detail_said(now) != ""
+    here.picture is Option::None && (now.reportable || now.notice_lines.length() > 0 || notice_detail_said(now) != "")
   }
-  let fact = v.box(fn(across) {
-    sf::style_node(across, fn() { notice_across() }, loc=loc)
-    if here.picture is Some(_) {
-      across.box(fn(line) {
+  let fact = v.box(fn(row) {
+    sf::style_node(row, fn() { notice_fact() }, loc=loc)
+    row.show(fn() { m().created_at > 0.0 }, along_row=true, fn(t) {
+      t.shrink(.Is(0.0), loc=loc) |> ignore
+      sf::words_node(t, fn() { notice_when(m().created_at, dated()) }, fn() { notice_time }, loc=loc) |> ignore
+    }, loc=loc)
+    row.pick(behind, fn(said, more) {
+      if !more {
+        sf::style_node(said, fn() { notice_fact_line() }, in_row=true, loc=loc)
+        notice_words_node(said, src, here, m, fn() { .Muted })
+        return
+      }
+      sf::style_node(said, fn() { notice_fact_said() }, in_row=true, loc=loc)
+      sf::action_box_node(said, fn() { notice_label(m()) }, fn(_) {
+        let k = signals::untracked(m).ts
+        opened.put(k, !opened.get(k).unwrap_or(false))
+      }, fn(line) {
         sf::style_node(line, fn() { notice_line() }, loc=loc)
         line.max_width(.Is(Option::None), within=true, loc=loc) |> ignore
-        notice_words_node(line, src, here, m, fn() { .Subtle }, whole=true)
+        // (the arrow's room is the line's own, kept at its end: the words are laid in the rest, however long they are)
+        line.padding(.Is((0.0, 0.0, notice_chevron_room, 0.0)), loc=loc) |> ignore
+        notice_words_node(line, src, here, m, fn() { if open() || sf::lit_in_node(line) { .Fg } else { .Muted } })
+        line.box(fn(c) {
+          c.margin(.Is((0.0, 0.0, -notice_chevron_room, 0.0)), loc=loc) |> ignore
+          notice_chevron_node(c, open)
+        }, loc=loc)
+        |> ignore
+      }, expanded=open, loc=loc)
+      |> ignore
+      said.box(fn(under) {
+        under.fills_across(.Is(true), loc=loc) |> ignore
+        sf::fold_part_node(under, open, fn(f) { notice_behind_node(f, src, here, m, copied, fact=true) }, loc=loc)
       }, loc=loc)
       |> ignore
-      return
-    }
-    sf::action_box_node(across, fn() { notice_label(m()) }, fn(_) {
-      let k = signals::untracked(m).ts
-      opened.put(k, !opened.get(k).unwrap_or(false))
-    }, fn(line) {
-      sf::style_node(line, fn() { notice_line() }, loc=loc)
-      line.max_width(.Is(Option::None), within=true, loc=loc) |> ignore
-      // (the arrow's room is the line's own, kept at its end: the words are laid in the rest, however long they are)
-      line.padding(.By(fn() { (0.0, 0.0, if behind() { notice_chevron_room } else { 0.0 }, 0.0) }), loc=loc) |> ignore
-      notice_words_node(line, src, here, m, fn() { if open() || sf::lit_in_node(line) { .Muted } else { .Subtle } }, whole=true)
-      line.show(behind, along_row=true, fn(c) {
-        c.margin(.Is((0.0, 0.0, -notice_chevron_room, 0.0)), loc=loc) |> ignore
-        notice_chevron_node(c, "chevron-down", turned=open)
-      }, loc=loc)
-    }, expanded=open, loc=loc)
-    |> ignore
-    across.box(fn(under) {
-      under.fills_across(.Is(true), loc=loc) |> ignore
-      sf::fold_part_node(under, open, fn(f) { notice_behind_node(f, src, here, m, copied, fact=true) }, loc=loc)
     }, loc=loc)
-    |> ignore
   }, loc=loc)
   match sought {
     Some(is_sought) =>
@@ -852,16 +838,13 @@ fn notice_fact_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
 }
 
 ///|
-/// The small arrow after a fact's words, on the first line of them: something stands behind them (`turned`: shown now).
-fn notice_chevron_node(v : view::View, icon : String, turned? : () -> Bool) -> Unit {
+/// The small arrow after a line's words, on the first of them: something folds out under them (turned while `open`).
+fn notice_chevron_node(v : view::View, open : () -> Bool) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   sf::first_line_node(v, notice_size, leading=notice_leading, fn(c) {
     c.padding(.Is((notice_chevron_room - notice_chevron, 0.0, 0.0, 0.0)), loc=loc) |> ignore
-    let arrow = pb_invar_icon_node(c, icon, notice_chevron, .By(fn() { sf::theme().p.subtle }))
-    match turned {
-      Some(on) => notice_turned_node(c, arrow, on, 3.141592653589793)
-      Option::None => ()
-    }
+    let arrow = pb_invar_icon_node(c, "chevron-down", notice_chevron, .By(fn() { sf::theme().p.subtle }))
+    notice_turned_node(c, arrow, open, 3.141592653589793)
   }, loc=loc)
   |> ignore
 }
@@ -942,17 +925,17 @@ fn notice_marked_up(words : String) -> Bool {
 }
 
 ///|
-/// A fact's words (NoticeWords) in row `v`, in `ink`: `whole`, as many lines as they take, about the middle; else one
-/// line, cut short.
-fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color, whole~ : Bool) -> Unit {
+/// A fact's words (NoticeWords) in row `v`, in `ink`, on as many lines as they take.
+fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
-  let style = fn() { (if whole { notice_words } else { notice_words_one }).then(ui::text_style(color=ink())) }
+  let style = fn() { notice_words.then(ui::text_style(color=ink())) }
   v.pick(fn() { notice_words_of(m()) }, fn(r, how) {
     r.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
     match how {
       .Sides => {
-        // (both sides on one line; where it has not the room, what it ran on left out and what it runs on now led by 换成:
-        // View::fits, View::drops. Both runs whole stand behind it: notice_behind_node)
+        // (one line: both sides; where it has not the room, what it ran on left out and what it runs on now led by 换成
+        // (View::fits, View::drops), cut short where that has not either. Both runs whole stand behind it:
+        // notice_behind_node)
         let sides = fn() { m().notice_sides.unwrap_or(no_sides) }
         let one = fn() { notice_words_one.then(ui::text_style(color=ink())) }
         sf::style_node(r, fn() { notice_sides() }, loc=loc)
@@ -966,11 +949,11 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         r.box(fn(was) {
           sf::style_node(was, fn() { notice_sides_part() }, in_row=true, loc=loc)
           was.shrink(.Is(0.0), loc=loc).drops(.Is(1), loc=loc) |> ignore
-          notice_side_node(was, fn() { (sides().was_maker, sides().was_runtime) }, fn() { sides().was }, one, keeps=false, cuts=false)
+          notice_side_node(was, fn() { (sides().was_maker, sides().was_runtime) }, fn() { sides().was }, one, keeps=false)
           sf::words_node(was, fn() { "→" }, one, loc=loc) |> ignore
         }, loc=loc)
         |> ignore
-        notice_side_node(r, fn() { (sides().now_maker, sides().now_runtime) }, fn() { sides().now }, style, keeps=true, cuts=!whole)
+        notice_side_node(r, fn() { (sides().now_maker, sides().now_runtime) }, fn() { sides().now }, one, keeps=true)
       }
       .Words =>
       r.box(fn(w) {
@@ -978,9 +961,9 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         .words(.By(fn() { notice_label(m()) }), loc=loc)
         .words_look(.By(fn() { ui::style_words(style()) }), loc=loc)
         .ink(.By(fn() { ui::style_ink(style()) }), loc=loc)
-        .words_centered(.Is(whole), loc=loc)
+        .min_width(.Is(Some(0.0)), loc=loc)
+        .shrink(.Is(1.0), loc=loc)
         |> ignore
-        notice_gives_way(w, cut=!whole)
       }, loc=loc)
       |> ignore
       .Linked => {
@@ -999,9 +982,9 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
           .words_look(.By(fn() { ui::style_words(style()) }), loc=loc)
           .runs_look(.By(fn() { view::RunsLook::{ ..view::runs_plain, link: ui::style_ink(style()) } }), loc=loc)
           .ink(.By(fn() { ui::style_ink(style()) }), loc=loc)
-          .words_centered(.Is(whole), loc=loc)
+          .min_width(.Is(Some(0.0)), loc=loc)
+          .shrink(.Is(1.0), loc=loc)
           |> ignore
-          notice_gives_way(w, cut=!whole)
           ui::runs_links(w, runs, fn(_) {
             let station = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
             sfbase::open_page(.Setting(settings::Route::Profile(station, signals::untracked(m).profile)))
@@ -1013,7 +996,7 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       .Md => {
         // (each link's card over it as the pointer rests there, as an agent's words have theirs)
         let size = ui::tree_theme().text_size(notice_size).0
-        sf::markdown_node(r, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { size }, line=fn() { ui::tree_theme().leading(notice_leading).unwrap_or(0.0) / size }, one_line=!whole, ink=fn() { ui::style_ink(style()) }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc=loc)
+        sf::markdown_node(r, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { size }, line=fn() { ui::tree_theme().leading(notice_leading).unwrap_or(0.0) / size }, ink=fn() { ui::style_ink(style()) }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc=loc)
         |> ignore
       }
     }
@@ -1027,9 +1010,9 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 
 ///|
 /// A side of a run's change (notice_words_node's `Sides`) in row `v`: the mark of who made its model (`mark`: its maker,
-/// its runtime) on their first line, then its words in `style`. `keeps`: the side the row leaves the other out for; where
-/// the row has not the room for it alone, cut short where it `cuts`, else on more lines.
-fn notice_side_node(v : view::View, mark : () -> (String, String), words : () -> String, style : () -> ui::TextStyle, keeps~ : Bool, cuts~ : Bool) -> Unit {
+/// its runtime) on their first line, then its words in `style`. `keeps`: the side the row leaves the other out for before
+/// it is cut short.
+fn notice_side_node(v : view::View, mark : () -> (String, String), words : () -> String, style : () -> ui::TextStyle, keeps~ : Bool) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let size = ui::tree_theme().text_size(notice_size).0
   sf::first_line_node(v, notice_size, leading=notice_leading, fn(l) {
@@ -1048,39 +1031,25 @@ fn notice_side_node(v : view::View, mark : () -> (String, String), words : () ->
     .words_look(.By(fn() { ui::style_words(style()) }), loc=loc)
     .ink(.By(fn() { ui::style_ink(style()) }), loc=loc)
     .fit_whole(.Is(keeps), loc=loc)
+    .min_width(.Is(Some(0.0)), loc=loc)
+    .shrink(.Is(1.0), loc=loc)
     |> ignore
-    notice_gives_way(w, cut=cuts)
   }, loc=loc)
   |> ignore
 }
 
 ///|
-/// Words `w` of a fact where their row has not the room for them: cut short on their one line (`cut`), else on more
-/// lines. (Said one or the other: View::cuts said false is View::shrink said 0, the words then past what is beside them.)
-fn notice_gives_way(w : view::View, cut~ : Bool) -> Unit {
-  let loc = "src/sfpages/message_notice_node.pion@stillfail"
-  w.min_width(.Is(Some(0.0)), loc=loc) |> ignore
-  if cut {
-    w.allow_ellipsis(.Is(true), loc=loc).cuts(.Is(true), loc=loc) |> ignore
-  } else {
-    w.shrink(.Is(1.0), loc=loc) |> ignore
-  }
-}
-
-///|
-/// What stands behind notice `m` in `v`: a fact's time (an agent's row says its own), what changed, a line each, what
-/// failed, as it was said, then 复制 of that and, where the station takes reports of it, 上报.
+/// What stands behind notice `m` in `v` (a `fact`, or an agent's row): what changed, a line each, what failed, as it was
+/// said, then 复制 of that and, where the station takes reports of it, 上报.
 fn notice_behind_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, copied : sf::LiveMap[String, Double], fact~ : Bool) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   sf::style_node(v, fn() { if fact { notice_behind_fact() } else { notice_behind() } }, loc=loc)
-  if fact { v.box(fn(t) { message_time_node(t, here.tips, fn() { m().time }) }, loc=loc) |> ignore }
   v.each(fn() { collections::arr_mapi(m().notice_lines, fn(i, l) { (i, l) }) }, fn(l) { l.0 }, fn(b, l) {
     b.box(fn(w) {
       w
       .words(.By(fn() { l.get().1 }), loc=loc)
       .words_look(.By(fn() { ui::style_words(notice_detail) }), loc=loc)
       .ink(.By(fn() { ui::style_ink(notice_detail) }), loc=loc)
-      .words_centered(.Is(fact), loc=loc)
       |> ignore
     }, loc=loc)
     |> ignore

@@ -214,7 +214,7 @@ fn budget_run_changes(g : Budgets,world : World) -> Result[Unit,String] {
   ba_eq(jarr([ba_prop(effort,"words"),ba_prop(effort,"sides"),ba_prop(speed,"words")]),jarr([js("思考深度：High → Low"),ba_absent(),js("速度：标准 → Fast")]),"[effort.words, effort.sides, speed.words]")? // non-ui: wire fixture
   ba_eq(jarr([ba_prop(ultra,"words"),ba_prop(standard,"words")]),jarr([js("速度：Fast → Ultrafast"),js("速度：Ultrafast → 标准")]),"[ultra.words, standard.words]")? // non-ui: wire fixture
   ensure(ba_text(ba_at(ba_prop(ultra,"lines"),1)).contains("Ultrafast"),"ultra.lines[1].includes(\"Ultrafast\")")?
-  ba_eq(jarr([ba_prop(account,"words"),ba_at(ba_prop(account,"lines"),1)]),jarr([js("账号：lin@example.com → kai@example.com"),js("现在：Claude Code · Opus 5.5 · High · 自动 · kai@example.com")]),"[account.words, account.lines[1]]")? // non-ui: wire fixture
+  ba_eq(jarr([ba_prop(account,"words"),ba_prop(account,"lines")]),jarr([js("换到账号 kai"),ba_absent()]),"[account.words, account.lines]")? // non-ui: wire fixture
   ba_eq(ba_prop(same,"words"),ba_at(ba_prop(same,"lines"),1),"same.words")?
   ba_eq(ba_prop(legacy,"lines"),ba_absent(),"legacy.lines")?
   ensure(ba_truth(ba_every(ms,fn(m : base_codec::Json) -> Bool { ((ba_truth(ba_prop(m,"system")) && !(ba_truth(ba_prop(m,"mine")))) && !has(m,"change")) })),"system notices hide raw changes")?

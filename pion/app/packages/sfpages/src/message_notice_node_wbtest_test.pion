@@ -10,9 +10,10 @@ import "ui"
 import "utf16"
 import "view"
 
-// What still.fail said in a chat that has gone by (message_notice_node): a quiet line in its middle, pressed open and
-// closed, what stands behind it copied and reported, and many in a row folded into the newest. The notices and their
-// frame here are those of an agent's own row too (message_standing_node_wbtest_test.pion).
+// What still.fail said in a chat that has gone by (message_notice_node): a quiet line of it, when it was and what it
+// says, pressed open and closed where more is known of it, that copied and reported, and of many in a row the earlier
+// ones folded over the newest. The notices and their frame here are those of an agent's own row too
+// (message_standing_node_wbtest_test.pion).
 
 ///|
 fn nt_num(n : Double) -> codec::Json {
@@ -36,7 +37,8 @@ fn nt_paragraph(words : String) -> codec::Json {
 /// about `profile` (`link`: where its link starts; `profile_action`: what to do of it), or a runtime the station lacks
 /// (`install`) or that needs mending (`software`); `reportable`; how its agent stands (`state`, till `at`, `then`) and
 /// what may be done about that (`retry`, `again`, `cont`, `compact`, `reassign`); a chat's run changed (`lines`,
-/// `sides`); failures said alike folded into it (`count` of them, the last at `last`); a chat it opened (`opened`).
+/// `sides`); failures said alike folded into it (`count` of them, the last at `last`); a chat it opened (`opened`);
+/// said at `made` (ms).
 fn nt_msg(
   words~ : String = "Willow 的 codex 这一轮超时了，已经停下",
   md~ : codec::Json = codec::Json::Null,
@@ -68,6 +70,7 @@ fn nt_msg(
   opened~ : Bool = false,
   seq~ : Int = 9,
   ts~ : String = "ts9",
+  made~ : Double = 9.0,
 ) -> sfbase::Message {
   let n : Array[(String, codec::Json)] = [
     ("failed", nt_flag(failed)),
@@ -115,7 +118,7 @@ fn nt_msg(
     ("reportable", nt_flag(reportable)),
     ("notice", settings::obj(n)),
     ("chats", codec::Json::Array([settings::obj([("href", settings::str(nt_chat_href)), ("title", settings::str("共享调试：配对后连不上"))])])),
-    ("createdAt", nt_num(9.0)),
+    ("createdAt", nt_num(made)),
     ("time", sffixture::ago("1 分钟前", "2026-11-11 21:07")),
   ]))
 }
@@ -133,7 +136,7 @@ fn nt_opened() -> sfbase::Message {
 
 ///|
 /// A chat's run changed, its two sides as the core gives them, and a line for each.
-fn nt_changed(now~ : String = "Codex · GPT-6", ts~ : String = "ts9", seq~ : Int = 9) -> sfbase::Message {
+fn nt_changed(now~ : String = "Codex · GPT-6", ts~ : String = "ts9", seq~ : Int = 9, made~ : Double = 9.0) -> sfbase::Message {
   nt_msg(words="Claude Code · Opus 5.6 → " + now, lines=["之前：Claude Code · Opus 5.6 · 高 · 自动 · lin@example.com", "现在：" + now + " · 高 · 自动 · lin@example.com"], sides=settings::obj([
     ("was", settings::str("Claude Code · Opus 5.6")),
     ("now", settings::str(now)),
@@ -142,7 +145,7 @@ fn nt_changed(now~ : String = "Codex · GPT-6", ts~ : String = "ts9", seq~ : Int
     ("wasRuntime", settings::str("claude")),
     ("nowMaker", settings::str("openai")),
     ("nowRuntime", settings::str("codex")),
-  ]), ts=ts, seq=seq)
+  ]), ts=ts, seq=seq, made=made)
 }
 
 ///|
@@ -233,11 +236,12 @@ fn nt_new(w : Double, src : sfbase::Source, m : () -> sfbase::Message, opened~ :
 }
 
 ///|
-/// The notices of `g` as they change, that follow each other in the list, in their row (notice_group_said_node).
-fn nt_run(w : Double, g : () -> sfbase::NoticeGroupInfo, opened~ : sf::LiveMap[String, Bool] = sf::LiveMap::new(), platform~ : Int = 0, comma~ : Bool = false, h~ : Double = 480.0) -> ui::Tester {
+/// The notices of `g` as they change, that follow each other in the list, in their row (notice_group_said_node), read by
+/// a clock at `now`.
+fn nt_run(w : Double, g : () -> sfbase::NoticeGroupInfo, opened~ : sf::LiveMap[String, Bool] = sf::LiveMap::new(), platform~ : Int = 0, comma~ : Bool = false, h~ : Double = 480.0, now? : () -> Double) -> ui::Tester {
   let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
   let t = nt_frame(w, fn(f, here) {
-    notice_group_said_node(f, nt_src(), here, fn() { "ng:" + g().first_ts }, fn() { row_side(w) }, fn() { 0.0 }, g, fn() { Option::None }, opened, copied) |> ignore
+    notice_group_said_node(f, nt_src(now?=now), here, fn() { "ng:" + g().first_ts }, fn() { row_side(w) }, fn() { 0.0 }, g, fn() { Option::None }, opened, copied) |> ignore
   }, platform=platform, comma=comma, h=h)
   t.run_for(ui::move_most_ms)
   t
@@ -336,11 +340,11 @@ fn nt_one_call(calls : Array[(String, codec::Json)], name : String, seq~ : Doubl
 let nt_failed_said : String = "Error: request timed out after 600s\n  at Session.run (session.ts:412)"
 
 ///|
-test "a fact of the chat's is a line in its middle, open and closed, whole at every width and size of words" {
+test "a fact of the chat's is a line of it, open and closed, whole at every width and size of words" {
   let long = "本轮 agent 未在对话中回复，以下是它最后输出的文字，由 station 代为转发（并非它发出的消息），请留意"
   nt_sweep([
     ("said", nt_msg(), Option::None, false),
-    ("said, open", nt_msg(), Option::None, true),
+    ("said another day", nt_msg(made=9.0e7), Option::None, false),
     ("said long", nt_msg(words=long), Option::None, false),
     ("failed", nt_msg(failed=true, detail=nt_failed_said), Option::None, false),
     ("failed, open", nt_msg(failed=true, detail=nt_failed_said, reportable=true), Option::None, true),
@@ -357,11 +361,12 @@ test "a fact of the chat's is a line in its middle, open and closed, whole at ev
 }
 
 ///|
-test "a fact's words take another line as their row has not the room, at every width: never over the arrow, nor past the row" {
+test "a fact's words take another line as their row has not the room, at every width: none of them alone on it, the arrow by the widest; never over the arrow, nor past the row" {
   let wrong : Array[String] = []
   for c in [
     ("said", nt_msg(words="已换新上下文，下一条消息将先读回需要的内容再接着做", detail=nt_failed_said)),
     ("a profile's link", nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22, detail=nt_failed_said)),
+    ("eleven alike", nt_msg(words="与模型服务的连接中断", failed=true, detail=nt_failed_said, count=11, last=19)),
     ("run changed", nt_changed(now="Antigravity CLI · Gemini 4 Hydrogen")),
   ] {
     let (name, m) = c
@@ -370,6 +375,17 @@ test "a fact's words take another line as their row has not the room, at every w
       let t = nt_new(w, nt_src(), fn() { m }, platform=2, comma=true)
       let faults = nt_faults(t, w)
       if !faults.is_empty() { wrong.push(name + " at \{w}: " + faults[0]) }
+      let lines = collections::arr_filter(t.text_runs(), fn(l) { l.text != "00:00" })
+      let mut end = 0.0
+      for line in lines {
+        if line.x1 > end { end = line.x1 }
+        if line.text == "×11" { wrong.push(name + " at \{w}: ×11 on a line alone") }
+      }
+      // (one cut short ends a letter before its room does)
+      let slack = if collections::arr_any(lines, fn(l) { l.text.ends_with("…") }) { notice_chevron_room } else { 1.0 }
+      let (x, _, wide, _) = t.get(.Button, label=notice_label(m)).rect
+      let arrow = x + wide - notice_chevron_room
+      if arrow < end - 1.0 || arrow > end + slack { wrong.push(name + " at \{w}: its arrow from \{arrow}, its words to \{end}") }
       w = w + 5.0
     }
   }
@@ -377,21 +393,25 @@ test "a fact's words take another line as their row has not the room, at every w
 }
 
 ///|
-test "a fact pressed opens under its line, kept open by its message: when it was, what changed, what failed; pressed again it closes" {
+test "a fact pressed opens under its words, from where they start, kept open by its message: what changed, what failed; pressed again it closes" {
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let words = "Willow 的 codex 这一轮超时了，已经停下"
   let t = nt_new(760.0, nt_src(), fn() { nt_msg(failed=true, detail=nt_failed_said, lines=["之前：标准", "现在：Fast"]) }, opened=opened)
-  let behind = ["1 分钟前", "之前：标准", "现在：Fast", "Error: request timed out after 600s", "复制"]
+  let behind = ["之前：标准", "现在：Fast", "Error: request timed out after 600s", "复制"]
   for one in behind {
     if nt_says(t, one) { panic("closed, it says " + one) }
   }
-  let (_, top, _, h) = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0))
+  let (from, top, _, h) = t.rect_of(words).unwrap_or((0.0, 0.0, 0.0, 0.0))
   nt_press(t, words)
   if opened.get("ts9") != Some(true) { panic("not kept open by its message") }
   let mut under = top + h
   for one in behind {
     match t.rect_of(one) {
-      Some((_, y, _, high)) if y >= under - 0.5 => under = y + high
+      Some((x, y, _, high)) if y >= under - 0.5 => {
+        // (复制 after its icon)
+        if one != "复制" && (x - from).abs() > 0.5 { panic("open, " + one + " from \{x}, its words from \{from}") }
+        under = y + high
+      }
       _ => panic("open, " + one + " is not under what is before it: " + nt_drawn(t))
     }
   }
@@ -404,14 +424,36 @@ test "a fact pressed opens under its line, kept open by its message: when it was
 }
 
 ///|
-test "a fact with something behind it says so with an arrow, one with nothing more than when it was does not" {
-  let shown = fn(m : sfbase::Message) { nt_new(760.0, nt_src(), fn() { m }).get(.Button, label=m.notice_words).rect.2 }
-  let plain = shown(nt_msg())
+test "a fact is pressed only where more is known of it than it says, an arrow after its words then" {
+  let shown = fn(m : sfbase::Message) { nt_new(760.0, nt_src(), fn() { m }) }
   for m in [nt_msg(detail=nt_failed_said), nt_msg(lines=["之前：标准"]), nt_msg(reportable=true)] {
-    if shown(m) < plain + notice_chevron { panic("no room for an arrow after its words") }
+    let t = shown(m)
+    let words = t.rect_of(m.notice_words).unwrap_or((0.0, 0.0, 0.0, 0.0)).2
+    if t.get(.Button, label=m.notice_words).rect.2 < words + notice_chevron { panic("no room for an arrow after its words") }
   }
   // (what failed said no more than its words do)
-  if shown(nt_msg(detail="Willow 的 codex 这一轮超时了，已经停下")) != plain { panic("an arrow with nothing behind it") }
+  for m in [nt_msg(), nt_msg(detail="Willow 的 codex 这一轮超时了，已经停下")] {
+    if shown(m).all(.Button).length() != 0 { panic("pressed for nothing") }
+  }
+}
+
+///|
+/// 2026-09-21 14:13 UTC, a reader's clock.
+let nt_today : Double = 1790000000000.0
+
+///|
+test "a fact says when it was by the reader's clock, its day too where that is not today; none where it is not known" {
+  let hour = 3600000.0
+  let when = fn(made : Double) { nt_drawn(nt_new(390.0, nt_src(now=fn() { nt_today }), fn() { nt_msg(words="已压缩上下文", made=made) }, platform=2)) }
+  for c in [
+    (nt_today - 3.0 * hour, "11:13 | 已压缩上下文"),
+    (nt_today - 14.0 * hour, "00:13 | 已压缩上下文"),
+    (nt_today - 15.0 * hour, "09/20 23:13 | 已压缩上下文"),
+    (nt_today - 365.0 * 24.0 * hour, "09/21 14:13 | 已压缩上下文"),
+    (0.0, "已压缩上下文"),
+  ] {
+    if when(c.0) != c.1 { panic("at \{c.0}: " + when(c.0)) }
+  }
 }
 
 ///|
@@ -468,7 +510,7 @@ test "上报 asks first, saying what goes, then reports the failure and says wha
 ///|
 test "a fact that names a profile's page leads there, the fact not opened by that press" {
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
-  let t = nt_new(760.0, nt_src(), fn() { nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22, profile="p-fact") }, opened=opened)
+  let t = nt_new(760.0, nt_src(), fn() { nt_msg(words="Willow 上 codex 的登录已失效：请在设置里重新登录", failed=true, link=22, profile="p-fact", detail=nt_failed_said) }, opened=opened)
   t.tap_run("请在设置里重新登录")
   t.frame()
   if sfbase::app.nav.top() != sfbase::Page::Setting(settings::Route::Profile("ws1/st1", "p-fact")) { panic("its page not opened") }
@@ -476,32 +518,39 @@ test "a fact that names a profile's page leads there, the fact not opened by tha
 }
 
 ///|
-test "a fact's row is as wide as the list, its words about its middle, its node and key told as it is made" {
+test "a fact's row is as wide as the list, its time at the chat's edge, its words from one place whatever they are; its node and key told as it is made" {
   for w in [760.0, 390.0] {
-    let row : signals::Ref[Option[(view::View, String)]] = signals::ref_new(Option::None)
-    let t = nt_new(w, nt_src(), fn() { nt_msg() }, row=row)
-    guard row.v is Some((node, key)) else { panic("no row told") }
-    if key != "m:ts9" { panic("its key: " + key) }
-    let (_, _, wide, high) = node.rect()
-    let (x, _, words_w, words_h) = t.rect_of("Willow 的 codex 这一轮超时了，已经停下").unwrap_or((0.0, 0.0, 0.0, 0.0))
-    if (wide - w).abs() > 0.5 || high < words_h { panic("the row \{wide} by \{high} of a list \{w} wide") }
-    if (x + words_w / 2.0 - w / 2.0).abs() > 1.0 { panic("its words from \{x}, \{words_w} wide, not in the middle of \{w}") }
+    let mut from = 0.0
+    for m in [nt_msg(), nt_msg(words="已压缩上下文"), nt_msg(words="与模型服务的连接中断", detail=nt_failed_said, count=11, last=19)] {
+      let row : signals::Ref[Option[(view::View, String)]] = signals::ref_new(Option::None)
+      let t = nt_new(w, nt_src(), fn() { m }, row=row)
+      guard row.v is Some((node, key)) else { panic("no row told") }
+      if key != "m:ts9" { panic("its key: " + key) }
+      let (_, _, wide, high) = node.rect()
+      let (at, _, time_w, _) = t.rect_of("00:00").unwrap_or((0.0, 0.0, 0.0, 0.0))
+      let (x, _, _, words_h) = t.rect_of(notice_label(m)).unwrap_or((0.0, 0.0, 0.0, 0.0))
+      if (wide - w).abs() > 0.5 || high < words_h { panic("the row \{wide} by \{high} of a list \{w} wide") }
+      if (at - row_side(w)).abs() > 0.5 { panic("its time from \{at}, the chat's edge at \{row_side(w)}") }
+      if x < at + time_w + 8.0 { panic("its words from \{x}, its time from \{at}, \{time_w} wide") }
+      if from > 0.0 && (x - from).abs() > 0.5 { panic(notice_label(m) + " from \{x}, another's words from \{from}") }
+      from = x
+    }
   }
 }
 
 ///|
-test "a change of run says both sides where a line has the room, else only what it runs on now, whole; pressed, both runs under it" {
+test "a change of run says both sides where a line has the room, else only what it runs on now, cut short where it has not that; pressed, both runs under it" {
   let now = "Codex · GPT-6 Astra · 极高 · Fast"
   // (what a row left out is of no size)
   let drawn = fn(t : ui::Tester) { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.3 > 0.0 }), fn(w) { w.0 }).join(" | ") }
   let at = fn(w : Double) { nt_new(w, nt_src(), fn() { nt_changed(now~) }, platform=2) }
   let wide = drawn(at(760.0))
-  if wide != "Claude Code · Opus 5.6 | → | " + now { panic("wide: " + wide) }
-  // (a room too narrow for what it runs on now alone: on more lines, never cut)
-  let lines = at(160.0).lines_of(now)
-  if lines.length() < 2 || lines.join("").split(" ").join("") != now.split(" ").join("") { panic("at the narrowest: " + lines.join(" / ")) }
-  let t = at(320.0)
-  if drawn(t) != "换成 | " + now { panic("narrow: " + drawn(t)) }
+  if wide != "00:00 | Claude Code · Opus 5.6 | → | " + now { panic("wide: " + wide) }
+  // (a room too narrow for what it runs on now alone)
+  let cut = at(200.0).lines_of(now)
+  if cut.length() != 1 || !cut[0].starts_with("Codex") || !cut[0].ends_with("…") { panic("at the narrowest: " + cut.join(" / ")) }
+  let t = at(360.0)
+  if drawn(t) != "00:00 | 换成 | " + now { panic("narrow: " + drawn(t)) }
   if t.lines_of(now) != [now] { panic("narrow, on lines: " + t.lines_of(now).join(" / ")) }
   nt_press(t, now)
   if !nt_says(t, "之前：Claude Code · Opus 5.6 · 高 · 自动 · lin@example.com") || !nt_says(t, "现在：" + now + " · 高 · 自动 · lin@example.com") { panic("pressed: " + drawn(t)) }
@@ -888,28 +937,39 @@ test "openedChat single and grouped cards pass audit across 320/390/768/1280, 1.
 }
 
 ///|
-/// A run of `n` facts, each saying which it is, a change of run at the end where `changed`.
-fn nt_group(n : Int, changed~ : Bool = false) -> sfbase::NoticeGroupInfo {
+/// A run of `n` facts, each saying which it is, a minute after the one before (the first a minute after `from`), a change
+/// of run at the end where `changed`.
+fn nt_group(n : Int, changed~ : Bool = false, from~ : Double = 0.0) -> sfbase::NoticeGroupInfo {
   let items : Array[sfbase::Message] = []
   for i in 1..=n {
-    items.push(if changed && i == n { nt_changed(ts="run" + i.to_string(), seq=i) } else { nt_msg(words="第 " + i.to_string() + " 件事", seq=i, ts="run" + i.to_string()) })
+    let made = from + i.to_double() * 60000.0
+    items.push(if changed && i == n { nt_changed(ts="run" + i.to_string(), seq=i, made=made) } else { nt_msg(words="第 " + i.to_string() + " 件事", seq=i, ts="run" + i.to_string(), made=made) })
   }
   let last = items[n - 1]
   sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: n, count: n, failed: false, last_said: false, opened_chats: false, items }
 }
 
 ///|
-test "up to three facts in a row are shown whole, a line each, and more fold into the newest: pressed, all of them under it, pressed again none" {
+test "up to three facts in a row are shown whole, a line each; of more the newest, under how many there were before it: pressed, those too, pressed again none" {
   let few = nt_run(390.0, fn() { nt_group(3) }, platform=2)
-  if nt_drawn(few) != "第 1 件事 | 第 2 件事 | 第 3 件事" { panic("three: " + nt_drawn(few)) }
+  if nt_drawn(few) != "00:01 | 第 1 件事 | 00:02 | 第 2 件事 | 00:03 | 第 3 件事" { panic("three: " + nt_drawn(few)) }
+  let line = fn(of : ui::Tester, i : Int) { of.rect_of("第 " + i.to_string() + " 件事").unwrap_or((0.0, 0.0, 0.0, 0.0)) }
+  let apart = line(few, 2).1 - line(few, 1).1
   let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
   let t = nt_run(390.0, fn() { nt_group(5) }, opened=opened, platform=2)
-  if nt_drawn(t) != "第 5 件事 | 另有 4 条" { panic("five, folded: " + nt_drawn(t)) }
-  nt_click(t, "第 5 件事 另有 4 条")
-  if nt_drawn(t) != "收起 | 第 1 件事 | 第 2 件事 | 第 3 件事 | 第 4 件事 | 第 5 件事" { panic("five, open: " + nt_drawn(t)) }
+  let folded = "更早的 4 条 | 00:05 | 第 5 件事"
+  if nt_drawn(t) != folded { panic("five, folded: " + nt_drawn(t)) }
+  let at = t.rect_of("更早的 4 条")
+  nt_click(t, "更早的 4 条")
+  if nt_drawn(t) != "更早的 4 条 | 00:01 | 第 1 件事 | 00:02 | 第 2 件事 | 00:03 | 第 3 件事 | 00:04 | 第 4 件事 | 00:05 | 第 5 件事" { panic("five, open: " + nt_drawn(t)) }
   if opened.get(notice_group_state_key("ws1/st1\u{1}s1", "run1", false)) != Some(true) { panic("not kept open by its run") }
-  nt_press(t, "收起")
-  if nt_drawn(t) != "第 5 件事 | 另有 4 条" { panic("five, folded again: " + nt_drawn(t)) }
+  if t.rect_of("更早的 4 条") != at { panic("what was pressed moved as it opened") }
+  // (a line every so many points, the newest with them, as three whole are)
+  for i in 2..<6 {
+    if (line(t, i).1 - line(t, i - 1).1 - apart).abs() > 0.5 || line(t, i).0 != line(t, 1).0 { panic("line \{i} at \{line(t, i).0}, \{line(t, i).1}, the one before at \{line(t, i - 1).0}, \{line(t, i - 1).1}, \{apart} apart where few") }
+  }
+  nt_click(t, "更早的 4 条")
+  if nt_drawn(t) != folded { panic("five, folded again: " + nt_drawn(t)) }
 }
 
 ///|
@@ -918,10 +978,29 @@ test "a run folded says its newest as one more comes, and unfolds nothing by its
   let t = nt_run(390.0, fn() { nt_group(n.get()) }, platform=2)
   n.set(4)
   t.run_for(ui::move_most_ms)
-  if nt_drawn(t) != "第 4 件事 | 另有 3 条" { panic("four: " + nt_drawn(t)) }
+  if nt_drawn(t) != "更早的 3 条 | 00:04 | 第 4 件事" { panic("four: " + nt_drawn(t)) }
   n.set(6)
   t.run_for(ui::move_most_ms)
-  if nt_drawn(t) != "第 6 件事 | 另有 5 条" { panic("six: " + nt_drawn(t)) }
+  if nt_drawn(t) != "更早的 5 条 | 00:06 | 第 6 件事" { panic("six: " + nt_drawn(t)) }
+}
+
+///|
+test "facts in a row all say their day where the first of them is not today's, folded or not: their words start at one place" {
+  for n in [2, 5] {
+    // (from 23:58 of the day before: the third is today's)
+    let from = nt_today - 14.0 * 3600000.0 - 15.0 * 60000.0 - 20000.0
+    let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+    let t = nt_run(390.0, fn() { nt_group(n, from=from) }, opened=opened, platform=2, now=fn() { nt_today })
+    if n == 5 {
+      if nt_drawn(t) != "更早的 4 条 | 09/21 00:03 | 第 5 件事" { panic("five, folded: " + nt_drawn(t)) }
+      nt_click(t, "更早的 4 条")
+      if !nt_drawn(t).starts_with("更早的 4 条 | 09/20 23:59 | 第 1 件事 | 09/21 00:00 | 第 2 件事") { panic("five, open: " + nt_drawn(t)) }
+    } else if nt_drawn(t) != "09/20 23:59 | 第 1 件事 | 09/21 00:00 | 第 2 件事" {
+      panic("two: " + nt_drawn(t))
+    }
+    let today = nt_run(390.0, fn() { nt_group(n, from=nt_today) }, platform=2, now=fn() { nt_today })
+    if nt_says(today, "09/21 14:14") || nt_says(today, "09/21 14:18") { panic("today's say their day: " + nt_drawn(today)) }
+  }
 }
 
 ///|
@@ -949,8 +1028,8 @@ test "a run of facts is drawn with nothing wrong, folded and open, at every widt
 ///|
 test "sixty facts in a row open twenty at a time from the newest, the rest a press each further back" {
   let t = nt_run(390.0, fn() { nt_group(60) }, platform=2, h=2400.0)
-  if nt_drawn(t) != "第 60 件事 | 另有 59 条" { panic("folded: " + nt_drawn(t)) }
-  nt_click(t, "第 60 件事 另有 59 条")
+  if nt_drawn(t) != "更早的 59 条 | 01:00 | 第 60 件事" { panic("folded: " + nt_drawn(t)) }
+  nt_click(t, "更早的 59 条")
   let shows = fn(from : Int, older : String) {
     let mut count = 0
     for w in t.words() {
@@ -958,7 +1037,7 @@ test "sixty facts in a row open twenty at a time from the newest, the rest a pre
     }
     if count != 60 - from + 1 || !nt_says(t, "第 " + from.to_string() + " 件事") || !nt_says(t, "第 60 件事") { panic("from \{from}: \{count} shown") }
     if older != "" && !nt_says(t, older) { panic("no way to " + older) }
-    if older == "" && t.words().length() != count + 1 { panic("more offered than there are: " + nt_drawn(t)) }
+    if older == "" && t.words().length() != 2 * count + 1 { panic("more offered than there are: " + nt_drawn(t)) }
   }
   shows(41, "显示更早的 40 条")
   nt_press(t, "显示更早的 40 条")
@@ -973,7 +1052,7 @@ test "a picture of the chat offers nothing: each notice a fact, what its agent w
   let m = nt_msg(words=words, state="stopped", said="四项都查完了，等你确认上线时间。", cont=true, note="让它继续，它会把回复发出来", reportable=true)
   let picture = MessagePicture::{ taking: true, file: fn(at, _key, _a, draw) { draw(at) }, viz: fn(at, _key, _a, draw) { draw(at) } }
   let t = nt_new(390.0, nt_src(), fn() { m }, platform=2, picture=picture)
-  if nt_drawn(t) != words + " | 四项都查完了，等你确认上线时间。" { panic("drawn: " + nt_drawn(t)) }
+  if nt_drawn(t) != "00:00 | " + words + " | 四项都查完了，等你确认上线时间。" { panic("drawn: " + nt_drawn(t)) }
   if t.all(.Button).length() != 0 { panic("something to press in a picture") }
 }
 
@@ -1216,7 +1295,7 @@ test "openedChat group updates row status dynamically via NoticeGroupLoader" {
 ///|
 test "a folded plain fact notice renders ×3, has no layout faults, and opens its detail when pressed" {
   let words = "上下文压缩了多次，已自动换新"
-  let m = nt_msg(words=words, failed=false, count=3, last=11)
+  let m = nt_msg(words=words, failed=false, detail=nt_failed_said, count=3, last=11)
   for room in nt_rooms() {
     let (w, scale, comma) = room
     let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
@@ -1230,6 +1309,6 @@ test "a folded plain fact notice renders ×3, has no layout faults, and opens it
     if !faults.is_empty() { panic("folded plain fact at \{w}, \{scale}, comma \{comma}: " + faults.join("; ")) }
     nt_click(t, words + " ×3")
     if opened.get(m.ts) != Some(true) { panic("not opened at \{w}, \{scale}, comma \{comma}") }
-    if !nt_says(t, "1 分钟前") { panic("missing time detail when opened at \{w}, \{scale}, comma \{comma}: " + nt_drawn(t)) }
+    if !nt_says(t, "Error: request timed out after 600s") { panic("missing detail when opened at \{w}, \{scale}, comma \{comma}: " + nt_drawn(t)) }
   }
 }

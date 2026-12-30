@@ -361,6 +361,45 @@ pub fn notice_fields_of(
 
 // ── the page's notices together ──
 
+/// Whether the chat went on after notice `m`: something said after it (`said_since`), a turn begun since (`went_on_at`),
+/// or its own agent standing at it no more (`left`).
+fn went_on_after(m : core_bus::TypedChatMessage, said_since : Bool, went_on_at : Int64, left : Array[Int64]) -> Bool {
+  let seq = match m.notice { Some(n) => n.last_seq.unwrap_or(m.seq); None => m.seq }
+  said_since || (m.created_at > 0L && went_on_at > m.created_at) || left.contains(seq)
+}
+
+/// The page without the notices of a wait in a queue that is over (`passing`: the seqs of those it has,
+/// `notice_code_passes`): what they said was so while it lasted, and there is nothing in it to know or do after. One its
+/// agent waits at stays, and one the chat did not go on after.
+pub fn without_passed(
+  messages : Array[core_bus::TypedChatMessage],
+  passing : Array[Int64],
+  has_newer~ : Bool = false,
+  went_on_at~ : Int64 = 0L,
+  left~ : Array[Int64] = [],
+) -> Array[core_bus::TypedChatMessage] {
+  if passing.length() == 0 { return messages }
+  let mut said_since = has_newer
+  let over : Array[Int64] = []
+  let mut i = messages.length()
+  while i > 0 {
+    i -= 1
+    let m = messages[i]
+    if !m.system {
+      said_since = true
+      continue
+    }
+    let stands = match m.notice { Some(n) => n.standing.is_some(); None => false }
+    if !stands && passing.contains(m.seq) && went_on_after(m, said_since, went_on_at, left) { over.push(m.seq) }
+  }
+  if over.length() == 0 { return messages }
+  let out : Array[core_bus::TypedChatMessage] = []
+  for m in messages {
+    if !(m.system && over.contains(m.seq)) { out.push(m) }
+  }
+  out
+}
+
 /// What each notice says beside what happened, kept only while it still holds. One its agent stands at (`standing`) keeps
 /// all of it, and is never left with nothing to do: where it goes on by itself in no way and offers nothing, it says to
 /// send a message. Any other keeps what it offers (`profile_action`, installing, `software`) and, a failure, its `note`
@@ -388,7 +427,7 @@ pub fn settle_notices(
     }
     let was = match m.notice { Some(n) => n; None => continue }
     let stands = was.standing.is_some()
-    let over = said_since || (m.created_at > 0L && went_on_at > m.created_at) || left.contains(was.last_seq.unwrap_or(m.seq))
+    let over = went_on_after(m, said_since, went_on_at, left)
     // (each thing offered by what it is of: a newer notice offering the same is the one to press)
     let still = fn(key : String) -> Bool {
       if !stands && (over || offered.contains(key)) { return false }

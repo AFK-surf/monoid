@@ -863,11 +863,11 @@ test "keyed chat_page_body_node folds more than three facts in a row into the ne
     sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:588@stillfail")
   }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:580@stillfail")
   t.run_for(ui::move_most_ms)
-  if !(t.find("另有 3 条") is Some(_) && t.find("Claude Code · Opus 5.6 → Antigravity CLI · Gemini 4 Hydrogen") is Some(_)) { panic("keyed chat_page_body_node must show the newest and how many more") }
+  if !(t.find("更早的 3 条") is Some(_) && t.find("Claude Code · Opus 5.6 → Antigravity CLI · Gemini 4 Hydrogen") is Some(_)) { panic("keyed chat_page_body_node must show the newest and how many before it") }
   if !(t.find("子任务：排查 CI") is Some(_) && t.find("已创建对话") is Some(_)) { panic("keyed chat_page_body_node must keep openedChat standalone") }
   if !(t.find("额度用完了") is Option::None) { panic("collapsed items must stay hidden before click") }
   if !(t.audit() == []) { panic("keyed collapsed audit failed: " + t.audit().join("; ")) }
-  t.tap_text("另有 3 条")
+  t.tap_text("更早的 3 条")
   t.run_for(ui::move_most_ms)
   if !(t.find("额度用完了") is Some(_)) { panic("keyed chat_page_body_node must show expanded items after click") }
   if !(t.audit() == []) { panic("keyed expanded audit failed: " + t.audit().join("; ")) }
@@ -1563,7 +1563,7 @@ test "jumping into a collapsed NoticeGroup auto-expands and waiting jump re-chec
     sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:638@stillfail")
   }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:630@stillfail")
   t.run_for(ui::move_most_ms)
-  if !(t.find("另有 3 条") is Some(_)) { panic("expected collapsed 4-notice group") }
+  if !(t.find("更早的 3 条") is Some(_)) { panic("expected collapsed 4-notice group") }
   if !(t.find("已切换：模型 B") is Option::None) { panic("target inside collapsed group must be hidden before jump") }
   // 1. Jump directly to seq 3 inside collapsed group -> auto-expands, shows target text, consumes go_tos
   let chat_k = scale_ref.station + "\u{1}" + scale_ref.session
@@ -1583,7 +1583,7 @@ test "jumping into a collapsed NoticeGroup auto-expands and waiting jump re-chec
   t.run_for(ui::move_most_ms)
   if !(t.find("和模型服务的连接断了") is Some(_)) { panic("short-group tail window must grow with newly appended notice after jump") }
   // 4. Collapse, request jump to future seq 7, verify pending, then update same key in-place with lastSeq=7
-  t.tap_text("收起")
+  t.tap_text("更早的 4 条")
   t.run_for(ui::move_most_ms)
   if !(t.find("已切换：模型 B") is Option::None) { panic("group must be collapsed before waiting jump") }
   let keys_before = list.keys()
@@ -1647,17 +1647,17 @@ test "jumping to head and tail of a 120-notice keyed group on 390x844 decodes at
     Some((_, y)) => panic("head target must be inside 390x844 viewport, got y=" + y.to_string())
     None => panic("head target #2 must be visible after jump")
   }
-  // Scroll to the bottom of the 20-item head window and click "显示较新的 100 条" (<=20 decodes)
+  // Scroll to the bottom of the 20-item head window and click "显示较新的 99 条", the newest under it (<=20 decodes)
   t.wheel(195.0, 420.0, 600.0)
   t.run_for(ui::move_most_ms)
-  if !(t.find("显示较新的 100 条") is Some(_)) { panic("head window of 120-notice group must show newer button") }
+  if !(t.find("显示较新的 99 条") is Some(_)) { panic("head window of 120-notice group must show newer button") }
   let r_newer = sfbase::chat_messages_read.v
-  t.click(.Button, label="显示较新的 100 条")
+  t.click(.Button, label="显示较新的 99 条")
   t.run_for(ui::move_most_ms)
   let reads_newer = sfbase::chat_messages_read.v - r_newer
   if reads_newer > 20 { panic("clicking newer page must decode <=20 notices, got " + reads_newer.to_string()) }
   if !(t.find("长组提醒 #22") is Some(_)) { panic("clicking newer page must reveal #22") }
-  if !(t.find("显示较新的 80 条") is Some(_)) { panic("after revealing 20 newer items, 80 newer should remain") }
+  if !(t.find("显示较新的 79 条") is Some(_)) { panic("after revealing 20 newer items, 79 newer should remain") }
   // Jump to last item (#121) in the same 120-notice group
   let r1 = sfbase::chat_messages_read.v
   sfbase::go_to(scale_ref, 121.0)
@@ -1673,7 +1673,7 @@ test "jumping to head and tail of a 120-notice keyed group on 390x844 decodes at
 }
 
 ///|
-test "keyed cold-open of 30 vs 120 consecutive foldable notices decodes the newest of them alone and caps expansion to 20" {
+test "keyed cold-open of 30 vs 120 consecutive foldable notices decodes as few of them and caps expansion to 20" {
   let run_cold = fn(n : Int) -> (Int, Int) {
     sfbase::reset()
     reset()
@@ -1710,17 +1710,17 @@ test "keyed cold-open of 30 vs 120 consecutive foldable notices decodes the newe
     }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:693@stillfail")
     t.run_for(ui::move_most_ms)
     let cold_reads = sfbase::chat_messages_read.v - read0
-    let more = "另有 " + (n - 1).to_string() + " 条"
-    if !(t.find("自动切换提醒 #" + (n + 1).to_string()) is Some(_) && t.find(more) is Some(_)) { panic("expected the newest of " + n.to_string() + " notices, and how many more") }
+    let earlier = "更早的 " + (n - 1).to_string() + " 条"
+    if !(t.find("自动切换提醒 #" + (n + 1).to_string()) is Some(_) && t.find(earlier) is Some(_)) { panic("expected the newest of " + n.to_string() + " notices, and how many before it") }
     let read1 = sfbase::chat_messages_read.v
-    t.tap_text(more)
+    t.tap_text(earlier)
     t.run_for(ui::move_most_ms)
     let expand_reads = sfbase::chat_messages_read.v - read1
     (cold_reads, expand_reads)
   }
   let (cold30, exp30) = run_cold(30)
   let (cold120, exp120) = run_cold(120)
-  if cold30 != cold120 { panic("keyed cold-open decode count must stay constant for 30 vs 120 collapsed notices: " + cold30.to_string() + " vs " + cold120.to_string()) }
+  if cold30 != cold120 || cold30 > 4 { panic("keyed cold-open decode count must stay constant for 30 vs 120 collapsed notices: " + cold30.to_string() + " vs " + cold120.to_string()) }
   if exp30 > 20 || exp120 > 20 { panic("expanding a large keyed notice group must decode at most 20 notices: " + exp30.to_string() + ", " + exp120.to_string()) }
 }
 

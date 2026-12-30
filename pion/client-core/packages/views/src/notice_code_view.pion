@@ -50,7 +50,7 @@ fn nc_why(code : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 fn nc_none() -> i18n::NoticeCodeClass {
-  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false }
+  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false, passing: false }
 }
 
 /// What `notice-codes.json` says of a code as a notice, and the code its words are of: of a
@@ -115,6 +115,25 @@ pub fn notice_code_says(code : base_codec::Json, profiled : Bool) -> Option[Noti
   Some(NoticeCodeSays::{ external: external, software: software })
 }
 
+/// Whether a coded notice is of a wait in a queue (`NoticeCodeClass.passing`), said while the wait lasts and no longer
+/// (`without_passed`).
+pub fn notice_code_passes(code : base_codec::Json) -> Bool {
+  i18n::code_valid(code) && nc_entry_of(code).0.passing
+}
+
+/// A move to another account as a chat says it: the one gone to (`i18n::account_short`), whole where the one left is
+/// named the same so.
+pub fn account_now_said(was : String, now : String, lang : String) -> String {
+  let short = i18n::account_short(now)
+  i18n::tr(lang, "core-views.notice.accountNow", [("now", if i18n::account_short(was) == short { now } else { short })])
+}
+
+/// `said`, a sentence of the station's or more, with no stop at its end, as every note is.
+fn nc_unstopped(said : String) -> String {
+  let whole = g_nv_end_stop.replace(nv_trim(said), "")
+  if whole.ends_with(".") && !whole.ends_with("..") { whole.slice(0, whole.length() - 1) } else { whole }
+}
+
 /// What else a notice has to say (`NoticeCodeClass.note`): its own reason where the table says `why`, a station's in the
 /// station's words (a client's own words of one say that the agent could not start), else the words of its key; "" where
 /// there is nothing.
@@ -123,14 +142,12 @@ fn nc_note(entry : i18n::NoticeCodeClass, code : base_codec::Json, lang : String
     return ""
   }
   if entry.note != "why" {
-    return i18n::tr_branded(lang, entry.note, origin, i18n::code_args_said(code, lang, origin, own=true))
+    return nc_unstopped(i18n::tr_branded(lang, entry.note, origin, i18n::code_args_said(code, lang, origin, own=true)))
   }
   for a in i18n::code_args_said(code, lang, origin) {
     if a.0 == "why" {
-      let said = g_nv_end_stop.replace(nv_trim(a.1), "")
-      // (a sentence of the station's with no stop at its end, as every note is; what failed said is left as it is)
-      let whole = nc_why(code) is Some(base_codec::Json::Obj(_)) && said.ends_with(".") && !said.ends_with("..")
-      return if whole { said.slice(0, said.length() - 1) } else { said }
+      // (what failed said is left as it is)
+      return if nc_why(code) is Some(base_codec::Json::Obj(_)) { nc_unstopped(a.1) } else { g_nv_end_stop.replace(nv_trim(a.1), "") }
     }
   }
   ""
@@ -235,7 +252,14 @@ pub fn notice_from_code(
   // of them)
   let under = entry.quotes || gap.contains("\n")
   let said = if entry.quotes { nv_trim(g_nc_quoted.replace_all(rest, "")) } else if under { nv_trim(rest) } else { "" }
-  let plain = if entry.words != "" { i18n::code_said(of, lang, origin, own=true) } else { i18n::code_said(code, lang, origin) }
+  let plain = if entry.words == "core-views.notice.accountNow" {
+    let named = fn(which : String) -> String { j_str(base_codec::json_get(of, "args").unwrap_or(base_codec::Json::Null), which) }
+    account_now_said(named("was"), named("now"), lang)
+  } else if entry.words != "" {
+    i18n::code_said(of, lang, origin, own=true)
+  } else {
+    i18n::code_said(code, lang, origin)
+  }
   let mut words = g_nv_end_stop.replace(entry.mark + plain + (if under { "" } else { gap + rest }), "")
   let failed = match base_codec::json_get(code, "failed") {
     Some(base_codec::Json::Bool(true)) => true
@@ -249,7 +273,7 @@ pub fn notice_from_code(
     match entry.profile_action {
       "auth" => {
         match profile_name {
-          Some(n) if n != "" => words = i18n::tr_branded(lang, "core-views.notice.authNamed", origin, [("name", n)])
+          Some(n) if n != "" => words = i18n::tr_branded(lang, "core-views.notice.authNamed", origin, [("name", i18n::account_short(n))])
           _ => ()
         }
         action = i18n::tr_branded(lang, "core-views.notice.signInAgain", origin)
