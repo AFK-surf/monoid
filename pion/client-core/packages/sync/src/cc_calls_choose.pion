@@ -681,7 +681,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
           match pool {
             Some(rows) => {
               let choice = self.choose_auto_effective_choice(scope_ws, rows)
-              (local, present::resolve_choice(local, choice, lang), Some(choice))
+              (local, present::resolve_choice(local, choice, lang, uninstalled=present::uninstalled_runtimes(self.choose_model_overview_or_null(station))), Some(choice))
             }
             None => {
               let raw = match self.choose_bound(scope_ws) {

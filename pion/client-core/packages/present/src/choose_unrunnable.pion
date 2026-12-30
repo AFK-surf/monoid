@@ -122,3 +122,27 @@ pub fn mark_unrunnable_in(uninstalled : UninstalledRuntimes, views : Array[base_
 pub fn mark_unrunnable(overview : base_codec::Json, views : Array[base_codec::Json]) -> Array[base_codec::Json] {
   mark_unrunnable_in(uninstalled_runtimes(overview), views)
 }
+
+/// The option of `options` a chat that names no model starts on: the first that runs on a runtime installed on the
+/// station with an account that has allowance left, else the first that runs on one installed, else the first listed.
+pub fn default_option(options : Array[base_codec::Json], uninstalled : UninstalledRuntimes) -> Option[base_codec::Json] {
+  let mut runs : Option[base_codec::Json] = None
+  for o in options {
+    if option_unrunnable_in(uninstalled, o) { continue }
+    if !default_spent(o) { return Some(o) }
+    if runs.is_none() { runs = Some(o) }
+  }
+  if runs.is_some() || options.length() == 0 { runs } else { Some(options[0]) }
+}
+
+/// Whether every account `o` would run on has used up its allowance: those of its first runtime (one installed comes
+/// first), else what the option says of all of them, where its accounts are left out (the automatic pool's).
+fn default_spent(o : base_codec::Json) -> Bool {
+  let rts = ch_strings(cj_arr(o, "runtimes"))
+  let accounts = if rts.length() > 0 { cj_arr(cj_at(o, "accounts"), rts[0]) } else { [] }
+  if accounts.length() == 0 { return cj_is_obj(cj_at(o, "spent")) }
+  for a in accounts {
+    if !cj_is_obj(cj_at(a, "spent")) { return false }
+  }
+  true
+}

@@ -864,9 +864,9 @@ pub fn resolve_choice_entry(
   }
 }
 
-/// `resolve`: a choice as the station's options have it now: its model (the first where it names none they run),
-/// runtime, levels, accounts, how fast, how much context.
-pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Json, lang : String, subsets : Bool = true) -> Resolved {
+/// `resolve`: a choice as the station's options have it now: its model (`default_option` where it names none they run;
+/// `uninstalled`: the runtimes the station lacks), runtime, levels, accounts, how fast, how much context.
+pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Json, lang : String, subsets : Bool = true, uninstalled : UninstalledRuntimes = UninstalledRuntimes::{ missing: None }) -> Resolved {
   let raw_model = cj_string(choice, "model")
   let raw_rt = cj_get(choice, "runtime")
   let rt_unsaid = match raw_rt {
@@ -889,7 +889,7 @@ pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Js
     _ =>
     match option_of(options, raw_model, lang, runtime=raw_rt_s, profile=raw_profile) {
       Some(e) => Some(e)
-      None => if options.length() > 0 { Some(options[0]) } else { None }
+      None => default_option(options, uninstalled)
     }
   }
   let runtimes = match entry {

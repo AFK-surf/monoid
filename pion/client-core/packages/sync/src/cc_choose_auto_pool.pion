@@ -55,7 +55,7 @@ fn AutoSource::accounts_of(self : AutoSource, o : base_codec::Json, rt : String)
 }
 
 fn AutoSource::resolve_choice(self : AutoSource, choice : base_codec::Json, lang : String) -> present::Resolved {
-  let r0 = present::resolve_choice(self.options, choice, lang)
+  let r0 = present::resolve_choice(self.options, choice, lang, uninstalled=present::uninstalled_runtimes(self.raw))
   let needs_accounts = present::choice_accounts(choice).0.length() > 0 || r0.runtime == Some("acp")
   if !needs_accounts { return r0 }
   match (r0.entry, r0.runtime) {

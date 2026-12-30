@@ -1,5 +1,5 @@
 // Regression tests for R6-Core `subscribe:newChat` fallback N+1 model-overview reads:
-// 1) `choose_auto_default_target` (13 stations, empty model, round-1 runtime uninstalled)
+// 1) `choose_auto_default_target` (13 stations, empty model, no runtime of theirs installed)
 // 2) `choose_auto_raw_choice` (stations 1..4 missing overview, station 5 present)
 // 3) `choose_pool_spent` (8 spent stations + early-stop) and `binds_model && !auto_mode` station filter (8 stations)
 // plus the fast early-stop invariant (0 batch prewarm when round 1 returns).
@@ -38,7 +38,7 @@ fn nfp_counts(dbs : sqlite_shell::SqliteShell, start : Int) -> (Int, Int, Int, I
 test "newchat fallback prewarm: default_target folds remaining 12 stations into 1 batch" {
   let (c1, d1, t1) = ns_open(13)
   c1.choose_put("ws:" + OPS_WS + ":preset", None)
-  let ups_off = "{\"set\":{\"updates\":[{\"id\":\"claude\",\"name\":\"claude\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"codex\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"devin\",\"name\":\"devin\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"agy\",\"name\":\"agy\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"opencode\",\"name\":\"opencode\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"}]}}"
+  let ups_off = "{\"set\":{\"updates\":[{\"id\":\"claude\",\"name\":\"claude\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"codex\",\"name\":\"codex\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"devin\",\"name\":\"devin\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"agy\",\"name\":\"agy\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"acp\",\"name\":\"acp\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"},{\"id\":\"opencode\",\"name\":\"opencode\",\"installed\":false,\"updatable\":false,\"newer\":false,\"state\":\"idle\"}]}}"
   for i in 1..<14 { ce_send(c1, pcs_address(i), "overview-patch", ups_off) }
   ns_true_cold(c1)
   let gen0 = c1.db.write_generation()
