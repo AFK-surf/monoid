@@ -927,14 +927,20 @@ test "transcript anew drain sync: Out followed by higher anew', drop_stations, o
   // 1) Higher anew' after Out preempts before next retry turn.
   let p1 = [true]
   let pend1 = [false]
+  let injected1 = [0]
+  let rolled1 = [0]
   let r1 = tads_wrapped_rig(400, fn(sh, op, args) {
+    if op == "sql.begin" {
+      return sh.sh.ask(op, tads_strip_budget_ms(args))
+    }
     if op == "sql.run" {
       let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
       if q == TADS_DROP_SQL && p1[0] {
-        p1[0] = false
         let res = sh.sh.ask(op, args)
         if res is shell::AskResult::Ok(_) {
+          p1[0] = false
           pend1[0] = true
+          injected1[0] += 1
           return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"drop\"}" })
         }
         return res
@@ -942,11 +948,21 @@ test "transcript anew drain sync: Out followed by higher anew', drop_stations, o
     }
     if op == "sql.end" && pend1[0] {
       pend1[0] = false
-      let _ = sh.sh.ask(op, args)
-      return shell::AskResult::Ok(tads_preempt_json())
+      rolled1[0] += 1
+      let is_rollback = match base_codec::json_get(args, "commit") {
+        Some(base_codec::Json::Bool(c)) => !c
+        _ => false
+      }
+      tr_must(is_rollback, "r1 sql.end must roll back with commit=false")
+      let end_res = sh.sh.ask(op, args)
+      match end_res {
+        shell::AskResult::Ok(_) => return shell::AskResult::Ok(tads_preempt_json())
+        shell::AskResult::Err(_) => return end_res
+      }
     }
     sh.sh.ask(op, args)
   })
+  r1.core.set_spent_clock_us(Some(fn() -> Int64 { 0L }))
   tads_seed_old(r1, 400)
   r1.says()
   r1.shows(1)
@@ -955,6 +971,7 @@ test "transcript anew drain sync: Out followed by higher anew', drop_stations, o
   let at1 = r1.waits_one("first anew before Out")
   r1.station.answer_at(at1, 200, r1.page(r1.station.asked[at1].1))
   let _ = tads_tick_one(r1)
+  tr_must(injected1[0] == 1 && rolled1[0] == 1, "r1 scripted by=steps inject and rollback ran once: inj=" + injected1[0].to_string() + " roll=" + rolled1[0].to_string())
   tr_must(tads_count(r1.core.db) == 400L, "Out rolled back chunk 1")
   r1.written("cedar", 15)
   let second_anew = r1.anew
@@ -972,14 +989,20 @@ test "transcript anew drain sync: Out followed by higher anew', drop_stations, o
   // 2) drop_stations after Out leaves all rows intact and fails waiters auth_stale.
   let p2 = [true]
   let pend2 = [false]
+  let injected2 = [0]
+  let rolled2 = [0]
   let r2 = tads_wrapped_rig(400, fn(sh, op, args) {
+    if op == "sql.begin" {
+      return sh.sh.ask(op, tads_strip_budget_ms(args))
+    }
     if op == "sql.run" {
       let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
       if q == TADS_DROP_SQL && p2[0] {
-        p2[0] = false
         let res = sh.sh.ask(op, args)
         if res is shell::AskResult::Ok(_) {
+          p2[0] = false
           pend2[0] = true
+          injected2[0] += 1
           return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"drop\"}" })
         }
         return res
@@ -987,11 +1010,21 @@ test "transcript anew drain sync: Out followed by higher anew', drop_stations, o
     }
     if op == "sql.end" && pend2[0] {
       pend2[0] = false
-      let _ = sh.sh.ask(op, args)
-      return shell::AskResult::Ok(tads_preempt_json())
+      rolled2[0] += 1
+      let is_rollback = match base_codec::json_get(args, "commit") {
+        Some(base_codec::Json::Bool(c)) => !c
+        _ => false
+      }
+      tr_must(is_rollback, "r2 sql.end must roll back with commit=false")
+      let end_res = sh.sh.ask(op, args)
+      match end_res {
+        shell::AskResult::Ok(_) => return shell::AskResult::Ok(tads_preempt_json())
+        shell::AskResult::Err(_) => return end_res
+      }
     }
     sh.sh.ask(op, args)
   })
+  r2.core.set_spent_clock_us(Some(fn() -> Int64 { 0L }))
   tads_seed_old(r2, 400)
   r2.says()
   r2.shows(1)
@@ -1000,6 +1033,7 @@ test "transcript anew drain sync: Out followed by higher anew', drop_stations, o
   let at2d = r2.waits_one("anew before Out+drop_stations")
   r2.station.answer_at(at2d, 200, r2.page(r2.station.asked[at2d].1))
   let _ = tads_tick_one(r2)
+  tr_must(injected2[0] == 1 && rolled2[0] == 1, "r2 scripted by=steps inject and rollback ran once: inj=" + injected2[0].to_string() + " roll=" + rolled2[0].to_string())
   let tkey = tk(tr_st(), "k1")
   let w2 : Array[Result[Int, protocol::CoreError]] = []
   r2.core.transcripts.anew_waiters.set(tkey, [AnewWaiter::{ read: TRead::Range(0, 5, true), fence: r2.core.tr_fence(tr_st()), k: fn(res) { w2.push(res) } }])
@@ -1013,14 +1047,20 @@ test "transcript anew drain sync: Out followed by higher anew', drop_stations, o
   // 3) read_only after Out leaves all rows intact and releases running.
   let p3 = [true]
   let pend3 = [false]
+  let injected3 = [0]
+  let rolled3 = [0]
   let r3 = tads_wrapped_rig(400, fn(sh, op, args) {
+    if op == "sql.begin" {
+      return sh.sh.ask(op, tads_strip_budget_ms(args))
+    }
     if op == "sql.run" {
       let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
       if q == TADS_DROP_SQL && p3[0] {
-        p3[0] = false
         let res = sh.sh.ask(op, args)
         if res is shell::AskResult::Ok(_) {
+          p3[0] = false
           pend3[0] = true
+          injected3[0] += 1
           return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"drop\"}" })
         }
         return res
@@ -1028,11 +1068,21 @@ test "transcript anew drain sync: Out followed by higher anew', drop_stations, o
     }
     if op == "sql.end" && pend3[0] {
       pend3[0] = false
-      let _ = sh.sh.ask(op, args)
-      return shell::AskResult::Ok(tads_preempt_json())
+      rolled3[0] += 1
+      let is_rollback = match base_codec::json_get(args, "commit") {
+        Some(base_codec::Json::Bool(c)) => !c
+        _ => false
+      }
+      tr_must(is_rollback, "r3 sql.end must roll back with commit=false")
+      let end_res = sh.sh.ask(op, args)
+      match end_res {
+        shell::AskResult::Ok(_) => return shell::AskResult::Ok(tads_preempt_json())
+        shell::AskResult::Err(_) => return end_res
+      }
     }
     sh.sh.ask(op, args)
   })
+  r3.core.set_spent_clock_us(Some(fn() -> Int64 { 0L }))
   tads_seed_old(r3, 400)
   r3.says()
   r3.shows(1)
@@ -1041,6 +1091,7 @@ test "transcript anew drain sync: Out followed by higher anew', drop_stations, o
   let at3 = r3.waits_one("anew before Out+read_only")
   r3.station.answer_at(at3, 200, r3.page(r3.station.asked[at3].1))
   let _ = tads_tick_one(r3)
+  tr_must(injected3[0] == 1 && rolled3[0] == 1, "r3 scripted by=steps inject and rollback ran once: inj=" + injected3[0].to_string() + " roll=" + rolled3[0].to_string())
   r3.core.db.set_read_only(true)
   let _ = tads_drain_turns(r3)
   r3.core.db.set_read_only(false)
@@ -1448,15 +1499,24 @@ test "transcript anew drain sync: wall-clock Out (by=ms) halves chunk with clean
     }
     if op == "sql.end" && pending_ms_preempt[0] {
       pending_ms_preempt[0] = false
-      let _ = sh.sh.ask(op, args)
-      return shell::AskResult::Ok(base_codec::json_obj([
-        ("preempted", base_codec::json_obj([
-          ("by", base_codec::json_str("ms")),
-          ("steps", base_codec::json_int(1)),
-          ("ms", base_codec::json_int(8)),
-          ("fp", base_codec::json_str("drop")),
-        ])),
-      ]))
+      let is_rollback = match base_codec::json_get(args, "commit") {
+        Some(base_codec::Json::Bool(c)) => !c
+        _ => false
+      }
+      tr_must(is_rollback, "by=ms sql.end must roll back with commit=false")
+      let end_res = sh.sh.ask(op, args)
+      match end_res {
+        shell::AskResult::Ok(_) =>
+        return shell::AskResult::Ok(base_codec::json_obj([
+          ("preempted", base_codec::json_obj([
+            ("by", base_codec::json_str("ms")),
+            ("steps", base_codec::json_int(1)),
+            ("ms", base_codec::json_int(8)),
+            ("fp", base_codec::json_str("drop")),
+          ])),
+        ]))
+        shell::AskResult::Err(_) => return end_res
+      }
     }
     sh.sh.ask(op, args)
   })
@@ -1480,6 +1540,7 @@ test "transcript anew drain sync: wall-clock Out (by=ms) halves chunk with clean
     tr_must(r.core.transcript_grown(tr_st(), "k1") == grown0, "by=ms Out leaves grown unchanged")
     tr_must(r.core.transcripts.room.evicted.get(tkey) != Some(true), "by=ms Out leaves RAM evicted unset")
     tr_must(!store::is_transcript_evicted(r.core.db, tr_st(), "k1"), "by=ms Out leaves DB evicted=0")
+    tr_must(store::transcript_anew_pending(r.core.db) is sql::SqlResult::Ok(ps) && ps.length() == 0, "by=ms Out leaves transcript_anew_pending empty")
     tr_must(r.writing() == 0L, "by=ms Out leaves anew_held=0")
   }
 
