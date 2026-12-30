@@ -1,4 +1,5 @@
 import "host_native"
+import "host_runtime"
 import "base_codec"
 import "proc"
 import "station_cloud"
@@ -95,6 +96,7 @@ pub struct PresenceTools {
   env_override : Option[Map[String, String]]
   protect_extra : Array[String]
   stopping : AtomicInt
+  stop_token : host_runtime::CancelToken
   inflight : AtomicInt
   mut ws_gen : Int64
   pending_mu : Mutex[PendingProcsBox]
@@ -119,6 +121,7 @@ pub fn PresenceTools::new(
     env_override: env,
     protect_extra: protect,
     stopping: AtomicInt::new(0),
+    stop_token: host_runtime::CancelToken::new(),
     inflight: AtomicInt::new(0),
     ws_gen: 0L,
     pending_mu: Mutex::new(PendingProcsBox::{ shutting_down: false, reserved: 0, items: ImmArray::new() }),
@@ -446,6 +449,7 @@ fn release_pending_reservation(pending_mu : Mutex[PendingProcsBox]) -> Unit {
 
 pub fn PresenceTools::stop_all(self : PresenceTools, _w : World) -> Unit {
   self.stopping.store(1)
+  host_runtime::cancel(self.stop_token)
   let drained : Array[KeptPresenceProc] = []
   {
     let box = self.pending_mu.lock()
