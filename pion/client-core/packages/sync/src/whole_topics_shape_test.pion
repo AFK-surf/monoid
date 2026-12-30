@@ -2567,3 +2567,83 @@ test "shareIn as sent is ShareInView: conforms_shape, parity with present::share
   }
   alias_core.stop()
 }
+
+test "notify typed view matches NotifyView shape and evaluate_notify_topic emits TypedView::Notify" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let full = core_bus::TypedNotifyView::{
+    on: true,
+    asked: false,
+    push: true,
+    kinds: core_bus::TypedNotifyKinds::{ wait: true, failed: false, done: "always", message: true, billed: true },
+    preview: false,
+    muted: core_bus::Rows::of(["ws-muted"]),
+    workspaces: core_bus::Rows::of([
+      core_bus::TypedNotifyWorkspace::{ id: OPS_WS, name: "Studio", emoji: Some("🚀"), icon: Some("home"), on: true },
+      core_bus::TypedNotifyWorkspace::{ id: "ws-muted", name: "Muted", emoji: None, icon: None, on: false },
+    ]),
+    permission: "granted",
+    dnd_until: 1798628000000L,
+    suppress_when_active: false,
+    withdraw: core_bus::TypedNotifyWithdraw::{ seq: 3L, tags: core_bus::Rows::of(["ws/st/s1"]) },
+    show: core_bus::Rows::of([
+      core_bus::TypedNotice::{
+        id: "n1", kind: "wait", station: OPS_WS + "/st1", workspace: OPS_WS, station_id: "st1",
+        station_name: Some("Mini"), session: "s1", thread: Some(2L), seq: Some(9L),
+        title: "Need choice", body: "Pick one", tag: OPS_WS + "/st1/s1#urgent",
+        url: "/o/" + OPS_WS + "/st1/s1",
+        target: Some(core_bus::TypedInboxTarget::{ route: "chat", station: Some(OPS_WS + "/st1"), id: Some("s1") }),
+        at: 1798624400123L,
+      },
+      core_bus::TypedNotice::{
+        id: "n2", kind: "done", station: OPS_WS + "/st1", workspace: OPS_WS, station_id: "st1",
+        station_name: None, session: "s2", thread: None, seq: None,
+        title: "Done", body: "Finished", tag: OPS_WS + "/st1/s2",
+        url: "/o/" + OPS_WS + "/st1/s2", target: None, at: 1798624400456L,
+      },
+    ]),
+  }
+  ans_is("NotifyView", "notify", core_bus::TypedView::Notify(full), "full notify", full=true)
+  let raw_full = core_bus::view_text(core_bus::TypedView::Notify(full)).1
+  let parsed_full = match base_codec::json_parse(raw_full) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad notify json: " + e)
+  }
+  let shaped_full = base_codec::json_stringify(present::as_shaped("NotifyView", parsed_full))
+  if raw_full != shaped_full {
+    panic("notify wire mismatch vs as_shaped:\n  got:  " + raw_full + "\n  want: " + shaped_full)
+  }
+  // Minimal payload and partial kinds decode to exact as_shaped("NotifyView", ...) defaults.
+  for raw_case in [
+    ("minimal notify", "{\"on\":true,\"asked\":false,\"push\":true,\"show\":[]}"),
+    ("partial kinds notify", "{\"on\":true,\"asked\":false,\"push\":true,\"kinds\":{\"wait\":true},\"show\":[]}"),
+  ] {
+    guard core_bus::view_read("notify", raw_case.1) is Some(dec) else {
+      panic(raw_case.0 + " rejected by view_read")
+    }
+    let got_wire = core_bus::view_text(dec).1
+    let parsed_in = match base_codec::json_parse(raw_case.1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(raw_case.0 + " bad json: " + e)
+    }
+    let want_wire = base_codec::json_stringify(present::as_shaped("NotifyView", parsed_in))
+    if got_wire != want_wire {
+      panic(raw_case.0 + " mismatch vs as_shaped:\n  got:  " + got_wire + "\n  want: " + want_wire)
+    }
+    ans_is("NotifyView", "notify", dec, raw_case.0, full=true)
+  }
+  // Independent normalized numeric wire check (-0.0 / 1e2)
+  guard core_bus::view_read("notify", "{\"on\":true,\"asked\":true,\"push\":false,\"dndUntil\":1e2,\"withdraw\":{\"seq\":-0.0,\"tags\":[]},\"show\":[]}") is Some(norm) else {
+    panic("normalized notify rejected")
+  }
+  let norm_wire = core_bus::view_text(norm).1
+  if !norm_wire.contains("\"dndUntil\":100,") || !norm_wire.contains("\"withdraw\":{\"seq\":0,\"tags\":[]}") {
+    panic("normalized notify wire wrong: " + norm_wire)
+  }
+  match core.evaluate_notify_topic(40L, protocol::Topic::{ name: "notify", params: [] }) {
+    Some(protocol::CoreEvent::View(40L, core_bus::TypedView::Notify(v))) => {
+      ans_is("NotifyView", "notify", core_bus::TypedView::Notify(v), "evaluator", full=true)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Notify)")
+  }
+}

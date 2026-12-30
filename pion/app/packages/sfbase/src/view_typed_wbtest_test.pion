@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "core_bus"
 import "signals"
+import "ui"
 
 fn vt_json(agent : Int) -> codec::Json {
   let row = "{\"title\":\"t\",\"peakLabel\":\"p\",\"peakValue\":\"1\",\"avgLabel\":\"a\",\"avgValue\":\"1\",\"top\":1000,\"topLabel\":\"1\",\"zeroLabel\":\"0\",\"empty\":false}"
@@ -1114,4 +1115,131 @@ test "share_in_view reads native mark, last_said, and wire JSON, and rejects inv
     if share_in_view(Some(tt_codec(s))) is Some(_) { panic("invalid shareIn accepted: " + s) }
   }
   if share_in_view(Option::None) is Some(_) || share_in_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+test "notify_view is non-lasting, preserves native view_mark and JSON wire round-trip, defaults, and rejects invalid shapes" {
+  let raw = "{\"on\":true,\"asked\":false,\"push\":true,\"kinds\":{\"wait\":true,\"failed\":true,\"done\":\"away\",\"message\":true,\"billed\":false},\"preview\":true,\"muted\":[],\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Studio\",\"on\":true}],\"permission\":\"granted\",\"dndUntil\":1798628000000,\"suppressWhenActive\":false,\"withdraw\":{\"seq\":2,\"tags\":[\"ws1/st1/s0\"]},\"show\":[]}"
+  guard notify_view(Some(tt_codec(raw))) is Some(nv) else { panic("wire notify not decoded") }
+  if !nv.on || nv.asked || !nv.push || nv.dnd_until != 1798628000000L || nv.suppress_when_active || nv.withdraw.seq != 2L {
+    panic("decoded notify mismatch")
+  }
+  let empty = collections::ordered_map_new()
+  if topic_policy_lasting_by("notify", codec::Json::Object(empty), true) { panic("notify must not be lasting") }
+  if topic_policy_keep_by("notify", codec::Json::Object(empty), true, true) != 0 || topic_policy_show_kept_by("notify", codec::Json::Object(empty), true, true) {
+    panic("notify must be keep=0 show_kept=false")
+  }
+  let mark = codec::Json::String("notify mark 1")
+  guard core_bus::view_read("notify", raw) is Some(view) else { panic("notify view_read") }
+  if core_bus::view_is_sensitive(view) { panic("notify must not be sensitive") }
+  guard dl_marked(mark, view, fn() { notify_view(Some(mark)) }) == Some(nv) else { panic("native mark mismatch") }
+  let src_kept : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() {
+    read_topic_state(src_kept, "notify", empty) |> ignore
+    if last_said.v.length() != 0 { panic("non-lasting notify must not enter last_said via read_topic_state") }
+  })
+  // Defaults accepted when defaulted keys omitted.
+  let min_raw = "{\"on\":false,\"asked\":true,\"push\":false,\"show\":[]}"
+  guard notify_view(Some(tt_codec(min_raw))) is Some(minv) else { panic("minimal notify rejected") }
+  if minv.preview || minv.suppress_when_active || minv.permission != "" || minv.dnd_until != 0L || minv.withdraw.seq != 0L || minv.kinds.wait || minv.kinds.failed || minv.kinds.done != "" || minv.kinds.message || minv.kinds.billed {
+    panic("notify defaults mismatch")
+  }
+  for bad in [
+    "{}",
+    "{\"on\":true,\"asked\":true,\"push\":true}",
+    "{\"on\":true,\"asked\":true,\"push\":true,\"dndUntil\":1.5,\"show\":[]}",
+    "{\"on\":true,\"asked\":true,\"push\":true,\"dndUntil\":null,\"show\":[]}",
+    "{\"on\":true,\"asked\":true,\"push\":true,\"dndUntil\":9223372036854775808,\"show\":[]}",
+  ] {
+    if notify_view(Some(tt_codec(bad))) is Some(_) { panic("invalid notify accepted: " + bad) }
+  }
+  if notify_view(Option::None) is Some(_) || notify_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+test "notices_said_node cancels withdrawn secondary notifications from global notify while viewing B" {
+  let prev_host = notice_host.v
+  let prev_picked = app.picked.get()
+  notices_reset()
+  let shown : Array[String] = []
+  let cancelled : Array[String] = []
+  let claimed : Array[String] = []
+  let tag_b = "ws-b/st-b/s-b"
+  notice_host.v = NoticeHost::{
+    show: fn(tag, _title, _body, _url) { shown.push(tag) },
+    cancel: fn(tag) { cancelled.push(tag) },
+    permission: fn() { "granted" },
+    permission_state: fn() { (false, "granted") },
+    ask: fn() { false },
+    answer: fn() { Option::None },
+    opened: fn() { "" },
+    token: fn() { "" },
+    service: fn() { "" },
+  }
+  let global_notify = signals::signal(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":0,\"tags\":[]}}")))
+  let ws_b_notify = signals::signal(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[{\"id\":\"n-b1\",\"kind\":\"done\",\"station\":\"ws-b/st-b\",\"workspace\":\"ws-b\",\"stationId\":\"st-b\",\"session\":\"s-b\",\"title\":\"T\",\"body\":\"B\",\"tag\":\"ws-b/st-b/s-b\",\"url\":\"/o/ws-b/st-b/s-b\",\"at\":100}],\"withdraw\":{\"seq\":0,\"tags\":[]}}")))
+  let ws_a_notify = signals::signal(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":0,\"tags\":[]}}")))
+  let ws_list = tt_codec("[{\"account\":{\"sub\":\"u1\",\"email\":\"alice@example.com\",\"name\":\"Alice\",\"picture\":\"\"},\"workspaces\":[{\"id\":\"ws-a\",\"name\":\"A\",\"role\":\"owner\",\"stations\":1,\"members\":1}],\"loaded\":true},{\"account\":{\"sub\":\"u2\",\"email\":\"bob@example.com\",\"name\":\"Bob\",\"picture\":\"\"},\"workspaces\":[{\"id\":\"ws-b\",\"name\":\"B\",\"role\":\"owner\",\"stations\":1,\"members\":1}],\"loaded\":true}]")
+  let empty_obj = tt_codec("{}")
+  let src : Source = Source::{
+    ..made_source(),
+    topic_read: fn(name, params) {
+      let topic_val : Option[codec::Json] = if name == "workspaces" {
+        Some(ws_list)
+      } else if name == "prefs" {
+        Some(empty_obj)
+      } else if name == "notify" {
+        match collections::ordered_map_get_mapkey(params, "workspace") {
+          Some(codec::Json::String("ws-b")) => ws_b_notify.get()
+          Some(codec::Json::String("ws-a")) => ws_a_notify.get()
+          _ => global_notify.get()
+        }
+      } else {
+        Option::None
+      }
+      Topic::{ value: topic_val, error: Option::None, version: 1 }
+    },
+    call: fn(name, params, done) {
+      if name == "notice.claim" {
+        match params {
+          codec::Json::Object(fs) => match collections::ordered_map_get_mapkey(fs, "id") {
+            Some(codec::Json::String(id)) => claimed.push(id)
+            _ => ()
+          }
+          _ => ()
+        }
+        done(Ok(tt_codec("{\"show\":true}")))
+      } else {
+        done(Ok(empty_obj))
+      }
+    },
+  }
+  app.picked.set("ws-b")
+  let t = ui::Tester::tree(fn(root) {
+    notices_said_node(root, src)
+  })
+  t.draw()
+  // Step 1: While staying on B, global notify advances to seq=1 with tag_b while B workspace notify stays at seq=0.
+  global_notify.set(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":1,\"tags\":[\"ws-b/st-b/s-b\"]}}")))
+  t.draw()
+  let mut err = ""
+  if claimed.length() != 1 || claimed[0] != "n-b1" {
+    err = "expected claim n-b1, got " + claimed.length().to_string()
+  } else if shown.length() != 1 || shown[0] != tag_b {
+    err = "expected shown " + tag_b + ", got " + shown.length().to_string()
+  } else if cancelled.length() != 2 || cancelled[0] != tag_b || cancelled[1] != tag_b + "#urgent" {
+    err = "expected global withdraw to cancel tag and tag#urgent while viewing B, got len=" + cancelled.length().to_string()
+  }
+  // Step 2: Switching back to A (which also sees seq=1) must NOT cancel again.
+  ws_a_notify.set(Some(tt_codec("{\"on\":true,\"asked\":true,\"push\":true,\"show\":[],\"withdraw\":{\"seq\":1,\"tags\":[\"ws-b/st-b/s-b\"]}}")))
+  app.picked.set("ws-a")
+  t.draw()
+  if err == "" && cancelled.length() != 2 {
+    err = "switching back to A repeated cancellation, got len=" + cancelled.length().to_string()
+  }
+  // Dispose reactive tree and restore global state unconditionally before asserting.
+  t.dispose()
+  app.picked.set(prev_picked)
+  notices_reset()
+  notice_host.v = prev_host
+  if err != "" { panic(err) }
 }

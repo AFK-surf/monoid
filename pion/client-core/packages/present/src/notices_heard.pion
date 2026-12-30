@@ -401,9 +401,9 @@ fn nh_add(into : Array[views::NoticeItemInput], station : String, row : base_cod
     Some(n) => if n > 0L { Some(n) } else { None }
     None => None
   }
-  let thread : Option[Int] = match base_codec::json_get(row, "thread") {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
+  let thread : Option[Int64] = match base_codec::json_get(row, "thread") {
+    Some(v) => json_i64_of(v)
+    None => None
   }
   let url = "/o/" + workspace + "/" + id + "/" + encode_uri_component(session) + (match shown_seq {
     Some(n) => "?message=" + n.to_string()
@@ -418,7 +418,7 @@ fn nh_add(into : Array[views::NoticeItemInput], station : String, row : base_cod
     station_id: id,
     session: session,
     thread: thread,
-    seq: match shown_seq { Some(n) => Some(n.to_int()); None => None },
+    seq: shown_seq,
     title: nh_title(row, env.lang),
     body: body,
     tag: notice_chat_tag(workspace + "/" + id + "/" + session, kind),
@@ -447,8 +447,8 @@ pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
     Some(c) => match base_codec::json_get(c, "dismissed") {
       Some(base_codec::Json::Bool(true)) => None
       _ => match base_codec::json_get(c, "seq") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-        _ => None
+        Some(v) => json_i64_of(v)
+        None => None
       }
     }
     None => None
@@ -458,11 +458,11 @@ pub fn notice_seen_of(row : base_codec::Json) -> NoticeSeen {
 
 fn nh_opt_seq(v : Option[base_codec::Json]) -> Int64 {
   match v {
-    Some(base_codec::Json::Num(n, repr)) => match base_codec::parse_int64_str(repr) {
+    Some(j) => match json_i64_of(j) {
       Some(x) if x > 0L => x
-      _ => if n > 0.0 && n == n.floor() { n.to_int64() } else { 0L }
+      _ => 0L
     }
-    _ => 0L
+    None => 0L
   }
 }
 
@@ -487,8 +487,8 @@ fn nh_need_seq(row : base_codec::Json) -> Option[Double] {
 fn nh_last_seq(row : base_codec::Json) -> Int64 {
   match base_codec::json_get(row, "last") {
     Some(last) => match base_codec::json_get(last, "seq") {
-      Some(base_codec::Json::Num(n, _)) => if n == n.floor() { n.to_int64() } else { 0L }
-      _ => 0L
+      Some(v) => json_i64_of(v).unwrap_or(0L)
+      None => 0L
     }
     None => 0L
   }
@@ -983,10 +983,7 @@ pub fn attend_noticed_in(
     if muted.contains(n.workspace) || !views::notice_wanted(kinds, n.kind, in_front) {
       continue
     }
-    let thread : Option[Int64] = match n.thread {
-      Some(t) => Some(t.to_int64())
-      None => None
-    }
+    let thread : Option[Int64] = n.thread
     let mut looking = false
     for c in fronts {
       if attend_is(c, n.station, thread, Some(n.session)) {

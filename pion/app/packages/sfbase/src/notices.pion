@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -143,7 +144,7 @@ pub struct NoticeState {
   pub mut token : String
   pub mut src : Option[Source]
   /// How many chats' notifications the core said to take off had been taken off (`notify`'s `withdraw.seq`).
-  pub mut withdrawn_seq : Double
+  pub mut withdrawn_seq : Int64
 }
 
 ///|
@@ -159,7 +160,7 @@ fn notices_reset() -> Unit {
   notice_state.from_switch = false
   notice_state.synced = false
   notice_state.token = ""
-  notice_state.withdrawn_seq = 0.0
+  notice_state.withdrawn_seq = 0L
   notice_cancelled_by.clear()
   notice_targets.clear()
   notice_target_order.clear()
@@ -188,10 +189,9 @@ pub fn push_sync(src : Source, wanted : Option[Bool]) -> Unit {
   let push = match wanted {
     Some(b) => Some(b)
     Option::None =>
-    match settings::field(src.topic("notify", collections::ordered_map_new()).get().value, "push") {
-      Some(codec::Json::True) => Some(true)
-      Some(codec::Json::False) => Some(false)
-      _ => Option::None
+    match notify_view(src.topic("notify", collections::ordered_map_new()).get().value) {
+      Some(n) => Some(n.push)
+      None => Option::None
     }
   }
   match push {
@@ -249,7 +249,7 @@ pub fn notices_said_node(v : view::View, src : Source, host? : () -> Bool) -> Un
     guard now is Some((pending, perm)) else { return }
     notice_state.src = Some(src)
     let h = notice_host.v
-    let notify = signals::untracked(fn() { src.topic("notify", collections::ordered_map_new()).get().value })
+    let notify = signals::untracked(fn() { notify_view(src.topic("notify", collections::ordered_map_new()).get().value) })
     if pending {
       if !notice_state.synced {
         notice_state.synced = true
@@ -264,7 +264,7 @@ pub fn notices_said_node(v : view::View, src : Source, host? : () -> Bool) -> Un
       notice_state.last_told_perm = resolved
       (src.call)("notify.permission", codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::String(resolved))])), answer_unread)
     }
-    if !notice_state.asked_once && settings::flag(notify, "on") && settings::field(notify, "asked") is Some(codec::Json::False) {
+    if !notice_state.asked_once && (match notify { Some(n) => n.on && !n.asked; None => false }) {
       notice_state.asked_once = true
       (src.call)("notify.set", codec::Json::Object(collections::ordered_map_from_array([("asked", codec::Json::True)])), answer_unread)
       (h.ask)() |> ignore
@@ -288,6 +288,17 @@ pub fn notices_said_node(v : view::View, src : Source, host? : () -> Bool) -> Un
       Some((ws, _)) => follow_notices(src, ws)
       None => ()
     }
+  })
+  // Withdrawals live on the device's global notify topic (primary account), independent of permission_state
+  // (still gated on workspace_in_view so cold start does not subscribe before workspaces arrive), so staying
+  // on a secondary account's workspace still cancels its claimed notifications.
+  v.reacts(fn() {
+    match workspace_in_view(src).0 {
+      Some(_) if !src.read_only && ui::app_awake() => src.topic("notify", collections::ordered_map_new()).get().value
+      _ => Option::None
+    }
+  }, fn(raw) {
+    take_off_withdrawn(notify_view(raw))
   })
 }
 
@@ -462,20 +473,24 @@ fn follow_notices(src : Source, workspace : String) -> Unit {
     leave_notices(src)
     notice_state.following = workspace
   }
-  let v = src.topic("notify", notify_params(workspace)).get().value
-  take_off_withdrawn(v)
-  for n in settings::items(v, "show") {
-    let id = settings::text(Some(n), "id")
-    if id == "" || collections::ordered_map_contains_mapkey(notice_state.taken, id) {
-      continue
-    }
-    notice_state.taken.set(id, true)
-    (src.call)("notice.claim", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id))])), fn(r) {
-      match r {
-        Ok(a) if settings::flag(Some(a), "show") => show_notice(n)
-        _ => ()
+  let v = notify_view(src.topic("notify", notify_params(workspace)).get().value)
+  match v {
+    Some(nv) => {
+      for n in nv.show.items {
+        let id = n.id
+        if id == "" || collections::ordered_map_contains_mapkey(notice_state.taken, id) {
+          continue
+        }
+        notice_state.taken.set(id, true)
+        (src.call)("notice.claim", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id))])), fn(r) {
+          match r {
+            Ok(a) if settings::flag(Some(a), "show") => show_notice(n)
+            _ => ()
+          }
+        })
       }
-    })
+    }
+    None => ()
   }
 }
 
@@ -495,26 +510,24 @@ fn cancel_base_tag(tag : String) -> Unit {
 ///|
 /// The chats the core says were read, archived or put aside (on this device or another, `notify`'s `withdraw`): those
 /// said since the last look taken off, at most the latest it keeps.
-fn take_off_withdrawn(v : Option[codec::Json]) -> Unit {
-  let w = settings::field(v, "withdraw")
-  let seq = match settings::field(w, "seq") {
-    Some(codec::Json::Number(n, _)) => n
-    _ => return
-  }
+fn take_off_withdrawn(v : Option[core_bus::TypedNotifyView]) -> Unit {
+  guard v is Some(nv) else { return }
+  let seq = nv.withdraw.seq
   // (a core started again counts from none: what it says is taken as new)
   if seq < notice_state.withdrawn_seq {
-    notice_state.withdrawn_seq = 0.0
+    notice_state.withdrawn_seq = 0L
   }
   if seq <= notice_state.withdrawn_seq {
     return
   }
-  let tags = settings::items(w, "tags")
-  let fresh = (seq - notice_state.withdrawn_seq).to_int()
-  let from = if fresh >= tags.length() { 0 } else { tags.length() - fresh }
+  let tags = nv.withdraw.tags.items
+  let delta = seq - notice_state.withdrawn_seq
+  let len = tags.length().to_int64()
+  let from = if delta >= len { 0 } else { (len - delta).to_int() }
   for i in from..<tags.length() {
-    match tags[i] {
-      codec::Json::String(t) if t != "" => cancel_base_tag(t)
-      _ => ()
+    let t = tags[i]
+    if t != "" {
+      cancel_base_tag(t)
     }
   }
   notice_state.withdrawn_seq = seq
@@ -551,16 +564,16 @@ fn remember_notice_target(opens : String, target : LinkTarget) -> Unit {
 
 ///|
 /// A notice shown (Notifier.show): its chat's tag, its title and words; tapped, it opens its `url` at its `seq`.
-fn show_notice(n : codec::Json) -> Unit {
-  let url = settings::text(Some(n), "url")
-  let seq = match settings::field(Some(n), "seq") {
-    Some(codec::Json::Number(s, _)) if s > 0.0 => s.to_int().to_string()
+fn show_notice(n : core_bus::TypedNotice) -> Unit {
+  let url = n.url
+  let seq = match n.seq {
+    Some(s) if s > 0L => s.to_string()
     _ => ""
   }
   let opens = url + "\n" + seq
-  let ws = settings::text(Some(n), "workspace")
-  let st = settings::text(Some(n), "stationId")
-  let sess = settings::text(Some(n), "session")
+  let ws = n.workspace
+  let st = n.station_id
+  let sess = n.session
   // Core already resolved the chat item target in `notify.show` (`workspace`, `stationId`, `session`, `seq`).
   // Keep it keyed by `opens` so tapping routes synchronously inside `MB_OUTSIDE_NOTICE` without duplicating
   // core's URL parser or waiting for an async `link.parse` round-trip.
@@ -586,21 +599,16 @@ fn show_notice(n : codec::Json) -> Unit {
       session_id: "",
     })
   }
-  (notice_host.v.show)(
-    settings::text(Some(n), "tag"),
-    settings::text(Some(n), "title"),
-    settings::text(Some(n), "body"),
-    opens,
-  )
+  (notice_host.v.show)(n.tag, n.title, n.body, opens)
 }
 
 ///|
 /// What the system lets the app show, resolved for the core (Notifier.permission): the host's say; Android's "ask"
 /// (never asked, or refused: it cannot tell) maps to "default" while the core says it was never asked, else "denied";
 /// a browser's "default" (never answered, its prompt shown whenever asked) stays "default", whether asked or not.
-fn resolve_permission_state(notify : Option[codec::Json], perm : String) -> String {
+fn resolve_permission_state(notify : Option[core_bus::TypedNotifyView], perm : String) -> String {
   match perm {
-    "ask" => if settings::field(notify, "asked") is Some(codec::Json::False) { "default" } else { "denied" }
+    "ask" => match notify { Some(n) if !n.asked => "default"; _ => "denied" }
     s => s
   }
 }

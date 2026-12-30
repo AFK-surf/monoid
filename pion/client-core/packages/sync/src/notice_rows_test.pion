@@ -430,3 +430,49 @@ test "notice rows: bad slot never poisons rows_held and raw SQL invalidates it" 
   c2.db.close()
   r2.sh.dispose()
 }
+
+test "notices: nc_item_from_json and cache read-back preserve exact Int64 and reject invalid numbers" {
+  let parse = fn(text : String) -> base_codec::Json {
+    match base_codec::json_parse(text) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+    }
+  }
+  // Exact exponential and 2^53+1 values survive nc_item_from_json without rounding.
+  let j_exp = parse("{\"id\":\"e1\",\"kind\":\"done\",\"workspace\":\"ws1\",\"station\":\"ws1/st1\",\"stationId\":\"st1\",\"session\":\"s1\",\"thread\":9007199254740993e0,\"seq\":9007199254740993e0,\"at\":9007199254740993e0}")
+  match nc_item_from_json(j_exp) {
+    Some(it) => ch_must(it.thread == Some(9007199254740993L) && it.seq == Some(9007199254740993L) && it.at == 9007199254740993L, "exp exact Int64")
+    None => panic("expected exp item")
+  }
+  let j_big = parse("{\"id\":\"e2\",\"kind\":\"done\",\"workspace\":\"ws1\",\"station\":\"ws1/st1\",\"stationId\":\"st1\",\"session\":\"s1\",\"thread\":9007199254740993,\"seq\":9007199254740993,\"at\":9007199254740993}")
+  match nc_item_from_json(j_big) {
+    Some(it) => ch_must(it.thread == Some(9007199254740993L) && it.seq == Some(9007199254740993L) && it.at == 9007199254740993L, "2^53+1 exact Int64")
+    None => panic("expected big item")
+  }
+  // Fractional and overflow values become None (0L for non-optional at).
+  let j_frac = parse("{\"id\":\"e3\",\"kind\":\"done\",\"workspace\":\"ws1\",\"station\":\"ws1/st1\",\"stationId\":\"st1\",\"session\":\"s1\",\"thread\":1.5,\"seq\":1.5,\"at\":1.5}")
+  match nc_item_from_json(j_frac) {
+    Some(it) => ch_must(it.thread == None && it.seq == None && it.at == 0L, "frac rejected")
+    None => panic("expected frac item")
+  }
+  let j_over = parse("{\"id\":\"e4\",\"kind\":\"done\",\"workspace\":\"ws1\",\"station\":\"ws1/st1\",\"stationId\":\"st1\",\"session\":\"s1\",\"thread\":9223372036854775808,\"seq\":9223372036854775808,\"at\":9223372036854775808}")
+  match nc_item_from_json(j_over) {
+    Some(it) => ch_must(it.thread == None && it.seq == None && it.at == 0L, "overflow rejected")
+    None => panic("expected overflow item")
+  }
+  // Cache round-trip via SQLite notice_items_kept preserves exact 9007199254740993L.
+  let rig = nrt_open("notices-i64")
+  match nc_item_from_json(j_big) {
+    Some(it) => {
+      let it_ws = views::NoticeItemInput::{ ..it, workspace: CH_WS, station: CH_WS + "/st1" }
+      rig.c.notices.heard.push_system(CH_WS, it_ws)
+    }
+    None => panic("item")
+  }
+  nrt_save(rig.c)
+  let rig2 = rig.again()
+  let loaded = rig2.c.notices_items(Some(CH_WS))
+  let ok_loaded = loaded.length() == 1 && loaded[0].thread == Some(9007199254740993L) && loaded[0].seq == Some(9007199254740993L) && loaded[0].at == 9007199254740993L
+  rig2.done()
+  ch_must(ok_loaded, "cache round-trip exact Int64")
+}
