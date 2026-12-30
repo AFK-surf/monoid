@@ -1027,9 +1027,12 @@ fn TuiBridgeMachine::apply_hook_event(
           if paste.is_initial {
             self.turn_acked = true
             self.active_prompt_id = hook_prompt_id
+            if paste.uuid.length() > 0 {
+              emit_requesting_frame([paste.uuid], fx)
+            }
           } else {
             let is_stop_race = self.stopped_while_pasting ||
-            (hook_prompt_id.length() > 0 && self.active_prompt_id.length() > 0 && hook_prompt_id != self.active_prompt_id)
+            (!self.awaiting_dequeue && hook_prompt_id.length() > 0 && self.active_prompt_id.length() > 0 && hook_prompt_id != self.active_prompt_id)
             if is_stop_race {
               emit_requesting_frame([paste.uuid], fx)
               self.active_turn = true
@@ -1244,6 +1247,7 @@ pub fn TuiBridgeMachine::on_transcript_bytes(
 ) -> Array[TuiEffect] {
   let fx : Array[TuiEffect] = []
   if self.closing || self.queued_steers.length() == 0 {
+    // Safe to drop partial bytes: any consumption line is written only after UserPromptSubmit returns.
     self.transcript_partial.clear()
     return fx
   }

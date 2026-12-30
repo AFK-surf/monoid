@@ -1276,8 +1276,49 @@ test "run_bridge_mode drains transcript synchronously before processing Stop hoo
     None,
   )
   assert(rc == 0, "run_bridge_mode exits 0")
-  assert(stdout_r.length() == 3, "init -> requesting -> result")
+  assert(stdout_r.length() == 4, "init -> requesting(u0) -> requesting(u1) -> result")
   assert(stdout_r[0] == "{\"type\":\"system\",\"subtype\":\"init\"}\n", "frame 0 init")
-  assert(str_contains(stdout_r[1], "\"status\":\"requesting\"") && str_contains(stdout_r[1], "\"user_message_uuids\":[\"u1\"]"), "frame 1 requesting before Stop")
-  assert(stdout_r[2] == "{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}\n", "frame 2 result")
+  assert(str_contains(stdout_r[1], "\"status\":\"requesting\"") && str_contains(stdout_r[1], "\"user_message_uuids\":[\"u0\"]"), "frame 1 requesting for u0")
+  assert(str_contains(stdout_r[2], "\"status\":\"requesting\"") && str_contains(stdout_r[2], "\"user_message_uuids\":[\"u1\"]"), "frame 2 requesting for u1 before Stop")
+  assert(stdout_r[3] == "{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}\n", "frame 3 result")
+}
+
+test "TuiBridgeMachine emits requesting for late steer arriving after Stop clears turn state" {
+  let m = TuiBridgeMachine::new("k-late")
+  let _ = m.on_hook_line("{\"key\":\"k-late\",\"event\":\"SessionStart\",\"transcript_path\":\"/tmp/late.jsonl\"}")
+  let _ = m.on_hook_line("{\"key\":\"k-late\",\"event\":\"ToolsListed\"}")
+  let _ = m.on_stdin_line("{\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"turn1\"}]}}")
+  let d0 = tui_digest("<station_message>\nturn1\n</station_message>")
+  let (_, ups0_fx) = m.on_hook_line("{\"key\":\"k-late\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d0 + "\",\"prompt_id\":\"p1\"}")
+  assert(collect_stdout_frames(ups0_fx).length() == 0, "unnamed initial prompt emits no requesting")
+  let _ = m.on_hook_line("{\"key\":\"k-late\",\"event\":\"Stop\"}")
+  assert(!m.active_turn, "turn cleared after Stop")
+
+  // Late steer with uuid arrives right after Stop -> starts as initial paste, UserPromptSubmit emits requesting([u1]).
+  let _ = m.on_stdin_line("{\"uuid\":\"u1\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"late steer\"}]}}")
+  let d1 = tui_digest("<station_message>\nlate steer\n</station_message>")
+  let (_, ups1_fx) = m.on_hook_line("{\"key\":\"k-late\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d1 + "\",\"prompt_id\":\"p2\"}")
+  let frames = collect_stdout_frames(ups1_fx)
+  assert(frames.length() == 1 && str_contains(frames[0], "\"status\":\"requesting\"") && str_contains(frames[0], "\"user_message_uuids\":[\"u1\"]"), "late steer emits requesting with u1")
+}
+
+test "TuiBridgeMachine awaiting_dequeue suppresses false stop-race on new prompt_id" {
+  let m = TuiBridgeMachine::new("k-awd")
+  let _ = m.on_hook_line("{\"key\":\"k-awd\",\"event\":\"SessionStart\",\"transcript_path\":\"/tmp/awd.jsonl\"}")
+  let _ = m.on_hook_line("{\"key\":\"k-awd\",\"event\":\"ToolsListed\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u0\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"t1\"}]}}")
+  let d0 = tui_digest("<station_message>\nt1\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-awd\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d0 + "\",\"prompt_id\":\"p1\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u1\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s1\"}]}}")
+  let d1 = tui_digest("<station_message>\ns1\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-awd\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d1 + "\",\"prompt_id\":\"p1\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u2\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s2\"}]}}")
+  let _ = m.on_hook_line("{\"key\":\"k-awd\",\"event\":\"Stop\"}")
+  assert(m.awaiting_dequeue && !m.stopped_while_pasting, "awaiting_dequeue active after Stop #1")
+
+  // Second steer's UserPromptSubmit arrives with Call #2's new prompt_id "p2" before Path B user line flushes.
+  let d2 = tui_digest("<station_message>\ns2\n</station_message>")
+  let (_, ups2_fx) = m.on_hook_line("{\"key\":\"k-awd\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d2 + "\",\"prompt_id\":\"p2\"}")
+  assert(collect_stdout_frames(ups2_fx).length() == 0, "does not falsely emit stop-race requesting while awaiting_dequeue")
+  assert(m.queued_steers.length() == 2 && m.queued_steers[1].uuid == "u2", "s2 queued in queued_steers")
 }
