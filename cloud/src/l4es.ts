@@ -9,7 +9,7 @@
 // A macOS one runs L4ES's own macOS image, which no workspace can add (its golden disk is the operator's), and starts
 // the station from its boot command (`macosBootCommand`).
 import * as oauth from "oauth4webapi";
-import { readText, reply } from "./auth";
+import { clock, readText, reply } from "./auth";
 import { L4ES_IMAGE_MANIFEST } from "./install.ts";
 import { serveRelease, upstreamRelease } from "./releases.ts";
 import type { Directory } from "./directory";
@@ -606,16 +606,28 @@ const refuse = (status: number, code: string, error: string) => reply({ status: 
 const unauthorized = () => refuse(401, "unauthorized", "Hub wake credential is invalid");
 const upstreamError = () => reply({ status: "retry", code: "upstream_error", retry_after_ms: 10_000 }, 502);
 
-/** Whether the station holds its connection to this cloud. One that cannot be asked about counts as connected. */
-const stationConnected = async (env: Env, station: string): Promise<boolean> => {
+/** Hub's wake deadline. A station that works writes to its volume, and L4ES saves what is written every 1 to 5 minutes. */
+const UNSAVED_MS = 20 * 60_000;
+
+/**
+ * Whether a station whose sandbox runs, and which Hub does not reach, hangs: it holds no connection to this cloud
+ * either, and nothing it wrote was saved for as long as the wake took. One cut off from both that still works saves,
+ * and an agent's turn in it goes on. What cannot be read is no sign that it hangs.
+ */
+async function stationHangs(env: Env, l4es: L4esAccess, managed: string, station: string): Promise<boolean> {
   try {
-    return sockets.where(env) === "primary"
+    const connected = sockets.where(env) === "primary"
       ? await env.DIRECTORY.getByName("primary").isStationOnline(station)
       : await env.STATIONS.getByName(station).isOnline();
+    if (connected) return false;
+    const volume = await l4esCall(l4es, "GET", `/api/workspaces/${l4es.org_id}/volumes/${encodeURIComponent(sandboxName(managed))}`, undefined, { timeoutMs: SANDBOX_READ_MS });
+    // (not `last_sync_at`: a lease renewal with nothing to save moves it too, also in a sandbox that hangs)
+    const saved = volume.status === 200 ? (volume.data.latest_checkpoint as { created_at?: unknown } | null | undefined)?.created_at : null;
+    return typeof saved === "string" && clock.now() - Date.parse(saved) > UNSAVED_MS;
   } catch {
-    return true;
+    return false;
   }
-};
+}
 
 /**
  * `POST /v1/hub/wake` from a Hub pod: the station's managed record names its sandbox (what the station advertises
@@ -678,14 +690,13 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
       typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) && !value.includes(found.token);
     if (status < 200 || status === 204 || status === 205 || status > 599 || !safeWord(state)) return upstreamError();
     if (last && !recovering && (state === "running" || state === "waking" || state === "pending")) {
-      const why = sandboxWhy(await readSandbox(found, found.managed), found.token, target);
-      // A sandbox L4ES ran through the whole wake (Hub's last attempt is its first past the wake's deadline) with no
-      // station connecting: a wake does nothing to a sandbox that runs, so one whose system or volume hangs would
-      // stay so until someone stopped it by hand. Stopped here, after the read that says why, the next wake starts it
-      // anew. (One that began to run only as the deadline came is stopped as it boots: the next wake starts it again.)
-      // Not one whose station is connected here: it works, and it is Hub it does not reach. One that hangs falls
-      // silent, and its connection is dropped (station.ts `sweep`).
-      if (state === "running" && !(await stationConnected(env, station))) await stopSandbox(found, found.managed, "serverless station not connecting", SANDBOX_STOP_MS);
+      const [read, hangs] = await Promise.all([readSandbox(found, found.managed), state === "running" && stationHangs(env, found, found.managed, station)]);
+      const why = sandboxWhy(read, found.token, target);
+      // A wake does nothing to a sandbox that runs, so one whose system or volume hangs would stay so until someone
+      // stopped it by hand. Stopped here at the end of a whole wake (Hub's last attempt is its first past the wake's
+      // deadline), after the read that says why, the next wake starts it anew. (One that began to run only as the
+      // deadline came is stopped as it boots: the next wake starts it again.)
+      if (hangs) await stopSandbox(found, found.managed, "serverless station not connecting", SANDBOX_STOP_MS);
       if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
     }
     return reply({

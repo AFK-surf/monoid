@@ -65,6 +65,8 @@ function fakeL4es() {
     sandbox: { status: 404, body: '{"error":"There is no sandbox named x."}' },
     /** What L4ES answers a sandbox's stop with, when not that it stops. */
     stop: undefined as { status: number; body: string } | undefined,
+    /** What L4ES answers a volume's read with (by its name). */
+    volume: { status: 404, body: '{"error":"There is no volume named x."}' },
   };
   const respond = (request: OutboundRequest) => {
     const url = new URL(request.url);
@@ -107,6 +109,7 @@ function fakeL4es() {
     }
     if (request.method === "DELETE") return state.member ? { status: state.deleted } : json(404, { error: "You are not a member of a workspace named 21." });
     if (request.method === "GET" && url.pathname === "/api/workspaces/21/volumes") return state.member ? json(200, { volumes: [] }) : json(404, { error: "You are not a member of a workspace named 21." });
+    if (request.method === "GET" && url.pathname.startsWith("/api/workspaces/21/volumes/")) return { ...state.volume, headers: { "content-type": "application/json" } };
     if (request.method === "GET" && url.pathname.startsWith("/api/workspaces/21/sandboxes/")) return { ...state.sandbox, headers: { "content-type": "application/json" } };
     if (request.method === "POST" && /^\/api\/workspaces\/21\/sandboxes\/[^/]+\/stop$/.test(url.pathname)) return state.stop ? { ...state.stop, headers: { "content-type": "application/json" } } : json(200, { ok: true });
     if (url.pathname === "/v1/wake") return { ...state.wake, headers: { "content-type": "application/json" } };
@@ -370,15 +373,28 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.equal(notLast.status, 200);
   assert.deepEqual(await notLast.json(), { status: "running" });
   assert.equal(l4es.calls.slice(early).some((c) => c.path.startsWith(sandboxRead)), false);
+  // (its volume last saved as the wake began or before; `last_sync_at` moves with a lease renewal and says nothing)
+  const saved = (secondsAgo: number) => {
+    const at = (seconds: number) => new Date((h.now() - seconds) * 1000).toISOString();
+    l4es.state.volume = { status: 200, body: JSON.stringify({ last_sync_at: at(5), latest_checkpoint: { created_at: at(secondsAgo) } }) };
+  };
+  saved(1300);
+  const stopped = (from: number) => l4es.calls.slice(from).some((c) => c.path.endsWith("/stop"));
   const lastTry = await wake(station.id, hubKey, {}, 3);
   assert.equal(lastTry.status, 409);
   assert.deepEqual(await lastTry.json(), { status: "failed", code: "station_not_connecting", error: "L4ES sandbox state running (rev 7, data retained); failure: guest init exited 1; last stop: boot ok | stillfail: hub connect refused | station exited 42" });
-  // A sandbox that ran through the whole wake with no station is stopped, after the read that says why: a wake does
-  // nothing to one that runs, and the next one starts it anew.
-  assert.deepEqual(l4es.calls.slice(-2), [
-    { method: "GET", path: sandboxRead, auth: `Bearer ${ACCESS}`, body: "" },
-    { method: "POST", path: `${sandboxRead}/stop`, auth: `Bearer ${ACCESS}`, body: "" },
-  ]);
+  // A sandbox that ran through the whole wake with no station, and saved nothing, is stopped after the read that says
+  // why: a wake does nothing to one that runs, and the next one starts it anew.
+  assert.deepEqual(l4es.calls.at(-1), { method: "POST", path: `${sandboxRead}/stop`, auth: `Bearer ${ACCESS}`, body: "" });
+  // One that saved since works, though neither Hub nor this cloud reaches it: an agent's turn in it goes on. Nor is one
+  // stopped of which L4ES does not say when it saved.
+  for (const unsure of [() => saved(500), () => { l4es.state.volume = { status: 503, body: "{}" }; }, () => { l4es.state.volume = { status: 200, body: '{"latest_checkpoint":null}' }; }]) {
+    unsure();
+    const from = l4es.calls.length;
+    await failure(await wake(station.id, hubKey, {}, 3), 409, "station_not_connecting");
+    assert.equal(stopped(from), false);
+  }
+  saved(1300);
   // One L4ES does not stop (someone is connected to it) is said so all the same.
   l4es.state.stop = { status: 409, body: JSON.stringify({ error: "sessions open" }) };
   await failure(await wake(station.id, hubKey, {}, 3), 409, "station_not_connecting");
@@ -391,8 +407,9 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   } });
   assert.equal(connected.status, 101);
   connected.webSocket!.accept();
+  const whileConnected = l4es.calls.length;
   await failure(await wake(station.id, hubKey, {}, 3), 409, "station_not_connecting");
-  assert.deepEqual(l4es.calls.at(-1), { method: "GET", path: sandboxRead, auth: `Bearer ${ACCESS}`, body: "" });
+  assert.equal(stopped(whileConnected), false);
   connected.webSocket!.close(1000);
   const long = "y".repeat(400);
   l4es.state.sandbox = { status: 200, body: JSON.stringify({ state: "starting", failure: null, last_stop_diagnostics: [long, long, long, "z"] }) };
