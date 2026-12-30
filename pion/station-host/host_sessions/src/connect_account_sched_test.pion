@@ -665,6 +665,8 @@ test "refused connect chats preserve refusal reason instead of showing stationAw
   sched_must(j_acp.error == ACP_REFUSED, "hub_refused_job must handle and preserve ACP_REFUSED, got " + j_acp.error)
   let j_pol = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", req("om_r3"), CONNECT_REFUSED + SCHED_REFUSED + "blocked by rule") { Some(j) => j; None => panic("hub policy job") }
   sched_must(j_pol.error == SCHED_REFUSED + "blocked by rule", "hub_refused_job must preserve policy refusal, got " + j_pol.error)
+  let j_went = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", req("om_r5"), CONNECT_REFUSED + THREAD_WENT) { Some(j) => j; None => panic("hub job of a thread that went on") }
+  sched_must(j_went.error == THREAD_WENT, "hub_refused_job must preserve that the thread went on, got " + j_went.error)
 
   // 3. refused_notice_text renders sessionFailed + handoff.noProfile (ZH & EN), never stationAway when error != "".
   let words_zh = host_upkeep::Words::{ lang: station_ops::Lang::Zh, product: station_ops::stillfail_product() }
@@ -679,6 +681,8 @@ test "refused connect chats preserve refusal reason instead of showing stationAw
   sched_must(zh_pol == "⚠️ " + words_zh.tr("station.slack.sessionFailed", [("error", "blocked by rule")]), "custom refusal copy: " + zh_pol)
   let zh_away = refused_notice_text(words_zh, cloud, "station-b", false, "")
   sched_must(zh_away.contains("现在连不上"), "empty error still falls back to stationAway: " + zh_away)
+  // (a message whose thread went on as it came began no session: whoever sent it is to send it again)
+  sched_must(refused_notice_text(words_zh, cloud, "station-b", false, THREAD_WENT) == "⚠️ " + words_zh.tr("station.connect.threadWent", []), "a thread that went on, in their words")
 
   // 4. connect_refused_told_ack and group_refused_told preserve refusal reason on queued jobs.
   let pool = WaitPool::new(1, 4)

@@ -66,6 +66,22 @@ fn handle_connect_route_cas_or_read_db(
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
+/// What a connect message is refused with that was on its way here by its thread's route as the thread went on from here. Taken here it would
+/// be lost, as nobody hears that thread here any more: its connect's station hands it on by the route as it is by then
+/// (`PeerConnectRouteJob::passed_on`).
+let THREAD_WENT : String = "the thread went on to another station while this was on its way"
+
+// The longest that one may be on its way: twice what a station waits for another's answer. After that a thread is looked at as any other here.
+let THREAD_WENT_MS : Int64 = 60000L
+
+/// Whether thread `tid` of `connect` went on to another station just now, with the chat that heard it here: alone, or with its files.
+/// (`head`: a Feishu connect's id without the station that it was first added on, as that of its threads may name another one.)
+fn thread_just_went(t : sql_db::Db, tid : Int64, connect : String, head : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let went = "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE m.thread=?1 AND (m.connect=?2 OR (?3<>'' AND (m.connect=?3 OR m.connect LIKE ?3 || '@%'))) AND s.ws LIKE 'handed:%' AND COALESCE(m.left_at,h.at)>?4 LIMIT 1"
+  let its = [sql_db::int64_to_json(tid), base_codec::json_str(connect), base_codec::json_str(head), sql_db::int64_to_json(now_ms - THREAD_WENT_MS)]
+  Ok(t.first(went, its)?.is_some())
+}
+
 fn feishu_api_is_write_verb(api_method : String, params : base_codec::Json) -> Bool {
   let low_m = station_common::ascii_lower(api_method.trim())
   if low_m.starts_with("post ") || low_m.starts_with("put ") || low_m.starts_with("patch ") || low_m.starts_with("delete ") {

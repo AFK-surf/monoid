@@ -272,8 +272,10 @@ fn refused_reason_of(error : String) -> String {
 }
 
 // Formats a session-creation refusal reason into a user-facing notice, mapping the bare internal
-// "no profile to run on" string to the localized `station.copies.handoff.noProfile` message.
+// "no profile to run on" string to the localized `station.copies.handoff.noProfile` message. A message whose thread just went on from its
+// station (`THREAD_WENT`) began no session: it is to be said again.
 fn refused_error_notice(words : host_upkeep::Words, error : String) -> String {
+  if error == THREAD_WENT { return "⚠️ " + words.tr("station.connect.threadWent", []) }
   let detail = if error == "no profile to run on" {
     words.tr("station.copies.handoff.noProfile", [])
   } else {
