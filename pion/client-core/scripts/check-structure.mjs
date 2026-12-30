@@ -356,7 +356,7 @@ const R22_UNTYPED_TOPICS = new Set([
   "composer",
   "connection", "devices", "draft", "driveBrowse", "drivePlace",
   "filePeek", "filesTabs", "folder", "folders", "fonts",
-  "imageNear", "job", "jobs", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
+  "job", "jobs", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
   "memory", "messagePeek", "net", "newChat", "notify",
   "overview", "passwords", "pick", "plugin", "plugins", "prefs", "profile",
@@ -368,7 +368,7 @@ const R22_UNTYPED_TOPICS = new Set([
   "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 70;
+const R22_UNTYPED_MOST = 69;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
