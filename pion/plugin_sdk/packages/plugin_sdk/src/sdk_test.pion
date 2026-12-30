@@ -583,20 +583,21 @@ test "sdk: ConnectV2Plugin dispatches 0x0401..0x040C and effect helpers" {
     }
     _ => ck(false, "expected pending verify")
   }
-  match answer(p, proto::OP_CONNECT_MEDIA_DOWNLOAD, "{\"file\":{\"url\":\"https://api.example.com/a\",\"timeoutMs\":12345},\"maxBytes\":2048}") {
+  let dl_state = match answer(p, proto::OP_CONNECT_MEDIA_DOWNLOAD, "{\"file\":{\"url\":\"https://api.example.com/a\",\"timeoutMs\":12345},\"maxBytes\":2048}") {
     proto::InvokeResult::Pending(es, st) => {
       ck(st == "connect_v2:dl:2048", "dl tagged state carries maxBytes: " + st)
       match es[0] {
         proto::Effect::ConnectHttp(1L, r) => ck(r.response_mode == "stage_media" && r.timeout_ms == 12345L, "download helper uses distinct timeoutMs")
         _ => ck(false, "expected ConnectHttp")
       }
+      st
     }
-    _ => ck(false, "expected pending dl")
+    _ => panic("expected pending dl")
   }
   let staged = [proto::AsyncResult::MediaStaged(1L, 200, [], "mh-1", 55L, "abcd", "image/png")]
-  match answer(p, proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("connect_v2:dl", staged, 9L))) {
+  match answer(p, proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json(dl_state, staged, 9L))) {
     proto::InvokeResult::Done(d) =>
-    ck(proto::jstr_or(d, "handle", "") == "mh-1" && proto::jint_or(d, "size", 0L) == 55L, "media_staged_result helper")
+    ck(proto::jstr_or(d, "state", "") == "dl:2048" && proto::jstr_or(d, "handle", "") == "mh-1" && proto::jint_or(d, "size", 0L) == 55L, "media_staged_result helper preserves state")
     _ => ck(false, "expected done")
   }
 

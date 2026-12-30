@@ -473,6 +473,13 @@ pub fn Harness::call(self : Harness, op : Int, req : proto::Json) -> Outcome {
     self.violate("bad_op", "op " + op.to_string() + " is not invokable")
     return Outcome::{ result: proto::InvokeResult::Err("bad_op", "not invokable"), steps: 0 }
   }
+  if cls == proto::OpClass::Connect &&
+  (proto::connect_v2(self.manifest) || (op >= proto::OP_CONNECT_WS_CLOSED && op <= proto::OP_CONNECT_MEDIA_DOWNLOAD)) {
+    return Outcome::{
+      result: proto::InvokeResult::Err("unsupported_surface", "use a connect v1alpha2 host for v1alpha2 connect plugins and ops"),
+      steps: 0,
+    }
+  }
   if op == proto::OP_CONNECT_START || op == proto::OP_CHAT_START {
     self.stopped = false
   } else if self.stopped &&
