@@ -5,8 +5,9 @@
 // 4. Write-lock safety (P0-1): `forbid_remote_leaf_reads=true` defers without disk access; `with_catalog_write_lock` blocks
 //    BOTH `get` (even with `forbid_remote_leaf_reads=false`) and `put`/`write_page("P1", ...)`.
 // 5. No-follow safety (P0-3): symlinked `replica`, `replica/idx-cache`, or leaf file safely skipped without escaping `root`.
-// 6. Hard-bounded budget (P1-2): `put_bounded` enforces max_files/max_bytes before write, handles restart reset, and
-//    skips fail-open when `pruning=true`. Uses cross-platform `lstat_raw` + `parse_lstat_str` (P1-1).
+// 6. Hard-bounded budget (P1-2): `put_bounded` enforces max_files/max_bytes before write, handles restart reset,
+//    recomputes exact budgets on `overwrite=true` without reset (grown/truncated files), and skips fail-open when
+//    `busy=true`. Uses directory-handle `station_sys::{lstat,read_dir_stats}_under_nofollow` (P1-3).
 // 7. `prewrite_dirty_leaves` caches new P1 leaves for next `live_prewrite_pass` (`pw_leaf_gets == 0`).
 // 8. End-to-end `live_publish` across 31 disjoint B* buckets (preserving ALL rows) proves `>=20` buckets evicted by
 //    `LIVE_INVENTORY_LOADED_LIMIT=16`: cold cache has `pw_leaf_gets > 0` & `P1` HTTP GETs > 0; warm cache hits 0 across
@@ -15,7 +16,6 @@ import "base_codec"
 import "builders_replica"
 import "crypto"
 import "host_runtime"
-import "station_jobs"
 import "station_replica"
 import "station_sys"
 
@@ -35,27 +35,30 @@ fn clc_open(
   live_ok(Catalog::open(client, "w1", ORIGIN, Some(access), leaf_cache_root=leaf_cache_root))
 }
 
-fn clc_file_stat(root : String, rel : String) -> Option[station_jobs::FsStat] {
-  catalog_leaf_cache_stat(root, rel)
+fn clc_file_stat(root : String, rel : String) -> Option[(String, Int64, Int64)] {
+  match station_sys::lstat_under_nofollow(root, rel) {
+    Ok(st) => Some(st)
+    Err(_) => None
+  }
 }
 
 fn clc_is_file(root : String, rel : String) -> Bool {
   match clc_file_stat(root, rel) {
-    Some(st) => st.kind == "file"
+    Some(st) => st.0 == "file"
     None => false
   }
 }
 
 fn clc_kind(root : String, rel : String) -> String {
   match clc_file_stat(root, rel) {
-    Some(st) => st.kind
+    Some(st) => st.0
     None => ""
   }
 }
 
 fn clc_mtime_ms(root : String, rel : String) -> Int64 {
   match clc_file_stat(root, rel) {
-    Some(st) => st.mtime_ms
+    Some(st) => st.2
     None => -1L
   }
 }
@@ -68,15 +71,16 @@ fn clc_read_rel(root : String, rel : String, cap : Int64 = CATALOG_LEAF_CACHE_MA
 }
 
 fn clc_count_cache_files(root : String) -> (Int, Int64) {
-  let entries = station_sys::read_dir_under_nofollow(root, CATALOG_LEAF_CACHE_REL).unwrap_or([])
+  let entries = match station_sys::read_dir_stats_under_nofollow(root, CATALOG_LEAF_CACHE_REL) {
+    Ok(xs) => xs
+    Err(_) => return (0, 0L)
+  }
   let mut count = 0
   let mut total = 0L
   for e in entries {
     if e.1 != "file" || !catalog_leaf_cache_entry_name(e.0) { continue }
-    match clc_file_stat(root, CATALOG_LEAF_CACHE_REL + "/" + e.0) {
-      Some(st) if st.kind == "file" => { count += 1; total += st.size }
-      _ => ()
-    }
+    count += 1
+    total += e.2
   }
   (count, total)
 }
@@ -99,13 +103,13 @@ fn catalog_leaf_cache_prune(
     let b = match m.get(root) {
       Some(v) => v
       None => {
-        let v = LeafCacheBudget::{ count: 0, bytes: 0L, initialized: false, pruning: false }
+        let v = LeafCacheBudget::{ count: 0, bytes: 0L, initialized: false, busy: false }
         m.set(root, v)
         v
       }
     }
-    if b.pruning { return false }
-    b.pruning = true
+    if b.busy { return false }
+    b.busy = true
     true
   })
   if !claimed { return }
@@ -117,7 +121,7 @@ fn catalog_leaf_cache_prune(
         b.bytes = bt
         b.initialized = true
       }
-      b.pruning = false
+      b.busy = false
     }
   })
 }
@@ -126,17 +130,32 @@ fn catalog_leaf_cache_reset_budget(root : String) -> Unit {
   CATALOG_LEAF_CACHE_BUDGETS.with_lock(fn(m) { let _ = m.remove(root) })
 }
 
-fn catalog_leaf_cache_set_pruning(root : String, pruning : Bool) -> Unit {
+fn catalog_leaf_cache_set_busy(root : String, busy : Bool) -> Unit {
   CATALOG_LEAF_CACHE_BUDGETS.with_lock(fn(m) {
     let b = match m.get(root) {
       Some(v) => v
       None => {
-        let v = LeafCacheBudget::{ count: 0, bytes: 0L, initialized: true, pruning: false }
+        let v = LeafCacheBudget::{ count: 0, bytes: 0L, initialized: true, busy: false }
         m.set(root, v)
         v
       }
     }
-    b.pruning = pruning
+    b.busy = busy
+  })
+}
+
+fn clc_snapshot_rows(cat : Catalog) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for p in cat.pages.keys() {
+    let rows = live_ok(cat.page(p))
+    for k in rows.keys() { out.set(k, rows[k]) }
+  }
+  out
+}
+
+fn clc_budget_of(root : String) -> (Int, Int64, Bool, Bool) {
+  CATALOG_LEAF_CACHE_BUDGETS.with_lock(fn(m) -> (Int, Int64, Bool, Bool) {
+    match m.get(root) { Some(b) => (b.count, b.bytes, b.initialized, b.busy); None => (-1, -1L, false, false) }
   })
 }
 
@@ -393,9 +412,9 @@ test "catalog_leaf_cache: symlinked replica, idx-cache, or leaf file are rejecte
   let new_body = "new-leaf-body".to_bytes()
   let new_id = crypto::sha256_hex(new_body)
   catalog_leaf_cache_put(root_a, new_id, new_body)
-  debug_assert(station_sys::lstat_raw(out_sub + "/" + new_id + ".enc").is_none(), "put refuses symlinked replica")
+  debug_assert(station_sys::lstat_under_nofollow(out_sub, new_id + ".enc").is_err(), "put refuses symlinked replica")
   catalog_leaf_cache_prune(root_a, 0, 0, 0L, 0L)
-  debug_assert(station_sys::lstat_raw(out_sub + "/" + id + ".enc").is_some(), "prune refuses symlinked replica")
+  debug_assert(station_sys::lstat_under_nofollow(out_sub, id + ".enc").is_ok(), "prune refuses symlinked replica")
 
   // Case B: root/replica is real dir, root/replica/idx-cache is a symlink to out_sub.
   let (_, root_b) = rw3_tmp("clc-sym-b")
@@ -403,9 +422,9 @@ test "catalog_leaf_cache: symlinked replica, idx-cache, or leaf file are rejecte
   debug_assert(station_sys::symlink(out_sub, root_b + "/replica/idx-cache", is_dir=true), "symlink idx-cache")
   debug_assert(catalog_leaf_cache_get(root_b, id, id).is_none(), "get refuses symlinked idx-cache")
   catalog_leaf_cache_put(root_b, new_id, new_body)
-  debug_assert(station_sys::lstat_raw(out_sub + "/" + new_id + ".enc").is_none(), "put refuses symlinked idx-cache")
+  debug_assert(station_sys::lstat_under_nofollow(out_sub, new_id + ".enc").is_err(), "put refuses symlinked idx-cache")
   catalog_leaf_cache_prune(root_b, 0, 0, 0L, 0L)
-  debug_assert(station_sys::lstat_raw(out_sub + "/" + id + ".enc").is_some(), "prune refuses symlinked idx-cache")
+  debug_assert(station_sys::lstat_under_nofollow(out_sub, id + ".enc").is_ok(), "prune refuses symlinked idx-cache")
 
   // Case C: real dirs, leaf entry itself is a symlink to out_file.
   let (_, root_c) = rw3_tmp("clc-sym-c")
@@ -451,12 +470,15 @@ test "catalog_leaf_cache: hard-bounded put enforces max_files/max_bytes, restart
   debug_assert(clc_is_file(root, CATALOG_LEAF_CACHE_REL + "/abcd.enc"), "short .enc kept")
   debug_assert(clc_kind(root, decoy_dir) == "dir", "decoy dir kept")
 
-  // Single-flight skip when pruning=true (fail-open, non-blocking).
-  let skip_id = crypto::sha256_hex("clc-skip-pruning".to_bytes())
-  catalog_leaf_cache_set_pruning(root, true)
+  // Single-writer skip when busy=true (fail-open, non-blocking, preserves existing budget).
+  let skip_id = crypto::sha256_hex("clc-skip-busy".to_bytes())
+  let bud_before = clc_budget_of(root)
+  catalog_leaf_cache_set_busy(root, true)
   catalog_leaf_cache_put_bounded(root, skip_id, payload, false, 10, 8, 1024L, 1024L)
-  debug_assert(!clc_is_file(root, CATALOG_LEAF_CACHE_REL + "/" + skip_id + ".enc"), "put skipped while pruning=true")
-  catalog_leaf_cache_set_pruning(root, false)
+  let bud_after = clc_budget_of(root)
+  debug_assert(!clc_is_file(root, CATALOG_LEAF_CACHE_REL + "/" + skip_id + ".enc"), "put skipped while busy=true")
+  debug_assert(bud_after.0 == bud_before.0 && bud_after.1 == bud_before.1 && bud_after.2 == bud_before.2 && bud_after.3, "budget unchanged while busy=true")
+  catalog_leaf_cache_set_busy(root, false)
 
   // Restart simulation: extra files planted on disk behind in-memory budget; reset forces scan+prune on first put.
   let extra_a = crypto::sha256_hex("clc-extra-a".to_bytes())
@@ -487,12 +509,47 @@ test "catalog_leaf_cache: hard-bounded put enforces max_files/max_bytes, restart
   catalog_leaf_cache_reset_budget(root)
   catalog_leaf_cache_put_bounded(root, ow_old, "0123456789abcdef".to_bytes(), true, 2, 1, 1024L, 1024L)
   let (cnt_ow, bytes_ow) = clc_count_cache_files(root)
-  let (bud_cnt, bud_bytes) = CATALOG_LEAF_CACHE_BUDGETS.with_lock(fn(m) -> (Int, Int64) {
-    match m.get(root) { Some(b) => (b.count, b.bytes); None => (-1, -1L) }
-  })
+  let bud_ow = clc_budget_of(root)
   debug_assert(clc_is_file(root, CATALOG_LEAF_CACHE_REL + "/" + ow_old + ".enc"), "overwrite target was not self-evicted")
-  debug_assert(bud_cnt == cnt_ow && bud_bytes == bytes_ow, "budget matches disk after overwrite prune: bud=" + bud_cnt.to_string() + "/" + bud_bytes.to_string() + " disk=" + cnt_ow.to_string() + "/" + bytes_ow.to_string())
+  debug_assert(bud_ow.0 == cnt_ow && bud_ow.1 == bytes_ow && bud_ow.2 && !bud_ow.3, "budget matches disk after overwrite prune: bud=" + bud_ow.0.to_string() + "/" + bud_ow.1.to_string() + " disk=" + cnt_ow.to_string() + "/" + bytes_ow.to_string())
   catalog_leaf_cache_reset_budget(root)
+
+  // Self-healing overwrite=true WITHOUT budget reset: grown (32B->48B->32B) and truncated (32B->3B->32B).
+  let (_, heal_root) = rw3_tmp("clc-heal-no-reset")
+  let ha = crypto::sha256_hex("clc-heal-a".to_bytes())
+  let hb = crypto::sha256_hex("clc-heal-b".to_bytes())
+  let hc = crypto::sha256_hex("clc-heal-c".to_bytes())
+  let p48 = "0123456789abcdef0123456789abcdef0123456789abcdef".to_bytes()
+  catalog_leaf_cache_put_bounded(heal_root, ha, payload, false, 64, 64, 80L, 40L)
+  catalog_leaf_cache_put_bounded(heal_root, hb, payload, false, 64, 64, 80L, 40L)
+  let bud_init = clc_budget_of(heal_root)
+  debug_assert(bud_init.0 == 2 && bud_init.1 == 64L && bud_init.2, "initial two 32B entries budgeted at 64B")
+  clc_write_raw_rel(heal_root, CATALOG_LEAF_CACHE_REL + "/" + ha + ".enc", p48, 1700000200.0)
+  catalog_leaf_cache_put_bounded(heal_root, ha, payload, true, 64, 64, 80L, 40L)
+  let (g_cnt, g_bytes) = clc_count_cache_files(heal_root)
+  let bud_grown = clc_budget_of(heal_root)
+  debug_assert(bud_grown.0 == 2 && bud_grown.1 == 64L && g_cnt == 2 && g_bytes == 64L, "grown overwrite healed budget without reset")
+  catalog_leaf_cache_put_bounded(heal_root, hc, payload, false, 64, 64, 80L, 40L)
+  let (g2_cnt, g2_bytes) = clc_count_cache_files(heal_root)
+  let bud_grown2 = clc_budget_of(heal_root)
+  debug_assert(g2_bytes <= 80L && bud_grown2.0 == g2_cnt && bud_grown2.1 == g2_bytes, "post-grown 3rd write bounded <= 80B: " + g2_bytes.to_string())
+
+  let (_, trunc_root) = rw3_tmp("clc-heal-trunc")
+  catalog_leaf_cache_put_bounded(trunc_root, ha, payload, false, 64, 64, 80L, 40L)
+  catalog_leaf_cache_put_bounded(trunc_root, hb, payload, false, 64, 64, 80L, 40L)
+  clc_write_raw_rel(trunc_root, CATALOG_LEAF_CACHE_REL + "/" + ha + ".enc", "xyz".to_bytes(), 1700000200.0)
+  catalog_leaf_cache_put_bounded(trunc_root, ha, payload, true, 64, 64, 80L, 40L)
+  let (t_cnt, t_bytes) = clc_count_cache_files(trunc_root)
+  let bud_trunc = clc_budget_of(trunc_root)
+  debug_assert(bud_trunc.0 == 2 && bud_trunc.1 == 64L && t_cnt == 2 && t_bytes == 64L, "truncated overwrite healed budget without reset")
+  catalog_leaf_cache_put_bounded(trunc_root, hc, payload, false, 64, 64, 80L, 40L)
+  let (t2_cnt, t2_bytes) = clc_count_cache_files(trunc_root)
+  let bud_trunc2 = clc_budget_of(trunc_root)
+  debug_assert(t2_bytes <= 80L && bud_trunc2.0 == t2_cnt && bud_trunc2.1 == t2_bytes, "post-trunc 3rd write bounded <= 80B: " + t2_bytes.to_string())
+  catalog_leaf_cache_reset_budget(heal_root)
+  catalog_leaf_cache_reset_budget(trunc_root)
+  brd_rm_rf(heal_root)
+  brd_rm_rf(trunc_root)
   brd_rm_rf(rig.root)
 }
 
@@ -568,10 +625,16 @@ test "catalog_leaf_cache: end-to-end eviction hits 0 pw_leaf_gets and live_sync_
     allow_inv_yield=false,
   )) == 0, "seed initial head")
 
-  // Expand into 31 disjoint B* buckets covering 100% of keyspace (no rows dropped).
+  // Expand into 31 disjoint B* buckets covering 100% of keyspace (snapshot every raw row before & after).
   let splitter = clc_open(level.client, pin_ref, "")
+  let rows_before = clc_snapshot_rows(splitter)
   let leaf_ids = clc_expand_b_pages_full(splitter)
   debug_assert(leaf_ids.length() == 31, "created 31 B* leaves")
+  let rows_after = clc_snapshot_rows(splitter)
+  debug_assert(rows_after.length() == rows_before.length(), "expand preserved row count: " + rows_before.length().to_string() + " -> " + rows_after.length().to_string())
+  for k in rows_before.keys() {
+    debug_assert(rows_after.get(k) == Some(rows_before[k]), "expand preserved raw row: " + k)
+  }
   let visited : Map[String, Bool] = Map::new()
   for h in f0.keys() { visited.set(splitter.bucket("f:" + h), true) }
   for h in c0.keys() { visited.set(splitter.bucket("f:" + h), true) }

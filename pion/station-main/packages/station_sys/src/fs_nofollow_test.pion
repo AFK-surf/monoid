@@ -77,3 +77,62 @@ test "NofollowDir reads files up to max_bytes and rejects oversized, symlinks, d
 
   expect(unlink(link_path) && unlink(over_path) && unlink(eq_path) && unlink(ok_path) && rmdir(sub) && rmdir(root), "cleanup")
 }
+
+test "lstat_under_nofollow and read_dir_stats_under_nofollow inspect entries without following symlinks or leaking FDs" (w : World) {
+  set_world(w)
+  let root = match fs::create_temp_dir(w, fs::temp_dir(w), "station-nofollow-stat-*") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let sub = fs::join(root, "sub")
+  expect(mkdir_p(sub), "mkdir sub")
+  let ok_path = fs::join(sub, "ok.txt")
+  let link_path = fs::join(sub, "link.txt")
+  let dir_link = fs::join(root, "sublink")
+  expect(write_file_atomic(ok_path, "hello!".to_bytes(), mode=384), "write ok")
+  expect(symlink(ok_path, link_path, false), "create file symlink")
+  expect(symlink(sub, dir_link, true), "create dir symlink")
+
+  match lstat_under_nofollow(root, "sub/ok.txt") {
+    Ok((k, sz, mt)) => expect(k == "file" && sz == 6L && mt >= 0L, "lstat ok.txt")
+    Err(c) => panic("lstat ok.txt failed: " + c.to_string())
+  }
+  match lstat_under_nofollow(root, "sub/link.txt") {
+    Ok((k, _, _)) => expect(k == "link", "lstat link.txt is link")
+    Err(c) => panic("lstat link.txt failed: " + c.to_string())
+  }
+  match lstat_under_nofollow(root, "sub") {
+    Ok((k, _, _)) => expect(k == "dir", "lstat sub is dir")
+    Err(c) => panic("lstat sub failed: " + c.to_string())
+  }
+  expect(lstat_under_nofollow(root, "sub/missing.txt") == Err(-2), "missing leaf returns Err(-2)")
+  expect(lstat_under_nofollow(root, "sublink/ok.txt") == Err(-5), "symlink parent rejected with Err(-5)")
+  expect(lstat_under_nofollow(root, "../escape") == Err(-5), "dotdot rejected with Err(-5)")
+
+  let listed = match read_dir_stats_under_nofollow(root, "sub") {
+    Ok(xs) => xs
+    Err(c) => panic("read_dir_stats_under_nofollow failed: " + c.to_string())
+  }
+  expect(listed.length() == 2, "expected 2 entries in sub")
+  let mut saw_ok = false
+  let mut saw_link = false
+  for e in listed {
+    if e.0 == "ok.txt" {
+      saw_ok = e.1 == "file" && e.2 == 6L && e.3 >= 0L
+    } else if e.0 == "link.txt" {
+      saw_link = e.1 == "link"
+    }
+  }
+  expect(saw_ok && saw_link, "dir stats contain ok.txt and link.txt")
+  expect(read_dir_stats_under_nofollow(root, "sublink").is_err(), "symlinked dir rejected")
+
+  let fd_before = count_open_fds_linux(w)
+  for _i in 0..<64 {
+    expect(read_dir_stats_under_nofollow(root, "sub").is_ok(), "repeat dir stats ok")
+    expect(lstat_under_nofollow(root, "sub/ok.txt").is_ok(), "repeat lstat ok")
+  }
+  let fd_after = count_open_fds_linux(w)
+  expect(fd_before < 0 || fd_after == fd_before, "FD count unchanged: " + fd_before.to_string() + " -> " + fd_after.to_string())
+
+  expect(unlink(dir_link) && unlink(link_path) && unlink(ok_path) && rmdir(sub) && rmdir(root), "cleanup")
+}
