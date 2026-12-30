@@ -1239,6 +1239,14 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#compute.deleted(sub, workspace, id, force);
   }
 
+  platformCleanupDue(limit: number) {
+    return this.#compute.platformCleanupDue(limit);
+  }
+
+  platformCleanupDone(id: string) {
+    return this.#compute.platformCleanupDone(id);
+  }
+
   wakeManagedTarget(sub: string, workspace: string, target: string) {
     return this.#compute.wakeManagedTarget(sub, workspace, target);
   }

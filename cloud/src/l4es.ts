@@ -459,7 +459,8 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
       if (isPlatform && !saved) {
         const waitMs = Number(env.L4ES_VOLUME_WAIT_MS ?? VOLUME_WAIT_MS);
         const cleaned = await removeAtL4es(access, made.managed.id, Number.isFinite(waitMs) ? waitMs : VOLUME_WAIT_MS);
-        if (cleaned) console.warn(`platform station create cancelled mid-flight; compensation delete failed for ${made.managed.id}`);
+        if (cleaned === null) await dir.platformCleanupDone(made.managed.id);
+        else console.warn(`platform station create cancelled mid-flight; queued for cleanup retry: ${made.managed.id}`);
         return reply({ error: "managed_not_found" }, 404);
       }
       return { managed: made.managed };
@@ -645,6 +646,13 @@ export async function settleStarting(env: Env): Promise<void> {
     const failed = await dir.managedUnstarted(workspace, managed, code, l4es && sandboxWhy(got, l4es.token));
     if (failed && code === "late" && l4es && got?.status !== 404) await stopSandbox(l4es, managed);
   }
+  if (platform) {
+    const waitMs = Number(env.L4ES_VOLUME_WAIT_MS ?? VOLUME_WAIT_MS);
+    const boundedWait = Number.isFinite(waitMs) ? waitMs : VOLUME_WAIT_MS;
+    for (const id of await dir.platformCleanupDue(STARTING_READS)) {
+      if ((await removeAtL4es(platform, id, boundedWait)) === null) await dir.platformCleanupDone(id);
+    }
+  }
 }
 
 const refuse = (status: number, code: string, error: string) => reply({ status: "failed", code, error }, status);
@@ -750,7 +758,7 @@ export async function wakeServerlessStation(
 }
 /**
  * `POST /v1/hub/wake` from a Hub pod: the station's managed record names its sandbox (what the station advertises
- * is not asked), woken at L4ES with the workspace's token (or platform pool token for platform cloud stations).
+ * is not asked), woken at L4ES with the workspace's token. Platform cloud stations never connect to Hub and are rejected.
  */
 export async function receiveHubWake(request: Request, env: Env): Promise<Response> {
   const token = hubBearerToken(request);
@@ -790,7 +798,5 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
     if (found.error === "l4es_unreachable") return refuse(409, found.error, "the workspace's L4ES token no longer unseals: connect L4ES again");
     return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
   }
-  const access: L4esAccess | null = found.pool === "platform" ? parsePlatformL4es(env) : found;
-  if (!access) return refuse(503, "l4es_platform_not_configured", "platform L4ES pool is not configured");
-  return wakeAtL4es(env, dir, workspace, station, found.managed, access, found.sandbox_id, last, target);
+  return wakeAtL4es(env, dir, workspace, station, found.managed, found, found.sandbox_id, last, target);
 }

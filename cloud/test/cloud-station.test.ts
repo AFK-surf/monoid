@@ -3,6 +3,7 @@ import test from "node:test";
 import { parsePlatformL4es } from "../src/l4es.ts";
 import { PLANS } from "../src/directory/types.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
+import { hubIdentityPayload, makeHubIdentityKey, signHubServiceJwt } from "./hub-identity-fixture.ts";
 import { signer } from "./lock-signer.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -90,6 +91,7 @@ function fakePlatformL4es() {
   const calls: Call[] = [];
   let nextId = 100;
   const sandboxes = new Map<string, { id: number; name: string; workspace: string; payload: any }>();
+  const volumes = new Set<string>();
   const state = {
     images: [] as { name: string; sha256: string }[],
     wakeStatus: 200,
@@ -97,6 +99,9 @@ function fakePlatformL4es() {
     sandboxRead: null as null | { status: number; body: Record<string, unknown> },
     imageAddReply: null as null | { status: number; body: Record<string, unknown> },
     sandboxCreateReply: null as null | { status: number; body: Record<string, unknown> },
+    sandboxCreateAfterPersist: null as null | { status: number; body: Record<string, unknown> },
+    deleteSandboxStatus: null as null | number,
+    deleteVolumeStatus: null as null | number,
     beforeCreate: null as null | ((name: string) => Promise<void>),
     deleted: 204,
   };
@@ -121,6 +126,8 @@ function fakePlatformL4es() {
       if (state.sandboxCreateReply) return json(state.sandboxCreateReply.status, state.sandboxCreateReply.body);
       const id = nextId++;
       sandboxes.set(payload.name, { id, name: payload.name, workspace: payload.metadata?.monoid_workspace ?? "", payload });
+      volumes.add(payload.volume ?? payload.name);
+      if (state.sandboxCreateAfterPersist) return json(state.sandboxCreateAfterPersist.status, state.sandboxCreateAfterPersist.body);
       return json(201, { id, name: payload.name, state: "pending" });
     }
     if (request.method === "GET" && url.pathname.startsWith(`/api/workspaces/${PLATFORM_ORG}/sandboxes/`)) {
@@ -131,22 +138,31 @@ function fakePlatformL4es() {
       return json(200, { id: sbx.id, name: sbx.name, state: "running", metadata: { monoid_workspace: sbx.workspace, monoid_pool: "platform" } });
     }
     if (request.method === "DELETE" && url.pathname.startsWith(`/api/workspaces/${PLATFORM_ORG}/sandboxes/`)) {
+      if (state.deleteSandboxStatus !== null) return { status: state.deleteSandboxStatus };
       const name = decodeURIComponent(url.pathname.split("/").at(-1)!);
-      sandboxes.delete(name);
+      if (!sandboxes.delete(name)) return json(404, { error: `There is no sandbox named ${name}.` });
       return { status: state.deleted };
     }
     if (request.method === "DELETE" && url.pathname.startsWith(`/api/workspaces/${PLATFORM_ORG}/volumes/`)) {
+      if (state.deleteVolumeStatus !== null) return { status: state.deleteVolumeStatus };
+      const name = decodeURIComponent(url.pathname.split("/").at(-1)!);
+      if (!volumes.delete(name)) return json(404, { error: `There is no volume named ${name}.` });
       return { status: state.deleted };
     }
     if (request.method === "GET" && url.pathname === `/api/workspaces/${PLATFORM_ORG}/volumes`) {
-      return json(200, { volumes: [] });
+      return json(200, { volumes: [...volumes].map((name) => ({ name })) });
     }
     if (request.method === "POST" && url.pathname === "/v1/wake") {
       return json(state.wakeStatus, state.wakeBody);
     }
     return json(404, { error: "not_found" });
   };
-  return { calls, sandboxes, state, respond };
+  return { calls, sandboxes, volumes, state, respond };
+}
+
+async function cronMinute(h: Harness) {
+  const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+  assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: new Date("2026-01-01T00:01:00Z") })).outcome, "ok");
 }
 
 test("parsePlatformL4es validates strictly and fails closed to null", () => {
@@ -161,6 +177,10 @@ test("parsePlatformL4es validates strictly and fails closed to null", () => {
   assert.deepEqual(
     parsePlatformL4es({ L4ES_PLATFORM_JSON: JSON.stringify({ url: "https://l4es.example.test:8443/", org_id: 9007199254740991, token: "tok_port" }) }),
     { url: "https://l4es.example.test:8443", org_id: 9007199254740991, token: "tok_port" },
+  );
+  assert.deepEqual(
+    parsePlatformL4es({ L4ES_PLATFORM_JSON: JSON.stringify({ url: "https://l4es.example.test", org_id: 1.0, token: "tok_float_int" }) }),
+    { url: "https://l4es.example.test", org_id: 1, token: "tok_float_int" },
   );
   const valid = { url: "https://l4es.example.test", org_id: 12, token: "tok_abc" };
   for (const bad of [
@@ -179,6 +199,8 @@ test("parsePlatformL4es validates strictly and fails closed to null", () => {
     { ...valid, url: "https://l4es.example.test:0" },
     { ...valid, url: "https://l4es.example.test:99999" },
     { ...valid, url: "https://l4es.example.test:" },
+    { ...valid, url: "https://192.0.2.999" },
+    { ...valid, url: "https://[::1" },
     { ...valid, org_id: 0 },
     { ...valid, org_id: -1 },
     { ...valid, org_id: 9007199254740992 },
@@ -523,13 +545,20 @@ test("R1 regressions: force=1 forbidden, mid-create cancel compensation, error z
   const winnerManaged = ((await (rA.status === 200 ? rA : rB).json()) as any).managed;
   assert.equal(((await (rA.status === 200 ? rB : rA).json()) as any).error, "too_many_cloud_stations");
 
-  // 4. Sibling workspace told view refreshed immediately on create, explicit override switch, and reset.
+  // 4. Sibling workspace told.rev increments immediately on create, explicit override, reset, failed create, and delete.
+  const toldRev = async (wsId: string) => Number(((await dir.sqlRows("SELECT rev FROM told WHERE workspace = ?", wsId))[0] as any)?.rev ?? 0);
+  const revAfterCreate = await toldRev(siblingWs);
   const siblingView = (await (await bob("GET", `/v1/workspaces/${siblingWs}`)).json()) as any;
   assert.equal(siblingView.cloud_station.used, 1);
+  assert.ok(revAfterCreate > 0);
   assert.equal((await admin("POST", `/v1/admin/workspaces/${winnerWs}/limits`, { cloud_stations: 2, cloud_station_size: "standard" })).status, 200);
+  const revAfterOverride = await toldRev(siblingWs);
+  assert.ok(revAfterOverride > revAfterCreate, "explicit override must bump sibling told.rev");
   const siblingAfterOverride = (await (await bob("GET", `/v1/workspaces/${siblingWs}`)).json()) as any;
   assert.equal(siblingAfterOverride.cloud_station.used, 0);
   assert.equal((await admin("POST", `/v1/admin/workspaces/${winnerWs}/limits`, { reset: true })).status, 200);
+  const revAfterReset = await toldRev(siblingWs);
+  assert.ok(revAfterReset > revAfterOverride, "reset must bump sibling told.rev");
   const siblingAfterReset = (await (await bob("GET", `/v1/workspaces/${siblingWs}`)).json()) as any;
   assert.equal(siblingAfterReset.cloud_station.used, 1);
 
@@ -637,6 +666,188 @@ test("R1 regressions: force=1 forbidden, mid-create cancel compensation, error z
   assert.ok(cancelledId !== null);
   assert.equal(plat.sandboxes.has(`monoid-${cancelledId}`), false, "mid-create cancel must compensate-delete sandbox");
   assert.ok(plat.calls.filter((c) => c.method === "DELETE" && c.path.includes(`/volumes/monoid-${cancelledId}`)).length >= 2);
+});
+
+test("R2 regressions: operator delete blocked, durable cleanup queue retries (vol 503, sbx 503, lost 502), mode switch cap bypass, cross-ws home ordering, hub wake refused, and sibling told.rev on fail/delete", async (t) => {
+  const plat = fakePlatformL4es();
+  const hubKey = makeHubIdentityKey();
+  const h = await harness({
+    l4es: { origin: PLATFORM_URL, respond: plat.respond },
+    l4esPlatform: PLATFORM_JSON,
+    hubIdentity: () => ({ status: 200, body: hubIdentityPayload([hubKey]) }),
+  });
+  t.after(() => h.close());
+  await putImageManifest(h);
+
+  const admin = h.as(await h.login("alice"), "admin");
+  const bobTokens = await h.login("bob");
+  const bob = h.as(bobTokens);
+  await seedPaidSub(h, bobTokens.subject, "pro");
+  const dir = await h.object("DIRECTORY", "primary");
+  const cleanupCount = async () => Number(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup"))[0] as any).n);
+  const toldRev = async (wsId: string) => Number(((await dir.sqlRows("SELECT rev FROM told WHERE workspace = ?", wsId))[0] as any)?.rev ?? 0);
+
+  const wsA = ((await (await bob("POST", "/v1/workspaces", { name: "R2A" })).json()) as { id: string }).id;
+  const wsB = ((await (await bob("POST", "/v1/workspaces", { name: "R2B" })).json()) as { id: string }).id;
+  await bob("GET", `/v1/workspaces/${wsB}`);
+  const revBase = await toldRev(wsB);
+
+  // Failed create (400) bumps sibling told.rev when slot is allocated and released.
+  plat.state.sandboxCreateReply = { status: 400, body: { error: "bad" } };
+  assert.equal((await bob("POST", `/v1/workspaces/${wsA}/serverless-stations`, { pool: "platform" })).status, 502);
+  plat.state.sandboxCreateReply = null;
+  const revAfterFail = await toldRev(wsB);
+  assert.ok(revAfterFail > revBase, "failed create must notify sibling workspace");
+
+  // Create & enroll a platform station in wsA.
+  const made = await bob("POST", `/v1/workspaces/${wsA}/serverless-stations`, { pool: "platform" });
+  assert.equal(made.status, 200);
+  const managed = ((await made.json()) as any).managed;
+  const revAfterCreate = await toldRev(wsB);
+  assert.ok(revAfterCreate > revAfterFail, "create must bump sibling told.rev");
+
+  // P1.1: Operator workspace delete (force=true internally) is blocked while a platform station exists.
+  const adminDel = await admin("POST", `/v1/admin/workspaces/${wsA}/delete`);
+  assert.equal(adminDel.status, 409);
+  assert.equal(((await adminDel.json()) as any).error, "l4es_in_use");
+
+  // Workspace-pool-only workspace can still be operator-deleted.
+  const wsPoolOnly = ((await (await bob("POST", "/v1/workspaces", { name: "WsPoolOnly" })).json()) as { id: string }).id;
+  await dir.sqlRun(
+    "INSERT INTO managed_stations (id, workspace, provider, name, size, pool, created_by, created_at) VALUES (?, ?, 'l4es', 'Legacy', 'standard', 'workspace', ?, ?)",
+    "legacypool1",
+    wsPoolOnly,
+    bobTokens.subject,
+    h.now(),
+  );
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsPoolOnly}/delete`)).status, 200);
+
+  // Enroll platform station in wsA.
+  const enrollToken = plat.sandboxes.get(`monoid-${managed.id}`)!.payload.secrets.STILLFAIL_ENROLL_TOKEN as string;
+  const platStation = await enrollWithToken(h, enrollToken);
+  assert.equal(platStation.status, 200);
+
+  // P1.5: /v1/hub/wake rejects platform stations both without Hub enabled (403) and with Hub enabled (404 station_not_managed).
+  assert.equal((await admin("POST", "/v1/admin/hub", { url: "https://hub.example.test", mode: "all" })).status, 200);
+  const callHubWake = async () => {
+    const wakeBody = JSON.stringify({ workspace: wsA, station: platStation.id, target: "1:1", attempt: 1, maxAttempts: 3 });
+    const wakeJwt = signHubServiceJwt(hubKey, { aud: h.origin, htm: "POST", htu: "/v1/hub/wake", body: wakeBody, now: h.now() });
+    return h.fetch("/v1/hub/wake", {
+      method: "POST",
+      headers: { authorization: `Bearer ${wakeJwt}`, "content-type": "application/json" },
+      body: wakeBody,
+    });
+  };
+  const hubWakeDisabled = await callHubWake();
+  assert.equal(hubWakeDisabled.status, 403);
+  assert.equal(((await hubWakeDisabled.json()) as any).code, "station_not_member");
+  await dir.sqlRun("UPDATE workspaces SET hub_enabled = 1 WHERE id = ?", wsA);
+  const hubWakeRes = await callHubWake();
+  assert.equal(hubWakeRes.status, 404);
+  assert.equal(((await hubWakeRes.json()) as any).code, "station_not_managed");
+  await dir.sqlRun("UPDATE workspaces SET hub_enabled = NULL WHERE id = ?", wsA);
+
+  // P1.3: With 10 BYO + 1 platform station on Pro, platform full -> tasks -> full succeeds (200),
+  // while an extra BYO rig attempting tasks -> full returns 429 too_many_stations.
+  await dir.fillStations(wsA, PLANS.pro.stations);
+  assert.equal((await bob("PATCH", `/v1/workspaces/${wsA}/stations/${platStation.id}`, { mode: "tasks" })).status, 200);
+  assert.equal((await bob("PATCH", `/v1/workspaces/${wsA}/stations/${platStation.id}`, { mode: "full" })).status, 200);
+  await dir.fillRigs(wsA, 1, bobTokens.subject);
+  const wsAView = (await (await bob("GET", `/v1/workspaces/${wsA}`)).json()) as any;
+  const byoRig = wsAView.rigs?.[0];
+  assert.ok(byoRig);
+  const byoBack = await bob("PATCH", `/v1/workspaces/${wsA}/stations/${byoRig.id}`, { mode: "full" });
+  assert.equal(byoBack.status, 429);
+  assert.equal(((await byoBack.json()) as any).error, "too_many_stations");
+
+  // P1.4: Platform station joins wsB (via station_members), then wsA switches to tasks so wsB becomes home (found[0]);
+  // Hub is enabled on wsB under mode=all, yet PATCH wsA sleep_mode still shows managed.sleep_mode="always_on" and NO hub.
+  await dir.sqlRun("UPDATE workspaces SET hub_enabled = 1 WHERE id = ?", wsB);
+  await dir.sqlRun(
+    "INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, 'JoinedB', ?, ?)",
+    wsB,
+    platStation.id,
+    h.now() + 10,
+    bobTokens.subject,
+  );
+  assert.equal((await bob("PATCH", `/v1/workspaces/${wsA}/stations/${platStation.id}`, { mode: "tasks" })).status, 200);
+  assert.equal((await bob("PATCH", `/v1/workspaces/${wsA}/serverless-stations/${managed.id}`, { sleep_mode: "always_on" })).status, 200);
+  const crossWsFrame = JSON.parse((await dir.stationState(platStation.id)) as string) as any;
+  assert.equal(crossWsFrame.workspace, wsB, "wsB must be home after wsA switched to tasks");
+  assert.equal("hub" in crossWsFrame, false, "platform station in non-home workspace must still exclude hub");
+  assert.deepEqual(crossWsFrame.managed, { id: managed.id, pool: "platform", sleep_mode: "always_on" });
+
+  // Delete enrolled platform station; confirm sibling told.rev increments and operator delete succeeds once gone.
+  const revBeforeDel = await toldRev(wsB);
+  assert.equal((await bob("DELETE", `/v1/workspaces/${wsA}/serverless-stations/${managed.id}`)).status, 200);
+  assert.ok((await toldRev(wsB)) > revBeforeDel, "delete must bump sibling told.rev");
+  assert.equal(plat.sandboxes.size, 0);
+  assert.equal(plat.volumes.size, 0);
+  assert.equal(await cleanupCount(), 0);
+
+  // P1.2: 4 mid-create cancellation scenarios (immediate OK, volume 503 -> cron, sandbox 503 -> cron, lost 502 receipt -> cron).
+  const cancelMidCreate = async (opts: { deleteVolumeStatus?: number; deleteSandboxStatus?: number; createAfterPersist?: { status: number; body: Record<string, unknown> } }) => {
+    plat.state.deleteVolumeStatus = null;
+    plat.state.deleteSandboxStatus = null;
+    plat.state.sandboxCreateAfterPersist = opts.createAfterPersist ?? null;
+    let cancelledId = "";
+    let deleteStatus = 0;
+    plat.state.beforeCreate = async (sbxName: string) => {
+      cancelledId = sbxName.replace(/^monoid-/, "");
+      deleteStatus = (await bob("DELETE", `/v1/workspaces/${wsA}/serverless-stations/${cancelledId}`)).status;
+      plat.state.deleteVolumeStatus = opts.deleteVolumeStatus ?? null;
+      plat.state.deleteSandboxStatus = opts.deleteSandboxStatus ?? null;
+    };
+    const res = await bob("POST", `/v1/workspaces/${wsA}/serverless-stations`, { pool: "platform" });
+    plat.state.beforeCreate = null;
+    plat.state.deleteVolumeStatus = null;
+    plat.state.deleteSandboxStatus = null;
+    plat.state.sandboxCreateAfterPersist = null;
+    assert.equal(deleteStatus, 200);
+    return { res, cancelledId };
+  };
+
+  // (a) Immediate compensation succeeds and clears queue right away.
+  const imm = await cancelMidCreate({});
+  assert.equal(imm.res.status, 404);
+  assert.equal(plat.sandboxes.size, 0);
+  assert.equal(plat.volumes.size, 0);
+  assert.equal(await cleanupCount(), 0);
+
+  // (b) Volume DELETE returns 503 -> stays queued, then cron retry finishes cleanup.
+  const vol503 = await cancelMidCreate({ deleteVolumeStatus: 503 });
+  assert.equal(vol503.res.status, 404);
+  assert.equal(await cleanupCount(), 1);
+  assert.equal(plat.volumes.size, 1);
+  await cronMinute(h);
+  assert.equal(plat.sandboxes.size, 0);
+  assert.equal(plat.volumes.size, 0);
+  assert.equal(await cleanupCount(), 0);
+
+  // (c) Sandbox DELETE returns 503 -> stays queued, then cron retry finishes cleanup.
+  const sbx503 = await cancelMidCreate({ deleteSandboxStatus: 503 });
+  assert.equal(sbx503.res.status, 404);
+  assert.equal(await cleanupCount(), 1);
+  assert.equal(plat.sandboxes.size, 1);
+  assert.equal(plat.volumes.size, 1);
+  await cronMinute(h);
+  assert.equal(plat.sandboxes.size, 0);
+  assert.equal(plat.volumes.size, 0);
+  assert.equal(await cleanupCount(), 0);
+
+  // (d) Lost receipt (POST returns 502 after creating sandbox & volume) -> stays queued, then cron retry finishes cleanup.
+  const lost502 = await cancelMidCreate({ createAfterPersist: { status: 502, body: { error: "bad_gateway" } } });
+  assert.equal(lost502.res.status, 502);
+  assert.equal(await cleanupCount(), 1);
+  assert.equal(plat.sandboxes.size, 1);
+  assert.equal(plat.volumes.size, 1);
+  await cronMinute(h);
+  assert.equal(plat.sandboxes.size, 0);
+  assert.equal(plat.volumes.size, 0);
+  assert.equal(await cleanupCount(), 0);
+
+  // Now wsA has no platform stations, so operator delete succeeds.
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsA}/delete`)).status, 200);
 });
 
 test("When L4ES_PLATFORM_JSON is unset, platform pool fails 503 and cloud_station is omitted", async (t) => {

@@ -804,19 +804,21 @@ export class DirectorySockets {
     const told = relays(this.#db.relays(this.#host.meshRelays()), true);
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
-    const managed = this.#db.one(
-      "SELECT id, pool, sleep_mode FROM managed_stations WHERE workspace = ? AND station = ? LIMIT 1",
-      found[0]!.workspace,
-      station,
-    );
-    // Platform cloud stations never receive plaintext Hub routing, regardless of workspace type or mixed memberships.
-    const isPlatformStation = managed?.pool === "platform"
-      || (found.length > 1 && found.slice(1).some((w) => Boolean(this.#db.one(
-        "SELECT 1 AS x FROM managed_stations WHERE workspace = ? AND station = ? AND pool = 'platform' LIMIT 1",
+    let managed: ReturnType<DirectoryDb["one"]>;
+    for (const w of found) {
+      const candidate = this.#db.one(
+        "SELECT id, pool, sleep_mode FROM managed_stations WHERE workspace = ? AND station = ? LIMIT 1",
         w.workspace,
         station,
-      ))));
-    const hub = isPlatformStation
+      );
+      if (candidate?.pool === "platform") {
+        managed = candidate;
+        break;
+      }
+      if (!managed && candidate) managed = candidate;
+    }
+    // Platform cloud stations never receive plaintext Hub routing, regardless of workspace type, ordering, or mixed memberships.
+    const hub = managed?.pool === "platform"
       ? null
       : this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
     const [home, ...joined] = found.map(({ access, vault, relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => {

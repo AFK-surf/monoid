@@ -397,6 +397,20 @@ class L4esPlatformSecret(unittest.TestCase):
                     "token": "tok_port_ok",
                 })
 
+                path.write_text(json.dumps({
+                    "url": "https://l4es.example.test",
+                    "org_id": 1.0,
+                    "token": "tok_float_int",
+                }))
+                out_float = deploy.l4es_platform()
+                parsed_float = json.loads(out_float["L4ES_PLATFORM_JSON"])
+                self.assertIs(parsed_float["org_id"], 1)
+                self.assertEqual(parsed_float, {
+                    "url": "https://l4es.example.test",
+                    "org_id": 1,
+                    "token": "tok_float_int",
+                })
+
                 valid = {"url": "https://l4es.example.test", "org_id": 7, "token": "tok_valid"}
                 invalids = [
                     "{",
@@ -417,6 +431,8 @@ class L4esPlatformSecret(unittest.TestCase):
                     json.dumps({**valid, "url": "https://l4es.example.test:0"}),
                     json.dumps({**valid, "url": "https://l4es.example.test:99999"}),
                     json.dumps({**valid, "url": "https://l4es.example.test:"}),
+                    json.dumps({**valid, "url": "https://192.0.2.999"}),
+                    json.dumps({**valid, "url": "https://[::1"}),
                     json.dumps({**valid, "url": ""}),
                     json.dumps({**valid, "url": 123}),
                     json.dumps({**valid, "org_id": 0}),

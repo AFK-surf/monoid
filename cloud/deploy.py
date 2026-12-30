@@ -53,7 +53,9 @@ Cloudflare: an interactive `wrangler login` (or CLOUDFLARE_API_TOKEN). Docker (O
 """
 import argparse
 import http.client
+import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -628,14 +630,21 @@ def l4es_platform() -> dict:
         or re.search(r":/*$", raw_url)
     ):
         sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    parsed = urllib.parse.urlparse(raw_url)
     try:
+        parsed = urllib.parse.urlparse(raw_url)
         port = parsed.port
     except ValueError:
         sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
+    host = parsed.hostname
+    if not host:
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
+    if ":" in host or re.fullmatch(r"[0-9.]+", host):
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
     if (
         parsed.scheme != "https"
-        or not parsed.hostname
         or parsed.username
         or parsed.password
         or parsed.params
@@ -647,7 +656,10 @@ def l4es_platform() -> dict:
         sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
     clean_url = raw_url.rstrip("/")
     org_id = data.get("org_id")
-    if isinstance(org_id, bool) or not isinstance(org_id, int) or org_id <= 0 or org_id > 9007199254740991:
+    if isinstance(org_id, bool) or not isinstance(org_id, (int, float)) or not math.isfinite(org_id) or not float(org_id).is_integer():
+        sys.exit(f"{L4ES_PLATFORM}: org_id must be a safe positive integer")
+    org_id = int(org_id)
+    if org_id <= 0 or org_id > 9007199254740991:
         sys.exit(f"{L4ES_PLATFORM}: org_id must be a safe positive integer")
     token = data.get("token")
     if not isinstance(token, str) or not token or any(c.isspace() for c in token):

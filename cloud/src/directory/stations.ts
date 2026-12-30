@@ -521,7 +521,12 @@ export class DirectoryStations {
         // Theirs already, or (an owner's or admin's doing) theirs now: the rig's owner is who made it one.
         this.#db.run("UPDATE station_members SET rig = 1, enrolled_by = ? WHERE station = ? AND workspace = ?", sub, station, workspace);
       } else {
-        if (this.#stationsFull(workspace)) fail(429, "too_many_stations");
+        const isPlatform = Boolean(this.#db.one(
+          "SELECT 1 AS x FROM managed_stations WHERE workspace = ? AND station = ? AND pool = 'platform' LIMIT 1",
+          workspace,
+          station,
+        ));
+        if (!isPlatform && this.#stationsFull(workspace)) fail(429, "too_many_stations");
         this.#db.run("UPDATE station_members SET rig = NULL WHERE station = ? AND workspace = ?", station, workspace);
       }
       // Deliver urgent state to the station BEFORE queueing workspace / peer notifications so a peer client's
