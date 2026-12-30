@@ -852,7 +852,7 @@ function findSchemaTableReads(source: string): { line: number; fn: string; sql: 
     .map((e) => {
       let fn = "(top level)";
       for (let at = e.line - 1; at >= 0; at--) {
-        const m = /^\s*(?:pub\s+)?fn\s+([A-Za-z_][\w:]*)/.exec(lines[at] ?? "");
+        const m = /^\s*(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z_][\w:]*)/.exec(lines[at] ?? "");
         if (m) { fn = m[1]!; break; }
       }
       return { line: e.line, fn, sql: e.value.slice(0, 120) };
@@ -894,6 +894,7 @@ test("Static guard: station packages ask sql_db's kept schema, never read sqlite
   assert.equal(findSchemaTableReads('let _ = db.sqlite_master_sql("table", "threads")').length, 0, "the kept probe's name is no read");
   assert.equal(findSchemaTableReads('// SELECT sql FROM sqlite_master\nlet x = 1').length, 0, "a comment is no read");
   assert.equal(findSchemaTableReads('pub fn a() {\n  1\n}\nfn Db::b() {\n  db.first("SELECT 1 FROM sqlite_master", [])\n}')[0]!.fn, "Db::b");
+  assert.equal(findSchemaTableReads('fn a() {\n  1\n}\npub async fn Db::b() {\n  db.first("SELECT 1 FROM sqlite_master", [])\n}')[0]!.fn, "Db::b");
   const across = findSchemaTableReads('fn a() {\n  let _ = "SELECT " + f(\n    1,\n  ) + " FROM t"\n}\nfn b() {\n  db.first("SELECT 1 FROM sqlite_master", [])\n}');
   assert.deepStrictEqual([across[0]!.line, across[0]!.fn], [7, "b"], "lines inside a folded `+ expr(...)` are counted");
   const sources = stationPionSources();
