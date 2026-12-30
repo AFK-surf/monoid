@@ -71,15 +71,15 @@ test "b6e3 archiving: a station's reviewed from before reads as idle, and modes 
 
 // ── 2. agent-rates.test.ts (3 tests) ──
 
-fn b6e3_rate_src(address : String, online : Bool, supported : Bool, items : Array[base_codec::Json]) -> RateSource {
+fn b6e3_rate_item(key : String, rate : Double) -> core_bus::TypedStationRateItem {
+  core_bus::TypedStationRateItem::{ key, rate }
+}
+
+fn b6e3_rate_src(address : String, online : Bool, supported : Bool, items : Array[core_bus::TypedStationRateItem]) -> RateSource {
   RateSource::{
     address,
     name: address,
-    value: base_codec::json_obj([
-      ("online", base_codec::json_bool(online)),
-      ("supported", base_codec::json_bool(supported)),
-      ("items", base_codec::json_arr(items)),
-    ]),
+    value: core_bus::TypedStationRatesView::{ online, supported, items: core_bus::Rows::of(items) },
     named: fn(key : String) -> (Option[String], Option[String], Option[String]) {
       (Some(key), Some("model"), Some(key))
     },
@@ -88,18 +88,18 @@ fn b6e3_rate_src(address : String, online : Bool, supported : Bool, items : Arra
 
 test "b6e3 agent-rates: total covers connected supported stations, unavailable shows dash, invalid speeds ignored and ties ordered" {
   // Test 1: RATE_ROWS + 3 active sessions + 2nd station + offline + unsupported
-  let live : Array[base_codec::Json] = []
+  let live : Array[core_bus::TypedStationRateItem] = []
   for i in 0..<(RATE_ROWS + 3) {
-    live.push(base_codec::json_obj([("key", base_codec::json_str("a" + i.to_string())), ("rate", base_codec::json_int(i + 1))]))
+    live.push(b6e3_rate_item("a" + i.to_string(), (i + 1).to_double()))
   }
   let v1 = agent_rates([
     b6e3_rate_src("one", true, true, live),
     b6e3_rate_src("two", true, true, [
-      base_codec::json_obj([("key", base_codec::json_str("b")), ("rate", base_codec::json_int(9))]),
-      base_codec::json_obj([("key", base_codec::json_str("stopped")), ("rate", base_codec::json_int(0))]),
+      b6e3_rate_item("b", 9.0),
+      b6e3_rate_item("stopped", 0.0),
     ]),
-    b6e3_rate_src("offline", false, true, [base_codec::json_obj([("key", base_codec::json_str("stale")), ("rate", base_codec::json_int(1000))])]),
-    b6e3_rate_src("old", true, false, [base_codec::json_obj([("key", base_codec::json_str("old")), ("rate", base_codec::json_int(1000))])]),
+    b6e3_rate_src("offline", false, true, [b6e3_rate_item("stale", 1000.0)]),
+    b6e3_rate_src("old", true, false, [b6e3_rate_item("old", 1000.0)]),
   ], "zh")
   b6e3_pm_must(v1.total == "≈ 285 token/s", "total 285: " + v1.total)
   b6e3_pm_must(v1.total_rate == Some(285.0), "totalRate 285")
@@ -114,8 +114,8 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
   b6e3_pm_must(wire1.contains("\"totalRate\":285,") && wire1.contains("\"activeCount\":24,") && wire1.contains("\"chat\":\"a0\""), "wire1 shape: " + wire1)
 
   // Test 2: unsupported or disconnected fleet -> "—", connected empty -> "≈ 0 token/s"
-  let stale = b6e3_rate_src("one", false, true, [base_codec::json_obj([("key", base_codec::json_str("a")), ("rate", base_codec::json_int(12))])])
-  let old = b6e3_rate_src("two", true, false, [base_codec::json_obj([("key", base_codec::json_str("b")), ("rate", base_codec::json_int(12))])])
+  let stale = b6e3_rate_src("one", false, true, [b6e3_rate_item("a", 12.0)])
+  let old = b6e3_rate_src("two", true, false, [b6e3_rate_item("b", 12.0)])
   let v_unavail = agent_rates([stale, old], "zh")
   b6e3_pm_must(v_unavail.total == "—", "unavailable dash")
   b6e3_pm_must(v_unavail.total_rate == None, "unavailable omits totalRate")
@@ -134,14 +134,14 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
   let inf_v = 1.0 / 0.0
   let v3 = agent_rates([
     b6e3_rate_src("b", true, true, [
-      base_codec::json_obj([("key", base_codec::json_str("z")), ("rate", base_codec::json_int(1))]),
-      base_codec::json_obj([("key", base_codec::json_str("bad")), ("rate", base_codec::json_num(nan_v))]),
-      base_codec::json_obj([("key", base_codec::json_str("negative")), ("rate", base_codec::json_int(-1))]),
+      b6e3_rate_item("z", 1.0),
+      b6e3_rate_item("bad", nan_v),
+      b6e3_rate_item("negative", -1.0),
     ]),
     b6e3_rate_src("a", true, true, [
-      base_codec::json_obj([("key", base_codec::json_str("y")), ("rate", base_codec::json_int(1))]),
-      base_codec::json_obj([("key", base_codec::json_str("x")), ("rate", base_codec::json_int(1))]),
-      base_codec::json_obj([("key", base_codec::json_str("infinite")), ("rate", base_codec::json_num(inf_v))]),
+      b6e3_rate_item("y", 1.0),
+      b6e3_rate_item("x", 1.0),
+      b6e3_rate_item("infinite", inf_v),
     ]),
   ], "zh")
   b6e3_pm_must(v3.total == "≈ 3 token/s", "total 3")
@@ -159,27 +159,21 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
       RateSource::{
         address: "b",
         name: "b",
-        value: base_codec::json_obj([
-          ("online", base_codec::json_bool(true)),
-          ("supported", base_codec::json_bool(true)),
-          ("items", base_codec::json_arr([
-            base_codec::json_obj([("key", base_codec::json_str("same")), ("rate", base_codec::json_int(r0))]),
-            base_codec::json_obj([("key", base_codec::json_str("部署")), ("rate", base_codec::json_int(r1))]),
-          ])),
-        ]),
+        value: core_bus::TypedStationRatesView::{
+          online: true,
+          supported: true,
+          items: core_bus::Rows::of([b6e3_rate_item("same", r0.to_double()), b6e3_rate_item("部署", r1.to_double())]),
+        },
         named: named_same,
       },
       RateSource::{
         address: "a",
         name: "a",
-        value: base_codec::json_obj([
-          ("online", base_codec::json_bool(true)),
-          ("supported", base_codec::json_bool(true)),
-          ("items", base_codec::json_arr([
-            base_codec::json_obj([("key", base_codec::json_str("same")), ("rate", base_codec::json_int(r2))]),
-            base_codec::json_obj([("key", base_codec::json_str("Alpha")), ("rate", base_codec::json_int(r3))]),
-          ])),
-        ]),
+        value: core_bus::TypedStationRatesView::{
+          online: true,
+          supported: true,
+          items: core_bus::Rows::of([b6e3_rate_item("same", r2.to_double()), b6e3_rate_item("Alpha", r3.to_double())]),
+        },
         named: named_same,
       },
     ], "zh")

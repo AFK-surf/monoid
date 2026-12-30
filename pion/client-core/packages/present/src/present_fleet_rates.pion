@@ -13,7 +13,7 @@ let FLEET_MODELS_NAMED : Int = 3
 pub struct RateSource {
   pub address : String
   pub name : String
-  pub value : base_codec::Json
+  pub value : core_bus::TypedStationRatesView
   pub named : (String) -> (Option[String], Option[String], Option[String])
 }
 
@@ -38,8 +38,8 @@ pub fn agent_rates(sources : Array[RateSource], lang : String) -> core_bus::Type
   let mut unsupported = 0
   for i in 0..<sources.length() {
     let v = sources[i].value
-    let on = cj_true(v, "online")
-    let sup = cj_true(v, "supported")
+    let on = v.online
+    let sup = v.supported
     if on && sup {
       present_idxs.push(i)
     } else if !on {
@@ -51,24 +51,21 @@ pub fn agent_rates(sources : Array[RateSource], lang : String) -> core_bus::Type
   let all : Array[RateHit] = []
   for idx in present_idxs {
     let s = sources[idx]
-    for it in cj_arr(s.value, "items") {
-      match (cj_get(it, "key"), cj_get(it, "rate")) {
-        (Some(base_codec::Json::Str(k)), Some(base_codec::Json::Num(r, _))) => if fr_finite_pos(r) {
-          let (title_opt, model_opt, chat_opt) = (s.named)(k)
-          let title = match title_opt {
-            Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.rates.untitled") }
-            None => i18n::tr(lang, "core-views.rates.untitled")
-          }
-          all.push(RateHit::{
-            source_idx: idx,
-            full_key: s.address + "\n" + k,
-            title,
-            model: model_opt,
-            chat: chat_opt,
-            rate: r,
-          })
+    for it in s.value.items.items {
+      if fr_finite_pos(it.rate) {
+        let (title_opt, model_opt, chat_opt) = (s.named)(it.key)
+        let title = match title_opt {
+          Some(t) => if t.length() > 0 { t } else { i18n::tr(lang, "core-views.rates.untitled") }
+          None => i18n::tr(lang, "core-views.rates.untitled")
         }
-        _ => ()
+        all.push(RateHit::{
+          source_idx: idx,
+          full_key: s.address + "\n" + it.key,
+          title,
+          model: model_opt,
+          chat: chat_opt,
+          rate: it.rate,
+        })
       }
     }
   }

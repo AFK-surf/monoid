@@ -2746,3 +2746,43 @@ test "whole topics: LockPromptsView matches its shape byte for byte" {
     panic("lockPrompts full mismatch:\nwire:   " + full_wire + "\nshaped: " + full_shaped)
   }
 }
+
+test "stationRates evaluates directly to TypedView::StationRates with byte-exact wire JSON" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let st = OPS_WS + "/st1"
+  let topic = protocol::Topic::{ name: "stationRates", params: [("station", base_codec::json_str(st))] }
+  match core.evaluate_station_rates_topic(50L, protocol::Topic::{ name: "stationRates", params: [("station", base_codec::json_str("st1"))] }) {
+    Some(protocol::CoreEvent::Err(50L, _)) => ()
+    _ => panic("bare station address must return CoreEvent::Err")
+  }
+  match core.evaluate_station_rates_topic(51L, topic) {
+    Some(protocol::CoreEvent::View(51L, core_bus::TypedView::StationRates(v))) => {
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::StationRates(v))
+      let want = "{\"online\":false,\"supported\":false,\"items\":[]}"
+      if tname != "stationRates" || wire != want {
+        panic("offline stationRates wire mismatch: " + wire)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::StationRates) when offline")
+  }
+  match core.station_events(st) {
+    Some(ev) => {
+      ev.set_state(ConnectionState::Connected)
+      ev.live_rates_supported = true
+      ev.live_rates.clear()
+      ev.live_rates.set("k1", 20.0)
+    }
+    None => panic("missing station events for " + st)
+  }
+  match core.evaluate_station_rates_topic(52L, topic) {
+    Some(protocol::CoreEvent::View(52L, core_bus::TypedView::StationRates(v))) => {
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::StationRates(v))
+      let want = "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":20}]}"
+      if tname != "stationRates" || wire != want {
+        panic("online stationRates wire mismatch: " + wire)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::StationRates) when online")
+  }
+}
