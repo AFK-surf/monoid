@@ -403,3 +403,105 @@ test "verified_packs R4: clean watermark sync, zero leak, A->B 0-byte fallback, 
   rig34.close()
   rig.close()
 }
+
+test "verified_packs R5: lock-busy ordering, cancel preserves disk, post-evict rollback reset, live PlanRetry" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("vp-r5-order")
+  let target = rig.target
+  let rel = s3_verified_packs_rel("w1", target.id, ORIGIN)
+  let path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  let gate = RetryGate::load(rig.root, 1700000000000L)
+  let wall0 = 1700000000000L
+  let mono0 = 10000L
+  let (h1, e1) = vph_make_entries("r5-e1")
+  let loc1 = vpt_make_locator(vpt_hex64("r5-p1"), vpt_hex64("r5-d1"), 0, 50)
+  let fkey = catalog_fence_key(target, "w1", ORIGIN)
+
+  // (1) P0: hydrated clean cache gets +25h save_if_dirty while lock-busy -> unlock + rollback to +12h rejects covers().
+  let st1 = s3_keeping_new(gate, "w1", target, "r5-1", wall0, mono0)
+  debug_assert(st1.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "seed r5-1")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st1.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "saved r5-1")
+  CATALOG_WRITERS.with_lock(fn(m) { m.set(fkey, []) })
+  let lk_res = s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 90000000L, mono0 + 1000L, st1.verified_packs, boot_id=None)
+  debug_assert(lk_res is VerifiedPacksWriteStatus::DeferredLockBusy, "lock-busy deferred +25h flush")
+  catalog_write_release(fkey)
+  debug_assert(!st1.verified_packs.covers(loc1, [h1], mono0 + 2000L, now_wall_ms=wall0 + 43200000L), "rollback to +12h after lock-busy +25h rejected")
+
+  // (2) P1-1: hydrated clean cache advances wall, ordinary on_cancel hits lock-busy -> next clean pass keeps disk file!
+  vp_wm_reset(rig.root, rel)
+  let st2 = s3_keeping_new(gate, "w1", target, "r5-2", wall0, mono0)
+  debug_assert(st2.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "seed r5-2")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st2.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "saved r5-2")
+  CATALOG_WRITERS.with_lock(fn(m) { m.set(fkey, []) })
+  s3_verified_packs_on_cancel(rig.root, "w1", target, ORIGIN, wall0 + 5000L, mono0 + 5000L, st2, false, Err(s3_failed("cancelled")))
+  debug_assert(!st2.verified_packs.disk_dirty && !st2.verified_packs.pending_clear, "lock-busy cancel left disk_dirty=false")
+  catalog_write_release(fkey)
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 6000L, mono0 + 6000L, st2.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "next clean save ok")
+  debug_assert(station_sys::entry_info(path).kind == 1, "valid disk file preserved after lock-busy cancel")
+
+  // (3) P1-3: after +25h full eviction deletes disk, rollback to +12h immediately accepts new record() + save_if_dirty!
+  let st3 = s3_keeping_new(gate, "w1", target, "r5-3", wall0 + 6000L, mono0 + 6000L)
+  debug_assert(st3.verified_packs.record(loc1, e1, mono0 + 6000L, now_wall_ms=wall0 + 6000L), "seed r5-3")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 6000L, mono0 + 6000L, st3.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "saved r5-3")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 90000000L, mono0 + 7000L, st3.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "evict +25h")
+  debug_assert(station_sys::entry_info(path).kind == 0 && (st3.verified_packs.disk_state is VerifiedPacksDiskState::Absent), "disk evicted")
+  debug_assert(st3.verified_packs.record(loc1, e1, mono0 + 8000L, now_wall_ms=wall0 + 43200000L), "record after rollback on absent empty cache accepted")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 43200000L, mono0 + 8000L, st3.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "saved new baseline at +12h")
+  debug_assert(station_sys::entry_info(path).kind == 1, "rebuilt cache persisted on disk")
+
+  // (4) P1-2: clear_disk_unlocked while lock-busy immediately registers VP_PENDING_CLEARS.
+  let st4 = s3_keeping_new(gate, "w1", target, "r5-4", wall0 + 43201000L, mono0 + 9000L)
+  st4.verified_packs.bind_target("w1", target.id, ORIGIN)
+  st4.verified_packs.on_clear_disk = Some(fn() {
+    let _ = s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 43201000L, mono0 + 9000L, st4.verified_packs, boot_id=None)
+  })
+  CATALOG_WRITERS.with_lock(fn(m) { m.set(fkey, []) })
+  st4.verified_packs.clear()
+  st4.verified_packs.clear_disk_unlocked()
+  debug_assert(vp_pending_has(rig.root, rel), "lock-busy clear_disk_unlocked registered VP_PENDING_CLEARS")
+  catalog_write_release(fkey)
+  st4.verified_packs.clear_disk_unlocked()
+  debug_assert(!vp_pending_has(rig.root, rel) && station_sys::entry_info(path).kind == 0, "unlocked retry drained pending clear & deleted disk")
+
+  // (5) Live sweep bump during live_publish triggers PlanRetry/Retry(true) and deletes disk file.
+  let b0 = rig.write_batch(1L, 1L, "r5-b0", 256)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  let _ = lpv_add_file(rig, "r5-f0", 512, files, paths, hashes)
+  let vp_sw = LiveVerifiedPacks::new()
+  vp_sw.bind_target("w1", target.id, ORIGIN)
+  let mut bumped = false
+  vp_sw.on_clear_disk = Some(fn() {
+    let _ = s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 43202000L, mono0 + 10000L, vp_sw, boot_id=None)
+  })
+  debug_assert(vp_sw.record(loc1, e1, mono0 + 10000L, now_wall_ms=wall0 + 43202000L), "seed vp_sw")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 43202000L, mono0 + 10000L, vp_sw, boot_id=None) is VerifiedPacksWriteStatus::Written, "save vp_sw")
+  debug_assert(station_sys::entry_info(path).kind == 1, "vp_sw file exists before sweep")
+  let mut did_sweep = false
+  let raw_send_sw = rig.bucket.send(target.bucket)
+  let level_sw = S3Level::{
+    ..rig.level,
+    client: station_replica::S3Client::new(target, fn() { wall0 + 43202000L }, fn(m, u, hs, b) {
+      if !did_sweep && m == "PUT" && u.contains("/objects/") {
+        did_sweep = true
+        catalog_note_sweep(target, "w1", ORIGIN)
+      }
+      raw_send_sw(m, u, hs, b)
+    }),
+  }
+  let open_sw = fn() -> Result[Catalog, String] {
+    let access = catalog_access(rig.db, target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(target))?
+    Catalog::open(level_sw.client, "w1", ORIGIN, Some(access))
+  }
+  let mut retry_reasons : Array[String] = []
+  let res_sw = live_publish(
+    level_sw, rig.root, test_head(1L, [b0], files.copy()), open_sw, lpv_sources(paths),
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, verified_packs=Some(vp_sw),
+    on_retry=fn(r, _, _) { retry_reasons.push(r) },
+  )
+  debug_assert(res_sw.is_ok() && did_sweep, "live_publish converged after sweep")
+  debug_assert(station_sys::entry_info(path).kind == 0, "live_publish sweep retry deleted disk file: retries=" + retry_reasons.join(","))
+  let _ = bumped
+  rig.close()
+}

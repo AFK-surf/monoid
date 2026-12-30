@@ -285,7 +285,6 @@ fn LiveVerifiedPacks::flush_disk(self : LiveVerifiedPacks) -> Bool {
 }
 
 fn LiveVerifiedPacks::clear_disk_unlocked(self : LiveVerifiedPacks) -> Unit {
-  if catalog_write_locks_held() != 0 { return }
   if (self.is_handover_closing)() { return }
   if let Some(f) = self.on_clear_disk { f() }
 }
@@ -414,6 +413,13 @@ fn LiveVerifiedPacks::check_clock_rollback(self : LiveVerifiedPacks, now_mono_ms
   if now_mono_ms < 0L { self.clear(); return true }
   if (self.last_mono_ms >= 0L && now_mono_ms < self.last_mono_ms) ||
   (wall_ms > 0L && self.last_wall_ms > 0L && wall_ms < self.last_wall_ms) {
+    if self.packs.length() == 0 && !self.pending_clear &&
+    (self.disk_state is VerifiedPacksDiskState::Absent) && now_mono_ms >= 0L &&
+    (match wall_opt { Some(w) => w > 0L; None => true }) {
+      self.last_mono_ms = now_mono_ms
+      if wall_ms > 0L { self.last_wall_ms = wall_ms }
+      return false
+    }
     self.clear()
     return true
   }

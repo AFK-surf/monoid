@@ -351,7 +351,7 @@ fn vp_mark_cleared(
     vp.disk_dirty = false
     vp.hydrated = true
     vp.last_saved_wall_ms = 0L
-    if reset_wm_on_clear {
+    if vp.packs.length() == 0 || reset_wm_on_clear {
       vp.last_wall_ms = 0L
       vp.last_mono_ms = -1L
       vp_wm_reset(real, rel)
@@ -545,10 +545,6 @@ fn s3_verified_packs_save_if_dirty(
   proc_id~ : String = vp_process_instance_id(),
 ) -> VerifiedPacksWriteStatus {
   if (vp.is_handover_closing)() { return VerifiedPacksWriteStatus::DeferredLockBusy }
-  if catalog_write_locks_held() > 0 {
-    if vp.pending_clear && real != "" && vp.disk_rel != "" { vp_pending_set(real, vp.disk_rel) }
-    return VerifiedPacksWriteStatus::DeferredLockBusy
-  }
   if real == "" || origin == "" { return VerifiedPacksWriteStatus::Failed }
   vp.bind_target(ws, target.id, origin)
   let rel = vp.disk_rel
@@ -564,6 +560,8 @@ fn s3_verified_packs_save_if_dirty(
     let may_exist = vp.packs.length() > 0 || !(vp.disk_state is VerifiedPacksDiskState::Absent) || vp.disk_dirty || vp.pending_clear
     if may_exist {
       vp.clear()
+      if vp.pending_clear { vp_pending_set(real, rel) }
+      if catalog_write_locks_held() > 0 { return VerifiedPacksWriteStatus::DeferredLockBusy }
       vp_mark_cleared(real, ws, target.id, origin, vp, reset_wm_on_clear=wall_now_ms > 0L && mono_now_ms >= 0L)
     }
     return VerifiedPacksWriteStatus::Failed
@@ -580,6 +578,10 @@ fn s3_verified_packs_save_if_dirty(
   (vp.disk_state is VerifiedPacksDiskState::Present) || vp.disk_dirty || vp.pending_clear
   if has_tracked_state {
     vp_wm_bump(real, rel, vp.last_wall_ms, vp.last_mono_ms, cur_boot_id, proc_id)
+  }
+  if vp.pending_clear { vp_pending_set(real, rel) }
+  if catalog_write_locks_held() > 0 {
+    return if !vp.disk_dirty && !vp.pending_clear { VerifiedPacksWriteStatus::Written } else { VerifiedPacksWriteStatus::DeferredLockBusy }
   }
   if !vp.disk_dirty { return VerifiedPacksWriteStatus::Written }
   // Monotonically tighten in-memory deadlines before encoding so repeated flushes never rebound.
@@ -678,6 +680,7 @@ fn s3_verified_packs_on_cancel(
   state.known = None
   s3_reset_step_state(state)
   state.verified_packs.clear_mem_only()
+  if !state.verified_packs.pending_clear { state.verified_packs.disk_dirty = false }
 }
 
 fn s3_verified_packs_after_sync(
