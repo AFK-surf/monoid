@@ -155,6 +155,8 @@ export class DirectoryAdmin {
     if (typeof nextActivity === "number") await this.#host.scheduleAlarm(nextActivity);
     const nextOrgExpiry = this.#db.enterprise.earliestExpiry(this.#db);
     if (typeof nextOrgExpiry === "number") await this.#host.scheduleExpiry(nextOrgExpiry);
+    const nextCloudExpiry = this.#host.earliestCloudExpiry?.() ?? null;
+    if (typeof nextCloudExpiry === "number") await this.#host.scheduleExpiry(nextCloudExpiry);
     return counts;
   }
 
@@ -401,13 +403,13 @@ export class DirectoryAdmin {
     workspace: string,
     input: { members?: unknown; stations?: unknown; cloud_stations?: unknown; cloud_station_size?: unknown; reset?: unknown },
   ): { members: number; stations: number; cloud_stations?: number | null; cloud_station_size?: "standard" | "large" | null; reset?: true } {
-    const prev = this.#db.one("SELECT created_by, max_members, max_stations, cloud_stations, cloud_station_size FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+    const prev = this.#db.one("SELECT created_by, max_members, max_stations, cloud_stations, cloud_station_size, cloud_stations_expires_at, platform_hub_opt_in FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
     const wasEnterprise = prev.max_members !== null && prev.max_stations !== null;
     const hasCloudCount = input.cloud_stations !== undefined;
     const hasCloudSize = input.cloud_station_size !== undefined;
     if (input.reset === true || (input.members === null && !hasCloudCount && !hasCloudSize)) {
-      this.#db.run("UPDATE workspaces SET max_members = NULL, max_stations = NULL, cloud_stations = NULL, cloud_station_size = NULL WHERE id = ?", workspace);
-      if (wasEnterprise || prev.cloud_stations !== null || prev.cloud_station_size !== null) {
+      this.#db.run("UPDATE workspaces SET max_members = NULL, max_stations = NULL, cloud_stations = NULL, cloud_station_size = NULL, cloud_stations_expires_at = NULL WHERE id = ?", workspace);
+      if (wasEnterprise || prev.cloud_stations !== null || prev.cloud_station_size !== null || prev.cloud_stations_expires_at !== null) {
         this.#host.hubChanged(workspace);
         this.#host.changed(workspace, false, [], null, "none");
       }
@@ -446,6 +448,11 @@ export class DirectoryAdmin {
         nextCloudSize = null;
         autoClearedSize = true;
         cloudChanged = cloudChanged || prev.cloud_station_size !== null;
+      }
+      if ((value === 0 || value === null) && prev.cloud_stations_expires_at !== null) {
+        sets.push("cloud_stations_expires_at = ?");
+        args.push(null);
+        cloudChanged = true;
       }
     }
     if (hasCloudSize) {
@@ -613,14 +620,14 @@ export class DirectoryAdmin {
     const steps = allReferralSteps(this.#db, creatorSubs);
     const paidPlans = this.#host.activePaidPlans(creatorSubs);
     const caps = (w: Row) => {
-      if (w.org) return workspaceCapsOf(w, null, { max_seats: w.pool_seats as number, max_stations: w.pool_stations as number, max_rigs: w.pool_rigs as number });
-      if (w.sub === null) return workspaceCapsOf(w, null);
+      if (w.org) return workspaceCapsOf(w, null, { max_seats: w.pool_seats as number, max_stations: w.pool_stations as number, max_rigs: w.pool_rigs as number }, now);
+      if (w.sub === null) return workspaceCapsOf(w, null, null, now);
       const admin = isAdmin(this.#db.env, w.email as string, w.sub as string);
       const standard = !admin && standardOf(w.admitted, Boolean(w.member));
       const paidPlan = !admin ? (paidPlans.get(w.sub as string) ?? null) : null;
-      return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0, paidPlan));
+      return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0, paidPlan), null, now);
     };
-    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta, u.billing_env,
+    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, w.cloud_stations_expires_at, w.platform_hub_opt_in, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta, u.billing_env,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member,
       w.l4es_enabled FROM workspaces w
       LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args);
@@ -651,6 +658,8 @@ export class DirectoryAdmin {
       ...(garden.has(w.id) ? { garden: garden.get(w.id) } : {}),
       ...(typeof w.cloud_stations === "number" ? { cloud_stations: w.cloud_stations } : {}),
       ...(w.cloud_station_size === "standard" || w.cloud_station_size === "large" ? { cloud_station_size: w.cloud_station_size } : {}),
+      ...(typeof w.cloud_stations_expires_at === "number" ? { cloud_stations_expires_at: w.cloud_stations_expires_at } : {}),
+      ...(w.platform_hub_opt_in === 1 ? { platform_hub_opt_in: true } : {}),
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
       ...seatsOf(caps(w)),
     }));
@@ -740,11 +749,15 @@ export class DirectoryAdmin {
   inviteCodes(usedBy: string | null = null, codes: readonly string[] | null = null): InviteCodeView[] {
     const where = usedBy !== null ? " WHERE c.used_by = ?" : codes !== null ? " WHERE c.code IN (SELECT value FROM json_each(?))" : "";
     const args = usedBy !== null ? [usedBy] : codes !== null ? [JSON.stringify(codes)] : [];
-    return this.#db.rows(`SELECT c.code, c.note, c.beta, c.created_at, c.expires_at, c.revoked_at, c.used_at, u.sub, u.email, u.name, ${SHOWN_PICTURE} AS picture, w.id, w.name AS workspace_name
+    return this.#db.rows(`SELECT c.code, c.note, c.beta, c.cloud_stations, c.cloud_station_size, c.cloud_station_ttl_seconds, c.platform_hub_opt_in, c.created_at, c.expires_at, c.revoked_at, c.used_at, u.sub, u.email, u.name, ${SHOWN_PICTURE} AS picture, w.id, w.name AS workspace_name
       FROM invite_codes c LEFT JOIN users u ON u.sub = c.used_by LEFT JOIN workspaces w ON w.id = c.workspace${where} ORDER BY c.created_at DESC, c.code`, ...args).map((row) => ({
       code: row.code as string,
       note: row.note as string,
       beta: Boolean(row.beta),
+      ...(typeof row.cloud_stations === "number" ? { cloud_stations: row.cloud_stations } : {}),
+      ...(row.cloud_station_size === "standard" || row.cloud_station_size === "large" ? { cloud_station_size: row.cloud_station_size } : {}),
+      ...(typeof row.cloud_station_ttl_seconds === "number" ? { cloud_station_ttl_seconds: row.cloud_station_ttl_seconds } : {}),
+      ...(row.platform_hub_opt_in === 1 ? { platform_hub_opt_in: true } : {}),
       created_at: row.created_at as number,
       expires_at: row.expires_at as number,
       revoked_at: row.revoked_at as number | null,
@@ -754,14 +767,46 @@ export class DirectoryAdmin {
     }));
   }
 
-  /** A code; with `beta`, the account that redeems it is let into the test channel too. */
-  createInviteCode(sub: string, note: unknown, days: unknown, beta = false): InviteCodeView {
+  /** A code; with `beta`, the account that redeems it is let into the test channel too. Optional timed platform cloud station and Hub opt-in grants apply to the created workspace without setting `beta`. */
+  createInviteCode(
+    sub: string,
+    note: unknown,
+    days: unknown,
+    beta = false,
+    options?: { cloud_stations?: unknown; cloud_station_size?: unknown; cloud_station_ttl_seconds?: unknown; platform_hub_opt_in?: unknown },
+  ): InviteCodeView {
     const clean = typeof note === "string" ? note.trim().replace(/\s+/g, " ") : "";
     if (clean.length > 200) fail(400, "invalid_note");
     const ttl = days === undefined ? CODE_TTL_DAYS : Number.isInteger(days) && (days as number) >= 1 && (days as number) <= 365 ? (days as number) : fail(400, "invalid_expiry");
+    const rawCloudStations = options?.cloud_stations;
+    const cloudStations = rawCloudStations === undefined || rawCloudStations === null
+      ? null
+      : typeof rawCloudStations === "number" && Number.isInteger(rawCloudStations) && rawCloudStations >= 1 && rawCloudStations <= 100
+        ? rawCloudStations
+        : fail(400, "invalid_limits");
+    const rawCloudSize = options?.cloud_station_size;
+    const cloudSize = rawCloudSize === undefined || rawCloudSize === null
+      ? null
+      : rawCloudSize === "standard" || rawCloudSize === "large"
+        ? rawCloudSize
+        : fail(400, "invalid_limits");
+    if (cloudSize !== null && cloudStations === null) fail(400, "invalid_limits");
+    const rawCloudTtl = options?.cloud_station_ttl_seconds;
+    const cloudTtl = rawCloudTtl === undefined || rawCloudTtl === null
+      ? null
+      : typeof rawCloudTtl === "number" && Number.isInteger(rawCloudTtl) && rawCloudTtl >= 1 && rawCloudTtl <= 365 * 24 * 60 * 60
+        ? rawCloudTtl
+        : fail(400, "invalid_expiry");
+    if (cloudTtl !== null && cloudStations === null) fail(400, "invalid_limits");
+    const rawPlatformHub = options?.platform_hub_opt_in;
+    if (rawPlatformHub !== undefined && rawPlatformHub !== null && typeof rawPlatformHub !== "boolean") fail(400, "invalid_request");
+    const platformHubOptIn = rawPlatformHub === true ? 1 : null;
     const code = newCode();
     const now = nowSeconds();
-    this.#db.run("INSERT INTO invite_codes (code, note, created_by, created_at, expires_at, beta) VALUES (?, ?, ?, ?, ?, ?)", code, clean, sub, now, now + ttl * 24 * 60 * 60, beta ? 1 : null);
+    this.#db.run(
+      "INSERT INTO invite_codes (code, note, created_by, created_at, expires_at, beta, cloud_stations, cloud_station_size, cloud_station_ttl_seconds, platform_hub_opt_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      code, clean, sub, now, now + ttl * 24 * 60 * 60, beta ? 1 : null, cloudStations, cloudSize, cloudTtl, platformHubOptIn,
+    );
     this.adminChanged("invite-codes");
     return this.#host.inviteCodes(null, [code])[0]!;
   }

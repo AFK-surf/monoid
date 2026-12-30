@@ -12,6 +12,7 @@ import { isAdmin } from "../admin";
 import { clock, digest, nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { ManagedStationView, WorkspaceL4es } from "../types";
+import { isCloudStationsExpired } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { DirectoryError, ENROLLMENT_TTL_SEC, MANAGERS, fail, type Row } from "./types";
 
@@ -102,6 +103,34 @@ export function platformCloudStationUsed(db: DirectoryDb, workspace: string, cre
      WHERE m.pool = 'platform' AND w.created_by = ? AND w.cloud_stations IS NULL`,
     createdBy,
   )!.n as number;
+}
+
+/**
+ * Single source of truth for whether a platform-managed cloud station may connect to or be woken by Monoid Hub:
+ * requires a sole workspace membership (no mixed-member or multi-workspace stations), explicit `platform_hub_opt_in = 1`,
+ * `hub_enabled = 1`, unexpired `cloud_stations_expires_at`, and not queued for expiry/cancellation cleanup.
+ */
+export function canPlatformStationUseHub(db: DirectoryDb, workspace: string, station: string, now = nowSeconds()): boolean {
+  const managed = db.one(
+    "SELECT id FROM managed_stations WHERE workspace = ? AND station = ? AND pool = 'platform' LIMIT 1",
+    workspace,
+    station,
+  );
+  if (!managed) return false;
+  if (db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ? LIMIT 1", managed.id as string)) return false;
+  const memberships = db.rows(
+    `SELECT workspace, rig${db.enterprise.hasOrgSchema ? ", access" : ""} FROM station_members WHERE station = ?`,
+    station,
+  );
+  if (memberships.length !== 1) return false;
+  const only = memberships[0]!;
+  if (only.workspace !== workspace || only.rig !== null || only.access === "oneway") return false;
+  const ws = db.one(
+    "SELECT hub_enabled, platform_hub_opt_in, cloud_stations_expires_at FROM workspaces WHERE id = ?",
+    workspace,
+  );
+  if (!ws || ws.platform_hub_opt_in !== 1 || ws.hub_enabled !== 1) return false;
+  return !isCloudStationsExpired(ws, now);
 }
 
 /** Why a managed station never joined (types.ts `ManagedStationView.failed_code`). */
@@ -642,9 +671,71 @@ export class DirectoryCompute {
     return { ok: true };
   }
 
-  /** Platform station creates cancelled mid-flight that are due for sandbox + volume deletion at L4ES. */
+  /** Earliest timed platform cloud station expiration (seconds) for alarm arming, or `now` if expired rows await queueing. */
+  earliestCloudExpiry(now = nowSeconds()): number | null {
+    const overdue = this.#db.one(
+      `SELECT 1 AS x FROM managed_stations m
+       JOIN workspaces w ON w.id = m.workspace
+       LEFT JOIN platform_l4es_cleanup c ON c.id = m.id
+       WHERE m.pool = 'platform' AND w.cloud_stations_expires_at IS NOT NULL AND w.cloud_stations_expires_at <= ? AND c.id IS NULL
+       LIMIT 1`,
+      now,
+    );
+    if (overdue) return now;
+    const next = this.#db.one(
+      "SELECT MIN(cloud_stations_expires_at) AS at FROM workspaces WHERE cloud_stations_expires_at IS NOT NULL AND cloud_stations_expires_at > ?",
+      now,
+    );
+    return typeof next?.at === "number" ? next.at : null;
+  }
+
+  /**
+   * Queues expired platform cloud stations into `platform_l4es_cleanup` without deleting local rows until L4ES confirms
+   * sandbox and volume deletion, revokes unenrolled tokens, and pushes updated state/Hub frames so stations disconnect
+   * from Hub immediately. Returns the next future expiration timestamp (seconds) for alarm re-arming, or null.
+   */
+  sweepExpiredCloudStations(now = nowSeconds()): number | null {
+    const due = this.#db.rows(
+      `SELECT m.id, m.workspace, m.station, m.enrollment, w.platform_hub_opt_in
+       FROM managed_stations m
+       JOIN workspaces w ON w.id = m.workspace
+       LEFT JOIN platform_l4es_cleanup c ON c.id = m.id
+       WHERE m.pool = 'platform' AND w.cloud_stations_expires_at IS NOT NULL AND w.cloud_stations_expires_at <= ? AND c.id IS NULL`,
+      now,
+    );
+    if (due.length > 0) {
+      const affectedWorkspaces = new Map<string, boolean>();
+      const affectedStations = new Set<string>();
+      this.#db.ctx.storage.transactionSync(() => {
+        for (const r of due) {
+          this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", r.id, now);
+          if (r.enrollment) {
+            this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", r.enrollment);
+            this.#db.run("UPDATE managed_stations SET enrollment = NULL WHERE id = ?", r.id);
+          }
+          const ws = r.workspace as string;
+          affectedWorkspaces.set(ws, (affectedWorkspaces.get(ws) ?? false) || r.platform_hub_opt_in === 1);
+          if (typeof r.station === "string" && r.station) affectedStations.add(r.station);
+        }
+      });
+      for (const st of affectedStations) this.#host.sendState(st, true);
+      for (const [ws, hadPlatformHub] of affectedWorkspaces) {
+        if (hadPlatformHub) this.#host.hubChanged(ws);
+        this.#host.changed(ws, true, [], null, "none");
+      }
+    }
+    const next = this.#db.one(
+      "SELECT MIN(cloud_stations_expires_at) AS at FROM workspaces WHERE cloud_stations_expires_at IS NOT NULL AND cloud_stations_expires_at > ?",
+      now,
+    );
+    return typeof next?.at === "number" ? next.at : null;
+  }
+
+  /** Platform station creates cancelled mid-flight or timed grants expired that are due for sandbox + volume deletion at L4ES. */
   platformCleanupDue(limit: number): string[] {
-    return this.#db.rows("SELECT id FROM platform_l4es_cleanup WHERE at <= ? ORDER BY at LIMIT ?", nowSeconds(), limit).map((r) => r.id as string);
+    const now = nowSeconds();
+    this.sweepExpiredCloudStations(now);
+    return this.#db.rows("SELECT id FROM platform_l4es_cleanup WHERE at <= ? ORDER BY at LIMIT ?", now, limit).map((r) => r.id as string);
   }
 
   /** Backs off a failed platform cleanup entry so newer queued entries are not starved. */
@@ -652,20 +743,39 @@ export class DirectoryCompute {
     this.#db.run("UPDATE platform_l4es_cleanup SET at = ? WHERE id = ?", nowSeconds() + PLATFORM_CLEANUP_BACKOFF_SEC, id);
   }
 
-  /** Marks a cancelled platform station's sandbox and volume cleanup confirmed complete, clearing any unenrolled residue. */
+  /** Marks a cancelled or expired platform station's sandbox and volume cleanup confirmed complete, clearing local rows. */
   platformCleanupDone(id: string): void {
     let residueWorkspace: string | null = null;
+    let enrolledStation: string | null = null;
+    let prevHome: string | undefined;
+    let shared = false;
+    const now = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM platform_l4es_cleanup WHERE id = ?", id);
-      const row = this.#db.one("SELECT workspace, enrollment FROM managed_stations WHERE id = ? AND pool = 'platform' AND station IS NULL", id);
-      if (row) {
+      const row = this.#db.one(
+        `SELECT m.workspace, m.enrollment, m.station, w.cloud_stations_expires_at
+         FROM managed_stations m
+         LEFT JOIN workspaces w ON w.id = m.workspace
+         WHERE m.id = ? AND m.pool = 'platform'`,
+        id,
+      );
+      if (row && (row.station === null || isCloudStationsExpired(row, now))) {
         if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-        this.#db.run("DELETE FROM managed_stations WHERE id = ? AND pool = 'platform' AND station IS NULL", id);
+        this.#db.run("DELETE FROM managed_stations WHERE id = ? AND pool = 'platform'", id);
         residueWorkspace = row.workspace as string;
+        if (typeof row.station === "string" && row.station) {
+          enrolledStation = row.station;
+          const memberships = this.#db.memberships(enrolledStation);
+          prevHome = memberships[0];
+          shared = memberships.length > 1;
+          this.#db.run("DELETE FROM station_members WHERE station = ? AND workspace = ?", enrolledStation, residueWorkspace);
+          this.#db.run("INSERT OR IGNORE INTO stations_taken_out (workspace, station) VALUES (?, ?)", residueWorkspace, enrolledStation);
+        }
       }
     });
+    if (enrolledStation && prevHome) this.#host.left(enrolledStation, prevHome);
     if (residueWorkspace) {
-      this.#host.changed(residueWorkspace, false, [], null, "none");
+      this.#host.changed(residueWorkspace, enrolledStation !== null, [], null, enrolledStation !== null ? "all" : "none", shared);
       const w = this.#db.one("SELECT created_by, cloud_stations FROM workspaces WHERE id = ?", residueWorkspace);
       if (w && w.cloud_stations === null) notifyCloudQuotaSiblings(this.#db, this.#host, residueWorkspace, (w.created_by as string | null) ?? null);
     }
@@ -708,13 +818,38 @@ export class DirectoryCompute {
     return row?.external_id ? Number(row.external_id) : null;
   }
 
-  /** What waking `station` asks of its provider via Hub (workspace pool only; platform pool never connects to Hub). */
+  #checkWakeCooldown(id: string): { retry_after_ms: number } | null {
+    const nowMs = clock.now();
+    const last = this.#wakeAt.get(id);
+    if (last !== undefined && nowMs - last < WAKE_COOLDOWN_MS) {
+      return { retry_after_ms: WAKE_COOLDOWN_MS - (nowMs - last) };
+    }
+    if (this.#wakeAt.size >= 1024) {
+      for (const [key, at] of this.#wakeAt) {
+        if (nowMs - at >= WAKE_COOLDOWN_MS) this.#wakeAt.delete(key);
+      }
+      if (this.#wakeAt.size >= 1024) this.#wakeAt.delete(this.#wakeAt.keys().next().value!);
+    }
+    this.#wakeAt.set(id, nowMs);
+    return null;
+  }
+
+  /** What waking `station` asks of its provider via Hub: workspace pool, or explicitly opted-in single-workspace platform pool (never returns platform credentials). */
   async wakeTarget(workspace: string, station: string): Promise<
     | { error: "l4es_not_bound" | "station_not_managed" | "l4es_unreachable" }
+    | { retry_after_ms: number }
     | (L4esAccess & { pool: "workspace"; sandbox_id: number | null; managed: string })
+    | { pool: "platform"; sandbox_id: number | null; managed: string }
   > {
     const row = this.#db.one("SELECT id, external_id, pool FROM managed_stations WHERE workspace = ? AND station = ? AND provider = 'l4es'", workspace, station);
-    if (row?.pool === "platform") return { error: "station_not_managed" };
+    if (row?.pool === "platform") {
+      if (!parsePlatformL4es(this.#db.env) || !canPlatformStationUseHub(this.#db, workspace, station)) {
+        return { error: "station_not_managed" };
+      }
+      const cooldown = this.#checkWakeCooldown(row.id as string);
+      if (cooldown) return cooldown;
+      return { pool: "platform", sandbox_id: row.external_id ? Number(row.external_id) : null, managed: row.id as string };
+    }
     const access = await this.#access(workspace);
     if (!access) return { error: "l4es_not_bound" };
     if (!row) return { error: "station_not_managed" };
@@ -741,6 +876,10 @@ export class DirectoryCompute {
     let l4es: L4esAccess | null = null;
     if (pool === "platform") {
       if (!parsePlatformL4es(this.#db.env)) fail(503, "l4es_platform_not_configured");
+      const ws = this.#db.one("SELECT cloud_stations_expires_at FROM workspaces WHERE id = ?", workspace);
+      if ((ws && isCloudStationsExpired(ws)) || this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ? LIMIT 1", row!.id as string)) {
+        fail(403, "cloud_station_expired");
+      }
     } else {
       l4es = await this.#usable(workspace);
       this.#db.role(sub, workspace);
@@ -751,22 +890,16 @@ export class DirectoryCompute {
       pool = row!.pool === "platform" ? "platform" : "workspace";
       if (pool === "platform") {
         if (!parsePlatformL4es(this.#db.env)) fail(503, "l4es_platform_not_configured");
+        const ws = this.#db.one("SELECT cloud_stations_expires_at FROM workspaces WHERE id = ?", workspace);
+        if ((ws && isCloudStationsExpired(ws)) || this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ? LIMIT 1", row!.id as string)) {
+          fail(403, "cloud_station_expired");
+        }
         l4es = null;
       }
     }
     const id = row!.id as string;
-    const nowMs = clock.now();
-    const last = this.#wakeAt.get(id);
-    if (last !== undefined && nowMs - last < WAKE_COOLDOWN_MS) {
-      return { retry_after_ms: WAKE_COOLDOWN_MS - (nowMs - last) };
-    }
-    if (this.#wakeAt.size >= 1024) {
-      for (const [key, at] of this.#wakeAt) {
-        if (nowMs - at >= WAKE_COOLDOWN_MS) this.#wakeAt.delete(key);
-      }
-      if (this.#wakeAt.size >= 1024) this.#wakeAt.delete(this.#wakeAt.keys().next().value!);
-    }
-    this.#wakeAt.set(id, nowMs);
+    const cooldown = this.#checkWakeCooldown(id);
+    if (cooldown) return cooldown;
     return {
       pool,
       l4es,

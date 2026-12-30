@@ -130,7 +130,10 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     db.run("ALTER TABLE billing_pending_checkouts ADD COLUMN lease_id TEXT NOT NULL DEFAULT ''");
   }
   // Nor had invite codes the test channel to give with them (1), before they could.
-  if (!db.rows("PRAGMA table_info(invite_codes)").some((r) => r.name === "beta")) db.run("ALTER TABLE invite_codes ADD COLUMN beta INTEGER");
+  const inviteCols = new Set(db.rows("PRAGMA table_info(invite_codes)").map((r) => r.name as string));
+  for (const column of ["beta INTEGER", "cloud_stations INTEGER", "cloud_station_size TEXT", "cloud_station_ttl_seconds INTEGER", "platform_hub_opt_in INTEGER"]) {
+    if (!inviteCols.has(column.split(" ")[0]!)) db.run(`ALTER TABLE invite_codes ADD COLUMN ${column}`);
+  }
   // Nor had admin API keys explicit scopes (JSON array; legacy NULL decodes to ["*"]).
   if (!db.rows("PRAGMA table_info(admin_keys)").some((r) => r.name === "scopes")) db.run("ALTER TABLE admin_keys ADD COLUMN scopes TEXT");
   // Nor had workspaces relays of their own (a JSON array of URLs, null for none), before they could have.
@@ -171,6 +174,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   if (!marked.has("l4es_enabled")) db.run("ALTER TABLE workspaces ADD COLUMN l4es_enabled INTEGER");
   if (!marked.has("cloud_stations")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations INTEGER");
   if (!marked.has("cloud_station_size")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_station_size TEXT");
+  if (!marked.has("cloud_stations_expires_at")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations_expires_at INTEGER");
+  if (!marked.has("platform_hub_opt_in")) db.run("ALTER TABLE workspaces ADD COLUMN platform_hub_opt_in INTEGER");
   db.ctx.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS hub_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),

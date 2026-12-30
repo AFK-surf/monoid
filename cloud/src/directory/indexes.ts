@@ -56,6 +56,8 @@ export const LATE_INDEXES: readonly LateIndex[] = [
   // l4es.ts platform cloud station quota counts: workspace-level and account-level.
   ["managed_stations_platform_by_workspace", "managed_stations", "(workspace) WHERE pool = 'platform'"],
   ["workspaces_by_creator_cloud", "workspaces", "(created_by) WHERE cloud_stations IS NULL"],
+  // l4es.ts timed platform cloud station expiry sweep and alarm scheduling.
+  ["workspaces_cloud_expires", "workspaces", "(cloud_stations_expires_at) WHERE cloud_stations_expires_at IS NOT NULL"],
 ];
 
 /** What calls are given between two, in seconds: from the end of one, however long it took, to the start of the next. */

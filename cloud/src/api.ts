@@ -82,7 +82,7 @@ const STATUS: Record<string, number> = {
   feedback_not_found: 404, unauthorized: 401, invalid_cursor: 400,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, invalid_move_to: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, relay_move_forbidden: 403, relay_not_movable: 409, relay_now_required: 409, relay_taken: 409, relay_elsewhere: 409, relay_move_conflict: 409, invalid_request: 400,
-  hub_not_configured: 404, hub_kick_cooldown: 503, credential_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_not_enabled: 403, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_platform_not_configured: 503, l4es_expired: 409, cloud_station_system_not_allowed: 403, cloud_station_size_not_allowed: 403, too_many_cloud_stations: 429, platform_force_delete_forbidden: 409, station_failed: 409, station_starting: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
+  hub_not_configured: 404, hub_kick_cooldown: 503, credential_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_not_enabled: 403, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_platform_not_configured: 503, l4es_expired: 409, cloud_station_expired: 403, cloud_station_system_not_allowed: 403, cloud_station_size_not_allowed: 403, too_many_cloud_stations: 429, platform_force_delete_forbidden: 409, station_failed: 409, station_starting: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
   invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
   active_subscription: 409, account_deleting: 409, already_subscribed: 409, checkout_in_progress: 409, billing_env_changed: 409, no_billing_customer: 404, billing_customer_conflict: 409, billing_not_configured: 503, invalid_return_url: 400, invalid_plan: 400, invalid_billing_env: 400,
 };
@@ -1670,6 +1670,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (kind === "provision-keys" && !target && method === "POST") return directory(() => dir.createProvisionKey(sub, ws, input.name, input.days));
   // Its owners and admins turn off what the admin let on making it: platform operators making its keys without being its owners.
   if (kind === "operator-provision" && !target && method === "DELETE") return directory(() => dir.revokeOperatorProvision(sub, ws));
+  // Its owner revokes explicit platform cloud station Hub opt-in and immediately pushes updated state to disconnect Hub.
+  if (kind === "platform-hub" && !target && method === "DELETE") return directory(() => dir.revokePlatformHubOptIn(sub, ws));
   if (kind === "provision-keys" && target && !action && method === "DELETE") return directory(async () => {
     const { id, name, prefix } = await dir.revokeProvisionKey(sub, ws, target);
     return { id, name, prefix, ok: true };
@@ -2327,15 +2329,25 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
     await dir.adminDeleteWorkspace(remove[1]!, actor.sub);
     await revokeRetiredBestEffort(env);
   }));
-  // Enables or disables Monoid Hub for a workspace (allowlist): { enabled: boolean, transport_mode?: "hybrid" | "hub_only" | null }.
+  // Enables or disables Monoid Hub for a workspace (allowlist): { enabled?: boolean, transport_mode?: "hybrid" | "hub_only" | null, platform_hub_opt_in?: boolean }.
   const wsHub = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/hub$/.exec(path);
   if (wsHub && method === "POST") {
-    if (typeof input.enabled !== "boolean") return reply({ error: "invalid_request" }, 400);
+    const hasEnabled = input.enabled !== undefined;
+    const hasPlatformOptIn = input.platform_hub_opt_in !== undefined;
+    if ((!hasEnabled && !hasPlatformOptIn) || (hasEnabled && typeof input.enabled !== "boolean") || (hasPlatformOptIn && typeof input.platform_hub_opt_in !== "boolean")) {
+      return reply({ error: "invalid_request" }, 400);
+    }
     const detail = [
-      onOff(input.enabled),
+      hasEnabled ? onOff(input.enabled as boolean) : "",
+      hasPlatformOptIn ? `platform_hub_opt_in=${onOff(input.platform_hub_opt_in as boolean)}` : "",
       typeof input.transport_mode === "string" ? `transport_mode=${input.transport_mode}` : input.transport_mode === null ? "transport_mode=hybrid" : "",
     ].filter(Boolean).join(" ");
-    return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, detail, () => directory(() => dir.adminSetWorkspaceHub(wsHub[1]!, input.enabled as boolean, input.transport_mode)));
+    return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, detail, () => directory(() => dir.adminSetWorkspaceHub(
+      wsHub[1]!,
+      hasEnabled ? (input.enabled as boolean) : undefined,
+      input.transport_mode,
+      hasPlatformOptIn ? (input.platform_hub_opt_in as boolean) : undefined,
+    )));
   }
   // Enables or disables L4ES compute for a workspace (allowlist): { enabled: boolean }.
   const wsL4es = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/l4es$/.exec(path);
@@ -2386,13 +2398,26 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
       ),
     }));
   }
-  // { note?, days?, beta?: boolean }: with beta, whoever redeems it is let into the test channel too.
+  // { note?, days?, beta?: boolean, cloud_stations?, cloud_station_size?, cloud_station_ttl_seconds?, platform_hub_opt_in?: boolean }
   if (path === "/v1/admin/invite-codes" && method === "POST") {
     if (input.beta !== undefined && input.beta !== null && typeof input.beta !== "boolean") return reply({ error: "invalid_request" }, 400);
-    const detail = [text(input.note).trim(), typeof input.days === "number" ? `days=${input.days}` : "", input.beta === true ? "beta" : ""].filter(Boolean).join(" · ");
+    const detail = [
+      text(input.note).trim(),
+      typeof input.days === "number" ? `days=${input.days}` : "",
+      input.beta === true ? "beta" : "",
+      typeof input.cloud_stations === "number" ? `cloud_stations=${input.cloud_stations}` : "",
+      typeof input.cloud_station_size === "string" ? `size=${input.cloud_station_size}` : "",
+      typeof input.cloud_station_ttl_seconds === "number" ? `ttl=${input.cloud_station_ttl_seconds}s` : "",
+      input.platform_hub_opt_in === true ? "platform_hub_opt_in" : "",
+    ].filter(Boolean).join(" · ");
     let made = "";
     const response = await directory(async () => {
-      const code = await dir.createInviteCode(actor.sub, input.note, input.days, input.beta === true);
+      const code = await dir.createInviteCode(actor.sub, input.note, input.days, input.beta === true, {
+        cloud_stations: input.cloud_stations,
+        cloud_station_size: input.cloud_station_size,
+        cloud_station_ttl_seconds: input.cloud_station_ttl_seconds,
+        platform_hub_opt_in: input.platform_hub_opt_in,
+      });
       made = code.code;
       return { ...code, ...inviteLinks(env, code.code) };
     });
