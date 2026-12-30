@@ -196,7 +196,10 @@ fn ClientCore::evaluate_screen_card_topic(self : ClientCore, id : Int64, topic :
     Some(m) => Some(views::ScreensHeld::{ screens: m.list, outdated: m.outdated, browser: m.browser, phones: m.phones })
     None => None
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ScreenCard", views::screen_card(self.screens_env(st), h, self.link_up(st), screen)), None))
+  match views::screen_card(self.screens_env(st), h, self.link_up(st), screen) {
+    Some(card) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::ScreenCard(card)))
+    None => Some(protocol::CoreEvent::Value(id, base_codec::Json::Null, None))
+  }
 }
 
 /// The `terminalCard` topic (`terminals.ts` `terminalCard`).
@@ -217,7 +220,7 @@ fn ClientCore::evaluate_terminal_card_topic(self : ClientCore, id : Int64, topic
     None => None
   }
   let link = station_page(st, "terminal", terminal)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("TerminalCard", views::terminal_card(h, self.link_up(st), terminal, link, self.lang)), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::TerminalCard(views::terminal_card_typed(h, self.link_up(st), terminal, link, self.lang))))
 }
 
 fn ClientCore::missing_param(self : ClientCore, field : String) -> protocol::CoreError {

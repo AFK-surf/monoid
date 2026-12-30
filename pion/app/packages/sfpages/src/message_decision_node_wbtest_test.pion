@@ -1208,3 +1208,214 @@ test "decision multi-select: the button counts what is ticked, 回复 then 回�
   decision_reply_reset()
   rows_reset()
 }
+
+///|
+fn dec_questions_msg(state : String, asked? : Bool, assignee? : String) -> sfbase::Message {
+  let asked = match asked { Some(v) => v, None => state == "asked" }
+  let q1 = codec::Json::Object(collections::ordered_map_from_array([
+    ("question", codec::Json::String("部署目标？")),
+    ("options", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("预发环境")), ("detail", codec::Json::String("先在预发验证稳定性")), ("recommended", codec::Json::True)])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("生产集群")), ("detail", codec::Json::String("直接发布到正式环境"))])),
+    ])),
+  ]))
+  let q2 = codec::Json::Object(collections::ordered_map_from_array([
+    ("question", codec::Json::String("要开启哪些检查？")),
+    ("multiple", codec::Json::True),
+    ("options", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("跑全量单测")), ("detail", codec::Json::String("包含核心与界面测试")), ("recommended", codec::Json::True)])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("离线截图对比")), ("detail", codec::Json::String("核对桌面与手机尺寸"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("更新文档")), ("detail", codec::Json::String("同步五语言词表"))])),
+    ])),
+  ]))
+  let card = collections::ordered_map_from_array([
+    ("type", codec::Json::String("questions")),
+    ("questions", codec::Json::Array([q1, q2])),
+  ])
+  if assignee is Some(who) {
+    card.set("assignee", codec::Json::String(who))
+    card.set("assigneeText", codec::Json::String("待 " + who + " 决策"))
+  }
+  let raw : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(19.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts19")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("发布前请确认以下两项")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(19.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("card", codec::Json::Object(card)),
+    ("asked", if asked { codec::Json::True } else { codec::Json::False }),
+  ])
+  if state == "settled" {
+    raw.set("decision", codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("dismissed", codec::Json::False),
+      ("text", codec::Json::String("你已回答 2 个问题")),
+      ("chosenAnswers", codec::Json::Array([
+        codec::Json::Array([codec::Json::String("生产集群")]),
+        codec::Json::Array([codec::Json::String("跑全量单测"), codec::Json::String("更新文档")]),
+      ])),
+    ])))
+  } else if state == "settled_free" {
+    raw.set("decision", codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("dismissed", codec::Json::False),
+      ("text", codec::Json::String("你已回复")),
+    ])))
+  }
+  sfbase::message_of(codec::Json::Object(raw))
+}
+
+///|
+test "multi-question card: progress lock-width, single+multi mix, draft persistence, submit answers, settled history, other-assignee confirm" {
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let calls : Array[(String, codec::Json)] = []
+  let doing = signals::signal(Option::None)
+  let msg = signals::signal(dec_questions_msg("asked"))
+  let t = dec_new_row(760.0, dec_src(doing, calls), fn() { msg.get() }, comma=true)
+  t.run_for(ui::move_most_ms)
+
+  // Starts at 0/2 disabled, locked width
+  let btn0 = t.get(.Button, label="回复 (0/2)")
+  if !btn0.disabled { panic("submit must be disabled at 0/2") }
+  let init_rect = btn0.rect
+
+  // Pick Q1 option 1 ("预发环境") -> 1/2 still disabled, same button width
+  let opt1 = t.get(.Button, label="预发环境")
+  t.tap(opt1.rect.0 + opt1.rect.2 / 2.0, opt1.rect.1 + opt1.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let btn1 = t.get(.Button, label="回复 (1/2)")
+  if !btn1.disabled { panic("submit must stay disabled at 1/2") }
+  if (btn1.rect.2 - init_rect.2).abs() > 0.5 { panic("submit button width shifted from \{init_rect.2} to \{btn1.rect.2}") }
+
+  // Replace Q1 with option 2 ("生产集群") -> still 1/2
+  let opt2 = t.get(.Button, label="生产集群")
+  t.tap(opt2.rect.0 + opt2.rect.2 / 2.0, opt2.rect.1 + opt2.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !t.get(.Button, label="回复 (1/2)").disabled { panic("replacing single-select must keep 1/2 disabled") }
+
+  // Toggle Q2 checkbox 2 ("更新文档") BEFORE checkbox 0 ("跑全量单测") -> 2/2 enabled "回复", submits in card order!
+  let cbs = t.all(.Checkbox)
+  if cbs.length() != 3 { panic("expected 3 checkboxes for Q2, got \{cbs.length()}") }
+  t.tap(cbs[2].rect.0 + cbs[2].rect.2 / 2.0, cbs[2].rect.1 + cbs[2].rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let btn_ready = t.get(.Button, label="回复")
+  if btn_ready.disabled { panic("submit must be enabled when all questions answered") }
+  if (btn_ready.rect.2 - init_rect.2).abs() > 0.5 { panic("submit button width shifted at ready state") }
+  t.tap(cbs[0].rect.0 + cbs[0].rect.2 / 2.0, cbs[0].rect.1 + cbs[0].rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+
+  // Remount verifies draft persistence across virtual-list scroll
+  t.dispose()
+  let t2 = dec_new_row(760.0, dec_src(doing, calls), fn() { msg.get() }, comma=true)
+  t2.run_for(ui::move_most_ms)
+  let btn_after_remount = t2.get(.Button, label="回复")
+  if btn_after_remount.disabled { panic("draft must survive remount") }
+
+  // Submit sends decision.answer with answers: [["生产集群"], ["跑全量单测", "更新文档"]]
+  t2.tap(btn_after_remount.rect.0 + btn_after_remount.rect.2 / 2.0, btn_after_remount.rect.1 + btn_after_remount.rect.3 / 2.0)
+  t2.run_for(ui::move_most_ms)
+  let sent = collections::arr_filter(calls, fn(c) { c.0 == "decision.answer" })
+  if sent.length() != 1 { panic("expected 1 decision.answer call, got \{sent.length()}") }
+  let payload = sent[0].1.stringify()
+  if !payload.contains("\"answers\":[[\"生产集群\"],[\"跑全量单测\",\"更新文档\"]]") {
+    panic("unexpected answers payload: " + payload)
+  }
+
+  // Settled state shows trigger and opens read-only history panel
+  msg.set(dec_questions_msg("settled"))
+  t2.run_for(ui::move_most_ms)
+  let trigger = t2.find("你已回答 2 个问题")
+  if trigger is Option::None { panic("settled questions trigger missing") }
+  let tr_rect = collections::opt_unwrap(t2.rect_of("你已回答 2 个问题"))
+  t2.tap(tr_rect.0 + tr_rect.2 / 2.0, tr_rect.1 + tr_rect.3 / 2.0)
+  t2.run_for(ui::move_most_ms)
+  if t2.find("部署目标？") is Option::None || t2.find("要开启哪些检查？") is Option::None {
+    panic("history panel missing question headings")
+  }
+  t2.dispose()
+
+  // settled_free: free-text reply settles card to "你已回复" and clears question_picks draft
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let msg_free = signals::signal(dec_questions_msg("asked"))
+  let t_free = dec_new_row(760.0, dec_src(doing, calls), fn() { msg_free.get() }, comma=true)
+  t_free.run_for(ui::move_most_ms)
+  let fo1 = t_free.get(.Button, label="预发环境")
+  t_free.tap(fo1.rect.0 + fo1.rect.2 / 2.0, fo1.rect.1 + fo1.rect.3 / 2.0)
+  t_free.run_for(ui::move_most_ms)
+  if question_picks.is_empty() { panic("draft must be populated before free-text settlement") }
+  msg_free.set(dec_questions_msg("settled_free"))
+  t_free.run_for(msg_part_leave_ms + ui::move_most_ms)
+  if t_free.find("你已回复") is Option::None { panic("settled_free fallback text missing") }
+  if !question_picks.is_empty() { panic("settled_free must clear question_picks draft") }
+  t_free.dispose()
+
+  // !m.mine (other assignee): picking options does not confirm; clicking submit opens confirm once
+  sf::presenters_reset()
+  decision_reply_reset()
+  let calls_other : Array[(String, codec::Json)] = []
+  let t3 = dec_new_row(760.0, dec_src(doing, calls_other), fn() { dec_questions_msg("asked", asked=false, assignee="lin@example.com") }, comma=true)
+  t3.run_for(ui::move_most_ms)
+  let o1 = t3.get(.Button, label="预发环境")
+  t3.tap(o1.rect.0 + o1.rect.2 / 2.0, o1.rect.1 + o1.rect.3 / 2.0)
+  t3.run_for(ui::move_most_ms)
+  if t3.find("代为回答？") is Some(_) { panic("picking options must not trigger confirm dialog") }
+  let cb0 = t3.all(.Checkbox)[0]
+  t3.tap(cb0.rect.0 + cb0.rect.2 / 2.0, cb0.rect.1 + cb0.rect.3 / 2.0)
+  t3.run_for(ui::move_most_ms)
+  if t3.find("代为回答？") is Some(_) { panic("toggling checkbox must not trigger confirm dialog") }
+  let sub_btn = t3.get(.Button, label="回复")
+  t3.tap(sub_btn.rect.0 + sub_btn.rect.2 / 2.0, sub_btn.rect.1 + sub_btn.rect.3 / 2.0)
+  t3.run_for(ui::move_most_ms)
+  if t3.find("代为回答？") is Option::None { panic("submitting other assignee card must trigger confirm dialog") }
+  if calls_other.length() != 0 { panic("must not call decision.answer before confirm") }
+  t3.dispose()
+
+  sf::set_comma_look(false)
+  sf::presenters_reset()
+  decision_reply_reset()
+  rows_reset()
+}
+
+///|
+test "multi-question card: 4 viewports x 2 looks (Comma & Glass) have zero corner faults and zero truncation" {
+  let faults : Array[String] = []
+  for comma in [true, false] {
+    for vp in [(320.0, 568.0, 2), (390.0, 844.0, 2), (768.0, 1024.0, 0), (1280.0, 800.0, 0)] {
+      let (w, h, platform) = vp
+      sf::presenters_reset()
+      rows_reset()
+      decision_reply_reset()
+      let name = "questions comma=\{comma} \{dmath::format_double_shortest(w)}x\{dmath::format_double_shortest(h)}"
+      let t = dec_new_row(w, dec_src(signals::signal(Option::None), []), fn() { dec_questions_msg("asked") }, platform=platform, h=h, comma=comma)
+      t.run_for(ui::move_most_ms)
+      let corners = t.corner_faults()
+      if !corners.is_empty() {
+        faults.push(name + " corner_faults: " + corners.join(" | "))
+      }
+      if collections::arr_iter(t.words()).any(fn(x) { x.0.ends_with("…") }) {
+        faults.push(name + ": unexpected truncation")
+      }
+      if collections::arr_iter(t.words()).any(fn(x) { x.2 < 0.0 }) {
+        faults.push(name + ": words over top")
+      }
+      t.dispose()
+    }
+  }
+  sf::set_comma_look(false)
+  sf::presenters_reset()
+  decision_reply_reset()
+  rows_reset()
+  if !faults.is_empty() {
+    panic(faults.join("\n"))
+  }
+}

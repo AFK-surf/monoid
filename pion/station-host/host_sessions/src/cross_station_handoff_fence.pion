@@ -66,20 +66,53 @@ fn handle_connect_route_cas_or_read_db(
   Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
 }
 
-/// What a connect message is refused with that was on its way here by its thread's route as the thread went on from here. Taken here it would
-/// be lost, as nobody hears that thread here any more: its connect's station hands it on by the route as it is by then
-/// (`PeerConnectRouteJob::passed_on`).
+/// What a connect message is refused with that came here by its thread's route though the thread went on from here. Taken here it would be
+/// lost, as nobody hears that thread here any more: its connect's station hands it on (`PeerConnectRouteJob::followed`), to the station
+/// named after these words where this one knows it (`thread_went_of`), else by the route as it is by then.
 let THREAD_WENT : String = "the thread went on to another station while this was on its way"
 
 // The longest that one may be on its way: twice what a station waits for another's answer. After that a thread is looked at as any other here.
+// (one that the Hub kept for this station while it was away counts as of then, however late it comes)
 let THREAD_WENT_MS : Int64 = 60000L
 
-/// Whether thread `tid` of `connect` went on to another station just now, with the chat that heard it here: alone, or with its files.
-/// (`head`: a Feishu connect's id without the station that it was first added on, as that of its threads may name another one.)
-fn thread_just_went(t : sql_db::Db, tid : Int64, connect : String, head : String, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
-  let went = "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE m.thread=?1 AND (m.connect=?2 OR (?3<>'' AND (m.connect=?3 OR m.connect LIKE ?3 || '@%'))) AND s.ws LIKE 'handed:%' AND COALESCE(m.left_at,h.at)>?4 LIMIT 1"
-  let its = [sql_db::int64_to_json(tid), base_codec::json_str(connect), base_codec::json_str(head), sql_db::int64_to_json(now_ms - THREAD_WENT_MS)]
-  Ok(t.first(went, its)?.is_some())
+/// The station that refusal `e` says the thread went on to ("": it does not say). None: refused for another reason.
+fn thread_went_of(e : String) -> Option[String] {
+  let named = THREAD_WENT + ": "
+  if e == THREAD_WENT { Some("") } else if e.starts_with(named) { Some(e.slice(named.length(), e.length())) } else { None }
+}
+
+/// Refuses what is said in thread `tid` of `connect`, as `said`, where the chat that heard it here went on to another station: the last one
+/// that did, as a thread is one station's. A chat that went with its files is where this station handed it, however long ago: the routes
+/// at other stations follow it last, and they may have been away. One that went alone followed its routes, so only what was on its way
+/// by then still comes. (`said` "": it came by no route, or as its thread was placed here anew. `head`: a Feishu connect's id without the
+/// station that it was first added on, as that of its threads may name another one. `sent_ms`: since when it is on its way here. `left`: when
+/// the last chat that is still here left the thread, 0: none did. One that did so later had it last.)
+fn refuse_thread_gone(t : sql_db::Db, said : String, data : String, ws : String, tid : Int64, connect : String, head : String, sent_ms : Int64, left~ : Int64) -> Result[Unit, sql_db::SqlError] {
+  if said == "" { return Ok(()) }
+  let went = "SELECT CASE WHEN m.left_at IS NULL THEN h.station END AS at, COALESCE(m.left_at,h.at) AS since FROM thread_sessions m JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE m.thread=?1 AND (m.connect=?2 OR (?3<>'' AND (m.connect=?3 OR m.connect LIKE ?3 || '@%'))) AND s.ws LIKE 'handed:%' ORDER BY since DESC LIMIT 1"
+  let its = [sql_db::int64_to_json(tid), base_codec::json_str(connect), base_codec::json_str(head)]
+  let row = match t.first(went, its)? { Some(r) => r; None => return Ok(()) }
+  let (at, since) = (text_column(row, "at"), int_column(row, "since"))
+  if since < left { return Ok(()) }
+  if at == "" { return if since > sent_ms - THREAD_WENT_MS { Err(reject(said)) } else { Ok(()) } }
+  if station_left(read_inbound_json_opt(None, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null()), ws, at) { return Ok(()) }
+  Err(reject(said + ": " + at))
+}
+
+/// Whether refusal `e` of a message that this station's own connect took says that its thread went on from here (`refuse_thread_gone`), as the
+/// message was on its way to the store: it comes again, and goes by the route then, which is made to say where that is if it does not yet.
+fn sent_after_its_thread(db : sql_db::Db, data : String, ev : host_connects::ConnectInboundEvent, e : String) -> Bool {
+  let at = match thread_went_of(e) { Some(at) => at; None => return false }
+  let here = match read_inbound_json_opt(None, data + "/mesh/cloud.json") { Some(cloud) => field(cloud, "station"); None => "" }
+  if at != "" && here != "" { let _ = handoff_local_route_cas_db(db, here, ev.connect_id, ev.channel, ev.thread_ts, at, here) }
+  true
+}
+
+/// The key of a chat that begins in a thread: `own`, that thread's. Where the chat that has it went on to another
+/// station (gone from the workspace since, or the message would be there), a new one: that chat keeps its row here.
+fn key_in_thread(t : sql_db::Db, connect : String, own : String) -> Result[String, sql_db::SqlError] {
+  let went = t.first("SELECT 1 FROM sessions WHERE key=?1 AND ws LIKE 'handed:%'", [base_codec::json_str(own)])?
+  Ok(if went.is_some() { connect + ":s-" + host_upkeep::random_hex(8) } else { own })
 }
 
 fn feishu_api_is_write_verb(api_method : String, params : base_codec::Json) -> Bool {

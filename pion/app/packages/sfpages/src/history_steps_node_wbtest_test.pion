@@ -1351,7 +1351,7 @@ test "history references keep named and bare chat targets beside emoji" {
   let bare = "https://app.still.fail/o/ws1/st1/chat%3Ac-2?history=5"
   let base = sffixture::fixture("history")
   let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
-    if n == "chatRow" { sfbase::Topic::{ value: Some(sfpages_parse_json("{\"title\":\"Live title\"}")), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
+    if n == "chatRow" { sfbase::Topic::{ value: Some(sfpages_parse_json("{\"id\":\"c-2\",\"session\":\"c-2\",\"title\":\"Live title\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\"}")), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
   }, topic_keyed: fn(_, _, _, _) { Option::None } }
   let opened : Array[String] = []
   let msg = core_bus::TypedHistoryMessage::{

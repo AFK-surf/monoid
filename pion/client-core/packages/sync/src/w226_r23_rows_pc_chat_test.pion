@@ -459,7 +459,7 @@ test "w226 PcState guards, pc_settle, pc_settle_left, and pc_roster: collision, 
   core_p.db = db_p
   core_p.pc_check_profile_generation()
   core_p.pc.soon_pending = true
-  let left = PcRegroupLeft::{ sig: rp.sig, plain: [], plain_at: 0, shares: [], shares_at: 0, keys: [], keys_seen: Map::new(), keys_at: 0, allowed: Map::new(), heads: Map::new() }
+  let left = PcRegroupLeft::{ sig: rp.sig, plain: [], plain_at: 0, shares: [], shares_at: 0, keys: [], keys_seen: Map::new(), keys_at: 0, key_delta: Map::new(), key_dropped: Map::new(), key_known: Map::new(), allowed: Map::new(), heads: Map::new() }
   mode[0] = "left-switch"
   core_p.pc_settle_left(OPS_WS, rp, left, false)
   w226_must(hook_hits[0] == 5, "left-switch hook fired")

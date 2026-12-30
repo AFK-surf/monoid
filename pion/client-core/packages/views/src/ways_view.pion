@@ -3,6 +3,7 @@
 // (`client/core-ts/src/views/ways-stations.ts` `keptOf`, `newer`). Pure.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// A relay of the workspace's own, and who added it where that is known (`OwnRelay`).
@@ -230,21 +231,6 @@ pub fn ways_host(url : String) -> String {
   }
 }
 
-fn wv_row(id : String, kind : String, name : String, own : Bool, by : Option[String], on : Bool) -> base_codec::Json {
-  let fs : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(id)),
-    ("kind", base_codec::json_str(kind)),
-    ("name", base_codec::json_str(name)),
-    ("own", base_codec::json_bool(own)),
-  ]
-  match by {
-    Some(b) => fs.push(("by", base_codec::json_str(b)))
-    None => ()
-  }
-  fs.push(("on", base_codec::json_bool(on)))
-  base_codec::json_obj(fs)
-}
-
 /// `waysView`: still.fail's relays (`relays`, what each is called: `names`, by URL), the workspace's own (who added
 /// each: `by`, by URL) and what it turned off, as `WorkspaceWaysView` says them (without `agyFileInput`).
 pub fn ways_view(
@@ -254,7 +240,7 @@ pub fn ways_view(
   off : Array[String],
   by : Array[(String, String)],
   lang : String,
-) -> (Array[base_codec::Json], Int, String) {
+) -> (Array[core_bus::TypedWayRow], Int, String) {
   let is_off = fn(id : String) -> Bool {
     for i in 0..<off.length() {
       if ways_same(off[i], id) {
@@ -289,14 +275,14 @@ pub fn ways_view(
       ours.push(relays[i])
     }
   }
-  let rows : Array[base_codec::Json] = []
+  let rows : Array[core_bus::TypedWayRow] = []
   let mut n_off = 0
   for i in 0..<ours.length() {
     let on = !ours_off && !is_off(ours[i])
     if !on {
       n_off += 1
     }
-    rows.push(wv_row(ours[i], "relay", named(ours[i]), false, None, on))
+    rows.push(core_bus::TypedWayRow::{ id: ours[i], kind: "relay", name: named(ours[i]), own: false, by: None, on })
   }
   for i in 0..<own.length() {
     let url = own[i]
@@ -322,7 +308,7 @@ pub fn ways_view(
     if !on {
       n_off += 1
     }
-    rows.push(wv_row(url, "relay", ways_host(url), true, who, on))
+    rows.push(core_bus::TypedWayRow::{ id: url, kind: "relay", name: ways_host(url), own: true, by: who, on })
   }
   let kinds = ["lan", "tailnet", "direct"]
   for i in 0..<kinds.length() {
@@ -330,7 +316,7 @@ pub fn ways_view(
     if !on {
       n_off += 1
     }
-    rows.push(wv_row(kinds[i], kinds[i], "", false, None, on))
+    rows.push(core_bus::TypedWayRow::{ id: kinds[i], kind: kinds[i], name: "", own: false, by: None, on })
   }
   let label = if n_off == 0 {
     i18n::tr(lang, "core-views.ways.all_on")
@@ -338,16 +324,4 @@ pub fn ways_view(
     i18n::tr(lang, "core-views.ways.some_off", [("n", n_off.to_string())])
   }
   (rows, n_off, label)
-}
-
-/// The `workspaceWays` value (`WorkspaceWaysView`): the ways, how many are off, its words, and whether the
-/// workspace's messages to Antigravity chats go as pasted-text files (`agyFileInput`).
-pub fn workspace_ways_json(rows : Array[base_codec::Json], n_off : Int, label : String, git_identity : base_codec::Json, agy_file_input : Bool) -> base_codec::Json {
-  base_codec::json_obj([
-    ("ways", base_codec::json_arr(rows)),
-    ("off", base_codec::json_int(n_off)),
-    ("offLabel", base_codec::json_str(label)),
-    ("gitIdentity", git_identity),
-    ("agyFileInput", base_codec::json_bool(agy_file_input)),
-  ])
 }

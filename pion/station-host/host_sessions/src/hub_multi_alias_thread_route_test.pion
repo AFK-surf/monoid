@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_jobs"
 import "station_mesh"
@@ -515,4 +516,99 @@ test "hub_multi_alias_E: cross-workspace isolation, new-thread fallback, and can
   }
   db_e3.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_e3)
+}
+
+test "hub_multi_alias_F: what the Hub gives of a chat that went goes after it, and begins or reaches another here once that station left" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws-a"
+  let desc = hma_hub_desc(ws)
+  let data = rc_test_dir("hma-f")
+  let db = cei_open_db(data)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let owner = TurnOwner::{ ..wt_test_owner(data), port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  hma_write_aliases(data, [("hub-bot@hub.ws-a", "hub-bot", desc)])
+  hma_seed_session(db, data, "s-went", "hub-bot@hub.ws-a", "handed:" + ws)
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','600.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-went','hub-bot@hub.ws-a',100,NULL);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-went','st-b','ws-a',1,1,500);",
+    ).is_ok(),
+    "a chat that went to st-b",
+  )
+  let (engine, plane, remoting, _) = hma_open_remoting(w, data, db, owner, "st-a", ws)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, Channel::new(8))
+    let mut n = 1
+    // (the stations of the workspace as this one was told, whether its bot is mentioned, and who hears it)
+    for row in [
+      ("[]", true, "st-b"),
+      ("[{\"id\":\"st-a\"},{\"id\":\"st-b\"}]", true, "st-b"),
+      ("[{\"id\":\"st-a\"}]", false, "nobody"),
+      ("[{\"id\":\"st-a\"}]", true, "another chat"),
+      ("[{\"id\":\"st-a\"}]", false, "another chat"),
+      // (that station is back: the thread is that other chat's by now, until that one goes too)
+      ("[{\"id\":\"st-a\"},{\"id\":\"st-b\"}]", false, "another chat"),
+      ("[{\"id\":\"st-a\"},{\"id\":\"st-b\"},{\"id\":\"st-c\"}]", false, "st-c"),
+    ] {
+      let (peers, mention, whose) = row
+      if whose == "st-c" { debug_assert(db.exec("INSERT INTO handed_over(session,station,ws,thread,there,at) SELECT key,'st-c','ws-a',1,1,600 FROM sessions WHERE key<>'s-went'; UPDATE sessions SET ws='handed:ws-a'").is_ok(), "that one goes") }
+      n += 1
+      let cloud = "{\"station\":\"st-a\",\"workspace\":\"" + ws + "\",\"peers\":" + peers + "}"
+      debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", cloud.to_bytes(), mode=384), "write cloud.json")
+      let ts = "600." + n.to_string()
+      let body = hma_msg_req("hub-bot@hub", desc, "CDEMO", "600.1", ts, "word " + ts, mention)
+      while plane.input.try_recv() is Ok(Some(_)) {}
+      remoting.connect_event(w, s, engine, owner, hma_hub_req(ws, body, plane, "ws://hub-hma.example/ws", "st-a", n.to_int64(), "hma-f-" + ts), body)
+      let mut heard = ""
+      while plane.input.try_recv() is Ok(Some(said)) { if let host_mesh::PlaneMessage::Ask(_, to, _, _, _, _) = said { heard = to } }
+      if heard == "" { heard = chr_text(db, "SELECT COALESCE((SELECT CASE WHEN d.session='s-went' THEN 'the chat that went' ELSE 'another chat' END FROM entries e JOIN deliveries d ON d.thread=e.thread AND d.n=e.n WHERE e.ts=?1),'nobody') AS v", [base_codec::json_str(ts)]) }
+      debug_assert(heard == whose, peers + ", " + ts + ": " + heard)
+    }
+    launches.close()
+  })
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "hub_multi_alias_G: a chat that went switches at the Hub the route that is its station's still, and no other" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws-a"
+  let data = rc_test_dir("hma-g")
+  let db = cei_open_db(data)
+  // (a chat that comes here is given the first name of its connector)
+  let (first, other) = ("legacy@st-old", "hub-other@hub.ws-a")
+  hma_write_aliases(data, [(first, "hub-bot", hma_hub_desc(ws)), ("hub-bot@hub.ws-a", "hub-bot", hma_hub_desc(ws)), (other, "hub-other", hma_hub_desc(ws))])
+  hma_seed_session(db, data, "s-went", "hub-bot@hub.ws-a", "handed:" + ws)
+  for its in [first, other] { hma_seed_session(db, data, "of " + its, its, ws) }
+  let joins = "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,"
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','600.1',100);" + joins + "'s-went','hub-bot@hub.ws-a',100,NULL);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-went','st-b','ws-a',1,1,500);",
+    ).is_ok(),
+    "a chat that went to st-b",
+  )
+  let out = host_upkeep::HandOut::{ data, here: "st-a", home: ws, id: "h-g", to: "st-b", to_name: "st-b", ws, keys: ["s-went"], lang: hhp_words(), stopped_for: "", no_history: false }
+  // (whose the Hub says its thread is, whose chat began in it at st-a by the time that it says so, and what becomes of its route)
+  for row in [("st-a", "", "to st-b"), ("st-b", "", "left"), ("st-c", "", "left"), ("", "", "asked again"), ("st-a", other, "to st-b"), ("st-a", first, "left")] {
+    let (at, began, comes) = row
+    let mut made = "left"
+    let done = handover_routes_with(
+      out,
+      db,
+      ws,
+      fn(_ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] {
+        if began != "" { debug_assert(db.exec(joins + "'of " + began + "','" + began + "',501,NULL)").is_ok(), "it began") }
+        Ok(base_codec::json_obj([("found", base_codec::json_bool(at != "")), ("station", base_codec::json_str(at)), ("revision", base_codec::json_int(7))]))
+      },
+      fn(_ : String, _ : String, _ : String, _ : String, to : String, _ : base_codec::Json) -> Result[Unit, String] { made = "to " + to; Ok(()) },
+      fn(_ : String, _ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] { panic("no other station is asked") },
+    )
+    if done.is_err() { made = "asked again" }
+    debug_assert(made == comes, at + ", began: " + began + ": " + made)
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

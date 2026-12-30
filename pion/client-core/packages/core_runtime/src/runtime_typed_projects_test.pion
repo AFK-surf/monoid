@@ -1,0 +1,115 @@
+// Native typed-bus regression test for `projects` and `project` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+import "views"
+
+fn rtp_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("runtime typed projects: " + msg)
+  }
+}
+
+test "runtime: projects and project go whole and typed on the bus, stay quiet when unchanged, and update on first note" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  // Seed one project row "P" on IT_ST1 with no PROJECTS.jsonl info yet.
+  h.canned.set(views::sql_project_summary(), [
+    base_codec::json_arr([
+      base_codec::json_str("P"),
+      base_codec::json_int(2),
+      base_codec::json_int(1),
+      base_codec::json_int(100),
+      base_codec::json_int(0),
+      base_codec::json_int(0),
+      base_codec::json_int(1),
+      base_codec::json_int(0),
+    ]),
+  ])
+  let _ = core_bus::enable(typed=true)
+  let take_projects = fn(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedProjectsView], String) {
+    let out : Array[core_bus::TypedProjectsView] = []
+    let other = StringBuilder::new()
+    for f in frames {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Projects(v)) => out.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        core_bus::CoreFrameKind::Ok(_, _) => ()
+        _ => other.write_string("?")
+      }
+    }
+    (out, other.to_string())
+  }
+  let take_project = fn(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedProjectDetailView], String) {
+    let out : Array[core_bus::TypedProjectDetailView] = []
+    let other = StringBuilder::new()
+    for f in frames {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Project(v)) => out.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        core_bus::CoreFrameKind::Ok(_, _) => ()
+        _ => other.write_string("?")
+      }
+    }
+    (out, other.to_string())
+  }
+  // 1) Initial subscriptions each deliver 1 native Typed frame (no Value/Delta/Same).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"projects\",\"scope\":\"" + IT_WS1 + "\"}}")
+  send(h, sess, "{\"id\":98,\"subscribe\":{\"topic\":\"project\",\"scope\":\"" + IT_WS1 + "\",\"name\":\"P\"}}")
+  let _ = drain_and_emit(sess)
+  let frames0 = rtc_frames()
+  let (p0s, p0o) = take_projects(frames0, 97L)
+  let (d0s, d0o) = take_project(frames0, 98L)
+  rtp_must(p0s.length() == 1 && p0o == "", "initial projects must be one Typed frame: len=" + p0s.length().to_string() + " other=" + p0o)
+  rtp_must(d0s.length() == 1 && d0o == "", "initial project must be one Typed frame: len=" + d0s.length().to_string() + " other=" + d0o)
+  let p0 = p0s[0]
+  let d0 = d0s[0]
+  rtp_must(p0.items.length() == 1 && p0.items.items[0].name == "P" && !p0.items.items[0].has_info, "initial projects item mismatch")
+  rtp_must(d0.name == "P" && !d0.has_info && d0.note is None && d0.info_revision is Some(_), "initial project detail mismatch")
+  // 2) Same-value refresh emits 0 frames for both topics.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "projects")
+  emit_topic_refresh(sess, "project")
+  let _ = drain_and_emit(sess)
+  let frames_same = rtc_frames()
+  let (ps_same, po_same) = take_projects(frames_same, 97L)
+  let (ds_same, do_same) = take_project(frames_same, 98L)
+  rtp_must(ps_same.length() == 0 && po_same == "", "unchanged projects must stay quiet: " + po_same)
+  rtp_must(ds_same.length() == 0 && do_same == "", "unchanged project must stay quiet: " + do_same)
+  // 3) Writing P's first note emits 1 Typed update each with hasInfo=true and updated infoRevision.
+  h.prefs.set(IT_WS1 + "\u{1}choice:projectsInfo", "{\"P\":{\"note\":\"first note\"}}")
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "projects")
+  emit_topic_refresh(sess, "project")
+  let _ = drain_and_emit(sess)
+  let frames1 = rtc_frames()
+  let (p1s, p1o) = take_projects(frames1, 97L)
+  let (d1s, d1o) = take_project(frames1, 98L)
+  rtp_must(p1s.length() == 1 && p1o == "", "updated projects must be one Typed frame: len=" + p1s.length().to_string() + " other=" + p1o)
+  rtp_must(d1s.length() == 1 && d1o == "", "updated project must be one Typed frame: len=" + d1s.length().to_string() + " other=" + d1o)
+  rtp_must(p1s[0].items.length() == 1 && p1s[0].items.items[0].has_info, "updated projects must set hasInfo=true")
+  rtp_must(d1s[0].has_info && d1s[0].note == Some("first note") && d1s[0].info_revision != d0.info_revision, "updated project must carry note and new infoRevision")
+  // 4) Subsequent unchanged refresh stays quiet.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "projects")
+  emit_topic_refresh(sess, "project")
+  let _ = drain_and_emit(sess)
+  let frames_same2 = rtc_frames()
+  let (ps_same2, po_same2) = take_projects(frames_same2, 97L)
+  let (ds_same2, do_same2) = take_project(frames_same2, 98L)
+  rtp_must(ps_same2.length() == 0 && po_same2 == "", "unchanged projects after note must stay quiet: " + po_same2)
+  rtp_must(ds_same2.length() == 0 && do_same2 == "", "unchanged project after note must stay quiet: " + do_same2)
+  // Always restore global typed-bus flag before leaving the test.
+  core_bus::disable()
+}

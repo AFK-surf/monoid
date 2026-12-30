@@ -107,6 +107,7 @@ pub fn pack_attachment(
   if !recode { return best }
   let config = precomp2::EncodeConfig::{
     max_depth:4, max_expand_ratio:16.0, max_total_output:268435456UL,
+    fast_check:false, enable_jpeg:true,
     enable_png_webp:true, max_webp_pixels:8300000UL,
     enable_pdf_predictor:false, enable_pdf_dct:true, enable_pdf_ascii:true,
     enable_pdf_images:true, max_pdf_filters:16,

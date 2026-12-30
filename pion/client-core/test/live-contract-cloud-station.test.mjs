@@ -1876,10 +1876,21 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
   station.cloudDown = true;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-station-"));
   signedIn(dataDir, station);
-  const core = new Core(dataDir, station.origin);
-  const state = { step: "station" };
-  onAbort(t, core, station, state);
+  let core = new Core(dataDir, "");
+  const state = { step: "keep the roster" };
   try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dataDir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, role: "owner", stations: [{ id: STATION_ID, name: "Contract Station", online: true }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dataDir, station.origin);
+    state.step = "station";
+    onAbort(t, core, station, state);
     await core.waitFor((m) => m.id === 0 && m.auth);
     // the host says the app's build (`client.device`), which every station request says on
     const device = await core.call(9, "client.device", { app: "desktop", build: BUILD });

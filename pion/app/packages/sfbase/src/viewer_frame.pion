@@ -47,12 +47,10 @@ pub fn viewer_place(vw : Viewer, src : Source) -> (Int, Int) {
   match vw.steps {
     .NoSteps => (-1, 0)
     .InChat(_, _) => {
-      let told = src.topic("imageNear", image_near_params(vw).unwrap_or(collections::ordered_map_new())).get().value
-      let at = match settings::field(told, "index") {
-        Some(codec::Json::Number(n, _)) => n.to_int()
-        _ => -1
+      match view_image_near(src.topic("imageNear", image_near_params(vw).unwrap_or(collections::ordered_map_new())).get().value) {
+        Some(v) => (match v.index { Some(n) => n.to_int(); Option::None => -1 }, v.count.to_int())
+        Option::None => (-1, 0)
       }
-      (at, settings::number(told, "count").to_int())
     }
     .InFolder(files) => {
       let mut at = -1

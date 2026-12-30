@@ -164,7 +164,7 @@ struct DrawnLink {
   href : String
   key : String
   chat : store::ChatNamed
-  agents : Array[base_codec::Json]
+  agents : Array[core_bus::TypedLinkedAgent]
   status : Option[String]
 }
 
@@ -198,7 +198,7 @@ pub struct DrawReads {
   mut linked_records : Bool
   // (what a linked chat's mention says of its agents and live status, by its key in `linked`: the record and language
   // it was made of, and them; let go of with its key)
-  mut linked_agents : Map[String, (String, String, Array[base_codec::Json], Option[String])]
+  mut linked_agents : Map[String, (String, String, Array[core_bus::TypedLinkedAgent], Option[String])]
   // (what `chat_linked_meta` keeps of the links no `chat` row names, by their key in `linked`, guarded by
   // `linked_meta_db` and `linked_meta_guard`: none where it keeps nothing of one)
   linked_meta : Map[String, Option[store::ChatLinkedMeta]]
@@ -302,7 +302,7 @@ fn DrawReads::named(
 /// What the mention of linked chat `k` (its key in `linked`) says of its agents and live status, of its record
 /// `json` in `lang` (present::linked_chat_meta_parts): made again only as its record or the language moved, none for one
 /// with no record.
-fn DrawReads::meta_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> (Array[base_codec::Json], Option[String]) {
+fn DrawReads::meta_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> (Array[core_bus::TypedLinkedAgent], Option[String]) {
   let raw = match json { Some(j) => j; None => return ([], None) }
   match self.linked_agents.get(k) {
     Some((was, in_lang, agents, status)) if was == raw && in_lang == lang => return (agents, status)
@@ -313,7 +313,7 @@ fn DrawReads::meta_of(self : DrawReads, k : String, json : Option[String], lang 
   (agents, status)
 }
 
-fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> Array[base_codec::Json] {
+fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> Array[core_bus::TypedLinkedAgent] {
   self.meta_of(k, json, lang, shared).0
 }
 
@@ -780,11 +780,8 @@ fn draw_message_fields(m : core_bus::TypedChatMessage, lang : String, patches : 
       let c = link.chat
       let agents : Option[core_bus::Rows[core_bus::TypedLinkedAgent]] = if link.agents.length() > 0 {
         let la : Array[core_bus::TypedLinkedAgent] = []
-        for a in link.agents {
-          let ta : Option[core_bus::TypedLinkedAgent] = present::typed_from_json(a)
-          if let Some(ta) = ta { la.push(ta) }
-        }
-        if la.length() > 0 { Some(core_bus::Rows::of(la)) } else { None }
+        for a in link.agents { la.push(a) }
+        Some(core_bus::Rows::of(la))
       } else { None }
       let resolved = views::chat_title_candidate(c.title)
       arr.push(core_bus::TypedLinkedChat::{
@@ -809,9 +806,7 @@ fn draw_message_fields(m : core_bus::TypedChatMessage, lang : String, patches : 
 let FILE_KEPT_HELD : Int = 1024
 
 fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedChatView, station : String, memo : DrawReads, lang : String) -> core_bus::TypedChatView {
-  let owner_agents : Array[base_codec::Json] = []
-  for a in view.agents.items { owner_agents.push(present::typed_to_json(a)) }
-  let owner_of = present::attachment_owner(owner_agents)
+  let owner_of = present::attachment_owner_typed(view.agents.items)
   let parts : Array[(String, String)] = []
   let seen_parts : Map[String, Bool] = Map::new()
   let linked : Map[String, String] = Map::new()
@@ -1005,7 +1000,7 @@ fn ClientCore::station_now_cached(self : ClientCore, origin : String) -> sql::Sq
 // A record and the language determine the agent list and live status. Pages keep their own references
 // when the next insertion replaces the oldest entry in this ring.
 struct LinkedAgentsCache {
-  entries : Map[String, (Array[base_codec::Json], Option[String])]
+  entries : Map[String, (Array[core_bus::TypedLinkedAgent], Option[String])]
   mut keys : Array[String]
   mut next : Int
 }
@@ -1020,7 +1015,7 @@ fn LinkedAgentsCache::clear(self : LinkedAgentsCache) -> Unit {
   self.next = 0
 }
 
-fn LinkedAgentsCache::read_meta(self : LinkedAgentsCache, raw : String, lang : String) -> (Array[base_codec::Json], Option[String]) {
+fn LinkedAgentsCache::read_meta(self : LinkedAgentsCache, raw : String, lang : String) -> (Array[core_bus::TypedLinkedAgent], Option[String]) {
   let key = raw + "\u{1}" + lang
   match self.entries.get(key) {
     Some(meta) => return meta
@@ -1038,6 +1033,6 @@ fn LinkedAgentsCache::read_meta(self : LinkedAgentsCache, raw : String, lang : S
   meta
 }
 
-fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String) -> Array[base_codec::Json] {
+fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String) -> Array[core_bus::TypedLinkedAgent] {
   self.read_meta(raw, lang).0
 }

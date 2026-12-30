@@ -142,7 +142,7 @@ test "overview_shown_with_typed matches overview_shown, station_page_view fallba
   }
 
   // Shared typed overview matches station_page_view fallback path field-for-field.
-  let ov_from_made = core_bus::station_overview_of(
+  let ov_from_made = station_overview_of(
     made.shown,
     profiles=station_profiles_of_profiles(made.profiles),
     machine_logins=made.machine_logins,
@@ -183,7 +183,7 @@ test "overview_shown_with_typed handles missing optional parts and incompatible 
   sop_must(min_made.archiving is None, "minimal archiving None")
   sop_must(min_made.updates.length() == 0, "minimal updates empty")
   sop_must(min_made.copies is None, "minimal copies None")
-  let min_ov = core_bus::station_overview_of(
+  let min_ov = station_overview_of(
     min_made.shown,
     profiles=station_profiles_of_profiles(min_made.profiles),
     machine_logins=min_made.machine_logins,
@@ -292,7 +292,7 @@ test "overview_shown_with_typed matches overview_shown and station_page_view for
     let p0 = made.processes.items[0]
     sop_must(p0.pgid == 10L && p0.started_at == 1795442300000L && p0.label == "Work" && p0.rss_mb == Some(1024.5), lang + ": a process's own values")
     sop_must(made.processes_text == cj_string(made.shown, "processesText").unwrap_or("") && made.processes_text.contains("3") && made.processes_text.contains("GB"), lang + ": processesText matches shown and sums GB")
-    let ov = core_bus::station_overview_of(
+    let ov = station_overview_of(
       made.shown, profiles=station_profiles_of_profiles(made.profiles), machine_logins=made.machine_logins,
       archiving=made.archiving, updates=made.updates, copies=made.copies, connects=made.connects,
       processes=made.processes, processes_text=made.processes_text, permissions=made.permissions, elevation=made.elevation, screen_service=made.screen_service,

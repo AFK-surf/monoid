@@ -375,7 +375,7 @@ fn ClientCore::adb_signed_grant_k(
           Some(e) => k(Err(e))
           None => self.adb_signed_grant_k(st, cap, request, sc, k, fresh=true)
         }
-      })
+      }, asked=true)
       return
     }
     k(Err(personal_err("personal_old_station", i18n::tr(self.lang, "core-misc.personal.oldStation"))))
@@ -441,7 +441,7 @@ fn ClientCore::adb_signed_grant_k(
     })
   }
   if self.adb_grant_of(st, request).is_none() {
-    self.adb_read_grants_k(st, go)
+    self.adb_read_grants_k(st, go, asked=true)
   } else {
     go()
   }

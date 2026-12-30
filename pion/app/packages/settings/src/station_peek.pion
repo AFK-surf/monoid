@@ -167,12 +167,27 @@ pub fn new_browser_tab(call : (String, codec::Json, (Result[codec::Json, codec::
 /// workspace's `stations`), to be pressed again in a moment; else that it is to be updated, that the person may not, or
 /// that it has no browser, to be installed first.
 pub fn station_wait_words(stations : Option[codec::Json], address : String, now : Read) -> String {
-  let says = fn(key : String) { now.is_confirmed() && flag(now.value, key) }
-  let answered = says("known") && says("confirmed")
+  let tv = (terminals_typed_only.v)(now.value)
+  let answered = now.is_confirmed() && match tv {
+    Some(t) => t.known && t.confirmed
+    None => flag(now.value, "known") && flag(now.value, "confirmed")
+  }
+  let outdated = now.is_confirmed() && match tv {
+    Some(t) => t.outdated
+    None => flag(now.value, "outdated")
+  }
+  let denied = now.is_confirmed() && match tv {
+    Some(t) => t.denied == Some(true)
+    None => flag(now.value, "denied")
+  }
   // (what the person's role lets them do: a screen's `control`, a terminal's `open`)
-  let refused = now.error is Some(_) || says("denied") || (answered && !says("outdated") && !says("control") && !says("open"))
-  if !refused && answered && says("outdated") {
-    let note = text(now.value, "note")
+  let can = now.is_confirmed() && match tv {
+    Some(t) => t.open
+    None => flag(now.value, "control") || flag(now.value, "open")
+  }
+  let refused = now.error is Some(_) || denied || (answered && !outdated && !can)
+  if !refused && answered && outdated {
+    let note = match tv { Some(_) => ""; None => text(now.value, "note") }
     return if note != "" { note } else { sf::t("web-pages.remote.why.outdated") }
   }
   let name = peek_name_of(stations, address)
@@ -325,23 +340,22 @@ fn peek_screen_items(core : Core, address : String, screens_read : Read, termina
     }
   }
   if terminals_read is Some(terms_read) {
-    let terms = terms_read.value
-    if flag(terms, "known") && !flag(terms, "outdated") {
-      let open_terms = collections::arr_filter(items(terms, "terminals"), fn(t) { !flag(Some(t), "ended") })
-      let can_term = flag(terms, "open")
+    if (terminals_view_read.v)(terms_read.value) is Some(tv) && tv.known && !tv.outdated {
+      let open_terms = collections::arr_filter(tv.terminals.items.to_array(), fn(t) { !t.ended })
+      let can_term = tv.open
       if !open_terms.is_empty() || can_term {
         if !screen_items.is_empty() {
           screen_items.push(Option::None)
         }
         for t in open_terms {
-          let tv = Some(t)
-          let tid = text(tv, "id")
-          let cwd = text(tv, "cwd")
+          let tid = t.id
+          let cwd = t.cwd
           screen_items.push(Some(sf::menu_item_of(terminal_name(cwd), icon="terminal", fn() {
             // (only looked at where the station says so now)
             let now = (core.topic)("terminals", collections::ordered_map_from_array([("station", str(address))])).get().value
+            let watch = match (terminals_view_read.v)(now) { Some(nt) => !nt.open; None => true }
             close()
-            (open_terminal_of.v)(address, tid, cwd, !flag(now, "open"))
+            (open_terminal_of.v)(address, tid, cwd, watch)
           })))
         }
         if can_term {
@@ -358,7 +372,13 @@ fn peek_screen_items(core : Core, address : String, screens_read : Read, termina
     // nothing: too old by its answer in this run, never by what it said before it may have been updated)
     let reads = [screens_read]
     if terminals_read is Some(terms) { reads.push(terms) }
-    let words = match collections::arr_find_first(reads, fn(r) { r.error is Some(_) || !flag(r.value, "known") || flag(r.value, "outdated") }) {
+    let words = match collections::arr_find_first(reads, fn(r) {
+      if r.error is Some(_) { return true }
+      match (terminals_typed_only.v)(r.value) {
+        Some(tv) => !tv.known || tv.outdated
+        None => !flag(r.value, "known") || flag(r.value, "outdated")
+      }
+    }) {
       Some(r) => station_waits(core, address, r)
       None => tr("web-pages.screen.none")
     }

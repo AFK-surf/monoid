@@ -130,6 +130,8 @@ export const TOPICS = {
   /// A workspace's records of `kinds` (`a,b`; the remote page's folders and bookmarks when none), as its stations keep
   /// them (cc_ws_records.pion).
   wsRecords: { workspace: S, kinds: ["string", "def"] },
+  /// Saved views of a workspace: local personal views merged with team `chat_view` records by `(realm, id)`.
+  chatViews: { workspace: S },
   shareIn: { scope: S, source: S, query: ["string", "def"] },
   pick: { station: S, of: S, summary: ["bool", "skipFalse"] },
   chatJobs: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], compact: ["bool", "skipFalse"], summary: ["bool", "skipFalse"] },

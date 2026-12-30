@@ -354,6 +354,35 @@ test "multi-select options card toggles and submits options array in card order"
   }
 }
 
+test "questions card switches tabs, picks single and multi answers, jumps to unanswered on Enter, and submits answers matrix" {
+  let ui = zh_demo()
+  let _ = ui.topic("chat", chat_params(), test_json("{\"title\":\"Terminal workbench\",\"thread\":{\"id\":42},\"messages\":[{\"seq\":11,\"thread\":42,\"text\":\"Confirm release\",\"card\":{\"type\":\"questions\",\"questions\":[{\"question\":\"Target env?\",\"options\":[{\"label\":\"Staging\",\"recommended\":true},{\"label\":\"Prod\"}]},{\"question\":\"Checks?\",\"multiple\":true,\"options\":[{\"label\":\"Lint\"},{\"label\":\"Unit\"},{\"label\":\"Film\"}]}]}}]}"))
+  let _ = ui.open_card(ui.message_for(11L))
+  // Pick Q1 option 2 ('Prod')
+  need(key(ui, 50).length() == 0, "pick Q1 option 2")
+  // Enter while Q2 is unanswered must jump to Q2 without submitting, setting transient card_notice (not self.result)
+  need(key(ui, 13).length() == 0 && ui.card_question == 1 && ui.card_notice != "" && ui.result == "", "enter jumps to first unanswered question with transient card_notice")
+  // Toggle Q2 option 3 ('Film') and option 1 ('Lint') via Space after moving; picking clears card_notice
+  need(key(ui, 51).length() == 0 && ui.card_notice == "", "toggle Q2 option 3 clears notice")
+  need(key(ui, 32).length() == 0, "space toggles Q2 option 1")
+  // Shift+Tab back to Q1 and Tab forward to Q2
+  need(key(ui, 9, mods=1).length() == 0 && ui.card_question == 0, "Shift+Tab switches to Q1")
+  need(key(ui, 9).length() == 0 && ui.card_question == 1, "Tab switches to Q2")
+  let screen = cellbuf::ScreenBuf::new(80, 20)
+  let terminal = tuitest::Terminal::new(80, 20)
+  let view_text = roundtrip(ui, screen, terminal)
+  need(view_text.contains("[1✓]") && view_text.contains("›[2✓]") && view_text.contains("2. Checks?") && view_text.contains("[x] 1  Lint") && view_text.contains("[x] 3  Film"), "renders tabs and question selections")
+  match key(ui, 13)[0] {
+    Action::CallOp(op, raw) => {
+      let ans = list(raw, "answers")
+      need(op == "decision.answer" && ans.length() == 2, "submits decision.answer with 2 question answers")
+      let s = raw.stringify()
+      need(s.contains("\"answers\":[[\"Prod\"],[\"Lint\",\"Film\"]]") && s.contains("\"serialized\":true"), "answers in card order with serialized:true: " + s)
+    }
+    _ => panic("questions decision.answer action")
+  }
+}
+
 test "composer routes editor, real chat send, matching outbox, and mouse scroll lock" {
   let ui = zh_demo()
   let _ = ui.handle(input::Event::Paste("中文\ntwo\nthree\nfour\nfive\nsix".to_bytes()))

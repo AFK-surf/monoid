@@ -323,7 +323,7 @@ fn ct_elsewhere(e : core_bus::TypedChatSentElsewhere) -> Elsewhere {
 ///|
 fn ct_card(c : core_bus::TypedMessageCard) -> Card {
   Card::{
-    kind: c.card_type, assignee_text: c.assignee_text, assignee: c.assignee.unwrap_or(""), options: c.options,
+    kind: c.card_type, assignee_text: c.assignee_text, assignee: c.assignee.unwrap_or(""), options: c.options, questions: c.questions,
     multiple: c.multiple.unwrap_or(false), placeholder: c.placeholder.unwrap_or(""), login: c.login.unwrap_or(""), station: c.station.unwrap_or(""), vault: c.vault.unwrap_or(""),
     ask: c.vault_ask,
     signin: c.signin_ask,
@@ -754,6 +754,8 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
     notice_link: match n { Some(x) => match x.link_at { Some(la) => la.to_int(); _ => -1 }; _ => -1 },
     notice_profile_action: match n { Some(x) => x.profile_action.unwrap_or(""); _ => "" },
     notice_proxy_action: match n { Some(x) => x.proxy_action.unwrap_or(""); _ => "" },
+    notice_job_action: match n { Some(x) => x.job_action.unwrap_or(""); _ => "" },
+    notice_job_id: match n { Some(x) => x.job_id.unwrap_or(""); _ => "" },
     notice_software: match n { Some(x) => x.software; _ => Option::None },
     notice_md: match n { Some(x) => md_json_incremental(x.md, pm_nmd, p_nmd); _ => Option::None },
     notice_retry_session: match n { Some(x) => x.retry_session.unwrap_or(""); _ => "" },

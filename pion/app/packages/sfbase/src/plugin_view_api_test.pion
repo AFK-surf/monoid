@@ -925,22 +925,22 @@ test "folders: watch_new_chat_tags survives transient null, follows placement st
 
   // pending -> ready (control)
   let c1 = run_seq([
-    "{\"id\":\"new:chat-000000000000000000\",\"station\":\"" + st3 + "\"}",
-    "{\"id\":\"s-same\",\"session\":\"s-same\",\"thread\":11,\"station\":\"" + st3 + "\",\"clientKey\":\"new:chat-000000000000000000\"}",
+    "{\"id\":\"new:chat-000000000000000000\",\"session\":\"new:chat-000000000000000000\",\"title\":\"New\",\"agents\":[],\"unread\":false,\"station\":\"" + st3 + "\",\"stationName\":\"Pine\"}",
+    "{\"id\":\"s-same\",\"session\":\"s-same\",\"thread\":11,\"title\":\"New\",\"agents\":[],\"unread\":false,\"station\":\"" + st3 + "\",\"stationName\":\"Pine\",\"clientKey\":\"new:chat-000000000000000000\"}",
   ], st3)
   pvt_must(c1.length() == 1 && settings::text(Some(pva_node(c1[0])), "station") == st3, "pending->ready classify st3: " + c1.join(","))
 
   // pending -> null -> ready (transient null must not stop watcher)
   let c2 = run_seq([
-    "{\"id\":\"new:chat-000000000000000000\",\"station\":\"" + st3 + "\"}",
+    "{\"id\":\"new:chat-000000000000000000\",\"session\":\"new:chat-000000000000000000\",\"title\":\"New\",\"agents\":[],\"unread\":false,\"station\":\"" + st3 + "\",\"stationName\":\"Pine\"}",
     "null",
-    "{\"id\":\"s-same\",\"session\":\"s-same\",\"thread\":11,\"station\":\"" + st3 + "\",\"clientKey\":\"new:chat-000000000000000000\"}",
+    "{\"id\":\"s-same\",\"session\":\"s-same\",\"thread\":11,\"title\":\"New\",\"agents\":[],\"unread\":false,\"station\":\"" + st3 + "\",\"stationName\":\"Pine\",\"clientKey\":\"new:chat-000000000000000000\"}",
   ], st3)
   pvt_must(c2.length() == 1 && settings::text(Some(pva_node(c2[0])), "station") == st3, "pending->null->ready classify st3: " + c2.join(","))
 
   // auto-placement changed station from st3 to st1 for thread 21
   let c3 = run_seq([
-    "{\"id\":\"chat-b-21\",\"session\":\"chat-b-21\",\"thread\":21,\"station\":\"" + st1 + "\",\"clientKey\":\"new:chat-000000000000000000\"}",
+    "{\"id\":\"chat-b-21\",\"session\":\"chat-b-21\",\"thread\":21,\"title\":\"New\",\"agents\":[],\"unread\":false,\"station\":\"" + st1 + "\",\"stationName\":\"Maple\",\"clientKey\":\"new:chat-000000000000000000\"}",
   ], st3)
   pvt_must(c3.length() == 1 && settings::text(Some(pva_node(c3[0])), "station") == st1 && !c3[0].contains(st3), "placement classify st1 only: " + c3.join(","))
 
@@ -965,7 +965,7 @@ test "folders: watch_new_chat_tags survives transient null, follows placement st
   late_sig.set(Topic::{ value: Some(codec::Json::Null), error: Option::None, version: 1 })
   folders_reset()
   late_sig.set(Topic::{
-    value: Some(pva_node("{\"id\":\"s-late\",\"session\":\"s-late\",\"thread\":42,\"station\":\"" + st3 + "\"}")),
+    value: Some(pva_node("{\"id\":\"s-late\",\"session\":\"s-late\",\"thread\":42,\"title\":\"Late\",\"agents\":[],\"unread\":false,\"station\":\"" + st3 + "\",\"stationName\":\"Pine\"}")),
     error: Option::None,
     version: 2,
   })
@@ -991,7 +991,7 @@ test "folders: watch_new_chat_tags survives transient null, follows placement st
   watch_new_chat_tags(err_src, st3, "new:chat-err", ["release-acceptance"])
   err_sig.set(Topic::{ value: Option::None, error: Some(pva_node("{\"code\":\"offline\"}")), version: 1 })
   err_sig.set(Topic::{
-    value: Some(pva_node("{\"id\":\"s-after-err\",\"session\":\"s-after-err\",\"thread\":43,\"station\":\"" + st3 + "\"}")),
+    value: Some(pva_node("{\"id\":\"s-after-err\",\"session\":\"s-after-err\",\"thread\":43,\"title\":\"After\",\"agents\":[],\"unread\":false,\"station\":\"" + st3 + "\",\"stationName\":\"Pine\"}")),
     error: Option::None,
     version: 2,
   })

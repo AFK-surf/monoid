@@ -66,21 +66,25 @@ test "chat station: a wait of an account changed meanwhile tells nothing, though
 }
 
 test "chat station: station_update reads whether an entry reached the station of what is kept beside it" {
-  let shown = base_codec::json_obj([
-    ("link", base_codec::json_obj([("state", base_codec::json_str("online"))])),
-    ("outbox", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("a")), ("state", base_codec::json_str("sending"))])])),
-  ])
+  let link = base_codec::json_obj([("state", base_codec::json_str("online"))])
+  let outbox = [core_bus::TypedOutgoing::{
+    uploads: None, id: "a", text: "", words: None,
+    attachments: core_bus::Rows::of([]), quotes: core_bus::Rows::of([]),
+    created_at: 0L, state: "sending", error: None, final_failed: None,
+    seq: None, time: None, followed: None, joined: None, waits: None,
+    held: None, unsure: None, progress: None,
+  }]
   let overview = match base_codec::json_parse("{\"updates\":[{\"id\":\"station\",\"state\":\"updating\",\"progress\":\"40%\"}]}") {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
-  let unsent = views::station_update(overview, shown, None, false, true, "S", "en", kept=outbox_kept_of([]))
+  let unsent = views::station_update(overview, link, outbox, None, false, true, "S", "en", kept=outbox_kept_of([]))
   // (its POST answered with its number, as kept; `outgoing_shown` leaves `seq` out)
   let numbered = outbox_kept_of([base_codec::json_obj([("id", base_codec::json_str("a")), ("seq", base_codec::json_int(7))])])
-  let sent = views::station_update(overview, shown, None, false, true, "S", "en", kept=numbered)
-  let detail = fn(u : Option[base_codec::Json]) -> String {
+  let sent = views::station_update(overview, link, outbox, None, false, true, "S", "en", kept=numbered)
+  let detail = fn(u : Option[core_bus::TypedStationUpdateNotice]) -> String {
     match u {
-      Some(j) => match base_codec::json_get(j, "detail") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+      Some(n) => n.detail.unwrap_or("")
       None => ""
     }
   }

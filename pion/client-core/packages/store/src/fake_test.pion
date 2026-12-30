@@ -882,6 +882,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     let active_only = stmt == sql_chat_by_client_key()
     let st = param_str(p, 0)
     let ck = param_str(p, 1)
+    let mut best_idx = -1
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
       if c.station == st && (!active_only || c.archived == 0) {
@@ -889,19 +890,26 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
           base_codec::JsonParseResult::Ok(cj) =>
           match base_codec::json_get(cj, "clientKey") {
             Some(base_codec::Json::Str(k)) if k == ck => {
-              rows.push(base_codec::json_arr([
-                base_codec::json_str(c.station),
-                base_codec::json_int(c.archived),
-                base_codec::json_str(c.id),
-                base_codec::json_str(c.json),
-              ]))
-              break
+              if c.archived == 0 {
+                best_idx = i
+                break
+              }
+              if best_idx < 0 { best_idx = i }
             }
             _ => ()
           }
           base_codec::JsonParseResult::Err(_) => ()
         }
       }
+    }
+    if best_idx >= 0 {
+      let c = self.chats[best_idx]
+      rows.push(base_codec::json_arr([
+        base_codec::json_str(c.station),
+        base_codec::json_int(c.archived),
+        base_codec::json_str(c.id),
+        base_codec::json_str(c.json),
+      ]))
     }
   } else if stmt == sql_chat_by_session() {
     let st = param_str(p, 0)

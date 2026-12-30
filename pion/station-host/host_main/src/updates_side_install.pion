@@ -213,7 +213,11 @@ fn half_installed(w : World, path : String, data : String, app : String, kind : 
     let probe = side_modules(prefix) + "/" + SIDE_NEW + side_hex(w)
     if !station_sys::mkdir_p(probe) { continue }
     let _ = station_sys::rmdir(probe)
-    let args = ["install", "-g", kind_package(kind) + "@latest", "--prefix", prefix]
+    let args = if kind == "pi" {
+      ["install", "-g", "--ignore-scripts", kind_package(kind) + "@latest", "--prefix", prefix]
+    } else {
+      ["install", "-g", kind_package(kind) + "@latest", "--prefix", prefix]
+    }
     return plan_how(if station_sys::is_executable(prefix + "/bin/npm") { how(prefix + "/bin/npm", args) } else { npm_install(path, own_node_for_app(w, data, app), args, kind_name(kind)) })
   }
   None

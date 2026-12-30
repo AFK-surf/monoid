@@ -1280,6 +1280,9 @@ test "F-33: warm_start skips missing-transcript prewarm, blocks unnoted handover
     holding_background: false,
     no_local_tools: false,
     lease: None,
+    claude_artifacts: true,
+    recycle_on_end: false,
+    is_takeover: false,
   })
   let rw_base = warm_input("sess-missing")
   let rw_in = RunnerInput::{ ..rw_base, compact: false, data: data, mid_turn_waits: None, key: "s-f33", turn: "", profile_home: missing_home }

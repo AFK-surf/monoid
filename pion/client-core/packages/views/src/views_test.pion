@@ -551,9 +551,19 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     let st = vt_param_str(p, 0)
     let ck = vt_param_str(p, 1)
     let active_only = stmt == store::sql_chat_by_client_key()
+    let mut best : Option[FakeChatEntry] = None
     for i in 0..<self.chats.length() {
       let c = self.chats[i]
       if c.station == st && (!active_only || c.archived == 0) && j_opt_str(parse_json_or_null(c.json), "clientKey") == Some(ck) {
+        if c.archived == 0 {
+          best = Some(c)
+          break
+        }
+        if best.is_none() { best = Some(c) }
+      }
+    }
+    match best {
+      Some(c) => {
         let unread_j = match c.unread { Some(u) => base_codec::json_int(u); None => base_codec::json_null() }
         rows.push(base_codec::json_arr([
           base_codec::json_str(c.station),
@@ -562,8 +572,8 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
           base_codec::json_str(c.json),
           unread_j,
         ]))
-        break
       }
+      None => ()
     }
   } else if stmt == "SELECT c.station, c.archived, c.id, c.json, c.unread FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = ? ORDER BY c.ord, c.id LIMIT 1" {
     ()

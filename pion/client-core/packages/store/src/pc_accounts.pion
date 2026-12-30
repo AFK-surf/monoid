@@ -310,6 +310,16 @@ pub fn pc_accounts_of_keys(db : sql::Sql, ws : String, keys : Array[String]) -> 
   sql::SqlResult::Ok(out)
 }
 
+/// Member counts of accounts `keys` of workspace `ws`, read by PK (`pc_account`).
+pub fn pc_account_member_counts(db : sql::Sql, ws : String, keys : Array[String]) -> sql::SqlResult[Map[String, Int]] {
+  let out : Map[String, Int] = Map::new()
+  let q = "SELECT key, members FROM pc_account WHERE ws = ? AND key IN (SELECT value FROM json_each(?))"
+  for batch in pc_key_batches(keys, 256) {
+    if db.query_each(q, [pc_t(ws), batch], fn(r : sql::SqlRow) -> Bool { out.set(r.col_text(0), r.col_int(1)); true }) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  }
+  sql::SqlResult::Ok(out)
+}
+
 /// Each key has its own ordered members and one corresponding profile sum per member.
 pub struct PcMembers {
   pub members : Array[PcMember]

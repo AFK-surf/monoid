@@ -484,6 +484,19 @@ unsafe fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option
     }
     protocol::ParseRequestResult::Ok(r) => r
   }
+  // Saved Views / wsRecords writes must reject duplicate keys, escaped duplicate keys, and lone surrogates on raw text
+  // BEFORE routing, dispatch, DB writes, or network requests (shared native ABI / wire gate).
+  match req {
+    protocol::CoreRequest::Call(_, call_name, _, _) if call_name == "chatView.put" || call_name == "chatView.delete" || call_name == "wsRecords.batch" =>
+    match base_codec::json_parse_strict(json_text) {
+      base_codec::JsonParseResult::Err(msg) => {
+        emit_invalid_message(sess, raw, msg)
+        return None
+      }
+      base_codec::JsonParseResult::Ok(_) => ()
+    }
+    _ => ()
+  }
   // (a step of the core's thread: what it was, how long it held it, `core_steps.pion`)
   let steps = sess.telemetry.steps
   let from = pion_core_mono_us()

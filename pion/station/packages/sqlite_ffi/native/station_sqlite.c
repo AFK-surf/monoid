@@ -2329,6 +2329,19 @@ int32_t stq_db_release_memory(int64_t db_h) {
     return rc;
 }
 
+int64_t stq_refresh_cache_mem(int64_t db_h) {
+    sqlite3 *db = lookup_db(db_h, NULL);
+    if (db == NULL) {
+        return 0;
+    }
+    int32_t slot = slot_of(db_h);
+    int64_t total = STQ_LOAD(g_db_schema_bytes[slot])
+        + STQ_LOAD(g_db_stmt_bytes[slot])
+        + stq_db_bytes(db, STQ_DBSTATUS_CACHE_USED);
+    STQ_STORE(g_db_mem_bytes[slot], total);
+    return total;
+}
+
 int32_t stq_db_rest(int64_t db_h) {
     sqlite3 *db = lookup_db(db_h, NULL);
     if (db == NULL) {

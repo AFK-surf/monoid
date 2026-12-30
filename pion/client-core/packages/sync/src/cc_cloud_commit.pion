@@ -517,6 +517,8 @@ pub fn ClientCore::commit_cloud_me(
   let paused_ws_seen : Map[String, Bool] = Map::new()
   let resumed_ws : Array[String] = []
   let resumed_ws_seen : Map[String, Bool] = Map::new()
+  let newly_readable_ws : Array[String] = []
+  let newly_readable_seen : Map[String, Bool] = Map::new()
   for i in 0..<me.workspaces.length() {
     let wref = me.workspaces[i]
     if !applies(wref.id) {
@@ -551,7 +553,10 @@ pub fn ClientCore::commit_cloud_me(
             self.membership.set_role(wref.id, wref.role)
           }
         }
-        None => if is_valid_workspace_role(wref.role) { self.membership.set_role(wref.id, wref.role) }
+        None => if is_valid_workspace_role(wref.role) {
+          self.membership.set_role(wref.id, wref.role)
+          push_unique_str(newly_readable_ws, newly_readable_seen, wref.id)
+        }
       }
     } else if is_valid_workspace_role(wref.role) {
       self.membership.set_role(wref.id, wref.role)
@@ -606,12 +611,16 @@ pub fn ClientCore::commit_cloud_me(
   }
 
   self.membership.leave_commit_guard()
+  self.ws_records_purge_stale_queued()
 
   for i in 0..<paused_ws.length() {
     self.pause_workspace_streams_if_unadmitted(paused_ws[i])
   }
   for i in 0..<resumed_ws.length() {
     self.resume_workspace_streams(resumed_ws[i])
+  }
+  for i in 0..<newly_readable_ws.length() {
+    self.ws_records_workspace_ready(newly_readable_ws[i])
   }
 
   // Post-critical-section async host mirror & runtime callbacks.
@@ -920,6 +929,7 @@ pub fn ClientCore::commit_cloud_workspace(
   }
 
   let mut role_changed = false
+  let mut role_newly_readable = false
   let mut downgraded = false
   let mut upgraded = false
   if is_valid_workspace_role(new_role) {
@@ -935,7 +945,10 @@ pub fn ClientCore::commit_cloud_workspace(
           }
         }
       }
-      None => self.membership.set_role(ws.id, new_role)
+      None => {
+        self.membership.set_role(ws.id, new_role)
+        role_newly_readable = true
+      }
     }
     if ws.id == self.workspace {
       self.viewer_role = new_role
@@ -1068,6 +1081,10 @@ pub fn ClientCore::commit_cloud_workspace(
     None => ()
   }
   self.personal_retry_awaiting_roster()
+  self.ws_records_purge_stale_queued()
+  if role_newly_readable {
+    self.ws_records_workspace_ready(ws.id)
+  }
   Ok(true)
 }
 

@@ -229,14 +229,9 @@ pub fn chat_public_session(src : Source, r : ChatRef) -> String {
   if head_key != "" && !head_key.starts_with("new:") {
     return head_key
   }
-  match src.topic("chatRow", whole_params(r.station, r.session)).get().value {
-    Some(v) => {
-      let s = settings::text(Some(v), "session")
-      if s != "" && !s.starts_with("new:") {
-        return s
-      }
-    }
-    Option::None => ()
+  match chat_row_typed_of(src.topic("chatRow", whole_params(r.station, r.session)).get().value) {
+    Some(row) => if row.session != "" && !row.session.starts_with("new:") { return row.session }
+    _ => ()
   }
   ""
 }

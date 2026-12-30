@@ -85,8 +85,8 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
       Some(Option::None) =>
       match (named(), peek_state()) {
         (Named::Chat(_, _, history, seq), Some(st)) =>
-        match peek_row(st) {
-          Some(Some(item)) => Some((item, settings::flag(st.value, "archived"), history, seq))
+        match peek_card_row(st) {
+          Some(Some((item, archived))) => Some((item, archived, history, seq))
           _ => Option::None
         }
         _ => Option::None
@@ -141,7 +141,7 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
             if st.error is Some(_) {
               Gone
             } else {
-              match peek_row(st) {
+              match peek_card_row(st) {
                 Some(Some(_)) => Found
                 Some(Option::None) => Gone
                 Option::None =>
@@ -312,19 +312,18 @@ fn message_said_node(parent : view::View, src : sfbase::Source, scope_ : String,
       guard m is Some((station, thread, seq)) else { return }
       let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])
       let read = sfbase::hold(src, scope_, "messagePeek", params)
-      let value = fn() -> Option[codec::Json] {
-        match read.get().value {
-          v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => v
-          _ => Option::None
-        }
+      let peek = fn() -> Option[core_bus::TypedMessagePeekView] {
+        sfbase::message_peek_view_of(read.get().value)
       }
       // (said; read, in its bones; else gone: a value that is no message, or the core's error)
       let shows = fn() {
         let r = read.get()
-        match r.value {
-          Some(codec::Json::Object(_)) => 2
-          Option::None if r.error is Option::None => 1
-          _ => 0
+        if sfbase::message_peek_view_of(r.value) is Some(_) {
+          2
+        } else if r.value is Option::None && r.error is Option::None {
+          1
+        } else {
+          0
         }
       }
       b.pick(shows, fn(q, k) {
@@ -332,9 +331,31 @@ fn message_said_node(parent : view::View, src : sfbase::Source, scope_ : String,
         match k {
           2 =>
           sfbase::peek_message_node(q, fn() {
-            let v = value()
-            collections::arr_filter([settings::text(v, "author"), settings::text(settings::field(settings::field(v, "time"), "at"), "ago")], fn(w) { w != "" }).join(" · ")
-          }, fn() { settings::text(value(), "text") })
+            match peek() {
+              Some(mv) => {
+                let ago = match mv.time {
+                  Some(fields) => {
+                    let mut found = ""
+                    for e in fields.items {
+                      if e.key == "at" {
+                        found = e.stamp.ago
+                        break
+                      }
+                    }
+                    found
+                  }
+                  None => ""
+                }
+                collections::arr_filter([mv.author, ago], fn(w) { w != "" }).join(" · ")
+              }
+              None => ""
+            }
+          }, fn() {
+            match peek() {
+              Some(mv) => mv.text
+              None => ""
+            }
+          })
           1 => sfbase::peek_message_bones_node(q)
           _ => sfbase::peek_note_node(q, fn() { sf::t("web-main.chatRef.previewMessageGone") }, loc="src/sfpages/peeks_chat_node.pion@stillfail")
         }

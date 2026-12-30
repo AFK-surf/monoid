@@ -101,22 +101,33 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
     b6e3_rate_src("offline", false, true, [base_codec::json_obj([("key", base_codec::json_str("stale")), ("rate", base_codec::json_int(1000))])]),
     b6e3_rate_src("old", true, false, [base_codec::json_obj([("key", base_codec::json_str("old")), ("rate", base_codec::json_int(1000))])]),
   ], "zh")
-  b6e3_pm_must(b6e3_pm_str(v1, "total") == "≈ 285 token/s", "total 285: " + b6e3_pm_str(v1, "total"))
-  let rows1 = cj_arr(v1, "rows")
+  b6e3_pm_must(v1.total == "≈ 285 token/s", "total 285: " + v1.total)
+  b6e3_pm_must(v1.total_rate == Some(285.0), "totalRate 285")
+  b6e3_pm_must(v1.active_count == (RATE_ROWS + 4).to_int64(), "activeCount 24")
+  let rows1 = v1.rows.items
   b6e3_pm_must(rows1.length() == RATE_ROWS, "capped at RATE_ROWS")
-  b6e3_pm_must(b6e3_pm_str(rows1[0], "title") == "a0", "top row a0")
-  b6e3_pm_must(b6e3_pm_str(v1, "more") == "另有 4 个会话计入合计", "more text: " + b6e3_pm_str(v1, "more"))
-  b6e3_pm_must(cj_arr(v1, "notes").length() == 2, "2 notes")
+  b6e3_pm_must(rows1[0].title == "a0", "top row a0")
+  b6e3_pm_must(rows1[0].chat == Some("a0"), "row chat kept")
+  b6e3_pm_must(v1.more == "另有 4 个会话计入合计", "more text: " + v1.more)
+  b6e3_pm_must(v1.notes.items.length() == 2, "2 notes")
+  let (_, wire1) = core_bus::view_text(core_bus::TypedView::AgentRates(v1))
+  b6e3_pm_must(wire1.contains("\"totalRate\":285,") && wire1.contains("\"activeCount\":24,") && wire1.contains("\"chat\":\"a0\""), "wire1 shape: " + wire1)
 
   // Test 2: unsupported or disconnected fleet -> "—", connected empty -> "≈ 0 token/s"
   let stale = b6e3_rate_src("one", false, true, [base_codec::json_obj([("key", base_codec::json_str("a")), ("rate", base_codec::json_int(12))])])
   let old = b6e3_rate_src("two", true, false, [base_codec::json_obj([("key", base_codec::json_str("b")), ("rate", base_codec::json_int(12))])])
   let v_unavail = agent_rates([stale, old], "zh")
-  b6e3_pm_must(b6e3_pm_str(v_unavail, "total") == "—", "unavailable dash")
-  b6e3_pm_must(cj_arr(v_unavail, "rows").length() == 0, "unavailable rows empty")
+  b6e3_pm_must(v_unavail.total == "—", "unavailable dash")
+  b6e3_pm_must(v_unavail.total_rate == None, "unavailable omits totalRate")
+  b6e3_pm_must(v_unavail.rows.items.length() == 0, "unavailable rows empty")
+  let (_, wire_unavail) = core_bus::view_text(core_bus::TypedView::AgentRates(v_unavail))
+  b6e3_pm_must(!wire_unavail.contains("\"totalRate\""), "unavailable wire omits totalRate: " + wire_unavail)
   let connected = b6e3_rate_src("three", true, true, [])
   let v_zero = agent_rates([stale, old, connected], "zh")
-  b6e3_pm_must(b6e3_pm_str(v_zero, "total") == "≈ 0 token/s", "connected empty zero")
+  b6e3_pm_must(v_zero.total == "≈ 0 token/s", "connected empty zero")
+  b6e3_pm_must(v_zero.total_rate == Some(0.0), "connected empty totalRate 0")
+  let (_, wire_zero) = core_bus::view_text(core_bus::TypedView::AgentRates(v_zero))
+  b6e3_pm_must(wire_zero.contains("\"totalRate\":0,"), "connected empty wire totalRate 0: " + wire_zero)
 
   // Test 3: NaN, -1, +Infinity ignored; ties broken by (station, key)
   let nan_v = 0.0 / 0.0
@@ -133,17 +144,17 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
       base_codec::json_obj([("key", base_codec::json_str("infinite")), ("rate", base_codec::json_num(inf_v))]),
     ]),
   ], "zh")
-  b6e3_pm_must(b6e3_pm_str(v3, "total") == "≈ 3 token/s", "total 3")
-  let rows3 = cj_arr(v3, "rows")
+  b6e3_pm_must(v3.total == "≈ 3 token/s", "total 3")
+  let rows3 = v3.rows.items
   b6e3_pm_must(rows3.length() == 3, "3 valid rows")
-  b6e3_pm_must(b6e3_pm_str(rows3[0], "title") == "x" && b6e3_pm_str(rows3[1], "title") == "y" && b6e3_pm_str(rows3[2], "title") == "z", "tie order x,y,z")
+  b6e3_pm_must(rows3[0].title == "x" && rows3[1].title == "y" && rows3[2].title == "z", "tie order x,y,z")
 
   // Test 4: rows keep their places as speeds change, one title across stations ordered by (station, key)
   let named_same = fn(key : String) -> (Option[String], Option[String], Option[String]) {
     let t = if key.starts_with("same") { "同名" } else { key }
-    (Some(t), None, Some(key))
+    (Some(t), None, if key == "Alpha" { None } else { Some(key) })
   }
-  let at_rates = fn(r0 : Int, r1 : Int, r2 : Int, r3 : Int) -> Array[String] {
+  let at_rates = fn(r0 : Int, r1 : Int, r2 : Int, r3 : Int) -> (Array[String], String) {
     let v = agent_rates([
       RateSource::{
         address: "b",
@@ -173,14 +184,17 @@ test "b6e3 agent-rates: total covers connected supported stations, unavailable s
       },
     ], "zh")
     let out : Array[String] = []
-    for row in cj_arr(v, "rows") {
-      out.push(b6e3_pm_str(row, "key"))
+    for row in v.rows.items {
+      out.push(row.key)
     }
-    out
+    (out, core_bus::view_text(core_bus::TypedView::AgentRates(v)).1)
   }
   let want4 = ["a\nAlpha", "a\nsame", "b\nsame", "b\n部署"]
-  b6e3_pm_must(at_rates(1, 50, 9, 3) == want4, "title + cross-station tie order")
-  b6e3_pm_must(at_rates(90, 2, 1, 40) == want4, "order stable as speeds change")
+  let (got4a, wire4) = at_rates(1, 50, 9, 3)
+  let (got4b, _) = at_rates(90, 2, 1, 40)
+  b6e3_pm_must(got4a == want4, "title + cross-station tie order")
+  b6e3_pm_must(got4b == want4, "order stable as speeds change")
+  b6e3_pm_must(wire4.contains("\"chat\":null"), "null chat stays on wire: " + wire4)
 }
 
 // ── 3. fleet.test.ts (4 tests) ──

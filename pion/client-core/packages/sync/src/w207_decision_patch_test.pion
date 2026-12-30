@@ -452,3 +452,31 @@ test "w207 call_decision_answer forwards defer_marks_push to inbox_auto_keep_cha
   w207s_must(run("defer-true", true) == 0, "defer_marks_push=true must suppress immediate workspaceMarks push")
   w207s_must(run("defer-false", false) == 1, "defer_marks_push=false must push workspaceMarks immediately")
 }
+
+test "w207 sp_raw_card_is_system_or_login falls back on malformed options or questions elements" {
+  let bad_opt = w207s_json("{\"type\":\"options\",\"options\":[{\"label\":\"Alpha\"},{}]}")
+  w207s_must(sp_raw_card_is_system_or_login(bad_opt), "missing option.label must fall back to full refresh")
+  let bad_opt_type = w207s_json("{\"type\":\"options\",\"options\":[{\"label\":\"Alpha\",\"recommended\":\"yes\"}]}")
+  w207s_must(sp_raw_card_is_system_or_login(bad_opt_type), "non-bool option.recommended must fall back")
+  let bad_q = w207s_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q?\",\"options\":[{}]}]}")
+  w207s_must(sp_raw_card_is_system_or_login(bad_q), "missing nested question option.label must fall back")
+  let bad_q_no_opts = w207s_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q?\"}]}")
+  w207s_must(sp_raw_card_is_system_or_login(bad_q_no_opts), "missing question.options must fall back")
+  let bad_scalar = w207s_json("{\"type\":\"options\",\"placeholder\":123,\"options\":[{\"label\":\"Alpha\"}]}")
+  w207s_must(sp_raw_card_is_system_or_login(bad_scalar), "non-string placeholder must fall back")
+  let good = w207s_json("{\"type\":\"options\",\"assignee\":null,\"extra\":42,\"options\":[{\"label\":\"Alpha\",\"detail\":null,\"recommended\":true,\"closes\":false,\"id\":\"a\"}]}")
+  w207s_must(!sp_raw_card_is_system_or_login(good), "valid card with optional nulls and unknown fields must stay eligible for fast patch")
+  let good_q = w207s_json("{\"type\":\"questions\",\"questions\":[{\"question\":\"Q?\",\"multiple\":null,\"options\":[{\"label\":\"A\"}]}]}")
+  w207s_must(!sp_raw_card_is_system_or_login(good_q), "valid questions card must stay eligible for fast patch")
+
+  // End-to-end set_chat_answer_flags check on row_card_info
+  let (core, s, _rt) = w207s_open("bad-opt-row")
+  let inner_bad = "{\"type\":\"options\",\"options\":[{\"label\":\"Alpha\"},{}]}"
+  let entry1 = w207s_json("{\"thread\":43,\"n\":1,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + inner_bad + "}")
+  let row_bad = "{\"seq\":1,\"card\":" + inner_bad + ",\"message\":{\"text\":\"Pick?\",\"authorName\":\"agent\",\"ts\":\"10\"}}"
+  w207s_seed_chat(core, "[{\"key\":\"chat:c-43\",\"status\":\"idle\"}]", row_bad, [entry1])
+  let h0 = w207s_host(core, W207S_NOW)
+  let (_, stamp, _) = w207s_render(core, h0)
+  w207s_must(stamp.row_card_info == Some((1, true)), "bad row card must record sys_or_login=true")
+  s.dispose()
+}

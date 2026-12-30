@@ -691,7 +691,28 @@ test "handshake refusals preserve structured CoreError across station RPCs and r
 
     // 14) cc_ws_records
     let settled = [0]
-    lw_must(core.ws_records_send_batch((base_id + 11).to_int64(), LW_WS, [addr], 0, false, base_codec::json_obj([]), 1, fn() -> Unit { settled[0] += 1 }).is_none(), "ws_records_send_batch async")
+    core.ws_records_tx.seq = core.ws_records_tx.seq + 1L
+    let qb1 = WsRecordsQueuedBatch::{
+      seq: core.ws_records_tx.seq,
+      id: (base_id + 11).to_int64(),
+      ws: LW_WS,
+      auth_gen: core.auth.workspace_auth_gen(LW_WS),
+      account_epoch: core.account_epoch,
+      pks: [],
+      batch: base_codec::json_obj([]),
+      ops: [],
+      count: 1,
+      settle_ok: fn(_n) -> Unit { settled[0] += 1 },
+      settle_drop: fn(_n) -> Unit { settled[0] += 1 },
+      settle_unknown: fn() -> Unit { settled[0] += 1 },
+      stations: [addr],
+      written: [],
+      touches_cv: false,
+      touches_other: false,
+    }
+    core.ws_records_tx.enqueue_batch(qb1)
+    core.ws_records_tx.active.set(qb1.seq, true)
+    lw_must(core.ws_records_send_batch(qb1, 0, false).is_none(), "ws_records_send_batch async")
     pt_settle(rt)
     hr_expect_err("ws_records_send_batch " + key, hr_frame_err(core, base_id + 11), want)
     lw_must(settled[0] == 1, "ws_records_send_batch calls settle once on Refused")
@@ -765,7 +786,28 @@ test "non-handshake transport failures keep existing CoreError behavior" {
   pt_settle(rt)
   hr_expect_err("ways timed out", hr_frame_err(core, 903), protocol::CoreError::{ code: "mesh", message: "timed out" })
 
-  lw_must(core.ws_records_send_batch(904L, LW_WS, [addr], 0, false, base_codec::json_obj([]), 1, fn() -> Unit {}).is_none(), "ws_records timed out async")
+  core.ws_records_tx.seq = core.ws_records_tx.seq + 1L
+  let qb2 = WsRecordsQueuedBatch::{
+    seq: core.ws_records_tx.seq,
+    id: 904L,
+    ws: LW_WS,
+    auth_gen: core.auth.workspace_auth_gen(LW_WS),
+    account_epoch: core.account_epoch,
+    pks: [],
+    batch: base_codec::json_obj([]),
+    ops: [],
+    count: 1,
+    settle_ok: fn(_n) -> Unit {},
+    settle_drop: fn(_n) -> Unit {},
+    settle_unknown: fn() -> Unit {},
+    stations: [addr],
+    written: [],
+    touches_cv: false,
+    touches_other: false,
+  }
+  core.ws_records_tx.enqueue_batch(qb2)
+  core.ws_records_tx.active.set(qb2.seq, true)
+  lw_must(core.ws_records_send_batch(qb2, 0, false).is_none(), "ws_records timed out async")
   pt_settle(rt)
   hr_expect_err("ws_records timed out", hr_frame_err(core, 904), protocol::CoreError::{ code: "station_offline", message: "timed out" })
 

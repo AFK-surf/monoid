@@ -772,9 +772,9 @@ test "sidecar builder r2: interleaved multi-block dedupe, high-entropy cross-bat
     }
     sb.to_string()
   }
-  let ent1 = make_tokens(0, 10000)
-  let ent2 = make_tokens(10000, 10000)
-  let ent3 = make_tokens(20000, 5000)
+  let ent1 = make_tokens(0, 18000)
+  let ent2 = make_tokens(18000, 18000)
+  let ent3 = make_tokens(36000, 5000)
   debug_assert(
     main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       // Interleave threads 1 & 2 across small batches with repeating tokens (dedupe across batches),
@@ -1267,10 +1267,10 @@ test "sidecar builder p1e: v1 sidecar without main_schema_sig upgrades cleanly v
   }
   debug_assert(saw_fv_rebuild, "expected rebuild reason=format_version_changed, got: " + logs.join(";"))
 
-  // Verify v1-2.db carries format_version='2' and non-empty main_schema_sig and serves queries.
+  // Verify v1-2.db carries format_version='3' and non-empty main_schema_sig and serves queries.
   let v2_path = dir + "/search-index/v1-2.db"
   let v2_r = match builders_search::open_sidecar_reader(v2_path) { Ok(d) => d; Err(e) => panic(e) }
-  debug_assert(rss_meta_str(v2_r, "format_version") == "2", "v2 format_version")
+  debug_assert(rss_meta_str(v2_r, "format_version") == "3", "v3 format_version")
   debug_assert(rss_meta_str(v2_r, "main_schema_sig") != "", "v2 main_schema_sig populated")
   match builders_search::query_sidecar_candidates(db, v2_r, ["upgradealpha"], builders_search::read_sidecar_epoch, expected_main_file_id=fid) {
     builders_search::SidecarLookup::Candidates(c) => debug_assert(c.cand_threads >= 1, "v2 hits thread 1")

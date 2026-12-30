@@ -176,7 +176,7 @@ test "session.delete hides an opened child from chatSubchats and restores it on 
   let children = fn(id : Int) -> String {
     let topic = protocol::Topic::{ name: "chatSubchats", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("q", base_codec::json_str(""))] }
     match core.evaluate_chat_subchats_topic(id.to_int64(), topic) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => ch_s(v, "items")
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatSubchats(v))) => core_bus::view_text(core_bus::TypedView::ChatSubchats(v)).1
       _ => panic("no children value")
     }
   }

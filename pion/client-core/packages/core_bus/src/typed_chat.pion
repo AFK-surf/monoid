@@ -303,6 +303,69 @@ pub struct TypedOpenedChat {
   pub since : Option[Int64]
 }
 
+/// A sub-chat hit of `chatSubchats` (`SubchatHit` in `present/src/shapes_gen.pion`): flat `TypedOpenedChat` fields
+/// (in identical order so entries without search excerpts match `TypedOpenedChat` byte-for-byte) plus optional excerpt.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSubchatHit {
+  pub station : String
+  pub session : String
+  pub title : String
+  pub station_name : Option[String]
+  pub station_emoji : Option[String]
+  pub station_icon : Option[String]
+  pub agents : Option[Rows[TypedChatRowAgent]]
+  pub mark : Option[String]
+  pub tone : Option[String]
+  pub state_text : Option[String]
+  pub state_lead : Option[String]
+  pub state_lead_text : Option[String]
+  pub state_rest : Option[String]
+  pub last : Option[TypedChatRowMessage]
+  pub archived : Option[Bool]
+  pub note : Option[String]
+  pub led : Option[Bool]
+  pub since : Option[Int64]
+  pub found_text : Option[String]
+  pub found_marks : Option[Rows[TypedTextMark]]
+}
+
+pub fn TypedSubchatHit::of(
+  o : TypedOpenedChat,
+  found_text : Option[String],
+  found_marks : Option[Rows[TypedTextMark]],
+) -> TypedSubchatHit {
+  TypedSubchatHit::{
+    station: o.station, session: o.session, title: o.title,
+    station_name: o.station_name, station_emoji: o.station_emoji, station_icon: o.station_icon,
+    agents: o.agents, mark: o.mark, tone: o.tone,
+    state_text: o.state_text, state_lead: o.state_lead, state_lead_text: o.state_lead_text, state_rest: o.state_rest,
+    last: o.last, archived: o.archived, note: o.note, led: o.led, since: o.since,
+    found_text, found_marks,
+  }
+}
+
+pub fn TypedSubchatHit::as_opened(self : TypedSubchatHit) -> TypedOpenedChat {
+  TypedOpenedChat::{
+    station: self.station, session: self.session, title: self.title,
+    station_name: self.station_name, station_emoji: self.station_emoji, station_icon: self.station_icon,
+    agents: self.agents, mark: self.mark, tone: self.tone,
+    state_text: self.state_text, state_lead: self.state_lead, state_lead_text: self.state_lead_text, state_rest: self.state_rest,
+    last: self.last, archived: self.archived, note: self.note, led: self.led, since: self.since,
+  }
+}
+
+/// Filtered or placed sub-chats view (`chatSubchats`, `ChatSubchatsView` in `present/src/shapes_gen.pion`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatSubchatsView {
+  pub items : Rows[TypedSubchatHit]
+  #json(default = Rows::of([]))
+  pub words : Rows[String]
+  #json(default = false)
+  pub reading : Bool
+}
+
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
 pub struct TypedOpenedSummary {

@@ -1,0 +1,423 @@
+// Adversarial regression suite for PR #18577 R6 fixes (Astra R4: 1 P0 + 8 P1 + 2 P2).
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+import "ws_records"
+
+fn cvr6_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat_views_r6_test: " + msg) }
+}
+
+fn cvr6_team_row_rank(id : String, name : String, rank : String, at : Int, by : String, deleted : Bool) -> String {
+  if deleted {
+    "{\"kind\":\"chat_view\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"" + id + "\",\"rank\":\"\",\"body\":{},\"updatedAt\":" + at.to_string() + ",\"updatedBy\":\"" + by + "\",\"deletedAt\":" + at.to_string() + "}"
+  } else {
+    "{\"kind\":\"chat_view\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"" + id + "\",\"rank\":\"" + rank + "\",\"body\":{\"name\":\"" + name + "\",\"display\":{\"layout\":\"list\"}},\"updatedAt\":" + at.to_string() + ",\"updatedBy\":\"" + by + "\"}"
+  }
+}
+
+fn cvr6_pad_1079(label : String) -> String {
+  // Exact valid chat_view body with 1,079 ASCII bytes total JSON (rule-accepted).
+  let prefix = "{\"name\":\"" + label + "\",\"display\":{\"layout\":\"list\"},\"where\":{\"text\":\""
+  let suffix = "\"}}"
+  let need = 1079 - prefix.to_bytes().length() - suffix.to_bytes().length()
+  let mut pad = ""
+  for _ in 0..<need { pad = pad + "x" }
+  prefix + pad + suffix
+}
+
+fn cvr6_team_row_body(id : String, rank : String, body_json : String, at : Int, by : String) -> String {
+  "{\"kind\":\"chat_view\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"" + id + "\",\"rank\":\"" + rank + "\",\"body\":" + body_json + ",\"updatedAt\":" + at.to_string() + ",\"updatedBy\":\"" + by + "\"}"
+}
+
+fn cvr6_pad3(i : Int) -> String {
+  if i < 10 { "00" + i.to_string() } else if i < 100 { "0" + i.to_string() } else { i.to_string() }
+}
+
+// --- Appendix sv5proof tests ---
+
+test "sv5proof refresh after missed stream" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "resume-failed", h)
+  let p = "/ws-records?sinceRev=1&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  h.answer(p.replace("Rev=1", "Rev=0"), "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "Old", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  c.station_stream_opened("ws/st1", resumed=false, restored=false)
+  let _ = rt.run_ready()
+  wsq_must(collections_paths(h.asked) == p, "first incremental GET")
+  let k = h.asked[0].1
+  h.asked.clear()
+  k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
+  let _ = rt.run_ready()
+  c.station_stream_opened("ws/st1", resumed=true, restored=true)
+  cvr2_sub(c, 701L, protocol::Topic::{ name: "chatViews", params: [("workspace", base_codec::json_str("ws"))] })
+  rt.advance(10000)
+  let asked = collections_paths(h.asked)
+  let shown = cvr2_team_names(c)
+  c.stop()
+  s.dispose()
+  wsq_must(asked == p, "resume expected sinceRev=1, got [" + asked + "], shown " + shown)
+}
+
+test "sv5proof event SQL failure" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "resume-failed", h)
+  let p = "/ws-records?sinceRev=1&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  h.answer(p.replace("Rev=1", "Rev=0"), "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "Old", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  let ddl = "CREATE TEMP TRIGGER deny_target BEFORE UPDATE OF target_rev ON ws_record_kinds WHEN NEW.target_rev > OLD.target_rev BEGIN SELECT RAISE(ABORT,'fault'); END"
+  wsq_must(c.db.exec(ddl) is sql::SqlResult::Ok(_), "install failure")
+  c.station_memory_told("ws/st1", "wsRecords", cvr2_json("{\"workspace\":\"ws\",\"rev\":2}"))
+  let _ = rt.run_ready()
+  wsq_must(collections_paths(h.asked) == p, "first incremental GET")
+  wsq_must(c.db.exec("DROP TRIGGER deny_target") is sql::SqlResult::Ok(_), "remove failure")
+  let k = h.asked[0].1
+  h.asked.clear()
+  k(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
+  let _ = rt.run_ready()
+  c.station_stream_opened("ws/st1", resumed=true, restored=true)
+  cvr2_sub(c, 701L, protocol::Topic::{ name: "chatViews", params: [("workspace", base_codec::json_str("ws"))] })
+  rt.advance(10000)
+  let asked = collections_paths(h.asked)
+  let shown = cvr2_team_names(c)
+  c.stop()
+  s.dispose()
+  wsq_must(asked == p, "resume expected sinceRev=1, got [" + asked + "], shown " + shown)
+}
+
+test "sv5proof old format after covered target" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "resume-failed", h)
+  let p = "/ws-records?sinceRev=1&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  h.answer(p.replace("Rev=1", "Rev=0"), "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "Old", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  c.station_memory_told("ws/st1", "wsRecords", cvr2_json("{\"workspace\":\"ws\",\"rev\":1}"))
+  let _ = rt.run_ready()
+  if !h.asked.is_empty() {
+    h.answer(p, "{\"rev\":1,\"rows\":[],\"more\":false}")
+    let _ = rt.run_ready()
+  }
+  c.station_stream_opened("ws/st1", resumed=false, restored=false)
+  let _ = rt.run_ready()
+  h.answer(p, "{\"rev\":2,\"rows\":[]}")
+  let _ = rt.run_ready()
+  let asked = collections_paths(h.asked)
+  let shown = cvr2_team_names(c)
+  c.stop()
+  s.dispose()
+  wsq_must(asked == p.replace("Rev=1", "Rev=2"), "old page expected sinceRev=2, got [" + asked + "], shown " + shown)
+}
+
+// --- R6 P0-1: Real SSE burst atomically rolls back cursor when ws_record_kinds write fails ---
+
+test "R6 P0-1: SSE burst SQL failure rolls back both cursor and ws_record_kinds atomically" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "acct-r6-sse-rb", h)
+  let p0 = "/ws-records?sinceRev=0&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  h.answer(p0, "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "Old", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  let _ = store::heard_put(c.db, "ws", "ws/st1", "aa.1")
+  let ddl = "CREATE TEMP TRIGGER deny_target BEFORE UPDATE OF target_rev ON ws_record_kinds WHEN NEW.target_rev > OLD.target_rev BEGIN SELECT RAISE(ABORT,'fault'); END"
+  cvr6_must(c.db.exec(ddl) is sql::SqlResult::Ok(_), "install trigger")
+  let ev = wire::Event::{ id: Some("aa.2"), name: "wsRecords", data: "{\"workspace\":\"ws\",\"rev\":2}" }
+  let res = c.events.apply_sse_batch([ev])
+  cvr6_must(res is sql::SqlResult::Err(_), "SSE burst must propagate ws_record_kinds SQL error")
+  cvr6_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "cursor rolled back atomically")
+  let _ = c.db.exec("DROP TRIGGER deny_target")
+  let res2 = c.events.apply_sse_batch([ev])
+  cvr6_must(res2 is sql::SqlResult::Ok(_), "retry after fault succeeds")
+  match ws_records_kinds_read_full_state(c.db, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, tgt))) => {
+      cvr6_must(cov == 1L && inc && tgt == 2L, "obligation persisted with cursor")
+    }
+    _ => panic("missing ws_record_kinds state")
+  }
+  c.stop()
+  s.dispose()
+}
+
+// --- R6 P1-2: R4 legacy DB missing target_rev migrated by another workspace preserves incomplete=1 ---
+
+test "R6 P1-2: legacy ws_record_kinds missing target_rev marks all existing rows incomplete on migration" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-r6-p1-2")
+  wsq_in(db, fn(b) {
+    let _ = b.exec("CREATE TABLE ws_record_kinds (ws TEXT NOT NULL, station TEXT NOT NULL, kinds TEXT NOT NULL, covered_rev INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (ws, station))")
+    let want = ws_records_all_kinds_key()
+    match b.run("INSERT INTO ws_record_kinds (ws, station, kinds, covered_rev, incomplete) VALUES ('wsA','st1',?1,7,0)", params=[base_codec::json_str(want)]) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  // Read-only probe preserves covered_rev=7 and reports incomplete=true without writing.
+  let _ = db.exec("PRAGMA query_only = ON")
+  match ws_records_kinds_read_full_state(db, "wsA", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, tgt))) => cvr6_must(cov == 7L && inc && tgt == 0L, "read-only legacy view")
+    _ => panic("expected legacy state")
+  }
+  let _ = db.exec("PRAGMA query_only = OFF")
+  // Migrate from a DIFFERENT workspace wsB!
+  wsq_in(db, fn(b) {
+    store::ws_records_ready(b, "wsB", ws_records::record_wins)
+  })
+  match ws_records_kinds_read_full_state(db, "wsA", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, _))) => cvr6_must(cov == 7L && inc, "wsA stayed incomplete after wsB migrated: cov=" + cov.to_string())
+    _ => panic("expected wsA state after wsB migration")
+  }
+  s.dispose()
+}
+
+// --- R6 P1-4: drop_workspace before run_ready sends 0 continuation GETs; hung lock released on role change; single-flight ---
+
+test "R6 P1-4: pre-send may gate cancels continuation after drop, role change releases hung lock, overlapping events coalesce" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "acct-r6-p1-4", h)
+  let ks = "&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  // Page 1 returns more=true -> schedules page 2 via fork_quiet_named, but workspace is dropped before run_ready.
+  h.answer("/ws-records?sinceRev=0" + ks, "{\"rev\":1,\"more\":true,\"rows\":[" + cvr2_team_row("a", "A", 10, "st1", false) + "]}")
+  // Drop workspace BEFORE running ready tasks!
+  let _ = c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", []), req_seq=2L)
+  let _ = rt.run_ready()
+  cvr6_must(h.asked.is_empty(), "0 continuation GETs after workspace drop: " + collections_paths(h.asked))
+  c.stop()
+
+  // Fresh core: test single-flight coalescing of overlapping aa.2 / aa.3 events and hung-lock release on role change.
+  let h2 = WsqHeld::{ asked: [] }
+  let c2 = wsq_core(rt, s, "acct-r6-p1-4b", h2)
+  c2.start()
+  let _ = rt.run_ready()
+  h2.answer("/ws-records?sinceRev=0" + ks, "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("a", "A", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  h2.asked.clear()
+  c2.station_memory_told("ws/st1", "wsRecords", cvr2_json("{\"workspace\":\"ws\",\"rev\":2}"))
+  c2.station_memory_told("ws/st1", "wsRecords", cvr2_json("{\"workspace\":\"ws\",\"rev\":3}"))
+  let _ = rt.run_ready()
+  cvr6_must(h2.asked.length() == 1, "overlapping events coalesced to 1 in-flight GET: got " + h2.asked.length().to_string())
+
+  // Simulate hung read lock under old auth_gen: downgrade owner -> member releases stale lock immediately
+  // without sending an unauthorized GET while pending_auth_confirm pauses reads; upgrade member -> owner
+  // releases any hung member lock and immediately re-issues GET without waiting for the hung callback.
+  let _ = c2.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "member")]), req_seq=4L)
+  let _ = rt.run_ready()
+  cvr6_must(!c2.ws_records_tx.syncing.contains("ws/st1") && !c2.ws_records_tx.syncing_info.contains("ws/st1"), "downgrade released stale hung read lock")
+  let _ = c2.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=5L)
+  let _ = rt.run_ready()
+  cvr6_must(h2.asked.length() >= 2, "upgrade released hung read lock and rescheduled GET: got " + h2.asked.length().to_string())
+  c2.stop()
+  s.dispose()
+}
+
+// --- R6 P1-5 & P1-6: 202-row pending rank move + delete refill, and out-of-window row 201 emits 0 frames ---
+
+test "R6 P1-5 and P1-6: pending rank move refills window and out-of-window changes emit 0 frames on both subs" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-r6-p1-56")
+  let st = ChStation::new()
+  let c = ch_core_db(rt, st, db)
+  c.attach_station_transport(ch_st("st1"), b6b_sim_with_http(SimStation::new(rt), st))
+  let ks = "&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  rt.advance(10)
+  st.answer("GET", "/ws-records?sinceRev=0" + ks, 200, "{\"rev\":1,\"viewer\":\"ana@x\",\"more\":false,\"rows\":[]}")
+  let _ = rt.run_ready()
+  // Seed 202 team rows: a100..a301, all rank 'V' (sorted by id ASC: a100..a299 visible, a300 & a301 outside window).
+  wsq_in(c.db, fn(b) {
+    let mut i = 100
+    while i < 302 {
+      let vals : Array[String] = []
+      let end = if i + 50 < 302 { i + 50 } else { 302 }
+      for j in i..<end {
+        let id = "a" + cvr6_pad3(j)
+        vals.push("('" + CH_WS + "','chat_view','team','','" + id + "','V','{\"name\":\"N" + j.to_string() + "\",\"display\":{\"layout\":\"list\"}}',10,'st1',NULL)")
+      }
+      match b.run("INSERT INTO ws_record (ws, kind, scope, owner, id, rank, body, updated_at, updated_by, deleted_at) VALUES " + vals.join(",")) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      i = end
+    }
+    let _ = ws_records_kinds_mark_covered(b, CH_WS, "st1", 1L, incomplete=false)
+    sql::SqlResult::Ok(())
+  })
+  let out = cvr2_attach_sink(c)
+  cvr2_sub(c, 801L, protocol::Topic::{ name: "chatViews", params: [("workspace", base_codec::json_str(CH_WS))] })
+  cvr2_sub(c, 802L, protocol::Topic::{ name: "wsRecords", params: [("workspace", base_codec::json_str(CH_WS)), ("kinds", base_codec::json_str("chat_view"))] })
+  let _ = rt.run_ready()
+  out.clear()
+
+  // P1-6: GET updates out-of-window a300 (rename, rank down, delete) -> 0 frames on BOTH subscriptions!
+  let _ = c.ws_records_take(CH_WS, "st1", cvr2_json("{\"rev\":2,\"rows\":[" + cvr6_team_row_rank("a300", "Renamed", "V", 20, "st1", false) + "]}"))
+  let _ = c.ws_records_take(CH_WS, "st1", cvr2_json("{\"rev\":3,\"rows\":[" + cvr6_team_row_rank("a300", "Moved", "z", 30, "st1", false) + "]}"))
+  let _ = c.ws_records_take(CH_WS, "st1", cvr2_json("{\"rev\":4,\"rows\":[" + cvr6_team_row_rank("a300", "", "", 40, "st1", true) + "]}"))
+  cvr6_must(cvr2_count_sub(out, 801L) == 0 && cvr2_count_sub(out, 802L) == 0, "out-of-window GET updates emitted 0 frames")
+
+  // Re-add a300 with rank 'V' (still row 201 outside window), verify 0 frames.
+  let _ = c.ws_records_take(CH_WS, "st1", cvr2_json("{\"rev\":5,\"rows\":[" + cvr6_team_row_rank("a300", "Back", "V", 50, "st1", false) + "]}"))
+  cvr6_must(cvr2_count_sub(out, 801L) == 0 && cvr2_count_sub(out, 802L) == 0, "out-of-window insert emitted 0 frames")
+
+  // P1-6: Pending + rejected POST touching only out-of-window a300 (rank V->z) emits 0 frames!
+  let oow_batch = cvr2_json("{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"a300\",\"rank\":\"z\",\"body\":{\"name\":\"Back\",\"display\":{\"layout\":\"list\"}}}]}")
+  cvr6_must(c.call_ws_records_batch(9000L, oow_batch) is None, "oow batch queued")
+  let _ = rt.run_ready()
+  st.answer("POST", "/ws-records/batch", 400, "{\"code\":\"station.refused.records.badBody\",\"error\":\"refused\"}")
+  let _ = rt.run_ready()
+  cvr6_must(cvr2_count_sub(out, 801L) == 0 && cvr2_count_sub(out, 802L) == 0, "out-of-window rejected POST emitted 0 frames")
+
+  // P1-5: Pending batch moves a100 rank V->z and deletes a101 -> a300 AND a301 MUST refill into visible window immediately!
+  let batch = cvr2_json("{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"a100\",\"rank\":\"z\",\"body\":{\"name\":\"Moved\",\"display\":{\"layout\":\"list\"}}},{\"op\":\"delete\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"a101\"}]}")
+  match c.call_ws_records_batch(9001L, batch) {
+    None => ()
+    Some(protocol::CoreEvent::Err(_, e)) => panic("batch refused: " + e.code + " " + e.message)
+    Some(_) => panic("batch returned unexpected immediate event")
+  }
+  match c.ws_records_bounded_team_cv_rows(CH_WS, "ana@x") {
+    Ok((rows, trunc)) => {
+      cvr6_must(rows.length() == 200 && trunc, "window stays 200 and truncated")
+      cvr6_must(rows[198].id == "a300" && rows[199].id == "a301", "a300 & a301 refilled: got " + rows[198].id + "," + rows[199].id)
+    }
+    Err(e) => panic(e)
+  }
+  cvr6_must(cvr2_count_sub(out, 801L) == 1 && cvr2_count_sub(out, 802L) == 1, "pending refill notified both subs once")
+  c.stop()
+  s.dispose()
+}
+
+// --- R6 P1-7: No subscriber -> O(1) SQLite VM steps independent of 10 / 30 / 200 unrelated 1,079B live rows ---
+
+test "R6 P1-7: unsubscribed GET tombstone and POST delete have constant O(1) SQL steps across 10/30/200 live rows" {
+  let measure = fn(n_live : Int, tag : String) -> (Int64, Int64) {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let h = WsqHeld::{ asked: [] }
+    let c = wsq_core(rt, s, "acct-r6-o1-" + tag, h)
+    let ks = "&kinds=" + ws_records_all_kinds_query()
+    c.start()
+    let _ = rt.run_ready()
+    h.answer("/ws-records?sinceRev=0" + ks, "{\"rev\":1,\"more\":false,\"rows\":[]}")
+    let _ = rt.run_ready()
+    wsq_in(c.db, fn(b) {
+      let mut i = 0
+      while i < n_live {
+        let vals : Array[String] = []
+        let end = if i + 25 < n_live { i + 25 } else { n_live }
+        for j in i..<end {
+          let body = cvr6_pad_1079("V" + cvr6_pad3(j))
+          vals.push("('ws','chat_view','team','','k" + cvr6_pad3(j) + "','V','" + body + "',10,'st1',NULL)")
+        }
+        match b.run("INSERT INTO ws_record (ws, kind, scope, owner, id, rank, body, updated_at, updated_by, deleted_at) VALUES " + vals.join(",")) {
+          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        }
+        i = end
+      }
+      sql::SqlResult::Ok(())
+    })
+    let out = cvr2_attach_sink(c)
+    // NO subscription registered!
+    let get_start = s.ran_steps.length()
+    let _ = c.ws_records_take("ws", "st1", cvr2_json("{\"rev\":2,\"rows\":[" + cvr6_team_row_rank("ghost", "", "", 20, "st1", true) + "]}"))
+    let mut get_steps = 0L
+    for k in get_start..<s.ran_steps.length() { get_steps += s.ran_steps[k] }
+
+    let post_start = s.ran_steps.length()
+    let _ = c.call_ws_records_batch(9100L, cvr2_json("{\"workspace\":\"ws\",\"ops\":[{\"op\":\"delete\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"ghost\"}]}"))
+    let _ = rt.run_ready()
+    let mut post_steps = 0L
+    for k in post_start..<s.ran_steps.length() { post_steps += s.ran_steps[k] }
+    cvr6_must(out.is_empty(), "0 frames emitted without subscribers")
+    c.stop()
+    s.dispose()
+    (get_steps, post_steps)
+  }
+  let (g10, p10) = measure(10, "10")
+  let (g30, p30) = measure(30, "30")
+  let (g200, p200) = measure(200, "200")
+  cvr6_must(g30 == g10 && g200 == g10, "GET steps must be constant O(1): g10=" + g10.to_string() + " g30=" + g30.to_string() + " g200=" + g200.to_string())
+  cvr6_must(p30 == p10 && p200 == p10, "POST steps must be constant O(1): p10=" + p10.to_string() + " p30=" + p30.to_string() + " p200=" + p200.to_string())
+}
+
+// --- R7 P0: Non-resumed SSE without wsRecords frame must not advance cursor past unpersisted pending_targets ---
+
+test "R7 P0: non-resumed SSE without wsRecords frame cannot advance cursor past unpersisted pending_targets" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "acct-r7-p0-heard", h)
+  let p0 = "/ws-records?sinceRev=0&kinds=" + ws_records_all_kinds_query()
+  let p1 = "/ws-records?sinceRev=1&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  h.answer(p0, "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "Old", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  let _ = store::heard_put(c.db, "ws", "ws/st1", "aa.1")
+  let ddl = "CREATE TEMP TRIGGER deny_inc BEFORE UPDATE OF incomplete ON ws_record_kinds WHEN NEW.incomplete > OLD.incomplete BEGIN SELECT RAISE(ABORT,'fault'); END"
+  cvr6_must(c.db.exec(ddl) is sql::SqlResult::Ok(_), "install deny_inc trigger")
+  // Non-resumed open attempts mark_unknown=true -> trigger aborts standalone in_tx -> pending_targets stays staged.
+  c.station_stream_opened("ws/st1", resumed=false, restored=false)
+  let _ = rt.run_ready()
+  cvr6_must(c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets retained after mark_unknown SQL error")
+  for req in h.asked {
+    req.1(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
+  }
+  let _ = rt.run_ready()
+  h.asked.clear()
+  // Feed missed event first, then settle cursor at aa.1 with reading=0 (snapshot finished, cursor eligible to advance).
+  let _ = c.events.apply_sse_batch([wire::Event::{ id: None, name: "missed", data: "{}" }])
+  let _ = store::heard_put(c.db, "ws", "ws/st1", "aa.1")
+  c.events.cursor.reading = 0
+  let r1 = c.events.apply_sse_batch([wire::Event::{ id: Some("bb.1"), name: "ping", data: "{}" }])
+  cvr6_must(r1 is sql::SqlResult::Err(_), "standalone bb.1 batch must roll back when pending_targets cannot persist")
+  cvr6_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "cursor stayed at aa.1 after bb.1")
+  let r2 = c.events.apply_sse_batch([wire::Event::{ id: Some("bb.2"), name: "overview", data: "{\"workspace\":\"ws\"}" }])
+  cvr6_must(r2 is sql::SqlResult::Err(_), "overview bb.2 batch must roll back when pending_targets cannot persist")
+  cvr6_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "cursor stayed at aa.1 after bb.2")
+  // Standalone/deferred heard_store must also refuse to advance past unpersisted pending_targets.
+  cvr6_must(c.events.heard_store("bb.3") is sql::SqlResult::Err(_), "heard_store refused while pending_targets unpersisted")
+  cvr6_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "cursor stayed at aa.1 after heard_store refusal")
+  cvr6_must(c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets still retained after rollbacks")
+  // Drop trigger, verify bb.1 now commits incomplete=1 atomically with cursor, and resume catches up & deletes Old.
+  cvr6_must(c.db.exec("DROP TRIGGER deny_inc") is sql::SqlResult::Ok(_), "drop deny_inc trigger")
+  let r3 = c.events.apply_sse_batch([wire::Event::{ id: Some("bb.1"), name: "ping", data: "{}" }])
+  match r3 { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("bb.1 failed after drop: " + e.message) }
+  cvr6_must(store::heard_read(c.db, "ws", "ws/st1") == Some("bb.1"), "cursor advanced to bb.1 with obligation")
+  match ws_records_kinds_read_full_state(c.db, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, _))) => cvr6_must(cov == 1L && inc, "incomplete=1 committed atomically with bb.1")
+    _ => panic("missing ws_record_kinds row")
+  }
+  c.station_stream_opened("ws/st1", resumed=true, restored=true)
+  let _ = rt.run_ready()
+  cvr6_must(collections_paths(h.asked) == p1, "resume caught up from rev 1: " + collections_paths(h.asked))
+  h.answer(p1, "{\"rev\":2,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "", 20, "st1", true) + "]}")
+  let _ = rt.run_ready()
+  cvr6_must(cvr2_team_names(c) == "", "Old deleted after catch-up")
+  cvr6_must(!c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets cleared after catch-up")
+  c.stop()
+  s.dispose()
+}

@@ -21,6 +21,7 @@ struct NodeBuild {
   dist : String
   archive : String
   bin : String
+  node : String
   npm : String
   tar : String
 }
@@ -50,13 +51,13 @@ fn node_build_for(os : String, arch : String, version : String, system_root : St
   if arch != "arm64" && arch != "x64" { return None }
   if os == "darwin" || os == "linux" {
     let dist = "node-v" + version + "-" + os + "-" + arch
-    return Some(NodeBuild::{ dist: dist, archive: dist + ".tar.gz", bin: "bin", npm: "npm", tar: "tar" })
+    return Some(NodeBuild::{ dist: dist, archive: dist + ".tar.gz", bin: "bin", node: "node", npm: "npm", tar: "tar" })
   }
   if os == "win32" {
     let dist = "node-v" + version + "-win-" + arch
     let root = if system_root != "" { system_root } else { "C:\\Windows" }
     let tar = path_join_os("\\", path_join_os("\\", root, "System32"), "tar.exe")
-    return Some(NodeBuild::{ dist: dist, archive: dist + ".zip", bin: "", npm: "npm.cmd", tar: tar })
+    return Some(NodeBuild::{ dist: dist, archive: dist + ".zip", bin: "", node: "node.exe", npm: "npm.cmd", tar: tar })
   }
   None
 }
@@ -386,7 +387,8 @@ fn place_own_node_with(
 ) -> Result[Unit, host_upkeep::Said] {
   let sep = os_path_sep(os)
   let npm_bin = path_join_os(sep, node.bin, node.build.npm)
-  if station_sys::stat_raw(npm_bin).is_some() { return Ok(()) }
+  let node_bin = path_join_os(sep, node.bin, node.build.node)
+  if host_upkeep::own_node_file_ready(npm_bin, os) && host_upkeep::own_node_file_ready(node_bin, os) { return Ok(()) }
   let home = own_node_home_for(data, os)
   if !station_sys::mkdir_p(home) { return Err(host_upkeep::Said::Text("cannot create Node directory: " + home)) }
   let dist = node.build.dist
@@ -456,7 +458,7 @@ fn place_own_node_with(
   }
   let moved = station_sys::rename(path_join_os(sep, unpacked, dist), node.at)
   let _ = remove_tree(home, unpacked)
-  if !moved || station_sys::stat_raw(npm_bin).is_none() {
+  if !moved || !host_upkeep::own_node_file_ready(npm_bin, os) || !host_upkeep::own_node_file_ready(node_bin, os) {
     let _ = remove_tree(home, node.at)
     return Err(said("station.updates.nodeUnverified", []))
   }
@@ -490,7 +492,7 @@ fn how_to_install_for_os(path : String, node : Option[OwnNode], kind : String, o
     "pi" => npm_install_for_os(path, node, ["install", "-g", "--ignore-scripts", kind_package(kind) + "@latest"], kind_name(kind), os)
     _ => {
       let args = ["install", "-g", "@openai/codex@latest"]
-      match find_command_for_os(path, "npm", os) {
+      match usable_npm_on_path(path, node, os) {
         Some(npm) => {
           let out_args : Array[String] = []
           for a in args { out_args.push(a) }
@@ -521,10 +523,27 @@ fn how_to_install(path : String, node : Option[OwnNode], kind : String) -> Plan 
   how_to_install_for_os(path, node, kind, station_sys::os_name())
 }
 
+/// Finds the first usable `npm` on `path`, skipping any station-owned `npm` whose sibling `node` is not a ready
+/// regular executable file and continuing down the remaining `PATH`/`PATHEXT` entries.
+fn usable_npm_on_path(path : String, node : Option[OwnNode], os : String) -> Option[Found] {
+  find_command_for_os_where(path, "npm", os, fn(on : String) -> Bool {
+    if is_own_node_command(on, node, os) {
+      match node {
+        Some(own) => {
+          let sibling_node = path_join_os(os_path_sep(os), dirname_of(on), own.build.node)
+          return host_upkeep::own_node_file_ready(sibling_node, os)
+        }
+        None => ()
+      }
+    }
+    true
+  })
+}
+
 /// `npmInstallSoon`: the machine's npm running `args`, else the station's own Node's npm (into `own.global` unless
 /// `args` already gives `--prefix`), else why it cannot be from here.
 fn npm_install_for_os(path : String, node : Option[OwnNode], args : Array[String], name : String, os : String) -> Plan {
-  match find_command_for_os(path, "npm", os) {
+  match usable_npm_on_path(path, node, os) {
     Some(npm) => {
       let out_args : Array[String] = []
       for a in args { out_args.push(a) }

@@ -1,0 +1,92 @@
+// Unit tests for multi-question (`type: "questions"`) decision card projection,
+// validation, formatting, settled answer matching, and Inbox quick_options behavior.
+
+import "base_codec"
+import "core_bus"
+
+fn qc_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn qc_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("invalid json: " + raw)
+  }
+}
+
+test "questions_card: project_card orders single-select recommended last, keeps multi-select order, and quick_options returns None" {
+  let card_raw = qc_json(
+    "{\"type\":\"questions\",\"assignee\":\"lin@example.com\",\"questions\":[" +
+    "{\"question\":\"Deploy target?\",\"options\":[{\"label\":\"Prod\",\"recommended\":true},{\"label\":\"Staging\"}]}," +
+    "{\"question\":\"Checks?\",\"multiple\":true,\"options\":[{\"label\":\"Unit\",\"recommended\":true},{\"label\":\"Lint\"},{\"label\":\"E2E\"}]}" +
+    "]}",
+  )
+  let (projected, opts) = project_card(card_raw, lang="en")
+  qc_assert(projected.card_type == "questions", "card_type == questions")
+  qc_assert(opts.is_none(), "top-level options is None")
+  match projected.questions {
+    Some(qs) => {
+      qc_assert(qs.items.length() == 2, "2 questions projected")
+      let q0 = qs.items[0]
+      qc_assert(q0.question == "Deploy target?", "q0 text")
+      qc_assert(q0.multiple.is_none(), "q0 single-select")
+      qc_assert(q0.options.items.length() == 2, "q0 2 options")
+      qc_assert(q0.options.items[0].label == "Staging" && q0.options.items[1].label == "Prod", "single-select recommended moved last")
+      let q1 = qs.items[1]
+      qc_assert(q1.multiple == Some(true), "q1 multi-select")
+      qc_assert(q1.options.items[0].label == "Unit" && q1.options.items[1].label == "Lint" && q1.options.items[2].label == "E2E", "multi-select order kept")
+    }
+    None => panic("expected projected questions")
+  }
+  qc_assert(quick_options(card_raw).is_none(), "quick_options must be None for questions card")
+  let row = qc_json("{\"tone\":\"wait\"}")
+  let ask = qc_json("{\"dismissed\":false,\"card\":" + base_codec::json_stringify(card_raw) + "}")
+  qc_assert(watch_request(row, Some(ask)) == "reply", "watch_request returns reply")
+}
+
+test "questions_card: resolve_card_questions, format_questions_answer, and settled decision matching + free-text fallback" {
+  let card_raw = qc_json(
+    "{\"type\":\"questions\",\"questions\":[" +
+    "{\"question\":\"Deploy target?\",\"options\":[{\"label\":\"Staging\"},{\"label\":\"Prod\",\"recommended\":true}]}," +
+    "{\"question\":\"Checks?\",\"multiple\":true,\"options\":[{\"label\":\"Unit\"},{\"label\":\"Lint\"},{\"label\":\"E2E\"}]}" +
+    "]}",
+  )
+  // Valid answers (out-of-order multi-select normalized to card order).
+  let resolved = match resolve_card_questions(card_raw, [["Prod"], ["E2E", "Unit"]]) {
+    Some(r) => r
+    None => panic("expected valid resolution")
+  }
+  let formatted = format_questions_answer(resolved)
+  let expected = "1. **Deploy target?**: Prod\n2. **Checks?**: Unit, E2E"
+  qc_assert(formatted == expected, "formatted mismatch: " + formatted)
+
+  // Invalid cases: wrong question count, >1 on single-select, empty on multi, unknown label.
+  qc_assert(resolve_card_questions(card_raw, [["Prod"]]).is_none(), "wrong question count rejected")
+  qc_assert(resolve_card_questions(card_raw, [["Staging", "Prod"], ["Unit"]]).is_none(), "2 picks on single-select rejected")
+  qc_assert(resolve_card_questions(card_raw, [["Prod"], []]).is_none(), "empty multi-select rejected")
+  qc_assert(resolve_card_questions(card_raw, [["Unknown"], ["Unit"]]).is_none(), "unknown label rejected")
+
+  // Quoted reply matches cleanly and restores per-question chosen_answers.
+  let (projected, _) = project_card(card_raw, lang="en")
+  let q_arr = core_bus::Rows::of([core_bus::TypedQuote::{ author: "agent", text: "Please decide", comment: "", role: Some("agent"), ts: Some("10.1"), file: None }]).items
+  let dec_ok = resolve_card_decision_fields(projected, "10.1", true, "Lin", formatted, q_arr, "en")
+  qc_assert(dec_ok.resolved, "resolved")
+  qc_assert(dec_ok.text == Some("You answered 2 questions"), "summary text: " + dec_ok.text.unwrap_or(""))
+  match dec_ok.chosen_answers {
+    Some(ans) => {
+      qc_assert(ans.items.length() == 2, "2 answer rows")
+      qc_assert(ans.items[0].items.length() == 1 && ans.items[0].items[0] == "Prod", "q0 chosen Prod")
+      qc_assert(ans.items[1].items.length() == 2 && ans.items[1].items[0] == "Unit" && ans.items[1].items[1] == "E2E", "q1 chosen Unit, E2E")
+    }
+    None => panic("expected chosen_answers")
+  }
+
+  // Free-text quoted reply degrades silently to "replied" with chosen_answers == None.
+  let dec_free = resolve_card_decision_fields(projected, "10.1", false, "Lin", "Let's wait until tomorrow", q_arr, "en")
+  qc_assert(dec_free.resolved, "free-text resolved")
+  qc_assert(dec_free.chosen_answers.is_none(), "free-text has no chosen_answers")
+  qc_assert(dec_free.text == Some("Lin replied"), "free-text degrades to replied: " + dec_free.text.unwrap_or(""))
+}

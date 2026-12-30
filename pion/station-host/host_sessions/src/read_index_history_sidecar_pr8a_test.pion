@@ -1,0 +1,538 @@
+// Regression tests for Wave P5-PR8A (`fid`-cursor Step 2.5 self-heal, zero-heap overhead):
+// - `find_multi_entry_unindexed_files` query plan hits `blocks_unindexed` without temp B-trees.
+// - Step 2.5 heals legacy multi-entry `unindexed=1` files strictly 1/step across periodic seals.
+// - P1-1: >8 skipped `perm_errors` files and 258+ healable files never truncate or finish early.
+// - P1-2: reopen after idle/periodic/recoverable_drop close BEFORE Step 2.5 started + low_disk backoff wake.
+// - P1-3: existing `racy_retry(force_rebuild=false)` upgraded in-place to `force_rebuild=true`.
+// - P1-4: growing files & single-line multi-entry overflow rebuild at most once (verified by `next_fid`),
+//         and gen rotation resets the `(gen, fid)` cursor cleanly.
+// - Four boundaries: `empty`, `busy`, `cancel` (`fg_writes` / `stop`), and `corrupt`.
+
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn pr8a_u64_shr(v : Int64, n : Int) -> Int64 {
+  if n <= 0 { return v }
+  if n >= 64 { return 0L }
+  (v >> n) & ((1L << (64 - n)) - 1L)
+}
+
+fn pr8a_mix64(v : Int64) -> Int64 {
+  let mut x = v
+  x = (x ^ pr8a_u64_shr(x, 30)) * 0x5851F42D4C957F2DL
+  x = (x ^ pr8a_u64_shr(x, 27)) * 0x2545F4914F6CDD1DL
+  x ^ pr8a_u64_shr(x, 31)
+}
+
+fn pr8a_str_hash64(seed : Int64, s : String) -> Int64 {
+  let b = s.to_bytes()
+  let mut h = pr8a_mix64(seed ^ b.length().to_int64())
+  let mut i = 0
+  let n = b.length()
+  while i + 8 <= n {
+    h = pr8a_mix64(h ^ b.read_u64_le(i).to_int64())
+    i = i + 8
+  }
+  let mut tail = 0L
+  let mut sh = 0
+  while i < n {
+    tail = tail | ((b[i].to_int() & 0xFF).to_int64() << sh)
+    sh = sh + 8
+    i = i + 1
+  }
+  pr8a_mix64(h ^ tail ^ 0x9E3779B97F4A7C15L)
+}
+
+fn pr8a_blk_hash64(
+  bid : Int64,
+  fid : Int64,
+  byte_off : Int64,
+  byte_len : Int64,
+  start_entry : Int64,
+  entry_count : Int64,
+  read_state : String,
+  unindexed : Bool,
+) -> Int64 {
+  let mut h = pr8a_mix64(bid ^ 0x517CC1B727220A95L)
+  h = pr8a_mix64(h ^ fid ^ 0x6A09E667F3BCC908L)
+  h = pr8a_mix64(h ^ byte_off ^ 0x3C6EF372FE94F82BL)
+  h = pr8a_mix64(h ^ byte_len ^ 0x1F83D9ABFB41BD6BL)
+  h = pr8a_mix64(h ^ start_entry ^ 0x9B05688C2B3E6C1FL)
+  h = pr8a_mix64(h ^ entry_count ^ 0x5BE0CD19137E2179L)
+  h = pr8a_mix64(h ^ pr8a_str_hash64(0x428A2F98D728AE22L, read_state))
+  pr8a_mix64(h ^ (if unindexed { 1L } else { 0L }) ^ 0x7137449123EF65CDL)
+}
+
+fn pr8a_crc32_byte(crc : Int64, b : Int64) -> Int64 {
+  let mut c = crc ^ (b & 0xFFL)
+  for _ in 0..<8 {
+    c = if (c & 1L) != 0L { ((c >> 1) & 0x7FFFFFFFL) ^ 0xEDB88320L } else { (c >> 1) & 0x7FFFFFFFL }
+  }
+  c
+}
+
+fn pr8a_crc32_u32_le(crc : Int64, v : Int64) -> Int64 {
+  let mut c = crc
+  c = pr8a_crc32_byte(c, v & 0xFFL)
+  c = pr8a_crc32_byte(c, (v >> 8) & 0xFFL)
+  c = pr8a_crc32_byte(c, (v >> 16) & 0xFFL)
+  pr8a_crc32_byte(c, (v >> 24) & 0xFFL)
+}
+
+fn pr8a_crc32_len_str(crc : Int64, s : String) -> Int64 {
+  let bs = s.to_bytes()
+  let mut c = pr8a_crc32_u32_le(crc, bs.length().to_int64())
+  for i in 0..<bs.length() {
+    c = pr8a_crc32_byte(c, (bs[i].to_int() & 0xFF).to_int64())
+  }
+  c
+}
+
+fn pr8a_mark_blocks_legacy_unindexed(db_path : String, seal_path : String) -> Int64 {
+  let d = match sql_db::Db::attach_isolated(db_path, wait_ms=500) {
+    Ok(x) => x
+    Err(e) => panic("attach legacy db: " + e.message)
+  }
+  let updated : Array[Int64] = [0L]
+  let mut new_xor = 0L
+  let tx_res = d.tx_err(
+    fn(tx : sql_db::Db) -> Result[Unit, String] {
+      match tx.run("UPDATE blocks SET unindexed = 1 WHERE entry_count > 1", []) {
+        Ok(n) => updated[0] = n.to_int64()
+        Err(e) => return Err(e.message)
+      }
+      match tx.each_row_args(
+        "SELECT bid, fid, byte_off, byte_len, start_entry, entry_count, read_state, unindexed FROM blocks",
+        [],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          new_xor = new_xor ^ pr8a_blk_hash64(
+            cur.i64(0, 0L),
+            cur.i64(1, 0L),
+            cur.i64(2, 0L),
+            cur.i64(3, 0L),
+            cur.i64(4, 0L),
+            cur.i64(5, 0L),
+            cur.str(6),
+            cur.i64(7, 0L) == 1L,
+          )
+        },
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      match tx.run_args("UPDATE meta SET value = ?1 WHERE key = 'blocks_xor'", [sql_db::SqlArg::Str(new_xor.to_string())]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      let m : Map[String, String] = Map::new()
+      match tx.each_row_args("SELECT key, value FROM meta", [], fn(cur : sql_db::RowCursor) -> Unit {
+        m.set(cur.str(0), cur.str(1))
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      let mut c = 0xFFFFFFFFL
+      for k in [
+        "format_version", "parser_tag", "commit_gen", "ready", "next_fid", "next_bid",
+        "sealed_max_chunk", "files_count", "files_xor", "blocks_count", "blocks_xor",
+        "postings_count", "postings_xor", "active_postings_count", "active_postings_xor",
+      ] {
+        if k == "format_version" {
+          c = pr8a_crc32_len_str(c, "history-sidecar-meta-v2")
+        }
+        c = pr8a_crc32_len_str(c, m.get(k).unwrap_or(""))
+      }
+      let new_crc = (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+      match tx.run_args("UPDATE meta SET value = ?1 WHERE key = 'meta_crc'", [sql_db::SqlArg::Str(new_crc.to_string())]) {
+        Ok(_) => Ok(())
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
+  match tx_res {
+    Ok(()) => ()
+    Err(e) => panic("pr8a_mark_blocks_legacy_unindexed tx failed: " + e)
+  }
+  let _ = d.wal_checkpoint_truncate()
+  d.close()
+  let _ = sql_db::unlink_file(seal_path)
+  updated[0]
+}
+
+fn pr8a_multi_unidx_count(db_path : String) -> Int64 {
+  let d = match sql_db::Db::attach_isolated(db_path, wait_ms=500) {
+    Ok(x) => x
+    Err(e) => panic("attach count db: " + e.message)
+  }
+  let mut cnt = 0L
+  match d.each_row_args(
+    "SELECT count(*) FROM blocks WHERE unindexed = 1 AND entry_count > 1",
+    [],
+    fn(cur : sql_db::RowCursor) -> Unit { cnt = cur.i64(0, 0L) },
+  ) {
+    Ok(_) => ()
+    Err(e) => { d.close(); panic("pr8a_multi_unidx_count SQL failed: " + e.message) }
+  }
+  d.close()
+  cnt
+}
+
+fn pr8a_next_fid(db_path : String) -> Int64 {
+  let d = match sql_db::Db::attach_isolated(db_path, wait_ms=500) {
+    Ok(x) => x
+    Err(e) => panic("attach next_fid db: " + e.message)
+  }
+  let mut nf = 0L
+  match d.each_row_args("SELECT value FROM meta WHERE key = 'next_fid'", [], fn(cur : sql_db::RowCursor) -> Unit {
+    nf = cur.str(0).to_int().unwrap_or(0).to_int64()
+  }) {
+    Ok(_) => ()
+    Err(e) => { d.close(); panic("pr8a_next_fid SQL failed: " + e.message) }
+  }
+  d.close()
+  nf
+}
+
+fn pr8a_distinct_tokens(start_idx : Int, count : Int) -> String {
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let sb = StringBuilder::new()
+  for step in 0..<count {
+    let idx = start_idx + step
+    let i = (idx / 676) % 26
+    let j = (idx / 26) % 26
+    let k = idx % 26
+    sb.write_byte(alpha.code_unit_at(i) as Byte)
+    sb.write_byte(alpha.code_unit_at(j) as Byte)
+    sb.write_byte(alpha.code_unit_at(k) as Byte)
+    sb.write_byte(0x20 as Byte)
+  }
+  sb.to_string()
+}
+
+fn pr8a_single_line_multi_entry_overflow(marker : String) -> String {
+  let csb = StringBuilder::new()
+  for bi in 0..<20 {
+    if bi > 0 { csb.write_string(",") }
+    csb.write_string("{\"type\":\"text\",\"text\":\"")
+    csb.write_string(marker)
+    csb.write_string("_")
+    csb.write_string(bi.to_string())
+    csb.write_string(" ")
+    csb.write_string(pr8a_distinct_tokens(bi * 875, 875))
+    csb.write_string("\"}")
+  }
+  "{\"type\":\"assistant\",\"timestamp\":\"2026-10-18T08:10:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[" + csb.to_string() + "]}}\n"
+}
+
+fn pr8a_seed_sessions(dir : String, db : sql_db::Db, count : Int) -> Array[String] {
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      ("{\"profiles\":[{\"id\":\"cc\",\"home\":\"" + prof + "\"}]}").to_bytes(),
+    ),
+    "write config.json",
+  )
+  let paths : Array[String] = []
+  for i in 1..<(count + 1) {
+    let sid = "h" + i.to_string()
+    let fpath = prof + "/projects/-w-s/" + sid + ".jsonl"
+    let body = rhs_make_line("2026-10-18T08:00:01Z", "PR8A_TOK_" + i.to_string() + "_A") +
+    rhs_make_line("2026-10-18T08:00:02Z", "PR8A_TOK_" + i.to_string() + "_B") +
+    rhs_make_line("2026-10-18T08:00:03Z", "PR8A_TOK_" + i.to_string() + "_C")
+    rhs_write(fpath, body)
+    paths.push(fpath)
+    debug_assert(
+      db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+        "VALUES('" + sid + "','ember','t','claude','cc','/w/s','tok" + i.to_string() + "',1," + (1000 - i).to_string() + ",'" + sid + "','W');",
+      ).is_ok(),
+      "insert session " + sid,
+    )
+  }
+  paths
+}
+
+test "history_sidecar_pr8a: fid-cursor query plan hits blocks_unindexed with zero temp B-trees" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("pr8a-eqp")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = pr8a_seed_sessions(dir, db, 2)
+  let wall = host_shim::wall_ms() + 10000L
+
+  rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  debug_assert(pr8a_mark_blocks_legacy_unindexed(g1, builders_search::history_sidecar_seal_path(dir, 1L)) == 2L, "marked 2 legacy blocks")
+
+  let d = match sql_db::Db::attach_isolated(g1, wait_ms=500) { Ok(x) => x; Err(e) => panic(e.message) }
+  let plans : Array[String] = []
+  let _ = d.each_row_args(
+    "EXPLAIN QUERY PLAN SELECT f.fid, f.path, f.runtime FROM blocks b JOIN files f ON b.fid = f.fid WHERE b.unindexed = 1 AND b.entry_count > 1 AND b.fid > ?1 AND b.fid <= ?2 AND f.status = 0 GROUP BY b.fid ORDER BY b.fid ASC LIMIT ?3",
+    [sql_db::SqlArg::I64(0L), sql_db::SqlArg::I64(100L), sql_db::SqlArg::I64(8L)],
+    fn(cur : sql_db::RowCursor) -> Unit { plans.push(cur.str(3)) },
+  )
+  d.close()
+  let mut used_partial_idx = false
+  let mut used_temp_btree = false
+  for p in plans {
+    if p.contains("blocks_unindexed") { used_partial_idx = true }
+    if p.contains("TEMP B-TREE") { used_temp_btree = true }
+  }
+  debug_assert(used_partial_idx, "EXPLAIN QUERY PLAN must use blocks_unindexed partial index")
+  debug_assert(!used_temp_btree, "EXPLAIN QUERY PLAN must not build TEMP B-TREE for DISTINCT/ORDER BY")
+
+  let wr = match builders_search::HistorySidecarWriter::open(g1, db_path) { Ok(x) => x; Err(e) => panic(e) }
+  match wr.find_multi_entry_unindexed_files(0L, 100L, 8) {
+    Ok(rows) => {
+      debug_assert(rows.length() == 2 && rows[0].0 < rows[1].0, "2 ordered rows")
+      debug_assert(rows[0].1 == paths[0] && rows[0].2 == "claude", "row 0 matches")
+      debug_assert(rows[1].1 == paths[1] && rows[1].2 == "claude", "row 1 matches")
+    }
+    Err(e) => panic("find_multi_entry_unindexed_files: " + e)
+  }
+  wr.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_pr8a: Step 2.5 heals 1/step, pages past >8 skipped & 260 files without cap" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("pr8a-heal-page")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = pr8a_seed_sessions(dir, db, 12)
+  let wall = host_shim::wall_ms() + 10000L
+
+  rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  debug_assert(pr8a_mark_blocks_legacy_unindexed(g1, builders_search::history_sidecar_seal_path(dir, 1L)) == 12L, "marked 12 legacy blocks")
+
+  // P1-1a: mark first 10 files in `perm_errors` so page 1 (limit=8) is ALL skipped, proving page 2 still heals files 11 & 12.
+  let b1 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st1 = HistorySidecarWorkerState::new()
+  for i in 0..<10 {
+    st1.record_perm_error(dir, paths[i], history_live_stamp_of(paths[i]))
+  }
+  let mut steps = 0
+  let mut saw_11 = false
+  while steps < 40 {
+    steps = steps + 1
+    match b1.step_history_sidecar(Some(db), st1, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w), periodic_seal_interval_ms=0L) {
+      Ok(true) => break
+      Ok(false) => if pr8a_multi_unidx_count(g1) == 11L { saw_11 = true }
+      Err(e) => panic("page step failed: " + match e { builders_core::StepError::Sql(se) => se.message; _ => "err" })
+    }
+  }
+  debug_assert(saw_11 && st1.multi_unidx_heal_done && pr8a_multi_unidx_count(g1) == 10L, "paged past 10 perm_errors and healed files 11 & 12 strictly 1/step")
+  debug_assert(st1.periodic_seal_count >= 1, "periodic seal fired mid-heal and resumed via fid cursor")
+
+  // P1-1b: verify fid cursor has NO 256 cap by indexing & marking 260 files and paging all with `limit=8`.
+  let d2 = rhs_tmp("pr8a-heal-260")
+  let (db2_path, db2) = rhs_open_db(d2)
+  let g2 = builders_search::history_sidecar_db_path(d2, 1L)
+  debug_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(d2)), "mkdir g2 dir")
+  let wr2 = match builders_search::HistorySidecarWriter::open(g2, db2_path) { Ok(x) => x; Err(e) => panic(e) }
+  let body260 = rhs_make_line("2026-10-18T08:00:01Z", "M260_A") + rhs_make_line("2026-10-18T08:00:02Z", "M260_B")
+  for i in 0..<260 {
+    let fp = d2 + "/f" + i.to_string() + ".jsonl"
+    rhs_write(fp, body260)
+    match wr2.index_file(fp, "claude", world=Some(w), wall_ms=wall + 60000L) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+      Ok(_) => panic("expected IndexedFull for 260 file " + i.to_string())
+      Err(e) => panic(e)
+    }
+  }
+  wr2.close()
+  debug_assert(pr8a_mark_blocks_legacy_unindexed(g2, builders_search::history_sidecar_seal_path(d2, 1L)) == 260L, "marked 260 legacy blocks")
+  let wr2b = match builders_search::HistorySidecarWriter::open(g2, db2_path) { Ok(x) => x; Err(e) => panic(e) }
+  let mut cursor = 0L
+  let mut seen_total = 0
+  let max_fid = match wr2b.meta_snapshot() { Ok(s) => s.next_fid - 1L; Err(e) => panic(e) }
+  while true {
+    match wr2b.find_multi_entry_unindexed_files(cursor, max_fid, 8) {
+      Ok(page) => {
+        for row in page {
+          debug_assert(row.0 > cursor, "strictly monotonic fid cursor")
+          cursor = row.0
+          seen_total = seen_total + 1
+        }
+        if page.length() < 8 { break }
+      }
+      Err(e) => panic("page 260: " + e)
+    }
+  }
+  debug_assert(seen_total == 260, "fid cursor iterated all 260 files without 256 cap (got " + seen_total.to_string() + ")")
+  wr2b.close()
+  db2.close()
+  let _ = rhs_cleanup(d2)
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_pr8a: P1-2 reopen before first heal, P1-3 racy_retry upgrade, P1-4 single rebuild & gen reset" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("pr8a-p1234")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = pr8a_seed_sessions(dir, db, 2)
+  let wall = host_shim::wall_ms() + 10000L
+
+  rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  debug_assert(pr8a_mark_blocks_legacy_unindexed(g1, builders_search::history_sidecar_seal_path(dir, 1L)) == 2L, "marked 2 legacy blocks")
+
+  // P1-2: writer is None right after scan_done (before Step 2.5 ever ran) + recoverable_drop + low_disk backoff wake.
+  let b1 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st1 = HistorySidecarWorkerState::new()
+  st1.rebuild_fid = sql_db::file_id_of(db_path).unwrap_or("")
+  st1.scan_done = true
+  st1.startup_seal_checked = true
+  st1.scan_initialized = true
+  // low_disk backoff wake must remain armed while multi_unidx_heal_done is false, and fire automatically when clock advances.
+  let _ = st1.enter_backoff(1000L, Some(w), None, "low_disk")
+  let wait_ld = st1.next_racy_retry_wait_ms(1000L).unwrap_or(0L)
+  debug_assert(wait_ld > 0L, "P1-2: low_disk backoff wake armed while heal pending")
+  let wake_now = 1000L + wait_ld
+  debug_assert(st1.next_racy_retry_wait_ms(wake_now) == Some(0L), "P1-2: low_disk backoff fires at deadline")
+
+  // P1-3: pre-enqueue ordinary `racy_retry(force_rebuild=false)` for paths[0] -> upgraded in-place to force_rebuild=true.
+  st1.enqueue_racy_retry(paths[0], "claude", wake_now, force_rebuild=false, attempts=2)
+  let orig_due = st1.racy_retry[0].2
+  let orig_att = st1.racy_retry[0].4
+
+  // P1-4a: true same-inode append to paths[1] after scan before Step 2.5 -> still rebuilt strictly once.
+  let nf_before = pr8a_next_fid(g1)
+  rhs_append_inplace(builders_core::ShellClient::new(), paths[1], rhs_make_line("2026-10-18T08:00:04Z", "PR8A_TOK_2_GROWN"))
+
+  // Step 1 with clock advanced past low_disk backoff (without clearing backoff_until_ms manually): reopens gen 1!
+  let _ = b1.step_history_sidecar(Some(db), st1, now_ms=fn() -> Int64 { wake_now }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
+  debug_assert(st1.writer.is_some(), "P1-2: reopened writer when scan_done && !multi_unidx_heal_done after backoff")
+  // Simulate recoverable_drop closing writer before Step 2.5 executes (not unpublished / no staged rows).
+  st1.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w), reason="recoverable_drop")
+  debug_assert(st1.writer.is_none(), "recoverable_drop closed clean published writer")
+  // Next steps reopen, upgrade paths[0] racy_retry to force=true, and rebuild paths[1] once.
+  let mut steps = 0
+  while steps < 20 {
+    steps = steps + 1
+    match b1.step_history_sidecar(Some(db), st1, now_ms=fn() -> Int64 { wake_now }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(e) => panic("p1234 step failed: " + match e { builders_core::StepError::Sql(se) => se.message; _ => "err" })
+    }
+  }
+  debug_assert(st1.racy_retry.length() == 1 && st1.racy_retry[0].0 == paths[0] && st1.racy_retry[0].3, "P1-3: racy_retry upgraded to force_rebuild=true in-place")
+  debug_assert(st1.racy_retry[0].2 == orig_due && st1.racy_retry[0].4 == orig_att, "P1-3: preserved due_ms and attempts")
+  debug_assert(pr8a_next_fid(g1) == nf_before + 1L, "P1-4a: grown paths[1] rebuilt strictly once (next_fid +1)")
+  // Advance clock past due_ms -> upgraded racy_retry fires with force_rebuild=true and clears paths[0]!
+  let mut steps_due = 0
+  while steps_due < 10 {
+    steps_due = steps_due + 1
+    match b1.step_history_sidecar(Some(db), st1, now_ms=fn() -> Int64 { orig_due + 10L }, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(e) => panic("due step failed: " + match e { builders_core::StepError::Sql(se) => se.message; _ => "err" })
+    }
+  }
+  debug_assert(pr8a_multi_unidx_count(g1) == 0L, "P1-3: upgraded racy_retry cleared legacy unindexed block")
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_pr8a: non-spin single-line overflow (exact next_fid) & gen-2 reset & 4 boundaries" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let wall = host_shim::wall_ms() + 10000L
+
+  // 1) Non-spin single-line multi-entry overflow verified by exact `next_fid` (+1 only).
+  let d_ns = rhs_tmp("pr8a-nonspin")
+  debug_assert(host_native::acquire_shell(d_ns + "/shell"), "shell nonspin")
+  let (np, ndb) = rhs_open_db(d_ns)
+  let npaths = pr8a_seed_sessions(d_ns, ndb, 1)
+  rhs_write(npaths[0], pr8a_single_line_multi_entry_overflow("nonspin_tok"))
+  rhs_run_builder_to_idle(ReadIndexBuilder::new(np, host_runtime::CancelToken::new(), handover_open=true), ndb, HistorySidecarWorkerState::new(), w, wall, [])
+  let ng1 = builders_search::history_sidecar_db_path(d_ns, 1L)
+  let nf0 = pr8a_next_fid(ng1)
+  debug_assert(pr8a_multi_unidx_count(ng1) == 1L, "single line produces unindexed=1 with entry_count>1")
+  let bn = ReadIndexBuilder::new(np, host_runtime::CancelToken::new(), handover_open=true)
+  let stn = HistorySidecarWorkerState::new()
+  rhs_run_builder_to_idle(bn, ndb, stn, w, wall, [])
+  debug_assert(stn.multi_unidx_heal_done && pr8a_next_fid(ng1) == nf0 + 1L, "single-line overflow rebuilt strictly once (next_fid +1)")
+  match bn.step_history_sidecar(Some(ndb), stn, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+    Ok(true) => ()
+    _ => panic("subsequent tick must stay idle Ok(true)")
+  }
+  ndb.close(); host_native::release_shell(); rhs_cleanup(d_ns)
+
+  // 2) Four boundaries: empty, busy, cancel, corrupt (and gen-2 rotation resets cursor).
+  let d_b = rhs_tmp("pr8a-bounds")
+  debug_assert(host_native::acquire_shell(d_b + "/shell"), "shell bounds")
+  let (bp, bdb) = rhs_open_db(d_b)
+  let bpaths = pr8a_seed_sessions(d_b, bdb, 1)
+  rhs_run_builder_to_idle(ReadIndexBuilder::new(bp, host_runtime::CancelToken::new(), handover_open=true), bdb, HistorySidecarWorkerState::new(), w, wall, [])
+  let be = ReadIndexBuilder::new(bp, host_runtime::CancelToken::new(), handover_open=true)
+  let ste = HistorySidecarWorkerState::new()
+  rhs_run_builder_to_idle(be, bdb, ste, w, wall, [])
+  debug_assert(ste.multi_unidx_heal_done && ste.cnt_rebuilt == 0, "empty: 0 rebuilds")
+
+  let bg1 = builders_search::history_sidecar_db_path(d_b, 1L)
+  debug_assert(pr8a_mark_blocks_legacy_unindexed(bg1, builders_search::history_sidecar_seal_path(d_b, 1L)) == 1L, "mark legacy")
+  let bb = ReadIndexBuilder::new(bp, host_runtime::CancelToken::new(), handover_open=true)
+  let stb = HistorySidecarWorkerState::new()
+  let mut sguard = 0
+  while !(stb.writer.is_some() && stb.scan_sess_idx >= stb.scan_sessions.length() && stb.scan_path_idx >= stb.scan_paths.length() && stb.scan_initialized) && !stb.scan_done && sguard < 15 {
+    sguard = sguard + 1
+    let _ = bb.step_history_sidecar(Some(bdb), stb, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
+  }
+  let locker = match sql_db::Db::attach_isolated(bg1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(locker.exec("BEGIN IMMEDIATE").is_ok(), "locker BEGIN IMMEDIATE")
+  match bb.step_history_sidecar(Some(bdb), stb, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+    Err(e) => debug_assert(is_step_busy(e), "expected busy StepError")
+    Ok(v) => panic("expected busy Err, got Ok(" + v.to_string() + ")")
+  }
+  debug_assert(stb.multi_unidx_heal_after_fid == 0L, "busy must not advance after_fid")
+  let _ = locker.exec("ROLLBACK")
+  locker.close()
+
+  // cancel: fg_writes > 0 & stop do not advance after_fid.
+  bb.fg_writes.store(1)
+  match bb.step_history_sidecar(Some(bdb), stb, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+    Ok(false) => ()
+    _ => panic("fg_writes must yield Ok(false)")
+  }
+  debug_assert(stb.multi_unidx_heal_after_fid == 0L && !stb.multi_unidx_heal_done, "fg_writes does not advance cursor")
+  bb.fg_writes.store(0)
+  bb.stop()
+  match bb.step_history_sidecar(Some(bdb), stb, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+    Ok(false) => ()
+    _ => panic("stop must yield Ok(false)")
+  }
+  debug_assert(pr8a_multi_unidx_count(bg1) == 1L && bpaths.length() == 1, "cancel leaves DB intact")
+  let bb2 = ReadIndexBuilder::new(bp, host_runtime::CancelToken::new(), handover_open=true)
+  let stb2 = HistorySidecarWorkerState::new()
+  rhs_run_builder_to_idle(bb2, bdb, stb2, w, wall, [])
+  debug_assert(pr8a_multi_unidx_count(bg1) == 0L, "healed after cancel")
+
+  // corrupt: invalid blocks row rotates cleanly to gen 2 and resets heal cursor on gen 2.
+  let kd = match sql_db::Db::attach_isolated(bg1, wait_ms=500) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(kd.exec("UPDATE blocks SET entry_count = 999999 WHERE bid = (SELECT MAX(bid) FROM blocks)").is_ok(), "corrupt blocks row")
+  let _ = kd.set_no_ckpt_on_close(true)
+  kd.close()
+  let _ = sql_db::unlink_file(builders_search::history_sidecar_seal_path(d_b, 1L))
+  rhs_run_builder_to_idle(bb2, bdb, stb2, w, wall, [])
+  debug_assert(match builders_search::read_history_sidecar_current_status(d_b) { builders_search::HistoryCurrentRead::V2(2L) => true; _ => false }, "corrupt rotated to gen 2")
+  bdb.close(); host_native::release_shell(); rhs_cleanup(d_b)
+}

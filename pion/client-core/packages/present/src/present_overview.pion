@@ -476,7 +476,7 @@ fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_
       match known_runtime(known, cj_string(l, "runtime")) {
         Some(rt) => {
           let quota = if cj_is_obj(q_timed) {
-            match core_bus::tp_quota_of(Some(q_timed)) {
+            match quota_of(Some(q_timed)) {
               Some(q) => Some(core_bus::profile_quota_of_quota(q))
               None => None
             }

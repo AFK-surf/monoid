@@ -235,6 +235,7 @@ fn ReadIndexBuilder::step_history_sidecar(
     state.empty_main_tc = -1L
     state.logged_backoff_until = 0L
     state.consecutive_rebuilds = 0
+    state.reset_multi_unidx_heal()
     state.backoff_until_ms = 0L; state.legacy_v1_cleaned_fid = ""; state.logged_cfg_err_sig = ""
   }
   let now = now_ms()
@@ -546,11 +547,23 @@ fn ReadIndexBuilder::step_history_sidecar(
       }
     }
   }
-  // Step 3: scan done & urgent queue empty — check compaction, seal, publish (if new), close writer.
+  // Step 2.5 & Step 3: verify file identity, heal legacy multi-entry `unindexed=1` files (max 1/step), then compact/seal/close.
   match state.writer {
     Some(wr) => {
       if !state.active_is_new {
         if state.active_gen_fid == "" || sql_db::file_id_of(state.active_gen_path) != Some(state.active_gen_fid) { return Ok(state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)) }
+      }
+      if state.need_prune_on_open {
+        match self.prepare_history_writer(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn)? {
+          Some(_) => return Ok(false)
+          None => return Ok(state.backoff_until_ms > now)
+        }
+      }
+      match self.step_history_sidecar_heal_multi_unindexed(wr, state, data, now, read_now_us, read_wall, w_opt, log_fn, now_ms, periodic_seal_interval_ms, periodic_seal_wal_cap_bytes) {
+        Some(res) => return res
+        None => ()
+      }
+      if !state.active_is_new {
         match wr.meta_snapshot() {
           Ok(snap) => {
             if builders_search::history_sidecar_needs_compaction(snap) {
@@ -592,18 +605,19 @@ fn ReadIndexBuilder::step_history_sidecar(
           }
         }
       }
-      let was_new = state.active_is_new
+      let (was_new, was_resumed, pub_gen, pub_fid) = (state.active_is_new, state.opened_resumed, state.active_gen, state.active_gen_fid)
       let close_reason = if was_new { "cold" } else if state.last_work_reason != "" { state.last_work_reason } else { "scan" }
       match state.seal_and_close_writer(data, was_new, read_wall(), read_now_us, w_opt, log_fn, close_reason) {
         Ok(()) => {
-          state.consecutive_rebuilds = 0
-          state.backoff_until_ms = 0L
-          if !was_new {
-            state.logged_empty_fid = None
+          state.consecutive_rebuilds = 0; state.backoff_until_ms = 0L
+          if !was_new { state.logged_empty_fid = None }
+          else if was_resumed {
+            if state.multi_unidx_heal_gen != pub_gen || state.multi_unidx_heal_fid != pub_fid { state.reset_multi_unidx_heal(); return Ok(false) }
+            if !state.multi_unidx_heal_done { return Ok(false) }
+          } else if pub_gen > 0L && pub_fid != "" {
+            state.multi_unidx_heal_gen = pub_gen; state.multi_unidx_heal_fid = pub_fid; state.multi_unidx_heal_done = true
           }
-          if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn) {
-            return Ok(false)
-          }
+          if !cleanup_legacy_history_step(data, state, read_now_us, w_opt, log_fn) { return Ok(false) }
           return Ok(true)
         }
         Err(e) => {
@@ -632,6 +646,10 @@ fn ReadIndexBuilder::step_history_sidecar(
         }
         let _ = state.enter_backoff(now, w_opt, log_fn, "pointer_changed", abandon=true)
         return Ok(false)
+      }
+      match self.step_history_sidecar_reopen_for_heal(state, data, db_path, now, read_now_us, read_wall(), w_opt, log_fn) {
+        Some(res) => return res
+        None => ()
       }
       if history_current_v2_or_zero(data) == Ok(0L) {
         match main_db_opt {

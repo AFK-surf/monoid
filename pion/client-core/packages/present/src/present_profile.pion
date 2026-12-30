@@ -1069,7 +1069,7 @@ fn pp_build_typed(
     context_default: pp_opt_i64(o, "contextDefault"), new_account_protection: cj_bool(o, "newAccountProtection"),
     priority: pp_opt_i64(o, "priority"), direct_quota: cj_bool(o, "directQuota"), enabled: cj_bool(o, "enabled"),
     fast: cj_bool(o, "fast"), check: pp_check_of(check_timed), login: pp_login_job(cj_at(o, "login"), known),
-    quota: core_bus::tp_quota_of(if cj_is_obj(quota_timed) { Some(quota_timed) } else { None }),
+    quota: quota_of(if cj_is_obj(quota_timed) { Some(quota_timed) } else { None }),
     team_limit, check_text: ev.check_text, check_tone: ev.check_tone,
     trouble: ev.trouble, group: ev.group, group_title: ev.group_title, makers, names, series, models_text,
     available, added: ev.added, models_reading: ev.models_reading, uses: ev.uses, uses_text: ev.uses_text,

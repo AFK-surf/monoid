@@ -245,13 +245,11 @@ fn settle_connect_route_core_bare(
   cid : String,
   ch : String,
   tts : String,
-  pin_st : String,
+  taken_by : String,
   drop_old : Bool,
   on_err : (String) -> Unit,
   on_local : (PendingInboundItem) -> Bool,
   on_replay : (PendingInboundItem) -> Unit,
-  on_fail : (PendingInboundItem) -> Unit,
-  unsure : Bool = false,
 ) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     settle_connect_route_core(
@@ -261,13 +259,11 @@ fn settle_connect_route_core_bare(
       cid,
       ch,
       tts,
-      pin_st,
+      taken_by,
       drop_old,
       on_err,
       fn(_ : Scope, a0 : PendingInboundItem) -> Bool { on_local(a0) },
       fn(_ : Scope, a0 : PendingInboundItem) -> Unit { on_replay(a0) },
-      on_fail,
-      unsure=unsure,
     )
   })
 }

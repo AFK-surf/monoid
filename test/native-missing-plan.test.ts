@@ -2845,6 +2845,60 @@ test("Linux x64 keeps the Zig CPU and optimization flags and refuses a colon in 
   assert.match(bad.stderr, /PATH.*colon/);
 });
 
+test("the SIMD archive takes every source in the compiler's runtime", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "station-simd-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // This Zig makes an empty object and says what it was asked for.
+  const zig = join(dir, "zig");
+  writeFileSync(zig, '#!/bin/sh\nfor out; do :; done\n[ "$1" = ar ] || : > "$out"\necho "$*" >&2\n', { mode: 0o755 });
+  // pionc refuses an archive without a source it knows, and a new compiler can bring one no script has heard of.
+  for (const name of ["pion_rt.c", "pion_simd.c", "pion_simd_bytes.c", "pion_simd_next.c"]) writeFileSync(join(dir, name), "");
+  const out = spawnSync("sh", [
+    join(root, "pion/station/scripts/ensure-pionc.sh"), "--build-simd", "linux-arm64", dir, zig, "cc", "-target", "aarch64-linux-gnu.2.28",
+  ], { encoding: "utf8", env: { ...process.env, PION_RT_DIR: dir } });
+  assert.equal(out.status, 0, out.stderr);
+  const archive = join(dir, "libpionrt_simd.a");
+  assert.equal(out.stdout, archive + "\n");
+  const objects = ["pion_simd", "pion_simd_bytes", "pion_simd_next"].map((name) => join(dir, "simd", name + ".o"));
+  assert.equal(out.stderr.trim().split("\n").at(-1), ["ar rcs", archive, ...objects].join(" "));
+});
+
+test("a toolchain is the pinned one only with a checksum for each SIMD source it has", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "station-toolchain-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pin = "a".repeat(40);
+  const next = "share/pion/runtime/pion_simd_next.c";
+  const files = [
+    "bin/pionc", "bin/qbe", "lib/libpionrt.a", "share/pion/runtime/pion_rt.c", "share/pion/runtime/pion_rt.h",
+    "lib/libpionrt_simd.a", "share/pion/runtime/pion_simd.c", next,
+  ];
+  for (const name of files) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), name, { mode: 0o755 });
+  }
+  writeFileSync(join(dir, "TOOLCHAIN_SHA"), pin + "\n");
+  function build(named = files) {
+    const sums = named.map((name) => `${createHash("sha256").update(name).digest("hex")}  ${name}\n`);
+    writeFileSync(join(dir, "SHA256SUMS"), sums.join(""));
+    const out = spawnSync("sh", [join(root, "pion/station/scripts/ensure-pionc.sh"), "--print-env"], {
+      encoding: "utf8", env: { PATH: process.env.PATH, PIONC: join(dir, "bin/pionc"), PION_TOOLCHAIN_FILE: join(dir, "TOOLCHAIN_SHA") },
+    });
+    assert.equal(out.status, 0, out.stderr);
+    return { pinned: /PION_BUILD_SHA='(.*)'/.exec(out.stdout)?.[1] === pin, said: out.stderr };
+  }
+  assert.deepEqual(build(), { pinned: true, said: "" });
+  function refused(why: RegExp, named = files) {
+    const { pinned, said } = build(named);
+    assert.equal(pinned, false);
+    assert.match(said, why);
+  }
+  refused(/missing or malformed checksum entry for .*pion_simd_next\.c/, files.filter((name) => name !== next));
+  writeFileSync(join(dir, next), "changed");
+  refused(/checksum mismatch for .*pion_simd_next\.c/);
+  rmSync(join(dir, next));
+  refused(/invalid SIMD artifact .*pion_simd_next\.c/);
+});
+
 test("station builds reject a manifest for another runtime, linker or target", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "station-provenance-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -5,6 +5,7 @@
 // - `client/core-ts/test/chat-project-follows.test.ts` (1 case: open `chat` header follows `chat-shared` row `project` over stale thread `project`)
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -32,51 +33,32 @@ fn b6e1a_php_wire(core : ClientCore, msg : String) -> String {
   }
 }
 
-fn b6e1a_php_tone(v : base_codec::Json) -> Option[String] {
-  match base_codec::json_get(v, "tone") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn b6e1a_php_link(tone : String) -> base_codec::Json {
-  base_codec::json_obj([
-    ("tone", base_codec::json_str(tone)),
-    ("text", base_codec::json_str(tone + " 「studio」")),
-  ])
+fn b6e1a_php_link(tone : String) -> core_bus::TypedLinkShown {
+  core_bus::TypedLinkShown::{ tone, text: tone + " 「studio」", detail: None }
 }
 
 // ── 1. `pill.test.ts` (2 cases + live `connection` topic) ──
 
 test "b6e1a pill 1/2: coming_back_shows_once_it_lasted_and_back_only_after_that (Timing + live connection topic)" {
   let t = views::PillTiming::new()
-  let busy = fn() -> Option[(base_codec::Json, Bool)] {
+  let busy = fn() -> Option[(core_bus::TypedConnectionView, Bool)] {
     views::pill_raw(Some(b6e1a_php_link("busy")), None)
   }
   let (s0, a0) = t.step(0L, busy())
-  b6e1a_php_must(
-    base_codec::json_stringify(s0) == base_codec::json_stringify(views::pill_nothing()) && a0 == Some(views::PILL_BUSY_MS),
-    "t=0 debounced busy",
-  )
+  b6e1a_php_must(s0 == views::pill_nothing() && a0 == Some(views::PILL_BUSY_MS), "t=0 debounced busy")
   let (s1, _) = t.step(1000L, busy())
-  b6e1a_php_must(b6e1a_php_tone(s1) == None, "t=1000 still hidden")
+  b6e1a_php_must(s1.tone == None, "t=1000 still hidden")
   let (s2, a2) = t.step(1200L, None)
-  b6e1a_php_must(
-    base_codec::json_stringify(s2) == base_codec::json_stringify(views::pill_nothing()) && a2 == None,
-    "t=1200 transient recovery shows no back",
-  )
+  b6e1a_php_must(s2 == views::pill_nothing() && a2 == None, "t=1200 transient recovery shows no back")
   let _ = t.step(2000L, busy())
   let (s3, _) = t.step(3500L, busy())
-  b6e1a_php_must(b6e1a_php_tone(s3) == Some("busy"), "t=3500 lasted BUSY_MS -> busy")
+  b6e1a_php_must(s3.tone == Some("busy"), "t=3500 lasted BUSY_MS -> busy")
   let (back, again) = t.step(4000L, None)
-  b6e1a_php_must(b6e1a_php_tone(back) == Some("back") && again == Some(views::PILL_BACK_MS), "t=4000 recovered after shown -> back")
+  b6e1a_php_must(back.tone == Some("back") && again == Some(views::PILL_BACK_MS), "t=4000 recovered after shown -> back")
   let (s4, _) = t.step(5000L, None)
-  b6e1a_php_must(b6e1a_php_tone(s4) == Some("back"), "t=5000 still back")
+  b6e1a_php_must(s4.tone == Some("back"), "t=5000 still back")
   let (s5, a5) = t.step(5500L, None)
-  b6e1a_php_must(
-    base_codec::json_stringify(s5) == base_codec::json_stringify(views::pill_nothing()) && a5 == None,
-    "t=5500 back expired",
-  )
+  b6e1a_php_must(s5 == views::pill_nothing() && a5 == None, "t=5500 back expired")
 
   // Live `ClientCore` `connection` topic wire flow
   let rt = effect::Runtime::new()
@@ -157,27 +139,28 @@ test "b6e1a pill 1/2: coming_back_shows_once_it_lasted_and_back_only_after_that 
 test "b6e1a pill 2/2: trouble_and_what_the_status_says_show_at_once" {
   let t = views::PillTiming::new()
   let (shown, again) = t.step(0L, views::pill_raw(Some(b6e1a_php_link("trouble")), None))
-  b6e1a_php_must(b6e1a_php_tone(shown) == Some("trouble") && again == None, "trouble shows immediately")
+  b6e1a_php_must(shown.tone == Some("trouble") && again == None, "trouble shows immediately")
   let (s1, _) = t.step(100L, views::pill_raw(Some(b6e1a_php_link("busy")), None))
-  b6e1a_php_must(b6e1a_php_tone(s1) == Some("busy"), "busy after shown trouble shows immediately")
+  b6e1a_php_must(s1.tone == Some("busy"), "busy after shown trouble shows immediately")
   let (s2, _) = t.step(200L, None)
-  b6e1a_php_must(b6e1a_php_tone(s2) == Some("back"), "recovery after trouble shows back")
+  b6e1a_php_must(s2.tone == Some("back"), "recovery after trouble shows back")
 
   let t2 = views::PillTiming::new()
-  let slow = b6e1a_php_parse(
-    "{\"state\":\"slow\",\"text\":\"studio 读取对话 · 2 秒\",\"items\":[{\"state\":\"slow\",\"text\":\"studio 读取对话\",\"detail\":\"已等待 2 秒\"}]}",
-  )
-  let (ss, _) = t2.step(0L, views::pill_raw(None, Some(slow)))
-  let first_item_text = match base_codec::json_get(ss, "items") {
-    Some(base_codec::Json::Arr(xs)) if xs.length() > 0 =>
-    match base_codec::json_get(xs[0], "text") {
-      Some(base_codec::Json::Str(txt)) => txt
-      _ => ""
-    }
-    _ => ""
+  let slow = core_bus::TypedStatusView::{
+    state: Some("slow"),
+    text: Some("studio 读取对话 · 2 秒"),
+    items: core_bus::Rows::of([core_bus::TypedStatusItem::{ state: "slow", text: "studio 读取对话", detail: "已等待 2 秒" }]),
+    lines: Some(core_bus::Rows::of([])),
   }
-  b6e1a_php_must(b6e1a_php_tone(ss) == Some("busy") && first_item_text == "studio 读取对话", "slow status shows immediately as busy")
-  let quiet_status = b6e1a_php_parse("{\"state\":null,\"text\":null,\"items\":[]}")
+  let (ss, _) = t2.step(0L, views::pill_raw(None, Some(slow)))
+  let first_item_text = if ss.items.length() > 0 { ss.items.items[0].text } else { "" }
+  b6e1a_php_must(ss.tone == Some("busy") && first_item_text == "studio 读取对话", "slow status shows immediately as busy")
+  let quiet_status = core_bus::TypedStatusView::{
+    state: None,
+    text: None,
+    items: core_bus::Rows::of([]),
+    lines: Some(core_bus::Rows::of([])),
+  }
   b6e1a_php_must(views::pill_raw(None, Some(quiet_status)).is_none(), "null status produces None raw")
 }
 

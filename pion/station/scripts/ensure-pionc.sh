@@ -31,9 +31,6 @@
 #   sh pion/station/scripts/ensure-pionc.sh --verify-linux-x64 BINARY [ARCHIVE_OR_OBJ...]
 set -eu
 
-# A pinned compiler may have been built on a newer CPU than the release
-# target. pionc otherwise takes its own SIMD archive even with PION_RT_LIB set.
-SIMD_COMPANIONS="share/pion/runtime/pion_simd_strip.c share/pion/runtime/pion_simd_f32.c share/pion/runtime/pion_simd_bytes.c share/pion/runtime/pion_simd_crc32.c share/pion/runtime/pion_simd_crc32c.c"
 is_zig_cc() {
   [ "${2:-}" = cc ] && { [ "${1##*/}" = zig ] || [ "${3:-}" = -target ]; }
 }
@@ -50,6 +47,11 @@ if [ "${1:-}" = --linux-x64-cpu ]; then
   exit 0
 fi
 
+# A pinned compiler may have been built on a newer CPU than the release
+# target. pionc otherwise takes its own SIMD archive even with PION_RT_LIB set.
+# It refuses an archive that lacks one of its own SIMD sources, and then makes
+# scalar code with only a warning. A new compiler can add a source, so take
+# each one its runtime has instead of a list of names.
 build_simd() {
   target=$1 work=$2
   shift 2
@@ -62,9 +64,8 @@ build_simd() {
   if [ "$target" = linux-x64 ]; then
     set -- "$@" "$(linux_x64_cpu "$@")"
   fi
-  for source in pion_simd.c $SIMD_COMPANIONS; do
-    name=${source##*/}
-    src="$PION_RT_DIR/$name"
+  for src in "$PION_RT_DIR"/pion_simd*.c; do
+    name=${src##*/}
     # Zig 0.16 Clang requires crc32 explicitly for the CRC32C intrinsics.
     # Limit it to crc32c_hw, behind the existing SSE4.2 check.
     if [ "$name" = pion_simd_crc32c.c ] && grep -Fq 'target("sse4.2")' "$src"; then
@@ -72,7 +73,7 @@ build_simd() {
       src="$work/simd/$name"
     fi
     sections=
-    case "$target/$name" in linux-*/pion_simd_bytes.c) sections="-ffunction-sections -fdata-sections" ;; esac
+    case "$target/$name" in linux-*/pion_simd_bytes.c | linux-*/pion_simd_teddy.c) sections="-ffunction-sections -fdata-sections" ;; esac
     # shellcheck disable=SC2086
     "$@" -std=c11 -O2 -g0 -ffp-contract=off -fno-sanitize=undefined $sections -I"$PION_RT_DIR" -c "$src" -o "$work/simd/${name%.c}.o"
   done
@@ -399,7 +400,19 @@ if [ "${#PINNED_SHA}" -ne 40 ]; then
 fi
 
 REQUIRED_FILES="bin/pionc bin/qbe lib/libpionrt.a share/pion/runtime/pion_rt.c share/pion/runtime/pion_rt.h"
-OPTIONAL_SIMD_FILES="lib/libpionrt_simd.a share/pion/runtime/pion_simd.c $SIMD_COMPANIONS"
+
+# The SIMD archive and sources that a toolchain has or that its checksums name.
+simd_files() {
+  {
+    echo lib/libpionrt_simd.a
+    for sf in "$1"/share/pion/runtime/pion_simd*.c; do
+      if [ -e "$sf" ] || [ -L "$sf" ]; then echo "share/pion/runtime/${sf##*/}"; fi
+    done
+    if [ -f "$1/SHA256SUMS" ]; then
+      awk '$2 ~ /^share\/pion\/runtime\/pion_simd/ { print $2 }' "$1/SHA256SUMS"
+    fi
+  } | sort -u
+}
 
 is_regular_nonempty() {
   [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]
@@ -463,7 +476,7 @@ verify_sums() {
     fi
   done
   has_any_simd=0
-  for opt in $OPTIONAL_SIMD_FILES; do
+  for opt in $(simd_files "$dir"); do
     if ! want="$(sum_lookup "$sums" "$opt")"; then
       echo "ensure-pionc.sh: duplicate or malformed checksum entry for $opt in $sums" >&2
       return 1
@@ -508,7 +521,7 @@ write_sums() {
     fi
     printf '%s  %s\n' "$(sha256_file "$dir/$rel")" "$rel" >> "$tmp"
   done
-  for rel in $OPTIONAL_SIMD_FILES; do
+  for rel in $(simd_files "$dir"); do
     if [ -e "$dir/$rel" ] || [ -L "$dir/$rel" ]; then
       if ! is_regular_nonempty "$dir/$rel"; then
         rm -f "$tmp"
@@ -773,7 +786,7 @@ try_prebuilt() {
     [ -f "$STAGE_DIR/$req" ] || return 1
   done
   pb_has_simd=0
-  for opt in $OPTIONAL_SIMD_FILES; do
+  for opt in $(simd_files "$STAGE_DIR"); do
     if [ -e "$STAGE_DIR/$opt" ] || [ -L "$STAGE_DIR/$opt" ]; then
       pb_has_simd=1
       is_regular_nonempty "$STAGE_DIR/$opt" || return 1

@@ -725,21 +725,23 @@ test "history_sidecar_sqlite: overflow >16384 grams block keeps 100% recall" (w 
   let _ = hssc_ok_str(writer.index_file(fp, "claude", now_ms=100L, world=Some(w), wall_ms=stable_wall), "index overflow")
   let raw_chk = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "raw chk ov")
   let mut unidx = 0
-  hssc_ok_db(raw_chk.each_row_args("SELECT COUNT(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
-    unidx = c.raw_i64(0).to_int()
+  let mut blks_ov = 0
+  hssc_ok_db(raw_chk.each_row_args("SELECT COUNT(*), COALESCE(SUM(CASE WHEN unindexed = 1 THEN 1 ELSE 0 END), 0) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit {
+    blks_ov = c.raw_i64(0).to_int()
+    unidx = c.raw_i64(1).to_int()
   }), "count unindexed")
   let _ = raw_chk.close()
-  hssc_assert(unidx == 1, "overflow block marked unindexed=1")
+  hssc_assert(blks_ov >= 2 && unidx == 0, "multi-line >16384 grams pre-flushes into >=2 indexed blocks (got blks=" + blks_ov.to_string() + " unidx=" + unidx.to_string() + ")")
 
   match writer.query(["zyxwvut_needle"]) {
     Ok(builders_search::HistorySidecarLookup::Hits(h)) => {
-      hssc_assert(h.unindexed_blocks() == 1 && h.candidate_blocks() == 1, "unindexed block always unioned")
+      hssc_assert(h.unindexed_blocks() == 0 && h.candidate_blocks() >= 1, "indexed block recalled with 0 unindexed blocks")
     }
-    _ => panic("expected Hits including unindexed block")
+    _ => panic("expected Hits from pre-flushed indexed block")
   }
   match writer.collect_file(w, fp, "claude", ["zyxwvut_needle"], 5, wall_ms=stable_wall) {
     builders_search::HistorySidecarCollectResult::Collected(got, _) => {
-      hssc_assert(got.length() == 1, "100% recall for needle inside overflow block")
+      hssc_assert(got.length() == 1, "100% recall for needle after pre-flush split")
     }
     builders_search::HistorySidecarCollectResult::Fallback(r) => panic("overflow collect fallback: " + r)
   }

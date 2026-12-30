@@ -33,13 +33,13 @@ command (`packages/job_cli`), and behind `bin/stillfail`, `bin/stillfail.cmd` an
   process to be `stillfail-station`) and what moves or removes the release; no other command has a line there.
 - On Windows, the installer places a standalone copy of `stillfail-cli.exe` at `~/.local/bin/<product>.exe` (with a
   UTF-8 `<product>.app` sidecar only for custom `-Data` paths) so `stillfail` runs directly without `cmd.exe`, avoiding
-  Windows Defender ASR (`C1DB55AB`) blocks and never locking `<app>` during `update`, `replace`, or `uninstall`.
-- `bin/stillfail.cmd uninstall` goes straight to `stillfail.ps1`, whose `function Uninstall` is
-  `pion/app/native/station_uninstall.h`'s byte for byte: an uninstall must work with no `stillfail-cli.exe`. Read `%~2`
-  only after a `goto` on `%~1`: cmd expands it into the line whatever the `if` before it says.
+  Windows Defender ASR (`C1DB55AB`) blocks and never locking `<app>` during `update`, `replace`, `move`, or `uninstall`.
+- `bin/stillfail.cmd uninstall` and `move` go straight to `stillfail.ps1`, whose `function Uninstall` is
+  `pion/app/native/station_uninstall.h`'s byte for byte: an uninstall or move must work with no `stillfail-cli.exe`.
+  Read `%~2` only after a `goto` on `%~1`: cmd expands it into the line whatever the `if` before it says.
 - On Windows nothing runs from the release a command replaces: a running program keeps its folder from being moved, and
-  cmd reads a batch file on as it runs it. `stillfail.cmd` runs `uninstall`, `update` and `replace` from a copy of
-  itself in `%TEMP%`, the last two from a copy of `stillfail-cli.exe` there too, as `stillfail.ps1`'s `RunCli` does;
+  cmd reads a batch file on as it runs it. `stillfail.cmd` runs `uninstall`, `move`, `update` and `replace` from a copy
+  of itself in `%TEMP%`, the last two from a copy of `stillfail-cli.exe` there too, as `stillfail.ps1`'s `RunCli` does;
   never a copy that `stillfail-cli.exe` makes and waits for, as the installer ends a `stillfail-cli.exe` running from
   the release (`stillfail start` waits in it). Never `(goto)` or `exit /b` outside the batch file to take its copy
   away: in a person's own window that ends cmd.

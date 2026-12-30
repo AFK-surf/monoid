@@ -153,6 +153,33 @@ test "chat_feedback_of decodes wire JSON (bus_supported==false path), reads nati
 }
 
 ///|
+test "stt_session_of is sensitive and non-lasting, decodes wire JSON, reads native mark, and rejects invalid shapes" {
+  let raw = "{\"sessionId\":\"stt-0123456789abcdef01234567\",\"segments\":[{\"segment\":0,\"text\":\"你好\",\"final\":true},{\"segment\":1,\"text\":\"世\",\"final\":false}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}"
+  guard stt_session_of(Some(tt_codec(raw))) is Some(s) else { panic("wire sttSession not decoded") }
+  if s.segments.items.length() != 2 || s.segments.items[0].segment != 0L || !s.segments.items[0].is_final || s.segments.items[1].is_final || s.ended is None {
+    panic("decoded sttSession wrong")
+  }
+  let empty = ordered_none()
+  let params = codec::Json::Object(empty)
+  for policy in [true, false] {
+    if !topic_policy_sensitive("sttSession", params) || topic_policy_lasting_by("sttSession", params, policy) || topic_policy_keep_by("sttSession", params, true, policy) != 0 || topic_policy_show_kept_by("sttSession", params, true, policy) {
+      panic("sttSession policy kept")
+    }
+  }
+  let mark = codec::Json::String("sttSession mark 1")
+  guard core_bus::view_read("sttSession", raw) is Some(view) else { panic("sttSession view_read") }
+  guard dl_marked(mark, view, fn() { stt_session_of(Some(mark)) }) == Some(s) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "sttSession", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("sensitive sttSession kept in last_said") }
+  last_said_set([])
+  if stt_session_of(Some(mark)) is Some(_) { panic("sensitive sttSession leaked after release") }
+  if stt_session_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete sttSession accepted") }
+  if stt_session_of(Option::None) is Some(_) || stt_session_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
 test "profile_places_of reads native mark, last_said, and wire JSON (notReady and full page with labels and cursor)" {
   let raw = "{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"allowed\":true,\"acceptAutoChats\":false,\"tasksOnly\":false,\"labels\":{\"env\":\"prod\"}}],\"total\":2,\"cursor\":\"c1\"}"
   guard profile_places_of(Some(tt_codec(raw))) is Some(a) else { panic("wire profilePlaces not decoded") }
@@ -172,4 +199,493 @@ test "profile_places_of reads native mark, last_said, and wire JSON (notReady an
   guard profile_places_of(Some(tt_codec(empty_nr))) is Some(nr) && nr.state == "notReady" && nr.items is None && nr.total is None && nr.cursor is None else { panic("notReady") }
   if profile_places_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete profilePlaces accepted") }
   if profile_places_of(Option::None) is Some(_) || profile_places_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "profile_models_of reads native mark, last_said, and wire JSON (bare defaults and full page)" {
+  let raw = "{\"state\":\"fresh\",\"items\":[{\"id\":\"claude-opus-5-5\",\"name\":\"Opus 5.5\",\"maker\":\"anthropic\",\"series\":\"Claude\",\"named\":true,\"added\":false,\"disabled\":false,\"saving\":true}],\"enabledCount\":1,\"totalCount\":2,\"nextCursor\":\"1\",\"hasMore\":true,\"profileModelDelta\":true,\"profileModelPolicy\":true,\"modelPolicy\":\"allowlist\",\"profileDisabledModels\":true,\"modelsReading\":false,\"modelsSaving\":true}"
+  guard profile_models_of(Some(tt_codec(raw))) is Some(a) else { panic("wire profileModels not decoded") }
+  if a.state != "fresh" || a.enabled_count != Some(1) || a.total_count != Some(2) || a.next_cursor != Some("1") || !a.has_more { panic("top fields") }
+  if !a.profile_model_delta || a.profile_model_policy != Some(true) || a.model_policy != Some("allowlist") || !a.profile_disabled_models || a.models_reading || !a.models_saving { panic("flags") }
+  if a.items.items.length() != 1 { panic("items len") }
+  let r = a.items.items[0]
+  if r.id != "claude-opus-5-5" || r.name != "Opus 5.5" || r.maker != "anthropic" || r.series != "Claude" || !r.named || r.added || r.disabled || !r.saving { panic("row fields") }
+  let mark = codec::Json::String("profileModels mark 1")
+  guard core_bus::view_read("profileModels", raw) is Some(view) else { panic("profileModels view_read") }
+  guard dl_marked(mark, view, fn() { profile_models_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "profileModels", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = profile_models_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  guard profile_models_of(Some(tt_codec("{\"state\":\"notReady\"}"))) is Some(nr) && nr == core_bus::TypedProfileModelsView::bare("notReady") else { panic("bare notReady") }
+  if profile_models_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete profileModels accepted") }
+  if profile_models_of(Some(tt_codec("{\"state\":\"fresh\",\"items\":[{\"id\":\"m1\"}]}"))) is Some(_) { panic("incomplete ProfileModel accepted") }
+  if profile_models_of(Option::None) is Some(_) || profile_models_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "chat_subchats_of reads native mark, last_said, and wire JSON (minimal defaults and flat excerpt)" {
+  let raw = "{\"items\":[{\"station\":\"ws1/st1\",\"session\":\"s1\",\"title\":\"Alpha\",\"stationName\":\"Station A\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"Codex\",\"maker\":{\"id\":\"openai\"}}],\"mark\":\"run\",\"tone\":\"busy\",\"stateText\":\"working\",\"last\":{\"seq\":2,\"preview\":\"hello\"},\"archived\":false,\"led\":true,\"since\":1234,\"foundText\":\"hello\",\"foundMarks\":[{\"from\":0,\"to\":5}]}],\"words\":[\"hello\"],\"reading\":true}"
+  guard chat_subchats_of(Some(tt_codec(raw))) is Some(a) else { panic("wire chatSubchats not decoded") }
+  if a.items.length() != 1 || a.words.items != ["hello"].take_imm() || !a.reading { panic("top fields") }
+  let h = a.items.items[0]
+  if h.station != "ws1/st1" || h.session != "s1" || h.title != "Alpha" || h.found_text != Some("hello") { panic("hit fields") }
+  guard h.found_marks is Some(ms) && ms.length() == 1 && ms.items[0].from == 0 && ms.items[0].to == 5 else { panic("foundMarks") }
+  let mark = codec::Json::String("chatSubchats mark 1")
+  guard core_bus::view_read("chatSubchats", raw) is Some(view) else { panic("chatSubchats view_read") }
+  guard dl_marked(mark, view, fn() { chat_subchats_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "chatSubchats", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = chat_subchats_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  guard chat_subchats_of(Some(tt_codec("{\"items\":[]}"))) is Some(empty) && empty.items.length() == 0 && empty.words.length() == 0 && !empty.reading else { panic("minimal defaults") }
+  if chat_subchats_of(Some(tt_codec("{}"))) is Some(_) { panic("missing items accepted") }
+  if chat_subchats_of(Option::None) is Some(_) || chat_subchats_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "vault_grants_view_of reads native mark, last_said, and wire JSON" {
+  let raw = "{\"workspace\":\"ws1\",\"vault\":\"v1\",\"item\":\"it1\",\"loading\":false,\"canSign\":true,\"count\":1,\"countText\":\"1 active\",\"offlineStations\":[{\"id\":\"st9\",\"name\":\"Mini\"}],\"offlineText\":\"1 offline\",\"items\":[{\"key\":\"v1/it1\",\"vault\":\"v1\",\"item\":\"it1\",\"itemName\":\"Token\",\"vaultName\":\"Personal\",\"vaultScope\":\"personal\",\"showVault\":false,\"revocable\":1,\"countText\":\"1\",\"grants\":[{\"key\":\"st1/r1\",\"id\":\"r1\",\"station\":\"st1\",\"stationName\":\"Alpha\",\"isPool\":false,\"session\":\"s1\",\"title\":\"Chat\",\"mode\":\"proxy\",\"hosts\":[\"api.example.com\"],\"howText\":\"proxy\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"ruleText\":\"idle 1h\",\"expiresAt\":{\"at\":0,\"ago\":\"\",\"full\":\"\",\"until\":\"5m\",\"past\":true},\"uses\":2,\"usesText\":\"2\",\"plain\":false,\"canRevoke\":true,\"canAmend\":true,\"amendOptions\":[{\"id\":\"h1\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"label\":\"1h\",\"current\":true}],\"sessionCount\":1,\"lineText\":\"Alpha · proxy · 2\",\"endsSoon\":true}]}]}"
+  guard vault_grants_view_of(Some(tt_codec(raw))) is Some(a) else { panic("wire vaultGrants not decoded") }
+  if a.workspace != "ws1" || a.vault != Some("v1") || a.item != Some("it1") || a.count != 1L || !a.can_sign || a.loading { panic("top fields") }
+  if a.offline_stations.length() != 1 || a.offline_text != Some("1 offline") || a.items.length() != 1 { panic("offline/items") }
+  let r = a.items.items[0].grants.items[0]
+  if r.grant_scope != "hour" || r.expires_at.until != "5m" || !r.ends_soon || r.amend_options.length() != 1 { panic("row fields") }
+  let mark = codec::Json::String("vaultGrants mark 1")
+  guard core_bus::view_read("vaultGrants", raw) is Some(view) else { panic("vaultGrants view_read") }
+  guard dl_marked(mark, view, fn() { vault_grants_view_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "vaultGrants", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = vault_grants_view_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  if vault_grants_view_of(Some(tt_codec("{}"))) is Some(_) { panic("missing workspace accepted") }
+  if vault_grants_view_of(Option::None) is Some(_) || vault_grants_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "terminal_card_view_of is live non-lasting, decodes wire JSON, reads native mark, and rejects invalid shapes" {
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let raw = "{\"id\":\"t9\",\"title\":\"proj\",\"line\":\"Bo · /w/proj/\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"/w/proj/\"}"
+  guard terminal_card_view_of(Some(tt_codec(raw))) is Some(c) else { panic("wire terminalCard not decoded") }
+  if c.id != "t9" || c.title != "proj" || c.line != "Bo · /w/proj/" || c.link != "/w/ws1/s/st1/terminal/t9" || c.gone || c.cwd != "/w/proj/" { panic("fields mismatch") }
+  let raw_extra = "{\"id\":\"t9\",\"title\":\"proj\",\"line\":\"Bo · /w/proj/\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"/w/proj/\",\"ended\":true}"
+  guard terminal_card_view_of(Some(tt_codec(raw_extra))) == Some(c) else { panic("extra ended key should be ignored") }
+  let mark = codec::Json::String("terminalCard mark 1")
+  guard core_bus::view_read("terminalCard", raw) is Some(view) else { panic("terminalCard view_read") }
+  if core_bus::view_is_sensitive(view) { panic("terminalCard must not be sensitive") }
+  guard dl_marked(mark, view, fn() { terminal_card_view_of(Some(mark)) }) == Some(c) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "terminalCard", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting terminalCard kept in last_said") }
+  last_said_set([])
+  if terminal_card_view_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete terminalCard accepted") }
+  if terminal_card_view_of(Some(tt_codec("{\"title\":\"proj\",\"line\":\"\",\"link\":\"/x\",\"gone\":false,\"cwd\":\"\"}"))) is Some(_) { panic("missing id accepted") }
+  if terminal_card_view_of(Option::None) is Some(_) || terminal_card_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "adb_card_view_of is live non-lasting, decodes wire JSON, reads native mark, and rejects invalid shapes" {
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let raw = "{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":false,\"lendable\":true}"
+  guard adb_card_view_of(Some(tt_codec(raw))) is Some(c) else { panic("wire adbCard not decoded") }
+  if c.title != "Shared debugging" || c.line != "Not shared" || c.sharing || !c.lendable { panic("fields mismatch") }
+  let raw_extra = "{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":false,\"lendable\":true,\"extra\":true}"
+  guard adb_card_view_of(Some(tt_codec(raw_extra))) == Some(c) else { panic("extra key should be ignored") }
+  let mark = codec::Json::String("adbCard mark 1")
+  guard core_bus::view_read("adbCard", raw) is Some(view) else { panic("adbCard view_read") }
+  if core_bus::view_is_sensitive(view) { panic("adbCard must not be sensitive") }
+  guard dl_marked(mark, view, fn() { adb_card_view_of(Some(mark)) }) == Some(c) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "adbCard", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting adbCard kept in last_said") }
+  last_said_set([])
+  if adb_card_view_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete adbCard accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"line\":\"Not shared\",\"sharing\":false,\"lendable\":true}"))) is Some(_) { panic("missing title accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"title\":\"Shared debugging\",\"sharing\":false,\"lendable\":true}"))) is Some(_) { panic("missing line accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"lendable\":true}"))) is Some(_) { panic("missing sharing accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":false}"))) is Some(_) { panic("missing lendable accepted") }
+  if adb_card_view_of(Some(tt_codec("{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":\"false\",\"lendable\":true}"))) is Some(_) { panic("wrong sharing type accepted") }
+  if adb_card_view_of(Option::None) is Some(_) || adb_card_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "drive_transfers_of reads native mark, last_said, and wire JSON (move rename, omitted and null optionals)" {
+  let raw = "{\"supported\":true,\"loaded\":true,\"transfers\":[{\"id\":\"t1\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\",\"fromStation\":\"ws1/st1\",\"fromStationName\":\"Willow\",\"fromRoot\":\"/src\",\"fromPath\":\"sub\",\"names\":[\"a.png\",\"b.png\"],\"toRoot\":\"/dst\",\"toPath\":\"out\",\"toText\":\"Maple › out\",\"title\":\"a.png + 2\",\"move\":true,\"state\":\"failed\",\"active\":false,\"progress\":0.5,\"total\":4096,\"copied\":2048,\"count\":2,\"files\":2,\"current\":\"b.png\",\"statusText\":\"failed\",\"error\":\"disk full\",\"createdAt\":1792300000000,\"endedAt\":1792300000500}]}"
+  guard drive_transfers_of(Some(tt_codec(raw))) is Some(a) else { panic("wire driveTransfers not decoded") }
+  if !a.supported || !a.loaded || a.transfers.length() != 1 { panic("top fields") }
+  let tr = a.transfers.items[0]
+  if tr.id != "t1" || !tr.is_move || tr.files != 2L || tr.names.length() != 2 || tr.current != Some("b.png") || tr.error != Some("disk full") || tr.ended_at != Some(1792300000500L) {
+    panic("row fields")
+  }
+  let mark = codec::Json::String("driveTransfers mark 1")
+  guard core_bus::view_read("driveTransfers", raw) is Some(view) else { panic("driveTransfers view_read") }
+  guard dl_marked(mark, view, fn() { drive_transfers_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "driveTransfers", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = drive_transfers_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  let omitted = "{\"supported\":false,\"loaded\":true,\"transfers\":[{\"id\":\"t2\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\",\"fromStation\":\"ws1/st2\",\"fromStationName\":\"Maple\",\"fromRoot\":\"/r\",\"fromPath\":\"\",\"names\":[\"x.txt\"],\"toRoot\":\"/d\",\"toPath\":\"\",\"toText\":\"Maple › d\",\"title\":\"x.txt\",\"move\":false,\"state\":\"queued\",\"active\":true,\"progress\":0.0,\"total\":0,\"copied\":0,\"count\":1,\"files\":1,\"statusText\":\"queued\",\"createdAt\":1}]}"
+  guard drive_transfers_of(Some(tt_codec(omitted))) is Some(b) && !b.supported && b.transfers.length() == 1 && !b.transfers.items[0].is_move && b.transfers.items[0].current is None && b.transfers.items[0].error is None && b.transfers.items[0].ended_at is None else {
+    panic("omitted optionals")
+  }
+  if drive_transfers_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete driveTransfers accepted") }
+  if drive_transfers_of(Option::None) is Some(_) || drive_transfers_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+test "view_status reads native mark, last_said, and wire JSON and rejects missing items" {
+  let raw = "{\"state\":\"trouble\",\"text\":\"Offline\",\"items\":[{\"state\":\"trouble\",\"text\":\"Offline\",\"detail\":\"Lost link\"}],\"lines\":[\"Lost link\"]}"
+  guard view_status(Some(tt_codec(raw))) is Some(a) else { panic("wire status not decoded") }
+  if a.state != Some("trouble") || a.text != Some("Offline") || a.items.length() != 1 || a.items.items[0].detail != "Lost link" { panic("top fields") }
+  guard a.lines is Some(ls) && ls.length() == 1 && ls.items[0] == "Lost link" else { panic("lines") }
+  let mark = codec::Json::String("status mark 1")
+  guard core_bus::view_read("status", raw) is Some(view) else { panic("status view_read") }
+  guard dl_marked(mark, view, fn() { view_status(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "status", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = view_status(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  guard view_status(Some(tt_codec("{\"state\":null,\"text\":null,\"items\":[]}"))) is Some(empty) && empty.state is None && empty.text is None && empty.items.length() == 0 && empty.lines is None else { panic("empty with omitted lines") }
+  guard view_status(Some(tt_codec("{\"items\":[]}"))) is Some(bare) && bare == empty else { panic("empty with omitted state/text") }
+  if view_status(Some(tt_codec("{\"state\":\"trouble\"}"))) is Some(_) { panic("missing items accepted") }
+  if view_status(Some(tt_codec("{\"items\":[{\"state\":\"trouble\",\"text\":\"Offline\"}]}"))) is Some(_) { panic("missing item detail accepted") }
+  if view_status(Option::None) is Some(_) || view_status(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+test "view_image_near reads native mark, last_said, and wire JSON, and rejects invalid payloads" {
+  let raw = "{\"before\":{\"name\":\"a.png\",\"path\":\"/w/k1/a.png\",\"size\":120,\"width\":640,\"height\":480,\"owner\":\"k1\",\"oldStation\":true},\"beforeAt\":\"m:1.0/f\",\"index\":1,\"count\":2}"
+  guard view_image_near(Some(tt_codec(raw))) is Some(a) else { panic("wire imageNear not decoded") }
+  guard a.before is Some(b) else { panic("missing before") }
+  if b.name != "a.png" || b.path != "/w/k1/a.png" || b.size != 120L || b.width != Some(640L) || b.height != Some(480L) || b.owner != Some("k1") || b.old_station != Some(true) || b.pv is Some(_) {
+    panic("before fields mismatch")
+  }
+  if a.after.is_some() || a.before_at != Some("m:1.0/f") || a.after_at.is_some() || a.index != Some(1L) || a.count != 2L {
+    panic("top fields mismatch")
+  }
+  let mark = codec::Json::String("imageNear mark 1")
+  guard core_bus::view_read("imageNear", raw) is Some(view) else { panic("imageNear view_read") }
+  if core_bus::view_is_sensitive(view) { panic("imageNear must not be sensitive") }
+  guard dl_marked(mark, view, fn() { view_image_near(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "imageNear", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = view_image_near(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  if view_image_near(Some(tt_codec("{}"))) is Some(_) { panic("missing count accepted") }
+  if view_image_near(Some(tt_codec("{\"count\":-1}"))) is Some(_) { panic("negative count accepted") }
+  if view_image_near(Some(tt_codec("{\"count\":1,\"before\":{\"path\":\"/a.png\",\"size\":10}}"))) is Some(_) { panic("missing before.name accepted") }
+  if view_image_near(Option::None) is Some(_) || view_image_near(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "screen_card_view_of is live non-lasting, decodes wire JSON, reads native mark, validates u32 dims, and rejects invalid shapes" {
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let raw = "{\"kind\":\"browser\",\"title\":\"Docs\",\"line\":\"Browser · 1280×800\",\"link\":\"/w/ws1/s/st1/screen/browser%3At1\",\"gone\":false,\"peek\":true,\"width\":1280,\"height\":800}"
+  guard screen_card_view_of(Some(tt_codec(raw))) is Some(c) else { panic("wire screenCard not decoded") }
+  if c.kind != "browser" || c.title != "Docs" || c.line != "Browser · 1280×800" || c.link != "/w/ws1/s/st1/screen/browser%3At1" || c.gone || !c.peek || c.width != 1280L || c.height != 800L {
+    panic("fields mismatch")
+  }
+  let raw_extra = "{\"kind\":\"browser\",\"title\":\"Docs\",\"line\":\"Browser · 1280×800\",\"link\":\"/w/ws1/s/st1/screen/browser%3At1\",\"gone\":false,\"peek\":true,\"width\":1280,\"height\":800,\"extra\":true}"
+  guard screen_card_view_of(Some(tt_codec(raw_extra))) == Some(c) else { panic("extra key should be ignored") }
+  let raw_max = "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":4294967295,\"height\":0}"
+  guard screen_card_view_of(Some(tt_codec(raw_max))) is Some(cm) && cm.width == 4294967295L && cm.height == 0L else { panic("u32 bounds rejected") }
+  let mark = codec::Json::String("screenCard mark 1")
+  guard core_bus::view_read("screenCard", raw) is Some(view) else { panic("screenCard view_read") }
+  if core_bus::view_is_sensitive(view) { panic("screenCard must not be sensitive") }
+  guard dl_marked(mark, view, fn() { screen_card_view_of(Some(mark)) }) == Some(c) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "screenCard", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting screenCard kept in last_said") }
+  last_said_set([])
+  let bad = [
+    "{}",
+    "{\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":\"false\",\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":-1,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":-1}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":4294967296,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":4294967296}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":1.5,\"height\":0}",
+  ]
+  for s in bad {
+    if screen_card_view_of(Some(tt_codec(s))) is Some(_) { panic("invalid screenCard accepted: " + s) }
+  }
+  if screen_card_view_of(Option::None) is Some(_) || screen_card_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "board_drafts_view decodes wire JSON, reads native mark and last_said, filters drafts in board_drafts_kept, and rejects bad shapes" {
+  board_reset()
+  let raw = "{\"drafts\":[{\"id\":\"d1\",\"title\":\"Ship\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\"}],\"encoding\":1},{\"id\":\"\",\"title\":\"Drop\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\"},{\"id\":\"d2\",\"title\":\"\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\"},{\"id\":\"d3\",\"title\":\"\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\",\"files\":[{\"id\":\"f2\",\"name\":\"b.png\"}],\"encoding\":2}]}"
+  guard board_drafts_view(Some(tt_codec(raw))) is Some(v) else { panic("wire boardDrafts not decoded") }
+  if v.drafts.length() != 4 || v.drafts.items[0].id != "d1" || v.drafts.items[0].encoding != Some(1L) {
+    panic("decoded boardDrafts wrong")
+  }
+  let mark = codec::Json::String("boardDrafts mark 1")
+  guard core_bus::view_read("boardDrafts", raw) is Some(view) else { panic("boardDrafts view_read") }
+  if core_bus::view_is_sensitive(view) { panic("boardDrafts must not be sensitive") }
+  guard dl_marked(mark, view, fn() { board_drafts_view(Some(mark)) }) == Some(v) else { panic("native mark mismatch") }
+  let params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))])
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() {
+    let kept = board_drafts_kept(src, "ws1")
+    if kept.length() != 2 || kept[0].id != "d1" || kept[0].encoding != 1 || kept[0].files.length() != 1 || kept[1].id != "d3" || kept[1].encoding != 1 {
+      panic("board_drafts_kept filter/encoding wrong: " + kept.length().to_string())
+    }
+    last_put(src, "boardDrafts", params, "boardDrafts", mark)
+  })
+  guard board_drafts_view(Some(mark)) == Some(v) else { panic("last_said mismatch") }
+  last_said_set([])
+  if board_drafts_view(Some(tt_codec("{}"))) is Some(_) { panic("incomplete boardDrafts accepted") }
+  if board_drafts_view(Some(tt_codec("{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":1.5}]}"))) is Some(_) { panic("fractional encoding accepted") }
+  if board_drafts_view(Option::None) is Some(_) || board_drafts_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "message_peek_view_of is live non-lasting, decodes wire JSON, reads native mark, ignores extra keys, and rejects invalid shapes" {
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let raw = "{\"author\":\"Lin\",\"text\":\"Hello\",\"time\":{\"at\":{\"at\":1000.0,\"ago\":\"now\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  guard message_peek_view_of(Some(tt_codec(raw))) is Some(mv) else { panic("wire messagePeek not decoded") }
+  if mv.author != "Lin" || mv.text != "Hello" { panic("fields mismatch") }
+  guard mv.time is Some(t) && t.items.length() == 1 && t.items[0].key == "at" && t.items[0].stamp.ago == "now" else { panic("time mismatch") }
+  let raw_extra = "{\"author\":\"Lin\",\"text\":\"Hello\",\"extra\":true,\"time\":{\"at\":{\"at\":1000.0,\"ago\":\"now\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  guard message_peek_view_of(Some(tt_codec(raw_extra))) == Some(mv) else { panic("extra key should be ignored") }
+  guard message_peek_view_of(Some(tt_codec("{\"author\":\"Lin\",\"text\":\"File\"}"))) is Some(no_time) && no_time.time is None else { panic("omitted time rejected") }
+  guard message_peek_view_of(Some(tt_codec("{\"author\":\"Lin\",\"text\":\"File\",\"time\":null}"))) == Some(no_time) else { panic("null time mismatch") }
+  let mark = codec::Json::String("messagePeek mark 1")
+  guard core_bus::view_read("messagePeek", raw) is Some(view) else { panic("messagePeek view_read") }
+  if core_bus::view_is_sensitive(view) { panic("messagePeek must not be sensitive") }
+  guard dl_marked(mark, view, fn() { message_peek_view_of(Some(mark)) }) == Some(mv) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "messagePeek", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting messagePeek kept in last_said") }
+  last_said_set([])
+  for s in [
+    "{}",
+    "{\"author\":\"Lin\"}",
+    "{\"text\":\"Hello\"}",
+    "{\"author\":1,\"text\":\"Hello\"}",
+    "{\"author\":\"Lin\",\"text\":\"Hello\",\"time\":[]}",
+    "{\"author\":\"Lin\",\"text\":\"Hello\",\"time\":{\"at\":null}}",
+  ] {
+    if message_peek_view_of(Some(tt_codec(s))) is Some(_) { panic("invalid messagePeek accepted: " + s) }
+  }
+  if message_peek_view_of(Option::None) is Some(_) || message_peek_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "workspace_ways_view reads native mark, last_said, and wire JSON, validates agyFileInput/off/seq, and rejects invalid shapes" {
+  let raw = "{\"ways\":[{\"id\":\"https://own.example.net/\",\"kind\":\"relay\",\"name\":\"own.example.net\",\"own\":true,\"by\":\"Ash\",\"on\":true},{\"id\":\"lan\",\"kind\":\"lan\",\"name\":\"\",\"own\":false,\"on\":false}],\"off\":1,\"offLabel\":\"1 off\",\"gitIdentity\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Oak\"],\"error\":\"\",\"seq\":3,\"personalName\":\"Lin P\"},\"agyFileInput\":true}"
+  guard workspace_ways_view(Some(tt_codec(raw))) is Some(w) else { panic("wire workspaceWays not decoded") }
+  if w.ways.length() != 2 || w.ways.items[0].by != Some("Ash") || w.ways.items[1].by is Some(_) || w.off != 1L || w.off_label != "1 off" || !w.agy_file_input {
+    panic("top fields mismatch")
+  }
+  guard w.git_identity is Some(gi) && gi.git_name == "Lin" && gi.git_email == "lin@example.com" && gi.seq == 3L && gi.personal_name == Some("Lin P") && gi.personal_email is None else {
+    panic("gitIdentity mismatch")
+  }
+  let mark = codec::Json::String("workspaceWays mark 1")
+  guard core_bus::view_read("workspaceWays", raw) is Some(view) else { panic("workspaceWays view_read") }
+  if core_bus::view_is_sensitive(view) { panic("workspaceWays must not be sensitive") }
+  guard dl_marked(mark, view, fn() { workspace_ways_view(Some(mark)) }) == Some(w) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "workspaceWays", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = workspace_ways_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(w) else { panic("last_said mismatch") }
+  let omitted = "{\"ways\":[],\"off\":0,\"offLabel\":\"All on\"}"
+  guard workspace_ways_view(Some(tt_codec(omitted))) is Some(wo) && wo.git_identity is None && !wo.agy_file_input else {
+    panic("omitted gitIdentity/agyFileInput rejected")
+  }
+  guard workspace_ways_view(Some(tt_codec("{\"ways\":[],\"off\":2147483648,\"offLabel\":\"x\"}"))) is Some(wu1) && wu1.off == 2147483648L else {
+    panic("2147483648 off rejected")
+  }
+  guard workspace_ways_view(Some(tt_codec("{\"ways\":[],\"off\":4294967295,\"offLabel\":\"x\"}"))) is Some(wu2) && wu2.off == 4294967295L else {
+    panic("4294967295 off rejected")
+  }
+  let bad = [
+    "{}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"agyFileInput\":null}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"agyFileInput\":1}",
+    "{\"ways\":[],\"off\":-1,\"offLabel\":\"x\"}",
+    "{\"ways\":[],\"off\":4294967296,\"offLabel\":\"x\"}",
+    "{\"ways\":[],\"off\":1.5,\"offLabel\":\"x\"}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":-1}}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":4294967296}}",
+    "{\"ways\":[{\"id\":\"lan\",\"kind\":\"lan\",\"name\":\"\",\"own\":false,\"by\":5,\"on\":true}],\"off\":0,\"offLabel\":\"x\"}",
+  ]
+  for s in bad {
+    if workspace_ways_view(Some(tt_codec(s))) is Some(_) { panic("invalid workspaceWays accepted: " + s) }
+  }
+  if workspace_ways_view(Option::None) is Some(_) || workspace_ways_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+test "chat_row_typed_of and chat_peek_typed_of read native mark, last_said, and wire JSON, and reject invalid payloads" {
+  let raw_row = "{\"id\":\"r1\",\"session\":\"s1\",\"thread\":7,\"title\":\"Whole Row\",\"agents\":[{\"runtime\":\"claude\",\"agentText\":\"Opus\"}],\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"Maple\",\"time\":{\"lastActiveAt\":{\"ago\":\"2m\",\"full\":\"12/29 10:00\"}}}"
+  let raw_peek = "{\"id\":\"r1\",\"session\":\"s1\",\"thread\":7,\"title\":\"Peek Row\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\",\"archived\":true}"
+  guard chat_row_typed_of(Some(tt_codec(raw_row))) is Some(row_t) else { panic("wire chatRow not decoded") }
+  guard chat_row_of(Some(tt_codec(raw_row))) is Some(row_i) else { panic("chat_row_of failed") }
+  if row_t.title != "Whole Row" || row_i.title != "Whole Row" || row_i.ago != "2m" || !row_i.unread { panic("chatRow fields mismatch") }
+  guard chat_peek_typed_of(Some(tt_codec(raw_peek))) is Some(peek_t) else { panic("wire chatPeek not decoded") }
+  guard chat_peek_of(Some(tt_codec(raw_peek))) is Some(peek_i) else { panic("chat_peek_of failed") }
+  if peek_t.title != "Peek Row" || peek_t.archived != Some(true) || peek_i.title != "Peek Row" { panic("chatPeek fields mismatch") }
+  let mark_r = codec::Json::String("view chatRow 1")
+  let mark_p = codec::Json::String("view chatPeek 1")
+  guard core_bus::view_read("chatRow", raw_row) is Some(view_r) else { panic("chatRow view_read") }
+  guard core_bus::view_read("chatPeek", raw_peek) is Some(view_p) else { panic("chatPeek view_read") }
+  if core_bus::view_is_sensitive(view_r) || core_bus::view_is_sensitive(view_p) { panic("must not be sensitive") }
+  guard dl_marked(mark_r, view_r, fn() { chat_row_typed_of(Some(mark_r)) }) == Some(row_t) else { panic("native chatRow mark mismatch") }
+  guard dl_marked(mark_p, view_p, fn() { chat_peek_typed_of(Some(mark_p)) }) == Some(peek_t) else { panic("native chatPeek mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "chatRow", params: collections::ordered_map_new(), key: "k", value: mark_r, version: -2, typed: Some(view_r) }]
+  let kept = chat_row_typed_of(Some(mark_r))
+  last_said.v = last
+  guard kept == Some(row_t) else { panic("last_said chatRow mismatch") }
+  if chat_row_typed_of(Some(tt_codec("{\"title\":\"Only title\"}"))) is Some(_) { panic("incomplete chatRow accepted") }
+  if chat_peek_typed_of(Some(tt_codec("{\"title\":\"Only title\"}"))) is Some(_) { panic("incomplete chatPeek accepted") }
+  if chat_row_typed_of(Option::None).is_some() || chat_row_typed_of(Some(codec::Json::Null)).is_some() { panic("none expected for chatRow") }
+  if chat_peek_typed_of(Option::None).is_some() || chat_peek_typed_of(Some(codec::Json::Null)).is_some() { panic("none expected for chatPeek") }
+}
+
+///|
+test "terminals_view and helpers read native mark, last_said, and wire JSON without JSON round-trip" {
+  let raw = "{\"terminals\":[{\"id\":\"t1\",\"by\":\"Lin\",\"byEmail\":\"lin@example.com\",\"at\":1794650000000,\"cwd\":\"/work/proj\",\"chat\":\"c1\",\"typing\":\"Lin\",\"looking\":[\"Ana\"],\"ended\":false}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true,\"denied\":false}"
+  guard terminals_view(Some(tt_codec(raw))) is Some(tv) else { panic("wire terminals not decoded") }
+  if tv.terminals.length() != 1 || !tv.open || !tv.known || !tv.confirmed || tv.outdated || tv.denied != Some(false) {
+    panic("terminals fields mismatch")
+  }
+  let mark = codec::Json::String("terminals mark 1")
+  guard core_bus::view_read("terminals", raw) is Some(view) else { panic("terminals view_read") }
+  if core_bus::view_is_sensitive(view) { panic("terminals must not be sensitive") }
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let st_fresh = TopicState::{ value: Some(mark), error: Option::None, version: 1, waiting: false }
+  let st_kept = TopicState::{ value: Some(mark), error: Option::None, version: -2, waiting: false }
+  let stations = Some(tt_codec("[{\"station\":\"ws1/st1\",\"name\":\"Willow\"}]"))
+  dl_marked(mark, view, fn() {
+    if terminals_view(Some(mark)) != Some(tv) { panic("native mark terminals_view mismatch") }
+    if !st_fresh.is_confirmed_known() { panic("native mark is_confirmed_known fresh") }
+    if st_kept.is_confirmed_known() { panic("native mark is_confirmed_known kept") }
+    if !cap_settled(st_fresh) { panic("native mark cap_settled fresh") }
+    if cap_settled(st_kept) { panic("native mark cap_settled kept") }
+    if terminals_said(st_fresh) != Some(tv) { panic("native mark terminals_said fresh") }
+    if new_terminal_waits(st_fresh) { panic("native mark new_terminal_waits fresh") }
+    let r_kept = settings::Read::{ value: st_kept.value, error: st_kept.error, version: st_kept.version }
+    if settings::station_wait_words(stations, "ws1/st1", r_kept) != sf::t("web-pages.remote.connectWaiting", args=[("name", "Willow")]) {
+      panic("unexpected station_wait_words for kept terminals")
+    }
+  })
+  let raw_denied = "{\"terminals\":[],\"outdated\":false,\"open\":true,\"known\":false,\"confirmed\":false,\"denied\":true}"
+  let mark_d = codec::Json::String("terminals mark denied")
+  guard core_bus::view_read("terminals", raw_denied) is Some(view_d) else { panic("terminals denied view_read") }
+  dl_marked(mark_d, view_d, fn() {
+    guard terminals_view(Some(mark_d)) is Some(tv_d) else { panic("denied terminals_view missing") }
+    if tv_d.denied != Some(true) || !tv_d.open || tv_d.known || tv_d.confirmed || tv_d.outdated {
+      panic("denied fields masked or altered")
+    }
+    let r_d = settings::Read::{ value: Some(mark_d), error: Option::None, version: 1 }
+    if settings::station_wait_words(stations, "ws1/st1", r_d) != sf::t("web-pages.remote.connectDenied", args=[("name", "Willow")]) {
+      panic("denied wait words masked by open:true")
+    }
+    let st_d = TopicState::{ value: Some(mark_d), error: Option::None, version: 1, waiting: false }
+    if !cap_settled(st_d) { panic("denied should be cap_settled") }
+    if new_terminal_waits(st_d) { panic("denied should not wait") }
+  })
+  let raw_old = "{\"terminals\":[],\"outdated\":true,\"open\":false,\"known\":true,\"confirmed\":true}"
+  let mark_o = codec::Json::String("terminals mark old")
+  guard core_bus::view_read("terminals", raw_old) is Some(view_o) else { panic("terminals outdated view_read") }
+  dl_marked(mark_o, view_o, fn() {
+    let st_old = TopicState::{ value: Some(mark_o), error: Option::None, version: 1, waiting: false }
+    if st_old.is_confirmed_known() { panic("outdated should not be confirmed_known") }
+    if !cap_settled(st_old) { panic("outdated should be cap_settled") }
+    if new_terminal_waits(st_old) { panic("outdated should not wait") }
+    let r_o = settings::Read::{ value: Some(mark_o), error: Option::None, version: 1 }
+    if settings::station_wait_words(stations, "ws1/st1", r_o) != sf::t("web-pages.remote.why.outdated") {
+      panic("outdated wait words")
+    }
+  })
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "terminals", params: empty, key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = terminals_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(tv) else { panic("last_said terminals mismatch") }
+  if terminals_view(Some(tt_codec("{\"terminals\":[{\"id\":\"t1\",\"by\":\"Lin\",\"at\":1,\"cwd\":\"/\",\"looking\":[],\"ended\":null}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}"))) is Some(_) {
+    panic("null ended accepted")
+  }
+  if terminals_view(Option::None) is Some(_) || terminals_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "projects_view_of reads native mark, last_said, and wire JSON, normalizes nulls, and rejects invalid shapes" {
+  let raw = "{\"items\":[{\"name\":\"Alpha\",\"chatCount\":6,\"runningCount\":3,\"waitingCount\":2,\"alertCount\":1,\"askingCount\":4,\"unreadCount\":5,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:folder:blue\"},{\"name\":\"Beta\",\"chatCount\":1,\"runningCount\":0,\"latestActiveAt\":90,\"hasInfo\":false}],\"total\":2,\"unclassifiedCount\":4,\"crossCount\":0,\"nextCursor\":\"s:abc:2\",\"staleCursor\":true}"
+  guard projects_view_of(Some(tt_codec(raw))) is Some(p) else { panic("wire projects not decoded") }
+  if p.items.length() != 2 || p.total != 2L || p.unclassified_count != 4L || p.cross_count != 0L ||
+  p.next_cursor != Some("s:abc:2") || p.stale_cursor != Some(true) || p.items.items[0].icon != Some("glyph:folder:blue") ||
+  p.items.items[1].waiting_count is Some(_) {
+    panic("projects fields mismatch")
+  }
+  let mark = codec::Json::String("projects mark 1")
+  guard core_bus::view_read("projects", raw) is Some(view) else { panic("projects view_read") }
+  if core_bus::view_is_sensitive(view) { panic("projects must not be sensitive") }
+  guard dl_marked(mark, view, fn() { projects_view_of(Some(mark)) }) == Some(p) else { panic("projects native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "projects", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = projects_view_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(p) else { panic("projects last_said mismatch") }
+  let nulls = "{\"items\":[{\"name\":\"A\",\"chatCount\":0,\"runningCount\":0,\"waitingCount\":null,\"alertCount\":null,\"askingCount\":null,\"unreadCount\":null,\"latestActiveAt\":0,\"hasInfo\":false,\"icon\":null}],\"total\":1,\"unclassifiedCount\":0,\"crossCount\":0,\"nextCursor\":null,\"staleCursor\":null}"
+  guard projects_view_of(Some(tt_codec(nulls))) is Some(pn) && pn.items.items[0].waiting_count is None && pn.next_cursor is None && pn.stale_cursor is None else {
+    panic("projects nulls rejected")
+  }
+  for s in [
+    "{}",
+    "{\"items\":[],\"total\":1.5,\"unclassifiedCount\":0,\"crossCount\":0}",
+    "{\"items\":[null],\"total\":0,\"unclassifiedCount\":0,\"crossCount\":0}",
+    "{\"items\":[{\"name\":\"A\",\"chatCount\":1,\"runningCount\":0,\"latestActiveAt\":0}],\"total\":1,\"unclassifiedCount\":0,\"crossCount\":0}",
+  ] {
+    if projects_view_of(Some(tt_codec(s))) is Some(_) { panic("invalid projects accepted: " + s) }
+  }
+  if projects_view_of(Option::None) is Some(_) || projects_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "project_detail_view_of reads native mark, last_said, and wire JSON, defaults omitted refs, and rejects null refs" {
+  let raw = "{\"name\":\"Alpha\",\"note\":\"hello\",\"refs\":[\"https://example.com/a\"],\"chatCount\":6,\"runningCount\":3,\"waitingCount\":2,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:box:teal\",\"infoRevision\":\"0123456789abcdef\",\"nextCursor\":\"r:1\"}"
+  guard project_detail_view_of(Some(tt_codec(raw))) is Some(pd) else { panic("wire project not decoded") }
+  if pd.name != "Alpha" || pd.note != Some("hello") || pd.refs.length() != 1 || pd.refs.items[0] != "https://example.com/a" ||
+  pd.chat_count != 6L || pd.running_count != 3L || pd.waiting_count != Some(2L) || pd.latest_active_at != 70L ||
+  !pd.has_info || pd.icon != Some("glyph:box:teal") || pd.info_revision != Some("0123456789abcdef") || pd.next_cursor != Some("r:1") {
+    panic("project fields mismatch")
+  }
+  let mark = codec::Json::String("project mark 1")
+  guard core_bus::view_read("project", raw) is Some(view) else { panic("project view_read") }
+  if core_bus::view_is_sensitive(view) { panic("project must not be sensitive") }
+  guard dl_marked(mark, view, fn() { project_detail_view_of(Some(mark)) }) == Some(pd) else { panic("project native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "project", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = project_detail_view_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(pd) else { panic("project last_said mismatch") }
+  let no_refs = "{\"name\":\"Gamma\",\"chatCount\":0,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}"
+  guard project_detail_view_of(Some(tt_codec(no_refs))) is Some(pn) && pn.refs.length() == 0 && pn.note is None else {
+    panic("omitted refs rejected")
+  }
+  for s in [
+    "{}",
+    "{\"name\":\"A\",\"refs\":null,\"chatCount\":0,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}",
+    "{\"name\":\"A\",\"refs\":[1],\"chatCount\":0,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}",
+    "{\"name\":\"A\",\"chatCount\":1.5,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}",
+  ] {
+    if project_detail_view_of(Some(tt_codec(s))) is Some(_) { panic("invalid project accepted: " + s) }
+  }
+  if project_detail_view_of(Option::None) is Some(_) || project_detail_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }

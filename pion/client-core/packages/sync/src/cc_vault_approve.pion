@@ -88,27 +88,35 @@ fn ClientCore::vault_outcome(self : ClientCore, id : String) -> Option[base_code
 }
 
 /// A card's ask with how it went here put on it where its station has not said yet (`#vaultCard`).
-fn ClientCore::vault_card_decided(self : ClientCore, request : String, shown : base_codec::Json) -> base_codec::Json {
+fn ClientCore::vault_card_decided(self : ClientCore, request : String, shown : core_bus::TypedVaultAsk) -> core_bus::TypedVaultAsk {
   match self.vault_outcome(request) {
     None => shown
     Some(o) =>
-    if base_codec::json_get(shown, "status").is_some() {
+    if shown.status.is_some() {
       shown
     } else {
-      let fs : Array[(String, base_codec::Json)] = [("status", vj_or_null(base_codec::json_get(o, "status")))]
-      match base_codec::json_get(o, "scope") { Some(s) => fs.push(("scope", s)); None => () }
-      match base_codec::json_get(o, "timeout") {
-        Some(t) => {
-          fs.push(("approvedTimeoutKind", vj_or_null(base_codec::json_get(t, "kind"))))
-          fs.push(("approvedTimeoutSeconds", vj_or_null(base_codec::json_get(t, "seconds"))))
+      let mut out = core_bus::TypedVaultAsk::{
+        ..shown,
+        status: match base_codec::json_get(o, "status") { Some(base_codec::Json::Str(s)) => Some(s); _ => None },
+      }
+      if let Some(base_codec::Json::Str(s)) = base_codec::json_get(o, "scope") {
+        out = core_bus::TypedVaultAsk::{ ..out, grant_scope: Some(s) }
+      }
+      if let Some(t) = base_codec::json_get(o, "timeout") {
+        let kind = match base_codec::json_get(t, "kind") { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
+        let secs = match base_codec::json_get(t, "seconds") { Some(v) => views::tv_i64_of(v); None => None }
+        out = core_bus::TypedVaultAsk::{ ..out, approved_timeout_kind: kind, approved_timeout_seconds: secs }
+      }
+      if let Some(b) = base_codec::json_get(o, "browse") {
+        let prev = shown.browse.unwrap_or(core_bus::TypedVaultBrowse::{ workspace: None, workspaces: None, items: None })
+        let next_b = core_bus::TypedVaultBrowse::{
+          workspace: match base_codec::json_get(b, "workspace") { Some(base_codec::Json::Str(s)) => Some(s); _ => prev.workspace },
+          workspaces: match base_codec::json_get(b, "workspaces") { Some(v) => views::tv_i64_of(v); None => prev.workspaces },
+          items: match base_codec::json_get(b, "items") { Some(v) => views::tv_i64_of(v); None => prev.items },
         }
-        None => ()
+        out = core_bus::TypedVaultAsk::{ ..out, browse: Some(next_b) }
       }
-      match base_codec::json_get(o, "browse") {
-        Some(b) => fs.push(("browse", vault_merge(match base_codec::json_get(shown, "browse") { Some(x) => if vj_is_obj(Some(x)) { x } else { base_codec::json_obj([]) }; None => base_codec::json_obj([]) }, vj_fields(Some(b)))))
-        None => ()
-      }
-      vault_merge(shown, fs)
+      out
     }
   }
 }

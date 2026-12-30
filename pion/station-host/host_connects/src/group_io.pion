@@ -98,6 +98,8 @@ pub struct GroupPostMeta {
   pub session : String
   pub identity : String
   pub state : String
+  pub db_text : Option[String]
+  pub db_card_raw : Option[String]
 }
 
 pub enum GroupOutboundCmd {

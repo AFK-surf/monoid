@@ -115,10 +115,14 @@ test("blackbox HTTP: network-settings (PUT /network/settings & POST /station/res
       assert.equal(cfg.network.other, 1);
       assert.equal(cfg.unrelated, true);
     }
-    // Cursor's and GitHub Copilot's sign-in on this machine is the home workspace's, and a joined one is told that.
-    for (const runtime of ["cursor", "copilot"]) {
-      const r = await s.ask(s.joined, "POST", "/profiles/machine", { runtime });
-      assert.deepEqual([r.status, r.json?.errorCode?.key], [400, "station.profile.machineHomeOnly"], r.text);
+    // Cursor's sign-in on this machine is the home workspace's, and a joined one is told that.
+    const cursorRes = await s.ask(s.joined, "POST", "/profiles/machine", { runtime: "cursor" });
+    assert.deepEqual([cursorRes.status, cursorRes.json?.errorCode?.key], [400, "station.profile.machineHomeOnly"], cursorRes.text);
+    // GitHub Copilot terminal login adoption is retired; POST /profiles/machine rejects it for every workspace.
+    for (const actor of [s.joined, s.admin]) {
+      const copilotRes = await s.ask(actor, "POST", "/profiles/machine", { runtime: "copilot" });
+      assert.equal(copilotRes.status, 400, copilotRes.text);
+      assert.equal(copilotRes.json?.error, "unknown runtime copilot", copilotRes.text);
     }
     // POST /station/restart with launcher control fd: member 403, any workspace's admin 202.
     assert.equal((await s.ask(s.member, "POST", "/station/restart")).status, 403);

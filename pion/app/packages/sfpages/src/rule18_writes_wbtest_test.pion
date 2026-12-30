@@ -81,7 +81,7 @@ test "terminal.end: refused, said; while it goes, its row's × is a ring and pre
   let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   let base = sffixture::fixture("settings")
-  let terms_val = r18_obj([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([r18_obj([("id", r18_str("term-1")), ("cwd", r18_str("/work")), ("ended", codec::Json::False)])]))])
+  let terms_val = r18_obj([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([r18_obj([("id", r18_str("term-1")), ("by", r18_str("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", r18_str("/work")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False)])]))])
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "terminals" {
       sfbase::Topic::{ value: Some(terms_val), error: Option::None, version: 1 }

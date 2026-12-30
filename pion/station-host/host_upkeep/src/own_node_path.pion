@@ -148,8 +148,16 @@ fn insert_path_before_any(path : String, dir : String, before_any : Array[String
   out.join(sep)
 }
 
+/// Whether `p` is a ready regular file (and executable on POSIX) for a station-owned Node directory.
+pub fn own_node_file_ready(p : String, os : String) -> Bool {
+  match station_sys::stat_raw(p) {
+    Some(st) => st.starts_with("file|") && (os == "win32" || station_sys::is_executable(p))
+    None => false
+  }
+}
+
 /// Lists `<data>/node/global[/bin]` (if it exists) followed by every installed `<data>/node/node-v*` bin directory
-/// (newest first) whose npm exists.
+/// (newest first) whose npm and node are both ready regular executable files.
 pub fn own_node_bins_in(data : String, os : String, arch : String) -> Array[String] {
   let out : Array[String] = []
   if data == "" || (arch != "arm64" && arch != "x64") { return out }
@@ -167,11 +175,13 @@ pub fn own_node_bins_in(data : String, os : String, arch : String) -> Array[Stri
   own_sort_desc(names)
   let bin_sub = if os == "win32" { "" } else { "bin" }
   let npm_name = if os == "win32" { "npm.cmd" } else { "npm" }
+  let node_name = if os == "win32" { "node.exe" } else { "node" }
   for name in names {
     let at = own_join(sep, home, name)
     let bin = own_join(sep, at, bin_sub)
     let npm = own_join(sep, bin, npm_name)
-    if station_sys::stat_raw(npm).is_some() { out.push(bin) }
+    let node_exe = own_join(sep, bin, node_name)
+    if own_node_file_ready(npm, os) && own_node_file_ready(node_exe, os) { out.push(bin) }
   }
   out
 }

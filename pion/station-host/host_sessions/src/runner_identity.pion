@@ -93,7 +93,17 @@ fn identity_account(spec : station_drivers::DriverLaunchSpec, signature : String
 // followed. Not forced to the disk, as the sessions actor waits for it: a process that ends loses nothing the system
 // took, and a machine that goes down takes the runner it is about with it (`runs_as` reads it for that pid's alone).
 fn write_who(runners : String, id : String, runner : Int, spec : station_drivers::DriverLaunchSpec, signature : String, profile_id~ : String = "") -> Result[Unit,String] {
-  let doc = base_codec::json_obj([("runner",base_codec::json_int(runner)),("digest",base_codec::json_str(identity_digest(spec,signature,profile_id=profile_id))),("account",base_codec::json_str(identity_account(spec,signature))),("tuned",base_codec::json_str(claude_tuned(spec)))])
+  let fields : Array[(String, base_codec::Json)] = [
+    ("runner", base_codec::json_int(runner)),
+    ("digest", base_codec::json_str(identity_digest(spec, signature, profile_id=profile_id))),
+    ("account", base_codec::json_str(identity_account(spec, signature))),
+    ("tuned", base_codec::json_str(claude_tuned(spec))),
+  ]
+  if spec.runtime is Claude {
+    fields.push(("claudeArtifacts", base_codec::json_bool(spec.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1"))))
+    fields.push(("takeover", base_codec::json_bool(spec.opening_meta_json is None)))
+  }
+  let doc = base_codec::json_obj(fields)
   match station_sys::write_atomic_under_nofollow(runners,id + ".who",base_codec::json_stringify(doc).to_bytes(),384,sync=false) {
     Ok(_) => Ok(())
     Err(rc) => Err("who runner " + id + " runs as not kept (" + rc.to_string() + ")")
@@ -111,6 +121,14 @@ fn who_kept(runners : String, id : String) -> (Int, Option[base_codec::Json]) {
 // What is kept of it as `name` ("" for nothing).
 fn who_said(runners : String, id : String, name : String) -> String {
   match who_kept(runners, id).1 { Some(who) => field(who, name); None => "" }
+}
+
+// What is kept of it as boolean `name` (`None` when absent or unreadable).
+fn who_bool(runners : String, id : String, name : String) -> Option[Bool] {
+  match who_kept(runners, id).1 {
+    Some(who) => match base_codec::json_get(who, name) { Some(Bool(b)) => Some(b); _ => None }
+    None => None
+  }
 }
 
 // `name` kept of it too, beside the rest. Where the rest is there but does not read, nothing is written, or it would be

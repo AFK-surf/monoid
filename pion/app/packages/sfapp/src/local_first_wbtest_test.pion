@@ -198,7 +198,7 @@ test "who signs in new here gets a workspace of their own, this machine joined t
   let trouble = signals::signal(false)
   let src : sfbase::Source = sfbase::Source::{ ..base,
     topic_read: fn(name, params) {
-      if name == "status" && trouble.get() { return sfbase::Topic::{ ..(base.topic_read)(name, params), value: Some(settings::obj([("state", settings::str("trouble"))])) } }
+      if name == "status" && trouble.get() { return sfbase::Topic::{ ..(base.topic_read)(name, params), value: Some(settings::obj([("state", settings::str("trouble")), ("items", codec::Json::Array([]))])) } }
       if name == "workspace" && collections::ordered_map_get_mapkey(params, "workspace") == Some(settings::str("w9")) {
         return sfbase::Topic::{ ..(base.topic_read)(name, params), value: Some(settings::obj([("added", codec::Json::Array([])), ("invitations", codec::Json::Array(if invited.get() { [settings::str("i1")] } else { [] }))])) }
       }

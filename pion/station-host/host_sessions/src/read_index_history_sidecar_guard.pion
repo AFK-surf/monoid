@@ -74,7 +74,7 @@ fn HistorySidecarWorkerState::enter_backoff(
   }
   self.backoff_until_ms = now + HISTORY_SIDECAR_RETRY_BASE_MS
   self.logged_backoff_until = self.backoff_until_ms
-  self.backoff_retry_scan = !self.scan_done || (self.active_gen > 0L && self.active_is_new)
+  self.backoff_retry_scan = !self.scan_done || self.has_pending_multi_unidx_heal() || (self.active_gen > 0L && self.active_is_new)
   emit_history_sidecar_build_log(w_opt, log_fn, "skipped", code, self.active_gen, 0, 0, 0, 0, 0, 0L, 0L)
   true
 }

@@ -3372,20 +3372,23 @@ fn Viewer::near_by[T](self : Viewer, src : Source, made : (String, () -> Viewer)
     .InChat(_, session) => {
       guard image_near_params(self) is Some(p) else { return (Option::None, Option::None) }
       near_asked.set(codec::Json::Object(p).stringify(), p)
-      let told = src.topic("imageNear", p).get().value
-      let side = fn(k : String) -> Option[T] {
-        match settings::field(told, k) {
-          Option::Some(j) if (match j { .Object(_) => true, _ => false }) => {
-            let a = attachment_of(j)
+      let told = view_image_near(src.topic("imageNear", p).get().value)
+      let side = fn(att : Option[core_bus::TypedChatAttachment], at_opt : Option[String]) -> Option[T] {
+        match att {
+          Some(ta) => {
+            let a = attachment_of_typed(ta)
             let key = if a.owner != "" { a.owner } else { self.key }
-            let at = settings::text(told, k + "At")
+            let at = at_opt.unwrap_or("")
             let file = self.station + "/" + key + "/" + a.path
             Some(made(thumb_place(file, self.station, session, at), fn() { new_viewer(self.station, key, a, Option::None, self.steps, at=at) }))
           }
-          _ => Option::None
+          Option::None => Option::None
         }
       }
-      (side("before"), side("after"))
+      match told {
+        Some(v) => (side(v.before, v.before_at), side(v.after, v.after_at))
+        Option::None => (Option::None, Option::None)
+      }
     }
     .InFolder(files) => {
       let mut at = -1

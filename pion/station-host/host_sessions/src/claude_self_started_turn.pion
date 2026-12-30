@@ -219,7 +219,7 @@ fn request_self_turn(input : RunnerInput, stamp : String) -> Option[WarmTurn] {
 
 fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, stamp : String) -> Option[WarmTurn] {
   let slot = match owner.warm.get(key) {
-    Some(r) if r.stamp == stamp && r.signature != "" && !host_runtime::cancelled(r.stop) && !warm_runner_outlived(r, clock_now_ms(w)) => r
+    Some(r) if r.stamp == stamp && r.signature != "" && !r.recycle_on_end && !host_runtime::cancelled(r.stop) && !warm_runner_outlived(r, clock_now_ms(w)) => r
     _ => return None
   }
   // (a suspended turn, a nudge waiting for its lent account among them, starts on this process next: two turns open at
@@ -227,6 +227,19 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   if owner.cmft.reopen_on_end.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.stopping.contains(key) || owner.clearing.contains(key) || owner.switching.contains(key) || owner.suspending.contains(key) || owner.afresh_pending.contains(key) || owner.rooms.held(key) { return None }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
+  // Real-time org `no_claude_artifacts` check closes any watcher delay window before registering a self-started turn.
+  if text_column(row, "runtime") == "claude" && !slot.is_takeover && slot.claude_artifacts && owner.data != "" {
+    let cloud = cloud_of(owner.data)
+    let row_ws = text_column(row, "ws")
+    let eff_ws = if row_ws != "" { row_ws } else { home_workspace(w, owner.data).unwrap_or("") }
+    if ws_no_claude_artifacts(cloud, eff_ws) {
+      slot.signature = ""
+      slot.recycle_on_end = true
+      if slot.id != "" { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), slot.id) }
+      if slot.idle_at >= 0L && !host_runtime::cancelled(slot.stop) { host_runtime::cancel(slot.stop) }
+      return None
+    }
+  }
   // (nor in a conversation that it asked to leave: what goes on goes on in the new one)
   if !(asks_to_leave(db, owner, key, text_column(row, "runtime_session_id")) is Ok(false)) { return None }
   let thread = match session_notice_thread(db,key) { Ok(Some(t)) => t; Ok(None) => 0L; Err(_) => return None }

@@ -10,6 +10,7 @@
 
 import "base_codec"
 import "core_bus"
+import "json"
 import "sql"
 import "store"
 
@@ -503,7 +504,7 @@ pub fn project_projects(
   q : String = "",
   collate : Option[(Array[String]) -> Option[Array[Int]]] = None,
   owner : Option[(RowsMemo, Int)] = None,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedProjectsView] {
   let (agg, unclassified) = match project_counts(db, stations, owner~) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -521,7 +522,7 @@ pub fn project_list_of(
   cursor : String,
   q : String,
   collate : Option[(Array[String]) -> Option[Array[Int]]],
-) -> base_codec::Json {
+) -> core_bus::TypedProjectsView {
   ProjectRows::new(counts, unclassified, info).page(ws_scope, pages, cursor, q, collate)
 }
 
@@ -596,7 +597,7 @@ pub fn ProjectRows::page(
   cursor : String,
   q : String,
   collate : Option[(Array[String]) -> Option[Array[Int]]],
-) -> base_codec::Json {
+) -> core_bus::TypedProjectsView {
   let unclassified = self.unclassified
   let cross = 0
   let nq = js_lower(js_trim(q))
@@ -609,13 +610,6 @@ pub fn ProjectRows::page(
   for key in self.edits.keys() { if !self.counts.contains(key) && !self.info.contains(key) { take(key) } }
   let total = matched.length()
   let bucket = "projects:" + ws_scope + ":" + nq
-  let head = fn(fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
-    let out : Array[(String, base_codec::Json)] = []
-    for i in 0..<fields.length() {
-      out.push(fields[i])
-    }
-    base_codec::json_obj(out)
-  }
   let mut snap_id = ""
   let mut ordered : Array[String] = []
   let mut start = 0
@@ -629,13 +623,14 @@ pub fn ProjectRows::page(
     }
     match found {
       None =>
-      return head([
-        ("items", base_codec::json_arr([])),
-        ("total", base_codec::json_int(total)),
-        ("unclassifiedCount", base_codec::json_int(unclassified)),
-        ("crossCount", base_codec::json_int(cross)),
-        ("staleCursor", base_codec::json_bool(true)),
-      ])
+      return core_bus::TypedProjectsView::{
+        items: core_bus::Rows::of([]),
+        total: total.to_int64(),
+        unclassified_count: unclassified.to_int64(),
+        cross_count: cross.to_int64(),
+        next_cursor: None,
+        stale_cursor: Some(true),
+      }
       Some((id, names, off)) => {
         snap_id = id
         ordered = names
@@ -653,14 +648,15 @@ pub fn ProjectRows::page(
     snap_id = hash_ordered_names(ordered)
   }
   let worst = "s:" + snap_id + ":" + ordered.length().to_string()
-  let mut used = json_bytes(head([
-    ("items", base_codec::json_arr([])),
-    ("total", base_codec::json_int(total)),
-    ("unclassifiedCount", base_codec::json_int(unclassified)),
-    ("crossCount", base_codec::json_int(cross)),
-    ("nextCursor", base_codec::json_str(worst)),
-  ]))
-  let items : Array[base_codec::Json] = []
+  let mut used = json::to_string(core_bus::TypedProjectsView::{
+    items: core_bus::Rows::of([]),
+    total: total.to_int64(),
+    unclassified_count: unclassified.to_int64(),
+    cross_count: cross.to_int64(),
+    next_cursor: Some(worst),
+    stale_cursor: None,
+  }).to_bytes().length()
+  let items : Array[core_bus::TypedProjectSummary] = []
   let mut idx = start
   while idx < ordered.length() {
     let name = ordered[idx]
@@ -676,38 +672,29 @@ pub fn ProjectRows::page(
       Some(m) => (m.note.is_some() || m.refs.length() > 0, m.icon)
       None => (false, None)
     }
-    let item_of = fn(shown : String) -> base_codec::Json {
-      let fs : Array[(String, base_codec::Json)] = [
-        ("name", base_codec::json_str(shown)),
-        ("chatCount", base_codec::json_int(stats.chat_count)),
-        ("runningCount", base_codec::json_int(stats.running_count)),
-      ]
-      if stats.waiting_count > 0 {
-        fs.push(("waitingCount", base_codec::json_int(stats.waiting_count)))
+    let item_of = fn(shown : String) -> core_bus::TypedProjectSummary {
+      core_bus::TypedProjectSummary::{
+        name: shown,
+        chat_count: stats.chat_count.to_int64(),
+        running_count: stats.running_count.to_int64(),
+        waiting_count: if stats.waiting_count > 0 { Some(stats.waiting_count.to_int64()) } else { None },
+        alert_count: if stats.alert_count > 0 { Some(stats.alert_count.to_int64()) } else { None },
+        asking_count: if stats.asking_count > 0 { Some(stats.asking_count.to_int64()) } else { None },
+        unread_count: if stats.unread_count > 0 { Some(stats.unread_count.to_int64()) } else { None },
+        latest_active_at: stats.latest_active_at,
+        has_info,
+        icon,
       }
-      if stats.alert_count > 0 {
-        fs.push(("alertCount", base_codec::json_int(stats.alert_count)))
-      }
-      if stats.asking_count > 0 {
-        fs.push(("askingCount", base_codec::json_int(stats.asking_count)))
-      }
-      if stats.unread_count > 0 {
-        fs.push(("unreadCount", base_codec::json_int(stats.unread_count)))
-      }
-      fs.push(("latestActiveAt", base_codec::json_int64(stats.latest_active_at)))
-      fs.push(("hasInfo", base_codec::json_bool(has_info)))
-      match icon { Some(i) => fs.push(("icon", base_codec::json_str(i))); None => () }
-      base_codec::json_obj(fs)
     }
     let mut item = item_of(name)
-    let mut item_bytes = json_bytes(item) + 1
+    let mut item_bytes = json::to_string(item).to_bytes().length() + 1
     if used + item_bytes > PAGE_BYTE_BUDGET {
       if items.length() > 0 {
         break
       }
       let avail = if PAGE_BYTE_BUDGET - used - 96 > MIN_ITEM_TEXT_BYTES { PAGE_BYTE_BUDGET - used - 96 } else { MIN_ITEM_TEXT_BYTES }
       item = item_of(truncate_json_string(name, avail))
-      item_bytes = json_bytes(item) + 1
+      item_bytes = json::to_string(item).to_bytes().length() + 1
     }
     items.push(item)
     used += item_bytes
@@ -717,16 +704,15 @@ pub fn ProjectRows::page(
   if more && cursor.length() == 0 {
     snap_id = pages.save(bucket, ordered)
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("items", base_codec::json_arr(items)),
-    ("total", base_codec::json_int(total)),
-    ("unclassifiedCount", base_codec::json_int(unclassified)),
-    ("crossCount", base_codec::json_int(cross)),
-  ]
-  if more {
-    fields.push(("nextCursor", base_codec::json_str("s:" + snap_id + ":" + idx.to_string())))
+  let next_cursor = if more { Some("s:" + snap_id + ":" + idx.to_string()) } else { None }
+  core_bus::TypedProjectsView::{
+    items: core_bus::Rows::of(items),
+    total: total.to_int64(),
+    unclassified_count: unclassified.to_int64(),
+    cross_count: cross.to_int64(),
+    next_cursor,
+    stale_cursor: None,
   }
-  base_codec::json_obj(fields)
 }
 
 // ── `tags` ──
@@ -968,7 +954,7 @@ fn slice_json_string(s : String, from : Int, max_bytes : Int) -> (String, Int) {
 /// The `project` topic's value (`projectDetailView`): its counts, and what `PROJECTS.jsonl` says of it a page at a
 /// time (the note first, in pages of DETAIL_NOTE_PAGE_BYTES, then its refs within DETAIL_PAGE_BUDGET). The note's
 /// cursor uses UTF-16 units, as the TypeScript core does.
-pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String, name : String, cursor : String = "", owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[base_codec::Json] {
+pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String, name : String, cursor : String = "", owner : Option[(RowsMemo, Int)] = None) -> sql::SqlResult[core_bus::TypedProjectDetailView] {
   let (agg, _) = match project_counts(db, stations, owner~) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -977,11 +963,11 @@ pub fn project_detail(db : sql::Sql, stations : Array[String], ws_scope : String
 }
 
 /// Compute the revision and the page from the same map, including edits still on their way.
-pub fn project_detail_of(agg : Map[String, ProjectCounts], info : Map[String, ProjectInfo], name : String, cursor : String) -> sql::SqlResult[base_codec::Json] {
+pub fn project_detail_of(agg : Map[String, ProjectCounts], info : Map[String, ProjectInfo], name : String, cursor : String) -> sql::SqlResult[core_bus::TypedProjectDetailView] {
   ProjectRows::new(agg, 0, info).detail(name, cursor)
 }
 
-pub fn ProjectRows::detail(self : ProjectRows, name : String, cursor : String) -> sql::SqlResult[base_codec::Json] {
+pub fn ProjectRows::detail(self : ProjectRows, name : String, cursor : String) -> sql::SqlResult[core_bus::TypedProjectDetailView] {
   let (chat_count, running_count, waiting_count, latest) = match self.stats(name) {
     Some(c) => (c.chat_count, c.running_count, c.waiting_count, c.latest_active_at)
     None => (0, 0, 0, 0L)
@@ -994,31 +980,20 @@ pub fn ProjectRows::detail(self : ProjectRows, name : String, cursor : String) -
   let revision = info_revision_of(note, refs, icon)
   let safe_name = truncate_json_string(name, 512)
   let (in_note, offset) = parse_detail_cursor(cursor)
-  let out = fn(note_chunk : Option[String], page : Array[String], next : Option[String]) -> base_codec::Json {
-    let fs : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(safe_name))]
-    match note_chunk {
-      Some(n) => fs.push(("note", base_codec::json_str(n)))
-      None => ()
+  let out = fn(note_chunk : Option[String], page : Array[String], next : Option[String]) -> core_bus::TypedProjectDetailView {
+    core_bus::TypedProjectDetailView::{
+      name: safe_name,
+      note: note_chunk,
+      refs: core_bus::Rows::of(page),
+      chat_count: chat_count.to_int64(),
+      running_count: running_count.to_int64(),
+      waiting_count: if waiting_count > 0 { Some(waiting_count.to_int64()) } else { None },
+      latest_active_at: latest,
+      has_info,
+      icon,
+      info_revision: Some(revision),
+      next_cursor: next,
     }
-    let rs : Array[base_codec::Json] = []
-    for i in 0..<page.length() {
-      rs.push(base_codec::json_str(page[i]))
-    }
-    fs.push(("refs", base_codec::json_arr(rs)))
-    fs.push(("chatCount", base_codec::json_int(chat_count)))
-    fs.push(("runningCount", base_codec::json_int(running_count)))
-    if waiting_count > 0 {
-      fs.push(("waitingCount", base_codec::json_int(waiting_count)))
-    }
-    fs.push(("latestActiveAt", base_codec::json_int64(latest)))
-    fs.push(("hasInfo", base_codec::json_bool(has_info)))
-    match icon { Some(i) => fs.push(("icon", base_codec::json_str(i))); None => () }
-    fs.push(("infoRevision", base_codec::json_str(revision)))
-    match next {
-      Some(c) => fs.push(("nextCursor", base_codec::json_str(c)))
-      None => ()
-    }
-    base_codec::json_obj(fs)
   }
   let mut note_chunk : Option[String] = None
   let mut ref_start = 0
@@ -1039,12 +1014,12 @@ pub fn ProjectRows::detail(self : ProjectRows, name : String, cursor : String) -
   } else {
     ref_start = if offset < refs.length() { offset } else { refs.length() }
   }
-  let mut used = json_bytes(out(note_chunk, [], Some("r:" + refs.length().to_string())))
+  let mut used = json::to_string(out(note_chunk, [], Some("r:" + refs.length().to_string()))).to_bytes().length()
   let page : Array[String] = []
   let mut idx = ref_start
   while idx < refs.length() {
     let mut r = refs[idx]
-    let mut rb = json_bytes(base_codec::json_str(r)) + 1
+    let mut rb = json::to_string(r).to_bytes().length() + 1
     let lone = page.length() == 0 && note_chunk.is_none()
     let budget = if lone { DETAIL_SINGLE_REF_BUDGET } else { DETAIL_PAGE_BUDGET }
     if used + rb > budget {
@@ -1053,7 +1028,7 @@ pub fn ProjectRows::detail(self : ProjectRows, name : String, cursor : String) -
       }
       let avail = if DETAIL_SINGLE_REF_BUDGET - used - 16 > MIN_ITEM_TEXT_BYTES { DETAIL_SINGLE_REF_BUDGET - used - 16 } else { MIN_ITEM_TEXT_BYTES }
       r = truncate_json_string(r, avail)
-      rb = json_bytes(base_codec::json_str(r)) + 1
+      rb = json::to_string(r).to_bytes().length() + 1
     }
     page.push(r)
     used += rb

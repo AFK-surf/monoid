@@ -176,3 +176,21 @@ test "the rail's open place is drawn with its filled icon in Comma's look, its o
     panic("still.fail: " + own.join(", "))
   }
 }
+
+///|
+test "rail_stations_label_now reads typed status state and text and rejects missing items" {
+  let o = fn(pairs : Array[(String, codec::Json)]) { codec::Json::Object(collections::ordered_map_from_array(pairs)) }
+  let s = fn(v : String) { codec::Json::String(v) }
+  let label_of = fn(status : Option[codec::Json]) {
+    let src = sfbase::made_source(topic=fn(name, _) {
+      if name == "status" { status } else { Option::None }
+    })
+    rail_stations_label_now(src, "ws1")
+  }
+  if label_of(Some(o([("state", s("slow")), ("text", s("Reconnecting")), ("items", codec::Json::Array([]))]))) != "Reconnecting" { panic("slow") }
+  if label_of(Some(o([("state", s("trouble")), ("text", s("Offline")), ("items", codec::Json::Array([]))]))) != "Offline" { panic("trouble") }
+  if label_of(Some(o([("state", s("")), ("text", s("Ignored")), ("items", codec::Json::Array([]))]))) != "Station" { panic("empty state") }
+  if label_of(Some(o([("state", codec::Json::Null), ("text", s("Ignored")), ("items", codec::Json::Array([]))]))) != "Station" { panic("null state") }
+  if label_of(Some(o([("state", s("trouble")), ("text", s("Offline"))]))) != "Station" { panic("missing items accepted") }
+  if label_of(Option::None) != "Station" { panic("none") }
+}

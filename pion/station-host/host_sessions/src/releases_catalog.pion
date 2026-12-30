@@ -818,13 +818,19 @@ fn run_catalog_and_feed_watcher(
   let mut pending_home_change = false
   let mut home_retry_at : Int64 = 0L
   let mut home_backoff_ms : Int64 = 500L
-  // Always reconcile persisted `station_home_ws` BEFORE publishing initial Garden bindings from the
-  // exact same `cloud.json` snapshot so a promotion can never leak old home chats into the new home.
+  let org_artifacts = OrgArtifactsTell::new(None)
+  // Always reconcile persisted `station_home_ws` BEFORE publishing initial Garden bindings or org
+  // `no_claude_artifacts` reconciliation from the exact same `cloud.json` snapshot so a promotion can
+  // never leak old home chats into the new home and there is zero gap with subsequent watcher ticks.
   if box.is_some() || garden_chat.is_some() {
     let init_state = parse_cloud_state_opt(init_cloud)
     let (init_home, init_move_from, init_move_kind) = cloud_home_and_move(init_state)
     match request_reconcile_home_workspace(init_home, init_move_from, init_move_kind, box) {
-      ReconcileHomeOutcome::Reconciled(_) => publish_garden_chat_from_state(data, garden_chat, init_state)
+      ReconcileHomeOutcome::Reconciled(_) => {
+        publish_garden_chat_from_state(data, garden_chat, init_state)
+        org_artifacts.moved(init_state)
+        org_artifacts.flush(box)
+      }
       ReconcileHomeOutcome::Busy => {
         pending_home_change = true
         home_retry_at = clock_monotonic_us() / 1000L + 100L
@@ -940,6 +946,7 @@ fn run_catalog_and_feed_watcher(
           last_membership = now_membership
           publish_garden_chat_from_state(data, garden_chat, snap_state)
           gardens.moved(snap_state)
+          org_artifacts.moved(snap_state)
           let _ = on_change.try_send(true)
         }
         ReconcileHomeOutcome::Busy => {
@@ -959,6 +966,7 @@ fn run_catalog_and_feed_watcher(
     }
     if pending_binding.is_some() { pending_binding = flush_binding_change(pending_binding, box) }
     gardens.flush(box)
+    org_artifacts.flush(box)
     if pending_left.length() > 0 {
       pending_left = flush_pending_workspace_left(pending_left, box)
     }

@@ -2240,13 +2240,15 @@ fn reading_tree(v : view::View, src : sfbase::Source) -> Unit {
 /// 正在读取你的 workspace, with what the core has been waiting on for a while under it, a line each (`status`'s
 /// lines: what is read and how far it has come, then what lasts).
 fn t_reading_workspaces(src : sfbase::Source) -> String {
-  let lines = collections::arr_filter_map(settings::items(src.topic("status", collections::ordered_map_new()).get().value, "lines"), fn(l) {
-    match l {
-      codec::Json::String(s) => Some(s)
-      _ => Option::None
+  let at = [sfbase::tr("android-misc.workspaces.loading")]
+  match sfbase::view_status(src.topic("status", collections::ordered_map_new()).get().value) {
+    Some(st) => match st.lines {
+      Some(lines) => { for x in lines.items { at.push(x) } }
+      None => ()
     }
-  })
-  ({ let at = []; at.push(sfbase::tr("android-misc.workspaces.loading")); for x in lines { at.push(x) }; at }).join("\n")
+    None => ()
+  }
+  at.join("\n")
 }
 
 ///|

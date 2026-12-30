@@ -195,18 +195,27 @@ fn flatten_changing_by_station(by_station : Map[String, Array[store::ChangingRow
   out
 }
 
-fn read_list_overlays_slot(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[OverlaySlot] {
+fn read_list_overlays_slot(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool, pre_moved : Option[(sql::Sql, Array[String]) -> Option[(Int64, Array[(String, String)])]] = None) -> sql::SqlResult[OverlaySlot] {
   let (slot, hold) = memo.slot_for(db, stations, trusted)
   if !hold || !slot.moved_guard.is_current(db) {
     slot.moved_guard.clear()
     let pre = store::DbGuard::new(OVERLAY_MOVED)
     let _ = pre.settle(db)
-    match store::list_moved_from_stations(db, stations) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(rows) => {
+    let mut reused = false
+    match (match pre_moved { Some(f) => f(db, stations); None => None }) {
+      Some((mgen, rows)) => if pre.is_valid() && pre.gen_at(0) == mgen {
         slot.moved = rows
-        if hold && memo.same_db(db) && pre.is_current(db) {
-          slot.moved_guard = pre
+        if hold && memo.same_db(db) && pre.is_current(db) { slot.moved_guard = pre }
+        reused = true
+      }
+      None => ()
+    }
+    if !reused {
+      match store::list_moved_from_stations(db, stations) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(rows) => {
+          slot.moved = rows
+          if hold && memo.same_db(db) && pre.is_current(db) { slot.moved_guard = pre }
         }
       }
     }
@@ -284,8 +293,8 @@ pub fn read_list_overlays(memo : ListOverlayMemo, db : sql::Sql, stations : Arra
 
 /// Package-private variant that caches parsed `changing` JSON (skipping `restoreGuard: true` rows) by `changing_guard`
 /// without altering the public `ListOverlays` fields.
-fn read_list_overlays_parsed(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool) -> sql::SqlResult[(ListOverlays, Array[(store::ChangingRow, base_codec::Json)])] {
-  match read_list_overlays_slot(memo, db, stations, trusted) {
+fn read_list_overlays_parsed(memo : ListOverlayMemo, db : sql::Sql, stations : Array[String], trusted : Bool, pre_moved~ : Option[(sql::Sql, Array[String]) -> Option[(Int64, Array[(String, String)])]] = None) -> sql::SqlResult[(ListOverlays, Array[(store::ChangingRow, base_codec::Json)])] {
+  match read_list_overlays_slot(memo, db, stations, trusted, pre_moved) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(slot) => {
       let cur_gen = slot.changing_guard.gen_at(0)

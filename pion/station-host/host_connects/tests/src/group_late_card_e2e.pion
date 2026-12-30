@@ -176,7 +176,7 @@ fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> 
         let sb = StringBuilder()
         for _ in 0..<10500 { sb.write_string("x") }
         let two_part_text = sb.to_string()
-        let meta = host_connects::GroupPostMeta::{ session: "s_1", identity: "bot", state: "need_human" }
+        let meta = host_connects::GroupPostMeta::{ session: "s_1", identity: "bot", state: "need_human", db_text: None, db_card_raw: None }
         let files : ImmArray[host_connects::GroupOutFile] = ImmArray::from_array([])
         let cancelled = AtomicInt::new(0)
         let reply : Channel[Result[String, String]] = Channel::new(1)

@@ -950,6 +950,9 @@ let local_face : String = "local:"
 // origin: faces.mbt:717:1:36:48
 let share_face_asked : signals::Ref[Bool] = signals::ref_new(false)
 
+// monoid-process-global: whether a share card asked for or waited on the carried share face in this run, reset by faces_reset
+let share_face_wanted : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: faces.mbt:748:1:41:53
 let share_face_whole_asked : signals::Ref[Int] = signals::ref_new(0)
 
@@ -2979,7 +2982,7 @@ fn update_bar_room() -> ui::Style {
 }
 
 // origin: updates.mbt:1011:1:30:42
-let update_told : signals::Ref[Int] = signals::ref_new(-1)
+let update_told : signals::Ref[Int64] = signals::ref_new(-1L)
 
 // origin: vector_faces.mbt:21:1:47:47
 let vector_cjk : signals::Signal[VectorCjk] = signals::signal(.CjkUnwanted)
@@ -5980,4 +5983,6 @@ let init_station_reads : Unit = {
   settings::pending_logins_read.v = station_part_logins_of
   settings::workspaces_view_read.v = workspaces_view_of
   settings::joinable_view_read.v = joinable_view_of
+  settings::terminals_view_read.v = terminals_view
+  settings::terminals_typed_only.v = terminals_typed_only
 }

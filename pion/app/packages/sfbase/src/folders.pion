@@ -299,14 +299,19 @@ pub fn watch_new_chat_tags(src : Source, station : String, session : String, tag
     }
     match state.value {
       Option::None | Some(codec::Json::Null) => ()
-      Some(row) => {
-        let th = settings::number(Some(row), "thread")
-        if th > 0.0 {
-          let row_st = settings::text(Some(row), "station")
-          let final_st = if row_st != "" { row_st } else { station }
-          stop()
-          chat_classify(src, final_st, th, tags)
+      v =>
+      match chat_row_typed_of(v) {
+        Some(row) =>
+        match row.thread {
+          Some(th) =>
+          if th > 0L {
+            let final_st = if row.station != "" { row.station } else { station }
+            stop()
+            chat_classify(src, final_st, th.to_double(), tags)
+          }
+          _ => ()
         }
+        None => ()
       }
     }
   })

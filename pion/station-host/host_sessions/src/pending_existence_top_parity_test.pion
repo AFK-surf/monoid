@@ -62,6 +62,9 @@ fn pe_mk_warm(id : String) -> WarmRunner {
     idle_at: 1L, holding_background: false,
     no_local_tools: false,
     lease: None,
+    claude_artifacts: true,
+    recycle_on_end: false,
+    is_takeover: false,
   }
 }
 

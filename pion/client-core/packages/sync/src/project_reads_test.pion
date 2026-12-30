@@ -20,8 +20,20 @@ test "project summaries share only confirmed unchanged stations across pages" {
   let read = fn(owner : Option[(views::RowsMemo, Int)]) -> base_codec::Json {
     let pages = views::ProjectPages::new()
     base_codec::json_arr([
-      page(views::project_projects(core.db, stations, "ws", pages, owner~)),
-      page(views::project_detail(core.db, stations, "ws", "p", owner~)),
+      match views::project_projects(core.db, stations, "ws", pages, owner~) {
+        sql::SqlResult::Ok(v) => match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Projects(v)).1) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(e) => panic(e)
+        }
+        sql::SqlResult::Err(e) => panic(e.message)
+      },
+      match views::project_detail(core.db, stations, "ws", "p", owner~) {
+        sql::SqlResult::Ok(v) => match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Project(v)).1) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(e) => panic(e)
+        }
+        sql::SqlResult::Err(e) => panic(e.message)
+      },
       match views::project_tags(core.db, stations, pages, owner~) {
         sql::SqlResult::Ok(v) => match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Tags(v)).1) {
           base_codec::JsonParseResult::Ok(j) => j
@@ -156,7 +168,10 @@ test "project summaries share only confirmed unchanged stations across pages" {
   let failed = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { b.run("DELETE FROM chat") })
   ts_must(failed is sql::SqlResult::Err(_), "rollback")
   check("rollback",2,2)
-  let _ = page(views::project_detail(core.db, ["ws/b"], "ws", "p", owner=Some((memo,1))))
+  let _ = match views::project_detail(core.db, ["ws/b"], "ws", "p", owner=Some((memo,1))) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
   check("revoked station",1,1)
   let _ = read(Some((memo,2)))
   check("auth generation",2,2)

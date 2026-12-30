@@ -133,7 +133,7 @@ fn agent_attention_with_profile(overview : base_codec::Json, session : base_code
 fn pa_quota(q : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedQuota] {
   if !cj_is_obj(q) { return None }
   let t = present_times(q, c)
-  if conforms_shape("Quota", t) { core_bus::tp_quota_of(Some(t)) } else { None }
+  if conforms_shape("Quota", t) { quota_of(Some(t)) } else { None }
 }
 
 /// `agent(…, forChat)`'s parts of the overview: of the station's overview as it said it (`overview`, null: not read),

@@ -1051,7 +1051,7 @@ fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic :
     })
   }
   job_chats.read()
-  Some(protocol::CoreEvent::Value(id, present::agent_rates(sources, self.lang), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::AgentRates(present::agent_rates(sources, self.lang))))
 }
 
 /// A session's held jobs can change before the station has sent a jobs list.

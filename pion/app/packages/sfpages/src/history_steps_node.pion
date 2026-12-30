@@ -1642,7 +1642,7 @@ fn history_person_runs(src : sfbase::Source, raw : String) -> Array[text::Run] {
         let (a, b, href, id) = item
         plain(utf16::exact_view(s, start=at, end=a))
         let row = src.topic("chatRow", sfbase::whole_params(id.station, id.id)).get().value
-        let title = settings::text(row, "title")
+        let title = match sfbase::chat_row_typed_of(row) { Some(r) => r.title; None => "" }
         if title == "" {
           out.push(text::span(href, link=href, color=ink))
         } else {

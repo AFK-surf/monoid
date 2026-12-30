@@ -94,9 +94,9 @@ pub fn project_status(
   now_ms : Int64,
   lang : String = "zh",
   cloud_origin : String = "",
-) -> base_codec::Json {
-  let items : Array[base_codec::Json] = []
-  let trouble_lines : Array[base_codec::Json] = []
+) -> core_bus::TypedStatusView {
+  let items : Array[core_bus::TypedStatusItem] = []
+  let trouble_lines : Array[String] = []
 
   // 1. DB notes first (deduplicated by `kind`).
   let seen_db : Map[String, Bool] = Map::new()
@@ -109,12 +109,8 @@ pub fn project_status(
     seen_db.set(n.kind, true)
     db_count += 1
     let (txt, det) = db_note_texts_rtv(n, lang, cloud_origin)
-    items.push(base_codec::json_obj([
-      ("state", base_codec::json_str("trouble")),
-      ("text", base_codec::json_str(txt)),
-      ("detail", base_codec::json_str(det)),
-    ]))
-    trouble_lines.push(base_codec::json_str(txt))
+    items.push(core_bus::TypedStatusItem::{ state: "trouble", text: txt, detail: det })
+    trouble_lines.push(txt)
   }
 
   // 2. Down cloud sockets (only those down >= SLOW_MS; pick smallest retryIn).
@@ -160,12 +156,8 @@ pub fn project_status(
       } else {
         i18n::tr(lang, "core-logic.status.down.paused_why", [("why", d.message)])
       }
-      items.push(base_codec::json_obj([
-        ("state", base_codec::json_str("trouble")),
-        ("text", base_codec::json_str(txt)),
-        ("detail", base_codec::json_str(det)),
-      ]))
-      trouble_lines.push(base_codec::json_str(txt))
+      items.push(core_bus::TypedStatusItem::{ state: "trouble", text: txt, detail: det })
+      trouble_lines.push(txt)
     }
     None => ()
   }
@@ -243,23 +235,19 @@ pub fn project_status(
           i18n::tr(lang, "core-logic.status.received", [("size", format_status_bytes(w.bytes)), ("secs", secs.to_string())])
         }
         let shown_txt = if cnt > 1 { i18n::tr(lang, "core-logic.status.times", [("text", base_txt), ("n", cnt.to_string())]) } else { base_txt }
-        items.push(base_codec::json_obj([
-          ("state", base_codec::json_str("slow")),
-          ("text", base_codec::json_str(shown_txt)),
-          ("detail", base_codec::json_str(det)),
-        ]))
+        items.push(core_bus::TypedStatusItem::{ state: "slow", text: shown_txt, detail: det })
       }
       None => ()
     }
   }
 
   if items.length() == 0 {
-    return base_codec::json_obj([
-      ("state", base_codec::Json::Null),
-      ("text", base_codec::Json::Null),
-      ("items", base_codec::json_arr([])),
-      ("lines", base_codec::json_arr([])),
-    ])
+    return core_bus::TypedStatusView::{
+      state: None,
+      text: None,
+      items: core_bus::Rows::of([]),
+      lines: Some(core_bus::Rows::of([])),
+    }
   }
 
   let eff_window = if window_ms > 0L { window_ms } else { status_rate_window_ms() }
@@ -269,7 +257,7 @@ pub fn project_status(
     0L
   }
   let top_state = if has_down || db_count > 0 { "trouble" } else { "slow" }
-  let mut headline = j_str(items[0], "text")
+  let mut headline = items[0].text
   if slow.length() > 0 && !has_down && db_count == 0 {
     let secs = slow[0].1 / 1000L
     headline = headline + " · " + i18n::tr(lang, "core-logic.status.seconds", [("n", secs.to_string())])
@@ -282,12 +270,12 @@ pub fn project_status(
     headline = headline + " · " + format_status_bytes(rate) + "/s"
   }
 
-  base_codec::json_obj([
-    ("state", base_codec::json_str(top_state)),
-    ("text", base_codec::json_str(headline)),
-    ("items", base_codec::json_arr(items)),
-    ("lines", base_codec::json_arr(trouble_lines)),
-  ])
+  core_bus::TypedStatusView::{
+    state: Some(top_state),
+    text: Some(headline),
+    items: core_bus::Rows::of(items),
+    lines: Some(core_bus::Rows::of(trouble_lines)),
+  }
 }
 
 // ---------------------------------------------------------------------------

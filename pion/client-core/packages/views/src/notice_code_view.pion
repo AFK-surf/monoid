@@ -50,7 +50,7 @@ fn nc_why(code : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 fn nc_none() -> i18n::NoticeCodeClass {
-  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false }
+  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false, job_action: false }
 }
 
 /// What `notice-codes.json` says of a code as a notice, and the code its words are of: of a
@@ -115,6 +115,12 @@ pub fn notice_code_says(code : base_codec::Json, profiled : Bool) -> Option[Noti
   Some(NoticeCodeSays::{ external: external, software: software })
 }
 
+/// A notice's secondary lines drop a translated sentence's final stop. Preserve a provider's own trailing period.
+fn nc_note_line(text : String, translated : Bool) -> String {
+  let said = g_nv_end_stop.replace(nv_trim(text), "")
+  if translated && said.ends_with(".") && !said.ends_with("..") { said.slice(0, said.length() - 1) } else { said }
+}
+
 /// What else a notice has to say (`NoticeCodeClass.note`): its own reason where the table says `why`, a station's in the
 /// station's words (a client's own words of one say that the agent could not start), else the words of its key; "" where
 /// there is nothing.
@@ -127,10 +133,7 @@ fn nc_note(entry : i18n::NoticeCodeClass, code : base_codec::Json, lang : String
   }
   for a in i18n::code_args_said(code, lang, origin) {
     if a.0 == "why" {
-      let said = g_nv_end_stop.replace(nv_trim(a.1), "")
-      // (a sentence of the station's with no stop at its end, as every note is; what failed said is left as it is)
-      let whole = nc_why(code) is Some(base_codec::Json::Obj(_)) && said.ends_with(".") && !said.ends_with("..")
-      return if whole { said.slice(0, said.length() - 1) } else { said }
+      return nc_note_line(a.1, nc_why(code) is Some(base_codec::Json::Obj(_)))
     }
   }
   ""
@@ -281,7 +284,8 @@ pub fn notice_from_code(
     out.push(("note", base_codec::json_str(note)))
   }
   if entry.then != "" {
-    out.push(("then", base_codec::json_str(i18n::tr_branded(lang, entry.then, origin, i18n::code_args_said(of, lang, origin, own=true)))))
+    let then = i18n::tr_branded(lang, entry.then, origin, i18n::code_args_said(of, lang, origin, own=true))
+    out.push(("then", base_codec::json_str(nc_note_line(then, true))))
   }
   if said != "" {
     out.push(("said", base_codec::json_str(said)))
@@ -299,6 +303,9 @@ pub fn notice_from_code(
   }
   if !failed && entry.opened_chat {
     out.push(("openedChat", base_codec::json_bool(true)))
+  }
+  if failed && entry.job_action {
+    out.push(("jobAction", base_codec::json_bool(true)))
   }
   Some(base_codec::json_obj(out))
 }

@@ -44,16 +44,21 @@
 //   by exact `match_message`/`has` verification on the main DB).
 // - Hard memory/disk caps: `BLOCK_SIZE = 64`, `chunk = bid >> 12` (4096 bids), posting tag `0x01`
 //   (sorted delta-varint u16 list, <= 256 ids, + 4B CRC32) auto-promoting to `0x02` (513B + 4B
-//   CRC32 = 517B), `MAX_GRAMS_PER_BLOCK = 16384` (enforced BEFORE persisting new `(gram, bid)` rows
+//   CRC32 = 517B), `MAX_GRAMS_PER_BLOCK = 32768` (enforced BEFORE persisting new `(gram, bid)` rows
 //   across batches; overflowed blocks marked `unindexed = 1` and always unioned; duplicate grams
-//   already stored never inflate `gram_count` or trigger overflow).
+//   already stored never inflate `gram_count` or trigger overflow; format `"2"` remains read-only
+//   compatible with its 16384 gram ceiling for zero-downtime upgrade to `"3"`).
 
 import "base_codec"
 import "js_json"
 import "jscase"
 import "sql_db"
 
-pub let SIDECAR_FORMAT_VERSION : String = "2"
+pub let SIDECAR_FORMAT_VERSION : String = "3"
+
+pub let SIDECAR_FORMAT_V2_VERSION : String = "2"
+
+pub let SIDECAR_FORMAT_V2_MAX_GRAMS : Int = 16384
 
 pub let SIDECAR_BLOCK_SIZE : Int64 = 64L
 
@@ -77,7 +82,20 @@ pub let SIDECAR_CRC_BYTES : Int = 4
 
 pub let SIDECAR_BITMAP_BYTES : Int = 517
 
-pub let SIDECAR_MAX_GRAMS_PER_BLOCK : Int = 16384
+pub let SIDECAR_MAX_GRAMS_PER_BLOCK : Int = 32768
+
+/// Maximum unique 3-grams allowed per block for a readable sidecar format version.
+/// `"3"` reads and writes up to `SIDECAR_MAX_GRAMS_PER_BLOCK` (32768);
+/// `"2"` remains read-only compatible at 16384 for zero-downtime upgrade.
+pub fn sidecar_format_max_grams(fv : String) -> Option[Int] {
+  if fv == SIDECAR_FORMAT_VERSION {
+    Some(SIDECAR_MAX_GRAMS_PER_BLOCK)
+  } else if fv == SIDECAR_FORMAT_V2_VERSION {
+    Some(SIDECAR_FORMAT_V2_MAX_GRAMS)
+  } else {
+    None
+  }
+}
 
 pub let SIDECAR_DELTA_CAP : Int = 2048
 
@@ -119,6 +137,7 @@ pub enum ThreadCandidate {
 
 pub struct SidecarCandidates {
   pub threads : Map[Int64, ThreadCandidate]
+  pub thread_keys : Array[Int64]
   pub mut cand_threads : Int
   pub mut cand_blocks : Int
   pub mut all_block_threads : Int
@@ -483,6 +502,65 @@ pub fn open_sidecar_writer(
       Err(e)
     }
   }
+}
+
+/// Read-only probe of `meta.format_version` without modifying the DB or unlinking its `.seal`.
+/// Returns `Ok(None)` when the file or `meta` table/row is absent, `Err(msg)` on open/read/busy errors.
+pub fn probe_sidecar_format_version(path : String, wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS) -> Result[Option[String], String] {
+  if sql_db::file_stat_of(path).is_none() {
+    return Ok(None)
+  }
+  let db = open_sidecar_reader(path, wait_ms~, verify=false)?
+  let mut fv : Option[String] = None
+  let res = db.each_row_args("SELECT value FROM meta WHERE key = 'format_version' LIMIT 1", [], fn(cur : sql_db::RowCursor) -> Unit {
+    fv = Some(cur.str(0))
+  })
+  db.close()
+  match res {
+    Ok(_) => Ok(fv)
+    Err(e) => if e.message.contains("no such table") { Ok(None) } else { Err(e.message) }
+  }
+}
+
+/// Ensures a clean, valid legacy sidecar database has its `.seal` file on disk using read-only
+/// verification only (never opening a writer or mutating the legacy DB). Returns `Ok(true)` when
+/// the seal already exists or was verified and written, `Ok(false)` when WAL is dirty or integrity fails.
+pub fn ensure_sidecar_seal_readonly(db_path : String, wait_ms~ : Int = SIDECAR_BUSY_WAIT_MS) -> Result[Bool, String] {
+  if sql_db::file_stat_of(sidecar_seal_path_for_db(db_path)).is_some() {
+    return Ok(true)
+  }
+  if !is_real_file_path(db_path) || !wal_absent_or_empty(db_path) {
+    return Ok(false)
+  }
+  let fid = match sql_db::file_stat_of(db_path) {
+    Some((f, _, _)) if f != "" => f
+    _ => return Ok(false)
+  }
+  let db = open_sidecar_reader(db_path, wait_ms~, verify=false)?
+  let ok = match verify_sidecar_integrity(db) {
+    Ok(true) => match read_sidecar_meta_crc(db) {
+      Ok(crc) => {
+        db.close()
+        match write_sidecar_seal(db_path, fid, crc) {
+          Ok(_) => true
+          Err(_) => false
+        }
+      }
+      Err(_) => {
+        db.close()
+        false
+      }
+    }
+    Ok(false) => {
+      db.close()
+      false
+    }
+    Err(e) => {
+      db.close()
+      return Err(e)
+    }
+  }
+  Ok(ok)
 }
 
 /// Open an isolated read-only sidecar connection. Refuses `file:` URI paths. When `verify == true`
@@ -1507,7 +1585,7 @@ fn compute_meta_crc(meta : SidecarMeta) -> Int64 {
 
 fn parse_sidecar_meta(m : Map[String, String]) -> Result[SidecarMeta, String] {
   let fv = match m.get("format_version") { Some(v) => v; None => return Err("corrupt_meta") }
-  if fv != SIDECAR_FORMAT_VERSION {
+  if sidecar_format_max_grams(fv).is_none() {
     return Err("format_version_changed")
   }
   let mfid = match m.get("main_file_id") { Some(v) => v; None => return Err("corrupt_meta") }
@@ -1660,8 +1738,9 @@ pub fn verify_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, String]
         Ok(m) => m
         Err(_) => return Ok(false)
       }
-      if meta.format_version != SIDECAR_FORMAT_VERSION {
-        return Ok(false)
+      let max_grams = match sidecar_format_max_grams(meta.format_version) {
+        Some(mg) => mg.to_int64()
+        None => return Ok(false)
       }
       let mut blk_cnt = 0L
       let mut blk_xor = 0L
@@ -1675,7 +1754,7 @@ pub fn verify_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, String]
           _ => { blk_bad = true; return }
         }
         let unidx = match cur.strict_i64(3) { Some(v) if v == 0L || v == 1L => v; _ => { blk_bad = true; return } }
-        let gc = match cur.strict_i64(4) { Some(v) if v >= 0L && v <= SIDECAR_MAX_GRAMS_PER_BLOCK.to_int64() => v; _ => { blk_bad = true; return } }
+        let gc = match cur.strict_i64(4) { Some(v) if v >= 0L && v <= max_grams => v; _ => { blk_bad = true; return } }
         blk_cnt = blk_cnt + 1L
         blk_xor = blk_xor ^ block_row_hash64(t, b, bid, unidx, gc)
       }) {
@@ -2390,6 +2469,9 @@ pub struct SidecarMetaSnapshot {
 pub fn read_sidecar_meta_snapshot(sidecar_db : sql_db::Db) -> Result[SidecarMetaSnapshot, String] {
   let raw_meta = meta_get_all(sidecar_db)?
   let meta = parse_sidecar_meta(raw_meta)?
+  if meta.format_version != SIDECAR_FORMAT_VERSION {
+    return Err("format_version_changed")
+  }
   let ep = match parse_signed_i64(meta.non_append_epoch) {
     Some(v) if v >= 1L => v
     _ => return Err("corrupt_meta")
@@ -2593,6 +2675,7 @@ pub fn SidecarIndexBuilder::step(
   let entries_batch : Array[ScannedEntry] = []
   let att_batch : Array[AttDeltaRow] = []
   let att_entries : Array[ScannedEntry] = []
+  let att_entry_ends : Array[Int] = []
   let mut snap_outcome : Option[SidecarStepResult] = None
   let mut refreshed_main_sv : Option[String] = None
   match main_db.read_snapshot_err(
@@ -2703,6 +2786,7 @@ pub fn SidecarIndexBuilder::step(
             }
             _ => ()
           }
+          att_entry_ends.push(att_entries.length())
         }
       }
       match verify_db_file_id(main_db, Some(pre_meta.main_file_id), "main_file_drifted") {
@@ -2734,14 +2818,23 @@ pub fn SidecarIndexBuilder::step(
   }
 
   let reached_end = entries_batch.length() < max_rows && att_batch.length() < max_rows
-  let batch_entries_n = entries_batch.length()
-  let batch_att_n = att_batch.length()
+  let mut batch_raw_bytes = 0
+  for i in 0..<entries_batch.length() {
+    match entries_batch[i].text_opt { Some(t) => batch_raw_bytes = batch_raw_bytes + t.length(); None => () }
+    match entries_batch[i].att_opt { Some(a) => batch_raw_bytes = batch_raw_bytes + a.length(); None => () }
+  }
+  for i in 0..<att_entries.length() {
+    match att_entries[i].text_opt { Some(t) => batch_raw_bytes = batch_raw_bytes + t.length(); None => () }
+    match att_entries[i].att_opt { Some(a) => batch_raw_bytes = batch_raw_bytes + a.length(); None => () }
+  }
+  let force_staged_for_budget = batch_raw_bytes > 128 * 1024
 
-  // Stage unpublished builds (`ready == 0`) and multi-batch incremental catch-ups (`ready == 1`),
-  // immediately extracting and deduplicating 3-grams per block into `SidecarColdStage` (reusing
-  // `BlockAccum`) and dropping raw `ScannedEntry` strings right away. Single-batch incremental
-  // wakes (`pre_meta.ready && active_stage.is_none() && reached_end`) stay on the zero-stage fast path.
-  if !pre_meta.ready || active_stage.is_some() || !reached_end {
+  // Stage unpublished builds (`ready == 0`), multi-batch incremental catch-ups (`ready == 1`),
+  // and oversized single-batch wakes (>128 KiB raw text), immediately extracting and deduplicating
+  // 3-grams per block into `SidecarColdStage` (reusing `BlockAccum`) and enforcing per-row stage
+  // budgets before processing the next row. Small single-batch incremental wakes stay on the
+  // zero-stage fast path.
+  if !pre_meta.ready || active_stage.is_some() || !reached_end || force_staged_for_budget {
     let st = match active_stage {
       Some(s) => s
       None => {
@@ -2754,6 +2847,23 @@ pub fn SidecarIndexBuilder::step(
       Some(v) => st.pending_main_schema_version = Some(v)
       None => ()
     }
+    let stage_over_budget = fn(s : SidecarColdStage) -> Bool {
+      let est_b = s.estimated_bytes()
+      if pre_meta.ready {
+        s.staged_entries >= SIDECAR_INCR_STAGE_MAX_ENTRIES ||
+        s.staged_att_batch_rows >= SIDECAR_ATT_DELTA_CAP ||
+        s.staged_unique_grams >= SIDECAR_INCR_STAGE_MAX_GRAMS ||
+        s.all_blocks.length() >= SIDECAR_INCR_STAGE_MAX_BLOCKS ||
+        est_b >= SIDECAR_INCR_STAGE_MAX_EST_BYTES
+      } else {
+        s.staged_att_batch_rows >= SIDECAR_COLD_STAGE_MAX_BLOCKS ||
+        s.staged_unique_grams >= SIDECAR_COLD_STAGE_MAX_GRAMS ||
+        s.all_blocks.length() >= SIDECAR_COLD_STAGE_MAX_BLOCKS ||
+        est_b >= SIDECAR_COLD_STAGE_MAX_EST_BYTES
+      }
+    }
+    let mut stopped_early = false
+    let mut entries_done = 0
     for i in 0..<entries_batch.length() {
       let row = entries_batch[i]
       match process_entry_for_cold_stage(sidecar_db, st, row) {
@@ -2781,19 +2891,46 @@ pub fn SidecarIndexBuilder::step(
       st.last_rowid_at = row.at_repr
       st.staged_entries = st.staged_entries + 1
       st.staged_entry_rows = st.staged_entry_rows + 1
+      entries_done = i + 1
+      if stage_over_budget(st) && (i + 1 < entries_batch.length() || att_batch.length() > 0) {
+        stopped_early = true
+        break
+      }
     }
-    for i in 0..<att_batch.length() {
-      let ar = att_batch[i]
-      st.last_att_rev = ar.rev
-      st.staged_att_batch_rows = st.staged_att_batch_rows + 1
-      match (ar.thread_opt, ar.n_opt) {
-        (Some(t), None) => {
-          match is_thread_unindexed_opt(sidecar_db, st.skip_unidx_reads, st.unidx_cache, t) {
-            Ok(false) => {
-              st.unidx_cache.set(t, true)
-              st.new_unidx_threads.push(t)
+    let mut att_done = 0
+    if !stopped_early {
+      let mut att_e_pos = 0
+      for i in 0..<att_batch.length() {
+        let ar = att_batch[i]
+        let att_e_end = if i < att_entry_ends.length() { att_entry_ends[i] } else { att_e_pos }
+        match (ar.thread_opt, ar.n_opt) {
+          (Some(t), None) => {
+            match is_thread_unindexed_opt(sidecar_db, st.skip_unidx_reads, st.unidx_cache, t) {
+              Ok(false) => {
+                st.unidx_cache.set(t, true)
+                st.new_unidx_threads.push(t)
+              }
+              Ok(true) => ()
+              Err(TxAbort::Rebuild(r)) => {
+                self.stage = None
+                return SidecarStepResult::NeedsRebuild(r)
+              }
+              Err(TxAbort::Conflict(r)) => {
+                self.stage = None
+                return SidecarStepResult::Conflict(r)
+              }
+              Err(TxAbort::Err(e)) => {
+                self.stage = None
+                return SidecarStepResult::Error(e)
+              }
             }
-            Ok(true) => ()
+          }
+          (None, _) => st.has_non_int_thread = true
+          _ => ()
+        }
+        while att_e_pos < att_e_end {
+          match process_entry_for_cold_stage(sidecar_db, st, att_entries[att_e_pos]) {
+            Ok(()) => ()
             Err(TxAbort::Rebuild(r)) => {
               self.stage = None
               return SidecarStepResult::NeedsRebuild(r)
@@ -2807,50 +2944,27 @@ pub fn SidecarIndexBuilder::step(
               return SidecarStepResult::Error(e)
             }
           }
+          st.staged_entries = st.staged_entries + 1
+          att_e_pos = att_e_pos + 1
         }
-        (None, _) => st.has_non_int_thread = true
-        _ => ()
-      }
-    }
-    for i in 0..<att_entries.length() {
-      match process_entry_for_cold_stage(sidecar_db, st, att_entries[i]) {
-        Ok(()) => ()
-        Err(TxAbort::Rebuild(r)) => {
-          self.stage = None
-          return SidecarStepResult::NeedsRebuild(r)
-        }
-        Err(TxAbort::Conflict(r)) => {
-          self.stage = None
-          return SidecarStepResult::Conflict(r)
-        }
-        Err(TxAbort::Err(e)) => {
-          self.stage = None
-          return SidecarStepResult::Error(e)
+        st.last_att_rev = ar.rev
+        st.staged_att_batch_rows = st.staged_att_batch_rows + 1
+        att_done = i + 1
+        if stage_over_budget(st) && i + 1 < att_batch.length() {
+          stopped_early = true
+          break
         }
       }
-      st.staged_entries = st.staged_entries + 1
     }
     let staged_rows = st.staged_entries
     let staged_bytes = st.estimated_bytes()
     if staged_rows > self.stage_peak_rows { self.stage_peak_rows = staged_rows }
     if st.staged_unique_grams > self.stage_peak_postings { self.stage_peak_postings = st.staged_unique_grams }
     if staged_bytes > self.stage_peak_bytes { self.stage_peak_bytes = staged_bytes }
-    let should_flush = if pre_meta.ready {
-      reached_end ||
-      st.staged_entries >= SIDECAR_INCR_STAGE_MAX_ENTRIES ||
-      st.staged_att_batch_rows >= SIDECAR_ATT_DELTA_CAP ||
-      st.staged_unique_grams >= SIDECAR_INCR_STAGE_MAX_GRAMS ||
-      st.all_blocks.length() >= SIDECAR_INCR_STAGE_MAX_BLOCKS ||
-      staged_bytes >= SIDECAR_INCR_STAGE_MAX_EST_BYTES
-    } else {
-      reached_end ||
-      st.staged_att_batch_rows >= SIDECAR_COLD_STAGE_MAX_BLOCKS ||
-      st.staged_unique_grams >= SIDECAR_COLD_STAGE_MAX_GRAMS ||
-      st.all_blocks.length() >= SIDECAR_COLD_STAGE_MAX_BLOCKS ||
-      staged_bytes >= SIDECAR_COLD_STAGE_MAX_EST_BYTES
-    }
+    let eff_reached_end = reached_end && !stopped_early
+    let should_flush = eff_reached_end || stage_over_budget(st)
     if !should_flush {
-      return SidecarStepResult::Progress(batch_entries_n, batch_att_n)
+      return SidecarStepResult::Progress(entries_done, att_done)
     }
     self.stage = None
     if st.staged_entries == 0 && st.staged_att_batch_rows == 0 {
@@ -2862,7 +2976,7 @@ pub fn SidecarIndexBuilder::step(
       }
       return self.mark_ready_empty(sidecar_db, pre_meta, st.pending_main_schema_version)
     }
-    return self.flush_cold_stage_tx(sidecar_db, st, reached_end)
+    return self.flush_cold_stage_tx(sidecar_db, st, eff_reached_end)
   }
 
   if entries_batch.length() == 0 && att_batch.length() == 0 {
@@ -3787,6 +3901,7 @@ fn finalize_candidates(
   }
   SidecarCandidates::{
     threads: cands,
+    thread_keys: cand_keys,
     cand_threads: cands.length(),
     cand_blocks,
     all_block_threads,
@@ -3907,7 +4022,7 @@ pub fn with_sidecar_candidates[T](
         Ok(m) => m
         Err(r) => return Err(r)
       }
-      if meta.format_version != SIDECAR_FORMAT_VERSION || !meta.ready {
+      if sidecar_format_max_grams(meta.format_version).is_none() || !meta.ready {
         return Err("not_ready")
       }
       if meta.has_non_int_thread {
@@ -4133,7 +4248,7 @@ pub fn with_sidecar_candidates[T](
         Err(e) => return Err("schema_check_error:" + e.message)
       }
       let main_sv = main_sv_i64.to_string()
-      let mut schema_sv_stale = false
+      let mut schema_sv_stale = p1.meta.format_version != SIDECAR_FORMAT_VERSION
       if main_sv != p1.meta.main_schema_version {
         let cur_sig = match compute_sidecar_main_schema_sig(main_db) {
           Ok(s) => s
@@ -4304,6 +4419,7 @@ fn SidecarCandidates::take_block(self : SidecarCandidates, thread : Int64, block
     }
     None => {
       self.threads.set(thread, ThreadCandidate::Blocks([block]))
+      self.thread_keys.push(thread)
       self.cand_threads = self.cand_threads + 1
       self.cand_blocks = self.cand_blocks + 1
     }
@@ -4314,7 +4430,10 @@ fn SidecarCandidates::take_all(self : SidecarCandidates, thread : Int64) -> Unit
   match self.threads.get(thread) {
     Some(ThreadCandidate::AllBlocks) => return
     Some(ThreadCandidate::Blocks(xs)) => self.cand_blocks = self.cand_blocks - xs.length()
-    None => self.cand_threads = self.cand_threads + 1
+    None => {
+      self.thread_keys.push(thread)
+      self.cand_threads = self.cand_threads + 1
+    }
   }
   self.threads.set(thread, ThreadCandidate::AllBlocks)
   self.all_block_threads = self.all_block_threads + 1
