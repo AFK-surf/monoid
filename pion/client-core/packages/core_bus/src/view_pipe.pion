@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "longJobs"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -128,6 +128,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::DriveBrowse(v) => ("driveBrowse", json::to_string(v))
     TypedView::LockDraft(v) => ("lockDraft", json::to_string(v))
     TypedView::LockLive(v) => ("lockLive", if v { "true" } else { "false" })
+    TypedView::LongJobs(v) => ("longJobs", strip_null_fields(json::to_string(v)))
     _ => ("", "")
   }
 }
@@ -261,6 +262,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "driveBrowse" => read_as(text, fn(v : TypedDriveBrowseView) -> TypedView { TypedView::DriveBrowse(v) }, unread)
     "lockDraft" => read_as(text, fn(v : TypedLockDraftView) -> TypedView { TypedView::LockDraft(v) }, unread)
     "lockLive" => read_bool_view(text, fn(v : Bool) -> TypedView { TypedView::LockLive(v) }, unread)
+    "longJobs" => read_as(text, fn(v : TypedLongJobsView) -> TypedView { TypedView::LongJobs(v) }, unread)
     _ => None
   }
 }

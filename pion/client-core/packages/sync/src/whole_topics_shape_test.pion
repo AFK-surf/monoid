@@ -2439,3 +2439,43 @@ test "lockDraft and lockLive as sent match LockDraftView and bool shapes" {
     _ => panic("lockLive must emit CoreEvent::View(TypedView::LockLive(true))")
   }
 }
+
+test "longJobs as sent matches LongJobsView shape byte for byte" {
+  let empty = core_bus::TypedLongJobsView::{
+    groups: core_bus::Rows::of([]),
+    lit: false,
+    ids: core_bus::Rows::of([]),
+    other_groups: None,
+    other_count: None,
+    other_text: None,
+  }
+  let empty_expected = "{\"groups\":[],\"lit\":false,\"ids\":[]}"
+  if core_bus::view_text(core_bus::TypedView::LongJobs(empty)) != ("longJobs", empty_expected) {
+    panic("empty longJobs byte mismatch: " + core_bus::view_text(core_bus::TypedView::LongJobs(empty)).1)
+  }
+  ans_is("LongJobsView", "longJobs", core_bus::TypedView::LongJobs(empty), "empty longJobs")
+  let job = core_bus::TypedJob::{
+    id: "j1", session: "s1", name: "dev", state: "running", port: Some(3000L), command: "npm start",
+    restarts: 0L, notices: core_bus::Rows::of([]), watch: None, tone: Some("up"), service: Some(true),
+    open: Some(true), word: Some("Up"), meta: None, detail: None, output_said: None, output_ago: None,
+    output_span: None, output_stale: None, age: Some("2 h"), station: Some("ws1/st1"), station_name: Some("Willow"),
+    chat: Some(core_bus::TypedJobChat::{ id: "c1", title: Some("Fix"), archived: false, station: None, working: Some(true) }),
+    where_text: Some("Willow · Fix"), stop: None, kind: Some("service"), summary: None, pulse: None,
+    runs: None, run_count: None, schedule: None, schedule_view: None, prompt: None,
+  }
+  let full = core_bus::TypedLongJobsView::{
+    groups: core_bus::Rows::of([core_bus::TypedLongJobsGroup::{ key: "services", head: "Services  1", jobs: core_bus::Rows::of([job]) }]),
+    lit: true,
+    ids: core_bus::Rows::of(["ws1/st1/j1"]),
+    other_groups: Some(core_bus::Rows::of([core_bus::TypedLongJobsGroup::{ key: "jobs", head: "Jobs  1", jobs: core_bus::Rows::of([job]) }])),
+    other_count: Some(1L),
+    other_text: Some("Others · 1"),
+  }
+  let job_expected = "{\"id\":\"j1\",\"session\":\"s1\",\"name\":\"dev\",\"state\":\"running\",\"port\":3000,\"command\":\"npm start\",\"restarts\":0,\"notices\":[],\"tone\":\"up\",\"service\":true,\"open\":true,\"word\":\"Up\",\"age\":\"2 h\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"chat\":{\"id\":\"c1\",\"title\":\"Fix\",\"archived\":false,\"working\":true},\"whereText\":\"Willow · Fix\",\"kind\":\"service\"}"
+  let full_expected = "{\"groups\":[{\"key\":\"services\",\"head\":\"Services  1\",\"jobs\":[" + job_expected + "]}],\"lit\":true,\"ids\":[\"ws1/st1/j1\"],\"otherGroups\":[{\"key\":\"jobs\",\"head\":\"Jobs  1\",\"jobs\":[" + job_expected + "]}],\"otherCount\":1,\"otherText\":\"Others · 1\"}"
+  let (tname, full_got) = core_bus::view_text(core_bus::TypedView::LongJobs(full))
+  if tname != "longJobs" || full_got != full_expected {
+    panic("full longJobs byte mismatch:\n  got: " + full_got + "\n  exp: " + full_expected)
+  }
+  ans_is("LongJobsView", "longJobs", core_bus::TypedView::LongJobs(full), "full longJobs", full=true)
+}

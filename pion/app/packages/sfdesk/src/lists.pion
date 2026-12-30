@@ -38,7 +38,7 @@ fn foot_jobs_of(src : sfbase::Source, workspace : () -> Option[sfbase::Workspace
   match workspace() {
     // (the viewer's own alone, as the panel it opens lists them: the others' are on the jobs' page)
     // (none where the workspace's org hid 后台任务 from the person)
-    Some(w) if (sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention")) && sfbase::workspace_feature_allowed(w.id, "jobs") => open_jobs_count(open_jobs_groups(src, w, "groups"))
+    Some(w) if (sfbase::inbox_on(src) || !rail_items(src, w.id).contains("attention")) && sfbase::workspace_feature_allowed(w.id, "jobs") => open_jobs_groups_count(src, w, "groups")
     _ => 0
   }
 }

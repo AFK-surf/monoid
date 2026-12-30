@@ -1,0 +1,228 @@
+// Native typed-bus regression test for `longJobs` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+
+fn rtlj_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtlj_take(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedLongJobsView], String) {
+  let out : Array[core_bus::TypedLongJobsView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LongJobs(v)) => out.push(v)
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      core_bus::CoreFrameKind::Waiting(_) => other.write_string("w")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+fn rtlj_snapshot_accounts(dir : String) -> Option[Bytes] {
+  let dbs = dir.to_bytes()
+  let st = unsafe { pion_core_accounts_read(bytes_data_ptr(dbs), dbs.length().to_int64()) }
+  let _ = dbs.length()
+  if st == 1 {
+    Some(unsafe { bytes_from_ptr(pion_core_accounts_data(), pion_core_accounts_len().to_int()) })
+  } else {
+    None
+  }
+}
+
+fn rtlj_restore_accounts(dir : String, prev : Option[Bytes], errs : Array[String]) -> Unit {
+  match prev {
+    Some(bs) => {
+      unsafe { pion_rt_test_accounts_set(bytes_data_ptr(bs), bs.length().to_int64()) }
+      let _ = bs.length()
+    }
+    None => {
+      let dbs = dir.to_bytes()
+      let rc = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(dbs), dbs.length().to_int64()) }
+      let _ = dbs.length()
+      if rc != 0 {
+        errs.push("pion_core_accounts_remove_atomic failed: rc=" + rc.to_string())
+      }
+    }
+  }
+}
+
+fn rtlj_confirm_workspace(h : Harness, sess : RuntimeSession, ws : String, stations : Array[String], errs : Array[String]) -> Bool {
+  match sess.cloud {
+    Some(cs) => cs.trigger_me_reconcile()
+    None => {
+      errs.push("missing sess.cloud")
+      return false
+    }
+  }
+  let _ = h.rt.run_ready()
+  match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) => h.reply(c, 200, me_json("u-a", [ws]))
+    None => {
+      errs.push("no GET /v1/me held")
+      return false
+    }
+  }
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + ws) {
+    Some(c) => h.reply(c, 200, workspace_json(ws, stations))
+    None => {
+      errs.push("no GET /v1/workspaces/" + ws + " held")
+      return false
+    }
+  }
+  true
+}
+
+fn rtlj_is_empty_view(v : core_bus::TypedLongJobsView) -> Bool {
+  v.groups.length() == 0 && !v.lit && v.ids.length() == 0 && v.other_groups.is_none() && v.other_count.is_none() && v.other_text.is_none()
+}
+
+test "runtime: longJobs goes typed on the native bus, stays quiet when unchanged, and emits updated frames" {
+  let errs : Array[String] = []
+  let prev_accounts = rtlj_snapshot_accounts("/it")
+  let h = Harness::new()
+  h.rt.advance(1800000000)
+  let sess = signed_in_session(h)
+  let ws_addr = IT_WS1 + "/" + IT_ST1
+  let _ = core_bus::enable(typed=true)
+
+  // 1) Before workspace confirmation settles, initial subscribe waits or emits an empty typed view (never raw JSON or Ok).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":140,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  let f0 = rtc_frames()
+  let (v0s, o0) = rtlj_take(f0, 140L)
+  rtlj_check(errs, emitted("{\"id\":140,") == 0, "pre-confirm longJobs must not emit raw JSON for id 140")
+  rtlj_check(errs, !o0.contains("o"), "pre-confirm longJobs must not emit unexpected Ok: " + o0)
+  let pre_ok = (v0s.length() == 0 && o0 == "w") || (v0s.length() == 1 && o0 == "" && rtlj_is_empty_view(v0s[0]))
+  rtlj_check(errs, pre_ok, "pre-confirm longJobs must be Waiting or empty TypedView: len=" + v0s.length().to_string() + " other=" + o0)
+  send(h, sess, "{\"unsubscribe\":{\"id\":140}}")
+  let _ = drain_and_emit(sess)
+
+  // 2) Confirm workspace and attach station transport + authoritative jobs snapshot.
+  let confirmed = rtlj_confirm_workspace(h, sess, IT_WS1, [IT_ST1], errs)
+  if confirmed {
+    sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+    sess.core.set_choose_host(fn(addr : String) -> Bool { addr == ws_addr }, fn() -> Int64 { h.rt.now() })
+    if sess.core.station_events(ws_addr).is_none() {
+      sess.core.attach_station_transport(ws_addr, sess.core.events.transport, workspace=IT_WS1)
+    }
+    let now = h.rt.now()
+    let job1_start = now - 7200000L
+    match sess.core.station_events(ws_addr) {
+      None => errs.push("missing station_events for " + ws_addr)
+      Some(ev) => {
+        let job1 = base_codec::json_obj([
+          ("id", base_codec::json_str("j-dev")),
+          ("session", base_codec::json_str("s-1")),
+          ("name", base_codec::json_str("dev-server")),
+          ("state", base_codec::json_str("running")),
+          ("port", base_codec::json_int(3000)),
+          ("command", base_codec::json_str("npm start")),
+          ("restarts", base_codec::json_int(0)),
+          ("startedAt", base_codec::json_int64(job1_start)),
+        ])
+        let mut applied_1 = false
+        match ev.apply_jobs(base_codec::json_arr([job1])) {
+          sql::SqlResult::Ok(1) => applied_1 = true
+          _ => errs.push("apply_jobs(job1) failed")
+        }
+        if applied_1 {
+          // Initial subscribe emits 1 native TypedView::LongJobs frame (no raw JSON, no unexpected Ok).
+          unsafe { pion_rt_test_emitted_clear() }
+          send(h, sess, "{\"id\":141,\"subscribe\":{\"topic\":\"longJobs\",\"scope\":\"" + IT_WS1 + "\"}}")
+          let _ = drain_and_emit(sess)
+          let f1 = rtc_frames()
+          let (v1s, o1) = rtlj_take(f1, 141L)
+          rtlj_check(errs, emitted("{\"id\":141,") == 0, "initial longJobs must not emit raw JSON for id 141")
+          rtlj_check(errs, !o1.contains("o"), "initial longJobs must not emit unexpected Ok: " + o1)
+          rtlj_check(errs, v1s.length() == 1 && o1 == "", "initial longJobs must be one Typed frame: len=" + v1s.length().to_string() + " other=" + o1)
+          if v1s.length() == 1 {
+            let first = v1s[0]
+            rtlj_check(errs, first.lit, "initial longJobs must light bell for unseen job")
+            rtlj_check(errs, first.groups.length() == 1, "initial longJobs must have 1 group, got " + first.groups.length().to_string())
+            if first.groups.length() == 1 {
+              rtlj_check(errs, first.groups.items[0].key == "services", "expected services group")
+              rtlj_check(errs, first.groups.items[0].jobs.length() == 1, "expected 1 job in services group")
+              if first.groups.items[0].jobs.length() == 1 {
+                rtlj_check(errs, first.groups.items[0].jobs.items[0].id == "j-dev", "expected job j-dev")
+              }
+            }
+          }
+
+          // 3) Unchanged refresh emits 0 frames.
+          unsafe { pion_rt_test_emitted_clear() }
+          emit_topic_refresh(sess, "longJobs")
+          let _ = drain_and_emit(sess)
+          let f2 = rtc_frames()
+          let (v2s, o2) = rtlj_take(f2, 141L)
+          rtlj_check(errs, emitted("{\"id\":141,") == 0, "unchanged longJobs must not emit raw JSON")
+          rtlj_check(errs, v2s.length() == 0 && o2 == "", "unchanged longJobs must stay quiet: len=" + v2s.length().to_string() + " other=" + o2)
+
+          // 4) Adding a second long job updates and emits 1 new native TypedView::LongJobs frame.
+          // Clear emitted before apply_jobs so any synchronous emission is not wiped.
+          let job2_start = now - 7200000L
+          let job2 = base_codec::json_obj([
+            ("id", base_codec::json_str("j-worker")),
+            ("session", base_codec::json_str("s-2")),
+            ("name", base_codec::json_str("worker")),
+            ("state", base_codec::json_str("running")),
+            ("command", base_codec::json_str("node worker.js")),
+            ("restarts", base_codec::json_int(0)),
+            ("startedAt", base_codec::json_int64(job2_start)),
+          ])
+          unsafe { pion_rt_test_emitted_clear() }
+          match ev.apply_jobs(base_codec::json_arr([job1, job2])) {
+            sql::SqlResult::Ok(2) => ()
+            _ => errs.push("apply_jobs(job1, job2) failed")
+          }
+          emit_topic_refresh(sess, "longJobs")
+          let _ = drain_and_emit(sess)
+          let f3 = rtc_frames()
+          let (v3s, o3) = rtlj_take(f3, 141L)
+          rtlj_check(errs, emitted("{\"id\":141,") == 0, "updated longJobs must not emit raw JSON")
+          rtlj_check(errs, !o3.contains("o"), "updated longJobs must not emit unexpected Ok: " + o3)
+          rtlj_check(errs, v3s.length() == 1 && o3 == "", "updated longJobs must emit 1 Typed frame: len=" + v3s.length().to_string() + " other=" + o3)
+          if v3s.length() == 1 {
+            let upd = v3s[0]
+            rtlj_check(errs, upd.groups.length() == 2, "updated longJobs must show 2 groups")
+            if upd.groups.length() == 2 {
+              let g0 = upd.groups.items[0]
+              let g1 = upd.groups.items[1]
+              rtlj_check(errs, g0.key == "services" && g0.jobs.length() == 1 && g0.jobs.items[0].id == "j-dev", "updated group 0 must be services/j-dev")
+              rtlj_check(errs, g1.key == "jobs" && g1.jobs.length() == 1 && g1.jobs.items[0].id == "j-worker", "updated group 1 must be jobs/j-worker")
+            }
+            let id0 = ws_addr + "/j-dev"
+            let id1 = ws_addr + "/j-worker"
+            let mut has0 = false
+            let mut has1 = false
+            for x in upd.ids.items {
+              if x == id0 { has0 = true }
+              if x == id1 { has1 = true }
+            }
+            rtlj_check(errs, upd.ids.length() == 2 && has0 && has1, "updated longJobs ids must contain both full ids")
+          }
+        }
+      }
+    }
+  }
+
+  // Unconditionally stop session and restore global typed-bus, session, accounts, and emitted state before any panic.
+  stop_runtime_session(sess)
+  core_bus::disable()
+  set_current_session(None)
+  rtlj_restore_accounts("/it", prev_accounts, errs)
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}

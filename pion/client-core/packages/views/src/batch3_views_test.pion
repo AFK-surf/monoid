@@ -727,11 +727,12 @@ test "Batch 3: fleet, usage, agentRates, chatJobs, longJobs" {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(_) => panic("longJobs failed")
   }
-  assert(j_bool(lj, "lit"))
-  assert_eq(j_arr(lj, "groups").length(), 1)
+  assert(lj.lit)
+  assert_eq(lj.groups.length(), 1)
 
   // Verify keyed delta spec works cleanly on longJobs & models & archive (<= 4 KB).
-  let ops = protocol::diff_keyed(lj, lj, protocol::spec_for_topic("longJobs"))
+  let lj_json = protocol::view_as_json(core_bus::TypedView::LongJobs(lj))
+  let ops = protocol::diff_keyed(lj_json, lj_json, protocol::spec_for_topic("longJobs"))
   assert_eq(ops.length(), 0)
 }
 

@@ -1,0 +1,331 @@
+// Direct `base_codec::Json` -> `core_bus::TypedJob` / `core_bus::TypedLongJobsView` builders for `longJobs`.
+// Zero JSON stringify/re-parse, zero `as_shaped("LongJobsView", ...)`, matching `shapes_gen.pion` 1:1.
+// Rejects any malformed `Job` (missing required field, wrong type, bad nested item, invalid integer)
+// by returning `None` so callers fall back to the legacy `null` path instead of dropping items or fabricating values.
+// Integer fields reuse `json_i64_of` (`core_bus::parse_exact_json_i64`) so `3e3`, `3000.0`, and full `i64`
+// values (such as `9007199254740993`) are preserved verbatim without floating rounding.
+
+import "base_codec"
+import "core_bus"
+
+fn pj_req_str(obj : base_codec::Json, k : String) -> Option[String] {
+  match cj_get(obj, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn pj_req_bool(obj : base_codec::Json, k : String) -> Option[Bool] {
+  match cj_get(obj, k) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn pj_req_i64(obj : base_codec::Json, k : String) -> Option[Int64] {
+  match cj_get(obj, k) {
+    Some(v) => json_i64_of(v)
+    None => None
+  }
+}
+
+fn pj_dflt_str(obj : base_codec::Json, k : String, dflt : String) -> Option[String] {
+  match cj_get(obj, k) {
+    None => Some(dflt)
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn pj_dflt_bool(obj : base_codec::Json, k : String, dflt : Bool) -> Option[Bool] {
+  match cj_get(obj, k) {
+    None => Some(dflt)
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn pj_dflt_i64(obj : base_codec::Json, k : String, dflt : Int64) -> Option[Int64] {
+  match cj_get(obj, k) {
+    None => Some(dflt)
+    Some(v) => json_i64_of(v)
+  }
+}
+
+fn pj_opt_str_checked(obj : base_codec::Json, k : String) -> Option[Option[String]] {
+  match cj_get(obj, k) {
+    None | Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Str(s)) => Some(Some(s))
+    _ => None
+  }
+}
+
+fn pj_opt_bool_checked(obj : base_codec::Json, k : String) -> Option[Option[Bool]] {
+  match cj_get(obj, k) {
+    None | Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Bool(b)) => Some(Some(b))
+    _ => None
+  }
+}
+
+fn pj_opt_i64_checked(obj : base_codec::Json, k : String) -> Option[Option[Int64]] {
+  match cj_get(obj, k) {
+    None | Some(base_codec::Json::Null) => Some(None)
+    Some(v) => match json_i64_of(v) { Some(n) => Some(Some(n)); None => None }
+  }
+}
+
+fn pj_job_notice(n : base_codec::Json) -> Option[core_bus::TypedJobNotice] {
+  if !cj_is_obj(n) { return None }
+  let at = match pj_req_i64(n, "at") { Some(v) => v; None => return None }
+  let text = match pj_req_str(n, "text") { Some(v) => v; None => return None }
+  let ago = match pj_opt_str_checked(n, "ago") { Some(v) => v; None => return None }
+  let clock = match pj_opt_str_checked(n, "clock") { Some(v) => v; None => return None }
+  Some(core_bus::TypedJobNotice::{ at, text, ago, clock })
+}
+
+fn pj_job_part(p : base_codec::Json) -> Option[core_bus::TypedJobPart] {
+  if !cj_is_obj(p) { return None }
+  let text = match pj_req_str(p, "text") { Some(v) => v; None => return None }
+  let kind = match pj_opt_str_checked(p, "kind") { Some(v) => v; None => return None }
+  Some(core_bus::TypedJobPart::{ text, kind })
+}
+
+fn pj_job_chat(c : base_codec::Json) -> Option[core_bus::TypedJobChat] {
+  if !cj_is_obj(c) { return None }
+  let id = match pj_req_str(c, "id") { Some(v) => v; None => return None }
+  let title = match pj_opt_str_checked(c, "title") { Some(v) => v; None => return None }
+  let archived = match pj_dflt_bool(c, "archived", false) { Some(v) => v; None => return None }
+  let station = match pj_opt_str_checked(c, "station") { Some(v) => v; None => return None }
+  let working = match pj_opt_bool_checked(c, "working") { Some(v) => v; None => return None }
+  Some(core_bus::TypedJobChat::{ id, title, archived, station, working })
+}
+
+fn pj_job_stop(s : base_codec::Json) -> Option[core_bus::TypedJobStop] {
+  if !cj_is_obj(s) { return None }
+  let call = match pj_req_str(s, "call") { Some(v) => v; None => return None }
+  let screen = match pj_opt_str_checked(s, "screen") { Some(v) => v; None => return None }
+  let terminal = match pj_opt_str_checked(s, "terminal") { Some(v) => v; None => return None }
+  let view = match pj_opt_str_checked(s, "view") { Some(v) => v; None => return None }
+  let word = match pj_req_str(s, "word") { Some(v) => v; None => return None }
+  Some(core_bus::TypedJobStop::{ call, screen, terminal, view, word })
+}
+
+fn pj_job_run(r : base_codec::Json) -> Option[core_bus::TypedJobRun] {
+  if !cj_is_obj(r) { return None }
+  let id = match pj_req_str(r, "id") { Some(v) => v; None => return None }
+  let trigger_kind = match pj_req_str(r, "triggerKind") { Some(v) => v; None => return None }
+  let at = match pj_req_i64(r, "at") { Some(v) => v; None => return None }
+  let ended_at = match pj_opt_i64_checked(r, "endedAt") { Some(v) => v; None => return None }
+  let outcome = match pj_req_str(r, "outcome") { Some(v) => v; None => return None }
+  let summary = match pj_req_str(r, "summary") { Some(v) => v; None => return None }
+  let turn_id = match pj_opt_str_checked(r, "turnId") { Some(v) => v; None => return None }
+  let history_entry = match pj_opt_i64_checked(r, "historyEntry") { Some(v) => v; None => return None }
+  let message_seq = match pj_opt_i64_checked(r, "messageSeq") { Some(v) => v; None => return None }
+  let exit_code = match pj_opt_i64_checked(r, "exitCode") { Some(v) => v; None => return None }
+  let clock = match pj_opt_str_checked(r, "clock") { Some(v) => v; None => return None }
+  let ago = match pj_opt_str_checked(r, "ago") { Some(v) => v; None => return None }
+  let duration_text = match pj_opt_str_checked(r, "durationText") { Some(v) => v; None => return None }
+  Some(core_bus::TypedJobRun::{
+    id,
+    trigger_kind,
+    at,
+    ended_at,
+    outcome,
+    summary,
+    turn_id,
+    history_entry,
+    message_seq,
+    exit_code,
+    clock,
+    ago,
+    duration_text,
+  })
+}
+
+fn pj_job_schedule(s : base_codec::Json) -> Option[core_bus::TypedJobSchedule] {
+  if !cj_is_obj(s) { return None }
+  let schedule_type = match pj_req_str(s, "type") { Some(v) => v; None => return None }
+  let expr = match pj_opt_str_checked(s, "expr") { Some(v) => v; None => return None }
+  let every_sec = match pj_opt_i64_checked(s, "everySec") { Some(v) => v; None => return None }
+  let at_ms = match pj_opt_i64_checked(s, "atMs") { Some(v) => v; None => return None }
+  let tz = match pj_req_str(s, "tz") { Some(v) => v; None => return None }
+  let mode = match pj_req_str(s, "mode") { Some(v) => v; None => return None }
+  let paused = match pj_opt_bool_checked(s, "paused") { Some(v) => v; None => return None }
+  let next_run_at = match pj_opt_i64_checked(s, "nextRunAt") { Some(v) => v; None => return None }
+  Some(core_bus::TypedJobSchedule::{ schedule_type, expr, every_sec, at_ms, tz, mode, paused, next_run_at })
+}
+
+fn pj_job_schedule_view(s : base_codec::Json) -> Option[core_bus::TypedJobScheduleView] {
+  if !cj_is_obj(s) { return None }
+  let cadence_text = match pj_req_str(s, "cadenceText") { Some(v) => v; None => return None }
+  let paused = match pj_req_bool(s, "paused") { Some(v) => v; None => return None }
+  let tz = match pj_req_str(s, "tz") { Some(v) => v; None => return None }
+  let mode = match pj_req_str(s, "mode") { Some(v) => v; None => return None }
+  let mode_text = match pj_req_str(s, "modeText") { Some(v) => v; None => return None }
+  let next_at = match pj_opt_i64_checked(s, "nextAt") { Some(v) => v; None => return None }
+  let next_text = match pj_opt_str_checked(s, "nextText") { Some(v) => v; None => return None }
+  let next_in_text = match pj_opt_str_checked(s, "nextInText") { Some(v) => v; None => return None }
+  let status = match pj_opt_str_checked(s, "status") { Some(v) => v; None => return None }
+  let status_text = match pj_opt_str_checked(s, "statusText") { Some(v) => v; None => return None }
+  let status_tone = match pj_opt_str_checked(s, "statusTone") { Some(v) => v; None => return None }
+  let runs_text = match pj_opt_str_checked(s, "runsText") { Some(v) => v; None => return None }
+  Some(core_bus::TypedJobScheduleView::{
+    cadence_text,
+    paused,
+    tz,
+    mode,
+    mode_text,
+    next_at,
+    next_text,
+    next_in_text,
+    status,
+    status_text,
+    status_tone,
+    runs_text,
+  })
+}
+
+/// Convert a presented job JSON object into `core_bus::TypedJob` matching `shapes_gen.pion` `Job` 1:1.
+/// Returns `None` if `j` fails `conforms_shape("Job", j)` or any integer fails exact `json_i64_of` parsing.
+pub fn job_to_typed(j : base_codec::Json) -> Option[core_bus::TypedJob] {
+  if !conforms_shape("Job", j) { return None }
+  let id = match pj_req_str(j, "id") { Some(v) => v; None => return None }
+  let session = match pj_dflt_str(j, "session", "") { Some(v) => v; None => return None }
+  let name = match pj_req_str(j, "name") { Some(v) => v; None => return None }
+  let state = match pj_req_str(j, "state") { Some(v) => v; None => return None }
+  let port = match pj_opt_i64_checked(j, "port") { Some(v) => v; None => return None }
+  let command = match pj_dflt_str(j, "command", "") { Some(v) => v; None => return None }
+  let restarts = match pj_dflt_i64(j, "restarts", 0L) { Some(v) => v; None => return None }
+  let notices_out : Array[core_bus::TypedJobNotice] = []
+  match cj_get(j, "notices") {
+    None => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for n in xs {
+        match pj_job_notice(n) { Some(v) => notices_out.push(v); None => return None }
+      }
+    }
+    _ => return None
+  }
+  let watch = match pj_opt_bool_checked(j, "watch") { Some(v) => v; None => return None }
+  let tone = match pj_opt_str_checked(j, "tone") { Some(v) => v; None => return None }
+  let service = match pj_opt_bool_checked(j, "service") { Some(v) => v; None => return None }
+  let open = match pj_opt_bool_checked(j, "open") { Some(v) => v; None => return None }
+  let word = match pj_opt_str_checked(j, "word") { Some(v) => v; None => return None }
+  let meta = match cj_get(j, "meta") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[core_bus::TypedJobPart] = []
+      for p in xs {
+        match pj_job_part(p) { Some(v) => out.push(v); None => return None }
+      }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => return None
+  }
+  let detail = match pj_opt_str_checked(j, "detail") { Some(v) => v; None => return None }
+  let output_said = match pj_opt_str_checked(j, "outputSaid") { Some(v) => v; None => return None }
+  let output_ago = match pj_opt_str_checked(j, "outputAgo") { Some(v) => v; None => return None }
+  let output_span = match pj_opt_str_checked(j, "outputSpan") { Some(v) => v; None => return None }
+  let output_stale = match pj_opt_bool_checked(j, "outputStale") { Some(v) => v; None => return None }
+  let age = match pj_opt_str_checked(j, "age") { Some(v) => v; None => return None }
+  let station = match pj_opt_str_checked(j, "station") { Some(v) => v; None => return None }
+  let station_name = match pj_opt_str_checked(j, "stationName") { Some(v) => v; None => return None }
+  let chat = match cj_get(j, "chat") {
+    None | Some(base_codec::Json::Null) => None
+    Some(c) => match pj_job_chat(c) { Some(v) => Some(v); None => return None }
+  }
+  let where_text = match pj_opt_str_checked(j, "whereText") { Some(v) => v; None => return None }
+  let stop = match cj_get(j, "stop") {
+    None | Some(base_codec::Json::Null) => None
+    Some(s) => match pj_job_stop(s) { Some(v) => Some(v); None => return None }
+  }
+  let kind = match pj_opt_str_checked(j, "kind") { Some(v) => v; None => return None }
+  let summary = match pj_opt_str_checked(j, "summary") { Some(v) => v; None => return None }
+  let pulse = match pj_opt_str_checked(j, "pulse") { Some(v) => v; None => return None }
+  let runs = match cj_get(j, "runs") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[core_bus::TypedJobRun] = []
+      for r in xs {
+        match pj_job_run(r) { Some(v) => out.push(v); None => return None }
+      }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => return None
+  }
+  let run_count = match pj_opt_i64_checked(j, "runCount") { Some(v) => v; None => return None }
+  let schedule = match cj_get(j, "schedule") {
+    None | Some(base_codec::Json::Null) => None
+    Some(s) => match pj_job_schedule(s) { Some(v) => Some(v); None => return None }
+  }
+  let schedule_view = match cj_get(j, "scheduleView") {
+    None | Some(base_codec::Json::Null) => None
+    Some(s) => match pj_job_schedule_view(s) { Some(v) => Some(v); None => return None }
+  }
+  let prompt = match pj_opt_str_checked(j, "prompt") { Some(v) => v; None => return None }
+  Some(core_bus::TypedJob::{
+    id,
+    session,
+    name,
+    state,
+    port,
+    command,
+    restarts,
+    notices: core_bus::Rows::of(notices_out),
+    watch,
+    tone,
+    service,
+    open,
+    word,
+    meta,
+    detail,
+    output_said,
+    output_ago,
+    output_span,
+    output_stale,
+    age,
+    station,
+    station_name,
+    chat,
+    where_text,
+    stop,
+    kind,
+    summary,
+    pulse,
+    runs,
+    run_count,
+    schedule,
+    schedule_view,
+    prompt,
+  })
+}
+
+/// Pre-shaped snapshot kept in `MadeKept` so clock-reuse checks compare unshaped fields (`pgid`, `startedAt`, `mine`)
+/// without assembling a `LongJobsView` JSON tree or calling `as_shaped("LongJobsView", ...)`.
+pub struct LongJobsRaw {
+  groups : Array[(String, String, Array[base_codec::Json])]
+  other_groups : Array[(String, String, Array[base_codec::Json])]
+  lit : Bool
+  ids : Array[String]
+  other_count : Int
+  other_text : Option[String]
+}
+
+fn pj_raw_groups_eq(a : Array[(String, String, Array[base_codec::Json])], b : Array[(String, String, Array[base_codec::Json])]) -> Bool {
+  if a.length() != b.length() { return false }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 || a[i].2.length() != b[i].2.length() { return false }
+    for j in 0..<a[i].2.length() {
+      if !protocol::json_equal(a[i].2[j], b[i].2[j]) { return false }
+    }
+  }
+  true
+}
+
+pub fn LongJobsRaw::same(self : LongJobsRaw, other : LongJobsRaw) -> Bool {
+  if self.lit != other.lit || self.other_count != other.other_count || self.other_text != other.other_text || self.ids != other.ids {
+    return false
+  }
+  pj_raw_groups_eq(self.groups, other.groups) && pj_raw_groups_eq(self.other_groups, other.other_groups)
+}

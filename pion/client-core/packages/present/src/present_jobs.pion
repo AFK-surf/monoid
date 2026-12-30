@@ -2,6 +2,7 @@
 // 1:1 with `client/core-ts/src/jobs.ts` (`shown`, `chatJobs`, `longJobs`, `longNext`, `remoteOwner`, `nextChange`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 pub let JOB_NEWS_MS : Double = 86400000.0
@@ -412,9 +413,19 @@ fn job_fields(input : base_codec::Json, c : PresentClock) -> Array[(String, base
       fields.push(("runs", base_codec::json_arr(shown)))
       fields.push(("pulse", base_codec::json_str(job_pulse(shown))))
       // (how many it had in all; a station saying none, those it sent)
-      let told = match cj_num(input, "runCount") { Some(n) => n; None => 0.0 }
-      let all = if told > shown.length().to_double() { told } else { shown.length().to_double() }
-      fields.push(("runCount", base_codec::json_num(all)))
+      let shown_n = shown.length().to_int64()
+      let run_count_json = match cj_get(input, "runCount") {
+        Some(v) => match json_i64_of(v) {
+          Some(told) => base_codec::json_int64(if told > shown_n { told } else { shown_n })
+          None => {
+            let told = match cj_num(input, "runCount") { Some(n) => n; None => 0.0 }
+            let all = if told > shown.length().to_double() { told } else { shown.length().to_double() }
+            base_codec::json_num(all)
+          }
+        }
+        None => base_codec::json_int64(shown_n)
+      }
+      fields.push(("runCount", run_count_json))
     }
     _ => ()
   }
@@ -988,7 +999,7 @@ fn jb_sort_oldest(xs : Array[(Bool, base_codec::Json)]) -> Unit {
 
 /// What the bell reads of the viewer's own in `lists` (each oldest first): whether one not seen lights it, and their
 /// ids, each with its station.
-fn long_bell(lists : Array[Array[(Bool, base_codec::Json)]], bell_on : Bool, seen_ids : Array[String]) -> (Bool, base_codec::Json) {
+fn long_bell(lists : Array[Array[(Bool, base_codec::Json)]], bell_on : Bool, seen_ids : Array[String]) -> (Bool, Array[String]) {
   let ids : Array[String] = []
   for list in lists {
     for x in list {
@@ -996,7 +1007,6 @@ fn long_bell(lists : Array[Array[(Bool, base_codec::Json)]], bell_on : Bool, see
     }
   }
   let mut lit = false
-  let out : Array[base_codec::Json] = []
   // (those seen looked up by key where they are more than a few, never scanned again for each job)
   let seen_set : Option[Map[String, Bool]] = if bell_on && ids.length() > 0 && seen_ids.length() > 4 {
     let m : Map[String, Bool] = Map::new()
@@ -1005,17 +1015,19 @@ fn long_bell(lists : Array[Array[(Bool, base_codec::Json)]], bell_on : Bool, see
   } else {
     None
   }
-  for id in ids {
-    out.push(base_codec::json_str(id))
-    if bell_on && !lit {
+  if bell_on {
+    for id in ids {
       let seen = match seen_set {
         Some(m) => m.contains(id)
         None => ch_has(seen_ids, id)
       }
-      if !seen { lit = true }
+      if !seen {
+        lit = true
+        break
+      }
     }
   }
-  (lit, base_codec::json_arr(out))
+  (lit, ids)
 }
 
 /// `longJobs`' `summary`: `lit` and `ids` as `long_jobs` says them, with no row made of a job. `jobs` are the viewer's
@@ -1027,7 +1039,7 @@ pub fn long_jobs_summary(
   seen_ids : Array[String],
   screens : Array[HeldScreens],
   terminals : Array[HeldTerminals],
-) -> base_codec::Json {
+) -> core_bus::TypedLongJobsView {
   let own : Array[(Bool, base_codec::Json)] = Array::with_capacity(jobs.length())
   for x in jobs {
     own.push((true, base_codec::json_obj([
@@ -1040,11 +1052,18 @@ pub fn long_jobs_summary(
   let open_terms = terminal_rows(terminals, c, false)
   for list in [own, sims, open_terms, vws] { jb_sort_oldest(list) }
   let (lit, ids) = long_bell([own, sims, open_terms, vws], bell_on, seen_ids)
-  base_codec::json_obj([("groups", base_codec::json_arr([])), ("lit", base_codec::json_bool(lit)), ("ids", ids)])
+  core_bus::TypedLongJobsView::{
+    groups: core_bus::Rows::of([]),
+    lit,
+    ids: core_bus::Rows::of(ids),
+    other_groups: None,
+    other_count: None,
+    other_text: None,
+  }
 }
 
-/// `jobs.ts` `longJobs`.
-pub fn long_jobs(
+/// `jobs.ts` `longJobs`, returning both its pre-shaped snapshot (for `MadeKept` clock checks) and the final typed view.
+pub fn long_jobs_eval(
   stations : Array[(String, Option[String], Array[base_codec::Json])],
   c : PresentClock,
   from_fn : (String) -> Option[JobFrom] = fn(_ : String) -> Option[JobFrom] { None },
@@ -1053,7 +1072,7 @@ pub fn long_jobs(
   screens : Array[HeldScreens] = [],
   terminals : Array[HeldTerminals] = [],
   every : Bool = false,
-) -> base_codec::Json {
+) -> (LongJobsRaw, Option[core_bus::TypedLongJobsView]) {
   let now = c.now.to_double()
   let lang = c.lang
   let long_list : Array[(Bool, base_codec::Json)] = []
@@ -1114,8 +1133,10 @@ pub fn long_jobs(
   jb_sort_oldest(open_terms)
   jb_sort_oldest(vws)
   // Each bucket keeps the order from the stable sort. A service takes precedence over a watch.
-  let groups : Array[base_codec::Json] = []
-  let other_groups : Array[base_codec::Json] = []
+  let raw_groups : Array[(String, String, Array[base_codec::Json])] = []
+  let raw_other_groups : Array[(String, String, Array[base_codec::Json])] = []
+  let groups : Array[core_bus::TypedLongJobsGroup] = []
+  let other_groups : Array[core_bus::TypedLongJobsGroup] = []
   let bucket = fn() -> (Array[base_codec::Json], Array[base_codec::Json]) { ([], []) }
   let add = fn(pair : (Array[base_codec::Json], Array[base_codec::Json]), item : (Bool, base_codec::Json)) -> Unit {
     let list = if item.0 { pair.0 } else { pair.1 }
@@ -1132,18 +1153,39 @@ pub fn long_jobs(
   for x in long_list {
     add(if job_is_service(x.1) { services } else if job_is_watch(x.1) || job_kind(x.1) == "schedule" { watches } else { tasks }, x)
   }
+  let mut other_count = 0
+  let mut valid = true
   let publish = fn(key : String, word : String, pair : (Array[base_codec::Json], Array[base_codec::Json])) -> Unit {
-    let push = fn(out : Array[base_codec::Json], list : Array[base_codec::Json]) -> Unit {
-      if list.length() > 0 {
-        out.push(base_codec::json_obj([
-          ("key", base_codec::json_str(key)),
-          ("head", base_codec::json_str(word + "  " + list.length().to_string())),
-          ("jobs", base_codec::json_arr(list)),
-        ]))
+    let push_into = fn(
+      raw_out : Array[(String, String, Array[base_codec::Json])],
+      typed_out : Array[core_bus::TypedLongJobsGroup],
+      list : Array[base_codec::Json],
+      count_other : Bool,
+    ) -> Unit {
+      let n = list.length()
+      if n > 0 {
+        let head = word + "  " + n.to_string()
+        raw_out.push((key, head, list))
+        if valid {
+          let typed_jobs : Array[core_bus::TypedJob] = Array::with_capacity(n)
+          for j in list {
+            match job_to_typed(j) {
+              Some(tj) => typed_jobs.push(tj)
+              None => {
+                valid = false
+                break
+              }
+            }
+          }
+          if valid {
+            typed_out.push(core_bus::TypedLongJobsGroup::{ key, head, jobs: core_bus::Rows::of(typed_jobs) })
+          }
+        }
+        if count_other { other_count += n }
       }
     }
-    push(groups, pair.0)
-    push(other_groups, pair.1)
+    push_into(raw_groups, groups, pair.0, false)
+    push_into(raw_other_groups, other_groups, pair.1, true)
   }
   publish("queued", i18n::tr(lang, "core-logic.jobs.every.queued"), split(queued_list))
   publish("services", if every { i18n::tr(lang, "core-logic.jobs.every.services") } else { i18n::tr(lang, "core-logic.jobs.long.services") }, services)
@@ -1152,20 +1194,48 @@ pub fn long_jobs(
   publish("simulators", i18n::tr(lang, "core-logic.jobs.long.simulators"), split(sims))
   publish("terminals", i18n::tr(lang, "core-logic.jobs.long.terminals"), split(open_terms))
   publish("views", i18n::tr(lang, "core-logic.jobs.long.views"), split(vws))
-  let (lit, ids_j) = long_bell(if every { [] } else { [long_list, sims, open_terms, vws] }, bell_on, seen_ids)
-  let mut other_count = 0
-  for g in other_groups {
-    other_count += cj_arr(g, "jobs").length()
+  let (lit, ids) = long_bell(if every { [] } else { [long_list, sims, open_terms, vws] }, bell_on, seen_ids)
+  let other_text : Option[String] = if other_count > 0 {
+    Some(i18n::tr(lang, "core-logic.jobs.long.other", [("n", other_count.to_string())]))
+  } else {
+    None
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("groups", base_codec::json_arr(groups)),
-    ("lit", base_codec::json_bool(lit)),
-    ("ids", ids_j),
-  ]
-  if other_count > 0 {
-    out.push(("otherGroups", base_codec::json_arr(other_groups)))
-    out.push(("otherCount", base_codec::json_int(other_count)))
-    out.push(("otherText", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.long.other", [("n", other_count.to_string())]))))
+  let raw = LongJobsRaw::{
+    groups: raw_groups,
+    other_groups: raw_other_groups,
+    lit,
+    ids: ids.copy(),
+    other_count,
+    other_text,
   }
-  base_codec::json_obj(out)
+  let typed : Option[core_bus::TypedLongJobsView] = if valid {
+    Some(core_bus::TypedLongJobsView::{
+      groups: core_bus::Rows::of(groups),
+      lit,
+      ids: core_bus::Rows::of(ids),
+      other_groups: if other_count > 0 { Some(core_bus::Rows::of(other_groups)) } else { None },
+      other_count: if other_count > 0 { Some(other_count.to_int64()) } else { None },
+      other_text,
+    })
+  } else {
+    None
+  }
+  (raw, typed)
+}
+
+/// `jobs.ts` `longJobs`.
+pub fn long_jobs(
+  stations : Array[(String, Option[String], Array[base_codec::Json])],
+  c : PresentClock,
+  from_fn : (String) -> Option[JobFrom] = fn(_ : String) -> Option[JobFrom] { None },
+  bell_on : Bool = true,
+  seen_ids : Array[String] = [],
+  screens : Array[HeldScreens] = [],
+  terminals : Array[HeldTerminals] = [],
+  every : Bool = false,
+) -> core_bus::TypedLongJobsView {
+  match long_jobs_eval(stations, c, from_fn=from_fn, bell_on=bell_on, seen_ids=seen_ids, screens=screens, terminals=terminals, every=every).1 {
+    Some(v) => v
+    None => panic("long_jobs: malformed Job")
+  }
 }

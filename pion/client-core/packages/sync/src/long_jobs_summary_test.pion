@@ -49,7 +49,7 @@ fn ljs_read(core : ClientCore, summary : Bool) -> base_codec::Json {
   let topic = ljs_topic(summary)
   core.made.topic_gone(protocol::topic_key(topic))
   match core.evaluate_long_jobs_topic(1L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::LongJobs(v))) => protocol::view_as_json(core_bus::TypedView::LongJobs(v))
     _ => panic("expected long jobs")
   }
 }

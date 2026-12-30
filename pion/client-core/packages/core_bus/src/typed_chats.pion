@@ -100,6 +100,7 @@ pub enum TypedView {
   DriveBrowse(TypedDriveBrowseView)
   LockDraft(TypedLockDraftView)
   LockLive(Bool)
+  LongJobs(TypedLongJobsView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -648,6 +649,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::DriveBrowse(x), TypedView::DriveBrowse(y)) => x == y
     (TypedView::LockDraft(x), TypedView::LockDraft(y)) => x == y
     (TypedView::LockLive(x), TypedView::LockLive(y)) => x == y
+    (TypedView::LongJobs(x), TypedView::LongJobs(y)) => x == y
     _ => false
   }
 }

@@ -14,7 +14,7 @@ enum MadeOf {
   View(core_bus::TypedView)
   ChatPage(core_bus::TypedChatView)
   Pick(String, base_codec::Json)
-  LongJobs(LongJobsInput, base_codec::Json, base_codec::Json)
+  LongJobs(LongJobsInput, present::LongJobsRaw, core_bus::TypedLongJobsView)
 }
 
 fn made_of_equal(a : MadeOf, b : MadeOf) -> Bool {

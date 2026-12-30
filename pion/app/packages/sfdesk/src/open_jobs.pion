@@ -102,29 +102,41 @@ fn open_jobs_every_ready(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
   open_jobs_every_value(src, w) is Some(_)
 }
 
+fn open_jobs_group_items(lv : core_bus::TypedLongJobsView, of : String) -> ImmArray[core_bus::TypedLongJobsGroup] {
+  if of == "otherGroups" {
+    match lv.other_groups { Some(og) => og.items; Option::None => ImmArray::new() }
+  } else {
+    lv.groups.items
+  }
+}
+
 ///|
 /// The groups under `of` of the `longJobs` value `value`, as open_jobs_groups says them.
 fn open_jobs_groups_in(value : Option[codec::Json], of : String) -> Array[codec::Json] {
+  guard sfbase::long_jobs_view(value) is Some(lv) else { return [] }
+  let gs = open_jobs_group_items(lv, of)
   let out : Array[codec::Json] = []
-  for g in settings::items(value, of) {
-    let gv = Some(g)
-    let all = settings::items(gv, "jobs")
-    let left = collections::arr_filter(all, fn(j) { !open_jobs_gone.contains(open_job_key(Some(j))) })
+  for g in gs {
+    let all_n = g.jobs.length()
+    let left : Array[codec::Json] = []
+    for tj in g.jobs.items {
+      let key = tj.station.unwrap_or("") + "/" + tj.id
+      if !open_jobs_gone.contains(key) { left.push(sfbase::typed_job_to_codec_json(tj)) }
+    }
     if left.length() == 0 {
       continue
     }
-    if left.length() == all.length() {
-      out.push(g)
-      continue
-    }
-    let head = settings::text(gv, "head")
-    let was = " · " + all.length().to_string()
-    let now = if head.ends_with(was) {
-      utf16::exact_view(head, end=utf16::len(head) - utf16::len(was)) + " · " + left.length().to_string()
+    let head = if left.length() == all_n {
+      g.head
     } else {
-      head
+      let was = " · " + all_n.to_string()
+      if g.head.ends_with(was) {
+        utf16::exact_view(g.head, end=utf16::len(g.head) - utf16::len(was)) + " · " + left.length().to_string()
+      } else {
+        g.head
+      }
     }
-    out.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(settings::text(gv, "key"))), ("head", codec::Json::String(now)), ("jobs", codec::Json::Array(left))])))
+    out.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(g.key)), ("head", codec::Json::String(head)), ("jobs", codec::Json::Array(left))])))
   }
   out
 }
@@ -136,21 +148,56 @@ fn open_jobs_count(groups : Array[codec::Json]) -> Int {
 }
 
 ///|
+/// Count visible jobs under `of` directly on the typed view without converting rows to `codec::Json`.
+fn open_jobs_count_in(value : Option[codec::Json], of : String) -> Int {
+  guard sfbase::long_jobs_view(value) is Some(lv) else { return 0 }
+  let mut total = 0
+  for g in open_jobs_group_items(lv, of) {
+    for tj in g.jobs.items {
+      let key = tj.station.unwrap_or("") + "/" + tj.id
+      if !open_jobs_gone.contains(key) { total += 1 }
+    }
+  }
+  total
+}
+
+///|
+/// Count visible jobs under `of` for workspace `w` without rebuilding row JSON.
+fn open_jobs_groups_count(src : sfbase::Source, w : sfbase::Workspace, of : String) -> Int {
+  guard sfbase::workspace_feature_allowed(w.id, "jobs") else { return 0 }
+  open_jobs_count_in(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value, of)
+}
+
+///|
+/// Return whether `value` holds any visible job in `groups` or `otherGroups`, stopping on the first hit.
+fn open_jobs_any_in(value : Option[codec::Json]) -> Bool {
+  guard sfbase::long_jobs_view(value) is Some(lv) else { return false }
+  for of in ["groups", "otherGroups"] {
+    for g in open_jobs_group_items(lv, of) {
+      for tj in g.jobs.items {
+        let key = tj.station.unwrap_or("") + "/" + tj.id
+        if !open_jobs_gone.contains(key) { return true }
+      }
+    }
+  }
+  false
+}
+
+///|
 /// The others' fold's words, of the `n` of them shown: the core's (`otherText`) while it counts them all, else said
 /// again (some stopped here).
 fn open_jobs_others_text(src : sfbase::Source, w : sfbase::Workspace, n : Int) -> String {
-  let value = src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value
-  if settings::number(value, "otherCount").to_int() == n && settings::text(value, "otherText") != "" {
-    settings::text(value, "otherText")
-  } else {
-    sf::t("web-main.jobs.others", args=[("n", n.to_string())])
+  match sfbase::long_jobs_view(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value) {
+    Some(lv) if lv.other_count.unwrap_or(0L).to_int() == n && lv.other_text.unwrap_or("") != "" => lv.other_text.unwrap_or("")
+    _ => sf::t("web-main.jobs.others", args=[("n", n.to_string())])
   }
 }
 
 ///|
 /// Whether any of the workspace's left up long shows (theirs or the others'), those stopped here aside.
 fn open_jobs_any(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
-  open_jobs_groups(src, w, "groups").length() > 0 || open_jobs_groups(src, w, "otherGroups").length() > 0
+  guard sfbase::workspace_feature_allowed(w.id, "jobs") else { return false }
+  open_jobs_any_in(src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value)
 }
 
 ///|
@@ -412,12 +459,16 @@ fn open_chat_ref(r : sfbase::ChatRef) -> Unit {
 ///|
 /// Whether `key` (open_job_key's) is one `value` (a `longJobs` value) lists, the viewer's own or the others'.
 fn open_jobs_listed_in(value : Option[codec::Json], key : String) -> Bool {
-  for of in ["groups", "otherGroups"] {
-    for g in settings::items(value, of) {
-      for j in settings::items(Some(g), "jobs") {
-        if open_job_key(Some(j)) == key {
-          return true
-        }
+  guard sfbase::long_jobs_view(value) is Some(lv) else { return false }
+  for g in lv.groups.items {
+    for j in g.jobs.items {
+      if j.station.unwrap_or("") + "/" + j.id == key { return true }
+    }
+  }
+  if lv.other_groups is Some(ogs) {
+    for g in ogs.items {
+      for j in g.jobs.items {
+        if j.station.unwrap_or("") + "/" + j.id == key { return true }
       }
     }
   }
@@ -439,10 +490,13 @@ fn open_jobs_prune_by(value : Option[codec::Json], every : Bool) -> Unit {
     return
   }
   let listed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for of in ["groups", "otherGroups"] {
-    for g in settings::items(value, of) {
-      for j in settings::items(Some(g), "jobs") {
-        listed.set(open_job_key(Some(j)), true)
+  if sfbase::long_jobs_view(value) is Some(lv) {
+    for g in lv.groups.items {
+      for j in g.jobs.items { listed.set(j.station.unwrap_or("") + "/" + j.id, true) }
+    }
+    if lv.other_groups is Some(ogs) {
+      for g in ogs.items {
+        for j in g.jobs.items { listed.set(j.station.unwrap_or("") + "/" + j.id, true) }
       }
     }
   }
@@ -468,16 +522,16 @@ fn open_jobs_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, c
     return
   }
 
-  let own = fn() { open_jobs_groups(src, w, "groups") }
-  let others = fn() { open_jobs_groups(src, w, "otherGroups") }
+  let own_n = fn() { open_jobs_groups_count(src, w, "groups") }
+  let others_n = fn() { open_jobs_groups_count(src, w, "otherGroups") }
   // (what was stopped here let go of as the core no longer lists it)
   v.reacts(fn() { src.topic("longJobs", sfbase::long_jobs_asked(w.id)).get().value }, fn(_) { open_jobs_prune(src, w) })
   sf::style_node(v, fn() { open_jobs_box() }, loc="src/sfdesk/open_jobs.pion@stillfail")
   open_jobs_groups_node(v, src, w, "groups", close, alone)
-  v.show(fn() { own().length() == 0 && others().length() > 0 }, fn(o) { open_jobs_groups_node(o, src, w, "otherGroups", close, alone) }, loc="src/sfdesk/open_jobs.pion@stillfail")
-  v.show(fn() { own().length() > 0 && others().length() > 0 }, fn(o) {
+  v.show(fn() { own_n() == 0 && others_n() > 0 }, fn(o) { open_jobs_groups_node(o, src, w, "otherGroups", close, alone) }, loc="src/sfdesk/open_jobs.pion@stillfail")
+  v.show(fn() { own_n() > 0 && others_n() > 0 }, fn(o) {
     let open = fn() { open_jobs_others.contains(w.id) }
-    let label = fn() { open_jobs_others_text(src, w, open_jobs_count(others())) }
+    let label = fn() { open_jobs_others_text(src, w, others_n()) }
     sf::action_box_node(o, label, fn(_) {
       if open_jobs_others.contains(w.id) {
         open_jobs_others.remove(w.id, loc="src/sfdesk/open_jobs.pion@stillfail")
@@ -983,7 +1037,7 @@ fn open_jobs_all_node(parent : view::View, src : sfbase::Source, w : sfbase::Wor
   // (as 后台任务 counts them: every job, open_jobs_every)
   let total = fn() {
     let value = open_jobs_every(src, w)
-    open_jobs_count(open_jobs_groups_in(value, "groups")) + open_jobs_count(open_jobs_groups_in(value, "otherGroups"))
+    open_jobs_count_in(value, "groups") + open_jobs_count_in(value, "otherGroups")
   }
   sf::action_box_node(parent, fn() { sf::t("web-main.jobs.seeAll") }, fn(_) {
     close()

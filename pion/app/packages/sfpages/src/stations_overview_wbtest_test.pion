@@ -229,8 +229,8 @@ fn so_rig(id : String, reached : Option[Bool], disk_left : Option[Int], more? : 
 ///|
 /// The jobs of a synthetic `longJobs`: at work and queued by machine (`st` an address's id), services and watches.
 fn so_jobs_view(running : Array[String], queued : Array[String], services : Int, watches : Int) -> codec::Json {
-  let job = fn(st : String) { so_obj([("station", codec::Json::String("ws1/" + st))]) }
-  let group = fn(key : String, jobs : Array[codec::Json]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(jobs))]) }
+  let job = fn(st : String) { so_obj([("id", codec::Json::String("j-" + st)), ("name", codec::Json::String("j-" + st)), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/" + st))]) }
+  let group = fn(key : String, jobs : Array[codec::Json]) { so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(key)), ("jobs", codec::Json::Array(jobs))]) }
   so_obj([("groups", codec::Json::Array([group("jobs", collections::arr_map(running, job)), group("queued", collections::arr_map(queued, job)), group("services", collections::arr_makei(services, fn(_) { job("s") })), group("watches", collections::arr_makei(watches, fn(_) { job("w") }))]))])
 }
 
@@ -270,7 +270,7 @@ test "stations overview strip: machines online with every state not up, rigs by 
 test "stations overview jobs: counted from longJobs mine and others', by machine; jobs at work never said idle" {
   sf::set_words(sfbase::fill)
   sf::set_language(Some("zh"))
-  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, fn(st) { so_obj([("station", codec::Json::String("ws1/" + st))]) })))]) }
+  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, fn(st) { so_obj([("id", codec::Json::String("j-" + st)), ("name", codec::Json::String("j-" + st)), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/" + st))]) })))]) }
   let view = so_obj([
     ("groups", codec::Json::Array([group("jobs", ["a", "a", "b"]), group("queued", ["b"]), group("services", ["a", "c"]), group("watches", ["c"])])),
     ("otherGroups", codec::Json::Array([group("jobs", ["c", "r1"])])),
@@ -302,8 +302,8 @@ test "stations overview board: every machine up a row, the rest by name; five so
     so_st("d", Some(true), Some(0), None),
   ]
   let rigs = [so_rig("r1", Some(true), Some(7)), so_rig("r2", Some(false), None)]
-  let job = fn(st : String) { so_obj([("station", codec::Json::String("ws1/" + st))]) }
-  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, job)))]) }
+  let job = fn(st : String) { so_obj([("id", codec::Json::String("j-" + st)), ("name", codec::Json::String("j-" + st)), ("state", codec::Json::String("running")), ("station", codec::Json::String("ws1/" + st))]) }
+  let group = fn(key : String, sts : Array[String]) { so_obj([("key", codec::Json::String(key)), ("head", codec::Json::String(key)), ("jobs", codec::Json::Array(collections::arr_map(sts, job)))]) }
   let j = so_jobs(Some(so_obj([("groups", codec::Json::Array([group("jobs", ["a", "a", "r1", "r1", "r1", "r1"]), group("queued", ["a"]), group("services", ["c"]), group("watches", [])]))])))
   let (rows, down) = so_board(stations, rigs, j, "ws1")
   let names = fn(rs : Array[SoBoardRow]) { collections::arr_map(rs, fn(r) { r.name }).join(",") }

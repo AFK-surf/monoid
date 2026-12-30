@@ -1136,17 +1136,17 @@ pub fn project_long_jobs(
   now_ms : Int64,
   seen_ids : Array[String] = [],
   lang : String = "zh",
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedLongJobsView] {
   let _ = db
   let name_map : Map[String, String] = Map::new()
   for i in 0..<briefs.length() {
     name_map.set(briefs[i].address, briefs[i].name)
   }
 
-  let my_svcs : Array[base_codec::Json] = []
-  let my_jobs : Array[base_codec::Json] = []
-  let other_svcs : Array[base_codec::Json] = []
-  let other_jobs : Array[base_codec::Json] = []
+  let my_svcs : Array[core_bus::TypedJob] = []
+  let my_jobs : Array[core_bus::TypedJob] = []
+  let other_svcs : Array[core_bus::TypedJob] = []
+  let other_jobs : Array[core_bus::TypedJob] = []
   let ids : Array[String] = []
 
   for i in 0..<open_jobs.length() {
@@ -1175,20 +1175,41 @@ pub fn project_long_jobs(
       None => true
     }
     let svc = job_is_service_fuv(j)
-    let row = base_codec::json_obj([
-      ("id", base_codec::json_str(jid)),
-      ("session", base_codec::json_str(j_str(j, "session"))),
-      ("name", base_codec::json_str(match j_opt_str(j, "name") { Some(nm) => nm; None => jid })),
-      ("state", base_codec::json_str(match j_opt_str(j, "state") { Some(s) => s; None => "running" })),
-      ("command", base_codec::json_str(j_str(j, "command"))),
-      ("restarts", base_codec::json_int(match j_opt_int(j, "restarts") { Some(n) => n; None => 0 })),
-      ("notices", base_codec::json_arr([])),
-      ("tone", base_codec::json_str(job_tone_fuv(j))),
-      ("service", base_codec::json_bool(svc)),
-      ("age", base_codec::json_str(span_fuv(now_ms - started, lang))),
-      ("station", base_codec::json_str(st)),
-      ("stationName", base_codec::json_str(sname)),
-    ])
+    let row = core_bus::TypedJob::{
+      id: jid,
+      session: j_str(j, "session"),
+      name: match j_opt_str(j, "name") { Some(nm) => nm; None => jid },
+      state: match j_opt_str(j, "state") { Some(s) => s; None => "running" },
+      port: None,
+      command: j_str(j, "command"),
+      restarts: (match j_opt_int(j, "restarts") { Some(n) => n; None => 0 }).to_int64(),
+      notices: core_bus::Rows::of([]),
+      watch: None,
+      tone: Some(job_tone_fuv(j)),
+      service: Some(svc),
+      open: None,
+      word: None,
+      meta: None,
+      detail: None,
+      output_said: None,
+      output_ago: None,
+      output_span: None,
+      output_stale: None,
+      age: Some(span_fuv(now_ms - started, lang)),
+      station: Some(st),
+      station_name: Some(sname),
+      chat: None,
+      where_text: None,
+      stop: None,
+      kind: None,
+      summary: None,
+      pulse: None,
+      runs: None,
+      run_count: None,
+      schedule: None,
+      schedule_view: None,
+      prompt: None,
+    }
     if mine {
       ids.push(st + "/" + jid)
       if svc {
@@ -1205,57 +1226,57 @@ pub fn project_long_jobs(
     }
   }
 
-  let groups : Array[base_codec::Json] = []
-  if my_svcs.length() > 0 {
-    groups.push(base_codec::json_obj([
-      ("key", base_codec::json_str("services")),
-      ("head", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.long.services") + " · " + my_svcs.length().to_string())),
-      ("jobs", base_codec::json_arr(my_svcs)),
-    ]))
+  let my_svcs_n = my_svcs.length()
+  let my_jobs_n = my_jobs.length()
+  let other_svcs_n = other_svcs.length()
+  let other_jobs_n = other_jobs.length()
+  let groups : Array[core_bus::TypedLongJobsGroup] = []
+  if my_svcs_n > 0 {
+    groups.push(core_bus::TypedLongJobsGroup::{
+      key: "services",
+      head: i18n::tr(lang, "core-logic.jobs.long.services") + " · " + my_svcs_n.to_string(),
+      jobs: core_bus::Rows::of(my_svcs),
+    })
   }
-  if my_jobs.length() > 0 {
-    groups.push(base_codec::json_obj([
-      ("key", base_codec::json_str("jobs")),
-      ("head", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.long.jobs") + " · " + my_jobs.length().to_string())),
-      ("jobs", base_codec::json_arr(my_jobs)),
-    ]))
+  if my_jobs_n > 0 {
+    groups.push(core_bus::TypedLongJobsGroup::{
+      key: "jobs",
+      head: i18n::tr(lang, "core-logic.jobs.long.jobs") + " · " + my_jobs_n.to_string(),
+      jobs: core_bus::Rows::of(my_jobs),
+    })
   }
 
-  let other_groups : Array[base_codec::Json] = []
-  if other_svcs.length() > 0 {
-    other_groups.push(base_codec::json_obj([
-      ("key", base_codec::json_str("services")),
-      ("head", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.long.services") + " · " + other_svcs.length().to_string())),
-      ("jobs", base_codec::json_arr(other_svcs)),
-    ]))
+  let other_groups : Array[core_bus::TypedLongJobsGroup] = []
+  if other_svcs_n > 0 {
+    other_groups.push(core_bus::TypedLongJobsGroup::{
+      key: "services",
+      head: i18n::tr(lang, "core-logic.jobs.long.services") + " · " + other_svcs_n.to_string(),
+      jobs: core_bus::Rows::of(other_svcs),
+    })
   }
-  if other_jobs.length() > 0 {
-    other_groups.push(base_codec::json_obj([
-      ("key", base_codec::json_str("jobs")),
-      ("head", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.long.jobs") + " · " + other_jobs.length().to_string())),
-      ("jobs", base_codec::json_arr(other_jobs)),
-    ]))
+  if other_jobs_n > 0 {
+    other_groups.push(core_bus::TypedLongJobsGroup::{
+      key: "jobs",
+      head: i18n::tr(lang, "core-logic.jobs.long.jobs") + " · " + other_jobs_n.to_string(),
+      jobs: core_bus::Rows::of(other_jobs),
+    })
   }
 
   let mut lit = false
-  let ids_j : Array[base_codec::Json] = []
   for i in 0..<ids.length() {
-    ids_j.push(base_codec::json_str(ids[i]))
     if !str_in_fuv(seen_ids, ids[i]) {
       lit = true
+      break
     }
   }
   let _ = ws_scope
-  let other_count = other_svcs.length() + other_jobs.length()
-  let out : Array[(String, base_codec::Json)] = [
-    ("groups", base_codec::json_arr(groups)),
-    ("lit", base_codec::json_bool(lit)),
-    ("ids", base_codec::json_arr(ids_j)),
-  ]
-  if other_count > 0 {
-    out.push(("otherGroups", base_codec::json_arr(other_groups)))
-    out.push(("otherCount", base_codec::json_int(other_count)))
-    out.push(("otherText", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.long.other", [("n", other_count.to_string())]))))
-  }
-  sql::SqlResult::Ok(base_codec::json_obj(out))
+  let other_count = other_svcs_n + other_jobs_n
+  sql::SqlResult::Ok(core_bus::TypedLongJobsView::{
+    groups: core_bus::Rows::of(groups),
+    lit,
+    ids: core_bus::Rows::of(ids),
+    other_groups: if other_count > 0 { Some(core_bus::Rows::of(other_groups)) } else { None },
+    other_count: if other_count > 0 { Some(other_count.to_int64()) } else { None },
+    other_text: if other_count > 0 { Some(i18n::tr(lang, "core-logic.jobs.long.other", [("n", other_count.to_string())])) } else { None },
+  })
 }

@@ -1,0 +1,145 @@
+import "json"
+
+fn tlj_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic(msg) }
+}
+
+fn tlj_sample_job(id : String) -> TypedJob {
+  TypedJob::{
+    id,
+    session: "s1",
+    name: "dev server",
+    state: "running",
+    port: Some(3000L),
+    command: "npm run dev",
+    restarts: 1L,
+    notices: Rows::of([TypedJobNotice::{ at: 100L, text: "ready", ago: Some("2m ago"), clock: Some("10:00") }]),
+    watch: None,
+    tone: Some("up"),
+    service: Some(true),
+    open: Some(true),
+    word: Some("Up"),
+    meta: Some(Rows::of([TypedJobPart::{ text: "Up", kind: Some("word") }])),
+    detail: Some("Up · 2 h"),
+    output_said: None,
+    output_ago: None,
+    output_span: None,
+    output_stale: None,
+    age: Some("2 h"),
+    station: Some("ws1/st1"),
+    station_name: Some("Willow"),
+    chat: Some(TypedJobChat::{ id: "c1", title: Some("Fix login"), archived: false, station: None, working: Some(true) }),
+    where_text: Some("Willow · Fix login"),
+    stop: None,
+    kind: Some("service"),
+    summary: None,
+    pulse: None,
+    runs: None,
+    run_count: None,
+    schedule: None,
+    schedule_view: None,
+    prompt: None,
+  }
+}
+
+test "typed_long_jobs: round-trip, defaults, explicit null, unknown keys, and sensitivity" {
+  tlj_must(is_view_topic("longJobs"), "longJobs must be a view topic")
+  let empty = TypedLongJobsView::{
+    groups: Rows::of([]),
+    lit: false,
+    ids: Rows::of([]),
+    other_groups: None,
+    other_count: None,
+    other_text: None,
+  }
+  let (tname, empty_wire) = view_text(TypedView::LongJobs(empty))
+  tlj_must(tname == "longJobs", "topic name")
+  tlj_must(empty_wire == "{\"groups\":[],\"lit\":false,\"ids\":[]}", "empty wire: " + empty_wire)
+  tlj_must(!view_is_sensitive(TypedView::LongJobs(empty)), "longJobs must not be sensitive")
+
+  // Omitted defaults (`lit`, `ids`) and omitted optional fields + unknown keys skipped.
+  let from_min = "{\"groups\":[],\"extraObj\":{\"a\":[1,2,3]}}"
+  match view_read("longJobs", from_min) {
+    Some(TypedView::LongJobs(v)) => tlj_must(typed_view_same(TypedView::LongJobs(v), TypedView::LongJobs(empty)), "min decode mismatch")
+    _ => panic("failed to decode minimal longJobs")
+  }
+
+  // Explicit `null` on optional fields reads as `None`.
+  let from_nulls = "{\"groups\":[],\"lit\":true,\"ids\":[\"ws1/st1/j1\"],\"otherGroups\":null,\"otherCount\":null,\"otherText\":null}"
+  match view_read("longJobs", from_nulls) {
+    Some(TypedView::LongJobs(v)) => {
+      tlj_must(v.lit && v.ids.items == ["ws1/st1/j1"].take_imm(), "lit/ids mismatch")
+      tlj_must(v.other_groups.is_none() && v.other_count.is_none() && v.other_text.is_none(), "explicit null must decode as None")
+    }
+    _ => panic("failed to decode null optionals")
+  }
+
+  // Full view with nested `TypedJob`, unknown key inside group, and exact field order.
+  let full = TypedLongJobsView::{
+    groups: Rows::of([TypedLongJobsGroup::{ key: "services", head: "Services  1", jobs: Rows::of([tlj_sample_job("j1")]) }]),
+    lit: true,
+    ids: Rows::of(["ws1/st1/j1"]),
+    other_groups: Some(Rows::of([TypedLongJobsGroup::{ key: "jobs", head: "Jobs  1", jobs: Rows::of([tlj_sample_job("j2")]) }])),
+    other_count: Some(1L),
+    other_text: Some("Others · 1"),
+  }
+  let (_, full_wire) = view_text(TypedView::LongJobs(full))
+  tlj_must(!full_wire.contains(":null"), "skipNone fields must not emit null: " + full_wire)
+  tlj_must(full_wire.index_of("\"groups\":") < full_wire.index_of("\"lit\":"), "field order groups < lit")
+  tlj_must(full_wire.index_of("\"lit\":") < full_wire.index_of("\"ids\":"), "field order lit < ids")
+  tlj_must(full_wire.index_of("\"ids\":") < full_wire.index_of("\"otherGroups\":"), "field order ids < otherGroups")
+  tlj_must(full_wire.index_of("\"otherGroups\":") < full_wire.index_of("\"otherCount\":"), "field order otherGroups < otherCount")
+  tlj_must(full_wire.index_of("\"otherCount\":") < full_wire.index_of("\"otherText\":"), "field order otherCount < otherText")
+  match view_read("longJobs", full_wire) {
+    Some(TypedView::LongJobs(back)) => tlj_must(back == full && typed_view_same(TypedView::LongJobs(back), TypedView::LongJobs(full)), "full round-trip mismatch")
+    _ => panic("failed to round-trip full longJobs")
+  }
+  let with_group_extra = "{\"groups\":[{\"key\":\"jobs\",\"head\":\"Jobs  0\",\"jobs\":[],\"unknownKey\":123}]}"
+  match view_read("longJobs", with_group_extra) {
+    Some(TypedView::LongJobs(v)) => tlj_must(v.groups.length() == 1 && v.groups.items[0].key == "jobs", "unknown group key must be skipped")
+    _ => panic("failed to skip unknown group key")
+  }
+}
+
+test "typed_long_jobs: otherCount enforces exact u32 integers" {
+  for ok in ["0", "4294967295"] {
+    let raw = "{\"groups\":[],\"otherCount\":" + ok + "}"
+    match view_read("longJobs", raw) {
+      Some(TypedView::LongJobs(v)) => {
+        let got = match v.other_count { Some(n) => n.to_string(); None => "" }
+        tlj_must(got == ok, "expected otherCount " + ok + ", got " + got)
+      }
+      _ => panic("should accept exact u32 " + ok)
+    }
+  }
+  for bad in ["-1", "4294967296", "1.0", "1e2", "1.0000000000000001", "4294967295.0000001"] {
+    let raw = "{\"groups\":[],\"otherCount\":" + bad + "}"
+    let res : Result[TypedLongJobsView, json::DecodeError] = json::from_str(raw)
+    tlj_must(res is Err(_), "must reject non-u32 otherCount: " + bad)
+  }
+}
+
+test "typed_long_jobs: rejects duplicate known keys including unicode escapes and null-then-value" {
+  let bad_cases = [
+    // View: plain duplicate, unicode-escaped duplicate, null followed by same key.
+    "{\"groups\":[],\"groups\":[]}",
+    "{\"groups\":[],\"\\u0067roups\":[]}",
+    "{\"groups\":[],\"otherCount\":null,\"otherCount\":1}",
+    "{\"groups\":[],\"otherGroups\":null,\"otherGroups\":[]}",
+    "{\"groups\":[],\"otherText\":null,\"\\u006ftherText\":\"x\"}",
+    "{\"groups\":[],\"lit\":false,\"lit\":true}",
+    "{\"groups\":[],\"ids\":[],\"ids\":[\"a\"]}",
+    // Group: plain duplicate, unicode-escaped duplicate.
+    "{\"groups\":[{\"key\":\"a\",\"key\":\"b\",\"head\":\"h\",\"jobs\":[]}]}",
+    "{\"groups\":[{\"key\":\"a\",\"\\u006bey\":\"b\",\"head\":\"h\",\"jobs\":[]}]}",
+    "{\"groups\":[{\"key\":\"a\",\"head\":\"h1\",\"head\":\"h2\",\"jobs\":[]}]}",
+    "{\"groups\":[{\"key\":\"a\",\"head\":\"h\",\"jobs\":[],\"jobs\":[]}]}",
+  ]
+  for raw in bad_cases {
+    let res : Result[TypedLongJobsView, json::DecodeError] = json::from_str(raw)
+    match res {
+      Err(e) => tlj_must(e.reason.contains("duplicate"), "expected duplicate key error for " + raw + ", got: " + e.reason)
+      Ok(_) => panic("must reject duplicate key: " + raw)
+    }
+  }
+}

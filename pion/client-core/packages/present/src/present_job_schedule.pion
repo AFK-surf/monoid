@@ -54,7 +54,14 @@ pub fn job_schedule_view(job : base_codec::Json, c : PresentClock) -> Option[bas
   ]
   match schedule_next_at(job) {
     Some(at) => {
-      fields.push(("nextAt", base_codec::json_num(at)))
+      let next_at_json = match cj_get(sched, "nextRunAt") {
+        Some(v) => match json_i64_of(v) {
+          Some(n) if n > 0L => base_codec::json_int64(n)
+          _ => base_codec::json_num(at)
+        }
+        None => base_codec::json_num(at)
+      }
+      fields.push(("nextAt", next_at_json))
       fields.push(("nextText", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.schedule.next", args=[("time", fmt_day_clock(at, now, c.offset_min))]))))
       fields.push(("nextInText", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.schedule.in", args=[("span", job_span(if at > now { at - now } else { 0.0 }, lang))]))))
     }

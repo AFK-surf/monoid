@@ -225,9 +225,9 @@ test "longJobs: its members compared as kept, with no text made of them: the sam
   ljc_chat(core, "st1", "theirs", 2, true, LJC_TEAMMATE)
   ljc_jobs(core, [("j-own", "own"), ("j-theirs", "theirs")])
   let topic = protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
-  let read = fn() -> base_codec::Json {
+  let read = fn() -> core_bus::TypedLongJobsView {
     match core.evaluate_long_jobs_topic(1L, topic) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::LongJobs(v))) => v
       _ => panic("expected long jobs")
     }
   }
@@ -237,7 +237,8 @@ test "longJobs: its members compared as kept, with no text made of them: the sam
     let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(doc), base_codec::json_int64(rt.now())])
   }
   let first = read()
-  ljc_must(ljc_split(first) == ("j-own", "j-theirs"), "two members: another's job apart: " + base_codec::json_stringify(first))
+  let first_j = protocol::view_as_json(core_bus::TypedView::LongJobs(first))
+  ljc_must(ljc_split(first_j) == ("j-own", "j-theirs"), "two members: another's job apart: " + base_codec::json_stringify(first_j))
   // (what the view holds to says the stations alone: the members are its input, never written into it)
   match core.made.entries.get("out\u{1}" + protocol::topic_key(topic)) {
     Some(e) => ljc_must(!e.holds.contains("lin@example.com"), "no members' text held: " + e.holds)
@@ -257,7 +258,7 @@ test "longJobs: its members compared as kept, with no text made of them: the sam
   // (the viewer alone: every job the viewer's)
   put("[{\"sub\":\"u-lin\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"member\"}]")
   rt.advance(100)
-  ljc_must(ljc_split(read()) == ("j-own,j-theirs", ""), "one member: every job the viewer's")
+  ljc_must(ljc_split(protocol::view_as_json(core_bus::TypedView::LongJobs(read()))) == ("j-own,j-theirs", ""), "one member: every job the viewer's")
 }
 
 /// Chat `id` on `st1` whose agent is at work (`run`) or not (`""`), as the station's list keeps it.

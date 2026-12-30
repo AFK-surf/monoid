@@ -18,13 +18,13 @@ import "view"
 /// nowhere (4).
 fn jpv_job(st : String, name : String, goes : Int) -> codec::Json {
   let s = fn(x : String) { codec::Json::String(x) }
-  let fields : Array[(String, codec::Json)] = [("station", s("ws1/" + st)), ("id", s(name)), ("name", s(name)), ("tone", s("running")), ("whereText", s(st)), ("age", s("3 分钟"))]
+  let fields : Array[(String, codec::Json)] = [("station", s("ws1/" + st)), ("id", s(name)), ("name", s(name)), ("state", s("running")), ("tone", s("running")), ("whereText", s(st)), ("age", s("3 分钟"))]
   match goes {
     // (a chat's job its chat at work)
     0 => fields.push(("chat", so_obj([("id", s("c-" + name)), ("title", s("对话 " + name)), ("working", codec::Json::True)])))
-    1 => fields.push(("stop", so_obj([("call", s("screen.close")), ("screen", s("s-" + name))])))
+    1 => fields.push(("stop", so_obj([("call", s("screen.close")), ("screen", s("s-" + name)), ("word", s("关闭"))])))
     2 => {
-      fields.push(("stop", so_obj([("call", s("terminal.close")), ("terminal", s("t-" + name))])))
+      fields.push(("stop", so_obj([("call", s("terminal.close")), ("terminal", s("t-" + name)), ("word", s("结束"))])))
       // (what it runs: never a line of its own; when it last wrote: its second line)
       fields.push(("command", s("run " + name)))
       fields.push(("outputAgo", s("2 分钟前")))
@@ -543,7 +543,7 @@ test "后台任务 wide: a station's name too long for a chat's head cut, its ti
   let s = fn(x : String) { codec::Json::String(x) }
   let host = "build-farm-" + collections::arr_makei(40, fn(i) { "rack\{i}" }).join("-")
   let job = so_obj([
-    ("station", s("ws1/m0")), ("id", s("job-long")), ("name", s("job-long")), ("tone", s("running")), ("stationName", s(host)),
+    ("station", s("ws1/m0")), ("id", s("job-long")), ("name", s("job-long")), ("state", s("running")), ("tone", s("running")), ("stationName", s(host)),
     ("whereText", s(host + " · 发布 · 周报")), ("age", s("3 分钟")),
     ("chat", so_obj([("id", s("c-long")), ("title", s("发布 · 周报")), ("working", codec::Json::True)])),
   ])
@@ -575,7 +575,7 @@ test "后台任务: a chat's jobs together on its card, the chats at work first,
     so_obj([("id", s(id)), ("title", s(title)), ("working", if working { codec::Json::True } else { codec::Json::False }), ("archived", if archived { codec::Json::True } else { codec::Json::False })])
   }
   let job = fn(name : String, c : codec::Json, service : Bool) {
-    so_obj([("station", s("ws1/m0")), ("id", s(name)), ("name", s(name)), ("tone", s("running")), ("stationName", s("Willow")), ("whereText", s("Willow")), ("age", s("3 分钟")), ("service", if service { codec::Json::True } else { codec::Json::False }), ("chat", c)])
+    so_obj([("station", s("ws1/m0")), ("id", s(name)), ("name", s(name)), ("state", s("running")), ("tone", s("running")), ("stationName", s("Willow")), ("whereText", s("Willow")), ("age", s("3 分钟")), ("service", if service { codec::Json::True } else { codec::Json::False }), ("chat", c)])
   }
   let idle = chat("c-idle", "闲置的对话", false, false)
   let gone = chat("c-gone", "归档的对话", false, true)
@@ -627,7 +627,7 @@ test "后台任务: a chat's jobs together on its card, the chats at work first,
 fn jpv_queued_view(queued : Bool) -> codec::Json {
   let s = fn(x : String) { codec::Json::String(x) }
   let chat = so_obj([("id", s("c-q")), ("station", s("ws1/m0")), ("title", s("排队的对话")), ("working", codec::Json::True)])
-  let job = fn(name : String) { so_obj([("station", s("ws1/m0")), ("id", s(name)), ("name", s(name)), ("tone", s("live")), ("whereText", s("m0")), ("age", s("3 分钟")), ("chat", chat)]) }
+  let job = fn(name : String) { so_obj([("station", s("ws1/m0")), ("id", s(name)), ("name", s(name)), ("state", s("running")), ("tone", s("live")), ("whereText", s("m0")), ("age", s("3 分钟")), ("chat", chat)]) }
   let groups = if queued {
     [jpv_group("queued", "排队中", [job("waits")]), jpv_group("jobs", "后台任务", [job("runs")])]
   } else {
@@ -694,7 +694,7 @@ test "unified schedule: paused and failed jobs, one summary line and stops align
   let s = fn(x : String) { codec::Json::String(x) }
   let chat = so_obj([("id", s("c")), ("title", s("用量日报")), ("station", s("ws1/m0"))])
   let job = fn(name : String, status : String) {
-    so_obj([("station", s("ws1/m0")), ("name", s(name)), ("id", s(name)), ("kind", s("schedule")), ("state", s(if status == "paused" { "paused" } else { "running" })), ("chat", chat), ("scheduleView", so_obj([("status", s(status)), ("cadenceText", s("每 2 小时")), ("nextText", s("下次 16:05"))]))])
+    so_obj([("station", s("ws1/m0")), ("name", s(name)), ("id", s(name)), ("kind", s("schedule")), ("state", s(if status == "paused" { "paused" } else { "running" })), ("chat", chat), ("scheduleView", so_obj([("cadenceText", s("每 2 小时")), ("paused", if status == "paused" { codec::Json::True } else { codec::Json::False }), ("tz", s("Asia/Shanghai")), ("mode", s("wake")), ("modeText", s("直接唤醒")), ("status", s(status)), ("nextText", s("下次 16:05"))]))])
   }
   let paused = job("同步报告", "paused")
   let failed = job("检查构建", "lastFailed")
@@ -730,6 +730,7 @@ test "后台任务: row age stays clear of hovered 停止 ghost button box while
     ("stationName", s("gt1")),
     ("id", s("j-gt1")),
     ("name", s("长跑任务")),
+    ("state", s("running")),
     ("tone", s("live")),
     ("whereText", s("gt1")),
     ("age", s("3 天")),

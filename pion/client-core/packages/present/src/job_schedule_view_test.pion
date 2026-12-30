@@ -58,16 +58,22 @@ test "a chat's jobs carry no schedule's prompt, whatever its job came with" {
 
 test "long jobs group running and paused schedules with watches and never remind about them" {
   let c = PresentClock::{ now: 1797500000000L, offset_min: 0, lang: "en", origin: "" }
-  let paused = cj_without(jsv_job("paused", "{\"type\":\"interval\",\"everySec\":7200,\"paused\":true}", "[]"), "watch")
-  let running = cj_with(jsv_job("running", "{\"type\":\"interval\",\"everySec\":7200,\"paused\":false}", "[]"), "id", base_codec::json_str("job_b"))
+  let paused = cj_without(jsv_job("paused", "{\"type\":\"interval\",\"everySec\":7200,\"tz\":\"UTC\",\"mode\":\"wake\",\"paused\":true}", "[]"), "watch")
+  let running = cj_with(jsv_job("running", "{\"type\":\"interval\",\"everySec\":7200,\"tz\":\"UTC\",\"mode\":\"wake\",\"paused\":false}", "[]"), "id", base_codec::json_str("job_b"))
   let stations = [("ws/st", Some("Local"), [paused, running])]
   let all = long_jobs(stations, c, every=true)
-  let groups = cj_arr(all, "groups")
-  if groups.length() != 1 || jsv_s(groups[0], "key") != "watches" || cj_arr(groups[0], "jobs").length() != 2 { panic(base_codec::json_stringify(all)) }
-  for j in cj_arr(groups[0], "jobs") {
-    if jsv_s(cj_at(j, "scheduleView"), "cadenceText") == "" { panic("no schedule view") }
+  if all.groups.length() != 1 || all.groups.items[0].key != "watches" || all.groups.items[0].jobs.length() != 2 { panic("expected watches group with 2 jobs") }
+  for j in all.groups.items[0].jobs.items {
+    match j.schedule {
+      Some(sc) if sc.tz == "UTC" && sc.mode == "wake" => ()
+      _ => panic("schedule must be preserved")
+    }
+    match j.schedule_view {
+      Some(sv) if sv.cadence_text != "" => ()
+      _ => panic("no schedule view")
+    }
   }
-  if !cj_arr(long_jobs(stations, c), "groups").is_empty() { panic("schedule reminder") }
+  if long_jobs(stations, c).groups.length() != 0 { panic("schedule reminder") }
 }
 
 test "schedule countdown follows the rounded second below a minute, an hour and a day" {

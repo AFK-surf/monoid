@@ -35,12 +35,22 @@ pub fn jobs_page_node(v : view::View, core : settings::Core, here : () -> settin
   // (those stopped here: left out at once, back where the stop could not be done)
   let gone : signals::Signal[Array[String]] = signals::signal([])
   let groups_of = fn(of : String) -> Array[codec::Json] {
+    guard sfbase::long_jobs_view(topic().value) is Some(lv) else { return [] }
+    let gs = if of == "otherGroups" {
+      match lv.other_groups { Some(og) => og.items; Option::None => ImmArray::new() }
+    } else {
+      lv.groups.items
+    }
     let out : Array[codec::Json] = []
     let stopped = gone.get()
-    for g in settings::items(topic().value, of) {
-      let left = collections::arr_filter(settings::items(Some(g), "jobs"), fn(j) { !stopped.contains(jobs_page_key(Some(j))) })
+    for g in gs {
+      let left : Array[codec::Json] = []
+      for tj in g.jobs.items {
+        let key = tj.station.unwrap_or("") + "/" + tj.id
+        if !stopped.contains(key) { left.push(sfbase::typed_job_to_codec_json(tj)) }
+      }
       if left.length() > 0 {
-        out.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(settings::text(Some(g), "key"))), ("jobs", codec::Json::Array(left))])))
+        out.push(codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(g.key)), ("jobs", codec::Json::Array(left))])))
       }
     }
     out

@@ -322,7 +322,7 @@ struct SoJobs {
 ///|
 /// The jobs of `view` (the core's `longJobs`).
 fn so_jobs(view : Option[codec::Json]) -> SoJobs {
-  guard view is Some(codec::Json::Object(_)) else {
+  guard sfbase::long_jobs_view(view) is Some(lv) else {
     return SoJobs::{ said: false, running: 0, queued: 0, services: 0, watches: 0, by: [] }
   }
   let mut running = 0
@@ -331,45 +331,38 @@ fn so_jobs(view : Option[codec::Json]) -> SoJobs {
   let mut watches = 0
   let by : Array[(String, Int, Int, Int)] = []
   // (`kind`: 0 at work, 1 queued, 2 a service or a watch)
-  let note = fn(job : codec::Json, kind : Int) {
-    let st = settings::text(Some(job), "station")
+  let note = fn(st : String, kind : Int) {
     let add = (if kind == 0 { 1 } else { 0 }, if kind == 1 { 1 } else { 0 }, if kind == 2 { 1 } else { 0 })
     match collections::arr_search_by(by, fn(x) { x.0 == st }) {
       Some(i) => by[i] = (st, by[i].1 + add.0, by[i].2 + add.1, by[i].3 + add.2)
       Option::None => by.push((st, add.0, add.1, add.2))
     }
   }
-  for list in ["groups", "otherGroups"] {
-    for g in settings::items(view, list) {
-      let jobs = settings::items(Some(g), "jobs")
-      match settings::text(Some(g), "key") {
-        "jobs" => {
-          running += jobs.length()
-          for j in jobs {
-            note(j, 0)
-          }
-        }
-        "queued" => {
-          queued += jobs.length()
-          for j in jobs {
-            note(j, 1)
-          }
-        }
-        "services" => {
-          services += jobs.length()
-          for j in jobs {
-            note(j, 2)
-          }
-        }
-        "watches" => {
-          watches += jobs.length()
-          for j in jobs {
-            note(j, 2)
-          }
-        }
-        _ => ()
+  let count_group = fn(g : core_bus::TypedLongJobsGroup) {
+    let n = g.jobs.length()
+    match g.key {
+      "jobs" => {
+        running += n
+        for j in g.jobs.items { note(j.station.unwrap_or(""), 0) }
       }
+      "queued" => {
+        queued += n
+        for j in g.jobs.items { note(j.station.unwrap_or(""), 1) }
+      }
+      "services" => {
+        services += n
+        for j in g.jobs.items { note(j.station.unwrap_or(""), 2) }
+      }
+      "watches" => {
+        watches += n
+        for j in g.jobs.items { note(j.station.unwrap_or(""), 2) }
+      }
+      _ => ()
     }
+  }
+  for g in lv.groups.items { count_group(g) }
+  if lv.other_groups is Some(ogs) {
+    for g in ogs.items { count_group(g) }
   }
   SoJobs::{ said: true, running: running, queued: queued, services: services, watches: watches, by: by }
 }

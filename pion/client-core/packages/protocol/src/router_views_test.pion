@@ -2016,3 +2016,65 @@ test "router views: lockDraft and lockLive normalize keyed and unkeyed without v
     _ => panic("native bus must receive TypedView::LockLive(true)")
   }
 }
+
+test "router views: longJobs normalizes keyed and unkeyed without view tag and stays TypedView on native bus" {
+  rv_must(wire_delta_view("longJobs", false), "longJobs must normalize unkeyed")
+  rv_must(wire_delta_view("longJobs", true), "longJobs must normalize keyed")
+  let make_lj = fn(lit : Bool, age : String) -> core_bus::TypedView {
+    let job = core_bus::TypedJob::{
+      id: "j1", session: "s1", name: "dev", state: "running", port: Some(3000L), command: "npm start",
+      restarts: 0L, notices: core_bus::Rows::of([]), watch: None, tone: Some("up"), service: Some(true),
+      open: Some(true), word: Some("Up"), meta: None, detail: None, output_said: None, output_ago: None,
+      output_span: None, output_stale: None, age: Some(age), station: Some("ws1/st1"), station_name: Some("Willow"),
+      chat: None, where_text: Some("Willow"), stop: None, kind: Some("service"), summary: None, pulse: None,
+      runs: None, run_count: None, schedule: None, schedule_view: None, prompt: None,
+    }
+    core_bus::TypedView::LongJobs(core_bus::TypedLongJobsView::{
+      groups: core_bus::Rows::of([core_bus::TypedLongJobsGroup::{ key: "services", head: "Services  1", jobs: core_bus::Rows::of([job]) }]),
+      lit,
+      ids: core_bus::Rows::of(["ws1/st1/j1"]),
+      other_groups: None,
+      other_count: None,
+      other_text: None,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_lj(true, "1 h")]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, t : Topic) -> Option[CoreEvent] {
+    if t.name == "longJobs" { Some(CoreEvent::View(id, cur[0])) } else { None }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "longJobs" }, fn(_) { () })
+  let topic = Topic::{ name: "longJobs", params: [("scope", base_codec::json_str("ws1"))] }
+  for keyed in [false, true] {
+    cur[0] = make_lj(true, "1 h")
+    let sid = if keyed { 2L } else { 1L }
+    let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+    match r.handle(CoreRequest::Subscribe(sid, topic, keyed, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(got_id, v, None)) => {
+        rv_must(got_id == sid && json_equal(v, j0), "longJobs off-bus Value mismatch")
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(sid, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), "longJobs off-bus must omit view tag: " + wire)
+      }
+      _ => panic("longJobs expected off-bus Value")
+    }
+    rv_must(r.refresh_sub(sid) is None, "longJobs unchanged must be silent")
+    cur[0] = make_lj(false, "2 h")
+    let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+    match r.refresh_sub(sid) {
+      Some(CoreEvent::Delta(got_id, ops, None, false)) => {
+        let got = if keyed { apply_keyed(j0, ops) } else { apply(j0, ops) }
+        rv_must(got_id == sid && json_equal(got, j1), "longJobs delta mismatch")
+      }
+      _ => panic("longJobs expected Delta")
+    }
+  }
+  whole_flag[0] = true
+  cur[0] = make_lj(false, "2 h")
+  match r.handle(CoreRequest::Subscribe(3L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::LongJobs(v))) => rv_must(!v.lit && v.groups.items[0].jobs.items[0].age == Some("2 h"), "native longJobs mismatch")
+    _ => panic("native bus must receive TypedView::LongJobs")
+  }
+}

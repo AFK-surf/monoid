@@ -15,9 +15,9 @@ test "longJobs keeps the shaped tree at the old clock and follows remote owners,
   css_put_chat(core, "far", "far", "{\"id\":\"far\",\"session\":\"far\",\"title\":\"T far\",\"creator\":" + LJC_LIN + "}")
   ljf_jobs(core, addr, [job])
   let topic = protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
-  let read = fn() -> base_codec::Json {
+  let read = fn() -> core_bus::TypedLongJobsView {
     match core.evaluate_long_jobs_topic(1L, topic) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => v
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::LongJobs(v))) => v
       _ => panic("expected long jobs")
     }
   }
@@ -26,30 +26,30 @@ test "longJobs keeps the shaped tree at the old clock and follows remote owners,
     match core.made.entries.get(key) { Some(e) => e.at; None => panic("missing clock") }
   }
   let first = read()
-  ljf_must(present::cj_true(first, "lit") && base_codec::json_stringify(first).contains("T far"), "remote job on the bell")
+  ljf_must(first.lit && core_bus::view_text(core_bus::TypedView::LongJobs(first)).1.contains("T far"), "remote job on the bell")
   rt.advance(100)
   ljf_must(physical_equal(first, read()) && at() == start, "reuse the shaped root")
   // The presenter replaces tone. Its input can change without changing the full value.
   ljf_jobs(core, addr, [present::cj_with(job, "tone", base_codec::json_str("unused"))])
   let same = read()
-  ljf_must(protocol::json_equal(first, same) && at() == start, "keep the clock for equal output")
+  ljf_must(first == same && at() == start, "keep the clock for equal output")
   // pgid survives in the full value that sets the clock, but not in LongJobsView.
   ljf_jobs(core, addr, [present::cj_with(job, "pgid", base_codec::json_int(4))])
   let hidden = read()
-  ljf_must(protocol::json_equal(first, hidden) && at() == rt.now(), "compare before shaping")
+  ljf_must(first == hidden && at() == rt.now(), "compare before shaping")
   rt.advance(100)
   jcm_run(core.db, "UPDATE chat SET title = 'Remote edit' WHERE id = 'far'")
   let edited = read()
-  ljf_must(base_codec::json_stringify(edited).contains("Remote edit") && at() == rt.now(), "fresh owner title")
+  ljf_must(core_bus::view_text(core_bus::TypedView::LongJobs(edited)).1.contains("Remote edit") && at() == rt.now(), "fresh owner title")
   rt.advance(100)
   core.prefs_override = Some(ljf_parse("{\"badgeKinds\":{\"services\":false}}"))
-  ljf_must(!present::cj_true(read(), "lit") && at() == rt.now(), "muted bell")
+  ljf_must(!read().lit && at() == rt.now(), "muted bell")
   rt.advance(100)
   core.prefs_override = None
-  ljf_must(present::cj_true(read(), "lit") && at() == rt.now(), "bell restored")
+  ljf_must(read().lit && at() == rt.now(), "bell restored")
   rt.advance(100)
   core.prefs_override = Some(ljf_parse("{\"jobsSeen\":{\"" + CH_WS + "\":[\"" + addr + "/j\"]}}"))
-  ljf_must(!present::cj_true(read(), "lit") && at() == rt.now(), "seen job")
+  ljf_must(!read().lit && at() == rt.now(), "seen job")
   rt.advance(100)
   core.station_usage.long_jobs_again = true
   let _ = read()
@@ -57,7 +57,7 @@ test "longJobs keeps the shaped tree at the old clock and follows remote owners,
   ljf_must(at() == rt.now(), "deadline refresh uses now")
   rt.advance(100)
   ljf_jobs(core, addr, [present::cj_with(job, "state", base_codec::json_str("exited"))])
-  ljf_must(base_codec::json_stringify(read()).contains("exited") && at() == rt.now(), "exit at the new clock")
+  ljf_must(core_bus::view_text(core_bus::TypedView::LongJobs(read())).1.contains("exited") && at() == rt.now(), "exit at the new clock")
   core.made.topic_gone(protocol::topic_key(topic))
   ljf_must(!core.made.entries.contains(key), "release the projection with its clock")
   core.db.close()
@@ -118,9 +118,9 @@ test "longJobs makes a changed output or notice once and ignores replaced notice
     rt.advance(100)
     let clock = present::PresentClock::{ now: rt.now(), offset_min: core.utc_offset_min, lang: core.lang, origin: input.origin }
     let calls : Array[Int64] = []
-    let _ = core.made_long_jobs(key, clock, input, fn(_ : String) -> Option[present::JobFrom] { None }, fn(c : present::PresentClock) -> base_codec::Json {
+    let _ = core.made_long_jobs(key, clock, input, fn(_ : String) -> Option[present::JobFrom] { None }, fn(c : present::PresentClock) -> (present::LongJobsRaw, Option[core_bus::TypedLongJobsView]) {
       calls.push(c.now)
-      present::long_jobs(input.jobs, c)
+      present::long_jobs_eval(input.jobs, c)
     })
     ljf_must(calls == [rt.now()], "only the current clock")
   }
@@ -128,5 +128,89 @@ test "longJobs makes a changed output or notice once and ignores replaced notice
   read(output)
   read(present::cj_with(output, "notices", ljf_parse("[{\"text\":\"new\",\"at\":1234}]")))
   ljf_must(same_job_notices(ljf_parse("[{\"ago\":\"then\"}]"), ljf_parse("[{\"clock\":\"now\"}]")), "decorations are replaced")
+  core.db.close()
+}
+
+test "longJobs malformed jobs emit Null and clear any cached valid view" {
+  let rt = effect::Runtime::new()
+  rt.advance(1800000000)
+  let core = ljf_core(rt, sqlite_shell::SqliteShell::new(rt), "long-malformed", 1)
+  let addr = ch_st("st0")
+  let topic = protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS))] }
+  let at = "out\u{1}" + protocol::topic_key(topic)
+  let good = ljf_job("j-ok", "s", rt.now() - 2L * LJF_HR)
+  ljf_jobs(core, addr, [good])
+  let first_job = fn(v : core_bus::TypedLongJobsView) -> core_bus::TypedJob {
+    if v.groups.length() > 0 && v.groups.items[0].jobs.length() > 0 {
+      v.groups.items[0].jobs.items[0]
+    } else {
+      match v.other_groups {
+        Some(og) if og.length() > 0 && og.items[0].jobs.length() > 0 => og.items[0].jobs.items[0]
+        _ => panic("expected at least one job in longJobs view")
+      }
+    }
+  }
+  match core.evaluate_long_jobs_topic(1L, topic) {
+    Some(protocol::CoreEvent::View(1L, core_bus::TypedView::LongJobs(v))) => ljf_must(first_job(v).id == "j-ok", "expected valid job j-ok")
+    other => panic("expected valid initial longJobs view, got " + (match other { Some(protocol::CoreEvent::Value(_, j, _)) => base_codec::json_stringify(j); _ => "non-value" }))
+  }
+  ljf_must(core.made.entries.contains(at), "valid longJobs must be cached")
+
+  let bad_cases = [
+    [ljf_parse("{\"id\":\"j\",\"name\":\"J\",\"state\":\"running\",\"startedAt\":" + (rt.now() - 2L * LJF_HR).to_string() + ",\"notices\":[{\"text\":\"ready\"}]}")],
+    [ljf_parse("{\"id\":\"j2\",\"state\":\"running\",\"startedAt\":" + (rt.now() - 2L * LJF_HR).to_string() + "}")],
+    [good, ljf_parse("{\"id\":\"j3\",\"name\":\"J3\",\"state\":\"running\",\"startedAt\":" + (rt.now() - 2L * LJF_HR).to_string() + ",\"notices\":[{\"text\":\"missing-at\"}]}")],
+  ]
+  for jobs in bad_cases {
+    rt.advance(100)
+    ljf_jobs(core, addr, jobs)
+    match core.evaluate_long_jobs_topic(2L, topic) {
+      Some(protocol::CoreEvent::Value(2L, base_codec::Json::Null, None)) => ()
+      _ => panic("malformed longJobs must return Null")
+    }
+    ljf_must(!core.made.entries.contains(at), "malformed longJobs must not leave cached valid entry")
+  }
+
+  // Exact exponent/i64 fields survive the full sync path without rounding or dropping port.
+  rt.advance(100)
+  let exact = ljf_parse("{\"id\":\"j-exact\",\"session\":\"s\",\"name\":\"svc\",\"state\":\"running\",\"startedAt\":" + (rt.now() - 2L * LJF_HR).to_string() + ",\"port\":3e3,\"restarts\":9007199254740993}")
+  ljf_jobs(core, addr, [exact])
+  match core.evaluate_long_jobs_topic(3L, topic) {
+    Some(protocol::CoreEvent::View(3L, core_bus::TypedView::LongJobs(v))) => {
+      let j = first_job(v)
+      ljf_must(j.port == Some(3000L) && j.restarts == 9007199254740993L, "exact port/restarts lost in sync path")
+    }
+    _ => panic("expected valid exact-int longJobs view")
+  }
+
+  // Updating a valid cached view to runCount boundary values (with runs: []) stays View and keeps exact i64.
+  for expected in [9007199254740993L, 9223372036854775807L] {
+    rt.advance(100)
+    let rc_job = ljf_parse("{\"id\":\"j-rc\",\"session\":\"s\",\"name\":\"rc\",\"state\":\"running\",\"startedAt\":" + (rt.now() - 2L * LJF_HR).to_string() + ",\"runs\":[],\"runCount\":" + expected.to_string() + "}")
+    ljf_jobs(core, addr, [rc_job])
+    match core.evaluate_long_jobs_topic(4L, topic) {
+      Some(protocol::CoreEvent::View(4L, core_bus::TypedView::LongJobs(v))) => {
+        let j = first_job(v)
+        ljf_must(j.run_count == Some(expected), "exact runCount lost in sync path: " + expected.to_string())
+      }
+      _ => panic("expected View for runCount=" + expected.to_string())
+    }
+  }
+
+  // Exact nextRunAt survives into scheduleView.nextAt in the full sync path (every=true includes schedules).
+  let every_topic = protocol::Topic::{ name: "longJobs", params: [("scope", base_codec::json_str(CH_WS)), ("every", base_codec::json_bool(true))] }
+  rt.advance(100)
+  let sched_job = ljf_parse("{\"id\":\"j-sc\",\"session\":\"s\",\"name\":\"sc\",\"state\":\"running\",\"kind\":\"schedule\",\"watch\":true,\"startedAt\":" + (rt.now() - 2L * LJF_HR).to_string() + ",\"schedule\":{\"type\":\"interval\",\"everySec\":7200,\"tz\":\"UTC\",\"mode\":\"wake\",\"paused\":false,\"nextRunAt\":9007199254740993}}")
+  ljf_jobs(core, addr, [sched_job])
+  match core.evaluate_long_jobs_topic(5L, every_topic) {
+    Some(protocol::CoreEvent::View(5L, core_bus::TypedView::LongJobs(v))) => {
+      let j = first_job(v)
+      match (j.schedule, j.schedule_view) {
+        (Some(s), Some(sv)) => ljf_must(s.next_run_at == Some(9007199254740993L) && sv.next_at == Some(9007199254740993L), "nextRunAt/nextAt lost precision in sync path")
+        _ => panic("expected schedule and scheduleView")
+      }
+    }
+    _ => panic("expected View for schedule nextRunAt")
+  }
   core.db.close()
 }

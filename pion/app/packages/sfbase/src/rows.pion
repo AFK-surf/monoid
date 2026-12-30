@@ -1388,9 +1388,14 @@ pub fn long_jobs_every_asked(ws : String) -> collections::OrderedMap[String, cod
 /// How many are left up long in the workspace (the `longJobs` topic): the viewer's own and the others' (`otherCount`),
 /// so that what shows them says all of it.
 pub fn long_jobs(src : Source, w : Workspace) -> Int {
-  let value = src.topic("longJobs", long_jobs_asked(w.id)).get().value
-  collections::arr_fold(settings::items(value, "groups"), 0, fn(n, g) { n + settings::items(Some(g), "jobs").length() }) +
-  settings::number(value, "otherCount").to_int()
+  match long_jobs_view(src.topic("longJobs", long_jobs_asked(w.id)).get().value) {
+    Some(lv) => {
+      let mut n = 0
+      for g in lv.groups.items { n += g.jobs.length() }
+      n + lv.other_count.unwrap_or(0L).to_int()
+    }
+    Option::None => 0
+  }
 }
 
 ///|
@@ -1440,7 +1445,10 @@ pub fn long_stop(station : String, job : Option[codec::Json]) -> (String, codec:
 /// Whether those left up long light the rail's bell (the `longJobs` topic's `lit`: one it has not shown yet, and the
 /// bell lit by them).
 pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
-  settings::flag(src.topic("longJobs", long_jobs_summary_asked(w.id)).get().value, "lit")
+  match long_jobs_view(src.topic("longJobs", long_jobs_summary_asked(w.id)).get().value) {
+    Some(lv) => lv.lit
+    Option::None => false
+  }
 }
 
 ///|
@@ -1451,18 +1459,21 @@ pub fn long_jobs_lit(src : Source, w : Workspace) -> Bool {
 /// one of those told gone meanwhile tells nothing more, one not among them does.
 pub fn long_jobs_shown(v : view::View, src : Source, w : Workspace, shown : () -> Bool) -> Unit {
   // (the ids told last while they light it)
-  let told : signals::Ref[Array[codec::Json]] = signals::ref_new([])
+  let told : signals::Ref[Array[String]] = signals::ref_new([])
   v.reacts(fn() {
     if !shown() { return Option::None }
-    let rows = src.topic("longJobs", long_jobs_asked(w.id)).get().value
-    if settings::flag(rows, "lit") { Some(settings::field(rows, "ids").unwrap_or(codec::Json::Array([]))) } else { Option::None }
+    match long_jobs_view(src.topic("longJobs", long_jobs_asked(w.id)).get().value) {
+      Some(lv) if lv.lit => Some(lv.ids.items.to_array())
+      _ => Option::None
+    }
   }, fn(lit) {
     match lit {
-      Some(ids) => {
-        let now = match ids { .Array(xs) => xs, _ => [] }
+      Some(now) => {
         if now.length() > 0 && collections::arr_all(now, fn(id) { told.v.contains(id) }) { return }
         told.v = now
-        let seen = codec::Json::Object(collections::ordered_map_from_array([(w.id, ids)]))
+        let ids_j : Array[codec::Json] = []
+        for id in now { ids_j.push(codec::Json::String(id)) }
+        let seen = codec::Json::Object(collections::ordered_map_from_array([(w.id, codec::Json::Array(ids_j))]))
         signals::untracked(fn() { (src.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("jobsSeen", seen)])), answer_unread) })
       }
       Option::None => told.v = []

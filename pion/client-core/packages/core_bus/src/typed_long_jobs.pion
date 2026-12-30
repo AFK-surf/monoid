@@ -1,0 +1,159 @@
+// Long-running jobs and services (`longJobs`, `shared/shapes/usage.ts` `LongJobsView`, `LongJobsGroup`),
+// directly reusing `TypedJob` from `typed_chat.pion` with zero `base_codec::Json`.
+// - Field names and key order follow `shapes_gen.pion` 1:1.
+// - `lit` defaults to `false` and `ids` defaults to `[]` when omitted.
+// - `otherGroups`, `otherCount` (exact `u32` via `read_int_in`), and `otherText` omit `None` on write and
+//   accept both omitted keys and explicit `null` on decode.
+// - Both decoders track known keys with an independent `Int64` bitmap and reject duplicate known keys
+//   (including `\uXXXX`-escaped equivalent keys and explicit `null` followed by the same key).
+// - Unknown keys are skipped cleanly.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedLongJobsGroup {
+  pub key : String
+  pub head : String
+  pub jobs : Rows[TypedJob]
+}
+
+#derive(Eq)
+pub struct TypedLongJobsView {
+  pub groups : Rows[TypedLongJobsGroup]
+  pub lit : Bool
+  pub ids : Rows[String]
+  pub other_groups : Option[Rows[TypedLongJobsGroup]]
+  pub other_count : Option[Int64]
+  pub other_text : Option[String]
+}
+
+pub impl json::WriteJson for TypedLongJobsGroup {
+  fn write_json(self : TypedLongJobsGroup, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"key\":")
+    json::write_json_string(sb, self.key)
+    sb.write_string(",\"head\":")
+    json::write_json_string(sb, self.head)
+    sb.write_string(",\"jobs\":")
+    self.jobs.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedLongJobsGroup {
+  fn read_json(r : json::Reader) -> Result[TypedLongJobsGroup, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int64 = 0L
+    let mut key : Option[String] = None
+    let mut head : Option[String] = None
+    let mut jobs : Option[Rows[TypedJob]] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "key" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          key = Some(json::at_key(r.read_string(), k)?)
+        }
+        "head" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          head = Some(json::at_key(r.read_string(), k)?)
+        }
+        "jobs" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          jobs = Some(json::at_key(Rows::read_json(r), k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let key = match key { Some(v) => v; None => return Err(r.missing_key("key")) }
+    let head = match head { Some(v) => v; None => return Err(r.missing_key("head")) }
+    let jobs = match jobs { Some(v) => v; None => return Err(r.missing_key("jobs")) }
+    Ok(TypedLongJobsGroup::{ key, head, jobs })
+  }
+}
+
+pub impl json::WriteJson for TypedLongJobsView {
+  fn write_json(self : TypedLongJobsView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"groups\":")
+    self.groups.write_json(sb)
+    sb.write_string(",\"lit\":")
+    sb.write_string(if self.lit { "true" } else { "false" })
+    sb.write_string(",\"ids\":")
+    self.ids.write_json(sb)
+    match self.other_groups {
+      Some(og) => {
+        sb.write_string(",\"otherGroups\":")
+        og.write_json(sb)
+      }
+      None => ()
+    }
+    match self.other_count {
+      Some(n) => {
+        sb.write_string(",\"otherCount\":")
+        n.write_json(sb)
+      }
+      None => ()
+    }
+    match self.other_text {
+      Some(t) => {
+        sb.write_string(",\"otherText\":")
+        json::write_json_string(sb, t)
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedLongJobsView {
+  fn read_json(r : json::Reader) -> Result[TypedLongJobsView, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int64 = 0L
+    let mut groups : Option[Rows[TypedLongJobsGroup]] = None
+    let mut lit : Bool = false
+    let mut ids : Rows[String] = Rows::of([])
+    let mut other_groups : Option[Rows[TypedLongJobsGroup]] = None
+    let mut other_count : Option[Int64] = None
+    let mut other_text : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "groups" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          groups = Some(json::at_key(Rows::read_json(r), k)?)
+        }
+        "lit" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          lit = json::at_key(r.read_bool(), k)?
+        }
+        "ids" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          ids = json::at_key(Rows::read_json(r), k)?
+        }
+        "otherGroups" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          other_groups = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), k)?) }
+        }
+        "otherCount" => {
+          if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16L
+          other_count = if r.take_null() { None } else { Some(json::at_key(r.read_int_in(0L, 4294967295L, "u32"), k)?) }
+        }
+        "otherText" => {
+          if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 32L
+          other_text = read_opt_str(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let groups = match groups { Some(v) => v; None => return Err(r.missing_key("groups")) }
+    Ok(TypedLongJobsView::{ groups, lit, ids, other_groups, other_count, other_text })
+  }
+}

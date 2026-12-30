@@ -1072,3 +1072,15 @@ test "lock_draft_view and lock_live_view decode typed values and enforce sensiti
   }
   if core_bus::view_is_sensitive(core_bus::TypedView::LockLive(true)) { panic("lockLive must not be sensitive") }
 }
+
+test "long_jobs_view decodes native and JSON values and converts TypedJob without round-trip" {
+  let raw = "{\"groups\":[{\"key\":\"services\",\"head\":\"Services  1\",\"jobs\":[{\"id\":\"j1\",\"session\":\"s1\",\"name\":\"dev\",\"state\":\"running\",\"port\":3000,\"command\":\"npm start\",\"restarts\":2,\"notices\":[{\"at\":100,\"text\":\"ok\",\"ago\":\"1m\"}],\"tone\":\"up\",\"service\":true,\"open\":true,\"age\":\"2 h\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"chat\":{\"id\":\"c1\",\"title\":\"Fix\",\"archived\":false,\"working\":true},\"stop\":{\"call\":\"terminal.end\",\"terminal\":\"t1\",\"word\":\"End\"}}]}],\"lit\":true,\"ids\":[\"ws1/st1/j1\"],\"otherCount\":1,\"otherText\":\"Others · 1\"}"
+  guard long_jobs_view(Some(tt_codec(raw))) is Some(v) else { panic("long_jobs_view failed") }
+  if !v.lit || v.other_count != Some(1L) || v.other_text != Some("Others · 1") || v.groups.length() != 1 { panic("long_jobs_view mismatch") }
+  if core_bus::view_is_sensitive(core_bus::TypedView::LongJobs(v)) { panic("longJobs must not be sensitive") }
+  let j_codec = typed_job_to_codec_json(v.groups.items[0].jobs.items[0])
+  if settings::text(Some(j_codec), "id") != "j1" || settings::number(Some(j_codec), "port").to_int() != 3000 || settings::text(settings::field(Some(j_codec), "chat"), "title") != "Fix" || settings::text(settings::field(Some(j_codec), "stop"), "terminal") != "t1" {
+    panic("typed_job_to_codec_json mismatch: " + j_codec.stringify())
+  }
+  if long_jobs_view(Option::None).is_some() || long_jobs_view(Some(codec::Json::Null)).is_some() { panic("empty longJobs accepted") }
+}
