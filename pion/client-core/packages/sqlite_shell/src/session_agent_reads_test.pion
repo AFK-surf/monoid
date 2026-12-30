@@ -372,13 +372,36 @@ test "thread and outline projections match session_detail including marks, order
       }
     }
   }
-  // Volatile overlay holding invalid JSON falls back from meta fast path to read detail.session.
+  // P2-1: Duplicate session + 513-deep split detail keeps baseline None and flags '16...'.
   db.verified_tables.set("session_detail", true)
   db.verified_tables.set("session_detail_meta", true)
-  let vk = "0{\"key\":\"summary\"}"
-  store::session_volatile_put(db, st, vk, true, "{bad")
+  let deep_dup_k = "deep-dup-sess"
+  let deep_dup_d = "{\"session\":1,\"session\":2,\"threadIds\":[1],\"x\":" + sar_deep(512) + "}"
+  sar_session(db, st, deep_dup_k, 1, Some("{}"), None, Some(deep_dup_d))
+  // P2-2: Pure split key with valid disk summary hits meta fast path (1 SQL), and falls back (2 SQL) when volatile summary is invalid.
+  let vk = "vol-split"
+  sar_session(db, st, vk, 1, Some("{\"key\":\"summary\"}"), None, Some(large))
+  let _ = sdm_fill(db, 64)
+  sar_must(sdm_meta(db, st, deep_dup_k).unwrap_or("").starts_with("16"), "deep dup session meta -> 16: " + sdm_meta(db, st, deep_dup_k).unwrap_or("none"))
+  sar_must(store::session_detail(db, st, deep_dup_k).is_none() && store::session_detail_session_and_threads(db, st, deep_dup_k).is_none(), "deep dup session matches baseline None")
+  sar_must(sdm_meta(db, st, vk).unwrap_or("").starts_with("13"), "vol-split meta -> 13: " + sdm_meta(db, st, vk).unwrap_or("none"))
+  let vfrom1 = sh.ran.length()
   match store::session_detail_session_and_threads(db, st, vk) {
-    Some((session, _)) => sar_must(base_codec::json_stringify(session) == "{\"key\":\"held\"}", "volatile invalid summary falls back to detail session")
+    Some((session, _)) => {
+      let mut detail_sql = 0
+      for i in vfrom1..<sh.ran.length() { if sh.ran[i].contains("FROM session AS s") { detail_sql += 1 } }
+      sar_must(base_codec::json_stringify(session) == "{\"key\":\"summary\"}" && detail_sql == 1 && sh.ran[vfrom1].contains("session_detail_meta"), "clean split outline uses 1 meta SQL")
+    }
+    None => panic("missing clean split outline")
+  }
+  store::session_volatile_put(db, st, vk, true, "{bad")
+  let vfrom2 = sh.ran.length()
+  match store::session_detail_session_and_threads(db, st, vk) {
+    Some((session, _)) => {
+      let mut detail_sql = 0
+      for i in vfrom2..<sh.ran.length() { if sh.ran[i].contains("FROM session AS s") { detail_sql += 1 } }
+      sar_must(base_codec::json_stringify(session) == "{\"key\":\"held\"}" && detail_sql == 2 && sh.ran[vfrom2].contains("session_detail_meta") && !sh.ran[vfrom2 + 1].contains("session_detail_meta"), "volatile invalid summary falls back with 2 detail SQL")
+    }
     None => panic("missing volatile fallback result")
   }
   store::session_volatile_clear(db, st, Some(vk))

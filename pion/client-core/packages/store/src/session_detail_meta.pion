@@ -8,7 +8,7 @@
 // `maint_session_detail_migrate` moves one, and for details written before, a few a step after the first views
 // (`session.detailMeta`), never on an open.
 //
-// `meta`: '0' (no JSON object), or '1' (legacy v3) / '2' (no duplicate threadIds) / '3' (duplicate threadIds), '1' where the jobs need the detail '2' for an empty array, else '0', the `threadIds` array's text
+// `meta`: '0' (no JSON object), or '1', second byte '0'..'2' (legacy v3), '3'..'5' (v4, no dup threadIds/session), '6'..'8' (v4, dup threadIds/session) encoding jobs (0=none,1=need,2=empty), the `threadIds` array's text
 // ('' where none), char(30), the connect ('' where none). The array's text holds no 0x1E (JSON escapes it), so the
 // connect is all after the first; no length is said, as SQLite counts code points and Pion UTF-16 units.
 
@@ -22,19 +22,22 @@ fn sdm_duplicate_jobs(d : String) -> String {
   ") WHERE key='jobs' LIMIT 1 OFFSET 1))"
 }
 
-fn sdm_duplicate_threads(d : String) -> String {
-  "((" + d + " GLOB '*\"threadIds\"*\"threadIds\"*' OR " + d +
+fn sdm_duplicate_keys(d : String) -> String {
+  "(((" + d + " GLOB '*\"threadIds\"*\"threadIds\"*' OR " + d +
   " GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(" + d +
-  ") WHERE key='threadIds' LIMIT 1 OFFSET 1))"
+  ") WHERE key='threadIds' LIMIT 1 OFFSET 1)) OR ((" + d +
+  " GLOB '*\"session\"*\"session\"*' OR " + d +
+  " GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(" + d +
+  ") WHERE key='session' LIMIT 1 OFFSET 1)))"
 }
 
 /// The `meta` of detail text `d` (an expression naming it), as `CARD_FIELDS` would read its parts (its `instr(d,'\u')`
 /// asked as a `GLOB`, the same answer without counting characters through the text).
 fn sdm_expr(d : String) -> String {
-  "CASE WHEN json_valid(" + d + ") THEN CASE WHEN json_type(" + d + ")='object' THEN CASE WHEN " +
-  sdm_duplicate_threads(d) + " THEN '3' ELSE '2' END||CASE WHEN (json_type(" + d +
-  ",'$.jobs')='array' AND json_array_length(" + d + ",'$.jobs')>0) OR json_type(" + d + ",'$.jobs')='text' THEN '1' WHEN " +
-  sdm_duplicate_jobs(d) + " THEN '1' WHEN json_type(" + d + ",'$.jobs')='array' THEN '2' ELSE '0' END||coalesce(CASE WHEN json_type(" + d +
+  "CASE WHEN json_valid(" + d + ") THEN CASE WHEN json_type(" + d + ")='object' THEN '1'||(CASE WHEN " +
+  sdm_duplicate_keys(d) + " THEN 6 ELSE 3 END+CASE WHEN (json_type(" + d +
+  ",'$.jobs')='array' AND json_array_length(" + d + ",'$.jobs')>0) OR json_type(" + d + ",'$.jobs')='text' THEN 1 WHEN " +
+  sdm_duplicate_jobs(d) + " THEN 1 WHEN json_type(" + d + ",'$.jobs')='array' THEN 2 ELSE 0 END)||coalesce(CASE WHEN json_type(" + d +
   ",'$.threadIds')='array' THEN json_extract(" + d + ",'$.threadIds') END,'')||char(30)||coalesce(CASE WHEN json_type(" + d +
   ",'$.session.connect')='text' THEN json_extract(" + d + ",'$.session.connect') END,'') ELSE '0' END ELSE '0' END"
 }
@@ -64,9 +67,9 @@ fn sdm_get(fields : Array[(String, base_codec::Json)], name : String) -> Option[
 fn sdm_of_fields(fields : Array[(String, base_codec::Json)]) -> Option[String] {
   if sdm_count(fields, "jobs") > 1 || sdm_count(fields, "session") > 1 || sdm_count(fields, "threadIds") > 1 { return None }
   let jobs = match sdm_get(fields, "jobs") {
-    Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => "2"
-    Some(base_codec::Json::Arr(_)) | Some(base_codec::Json::Str(_)) => "1"
-    _ => "0"
+    Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => "5"
+    Some(base_codec::Json::Arr(_)) | Some(base_codec::Json::Str(_)) => "4"
+    _ => "3"
   }
   let ids = match sdm_get(fields, "threadIds") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -98,7 +101,7 @@ fn sdm_of_fields(fields : Array[(String, base_codec::Json)]) -> Option[String] {
     }
     _ => ""
   }
-  Some("2" + jobs + ids + "\u{1e}" + connect)
+  Some("1" + jobs + ids + "\u{1e}" + connect)
 }
 
 /// The details after the cursor a step makes rows of, by `session_detail`'s key alone (no detail page read).
@@ -108,12 +111,12 @@ let SDM_KEYS : String = "SELECT d.station, d.key FROM session_detail AS d WHERE 
 // Revisit only missing rows and old '11' rows without an overlay. Inline details take precedence.
 let SDM_RANGE : String = " FROM session_detail AS d WHERE (d.station, d.key) >= (?1, ?2) AND (d.station, d.key) <= (?3, ?4) AND EXISTS (SELECT 1 FROM session AS s WHERE s.station = d.station AND s.key = d.key AND s.detail IS NULL)"
 let SDM_NO_JOBS : String = " AND NOT EXISTS (SELECT 1 FROM session_detail_jobs AS sdj WHERE sdj.station=d.station AND sdj.key=d.key)"
-let SDM_NEEDS_DETAIL : String = "EXISTS (SELECT 1 FROM session_detail_meta AS m WHERE m.station=d.station AND m.key=d.key AND substr(m.meta,1,1) IN ('1','2','3') AND substr(m.meta,2,1)='1')"
+let SDM_NEEDS_DETAIL : String = "EXISTS (SELECT 1 FROM session_detail_meta AS m WHERE m.station=d.station AND m.key=d.key AND substr(m.meta,1,2) IN ('11','14','17'))"
 
 fn sdm_fill_sql(split : Bool) -> String {
   "INSERT INTO session_detail_meta (station, key, meta) SELECT st, k, " + sdm_expr("dt") +
   " FROM (SELECT d.station AS st, d.key AS k, d.detail AS dt" + SDM_RANGE +
-  " AND (NOT EXISTS (SELECT 1 FROM session_detail_meta AS m WHERE m.station=d.station AND m.key=d.key) OR EXISTS (SELECT 1 FROM session_detail_meta AS m WHERE m.station=d.station AND m.key=d.key AND substr(m.meta,1,1)='1') OR (" +
+  " AND (NOT EXISTS (SELECT 1 FROM session_detail_meta AS m WHERE m.station=d.station AND m.key=d.key) OR EXISTS (SELECT 1 FROM session_detail_meta AS m WHERE m.station=d.station AND m.key=d.key AND substr(m.meta,1,2) IN ('10','11','12')) OR (" +
   SDM_NEEDS_DETAIL + (if split { SDM_NO_JOBS } else { "" }) +
   ")) LIMIT -1 OFFSET 0) WHERE 1 ON CONFLICT (station, key) DO UPDATE SET meta = excluded.meta WHERE session_detail_meta.meta IS NOT excluded.meta"
 }
