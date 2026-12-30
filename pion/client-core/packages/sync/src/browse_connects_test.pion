@@ -7,6 +7,7 @@
 import "base_codec"
 import "core_bus"
 import "effect"
+import "i18n"
 import "mesh"
 import "sqlite_shell"
 import "views"
@@ -493,16 +494,36 @@ test "4H-16a station.poster: retries 503/429/408 with backoff, fails after 3 att
   let _ = rt.run_ready()
   ch_must(bc_s(ch_later(core, 26)).contains("\"type\":\"image/jpeg\""), "Retry-After recovered")
 
-  let q6b = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"ra9.mp4\"}"
-  let path6b = "/sessions/s1/poster?name=ra9.mp4"
-  ch_must(ch_call(core, 29, "station.poster", q6b).is_none(), "429 Retry-After=9 starts async")
+  let q6b = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"ra6.mp4\"}"
+  let path6b = "/sessions/s1/poster?name=ra6.mp4"
+  ch_must(ch_call(core, 29, "station.poster", q6b).is_none(), "429 Retry-After=6 starts async")
   let _ = rt.run_ready()
-  st1.answer("GET", path6b, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "9")])
+  st1.answer("GET", path6b, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "6")])
   let _ = rt.run_ready()
-  let _ = rt.advance(5000)
+  let _ = rt.advance(6000)
   let _ = rt.run_ready()
-  ch_must(st1.count("GET", path6b) == 1, "Retry-After=9 exceeds 5s budget and does not retry early")
-  ch_must(bc_s(ch_later(core, 29)).contains("\"error\""), "Retry-After=9 answered error")
+  ch_must(st1.count("GET", path6b) == 1, "Retry-After=6 exceeds 5s budget and does not retry early")
+  ch_must(bc_s(ch_later(core, 29)).contains("\"error\""), "Retry-After=6 answered error")
+
+  // 6c. Retry-After=5 allowed once (exhausts 5s total budget); second Retry-After=5 fails immediately without waiting.
+  let q6c = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"ra5.mp4\"}"
+  let path6c = "/sessions/s1/poster?name=ra5.mp4"
+  ch_must(ch_call(core, 33, "station.poster", q6c).is_none(), "429 Retry-After=5 starts async")
+  let _ = rt.run_ready()
+  st1.answer("GET", path6c, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "5")])
+  let _ = rt.run_ready()
+  let _ = rt.advance(4999)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path6c) == 1, "Retry-After=5 waits past 4999ms")
+  let _ = rt.advance(1)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path6c) == 2, "Retry-After=5 fires at 5000ms")
+  st1.answer("GET", path6c, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "5")])
+  let _ = rt.run_ready()
+  let _ = rt.advance(6000)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path6c) == 2, "second Retry-After=5 exceeds total 5s budget")
+  ch_must(bc_s(ch_later(core, 33)).contains("\"error\""), "second Retry-After=5 answered error")
 
   // 7. Transient host network failure retries and recovers; interrupted does not retry.
   let q7 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"net.mp4\"}"
@@ -567,6 +588,42 @@ test "4H-16a station.poster: retries 503/429/408 with backoff, fails after 3 att
   let _ = rt.run_ready()
   ch_must(st1.count("GET", path11) == 1, "EffectError::Interrupt must not retry")
   ch_must(bc_s(ch_later(core, 32)).contains("\"error\""), "EffectError::Interrupt answered error")
+
+  // 9. Fixed protocol MeshErrors (head_too_long, reply_no_status) must NOT retry.
+  for pair in [(34, "head_too_long"), (35, "reply_no_status")] {
+    let (cid, mkey) = pair
+    let qp = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"" + mkey + ".mp4\"}"
+    let pathp = "/sessions/s1/poster?name=" + mkey + ".mp4"
+    ch_must(ch_call(core, cid, "station.poster", qp).is_none(), mkey + " starts async")
+    let _ = rt.run_ready()
+    st1.fail_err("GET", pathp, mesh::MeshError::new("mesh", mesh::say(mkey), "connection reset by peer", false).to_effect_error())
+    let _ = rt.run_ready()
+    let _ = rt.advance(3000)
+    let _ = rt.run_ready()
+    ch_must(st1.count("GET", pathp) == 1, mkey + " must not retry")
+    ch_must(bc_s(ch_later(core, cid)).contains("\"error\""), mkey + " answered error")
+  }
+
+  // 10. English MeshError::cut with cause="EOF" formats as core-misc.host.network and retries to 200.
+  mesh::set_language("en")
+  core.lang = "en"
+  let en_cut = mesh::MeshError::new("mesh", mesh::say("cut"), "EOF", false).to_effect_error()
+  let en_err = station_transport_failure(en_cut, "en", "")
+  ch_must(en_err.code == "host" && en_err.message == i18n::tr("en", "core-misc.host.network"), "en cut EOF must map to host.network, got: " + en_err.message)
+  let q12 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"encut.mp4\"}"
+  let path12 = "/sessions/s1/poster?name=encut.mp4"
+  ch_must(ch_call(core, 36, "station.poster", q12).is_none(), "en cut EOF starts async")
+  let _ = rt.run_ready()
+  st1.fail_err("GET", path12, en_cut)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path12) == 1, "en cut EOF waits before retry")
+  let _ = rt.advance(250)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path12) == 2, "en cut EOF retried after 250ms")
+  st1.answer("GET", path12, 200, "JPEG-EN")
+  let _ = rt.run_ready()
+  ch_must(bc_s(ch_later(core, 36)).contains("\"type\":\"image/jpeg\""), "en cut EOF recovered")
+  mesh::set_language("zh")
 }
 
 test "4H-16a composer.picture: none of a file not in the draft, pasted, or not kept here" {

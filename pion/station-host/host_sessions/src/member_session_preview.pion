@@ -39,10 +39,11 @@ enum PosterOutcome {
 struct PosterSlot {
   done : host_runtime::CancelToken
   outcome : Mutex[Array[PosterOutcome]]
+  next : Mutex[Array[Option[PosterSlot]]]
 }
 
 fn PosterSlot::new() -> PosterSlot {
-  PosterSlot::{ done: host_runtime::CancelToken::new(), outcome: Mutex::new([PosterOutcome::Pending]) }
+  PosterSlot::{ done: host_runtime::CancelToken::new(), outcome: Mutex::new([PosterOutcome::Pending]), next: Mutex::new([None]) }
 }
 
 fn PosterSlot::finish_outcome(self : PosterSlot, out : PosterOutcome) -> Unit {
@@ -53,6 +54,16 @@ fn PosterSlot::read_outcome(self : PosterSlot) -> PosterOutcome {
   let mut out = PosterOutcome::Pending
   self.outcome.with_lock(fn(xs : Array[PosterOutcome]) -> Unit { out = xs[0] })
   out
+}
+
+fn PosterSlot::get_next(self : PosterSlot) -> Option[PosterSlot] {
+  let mut n : Option[PosterSlot] = None
+  self.next.with_lock(fn(xs : Array[Option[PosterSlot]]) -> Unit { n = xs[0] })
+  n
+}
+
+fn PosterSlot::set_next(self : PosterSlot, slot : PosterSlot) -> Unit {
+  self.next.with_lock(fn(xs : Array[Option[PosterSlot]]) -> Unit { xs[0] = Some(slot) })
 }
 
 enum PosterLease {
@@ -69,12 +80,37 @@ fn PosterFlight::new() -> PosterFlight {
 }
 
 fn PosterFlight::acquire(self : PosterFlight, poster_path : String) -> PosterLease {
+  self.acquire_after(poster_path, None)
+}
+
+fn PosterFlight::acquire_after(self : PosterFlight, poster_path : String, prev : Option[PosterSlot]) -> PosterLease {
   let mut lease : Option[PosterLease] = None
   self.active.with_lock(fn(m : Map[String, PosterSlot]) -> Unit {
+    match prev {
+      Some(p) =>
+      match p.get_next() {
+        Some(ns) => {
+          lease = Some(PosterLease::Waiter(ns))
+          return
+        }
+        None => ()
+      }
+      None => ()
+    }
     match m.get(poster_path) {
-      Some(slot) => lease = Some(PosterLease::Waiter(slot))
+      Some(slot) => {
+        match prev {
+          Some(p) => p.set_next(slot)
+          None => ()
+        }
+        lease = Some(PosterLease::Waiter(slot))
+      }
       None => {
         let slot = PosterSlot::new()
+        match prev {
+          Some(p) => p.set_next(slot)
+          None => ()
+        }
         m.set(poster_path, slot)
         lease = Some(PosterLease::Leader(slot))
       }
@@ -92,6 +128,12 @@ fn PosterFlight::release(self : PosterFlight, poster_path : String, slot : Poste
     let _ = m.remove(poster_path)
   })
   host_runtime::cancel(slot.done)
+}
+
+fn poster_bytes_ready(b : Bytes) -> Bool {
+  b.length() > 4 &&
+  b[0] == 0xff.to_byte() && b[1] == 0xd8.to_byte() &&
+  b[b.length() - 2] == 0xff.to_byte() && b[b.length() - 1] == 0xd9.to_byte()
 }
 
 fn poster_ready(path : String) -> Bool {
@@ -130,6 +172,7 @@ fn poster_ensure_outcome_with(
   }
   let stop_tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
   let mut made = false
+  let mut prev_slot : Option[PosterSlot] = None
   while true {
     if host_runtime::cancelled(stop_tok) || !can_continue() {
       return PosterOutcome::Failed
@@ -140,7 +183,7 @@ fn poster_ensure_outcome_with(
     if path_stat_kind(video) != "file" {
       return PosterOutcome::Failed
     }
-    match flight.acquire(poster_path) {
+    match flight.acquire_after(poster_path, prev_slot) {
       PosterLease::Waiter(slot) => {
         if !wait { return PosterOutcome::Failed }
         on_wait()
@@ -156,12 +199,14 @@ fn poster_ensure_outcome_with(
             if poster_ready(p) { return PosterOutcome::Ready(p) }
             if poster_ready(poster_path) { return PosterOutcome::Ready(poster_path) }
             if made { return PosterOutcome::Failed }
+            prev_slot = Some(slot)
           }
           PosterOutcome::NoPoster => return PosterOutcome::NoPoster
           PosterOutcome::Failed => return PosterOutcome::Failed
           PosterOutcome::Takeover | PosterOutcome::Pending => {
             if poster_ready(poster_path) { return PosterOutcome::Ready(poster_path) }
             if made { return PosterOutcome::Failed }
+            prev_slot = Some(slot)
           }
         }
       }
@@ -646,10 +691,13 @@ fn run_session_open(w : World, stop : host_runtime::CancelToken, found : base_co
   }
 }
 
-fn try_qlmanage_poster(work : PosterWork, video : String, thumbs_dir : String, poster_path : String) -> Bool {
+fn try_qlmanage_poster(work : PosterWork, video : String, thumbs_dir : String, poster_path : String, unknown : Array[Bool]) -> Bool {
   if station_sys::os_name() != "darwin" { return false }
   let tmp_dir = thumbs_dir + "/ql-" + host_upkeep::random_hex(4)
-  let _ = station_sys::mkdir_p(tmp_dir)
+  if !station_sys::mkdir_p(tmp_dir) {
+    unknown[0] = true
+    return false
+  }
   let mut ok = false
   match work.command(["qlmanage", "-t", "-s", "640", "-o", tmp_dir, video], 30000) {
     Ok(_) => {
@@ -694,34 +742,55 @@ fn discard_image_thumbs(image : String, thumbs_dir : String) -> Unit {
 fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String, outcome? : Array[PosterOutcome]) -> Option[String] {
   let tried = [false]
   let unknown = [false]
-  let seen = PosterWork::{ ..work, run: fn(args : Array[String], ms : Int) -> Result[String,String] {
-    let r = (work.run)(args,ms)
-    tried[0] = true
-    match r {
-      // (sips and ffmpeg name what they write last, qlmanage the movie: a whole JPEG written and no poster after is one
-      // that could not be kept)
-      Ok(_) => { let out = args[args.length() - 1]; if out != video && poster_ready(out) { unknown[0] = true } }
-      // (`run_output`'s words: one that exited by itself, one not installed)
-      Err(e) => if !e.starts_with("exit ") && !e.starts_with("ENOENT: ") { unknown[0] = true }
-    }
-    r
-  } }
+  let seen = PosterWork::{
+    ..work,
+    run: fn(args : Array[String], ms : Int) -> Result[String,String] {
+      let r = (work.run)(args,ms)
+      tried[0] = true
+      match r {
+        // (sips names what it writes last, qlmanage the movie: a whole JPEG written and no poster after is one
+        // that could not be kept)
+        Ok(_) => { let out = args[args.length() - 1]; if out != video && poster_ready(out) { unknown[0] = true } }
+        // (`run_output`'s words: one that exited by itself, one not installed)
+        Err(e) => if !e.starts_with("exit ") && !e.starts_with("ENOENT: ") { unknown[0] = true }
+      }
+      r
+    },
+    run_bytes: fn(args : Array[String], ms : Int) -> Result[Bytes,String] {
+      let r = (work.run_bytes)(args, ms)
+      tried[0] = true
+      match r {
+        Ok(_) => ()
+        Err(e) => if !e.starts_with("exit ") && !e.starts_with("ENOENT: ") { unknown[0] = true }
+      }
+      r
+    },
+  }
   let res = poster_ensure_outcome_with(seen.flight, video, thumbs_dir, fn(poster_path : String) -> PosterOutcome {
     let mut made_ok = false
-    if try_qlmanage_poster(seen, video, thumbs_dir, poster_path) {
+    let mut store_failed = false
+    if try_qlmanage_poster(seen, video, thumbs_dir, poster_path, unknown) {
       made_ok = true
     } else {
-      let tmp = poster_path + ".tmp." + host_upkeep::random_hex(4) + ".jpg"
-      let result = seen.command([
+      // Output JPEG to pipe:1 so generation never touches thumbs_dir; Pion owns write/rename to classify I/O failures as 503.
+      let result = seen.command_bytes([
         "ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file",
         "-format_whitelist", VIDEO_FORMATS, "-threads", "2", "-ss", "0", "-i", video,
         "-map", "0:V:0", "-frames:v", "1", "-threads", "1", "-filter_threads", "1", "-q:v", "4",
-        "-vf", "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease", tmp,
+        "-vf", "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease",
+        "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
       ], 30000)
-      if result.is_ok() && seen.left(30000) > 0 && poster_ready(tmp) && station_sys::rename(tmp, poster_path) {
-        made_ok = true
-      } else {
-        let _ = station_sys::unlink(tmp)
+      match result {
+        Ok(jpeg) if seen.left(30000) > 0 && poster_bytes_ready(jpeg) => {
+          let tmp = poster_path + ".tmp." + host_upkeep::random_hex(4) + ".jpg"
+          if station_sys::write_file_mode(tmp, jpeg, 420, false) && station_sys::rename(tmp, poster_path) {
+            made_ok = true
+          } else {
+            let _ = station_sys::unlink(tmp)
+            store_failed = true
+          }
+        }
+        _ => ()
       }
     }
     if made_ok && poster_ready(poster_path) {
@@ -729,16 +798,11 @@ fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String,
     } else if seen.deadline > 0L || host_runtime::cancelled(seen.stop) {
       // Short-deadline preheat or cancelled leader allows one wait=true GET waiter to take over.
       PosterOutcome::Takeover
+    } else if store_failed {
+      // Valid JPEG was generated but writing/renaming into thumbs_dir failed (read-only, EACCES, ENOSPC, target dir).
+      PosterOutcome::Failed
     } else if tried[0] && !unknown[0] && seen.left(1) > 0 {
-      // Probe cache directory writability before caching a permanent 404 (no poster).
-      let probe = poster_path + ".probe." + host_upkeep::random_hex(4)
-      let writable = station_sys::write_file_mode(probe, "1".to_bytes(), 384, false)
-      let _ = station_sys::unlink(probe)
-      if writable {
-        PosterOutcome::NoPoster
-      } else {
-        PosterOutcome::Failed
-      }
+      PosterOutcome::NoPoster
     } else {
       // Full-budget GET failure/timeout: share 503 across all waiters instead of re-running serially.
       PosterOutcome::Failed
@@ -816,16 +880,24 @@ fn SessionPreviewJob::run(self : SessionPreviewJob, w : World) -> Unit {
   }
 }
 
+enum PosterSource {
+  Found(String)
+  Missing
+  IoError(Int)
+}
+
 // A primary entry shadows a legacy one. Only the verified directory is resolved,
 // never a link in place of the movie itself.
-fn poster_upload_dir(data : String, key : String, ws : String, base : String) -> Option[String] {
+fn poster_upload_dir(data : String, key : String, ws : String, base : String) -> PosterSource {
   for pair in session_upload_search_dirs(data, key, ws) {
     let (_, actual) = pair
-    if let Some(st) = station_sys::lstat_raw(actual + "/" + base) {
-      return if st.starts_with("file|") { Some(actual) } else { None }
+    match station_sys::lstat_raw_err(actual + "/" + base) {
+      Ok(st) => return if st.starts_with("file|") { PosterSource::Found(actual) } else { PosterSource::Missing }
+      Err(-2) => ()
+      Err(code) => return PosterSource::IoError(code)
     }
   }
-  None
+  PosterSource::Missing
 }
 
 // Dispatch `GET /sessions/:key/peek`, `GET /sessions/:key/open`, `GET /sessions/:key/poster` off-actor onto WaitPool.
@@ -851,13 +923,17 @@ fn session_preview_route(w : World, db : sql_db::Db, owner : TurnOwner, pool : W
     }
     if wd == "" { return Some(Some(generic(404, "no poster"))) }
     let source = poster_upload_dir(owner.data,key,wd,base)
-    if source.is_none() && !host_upkeep::cloud_away(owner.data,[key]) {
+    if let PosterSource::IoError(_) = source {
+      return Some(Some(said(503, "the poster could not be read")))
+    }
+    let source_opt = match source { PosterSource::Found(dir) => Some(dir); _ => None }
+    if source_opt.is_none() && !host_upkeep::cloud_away(owner.data,[key]) {
       if let Some(file) = restored_preview(db,owner.data,key,wd,base,true) {
         let job = Job::SessionFileAsked(MemberSessionFile::{uploads_dir:owner.data+"/thumbs",base:file,kind:SessionFileKind::Whole,thumb:"restored",thumbs_dir:"",ask:FileAsk::Member(ask)})
         return if pool.submit(job) { Some(None) } else { Some(Some(said(503,"the station is busy; try again shortly"))) }
       }
     }
-    let poster_dir = match source {
+    let poster_dir = match source_opt {
       Some(dir) => dir
       None => match (handoff_file_source_candidates(db, owner.data, key, owner.failover.handoff_here), owner.failover.handoff_plane) {
         (Some((h_ws, cands)), Some(plane)) => {

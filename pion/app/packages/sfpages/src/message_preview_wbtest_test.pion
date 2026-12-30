@@ -399,8 +399,26 @@ test "a video of a chat made as nodes played to its end and closed: opened again
     Some((k, at)) if k == saved_k && at == saved_at => ()
     _ => panic("host reporting 0.0 after optimistic seek without user seek must preserve pv_frames")
   }
-  // Reopen at saved 3200ms, user explicitly seeks via double-tap on left third, then position reaches 0.0 and closes: clears pv_frames.
+  // Reopen at saved 3200ms, double-tap right third (+15s forward), then host reports 0.0: must still preserve pv_frames.
   t.host_says_finger(Some(true))
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n2b = pv_player(t)
+  t.set_player(n2b, position=3200.0, duration=42000.0, ended=false)
+  t.draw()
+  t.tap(330.0, 422.0)
+  t.advance(ui::double_tap_ms / 2.0)
+  t.tap(330.0, 422.0)
+  t.draw()
+  t.set_player(n2b, position=0.0, duration=42000.0, ended=false)
+  t.draw()
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, id) {
+    Some((k, at)) if k == saved_k && at == saved_at => ()
+    _ => panic("forward double-tap followed by host 0.0 must preserve pv_frames")
+  }
+  // Reopen at saved 3200ms, user explicitly seeks to 0 via double-tap on left third, then position reaches 0.0 and closes: clears pv_frames.
   pv_video_tap(t)
   t.run_for(ui::move_most_ms)
   let n3 = pv_player(t)
@@ -418,6 +436,27 @@ test "a video of a chat made as nodes played to its end and closed: opened again
   t.run_for(ui::move_most_ms * 2.0)
   match collections::ordered_map_get_mapkey(sfbase::pv_frames, id) {
     Some((_, at)) => { if !(at == 0.0) { panic("assert_eq failed at message_preview_wbtest.mbt:373") } }
+    Option::None => ()
+  }
+  // Save 3200ms again, reopen, end playback, replay via center double-tap (play_pause while ended), close at 0.0: clears resume position to 0.
+  let _ = pv_left_after(t, 3200.0)
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n4 = pv_player(t)
+  t.set_player(n4, position=42000.0, duration=42000.0, ended=true)
+  t.draw()
+  t.tap(195.0, 422.0)
+  t.advance(ui::double_tap_ms / 2.0)
+  t.tap(195.0, 422.0)
+  t.draw()
+  t.set_player(n4, position=0.0, duration=42000.0, ended=false)
+  t.draw()
+  t.back()
+  t.view_said("{\"still\":{\"view\":\{n4}},\"b\":\"\{pv_hex(pv_png())}\"}") |> ignore
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, id) {
+    Some((_, at)) => { if !(at == 0.0) { panic("replay from ended must clear saved resume position") } }
     Option::None => ()
   }
 }
@@ -662,6 +701,30 @@ test "large video with missing station poster keeps grabbed frame across unmount
   if !ui::has_image(saved_f) || pv_seen(t).length() != 1 || t.query(.Button, label=sf::t("common.retry")) is Some(_) {
     panic("grabbed frame F must remain drawn after empty grab with no retry button")
   }
+  // Reopen and finish playback (ended=true): resume position resets to 0.0, while fallback frame stays drawn with no retry button.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n3 = pv_player(t)
+  t.set_player(n3, position=42000.0, duration=42000.0, ended=true)
+  t.draw()
+  t.back()
+  if !t.view_said("{\"still\":{\"view\":\{n3}},\"b\":\"\{pv_hex(pv_png())}\"}") { panic("ended grab reply") }
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let ended_k = match collections::ordered_map_get_mapkey(sfbase::pv_frames, pv_id) {
+    Some((k, at)) if k != "" && at == 0.0 => k
+    _ => panic("ended large video without fallback must keep frame key with at=0.0")
+  }
+  if !ui::has_image(ended_k) || pv_seen(t).length() != 1 || t.query(.Button, label=sf::t("common.retry")) is Some(_) {
+    panic("ended large video without fallback must keep drawing frame with no retry button")
+  }
+  pv_video_tap(t)
+  let reopened = collections::opt_unwrap(sfbase::viewer.get())
+  if reopened.start_at != -1.0 {
+    panic("ended large video must reopen from start, got start_at=\{reopened.start_at}")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
 }
 
 ///|

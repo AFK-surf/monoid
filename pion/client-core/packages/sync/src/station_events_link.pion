@@ -367,15 +367,30 @@ fn handshake_refusal_core_error(e : effect::EffectError, lang : String, origin :
   }
 }
 
+fn is_retryable_mesh_message(msg : String) -> Bool {
+  msg == mesh::say("cut") ||
+  msg == mesh::say("reply_cut") ||
+  msg == mesh::say("unreached") ||
+  msg == mesh::say("no_reply") ||
+  msg == mesh::say("no_answer")
+}
+
+fn is_fixed_mesh_protocol_error(msg : String) -> Bool {
+  msg == mesh::say("head_too_long") ||
+  msg == mesh::say("reply_no_status") ||
+  msg == mesh::say("reply_unreadable") ||
+  msg == mesh::say("credential_unreadable")
+}
+
 /// Format a station transport failure for user-facing RPCs: decode member-door handshake refusals first,
-/// otherwise classify unrefused mesh transport failures by their structured `cause` before calling `host_failure`.
+/// otherwise map known unrefused mesh transport failures directly to `core-misc.host.network`.
 fn station_transport_failure(e : effect::EffectError, lang : String, origin : String) -> protocol::CoreError {
   match handshake_refusal_core_error(e, lang, origin) {
     Some(ce) => ce
     None =>
     match mesh::mesh_error_of(e) {
-      Some(me) if !me.refused && me.code == "mesh" && (me.cause != "" || me.message == mesh::say("cut")) =>
-      host_failure(lang, if me.cause != "" { me.cause } else { "connection cut" })
+      Some(me) if !me.refused && me.code == "mesh" && is_retryable_mesh_message(me.message) =>
+      protocol::CoreError::{ code: "host", message: i18n::tr(lang, "core-misc.host.network") }
       _ => host_failure(lang, effect_error_text(e))
     }
   }
@@ -387,7 +402,18 @@ fn is_retryable_station_transport_error(e : effect::EffectError, lang : String, 
     return false
   }
   match mesh::mesh_error_of(e) {
-    Some(me) => return !me.refused && me.code == "mesh" && me.cause != "interrupted"
+    Some(me) =>
+    return !me.refused &&
+    me.code == "mesh" &&
+    me.cause != "interrupted" &&
+    (
+      is_retryable_mesh_message(me.message) ||
+      (
+        !is_fixed_mesh_protocol_error(me.message) &&
+        me.cause != "" &&
+        is_transient_station_transport_error(effect::EffectError::Custom(me.cause))
+      )
+    )
     None => ()
   }
   match e {
