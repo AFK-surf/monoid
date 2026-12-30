@@ -169,7 +169,8 @@ pub struct ConnectV2Plugin {
   pub stop : (Ctx) -> proto::InvokeResult
   pub post : (Ctx, proto::Json) -> proto::InvokeResult
   pub card : (Ctx, proto::Json) -> proto::InvokeResult
-  pub ws_frame : (Ctx, Int64, String) -> proto::InvokeResult
+  /// `(ctx, connection, frame, binary)`.
+  pub ws_frame : (Ctx, Int64, String, Bool) -> proto::InvokeResult
   pub timer : (Ctx, Int64) -> proto::InvokeResult
   /// `(ctx, conn, code, reason)`.
   pub ws_closed : (Ctx, Int64, Int64, String) -> proto::InvokeResult
@@ -195,7 +196,7 @@ pub fn dispatch_connect_v2(h : ConnectV2Plugin, op : Int, ctx : Ctx, req : proto
   } else if op == proto::OP_CONNECT_CARD {
     (h.card)(ctx, proto::jget(req, "card").unwrap_or(proto::Json::Null))
   } else if op == proto::OP_CONNECT_WS_FRAME {
-    (h.ws_frame)(ctx, proto::jint_or(req, "conn", 0L), proto::jstr_or(req, "frame", ""))
+    (h.ws_frame)(ctx, proto::jint_or(req, "conn", 0L), proto::jstr_or(req, "frame", ""), proto::jbool(req, "binary").unwrap_or(false))
   } else if op == proto::OP_CONNECT_TIMER {
     (h.timer)(ctx, proto::jint_or(req, "timer", 0L))
   } else if op == proto::OP_CONNECT_WS_CLOSED {

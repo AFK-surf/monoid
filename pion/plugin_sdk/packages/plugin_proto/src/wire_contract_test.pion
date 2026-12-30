@@ -407,4 +407,6 @@ test "wire contract: what a host tells a surface it runs under" {
     Err(xs) => panic(xs[0].path + " " + xs[0].message)
   }
   ck(surface_capabilities(cv2_media, OpClass::Connect) == ["net.http", "timer", "connect.message", "connect.event", "connect.http", "connect.media"], "connect v1alpha2 with media cap")
+  let cv2_media_no_http = effective_manifest(cv2_media, ["connect"])
+  ck(surface_capabilities(cv2_media_no_http, OpClass::Connect) == ["timer", "connect.message", "connect.event"], "connect v1alpha2 with http grant stripped drops connect.http and connect.media")
 }

@@ -902,9 +902,6 @@ fn Harness::inject(self : Harness, secret_ref : String, u : proto::ParsedUrl, he
     return Ok(())
   }
   let plan = proto::plan_secret(self.manifest, secret_ref, u)?
-  if plan.location == "url_path" {
-    return Err(proto::policy_err("secret_location", "a `url_path` secret requires URL placeholder substitution"))
-  }
   match self.secrets.get(plan.secret_key) {
     Some(v) => {
       proto::check_secret_value(v)?

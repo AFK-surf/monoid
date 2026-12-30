@@ -84,6 +84,17 @@ test "connect v2 manifest: defaults preserve v1alpha1 and new fields validate st
     ),
   )
   ck(connect_v2(v2), "v1alpha2 is v2")
+  // C1 keeps host advertisement at v1alpha1 so old drivers never claim v2 plugins before C2 lands.
+  ck(check_point_api(v2, "connect", true) is ApiCompat::HostTooOld(_, _, _), "current host refuses v1alpha2 connect")
+  ck(
+    check_surface_api(
+      v2,
+      "connect",
+      [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 1L }, SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 2L }],
+      true,
+    ) is ApiCompat::Compatible(_),
+    "C2 host speaking v1alpha1+v1alpha2 accepts v1alpha2 connect",
+  )
   ck(connect_has_transport(v2, "ws") && connect_has_transport(v2, "http_poll"), "both transports")
   ck(connect_has_capability(v2, "attachments_in") && !connect_has_capability(v2, "typing"), "capabilities")
   match v2.contributes.connect {
@@ -262,6 +273,37 @@ test "connect v2 security: url_path secret checks and apply_url_path_secret" {
     Err(e) => panic(e)
   }
   ck(check_ws_send_secret(m_url, "bot_tok", parsed_ok, "{\"t\":\"" + WS_SECRET_PLACEHOLDER + "\"}", false) is Err(_), "url_path secret forbidden in ws_send")
+  // plan_secret is header-only (fail-closed for existing host call sites); plan_secret_any returns url_path
+  let parsed_https = match parse_url(ok_url) {
+    Ok(u) => u
+    Err(e) => panic(e)
+  }
+  match plan_secret(m_url, "bot_tok", parsed_https) {
+    Err(pe) => ck(pe.code == "secret_location", "plan_secret rejects url_path: " + pe.code)
+    Ok(_) => panic("plan_secret must reject url_path")
+  }
+  match plan_secret_any(m_url, "bot_tok", parsed_https) {
+    Ok(plan) => ck(plan.location == "url_path", "plan_secret_any returns url_path")
+    Err(pe) => panic("plan_secret_any failed: " + pe.code + ": " + pe.message)
+  }
+  ck(cv2_code(m_url, OpClass::Connect, Effect::HttpRequest(1L, "GET", ok_url, [], "", "bot_tok", BODY_UTF8)) == "secret_location", "HttpRequest rejects url_path secret")
+  let m_ws_url = Manifest::{
+    ..m_url,
+    capabilities: Capabilities::{
+      ..m_url.capabilities,
+      ws: NetCap::{ outbound: ["wss://api.example.com/*"], allow_private_ip: false },
+    },
+  }
+  ck(cv2_code(m_ws_url, OpClass::Connect, Effect::WsConnect(1L, "wss://api.example.com/ws", "bot_tok")) == "secret_location", "WsConnect rejects url_path secret")
+  let m_rt_url = Manifest::{
+    ..m_url,
+    contributes: Contributes::{
+      ..m_url.contributes,
+      provider: Some("runtime"),
+      runtime: Some(RuntimeContrib::{ label: "R", transports: ["http_sse"], framing: "sse", capabilities: [] }),
+    },
+  }
+  ck(cv2_code(m_rt_url, OpClass::Runtime, Effect::RuntimeHttpStreamOpen(1L, "POST", ok_url, [], "{}", "bot_tok", BODY_UTF8)) == "secret_location", "RuntimeHttpStreamOpen rejects url_path secret")
 
   // apply_url_path_secret positive + adversarial cases
   match apply_url_path_secret(ok_url, "123456:ABC-def_9") {
@@ -293,6 +335,15 @@ test "connect v2 security: ConnectHttp timeout, bodyFile and responseMode checks
   ck(cv2_code(no_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="POST", body_file=Some(bf_ok)))) == "capability_missing", "attachments_out required")
   ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="POST", body_file=Some(bf_ok)))) == "ok", "valid multipart upload")
   ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="POST", body="non-empty", body_file=Some(bf_ok)))) == "http_body", "bodyFile + non-empty body rejected")
+  for bad_method in ["GET", "HEAD", "DELETE"] {
+    ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method=bad_method, body_file=Some(bf_ok)))) == "http_method", "bodyFile rejects method " + bad_method)
+  }
+  let req_b64_bf = ConnectHttpReq::{ ..cv2_req(base, "", method="POST", body_file=Some(bf_ok)), body_encoding: BODY_BASE64 }
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, req_b64_bf)) == "http_body", "bodyFile rejects base64 bodyEncoding")
+  let bf_file_ok = HttpBodyFile::{ kind: "file", file_id: "file_123", field_name: "", filename: "cat.png", content_type: "image/png", fields: [] }
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="PUT", body_file=Some(bf_file_ok)))) == "ok", "valid file upload")
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="PUT", body_file=Some(HttpBodyFile::{ ..bf_file_ok, fields: [("k", "v")] })))) == "http_body", "file bodyFile rejects fields")
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="PUT", body_file=Some(HttpBodyFile::{ ..bf_file_ok, field_name: "photo" })))) == "http_body", "file bodyFile rejects fieldName")
 
   for bad_id in ["", "../etc/passwd", "a/b", "a\\b", ".", "foo..bar", "bad\nid"] {
     let bf_bad = HttpBodyFile::{ ..bf_ok, file_id: bad_id }
@@ -330,6 +381,44 @@ test "connect v2 security: EmitConnectEvent validation and MediaStaged secret ec
   ck(check_connect_event(m, msg_ok).is_ok(), "valid message event")
   ck(check_connect_event(m, obj([("type", js("status")), ("state", js("connected")), ("detail", js("ok"))])).is_ok(), "valid status event")
   ck(check_connect_event(m, obj([("type", js("message.edited")), ("channel", js("room-1")), ("messageId", js("m-1")), ("text", js("edited"))])).is_ok(), "edited without externalUid ok")
+  let card_ok = obj([
+    ("type", js("card.answered")),
+    ("channel", js("room-1")),
+    ("externalUid", js("u-1")),
+    ("messageId", js("m-c1")),
+    ("cardId", js("card-1")),
+    ("choices", Json::Arr([js("approve")])),
+  ])
+  let card_text_ok = obj([
+    ("type", js("card.answered")),
+    ("channel", js("room-1")),
+    ("externalUid", js("u-1")),
+    ("messageId", js("m-c2")),
+    ("cardId", js("card-2")),
+    ("text", js("confirmed")),
+  ])
+  let reaction_ok = obj([
+    ("type", js("reaction")),
+    ("channel", js("room-1")),
+    ("externalUid", js("u-1")),
+    ("messageId", js("m-r1")),
+    ("emoji", js("+1")),
+    ("action", js("add")),
+  ])
+  for ev in [card_ok, card_text_ok, reaction_ok] {
+    ck(check_connect_event(m, ev).is_ok(), "valid event: " + json_text(ev))
+    let eff = Effect::EmitConnectEvent(1L, ev)
+    match effect_of_json(effect_json(eff)) {
+      Ok(back) => ck(json_text(effect_json(back)) == json_text(effect_json(eff)), "round-trip event")
+      Err(why) => panic("event round-trip failed: " + why)
+    }
+  }
+  ck(check_connect_event(m, obj([("type", js("card.answered")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-c3")), ("choices", Json::Arr([js("yes")]))])).is_err(), "card.answered requires cardId")
+  ck(check_connect_event(m, obj([("type", js("card.answered")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-c4")), ("cardId", js("card-4"))])).is_err(), "card.answered requires choices or non-empty text")
+  ck(check_connect_event(m, obj([("type", js("card.answered")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-c5")), ("cardId", js("card-5")), ("choices", Json::Arr([]))])).is_err(), "card.answered rejects empty choices")
+  ck(check_connect_event(m, obj([("type", js("reaction")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-r2")), ("action", js("add"))])).is_err(), "reaction requires emoji")
+  ck(check_connect_event(m, obj([("type", js("reaction")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-r3")), ("emoji", js("ok")), ("action", js("toggle"))])).is_err(), "reaction rejects unknown action")
+  ck(check_connect_event(m, obj([("type", js("reaction")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-r4")), ("emoji", js("bad\n")), ("action", js("remove"))])).is_err(), "reaction rejects ctrl emoji")
 
   // Negative cases
   ck(check_connect_event(m, obj([("type", js("exec"))])).is_err(), "invalid type rejected")

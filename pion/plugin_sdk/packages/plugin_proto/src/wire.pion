@@ -252,12 +252,12 @@ pub fn surface_capabilities_for_slot(m : Manifest, cls : OpClass, slot : String)
     body_file: None,
     response_mode: "",
   }
-  if may(Effect::ConnectHttp(1L, empty_connect_http)) && connect_v2(m) && caps.http.outbound.length() > 0 {
+  let can_connect_http = may(Effect::ConnectHttp(1L, empty_connect_http)) && connect_v2(m) && caps.http.outbound.length() > 0
+  if can_connect_http {
     out.push("connect.http")
-  }
-  if connect_v2(m) && cls == OpClass::Connect &&
-  (connect_has_capability(m, "attachments_in") || connect_has_capability(m, "attachments_out")) {
-    out.push("connect.media")
+    if connect_has_capability(m, "attachments_in") || connect_has_capability(m, "attachments_out") {
+      out.push("connect.media")
+    }
   }
   if may(Effect::EmitSchedSignal(1L, "", "", "", 0L)) && caps.sched_signal_prefix.is_some() {
     out.push("sched.signal")

@@ -983,8 +983,7 @@ fn is_fake_v6(ip : IpAddr) -> Bool {
   }
 }
 
-/// How to inject secret `secret_ref` into a request to `u`, if the manifest allows it.
-pub fn plan_secret(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[InjectPlan, PolicyError] {
+fn plan_secret_raw(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[InjectPlan, PolicyError] {
   for s in m.capabilities.secrets {
     if s.key != secret_ref {
       continue
@@ -1005,6 +1004,21 @@ pub fn plan_secret(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[I
     return Err(policy_err("secret_host", "secret `" + secret_ref + "` may not be sent to " + u.host))
   }
   Err(policy_err("secret_unknown", "no secret `" + secret_ref + "` in the manifest"))
+}
+
+/// How to inject a header-located secret `secret_ref` into a request to `u`; fails closed on `url_path` secrets so
+/// existing header-only host call sites can never inject an empty header name.
+pub fn plan_secret(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[InjectPlan, PolicyError] {
+  let plan = plan_secret_raw(m, secret_ref, u)?
+  if plan.location == "url_path" {
+    return Err(policy_err("secret_location", "a `url_path` secret may not be injected as a header"))
+  }
+  Ok(plan)
+}
+
+/// How to inject secret `secret_ref` (either `header` or `url_path`) into a request to `u`.
+pub fn plan_secret_any(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[InjectPlan, PolicyError] {
+  plan_secret_raw(m, secret_ref, u)
 }
 
 /// Re-checks a redirect from `from` to `location`. Relative-path locations are refused; a
