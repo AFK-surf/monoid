@@ -640,7 +640,7 @@ test "encrypted cloud backup: show mismatched keys and station errors, ignore mi
           s3_targets_topic(s, name, query, fn(items) {
             let target = if second {
               let red = ws_said(Some(items[1]), "level", settings::str("red"))
-              let expired = ws_said(red, "statusLine", settings::str("S3 403: "))
+              let expired = ws_said(red, "statusLine", settings::str("Broker authentication failed"))
               ws_said(expired, "keyFingerprint", settings::str(fp))
             } else { ws_said(Some(items[1]), "error", settings::str("S3 429: ")) }
             [items[0], target.unwrap_or(codec::Json::Null)]
@@ -654,7 +654,7 @@ test "encrypted cloud backup: show mismatched keys and station errors, ignore mi
     }
     let different = fp == "ba4f0052"
     if words.contains("各 Station 加密密钥不一致，无法共享同一份云备份") != different || words.contains("密钥指纹") ||
-    words.contains("S3 403: ") || words.contains("S3 429: ") { panic("wrong warning for " + fp) }
+    words.contains("Broker authentication failed") || words.contains("S3 429: ") { panic("wrong warning for " + fp) }
     if different { cloud_audit(t, "divergent keys and failed cloud backups") }
   }
   sf::set_comma_look(saved)
@@ -777,21 +777,40 @@ test "encrypted cloud backup: two workspaces on one station keep distinct target
   }
 }
 
-/// Reconnecting a failed destination updates existing holders first. Never
-/// propagate a rejected change, expose its raw error, or replace recovery keys.
-test "encrypted cloud backup: only authentication failures offer repair, never limits or temporary failures" {
-  for message in ["S3 401: ", "S3 403", "HTTP 401", "403", "Unauthorized", "FORBIDDEN"] {
+///|
+test "encrypted cloud backup: distinguish refused credentials, full plans, network failures and unknown errors" {
+  for message in ["HTTP 401", "403", "Unauthorized", "FORBIDDEN", "AUTH REFUSED"] {
     if !replica_auth_error(message) { panic("missed " + message) }
   }
+  let quota = 1073741824.0
+  let boundary = quota - 67108864.0
+  let full = "云备份空间已满。"
+  let temporary = "Willow 云备份暂时失败。"
+  let refused = "Willow 云备份暂停，请重新连接。"
   for issue in [
-    ("S3 429: ", 1073741824.0, 0.0, true, "云备份空间已满。", false),
-    ("S3 429: ", 0.0, 10.0, true, "本月写入次数已达上限（10 / 10）", false),
-    ("S3 429: ", 1073741823.0, 7.0, true, "Willow 云备份暂时失败。", false),
-    ("timeout after 1401 ms", 0.0, 0.0, true, "Willow 云备份暂时失败。", false),
-    ("S3 401: ", 0.0, 0.0, true, "Willow 云备份暂停，请重新连接。", true),
-    ("", 0.0, 0.0, false, "云备份已暂停，请重新连接。", true),
+    ("S3 429: ", quota, 0.0, true, full, "none"),
+    ("S3 429: ", quota - 1.0, 10.0, true, "本月写入次数已达上限（10 / 10）", "none"),
+    ("S3 429: ", quota - 1.0, 7.0, true, full, "none"),
+    ("S3 HTTP 429", boundary + 1.0, 0.0, true, full, "none"),
+    ("S3 upload failed: HTTP 429", quota - 1.0, 0.0, true, full, "none"),
+    ("Broker 429", quota - 1.0, 0.0, true, full, "none"),
+    ("S3 429: ", boundary, 0.0, true, temporary, "menu"),
+    ("S3 429: ", 0.0, 0.0, true, temporary, "menu"),
+    ("Broker request failed", quota - 1.0, 0.0, true, temporary, "menu"),
+    ("HTTP 1429", quota - 1.0, 0.0, true, temporary, "menu"),
+    ("the S3/R2 target is not reached", 0.0, 0.0, true, temporary, "none"),
+    ("S3 request failed or timed out", 0.0, 0.0, true, temporary, "none"),
+    ("S3 upload failed: offline", 0.0, 0.0, true, temporary, "none"),
+    ("Broker request cancelled", 0.0, 0.0, true, temporary, "none"),
+    ("timeout after 1401 ms", 0.0, 0.0, true, temporary, "none"),
+    ("the S3/R2 target refused this station's credentials", 0.0, 0.0, true, refused, "inline"),
+    ("S3 refused the credentials. Check the access keys and bucket permissions.", 0.0, 0.0, true, refused, "inline"),
+    ("S3 upload failed: auth refused", 0.0, 0.0, true, refused, "inline"),
+    ("Broker authentication failed", 0.0, 0.0, true, refused, "inline"),
+    ("", 0.0, 0.0, false, "云备份已暂停，请重新连接。", "inline"),
   ] {
     let (error, used, puts, token, expected, repair) = issue
+    let mut requested = false
     let t = setting_tester(.Backup, 390.0, h=844.0, platform=2, mode="settings-backup-cloud-on", over=fn(s) {
       sfbase::Source::{ ..s, topic_read: fn(name, params) {
         s3_targets_topic(s, name, params, fn(items) {
@@ -799,22 +818,28 @@ test "encrypted cloud backup: only authentication failures offer repair, never l
         })
       }, call: fn(name, params, done) {
         if name == "workspace.replicaStatus" { done(Ok(replica_test_status(true, 1.0, token, used=used, puts=puts))) }
+        else if name == "workspace.issueReplicaToken" { requested = true; done(Ok(replica_test_token())) }
         else { (s.call)(name, params, done) }
       } }
     })
     t.run_for(ui::move_most_ms)
-    if t.find(expected) is None || (t.query(.Button, label="重新连接") is Some(_)) != repair ||
-    t.find("同步到其余 1 台") is Some(_) { panic("wrong advice for " + expected) }
-    if !repair {
+    if t.find(expected) is None || (t.query(.Button, label="重新连接") is Some(_)) != (repair == "inline") ||
+    (t.find(full) is Some(_)) != (expected == full) || t.find("同步到其余 1 台") is Some(_) { panic("wrong advice for " + error + " expected " + expected) }
+    if repair != "inline" {
       t.click(.Button, label=sf::t("common.more"))
       presented_in(t)
-      if t.find("停用云备份") is None || t.find("重新连接") is Some(_) { panic("misleading repair in menu") }
+      if t.find("停用云备份") is None || (t.find("重新连接") is Some(_)) != (repair == "menu") { panic("wrong menu for " + error) }
+      if repair == "menu" {
+        rpc_click_menu(t, "重新连接")
+        presented_in(t)
+        if !requested { panic("could not reconnect from the menu") }
+      }
       sf::presenters_reset()
     }
   }
 }
 
-///|
+/// Only sync after existing holders accept the new connection. Preserve their recovery keys.
 test "encrypted cloud backup: repair a failed holder before syncing its settings to the rest" {
   for stop in ["", "issue", "write", "sync"] {
     let events : Array[String] = []
@@ -823,7 +848,7 @@ test "encrypted cloud backup: repair a failed holder before syncing its settings
     let t = setting_tester(.Backup, 390.0, h=844.0, platform=2, mode="settings-backup-cloud-on", over=fn(s) {
       sfbase::Source::{ ..s, topic_read: fn(name, params) {
         s3_targets_topic(s, name, params, fn(items) {
-          [items[0], ws_said(Some(items[1]), "error", settings::str("S3 401: ")).unwrap_or(codec::Json::Null)]
+          [items[0], ws_said(Some(items[1]), "error", settings::str("the S3/R2 target refused this station's credentials")).unwrap_or(codec::Json::Null)]
         })
       }, call: fn(name, params, done) {
         match name {

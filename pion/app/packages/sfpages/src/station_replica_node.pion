@@ -55,9 +55,13 @@ fn replica_recover(status : Option[codec::Json]) -> Bool {
   replica_history(status) || settings::flag(status, "has_token")
 }
 
-fn replica_storage_full(status : Option[codec::Json]) -> Bool {
-  let quota = settings::number(status, "storage_gib")
-  quota > 0.0 && settings::number(status, "used_bytes") >= quota * 1073741824.0
+fn replica_storage_full(status : Option[codec::Json], state : ReplicaCoverage) -> Bool {
+  let quota = settings::number(status, "storage_gib") * 1073741824.0
+  if quota <= 0.0 { return false }
+  let remaining = quota - settings::number(status, "used_bytes")
+  // A rejected upload never adds its bytes. The largest replica object is 64 MiB.
+  remaining <= 0.0 || (remaining < 67108864.0 && !replica_puts_full(status) &&
+    collections::arr_iter(state.failures).any(fn(f) { f.1 == .Http429 }))
 }
 
 fn replica_puts_full(status : Option[codec::Json]) -> Bool {
@@ -66,11 +70,11 @@ fn replica_puts_full(status : Option[codec::Json]) -> Bool {
 }
 
 fn replica_blocked(status : Option[codec::Json], state : ReplicaCoverage) -> Bool {
-  state.read_only || settings::number(status, "storage_gib") <= 0.0 || replica_storage_full(status) || replica_puts_full(status)
+  state.read_only || settings::number(status, "storage_gib") <= 0.0 || replica_storage_full(status, state) || replica_puts_full(status)
 }
 
 fn replica_needs_reconnect(status : Option[codec::Json], state : ReplicaCoverage) -> Bool {
-  !settings::flag(status, "has_token") || collections::arr_iter(state.failures).any(fn(f) { f.1 })
+  !settings::flag(status, "has_token") || collections::arr_iter(state.failures).any(fn(f) { f.1 == .Auth })
 }
 
 fn replica_action(status : Option[codec::Json], state : ReplicaCoverage) -> String {
@@ -94,7 +98,7 @@ fn replica_disabled(action : String, status : Option[codec::Json], state : Repli
   match action {
     "enable" => empty || !state.holders.is_empty() || state.missing.is_empty() || state.conflict
     "reconnect" => state.holders.is_empty() || replica_blocked(status, state) ||
-    (!state.failures.is_empty() && !replica_needs_reconnect(status, state))
+    (settings::flag(status, "has_token") && !state.failures.is_empty() && collections::arr_iter(state.failures).all(fn(f) { f.1 == .Network }))
     "sync" => state.target_id == "" || replica_action(status, state) != "sync"
     "disable" => state.read_only || (state.holders.is_empty() && !(replica_history(status) && settings::flag(status, "has_token")))
     _ => true
@@ -322,21 +326,43 @@ struct ReplicaCoverage {
   missing : Array[(String, String, String, core_bus::TypedCopyBackup)]
   target_id : String
   divergent_keys : Bool
-  failures : Array[(String, Bool)] // Station name and whether the service refused its credentials.
+  failures : Array[(String, ReplicaFailure)]
   read_only : Bool
   conflict : Bool
 }
 
-/// Station reports S3 failures as "S3 <status>[: ...]". A 429 alone cannot
-/// tell us which limit was reached. Only the workspace knows its usage.
-fn replica_auth_error(message : String) -> Bool {
-  let error = utf16::to_lower(message).trim()
-  if error.contains("unauthorized") || error.contains("forbidden") { return true }
+#derive(Eq)
+enum ReplicaFailure {
+  Auth
+  Network
+  Http429
+  Other
+}
+
+fn replica_http_code(error : String, code : String) -> Bool {
+  if !error.contains(code) { return false }
   let words = error.replace(":", " ").split(" ")
   for i in 0..<words.length() {
-    if (words[i] == "401" || words[i] == "403") && (i == 0 || words[i - 1] == "s3" || words[i - 1] == "http") { return true }
+    if words[i] == code && (i == 0 || words[i - 1] == "s3" || words[i - 1] == "http" || words[i - 1] == "broker") { return true }
   }
   false
+}
+
+/// Station often reports a refusal in words instead of an HTTP status.
+fn replica_auth_error(message : String) -> Bool {
+  let error = utf16::to_lower(message).trim()
+  error.contains("refused this station's credentials") || error.contains("refused the credentials") ||
+  error.contains("auth refused") || error.contains("broker authentication failed") ||
+  error.contains("unauthorized") || error.contains("forbidden") || replica_http_code(error, "401") || replica_http_code(error, "403")
+}
+
+fn replica_failure(message : String) -> ReplicaFailure {
+  if replica_auth_error(message) { return .Auth }
+  let error = utf16::to_lower(message).trim()
+  if replica_http_code(error, "429") { return .Http429 }
+  if error.contains("not reached") || error.contains("timed out") || error.contains("timeout") ||
+  error.contains("offline") || error.contains("cancelled") { return .Network }
+  .Other
 }
 
 fn replica_coverage(targets : Array[(String, String, String, core_bus::TypedCopyBackup)], domain : String) -> ReplicaCoverage {
@@ -360,7 +386,7 @@ fn replica_coverage(targets : Array[(String, String, String, core_bus::TypedCopy
         }
         let error = item.error.unwrap_or("").trim()
         if error != "" || item.level == "red" {
-          failures.push((t.2, replica_auth_error(if error == "" { item.status_line } else { error })))
+          failures.push((t.2, replica_failure(if error == "" { item.status_line } else { error })))
         }
       }
       holders.push(t)
@@ -375,15 +401,15 @@ fn replica_coverage(targets : Array[(String, String, String, core_bus::TypedCopy
 fn replica_trouble(state : ReplicaCoverage, status : Option[codec::Json]) -> String {
   let lines : Array[String] = []
   if state.divergent_keys { lines.push(sf::t("web-pages.backup.replica.divergentKeys")) }
-  if replica_storage_full(status) {
+  if replica_storage_full(status, state) {
     lines.push(sf::t("web-pages.backup.replica.storageFull"))
   } else if !replica_puts_full(status) && settings::number(status, "storage_gib") > 0.0 {
     if !settings::flag(status, "has_token") {
       lines.push(sf::t("web-pages.backup.replica.paused"))
     } else {
       for failure in state.failures {
-        let (station, auth) = failure
-        lines.push(sf::t(if auth { "web-pages.backup.replica.backupFailed" } else { "web-pages.backup.replica.temporary" }, args=[("station", station)]))
+        let (station, kind) = failure
+        lines.push(sf::t(if kind == .Auth { "web-pages.backup.replica.backupFailed" } else { "web-pages.backup.replica.temporary" }, args=[("station", station)]))
       }
     }
   }
