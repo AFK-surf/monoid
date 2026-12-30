@@ -7,7 +7,9 @@ import type { Directory } from "./directory";
 import {
   CLEANUP_RETRY_BACKOFF_SEC,
   CONTROL_PUT_TIMEOUT_MS,
+  DELETE_BATCH_TIMEOUT_MS,
   encodeS3Path,
+  FENCE_GC_LOCK_SEC,
   formatFencePinHeader,
   INFLIGHT_STALE_SEC,
   isCleanListPrefix,
@@ -262,10 +264,18 @@ function escapeXml(value: string): string {
 }
 
 function hasCompleteListXml(xml: string): boolean {
-  if (!/<\/ListBucketResult>/i.test(xml)) return false;
-  const opens = (xml.match(/<Key>/g) ?? []).length;
-  const closes = (xml.match(/<\/Key>/g) ?? []).length;
-  return opens === closes;
+  if (!/<ListBucketResult(?:\s|>)/i.test(xml) || !/<\/ListBucketResult>\s*$/i.test(xml)) return false;
+  const keyOpens = (xml.match(/<Key(?:\s|>)/gi) ?? []).length;
+  const keyCloses = (xml.match(/<\/Key>/gi) ?? []).length;
+  if (keyOpens !== keyCloses) return false;
+  const contentsOpens = (xml.match(/<Contents(?:\s|>)/gi) ?? []).length;
+  if (contentsOpens !== keyOpens) return false;
+  const countMatch = /<KeyCount>([\s\S]*?)<\/KeyCount>/i.exec(xml);
+  if (countMatch) {
+    const rawCount = countMatch[1]!.trim();
+    if (!/^\d+$/.test(rawCount) || Number(rawCount) !== keyOpens) return false;
+  }
+  return true;
 }
 
 /** Strips the tenant `${workspace}/` prefix from ListObjectsV2 XML and fails closed on any foreign key or truncated XML. */
@@ -321,10 +331,16 @@ function parseListPage(xml: string, workspace: string): { keys: string[]; isTrun
   const isTruncated = truncMatch[1]!.toLowerCase() === "true";
   const tenantPrefix = `${workspace}/`;
   const keys: string[] = [];
-  for (const m of xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g)) {
+  for (const m of xml.matchAll(/<Key(?:\s[^>]*)?>([\s\S]*?)<\/Key>/gi)) {
     const decoded = unescapeXml(m[1]!);
     if (!decoded.startsWith(tenantPrefix)) return null;
     keys.push(decoded.slice(tenantPrefix.length));
+  }
+  const contentsCount = (xml.match(/<Contents(?:\s|>)/gi) ?? []).length;
+  if (contentsCount !== keys.length) return null;
+  const countMatch = /<KeyCount>([\s\S]*?)<\/KeyCount>/i.exec(xml);
+  if (countMatch && (!/^\d+$/.test(countMatch[1]!.trim()) || Number(countMatch[1]!.trim()) !== keys.length)) {
+    return null;
   }
   const tokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml);
   const nextToken = tokenMatch ? unescapeXml(tokenMatch[1]!) : null;
@@ -424,6 +440,7 @@ async function deleteObjectsBatch(
         "content-md5": contentMd5,
       },
       body,
+      signal: AbortSignal.timeout(DELETE_BATCH_TIMEOUT_MS),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -928,14 +945,22 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
     if (lock.needsReconcile) return reply({ error: "fence_busy" }, 503);
   }
 
-  const { workspace, opId, snapshotGen } = lock;
+  const { workspace, opId, snapshotGen, startedAtSec } = lock;
+  const lockExpiresAtSec = startedAtSec + FENCE_GC_LOCK_SEC;
   const deleted: string[] = [];
   const errors: { key: string; code: string; message: string }[] = [];
   try {
     if (uniqueKeys.length > 0) {
       const client = r2Client(r2);
       for (let i = 0; i < uniqueKeys.length; i += S3_DELETE_BATCH_SIZE) {
-        if (i > 0) {
+        if (i === 0) {
+          if (Math.floor(clock.now() / 1000) >= lockExpiresAtSec) {
+            for (const rem of uniqueKeys) {
+              errors.push({ key: rem, code: "LockLost", message: "GC lock expired before first batch delete" });
+            }
+            break;
+          }
+        } else {
           const renewed = await dir.replicaRenewGcLock(workspace, fenceKey, opId, clock.now());
           if (!renewed.ok) {
             for (const rem of uniqueKeys.slice(i)) {
@@ -951,7 +976,7 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
       }
     }
   } finally {
-    await dir.replicaFinishGcDelete(workspace, fenceKey, opId, deleted, snapshotGen, clock.now());
+    await dir.replicaFinishGcDelete(workspace, fenceKey, opId, deleted, snapshotGen, startedAtSec);
   }
   return reply({ deleted, errors });
 }
@@ -1109,7 +1134,9 @@ export async function reconcileReplicaState(env: Env, limit = 20): Promise<void>
         const lenRaw = head.headers.get("content-length")?.trim() ?? "";
         const etag = strongTag(head.headers.get("etag")?.trim());
         if (/^\d+$/.test(lenRaw) && etag) {
-          await dir.replicaCommitObjectPut(row.workspace, row.id, row.key, null, Number(lenRaw), etag, nowMs);
+          const actualSize = Number(lenRaw);
+          const restoredSha = row.target_size === actualSize ? row.target_sha256 : null;
+          await dir.replicaCommitObjectPut(row.workspace, row.id, row.key, restoredSha, actualSize, etag, nowMs);
         } else {
           await dir.replicaRetryStaleInflight(row.id, nowSec + RECONCILE_RETRY_BACKOFF_SEC);
         }

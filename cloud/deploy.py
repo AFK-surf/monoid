@@ -695,7 +695,7 @@ def _is_valid_strict_host(host: str, is_ipv6: bool) -> bool:
     if not all(_DNS_LABEL_RE.fullmatch(label) for label in labels):
         return False
     last = labels[-1]
-    return not last.isdigit() and not re.fullmatch(r"0[xX][0-9a-fA-F]+", last)
+    return not last.isdigit() and not re.fullmatch(r"0[xX][0-9a-fA-F]*", last)
 
 
 def _validate_https_origin(raw_url: object, label: Path) -> str:
@@ -732,14 +732,18 @@ def _validate_https_origin(raw_url: object, label: Path) -> str:
     return raw_url.rstrip("/")
 
 
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"invalid JSON constant: {token}")
+
+
 def replica_r2() -> dict:
     if not REPLICA_R2.exists():
         print(f"note: {REPLICA_R2} is missing; encrypted replica broker is disabled")
         return {}
     raw = re.sub(r"^[ \t\r\n]+|[ \t\r\n]+$", "", REPLICA_R2.read_text())
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
+        data = json.loads(raw, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError):
         sys.exit(f"{REPLICA_R2}: expected {{endpoint, bucket, access_key_id, secret_access_key, region?}}")
     if not isinstance(data, dict):
         sys.exit(f"{REPLICA_R2}: expected {{endpoint, bucket, access_key_id, secret_access_key, region?}}")

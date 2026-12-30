@@ -1406,9 +1406,9 @@ export class CoreDirectory extends DurableObject<Env> {
     opId: string,
     deletedKeys: readonly string[],
     snapshotGen: number,
-    nowMs: number,
+    startedAtSec: number,
   ) {
-    return this.#replica.finishGcDelete(workspace, fenceKey, opId, deletedKeys, snapshotGen, nowMs);
+    return this.#replica.finishGcDelete(workspace, fenceKey, opId, deletedKeys, snapshotGen, startedAtSec);
   }
 
   replicaCleanupDue(nowSec: number, limit = 10) {

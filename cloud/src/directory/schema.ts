@@ -243,6 +243,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       op_id TEXT NOT NULL,
       inflight_id TEXT,
       source TEXT NOT NULL,
+      started_at INTEGER NOT NULL DEFAULT 0,
       expires_at INTEGER NOT NULL,
       PRIMARY KEY (workspace, key)
     );

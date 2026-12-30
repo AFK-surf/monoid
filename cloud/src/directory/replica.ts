@@ -17,9 +17,10 @@ export const PRESIGN_TTL_MAX_SEC = 300;
 export const PRESIGN_TTL_DEFAULT_SEC = 180;
 export const PRESIGN_GRACE_SEC = 30;
 export const FENCE_PUBLISH_LOCK_SEC = 120;
-export const FENCE_GC_LOCK_SEC = 60;
+export const FENCE_GC_LOCK_SEC = 120;
 export const INFLIGHT_STALE_SEC = 180;
 export const CONTROL_PUT_TIMEOUT_MS = 60_000;
+export const DELETE_BATCH_TIMEOUT_MS = 30_000;
 export const RECONCILE_RETRY_BACKOFF_SEC = 300;
 export const CLEANUP_RETRY_BACKOFF_SEC = 60;
 const GIB_BYTES = 1024 * 1024 * 1024;
@@ -92,7 +93,7 @@ export type PrepareFenceResult =
 
 export type BeginGcResult =
   | { needsReconcile: true; workspace: string; expectedLockOpId: string | null; expectedCurEtag: string | null }
-  | { needsReconcile: false; workspace: string; opId: string; snapshotGen: number };
+  | { needsReconcile: false; workspace: string; opId: string; snapshotGen: number; startedAtSec: number };
 
 export interface ExpiredPresignRow {
   workspace: string;
@@ -145,7 +146,7 @@ function isValidStrictHost(host: string, isIpv6: boolean): boolean {
   const labels = host.split(".");
   if (!labels.every((label) => DNS_LABEL_RE.test(label))) return false;
   const last = labels[labels.length - 1]!;
-  return !/^\d+$/.test(last) && !/^0[xX][0-9a-fA-F]+$/.test(last);
+  return !/^\d+$/.test(last) && !/^0[xX][0-9a-fA-F]*$/.test(last);
 }
 
 /** Parses `REPLICA_R2_JSON` strictly; matches `cloud/deploy.py` and fails closed with null. */
@@ -197,6 +198,11 @@ export function parseReplicaR2(env: Pick<Env, "REPLICA_R2_JSON">): ReplicaR2Conf
     if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   }
   const endpoint = rawEndpoint.replace(/\/+$/, "");
+  try {
+    new URL(endpoint);
+  } catch {
+    return null;
+  }
   const bucket = data.bucket;
   if (typeof bucket !== "string" || !S3_BUCKET_RE.test(bucket)) return null;
   const accessKeyId = data.access_key_id;
@@ -882,13 +888,14 @@ export class DirectoryReplica {
       const inflightId = this.#insertInflight(workspace, key, deltaBytes, nowSec, size, sha256);
       const opId = crypto.randomUUID();
       this.#db.run(
-        `INSERT INTO replica_fence_locks (workspace, key, kind, op_id, inflight_id, source, expires_at)
-         VALUES (?, ?, 'publish', ?, ?, ?, ?)`,
+        `INSERT INTO replica_fence_locks (workspace, key, kind, op_id, inflight_id, source, started_at, expires_at)
+         VALUES (?, ?, 'publish', ?, ?, ?, ?, ?)`,
         workspace,
         key,
         opId,
         inflightId,
         source,
+        nowSec,
         nowSec + FENCE_PUBLISH_LOCK_SEC,
       );
       return {
@@ -1094,15 +1101,16 @@ export class DirectoryReplica {
       const snapshotGen = this.#currentGen();
       const opId = crypto.randomUUID();
       this.#db.run(
-        `INSERT INTO replica_fence_locks (workspace, key, kind, op_id, inflight_id, source, expires_at)
-         VALUES (?, ?, 'gc', ?, NULL, ?, ?)`,
+        `INSERT INTO replica_fence_locks (workspace, key, kind, op_id, inflight_id, source, started_at, expires_at)
+         VALUES (?, ?, 'gc', ?, NULL, ?, ?, ?)`,
         workspace,
         fenceKey,
         opId,
         source,
+        nowSec,
         nowSec + FENCE_GC_LOCK_SEC,
       );
-      return { needsReconcile: false, workspace, opId, snapshotGen };
+      return { needsReconcile: false, workspace, opId, snapshotGen, startedAtSec: nowSec };
     });
   }
 
@@ -1131,8 +1139,8 @@ export class DirectoryReplica {
 
   /**
    * Releases the GC lock and removes deleted object rows only when they predate the GC snapshot.
-   * Rows still within `expires_at + PRESIGN_GRACE_SEC` are downgraded to `'presigned'` (retaining quota)
-   * so cron HEAD reconciles them after expiry + grace.
+   * Evaluates presign grace against `startedAtSec` (when `beginGcDelete` ran) so a late GC completion
+   * never deletes bytes for objects whose presign was still within `expires_at + PRESIGN_GRACE_SEC` at GC start.
    */
   finishGcDelete(
     workspace: string,
@@ -1140,12 +1148,11 @@ export class DirectoryReplica {
     opId: string,
     deletedKeys: readonly string[],
     snapshotGen: number,
-    nowMs: number,
+    startedAtSec: number,
   ): void {
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ? AND kind = 'gc' AND op_id = ?", workspace, fenceKey, opId);
       if (deletedKeys.length === 0 || !this.#workspaceExists(workspace)) return;
-      const nowSec = Math.floor(nowMs / 1000);
       let reclaimed = 0;
       for (const key of deletedKeys) {
         const row = this.#db.one(
@@ -1157,7 +1164,7 @@ export class DirectoryReplica {
         if (!row) continue;
         const exp = row.expires_at as number | null;
         const gen = row.generation as number;
-        if (exp !== null && exp + PRESIGN_GRACE_SEC > nowSec) {
+        if (exp !== null && exp + PRESIGN_GRACE_SEC > startedAtSec) {
           this.#db.run(
             "UPDATE replica_objects SET state = 'presigned', etag = NULL, next_check_at = 0 WHERE workspace = ? AND key = ? AND generation = ?",
             workspace,
