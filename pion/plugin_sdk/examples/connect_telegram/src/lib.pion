@@ -1,0 +1,907 @@
+// Telegram connect plugin (`contributes.connect` `v1alpha2`, kind `telegram`, `identityMode: "claimed"`).
+//
+// Outbound-only Bot API HTTP long-polling bridge:
+// - Bot token is injected strictly by the host via `url_path` (`{{MONOID_SECRET}}` in
+//   `https://api.telegram.org/bot{{MONOID_SECRET}}/<method>` and `/file/bot{{MONOID_SECRET}}/<path>`).
+//   The token never enters Wasm linear memory.
+// - Long-polling uses non-blocking trailing `connect_http_poll` (`getUpdates`, `timeout: 50`,
+//   `timeout_ms: 60000L`) and persists `update_id + 1` in KV (`tg:offset`).
+// - Inbound updates emit structured `connect_event`s (`message`, `message.edited`, `card.answered`,
+//   `status`); callback presses also invoke `answerCallbackQuery`.
+// - Outbound posts format MarkdownV2 chunks (auto-falling back to plain text on HTTP 400
+//   `can't parse entities`), render option cards as `inline_keyboard` (`sf:<i>`), and upload
+//   attachments zero-copy via `bodyFile` multipart (`sendPhoto` / `sendDocument`).
+// - Inbound media downloads call `getFile`, validate `file_path` with `tg_safe_file_path`, and
+//   stream bytes directly into host staging (`responseMode: "stage_media"`).
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+let KEY_OFFSET : String = "tg:offset"
+let MAX_BACKOFF_MS : Int64 = 60000L
+
+struct TgState {
+  mut bot_id : String
+  mut bot_username : String
+  mut offset : Option[Int64]
+  mut polling : Bool
+  mut backoff_attempts : Int64
+  mut auth_stopped : Bool
+  mut stopped : Bool
+}
+
+let ST : TgState = TgState::{
+  bot_id: "",
+  bot_username: "",
+  offset: None,
+  polling: false,
+  backoff_attempts: 0L,
+  auth_stopped: false,
+  stopped: false,
+}
+
+pub fn reset_state() -> Unit {
+  ST.bot_id = ""
+  ST.bot_username = ""
+  ST.offset = None
+  ST.polling = false
+  ST.backoff_attempts = 0L
+  ST.auth_stopped = false
+  ST.stopped = false
+}
+
+fn status_event(state : String, detail : String) -> proto::Json {
+  let fs : Array[(String, proto::Json)] = [("type", proto::js("status")), ("state", proto::js(state))]
+  if detail.length() > 0 {
+    fs.push(("detail", proto::js(detail.slice(0, if detail.length() > 512 { 512 } else { detail.length() }))))
+  }
+  proto::obj(fs)
+}
+
+fn json_headers() -> Array[proto::Header] {
+  [proto::Header::{ name: "Content-Type", value: "application/json" }]
+}
+
+fn tg_post(fx : sdk::Effects, method : String, body : proto::Json, timeout_ms~ : Int64 = 0L) -> Int64 {
+  fx.connect_http_poll(
+    "POST",
+    TG_API_BASE + "/" + method,
+    json_headers(),
+    proto::json_text(body),
+    "bot_token",
+    timeout_ms,
+  )
+}
+
+fn tg_poll_updates(fx : sdk::Effects) -> Int64 {
+  fx.connect_http_poll(
+    "POST",
+    TG_API_BASE + "/getUpdates",
+    json_headers(),
+    tg_get_updates_body(ST.offset),
+    "bot_token",
+    TG_POLL_DEADLINE_MS,
+  )
+}
+
+fn backoff_delay_ms() -> Int64 {
+  let mut delay = 1000L
+  let mut i = 0L
+  while i < ST.backoff_attempts && delay < MAX_BACKOFF_MS {
+    delay = delay * 2L
+    i = i + 1L
+  }
+  if delay > MAX_BACKOFF_MS { MAX_BACKOFF_MS } else { delay }
+}
+
+fn parse_tg_error(status : Int, body : String) -> (String, Option[Int64]) {
+  match proto::parse_json(body) {
+    Ok(j) => {
+      let desc = proto::jstr_or(j, "description", "HTTP " + status.to_string())
+      let ra = match proto::jget(j, "parameters") {
+        Some(p) =>
+        match proto::jget(p, "retry_after") {
+          Some(proto::Json::Int(n)) => Some(n)
+          _ => None
+        }
+        None => None
+      }
+      (desc, ra)
+    }
+    Err(_) => ("HTTP " + status.to_string(), None)
+  }
+}
+
+fn header_retry_after(results : Array[proto::AsyncResult], id : Int64) -> Option[Int64] {
+  for r in results {
+    match r {
+      proto::AsyncResult::HttpResponse(rid, _, hs, _) if rid == id => {
+        for h in hs {
+          if proto::ascii_lower(h.name) == "retry-after" {
+            return tg_retry_after_header(h.value)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  None
+}
+
+fn allowed_users_for(ctx : sdk::Ctx, update : proto::Json) -> Array[String] {
+  let cfg_users = proto::jarr(ctx.config, "allowedUserIds")
+  if cfg_users.length() > 0 {
+    let out : Array[String] = []
+    for u in cfg_users {
+      match u {
+        proto::Json::Str(s) if s.length() > 0 => out.push(s)
+        proto::Json::Int(n) => out.push(n.to_string())
+        _ => ()
+      }
+    }
+    return out
+  }
+  // When no allowlist is configured, admit the sender on this update.
+  let from_opt = match proto::jget(update, "callback_query") {
+    Some(q) => proto::jget(q, "from")
+    None =>
+    match proto::jget(update, "message") {
+      Some(m) => proto::jget(m, "from")
+      None =>
+      match proto::jget(update, "edited_message") {
+        Some(m) => proto::jget(m, "from")
+        None => None
+      }
+    }
+  }
+  match from_opt {
+    Some(f) => {
+      let id = match proto::jget(f, "id") {
+        Some(proto::Json::Int(n)) => n.to_string()
+        Some(proto::Json::Str(s)) => s
+        _ => ""
+      }
+      if id.length() > 0 { [id] } else { [] }
+    }
+    None => []
+  }
+}
+
+fn resolve_target(channel : String, thread_id : String) -> Option[(String, String)] {
+  match tg_address_of(channel, if thread_id.length() > 0 { thread_id } else { channel }) {
+    Some((chat_id, Some(topic))) => return Some((chat_id, topic))
+    Some((chat_id, None)) => return Some((chat_id, ""))
+    None => ()
+  }
+  let raw_digits = if channel.starts_with("-") { channel.slice(1, channel.length()) } else { channel }
+  if tg_digits(raw_digits, 1, 20) {
+    let topic = if thread_id.length() > 0 && tg_digits(thread_id, 1, 12) { thread_id } else { "" }
+    return Some((channel, topic))
+  }
+  None
+}
+
+fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
+  ignore(ctx)
+  reset_state()
+  let fx = sdk::effects()
+  let _ = fx.kv_get(KEY_OFFSET)
+  let _ = tg_post(fx, "getMe", proto::obj([]))
+  fx.then("start_me")
+}
+
+fn stop(ctx : sdk::Ctx) -> proto::InvokeResult {
+  ignore(ctx)
+  ST.stopped = true
+  ST.polling = false
+  sdk::done(proto::Json::Null)
+}
+
+fn verify(ctx : sdk::Ctx, locale : String) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(locale)
+  let fx = sdk::effects()
+  let _ = tg_post(fx, "getMe", proto::obj([]))
+  fx.then("verify")
+}
+
+fn timer(ctx : sdk::Ctx, id : Int64) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(id)
+  if ST.stopped || ST.auth_stopped || !ST.polling {
+    return sdk::done(proto::Json::Null)
+  }
+  let fx = sdk::effects()
+  let pid = tg_poll_updates(fx)
+  fx.then("poll:" + pid.to_string())
+}
+
+fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(conn)
+  ignore(frame)
+  ignore(binary)
+  sdk::done(proto::Json::Null)
+}
+
+fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(conn)
+  ignore(code)
+  ignore(reason)
+  sdk::done(proto::Json::Null)
+}
+
+fn send_chunk_step(
+  chat_id : String,
+  topic : String,
+  reply_to : String,
+  chunks : Array[TgChunk],
+  idx : Int,
+  keyboard : Option[proto::Json],
+  plain_fallback : Bool,
+  options : Array[TgOptionLine],
+  is_multiple : Bool,
+  thread_out : String,
+) -> proto::InvokeResult {
+  let c = chunks[idx]
+  let is_last = idx == chunks.length() - 1
+  let fs : Array[(String, proto::Json)] = [
+    ("chat_id", proto::js(chat_id)),
+    ("text", proto::js(if plain_fallback { c.md } else { c.v2 })),
+  ]
+  if !plain_fallback {
+    fs.push(("parse_mode", proto::js("MarkdownV2")))
+  }
+  if topic.length() > 0 {
+    match parse_i64(topic) {
+      Some(tid) => fs.push(("message_thread_id", proto::ji(tid)))
+      None => ()
+    }
+  }
+  if idx == 0 && reply_to.length() > 0 {
+    match parse_i64(reply_to) {
+      Some(rid) => fs.push(("reply_to_message_id", proto::ji(rid)))
+      None => ()
+    }
+  }
+  if is_last {
+    match keyboard {
+      Some(kb) => fs.push(("reply_markup", kb))
+      None => ()
+    }
+  }
+  let fx = sdk::effects()
+  let _ = tg_post(fx, "sendMessage", proto::obj(fs))
+  let chunks_j : Array[proto::Json] = []
+  for ch in chunks {
+    chunks_j.push(proto::obj([("md", proto::js(ch.md)), ("v2", proto::js(ch.v2))]))
+  }
+  let opts_j : Array[proto::Json] = []
+  for o in options {
+    opts_j.push(proto::obj([("line", proto::js(o.line)), ("printed", proto::Json::Bool(o.printed))]))
+  }
+  let st = proto::obj([
+    ("chatId", proto::js(chat_id)),
+    ("topic", proto::js(topic)),
+    ("replyTo", proto::js(reply_to)),
+    ("idx", proto::ji(idx.to_int64())),
+    ("plain", proto::Json::Bool(plain_fallback)),
+    ("multi", proto::Json::Bool(is_multiple)),
+    ("threadOut", proto::js(thread_out)),
+    ("chunks", proto::Json::Arr(chunks_j)),
+    ("opts", proto::Json::Arr(opts_j)),
+    ("kb", keyboard.unwrap_or(proto::Json::Null)),
+  ])
+  fx.then("post_chunk:" + proto::json_text(st))
+}
+
+fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let channel = proto::jstr_or(msg, "thread", "")
+  let thread_id = proto::jstr_or(msg, "threadId", "")
+  let (chat_id, topic) = match resolve_target(channel, thread_id) {
+    Some(pair) => pair
+    None => return sdk::fail("invalid_channel", "invalid Telegram chat address")
+  }
+  let text = proto::jstr_or(msg, "text", "")
+  let reply_to = proto::jstr_or(msg, "replyTo", "")
+  let atts = proto::jarr(msg, "attachments")
+  if atts.length() > 0 {
+    let att = atts[0]
+    let file_id = proto::jstr_or(att, "fileId", proto::jstr_or(att, "id", ""))
+    let filename = proto::jstr_or(att, "name", "file")
+    let ct = proto::jstr_or(att, "contentType", proto::jstr_or(att, "mime", "application/octet-stream"))
+    let size = proto::jint_or(att, "size", 0L)
+    if file_id.length() > 0 {
+      let as_photo = tg_is_photo(filename, size)
+      let method = if as_photo { "sendPhoto" } else { "sendDocument" }
+      let field_name = if as_photo { "photo" } else { "document" }
+      let fields : Array[(String, String)] = [("chat_id", chat_id)]
+      if topic.length() > 0 { fields.push(("message_thread_id", topic)) }
+      if reply_to.length() > 0 { fields.push(("reply_to_message_id", reply_to)) }
+      if text.length() > 0 {
+        let cap = if tg_utf16_len(text) > TG_MAX_CAPTION { tg_utf16_slice(text, 0, TG_MAX_CAPTION) } else { text }
+        fields.push(("caption", cap))
+      }
+      let fx = sdk::effects()
+      let _ = fx.connect_http_upload_multipart(
+        TG_API_BASE + "/" + method,
+        [],
+        "bot_token",
+        file_id,
+        field_name,
+        filename,
+        ct,
+        fields,
+      )
+      return fx.then("post_done:" + thread_id)
+    }
+  }
+  let card_opt = match proto::jget(msg, "card") {
+    Some(proto::Json::Obj(fs)) => Some(proto::Json::Obj(fs))
+    _ => None
+  }
+  let formatted = tg_format_card(text, card_opt)
+  let chunks = tg_markdown_chunks(formatted.text, TG_MAX_CHUNK)
+  if chunks.length() == 0 {
+    return sdk::connect_post_done("", thread_id=thread_id)
+  }
+  let options = match card_opt {
+    Some(c) => tg_numbered_options(c)
+    None => []
+  }
+  let is_multiple = match card_opt {
+    Some(c) => proto::jbool(c, "multiple").unwrap_or(false)
+    None => false
+  }
+  send_chunk_step(chat_id, topic, reply_to, chunks, 0, formatted.keyboard, false, options, is_multiple, thread_id)
+}
+
+fn edit(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let channel = proto::jstr_or(msg, "thread", "")
+  let thread_id = proto::jstr_or(msg, "threadId", "")
+  let message_id_str = proto::jstr_or(msg, "messageId", "")
+  let (chat_id, _) = match resolve_target(channel, thread_id) {
+    Some(pair) => pair
+    None => return sdk::fail("invalid_channel", "invalid Telegram chat address")
+  }
+  let message_id = match parse_i64(message_id_str) {
+    Some(n) => n
+    None => return sdk::fail("invalid_message", "invalid Telegram messageId")
+  }
+  let text = proto::jstr_or(msg, "text", "")
+  let v2 = tg_to_markdown_v2(text)
+  let fx = sdk::effects()
+  let _ = tg_post(fx, "editMessageText", proto::obj([
+    ("chat_id", proto::js(chat_id)),
+    ("message_id", proto::ji(message_id)),
+    ("text", proto::js(v2)),
+    ("parse_mode", proto::js("MarkdownV2")),
+  ]))
+  let st = proto::obj([("chatId", proto::js(chat_id)), ("messageId", proto::ji(message_id)), ("text", proto::js(text))])
+  fx.then("edit_try:" + proto::json_text(st))
+}
+
+fn delete(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let channel = proto::jstr_or(msg, "thread", "")
+  let thread_id = proto::jstr_or(msg, "threadId", "")
+  let message_id_str = proto::jstr_or(msg, "messageId", "")
+  let (chat_id, _) = match resolve_target(channel, thread_id) {
+    Some(pair) => pair
+    None => return sdk::fail("invalid_channel", "invalid Telegram chat address")
+  }
+  let message_id = match parse_i64(message_id_str) {
+    Some(n) => n
+    None => return sdk::fail("invalid_message", "invalid Telegram messageId")
+  }
+  let fx = sdk::effects()
+  let _ = tg_post(fx, "deleteMessage", proto::obj([("chat_id", proto::js(chat_id)), ("message_id", proto::ji(message_id))]))
+  fx.then("http_ok")
+}
+
+fn typing(ctx : sdk::Ctx, channel : String, thread_id : String, status : String) -> proto::InvokeResult {
+  ignore(ctx)
+  if status == "idle" || status == "stop" {
+    return sdk::done(proto::Json::Null)
+  }
+  let (chat_id, topic) = match resolve_target(channel, thread_id) {
+    Some(pair) => pair
+    None => return sdk::fail("invalid_channel", "invalid Telegram chat address")
+  }
+  let fs : Array[(String, proto::Json)] = [("chat_id", proto::js(chat_id)), ("action", proto::js("typing"))]
+  if topic.length() > 0 {
+    match parse_i64(topic) {
+      Some(tid) => fs.push(("message_thread_id", proto::ji(tid)))
+      None => ()
+    }
+  }
+  let fx = sdk::effects()
+  let _ = tg_post(fx, "sendChatAction", proto::obj(fs))
+  fx.then("http_ok")
+}
+
+fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let channel = proto::jstr_or(c, "thread", "")
+  let thread_id = proto::jstr_or(c, "threadId", "")
+  let message_id_str = proto::jstr_or(c, "messageId", "")
+  let choice = proto::jstr_or(c, "choice", "")
+  let reason = proto::jstr_or(c, "reason", "")
+  let (chat_id, _) = match resolve_target(channel, thread_id) {
+    Some(pair) => pair
+    None => return sdk::fail("invalid_channel", "invalid Telegram chat address")
+  }
+  let message_id = match parse_i64(message_id_str) {
+    Some(n) => n
+    None => return sdk::done(proto::Json::Null)
+  }
+  let suffix = if choice.length() > 0 { "✓ " + choice } else if reason.length() > 0 { reason } else { "Closed" }
+  let fx = sdk::effects()
+  let _ = tg_post(fx, "editMessageReplyMarkup", proto::obj([
+    ("chat_id", proto::js(chat_id)),
+    ("message_id", proto::ji(message_id)),
+    ("reply_markup", proto::obj([("inline_keyboard", proto::Json::Arr([]))])),
+  ]))
+  let _ = tg_post(fx, "sendMessage", proto::obj([
+    ("chat_id", proto::js(chat_id)),
+    ("reply_to_message_id", proto::ji(message_id)),
+    ("text", proto::js(suffix)),
+  ]))
+  fx.then("http_ok")
+}
+
+fn media_download(ctx : sdk::Ctx, file : proto::Json, max_bytes : Int64) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(max_bytes)
+  let raw_ref = proto::jstr_or(file, "ref", proto::jstr_or(file, "fileId", proto::jstr_or(file, "id", "")))
+  let file_id = if raw_ref.starts_with(TG_FILE_SCHEME) { raw_ref.slice(TG_FILE_SCHEME.length(), raw_ref.length()) } else { raw_ref }
+  if file_id.length() == 0 {
+    return sdk::fail("bad_file", "missing Telegram file_id")
+  }
+  let fx = sdk::effects()
+  let _ = tg_post(fx, "getFile", proto::obj([("file_id", proto::js(file_id))]))
+  fx.then("media_get_file")
+}
+
+fn extracted_message_id(body : String) -> String {
+  match proto::parse_json(body) {
+    Ok(j) =>
+    match proto::jget(j, "result") {
+      Some(r) =>
+      match proto::jget(r, "message_id") {
+        Some(proto::Json::Int(n)) => n.to_string()
+        Some(proto::Json::Str(s)) => s
+        _ => ""
+      }
+      None => ""
+    }
+    Err(_) => ""
+  }
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  if state == "verify" {
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) =>
+      return sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("message", proto::js(msg))]))
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((status, body)) if status >= 200 && status < 300 =>
+      match proto::parse_json(body) {
+        Ok(j) if proto::jbool(j, "ok") == Some(true) => {
+          let r = proto::jget(j, "result").unwrap_or(proto::Json::Null)
+          let id = match proto::jget(r, "id") { Some(proto::Json::Int(n)) => n.to_string(); _ => proto::jstr_or(r, "id", "") }
+          let un = proto::jstr_or(r, "username", "")
+          let name = if un.length() > 0 { "@" + un } else { proto::jstr_or(r, "first_name", id) }
+          return sdk::done(proto::obj([
+            ("ok", proto::Json::Bool(true)),
+            ("account", proto::obj([("id", proto::js(id)), ("name", proto::js(name))])),
+            ("message", proto::js("ok")),
+          ]))
+        }
+        _ => return sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("bad_response")), ("message", proto::js("invalid getMe response"))]))
+      }
+      Some((status, body)) => {
+        let (desc, _) = parse_tg_error(status, body)
+        let code = if tg_token_refused("getMe", status) { "auth_failed" } else { "telegram_http" }
+        return sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js(code)), ("message", proto::js(desc))]))
+      }
+      None => return sdk::done(proto::obj([("ok", proto::Json::Bool(false)), ("code", proto::js("verify_failed")), ("message", proto::js("no response"))]))
+    }
+  }
+  if state == "start_me" {
+    match sdk::kv_result(results, 1L) {
+      Some(Some(s)) => ST.offset = parse_i64(s)
+      _ => ()
+    }
+    match sdk::http_result(results, 2L) {
+      Some((status, body)) if status >= 200 && status < 300 =>
+      match proto::parse_json(body) {
+        Ok(j) if proto::jbool(j, "ok") == Some(true) => {
+          let r = proto::jget(j, "result").unwrap_or(proto::Json::Null)
+          ST.bot_id = match proto::jget(r, "id") { Some(proto::Json::Int(n)) => n.to_string(); _ => proto::jstr_or(r, "id", "") }
+          ST.bot_username = proto::jstr_or(r, "username", "")
+          ST.polling = true
+          ST.backoff_attempts = 0L
+          let fx = sdk::effects()
+          let _ = fx.connect_event(status_event("connected", ""))
+          // Trailing long-poll effect dispatched non-blockingly by ConnectDriver.
+          let pid = tg_poll_updates(fx)
+          return fx.then("poll:" + pid.to_string())
+        }
+        _ => {
+          let fx = sdk::effects()
+          let _ = fx.connect_event(status_event("error", "invalid getMe response"))
+          return fx.finish()
+        }
+      }
+      Some((status, body)) => {
+        let (desc, _) = parse_tg_error(status, body)
+        let fx = sdk::effects()
+        if tg_token_refused("getMe", status) {
+          ST.auth_stopped = true
+          let _ = fx.connect_event(status_event("stopped_auth", desc))
+        } else {
+          let _ = fx.connect_event(status_event("error", desc))
+        }
+        return fx.finish()
+      }
+      None => {
+        let fx = sdk::effects()
+        let _ = fx.connect_event(status_event("error", "getMe failed"))
+        return fx.finish()
+      }
+    }
+  }
+  if state.starts_with("poll:") {
+    if ST.stopped || ST.auth_stopped {
+      return sdk::done(proto::Json::Null)
+    }
+    let poll_id = parse_i64(state.slice(5, state.length())).unwrap_or(1L)
+    match sdk::failure(results, poll_id) {
+      Some((_, msg)) => {
+        let fx = sdk::effects()
+        let delay = backoff_delay_ms()
+        ST.backoff_attempts = ST.backoff_attempts + 1L
+        let _ = fx.connect_event(status_event("degraded", "poll failed: " + msg))
+        let _ = fx.timer(delay)
+        return fx.finish()
+      }
+      None => ()
+    }
+    match sdk::http_result(results, poll_id) {
+      Some((status, body)) => {
+        if status < 200 || status >= 300 {
+          let (desc, body_ra) = parse_tg_error(status, body)
+          let ra = match body_ra { Some(v) => Some(v); None => header_retry_after(results, poll_id) }
+          let fx = sdk::effects()
+          match tg_poll_action(status, desc, ra) {
+            TgPollAction::Halt(TgHalt::BadToken) => {
+              ST.auth_stopped = true
+              ST.polling = false
+              let _ = fx.connect_event(status_event("stopped_auth", desc))
+              return fx.finish()
+            }
+            TgPollAction::Halt(TgHalt::Conflict) => {
+              ST.polling = false
+              let _ = fx.connect_event(status_event("error", desc))
+              return fx.finish()
+            }
+            TgPollAction::Halt(TgHalt::Webhook) => {
+              ST.polling = false
+              let _ = fx.connect_event(status_event("error", desc))
+              return fx.finish()
+            }
+            TgPollAction::Wait(ms) => {
+              ST.backoff_attempts = 0L
+              let _ = fx.connect_event(status_event("degraded", "rate limited: " + desc))
+              let _ = fx.timer(ms)
+              return fx.finish()
+            }
+            TgPollAction::Backoff => {
+              let delay = backoff_delay_ms()
+              ST.backoff_attempts = ST.backoff_attempts + 1L
+              let _ = fx.connect_event(status_event("degraded", desc))
+              let _ = fx.timer(delay)
+              return fx.finish()
+            }
+          }
+        }
+        let j = match proto::parse_json(body) {
+          Ok(v) if proto::jbool(v, "ok") == Some(true) => v
+          _ => {
+            let fx = sdk::effects()
+            let delay = backoff_delay_ms()
+            ST.backoff_attempts = ST.backoff_attempts + 1L
+            let _ = fx.connect_event(status_event("degraded", "invalid getUpdates response"))
+            let _ = fx.timer(delay)
+            return fx.finish()
+          }
+        }
+        ST.backoff_attempts = 0L
+        let fx = sdk::effects()
+        let mut next_offset = ST.offset
+        for upd in proto::jarr(j, "result") {
+          match proto::jget(upd, "update_id") {
+            Some(proto::Json::Int(uid)) => {
+              let cand = uid + 1L
+              match next_offset {
+                Some(cur) if cur >= cand => ()
+                _ => next_offset = Some(cand)
+              }
+            }
+            _ => ()
+          }
+          let users = allowed_users_for(ctx, upd)
+          match tg_parse_update(upd, ST.bot_id, ST.bot_username, users) {
+            TgParsed::Event(TgEvent::Message(m), _, _) => {
+              let fs : Array[(String, proto::Json)] = [
+                ("type", proto::js("message")),
+                ("channel", proto::js(m.channel)),
+                ("externalUid", proto::js(m.user)),
+                ("messageId", proto::js(m.ts)),
+                ("text", proto::js(m.text)),
+              ]
+              if m.thread_ts != m.channel { fs.push(("threadId", proto::js(m.thread_ts))) }
+              match m.quoted { Some(q) => fs.push(("replyTo", proto::js(q))); None => () }
+              if m.files.length() > 0 {
+                let atts : Array[proto::Json] = []
+                for f in m.files {
+                  atts.push(proto::obj([
+                    ("id", proto::js(f.id)),
+                    ("name", proto::js(f.name)),
+                    ("ref", proto::js(f.file_id)),
+                    ("size", proto::ji(f.size)),
+                  ]))
+                }
+                fs.push(("attachments", proto::Json::Arr(atts)))
+              }
+              let _ = fx.connect_event(proto::obj(fs))
+            }
+            TgParsed::Event(TgEvent::Changed(ch, tts, mid, txt), user, _) => {
+              let fs : Array[(String, proto::Json)] = [
+                ("type", proto::js("message.edited")),
+                ("channel", proto::js(ch)),
+                ("externalUid", proto::js(user.id)),
+                ("messageId", proto::js(mid)),
+                ("text", proto::js(txt)),
+              ]
+              if tts != ch { fs.push(("threadId", proto::js(tts))) }
+              let _ = fx.connect_event(proto::obj(fs))
+            }
+            TgParsed::Callback(cb) => {
+              let choice = match cb.label { Some(l) if l.length() > 0 => l; _ => cb.data }
+              let fs : Array[(String, proto::Json)] = [
+                ("type", proto::js("card.answered")),
+                ("channel", proto::js(cb.channel)),
+                ("externalUid", proto::js(cb.user.id)),
+                ("messageId", proto::js(cb.id)),
+                ("cardId", proto::js(cb.message.to_string())),
+                ("choices", proto::Json::Arr([proto::js(choice)])),
+              ]
+              if cb.thread_ts != cb.channel { fs.push(("threadId", proto::js(cb.thread_ts))) }
+              let _ = fx.connect_event(proto::obj(fs))
+              let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
+            }
+            _ => ()
+          }
+        }
+        if next_offset != ST.offset {
+          ST.offset = next_offset
+          match next_offset {
+            Some(off) => {
+              let _ = fx.kv_put(KEY_OFFSET, off.to_string())
+            }
+            None => ()
+          }
+        }
+        // Keep trailing long-poll effect last for ConnectDriver non-blocking dispatch.
+        let pid = tg_poll_updates(fx)
+        return fx.then("poll:" + pid.to_string())
+      }
+      None => return sdk::done(proto::Json::Null)
+    }
+  }
+  if state == "http_ok" {
+    for r in results {
+      match r {
+        proto::AsyncResult::HttpResponse(_, status, _, body) if status < 200 || status >= 300 => {
+          let (desc, _) = parse_tg_error(status, body)
+          return sdk::fail("telegram_http", desc)
+        }
+        proto::AsyncResult::Failed(_, code, msg) => return sdk::fail(code, msg)
+        _ => ()
+      }
+    }
+    return sdk::done(proto::Json::Null)
+  }
+  if state.starts_with("post_done:") {
+    let thread_out = state.slice(10, state.length())
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((status, body)) if status >= 200 && status < 300 =>
+      return sdk::connect_post_done(extracted_message_id(body), thread_id=thread_out)
+      Some((status, body)) => {
+        let (desc, _) = parse_tg_error(status, body)
+        return sdk::fail("telegram_http", desc)
+      }
+      None => return sdk::fail("telegram_http", "no response")
+    }
+  }
+  if state.starts_with("post_chunk:") {
+    let st = match proto::parse_json(state.slice(11, state.length())) {
+      Ok(v) => v
+      Err(_) => return sdk::fail("bad_state", "post_chunk")
+    }
+    let chat_id = proto::jstr_or(st, "chatId", "")
+    let topic = proto::jstr_or(st, "topic", "")
+    let reply_to = proto::jstr_or(st, "replyTo", "")
+    let idx = proto::jint_or(st, "idx", 0L).to_int()
+    let plain = proto::jbool(st, "plain").unwrap_or(false)
+    let is_multiple = proto::jbool(st, "multi").unwrap_or(false)
+    let thread_out = proto::jstr_or(st, "threadOut", "")
+    let chunks : Array[TgChunk] = []
+    for item in proto::jarr(st, "chunks") {
+      chunks.push(TgChunk::{ md: proto::jstr_or(item, "md", ""), v2: proto::jstr_or(item, "v2", "") })
+    }
+    let options : Array[TgOptionLine] = []
+    for item in proto::jarr(st, "opts") {
+      options.push(TgOptionLine::{ line: proto::jstr_or(item, "line", ""), printed: proto::jbool(item, "printed").unwrap_or(false) })
+    }
+    let keyboard : Option[proto::Json] = match proto::jget(st, "kb") {
+      Some(proto::Json::Obj(fs)) => Some(proto::Json::Obj(fs))
+      _ => None
+    }
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((status, body)) if status >= 200 && status < 300 => {
+        if idx + 1 < chunks.length() {
+          return send_chunk_step(chat_id, topic, reply_to, chunks, idx + 1, keyboard, false, options, is_multiple, thread_out)
+        }
+        return sdk::connect_post_done(extracted_message_id(body), thread_id=thread_out)
+      }
+      Some((400, body)) => {
+        let (desc, _) = parse_tg_error(400, body)
+        let lower = tg_ascii_lower(desc)
+        if !plain && lower.contains("can't parse entities") {
+          return send_chunk_step(chat_id, topic, reply_to, chunks, idx, keyboard, true, options, is_multiple, thread_out)
+        }
+        if keyboard.is_some() && options.length() > 0 && idx == chunks.length() - 1 &&
+        (lower.contains("button") || lower.contains("reply markup") || lower.contains("keyboard")) {
+          let fb = tg_fallback_chunks(chunks, options, TG_MAX_CHUNK)
+          if fb.length() > 0 {
+            return send_chunk_step(chat_id, topic, reply_to, fb, 0, None, false, [], is_multiple, thread_out)
+          }
+        }
+        return sdk::fail("telegram_http", desc)
+      }
+      Some((status, body)) => {
+        let (desc, _) = parse_tg_error(status, body)
+        return sdk::fail("telegram_http", desc)
+      }
+      None => return sdk::fail("telegram_http", "no response")
+    }
+  }
+  if state.starts_with("edit_try:") {
+    let st = match proto::parse_json(state.slice(9, state.length())) {
+      Ok(v) => v
+      Err(_) => return sdk::fail("bad_state", "edit_try")
+    }
+    match sdk::http_result(results, 1L) {
+      Some((status, _)) if status >= 200 && status < 300 => return sdk::done(proto::Json::Null)
+      Some((400, body)) => {
+        let (desc, _) = parse_tg_error(400, body)
+        if tg_ascii_lower(desc).contains("can't parse entities") {
+          let fx = sdk::effects()
+          let _ = tg_post(fx, "editMessageText", proto::obj([
+            ("chat_id", proto::js(proto::jstr_or(st, "chatId", ""))),
+            ("message_id", proto::ji(proto::jint_or(st, "messageId", 0L))),
+            ("text", proto::js(proto::jstr_or(st, "text", ""))),
+          ]))
+          return fx.then("http_ok")
+        }
+        return sdk::fail("telegram_http", desc)
+      }
+      Some((status, body)) => {
+        let (desc, _) = parse_tg_error(status, body)
+        return sdk::fail("telegram_http", desc)
+      }
+      None => return sdk::fail("telegram_http", "no response")
+    }
+  }
+  if state == "media_get_file" {
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((status, body)) if status >= 200 && status < 300 => {
+        let fp = match proto::parse_json(body) {
+          Ok(j) if proto::jbool(j, "ok") == Some(true) =>
+          match proto::jget(j, "result") {
+            Some(r) => proto::jstr_or(r, "file_path", "")
+            None => ""
+          }
+          _ => ""
+        }
+        if !tg_safe_file_path(fp) {
+          return sdk::fail("bad_file_path", "unsafe or missing Telegram file_path")
+        }
+        let fx = sdk::effects()
+        let _ = fx.connect_http_download_media(TG_FILE_BASE + "/" + fp, [], "bot_token")
+        return fx.then("media_stage")
+      }
+      Some((status, body)) => {
+        let (desc, _) = parse_tg_error(status, body)
+        return sdk::fail("telegram_http", desc)
+      }
+      None => return sdk::fail("telegram_http", "no response")
+    }
+  }
+  if state == "media_stage" {
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    match sdk::media_staged_result(results, 1L) {
+      Some((status, handle, size, sha, ct)) if status >= 200 && status < 300 =>
+      return sdk::done(proto::obj([
+        ("mediaHandle", proto::js(handle)),
+        ("size", proto::ji(size)),
+        ("sha256", proto::js(sha)),
+        ("contentType", proto::js(ct)),
+      ]))
+      Some((status, _, _, _, _)) => return sdk::fail("telegram_http", "HTTP " + status.to_string())
+      None =>
+      match sdk::http_result(results, 1L) {
+        Some((status, body)) => {
+          let (desc, _) = parse_tg_error(status, body)
+          return sdk::fail("telegram_http", desc)
+        }
+        None => return sdk::fail("media_failed", "media staging failed")
+      }
+    }
+  }
+  sdk::fail("bad_state", state)
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_connect_v2(sdk::ConnectV2Plugin::{
+    start,
+    stop,
+    post,
+    card,
+    ws_frame,
+    timer,
+    ws_closed,
+    edit,
+    delete,
+    typing,
+    verify,
+    media_download,
+    resume,
+  })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::host_log(sdk::LOG_INFO, "telegram connect v2 ready")
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

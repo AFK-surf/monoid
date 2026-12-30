@@ -1,15 +1,16 @@
-// Discord connect plugin (`contributes.connect`, kind `discord`, `identityMode: "claimed"`).
+// Discord connect plugin (`contributes.connect` `v1alpha2`, kind `discord`, `identityMode: "claimed"`).
 //
-// Outbound-only bridge over Discord Gateway WebSocket v10 and Discord REST API v10:
-// - Dials `wss://gateway.discord.gg/?v=10&encoding=json` (no token on HTTP upgrade).
-// - On Opcode 10 (HELLO), persists the heartbeat interval in KV, arms the heartbeat timer, and
-//   authenticates in-frame via `ws_send_with_secret` (Opcode 2 IDENTIFY, or Opcode 6 RESUME when
-//   a prior `session_id` + `seq` is stored in KV) so the bot token never crosses into Wasm.
-// - Tracks Gateway sequence numbers, heartbeat ACKs (closing zombie links on missed ACKs),
-//   Opcode 1 (server-requested heartbeat), Opcode 7 (RECONNECT), and Opcode 9 (INVALID_SESSION).
-// - Forwards human `MESSAGE_CREATE` and button/select `INTERACTION_CREATE` events to the host via
-//   `connect_message`, and posts outbound replies + option cards (as Discord Action Row buttons)
-//   via REST `POST /api/v10/channels/<id>/messages` with automatic 2000-char chunking.
+// Outbound-only resident Wasm bridge over Discord Gateway WebSocket v10 and REST API v10:
+// - Keeps connection-scoped state (`seq`, `session_id`, `resume_url`, `hb_ms`, `hb_due_ms`,
+//   `hb_acked`, `ws_conn`, `bot_user_id`, `redial_due_ms`, `redial_attempts`) directly in
+//   resident Wasm instance memory with zero KV reads or writes.
+// - Dials `wss://gateway.discord.gg/?v=10&encoding=json` (no token on HTTP upgrade), sends
+//   Opcode 2 IDENTIFY or Opcode 6 RESUME via `ws_send_with_secret` so the bot token never enters
+//   Wasm linear memory.
+// - Emits structured `connect_event`s (`message`, `message.edited`, `card.answered`, `status`).
+// - Handles `OP_CONNECT_WS_CLOSED` (fatal codes 4004/4010-4014 -> `stopped_auth`, no redial),
+//   `OP_CONNECT_VERIFY` (stateless `GET /users/@me`), `OP_CONNECT_POST` (returns `messageId`),
+//   `OP_CONNECT_EDIT`, `OP_CONNECT_DELETE`, and `OP_CONNECT_TYPING`.
 
 import "plugin_proto" as proto
 import "plugin_sdk" as sdk
@@ -22,14 +23,65 @@ pub let DEFAULT_HEARTBEAT_MS : Int64 = 41250L
 pub let MIN_HEARTBEAT_MS : Int64 = 1000L
 pub let MAX_HEARTBEAT_MS : Int64 = 120000L
 pub let REDIAL_MS : Int64 = 5000L
+pub let MAX_REDIAL_MS : Int64 = 60000L
 pub let MAX_CHUNK_BYTES : Int = 1900
 pub let MAX_CHUNKS : Int = 10
 
-let KEY_SEQ : String = "discord:seq"
-let KEY_SESSION : String = "discord:session_id"
-let KEY_HB : String = "discord:hb"
-let KEY_HB_ACK : String = "discord:hb_ack"
-let KEY_REDIAL_DUE : String = "discord:redial_due"
+struct DiscordState {
+  mut has_seq : Bool
+  mut seq : Int64
+  mut session_id : String
+  mut resume_url : String
+  mut bot_user_id : String
+  mut ws_conn : Int64
+  mut hb_ms : Int64
+  mut hb_due_ms : Int64
+  mut hb_acked : Bool
+  mut redial_due_ms : Int64
+  mut redial_attempts : Int64
+  mut auth_stopped : Bool
+  mut stopped : Bool
+}
+
+let ST : DiscordState = DiscordState::{
+  has_seq: false,
+  seq: 0L,
+  session_id: "",
+  resume_url: "",
+  bot_user_id: "",
+  ws_conn: 0L,
+  hb_ms: DEFAULT_HEARTBEAT_MS,
+  hb_due_ms: 0L,
+  hb_acked: true,
+  redial_due_ms: 0L,
+  redial_attempts: 0L,
+  auth_stopped: false,
+  stopped: false,
+}
+
+fn clear_session() -> Unit {
+  ST.has_seq = false
+  ST.seq = 0L
+  ST.session_id = ""
+  ST.resume_url = ""
+}
+
+pub fn reset_state() -> Unit {
+  clear_session()
+  ST.bot_user_id = ""
+  ST.ws_conn = 0L
+  ST.hb_ms = DEFAULT_HEARTBEAT_MS
+  ST.hb_due_ms = 0L
+  ST.hb_acked = true
+  ST.redial_due_ms = 0L
+  ST.redial_attempts = 0L
+  ST.auth_stopped = false
+  ST.stopped = false
+}
+
+fn is_fatal_close_code(code : Int64) -> Bool {
+  code == 4004L || code == 4010L || code == 4011L || code == 4012L || code == 4013L || code == 4014L
+}
 
 fn is_snowflake(s : String) -> Bool {
   let n = s.length()
@@ -60,22 +112,6 @@ fn is_safe_token(s : String) -> Bool {
   true
 }
 
-fn parse_i64_nonneg(s : String) -> Option[Int64] {
-  let n = s.length()
-  if n == 0 || n > 18 {
-    return None
-  }
-  let mut v = 0L
-  for i in 0..<n {
-    let c = s.code_unit_at(i) & 0xFF
-    if c < 48 || c > 57 {
-      return None
-    }
-    v = v * 10L + (c - 48).to_int64()
-  }
-  Some(v)
-}
-
 fn clamp_heartbeat_ms(v : Int64) -> Int64 {
   if v < MIN_HEARTBEAT_MS {
     MIN_HEARTBEAT_MS
@@ -83,6 +119,29 @@ fn clamp_heartbeat_ms(v : Int64) -> Int64 {
     MAX_HEARTBEAT_MS
   } else {
     v
+  }
+}
+
+fn backoff_ms() -> Int64 {
+  let mut delay = REDIAL_MS
+  let mut i = 0L
+  while i < ST.redial_attempts && delay < MAX_REDIAL_MS {
+    delay = delay * 2L
+    i = i + 1L
+  }
+  if delay > MAX_REDIAL_MS { MAX_REDIAL_MS } else { delay }
+}
+
+fn normalized_resume_url(raw : String) -> String {
+  if raw.length() == 0 || raw.contains("@") || raw.contains(" ") {
+    return ""
+  }
+  if raw.starts_with("wss://gateway.discord.gg/") {
+    if raw.contains("?") { raw } else { raw + "?v=10&encoding=json" }
+  } else if raw == "wss://gateway.discord.gg" {
+    GATEWAY_URL
+  } else {
+    ""
   }
 }
 
@@ -111,7 +170,6 @@ fn channel_allowed(ctx : sdk::Ctx, channel_id : String, guild_id : String) -> Bo
   false
 }
 
-/// Truncate UTF-8 string `s` to at most `max_bytes` without splitting a multi-byte character.
 fn utf8_prefix(s : String, max_bytes : Int) -> String {
   if s.length() <= max_bytes {
     return s
@@ -121,6 +179,14 @@ fn utf8_prefix(s : String, max_bytes : Int) -> String {
     end = end - 1
   }
   s.slice(0, end)
+}
+
+fn status_event(state : String, detail : String) -> proto::Json {
+  let fs : Array[(String, proto::Json)] = [("type", proto::js("status")), ("state", proto::js(state))]
+  if detail.length() > 0 {
+    fs.push(("detail", proto::js(utf8_prefix(detail, 512))))
+  }
+  proto::obj(fs)
 }
 
 fn split_chunks(text : String, max_bytes : Int) -> Array[String] {
@@ -139,7 +205,6 @@ fn split_chunks(text : String, max_bytes : Int) -> Array[String] {
     while end > start && ((text.code_unit_at(end) & 0xC0) == 0x80) {
       end = end - 1
     }
-    // Prefer breaking at the last newline in the second half of the chunk.
     let mut nl = -1
     let half = start + (end - start) / 2
     let mut i = end - 1
@@ -191,11 +256,8 @@ fn build_resume_payload(session_id : String, seq : Int64) -> String {
   ]))
 }
 
-fn build_heartbeat_payload(seq : Option[Int64]) -> String {
-  let d = match seq {
-    Some(n) => proto::ji(n)
-    None => proto::Json::Null
-  }
+fn build_heartbeat_payload() -> String {
+  let d = if ST.has_seq { proto::ji(ST.seq) } else { proto::Json::Null }
   proto::json_text(proto::obj([("op", proto::ji(1L)), ("d", d)]))
 }
 
@@ -246,65 +308,58 @@ fn build_card_components(card : proto::Json) -> Array[proto::Json] {
   rows
 }
 
-fn encode_hb(conn : Int64, due : Int64, ms : Int64) -> String {
-  proto::json_text(proto::obj([
-    ("conn", proto::ji(conn)),
-    ("due", proto::ji(due)),
-    ("ms", proto::ji(ms)),
-  ]))
-}
-
-fn parse_hb(raw : String) -> Option[(Int64, Int64, Int64)] {
-  match proto::parse_json(raw) {
-    Ok(j) => {
-      let conn = proto::jint_or(j, "conn", -1L)
-      let due = proto::jint_or(j, "due", -1L)
-      let ms = clamp_heartbeat_ms(proto::jint_or(j, "ms", DEFAULT_HEARTBEAT_MS))
-      if conn >= 0L && due >= 0L {
-        Some((conn, due, ms))
-      } else {
-        None
-      }
-    }
-    Err(_) => None
-  }
-}
-
 fn schedule_redial(fx : sdk::Effects, now_ms : Int64) -> Unit {
-  let _ = fx.kv_del(KEY_HB)
-  let _ = fx.kv_put(KEY_REDIAL_DUE, (now_ms + REDIAL_MS).to_string())
-  let _ = fx.timer(REDIAL_MS)
+  if ST.auth_stopped || ST.stopped {
+    return
+  }
+  let delay = backoff_ms()
+  ST.redial_attempts = ST.redial_attempts + 1L
+  ST.hb_due_ms = 0L
+  ST.redial_due_ms = now_ms + delay
+  let _ = fx.timer(delay)
 }
 
 fn dial() -> proto::InvokeResult {
+  ST.hb_due_ms = 0L
+  ST.redial_due_ms = 0L
+  let url = if ST.session_id.length() > 0 && ST.has_seq && ST.resume_url.length() > 0 {
+    ST.resume_url
+  } else {
+    GATEWAY_URL
+  }
   let fx = sdk::effects()
-  let _ = fx.ws_connect(GATEWAY_URL, "")
-  let _ = fx.kv_del(KEY_HB)
-  let _ = fx.kv_del(KEY_REDIAL_DUE)
-  fx.then("open")
+  let _ = fx.connect_event(status_event("connecting", ""))
+  let ws_id = fx.ws_connect(url, "")
+  fx.then("open:" + ws_id.to_string())
 }
 
 fn start(ctx : sdk::Ctx) -> proto::InvokeResult {
   ignore(ctx)
+  reset_state()
   dial()
 }
 
 fn stop(ctx : sdk::Ctx) -> proto::InvokeResult {
+  ST.stopped = true
+  ST.hb_due_ms = 0L
+  ST.redial_due_ms = 0L
   let fx = sdk::effects()
   for c in ctx.ws_conns() {
     let _ = fx.ws_close(c)
   }
-  let _ = fx.kv_del(KEY_HB)
-  let _ = fx.kv_del(KEY_REDIAL_DUE)
+  if ST.ws_conn > 0L && !ctx.ws_conns().contains(ST.ws_conn) {
+    let _ = fx.ws_close(ST.ws_conn)
+  }
+  ST.ws_conn = 0L
   fx.finish()
 }
 
-fn post_step(url : String, payloads : Array[proto::Json], idx : Int) -> proto::InvokeResult {
+fn post_step(url : String, thread_id : String, payloads : Array[proto::Json], idx : Int) -> proto::InvokeResult {
   let fx = sdk::effects()
   let _ = fx.post_json(url, payloads[idx], "bot_token")
   let next = idx + 1
   if next >= payloads.length() {
-    return fx.then("post")
+    return fx.then("post:" + thread_id)
   }
   let rest : Array[proto::Json] = []
   for i in next..<payloads.length() {
@@ -312,6 +367,7 @@ fn post_step(url : String, payloads : Array[proto::Json], idx : Int) -> proto::I
   }
   let state = proto::json_text(proto::obj([
     ("url", proto::js(url)),
+    ("threadId", proto::js(thread_id)),
     ("rest", proto::Json::Arr(rest)),
   ]))
   fx.then("post_seq:" + state)
@@ -319,17 +375,20 @@ fn post_step(url : String, payloads : Array[proto::Json], idx : Int) -> proto::I
 
 fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   ignore(ctx)
-  let channel = proto::jstr_or(msg, "thread", "")
+  let thread_id = proto::jstr_or(msg, "threadId", "")
+  let base_channel = proto::jstr_or(msg, "thread", "")
+  let channel = if thread_id.length() > 0 { thread_id } else { base_channel }
   if !is_snowflake(channel) {
     return sdk::fail("invalid_channel", "Discord channel id must be a numeric snowflake")
   }
   let text = proto::jstr_or(msg, "text", "")
+  let reply_to = proto::jstr_or(msg, "replyTo", "")
   let components = match proto::jget(msg, "card") {
     Some(c) => build_card_components(c)
     None => []
   }
   if text.length() == 0 && components.length() == 0 {
-    return sdk::done(proto::Json::Null)
+    return sdk::connect_post_done("", thread_id=thread_id)
   }
   let url = REST_BASE + "/channels/" + channel + "/messages"
   let chunks = if text.length() > 0 { split_chunks(text, MAX_CHUNK_BYTES) } else { [""] }
@@ -340,17 +399,85 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
     if chunk.length() > 0 {
       fields.push(("content", proto::js(chunk)))
     }
+    if i == 0 && is_snowflake(reply_to) {
+      fields.push(("message_reference", proto::obj([("message_id", proto::js(reply_to))])))
+    }
     if i == last && components.length() > 0 {
       fields.push(("components", proto::Json::Arr(components)))
     }
     payloads.push(proto::obj(fields))
   }
-  post_step(url, payloads, 0)
+  post_step(url, thread_id, payloads, 0)
+}
+
+fn edit(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let channel = proto::jstr_or(msg, "thread", "")
+  let message_id = proto::jstr_or(msg, "messageId", "")
+  if !is_snowflake(channel) || !is_snowflake(message_id) {
+    return sdk::fail("invalid_channel", "Discord channel and message id must be numeric snowflakes")
+  }
+  let text = utf8_prefix(proto::jstr_or(msg, "text", ""), MAX_CHUNK_BYTES)
+  let url = REST_BASE + "/channels/" + channel + "/messages/" + message_id
+  let fx = sdk::effects()
+  let _ = fx.http(
+    "PATCH",
+    url,
+    [proto::Header::{ name: "Content-Type", value: "application/json" }],
+    proto::json_text(proto::obj([("content", proto::js(text))])),
+    "bot_token",
+  )
+  fx.then("http_ok")
+}
+
+fn delete(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let channel = proto::jstr_or(msg, "thread", "")
+  let message_id = proto::jstr_or(msg, "messageId", "")
+  if !is_snowflake(channel) || !is_snowflake(message_id) {
+    return sdk::fail("invalid_channel", "Discord channel and message id must be numeric snowflakes")
+  }
+  let url = REST_BASE + "/channels/" + channel + "/messages/" + message_id
+  let fx = sdk::effects()
+  let _ = fx.http("DELETE", url, [], "", "bot_token")
+  fx.then("http_ok")
+}
+
+fn typing(ctx : sdk::Ctx, channel : String, thread_id : String, status : String) -> proto::InvokeResult {
+  ignore(ctx)
+  if status == "idle" || status == "stop" {
+    return sdk::done(proto::Json::Null)
+  }
+  let target = if thread_id.length() > 0 { thread_id } else { channel }
+  if !is_snowflake(target) {
+    return sdk::fail("invalid_channel", "Discord channel id must be a numeric snowflake")
+  }
+  let url = REST_BASE + "/channels/" + target + "/typing"
+  let fx = sdk::effects()
+  let _ = fx.http("POST", url, [], "", "bot_token")
+  fx.then("http_ok")
+}
+
+fn verify(ctx : sdk::Ctx, locale : String) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(locale)
+  let fx = sdk::effects()
+  let _ = fx.get(REST_BASE + "/users/@me", "bot_token")
+  fx.then("verify")
+}
+
+fn media_download(ctx : sdk::Ctx, file : proto::Json, max_bytes : Int64) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(file)
+  ignore(max_bytes)
+  sdk::fail("unsupported_op", "connect_discord does not declare attachments_in")
 }
 
 fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
   ignore(ctx)
-  let channel = proto::jstr_or(c, "thread", "")
+  let thread_id = proto::jstr_or(c, "threadId", "")
+  let base_channel = proto::jstr_or(c, "thread", "")
+  let channel = if thread_id.length() > 0 { thread_id } else { base_channel }
   let choice = proto::jstr_or(c, "choice", "")
   if !is_snowflake(channel) || choice.length() == 0 {
     return sdk::done(proto::Json::Null)
@@ -358,7 +485,27 @@ fn card(ctx : sdk::Ctx, c : proto::Json) -> proto::InvokeResult {
   let url = REST_BASE + "/channels/" + channel + "/messages"
   let fx = sdk::effects()
   let _ = fx.post_json(url, proto::obj([("content", proto::js("✓ " + utf8_prefix(choice, MAX_CHUNK_BYTES)))]), "bot_token")
-  fx.then("post")
+  fx.then("http_ok")
+}
+
+fn message_text_with_attachments(d : proto::Json) -> String {
+  let sb = StringBuilder::new()
+  let content = proto::jstr_or(d, "content", "")
+  let mut has_text = content.length() > 0
+  if has_text {
+    sb.write_string(content)
+  }
+  for att in proto::jarr(d, "attachments") {
+    let url = proto::jstr_or(att, "url", "")
+    if url.length() > 0 {
+      if has_text {
+        sb.write_string("\n")
+      }
+      sb.write_string(url)
+      has_text = true
+    }
+  }
+  sb.to_string()
 }
 
 fn handle_message_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects) -> Unit {
@@ -377,29 +524,75 @@ fn handle_message_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects) -> 
   if !is_snowflake(uid) || !is_snowflake(channel_id) {
     return
   }
+  if ST.bot_user_id.length() > 0 && uid == ST.bot_user_id {
+    return
+  }
   let guild_id = proto::jstr_or(d, "guild_id", "")
   if !channel_allowed(ctx, channel_id, guild_id) {
     return
   }
-  let sb = StringBuilder::new()
-  let content = proto::jstr_or(d, "content", "")
-  let mut has_text = content.length() > 0
-  if has_text {
-    sb.write_string(content)
+  let text = message_text_with_attachments(d)
+  if text.length() == 0 {
+    return
   }
-  for att in proto::jarr(d, "attachments") {
-    let url = proto::jstr_or(att, "url", "")
-    if url.length() > 0 {
-      if has_text {
-        sb.write_string("\n")
+  let mid_raw = proto::jstr_or(d, "id", "")
+  let mid = if mid_raw.length() > 0 { mid_raw } else { "s-" + ST.seq.to_string() }
+  let fs : Array[(String, proto::Json)] = [
+    ("type", proto::js("message")),
+    ("channel", proto::js(channel_id)),
+    ("externalUid", proto::js(uid)),
+    ("messageId", proto::js(mid)),
+    ("text", proto::js(text)),
+  ]
+  match proto::jget(d, "message_reference") {
+    Some(mr) => {
+      let rmid = proto::jstr_or(mr, "message_id", "")
+      if rmid.length() > 0 {
+        fs.push(("replyTo", proto::js(rmid)))
       }
-      sb.write_string(url)
-      has_text = true
     }
+    None => ()
   }
-  if has_text {
-    let _ = fx.connect_message(uid, channel_id, sb.to_string())
+  let _ = fx.connect_event(proto::obj(fs))
+}
+
+fn handle_message_update(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects) -> Unit {
+  if proto::jstr_or(d, "webhook_id", "").length() > 0 {
+    return
   }
+  let mut uid = ""
+  match proto::jget(d, "author") {
+    Some(a) => {
+      if jbool_or(a, "bot", false) {
+        return
+      }
+      uid = proto::jstr_or(a, "id", "")
+    }
+    None => ()
+  }
+  let channel_id = proto::jstr_or(d, "channel_id", "")
+  let mid = proto::jstr_or(d, "id", "")
+  if !is_snowflake(channel_id) || !is_snowflake(mid) {
+    return
+  }
+  let guild_id = proto::jstr_or(d, "guild_id", "")
+  if !channel_allowed(ctx, channel_id, guild_id) {
+    return
+  }
+  let text = message_text_with_attachments(d)
+  if text.length() == 0 {
+    return
+  }
+  let fs : Array[(String, proto::Json)] = [
+    ("type", proto::js("message.edited")),
+    ("channel", proto::js(channel_id)),
+    ("messageId", proto::js(mid)),
+    ("text", proto::js(text)),
+  ]
+  if is_snowflake(uid) {
+    fs.push(("externalUid", proto::js(uid)))
+  }
+  let _ = fx.connect_event(proto::obj(fs))
 }
 
 fn interaction_user_id(d : proto::Json) -> String {
@@ -418,7 +611,6 @@ fn interaction_user_id(d : proto::Json) -> String {
 }
 
 fn handle_interaction_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects) -> Bool {
-  // Type 3 = MESSAGE_COMPONENT (button click or select menu)
   if proto::jint_or(d, "type", 0L) != 3L {
     return false
   }
@@ -462,7 +654,21 @@ fn handle_interaction_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects)
   if choice.length() == 0 {
     return false
   }
-  let _ = fx.connect_message(uid, channel_id, choice)
+  let card_id = match proto::jget(d, "message") {
+    Some(m) => {
+      let id = proto::jstr_or(m, "id", "")
+      if id.length() > 0 { id } else { interaction_id }
+    }
+    None => interaction_id
+  }
+  let _ = fx.connect_event(proto::obj([
+    ("type", proto::js("card.answered")),
+    ("channel", proto::js(channel_id)),
+    ("externalUid", proto::js(uid)),
+    ("messageId", proto::js(interaction_id)),
+    ("cardId", proto::js(card_id)),
+    ("choices", proto::Json::Arr([proto::js(utf8_prefix(choice, 256))])),
+  ]))
   let cb_url = REST_BASE + "/interactions/" + interaction_id + "/" + interaction_token + "/callback"
   let cb_body = proto::obj([
     ("type", proto::ji(4L)),
@@ -475,71 +681,75 @@ fn handle_interaction_create(ctx : sdk::Ctx, d : proto::Json, fx : sdk::Effects)
   true
 }
 
-fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String) -> proto::InvokeResult {
+fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> proto::InvokeResult {
+  if binary || ST.auth_stopped || ST.stopped {
+    return sdk::done(proto::Json::Null)
+  }
   let j = match proto::parse_json(frame) {
     Ok(v) => v
     Err(_) => return sdk::done(proto::Json::Null)
   }
   let op = proto::jint_or(j, "op", -1L)
   if op == 10L {
-    // HELLO: arm heartbeat and load session/seq from KV to decide RESUME vs IDENTIFY.
     let hb_ms = match proto::jget(j, "d") {
       Some(d) => clamp_heartbeat_ms(proto::jint_or(d, "heartbeat_interval", DEFAULT_HEARTBEAT_MS))
       None => DEFAULT_HEARTBEAT_MS
     }
-    let due = ctx.now_ms + hb_ms
+    ST.ws_conn = conn
+    ST.hb_ms = hb_ms
+    ST.hb_due_ms = ctx.now_ms + hb_ms
+    ST.hb_acked = true
+    ST.redial_due_ms = 0L
+    let payload = if ST.session_id.length() > 0 && ST.has_seq {
+      build_resume_payload(ST.session_id, ST.seq)
+    } else {
+      build_identify_payload(configured_intents(ctx))
+    }
     let fx = sdk::effects()
-    let _ = fx.kv_get(KEY_SESSION)
-    let _ = fx.kv_get(KEY_SEQ)
-    let _ = fx.kv_del(KEY_REDIAL_DUE)
-    let _ = fx.kv_put(KEY_HB, encode_hb(conn, due, hb_ms))
-    let _ = fx.kv_put(KEY_HB_ACK, "1")
+    let _ = fx.ws_send_with_secret(conn, payload, "bot_token")
     let _ = fx.timer(hb_ms)
-    return fx.then("hello:" + conn.to_string())
-  }
-  if op == 11L {
-    // HEARTBEAT_ACK
-    let fx = sdk::effects()
-    let _ = fx.kv_put(KEY_HB_ACK, "1")
     return fx.finish()
   }
+  if op == 11L {
+    ST.hb_acked = true
+    return sdk::done(proto::Json::Null)
+  }
   if op == 1L {
-    // Server-requested immediate HEARTBEAT
     let fx = sdk::effects()
-    let _ = fx.kv_get(KEY_SEQ)
-    return fx.then("hb_now:" + conn.to_string())
+    let _ = fx.ws_send(conn, build_heartbeat_payload())
+    return fx.finish()
   }
   if op == 7L {
-    // RECONNECT: keep session_id + seq so next HELLO sends RESUME.
+    ST.ws_conn = 0L
+    ST.hb_due_ms = 0L
     let fx = sdk::effects()
     let _ = fx.ws_close(conn)
+    let _ = fx.connect_event(status_event("degraded", "gateway reconnect requested"))
     schedule_redial(fx, ctx.now_ms)
     return fx.finish()
   }
   if op == 9L {
-    // INVALID_SESSION: `d == true` means resumable; otherwise clear session state.
-    let resumable = match proto::jget(j, "d") {
-      Some(proto::Json::Bool(b)) => b
-      _ => false
-    }
-    let fx = sdk::effects()
+    let resumable = jbool_or(j, "d", false)
     if !resumable {
-      let _ = fx.kv_del(KEY_SESSION)
-      let _ = fx.kv_del(KEY_SEQ)
+      clear_session()
     }
+    ST.ws_conn = 0L
+    ST.hb_due_ms = 0L
+    let fx = sdk::effects()
     let _ = fx.ws_close(conn)
+    let _ = fx.connect_event(status_event("degraded", "invalid session"))
     schedule_redial(fx, ctx.now_ms)
     return fx.finish()
   }
   if op == 0L {
-    // DISPATCH
-    let fx = sdk::effects()
     match proto::jget(j, "s") {
       Some(proto::Json::Int(seq)) if seq >= 0L => {
-        let _ = fx.kv_put(KEY_SEQ, seq.to_string())
+        ST.has_seq = true
+        ST.seq = seq
       }
       _ => ()
     }
+    let fx = sdk::effects()
     let mut await_http = false
     let event = proto::jstr_or(j, "t", "")
     match proto::jget(j, "d") {
@@ -547,10 +757,30 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String) -> proto::InvokeResult
       if event == "READY" {
         let sid = proto::jstr_or(d, "session_id", "")
         if sid.length() > 0 {
-          let _ = fx.kv_put(KEY_SESSION, sid)
+          ST.session_id = sid
         }
+        let rurl = normalized_resume_url(proto::jstr_or(d, "resume_gateway_url", ""))
+        if rurl.length() > 0 {
+          ST.resume_url = rurl
+        }
+        match proto::jget(d, "user") {
+          Some(u) => {
+            let id = proto::jstr_or(u, "id", "")
+            if id.length() > 0 {
+              ST.bot_user_id = id
+            }
+          }
+          None => ()
+        }
+        ST.redial_attempts = 0L
+        let _ = fx.connect_event(status_event("connected", ""))
+      } else if event == "RESUMED" {
+        ST.redial_attempts = 0L
+        let _ = fx.connect_event(status_event("connected", "resumed"))
       } else if event == "MESSAGE_CREATE" {
         handle_message_create(ctx, d, fx)
+      } else if event == "MESSAGE_UPDATE" {
+        handle_message_update(ctx, d, fx)
       } else if event == "INTERACTION_CREATE" {
         await_http = handle_interaction_create(ctx, d, fx)
       }
@@ -562,6 +792,67 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String) -> proto::InvokeResult
     return fx.finish()
   }
   sdk::done(proto::Json::Null)
+}
+
+fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> proto::InvokeResult {
+  if ST.stopped {
+    return sdk::done(proto::Json::Null)
+  }
+  if conn == ST.ws_conn {
+    ST.ws_conn = 0L
+    ST.hb_due_ms = 0L
+  }
+  let fx = sdk::effects()
+  let detail = if reason.length() > 0 {
+    "close " + code.to_string() + ": " + reason
+  } else {
+    "close " + code.to_string()
+  }
+  if is_fatal_close_code(code) {
+    ST.auth_stopped = true
+    ST.redial_due_ms = 0L
+    clear_session()
+    let _ = fx.connect_event(status_event("stopped_auth", detail))
+    return fx.finish()
+  }
+  if code == 4007L || code == 4009L {
+    clear_session()
+  }
+  let _ = fx.connect_event(status_event("degraded", detail))
+  schedule_redial(fx, ctx.now_ms)
+  fx.finish()
+}
+
+fn timer(ctx : sdk::Ctx, id : Int64) -> proto::InvokeResult {
+  ignore(id)
+  if ST.auth_stopped || ST.stopped {
+    return sdk::done(proto::Json::Null)
+  }
+  let conns = ctx.ws_conns()
+  if conns.length() == 0 {
+    if ST.redial_due_ms > 0L && ctx.now_ms >= ST.redial_due_ms {
+      return dial()
+    }
+    return sdk::done(proto::Json::Null)
+  }
+  let conn = conns[0]
+  if ST.ws_conn != conn || ST.hb_due_ms == 0L || ctx.now_ms < ST.hb_due_ms {
+    return sdk::done(proto::Json::Null)
+  }
+  let fx = sdk::effects()
+  if !ST.hb_acked {
+    ST.ws_conn = 0L
+    ST.hb_due_ms = 0L
+    let _ = fx.ws_close(conn)
+    let _ = fx.connect_event(status_event("degraded", "heartbeat ack timeout"))
+    schedule_redial(fx, ctx.now_ms)
+    return fx.finish()
+  }
+  ST.hb_acked = false
+  ST.hb_due_ms = ctx.now_ms + ST.hb_ms
+  let _ = fx.ws_send(conn, build_heartbeat_payload())
+  let _ = fx.timer(ST.hb_ms)
+  fx.finish()
 }
 
 fn check_http_results(results : Array[proto::AsyncResult]) -> Option[(String, String)] {
@@ -578,49 +869,112 @@ fn check_http_results(results : Array[proto::AsyncResult]) -> Option[(String, St
   None
 }
 
-fn timer(ctx : sdk::Ctx, id : Int64) -> proto::InvokeResult {
-  ignore(id)
-  let conns = ctx.ws_conns()
-  if conns.length() == 0 {
-    let fx = sdk::effects()
-    let _ = fx.kv_get(KEY_REDIAL_DUE)
-    return fx.then("redial_tick")
+fn posted_message_id(results : Array[proto::AsyncResult]) -> String {
+  for r in results {
+    match r {
+      proto::AsyncResult::HttpResponse(_, status, _, body) if status >= 200 && status < 300 =>
+      match proto::parse_json(body) {
+        Ok(j) => return proto::jstr_or(j, "id", "")
+        Err(_) => ()
+      }
+      _ => ()
+    }
   }
-  let fx = sdk::effects()
-  let _ = fx.kv_get(KEY_SEQ)
-  let _ = fx.kv_get(KEY_HB)
-  let _ = fx.kv_get(KEY_HB_ACK)
-  fx.then("hb_tick:" + conns[0].to_string())
+  ""
+}
+
+fn parse_nonneg(s : String) -> Int64 {
+  let mut v = 0L
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 {
+      return -1L
+    }
+    v = v * 10L + (c - 48).to_int64()
+  }
+  if s.length() > 0 { v } else { -1L }
 }
 
 fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
-  if state == "open" {
-    match sdk::ws_opened(results, 1L) {
-      Some(_) => return sdk::done(proto::Json::Null)
+  if state.starts_with("open:") {
+    let ws_id = parse_nonneg(state.slice(5, state.length()))
+    match sdk::ws_opened(results, ws_id) {
+      Some(conn) => {
+        ST.ws_conn = conn
+        return sdk::done(proto::Json::Null)
+      }
       None => {
         let fx = sdk::effects()
+        let _ = fx.connect_event(status_event("degraded", "gateway dial failed"))
         schedule_redial(fx, ctx.now_ms)
         return fx.finish()
       }
     }
   }
-  if state == "redial_tick" {
-    let due = match sdk::kv_result(results, 1L) {
-      Some(Some(s)) => parse_i64_nonneg(s)
-      _ => None
+  if state == "ack_ix" || state == "http_ok" {
+    if state == "http_ok" {
+      match check_http_results(results) {
+        Some((code, msg)) => return sdk::fail(code, msg)
+        None => ()
+      }
     }
-    match due {
-      Some(t) if ctx.now_ms >= t => return dial()
-      _ => return sdk::done(proto::Json::Null)
-    }
-  }
-  if state == "ack_ix" {
     return sdk::done(proto::Json::Null)
   }
-  if state == "post" {
+  if state == "verify" {
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) =>
+      return sdk::done(proto::obj([
+        ("ok", proto::Json::Bool(false)),
+        ("code", proto::js(code)),
+        ("message", proto::js(utf8_prefix(msg, 200))),
+      ]))
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((status, body)) if status >= 200 && status < 300 =>
+      match proto::parse_json(body) {
+        Ok(j) => {
+          let id = proto::jstr_or(j, "id", "")
+          let name = {
+            let un = proto::jstr_or(j, "username", "")
+            if un.length() > 0 { un } else { proto::jstr_or(j, "global_name", id) }
+          }
+          return sdk::done(proto::obj([
+            ("ok", proto::Json::Bool(true)),
+            ("account", proto::obj([("id", proto::js(id)), ("name", proto::js(name))])),
+            ("message", proto::js("ok")),
+          ]))
+        }
+        Err(_) =>
+        return sdk::done(proto::obj([
+          ("ok", proto::Json::Bool(false)),
+          ("code", proto::js("bad_response")),
+          ("message", proto::js("invalid JSON from /users/@me")),
+        ]))
+      }
+      Some((status, body)) => {
+        let code = if status == 401 || status == 403 { "auth_failed" } else { "discord_http" }
+        return sdk::done(proto::obj([
+          ("ok", proto::Json::Bool(false)),
+          ("code", proto::js(code)),
+          ("message", proto::js("HTTP " + status.to_string() + ": " + utf8_prefix(body, 160))),
+        ]))
+      }
+      None =>
+      return sdk::done(proto::obj([
+        ("ok", proto::Json::Bool(false)),
+        ("code", proto::js("verify_failed")),
+        ("message", proto::js("no response")),
+      ]))
+    }
+  }
+  if state.starts_with("post:") {
     match check_http_results(results) {
       Some((code, msg)) => return sdk::fail(code, msg)
-      None => return sdk::done(proto::Json::Null)
+      None => {
+        let thread_id = state.slice(5, state.length())
+        return sdk::connect_post_done(posted_message_id(results), thread_id=thread_id)
+      }
     }
   }
   if state.starts_with("post_seq:") {
@@ -633,89 +987,32 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       Err(_) => return sdk::fail("bad_state", "post_seq")
     }
     let url = proto::jstr_or(j, "url", "")
+    let thread_id = proto::jstr_or(j, "threadId", "")
     let rest = proto::jarr(j, "rest")
     if url.length() == 0 || rest.length() == 0 {
-      return sdk::done(proto::Json::Null)
+      return sdk::connect_post_done(posted_message_id(results), thread_id=thread_id)
     }
-    return post_step(url, rest, 0)
-  }
-  if state.starts_with("hello:") {
-    let conn = match parse_i64_nonneg(state.slice(6, state.length())) {
-      Some(c) => c
-      None => return sdk::fail("bad_state", state)
-    }
-    let sid = match sdk::kv_result(results, 1L) {
-      Some(Some(s)) => s
-      _ => ""
-    }
-    let seq = match sdk::kv_result(results, 2L) {
-      Some(Some(s)) => parse_i64_nonneg(s)
-      _ => None
-    }
-    let payload = match seq {
-      Some(n) if sid.length() > 0 => build_resume_payload(sid, n)
-      _ => build_identify_payload(configured_intents(ctx))
-    }
-    let fx = sdk::effects()
-    let _ = fx.ws_send_with_secret(conn, payload, "bot_token")
-    return fx.finish()
-  }
-  if state.starts_with("hb_now:") {
-    let conn = match parse_i64_nonneg(state.slice(7, state.length())) {
-      Some(c) => c
-      None => return sdk::fail("bad_state", state)
-    }
-    let seq = match sdk::kv_result(results, 1L) {
-      Some(Some(s)) => parse_i64_nonneg(s)
-      _ => None
-    }
-    let fx = sdk::effects()
-    let _ = fx.ws_send(conn, build_heartbeat_payload(seq))
-    return fx.finish()
-  }
-  if state.starts_with("hb_tick:") {
-    let conn = match parse_i64_nonneg(state.slice(8, state.length())) {
-      Some(c) => c
-      None => return sdk::fail("bad_state", state)
-    }
-    let seq = match sdk::kv_result(results, 1L) {
-      Some(Some(s)) => parse_i64_nonneg(s)
-      _ => None
-    }
-    let (hb_conn, hb_due, hb_ms) = match sdk::kv_result(results, 2L) {
-      Some(Some(raw)) =>
-      match parse_hb(raw) {
-        Some(v) => v
-        None => return sdk::done(proto::Json::Null)
-      }
-      _ => return sdk::done(proto::Json::Null)
-    }
-    if hb_conn != conn || ctx.now_ms < hb_due {
-      return sdk::done(proto::Json::Null)
-    }
-    let acked = match sdk::kv_result(results, 3L) {
-      Some(Some(s)) => s != "0"
-      _ => true
-    }
-    let fx = sdk::effects()
-    if !acked {
-      // Missed HEARTBEAT_ACK: close zombie socket and schedule reconnect.
-      let _ = fx.ws_close(conn)
-      schedule_redial(fx, ctx.now_ms)
-      return fx.finish()
-    }
-    let next_due = ctx.now_ms + hb_ms
-    let _ = fx.kv_put(KEY_HB_ACK, "0")
-    let _ = fx.kv_put(KEY_HB, encode_hb(conn, next_due, hb_ms))
-    let _ = fx.ws_send(conn, build_heartbeat_payload(seq))
-    let _ = fx.timer(hb_ms)
-    return fx.finish()
+    return post_step(url, thread_id, rest, 0)
   }
   sdk::fail("bad_state", state)
 }
 
 pub fn plugin() -> sdk::Plugin {
-  sdk::Plugin::new().with_connect(sdk::ConnectPlugin::{ start, stop, post, card, ws_frame, timer, resume })
+  sdk::Plugin::new().with_connect_v2(sdk::ConnectV2Plugin::{
+    start,
+    stop,
+    post,
+    card,
+    ws_frame,
+    timer,
+    ws_closed,
+    edit,
+    delete,
+    typing,
+    verify,
+    media_download,
+    resume,
+  })
 }
 
 pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
@@ -723,7 +1020,7 @@ pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
 }
 
 pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
-  sdk::host_log(sdk::LOG_INFO, "discord connect ready")
+  sdk::host_log(sdk::LOG_INFO, "discord connect v2 ready")
   sdk::serve_init(p, n, plugin())
 }
 

@@ -1,23 +1,31 @@
 {
   "schema": 1,
   "id": "monoid.connect.discord",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "name": "Discord connect",
   "summary": "Bridges chats to Discord channels over Gateway WebSocket v10 and REST API v10.",
   "abi": "monoid-plugin-v1",
-  "apiVersions": { "connect": "v1alpha1" },
-  "wasm": { "file": "plugin.wasm", "sha256": "593c2101257af18a779ca90161228addf34daf97678e4cb21c3c89a89bffa1d9", "profile": "core1+bulk+signext" },
-  "contributes": { "connect": { "kind": "discord", "identityMode": "claimed" } },
+  "apiVersions": { "connect": "v1alpha2" },
+  "wasm": { "file": "plugin.wasm", "sha256": "54b8d604ff691e993085a9ff30221d77489386411dfe2ad3afaaaaa7776b35aa", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "connect": {
+      "kind": "discord",
+      "identityMode": "claimed",
+      "label": "Discord",
+      "transports": ["ws"],
+      "capabilities": ["threads", "reply_to", "cards.options", "edit", "delete", "typing", "verify"]
+    }
+  },
   "capabilities": {
     "http": {
       "outbound": [
         "https://discord.com/api/v10/channels/*",
-        "https://discord.com/api/v10/interactions/*"
+        "https://discord.com/api/v10/interactions/*",
+        "https://discord.com/api/v10/users/@me"
       ],
       "allowPrivateIp": false
     },
     "ws": { "outbound": ["wss://gateway.discord.gg/"], "allowPrivateIp": false },
-    "kv": { "scope": "workspace", "maxBytes": 65536 },
     "identityClaim": true,
     "secrets": [
       {
