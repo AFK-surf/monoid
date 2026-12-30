@@ -117,6 +117,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::BoardDrafts(_)) => "boardDrafts;" + head.stringify()
     Some(core_bus::TypedView::MessagePeek(_)) => "messagePeek;" + head.stringify()
     Some(core_bus::TypedView::WorkspaceWays(_)) => "workspaceWays;" + head.stringify()
+    Some(core_bus::TypedView::ChatRow(_)) => "chatRow;" + head.stringify()
+    Some(core_bus::TypedView::ChatPeek(_)) => "chatPeek;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1388,6 +1390,47 @@ test "workspaceWays typed view: native view_mark head round-trips through typed_
   guard core_bus::view_read("workspaceWays", "{\"ways\":[],\"off\":2147483648,\"offLabel\":\"x\"}") is Some(core_bus::TypedView::WorkspaceWays(u1)) && u1.off == 2147483648L else { panic("2147483648 off rejected") }
   guard core_bus::view_read("workspaceWays", "{\"ways\":[],\"off\":4294967295,\"offLabel\":\"x\"}") is Some(core_bus::TypedView::WorkspaceWays(u2)) && u2.off == 4294967295L else { panic("4294967295 off rejected") }
   if core_bus::view_read("workspaceWays", "{\"ways\":[],\"off\":4294967296,\"offLabel\":\"x\"}") is Some(_) { panic("4294967296 off accepted") }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "chatRow and chatPeek typed views: native view_mark head round-trips through typed_of" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let sr = client.subscribe("chatRow")
+  let sp = client.subscribe("chatPeek")
+  let raw_row = "{\"id\":\"r1\",\"session\":\"r1\",\"thread\":7,\"title\":\"Row Title\",\"agents\":[],\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"Maple\",\"time\":{\"lastActiveAt\":{\"ago\":\"1m\",\"full\":\"12/29 10:00\"}}}"
+  let raw_peek = "{\"id\":\"r1\",\"session\":\"r1\",\"thread\":7,\"title\":\"Row Title\",\"agents\":[],\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"Maple\",\"archived\":true}"
+  guard core_bus::view_read("chatRow", raw_row) is Some(core_bus::TypedView::ChatRow(row_snap)) else { panic("bad chatRow view") }
+  guard core_bus::view_read("chatPeek", raw_peek) is Some(core_bus::TypedView::ChatPeek(peek_snap)) else { panic("bad chatPeek view") }
+  let mr = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sr.id.to_int64(), core_bus::TypedView::ChatRow(row_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  let mp = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sp.id.to_int64(), core_bus::TypedView::ChatPeek(peek_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mr, Option::None) || !receive_said(mp, Option::None) { panic("chatRow/chatPeek not taken") }
+  guard sr.value is Some(hr) && sp.value is Some(hp) else { panic("missing heads") }
+  guard hr is codec::Json::String(tr) && tr.starts_with("view ") && hp is codec::Json::String(tp) && tp.starts_with("view ") else {
+    panic("expected view_mark heads")
+  }
+  if tw_rows(sr.value) != "chatRow;" + hr.stringify() || tw_rows(sp.value) != "chatPeek;" + hp.stringify() {
+    panic("tw_rows mismatch")
+  }
+  match (typed_of(hr), typed_of(hp)) {
+    (Some(core_bus::TypedView::ChatRow(vr)), Some(core_bus::TypedView::ChatPeek(vp))) => {
+      if !physical_equal(vr, row_snap) || !physical_equal(vp, peek_snap) { panic("identity mismatch") }
+      if vr.title != "Row Title" || vp.archived != Some(true) { panic("payload mismatch") }
+      let (nr, wr) = core_bus::view_text(core_bus::TypedView::ChatRow(vr))
+      let (np, wp) = core_bus::view_text(core_bus::TypedView::ChatPeek(vp))
+      if nr != "chatRow" || np != "chatPeek" || wr != raw_row || wp != raw_peek {
+        panic("wire mismatch: " + wr + " / " + wp)
+      }
+      if !core_bus::same_view(core_bus::view_read("chatRow", wr), Some(core_bus::TypedView::ChatRow(vr))) ||
+      !core_bus::same_view(core_bus::view_read("chatPeek", wp), Some(core_bus::TypedView::ChatPeek(vp))) {
+        panic("wire round-trip mismatch")
+      }
+    }
+    _ => panic("chatRow/chatPeek not found by head")
+  }
   tw_off()
   serve_end()
   client.reset()

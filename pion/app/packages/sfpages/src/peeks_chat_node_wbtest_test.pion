@@ -286,6 +286,11 @@ fn pc_row(extra : String) -> codec::Json {
   extra +
   "}"
   match codec::parse_json(whole) {
+    Ok(codec::Json::Object(m)) => {
+      if !collections::ordered_map_contains_mapkey(m, "agents") { m.set("agents", codec::Json::Array([])) }
+      if !collections::ordered_map_contains_mapkey(m, "unread") { m.set("unread", codec::Json::False) }
+      codec::Json::Object(m)
+    }
     Ok(v) => v
     Err(_) => panic("bad row: " + whole)
   }
@@ -433,7 +438,7 @@ test "a chat's card says what it waits on, its card or failure before that it wo
   let t = pc_row_card(pc_row("\"tone\":\"busy\",\"state\":\"run\",\"stateText\":\"" + asks + "\"," + agents + ",\"last\":{\"seq\":9,\"preview\":\"依赖都已升级完\"}"))
   if !(pc_says(t, asks) && !pc_says(t, busy) && !pc_says(t, "依赖都已升级完")) { panic("stands: " + pc_seen(t) + " " + t.semantics_dump()) }
   // (its card)
-  let t2 = pc_row_card(pc_row("\"tone\":\"wait\",\"decision\":{\"text\":\"" + asks + "\"}," + agents))
+  let t2 = pc_row_card(pc_row("\"tone\":\"wait\",\"decision\":{\"seq\":9,\"options\":[],\"text\":\"" + asks + "\"}," + agents))
   if !(pc_says(t2, asks) && !pc_says(t2, busy) && pc_says(t2, "Opus 5.5 · medium")) { panic("its card: " + pc_seen(t2)) }
   // (waiting on its own work: no 工作中)
   let t3 = pc_row_card(pc_row("\"tone\":\"busy\",\"stateLead\":\"wait\"," + agents))

@@ -84,6 +84,8 @@ pub enum TypedView {
   BoardDrafts(TypedBoardDraftsView)
   MessagePeek(TypedMessagePeekView)
   WorkspaceWays(TypedWorkspaceWaysView)
+  ChatRow(TypedChatItem)
+  ChatPeek(TypedChatItem)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -616,6 +618,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::BoardDrafts(x), TypedView::BoardDrafts(y)) => x == y
     (TypedView::MessagePeek(x), TypedView::MessagePeek(y)) => x == y
     (TypedView::WorkspaceWays(x), TypedView::WorkspaceWays(y)) => x == y
+    (TypedView::ChatRow(x), TypedView::ChatRow(y)) => physical_equal(x, y) || x == y
+    (TypedView::ChatPeek(x), TypedView::ChatPeek(y)) => physical_equal(x, y) || x == y
     _ => false
   }
 }

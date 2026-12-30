@@ -195,8 +195,7 @@ fn station_ref_offers(rows : sfbase::TopicState, ws : String, query : String) ->
 fn station_ref_move(src : sfbase::Source, r : sfbase::ChatRef, address : String) -> Option[(sfbase::ChatItem, String, String)] {
   guard !src.read_only && r.session != "" && !r.session.starts_with("new:") && address != r.station && !sfbase::chat_move_asked(r.station, r.session) else { return None }
   let row = src.topic("chatRow", sfbase::whole_params(r.station, r.session)).get()
-  guard !row.kept() && row.error is None && row.value is Some(x) else { return None }
-  let item = sfbase::chat_item(x)
+  guard !row.kept() && row.error is None && sfbase::chat_row_of(row.value) is Some(item) else { return None }
   guard item.may_move && item.station == r.station && item.session == r.session && item.offline is None && item.moving is None else { return None }
   let targets = src.topic("stationMove", chat_move_params(r.station)).get()
   guard !targets.kept() && targets.error is None else { return None }

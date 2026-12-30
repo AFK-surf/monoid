@@ -1031,3 +1031,92 @@ test "router views: workspaceWays goes Value without view tag then Delta on off-
     _ => rv_must(false, "native bus must receive TypedView::WorkspaceWays")
   }
 }
+
+test "router views: chatRow and chatPeek normalize off-bus to Value+Delta, switch cleanly with Value(Null), and honor have/Same and authGen" {
+  let mk_row = fn(title : String, archived : Option[Bool], is_peek : Bool) -> core_bus::TypedView {
+    let item = core_bus::TypedChatItem::{
+      ..core_bus::TypedChatItem::empty("c1", "s1", "ws1/st1", "Maple", title, false),
+      thread: Some(7L),
+      archived,
+      time: Some(core_bus::TypedRowTime::{ last_active_at: Some(core_bus::TypedRowStamp::{ ago: "1m", full: "12/29 10:00" }) }),
+    }
+    if is_peek { core_bus::TypedView::ChatPeek(item) } else { core_bus::TypedView::ChatRow(item) }
+  }
+  for name in ["chatRow", "chatPeek"] {
+    let is_peek = name == "chatPeek"
+    rv_must(wire_delta_view(name, false) && wire_delta_view(name, true), name + " must be in wire_delta_view")
+    let fake = ProtoFakeDb::new()
+    let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+    let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+    let ag = [1L]
+    r.set_gen_of(fn(_t : Topic) -> (Int64, Int64) { (ag[0], 0L) })
+    let cur_ev : Array[(Int64) -> CoreEvent] = [fn(id : Int64) { CoreEvent::View(id, mk_row("First Title", if is_peek { Some(true) } else { None }, is_peek)) }]
+    let whole_flag = [false]
+    r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some((cur_ev[0])(id)) })
+    r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == name }, fn(_) { () })
+    let topic = Topic::{ name, params: [("station", base_codec::json_str("ws1/st1")), ("session", base_codec::json_str("s1"))] }
+
+    // 1. Off-bus keyed=false: first frame is Value without `"view"` tag; title change emits Delta.
+    let v0 = match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(1L, v, None)) => {
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), name + " off-bus frame must omit view tag: " + wire)
+        v
+      }
+      _ => panic(name + " off-bus expected Value first")
+    }
+    cur_ev[0] = fn(id : Int64) { CoreEvent::View(id, mk_row("Second Title", if is_peek { Some(true) } else { None }, is_peek)) }
+    let j1 = rv_parse_json(core_bus::view_text(mk_row("Second Title", if is_peek { Some(true) } else { None }, is_peek)).1)
+    match r.refresh_sub(1L) {
+      Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply_keyed(v0, ops), j1), name + " off-bus delta mismatch")
+      _ => panic(name + " off-bus expected Delta")
+    }
+
+    // 2. Native bus: View -> Value(Null) -> View clears last_view/last_value cleanly.
+    whole_flag[0] = true
+    match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::View(2L, _)) => ()
+      _ => panic(name + " native expected View")
+    }
+    rv_must(r.refresh_sub(2L) is None, name + " identical native View is silent")
+    cur_ev[0] = fn(id : Int64) { CoreEvent::Value(id, base_codec::json_null(), None) }
+    match r.refresh_sub(2L) {
+      Some(CoreEvent::Value(2L, base_codec::Json::Null, None)) => ()
+      _ => panic(name + " expected Value(Null) on switch")
+    }
+    rv_must(r.refresh_sub(2L) is None, name + " identical Value(Null) is silent")
+    cur_ev[0] = fn(id : Int64) { CoreEvent::View(id, mk_row("Second Title", if is_peek { Some(true) } else { None }, is_peek)) }
+    match r.refresh_sub(2L) {
+      Some(CoreEvent::View(2L, _)) => ()
+      _ => panic(name + " expected View after Value(Null)")
+    }
+
+    // 3. Unsubscribe(keep=true): chatRow keeps its view and honors have/Same and authGen; chatPeek is non-kept.
+    let tok = match r.handle(CoreRequest::Unsubscribe(2L, true, true)) {
+      Some(CoreEvent::Unsubscribed(2L, t)) => t
+      _ => panic(name + " expected Unsubscribed token")
+    }
+    if is_peek {
+      rv_must(tok.is_none(), "chatPeek must not return a kept token")
+      match r.handle(CoreRequest::Subscribe(3L, topic, true, None, None, SubGen::none())) {
+        Some(CoreEvent::View(3L, _)) => ()
+        _ => panic("chatPeek expected full View on re-subscribe")
+      }
+    } else {
+      rv_must(tok.is_some(), name + " expected kept token")
+      match r.handle(CoreRequest::Subscribe(3L, topic, true, None, tok, SubGen::none())) {
+        Some(CoreEvent::Same(3L)) => ()
+        _ => panic(name + " expected Same for matching have token")
+      }
+      let tok2 = match r.handle(CoreRequest::Unsubscribe(3L, true, true)) {
+        Some(CoreEvent::Unsubscribed(3L, Some(t))) => Some(t)
+        _ => panic(name + " expected Unsubscribed kept token on second unsubscribe")
+      }
+      ag[0] = 2L
+      match r.handle(CoreRequest::Subscribe(4L, topic, true, None, tok2, SubGen::none())) {
+        Some(CoreEvent::View(4L, _)) => ()
+        _ => panic(name + " expected full View after authGen bump")
+      }
+    }
+  }
+}

@@ -41,9 +41,9 @@ fn plugin_workspace_chats_node(b : view::View, core : settings::Core, here : () 
   let ws = fn() { here().workspace }
   let title = fn(session : String) {
     let row = (core.topic)("chatRow", sfbase::whole_params(ws() + "/" + station, session)).get().value
-    match settings::text(row, "title") {
-      "" => sf::t("web-pages.plugins.ws.chats.chat")
-      t => t
+    match sfbase::chat_row_typed_of(row) {
+      Some(r) => if r.title != "" { r.title } else { sf::t("web-pages.plugins.ws.chats.chat") }
+      _ => sf::t("web-pages.plugins.ws.chats.chat")
     }
   }
   sf::section_node(b, fn() { sf::t("web-pages.plugins.ws.chats.title") }, fn(s) {

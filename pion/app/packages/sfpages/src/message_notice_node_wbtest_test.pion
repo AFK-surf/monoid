@@ -662,7 +662,7 @@ test "openedChat row reuse A -> B -> A releases old hover card, tracks reactive 
     ("unread", codec::Json::False),
     ("station", settings::str("ws1/st1")),
     ("stationName", settings::str("Willow")),
-    ("time", settings::obj([("lastActiveAt", sffixture::ago("1 分钟前", "2026-11-11 21:07"))])),
+    ("time", settings::obj([("lastActiveAt", settings::obj([("ago", settings::str("1 分钟前")), ("full", settings::str("2026-11-11 21:07"))]))])),
   ])
   let left_sessions : Array[String] = []
   let calls : Array[(String, codec::Json)] = []
