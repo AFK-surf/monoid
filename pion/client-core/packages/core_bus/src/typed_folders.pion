@@ -1,0 +1,223 @@
+// Personal folders list (`folders`) and single folder detail (`folder`) as typed views (`shared/shapes/projects.ts`:
+// `PersonalFolderSummary`, `PersonalFoldersView`, `PersonalFolderView`). Manual `json::WriteJson` / `json::FromJson`:
+// optional fields omit `None` on write and accept omitted keys or explicit `null` as `None` on read; all `Int64` fields
+// reuse `read_exact_i64_key` / `read_opt_exact_i64`; unknown keys are skipped.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedPersonalFolderSummary {
+  pub id : String
+  pub name : String
+  pub icon : Option[String]
+  pub rev : Int64
+  pub updated_at : Int64
+}
+
+#derive(Eq)
+pub struct TypedPersonalFoldersView {
+  pub items : Rows[TypedPersonalFolderSummary]
+  pub next_cursor : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedPersonalFolderView {
+  pub id : String
+  pub name : Option[String]
+  pub gone : Option[Bool]
+  pub icon : Option[String]
+  pub prompt : Option[String]
+  pub refs : Option[Rows[String]]
+  pub rev : Option[Int64]
+  pub updated_at : Option[Int64]
+  pub sessions : Option[Rows[String]]
+  pub next_cursor : Option[String]
+}
+
+fn tf_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
+  match v {
+    Some(s) => {
+      sb.write_char(',')
+      sb.write_char('"')
+      sb.write_string(key)
+      sb.write_string("\":")
+      json::write_json_string(sb, s)
+    }
+    None => ()
+  }
+}
+
+fn tf_write_opt_bool(sb : StringBuilder, key : String, v : Option[Bool]) -> Unit {
+  match v {
+    Some(b) => {
+      sb.write_char(',')
+      sb.write_char('"')
+      sb.write_string(key)
+      sb.write_string("\":")
+      sb.write_string(if b { "true" } else { "false" })
+    }
+    None => ()
+  }
+}
+
+fn tf_write_opt_i64(sb : StringBuilder, key : String, v : Option[Int64]) -> Unit {
+  match v {
+    Some(n) => {
+      sb.write_char(',')
+      sb.write_char('"')
+      sb.write_string(key)
+      sb.write_string("\":")
+      n.write_json(sb)
+    }
+    None => ()
+  }
+}
+
+fn tf_write_opt_str_rows(sb : StringBuilder, key : String, v : Option[Rows[String]]) -> Unit {
+  match v {
+    Some(rs) => {
+      sb.write_char(',')
+      sb.write_char('"')
+      sb.write_string(key)
+      sb.write_string("\":")
+      rs.write_json(sb)
+    }
+    None => ()
+  }
+}
+
+fn tf_read_opt_str_rows(r : json::Reader, k : String) -> Result[Option[Rows[String]], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(Rows::read_json(r), k)?)) }
+}
+
+/// Wire JSON byte length of a `TypedPersonalFolderSummary` for `folders` page budgeting.
+pub fn folder_summary_wire_len(row : TypedPersonalFolderSummary) -> Int {
+  json::to_string(row).to_bytes().length()
+}
+
+/// Wire JSON byte length of a quoted string element for `folder` detail page budgeting.
+pub fn json_str_wire_len(s : String) -> Int {
+  let sb = StringBuilder::new()
+  json::write_json_string(sb, s)
+  sb.to_string().to_bytes().length()
+}
+
+pub impl json::WriteJson for TypedPersonalFolderSummary {
+  fn write_json(self : TypedPersonalFolderSummary, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"name\":")
+    json::write_json_string(sb, self.name)
+    tf_write_opt_str(sb, "icon", self.icon)
+    sb.write_string(",\"rev\":")
+    self.rev.write_json(sb)
+    sb.write_string(",\"updatedAt\":")
+    self.updated_at.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedPersonalFolderSummary {
+  fn read_json(r : json::Reader) -> Result[TypedPersonalFolderSummary, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut name : Option[String] = None
+    let mut icon : Option[String] = None
+    let mut rev : Option[Int64] = None
+    let mut updated_at : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => id = Some(json::at_key(r.read_string(), k)?)
+        "name" => name = Some(json::at_key(r.read_string(), k)?)
+        "icon" => icon = read_opt_str(r, k)?
+        "rev" => rev = Some(read_exact_i64_key(r, k)?)
+        "updatedAt" => updated_at = Some(read_exact_i64_key(r, k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+    let rev = match rev { Some(v) => v; None => return Err(r.missing_key("rev")) }
+    let updated_at = match updated_at { Some(v) => v; None => return Err(r.missing_key("updatedAt")) }
+    Ok(TypedPersonalFolderSummary::{ id, name, icon, rev, updated_at })
+  }
+}
+
+pub impl json::WriteJson for TypedPersonalFoldersView {
+  fn write_json(self : TypedPersonalFoldersView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"items\":")
+    self.items.write_json(sb)
+    tf_write_opt_str(sb, "nextCursor", self.next_cursor)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedPersonalFoldersView {
+  fn read_json(r : json::Reader) -> Result[TypedPersonalFoldersView, json::DecodeError] {
+    r.begin_object()?
+    let mut items : Option[Rows[TypedPersonalFolderSummary]] = None
+    let mut next_cursor : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "items" => items = Some(json::at_key(Rows::read_json(r), k)?)
+        "nextCursor" => next_cursor = read_opt_str(r, k)?
+        _ => r.skip_value()?
+      }
+    }
+    let items = match items { Some(v) => v; None => return Err(r.missing_key("items")) }
+    Ok(TypedPersonalFoldersView::{ items, next_cursor })
+  }
+}
+
+pub impl json::WriteJson for TypedPersonalFolderView {
+  fn write_json(self : TypedPersonalFolderView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    tf_write_opt_str(sb, "name", self.name)
+    tf_write_opt_bool(sb, "gone", self.gone)
+    tf_write_opt_str(sb, "icon", self.icon)
+    tf_write_opt_str(sb, "prompt", self.prompt)
+    tf_write_opt_str_rows(sb, "refs", self.refs)
+    tf_write_opt_i64(sb, "rev", self.rev)
+    tf_write_opt_i64(sb, "updatedAt", self.updated_at)
+    tf_write_opt_str_rows(sb, "sessions", self.sessions)
+    tf_write_opt_str(sb, "nextCursor", self.next_cursor)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedPersonalFolderView {
+  fn read_json(r : json::Reader) -> Result[TypedPersonalFolderView, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut name : Option[String] = None
+    let mut gone : Option[Bool] = None
+    let mut icon : Option[String] = None
+    let mut prompt : Option[String] = None
+    let mut refs : Option[Rows[String]] = None
+    let mut rev : Option[Int64] = None
+    let mut updated_at : Option[Int64] = None
+    let mut sessions : Option[Rows[String]] = None
+    let mut next_cursor : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => id = Some(json::at_key(r.read_string(), k)?)
+        "name" => name = read_opt_str(r, k)?
+        "gone" => gone = read_opt_bool(r, k)?
+        "icon" => icon = read_opt_str(r, k)?
+        "prompt" => prompt = read_opt_str(r, k)?
+        "refs" => refs = tf_read_opt_str_rows(r, k)?
+        "rev" => rev = read_opt_exact_i64(r, k)?
+        "updatedAt" => updated_at = read_opt_exact_i64(r, k)?
+        "sessions" => sessions = tf_read_opt_str_rows(r, k)?
+        "nextCursor" => next_cursor = read_opt_str(r, k)?
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    Ok(TypedPersonalFolderView::{ id, name, gone, icon, prompt, refs, rev, updated_at, sessions, next_cursor })
+  }
+}

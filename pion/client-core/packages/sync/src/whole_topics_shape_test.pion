@@ -2066,3 +2066,107 @@ test "settings as sent is SettingsView: fixed JSON conforms_shape + view_read pa
     _ => panic("expected CoreEvent::View(TypedView::Settings) from evaluate_settings_topic (held)")
   }
 }
+
+test "folders and folder as sent are PersonalFoldersView and PersonalFolderView: shape parity, evaluator, nulls, gone, and i64 bounds" {
+  let rt = effect::Runtime::new()
+  let core = gp_core(rt, FileStation::new())
+  let doc = cst_parse("{\"folders\":{\"f_1\":{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:folder:blue\",\"prompt\":\"Keep crisp\",\"refs\":[\"https://example.com/a\"],\"rev\":2,\"updatedAt\":1791277200000},\"f_2\":{\"id\":\"f_2\",\"name\":\"Build\",\"rev\":1,\"updatedAt\":100},\"f_del\":{\"id\":\"f_del\",\"gone\":true,\"rev\":3,\"updatedAt\":1791277200001}},\"order\":{\"top\":[\"folder:f_2\",\"folder:f_1\"],\"rev\":1,\"updatedAt\":100}}")
+  if core.folder_take(OPS_WS, doc).is_none() { panic("folder_take failed") }
+  // 1. Evaluate `folders` topic and check shape + ordering.
+  match core.evaluate_folders_topic(21L, protocol::Topic::{ name: "folders", params: [("scope", base_codec::json_str(OPS_WS))] }) {
+    Some(protocol::CoreEvent::View(21L, core_bus::TypedView::Folders(v))) => {
+      ans_is("PersonalFoldersView", "folders", core_bus::TypedView::Folders(v), "evaluator list", full=true)
+      if v.items.length() != 2 || v.items.items[0].id != "f_2" || v.items.items[1].id != "f_1" || v.items.items[1].icon != Some("glyph:folder:blue") || v.items.items[0].icon is Some(_) {
+        panic("folders order or fields wrong")
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Folders)")
+  }
+  // 2. Evaluate live `folder` detail (empty sessions still Some([])) and gone/missing folder.
+  match core.evaluate_folders_topic(22L, protocol::Topic::{ name: "folder", params: [("scope", base_codec::json_str(OPS_WS)), ("id", base_codec::json_str("f_1"))] }) {
+    Some(protocol::CoreEvent::View(22L, core_bus::TypedView::Folder(v))) => {
+      ans_is("PersonalFolderView", "folder", core_bus::TypedView::Folder(v), "evaluator detail", full=true)
+      guard v.refs is Some(rs) && rs.length() == 1 && v.sessions is Some(ss) && ss.length() == 0 else {
+        panic("live folder must include Some(refs) and Some(sessions)")
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Folder)")
+  }
+  match core.evaluate_folders_topic(23L, protocol::Topic::{ name: "folder", params: [("scope", base_codec::json_str(OPS_WS)), ("id", base_codec::json_str("f_del"))] }) {
+    Some(protocol::CoreEvent::View(23L, core_bus::TypedView::Folder(v))) => {
+      ans_is("PersonalFolderView", "folder", core_bus::TypedView::Folder(v), "evaluator gone", full=true)
+      if v.id != "f_del" || v.gone != Some(true) || v.name is Some(_) || v.refs is Some(_) || v.sessions is Some(_) {
+        panic("gone folder payload wrong")
+      }
+    }
+    _ => panic("expected gone TypedView::Folder")
+  }
+  // 3. Positive parity between present::conforms_shape and core_bus::view_read.
+  let list_ok = [
+    "{\"items\":[]}",
+    "{\"items\":[{\"id\":\"f_1\",\"name\":\"A\",\"icon\":null,\"rev\":-0.0,\"updatedAt\":2.0}],\"nextCursor\":null}",
+    "{\"items\":[{\"id\":\"f_2\",\"name\":\"B\",\"rev\":1e2,\"updatedAt\":9007199254740991}],\"nextCursor\":\"1\"}",
+  ]
+  for raw in list_ok {
+    if !present::conforms_shape("PersonalFoldersView", cst_parse(raw)) { panic("present rejected valid PersonalFoldersView: " + raw) }
+    if core_bus::view_read("folders", raw) is None { panic("core_bus rejected valid PersonalFoldersView: " + raw) }
+  }
+  let list_bad = [
+    "{}",
+    "{\"items\":null}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1.5,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1e20,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1,\"updatedAt\":-1e20}]}",
+  ]
+  for raw in list_bad {
+    if present::conforms_shape("PersonalFoldersView", cst_parse(raw)) { panic("present accepted invalid PersonalFoldersView: " + raw) }
+    if core_bus::view_read("folders", raw) is Some(_) { panic("core_bus accepted invalid PersonalFoldersView: " + raw) }
+  }
+  // Exact i64 boundary: Double-backed present::conforms_shape rounds 2^63-1 to 2^63, while core_bus rejects overflow strictly.
+  for raw in [
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":9223372036854775808,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1,\"updatedAt\":-9223372036854775809}]}",
+  ] {
+    if core_bus::view_read("folders", raw) is Some(_) { panic("core_bus accepted exact i64 overflow PersonalFoldersView: " + raw) }
+  }
+  let detail_ok = [
+    "{\"id\":\"f_del\",\"gone\":true}",
+    "{\"id\":\"f_n\",\"name\":null,\"gone\":null,\"icon\":null,\"prompt\":null,\"refs\":null,\"rev\":-0.0,\"updatedAt\":1e2,\"sessions\":null,\"nextCursor\":null}",
+    "{\"id\":\"f_e\",\"name\":\"Empty\",\"refs\":[],\"rev\":2.0,\"updatedAt\":9007199254740991,\"sessions\":[]}",
+  ]
+  for raw in detail_ok {
+    if !present::conforms_shape("PersonalFolderView", cst_parse(raw)) { panic("present rejected valid PersonalFolderView: " + raw) }
+    if core_bus::view_read("folder", raw) is None { panic("core_bus rejected valid PersonalFolderView: " + raw) }
+  }
+  let detail_bad = [
+    "{}",
+    "{\"id\":\"f\",\"refs\":\"bad\"}",
+    "{\"id\":\"f\",\"refs\":[1]}",
+    "{\"id\":\"f\",\"sessions\":\"bad\"}",
+    "{\"id\":\"f\",\"sessions\":[null]}",
+    "{\"id\":\"f\",\"rev\":1.5}",
+    "{\"id\":\"f\",\"rev\":1e20}",
+    "{\"id\":\"f\",\"updatedAt\":-1e20}",
+  ]
+  for raw in detail_bad {
+    if present::conforms_shape("PersonalFolderView", cst_parse(raw)) { panic("present accepted invalid PersonalFolderView: " + raw) }
+    if core_bus::view_read("folder", raw) is Some(_) { panic("core_bus accepted invalid PersonalFolderView: " + raw) }
+  }
+  for raw in [
+    "{\"id\":\"f\",\"rev\":9223372036854775808}",
+    "{\"id\":\"f\",\"updatedAt\":-9223372036854775809}",
+  ] {
+    if core_bus::view_read("folder", raw) is Some(_) { panic("core_bus accepted exact i64 overflow PersonalFolderView: " + raw) }
+  }
+  // folder_opt_i64 preserves exact i64::MAX decimals and rejects overflow/fractions via parse_exact_json_i64.
+  let max_rec = cst_parse("{\"rev\":9223372036854775807.0,\"updatedAt\":1e2}")
+  if folder_opt_i64(max_rec, "rev") != Some(9223372036854775807L) || folder_opt_i64(max_rec, "updatedAt") != Some(100L) {
+    panic("folder_opt_i64 lost exact i64::MAX or exponent")
+  }
+  let bad_rec = cst_parse("{\"over\":9223372036854775808,\"under\":-9223372036854775809,\"frac\":1.5}")
+  if folder_opt_i64(bad_rec, "over").is_some() || folder_opt_i64(bad_rec, "under").is_some() || folder_opt_i64(bad_rec, "frac").is_some() {
+    panic("folder_opt_i64 accepted overflow or fraction")
+  }
+}

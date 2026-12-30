@@ -84,6 +84,8 @@ pub enum TypedView {
   BoardDrafts(TypedBoardDraftsView)
   MessagePeek(TypedMessagePeekView)
   WorkspaceWays(TypedWorkspaceWaysView)
+  Folders(TypedPersonalFoldersView)
+  Folder(TypedPersonalFolderView)
   ChatRow(TypedChatItem)
   ChatPeek(TypedChatItem)
   Terminals(TypedTerminalsView)
@@ -626,6 +628,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::BoardDrafts(x), TypedView::BoardDrafts(y)) => x == y
     (TypedView::MessagePeek(x), TypedView::MessagePeek(y)) => x == y
     (TypedView::WorkspaceWays(x), TypedView::WorkspaceWays(y)) => x == y
+    (TypedView::Folders(x), TypedView::Folders(y)) => x == y
+    (TypedView::Folder(x), TypedView::Folder(y)) => x == y
     (TypedView::ChatRow(x), TypedView::ChatRow(y)) => physical_equal(x, y) || x == y
     (TypedView::ChatPeek(x), TypedView::ChatPeek(y)) => physical_equal(x, y) || x == y
     (TypedView::Terminals(x), TypedView::Terminals(y)) => x == y

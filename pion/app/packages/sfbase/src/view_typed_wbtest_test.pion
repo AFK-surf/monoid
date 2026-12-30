@@ -934,3 +934,57 @@ test "settings_view reads native mark, last_said, and wire JSON without losing d
     }
   })
 }
+
+test "folders_view_of and folder_view_of read native mark, last_said, wire JSON, explicit nulls, and reject invalid shapes" {
+  let raw_list = "{\"items\":[{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:folder:blue\",\"rev\":2,\"updatedAt\":1791277200000}],\"nextCursor\":\"1\"}"
+  let raw_detail = "{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:folder:blue\",\"prompt\":\"Keep clean\",\"refs\":[\"https://example.com\"],\"rev\":2,\"updatedAt\":1791277200000,\"sessions\":[\"ws1/st1/s1\"]}"
+  guard folders_view_of(Some(tt_codec(raw_list))) is Some(lv) else { panic("wire folders not decoded") }
+  guard folder_view_of(Some(tt_codec(raw_detail))) is Some(dv) else { panic("wire folder not decoded") }
+  if lv.items.length() != 1 || lv.items.items[0].id != "f_1" || lv.items.items[0].icon != Some("glyph:folder:blue") || lv.next_cursor != Some("1") {
+    panic("folders fields mismatch")
+  }
+  if dv.id != "f_1" || dv.name != Some("Design") || dv.prompt != Some("Keep clean") || dv.rev != Some(2L) {
+    panic("folder fields mismatch")
+  }
+  let mark_l = codec::Json::String("view folders 1")
+  let mark_d = codec::Json::String("view folder 1")
+  guard core_bus::view_read("folders", raw_list) is Some(view_l) else { panic("folders view_read") }
+  guard core_bus::view_read("folder", raw_detail) is Some(view_d) else { panic("folder view_read") }
+  if core_bus::view_is_sensitive(view_l) || core_bus::view_is_sensitive(view_d) { panic("must not be sensitive") }
+  guard dl_marked(mark_l, view_l, fn() { folders_view_of(Some(mark_l)) }) == Some(lv) else { panic("native folders mark mismatch") }
+  guard dl_marked(mark_d, view_d, fn() { folder_view_of(Some(mark_d)) }) == Some(dv) else { panic("native folder mark mismatch") }
+  let last = last_said.v
+  last_said.v = [
+    LastSaid::{ source: made_source(), name: "folders", params: collections::ordered_map_new(), key: "kl", value: mark_l, version: -2, typed: Some(view_l) },
+    LastSaid::{ source: made_source(), name: "folder", params: collections::ordered_map_new(), key: "kd", value: mark_d, version: -2, typed: Some(view_d) },
+  ]
+  let kept_l = folders_view_of(Some(mark_l))
+  let kept_d = folder_view_of(Some(mark_d))
+  last_said.v = last
+  guard kept_l == Some(lv) && kept_d == Some(dv) else { panic("last_said mismatch") }
+  guard folder_view_of(Some(tt_codec("{\"id\":\"f_del\",\"gone\":true}"))) is Some(gd) && gd.gone == Some(true) && gd.refs is None && gd.sessions is None else {
+    panic("gone folder rejected")
+  }
+  guard folder_view_of(Some(tt_codec("{\"id\":\"f_n\",\"refs\":null,\"sessions\":null,\"rev\":-0.0,\"updatedAt\":1e2}"))) is Some(nd) && nd.refs is None && nd.sessions is None && nd.rev == Some(0L) && nd.updated_at == Some(100L) else {
+    panic("explicit null / exact i64 folder rejected")
+  }
+  for bad in ["{}", "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1}]}", "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1.5,\"updatedAt\":0}]}"] {
+    if folders_view_of(Some(tt_codec(bad))) is Some(_) { panic("invalid folders accepted: " + bad) }
+  }
+  for bad in ["{}", "{\"id\":\"f\",\"refs\":\"bad\"}", "{\"id\":\"f\",\"sessions\":[1]}", "{\"id\":\"f\",\"rev\":1.5}"] {
+    if folder_view_of(Some(tt_codec(bad))) is Some(_) { panic("invalid folder accepted: " + bad) }
+  }
+  if folders_view_of(Option::None).is_some() || folders_view_of(Some(codec::Json::Null)).is_some() { panic("none expected for folders") }
+  if folder_view_of(Option::None).is_some() || folder_view_of(Some(codec::Json::Null)).is_some() { panic("none expected for folder") }
+  // Policy check: folders/folder are SWR (`kept` + `show_kept`), never `lasting` (`last_said`).
+  let list_p = codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))]))
+  let detail_p = codec::Json::Object(collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("id", codec::Json::String("f_1"))]))
+  for policy in [true, false] {
+    if topic_policy_lasting_by("folders", list_p, policy) || topic_policy_keep_by("folders", list_p, true, policy) != 8 || !topic_policy_show_kept_by("folders", list_p, true, policy) {
+      panic("folders SWR policy mismatch")
+    }
+    if topic_policy_lasting_by("folder", detail_p, policy) || topic_policy_keep_by("folder", detail_p, true, policy) != 16 || !topic_policy_show_kept_by("folder", detail_p, true, policy) {
+      panic("folder SWR policy mismatch")
+    }
+  }
+}
