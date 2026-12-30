@@ -192,6 +192,24 @@ test "claude tui: claude_tui_steerable_runner distinguishes steerable vs legacy 
   let uid_print = written_id_for(db, "print", "t-print-1", p, 100L)
   debug_assert(uid_print != "", "written_id_for records steer id for print")
   debug_assert(written_look(w, db, owner, "print", "t-print-1").is_some(), "written_look still looks up print sessions")
+
+  // Restart recovery for a cut-off TUI turn: written_ids_left + written_steers_left undelivers the
+  // unread steer for redelivery and cleans up written_ids without leaving orphan rows.
+  r2_seed_turn(db, "tui", "t-tui-1", "cc", "message", 1L)
+  debug_assert(db.exec("UPDATE turns SET ended_at=150, detail='other: cut off by restart' WHERE id='t-tui-1'").is_ok(), "cut off turn")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,2,'message','2.1','person','lin@example.com','retry me',2);INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,2,'tui',120)").is_ok(), "delivered steer")
+  debug_assert(written_steers_keep(db, "tui", "t-tui-1", p).is_ok(), "keep written_steer")
+  // Simulate `written_steers_keep` having recorded the unread steer before restart marked delivered_at.
+  debug_assert(db.exec("INSERT OR REPLACE INTO written_steers(session,turn,kind,thread,n) VALUES('tui','t-tui-1',0,1,2)").is_ok(), "seed written_steer")
+  let next_owner = ctm_owner(dir, launches)
+  written_ids_left(w, db, next_owner, Map::new(), fn(why : String) -> Unit { panic(why) })
+  written_steers_left(db, next_owner, fn(why : String) -> Unit { panic(why) })
+  let deliv_after = ma_row(db, "SELECT delivered_at FROM deliveries WHERE session='tui' AND thread=1 AND n=2")
+  debug_assert(deliv_after.get("delivered_at") is Some(base_codec::Json::Null), "unread TUI steer returned for redelivery")
+  let ws_left = ma_row(db, "SELECT COUNT(*) AS n FROM written_steers WHERE session='tui'")
+  debug_assert(int_column(ws_left, "n") == 0L, "written_steers cleared when TUI process is gone")
+  let wid_left = ma_row(db, "SELECT COUNT(*) AS n FROM written_ids WHERE session='tui'")
+  debug_assert(int_column(wid_left, "n") == 0L, "written_ids cleaned up with no orphan rows")
   launches.close()
   engine.close()
 }

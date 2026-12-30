@@ -1028,17 +1028,129 @@ test "TuiBridgeMachine mid-turn steer Path B (Stop #1 -> dequeue -> requesting -
   }
   assert(armed_dequeue, "dequeue fallback deadline armed")
 
-  // Transcript dequeue arrives -> clears deadline, emits requesting with u1.
-  let dq_fx = m.on_transcript_bytes("{\"type\":\"queue-operation\",\"operation\":\"dequeue\"}\n".to_bytes())
+  // Contentless dequeue alone must not blindly pop queued_steers; following type:"user" consumes it.
+  let empty_dq_fx = m.on_transcript_bytes("{\"type\":\"queue-operation\",\"operation\":\"dequeue\"}\n".to_bytes())
+  assert(empty_dq_fx.length() == 0 && m.queued_steers.length() == 1 && m.awaiting_dequeue, "contentless dequeue ignored")
+  let dq_fx = m.on_transcript_bytes("{\"type\":\"user\",\"promptId\":\"p2\",\"message\":{\"role\":\"user\",\"content\":\"<station_message>\\nfollow1\\n</station_message>\"}}\n".to_bytes())
   let dq_frames = collect_stdout_frames(dq_fx)
-  assert(dq_frames.length() == 1 && str_contains(dq_frames[0], "\"user_message_uuids\":[\"u1\"]"), "dequeue emits requesting")
-  assert(!m.awaiting_dequeue && m.active_turn, "still active waiting for Stop #2")
+  assert(dq_frames.length() == 1 && str_contains(dq_frames[0], "\"user_message_uuids\":[\"u1\"]"), "user line emits requesting")
+  assert(!m.awaiting_dequeue && m.active_turn && m.active_prompt_id == "p2", "still active with refreshed prompt_id waiting for Stop #2")
 
   // Stop #2 ends the follow-up turn.
   let (_, stop2_fx) = m.on_hook_line("{\"key\":\"k-b\",\"event\":\"Stop\"}")
   let f2 = collect_stdout_frames(stop2_fx)
   assert(f2.length() == 1 && f2[0] == "{\"type\":\"result\",\"is_error\":false,\"result\":\"\"}\n", "Stop #2 emits result")
   assert(!m.active_turn && !m.closing, "turn finished cleanly")
+}
+
+test "TuiBridgeMachine ignores task-notification dequeue and matches user single, multi-block, and array content" {
+  let m = TuiBridgeMachine::new("k-tn")
+  let _ = m.on_hook_line("{\"key\":\"k-tn\",\"event\":\"SessionStart\",\"transcript_path\":\"/tmp/tn.jsonl\"}")
+  let _ = m.on_hook_line("{\"key\":\"k-tn\",\"event\":\"ToolsListed\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u0\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"start\"}]}}")
+  let d0 = tui_digest("<station_message>\nstart\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-tn\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d0 + "\",\"prompt_id\":\"p1\"}")
+
+  // Queue three steers: u1, u2, u3.
+  let _ = m.on_stdin_line("{\"uuid\":\"u1\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s1\"}]}}")
+  let d1 = tui_digest("<station_message>\ns1\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-tn\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d1 + "\",\"prompt_id\":\"p1\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u2\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s2\"}]}}")
+  let d2 = tui_digest("<station_message>\ns2\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-tn\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d2 + "\",\"prompt_id\":\"p1\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u3\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s3\"}]}}")
+  let d3 = tui_digest("<station_message>\ns3\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-tn\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d3 + "\",\"prompt_id\":\"p1\"}")
+  assert(m.queued_steers.length() == 3, "3 steers queued")
+
+  // Contentless dequeue + task-notification user message + contentless remove must NOT consume any steer.
+  let tn_lines = "{\"type\":\"queue-operation\",\"operation\":\"dequeue\"}\n" +
+  "{\"type\":\"queue-operation\",\"operation\":\"remove\",\"reason\":\"absorbed_mid_turn\"}\n" +
+  "{\"type\":\"user\",\"promptId\":\"p-tn\",\"message\":{\"role\":\"user\",\"content\":\"<task-notification><status>completed</status></task-notification>\"}}\n"
+  let fx_tn = m.on_transcript_bytes(tn_lines.to_bytes())
+  assert(fx_tn.length() == 0 && m.queued_steers.length() == 3 && m.active_prompt_id == "p1", "task-notification ignored")
+
+  // Concatenated multi-block string content consumes u1 and u2 and updates active_prompt_id.
+  let multi_line = "{\"type\":\"user\",\"promptId\":\"p2\",\"message\":{\"role\":\"user\",\"content\":\"<station_message>\\ns1\\n</station_message>\\n\\n<station_message>\\ns2\\n</station_message>\"}}\n"
+  let fx_multi = m.on_transcript_bytes(multi_line.to_bytes())
+  let fm = collect_stdout_frames(fx_multi)
+  assert(fm.length() == 1 && str_contains(fm[0], "\"user_message_uuids\":[\"u1\",\"u2\"]"), "multi-block string consumes u1 and u2")
+  assert(m.queued_steers.length() == 1 && m.active_prompt_id == "p2", "u3 remains and prompt_id updated to p2")
+
+  // Array content with text block consumes u3 and updates active_prompt_id.
+  let arr_line = "{\"type\":\"user\",\"promptId\":\"p3\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<station_message>\\ns3\\n</station_message>\"}]}}\n"
+  let fx_arr = m.on_transcript_bytes(arr_line.to_bytes())
+  let fa = collect_stdout_frames(fx_arr)
+  assert(fa.length() == 1 && str_contains(fa[0], "\"user_message_uuids\":[\"u3\"]"), "array content consumes u3")
+  assert(m.queued_steers.length() == 0 && m.active_prompt_id == "p3", "all steers consumed and prompt_id updated to p3")
+}
+
+test "TuiBridgeMachine Path B follow-up steer does not mis-trigger stop-race" {
+  // Case 1: Path B user line carries promptId "p2".
+  let m = TuiBridgeMachine::new("k-b2")
+  let _ = m.on_hook_line("{\"key\":\"k-b2\",\"event\":\"SessionStart\",\"transcript_path\":\"/tmp/b2.jsonl\"}")
+  let _ = m.on_hook_line("{\"key\":\"k-b2\",\"event\":\"ToolsListed\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u0\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"t1\"}]}}")
+  let d0 = tui_digest("<station_message>\nt1\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-b2\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d0 + "\",\"prompt_id\":\"p1\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u1\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s1\"}]}}")
+  let d1 = tui_digest("<station_message>\ns1\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-b2\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d1 + "\",\"prompt_id\":\"p1\"}")
+  let _ = m.on_hook_line("{\"key\":\"k-b2\",\"event\":\"Stop\"}")
+  let _ = m.on_transcript_bytes("{\"type\":\"user\",\"promptId\":\"p2\",\"message\":{\"role\":\"user\",\"content\":\"<station_message>\\ns1\\n</station_message>\"}}\n".to_bytes())
+  assert(m.active_prompt_id == "p2", "active_prompt_id refreshed to p2")
+
+  // Mid-turn steer s2 during Call #2 (prompt_id == p2) must queue, not trigger stop-race.
+  let _ = m.on_stdin_line("{\"uuid\":\"u2\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s2\"}]}}")
+  let d2 = tui_digest("<station_message>\ns2\n</station_message>")
+  let (_, ups2_fx) = m.on_hook_line("{\"key\":\"k-b2\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d2 + "\",\"prompt_id\":\"p2\"}")
+  assert(collect_stdout_frames(ups2_fx).length() == 0, "no premature requesting for s2")
+  assert(m.queued_steers.length() == 1 && m.queued_steers[0].uuid == "u2", "s2 queued normally")
+
+  // Case 2: Path B user line omits promptId (clears active_prompt_id to ""), then s2 arrives with prompt_id "p3".
+  let _ = m.on_hook_line("{\"key\":\"k-b2\",\"event\":\"Stop\"}")
+  let _ = m.on_transcript_bytes("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"<station_message>\\ns2\\n</station_message>\"}}\n".to_bytes())
+  assert(m.active_prompt_id == "", "active_prompt_id cleared when user line has no promptId")
+  let _ = m.on_stdin_line("{\"uuid\":\"u3\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s3\"}]}}")
+  let d3 = tui_digest("<station_message>\ns3\n</station_message>")
+  let (_, ups3_fx) = m.on_hook_line("{\"key\":\"k-b2\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d3 + "\",\"prompt_id\":\"p3\"}")
+  assert(collect_stdout_frames(ups3_fx).length() == 0, "no premature requesting when active_prompt_id was empty")
+  assert(m.queued_steers.length() == 1 && m.active_prompt_id == "p3", "s3 queued and active_prompt_id populated")
+}
+
+test "TuiBridgeMachine Stop with both queued_steers and in_flight_paste prioritizes Path B" {
+  let m = TuiBridgeMachine::new("k-co")
+  let _ = m.on_hook_line("{\"key\":\"k-co\",\"event\":\"SessionStart\",\"transcript_path\":\"/tmp/co.jsonl\"}")
+  let _ = m.on_hook_line("{\"key\":\"k-co\",\"event\":\"ToolsListed\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u0\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"t1\"}]}}")
+  let d0 = tui_digest("<station_message>\nt1\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-co\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d0 + "\",\"prompt_id\":\"p1\"}")
+
+  // S1 acked into queued_steers; S2 pasted and still in flight when Stop #1 arrives.
+  let _ = m.on_stdin_line("{\"uuid\":\"u1\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s1\"}]}}")
+  let d1 = tui_digest("<station_message>\ns1\n</station_message>")
+  let _ = m.on_hook_line("{\"key\":\"k-co\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d1 + "\",\"prompt_id\":\"p1\"}")
+  let _ = m.on_stdin_line("{\"uuid\":\"u2\",\"type\":\"user\",\"message\":{\"content\":[{\"text\":\"s2\"}]}}")
+  assert(m.queued_steers.length() == 1 && m.in_flight_paste.is_some(), "S1 queued and S2 in flight")
+
+  let (_, stop1_fx) = m.on_hook_line("{\"key\":\"k-co\",\"event\":\"Stop\"}")
+  assert(collect_stdout_frames(stop1_fx).length() == 1, "Stop #1 emits result")
+  assert(m.awaiting_dequeue && !m.stopped_while_pasting, "prioritizes Path B awaiting_dequeue over stopped_while_pasting")
+  let mut armed_on_stop = false
+  for i in 0..<stop1_fx.length() {
+    match stop1_fx[i] { TuiEffect::ArmDeadline(_, _, _) => armed_on_stop = true; _ => () }
+  }
+  assert(!armed_on_stop, "keeps existing submit deadline while S2 paste is in flight")
+
+  // UserPromptSubmit(S2) clears in_flight_paste and arms TUI_DEQUEUE_TIMEOUT_MSG.
+  let d2 = tui_digest("<station_message>\ns2\n</station_message>")
+  let (_, ups2_fx) = m.on_hook_line("{\"key\":\"k-co\",\"event\":\"UserPromptSubmit\",\"prompt\":\"" + d2 + "\",\"prompt_id\":\"p1\"}")
+  assert(m.queued_steers.length() == 2 && m.in_flight_paste.is_none(), "S2 joined queued_steers")
+  let mut armed_dequeue = false
+  for i in 0..<ups2_fx.length() {
+    match ups2_fx[i] { TuiEffect::ArmDeadline(_, _, r) => if r == TUI_DEQUEUE_TIMEOUT_MSG { armed_dequeue = true }; _ => () }
+  }
+  assert(armed_dequeue, "dequeue deadline armed once in_flight_paste finishes")
 }
 
 test "TuiBridgeMachine mid-turn steer Path C (stop-race)" {

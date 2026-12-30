@@ -240,13 +240,6 @@ fn run_claude_tui_os(argv : Array[String], mcp_stdio~ : Bool = false) -> Int {
       }
     },
     pty_write: fn(data : Bytes) -> Unit {
-      match drv.fs_watch {
-        Some(h) => {
-          let _ = h.close()
-          drv.fs_watch = None
-        }
-        None => ()
-      }
       match drv.pty_child { Some(child) => { let _ = child.write_stdin(data) }; None => () }
     },
     pty_close_stdin: fn() -> Unit {
@@ -290,6 +283,9 @@ fn run_claude_tui_os(argv : Array[String], mcp_stdio~ : Bool = false) -> Int {
     },
     read_transcript_delta: fn() -> Bytes {
       if drv.transcript_path == "" { return Bytes::new(0) }
+      if drv.fs_watch.is_none() && drv.fs_watch_dir != "" {
+        drv.fs_watch = station_sys::fs_watch_open(TUI_FS_WATCH_EVENT_ID, drv.fs_watch_dir)
+      }
       let size = match tui_file_size(drv.transcript_path) {
         Some(s) => s
         None => return Bytes::new(0)

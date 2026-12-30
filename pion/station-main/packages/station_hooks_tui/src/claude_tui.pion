@@ -1038,6 +1038,9 @@ fn TuiBridgeMachine::apply_hook_event(
               self.awaiting_dequeue = false
               self.active_prompt_id = hook_prompt_id
             } else {
+              if self.active_prompt_id == "" && hook_prompt_id.length() > 0 {
+                self.active_prompt_id = hook_prompt_id
+              }
               self.queued_steers.push(QueuedSteer::{ uuid: paste.uuid, digest: paste.digest })
               self.ensure_watch_transcript(fx)
             }
@@ -1098,13 +1101,15 @@ fn TuiBridgeMachine::apply_hook_event(
       ]),
     )
     fx.push(TuiEffect::StdoutFrame(res_frame + "\n"))
-    if self.has_in_flight_steer() {
-      // Path C (stop-race): keep active_turn and the in-flight paste submit deadline.
-      self.stopped_while_pasting = true
-    } else if self.queued_steers.length() > 0 {
+    if self.queued_steers.length() > 0 {
       // Path B: Claude will dequeue queued follow-up messages shortly after Stop #1.
       self.awaiting_dequeue = true
-      self.expect_hook(TUI_DEQUEUE_TIMEOUT_MSG, fx)
+      if !self.has_in_flight_steer() {
+        self.expect_hook(TUI_DEQUEUE_TIMEOUT_MSG, fx)
+      }
+    } else if self.has_in_flight_steer() {
+      // Path C (stop-race): keep active_turn and the in-flight paste submit deadline.
+      self.stopped_while_pasting = true
     } else if self.outbound_steers.length() > 0 {
       self.stopped_while_pasting = true
       self.pump_outbound(fx)
@@ -1157,8 +1162,82 @@ fn bytes_slice_to_string(buf : Array[Byte], start : Int, end : Int) -> String {
   sb.to_string()
 }
 
+fn find_substr(s : String, pat : String, from : Int) -> Int {
+  let slen = s.length()
+  let plen = pat.length()
+  if plen == 0 || from < 0 || from + plen > slen {
+    return -1
+  }
+  let end_excl = slen - plen + 1
+  for i in from..<end_excl {
+    let mut ok = true
+    for j in 0..<plen {
+      if s.code_unit_at(i + j) != pat.code_unit_at(j) {
+        ok = false
+        break
+      }
+    }
+    if ok {
+      return i
+    }
+  }
+  -1
+}
+
+fn TuiBridgeMachine::consume_queued_by_digest(
+  self : TuiBridgeMachine,
+  digest : String,
+  consumed_uuids : Array[String],
+) -> Bool {
+  for k in 0..<self.queued_steers.length() {
+    if self.queued_steers[k].digest == digest {
+      let (item, rest) = remove_queued_at(self.queued_steers, k)
+      self.queued_steers = rest
+      consumed_uuids.push(item.uuid)
+      return true
+    }
+  }
+  false
+}
+
+fn TuiBridgeMachine::match_and_consume_text(
+  self : TuiBridgeMachine,
+  text : String,
+  consumed_uuids : Array[String],
+) -> Int {
+  if text.length() == 0 || self.queued_steers.length() == 0 {
+    return 0
+  }
+  let full_digest = tui_digest(tui_normalize_pasted(tui_unpasted(text)))
+  if self.consume_queued_by_digest(full_digest, consumed_uuids) {
+    return 1
+  }
+  let open_tag = "<station_message>"
+  let close_tag = "</station_message>"
+  let mut matched = 0
+  let mut pos = 0
+  while pos < text.length() && self.queued_steers.length() > 0 {
+    let start = find_substr(text, open_tag, pos)
+    if start < 0 {
+      break
+    }
+    let end = find_substr(text, close_tag, start + open_tag.length())
+    if end < 0 {
+      break
+    }
+    let block_end = end + close_tag.length()
+    let block = text.slice(start, block_end)
+    let d = tui_digest(tui_normalize_pasted(tui_unpasted(block)))
+    if self.consume_queued_by_digest(d, consumed_uuids) {
+      matched = matched + 1
+    }
+    pos = block_end
+  }
+  matched
+}
+
 /// Consume newly appended transcript JSONL bytes to detect Path A (`absorbed_mid_turn`)
-/// and Path B (`dequeue` / `popAll` / `user`) consumption of queued steers.
+/// and Path B (`user` / content-bearing `dequeue` / `popAll`) consumption of queued steers.
 pub fn TuiBridgeMachine::on_transcript_bytes(
   self : TuiBridgeMachine,
   bytes : Bytes,
@@ -1195,6 +1274,8 @@ pub fn TuiBridgeMachine::on_transcript_bytes(
   }
   let consumed_uuids : Array[String] = []
   let mut consumed_count = 0
+  let mut consumed_by_user = false
+  let mut user_prompt_id = ""
   for i in 0..<lines.length() {
     if self.queued_steers.length() == 0 {
       break
@@ -1206,37 +1287,14 @@ pub fn TuiBridgeMachine::on_transcript_bytes(
     let kind = json_str_field(j, "type").unwrap_or("")
     if kind == "queue-operation" {
       let op = json_str_field(j, "operation").unwrap_or("")
-      if op == "remove" && opt_str_eq(json_str_field(j, "reason"), "absorbed_mid_turn") {
-        let mut matched_idx = -1
+      if (op == "remove" && opt_str_eq(json_str_field(j, "reason"), "absorbed_mid_turn")) ||
+      op == "dequeue" || op == "popAll" {
         match json_str_field(j, "content") {
           Some(c) if c.length() > 0 => {
-            let d = tui_digest(tui_normalize_pasted(tui_unpasted(c)))
-            for k in 0..<self.queued_steers.length() {
-              if self.queued_steers[k].digest == d {
-                matched_idx = k
-                break
-              }
-            }
+            consumed_count = consumed_count + self.match_and_consume_text(c, consumed_uuids)
           }
-          _ => matched_idx = 0
+          _ => ()
         }
-        if matched_idx >= 0 && matched_idx < self.queued_steers.length() {
-          let (item, rest) = remove_queued_at(self.queued_steers, matched_idx)
-          self.queued_steers = rest
-          consumed_uuids.push(item.uuid)
-          consumed_count = consumed_count + 1
-        }
-      } else if op == "dequeue" {
-        let (item, rest) = remove_queued_at(self.queued_steers, 0)
-        self.queued_steers = rest
-        consumed_uuids.push(item.uuid)
-        consumed_count = consumed_count + 1
-      } else if op == "popAll" {
-        for k in 0..<self.queued_steers.length() {
-          consumed_uuids.push(self.queued_steers[k].uuid)
-          consumed_count = consumed_count + 1
-        }
-        self.queued_steers = []
       }
     } else if kind == "user" {
       let is_sidechain = match base_codec::json_get(j, "isSidechain") {
@@ -1244,35 +1302,45 @@ pub fn TuiBridgeMachine::on_transcript_bytes(
         _ => false
       }
       if !is_sidechain {
+        let mut line_consumed = 0
         match base_codec::json_get(j, "message") {
           Some(msg) =>
-          match json_str_field(msg, "content") {
-            Some(c) if c.length() > 0 => {
-              let d = tui_digest(tui_normalize_pasted(tui_unpasted(c)))
-              let mut matched_idx = -1
-              for k in 0..<self.queued_steers.length() {
-                if self.queued_steers[k].digest == d {
-                  matched_idx = k
+          match base_codec::json_get(msg, "content") {
+            Some(base_codec::Json::Str(c)) if c.length() > 0 => {
+              line_consumed = self.match_and_consume_text(c, consumed_uuids)
+            }
+            Some(base_codec::Json::Arr(blocks)) => {
+              for b in blocks {
+                if self.queued_steers.length() == 0 {
                   break
                 }
-              }
-              if matched_idx >= 0 {
-                let (item, rest) = remove_queued_at(self.queued_steers, matched_idx)
-                self.queued_steers = rest
-                consumed_uuids.push(item.uuid)
-                consumed_count = consumed_count + 1
+                if opt_str_eq(json_str_field(b, "type"), "text") {
+                  match json_str_field(b, "text") {
+                    Some(t) if t.length() > 0 => {
+                      line_consumed = line_consumed + self.match_and_consume_text(t, consumed_uuids)
+                    }
+                    _ => ()
+                  }
+                }
               }
             }
             _ => ()
           }
           None => ()
         }
+        if line_consumed > 0 {
+          consumed_count = consumed_count + line_consumed
+          consumed_by_user = true
+          user_prompt_id = json_str_field(j, "promptId").unwrap_or("")
+        }
       }
     }
   }
   if consumed_count > 0 {
-    if self.awaiting_dequeue {
+    if self.awaiting_dequeue || consumed_by_user {
       self.awaiting_dequeue = false
+      self.stopped_while_pasting = false
+      self.active_prompt_id = user_prompt_id
       if self.in_flight_paste.is_none() {
         self.clear_deadline(fx)
       }
