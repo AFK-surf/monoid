@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { after } from "node:test";
+import * as nodeTest from "node:test";
+import { after, afterEach, type TestContext } from "node:test";
 import type { WebSocket } from "ws";
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws") as typeof import("ws");
 import { mbStationBinary } from "../../../../station/test/mb-harness.ts";
@@ -42,6 +43,15 @@ export const fresh = (what: string) => {
 };
 export const children: ChildProcess[] = [];
 export const closers: (() => void)[] = [];
+/// The stations started so far, for what they said when a test fails: each with the test it was started in (none outside
+/// any, as in a hook of the file or a file whose tests' bodies run beside one another), and how much of it was printed.
+const sayings: { by?: string; name: string; said: () => string; told: number }[] = [];
+const SAID_MOST = 16_000;
+/// The name of the test now running (Node's types do not have it yet; in a hook of the file it says "<root>").
+const testNow = () => {
+  const name = (nodeTest as unknown as { getTestContext?: () => { fullName: string } | undefined }).getTestContext?.()?.fullName;
+  return name === "<root>" ? undefined : name;
+};
 let registered = false;
 /// Recursively restores owner read/write/execute permissions on directories without following symlinks (and on
 /// non-hardlinked regular files on Windows only), so `rmSync` never fails with EACCES on read-only test trees
@@ -106,6 +116,23 @@ async function endAgent(data: string, file: string) {
 export function setupRetireHarness(): void {
   if (registered) return;
   registered = true;
+  // (a failed test's error gives what a station answered; why it did is in what it said: its own stations and those of
+  // no test alone, as other tests may run beside it)
+  afterEach(async (t) => {
+    const { fullName, passed } = t as TestContext;
+    if (!passed) {
+      // (what one just ended said last is read from its pipe as the event loop goes round)
+      await new Promise((r) => setImmediate(r));
+      for (const s of sayings) {
+        if (s.by !== undefined && s.by !== fullName && !fullName.startsWith(`${s.by} > `)) continue;
+        const said = s.said();
+        if (s.told > 0 && s.told === said.length) continue;
+        console.log(`station ${s.name} said:\n${said.slice(Math.max(s.told, said.length - SAID_MOST))}`);
+        s.told = said.length;
+      }
+    }
+    sayings.splice(0, sayings.length, ...sayings.filter((s) => s.by !== fullName));
+  });
   after(async () => {
     for (const c of closers.splice(0).reverse()) {
       try {
@@ -453,6 +480,7 @@ export async function launch(data: string, app: string, env: Record<string, stri
     child.kill("SIGKILL");
     await ended;
   };
+  sayings.push({ by: testNow(), name: env.FAKE_STATION === undefined ? data : `${env.FAKE_STATION} (${data})`, said: () => err, told: 0 });
   return { child, door, stop, kill, err: tail, said: () => err, channelSaid: () => said, alive, meshPort: mesh.port };
 }
 

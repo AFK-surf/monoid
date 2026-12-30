@@ -132,6 +132,35 @@ test "move-gone: out of a turn a request is asked once and the next one goes out
   })
 }
 
+// What the log says of `method` asked of `peer`: "" for nothing.
+fn MgtCase::logged(self : MgtCase, plane : host_mesh::PlaneInbox, method : String, peer~ : String = "st-b") -> String {
+  let mut said = ""
+  let _ = ask_in_turn(plane, "ws1", peer, method, fn() -> MoveAsked { ask_once(plane, "ws1", peer, mgt_req(method), None) }, log=fn(line : String) -> Unit { said = said + line })
+  said
+}
+
+test "move-gone: the log says once what an ask failed with in the end, unless the person is told it as it is" (w : World) {
+  let line = fn(method : String, why : String) -> String { "move: " + method + " asked of st-b failed: " + why + "\n" }
+  mgt(w, "nolink refused refused", fn(c) {
+    let turn = c.plane.in_turn()
+    let why = "the other station did not answer: its connection timed out"
+    debug_assert(c.logged(turn, "handover.rows") == line("handover.rows", why), "not answered")
+    debug_assert(c.logged(turn, "move.open") == line("move.open", "no such chat"), "said as out of reach")
+    debug_assert(c.logged(turn, "handover.rows") == "", "a refusal told in its own words")
+  })
+  mgt(w, "gone ok gone gone ok", fn(c) {
+    debug_assert(c.logged(c.plane.in_turn(), "handover.rows") == "", "asked again and answered")
+    let turn = c.plane.in_turn()
+    debug_assert(c.logged(turn, "handover.rows") == line("handover.rows", "connection was gone"), "gone twice, said once")
+    debug_assert(c.logged(turn, "handover.begin") == "", "found gone before, so asked nothing")
+    debug_assert(c.logged(c.plane.in_turn(), "move.open") == "", "answered")
+  })
+  mgt(w, "unsure stopped-here", fn(c) {
+    debug_assert(c.logged(c.plane, "move.told", peer="0123456789abcdef") == "move: move.told asked of 0123456789ab failed: the Hub is not connected\n", "out of a turn")
+    debug_assert(c.logged(c.plane, "move.told") == "", "this station stops")
+  })
+}
+
 // What `ask_open` says of the station: "ok", or why not.
 fn MgtCase::open(self : MgtCase) -> String {
   match ask_open(mgt_words(), self.plane, "ws1", "st-b", stop=host_runtime::CancelToken::new()) { Ok(_) => "ok"; Err(e) => e }
