@@ -417,15 +417,31 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
     (!sawQual && toks[start]?.kind === "punct" && toks[start]?.text === "{");
   const isCtrl = lead === "if" || lead === "while" || lead === "match" || lead === "for";
   const condStartWords = new Set(["if", "while", "match", "in", "unsafe", "async", "const"]);
-  const condStartPunct = new Set(["=", "!", "&", "|", "+", "-", "*", "/", "<", ">"]);
+  const condStartPunct = new Set(["=", "!", "&", "|", "+", "-", "*", "/", "%", "^", "<", ">"]);
+  let ctrlState: "pattern" | "expr" | "body" = !isCtrl
+    ? "body"
+    : lead === "for" || ((lead === "if" || lead === "while") && toks[h + 1]?.kind === "word" && toks[h + 1]?.text === "let")
+      ? "pattern"
+      : "expr";
   let paren = 0;
   let bracket = 0;
   let brace = 0;
   let angle = 0;
   let inCondBlock = false;
+  let lastClosedGenericIdx = -1;
   let allowElse = lead === "if";
   for (let j = start; j < toks.length; j++) {
     const t = toks[j]!;
+    if (isCtrl && paren === 0 && bracket === 0 && brace === 0 && angle === 0 && t.kind === "word") {
+      if (ctrlState === "pattern" && lead === "for" && t.text === "in") {
+        ctrlState = "expr";
+        continue;
+      }
+      if (ctrlState === "expr" && t.text === "let") {
+        ctrlState = "pattern";
+        continue;
+      }
+    }
     if (t.kind !== "punct") continue;
     if (t.text === "(") paren++;
     else if (t.text === ")") {
@@ -437,12 +453,26 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
       if (bracket > 0) bracket--;
     } else if (t.text === "{") {
       if (isCtrl && paren === 0 && bracket === 0 && brace === 0) {
-        const prev = toks[j - 1];
-        inCondBlock = Boolean(
-          prev &&
-            ((prev.kind === "word" && condStartWords.has(prev.text)) ||
-              (prev.kind === "punct" && condStartPunct.has(prev.text))),
-        );
+        if (ctrlState === "pattern") {
+          inCondBlock = true;
+        } else if (ctrlState === "expr") {
+          const prev = toks[j - 1];
+          const isCondStart = Boolean(
+            prev &&
+              ((prev.kind === "word" && condStartWords.has(prev.text)) ||
+                (prev.kind === "punct" &&
+                  condStartPunct.has(prev.text) &&
+                  !(prev.text === ">" && lastClosedGenericIdx === j - 1))),
+          );
+          if (isCondStart) {
+            inCondBlock = true;
+          } else {
+            inCondBlock = false;
+            ctrlState = "body";
+          }
+        } else {
+          inCondBlock = false;
+        }
       }
       brace++;
     } else if (t.text === "}") {
@@ -458,9 +488,11 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
           if (allowElse && next?.kind === "word" && next.text === "else") {
             if (toks[j + 2]?.kind === "word" && toks[j + 2]?.text === "if") {
               allowElse = true;
+              ctrlState = toks[j + 3]?.kind === "word" && toks[j + 3]?.text === "let" ? "pattern" : "expr";
               j += 2;
             } else {
               allowElse = false;
+              ctrlState = "body";
               j += 1;
             }
             continue;
@@ -476,11 +508,20 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
         if (next !== "=" && next !== "<" && prev !== "<" && (!isCtrl || angle > 0 || isTurbofish)) angle++;
       } else if (t.text === ">") {
         const prev = toks[j - 1]?.text;
-        if (angle > 0 && prev !== "-" && prev !== "=") angle--;
+        if (angle > 0 && prev !== "-" && prev !== "=") {
+          angle--;
+          if (angle === 0) lastClosedGenericIdx = j;
+        }
       } else if (t.text === ";") {
         return j;
       } else if (t.text === "," && angle === 0 && !hasWhere && !semiOnly) {
         return j - 1;
+      } else if (isCtrl && ctrlState === "pattern" && lead !== "for" && angle === 0 && t.text === "=") {
+        const prev = toks[j - 1]?.text;
+        const next = toks[j + 1]?.text;
+        if (prev !== "=" && prev !== "!" && prev !== "<" && prev !== ">" && next !== "=" && next !== ">") {
+          ctrlState = "expr";
+        }
       }
     }
   }

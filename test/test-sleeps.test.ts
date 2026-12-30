@@ -501,6 +501,31 @@ test("first-party Rust production files scan only #[cfg(test)] / #[cfg(all(test,
     waits("#[cfg(test)] if flag { return; } else if { cond() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
     1,
   );
+  // Pattern destructuring blocks, closed turbofish generics, comparison `>`, let-chains, and else-if-let.
+  assert.equal(
+    waits("#[cfg(test)] if let InputOp::Paste { .. } = op { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] for Point { x, .. } in points { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if value == None::<u8> { return; }\nstd::thread::sleep(d);", prod),
+    0,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if a > { b() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if let S { a } = x && let T { b } = y { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if flag { return; } else if let InputOp::Paste { .. } = op { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
   // Parameter / field attributes balance generics and stop at `,` without bleeding into production code.
   assert.equal(
     waits(
