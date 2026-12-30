@@ -16,49 +16,18 @@ struct LiveStepReuse {
   mut pages : Map[String, String]
   mut present : Map[String, Bool]
   mut absent : Map[String, Bool]
-  mut disk_dirty : Bool
-  mut disk_has_file : Bool
 }
 
 fn LiveStepReuse::new() -> LiveStepReuse {
-  LiveStepReuse::{ pin: "", verified_at_mono_ms: 0L, pages: Map::new(), present: Map::new(), absent: Map::new(), disk_dirty: false, disk_has_file: false }
+  LiveStepReuse::{ pin: "", verified_at_mono_ms: 0L, pages: Map::new(), present: Map::new(), absent: Map::new() }
 }
 
 fn LiveStepReuse::clear(self : LiveStepReuse) -> Unit {
-  if self.pin != "" || self.disk_has_file { self.disk_dirty = true }
   self.pin = ""
   self.verified_at_mono_ms = 0L
   self.pages = Map::new()
   self.present = Map::new()
   self.absent = Map::new()
-}
-
-fn LiveStepReuse::clear_mem_only(self : LiveStepReuse) -> Unit {
-  self.pin = ""
-  self.verified_at_mono_ms = 0L
-  self.pages = Map::new()
-  self.present = Map::new()
-  self.absent = Map::new()
-  self.disk_dirty = false
-}
-
-fn LiveVerifiedPacks::flush_disk(self : LiveVerifiedPacks) -> Unit {
-  if catalog_write_locks_held() != 0 { return }
-  if let Some(f) = self.on_persist { f() }
-}
-
-fn LiveVerifiedPacks::persist_step_snapshot(self : LiveVerifiedPacks, snap : LiveStepReuse) -> Unit {
-  if catalog_write_locks_held() != 0 { return }
-  if let Some(f) = self.on_persist_step { f(snap) }
-}
-
-fn LiveVerifiedPacks::clear_mem_only(self : LiveVerifiedPacks) -> Unit {
-  self.packs.clear()
-  self.sweep_seq = -1
-  self.total_entries = 0
-  self.earliest_verified_at_mono_ms = 0L
-  self.disk_dirty = false
-  self.step.clear_mem_only()
 }
 
 fn live_step_page_same(cat : Catalog, step_pages : Map[String, String], key : String) -> Bool {
@@ -401,11 +370,13 @@ fn live_inventory_verified_inner(
   let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
   let inv_yield_at_ms = now_mono_ms() + yield_ms
   let mut packs_since_flush = 0
+  let mut last_flush_mono_ms = now_mono_ms()
   for locator in groups.keys() {
     if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
     if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
     if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() {
       if let Some(ss) = step_stats { ss.packs_added += packs_added }
+      if let Some(vp) = verified_packs { vp.flush_disk() }
       live_seed_step_reuse_from_inv_yield(
         verified_packs, snap, st, init_sweep_seq, start_mod_seq,
         can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
@@ -418,9 +389,13 @@ fn live_inventory_verified_inner(
         packs_added += added
         if added > 0 {
           packs_since_flush += added
-          if packs_since_flush >= 32 {
-            if let Some(vp) = verified_packs { vp.flush_disk() }
-            packs_since_flush = 0
+          if packs_since_flush >= S3_VERIFIED_PACKS_FLUSH_MIN_PACKS {
+            let now_m = now_mono_ms()
+            if now_m - last_flush_mono_ms >= S3_VERIFIED_PACKS_FLUSH_INTERVAL_MS {
+              if let Some(vp) = verified_packs { vp.flush_disk() }
+              packs_since_flush = 0
+              last_flush_mono_ms = now_m
+            }
           }
         }
       }
@@ -441,11 +416,17 @@ fn live_inventory_verified_inner(
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if allow_inv_yield && packs_added > 0 && has_newer_head() {
     if let Some(ss) = step_stats { ss.packs_added += packs_added }
+    if let Some(vp) = verified_packs { vp.flush_disk() }
     live_seed_step_reuse_from_inv_yield(
       verified_packs, snap, st, init_sweep_seq, start_mod_seq,
       can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
     )
     return Err(LIVE_STEP_YIELDED)
+  }
+  if packs_added > 0 {
+    if let Some(vp) = verified_packs {
+      if vp.disk_dirty && vp.packs.length() > 0 { vp.flush_disk() }
+    }
   }
   if snap.mod_seq != start_mod_seq { st.refreshed = true }
   Ok(st)
@@ -467,7 +448,6 @@ fn live_store_step_reuse(
   vp.step.pages = pages.copy()
   vp.step.present = present_keep
   vp.step.absent = absent_keep
-  vp.step.disk_dirty = true
 }
 
 // Seeds `vp.step` before yielding mid-inventory or at the inventory tail.
@@ -489,7 +469,6 @@ fn live_seed_step_reuse_from_inv_yield(
   let vp = match verified_packs { Some(v) => v; None => return }
   if !can_seed_step || snap.cat.replayed {
     vp.step.clear()
-    vp.flush_disk()
     return
   }
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return }
@@ -550,7 +529,6 @@ fn live_seed_step_reuse_from_inv_yield(
     }
   }
   live_store_step_reuse(vp, pin, snap.cat.pages, present_keep, absent_keep, now_mono_ms)
-  vp.flush_disk()
 }
 
 fn live_seed_step_reuse_from_plan(
@@ -561,7 +539,6 @@ fn live_seed_step_reuse_from_plan(
   let vp = match verified_packs { Some(v) => v; None => return }
   if plan.cat.replayed || plan.legacy.length() > 0 {
     vp.step.clear()
-    vp.flush_disk()
     return
   }
   if catalog_sweep_seq(plan.view.client.target, plan.view.ws, plan.view.origin) != plan.sweep_seq { return }
@@ -603,7 +580,6 @@ fn live_seed_step_reuse_from_plan(
     }
   }
   live_store_step_reuse(vp, pin, plan.cat.pages, present_keep, absent_keep, now_mono_ms)
-  vp.flush_disk()
 }
 
 fn live_update_step_reuse(
@@ -617,11 +593,13 @@ fn live_update_step_reuse(
   now_mono_ms : () -> Int64,
 ) -> Unit {
   let vp = match verified_packs { Some(v) => v; None => return }
-  if obj_swept || cat.replayed || plan.legacy.length() > 0 ||
-  cat.committed_hash == "" || cat.pages.length() == 0 ||
-  inv_present.length() > LIVE_STEP_CACHE_MAX_ENTRIES {
+  if !keep || obj_swept || cat.replayed || plan.legacy.length() > 0 ||
+  cat.committed_hash == "" || cat.pages.length() == 0 {
     vp.step.clear()
-    vp.flush_disk()
+    return
+  }
+  if inv_present.length() > LIVE_STEP_CACHE_MAX_ENTRIES {
+    vp.step.clear()
     return
   }
   let absent_keep : Map[String, Bool] = Map::new()
@@ -637,28 +615,5 @@ fn live_update_step_reuse(
   for h in inv_present.keys() {
     if !cat.released.contains("c:" + h) { present_keep.set(h, true) }
   }
-  if keep {
-    live_store_step_reuse(vp, cat.committed_hash, cat.pages, present_keep, absent_keep, now_mono_ms)
-    vp.flush_disk()
-  } else {
-    if present_keep.length() + absent_keep.length() > LIVE_STEP_CACHE_MAX_ENTRIES ||
-    (present_keep.length() == 0 && absent_keep.length() == 0) {
-      vp.step.clear()
-      vp.flush_disk()
-      return
-    }
-    let ts = if vp.step.pin != "" { vp.step.verified_at_mono_ms } else { now_mono_ms() }
-    let snap = LiveStepReuse::{
-      pin: cat.committed_hash,
-      verified_at_mono_ms: ts,
-      pages: cat.pages.copy(),
-      present: present_keep,
-      absent: absent_keep,
-      disk_dirty: true,
-      disk_has_file: vp.step.disk_has_file,
-    }
-    vp.persist_step_snapshot(snap)
-    vp.step.clear_mem_only()
-    vp.flush_disk()
-  }
+  live_store_step_reuse(vp, cat.committed_hash, cat.pages, present_keep, absent_keep, now_mono_ms)
 }

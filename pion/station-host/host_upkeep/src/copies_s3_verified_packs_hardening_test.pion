@@ -1,0 +1,307 @@
+// Deterministic zero-sleep hardening tests for `LiveVerifiedPacks` persistence:
+// 1. Dual-clock non-sliding absolute deadlines under wall/mono skew + rewrite, runtime wall rollback,
+//    and cross-reboot negative saved_at_mono_ms rejection.
+// 2. Anti-resurrection (`pending_clear` / `disk_present`): 412/newer_gen after `clear_mem_only`,
+//    unlink/rewrite failure blocking hydration until unlink or fresh verified save succeeds,
+//    and `clear_prev` same-origin failure propagation.
+// 3. Throttled unlocked incremental flush (16+ packs AND >=30s, write-lock skip preserving dirty).
+// 4. Rolling handover (`closing=true` + `S3_STOPPED`) never overwrites or deletes the disk file.
+// 5. `*_under_nofollow` symlink escape refusal for both `replica` dir and cache file.
+// 6. Lazy hydration in `S3Backup::sync`: `S3Keeping` creation does not read disk; probe failure skips hydrate.
+import "base_codec"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn vph_make_entries(seed : String) -> (String, Map[String, Bool]) {
+  let h = vpt_hex64(seed)
+  let e : Map[String, Bool] = Map::new()
+  e.set("b:s:" + h, true)
+  (h, e)
+}
+
+test "verified_packs hardening 1: dual-clock skew non-sliding deadline, runtime wall rollback, negative cross-boot mono" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("vp-h-dualclock")
+  let target = rig.target
+  let path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  let gate = RetryGate::load(rig.root, 1700000000000L)
+  let wall0 = 1700000000000L
+  let mono0 = 100000L
+  let (h1, e1) = vph_make_entries("dc-e1")
+  let (h2, e2) = vph_make_entries("dc-e2")
+  let loc1 = vpt_make_locator(vpt_hex64("dc-p1"), vpt_hex64("dc-d1"), 0, 50)
+  let loc2 = vpt_make_locator(vpt_hex64("dc-p2"), vpt_hex64("dc-d2"), 50, 50)
+
+  // Save loc1 at (wall0, mono0) -> exp_wall = wall0 + 24h, exp_mono = mono0 + 24h.
+  let st = s3_keeping_new(gate, "w1", target, "dc-1", wall0, mono0)
+  debug_assert(st.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "record loc1")
+  // Wall jumps +2h while mono only advances +1h; record loc2 and rewrite.
+  let wall1 = wall0 + 7200000L
+  let mono1 = mono0 + 3600000L
+  debug_assert(st.verified_packs.record(loc2, e2, mono1, now_wall_ms=wall1), "record loc2")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall1, mono1, st.verified_packs, boot_id=Some("boot-1"))
+  debug_assert(station_sys::entry_info(path).kind == 1, "saved after skew")
+
+  // Rehydrate at (wall1, mono1): loc1 deadline MUST stay wall0 + 24h (22h left), never pushed forward 1ms!
+  let st_r = s3_keeping_new(gate, "w1", target, "dc-2", wall1, mono1)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall1, mono1, st_r, boot_id=Some("boot-1"))
+  let rem1 = LIVE_VERIFIED_PACKS_TTL_MS - 7200000L
+  debug_assert(st_r.verified_packs.covers(loc1, [h1], mono1 + rem1 - 1L, now_wall_ms=wall1 + rem1 - 1L), "loc1 valid 1ms before wall0+24h")
+  debug_assert(!st_r.verified_packs.covers(loc1, [h1], mono1 + rem1 - 1L, now_wall_ms=wall1 + rem1), "loc1 expired at exact wall0+24h")
+  debug_assert(st_r.verified_packs.packs.length() == 1 && !st_r.verified_packs.packs.contains(loc1), "expired loc1 evicted")
+  debug_assert(st_r.verified_packs.packs.contains(loc2), "loc2 still valid")
+
+  // Reverse skew: mono advances +2h while wall only advances +1h -> tightened exp_wall never pushed forward.
+  let st_m = s3_keeping_new(gate, "w1", target, "dc-m", wall0, mono0)
+  debug_assert(st_m.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "m record loc1")
+  let wall_m = wall0 + 3600000L
+  let mono_m = mono0 + 7200000L
+  debug_assert(st_m.verified_packs.record(loc2, e2, mono_m, now_wall_ms=wall_m), "m record loc2")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall_m, mono_m, st_m.verified_packs, boot_id=Some("boot-1"))
+  let st_mr = s3_keeping_new(gate, "w1", target, "dc-mr", wall_m, mono_m)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall_m, mono_m, st_mr, boot_id=Some("boot-1"))
+  let rem_m = LIVE_VERIFIED_PACKS_TTL_MS - 7200000L
+  debug_assert(st_mr.verified_packs.packs[loc1].expires_at_wall_ms == wall_m + rem_m, "mono skew tightened loc1 exp_wall")
+
+  // Runtime wall clock rollback in record / covers / save_if_dirty clears fail-closed.
+  let st_rb = s3_keeping_new(gate, "w1", target, "dc-rb", wall1, mono1)
+  debug_assert(st_rb.verified_packs.record(loc1, e1, mono1, now_wall_ms=wall1), "rb seed")
+  debug_assert(!st_rb.verified_packs.record(loc2, e2, mono1 + 10L, now_wall_ms=wall1 - 1L), "runtime wall rollback rejected in record")
+  debug_assert(st_rb.verified_packs.packs.length() == 0 && st_rb.verified_packs.pending_clear, "record rollback cleared and armed pending_clear")
+  debug_assert(st_rb.verified_packs.record(loc1, e1, mono1 + 20L, now_wall_ms=wall1 + 20L), "re-seed after rollback")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall1 + 20L, mono1 + 20L, st_rb.verified_packs, boot_id=Some("boot-1"))
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall1 + 19L, mono1 + 25L, st_rb.verified_packs, boot_id=Some("boot-1"))
+  debug_assert(station_sys::entry_info(path).kind == 0, "save_if_dirty wall rollback deleted disk file")
+
+  // Cross-reboot negative saved_at_mono_ms with non-empty boot_id MUST be rejected even when boot_id changes.
+  let buf = Bytes::new(26 + 6 + 0)
+  buf[0] = 86.to_byte(); buf[1] = 80.to_byte(); buf[2] = 48.to_byte(); buf[3] = 49.to_byte()
+  let mut off = vp_write_i64_be(buf, 4, wall0)
+  off = vp_write_i64_be(buf, off, -1L)
+  let bid = "boot-a".to_bytes()
+  off = vp_write_u16_be(buf, off, bid.length())
+  off = vp_write_bytes(buf, off, bid)
+  let _ = vp_write_u32_be(buf, off, 0)
+  let st_neg = s3_keeping_new(gate, "w1", target, "dc-neg", wall0 + 1000L, 500L)
+  let dec_neg = s3_verified_packs_decode(buf, wall0 + 1000L, 500L, st_neg.verified_packs, boot_id=Some("boot-b"))
+  debug_assert(dec_neg.is_err(), "negative saved_at_mono_ms rejected across boot_id change")
+  rig.close()
+}
+
+test "verified_packs hardening 2: anti-resurrection (clear_mem_only + pending_clear + clear_prev)" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("vp-h-pending")
+  let target = rig.target
+  let path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  let rel = s3_verified_packs_rel("w1", target.id, ORIGIN)
+  let gate = RetryGate::load(rig.root, 1700000000000L)
+  let wall0 = 1700000000000L
+  let mono0 = 10000L
+  let (_, e1) = vph_make_entries("pc-e1")
+  let loc1 = vpt_make_locator(vpt_hex64("pc-p1"), vpt_hex64("pc-d1"), 0, 50)
+
+  // Seed disk file, then clear_mem_only(), then simulate S3 412 cancel (closing=false) -> file MUST be deleted!
+  let st = s3_keeping_new(gate, "w1", target, "pc-1", wall0, mono0)
+  debug_assert(st.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "pc seed")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st.verified_packs, boot_id=Some("boot-a"))
+  debug_assert(station_sys::entry_info(path).kind == 1 && st.verified_packs.disk_present, "disk file present")
+  st.verified_packs.clear_mem_only()
+  debug_assert(st.verified_packs.packs.length() == 0 && st.verified_packs.disk_present, "clear_mem_only preserved disk_present")
+  s3_verified_packs_on_cancel(rig.root, "w1", target, ORIGIN, wall0 + 100L, mono0 + 100L, st, false, Err(s3_failed("S3 412")))
+  debug_assert(station_sys::entry_info(path).kind == 0 && !st.verified_packs.disk_present && !st.verified_packs.pending_clear, "412 after clear_mem_only deleted disk")
+
+  // pending_clear blocks hydration even if a stale file still exists on disk until unlink succeeds.
+  let st2 = s3_keeping_new(gate, "w1", target, "pc-2", wall0, mono0)
+  debug_assert(st2.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "pc2 seed")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st2.verified_packs, boot_id=Some("boot-a"))
+  debug_assert(station_sys::entry_info(path).kind == 1, "pc2 saved")
+  st2.verified_packs.clear()
+  debug_assert(st2.verified_packs.pending_clear, "clear armed pending_clear")
+  // Pass empty real so unlink isn't called; actually test read-only dir or invalid parent symlink to force unlink fail.
+  let repl_dir = rig.root + "/replica"
+  let backup_dir = rig.root + "/replica-real"
+  let _ = station_sys::rename(repl_dir, backup_dir)
+  // Replace replica with a symlink to backup_dir so *_under_nofollow refuses unlink with -5.
+  debug_assert(station_sys::symlink(backup_dir, repl_dir, is_dir=true), "symlink replica")
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 100L, mono0 + 100L, st2, boot_id=Some("boot-a"))
+  debug_assert(st2.verified_packs.packs.length() == 0 && st2.verified_packs.pending_clear && !st2.verified_packs.hydrated, "pending_clear blocked hydrate while unlink failed")
+  // Restore real directory: next hydrate unlinks stale file, clears pending_clear, and returns empty.
+  debug_assert(station_sys::unlink(repl_dir), "remove symlink")
+  let _ = station_sys::rename(backup_dir, repl_dir)
+  debug_assert(station_sys::read_file_under_nofollow_capped(rig.root, rel, S3_VERIFIED_PACKS_FILE_MAX.to_int64()).is_ok(), "stale file still there")
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 200L, mono0 + 200L, st2, boot_id=Some("boot-a"))
+  debug_assert(st2.verified_packs.packs.length() == 0 && !st2.verified_packs.pending_clear && !st2.verified_packs.disk_present, "pending_clear unlinked stale file and reset")
+  debug_assert(station_sys::entry_info(path).kind == 0, "stale file deleted")
+
+  // clear_prev failure on same origin propagates pending_clear to new state.
+  let st_old = s3_keeping_new(gate, "w1", target, "pc-old", wall0, mono0)
+  debug_assert(st_old.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "old seed")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_old.verified_packs, boot_id=Some("boot-a"))
+  let _ = station_sys::rename(repl_dir, backup_dir)
+  debug_assert(station_sys::symlink(backup_dir, repl_dir, is_dir=true), "symlink replica 2")
+  let st_new = s3_keeping_new(gate, "w1", target, "pc-new", wall0, mono0)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 100L, mono0 + 100L, st_new, prev=Some(st_old), boot_id=Some("boot-a"))
+  debug_assert(st_new.verified_packs.packs.length() == 0 && st_new.verified_packs.pending_clear, "clear_prev failure propagated pending_clear")
+  debug_assert(station_sys::unlink(repl_dir), "remove symlink 2")
+  let _ = station_sys::rename(backup_dir, repl_dir)
+  rig.close()
+}
+
+test "verified_packs hardening 3-4: throttled flush, write-lock skip, handover closing preserves disk" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("vp-h-flush")
+  let target = rig.target
+  let path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  let gate = RetryGate::load(rig.root, 1700000000000L)
+  let wall0 = 1700000000000L
+  let mono0 = 10000L
+  let b0 = rig.write_batch(1L, 1L, "vphf-b0", 256)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  for p in 0..<20 {
+    let _ = lpv_add_file(rig, "vphf-p" + p.to_string() + "-a", 512, files, paths, hashes)
+    let _ = lpv_add_file(rig, "vphf-p" + p.to_string() + "-b", 512, files, paths, hashes)
+    let hd = test_head((p + 1).to_int64(), [b0], files.copy())
+    debug_assert(live_ok(live_publish(rig.level, rig.root, hd, fn() { Ok(rig.open()) }, lpv_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed pack " + p.to_string())
+  }
+
+  // (a) Under write lock, save_if_dirty skips and preserves disk_dirty; unlocked succeeds.
+  let st_lk = s3_keeping_new(gate, "w1", target, "lk-1", wall0, mono0)
+  let (_, e1) = vph_make_entries("lk-e1")
+  let loc1 = vpt_make_locator(vpt_hex64("lk-p1"), vpt_hex64("lk-d1"), 0, 50)
+  debug_assert(st_lk.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "lk record")
+  let fkey = catalog_fence_key(target, "w1", ORIGIN)
+  CATALOG_WRITERS.with_lock(fn(m) { m.set(fkey, []) })
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_lk.verified_packs)
+  catalog_write_release(fkey)
+  debug_assert(st_lk.verified_packs.disk_dirty && station_sys::entry_info(path).kind == 0, "write lock skipped save and kept disk_dirty")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_lk.verified_packs)
+  debug_assert(!st_lk.verified_packs.disk_dirty && station_sys::entry_info(path).kind == 1, "unlocked save succeeded")
+
+  // (b) 20 packs with mono advancing < 30s triggers ONLY the tail flush (0 mid-loop flushes).
+  let vp_fast = LiveVerifiedPacks::new()
+  let mut flushes_fast = 0
+  let mut cur_mono = mono0
+  vp_fast.on_persist = Some(fn() {
+    debug_assert(catalog_write_locks_held() == 0, "flush unlocked")
+    flushes_fast += 1
+    s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, cur_mono, vp_fast)
+  })
+  let open_r = fn() { Ok(rig.open()) }
+  let init_f = live_ok(live_open_init(rig.level, "w1", ORIGIN, open_r, None))
+  vp_fast.prepare(init_f.sweep_seq)
+  let _ = live_ok(live_build_plan(
+    rig.level, test_head(25L, [b0], files.copy()), true, Map::new(), Map::new(), false, fn(_) {}, open_r,
+    None, "", Map::new(), 0, init_f, LiveCarry::new(), Some(vp_fast), 60000L, fn() { false },
+    fn() { cur_mono += 100L; cur_mono }, allow_inv_yield=false,
+  ))
+  vp_fast.on_persist = None
+  debug_assert(flushes_fast == 1, "20 packs under 30s only flushed once at tail, got " + flushes_fast.to_string())
+
+  // (c) 20 packs with mono jumping >= 30s after pack 16 triggers mid-loop flush + tail flush (>=2).
+  let vp_slow = LiveVerifiedPacks::new()
+  let mut flushes_slow = 0
+  let mut slow_mono = mono0
+  vp_slow.on_persist = Some(fn() {
+    flushes_slow += 1
+    s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, slow_mono, vp_slow)
+  })
+  let init_s = live_ok(live_open_init(rig.level, "w1", ORIGIN, open_r, None))
+  vp_slow.prepare(init_s.sweep_seq)
+  let _ = live_ok(live_build_plan(
+    rig.level, test_head(26L, [b0], files.copy()), true, Map::new(), Map::new(), false, fn(_) {}, open_r,
+    None, "", Map::new(), 0, init_s, LiveCarry::new(), Some(vp_slow), 60000L, fn() { false },
+    fn() { slow_mono += 10000L; slow_mono }, allow_inv_yield=false,
+  ))
+  vp_slow.on_persist = None
+  debug_assert(flushes_slow >= 2, "20 packs >=30s triggered mid-loop + tail flush, got " + flushes_slow.to_string())
+
+  // (d) Rolling handover (closing=true + S3_STOPPED / newer_gen) MUST neither overwrite nor delete disk file.
+  let st_ho = s3_keeping_new(gate, "w1", target, "ho-1", wall0, mono0)
+  debug_assert(st_ho.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "ho seed")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_ho.verified_packs)
+  let before_raw = match read_own(path, S3_VERIFIED_PACKS_FILE_MAX) { Ok(Some(b)) => b; _ => panic("missing before_raw") }
+  st_ho.verified_packs.disk_dirty = true
+  s3_verified_packs_on_cancel(rig.root, "w1", target, ORIGIN, wall0 + 5000L, mono0 + 5000L, st_ho, true, Err(s3_failed("S3 already holds a newer generation")))
+  let after_raw = match read_own(path, S3_VERIFIED_PACKS_FILE_MAX) { Ok(Some(b)) => b; _ => panic("handover deleted disk file") }
+  debug_assert(after_raw == before_raw, "handover closing=true neither overwrote nor deleted disk file")
+  debug_assert(st_ho.verified_packs.packs.length() == 0 && !st_ho.verified_packs.hydrated, "handover cleared memory")
+  rig.close()
+}
+
+test "verified_packs hardening 5-6: symlink escape refusal and lazy hydration after probe" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("vp-h-sym-lazy")
+  let target = rig.target
+  let outside = rig.root + "-outside"
+  debug_assert(station_sys::mkdir_p(outside), "mkdir outside")
+  let outside_file = outside + "/secret.enc"
+  debug_assert(station_sys::write_file_atomic(outside_file, "SECRET-OUTSIDE".to_bytes()), "write outside")
+  let gate = RetryGate::load(rig.root, 1700000000000L)
+  let wall0 = 1700000000000L
+  let mono0 = 10000L
+  let (_, e1) = vph_make_entries("sy-e1")
+  let loc1 = vpt_make_locator(vpt_hex64("sy-p1"), vpt_hex64("sy-d1"), 0, 50)
+
+  // (a) replica dir is symlink -> refuse save, hydrate, unlink; outside untouched.
+  let repl_dir = rig.root + "/replica"
+  let repl_orig = rig.root + "/replica-orig"
+  let _ = station_sys::rename(repl_dir, repl_orig)
+  debug_assert(station_sys::symlink(outside, repl_dir, is_dir=true), "symlink replica to outside")
+  let st_sym = s3_keeping_new(gate, "w1", target, "sy-1", wall0, mono0)
+  debug_assert(st_sym.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "sy record")
+  s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_sym.verified_packs)
+  debug_assert(st_sym.verified_packs.disk_dirty, "save refused symlink replica")
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0, mono0, st_sym)
+  debug_assert(!st_sym.verified_packs.hydrated, "hydrate refused symlink replica")
+  debug_assert(!s3_verified_packs_remove_file(rig.root, "w1", target.id, ORIGIN), "unlink refused symlink replica")
+  debug_assert(station_sys::unlink(repl_dir), "drop replica symlink")
+
+  // (b) cache file itself is symlink pointing outside -> hydrate refuses, outside content intact.
+  debug_assert(station_sys::rename(repl_orig, repl_dir), "restore real replica dir")
+  let cache_path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  debug_assert(station_sys::symlink(outside_file, cache_path), "symlink cache file")
+  let st_cf = s3_keeping_new(gate, "w1", target, "sy-2", wall0, mono0)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0, mono0, st_cf)
+  debug_assert(st_cf.verified_packs.packs.length() == 0, "hydrate refused symlink cache file")
+  let out_after = match read_own(outside_file, 1024) { Ok(Some(b)) => b.to_string(); _ => panic("outside missing") }
+  debug_assert(out_after == "SECRET-OUTSIDE", "outside file untouched")
+  let _ = station_sys::unlink_under_nofollow(rig.root, s3_verified_packs_rel("w1", target.id, ORIGIN))
+  brd_rm_rf(outside)
+
+  // (c) Lazy hydration in S3Backup::sync: probe failure skips hydrate; probe success hydrates on demand.
+  vpt_write_config(rig)
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let slot = "w1\n" + target.id
+  let b0 = rig.write_batch(1L, 1L, "lazy-b0", 256)
+  let packs = lpv_seed_three_packs(rig, b0, "lazy")
+  let stamp = rig.stamp()
+  let head1 = test_head(4L, [b0], packs.files.copy())
+  let raw_send = rig.bucket.send(target.bucket)
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  scope(w, fn(s) -> Unit {
+    wsp_spawn_pin_mock(s, exports, packs.paths, Mutex::new([]), Mutex::new([]), Mutex::new(Map::new()))
+    let st_seed = s3_keeping_new(s3.retry_gate, "w1", target, "lz-1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    debug_assert(!st_seed.verified_packs.hydrated, "fresh S3Keeping not hydrated")
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head1, target, st_seed, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send))
+    debug_assert(st_seed.verified_packs.hydrated && st_seed.verified_packs.packs.length() == 3, "first sync hydrated & warmed 3")
+
+    // Probe failure skips hydration.
+    let st_fail = s3_keeping_new(s3.retry_gate, "w1", target, "lz-2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    let send_probe_fail = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if u.contains("probe") || (m == "PUT" && u.contains("check")) { return Err("S3 request failed or timed out") }
+      raw_send(m, u, hs, b)
+    }
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head1, target, st_fail, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_probe_fail))
+    debug_assert(!st_fail.verified_packs.hydrated && st_fail.verified_packs.packs.length() == 0, "probe failure skipped hydration")
+
+    // Subsequent sync with healthy probe hydrates lazily.
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), head1, target, st_fail, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send))
+    debug_assert(st_fail.verified_packs.hydrated && st_fail.verified_packs.packs.length() == 3, "healthy sync hydrated lazily")
+    exports.close()
+  })
+  rig.close()
+}

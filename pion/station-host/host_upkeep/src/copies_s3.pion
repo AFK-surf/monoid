@@ -309,7 +309,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
               if other is Some(_) { s3_step("record", fn() { self.retry_gate.clear(ws + "\ns3:" + target.id, clock_now_ms(w)) }) }
               let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
               s3_retained_logs_hydrate(real, ws, target, head.origin, s)
-              s3_cache_hydrate_all(real, ws, target, head.origin, clock_now_ms(w), clock_monotonic_us() / 1000L, s, prev=other)
+              if other is Some(_) { let _ = s3_verified_packs_clear_prev(real, ws, target.id, other, next_origin=head.origin) }
               let _ = synced.remove(slot)
               targets.set(slot,s)
               self.record(slot,s,None,overview=overview)
@@ -445,7 +445,7 @@ fn S3Backup::stale_state(self : S3Backup, w : World, real : String, targets : Ma
   match targets.get(slot) {
     Some(s) if s.identity == identity => s
     prev => {
-      s3_verified_packs_clear_prev(real, ws, target.id, prev); let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
+      let _ = s3_verified_packs_clear_prev(real, ws, target.id, prev); let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
       targets.set(slot, s)
       s
     }
@@ -599,8 +599,9 @@ fn S3Backup::sync(
               Err(e) => return Err(s3_failed(e))
             }
           }
-          s3_cache_hydrate_step_if_needed(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), prior, state.verified_packs)
-          s3_cache_attach_persist(real, head.workspace, target, head.origin, now_ms, now_mono_ms, state.verified_packs)
+          if !state.verified_packs.hydrated { s3_verified_packs_hydrate(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state) }
+          state.verified_packs.now_wall_ms_fn = Some(now_ms)
+          state.verified_packs.on_persist = Some(fn() { s3_verified_packs_save_if_dirty(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state.verified_packs) })
         }
         return s3_run_live_sync_pinned(world,real,level,head,stamp,exports,self.closed,self.pending_unpins,fn(to : Int64) -> Unit {
           state.to = to
@@ -722,7 +723,7 @@ fn S3Backup::sync(
   s3_settle_sync_pin(exports, self.closed, self.pending_unpins, state, kept_step_pin, result, stop)
   s3_retained_logs_after_sync(real, head.workspace, target, head.origin, state, result)
   if host_runtime::cancelled(stop) {
-    s3_cache_after_cancel(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state, result); return
+    s3_verified_packs_on_cancel(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state, self.closed.load() != 0, result); return
   }
   let result = match result {
     Err(e) if e.reason == "refresh" && is_local_copy_change(e.why) => {
@@ -794,5 +795,5 @@ fn S3Backup::sync(
       state.again = clock_monotonic_us() / 1000L + (if next - at > 1L { next - at } else { 1L })
     }
   }
-  s3_cache_after_sync(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state)
+  s3_verified_packs_after_sync(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state)
 }

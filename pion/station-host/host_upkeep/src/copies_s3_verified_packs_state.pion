@@ -1,0 +1,240 @@
+// In-memory state and dual-clock TTL/anti-rollback logic for `LiveVerifiedPacks`.
+// Kept beside `copies_s3_verified_packs.pion` so `live_access.pion` and the wire codec
+// file stay well below the 800-line ceiling.
+
+let S3_VERIFIED_PACKS_FLUSH_INTERVAL_MS : Int64 = 30000L
+let S3_VERIFIED_PACKS_FLUSH_MIN_PACKS : Int = 16
+
+struct LiveVerifiedPack {
+  entries : Map[String, Bool]
+  expires_at_mono_ms : Int64
+  expires_at_wall_ms : Int64
+}
+
+struct LiveVerifiedPacks {
+  packs : Map[String, LiveVerifiedPack]
+  mut sweep_seq : Int
+  mut total_entries : Int
+  mut earliest_expires_at_mono_ms : Int64
+  mut earliest_expires_at_wall_ms : Int64
+  mut last_wall_ms : Int64
+  mut last_mono_ms : Int64
+  mut disk_dirty : Bool
+  mut disk_present : Bool
+  mut pending_clear : Bool
+  mut hydrated : Bool
+  mut disk_origin : String
+  mut on_persist : Option[() -> Unit]
+  mut now_wall_ms_fn : Option[() -> Int64]
+  step : LiveStepReuse
+}
+
+fn vp_add_clamped(base : Int64, delta : Int64) -> Int64 {
+  if base > S3_VERIFIED_PACKS_I64_MAX - delta { S3_VERIFIED_PACKS_I64_MAX } else { base + delta }
+}
+
+fn LiveVerifiedPacks::new() -> LiveVerifiedPacks {
+  LiveVerifiedPacks::{
+    packs: Map::new(),
+    sweep_seq: -1,
+    total_entries: 0,
+    earliest_expires_at_mono_ms: 0L,
+    earliest_expires_at_wall_ms: 0L,
+    last_wall_ms: 0L,
+    last_mono_ms: -1L,
+    disk_dirty: false,
+    disk_present: false,
+    pending_clear: false,
+    hydrated: false,
+    disk_origin: "",
+    on_persist: None,
+    now_wall_ms_fn: None,
+    step: LiveStepReuse::new(),
+  }
+}
+
+fn LiveVerifiedPacks::wall_now(self : LiveVerifiedPacks, explicit : Int64) -> Int64 {
+  if explicit > 0L { return explicit }
+  match self.now_wall_ms_fn { Some(f) => f(); None => 0L }
+}
+
+fn LiveVerifiedPacks::flush_disk(self : LiveVerifiedPacks) -> Unit {
+  if catalog_write_locks_held() != 0 { return }
+  if let Some(f) = self.on_persist { f() }
+}
+
+fn LiveVerifiedPacks::clear(self : LiveVerifiedPacks) -> Unit {
+  if self.packs.length() > 0 || self.disk_present {
+    self.disk_dirty = true
+    self.pending_clear = true
+  }
+  self.packs.clear()
+  self.sweep_seq = -1
+  self.total_entries = 0
+  self.earliest_expires_at_mono_ms = 0L
+  self.earliest_expires_at_wall_ms = 0L
+  self.step.clear()
+}
+
+fn LiveVerifiedPacks::clear_mem_only(self : LiveVerifiedPacks) -> Unit {
+  self.packs.clear()
+  self.sweep_seq = -1
+  self.total_entries = 0
+  self.earliest_expires_at_mono_ms = 0L
+  self.earliest_expires_at_wall_ms = 0L
+  self.hydrated = false
+  self.step.clear()
+}
+
+fn LiveVerifiedPacks::recompute_bounds(self : LiveVerifiedPacks) -> Unit {
+  let mut total = 0
+  let mut e_mono = 0L
+  let mut has_mono = false
+  let mut e_wall = 0L
+  let mut has_wall = false
+  for k in self.packs.keys() {
+    let vp = self.packs[k]
+    total += vp.entries.length()
+    if !has_mono || vp.expires_at_mono_ms < e_mono {
+      e_mono = vp.expires_at_mono_ms
+      has_mono = true
+    }
+    if vp.expires_at_wall_ms > 0L && (!has_wall || vp.expires_at_wall_ms < e_wall) {
+      e_wall = vp.expires_at_wall_ms
+      has_wall = true
+    }
+  }
+  self.total_entries = total
+  self.earliest_expires_at_mono_ms = if has_mono { e_mono } else { 0L }
+  self.earliest_expires_at_wall_ms = if has_wall { e_wall } else { 0L }
+}
+
+fn LiveVerifiedPacks::remove(self : LiveVerifiedPacks, locator : String) -> Unit {
+  if let Some(vp) = self.packs.get(locator) {
+    let _ = self.packs.remove(locator)
+    self.disk_dirty = true
+    if self.packs.length() == 0 {
+      self.total_entries = 0
+      self.earliest_expires_at_mono_ms = 0L
+      self.earliest_expires_at_wall_ms = 0L
+      return
+    }
+    self.total_entries -= vp.entries.length()
+    if self.total_entries < 0 { self.total_entries = 0 }
+    if vp.expires_at_mono_ms == self.earliest_expires_at_mono_ms ||
+    (vp.expires_at_wall_ms > 0L && vp.expires_at_wall_ms == self.earliest_expires_at_wall_ms) {
+      self.recompute_bounds()
+    }
+  }
+}
+
+fn LiveVerifiedPacks::prepare(self : LiveVerifiedPacks, sweep_seq : Int) -> Unit {
+  if self.sweep_seq < 0 && self.step.pin == "" { self.sweep_seq = sweep_seq; return }
+  if (self.packs.length() > 0 || self.step.pin != "" || self.disk_present) && self.sweep_seq != sweep_seq {
+    self.clear()
+  }
+  if self.packs.length() == 0 && self.step.pin == "" { self.sweep_seq = sweep_seq }
+}
+
+fn live_verified_pack_expired(vp : LiveVerifiedPack, now_mono_ms : Int64, now_wall_ms : Int64 = 0L) -> Bool {
+  now_mono_ms < 0L ||
+  now_mono_ms >= vp.expires_at_mono_ms ||
+  (now_wall_ms > 0L && vp.expires_at_wall_ms > 0L && now_wall_ms >= vp.expires_at_wall_ms)
+}
+
+fn LiveVerifiedPacks::check_clock_rollback(self : LiveVerifiedPacks, now_mono_ms : Int64, wall_ms : Int64) -> Bool {
+  if now_mono_ms < 0L || wall_ms < 0L {
+    self.clear()
+    return true
+  }
+  if (self.last_mono_ms >= 0L && now_mono_ms < self.last_mono_ms) ||
+  (wall_ms > 0L && self.last_wall_ms > 0L && wall_ms < self.last_wall_ms) {
+    self.clear()
+    return true
+  }
+  self.last_mono_ms = now_mono_ms
+  if wall_ms > 0L { self.last_wall_ms = wall_ms }
+  false
+}
+
+fn LiveVerifiedPacks::prune_expired(self : LiveVerifiedPacks, now_mono_ms : Int64, now_wall_ms~ : Int64 = 0L) -> Unit {
+  let wall_ms = self.wall_now(now_wall_ms)
+  if self.check_clock_rollback(now_mono_ms, wall_ms) { return }
+  let expired : Array[String] = []
+  for k in self.packs.keys() {
+    if live_verified_pack_expired(self.packs[k], now_mono_ms, wall_ms) { expired.push(k) }
+  }
+  for k in expired { let _ = self.packs.remove(k) }
+  if expired.length() > 0 { self.disk_dirty = true }
+  self.recompute_bounds()
+}
+
+fn LiveVerifiedPacks::covers(
+  self : LiveVerifiedPacks,
+  locator : String,
+  hashes : Array[String],
+  now_mono_ms : Int64,
+  now_wall_ms~ : Int64 = 0L,
+) -> Bool {
+  let wall_ms = self.wall_now(now_wall_ms)
+  if self.check_clock_rollback(now_mono_ms, wall_ms) { return false }
+  let vp = match self.packs.get(locator) { Some(v) => v; None => return false }
+  if live_verified_pack_expired(vp, now_mono_ms, wall_ms) {
+    self.remove(locator)
+    return false
+  }
+  for h in hashes {
+    if !vp.entries.contains("b:s:" + h) { return false }
+  }
+  true
+}
+
+fn LiveVerifiedPacks::record(
+  self : LiveVerifiedPacks,
+  locator : String,
+  entries : Map[String, Bool],
+  now_mono_ms : Int64,
+  max_packs : Int = LIVE_VERIFIED_PACKS_MAX,
+  max_entries : Int = LIVE_VERIFIED_PACKS_MAX_ENTRIES,
+  now_wall_ms~ : Int64 = 0L,
+) -> Bool {
+  let wall_ms = self.wall_now(now_wall_ms)
+  if self.check_clock_rollback(now_mono_ms, wall_ms) { return false }
+  let prev_len = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
+  let adding_pack = !self.packs.contains(locator)
+  let next_total = self.total_entries - prev_len + entries.length()
+  let over_packs = adding_pack && self.packs.length() >= max_packs
+  let over_entries = next_total > max_entries
+  if over_packs || over_entries {
+    let may_have_expired = self.packs.length() > 0 && (
+      now_mono_ms >= self.earliest_expires_at_mono_ms ||
+      (wall_ms > 0L && self.earliest_expires_at_wall_ms > 0L && wall_ms >= self.earliest_expires_at_wall_ms)
+    )
+    if !may_have_expired { return false }
+    self.prune_expired(now_mono_ms, now_wall_ms=wall_ms)
+    let prev_after = match self.packs.get(locator) { Some(p) => p.entries.length(); None => 0 }
+    let adding_after = !self.packs.contains(locator)
+    if (adding_after && self.packs.length() >= max_packs) ||
+    self.total_entries - prev_after + entries.length() > max_entries {
+      return false
+    }
+    self.total_entries = self.total_entries - prev_after + entries.length()
+  } else {
+    self.total_entries = next_total
+  }
+  let exp_mono = vp_add_clamped(now_mono_ms, LIVE_VERIFIED_PACKS_TTL_MS)
+  let exp_wall = if wall_ms > 0L { vp_add_clamped(wall_ms, LIVE_VERIFIED_PACKS_TTL_MS) } else { 0L }
+  if self.packs.length() == 0 || exp_mono < self.earliest_expires_at_mono_ms {
+    self.earliest_expires_at_mono_ms = exp_mono
+  }
+  if exp_wall > 0L && (self.earliest_expires_at_wall_ms == 0L || exp_wall < self.earliest_expires_at_wall_ms) {
+    self.earliest_expires_at_wall_ms = exp_wall
+  }
+  self.packs.set(locator, LiveVerifiedPack::{
+    entries: entries,
+    expires_at_mono_ms: exp_mono,
+    expires_at_wall_ms: exp_wall,
+  })
+  self.disk_dirty = true
+  true
+}

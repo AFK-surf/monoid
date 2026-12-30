@@ -227,12 +227,11 @@ test "s3_wave10a_same_gen: verified_packs retained on transient errors and evict
     let loc1 = live_ok(cat.get("b:s:" + held.meta[packs.hashes[2]].stored_sha256)).unwrap_or("")
     let h_miss = held.meta[packs.hashes[0]].stored_sha256
     let h_other = held.meta[packs.hashes[2]].stored_sha256
-    let vp_ev = LiveVerifiedPacks::new()
     let sw = catalog_sweep_seq(rig.target, "w1", ORIGIN)
     let e0 : Map[String, Bool] = Map::new(); e0.set("b:s:stub0", true)
     let e1 : Map[String, Bool] = Map::new(); e1.set("b:s:" + h_other, true)
     for err_mode in ["404_pack", "corrupt_pack", "missing_entry"] {
-      vp_ev.clear()
+      let vp_ev = LiveVerifiedPacks::new()
       vp_ev.prepare(sw)
       debug_assert(vp_ev.record(loc0, e0, 100L) && vp_ev.record(loc1, e1, 200L), "seed vp_ev")
       mode = if err_mode == "missing_entry" { "" } else { err_mode }
