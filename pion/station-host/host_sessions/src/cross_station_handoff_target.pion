@@ -657,21 +657,40 @@ fn handoff_handle_activate(
   }
   let by = match ix(db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]))? { Some(r) => text_column(r, "created_by"); None => "" }
   let preserve_session = match at { None => !(rec is Null) && handoff_is_preserved_connect(rec); Some(_) => false }
+  if !preserve_session && handoff_ws_of(db, session_key)? == Some("coming:" + ws) {
+    return Err("unknown handoff session")
+  }
   let tmap = if preserve_session { values(prop(rec, "threadMap")) } else { [] }
+  let base_entry_map = if preserve_session { handoff_n_map_load(prop(rec, "entryNMap")) } else { Map::new() }
+  let base_letter_map = if preserve_session { handoff_n_map_load(prop(rec, "letterNMap")) } else { Map::new() }
+  let mut final_entry_map = base_entry_map
+  let mut final_letter_map = base_letter_map
   let touched : Array[Int64] = []
   let told : Array[base_codec::Json] = []
   let mut was_coming = false
   let mut cleared_moved = false
   handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     if preserve_session {
+      let e_map = handoff_n_map_clone(base_entry_map)
+      let l_map = handoff_n_map_clone(base_letter_map)
       let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws)?
       was_coming = wc
       cleared_moved = cm
-      handoff_connect_apply_deltas_in_tx(t, session_key, tmap, values(prop(request, "deltaEntries")), values(prop(request, "deltaLetters")), touched)?
+      handoff_connect_apply_deltas_in_tx(t, session_key, tmap, values(prop(request, "deltaEntries")), values(prop(request, "deltaLetters")), touched, e_map, l_map)?
+      final_entry_map = e_map
+      final_letter_map = l_map
     }
-    for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told))? }
+    for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told, reset_stale=preserve_session))? }
     Ok(())
   })?
+  let record = if preserve_session {
+    match record {
+      Some(r) => Some(with_key(with_key(r, "entryNMap", handoff_n_map_to_json(final_entry_map)), "letterNMap", handoff_n_map_to_json(final_letter_map)))
+      None => None
+    }
+  } else {
+    record
+  }
   for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
   told_rows(owner, told)
   // (its record alone says it may run: while that cannot be written it is asked again, and takes the same words once)

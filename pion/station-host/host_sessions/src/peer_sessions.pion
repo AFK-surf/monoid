@@ -137,7 +137,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
           Ok(v) => {
             self.notified = true
             let target_key = field(v, "session")
-            if prop(v, "preserved") is Bool(true) && (prop(v, "wasComing") is Bool(true) || prop(v, "clearedMoved") is Bool(true)) {
+            if prop(v, "preserved") is Bool(true) {
               let tids : Array[Int64] = []
               for tv in values(prop(v, "threads")) {
                 match tv { Num(n, _) => tids.push(n.to_int64()); _ => () }

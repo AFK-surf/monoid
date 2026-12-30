@@ -66,6 +66,10 @@ fn handoff_connect_finalize_source_db(
         Ok(_) => ()
         Err(e) => return Err(e.message)
       }
+      match t.run("UPDATE threads SET home=?1 WHERE home=?2 AND surface IN ('chat','stillfail','ember')", [h, k]) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
       match t.first("SELECT 1 FROM pins WHERE session=?1 LIMIT 1", [k]) {
         Ok(Some(_)) => {
           // Earlier `at` wins (matching viewerrows.pion and chatmarks.pion).

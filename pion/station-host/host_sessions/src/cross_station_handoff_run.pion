@@ -611,6 +611,9 @@ fn execute_cross_station_handoff_with(
     if job.hub_connect_id != "" { sess_fields.push(("hubConnectId", base_codec::json_str(job.hub_connect_id))) }
     let target_desc = cand_descs.get(to_id).unwrap_or(base_codec::json_obj([]))
     let use_preserve = prop(target_desc, HANDOFF_CONNECT_HISTORY_FLAG) is Bool(true)
+    if !use_preserve && job.reason == "manual" {
+      return fail_why("target station does not support zero-file history handoff; update the target station or use a full move", false, "")
+    }
     let export_opt : Option[HandoffConnectExport] = if use_preserve {
       match cached_export {
         Some(ex) => Some(ex)
@@ -688,11 +691,10 @@ fn execute_cross_station_handoff_with(
         primary_thread_b = primary_dst
         thread_map_j = base_codec::json_arr(tmap)
         watermarks_j = base_codec::json_arr(ex.watermarks)
-        if let Err(e) = handoff_connect_send_rows(job.ws, handoff_id, to_id, target_session, primary_dst, tmap, ex, target_desc, ask_fn) {
-          return called_off("handoff rows failed: " + e, if is_handoff_transport_unreachable(e) { "target_unreachable" } else { "" }, to_id)
+        match handoff_connect_send_rows(job.ws, handoff_id, to_id, target_session, primary_dst, tmap, ex, target_desc, asked_at, wall, ask_fn) {
+          Ok(ts) => { asked_at = ts }
+          Err(e) => return called_off("handoff rows failed: " + e, if is_handoff_transport_unreachable(e) { "target_unreachable" } else { "" }, to_id)
         }
-        // Each page renewed target TTL; measure route-switch deadline from the last completed page.
-        asked_at = wall()
       }
       None => ()
     }
@@ -736,7 +738,7 @@ fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
   let key = field(rec, "session")
   let ok = handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
     match job.plane.ask_cancel_reply(job.stop, Some(field(rec, "workspace")), field(rec, "to"), req, None).result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
-  }).is_ok()
+  }, data=job.data).is_ok()
   if ok { let _ = station_sys::unlink(handoff_out_path(job.data, key)) }
   if job.box.send(Request::HandoffActivateDone(key, ok)) { wake() }
 }

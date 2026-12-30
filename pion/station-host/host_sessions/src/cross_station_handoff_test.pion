@@ -648,10 +648,13 @@ test "cross_station_handoff: TOCTOU refusal on B fails over to C; CAS conflict a
     job_m,
     fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
       if field(req, "method") == "describe" {
-        return Ok(base_codec::json_obj([("connectRouteCas", base_codec::json_bool(true)), ("sessionHandoff", base_codec::json_bool(true))]))
+        return Ok(base_codec::json_obj([("connectRouteCas", base_codec::json_bool(true)), ("sessionHandoff", base_codec::json_bool(true)), (HANDOFF_CONNECT_HISTORY_FLAG, base_codec::json_bool(true))]))
       }
       if dest == "station-c" && field(req, "method") == HANDOFF_PREPARE {
-        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc-man")), ("link", base_codec::json_str("l"))]))
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str("sc-man")), ("link", base_codec::json_str("l")), ("thread", base_codec::json_int(1)), ("threadMap", base_codec::json_arr([base_codec::json_obj([("from", base_codec::json_int(1)), ("to", base_codec::json_int(1))])]))]))
+      }
+      if dest == "station-c" && field(req, "method") == HANDOFF_CONNECT_ROWS {
+        return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
       }
       Err("unexpected " + dest)
     },

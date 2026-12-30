@@ -431,10 +431,24 @@ test "cross_station_handoff_connect_history: (e) conv heir keeps NULL thread, (f
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.ts='m-narrow-2' AND d.session='feishu-1:oc_1:om_narrow' AND d.delivered_at IS NULL", []) == 1L, "delivery attached to staged session")
   let _ = tid_f
 
-  // (g1) New source -> old target (no sessionConnectHandoffHistory): falls back to legacy random key and no rows RPC.
+  // (g1a) Manual move -> old target (no sessionConnectHandoffHistory): rejected before route switch.
   let _ = station_sys::unlink(handoff_in_path(dir, "feishu-1:oc_1:om_narrow"))
   let elig_g = match handoff_check_eligibility(db, dir, "feishu-1:oc_1:om_narrow", "ws-1") { Err(_) => { chh_must(db.run("UPDATE sessions SET ws='ws-1' WHERE key='feishu-1:oc_1:om_narrow'", []).is_ok(), "unstage"); match handoff_check_eligibility(db, dir, "feishu-1:oc_1:om_narrow", "ws-1") { Ok(e) => e; Err(e) => panic(e) } }; Ok(e) => e }
-  let job_g = chh_make_job(dir, "feishu-1:oc_1:om_narrow", "station-a", "station-old", "ws-1", elig_g.threads, elig_g.native_threads, "[]", now)
+  let job_g_man = chh_make_job(dir, "feishu-1:oc_1:om_narrow", "station-a", "station-old", "ws-1", elig_g.threads, elig_g.native_threads, "[]", now)
+  let out_g_man = execute_cross_station_handoff_with(
+    job_g_man,
+    fn(_d : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      match field(req, "method") {
+        "describe" => Ok(chh_peer_desc(false))
+        m => Err("manual->old must fail before " + m)
+      }
+    },
+    fn(_c : String, _ch : String, _tts : String, _st : String, _exp : String) -> Result[Unit, String] { Err("manual->old must not switch route") },
+  )
+  chh_must(!out_g_man.ok && out_g_man.error.contains("zero-file history handoff"), "manual->old refused: " + out_g_man.error)
+
+  // (g1b) Auto failover -> old target (no sessionConnectHandoffHistory): still falls back to legacy random key and no rows RPC.
+  let job_g = CrossStationHandoffJob::{ ..job_g_man, reason: "rate_limit", explicit_to: "" }
   let mut saw_preserve = false
   let mut saw_rows = false
   let out_g = execute_cross_station_handoff_with(
@@ -452,7 +466,7 @@ test "cross_station_handoff_connect_history: (e) conv heir keeps NULL thread, (f
     },
     fn(_c : String, _ch : String, _tts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
   )
-  chh_must(out_g.ok && !saw_preserve && !saw_rows && out_g.target_session.starts_with("handoff:"), "old target fallback ok: " + out_g.target_session)
+  chh_must(out_g.ok && !saw_preserve && !saw_rows && out_g.target_session.starts_with("handoff:"), "old target auto fallback ok: " + out_g.target_session)
 
   // (g2) Old source -> new target (no preserveSession in request): creates random `handoff:` session, live ws.
   chh_must(chh_text(db, "SELECT ws AS v FROM sessions WHERE key=?1", [base_codec::json_str(out_g.target_session)]) == "ws-1", "old source -> new target stays live ws-1")

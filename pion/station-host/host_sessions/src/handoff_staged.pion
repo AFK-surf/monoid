@@ -264,7 +264,14 @@ fn handoff_let_go_of_staged(owner : TurnOwner, session_key : String, ws_dir : St
 fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, session_key : String, handoff_id : String) -> Bool {
   let k = base_codec::json_str(session_key)
   let mut ws_dir = ""
-  let meta_opt = handoff_record(handoff_in_path(data, session_key)).unwrap_or(None)
+  let meta_opt = match handoff_record(handoff_in_path(data, session_key)) {
+    Ok(m) => m
+    Err(e) => {
+      handoff_emit_warn(host_shim::wall_ms(), "could not read staged handoff record yet", [("session", base_codec::json_str(session_key)), ("error", base_codec::json_str(e))])
+      handoff_schedule_prepared_sweep_backoff(owner, owner.mono_ms())
+      return false
+    }
+  }
   let preserved = match meta_opt { Some(m) => handoff_is_preserved_connect(m); None => false }
   let was_handed = match meta_opt { Some(m) => prop(m, "wasHanded") is Bool(true); None => false }
   let created_tids : Array[Int64] = []
