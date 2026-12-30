@@ -359,6 +359,7 @@ fn ClientCore::answer_chat_view(
   attend_session : Option[String] = None,
   read_parent : Option[ChatOpenReadParent] = None,
   page_read : Bool = false,
+  sub_ident : Option[String] = None,
 ) -> Option[protocol::CoreEvent] {
   // (what it asks before its page is read: its station, thread and session, its gates, a move, its window)
   let gate_from = self.spent_begin()
@@ -473,7 +474,8 @@ fn ClientCore::answer_chat_view(
   // (what it is projected with: its notices' and its agents' reads, each timed as it is read, `chat.project.*`)
   let reads_from = self.spent_begin()
   let notices = self.notice_context(final_st, part, profile)
-  let base_reads = with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, chat_ident(topic), host.lang, part))
+  let ident = sub_ident.unwrap_or(chat_ident(topic))
+  let base_reads = with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, ident, host.lang, part))
   let fail_ws = self.membership.station_workspace(final_st, fallback_ws=self.workspace)
   let reads = views::ChatReads::{
     ..base_reads,
@@ -615,7 +617,7 @@ fn ClientCore::answer_chat_view(
       self.spent_end("chat.agents", agents_from)
       let station_from = self.spent_begin()
       let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part, live_handoff=handoff_cell)
-      if projection.for_sub { self.transcripts.chat_accounts.made(chat_ident(topic)) }
+      if projection.for_sub { self.transcripts.chat_accounts.made(ident) }
       self.spent_end("chat.station", station_from)
       let known_read = if thread_read_cell.length() > 0 { thread_read_cell[0].unwrap_or(0) } else { 0 }
       let attend_from = self.spent_begin()
@@ -886,6 +888,7 @@ fn ClientCore::answer_pending_chat_topic(
     if topic.param_bool("compact") == Some(true) && !self.chat_tabs_has_service(eff_st + ":" + key) { params.push(("compact", base_codec::json_bool(true))) }
     protocol::Topic::{ name: "chat", params }
   }
+  let sub_ident = Some(chat_ident(topic))
   let op = match self.local_outbox.pending_of(key) {
     Some(o) =>
     if self.membership.canonicalize(o.station, fallback_ws=self.workspace) == self.membership.canonicalize(eff_st, fallback_ws=self.workspace) { o } else {
@@ -895,7 +898,7 @@ fn ClientCore::answer_pending_chat_topic(
     match self.resolve_made_pending_session(eff_st, key) {
       Some((made_key, th)) if th > 0 => {
         self.page_read_target(eff_st, Some(th), Some(made_key))
-        return match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key)) {
+        return match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key), sub_ident=sub_ident) {
           Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(v))) =>
           Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(pending_made_view(views::chat_made_as(v, made_key), eff_st != st, eff_st))))
           other => other
@@ -907,7 +910,7 @@ fn ClientCore::answer_pending_chat_topic(
   match op.made {
     Some((made_key, th)) => {
       self.page_read_target(eff_st, Some(th), Some(made_key))
-      match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key)) {
+      match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key), sub_ident=sub_ident) {
         Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(v))) =>
         Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(pending_made_view(views::chat_made_as(v, made_key), eff_st != st, eff_st))))
         Some(protocol::CoreEvent::Err(i, e)) => Some(protocol::CoreEvent::Err(i, e))
