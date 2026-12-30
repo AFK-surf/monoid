@@ -12,6 +12,7 @@
 // go with it.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "sql"
@@ -1015,7 +1016,7 @@ fn refuses_unreached(name : String) -> Bool {
 /// chat, which says it is watched no more (`sync::chat_watch_refused`).
 fn refusal_event(dev : RuntimeSession, topic : protocol::Topic, id : Int64) -> protocol::CoreEvent {
   if topic.name == "chatWatch" {
-    protocol::CoreEvent::Value(id, sync::chat_watch_refused(), None)
+    protocol::CoreEvent::View(id, core_bus::TypedView::ChatWatch(sync::chat_watch_refused()))
   } else {
     protocol::CoreEvent::Err(id, no_access_error(dev))
   }

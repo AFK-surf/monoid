@@ -360,3 +360,61 @@ test "a chat's feedback reports as sent are ChatFeedbackView: empty, replied, di
   sent(core_bus::TypedChatFeedbackView::{ reports: core_bus::Rows::of([rep]) }, "replied", true)
   sent(core_bus::TypedChatFeedbackView::{ reports: core_bus::Rows::of([core_bus::TypedChatFeedbackReport::{ ..rep, dismissed: true }]) }, "dismissed", false)
 }
+
+test "a watched chat as sent is ChatWatch: refused, empty, empty agents map, and full multi-agent projection" {
+  let sent = fn(v : core_bus::TypedChatWatchView, what : String, full : Bool) {
+    ans_is("ChatWatch", "chatWatch", core_bus::TypedView::ChatWatch(v), what, full=full)
+  }
+  let refused = chat_watch_refused()
+  sent(refused, "refused", false)
+  let (_, refused_wire) = core_bus::view_text(core_bus::TypedView::ChatWatch(refused))
+  if refused_wire.contains("\"agents\"") || refused_wire.contains("\"station\"") || refused_wire.contains("\"session\"") || refused_wire.contains("\"requestKind\"") || refused_wire.contains("\"requestAt\"") {
+    panic("refused chatWatch must omit optional fields: " + refused_wire)
+  }
+  sent(core_bus::TypedChatWatchView::empty(true, false, true), "empty authorized", false)
+  let empty_agents = core_bus::TypedChatWatchView::{
+    station: Some("ws1/st1"),
+    session: Some("chat-1"),
+    request_kind: Some(""),
+    request_at: Some(0L),
+    agents: Some(core_bus::TypedWords::{ items: ImmArray::new() }),
+    authorized: true,
+    exists: true,
+    preview: false,
+    title: "",
+    state: "idle",
+    tone: "done",
+    state_text: "",
+    activity: "",
+    last_text: "",
+    last_mine: false,
+    last_seq: 0L,
+    since: 0L,
+    offline: "",
+    reconnecting: "",
+  }
+  sent(empty_agents, "empty agents map", true)
+  let (_, empty_agents_wire) = core_bus::view_text(core_bus::TypedView::ChatWatch(empty_agents))
+  if !empty_agents_wire.contains("\"agents\":{}") {
+    panic("full chatWatch must keep empty agents object: " + empty_agents_wire)
+  }
+  let multi = core_bus::TypedChatWatchView::{
+    ..empty_agents,
+    request_kind: Some("approval"),
+    request_at: Some(1796000000000L),
+    agents: Some(core_bus::TypedWords::{ items: [("a1", "run"), ("a2", "wait")].take_imm() }),
+    preview: true,
+    title: "Deploy check",
+    state: "run",
+    tone: "busy",
+    state_text: "Running",
+    activity: "Tests",
+    last_text: "Started",
+    last_mine: true,
+    last_seq: 42L,
+    since: 1796000001000L,
+    offline: "",
+    reconnecting: "again",
+  }
+  sent(multi, "full multi-agent", true)
+}

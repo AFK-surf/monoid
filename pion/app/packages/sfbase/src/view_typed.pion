@@ -288,3 +288,8 @@ pub fn chat_feedback_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatFe
 pub fn chat_list_plugin_data_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatListPluginDataView] {
   match view_said("chatListPluginData", v) { Some(core_bus::TypedView::ChatListPluginData(x)) => Some(x); _ => Option::None }
 }
+
+/// A watched chat projection (`chatWatch`), non-lasting (never enters `last_said`), from the native bus or JSON wire/fixture.
+pub fn chat_watch_typed(v : TopicState) -> Option[core_bus::TypedChatWatchView] {
+  match view_said("chatWatch", v.value) { Some(core_bus::TypedView::ChatWatch(x)) => Some(x); _ => Option::None }
+}
