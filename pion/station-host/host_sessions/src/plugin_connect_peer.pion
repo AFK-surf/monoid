@@ -108,18 +108,34 @@ fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) ->
   } else {
     out_thread_id
   }
+  let ext_of = fn(local_ts : String) -> String {
+    if local_ts == "" || !local_ts.starts_with("p-") || job.existing_tid <= 0L { return local_ts }
+    match sql_db::Db::attach(job.data + "/stillfail.db", wait_ms=2000) {
+      Ok(db) => {
+        let ext = match db.first("SELECT links FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(job.existing_tid)]) {
+          Ok(Some(r)) => station_store::thread_links_external_msg_id(text_column(r, "links"), local_ts)
+          _ => ""
+        }
+        db.close()
+        if ext != "" { ext } else { local_ts }
+      }
+      Err(_) => local_ts
+    }
+  }
+  let eff_edit_ts = match job.edit_ts_opt { Some(v) => Some(ext_of(v)); None => None }
+  let eff_reply_to = match job.explicit_reply_to { Some(v) => Some(ext_of(v)); None => None }
   // Explicit multi-instance `kind: "plugin"` entries run locally when hosted here, else forward via `remote_connect_of(iid)`.
   if iid != "" {
     let surf = "plugin:" + id
     let local_cid = plugin_connect_id(id, iid)
     if plugin_connect_run(job.want_ws, id, instance_id=iid).is_some() {
-      if let Some(edit_ts) = job.edit_ts_opt {
+      if let Some(edit_ts) = eff_edit_ts {
         return match plugin_connect_edit(job.want_ws, local_cid, job.channel, edit_ts, job.text, surface=surf) {
-          Ok(_) => RemotePosted(Ok(remote_post_out_plain(edit_ts)))
+          Ok(_) => RemotePosted(Ok(remote_post_out_plain(job.edit_ts_opt.unwrap_or(edit_ts))))
           Err(e) => refused(e)
         }
       }
-      let reply_to = job.explicit_reply_to.unwrap_or("")
+      let reply_to = eff_reply_to.unwrap_or("")
       return match plugin_connect_post_v2(job.want_ws, local_cid, job.channel, out_thread_id, reply_to, job.text, card, staged_files, surface=surf) {
         Ok((ts, tid)) => RemotePosted(Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: tid }))
         Err(e) => refused(e)
@@ -132,7 +148,7 @@ fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) ->
     if staged_files.length() > 0 { return refused("attachments cannot be forwarded to a remote plugin connect yet") }
     let fwd_cid = if is_alias { job.connect_id } else { local_cid }
     let fwd_held = if is_alias { "" } else { holder }
-    return match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, fwd_cid, job.channel, forward_thread_ts, job.text, card, [], edit_ts=job.edit_ts_opt, reply_to=job.explicit_reply_to, held_by=fwd_held, want_kind="plugin") {
+    return match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, fwd_cid, job.channel, forward_thread_ts, job.text, card, [], edit_ts=eff_edit_ts, reply_to=eff_reply_to, held_by=fwd_held, want_kind="plugin") {
       Some(step) => step
       None => refused("the plugin " + id + " instance " + iid + " is not reached")
     }
@@ -140,20 +156,20 @@ fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) ->
   let holder = host_upkeep::plugin_connect_holder(job.data, job.want_ws, id)
   if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
   if holder == here {
-    if let Some(edit_ts) = job.edit_ts_opt {
+    if let Some(edit_ts) = eff_edit_ts {
       return match plugin_connect_edit(job.want_ws, job.connect_id, job.channel, edit_ts, job.text) {
-        Ok(_) => RemotePosted(Ok(remote_post_out_plain(edit_ts)))
+        Ok(_) => RemotePosted(Ok(remote_post_out_plain(job.edit_ts_opt.unwrap_or(edit_ts))))
         Err(e) => refused(e)
       }
     }
-    let reply_to = job.explicit_reply_to.unwrap_or("")
+    let reply_to = eff_reply_to.unwrap_or("")
     return match plugin_connect_post_v2(job.want_ws, job.connect_id, job.channel, out_thread_id, reply_to, job.text, card, staged_files) {
       Ok((ts, tid)) => RemotePosted(Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: tid }))
       Err(e) => refused(e)
     }
   }
   if staged_files.length() > 0 { return refused("attachments cannot be forwarded to a remote plugin connect yet") }
-  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, forward_thread_ts, job.text, card, [], edit_ts=job.edit_ts_opt, reply_to=job.explicit_reply_to, held_by=holder, want_kind="plugin") {
+  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, forward_thread_ts, job.text, card, [], edit_ts=eff_edit_ts, reply_to=eff_reply_to, held_by=holder, want_kind="plugin") {
     Some(step) => step
     None => refused("the plugin " + id + "'s connect is not reached")
   }
@@ -161,7 +177,7 @@ fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) ->
 
 /// Another station's `connect.call` on plugin `id`'s connect of `ws`, held here (`post`, `edit`, `delete`, `typing`,
 /// `card`): nothing else of it is another station's to ask. `id` may be `<plugin_id>` or `<plugin_id>@<instance_id>`.
-fn plugin_connect_call(data : String, here : String, ws : String, id : String, request : base_codec::Json, home_ws~ : Option[String] = None) -> Result[host_mesh::PeerAnswer, String] {
+fn plugin_connect_call(data : String, here : String, ws : String, id : String, request : base_codec::Json, home_ws~ : Option[String] = None, caller_station~ : String = "") -> Result[host_mesh::PeerAnswer, String] {
   let (pid, iid) = match plugin_instance_of_connect("plugin:" + id) {
     Some(x) => x
     None => return Err("that connect does not run on this station")
@@ -204,10 +220,8 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
       ("ref", base_codec::json_str(ref_val)),
       ("name", base_codec::json_str(field(dl, "name"))),
     ]))
-    let reply : Channel[Result[host_plugins::ConnectMediaResult, String]] = Channel::new(1)
-    run.inbox.media_download(fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), reply)
-    return match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-      Ok(Some(Ok(res))) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
+    return match host_plugins::media_download_owned(run.inbox, fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), run.media_dir, host_plugins::CONNECT_OP_MS + 5000L) {
+      Ok(res) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
         let got = station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64())
         release_staged_media_handles(run.media_dir, [res.media_handle])
         match got {
@@ -215,7 +229,7 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
           Err(_) => Err("downloaded plugin media file unavailable")
         }
       }
-      Ok(Some(Err(e))) => Err(e)
+      Err(e) => Err(e)
       _ => Err("plugin media download failed or timed out")
     }
   }
@@ -236,6 +250,10 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
       let reply_to = field(target, "replyTo")
       let (ts, tid) = plugin_connect_post_v2(ws, cid, channel, thread_id, reply_to, field_or_str(arg(1)), card, [], surface=surf)?
       out_thread_id = tid
+      if tid != "" && tid != raw_tid && caller_station != "" && data != "" {
+        let route_id = if iid == "" { host_upkeep::plugin_route_id(ws, pid) } else { iid }
+        record_plugin_thread_route_db(data, route_id, channel, tid, caller_station)
+      }
       base_codec::json_str(ts)
     }
     "edit" => {
@@ -384,9 +402,9 @@ fn collect_plugin_superseded_cards_in_tx(t : sql_db::Db, home : String, tid : In
   for r in rows {
     let card_n = match sql_db::row_val(r, "n") { Num(v, _) => v.to_int64(); _ => continue }
     let card_nj = sql_db::int64_to_json(card_n)
-    // Exclude cards already ended by a later person reply or a later card strictly before `before_n`.
+    // Exclude cards already ended by a later person reply or a later card strictly before `before_n` (matching `plugin_card_replied` & `CLOSED_CARD_AFTER_SQL`).
     if (match t.first(
-      "SELECT 1 FROM entries p WHERE p.thread=?1 AND p.n>?2 AND p.n<?3 AND p.kind='message' AND ((p.author_kind='person' AND EXISTS (SELECT 1 FROM deliveries d WHERE d.thread=p.thread AND d.n=p.n)) OR p.card IS NOT NULL OR p.options IS NOT NULL) LIMIT 1",
+      "SELECT 1 FROM entries p WHERE p.thread=?1 AND p.n>?2 AND p.n<?3 AND p.kind='message' AND (p.author_kind='person' OR p.card IS NOT NULL OR p.options IS NOT NULL) LIMIT 1",
       [tid_j, card_nj, sql_db::int64_to_json(before_n)],
     ) { Ok(Some(_)) => true; _ => false }) { continue }
     match build_plugin_card_answer_db(t, home, tid, card_n, "", action="ended", reason=reason) {
@@ -483,16 +501,59 @@ fn plugin_route_entry(ws : String, id : String) -> host_connects::LiveConnectCon
   host_connects::LiveConnectConfig::{ ..c[0], kind: "plugin" }
 }
 
+fn record_plugin_thread_route_db(data : String, route_id : String, channel : String, thread_ts : String, station : String) -> Unit {
+  if data == "" || route_id == "" || channel == "" || thread_ts == "" || station == "" { return }
+  if let Ok(db) = sql_db::Db::attach(data + "/stillfail.db", wait_ms=2000) {
+    let _ = db.run(
+      "INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,?2,?3,?4) ON CONFLICT(connect,channel,thread_ts) DO UPDATE SET station=excluded.station",
+      [base_codec::json_str(route_id), base_codec::json_str(channel), base_codec::json_str(thread_ts), base_codec::json_str(station)],
+    )
+    db.close()
+  }
+}
+
+fn record_plugin_msg_route_db(db : sql_db::Db, route_id : String, channel : String, message_ts : String, station : String, routed_ts : String) -> Unit {
+  if route_id == "" || channel == "" || message_ts == "" || station == "" { return }
+  let encoded = station + "\u{1}" + routed_ts
+  let _ = db.run(
+    "INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,?2,?3,?4) ON CONFLICT(connect,channel,thread_ts) DO UPDATE SET station=excluded.station",
+    [base_codec::json_str(route_id + "\u{1}msg"), base_codec::json_str(channel), base_codec::json_str(message_ts), base_codec::json_str(encoded)],
+  )
+}
+
 /// The station the chat of plugin message `ev` runs on ("": none known) and the thread it is routed by: its sender's claimed chat first, which that
 /// station judges again, else the channel's, but for a sender claimed here, whose chat is this station's.
 fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_connects::ConnectInboundEvent) -> (String, String) {
   let none = ("", ev.thread_ts)
+  let route_id = host_upkeep::plugin_route_id(ws, id)
   if ev.kind == "plugin-edit" && ev.author == "" {
-    return match db.first(
-      "SELECT station, thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
-      [base_codec::json_str(host_upkeep::plugin_route_id(ws, id)), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
+    if ev.message_ts != "" {
+      match db.first(
+        "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+        [base_codec::json_str(route_id + "\u{1}msg"), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts)],
+      ) {
+        Ok(Some(r)) => {
+          let raw = text_column(r, "station")
+          let sep = raw.index_of("\u{1}")
+          if sep > 0 { return (raw.slice(0, sep), raw.slice(sep + 1, raw.length())) }
+        }
+        _ => ()
+      }
+    }
+    if ev.thread_ts != "" && ev.thread_ts != ev.channel {
+      match db.first(
+        "SELECT station, thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+        [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
+      ) {
+        Ok(Some(r)) => return (text_column(r, "station"), text_column(r, "thread_ts"))
+        _ => ()
+      }
+    }
+    return match db.all(
+      "SELECT station, thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 LIMIT 2",
+      [base_codec::json_str(route_id), base_codec::json_str(ev.channel)],
     ) {
-      Ok(Some(r)) => (text_column(r, "station"), text_column(r, "thread_ts"))
+      Ok(rs) if rs.length() == 1 => (text_column(rs[0], "station"), text_column(rs[0], "thread_ts"))
       _ => none
     }
   }
@@ -592,6 +653,8 @@ fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> 
   let is_mention = match prop(m, "addressed") { Bool(b) => b; _ => base.is_mention }
   let files_json = sanitize_plugin_attachments("", prop(m, "files"))
   let quoted = field(m, "quoted")
+  let ext_mid = field(m, "externalMessageId")
+  if ext_mid != "" { plugin_note_ext_msg_id(id, field(m, "channel"), field(m, "ts"), ext_mid) }
   Ok(host_connects::ConnectInboundEvent::{ ..base, thread_ts, is_mention, files_json, quoted, card_choices: [] })
 }
 

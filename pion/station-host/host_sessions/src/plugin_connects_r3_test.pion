@@ -130,14 +130,16 @@ test "R3 P1-02 & P1-04: move pause blocks restart until ended and drain timeout 
   PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k, r) })
 
   // Move pause returns false while driver has not closed `ended`
-  let gone_before = collect_plugin_runs_for_move_pause(data, ["mv-1"].to_imm(), "one:1")
+  let g1 = plugin_move_pause_register_sync("one:1", ["mv-1"].to_imm())
+  let gone_before = collect_plugin_runs_for_move_pause(data, ["mv-1"].to_imm(), "one:1", g1)
   let ok_before = gone_before.length() == 0 || drained_in(gone_before, 20L)
   r3_ck(!ok_before, "pause must not report drained before driver exits")
   r3_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.move", false, [], instance_id="mv-1", home="ws_a"), "move pause keeps restart blocked")
 
   // Once driver ends, subsequent pause succeeds; resume re-allows restart
   plugin_connect_ended(k, r)
-  let gone_after = collect_plugin_runs_for_move_pause(data, ["mv-1"].to_imm(), "one:2")
+  let g2 = plugin_move_pause_register_sync("one:2", ["mv-1"].to_imm())
+  let gone_after = collect_plugin_runs_for_move_pause(data, ["mv-1"].to_imm(), "one:2", g2)
   let ok_after = gone_after.length() == 0 || drained_in(gone_after, 50L)
   r3_ck(ok_after, "pause reports drained once exited")
   let _ = plugin_move_pause_release_op("one:1")

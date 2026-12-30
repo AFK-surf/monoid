@@ -524,7 +524,8 @@ test "connect v2 R2 regressions: threadId guard, card isolation, id==pluginId + 
   let k_inst = plugin_connect_key("ws_a", "acme.echo", "s1", instance_id="echo-a")
   let r_inst = PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), ws: "ws_a", plugin_id: "acme.echo", instance_id: "echo-a", media_dir: plugin_media_dir(data, "ws_a", "echo-a"), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) }
   PLUGIN_CONNECTS.with_lock(fn(items) { items.set(k_inst, r_inst) })
-  let drained_zero = stop_and_drain_plugin_instance(w, data, "ws_a", "acme.echo", "echo-a", budget_ms=0L)
+  let plan_zero = begin_plugin_delete_cleanup(w, data, "ws_a", "acme.echo", "echo-a")
+  let drained_zero = complete_plugin_delete_cleanup(w, plan_zero, budget_ms=0L)
   pcv2_ck(!drained_zero, "zero-budget drain before exit returns false")
   pcv2_ck(host_runtime::cancelled(r_inst.stop) && host_runtime::cancelled(r_inst.hard), "instance run stopped and hard-cancelled")
   pcv2_ck(plugin_connects_paused().contains(plugin_connect_prefix("ws_a", "acme.echo", "echo-a")), "pause mark stays set while driver unended")

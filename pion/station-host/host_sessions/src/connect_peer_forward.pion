@@ -334,6 +334,26 @@ fn build_forward_connect_event(
     } else {
       raw_event
     }
+  } else if entry.kind == "plugin" && ev.kind == "plugin" {
+    let pid = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => entry.plugin_id }
+    let ext_id = plugin_lookup_ext_msg_id(pid, ev.channel, ev.message_ts)
+    if ext_id != "" {
+      match prop(raw_event, "message") {
+        Obj(mfs) => {
+          base_codec::json_obj_set(mfs, "externalMessageId", base_codec::json_str(ext_id))
+          match raw_event {
+            Obj(efs) => {
+              base_codec::json_obj_set(efs, "message", base_codec::json_obj(mfs))
+              base_codec::json_obj(efs)
+            }
+            _ => raw_event
+          }
+        }
+        _ => raw_event
+      }
+    } else {
+      raw_event
+    }
   } else {
     raw_event
   }
@@ -478,6 +498,9 @@ fn maybe_forward_connect_inbound(
   let live = live_bot_ids_by_connect(connects)
   let bot_id = live.get(entry.id).unwrap_or("")
   let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, data=data)
+  if ev.kind == "plugin" && needs_existing_route && target != "" && ev.message_ts != "" {
+    record_plugin_msg_route_db(db, route_id, ev.channel, ev.message_ts, target, routed_ts)
+  }
   match owner_box {
     Some(box) => {
       // (read only where a fresh chat may be placed: a brand-new thread, or one whose station left. A store that cannot

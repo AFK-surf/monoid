@@ -135,9 +135,18 @@ fn remote_or_local_download_inbound_files(
   let here = field(remote_connects_here(data), "station")
   let paths : Array[String] = []
   let now = clock_now_ms(w)
-  let dl_scope = eff_ws + "\u{0}" + surface
+  let base_dl_scope = if surface.starts_with("plugin:") {
+    eff_ws + "\u{0}" + surface + "\u{0}" + connect_id
+  } else {
+    eff_ws + "\u{0}" + surface
+  }
   for spec in specs {
     let (fid, fname, url, upload_name) = spec
+    let dl_scope = if surface.starts_with("plugin:") && url.starts_with("plugin-media:") {
+      base_dl_scope + "\u{0}" + url
+    } else {
+      base_dl_scope
+    }
     let saved = uploads_dir + "/" + upload_name
     let mut cached_size : Option[Int64] = match (station_jobs::sys_fs().stat)(saved) {
       Some(st) if st.kind == "file" => Some(st.size)
@@ -259,6 +268,37 @@ fn remote_or_local_download_inbound_files(
                     Some(b) => Ok(b)
                     None if fallback_ref == "" && local_handle != "" =>
                     if !is_valid_media_handle(local_handle) { Err("invalid plugin media handle") } else { Err("plugin media file unavailable") }
+                    None if iid == "" && {
+                      let h = host_upkeep::plugin_connect_holder(data, eff_ws, pid)
+                      h != "" && h != here
+                    } => {
+                      let holder = host_upkeep::plugin_connect_holder(data, eff_ws, pid)
+                      match plane {
+                        None => Err("station mesh unavailable")
+                        Some(p) => {
+                          let fref = base_codec::json_obj([
+                            ("id", base_codec::json_str(fid)),
+                            ("name", base_codec::json_str(fname)),
+                            ("url", base_codec::json_str(url)),
+                          ])
+                          let rq = base_codec::json_obj([
+                            ("method", base_codec::json_str("connect.call")),
+                            ("workspace", base_codec::json_str(eff_ws)),
+                            ("connect", plugin_known(pid)),
+                            ("op", base_codec::json_str("download")),
+                            ("args", base_codec::json_arr([fref])),
+                            ("whole", base_codec::json_bool(true)),
+                          ])
+                          match p.ask_cancel(stop, Some(eff_ws), holder, rq, None) {
+                            Ok(ans) => match ans.raw {
+                              Some(s) => Ok(s.to_bytes())
+                              None => Err("remote connect download returned no bytes")
+                            }
+                            Err(e) => Err(e)
+                          }
+                        }
+                      }
+                    }
                     None => match plugin_connect_run(eff_ws, pid, instance_id=iid) {
                       None => Err("the plugin " + pid + "'s connect is not running on this station")
                       Some(run) => {
@@ -268,10 +308,8 @@ fn remote_or_local_download_inbound_files(
                           ("ref", base_codec::json_str(ref_val)),
                           ("name", base_codec::json_str(fname)),
                         ]))
-                        let reply : Channel[Result[host_plugins::ConnectMediaResult, String]] = Channel::new(1)
-                        run.inbox.media_download(fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), reply)
-                        match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-                          Ok(Some(Ok(res))) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
+                        match host_plugins::media_download_owned(run.inbox, fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), run.media_dir, host_plugins::CONNECT_OP_MS + 5000L) {
+                          Ok(res) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
                             let read_res = station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64())
                             release_staged_media_handles(run.media_dir, [res.media_handle])
                             match read_res {
@@ -279,7 +317,7 @@ fn remote_or_local_download_inbound_files(
                               Err(_) => Err("downloaded plugin media file unavailable")
                             }
                           }
-                          Ok(Some(Err(e))) => Err(e)
+                          Err(e) => Err(e)
                           _ => Err("plugin media download failed or timed out")
                         }
                       }

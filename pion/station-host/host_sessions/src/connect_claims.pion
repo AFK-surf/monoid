@@ -127,18 +127,29 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
         if c.id == id && c.kind == "telegram" { prev_telegram.push(c) }
       }
     }
+    let plugin_plan : Option[PluginDeleteCleanupPlan] = if field(entry,"kind") == "plugin" {
+      let pws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
+      let pid = field(prop(entry,"plugin"),"pluginId")
+      if pid != "" { Some(begin_plugin_delete_cleanup(w, data, pws, pid, id)) } else { None }
+    } else {
+      None
+    }
     match host_upkeep::connect_yield(w,data,id,winner) {
       Ok(true) => {
         for wc in prev_weixin { host_connects::cleanup_weixin_state(data,wc) }
         for tc in prev_telegram { host_connects::cleanup_telegram_state(data,tc) }
-        if field(entry,"kind") == "plugin" {
-          let pws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
-          let pid = field(prop(entry,"plugin"),"pluginId")
-          let drained = if pid != "" { stop_and_drain_plugin_instance(w, data, pws, pid, id) } else { true }
-          if !drained {
-            io_eprintln(w, "connects: yielded plugin instance " + id + " still draining; deferred cleanup until exit")
-            if failed == "" { failed = "plugin instance " + id + " is still draining" }
+        match plugin_plan {
+          Some(plan) => {
+            if !complete_plugin_delete_cleanup(w, plan) {
+              io_eprintln(w, "connects: yielded plugin instance " + id + " still draining; deferred cleanup until exit")
+              if failed == "" { failed = "plugin instance " + id + " is still draining" }
+            }
           }
+          None if field(entry,"kind") == "plugin" => {
+            let pws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
+            cleanup_plugin_media_dir(data, pws, id, is_singleton=false)
+          }
+          None => ()
         }
         any = true
         let holder = field(winner,"holder")
@@ -146,22 +157,33 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
           // (what its station said of it kept, else what the directory says until its first event tells it whole)
           let described = match remote_connect_of(data,id) {
             Some(r) => { let (_,d) = r; d }
-            None => base_codec::json_obj([
-              ("kind",prop(winner,"kind")),("workspace",base_codec::json_str(if field(entry,"workspace") != "" { field(entry,"workspace") } else { home })),
-              ("mode",prop(winner,"mode")),("requireMention",base_codec::json_bool(match prop(entry,"requireMention") { Bool(false) => false; _ => true })),
-              ("bind",base_codec::json_obj([("runtime",base_codec::json_str(if field(prop(entry,"bind"),"runtime") != "" { field(prop(entry,"bind"),"runtime") } else { "claude" }))])),
-              ("botUserId",base_codec::json_str("")),("botName",prop(winner,"name")),("identity",base_codec::json_null()),("platform",base_codec::json_null()),
-              ("team",prop(winner,"team")),("cards",base_codec::json_bool(false)),("loginCards",base_codec::json_bool(false)),
-              ("mention",base_codec::json_arr([base_codec::json_str("<@"),base_codec::json_str(">")])),("link",base_codec::json_null()),("has",base_codec::json_arr([]))
-            ])
+            None => {
+              let base_fields : Array[(String, base_codec::Json)] = [
+                ("kind",prop(winner,"kind")),("workspace",base_codec::json_str(if field(entry,"workspace") != "" { field(entry,"workspace") } else { home })),
+                ("mode",prop(winner,"mode")),("requireMention",base_codec::json_bool(match prop(entry,"requireMention") { Bool(false) => false; _ => true })),
+                ("bind",base_codec::json_obj([("runtime",base_codec::json_str(if field(prop(entry,"bind"),"runtime") != "" { field(prop(entry,"bind"),"runtime") } else { "claude" }))])),
+                ("botUserId",base_codec::json_str("")),("botName",prop(winner,"name")),("identity",base_codec::json_null()),("platform",base_codec::json_null()),
+                ("team",prop(winner,"team")),("cards",base_codec::json_bool(false)),("loginCards",base_codec::json_bool(false)),
+                ("mention",base_codec::json_arr([base_codec::json_str("<@"),base_codec::json_str(">")])),("link",base_codec::json_null()),("has",base_codec::json_arr([])),
+              ]
+              if field(entry,"kind") == "plugin" {
+                let pid = field(prop(entry,"plugin"),"pluginId")
+                if pid != "" { base_fields.push(("pluginId", base_codec::json_str(pid))) }
+              }
+              base_codec::json_obj(base_fields)
+            }
           }
           let winner_shared = field(winner,"kind") == "feishu" && said_true(winner,"shared")
           let described = sync_described_shared(described, winner_shared)
           match remote_connect_learn(data,id,holder,described) { Err(e) => io_eprintln(w,"connects: a connect let go here not followed through " + holder + ": " + e); Ok(_) => () }
         }
       }
-      Ok(false) => ()
-      Err(e) => { io_eprintln(w,"connects: a connect another station holds now not let go here: " + e); if failed == "" { failed = e } }
+      Ok(false) => match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+      Err(e) => {
+        match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+        io_eprintln(w,"connects: a connect another station holds now not let go here: " + e)
+        if failed == "" { failed = e }
+      }
     }
   }
   if any && box.send(Request::ConnectsChanged) { wake() }

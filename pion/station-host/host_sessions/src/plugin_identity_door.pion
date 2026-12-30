@@ -59,13 +59,13 @@ fn workspace_channel_run(w : Option[World], db : sql_db::Db, owner : TurnOwner, 
 
 /// Plugin message `ev` as the member who claimed its author wrote it, in a thread of their own; as it is for anyone else.
 fn plugin_claimed_event(db : sql_db::Db, ev : host_connects::ConnectInboundEvent, ws : String) -> host_connects::ConnectInboundEvent {
-  let id = match plugin_of_connect(ev.connect_id) { Some(id) => id; None => return ev }
+  let id = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => return ev }
   let prefix = "plugin:" + id + ":"
   if !ev.author.starts_with(prefix) { return ev }
   let uid = ev.author.slice(prefix.length(), ev.author.length())
   match station_store::claimed_member(db, ws, id, uid) {
     "" => ev
-    email => host_connects::ConnectInboundEvent::{ ..ev, author: email, thread_ts: station_store::claimed_thread_ts(uid, email), card_choices: [] }
+    email => host_connects::ConnectInboundEvent::{ ..ev, author: email, thread_ts: station_store::claimed_thread_ts(uid, email), card_choices: ev.card_choices }
   }
 }
 

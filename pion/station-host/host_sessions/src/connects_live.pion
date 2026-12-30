@@ -424,7 +424,8 @@ fn handle_connect_inbound_in_db(
   }
   // (a connect plugin's external user a member claimed as themselves: that member, in a thread of their own)
   let ev = if workspace_channel(ev) {
-    if !station_store::plugin_workspace_open(ev.workspace, plugin_of_connect(ev.connect_id).unwrap_or("")) {
+    let pid = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => "" }
+    if !station_store::plugin_workspace_open(ev.workspace, pid) {
       return Err("workspace channel not approved here")
     }
     ev
@@ -477,7 +478,10 @@ fn handle_connect_inbound_in_db(
       return Ok(false)
     }
     let body = fn() -> Result[Bool, sql_db::SqlError] {
-      let key_connect = if workspace_channel(ev) { host_upkeep::plugin_route_id(target_ws_str, plugin_of_connect(ev.connect_id).unwrap_or("")) } else { ev.connect_id }
+      let key_connect = if workspace_channel(ev) {
+        let pid = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => "" }
+        host_upkeep::plugin_route_id(target_ws_str, pid)
+      } else { ev.connect_id }
       let default_key = key_connect + ":" + ev.channel + ":" + ev.thread_ts
       let key = if single {
         let args = [base_codec::json_str(ev.connect_id),base_codec::json_str(home_ws_str),base_codec::json_str(target_ws_str)]
@@ -784,6 +788,14 @@ fn handle_connect_inbound_in_db(
         insert_weixin_deferred_files_in_tx(t, tid, entry_n, ev.connect_id, binding_id, deferred_items)?
       }
       record_deferred_files_in_tx(t, tid, entry_n, late_files_json)?
+      if ev.kind == "plugin" {
+        let pid = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => "" }
+        let ext_id = plugin_lookup_ext_msg_id(pid, ev.channel, ev.message_ts)
+        if ext_id != "" && ext_id != ev.message_ts {
+          let patch = base_codec::json_stringify(base_codec::json_obj([("pluginMsgIds", base_codec::json_obj([(ev.message_ts, base_codec::json_str(ext_id))]))]))
+          let _ = station_store::merge_thread_links_in_tx(t, tid, patch)?
+        }
+      }
       moved_thread = tid
       Ok(!record_only)
     }
@@ -1580,7 +1592,7 @@ fn validate_feishu_reply_to(db : sql_db::Db, existing : Option[Map[String, base_
   let reply_to = field(args, "reply_to").trim()
   if reply_to == "" { return Ok(None) }
   match existing {
-    None => Err("reply_to is for an existing Feishu conversation: the ts of a message in it")
+    None => Err("reply_to is for an existing Feishu or plugin conversation: the ts of a message in it")
     Some(row) => {
       let surf = text_column(row, "surface")
       if is_foreign_scoped_feishu_surface(surf, want_ws, connect_id=text_column(row, "connect")) {
@@ -1590,17 +1602,32 @@ fn validate_feishu_reply_to(db : sql_db::Db, existing : Option[Map[String, base_
         return Err("reply_to is for an existing Feishu or plugin conversation: the ts of a message in it")
       }
       let tid = sql_db::row_val(row, "id")
+      let mut resolved_reply_to = reply_to
       let found = match db.first("SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' LIMIT 1", [tid, base_codec::json_str(reply_to)]) {
         Ok(Some(_)) => true
-        _ => false
+        _ => if surf.starts_with("plugin:") {
+          match db.first("SELECT links FROM threads WHERE id=?1 LIMIT 1", [tid]) {
+            Ok(Some(lr)) => {
+              let local_ts = station_store::thread_links_local_msg_ts(text_column(lr, "links"), reply_to)
+              if local_ts != "" {
+                resolved_reply_to = local_ts
+                match db.first("SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' LIMIT 1", [tid, base_codec::json_str(local_ts)]) {
+                  Ok(Some(_)) => true
+                  _ => false
+                }
+              } else { false }
+            }
+            _ => false
+          }
+        } else { false }
       }
       if !found {
         return Err("reply_to must be the ts of a message in " + text_column(row, "channel") + "/" + text_column(row, "thread_ts") + ", got " + reply_to)
       }
-      if reply_to.starts_with("card-") {
+      if resolved_reply_to.starts_with("card-") {
         return Err("reply_to cannot be a card's answer, which Feishu keeps as no message of its own: give the ts of the message with the card")
       }
-      Ok(Some(reply_to))
+      Ok(Some(resolved_reply_to))
     }
   }
 }
@@ -1657,7 +1684,8 @@ fn try_post_connect_async(
   } }
   let new_feishu = if existing.is_none() { parse_feishu_new_target(to) } else { None }
   if existing.is_none() && new_feishu.is_none() { return None }
-  match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(db, owner.comma_bridge, session, row, field(args, "withdraw"), on_rows~))); _ => () }
+  let home_ws = home_workspace(w, owner.data).unwrap_or("")
+  match existing { Some(row) if field(args, "withdraw") != "" => return Some(Some(withdraw_card(db, owner.comma_bridge, session, row, field(args, "withdraw"), on_rows~, home_ws=home_ws))); _ => () }
 
   let text = field(args, "text")
   let kind = field(args, "kind")

@@ -131,14 +131,14 @@ test "R5 P1-02 & P1-04 & P2-02: explicit op_id pause/resume, generation-bound de
   plugin_connect_status_clear_gen("ws_a", "r5-first", s_first)
   r5_ck(plugin_connect_status_get("ws_a", "r5-first").is_none(), "status cleared by serial >= 1")
 
-  // P1-02: 1-element batch vs concurrent single move never interfere; cancelled op_id blocks late worker
+  // P1-02: 1-element batch vs concurrent single move never interfere; stale op_gen blocks late worker
   let op_batch = plugin_pause_op_id("batch")
   let op_one = plugin_pause_op_id("one")
-  plugin_move_pause_register_sync(op_batch, ["r5-bot"].to_imm())
-  plugin_move_pause_register_sync(op_one, ["r5-bot"].to_imm())
+  let gen_batch = plugin_move_pause_register_sync(op_batch, ["r5-bot"].to_imm())
+  let _ = plugin_move_pause_register_sync(op_one, ["r5-bot"].to_imm())
   let (rel1, _) = plugin_move_pause_release_op(op_batch)
   r5_ck(rel1.length() == 0 && is_plugin_move_paused("r5-bot"), "releasing batch leaves single move paused")
-  r5_ck(!plugin_move_pause_add_ids(op_batch, ["r5-bot"]), "cancelled op_id refuses late drain registration")
+  r5_ck(!plugin_move_pause_add_ids(op_batch, gen_batch, ["r5-bot"]), "stale op_gen refuses late drain registration")
   let (rel2, _) = plugin_move_pause_release_op(op_one)
   r5_ck(rel2.length() == 1 && rel2[0] == "r5-bot" && !is_plugin_move_paused("r5-bot"), "releasing last op_id unpauses")
 
@@ -233,19 +233,21 @@ test "R5 P1-07: superseded SQL excludes closed/answered cards and withdraw_card 
   collect_plugin_superseded_cards_in_tx(db, "ws_1", 1L, 7L, "superseded", out)
   r5_ck(out.length() == 1 && out[0].message_id == "c5" && out[0].thread_id == "srv-th-7" && out[0].reason == "superseded", "only open card c5 superseded")
 
-  // withdraw_card emits ended/withdrawn on plugin:% thread
+  // withdraw_card refuses superseded c5 and emits ended/withdrawn for open c7 on plugin:% thread
   PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
   let thread_map : Map[String, base_codec::Json] = Map::new()
   thread_map.set("id", sql_db::int64_to_json(1L))
   thread_map.set("surface", base_codec::json_str("plugin:acme.chat"))
-  let _ = withdraw_card(db, host_connects::CommaBridge::new(), "s1", thread_map, "c5")
+  let w_sup = withdraw_card(db, host_connects::CommaBridge::new(), "s1", thread_map, "c5", home_ws="ws_1")
+  r5_ck(prop(w_sup, "isError") is Bool(true), "superseded card c5 cannot be withdrawn")
+  let _ = withdraw_card(db, host_connects::CommaBridge::new(), "s1", thread_map, "c7", home_ws="ws_1")
   let w_snap = PLUGIN_CARDS.with_lock(fn(q) {
     let xs : Array[String] = []
     for a in q { xs.push(a.message_id + "|" + a.action + "|" + a.reason) }
     q.clear()
     xs
   })
-  r5_ck(w_snap.length() == 1 && w_snap[0] == "c5|ended|withdrawn", "withdraw_card emits ended|withdrawn: " + w_snap.join(","))
+  r5_ck(w_snap.length() == 1 && w_snap[0] == "c7|ended|withdrawn", "withdraw_card emits ended|withdrawn: " + w_snap.join(","))
   db.close()
 }
 
@@ -287,8 +289,8 @@ test "R5 P1-08 & P1-09: authorless edit coexisting threads, bidirectional plugin
     }
   }
   r5_ck(match plugin_event_to_inbound(mk_msg("ext-42")) { Some(e) => e.message_ts == "ext-42"; None => false }, "safe external messageId kept")
-  r5_ck(match plugin_event_to_inbound(mk_msg("card-123")) { Some(e) => e.message_ts == "p-fallback"; None => false }, "reserved card- prefix falls back")
-  r5_ck(match plugin_event_to_inbound(mk_msg("local-99")) { Some(e) => e.message_ts == "p-fallback"; None => false }, "reserved local- prefix falls back")
+  r5_ck(match plugin_event_to_inbound(mk_msg("card-123")) { Some(e) => e.message_ts == plugin_fallback_msg_ts("acme.chat", "room", "card-123"); None => false }, "reserved card- prefix falls back to site-independent hash")
+  r5_ck(match plugin_event_to_inbound(mk_msg("local-99")) { Some(e) => e.message_ts == plugin_fallback_msg_ts("acme.chat", "room", "local-99"); None => false }, "reserved local- prefix falls back to site-independent hash")
   db.close()
 }
 

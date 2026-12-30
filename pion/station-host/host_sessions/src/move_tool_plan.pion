@@ -837,12 +837,14 @@ fn MoveHandle::move_single_connect(
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(field(matched, "name"))), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
   let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), ask_fn, tell_of(plane), stations_in(plane, ws), awaiting=awaiting_keys)
+  if r is Ok(_) {
+    match raw_after { Some(entry) => cleanup_moved_plugin_media(data, ws, entry); None => () }
+  }
   if box.send(Request::ConnectsChanged) { wake() }
   resume_one()
   host_upkeep::connect_asking_end(data, matched_id)
   match r {
     Ok(_) => {
-      match raw_after { Some(entry) => cleanup_moved_plugin_media(data, ws, entry); None => () }
       match promised_root_members_out {
         Some(out) => {
           for rkey in snap_root_members.keys() {

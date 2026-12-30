@@ -26,8 +26,58 @@ pub enum InboxItem {
   Typing(ConnectTypingReq, Channel[Result[Unit, String]])
   CardV2(ConnectCardReq, Channel[Result[Unit, String]])
   MediaDownload(String, String, Channel[Result[ConnectMediaResult, String]])
+  MediaDownloadOwned(String, String, MediaDownloadSlot)
   // (`generation`, `state`, serialized `Array[AsyncResult]` JSON text, `added_given`, `count` of requests returned)
   AsyncDone(Int64, String, String, ImmArray[String], Int)
+}
+
+/// Single-slot hand-off state machine for `media_download` (`0=Pending`, `1=Ready`, `2=Abandoned`).
+/// Ensures staged files produced after a caller timeout are immediately released by the driver (P1-10).
+pub struct MediaDownloadSlot {
+  state : Mutex[Array[Int]]
+  media_dir : String
+  reply : Channel[Result[ConnectMediaResult, String]]
+}
+
+pub fn MediaDownloadSlot::new(media_dir : String) -> MediaDownloadSlot {
+  MediaDownloadSlot::{ state: Mutex::new([0]), media_dir, reply: Channel::new(1) }
+}
+
+pub fn MediaDownloadSlot::deliver(self : MediaDownloadSlot, res : Result[ConnectMediaResult, String]) -> Unit {
+  let won = self.state.with_lock(fn(s) {
+    if s[0] == 0 {
+      s[0] = 1
+      true
+    } else {
+      false
+    }
+  })
+  if won {
+    let _ = self.reply.send(res)
+  } else {
+    match res {
+      Ok(r) if r.media_handle != "" => release_staged_media(self.media_dir, [r.media_handle].to_imm())
+      _ => ()
+    }
+  }
+}
+
+pub fn MediaDownloadSlot::abandon(self : MediaDownloadSlot) -> Unit {
+  let raced_ready = self.state.with_lock(fn(s) {
+    if s[0] == 0 {
+      s[0] = 2
+      false
+    } else {
+      s[0] == 1
+    }
+  })
+  if raced_ready {
+    // Driver raced to state 1 (`Ready`); drain and release any handle it just delivered.
+    match self.reply.try_recv() {
+      Ok(Some(Ok(r))) if r.media_handle != "" => release_staged_media(self.media_dir, [r.media_handle].to_imm())
+      _ => ()
+    }
+  }
 }
 
 /// What the app of the member who bound a chat asks of its plugin: `name` and `args` (JSON text) in the plugin's own words.
@@ -226,6 +276,22 @@ pub fn ConnectInbox::media_download(self : ConnectInbox, file_json : String, max
   }
 }
 
+/// Runs `media_download` with explicit ownership: if `timeout_ms` elapses before the driver completes,
+/// marks the slot abandoned so the driver immediately deletes the staged handle on completion (P1-10).
+pub fn media_download_owned(inbox : ConnectInbox, file_json : String, max_bytes : String, media_dir : String, timeout_ms : Int64) -> Result[ConnectMediaResult, String] {
+  let slot = MediaDownloadSlot::new(media_dir)
+  if !inbox.put(InboxItem::MediaDownloadOwned(file_json, max_bytes, slot)) {
+    return Err("the plugin's connect is not running here")
+  }
+  match slot.reply.recv_timeout(timeout_ms) {
+    Ok(Some(res)) => res
+    _ => {
+      slot.abandon()
+      Err("plugin media download failed or timed out")
+    }
+  }
+}
+
 pub fn ConnectInbox::card(self : ConnectInbox, channel : String, card : String, choice : String) -> Bool {
   self.put(InboxItem::Card(channel, card, choice))
 }
@@ -267,6 +333,9 @@ fn reply_inbox_stopped(it : InboxItem) -> Unit {
     }
     InboxItem::MediaDownload(_, _, reply) => {
       let _ = reply.send(Err("the plugin's connect stopped"))
+    }
+    InboxItem::MediaDownloadOwned(_, _, slot) => {
+      slot.deliver(Err("the plugin's connect stopped"))
     }
     InboxItem::Tool(c) => {
       let _ = c.reply.send(ChatSaid::Done(chat_not_running()))

@@ -174,6 +174,7 @@ fn threads_of(db : sql_db::Db, id : String, locals_to : String, to : String, alt
     seen.set(ch + "\n" + ts,true)
     if station != to { out.push(base_codec::json_obj([("channel",base_codec::json_str(ch)),("threadTs",base_codec::json_str(ts)),("station",base_codec::json_str(station))])) }
   }
+  let links_col = match db.has_column("threads","links") { Ok(true) => "MAX(COALESCE(t.links,''))"; _ => "''" }
   for routed in [true,false] {
     let mut ch = ""
     let mut ts = ""
@@ -181,15 +182,28 @@ fn threads_of(db : sql_db::Db, id : String, locals_to : String, to : String, alt
       let rows = match if routed {
         db.all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect=?1 AND (channel>?2 OR (channel=?2 AND thread_ts>?3)) ORDER BY channel, thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts)])
       } else if alt_connect != "" && alt_connect != id {
-        db.all("SELECT t.channel AS channel, t.thread_ts AS thread_ts, MAX(h.station) AS station FROM thread_sessions s JOIN threads t ON t.id=s.thread LEFT JOIN handed_over h ON h.session=s.session WHERE s.connect IN (?1,?4) AND (t.channel>?2 OR (t.channel=?2 AND t.thread_ts>?3)) GROUP BY t.channel, t.thread_ts ORDER BY t.channel, t.thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts),base_codec::json_str(alt_connect)])
+        db.all("SELECT t.channel AS channel, t.thread_ts AS thread_ts, MAX(h.station) AS station, " + links_col + " AS links FROM thread_sessions s JOIN threads t ON t.id=s.thread LEFT JOIN handed_over h ON h.session=s.session WHERE s.connect IN (?1,?4) AND (t.channel>?2 OR (t.channel=?2 AND t.thread_ts>?3)) GROUP BY t.channel, t.thread_ts ORDER BY t.channel, t.thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts),base_codec::json_str(alt_connect)])
       } else {
-        db.all("SELECT t.channel AS channel, t.thread_ts AS thread_ts, MAX(h.station) AS station FROM thread_sessions s JOIN threads t ON t.id=s.thread LEFT JOIN handed_over h ON h.session=s.session WHERE s.connect=?1 AND (t.channel>?2 OR (t.channel=?2 AND t.thread_ts>?3)) GROUP BY t.channel, t.thread_ts ORDER BY t.channel, t.thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts)])
+        db.all("SELECT t.channel AS channel, t.thread_ts AS thread_ts, MAX(h.station) AS station, " + links_col + " AS links FROM thread_sessions s JOIN threads t ON t.id=s.thread LEFT JOIN handed_over h ON h.session=s.session WHERE s.connect=?1 AND (t.channel>?2 OR (t.channel=?2 AND t.thread_ts>?3)) GROUP BY t.channel, t.thread_ts ORDER BY t.channel, t.thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts)])
       } { Ok(r) => r; Err(e) => return Err(e.message) }
       for r in rows {
         ch = text_of(r,"channel")
         ts = text_of(r,"thread_ts")
         let station = text_of(r,"station")
-        take(ch,ts,if station != "" { station } else { locals_to })
+        let eff_station = if station != "" { station } else { locals_to }
+        take(ch,ts,eff_station)
+        if !routed {
+          let links_raw = text_of(r,"links")
+          if links_raw != "" {
+            let ptid = match base_codec::json_parse(links_raw) {
+              Ok(lj) => jstr(lj,"pluginThreadId").trim()
+              Err(_) => ""
+            }
+            if ptid != "" && ptid != ts {
+              take(ch,ptid,eff_station)
+            }
+          }
+        }
       }
       if rows.length() < 500 { break }
     }
@@ -274,6 +288,39 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   handed_off(w,data,here,m,tell,others,threads_taken)
 }
 
+fn persist_moved_plugin_remote(data : String, id : String, ws : String, to : String, entry : base_codec::Json) -> Result[Unit,String] {
+  if data == "" || id == "" || ws == "" || to == "" || jstr(entry,"kind") != "plugin" { return Ok(()) }
+  let pid = jstr(jget(entry,"plugin"),"pluginId")
+  if pid == "" { return Ok(()) }
+  let path = data + "/remote-connects.json"
+  let mut fields : Array[(String,base_codec::Json)] = match read_json_disk(path) {
+    Some(Obj(fs)) => fs
+    _ => []
+  }
+  let bind_rt = match jstr(jget(entry,"bind"),"runtime") { "" => "claude"; x => x }
+  let described = base_codec::json_obj([
+    ("kind",base_codec::json_str("plugin")),
+    ("workspace",base_codec::json_str(ws)),
+    ("pluginId",base_codec::json_str(pid)),
+    ("mode",base_codec::json_str(match jstr(entry,"mode") { "" => "threads"; x => x })),
+    ("requireMention",base_codec::json_bool(!(jget(entry,"requireMention") is Bool(false)))),
+    ("bind",base_codec::json_obj([("runtime",base_codec::json_str(bind_rt))])),
+    ("botUserId",base_codec::json_str(jstr(jget(entry,"plugin"),"botId"))),
+    ("botName",base_codec::json_str(match jstr(jget(entry,"plugin"),"botName") { "" => jstr(entry,"name"); x => x })),
+    ("identity",base_codec::json_null()),
+    ("platform",base_codec::json_null()),
+    ("team",base_codec::json_str(pid)),
+    ("cards",base_codec::json_bool(false)),
+    ("loginCards",base_codec::json_bool(false)),
+    ("mention",base_codec::json_arr([base_codec::json_str("<@"),base_codec::json_str(">")])),
+    ("link",base_codec::json_null()),
+    ("has",base_codec::json_arr([])),
+  ])
+  let rec = base_codec::json_obj([("station",base_codec::json_str(to)),("described",described)])
+  base_codec::json_obj_set(fields,id,rec)
+  write_private(path,base_codec::json_stringify(base_codec::json_obj(fields)) + "\n")
+}
+
 // What ends a connect's move here once the other took it (workspace.ts `handedOff`): its entry dropped, its threads
 // the other's, the other stations told, the move no longer kept.
 // `drop_threads`: the other took its Feishu part (or none was sent, or it proved this very hand-over), so it goes here.
@@ -281,7 +328,15 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
   // (the directory says the other holds it, in the term it was given, before its entry goes from here: never taken for a
   // delete; the taker tells it, a station pushing only claims it holds)
   match (entry_of(w,data,m.id)?,m.epoch > 0L) {
-    (Some(e),true) => { let _ = directory_merge(w,data,[moved_claim(e,m.id,here,m.ws,m.to,m.epoch)])? }
+    (Some(e),true) => {
+      if jstr(e,"kind") == "plugin" && m.to != here {
+        match persist_moved_plugin_remote(data,m.id,m.ws,m.to,e) {
+          Ok(_) => ()
+          Err(err) => io_eprintln(w,"connects: moved plugin remote route not kept here: " + err)
+        }
+      }
+      let _ = directory_merge(w,data,[moved_claim(e,m.id,here,m.ws,m.to,m.epoch)])?
+    }
     _ => ()
   }
   update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {

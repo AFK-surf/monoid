@@ -7,17 +7,23 @@ import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
 
-// Explicit `op_id`-keyed move pause accounting (P1-02). No `\n` / `one:` / `batch:` guessing.
+// Explicit `op_id`-keyed move pause accounting with monotonic `op_gen` per registration (P1-02).
+// Eliminates `cancelled_ops` reuse/overflow bugs and guarantees empty-ids sync markers never leak.
+struct PluginPauseOp {
+  gen : Int64
+  ids : ImmArray[String]
+}
+
 struct PluginMovePauseState {
-  by_op : Map[String, ImmArray[String]]
+  mut next_gen : Int64
+  by_op : Map[String, PluginPauseOp]
   by_id : Map[String, Array[String]]
-  cancelled_ops : Map[String, Bool]
 }
 
 let PLUGIN_MOVE_PAUSES : Mutex[PluginMovePauseState] = Mutex::new(PluginMovePauseState::{
+  next_gen: 1L,
   by_op: Map::new(),
   by_id: Map::new(),
-  cancelled_ops: Map::new(),
 })
 
 // Combined built-in + plugin pause drain markers (`op_id -> (remaining, all_ok)`).
@@ -27,11 +33,29 @@ fn plugin_pause_op_id(prefix : String) -> String {
   prefix + ":" + station_sys::random_hex(8).unwrap_or(plugin_claim_now().to_string())
 }
 
-fn plugin_move_pause_register_sync(op_id : String, ids : ImmArray[String]) -> Unit {
-  if op_id == "" { return }
+fn plugin_move_pause_register_sync(op_id : String, ids : ImmArray[String]) -> Int64 {
+  if op_id == "" { return 0L }
   PLUGIN_MOVE_PAUSES.with_lock(fn(st) {
-    if st.cancelled_ops.contains(op_id) { return }
-    st.by_op.set(op_id, ids)
+    let gen = st.next_gen
+    st.next_gen = gen + 1L
+    match st.by_op.get(op_id) {
+      Some(prev) => {
+        for old_id in prev.ids {
+          if !ids.contains(old_id) {
+            match st.by_id.get(old_id) {
+              Some(xs) => {
+                let kept : Array[String] = []
+                for t in xs { if t != op_id { kept.push(t) } }
+                if kept.length() == 0 { let _ = st.by_id.remove(old_id) } else { st.by_id.set(old_id, kept) }
+              }
+              None => ()
+            }
+          }
+        }
+      }
+      None => ()
+    }
+    st.by_op.set(op_id, PluginPauseOp::{ gen, ids })
     for id in ids {
       if id == "" { continue }
       match st.by_id.get(id) {
@@ -42,14 +66,29 @@ fn plugin_move_pause_register_sync(op_id : String, ids : ImmArray[String]) -> Un
         None => st.by_id.set(id, [op_id])
       }
     }
+    gen
   })
 }
 
-fn plugin_move_pause_add_ids(op_id : String, ids : Array[String]) -> Bool {
-  if op_id == "" || ids.length() == 0 { return true }
+fn plugin_move_pause_op_active(op_id : String, op_gen : Int64) -> Bool {
+  if op_id == "" || op_gen <= 0L { return false }
   PLUGIN_MOVE_PAUSES.with_lock(fn(st) {
-    if st.cancelled_ops.contains(op_id) { return false }
-    let prev = match st.by_op.get(op_id) { Some(xs) => xs.to_array(); None => [] }
+    match st.by_op.get(op_id) {
+      Some(op) => op.gen == op_gen
+      None => false
+    }
+  })
+}
+
+fn plugin_move_pause_add_ids(op_id : String, op_gen : Int64, ids : Array[String]) -> Bool {
+  if op_id == "" || op_gen <= 0L { return false }
+  PLUGIN_MOVE_PAUSES.with_lock(fn(st) {
+    let cur = match st.by_op.get(op_id) {
+      Some(op) if op.gen == op_gen => op
+      _ => return false
+    }
+    if ids.length() == 0 { return true }
+    let prev = cur.ids.to_array()
     for id in ids {
       if id == "" { continue }
       if !prev.contains(id) { prev.push(id) }
@@ -61,19 +100,17 @@ fn plugin_move_pause_add_ids(op_id : String, ids : Array[String]) -> Bool {
         None => st.by_id.set(id, [op_id])
       }
     }
-    st.by_op.set(op_id, prev.to_imm())
+    st.by_op.set(op_id, PluginPauseOp::{ gen: op_gen, ids: prev.to_imm() })
     true
   })
 }
 
-/// Releases ONLY `op_id` and marks it cancelled so a late drain worker can never re-register it.
+/// Releases ONLY `op_id`. Any late drain worker carrying an older `op_gen` sees `None` or a newer `gen` and exits cleanly.
 /// Returns `(released_ids, remaining_held_ids)`.
 fn plugin_move_pause_release_op(op_id : String) -> (Array[String], Array[String]) {
   if op_id == "" { return ([], []) }
   let (released, still_held) = PLUGIN_MOVE_PAUSES.with_lock(fn(st) {
-    if st.cancelled_ops.length() >= 4096 { st.cancelled_ops.clear() }
-    st.cancelled_ops.set(op_id, true)
-    let ids = match st.by_op.get(op_id) { Some(xs) => xs.to_array(); None => [] }
+    let ids = match st.by_op.get(op_id) { Some(op) => op.ids.to_array(); None => [] }
     let _ = st.by_op.remove(op_id)
     let rel : Array[String] = []
     let held : Array[String] = []
@@ -149,8 +186,8 @@ fn finish_pause_marker(pausing : Map[String, Channel[Bool]], token : String, ok 
   }
 }
 
-fn collect_plugin_runs_for_move_pause(data : String, ids : ImmArray[String], op_id : String) -> Array[PluginConnectRun] {
-  if ids.length() == 0 { return [] }
+fn collect_plugin_runs_for_move_pause(data : String, ids : ImmArray[String], op_id : String, op_gen : Int64) -> Array[PluginConnectRun] {
+  if ids.length() == 0 || !plugin_move_pause_op_active(op_id, op_gen) { return [] }
   let want : Map[String, Bool] = Map::new()
   for id in ids {
     if id != "" { want.set(id, true) }
@@ -168,7 +205,7 @@ fn collect_plugin_runs_for_move_pause(data : String, ids : ImmArray[String], op_
     Err(_) => ()
   }
   let _ = PLUGIN_CONNECTS_SETTLING.lock()
-  if !plugin_move_pause_add_ids(op_id, plugin_ids) {
+  if !plugin_move_pause_add_ids(op_id, op_gen, plugin_ids) {
     PLUGIN_CONNECTS_SETTLING.unlock()
     return []
   }
@@ -190,15 +227,26 @@ fn collect_plugin_runs_for_move_pause(data : String, ids : ImmArray[String], op_
   gone
 }
 
-/// Actor-safe pause entry: registers `op_id` synchronously before spawning `plugin_move_drain`
+/// Actor-safe pause entry: registers `(op_id, op_gen)` synchronously before spawning `plugin_move_drain`
 /// and never reads `config.json` or waits on `PLUGIN_CONNECTS_SETTLING` on the actor thread.
+/// Empty `ids` (actor sync markers) do not retain any entry in `PLUGIN_MOVE_PAUSES`.
 fn pause_connects_with_plugins(w : World, s : Scope, data : String, _home : String, pausing : Map[String, Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : Channel[Bool]) -> Unit {
   let tok = if op_id != "" { op_id } else { plugin_pause_op_id("pause") }
-  plugin_move_pause_register_sync(tok, ids)
+  if ids.length() == 0 {
+    pausing.set(tok, reply)
+    PAUSING_JOIN.with_lock(fn(m) { m.set(tok, (1, true)) })
+    if !reload.send(host_connects::ConnectsCtl::Pause("", tok)) {
+      PAUSING_JOIN.with_lock(fn(m) { let _ = m.remove(tok) })
+      let _ = pausing.remove(tok)
+      let _ = reply.send(false)
+    }
+    return
+  }
+  let op_gen = plugin_move_pause_register_sync(tok, ids)
   pausing.set(tok, reply)
   PAUSING_JOIN.with_lock(fn(m) { m.set(tok, (2, true)) })
   spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_move_drain", fn(_s : Scope) -> Unit {
-    let gone = collect_plugin_runs_for_move_pause(data, ids, tok)
+    let gone = collect_plugin_runs_for_move_pause(data, ids, tok, op_gen)
     let ok = if gone.length() == 0 { true } else { drained_in(gone, host_plugins::STOP_BUDGET_MS) }
     let _ = inbound.send(host_connects::ConnectInboundEvent::{
       kind: if ok { "drained" } else { "undrained" },

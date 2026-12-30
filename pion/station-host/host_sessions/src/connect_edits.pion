@@ -138,6 +138,17 @@ fn edit_inbound_in_db(
           orig_opt = t.first(orig_sql, [sql_db::int64_to_json(found_tid), base_codec::json_str(ev.message_ts)])?
         }
       }
+      if orig_opt.is_none() && ev.kind == "plugin-edit" && found_tid > 0L && ev.message_ts != "" {
+        match t.first("SELECT links FROM threads WHERE id=?1 LIMIT 1", [sql_db::int64_to_json(found_tid)])? {
+          Some(lr) => {
+            let local_ts = station_store::thread_links_local_msg_ts(text_column(lr, "links"), ev.message_ts)
+            if local_ts != "" {
+              orig_opt = t.first(orig_sql, [sql_db::int64_to_json(found_tid), base_codec::json_str(local_ts)])?
+            }
+          }
+          None => ()
+        }
+      }
       let (tid, orig) = match orig_opt {
         Some(r) if found_tid > 0L => (found_tid, r)
         _ => return Ok(false)

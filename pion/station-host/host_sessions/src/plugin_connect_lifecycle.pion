@@ -9,7 +9,7 @@
 // - Media directories live under `singleton-<pid>` vs `inst-<iid>` so switching modes never shares a dir.
 // - Pause marks for explicit moves are tracked per token (`PLUGIN_MOVE_PAUSES`), and `plugin_connect_may_run`
 //   also blocks while `host_upkeep::connect_move_pending` reports an unsettled hand-over on disk.
-// - `stop_and_drain_plugin_instance` cleans up the media dir BEFORE releasing the pause mark on success,
+// - `begin_plugin_delete_cleanup` / `complete_plugin_delete_cleanup` cleans up the media dir BEFORE releasing the pause mark on success,
 //   and records a pending cleanup on timeout so `plugin_connect_ended` finishes cleanup + pause release
 //   once the old generation actually exits (never leaving a permanent pause).
 // - `pause_connects_with_plugins` never reads `config.json` or waits on `PLUGIN_CONNECTS_SETTLING` on
@@ -88,8 +88,18 @@ let PLUGIN_CONNECTS_STOP : host_runtime::CancelToken = host_runtime::CancelToken
 // Connects paused for deletion/yield/hand-over (`<ws>\n<pid>\n` or `<ws>\n<pid>\n@<iid>\n`).
 let PLUGIN_CONNECTS_PAUSED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 
-// Deferred cleanups recorded when a drain times out (`prefix -> (data, ws, pid, iid, max_serial, op_id)`).
-let PLUGIN_PENDING_CLEANUPS : Mutex[Map[String, (String, String, String, String, Int, String)]] = Mutex::new(Map::new())
+// Deferred cleanups recorded when a drain times out (`prefix -> (data, ws, pid, iid, max_serial, pending_ops)`).
+// Accumulates all `op_id`s for the same `(ws, iid)` so repeated deletes never overwrite an earlier pause holder (P1-04).
+struct PluginPendingCleanup {
+  data : String
+  ws : String
+  plugin_id : String
+  instance_id : String
+  max_serial : Int
+  pending_ops : ImmArray[String]
+}
+
+let PLUGIN_PENDING_CLEANUPS : Mutex[Map[String, PluginPendingCleanup]] = Mutex::new(Map::new())
 
 // Held while what runs is settled and during stop/pause collection (never on the sessions actor thread).
 let PLUGIN_CONNECTS_SETTLING : Mutex[Bool] = Mutex::new(false)
@@ -417,7 +427,7 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
       }
       _ => ()
     }
-    let max_s = match pending_info { Some(p) => p.4; None => r.serial }
+    let max_s = match pending_info { Some(p) => p.max_serial; None => r.serial }
     let mut alive_old = false
     for rk in running.keys() {
       match running.get(rk) {
@@ -442,19 +452,21 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
       }
     })
     match pending {
-      Some((pdata, pws, ppid, piid, max_serial, op_id)) => {
+      Some(p) => {
         let newer_alive = PLUGIN_CONNECTS.with_lock(fn(running) {
           let mut n = false
           for rk in running.keys() {
             match running.get(rk) {
-              Some(x) if rk.starts_with(prefix) && x.instance_id == piid && x.serial > max_serial => { n = true; break }
+              Some(x) if rk.starts_with(prefix) && x.instance_id == p.instance_id && x.serial > p.max_serial => { n = true; break }
               _ => ()
             }
           }
           n
         })
-        if !newer_alive { cleanup_plugin_media_dir_for(pdata, pws, ppid, piid) }
-        if op_id != "" { let _ = plugin_move_pause_release_op(op_id) }
+        if !newer_alive { cleanup_plugin_media_dir_for(p.data, p.ws, p.plugin_id, p.instance_id) }
+        for op_id in p.pending_ops {
+          if op_id != "" { let _ = plugin_move_pause_release_op(op_id) }
+        }
         PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { let _ = items.remove(prefix) })
         pending_wake = true
       }
@@ -524,7 +536,18 @@ fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, bud
       }
       if alive {
         PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) {
-          m.set(plan.prefix, (plan.data, plan.ws, plan.plugin_id, plan.instance_id, plan.max_serial, plan.op_id))
+          match m.get(plan.prefix) {
+            Some(prev) => {
+              let ops = prev.pending_ops.to_array()
+              if plan.op_id != "" && !ops.contains(plan.op_id) { ops.push(plan.op_id) }
+              let max_s = if plan.max_serial > prev.max_serial { plan.max_serial } else { prev.max_serial }
+              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: max_s, pending_ops: ops.to_imm() })
+            }
+            None => {
+              let ops = if plan.op_id != "" { [plan.op_id].to_imm() } else { [].to_imm() }
+              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: plan.max_serial, pending_ops: ops })
+            }
+          }
         })
       }
       alive
@@ -545,8 +568,16 @@ fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, bud
     n
   })
   if !newer_alive { cleanup_plugin_media_dir_for(plan.data, plan.ws, plan.plugin_id, plan.instance_id) }
-  PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) { let _ = m.remove(plan.prefix) })
+  let prev_ops = PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) {
+    match m.get(plan.prefix) {
+      Some(prev) => { let _ = m.remove(plan.prefix); prev.pending_ops.to_array() }
+      None => []
+    }
+  })
   PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { let _ = items.remove(plan.prefix) })
+  for op_id in prev_ops {
+    if op_id != "" && op_id != plan.op_id { let _ = plugin_move_pause_release_op(op_id) }
+  }
   let _ = plugin_move_pause_release_op(plan.op_id)
   host_plugins::connects_changed()
   true
@@ -559,19 +590,11 @@ fn finish_plugin_delete_cleanup(w : World, s : Scope, plan : PluginDeleteCleanup
 }
 
 /// Cleans up media directory for an explicit `kind: "plugin"` instance that was moved out of this station (P1-04).
+/// Works on both full config entries and `connects_in` summary objects (`{id, name, kind, routed}`) without needing `plugin.pluginId`.
 fn cleanup_moved_plugin_media(data : String, ws : String, entry : base_codec::Json) -> Unit {
   if field(entry, "kind") != "plugin" { return }
   let id = field(entry, "id")
-  let pid = field(prop(entry, "plugin"), "pluginId")
-  if id != "" && pid != "" { cleanup_plugin_media_dir_for(data, ws, pid, id) }
-}
-
-/// Pauses, stops, drains, cleans up `media_dir` (while still paused), then releases the pause mark.
-/// On timeout, registers a deferred cleanup so `plugin_connect_ended` finishes cleanup and releases
-/// the pause once the old generation actually exits (never leaving a permanent pause).
-fn stop_and_drain_plugin_instance(w : World, data : String, ws : String, plugin_id : String, instance_id : String, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool {
-  let plan = begin_plugin_delete_cleanup(w, data, ws, plugin_id, instance_id)
-  complete_plugin_delete_cleanup(w, plan, budget_ms~)
+  if id != "" { cleanup_plugin_media_dir(data, ws, id, is_singleton=false) }
 }
 
 fn plugin_running_target_of_instance(ws : String, instance_id : String) -> Option[(String, String)] {

@@ -98,8 +98,10 @@ test "R4 P1-02 & P1-04: token-counted move pauses, unsettled move guard, and sin
   plugin_connect_status_clear("ws_a", "acme.dup", is_singleton=false)
 
   // Batch pause and single move pause do not clear each other (explicit op_id)
-  let _ = collect_plugin_runs_for_move_pause(data, ["acme.dup"].to_imm(), "batch:1")
-  let _ = collect_plugin_runs_for_move_pause(data, ["acme.dup"].to_imm(), "one:1")
+  let gb = plugin_move_pause_register_sync("batch:1", ["acme.dup"].to_imm())
+  let go = plugin_move_pause_register_sync("one:1", ["acme.dup"].to_imm())
+  let _ = collect_plugin_runs_for_move_pause(data, ["acme.dup"].to_imm(), "batch:1", gb)
+  let _ = collect_plugin_runs_for_move_pause(data, ["acme.dup"].to_imm(), "one:1", go)
   let _ = plugin_move_pause_release_op("batch:1")
   r4_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.dup", false, [], instance_id="acme.dup", home="ws_a"), "single move pause survives batch resume")
   let _ = plugin_move_pause_release_op("one:1")

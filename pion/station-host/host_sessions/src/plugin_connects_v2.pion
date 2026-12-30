@@ -64,7 +64,10 @@ pub fn plugin_target_of(surface : String, connect_id : String) -> Option[(String
 fn plugin_target_by_connect(data : String, ws : String, connect_id : String) -> Option[(String, String)] {
   if connect_id == "" { return None }
   if connect_id.starts_with("plugin:") {
-    return plugin_instance_of_connect(connect_id)
+    return match plugin_instance_of_connect(connect_id) {
+      Some((pid, iid)) if ws != "" && iid == ws && connect_id == host_upkeep::plugin_route_id(ws, pid) => Some((pid, ""))
+      other => other
+    }
   }
   if data != "" {
     match local_connect_entry(data, connect_id) {
@@ -284,6 +287,8 @@ fn plugin_media_dir_bytes(media_dir : String) -> Int64 {
     None => return 0L
   }
   for name in names {
+    // In-flight `.tmp-*` bytes are already counted once in `PLUGIN_MEDIA_QUOTA` until rename completes.
+    if name.starts_with(".tmp-") { continue }
     match (fs.stat)(media_dir + "/" + name) {
       Some(st) if st.size > 0L => total = total + st.size
       _ => ()
@@ -456,6 +461,28 @@ fn is_safe_external_msg_id(s : String) -> Bool {
   true
 }
 
+// Site-independent fallback `ts` -> original external message id (`plugin\nchannel\nlocal_ts -> raw_id`, P1-09).
+let PLUGIN_EXT_MSG_IDS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+
+fn plugin_note_ext_msg_id(pid : String, channel : String, local_ts : String, raw_id : String) -> Unit {
+  if pid == "" || channel == "" || local_ts == "" || raw_id == "" || raw_id == local_ts { return }
+  let key = pid + "\n" + channel + "\n" + local_ts
+  PLUGIN_EXT_MSG_IDS.with_lock(fn(m) {
+    if m.length() >= 4096 { m.clear() }
+    m.set(key, raw_id)
+  })
+}
+
+fn plugin_lookup_ext_msg_id(pid : String, channel : String, local_ts : String) -> String {
+  if pid == "" || channel == "" || local_ts == "" { return "" }
+  let key = pid + "\n" + channel + "\n" + local_ts
+  PLUGIN_EXT_MSG_IDS.with_lock(fn(m) { m.get(key).unwrap_or("") })
+}
+
+fn plugin_fallback_msg_ts(pid : String, channel : String, raw_id : String) -> String {
+  "p-" + crypto::sha256_hex((pid + "\n" + channel + "\n" + raw_id).to_bytes()).slice(0, 32)
+}
+
 /// Converts a `v1alpha2` `host_plugins::ConnectEvent` into a `ConnectInboundEvent` for the sessions actor.
 /// Updates `PLUGIN_CONNECT_STATUS` for `status` events and safely ignores `reaction` events.
 pub fn plugin_event_to_inbound(
@@ -493,7 +520,15 @@ pub fn plugin_event_to_inbound(
     None => return None
   }
   let msg_id = proto::jstr_or(ev.payload, "messageId", "")
-  let ts = if is_safe_external_msg_id(msg_id) { msg_id } else if ev.ts != "" { ev.ts } else { msg_id }
+  let ts = if is_safe_external_msg_id(msg_id) {
+    msg_id
+  } else if msg_id != "" {
+    let fb = plugin_fallback_msg_ts(ev.plugin, channel, msg_id)
+    plugin_note_ext_msg_id(ev.plugin, channel, fb, msg_id)
+    fb
+  } else {
+    ev.ts
+  }
   if ts == "" {
     return None
   }

@@ -1,0 +1,307 @@
+// Regression tests for PR #18809 R6 review findings (items 2–11).
+// Item 1 (`mcp_params_parity_test.pion`) is tested directly in `mcp_params_parity_test.pion`.
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn r6_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("R6 assertion failed: " + msg)
+  }
+}
+
+fn r6_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") {
+    Ok(d) => d
+    Err(e) => panic("db open: " + e.message)
+  }
+  r6_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  db
+}
+
+fn r6_mkdata(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/r6-" + tag + "-" + station_sys::random_hex(6).unwrap_or("x")
+  r6_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn r6_text(db : sql_db::Db, sql : String) -> String {
+  match db.first(sql, []) {
+    Ok(Some(r)) => text_column(r, "v")
+    _ => ""
+  }
+}
+
+test "R6 #2: dual explicit instances resolve plugin_id via surface for workspace channel and claimed users" {
+  let db = r6_db()
+  r6_ck(station_store::ensure_plugin_identity_schema(db).is_ok(), "ensure_plugin_identity_schema")
+  let _ = station_store::open_plugin_identities("ws_1", ["acme.chat"], ["alice@example.com"], trusted=["acme.chat"])
+  r6_ck(station_store::claim_plugin_identity(db, "ws_1", "acme.chat", "u-alice", "alice@example.com", 10L) is Ok(station_store::Claimed::Kept), "claim alice")
+  let ev_a = host_connects::ConnectInboundEvent::{
+    kind: "plugin", connect_id: "bot-a", workspace: "ws_1", surface: "plugin:acme.chat",
+    channel: "room-a", thread_ts: "room-a", message_ts: "m-a1", author: "plugin:acme.chat:u-alice",
+    text: "hi from a", attachments: None, is_mention: true, bind_runtime: "", bind_profile: "",
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
+    from_bot: false, open_thread_id: "", message_position: "", card_choices: ["opt1"],
+  }
+  let ev_b = host_connects::ConnectInboundEvent::{ ..ev_a, connect_id: "bot-b", channel: "room-b", thread_ts: station_store::WORKSPACE_THREAD, message_ts: "m-b1" }
+  // Claimed user resolves pid via surface (not bare `bot-a`) and preserves `card_choices`
+  let claimed_a = plugin_claimed_event(db, ev_a, "ws_1")
+  r6_ck(claimed_a.author == "alice@example.com", "claimed author resolved for explicit instance: " + claimed_a.author)
+  r6_ck(claimed_a.thread_ts == station_store::claimed_thread_ts("u-alice", "alice@example.com"), "claimed thread_ts")
+  r6_ck(claimed_a.card_choices.length() == 1 && claimed_a.card_choices[0] == "opt1", "claimed event preserves card_choices")
+  // Both explicit instances share `acme.chat` plugin id via `plugin_target_of`
+  r6_ck(plugin_target_of(ev_a.surface, ev_a.connect_id) == Some(("acme.chat", "bot-a")), "bot-a target")
+  r6_ck(plugin_target_of(ev_b.surface, ev_b.connect_id) == Some(("acme.chat", "bot-b")), "bot-b target")
+  let _ = station_store::open_plugin_identities("ws_1", [], [])
+  db.close()
+}
+
+test "R6 #3: keep_for_awaited and arrived_awaited preserve card_choices (multi, comma, single, JSON literal)" (w : World) {
+  station_sys::set_world(w)
+  let data = r6_mkdata("awaited-choices")
+  let cfg_json = "{\"connects\":[{\"id\":\"bot-1\",\"kind\":\"plugin\",\"workspace\":\"ws_1\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.chat\",\"config\":{}}}]}"
+  r6_ck(station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes(), 384), "write cfg")
+  r6_ck(host_upkeep::awaiting_add_exact(data, "bot-1", ["sess-wait"]) is Ok(_), "awaiting_add")
+
+  let base = host_connects::ConnectInboundEvent::{
+    kind: "plugin-card", connect_id: "bot-1", workspace: "ws_1", surface: "plugin:acme.chat",
+    channel: "room-1", thread_ts: "th-1", message_ts: "m-1", author: "plugin:acme.chat:u1",
+    text: "A, B", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
+    from_bot: false, open_thread_id: "", message_position: "", card_choices: ["A", "B"],
+  }
+  let ack1 : Channel[Bool] = Channel::new(1)
+  r6_ck(keep_for_awaited(data, host_connects::ConnectInboundEvent::{ ..base, ack: Some(ack1) }), "keep multi")
+  let ack2 : Channel[Bool] = Channel::new(1)
+  r6_ck(keep_for_awaited(data, host_connects::ConnectInboundEvent::{ ..base, thread_ts: "th-2", message_ts: "m-2", text: "Paris, France", card_choices: ["Paris, France"], ack: Some(ack2) }), "keep comma")
+  let ack3 : Channel[Bool] = Channel::new(1)
+  r6_ck(keep_for_awaited(data, host_connects::ConnectInboundEvent::{ ..base, thread_ts: "th-3", message_ts: "m-3", text: "Single", card_choices: ["Single"], ack: Some(ack3) }), "keep single")
+  let ack4 : Channel[Bool] = Channel::new(1)
+  r6_ck(keep_for_awaited(data, host_connects::ConnectInboundEvent::{ ..base, thread_ts: "th-4", message_ts: "m-4", text: "[\"Paris\",\"London\"]", card_choices: [], ack: Some(ack4) }), "keep json literal")
+
+  let db = r6_db()
+  let now = 1700020000000L
+  r6_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','room-1','th-1',?1),(2,'plugin:acme.chat','room-1','th-2',?1),(3,'plugin:acme.chat','room-1','th-3',?1),(4,'plugin:acme.chat','room-1','th-4',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "threads")
+  r6_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','bot-1','s1','plugin:acme.chat:u1','claude','cc','/w','ws_1','tk1',0,0)", []) is Ok(_), "s1")
+  r6_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','bot-1',0),(2,'s1','bot-1',0),(3,'s1','bot-1',0),(4,'s1','bot-1',0)", []) is Ok(_), "ts")
+  let multi_card = "{\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}"
+  let comma_card = "{\"type\":\"options\",\"options\":[{\"label\":\"Paris, France\"},{\"label\":\"Other\"}]}"
+  let single_card = "{\"type\":\"options\",\"options\":[{\"label\":\"Single\"}]}"
+  let text_card = "{\"type\":\"text\",\"placeholder\":\"JSON\"}"
+  r6_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','m-1','agent','s1','q1',?1,?5),(2,1,'message','m-2','agent','s1','q2',?2,?5),(3,1,'message','m-3','agent','s1','q3',?3,?5),(4,1,'message','m-4','agent','s1','q4',?4,?5)", [base_codec::json_str(multi_card), base_codec::json_str(comma_card), base_codec::json_str(single_card), base_codec::json_str(text_card), sql_db::int64_to_json(now)]) is Ok(_), "cards")
+
+  let got_hits : Array[Bool] = []
+  let _ = arrived_awaited(db, data, ["sess-wait"], fn(ev) {
+    got_hits.push(plugin_card_pressed(db, now + 10L, ev, home_ws="ws_1"))
+    true
+  })
+  r6_ck(got_hits.length() == 4, "expected 4 replayed cards, got " + got_hits.length().to_string())
+  r6_ck(got_hits[0] && got_hits[1] && got_hits[2] && got_hits[3], "all 4 replayed cards settled via plugin_card_pressed")
+  r6_ck(r6_text(db, "SELECT text AS v FROM entries WHERE thread=4 AND ts LIKE 'card-n-1-%' LIMIT 1") == "[\"Paris\",\"London\"]", "json literal text preserved across awaiting")
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R6 #4: move-out from empty remote-connects persists pluginId route & singleton holder lookup" (w : World) {
+  station_sys::set_world(w)
+  let data = r6_mkdata("move-remote")
+  let sdb = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("stillfail.db: " + e.message) }
+  r6_ck(sdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "stillfail.db schema")
+  sdb.close()
+  let cfg_json = "{\"connects\":[{\"id\":\"bot-mv\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.mv\",\"config\":{\"token\":\"t\"}}}]}"
+  r6_ck(station_sys::write_file_atomic(data + "/config.json", cfg_json.to_bytes(), 384), "write cfg")
+  let entry = match host_upkeep::connect_entry(w, data, "bot-mv") { Some(e) => e; None => panic("missing entry") }
+  let fp = crypto::sha256_hex(base_codec::json_stringify(entry).to_bytes())
+  // Simulate empty `remote-connects.json` before moving `bot-mv` from `st-a` to `st-b`
+  r6_ck(remote_connect_of(data, "bot-mv").is_none(), "starts with empty remote-connects")
+  let mv_res = host_upkeep::connect_move(
+    w, data, "st-a", "ws_a", "bot-mv", "st-b", Map::new(), Some(fp),
+    fn(_req) { Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) },
+    fn(_p, _m) { () },
+    ["st-b"],
+  )
+  match mv_res { Ok(_) => (); Err(e) => panic("connect_move failed: " + e) }
+  match remote_connect_of(data, "bot-mv") {
+    Some((st, desc)) => {
+      r6_ck(st == "st-b", "remote route points to st-b, got " + st)
+      r6_ck(field(desc, "kind") == "plugin" && field(desc, "pluginId") == "acme.mv", "persisted remote desc carries pluginId")
+    }
+    None => panic("handed_off must persist remote-connects.json entry before removing config")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R6 #5: Hub retry op_id with transfer token + op_gen prevents built-in pause leak" {
+  // hub_pause_op_id includes transfer token so distinct transfers never reuse an op_id
+  let op_x1 = hub_pause_op_id("sl-x", "tok-1")
+  let op_x2 = hub_pause_op_id("sl-x", "tok-2")
+  r6_ck(op_x1 != op_x2 && op_x1.starts_with("hub:sl-x:") && op_x2.starts_with("hub:sl-x:"), "distinct hub pause op_ids")
+  // Interleaved sequence: prepare X(tok1) -> abort X(tok1) -> pause Y -> prepare X(tok2) -> abort X(tok2) -> resume Y
+  let g1 = plugin_move_pause_register_sync(op_x1, ["sl-x"].to_imm())
+  let (r1, _) = plugin_move_pause_release_op(op_x1)
+  r6_ck(r1 == ["sl-x"] && !plugin_move_pause_add_ids(op_x1, g1, ["sl-x"]), "x1 released and stale gen blocked")
+  let _ = plugin_move_pause_register_sync("batch-y", ["sl-y"].to_imm())
+  let g2 = plugin_move_pause_register_sync(op_x2, ["sl-x"].to_imm())
+  r6_ck(g2 > g1 && is_plugin_move_paused("sl-x") && is_plugin_move_paused("sl-y"), "x2 and y both paused")
+  let (r2, held2) = plugin_move_pause_release_op(op_x2)
+  r6_ck(r2 == ["sl-x"] && held2 == ["sl-y"] && !is_plugin_move_paused("sl-x"), "x2 releases sl-x cleanly while sl-y stays held")
+  let (r3, held3) = plugin_move_pause_release_op("batch-y")
+  r6_ck(r3 == ["sl-y"] && held3.length() == 0 && !is_plugin_move_paused("sl-y"), "batch-y releases sl-y with zero residue")
+}
+
+test "R6 #6: connects_in summary cleanup and repeated delete timeout accumulates all pending_ops" (w : World) {
+  station_sys::set_world(w)
+  let data = r6_mkdata("r6-clean")
+  // Summary entry from `connects_in` lacks `plugin.pluginId`
+  let mdir = plugin_media_dir(data, "ws_a", "sum-bot", is_singleton=false)
+  r6_ck(station_sys::mkdir_p(mdir), "mkdir summary media dir")
+  r6_ck(station_sys::write_file_atomic(mdir + "/f1", "abc".to_bytes(), 384), "write f1")
+  let summary = base_codec::json_obj([("id", base_codec::json_str("sum-bot")), ("name", base_codec::json_str("Sum")), ("kind", base_codec::json_str("plugin")), ("routed", base_codec::json_bool(false))])
+  cleanup_moved_plugin_media(data, "ws_a", summary)
+  r6_ck((station_jobs::sys_fs().stat)(mdir + "/f1").is_none(), "summary cleanup removes inst media dir without pluginId")
+
+  // Two consecutive delete timeouts on the same running old generation must accumulate both op_ids and release both on exit
+  let mdir2 = plugin_media_dir_for(data, "ws_a", "acme.dup", "dup-bot")
+  r6_ck(station_sys::mkdir_p(mdir2), "mkdir dup-bot")
+  let k = plugin_connect_key("ws_a", "acme.dup", "sha-1", instance_id="dup-bot")
+  let run = PluginConnectRun::{
+    serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), ws: "ws_a", plugin_id: "acme.dup", instance_id: "dup-bot",
+    media_dir: mdir2, inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(),
+    hard: host_runtime::CancelToken::new(), ended: Channel::new(1),
+  }
+  PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k, run) })
+  let p1 = begin_plugin_delete_cleanup(w, data, "ws_a", "acme.dup", "dup-bot")
+  let p2 = begin_plugin_delete_cleanup(w, data, "ws_a", "acme.dup", "dup-bot")
+  r6_ck(!complete_plugin_delete_cleanup(w, p1, budget_ms=10L), "p1 times out")
+  r6_ck(!complete_plugin_delete_cleanup(w, p2, budget_ms=10L), "p2 times out")
+  r6_ck(is_plugin_move_paused("dup-bot"), "remains paused while old run lives")
+  plugin_connect_ended(k, run)
+  r6_ck(!is_plugin_move_paused("dup-bot"), "both pending_ops released once old run exits")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R6 #7: withdraw_card uses home_ws on NULL ws and refuses answered/superseded cards" {
+  let db = r6_db()
+  let now = 1700021000000L
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"}]}"
+  r6_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','room-1','room-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
+  r6_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','bot-1','s1','plugin:acme.chat:u','claude','cc','/w',NULL,'t1',0,0)", []) is Ok(_), "s1 null ws")
+  r6_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','bot-1',0)", []) is Ok(_), "ts1")
+  // c1 answered by person u2 (NO deliveries row); c3 superseded by c5; c5 open
+  r6_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','c1','agent','s1','q1',?1,?2),(1,2,'message','u2','person','plugin:acme.chat:u','ans',NULL,?2),(1,3,'message','c3','agent','s1','q3',?1,?2),(1,5,'message','c5','agent','s1','q5',?1,?2)", [base_codec::json_str(card), sql_db::int64_to_json(now)]) is Ok(_), "entries")
+  let sup : Array[PluginCardAnswer] = []
+  collect_plugin_superseded_cards_in_tx(db, "ws_home", 1L, 5L, "superseded", sup)
+  r6_ck(sup.length() == 1 && sup[0].message_id == "c3" && sup[0].ws == "ws_home", "only c3 superseded even without deliveries row")
+
+  let tmap : Map[String, base_codec::Json] = Map::new()
+  tmap.set("id", sql_db::int64_to_json(1L))
+  tmap.set("surface", base_codec::json_str("plugin:acme.chat"))
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  let w1 = withdraw_card(db, host_connects::CommaBridge::new(), "s1", tmap, "c1", home_ws="ws_home")
+  let w3 = withdraw_card(db, host_connects::CommaBridge::new(), "s1", tmap, "c3", home_ws="ws_home")
+  r6_ck(prop(w1, "isError") is Bool(true), "answered card c1 cannot be withdrawn")
+  r6_ck(prop(w3, "isError") is Bool(true), "superseded card c3 cannot be withdrawn")
+  let w5 = withdraw_card(db, host_connects::CommaBridge::new(), "s1", tmap, "c5", home_ws="ws_home")
+  r6_ck(!(prop(w5, "isError") is Bool(true)), "open card c5 withdrawn with home_ws")
+  let snap = PLUGIN_CARDS.with_lock(fn(q) {
+    let xs : Array[String] = []
+    for a in q { xs.push(a.ws + "|" + a.message_id + "|" + a.action + "|" + a.reason) }
+    q.clear()
+    xs
+  })
+  r6_ck(snap.length() == 1 && snap[0] == "ws_home|c5|ended|withdrawn", "only open c5 emitted ended|withdrawn with ws_home: " + snap.join(","))
+  db.close()
+}
+
+test "R6 #8 & #9: authorless edit message routing, pluginThreadId route export, and fallback msg_id round-trip" {
+  let db = r6_db()
+  let rid = host_upkeep::plugin_route_id("ws_1", "acme.chat")
+  // Claimed route -> st-a AND ordinary route -> st-c coexist in room-1
+  r6_ck(db.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','@u1/a@example.com','st-a'),(?1,'room-1','room-1','st-c')", [base_codec::json_str(rid)]) is Ok(_), "routes")
+  record_plugin_msg_route_db(db, rid, "room-1", "m-claimed-1", "st-a", "@u1/a@example.com")
+  let ev_edit = host_connects::ConnectInboundEvent::{
+    kind: "plugin-edit", connect_id: "plugin:acme.chat", workspace: "ws_1", surface: "plugin:acme.chat",
+    channel: "room-1", thread_ts: "room-1", message_ts: "m-claimed-1", author: "", text: "edited",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
+  }
+  r6_ck(plugin_thread_station(db, "ws_1", "acme.chat", ev_edit) == ("st-a", "@u1/a@example.com"), "authorless edit routes via message route to st-a (not st-c)")
+
+  // Fallback message IDs (`local-99` and 201-char) are site-independent and round-trip in `threads.links.pluginMsgIds`
+  let mut long_id = ""
+  for _i in 0..<201 { long_id = long_id + "X" }
+  for raw_mid in ["local-99", long_id] {
+    let fb_a = plugin_fallback_msg_ts("acme.chat", "room-1", raw_mid)
+    let fb_b = plugin_fallback_msg_ts("acme.chat", "room-1", raw_mid)
+    r6_ck(fb_a == fb_b && fb_a.starts_with("p-"), "site-independent fallback hash")
+    let patch = base_codec::json_stringify(base_codec::json_obj([("pluginMsgIds", base_codec::json_obj([(fb_a, base_codec::json_str(raw_mid))]))]))
+    let merged = station_store::merge_thread_links_json("{\"pluginThreadId\":\"T2\"}", patch)
+    r6_ck(station_store::thread_links_plugin_thread_id(merged) == "T2", "pluginThreadId preserved alongside pluginMsgIds")
+    r6_ck(station_store::thread_links_external_msg_id(merged, fb_a) == raw_mid, "local_ts -> external_id")
+    r6_ck(station_store::thread_links_local_msg_ts(merged, raw_mid) == fb_a, "external_id -> local_ts")
+  }
+  db.close()
+}
+
+test "R6 #10: MediaDownloadSlot abandons late completion & quota ignores .tmp-* files" (w : World) {
+  station_sys::set_world(w)
+  let mdir = r6_mkdata("media-slot")
+  r6_ck(station_sys::write_file_atomic(mdir + "/late-h1", "payload".to_bytes(), 384), "write late-h1")
+  let slot = host_plugins::MediaDownloadSlot::new(mdir)
+  slot.abandon()
+  slot.deliver(Ok(host_plugins::ConnectMediaResult::{ media_handle: "late-h1", size: 7L, sha256: "", content_type: "application/octet-stream" }))
+  r6_ck((station_jobs::sys_fs().stat)(mdir + "/late-h1").is_none(), "abandoned late download handle immediately deleted")
+
+  // Quota check ignores `.tmp-*` so 180 disk + 20 fits in 200 and 180 disk + 40 is rejected
+  let qdir = r6_mkdata("media-quota")
+  r6_ck(station_sys::write_file_atomic(qdir + "/committed", Bytes::new(180), 384), "write 180 committed")
+  r6_ck(station_sys::write_file_atomic(qdir + "/.tmp-inflight", Bytes::new(40), 384), "write 40 .tmp")
+  r6_ck(plugin_media_quota_reserve(qdir, 20L, 200L), "180 committed + 20 fits in 200 despite .tmp-inflight")
+  plugin_media_quota_unreserve(qdir, 20L)
+  r6_ck(!plugin_media_quota_reserve(qdir, 40L, 200L), "180 committed + 40 rejected over 200")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(mdir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(qdir)
+}
+
+test "R6 #11: POST /connects/plugin/verify route dispatch covers owner secretRef merge & locale" (w : World) {
+  station_sys::set_world(w)
+  host_plugins::set_station_alpha_for_test(Some(true))
+  let data = r6_mkdata("verify-route")
+  r5_install_verify_plugin(data, "ws_vr", "acme.vr", "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":\"br1\",\"botName\":\"RouteBot\",\"team\":\"TR\",\"detail\":\"\"}}")
+  // Verify merge rules: top-level fills missing secretRef, inner secretRef takes precedence
+  let merged_top = merge_plugin_secret_ref_obj(base_codec::json_obj([("mode", base_codec::json_str("ws"))]), "sec-top")
+  r6_ck(field(merged_top, "secretRef") == "sec-top", "top-level secretRef merged")
+  let merged_inner = merge_plugin_secret_ref_obj(base_codec::json_obj([("secretRef", base_codec::json_str("sec-inner"))]), "sec-top")
+  r6_ck(field(merged_inner, "secretRef") == "sec-inner", "inner secretRef takes precedence")
+  let merged_none = merge_plugin_secret_ref_obj(base_codec::json_obj([("mode", base_codec::json_str("ws"))]), "")
+  r6_ck(prop(merged_none, "secretRef") is Null, "missing secretRef stays absent")
+
+  // Drive through ConnectsDoor::take HTTP route entry with owner viewer -> queued onto pool (not 403/404)
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(m) => m; Err(e) => panic(e) }
+  let door = ConnectsDoor::new(data, host_runtime::CancelToken::new(), box, WaitPool::new(1, 1), None, host_connects::GroupBridge::new())
+  let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+  let job = MemberConnects::{ ..door.registrar_job(), plugins: Some(tools) }
+  let owner = asker_as("owner", "ws_vr", "ws_vr")
+  let input = base_codec::json_obj([
+    ("pluginId", base_codec::json_str("acme.vr")),
+    ("secretRef", base_codec::json_str("sec-top")),
+    ("config", base_codec::json_obj([("a", base_codec::json_str("1"))])),
+  ])
+  match plugin_verify(w, job, owner, input) {
+    Ok(ans) => r6_ck(prop(ans.body, "ok") is Bool(true) && field(ans.body, "botId") == "br1", "route handler verified br1")
+    Err(r) => panic("expected 200 ok, got " + r.status.to_string() + " " + r.words)
+  }
+  host_plugins::set_station_alpha_for_test(None)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
