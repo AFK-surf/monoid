@@ -984,20 +984,31 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     let r = pw_shaped(present::cj_string(item, "key").unwrap_or(""), item, c, kept.shaped_rows)
     if present::cj_none(r) { None } else { Some(r) }
   }
-  let items = match window {
+  let valid1 = fn(wi : Int, c : present::PresentClock, cap : Int64) -> Int64 {
+    present::profile_clock_valid_before(present::cj_at(all_items[wi], "profile"), c, cap)
+  }
+  let valid2 = fn(i : Int, c : present::PresentClock, cap : Int64) -> Int64 {
+    pr_logins_valid_before(present::cj_arr(stations[i].overview, "machineLogins"), c, cap)
+  }
+  let say2 = fn(i : Int, _ : present::PresentClock) -> Option[base_codec::Json] { self.profile_station_logins(stations[i]) }
+  let (items, machine_logins) = match window {
     Some(_) => {
       let out : Array[base_codec::Json] = []
       for wi in from..<upto { match shape(wi, clock) { Some(r) => out.push(r); None => () } }
-      out
+      let logins = match self.profiles_said("profiles", ws_scope, stamp, kept.seq, clock, stations.length(), say2, valid_before=Some(valid2)) {
+        Some(xs) => xs
+        None => return None
+      }
+      (out, logins)
     }
-    None => match self.profiles_said("profiles:rows", ws_scope, stamp, kept.seq, clock, all_items.length(), shape, hold=stations.length() > PROFILES_SLICE) {
-      Some(xs) => xs
+    None => match self.profiles_said_pair(
+      "profiles:rows", "profiles", ws_scope, stamp, kept.seq, clock,
+      all_items.length(), shape, Some(valid1),
+      stations.length(), say2, Some(valid2),
+    ) {
+      Some(pair) => pair
       None => return None
     }
-  }
-  let machine_logins = match self.profiles_said("profiles", ws_scope, stamp, kept.seq, clock, stations.length(), fn(i, _) { self.profile_station_logins(stations[i]) }, drop=if window.is_none() { "profiles:rows" } else { "" }) {
-    Some(xs) => xs
-    None => return None
   }
   let role = present::cj_string(self.workspace_doc_json(ws_scope), "role")
   let manages = role == Some("owner") || role == Some("admin")

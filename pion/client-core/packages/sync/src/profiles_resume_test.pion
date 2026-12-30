@@ -145,7 +145,7 @@ test "profiles resume: the list of what is kept gives way slice by slice, never 
     // (what is part made is nobody's list)
     if core.pc.partial.length() > 0 { prz_must(core.pc.whole.length() == 0, "a part taken for the list: turn " + turn.to_string()) }
   })
-  for i in from..<first[0] { prz_must(!s.ran[i].contains("FROM pc_account a"), "read before what waits went: " + s.ran[i]) }
+  for i in from..<first[0] { prz_must(!s.ran[i].contains("FROM pc_account"), "read before what waits went: " + s.ran[i]) }
   // (181 accounts and 20 logins read, 181 rows shaped, 20 logins said: sixteen a turn)
   prz_must(turns >= 24 && turns <= 32, "turns: " + turns.to_string())
   prz_must(got == want, "as one never stopped")

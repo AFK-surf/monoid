@@ -680,13 +680,24 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
   }
   let clock = self.station_clock()
   let offers = whole.offers
-  let items = match self.profiles_said("profiles:pw", ws, whole.stamp, whole.seq, clock, whole.items.length(), fn(i, c) {
-    let x = whole.items[i]
-    let r = pw_shaped(x.0, x.1, c, whole.shaped)
-    if present::cj_none(r) { None } else { Some(r) }
-  }, hold=offers.length() > PROFILES_SLICE) { Some(xs) => xs; None => return None }
-  let logins = match self.profiles_said("profiles", ws, whole.stamp, whole.seq, clock, offers.length(), fn(i, _) { self.pw_offer_said(offers[i]) }, drop="profiles:pw") {
-    Some(xs) => xs
+  let (items, logins) = match self.profiles_said_pair(
+    "profiles:pw", "profiles", ws, whole.stamp, whole.seq, clock,
+    whole.items.length(),
+    fn(i, c) {
+      let x = whole.items[i]
+      let r = pw_shaped(x.0, x.1, c, whole.shaped)
+      if present::cj_none(r) { None } else { Some(r) }
+    },
+    Some(fn(i, c, cap) {
+      present::profile_clock_valid_before(present::cj_at(whole.items[i].1, "profile"), c, cap)
+    }),
+    offers.length(),
+    fn(i, _) { self.pw_offer_said(offers[i]) },
+    Some(fn(i, c, cap) {
+      pr_logins_valid_before(present::cj_arr_of(offers[i].2), c, cap)
+    }),
+  ) {
+    Some(pair) => pair
     None => return None
   }
   let mut looks = 0
