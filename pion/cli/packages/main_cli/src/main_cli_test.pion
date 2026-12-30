@@ -181,7 +181,7 @@ test "Windows: the screen service, and the command its scripts keep" {
   expect(win(["screen-service", "install"], [], []), "1: stillfail screen-service: stillfail-screen-svc.exe not found in " + APP)
   expect(win(["uninstall"], [], []), "2: stillfail uninstall: run it as " + APP + "\\bin\\stillfail.cmd uninstall")
   expect(win([], [], []), "2: " + USAGE_WINDOWS)
-  expect(win(["move", "x"], [], []), "2: " + USAGE_WINDOWS)
+  expect(win(["move", "x"], [], []), "2: stillfail move: run it as " + APP + "\\bin\\stillfail.cmd move")
 }
 
 test "Windows: the screen service is shown under the name of the cloud its station is in, one of two words" {
@@ -257,6 +257,18 @@ test "Windows standalone ~/.local/bin/<product>.exe resolves release, custom sid
   expect(said(plan(m_default, sf_app, sf_exe, ["uninstall", "--bad"])), "2: usage: stillfail uninstall [--purge]")
   let m_missing = machine_with_contents(true, [("USERPROFILE", user)], [], [])
   expect(said(plan(m_missing, sf_app, sf_exe, ["uninstall"])), "1: stillfail uninstall: " + sf_app + "\\bin\\stillfail.ps1 not found")
+  // Standalone exe runs move directly via Windows PowerShell (no cmd.exe).
+  expect(
+    said(plan(m_default, sf_app, sf_exe, ["move", "D:\\data"])),
+    "STILLFAIL_DATA=" + user + "\\.stillfail : " + ps + sf_app + "\\bin\\stillfail.ps1|move|D:\\data",
+  )
+  expect(
+    said(plan(m_sidecar, custom_app, sf_exe, ["MOVE", "E:\\target"])),
+    "STILLFAIL_DATA=D:\\custom : " + ps + custom_app + "\\bin\\stillfail.ps1|move|E:\\target",
+  )
+  expect(said(plan(m_default, sf_app, sf_exe, ["move"])), "2: usage: stillfail move <folder>")
+  expect(said(plan(m_default, sf_app, sf_exe, ["move", "D:\\a", "extra"])), "2: usage: stillfail move <folder>")
+  expect(said(plan(m_missing, sf_app, sf_exe, ["move", "D:\\data"])), "1: stillfail move: " + sf_app + "\\bin\\stillfail.ps1 not found")
 }
 
 test "console_cp_to_restore: only switches attached consoles away from non-UTF-8 code pages" {
