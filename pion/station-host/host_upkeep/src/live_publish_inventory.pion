@@ -376,7 +376,7 @@ fn live_inventory_verified_inner(
     if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
     if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() {
       if let Some(ss) = step_stats { ss.packs_added += packs_added }
-      if let Some(vp) = verified_packs { vp.flush_disk() }
+      if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
       live_seed_step_reuse_from_inv_yield(
         verified_packs, snap, st, init_sweep_seq, start_mod_seq,
         can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
@@ -392,9 +392,11 @@ fn live_inventory_verified_inner(
           if packs_since_flush >= S3_VERIFIED_PACKS_FLUSH_MIN_PACKS {
             let now_m = now_mono_ms()
             if now_m - last_flush_mono_ms >= S3_VERIFIED_PACKS_FLUSH_INTERVAL_MS {
-              if let Some(vp) = verified_packs { vp.flush_disk() }
-              packs_since_flush = 0
-              last_flush_mono_ms = now_m
+              let flushed = match verified_packs { Some(vp) => vp.flush_disk(); None => false }
+              if flushed {
+                packs_since_flush = 0
+                last_flush_mono_ms = now_m
+              }
             }
           }
         }
@@ -416,7 +418,7 @@ fn live_inventory_verified_inner(
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if allow_inv_yield && packs_added > 0 && has_newer_head() {
     if let Some(ss) = step_stats { ss.packs_added += packs_added }
-    if let Some(vp) = verified_packs { vp.flush_disk() }
+    if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
     live_seed_step_reuse_from_inv_yield(
       verified_packs, snap, st, init_sweep_seq, start_mod_seq,
       can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
@@ -425,7 +427,7 @@ fn live_inventory_verified_inner(
   }
   if packs_added > 0 {
     if let Some(vp) = verified_packs {
-      if vp.disk_dirty && vp.packs.length() > 0 { vp.flush_disk() }
+      if vp.disk_dirty && vp.packs.length() > 0 { let _ = vp.flush_disk() }
     }
   }
   if snap.mod_seq != start_mod_seq { st.refreshed = true }

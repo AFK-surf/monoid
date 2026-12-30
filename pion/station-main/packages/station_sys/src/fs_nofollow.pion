@@ -331,9 +331,12 @@ pub fn write_atomic_under_nofollow(
   at_parent(w, root, rel, true, fn(d, name) { atomic_child(w, d, name, data, mode, sync) })
 }
 
-pub fn unlink_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {
+pub fn unlink_under_nofollow(root : String, rel : String, sync~ : Bool = false) -> Result[Unit, Int] {
   let w = require_world()
-  at_parent(w, root, rel, false, fn(d, name) { checked(fs::dir_remove_file(w, d, name)) })
+  at_parent(w, root, rel, false, fn(d, name) {
+    checked(fs::dir_remove_file(w, d, name))?
+    if !sync || fs::is_windows() { Ok(()) } else { checked(fs::dir_sync(w, d)) }
+  })
 }
 
 pub fn rmdir_under_nofollow(root : String, rel : String) -> Result[Unit, Int] {

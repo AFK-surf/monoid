@@ -147,7 +147,7 @@ fn S3Backup::reconfigure(self : S3Backup) -> Unit {
 // worker has the second a stop gives what it may leave (host_main loose.pion). A cold stop alone, with no next process
 // to go on, gives the worker its last level, ten seconds at most, before that second begins.
 fn S3Backup::close(self : S3Backup, handover : Bool = false) -> Unit {
-  self.closed.store(1)
+  self.closed.store(if handover { 2 } else { 1 })
   if handover {
     // (closed before the cancel: the worker makes no new token, skips every target and ends)
     self.running.with_lock(fn(running) { host_runtime::cancel(running[0]) })
@@ -309,7 +309,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
               if other is Some(_) { s3_step("record", fn() { self.retry_gate.clear(ws + "\ns3:" + target.id, clock_now_ms(w)) }) }
               let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
               s3_retained_logs_hydrate(real, ws, target, head.origin, s)
-              if other is Some(_) { let _ = s3_verified_packs_clear_prev(real, ws, target.id, other, next_origin=head.origin) }
+              s3_verified_packs_bind_slot(real, ws, target, head.origin, s, other, clock_now_ms(w), clock_monotonic_us() / 1000L, fn() { self.closed.load() == 2 })
               let _ = synced.remove(slot)
               targets.set(slot,s)
               self.record(slot,s,None,overview=overview)
@@ -349,7 +349,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
       for t in config.s3 { if t.id == parts[1] && station_replica::reads_ws(t, parts[0]) { kept = true } }
       if !kept { s3_step("record", fn() { self.retry_gate.clear(parts[0] + "\ns3:" + parts[1], clock_now_ms(w)) }) }
       let _ = synced.remove(slot)
-      s3_verified_packs_clear_slot(real, slot, targets.get(slot))
+      s3_verified_packs_clear_slot(real, slot, targets.get(slot), is_handover=fn() { self.closed.load() == 2 })
       let _ = targets.remove(slot)
       self.status.with_lock(fn(statuses) {
         let _ = statuses.remove(slot)
@@ -445,7 +445,8 @@ fn S3Backup::stale_state(self : S3Backup, w : World, real : String, targets : Ma
   match targets.get(slot) {
     Some(s) if s.identity == identity => s
     prev => {
-      let _ = s3_verified_packs_clear_prev(real, ws, target.id, prev); let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
+      let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
+      s3_verified_packs_bind_slot(real, ws, target, "", s, prev, clock_now_ms(w), clock_monotonic_us() / 1000L, fn() { self.closed.load() == 2 })
       targets.set(slot, s)
       s
     }
@@ -599,9 +600,7 @@ fn S3Backup::sync(
               Err(e) => return Err(s3_failed(e))
             }
           }
-          if !state.verified_packs.hydrated { s3_verified_packs_hydrate(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state) }
-          state.verified_packs.now_wall_ms_fn = Some(now_ms)
-          state.verified_packs.on_persist = Some(fn() { s3_verified_packs_save_if_dirty(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state.verified_packs) })
+          s3_verified_packs_begin_sync(real, head.workspace, target, head.origin, now_ms, now_mono_ms, state, fn() { self.closed.load() == 2 })
         }
         return s3_run_live_sync_pinned(world,real,level,head,stamp,exports,self.closed,self.pending_unpins,fn(to : Int64) -> Unit {
           state.to = to
@@ -723,7 +722,7 @@ fn S3Backup::sync(
   s3_settle_sync_pin(exports, self.closed, self.pending_unpins, state, kept_step_pin, result, stop)
   s3_retained_logs_after_sync(real, head.workspace, target, head.origin, state, result)
   if host_runtime::cancelled(stop) {
-    s3_verified_packs_on_cancel(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state, self.closed.load() != 0, result); return
+    s3_verified_packs_on_cancel(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state, self.closed.load() == 2, result); return
   }
   let result = match result {
     Err(e) if e.reason == "refresh" && is_local_copy_change(e.why) => {
