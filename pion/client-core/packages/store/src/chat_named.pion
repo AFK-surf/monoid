@@ -72,7 +72,7 @@ pub fn sql_chat_opened_active_many() -> String {
 
 /// Targets remaining after `sql_chat_opened_active_many`: archived ids via covering index, plus session aliases.
 pub fn sql_chat_opened_fallback_many() -> String {
-  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = s.key AND c.archived = 1 AND c.id = k.value UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.id <> c.session"
+  "SELECT c.station, c.archived, c.id, c.id AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_named_id WHERE c.station = s.key AND c.archived IN (1, 1) AND c.id = k.value UNION ALL SELECT c.station, c.archived, c.id, c.session AS req_id, c.ord, c.title, c.thread, c.archived_mark, c.mine FROM json_each(?1) AS s CROSS JOIN json_each(s.value) AS k CROSS JOIN chat AS c INDEXED BY chat_session WHERE c.station = s.key AND c.session = k.value AND c.id <> c.session"
 }
 
 /// The records of chats by their keys, `?1` the keys `[[station, archived, id], …]` as JSON.
@@ -751,16 +751,9 @@ pub fn grouped_station_keys_json(keys : Array[(String, String)]) -> String {
 }
 
 fn named_read(
-  db : sql::Sql,
-  asked_pairs : Array[(String, String)],
-  archived_records : Bool,
-  columns_only : Bool,
-  jobs : Bool,
-  slim : Bool,
-  creator~ : Bool = true,
-  archived_slim~ : Bool = false,
-  need_record~ : Array[(String, String, ChatNamed)] = [],
-  opened_fallback~ : Bool = false,
+  db : sql::Sql, asked_pairs : Array[(String, String)], archived_records : Bool, columns_only : Bool, jobs : Bool, slim : Bool,
+  creator~ : Bool = true, archived_slim~ : Bool = false, need_record~ : Array[(String, String, ChatNamed)] = [],
+  opened_fallback~ : Bool = false, prefetched~ : Map[String, String] = Map::new(),
 ) -> sql::SqlResult[NamedRead] {
   let binding = if jobs {
     let pairs : Array[base_codec::Json] = []
@@ -820,6 +813,8 @@ fn named_read(
   // (the records of those read whole, each once, in one statement)
   let keys : Array[base_codec::Json] = []
   let wanted : Map[String, Bool] = Map::new()
+  let records : Map[String, String] = Map::new()
+  for k in prefetched.keys() { match prefetched.get(k) { Some(v) => { wanted.set(k, true); records.set(k, v) }; None => () } }
   let want = fn(station : String, archived : Bool, id : String) -> Unit {
     let rk = named_record_key(station, archived, id)
     if !wanted.contains(rk) {
@@ -832,7 +827,6 @@ fn named_read(
     if !columns_only && (!f.archived || archived_records) { want(f.station, f.archived, f.id) }
   }
   for item in need_record { want(item.0, item.2.archived, item.2.id) }
-  let records : Map[String, String] = Map::new()
   let record_rows : Array[Int] = [0]
   if keys.length() > 0 {
     let keys_param = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(keys)))]
@@ -1005,35 +999,37 @@ fn read_opened_named(
     }
   }
   let missing : Array[(String, String)] = []
-  for t in asked_pairs {
-    if !hit_keys.contains(t.0 + "\u{1}" + t.1) { missing.push(t) }
-  }
-  if missing.length() == 0 && need_record.length() == 0 {
-    return sql::SqlResult::Ok(out)
-  }
+  for t in asked_pairs { if !hit_keys.contains(t.0 + "\u{1}" + t.1) { missing.push(t) } }
+  if missing.length() == 0 && need_record.length() == 0 { return sql::SqlResult::Ok(out) }
   let mut rest = missing
+  let active_hits : Map[String, ChatNamed] = Map::new()
+  let prefetched : Map[String, String] = Map::new()
   if !columns_only && missing.length() > 0 {
     match db.query_each(sql_chat_opened_active_many(), [sql::SqlParam::Text(grouped_station_keys_json(missing))], fn(r : sql::SqlRow) -> Bool {
       let (st, id) = (r.col_text(0), r.col_text(1))
       let k = st + "\u{1}" + id
-      let n = ChatNamed::{ id, marked: r.col_int(4) != 0, json: Some(chat_opened_slim_json(r.col_text(6))), title: r.col_opt_text(2), thread: named_thread(r, 3), archived: false, mine: r.col_int(5) != 0, creator: None }
-      pending.misses += 1
-      out.set(k, n)
-      if fill { if pending.cache_stands(db) { pending.cache_fill(k, Some(n)) }; pending.hold_fill(db, gen, st, id, Some(n)) }
+      if !active_hits.contains(k) {
+        let slim = chat_opened_slim_json(r.col_text(6))
+        active_hits.set(k, ChatNamed::{ id, marked: r.col_int(4) != 0, json: Some(slim), title: r.col_opt_text(2), thread: named_thread(r, 3), archived: false, mine: r.col_int(5) != 0, creator: None })
+        prefetched.set(named_record_key(st, false, id), slim)
+      }
       true
     }) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(_) => ()
     }
     rest = []
-    for t in missing { if !out.contains(t.0 + "\u{1}" + t.1) { rest.push(t) } }
-    if rest.length() == 0 && need_record.length() == 0 { return sql::SqlResult::Ok(out) }
+    for t in missing { if !active_hits.contains(t.0 + "\u{1}" + t.1) { rest.push(t) } }
   }
-  let read = match named_read(db, rest, archived_records, columns_only, false, !columns_only, archived_slim=true, need_record~, opened_fallback=!columns_only) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(r) => r
+  let read = if rest.length() == 0 && need_record.length() == 0 {
+    NamedRead::{ chosen: [], cands: Map::new(), listed: Map::new(), records: Map::new(), record_rows: 0 }
+  } else {
+    match named_read(db, rest, archived_records, columns_only, false, !columns_only, archived_slim=true, need_record~, opened_fallback=!columns_only, prefetched~) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(r) => r
+    }
   }
-  pending.misses += read.record_rows
+  pending.misses += active_hits.length() + read.record_rows
   let best : Map[String, NamedCandidate] = Map::new()
   for kf in read.chosen { best.set(kf.0, kf.1) }
   for item in need_record {
@@ -1045,21 +1041,22 @@ fn read_opened_named(
     if pending.cache_stands(db) { pending.cache_fill(k, Some(whole)) }
     if fill { pending.hold_fill(db, gen, station, req_id, Some(whole)) }
   }
-  for t in rest {
+  for t in missing {
     let (station, req_id) = t
     let k = station + "\u{1}" + req_id
-    let named = match best.get(k) {
-      Some(f) => match named_of(f, read.records, archived_records, columns_only) {
-        // (its record gone since its columns were read: neither shown nor kept)
-        None => continue
-        Some(n) => {
-          out.set(k, n)
-          // (kept only where no place could change which candidate is first, and a listed one's record was read)
-          if read.cands.get(k).unwrap_or(0) != 1 && (f.archived || f.id != req_id) { continue }
-          Some(n)
+    let named = match active_hits.get(k) {
+      Some(n) => { out.set(k, n); Some(n) }
+      None => match best.get(k) {
+        Some(f) => match named_of(f, read.records, archived_records, columns_only) {
+          None => continue
+          Some(n) => {
+            out.set(k, n)
+            if read.cands.get(k).unwrap_or(0) != 1 && (f.archived || f.id != req_id) { continue }
+            Some(n)
+          }
         }
+        None => None
       }
-      None => None
     }
     if !fill { continue }
     if pending.cache_stands(db) { pending.cache_fill(k, named) }
