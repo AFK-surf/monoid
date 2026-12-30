@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 
 // 共享调试's next step while it is lent (station_parts.mbt adb_next).
 
@@ -8,10 +9,10 @@ test "共享调试 held off Wi-Fi on adbd's plain port: Wi-Fi and Wireless debug
   // (its own run of the settings first: what the words are read in is this test's, not the one's before it)
   reset()
   let phone : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("developer", codec::Json::True), ("wifi", codec::Json::False), ("wireless", codec::Json::False)]))
-  let held : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("offered")), ("adb", codec::Json::String("connected"))]))
+  let held = AdbLent::{ sharing: true, station: "ws1/st1", phase: "offered", adb: "connected", has_pair_port: false }
   if !(adb_next(Some(held), Some(phone), true) is Option::None) { panic("assertion failed at adb_state_wbtest.mbt:9: expected true") }
   // not held: Wi-Fi is the next step, as before
-  let connecting : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("phase", codec::Json::String("offered")), ("adb", codec::Json::String("connecting"))]))
+  let connecting = AdbLent::{ sharing: true, station: "ws1/st1", phase: "offered", adb: "connecting", has_pair_port: false }
   match adb_next(Some(connecting), Some(phone), true) {
     Some(step) => { if !(step.title == tr("android-misc.adb.step.wifi")) { panic("assert_eq failed at adb_state_wbtest.mbt:13") } }
     Option::None => { panic("abort: fail at adb_state_wbtest.mbt:14: Wi-Fi not asked for") }
@@ -20,13 +21,47 @@ test "共享调试 held off Wi-Fi on adbd's plain port: Wi-Fi and Wireless debug
 
 test "trusted devices: shared debugging suggests a second device for the current member only" {
   reset()
-  let account = fn(sub : String, standing : String, devices : Array[codec::Json]) {
-    obj([("sub", str(sub)), ("standing", str(standing)), ("devices", codec::Json::Array(devices))])
+  let mk_dev = fn(k : String) { core_bus::TypedAdbPersonalDevice::{ key: k, label: k, me: false } }
+  let account = fn(sub : String, standing : String, devs : Array[core_bus::TypedAdbPersonalDevice]) {
+    core_bus::TypedAdbPersonal::{
+      sub,
+      email: sub + "@example.com",
+      standing,
+      devices: core_bus::Rows::of(devs),
+      approvers: core_bus::Rows::of([]),
+      approvers_unverified_text: None,
+      pair: None,
+      pending: core_bus::Rows::of([]),
+      pending_text: None,
+      restart_app_hint_text: None,
+      restart_app_dialog_lead_text: None,
+    }
   }
-  let a = account("a", "member", [obj([])])
-  let b = account("b", "member", [obj([]), obj([])])
-  let c = account("c", "outside", [])
-  let view = Some(obj([("personal", codec::Json::Array([a, b, c]))]))
+  let view = Some(core_bus::TypedAdbShareView::{
+    sharing: false,
+    station: None,
+    phase: "off",
+    serial: None,
+    adb: None,
+    message: None,
+    until: None,
+    tunnels: 0L,
+    connect_port: None,
+    pair_port: None,
+    refused_port: None,
+    on: false,
+    grants: core_bus::Rows::of([]),
+    wanted: core_bus::Rows::of([]),
+    known: true,
+    lends: core_bus::Rows::of([]),
+    screens: core_bus::Rows::of([]),
+    personal: core_bus::Rows::of([
+      account("a", "member", [mk_dev("d1")]),
+      account("b", "member", [mk_dev("d1"), mk_dev("d2")]),
+      account("c", "outside", []),
+    ]),
+    to_confirm: 0L,
+  })
   let shows = fn(sub : String) { adb_keys(view, None, sub).contains("second-device") }
   if !shows("a") || shows("b") || shows("c") || shows("") { panic("wrong reminder") }
   second_device_dismissed.set(["a"])

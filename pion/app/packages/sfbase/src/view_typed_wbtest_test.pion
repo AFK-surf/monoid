@@ -128,6 +128,22 @@ test "joinable_view_of decodes wire JSON (bus_supported==false path), binds sett
   if joinable_view_of(Some(mark)) is Some(_) { panic("sensitive joinable leaked after release") }
 }
 
+test "adb_share_view decodes wire JSON, reads native mark, binds settings reader, and is non-sensitive" {
+  let raw = "{\"sharing\":true,\"station\":\"ws1/st1\",\"phase\":\"offered\",\"tunnels\":1,\"on\":true,\"grants\":[{\"station\":\"ws1/st1\",\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"c1\",\"reason\":\"check\",\"status\":\"granted\",\"at\":100}],\"wanted\":[\"ws1/st1\"],\"known\":true,\"lends\":[],\"screens\":[],\"personal\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"standing\":\"member\",\"devices\":[{\"key\":\"k1\",\"label\":\"Phone\",\"me\":true}]}],\"toConfirm\":0}"
+  let wire = tt_codec(raw)
+  guard adb_share_view(Some(wire)) is Some(av) else { panic("adbShare wire not decoded") }
+  if !av.sharing || av.phase != "offered" || av.tunnels != 1L || av.grants.items.length() != 1 || av.personal.items.length() != 1 { panic("decoded adbShare wrong") }
+  if (settings::adb_share_view_read.v)(Some(wire)) != Some(av) { panic("settings adbShare reader mismatch") }
+  let empty = ordered_none()
+  let params = codec::Json::Object(empty)
+  if topic_policy_sensitive("adbShare", params) { panic("adbShare must be non-sensitive") }
+  let mark = codec::Json::String("adbShare mark 1")
+  guard core_bus::view_read("adbShare", raw) is Some(view) else { panic("adbShare view_read") }
+  guard dl_marked(mark, view, fn() { adb_share_view(Some(mark)) }) == Some(av) else { panic("native mark mismatch") }
+  if adb_share_view(Some(tt_codec("{\"phase\":\"off\"}"))) is Some(_) { panic("incomplete payload accepted") }
+  if adb_share_view(Option::None) is Some(_) || adb_share_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
 ///|
 test "chat_feedback_of decodes wire JSON (bus_supported==false path), reads native mark and last_said, and applies defaults" {
   let raw = "{\"reports\":[{\"id\":\"f1\",\"workspace\":\"ws1\",\"account\":\"u1\",\"number\":12,\"label\":\"FB-12\",\"title\":\"Broken\",\"heading\":\"h\",\"latest\":\"l\",\"latestId\":\"r1\",\"dismissed\":false,\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"who\":\"Team\",\"text\":\"l\",\"when\":\"10:00\"}]}]}"

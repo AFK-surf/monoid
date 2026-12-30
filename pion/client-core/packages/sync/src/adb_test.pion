@@ -167,7 +167,7 @@ fn ad_answer(st : LwStation, status : Int, body : String, first : Bool = false) 
 
 fn ad_value(core : ClientCore) -> base_codec::Json {
   let _ = core.rt.run_ready()
-  core.adb_value()
+  protocol::view_as_json(core_bus::TypedView::AdbShare(core.adb_share_typed()))
 }
 
 fn ad_rows(v : base_codec::Json) -> Array[base_codec::Json] {

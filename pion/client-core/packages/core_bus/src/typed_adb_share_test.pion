@@ -1,0 +1,139 @@
+fn as_reject(label : String, raw : String, want_err : String) -> Unit {
+  let mut err = ""
+  match view_read_or("adbShare", raw, fn(e) { err = e }) {
+    Some(_) => panic(label + ": expected rejection for " + raw)
+    None => if want_err != "" && !err.contains(want_err) {
+      panic(label + ": expected error containing `" + want_err + "`, got `" + err + "`")
+    }
+  }
+}
+
+test "adbShare round-trips full payload, preserves key order, and checks same_view" {
+  let full =
+  "{\"sharing\":true,\"station\":\"st-1\",\"phase\":\"offered\",\"serial\":\"127.0.0.1:5555\",\"adb\":\"connected\",\"message\":\"ok\",\"until\":9007199254740991,\"tunnels\":2,\"connectPort\":5555,\"pairPort\":37000,\"refusedPort\":41000,\"on\":true," +
+  "\"grants\":[{\"station\":\"st-1\",\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"c1\",\"chatTitle\":\"Chat\",\"reason\":\"check\",\"status\":\"granted\",\"scope\":\"hour\",\"exp\":9007199254740991,\"at\":-9007199254740991,\"lastUsedAt\":1700000000000," +
+  "\"time\":{\"lastUsedAt\":{\"at\":1700000000000.0,\"ago\":\"1m ago\",\"full\":\"10:00\",\"until\":\"in 1m\",\"past\":true}},\"sub\":\"u1\",\"unsigned\":false,\"join\":true,\"oldStation\":false,\"held\":true}]," +
+  "\"wanted\":[\"st-1\"],\"known\":true," +
+  "\"lends\":[{\"station\":\"st-1\",\"phase\":\"offered\",\"adb\":\"connected\",\"serial\":\"ser\",\"message\":\"ready\",\"tunnels\":1}]," +
+  "\"screens\":[\"Chat\"]," +
+  "\"personal\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"standing\":\"outside\"," +
+  "\"devices\":[{\"key\":\"k1\",\"label\":\"Phone\",\"me\":true}]," +
+  "\"approvers\":[{\"id\":\"a1\",\"showing\":true,\"kind\":\"phone\",\"nameText\":\"Pixel\",\"appText\":\"App\",\"ownerText\":\"Lin\",\"lastSeen\":123456}]," +
+  "\"approversUnverifiedText\":\"unverified\"," +
+  "\"pair\":{\"state\":\"code\",\"devices\":2,\"left\":1,\"error\":\"oops\",\"until\":999,\"untilText\":\"1m\",\"checkingText\":\"check\",\"showing\":[\"Laptop\"],\"unverifiedText\":\"note\"}," +
+  "\"pending\":[{\"id\":\"p1\",\"text\":\"Waiting\",\"state\":\"waiting\",\"stations\":[\"st-1\"],\"why\":\"offline\",\"dismissText\":\"Dismiss\"}]," +
+  "\"pendingText\":\"Pending\"," +
+  "\"restartAppHintText\":\"Open another app\"," +
+  "\"restartAppDialogLeadText\":\"Reset?\"}]," +
+  "\"toConfirm\":3}"
+  if !is_view_topic("adbShare") { panic("adbShare must be a view topic") }
+  let mut err = ""
+  guard view_read_or("adbShare", full, fn(e) { err = e }) is Some(TypedView::AdbShare(v)) else {
+    panic("expected TypedAdbShareView, got err: " + err)
+  }
+  let (name, text) = view_text(TypedView::AdbShare(v))
+  if name != "adbShare" { panic("wrong topic name: " + name) }
+  if text != full { panic("round-trip mismatch:\n got: " + text + "\nwant: " + full) }
+  if !same_view(Some(TypedView::AdbShare(v)), Some(TypedView::AdbShare(v))) { panic("same_view self") }
+  if same_view(Some(TypedView::AdbShare(v)), Some(TypedView::AdbShare(TypedAdbShareView::{ ..v, sharing: false }))) {
+    panic("same_view sharing")
+  }
+  if same_view(Some(TypedView::AdbShare(v)), Some(TypedView::AdbShare(TypedAdbShareView::{ ..v, to_confirm: 4L }))) {
+    panic("same_view to_confirm")
+  }
+}
+
+test "adbShare defaults 1:* fields, accepts optional null/omitted, skips unknown keys, and keeps duplicate time order" {
+  let minimal = "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"unknown\":{\"nested\":[1,2]}}"
+  let mut err = ""
+  guard view_read_or("adbShare", minimal, fn(e) { err = e }) is Some(TypedView::AdbShare(v)) else {
+    panic("minimal failed: " + err)
+  }
+  if v.on || v.known || v.to_confirm != 0L || v.grants.items.length() != 0 || v.wanted.items.length() != 0 ||
+  v.lends.items.length() != 0 || v.screens.items.length() != 0 || v.personal.items.length() != 0 {
+    panic("defaults wrong")
+  }
+  let (_, out) = view_text(TypedView::AdbShare(v))
+  let want = "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"on\":false,\"grants\":[],\"wanted\":[],\"known\":false,\"lends\":[],\"screens\":[],\"personal\":[],\"toConfirm\":0}"
+  if out != want { panic("minimal encode mismatch:\n got: " + out + "\nwant: " + want) }
+
+  let with_nulls_and_dup =
+  "{\"sharing\":false,\"station\":null,\"phase\":\"off\",\"serial\":null,\"adb\":null,\"message\":null,\"until\":null,\"tunnels\":0," +
+  "\"connectPort\":null,\"pairPort\":null,\"refusedPort\":null," +
+  "\"grants\":[{\"station\":\"s\",\"id\":\"g\",\"session\":\"k\",\"chat\":\"c\",\"chatTitle\":null,\"reason\":\"r\",\"status\":\"pending\",\"scope\":null,\"exp\":null,\"at\":1.0,\"lastUsedAt\":null," +
+  "\"time\":{\"a\":{\"at\":1,\"ago\":\"1\",\"full\":\"1\",\"until\":\"1\",\"past\":true},\"b\":{\"at\":2,\"ago\":\"2\",\"full\":\"2\",\"until\":\"2\",\"past\":false},\"a\":{\"at\":3,\"ago\":\"3\",\"full\":\"3\",\"until\":\"3\",\"past\":false}}," +
+  "\"sub\":null,\"unsigned\":null,\"join\":null,\"oldStation\":null,\"held\":null}]," +
+  "\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"approversUnverifiedText\":null,\"pair\":null,\"pendingText\":null,\"restartAppHintText\":null,\"restartAppDialogLeadText\":null}]}"
+  guard view_read_or("adbShare", with_nulls_and_dup, fn(e) { err = e }) is Some(TypedView::AdbShare(v2)) else {
+    panic("nulls/dup failed: " + err)
+  }
+  guard v2.grants.items[0].time is Some(tf) else { panic("expected time fields") }
+  if tf.items.length() != 2 || tf.items[0].key != "a" || tf.items[0].stamp.ago != "3" || tf.items[1].key != "b" {
+    panic("duplicate time key order/value wrong")
+  }
+  if v2.grants.items[0].at != 1L { panic("exact 1.0 integer failed") }
+}
+
+test "adbShare rejects missing required keys, null on defaulted fields, bad I54, and bad u32" {
+  as_reject("missing sharing", "{\"phase\":\"off\",\"tunnels\":0}", "sharing")
+  as_reject("missing phase", "{\"sharing\":false,\"tunnels\":0}", "phase")
+  as_reject("missing tunnels", "{\"sharing\":false,\"phase\":\"off\"}", "tunnels")
+  as_reject("null on", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"on\":null}", "on")
+  as_reject("null grants", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"grants\":null}", "grants")
+  as_reject("null toConfirm", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"toConfirm\":null}", "toConfirm")
+  as_reject("neg tunnels", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":-1}", "tunnels")
+  as_reject("frac tunnels", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":1.5}", "tunnels")
+  as_reject("overflow tunnels", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":4294967296}", "tunnels")
+  as_reject("overflow connectPort", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"connectPort\":4294967296}", "connectPort")
+  as_reject("i54 overflow until", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"until\":9007199254740992}", "until")
+  as_reject("i54 underflow until", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"until\":-9007199254740992}", "until")
+  as_reject("frac until", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"until\":1.5}", "until")
+  as_reject("missing grant session", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"grants\":[{\"station\":\"s\",\"id\":\"g\",\"chat\":\"c\",\"reason\":\"r\",\"status\":\"pending\",\"at\":1}]}", "session")
+  as_reject("missing pending stations", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"pending\":[{\"id\":\"p\",\"text\":\"t\",\"state\":\"waiting\"}]}]}", "stations")
+  as_reject("missing approver showing", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"approvers\":[{\"id\":\"a\",\"kind\":\"phone\",\"nameText\":\"P\"}]}]}", "showing")
+  as_reject("null pair showing", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"pair\":{\"state\":\"code\",\"devices\":1,\"showing\":null}}]}", "showing")
+}
+
+test "adbShare rejects duplicate known keys (including escaped and null-then-duplicate) and non-integer u32 forms" {
+  // Exact u32 bounds pass.
+  let min_ok = "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"connectPort\":0,\"toConfirm\":0}"
+  guard view_read_or("adbShare", min_ok, fn(_) { }) is Some(TypedView::AdbShare(v0)) else { panic("u32 0 failed") }
+  if v0.tunnels != 0L || v0.connect_port != Some(0L) || v0.to_confirm != 0L { panic("u32 0 value mismatch") }
+  let max_ok = "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":4294967295,\"connectPort\":4294967295,\"toConfirm\":4294967295}"
+  guard view_read_or("adbShare", max_ok, fn(_) { }) is Some(TypedView::AdbShare(vm)) else { panic("u32 max failed") }
+  if vm.tunnels != 4294967295L || vm.connect_port != Some(4294967295L) || vm.to_confirm != 4294967295L { panic("u32 max value mismatch") }
+
+  // Non-integer, out-of-range, and Double-rounded u32 literals are all rejected (required and optional).
+  for bad in ["-1", "4294967296", "1.0", "1e2", "1.0000000000000001", "4294967295.0000001"] {
+    as_reject("tunnels " + bad, "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":" + bad + "}", "tunnels")
+    as_reject("connectPort " + bad, "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"connectPort\":" + bad + "}", "connectPort")
+    as_reject("toConfirm " + bad, "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"toConfirm\":" + bad + "}", "toConfirm")
+    as_reject("pair.devices " + bad, "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"pair\":{\"state\":\"code\",\"devices\":" + bad + "}}]}", "devices")
+    as_reject("pair.left " + bad, "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"pair\":{\"state\":\"code\",\"devices\":1,\"left\":" + bad + "}}]}", "left")
+    as_reject("lend.tunnels " + bad, "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"lends\":[{\"station\":\"s\",\"phase\":\"off\",\"tunnels\":" + bad + "}]}", "tunnels")
+  }
+
+  // Duplicate known keys rejected across all 8 structs (plain, escaped, and null-then-duplicate).
+  let dup_cases = [
+    ("dup sharing", "{\"sharing\":false,\"sharing\":true,\"phase\":\"off\",\"tunnels\":0}", "sharing"),
+    ("dup null station escaped", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"station\":null,\"st\\u0061tion\":\"s\"}", "station"),
+    ("dup grant null chatTitle", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"grants\":[{\"station\":\"s\",\"id\":\"g\",\"session\":\"k\",\"chat\":\"c\",\"chatTitle\":null,\"chatTitle\":\"T\",\"reason\":\"r\",\"status\":\"pending\",\"at\":1}]}", "chatTitle"),
+    ("dup lend escaped", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"lends\":[{\"station\":\"s\",\"phase\":\"off\",\"tunnels\":0,\"ph\\u0061se\":\"offered\"}]}", "phase"),
+    ("dup personal null pair", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"pair\":null,\"pair\":{\"state\":\"code\",\"devices\":1}}]}", "pair"),
+    ("dup personal device", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"devices\":[{\"key\":\"k\",\"label\":\"L\",\"me\":true,\"me\":false}]}]}", "me"),
+    ("dup approver null appText", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"approvers\":[{\"id\":\"a\",\"showing\":true,\"kind\":\"phone\",\"nameText\":\"P\",\"appText\":null,\"appText\":\"X\"}]}]}", "appText"),
+    ("dup pair null error", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"pair\":{\"state\":\"code\",\"devices\":1,\"error\":null,\"err\\u006fr\":\"x\"}}]}", "error"),
+    ("dup pending null why", "{\"sharing\":false,\"phase\":\"off\",\"tunnels\":0,\"personal\":[{\"sub\":\"u\",\"email\":\"e@example.com\",\"standing\":\"none\",\"pending\":[{\"id\":\"p\",\"text\":\"t\",\"state\":\"waiting\",\"stations\":[],\"why\":null,\"why\":\"w\"}]}]}", "why"),
+  ]
+  for item in dup_cases {
+    let (label, raw, key) = item
+    as_reject(label, raw, key)
+    let decoded : Result[TypedAdbShareView, json::DecodeError] = json::from_str(raw)
+    match decoded {
+      Ok(_) => panic(label + ": json::from_str unexpectedly succeeded")
+      Err(e) => if !(e.kind is json::DecodeErrorKind::Duplicate) {
+        panic(label + ": expected Duplicate error kind, got `" + e.reason + "`")
+      }
+    }
+  }
+}

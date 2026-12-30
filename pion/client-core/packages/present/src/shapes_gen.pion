@@ -12,7 +12,7 @@ let SH_TABLE : ImmArray[String] = [
   "AdbCard S0 0:1 0:1 0:2 0:2", "title", "line", "sharing", "lendable",
   "AdbGrant S0 0:1 0:1 0:1 0:1 2:?1 0:1 0:1 2:?1 2:?4 0:4 2:?4 2:?%@Stamp 2:?1 2:?2 2:?2 2:?2 2:?2", "station", "id", "session", "chat", "chatTitle", "reason", "status", "scope", "exp", "at", "lastUsedAt", "time", "sub", "unsigned", "join", "oldStation", "held",
   "AdbLend S0 0:1 0:1 2:?1 2:?1 2:?1 0:7", "station", "phase", "adb", "serial", "message", "tunnels",
-  "AdbPersonal S0 0:1 0:1 0:1 1:*@AdbPersonalDevice 1:*@LockApprover 2:?1 2:?@AdbPersonalPair 1:*@LockPending 2:?1", "sub", "email", "standing", "devices", "approvers", "approversUnverifiedText", "pair", "pending", "pendingText",
+  "AdbPersonal S0 0:1 0:1 0:1 1:*@AdbPersonalDevice 1:*@LockApprover 2:?1 2:?@AdbPersonalPair 1:*@LockPending 2:?1 2:?1 2:?1", "sub", "email", "standing", "devices", "approvers", "approversUnverifiedText", "pair", "pending", "pendingText", "restartAppHintText", "restartAppDialogLeadText",
   "AdbPersonalDevice S0 0:1 0:1 0:2", "key", "label", "me",
   "AdbPersonalPair S0 0:1 0:7 2:?7 2:?1 2:?4 2:?1 2:?1 1:*1 2:?1", "state", "devices", "left", "error", "until", "untilText", "checkingText", "showing", "unverifiedText",
   "AdbShareView S0 0:2 2:?1 0:1 2:?1 2:?1 2:?1 2:?4 0:7 2:?7 2:?7 2:?7 1:2 1:*@AdbGrant 1:*1 1:2 1:*@AdbLend 1:*1 1:*@AdbPersonal 1:7", "sharing", "station", "phase", "serial", "adb", "message", "until", "tunnels", "connectPort", "pairPort", "refusedPort", "on", "grants", "wanted", "known", "lends", "screens", "personal", "toConfirm",

@@ -1,0 +1,641 @@
+// This phone's adb sharing state (`adbShare`, `shared/shapes/devices.ts` `AdbShareView`, `AdbGrant`, `AdbLend`,
+// `AdbPersonal`, `AdbPersonalDevice`, `AdbPersonalPair`; reusing `shared/shapes/lock.ts` `LockApprover`, `LockPending`),
+// as the core makes it and the app reads it, whole (`view_pipe.pion`).
+// - `I54` fields (`exp`, `at`, `lastUsedAt`, `until`, `lastSeen`): exact integer decoding within
+//   `-9007199254740991L ..= 9007199254740991L`.
+// - `u32` fields (`tunnels`, `connectPort`, `pairPort`, `refusedPort`, `toConfirm`, `devices`, `left`): exact integer
+//   decoding within `0 ..= 4294967295`.
+// - `1:*` defaulted fields default when omitted, reject explicit `null`, and always encode in canonical key order.
+// - `2:?` optional fields accept omitted or explicit `null` on decode and omit when `None` on encode.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedLockApprover {
+  pub id : String
+  pub showing : Bool
+  pub kind : String
+  pub name_text : String
+  pub app_text : Option[String]
+  pub owner_text : Option[String]
+  pub last_seen : Option[Int64]
+}
+
+#derive(Eq)
+pub struct TypedLockPending {
+  pub id : String
+  pub text : String
+  pub state : String
+  pub stations : Rows[String]
+  pub why : Option[String]
+  pub dismiss_text : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedAdbPersonalDevice {
+  pub key : String
+  pub label : String
+  pub me : Bool
+}
+
+#derive(Eq)
+pub struct TypedAdbPersonalPair {
+  pub state : String
+  pub devices : Int64
+  pub left : Option[Int64]
+  pub error : Option[String]
+  pub until : Option[Int64]
+  pub until_text : Option[String]
+  pub checking_text : Option[String]
+  pub showing : Rows[String]
+  pub unverified_text : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedAdbPersonal {
+  pub sub : String
+  pub email : String
+  pub standing : String
+  pub devices : Rows[TypedAdbPersonalDevice]
+  pub approvers : Rows[TypedLockApprover]
+  pub approvers_unverified_text : Option[String]
+  pub pair : Option[TypedAdbPersonalPair]
+  pub pending : Rows[TypedLockPending]
+  pub pending_text : Option[String]
+  pub restart_app_hint_text : Option[String]
+  pub restart_app_dialog_lead_text : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedAdbLend {
+  pub station : String
+  pub phase : String
+  pub adb : Option[String]
+  pub serial : Option[String]
+  pub message : Option[String]
+  pub tunnels : Int64
+}
+
+#derive(Eq)
+pub struct TypedAdbGrant {
+  pub station : String
+  pub id : String
+  pub session : String
+  pub chat : String
+  pub chat_title : Option[String]
+  pub reason : String
+  pub status : String
+  pub grant_scope : Option[String]
+  pub exp : Option[Int64]
+  pub at : Int64
+  pub last_used_at : Option[Int64]
+  pub time : Option[Fields[TypedStampEntry]]
+  pub sub : Option[String]
+  pub unsigned : Option[Bool]
+  pub join : Option[Bool]
+  pub old_station : Option[Bool]
+  pub held : Option[Bool]
+}
+
+#derive(Eq)
+pub struct TypedAdbShareView {
+  pub sharing : Bool
+  pub station : Option[String]
+  pub phase : String
+  pub serial : Option[String]
+  pub adb : Option[String]
+  pub message : Option[String]
+  pub until : Option[Int64]
+  pub tunnels : Int64
+  pub connect_port : Option[Int64]
+  pub pair_port : Option[Int64]
+  pub refused_port : Option[Int64]
+  pub on : Bool
+  pub grants : Rows[TypedAdbGrant]
+  pub wanted : Rows[String]
+  pub known : Bool
+  pub lends : Rows[TypedAdbLend]
+  pub screens : Rows[String]
+  pub personal : Rows[TypedAdbPersonal]
+  pub to_confirm : Int64
+}
+
+let ADB_I54_MIN : Int64 = -9007199254740991L
+let ADB_I54_MAX : Int64 = 9007199254740991L
+
+fn mark_seen(seen : Int, bit : Int, r : json::Reader, k : String) -> Result[Int, json::DecodeError] {
+  let mask = 1 << bit
+  if (seen & mask) != 0 {
+    return Err(json::key_error(r.duplicate_key(), k))
+  }
+  Ok(seen | mask)
+}
+
+fn read_i54_key(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
+  let n = read_exact_i64_key(r, k)?
+  if n < ADB_I54_MIN || n > ADB_I54_MAX {
+    return Err(json::key_error(r.type_error("I54 integer"), k))
+  }
+  Ok(n)
+}
+
+fn as_read_u32_key(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
+  json::at_key(r.read_int_in(0L, 4294967295L, "u32 integer"), k)
+}
+
+fn read_opt_i54_key(r : json::Reader, k : String) -> Result[Option[Int64], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(read_i54_key(r, k)?)) }
+}
+
+fn read_opt_u32_key(r : json::Reader, k : String) -> Result[Option[Int64], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(as_read_u32_key(r, k)?)) }
+}
+
+fn read_opt_stamp_fields(r : json::Reader, k : String) -> Result[Option[Fields[TypedStampEntry]], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(read_stamp_fields(r), k)?)) }
+}
+
+pub impl json::WriteJson for TypedLockApprover {
+  fn write_json(self : TypedLockApprover, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"showing\":")
+    sb.write_string(if self.showing { "true" } else { "false" })
+    sb.write_string(",\"kind\":")
+    json::write_json_string(sb, self.kind)
+    sb.write_string(",\"nameText\":")
+    json::write_json_string(sb, self.name_text)
+    in_write_opt_str(sb, "appText", self.app_text)
+    in_write_opt_str(sb, "ownerText", self.owner_text)
+    in_write_opt_i64(sb, "lastSeen", self.last_seen)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedLockApprover {
+  fn read_json(r : json::Reader) -> Result[TypedLockApprover, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0
+    let mut id : Option[String] = None
+    let mut showing : Option[Bool] = None
+    let mut kind : Option[String] = None
+    let mut name_text : Option[String] = None
+    let mut app_text : Option[String] = None
+    let mut owner_text : Option[String] = None
+    let mut last_seen : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => { seen = mark_seen(seen, 0, r, k)?; id = Some(json::at_key(r.read_string(), k)?) }
+        "showing" => { seen = mark_seen(seen, 1, r, k)?; showing = Some(json::at_key(r.read_bool(), k)?) }
+        "kind" => { seen = mark_seen(seen, 2, r, k)?; kind = Some(json::at_key(r.read_string(), k)?) }
+        "nameText" => { seen = mark_seen(seen, 3, r, k)?; name_text = Some(json::at_key(r.read_string(), k)?) }
+        "appText" => { seen = mark_seen(seen, 4, r, k)?; app_text = read_opt_str(r, k)? }
+        "ownerText" => { seen = mark_seen(seen, 5, r, k)?; owner_text = read_opt_str(r, k)? }
+        "lastSeen" => { seen = mark_seen(seen, 6, r, k)?; last_seen = read_opt_i54_key(r, k)? }
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let showing = match showing { Some(v) => v; None => return Err(r.missing_key("showing")) }
+    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
+    let name_text = match name_text { Some(v) => v; None => return Err(r.missing_key("nameText")) }
+    Ok(TypedLockApprover::{ id, showing, kind, name_text, app_text, owner_text, last_seen })
+  }
+}
+
+pub impl json::WriteJson for TypedLockPending {
+  fn write_json(self : TypedLockPending, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"text\":")
+    json::write_json_string(sb, self.text)
+    sb.write_string(",\"state\":")
+    json::write_json_string(sb, self.state)
+    sb.write_string(",\"stations\":")
+    self.stations.write_json(sb)
+    in_write_opt_str(sb, "why", self.why)
+    in_write_opt_str(sb, "dismissText", self.dismiss_text)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedLockPending {
+  fn read_json(r : json::Reader) -> Result[TypedLockPending, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0
+    let mut id : Option[String] = None
+    let mut text : Option[String] = None
+    let mut state : Option[String] = None
+    let mut stations : Option[Rows[String]] = None
+    let mut why : Option[String] = None
+    let mut dismiss_text : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => { seen = mark_seen(seen, 0, r, k)?; id = Some(json::at_key(r.read_string(), k)?) }
+        "text" => { seen = mark_seen(seen, 1, r, k)?; text = Some(json::at_key(r.read_string(), k)?) }
+        "state" => { seen = mark_seen(seen, 2, r, k)?; state = Some(json::at_key(r.read_string(), k)?) }
+        "stations" => { seen = mark_seen(seen, 3, r, k)?; stations = Some(json::at_key(Rows::read_json(r), k)?) }
+        "why" => { seen = mark_seen(seen, 4, r, k)?; why = read_opt_str(r, k)? }
+        "dismissText" => { seen = mark_seen(seen, 5, r, k)?; dismiss_text = read_opt_str(r, k)? }
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    let state = match state { Some(v) => v; None => return Err(r.missing_key("state")) }
+    let stations = match stations { Some(v) => v; None => return Err(r.missing_key("stations")) }
+    Ok(TypedLockPending::{ id, text, state, stations, why, dismiss_text })
+  }
+}
+
+pub impl json::WriteJson for TypedAdbPersonalDevice {
+  fn write_json(self : TypedAdbPersonalDevice, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"key\":")
+    json::write_json_string(sb, self.key)
+    sb.write_string(",\"label\":")
+    json::write_json_string(sb, self.label)
+    sb.write_string(",\"me\":")
+    sb.write_string(if self.me { "true" } else { "false" })
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAdbPersonalDevice {
+  fn read_json(r : json::Reader) -> Result[TypedAdbPersonalDevice, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0
+    let mut key : Option[String] = None
+    let mut label : Option[String] = None
+    let mut me : Option[Bool] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "key" => { seen = mark_seen(seen, 0, r, k)?; key = Some(json::at_key(r.read_string(), k)?) }
+        "label" => { seen = mark_seen(seen, 1, r, k)?; label = Some(json::at_key(r.read_string(), k)?) }
+        "me" => { seen = mark_seen(seen, 2, r, k)?; me = Some(json::at_key(r.read_bool(), k)?) }
+        _ => r.skip_value()?
+      }
+    }
+    let key = match key { Some(v) => v; None => return Err(r.missing_key("key")) }
+    let label = match label { Some(v) => v; None => return Err(r.missing_key("label")) }
+    let me = match me { Some(v) => v; None => return Err(r.missing_key("me")) }
+    Ok(TypedAdbPersonalDevice::{ key, label, me })
+  }
+}
+
+pub impl json::WriteJson for TypedAdbPersonalPair {
+  fn write_json(self : TypedAdbPersonalPair, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"state\":")
+    json::write_json_string(sb, self.state)
+    sb.write_string(",\"devices\":")
+    self.devices.write_json(sb)
+    in_write_opt_i64(sb, "left", self.left)
+    in_write_opt_str(sb, "error", self.error)
+    in_write_opt_i64(sb, "until", self.until)
+    in_write_opt_str(sb, "untilText", self.until_text)
+    in_write_opt_str(sb, "checkingText", self.checking_text)
+    sb.write_string(",\"showing\":")
+    self.showing.write_json(sb)
+    in_write_opt_str(sb, "unverifiedText", self.unverified_text)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAdbPersonalPair {
+  fn read_json(r : json::Reader) -> Result[TypedAdbPersonalPair, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0
+    let mut state : Option[String] = None
+    let mut devices : Option[Int64] = None
+    let mut left : Option[Int64] = None
+    let mut error : Option[String] = None
+    let mut until : Option[Int64] = None
+    let mut until_text : Option[String] = None
+    let mut checking_text : Option[String] = None
+    let mut showing : Rows[String] = Rows::of([])
+    let mut unverified_text : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "state" => { seen = mark_seen(seen, 0, r, k)?; state = Some(json::at_key(r.read_string(), k)?) }
+        "devices" => { seen = mark_seen(seen, 1, r, k)?; devices = Some(as_read_u32_key(r, k)?) }
+        "left" => { seen = mark_seen(seen, 2, r, k)?; left = read_opt_u32_key(r, k)? }
+        "error" => { seen = mark_seen(seen, 3, r, k)?; error = read_opt_str(r, k)? }
+        "until" => { seen = mark_seen(seen, 4, r, k)?; until = read_opt_i54_key(r, k)? }
+        "untilText" => { seen = mark_seen(seen, 5, r, k)?; until_text = read_opt_str(r, k)? }
+        "checkingText" => { seen = mark_seen(seen, 6, r, k)?; checking_text = read_opt_str(r, k)? }
+        "showing" => { seen = mark_seen(seen, 7, r, k)?; showing = json::at_key(Rows::read_json(r), k)? }
+        "unverifiedText" => { seen = mark_seen(seen, 8, r, k)?; unverified_text = read_opt_str(r, k)? }
+        _ => r.skip_value()?
+      }
+    }
+    let state = match state { Some(v) => v; None => return Err(r.missing_key("state")) }
+    let devices = match devices { Some(v) => v; None => return Err(r.missing_key("devices")) }
+    Ok(TypedAdbPersonalPair::{ state, devices, left, error, until, until_text, checking_text, showing, unverified_text })
+  }
+}
+
+pub impl json::WriteJson for TypedAdbPersonal {
+  fn write_json(self : TypedAdbPersonal, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"sub\":")
+    json::write_json_string(sb, self.sub)
+    sb.write_string(",\"email\":")
+    json::write_json_string(sb, self.email)
+    sb.write_string(",\"standing\":")
+    json::write_json_string(sb, self.standing)
+    sb.write_string(",\"devices\":")
+    self.devices.write_json(sb)
+    sb.write_string(",\"approvers\":")
+    self.approvers.write_json(sb)
+    in_write_opt_str(sb, "approversUnverifiedText", self.approvers_unverified_text)
+    match self.pair {
+      Some(p) => {
+        sb.write_string(",\"pair\":")
+        p.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_string(",\"pending\":")
+    self.pending.write_json(sb)
+    in_write_opt_str(sb, "pendingText", self.pending_text)
+    in_write_opt_str(sb, "restartAppHintText", self.restart_app_hint_text)
+    in_write_opt_str(sb, "restartAppDialogLeadText", self.restart_app_dialog_lead_text)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAdbPersonal {
+  fn read_json(r : json::Reader) -> Result[TypedAdbPersonal, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0
+    let mut sub : Option[String] = None
+    let mut email : Option[String] = None
+    let mut standing : Option[String] = None
+    let mut devices : Rows[TypedAdbPersonalDevice] = Rows::of([])
+    let mut approvers : Rows[TypedLockApprover] = Rows::of([])
+    let mut approvers_unverified_text : Option[String] = None
+    let mut pair : Option[TypedAdbPersonalPair] = None
+    let mut pending : Rows[TypedLockPending] = Rows::of([])
+    let mut pending_text : Option[String] = None
+    let mut restart_app_hint_text : Option[String] = None
+    let mut restart_app_dialog_lead_text : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "sub" => { seen = mark_seen(seen, 0, r, k)?; sub = Some(json::at_key(r.read_string(), k)?) }
+        "email" => { seen = mark_seen(seen, 1, r, k)?; email = Some(json::at_key(r.read_string(), k)?) }
+        "standing" => { seen = mark_seen(seen, 2, r, k)?; standing = Some(json::at_key(r.read_string(), k)?) }
+        "devices" => { seen = mark_seen(seen, 3, r, k)?; devices = json::at_key(Rows::read_json(r), k)? }
+        "approvers" => { seen = mark_seen(seen, 4, r, k)?; approvers = json::at_key(Rows::read_json(r), k)? }
+        "approversUnverifiedText" => { seen = mark_seen(seen, 5, r, k)?; approvers_unverified_text = read_opt_str(r, k)? }
+        "pair" => { seen = mark_seen(seen, 6, r, k)?; pair = if r.take_null() { None } else { Some(json::at_key(TypedAdbPersonalPair::read_json(r), k)?) } }
+        "pending" => { seen = mark_seen(seen, 7, r, k)?; pending = json::at_key(Rows::read_json(r), k)? }
+        "pendingText" => { seen = mark_seen(seen, 8, r, k)?; pending_text = read_opt_str(r, k)? }
+        "restartAppHintText" => { seen = mark_seen(seen, 9, r, k)?; restart_app_hint_text = read_opt_str(r, k)? }
+        "restartAppDialogLeadText" => { seen = mark_seen(seen, 10, r, k)?; restart_app_dialog_lead_text = read_opt_str(r, k)? }
+        _ => r.skip_value()?
+      }
+    }
+    let sub = match sub { Some(v) => v; None => return Err(r.missing_key("sub")) }
+    let email = match email { Some(v) => v; None => return Err(r.missing_key("email")) }
+    let standing = match standing { Some(v) => v; None => return Err(r.missing_key("standing")) }
+    Ok(TypedAdbPersonal::{
+      sub, email, standing, devices, approvers, approvers_unverified_text, pair, pending, pending_text,
+      restart_app_hint_text, restart_app_dialog_lead_text,
+    })
+  }
+}
+
+pub impl json::WriteJson for TypedAdbLend {
+  fn write_json(self : TypedAdbLend, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"station\":")
+    json::write_json_string(sb, self.station)
+    sb.write_string(",\"phase\":")
+    json::write_json_string(sb, self.phase)
+    in_write_opt_str(sb, "adb", self.adb)
+    in_write_opt_str(sb, "serial", self.serial)
+    in_write_opt_str(sb, "message", self.message)
+    sb.write_string(",\"tunnels\":")
+    self.tunnels.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAdbLend {
+  fn read_json(r : json::Reader) -> Result[TypedAdbLend, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0
+    let mut station : Option[String] = None
+    let mut phase : Option[String] = None
+    let mut adb : Option[String] = None
+    let mut serial : Option[String] = None
+    let mut message : Option[String] = None
+    let mut tunnels : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "station" => { seen = mark_seen(seen, 0, r, k)?; station = Some(json::at_key(r.read_string(), k)?) }
+        "phase" => { seen = mark_seen(seen, 1, r, k)?; phase = Some(json::at_key(r.read_string(), k)?) }
+        "adb" => { seen = mark_seen(seen, 2, r, k)?; adb = read_opt_str(r, k)? }
+        "serial" => { seen = mark_seen(seen, 3, r, k)?; serial = read_opt_str(r, k)? }
+        "message" => { seen = mark_seen(seen, 4, r, k)?; message = read_opt_str(r, k)? }
+        "tunnels" => { seen = mark_seen(seen, 5, r, k)?; tunnels = Some(as_read_u32_key(r, k)?) }
+        _ => r.skip_value()?
+      }
+    }
+    let station = match station { Some(v) => v; None => return Err(r.missing_key("station")) }
+    let phase = match phase { Some(v) => v; None => return Err(r.missing_key("phase")) }
+    let tunnels = match tunnels { Some(v) => v; None => return Err(r.missing_key("tunnels")) }
+    Ok(TypedAdbLend::{ station, phase, adb, serial, message, tunnels })
+  }
+}
+
+pub impl json::WriteJson for TypedAdbGrant {
+  fn write_json(self : TypedAdbGrant, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"station\":")
+    json::write_json_string(sb, self.station)
+    sb.write_string(",\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"session\":")
+    json::write_json_string(sb, self.session)
+    sb.write_string(",\"chat\":")
+    json::write_json_string(sb, self.chat)
+    in_write_opt_str(sb, "chatTitle", self.chat_title)
+    sb.write_string(",\"reason\":")
+    json::write_json_string(sb, self.reason)
+    sb.write_string(",\"status\":")
+    json::write_json_string(sb, self.status)
+    in_write_opt_str(sb, "scope", self.grant_scope)
+    in_write_opt_i64(sb, "exp", self.exp)
+    sb.write_string(",\"at\":")
+    self.at.write_json(sb)
+    in_write_opt_i64(sb, "lastUsedAt", self.last_used_at)
+    match self.time {
+      Some(t) => {
+        sb.write_string(",\"time\":")
+        t.write_json(sb)
+      }
+      None => ()
+    }
+    in_write_opt_str(sb, "sub", self.sub)
+    in_write_opt_bool(sb, "unsigned", self.unsigned)
+    in_write_opt_bool(sb, "join", self.join)
+    in_write_opt_bool(sb, "oldStation", self.old_station)
+    in_write_opt_bool(sb, "held", self.held)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAdbGrant {
+  fn read_json(r : json::Reader) -> Result[TypedAdbGrant, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0
+    let mut station : Option[String] = None
+    let mut id : Option[String] = None
+    let mut session : Option[String] = None
+    let mut chat : Option[String] = None
+    let mut chat_title : Option[String] = None
+    let mut reason : Option[String] = None
+    let mut status : Option[String] = None
+    let mut grant_scope : Option[String] = None
+    let mut exp : Option[Int64] = None
+    let mut at : Option[Int64] = None
+    let mut last_used_at : Option[Int64] = None
+    let mut time : Option[Fields[TypedStampEntry]] = None
+    let mut sub : Option[String] = None
+    let mut unsigned : Option[Bool] = None
+    let mut join : Option[Bool] = None
+    let mut old_station : Option[Bool] = None
+    let mut held : Option[Bool] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "station" => { seen = mark_seen(seen, 0, r, k)?; station = Some(json::at_key(r.read_string(), k)?) }
+        "id" => { seen = mark_seen(seen, 1, r, k)?; id = Some(json::at_key(r.read_string(), k)?) }
+        "session" => { seen = mark_seen(seen, 2, r, k)?; session = Some(json::at_key(r.read_string(), k)?) }
+        "chat" => { seen = mark_seen(seen, 3, r, k)?; chat = Some(json::at_key(r.read_string(), k)?) }
+        "chatTitle" => { seen = mark_seen(seen, 4, r, k)?; chat_title = read_opt_str(r, k)? }
+        "reason" => { seen = mark_seen(seen, 5, r, k)?; reason = Some(json::at_key(r.read_string(), k)?) }
+        "status" => { seen = mark_seen(seen, 6, r, k)?; status = Some(json::at_key(r.read_string(), k)?) }
+        "scope" => { seen = mark_seen(seen, 7, r, k)?; grant_scope = read_opt_str(r, k)? }
+        "exp" => { seen = mark_seen(seen, 8, r, k)?; exp = read_opt_i54_key(r, k)? }
+        "at" => { seen = mark_seen(seen, 9, r, k)?; at = Some(read_i54_key(r, k)?) }
+        "lastUsedAt" => { seen = mark_seen(seen, 10, r, k)?; last_used_at = read_opt_i54_key(r, k)? }
+        "time" => { seen = mark_seen(seen, 11, r, k)?; time = read_opt_stamp_fields(r, k)? }
+        "sub" => { seen = mark_seen(seen, 12, r, k)?; sub = read_opt_str(r, k)? }
+        "unsigned" => { seen = mark_seen(seen, 13, r, k)?; unsigned = read_opt_bool(r, k)? }
+        "join" => { seen = mark_seen(seen, 14, r, k)?; join = read_opt_bool(r, k)? }
+        "oldStation" => { seen = mark_seen(seen, 15, r, k)?; old_station = read_opt_bool(r, k)? }
+        "held" => { seen = mark_seen(seen, 16, r, k)?; held = read_opt_bool(r, k)? }
+        _ => r.skip_value()?
+      }
+    }
+    let station = match station { Some(v) => v; None => return Err(r.missing_key("station")) }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let session = match session { Some(v) => v; None => return Err(r.missing_key("session")) }
+    let chat = match chat { Some(v) => v; None => return Err(r.missing_key("chat")) }
+    let reason = match reason { Some(v) => v; None => return Err(r.missing_key("reason")) }
+    let status = match status { Some(v) => v; None => return Err(r.missing_key("status")) }
+    let at = match at { Some(v) => v; None => return Err(r.missing_key("at")) }
+    Ok(TypedAdbGrant::{
+      station, id, session, chat, chat_title, reason, status, grant_scope, exp, at, last_used_at, time, sub, unsigned, join,
+      old_station, held,
+    })
+  }
+}
+
+pub impl json::WriteJson for TypedAdbShareView {
+  fn write_json(self : TypedAdbShareView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"sharing\":")
+    sb.write_string(if self.sharing { "true" } else { "false" })
+    in_write_opt_str(sb, "station", self.station)
+    sb.write_string(",\"phase\":")
+    json::write_json_string(sb, self.phase)
+    in_write_opt_str(sb, "serial", self.serial)
+    in_write_opt_str(sb, "adb", self.adb)
+    in_write_opt_str(sb, "message", self.message)
+    in_write_opt_i64(sb, "until", self.until)
+    sb.write_string(",\"tunnels\":")
+    self.tunnels.write_json(sb)
+    in_write_opt_i64(sb, "connectPort", self.connect_port)
+    in_write_opt_i64(sb, "pairPort", self.pair_port)
+    in_write_opt_i64(sb, "refusedPort", self.refused_port)
+    sb.write_string(",\"on\":")
+    sb.write_string(if self.on { "true" } else { "false" })
+    sb.write_string(",\"grants\":")
+    self.grants.write_json(sb)
+    sb.write_string(",\"wanted\":")
+    self.wanted.write_json(sb)
+    sb.write_string(",\"known\":")
+    sb.write_string(if self.known { "true" } else { "false" })
+    sb.write_string(",\"lends\":")
+    self.lends.write_json(sb)
+    sb.write_string(",\"screens\":")
+    self.screens.write_json(sb)
+    sb.write_string(",\"personal\":")
+    self.personal.write_json(sb)
+    sb.write_string(",\"toConfirm\":")
+    self.to_confirm.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAdbShareView {
+  fn read_json(r : json::Reader) -> Result[TypedAdbShareView, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0
+    let mut sharing : Option[Bool] = None
+    let mut station : Option[String] = None
+    let mut phase : Option[String] = None
+    let mut serial : Option[String] = None
+    let mut adb : Option[String] = None
+    let mut message : Option[String] = None
+    let mut until : Option[Int64] = None
+    let mut tunnels : Option[Int64] = None
+    let mut connect_port : Option[Int64] = None
+    let mut pair_port : Option[Int64] = None
+    let mut refused_port : Option[Int64] = None
+    let mut on : Bool = false
+    let mut grants : Rows[TypedAdbGrant] = Rows::of([])
+    let mut wanted : Rows[String] = Rows::of([])
+    let mut known : Bool = false
+    let mut lends : Rows[TypedAdbLend] = Rows::of([])
+    let mut screens : Rows[String] = Rows::of([])
+    let mut personal : Rows[TypedAdbPersonal] = Rows::of([])
+    let mut to_confirm : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "sharing" => { seen = mark_seen(seen, 0, r, k)?; sharing = Some(json::at_key(r.read_bool(), k)?) }
+        "station" => { seen = mark_seen(seen, 1, r, k)?; station = read_opt_str(r, k)? }
+        "phase" => { seen = mark_seen(seen, 2, r, k)?; phase = Some(json::at_key(r.read_string(), k)?) }
+        "serial" => { seen = mark_seen(seen, 3, r, k)?; serial = read_opt_str(r, k)? }
+        "adb" => { seen = mark_seen(seen, 4, r, k)?; adb = read_opt_str(r, k)? }
+        "message" => { seen = mark_seen(seen, 5, r, k)?; message = read_opt_str(r, k)? }
+        "until" => { seen = mark_seen(seen, 6, r, k)?; until = read_opt_i54_key(r, k)? }
+        "tunnels" => { seen = mark_seen(seen, 7, r, k)?; tunnels = Some(as_read_u32_key(r, k)?) }
+        "connectPort" => { seen = mark_seen(seen, 8, r, k)?; connect_port = read_opt_u32_key(r, k)? }
+        "pairPort" => { seen = mark_seen(seen, 9, r, k)?; pair_port = read_opt_u32_key(r, k)? }
+        "refusedPort" => { seen = mark_seen(seen, 10, r, k)?; refused_port = read_opt_u32_key(r, k)? }
+        "on" => { seen = mark_seen(seen, 11, r, k)?; on = json::at_key(r.read_bool(), k)? }
+        "grants" => { seen = mark_seen(seen, 12, r, k)?; grants = json::at_key(Rows::read_json(r), k)? }
+        "wanted" => { seen = mark_seen(seen, 13, r, k)?; wanted = json::at_key(Rows::read_json(r), k)? }
+        "known" => { seen = mark_seen(seen, 14, r, k)?; known = json::at_key(r.read_bool(), k)? }
+        "lends" => { seen = mark_seen(seen, 15, r, k)?; lends = json::at_key(Rows::read_json(r), k)? }
+        "screens" => { seen = mark_seen(seen, 16, r, k)?; screens = json::at_key(Rows::read_json(r), k)? }
+        "personal" => { seen = mark_seen(seen, 17, r, k)?; personal = json::at_key(Rows::read_json(r), k)? }
+        "toConfirm" => { seen = mark_seen(seen, 18, r, k)?; to_confirm = as_read_u32_key(r, k)? }
+        _ => r.skip_value()?
+      }
+    }
+    let sharing = match sharing { Some(v) => v; None => return Err(r.missing_key("sharing")) }
+    let phase = match phase { Some(v) => v; None => return Err(r.missing_key("phase")) }
+    let tunnels = match tunnels { Some(v) => v; None => return Err(r.missing_key("tunnels")) }
+    Ok(TypedAdbShareView::{
+      sharing, station, phase, serial, adb, message, until, tunnels, connect_port, pair_port, refused_port, on,
+      grants, wanted, known, lends, screens, personal, to_confirm,
+    })
+  }
+}

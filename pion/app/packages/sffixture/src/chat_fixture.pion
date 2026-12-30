@@ -3851,11 +3851,12 @@ fn approval_topic(f : Fixture, name : String) -> Option[codec::Json] {
     }
     "adbShare" => {
       let pair = if fix_phone_join.v && !joined {
-        settings::obj([("state", settings::str("code")), ("showing", codec::Json::Array([settings::str("MacBook Pro")])), ("untilText", settings::str("14:05 前有效"))])
+        settings::obj([("state", settings::str("code")), ("devices", codec::Json::Number(1.0, Option::None)), ("showing", codec::Json::Array([settings::str("MacBook Pro")])), ("untilText", settings::str("14:05 前有效"))])
       } else { codec::Json::Null }
-      let account = settings::obj([("sub", settings::str("u1")), ("standing", standing), ("pair", pair)])
-      Some(settings::obj([("personal", codec::Json::Array([account])), ("on", codec::Json::True),
-        ("grants", codec::Json::Array(if f.mode == "chat-phone-outside" { [request("p-1")] } else { [] }))]))
+      let account = settings::obj([("sub", settings::str("u1")), ("email", settings::str("lin@example.com")), ("standing", standing), ("pair", pair)])
+      let req = settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str("p-1")), ("session", settings::str("s-c1")), ("chat", settings::str("c1")), ("reason", settings::str("")), ("status", settings::str("pending")), ("at", codec::Json::Number(1.0, Option::None)), ("sub", settings::str("u1")), ("join", if joined { codec::Json::False } else { codec::Json::True })])
+      Some(settings::obj([("sharing", codec::Json::False), ("phase", settings::str("off")), ("tunnels", codec::Json::Number(0.0, Option::None)), ("personal", codec::Json::Array([account])), ("on", codec::Json::True),
+        ("grants", codec::Json::Array(if f.mode == "chat-phone-outside" { [req] } else { [] }))]))
     }
     "rigs" => {
       let rig = settings::obj([("requests", codec::Json::Array([request("r-1")])), ("reached", codec::Json::True)])

@@ -2260,3 +2260,209 @@ test "filePeek cache uses exact integer comparison (Int64 MAX vs MAX+1) and card
   }
   core.stop()
 }
+
+test "adbShare as sent is AdbShareView: full, minimal, and evaluator returns TypedView::AdbShare" {
+  let full = core_bus::TypedAdbShareView::{
+    sharing: true,
+    station: Some("ws1/st1"),
+    phase: "offered",
+    serial: Some("127.0.0.1:5555"),
+    adb: Some("connected"),
+    message: Some("ready"),
+    until: Some(1792300000000L),
+    tunnels: 2L,
+    connect_port: Some(5555L),
+    pair_port: Some(37000L),
+    refused_port: Some(41000L),
+    on: true,
+    grants: core_bus::Rows::of([core_bus::TypedAdbGrant::{
+      station: "ws1/st1",
+      id: "g1",
+      session: "s1",
+      chat: "c1",
+      chat_title: Some("Phone Chat"),
+      reason: "test",
+      status: "granted",
+      grant_scope: Some("hour"),
+      exp: Some(1792303600L),
+      at: 1792300000L,
+      last_used_at: Some(1792300001000L),
+      time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{
+        key: "lastUsedAt",
+        stamp: core_bus::TypedStamp::{ at: 1792300001000.0, ago: "1m ago", full: "10/26 11:00", until: "", past: true },
+      }])),
+      sub: Some("u1"),
+      unsigned: Some(false),
+      join: Some(false),
+      old_station: Some(false),
+      held: Some(true),
+    }]),
+    wanted: core_bus::Rows::of(["ws1/st1"]),
+    known: true,
+    lends: core_bus::Rows::of([core_bus::TypedAdbLend::{
+      station: "ws1/st1",
+      phase: "offered",
+      adb: Some("connected"),
+      serial: Some("127.0.0.1:5555"),
+      message: Some("ready"),
+      tunnels: 2L,
+    }]),
+    screens: core_bus::Rows::of(["Phone Chat"]),
+    personal: core_bus::Rows::of([core_bus::TypedAdbPersonal::{
+      sub: "u1",
+      email: "lin@example.com",
+      standing: "outside",
+      devices: core_bus::Rows::of([core_bus::TypedAdbPersonalDevice::{ key: "k1", label: "Phone", me: true }]),
+      approvers: core_bus::Rows::of([core_bus::TypedLockApprover::{
+        id: "a1",
+        showing: true,
+        kind: "phone",
+        name_text: "Pixel",
+        app_text: Some("Monoid"),
+        owner_text: Some("Lin"),
+        last_seen: Some(1792300000L),
+      }]),
+      approvers_unverified_text: Some("unverified"),
+      pair: Some(core_bus::TypedAdbPersonalPair::{
+        state: "code",
+        devices: 1L,
+        left: Some(2L),
+        error: None,
+        until: Some(1792300060L),
+        until_text: Some("1m"),
+        checking_text: Some("check"),
+        showing: core_bus::Rows::of(["Laptop"]),
+        unverified_text: Some("note"),
+      }),
+      pending: core_bus::Rows::of([core_bus::TypedLockPending::{
+        id: "p1",
+        text: "Waiting",
+        state: "waiting",
+        stations: core_bus::Rows::of(["ws1/st1"]),
+        why: None,
+        dismiss_text: Some("Dismiss"),
+      }]),
+      pending_text: Some("Pending"),
+      restart_app_hint_text: Some("Open another app"),
+      restart_app_dialog_lead_text: Some("Reset?"),
+    }]),
+    to_confirm: 1L,
+  }
+  ans_is("AdbShareView", "adbShare", core_bus::TypedView::AdbShare(full), "full", full=true)
+  let minimal = core_bus::TypedAdbShareView::{
+    sharing: false,
+    station: None,
+    phase: "off",
+    serial: None,
+    adb: None,
+    message: None,
+    until: None,
+    tunnels: 0L,
+    connect_port: None,
+    pair_port: None,
+    refused_port: None,
+    on: false,
+    grants: core_bus::Rows::of([]),
+    wanted: core_bus::Rows::of([]),
+    known: false,
+    lends: core_bus::Rows::of([]),
+    screens: core_bus::Rows::of([]),
+    personal: core_bus::Rows::of([]),
+    to_confirm: 0L,
+  }
+  ans_is("AdbShareView", "adbShare", core_bus::TypedView::AdbShare(minimal), "minimal")
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  match core.evaluate_adb_share_topic(11L, protocol::Topic::{ name: "adbShare", params: [] }) {
+    Some(protocol::CoreEvent::View(11L, core_bus::TypedView::AdbShare(v))) => {
+      ans_is("AdbShareView", "adbShare", core_bus::TypedView::AdbShare(v), "evaluator")
+    }
+    _ => panic("evaluate_adb_share_topic must return TypedView::AdbShare")
+  }
+  core.stop()
+}
+
+test "adbShare sync number helpers reject Double-rounded and out-of-range values and match frozen legacy sample byte-for-byte" {
+  // P2-1: adb_int / adb_u32_key / adb_grant_typed / adb_offer_lend_typed parse raw JSON numbers strictly.
+  let parse_obj = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("bad test json: " + e)
+    }
+  }
+  if adb_int(parse_obj("{\"n\":9007199254740991}"), "n") != Some(9007199254740991L) { panic("adb_int I54 max") }
+  if adb_int(parse_obj("{\"n\":-9007199254740991}"), "n") != Some(-9007199254740991L) { panic("adb_int I54 min") }
+  if adb_int(parse_obj("{\"n\":9007199254740992}"), "n").is_some() { panic("adb_int I54 overflow") }
+  if adb_int(parse_obj("{\"n\":1.0000000000000001}"), "n").is_some() { panic("adb_int rounded 1") }
+  if adb_int(parse_obj("{\"n\":1.5}"), "n").is_some() { panic("adb_int frac") }
+  if adb_u32_key(parse_obj("{\"n\":4294967295}"), "n") != Some(4294967295L) { panic("adb_u32_key max") }
+  if adb_u32_key(parse_obj("{\"n\":4294967296}"), "n").is_some() { panic("adb_u32_key overflow") }
+  if adb_u32_key(parse_obj("{\"n\":-1}"), "n").is_some() { panic("adb_u32_key neg") }
+  if adb_u32_key(parse_obj("{\"n\":4294967295.0000001}"), "n").is_some() { panic("adb_u32_key rounded max") }
+  if adb_u32_key(parse_obj("{\"n\":1.5}"), "n").is_some() { panic("adb_u32_key frac") }
+
+  let g_bad = adb_grant_typed(
+    parse_obj("{\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"c1\",\"reason\":\"r\",\"status\":\"pending\",\"exp\":1.0000000000000001,\"at\":1.0000000000000001,\"lastUsedAt\":4294967295.0000001}"),
+    "ws1/st1", "u1", None, None, None, None,
+  )
+  if g_bad.exp.is_some() || g_bad.at != 0L || g_bad.last_used_at.is_some() {
+    panic("adb_grant_typed must reject rounded decimals and keep missing/invalid at=0 fallback")
+  }
+  let rt = effect::Runtime::new()
+  let lend_life = rt.new_scope()
+  let lend_tunnels = rt.new_scope()
+  let lend_max = adb_offer_lend_typed(AdbOffer::{
+    station: "ws1/st1",
+    ports: base_codec::json_obj([]),
+    cap: ("", 0L),
+    until: 0L,
+    manual: false,
+    lifetime: lend_life,
+    tunnels: lend_tunnels,
+    live: true,
+    state: parse_obj("{\"offered\":true,\"adb\":\"connected\",\"tunnels\":4294967295}"),
+  })
+  if lend_max.tunnels != 4294967295L { panic("adb_offer_lend_typed must preserve u32::MAX without Int narrowing") }
+  let lend_frac = adb_offer_lend_typed(AdbOffer::{
+    station: "ws1/st1",
+    ports: base_codec::json_obj([]),
+    cap: ("", 0L),
+    until: 0L,
+    manual: false,
+    lifetime: lend_life,
+    tunnels: lend_tunnels,
+    live: true,
+    state: parse_obj("{\"offered\":true,\"adb\":\"connected\",\"tunnels\":1.5}"),
+  })
+  if lend_frac.tunnels != 0L { panic("adb_offer_lend_typed must fall back to 0 on fractional tunnels") }
+
+  // P2-4: Exact byte-for-byte match against frozen legacy production sample (allowing only `"pair":null` omission).
+  let pseed = lw_seed(270)
+  let (core, _) = ad_core(rt, "adb-legacy-exact", pseed, LwStation::new(rt), AdKept::new())
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  core.adb.on = true
+  core.adb.known = true
+  core.adb.problem = Some("stopped")
+  let st = LW_WS + "/st1"
+  ape_seed_bucket(core, st, "u-alice", [
+    parse_obj("{\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"c1\",\"chatTitle\":\"Chat 1\",\"reason\":\"check\",\"status\":\"pending\",\"scope\":\"hour\",\"exp\":1792303600,\"at\":1792300000,\"lastUsedAt\":1792300001}"),
+  ])
+  let legacy_sample =
+  "{\"sharing\":false,\"phase\":\"off\",\"message\":\"stopped\",\"tunnels\":0,\"on\":true," +
+  "\"grants\":[{\"station\":\"" + LW_WS + "/st1\",\"id\":\"g1\",\"session\":\"s1\",\"chat\":\"c1\",\"chatTitle\":\"Chat 1\",\"reason\":\"check\",\"status\":\"pending\",\"scope\":\"hour\",\"exp\":1792303600,\"at\":1792300000,\"lastUsedAt\":1792300001,\"sub\":\"u-alice\"}]," +
+  "\"wanted\":[],\"known\":true,\"lends\":[],\"screens\":[]," +
+  "\"personal\":[{\"sub\":\"u-alice\",\"email\":\"lin@example.com\",\"standing\":\"member\",\"devices\":[{\"key\":\"ed25519:e26f6fa991ddf37b2e5e9622b6baaf92d81ef89de22980754ff0bcec48d4b46e\",\"label\":\"Alice Mac\",\"me\":true}],\"approvers\":[],\"pair\":null,\"pending\":[]}]," +
+  "\"toConfirm\":0}"
+  let normalized_legacy = legacy_sample.replace("\"pair\":null,", "")
+  let (_, got_text) = core_bus::view_text(core_bus::TypedView::AdbShare(core.adb_share_typed()))
+  if got_text != normalized_legacy {
+    panic("byte-for-byte mismatch vs normalized legacy sample:\n got: " + got_text + "\nwant: " + normalized_legacy)
+  }
+  guard core_bus::view_read("adbShare", legacy_sample) is Some(decoded_legacy) else {
+    panic("legacy sample with pair:null must decode cleanly")
+  }
+  if core_bus::view_text(decoded_legacy).1 != got_text {
+    panic("decoded legacy sample re-encode mismatch")
+  }
+  core.stop()
+}

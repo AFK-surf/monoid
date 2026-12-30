@@ -461,6 +461,11 @@ pub fn settings_view(v : Option[codec::Json]) -> Option[core_bus::TypedSettingsV
   match view_said("settings", v) { Some(core_bus::TypedView::Settings(x)) => Some(x); _ => Option::None }
 }
 
+/// This phone's adb sharing state (`adbShare`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn adb_share_view(v : Option[codec::Json]) -> Option[core_bus::TypedAdbShareView] {
+  match view_said("adbShare", v) { Some(core_bus::TypedView::AdbShare(x)) => Some(x); _ => Option::None }
+}
+
 fn settings_seq_of(v : Option[codec::Json], key : String, get : (core_bus::TypedSettingsView) -> Int64) -> Option[Int64] {
   guard v is Some(value) else { return Option::None }
   if view_typed_existing(v) is Some(core_bus::TypedView::Settings(s)) {

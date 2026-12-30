@@ -28,6 +28,16 @@ fn pa_try(state : String, more? : Array[(String, codec::Json)]) -> (String, code
 }
 
 ///|
+/// A try to join the person's own lock (`AdbPersonalPair`, carried in `adbShare.personal[].pair`).
+fn pa_own_try(state : String) -> (String, codec::Json) {
+  let codes = state == "code" || state == "wrong" || state == "checking"
+  let said = [("state", settings::str(state)), ("devices", codec::Json::Number(2.0, Option::None)), ("showing", codec::Json::Array(if codes { [settings::str("Pixel 9")] } else { [] }))]
+  if codes { said.push(("untilText", settings::str("14:05 前有效"))) }
+  if state == "failed" { said.push(("error", settings::str("配对超时"))) }
+  ("pair", settings::obj(said))
+}
+
+///|
 /// Where a device waiting to be let in to its workspace's safe mode is told so and asks: its page in the workspace's
 /// place, and 设置 › 安全.
 #derive(Eq)
@@ -85,7 +95,7 @@ fn pa_own(core : AwHeld, step : signals::Signal[Array[(String, codec::Json)]], r
       let v = s.topic(name, params).get().snapshot()
       guard name == "adbShare" else { return v }
       let own = collections::arr_concat([("sub", settings::str(pa_account)), ("email", settings::str("lin@example.com")), ("standing", settings::str("outside")), ("devices", codec::Json::Array([]))], step.get())
-      sfbase::Topic::{ ..v, value: Some(settings::obj([("personal", codec::Json::Array([settings::obj(own)]))])) }
+      sfbase::Topic::{ ..v, value: Some(settings::obj([("sharing", codec::Json::False), ("phase", settings::str("off")), ("tunnels", codec::Json::Number(0.0, Option::None)), ("personal", codec::Json::Array([settings::obj(own)]))])) }
     } }
   })
 }
@@ -307,9 +317,9 @@ test "a device's approval by its person's own lock asked for on 安全, first or
   for c in [
     ("asked first", "adb.personalJoin", request, [], [theirs], [theirs]),
     ("asked first, none of theirs known", "adb.personalJoin", request, [], [], []),
-    ("asked again, none found", "adb.personalJoin", request, [restart], [theirs, pa_try("none")], [theirs]),
-    ("asked again, failed", "adb.personalJoin", request, [restart], [theirs, pa_try("failed")], [theirs]),
-    ("made their only one", "adb.personalRestart", restart, [request], [theirs, pa_try("none")], [theirs, pa_try("none")]),
+    ("asked again, none found", "adb.personalJoin", request, [restart], [theirs, pa_own_try("none")], [theirs]),
+    ("asked again, failed", "adb.personalJoin", request, [restart], [theirs, pa_own_try("failed")], [theirs]),
+    ("made their only one", "adb.personalRestart", restart, [request], [theirs, pa_own_try("none")], [theirs, pa_own_try("none")]),
     ("theirs", "adb.personalForget", forget, [], [replaced], [replaced]),
   ] {
     let (tag, call, label, beside, before, during) = c
@@ -327,7 +337,7 @@ test "a device's approval by its person's own lock asked for on 安全, first or
         }
       }, fn() { step.set(during) }, tag)
       if core.asked[0].0 != call { panic("\{tag}: \{core.asked[0].0} asked") }
-      if !refused && call == "adb.personalJoin" { step.set(collections::arr_concat(during, [pa_try("finding")])) }
+      if !refused && call == "adb.personalJoin" { step.set(collections::arr_concat(during, [pa_own_try("finding")])) }
       (core.answers[0])(refused)
       t.run_for(ui::move_most_ms)
       if refused {
@@ -365,10 +375,10 @@ test "密钥 not to be opened on this device yet (locked, or the vault of a lock
     let approve = labels[0]
     let others = [labels[1], labels[2]]
     pa_turns(t, core, approve, others, fn() { t.click(.Button, label=approve) }, fn() { }, "\{mode}, asked first")
-    step.set([pa_try("finding")])
+    step.set([pa_own_try("finding")])
     (core.answers[0])(false)
     t.run_for(ui::move_most_ms)
-    step.set([pa_try("code")])
+    step.set([pa_own_try("code")])
     t.run_for(ui::move_most_ms)
     let cancel = sf::t("common.cancel")
     pa_rests(t, [approve, cancel], [], "\{mode}, its code asked for")
@@ -390,7 +400,7 @@ test "their own lock's approval asked for again with some of a code typed, on �
       let (mode, here) = page
       let (before, after) = c
       let tag = "\{mode}, \{before}, then \{after.join(", ")}"
-      let step = signals::signal([pa_try(before)])
+      let step = signals::signal([pa_own_try(before)])
       let core = aw_held(["adb.personalJoin", "adb.personalCode", "adb.personalCancel"])
       let t = pa_own(core, step, if here { settings::Route::Vault } else { settings::Route::Security }, mode)
       t.click(.TextField, label=boxes)
@@ -406,7 +416,7 @@ test "their own lock's approval asked for again with some of a code typed, on �
       t.run_for(ui::move_most_ms)
       if pa_digits(t) != "" { panic("\{tag}: asked for again, \{pa_digits(t)} in its boxes") }
       for i in 0..<after.length() {
-        step.set([pa_try(after[i])])
+        step.set([pa_own_try(after[i])])
         if i == 0 { if here { (core.answers[0])(false) } else { core.rows.set([]) } }
         t.run_for(ui::move_most_ms)
       }
@@ -427,9 +437,9 @@ test "another account signed in here asking for its own approval, or the like of
   let (approve, recover, reset, cancel) = (sf::t("web-pages.vault.approveOnOtherDevice"), sf::t("web-pages.vault.unlockWithRecovery"), sf::t("web-pages.vault.resetLostLink"), sf::t("common.cancel"))
   let (request, restart, forget) = (sf::t("web-pages.security.request"), sf::t("android-misc.personal.restart"), sf::t("android-misc.personal.forget"))
   for c in [
-    ("settings-vault-own-outside", settings::Route::Vault, [pa_try("code")], "adb.personalJoin", approve, [recover, reset], [cancel]),
-    ("settings-vault-orphaned-recoverable", settings::Route::Vault, [pa_try("code")], "adb.personalJoin", approve, [recover, reset], [cancel]),
-    ("settings-security-own-off", settings::Route::Security, [pa_try("none")], "adb.personalJoin", request, [], [restart]),
+    ("settings-vault-own-outside", settings::Route::Vault, [pa_own_try("code")], "adb.personalJoin", approve, [recover, reset], [cancel]),
+    ("settings-vault-orphaned-recoverable", settings::Route::Vault, [pa_own_try("code")], "adb.personalJoin", approve, [recover, reset], [cancel]),
+    ("settings-security-own-off", settings::Route::Security, [pa_own_try("none")], "adb.personalJoin", request, [], [restart]),
     ("settings-security-own-off", settings::Route::Security, [("standing", settings::str("replaced"))], "adb.personalForget", forget, [], []),
   ] {
     let (mode, route, before, call, label, beside, tried) = c
@@ -472,7 +482,7 @@ test "a page moved to an account, or a workspace, whose approval is being asked 
   let until = "14:05 前有效"
   for c in ["密钥, locked", "密钥, of a lock before", "安全, their own lock", "安全, a workspace's safe mode"] {
     let who = signals::signal("s")
-    let step = fn(of : String) { collections::arr_concat([("sub", settings::str(of)), ("standing", settings::str("outside")), ("device", settings::str("d-me")), ("waiting", codec::Json::True)], if of == "s" { [pa_try("code")] } else { [] }) }
+    let step = fn(of : String, own : Bool) { collections::arr_concat([("sub", settings::str(of)), ("email", settings::str("lin@example.com")), ("standing", settings::str("outside")), ("device", settings::str("d-me")), ("waiting", codec::Json::True)], if of == "s" { [if own { pa_own_try("code") } else { pa_try("code") }] } else { [] }) }
     let core = aw_held([])
     core.rows.set([pa_elsewhere("adb.personalJoin", "s2"), pa_elsewhere("lock.pair", "s2")])
     sfbase::reset()
@@ -484,8 +494,8 @@ test "a page moved to an account, or a workspace, whose approval is being asked 
     let shown = sfbase::settings_core(core.over(sfbase::Source::{ ..made, topic_read: fn(name, params) {
       let v = made.topic(name, params).get().snapshot()
       let value = match name {
-        "adbShare" => settings::obj([("personal", codec::Json::Array([settings::obj(step("s")), settings::obj(step("s2"))]))])
-        "lock" => settings::obj([("me", settings::obj(step(who.get())))])
+        "adbShare" => settings::obj([("sharing", codec::Json::False), ("phase", settings::str("off")), ("tunnels", codec::Json::Number(0.0, Option::None)), ("personal", codec::Json::Array([settings::obj(step("s", true)), settings::obj(step("s2", true))]))])
+        "lock" => settings::obj([("me", settings::obj(step(who.get(), false)))])
         _ => return v
       }
       sfbase::Topic::{ ..v, value: Some(value) }

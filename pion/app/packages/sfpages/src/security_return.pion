@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -83,17 +84,41 @@ fn request_state(r : sfbase::SecurityReturn, value : Option[codec::Json], statio
   }
 }
 
+fn phone_request_state(r : sfbase::SecurityReturn, value : Option[core_bus::TypedAdbShareView], stations : Option[codec::Json]) -> RequestState {
+  let mut online = false
+  if stations is Some(codec::Json::Array(rows)) {
+    for row in rows {
+      if settings::text(Some(row), "station") == r.station {
+        if !settings::flag(Some(row), "online") { return .ReturnOffline }
+        online = true
+      }
+    }
+    if !online { return .ReturnGone }
+  }
+  guard value is Some(v) else { return .ReturnChecking }
+  for row in v.grants.items {
+    if row.id == r.request && row.station == r.station && (row.session == "" || row.session == r.chat.session) {
+      if row.status != "pending" { return .ReturnGone }
+      return if online { .ReturnPending } else { .ReturnChecking }
+    }
+  }
+  .ReturnGone
+}
+
 fn security_return_node(b : view::View, core : settings::Core, here : () -> settings::Here, lock : () -> Option[codec::Json]) -> Unit {
   let current = fn() { security_return_for(here()) }
   let state = signals::computed(fn(_) -> RequestState {
     guard current() is Some(r) else { return .ReturnChecking }
-    let read = if r.kind == "phone" {
-      (core.topic)("adbShare", collections::ordered_map_new()).get()
-    } else {
-      (core.topic)(if r.kind == "rig" { "rigs" } else { "vaults" }, collections::ordered_map_from_array([("workspace", settings::str(r.ws))])).get()
-    }
     let stations = settings::stations_of(core, here())
-    request_state(r, if read.is_confirmed() { read.value } else { None }, if stations.is_confirmed() { stations.value } else { None })
+    let stations_val = if stations.is_confirmed() { stations.value } else { None }
+    if r.kind == "phone" {
+      let read = (core.topic)("adbShare", collections::ordered_map_new()).get()
+      let share = if read.is_confirmed() { sfbase::adb_share_view(read.value) } else { None }
+      phone_request_state(r, share, stations_val)
+    } else {
+      let read = (core.topic)(if r.kind == "rig" { "rigs" } else { "vaults" }, collections::ordered_map_from_array([("workspace", settings::str(r.ws))])).get()
+      request_state(r, if read.is_confirmed() { read.value } else { None }, stations_val)
+    }
   }, loc="src/sfpages/security_return.pion@stillfail")
   sf::page_card_node(b, footed=true, fn(k) {
     sf::card_lines_node(k, fn() { sf::t("web-pages.security.trustReady") }, note=fn() {

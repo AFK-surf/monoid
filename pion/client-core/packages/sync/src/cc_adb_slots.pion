@@ -7,7 +7,7 @@
 // The switch, the ports and a lending stopped are told to every account's core (`core_runtime`'s `is_device_call`);
 // only the core that answers what the device does once (the primary's, `answers_device`) writes the device's records,
 // each of every account's (`adb_grants_snapshot`), the others handing it theirs (`adb_writer`), so no two cores write
-// one record at once. The `adbShare` topic is the primary's, said of every account's (`adb_value`). One account alone
+// one record at once. The `adbShare` topic is the primary's, said of every account's (`adb_share_typed`). One account alone
 // signed in: none of this is set, its core all of it.
 
 import "base_codec"
@@ -74,7 +74,7 @@ struct AdbGrantRef {
 }
 
 struct AdbRowRef {
-  row : base_codec::Json
+  row : core_bus::TypedAdbGrant
   used : Double
   at_num : Double
 }
@@ -209,10 +209,8 @@ fn ClientCore::adb_core_eval(
     let st = r.st
     let status = adb_str(r.g, "status")
     let is_granted = status == Some("granted")
-    let more : Array[(String, base_codec::Json)] = [
-      ("station", base_codec::json_str(st)),
-      ("sub", base_codec::json_str(r.owner)),
-    ]
+    let mut held_opt : Option[Bool] = None
+    let mut unsigned_opt : Option[Bool] = None
     if is_granted {
       let mut held = false
       if revoked_ok {
@@ -229,27 +227,31 @@ fn ClientCore::adb_core_eval(
         wanted_set.set(st, true)
         wanted.push(st)
       }
-      more.push(("held", base_codec::json_bool(held)))
+      held_opt = Some(held)
       let unsigned = match base_codec::json_get(r.g, "signed") {
         Some(base_codec::Json::Null) | None => true
         _ => false
       }
-      more.push(("unsigned", base_codec::json_bool(unsigned)))
+      unsigned_opt = Some(unsigned)
       if revoked_ok && unsigned && !self.adb.old.contains(st) && standing == "member" {
         to_confirm += 1
       }
     }
     // (no lock yet is no step: allowing it begins the lock by itself)
-    if status == Some("pending") && (standing == "outside" || standing == "replaced") {
-      more.push(("join", base_codec::json_bool(true)))
+    let join_opt : Option[Bool] = if status == Some("pending") && (standing == "outside" || standing == "replaced") {
+      Some(true)
+    } else {
+      None
     }
-    if self.adb.old.contains(st) {
-      more.push(("oldStation", base_codec::json_bool(true)))
+    let old_station_opt : Option[Bool] = if self.adb.old.contains(st) {
+      Some(true)
+    } else {
+      None
     }
-    let g = adb_grant_row(r.g, more)
+    let g = adb_grant_typed(r.g, st, r.owner, unsigned_opt, join_opt, old_station_opt, held_opt)
     let key = adb_grant_row_key(st, adb_grant_chat(r.g))
-    let used = adb_num_or_zero(g, "lastUsedAt")
-    let at_num = adb_num_or_zero(g, "at")
+    let used = match g.last_used_at { Some(n) => n.to_double(); None => 0.0 }
+    let at_num = g.at.to_double()
     let replace = match rows.get(key) {
       None => true
       Some((before, bs)) => {
@@ -408,18 +410,18 @@ fn ClientCore::adb_confirm_each_k(self : ClientCore, cores : Array[ClientCore], 
 /// The `adbShare` topic (`Adb.value`): the switch's lending (none: this core lends nowhere), every grant and lending;
 /// where several accounts run here, said whole by the primary's core of every account's (each station's by its
 /// workspace's owner, `adb_owner_at`), every account's own lock among `personal`.
-fn ClientCore::adb_value(self : ClientCore) -> base_codec::Json {
+fn ClientCore::adb_share_typed(self : ClientCore) -> core_bus::TypedAdbShareView {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => [self]
   }
   let mut to_confirm = 0
   let mut known = true
-  let wanted : Array[base_codec::Json] = []
+  let wanted : Array[String] = []
   let wanted_ids : Map[String, Bool] = Map::new()
   let rows : Array[AdbRowRef] = []
-  let personal : Array[base_codec::Json] = []
-  let lends : Array[base_codec::Json] = []
+  let personal : Array[core_bus::TypedAdbPersonal] = []
+  let lends : Array[core_bus::TypedAdbLend] = []
   let offers : Array[AdbOffer] = []
   let manual_focus = self.adb_manual_in(cores)
   let mut focus = manual_focus
@@ -464,10 +466,10 @@ fn ClientCore::adb_value(self : ClientCore) -> base_codec::Json {
         continue
       }
       wanted_ids.set(st, true)
-      wanted.push(base_codec::json_str(st))
+      wanted.push(st)
       match valid_offer {
         Some(o) => {
-          lends.push(base_codec::json_obj(adb_offer_fields(o)))
+          lends.push(adb_offer_lend_typed(o))
           offers.push(o)
         }
         None => ()
@@ -482,7 +484,7 @@ fn ClientCore::adb_value(self : ClientCore) -> base_codec::Json {
     }
   }
   let sorted_rows = if cores.length() > 1 { adb_sort_row_refs(rows) } else { rows }
-  let grants : Array[base_codec::Json] = []
+  let grants : Array[core_bus::TypedAdbGrant] = []
   for i in 0..<sorted_rows.length() {
     grants.push(sorted_rows[i].row)
   }
@@ -490,59 +492,77 @@ fn ClientCore::adb_value(self : ClientCore) -> base_codec::Json {
     Some((_, o)) => Some(o)
     None => None
   }
-  let lending : Array[(String, base_codec::Json)] = match focus_offer {
+  let mut station : Option[String] = None
+  let mut phase = "off"
+  let mut serial : Option[String] = None
+  let mut adb_state : Option[String] = None
+  let mut message : Option[String] = None
+  let mut until : Option[Int64] = None
+  let mut tunnels : Int64 = 0L
+  let mut connect_port : Option[Int64] = None
+  let mut pair_port : Option[Int64] = None
+  let mut refused_port : Option[Int64] = None
+  match focus_offer {
     Some(offer) => {
-      let fields = adb_offer_fields(offer)
-      for pair in [("connectPort", "connect"), ("pairPort", "pair")] {
-        let (name, field) = pair
-        match proto_int(offer.ports, field) {
-          Some(port) => fields.push((name, base_codec::json_int(port)))
-          None => ()
-        }
+      station = Some(offer.station)
+      phase = if j_bool(offer.state, "offered") { "offered" } else { "connecting" }
+      adb_state = adb_str(offer.state, "adb")
+      serial = adb_str(offer.state, "serial")
+      message = adb_str(offer.state, "message")
+      tunnels = adb_u32_key(offer.state, "tunnels").unwrap_or(0L)
+      refused_port = adb_u32_key(offer.state, "refusedPort")
+      connect_port = adb_u32_key(offer.ports, "connect")
+      pair_port = adb_u32_key(offer.ports, "pair")
+      if offer.manual {
+        until = Some(offer.until)
       }
-      if offer.manual { fields.push(("until", base_codec::json_int64(offer.until))) }
-      fields
     }
     None => {
       // (why the lending the app's switch made ended, where it ended of itself: `message: this.#problem`)
-      let off : Array[(String, base_codec::Json)] = [("phase", base_codec::json_str("off")), ("tunnels", base_codec::json_int(0))]
       for c in cores {
         match c.adb.problem {
           Some(why) => {
-            off.push(("message", base_codec::json_str(why)))
+            message = Some(why)
             break
           }
           None => ()
         }
       }
-      off
     }
   }
-  let screens : Array[base_codec::Json] = []
+  let screens : Array[String] = []
   let screen_ids : Map[String, Bool] = Map::new()
   for o in offers {
     if base_codec::json_get(o.state, "screens") is Some(base_codec::Json::Arr(held)) {
       for v in held {
         if v is base_codec::Json::Str(id) && !screen_ids.contains(id) {
           screen_ids.set(id, true)
-          screens.push(v)
+          screens.push(id)
         }
       }
     }
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("sharing", base_codec::json_bool(focus_offer.is_some())),
-    ("on", base_codec::json_bool(self.adb.on)),
-    ("grants", base_codec::json_arr(grants)),
-    ("wanted", base_codec::json_arr(wanted)),
-    ("known", base_codec::json_bool(known)),
-    ("lends", base_codec::json_arr(lends)),
-    ("screens", base_codec::json_arr(screens)),
-    ("personal", base_codec::json_arr(personal)),
-    ("toConfirm", base_codec::json_int(to_confirm)),
-  ]
-  for field in lending { fields.push(field) }
-  base_codec::json_obj(fields)
+  core_bus::TypedAdbShareView::{
+    sharing: focus_offer.is_some(),
+    station,
+    phase,
+    serial,
+    adb: adb_state,
+    message,
+    until,
+    tunnels,
+    connect_port,
+    pair_port,
+    refused_port,
+    on: self.adb.on,
+    grants: core_bus::Rows::of(grants),
+    wanted: core_bus::Rows::of(wanted),
+    known,
+    lends: core_bus::Rows::of(lends),
+    screens: core_bus::Rows::of(screens),
+    personal: core_bus::Rows::of(personal),
+    to_confirm: adb_u32_from_int(to_confirm),
+  }
 }
 
 // ── what `core_runtime` tells of the slots ──

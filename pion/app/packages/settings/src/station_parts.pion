@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 import "ui"
 import "utf16"
@@ -172,46 +173,47 @@ pub struct AdbStep {
 
 ///|
 /// The lendings chats' grants made (`adbShare`'s `lends`: each station's, how its adb holds the phone).
-pub fn adb_lends(all : Option[codec::Json]) -> Array[codec::Json] {
-  match field(all, "lends") {
-    Some(codec::Json::Array(a)) => a
-    _ => []
-  }
+/// A station's effective lending state extracted from `TypedAdbShareView`.
+pub struct AdbLent {
+  pub sharing : Bool
+  pub station : String
+  pub phase : String
+  pub adb : String
+  pub has_pair_port : Bool
 }
 
 ///|
 /// The phone's lending to the station at `address`, as `adbShare` says the one it names at its top: that one, or the
-/// station's among its `lends` (a phone granted to chats on two stations is lent to both; what the topic's top says is
-/// only the one a person has something to do for), with the ports the app found for adbd (the phone's, the same for
-/// each). Not lent there: the topic as it is.
-pub fn adb_lend_view(all : Option[codec::Json], address : String) -> Option[codec::Json] {
-  if flag(all, "sharing") && text(all, "station") == address {
-    return all
+/// station's among its `lends`, with `pair_port` presence carried from the top-level view.
+pub fn adb_lend_view(all : Option[core_bus::TypedAdbShareView], address : String) -> Option[AdbLent] {
+  guard all is Some(v) else { return Option::None }
+  if v.sharing && v.station == Some(address) {
+    return Some(AdbLent::{
+      sharing: true,
+      station: address,
+      phase: v.phase,
+      adb: v.adb.unwrap_or(""),
+      has_pair_port: v.pair_port.is_some(),
+    })
   }
-  let mut found_lend : Option[codec::Json] = Option::None
-  for l in adb_lends(all) {
-    if text(Some(l), "station") == address {
-      found_lend = Some(l)
-      break
+  for l in v.lends.items {
+    if l.station == address {
+      return Some(AdbLent::{
+        sharing: true,
+        station: l.station,
+        phase: l.phase,
+        adb: l.adb.unwrap_or(""),
+        has_pair_port: v.pair_port.is_some(),
+      })
     }
   }
-  match found_lend {
-    Some(codec::Json::Object(l)) => {
-      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
-      { let it = collections::ordered_map_iter_lazy(l); while true { match (it.next)() { Some((k, v)) => {
-        out.set(k, v)
-      }, None => break } } }
-      out.set("sharing", codec::Json::True)
-      for key in ["connectPort", "pairPort", "refusedPort"] {
-        match field(all, key) {
-          Some(v) => out.set(key, v)
-          Option::None => ()
-        }
-      }
-      Some(codec::Json::Object(out))
-    }
-    _ => all
-  }
+  Some(AdbLent::{
+    sharing: v.sharing,
+    station: v.station.unwrap_or(""),
+    phase: v.phase,
+    adb: v.adb.unwrap_or(""),
+    has_pair_port: v.pair_port.is_some(),
+  })
 }
 
 ///|
@@ -230,8 +232,10 @@ fn step_of(title : String, sub? : String, go? : String, doing? : String, act? : 
 /// what the station's adb waits on (pairing, the phone's 允许); None while nothing is asked of the person (lent and
 /// connected, connecting, adb failing and tried again by itself). Each step the phone takes is a press away, Settings
 /// opened at it where the app cannot do it (2026-11-11: the chat's card does each step itself, not a page about them).
-fn adb_next(view : Option[codec::Json], phone : Option[codec::Json], there : Bool) -> Option[AdbStep] {
-  let adb = text(view, "adb")
+fn adb_next(view : Option[AdbLent], phone : Option[codec::Json], there : Bool) -> Option[AdbStep] {
+  let adb = match view { Some(v) => v.adb; None => "" }
+  let phase = match view { Some(v) => v.phase; None => "" }
+  let has_pair_port = match view { Some(v) => v.has_pair_port; None => false }
   if !flag(phone, "developer") {
     return step_of(tr("android-misc.adb.step.developer"), sub=tr("android-misc.adb.developer.how"), go=tr("android-misc.adb.developer.go"), act="about")
   }
@@ -246,11 +250,11 @@ fn adb_next(view : Option[codec::Json], phone : Option[codec::Json], there : Boo
     // refused it (ColorOS, MIUI): which switch of Developer options lets it)
     return step_of(tr("android-misc.adb.step.wireless"), sub=if !can_switch && flag(phone, "switchRefused") { tr("android-misc.adb.wireless.refused") } else { "" }, go=tr(if can_switch { "android-misc.adb.wireless.turnOn" } else { "android-misc.adb.wireless.settings" }), act=if can_switch { "switch" } else { "wireless" })
   }
-  if !there || text(view, "phase") != "offered" {
+  if !there || phase != "offered" {
     return Option::None
   }
   match adb {
-    "unpaired" if has(view, "pairPort") =>
+    "unpaired" if has_pair_port =>
     step_of(tr("android-misc.adb.enterCode"), sub=tr("android-misc.adb.pair.hint"), go=tr("android-misc.adb.pair.action"), doing="adb.pair", act="code")
     "unpaired" =>
     step_of(tr("android-misc.adb.pair.open"), sub=tr("android-misc.adb.step.pairHow"), go=tr("android-misc.adb.pair.go"), act="pairing")
@@ -268,12 +272,13 @@ pub fn adb_step_of(core : Core, station : String, phone : Option[codec::Json]) -
   if !flag(phone, "supported") {
     return Option::None
   }
-  let all = (core.topic)("adbShare", collections::ordered_map_new()).get().value
-  if !flag(all, "on") {
+  let all = adb_share_now(core)
+  let on = match all { Some(v) => v.on; None => false }
+  if !on {
     return step_of(tr("android-misc.adb.step.on"), sub=tr("android-misc.adb.on.note"), act="on")
   }
   let view = adb_lend_view(all, station)
-  let there = flag(view, "sharing") && text(view, "station") == station
+  let there = match view { Some(v) => v.sharing && v.station == station; None => false }
   adb_next(if there { view } else { Option::None }, phone, there)
 }
 
@@ -469,12 +474,20 @@ fn station_scope(here : Here, address : String) -> String {
 ///|
 /// The stations the phone is lent to (`adbShare`'s `lends`, and the one its top names), each with its lending as
 /// adb_lend_view has it, `focus`'s first.
-fn adb_lent(view : Option[codec::Json], focus : String) -> Array[(String, Option[codec::Json])] {
-  let to = collections::arr_map(adb_lends(view), fn(l) { text(Some(l), "station") })
-  if flag(view, "sharing") {
-    to.push(text(view, "station"))
+fn adb_lent(view : Option[core_bus::TypedAdbShareView], focus : String) -> Array[(String, Option[AdbLent])] {
+  let to : Array[String] = []
+  match view {
+    Some(v) => {
+      for l in v.lends.items {
+        to.push(l.station)
+      }
+      if v.sharing {
+        to.push(v.station.unwrap_or(""))
+      }
+    }
+    None => ()
   }
-  let out : Array[(String, Option[codec::Json])] = []
+  let out : Array[(String, Option[AdbLent])] = []
   let add = fn(l : String) {
     let mut had = false
     for i in 0..<out.length() {
@@ -485,7 +498,7 @@ fn adb_lent(view : Option[codec::Json], focus : String) -> Array[(String, Option
     }
     if l != "" && !had {
       let lent = adb_lend_view(view, l)
-      if flag(lent, "sharing") && text(lent, "station") == l {
+      if lent is Some(lv) && lv.sharing && lv.station == l {
         out.push((l, lent))
       }
     }

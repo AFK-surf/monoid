@@ -269,11 +269,17 @@ fn adb_str(j : base_codec::Json, key : String) -> Option[String] {
 /// A number a station said, where it is a safe integer (`Number.isSafeInteger`).
 fn adb_int(j : base_codec::Json, key : String) -> Option[Int64] {
   match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(n, _)) =>
-    if n == n.floor() && n <= 9007199254740991.0 && n >= -9007199254740991.0 {
-      Some(n.to_int64())
-    } else {
-      None
+    Some(base_codec::Json::Num(n, raw)) => {
+      if raw.length() > 0 {
+        match core_bus::parse_exact_json_i64(raw) {
+          Some(v) if v >= -9007199254740991L && v <= 9007199254740991L => Some(v)
+          _ => None
+        }
+      } else if n.is_finite() && n == n.floor() && n <= 9007199254740991.0 && n >= -9007199254740991.0 {
+        Some(n.to_int64())
+      } else {
+        None
+      }
     }
     _ => None
   }
@@ -427,34 +433,87 @@ fn adb_grant_chat(g : base_codec::Json) -> String {
   }
 }
 
-/// The fields of a grant the `adbShare` topic shows (`shapes/devices.ts` `AdbGrant`), in their order: what only the core
-/// reads (`signed`) or the shape does not name left out.
-fn adb_grant_fields() -> Array[String] {
-  [
-    "station", "id", "session", "chat", "chatTitle", "reason", "status", "scope", "exp", "at", "lastUsedAt", "time", "sub",
-    "unsigned", "join", "oldStation", "held",
-  ]
+fn adb_u32_key(j : base_codec::Json, key : String) -> Option[Int64] {
+  match adb_int(j, key) {
+    Some(n) if n >= 0L && n <= 4294967295L => Some(n)
+    _ => None
+  }
 }
 
-/// A grant as its row shows it, `more` set over what the station said (`grants`'s `{...shown, ...}`), absent fields and
-/// `null`s of optional ones left out.
-fn adb_grant_row(g : base_codec::Json, more : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  let names = adb_grant_fields()
-  let out : Array[(String, base_codec::Json)] = []
-  for i in 0..<names.length() {
-    let name = names[i]
-    let mut v = base_codec::json_get(g, name)
-    for j in 0..<more.length() {
-      if more[j].0 == name {
-        v = Some(more[j].1)
-      }
-    }
+fn adb_bool_key(j : base_codec::Json, key : String) -> Option[Bool] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn adb_time_fields(j : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedStampEntry]] {
+  guard base_codec::json_get(j, "time") is Some(base_codec::Json::Obj(entries)) else { return None }
+  let items : Array[core_bus::TypedStampEntry] = []
+  for i in 0..<entries.length() {
+    let (name, v) = entries[i]
     match v {
-      Some(base_codec::Json::Null) | None => ()
-      Some(x) => out.push((name, x))
+      base_codec::Json::Obj(_) => {
+        let at = match base_codec::json_get(v, "at") {
+          Some(base_codec::Json::Num(d, _)) if d.is_finite() => d
+          _ => continue
+        }
+        let ago = match adb_str(v, "ago") { Some(s) => s; None => continue }
+        let full = match adb_str(v, "full") { Some(s) => s; None => continue }
+        let until = match adb_str(v, "until") { Some(s) => s; None => continue }
+        let past = match adb_bool_key(v, "past") { Some(b) => b; None => continue }
+        let entry = core_bus::TypedStampEntry::{
+          key: name,
+          stamp: core_bus::TypedStamp::{ at, ago, full, until, past },
+        }
+        let mut replaced = false
+        for k in 0..<items.length() {
+          if items[k].key == name {
+            items[k] = entry
+            replaced = true
+            break
+          }
+        }
+        if !replaced {
+          items.push(entry)
+        }
+      }
+      _ => ()
     }
   }
-  base_codec::json_obj(out)
+  Some(core_bus::Fields::of(items))
+}
+
+/// Build a typed `TypedAdbGrant` directly from a raw station/stored grant JSON and computed policy flags.
+/// Missing legacy required strings default to `""` and missing `at` defaults to `0L` so older stored rows stay visible.
+fn adb_grant_typed(
+  g : base_codec::Json,
+  station : String,
+  sub : String,
+  unsigned : Option[Bool],
+  join : Option[Bool],
+  old_station : Option[Bool],
+  held : Option[Bool],
+) -> core_bus::TypedAdbGrant {
+  core_bus::TypedAdbGrant::{
+    station,
+    id: adb_str(g, "id").unwrap_or(""),
+    session: adb_str(g, "session").unwrap_or(""),
+    chat: adb_str(g, "chat").unwrap_or(""),
+    chat_title: adb_str(g, "chatTitle"),
+    reason: adb_str(g, "reason").unwrap_or(""),
+    status: adb_str(g, "status").unwrap_or(""),
+    grant_scope: adb_str(g, "scope"),
+    exp: adb_int(g, "exp"),
+    at: adb_int(g, "at").unwrap_or(0L),
+    last_used_at: adb_int(g, "lastUsedAt"),
+    time: adb_time_fields(g),
+    sub: Some(sub),
+    unsigned,
+    join,
+    old_station,
+    held,
+  }
 }
 
 /// `g` with `station` among its fields (`{...g, station}`).

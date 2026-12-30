@@ -351,19 +351,19 @@ fn ClientCore::adb_focused_offer(self : ClientCore) -> Option[AdbOffer] {
   }
 }
 
-fn adb_offer_fields(offer : AdbOffer) -> Array[(String, base_codec::Json)] {
-  let fields : Array[(String, base_codec::Json)] = [
-    ("station", base_codec::json_str(offer.station)),
-    ("phase", base_codec::json_str(if j_bool(offer.state, "offered") { "offered" } else { "connecting" })),
-    ("tunnels", base_codec::json_int(proto_int(offer.state, "tunnels").unwrap_or(0))),
-  ]
-  for name in ["adb", "serial", "message", "refusedPort"] {
-    match base_codec::json_get(offer.state, name) {
-      Some(v) => fields.push((name, v))
-      None => ()
-    }
+fn adb_u32_from_int(n : Int) -> Int64 {
+  if n < 0 { 0L } else { n.to_int64() }
+}
+
+fn adb_offer_lend_typed(offer : AdbOffer) -> core_bus::TypedAdbLend {
+  core_bus::TypedAdbLend::{
+    station: offer.station,
+    phase: if j_bool(offer.state, "offered") { "offered" } else { "connecting" },
+    adb: adb_str(offer.state, "adb"),
+    serial: adb_str(offer.state, "serial"),
+    message: adb_str(offer.state, "message"),
+    tunnels: adb_u32_key(offer.state, "tunnels").unwrap_or(0L),
   }
-  fields
 }
 
 fn ClientCore::adb_card_typed(self : ClientCore, station : String) -> core_bus::TypedAdbCardView {

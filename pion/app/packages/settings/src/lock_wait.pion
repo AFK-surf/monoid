@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 import "signals"
 
@@ -80,6 +81,25 @@ pub fn lock_stand(core : Core, ws : String) -> LockStand {
 pub fn pair_held(whose : () -> String, said : () -> Option[codec::Json], asking : () -> Bool) -> () -> Option[codec::Json] {
   let tried = fn(v : Option[codec::Json]) { text(field(v, "pair"), "state") != "" }
   let held = signals::computed_ref(fn(before : Option[(String, Option[codec::Json])]) {
+    let (of, now) = (whose(), said())
+    match before {
+      Some(was) if was.0 == of && !tried(now) && tried(was.1) && asking() => was
+      _ => (of, now)
+    }
+  }, loc="src/sfapp/settings/lock_wait.pion@stillfail")
+  fn() { held.get().1 }
+}
+
+///|
+/// `pair_held` for a typed `TypedAdbPersonal` step (`adbShare`'s `personal`), keeping `lock.me` on `pair_held`.
+pub fn pair_held_personal(whose : () -> String, said : () -> Option[core_bus::TypedAdbPersonal], asking : () -> Bool) -> () -> Option[core_bus::TypedAdbPersonal] {
+  let tried = fn(v : Option[core_bus::TypedAdbPersonal]) {
+    match v {
+      Some(p) => match p.pair { Some(pr) => pr.state != ""; None => false }
+      None => false
+    }
+  }
+  let held = signals::computed_ref(fn(before : Option[(String, Option[core_bus::TypedAdbPersonal])]) {
     let (of, now) = (whose(), said())
     match before {
       Some(was) if was.0 == of && !tried(now) && tried(was.1) && asking() => was

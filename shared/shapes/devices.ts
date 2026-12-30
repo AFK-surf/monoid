@@ -174,6 +174,8 @@ export const DEVICE_SHAPES: Record<string, Shape> = {
     ["pair", opt("AdbPersonalPair")],
     ["pending", vec("LockPending"), { default: true, doc: "The changes this device made to it that no station of theirs took yet, oldest first." }],
     ["pendingText", opt("String"), { doc: "Their heading, while there are any." }],
+    ["restartAppHintText", opt("String"), { said: true, doc: "Where another app can approve this device, suggest opening it before a reset." }],
+    ["restartAppDialogLeadText", opt("String"), { said: true, doc: "Where another app can approve this device, lead copy for the reset confirmation dialog." }],
   ], { doc: "The person's own lock as this device has it (the `adbShare` topic's `personal`)." }),
   AdbLend: struct([
     ["station", "String"],

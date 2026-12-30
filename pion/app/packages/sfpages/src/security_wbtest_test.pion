@@ -1412,20 +1412,22 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
       ("approvers", codec::Json::Array([
         codec::Json::Object(collections::ordered_map_from_array([
           ("id", codec::Json::String("d-phone")),
+          ("showing", codec::Json::False),
           ("kind", codec::Json::String("phone")),
           ("nameText", codec::Json::String("Pixel 9 · youdid.wtf Android")),
         ])),
         codec::Json::Object(collections::ordered_map_from_array([
           ("id", codec::Json::String("d-laptop")),
+          ("showing", codec::Json::False),
           ("kind", codec::Json::String("computer")),
           ("nameText", codec::Json::String("林的 MacBook Pro · monoid 桌面版")),
         ])),
       ])),
       ("pair", codec::Json::Object(collections::ordered_map_from_array(
         if state == "failed" {
-          [("state", codec::Json::String("failed")), ("error", codec::Json::String("配对超时"))]
+          [("state", codec::Json::String("failed")), ("devices", codec::Json::Number(2.0, Option::None)), ("error", codec::Json::String("配对超时"))]
         } else {
-          [("state", codec::Json::String("none"))]
+          [("state", codec::Json::String("none")), ("devices", codec::Json::Number(2.0, Option::None))]
         },
       ))),
     ]
@@ -1436,6 +1438,9 @@ test "personal_lock_node cross-brand hint: concise guidance above request, hides
       fields.push(("restartAppDialogLeadText", codec::Json::String(lead)))
     }
     codec::Json::Object(collections::ordered_map_from_array([
+      ("sharing", codec::Json::False),
+      ("phase", codec::Json::String("off")),
+      ("tunnels", codec::Json::Number(0.0, Option::None)),
       ("personal", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array(fields))])),
     ]))
   }

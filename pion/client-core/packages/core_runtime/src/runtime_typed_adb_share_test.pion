@@ -1,0 +1,135 @@
+// Native typed-bus regression test for `adbShare` through a real `RuntimeSession` + `ClientCore`.
+
+import "core_bus"
+
+fn rtas_take(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedAdbShareView], String) {
+  let out : Array[core_bus::TypedAdbShareView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::AdbShare(v)) => out.push(v)
+      core_bus::CoreFrameKind::Typed(_, _) => other.write_string("t")
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Waiting(_) => other.write_string("w")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Unsubscribed(_, _) => other.write_string("u")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+fn rtas_raw_id_count(target : Int64) -> Int {
+  let mut count = 0
+  for line in emitted_text().split("\n") {
+    if line == "" || line == "\r" { continue }
+    match base_codec::json_parse(line) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
+        for item in fields {
+          let (k, v) = item
+          if k == "id" {
+            match v {
+              base_codec::Json::Num(n, raw) => {
+                if raw.length() > 0 {
+                  if core_bus::parse_exact_json_i64(raw) == Some(target) {
+                    count += 1
+                  }
+                } else if n.is_finite() && n == n.floor() && n.to_int64() == target {
+                  count += 1
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  count
+}
+
+test "runtime: adbShare goes whole and typed on the native bus, stays quiet when unchanged, and updates cleanly" {
+  // Snapshot mock accounts file before signed_in_session mutates it.
+  let acct_dir = "d".to_bytes()
+  let saved_acct_st = unsafe { pion_core_accounts_read(bytes_data_ptr(acct_dir), acct_dir.length().to_int64()) }
+  let saved_acct_bytes = if saved_acct_st == 1 {
+    unsafe { ptr_to_string(pion_core_accounts_data(), pion_core_accounts_len()) }.to_bytes()
+  } else {
+    "".to_bytes()
+  }
+
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  wire_adb_lending(sess)
+  sess.core.device_app = "android"
+  let _ = h.rt.run_ready()
+  let _ = core_bus::enable(typed=true)
+  let fail : Array[String] = []
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond { fail.push(msg) }
+  }
+
+  // 1) Initial subscribe delivers one Typed(AdbShare) frame (0 raw JSON, 0 Ok/Err/Value/Delta).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"adbShare\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  check(rtas_raw_id_count(201L) == 0, "id 201 initial must emit 0 raw JSON frames")
+  let frames1 = rtc_frames()
+  let (v1s, o1) = rtas_take(frames1, 201L)
+  check(v1s.length() == 1 && o1 == "", "initial adbShare must emit one Typed frame only, got len=" + v1s.length().to_string() + " other=" + o1)
+  if v1s.length() == 1 {
+    let v1 = v1s[0]
+    check(!v1.sharing && v1.phase == "off" && v1.tunnels == 0L && !v1.on, "initial adbShare payload mismatch")
+  }
+
+  // 2) Same-value refresh stays completely silent.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "adbShare")
+  let _ = drain_and_emit(sess)
+  check(rtas_raw_id_count(201L) == 0, "id 201 refresh must emit 0 raw JSON frames")
+  let frames2 = rtc_frames()
+  let (same_v, same_o) = rtas_take(frames2, 201L)
+  check(same_v.length() == 0 && same_o == "", "unchanged adbShare must stay silent, got len=" + same_v.length().to_string() + " other=" + same_o)
+
+  // 3) Toggling `on` via adb.on emits one updated Typed(AdbShare) frame (0 raw JSON, 0 Value/Delta).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":202,\"call\":\"adb.on\",\"params\":{\"on\":true}}")
+  let _ = h.rt.run_ready()
+  emit_topic_refresh(sess, "adbShare")
+  let _ = drain_and_emit(sess)
+  check(rtas_raw_id_count(201L) == 0, "id 201 update must emit 0 raw JSON frames")
+  check(rtas_raw_id_count(202L) == 0, "id 202 call must emit 0 raw JSON frames")
+  let frames3 = rtc_frames()
+  let (v202s, o202) = rtas_take(frames3, 202L)
+  check(v202s.length() == 0 && o202 == "o", "adb.on must return exactly one Ok frame and no typed frame on native bus, got len=" + v202s.length().to_string() + " other=" + o202)
+  let (v2s, o2) = rtas_take(frames3, 201L)
+  check(v2s.length() == 1 && o2 == "", "updated adbShare must emit one Typed frame, got len=" + v2s.length().to_string() + " other=" + o2)
+  if v2s.length() == 1 {
+    check(v2s[0].on, "updated adbShare expected on=true")
+  }
+
+  stop_runtime_session(sess)
+  if saved_acct_st == 1 {
+    unsafe { pion_rt_test_accounts_set(bytes_data_ptr(saved_acct_bytes), saved_acct_bytes.length().to_int64()) }
+    let _ = saved_acct_bytes.length()
+  } else {
+    let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(acct_dir), acct_dir.length().to_int64()) }
+  }
+  let _ = acct_dir.length()
+  core_bus::disable()
+  set_current_session(None)
+  unsafe { pion_rt_test_emitted_clear() }
+  if !fail.is_empty() {
+    panic("runtime typed adbShare failed: " + fail.join(" | "))
+  }
+}

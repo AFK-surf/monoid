@@ -1865,3 +1865,72 @@ test "router views: filePeek goes Value without view tag then Delta on off-bus w
     _ => rv_must(false, "native bus must receive TypedView::FilePeek")
   }
 }
+
+test "router views: adbShare goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_as = fn(phase : String, tunnels : Int64, msg : String) -> core_bus::TypedView {
+    core_bus::TypedView::AdbShare(core_bus::TypedAdbShareView::{
+      sharing: tunnels > 0L,
+      station: Some("ws1/st1"),
+      phase,
+      serial: None,
+      adb: Some("connected"),
+      message: Some(msg),
+      until: None,
+      tunnels,
+      connect_port: Some(5555L),
+      pair_port: None,
+      refused_port: None,
+      on: true,
+      grants: core_bus::Rows::of([]),
+      wanted: core_bus::Rows::of(["ws1/st1"]),
+      known: true,
+      lends: core_bus::Rows::of([]),
+      screens: core_bus::Rows::of([]),
+      personal: core_bus::Rows::of([]),
+      to_confirm: 0L,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_as("connecting", 0L, "opening tunnel to station for phone adb")]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "adbShare" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"adbShare\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let want_before = "{\"sharing\":false,\"station\":\"ws1/st1\",\"phase\":\"connecting\",\"adb\":\"connected\",\"message\":\"opening tunnel to station for phone adb\",\"tunnels\":0,\"connectPort\":5555,\"on\":true,\"grants\":[],\"wanted\":[\"ws1/st1\"],\"known\":true,\"lends\":[],\"screens\":[],\"personal\":[],\"toConfirm\":0}"
+  let want_after = "{\"sharing\":true,\"station\":\"ws1/st1\",\"phase\":\"offered\",\"adb\":\"connected\",\"message\":\"phone adb ready on station tunnel\",\"tunnels\":2,\"connectPort\":5555,\"on\":true,\"grants\":[],\"wanted\":[\"ws1/st1\"],\"known\":true,\"lends\":[],\"screens\":[],\"personal\":[],\"toConfirm\":0}"
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false adbShare first frame must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "keyed=false adbShare first frame mismatch: " + wire1)
+  cur[0] = make_as("offered", 2L, "phone adb ready on station tunnel")
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=false adbShare delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false adbShare expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  cur[0] = make_as("connecting", 0L, "opening tunnel to station for phone adb")
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true adbShare first frame must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "keyed=true adbShare first frame mismatch: " + wire2)
+  cur[0] = make_as("offered", 2L, "phone adb ready on station tunnel")
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=true adbShare delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true adbShare expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "adbShare", params: [] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::AdbShare(v))) => rv_must(v.sharing && v.phase == "offered" && v.tunnels == 2L && v.connect_port == Some(5555L), "native adbShare mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::AdbShare")
+  }
+}

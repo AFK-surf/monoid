@@ -224,7 +224,7 @@ test "adb perf equiv: single-core full adbShare, key collision, ties, retired/co
   core.set_adb_lend_host(ape_lend_host_with_states(states, offers))
   let _ = rt.run_ready()
 
-  let v = core.adb_value()
+  let v = protocol::view_as_json(core_bus::TypedView::AdbShare(core.adb_share_typed()))
   let rows = ad_rows(v)
   ape_must(rows.length() == 10, "expected 10 rows (no key collision, expired/revoked dropped), got " + rows.length().to_string())
   ape_must(proto_int(v, "toConfirm") == Some(1), "toConfirm counts g-u1 only (g-bad is signed, g-old is oldStation), got " + base_codec::json_stringify(ad_j(base_codec::json_get(v, "toConfirm"))))
@@ -236,7 +236,7 @@ test "adb perf equiv: single-core full adbShare, key collision, ties, retired/co
   ape_must(screens.length() == 3 && base_codec::json_stringify(base_codec::json_arr(screens)) == "[\"sc-1\",\"sc-shared\",\"sc-2\"]", "screens dedup order")
   ape_must(adb_str(rows[0], "id") == Some("g-p2") && adb_str(rows[1], "id") == Some("g-s2"), "lastUsedAt tie broken by at desc")
   ape_must(ad_bool(ad_row(v, "g-s2"), "held") && !ad_bool(ad_row(v, "g-bad"), "held") && ad_bool(ad_row(v, "g-old"), "oldStation"), "held/oldStation flags")
-  ape_check_digest("single", v, 2866, "b24874889d3dfa71")
+  ape_check_digest("single", v, 2854, "b6393757488218d6")
 
   // Manual offer overrides unpaired grant offer for focus.
   let _ = core.adb_manual_share(st1, ad_json("{\"connect\":41001,\"pair\":41002,\"minutes\":5}"))
@@ -256,13 +256,13 @@ test "adb perf equiv: single-core full adbShare, key collision, ties, retired/co
     }
     None => panic("expected st2 grant offer")
   }
-  let v_man = core.adb_value()
+  let v_man = protocol::view_as_json(core_bus::TypedView::AdbShare(core.adb_share_typed()))
   ape_must(adb_str(v_man, "station") == Some(st1) && base_codec::json_get(v_man, "until").is_some(), "manual offer wins focus")
 
   // Expire manual offer via adb_sync -> adb_stop_manual(why=expired).
   rt.advance(5 * 60000 + 10)
   core.adb_sync()
-  let v_exp = core.adb_value()
+  let v_exp = protocol::view_as_json(core_bus::TypedView::AdbShare(core.adb_share_typed()))
   ape_must(core.adb.manual_offer.is_none() && core.adb.problem.is_some(), "expired manual offer stopped by adb_sync")
   ape_must(adb_str(v_exp, "station") == Some(st2), "focus falls back to unpaired st2 after manual expiry")
 
@@ -272,11 +272,11 @@ test "adb perf equiv: single-core full adbShare, key collision, ties, retired/co
   ape_must(core.adb_devices_of("u-alice").is_none(), "retired lock returns None from adb_devices_of")
   ape_must(core.personal_standing() == "outside", "retired lock standing outside")
   core.adb_sync()
-  let v_ret = core.adb_value()
+  let v_ret = protocol::view_as_json(core_bus::TypedView::AdbShare(core.adb_share_typed()))
   ape_must(core.adb_wanted().length() == 0 && !ad_bool(v_ret, "sharing"), "retired lock ends all grant offers")
   ape_must(ad_bool(ad_row(v_ret, "g-p2"), "join"), "pending row sets join=true when outside")
   ape_must(proto_int(v_ret, "toConfirm") == Some(0), "toConfirm=0 when outside")
-  ape_check_digest("single-retired", v_ret, 2438, "8c81cea7ac8e0a77")
+  ape_check_digest("single-retired", v_ret, 2426, "4979b8731f8c5e56")
   core.stop()
 }
 
@@ -332,7 +332,7 @@ test "adb perf equiv: 2-core multi-account merge, cross-core unpaired/manual foc
   b.set_adb_lend_host(host)
   let _ = rt.run_ready()
 
-  let v = a.adb_value()
+  let v = protocol::view_as_json(core_bus::TypedView::AdbShare(a.adb_share_typed()))
   let rows = ad_rows(v)
   ape_must(rows.length() == 6, "2-core merged rows=6, got " + rows.length().to_string())
   ape_must(proto_int(v, "toConfirm") == Some(2), "2-core toConfirm=2")
@@ -346,10 +346,10 @@ test "adb perf equiv: 2-core multi-account merge, cross-core unpaired/manual foc
     _ => panic("missing personal")
   }
   ape_must(personal.length() == 2, "2-core personal has 2 accounts")
-  ape_check_digest("twocore", v, 3034, "b6d9eda2f3373428")
+  ape_check_digest("twocore", v, 3010, "d0f713bd0be7cffa")
 
   b.adb.known = false
-  ape_must(!ad_bool(a.adb_value(), "known"), "2-core known false when secondary unknown")
+  ape_must(!ad_bool(protocol::view_as_json(core_bus::TypedView::AdbShare(a.adb_share_typed())), "known"), "2-core known false when secondary unknown")
   b.adb.known = true
 
   a.adb.on = false
@@ -357,9 +357,9 @@ test "adb perf equiv: 2-core multi-account merge, cross-core unpaired/manual foc
   a.adb.problem = Some("alice-ended")
   a.adb_sync()
   b.adb_sync()
-  let v_off = a.adb_value()
+  let v_off = protocol::view_as_json(core_bus::TypedView::AdbShare(a.adb_share_typed()))
   ape_must(!ad_bool(v_off, "sharing") && adb_str(v_off, "message") == Some("alice-ended"), "off state carries problem fallback")
-  ape_check_digest("twocore-off", v_off, 2527, "2560b19a15f509e9")
+  ape_check_digest("twocore-off", v_off, 2503, "e28817cd3b73dff3")
 
   a.adb.switched = false
   b.adb.switched = false
@@ -494,15 +494,14 @@ test "adb perf bench: 10 stations x 30 signed x 10 pending x 10 devices x 10 off
 
   let rt = effect::Runtime::new()
   let (c1, _) = ape_build_bench_core(rt, "adb-bench-1", 40, "u-alice", LW_WS, n_stations, n_signed, n_pending, n_devices)
-  let warm1 = c1.adb_value()
-  let s1 = base_codec::json_stringify(warm1)
+  let s1 = core_bus::view_text(core_bus::TypedView::AdbShare(c1.adb_share_typed())).1
   ape_must(s1.length() > 0, "warm single value non-empty")
 
   if arm == "" || arm == "all" || arm == "value" {
     let t0 = clock_monotonic_us()
     let mut sum : Int64 = 0L
     for _ in 0..<iters_val {
-      sum = sum ^ ape_fnv1a(base_codec::json_stringify(c1.adb_value()))
+      sum = sum ^ ape_fnv1a(core_bus::view_text(core_bus::TypedView::AdbShare(c1.adb_share_typed())).1)
     }
     let dt = clock_monotonic_us() - t0
     if bench {
@@ -538,13 +537,12 @@ test "adb perf bench: 10 stations x 30 signed x 10 pending x 10 devices x 10 off
     c1.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [c1, c2] }, owner, answers_all: fn() -> Bool { true } }))
     c2.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [c1, c2] }, owner, answers_all: fn() -> Bool { false } }))
     c2.adb_share_device(c1)
-    let warm2 = c1.adb_value()
-    let s2 = base_codec::json_stringify(warm2)
+    let s2 = core_bus::view_text(core_bus::TypedView::AdbShare(c1.adb_share_typed())).1
     if arm == "" || arm == "all" || arm == "value2core" {
       let t0 = clock_monotonic_us()
       let mut sum : Int64 = 0L
       for _ in 0..<iters_val {
-        sum = sum ^ ape_fnv1a(base_codec::json_stringify(c1.adb_value()))
+        sum = sum ^ ape_fnv1a(core_bus::view_text(core_bus::TypedView::AdbShare(c1.adb_share_typed())).1)
       }
       let dt = clock_monotonic_us() - t0
       cw_say("ADB_BENCH twocore.adb_value iters=" + iters_val.to_string() + " total_us=" + dt.to_string() + " per_call_ms=" + (dt.to_double() / iters_val.to_double() / 1000.0).to_string() + " len=" + s2.length().to_string() + " fnv=" + ape_hex64(ape_fnv1a(s2)) + " xor=" + ape_hex64(sum))
