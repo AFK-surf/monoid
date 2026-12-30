@@ -41,6 +41,7 @@ pub enum TypedView {
   Connects(TypedConnectsView)
   Connect(TypedConnectView)
   ProfilesOverview(TypedProfilesOverviewView)
+  ProfilePlaces(TypedProfilePlacesView)
   ModelCache(TypedModelCacheView)
   Fleet(TypedFleetView)
   StationUpdates(TypedStationUpdates)
@@ -555,6 +556,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Connects(x), TypedView::Connects(y)) => x == y
     (TypedView::Connect(x), TypedView::Connect(y)) => x == y
     (TypedView::ProfilesOverview(x), TypedView::ProfilesOverview(y)) => x == y
+    (TypedView::ProfilePlaces(x), TypedView::ProfilePlaces(y)) => typed_profile_places_same(x, y)
     (TypedView::ModelCache(x), TypedView::ModelCache(y)) => x == y
     (TypedView::Fleet(x), TypedView::Fleet(y)) => x == y
     (TypedView::StationUpdates(x), TypedView::StationUpdates(y)) => x == y

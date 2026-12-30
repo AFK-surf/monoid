@@ -220,10 +220,12 @@ pub fn profile_node(v : view::View, core : settings::Core, here : () -> settings
           let sv = fn() { ss }
           let ov = fn() { so }
           let entry = fn() -> Option[codec::Json] { Option::None }
+          let no_places = fn() -> Array[core_bus::TypedProfilePlaceRow] { [] }
+          let no_cut = fn() -> Bool { false }
           let ov_ver = fn() { 0 }
           profile_head_node(w, quiet, here, "sample", "sample", sv, ps, entry, fn() { Option::None }, open, stint, tips, ov_ver)
           w.each(at_once=true, fn() { profile_keys(quiet, here, "sample", ov, ps, entry) }, fn(key) { key }, fn(slot, key) {
-            profile_block_node(slot, quiet, here, "sample", "sample", sv, ov, ps, entry, open, stint, tips, ov_ver, key.untracked())
+            profile_block_node(slot, quiet, here, "sample", "sample", sv, ov, ps, entry, no_places, no_cut, open, stint, tips, ov_ver, key.untracked())
           }, loc="src/sfpages/accounts.pion@stillfail")
         }, note=fn() { sf::WaitNote::{ reading: true, text: sf::t("web-pages.profiles.loading"), failing: [] } }, loc="src/sfpages/accounts.pion@stillfail")
       })
@@ -256,10 +258,68 @@ fn pd_station(d : Option[codec::Json]) -> Option[codec::Json] {
 }
 
 ///|
-/// The account a profile's page reads of its bounded page: its key, whether several own it, its members (the first page
-/// and its host's), and, as the block that lists them reads it (`with_places`), the workspace's stations it may be used
-/// on (`profilePlaces`, read as that block is drawn, never waited for).
-fn pd_entry(core : settings::Core, here : settings::Here, address : String, id : String, d : Option[codec::Json], with_places : Bool) -> Option[codec::Json] {
+/// Every station of the workspace profile `id` of station `address` may be let use it on (`profilePlaces`), read
+/// directly as typed `TypedProfilePlaceRow` pages without frame-thread JSON parsing.
+fn pd_profile_places(core : settings::Core, here : settings::Here, address : String, id : String) -> Array[core_bus::TypedProfilePlaceRow] {
+  let out : Array[core_bus::TypedProfilePlaceRow] = []
+  let mut after = ""
+  // (a page of 200 a time: a workspace of a hundred pages at most)
+  for pages in 0..<100 {
+    let read_val = if pages == 0 {
+      settings::profile_places_read(core, here, address, id).value
+    } else {
+      settings::profile_places_read(core, here, address, id, cursor=after).value
+    }
+    match sfbase::profile_places_of(read_val) {
+      Some(page) => {
+        match page.items {
+          Some(rows) => { for x in rows.items { out.push(x) } }
+          None => ()
+        }
+        after = page.cursor.unwrap_or("")
+      }
+      None => break
+    }
+    if after == "" { break }
+  }
+  out
+}
+
+///|
+/// Convert a typed `profilePlaces` row to JSON only when opening the legacy `pick_stations` dialog on click.
+fn place_row_json(x : core_bus::TypedProfilePlaceRow) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = [
+    ("id", settings::str(x.id)),
+    ("name", settings::str(x.name)),
+    ("online", if x.online { codec::Json::True } else { codec::Json::False }),
+    ("allowed", if x.allowed { codec::Json::True } else { codec::Json::False }),
+    ("acceptAutoChats", if x.accept_auto_chats { codec::Json::True } else { codec::Json::False }),
+    ("tasksOnly", if x.tasks_only { codec::Json::True } else { codec::Json::False }),
+  ]
+  let put_bool = fn(k : String, v : Option[Bool]) {
+    match v {
+      Some(b) => pairs.push((k, if b { codec::Json::True } else { codec::Json::False }))
+      None => ()
+    }
+  }
+  put_bool("unprotected", x.unprotected)
+  put_bool("tooOld", x.too_old)
+  put_bool("canProtect", x.can_protect)
+  match x.labels {
+    Some(fs) => pairs.push(("labels", settings::obj(collections::arr_map(fs.items.to_array(), fn(kv) { (kv.key, settings::str(kv.value)) }))))
+    None => ()
+  }
+  match x.egress_group {
+    Some(g) => pairs.push(("egressGroup", settings::str(g)))
+    None => ()
+  }
+  settings::obj(pairs)
+}
+
+///|
+/// The account a profile's page reads of its bounded page: its key, whether several own it, and its members (the first
+/// page and its host's).
+fn pd_entry(d : Option[codec::Json]) -> Option[codec::Json] {
   let a = settings::field(d, "account")
   guard a is Some(codec::Json::Object(_)) else { return Option::None }
   let members = settings::items(a, "items").copy()
@@ -272,13 +332,6 @@ fn pd_entry(core : settings::Core, here : settings::Here, address : String, id :
     ("several", if settings::flag(a, "several") { codec::Json::True } else { codec::Json::False }),
     ("members", codec::Json::Array(members)),
   ]
-  if with_places {
-    pairs.push(("stations", codec::Json::Array(settings::profile_places_items(core, here, address, id))))
-    // (its share's list of whom it allows cut to a page: who may is each station's own row's to say)
-    if collections::arr_iter(settings::items(d, "cut")).any(fn(c) { c == codec::Json::String("share.allow") }) {
-      pairs.push(("allowCut", codec::Json::True))
-    }
-  }
   Some(settings::obj(pairs))
 }
 
@@ -328,8 +381,17 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
   // the account it is, on whichever stations have it: its own topic (`profile`), never the workspace's list
   let detail = fn() { settings::profile_detail_read(core, here(), address, id).value }
   let ov_ver = fn() { settings::profile_detail_read(core, here(), address, id).version }
-  let entry_head = fn() -> Option[codec::Json] { pd_entry(core, here(), address, id, detail(), false) }
-  let entry = fn() -> Option[codec::Json] { pd_entry(core, here(), address, id, detail(), true) }
+  let entry = fn() -> Option[codec::Json] { pd_entry(detail()) }
+  let allow_cut = fn() -> Bool {
+    collections::arr_iter(settings::items(detail(), "cut")).any(fn(c) { c == codec::Json::String("share.allow") })
+  }
+  let places = fn() -> Array[core_bus::TypedProfilePlaceRow] {
+    if settings::field(detail(), "account") is Some(codec::Json::Object(_)) {
+      pd_profile_places(core, here(), address, id)
+    } else {
+      []
+    }
+  }
   let open = profile_open()
   // (a Colab account's machines' room only on a page whose account has told of any, and kept once told so it closes on
   // its way: an account that tells none builds nothing of it, not even its room)
@@ -342,7 +404,7 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
   let credits_told = signals::computed(fn(was) {
     was == Some(true) || credits() is Some(codec::Json::Object(_))
   }, loc="src/sfpages/accounts.pion@stillfail")
-  sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry_head, detail, open, stint, tips, ov_ver) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
+  sf::page_node(v, fn() { sf::t("android-misc.bar.place.profiles") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, detail, open, stint, tips, ov_ver) }, actions=fn(a) { profile_more_node(a, core, here, address, s, detail, p, open, stint, ov_ver) }, // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
     fn() {
       let keys = ["enable-here", "sign-in", "trouble", "protection", "quota"]
@@ -364,7 +426,7 @@ fn profile_found_node(v : view::View, core : settings::Core, here : () -> settin
         }, loc="src/sfpages/accounts.pion@stillfail")
       } else {
         b.show(fn() { profile_keys(core, here, address, o, p, entry).contains(key) }, fn(r) {
-          profile_block_node(r, core, here, address, id, s, o, p, entry, open, stint, tips, ov_ver, key)
+          profile_block_node(r, core, here, address, id, s, o, p, entry, places, allow_cut, open, stint, tips, ov_ver, key)
         }, loc="src/sfpages/accounts.pion@stillfail")
       }
   })
@@ -739,15 +801,15 @@ fn profile_users(o : Option[codec::Json], p : Option[codec::Json]) -> Array[code
 
 ///|
 /// The block `key` of a profile's page (profile_keys') in node `b`, as the profile is now.
-fn profile_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer], ov_ver : () -> Int, key : String) -> Unit {
+fn profile_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], places : () -> Array[core_bus::TypedProfilePlaceRow], allow_cut : () -> Bool, open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer], ov_ver : () -> Int, key : String) -> Unit {
   match key {
     "sign-in" => profile_sign_in_node(b, core, address, id, s, p, open)
     "trouble" => profile_trouble_node(b, core, address, id, s, p, open)
     "protection" => profile_protection_node(b, core, address, id, p)
     "quota" => profile_quota_node(b, core, address, id, o, p, tips)
     "machines" => profile_machines_node(b, p)
-    "station" => profile_station_node(b, core, address, id, s, o, p, entry)
-    "settings" => profile_settings_node(b, core, here, address, id, s, o, p, entry, open, stint, tips)
+    "station" => profile_station_node(b, core, address, id, s, o, p, entry, places, allow_cut)
+    "settings" => profile_settings_node(b, core, here, address, id, s, o, p, entry, places, allow_cut, open, stint, tips)
     _ => ()
   }
 }
@@ -2425,14 +2487,13 @@ fn team_limit_said(v : codec::Json) -> String {
 ///|
 /// The station rows for an account (`所在 station`, `分享给其他 station`, `可用的 station`; or for a borrowed copy,
 /// whether this station uses it and where its host is), placed in group `g`.
-fn profile_station_rows_node(g : view::View, core : settings::Core, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json]) -> Unit {
+fn profile_station_rows_node(g : view::View, core : settings::Core, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], stations : () -> Array[core_bus::TypedProfilePlaceRow], allow_cut : () -> Bool) -> Unit {
   let on = [("station", address), ("id", id)]
   let share = fn() { settings::field(p(), "share") }
-  let stations = fn() { settings::items(entry(), "stations") }
   let name_of = fn(sid : String) -> String {
     let all = stations()
-    match collections::arr_search_by(all, fn(x) { settings::text(Some(x), "id") == sid }) {
-      Some(i) => settings::text(Some(all[i]), "name")
+    match collections::arr_search_by(all, fn(x) { x.id == sid }) {
+      Some(i) => all[i].name
       None => utf16::clamped_view(sid, end=collections::cmp_minimum(8, utf16::len(sid)))
     }
   }
@@ -2457,8 +2518,8 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   let allowed = fn() -> Option[Array[String]] {
     match settings::field(share(), "allow") {
       Some(codec::Json::Array(a)) =>
-      if settings::flag(entry(), "allowCut") {
-        Some(collections::arr_filter_map(stations(), fn(x) { if settings::flag(Some(x), "allowed") { Some(settings::text(Some(x), "id")) } else { Option::None } }))
+      if allow_cut() {
+        Some(collections::arr_filter_map(stations(), fn(x) { if x.allowed { Some(x.id) } else { Option::None } }))
       } else {
         Some(collections::arr_filter_map(a, fn(x) { if x is codec::Json::String(v) { Some(v) } else { Option::None } }))
       }
@@ -2480,7 +2541,7 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
     if subscription() || settings::text(p(), "modelPolicy") != "allowlist" { return false }
     let users = settings::strings(share(), "users")
     collections::arr_iter(stations()).any(fn(station) {
-      users.contains(settings::text(Some(station), "id")) && !settings::flag(Some(station), "online")
+      users.contains(station.id) && !station.online
     })
   }, fn(x) {
     said_row_node(x, fn() { sf::t("web-pages.profiles.share.modelPolicyUpgrade") })
@@ -2577,12 +2638,12 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       }
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
-  let targets = fn() { collections::arr_filter(stations(), fn(x) { settings::text(Some(x), "id") != sid() && !settings::station_console_only(Some(x)) }) }
+  let targets = fn() { collections::arr_filter(stations(), fn(x) { x.id != sid() }) }
   // A model server its station starts runs on that machine alone: it neither moves nor is lent.
   let runs_here = fn() { settings::text(p(), "group") == "local" }
   let console_only = fn() { settings::text(o(), "profileMode") == "console_only" || settings::station_console_only(s()) }
   let movable = fn() {
-    !runs_here() && !console_only() && has_sharing() && !user() && !settings::flag(p(), "machine") && ((shared() && subscription()) || collections::arr_iter(targets()).any(fn(x) { settings::flag(Some(x), "online") }))
+    !runs_here() && !console_only() && has_sharing() && !user() && !settings::flag(p(), "machine") && ((shared() && subscription()) || collections::arr_iter(targets()).any(fn(x) { x.online }))
   }
   let station_name_c = signals::computed(fn(_) { settings::text(s(), "name") }, loc="src/sfpages/accounts.pion@stillfail")
   let has_station_row_c = signals::computed(fn(_) { !user() && !settings::flag(p(), "machine") && station_name_c.get() != "" }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2605,12 +2666,13 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
   // 停止分享 beside 完成.
   g.show(at_once=true, fn() { has_sharing() && !user() && !console_only() && shareable() }, fn(x) {
     sf::link_row_node(x, fn() { sf::t("web-pages.profiles.share.switch") }, fn() {
+      let station_json = collections::arr_map(signals::untracked(stations), place_row_json)
       if signals::untracked(shared) {
-        pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), signals::untracked(allowed), selector?=signals::untracked(selector), sel_ok=signals::untracked(sel_ok), stop=true, still_here=shared)
+        pick_stations(core, address, id, station_json, signals::untracked(sid), signals::untracked(allowed), selector?=signals::untracked(selector), sel_ok=signals::untracked(sel_ok), stop=true, still_here=shared)
       } else {
         let sub = signals::untracked(subscription)
         let claude = sub && settings::text(signals::untracked(p), "runtime") == "claude"
-        pick_stations(core, address, id, signals::untracked(stations), signals::untracked(sid), Option::None, initial=true, subscription=sub, claude=claude, sel_ok=signals::untracked(sel_ok))
+        pick_stations(core, address, id, station_json, signals::untracked(sid), Option::None, initial=true, subscription=sub, claude=claude, sel_ok=signals::untracked(sel_ok))
       }
     }, note=fn() {
       let host_unprotected = settings::flag(s(), "unprotected") || settings::field(s(), "safeModeBlock") is Some(codec::Json::Object(_))
@@ -2618,21 +2680,19 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
         return sf::t(if host_unprotected { "web-pages.profiles.share.hostUnprotectedNote" } else { "web-pages.profiles.share.switchNote" })
       }
       let blocked_names = collections::arr_map(collections::arr_filter(stations(), fn(x) {
-        let xv = Some(x)
-        let xid = settings::text(xv, "id")
-        let target_unprotected = settings::flag(xv, "unprotected") || settings::field(xv, "safeModeBlock") is Some(codec::Json::Object(_))
-        if xid == sid() || target_unprotected == host_unprotected {
+        let target_unprotected = x.unprotected == Some(true)
+        if x.id == sid() || target_unprotected == host_unprotected {
           return false
         }
         match selector() {
-          Some(sel) => share_sel_matches(sel, x)
+          Some(sel) => share_sel_matches_place(sel, x)
           Option::None =>
           match allowed() {
             Option::None => true
-            Some(a) => a.contains(xid)
+            Some(a) => a.contains(x.id)
           }
         }
-      }), fn(x) { settings::text(Some(x), "name") })
+      }), fn(x) { x.name })
       if blocked_names.length() > 0 {
         sf::t(if host_unprotected {
           "web-pages.profiles.share.stationsHostUnprotectedNote"
@@ -2654,7 +2714,7 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
         Option::None => sf::t("web-pages.profiles.share.everyStation")
         Some(a) =>
 
-        collections::arr_map(collections::arr_filter(stations(), fn(x) { a.contains(settings::text(Some(x), "id")) || settings::text(Some(x), "id") == sid() }), fn(x) { settings::text(Some(x), "name") })
+        collections::arr_map(collections::arr_filter(stations(), fn(x) { a.contains(x.id) || x.id == sid() }), fn(x) { x.name })
         .join(sf::t("web-main.list.separator"))
       }
     }, value_cut=true, busy=sharing, loc="src/sfpages/accounts.pion@stillfail")
@@ -2663,12 +2723,12 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
 
 ///|
 /// The Station section in node `b`, when shown as its own section (or for a borrowed copy).
-fn profile_station_node(b : view::View, core : settings::Core, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json]) -> Unit {
+fn profile_station_node(b : view::View, core : settings::Core, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], places : () -> Array[core_bus::TypedProfilePlaceRow], allow_cut : () -> Bool) -> Unit {
   let has_sharing = fn() { settings::has(o(), "sharing") && !(settings::field(o(), "sharing") is Some(codec::Json::Null)) }
   b.show(at_once=true, has_sharing, fn(s_view) {
     sf::section_node(s_view, fn() { sf::t("android-misc.bar.place.stations") }, fn(sec) {
       sf::group_node(sec, fn(g) {
-        profile_station_rows_node(g, core, address, id, s, o, p, entry)
+        profile_station_rows_node(g, core, address, id, s, o, p, entry, places, allow_cut)
       }, loc="src/sfpages/accounts.pion@stillfail")
     }, loc="src/sfpages/accounts.pion@stillfail")
   }, loc="src/sfpages/accounts.pion@stillfail")
@@ -2681,7 +2741,7 @@ fn profile_station_node(b : view::View, core : settings::Core, address : String,
 /// left as it was), and becomes the account's page on the station it went to as that answers (sfbase's
 /// profile_move.pion: held while the two stations' overviews come in either order), never back along the history
 /// nor to the profiles' overview. `entry`: the account whole (its key, its share, the stations it has an id on).
-fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec::Json], entry : Option[codec::Json], targets : Array[codec::Json]) -> Unit {
+fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec::Json], entry : Option[codec::Json], targets : Array[core_bus::TypedProfilePlaceRow]) -> Unit {
   let address = settings::text(s, "station")
   let id = settings::text(p, "id")
   let shared = settings::field(p, "share") is Some(codec::Json::Object(_))
@@ -2691,11 +2751,11 @@ fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec:
       sf::style_node(block, fn() { sf::panel_card_last_node(block) }, loc="src/sfpages/accounts.pion@stillfail")
       sf::group_node(block, fn(g) {
         g.each(fn() { collections::arr_mapi(targets, fn(i, x) { (i, x) }) }, fn(x) { x.0 }, fn(row, x) {
-          let xv = Some(x.untracked().1)
-          let online = settings::flag(xv, "online")
-          sf::link_row_node(row, fn() { settings::text(xv, "name") }, fn() {
+          let place = x.untracked().1
+          let online = place.online
+          sf::link_row_node(row, fn() { place.name }, fn() {
             shut()
-            let to = settings::text(xv, "id")
+            let to = place.id
             let to_station = ws + "/" + to
             // (the id it has there already, where the account is on that station: a shared one's copy)
             let known = match collections::arr_iter(settings::items(entry, "members")).find_first(fn(m) { settings::text(Some(m), "stationId") == to && settings::text(Some(m), "profileId") != "" }) {
@@ -2707,7 +2767,7 @@ fn move_dialog(core : settings::Core, s : Option[codec::Json], p : Option[codec:
               Some(listed) => sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known, was_there=sfbase::profile_move_ids_there(settings::items(Some(listed), "items"), to_station))
               None => sfbase::profile_move_start(ws, address, id, to_station, account_key=settings::text(entry, "key"), target_id=known)
             }
-            settings::act(core, sf::t("web-pages.profiles.share.move"), "profile.move", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("to", settings::str(to))]), done=sf::t("web-pages.profiles.share.moved", args=[("station", settings::text(xv, "name"))]), then=fn(v) {
+            settings::act(core, sf::t("web-pages.profiles.share.move"), "profile.move", settings::obj([("station", settings::str(address)), ("id", settings::str(id)), ("to", settings::str(to))]), done=sf::t("web-pages.profiles.share.moved", args=[("station", place.name)]), then=fn(v) {
               profile_moved(ws, address, id, to_station, seq, settings::text(Some(v), "movedId"), known)
             }, failed=fn() { sfbase::profile_move_clear(seq) })
           }, value=fn() { if online { "" } else { sf::t("web-pages.stations.offline") } }, chevron=false, goes=online, lead=.LeadLine(fn(l) { sf::state_dot_node(l, fn() { if online { "online" } else { "offline" } }, loc="src/sfpages/accounts.pion@stillfail") }), loc="src/sfpages/accounts.pion@stillfail")
@@ -2756,7 +2816,7 @@ fn profile_moved_to(ws : String, old_route : settings::Route, next_route : setti
 ///|
 /// Its settings in node `b`: its models, its key or machine login, how it runs (fast mode, background on message), the
 /// other workspaces the station serves, and its environment variables, in one Settings card.
-fn profile_settings_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
+fn profile_settings_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String, id : String, s : () -> Option[codec::Json], o : () -> Option[codec::Json], p : () -> Option[codec::Json], entry : () -> Option[codec::Json], places : () -> Array[core_bus::TypedProfilePlaceRow], allow_cut : () -> Bool, open : ProfileOpen, stint : () -> Int, tips : Option[sf::TipLayer]) -> Unit {
   let detail = fn() { settings::profile_detail_read(core, here(), address, id).value }
   let ov_ver = fn() { settings::profile_detail_read(core, here(), address, id).version }
   let acp_spec = fn() {
@@ -2795,7 +2855,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
     } else {
       sf::section_node(x, fn() { sf::t("android-misc.settings") }, fn(sec) {
         sf::group_node(sec, fn(g) {
-          profile_station_rows_node(g, core, address, id, s, o, p, entry)
+          profile_station_rows_node(g, core, address, id, s, o, p, entry, places, allow_cut)
           let ws_rows = fn() -> Array[core_bus::TypedStationWorkspace] {
             let full = profile_full_workspaces(core, address, o(), p())
             let st = open.ws_sync.state(p(), ov_ver)

@@ -61,6 +61,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Usage(_)) => "usage;" + head.stringify()
     Some(core_bus::TypedView::Connects(_)) => "connects;" + head.stringify()
     Some(core_bus::TypedView::ProfilesOverview(_)) => "profilesOverview;" + head.stringify()
+    Some(core_bus::TypedView::ProfilePlaces(_)) => "profilePlaces;" + head.stringify()
     Some(core_bus::TypedView::ModelCache(_)) => "modelCache;" + head.stringify()
     Some(core_bus::TypedView::Fleet(_)) => "fleet;" + head.stringify()
     Some(core_bus::TypedView::StationUpdates(_)) => "stationUpdates;" + head.stringify()

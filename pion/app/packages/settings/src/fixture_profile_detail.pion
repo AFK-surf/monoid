@@ -183,7 +183,18 @@ fn fixture_api_credits(p : Option[codec::Json]) -> Option[codec::Json] {
 pub fn profile_places_said(whole : Option[codec::Json], params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let _ = params
   guard whole is Some(codec::Json::Object(_)) else { return fixture_absent(whole) }
-  let all = rs_items(whole, "stations")
+  let all = collections::arr_map(rs_items(whole, "stations"), fn(item) {
+    match item {
+      codec::Json::Object(m) => if m.contains("allowed") {
+        item
+      } else {
+        let copy = m.copy()
+        copy.set("allowed", codec::Json::False)
+        codec::Json::Object(copy)
+      }
+      _ => item
+    }
+  })
   let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   out.set("v", codec::Json::Number(1.0, Option::None))
   out.set("state", codec::Json::String("fresh"))

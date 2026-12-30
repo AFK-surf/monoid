@@ -32,3 +32,40 @@ test "bus json == is bus_json_equal" {
   if !(nan == BusJson::Num(0.0 / 0.0, "")) || nan == BusJson::Num(0.0 / 0.0, "x") { panic("nan as bus_json_equal") }
   if !(BusJson::RawJson("[1]", 3) == j("[1]")) || BusJson::RawJson("[1]", 3) == j("[2]") { panic("raw") }
 }
+
+test "profilePlaces typed_view_same ignores label order, uses last-value-wins, and keeps wire order" {
+  let mk = fn(labels : Option[Array[(String, String)]]) {
+    let ls = match labels {
+      Some(xs) => {
+        let out : Array[TypedStrEntry] = []
+        for x in xs { out.push(TypedStrEntry::{ key: x.0, value: x.1 }) }
+        Some(Fields::of(out))
+      }
+      None => None
+    }
+    TypedView::ProfilePlaces(TypedProfilePlacesView::{
+      v: 1,
+      state: "fresh",
+      items: Some(Rows::of([TypedProfilePlaceRow::{
+        id: "st1", name: "Willow", online: true, allowed: true,
+        accept_auto_chats: false, tasks_only: false,
+        unprotected: None, too_old: None, can_protect: None,
+        labels: ls, egress_group: None,
+      }])),
+      total: Some(1),
+      cursor: None,
+    })
+  }
+  let ab = mk(Some([("a", "1"), ("b", "2")]))
+  let ba = mk(Some([("b", "2"), ("a", "1")]))
+  let dup = mk(Some([("a", "0"), ("b", "2"), ("a", "1")]))
+  let changed = mk(Some([("a", "9"), ("b", "2")]))
+  let extra = mk(Some([("a", "1"), ("b", "2"), ("c", "3")]))
+  if !typed_view_same(ab, ba) { panic("reordered labels should match") }
+  if !typed_view_same(ab, dup) { panic("duplicate label should use last value") }
+  if typed_view_same(ab, changed) { panic("changed label value must differ") }
+  if typed_view_same(ab, extra) { panic("added label key must differ") }
+  if typed_view_same(ab, mk(None)) { panic("missing labels must differ") }
+  if !view_text(ab).1.contains("\"labels\":{\"a\":\"1\",\"b\":\"2\"}") { panic("ab wire order lost") }
+  if !view_text(ba).1.contains("\"labels\":{\"b\":\"2\",\"a\":\"1\"}") { panic("ba wire order lost") }
+}

@@ -478,6 +478,7 @@ fn prs_window_topic(rows : Int) -> protocol::Topic {
 fn prs_ev_value(ev : Option[protocol::CoreEvent], what : String) -> base_codec::Json {
   match ev {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => cst_parse(core_bus::view_text(v).1)
     _ => panic("pc regroup slices: expected Value for " + what)
   }
 }
@@ -541,6 +542,7 @@ test "pc regroup slices: 17-profile single-station increment finishes in one fre
 fn prs_event_id(ev : protocol::CoreEvent) -> Int64 {
   match ev {
     protocol::CoreEvent::Value(id, _, _) => id
+    protocol::CoreEvent::View(id, _) => id
     protocol::CoreEvent::Delta(id, _, _, _) => id
     protocol::CoreEvent::Waiting(id) => id
     protocol::CoreEvent::Err(id, _) => id
@@ -583,6 +585,7 @@ test "pc regroup slices: 200-profile increment (>128) holds subscriptions and ba
         protocol::CoreEvent::Value(201L, v, _) => pushed_win.push(v)
         protocol::CoreEvent::Value(202L, v, _) => pushed_detail.push(v)
         protocol::CoreEvent::Value(203L, v, _) => pushed_places.push(v)
+        protocol::CoreEvent::View(203L, v) => pushed_places.push(cst_parse(core_bus::view_text(v).1))
         _ => ()
       }
       true
