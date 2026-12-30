@@ -37,6 +37,7 @@ fn hma_wait_past(w : World, start : Int64, delta_ms : Int64) -> Int64 {
     spins += 1
     now = clock_now_ms(w)
   }
+  hma_check(now >= target, "clock did not reach target=" + target.to_string() + " now=" + now.to_string())
   now
 }
 
@@ -109,6 +110,18 @@ test "handover_in writes positive integer at, keeps it on idempotent begin, and 
   let rec_m = hma_read_meta(w, path_rec)
   hma_check(recycled && jstr(rec_m, "step") == "recycled" && hma_int64_field(rec_m, "at") == t1, "recycled must preserve original at")
 
+  // 4. Corrupt existing meta fails closed instead of being swallowed and overwritten
+  let id_corrupt = "hma-in-corrupt"
+  hma_check(write_private(in_meta(dst, id_corrupt), "{not-json").is_ok(), "write corrupt meta")
+  let bad_req = base_codec::json_obj([
+    ("method", base_codec::json_str("handover.begin")),
+    ("id", base_codec::json_str(id_corrupt)),
+    ("origin", base_codec::json_str("st-a")),
+    ("workspace", base_codec::json_str("w1")),
+    ("keys", station_common::json_str_arr(["chat:hma-corrupt"])),
+  ])
+  hma_check(ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(bad_req), None).is_err(), "corrupt meta must fail closed")
+
   db_a.close()
   hrb_cleanup(src)
   hrb_cleanup(dst)
@@ -131,8 +144,15 @@ test "handover_out keeps begun_at immutable across success stages, undo failure,
     ws: "ws-1", keys: ["s1"], lang: config_lang(w, d0), stopped_for: "", no_history: true,
   }
   let pinned = clock_now_ms(w) - 10_000L
-  hma_check(note_out(w, o0, "files", [("held", base_codec::json_bool(false))], at=pinned).is_ok(), "note_out pinned")
+  hma_check(note_out(w, o0, "files", [("held", base_codec::json_bool(false))], at=Some(pinned)).is_ok(), "note_out pinned")
   hma_check(hma_int64_field(hma_read_meta(w, out_meta(d0, o0.id)), "at") == pinned, "note_out must honor explicit at")
+  hma_check(note_out(w, o0, "deciding", [], at=Some(pinned)).is_ok(), "note_out deciding pinned")
+  let dec0 = hma_read_meta(w, out_meta(d0, o0.id))
+  hma_check(jstr(dec0, "step") == "deciding" && hma_int64_field(dec0, "at") == pinned, "note_out deciding must keep explicit at")
+  hma_check(note_out(w, o0, "failed", [], at=Some(0L)).is_ok(), "note_out explicit zero")
+  hma_check(hma_int64_field(hma_read_meta(w, out_meta(d0, o0.id)), "at") == 0L, "note_out Some(0L) must write 0, not clock_now_ms")
+  hma_check(note_out(w, o0, "files", []).is_ok(), "note_out default None")
+  hma_check(hma_int64_field(hma_read_meta(w, out_meta(d0, o0.id)), "at") > 0L, "note_out None must use clock_now_ms")
   let db0 = match sql_db::Db::attach(d0 + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
   hma_check(db0.run("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s1','st-b','ws-1',1,1,1)", []).is_ok(), "seed handed_over")
   let sent0 = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
@@ -144,7 +164,7 @@ test "handover_out keeps begun_at immutable across success stages, undo failure,
     }
     Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
   }
-  hma_check(after_gone(w, o0, hooks, db0, false, false, sent0, ok_ask, None, at=pinned).is_ok(), "after_gone pinned")
+  hma_check(after_gone(w, o0, hooks, db0, false, false, sent0, ok_ask, None, at=Some(pinned)).is_ok(), "after_gone pinned")
   db0.close()
   hma_check(seen_steps.length() == 1 && seen_steps[0].0 == "gone" && seen_steps[0].1 == pinned, "after_gone gone must keep explicit at")
   let done0 = hma_read_meta(w, out_meta(d0, o0.id))
@@ -284,6 +304,32 @@ test "handover settle_outs preserves original at and held and prevents old clear
     ("dropOwed", base_codec::json_bool(true)),
     ("at", base_codec::json_int64(t1)),
   ])
+  // Old failed handover missing "at" + newer done handover for the same key.
+  hma_write_out_raw(data, "ho-old-missing-at", [
+    ("keys", station_common::json_str_arr(["chat:missing-at"])),
+    ("step", base_codec::json_str("failed")),
+    ("error", base_codec::json_str("ancient missing at")),
+    ("dropOwed", base_codec::json_bool(true)),
+    ("held", base_codec::json_bool(false)),
+  ])
+  hma_write_out_raw(data, "ho-new-done-missing-at", [
+    ("keys", station_common::json_str_arr(["chat:missing-at"])),
+    ("step", base_codec::json_str("done")),
+    ("at", base_codec::json_int64(t2)),
+  ])
+  // Old failed handover with explicit "at": 0 + newer done handover for the same key.
+  hma_write_out_raw(data, "ho-old-zero-at", [
+    ("keys", station_common::json_str_arr(["chat:zero-at"])),
+    ("step", base_codec::json_str("failed")),
+    ("error", base_codec::json_str("ancient zero at")),
+    ("dropOwed", base_codec::json_bool(true)),
+    ("at", base_codec::json_int64(0L)),
+  ])
+  hma_write_out_raw(data, "ho-new-done-zero-at", [
+    ("keys", station_common::json_str_arr(["chat:zero-at"])),
+    ("step", base_codec::json_str("done")),
+    ("at", base_codec::json_int64(t2)),
+  ])
   // Old gone handover whose chat already came back (!went -> done with ended=true).
   hma_write_out_raw(data, "ho-old-ended", [
     ("keys", station_common::json_str_arr(["chat:ended"])),
@@ -293,6 +339,8 @@ test "handover settle_outs preserves original at and held and prevents old clear
 
   let before = failed_outs_by_key(data, "st-b")
   hma_check(before.get("chat:reg").is_none(), "before settle_outs: newer done beats older failure")
+  hma_check(before.get("chat:missing-at").is_none(), "before settle_outs: newer done beats missing-at failure")
+  hma_check(before.get("chat:zero-at").is_none(), "before settle_outs: newer done beats zero-at failure")
 
   let hooks = HandoverHooks::{
     hold: fn(_ : String) -> Bool { true },
@@ -300,13 +348,18 @@ test "handover settle_outs preserves original at and held and prevents old clear
     release_stopped: fn(_ : String) -> Unit { () },
     changed: fn(_ : Array[String]) -> Unit { () },
   }
+  let mut drop_err_calls = 0
   let ask_for = fn(_to : String, _ws : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
     fn(req : base_codec::Json, _ : Option[String]) -> Result[base_codec::Json, String] {
-      if jstr(req, "id") == "ho-old-drop-err" { return Err("still unreachable") }
+      if jstr(req, "id") == "ho-old-drop-err" {
+        drop_err_calls += 1
+        return Err("still unreachable")
+      }
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     }
   }
   settle_outs(w, data, "st-a", "st-b", hooks, ask_for)
+  hma_check(drop_err_calls == 1, "ho-old-drop-err must invoke drop once, got " + drop_err_calls.to_string())
 
   let m_ok = hma_read_meta(w, out_meta(data, "ho-old-drop-ok"))
   hma_check(jstr(m_ok, "step") == "failed", "drop-ok stays failed")
@@ -316,6 +369,17 @@ test "handover settle_outs preserves original at and held and prevents old clear
 
   let after = failed_outs_by_key(data, "st-b")
   hma_check(after.get("chat:reg").is_none(), "after settle_outs: cleared old failure must not override newer done")
+  hma_check(after.get("chat:missing-at").is_none(), "after settle_outs: cleared missing-at failure must not override newer done")
+  hma_check(after.get("chat:zero-at").is_none(), "after settle_outs: cleared zero-at failure must not override newer done")
+
+  let m_missing = hma_read_meta(w, out_meta(data, "ho-old-missing-at"))
+  hma_check(jstr(m_missing, "step") == "failed" && hma_int64_field(m_missing, "at") == 0L, "missing-at settles to at=0")
+  hma_check(station_common::json_bool_field(m_missing, "held") == Some(false), "missing-at preserves held=false")
+  hma_check(base_codec::json_get(m_missing, "dropOwed").is_none(), "missing-at clears dropOwed")
+
+  let m_zero = hma_read_meta(w, out_meta(data, "ho-old-zero-at"))
+  hma_check(jstr(m_zero, "step") == "failed" && hma_int64_field(m_zero, "at") == 0L, "zero-at stays at=0")
+  hma_check(base_codec::json_get(m_zero, "dropOwed").is_none(), "zero-at clears dropOwed")
 
   let m_err = hma_read_meta(w, out_meta(data, "ho-old-drop-err"))
   hma_check(hma_int64_field(m_err, "at") == t1, "drop-err preserves orig at")

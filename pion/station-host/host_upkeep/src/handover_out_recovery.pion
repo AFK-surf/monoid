@@ -56,7 +56,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       let went = (step == "gone" || step == "deciding") && o.keys.length() > 0 && o.keys.length() == handed
       if step == "gone" && !went {
         db.close()
-        match note_out(w,o,"done",[("ended",base_codec::json_bool(true))],at=orig_at) {
+        match note_out(w,o,"done",[("ended",base_codec::json_bool(true))],at=Some(orig_at)) {
           Ok(_) => settled()
           Err(e) => io_eprintln(w,"handover: " + id + " not marked done: " + e)
         }
@@ -73,8 +73,8 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
           None => ()
         }
         match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))]),None) {
-          Ok(_) => { let _ = note_out(w,o,"failed",ok_extra,at=orig_at) }
-          Err(_) => { let _ = note_out(w,o,"failed",err_extra,at=orig_at) }
+          Ok(_) => { let _ = note_out(w,o,"failed",ok_extra,at=Some(orig_at)) }
+          Err(_) => { let _ = note_out(w,o,"failed",err_extra,at=Some(orig_at)) }
         }
         settled()
         return
@@ -96,7 +96,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
                   forget_arrived(o.data,o.keys)
                   for k in o.keys { (hooks.release_stopped)(k) }
                   if !meta_usage { usage_again_for(w, o.data, o.to) }
-                  match note_out(w,o,"done",[("usage",base_codec::json_bool(meta_usage))],at=orig_at) {
+                  match note_out(w,o,"done",[("usage",base_codec::json_bool(meta_usage))],at=Some(orig_at)) {
                     Ok(_) => settled()
                     Err(e) => io_eprintln(w,"handover: " + id + " not marked done: " + e)
                   }
@@ -118,7 +118,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
         Some(true) => {
           let usage = station_common::json_bool_field(meta,"usage").unwrap_or(false)
           let rows_body = station_common::json_bool_field(meta,"rowsBody").unwrap_or(false)
-          match after_gone(w,o,hooks,db,usage,station_common::json_bool_field(meta,"letters").unwrap_or(false),sent_of(meta),ask,routes,kept_sends=kept_sends,thread_mentions=station_common::json_bool_field(meta,"threadMentions").unwrap_or(false),rows_body=rows_body,at=orig_at) {
+          match after_gone(w,o,hooks,db,usage,station_common::json_bool_field(meta,"letters").unwrap_or(false),sent_of(meta),ask,routes,kept_sends=kept_sends,thread_mentions=station_common::json_bool_field(meta,"threadMentions").unwrap_or(false),rows_body=rows_body,at=Some(orig_at)) {
             Err(e) => { io_eprintln(w,"handover: " + id + " still not shown there: " + e) }
             Ok(_) => settled()
           }
@@ -131,7 +131,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
             Ok(())
           }
           match (match db.set_synchronous_full(drive=true) { Ok(_) => db.tx(take_back); Err(e) => Err(e) }) {
-            Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(restarted_midway(o))),("dropOwed",base_codec::json_bool(true))],at=orig_at); (hooks.changed)(o.keys); settled() }
+            Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(restarted_midway(o))),("dropOwed",base_codec::json_bool(true))],at=Some(orig_at)); (hooks.changed)(o.keys); settled() }
             Err(e) => { io_eprintln(w,"handover: " + id + " not taken back yet: " + e.message) }
           }
         }
