@@ -16,7 +16,7 @@ pub struct TypedFontMessage {
   pub message : String
 }
 
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedFontShare {
   pub got : Int64
   pub bytes : Int64
@@ -163,35 +163,6 @@ fn tf_read_share_map(r : json::Reader) -> Result[Rows[TypedFontShareEntry], json
     tf_put_share(out, k, share)
   }
   Ok(Rows::of(out))
-}
-
-pub impl json::WriteJson for TypedFontShare {
-  fn write_json(self : TypedFontShare, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"got\":")
-    self.got.write_json(sb)
-    sb.write_string(",\"bytes\":")
-    self.bytes.write_json(sb)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedFontShare {
-  fn read_json(r : json::Reader) -> Result[TypedFontShare, json::DecodeError] {
-    r.begin_object()?
-    let mut got : Option[Int64] = None
-    let mut bytes : Option[Int64] = None
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "got" => got = Some(read_exact_i64_key(r, k)?)
-        "bytes" => bytes = Some(read_exact_i64_key(r, k)?)
-        _ => r.skip_value()?
-      }
-    }
-    let got = match got { Some(v) => v; None => return Err(r.missing_key("got")) }
-    let bytes = match bytes { Some(v) => v; None => return Err(r.missing_key("bytes")) }
-    Ok(TypedFontShare::{ got, bytes })
-  }
 }
 
 pub impl json::WriteJson for TypedFontsView {

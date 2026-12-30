@@ -1,79 +1,41 @@
 // What waits on this device from new devices (`lockPrompts`, `shared/shapes/lock.ts` `LockPromptsView`,
 // `shared/shapes/vault.ts` `VaultKeyAsk`), as the core makes it and the app reads it, whole (`view_pipe.pion`).
 // Sensitive (`view_is_sensitive`): never kept past what holds it. Zero `base_codec::Json`.
-// - `created_at`, `until`, `expiresAt`, and `at` are exact `Int64` via `read_exact_i64_key`.
-// - `LockPromptVault.items` and `VaultKeyAsk.vaultItems` are exact `u32` (`0L..=4294967295L`) carried in `Int64`.
-// - Optional fields omit `None` on write and accept omitted or explicit `null` on decode.
-// - `LockPromptsView.asks` and `pendingApprovals` default to `[]` when absent (`1:*@...`), rejecting `null`.
-// - Duplicate known keys are rejected with `r.duplicate_key()` via per-object `seen` bitmasks (before reading values, so `null` then duplicate is rejected).
-// - `LockPairing.time` reuses `read_stamp_fields` (in-place duplicate-key overwrite preserving first-key order).
+// - `created_at`, `until`, `expiresAt`, and `at` are exact `Int64` via `#derive(Json)`.
+// - `LockPromptVault.items` and `VaultKeyAsk.vaultItems` are exact `u32` (`0L..=4294967295L`) carried in `Int64`,
+//   validated by `typed_lock_prompts_valid` in `view_pipe.pion`.
+// - Optional fields omit `None` on write via `strip_null_fields` and accept omitted or explicit `null` on decode.
+// - `LockPromptsView.asks` and `pendingApprovals` default to `[]` when absent, rejecting `null`.
 
 import "json"
 
-fn mark_seen_bit(r : json::Reader, seen : Int, bit : Int) -> Result[Int, json::DecodeError] {
-  if (seen & bit) != 0 {
-    return Err(r.duplicate_key())
-  }
-  Ok(seen | bit)
+fn lp_is_u32(n : Int64) -> Bool {
+  n >= 0L && n <= 4294967295L
 }
 
-fn read_opt_exact_u32(r : json::Reader, k : String) -> Result[Option[Int64], json::DecodeError] {
-  if r.take_null() { Ok(None) } else { Ok(Some(read_exact_u32_key(r, k)?)) }
-}
-
-fn write_opt_str_field(sb : StringBuilder, key : String, value : Option[String]) -> Unit {
-  match value {
-    Some(v) => {
-      sb.write_char(',')
-      json::write_json_string(sb, key)
-      sb.write_char(':')
-      json::write_json_string(sb, v)
+pub fn typed_lock_prompts_valid(v : TypedLockPromptsView) -> Bool {
+  for p in v.pairing.items {
+    match p.handover_vaults {
+      Some(vs) => { for hv in vs.items { if !lp_is_u32(hv.items) { return false } } }
+      None => ()
     }
-    None => ()
   }
-}
-
-fn write_opt_bool_field(sb : StringBuilder, key : String, value : Option[Bool]) -> Unit {
-  match value {
-    Some(v) => {
-      sb.write_char(',')
-      json::write_json_string(sb, key)
-      sb.write_char(':')
-      v.write_json(sb)
+  for a in v.asks.items {
+    match a.vault_items {
+      Some(n) => if !lp_is_u32(n) { return false }
+      None => ()
     }
-    None => ()
   }
-}
-
-fn write_opt_i64_field(sb : StringBuilder, key : String, value : Option[Int64]) -> Unit {
-  match value {
-    Some(v) => {
-      sb.write_char(',')
-      json::write_json_string(sb, key)
-      sb.write_char(':')
-      v.write_json(sb)
+  for p in v.pending_approvals.items {
+    match p.handover_vaults {
+      Some(vs) => { for hv in vs.items { if !lp_is_u32(hv.items) { return false } } }
+      None => ()
     }
-    None => ()
   }
+  true
 }
 
-fn write_opt_vaults_field(sb : StringBuilder, key : String, value : Option[Rows[TypedLockPromptVault]]) -> Unit {
-  match value {
-    Some(v) => {
-      sb.write_char(',')
-      json::write_json_string(sb, key)
-      sb.write_char(':')
-      v.write_json(sb)
-    }
-    None => ()
-  }
-}
-
-fn read_opt_lock_prompt_vaults(r : json::Reader, k : String) -> Result[Option[Rows[TypedLockPromptVault]], json::DecodeError] {
-  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(Rows::read_json(r), k)?)) }
-}
-
-#derive(Eq)
+#derive(Eq, Json)
 pub struct TypedLockPromptWorkspace {
   pub id : String
   pub name : String
@@ -81,103 +43,20 @@ pub struct TypedLockPromptWorkspace {
   pub icon : Option[String]
 }
 
-pub impl json::WriteJson for TypedLockPromptWorkspace {
-  fn write_json(self : TypedLockPromptWorkspace, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"id\":")
-    json::write_json_string(sb, self.id)
-    sb.write_string(",\"name\":")
-    json::write_json_string(sb, self.name)
-    write_opt_str_field(sb, "emoji", self.emoji)
-    write_opt_str_field(sb, "icon", self.icon)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedLockPromptWorkspace {
-  fn read_json(r : json::Reader) -> Result[TypedLockPromptWorkspace, json::DecodeError] {
-    r.begin_object()?
-    let mut id : Option[String] = None
-    let mut name : Option[String] = None
-    let mut emoji : Option[String] = None
-    let mut icon : Option[String] = None
-    let mut seen = 0
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "id" => { seen = mark_seen_bit(r, seen, 1 << 0)?; id = Some(json::at_key(r.read_string(), k)?) }
-        "name" => { seen = mark_seen_bit(r, seen, 1 << 1)?; name = Some(json::at_key(r.read_string(), k)?) }
-        "emoji" => { seen = mark_seen_bit(r, seen, 1 << 2)?; emoji = read_opt_str(r, k)? }
-        "icon" => { seen = mark_seen_bit(r, seen, 1 << 3)?; icon = read_opt_str(r, k)? }
-        _ => r.skip_value()?
-      }
-    }
-    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
-    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-    Ok(TypedLockPromptWorkspace::{ id, name, emoji, icon })
-  }
-}
-
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedLockPromptVault {
   pub id : String
   pub name : String
+  #json(rename = "scope")
   pub vault_scope : String
   pub items : Int64
   pub workspace : String
   pub workspace_name : String
 }
 
-pub impl json::WriteJson for TypedLockPromptVault {
-  fn write_json(self : TypedLockPromptVault, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"id\":")
-    json::write_json_string(sb, self.id)
-    sb.write_string(",\"name\":")
-    json::write_json_string(sb, self.name)
-    sb.write_string(",\"scope\":")
-    json::write_json_string(sb, self.vault_scope)
-    sb.write_string(",\"items\":")
-    self.items.write_json(sb)
-    sb.write_string(",\"workspace\":")
-    json::write_json_string(sb, self.workspace)
-    sb.write_string(",\"workspaceName\":")
-    json::write_json_string(sb, self.workspace_name)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedLockPromptVault {
-  fn read_json(r : json::Reader) -> Result[TypedLockPromptVault, json::DecodeError] {
-    r.begin_object()?
-    let mut id : Option[String] = None
-    let mut name : Option[String] = None
-    let mut vault_scope : Option[String] = None
-    let mut items : Option[Int64] = None
-    let mut workspace : Option[String] = None
-    let mut workspace_name : Option[String] = None
-    let mut seen = 0
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "id" => { seen = mark_seen_bit(r, seen, 1 << 0)?; id = Some(json::at_key(r.read_string(), k)?) }
-        "name" => { seen = mark_seen_bit(r, seen, 1 << 1)?; name = Some(json::at_key(r.read_string(), k)?) }
-        "scope" => { seen = mark_seen_bit(r, seen, 1 << 2)?; vault_scope = Some(json::at_key(r.read_string(), k)?) }
-        "items" => { seen = mark_seen_bit(r, seen, 1 << 3)?; items = Some(read_exact_u32_key(r, k)?) }
-        "workspace" => { seen = mark_seen_bit(r, seen, 1 << 4)?; workspace = Some(json::at_key(r.read_string(), k)?) }
-        "workspaceName" => { seen = mark_seen_bit(r, seen, 1 << 5)?; workspace_name = Some(json::at_key(r.read_string(), k)?) }
-        _ => r.skip_value()?
-      }
-    }
-    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
-    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-    let vault_scope = match vault_scope { Some(v) => v; None => return Err(r.missing_key("scope")) }
-    let items = match items { Some(v) => v; None => return Err(r.missing_key("items")) }
-    let workspace = match workspace { Some(v) => v; None => return Err(r.missing_key("workspace")) }
-    let workspace_name = match workspace_name { Some(v) => v; None => return Err(r.missing_key("workspaceName")) }
-    Ok(TypedLockPromptVault::{ id, name, vault_scope, items, workspace, workspace_name })
-  }
-}
-
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedLockPairing {
   pub device : String
   pub name : String
@@ -193,122 +72,15 @@ pub struct TypedLockPairing {
   pub handover_vaults : Option[Rows[TypedLockPromptVault]]
   pub role_text : Option[String]
   pub workspaces : Rows[TypedLockPromptWorkspace]
+  #json(rename = "created_at")
   pub created_at : Int64
   pub time : Option[Fields[TypedStampEntry]]
   pub until : Int64
   pub until_text : String
 }
 
-pub impl json::WriteJson for TypedLockPairing {
-  fn write_json(self : TypedLockPairing, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"device\":")
-    json::write_json_string(sb, self.device)
-    sb.write_string(",\"name\":")
-    json::write_json_string(sb, self.name)
-    sb.write_string(",\"email\":")
-    json::write_json_string(sb, self.email)
-    sb.write_string(",\"kind\":")
-    json::write_json_string(sb, self.kind)
-    sb.write_string(",\"label\":")
-    json::write_json_string(sb, self.label)
-    sb.write_string(",\"code\":")
-    json::write_json_string(sb, self.code)
-    sb.write_string(",\"deviceText\":")
-    json::write_json_string(sb, self.device_text)
-    write_opt_str_field(sb, "deviceCode", self.device_code)
-    write_opt_str_field(sb, "build", self.build)
-    write_opt_bool_field(sb, "ownRequest", self.own_request)
-    write_opt_bool_field(sb, "willSign", self.will_sign)
-    write_opt_vaults_field(sb, "handoverVaults", self.handover_vaults)
-    write_opt_str_field(sb, "roleText", self.role_text)
-    sb.write_string(",\"workspaces\":")
-    self.workspaces.write_json(sb)
-    sb.write_string(",\"created_at\":")
-    self.created_at.write_json(sb)
-    match self.time {
-      Some(v) => {
-        sb.write_string(",\"time\":")
-        v.write_json(sb)
-      }
-      None => ()
-    }
-    sb.write_string(",\"until\":")
-    self.until.write_json(sb)
-    sb.write_string(",\"untilText\":")
-    json::write_json_string(sb, self.until_text)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedLockPairing {
-  fn read_json(r : json::Reader) -> Result[TypedLockPairing, json::DecodeError] {
-    r.begin_object()?
-    let mut device : Option[String] = None
-    let mut name : Option[String] = None
-    let mut email : Option[String] = None
-    let mut kind : Option[String] = None
-    let mut label : Option[String] = None
-    let mut code : Option[String] = None
-    let mut device_text : Option[String] = None
-    let mut device_code : Option[String] = None
-    let mut build : Option[String] = None
-    let mut own_request : Option[Bool] = None
-    let mut will_sign : Option[Bool] = None
-    let mut handover_vaults : Option[Rows[TypedLockPromptVault]] = None
-    let mut role_text : Option[String] = None
-    let mut workspaces : Option[Rows[TypedLockPromptWorkspace]] = None
-    let mut created_at : Option[Int64] = None
-    let mut time : Option[Fields[TypedStampEntry]] = None
-    let mut until : Option[Int64] = None
-    let mut until_text : Option[String] = None
-    let mut seen = 0
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "device" => { seen = mark_seen_bit(r, seen, 1 << 0)?; device = Some(json::at_key(r.read_string(), k)?) }
-        "name" => { seen = mark_seen_bit(r, seen, 1 << 1)?; name = Some(json::at_key(r.read_string(), k)?) }
-        "email" => { seen = mark_seen_bit(r, seen, 1 << 2)?; email = Some(json::at_key(r.read_string(), k)?) }
-        "kind" => { seen = mark_seen_bit(r, seen, 1 << 3)?; kind = Some(json::at_key(r.read_string(), k)?) }
-        "label" => { seen = mark_seen_bit(r, seen, 1 << 4)?; label = Some(json::at_key(r.read_string(), k)?) }
-        "code" => { seen = mark_seen_bit(r, seen, 1 << 5)?; code = Some(json::at_key(r.read_string(), k)?) }
-        "deviceText" => { seen = mark_seen_bit(r, seen, 1 << 6)?; device_text = Some(json::at_key(r.read_string(), k)?) }
-        "deviceCode" => { seen = mark_seen_bit(r, seen, 1 << 7)?; device_code = read_opt_str(r, k)? }
-        "build" => { seen = mark_seen_bit(r, seen, 1 << 8)?; build = read_opt_str(r, k)? }
-        "ownRequest" => { seen = mark_seen_bit(r, seen, 1 << 9)?; own_request = read_opt_bool(r, k)? }
-        "willSign" => { seen = mark_seen_bit(r, seen, 1 << 10)?; will_sign = read_opt_bool(r, k)? }
-        "handoverVaults" => { seen = mark_seen_bit(r, seen, 1 << 11)?; handover_vaults = read_opt_lock_prompt_vaults(r, k)? }
-        "roleText" => { seen = mark_seen_bit(r, seen, 1 << 12)?; role_text = read_opt_str(r, k)? }
-        "workspaces" => { seen = mark_seen_bit(r, seen, 1 << 13)?; workspaces = Some(json::at_key(Rows::read_json(r), k)?) }
-        "created_at" => { seen = mark_seen_bit(r, seen, 1 << 14)?; created_at = Some(read_exact_i64_key(r, k)?) }
-        "time" => {
-          seen = mark_seen_bit(r, seen, 1 << 15)?
-          time = if r.take_null() { None } else { Some(json::at_key(read_stamp_fields(r), k)?) }
-        }
-        "until" => { seen = mark_seen_bit(r, seen, 1 << 16)?; until = Some(read_exact_i64_key(r, k)?) }
-        "untilText" => { seen = mark_seen_bit(r, seen, 1 << 17)?; until_text = Some(json::at_key(r.read_string(), k)?) }
-        _ => r.skip_value()?
-      }
-    }
-    let device = match device { Some(v) => v; None => return Err(r.missing_key("device")) }
-    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-    let email = match email { Some(v) => v; None => return Err(r.missing_key("email")) }
-    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
-    let label = match label { Some(v) => v; None => return Err(r.missing_key("label")) }
-    let code = match code { Some(v) => v; None => return Err(r.missing_key("code")) }
-    let device_text = match device_text { Some(v) => v; None => return Err(r.missing_key("deviceText")) }
-    let workspaces = match workspaces { Some(v) => v; None => return Err(r.missing_key("workspaces")) }
-    let created_at = match created_at { Some(v) => v; None => return Err(r.missing_key("created_at")) }
-    let until = match until { Some(v) => v; None => return Err(r.missing_key("until")) }
-    let until_text = match until_text { Some(v) => v; None => return Err(r.missing_key("untilText")) }
-    Ok(TypedLockPairing::{
-      device, name, email, kind, label, code, device_text,
-      device_code, build, own_request, will_sign, handover_vaults, role_text,
-      workspaces, created_at, time, until, until_text,
-    })
-  }
-}
-
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedVaultKeyAsk {
   pub workspace : String
   pub workspace_name : String
@@ -329,98 +101,8 @@ pub struct TypedVaultKeyAsk {
   pub at_text : String
 }
 
-pub impl json::WriteJson for TypedVaultKeyAsk {
-  fn write_json(self : TypedVaultKeyAsk, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"workspace\":")
-    json::write_json_string(sb, self.workspace)
-    sb.write_string(",\"workspaceName\":")
-    json::write_json_string(sb, self.workspace_name)
-    sb.write_string(",\"vault\":")
-    json::write_json_string(sb, self.vault)
-    sb.write_string(",\"vaultName\":")
-    json::write_json_string(sb, self.vault_name)
-    sb.write_string(",\"device\":")
-    json::write_json_string(sb, self.device)
-    write_opt_str_field(sb, "sub", self.sub)
-    write_opt_str_field(sb, "box", self.box)
-    sb.write_string(",\"deviceText\":")
-    json::write_json_string(sb, self.device_text)
-    write_opt_str_field(sb, "deviceCode", self.device_code)
-    write_opt_str_field(sb, "ownerName", self.owner_name)
-    write_opt_str_field(sb, "ownerEmail", self.owner_email)
-    write_opt_bool_field(sb, "isOwnDevice", self.is_own_device)
-    write_opt_str_field(sb, "vaultScope", self.vault_scope)
-    write_opt_i64_field(sb, "vaultItems", self.vault_items)
-    write_opt_bool_field(sb, "safeMode", self.safe_mode)
-    sb.write_string(",\"at\":")
-    self.at.write_json(sb)
-    sb.write_string(",\"atText\":")
-    json::write_json_string(sb, self.at_text)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedVaultKeyAsk {
-  fn read_json(r : json::Reader) -> Result[TypedVaultKeyAsk, json::DecodeError] {
-    r.begin_object()?
-    let mut workspace : Option[String] = None
-    let mut workspace_name : Option[String] = None
-    let mut vault : Option[String] = None
-    let mut vault_name : Option[String] = None
-    let mut device : Option[String] = None
-    let mut sub : Option[String] = None
-    let mut box : Option[String] = None
-    let mut device_text : Option[String] = None
-    let mut device_code : Option[String] = None
-    let mut owner_name : Option[String] = None
-    let mut owner_email : Option[String] = None
-    let mut is_own_device : Option[Bool] = None
-    let mut vault_scope : Option[String] = None
-    let mut vault_items : Option[Int64] = None
-    let mut safe_mode : Option[Bool] = None
-    let mut at : Option[Int64] = None
-    let mut at_text : Option[String] = None
-    let mut seen = 0
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "workspace" => { seen = mark_seen_bit(r, seen, 1 << 0)?; workspace = Some(json::at_key(r.read_string(), k)?) }
-        "workspaceName" => { seen = mark_seen_bit(r, seen, 1 << 1)?; workspace_name = Some(json::at_key(r.read_string(), k)?) }
-        "vault" => { seen = mark_seen_bit(r, seen, 1 << 2)?; vault = Some(json::at_key(r.read_string(), k)?) }
-        "vaultName" => { seen = mark_seen_bit(r, seen, 1 << 3)?; vault_name = Some(json::at_key(r.read_string(), k)?) }
-        "device" => { seen = mark_seen_bit(r, seen, 1 << 4)?; device = Some(json::at_key(r.read_string(), k)?) }
-        "sub" => { seen = mark_seen_bit(r, seen, 1 << 5)?; sub = read_opt_str(r, k)? }
-        "box" => { seen = mark_seen_bit(r, seen, 1 << 6)?; box = read_opt_str(r, k)? }
-        "deviceText" => { seen = mark_seen_bit(r, seen, 1 << 7)?; device_text = Some(json::at_key(r.read_string(), k)?) }
-        "deviceCode" => { seen = mark_seen_bit(r, seen, 1 << 8)?; device_code = read_opt_str(r, k)? }
-        "ownerName" => { seen = mark_seen_bit(r, seen, 1 << 9)?; owner_name = read_opt_str(r, k)? }
-        "ownerEmail" => { seen = mark_seen_bit(r, seen, 1 << 10)?; owner_email = read_opt_str(r, k)? }
-        "isOwnDevice" => { seen = mark_seen_bit(r, seen, 1 << 11)?; is_own_device = read_opt_bool(r, k)? }
-        "vaultScope" => { seen = mark_seen_bit(r, seen, 1 << 12)?; vault_scope = read_opt_str(r, k)? }
-        "vaultItems" => { seen = mark_seen_bit(r, seen, 1 << 13)?; vault_items = read_opt_exact_u32(r, k)? }
-        "safeMode" => { seen = mark_seen_bit(r, seen, 1 << 14)?; safe_mode = read_opt_bool(r, k)? }
-        "at" => { seen = mark_seen_bit(r, seen, 1 << 15)?; at = Some(read_exact_i64_key(r, k)?) }
-        "atText" => { seen = mark_seen_bit(r, seen, 1 << 16)?; at_text = Some(json::at_key(r.read_string(), k)?) }
-        _ => r.skip_value()?
-      }
-    }
-    let workspace = match workspace { Some(v) => v; None => return Err(r.missing_key("workspace")) }
-    let workspace_name = match workspace_name { Some(v) => v; None => return Err(r.missing_key("workspaceName")) }
-    let vault = match vault { Some(v) => v; None => return Err(r.missing_key("vault")) }
-    let vault_name = match vault_name { Some(v) => v; None => return Err(r.missing_key("vaultName")) }
-    let device = match device { Some(v) => v; None => return Err(r.missing_key("device")) }
-    let device_text = match device_text { Some(v) => v; None => return Err(r.missing_key("deviceText")) }
-    let at = match at { Some(v) => v; None => return Err(r.missing_key("at")) }
-    let at_text = match at_text { Some(v) => v; None => return Err(r.missing_key("atText")) }
-    Ok(TypedVaultKeyAsk::{
-      workspace, workspace_name, vault, vault_name, device, sub, box,
-      device_text, device_code, owner_name, owner_email, is_own_device,
-      vault_scope, vault_items, safe_mode, at, at_text,
-    })
-  }
-}
-
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedLockPendingApproval {
   pub id : String
   pub device : String
@@ -435,143 +117,18 @@ pub struct TypedLockPendingApproval {
   pub handover_vaults : Option[Rows[TypedLockPromptVault]]
   pub role_text : Option[String]
   pub workspaces : Rows[TypedLockPromptWorkspace]
+  #json(rename = "created_at")
   pub created_at : Int64
   pub expires_at : Int64
   pub until_text : String
 }
 
-pub impl json::WriteJson for TypedLockPendingApproval {
-  fn write_json(self : TypedLockPendingApproval, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"id\":")
-    json::write_json_string(sb, self.id)
-    sb.write_string(",\"device\":")
-    json::write_json_string(sb, self.device)
-    sb.write_string(",\"name\":")
-    json::write_json_string(sb, self.name)
-    sb.write_string(",\"email\":")
-    json::write_json_string(sb, self.email)
-    sb.write_string(",\"kind\":")
-    json::write_json_string(sb, self.kind)
-    sb.write_string(",\"label\":")
-    json::write_json_string(sb, self.label)
-    sb.write_string(",\"deviceText\":")
-    json::write_json_string(sb, self.device_text)
-    write_opt_str_field(sb, "deviceCode", self.device_code)
-    write_opt_bool_field(sb, "ownRequest", self.own_request)
-    write_opt_bool_field(sb, "willSign", self.will_sign)
-    write_opt_vaults_field(sb, "handoverVaults", self.handover_vaults)
-    write_opt_str_field(sb, "roleText", self.role_text)
-    sb.write_string(",\"workspaces\":")
-    self.workspaces.write_json(sb)
-    sb.write_string(",\"created_at\":")
-    self.created_at.write_json(sb)
-    sb.write_string(",\"expiresAt\":")
-    self.expires_at.write_json(sb)
-    sb.write_string(",\"untilText\":")
-    json::write_json_string(sb, self.until_text)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedLockPendingApproval {
-  fn read_json(r : json::Reader) -> Result[TypedLockPendingApproval, json::DecodeError] {
-    r.begin_object()?
-    let mut id : Option[String] = None
-    let mut device : Option[String] = None
-    let mut name : Option[String] = None
-    let mut email : Option[String] = None
-    let mut kind : Option[String] = None
-    let mut label : Option[String] = None
-    let mut device_text : Option[String] = None
-    let mut device_code : Option[String] = None
-    let mut own_request : Option[Bool] = None
-    let mut will_sign : Option[Bool] = None
-    let mut handover_vaults : Option[Rows[TypedLockPromptVault]] = None
-    let mut role_text : Option[String] = None
-    let mut workspaces : Option[Rows[TypedLockPromptWorkspace]] = None
-    let mut created_at : Option[Int64] = None
-    let mut expires_at : Option[Int64] = None
-    let mut until_text : Option[String] = None
-    let mut seen = 0
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "id" => { seen = mark_seen_bit(r, seen, 1 << 0)?; id = Some(json::at_key(r.read_string(), k)?) }
-        "device" => { seen = mark_seen_bit(r, seen, 1 << 1)?; device = Some(json::at_key(r.read_string(), k)?) }
-        "name" => { seen = mark_seen_bit(r, seen, 1 << 2)?; name = Some(json::at_key(r.read_string(), k)?) }
-        "email" => { seen = mark_seen_bit(r, seen, 1 << 3)?; email = Some(json::at_key(r.read_string(), k)?) }
-        "kind" => { seen = mark_seen_bit(r, seen, 1 << 4)?; kind = Some(json::at_key(r.read_string(), k)?) }
-        "label" => { seen = mark_seen_bit(r, seen, 1 << 5)?; label = Some(json::at_key(r.read_string(), k)?) }
-        "deviceText" => { seen = mark_seen_bit(r, seen, 1 << 6)?; device_text = Some(json::at_key(r.read_string(), k)?) }
-        "deviceCode" => { seen = mark_seen_bit(r, seen, 1 << 7)?; device_code = read_opt_str(r, k)? }
-        "ownRequest" => { seen = mark_seen_bit(r, seen, 1 << 8)?; own_request = read_opt_bool(r, k)? }
-        "willSign" => { seen = mark_seen_bit(r, seen, 1 << 9)?; will_sign = read_opt_bool(r, k)? }
-        "handoverVaults" => { seen = mark_seen_bit(r, seen, 1 << 10)?; handover_vaults = read_opt_lock_prompt_vaults(r, k)? }
-        "roleText" => { seen = mark_seen_bit(r, seen, 1 << 11)?; role_text = read_opt_str(r, k)? }
-        "workspaces" => { seen = mark_seen_bit(r, seen, 1 << 12)?; workspaces = Some(json::at_key(Rows::read_json(r), k)?) }
-        "created_at" => { seen = mark_seen_bit(r, seen, 1 << 13)?; created_at = Some(read_exact_i64_key(r, k)?) }
-        "expiresAt" => { seen = mark_seen_bit(r, seen, 1 << 14)?; expires_at = Some(read_exact_i64_key(r, k)?) }
-        "untilText" => { seen = mark_seen_bit(r, seen, 1 << 15)?; until_text = Some(json::at_key(r.read_string(), k)?) }
-        _ => r.skip_value()?
-      }
-    }
-    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
-    let device = match device { Some(v) => v; None => return Err(r.missing_key("device")) }
-    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
-    let email = match email { Some(v) => v; None => return Err(r.missing_key("email")) }
-    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
-    let label = match label { Some(v) => v; None => return Err(r.missing_key("label")) }
-    let device_text = match device_text { Some(v) => v; None => return Err(r.missing_key("deviceText")) }
-    let workspaces = match workspaces { Some(v) => v; None => return Err(r.missing_key("workspaces")) }
-    let created_at = match created_at { Some(v) => v; None => return Err(r.missing_key("created_at")) }
-    let expires_at = match expires_at { Some(v) => v; None => return Err(r.missing_key("expiresAt")) }
-    let until_text = match until_text { Some(v) => v; None => return Err(r.missing_key("untilText")) }
-    Ok(TypedLockPendingApproval::{
-      id, device, name, email, kind, label, device_text,
-      device_code, own_request, will_sign, handover_vaults, role_text,
-      workspaces, created_at, expires_at, until_text,
-    })
-  }
-}
-
-#derive(Eq)
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedLockPromptsView {
   pub pairing : Rows[TypedLockPairing]
+  #json(default = Rows::of([]))
   pub asks : Rows[TypedVaultKeyAsk]
+  #json(default = Rows::of([]))
   pub pending_approvals : Rows[TypedLockPendingApproval]
-}
-
-pub impl json::WriteJson for TypedLockPromptsView {
-  fn write_json(self : TypedLockPromptsView, sb : StringBuilder) -> Unit {
-    sb.write_string("{\"pairing\":")
-    self.pairing.write_json(sb)
-    sb.write_string(",\"asks\":")
-    self.asks.write_json(sb)
-    sb.write_string(",\"pendingApprovals\":")
-    self.pending_approvals.write_json(sb)
-    sb.write_char('}')
-  }
-}
-
-pub impl json::FromJson for TypedLockPromptsView {
-  fn read_json(r : json::Reader) -> Result[TypedLockPromptsView, json::DecodeError] {
-    r.begin_object()?
-    let mut pairing : Option[Rows[TypedLockPairing]] = None
-    let mut asks : Option[Rows[TypedVaultKeyAsk]] = None
-    let mut pending_approvals : Option[Rows[TypedLockPendingApproval]] = None
-    let mut seen = 0
-    while r.next_key()? {
-      let k = r.key()
-      match k {
-        "pairing" => { seen = mark_seen_bit(r, seen, 1 << 0)?; pairing = Some(json::at_key(Rows::read_json(r), k)?) }
-        "asks" => { seen = mark_seen_bit(r, seen, 1 << 1)?; asks = Some(json::at_key(Rows::read_json(r), k)?) }
-        "pendingApprovals" => { seen = mark_seen_bit(r, seen, 1 << 2)?; pending_approvals = Some(json::at_key(Rows::read_json(r), k)?) }
-        _ => r.skip_value()?
-      }
-    }
-    let pairing = match pairing { Some(v) => v; None => return Err(r.missing_key("pairing")) }
-    let asks = match asks { Some(v) => v; None => Rows::of([]) }
-    let pending_approvals = match pending_approvals { Some(v) => v; None => Rows::of([]) }
-    Ok(TypedLockPromptsView::{ pairing, asks, pending_approvals })
-  }
 }

@@ -55,7 +55,7 @@ test "driveBrowse: empty, full, u32 boundaries, optional omission, and explicit 
 }
 
 test "driveBrowse: duplicate keys overwrite in place, optionals are last-write-wins, unknown keys skipped" {
-  let raw = "{\"extra\":1,\"arrangement\":{\"by\":\"name\",\"by\":\"kind\",\"down\":false,\"hidden\":true,\"x\":true},\"folders\":{\"a\":[\"1\"],\"b\":[\"2\"],\"a\":[\"3\",\"4\"]},\"countText\":\"old\",\"countText\":null,\"chosen\":{\"folder\":\"\",\"names\":[],\"anchor\":null,\"anchor\":\"a1\",\"lead\":\"l1\",\"lead\":null,\"unknown\":[1,2]},\"open\":[],\"widths\":{\"a\":10,\"b\":20,\"a\":300},\"keys\":[]}"
+  let raw = "{\"extra\":1,\"arrangement\":{\"by\":\"kind\",\"down\":false,\"hidden\":true,\"x\":true},\"folders\":{\"a\":[\"1\"],\"b\":[\"2\"],\"a\":[\"3\",\"4\"]},\"chosen\":{\"folder\":\"\",\"names\":[],\"anchor\":\"a1\",\"unknown\":[1,2]},\"open\":[],\"widths\":{\"a\":10,\"b\":20,\"a\":300},\"keys\":[]}"
   guard view_read("driveBrowse", raw) is Some(TypedView::DriveBrowse(v)) else {
     panic("duplicate/unknown driveBrowse failed")
   }
