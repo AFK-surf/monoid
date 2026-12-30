@@ -6,7 +6,6 @@ import "crypto"
 import "host_runtime"
 import "host_shim"
 import "plugin_proto" as proto
-import "plugin_registry" as reg
 import "wasm_vm"
 
 /// Maximum concurrent background long-poll `ConnectHttp` batches per driver.
@@ -52,6 +51,14 @@ pub struct ConnectCardReq {
   pub choice : String
   pub reason : String
   pub by_name : String
+}
+
+/// Typing indicator request for `OP_CONNECT_TYPING` (`v1alpha2`).
+pub struct ConnectTypingReq {
+  pub channel : String
+  pub thread_id : String
+  pub message_id : String
+  pub status : String
 }
 
 /// Result returned by `OP_CONNECT_MEDIA_DOWNLOAD`.
@@ -117,7 +124,7 @@ fn ConnectDriver::ensure_instance(self : ConnectDriver) -> Result[wasm_vm::WasmI
     }
   }
   let run = self.make_run(proto::OP_CONNECT_START, CONNECT_OP_MS)
-  match run.invoke(inst, "monoid_plugin_init", [], proto::obj([])) {
+  match run.invoke(inst, "monoid_plugin_init", [], self.config) {
     Ok(a) =>
     match proto::parse_result(a) {
       Ok(proto::InvokeResult::Done(_)) => {
@@ -156,7 +163,7 @@ fn ConnectDriver::release_instance(self : ConnectDriver) -> Unit {
   }
 }
 
-fn ConnectDriver::make_run(self : ConnectDriver, op : Int, budget : Int64, cls~ : proto::OpClass = proto::OpClass::Connect) -> Run {
+fn ConnectDriver::make_run(self : ConnectDriver, op : Int, budget : Int64, cls~ : proto::OpClass = proto::OpClass::Connect, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64()) -> Run {
   let seat = match self.chat { Some(c) => Some(c.seat); None => None }
   let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() } }
   Run::{
@@ -175,7 +182,13 @@ fn ConnectDriver::make_run(self : ConnectDriver, op : Int, budget : Int64, cls~ 
     config: self.config,
     kv_store_id: self.kv_store_key(),
     media: self.media,
+    max_media_bytes,
   }
+}
+
+enum LongPollDispatch {
+  Dispatched
+  Immediate(Array[proto::AsyncResult])
 }
 
 fn is_long_poll_effect(e : proto::Effect) -> Bool {
@@ -197,9 +210,14 @@ fn has_long_poll_effect(effects : Array[proto::Effect]) -> Bool {
 fn ConnectDriver::finish_op_ran(self : ConnectDriver, ran : Ran) -> Result[proto::Json, String] {
   match self.counted(ran) {
     Ran::Trapped(why) => {
-      self.release_instance()
+      if self.is_v2() && self.chat.is_none() {
+        self.release_instance()
+        self.let_go()
+      }
       if self.stopped_by_faults() {
         self.quarantine()
+      } else if self.is_v2() && self.chat.is_none() && self.started && !self.auth_stopped {
+        self.down()
       }
       Err("the plugin failed: " + why)
     }
@@ -212,7 +230,7 @@ fn ConnectDriver::finish_op_ran(self : ConnectDriver, ran : Ran) -> Result[proto
   }
 }
 
-fn ConnectDriver::op_v2(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, bg : Option[Scope]) -> Result[proto::Json, String] {
+fn ConnectDriver::op_v2(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, bg : Option[Scope], allow_bg~ : Bool = false, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64()) -> Result[proto::Json, String] {
   if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
     self.quarantine()
   }
@@ -225,7 +243,7 @@ fn ConnectDriver::op_v2(self : ConnectDriver, op : Int, req : proto::Json, budge
     Ok(i) => i
     Err(r) => return self.finish_op_ran(r)
   }
-  let run = self.make_run(op, budget)
+  let run = self.make_run(op, budget, max_media_bytes=max_media_bytes)
   let full_req = match req {
     proto::Json::Obj(fs) => {
       let all = fs.copy()
@@ -248,7 +266,7 @@ fn ConnectDriver::op_v2(self : ConnectDriver, op : Int, req : proto::Json, budge
     Ok(a) => a
     Err(r) => return self.finish_op_ran(r)
   }
-  self.drive_v2_loop(inst, run, answer, bg)
+  self.drive_v2_loop(inst, run, answer, bg, allow_bg)
 }
 
 fn ConnectDriver::op_v2_resume(self : ConnectDriver, state : String, results : Array[proto::AsyncResult], bg : Option[Scope]) -> Result[proto::Json, String] {
@@ -277,10 +295,10 @@ fn ConnectDriver::op_v2_resume(self : ConnectDriver, state : String, results : A
     Ok(a) => a
     Err(r) => return self.finish_op_ran(r)
   }
-  self.drive_v2_loop(inst, run, answer, bg)
+  self.drive_v2_loop(inst, run, answer, bg, true)
 }
 
-fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstance, run : Run, initial_answer : String, bg : Option[Scope]) -> Result[proto::Json, String] {
+fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstance, run : Run, initial_answer : String, bg : Option[Scope], allow_bg : Bool) -> Result[proto::Json, String] {
   let steps_most = least(self.m.limits.max_async_steps, HOST_STEPS_MOST)
   let mut steps = 0L
   let mut answer = initial_answer
@@ -293,34 +311,19 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
     if state != "" && steps >= steps_most {
       return self.finish_op_ran(answered("max_async_steps", "more than " + steps_most.to_string() + " continuations"))
     }
-    if state != "" && !self.in_drain && has_long_poll_effect(effects) {
+    let sync_results = if allow_bg && state != "" && !self.in_drain && has_long_poll_effect(effects) {
       match self.async_inbox {
-        Some(inbox) if self.async_transport.is_some() || (self.async_wake >= 0 && bg.is_some()) => {
-          if self.inflight_async >= MAX_INFLIGHT_ASYNC {
-            let results = self.perform_reject_long_polls(run, effects, "concurrency", "too many async operations in flight")
-            let (withheld, _) = proto::withhold_secret_echoes(self.given, results)
-            steps = steps + 1L
-            let next = match proto::async_request_json(state, withheld, run.env.now_ms) {
-              proto::Json::Obj(fs) => {
-                fs.push(("config", run.config))
-                proto::Json::Obj(fs)
-              }
-              j => j
-            }
-            answer = match run.invoke(inst, "monoid_plugin_invoke", [proto::OP_ASYNC_COMPLETE.to_int64()], next) {
-              Ok(a) => a
-              Err(r) => return self.finish_op_ran(r)
-            }
-            continue
-          }
-          if self.dispatch_long_poll(run, effects, state, inbox, bg) {
-            return self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null)))
-          }
+        Some(inbox) if self.async_transport.is_some() || (self.async_wake >= 0 && bg.is_some()) =>
+        match self.dispatch_long_poll(run, effects, state, inbox, bg) {
+          LongPollDispatch::Dispatched => return self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null)))
+          LongPollDispatch::Immediate(rs) => rs
         }
-        _ => ()
+        _ => run.perform_all(effects)
       }
+    } else {
+      run.perform_all(effects)
     }
-    let (results, _) = proto::withhold_secret_echoes(self.given, run.perform_all(effects))
+    let (results, _) = proto::withhold_secret_echoes(self.given, sync_results)
     if state == "" {
       return self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null)))
     }
@@ -340,40 +343,20 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
   self.finish_op_ran(answered("unreachable", ""))
 }
 
-fn ConnectDriver::perform_reject_long_polls(self : ConnectDriver, run : Run, effects : Array[proto::Effect], code : String, msg : String) -> Array[proto::AsyncResult] {
-  let out : Array[proto::AsyncResult] = []
-  for e in effects {
-    if is_long_poll_effect(e) {
-      let id = proto::effect_id(e)
-      if id != 0L {
-        out.push(proto::AsyncResult::Failed(id, code, msg))
-      }
-    } else {
-      for r in run.perform_all([e]) {
-        out.push(r)
-      }
-    }
-  }
-  out
-}
-
 // Runs all non-long-poll effects synchronously on the driver thread in order, prepares every long-poll
 // `ConnectHttp` request (DNS, SSRF, secret injection, `bodyFile`, `stage_media` checks) into `Send`-safe
-// `AsyncHttpJob`, and dispatches via `async_transport` channel or a `shell_send` worker thread.
-fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : Array[proto::Effect], state : String, inbox : ConnectInbox, bg : Option[Scope]) -> Bool {
+// `AsyncHttpJob`, and dispatches non-blockingly via `async_transport.try_send` or a `shell_send` worker thread.
+// Never falls back to `run.perform_all(effects)` so prior side effects can never execute twice.
+fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : Array[proto::Effect], state : String, inbox : ConnectInbox, bg : Option[Scope]) -> LongPollDispatch {
   let m = self.m
   let pre_results : Array[proto::AsyncResult] = []
   let asks : Array[AsyncHttpAsk] = []
   let mut awaiting = 0L
-  let secret_fn = self.env.secret
   let plugin_id = self.id
-  let secret = fn(key : String, host : String) { secret_fn(plugin_id, key, host) }
+  let secret = fn(key : String, host : String) { (run.env.secret)(plugin_id, key, host) }
   for e in effects {
     let id = proto::effect_id(e)
-    let checked = match run.over() {
-      Some(_) => Err(proto::policy_err("stopped", "the call is over"))
-      None => proto::check_effect(m, proto::OpClass::Connect, e)
-    }
+    let checked = run.check_effect_allowed(e)
     let refused = match checked {
       Err(pe) => Some(pe)
       Ok(_) =>
@@ -389,9 +372,14 @@ fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : 
       if id != 0L {
         pre_results.push(proto::AsyncResult::Failed(id, pe.code, pe.message))
       }
-      (None, proto::Effect::ConnectHttp(_, creq)) if creq.timeout_ms > 0L => {
-        let slot = pre_results.length()
-        match prepare_connect_http_ask(m, slot, id, creq, secret, self.env.net, self.given, run.deadline, self.env.stop, self.env.clock, self.media) {
+      (None, proto::Effect::ConnectHttp(_, creq)) if creq.timeout_ms > 0L =>
+      if self.inflight_async + asks.length() >= MAX_INFLIGHT_ASYNC {
+        if id != 0L {
+          pre_results.push(proto::AsyncResult::Failed(id, "concurrency", "too many async operations in flight"))
+        }
+      } else {
+        let slot = if id != 0L { pre_results.length() } else { -1 }
+        match prepare_connect_http_ask(m, slot, id, creq, secret, self.env.net, self.given, run.deadline, self.env.stop, self.env.clock, self.media, max_media_bytes=run.max_media_bytes) {
           Ok(ask) => {
             if id != 0L {
               pre_results.push(proto::AsyncResult::Failed(id, "unreachable", ""))
@@ -404,46 +392,18 @@ fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : 
           }
         }
       }
-      (None, _) if is_connect_effect(e) => {
-        let r = self.perform(e)
+      (None, _) => {
+        let r = run.perform_single(e, secret)
         if id != 0L {
           pre_results.push(r)
         }
-      }
-      (None, proto::Effect::ConnectHttp(_, creq)) => {
-        let r = connect_http_fetch(m, id, creq, secret, self.env.net, self.given, run.deadline, self.env.stop, self.env.clock, self.media)
-        if id != 0L {
-          pre_results.push(r)
-        }
-      }
-      (None, proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref, enc)) => {
-        let r = match begin_fetch(m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, run.deadline, self.env.stop, self.env.clock, body_encoding=enc) {
-          Ok(f) =>
-          match f.finish() {
-            Ok((status, rh, rb)) => proto::AsyncResult::HttpResponse(id, status, rh, rb)
-            Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
-          }
-          Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
-        }
-        if id != 0L {
-          pre_results.push(r)
-        }
-      }
-      (None, proto::Effect::KvGet(_, _)) | (None, proto::Effect::KvPut(_, _, _)) | (None, proto::Effect::KvDel(_, _)) => {
-        let r = kv_effect(self.tools.kv, self.tools.data, self.ws, m, e, store_id=self.kv_store_key())
-        if id != 0L {
-          pre_results.push(r)
-        }
-      }
-      _ =>
-      if id != 0L {
-        pre_results.push(proto::AsyncResult::Failed(id, "effect_forbidden", "a connect may not ask for `" + proto::effect_kind(e) + "`"))
       }
     }
   }
   if asks.length() == 0 {
-    return false
+    return LongPollDispatch::Immediate(pre_results)
   }
+  let req_count = asks.length()
   let job = AsyncHttpJob::{
     generation: self.generation,
     state,
@@ -454,35 +414,47 @@ fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : 
     requests: asks.to_imm(),
   }
   match self.async_transport {
-    Some(ch) => {
-      self.inflight_async = self.inflight_async + 1
-      let _ = ch.send(job)
-      true
+    Some(ch) =>
+    if ch.try_send(job) is Ok(true) {
+      self.inflight_async = self.inflight_async + req_count
+      LongPollDispatch::Dispatched
+    } else {
+      for a in asks {
+        if a.id != 0L && a.slot >= 0 && a.slot < pre_results.length() {
+          pre_results[a.slot] = proto::AsyncResult::Failed(a.id, "concurrency", "async transport queue full or closed")
+        }
+      }
+      LongPollDispatch::Immediate(pre_results)
     }
     None =>
     match bg {
       Some(sc) if self.async_wake >= 0 => {
-        self.inflight_async = self.inflight_async + 1
-        let wake = self.async_wake
+        self.inflight_async = self.inflight_async + req_count
         let ca_pem = self.ca_pem
         let media_dir = self.media_dir
         spawn(sc, fn() -> Unit {
-          run_async_http_job_shell(job, wake, ca_pem, media_dir)
+          run_async_http_job_shell(job, ca_pem, media_dir)
         })
-        true
+        LongPollDispatch::Dispatched
       }
-      _ => false
+      _ => {
+        for a in asks {
+          if a.id != 0L && a.slot >= 0 && a.slot < pre_results.length() {
+            pre_results[a.slot] = proto::AsyncResult::Failed(a.id, "network", "async transport unavailable")
+          }
+        }
+        LongPollDispatch::Immediate(pre_results)
+      }
     }
   }
 }
 
-fn ConnectDriver::handle_async_done(self : ConnectDriver, gen : Int64, state : String, results_json : String, added_given : ImmArray[String], bg : Option[Scope]) -> Unit {
+fn ConnectDriver::handle_async_done(self : ConnectDriver, gen : Int64, state : String, results_json : String, added_given : ImmArray[String], count : Int, bg : Option[Scope]) -> Unit {
   if gen != self.generation || !self.started || self.quarantined {
     return
   }
-  if self.inflight_async > 0 {
-    self.inflight_async = self.inflight_async - 1
-  }
+  let dec = if count > 0 { count } else { 1 }
+  self.inflight_async = if self.inflight_async >= dec { self.inflight_async - dec } else { 0 }
   for v in added_given {
     if !self.given.contains(v) {
       self.given.push(v)
@@ -496,11 +468,11 @@ fn ConnectDriver::handle_async_done(self : ConnectDriver, gen : Int64, state : S
 }
 
 fn ConnectDriver::maybe_down(self : ConnectDriver) -> Unit {
-  if self.auth_stopped || !self.started || self.quarantined || self.signals {
+  if self.auth_stopped || !self.started || self.quarantined || self.signals || self.inflight_async > 0 {
     return
   }
   if self.is_v2() && proto::connect_has_transport(self.m, "http_poll") {
-    if self.conns.length() == 0 && self.inflight_async == 0 && self.timers.length() == 0 {
+    if self.conns.length() == 0 && self.timers.length() == 0 {
       self.down()
     }
   } else if self.conns.length() == 0 {
@@ -525,6 +497,7 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
     } else if state == "connected" {
       self.backoff = BACKOFF_FIRST_MS
       self.unreached = false
+      self.restart_at = -1L
     }
     match self.on_event {
       Some(cb) => cb(ConnectEvent::{ plugin: self.id, instance_id: self.instance_id, ws: self.ws, event_type, author: "", payload: ev, ts: "" })
@@ -552,9 +525,9 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
   self.emitted = self.emitted + 1
   let msg_id = proto::jstr_or(ev, "messageId", "")
   let ts = if msg_id != "" {
-    "p-" + crypto::sha256_hex((self.id + "\n" + msg_id).to_bytes()).slice(0, 32)
+    "p-" + crypto::sha256_hex((self.id + "\n" + self.instance_id + "\n" + channel + "\n" + msg_id).to_bytes()).slice(0, 32)
   } else if self.frame != "" {
-    "p-" + crypto::sha256_hex((self.id + "\n" + self.frame + "\n" + self.emitted.to_string()).to_bytes()).slice(0, 32)
+    "p-" + crypto::sha256_hex((self.id + "\n" + self.instance_id + "\n" + channel + "\n" + self.frame + "\n" + self.emitted.to_string()).to_bytes()).slice(0, 32)
   } else {
     self.seq = self.seq + 1L
     "p-" + self.now().to_string() + "-" + self.seq.to_string()
@@ -571,8 +544,17 @@ fn ConnectDriver::perform_connect_event(self : ConnectDriver, id : Int64, ev : p
 
 /// Sends a `v1alpha2` outbound message (`OP_CONNECT_POST`) and returns `{ message_id, thread_id }`.
 pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : Option[Scope] = None) -> Result[ConnectPostResult, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
+  }
+  if self.is_v2() && req.attachments.length() > 0 && !proto::connect_has_capability(self.m, "attachments_out") {
+    return Err("capability_missing: connect does not declare `attachments_out`")
+  }
+  if self.is_v2() && req.card != "" && !proto::connect_has_capability(self.m, "cards.options") && !proto::connect_has_capability(self.m, "cards.text") {
+    return Err("capability_missing: connect does not declare `cards.options` or `cards.text`")
   }
   let msg : Array[(String, proto::Json)] = [("thread", proto::js(req.channel)), ("text", proto::js(req.text))]
   if req.thread_id != "" {
@@ -598,7 +580,7 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
     msg.push(("attachments", proto::Json::Arr(atts)))
   }
   let fs = self.with_instance_id([("message", proto::obj(msg))])
-  let j = self.op_with_bg(proto::OP_CONNECT_POST, proto::obj(fs), CONNECT_OP_MS, bg)?
+  let j = self.op_with_bg(proto::OP_CONNECT_POST, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=false)?
   Ok(ConnectPostResult::{
     message_id: proto::jstr_or(j, "messageId", proto::jstr_or(j, "id", "")),
     thread_id: proto::jstr_or(j, "threadId", req.thread_id),
@@ -607,6 +589,9 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
 
 /// Edits an external message (`OP_CONNECT_EDIT`), gated on connect capability `edit`.
 pub fn ConnectDriver::edit(self : ConnectDriver, channel : String, message_id : String, text : String, bg~ : Option[Scope] = None) -> Result[Unit, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
   }
@@ -614,12 +599,15 @@ pub fn ConnectDriver::edit(self : ConnectDriver, channel : String, message_id : 
     return Err("capability_missing: connect does not declare `edit`")
   }
   let msg = proto::obj([("thread", proto::js(channel)), ("messageId", proto::js(message_id)), ("text", proto::js(text))])
-  let _ = self.op_v2(proto::OP_CONNECT_EDIT, proto::obj(self.with_instance_id([("message", msg)])), CONNECT_OP_MS, bg)?
+  let _ = self.op_v2(proto::OP_CONNECT_EDIT, proto::obj(self.with_instance_id([("message", msg)])), CONNECT_OP_MS, bg, allow_bg=false)?
   Ok(())
 }
 
 /// Deletes an external message (`OP_CONNECT_DELETE`), gated on connect capability `delete`.
 pub fn ConnectDriver::delete(self : ConnectDriver, channel : String, message_id : String, bg~ : Option[Scope] = None) -> Result[Unit, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
   }
@@ -627,12 +615,15 @@ pub fn ConnectDriver::delete(self : ConnectDriver, channel : String, message_id 
     return Err("capability_missing: connect does not declare `delete`")
   }
   let msg = proto::obj([("thread", proto::js(channel)), ("messageId", proto::js(message_id))])
-  let _ = self.op_v2(proto::OP_CONNECT_DELETE, proto::obj(self.with_instance_id([("message", msg)])), CONNECT_OP_MS, bg)?
+  let _ = self.op_v2(proto::OP_CONNECT_DELETE, proto::obj(self.with_instance_id([("message", msg)])), CONNECT_OP_MS, bg, allow_bg=false)?
   Ok(())
 }
 
 /// Sends a typing indicator (`OP_CONNECT_TYPING`), gated on connect capability `typing`.
 pub fn ConnectDriver::typing(self : ConnectDriver, channel : String, thread_id~ : String = "", message_id~ : String = "", status~ : String = "typing", bg~ : Option[Scope] = None) -> Result[Unit, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
   }
@@ -643,12 +634,15 @@ pub fn ConnectDriver::typing(self : ConnectDriver, channel : String, thread_id~ 
   if message_id != "" {
     fs.push(("messageId", proto::js(message_id)))
   }
-  let _ = self.op_v2(proto::OP_CONNECT_TYPING, proto::obj(fs), CONNECT_OP_MS, bg)?
+  let _ = self.op_v2(proto::OP_CONNECT_TYPING, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=false)?
   Ok(())
 }
 
 /// Answers or closes an interactive card (`OP_CONNECT_CARD` `v1alpha2`).
 pub fn ConnectDriver::card_v2(self : ConnectDriver, req : ConnectCardReq, bg~ : Option[Scope] = None) -> Result[Unit, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
   }
@@ -677,13 +671,16 @@ pub fn ConnectDriver::card_v2(self : ConnectDriver, req : ConnectCardReq, bg~ : 
   if req.by_name != "" {
     body.push(("byName", proto::js(req.by_name)))
   }
-  let _ = self.op_with_bg(proto::OP_CONNECT_CARD, proto::obj(self.with_instance_id([("card", proto::obj(body))])), CONNECT_OP_MS, bg)?
+  let _ = self.op_with_bg(proto::OP_CONNECT_CARD, proto::obj(self.with_instance_id([("card", proto::obj(body))])), CONNECT_OP_MS, bg, allow_bg=false)?
   Ok(())
 }
 
 /// Downloads an inbound media attachment via zero-copy staging (`OP_CONNECT_MEDIA_DOWNLOAD`),
 /// gated on connect capability `attachments_in`.
 pub fn ConnectDriver::media_download(self : ConnectDriver, file_json : String, max_bytes_text : String, bg~ : Option[Scope] = None) -> Result[ConnectMediaResult, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
   }
@@ -703,74 +700,15 @@ pub fn ConnectDriver::media_download(self : ConnectDriver, file_json : String, m
     }
   }
   let fs = self.with_instance_id([("file", file_j), ("maxBytes", proto::ji(max_bytes))])
-  let j = self.op_v2(proto::OP_CONNECT_MEDIA_DOWNLOAD, proto::obj(fs), CONNECT_OP_MS, bg)?
+  let j = self.op_v2(proto::OP_CONNECT_MEDIA_DOWNLOAD, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=false, max_media_bytes=max_bytes)?
+  let media_handle = proto::jstr_or(j, "mediaHandle", "")
+  if media_handle == "" {
+    return Err("bad_result: media_download missing mediaHandle")
+  }
   Ok(ConnectMediaResult::{
-    media_handle: proto::jstr_or(j, "mediaHandle", ""),
+    media_handle,
     size: proto::jint_or(j, "size", 0L),
     sha256: proto::jstr_or(j, "sha256", ""),
     content_type: proto::jstr_or(j, "contentType", "application/octet-stream"),
   })
-}
-
-/// Statelessly runs `OP_CONNECT_VERIFY` for a `v1alpha2` connect plugin declaring capability `verify`.
-/// No `wsConns`, sockets, timers or emitters are attached; `Effect::ConnectHttp` works for credential checks.
-pub fn PluginTools::connect_verify(
-  self : PluginTools,
-  ws : String,
-  policy : reg::SafeModePolicy,
-  id : String,
-  config : proto::Json,
-  locale : String,
-  env : CallEnv,
-  media~ : Option[ConnectMediaHooks] = None,
-) -> Result[proto::Json, String] {
-  let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
-  match reg::find_entry(rk.registry, id) {
-    Some(e) =>
-    match effective_of(e) {
-      Some(m) => {
-        if !connect_here(m) {
-          let why = api_refusal(m, "connect")
-          return Err(id + " cannot run here: " + (if why != "" { why } else { "no connect granted" }))
-        }
-        if !proto::connect_v2(m) {
-          return Err("unsupported_surface: " + id + " does not use connect v1alpha2")
-        }
-        if !proto::connect_has_capability(m, "verify") {
-          return Err("capability_missing: " + id + " does not declare `verify`")
-        }
-      }
-      None => ()
-    }
-    None => ()
-  }
-  let (e, wasm) = load_entry(self.data, rk, id)?
-  let m = match effective_of(e) {
-    Some(m) if connect_here(m) && proto::connect_v2(m) && proto::connect_has_capability(m, "verify") => m
-    _ => return Err("capability_missing: " + id + " cannot verify here")
-  }
-  let now = (env.clock)()
-  let run = Run::{
-    tools: self,
-    ws,
-    id,
-    m,
-    cls: proto::OpClass::Connect,
-    op: proto::OP_CONNECT_VERIFY,
-    env: CallEnv::{ ..env, now_ms: now },
-    given: [],
-    deadline: now + CONNECT_OP_MS,
-    signalled: 0,
-    fx: None,
-    chat: None,
-    config,
-    kv_store_id: "",
-    media,
-  }
-  match self.kept(ws, id, e.wasm_sha256, run.go(wasm, proto::obj([("locale", proto::js(locale))]))) {
-    Ran::Trapped(why) => Err("the plugin failed: " + why)
-    Ran::Answered(proto::InvokeResult::Done(j)) => Ok(j)
-    Ran::Answered(proto::InvokeResult::Err(code, msg)) => Err(code + ": " + msg)
-    Ran::Answered(proto::InvokeResult::Pending(_, _)) => Err("the plugin did not answer")
-  }
 }

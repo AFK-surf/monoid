@@ -29,7 +29,7 @@ pub struct ConnectMediaHooks {
 }
 
 fn safe_media_id(s : String) -> Bool {
-  if s.length() == 0 || s.length() > 128 || s == "." || s.contains("..") || s.contains("/") || s.contains("\\") {
+  if s.length() == 0 || s.length() > 128 || s == "." || s.starts_with(".") || s.contains("..") || s.contains("/") || s.contains("\\") {
     return false
   }
   for i in 0..<s.length() {
@@ -249,6 +249,11 @@ fn prepare_body_file(
   }
 }
 
+fn effective_media_limit(max_media_bytes : Int64) -> Int64 {
+  let hard = MAX_CONNECT_MEDIA_BYTES.to_int64()
+  if max_media_bytes > 0L && max_media_bytes < hard { max_media_bytes } else { hard }
+}
+
 fn stage_media_answer(
   id : Int64,
   h : HttpHead,
@@ -258,7 +263,9 @@ fn stage_media_answer(
   deadline : Int64,
   stop : host_runtime::CancelToken,
   clock : () -> Int64,
+  max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64(),
 ) -> Result[proto::AsyncResult, proto::PolicyError] {
+  let limit = effective_media_limit(max_media_bytes)
   let mut said = -1L
   let mut resp_ct = ""
   for x in h.headers {
@@ -277,9 +284,9 @@ fn stage_media_answer(
   if resp_ct == "" {
     resp_ct = "application/octet-stream"
   }
-  if said > MAX_CONNECT_MEDIA_BYTES.to_int64() {
+  if said > limit {
     (a.close)()
-    return Err(proto::policy_err("http_body", "media answer exceeds " + MAX_CONNECT_MEDIA_BYTES.to_string() + " bytes"))
+    return Err(proto::policy_err("http_body", "media answer exceeds " + limit.to_string() + " bytes"))
   }
   let writer = match (hooks.begin_stage)(resp_ct) {
     Ok(w) => w
@@ -301,10 +308,10 @@ fn stage_media_answer(
     match (a.read)(ms) {
       Ok(Some(chunk)) => {
         got = got + chunk.length().to_int64()
-        if got > MAX_CONNECT_MEDIA_BYTES.to_int64() {
+        if got > limit {
           (writer.abort)()
           (a.close)()
-          return Err(proto::policy_err("http_body", "media answer exceeds " + MAX_CONNECT_MEDIA_BYTES.to_string() + " bytes"))
+          return Err(proto::policy_err("http_body", "media answer exceeds " + limit.to_string() + " bytes"))
         }
         match (writer.write)(chunk) {
           Ok(_) => ()
@@ -329,7 +336,10 @@ fn stage_media_answer(
   (a.close)()
   match (writer.finish)() {
     Ok((handle, size, sha256)) => Ok(proto::AsyncResult::MediaStaged(id, h.status, h.headers, handle, size, sha256, resp_ct))
-    Err(pe) => Err(redact_pe(given, pe))
+    Err(pe) => {
+      (writer.abort)()
+      Err(redact_pe(given, pe))
+    }
   }
 }
 
@@ -347,6 +357,7 @@ pub fn prepare_connect_http_ask(
   stop : host_runtime::CancelToken,
   clock : () -> Int64,
   media : Option[ConnectMediaHooks],
+  max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64(),
 ) -> Result[AsyncHttpAsk, proto::PolicyError] {
   for h in req.headers {
     if proto::ascii_lower(h.name) == "accept-encoding" {
@@ -441,6 +452,7 @@ pub fn prepare_connect_http_ask(
     timeout_ms: budget,
     stage_media,
     is_url_path_secret,
+    max_media_bytes: effective_media_limit(max_media_bytes),
   })
 }
 
@@ -459,8 +471,9 @@ pub fn connect_http_fetch(
   clock : () -> Int64,
   media : Option[ConnectMediaHooks],
   added_given~ : Option[Array[String]] = None,
+  max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64(),
 ) -> proto::AsyncResult {
-  match connect_http_inner(m, id, req, secret, net, given, call_deadline, stop, clock, media, added_given) {
+  match connect_http_inner(m, id, req, secret, net, given, call_deadline, stop, clock, media, added_given, max_media_bytes) {
     Ok(res) => res
     Err(pe) => proto::AsyncResult::Failed(id, pe.code, proto::redact_secrets(given, pe.message))
   }
@@ -488,6 +501,7 @@ fn connect_http_inner(
   clock : () -> Int64,
   media : Option[ConnectMediaHooks],
   added_given : Option[Array[String]],
+  max_media_bytes : Int64,
 ) -> Result[proto::AsyncResult, proto::PolicyError] {
   for h in req.headers {
     if proto::ascii_lower(h.name) == "accept-encoding" {
@@ -509,12 +523,8 @@ fn connect_http_inner(
   } else {
     HTTP_DEADLINE_MS
   }
-  let deadline = if req.timeout_ms > 0L {
-    clock() + budget
-  } else {
-    let own = clock() + budget
-    if own < call_deadline { own } else { call_deadline }
-  }
+  let own = clock() + budget
+  let deadline = if own < call_deadline { own } else { call_deadline }
   let mut method = req.method
   let mut u = proto::check_outbound(m, proto::NetKind::Http, req.url)?
   let (base_headers, ask_body_init) = match req.body_file {
@@ -668,7 +678,7 @@ fn connect_http_inner(
           return Err(proto::policy_err("media_unavailable", "connect media hooks are unavailable"))
         }
       }
-      return stage_media_answer(id, h, a, hooks, given, deadline, stop, clock)
+      return stage_media_answer(id, h, a, hooks, given, deadline, stop, clock, max_media_bytes=max_media_bytes)
     }
     let body = read_answer(h, a, method == "HEAD", deadline, stop, clock)
     (a.close)()

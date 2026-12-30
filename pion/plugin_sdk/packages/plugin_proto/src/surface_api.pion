@@ -102,9 +102,8 @@ pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
     "views.chat_list" => [alpha(1L, 1L)]
     // (`v1alpha2` adds what a member's app asks a chat's plugin, `OP_CHAT_ASK`, and is shown by it, `ChatShow`)
     "chat" => [alpha(1L, 1L), alpha(1L, 2L)]
-    // (`v1alpha2` adds resident connect drivers, non-blocking `ConnectHttp`, `EmitConnectEvent`, binary WS and `0x0407..0x040C`)
-    "connect" => [alpha(1L, 1L), alpha(1L, 2L)]
-    "provider.credentials" | "provider.signal" | "provider.stt" | "provider.runtime" => [alpha(1L, 1L)]
+    // (C3 enables `alpha(1L, 2L)` once `host_sessions` wires `ConnectDriver v2` end to end; keep `v1alpha1` only here)
+    "connect" | "provider.credentials" | "provider.signal" | "provider.stt" | "provider.runtime" => [alpha(1L, 1L)]
     _ => []
   }
 }

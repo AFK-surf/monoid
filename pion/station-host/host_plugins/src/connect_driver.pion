@@ -234,9 +234,9 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
   self.op_with_bg(op, req, budget, None, cls=cls)
 }
 
-fn ConnectDriver::op_with_bg(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, bg : Option[Scope], cls~ : proto::OpClass = proto::OpClass::Connect) -> Result[proto::Json, String] {
+fn ConnectDriver::op_with_bg(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, bg : Option[Scope], cls~ : proto::OpClass = proto::OpClass::Connect, allow_bg~ : Bool = false, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64()) -> Result[proto::Json, String] {
   if self.chat.is_none() && cls == proto::OpClass::Connect && self.is_v2() {
-    return self.op_v2(op, req, budget, bg)
+    return self.op_v2(op, req, budget, bg, allow_bg=allow_bg, max_media_bytes=max_media_bytes)
   }
   // (quarantined by its own traps here, or by those of the plugin's other surfaces: no op of it runs)
   if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
@@ -332,6 +332,7 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       match opened {
         Ok(conn) => {
           self.unreached = false
+          self.restart_at = -1L
           self.pinned.set(conn, own)
           self.conn_urls.set(conn, conn_url)
           self.conns.push(conn)
@@ -533,7 +534,7 @@ fn ConnectDriver::start_with_bg(self : ConnectDriver, bg : Option[Scope]) -> Res
     Some(c) => return self.start_chat(c)
     None => ()
   }
-  let out = self.op_with_bg(proto::OP_CONNECT_START, proto::obj(self.with_instance_id([])), CONNECT_OP_MS, bg)
+  let out = self.op_with_bg(proto::OP_CONNECT_START, proto::obj(self.with_instance_id([])), CONNECT_OP_MS, bg, allow_bg=true)
   if self.signals {
     self.signalled(out)
   } else {
@@ -573,6 +574,9 @@ pub fn ConnectDriver::frame(self : ConnectDriver, conn : Int64, text : String, b
 }
 
 fn ConnectDriver::frame_with_bg(self : ConnectDriver, conn : Int64, text : String, binary : Bool, bg : Option[Scope]) -> Result[Unit, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started || !self.conns.contains(conn) {
     return Err("the connect is stopped")
   }
@@ -588,7 +592,7 @@ fn ConnectDriver::frame_with_bg(self : ConnectDriver, conn : Int64, text : Strin
   } else {
     [("conn", proto::ji(conn)), ("frame", proto::js(text))]
   }
-  let out = self.op_with_bg(proto::OP_CONNECT_WS_FRAME, proto::obj(fs), CONNECT_OP_MS, bg)
+  let out = self.op_with_bg(proto::OP_CONNECT_WS_FRAME, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=true)
   self.frame = ""
   match out {
     Ok(_) => {
@@ -612,9 +616,9 @@ fn ConnectDriver::dropped_with_bg(self : ConnectDriver, conn : Int64, code : Int
   self.forget(conn)
   (self.wire.close)(conn)
   self.lost()
-  if self.chat.is_none() && self.is_v2() && self.started && !self.quarantined {
+  if self.chat.is_none() && self.is_v2() && self.started && !self.quarantined && !self.auth_stopped {
     let fs = self.with_instance_id([("conn", proto::ji(conn)), ("code", proto::ji(code.to_int64())), ("reason", proto::js(reason))])
-    let _ = self.op_v2(proto::OP_CONNECT_WS_CLOSED, proto::obj(fs), CONNECT_OP_MS, bg)
+    let _ = self.op_v2(proto::OP_CONNECT_WS_CLOSED, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=true)
   }
   self.maybe_down()
 }
@@ -627,7 +631,7 @@ pub fn ConnectDriver::fire_due(self : ConnectDriver, stop : host_runtime::Cancel
 
 fn ConnectDriver::fire_due_with_bg(self : ConnectDriver, stop : host_runtime::CancelToken, bg : Option[Scope]) -> Unit {
   let set_before = self.seq
-  while self.started && !host_runtime::cancelled(stop) {
+  while self.started && !self.auth_stopped && !host_runtime::cancelled(stop) {
     let now = self.now()
     let mut best = -1
     for i, t in self.timers {
@@ -651,7 +655,7 @@ fn ConnectDriver::fire_due_with_bg(self : ConnectDriver, stop : host_runtime::Ca
       self.chat_timer(timer)
       continue
     }
-    let out = self.op_with_bg(proto::OP_CONNECT_TIMER, timer, CONNECT_OP_MS, bg)
+    let out = self.op_with_bg(proto::OP_CONNECT_TIMER, timer, CONNECT_OP_MS, bg, allow_bg=true)
     if self.signals {
       self.signalled(out)
     }
@@ -670,6 +674,9 @@ pub fn ConnectDriver::post(self : ConnectDriver, channel : String, text : String
 }
 
 fn ConnectDriver::post_with_bg(self : ConnectDriver, channel : String, text : String, card : String, bg : Option[Scope]) -> Result[String, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
   }
@@ -680,7 +687,7 @@ fn ConnectDriver::post_with_bg(self : ConnectDriver, channel : String, text : St
       Err(e) => return Err("bad card: " + e)
     }
   }
-  match self.op_with_bg(proto::OP_CONNECT_POST, proto::obj(self.with_instance_id([("message", proto::obj(msg))])), CONNECT_OP_MS, bg) {
+  match self.op_with_bg(proto::OP_CONNECT_POST, proto::obj(self.with_instance_id([("message", proto::obj(msg))])), CONNECT_OP_MS, bg, allow_bg=false) {
     Ok(_) => Ok("")
     Err(e) => Err(e)
   }
@@ -692,6 +699,9 @@ pub fn ConnectDriver::card(self : ConnectDriver, channel : String, card : String
 }
 
 fn ConnectDriver::card_with_bg(self : ConnectDriver, channel : String, card : String, choice : String, bg : Option[Scope]) -> Result[Unit, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
   }
@@ -699,7 +709,7 @@ fn ConnectDriver::card_with_bg(self : ConnectDriver, channel : String, card : St
     Ok(j) => j
     Err(e) => return Err("bad card: " + e)
   }
-  match self.op_with_bg(proto::OP_CONNECT_CARD, proto::obj(self.with_instance_id([("card", proto::obj([("thread", proto::js(channel)), ("card", c), ("choice", proto::js(choice))]))])), CONNECT_OP_MS, bg) {
+  match self.op_with_bg(proto::OP_CONNECT_CARD, proto::obj(self.with_instance_id([("card", proto::obj([("thread", proto::js(channel)), ("card", c), ("choice", proto::js(choice))]))])), CONNECT_OP_MS, bg, allow_bg=false) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
   }

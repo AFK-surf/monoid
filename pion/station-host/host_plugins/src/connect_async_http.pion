@@ -16,6 +16,7 @@ pub struct AsyncHttpAsk {
   pub timeout_ms : Int64
   pub stage_media : Bool
   pub is_url_path_secret : Bool
+  pub max_media_bytes : Int64
 }
 
 /// Send-safe background long-poll batch dispatched by `ConnectDriver::run`.
@@ -66,7 +67,7 @@ pub fn finish_async_http_job(job : AsyncHttpJob, replies : Array[proto::AsyncRes
     }
     ri = ri + 1
   }
-  job.inbox.async_done(job.generation, job.state, encode_async_results(results), added_given)
+  job.inbox.async_done(job.generation, job.state, encode_async_results(results), added_given, count=job.requests.length())
 }
 
 /// Runs a prepared `AsyncHttpAsk` over `shell_send` using only `Send`-safe data (no closures or `self`).
@@ -124,7 +125,7 @@ pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], st
       (a.close)()
       return proto::AsyncResult::Failed(ask_in.id, "media_unavailable", "connect media directory is not configured")
     }
-    return match stage_media_answer(ask_in.id, h, a, disk_media_hooks(media_dir), given, deadline, stop, clock) {
+    return match stage_media_answer(ask_in.id, h, a, disk_media_hooks(media_dir), given, deadline, stop, clock, max_media_bytes=ask_in.max_media_bytes) {
       Ok(r) => r
       Err(pe) => proto::AsyncResult::Failed(ask_in.id, pe.code, proto::redact_secrets(given, pe.message))
     }
@@ -137,12 +138,23 @@ pub fn run_async_http_ask_shell(ask_in : AsyncHttpAsk, given : Array[String], st
   }
 }
 
-/// Runs every request in `job` over `shell_send` and delivers `AsyncDone` back to `job.inbox`.
-pub fn run_async_http_job_shell(job : AsyncHttpJob, wake : Int, ca_pem : String, media_dir : String) -> Unit {
+/// Runs every request in `job` over `shell_send`, subscribing a dedicated wake fd to `job.stop`
+/// so stopping or draining interrupts blocked long-poll requests immediately.
+pub fn run_async_http_job_shell(job : AsyncHttpJob, ca_pem : String, media_dir : String) -> Unit {
+  let wake = host_runtime::subscribe(job.stop)
+  if wake < 0 {
+    let replies : Array[proto::AsyncResult] = []
+    for req in job.requests {
+      replies.push(proto::AsyncResult::Failed(req.id, "network", "cannot subscribe cancel wake for async connect http"))
+    }
+    finish_async_http_job(job, replies, [].to_imm())
+    return
+  }
   let given = job.given.to_array()
   let replies : Array[proto::AsyncResult] = []
   for req in job.requests {
     replies.push(run_async_http_ask_shell(req, given, job.stop, wake, ca_pem, media_dir))
   }
+  host_runtime::detach_and_close(job.stop, wake)
   finish_async_http_job(job, replies, [].to_imm())
 }

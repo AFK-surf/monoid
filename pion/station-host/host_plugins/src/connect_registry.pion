@@ -32,8 +32,8 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     InboxItem::Delete(channel, message_id, reply) => {
       let _ = reply.send(self.delete(channel, message_id, bg=bg))
     }
-    InboxItem::Typing(channel, reply) => {
-      let _ = reply.send(self.typing(channel, bg=bg))
+    InboxItem::Typing(req, reply) => {
+      let _ = reply.send(self.typing(req.channel, thread_id=req.thread_id, message_id=req.message_id, status=req.status, bg=bg))
     }
     InboxItem::CardV2(req, reply) => {
       let _ = reply.send(self.card_v2(req, bg=bg))
@@ -41,7 +41,7 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     InboxItem::MediaDownload(file_json, max_bytes, reply) => {
       let _ = reply.send(self.media_download(file_json, max_bytes, bg=bg))
     }
-    InboxItem::AsyncDone(gen, state, results_json, added_given) => self.handle_async_done(gen, state, results_json, added_given, bg)
+    InboxItem::AsyncDone(gen, state, results_json, added_given, count) => self.handle_async_done(gen, state, results_json, added_given, count, bg)
     InboxItem::Card(channel, card, choice) => {
       let _ = self.card_with_bg(channel, card, choice, bg)
     }
@@ -57,14 +57,19 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
     Some(w) =>
     scope(w, fn(s : Scope) -> Unit {
       self.run_loop(inbox, stop, Some(s))
+      self.async_inbox = None
+      // (`close` twice is once: the run's owner closes it again as the run ends)
+      inbox.close()
+      self.drain()
       host_runtime::cancel(self.async_stop)
     })
-    None => self.run_loop(inbox, stop, None)
+    None => {
+      self.run_loop(inbox, stop, None)
+      self.async_inbox = None
+      inbox.close()
+      self.drain()
+    }
   }
-  self.async_inbox = None
-  // (`close` twice is once: the run's owner closes it again as the run ends)
-  inbox.close()
-  self.drain()
   let _ = drained.send(self.id)
 }
 
@@ -211,4 +216,68 @@ pub fn full_workspaces(w : World, data : String) -> Array[(String, reg::SafeMode
     out.push((m.workspace, policy_of(store, m.workspace, now_secs())))
   }
   out
+}
+
+/// Statelessly runs `OP_CONNECT_VERIFY` for a `v1alpha2` connect plugin declaring capability `verify`.
+/// No `wsConns`, sockets, timers or emitters are attached; `Effect::ConnectHttp` works for credential checks.
+pub fn PluginTools::connect_verify(
+  self : PluginTools,
+  ws : String,
+  policy : reg::SafeModePolicy,
+  id : String,
+  config : proto::Json,
+  locale : String,
+  env : CallEnv,
+  media~ : Option[ConnectMediaHooks] = None,
+) -> Result[proto::Json, String] {
+  let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
+  match reg::find_entry(rk.registry, id) {
+    Some(e) =>
+    match effective_of(e) {
+      Some(m) => {
+        if !connect_here(m) {
+          let why = api_refusal(m, "connect")
+          return Err(id + " cannot run here: " + (if why != "" { why } else { "no connect granted" }))
+        }
+        if !proto::connect_v2(m) {
+          return Err("unsupported_surface: " + id + " does not use connect v1alpha2")
+        }
+        if !proto::connect_has_capability(m, "verify") {
+          return Err("capability_missing: " + id + " does not declare `verify`")
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
+  let (e, wasm) = load_entry(self.data, rk, id)?
+  let m = match effective_of(e) {
+    Some(m) if connect_here(m) && proto::connect_v2(m) && proto::connect_has_capability(m, "verify") => m
+    _ => return Err("capability_missing: " + id + " cannot verify here")
+  }
+  let now = (env.clock)()
+  let run = Run::{
+    tools: self,
+    ws,
+    id,
+    m,
+    cls: proto::OpClass::Connect,
+    op: proto::OP_CONNECT_VERIFY,
+    env: CallEnv::{ ..env, now_ms: now },
+    given: [],
+    deadline: now + CONNECT_OP_MS,
+    signalled: 0,
+    fx: None,
+    chat: None,
+    config,
+    kv_store_id: "",
+    media,
+    max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64(),
+  }
+  match self.kept(ws, id, e.wasm_sha256, run.go(wasm, proto::obj([("locale", proto::js(locale))]))) {
+    Ran::Trapped(why) => Err("the plugin failed: " + why)
+    Ran::Answered(proto::InvokeResult::Done(j)) => Ok(j)
+    Ran::Answered(proto::InvokeResult::Err(code, msg)) => Err(code + ": " + msg)
+    Ran::Answered(proto::InvokeResult::Pending(_, _)) => Err("the plugin did not answer")
+  }
 }

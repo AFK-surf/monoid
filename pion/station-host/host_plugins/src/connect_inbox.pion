@@ -22,11 +22,11 @@ pub enum InboxItem {
   PostV2(ConnectPostReq, Channel[Result[ConnectPostResult, String]])
   Edit(String, String, String, Channel[Result[Unit, String]])
   Delete(String, String, Channel[Result[Unit, String]])
-  Typing(String, Channel[Result[Unit, String]])
+  Typing(ConnectTypingReq, Channel[Result[Unit, String]])
   CardV2(ConnectCardReq, Channel[Result[Unit, String]])
   MediaDownload(String, String, Channel[Result[ConnectMediaResult, String]])
-  // (`generation`, `state`, serialized `Array[AsyncResult]` JSON text, `added_given`)
-  AsyncDone(Int64, String, String, ImmArray[String])
+  // (`generation`, `state`, serialized `Array[AsyncResult]` JSON text, `added_given`, `count` of requests returned)
+  AsyncDone(Int64, String, String, ImmArray[String], Int)
 }
 
 /// What the app of the member who bound a chat asks of its plugin: `name` and `args` (JSON text) in the plugin's own words.
@@ -154,10 +154,10 @@ pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String, co
 }
 
 /// Delivers a background async completion without dropping it on a full inbox so `inflight_async` never leaks.
-pub fn ConnectInbox::async_done(self : ConnectInbox, generation : Int64, state : String, results_json : String, added_given : ImmArray[String]) -> Unit {
+pub fn ConnectInbox::async_done(self : ConnectInbox, generation : Int64, state : String, results_json : String, added_given : ImmArray[String], count~ : Int = 0) -> Unit {
   self.items.with_lock(fn(q) {
     if self.closed.load() == 0 {
-      q.push(InboxItem::AsyncDone(generation, state, results_json, added_given))
+      q.push(InboxItem::AsyncDone(generation, state, results_json, added_given, count))
     }
   })
   self.wake.notify()
@@ -189,8 +189,8 @@ pub fn ConnectInbox::delete(self : ConnectInbox, channel : String, message_id : 
   }
 }
 
-pub fn ConnectInbox::typing(self : ConnectInbox, channel : String, reply : Channel[Result[Unit, String]]) -> Unit {
-  if !self.put(InboxItem::Typing(channel, reply)) {
+pub fn ConnectInbox::typing(self : ConnectInbox, req : ConnectTypingReq, reply : Channel[Result[Unit, String]]) -> Unit {
+  if !self.put(InboxItem::Typing(req, reply)) {
     let _ = reply.send(Err("the plugin's connect is not running here"))
   }
 }

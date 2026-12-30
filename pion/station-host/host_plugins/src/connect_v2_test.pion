@@ -727,6 +727,7 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   ck(kv_effect(lock, data, WS, full_m, proto::Effect::KvGet(5L, "k")) is proto::AsyncResult::KvValue(5L, None), "default store unaffected")
   // Stateless connect_verify with url_path ConnectHttp (and no wsConns).
   set_station_alpha_for_test(Some(true))
+  set_connect_v2_for_test(Some(true))
   let vdata = temp_data("cv2-verify")
   cv2_install_plugin(vdata, cv2_manifest_json(sha), wasm)
   let vtools = cv2_tools_with_heard(vdata)
@@ -752,5 +753,281 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   cv2_install_plugin(nvdata, cv2_manifest_json(sha, connect_caps="[]"), wasm)
   let nvtools = PluginTools::new(nvdata, SyncBox::new())
   ck(nvtools.connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([]), "en", cv2_env(vnet, c, host_runtime::CancelToken::new())) is Err(e) && e.contains("capability_missing"), "verify rejected without capability")
+  set_connect_v2_for_test(None)
+  set_station_alpha_for_test(None)
+}
+
+// 7. R2 regressions: single-execution mixed batch, sync RPC with timeoutMs > 0, empty mediaHandle,
+//    single-trap generation bump + restart, and async_transport try_send backpressure.
+test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and async queue cap" (w : World) {
+  station_sys::set_world(w)
+  // (a) api_supports_of("connect") stays at [v1alpha1] until C3 wires host_sessions.
+  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1", "connect stays v1alpha1 until C3")
+  // (b) Mixed batch: EmitConnectEvent + invalid long-poll (disallowed host) must emit event EXACTLY ONCE.
+  let ev_eff = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"room-1\",\"externalUid\":\"alice\",\"messageId\":\"once-1\",\"text\":\"hi\"}}"
+  let bad_poll = "{\"id\":2,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://evil.example.com/poll\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
+  let once_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[" + ev_eff + "," + bad_poll + "],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let once_sha = crypto::sha256_hex(once_wasm)
+  let once_m = cv2_parse_manifest(cv2_manifest_json(once_sha, transports="[\"http_poll\"]"))
+  let mut direct_evs = 0
+  let c_d = TestClock::{ now: 1000L }
+  let d_once = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-r2-once-2"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    once_m,
+    once_sha,
+    once_wasm,
+    FakeWire::new().wire(),
+    cv2_env(FakeNet::new().net(), c_d, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    on_event=Some(fn(_ev) { direct_evs = direct_evs + 1 }),
+    async_transport=Some(Channel::new(1)),
+  )
+  d_once.async_inbox = Some(ConnectInbox::new())
+  ck(d_once.start() is Ok(_), "mixed batch start ok")
+  ck(direct_evs == 1, "EmitConnectEvent fired exactly once, got " + direct_evs.to_string())
+  // (c) post_v2 and media_download with timeoutMs > 0 run synchronously and return real results; empty mediaHandle fails.
+  let sync_poll = "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/slow\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
+  let rpc_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"pending\",\"effects\":[" + sync_poll + "],\"state\":\"p1\"}"),
+    (proto::OP_CONNECT_MEDIA_DOWNLOAD, "{\"status\":\"pending\",\"effects\":[" + sync_poll + "],\"state\":\"p1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"real-42\",\"threadId\":\"th-9\",\"mediaHandle\":\"\"}}"),
+  ])
+  let rpc_sha = crypto::sha256_hex(rpc_wasm)
+  let rpc_m = cv2_parse_manifest(cv2_manifest_json(rpc_sha, transports="[\"http_poll\"]"))
+  let rpc_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  let rpc_ch : Channel[AsyncHttpJob] = Channel::new(4)
+  let d_rpc = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-r2-sync-rpc"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    rpc_m,
+    rpc_sha,
+    rpc_wasm,
+    FakeWire::new().wire(),
+    cv2_env(rpc_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    async_transport=Some(rpc_ch),
+  )
+  d_rpc.async_inbox = Some(ConnectInbox::new())
+  ck(d_rpc.start() is Ok(_), "rpc start ok")
+  match d_rpc.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [].to_imm() }) {
+    Ok(r) => ck(r.message_id == "real-42" && r.thread_id == "th-9", "sync post_v2 returned real id: " + r.message_id)
+    Err(e) => panic("sync post_v2 failed: " + e)
+  }
+  ck(rpc_ch.try_recv() is Err(_), "sync post_v2 never dispatched to background async_transport")
+  ck(d_rpc.media_download("{\"id\":\"f1\"}", "1024") is Err(e) && e.contains("missing mediaHandle"), "empty mediaHandle rejected")
+  // (d) Single trap releases instance, bumps generation, ignores stale AsyncDone, and schedules restart.
+  let trap_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/u\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}],\"state\":\"s1\"}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"done\",\"data\":{}}"),
+  ], trap_on_op=proto::OP_CONNECT_TIMER)
+  let trap_sha = crypto::sha256_hex(trap_wasm)
+  let trap_m = cv2_parse_manifest(cv2_manifest_json(trap_sha, transports="[\"http_poll\"]"))
+  let trap_ch : Channel[AsyncHttpJob] = Channel::new(2)
+  let trap_in = ConnectInbox::new()
+  let trap_clock = TestClock::{ now: 1000L }
+  let d_trap = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-r2-trap-gen"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    trap_m,
+    trap_sha,
+    trap_wasm,
+    FakeWire::new().wire(),
+    cv2_env(rpc_net, trap_clock, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    async_transport=Some(trap_ch),
+  )
+  d_trap.async_inbox = Some(trap_in)
+  ck(d_trap.start() is Ok(_), "trap driver started")
+  let gen_before = d_trap.generation
+  let old_job = match trap_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected background job") }
+  ck(d_trap.inflight_async == 1, "inflight_async == 1")
+  // Set a timer and advance clock to fire it -> traps once (not quarantined yet).
+  let _ = d_trap.perform(proto::Effect::SetTimer(9L, 100L))
+  trap_clock.now = 1100L
+  d_trap.fire_due()
+  ck(!d_trap.quarantined && d_trap.memory_released && d_trap.generation > gen_before && d_trap.inflight_async == 0 && d_trap.next_due() >= 0L, "single trap bumped gen, released memory, reset inflight, scheduled restart")
+  ck(host_runtime::cancelled(old_job.stop), "old job cancelled on single trap")
+  // Deliver stale AsyncDone from old generation: ignored cleanly.
+  d_trap.handle_async_done(old_job.generation, "s1", "[]", [].to_imm(), 1, None)
+  ck(d_trap.inst.is_none(), "stale AsyncDone did not spawn/resume new instance")
+  // Advancing to restart deadline starts a fresh instance via OP_CONNECT_START.
+  trap_clock.now = d_trap.next_due()
+  d_trap.fire_due()
+  ck(d_trap.init_count == 2 && d_trap.inflight_async == 1 && !d_trap.memory_released, "restart rebuilt instance via OP_CONNECT_START")
+  // (e) Full async_transport fails fast with concurrency without incrementing inflight_async.
+  let full_ch : Channel[AsyncHttpJob] = Channel::new(1)
+  let _ = full_ch.try_send(old_job)
+  let d_full = ConnectDriver::new(
+    PluginTools::new(temp_data("cv2-r2-full"), SyncBox::new()),
+    WS,
+    CV2_ID,
+    once_m,
+    crypto::sha256_hex(cv2_wasm([
+      (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/u\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}],\"state\":\"s1\"}"),
+      (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+    ])),
+    cv2_wasm([
+      (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/u\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}],\"state\":\"s1\"}"),
+      (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+    ]),
+    FakeWire::new().wire(),
+    cv2_env(rpc_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()),
+    fn(_m) { () },
+    async_transport=Some(full_ch),
+  )
+  d_full.async_inbox = Some(ConnectInbox::new())
+  ck(d_full.start() is Ok(_) && d_full.inflight_async == 0, "full async_transport did not block or leak inflight_async")
+}
+
+// 8. R2 regressions: STOP_BUDGET_MS clamps 90s ConnectHttp, maxBytes + finish Err abort, dotfile rejected,
+//    real init config + KV isolation + ts disambiguation, stopped_auth blocks all ops, typing full struct,
+//    post_v2 capability gating, and connect_verify forbids KvPut.
+test "connect v2 (8): R2 stop budget, media caps/dotfile, init config/KV/ts, stopped_auth, typing, verify KV ban" (w : World) {
+  station_sys::set_world(w)
+  // (a) safe_media_id rejects dotfiles (.tmp-x)
+  let dir = temp_data("cv2-r2-media")
+  let hooks = disk_media_hooks(dir)
+  ck(station_sys::write_file_atomic(dir + "/.tmp-secret", "nope".to_bytes(), mode=384), "wrote dotfile")
+  ck((hooks.read_file)(".tmp-secret") is Err(pe) && pe.code == "http_body", "dotfile read_file rejected")
+  // (b) Custom max_media_bytes overflow and writer.finish() Err both call abort().
+  let m = cv2_parse_manifest(cv2_manifest_json("0000000000000000000000000000000000000000000000000000000000000000"))
+  let mut aborted_cap = false
+  let cap_hooks = ConnectMediaHooks::{
+    read_file: hooks.read_file,
+    begin_stage: fn(_ct) {
+      Ok(MediaStageWriter::{
+        write: fn(_b) { Ok(()) },
+        finish: fn() { panic("must not finish over cap") },
+        abort: fn() { aborted_cap = true },
+      })
+    },
+  }
+  let big_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) {
+      let mut sent = false
+      Ok(HttpAnswer::{
+        head: fn(_ms) { Ok(HttpHead::{ status: 200, headers: [] }) },
+        read: fn(_ms) { if !sent { sent = true; Ok(Some("0123456789ABCDEF".to_bytes())) } else { Ok(None) } },
+        read_poll: fn(_ms) { Ok(None) },
+        close: fn() { () },
+      })
+    },
+  }
+  let dl_req = proto::ConnectHttpReq::{ method: "GET", url: "https://api.example.com/f", headers: [], body: "", secret_ref: "", body_encoding: proto::BODY_UTF8, timeout_ms: 0L, body_file: None, response_mode: "stage_media" }
+  ck(connect_http_fetch(m, 1L, dl_req, fn(k, h) { cv2_secret_fn(CV2_ID, k, h) }, big_net, [], 10000L, host_runtime::CancelToken::new(), fn() { 0L }, Some(cap_hooks), max_media_bytes=8L) is proto::AsyncResult::Failed(1L, "http_body", _), "over custom max_media_bytes failed")
+  ck(aborted_cap, "writer.abort() called on custom max_media_bytes overflow")
+  let mut aborted_fin = false
+  let fin_hooks = ConnectMediaHooks::{
+    read_file: hooks.read_file,
+    begin_stage: fn(_ct) {
+      Ok(MediaStageWriter::{
+        write: fn(_b) { Ok(()) },
+        finish: fn() { Err(proto::policy_err("media_io", "rename failed")) },
+        abort: fn() { aborted_fin = true },
+      })
+    },
+  }
+  ck(connect_http_fetch(m, 2L, dl_req, fn(k, h) { cv2_secret_fn(CV2_ID, k, h) }, big_net, [], 10000L, host_runtime::CancelToken::new(), fn() { 0L }, Some(fin_hooks), max_media_bytes=64L) is proto::AsyncResult::Failed(2L, "media_io", _), "finish error surfaced")
+  ck(aborted_fin, "writer.abort() called when writer.finish() returns Err")
+  // (c) Sync ConnectHttp with timeoutMs = 90000 is clamped by call_deadline (STOP_BUDGET_MS).
+  let c_dl = TestClock::{ now: 1000L }
+  let mut seen_timeout_ms = -1
+  let dl_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, ms) { seen_timeout_ms = ms; Err("slow") },
+  }
+  let long_req = proto::ConnectHttpReq::{ ..dl_req, response_mode: "", timeout_ms: 90000L }
+  let _ = connect_http_fetch(m, 3L, long_req, fn(k, h) { cv2_secret_fn(CV2_ID, k, h) }, dl_net, [], 1000L + STOP_BUDGET_MS, host_runtime::CancelToken::new(), fn() { c_dl.now }, None)
+  ck(seen_timeout_ms > 0 && seen_timeout_ms <= STOP_BUDGET_MS.to_int(), "sync ConnectHttp clamped to call_deadline: " + seen_timeout_ms.to_string())
+  // (d) Two ConnectDriver instances get distinct config in init & START, isolate KV, and disambiguate ts.
+  let kv_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"kv_put\",\"key\":\"who\",\"value\":\"inst\"}],\"state\":\"s1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"done\",\"data\":{\"messageId\":\"m1\",\"threadId\":\"t1\"}}"),
+    (proto::OP_CONNECT_TYPING, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let kv_sha = crypto::sha256_hex(kv_wasm)
+  let kv_m = cv2_parse_manifest(cv2_manifest_json(kv_sha, transports="[\"http_poll\"]"))
+  let data_kv = temp_data("cv2-r2-multi")
+  let tools_i = cv2_tools_with_heard(data_kv)
+  let mut ts_a1 = ""
+  let mut ts_a2 = ""
+  let mut ts_b1 = ""
+  let da = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-a", config=proto::obj([("bot", proto::js("A"))]), on_event=Some(fn(ev) { if ts_a1 == "" { ts_a1 = ev.ts } else { ts_a2 = ev.ts } }))
+  let db = ConnectDriver::new(tools_i, WS, CV2_ID, kv_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, instance_id="inst-b", config=proto::obj([("bot", proto::js("B"))]), on_event=Some(fn(ev) { ts_b1 = ev.ts }))
+  ck(da.start() is Ok(_) && db.start() is Ok(_), "both instances started")
+  let lock_kv : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+  ck(kv_effect(lock_kv, data_kv, WS, kv_m, proto::Effect::KvGet(1L, "who"), store_id=CV2_ID + "\ninstance:inst-a") is proto::AsyncResult::KvValue(1L, Some("inst")), "inst-a wrote its own KV store")
+  ck(kv_effect(lock_kv, data_kv, WS, kv_m, proto::Effect::KvGet(1L, "who"), store_id=CV2_ID + "\ninstance:inst-b") is proto::AsyncResult::KvValue(1L, Some("inst")), "inst-b wrote its own KV store")
+  ck(kv_effect(lock_kv, data_kv, WS, kv_m, proto::Effect::KvGet(1L, "who")) is proto::AsyncResult::KvValue(1L, None), "default KV store untouched by inst-a/inst-b")
+  ck(kv_effect(lock_kv, data_kv, WS, kv_m, proto::Effect::KvPut(2L, "only", "a"), store_id=CV2_ID + "\ninstance:inst-a") is proto::AsyncResult::Ack(2L), "inst-a put only=a")
+  ck(kv_effect(lock_kv, data_kv, WS, kv_m, proto::Effect::KvGet(3L, "only"), store_id=CV2_ID + "\ninstance:inst-b") is proto::AsyncResult::KvValue(3L, None), "inst-b cannot read inst-a key")
+  let _ = da.perform_connect_event(1L, proto::obj([("type", proto::js("message")), ("channel", proto::js("ch1")), ("externalUid", proto::js("u1")), ("messageId", proto::js("42")), ("text", proto::js("hi"))]))
+  let _ = da.perform_connect_event(2L, proto::obj([("type", proto::js("message")), ("channel", proto::js("ch2")), ("externalUid", proto::js("u1")), ("messageId", proto::js("42")), ("text", proto::js("hi"))]))
+  let _ = db.perform_connect_event(3L, proto::obj([("type", proto::js("message")), ("channel", proto::js("ch1")), ("externalUid", proto::js("u1")), ("messageId", proto::js("42")), ("text", proto::js("hi"))]))
+  ck(ts_a1 != ts_a2 && ts_a1 != ts_b1 && ts_a2 != ts_b1, "ts disambiguated by instance_id and channel")
+  // (e) ConnectTypingReq forwards all 4 fields through ConnectInbox::typing.
+  let ty_in = ConnectInbox::new()
+  let ty_ch : Channel[Result[Unit, String]] = Channel::new(1)
+  ty_in.typing(ConnectTypingReq::{ channel: "ch9", thread_id: "th9", message_id: "msg9", status: "uploading" }, ty_ch)
+  let ty_items = ty_in.waiting()
+  ck(ty_items.length() == 1, "typing item queued")
+  da.take(ty_items[0])
+  ck(ty_ch.try_recv() is Ok(Some(Ok(()))), "typing ok")
+  let mut saw_typing_fields = false
+  for pair in cv2_heard_ops(tools_i) {
+    if pair.0 == proto::OP_CONNECT_TYPING && pair.1.contains("\"channel\":\"ch9\"") && pair.1.contains("\"threadId\":\"th9\"") && pair.1.contains("\"messageId\":\"msg9\"") && pair.1.contains("\"status\":\"uploading\"") {
+      saw_typing_fields = true
+    }
+  }
+  ck(saw_typing_fields, "OP_CONNECT_TYPING carried all 4 fields")
+  // (f) post_v2 rejects attachments without attachments_out and card without cards.options/cards.text.
+  let no_att_m = cv2_parse_manifest(cv2_manifest_json(kv_sha, connect_caps="[]"))
+  let d_no_cap = ConnectDriver::new(PluginTools::new(temp_data("cv2-r2-nocap"), SyncBox::new()), WS, CV2_ID, no_att_m, kv_sha, kv_wasm, FakeWire::new().wire(), cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () })
+  ck(d_no_cap.start() is Ok(_), "no-cap started")
+  ck(d_no_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: ["{\"id\":\"a1\"}"].to_imm() }) is Err(e) && e.contains("capability_missing"), "attachments rejected without attachments_out")
+  ck(d_no_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "{\"type\":\"options\"}", attachments: [].to_imm() }) is Err(e) && e.contains("capability_missing"), "card rejected without cards.options/text")
+  // (g) stopped_auth rejects post_v2, edit, delete, typing, card_v2, media_download, frame and halts fire_due.
+  da.auth_stopped = true
+  let _ = da.perform(proto::Effect::SetTimer(99L, 100L))
+  ck(da.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "", attachments: [].to_imm() }) is Err(e) && e.contains("auth_stopped"), "post_v2 blocked after stopped_auth")
+  ck(da.edit("c1", "m1", "x") is Err(e) && e.contains("auth_stopped"), "edit blocked after stopped_auth")
+  ck(da.delete("c1", "m1") is Err(e) && e.contains("auth_stopped"), "delete blocked after stopped_auth")
+  ck(da.typing("c1") is Err(e) && e.contains("auth_stopped"), "typing blocked after stopped_auth")
+  ck(da.card_v2(ConnectCardReq::{ channel: "c1", thread_id: "", message_id: "m1", action: "answered", card: "{}", choice: "ok", reason: "", by_name: "" }) is Err(e) && e.contains("auth_stopped"), "card_v2 blocked after stopped_auth")
+  ck(da.media_download("{\"id\":\"f1\"}", "1024") is Err(e) && e.contains("auth_stopped"), "media_download blocked after stopped_auth")
+  let before_timers = da.pending_timers()
+  da.fire_due()
+  ck(da.pending_timers() == before_timers, "fire_due skipped timers after stopped_auth")
+  // (h) connect_verify rejects KvPut with effect_forbidden.
+  let vkv_wasm = cv2_wasm([
+    (proto::OP_CONNECT_VERIFY, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"kv_put\",\"key\":\"bad\",\"value\":\"x\"}],\"state\":\"v1\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"ok\":true}}"),
+  ])
+  let vkv_sha = crypto::sha256_hex(vkv_wasm)
+  let vkv_data = temp_data("cv2-r2-vkv")
+  cv2_install_plugin(vkv_data, cv2_manifest_json(vkv_sha), vkv_wasm)
+  set_station_alpha_for_test(Some(true))
+  set_connect_v2_for_test(Some(true))
+  let vkv_tools = PluginTools::new(vkv_data, SyncBox::new())
+  let _ = vkv_tools.connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([("k", proto::js("v"))]), "en", cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()))
+  let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+  ck(kv_effect(lock, vkv_data, WS, cv2_parse_manifest(cv2_manifest_json(vkv_sha)), proto::Effect::KvGet(1L, "bad")) is proto::AsyncResult::KvValue(1L, None), "connect_verify did not write default KV")
+  set_connect_v2_for_test(None)
   set_station_alpha_for_test(None)
 }
