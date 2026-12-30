@@ -95,10 +95,23 @@ fn slim_profile_of(address : String, pid : String = "?3") -> String {
 /// no revision), that profile's slot where it is, and the count its `profiled` names. Each asked once: the part's
 /// `profiled` validated and its count read once, its slots' bounds sought once of that count, never again for the
 /// slot (`OFFSET` keeps SQLite from folding either step into the next, which would ask them once a use).
-fn slim_profile_part_sql() -> String {
+///
+/// When `profile_item_key_bound` is true (caller verified `profile_item` and bound its key as `?4`), the `n > 0`
+/// branch tries `profile_item_key`'s covering `count(*) = n` before falling back via `OR` to the three
+/// `station_profile` `EXISTS` probes. Keep `cold_slim_ok` (`station.made IN (2,-2)`) because
+/// `station_upd_overview_profiles` watches only `UPDATE OF json`. Trust boundary matches `items_made`: relies on
+/// `profile_item` v3's verified triggers (`profile_item_item_put`/`set`/`drop` plus `item_put_oob`/`item_set_oob` and
+/// `profile_item_put`/`set`/`drop`) clearing modified slots and resetting the station on out-of-range or non-integer
+/// `ord` writes.
+fn slim_profile_part_sql(profile_item_key_bound : Bool = false) -> String {
   let at = fn(cond : String) -> String { "EXISTS (SELECT 1 FROM station_profile spb WHERE spb.address=?1 AND " + cond + ")" }
-  let bounds = "CASE WHEN n=0 THEN NOT " + at("1") + " WHEN n>0 THEN " + at("spb.ord=0") + " AND " + at("spb.ord=n-1") + " AND NOT " +
-  at("spb.ord>=n") + " ELSE 0 END"
+  let raw_bounds = at("spb.ord=0") + " AND " + at("spb.ord=n-1") + " AND NOT " + at("spb.ord>=n")
+  let pos_bounds = if profile_item_key_bound {
+    "((SELECT count(*) FROM profile_item pi WHERE pi.key=?4 AND pi.address=?1 AND pi.ord>=0 AND pi.ord<n)=n OR (" + raw_bounds + "))"
+  } else {
+    raw_bounds
+  }
+  let bounds = "CASE WHEN n=0 THEN NOT " + at("1") + " WHEN n>0 THEN " + pos_bounds + " ELSE 0 END"
   let read = "SELECT profiles IS NOT NULL AS h, profiles -> ?2 AS v, profiles IS NULL AND profiles_rev IS NOT NULL AS c, CASE WHEN " +
   "profiles IS NULL AND profiles_rev IS NOT NULL THEN CASE WHEN " + cold_slim("station_part_profiles") +
   " THEN json_extract(station_part_profiles.profiled,'$.profiles') END END AS n FROM station_part_profiles WHERE address = ?1 LIMIT 1 OFFSET 0"
