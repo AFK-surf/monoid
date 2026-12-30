@@ -1,0 +1,362 @@
+import "base_codec"
+import "form"
+import "host_native"
+import "sql_db"
+import "station_sys"
+
+fn pmg_personal_door(w : World, vm : VmWorld) -> VaultDoor {
+  let _ = station_sys::mkdir_p(vm.dir + "/mesh")
+  let fs = host_native::cloud_files(w)
+  match (fs.write_private_text)(vm.dir + "/mesh/cloud.json", e2e_cloud_json(VM_WS, "st1", "alice", "alice@x.com", false)) {
+    Ok(_) => ()
+    Err(e) => panic("write cloud.json: " + e)
+  }
+  let door = VaultDoor::{ actor: vm.actor, station: "st1", stop: vm.actor.stop, data: vm.dir }
+  debug_assert(library_place(w, door.data, VM_WS) is Unlocked, "personal-lock workspace must be Unlocked")
+  debug_assert(plain_library(w, door.data, VM_WS), "Unlocked workspace must still allow legacy plain_library")
+  debug_assert(door.access(w, VM_WS) is Locked(_), "Unlocked workspace access must resolve to Locked(personal_vault_lock)")
+  door
+}
+
+fn pmg_close(vm : VmWorld) -> Unit {
+  let _ = station_sys::unlink(vm.dir + "/mesh/cloud.json")
+  let _ = station_sys::rmdir(vm.dir + "/mesh")
+  vm_close(vm)
+}
+
+fn pmg_run(w : World, door : VaultDoor, session : String, id : String, cwd : String, command : String = "echo ok", station : String = "") -> Result[Run, String] {
+  door.run(w, vm_caller(session), VM_WS, id, command, cwd, "", station, "", 10L, [("PATH", "/usr/bin:/bin")])
+}
+
+fn pmg_expect_err(res : Result[Run, String], want : String, label : String) -> Unit {
+  match res {
+    Err(msg) => debug_assert(msg.contains(want), label + ": expected \"" + want + "\", got \"" + msg + "\"")
+    Ok(_) => panic(label + ": expected Err containing \"" + want + "\", got Ok")
+  }
+}
+
+test "fb300 personal-lock VaultDoor::run preserves ProcessCold and HostReboot attribution" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w) / 1000L
+  let vm = vm_world("pmg-restart")
+  vm.now = now - 60L
+  let _ = pmg_personal_door(w, vm)
+  let id = vm_approved(vm)
+
+  // Simulate a cold restart with a fresh VaultActor (empty in-memory `held`) on the same DB and data dir.
+  let (cold_actor, _) = vm_actor(vm.path)
+  let cold_door = VaultDoor::{ actor: cold_actor, station: "st1", stop: cold_actor.stop, data: vm.dir }
+  cold_actor.handover.record_start(vm.db, "boot-a", false, now - 20L)
+  cold_actor.handover.record_start(vm.db, "boot-a", false, now - 10L)
+  debug_assert(cold_actor.handover.cause() is ProcessCold, "same boot marker yields ProcessCold")
+  pmg_expect_err(
+    pmg_run(w, cold_door, "s1", id, vm.dir),
+    "station process restarted cold without handover",
+    "ProcessCold attribution",
+  )
+
+  cold_actor.handover.record_start(vm.db, "boot-b", false, now - 5L)
+  debug_assert(cold_actor.handover.cause() is HostReboot, "different boot marker yields HostReboot")
+  pmg_expect_err(
+    pmg_run(w, cold_door, "s1", id, vm.dir),
+    "host machine rebooted",
+    "HostReboot attribution",
+  )
+
+  cold_actor.reads.stop()
+  pmg_close(vm)
+}
+
+test "fb300 personal-lock VaultDoor::run preserves idle-timeout ended attribution" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w) / 1000L
+  let vm = vm_world("pmg-idle")
+  vm.now = now - 7200L
+  let door = pmg_personal_door(w, vm)
+  let id = vm_approved(vm, timeout="idle", seconds=3600L)
+
+  // Evict the expired grant into handover.ended via held_for_session.
+  let _ = vm.actor.held_for_session("s1", now)
+  debug_assert(!vm.actor.holds_granted(VM_WS, id), "expired grant must no longer be held")
+  pmg_expect_err(
+    pmg_run(w, door, "s1", id, vm.dir),
+    "this grant ran out (idle 1h): ask again",
+    "idle timeout attribution",
+  )
+
+  pmg_close(vm)
+}
+
+test "fb300 personal-lock VaultDoor::run preserves revocation attribution in memory and after cold restart" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w) / 1000L
+  let vm = vm_world("pmg-revoke")
+  vm.now = now - 60L
+  let door = pmg_personal_door(w, vm)
+  let id = vm_approved(vm)
+
+  debug_assert(
+    vm.actor.revoke_grant(vm.db, VM_WS, "st1", gm_viewer(vm, "alice"), gm_revoke(vm, id, "grant", vm.alice_seed), now).is_ok(),
+    "revoke_grant must succeed",
+  )
+  pmg_expect_err(
+    pmg_run(w, door, "s1", id, vm.dir),
+    "this grant was revoked: ask again",
+    "in-memory revoked attribution",
+  )
+
+  // Fresh actor with empty ended map still resolves durable revocation via vault_revocations.
+  let (cold_actor, _) = vm_actor(vm.path)
+  let cold_door = VaultDoor::{ actor: cold_actor, station: "st1", stop: cold_actor.stop, data: vm.dir }
+  pmg_expect_err(
+    pmg_run(w, cold_door, "s1", id, vm.dir),
+    "this grant was revoked: ask again",
+    "durable revoked attribution",
+  )
+
+  cold_actor.reads.stop()
+  pmg_close(vm)
+}
+
+test "fb300 personal-lock VaultDoor::run enforces cross-session, pending-request, unknown-id, and auth privacy" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w) / 1000L
+  let vm = vm_world("pmg-privacy")
+  vm.now = now - 7200L
+  let door = pmg_personal_door(w, vm)
+  let id = vm_approved(vm, timeout="idle", seconds=3600L)
+  vm_open(vm, "s2", "bob@x.com", ["bob@x.com"])
+
+  // Evict s1's granted lease into ended; s2 calling with that ID gets "another session's grant".
+  let _ = vm.actor.held_for_session("s1", now)
+  vm.now = now
+  let pending_id = vm_asked(vm, "s1", "GitHub").request
+  let prow = vm_ok(vm.db.first("SELECT status FROM vault_requests WHERE ws=? AND id=?", [text(VM_WS), text(pending_id)]), "pending row")
+  debug_assert(prow is Some(r) && row_text(r, "status") == "pending", "pending_id must be pending")
+  pmg_expect_err(
+    pmg_run(w, door, "s2", id, vm.dir),
+    "another session's grant",
+    "cross-session ended grant",
+  )
+
+  // Fresh actor (no ended map): s2 still gets "another session's grant" for s1's granted ID.
+  let (cold_actor, _) = vm_actor(vm.path)
+  let cold_door = VaultDoor::{ actor: cold_actor, station: "st1", stop: cold_actor.stop, data: vm.dir }
+  pmg_expect_err(
+    pmg_run(w, cold_door, "s2", id, vm.dir),
+    "another session's grant",
+    "cross-session durable missing grant",
+  )
+
+  // Pending encrypted request from s1 must NOT leak to s2 (or s1): behaves like unknown grant.
+  pmg_expect_err(
+    pmg_run(w, door, "s2", pending_id, vm.dir),
+    "no such grant here",
+    "other session pending request privacy",
+  )
+  pmg_expect_err(
+    pmg_run(w, door, "s1", "r_does_not_exist", vm.dir),
+    "no such grant here",
+    "unknown grant id",
+  )
+
+  // Unauthenticated caller must fail authentication, never leaking missing-grant attribution.
+  let bad_caller = Caller::{ token: "invalid-tok", workspace: VM_WS }
+  pmg_expect_err(
+    door.run(w, bad_caller, VM_WS, id, "echo hi", vm.dir, "", "", "", 10L, [("PATH", "/usr/bin:/bin")]),
+    "session token is no longer valid",
+    "unauthenticated caller rejected before attribution",
+  )
+
+  cold_actor.reads.stop()
+  pmg_close(vm)
+}
+
+test "fb300 personal-lock VaultDoor::run keeps legacy plain vault_grants working" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w) / 1000L
+  let vm = vm_world("pmg-plain")
+  vm.now = now
+  let door = pmg_personal_door(w, vm)
+  vm_open(vm, "s1", "alice@x.com", ["alice@x.com"])
+
+  let item_id = "i_legacy_plain_1"
+  let req_id = "r_legacy_plain_1"
+  let secret_val = "plain_tok_secret_987654321"
+  let item_body = "{\"owner\":\"alice@x.com\",\"kind\":\"token\",\"name\":\"Legacy API\",\"fields\":{\"value\":\"" + secret_val + "\"},\"listing\":{\"name\":\"Legacy API\",\"kind\":\"token\",\"modes\":[\"env\"],\"hosts\":[],\"env\":\"LEGACY_API_TOKEN\"}}"
+  let _ = vm_ok(
+    vm.db.run(
+      "INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?,?,?,0,?)",
+      [text(VM_WS), text(item_id), text("alice@x.com"), text(item_body)],
+    ),
+    "seed vault_plain",
+  )
+  let exp = now + 3600L
+  let req_obj = base_codec::json_obj([
+    ("id", text(req_id)),
+    ("ws", text(VM_WS)),
+    ("session", text("s1")),
+    ("owner", text("alice@x.com")),
+    ("vault", text("plain")),
+    ("item", text(item_id)),
+    ("mode", text("env")),
+    ("hosts", base_codec::json_arr([])),
+    ("status", text("granted")),
+  ])
+  let grant_obj = base_codec::json_obj([
+    ("ws", text(VM_WS)),
+    ("request", text(req_id)),
+    ("vault", text("plain")),
+    ("item", text(item_id)),
+    ("mode", text("env")),
+    ("hosts", base_codec::json_arr([])),
+    ("scope", text("hour")),
+    ("exp", base_codec::json_int64(exp)),
+  ])
+  let stored_grant = base_codec::json_obj([
+    ("grant", grant_obj),
+    ("request", req_obj),
+    ("until", base_codec::json_int64(exp)),
+    ("uses", base_codec::json_int64(0L)),
+  ])
+  let _ = vm_ok(
+    vm.db.run(
+      "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,?,?,'granted',?)",
+      [text(VM_WS), text(req_id), text("s1"), text(base_codec::json_stringify(req_obj))],
+    ),
+    "seed legacy plain request",
+  )
+  let _ = vm_ok(
+    vm.db.run(
+      "INSERT INTO vault_grants(ws,id,session,body) VALUES(?,?,?,?)",
+      [text(VM_WS), text(req_id), text("s1"), text(base_codec::json_stringify(stored_grant))],
+    ),
+    "seed legacy plain grant",
+  )
+
+  match pmg_run(w, door, "s1", req_id, vm.dir, command="test \"$LEGACY_API_TOKEN\" = \"" + secret_val + "\" && echo legacy-plain-ok") {
+    Ok(Here(said)) => {
+      debug_assert(said.contains("exit code 0") && said.contains("legacy-plain-ok"), "legacy plain grant should execute: " + said)
+      debug_assert(!said.contains(secret_val), "secret value must be scrubbed")
+    }
+    Ok(Elsewhere(_)) => panic("expected local execution")
+    Err(e) => panic("legacy plain grant failed: " + e)
+  }
+
+  pmg_close(vm)
+}
+
+test "fb300 personal-lock VaultDoor::run handles describe/remove, ended-only, corrupt body, and runOn cold restart" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w) / 1000L
+  let vm = vm_world("pmg-edge")
+  vm.now = now - 60L
+  let door = pmg_personal_door(w, vm)
+  vm_open(vm, "s1", "alice@x.com", ["alice@x.com"])
+
+  // (a) Granted describe and remove mutation requests must not be treated as missing use grants.
+  let _ = vm_ok(
+    vm.db.run(
+      "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,?,?,'granted',?)",
+      [text(VM_WS), text("r_desc_1"), text("s1"), text("{\"id\":\"r_desc_1\",\"ws\":\"" + VM_WS + "\",\"session\":\"s1\",\"vault\":\"" + VM_VAULT + "\",\"describe\":{\"name\":\"New\"}}")],
+    ),
+    "seed describe request",
+  )
+  let _ = vm_ok(
+    vm.db.run(
+      "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,?,?,'granted',?)",
+      [text(VM_WS), text("r_rem_1"), text("s1"), text("{\"id\":\"r_rem_1\",\"ws\":\"" + VM_WS + "\",\"session\":\"s1\",\"vault\":\"" + VM_VAULT + "\",\"remove\":{\"item\":\"" + VM_ITEM + "\"}}")],
+    ),
+    "seed remove request",
+  )
+  pmg_expect_err(pmg_run(w, door, "s1", "r_desc_1", vm.dir), "no such grant here", "granted describe request")
+  pmg_expect_err(pmg_run(w, door, "s1", "r_rem_1", vm.dir), "no such grant here", "granted remove request")
+
+  // (b) ended-only (no vault_requests row) still routes through has_ended to missing_grant.
+  vm.actor.handover.ended(held_key(VM_WS, "r_ended_only"), "s1", "this grant ran out (idle 2h): ask again")
+  pmg_expect_err(
+    pmg_run(w, door, "s1", "r_ended_only", vm.dir),
+    "this grant ran out (idle 2h): ask again",
+    "ended-only attribution",
+  )
+
+  // (c) Corrupt JSON body in granted vault_requests row propagates Storage error rather than no such grant.
+  let _ = vm_ok(
+    vm.db.run(
+      "INSERT INTO vault_requests(ws,id,session,status,body) VALUES(?,?,?,'granted',?)",
+      [text(VM_WS), text("r_corrupt_1"), text("s1"), text("{not-json")],
+    ),
+    "seed corrupt request",
+  )
+  pmg_expect_err(
+    pmg_run(w, door, "s1", "r_corrupt_1", vm.dir),
+    "vault storage unavailable",
+    "corrupt vault_requests body propagates Storage",
+  )
+
+  // (d) Encrypted grant with runOn routes to Elsewhere while held, and preserves ProcessCold after cold restart.
+  let run_on_id = vm_asked(
+    vm,
+    "s1",
+    "GitHub",
+    more=[("runOn", base_codec::json_obj([("id", text("st2")), ("name", text("rig-2"))]))],
+  ).request
+  debug_assert(vm_approve(vm, vm_grant(vm, run_on_id, vm.alice_seed, mine=form::Json::Null)).is_ok(), "approve runOn grant")
+  match pmg_run(w, door, "s1", run_on_id, vm.dir, station="rig-2") {
+    Ok(Elsewhere(remote)) => debug_assert(remote.station == "st2" && remote.name == "rig-2", "held runOn grant targets st2")
+    Ok(Here(_)) => panic("runOn grant should return Elsewhere while held")
+    Err(e) => panic("held runOn grant failed: " + e)
+  }
+  let (cold_actor, _) = vm_actor(vm.path)
+  let cold_door = VaultDoor::{ actor: cold_actor, station: "st1", stop: cold_actor.stop, data: vm.dir }
+  cold_actor.handover.record_start(vm.db, "boot-runon", false, now - 20L)
+  cold_actor.handover.record_start(vm.db, "boot-runon", false, now - 10L)
+  pmg_expect_err(
+    pmg_run(w, cold_door, "s1", run_on_id, vm.dir, station="rig-2"),
+    "station process restarted cold without handover",
+    "runOn grant ProcessCold attribution",
+  )
+
+  cold_actor.reads.stop()
+  pmg_close(vm)
+}
+
+test "fb300 personal-lock VaultDoor::run propagates Storage when missing_grant_err fails reading vault_revocations" (w : World) {
+  station_sys::set_world(w)
+  let now = clock_now_ms(w) / 1000L
+  let vm = vm_world("pmg-rev-err")
+  vm.now = now - 60L
+  let _ = pmg_personal_door(w, vm)
+  let id = vm_approved(vm)
+
+  // Drop vault_revocations so initial is_plain_grant_target succeeds (Ok(false)) while missing_grant_err hits SQL error.
+  vm_ok(vm.db.exec("DROP TABLE vault_revocations"), "drop vault_revocations")
+  let (cold_actor, _) = vm_actor(vm.path)
+  let cold_door = VaultDoor::{ actor: cold_actor, station: "st1", stop: cold_actor.stop, data: vm.dir }
+  pmg_expect_err(
+    pmg_run(w, cold_door, "s1", id, vm.dir),
+    "vault storage unavailable",
+    "missing_grant_err revocations read error propagates Storage",
+  )
+
+  cold_actor.reads.stop()
+  pmg_close(vm)
+}
+
+test "fb300 is_plain_grant_target queries use primary key indexes" {
+  let vm = vm_world("pmg-plan")
+  let check_plan = fn(sql : String, table : String) -> Unit {
+    let rows = vm_ok(vm.db.all("EXPLAIN QUERY PLAN " + sql, [text(VM_WS), text("r1")]), "explain " + table)
+    let mut details = ""
+    for r in rows {
+      details = details + row_text(r, "detail") + "\n"
+    }
+    debug_assert(
+      details.contains("SEARCH " + table + " USING") && details.contains("ws=? AND id=?") && !details.contains("SCAN " + table),
+      table + " query must use PK index, got: " + details,
+    )
+  }
+  check_plan("SELECT 1 FROM vault_grants WHERE ws=? AND id=? LIMIT 1", "vault_grants")
+  check_plan("SELECT status, body FROM vault_requests WHERE ws=? AND id=? LIMIT 1", "vault_requests")
+  vm_close(vm)
+}
