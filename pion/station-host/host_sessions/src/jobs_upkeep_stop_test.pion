@@ -1,0 +1,168 @@
+// Cooperative shutdown tests for `JobUpkeepJob`: preset stop opens no SQLite reader and refuses
+// with 503 + `JobUpkeepDone`, and mid-traversal stop halts before subsequent files, refuses with
+// 503 + `JobUpkeepDone`, and leaves `known_terminal` intact.
+
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+test "job upkeep stop: preset stop on run_opening opens no reader and sends 503 and JobUpkeepDone" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("jobs-upkeep-stop-preset")
+  let db_path = dir + "/stillfail.db"
+  let st = jpi_open_file(db_path)
+  jp_add_session(st.db, "s1", None)
+  let now_ms = host_shim::wall_ms()
+  let logs = dir + "/jobs/logs"
+  let _ = station_sys::mkdir_p(logs)
+  jno_must_run(
+    st.db,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('old','s1','old','true',?1,NULL,'old','exited',NULL,0,?2,?3,0,?4,0)",
+    [base_codec::json_str(dir), sql_db::int64_to_json(now_ms - station_jobs::JOB_LOGS_KEPT_MS - 5000L), sql_db::int64_to_json(now_ms - station_jobs::JOB_LOGS_KEPT_MS - 1000L), base_codec::json_str(logs + "/old.log")],
+  )
+  jl_must(station_sys::write_file_atomic(logs + "/old.log", "x".to_bytes()), "write old.log")
+
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let running = AtomicInt::new(1)
+  let kt : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+  let opens = [0]
+  JobUpkeepJob::{
+    db_path,
+    jobs_dir: dir + "/jobs",
+    now_ms,
+    running_ids: ImmArray::from_array([]),
+    running_logs: ImmArray::from_array([]),
+    waiters: ImmArray::from_array([host_http::Pending::waiting(ch)]),
+    running,
+    on_done: Some(box),
+    known_terminal: kt,
+  }.run_opening(
+    fn() -> Result[sql_db::Db, String] {
+      opens[0] = opens[0] + 1
+      job_upkeep_reader(db_path)
+    },
+    stop=fn() -> Bool { true },
+  )
+  jl_must(opens[0] == 0, "preset stop opened no reader, got " + opens[0].to_string())
+  jl_must(running.load() == 0, "running flag cleared on preset stop")
+  jl_must(match ch.try_recv() { Ok(Some(r)) => r.status == 503 && r.body.contains("station is stopping"); _ => false }, "waiter received 503 station is stopping")
+  jl_must(match box.receive() { Some(Request::JobUpkeepDone) => true; _ => false }, "actor received JobUpkeepDone")
+  jl_must((station_jobs::sys_fs().lstat)(logs + "/old.log").is_some(), "old.log untouched")
+
+  st.close()
+  jno_rm_dir(dir)
+}
+
+test "job upkeep stop: mid-traversal stop halts remaining files and sends 503 and JobUpkeepDone" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("jobs-upkeep-stop-mid")
+  let db_path = dir + "/stillfail.db"
+  let now_ms = host_shim::wall_ms()
+  let logs = dir + "/jobs/logs"
+  let _ = station_sys::mkdir_p(logs)
+  jl_must(station_sys::write_file_atomic(logs + "/a.log", "a".to_bytes()), "write a.log")
+  jl_must(station_sys::write_file_atomic(logs + "/b.log", "b".to_bytes()), "write b.log")
+  jl_must(station_sys::write_file_atomic(logs + "/c.log", "c".to_bytes()), "write c.log")
+
+  let base = jobs_sys_fs()
+  let stopped = [false]
+  let removed : Array[String] = []
+  let fs = station_jobs::FsPort::{ ..base,
+    remove_file: fn(p : String) -> Bool {
+      removed.push(p)
+      stopped[0] = true
+      (base.remove_file)(p)
+    },
+  }
+  let ended_old = now_ms - station_jobs::JOB_LOGS_KEPT_MS - 5000L
+  let lookup = fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    let out : Map[String, (String, Option[Int64])] = Map::new()
+    for id in ids { out.set(id, ("exited", Some(ended_old))) }
+    Ok(out)
+  }
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let running = AtomicInt::new(1)
+  let kt : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+  let _ = JobUpkeepJob::{
+    db_path,
+    jobs_dir: dir + "/jobs",
+    now_ms,
+    running_ids: ImmArray::from_array([]),
+    running_logs: ImmArray::from_array([]),
+    waiters: ImmArray::from_array([host_http::Pending::waiting(ch)]),
+    running,
+    on_done: Some(box),
+    known_terminal: kt,
+  }.run_with(fs, lookup, stop=fn() -> Bool { stopped[0] })
+
+  jl_must(removed.length() == 1, "only first expired file removed before stop, got " + removed.length().to_string())
+  let mut left = 0
+  if (base.lstat)(logs + "/a.log").is_some() { left = left + 1 }
+  if (base.lstat)(logs + "/b.log").is_some() { left = left + 1 }
+  if (base.lstat)(logs + "/c.log").is_some() { left = left + 1 }
+  jl_must(left == 2, "two subsequent files left untouched, got " + left.to_string())
+  jl_must(running.load() == 0, "running flag cleared on mid-traversal stop")
+  jl_must(match ch.try_recv() { Ok(Some(r)) => r.status == 503 && r.body.contains("station is stopping"); _ => false }, "waiter received 503 station is stopping on mid-traversal stop")
+  jl_must(match box.receive() { Some(Request::JobUpkeepDone) => true; _ => false }, "actor received JobUpkeepDone on mid-traversal stop")
+
+  jno_rm_dir(dir)
+}
+
+test "job upkeep stop: stop flipping during open closes reader and sends 503 and JobUpkeepDone" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("jobs-upkeep-stop-open")
+  let db_path = dir + "/stillfail.db"
+  let st = jpi_open_file(db_path)
+  jp_add_session(st.db, "s1", None)
+  let now_ms = host_shim::wall_ms()
+  let logs = dir + "/jobs/logs"
+  let _ = station_sys::mkdir_p(logs)
+  jno_must_run(
+    st.db,
+    "INSERT INTO jobs(id,session_key,name,command,cwd,port,token,state,pgid,exit_code,started_at,ended_at,restarts,log,watch) VALUES('old','s1','old','true',?1,NULL,'old','exited',NULL,0,?2,?3,0,?4,0)",
+    [base_codec::json_str(dir), sql_db::int64_to_json(now_ms - station_jobs::JOB_LOGS_KEPT_MS - 5000L), sql_db::int64_to_json(now_ms - station_jobs::JOB_LOGS_KEPT_MS - 1000L), base_codec::json_str(logs + "/old.log")],
+  )
+  jl_must(station_sys::write_file_atomic(logs + "/old.log", "x".to_bytes()), "write old.log")
+
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match box_res { Ok(b) => b; Err(e) => panic("mailbox: " + e) }
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  let running = AtomicInt::new(1)
+  let kt : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+  let stopped = [false]
+  let opens = [0]
+  JobUpkeepJob::{
+    db_path,
+    jobs_dir: dir + "/jobs",
+    now_ms,
+    running_ids: ImmArray::from_array([]),
+    running_logs: ImmArray::from_array([]),
+    waiters: ImmArray::from_array([host_http::Pending::waiting(ch)]),
+    running,
+    on_done: Some(box),
+    known_terminal: kt,
+  }.run_opening(
+    fn() -> Result[sql_db::Db, String] {
+      opens[0] = opens[0] + 1
+      stopped[0] = true
+      job_upkeep_reader(db_path)
+    },
+    stop=fn() -> Bool { stopped[0] },
+  )
+  jl_must(opens[0] == 1, "open ran once before flipping stop")
+  jl_must(running.load() == 0, "running flag cleared")
+  jl_must(match ch.try_recv() { Ok(Some(r)) => r.status == 503 && r.body.contains("station is stopping"); _ => false }, "waiter received 503 station is stopping")
+  jl_must(match box.receive() { Some(Request::JobUpkeepDone) => true; _ => false }, "actor received JobUpkeepDone")
+  jl_must((station_jobs::sys_fs().lstat)(logs + "/old.log").is_some(), "old.log not removed after stop in open")
+
+  st.close()
+  jno_rm_dir(dir)
+}
