@@ -54,6 +54,13 @@ struct HubSleeping {
   mut next_sample : Int64
 }
 
+// A Hub-less serverless/platform station's standalone idle sleep timer.
+struct StandaloneSleep {
+  mut idle_since : Option[Int64]
+  idle_ms : Int64
+  mut next_sample : Int64
+}
+
 // What keeps a station awake: a turn running, a job, a terminal open (hub-sleep.ts `idle`), an update under way. Each part says its own,
 // read by the plane as it samples; never waited on.
 pub struct StationBusy {
@@ -326,8 +333,60 @@ fn Plane::hub_answers_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
       s.next_sample = now + self.hub_sample_ms()
       self.hub_sleep_poke(s, now)
     }
-    None => ()
+    None => self.standalone_sleep_tick(now)
   }
+}
+
+// Whether nothing runs here now for a Hub-less serverless/platform station: no turn, job, working session,
+// update, open terminal, active member door/request/stream/duplex/local ask, or in-flight peer/forward request.
+fn Plane::standalone_idle(self : Plane) -> Bool {
+  if self.inbox.busy.any() { return false }
+  if self.members.doors.length() > 0 || self.members.asked.length() > 0 || self.members.streams.length() > 0 || self.members.duplex.length() > 0 || self.members.local.length() > 0 { return false }
+  if self.forwards.by_local.length() > 0 || self.forwards.pending.length() > 0 || self.forwards.conns.length() > 0 || self.forwards.calls.length() > 0 || self.forwards.admitting.length() > 0 { return false }
+  if self.net.active.length() > 0 || self.net.waiting.length() > 0 || self.net.bus.pending.length() > 0 || self.net.bus.slot_waiting.length() > 0 || self.net.bus.rig_held.length() > 0 || self.net.pool.dialing.length() > 0 { return false }
+  for k in self.net.pool.conns.keys() {
+    match self.net.pool.conns.get(k) {
+      Some(pc) if pc.in_flight > 0 => return false
+      _ => ()
+    }
+  }
+  for k in self.net.pool.inbound.keys() {
+    match self.net.pool.inbound.get(k) {
+      Some(ic) if ic.in_flight > 0 => return false
+      _ => ()
+    }
+  }
+  true
+}
+
+fn Plane::standalone_sleep_tick(self : Plane, now : Int64) -> Unit {
+  let h = self.hub
+  if h.sleep_committed { return }
+  let s = match h.standalone_sleep { Some(s) => s; None => return }
+  if now < s.next_sample { return }
+  s.next_sample = now + self.hub_sample_ms()
+  if !self.standalone_idle() {
+    s.idle_since = None
+    return
+  }
+  let since = match s.idle_since {
+    Some(t) => t
+    None => {
+      s.idle_since = Some(now)
+      now
+    }
+  }
+  if now - since < s.idle_ms { return }
+  let accepted = match h.on_sleep { Some(stop) => stop(); None => false }
+  if !accepted {
+    s.idle_since = None
+    self.said.push("could not request standalone station shutdown; staying awake")
+    return
+  }
+  h.sleep_committed = true
+  h.standalone_sleep = None
+  self.inbox.busy.hub_sleep_enabled.store(0)
+  self.said.push("standalone serverless station idle for " + (now - since).to_string() + "ms; sleeping")
 }
 
 // How often idleness is looked at: every 30 s, or as often as a shorter idle wait (a test's) needs.

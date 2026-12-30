@@ -1056,6 +1056,8 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   let hub = HubRuntime::new(data,config_path(w,data),env_get(w,"STILLFAIL_HUB_URL").unwrap_or(""),fs,clock_now_ms(w),
     dscp_env=env_get(w,"STILLFAIL_MESH_DSCP"),idle_ms=hub_idle_ms(env_get(w,"STILLFAIL_TEST_HUB_IDLE_MS")),
     env_mode=env_get(w,"STILLFAIL_HUB_MODE").unwrap_or(""),
+    env_sleep_mode=env_get(w,"STILLFAIL_SLEEP_MODE").unwrap_or(""),
+    env_cloud_station=env_get(w,"STILLFAIL_CLOUD_STATION").unwrap_or("")=="1",
     wake_handle_file=env_get(w,"STILLFAIL_HUB_WAKE_HANDLE_FILE").unwrap_or(""),
     wake_handle_env=env_get(w,"STILLFAIL_HUB_WAKE_HANDLE").unwrap_or(""),
     sbx_workspace=env_get(w,"SBX_WORKSPACE_ID").unwrap_or(""),

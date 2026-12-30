@@ -1,0 +1,136 @@
+// Tests for `CloudManaged` parsing, zero-byte omission when absent, persistence round-trip,
+// tolerance for unknown/invalid fields, and `state` frame updates/clearing.
+
+import "base_codec"
+
+test "cloud managed: zero-byte omission, round-trip, invalid field tolerance, and state frame update/clear" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let st = sample_cloud_state("ws_home")
+
+  // Absent managed: serialized cloud.json contains no `managed` key at all.
+  let base_json = serialize_cloud_state(st)
+  assert_true(!base_json.contains("\"managed\""))
+  match parse_cloud_state(base_json) {
+    Ok(parsed) => assert_true(parsed.managed is None)
+    Err(e) => panic("parse base_json failed: " + e)
+  }
+
+  // Round-trip valid managed object with unknown future field ignored.
+  let with_managed_raw = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + test_station_pub +
+  "\",\"workspace\":\"ws_home\",\"name\":\"st1\",\"managed\":{\"id\":\"m_123\",\"pool\":\"platform\",\"sleep_mode\":\"always_on\",\"future_flag\":true}}"
+  let with_managed = match parse_cloud_state(with_managed_raw) {
+    Ok(s) => s
+    Err(e) => panic("parse with_managed_raw failed: " + e)
+  }
+  match with_managed.managed {
+    Some(m) => {
+      assert_true(m.id == "m_123" && m.pool == "platform" && m.sleep_mode == "always_on")
+    }
+    None => panic("expected managed to be parsed")
+  }
+  let persisted = serialize_cloud_state(with_managed)
+  assert_true(persisted.contains("\"managed\""))
+  assert_true(!persisted.contains("future_flag"))
+  match parse_cloud_state(persisted) {
+    Ok(reloaded) => assert_true(cloud_managed_eq(reloaded.managed, with_managed.managed))
+    Err(e) => panic("reload failed: " + e)
+  }
+
+  // Missing or invalid `id` drops managed without failing parse_cloud_state.
+  for bad_managed in [
+    "null",
+    "42",
+    "{}",
+    "{\"id\":\"\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}",
+    "{\"id\":\"   \",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}",
+    "{\"id\":123,\"pool\":\"platform\",\"sleep_mode\":\"auto\"}",
+  ] {
+    let raw = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + test_station_pub +
+    "\",\"workspace\":\"ws_home\",\"name\":\"st1\",\"managed\":" + bad_managed + "}"
+    match parse_cloud_state(raw) {
+      Ok(s) => assert_true(s.managed is None)
+      Err(e) => panic("bad managed broke parse_cloud_state: " + e)
+    }
+  }
+
+  // Invalid or missing `pool` falls back to "workspace"; invalid or missing `sleep_mode` falls back to "auto".
+  let fallback_raw = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + test_station_pub +
+  "\",\"workspace\":\"ws_home\",\"name\":\"st1\",\"managed\":{\"id\":\"m_fb\",\"pool\":\"mars\",\"sleep_mode\":\"hibernate\"}}"
+  match parse_cloud_state(fallback_raw) {
+    Ok(s) => match s.managed {
+      Some(m) => assert_true(m.id == "m_fb" && m.pool == "workspace" && m.sleep_mode == "auto")
+      None => panic("expected fallback managed")
+    }
+    Err(e) => panic("parse fallback_raw failed: " + e)
+  }
+  let defaults_raw = "{\"origin\":\"https://app.still.fail\",\"station\":\"" + test_station_pub +
+  "\",\"workspace\":\"ws_home\",\"name\":\"st1\",\"managed\":{\"id\":\"m_def\"}}"
+  match parse_cloud_state(defaults_raw) {
+    Ok(s) => match s.managed {
+      Some(m) => assert_true(m.id == "m_def" && m.pool == "workspace" && m.sleep_mode == "auto")
+      None => panic("expected defaults managed")
+    }
+    Err(e) => panic("parse defaults_raw failed: " + e)
+  }
+
+  // Equality helper checks all fields.
+  assert_true(cloud_managed_eq(None, None))
+  assert_true(!cloud_managed_eq(None, Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "auto" })))
+  assert_true(cloud_managed_eq(
+    Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "auto" }),
+    Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "auto" }),
+  ))
+  assert_true(!cloud_managed_eq(
+    Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "auto" }),
+    Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "always_on" }),
+  ))
+
+  // State frame sets, updates, persists, and clears `managed`.
+  match write_state("/cm", st, fs) { Ok(_) => (); Err(e) => panic(e) }
+  let store = CloudStore::open("/cm", fs)
+  let apply = fn(raw : String) -> Unit {
+    let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+    let _ = apply_frame(store, body, 1700000100L)
+  }
+
+  apply("{\"type\":\"state\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"st1\",\"origin\":\"https://app.still.fail\",\"peers\":[],\"managed\":{\"id\":\"m_1\",\"pool\":\"platform\",\"sleep_mode\":\"auto\"}}")
+  match store.state {
+    Some(s) => match s.managed {
+      Some(m) => assert_true(m.id == "m_1" && m.pool == "platform" && m.sleep_mode == "auto")
+      None => panic("expected managed after state frame")
+    }
+    None => panic("missing state")
+  }
+
+  // Persisted to cloud.json across reopen.
+  let reopened = CloudStore::open("/cm", fs)
+  match reopened.state {
+    Some(s) => match s.managed {
+      Some(m) => assert_true(m.id == "m_1" && m.pool == "platform" && m.sleep_mode == "auto")
+      None => panic("managed lost on reopen")
+    }
+    None => panic("missing state on reopen")
+  }
+
+  // Updated to always_on by next state frame.
+  apply("{\"type\":\"state\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"st1\",\"origin\":\"https://app.still.fail\",\"peers\":[],\"managed\":{\"id\":\"m_1\",\"pool\":\"platform\",\"sleep_mode\":\"always_on\"}}")
+  match store.state {
+    Some(s) => match s.managed {
+      Some(m) => assert_true(m.id == "m_1" && m.pool == "platform" && m.sleep_mode == "always_on")
+      None => panic("expected always_on after update")
+    }
+    None => panic("missing state")
+  }
+
+  // Omitted in next state frame clears managed to None and removes key from cloud.json.
+  apply("{\"type\":\"state\",\"workspace\":\"ws_home\",\"workspace_name\":\"Home\",\"name\":\"st1\",\"origin\":\"https://app.still.fail\",\"peers\":[]}")
+  match store.state {
+    Some(s) => assert_true(s.managed is None)
+    None => panic("missing state")
+  }
+  match (fs.read_text)(state_path("/cm")) {
+    Ok(Some(raw)) => assert_true(!raw.contains("\"managed\""))
+    _ => panic("expected persisted cloud.json")
+  }
+}
