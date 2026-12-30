@@ -3354,29 +3354,43 @@ class WorkflowConditionsTest(unittest.TestCase):
         )
         for job_name, step_ids in jobs_and_steps:
             block = self.blocks[job_name]
-            job_head = block.split("    steps:\n", 1)[0]
-            self.assertIn('PION_CACHE_MAX_MB: "1024"', job_head, job_name)
+            job_head = _code_of(block.split("    steps:\n", 1)[0])
+            self.assertRegex(job_head, r"(?m)^      PION_CACHE_MAX_MB: \"1024\"$", job_name)
             steps = _steps_text(block)
             for step_id in step_ids:
                 step = next(st for st in steps if f"id: {step_id}\n" in st)
-                step_env = step.split("        run: |\n", 1)[0]
-                self.assertIn('PION_CACHE_MAX_MB: "4096"', step_env, f"{job_name}/{step_id}")
+                step_env = _code_of(step.split("        run: |\n", 1)[0])
+                self.assertRegex(step_env, r"(?m)^        env:\n(?:          .*\n)*          PION_CACHE_MAX_MB: \"4096\"$", f"{job_name}/{step_id}")
 
-        smoke_run = next(st for st in _steps_text(self.blocks["pion-app-sfapp-smoke"]) if "id: run-smoke\n" in st)
+        smoke_raw = next(st for st in _steps_text(self.blocks["pion-app-sfapp-smoke"]) if "id: run-smoke\n" in st)
+        smoke_run = _code_of(smoke_raw)
         self.assertIn('SFAPP_LINKED="$RUNNER_TEMP/sfapp-linked.ok"', smoke_run)
         self.assertIn('rm -f "$SFAPP_LINKED"', smoke_run)
         self.assertIn('--linked-file "$SFAPP_LINKED"', smoke_run)
         idx_rm = smoke_run.index('rm -f "$SFAPP_LINKED"')
         idx_linked_arg = smoke_run.index('--linked-file "$SFAPP_LINKED"')
         idx_pid_sfapp = smoke_run.index("PID_SFAPP=$!")
-        idx_wait = smoke_run.index('while [ ! -e "$SFAPP_LINKED" ] && kill -0 "$PID_SFAPP" 2>/dev/null; do')
+        wait_m = re.search(
+            r'while \[ ! -e "\$SFAPP_LINKED" \] && kill -0 "\$PID_SFAPP" 2>/dev/null; do\n(.*?)\n          done',
+            smoke_run,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(wait_m, "missing sfapp linked wait loop")
+        wait_body = wait_m.group(1)
+        self.assertIn("sleep ", wait_body)
+        self.assertNotIn("break", wait_body)
+        idx_wait = wait_m.start()
+        idx_wait_end = wait_m.end()
         idx_pid_stillfail = smoke_run.index("PID_STILLFAIL=$!")
         idx_pid_sfstorybook = smoke_run.index("PID_SFSTORYBOOK=$!")
         self.assertLess(idx_rm, idx_linked_arg)
         self.assertLess(idx_linked_arg, idx_pid_sfapp)
         self.assertLess(idx_pid_sfapp, idx_wait)
-        self.assertLess(idx_wait, idx_pid_stillfail)
+        self.assertLess(idx_wait_end, idx_pid_stillfail)
         self.assertLess(idx_pid_stillfail, idx_pid_sfstorybook)
+        for pid, rc in (("PID_SFAPP", "RC_SFAPP"), ("PID_STILLFAIL", "RC_STILLFAIL"), ("PID_SFSTORYBOOK", "RC_SFSTORYBOOK")):
+            self.assertIn(f'wait "${pid}" || {rc}=$?', smoke_run)
+            self.assertIn(f'test "${rc}" -eq 0', smoke_run)
 
     def test_pion_ui_check_reuses_cold_cas_and_keeps_save_budget_reachable(self) -> None:
         block = self.blocks["pion-ui-check"]

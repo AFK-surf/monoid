@@ -477,47 +477,57 @@ def _truncate_text(raw: str, keep_bytes: int = 2048) -> str:
 def _summarize_failed_build_stdout(raw_stdout: str) -> str:
     if not raw_stdout:
         return ""
+    if len(raw_stdout.encode("utf-8", errors="replace")) <= 4096:
+        return raw_stdout
     try:
         data = json.loads(raw_stdout)
-    except (ValueError, TypeError):
+    except Exception:
         return _truncate_text(raw_stdout)
     if not isinstance(data, dict):
         return _truncate_text(raw_stdout)
-    summary: dict[str, object] = {}
-    for key in ("ok", "error", "reach_snapshot", "selection", "packages", "no_run"):
-        if key in data:
-            summary[key] = data[key]
+    summary = dict(data)
     bins = data.get("binaries")
     if isinstance(bins, list):
         compact_bins: list[object] = []
         for item in bins:
             if isinstance(item, dict):
-                entry: dict[str, object] = {}
-                for bk in ("package", "binary"):
-                    if bk in item:
-                        entry[bk] = item[bk]
-                tests = item.get("tests")
-                if isinstance(tests, list):
-                    entry["tests_count"] = len(tests)
-                files = item.get("files")
-                if isinstance(files, list):
-                    entry["files_count"] = len(files)
+                entry = dict(item)
+                for list_key, count_key in (
+                    ("tests", "tests_count"),
+                    ("files", "files_count"),
+                    ("selected", "selected_count"),
+                ):
+                    val = entry.get(list_key)
+                    if isinstance(val, list):
+                        del entry[list_key]
+                        entry[count_key] = len(val)
                 compact_bins.append(entry)
             else:
                 compact_bins.append(item)
         summary["binaries"] = compact_bins
-    if not summary:
+    try:
+        compact = json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
         return _truncate_text(raw_stdout)
-    return json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+    if len(compact.encode("utf-8", errors="replace")) > 16384:
+        return _truncate_text(compact, keep_bytes=4096)
+    return compact
 
 
 def _write_linked_file(path: str) -> None:
     linked_abs = os.path.abspath(path)
     os.makedirs(os.path.dirname(linked_abs), exist_ok=True)
     tmp_path = f"{linked_abs}.tmp.{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        f.write("ok\n")
-    os.replace(tmp_path, linked_abs)
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write("ok\n")
+        os.replace(tmp_path, linked_abs)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 
 def build_and_find_testbin(
@@ -1190,6 +1200,8 @@ def _main_impl() -> int:
         )
         if not shard_tests:
             if args.allow_empty_shard:
+                if args.linked_file:
+                    _write_linked_file(args.linked_file)
                 return 0
             sys.stderr.write(f"FAIL: shard {args.shard} selected 0 tests (only {len(selected)} selected tests total)\n")
             return 2
@@ -1264,7 +1276,7 @@ def _main_impl() -> int:
             linked_variants.append((key0, d0))
 
         all_linked = linked_variants + remaining_to_build
-        overlap_links = bool(remaining_to_build) and args.jobs >= 2 and not (args.save_testbin or args.build_only)
+        overlap_links = bool(remaining_to_build) and args.jobs >= 2 and not (args.save_testbin or args.build_only or args.linked_file)
         if remaining_to_build and not overlap_links:
             bex = concurrent.futures.ThreadPoolExecutor(max_workers=len(remaining_to_build))
             try:

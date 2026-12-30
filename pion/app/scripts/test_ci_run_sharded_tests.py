@@ -1611,6 +1611,13 @@ class ShardedRunnerOverlapTests(unittest.TestCase):
             Path(stub_pionc).write_text("\n".join([
                 "#!/usr/bin/env python3",
                 "import json, os, sys",
+                "marker = os.environ['STUB_LINKED_FILE']",
+                "if os.path.exists(marker):",
+                "    print(f'linked marker created prematurely before link completed: {marker}', file=sys.stderr)",
+                "    sys.exit(8)",
+                "if os.environ.get('STUB_LINK_FAIL') == '1':",
+                "    print('simulated link rc=4', file=sys.stderr)",
+                "    sys.exit(4)",
                 "args = sys.argv[1:]",
                 "out = args[args.index('-o') + 1]",
                 f"with open(out, 'w', encoding='utf-8') as f: f.write({chunk_code!r})",
@@ -1640,6 +1647,24 @@ class ShardedRunnerOverlapTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(linked_bo))
             self.assertEqual(os.listdir(os.path.dirname(linked_bo)), ["sfapp-linked.ok"])
 
+            linked_empty = os.path.join(tmp, "empty", "sfapp-linked.ok")
+            r_empty = run_runner(
+                [pkg, "--shard", "3/3", "--allow-empty-shard", "--linked-file", linked_empty],
+                dict(os.environ, PIONC=stub_pionc, STUB_LINKED_FILE=linked_empty),
+            )
+            self.assertEqual(r_empty.returncode, 0, r_empty.stderr + r_empty.stdout)
+            self.assertTrue(os.path.isfile(linked_empty))
+            self.assertEqual(os.listdir(os.path.dirname(linked_empty)), ["sfapp-linked.ok"])
+
+            linked_fail = os.path.join(tmp, "fail", "sfapp-linked.ok")
+            r_fail = run_runner(
+                [pkg, "--shard", "1/1", "--linked-file", linked_fail],
+                dict(os.environ, PIONC=stub_pionc, STUB_LINKED_FILE=linked_fail, STUB_LINK_FAIL="1"),
+            )
+            self.assertEqual(r_fail.returncode, 2, r_fail.stderr + r_fail.stdout)
+            self.assertIn("simulated link rc=4", r_fail.stderr)
+            self.assertFalse(os.path.exists(linked_fail))
+
     def test_failed_build_summarizes_large_json_and_truncates_non_json(self) -> None:
         with tempfile.TemporaryDirectory(prefix="test-sharded-rc4-") as tmp:
             pkg = _make_stub_pkg(tmp)
@@ -1651,17 +1676,26 @@ class ShardedRunnerOverlapTests(unittest.TestCase):
                 "if mode == 'json':",
                 "    tests = [f'test_case_{i}' for i in range(3000)]",
                 "    files = [f'src/file_{i}_test.pion' for i in range(3000)]",
+                "    selected = list(range(3000))",
                 "    payload = {",
                 "        'ok': False,",
                 "        'no_run': True,",
                 "        'error': 'reach snapshot verification failed',",
+                "        'diagnostics': [{'code': 'E_WARN', 'message': 'kept top-level diagnostic'}],",
                 "        'packages': ['sfapp'],",
                 "        'reach_snapshot': {'ok': False, 'error': 'reach_mismatch'},",
                 "        'selection': {'packages': [{'package': 'sfapp', 'candidates': 3000, 'selected': 0, 'skipped': 0}]},",
-                "        'binaries': [{'package': 'sfapp', 'binary': '/tmp/sfapp-testbin', 'tests': tests, 'files': files}],",
+                "        'binaries': [{'package': 'sfapp', 'binary': '/tmp/sfapp-testbin', 'tests': tests, 'files': files, 'selected': selected}],",
                 "    }",
                 "    print(json.dumps(payload))",
                 "    print('drv_reach_rebuild_pkg_no_qbe: reach_mismatch', file=sys.stderr)",
+                "    sys.exit(4)",
+                "if mode == 'diag':",
+                "    print(json.dumps({'ok': False, 'diagnostics': [{'code': 'E_TYPE', 'message': 'bad type'}]}))",
+                "    sys.exit(1)",
+                "if mode == 'nested':",
+                "    print('[' * 2500 + ']' * 2500)",
+                "    print('deep nested stderr', file=sys.stderr)",
                 "    sys.exit(4)",
                 "print('HEAD_SENTINEL_' + ('x' * 10000) + '_TAIL_SENTINEL')",
                 "print('non-json stderr detail', file=sys.stderr)",
@@ -1677,14 +1711,36 @@ class ShardedRunnerOverlapTests(unittest.TestCase):
             self.assertIn("rc=4", r_json.stderr)
             self.assertIn('"error":"reach_mismatch"', r_json.stderr)
             self.assertIn('"selection":', r_json.stderr)
+            self.assertIn('"diagnostics":', r_json.stderr)
+            self.assertIn("E_WARN", r_json.stderr)
             self.assertIn('"tests_count":3000', r_json.stderr)
             self.assertIn('"files_count":3000', r_json.stderr)
+            self.assertIn('"selected_count":3000', r_json.stderr)
             self.assertIn('"package":"sfapp"', r_json.stderr)
             self.assertIn('"binary":"/tmp/sfapp-testbin"', r_json.stderr)
             self.assertIn("drv_reach_rebuild_pkg_no_qbe: reach_mismatch", r_json.stderr)
             self.assertNotIn("test_case_2999", r_json.stderr)
             self.assertNotIn("src/file_2999_test.pion", r_json.stderr)
-            self.assertLess(len(r_json.stderr), 1000)
+            self.assertNotIn('"selected":[', r_json.stderr)
+            self.assertLess(len(r_json.stderr), 1200)
+
+            r_diag = run_runner(
+                [pkg, "--shard", "1/1"],
+                dict(os.environ, PIONC=stub_pionc, STUB_RC4_MODE="diag"),
+            )
+            self.assertEqual(r_diag.returncode, 2)
+            self.assertIn('"diagnostics"', r_diag.stderr)
+            self.assertIn("E_TYPE", r_diag.stderr)
+            self.assertIn("bad type", r_diag.stderr)
+
+            r_nested = run_runner(
+                [pkg, "--shard", "1/1"],
+                dict(os.environ, PIONC=stub_pionc, STUB_RC4_MODE="nested"),
+            )
+            self.assertEqual(r_nested.returncode, 2)
+            self.assertIn("bytes omitted", r_nested.stderr)
+            self.assertIn("deep nested stderr", r_nested.stderr)
+            self.assertNotIn("Traceback", r_nested.stderr)
 
             r_text = run_runner(
                 [pkg, "--shard", "1/1"],
