@@ -1,0 +1,358 @@
+// Wave 10P regression tests: bounded recovery for self-committed fence pins whose local SQLite save
+// hit a transient `database is locked`, preventing false remote replay invalidation on next open.
+import "base_codec"
+import "crypto"
+import "host_shim"
+import "sql_db"
+import "sqlite_ffi"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn cpr_open_locker(db_path : String) -> sqlite_ffi::Db {
+  match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READWRITE | sqlite_ffi::OPEN_NO_MUTEX, 0) {
+    Ok(d) => d
+    Err(e) => panic("open locker db: " + e.message)
+  }
+}
+
+fn cpr_is_locked_err(msg : String) -> Bool {
+  msg.contains("database is locked") || msg.contains("SQLITE_BUSY") || msg.contains("busy")
+}
+
+fn cpr_domain(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
+  let fence = live_ok(local_fence(t, ws, origin))
+  host_shim::sha256_hex((station_replica::target_namespace(t) + "\n" + fence.base).to_bytes())
+}
+
+fn cpr_unsaved_key(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
+  catalog_unsaved_pin_key(live_ok(replay_database(db)), t, ws, origin)
+}
+
+fn cpr_has_unsaved(key : String) -> Bool {
+  CATALOG_UNSAVED_PINS.with_lock(fn(m) { m.contains(key) })
+}
+
+fn cpr_db_pin(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Option[station_replica::FencePin] {
+  live_ok(catalog_sql(read_catalog_pin(db, cpr_domain(t, ws, origin), delete_target_scope(t), ws, origin)))
+}
+
+fn cpr_sentinel_present(db : sql_db::Db, t : station_replica::NormalizedS3Target, key : String) -> Bool {
+  live_ok(catalog_sql(db.first(
+    "SELECT 1 FROM cloud_archive_objects WHERE target_id=?1 AND key=?2",
+    [base_codec::json_str(t.id), base_codec::json_str(key)],
+  ))).is_some()
+}
+
+fn cpr_retire_invalidated(db : sql_db::Db, ws : String) -> Bool {
+  live_ok(catalog_sql(db.first(
+    "SELECT 1 FROM replica_retire_old_gens WHERE ws=?1 AND target_id='!'",
+    [base_codec::json_str(ws)],
+  ))).is_some()
+}
+
+fn cpr_seed_sentinel(db : sql_db::Db, t : station_replica::NormalizedS3Target, key : String) -> Unit {
+  let _ = live_ok(catalog_sql(db.run(
+    "INSERT INTO cloud_archive_objects(target_id,key,sha256,size,uploaded_at) VALUES(?1,?2,?3,12,1000)",
+    [base_codec::json_str(t.id), base_codec::json_str(key), base_codec::json_str(CB_KEY_HEX)],
+  )))
+}
+
+fn cpr_setup(rig : CaRig) -> (
+  station_replica::NormalizedS3Target,
+  station_replica::S3Client,
+  () -> station_replica::NormalizedBackupConfig,
+  station_replica::FencePin,
+) {
+  let cfg = ca_backup_cfg(true, false, 15, "kept", owner="ws")
+  let t = cfg.s3[0]
+  let backup = fn() -> station_replica::NormalizedBackupConfig { cfg }
+  let client = station_replica::S3Client::new(t, fn() { 1000L }, rig.bucket.send("kept"))
+  let access0 = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  let c0 = live_ok(Catalog::open(client, "ws", CA_ORIGIN, Some(access0)))
+  live_ok(c0.set("m:base", Some("v0")))
+  live_ok(c0.commit([]))
+  let p0 = match cpr_db_pin(rig.db, t, "ws", CA_ORIGIN) {
+    Some(p) => p
+    None => panic("expected baseline pin P0")
+  }
+  let _ = live_ok(catalog_sql(rig.db.run("DELETE FROM replica_retire_old_gens", [])))
+  cpr_seed_sentinel(rig.db, t, "sentinel-obj-1")
+  live_ok(catalog_sql(rig.db.set_busy_timeout_ms(50)))
+  (t, client, backup, p0)
+}
+
+fn cpr_commit_locked(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  client : station_replica::S3Client,
+  backup : () -> station_replica::NormalizedBackupConfig,
+  events : Array[station_replica::S3Tombstone],
+  k : String,
+  v : String,
+) -> (sqlite_ffi::Db, String) {
+  let locker = cpr_open_locker(rig.root + "/stillfail.db")
+  debug_assert(locker.exec("BEGIN IMMEDIATE;").is_ok(), "locker acquires BEGIN IMMEDIATE")
+  let access1 = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  let c1 = live_ok(Catalog::open(client, "ws", CA_ORIGIN, Some(access1)))
+  live_ok(c1.set(k, Some(v)))
+  let commit_res = c1.commit(events)
+  let err = match commit_res {
+    Ok(()) => panic("expected locked save error")
+    Err(e) => e
+  }
+  debug_assert(cpr_is_locked_err(err), "expected locked error, got: " + err)
+  (locker, err)
+}
+
+test "catalog pin recovery: self-commit locked save recovers via catalog_open_plan_unlocked without false replay" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new_disk()
+  let (t, client, backup, p0) = cpr_setup(rig)
+  let ukey = cpr_unsaved_key(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(cpr_sentinel_present(rig.db, t, "sentinel-obj-1"), "sentinel present before")
+  debug_assert(!cpr_retire_invalidated(rig.db, "ws"), "no retire '!' before")
+
+  let (locker, _) = cpr_commit_locked(rig, t, client, backup, [], "m:k1", "v1")
+  let remote_after = live_ok(Catalog::open(client, "ws", CA_ORIGIN, None))
+  let p1 = match remote_after.state { Some(s) => s.pin; None => panic("expected S3 pin P1") }
+  remote_after.release_caches()
+  debug_assert(p1.hash != p0.hash, "S3 advanced to P1")
+  debug_assert(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p0)), "SQLite still at P0")
+  debug_assert(cpr_has_unsaved(ukey), "unsaved pin recorded")
+
+  // While the DB lock is still held, reopening must fail closed without clearing the entry or invalidating.
+  let blocked = catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup)
+  debug_assert(match blocked { Err(e) => cpr_is_locked_err(e); Ok(_) => false }, "reopen under lock fails locked")
+  debug_assert(cpr_has_unsaved(ukey), "unsaved pin kept while locked")
+  debug_assert(cpr_sentinel_present(rig.db, t, "sentinel-obj-1"), "sentinel intact while locked")
+  debug_assert(!cpr_retire_invalidated(rig.db, "ws"), "no retire '!' while locked")
+
+  let _ = locker.exec("ROLLBACK;")
+  locker.close()
+
+  let plan_res = catalog_open_plan_unlocked(
+    client, None, rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup,
+    fn() { false }, fn() { false },
+    fn() {
+      let acc = catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup)?
+      Catalog::open(client, "ws", CA_ORIGIN, Some(acc))
+    },
+    op="cpr_plan",
+  )
+  let (cat, _, _) = live_ok(plan_res)
+  debug_assert(!cat.replayed, "self-commit recovered without replayed=true")
+  cat.release_caches()
+  debug_assert(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p1)), "SQLite pin advanced to P1")
+  debug_assert(cpr_sentinel_present(rig.db, t, "sentinel-obj-1"), "sentinel NOT deleted")
+  debug_assert(!cpr_retire_invalidated(rig.db, "ws"), "no '!' retire mark written")
+  debug_assert(!catalog_live_replay_after(rig.db, t, "ws", CA_ORIGIN, 0L), "no remote replay noted")
+  let (_, pc, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pc == 1L, "pending_compaction forced to 1 after failed save")
+  debug_assert(!cpr_has_unsaved(ukey), "unsaved pin cleared after recovery")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "catalog pin recovery: real remote replay on top of unsaved self-commit is still detected" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new_disk()
+  let (t, client, backup, p0) = cpr_setup(rig)
+  let ukey = cpr_unsaved_key(rig.db, t, "ws", CA_ORIGIN)
+  let (locker, _) = cpr_commit_locked(rig, t, client, backup, [], "m:self", "v1")
+  let p1 = match live_ok(Catalog::open(client, "ws", CA_ORIGIN, None)).state {
+    Some(s) => s.pin
+    None => panic("expected S3 pin P1")
+  }
+  debug_assert(p1.hash != p0.hash, "S3 advanced to P1")
+  debug_assert(cpr_has_unsaved(ukey), "unsaved pin recorded")
+
+  // Simulate another writer committing P2 with a session tombstone directly on S3 above P1.
+  let fence = live_ok(local_fence(t, "ws", CA_ORIGIN))
+  let tag = live_ok(catalog_s3(fence.session_tag("gone-s1", 42L)))
+  let tomb = station_replica::S3Tombstone::{ session_tag: tag, deleted_at: 5000L, archive_id: None }
+  let ext_access = CatalogAccess::{
+    owner: CA_ORIGIN,
+    formerly: false,
+    pin: Some(p1),
+    replay: empty_catalog_replay,
+    save: fn(_, _) { Ok(()) },
+    check: fn() { Ok(()) },
+  }
+  let ext_cat = live_ok(Catalog::open(client, "ws", CA_ORIGIN, Some(ext_access)))
+  live_ok(ext_cat.commit([tomb]))
+  let p2 = match live_ok(Catalog::open(client, "ws", CA_ORIGIN, None)).state {
+    Some(s) => s.pin
+    None => panic("expected S3 pin P2")
+  }
+  debug_assert(p2.hash != p1.hash, "S3 advanced to P2")
+
+  // Release the locker before inserting the matching session row so the first reopen observes P1 -> P2 tombstones.
+  let _ = locker.exec("ROLLBACK;")
+  locker.close()
+  cb_run(rig.db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('gone-s1','ember','s','claude','cc','/s','t',42,42,'ws')")
+
+  let acc_r1 = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  debug_assert(same_catalog_pin(acc_r1.pin, Some(p1)), "flushed self-commit P0 -> P1 first")
+  debug_assert(!cpr_has_unsaved(ukey), "unsaved entry cleared after P1 flush")
+  let reopen1 = Catalog::open(client, "ws", CA_ORIGIN, Some(acc_r1))
+  debug_assert(reopen1.is_err(), "reopen must block on matching tombstone from P1 -> P2")
+  debug_assert(cpr_sentinel_present(rig.db, t, "sentinel-obj-1"), "sentinel kept until replay finishes")
+
+  // Remove the session to simulate replay cleanup completion, then reopen and verify full clear=true invalidation.
+  cb_run(rig.db, "DELETE FROM sessions WHERE key='gone-s1'")
+  let acc_r2 = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  let cat2 = live_ok(Catalog::open(client, "ws", CA_ORIGIN, Some(acc_r2)))
+  debug_assert(cat2.replayed, "remote advance P1 -> P2 detected as replayed=true")
+  cat2.release_caches()
+  debug_assert(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p2)), "SQLite pin updated to P2")
+  debug_assert(!cpr_sentinel_present(rig.db, t, "sentinel-obj-1"), "cloud_archive_objects cleared on remote replay")
+  debug_assert(cpr_retire_invalidated(rig.db, "ws"), "replica_retire_old_gens '!' written on remote replay")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "catalog pin recovery: live_stamp_ledger works inside read_snapshot_err without dropping unsaved pin" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new_disk()
+  let (t, client, backup, p0) = cpr_setup(rig)
+  let ukey = cpr_unsaved_key(rig.db, t, "ws", CA_ORIGIN)
+  let fence = live_ok(local_fence(t, "ws", CA_ORIGIN))
+  let tomb = station_replica::S3Tombstone::{
+    session_tag: live_ok(catalog_s3(fence.session_tag("s-ledger", 7L))),
+    deleted_at: 2000L,
+    archive_id: None,
+  }
+  let (locker, _) = cpr_commit_locked(rig, t, client, backup, [tomb], "m:led", "v1")
+  let p1 = match live_ok(Catalog::open(client, "ws", CA_ORIGIN, None)).state {
+    Some(s) => s.pin
+    None => panic("expected S3 pin P1")
+  }
+  let l0 = p0.ledger.unwrap_or("")
+  let l1 = p1.ledger.unwrap_or("")
+  debug_assert(l1 != l0, "ledger advanced from P0 to P1")
+
+  // Read snapshot while the writer lock is still held must return P1's ledger without writing or clearing.
+  let snap_ledger = live_ok(rig.db.read_snapshot_err(
+    fn(e) { e.message },
+    fn() { live_stamp_ledger(rig.db, "ws", t, CA_ORIGIN, backup) },
+  ))
+  debug_assert(snap_ledger == l1, "read snapshot returned unsaved P1 ledger")
+  debug_assert(cpr_has_unsaved(ukey), "unsaved pin preserved after read snapshot")
+  debug_assert(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p0)), "SQLite still at P0")
+
+  let _ = locker.exec("ROLLBACK;")
+  locker.close()
+
+  let acc = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  debug_assert(same_catalog_pin(acc.pin, Some(p1)), "subsequent write-path open flushes P1")
+  debug_assert(!cpr_has_unsaved(ukey), "unsaved pin cleared on flush")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "catalog pin recovery: clear=true failure is never cached and pending_legacy is preserved when pending is None" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new_disk()
+  let (t, _, backup, p0) = cpr_setup(rig)
+  let ukey = cpr_unsaved_key(rig.db, t, "ws", CA_ORIGIN)
+  let p1 = station_replica::FencePin::{
+    owner: p0.owner,
+    epoch: p0.epoch,
+    revision: p0.revision + 1L,
+    hash: "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    ledger: p0.ledger,
+  }
+
+  // 4a) clear=true save failure must NOT be recorded in CATALOG_UNSAVED_PINS.
+  let locker = cpr_open_locker(rig.root + "/stillfail.db")
+  debug_assert(locker.exec("BEGIN IMMEDIATE;").is_ok(), "locker lock 1")
+  let acc_clr = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  let clr_err = match (acc_clr.save)(p1, true) {
+    Ok(()) => panic("expected locked clear=true save error")
+    Err(e) => e
+  }
+  debug_assert(cpr_is_locked_err(clr_err), "expected locked error for clear=true")
+  debug_assert(!cpr_has_unsaved(ukey), "clear=true failure must never enter recovery cache")
+  let _ = locker.exec("ROLLBACK;")
+  debug_assert(same_catalog_pin(cpr_db_pin(rig.db, t, "ws", CA_ORIGIN), Some(p0)), "SQLite stays at P0")
+
+  // 4b) pending == None with existing pending_legacy = 1 keeps pending_legacy = 1 and sets pending_compaction = 1.
+  live_ok(catalog_sql(rig.db.run(
+    "INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,pending_legacy,pending_compaction) VALUES(?1,'ws',?2,?3,1,0) " +
+    "ON CONFLICT(target_scope,ws,origin) DO UPDATE SET pending_legacy=1,pending_compaction=0",
+    [base_codec::json_str(delete_target_scope(t)), base_codec::json_str(CA_ORIGIN), base_codec::json_str(t.id)],
+  )))
+  debug_assert(locker.exec("BEGIN IMMEDIATE;").is_ok(), "locker lock 2")
+  let acc_none = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  let save_err = match (acc_none.save)(p1, false) {
+    Ok(()) => panic("expected locked save error")
+    Err(e) => e
+  }
+  debug_assert(cpr_is_locked_err(save_err), "expected locked error for clear=false")
+  debug_assert(cpr_has_unsaved(ukey), "clear=false failure recorded")
+  let _ = locker.exec("ROLLBACK;")
+  locker.close()
+
+  let acc_rec = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  debug_assert(same_catalog_pin(acc_rec.pin, Some(p1)), "recovered P1")
+  let (pl, pc, _) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(pl == 1L && pc == 1L, "pending_legacy preserved and pending_compaction set")
+  debug_assert(!cpr_has_unsaved(ukey), "unsaved entry cleared")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
+
+test "catalog pin recovery: concurrent SQLite pin advance cleanly discards stale unsaved entry" (w : World) {
+  station_sys::set_world(w)
+  cdr_clear_confirmed_cache()
+  let rig = CaRig::new_disk()
+  let (t, _, backup, p0) = cpr_setup(rig)
+  let ukey = cpr_unsaved_key(rig.db, t, "ws", CA_ORIGIN)
+  let domain = cpr_domain(t, "ws", CA_ORIGIN)
+  let p_unsaved = station_replica::FencePin::{
+    owner: p0.owner,
+    epoch: p0.epoch,
+    revision: p0.revision + 1L,
+    hash: "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    ledger: p0.ledger,
+  }
+  let p_other = station_replica::FencePin::{
+    owner: p0.owner,
+    epoch: p0.epoch,
+    revision: p0.revision + 2L,
+    hash: "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+    ledger: p0.ledger,
+  }
+
+  // Record stale unsaved P0 -> p_unsaved, then advance SQLite to p_other.
+  catalog_unsaved_pin_record(ukey, domain, Some(p0), p_unsaved, None)
+  let _ = live_ok(save_catalog_pin(rig.db, domain, Some(p0), p_other, false, "ws", CA_ORIGIN, t, None))
+
+  // Case 5a: catalog_access sees DB already at p_other and discards stale entry.
+  let acc = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], backup))
+  debug_assert(same_catalog_pin(acc.pin, Some(p_other)), "returns DB pin p_other")
+  debug_assert(!cpr_has_unsaved(ukey), "stale unsaved entry discarded")
+
+  // Case 5b: TOCTOU path where save_catalog_pin returns "The backup pin changed. Open the catalog again.".
+  catalog_unsaved_pin_record(ukey, domain, Some(p0), p_unsaved, None)
+  let rec = live_ok(catalog_recover_unsaved_pin(rig.db, ukey, domain, Some(p0), "ws", CA_ORIGIN, t, true))
+  debug_assert(same_catalog_pin(rec, Some(p_other)), "TOCTOU fallback re-reads DB pin p_other")
+  debug_assert(!cpr_has_unsaved(ukey), "stale unsaved entry discarded on pin-changed error")
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+  cdr_clear_confirmed_cache()
+}
