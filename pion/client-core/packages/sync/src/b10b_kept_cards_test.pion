@@ -63,7 +63,7 @@ test "B10b kept cards: a file's and a message's peek, a station move, the agents
   st1.answer("GET", "/sessions/s1/peek?path=notes.md", 200, "{\"kind\":\"image\",\"path\":\"/w/notes.md\",\"name\":\"kept-notes.md\",\"size\":2,\"mtime\":5000,\"type\":\"image/png\",\"image\":{\"type\":\"image/png\",\"width\":1,\"height\":1,\"data\":\"aGk=\"}}")
   st1.answer("GET", "/threads/7/entries?from=3&to=3", 200, "{\"entries\":[{\"kind\":\"message\",\"text\":\"kept hello\",\"authorKind\":\"person\",\"author\":\"local\",\"at\":1000}]}")
   st1.answer("GET", "/move?to=st2", 200, "{\"modules\":[{\"id\":\"chats\",\"done\":1,\"total\":3}],\"stopped\":[]}")
-  st1.answer("GET", "/memory", 200, "{\"global\":{\"text\":\"- kept memory\\n\",\"hash\":\"hk\"},\"skills\":[]}")
+  st1.answer("GET", "/memory", 200, "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"- kept memory\\n\"},\"skills\":[]}")
   st1.answer("GET", "/connects/c1/slack-app", 200, "{\"appId\":\"AKEPT\",\"groups\":[\"base\"]}")
   let _ = rt.run_ready()
   b10c_must(bc_s(ch_topic(core, 9, b10c_file(""))).contains("kept-notes"), "shown first")
@@ -80,7 +80,7 @@ test "B10b kept cards: a file's and a message's peek, a station move, the agents
   let mv = bc_s(ch_topic(again, 13, bt_move("st2", "")))
   b10c_must(mv.contains("\"id\":\"chats\""), "a station move: " + mv)
   let mem = bc_s(ch_topic(again, 14, "{\"topic\":\"memory\",\"station\":\"" + ch_st("st1") + "\"}"))
-  b10c_must(mem.contains("hk"), "the agents' memory: " + mem)
+  b10c_must(mem.contains("- kept memory\\n"), "the agents' memory: " + mem)
   let app = bc_s(ch_topic(again, 15, "{\"topic\":\"slackApp\",\"station\":\"" + ch_st("st1") + "\",\"connect\":\"c1\"}"))
   b10c_must(app.contains("AKEPT"), "a Slack app: " + app)
   // a file's peek refused now: let go of on the disk too
@@ -128,9 +128,9 @@ test "B10b R2 kept cards: the agents' memory held of another authorization is no
   let t = "{\"topic\":\"memory\",\"station\":\"" + ch_st("st1") + "\"}"
   let _ = ch_topic(core, 1, t)
   let _ = rt.run_ready()
-  st1.answer("GET", "/memory", 200, "{\"global\":{\"text\":\"- old\\n\",\"hash\":\"hold\"},\"skills\":[]}")
+  st1.answer("GET", "/memory", 200, "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"- old\\n\"},\"skills\":[]}")
   let _ = rt.run_ready()
-  b10c_must(bc_s(ch_topic(core, 2, t)).contains("hold"), "held")
+  b10c_must(bc_s(ch_topic(core, 2, t)).contains("- old\\n"), "held")
   let _ = core.auth.bump_workspace(CH_WS)
-  b10c_must(!bc_s(ch_topic(core, 3, t)).contains("hold"), "another authorization: nothing of before, held or kept")
+  b10c_must(!bc_s(ch_topic(core, 3, t)).contains("- old\\n"), "another authorization: nothing of before, held or kept")
 }

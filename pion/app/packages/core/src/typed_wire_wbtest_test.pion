@@ -134,6 +134,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::LockDraft(_)) => "lockDraft;" + head.stringify()
     Some(core_bus::TypedView::LockLive(_)) => "lockLive;" + head.stringify()
     Some(core_bus::TypedView::ShareIn(_)) => "shareIn;" + head.stringify()
+    Some(core_bus::TypedView::Memory(_)) => "memory;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1908,6 +1909,78 @@ test "shareIn typed view: native view_mark head round-trips through typed_of pre
     }
     _ => panic("shareIn not found by head")
   }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "memory typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let ss = client.subscribe("memory")
+  let m_raw = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"# Memory\\n\",\"at\":1767272400000,\"by\":\"Willow\",\"prev\":null,\"whenChanged\":\"2 小时前 · Willow\",\"diff\":null,\"sections\":[{\"title\":\"开头\",\"text\":\"hi\",\"note\":\"2 B\"}],\"size\":\"9 B\"},\"skills\":[{\"name\":\"deploy\",\"description\":\"ship\",\"project\":true,\"builtin\":false,\"text\":\"body\",\"files\":[{\"name\":\"a.md\",\"text\":\"A\",\"label\":\"a\",\"size\":\"1 B\"}],\"kindText\":\"项目记忆\",\"group\":\"project\",\"whenText\":\"ship\",\"line\":\"ship\",\"pages\":[{\"key\":\"\",\"label\":\"总览\",\"text\":\"body\"}]}]}"
+  guard core_bus::view_read("memory", m_raw) is Some(core_bus::TypedView::Memory(m_snap)) else { panic("bad memory view") }
+  let m_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ss.id.to_int64(), core_bus::TypedView::Memory(m_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(m_mark, Option::None) { panic("memory not taken") }
+  guard ss.value is Some(m_head) else { panic("no memory value") }
+  guard m_head is codec::Json::String(mtag) && mtag.starts_with("view ") else { panic("expected memory view_mark head") }
+  if tw_rows(ss.value) != "memory;" + m_head.stringify() { panic("tw_rows memory") }
+  match typed_of(m_head) {
+    Some(core_bus::TypedView::Memory(v)) => {
+      if !physical_equal(v, m_snap) || v.global.path != "MEMORY.md" || v.global.at != Some(1767272400000L) || v.skills.length() != 1 {
+        panic("memory mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Memory(v))
+      if tname != "memory" || wire != m_raw { panic("memory wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("memory", wire), Some(core_bus::TypedView::Memory(v))) {
+        panic("memory wire round-trip")
+      }
+    }
+    _ => panic("memory not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "memory typed view: station param sub -> unsub -> resub ignores late stale old id and recovers after bad Value" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let params = collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])
+  let ss1 = client.subscribe("memory", params=params)
+  let raw1 = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"v1\",\"at\":1767272400000,\"by\":\"Willow\",\"prev\":null,\"whenChanged\":null,\"diff\":null,\"sections\":[],\"size\":\"2 B\"},\"skills\":[]}"
+  let raw2 = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"v2\",\"at\":1767272500000,\"by\":\"Maple\",\"prev\":null,\"whenChanged\":null,\"diff\":null,\"sections\":[],\"size\":\"2 B\"},\"skills\":[]}"
+  let raw_stale = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"stale\",\"at\":1767272000000,\"by\":\"Old\",\"prev\":null,\"whenChanged\":null,\"diff\":null,\"sections\":[],\"size\":\"5 B\"},\"skills\":[]}"
+  guard core_bus::view_read("memory", raw1) is Some(core_bus::TypedView::Memory(m1)) else { panic("bad m1") }
+  guard core_bus::view_read("memory", raw2) is Some(core_bus::TypedView::Memory(m2)) else { panic("bad m2") }
+  guard core_bus::view_read("memory", raw_stale) is Some(core_bus::TypedView::Memory(ms)) else { panic("bad stale") }
+  let f1 = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ss1.id.to_int64(), core_bus::TypedView::Memory(m1)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(f1, Option::None) { panic("m1 not taken") }
+  guard ss1.value is Some(h1) && typed_of(h1) is Some(core_bus::TypedView::Memory(v1)) && v1.global.text == "v1" else { panic("m1 value mismatch") }
+  let old_id = ss1.id.to_int64()
+  client.unsubscribe(ss1)
+  if client.holds_value(h1) { panic("old memory head still held past unsubscribe") }
+
+  // Resubscribe with the same station param: a new id gets bad Value, stale frame for old id is ignored, then v2 recovers.
+  let ss2 = client.subscribe("memory", params=params)
+  if ss2.id.to_int64() == old_id { panic("expected distinct subscription id on resubscribe") }
+  let bad_val = "{\"id\":" + ss2.id.to_string() + ",\"conn\":7,\"authGen\":2,\"value\":{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"x\",\"at\":1.5},\"skills\":[]}}"
+  if !receive_said(bad_val, Option::None) { receive(bad_val, Option::None) }
+  guard ss2.value is Some(codec::Json::Object(_)) else { panic("expected bad Value JSON kept on ss2") }
+
+  let f_stale = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(old_id, core_bus::TypedView::Memory(ms)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(f_stale, Option::None) { receive(f_stale, Option::None) }
+  guard ss2.value is Some(codec::Json::Object(_)) else { panic("stale frame corrupted ss2") }
+  if client.holds_value(h1) { panic("stale frame re-attached old memory head") }
+
+  let f2 = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ss2.id.to_int64(), core_bus::TypedView::Memory(m2)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(f2, Option::None) { panic("m2 not taken after bad Value") }
+  guard ss2.value is Some(h2) && typed_of(h2) is Some(core_bus::TypedView::Memory(v2)) && v2.global.text == "v2" && v2.global.by == Some("Maple") else {
+    panic("ss2 did not recover to v2")
+  }
+  client.unsubscribe(ss2)
   tw_off()
   serve_end()
   client.reset()

@@ -2108,3 +2108,154 @@ test "router views: shareIn normalizes off-bus (keyed=false and keyed=true) with
   }
   rv_must(ev.items.length() == 1 && ev.stations.length() == 1 && ev.kept is Some(_), "unknown field decode mismatch")
 }
+
+test "router views: memory normalizes off-bus (keyed=false and keyed=true) with non-empty Delta, exact I54, no view tag, native TypedView::Memory, and unknown fields" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let stable_body = "# Memory\n- alpha rule keeping a long stable body so changing only global.at produces a compact non-empty Delta instead of replacing the entire document\n- beta rule with additional context covering workspace sync, cache integrity, key ordering, and exact integer preservation across delta replay\n"
+  let i54_old = 9007199254740990L
+  let i54_new = 9007199254740991L
+  let mk_skill = fn() -> core_bus::TypedSkillFile {
+    core_bus::TypedSkillFile::{
+      name: "deploy",
+      description: "ship",
+      project: true,
+      builtin: false,
+      text: "body",
+      at: None,
+      by: None,
+      prev: None,
+      when_changed: None,
+      diff: None,
+      body: Some("body"),
+      about: Some("ship"),
+      brief: Some("ship"),
+      size: Some("4 B"),
+      files: core_bus::Rows::of([]),
+      share: None,
+      kind_text: "项目记忆",
+      group: "project",
+      when_text: "ship",
+      line: "ship",
+      pages: core_bus::Rows::of([core_bus::TypedMemoryPage::{ key: "", label: "总览", size: None, text: "body" }]),
+      conflicts: None,
+    }
+  }
+  let base = core_bus::TypedView::Memory(core_bus::TypedMemoryView::{
+    global: core_bus::TypedMemoryFile::{
+      path: "MEMORY.md",
+      text: stable_body,
+      at: Some(i54_old),
+      by: Some("Willow"),
+      prev: None,
+      when_changed: Some("2 小时前 · Willow"),
+      diff: None,
+      sections: core_bus::Rows::of([core_bus::TypedMemorySection::{ title: "开头", text: stable_body, note: "2 条", when_changed: None, diff: None }]),
+      size: Some("300 B"),
+    },
+    skills: core_bus::Rows::of([mk_skill()]),
+  })
+  let updated = core_bus::TypedView::Memory(core_bus::TypedMemoryView::{
+    global: core_bus::TypedMemoryFile::{
+      path: "MEMORY.md",
+      text: stable_body,
+      at: Some(i54_new),
+      by: Some("Willow"),
+      prev: None,
+      when_changed: Some("2 小时前 · Willow"),
+      diff: None,
+      sections: core_bus::Rows::of([core_bus::TypedMemorySection::{ title: "开头", text: stable_body, note: "2 条", when_changed: None, diff: None }]),
+      size: Some("300 B"),
+    },
+    skills: core_bus::Rows::of([mk_skill()]),
+  })
+  let check_at_i54 = fn(j : base_codec::Json, want : Int64, label : String) -> Unit {
+    match base_codec::json_get(j, "global") {
+      Some(g) =>
+      match base_codec::json_get(g, "at") {
+        Some(n) =>
+        match n {
+          base_codec::Json::Num(_, _) => {
+            let s = base_codec::json_stringify(n)
+            rv_must(s == want.to_string(), label + " exact I54 mismatch: " + s + " != " + want.to_string())
+          }
+          _ => rv_must(false, label + " global.at non-numeric")
+        }
+        None => rv_must(false, label + " global.at missing")
+      }
+      None => rv_must(false, label + " global missing")
+    }
+  }
+  let want0 = rv_parse_json(core_bus::view_text(base).1)
+  let want1 = rv_parse_json(core_bus::view_text(updated).1)
+  let cur = [base]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "memory", params: [("station", base_codec::json_str("ws1/st1"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "memory" }, fn(_) { () })
+  rv_must(wire_delta_view("memory", false) && wire_delta_view("memory", true), "wire_delta_view must cover memory keyed=false and keyed=true")
+  // 1. Off-bus unkeyed (`keyed=false`): force non-empty Delta + apply + no "view": on both frames + exact I54.
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first memory mismatch: " + base_codec::json_stringify(v))
+      check_at_i54(v, i54_old, "unkeyed first")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed initial memory frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for memory")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical memory refresh must stay silent")
+  cur[0] = updated
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(ops.length() > 0, "unkeyed memory Delta must be non-empty")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops, None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed updated memory frame has no view tag: " + wire)
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want1), "unkeyed memory delta replay mismatch")
+      check_at_i54(replayed, i54_new, "unkeyed replayed")
+    }
+    _ => rv_must(false, "expected non-empty unkeyed Delta(keyed=false) on memory update")
+  }
+  // 2. Off-bus keyed (`keyed=true`): force non-empty keyed Delta + apply_keyed + no "view": on both frames + exact I54.
+  cur[0] = base
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first memory mismatch: " + base_codec::json_stringify(v))
+      check_at_i54(v, i54_old, "keyed first")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed initial memory frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for memory")
+  }
+  cur[0] = updated
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, keyed_flag)) => {
+      rv_must(ops.length() > 0, "keyed memory Delta must be non-empty")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(2L, ops, None, keyed_flag), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed updated memory frame has no view tag: " + wire)
+      let replayed = if keyed_flag { apply_keyed(want0, ops) } else { apply(want0, ops) }
+      rv_must(json_equal(replayed, want1), "keyed memory delta replay mismatch")
+      check_at_i54(replayed, i54_new, "keyed replayed")
+    }
+    _ => rv_must(false, "expected non-empty keyed Delta on memory update")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::Memory with exact I54.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Memory(v))) => rv_must(v.global.at == Some(i54_new) && v.skills.length() == 1, "native first TypedView::Memory")
+    _ => rv_must(false, "expected native TypedView::Memory first")
+  }
+  cur[0] = base
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Memory(v))) => rv_must(v.global.at == Some(i54_old) && v.skills.length() == 1, "native update stays TypedView::Memory")
+    _ => rv_must(false, "expected native TypedView::Memory update")
+  }
+  // 4. Unknown field compatibility in wire decode
+  let with_extra = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"futureGlobal\":1},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"futureSkill\":true}],\"futureTop\":\"x\"}"
+  guard core_bus::view_read("memory", with_extra) is Some(core_bus::TypedView::Memory(ev)) else {
+    panic("memory must ignore unknown fields")
+  }
+  rv_must(ev.global.path == "MEMORY.md" && ev.skills.length() == 1, "unknown field decode mismatch")
+}

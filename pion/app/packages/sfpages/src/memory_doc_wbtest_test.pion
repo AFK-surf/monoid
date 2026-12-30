@@ -494,3 +494,75 @@ test "a page gone while its merge is saved, nothing changed in it: refused, why 
   sent[0](Err(settings::obj([("message", settings::str("offline"))])))
   if !sfbase::toast_words().contains("保存失败") { panic("why is said: " + sfbase::toast_words()) }
 }
+
+///|
+test "memory conflict reload with malformed JSON keeps edit open and shows error instead of reporting gone" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, platform=2, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      if name == "memory.put" {
+        done(Err(settings::obj([("code", settings::str("conflict")), ("status", codec::Json::Number(409.0, Option::None)), ("message", settings::str("changed"))])))
+      } else if name == "memory.get" {
+        done(Ok(settings::obj([("global", settings::obj([("path", settings::str("MEMORY.md")), ("text", codec::Json::Null)])), ("skills", codec::Json::Array([]))])))
+      } else {
+        (base.call)(name, params, done)
+      }
+    } }
+  })
+  t.click(.Button, label="编辑")
+  t.run_for(ui::move_most_ms)
+  t.click(.TextField, label="全局记忆")
+  t.type_text("- 保留我的编辑\n")
+  t.click(.Button, label="保存")
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="重新加载")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("MEMORY.md ·") is Some(_)) { panic("malformed reload must keep editor open") }
+  if t.field_words().contains("保留我的编辑") == false { panic("malformed reload must preserve user edits") }
+  if sfbase::toast_words().contains("已删除") || sfbase::toast_words().contains("不存在") { panic("malformed reload must not report gone: " + sfbase::toast_words()) }
+  if !collections::arr_any(t.words(), fn(w) { w.0.contains("读取失败") || w.0.contains("加载失败") || w.0.contains("无法") }) {
+    panic("malformed reload must show readable failure: " + t.drawn_text())
+  }
+  t.dispose()
+}
+
+///|
+test "memory pages render displayable partial fallback Value and show error for unusable Value instead of spinning in waiting" {
+  let partial = settings::obj([
+    ("global", settings::obj([
+      ("path", settings::str("MEMORY.md")),
+      ("text", settings::str("compat text")),
+      ("at", codec::Json::Number(1.5, Option::None)),
+      ("sections", codec::Json::Array([settings::obj([("title", settings::str("兼容章节")), ("text", settings::str("compat text")), ("note", settings::str("11 B"))])])),
+    ])),
+    ("skills", codec::Json::Array([])),
+  ])
+  let tp = setting_tester(.Memories, 390.0, platform=2, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "memory" {
+        sfbase::Topic::{ value: Some(partial), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  })
+  tp.run_for(ui::move_most_ms)
+  if tp.find("兼容章节") is Option::None { panic("partial bad Value must render displayable section: " + tp.drawn_text()) }
+  tp.dispose()
+
+  let broken = setting_tester(.Memories, 390.0, platform=2, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "memory" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_new())), error: Option::None, version: 1 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    } }
+  })
+  broken.run_for(ui::move_most_ms)
+  if !collections::arr_any(broken.words(), fn(w) { w.0.contains("读取失败") || w.0.contains("加载失败") || w.0.contains("无法") }) {
+    panic("unusable Value must show read error instead of silent waiting: " + broken.drawn_text())
+  }
+  broken.dispose()
+}

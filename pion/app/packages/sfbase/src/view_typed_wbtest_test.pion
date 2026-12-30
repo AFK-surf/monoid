@@ -1115,3 +1115,69 @@ test "share_in_view reads native mark, last_said, and wire JSON, and rejects inv
   }
   if share_in_view(Option::None) is Some(_) || share_in_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "memory_view reads native mark, last_said, and wire JSON, and rejects invalid shapes" {
+  let raw = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"# Memory\\n\",\"at\":1767272400000,\"by\":\"Willow\",\"prev\":null,\"whenChanged\":\"2 小时前 · Willow\",\"diff\":null,\"sections\":[{\"title\":\"开头\",\"text\":\"hi\",\"note\":\"2 B\"}],\"size\":\"9 B\"},\"skills\":[{\"name\":\"deploy\",\"description\":\"ship\",\"project\":true,\"builtin\":false,\"text\":\"body\",\"files\":[],\"kindText\":\"项目记忆\",\"group\":\"project\",\"whenText\":\"ship\",\"line\":\"ship\",\"pages\":[{\"key\":\"\",\"label\":\"总览\",\"text\":\"body\"}]}]}"
+  guard memory_view(Some(tt_codec(raw))) is Some(mv) else { panic("wire memory not decoded") }
+  if mv.global.path != "MEMORY.md" || mv.global.at != Some(1767272400000L) || mv.global.sections.length() != 1 || mv.skills.length() != 1 {
+    panic("memory top fields mismatch")
+  }
+  let mark = codec::Json::String("memory mark 1")
+  guard core_bus::view_read("memory", raw) is Some(view) else { panic("memory view_read") }
+  if core_bus::view_is_sensitive(view) { panic("memory must not be sensitive") }
+  guard dl_marked(mark, view, fn() { memory_view(Some(mark)) }) == Some(mv) else { panic("memory native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "memory", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = memory_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(mv) else { panic("memory last_said mismatch") }
+  for s in [
+    "{}",
+    "{\"global\":null,\"skills\":[]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"\"},\"skills\":null}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"\",\"sections\":null},\"skills\":[]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"\",\"at\":9007199254740992},\"skills\":[]}",
+  ] {
+    if memory_view(Some(tt_codec(s))) is Some(_) { panic("invalid memory accepted: " + s) }
+  }
+  if memory_view(Option::None) is Some(_) || memory_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "memory_view_compat preserves displayable fallback Value, locks malformed share read-only, and memory_reload_text distinguishes Found/Gone/Invalid" {
+  // Partial bad Value (`at: 1.5`) still decodes displayable content while strict memory_view rejects it.
+  let bad_at = tt_codec("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"x\",\"at\":1.5,\"sections\":[{\"title\":\"开头\",\"text\":\"x\",\"note\":\"1 B\"}]},\"skills\":[]}")
+  if memory_view(Some(bad_at)) is Some(_) { panic("strict memory_view must reject at:1.5") }
+  guard memory_view_compat(Some(bad_at)) is Some(cv) && cv.global.text == "x" && cv.global.at is None && cv.global.sections.length() == 1 else {
+    panic("compat must keep displayable text and clear invalid at")
+  }
+  // Malformed `share: {}` or unknown role stays read-only (`role == "unknown"`).
+  let bad_share = tt_codec("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"x\"},\"skills\":[{\"name\":\"deploy\",\"description\":\"d\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":{}}]}")
+  if memory_view(Some(bad_share)) is Some(_) { panic("strict memory_view must reject share:{}") }
+  guard memory_view_compat(Some(bad_share)) is Some(sv) && sv.skills.length() == 1 && (match sv.skills.items[0].share { Some(sh) => sh.role == "unknown"; None => false }) else {
+    panic("compat must mark malformed share role unknown (non-editable)")
+  }
+  // Truly unusable values return None.
+  for s in ["null", "\"x\"", "{}", "{\"global\":null,\"skills\":null}"] {
+    if memory_view_compat(Some(tt_codec(s))) is Some(_) { panic("compat must reject unusable payload: " + s) }
+  }
+  // Target-only reload lookup distinguishes Found, Gone, and Invalid.
+  let ok_partial = tt_codec("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"fresh\",\"at\":1.5},\"skills\":[{\"name\":\"s1\",\"text\":\"body1\",\"files\":[]}]}")
+  match memory_reload_text(ok_partial, "MEMORY.md") {
+    MemoryReloadHit::Found("fresh") => ()
+    _ => panic("expected Found(fresh) for MEMORY.md")
+  }
+  match memory_reload_text(ok_partial, "skills/missing/SKILL.md") {
+    MemoryReloadHit::Gone => ()
+    _ => panic("expected Gone for missing skill")
+  }
+  match memory_reload_text(tt_codec("{\"global\":{\"path\":\"MEMORY.md\",\"text\":null},\"skills\":[]}"), "MEMORY.md") {
+    MemoryReloadHit::Invalid => ()
+    _ => panic("expected Invalid for non-string target text")
+  }
+  match memory_reload_text(tt_codec("{}"), "skills/s1/SKILL.md") {
+    MemoryReloadHit::Invalid => ()
+    _ => panic("expected Invalid when skills array is missing")
+  }
+}

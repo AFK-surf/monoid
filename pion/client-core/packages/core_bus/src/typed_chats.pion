@@ -101,6 +101,7 @@ pub enum TypedView {
   LockDraft(TypedLockDraftView)
   LockLive(Bool)
   ShareIn(TypedShareInView)
+  Memory(TypedMemoryView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -650,6 +651,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::LockDraft(x), TypedView::LockDraft(y)) => x == y
     (TypedView::LockLive(x), TypedView::LockLive(y)) => x == y
     (TypedView::ShareIn(x), TypedView::ShareIn(y)) => x == y
+    (TypedView::Memory(x), TypedView::Memory(y)) => x == y
     _ => false
   }
 }

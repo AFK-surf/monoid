@@ -1,0 +1,207 @@
+// Native typed-bus regression test for `memory` through a real `RuntimeSession` + `ClientCore`.
+
+import "core_bus"
+import "effect"
+import "sync"
+
+fn rtm_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtm_collect_strict(errs : Array[String], label : String) -> Array[core_bus::CoreBusFrame] {
+  let out : Array[core_bus::CoreBusFrame] = []
+  let raw = emitted_text()
+  for full in raw.split("\n") {
+    if full.length() == 0 { continue }
+    if full.starts_with("{\"id\":201,") || full.starts_with("{\"id\":202,") || full.starts_with("{\"id\":203,") {
+      errs.push(label + " emitted forbidden raw JSON line: " + full)
+      continue
+    }
+    if full.code_unit_at(0) != 1 {
+      errs.push(label + " emitted unexpected non-marker line: " + full)
+      continue
+    }
+    let tab = full.index_of("\t")
+    let line = full.slice(0, if tab >= 0 { tab } else { full.length() })
+    match core_bus::parse_marker(line) {
+      Some((g, s, mid, mtag)) =>
+      match core_bus::take(g, s) {
+        Some(f) => {
+          let fid = core_bus::frame_id(f)
+          if fid != mid {
+            errs.push(label + " marker id mismatch: marker=" + mid.to_string() + " frame=" + fid.to_string())
+          }
+          let ftag = match f.kind {
+            core_bus::CoreFrameKind::Typed(_, _) => 116
+            core_bus::CoreFrameKind::Value(_, _) => 118
+            core_bus::CoreFrameKind::Delta(_, _, _, _) => 100
+            core_bus::CoreFrameKind::Same(_) => 115
+            core_bus::CoreFrameKind::Waiting(_) => 119
+            core_bus::CoreFrameKind::Ok(_, _) => 111
+            core_bus::CoreFrameKind::Err(_, _) => 101
+            core_bus::CoreFrameKind::Unsubscribed(_, _) => 117
+          }
+          if mtag != ftag {
+            errs.push(label + " marker tag mismatch: marker=" + mtag.to_string() + " frame=" + ftag.to_string())
+          }
+          out.push(f)
+        }
+        None => errs.push(label + " core_bus::take returned None for marker: " + line)
+      }
+      None => errs.push(label + " invalid marker line: " + line)
+    }
+  }
+  out
+}
+
+fn rtm_seq_for(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedMemoryView], String) {
+  let out : Array[core_bus::TypedMemoryView] = []
+  let seq = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Memory(v)) => {
+        out.push(v)
+        seq.write_string("T")
+      }
+      core_bus::CoreFrameKind::Waiting(_) => seq.write_string("w")
+      core_bus::CoreFrameKind::Value(_, _) => seq.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => seq.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => seq.write_string("s")
+      core_bus::CoreFrameKind::Ok(_, _) => seq.write_string("o")
+      core_bus::CoreFrameKind::Err(_, _) => seq.write_string("e")
+      _ => seq.write_string("?")
+    }
+  }
+  (out, seq.to_string())
+}
+
+test "runtime: memory gates unauth, emits native TypedView::Memory in strict order, stays quiet when unchanged, updates on refresh, and always cleans up" {
+  let errs : Array[String] = []
+  let acc_dir = ".".to_bytes()
+  let prev_accounts_st = unsafe { pion_core_accounts_read(bytes_data_ptr(acc_dir), acc_dir.length().to_int64()) }
+  let prev_accounts_data : Option[Bytes] = if prev_accounts_st == 1 {
+    Some(unsafe { bytes_from_ptr(pion_core_accounts_data(), pion_core_accounts_len().to_int()) })
+  } else {
+    None
+  }
+  let _ = acc_dir.length()
+  let station = IT_WS1 + "/" + IT_ST1
+  let body1 = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"# Memory\\n- first\\n\",\"at\":1767272400000,\"by\":\"Willow\"},\"skills\":[]}"
+  let body2 = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"# Memory\\n- first\\n- second\\n\",\"prev\":\"# Memory\\n- first\\n\",\"at\":1767272500000,\"by\":\"Maple\"},\"skills\":[{\"name\":\"deploy\",\"description\":\"ship\",\"project\":true,\"builtin\":false,\"text\":\"body\",\"files\":[]}]}"
+  let cur_body : Array[String] = [body1]
+  let get_count : Array[Int] = [0]
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let mut bus_on = false
+  let mut transport_on = false
+  let mut ok = true
+
+  bus_on = core_bus::enable(typed=true) > 0
+  rtm_check(errs, bus_on, "core_bus::enable(typed=true) failed")
+  if !bus_on { ok = false }
+
+  // 1) Auth gate: unauthorized station emits strictly Err (`"e"`), never TypedView::Memory or raw JSON.
+  if ok {
+    unsafe { pion_rt_test_emitted_clear() }
+    send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"memory\",\"station\":\"" + station + "\"}}")
+    let _ = drain_and_emit(sess)
+    let f1 = rtm_collect_strict(errs, "step1-auth-gate")
+    let (g0, g0seq) = rtm_seq_for(f1, 201L)
+    rtm_check(errs, g0.length() == 0 && g0seq == "e", "unauthorized memory must emit strictly Err: len=" + g0.length().to_string() + " seq=" + g0seq)
+    if errs.length() > 0 { ok = false }
+  }
+
+  // Setup: failures record into `errs` and skip remaining steps while still executing global cleanup below.
+  if ok {
+    read_me(h, sess)
+    answer_me(h, [IT_WS1])
+    answer_workspace(h, IT_WS1, [IT_ST1])
+    sess.station_online.set(station, true)
+    sess.core.register_station_transport(station, sync::StationTransport::{
+      request_k: fn(method : String, path : String, _headers : Array[(String, String)], _body : Bytes, done : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+        if method == "GET" && path == "/memory" {
+          get_count[0] += 1
+          done(effect::Exit::Succeeded(sync::HttpReply::{ status: 200, headers: [], body: cur_body[0].to_bytes() }))
+        } else {
+          done(effect::Exit::Succeeded(sync::HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+        }
+      },
+      stream_k: fn(_path : String, _headers : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _done : (effect::Exit[Unit]) -> Unit) -> Unit { () },
+    }, workspace=IT_WS1)
+    transport_on = true
+  }
+
+  // 2) Initial subscribe reads GET /memory once and emits strictly `"T"` or `"wT"` (optional Waiting then Typed).
+  if ok {
+    unsafe { pion_rt_test_emitted_clear() }
+    send(h, sess, "{\"id\":202,\"subscribe\":{\"topic\":\"memory\",\"station\":\"" + station + "\"}}")
+    let _ = drain_and_emit(sess)
+    let f2 = rtm_collect_strict(errs, "step2-initial")
+    let (m0s, m0seq) = rtm_seq_for(f2, 202L)
+    rtm_check(errs, get_count[0] == 1, "initial memory must call GET /memory once, got " + get_count[0].to_string())
+    rtm_check(errs, m0s.length() == 1 && (m0seq == "T" || m0seq == "wT"), "initial memory bad order: len=" + m0s.length().to_string() + " seq=" + m0seq)
+    if m0s.length() == 1 {
+      let v0 = m0s[0]
+      rtm_check(errs, v0.global.path == "MEMORY.md" && v0.global.at == Some(1767272400000L) && v0.global.by == Some("Willow"), "initial memory global fields mismatch")
+      rtm_check(errs, v0.global.sections.length() == 1 && v0.skills.length() == 0, "initial memory sections/skills mismatch")
+    }
+  }
+
+  // 3) Unchanged refresh emits strictly 0 frames for id 202.
+  if ok {
+    unsafe { pion_rt_test_emitted_clear() }
+    emit_topic_refresh(sess, "memory")
+    let _ = drain_and_emit(sess)
+    let f3 = rtm_collect_strict(errs, "step3-unchanged")
+    let (msame, msame_seq) = rtm_seq_for(f3, 202L)
+    rtm_check(errs, msame.length() == 0 && msame_seq == "", "unchanged memory must stay quiet: len=" + msame.length().to_string() + " seq=" + msame_seq)
+  }
+
+  // 4) Subscribing again (id 203) triggers a 2nd GET /memory, pushes strictly `"T"` on id 202, and delivers valid updated value on id 203.
+  if ok {
+    cur_body[0] = body2
+    unsafe { pion_rt_test_emitted_clear() }
+    send(h, sess, "{\"id\":203,\"subscribe\":{\"topic\":\"memory\",\"station\":\"" + station + "\"}}")
+    let _ = drain_and_emit(sess)
+    let f4 = rtm_collect_strict(errs, "step4-resub")
+    let (m1s, m1seq) = rtm_seq_for(f4, 202L)
+    let (m2s, m2seq) = rtm_seq_for(f4, 203L)
+    rtm_check(errs, get_count[0] == 2, "resubscribe memory must call GET /memory again, got " + get_count[0].to_string())
+    rtm_check(errs, m1s.length() == 1 && m1seq == "T", "updated memory on id 202 must be single T: len=" + m1s.length().to_string() + " seq=" + m1seq)
+    rtm_check(errs, m2s.length() >= 1 && (m2seq == "T" || m2seq == "TT" || m2seq == "wT"), "resubscribe id 203 bad order: len=" + m2s.length().to_string() + " seq=" + m2seq)
+    if m1s.length() == 1 {
+      let v1 = m1s[0]
+      rtm_check(errs, v1.global.by == Some("Maple") && v1.global.diff is Some(_) && v1.skills.length() == 1 && v1.skills.items[0].name == "deploy", "updated id 202 memory fields mismatch")
+    }
+    if m2s.length() >= 1 {
+      let v2 = m2s[m2s.length() - 1]
+      rtm_check(errs, v2.global.by == Some("Maple") && v2.global.diff is Some(_) && v2.skills.length() == 1 && v2.skills.items[0].name == "deploy", "resubscribe id 203 final memory fields mismatch")
+    }
+  }
+
+  // Unconditional global cleanup before any panic.
+  if transport_on {
+    sess.core.unregister_station_transport(station)
+  }
+  stop_runtime_session(sess)
+  core_bus::disable()
+  set_current_session(None)
+  match prev_accounts_data {
+    Some(b) => {
+      unsafe { pion_rt_test_accounts_set(bytes_data_ptr(b), b.length().to_int64()) }
+      let _ = b.length()
+    }
+    None => {
+      let d = ".".to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(d), d.length().to_int64()) }
+      let _ = d.length()
+    }
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}

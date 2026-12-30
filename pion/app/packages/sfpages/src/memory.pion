@@ -1,7 +1,9 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "text"
 import "ui"
@@ -42,11 +44,11 @@ struct MemoryDiffLine {
 }
 
 ///|
-fn parse_memory_diff(raw : Array[codec::Json]) -> Array[MemoryDiffLine] {
+fn parse_memory_diff_rows(raw : core_bus::Rows[core_bus::StringList]) -> Array[MemoryDiffLine] {
   let pairs : Array[(String, String)] = []
-  for r in raw {
-    match r {
-      j => match j { codec::Json::Array(xs) => if xs.length() == 2 { let el = xs[0]; let item = xs[1]; match (el, item) { (codec::Json::String(mark0), codec::Json::String(line0)) => { let mark = mark0; let line = line0; pairs.push((mark, line)) }, _ => match j { _ => () } } } else { match j { _ => () } }, _ => match j { _ => () } }
+  for r in raw.items {
+    if r.items.length() == 2 {
+      pairs.push((r.items[0], r.items[1]))
     }
   }
   let n = pairs.length()
@@ -184,19 +186,25 @@ struct MemoryPageModel {
 }
 
 ///|
-fn memory_skill_row(k : codec::Json) -> (String, MemoryRow) {
-  let kv = Some(k)
-  let name = settings::text(kv, "name")
-  let n = settings::items(kv, "conflicts").length()
+fn memory_skill_row(k : core_bus::TypedSkillFile) -> (String, MemoryRow) {
+  let name = k.name
+  let n = match k.conflicts { Some(cs) => cs.length(); None => 0 }
   let conflict = if n > 0 { sf::t("web-main.memory.conflict.count", args=[("n", n.to_string())]) } else { "" }
   // (a row with copies beside it says so in its badge, its recent change on its page)
-  let diff = if n > 0 { [] } else { prepare_memory_list_diff(parse_memory_diff(settings::items(kv, "diff"))) }
+  let diff = if n > 0 {
+    []
+  } else {
+    match k.diff {
+      Some(d) => prepare_memory_list_diff(parse_memory_diff_rows(d))
+      None => []
+    }
+  }
   (name, MemoryRow::{
     conflict: conflict,
     title: name,
-    sub: if diff.length() > 0 { "" } else { settings::text(kv, "line") },
-    value: settings::text(kv, "size"),
-    changed: settings::text(kv, "whenChanged"),
+    sub: if diff.length() > 0 { "" } else { k.line },
+    value: k.size.unwrap_or(""),
+    changed: k.when_changed.unwrap_or(""),
     diff: diff,
     skill: name,
     section_idx: 0,
@@ -205,7 +213,7 @@ fn memory_skill_row(k : codec::Json) -> (String, MemoryRow) {
 }
 
 ///|
-fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
+fn parse_memory_value(m : Option[core_bus::TypedMemoryView]) -> MemoryParsed {
   match m {
     Option::None =>
     MemoryParsed::{
@@ -218,36 +226,33 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
       builtin_names: [],
       conflict_rows: [],
     }
-    Some(_) => {
-      let global = settings::field(m, "global")
-      let global_size = settings::text(global, "size")
-      let global_sections = settings::items(global, "sections")
-      let g_total = global_sections.length()
+    Some(mv) => {
+      let global = mv.global
+      let global_size = global.size.unwrap_or("")
+      let g_total = global.sections.length()
       let global_rows : Array[(String, MemoryRow)] = []
-      for i, sec in global_sections {
-        let sec_json = Some(sec)
-        let d = settings::items(sec_json, "diff")
-        let diff = prepare_memory_list_diff(parse_memory_diff(if d.length() > 0 {
-          d
-        } else if i == 0 {
-          settings::items(global, "diff")
-        } else {
-          []
-        }))
-        let c = settings::text(sec_json, "whenChanged")
-        let changed = if c != "" {
-          c
-        } else if i == 0 {
-          settings::text(global, "whenChanged")
-        } else {
-          ""
+      for i, sec in global.sections.items {
+        let diff = match sec.diff {
+          Some(d) if d.length() > 0 => prepare_memory_list_diff(parse_memory_diff_rows(d))
+          _ =>
+          if i == 0 {
+            match global.diff {
+              Some(gd) => prepare_memory_list_diff(parse_memory_diff_rows(gd))
+              None => []
+            }
+          } else {
+            []
+          }
         }
-        let words = settings::text(sec_json, "text")
+        let changed = match sec.when_changed {
+          Some(c) if c != "" => c
+          _ => if i == 0 { global.when_changed.unwrap_or("") } else { "" }
+        }
         let g_prefix = if diff.is_empty() { "g/" } else { "gd/" }
         global_rows.push((g_prefix + i.to_string(), MemoryRow::{
-          title: settings::text(sec_json, "title"),
-          sub: if diff.length() > 0 { "" } else { section_line(words) },
-          value: settings::text(sec_json, "note"),
+          title: sec.title,
+          sub: if diff.length() > 0 { "" } else { section_line(sec.text) },
+          value: sec.note,
           changed: changed,
           diff: diff,
           skill: "",
@@ -284,8 +289,8 @@ fn parse_memory_value(m : Option[codec::Json]) -> MemoryParsed {
       }
       // (a row's key says how it is made: `c` with its badge, `d` with its recent change, neither plain)
       let prefix = fn(group : String, row : MemoryRow) { group + (if row.conflict != "" { "c/" } else if row.diff.is_empty() { "/" } else { "d/" }) }
-      for k in settings::items(m, "skills") {
-        let grp = settings::text(Some(k), "group")
+      for k in mv.skills.items {
+        let grp = k.group
         if grp == "project" {
           let (name, row) = memory_skill_row(k)
           proj_raw.push((unique_key(seen_p, prefix("p", row), name), row))
@@ -430,11 +435,23 @@ fn memory_virtual_row_node(b : view::View, core : settings::Core, address : () -
 }
 
 ///|
+fn memory_read_error(r : settings::MemoryRead) -> String {
+  if r.error != "" {
+    sf::t("web-main.memory.failed", args=[("error", r.error)])
+  } else if r.value is Some(_) && sfbase::memory_view_compat(r.value) is Option::None {
+    sf::t("web-main.memory.failed", args=[("error", sf::t("web-main.preview.unreadable"))])
+  } else {
+    ""
+  }
+}
+
+///|
 /// Shared virtualized page implementation for `memories_node` and `memory_node`: one block per section heading or card
 /// row (`@sf.card_piece_node`), with off-screen row block reuse (`reused` / `make_reused`) so workspaces with dozens
 /// of skills and inline diffs open in O(viewport) time instead of laying out every skill synchronously.
 fn memory_page_node(v : view::View, core : settings::Core, title : () -> String, address : () -> String, read : () -> settings::MemoryRead, error : () -> String, writable : () -> Bool, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, lead? : () -> String, about? : () -> String, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
-  let parsed = signals::computed(fn(_) { parse_memory_value(read().value) }, loc="src/sfpages/memory.pion@stillfail")
+  let typed_memory = fn() { sfbase::memory_view_compat(read().value) }
+  let parsed = signals::computed(fn(_) { parse_memory_value(typed_memory()) }, loc="src/sfpages/memory.pion@stillfail")
   let model = signals::computed(fn(_) {
     let p = parsed.get()
     let open = if p.loaded && !p.builtin_skills.is_empty() {
@@ -447,7 +464,10 @@ fn memory_page_node(v : view::View, core : settings::Core, title : () -> String,
   // 新建 Skill where the viewer may write the memory: its page opened once made
   let create = fn() {
     let a = signals::untracked(address)
-    let names = collections::arr_map(settings::items(signals::untracked(fn() { read().value }), "skills"), fn(k) { settings::text(Some(k), "name") })
+    let names = match signals::untracked(typed_memory) {
+      Some(mv) => collections::arr_map(mv.skills.items.to_array(), fn(k) { k.name })
+      None => []
+    }
     memory_create_open(core, a, names, fn(name) {
       // (its page waits for the memory read again with it, never saying it is gone meanwhile)
       memory_made_open.v = Some("memory-doc/" + a + "/" + name)
@@ -542,12 +562,13 @@ pub fn memories_node(v : view::View, core : settings::Core, here : () -> setting
     }
   }
   memory_page_node(v, core, fn() { sf::t("web-pages.memory.titleWithSkills") }, address, read, fn() {
-    let e = read().error
+    let r = read()
+    let e = memory_read_error(r)
     // (the workspace's stations read and none: nothing will come to wait for, said so)
     if topic().value is Some(codec::Json::Array(a)) && a.length() == 0 {
       sf::t("web-pages.memory.noStations")
     } else if e != "" {
-      sf::t("web-main.memory.failed", args=[("error", e)])
+      e
     } else {
       match topic().error {
         Some(te) => settings::error_text(te)
@@ -577,31 +598,36 @@ pub fn memory_node(v : view::View, core : settings::Core, here : () -> settings:
     sf::t("web-pages.settings.memory.title")
   }
   memory_page_node(v, core, title, fn() { address }, read, fn() {
-    let e = read().error
-    if e == "" {
-      ""
-    } else {
-      sf::t("web-main.memory.failed", args=[("error", e)])
-    }
+    memory_read_error(read())
   }, fn() { memory_writable(core, here, address) }, on_back=on_back, frame=frame, about=fn() { sf::t("web-pages.settings.memory.lead") }, said?=said, width?=width, tips?=tips, bar_actions?=bar_actions)
 }
 
 ///|
 /// The waiting-skeleton body for `waiting_node` (renders `memory_sample()` in its bones: no diffs or live changes).
-fn memory_body_node(v : view::View, core : settings::Core, address : () -> String, m : () -> Option[codec::Json]) -> Unit {
-  let skills = fn(group : String) { collections::arr_filter(settings::items(m(), "skills"), fn(k) { settings::text(Some(k), "group") == group }) }
-  let skill_rows = fn(g : view::View, group : () -> Array[codec::Json]) {
-    g.each(group, fn(k) { settings::text(Some(k), "name") }, fn(row, k) {
-      let kv = fn() { Some(k.get()) }
-      memory_row_node(row, fn() { settings::text(kv(), "name") }, fn() { settings::text(kv(), "line") }, fn() { settings::text(kv(), "size") }, fn() { (core.push)(.MemoryDoc(signals::untracked(address), settings::text(kv(), "name"), 0)) })
+fn memory_body_node(v : view::View, core : settings::Core, address : () -> String, m : () -> Option[core_bus::TypedMemoryView]) -> Unit {
+  let skills = fn(group : String) {
+    match m() {
+      Some(mv) => collections::arr_filter(mv.skills.items.to_array(), fn(k) { k.group == group })
+      None => []
+    }
+  }
+  let skill_rows = fn(g : view::View, group : () -> Array[core_bus::TypedSkillFile]) {
+    g.each(group, fn(k) { k.name }, fn(row, k) {
+      memory_row_node(row, fn() { k.get().name }, fn() { k.get().line }, fn() { k.get().size.unwrap_or("") }, fn() { (core.push)(.MemoryDoc(signals::untracked(address), k.get().name, 0)) })
     }, loc="src/sfpages/memory.pion@stillfail")
   }
-  let global = fn() { settings::field(m(), "global") }
-  sf::section_node(v, fn() { sf::t("web-main.memory.global") }, note=fn() { settings::join([sf::t("web-main.memory.global.when"), settings::text(global(), "size")], " · ") }, fn(s) {
+  let global_size = fn() { match m() { Some(mv) => mv.global.size.unwrap_or(""); None => "" } }
+  let global_sections = fn() {
+    match m() {
+      Some(mv) => collections::arr_mapi(mv.global.sections.items.to_array(), fn(i, s) { (i, s) })
+      None => []
+    }
+  }
+  sf::section_node(v, fn() { sf::t("web-main.memory.global") }, note=fn() { settings::join([sf::t("web-main.memory.global.when"), global_size()], " · ") }, fn(s) {
     sf::group_node(s, fn(g) {
-      g.each(fn() { collections::arr_mapi(settings::sections_of(m()), fn(i, x) { (i, x) }) }, fn(x) { x.0.to_string() }, fn(row, x) {
+      g.each(global_sections, fn(x) { x.0.to_string() }, fn(row, x) {
         let i = signals::untracked(fn() { x.get().0 })
-        memory_row_node(row, fn() { x.get().1 .0 }, fn() { section_line(x.get().1 .1) }, fn() { x.get().1 .2 }, fn() { (core.push)(.MemoryDoc(signals::untracked(address), "", i)) })
+        memory_row_node(row, fn() { x.get().1.title }, fn() { section_line(x.get().1.text) }, fn() { x.get().1.note }, fn() { (core.push)(.MemoryDoc(signals::untracked(address), "", i)) })
       }, loc="src/sfpages/memory.pion@stillfail")
     }, loc="src/sfpages/memory.pion@stillfail")
   }, loc="src/sfpages/memory.pion@stillfail")
@@ -835,9 +861,49 @@ fn memory_row_node(parent : view::View, title : () -> String, sub : () -> String
 ///|
 /// A memory made up, for what is shown while it is read (memory_body_node in its bones): a few parts of the global
 /// memory, a project's skill and two others.
-fn memory_sample() -> codec::Json {
-  let row = fn(name : Int, line : Int, group : String) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(sf::sample_words(name))), ("line", codec::Json::String(sf::sample_words(line))), ("size", codec::Json::String(sf::sample_words(3))), ("group", codec::Json::String(group))]))
+fn memory_sample() -> core_bus::TypedMemoryView {
+  let row = fn(name : Int, line : Int, group : String) -> core_bus::TypedSkillFile {
+    let l = sf::sample_words(line)
+    core_bus::TypedSkillFile::{
+      name: sf::sample_words(name),
+      description: "",
+      project: group == "project",
+      builtin: group == "builtin",
+      text: "",
+      at: None,
+      by: None,
+      prev: None,
+      when_changed: None,
+      diff: None,
+      body: None,
+      about: None,
+      brief: None,
+      size: Some(sf::sample_words(3)),
+      files: core_bus::Rows::of([]),
+      share: None,
+      kind_text: "",
+      group: group,
+      when_text: "",
+      line: l,
+      pages: core_bus::Rows::of([]),
+      conflicts: None,
+    }
   }
-  codec::Json::Object(collections::ordered_map_from_array([("global", codec::Json::Object(collections::ordered_map_from_array([("size", codec::Json::String(sf::sample_words(3))), ("sections", codec::Json::Array(collections::arr_map([4, 6, 5], fn(n) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("title", codec::Json::String(sf::sample_words(n))), ("note", codec::Json::String(sf::sample_words(3)))]; collections::ordered_map_from_array(pairs) })) })))]))), ("skills", codec::Json::Array([row(6, 18, "project"), row(5, 14, "skill"), row(8, 20, "skill")]))]))
+  let sections = collections::arr_map([4, 6, 5], fn(n) {
+    core_bus::TypedMemorySection::{ title: sf::sample_words(n), text: "", note: sf::sample_words(3), when_changed: None, diff: None }
+  })
+  core_bus::TypedMemoryView::{
+    global: core_bus::TypedMemoryFile::{
+      path: "",
+      text: "",
+      at: None,
+      by: None,
+      prev: None,
+      when_changed: None,
+      diff: None,
+      sections: core_bus::Rows::of(sections),
+      size: Some(sf::sample_words(3)),
+    },
+    skills: core_bus::Rows::of([row(6, 18, "project"), row(5, 14, "skill"), row(8, 20, "skill")]),
+  }
 }

@@ -1,0 +1,1165 @@
+// The agents' memory of a station (`GET /memory` and `memory` topic), 1:1 with `client/core-ts/src/views/looks.ts`:
+// `memory_view_typed` constructs `core_bus::TypedMemoryView` directly with exact `I54` timestamps (no Double rounding on
+// raw integer `repr`), and `memory_shaped` shares the same section/diff/brief/conflict helpers for the untyped
+// `GET /memory` RPC answer and byte-exact parity tests.
+
+import "base_codec"
+import "core_bus"
+import "i18n"
+import "views"
+
+let MV_I54_MIN : Int64 = -9007199254740991L
+let MV_I54_MAX : Int64 = 9007199254740991L
+
+fn mv_js_round_i64(v : Double) -> Int64 {
+  if v < 0.0 {
+    -((-v + 0.5).floor().to_int64())
+  } else {
+    (v + 0.5).floor().to_int64()
+  }
+}
+
+/// `format.ts` `bytes`: the unit that suits, one decimal below 10.
+fn mv_bytes_text(value : Int) -> String {
+  let units = ["B", "KB", "MB", "GB", "TB"]
+  let mut n = if value < 0 { 0.0 } else { value.to_double() }
+  let mut unit = 0
+  while n >= 1000.0 && unit < units.length() - 1 {
+    n = n / 1024.0
+    unit += 1
+  }
+  if unit == 0 || n >= 10.0 {
+    mv_js_round_i64(n).to_string() + " " + units[unit]
+  } else {
+    let tenths = mv_js_round_i64(n * 10.0)
+    (tenths / 10L).to_string() + "." + (tenths % 10L).to_string() + " " + units[unit]
+  }
+}
+
+fn mv_is_space_at(s : String, i : Int) -> Bool {
+  let u = s.code_unit_at(i)
+  u == 32 || u == 9 || u == 10 || u == 11 || u == 12 || u == 13
+}
+
+/// JS `String.prototype.trim` over the whitespace a memory file holds.
+fn mv_trim(s : String) -> String {
+  let mut a = 0
+  let mut b = s.length()
+  while a < b && mv_is_space_at(s, a) {
+    a += 1
+  }
+  while b > a && mv_is_space_at(s, b - 1) {
+    b -= 1
+  }
+  s.slice(a, b)
+}
+
+/// `/^\s*(```|~~~)/`.
+fn mv_is_fence(line : String) -> Bool {
+  let mut i = 0
+  while i < line.length() && mv_is_space_at(line, i) {
+    i += 1
+  }
+  let rest = line.slice(i, line.length())
+  rest.starts_with("```") || rest.starts_with("~~~")
+}
+
+/// `/^([-*+]|\d+[.)]) /`.
+fn mv_is_point(line : String) -> Bool {
+  if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ") {
+    return true
+  }
+  let mut i = 0
+  while i < line.length() && line.code_unit_at(i) >= 48 && line.code_unit_at(i) <= 57 {
+    i += 1
+  }
+  if i == 0 || i + 1 >= line.length() {
+    return false
+  }
+  let mark = line.code_unit_at(i)
+  (mark == 46 || mark == 41) && line.code_unit_at(i + 1) == 32
+}
+
+fn mv_join_with(xs : Array[String], sep : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<xs.length() {
+    if i > 0 {
+      sb.write_string(sep)
+    }
+    sb.write_string(xs[i])
+  }
+  sb.to_string()
+}
+
+fn mv_split_lines(text : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut start = 0
+  for i in 0..<text.length() {
+    if text.code_unit_at(i) == 10 {
+      out.push(text.slice(start, i))
+      start = i + 1
+    }
+  }
+  out.push(text.slice(start, text.length()))
+  out
+}
+
+fn mv_join_lines(xs : Array[String]) -> String {
+  mv_join_with(xs, "\n")
+}
+
+fn mv_all_blank(xs : Array[String]) -> Bool {
+  for i in 0..<xs.length() {
+    if mv_trim(xs[i]).length() > 0 {
+      return false
+    }
+  }
+  true
+}
+
+struct MvSection {
+  title : String
+  text : String
+  note : String
+}
+
+/// `looks.ts` `memorySections`: the global memory by its `##` headings (none inside a fenced block).
+fn mv_sections(text : String, lang : String) -> Array[MvSection] {
+  let titles : Array[String] = []
+  let bodies : Array[Array[String]] = []
+  let lead : Array[String] = []
+  let mut title_seen = false
+  let mut fenced = false
+  let lines = mv_split_lines(text)
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    if mv_is_fence(line) {
+      fenced = !fenced
+    }
+    if !fenced && line.starts_with("## ") {
+      titles.push(mv_trim(line.slice(3, line.length())))
+      bodies.push([])
+      continue
+    }
+    if titles.length() > 0 {
+      bodies[bodies.length() - 1].push(line)
+    } else if !fenced && !title_seen && line.starts_with("# ") && mv_all_blank(lead) {
+      title_seen = true
+    } else {
+      lead.push(line)
+    }
+  }
+  let parts_t : Array[String] = []
+  let parts_l : Array[Array[String]] = []
+  if mv_trim(mv_join_lines(lead)).length() > 0 {
+    let key = if titles.length() > 0 { "core-logic.memory.lead" } else { "core-logic.memory.whole" }
+    parts_t.push(i18n::tr(lang, key))
+    parts_l.push(lead)
+  }
+  for i in 0..<titles.length() {
+    parts_t.push(titles[i])
+    parts_l.push(bodies[i])
+  }
+  let out : Array[MvSection] = []
+  for i in 0..<parts_t.length() {
+    let body = mv_trim(mv_join_lines(parts_l[i]))
+    let mut points = 0
+    let mut in_fence = false
+    for j in 0..<parts_l[i].length() {
+      let line = parts_l[i][j]
+      if mv_is_fence(line) {
+        in_fence = !in_fence
+      } else if !in_fence && mv_is_point(line) {
+        points += 1
+      }
+    }
+    let note = if points > 0 {
+      i18n::tr(lang, "core-logic.memory.points", args=[("n", points.to_string())])
+    } else {
+      mv_bytes_text(body.length())
+    }
+    out.push(MvSection::{ title: parts_t[i], text: body, note })
+  }
+  out
+}
+
+/// `looks.ts` `memoryDiff`: what changed between two texts, as two lines either way and the line before.
+pub fn memory_diff(before : String, after : String) -> Array[(String, String)] {
+  if before == after {
+    return []
+  }
+  let a = if before.length() == 0 { [] } else { mv_split_lines(before) }
+  let b = if after.length() == 0 { [] } else { mv_split_lines(after) }
+  let mut pre = 0
+  while pre < a.length() && pre < b.length() && a[pre] == b[pre] {
+    pre += 1
+  }
+  let mut suf = 0
+  while suf < a.length() - pre && suf < b.length() - pre && a[a.length() - 1 - suf] == b[b.length() - 1 - suf] {
+    suf += 1
+  }
+  let out : Array[(String, String)] = []
+  if pre > 0 && mv_trim(a[pre - 1]).length() > 0 {
+    out.push((" ", a[pre - 1]))
+  }
+  let removed : Array[String] = []
+  for i in pre..<(a.length() - suf) {
+    if mv_trim(a[i]).length() > 0 {
+      removed.push(a[i])
+    }
+  }
+  let added : Array[String] = []
+  for i in pre..<(b.length() - suf) {
+    if mv_trim(b[i]).length() > 0 {
+      added.push(b[i])
+    }
+  }
+  for i in 0..<removed.length() {
+    if i >= 2 {
+      break
+    }
+    out.push(("-", removed[i]))
+  }
+  for i in 0..<added.length() {
+    if i >= 2 {
+      break
+    }
+    out.push(("+", added[i]))
+  }
+  let mut only_context = true
+  for i in 0..<out.length() {
+    if out[i].0 != " " {
+      only_context = false
+    }
+  }
+  if only_context {
+    return []
+  }
+  out
+}
+
+fn mv_diff_rows(d : Array[(String, String)]) -> core_bus::Rows[core_bus::StringList] {
+  let xs : Array[core_bus::StringList] = []
+  for i in 0..<d.length() {
+    xs.push(core_bus::StringList::{ items: [d[i].0, d[i].1].take_imm() })
+  }
+  core_bus::Rows::of(xs)
+}
+
+fn mv_diff_json(d : Array[(String, String)]) -> base_codec::Json {
+  let xs : Array[base_codec::Json] = []
+  for i in 0..<d.length() {
+    xs.push(base_codec::json_arr([base_codec::json_str(d[i].0), base_codec::json_str(d[i].1)]))
+  }
+  base_codec::json_arr(xs)
+}
+
+/// `looks.ts` `stripFrontmatter`.
+fn mv_strip_frontmatter(text : String) -> String {
+  if text.starts_with("---\n") {
+    let rest = text.slice(4, text.length())
+    let at = rest.index_of("\n---")
+    if at >= 0 {
+      let after = rest.slice(at + 4, rest.length())
+      return mv_trim(if after.starts_with("\n") { after.slice(1, after.length()) } else { after })
+    }
+  }
+  mv_trim(text)
+}
+
+/// `looks.ts`: its asides in full-width parentheses taken out, then those in ASCII ones with the whitespace before them,
+/// then its runs of whitespace as one space, trimmed.
+fn mv_skill_brief(about : String) -> String {
+  let open = "（" // non-ui: a full-width aside's opening mark, matched as `looks.ts` strips it
+  let close = "）" // non-ui: a full-width aside's closing mark, matched as `looks.ts` strips it
+  let a = mv_drop_bracketed(about, open, close, false)
+  let b = mv_drop_bracketed(a, "(", ")", true)
+  mv_trim(mv_squeeze_spaces(b))
+}
+
+fn mv_drop_bracketed(s : String, open : String, close : String, lead_space : Bool) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  let mut kept_to = 0
+  while i < s.length() {
+    if s.slice(i, s.length()).starts_with(open) {
+      let mut j = i + open.length()
+      let mut end = -1
+      while j < s.length() {
+        let rest = s.slice(j, s.length())
+        if rest.starts_with(close) {
+          end = j
+          break
+        }
+        if rest.starts_with(open) {
+          break
+        }
+        j += 1
+      }
+      if end >= 0 {
+        let mut from = i
+        if lead_space {
+          while from > kept_to && mv_is_space_at(s, from - 1) {
+            from -= 1
+          }
+        }
+        sb.write_string(s.slice(kept_to, from))
+        i = end + close.length()
+        kept_to = i
+        continue
+      }
+    }
+    i += 1
+  }
+  sb.write_string(s.slice(kept_to, s.length()))
+  sb.to_string()
+}
+
+fn mv_squeeze_spaces(s : String) -> String {
+  let sb = StringBuilder::new()
+  let mut i = 0
+  let mut start = 0
+  while i < s.length() {
+    if mv_is_space_at(s, i) {
+      sb.write_string(s.slice(start, i))
+      while i < s.length() && mv_is_space_at(s, i) {
+        i += 1
+      }
+      sb.write_string(" ")
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  sb.write_string(s.slice(start, s.length()))
+  sb.to_string()
+}
+
+fn memv_str(j : base_codec::Json, k : String) -> String {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn memv_num(j : base_codec::Json, k : String) -> Option[Double] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Num(d, _)) => Some(d)
+    _ => None
+  }
+}
+
+fn mv_parse_exact_i64_str(s : String) -> Option[Int64] {
+  if s.length() == 0 {
+    return None
+  }
+  let mut i = 0
+  let mut neg = false
+  if s.code_unit_at(0) == 45 {
+    neg = true
+    i = 1
+  }
+  if i >= s.length() {
+    return None
+  }
+  // Accumulate negative to safely represent I64 bounds without overflow.
+  let mut acc = 0L
+  while i < s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 {
+      return None
+    }
+    let digit = (c - 48).to_int64()
+    if acc < (-9223372036854775807L - 1L + digit) / 10L {
+      return None
+    }
+    acc = acc * 10L - digit
+    i += 1
+  }
+  let v = if neg {
+    acc
+  } else if acc == -9223372036854775808L {
+    return None
+  } else {
+    0L - acc
+  }
+  if v < MV_I54_MIN || v > MV_I54_MAX { None } else { Some(v) }
+}
+
+/// Exact `I54` extraction from raw JSON number `repr` first (no Double rounding). Returns `Some(None)` for absent/`null`,
+/// `Some(Some(v))` for valid `I54` integer, and `None` for invalid/non-integer/out-of-range values.
+fn mv_opt_i54(j : base_codec::Json, k : String) -> Option[Option[Int64]] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Num(d, repr)) => {
+      if repr.length() > 0 {
+        match mv_parse_exact_i64_str(repr) {
+          Some(v) => Some(Some(v))
+          None => None
+        }
+      } else if d.is_finite() && d == d.floor() && d >= MV_I54_MIN.to_double() && d <= MV_I54_MAX.to_double() {
+        Some(Some(d.to_int64()))
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+fn mv_when_changed_i64(at : Option[Int64], by : Option[String], now_ms : Int64, offset_min : Int, lang : String) -> Option[String] {
+  let ago = match at {
+    Some(t) => if t > 0L { views::format_relative_time(t, now_ms, offset_min, lang) } else { "" }
+    None => ""
+  }
+  let by_s = match by { Some(s) => s; None => "" }
+  let parts : Array[String] = []
+  if ago.length() > 0 {
+    parts.push(ago)
+  }
+  if by_s.length() > 0 {
+    parts.push(by_s)
+  }
+  if parts.length() > 0 { Some(mv_join_with(parts, " · ")) } else { None }
+}
+
+fn mv_when_changed_json(item : base_codec::Json, now_ms : Int64, offset_min : Int, lang : String) -> Option[String] {
+  let ago = match memv_num(item, "at") {
+    Some(at) => if at > 0.0 { views::format_relative_time(at.floor().to_int64(), now_ms, offset_min, lang) } else { "" }
+    None => ""
+  }
+  let by = memv_str(item, "by")
+  let parts : Array[String] = []
+  if ago.length() > 0 {
+    parts.push(ago)
+  }
+  if by.length() > 0 {
+    parts.push(by)
+  }
+  if parts.length() > 0 { Some(mv_join_with(parts, " · ")) } else { None }
+}
+
+fn mv_set(j : base_codec::Json, k : String, v : base_codec::Json) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut replaced = false
+      for i in 0..<fs.length() {
+        if fs[i].0 == k {
+          out.push((k, v))
+          replaced = true
+        } else {
+          out.push(fs[i])
+        }
+      }
+      if !replaced {
+        out.push((k, v))
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+fn mv_missing_why_key(why : String) -> String {
+  if why == "name" {
+    "core-logic.memory.share.missing.name"
+  } else if why == "same-name" {
+    "core-logic.memory.share.missing.same_name"
+  } else {
+    "core-logic.memory.share.missing.refused"
+  }
+}
+
+fn mv_conflict_source(name : String) -> String {
+  let head = "SKILL.conflict-"
+  if name.starts_with(head) && name.ends_with(".md") && name.length() >= head.length() + 3 {
+    name.slice(head.length(), name.length() - 3)
+  } else {
+    name
+  }
+}
+
+fn mv_req_str(j : base_codec::Json, k : String) -> Option[String] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn mv_opt_str_strict(j : base_codec::Json, k : String) -> Option[Option[String]] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Str(s)) => Some(Some(s))
+    _ => None
+  }
+}
+
+fn mv_req_bool(j : base_codec::Json, k : String) -> Option[Bool] {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+fn mv_opt_str_array_strict(j : base_codec::Json, k : String) -> Option[Option[core_bus::Rows[String]]] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => return None
+        }
+      }
+      Some(Some(core_bus::Rows::of(out)))
+    }
+    _ => None
+  }
+}
+
+fn mv_default_str_array_strict(j : base_codec::Json, k : String) -> Option[core_bus::Rows[String]] {
+  match base_codec::json_get(j, k) {
+    None => Some(core_bus::Rows::of([]))
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => return None
+        }
+      }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+}
+
+fn mv_opt_diff_strict(j : base_codec::Json, k : String) -> Option[Option[core_bus::Rows[core_bus::StringList]]] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Some(None)
+    Some(base_codec::Json::Arr(rows)) => {
+      let out : Array[core_bus::StringList] = []
+      for i in 0..<rows.length() {
+        match rows[i] {
+          base_codec::Json::Arr(cols) => {
+            let line : Array[String] = []
+            for j in 0..<cols.length() {
+              match cols[j] {
+                base_codec::Json::Str(s) => line.push(s)
+                _ => return None
+              }
+            }
+            out.push(core_bus::StringList::{ items: line.to_imm() })
+          }
+          _ => return None
+        }
+      }
+      Some(Some(core_bus::Rows::of(out)))
+    }
+    _ => None
+  }
+}
+
+/// Construct `core_bus::TypedMemoryView` directly from a station `/memory` JSON object.
+/// Strictly validates required fields, booleans, list elements, `I54` timestamps, and `share.role` (`"host"` / `"user"`),
+/// returning `None` on any invalid shape so callers fall back to `CoreEvent::Value` instead of rewriting bad data or
+/// stalling on `Waiting`. Preserves existing valid `whenChanged` / `diff` / `share.unreadText` / `conflicts: []`.
+pub fn memory_view_typed(value : base_codec::Json, now_ms : Int64, offset_min : Int, lang : String) -> Option[core_bus::TypedMemoryView] {
+  match value {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let g_raw = match base_codec::json_get(value, "global") {
+    Some(base_codec::Json::Obj(gf)) => base_codec::Json::Obj(gf)
+    _ => return None
+  }
+  let g_path = match mv_req_str(g_raw, "path") {
+    Some(s) => s
+    None => return None
+  }
+  let g_text = match mv_req_str(g_raw, "text") {
+    Some(s) => s
+    None => return None
+  }
+  let g_at = match mv_opt_i54(g_raw, "at") {
+    Some(v) => v
+    None => return None
+  }
+  let g_by = match mv_opt_str_strict(g_raw, "by") {
+    Some(v) => v
+    None => return None
+  }
+  let g_prev = match mv_opt_str_strict(g_raw, "prev") {
+    Some(v) => v
+    None => return None
+  }
+  let g_prev_wc = match mv_opt_str_strict(g_raw, "whenChanged") {
+    Some(v) => v
+    None => return None
+  }
+  let g_prev_diff = match mv_opt_diff_strict(g_raw, "diff") {
+    Some(v) => v
+    None => return None
+  }
+  match base_codec::json_get(g_raw, "sections") {
+    None | Some(base_codec::Json::Arr(_)) => ()
+    _ => return None
+  }
+  let _ = match mv_opt_str_strict(g_raw, "size") {
+    Some(_) => ()
+    None => return None
+  }
+  let g_sections = mv_sections(g_text, lang)
+  let g_wc = match mv_when_changed_i64(g_at, g_by, now_ms, offset_min, lang) {
+    Some(w) => Some(w)
+    None => g_prev_wc
+  }
+  let g_diffs : Array[Array[(String, String)]] = []
+  for _ in 0..<g_sections.length() {
+    g_diffs.push([])
+  }
+  let g_diff : Option[core_bus::Rows[core_bus::StringList]] = match g_prev {
+    Some(prev_text) => {
+      let gd = memory_diff(mv_trim(prev_text), mv_trim(g_text))
+      let prev_sections = mv_sections(prev_text, lang)
+      for i in 0..<g_sections.length() {
+        let sec = g_sections[i]
+        let mut old : Option[MvSection] = None
+        for j in 0..<prev_sections.length() {
+          if prev_sections[j].title == sec.title {
+            old = Some(prev_sections[j])
+            break
+          }
+        }
+        if old.is_none() && prev_sections.length() == 1 && g_sections.length() == 1 {
+          old = Some(prev_sections[0])
+        }
+        let old_text = match old { Some(o) => o.text; None => "" }
+        g_diffs[i] = memory_diff(old_text, sec.text)
+      }
+      if gd.length() > 0 { Some(mv_diff_rows(gd)) } else { g_prev_diff }
+    }
+    None => g_prev_diff
+  }
+  let sec_out : Array[core_bus::TypedMemorySection] = []
+  for i in 0..<g_sections.length() {
+    let sec = g_sections[i]
+    let (wc, diff) = if g_diffs[i].length() > 0 {
+      (g_wc, Some(mv_diff_rows(g_diffs[i])))
+    } else {
+      (None, None)
+    }
+    sec_out.push(core_bus::TypedMemorySection::{ title: sec.title, text: sec.text, note: sec.note, when_changed: wc, diff })
+  }
+  let global = core_bus::TypedMemoryFile::{
+    path: g_path,
+    text: g_text,
+    at: g_at,
+    by: g_by,
+    prev: g_prev,
+    when_changed: g_wc,
+    diff: g_diff,
+    sections: core_bus::Rows::of(sec_out),
+    size: Some(mv_bytes_text(g_text.length())),
+  }
+  let skills_raw = match base_codec::json_get(value, "skills") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let skills_out : Array[core_bus::TypedSkillFile] = []
+  for i in 0..<skills_raw.length() {
+    let s = match mv_skill_typed(skills_raw[i], now_ms, offset_min, lang) {
+      Some(sk) => sk
+      None => return None
+    }
+    skills_out.push(s)
+  }
+  Some(core_bus::TypedMemoryView::{ global, skills: core_bus::Rows::of(skills_out) })
+}
+
+fn mv_skill_typed(skill : base_codec::Json, now_ms : Int64, offset_min : Int, lang : String) -> Option[core_bus::TypedSkillFile] {
+  match skill {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let name = match mv_req_str(skill, "name") {
+    Some(s) => s
+    None => return None
+  }
+  let description = match mv_req_str(skill, "description") {
+    Some(s) => s
+    None => return None
+  }
+  let project = match mv_req_bool(skill, "project") {
+    Some(b) => b
+    None => return None
+  }
+  let builtin = match mv_req_bool(skill, "builtin") {
+    Some(b) => b
+    None => return None
+  }
+  let text = match mv_req_str(skill, "text") {
+    Some(s) => s
+    None => return None
+  }
+  let at = match mv_opt_i54(skill, "at") {
+    Some(v) => v
+    None => return None
+  }
+  let by = match mv_opt_str_strict(skill, "by") {
+    Some(v) => v
+    None => return None
+  }
+  let prev = match mv_opt_str_strict(skill, "prev") {
+    Some(v) => v
+    None => return None
+  }
+  let prev_wc = match mv_opt_str_strict(skill, "whenChanged") {
+    Some(v) => v
+    None => return None
+  }
+  let prev_diff = match mv_opt_diff_strict(skill, "diff") {
+    Some(v) => v
+    None => return None
+  }
+  let body = mv_strip_frontmatter(text)
+  let wc = match mv_when_changed_i64(at, by, now_ms, offset_min, lang) {
+    Some(w) => Some(w)
+    None => prev_wc
+  }
+  let diff : Option[core_bus::Rows[core_bus::StringList]] = match prev {
+    Some(p) => {
+      let sd = memory_diff(mv_strip_frontmatter(p), body)
+      if sd.length() > 0 { Some(mv_diff_rows(sd)) } else { prev_diff }
+    }
+    None => prev_diff
+  }
+  let project_mark = "项目记忆：" // non-ui: a project skill description's prefix, as `looks.ts` takes it off
+  let about = if project && description.starts_with(project_mark) {
+    description.slice(project_mark.length(), description.length())
+  } else {
+    description
+  }
+  let brief0 = mv_skill_brief(about)
+  let brief = if brief0.length() > 0 { brief0 } else { about }
+  let files_out : Array[core_bus::TypedSkillDoc] = []
+  let mut bytes = body.length()
+  match base_codec::json_get(skill, "files") {
+    None => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        let f = xs[i]
+        match f {
+          base_codec::Json::Obj(_) => ()
+          _ => return None
+        }
+        let fname = match mv_req_str(f, "name") {
+          Some(n) => n
+          None => return None
+        }
+        let ftext = match mv_req_str(f, "text") {
+          Some(t) => t
+          None => return None
+        }
+        let n = ftext.length()
+        bytes += n
+        let label = if fname.ends_with(".md") { fname.slice(0, fname.length() - 3) } else { fname }
+        files_out.push(core_bus::TypedSkillDoc::{ name: fname, text: ftext, label: Some(label), size: Some(mv_bytes_text(n)) })
+      }
+    }
+    _ => return None
+  }
+  let group = if project { "project" } else if builtin { "builtin" } else { "skill" }
+  let kind_key = if group == "project" {
+    "core-logic.memory.kind.project"
+  } else if group == "builtin" {
+    "core-logic.memory.kind.builtin"
+  } else {
+    "core-logic.memory.kind.skill"
+  }
+  let no_when = i18n::tr(lang, "core-logic.memory.no_when")
+  let share : Option[core_bus::TypedSkillShare] = match base_codec::json_get(skill, "share") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Obj(sf)) => {
+      let sh_j = base_codec::Json::Obj(sf)
+      let sid = match mv_req_str(sh_j, "id") {
+        Some(s) => s
+        None => return None
+      }
+      let role = match mv_req_str(sh_j, "role") {
+        Some(s) if s == "host" || s == "user" => s
+        _ => return None
+      }
+      let host = match mv_req_str(sh_j, "host") {
+        Some(s) => s
+        None => return None
+      }
+      let allow = match mv_opt_str_array_strict(sh_j, "allow") {
+        Some(v) => v
+        None => return None
+      }
+      let s_conflicts = match mv_default_str_array_strict(sh_j, "conflicts") {
+        Some(v) => v
+        None => return None
+      }
+      let s_users = match mv_default_str_array_strict(sh_j, "users") {
+        Some(v) => v
+        None => return None
+      }
+      let missing_out : Array[core_bus::TypedSkillShareMissing] = []
+      match base_codec::json_get(sh_j, "missing") {
+        None => ()
+        Some(base_codec::Json::Arr(xs)) => {
+          for j in 0..<xs.length() {
+            let mx = xs[j]
+            match mx {
+              base_codec::Json::Obj(_) => {
+                let station = match mv_req_str(mx, "station") {
+                  Some(s) => s
+                  None => return None
+                }
+                let why = match mv_req_str(mx, "why") {
+                  Some(s) => s
+                  None => return None
+                }
+                missing_out.push(core_bus::TypedSkillShareMissing::{
+                  station,
+                  why,
+                  why_text: i18n::tr(lang, mv_missing_why_key(why)),
+                })
+              }
+              _ => return None
+            }
+          }
+        }
+        _ => return None
+      }
+      let unread = match mv_opt_str_strict(sh_j, "unread") {
+        Some(v) => v.unwrap_or("")
+        None => return None
+      }
+      let prev_unread_text = match mv_opt_str_strict(sh_j, "unreadText") {
+        Some(v) => v
+        None => return None
+      }
+      let unread_text : Option[String] = if unread.length() > 0 {
+        let ukey = if unread == "too-large" { "core-logic.memory.share.too_large" } else { "core-logic.memory.share.unreadable" }
+        Some(i18n::tr(lang, ukey))
+      } else {
+        prev_unread_text
+      }
+      Some(core_bus::TypedSkillShare::{
+        id: sid,
+        role,
+        host,
+        allow,
+        conflicts: s_conflicts,
+        users: s_users,
+        missing: core_bus::Rows::of(missing_out),
+        unread_text,
+      })
+    }
+    _ => return None
+  }
+  let conflicts : Option[core_bus::Rows[core_bus::TypedSkillConflict]] = match base_codec::json_get(skill, "conflicts") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Arr(cs)) => {
+      let c_out : Array[core_bus::TypedSkillConflict] = []
+      for j in 0..<cs.length() {
+        let c = cs[j]
+        match c {
+          base_codec::Json::Obj(_) => ()
+          _ => return None
+        }
+        let cname = match mv_req_str(c, "name") {
+          Some(s) => s
+          None => return None
+        }
+        let theirs = match mv_req_str(c, "text") {
+          Some(s) => s
+          None => return None
+        }
+        c_out.push(core_bus::TypedSkillConflict::{
+          name: cname,
+          text: theirs,
+          source: mv_conflict_source(cname),
+          size: mv_bytes_text(theirs.length()),
+          diff: mv_diff_rows(memory_diff(text, theirs)),
+          body: mv_strip_frontmatter(theirs),
+        })
+      }
+      Some(core_bus::Rows::of(c_out))
+    }
+    _ => return None
+  }
+  let empty = i18n::tr(lang, "core-logic.memory.empty")
+  let pages_out : Array[core_bus::TypedMemoryPage] = [
+    core_bus::TypedMemoryPage::{
+      key: "",
+      label: i18n::tr(lang, "core-logic.memory.overview"),
+      size: None,
+      text: if body.length() > 0 { body } else { empty },
+    },
+  ]
+  for i in 0..<files_out.length() {
+    let f = files_out[i]
+    pages_out.push(core_bus::TypedMemoryPage::{
+      key: f.name,
+      label: match f.label { Some(l) => l; None => "" },
+      size: f.size,
+      text: if f.text.length() > 0 { f.text } else { empty },
+    })
+  }
+  Some(core_bus::TypedSkillFile::{
+    name,
+    description,
+    project,
+    builtin,
+    text,
+    at,
+    by,
+    prev,
+    when_changed: wc,
+    diff,
+    body: Some(body),
+    about: Some(about),
+    brief: Some(brief),
+    size: Some(mv_bytes_text(bytes)),
+    files: core_bus::Rows::of(files_out),
+    share,
+    kind_text: i18n::tr(lang, kind_key),
+    group,
+    when_text: if about.length() > 0 { about } else { no_when },
+    line: if brief.length() > 0 { brief } else { no_when },
+    pages: core_bus::Rows::of(pages_out),
+    conflicts,
+  })
+}
+
+/// `GET /memory` as the clients show it (`looks.ts` `answer`), preserving unknown fields for untyped callers (`memory.get`).
+pub fn memory_shaped(value : base_codec::Json, now_ms : Int64, offset_min : Int, lang : String) -> base_codec::Json {
+  let mut out = value
+  match base_codec::json_get(value, "global") {
+    Some(base_codec::Json::Obj(gf)) => out = mv_set(out, "global", mv_global_json(base_codec::Json::Obj(gf), now_ms, offset_min, lang))
+    _ => ()
+  }
+  match base_codec::json_get(value, "skills") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let shaped : Array[base_codec::Json] = []
+      for i in 0..<xs.length() {
+        shaped.push(mv_skill_json(xs[i], now_ms, offset_min, lang))
+      }
+      out = mv_set(out, "skills", base_codec::json_arr(shaped))
+    }
+    _ => ()
+  }
+  out
+}
+
+fn mv_global_json(global : base_codec::Json, now_ms : Int64, offset_min : Int, lang : String) -> base_codec::Json {
+  let text = memv_str(global, "text")
+  let sections = mv_sections(text, lang)
+  let wc = mv_when_changed_json(global, now_ms, offset_min, lang)
+  let mut g = global
+  match wc {
+    Some(w) => g = mv_set(g, "whenChanged", base_codec::json_str(w))
+    None => ()
+  }
+  let diffs : Array[Array[(String, String)]] = []
+  for _ in 0..<sections.length() {
+    diffs.push([])
+  }
+  match base_codec::json_get(global, "prev") {
+    Some(base_codec::Json::Str(prev_text)) => {
+      let gd = memory_diff(mv_trim(prev_text), mv_trim(text))
+      if gd.length() > 0 {
+        g = mv_set(g, "diff", mv_diff_json(gd))
+      }
+      let prev_sections = mv_sections(prev_text, lang)
+      for i in 0..<sections.length() {
+        let sec = sections[i]
+        let mut old : Option[MvSection] = None
+        for j in 0..<prev_sections.length() {
+          if prev_sections[j].title == sec.title {
+            old = Some(prev_sections[j])
+            break
+          }
+        }
+        if old.is_none() && prev_sections.length() == 1 && sections.length() == 1 {
+          old = Some(prev_sections[0])
+        }
+        let old_text = match old { Some(o) => o.text; None => "" }
+        diffs[i] = memory_diff(old_text, sec.text)
+      }
+    }
+    _ => ()
+  }
+  let secs_json : Array[base_codec::Json] = []
+  for i in 0..<sections.length() {
+    let sec = sections[i]
+    let fields : Array[(String, base_codec::Json)] = [
+      ("title", base_codec::json_str(sec.title)),
+      ("text", base_codec::json_str(sec.text)),
+      ("note", base_codec::json_str(sec.note)),
+    ]
+    if diffs[i].length() > 0 {
+      fields.push(("diff", mv_diff_json(diffs[i])))
+      match wc {
+        Some(w) => fields.push(("whenChanged", base_codec::json_str(w)))
+        None => ()
+      }
+    }
+    secs_json.push(base_codec::json_obj(fields))
+  }
+  g = mv_set(g, "sections", base_codec::json_arr(secs_json))
+  g = mv_set(g, "size", base_codec::json_str(mv_bytes_text(text.length())))
+  g
+}
+
+fn mv_skill_json(skill : base_codec::Json, now_ms : Int64, offset_min : Int, lang : String) -> base_codec::Json {
+  match skill {
+    base_codec::Json::Obj(_) => ()
+    _ => return skill
+  }
+  let text = memv_str(skill, "text")
+  let description = memv_str(skill, "description")
+  let project = match base_codec::json_get(skill, "project") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let body = mv_strip_frontmatter(text)
+  let mut s = mv_set(skill, "body", base_codec::json_str(body))
+  match mv_when_changed_json(skill, now_ms, offset_min, lang) {
+    Some(w) => s = mv_set(s, "whenChanged", base_codec::json_str(w))
+    None => ()
+  }
+  match base_codec::json_get(skill, "prev") {
+    Some(base_codec::Json::Str(prev)) => {
+      let sd = memory_diff(mv_strip_frontmatter(prev), body)
+      if sd.length() > 0 {
+        s = mv_set(s, "diff", mv_diff_json(sd))
+      }
+    }
+    _ => ()
+  }
+  let project_mark = "项目记忆：" // non-ui: a project skill description's prefix, as `looks.ts` takes it off
+  let about = if project && description.starts_with(project_mark) {
+    description.slice(project_mark.length(), description.length())
+  } else {
+    description
+  }
+  s = mv_set(s, "about", base_codec::json_str(about))
+  let brief0 = mv_skill_brief(about)
+  let brief = if brief0.length() > 0 { brief0 } else { about }
+  s = mv_set(s, "brief", base_codec::json_str(brief))
+  let files : Array[base_codec::Json] = []
+  let mut bytes = body.length()
+  match base_codec::json_get(skill, "files") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        let f = xs[i]
+        let name = match base_codec::json_get(f, "name") {
+          Some(base_codec::Json::Str(n)) => n
+          _ => continue
+        }
+        let n = memv_str(f, "text").length()
+        bytes += n
+        let label = if name.ends_with(".md") { name.slice(0, name.length() - 3) } else { name }
+        let mut g = mv_set(f, "label", base_codec::json_str(label))
+        g = mv_set(g, "size", base_codec::json_str(mv_bytes_text(n)))
+        files.push(g)
+      }
+    }
+    _ => ()
+  }
+  s = mv_set(s, "files", base_codec::json_arr(files))
+  s = mv_set(s, "size", base_codec::json_str(mv_bytes_text(bytes)))
+  let builtin = match base_codec::json_get(skill, "builtin") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
+  }
+  let group = if project { "project" } else if builtin { "builtin" } else { "skill" }
+  let kind_key = if group == "project" {
+    "core-logic.memory.kind.project"
+  } else if group == "builtin" {
+    "core-logic.memory.kind.builtin"
+  } else {
+    "core-logic.memory.kind.skill"
+  }
+  s = mv_set(s, "group", base_codec::json_str(group))
+  s = mv_set(s, "kindText", base_codec::json_str(i18n::tr(lang, kind_key)))
+  let no_when = i18n::tr(lang, "core-logic.memory.no_when")
+  s = mv_set(s, "whenText", base_codec::json_str(if about.length() > 0 { about } else { no_when }))
+  s = mv_set(s, "line", base_codec::json_str(if brief.length() > 0 { brief } else { no_when }))
+  match base_codec::json_get(skill, "share") {
+    Some(base_codec::Json::Obj(sf)) => s = mv_set(s, "share", mv_skill_share_json(base_codec::Json::Obj(sf), lang))
+    _ => ()
+  }
+  match base_codec::json_get(skill, "conflicts") {
+    Some(base_codec::Json::Arr(cs)) if cs.length() > 0 => s = mv_set(s, "conflicts", mv_conflicts_json(cs, text))
+    _ => ()
+  }
+  let empty = i18n::tr(lang, "core-logic.memory.empty")
+  let pages : Array[base_codec::Json] = [
+    base_codec::json_obj([
+      ("key", base_codec::json_str("")),
+      ("label", base_codec::json_str(i18n::tr(lang, "core-logic.memory.overview"))),
+      ("text", base_codec::json_str(if body.length() > 0 { body } else { empty })),
+    ]),
+  ]
+  for i in 0..<files.length() {
+    let f = files[i]
+    let ftext = memv_str(f, "text")
+    pages.push(base_codec::json_obj([
+      ("key", base_codec::json_str(memv_str(f, "name"))),
+      ("label", base_codec::json_str(memv_str(f, "label"))),
+      ("size", base_codec::json_str(memv_str(f, "size"))),
+      ("text", base_codec::json_str(if ftext.length() > 0 { ftext } else { empty })),
+    ]))
+  }
+  mv_set(s, "pages", base_codec::json_arr(pages))
+}
+
+fn mv_conflicts_json(cs : Array[base_codec::Json], text : String) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<cs.length() {
+    let c = cs[i]
+    let cname = memv_str(c, "name")
+    let theirs = memv_str(c, "text")
+    let mut g = mv_set(c, "source", base_codec::json_str(mv_conflict_source(cname)))
+    g = mv_set(g, "size", base_codec::json_str(mv_bytes_text(theirs.length())))
+    g = mv_set(g, "diff", mv_diff_json(memory_diff(text, theirs)))
+    g = mv_set(g, "body", base_codec::json_str(mv_strip_frontmatter(theirs)))
+    out.push(g)
+  }
+  base_codec::json_arr(out)
+}
+
+fn mv_skill_share_json(share : base_codec::Json, lang : String) -> base_codec::Json {
+  let mut out = share
+  match base_codec::json_get(share, "missing") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let shaped : Array[base_codec::Json] = []
+      for i in 0..<xs.length() {
+        let m = xs[i]
+        match m {
+          base_codec::Json::Obj(_) => {
+            let why = memv_str(m, "why")
+            shaped.push(mv_set(m, "whyText", base_codec::json_str(i18n::tr(lang, mv_missing_why_key(why)))))
+          }
+          _ => shaped.push(m)
+        }
+      }
+      out = mv_set(out, "missing", base_codec::json_arr(shaped))
+    }
+    _ => ()
+  }
+  let unread = memv_str(share, "unread")
+  if unread.length() > 0 {
+    let key = if unread == "too-large" { "core-logic.memory.share.too_large" } else { "core-logic.memory.share.unreadable" }
+    out = mv_set(out, "unreadText", base_codec::json_str(i18n::tr(lang, key)))
+  }
+  out
+}

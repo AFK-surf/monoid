@@ -26,19 +26,19 @@ test "memory topic: read as shown, pushed as said, read again after a file of it
   let _ = rt.run_ready()
   sr_must(sr_count(st, "GET /memory") == 1, "asked as shown: " + st.seen.join(" | "))
   let _ = ops_frames(core)
-  sr_answer(st, "GET /memory", 200, "{\"global\":{\"text\":\"- a\\n\",\"hash\":\"h1\"},\"skills\":[]}")
+  sr_answer(st, "GET /memory", 200, "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"- a\\n\"},\"skills\":[]}")
   let _ = rt.run_ready()
   let pushed = sr_frames_text(core)
-  sr_must(pushed.contains("\"id\":1,") && pushed.contains("h1"), "pushed: " + pushed)
+  sr_must(pushed.contains("\"id\":1,") && pushed.contains("- a\\n"), "pushed: " + pushed)
   // written: the station's answer, then the memory read again
   md_put(core, 2)
   let _ = rt.run_ready()
   sr_answer(st, "PUT /memory", 200, "{\"ok\":true,\"hash\":\"h2\"}")
   let _ = rt.run_ready()
   sr_must(sr_count(st, "GET /memory") == 2, "read again after the write: " + st.seen.join(" | "))
-  sr_answer(st, "GET /memory", 200, "{\"global\":{\"text\":\"- b\\n\",\"hash\":\"h2\"},\"skills\":[]}")
+  sr_answer(st, "GET /memory", 200, "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"- b\\n\"},\"skills\":[]}")
   let _ = rt.run_ready()
-  sr_must(sr_frames_text(core).contains("h2"), "the newer version pushed")
+  sr_must(sr_frames_text(core).contains("- b\\n"), "the newer version pushed")
   // refused for a version that moved on: read again all the same, the page offering to read it again has it
   md_put(core, 3)
   let _ = rt.run_ready()
@@ -48,20 +48,39 @@ test "memory topic: read as shown, pushed as said, read again after a file of it
   // an older read landing after a newer one is dropped; a refusal is not shown over what is held
   let _ = sr_sub(core, 4, "memory", md_more())
   let _ = rt.run_ready()
-  sr_answer(st, "GET /memory", 200, "{\"global\":{\"text\":\"- c\\n\",\"hash\":\"h4\"},\"skills\":[]}")
-  sr_answer(st, "GET /memory", 200, "{\"global\":{\"text\":\"- x\\n\",\"hash\":\"old\"},\"skills\":[]}")
+  sr_answer(st, "GET /memory", 200, "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"- c\\n\"},\"skills\":[]}")
+  sr_answer(st, "GET /memory", 200, "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"- x\\n\"},\"skills\":[]}")
   let _ = rt.run_ready()
   let now = sr_frames_text(core)
-  sr_must(now.contains("h4") && !now.contains("\"old\""), "the newer read kept: " + now)
+  sr_must(now.contains("- c\\n") && !now.contains("- x\\n"), "the newer read kept: " + now)
   let _ = sr_sub(core, 5, "memory", md_more())
   let _ = rt.run_ready()
   sr_answer(st, "GET /memory", 500, "{\"error\":\"busy\"}")
   let _ = rt.run_ready()
   match core.handle_wire("{\"id\":6,\"subscribe\":{\"topic\":\"memory\"," + md_more() + "}}") {
-    Some((txt, _)) => sr_must(txt.contains("h4") && !txt.contains("\"error\""), "what is held still shown: " + txt)
+    Some((txt, _)) => sr_must(txt.contains("- c\\n") && !txt.contains("\"error\""), "what is held still shown: " + txt)
     None => sr_must(false, "no answer")
   }
   sr_must(core.local_outbox.total_outbox_count() == 0, "never through the outbox")
+}
+
+test "memory topic: legacy cached payload missing path with hash is positively read back as Value fallback" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim_db, st)
+  dt_put_workspace(core)
+  let _ = sr_sub(core, 1, "memory", md_more())
+  let _ = rt.run_ready()
+  let _ = ops_frames(core)
+  sr_answer(st, "GET /memory", 200, "{\"global\":{\"text\":\"- legacy cached\\n\",\"hash\":\"h-legacy\"},\"skills\":[]}")
+  let _ = rt.run_ready()
+  let pushed = sr_frames_text(core)
+  sr_must(pushed.contains("\"id\":1,") && pushed.contains("- legacy cached\\n") && pushed.contains("h-legacy") && !pushed.contains("\"waiting\":true"), "legacy cached fallback pushed: " + pushed)
+  match core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"memory\"," + md_more() + "}}") {
+    Some((txt, _)) => sr_must(txt.contains("- legacy cached\\n") && txt.contains("h-legacy") && !txt.contains("\"waiting\":true") && !txt.contains("\"error\""), "legacy cached resubscribe reads back Value: " + txt)
+    None => sr_must(false, "no answer for legacy cached resubscribe")
+  }
 }
 
 test "memory topic: nothing of an earlier authorization shown, asked again under the new one; a refusal shown where none is held" {

@@ -1,8 +1,10 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "crypto"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
@@ -26,53 +28,66 @@ import "view"
 /// global memory; else the skill's SKILL.md on its 总览, or the Markdown page in view of its others, `key` and `at`
 /// memory_doc's) and its whole text. None for what is not a person's to write here: a station's built-in skill,
 /// another station's shared one (a copy: edited where it is kept), a page that is not Markdown.
-fn memory_edit_target(m : Option[codec::Json], key : String, skill : String, at : Int) -> Option[(String, String)] {
-  guard m is Some(_) else { return Option::None }
+fn memory_edit_target(m : Option[core_bus::TypedMemoryView], key : String, skill : String, at : Int) -> Option[(String, String)] {
+  guard m is Some(mv) else { return Option::None }
   if skill == "" {
-    return Some(("MEMORY.md", settings::text(settings::field(m, "global"), "text")))
+    return Some(("MEMORY.md", mv.global.text))
   }
-  let all = settings::items(m, "skills")
-  let kv = match collections::arr_search_by(all, fn(x) { settings::text(Some(x), "name") == skill }) {
-    Some(i) => Some(all[i])
-    None => return Option::None
+  let all = mv.skills.items
+  let mut found : Option[core_bus::TypedSkillFile] = None
+  for i in 0..<all.length() {
+    if all[i].name == skill {
+      found = Some(all[i])
+      break
+    }
   }
-  guard !settings::flag(kv, "builtin") && settings::text(settings::field(kv, "share"), "role") != "user" else { return Option::None }
-  let pages = settings::items(kv, "pages")
-  let page = settings::text(collections::arr_get(pages, doc_shown_at(key, at, pages.length())), "key")
+  guard found is Some(kv) else { return Option::None }
+  guard !kv.builtin && (match kv.share { Some(sh) => sh.role == "host"; None => true }) else { return Option::None }
+  let pages = kv.pages.items
+  let idx = doc_shown_at(key, at, pages.length())
+  let page = if idx >= 0 && idx < pages.length() { pages[idx].key } else { "" }
   if page == "" {
-    return Some(("skills/" + skill + "/SKILL.md", settings::text(kv, "text")))
+    return Some(("skills/" + skill + "/SKILL.md", kv.text))
   }
   guard page.ends_with(".md") && !page.contains("/") && !page.starts_with("SKILL.conflict-") else { return Option::None }
-  let files = settings::items(kv, "files")
-  match collections::arr_search_by(files, fn(x) { settings::text(Some(x), "name") == page }) {
-    Some(i) => Some(("skills/" + skill + "/" + page, settings::text(Some(files[i]), "text")))
-    None => Option::None
+  let files = kv.files.items
+  for i in 0..<files.length() {
+    if files[i].name == page {
+      return Some(("skills/" + skill + "/" + page, files[i].text))
+    }
   }
+  Option::None
 }
 
 ///|
 /// The file at `path` (memory_edit_target's) in `m` as the station says it now, and its whole text; None where it is
 /// gone.
-fn memory_edit_by_path(m : Option[codec::Json], path : String) -> Option[(String, String)] {
-  guard m is Some(_) else { return Option::None }
+fn memory_edit_by_path(m : Option[core_bus::TypedMemoryView], path : String) -> Option[(String, String)] {
+  guard m is Some(mv) else { return Option::None }
   if path == "MEMORY.md" {
-    return Some((path, settings::text(settings::field(m, "global"), "text")))
+    return Some((path, mv.global.text))
   }
-  let parts = (collections::arr_map(path.split("/"), fn(p) { p }))
+  let parts = collections::arr_map(path.split("/"), fn(p) { p })
   guard parts.length() == 3 else { return Option::None }
-  let skills = settings::items(m, "skills")
-  let kv = match collections::arr_search_by(skills, fn(x) { settings::text(Some(x), "name") == parts[1] }) {
-    Some(i) => Some(skills[i])
-    None => return Option::None
+  let skills = mv.skills.items
+  let mut found : Option[core_bus::TypedSkillFile] = None
+  for i in 0..<skills.length() {
+    if skills[i].name == parts[1] {
+      found = Some(skills[i])
+      break
+    }
   }
+  guard found is Some(kv) else { return Option::None }
   if parts[2] == "SKILL.md" {
-    return Some((path, settings::text(kv, "text")))
+    return Some((path, kv.text))
   }
-  let files = settings::items(kv, "files")
-  match collections::arr_search_by(files, fn(x) { settings::text(Some(x), "name") == parts[2] }) {
-    Some(i) => Some((path, settings::text(Some(files[i]), "text")))
-    None => Option::None
+  let files = kv.files.items
+  for i in 0..<files.length() {
+    if files[i].name == parts[2] {
+      return Some((path, files[i].text))
+    }
   }
+  Option::None
 }
 
 ///|
@@ -254,16 +269,21 @@ fn MemoryEdit::reload(self : MemoryEdit, core : settings::Core, address : String
     match res {
       // (the file being edited, by its path: what the page shows may have moved meanwhile)
       // (the file being edited, by its path: what the page shows may have moved meanwhile)
-      Ok(v) =>
-      match memory_edit_by_path(Some(v), self.path.untracked()) {
-        Some(t) => {
-          self.start(t)
-          // (what the page reads now, newer or not yet: its next change is what tells of another)
-          self.seen.v = collections::opt_map(signals::untracked(shown), fn(s) { s.1 })
-        }
-        Option::None => {
-          self.stop()
-          (core.say)(sf::t("web-main.memory.gone"))
+      Ok(v) => {
+        let p = self.path.untracked()
+        match sfbase::memory_reload_text(v, p) {
+          sfbase::MemoryReloadHit::Found(text) => {
+            self.start((p, text))
+            // (what the page reads now, newer or not yet: its next change is what tells of another)
+            self.seen.v = collections::opt_map(signals::untracked(shown), fn(s) { s.1 })
+          }
+          sfbase::MemoryReloadHit::Gone => {
+            self.stop()
+            (core.say)(sf::t("web-main.memory.gone"))
+          }
+          sfbase::MemoryReloadHit::Invalid => {
+            self.failed.set(sf::t("web-main.memory.failed", args=[("error", sf::t("web-main.preview.unreadable"))]))
+          }
         }
       }
       Err(e) => self.failed.set(sf::t("web-main.memory.failed", args=[("error", settings::text(Some(e), "message"))]))

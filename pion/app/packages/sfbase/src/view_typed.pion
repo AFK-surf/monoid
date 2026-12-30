@@ -508,3 +508,393 @@ pub fn settings_reply_suggest_seq(v : Option[codec::Json]) -> Option[Int64] {
 pub fn drive_browse_view(v : Option[codec::Json]) -> Option[core_bus::TypedDriveBrowseView] {
   match view_said("driveBrowse", v) { Some(core_bus::TypedView::DriveBrowse(x)) => Some(x); _ => Option::None }
 }
+
+/// A station's shared agent memory (`memory`) as its struct, from the native bus or JSON wire/fixture.
+pub fn memory_view(v : Option[codec::Json]) -> Option[core_bus::TypedMemoryView] {
+  match view_said("memory", v) { Some(core_bus::TypedView::Memory(x)) => Some(x); _ => Option::None }
+}
+
+fn mem_compat_field(obj : codec::Json, key : String) -> Option[codec::Json] {
+  match obj {
+    codec::Json::Object(m) => collections::ordered_map_get_mapkey(m, key)
+    _ => Option::None
+  }
+}
+
+fn mem_compat_str(obj : codec::Json, key : String) -> String {
+  match mem_compat_field(obj, key) {
+    Some(codec::Json::String(s)) => s
+    _ => ""
+  }
+}
+
+fn mem_compat_opt_str(obj : codec::Json, key : String) -> Option[String] {
+  match mem_compat_field(obj, key) {
+    Some(codec::Json::String(s)) => Some(s)
+    _ => Option::None
+  }
+}
+
+fn mem_compat_bool(obj : codec::Json, key : String) -> Bool {
+  match mem_compat_field(obj, key) {
+    Some(codec::Json::True) => true
+    _ => false
+  }
+}
+
+fn mem_compat_opt_i54(obj : codec::Json, key : String) -> Option[Int64] {
+  match mem_compat_field(obj, key) {
+    Some(codec::Json::Number(d, repr)) => {
+      let s = match repr { Some(r) => r; None => "" }
+      if s.length() > 0 {
+        // Parse decimal integer string strictly within JS safe integer range.
+        let mut neg = false
+        let mut i = 0
+        if s.code_unit_at(0) == 45 {
+          neg = true
+          i = 1
+        }
+        if i >= s.length() { return Option::None }
+        let mut acc = 0L
+        while i < s.length() {
+          let c = s.code_unit_at(i)
+          if c < 48 || c > 57 { return Option::None }
+          let digit = (c - 48).to_int64()
+          if acc < (-9223372036854775807L - 1L + digit) / 10L { return Option::None }
+          acc = acc * 10L - digit
+          i += 1
+        }
+        let v = if neg { acc } else if acc == -9223372036854775808L { return Option::None } else { 0L - acc }
+        if v < -9007199254740991L || v > 9007199254740991L { Option::None } else { Some(v) }
+      } else if d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 {
+        Some(d.to_int64())
+      } else {
+        Option::None
+      }
+    }
+    _ => Option::None
+  }
+}
+
+fn mem_compat_str_rows(obj : codec::Json, key : String) -> core_bus::Rows[String] {
+  match mem_compat_field(obj, key) {
+    Some(codec::Json::Array(xs)) => {
+      let out : Array[String] = []
+      for x in xs {
+        match x {
+          codec::Json::String(s) => out.push(s)
+          _ => ()
+        }
+      }
+      core_bus::Rows::of(out)
+    }
+    _ => core_bus::Rows::of([])
+  }
+}
+
+fn mem_compat_opt_diff(obj : codec::Json, key : String) -> Option[core_bus::Rows[core_bus::StringList]] {
+  match mem_compat_field(obj, key) {
+    Some(codec::Json::Array(rows)) => {
+      let out : Array[core_bus::StringList] = []
+      for r in rows {
+        match r {
+          codec::Json::Array(cols) => {
+            let line : Array[String] = []
+            for c in cols {
+              match c {
+                codec::Json::String(s) => line.push(s)
+                _ => ()
+              }
+            }
+            if line.length() == 2 {
+              out.push(core_bus::StringList::{ items: line.to_imm() })
+            }
+          }
+          _ => ()
+        }
+      }
+      if out.length() > 0 { Some(core_bus::Rows::of(out)) } else { Option::None }
+    }
+    _ => Option::None
+  }
+}
+
+/// Legacy/fallback `Value` compatibility decoder for `memory` pages: keeps native `TypedView::Memory` and strict
+/// `memory_view` fast paths first; if a fallback `Value` JSON has partial/bad fields (e.g. `at: 1.5` or malformed
+/// `share: {}`), preserves displayable sections/skills instead of stalling in `waiting`, and marks malformed/unknown
+/// `share` roles as `"unknown"` so they remain read-only. Returns `None` when there is no usable memory object.
+pub fn memory_view_compat(v : Option[codec::Json]) -> Option[core_bus::TypedMemoryView] {
+  guard v is Some(value) else { return Option::None }
+  if view_typed_existing(v) is Some(core_bus::TypedView::Memory(x)) { return Some(x) }
+  if memory_view(v) is Some(x) { return Some(x) }
+  guard value is codec::Json::Object(_) else { return Option::None }
+  let g_opt = mem_compat_field(value, "global")
+  let skills_opt = mem_compat_field(value, "skills")
+  let has_global = g_opt is Some(codec::Json::Object(_))
+  let has_skills = skills_opt is Some(codec::Json::Array(_))
+  if !has_global && !has_skills {
+    return Option::None
+  }
+  let global = match g_opt {
+    Some(g_obj) if g_obj is codec::Json::Object(_) => {
+      let secs_out : Array[core_bus::TypedMemorySection] = []
+      match mem_compat_field(g_obj, "sections") {
+        Some(codec::Json::Array(xs)) => {
+          for s in xs {
+            if s is codec::Json::Object(_) {
+              secs_out.push(core_bus::TypedMemorySection::{
+                title: mem_compat_str(s, "title"),
+                text: mem_compat_str(s, "text"),
+                note: mem_compat_str(s, "note"),
+                when_changed: mem_compat_opt_str(s, "whenChanged"),
+                diff: mem_compat_opt_diff(s, "diff"),
+              })
+            }
+          }
+        }
+        _ => ()
+      }
+      core_bus::TypedMemoryFile::{
+        path: mem_compat_str(g_obj, "path"),
+        text: mem_compat_str(g_obj, "text"),
+        at: mem_compat_opt_i54(g_obj, "at"),
+        by: mem_compat_opt_str(g_obj, "by"),
+        prev: mem_compat_opt_str(g_obj, "prev"),
+        when_changed: mem_compat_opt_str(g_obj, "whenChanged"),
+        diff: mem_compat_opt_diff(g_obj, "diff"),
+        sections: core_bus::Rows::of(secs_out),
+        size: mem_compat_opt_str(g_obj, "size"),
+      }
+    }
+    _ => core_bus::TypedMemoryFile::{
+      path: "",
+      text: "",
+      at: Option::None,
+      by: Option::None,
+      prev: Option::None,
+      when_changed: Option::None,
+      diff: Option::None,
+      sections: core_bus::Rows::of([]),
+      size: Option::None,
+    }
+  }
+  let skills_out : Array[core_bus::TypedSkillFile] = []
+  match skills_opt {
+    Some(codec::Json::Array(xs)) => {
+      for k in xs {
+        guard k is codec::Json::Object(_) else { continue }
+        let name = mem_compat_str(k, "name")
+        if name == "" { continue }
+        let files_out : Array[core_bus::TypedSkillDoc] = []
+        match mem_compat_field(k, "files") {
+          Some(codec::Json::Array(fs)) => {
+            for f in fs {
+              guard f is codec::Json::Object(_) else { continue }
+              let fname = mem_compat_str(f, "name")
+              if fname == "" { continue }
+              files_out.push(core_bus::TypedSkillDoc::{
+                name: fname,
+                text: mem_compat_str(f, "text"),
+                label: mem_compat_opt_str(f, "label"),
+                size: mem_compat_opt_str(f, "size"),
+              })
+            }
+          }
+          _ => ()
+        }
+        let pages_out : Array[core_bus::TypedMemoryPage] = []
+        match mem_compat_field(k, "pages") {
+          Some(codec::Json::Array(ps)) => {
+            for p in ps {
+              guard p is codec::Json::Object(_) else { continue }
+              pages_out.push(core_bus::TypedMemoryPage::{
+                key: mem_compat_str(p, "key"),
+                label: mem_compat_str(p, "label"),
+                size: mem_compat_opt_str(p, "size"),
+                text: mem_compat_str(p, "text"),
+              })
+            }
+          }
+          _ => ()
+        }
+        let share : Option[core_bus::TypedSkillShare] = match mem_compat_field(k, "share") {
+          Option::None | Some(codec::Json::Null) => Option::None
+          Some(sh) if sh is codec::Json::Object(_) => {
+            let raw_role = mem_compat_str(sh, "role")
+            let role = if raw_role == "host" || raw_role == "user" { raw_role } else { "unknown" }
+            let allow : Option[core_bus::Rows[String]] = match mem_compat_field(sh, "allow") {
+              Some(codec::Json::Array(_)) => Some(mem_compat_str_rows(sh, "allow"))
+              _ => Option::None
+            }
+            let missing_out : Array[core_bus::TypedSkillShareMissing] = []
+            match mem_compat_field(sh, "missing") {
+              Some(codec::Json::Array(ms)) => {
+                for m in ms {
+                  guard m is codec::Json::Object(_) else { continue }
+                  missing_out.push(core_bus::TypedSkillShareMissing::{
+                    station: mem_compat_str(m, "station"),
+                    why: mem_compat_str(m, "why"),
+                    why_text: mem_compat_str(m, "whyText"),
+                  })
+                }
+              }
+              _ => ()
+            }
+            Some(core_bus::TypedSkillShare::{
+              id: mem_compat_str(sh, "id"),
+              role,
+              host: mem_compat_str(sh, "host"),
+              allow,
+              conflicts: mem_compat_str_rows(sh, "conflicts"),
+              users: mem_compat_str_rows(sh, "users"),
+              missing: core_bus::Rows::of(missing_out),
+              unread_text: mem_compat_opt_str(sh, "unreadText"),
+            })
+          }
+          _ => Some(core_bus::TypedSkillShare::{
+            id: "",
+            role: "unknown",
+            host: "",
+            allow: Option::None,
+            conflicts: core_bus::Rows::of([]),
+            users: core_bus::Rows::of([]),
+            missing: core_bus::Rows::of([]),
+            unread_text: Option::None,
+          })
+        }
+        let conflicts : Option[core_bus::Rows[core_bus::TypedSkillConflict]] = match mem_compat_field(k, "conflicts") {
+          Some(codec::Json::Array(cs)) => {
+            let c_out : Array[core_bus::TypedSkillConflict] = []
+            for c in cs {
+              guard c is codec::Json::Object(_) else { continue }
+              c_out.push(core_bus::TypedSkillConflict::{
+                name: mem_compat_str(c, "name"),
+                text: mem_compat_str(c, "text"),
+                source: mem_compat_str(c, "source"),
+                size: mem_compat_str(c, "size"),
+                diff: match mem_compat_opt_diff(c, "diff") { Some(d) => d; Option::None => core_bus::Rows::of([]) },
+                body: mem_compat_str(c, "body"),
+              })
+            }
+            Some(core_bus::Rows::of(c_out))
+          }
+          _ => Option::None
+        }
+        skills_out.push(core_bus::TypedSkillFile::{
+          name,
+          description: mem_compat_str(k, "description"),
+          project: mem_compat_bool(k, "project"),
+          builtin: mem_compat_bool(k, "builtin"),
+          text: mem_compat_str(k, "text"),
+          at: mem_compat_opt_i54(k, "at"),
+          by: mem_compat_opt_str(k, "by"),
+          prev: mem_compat_opt_str(k, "prev"),
+          when_changed: mem_compat_opt_str(k, "whenChanged"),
+          diff: mem_compat_opt_diff(k, "diff"),
+          body: mem_compat_opt_str(k, "body"),
+          about: mem_compat_opt_str(k, "about"),
+          brief: mem_compat_opt_str(k, "brief"),
+          size: mem_compat_opt_str(k, "size"),
+          files: core_bus::Rows::of(files_out),
+          share,
+          kind_text: mem_compat_str(k, "kindText"),
+          group: mem_compat_str(k, "group"),
+          when_text: mem_compat_str(k, "whenText"),
+          line: mem_compat_str(k, "line"),
+          pages: core_bus::Rows::of(pages_out),
+          conflicts,
+        })
+      }
+    }
+    _ => ()
+  }
+  Some(core_bus::TypedMemoryView::{ global, skills: core_bus::Rows::of(skills_out) })
+}
+
+/// Outcome of looking up a single target file path in a `memory.get` reload response.
+pub enum MemoryReloadHit {
+  Found(String)
+  Gone
+  Invalid
+}
+
+/// Target-only lookup for conflict reload: never falsely reports `Gone` when the response payload itself is malformed
+/// or missing the required container/text type.
+pub fn memory_reload_text(v : codec::Json, path : String) -> MemoryReloadHit {
+  if memory_view(Some(v)) is Some(mv) {
+    if path == "MEMORY.md" {
+      return MemoryReloadHit::Found(mv.global.text)
+    }
+    let parts = collections::arr_map(path.split("/"), fn(p) { p })
+    if parts.length() != 3 {
+      return MemoryReloadHit::Gone
+    }
+    for k in mv.skills.items {
+      if k.name == parts[1] {
+        if parts[2] == "SKILL.md" {
+          return MemoryReloadHit::Found(k.text)
+        }
+        for f in k.files.items {
+          if f.name == parts[2] {
+            return MemoryReloadHit::Found(f.text)
+          }
+        }
+        return MemoryReloadHit::Gone
+      }
+    }
+    return MemoryReloadHit::Gone
+  }
+  guard v is codec::Json::Object(_) else { return MemoryReloadHit::Invalid }
+  if path == "MEMORY.md" {
+    return match mem_compat_field(v, "global") {
+      Some(g) if g is codec::Json::Object(_) =>
+      match mem_compat_field(g, "text") {
+        Some(codec::Json::String(s)) => MemoryReloadHit::Found(s)
+        _ => MemoryReloadHit::Invalid
+      }
+      _ => MemoryReloadHit::Invalid
+    }
+  }
+  let parts = collections::arr_map(path.split("/"), fn(p) { p })
+  if parts.length() != 3 {
+    return MemoryReloadHit::Invalid
+  }
+  let skills = match mem_compat_field(v, "skills") {
+    Some(codec::Json::Array(xs)) => xs
+    _ => return MemoryReloadHit::Invalid
+  }
+  for k in skills {
+    guard k is codec::Json::Object(_) else { return MemoryReloadHit::Invalid }
+    let kname = match mem_compat_field(k, "name") {
+      Some(codec::Json::String(n)) => n
+      _ => return MemoryReloadHit::Invalid
+    }
+    if kname == parts[1] {
+      if parts[2] == "SKILL.md" {
+        return match mem_compat_field(k, "text") {
+          Some(codec::Json::String(s)) => MemoryReloadHit::Found(s)
+          _ => MemoryReloadHit::Invalid
+        }
+      }
+      let files = match mem_compat_field(k, "files") {
+        Some(codec::Json::Array(fs)) => fs
+        _ => return MemoryReloadHit::Invalid
+      }
+      for f in files {
+        guard f is codec::Json::Object(_) else { return MemoryReloadHit::Invalid }
+        let fname = match mem_compat_field(f, "name") {
+          Some(codec::Json::String(n)) => n
+          _ => return MemoryReloadHit::Invalid
+        }
+        if fname == parts[2] {
+          return match mem_compat_field(f, "text") {
+            Some(codec::Json::String(s)) => MemoryReloadHit::Found(s)
+            _ => MemoryReloadHit::Invalid
+          }
+        }
+      }
+      return MemoryReloadHit::Gone
+    }
+  }
+  MemoryReloadHit::Gone
+}

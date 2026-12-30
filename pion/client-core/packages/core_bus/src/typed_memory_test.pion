@@ -1,0 +1,164 @@
+// Round-trip, `keepNone`/`skipNone`, default-omission, strict null rejection, duplicate-key rejection (plain,
+// `\uXXXX`-escaped, and `null`-then-same), and exact `I54` boundary tests for `TypedMemoryView`.
+
+import "json"
+
+fn tm_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("typed_memory_test: " + msg)
+  }
+}
+
+fn tm_decode_err(raw : String, label : String) -> Unit {
+  let got : Result[TypedMemoryView, json::DecodeError] = json::from_str(raw)
+  match got {
+    Ok(_) => panic("typed_memory_test: expected error for " + label)
+    Err(_) => ()
+  }
+}
+
+fn tm_decode_ok(raw : String, label : String) -> TypedMemoryView {
+  let got : Result[TypedMemoryView, json::DecodeError] = json::from_str(raw)
+  match got {
+    Ok(v) => v
+    Err(e) => panic("typed_memory_test: unexpected error for " + label + ": " + e.reason)
+  }
+}
+
+fn tm_decode_dup(raw : String, label : String) -> Unit {
+  let got : Result[TypedMemoryView, json::DecodeError] = json::from_str(raw)
+  match got {
+    Ok(_) => panic("typed_memory_test: expected duplicate key error for " + label)
+    Err(e) => tm_must(e.reason.contains("duplicate"), label + " expected duplicate reason, got: " + e.reason)
+  }
+}
+
+test "TypedMemoryView round-trip preserves keepNone vs skipNone and exact I54" {
+  let diff_row = StringList::{ items: ["+", "- one"].take_imm() }
+  let section = TypedMemorySection::{
+    title: "Rules",
+    text: "- one",
+    note: "1 条",
+    when_changed: Some("2 小时前 · lin@example.com"),
+    diff: Some(Rows::of([diff_row])),
+  }
+  let plain_section = TypedMemorySection::{
+    title: "Notes",
+    text: "plain",
+    note: "5 B",
+    when_changed: None,
+    diff: None,
+  }
+  let global = TypedMemoryFile::{
+    path: "~/.stillfail/agent/MEMORY.md",
+    text: "# Memory\n",
+    at: Some(9007199254740991L),
+    by: None,
+    prev: None,
+    when_changed: None,
+    diff: None,
+    sections: Rows::of([section, plain_section]),
+    size: Some("9 B"),
+  }
+  let skill = TypedSkillFile::{
+    name: "deploy",
+    description: "how we ship",
+    project: true,
+    builtin: false,
+    text: "body",
+    at: Some(-9007199254740991L),
+    by: Some("Willow"),
+    prev: None,
+    when_changed: None,
+    diff: None,
+    body: Some("body"),
+    about: Some("how we ship"),
+    brief: Some("how we ship"),
+    size: Some("4 B"),
+    files: Rows::of([TypedSkillDoc::{ name: "ref.md", text: "hi", label: None, size: None }]),
+    share: Some(TypedSkillShare::{
+      id: "sh1",
+      role: "host",
+      host: "st1",
+      allow: None,
+      conflicts: Rows::of([]),
+      users: Rows::of(["st2"]),
+      missing: Rows::of([TypedSkillShareMissing::{ station: "st3", why: "name", why_text: "old" }]),
+      unread_text: None,
+    }),
+    kind_text: "项目记忆",
+    group: "project",
+    when_text: "how we ship",
+    line: "how we ship",
+    pages: Rows::of([TypedMemoryPage::{ key: "", label: "总览", size: None, text: "body" }]),
+    conflicts: Some(Rows::of([TypedSkillConflict::{
+      name: "SKILL.conflict-st2.md",
+      text: "body2",
+      source: "st2",
+      size: "5 B",
+      diff: Rows::of([StringList::{ items: ["+", "body2"].take_imm() }]),
+      body: "body2",
+    }])),
+  }
+  let view = TypedMemoryView::{ global, skills: Rows::of([skill]) }
+  let (name, wire) = view_text(TypedView::Memory(view))
+  tm_must(name == "memory", "topic name")
+  // keepNone on MemoryFile & SkillDoc
+  tm_must(wire.contains("\"by\":null,\"prev\":null,\"whenChanged\":null,\"diff\":null"), "MemoryFile keepNone")
+  tm_must(wire.contains("\"label\":null,\"size\":null"), "SkillDoc keepNone")
+  // skipNone on MemorySection, MemoryPage, SkillShare, SkillFile
+  tm_must(wire.contains("{\"title\":\"Notes\",\"text\":\"plain\",\"note\":\"5 B\"}"), "MemorySection skipNone")
+  tm_must(!wire.contains("\"allow\":null"), "SkillShare skipNone")
+  tm_must(!wire.contains("\"unreadText\""), "SkillShare unreadText skipNone")
+  tm_must(wire.contains("\"at\":9007199254740991"), "global I54 max")
+  tm_must(wire.contains("\"at\":-9007199254740991"), "skill I54 min")
+  let back = view_read("memory", wire)
+  tm_must(same_view(back, Some(TypedView::Memory(view))), "round-trip equality")
+  tm_must(is_view_topic("memory"), "is_view_topic")
+}
+
+test "TypedMemoryView accepts omitted defaults and unknown keys, rejects explicit nulls" {
+  let min = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"unknown\":123}],\"extra\":true}"
+  let v = tm_decode_ok(min, "minimal")
+  tm_must(v.global.sections.length() == 0 && v.global.at is None && v.global.size is None, "global defaults")
+  tm_must(v.skills.length() == 1, "skills len")
+  let s = v.skills.items[0]
+  tm_must(s.files.length() == 0 && s.pages.length() == 0 && s.kind_text == "" && s.group == "" && s.share is None && s.conflicts is None, "skill defaults")
+
+  // Explicit null on 1:* / 1:1 / required fields must fail.
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"sections\":null},\"skills\":[]}", "global.sections null")
+  tm_decode_err("{\"global\":{\"path\":null,\"text\":\"a\"},\"skills\":[]}", "global.path null")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":null}", "skills null")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"kindText\":null}]}", "skill.kindText null")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"files\":null}]}", "skill.files null")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"pages\":null}]}", "skill.pages null")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":{\"id\":\"1\",\"role\":\"host\",\"host\":\"st\",\"conflicts\":null}}]}", "share.conflicts null")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":{\"id\":\"1\",\"role\":\"host\",\"host\":\"st\",\"missing\":[{\"station\":\"st2\",\"why\":\"name\",\"whyText\":null}]}}]}", "missing.whyText null")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"conflicts\":[{\"name\":\"c\",\"text\":\"x\",\"diff\":null}]}]}", "conflict.diff null")
+}
+
+test "TypedMemoryView rejects duplicate known keys (plain, unicode escape, null then duplicate)" {
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\"},\"global\":{\"path\":\"c\",\"text\":\"d\"},\"skills\":[]}", "top duplicate global")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\"},\"\\u0067lobal\":{\"path\":\"c\",\"text\":\"d\"},\"skills\":[]}", "escaped global")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\",\"by\":null,\"by\":\"lin\"},\"skills\":[]}", "null then dup by")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\",\"\\u0061t\":1,\"at\":2},\"skills\":[]}", "escaped at")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\",\"sections\":[{\"title\":\"t\",\"text\":\"x\",\"note\":\"n\",\"whenChanged\":null,\"\\u0077henChanged\":\"y\"}]},\"skills\":[]}", "section null then escaped dup")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"files\":[{\"name\":\"f\",\"text\":\"x\",\"label\":null,\"label\":\"y\"}]}]}", "doc null then dup")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"pages\":[{\"key\":\"\",\"label\":\"l\",\"text\":\"x\",\"\\u0074ext\":\"y\"}]}]}", "page escaped dup")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"conflicts\":[{\"name\":\"c\",\"text\":\"x\",\"source\":\"a\",\"\\u0073ource\":\"b\"}]}]}", "conflict escaped dup")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":{\"id\":\"1\",\"role\":\"host\",\"host\":\"st\",\"unreadText\":null,\"unreadText\":\"x\"}}]}", "share null then dup")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":{\"id\":\"1\",\"role\":\"host\",\"host\":\"st\",\"missing\":[{\"station\":\"st2\",\"why\":\"name\",\"\\u0077hy\":\"x\"}]}}]}", "missing escaped dup")
+  tm_decode_dup("{\"global\":{\"path\":\"a\",\"text\":\"b\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":null,\"\\u0073hare\":null}]}", "skill null then escaped dup share")
+}
+
+test "TypedMemoryView enforces exact I54 bounds and rejects non-integer numbers on at" {
+  let _ = tm_decode_ok("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":0},\"skills\":[]}", "at 0")
+  let _ = tm_decode_ok("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":9007199254740991},\"skills\":[]}", "at I54 max")
+  let _ = tm_decode_ok("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":-9007199254740991},\"skills\":[]}", "at I54 min")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":9007199254740992},\"skills\":[]}", "at > I54 max")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":-9007199254740992},\"skills\":[]}", "at < I54 min")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":1.5},\"skills\":[]}", "at fractional")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":\"123\"},\"skills\":[]}", "at string")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"at\":9007199254740992}]}", "skill at > I54 max")
+  tm_decode_err("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"at\":1.25}]}", "skill at fractional")
+}

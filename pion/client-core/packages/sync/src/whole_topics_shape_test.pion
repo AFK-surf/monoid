@@ -2567,3 +2567,117 @@ test "shareIn as sent is ShareInView: conforms_shape, parity with present::share
   }
   alias_core.stop()
 }
+
+test "memory as sent is StationMemory: fixed Base wire & contract goldens, strict rejection, historical fields, and evaluator Value vs Waiting" {
+  let raw_input = "{\"global\":{\"path\":\"~/.stillfail/agent/MEMORY.md\",\"text\":\"# Memory\\nintro\\n\\n## Rules\\n- one\\n- two\\n\",\"prev\":\"# Memory\\nintro\\n\\n## Rules\\n- one\\n\",\"at\":1767272400000,\"by\":\"Willow\"},\"skills\":[{\"name\":\"deploy\",\"project\":true,\"builtin\":false,\"description\":\"项目记忆：发布新版本时（测试）\",\"text\":\"---\\nname: deploy\\n---\\n\\nBody\\n\",\"prev\":\"---\\nname: deploy\\n---\\nOld\\n\",\"at\":1767279540000,\"by\":\"Maple\",\"files\":[{\"name\":\"check.md\",\"text\":\"AAA\"}],\"share\":{\"id\":\"sh1\",\"role\":\"host\",\"host\":\"st1\",\"conflicts\":[],\"users\":[\"st2\"],\"missing\":[{\"station\":\"st3\",\"why\":\"name\"}]},\"conflicts\":[{\"name\":\"SKILL.conflict-st2.md\",\"text\":\"---\\nname: deploy\\n---\\n\\nBody2\\n\"}]}]}"
+  let input = cst_parse(raw_input)
+  guard present::memory_view_typed(input, 1767279600000L, 480, "zh") is Some(mv) else {
+    panic("memory_view_typed returned None for valid StationMemory")
+  }
+  let (tname, typed_wire) = core_bus::view_text(core_bus::TypedView::Memory(mv))
+  if tname != "memory" {
+    panic("memory topic name mismatch: " + tname)
+  }
+  // Independent golden strings (NOT derived through `present::as_shaped`).
+  let raw_shaped_got = base_codec::json_stringify(present::memory_shaped(input, 1767279600000L, 480, "zh"))
+  let raw_shaped_want = "{\"global\":{\"path\":\"~/.stillfail/agent/MEMORY.md\",\"text\":\"# Memory\\nintro\\n\\n## Rules\\n- one\\n- two\\n\",\"prev\":\"# Memory\\nintro\\n\\n## Rules\\n- one\\n\",\"at\":1767272400000,\"by\":\"Willow\",\"whenChanged\":\"2 小时前 · Willow\",\"diff\":[[\" \",\"- one\"],[\"+\",\"- two\"]],\"sections\":[{\"title\":\"开头\",\"text\":\"intro\",\"note\":\"5 B\"},{\"title\":\"Rules\",\"text\":\"- one\\n- two\",\"note\":\"2 条\",\"diff\":[[\" \",\"- one\"],[\"+\",\"- two\"]],\"whenChanged\":\"2 小时前 · Willow\"}],\"size\":\"37 B\"},\"skills\":[{\"name\":\"deploy\",\"project\":true,\"builtin\":false,\"description\":\"项目记忆：发布新版本时（测试）\",\"text\":\"---\\nname: deploy\\n---\\n\\nBody\\n\",\"prev\":\"---\\nname: deploy\\n---\\nOld\\n\",\"at\":1767279540000,\"by\":\"Maple\",\"files\":[{\"name\":\"check.md\",\"text\":\"AAA\",\"label\":\"check\",\"size\":\"3 B\"}],\"share\":{\"id\":\"sh1\",\"role\":\"host\",\"host\":\"st1\",\"conflicts\":[],\"users\":[\"st2\"],\"missing\":[{\"station\":\"st3\",\"why\":\"name\",\"whyText\":\"版本较旧，不支持此名称，升级后会自动同步\"}]},\"conflicts\":[{\"name\":\"SKILL.conflict-st2.md\",\"text\":\"---\\nname: deploy\\n---\\n\\nBody2\\n\",\"source\":\"st2\",\"size\":\"28 B\",\"diff\":[[\"-\",\"Body\"],[\"+\",\"Body2\"]],\"body\":\"Body2\"}],\"body\":\"Body\",\"whenChanged\":\"1 分钟前 · Maple\",\"diff\":[[\"-\",\"Old\"],[\"+\",\"Body\"]],\"about\":\"发布新版本时（测试）\",\"brief\":\"发布新版本时\",\"size\":\"7 B\",\"group\":\"project\",\"kindText\":\"项目记忆\",\"whenText\":\"发布新版本时（测试）\",\"line\":\"发布新版本时\",\"pages\":[{\"key\":\"\",\"label\":\"总览\",\"text\":\"Body\"},{\"key\":\"check.md\",\"label\":\"check\",\"size\":\"3 B\",\"text\":\"AAA\"}]}]}"
+  if raw_shaped_got != raw_shaped_want {
+    panic("raw memory_shaped golden mismatch:\n  got : " + raw_shaped_got + "\n  want: " + raw_shaped_want)
+  }
+  let typed_want = "{\"global\":{\"path\":\"~/.stillfail/agent/MEMORY.md\",\"text\":\"# Memory\\nintro\\n\\n## Rules\\n- one\\n- two\\n\",\"at\":1767272400000,\"by\":\"Willow\",\"prev\":\"# Memory\\nintro\\n\\n## Rules\\n- one\\n\",\"whenChanged\":\"2 小时前 · Willow\",\"diff\":[[\" \",\"- one\"],[\"+\",\"- two\"]],\"sections\":[{\"title\":\"开头\",\"text\":\"intro\",\"note\":\"5 B\"},{\"title\":\"Rules\",\"text\":\"- one\\n- two\",\"note\":\"2 条\",\"whenChanged\":\"2 小时前 · Willow\",\"diff\":[[\" \",\"- one\"],[\"+\",\"- two\"]]}],\"size\":\"37 B\"},\"skills\":[{\"name\":\"deploy\",\"description\":\"项目记忆：发布新版本时（测试）\",\"project\":true,\"builtin\":false,\"text\":\"---\\nname: deploy\\n---\\n\\nBody\\n\",\"at\":1767279540000,\"by\":\"Maple\",\"prev\":\"---\\nname: deploy\\n---\\nOld\\n\",\"whenChanged\":\"1 分钟前 · Maple\",\"diff\":[[\"-\",\"Old\"],[\"+\",\"Body\"]],\"body\":\"Body\",\"about\":\"发布新版本时（测试）\",\"brief\":\"发布新版本时\",\"size\":\"7 B\",\"files\":[{\"name\":\"check.md\",\"text\":\"AAA\",\"label\":\"check\",\"size\":\"3 B\"}],\"share\":{\"id\":\"sh1\",\"role\":\"host\",\"host\":\"st1\",\"conflicts\":[],\"users\":[\"st2\"],\"missing\":[{\"station\":\"st3\",\"why\":\"name\",\"whyText\":\"版本较旧，不支持此名称，升级后会自动同步\"}]},\"kindText\":\"项目记忆\",\"group\":\"project\",\"whenText\":\"发布新版本时（测试）\",\"line\":\"发布新版本时\",\"pages\":[{\"key\":\"\",\"label\":\"总览\",\"text\":\"Body\"},{\"key\":\"check.md\",\"label\":\"check\",\"size\":\"3 B\",\"text\":\"AAA\"}],\"conflicts\":[{\"name\":\"SKILL.conflict-st2.md\",\"text\":\"---\\nname: deploy\\n---\\n\\nBody2\\n\",\"source\":\"st2\",\"size\":\"28 B\",\"diff\":[[\"-\",\"Body\"],[\"+\",\"Body2\"]],\"body\":\"Body2\"}]}]}"
+  if typed_wire != typed_want {
+    panic("typed memory contract golden mismatch:\n  got : " + typed_wire + "\n  want: " + typed_want)
+  }
+  ans_is("StationMemory", "memory", core_bus::TypedView::Memory(mv), "full station memory", full=true)
+  // Minimal global-only StationMemory (keepNone emits null options on global, skipNone omits on sections).
+  let min_input = cst_parse("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"\"},\"skills\":[]}")
+  guard present::memory_view_typed(min_input, 1767279600000L, 480, "zh") is Some(mv_min) else {
+    panic("memory_view_typed returned None for minimal StationMemory")
+  }
+  let min_wire = core_bus::view_text(core_bus::TypedView::Memory(mv_min)).1
+  let min_want = "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"\",\"at\":null,\"by\":null,\"prev\":null,\"whenChanged\":null,\"diff\":null,\"sections\":[],\"size\":\"0 B\"},\"skills\":[]}"
+  if min_wire != min_want {
+    panic("minimal memory wire mismatch:\n  got : " + min_wire + "\n  want: " + min_want)
+  }
+  ans_is("StationMemory", "memory", core_bus::TypedView::Memory(mv_min), "minimal station memory", full=false)
+  // Preserve historical valid display fields (`whenChanged`, `diff`, `share.unreadText`, `conflicts: []`).
+  let hist_input = cst_parse("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"same\",\"whenChanged\":\"历史时间\",\"diff\":[[\"+\",\"old-line\"]]},\"skills\":[{\"name\":\"deploy\",\"description\":\"d\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"whenChanged\":\"历史技能时间\",\"diff\":[[\"-\",\"prev-line\"]],\"share\":{\"id\":\"sh1\",\"role\":\"user\",\"host\":\"st2\",\"conflicts\":[],\"users\":[],\"missing\":[],\"unreadText\":\"历史不可读说明\"},\"conflicts\":[]}]}")
+  guard present::memory_view_typed(hist_input, 1767279600000L, 480, "zh") is Some(mv_hist) else {
+    panic("memory_view_typed dropped historical valid fields")
+  }
+  if mv_hist.global.when_changed != Some("历史时间") || mv_hist.global.diff is None {
+    panic("global historical whenChanged/diff not preserved")
+  }
+  if mv_hist.skills.length() != 1 || mv_hist.skills.items[0].when_changed != Some("历史技能时间") || mv_hist.skills.items[0].diff is None {
+    panic("skill historical whenChanged/diff not preserved")
+  }
+  match mv_hist.skills.items[0].share {
+    Some(sh) => if sh.unread_text != Some("历史不可读说明") { panic("share.unreadText not preserved") }
+    None => panic("share missing")
+  }
+  match mv_hist.skills.items[0].conflicts {
+    Some(cs) => if cs.length() != 0 { panic("expected empty conflicts array preserved") }
+    None => panic("conflicts: [] collapsed to None")
+  }
+  // Strict rejection: non-object / null / missing required / null text / empty skill / bad bool / bad array elements / bad I54 / bad share role.
+  for bad in [
+    "null",
+    "\"x\"",
+    "{\"skills\":[]}",
+    "{\"global\":{\"path\":\"p\",\"text\":null},\"skills\":[]}",
+    "{\"global\":{\"text\":\"a\"},\"skills\":[]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":9007199254740992},\"skills\":[]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":1.5},\"skills\":[]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{}]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":\"yes\",\"builtin\":false,\"text\":\"t\"}]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"files\":[{}]}]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":{}}]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":{\"id\":\"sh\",\"role\":\"host\",\"host\":\"st1\",\"users\":[1]}}]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":{\"id\":\"sh\",\"role\":\"guest\",\"host\":\"st1\"}}]}",
+  ] {
+    if present::memory_view_typed(cst_parse(bad), 1767279600000L, 480, "zh") is Some(_) {
+      panic("expected None for invalid memory payload: " + bad)
+    }
+  }
+  // Exact I54 boundary preserved without Double rounding.
+  let max_at = cst_parse("{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\",\"at\":9007199254740991},\"skills\":[]}")
+  guard present::memory_view_typed(max_at, 1767279600000L, 480, "zh") is Some(mv_max) && mv_max.global.at == Some(9007199254740991L) else {
+    panic("expected exact I54 max on global.at")
+  }
+  // Real evaluator emits View for valid payload and Value (NEVER Waiting) for null / invalid-field payloads.
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, db, st)
+  dt_put_workspace(core)
+  let topic = protocol::Topic::{ name: "memory", params: [("station", base_codec::json_str(OPS_WS + "/st1"))] }
+  let _ = sr_sub(core, 1, "memory", "\"station\":\"" + OPS_WS + "/st1\"")
+  let _ = rt.run_ready()
+  sr_answer(st, "GET /memory", 200, raw_input)
+  let _ = rt.run_ready()
+  match core.evaluate_memory_doc_topic(50L, topic) {
+    Some(protocol::CoreEvent::View(50L, core_bus::TypedView::Memory(v))) => {
+      ans_is("StationMemory", "memory", core_bus::TypedView::Memory(v), "evaluator memory", full=true)
+      if v.skills.length() != 1 || v.skills.items[0].name != "deploy" {
+        panic("evaluator memory skills mismatch")
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Memory)")
+  }
+  for bad_eval in [
+    "null",
+    "{\"global\":{\"path\":\"p\",\"text\":null},\"skills\":[]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{}]}",
+    "{\"global\":{\"path\":\"MEMORY.md\",\"text\":\"a\"},\"skills\":[{\"name\":\"s\",\"description\":\"\",\"project\":false,\"builtin\":false,\"text\":\"t\",\"share\":{\"id\":\"sh\",\"role\":\"guest\",\"host\":\"st1\"}}]}",
+  ] {
+    let _ = sr_sub(core, 2, "memory", "\"station\":\"" + OPS_WS + "/st1\"")
+    let _ = rt.run_ready()
+    sr_answer(st, "GET /memory", 200, bad_eval)
+    let _ = rt.run_ready()
+    match core.evaluate_memory_doc_topic(51L, topic) {
+      Some(protocol::CoreEvent::Value(51L, _, None)) => ()
+      Some(protocol::CoreEvent::Waiting(_)) => panic("bad /memory payload must fall back to Value, never Waiting: " + bad_eval)
+      _ => panic("expected CoreEvent::Value fallback for bad /memory payload: " + bad_eval)
+    }
+  }
+}

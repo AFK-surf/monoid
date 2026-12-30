@@ -6,6 +6,7 @@
 // shows as the app opens again, read once from the disk while nothing is held.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -145,7 +146,14 @@ fn ClientCore::evaluate_memory_doc_topic(self : ClientCore, id : Int64, topic : 
   match self.memory_doc_now(st) {
     Some(d) =>
     match (d.said, d.refused) {
-      (Some(said), _) => return Some(protocol::CoreEvent::Value(id, shape_station_answer(self.lang, "GET", "/memory", self.puts_memory_shown(st, said), self.rt.now(), self.utc_offset_min), None))
+      (Some(said), _) => {
+        let shown = self.puts_memory_shown(st, said)
+        let now = self.rt.now()
+        return Some(match present::memory_view_typed(shown, now, self.utc_offset_min, self.lang) {
+          Some(view) => protocol::CoreEvent::View(id, core_bus::TypedView::Memory(view))
+          None => protocol::CoreEvent::Value(id, shape_station_answer(self.lang, "GET", "/memory", shown, now, self.utc_offset_min), None)
+        })
+      }
       (None, Some(e)) => return Some(protocol::CoreEvent::Err(id, e))
       _ => ()
     }
