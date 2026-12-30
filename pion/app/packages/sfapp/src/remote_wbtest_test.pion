@@ -194,12 +194,12 @@ test "touch sidebar: opening the list releases the held left button and its modi
       t.act(.Button, .Activate, label=sf::t("android-misc.screen.key.shift"))
     }
     // Hold the virtual left button with the iPad's pointer, then use a finger on the rail.
-    ui::set_pointing(Some(.Mouse))
+    t.host_says_finger(Some(false))
     let (x, y, w, h) = t.get(.Button, label="左键").rect
     t.press_at(x + w / 2.0, y + h / 2.0)
     t.run_for(430.0)
     t.release(x + w / 2.0, y + h / 2.0)
-    ui::set_pointing(Some(.Finger))
+    t.host_says_finger(Some(true))
     if inputs != (if shift { ["Shift down", "down"] } else { ["down"] }) { panic("left button did not lock") }
     inputs.clear()
     press_button(t, "远程")
