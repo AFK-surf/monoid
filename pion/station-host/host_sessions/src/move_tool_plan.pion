@@ -516,21 +516,25 @@ fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, 
   base_codec::json_null()
 }
 
-// Active movable session keys in workspace `ws` hosted here for connect `id`
-// (Node `station/src/store/store.ts:3891-3892` plus `bindings` and `thread_sessions`, restricted to
-// existing non-archived, non-`handed_over` sessions in `ws` so awaiting never deadlocks on archived,
-// cross-workspace, or dangling rows). Propagates DB open/query errors instead of silently returning empty.
-fn connect_session_keys(data : String, home : String, ws : String, id : String) -> Result[Array[String], String] {
+fn connect_session_keys_on_db(
+  db : sql_db::Db,
+  home : String,
+  ws : String,
+  id : String,
+  has_ts : Bool,
+  has_bindings : Bool,
+) -> Result[Array[String], String] {
   let out : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => return Err("cannot read sessions for connect " + id + ": " + e.message)
+  let mut cond = "s.connect = ?1"
+  if has_bindings {
+    cond = cond + " OR EXISTS (SELECT 1 FROM bindings b WHERE b.connect = ?1 AND b.session_key = s.key)"
   }
-  let sql = "SELECT DISTINCT s.key AS k FROM sessions s WHERE s.key != '' AND s.archived_at IS NULL AND (CASE WHEN s.ws IS NULL OR s.ws = '' THEN ?2 ELSE s.ws END) = ?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND (s.connect = ?1 OR EXISTS (SELECT 1 FROM bindings b WHERE b.connect = ?1 AND b.session_key = s.key) OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.connect = ?1 AND ts.session = s.key)) ORDER BY s.key"
-  let rows_res = db.all(sql, [base_codec::json_str(id), base_codec::json_str(home), base_codec::json_str(ws)])
-  db.close()
-  let rows = match rows_res {
+  if has_ts {
+    cond = cond + " OR EXISTS (SELECT 1 FROM thread_sessions ts WHERE ts.connect = ?1 AND ts.session = s.key)"
+  }
+  let sql = "SELECT DISTINCT s.key AS k FROM sessions s WHERE s.key != '' AND s.archived_at IS NULL AND (CASE WHEN s.ws IS NULL OR s.ws = '' THEN ?2 ELSE s.ws END) = ?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key) AND (" + cond + ") ORDER BY s.key"
+  let rows = match db.all(sql, [base_codec::json_str(id), base_codec::json_str(home), base_codec::json_str(ws)]) {
     Ok(rs) => rs
     Err(e) => return Err("cannot read sessions for connect " + id + ": " + e.message)
   }
@@ -542,6 +546,28 @@ fn connect_session_keys(data : String, home : String, ws : String, id : String) 
     }
   }
   Ok(out)
+}
+
+// Active movable session keys in workspace `ws` hosted here for connect `id`
+// (Node `station/src/store/store.ts:3891-3892` plus `bindings` and `thread_sessions`, restricted to
+// existing non-archived, non-`handed_over` sessions in `ws` so awaiting never deadlocks on archived,
+// cross-workspace, or dangling rows). Propagates DB open/query errors instead of silently returning empty.
+fn connect_session_keys(data : String, home : String, ws : String, id : String) -> Result[Array[String], String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("cannot read sessions for connect " + id + ": " + e.message)
+  }
+  let has_ts = match db.has_schema("table", "thread_sessions") {
+    Ok(b) => b
+    Err(e) => { db.close(); return Err("cannot read sessions for connect " + id + ": " + e.message) }
+  }
+  let has_bindings = match db.has_schema("table", "bindings") {
+    Ok(b) => b
+    Err(e) => { db.close(); return Err("cannot read sessions for connect " + id + ": " + e.message) }
+  }
+  let res = connect_session_keys_on_db(db, home, ws, id, has_ts, has_bindings)
+  db.close()
+  res
 }
 
 fn MoveHandle::move_single_connect(
@@ -558,6 +584,8 @@ fn MoveHandle::move_single_connect(
   peer_accounts_err~ : String = "",
   peer_ask~ : Option[(base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail]] = None,
   returning~ : Bool = false,
+  allowed_awaiting~ : Option[Array[String]] = None,
+  drain_routed_chats~ : Option[(Array[String]) -> Result[Unit, String]] = None,
 ) -> base_codec::Json {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
@@ -593,49 +621,129 @@ fn MoveHandle::move_single_connect(
   if !host_upkeep::connect_asking_begin(data, matched_id) {
     return failed_item("connects", item, "connect " + matched_id + " is moving already")
   }
-  let pch : Channel[Bool] = Channel::new(1)
-  if !box.send(Request::ConnectsPause(matched_id, pch)) {
-    host_upkeep::connect_asking_end(data, matched_id)
-    return failed_item("connects", item, "the station is stopping")
-  }
-  wake()
-  let paused = match pch.recv_timeout(30000L) { Ok(Some(true)) => true; _ => false }
-  if !paused {
-    if box.send(Request::ConnectsResume) { wake() }
-    host_upkeep::connect_asking_end(data, matched_id)
-    return failed_item("connects", item, "connect did not stop taking messages in time: nothing moved, try again")
-  }
-  let fp = host_upkeep::connect_fingerprint(w, data, matched_id)
-  if fp == "" {
-    if box.send(Request::ConnectsResume) { wake() }
-    host_upkeep::connect_asking_end(data, matched_id)
-    return failed_item("connects", item, "connect " + matched_id + " was changed as it was to move: move it again")
-  }
-  let raw_after = raw_connect_entry(w, data, matched_id)
-  let after_bound = match raw_after { None => true; Some(c) => host_upkeep::connect_has_binding(c) }
-  if after_bound {
-    let (pa2, err2) = ensure_connect_peer_accounts(ws, eff_pa, eff_pa_err, ask_fn)
-    eff_pa = pa2
-    eff_pa_err = err2
-    if !move_rest_should_move_accounts(eff_pa, eff_pa_err) {
+  let max_resume_rounds = 4
+  let mut catchup_round = 0
+  let mut fp = ""
+  let mut raw_after : Option[base_codec::Json] = None
+  let mut awaiting_keys : Array[String] = []
+  let mut paused_now = false
+  while true {
+    if self.stopping() {
+      if paused_now && box.send(Request::ConnectsResume) { wake() }
+      host_upkeep::connect_asking_end(data, matched_id)
+      return failed_item("connects", item, "the station is stopping")
+    }
+    let pch : Channel[Bool] = Channel::new(1)
+    if !box.send(Request::ConnectsPause(matched_id, pch)) {
+      host_upkeep::connect_asking_end(data, matched_id)
+      return failed_item("connects", item, "the station is stopping")
+    }
+    wake()
+    let paused = match pch.recv_timeout(30000L) { Ok(Some(true)) => true; _ => false }
+    if !paused {
       if box.send(Request::ConnectsResume) { wake() }
       host_upkeep::connect_asking_end(data, matched_id)
-      return failed_item("connects", item, connect_refusal_words(eff_pa_err, lang))
+      return failed_item("connects", item, "connect did not stop taking messages in time: nothing moved, try again")
     }
-  }
-  if routed {
-    match connect_unmoved_chat_keys(data, home, ws, matched_id) {
-      Ok(ks) if ks.length() > 0 => {
+    paused_now = true
+    fp = host_upkeep::connect_fingerprint(w, data, matched_id)
+    if fp == "" {
+      if box.send(Request::ConnectsResume) { wake() }
+      host_upkeep::connect_asking_end(data, matched_id)
+      return failed_item("connects", item, "connect " + matched_id + " was changed as it was to move: move it again")
+    }
+    raw_after = raw_connect_entry(w, data, matched_id)
+    let after_bound = match raw_after { None => true; Some(c) => host_upkeep::connect_has_binding(c) }
+    if after_bound {
+      let (pa2, err2) = ensure_connect_peer_accounts(ws, eff_pa, eff_pa_err, ask_fn)
+      eff_pa = pa2
+      eff_pa_err = err2
+      if !move_rest_should_move_accounts(eff_pa, eff_pa_err) {
         if box.send(Request::ConnectsResume) { wake() }
         host_upkeep::connect_asking_end(data, matched_id)
-        return failed_item("connects", item, lang.tr("station.move.sched.needsFirst", [("need", "chats " + ks[0])]))
+        return failed_item("connects", item, connect_refusal_words(eff_pa_err, lang))
       }
-      Ok(_) => ()
+    }
+    let cur_keys = match connect_session_keys(data, home, ws, matched_id) {
+      Ok(ks) => ks
       Err(e) => {
         if box.send(Request::ConnectsResume) { wake() }
         host_upkeep::connect_asking_end(data, matched_id)
         return failed_item("connects", item, e)
       }
+    }
+    if routed {
+      if cur_keys.length() == 0 {
+        awaiting_keys = []
+        break
+      }
+      match drain_routed_chats {
+        None => {
+          if box.send(Request::ConnectsResume) { wake() }
+          host_upkeep::connect_asking_end(data, matched_id)
+          return failed_item("connects", item, lang.tr("station.move.sched.needsFirst", [("need", "chats " + cur_keys[0])]))
+        }
+        Some(drain_fn) => {
+          if self.stopping() {
+            if box.send(Request::ConnectsResume) { wake() }
+            host_upkeep::connect_asking_end(data, matched_id)
+            return failed_item("connects", item, "the station is stopping")
+          }
+          if catchup_round < max_resume_rounds {
+            // Resume before draining so the source socket stays live during catch-up handovers.
+            if box.send(Request::ConnectsResume) { wake() }
+            paused_now = false
+            catchup_round = catchup_round + 1
+            match drain_fn(cur_keys) {
+              Ok(_) => continue
+              Err(e) => {
+                host_upkeep::connect_asking_end(data, matched_id)
+                return failed_item("connects", item, e)
+              }
+            }
+          } else {
+            // Final bounded round: drain while paused so a flood cannot loop forever.
+            match drain_fn(cur_keys) {
+              Ok(_) => ()
+              Err(e) => {
+                if box.send(Request::ConnectsResume) { wake() }
+                host_upkeep::connect_asking_end(data, matched_id)
+                return failed_item("connects", item, e)
+              }
+            }
+            let still = match connect_session_keys(data, home, ws, matched_id) {
+              Ok(ks) => ks
+              Err(e) => {
+                if box.send(Request::ConnectsResume) { wake() }
+                host_upkeep::connect_asking_end(data, matched_id)
+                return failed_item("connects", item, e)
+              }
+            }
+            if still.length() > 0 {
+              if box.send(Request::ConnectsResume) { wake() }
+              host_upkeep::connect_asking_end(data, matched_id)
+              return failed_item("connects", item, lang.tr("station.move.sched.needsFirst", [("need", "chats " + still[0])]))
+            }
+            awaiting_keys = []
+            break
+          }
+        }
+      }
+    } else {
+      match allowed_awaiting {
+        Some(allowed) => {
+          for ak in cur_keys {
+            if !allowed.contains(ak) {
+              if box.send(Request::ConnectsResume) { wake() }
+              host_upkeep::connect_asking_end(data, matched_id)
+              return failed_item("connects", item, "connect still has another unmoved chat: chats " + ak)
+            }
+          }
+        }
+        None => ()
+      }
+      awaiting_keys = cur_keys
+      break
     }
   }
   let accounts_moved = move_rest_should_move_accounts(eff_pa, eff_pa_err)
@@ -661,18 +769,6 @@ fn MoveHandle::move_single_connect(
     Map::new()
   }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(field(matched, "name"))), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let awaiting_keys = if routed {
-    []
-  } else {
-    match connect_session_keys(data, home, ws, matched_id) {
-      Ok(ks) => ks
-      Err(e) => {
-        if box.send(Request::ConnectsResume) { wake() }
-        host_upkeep::connect_asking_end(data, matched_id)
-        return failed_item("connects", item, e)
-      }
-    }
-  }
   let r = host_upkeep::connect_move(w, data, here, home, matched_id, to, there, Some(fp), ask_fn, tell_of(plane), stations_in(plane, ws), awaiting=awaiting_keys)
   if box.send(Request::ConnectsChanged) { wake() }
   if box.send(Request::ConnectsResume) { wake() }
