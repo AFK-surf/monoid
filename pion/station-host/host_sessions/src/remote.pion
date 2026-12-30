@@ -1539,12 +1539,10 @@ fn remote_proc_exit_code(exit_file : Option[Int], status : station_sys::ExitStat
   match exit_file {
     Some(c) => Some(c)
     None =>
-    if status.signal > 0 && status.code < 0 {
+    if status.code < 0 && status.signal > 0 {
       Some(128 + status.signal)
-    } else if status.code >= 0 {
-      Some(status.code)
     } else {
-      None
+      Some(status.code)
     }
   }
 }
