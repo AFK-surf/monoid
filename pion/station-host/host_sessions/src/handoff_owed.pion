@@ -205,7 +205,7 @@ fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
     if base_codec::json_get(rec, "confirmedHandoffIds") is Some(Arr(_)) {
       r = with_key(r, "confirmedHandoffIds", prop(rec, "confirmedHandoffIds"))
     }
-    if base_codec::json_get(rec, "deltaDeferredFiles") is Some(Arr(_)) {
+    if !(prop(rec, "deltaPending") is Bool(true)) && base_codec::json_get(rec, "deltaDeferredFiles") is Some(Arr(_)) {
       r = with_key(r, "deltaDeferredFiles", prop(rec, "deltaDeferredFiles"))
     }
     r

@@ -1,0 +1,363 @@
+// Zero-file Cross-Station Session Handoff (Phase 1 durable `connect_inbound` staging during `coming:<ws>`,
+// post-prepare live-edit protection across shared-room activation, and `postCommitMaxN` persistence).
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+let HANDOFF_CONNECT_INBOUND_STATE : String = "connect_inbound"
+
+struct PostPrepareEditSnap {
+  tid : Int64
+  orig_n : Int64
+  ts : String
+  text : String
+  attachments : base_codec::Json
+  quotes : base_codec::Json
+  author_kind : String
+  author : String
+  at : Int64
+  ver : Int64
+  rev : Int64
+  local_rev : Int64
+  stream : String
+  seq : Int64
+}
+
+fn handoff_connect_inbound_key(handoff_id : String, seq : Int) -> String {
+  "connect_inbound:" + handoff_id + ":" + handoff_connect_pad8(seq)
+}
+
+/// Returns `handoffId` when `target_key` is currently a `preserveSession` staged session whose
+/// incoming messages should wait in `handed_in` (`state='connect_inbound'`) until history + delta commit.
+fn handoff_connect_staged_inbound_id_in_tx(t : sql_db::Db, data : String, target_key : String) -> Result[String, sql_db::SqlError] {
+  if data == "" || target_key == "" || !t.has_schema("table", "handed_in")? { return Ok("") }
+  match handoff_record(handoff_in_path(data, target_key)) {
+    Ok(Some(m)) if handoff_is_preserved_connect(m) && field(m, "handoffId") != "" => {
+      let st = field(m, "state")
+      let ws = field(m, "workspace")
+      let cur_ws = match t.first("SELECT ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(target_key)])? {
+        Some(r) => text_column(r, "ws")
+        None => ""
+      }
+      if cur_ws == "coming:" + ws && (st == "prepared" || st == "active") {
+        Ok(field(m, "handoffId"))
+      } else {
+        Ok("")
+      }
+    }
+    _ => Ok("")
+  }
+}
+
+/// Durably stages an early inbound message arriving for a `coming:<ws>` preserved session in the same
+/// transaction as `hub_inbox_commit_tx`, deduplicating on `(tid, ts)`.
+fn handoff_connect_stash_inbound_in_tx(
+  t : sql_db::Db,
+  handoff_id : String,
+  target_key : String,
+  tid : Int64,
+  ev_message_ts : String,
+  ev_author : String,
+  ev_from_bot : Bool,
+  ev_text : String,
+  ev_files_json : String,
+  final_attachments : Option[String],
+  deferred_items : Array[base_codec::Json],
+  quoted : String,
+  quoted_text : String,
+  quoted_files_json : String,
+  record_only : Bool,
+  ev_connect_id : String,
+  ev_channel : String,
+  ev_thread_ts : String,
+  now : Int64,
+) -> Result[Unit, sql_db::SqlError] {
+  let rows = t.all(
+    "SELECT handoff, record FROM handed_in WHERE handoff LIKE ?1 AND state='connect_inbound' ORDER BY handoff ASC",
+    [base_codec::json_str("connect_inbound:" + handoff_id + ":%")],
+  )?
+  let mut max_seq = 0
+  let prefix_len = ("connect_inbound:" + handoff_id + ":").length()
+  for r in rows {
+    let hk = text_column(r, "handoff")
+    let seq_s = if hk.length() > prefix_len { hk.slice(prefix_len, hk.length()) } else { "" }
+    match seq_s.to_int() { Some(v) if v > max_seq => max_seq = v; _ => () }
+    if ev_message_ts != "" {
+      match base_codec::json_parse(text_column(r, "record")) {
+        Ok(j) if handoff_json_i64(j, "tid", 0L) == tid && field(j, "ts") == ev_message_ts => {
+          let upgrade_ro = (prop(j, "recordOnly") is Bool(true)) && !record_only
+          let upgrade_qt = field(j, "quotedText") == "" && quoted_text != ""
+          let upgrade_qf = field(j, "quotedFilesJson") == "" && quoted_files_json != ""
+          if !upgrade_ro && !upgrade_qt && !upgrade_qf { return Ok(()) }
+          let mut next = j
+          if upgrade_ro {
+            next = with_key(next, "recordOnly", base_codec::json_bool(false))
+            if quoted != "" && field(j, "quoted") == "" { next = with_key(next, "quoted", base_codec::json_str(quoted)) }
+          }
+          if upgrade_qt {
+            next = with_key(next, "quotedText", base_codec::json_str(quoted_text))
+            if quoted != "" && field(next, "quoted") == "" { next = with_key(next, "quoted", base_codec::json_str(quoted)) }
+          }
+          if upgrade_qf {
+            next = with_key(next, "quotedFilesJson", base_codec::json_str(quoted_files_json))
+            if quoted != "" && field(next, "quoted") == "" { next = with_key(next, "quoted", base_codec::json_str(quoted)) }
+          }
+          return station_store::handed_in_keep(t, hk, target_key, HANDOFF_CONNECT_INBOUND_STATE, record=next)
+        }
+        _ => ()
+      }
+    }
+  }
+  let rec = base_codec::json_obj([
+    ("tid", sql_db::int64_to_json(tid)),
+    ("targetKey", base_codec::json_str(target_key)),
+    ("ts", base_codec::json_str(ev_message_ts)),
+    ("author", base_codec::json_str(ev_author)),
+    ("fromBot", base_codec::json_bool(ev_from_bot)),
+    ("text", base_codec::json_str(ev_text)),
+    ("filesJson", base_codec::json_str(ev_files_json)),
+    ("attachments", match final_attachments { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
+    ("deferredItems", base_codec::json_arr(deferred_items)),
+    ("quoted", base_codec::json_str(quoted)),
+    ("quotedText", base_codec::json_str(quoted_text)),
+    ("quotedFilesJson", base_codec::json_str(quoted_files_json)),
+    ("recordOnly", base_codec::json_bool(record_only)),
+    ("connectId", base_codec::json_str(ev_connect_id)),
+    ("channel", base_codec::json_str(ev_channel)),
+    ("threadTs", base_codec::json_str(ev_thread_ts)),
+    ("at", sql_db::int64_to_json(now)),
+  ])
+  station_store::handed_in_keep(t, handoff_connect_inbound_key(handoff_id, max_seq + 1), target_key, HANDOFF_CONNECT_INBOUND_STATE, record=rec)
+}
+
+/// Materializes all staged `connect_inbound:<handoff_id>:%` rows in strict arrival order after
+/// snapshot + `deltaEntries` tail rows have landed, so early messages always follow source tail rows.
+fn handoff_connect_flush_staged_inbound_in_tx(
+  t : sql_db::Db,
+  handoff_id : String,
+  touched : Array[Int64],
+) -> Result[Unit, String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let rows = ix(t.all(
+    "SELECT record FROM handed_in WHERE handoff LIKE ?1 AND state='connect_inbound' ORDER BY handoff ASC",
+    [base_codec::json_str("connect_inbound:" + handoff_id + ":%")],
+  ))?
+  if rows.length() == 0 { return Ok(()) }
+  for r in rows {
+    let j = match base_codec::json_parse(text_column(r, "record")) { Ok(v) => v; Err(_) => continue }
+    let tid = handoff_json_i64(j, "tid", 0L)
+    let target_key = field(j, "targetKey")
+    if tid <= 0L || target_key == "" { continue }
+    let msg_ts = field(j, "ts")
+    let author = field(j, "author")
+    let from_bot = prop(j, "fromBot") is Bool(true)
+    let raw_text = field(j, "text")
+    let files_json = field(j, "filesJson")
+    let att_opt : Option[String] = match prop(j, "attachments") { Str(s) if s != "" => Some(s); _ => None }
+    let deferred_items = values(prop(j, "deferredItems"))
+    let quoted = field(j, "quoted")
+    let quoted_text = field(j, "quotedText")
+    let quoted_files_json = field(j, "quotedFilesJson")
+    let record_only = prop(j, "recordOnly") is Bool(true)
+    let connect_id = field(j, "connectId")
+    let channel = field(j, "channel")
+    let thread_ts = field(j, "threadTs")
+    let at = handoff_json_i64(j, "at", 0L)
+    let (final_text, final_files_json) = if record_only {
+      (raw_text, files_json)
+    } else {
+      ix(apply_quoted_context_in_tx(t, tid, raw_text, files_json, quoted, quoted_text, quoted_files_json))?
+    }
+    let msg = station_store::NewMessage::{
+      thread: tid, ts: optional(msg_ts), author_kind: "person", author,
+      agent_identity: None, text: Some(final_text), attachments: att_opt,
+      quotes: if record_only { None } else { optional(quoted) },
+      declared: None, client: None, card: None, options: None, proposal: None, at,
+    }
+    let deliver_targets : Array[String] = if record_only { [] } else { [target_key] }
+    let (entry_n, late_files_json) = match ix(existing_entry_ts_in_tx(t, tid, msg_ts))? {
+      Some((existing_n, _)) => {
+        if msg_ts != "" { let _ = ix(flush_pending_edits_for_ts_in_tx(t, tid, msg_ts, existing_n, at))? }
+        let mut extra_files = ""
+        if !record_only {
+          let _ = ix(station_store::deliver_in_tx(t, tid, existing_n, target_key, at))?
+          extra_files = ix(complete_existing_entry_in_tx(t, tid, existing_n, quoted, quoted_text, quoted_files_json, at))?
+        }
+        (existing_n, extra_files)
+      }
+      None => {
+        let (n, _) = ix(station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot~))?
+        if msg_ts != "" { let _ = ix(flush_pending_edits_for_ts_in_tx(t, tid, msg_ts, n, at))? }
+        (n, final_files_json)
+      }
+    }
+    if deferred_items.length() > 0 {
+      let binding_id = station_connects::weixin_thread_binding_id(channel, thread_ts).unwrap_or("legacy")
+      ix(insert_weixin_deferred_files_in_tx(t, tid, entry_n, connect_id, binding_id, deferred_items))?
+    }
+    ix(record_deferred_files_in_tx(t, tid, entry_n, late_files_json))?
+    if !touched.contains(tid) { touched.push(tid) }
+  }
+  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_inbound'", [base_codec::json_str("connect_inbound:" + handoff_id + ":%")]))?
+  Ok(())
+}
+
+/// Loads `postCommitMaxN` map persisted in `connect_nmap:<handoffId>`.
+fn handoff_connect_load_post_commit_max_n_in_tx(t : sql_db::Db, handoff_id : String) -> Result[base_codec::Json, String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(base_codec::json_obj([])) }
+  match ix(station_store::handed_in(t, handoff_connect_nmap_key(handoff_id)))? {
+    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE && prop(h.record, "postCommitMaxN") is Obj(_) => Ok(prop(h.record, "postCommitMaxN"))
+    _ => Ok(base_codec::json_obj([]))
+  }
+}
+
+/// Collects unique positive destination thread IDs from `reboundThreads` (`thread`) and `threadMap` (`to`).
+fn handoff_connect_collect_tids(rebound : Array[base_codec::Json], tmap : Array[base_codec::Json]) -> Array[Int64] {
+  let out : Array[Int64] = []
+  let seen : Map[Int64, Bool] = Map::new()
+  for rb in rebound {
+    let tid = handoff_json_i64(rb, "thread", 0L)
+    if tid > 0L && !seen.contains(tid) { seen.set(tid, true); out.push(tid) }
+  }
+  for pair in tmap {
+    let tid = handoff_json_i64(pair, "to", 0L)
+    if tid > 0L && !seen.contains(tid) { seen.set(tid, true); out.push(tid) }
+  }
+  out
+}
+
+/// Records current `MAX(n)` per destination thread in `connect_nmap:<handoffId>` after `connect_stage` commits.
+fn handoff_connect_save_post_commit_max_n_in_tx(t : sql_db::Db, handoff_id : String, session_key : String, tids : Array[Int64], only_missing~ : Bool = false) -> Result[Unit, String] {
+  if handoff_id == "" || tids.length() == 0 || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let prev = match ix(station_store::handed_in(t, handoff_connect_nmap_key(handoff_id)))? {
+    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => h.record
+    _ => base_codec::json_obj([("entryNMap", base_codec::json_obj([])), ("letterNMap", base_codec::json_obj([]))])
+  }
+  let mut pc = match prop(prev, "postCommitMaxN") { Obj(_) => prop(prev, "postCommitMaxN"); _ => base_codec::json_obj([]) }
+  let mut changed = false
+  for tid in tids {
+    if tid <= 0L { continue }
+    let tid_s = tid.to_string()
+    if only_missing && base_codec::json_get(pc, tid_s).is_some() { continue }
+    let max_n = match ix(t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid)]))? {
+      Some(r) => int_column(r, "n")
+      None => 0L
+    }
+    pc = with_key(pc, tid_s, sql_db::int64_to_json(max_n))
+    changed = true
+  }
+  if !changed { return Ok(()) }
+  ix(station_store::handed_in_keep(t, handoff_connect_nmap_key(handoff_id), session_key, HANDOFF_CONNECT_NMAP_STATE, record=with_key(prev, "postCommitMaxN", pc)))
+}
+
+/// Selects `(tid, floor_n)` pairs for post-prepare live-edit protection.
+/// When `use_post_commit` is true, covers every key in `postCommitMaxN` (including fresh target threads);
+/// when false (`coming:`), only snapshots threads with an explicit `prepareMaxN` (or `wasExclusive == false`).
+fn handoff_connect_post_prepare_floors(rebound : Array[base_codec::Json], post_commit_map : base_codec::Json, use_post_commit : Bool) -> Array[(Int64, Int64)] {
+  let out : Array[(Int64, Int64)] = []
+  if use_post_commit {
+    match post_commit_map {
+      Obj(entries) => {
+        for pair in entries {
+          match (pair.0.to_int64(), pair.1) {
+            (Some(tid), Num(v, _)) if tid > 0L => out.push((tid, v.to_int64()))
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    return out
+  }
+  for rb in rebound {
+    let tid = handoff_json_i64(rb, "thread", 0L)
+    if tid <= 0L { continue }
+    if base_codec::json_get(rb, "prepareMaxN").is_some() || prop(rb, "wasExclusive") is Bool(false) {
+      out.push((tid, handoff_json_i64(rb, "prepareMaxN", 0L)))
+    }
+  }
+  out
+}
+
+/// Snapshots live edits for both direct and multi-hop (`use_chain_lookup == true`) `session.handoff.activate`.
+fn handoff_connect_snapshot_activate_live_edits_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  ws : String,
+  rec : base_codec::Json,
+  use_chain_lookup : Bool,
+) -> Result[Array[PostPrepareEditSnap], String] {
+  let pre_coming = !use_chain_lookup && handoff_ws_of(t, session_key)? == Some("coming:" + ws)
+  let pc_max = if pre_coming { base_codec::json_obj([]) } else { handoff_connect_load_post_commit_max_n_in_tx(t, field(rec, "handoffId"))? }
+  handoff_connect_snapshot_post_prepare_edits_in_tx(t, handoff_connect_post_prepare_floors(values(prop(rec, "reboundThreads")), pc_max, !pre_coming))
+}
+
+/// Snapshots live edits written after `floor_n` before committing staged/delta history.
+fn handoff_connect_snapshot_post_prepare_edits_in_tx(t : sql_db::Db, floors : Array[(Int64, Int64)]) -> Result[Array[PostPrepareEditSnap], String] {
+  let out : Array[PostPrepareEditSnap] = []
+  for pair in floors {
+    let (tid, floor_n) = pair
+    let tid_j = sql_db::int64_to_json(tid)
+    let targets = ix(t.all("SELECT DISTINCT target FROM entries WHERE thread=?1 AND kind='edit' AND n>?2 AND target IS NOT NULL ORDER BY target ASC", [tid_j, sql_db::int64_to_json(floor_n)]))?
+    for tr in targets {
+      let orig_n = int_column(tr, "target")
+      if orig_n <= 0L { continue }
+      let orig = match ix(t.first("SELECT ts, author_kind, author, text, attachments, quotes, at FROM entries WHERE thread=?1 AND n=?2 AND kind='message' LIMIT 1", [tid_j, sql_db::int64_to_json(orig_n)]))? {
+        Some(r) => r
+        None => continue
+      }
+      let ts = text_column(orig, "ts")
+      if ts == "" { continue }
+      let last = ix(last_edit(t, tid_j, sql_db::int64_to_json(orig_n)))?
+      let (ver, rev, local_rev, _, stream, seq, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid, ts))?
+      out.push(PostPrepareEditSnap::{
+        tid, orig_n, ts,
+        text: text_column(last.unwrap_or(orig), "text"),
+        attachments: as_edited(orig, last, "attachments"),
+        quotes: as_edited(orig, last, "quotes"),
+        author_kind: text_column(orig, "author_kind"),
+        author: text_column(orig, "author"),
+        at: int_column(orig, "at"),
+        ver, rev, local_rev, stream, seq,
+      })
+    }
+  }
+  Ok(out)
+}
+
+/// Restores post-prepare live edits after `commit_staged_in_tx` / `apply_deltas_in_tx` / `merge_edit_versions_in_tx`
+/// unless `connect_edit_ver` advanced to a strictly newer version (in which case only missing attachments/quotes merge).
+fn handoff_connect_restore_post_prepare_edits_in_tx(t : sql_db::Db, snaps : Array[PostPrepareEditSnap], touched : Array[Int64], now_ms : Int64) -> Result[Unit, String] {
+  for s in snaps {
+    let tid_j = sql_db::int64_to_json(s.tid)
+    let n_j = sql_db::int64_to_json(s.orig_n)
+    let orig = match ix(t.first("SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' LIMIT 1", [tid_j, n_j]))? {
+      Some(r) => r
+      None => continue
+    }
+    let last = ix(last_edit(t, tid_j, n_j))?
+    let cur_text = text_column(last.unwrap_or(orig), "text")
+    let cur_att = as_edited(orig, last, "attachments")
+    let cur_q = as_edited(orig, last, "quotes")
+    let (cv, cr, cl, _, cs, cq, _) = ix(load_connect_edit_ver_meta_in_tx(t, s.tid, s.ts))?
+    let newer_ver = if cv > s.ver {
+      true
+    } else if cv < s.ver || cv == 0L {
+      false
+    } else if cs != "" && cs == s.stream && cq > 0L && s.seq > 0L {
+      cq > s.seq || (cq == s.seq && cl > s.local_rev)
+    } else {
+      cr > s.rev || (cr == s.rev && cl > s.local_rev)
+    }
+    let merged_att = handoff_merge_attachments_json(cur_att, s.attachments)
+    let merged_q = match (cur_q, s.quotes) { (Null, Str(sq)) if sq != "" => base_codec::json_str(sq); _ => cur_q }
+    let next_text = if newer_ver { cur_text } else { s.text }
+    let changed = next_text != cur_text || !handoff_connect_same_opt_val(cur_att, merged_att) || !handoff_connect_same_opt_val(cur_q, merged_q)
+    if !changed { continue }
+    let ek = if s.author_kind != "" { s.author_kind } else { "person" }
+    let eff_at = if now_ms > 0L { now_ms } else { s.at }
+    let _ = ix(insert_edit_entry_in_tx(t, s.tid, s.orig_n, ek, s.author, next_text, merged_att, merged_q, eff_at))?
+    if !touched.contains(s.tid) { touched.push(s.tid) }
+  }
+  Ok(())
+}

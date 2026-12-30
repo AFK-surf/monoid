@@ -971,7 +971,7 @@ pub fn insert_message_in_tx(
       Err(e) => return Err(e)
     }
   }
-  let eff_base = if floor_n > base_n { floor_n } else { base_n }
+  let eff_base = if floor_n > 0.to_int64() && floor_n > base_n { floor_n } else { base_n }
   let next_n = eff_base + 1.to_int64()
   let eff_ts = match explicit_ts {
     Some(s) => s

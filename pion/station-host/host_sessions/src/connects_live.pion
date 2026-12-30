@@ -809,6 +809,19 @@ fn handle_connect_inbound_in_db(
       } else {
         None
       }
+      if hit_staged_lookup || use_staged_origin {
+        let staged_hid = handoff_connect_staged_inbound_id_in_tx(t, data, target_key)?
+        if staged_hid != "" {
+          handoff_connect_stash_inbound_in_tx(
+            t, staged_hid, target_key, tid, ev.message_ts, ev.author, ev.from_bot,
+            ev.text, ev.files_json, final_attachments, deferred_items,
+            quoted, quoted_text, quoted_files_json, record_only,
+            ev.connect_id, ev.channel, ev.thread_ts, now,
+          )?
+          moved_thread = tid
+          return Ok(!record_only)
+        }
+      }
       let (final_text, final_files_json) = if record_only {
         (ev.text, ev.files_json)
       } else {

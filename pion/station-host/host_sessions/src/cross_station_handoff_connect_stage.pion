@@ -211,6 +211,7 @@ fn handoff_connect_stage_clear_in_tx(t : sql_db::Db, handoff_id : String, sessio
   if handoff_id != "" {
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_stage'", [base_codec::json_str("connect_stage:" + handoff_id + ":%")]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_stage_meta'", [base_codec::json_str(handoff_connect_stage_meta_key(handoff_id))]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_inbound'", [base_codec::json_str("connect_inbound:" + handoff_id + ":%")]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_nmap'", [base_codec::json_str(handoff_connect_nmap_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_marks'", [base_codec::json_str(handoff_connect_marks_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_edit'", [base_codec::json_str(handoff_connect_edit_key(handoff_id))]))?
@@ -323,16 +324,37 @@ fn handoff_connect_merge_reused_message_in_tx(t : sql_db::Db, tid : Int64, ex_n 
   let last = ix(last_edit(t, tid_j, n_j))?
   let cur_q_s = match as_edited(ex, last, "quotes") { Str(s) => s; _ => "" }
   let src_q_s = field(row, "quotes")
-  let need_q = cur_q_s == "" && src_q_s != ""
+  let need_q_id = cur_q_s == "" && src_q_s != ""
   let cur_text = text_column(last.unwrap_or(ex), "text")
   let orig_text = text_column(ex, "text")
   let src_text = field(row, "text")
+  let same_q_missing_block = if cur_q_s != "" && cur_q_s == src_q_s && !cur_text.starts_with("> ") {
+    ix(station_store::message_number_at(t, tid, src_q_s))?.is_none()
+  } else {
+    false
+  }
+  let need_q = need_q_id || same_q_missing_block
   let cur_att = as_edited(ex, last, "attachments")
   let next_att = handoff_merge_attachments_json(cur_att, handoff_json_opt_val(row, "attachments"))
   let att_changed = !handoff_connect_same_opt_val(cur_att, next_att)
   let mut next_text = cur_text
   if need_q && src_text != "" {
-    if cur_text == orig_text && (orig_text == "" || src_text.ends_with("\n\n" + orig_text)) {
+    if same_q_missing_block {
+      let prefix = if orig_text == "" && src_text.starts_with("> ") {
+        src_text
+      } else if orig_text != "" && src_text.starts_with("> ") && src_text.ends_with("\n\n" + orig_text) {
+        src_text.slice(0, src_text.length() - orig_text.length() - 2)
+      } else {
+        ""
+      }
+      if prefix != "" {
+        if cur_text == orig_text {
+          next_text = src_text
+        } else if !cur_text.starts_with(prefix + "\n\n") && !cur_text.starts_with("> ") {
+          next_text = prefix + "\n\n" + cur_text
+        }
+      }
+    } else if cur_text == orig_text && (orig_text == "" || src_text.ends_with("\n\n" + orig_text)) {
       next_text = src_text
     } else if orig_text != "" && src_text.ends_with("\n\n" + orig_text) {
       let prefix = src_text.slice(0, src_text.length() - orig_text.length() - 2)
@@ -341,14 +363,11 @@ fn handoff_connect_merge_reused_message_in_tx(t : sql_db::Db, tid : Int64, ex_n 
       }
     }
   }
-  if !need_q && !att_changed && next_text == cur_text { return Ok(false) }
-  let next_q = if need_q { base_codec::json_str(src_q_s) } else { as_edited(ex, last, "quotes") }
+  if !need_q_id && !att_changed && next_text == cur_text { return Ok(false) }
+  let next_q = if need_q_id { base_codec::json_str(src_q_s) } else { as_edited(ex, last, "quotes") }
   let ek = text_column(ex, "author_kind")
   let author = text_column(ex, "author")
   let _ = ix(insert_edit_entry_in_tx(t, tid, ex_n, if ek != "" { ek } else { "person" }, author, next_text, next_att, next_q, now))?
-  if next_text != cur_text {
-    ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, text_column(ex, "ts"), next_text, author))?
-  }
   Ok(true)
 }
 

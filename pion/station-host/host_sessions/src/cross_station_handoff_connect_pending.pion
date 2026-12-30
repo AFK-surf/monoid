@@ -194,7 +194,7 @@ fn handoff_connect_reconcile_edit_versions_in_tx(
       let eff_now = if now_ms > 0L { now_ms } else { int_column(orig, "at") }
       let win_text = field(rec, "text")
       let win_author = field(rec, "author")
-      if ix(edit_message_in_tx(t, tid, orig, win_text, eff_now, author=win_author, event_at=0L))? {
+      if ix(edit_message_in_tx(t, tid, orig, win_text, eff_now, author=win_author, event_at=0L, bump_local_rev=false))? {
         if !touched.contains(tid) { touched.push(tid) }
       }
     }

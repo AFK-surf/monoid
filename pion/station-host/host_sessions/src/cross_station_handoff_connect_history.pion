@@ -563,6 +563,10 @@ fn handoff_connect_insert_row_in_tx(
       }
       _ => r
     }
+    let df_n = handoff_json_i64(df_row, "n", -1L)
+    if df_n < 0L || ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(df_n)]))?.is_none() {
+      return Ok(())
+    }
     return handoff_connect_upsert_deferred_file_in_tx(t, tid, df_row)
   }
   if table == "deliveries" || table == "letter_deliveries" {

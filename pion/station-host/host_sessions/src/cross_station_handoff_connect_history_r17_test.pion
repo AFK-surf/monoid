@@ -213,12 +213,12 @@ test "cross_station_handoff_connect_history: (r17-p1-1,2,4,floor) deferred_files
   ])
   let early_res = handle_connect_event_db(db_b, dir_b, "st-B", Some(ws), now + 50L, station_mesh::HUB_PEER, ws, early_req, imported=None, resolved_local=None)
   chh_must(early_res == Ok(true), "early msg arrives during coming:")
-  let n_early = chh_int(db_b, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-early'", [sql_db::int64_to_json(t_fl)])
-  chh_must(n_early > 2L, "floor_n: early message placed strictly after staged max_n=2, got n=" + n_early.to_string())
+  chh_must(chh_int(db_b, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff LIKE 'connect_inbound:hid-r17-fl:%' AND state='connect_inbound'", []) == 1L, "early msg staged in connect_inbound before activate")
   chh_must(handoff_step(db_b, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, k_fl, ws, handoff_id="hid-r17-fl", was_handed=false, rebound=[])?; Ok(()) }).is_ok(), "activate k_fl")
+  let n_early = chh_int(db_b, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-early'", [sql_db::int64_to_json(t_fl)])
   let n_h1 = chh_int(db_b, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-h1'", [sql_db::int64_to_json(t_fl)])
   let n_h2 = chh_int(db_b, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-h2'", [sql_db::int64_to_json(t_fl)])
-  chh_must(n_h1 == 1L && n_h2 == 2L && n_early > n_h2, "floor_n: committed history strictly precedes early message")
+  chh_must(n_h1 == 1L && n_h2 == 2L && n_early > n_h2, "connect_inbound: committed history strictly precedes early message, got early=" + n_early.to_string())
   // Duplicate ts m-h1 arriving after activate is deduped cleanly.
   let dup_req = with_key(early_req, "event", base_codec::json_obj([("type", base_codec::json_str("message")), ("message", base_codec::json_obj([
     ("channel", base_codec::json_str("C_R17F")), ("threadTs", base_codec::json_str("17.4")),

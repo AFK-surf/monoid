@@ -171,12 +171,13 @@ fn apply_quoted_context_in_tx(
   quoted_ts : String,
   quoted_text : String,
   quoted_files_json : String,
+  exclude_n~ : Int64 = 0L,
 ) -> Result[(String, String), sql_db::SqlError] {
   let mut final_text = text
   let mut final_files_json = files_json
   if quoted_ts != "" && (quoted_text != "" || quoted_files_json != "") {
     let has_quoted = station_store::message_number_at(t, tid, quoted_ts)?
-    let already_quoted = t.first("SELECT 1 FROM entries WHERE thread=?1 AND quotes=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(quoted_ts)])?
+    let already_quoted = t.first("SELECT 1 FROM entries WHERE thread=?1 AND quotes=?2 AND (?3<=0 OR n<>?3) LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(quoted_ts), sql_db::int64_to_json(exclude_n)])?
     if has_quoted.is_none() && already_quoted.is_none() {
       if quoted_text != "" {
         let block = "> " + quoted_text.replace("\n", "\n> ")

@@ -185,6 +185,7 @@ test "cross_station_handoff_connect_history: (r13-p0-4,5) shared abort preserves
   let desc = base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str(ws)), ("mode", base_codec::json_str("multi-session"))])
   let data5 = rc_test_dir("chh-r13-p05-feishu")
   let db5 = cei_open_db(data5)
+  chh_ensure_extra_tables(db5)
   hma_write_aliases(data5, [("hub-bot@hub.ws-a", "hub-bot", desc)])
   hma_seed_session(db5, data5, "s-orig", "hub-bot@hub.ws-a", "coming:" + ws)
   hma_seed_session(db5, data5, "s-live-t", "hub-bot@hub.ws-a", ws)
@@ -212,8 +213,11 @@ test "cross_station_handoff_connect_history: (r13-p0-4,5) shared abort preserves
     ]))])),
   ])
   chh_must(handle_connect_event_db(db5, data5, "st-B", Some(ws), now, station_mesh::HUB_PEER, ws, card_req, imported=None, resolved_local=None).is_ok(), "P0 #5: deliver card-100")
-  chh_must(chh_int(db5, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s-orig'", []) == 1L, "P0 #5: S received 1 delivery")
-  chh_must(chh_int(db5, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s-live-t'", []) == 0L, "P0 #5: sibling T received 0 deliveries")
+  chh_must(chh_int(db5, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff LIKE 'connect_inbound:hid-p5:%' AND state='connect_inbound'", []) == 1L, "P0 #5: card-100 staged in connect_inbound before activate")
+  chh_must(chh_int(db5, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s-live-t'", []) == 0L, "P0 #5: sibling T received 0 deliveries before activate")
+  chh_must(handoff_step(db5, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, "s-orig", ws, handoff_id="hid-p5", was_handed=false, rebound=[])?; Ok(()) }).is_ok(), "P0 #5: activate S")
+  chh_must(chh_int(db5, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s-orig'", []) == 1L, "P0 #5: S received 1 delivery after activate")
+  chh_must(chh_int(db5, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s-live-t'", []) == 0L, "P0 #5: sibling T received 0 deliveries after activate")
 
   let plain_req = base_codec::json_obj([
     ("method", base_codec::json_str("connect.event")), ("workspace", base_codec::json_str(ws)),

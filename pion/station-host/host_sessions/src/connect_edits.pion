@@ -77,7 +77,7 @@ fn as_edited(row : Map[String, base_codec::Json], last : Option[Map[String, base
 
 /// Has message `row` of thread `tid` (its `n`, `author_kind`, `author`, `text`, `attachments` and `quotes`) read `text` from here on, by an edit
 /// after its last one: with the files and quotes that it has, or with `files` where it has none. False: it reads so already.
-fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L, allow_equal_ver~ : Bool = true, ver_hop~ : String = "", ver_stream~ : String = "", ver_seq~ : Int64 = 0L, rejected~ : Array[Bool] = []) -> Result[Bool, sql_db::SqlError] {
+fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L, allow_equal_ver~ : Bool = true, ver_hop~ : String = "", ver_stream~ : String = "", ver_seq~ : Int64 = 0L, rejected~ : Array[Bool] = [], bump_local_rev~ : Bool = true) -> Result[Bool, sql_db::SqlError] {
   let n = row_id(row, "n")?
   let last = last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(n))?
   let has = as_edited(row, last, "attachments")
@@ -121,7 +121,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
         next_text = cur_text
       }
     }
-  } else if event_at == 0L && msg_ts != "" && cur_text != next_text {
+  } else if bump_local_rev && event_at == 0L && msg_ts != "" && cur_text != next_text {
     sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by)?
   }
   if !brings && !att_grows && cur_text == next_text { return Ok(false) }
@@ -289,21 +289,21 @@ fn complete_existing_entry_in_tx(
     Some(lr) if text_column(lr, "quotes") != "" => text_column(lr, "quotes")
     _ => text_column(orig, "quotes")
   }
-  if cur_quotes != "" {
-    return Ok("")
-  }
   let cur_text = match latest {
     Some(lr) => text_column(lr, "text")
     None => text_column(orig, "text")
+  }
+  if cur_quotes != "" && (cur_quotes != quoted || cur_text.starts_with("> ") || station_store::message_number_at(t, tid, quoted)?.is_some()) {
+    return Ok("")
   }
   let cur_att = match latest {
     Some(lr) if !matches_null(sql_db::row_val(lr, "attachments")) => sql_db::row_val(lr, "attachments")
     _ => sql_db::row_val(orig, "attachments")
   }
   let (completed_text, completed_files_json) = apply_quoted_context_in_tx(
-    t, tid, cur_text, "", quoted, quoted_text, quoted_files_json,
+    t, tid, cur_text, "", quoted, quoted_text, quoted_files_json, exclude_n=existing_n,
   )?
-  if completed_text != cur_text || completed_files_json != "" {
+  if completed_text != cur_text || (cur_quotes == "" && completed_files_json != "") {
     let orig_kind = text_column(orig, "author_kind")
     let orig_author = text_column(orig, "author")
     let _ = insert_edit_entry_in_tx(
