@@ -86,6 +86,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::ChatSearch(_)) => "chatSearch;" + head.stringify()
     Some(core_bus::TypedView::VaultItems(_)) => "vaultItems;" + head.stringify()
     Some(core_bus::TypedView::VaultGrants(_)) => "vaultGrants;" + head.stringify()
+    Some(core_bus::TypedView::Status(_)) => "status;" + head.stringify()
     Some(core_bus::TypedView::Changelog(_)) => "changelog;" + head.stringify()
     Some(core_bus::TypedView::ConnectCandidates(_)) => "connectCandidates;" + head.stringify()
     Some(core_bus::TypedView::StationNet(_)) => "stationNet;" + head.stringify()
@@ -1127,6 +1128,34 @@ test "driveTransfers typed view: native view_mark head round-trips through typed
       }
     }
     _ => panic("driveTransfers not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "status is typed on the bus: native view_mark round-trips through typed_of and view_text" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let params = collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])
+  let s = client.subscribe("status", params=params)
+  let raw = "{\"state\":\"trouble\",\"text\":\"Offline\",\"items\":[{\"state\":\"trouble\",\"text\":\"Offline\",\"detail\":\"Cannot reach server\"}],\"lines\":[\"Cannot reach server\"]}"
+  guard core_bus::view_read("status", raw) is Some(core_bus::TypedView::Status(snap)) else { panic("bad status view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Status(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("status not taken") }
+  guard s.value is Some(head) else { panic("no status value") }
+  if tw_rows(s.value) != "status;" + head.stringify() { panic("tw_rows status") }
+  if !(typed_of(head) is Some(core_bus::TypedView::Status(v)) && physical_equal(v, snap)) { panic("status not found by head") }
+  if !core_bus::same_view(core_bus::view_read("status", core_bus::view_text(core_bus::TypedView::Status(snap)).1), Some(core_bus::TypedView::Status(snap))) {
+    panic("status wire round-trip")
+  }
+  let empty = core_bus::TypedStatusView::{ state: None, text: None, items: core_bus::Rows::of([]), lines: Some(core_bus::Rows::of([])) }
+  let mark2 = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Status(empty)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark2, Option::None) { panic("status empty replacement not taken") }
+  guard s.value is Some(head2) else { panic("no status replacement") }
+  if !(typed_of(head2) is Some(core_bus::TypedView::Status(v2)) && v2.state is None && v2.text is None && v2.items.length() == 0) {
+    panic("status replacement wrong")
   }
   tw_off()
   serve_end()

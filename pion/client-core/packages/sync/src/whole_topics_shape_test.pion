@@ -1011,3 +1011,66 @@ test "drive transfers as sent are DriveTransfersView: empty, every state, move r
     panic("multi-station stable sort mismatch: " + core_bus::view_text(core_bus::TypedView::DriveTransfers(merged)).1)
   }
 }
+
+test "status as sent is StatusView: empty, items with lines, omitted lines, and missing required rejection" {
+  let check_shape = fn(v : core_bus::TypedStatusView, what : String) {
+    ans_is("StatusView", "status", core_bus::TypedView::Status(v), what)
+  }
+  let empty = views::project_status([], [], [], 0L, 0L, 5000L, lang="en")
+  if empty.state is Some(_) || empty.text is Some(_) || empty.items.length() != 0 || empty.lines is None {
+    panic("empty project_status shape")
+  }
+  check_shape(empty, "empty")
+  let slow = views::project_status(
+    [views::StatusWaitEntry::{ place: Some("Studio"), what: "reading chats", connecting: false, since_ms: 1000L, bytes: 1024L }],
+    [],
+    [],
+    2048L,
+    2000L,
+    5000L,
+    lang="en",
+  )
+  check_shape(slow, "slow")
+  let trouble = views::project_status(
+    [],
+    [views::StatusDownSocket::{ since_ms: 0L, retry_at_ms: 8000L, message: "offline", tries: 2 }],
+    [views::StatusDbNote::{ kind: "full", detail: None }],
+    0L,
+    0L,
+    5000L,
+    lang="en",
+  )
+  check_shape(trouble, "trouble with db note and down socket")
+  // Real ClientCore evaluator emits CoreEvent::View(_, TypedView::Status(_)).
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let waiting = core.status_cloud_begin("GET", "/v1/me")
+  rt.advance(5000)
+  match core.evaluate_status_topic(7L, protocol::Topic::{ name: "status", params: [] }) {
+    Some(protocol::CoreEvent::View(7L, core_bus::TypedView::Status(sv))) => {
+      if sv.state != Some("slow") || sv.items.length() != 1 { panic("unexpected status view from evaluator") }
+      check_shape(sv, "evaluator")
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Status)")
+  }
+  core.status_cloud_end(waiting, 0L)
+  // Missing `lines` decodes cleanly, omits `lines` on encode, and `as_shaped` supplies the `1:*1` default `[]`.
+  guard core_bus::view_read("status", "{\"state\":\"trouble\",\"items\":[]}") is Some(core_bus::TypedView::Status(no_lines)) && no_lines.lines is None else {
+    panic("missing lines rejected")
+  }
+  let no_lines_view = core_bus::TypedView::Status(no_lines)
+  let no_lines_wire = core_bus::view_text(no_lines_view).1
+  if no_lines_wire != "{\"state\":\"trouble\",\"text\":null,\"items\":[]}" {
+    panic("no lines wire: " + no_lines_wire)
+  }
+  let no_lines_shaped = present::as_shaped("StatusView", cst_parse(no_lines_wire))
+  if !protocol::json_equal(no_lines_shaped, cst_parse("{\"state\":\"trouble\",\"items\":[],\"lines\":[]}")) {
+    panic("no lines shaped: " + base_codec::json_stringify(no_lines_shaped))
+  }
+  guard core_bus::view_read("status", no_lines_wire) is Some(no_lines_back) && core_bus::same_view(Some(no_lines_back), Some(no_lines_view)) else {
+    panic("no lines round-trip failed")
+  }
+  // Missing required `items` or `StatusItem` fields are rejected.
+  if core_bus::view_read("status", "{\"state\":\"trouble\"}") is Some(_) { panic("missing items accepted") }
+  if core_bus::view_read("status", "{\"items\":[{\"state\":\"slow\",\"text\":\"x\"}]}") is Some(_) { panic("missing item detail accepted") }
+}

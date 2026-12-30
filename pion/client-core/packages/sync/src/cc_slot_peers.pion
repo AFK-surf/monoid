@@ -295,7 +295,7 @@ fn notify_entry_on(w : base_codec::Json, on : Bool) -> base_codec::Json {
 
 /// The waits of every account's core (`statusValue(null)`: every workspace's and all the device's), each station
 /// named with its workspace's where there are several.
-fn ClientCore::status_of_all(self : ClientCore, now : Int64) -> Option[base_codec::Json] {
+fn ClientCore::status_of_all(self : ClientCore, now : Int64) -> Option[core_bus::TypedStatusView] {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return None

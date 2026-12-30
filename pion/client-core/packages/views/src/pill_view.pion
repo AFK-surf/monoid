@@ -4,6 +4,7 @@
 // `back` ("已连接") for `PILL_BACK_MS` once all is well again after a busy or trouble was shown.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 pub let PILL_BUSY_MS : Int64 = 1500L
@@ -101,17 +102,30 @@ pub fn PillTiming::step(
   }
 }
 
+fn status_items_json(status : Option[core_bus::TypedStatusView]) -> Array[base_codec::Json] {
+  match status {
+    Some(st) => {
+      let out : Array[base_codec::Json] = Array::with_capacity(st.items.length())
+      for item in st.items.items {
+        out.push(base_codec::json_obj([
+          ("state", base_codec::json_str(item.state)),
+          ("text", base_codec::json_str(item.text)),
+          ("detail", base_codec::json_str(item.detail)),
+        ]))
+      }
+      out
+    }
+    None => []
+  }
+}
+
 /// `pill.ts` `raw(link, status)`: what is not as it should be for a chat on a station, before timing decides.
 pub fn pill_raw(
   link : Option[base_codec::Json],
-  status : Option[base_codec::Json],
+  status : Option[core_bus::TypedStatusView],
   lang : String = "zh",
   cloud_origin : String = "",
 ) -> Option[(base_codec::Json, Bool)] {
-  let items = match status {
-    Some(st) => cl_arr(st, "items")
-    None => []
-  }
   match link {
     Some(base_codec::Json::Obj(_)) => {
       let l = link.unwrap_or(base_codec::Json::Null)
@@ -129,7 +143,7 @@ pub fn pill_raw(
           ("tone", base_codec::json_str(if trouble { "trouble" } else { "busy" })),
           ("text", text_j),
           ("detail", detail_j),
-          ("items", base_codec::json_arr(if trouble { [] } else { items })),
+          ("items", base_codec::json_arr(if trouble { [] } else { status_items_json(status) })),
         ]),
         false,
       ))
@@ -137,12 +151,11 @@ pub fn pill_raw(
     _ => ()
   }
   let st = match status {
-    Some(base_codec::Json::Obj(_)) => status.unwrap_or(base_codec::Json::Null)
-    _ => return None
+    Some(v) => v
+    None => return None
   }
-  let state = cl_str(st, "state")
-  if state == Some("trouble") {
-    let txt = match cl_str(st, "text") {
+  if st.state == Some("trouble") {
+    let txt = match st.text {
       Some(t) => t
       None => i18n::tr_branded(lang, cloud_origin, "core-misc.pill.cloud_down", [])
     }
@@ -150,13 +163,13 @@ pub fn pill_raw(
       base_codec::json_obj([
         ("tone", base_codec::json_str("trouble")),
         ("text", base_codec::json_str(txt)),
-        ("items", base_codec::json_arr(items)),
+        ("items", base_codec::json_arr(status_items_json(Some(st)))),
       ]),
       true,
     ))
   }
-  if state == Some("slow") {
-    let txt = match cl_str(st, "text") {
+  if st.state == Some("slow") {
+    let txt = match st.text {
       Some(t) => t
       None => ""
     }
@@ -164,7 +177,7 @@ pub fn pill_raw(
       base_codec::json_obj([
         ("tone", base_codec::json_str("busy")),
         ("text", base_codec::json_str(txt)),
-        ("items", base_codec::json_arr(items)),
+        ("items", base_codec::json_arr(status_items_json(Some(st)))),
       ]),
       true,
     ))

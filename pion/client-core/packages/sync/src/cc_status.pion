@@ -10,6 +10,7 @@
 // What is said of the waits is made again as they change and as the first not shown yet has taken STATUS_SLOW_MS,
 // then each second while any is shown (`status_look_again`, armed only as the topic is worked out: while shown).
 
+import "core_bus"
 import "effect"
 import "i18n"
 import "views"
@@ -438,7 +439,7 @@ fn ClientCore::status_downs_for_workspace(self : ClientCore, ws : String) -> Arr
 }
 
 /// Project `status` scoped to `ws` (or all waits when `ws` is empty), arming `status_look_again` when needed.
-pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, now : Int64) -> base_codec::Json {
+pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, now : Int64) -> core_bus::TypedStatusView {
   let workspace = if ws.length() == 0 { None } else { Some(ws) }
   let (recent, window) = self.status_recent(now, workspace)
   let notes = self.status_db_notes.copy()
@@ -447,7 +448,7 @@ pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, no
     None => ()
   }
   let downs = self.status_downs_for_workspace(ws)
-  let j = views::project_status(
+  let v = views::project_status(
     self.status_waits_of(workspace),
     downs,
     notes,
@@ -458,7 +459,7 @@ pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, no
     cloud_origin=self.cloud_origin,
   )
   self.status_look_again(now)
-  j
+  v
 }
 
 /// A request to station `st` starts (`begin`, never `connecting`): counted until it ends; said as `what` says, else
