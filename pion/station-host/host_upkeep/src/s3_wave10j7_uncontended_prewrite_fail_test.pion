@@ -147,6 +147,12 @@ fn w10j7_idx_put_hit(
   false
 }
 
+fn w10j7_clear_idx_cache(root : String) -> Unit {
+  let real = station_sys::realpath(root).unwrap_or(root)
+  let _ = remove_tree_under_root(real, real + "/" + CATALOG_LEAF_CACHE_REL)
+  catalog_leaf_cache_reset_budget(real)
+}
+
 fn w10j7_run_seal_nc(fail_mode : String) -> Unit {
   let rig = CaRig::new()
   let t = rig.cloud().targets(true)[0]
@@ -194,6 +200,8 @@ fn w10j7_run_seal_nc(fail_mode : String) -> Unit {
     base(method, url, h, body)
   })
   let label = "seal-nc-" + fail_mode
+  // Setup writes populated idx-cache; clear it so prefetch injects HTTP 500 on a cold remote P1 leaf GET.
+  if fail_mode == "prefetch" { w10j7_clear_idx_cache(rig.root) }
   let res = cloud.seal_batch_taking(rig.db, t, "ws", anchors)
   debug_assert(res.is_err() && injected && fail_hits >= 1,
     label + ": expected Err after injected 500, inj=" + injected.to_string() + " hits=" + fail_hits.to_string())
@@ -393,6 +401,8 @@ fn w10j7_run_compact_nc_p12(fail_mode : String) -> Unit {
   }, fn() {})
   let label = "compact-nc-" + fail_mode
   let want = if fail_mode == "bundle-put" { "S3 500" } else { "S3 503" }
+  // Setup writes populated idx-cache; clear it so prewrite-get injects HTTP 503 on a cold remote P1 leaf GET.
+  if fail_mode == "prewrite-get" { w10j7_clear_idx_cache(rig.root) }
   let res = cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws")
   let err = match res { Err(e) => e; Ok(_) => "" }
   debug_assert(err.contains(want) && fail_hits >= 1,
@@ -439,6 +449,8 @@ fn w10j7_run_delete_503(
     if !locked && method == "GET" && key == target_key { fail_hits += 1; return w10j7_http_503() }
     base(method, url, h, body)
   }, fn() {})
+  // Setup writes populated idx-cache; clear it so the injected HTTP 503 hits a cold remote P1 leaf GET.
+  w10j7_clear_idx_cache(rig.root)
   let res = cloud.delete_batch(rig.db, queued, Map::new(), try_only=false)
   let err = match res { Err(e) => e; Ok(_) => "" }
   debug_assert(catalog_mod_seq(t, "ws", CA_ORIGIN) == mod_seq0, label + ": mod_seq unchanged")
