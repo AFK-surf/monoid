@@ -141,18 +141,23 @@ fn Plane::hub_sync_sleep_policy(self : Plane, now : Int64) -> Unit {
   self.inbox.busy.hub_sleep_enabled.store(if h.standalone_sleep.is_some() { 1 } else { 0 })
 }
 
+fn Plane::standalone_non_peer_busy(self : Plane) -> Bool {
+  if self.inbox.busy.any() || self.inbox.input.has_pending() { return true }
+  match self.front { Some(f) if f.ready.length() > 0 => return true; _ => () }
+  if self.hub.pending_work_replies > 0 || self.hub.sending_work_reply { return true }
+  if self.members.doors.length() > 0 || self.members.asked.length() > 0 || self.members.streams.length() > 0 || self.members.duplex.length() > 0 || self.members.local.length() > 0 || self.members.tool_asks.length() > 0 { return true }
+  if self.tools.is_busy() || self.mesh_ops.tools_alpn.streams.length() > 0 || self.mesh_ops.enroll.is_busy() { return true }
+  if self.forwards.by_local.length() > 0 || self.forwards.pending.length() > 0 || self.forwards.conns.length() > 0 || self.forwards.calls.length() > 0 || self.forwards.admitting.length() > 0 { return true }
+  if self.rescue.dials.length() > 0 { return true }
+  if self.net.waiting.length() > 0 || self.net.bus.pending.length() > 0 || self.net.bus.slot_waiting.length() > 0 || self.net.bus.rig_held.length() > 0 { return true }
+  false
+}
+
 // Whether nothing runs here now for a Hub-less serverless/platform station: no turn, job, working session,
 // update, open terminal, queued plane/front input, live tool request/process, active member door/request/stream/
 // duplex/local/tool ask, active forward, or in-flight peer exchange/pooled connection.
 fn Plane::standalone_idle(self : Plane) -> Bool {
-  if self.inbox.busy.any() || self.inbox.input.has_pending() { return false }
-  match self.front { Some(f) if f.ready.length() > 0 => return false; _ => () }
-  if self.hub.pending_work_replies > 0 || self.hub.sending_work_reply { return false }
-  if self.members.doors.length() > 0 || self.members.asked.length() > 0 || self.members.streams.length() > 0 || self.members.duplex.length() > 0 || self.members.local.length() > 0 || self.members.tool_asks.length() > 0 { return false }
-  if self.tools.is_busy() || self.mesh_ops.tools_alpn.streams.length() > 0 || self.mesh_ops.enroll.is_busy() { return false }
-  if self.forwards.by_local.length() > 0 || self.forwards.pending.length() > 0 || self.forwards.conns.length() > 0 || self.forwards.calls.length() > 0 || self.forwards.admitting.length() > 0 { return false }
-  if self.rescue.dials.length() > 0 { return false }
-  if self.net.waiting.length() > 0 || self.net.bus.pending.length() > 0 || self.net.bus.slot_waiting.length() > 0 || self.net.bus.rig_held.length() > 0 { return false }
+  if self.standalone_non_peer_busy() { return false }
   for id in self.net.active.keys() {
     match self.net.active.get(id) {
       Some(q) => {
@@ -167,6 +172,47 @@ fn Plane::standalone_idle(self : Plane) -> Bool {
   true
 }
 
+// Whether any non-background work is active (used on sample ticks so an in-flight background probe
+// defers sleeping without erasing already-accumulated `idle_since`).
+fn Plane::standalone_foreground_busy(self : Plane) -> Bool {
+  if self.standalone_non_peer_busy() { return true }
+  let pool = self.net.pool
+  if pool.dialing.length() > 0 || pool.closing_by_conn.length() > 0 || pool.busy_replies.length() > 0 || pool.busy_finishes.length() > 0 || pool.draining_reads.length() > 0 {
+    return true
+  }
+  let bg_by_conn : Map[Int64, Int] = Map::new()
+  for id in self.net.active.keys() {
+    match self.net.active.get(id) {
+      Some(q) => {
+        if q.stage is AcceptStream && pool.inbound.contains(q.connection) {
+          continue
+        }
+        if !q.background { return true }
+        bg_by_conn.set(q.connection, bg_by_conn.get(q.connection).unwrap_or(0) + 1)
+      }
+      None => ()
+    }
+  }
+  for k in pool.conns.keys() {
+    match pool.conns.get(k) {
+      Some(pc) => {
+        if pc.waiting_close.length() > 0 || pc.pending_probe.length() > 0 { return true }
+        if pc.in_flight > 0 && bg_by_conn.get(pc.conn).unwrap_or(0) < pc.in_flight { return true }
+      }
+      None => ()
+    }
+  }
+  for k in pool.inbound.keys() {
+    match pool.inbound.get(k) {
+      Some(ic) => {
+        if ic.in_flight > 0 && bg_by_conn.get(ic.conn).unwrap_or(0) < ic.in_flight { return true }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
 fn Plane::standalone_sleep_tick(self : Plane, now : Int64) -> Unit {
   let h = self.hub
   if h.sleep_committed || self.inbox.busy.is_sleep_committed() { return }
@@ -175,8 +221,11 @@ fn Plane::standalone_sleep_tick(self : Plane, now : Int64) -> Unit {
   s.next_sample = now + self.hub_sample_ms()
   let seq = self.inbox.busy.activity_seq.load()
   if !self.standalone_idle() {
-    s.idle_since = None
-    s.idle_seq = seq
+    // Keep accumulated `idle_since` when only a background probe is in flight and no activity changed.
+    if self.standalone_foreground_busy() || s.idle_seq != seq {
+      s.idle_since = None
+      s.idle_seq = seq
+    }
     return
   }
   let since = match s.idle_since {
