@@ -46,6 +46,7 @@
 #   STILLFAIL_GHOSTTY_VT_DIR  libghostty-vt for this target already at hand (default: `scripts/native.ts path ghostty-vt`)
 #   STILLFAIL_PREBUILT_LIB / STILLFAIL_PREBUILT_RT  windows/linux: verified prebuilt staticlib and pion_rt object (skips rebuild)
 #   STILLFAIL_PREBUILT_DIR    windows/linux: prebuilt metadata dir (compat/moonbit.h, objects/, sys-args.txt; skips pionc fetch)
+#   STILLFAIL_EXPORT_RT       1 with --export-prebuilt-meta: compile pion_rt.o/.obj into the exported dir alongside pionc fetch
 #   PION_NO_ICF               1: disable lld safe ICF (-fuse-ld=lld -Wl,--icf=safe) on Android and Linux
 set -eu
 
@@ -215,7 +216,7 @@ if [ "$USE_PREBUILT_BIN" = 1 ]; then
   [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || RT="$(cygpath -m "$RT")"
 elif [ "$PLATFORM" = windows ] && [ -n "$RT" ] && command -v cygpath > /dev/null 2>&1; then
   RT="$(cygpath -m "$RT")"
-elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
+elif { [ "$EXPORT_PREBUILT_META" != 1 ] || [ "${STILLFAIL_EXPORT_RT:-0}" = 1 ]; } && [ -z "$RT" ]; then
   PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_BIN")" && pwd)"
   # (a bootstrapped pionc keeps its libpionrt.a beside it, where a link such as ~/.pion/bin/pionc points)
   PIONC_REAL_DIR="$PIONC_DIR"
@@ -228,7 +229,8 @@ elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
   RT_SRC="${PION_RT_SRC:-$PIONC_DIR/../share/pion/runtime/pion_rt.c}"
   [ -f "$RT_SRC" ] || [ ! -f "$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c" ] || RT_SRC="$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c"
   if [ -f "$RT_SRC" ]; then
-    case "$PLATFORM" in windows) RT="$WORK/pion_rt.obj" ;; *) RT="$WORK/pion_rt.o" ;; esac
+    case "$PLATFORM" in windows) RT_NAME=pion_rt.obj ;; *) RT_NAME=pion_rt.o ;; esac
+    if [ "$EXPORT_PREBUILT_META" = 1 ]; then RT="$OUT/$RT_NAME"; else RT="$WORK/$RT_NAME"; fi
     RT_DIR="$(dirname "$RT_SRC")"
     RT_COMPILE_SRC="$RT_SRC"
     RT_INC_FLAG=""
@@ -244,9 +246,9 @@ elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ -z "$RT" ]; then
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
     $CC_CMD -O3 ${PION_RT_CFLAGS:-} -DPION_RT_WITH_MATH ${RT_INC_FLAG:+"$RT_INC_FLAG"} -c "$RT_COMPILE_SRC" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
     PID_RT=$!
-  elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
+  elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
     RT="$PIONC_REAL_DIR/libpionrt.a"
-  elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_DIR/../lib/libpionrt.a" ]; then
+  elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$PLATFORM" = macos ] && [ -f "$PIONC_DIR/../lib/libpionrt.a" ]; then
     RT="$PIONC_DIR/../lib/libpionrt.a"
   else
     echo "link-stillfail.sh: no Pion runtime for $PLATFORM (set PION_RT_SRC to pion_rt.c, or PION_RT_LIB)" >&2
@@ -517,6 +519,17 @@ for a in out:
     print(a)
 PY
   if [ "$EXPORT_PREBUILT_META" = 1 ]; then
+    if [ "${STILLFAIL_EXPORT_RT:-0}" = 1 ]; then
+      case "$PLATFORM" in windows) RT_NAME=pion_rt.obj ;; *) RT_NAME=pion_rt.o ;; esac
+      if [ ! -s "$OUT/$RT_NAME" ]; then
+        if [ -n "$RT" ] && [ -s "$RT" ]; then
+          cp -f "$RT" "$OUT/$RT_NAME"
+        else
+          echo "link-stillfail.sh: STILLFAIL_EXPORT_RT=1 produced no $OUT/$RT_NAME" >&2
+          exit 1
+        fi
+      fi
+    fi
     SYS_ARGS="$("$PY" "$WORK/link-sys-args.py" "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" "$OUT" | tr -d '\r')"
     [ -n "$SYS_ARGS" ] || {
       echo "link-stillfail.sh: no system libraries for $PLATFORM while exporting prebuilt metadata" >&2
