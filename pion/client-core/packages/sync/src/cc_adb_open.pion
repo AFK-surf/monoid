@@ -5,7 +5,8 @@
 // shown by any account's core. Elsewhere the station waits (`AdbState.deferred`) till one of those holds, till a
 // decision reads its grants itself (`adb_signed_grant_k`), or till a read of it is taken; what the station tells
 // meanwhile (`adb-grant`, `adb-revoke`) comes on its stream as ever. A station the Hub does not carry is reached on P2P
-// already and read as it opens.
+// already and read as it opens. None of these reads wakes a station the Hub keeps asleep (`adb_read_grants_k`): it
+// stays noted, read as its stream opens again or as a decision asks.
 
 /// Whether this device may lend its phone (`client.device` said `android`). Every app's runtime installs a lend host
 /// (`wire_adb_lending`), so the host says nothing of it.

@@ -119,3 +119,20 @@ test "a write no person asked of a station that is up is sent it without the mar
   hub_must(h.sent.length() == 1 && !base_codec::json_stringify(h.meta(0)).contains(PASSIVE_HEADER), "sent, the mark stripped")
   h.stop()
 }
+
+test "an ask on P2P alone that no person made of a station asleep wakes nothing, while one a person made wakes it" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("GET", "/chats", out)
+  wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+  hub_must(wake_asleep_sent(h).length() == 0, "a read wakes nothing")
+  let before = out.length()
+  h.request("POST", "/adb", out, headers=[(PASSIVE_HEADER, "1")])
+  h.drain()
+  hub_must(wake_asleep_sent(h).length() == 0, "no wake asked of the Hub")
+  hub_must(out.length() == before + 1 && out[before] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")), "answered as asleep")
+  h.request("POST", "/adb", out)
+  h.drain()
+  hub_must(wake_asleep_sent(h).length() == 1, "an ask a person made wakes it")
+  h.stop()
+}

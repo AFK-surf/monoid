@@ -901,7 +901,8 @@ fn ClientCore::adb_sync(self : ClientCore) -> Unit {
 
 /// An ask of station `st` (`askAt`: `POST /adb {adb: {...ask, phone}}`): what it answered, or its words as the error,
 /// `true` beside where the station said them (it refused) rather than was not reached. `cap`, where given, must stand
-/// as it is sent and as it answers (`#askGuarded`).
+/// as it is sent and as it answers (`#askGuarded`). `passive`: an ask no person made of this station (`PASSIVE_HEADER`):
+/// one the Hub keeps asleep is not woken for it.
 fn ClientCore::adb_ask_k(
   self : ClientCore,
   st : String,
@@ -911,6 +912,7 @@ fn ClientCore::adb_ask_k(
   may : () -> Bool = fn() -> Bool { true },
   transport : Option[StationTransport] = None,
   lifetime : Option[effect::EffectScope] = None,
+  passive : Bool = false,
 ) -> Unit {
   let lang = self.lang
   let stale = fn() -> protocol::CoreError {
@@ -946,6 +948,7 @@ fn ClientCore::adb_ask_k(
   fields.push(("phone", base_codec::json_str(self.device_id)))
   let body = base_codec::json_stringify(base_codec::json_obj([("adb", base_codec::json_obj(fields))])).to_bytes()
   let headers = [("accept", "application/json"), ("content-type", "application/json"), ("stillfail-lang", lang)]
+  if passive { headers.push((PASSIVE_HEADER, "1")) }
   let ask_station = fn(done : (effect::Exit[HttpReply]) -> Unit) -> Unit {
     if stands() { (tr.request_k)("POST", "/adb", headers, body, done) }
     else { done(effect::Exit::Interrupted) }
@@ -1011,8 +1014,10 @@ fn ClientCore::adb_ask_k(
 }
 
 /// A station's grants read whole, as it is reached (`readGrants`; one from before grants answers with none): taken only
-/// while what it was asked under stands, what its stream told meanwhile put on top of it again.
-fn ClientCore::adb_read_grants_k(self : ClientCore, st : String, k : () -> Unit) -> Unit {
+/// while what it was asked under stands, what its stream told meanwhile put on top of it again. A read nobody asked of
+/// the station (a refresh, the sharing page shown) does not wake one the Hub keeps asleep: its grants stay noted and
+/// are read as its stream opens (`adb_station_opened`). `asked`: a person's decision waits on it, which wakes it.
+fn ClientCore::adb_read_grants_k(self : ClientCore, st : String, k : () -> Unit, asked : Bool = false) -> Unit {
   let cap = self.adb_cap(st)
   let read = self.adb.asked()
   // (the stream opening noted as it is asked: a later one stays noted whatever this read brings)
@@ -1021,7 +1026,7 @@ fn ClientCore::adb_read_grants_k(self : ClientCore, st : String, k : () -> Unit)
     self.adb_grants_read(st, cap, read, match r { Ok(j) => Some(j); Err(_) => None }, noted=noted)
     self.adb.read_over(read)
     k()
-  })
+  }, passive=!asked)
 }
 
 fn ClientCore::adb_grants_read(self : ClientCore, st : String, cap : Option[(String, Int64)], read : Int, r : Option[base_codec::Json], noted~ : Option[Int] = None) -> Unit {

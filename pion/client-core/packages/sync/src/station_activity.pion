@@ -54,9 +54,9 @@ pub let NO_HEDGE_HEADER : String = "stillfail-no-hedge"
 pub let BULK_HEADER : String = "stillfail-bulk"
 pub let BULK_LANE_HEADER : String = "stillfail-bulk-lane"
 pub let WAKE_HEADER : String = "stillfail-wake"
-/// A write no person asked of its station (what the core carries to a workspace's stations by itself): it never wakes
-/// a station the Hub keeps asleep (`wake_intent`), fails `station_sleeping` there and stays owed till the station's
-/// stream opens. Said to the wire alone, stripped before it is sent.
+/// A write no person asked of its station (what the core carries to a workspace's stations by itself, a read of it
+/// sent as a `POST`): it never wakes a station the Hub keeps asleep (`wake_intent`), fails `station_sleeping` there and
+/// stays owed till the station's stream opens. Said to the wire alone, stripped before it is sent.
 pub let PASSIVE_HEADER : String = "stillfail-passive"
 /// Why the Hub handed the request to the P2P link (`requests.ts` `HUB_FALLBACK_CODE`): said on its dial's span as
 /// `stillfail.hub_fallback_code` (`hub_fallback_said`), said to the wire alone, stripped before it is sent.
