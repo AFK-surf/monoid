@@ -670,51 +670,92 @@ test "standalone sleep: fail-open retry commits on second attempt, local_asked 5
   p_bg.request_head(q_fg, fg_head, 5000L, 105L)
   debug_assert(!q_fg.background && p_bg.inbox.busy.activity_seq.load() > seq_bg0, "foreground inbound chat.post bumps activity_seq")
 
-  // Full-path describe health probe tests using the exact Exchange placed in net.active by pool_accept_stream
-  // (no synthetic second Exchange and no net.active.clear()):
+  // Full-path describe health probe tests driven strictly via `peer_completed`
+  // (Accept -> encoded Read -> Reply -> End -> EOF) with a registered remote peer:
   let peer_id = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-  let desc_head = base_codec::json_obj([("workspace", base_codec::json_str("01HZZZZZZZZZZZZZZZZZZZZZZZ")), ("request", base_codec::json_obj([("method", base_codec::json_str("describe"))]))])
-  let accept_stream_exchange = fn(pl : Plane, conn : Int64, sid : Int64, at : Int64, s : Int64) -> Exchange {
-    let acc = match pl.net.pool.inbound.get(conn) { Some(ic) => ic.accept_call_id; None => panic("missing inbound conn") }
-    pl.pool_accept_stream(ss_dummy_exchange(acc, stage=Step::AcceptStream, connection=conn), sid, at, s)
+  let ws_id = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let encode_req = fn(method : String) -> Bytes {
+    match station_mesh::encode_peer_request(station_mesh::PeerRequestEnvelope::{ workspace: ws_id, request: base_codec::json_obj([("method", base_codec::json_str(method))]), has_bytes: false }, true) {
+      Ok(b) => b
+      Err(e) => panic("encode_peer_request failed: " + e)
+    }
+  }
+  let find_stream_q = fn(pl : Plane, conn : Int64, sid : Int64) -> Option[Exchange] {
     for k in pl.net.active.keys() {
       match pl.net.active.get(k) {
-        Some(q) if q.connection == conn && q.stream == sid && q.stage is Step::Read => return q
+        Some(q) if q.connection == conn && q.stream == sid && !(q.stage is Step::AcceptStream) => return Some(q)
         _ => ()
       }
     }
-    panic("expected Read Exchange from pool_accept_stream")
+    None
   }
-  let dispatch_head = fn(pl : Plane, q : Exchange, head : base_codec::Json, at : Int64, s : Int64) -> Unit {
-    // Mirror `completed()` removing the finished Read call before invoking `request_head`.
-    pl.remove_active(q)
-    pl.request_head(q, head, at, s)
+  let accept_via_completed = fn(pl : Plane, conn : Int64, sid : Int64, at : Int64, s : Int64) -> Exchange {
+    let acc_id = match pl.net.pool.inbound.get(conn) { Some(ic) => ic.accept_call_id; None => panic("missing inbound conn") }
+    let ok = pl.peer_completed(host_shim::ShellDone::{ id: acc_id, error: "", json: "{\"id\":" + sid.to_string() + "}", bytes: None }, at, s)
+    debug_assert(ok, "accept completion handled")
+    match find_stream_q(pl, conn, sid) {
+      Some(q) => q
+      None => panic("expected Read Exchange from peer_completed accept")
+    }
   }
-  let release_stream_exchange = fn(pl : Plane, q : Exchange, at : Int64) -> Unit {
-    pl.remove_active(q)
-    q.stream = -1L
-    pl.end_exchange(q, Ok(PeerAnswer::of(base_codec::json_null(), None)), at)
+  let send_req_head = fn(pl : Plane, q : Exchange, method : String, at : Int64, s : Int64) -> Unit {
+    let head = encode_req(method)
+    let ok = pl.peer_completed(host_shim::ShellDone::{ id: q.call_id, error: "", json: "{}", bytes: Some(head) }, at, s)
+    debug_assert(ok, "read head completion handled")
   }
-  let only_idle_accept = fn(pl : Plane, conn : Int64) -> Bool {
-    for k in pl.net.active.keys() {
-      match pl.net.active.get(k) {
-        Some(q) => if !(q.stage is Step::AcceptStream && q.connection == conn) { return false }
-        None => ()
+  let finish_reply_and_eof = fn(pl : Plane, conn : Int64, sid : Int64, at : Int64, s : Int64) -> Unit {
+    let mut steps = 0
+    while steps < 8 {
+      steps += 1
+      match find_stream_q(pl, conn, sid) {
+        Some(q) => {
+          let ok = pl.peer_completed(host_shim::ShellDone::{ id: q.call_id, error: "", json: "{}", bytes: None }, at, s)
+          debug_assert(ok, "reply/end completion handled")
+        }
+        None => break
       }
     }
-    true
+    for cid in pl.net.pool.draining_reads.keys() {
+      match pl.net.pool.draining_reads.get(cid) {
+        Some(dr) if dr.sid == sid => {
+          let ok = pl.peer_completed(host_shim::ShellDone::{ id: cid, error: "", json: "{}", bytes: Some(Bytes::new(0)) }, at, s)
+          debug_assert(ok, "drain EOF handled")
+        }
+        _ => ()
+      }
+    }
+  }
+  let assert_only_one_accept = fn(pl : Plane, conn : Int64, label : String) -> Unit {
+    let acc_id = match pl.net.pool.inbound.get(conn) { Some(ic) => ic.accept_call_id; None => panic(label + ": missing inbound conn") }
+    debug_assert(acc_id != 0L, label + ": accept_call_id active")
+    debug_assert(pl.net.active.length() == 1, label + ": net.active has exactly 1 entry, got " + pl.net.active.length().to_string())
+    match pl.net.active.get(acc_id) {
+      Some(q) => debug_assert(q.stage is Step::AcceptStream && q.connection == conn, label + ": single entry is valid AcceptStream")
+      None => panic(label + ": accept_call_id missing from net.active")
+    }
+    match pl.net.pool.inbound.get(conn) {
+      Some(ic) => debug_assert(ic.in_flight == 0, label + ": ic.in_flight == 0")
+      None => panic(label + ": missing inbound conn")
+    }
   }
 
-  // (1) Mid-window (151s) describe probe crosses sample without clearing idle_since; sleeps on time at 301s.
+  // (1) Mid-window (151s) describe probe via peer_completed: reply includes peerPool:true,
+  //     preserves idle_since, leaves exactly 1 AcceptStream, sleeps on time at 301s.
   let desc_slept = AtomicInt::new(0)
+  let desc_reply = [""]
   let p_desc = ss_make_plane(w, "/ss-desc-probe-mid", env_mode="serverless", idle_ms=300000L, on_sleep=Some(fn() -> Bool { desc_slept.store(1); true }), extra_peer=peer_id)
-  p_desc.gate.shell_tap = Some(fn(_ : String, _ : String, _ : Option[Bytes]) -> Unit {})
+  p_desc.gate.shell_tap = Some(fn(op : String, _args : String, bytes : Option[Bytes]) -> Unit {
+    if op == "istream.write" {
+      match bytes { Some(b) => desc_reply[0] = desc_reply[0] + b.to_string(); None => () }
+    }
+  })
   p_desc.hub_on_change(1000L, 100L)
   p_desc.hub_answers_tick(1000L, 100L)
   let seq_desc0 = p_desc.inbox.busy.activity_seq.load()
   p_desc.pool_accept_inbound(55L, peer_id, false, 1000L)
-  let q_desc = accept_stream_exchange(p_desc, 55L, 888L, 150000L, 250L)
-  dispatch_head(p_desc, q_desc, desc_head, 150000L, 250L)
+  let q_desc = accept_via_completed(p_desc, 55L, 888L, 150000L, 250L)
+  send_req_head(p_desc, q_desc, "describe", 150000L, 250L)
+  debug_assert(desc_reply[0].contains("\"peerPool\":true"), "describe reply includes peerPool:true")
   debug_assert(q_desc.background && !p_desc.standalone_idle() && !p_desc.standalone_foreground_busy(), "in-flight describe defers sleep without foreground busy")
   p_desc.hub_answers_tick(151000L, 251L)
   debug_assert(desc_slept.load() == 0, "does not sleep during mid-window describe probe")
@@ -722,8 +763,8 @@ test "standalone sleep: fail-open retry commits on second attempt, local_asked 5
     Some(st) => debug_assert(st.idle_since == Some(1000L), "mid-window describe preserves idle_since")
     None => panic("expected standalone_sleep armed")
   }
-  release_stream_exchange(p_desc, q_desc, 151010L)
-  debug_assert(only_idle_accept(p_desc, 55L), "only idle AcceptStream remains after release")
+  finish_reply_and_eof(p_desc, 55L, 888L, 151010L, 251L)
+  assert_only_one_accept(p_desc, 55L, "p_desc")
   debug_assert(p_desc.inbox.busy.activity_seq.load() == seq_desc0, "describe probe never advances activity_seq")
   p_desc.hub_answers_tick(301000L, 401L)
   debug_assert(desc_slept.load() == 1, "sleeps at original 301s deadline despite mid-window describe probe")
@@ -735,31 +776,33 @@ test "standalone sleep: fail-open retry commits on second attempt, local_asked 5
   p_desc2.hub_on_change(1000L, 100L)
   p_desc2.hub_answers_tick(1000L, 100L)
   p_desc2.pool_accept_inbound(56L, peer_id, false, 1000L)
-  let q_desc2 = accept_stream_exchange(p_desc2, 56L, 889L, 300500L, 400L)
-  dispatch_head(p_desc2, q_desc2, desc_head, 300500L, 400L)
+  let q_desc2 = accept_via_completed(p_desc2, 56L, 889L, 300500L, 400L)
+  send_req_head(p_desc2, q_desc2, "describe", 300500L, 400L)
   p_desc2.hub_answers_tick(301000L, 401L)
   debug_assert(desc2_slept.load() == 0, "does not sleep while describe probe is in flight at threshold")
   match p_desc2.hub.standalone_sleep {
     Some(st) => debug_assert(st.idle_since == Some(1000L), "threshold describe preserves idle_since")
     None => panic("expected standalone_sleep armed")
   }
-  release_stream_exchange(p_desc2, q_desc2, 301010L)
-  debug_assert(only_idle_accept(p_desc2, 56L), "only idle AcceptStream remains on p_desc2")
+  finish_reply_and_eof(p_desc2, 56L, 889L, 301010L, 401L)
+  assert_only_one_accept(p_desc2, 56L, "p_desc2")
   p_desc2.hub_answers_tick(331000L, 431L)
   debug_assert(desc2_slept.load() == 1, "sleeps at next sample (331s) right after threshold describe releases")
 
-  // (3) Concurrent real foreground RPC (session.list) while describe is in flight still resets idle_since.
+  // (3) Concurrent real foreground RPC (session.list) with registered sink receives request & resets idle_since.
   let p_desc3 = ss_make_plane(w, "/ss-desc-fg-conc", env_mode="serverless", idle_ms=300000L, on_sleep=Some(fn() -> Bool { true }), extra_peer=peer_id)
   p_desc3.gate.shell_tap = Some(fn(_ : String, _ : String, _ : Option[Bytes]) -> Unit {})
+  let list_q = PeerQueue::new()
+  p_desc3.serve(["session.list"], base_codec::json_obj([]), list_q, 0L, [], "", None)
   p_desc3.hub_on_change(1000L, 100L)
   p_desc3.hub_answers_tick(1000L, 100L)
   let seq_desc3 = p_desc3.inbox.busy.activity_seq.load()
   p_desc3.pool_accept_inbound(57L, peer_id, false, 1000L)
-  let q_d3 = accept_stream_exchange(p_desc3, 57L, 890L, 150000L, 250L)
-  dispatch_head(p_desc3, q_d3, desc_head, 150000L, 250L)
-  let q_fg3 = accept_stream_exchange(p_desc3, 57L, 891L, 150500L, 250L)
-  let list_head = base_codec::json_obj([("workspace", base_codec::json_str("01HZZZZZZZZZZZZZZZZZZZZZZZ")), ("request", base_codec::json_obj([("method", base_codec::json_str("session.list"))]))])
-  dispatch_head(p_desc3, q_fg3, list_head, 150500L, 250L)
+  let q_d3 = accept_via_completed(p_desc3, 57L, 890L, 150000L, 250L)
+  send_req_head(p_desc3, q_d3, "describe", 150000L, 250L)
+  let q_fg3 = accept_via_completed(p_desc3, 57L, 891L, 150500L, 250L)
+  send_req_head(p_desc3, q_fg3, "session.list", 150500L, 250L)
+  debug_assert(list_q.try_take() is Some(_), "session.list sink received the request")
   debug_assert(!q_fg3.background && p_desc3.standalone_foreground_busy(), "concurrent session.list marks foreground busy")
   debug_assert(p_desc3.inbox.busy.activity_seq.load() > seq_desc3, "concurrent session.list advances activity_seq")
   p_desc3.hub_answers_tick(151000L, 251L)
@@ -767,8 +810,8 @@ test "standalone sleep: fail-open retry commits on second attempt, local_asked 5
     Some(st) => debug_assert(st.idle_since.is_none(), "concurrent session.list resets idle_since")
     None => panic("expected standalone_sleep armed")
   }
-  release_stream_exchange(p_desc3, q_fg3, 151010L)
-  release_stream_exchange(p_desc3, q_d3, 151020L)
+  finish_reply_and_eof(p_desc3, 57L, 891L, 151010L, 251L)
+  finish_reply_and_eof(p_desc3, 57L, 890L, 151020L, 251L)
 
   // (4) Early-exit describe while peers_current=false does NOT advance activity_seq on release.
   let p_desc4 = ss_make_plane(w, "/ss-desc-early", env_mode="serverless", idle_ms=300000L, on_sleep=Some(fn() -> Bool { true }), extra_peer=peer_id)
@@ -776,11 +819,59 @@ test "standalone sleep: fail-open retry commits on second attempt, local_asked 5
   p_desc4.client.store.peers_current = false
   let seq_desc4 = p_desc4.inbox.busy.activity_seq.load()
   p_desc4.pool_accept_inbound(58L, peer_id, false, 1000L)
-  let q_d4 = accept_stream_exchange(p_desc4, 58L, 892L, 2000L, 102L)
-  dispatch_head(p_desc4, q_d4, desc_head, 2000L, 102L)
+  let q_d4 = accept_via_completed(p_desc4, 58L, 892L, 2000L, 102L)
+  send_req_head(p_desc4, q_d4, "describe", 2000L, 102L)
   debug_assert(q_d4.background, "early-exit describe still marked background before peers_current check")
-  release_stream_exchange(p_desc4, q_d4, 2010L)
+  finish_reply_and_eof(p_desc4, 58L, 892L, 2010L, 102L)
+  assert_only_one_accept(p_desc4, 58L, "p_desc4")
   debug_assert(p_desc4.inbox.busy.activity_seq.load() == seq_desc4, "early-exit describe release never advances activity_seq")
+
+  // (5) Pure-background pool.dialing preserves idle_since across 301s (sleeps at 331s); mixed foreground resets it.
+  let d_slept = AtomicInt::new(0)
+  let p_dial = ss_make_plane(w, "/ss-dial-bg", env_mode="serverless", idle_ms=300000L, on_sleep=Some(fn() -> Bool { d_slept.store(1); true }), extra_peer=peer_id)
+  p_dial.hub_on_change(1000L, 100L)
+  p_dial.hub_answers_tick(1000L, 100L)
+  let bg_w = ss_dummy_exchange(200L)
+  bg_w.background = true
+  let ds_bg = DialState::{ dial_id: 1L, mux_gen: 0L, key: "kbg", peer: peer_id, workspace: ws_id, outside: false, call_id: 201L, abandoned: false, waiters: [bg_w] }
+  p_dial.net.pool.dialing.set("kbg", ds_bg)
+  p_dial.hub_answers_tick(301000L, 401L)
+  debug_assert(d_slept.load() == 0, "pure-background dialing defers sleep at 301s")
+  match p_dial.hub.standalone_sleep {
+    Some(st) => debug_assert(st.idle_since == Some(1000L), "pure-background dialing preserves idle_since")
+    None => panic("expected standalone_sleep armed")
+  }
+  let _ = p_dial.net.pool.dialing.remove("kbg")
+  p_dial.hub_answers_tick(331000L, 431L)
+  debug_assert(d_slept.load() == 1, "sleeps at 331s after pure-background dialing cleared")
+
+  let p_dial_mix = ss_make_plane(w, "/ss-dial-mix", env_mode="serverless", idle_ms=300000L, on_sleep=Some(fn() -> Bool { true }), extra_peer=peer_id)
+  p_dial_mix.hub_on_change(1000L, 100L)
+  p_dial_mix.hub_answers_tick(1000L, 100L)
+  let fg_w = ss_dummy_exchange(202L)
+  fg_w.background = false
+  p_dial_mix.net.pool.dialing.set("kmix", DialState::{ dial_id: 2L, mux_gen: 0L, key: "kmix", peer: peer_id, workspace: ws_id, outside: false, call_id: 203L, abandoned: false, waiters: [bg_w, fg_w] })
+  p_dial_mix.hub_answers_tick(301000L, 401L)
+  match p_dial_mix.hub.standalone_sleep {
+    Some(st) => debug_assert(st.idle_since.is_none(), "mixed foreground dialing waiter resets idle_since")
+    None => panic("expected standalone_sleep armed")
+  }
+
+  // (6) Background draining_reads preserves idle_since across 301s; sleeps at 331s after EOF.
+  let dr_slept = AtomicInt::new(0)
+  let p_dr = ss_make_plane(w, "/ss-drain-bg", env_mode="serverless", idle_ms=300000L, on_sleep=Some(fn() -> Bool { dr_slept.store(1); true }), extra_peer=peer_id)
+  p_dr.hub_on_change(1000L, 100L)
+  p_dr.hub_answers_tick(1000L, 100L)
+  p_dr.net.pool.draining_reads.set(300L, DrainRead::{ sid: 999L, deadline: 500000L, reads: 1, background: true })
+  p_dr.hub_answers_tick(301000L, 401L)
+  debug_assert(dr_slept.load() == 0, "background draining_read defers sleep at 301s")
+  match p_dr.hub.standalone_sleep {
+    Some(st) => debug_assert(st.idle_since == Some(1000L), "background draining_read preserves idle_since")
+    None => panic("expected standalone_sleep armed")
+  }
+  debug_assert(p_dr.pool_drain_completed(host_shim::ShellDone::{ id: 300L, error: "", json: "{}", bytes: Some(Bytes::new(0)) }, 301010L), "EOF clears background draining_read")
+  p_dr.hub_answers_tick(331000L, 431L)
+  debug_assert(dr_slept.load() == 1, "sleeps at 331s after background draining_read EOF")
 
   // EnrollState::is_busy blocks WaitAnswer / WriteReply / active Watching, allows idle Watching / WaitClosed.
   let p_en = ss_make_plane(w, "/ss-enroll-busy", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { true }))

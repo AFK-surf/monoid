@@ -672,7 +672,7 @@ fn Plane::pool_release_outbound(self : Plane, q : Exchange, now : Int64) -> Unit
         Some(s) => self.front_drain_response(q.stream, s, now)
         None => ()
       }
-      None => self.pool_drain_recv(q.stream, now)
+      None => self.pool_drain_recv(q.stream, now, background=q.background)
     }
     q.stream = -1L
   }
@@ -886,6 +886,52 @@ fn PeerPool::is_busy(self : PeerPool) -> Bool {
     match self.inbound.get(k) {
       Some(ic) if ic.in_flight > 0 => return true
       _ => ()
+    }
+  }
+  false
+}
+
+fn PeerPool::has_foreground_work(self : PeerPool, bg_by_conn : Map[Int64, Int]) -> Bool {
+  if self.closing_by_conn.length() > 0 || self.busy_replies.length() > 0 || self.busy_finishes.length() > 0 {
+    return true
+  }
+  for k in self.dialing.keys() {
+    match self.dialing.get(k) {
+      Some(d) => {
+        if d.waiters.is_empty() { return true }
+        for w in d.waiters {
+          if !w.background { return true }
+        }
+      }
+      None => ()
+    }
+  }
+  for cid in self.draining_reads.keys() {
+    match self.draining_reads.get(cid) {
+      Some(dr) if !dr.background => return true
+      _ => ()
+    }
+  }
+  for k in self.conns.keys() {
+    match self.conns.get(k) {
+      Some(pc) => {
+        for wc in pc.waiting_close {
+          if !wc.exchange.background { return true }
+        }
+        for pq in pc.pending_probe {
+          if !pq.background { return true }
+        }
+        if pc.in_flight > 0 && bg_by_conn.get(pc.conn).unwrap_or(0) < pc.in_flight { return true }
+      }
+      None => ()
+    }
+  }
+  for k in self.inbound.keys() {
+    match self.inbound.get(k) {
+      Some(ic) => {
+        if ic.in_flight > 0 && bg_by_conn.get(ic.conn).unwrap_or(0) < ic.in_flight { return true }
+      }
+      None => ()
     }
   }
   false

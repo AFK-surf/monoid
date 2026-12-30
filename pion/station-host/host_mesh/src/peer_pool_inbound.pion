@@ -85,12 +85,13 @@ struct DrainRead {
   sid : Int64
   deadline : Int64
   reads : Int
+  background : Bool
 }
 
-fn Plane::pool_drain_recv(self : Plane, sid : Int64, now : Int64) -> Unit {
+fn Plane::pool_drain_recv(self : Plane, sid : Int64, now : Int64, background~ : Bool = false) -> Unit {
   if sid < 0L || self.front.is_some() { return }
   let cid = self.issue(mesh_door::direct_istream_read(sid))
-  self.net.pool.draining_reads.set(cid, DrainRead::{ sid: sid, deadline: now + DRAIN_FIN_MS, reads: 1 })
+  self.net.pool.draining_reads.set(cid, DrainRead::{ sid: sid, deadline: now + DRAIN_FIN_MS, reads: 1, background })
 }
 
 fn Plane::pool_drain_completed(self : Plane, d : host_shim::ShellDone, now : Int64) -> Bool {
@@ -103,7 +104,7 @@ fn Plane::pool_drain_completed(self : Plane, d : host_shim::ShellDone, now : Int
     return true
   }
   let cid = self.issue(mesh_door::direct_istream_read(dr.sid))
-  self.net.pool.draining_reads.set(cid, DrainRead::{ sid: dr.sid, deadline: dr.deadline, reads: dr.reads + 1 })
+  self.net.pool.draining_reads.set(cid, DrainRead::{ sid: dr.sid, deadline: dr.deadline, reads: dr.reads + 1, background: dr.background })
   true
 }
 
@@ -132,7 +133,7 @@ fn Plane::pool_drain_close_all(self : Plane) -> Unit {
 fn Plane::pool_release_inbound(self : Plane, q : Exchange, now : Int64) -> Bool {
   if q.pooled || q.connection < 0L { return false }
   if self.front.is_none() && q.stream >= 0L && q.frame.head.is_some() && !q.frame.eof {
-    self.pool_drain_recv(q.stream, now)
+    self.pool_drain_recv(q.stream, now, background=q.background)
     q.stream = -1L
   }
   let conn = q.connection

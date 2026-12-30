@@ -177,9 +177,6 @@ fn Plane::standalone_idle(self : Plane) -> Bool {
 fn Plane::standalone_foreground_busy(self : Plane) -> Bool {
   if self.standalone_non_peer_busy() { return true }
   let pool = self.net.pool
-  if pool.dialing.length() > 0 || pool.closing_by_conn.length() > 0 || pool.busy_replies.length() > 0 || pool.busy_finishes.length() > 0 || pool.draining_reads.length() > 0 {
-    return true
-  }
   let bg_by_conn : Map[Int64, Int] = Map::new()
   for id in self.net.active.keys() {
     match self.net.active.get(id) {
@@ -193,24 +190,7 @@ fn Plane::standalone_foreground_busy(self : Plane) -> Bool {
       None => ()
     }
   }
-  for k in pool.conns.keys() {
-    match pool.conns.get(k) {
-      Some(pc) => {
-        if pc.waiting_close.length() > 0 || pc.pending_probe.length() > 0 { return true }
-        if pc.in_flight > 0 && bg_by_conn.get(pc.conn).unwrap_or(0) < pc.in_flight { return true }
-      }
-      None => ()
-    }
-  }
-  for k in pool.inbound.keys() {
-    match pool.inbound.get(k) {
-      Some(ic) => {
-        if ic.in_flight > 0 && bg_by_conn.get(ic.conn).unwrap_or(0) < ic.in_flight { return true }
-      }
-      None => ()
-    }
-  }
-  false
+  pool.has_foreground_work(bg_by_conn)
 }
 
 fn Plane::standalone_sleep_tick(self : Plane, now : Int64) -> Unit {
