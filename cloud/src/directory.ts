@@ -1243,6 +1243,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#compute.platformCleanupDue(limit);
   }
 
+  platformCleanupRetry(id: string) {
+    return this.#compute.platformCleanupRetry(id);
+  }
+
   platformCleanupDone(id: string) {
     return this.#compute.platformCleanupDone(id);
   }

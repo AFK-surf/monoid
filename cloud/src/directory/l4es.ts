@@ -22,6 +22,10 @@ export const L4ES_SUMMARY_COLUMNS = "l4es_url AS url, l4es_org_id AS org_id, l4e
 
 /** How long an authorization begun at L4ES may take to come back (RFC 6749 §10.12's state, RFC 7636's verifier). */
 export const L4ES_GRANT_TTL_SEC = 10 * 60;
+/** Grace period before cron reconciles an in-flight cancelled platform create, covering the upstream create window. */
+const PLATFORM_CLEANUP_GRACE_SEC = 90;
+/** Backoff before cron retries a failed platform cleanup deletion so failing rows cannot starve newer ones. */
+const PLATFORM_CLEANUP_BACKOFF_SEC = 60;
 
 /** The sizes a managed station is made in: L4ES's default, or its operator's `large` preset (`SBX_SANDBOX_SIZES`). */
 export const MANAGED_SIZES = ["standard", "large"] as const;
@@ -446,10 +450,37 @@ export class DirectoryCompute {
     };
   }
 
-  /** The provider made it: its sandbox id noted. Returns false if the row was deleted meanwhile. */
+  /** The provider made it: its sandbox id noted. Returns false if cancelled or deleted meanwhile. */
   managedMade(workspace: string, id: string, externalId: number): boolean {
-    const res = this.#db.ctx.storage.sql.exec("UPDATE managed_stations SET external_id = ? WHERE workspace = ? AND id = ?", String(externalId), workspace, id);
-    return res.rowsWritten > 0;
+    let saved = false;
+    let removedPlatform = false;
+    let hadHub = false;
+    const wsHub = this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null;
+    this.#db.ctx.storage.transactionSync(() => {
+      const row = this.#db.one("SELECT enrollment, pool FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+      const cancelling = Boolean(this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ?", id));
+      if (!row || cancelling) {
+        if (row) {
+          hadHub = Boolean(this.#host.hubUrlForWorkspace(workspace, wsHub));
+          if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
+          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+          removedPlatform = row.pool === "platform";
+        }
+        if (cancelling) {
+          this.#db.run("INSERT OR REPLACE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, nowSeconds());
+        }
+        return;
+      }
+      this.#db.run("UPDATE managed_stations SET external_id = ? WHERE workspace = ? AND id = ?", String(externalId), workspace, id);
+      saved = true;
+    });
+    if (!saved && hadHub && !this.#host.hubUrlForWorkspace(workspace, wsHub)) this.#host.hubChanged(workspace);
+    if (!saved && removedPlatform) {
+      this.#host.changed(workspace, false, [], null, "none");
+      const w = this.#db.one("SELECT created_by, cloud_stations FROM workspaces WHERE id = ?", workspace);
+      if (w && w.cloud_stations === null) notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (w.created_by as string | null) ?? null);
+    }
+    return saved;
   }
 
   /**
@@ -459,23 +490,51 @@ export class DirectoryCompute {
    */
   managedFailed(workspace: string, id: string, leftAtProvider: boolean): void {
     const row = this.#db.one("SELECT enrollment, pool FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL AND failed IS NULL", workspace, id);
+    if (!leftAtProvider) {
+      const wsHub = row ? (this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null) : null;
+      const hadHub = Boolean(row) && Boolean(this.#host.hubUrlForWorkspace(workspace, wsHub));
+      this.#db.ctx.storage.transactionSync(() => {
+        if (row) {
+          if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
+          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+        }
+        this.#db.run("DELETE FROM platform_l4es_cleanup WHERE id = ?", id);
+      });
+      if (!row) return;
+      if (hadHub && !this.#host.hubUrlForWorkspace(workspace, wsHub)) this.#host.hubChanged(workspace);
+      this.#host.changed(workspace, false, [], null, "none");
+      if (row.pool === "platform") {
+        const w = this.#db.one("SELECT created_by, cloud_stations FROM workspaces WHERE id = ?", workspace);
+        if (w && w.cloud_stations === null) notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (w.created_by as string | null) ?? null);
+      }
+      return;
+    }
+    const cancelling = Boolean(this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ?", id));
+    if (cancelling) {
+      const wsHub = row ? (this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null) : null;
+      const hadHub = Boolean(row) && Boolean(this.#host.hubUrlForWorkspace(workspace, wsHub));
+      this.#db.ctx.storage.transactionSync(() => {
+        if (row) {
+          if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
+          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+        }
+        this.#db.run("UPDATE platform_l4es_cleanup SET at = ? WHERE id = ?", nowSeconds(), id);
+      });
+      if (!row) return;
+      if (hadHub && !this.#host.hubUrlForWorkspace(workspace, wsHub)) this.#host.hubChanged(workspace);
+      this.#host.changed(workspace, false, [], null, "none");
+      if (row.pool === "platform") {
+        const w = this.#db.one("SELECT created_by, cloud_stations FROM workspaces WHERE id = ?", workspace);
+        if (w && w.cloud_stations === null) notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (w.created_by as string | null) ?? null);
+      }
+      return;
+    }
     if (!row) return;
-    const wsHub = leftAtProvider ? null : (this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null);
-    const hadHub = !leftAtProvider && Boolean(this.#host.hubUrlForWorkspace(workspace, wsHub));
     this.#db.ctx.storage.transactionSync(() => {
       if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-      if (leftAtProvider) this.#db.run("UPDATE managed_stations SET failed = 1, enrollment = NULL WHERE workspace = ? AND id = ?", workspace, id);
-      else {
-        this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
-        this.#db.run("DELETE FROM platform_l4es_cleanup WHERE id = ?", id);
-      }
+      this.#db.run("UPDATE managed_stations SET failed = 1, enrollment = NULL WHERE workspace = ? AND id = ?", workspace, id);
     });
-    if (hadHub && !this.#host.hubUrlForWorkspace(workspace, wsHub)) this.#host.hubChanged(workspace);
     this.#host.changed(workspace, false, [], null, "none");
-    if (!leftAtProvider && row.pool === "platform") {
-      const w = this.#db.one("SELECT created_by, cloud_stations FROM workspaces WHERE id = ?", workspace);
-      if (w && w.cloud_stations === null) notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (w.created_by as string | null) ?? null);
-    }
   }
 
   /**
@@ -519,20 +578,26 @@ export class DirectoryCompute {
   async deleting(sub: string, workspace: string, id: string): Promise<{ pool: ManagedPool; l4es: L4esAccess | null }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
-    const row = this.#db.one("SELECT pool FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    const row = this.#db.one("SELECT pool, station, external_id, failed FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!row) fail(404, "managed_not_found");
     if (row!.pool === "platform") {
       if (!parsePlatformL4es(this.#db.env)) fail(503, "l4es_platform_not_configured");
+      if (row!.station === null && row!.external_id === null && !row!.failed) {
+        this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, nowSeconds() + PLATFORM_CLEANUP_GRACE_SEC);
+      }
       return { pool: "platform", l4es: null };
     }
     const l4es = await this.#usable(workspace);
     // (asked again after the await: role, writability, or the station record may have changed while unsealing)
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
-    const again = this.#db.one("SELECT pool FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    const again = this.#db.one("SELECT pool, station, external_id, failed FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!again) fail(404, "managed_not_found");
     if (again!.pool === "platform") {
       if (!parsePlatformL4es(this.#db.env)) fail(503, "l4es_platform_not_configured");
+      if (again!.station === null && again!.external_id === null && !again!.failed) {
+        this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, nowSeconds() + PLATFORM_CLEANUP_GRACE_SEC);
+      }
       return { pool: "platform", l4es: null };
     }
     return { pool: "workspace", l4es };
@@ -552,7 +617,7 @@ export class DirectoryCompute {
     this.#db.ctx.storage.transactionSync(() => {
       if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
       this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
-      if (inFlightPlatform) this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, nowSeconds());
+      if (inFlightPlatform) this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, nowSeconds() + PLATFORM_CLEANUP_GRACE_SEC);
     });
     if (stillMember) await this.#removeStation(sub, workspace, row.station as string);
     else this.#host.changed(workspace, false, [], null, "none");
@@ -566,9 +631,14 @@ export class DirectoryCompute {
     return { ok: true };
   }
 
-  /** Platform station creates cancelled mid-flight still awaiting confirmed sandbox + volume deletion at L4ES. */
+  /** Platform station creates cancelled mid-flight that are due for sandbox + volume deletion at L4ES. */
   platformCleanupDue(limit: number): string[] {
-    return this.#db.rows("SELECT id FROM platform_l4es_cleanup ORDER BY at LIMIT ?", limit).map((r) => r.id as string);
+    return this.#db.rows("SELECT id FROM platform_l4es_cleanup WHERE at <= ? ORDER BY at LIMIT ?", nowSeconds(), limit).map((r) => r.id as string);
+  }
+
+  /** Backs off a failed platform cleanup entry so newer queued entries are not starved. */
+  platformCleanupRetry(id: string): void {
+    this.#db.run("UPDATE platform_l4es_cleanup SET at = ? WHERE id = ?", nowSeconds() + PLATFORM_CLEANUP_BACKOFF_SEC, id);
   }
 
   /** Marks a cancelled platform station's sandbox and volume cleanup confirmed complete. */

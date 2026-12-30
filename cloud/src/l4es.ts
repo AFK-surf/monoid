@@ -651,6 +651,7 @@ export async function settleStarting(env: Env): Promise<void> {
     const boundedWait = Number.isFinite(waitMs) ? waitMs : VOLUME_WAIT_MS;
     for (const id of await dir.platformCleanupDue(STARTING_READS)) {
       if ((await removeAtL4es(platform, id, boundedWait)) === null) await dir.platformCleanupDone(id);
+      else await dir.platformCleanupRetry(id);
     }
   }
 }

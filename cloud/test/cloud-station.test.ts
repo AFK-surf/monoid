@@ -102,7 +102,9 @@ function fakePlatformL4es() {
     sandboxCreateAfterPersist: null as null | { status: number; body: Record<string, unknown> },
     deleteSandboxStatus: null as null | number,
     deleteVolumeStatus: null as null | number,
+    failingDeleteSandboxes: new Set<string>(),
     beforeCreate: null as null | ((name: string) => Promise<void>),
+    onVolumesGet: null as null | (() => Promise<void>),
     deleted: 204,
   };
   const respond = async (request: OutboundRequest) => {
@@ -138,8 +140,10 @@ function fakePlatformL4es() {
       return json(200, { id: sbx.id, name: sbx.name, state: "running", metadata: { monoid_workspace: sbx.workspace, monoid_pool: "platform" } });
     }
     if (request.method === "DELETE" && url.pathname.startsWith(`/api/workspaces/${PLATFORM_ORG}/sandboxes/`)) {
-      if (state.deleteSandboxStatus !== null) return { status: state.deleteSandboxStatus };
       const name = decodeURIComponent(url.pathname.split("/").at(-1)!);
+      if (state.deleteSandboxStatus !== null || state.failingDeleteSandboxes.has(name)) {
+        return { status: state.deleteSandboxStatus ?? 503 };
+      }
       if (!sandboxes.delete(name)) return json(404, { error: `There is no sandbox named ${name}.` });
       return { status: state.deleted };
     }
@@ -150,6 +154,7 @@ function fakePlatformL4es() {
       return { status: state.deleted };
     }
     if (request.method === "GET" && url.pathname === `/api/workspaces/${PLATFORM_ORG}/volumes`) {
+      if (state.onVolumesGet) await state.onVolumesGet();
       return json(200, { volumes: [...volumes].map((name) => ({ name })) });
     }
     if (request.method === "POST" && url.pathname === "/v1/wake") {
@@ -848,6 +853,117 @@ test("R2 regressions: operator delete blocked, durable cleanup queue retries (vo
 
   // Now wsA has no platform stations, so operator delete succeeds.
   assert.equal((await admin("POST", `/v1/admin/workspaces/${wsA}/delete`)).status, 200);
+});
+
+test("R3 regressions: DELETE in-flight race (201/502), premature cron grace window, 400 immediate dequeue, and 17-item rotation backoff", async (t) => {
+  const plat = fakePlatformL4es();
+  const h = await harness({ l4es: { origin: PLATFORM_URL, respond: plat.respond }, l4esPlatform: PLATFORM_JSON });
+  t.after(() => h.close());
+  await putImageManifest(h);
+
+  const bobTokens = await h.login("bob");
+  const bob = h.as(bobTokens);
+  await seedPaidSub(h, bobTokens.subject, "pro");
+  const dir = await h.object("DIRECTORY", "primary");
+  const ws = ((await (await bob("POST", "/v1/workspaces", { name: "R3Ws" })).json()) as { id: string }).id;
+  const cleanupCount = async () => Number(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup"))[0] as any).n);
+  const managedCount = async () => Number(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE workspace = ?", ws))[0] as any).n);
+
+  // 1. DELETE sees 404, pauses on GET /volumes while create lands (both 201 and 502).
+  for (const mode of ["201", "502"] as const) {
+    let releaseCreate!: () => void;
+    const createGate = new Promise<void>((resolve) => { releaseCreate = resolve; });
+    let createDone!: () => void;
+    const createFinished = new Promise<void>((resolve) => { createDone = resolve; });
+    let delPromise: ReturnType<typeof bob> | null = null;
+    let pausedOnce = false;
+    plat.state.sandboxCreateAfterPersist = mode === "502" ? { status: 502, body: { error: "bad_gateway" } } : null;
+    plat.state.onVolumesGet = async () => {
+      if (pausedOnce) return;
+      pausedOnce = true;
+      releaseCreate();
+      await createFinished;
+    };
+    plat.state.beforeCreate = async (sbxName: string) => {
+      const id = sbxName.replace(/^monoid-/, "");
+      delPromise = bob("DELETE", `/v1/workspaces/${ws}/serverless-stations/${id}`);
+      await createGate;
+    };
+    const createRes = await bob("POST", `/v1/workspaces/${ws}/serverless-stations`, { pool: "platform" });
+    plat.state.beforeCreate = null;
+    createDone();
+    assert.ok(delPromise !== null);
+    assert.equal((await (delPromise as ReturnType<typeof bob>)).status, 200);
+    plat.state.onVolumesGet = null;
+    plat.state.sandboxCreateAfterPersist = null;
+    assert.equal(createRes.status, mode === "201" ? 404 : 502);
+    if (mode === "502") {
+      assert.equal(await cleanupCount(), 1, "502 after managedDeleting mark must stay queued for immediate cron cleanup");
+      await cronMinute(h);
+    }
+    assert.equal(plat.sandboxes.size, 0, `race ${mode}: sandboxes must be 0`);
+    assert.equal(plat.volumes.size, 0, `race ${mode}: volumes must be 0`);
+    assert.equal(await managedCount(), 0, `race ${mode}: managed_stations must be 0`);
+    assert.equal(await cleanupCount(), 0, `race ${mode}: platform_l4es_cleanup must be 0`);
+  }
+
+  // 2. Cancel followed by premature cron BEFORE upstream create lands keeps queue intact until create finishes (502 and 201+vol503).
+  for (const mode of ["502", "201-vol503"] as const) {
+    plat.state.deleteVolumeStatus = null;
+    plat.state.sandboxCreateAfterPersist = mode === "502" ? { status: 502, body: { error: "bad_gateway" } } : null;
+    plat.state.beforeCreate = async (sbxName: string) => {
+      const id = sbxName.replace(/^monoid-/, "");
+      assert.equal((await bob("DELETE", `/v1/workspaces/${ws}/serverless-stations/${id}`)).status, 200);
+      assert.equal(await cleanupCount(), 1);
+      // Premature cron while upstream still hasn't created anything (404) must NOT drop the cleanup entry.
+      await cronMinute(h);
+      assert.equal(await cleanupCount(), 1, `grace window ${mode}: premature cron must not clear cleanup queue`);
+      if (mode === "201-vol503") plat.state.deleteVolumeStatus = 503;
+    };
+    const res = await bob("POST", `/v1/workspaces/${ws}/serverless-stations`, { pool: "platform" });
+    plat.state.beforeCreate = null;
+    plat.state.deleteVolumeStatus = null;
+    plat.state.sandboxCreateAfterPersist = null;
+    assert.equal(res.status, mode === "502" ? 502 : 404);
+    assert.equal(await cleanupCount(), 1);
+    await cronMinute(h);
+    assert.equal(plat.sandboxes.size, 0, `grace ${mode}: sandboxes must be 0`);
+    assert.equal(plat.volumes.size, 0, `grace ${mode}: volumes must be 0`);
+    assert.equal(await managedCount(), 0, `grace ${mode}: managed_stations must be 0`);
+    assert.equal(await cleanupCount(), 0, `grace ${mode}: platform_l4es_cleanup must be 0`);
+  }
+
+  // 3. Cancel followed by explicit 400 refusal clears platform_l4es_cleanup immediately without waiting for cron.
+  plat.state.sandboxCreateReply = { status: 400, body: { error: "rejected" } };
+  plat.state.beforeCreate = async (sbxName: string) => {
+    const id = sbxName.replace(/^monoid-/, "");
+    assert.equal((await bob("DELETE", `/v1/workspaces/${ws}/serverless-stations/${id}`)).status, 200);
+    assert.equal(await cleanupCount(), 1);
+  };
+  const refusedRes = await bob("POST", `/v1/workspaces/${ws}/serverless-stations`, { pool: "platform" });
+  plat.state.beforeCreate = null;
+  plat.state.sandboxCreateReply = null;
+  assert.equal(refusedRes.status, 502);
+  assert.equal(await cleanupCount(), 0, "4xx explicit refusal must immediately clear platform_l4es_cleanup");
+  assert.equal(await managedCount(), 0);
+
+  // 4. Queue rotation backoff: 16 failing items do not starve the 17th item.
+  const now = h.now();
+  for (let i = 1; i <= 17; i++) {
+    const id = `rot${String(i).padStart(2, "0")}`;
+    const name = `monoid-${id}`;
+    plat.sandboxes.set(name, { id: 500 + i, name, workspace: ws, payload: {} });
+    plat.volumes.add(name);
+    if (i <= 16) plat.state.failingDeleteSandboxes.add(name);
+    await dir.sqlRun("INSERT INTO platform_l4es_cleanup (id, at) VALUES (?, ?)", id, now - (18 - i));
+  }
+  await cronMinute(h);
+  assert.equal(await cleanupCount(), 17, "first cron backs off 16 failing entries");
+  assert.equal(plat.sandboxes.has("monoid-rot17"), true);
+  await cronMinute(h);
+  assert.equal(await cleanupCount(), 16, "second cron rotates past backed-off entries and clears #17");
+  assert.equal(plat.sandboxes.has("monoid-rot17"), false);
+  assert.equal(plat.volumes.has("monoid-rot17"), false);
 });
 
 test("When L4ES_PLATFORM_JSON is unset, platform pool fails 503 and cloud_station is omitted", async (t) => {
