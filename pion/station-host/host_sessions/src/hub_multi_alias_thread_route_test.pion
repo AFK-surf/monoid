@@ -574,12 +574,14 @@ test "hub_multi_alias_F: what the Hub gives of a chat that went goes after it, a
 
 test "hub_multi_alias_G: a chat that went switches at the Hub the route that is its station's still, and no other" (w : World) {
   station_sys::set_world(w)
-  let (ws, connect) = ("ws-a", "hub-bot@hub.ws-a")
+  let ws = "ws-a"
   let data = rc_test_dir("hma-g")
   let db = cei_open_db(data)
-  hma_write_aliases(data, [(connect, "hub-bot", hma_hub_desc(ws))])
-  hma_seed_session(db, data, "s-went", connect, "handed:" + ws)
-  hma_seed_session(db, data, "s-back", connect, ws)
+  // (a chat that comes here is given the first name of its connector)
+  let (first, other) = ("legacy@st-old", "hub-other@hub.ws-a")
+  hma_write_aliases(data, [(first, "hub-bot", hma_hub_desc(ws)), ("hub-bot@hub.ws-a", "hub-bot", hma_hub_desc(ws)), (other, "hub-other", hma_hub_desc(ws))])
+  hma_seed_session(db, data, "s-went", "hub-bot@hub.ws-a", "handed:" + ws)
+  for its in [first, other] { hma_seed_session(db, data, "of " + its, its, ws) }
   let joins = "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,"
   debug_assert(
     db.exec(
@@ -589,23 +591,23 @@ test "hub_multi_alias_G: a chat that went switches at the Hub the route that is 
     "a chat that went to st-b",
   )
   let out = host_upkeep::HandOut::{ data, here: "st-a", home: ws, id: "h-g", to: "st-b", to_name: "st-b", ws, keys: ["s-went"], lang: hhp_words(), stopped_for: "", no_history: false }
-  // (whose the Hub says its thread is, whether another chat of st-a has it by the time that it says so, and what becomes of its route)
-  for row in [("st-a", false, "to st-b"), ("st-b", false, "left"), ("st-c", false, "left"), ("", false, "asked again"), ("st-a", true, "left")] {
-    let (at, back, comes) = row
+  // (whose the Hub says its thread is, whose chat began in it at st-a by the time that it says so, and what becomes of its route)
+  for row in [("st-a", "", "to st-b"), ("st-b", "", "left"), ("st-c", "", "left"), ("", "", "asked again"), ("st-a", other, "to st-b"), ("st-a", first, "left")] {
+    let (at, began, comes) = row
     let mut made = "left"
     let done = handover_routes_with(
       out,
       db,
       ws,
       fn(_ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] {
-        if back { debug_assert(db.exec(joins + "'s-back','hub-bot@hub.ws-a',501,NULL)").is_ok(), "it came back") }
+        if began != "" { debug_assert(db.exec(joins + "'of " + began + "','" + began + "',501,NULL)").is_ok(), "it began") }
         Ok(base_codec::json_obj([("found", base_codec::json_bool(at != "")), ("station", base_codec::json_str(at)), ("revision", base_codec::json_int(7))]))
       },
       fn(_ : String, _ : String, _ : String, _ : String, to : String, _ : base_codec::Json) -> Result[Unit, String] { made = "to " + to; Ok(()) },
       fn(_ : String, _ : String, _ : base_codec::Json) -> Result[base_codec::Json, String] { panic("no other station is asked") },
     )
     if done.is_err() { made = "asked again" }
-    debug_assert(made == comes, at + ", back: " + back.to_string() + ": " + made)
+    debug_assert(made == comes, at + ", began: " + began + ": " + made)
   }
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)

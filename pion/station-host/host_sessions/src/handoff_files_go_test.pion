@@ -102,10 +102,10 @@ fn HfMove::end(self : HfMove) -> Unit {
 /// The station that runs the connect.
 fn HfMove::keeper(self : HfMove) -> HfStation { if self.kept { self.st9 } else { self.st1 } }
 
-/// Whose thread om_1 is, by its route.
-fn HfMove::whose(self : HfMove) -> String {
+/// Whose thread om_1 is, by its route, or `ts`.
+fn HfMove::whose(self : HfMove, ts~ : String = "om_1") -> String {
   let k = self.keeper()
-  handoff_own_route(k.store.db, k.id, "feishu-1", "oc_1", "om_1").unwrap_or("unknown")
+  handoff_own_route(k.store.db, k.id, "feishu-1", "oc_1", ts).unwrap_or("unknown")
 }
 
 /// What `from` asks of station `to` over the mesh, a day later, and what comes of it: noted in `heard` where it is a message.
@@ -296,7 +296,8 @@ test "handoff_files_go: a thread that came back without the files, or went on, b
     (true, "done's answer", "went on", "st9"),
     // (the chat of another bot in that thread is no word of where this one's is, nor is one of this bot from before)
     (true, "done's answer", "another bot's began", "st2"),
-    (false, "done's answer", "one was there before", "st2"),
+    (false, "show's answer", "one was there before", "st2"),
+    (true, "done's answer", "one was there before", "st2"),
   ] {
     let (kept, stops, since, at) = row
     let what = stops + (if kept { ", kept by st9, " } else { ", " }) + since
@@ -311,6 +312,7 @@ test "handoff_files_go: a thread that came back without the files, or went on, b
       _ => m.begins_there("feishu-2@st9", host_shim::wall_ms() + 1L)
     }
     debug_assert(m.settles(w) == "done" && m.whose() == at, what + ": settled: " + m.whose())
+    debug_assert(m.whose(ts="om_2") == "st2", what + ": its other thread: " + m.whose(ts="om_2"))
     if since == "came back" {
       let said = m.says(w, "back", false)
       debug_assert(said == "st1 taken: settled" && m.whose() == at, what + ": said: " + said + ", whose: " + m.whose())
