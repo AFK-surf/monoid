@@ -446,7 +446,7 @@ test "share tell clear gen: profile.share during in-flight pass ignores stale Au
   debug_assert(res.status == 200, "share_profile succeeded")
   debug_assert(!s.tell_retry.contains(b_id) && s.tell_deferred_at == -1L, "share_profile cleared tell_retry and tell_deferred_at")
   debug_assert(s.passing && s.again, "share_profile queued pass 2 via again")
-  debug_assert(s.tell_clear_gen == 1L && s.all_tell_clear_gen == 1L && s.peer_tell_clear_gen.get("st-b") == Some((0L, 1)), "share_profile bumped all_tell_clear_gen without dropping inflight count")
+  debug_assert(s.tell_clear_gen == 1L && s.all_tell_clear_gen == 1L && s.peer_tell_clear_gen.get("st-b") == Some((0L, 0L, 1)), "share_profile bumped all_tell_clear_gen without dropping inflight count")
 
   // Stale AutoTold(B) from before share_profile times out: must NOT rebuild tell_retry[B].
   s.handle_heard(None, tb_reply(auto_toks[0], Err("peer request timed out"), true))
@@ -493,7 +493,7 @@ test "share tell clear gen: note_peer_reached suppresses delayed Tell/SkillTold/
 
   let inbound_b = host_mesh::PeerRequest::local("pool-ws", "st-b", "{\"method\":\"share.copilotInvalidate\",\"id\":\"none\"}", host_mesh::PlaneInbox::new())
   s.serve(None, inbound_b)
-  debug_assert(s.tell_clear_gen == 1L && s.all_tell_clear_gen == 0L && s.peer_tell_clear_gen.get("st-b") == Some((1L, 5)), "note_peer_reached bumped only st-b gen")
+  debug_assert(s.tell_clear_gen == 1L && s.all_tell_clear_gen == 0L && s.peer_tell_clear_gen.get("st-b") == Some((1L, 0L, 5)), "note_peer_reached bumped only st-b gen")
 
   // Delayed failures for st-b across all 4 variants must not rebuild tell_retry[st-b] and must keep again=true.
   for tok in b_tells { s.handle_heard(None, tb_reply(tok, Err("peer request timed out"), true)) }
@@ -722,6 +722,57 @@ test "share tell clear gen: staggered ENOSPC AutoTold refusals back off once and
   debug_assert(a.sharing.peer_tell_clear_gen.is_empty() && b.sharing.peer_tell_clear_gen.is_empty(), "peer_tell_clear_gen empty after staggered mutual refusal")
   enospc_unblock_dir(a.data + "/share")
   enospc_unblock_dir(b.data + "/share")
+  mesh.cleanup()
+}
+
+test "share tell clear gen: late refusal before confirmed label change cannot block revocation" (w : World) {
+  station_sys::set_world(w)
+  let (mesh, a, b, _c, sid) = sel_mesh("late", SEL_EAST, SEL_WEST)
+  debug_assert(sa_has_copy(b, sid), "B initially has copy")
+  enospc_block_dir(b.data + "/share")
+  mesh.slow = "share.autoChats"
+  sa_set_accepts(None, a, true)
+  a.sharing.pass(None)
+  mesh.pump()
+  debug_assert(mesh.late.length() > 0, "held slow share.autoChats reply from B")
+
+  enospc_unblock_dir(b.data + "/share")
+  mesh.slow = ""
+  sel_says(b, SEL_WEST)
+  b.sharing.pass(None)
+  mesh.pump()
+  debug_assert(a.sharing.passing && a.sharing.again, "confirmed label change queued pass 2 while late AutoTold remained in flight")
+
+  let late = mesh.late.copy()
+  mesh.late.clear()
+  for item in late {
+    let (r, res) = item
+    match res {
+      Ok(_) => r.tell(res)
+      Err(e) => r.tell_refused(e)
+    }
+  }
+  mesh.pump()
+  debug_assert(!sa_has_copy(b, sid), "late refusal before change_gen did not block immediate revocation")
+  debug_assert(!a.sharing.tell_retry.contains(b.id), "late refusal before change_gen did not recreate tell_retry")
+  debug_assert(a.sharing.peer_tell_clear_gen.is_empty(), "peer_tell_clear_gen empty after late refusal completes")
+  mesh.cleanup()
+}
+
+test "share tell clear gen: describe confirming label change clears refused backoff and revokes immediately" (w : World) {
+  station_sys::set_world(w)
+  let (mesh, a, b, _c, sid) = sel_mesh("desc", SEL_EAST, SEL_WEST)
+  debug_assert(sa_has_copy(b, sid), "B initially has copy")
+  sel_says(b, SEL_WEST)
+  let _ = a.sharing.sel.said.remove(b.id)
+  a.sharing.note_tell_failed(b.id, sh_now(None), refused=true)
+  debug_assert(a.sharing.tell_retry.contains(b.id), "refused backoff seeded before describe")
+
+  a.sharing.pass(None)
+  mesh.pump()
+  debug_assert(!sa_has_copy(b, sid), "describe confirming WEST revoked B copy without waiting 5s")
+  debug_assert(!a.sharing.tell_retry.contains(b.id), "describe cleared refused backoff for B")
+  debug_assert(a.sharing.peer_tell_clear_gen.is_empty(), "peer_tell_clear_gen empty after describe revocation")
   mesh.cleanup()
 }
 

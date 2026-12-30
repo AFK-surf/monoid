@@ -247,7 +247,7 @@ struct Sharing {
   mut tell_deferred_at : Int64
   mut tell_clear_gen : Int64
   mut all_tell_clear_gen : Int64
-  peer_tell_clear_gen : Map[String, (Int64, Int)]
+  peer_tell_clear_gen : Map[String, (Int64, Int64, Int)]
   ask_tell_gen : Map[Int64, Int64]
   // When they are due to be told again after a failure (0: now), however soon a pass comes meanwhile.
   mut pool_retry_at : Int64
@@ -530,8 +530,8 @@ fn Sharing::ask(self : Sharing, peer : String, ws : Option[String], request : ba
   if is_tell_backoff_ask(what) {
     self.ask_tell_gen.set(self.next,self.tell_clear_gen)
     if peer != "" {
-      let (pg, n) = self.peer_tell_clear_gen.get(peer).unwrap_or((0L, 0))
-      self.peer_tell_clear_gen.set(peer, (pg, n + 1))
+      let (rg, cg, n) = self.peer_tell_clear_gen.get(peer).unwrap_or((0L, 0L, 0))
+      self.peer_tell_clear_gen.set(peer, (rg, cg, n + 1))
     }
   }
   self.asks.set(self.next,what)
@@ -950,14 +950,14 @@ fn Sharing::handle_heard(self : Sharing, w : Option[World], r : host_mesh::PeerR
       let stale_reply = asked_peer != "" && started_seq < self.slots.host_last_reached.get(asked_peer).unwrap_or(0L)
       let tell_stale = match tell_gen {
         Some(g) => {
-          let peer_gen = match self.peer_tell_clear_gen.get(asked_peer) {
-            Some((pg, _)) => pg
-            None => 0L
+          let (reach_gen, change_gen) = match self.peer_tell_clear_gen.get(asked_peer) {
+            Some((rg, cg, _)) => (rg, cg)
+            None => (0L, 0L)
           }
-          let stale = asked_peer != "" && (g < self.all_tell_clear_gen || (!r.refused && g < peer_gen))
+          let stale = asked_peer != "" && (g < self.all_tell_clear_gen || g < change_gen || (!r.refused && g < reach_gen))
           if asked_peer != "" {
             match self.peer_tell_clear_gen.get(asked_peer) {
-              Some((pg, n)) if n > 1 => self.peer_tell_clear_gen.set(asked_peer, (pg, n - 1))
+              Some((rg, cg, n)) if n > 1 => self.peer_tell_clear_gen.set(asked_peer, (rg, cg, n - 1))
               Some(_) => { let _ = self.peer_tell_clear_gen.remove(asked_peer) }
               None => ()
             }
@@ -1213,11 +1213,23 @@ fn Sharing::note_tell_failed_or_stale(self : Sharing, peer : String, now : Int64
   self.note_tell_failed(peer, now, refused=refused)
 }
 
+fn Sharing::clear_peer_tell_retry(self : Sharing, peer : String) -> Unit {
+  if peer == "" { return }
+  let _ = self.tell_retry.remove(peer)
+  match self.peer_tell_clear_gen.get(peer) {
+    Some((rg, _, n)) if n > 0 => {
+      self.tell_clear_gen += 1L
+      self.peer_tell_clear_gen.set(peer, (rg, self.tell_clear_gen, n))
+    }
+    _ => ()
+  }
+}
+
 fn Sharing::note_peer_reached(self : Sharing, peer : String, now : Int64) -> Bool {
   match self.peer_tell_clear_gen.get(peer) {
-    Some((_, n)) if n > 0 => {
+    Some((_, cg, n)) if n > 0 => {
       self.tell_clear_gen += 1L
-      self.peer_tell_clear_gen.set(peer, (self.tell_clear_gen, n))
+      self.peer_tell_clear_gen.set(peer, (self.tell_clear_gen, cg, n))
     }
     _ => ()
   }
