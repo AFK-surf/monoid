@@ -127,13 +127,43 @@ struct LeftTold {
   waits : Option[base_codec::Json]
 }
 
-/// Keep what an event says `key` has left to take while a list of the station's sessions is asked for.
+/// Keep what an event says `key` has left to take while a list of the station's sessions or its detail is asked for.
 fn StationEvents::note_left_told(self : StationEvents, key : String, said : base_codec::Json) -> Unit {
-  if self.handoff.sessions_active.is_none() { return }
+  let track_list = self.handoff.sessions_active.is_some()
+  let track_detail = self.handoff.detail_left.contains(key)
+  if !track_list && !track_detail { return }
   match j_opt_u64(said, "pending") {
-    Some(pending) => self.handoff.sessions_left.set(key, LeftTold::{ at: self.woke.sse_event_id, pending, waits: base_codec::json_get(said, "waits") })
+    Some(pending) => {
+      let left = LeftTold::{ at: self.woke.sse_event_id, pending, waits: base_codec::json_get(said, "waits") }
+      if track_list { self.handoff.sessions_left.set(key, left) }
+      if track_detail { self.detail_left_note(key, left) }
+    }
     None => ()
   }
+}
+
+/// Overlay a newer SSE `pending`/`waits` (`left`) onto an in-flight `GET /sessions/<key>` detail response unless
+/// the response header watermark (`head`) already covers that event.
+fn StationEvents::detail_as_told(
+  self : StationEvents,
+  body : base_codec::Json,
+  left : Option[LeftTold],
+  head : Option[String],
+) -> base_codec::Json {
+  let l = match left {
+    Some(v) if !shared_event_covered(v.at, head) => v
+    _ => return body
+  }
+  let sess = match base_codec::json_get(body, "session") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return body
+  }
+  let prev_n = j_opt_u64(sess, "pending").unwrap_or(0.to_int64())
+  let mut now_j = summary_with_left(j_without_keys(sess, ["startFailed"]), l.pending, l.waits)
+  if l.pending < prev_n {
+    now_j = j_set_field(now_j, "process", base_codec::json_str("running"))
+  }
+  j_set_field(body, "session", now_j)
 }
 
 /// A list as it is kept: what a session has left to take is as an event told it since the list was asked for, unless

@@ -130,8 +130,23 @@ fn StationEvents::apply_sse_session_pending(
         let prev_vol = store::session_volatile_get(b.db, self.station, key)
         let had_vol = prev_vol.is_some()
         let base_json = prev_vol.unwrap_or(row.summary)
-        match base_codec::json_parse(base_json) {
-          base_codec::JsonParseResult::Ok(held) => {
+        let parsed = if base_json.length() > 0 {
+          match base_codec::json_parse(base_json) {
+            base_codec::JsonParseResult::Ok(v) => Some(v)
+            base_codec::JsonParseResult::Err(_) => None
+          }
+        } else {
+          // `session_detail_put` inserts `summary = NULL` when no summary row existed yet.
+          match store::session_detail_session(b.db, self.station, key) {
+            Some(base_codec::Json::Obj(fs)) => {
+              let v = base_codec::Json::Obj(fs)
+              if j_opt_str(v, "key") == Some(key) { Some(v) } else { None }
+            }
+            _ => None
+          }
+        }
+        match parsed {
+          Some(held) => {
             let prev_pending = j_opt_u64(held, "pending")
             // (a letter come as a message is taken leaves the number as it was)
             if prev_pending == Some(pending) && opt_json_equal(base_codec::json_get(held, "waits"), waits) {
@@ -152,7 +167,7 @@ fn StationEvents::apply_sse_session_pending(
               }
             }
           }
-          base_codec::JsonParseResult::Err(_) => ()
+          None => ()
         }
       }
     }
@@ -170,6 +185,7 @@ fn StationEvents::apply_sse_session_removed(
   if key.length() == 0 {
     return sql::SqlResult::Ok(0)
   }
+  self.handoff.detail_left.remove(key)
   // (whether its sessions were listed kept before its row goes: an older database may say it by this row alone)
   match self.remove_hot_session_in_burst(b, key) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

@@ -383,6 +383,7 @@ pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, ke
   self.transcripts.waiting_again.remove(k)
   self.transcripts.detail_turns.remove(k)
   self.transcripts.detail_reading.remove(k)
+  if self.station_events(st) is Some(ev) { ev.handoff.detail_left.remove(key) }
   self.transcripts.room.evicted.remove(k)
   self.transcripts.room.evicted_checked.set(k, true)
   self.transcripts.detail_refused.set(k, terr("http_404", i18n::tr(self.lang, "station.core.sessionDeleted")))
