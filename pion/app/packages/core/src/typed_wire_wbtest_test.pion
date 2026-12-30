@@ -125,6 +125,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Live(_)) => "live;" + head.stringify()
     Some(core_bus::TypedView::FilesTabs(_)) => "filesTabs;" + head.stringify()
     Some(core_bus::TypedView::DrivePlace(_)) => "drivePlace;" + head.stringify()
+    Some(core_bus::TypedView::Fonts(_)) => "fonts;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1623,6 +1624,37 @@ test "drivePlace typed view: native view_mark head round-trips through typed_of 
       }
     }
     _ => panic("drivePlace not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "fonts typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let fs = client.subscribe("fonts")
+  let f_raw = "{\"fetching\":{\"noto-sans-sc\":0.42},\"failed\":{\"lxgw-wenkai\":\"http 503\"},\"kept\":[\"inter\"],\"share\":{\"1/face-400.gz\":{\"got\":82000,\"bytes\":164000}},\"shareFailed\":{\"1/a.webp\":\"bad hash\"}}"
+  guard core_bus::view_read("fonts", f_raw) is Some(core_bus::TypedView::Fonts(f_snap)) else { panic("bad fonts view") }
+  let f_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(fs.id.to_int64(), core_bus::TypedView::Fonts(f_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(f_mark, Option::None) { panic("fonts not taken") }
+  guard fs.value is Some(f_head) else { panic("no fonts value") }
+  guard f_head is codec::Json::String(ftag) && ftag.starts_with("view ") else { panic("expected fonts view_mark head") }
+  if tw_rows(fs.value) != "fonts;" + f_head.stringify() { panic("tw_rows fonts") }
+  match typed_of(f_head) {
+    Some(core_bus::TypedView::Fonts(v)) => {
+      if !physical_equal(v, f_snap) || v.fetching_of("noto-sans-sc") != Some(0.42) || v.failed_of("lxgw-wenkai") != Some("http 503") || !v.is_kept("inter") || v.share_of("1/face-400.gz") != Some(core_bus::TypedFontShare::{ got: 82000L, bytes: 164000L }) || v.share_failed_of("1/a.webp") != Some("bad hash") {
+        panic("fonts mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Fonts(v))
+      if tname != "fonts" || wire != f_raw { panic("fonts wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("fonts", wire), Some(core_bus::TypedView::Fonts(v))) {
+        panic("fonts wire round-trip")
+      }
+    }
+    _ => panic("fonts not found by head")
   }
   tw_off()
   serve_end()

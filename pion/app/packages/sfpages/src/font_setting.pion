@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "settings"
@@ -99,7 +100,7 @@ fn font_preset_matches(p : FontPreset, chosen_of : (String) -> String) -> Bool {
 }
 
 ///|
-fn preset_needed_bytes(p : FontPreset, all : Array[codec::Json], kept : Array[codec::Json], face_here : (String) -> Bool) -> Double {
+fn preset_needed_bytes(p : FontPreset, all : Array[codec::Json], fonts : Option[core_bus::TypedFontsView], face_here : (String) -> Bool) -> Double {
   let ids : Array[String] = []
   for opt in [p.ui, p.ui_cjk, p.text, p.text_cjk, p.code, p.code_cjk] {
     match opt {
@@ -109,7 +110,11 @@ fn preset_needed_bytes(p : FontPreset, all : Array[codec::Json], kept : Array[co
   }
   let mut total = 0.0
   for id in ids {
-    if face_here(id) || kept.contains(codec::to_json(id)) {
+    let kept = match fonts {
+      Some(v) => v.is_kept(id)
+      None => false
+    }
+    if face_here(id) || kept {
       continue
     }
     for entry in all {
@@ -258,8 +263,8 @@ fn FontPageCtx::all(self : FontPageCtx) -> Array[codec::Json] {
 }
 
 ///|
-fn FontPageCtx::files_state(self : FontPageCtx) -> Option[codec::Json] {
-  (self.core.topic)("fonts", collections::ordered_map_new()).get().value
+fn FontPageCtx::files_state(self : FontPageCtx) -> Option[core_bus::TypedFontsView] {
+  sfbase::fonts_view((self.core.topic)("fonts", collections::ordered_map_new()).get().value)
 }
 
 ///|
@@ -308,10 +313,13 @@ fn FontPageCtx::slot_button_label(self : FontPageCtx, place : String, is_cjk : B
   let slot = if is_cjk { font_cjk_slot_of(place) } else { place }
   let id = self.chosen_of(slot)
   if id != "" && id != "none" {
-    match settings::field(settings::field(self.files_state(), "fetching"), id) {
-      Some(codec::Json::Number(p, _)) =>
-      return (sf::t("android-settings.fonts.downloading", args=[("percent", (p * 100.0).to_int().to_string())]), true)
-      _ => ()
+    match self.files_state() {
+      Some(st) => match st.fetching_of(id) {
+        Some(p) =>
+        return (sf::t("android-settings.fonts.downloading", args=[("percent", (p * 100.0).to_int().to_string())]), true)
+        None => ()
+      }
+      None => ()
     }
   }
   if id == "" {
@@ -781,18 +789,19 @@ fn font_slot_picker_panel_node(v : view::View, ctx : FontPageCtx, place : String
             let fv = fn() { by_id.get(id) }
             let status = fn() {
               let st = ctx.files_state()
-              let fetching = settings::field(settings::field(st, "fetching"), id)
-              let failed = settings::text(settings::field(st, "failed"), id)
+              let fetching = match st { Some(v) => v.fetching_of(id); None => None }
+              let failed = match st { Some(v) => v.failed_of(id).unwrap_or(""); None => "" }
+              let kept = match st { Some(v) => v.is_kept(id); None => false }
               let damaged = (ctx.core.face_failed)(id)
               match fetching {
-                Some(codec::Json::Number(p, _)) =>
+                Some(p) =>
                 (sf::t("android-settings.fonts.downloading", args=[("percent", (p * 100.0).to_int().to_string())]), false)
-                _ =>
+                None =>
                 if failed != "" {
                   (sf::t("android-settings.fonts.failed", args=[("error", failed)]), true)
                 } else if damaged != "" {
                   (sf::t("android-settings.fonts.failed", args=[("error", damaged)]), true)
-                } else if (ctx.core.face_here)(id) || settings::items(st, "kept").contains(codec::to_json(id)) {
+                } else if (ctx.core.face_here)(id) || kept {
                   ("", false)
                 } else {
                   (face_size(settings::number(fv(), "bytes")), false)

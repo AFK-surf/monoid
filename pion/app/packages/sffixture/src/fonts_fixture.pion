@@ -121,7 +121,7 @@ pub fn fixture_fonts_topic(f : Fixture) -> codec::Json {
     share.set("1/face-400.gz", codec::Json::Object(collections::ordered_map_from_array([("got", codec::Json::Number(Double::from_bits(0x40F5F90000000000UL.reinterpret_as_int64()), Option::None)), ("bytes", codec::Json::Number(Double::from_bits(0x4108E6D800000000UL.reinterpret_as_int64()), Option::None))])))
     share.set("1/face-600.gz", codec::Json::Object(collections::ordered_map_from_array([("got", codec::Json::Number(Double::from_bits(0x40ED4C0000000000UL.reinterpret_as_int64()), Option::None)), ("bytes", codec::Json::Number(Double::from_bits(0x4108D01800000000UL.reinterpret_as_int64()), Option::None))])))
   }
-  codec::Json::Object(collections::ordered_map_from_array([("fetching", codec::Json::Object(fetching)), ("failed", codec::Json::Object(collections::ordered_map_new())), ("kept", codec::Json::Array(kept)), ("share", codec::Json::Object(share))]))
+  codec::Json::Object(collections::ordered_map_from_array([("fetching", codec::Json::Object(fetching)), ("failed", codec::Json::Object(collections::ordered_map_new())), ("kept", codec::Json::Array(kept)), ("share", codec::Json::Object(share)), ("shareFailed", codec::Json::Object(collections::ordered_map_new()))]))
 }
 
 ///|

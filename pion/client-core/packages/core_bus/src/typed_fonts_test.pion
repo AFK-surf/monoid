@@ -1,0 +1,112 @@
+// Unit tests for `TypedFontsView` (`fonts`): wire round-trip, clean finite double formatting, duplicate-key
+// last-write-wins semantics, unknown-key skipping, strict rejection of missing/invalid fields, `typed_view_same`,
+// and lookup helpers.
+
+test "fonts view: registered, non-sensitive, empty and full round-trip, helpers" {
+  if !is_view_topic("fonts") { panic("fonts must be a view topic") }
+  let empty_raw = "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{},\"shareFailed\":{}}"
+  guard view_read("fonts", empty_raw) is Some(TypedView::Fonts(empty)) else {
+    panic("empty fonts rejected")
+  }
+  if view_is_sensitive(TypedView::Fonts(empty)) { panic("fonts must not be sensitive") }
+  let (en, et) = view_text(TypedView::Fonts(empty))
+  if en != "fonts" || et != empty_raw {
+    panic("empty fonts wire mismatch: " + en + " " + et)
+  }
+  if empty.fetching_of("inter") is Some(_) || empty.failed_of("inter") is Some(_) ||
+  empty.is_kept("inter") || empty.share_of("1/a.webp") is Some(_) || empty.share_failed_of("1/a.webp") is Some(_) {
+    panic("empty helpers should return none/false")
+  }
+
+  let full_raw = "{\"fetching\":{\"inter\":0,\"noto-sans-sc\":0.42,\"code\":1},\"failed\":{\"lxgw-wenkai\":\"http 503\\n\\\"bad\\\"\"},\"kept\":[\"inter\",\"jetbrains-mono\"],\"share\":{\"1/face-400.gz\":{\"got\":82000,\"bytes\":9223372036854775807}},\"shareFailed\":{\"1/a.webp\":\"hash mismatch\"}}"
+  guard view_read("fonts", full_raw) is Some(TypedView::Fonts(full)) else {
+    panic("full fonts rejected")
+  }
+  let (fnm, ft) = view_text(TypedView::Fonts(full))
+  if fnm != "fonts" || ft != full_raw {
+    panic("full fonts wire mismatch: " + ft)
+  }
+  if full.fetching_of("inter") != Some(0.0) || full.fetching_of("noto-sans-sc") != Some(0.42) || full.fetching_of("code") != Some(1.0) {
+    panic("fetching_of mismatch")
+  }
+  if full.failed_of("lxgw-wenkai") != Some("http 503\n\"bad\"") { panic("failed_of mismatch") }
+  if !full.is_kept("inter") || !full.is_kept("jetbrains-mono") || full.is_kept("missing") { panic("is_kept mismatch") }
+  if full.share_of("1/face-400.gz") != Some(TypedFontShare::{ got: 82000L, bytes: 9223372036854775807L }) {
+    panic("share_of mismatch")
+  }
+  if full.share_failed_of("1/a.webp") != Some("hash mismatch") { panic("share_failed_of mismatch") }
+}
+
+test "fonts view: clean double formatting, duplicate keys last-write-wins, unknown keys skipped" {
+  let raw = "{\"extra\":123,\"fetching\":{\"a\":-0.0,\"b\":1.0,\"a\":0.5},\"failed\":{\"x\":\"first\",\"x\":\"second\"},\"kept\":[\"inter\"],\"share\":{\"k\":{\"got\":1e2,\"bytes\":200.0,\"ignored\":true},\"k\":{\"got\":150,\"bytes\":200}},\"shareFailed\":{\"s\":\"e1\",\"s\":\"e2\"}}"
+  guard view_read("fonts", raw) is Some(TypedView::Fonts(v)) else {
+    panic("valid fonts with duplicates/unknowns rejected")
+  }
+  let want = "{\"fetching\":{\"a\":0.5,\"b\":1},\"failed\":{\"x\":\"second\"},\"kept\":[\"inter\"],\"share\":{\"k\":{\"got\":150,\"bytes\":200}},\"shareFailed\":{\"s\":\"e2\"}}"
+  let got = view_text(TypedView::Fonts(v)).1
+  if got != want {
+    panic("canonical duplicate/unknown mismatch: " + got)
+  }
+  guard view_read("fonts", want) is Some(TypedView::Fonts(canon)) else {
+    panic("canonical fonts rejected")
+  }
+  if !same_view(Some(TypedView::Fonts(v)), Some(TypedView::Fonts(canon))) {
+    panic("deduplicated fonts must equal canonical view")
+  }
+}
+
+test "fonts view: rejects missing required keys and invalid value types" {
+  let bad = [
+    "{}",
+    "{\"failed\":{},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{}}",
+    "{\"fetching\":{\"a\":\"0.5\"},\"failed\":{},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{\"a\":null},\"failed\":{},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{\"a\":true},\"failed\":{},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{\"a\":1e999},\"failed\":{},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":[],\"failed\":{},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{\"a\":1},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{\"a\":null},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":null,\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[1],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{\"k\":{\"got\":1}},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{\"k\":{\"bytes\":2}},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{\"k\":{\"got\":1.5,\"bytes\":2}},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{\"k\":{\"got\":\"1\",\"bytes\":2}},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{\"k\":{\"got\":1,\"bytes\":9223372036854775808}},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{\"k\":null},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{},\"shareFailed\":{\"k\":false}}",
+  ]
+  for raw in bad {
+    if view_read("fonts", raw) is Some(_) {
+      panic("invalid fonts accepted: " + raw)
+    }
+  }
+}
+
+test "fonts view: same_view distinguishes every field and other view kinds" {
+  let base = TypedFontsView::{
+    fetching: Rows::of([TypedFontFetching::{ id: "inter", progress: 0.25 }]),
+    failed: Rows::of([TypedFontMessage::{ id: "noto", message: "503" }]),
+    kept: Rows::of(["jetbrains-mono"]),
+    share: Rows::of([TypedFontShareEntry::{ key: "1/a.webp", share: TypedFontShare::{ got: 10L, bytes: 100L } }]),
+    share_failed: Rows::of([TypedFontMessage::{ id: "1/b.webp", message: "bad" }]),
+  }
+  if !same_view(Some(TypedView::Fonts(base)), Some(TypedView::Fonts(base))) { panic("same fonts differed") }
+  let diffs = [
+    TypedFontsView::{ ..base, fetching: Rows::of([TypedFontFetching::{ id: "inter", progress: 0.5 }]) },
+    TypedFontsView::{ ..base, failed: Rows::of([TypedFontMessage::{ id: "noto", message: "504" }]) },
+    TypedFontsView::{ ..base, kept: Rows::of(["inter"]) },
+    TypedFontsView::{ ..base, share: Rows::of([TypedFontShareEntry::{ key: "1/a.webp", share: TypedFontShare::{ got: 20L, bytes: 100L } }]) },
+    TypedFontsView::{ ..base, share_failed: Rows::of([]) },
+  ]
+  for d in diffs {
+    if same_view(Some(TypedView::Fonts(base)), Some(TypedView::Fonts(d))) { panic("changed fonts equated") }
+  }
+  if same_view(Some(TypedView::Fonts(base)), Some(TypedView::Releases(TypedReleasesView::{ told: 0L }))) {
+    panic("fonts equated with releases")
+  }
+}

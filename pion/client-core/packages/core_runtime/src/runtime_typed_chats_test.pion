@@ -113,6 +113,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Live(_)) => other.write_string("lv")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::FilesTabs(_)) => other.write_string("ft")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::DrivePlace(_)) => other.write_string("dp")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Fonts(_)) => other.write_string("fn")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")
