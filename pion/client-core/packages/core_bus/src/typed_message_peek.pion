@@ -7,5 +7,6 @@ import "json"
 pub struct TypedMessagePeekView {
   pub author : String
   pub text : String
+  #json(omit_default)
   pub time : Option[Fields[TypedStampEntry]]
 }

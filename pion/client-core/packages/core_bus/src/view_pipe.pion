@@ -110,7 +110,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::ScreenCard(v) => ("screenCard", json::to_string(v))
     TypedView::Connection(v) => ("connection", strip_null_fields(json::to_string(v)))
     TypedView::BoardDrafts(v) => ("boardDrafts", strip_null_fields(json::to_string(v)))
-    TypedView::MessagePeek(v) => ("messagePeek", strip_null_fields(json::to_string(v)))
+    TypedView::MessagePeek(v) => ("messagePeek", json::to_string(v))
     TypedView::FilePeek(v) => ("filePeek", strip_null_fields(json::to_string(v)))
     TypedView::WorkspaceWays(v) => ("workspaceWays", strip_null_fields(json::to_string(v)))
     TypedView::Folders(v) => ("folders", strip_null_fields(json::to_string(v)))
