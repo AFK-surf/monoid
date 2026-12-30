@@ -334,20 +334,73 @@ test "对话目录's rail pointer tolerance across 60/120/24/7 FPS: 45 deg diago
         if outline_panel(t) is Some(_) { panic("fps=\{fps}: away leave must close panel") }
         if raw_ticks() != base_ticks { panic("fps=\{fps}: away leave must restore ticks") }
 
-        // (b) Vertical scan wobbling right into scroll_bar_room and left into 8pt gap stays engaged.
+        // (d) 180ms stall auto-unlock: lock tick 3 with diagonal left move to tick 4's y, then stall > 180ms.
+        let dy_one = base_ticks[4].1 - base_ticks[3].1
+        t.move_to(start_x, start_y)
+        t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+        if outline_panel(t) is Option::None { panic("fps=\{fps}: panel must reopen for 180ms stall test") }
+        t.move_to(start_x - dy_one, start_y + dy_one)
+        if raw_ticks()[3].2 < 23.5 { panic("fps=\{fps}: tick 3 must stay locked right after diagonal step") }
+        t.run_for(180.0 + ui::move_most_ms)
+        if raw_ticks()[4].2 < 23.5 {
+          let rt = raw_ticks()
+          panic("fps=\{fps}: 180ms stall must unlock and move peak to tick 4 (t3w=\{dmath::format_double_shortest(rt[3].2)}, t4w=\{dmath::format_double_shortest(rt[4].2)})")
+        }
+        t.move_to(100.0, 100.0)
+        t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
+
+        // (b) Vertical scan wobbling right into scroll_bar_room and left into 8pt gap stays engaged and advances wave peak & panel highlight every step.
         t.move_to(rx + rw / 2.0, base_ticks[2].1 + 1.0)
         t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
-        if outline_panel(t) is Option::None { panic("fps=\{fps}: panel must reopen for wobble scan") }
-        let wobble_x = [rx + rw + ui::scroll_bar_room * 0.5, rx - sf::floating_surface_gap + 1.0, rx + rw + 6.0, rx - 4.0]
-        for i in 0..<4 {
-          t.move_to(wobble_x[i], base_ticks[2 + i].1 + 1.0)
-          t.run_for(40.0)
-          if outline_panel(t) is Option::None { panic("fps=\{fps}: wobble scan step \{i} dropped panel") }
-          if raw_ticks() == base_ticks { panic("fps=\{fps}: wobble scan step \{i} dropped wave") }
+        match outline_panel(t) {
+          Some((wpx, wpy, wpw, wph)) => {
+            let wobble_x = [rx + rw + ui::scroll_bar_room * 0.5, rx - sf::floating_surface_gap + 1.0, rx + rw + 6.0, rx - 4.0]
+            let mut prev_lit = lit_y(wpx, wpy, wpw, wph)
+            for i in 0..<4 {
+              t.move_to(wobble_x[i], base_ticks[2 + i].1 + 1.0)
+              t.run_for(ui::move_most_ms)
+              if outline_panel(t) is Option::None { panic("fps=\{fps}: wobble scan step \{i} dropped panel") }
+              let rt = raw_ticks()
+              let mut peak_i = 0
+              for j in 1..<rt.length() {
+                if rt[j].2 > rt[peak_i].2 { peak_i = j }
+              }
+              if peak_i != 2 + i || rt[peak_i].2 < 23.5 {
+                panic("fps=\{fps}: wobble scan step \{i} peak mismatch (got \{peak_i} w=\{dmath::format_double_shortest(rt[peak_i].2)}, expected \{2 + i})")
+              }
+              let now_lit = lit_y(wpx, wpy, wpw, wph)
+              if now_lit is Option::None {
+                panic("fps=\{fps}: wobble scan step \{i} lost panel highlight")
+              }
+              if i > 0 && now_lit == prev_lit {
+                panic("fps=\{fps}: wobble scan step \{i} did not advance panel highlight")
+              }
+              prev_lit = now_lit
+            }
+          }
+          Option::None => panic("fps=\{fps}: panel must reopen for wobble scan")
         }
         t.move_to(100.0, 100.0)
         t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
         if outline_panel(t) is Some(_) { panic("fps=\{fps}: panel must close after wobble scan exit") }
+
+        // (e) Preview/click consistency under 1pt hysteresis: hover tick 1 (said_3), slide 0.5pt past midline toward tick 2 (highlight stays tick 1), tap jumps to said_3.
+        if base_ticks[2].1 - base_ticks[1].1 >= 10.0 { panic("fps=\{fps}: expected adjacent ticks 1 and 2 with no day gap") }
+        let c1 = base_ticks[1].1 + base_ticks[1].3 / 2.0
+        let c2 = base_ticks[2].1 + base_ticks[2].3 / 2.0
+        let mid_below = (c1 + c2) / 2.0 + 0.5
+        t.move_to(rx + rw / 2.0, c1)
+        t.run_for(ui::move_most_ms)
+        t.move_to(rx + rw / 2.0, mid_below)
+        t.run_for(ui::move_most_ms)
+        let rth = raw_ticks()
+        if rth[1].2 < 23.5 {
+          panic("fps=\{fps}: expected hysteresis to keep tick 1 peak at mid+0.5 (t1w=\{dmath::format_double_shortest(rth[1].2)}, t2w=\{dmath::format_double_shortest(rth[2].2)})")
+        }
+        t.tap(rx + rw / 2.0, mid_below)
+        t.run_for(ui::move_most_ms)
+        t.run_for(ui::move_most_ms)
+        if !gone_lit(t, said_3) { panic("fps=\{fps}: tap at mid+0.5 while tick 1 highlighted must jump to said_3 (tick 1), not tick 2") }
         if outline_faults(t) != [] { panic("fps=\{fps}: unexpected outline faults") }
       }
       Option::None => { panic("fps=\{fps}: hover panel did not open") }

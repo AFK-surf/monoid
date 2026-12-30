@@ -1102,6 +1102,7 @@ struct RailPointerState {
   mut prev_y : Double
   mut run_x : Double
   mut run_y : Double
+  mut min_lock_x : Double
   mut locked_tick : Option[Int]
   mut hovered_idx : Option[Int]
   mut pointed_day : String
@@ -1115,6 +1116,7 @@ fn RailPointerState::new() -> RailPointerState {
     prev_y: 0.0,
     run_x: 0.0,
     run_y: 0.0,
+    min_lock_x: 0.0,
     locked_tick: Option::None,
     hovered_idx: Option::None,
     pointed_day: "",
@@ -1128,6 +1130,7 @@ fn RailPointerState::reset(self : RailPointerState) -> Unit {
   self.prev_y = 0.0
   self.run_x = 0.0
   self.run_y = 0.0
+  self.min_lock_x = 0.0
   self.locked_tick = Option::None
   self.hovered_idx = Option::None
   self.pointed_day = ""
@@ -1180,6 +1183,7 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
   self.prev_y = ly
   if !panel_open {
     self.locked_tick = Option::None
+    self.min_lock_x = 0.0
     self.run_x = lx
     self.run_y = ly
     self.apply_hover(ticks, ly)
@@ -1187,10 +1191,11 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
   }
   match self.locked_tick {
     Some(locked) => {
-      let turned_right = step_dx > rail_aim_right_turn
+      let turned_right = lx - self.min_lock_x > rail_aim_right_turn
       let left_cone = (ly - self.run_y).abs() > rail_aim_slope * sf::dmax(0.0, self.run_x - lx) + rail_aim_cone_slack
       if turned_right || left_cone {
         self.locked_tick = Option::None
+        self.min_lock_x = 0.0
         self.run_x = lx
         self.run_y = ly
         self.apply_hover(ticks, ly)
@@ -1198,7 +1203,12 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
       }
       self.hovered_idx = Some(locked)
       self.pointed_day = ""
-      if step_dx < 0.0 { .Arm } else { .Keep }
+      if lx < self.min_lock_x {
+        self.min_lock_x = lx
+        .Arm
+      } else {
+        .Keep
+      }
     }
     Option::None => {
       if step_dx >= 0.0 || step_dy.abs() > rail_aim_slope * (-step_dx) {
@@ -1212,10 +1222,12 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
       match self.hovered_idx {
         Some(cur) if dx_total >= rail_aim_start_dx && dy_total <= rail_aim_slope * dx_total => {
           self.locked_tick = Some(cur)
+          self.min_lock_x = lx
           self.hovered_idx = Some(cur)
           self.pointed_day = ""
           .Arm
         }
+        Some(_) if dx_total < rail_aim_start_dx => .Cancel
         _ => {
           self.apply_hover(ticks, ly)
           .Cancel
@@ -1226,10 +1238,32 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
 }
 
 ///|
+/// Re-evaluates hover hit-testing when `ticks` changes under a stationary pointer (e.g. new message or resize)
+/// without treating layout shifts as pointer velocity. Clears any active lock so stale indices are never kept.
+fn RailPointerState::resync(self : RailPointerState, lx : Double, ly : Double, ticks : Array[ChatRailTick], panel_open : Bool, bar_room : Double) -> Unit {
+  let rail_h = chat_rail_height(ticks)
+  if !rail_in_tolerance(lx, ly, rail_h, panel_open, bar_room) {
+    self.reset()
+    return
+  }
+  self.engaged = true
+  self.has_prev = true
+  self.prev_x = lx
+  self.prev_y = ly
+  self.run_x = lx
+  self.run_y = ly
+  self.locked_tick = Option::None
+  self.min_lock_x = 0.0
+  self.hovered_idx = Option::None
+  self.apply_hover(ticks, ly)
+}
+
+///|
 /// Releases any active leftward aim lock (e.g. 180 ms stall, panel closed, or tap) and syncs hover to `prev_y`.
 fn RailPointerState::unlock(self : RailPointerState, ticks : Array[ChatRailTick]) -> Unit {
   if self.locked_tick is Some(_) {
     self.locked_tick = Option::None
+    self.min_lock_x = 0.0
     if self.has_prev {
       self.run_x = self.prev_x
       self.run_y = self.prev_y

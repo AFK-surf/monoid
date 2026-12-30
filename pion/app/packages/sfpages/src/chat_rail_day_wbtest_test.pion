@@ -183,4 +183,71 @@ test "chat rail pointer state: vertical wobble never locks; leftward +-60 deg co
   if s.move_to(16.0, y5, ticks, false, bar_room) != .Cancel || s.locked_tick != Option::None {
     panic("expected panel close to release lock")
   }
+
+  // Oscillating wobble (20 <-> 21) returns Keep and never refreshes the 180ms timer.
+  s.move_to(24.0, y3, ticks, true, bar_room) |> ignore
+  if s.move_to(20.0, y3 + 2.0, ticks, true, bar_room) != .Arm || s.locked_tick != Some(3) {
+    panic("expected initial lock at x=20")
+  }
+  if s.move_to(21.0, y3 + 2.0, ticks, true, bar_room) != .Keep || s.locked_tick != Some(3) {
+    panic("expected Keep on +1pt wobble right to x=21")
+  }
+  if s.move_to(20.0, y3 + 2.0, ticks, true, bar_room) != .Keep || s.locked_tick != Some(3) {
+    panic("expected Keep on return wobble to x=20 (must not refresh stall timer)")
+  }
+  // Two +0.9pt right steps (cumulative +1.8pt > 1.5pt) unlock.
+  if s.move_to(20.9, y3 + 2.0, ticks, true, bar_room) != .Keep || s.locked_tick != Some(3) {
+    panic("expected Keep after first +0.9pt step")
+  }
+  if s.move_to(21.8, y3 + 2.0, ticks, true, bar_room) != .Cancel || s.locked_tick != Option::None {
+    panic("expected cumulative right retreat > 1.5pt to release lock")
+  }
+
+  // Fine steps vs coarse step along the same diagonal path starting near a midline both lock the original tick.
+  let c1 = chat_rail_tick_center_y(ticks, 1)
+  let c2 = chat_rail_tick_center_y(ticks, 2)
+  let edge_y = (c1 + c2) / 2.0 + 0.9
+  let sfine = RailPointerState::new()
+  sfine.move_to(24.0, c1, ticks, true, bar_room) |> ignore
+  sfine.move_to(24.0, edge_y, ticks, true, bar_room) |> ignore
+  if sfine.hovered_idx != Some(1) { panic("expected hysteresis to hold tick 1 at edge_y before fine move") }
+  if sfine.move_to(23.5, edge_y + 0.5, ticks, true, bar_room) != .Cancel || sfine.hovered_idx != Some(1) || sfine.locked_tick != Option::None {
+    panic("fine step < 1.5pt must hold tick 1 without flipping before lock")
+  }
+  if sfine.move_to(23.0, edge_y + 1.0, ticks, true, bar_room) != .Cancel || sfine.hovered_idx != Some(1) || sfine.locked_tick != Option::None {
+    panic("fine step 2 < 1.5pt must hold tick 1 without flipping before lock")
+  }
+  if sfine.move_to(22.0, edge_y + 2.0, ticks, true, bar_room) != .Arm || sfine.locked_tick != Some(1) || sfine.hovered_idx != Some(1) {
+    panic("fine path must lock original tick 1")
+  }
+  let scoarse = RailPointerState::new()
+  scoarse.move_to(24.0, c1, ticks, true, bar_room) |> ignore
+  scoarse.move_to(24.0, edge_y, ticks, true, bar_room) |> ignore
+  if scoarse.move_to(22.0, edge_y + 2.0, ticks, true, bar_room) != .Arm || scoarse.locked_tick != Some(1) || scoarse.hovered_idx != Some(1) {
+    panic("coarse path must match fine path and lock original tick 1")
+  }
+
+  // resync() refreshes hovered tick / day gap and clears any stale lock when ticks grow and shift upward.
+  let grown = chat_rail_ticks(([6, 0, 5], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0], ["11月18日", "11月19日", "今天"]), (11.0, true), 11.0, 1000.0)
+  let stay_y = chat_rail_tick_center_y(ticks, 3)
+  let expected_idx = chat_rail_tick_index_at(grown, stay_y)
+  let expected_day = chat_rail_day_at(grown, stay_y)
+  s.move_to(24.0, stay_y, ticks, true, bar_room) |> ignore
+  if s.move_to(20.0, stay_y + 2.0, ticks, true, bar_room) != .Arm || s.locked_tick != Some(3) {
+    panic("expected lock on tick 3 before resync")
+  }
+  s.resync(20.0, stay_y, grown, true, bar_room)
+  if s.locked_tick != Option::None { panic("expected resync to clear stale lock") }
+  if expected_day >= 0 {
+    if s.hovered_idx != Option::None || s.pointed_day != grown[expected_day].name {
+      panic("expected resync to hit new day gap after ticks shifted")
+    }
+  } else if s.hovered_idx != Some(expected_idx) || s.pointed_day != "" {
+    panic("expected resync to hit tick \{expected_idx} after ticks shifted")
+  }
+  // resync() out of tolerance resets state.
+  s.resync(20.0, chat_rail_height(grown) + rail_end_pad + 1.0, grown, true, bar_room)
+  if s.engaged || s.hovered_idx != Option::None {
+    panic("expected resync outside tolerance to reset")
+  }
 }

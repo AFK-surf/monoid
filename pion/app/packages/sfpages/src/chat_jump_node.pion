@@ -1707,6 +1707,23 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         panel_open.v = hand.open
         panel_card.v = hand.card
         hover_close.v = hand.close
+        press.when_active(fn() { fn() { disengage() } }) |> ignore
+        press.reacts(fn() { ticks.get() }, at_start=false, fn(ts) {
+          guard ptr_state.engaged else { return }
+          match press.pointer_here() {
+            Option::None => disengage()
+            Some((lx, ly)) => {
+              let open = signals::untracked(fn() { (panel_open.v)() })
+              ptr_state.resync(lx, ly, ts, open, ui::scroll_bar_room)
+              if !ptr_state.engaged {
+                disengage()
+              } else {
+                stop_unlock()
+                sync_ptr()
+              }
+            }
+          }
+        })
         press.reacts(fn() {
           let on_card = match (panel_card.v)() {
             Some(c) => c.pointed_in()
@@ -1744,11 +1761,20 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // (the hand's, a finger's or the pointer's: the message of the tick it went down on; touch long-press opens the
         // hover panel)
         .gesture(ui::touch_slop(), tap=fn(d) {
+          let ts = signals::untracked(fn() { ticks.get() })
+          let target = if sf::pointer_rests() && ptr_state.engaged && ptr_state.locked_tick is Option::None {
+            match ptr_state.hovered_idx {
+              Some(hi) => collections::arr_get(ts, hi)
+              Option::None => chat_rail_tick_at(ts, d.y, d.h)
+            }
+          } else {
+            chat_rail_tick_at(ts, d.y, d.h)
+          }
           stop_unlock()
-          ptr_state.unlock(signals::untracked(fn() { ticks.get() }))
+          ptr_state.unlock(ts)
           sync_ptr()
           (hand.close)()
-          match chat_rail_tick_at(signals::untracked(fn() { ticks.get() }), d.y, d.h) {
+          match target {
             Some(t) => go(t)
             Option::None => ()
           }
