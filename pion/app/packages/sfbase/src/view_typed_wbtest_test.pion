@@ -450,3 +450,36 @@ test "board_drafts_view decodes wire JSON, reads native mark and last_said, filt
   if board_drafts_view(Some(tt_codec("{\"drafts\":[{\"id\":\"d\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":1.5}]}"))) is Some(_) { panic("fractional encoding accepted") }
   if board_drafts_view(Option::None) is Some(_) || board_drafts_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "message_peek_view_of is live non-lasting, decodes wire JSON, reads native mark, ignores extra keys, and rejects invalid shapes" {
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let raw = "{\"author\":\"Lin\",\"text\":\"Hello\",\"time\":{\"at\":{\"at\":1000.0,\"ago\":\"now\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  guard message_peek_view_of(Some(tt_codec(raw))) is Some(mv) else { panic("wire messagePeek not decoded") }
+  if mv.author != "Lin" || mv.text != "Hello" { panic("fields mismatch") }
+  guard mv.time is Some(t) && t.items.length() == 1 && t.items[0].key == "at" && t.items[0].stamp.ago == "now" else { panic("time mismatch") }
+  let raw_extra = "{\"author\":\"Lin\",\"text\":\"Hello\",\"extra\":true,\"time\":{\"at\":{\"at\":1000.0,\"ago\":\"now\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  guard message_peek_view_of(Some(tt_codec(raw_extra))) == Some(mv) else { panic("extra key should be ignored") }
+  guard message_peek_view_of(Some(tt_codec("{\"author\":\"Lin\",\"text\":\"File\"}"))) is Some(no_time) && no_time.time is None else { panic("omitted time rejected") }
+  guard message_peek_view_of(Some(tt_codec("{\"author\":\"Lin\",\"text\":\"File\",\"time\":null}"))) == Some(no_time) else { panic("null time mismatch") }
+  let mark = codec::Json::String("messagePeek mark 1")
+  guard core_bus::view_read("messagePeek", raw) is Some(view) else { panic("messagePeek view_read") }
+  if core_bus::view_is_sensitive(view) { panic("messagePeek must not be sensitive") }
+  guard dl_marked(mark, view, fn() { message_peek_view_of(Some(mark)) }) == Some(mv) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "messagePeek", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting messagePeek kept in last_said") }
+  last_said_set([])
+  for s in [
+    "{}",
+    "{\"author\":\"Lin\"}",
+    "{\"text\":\"Hello\"}",
+    "{\"author\":1,\"text\":\"Hello\"}",
+    "{\"author\":\"Lin\",\"text\":\"Hello\",\"time\":[]}",
+    "{\"author\":\"Lin\",\"text\":\"Hello\",\"time\":{\"at\":null}}",
+  ] {
+    if message_peek_view_of(Some(tt_codec(s))) is Some(_) { panic("invalid messagePeek accepted: " + s) }
+  }
+  if message_peek_view_of(Option::None) is Some(_) || message_peek_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
