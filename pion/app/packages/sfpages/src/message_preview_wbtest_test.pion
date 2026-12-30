@@ -946,6 +946,77 @@ test "video with failed grabbed frame falls back to ready station poster and dro
   }
 }
 
+test "small video first frame decode failure shows retry and clicking retry re-grabs once" {
+  sfbase::file_viewer_reset()
+  let images = sfbase::ChatImages::new()
+  let replies : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let shown = signals::signal(false)
+  let video = sfbase::Attachment::{ ..video_one(), size: sfbase::big_file / 8.0, thumbhash: "" }
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+    images.poster(station, owner, name, fn(_params, done) { replies.push(done) })
+  }, read_going: fn(_, _, _, _) { } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      ui::old_views_here(c)
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore
+      let col = v.box(fn(c) { c.width(.Is(Some(390.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail").padding(.Is((0.0, 200.0, 0.0, 0.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let popup = v.box(fn(p) { p.over(.Is(true), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { if shown.get() { [video] } else { [] } }, fn() { false }, fn() { Option::None }, fn() { "" })
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=1, finish=true, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  shown.set(true)
+  t.run_for(ui::move_most_ms)
+  // 1) Station returns 404 (missing poster) -> hidden player grabs first frame -> corrupt bytes enter image_state == -1.
+  let miss = Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_404")), ("status", codec::Json::Number(404.0, Option::None))])))
+  (replies[0])(miss)
+  t.draw()
+  let first_asks = collections::arr_filter(t.views(), fn(l) { l.starts_with("control ") && l.ends_with(" 21 0") }).length()
+  if first_asks != 1 {
+    panic("expected first hidden player grab request, got \{first_asks}")
+  }
+  let view1 = 1
+  if !t.view_said("{\"still\":{\"view\":\{view1}},\"b\":\"\{pv_hex("MBRAWPRE".to_bytes())}\"}") {
+    panic("corrupt first frame reply")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let retry = sf::t("common.retry")
+  if t.all(.ProgressBar).length() != 0 || t.query(.Button, label=retry) is Option::None {
+    panic("failed small video first frame must stop spinner and offer retry")
+  }
+  // 2) Click retry, station returns 404 again -> second hidden player grab succeeds and clears retry + spinner.
+  t.click(.Button, label=retry)
+  t.draw()
+  if replies.length() < 2 {
+    panic("expected retry poster request")
+  }
+  (replies[1])(miss)
+  t.draw()
+  let second_asks = collections::arr_filter(t.views(), fn(l) { l.starts_with("control ") && l.ends_with(" 21 0") }).length()
+  if second_asks != 2 {
+    panic("expected second hidden player grab request after retry, got \{second_asks}")
+  }
+  let view2 = 2
+  if !t.view_said("{\"still\":{\"view\":\{view2}},\"b\":\"\{pv_hex(pv_png())}\"}") {
+    panic("valid retry first frame reply")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.all(.ProgressBar).length() != 0 || t.query(.Button, label=retry) is Some(_) || pv_seen(t).length() != 1 {
+    panic("retried first frame must render cleanly with no retry button or spinner")
+  }
+}
+
 ///|
 test "a tall picture of a chat made as nodes, cut from its top in its box: the viewer flies from its top and back there" {
   let tall = files_one("pic.png", width=200.0, height=4000.0)

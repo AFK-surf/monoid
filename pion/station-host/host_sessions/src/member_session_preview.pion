@@ -481,8 +481,7 @@ fn run_session_open(w : World, stop : host_runtime::CancelToken, found : base_co
   }
 }
 
-fn try_qlmanage_poster(work : PosterWork, video : String, thumbs_dir : String, poster_path : String, unknown : Array[Bool]) -> Bool {
-  if station_sys::os_name() != "darwin" { return false }
+fn try_qlmanage_poster_in(work : PosterWork, video : String, thumbs_dir : String, poster_path : String, unknown : Array[Bool]) -> Bool {
   let tmp_dir = thumbs_dir + "/ql-" + host_upkeep::random_hex(4)
   if !station_sys::mkdir_p(tmp_dir) {
     unknown[0] = true
@@ -504,18 +503,23 @@ fn try_qlmanage_poster(work : PosterWork, video : String, thumbs_dir : String, p
                 _ => { let _ = station_sys::unlink(tmp_jpg) }
               }
               let _ = station_sys::unlink(png)
+              if !ok { unknown[0] = true }
               break
             }
           }
         }
-        Ok(None) => ()
-        Err(_) => unknown[0] = true
+        Ok(None) | Err(_) => unknown[0] = true
       }
     }
     Err(_) => ()
   }
   let _ = host_upkeep::remove_tree_under_root(thumbs_dir, tmp_dir)
   ok
+}
+
+fn try_qlmanage_poster(work : PosterWork, video : String, thumbs_dir : String, poster_path : String, unknown : Array[Bool]) -> Bool {
+  if station_sys::os_name() != "darwin" { return false }
+  try_qlmanage_poster_in(work, video, thumbs_dir, poster_path, unknown)
 }
 
 fn poster_path_for(video : String, thumbs_dir : String) -> String {

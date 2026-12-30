@@ -72,14 +72,15 @@ fn video_fixture_run_bytes(run : (Array[String], Int) -> Result[String, String],
   if out_idx < 0 || args[out_idx] != "pipe:1" {
     return Err("unexpected ffmpeg output target")
   }
-  let tmp = scratch("poster-pipe") + ".jpg"
+  let tmp_dir = scratch("poster-pipe")
+  let tmp = tmp_dir + "/out.jpg"
   let mapped : Array[String] = []
   for i in 0..<args.length() {
     mapped.push(if i == out_idx { tmp } else { args[i] })
   }
   match run(mapped, ms) {
     Err(e) => {
-      let _ = station_sys::unlink(tmp)
+      clone_rm_rf(tmp_dir)
       Err(e)
     }
     Ok(_) => {
@@ -87,7 +88,7 @@ fn video_fixture_run_bytes(run : (Array[String], Int) -> Result[String, String],
         Ok(data) => data
         Err(_) => Bytes::new(0)
       }
-      let _ = station_sys::unlink(tmp)
+      clone_rm_rf(tmp_dir)
       Ok(b)
     }
   }

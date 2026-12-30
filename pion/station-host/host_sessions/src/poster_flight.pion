@@ -113,20 +113,49 @@ fn poster_bytes_ready(b : Bytes) -> Bool {
   b[b.length() - 2] == 0xff.to_byte() && b[b.length() - 1] == 0xd9.to_byte()
 }
 
-fn poster_ready(path : String) -> Bool {
-  // A truncated cache must allow a new maker, without decoding the image on each GET.
+enum PosterCache {
+  Ready
+  Missing
+  Corrupt
+  IoError
+}
+
+fn poster_cache_state(path : String) -> PosterCache {
+  // Check the parent directory first because file_open_ro_under_nofollow reports missing dirs as -5.
   let sep = peer_path_sep()
-  let ro = match station_sys::file_open_ro_under_nofollow(nodepath::dirname(sep, path), nodepath::basename(sep, path)) {
-    Ok(f) => f
-    Err(_) => return false
+  let dir = nodepath::dirname(sep, path)
+  match station_sys::stat_raw_err(dir) {
+    Ok(st) if st.starts_with("dir|") => ()
+    Ok(_) => return PosterCache::IoError
+    Err(-2) => return PosterCache::Missing
+    Err(_) => return PosterCache::IoError
   }
-  let ok = ro.size > 4L && match (ro.pread(0L, 2L), ro.pread(ro.size - 2L, 2L)) {
-    (Ok(a), Ok(b)) => a.length() == 2 && b.length() == 2 &&
-    a[0] == 0xff.to_byte() && a[1] == 0xd8.to_byte() && b[0] == 0xff.to_byte() && b[1] == 0xd9.to_byte()
-    _ => false
+  let ro = match station_sys::file_open_ro_under_nofollow(dir, nodepath::basename(sep, path)) {
+    Ok(f) => f
+    Err(-2) => return PosterCache::Missing
+    Err(_) => return PosterCache::IoError
+  }
+  let state = if ro.size <= 4L {
+    PosterCache::Corrupt
+  } else {
+    match (ro.pread(0L, 2L), ro.pread(ro.size - 2L, 2L)) {
+      (Ok(a), Ok(b)) =>
+      if a.length() == 2 && b.length() == 2 &&
+      a[0] == 0xff.to_byte() && a[1] == 0xd8.to_byte() && b[0] == 0xff.to_byte() && b[1] == 0xd9.to_byte() {
+        PosterCache::Ready
+      } else {
+        PosterCache::Corrupt
+      }
+      _ => PosterCache::IoError
+    }
   }
   let _ = ro.close()
-  ok
+  state
+}
+
+fn poster_ready(path : String) -> Bool {
+  // A truncated cache must allow a new maker, without decoding the image on each GET.
+  poster_cache_state(path) is PosterCache::Ready
 }
 
 fn poster_ensure_outcome_with(
@@ -144,8 +173,10 @@ fn poster_ensure_outcome_with(
     return PosterOutcome::Failed
   }
   let poster_path = poster_path_for(video, thumbs_dir)
-  if poster_ready(poster_path) {
-    return PosterOutcome::Ready(poster_path)
+  match poster_cache_state(poster_path) {
+    PosterCache::Ready => return PosterOutcome::Ready(poster_path)
+    PosterCache::IoError => return PosterOutcome::Failed
+    PosterCache::Missing | PosterCache::Corrupt => ()
   }
   let stop_tok = match stop { Some(t) => t; None => host_runtime::CancelToken::new() }
   let mut made = false
@@ -154,8 +185,10 @@ fn poster_ensure_outcome_with(
     if host_runtime::cancelled(stop_tok) || !can_continue() {
       return PosterOutcome::Failed
     }
-    if poster_ready(poster_path) {
-      return PosterOutcome::Ready(poster_path)
+    match poster_cache_state(poster_path) {
+      PosterCache::Ready => return PosterOutcome::Ready(poster_path)
+      PosterCache::IoError => return PosterOutcome::Failed
+      PosterCache::Missing | PosterCache::Corrupt => ()
     }
     if path_stat_kind(video) != "file" {
       return PosterOutcome::Failed
@@ -189,20 +222,23 @@ fn poster_ensure_outcome_with(
       }
       PosterLease::Leader(slot) => {
         let mut outcome = PosterOutcome::Failed
-        if poster_ready(poster_path) {
-          outcome = PosterOutcome::Ready(poster_path)
-        } else if !made {
-          made = true
-          if !station_sys::mkdir_p(thumbs_dir) {
-            outcome = PosterOutcome::Failed
-          } else {
-            let made_out = make(poster_path)
-            outcome = if poster_ready(poster_path) {
-              PosterOutcome::Ready(poster_path)
+        match poster_cache_state(poster_path) {
+          PosterCache::Ready => outcome = PosterOutcome::Ready(poster_path)
+          PosterCache::IoError => outcome = PosterOutcome::Failed
+          PosterCache::Missing | PosterCache::Corrupt =>
+          if !made {
+            made = true
+            if !station_sys::mkdir_p(thumbs_dir) {
+              outcome = PosterOutcome::Failed
             } else {
-              match made_out {
-                PosterOutcome::Ready(_) => PosterOutcome::Failed
-                other => other
+              let made_out = make(poster_path)
+              outcome = if poster_ready(poster_path) {
+                PosterOutcome::Ready(poster_path)
+              } else {
+                match made_out {
+                  PosterOutcome::Ready(_) => PosterOutcome::Failed
+                  other => other
+                }
               }
             }
           }

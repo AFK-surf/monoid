@@ -34,7 +34,7 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_sessions/logins.pion", "Logins::start", "spawn_login_child", 1, "Logins::start", "a CLI signed in on this machine"),
   ("host_sessions/member_session_preview.pion", "read_git_blob", "child_spawn", 1, "", "no account's"),
   ("host_sessions/member_session_preview.pion", "run_session_peek", "run_output", 1, "", "no account's"),
-  ("host_sessions/member_session_preview.pion", "try_qlmanage_poster", "command", 2, "", "no account's"),
+  ("host_sessions/member_session_preview.pion", "try_qlmanage_poster_in", "command", 2, "", "no account's"),
   ("host_sessions/member_session_preview.pion", "ensure_session_poster", "command_bytes", 1, "", "no account's"),
   ("host_sessions/preset_clones.pion", "run_preset_clone", "child_spawn", 1, "", "no account's"),
   ("host_sessions/profile_check.pion", "run_status_cmd", "child_spawn", 1, "", "the runner itself, its callers listed"),
