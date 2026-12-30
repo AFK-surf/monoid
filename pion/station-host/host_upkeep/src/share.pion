@@ -944,14 +944,20 @@ fn Sharing::handle_heard(self : Sharing, w : Option[World], r : host_mesh::PeerR
         None => self.tell_clear_gen
       }
       let reached = asked_peer != "" && direct_peer_replied(r.result, r.refused)
+      let tell_reached = asked_peer != "" && (match r.result { Ok(a) => !jtrue(a.json(), "queued"); Err(_) => false })
       let stale_reply = asked_peer != "" && started_seq < self.slots.host_last_reached.get(asked_peer).unwrap_or(0L)
-      let tell_stale = stale_reply || (asked_peer != "" && tell_gen < self.tell_clear_gen_for(asked_peer))
+      let tell_stale = asked_peer != "" && tell_gen < self.tell_clear_gen_for(asked_peer)
       let mut wake_peer = false
       if reached {
         self.note_host_reachability_seq(asked_peer, false, started_seq)
+      }
+      if tell_reached {
         wake_peer = self.note_peer_reached(asked_peer, sh_now(w))
       }
       self.answered(w, a, r.result, r.unreached, refused=r.refused, started_seq=Some(started_seq), asked_peer=asked_peer, already_reached=reached, stale_reply=stale_reply, tell_stale=tell_stale)
+      if asked_peer != "" && !self.rosters.of.contains(asked_peer) && !self.has_inflight_ask_for(asked_peer) {
+        let _ = self.peer_tell_clear_gen.remove(asked_peer)
+      }
       if wake_peer {
         if self.passing { self.again = true } else { self.pass(w) }
       }

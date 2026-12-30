@@ -468,7 +468,7 @@ test "share tell clear gen: profile.share during in-flight pass ignores stale Au
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
 
-test "share tell clear gen: note_peer_reached suppresses delayed Tell/SkillTold/MovedTold/AutoTold failures, prunes departed peer, and keeps fresh refusal backoff" (w : World) {
+test "share tell clear gen: note_peer_reached suppresses delayed Tell/SkillTold/MovedTold/AutoTold failures and isolates unrelated peer" (w : World) {
   station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/stillfail-share-tcg-2-" + clock_monotonic_us().to_string()
   tb_write_config(root)
@@ -516,41 +516,106 @@ test "share tell clear gen: note_peer_reached suppresses delayed Tell/SkillTold/
   tb_drain_other_asks(s)
   debug_assert(!s.passing && s.ask_tell_gen.is_empty(), "pass 2 drained cleanly")
 
-  // 2b: outbound reply reaching st-b suppresses an older in-flight Tell failure.
-  s.passing = true
-  s.outstanding = 2
-  s.ask("st-b", Some("pool-ws"), req_dummy, Tell("sh-a", "st-b", base_codec::json_int(1)))
-  let old_tell = s.next
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "share tell clear gen: outbound Ok reply suppresses older in-flight Tell failure" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-tcg-2b-" + clock_monotonic_us().to_string()
+  tb_write_config(root)
+  let s = sp_sharing(root)
+  s.passing = false
+  s.retry_ms = SHARE_TELL_RETRY_MS
+
+  sd_start_pass(s, ["st-b"])
+  let b_tells = tb_tell_tokens_for(s, "st-b")
+  debug_assert(b_tells.length() == 2, "pass 1 sent 2 Tells to st-b")
+  let req_dummy = base_codec::json_obj([("method", base_codec::json_str("share.version"))])
+  s.outstanding += 1
   s.ask("st-b", Some("pool-ws"), req_dummy, Version("sh-x", "st-b", 0))
   let newer_ver = s.next
   s.handle_heard(None, tb_reply(newer_ver, Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("version", base_codec::json_int(1))]), None)), false))
-  s.handle_heard(None, tb_reply(old_tell, Err("peer request timed out"), true))
-  debug_assert(!s.tell_retry.contains("st-b"), "older Tell timeout after newer outbound reply did not rebuild tell_retry")
+  for tok in b_tells { s.handle_heard(None, tb_reply(tok, Err("peer request timed out"), true)) }
+  debug_assert(!s.tell_retry.contains("st-b"), "older Tell timeouts after newer outbound Ok did not rebuild tell_retry")
+  debug_assert(s.passing && s.again, "stale failures kept again=true while AutoTold remained in flight")
+  tb_drain_other_asks(s)
+  debug_assert(s.passing, "pass 2 started immediately after pass 1 drained")
+  let rtok2 = sd_roster_tok(s)
+  debug_assert(rtok2 > 0L, "pass 2 asked rosters")
+  s.handle_heard(None, tb_reply(rtok2, Ok(host_mesh::PeerAnswer::of(sd_rosters_json(["st-b"]), None)), false))
+  debug_assert(tb_tell_tokens_for(s, "st-b").length() == 2, "pass 2 immediately retries st-b")
+  tb_drain_other_asks(s)
+  debug_assert(!s.passing && s.ask_tell_gen.is_empty(), "pass 2 settled cleanly")
 
-  // 2c: roster departure keeps peer_tell_clear_gen while an ask is in flight, then prunes it once complete.
-  s.passing = true
-  s.outstanding = 1
-  s.ask("st-leave", Some("pool-ws"), req_dummy, Tell("sh-a", "st-leave", base_codec::json_int(1)))
-  let leave_tok = s.next
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "share tell clear gen: departed peer gen retained while SlotReleased is in flight and pruned immediately on reply" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-tcg-2c-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir share")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "write config")
+  let s = sp_sharing(root)
+  s.passing = false
+  s.retry_ms = SHARE_TELL_RETRY_MS
+
+  sd_start_pass(s, ["st-leave"])
+  tb_drain_other_asks(s)
+  debug_assert(!s.passing && s.rosters.of.contains("st-leave"), "st-leave in roster after pass 1")
+
+  let req_rel = base_codec::json_obj([("method", base_codec::json_str("share.slotRelease"))])
+  s.ask("st-leave", Some("pool-ws"), req_rel, SlotReleased)
+  let rel_tok = s.next
   let _ = s.note_peer_reached("st-leave", sh_now(None))
   s.rosters_heard(None, Ok(host_mesh::PeerAnswer::of(sd_rosters_json(["st-b"]), None)))
-  debug_assert(s.peer_tell_clear_gen.contains("st-leave"), "peer_tell_clear_gen retained while ask is in flight")
-  s.handle_heard(None, tb_reply(leave_tok, Err("peer request timed out"), true))
-  debug_assert(!s.tell_retry.contains("st-leave") && !s.ask_tell_gen.contains(leave_tok), "in-flight ask cleared and did not rebuild backoff")
-  s.rosters_heard(None, Ok(host_mesh::PeerAnswer::of(sd_rosters_json(["st-b"]), None)))
-  debug_assert(!s.peer_tell_clear_gen.contains("st-leave"), "departed peer pruned from peer_tell_clear_gen once asks settle")
-  tb_drain_other_asks(s)
-  s.passing = false
-  s.again = false
+  debug_assert(!s.rosters.of.contains("st-leave") && s.peer_tell_clear_gen.contains("st-leave"), "peer_tell_clear_gen retained while SlotReleased is in flight")
+  s.handle_heard(None, tb_reply(rel_tok, Err("peer request timed out"), true))
+  debug_assert(!s.peer_tell_clear_gen.contains("st-leave"), "departed peer pruned from peer_tell_clear_gen immediately when SlotReleased ends")
+  debug_assert(!s.ask_tell_gen.contains(rel_tok) && !s.tell_retry.contains("st-leave"), "SlotReleased cleared ask_tell_gen without adding tell_retry")
 
-  // 2d: fresh refused=true reply on Tell is not falsely treated as stale and backs off cleanly (no spin).
-  s.passing = true
-  s.outstanding = 1
-  s.ask("st-ref", Some("pool-ws"), req_dummy, Tell("sh-a", "st-ref", base_codec::json_int(1)))
-  let ref_tok = s.next
-  let ref_reply = host_mesh::PeerReply::{ token: ref_tok, result: Err("denied"), unreached: false, stopped: false, stopping: false, no_bytes: false, refused: true }
-  s.handle_heard(None, ref_reply)
-  debug_assert(s.tell_retry.contains("st-ref"), "fresh refused reply still backs off instead of spinning")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "share tell clear gen: same-round double refused Tell keeps single 5s backoff without spinning" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-tcg-2d-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir share")
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", "{\"profiles\":[]}".to_bytes()), "write config")
+  let s = sp_sharing(root)
+  s.passing = false
+  s.retry_ms = SHARE_TELL_RETRY_MS
+
+  // Complete AutoTold for st-ref in pass 1 so pass 2 sends only the two Tells.
+  sd_start_pass(s, ["st-ref"])
+  let auto1 = tb_auto_tokens_for(s, "st-ref")
+  debug_assert(auto1.length() == 1, "pass 1 sent AutoTold to st-ref")
+  tb_drain_other_asks(s)
+  debug_assert(!s.passing && s.auto_told.contains("st-ref"), "AutoTold completed before Tell pass")
+  let gen_before = s.tell_clear_gen
+
+  tb_write_config(root)
+  sd_start_pass(s, ["st-ref"])
+  let ref_tells = tb_tell_tokens_for(s, "st-ref")
+  debug_assert(ref_tells.length() == 2 && tb_auto_tokens_for(s, "st-ref").length() == 0, "pass 2 sent exactly 2 Tells to st-ref")
+  let t0 = sh_now(None)
+  for tok in ref_tells {
+    let ref_reply = host_mesh::PeerReply::{ token: tok, result: Err("denied"), unreached: false, stopped: false, stopping: false, no_bytes: false, refused: true }
+    s.handle_heard(None, ref_reply)
+  }
+  debug_assert(s.tell_clear_gen == gen_before && s.peer_tell_clear_gen.get("st-ref") == Some(gen_before), "refused replies did not bump tell_clear_gen")
+  debug_assert(!s.passing && !s.again, "double refusal ended pass without scheduling again")
+  let saved = match s.tell_retry.get("st-ref") {
+    Some((at, next_d)) => {
+      debug_assert(at >= t0 + SHARE_TELL_RETRY_MS - 1000L && at <= t0 + SHARE_TELL_RETRY_MS + 2000L && next_d == SHARE_TELL_RETRY_MS * 2L, "double refusal keeps single 5s backoff")
+      (at, next_d)
+    }
+    None => panic("st-ref missing from tell_retry after double refusal")
+  }
+
+  // Within 5s, a new pass must send 0 Tells to st-ref and keep its backoff intact.
+  sd_start_pass(s, ["st-ref"])
+  debug_assert(tb_tell_tokens_for(s, "st-ref").length() == 0, "backed-off st-ref gets 0 Tells within 5s")
+  debug_assert(!s.passing && s.tell_retry.get("st-ref") == Some(saved), "backoff entry preserved")
 
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
