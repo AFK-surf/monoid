@@ -78,6 +78,7 @@ fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runti
     kept.push(h)
   })
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies_s3", fn() -> Unit {
+    let _ = host_shim::set_thread_background_io()
     h.run(w, data, real, exports, fn(after : Int64) -> Unit { refresh.request(after) }, traces=traces, overview=overview)
     COPIES_S3_STEPS.say()
   }) })

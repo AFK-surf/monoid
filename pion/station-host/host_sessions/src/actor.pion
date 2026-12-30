@@ -666,7 +666,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if traces.enabled {
         spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "trace_export", fn(s : Scope) -> Unit { run_trace_export_loop(w, data, trace_tx, stop, version) }) })
       }
-      let lr = lengths.reader; spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "usage_counter", fn(s : Scope) -> Unit { counter.serve(w,data,started,stop) }) }); spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "transcript_lengths", fn(s : Scope) -> Unit { lr.serve(w,data,stop,box) }) })
+      let lr = lengths.reader; spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "usage_counter", fn(s : Scope) -> Unit { counter.serve(w,data,started,stop) }) }); spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "transcript_lengths", fn(s : Scope) -> Unit { let _ = host_shim::set_thread_background_io(); lr.serve(w,data,stop,box) }) })
       spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "usage_cache", fn(s : Scope) -> Unit { run_usage_cache_fill(w,db_path,stop,counter.cache_wake) }) })
       let _ = comma_bridge.index_kept.fetch_add(1)
       let comma_lazy_pools = CommaLazyPools::new(s, plane, sessions_spawner, slot_comma_readers, slot_comma_builds, slot_comma_notices)
@@ -718,7 +718,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Err(e) => io_eprintln(w, "RATE_CAP_PROTECTION_UNAVAILABLE: " + e)
       }
       counter.changed("")
-      match upkeep { Some(h) => spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "patrol_rooms", fn(s : Scope) -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }) }); None => () }
+      match upkeep { Some(h) => spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "patrol_rooms", fn(s : Scope) -> Unit { let _ = host_shim::set_thread_background_io(); patrol_rooms(w,data,box,rooms,h.limits,stop) }) }); None => () }
       let cards_roster = watch_rosters_for_cards(s,plane,box)
       let plane_said : Option[host_mesh::PlaneSaidLatch] = match plane {
         Some(p) => {
