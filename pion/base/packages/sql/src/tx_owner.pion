@@ -75,6 +75,11 @@ fn sql_is_tx_space(c : Int) -> Bool { c == 32 || c == 9 || c == 10 || c == 12 ||
 fn sql_is_ident_start(u : Int) -> Bool { (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || u == 95 }
 fn sql_is_ident(u : Int) -> Bool { sql_is_ident_start(u) || (u >= 48 && u <= 57) }
 fn sql_lower_char(u : Int) -> Int { if u >= 65 && u <= 90 { u + 32 } else { u } }
+fn sql_eq_ascii(s : String, start : Int, end : Int, lit : String) -> Bool {
+  let len = end - start; if len != lit.length() { return false }
+  for i in 0..<len { if sql_lower_char(s.code_unit_at(start + i)) != lit.code_unit_at(i) { return false } }
+  true
+}
 fn sql_ascii_lower(s : String) -> String {
   let sb = StringBuilder::new()
   for i in 0..<s.length() { sb.write_byte(sql_lower_char(s.code_unit_at(i)).to_byte()) }
@@ -152,13 +157,23 @@ fn sql_scan_quoted(sql : String, start : Int, end : Int, collect : Bool) -> (Int
   (-1, "")
 }
 
+fn sql_skip_quoted(sql : String, start : Int, end : Int) -> Int {
+  let q = sql.code_unit_at(start); let close = if q == 91 { 93 } else { q }; let mut i = start + 1
+  while i < end {
+    let c = sql.code_unit_at(i); if c == 0 { return -1 }
+    if c == close { if q != 91 && i + 1 < end && sql.code_unit_at(i + 1) == close { i += 2; continue }; return i + 1 }
+    i += 1
+  }
+  -1
+}
+
 /// Advance past a balanced `(...)` group starting at `start` (must point to `(`); `-1` on unclosed/NUL/bad quote/comment.
 fn sql_skip_parens(sql : String, start : Int, end : Int) -> Int {
   let mut p = start + 1; let mut d = 1
   while p < end && d > 0 {
     p = sql_skip_trivia(sql, p, end); if p < 0 || p >= end { return -1 }
     let ch = sql.code_unit_at(p)
-    if ch == 39 || ch == 34 || ch == 96 || ch == 91 { p = sql_scan_quoted(sql, p, end, false).0; if p < 0 { return -1 } }
+    if ch == 39 || ch == 34 || ch == 96 || ch == 91 { p = sql_skip_quoted(sql, p, end); if p < 0 { return -1 } }
     else if ch == 40 { d += 1; p += 1 } else if ch == 41 { d -= 1; p += 1 } else { p += 1 }
   }
   if d == 0 { p } else { -1 }
@@ -178,12 +193,40 @@ fn sql_read_ident(sql : String, start : Int, end : Int) -> Option[(String, Int)]
   Some((sql_ascii_lower(sql.slice(p, i)), i))
 }
 
-fn sql_read_kw(sql : String, start : Int, end : Int) -> (String, Int) {
+fn sql_kw_span(sql : String, start : Int, end : Int) -> (Int, Int) {
   let p = sql_skip_trivia(sql, start, end)
-  if p < 0 || p >= end || !sql_is_ident_start(sql.code_unit_at(p)) { return ("", p) }
+  if p < 0 || p >= end || !sql_is_ident_start(sql.code_unit_at(p)) { return (p, p) }
   let mut i = p
   while i < end && sql_is_ident(sql.code_unit_at(i)) { i += 1 }
-  (sql_ascii_lower(sql.slice(p, i)), i)
+  (p, i)
+}
+
+/// Scan one statement span starting at `pos`: `(-2, 0, n)` on error, `(-1, 0, n)` at EOF.
+fn sql_scan_stmt_at(sql : String, pos : Int, n : Int) -> (Int, Int, Int) {
+  let start = sql_skip_trivia(sql, pos, n); if start < 0 { return (-2, 0, n) }; if start >= n { return (-1, 0, n) }
+  let mut i = start; let mut trig = 0; let mut paren = 0; let mut cases = 0; let mut after_dot = false; let mut stmt_end = n
+  while i < n {
+    i = sql_skip_trivia(sql, i, n); if i < 0 { return (-2, 0, n) }; if i >= n { stmt_end = n; break }
+    let c = sql.code_unit_at(i); if c == 0 { return (-2, 0, n) }
+    if c == 39 || c == 34 || c == 96 || c == 91 { i = sql_skip_quoted(sql, i, n); if i < 0 { return (-2, 0, n) }; after_dot = false; continue }
+    if c == 46 { after_dot = true; i += 1; continue }
+    if c == 40 { paren += 1; after_dot = false; i += 1; continue }
+    if c == 41 { if paren > 0 { paren -= 1 }; after_dot = false; i += 1; continue }
+    if c == 59 { after_dot = false; if trig == 3 { i += 1; continue }; stmt_end = i; i += 1; break }
+    if sql_is_ident_start(c) {
+      let ws = i; while i < n && sql_is_ident(sql.code_unit_at(i)) { i += 1 }
+      let dotted = after_dot; after_dot = false
+      if !dotted {
+        if ws == start { if sql_eq_ascii(sql, ws, i, "create") { trig = 1 } }
+        else if trig == 1 { if sql_eq_ascii(sql, ws, i, "trigger") { trig = 2 } else if !sql_eq_ascii(sql, ws, i, "temp") && !sql_eq_ascii(sql, ws, i, "temporary") { trig = 0 } }
+        else if trig == 2 { if paren == 0 && sql_eq_ascii(sql, ws, i, "begin") { trig = 3; cases = 0 } }
+        else if trig == 3 { if sql_eq_ascii(sql, ws, i, "case") { cases += 1 } else if sql_eq_ascii(sql, ws, i, "end") { if cases > 0 { cases -= 1 } else { trig = 0 } } }
+      }
+      continue
+    }
+    after_dot = false; i += 1
+  }
+  if trig == 3 { (-2, 0, n) } else { (start, stmt_end, i) }
 }
 
 /// Split SQL into top-level statement spans `(start, end)`, respecting quotes, comments, and
@@ -192,34 +235,9 @@ fn sql_read_kw(sql : String, start : Int, end : Int) -> (String, Int) {
 fn sql_scan_stmts(sql : String) -> Option[Array[(Int, Int)]] {
   let n = sql.length(); let out : Array[(Int, Int)] = []; let mut pos = 0
   while pos < n {
-    let start = sql_skip_trivia(sql, pos, n); if start < 0 { return None }; if start >= n { break }
-    let mut i = start; let mut trig = 0; let mut paren = 0; let mut cases = 0; let mut after_dot = false; let mut stmt_end = n
-    while i < n {
-      i = sql_skip_trivia(sql, i, n); if i < 0 { return None }; if i >= n { stmt_end = n; break }
-      let c = sql.code_unit_at(i); if c == 0 { return None }
-      if c == 39 || c == 34 || c == 96 || c == 91 {
-        i = sql_scan_quoted(sql, i, n, false).0; if i < 0 { return None }
-        after_dot = false; continue
-      }
-      if c == 46 { after_dot = true; i += 1; continue }
-      if c == 40 { paren += 1; after_dot = false; i += 1; continue }
-      if c == 41 { if paren > 0 { paren -= 1 }; after_dot = false; i += 1; continue }
-      if c == 59 { after_dot = false; if trig == 3 { i += 1; continue }; stmt_end = i; i += 1; break }
-      if sql_is_ident_start(c) {
-        let ws = i; while i < n && sql_is_ident(sql.code_unit_at(i)) { i += 1 }
-        let w = sql_ascii_lower(sql.slice(ws, i)); let dotted = after_dot; after_dot = false
-        if !dotted {
-          if ws == start && w == "create" { trig = 1 }
-          else if trig == 1 { if w == "trigger" { trig = 2 } else if w != "temp" && w != "temporary" { trig = 0 } }
-          else if trig == 2 && w == "begin" && paren == 0 { trig = 3; cases = 0 }
-          else if trig == 3 { if w == "case" { cases += 1 } else if w == "end" { if cases > 0 { cases -= 1 } else { trig = 0 } } }
-        }
-        continue
-      }
-      after_dot = false; i += 1
-    }
-    if trig == 3 { return None }
-    out.push((start, stmt_end)); pos = i
+    let (start, stmt_end, next) = sql_scan_stmt_at(sql, pos, n)
+    if start == -2 { return None }; if start == -1 { break }
+    out.push((start, stmt_end)); pos = next
   }
   Some(out)
 }
@@ -255,50 +273,55 @@ fn classify_pragma(sql : String, start : Int, end : Int) -> StmtKind {
 
 fn classify_with(sql : String, start : Int, end : Int) -> StmtKind {
   let mut p = sql_skip_trivia(sql, start, end); if p < 0 { return StmtKind::MultiStmt }
-  let (maybe_rec, p_rec) = sql_read_kw(sql, p, end); if maybe_rec == "recursive" { p = p_rec }
+  let (rs, re) = sql_kw_span(sql, p, end); if sql_eq_ascii(sql, rs, re, "recursive") { p = re }
   while true {
     let (_, p_cte) = match sql_read_ident(sql, p, end) { Some(pair) => pair; None => return StmtKind::Write }
     p = sql_skip_trivia(sql, p_cte, end); if p < 0 { return StmtKind::MultiStmt }
     if p < end && sql.code_unit_at(p) == 40 { p = sql_skip_parens(sql, p, end); if p < 0 { return StmtKind::MultiStmt } }
-    let (kw_as, p_as) = sql_read_kw(sql, p, end); if kw_as != "as" { return StmtKind::Write }
-    let (kw_mat, p_mat) = sql_read_kw(sql, p_as, end)
-    p = if kw_mat == "not" {
-      let (kw_m2, p_m2) = sql_read_kw(sql, p_mat, end); if kw_m2 != "materialized" { return StmtKind::Write }; p_m2
-    } else if kw_mat == "materialized" { p_mat } else { p_as }
+    let (as_s, as_e) = sql_kw_span(sql, p, end); if !sql_eq_ascii(sql, as_s, as_e, "as") { return StmtKind::Write }
+    let (ms, me) = sql_kw_span(sql, as_e, end)
+    p = if sql_eq_ascii(sql, ms, me, "not") {
+      let (m2s, m2e) = sql_kw_span(sql, me, end); if !sql_eq_ascii(sql, m2s, m2e, "materialized") { return StmtKind::Write }; m2e
+    } else if sql_eq_ascii(sql, ms, me, "materialized") { me } else { as_e }
     p = sql_skip_trivia(sql, p, end); if p < 0 || p >= end || sql.code_unit_at(p) != 40 { return StmtKind::Write }
     p = sql_skip_parens(sql, p, end); if p < 0 { return StmtKind::MultiStmt }
     p = sql_skip_trivia(sql, p, end); if p < 0 { return StmtKind::MultiStmt }
     if p < end && sql.code_unit_at(p) == 44 { p += 1; continue }
-    let (head, _) = sql_read_kw(sql, p, end)
-    return if head == "select" || head == "values" { StmtKind::ReadOnly } else { StmtKind::Write }
+    let (hs, he) = sql_kw_span(sql, p, end)
+    return if sql_eq_ascii(sql, hs, he, "select") || sql_eq_ascii(sql, hs, he, "values") { StmtKind::ReadOnly } else { StmtKind::Write }
   }
   StmtKind::Write
 }
 
 fn classify_span(sql : String, start : Int, end : Int) -> StmtKind {
-  let (w0, p0) = sql_read_kw(sql, start, end)
-  match w0 {
-    "" | "select" | "values" | "explain" => StmtKind::ReadOnly
-    "with" => classify_with(sql, p0, end)
-    "pragma" => classify_pragma(sql, p0, end)
-    "begin" => StmtKind::TxBegin
-    "commit" | "end" => StmtKind::TxCommit
-    "rollback" => {
-      let (w1, p1) = sql_read_kw(sql, p0, end)
-      let w2 = if w1 == "transaction" { sql_read_kw(sql, p1, end).0 } else { w1 }
-      if w2 == "to" { StmtKind::RollbackTo } else { StmtKind::TxRollback }
-    }
-    "savepoint" => StmtKind::Savepoint
-    "release" => StmtKind::Release
-    _ => StmtKind::Write
+  let (s0, e0) = sql_kw_span(sql, start, end)
+  if s0 == e0 || sql_eq_ascii(sql, s0, e0, "select") || sql_eq_ascii(sql, s0, e0, "values") || sql_eq_ascii(sql, s0, e0, "explain") { return StmtKind::ReadOnly }
+  if sql_eq_ascii(sql, s0, e0, "with") { return classify_with(sql, e0, end) }
+  if sql_eq_ascii(sql, s0, e0, "pragma") { return classify_pragma(sql, e0, end) }
+  if sql_eq_ascii(sql, s0, e0, "begin") { return StmtKind::TxBegin }
+  if sql_eq_ascii(sql, s0, e0, "commit") || sql_eq_ascii(sql, s0, e0, "end") { return StmtKind::TxCommit }
+  if sql_eq_ascii(sql, s0, e0, "rollback") {
+    let (s1, e1) = sql_kw_span(sql, e0, end)
+    let (s2, e2) = if sql_eq_ascii(sql, s1, e1, "transaction") { sql_kw_span(sql, e1, end) } else { (s1, e1) }
+    return if sql_eq_ascii(sql, s2, e2, "to") { StmtKind::RollbackTo } else { StmtKind::TxRollback }
   }
+  if sql_eq_ascii(sql, s0, e0, "savepoint") { return StmtKind::Savepoint }
+  if sql_eq_ascii(sql, s0, e0, "release") { return StmtKind::Release }
+  StmtKind::Write
 }
 
 fn classify_stmt(sql : String) -> StmtKind {
-  match sql_scan_stmts(sql) {
-    None => StmtKind::MultiStmt
-    Some(stmts) => if stmts.length() == 0 { StmtKind::ReadOnly } else if stmts.length() == 1 { classify_span(sql, stmts[0].0, stmts[0].1) } else { StmtKind::MultiStmt }
+  let n = sql.length()
+  let (s0, e0) = sql_kw_span(sql, 0, n)
+  if s0 >= 0 && (sql_eq_ascii(sql, s0, e0, "select") || sql_eq_ascii(sql, s0, e0, "values") || sql_eq_ascii(sql, s0, e0, "explain")) &&
+  !sql.contains(";") && !sql.contains("\u{0}") && !sql.contains("--") && !sql.contains("/*") &&
+  !sql.contains("'") && !sql.contains("\"") && !sql.contains("`") && !sql.contains("[") {
+    return StmtKind::ReadOnly
   }
+  let (st0, en0, next0) = sql_scan_stmt_at(sql, 0, n)
+  if st0 == -2 { return StmtKind::MultiStmt }; if st0 == -1 { return StmtKind::ReadOnly }
+  if next0 < n && sql_scan_stmt_at(sql, next0, n).0 != -1 { return StmtKind::MultiStmt }
+  classify_span(sql, st0, en0)
 }
 
 fn is_tx_control_kind(k : StmtKind) -> Bool {
@@ -378,13 +401,13 @@ fn should_flush_soon_before_exec(sql : String) -> Bool {
 }
 
 fn sql_sp_name(sql : String, start : Int, end : Int, kind : StmtKind) -> Option[String] {
-  let mut p = sql_read_kw(sql, start, end).1
-  if kind is StmtKind::Release { let (w1, p1) = sql_read_kw(sql, p, end); if w1 == "savepoint" { p = p1 } }
+  let mut p = sql_kw_span(sql, start, end).1
+  if kind is StmtKind::Release { let (s1, e1) = sql_kw_span(sql, p, end); if sql_eq_ascii(sql, s1, e1, "savepoint") { p = e1 } }
   else if kind is StmtKind::RollbackTo {
-    let (w0, p0) = sql_read_kw(sql, p, end)
-    let (w1, p1) = if w0 == "transaction" { sql_read_kw(sql, p0, end) } else { (w0, p0) }
-    if w1 != "to" { return None }
-    let (w2, p2) = sql_read_kw(sql, p1, end); p = if w2 == "savepoint" { p2 } else { p1 }
+    let (s0, e0) = sql_kw_span(sql, p, end)
+    let (s1, e1) = if sql_eq_ascii(sql, s0, e0, "transaction") { sql_kw_span(sql, e0, end) } else { (s0, e0) }
+    if !sql_eq_ascii(sql, s1, e1, "to") { return None }
+    let (s2, e2) = sql_kw_span(sql, e1, end); p = if sql_eq_ascii(sql, s2, e2, "savepoint") { e2 } else { e1 }
   }
   match sql_read_ident(sql, p, end) { Some((name, _)) => Some(name); None => None }
 }
@@ -396,10 +419,11 @@ fn touches_managed_savepoint(sql : String, kind : StmtKind) -> Bool {
 
 fn sql_is_plain_tx_end(sql : String) -> Bool {
   let (start, end) = match sql_scan_stmts(sql) { Some(s) if s.length() == 1 => s[0]; _ => return false }
-  let (w0, p0) = sql_read_kw(sql, start, end); if w0 != "commit" && w0 != "end" && w0 != "rollback" { return false }
-  let tail = sql_skip_trivia(sql, p0, end); if tail < 0 { return false }; if tail >= end { return true }
-  let (w1, p1) = sql_read_kw(sql, tail, end)
-  w1 == "transaction" && sql_skip_trivia(sql, p1, end) >= end
+  let (s0, e0) = sql_kw_span(sql, start, end)
+  if !sql_eq_ascii(sql, s0, e0, "commit") && !sql_eq_ascii(sql, s0, e0, "end") && !sql_eq_ascii(sql, s0, e0, "rollback") { return false }
+  let tail = sql_skip_trivia(sql, e0, end); if tail < 0 { return false }; if tail >= end { return true }
+  let (s1, e1) = sql_kw_span(sql, tail, end)
+  sql_eq_ascii(sql, s1, e1, "transaction") && sql_skip_trivia(sql, e1, end) >= end
 }
 
 /// Apply transaction ownership transition after a statement returned `Ok` from the driver.
