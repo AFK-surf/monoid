@@ -519,63 +519,112 @@ fn typed_has_non_string(entries : Array[(codec::Json, core_bus::TypedView)]) -> 
   false
 }
 
-fn typed_loose_heap_push(seq : Int) -> Unit {
-  let mut i = typed_loose_heap.length()
-  typed_loose_heap.push(seq)
+fn typed_loose_heap_swap(i : Int, j : Int) -> Unit {
+  let a = typed_loose_heap[i]
+  let b = typed_loose_heap[j]
+  typed_loose_heap[i] = b
+  typed_loose_heap[j] = a
+  typed_loose_pos.set(b, i)
+  typed_loose_pos.set(a, j)
+}
+
+fn typed_loose_heap_sift_up(idx : Int) -> Unit {
+  let mut i = idx
   while i > 0 {
     let p = (i - 1) / 2
     if typed_loose_heap[p] <= typed_loose_heap[i] {
       break
     }
-    let tmp = typed_loose_heap[p]
-    typed_loose_heap[p] = typed_loose_heap[i]
-    typed_loose_heap[i] = tmp
+    typed_loose_heap_swap(p, i)
     i = p
   }
 }
 
-fn typed_loose_heap_pop() -> Int {
-  let top = typed_loose_heap[0]
-  let last = typed_loose_heap.pop().unwrap_or(top)
+fn typed_loose_heap_sift_down(idx : Int) -> Unit {
   let n = typed_loose_heap.length()
-  if n > 0 {
-    typed_loose_heap[0] = last
-    let mut i = 0
-    while true {
-      let l = 2 * i + 1
-      let r = l + 1
-      let mut m = i
-      if l < n && typed_loose_heap[l] < typed_loose_heap[m] {
-        m = l
-      }
-      if r < n && typed_loose_heap[r] < typed_loose_heap[m] {
-        m = r
-      }
-      if m == i {
-        break
-      }
-      let tmp = typed_loose_heap[i]
-      typed_loose_heap[i] = typed_loose_heap[m]
-      typed_loose_heap[m] = tmp
-      i = m
+  let mut i = idx
+  while true {
+    let l = 2 * i + 1
+    let r = l + 1
+    let mut m = i
+    if l < n && typed_loose_heap[l] < typed_loose_heap[m] {
+      m = l
     }
+    if r < n && typed_loose_heap[r] < typed_loose_heap[m] {
+      m = r
+    }
+    if m == i {
+      break
+    }
+    typed_loose_heap_swap(i, m)
+    i = m
   }
+}
+
+fn typed_loose_heap_add(seq : Int) -> Unit {
+  if typed_loose_pos.get(seq) is Some(_) {
+    return
+  }
+  let idx = typed_loose_heap.length()
+  typed_loose_heap.push(seq)
+  typed_loose_pos.set(seq, idx)
+  typed_loose_heap_sift_up(idx)
+  typed_loose_count.v = typed_loose_heap.length()
+}
+
+fn typed_loose_heap_remove(seq : Int) -> Unit {
+  guard typed_loose_pos.get(seq) is Some(idx) else { return }
+  typed_loose_pos.remove(seq)
+  let last = typed_loose_heap.pop().unwrap_or(seq)
+  let n = typed_loose_heap.length()
+  if idx < n {
+    typed_loose_heap[idx] = last
+    typed_loose_pos.set(last, idx)
+    typed_loose_heap_sift_up(idx)
+    typed_loose_heap_sift_down(idx)
+  }
+  typed_loose_count.v = n
+}
+
+fn typed_loose_heap_pop_min() -> Int {
+  let top = typed_loose_heap[0]
+  typed_loose_heap_remove(top)
   top
 }
 
-fn typed_compact_loose_heap() -> Unit {
-  typed_loose_heap.clear()
-  for i in 0..<typed_heads.length() {
-    if !client.is_held_string_exact(typed_heads[i].0) {
-      typed_loose_heap_push(typed_seqs[i])
-    }
+fn typed_loose_sensitive_add(seq : Int) -> Unit {
+  if typed_loose_sensitive_pos.get(seq) is Some(_) {
+    return
   }
+  let idx = typed_loose_sensitive.length()
+  typed_loose_sensitive.push(seq)
+  typed_loose_sensitive_pos.set(seq, idx)
+}
+
+fn typed_loose_sensitive_remove(seq : Int) -> Unit {
+  guard typed_loose_sensitive_pos.get(seq) is Some(idx) else { return }
+  typed_loose_sensitive_pos.remove(seq)
+  let last = typed_loose_sensitive.pop().unwrap_or(seq)
+  if idx < typed_loose_sensitive.length() {
+    typed_loose_sensitive[idx] = last
+    typed_loose_sensitive_pos.set(last, idx)
+  }
+}
+
+fn typed_loose_clear() -> Unit {
+  typed_loose_heap.clear()
+  typed_loose_pos.clear()
+  typed_loose_count.v = 0
+  typed_loose_sensitive.clear()
+  typed_loose_sensitive_pos.clear()
 }
 
 fn typed_swap_remove(slot : Int) -> Unit {
   let last = typed_heads.length() - 1
   let removed_head = typed_heads[slot].0
   let removed_seq = typed_seqs[slot]
+  typed_loose_heap_remove(removed_seq)
+  typed_loose_sensitive_remove(removed_seq)
   if removed_head is codec::Json::String(rs) {
     typed_by_mark.remove(rs)
   }
@@ -600,12 +649,17 @@ fn typed_on_held_changed(v : codec::Json, held : Bool) -> Unit {
   }
   guard v is codec::Json::String(s) else { return }
   match typed_by_mark.get(s) {
-    Some(slot) if slot >= 0 && slot < typed_heads.length() && physical_equal(typed_heads[slot].0, v) =>
-    if held {
-      typed_loose_count.v -= 1
-    } else {
-      typed_loose_count.v += 1
-      typed_loose_heap_push(typed_seqs[slot])
+    Some(slot) if slot >= 0 && slot < typed_heads.length() && physical_equal(typed_heads[slot].0, v) => {
+      let seq = typed_seqs[slot]
+      if held {
+        typed_loose_heap_remove(seq)
+        typed_loose_sensitive_remove(seq)
+      } else {
+        typed_loose_heap_add(seq)
+        if typed_view_is_sensitive_or_unsanitized(typed_heads[slot].1) {
+          typed_loose_sensitive_add(seq)
+        }
+      }
     }
     _ => ()
   }
@@ -615,12 +669,15 @@ fn typed_on_client_reset() -> Unit {
   if typed_heads.is_empty() || !typed_other.is_empty() {
     return
   }
-  typed_loose_heap.clear()
-  typed_loose_count.v = 0
+  typed_loose_clear()
   for i in 0..<typed_heads.length() {
-    if !client.is_held_string_exact(typed_heads[i].0) {
-      typed_loose_count.v += 1
-      typed_loose_heap_push(typed_seqs[i])
+    let e = typed_heads[i]
+    if !client.is_held_string_exact(e.0) {
+      let seq = typed_seqs[i]
+      typed_loose_heap_add(seq)
+      if typed_view_is_sensitive_or_unsanitized(e.1) {
+        typed_loose_sensitive_add(seq)
+      }
     }
   }
 }
@@ -629,8 +686,7 @@ fn typed_index_rebuild() -> Unit {
   typed_by_mark.clear()
   typed_other.clear()
   typed_seq_to_slot.clear()
-  typed_loose_heap.clear()
-  typed_loose_count.v = 0
+  typed_loose_clear()
   let n = typed_heads.length()
   let order : Array[Int] = []
   for i in 0..<n {
@@ -660,9 +716,13 @@ fn typed_index_rebuild() -> Unit {
   }
   if typed_other.is_empty() {
     for i in 0..<n {
-      if !client.is_held_string_exact(typed_heads[i].0) {
-        typed_loose_count.v += 1
-        typed_loose_heap_push(typed_seqs[i])
+      let e = typed_heads[i]
+      if !client.is_held_string_exact(e.0) {
+        let seq = typed_seqs[i]
+        typed_loose_heap_add(seq)
+        if typed_view_is_sensitive_or_unsanitized(e.1) {
+          typed_loose_sensitive_add(seq)
+        }
       }
     }
   }
@@ -700,12 +760,15 @@ fn typed_came(head : codec::Json, view : core_bus::TypedView) -> Unit {
     }
     _ => typed_other.push((head, view))
   }
-  if typed_view_is_sensitive_or_unsanitized(view) {
+  let is_sens = typed_view_is_sensitive_or_unsanitized(view)
+  if is_sens {
     typed_sensitive_count.v += 1
   }
   if was_fast && typed_other.is_empty() && !client.is_held_string_exact(head) {
-    typed_loose_count.v += 1
-    typed_loose_heap_push(seq)
+    typed_loose_heap_add(seq)
+    if is_sens {
+      typed_loose_sensitive_add(seq)
+    }
   }
   typed_prune(typed_kept_most)
 }
@@ -717,26 +780,16 @@ fn typed_prune(most : Int) -> Unit {
     return
   }
   if typed_other.is_empty() {
-    if typed_loose_count.v <= most {
-      return
-    }
-    while typed_loose_count.v > most && !typed_loose_heap.is_empty() {
-      let seq = typed_loose_heap_pop()
+    while typed_loose_heap.length() > most {
+      let seq = typed_loose_heap_pop_min()
       match typed_seq_to_slot.get(seq) {
-        Option::None => continue
+        Option::None => ()
         Some(slot) => {
           let entry = typed_heads[slot]
-          if client.is_held_string_exact(entry.0) {
-            continue
-          }
           typed_swap_remove(slot)
           typed_release_entry(entry)
-          typed_loose_count.v -= 1
         }
       }
-    }
-    if typed_loose_heap.length() > (typed_heads.length() + 16) * 2 {
-      typed_compact_loose_heap()
     }
     return
   }
@@ -829,7 +882,12 @@ pub fn json_read_once(v : codec::Json, kind : String, read : () -> Option[core_b
   }
   let view = read()
   match view {
-    Some(x) if client.holds_value(v) => json_reads.push((v, kind, x))
+    Some(x) if client.holds_value(v) => {
+      if v is codec::Json::String(_) {
+        json_reads_has_str.v = true
+      }
+      json_reads.push((v, kind, x))
+    }
     _ => ()
   }
   view
@@ -840,10 +898,17 @@ fn json_reads_prune() -> Unit {
   if json_reads.is_empty() {
     return
   }
+  if !json_reads_has_str.v && json_reads_pruned_gen.v == client.non_str_release_gen {
+    return
+  }
   client.collect_held_values(typed_held_scratch, true, Option::None)
   typed_json_rest_scratch.clear()
+  let mut has_str = false
   for e in json_reads {
     if typed_held_scratch.contains(e.0) {
+      if e.0 is codec::Json::String(_) {
+        has_str = true
+      }
       typed_json_rest_scratch.push(e)
     }
   }
@@ -853,6 +918,8 @@ fn json_reads_prune() -> Unit {
     json_reads.extend(typed_json_rest_scratch)
   }
   typed_json_rest_scratch.clear()
+  json_reads_has_str.v = has_str
+  json_reads_pruned_gen.v = client.non_str_release_gen
 }
 
 /// The sensitive typed views nothing holds let go of at once, never left for typed_prune's later turns, and what was
@@ -860,6 +927,35 @@ fn json_reads_prune() -> Unit {
 fn typed_prune_sensitive() -> Unit {
   json_reads_prune()
   if typed_sensitive_count.v <= 0 {
+    return
+  }
+  if typed_other.is_empty() {
+    if typed_loose_sensitive.is_empty() {
+      return
+    }
+    let extra : Option[codec::Json] = match parsed_left.v {
+      Some((_, codec::Json::Object(m), _)) => collections::ordered_map_get_mapkey(m, "value")
+      _ => Option::None
+    }
+    let mut i = typed_loose_sensitive.length() - 1
+    while i >= 0 {
+      let seq = typed_loose_sensitive[i]
+      match typed_seq_to_slot.get(seq) {
+        Option::None => typed_loose_sensitive_remove(seq)
+        Some(slot) => {
+          let e = typed_heads[slot]
+          let protected = match extra {
+            Some(ex) => physical_equal(ex, e.0)
+            Option::None => false
+          }
+          if !protected && !client.is_held_string_exact(e.0) {
+            typed_swap_remove(slot)
+            typed_release_entry(e)
+          }
+        }
+      }
+      i -= 1
+    }
     return
   }
   let extra : Option[codec::Json] = match parsed_left.v {
@@ -899,25 +995,30 @@ fn typed_rekey(was : codec::Json, now : codec::Json) -> Unit {
     match (was, now) {
       (codec::Json::String(ws), codec::Json::String(ns)) =>
       match typed_by_mark.get(ws) {
-        Some(slot) if slot >= 0 && slot < typed_heads.length() && physical_equal(typed_heads[slot].0, was) &&
-        (ns == ws || typed_by_mark.get(ns) is Option::None) => {
+        Option::None => return
+        Some(slot) if slot >= 0 && slot < typed_heads.length() && physical_equal(typed_heads[slot].0, was) =>
+        if ns == ws || typed_by_mark.get(ns) is Option::None {
           let was_held = client.is_held_string_exact(was)
           let now_held = client.is_held_string_exact(now)
           let view = typed_heads[slot].1
+          let seq = typed_seqs[slot]
           typed_heads[slot] = (now, view)
           if ns != ws {
             typed_by_mark.remove(ws)
             typed_by_mark.set(ns, slot)
           }
           if was_held && !now_held {
-            typed_loose_count.v += 1
-            typed_loose_heap_push(typed_seqs[slot])
+            typed_loose_heap_add(seq)
+            if typed_view_is_sensitive_or_unsanitized(view) {
+              typed_loose_sensitive_add(seq)
+            }
           } else if !was_held && now_held {
-            typed_loose_count.v -= 1
+            typed_loose_heap_remove(seq)
+            typed_loose_sensitive_remove(seq)
           }
           return
         }
-        _ => ()
+        _ => return
       }
       _ => ()
     }
@@ -947,8 +1048,7 @@ fn typed_forget() -> Unit {
   typed_seq_next.v = 1
   typed_by_mark.clear()
   typed_seq_to_slot.clear()
-  typed_loose_heap.clear()
-  typed_loose_count.v = 0
+  typed_loose_clear()
   typed_other.clear()
   typed_held_scratch.clear()
   typed_held_flags.clear()
@@ -956,6 +1056,8 @@ fn typed_forget() -> Unit {
   typed_json_rest_scratch.clear()
   typed_sensitive_count.v = 0
   json_reads.clear()
+  json_reads_pruned_gen.v = -1
+  json_reads_has_str.v = false
 }
 
 ///|

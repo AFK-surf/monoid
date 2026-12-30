@@ -101,11 +101,20 @@ let typed_by_mark : Map[String, Int] = Map::new()
 /// O(1) index from arrival `seq` to its current `typed_heads` slot.
 let typed_seq_to_slot : Map[Int, Int] = Map::new()
 
-/// Binary min-heap of candidate unheld arrival `seq` values (FIFO eviction by smallest `seq`).
+/// Binary min-heap of unheld arrival `seq` values (FIFO eviction by smallest `seq`, 1:1 with `typed_loose_pos`).
 let typed_loose_heap : Array[Int] = []
+
+/// O(1) index from unheld arrival `seq` to its position in `typed_loose_heap`.
+let typed_loose_pos : Map[Int, Int] = Map::new()
 
 /// Exact count of unheld entries in `typed_heads` on the fast path (`typed_other.is_empty()`).
 let typed_loose_count : signals::Ref[Int] = signals::ref_new(0)
+
+/// Unheld sensitive/unsanitized arrival `seq` values on the fast path (1:1 with `typed_loose_sensitive_pos`).
+let typed_loose_sensitive : Array[Int] = []
+
+/// O(1) index from unheld sensitive arrival `seq` to its position in `typed_loose_sensitive`.
+let typed_loose_sensitive_pos : Map[Int, Int] = Map::new()
 
 /// Non-String heads or rare string-text collision entries kept in insertion order (searched newest-first).
 let typed_other : Array[(codec::Json, core_bus::TypedView)] = []
@@ -128,6 +137,12 @@ let view_marks : signals::Ref[Int] = signals::ref_new(0)
 /// What a page read typed of a `station` or `stationPart` value said as JSON (the web's), by the value and what it was
 /// read as (`json_read_once`): held no longer than a subscription holds the value.
 let json_reads : Array[(codec::Json, String, core_bus::TypedView)] = []
+
+/// `client.non_str_release_gen` at the last `json_reads_prune()` pass.
+let json_reads_pruned_gen : signals::Ref[Int] = signals::ref_new(-1)
+
+/// Whether any entry in `json_reads` currently holds a `codec::Json::String` key.
+let json_reads_has_str : signals::Ref[Bool] = signals::ref_new(false)
 
 /// How many typed views no subscription holds are kept: those taken off the bus whose message is on its way to the
 /// subscription (left for the frame, `parsed_left`). What a list shows as kept keeps its own (sfbase's last_said).
