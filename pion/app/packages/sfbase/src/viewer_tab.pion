@@ -1097,7 +1097,7 @@ fn tab_player_node(h : view::View, src : Source, vw : Viewer) -> Unit {
     let size = fn() { (room.width(), room.height().unwrap_or(held.window_h())) }
     held.box(fn(k) {
       k.height(.By(fn() { Some(size().1) }), loc="src/sfbase/viewer_tab.pion@stillfail") |> ignore
-      sf::player_node(k, m, vw.player_file(), size, back_label=fn() { "" }, on_back=fn() { }, still=fn() { if vw.shown_kind() == Some(KVideo) { vw.still(src) } else { "" } }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, embedded=true, margin=tab_picture_margin, loc="src/sfbase/viewer_tab.pion@stillfail")
+      sf::player_node(k, m, vw.player_file(), size, back_label=fn() { "" }, on_back=fn() { }, still=fn() { if vw.shown_kind() == Some(KVideo) { vw.still(src) } else { "" } }, flying=fn() { false }, going=fn() { false }, move_beside=fn() { Option::None }, embedded=true, margin=tab_picture_margin, on_seek_zero=fn(is_zero) { if is_zero { pv_mark_seek_zero(vw.serial) } else { pv_clear_seek_zero(vw.serial) } }, on_retry=fn() { pv_clear_seek_zero(vw.serial) }, loc="src/sfbase/viewer_tab.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/viewer_tab.pion@stillfail")
     |> ignore
@@ -1612,6 +1612,25 @@ fn Viewer::hand_to(self : Viewer, to : Viewer) -> Unit {
   self.save_after = false
   to.error.set(self.error.untracked())
   to.asked = self.asked
+  if self.media is Some(_) {
+    match collections::ordered_map_get_mapkey(pv_resumed_from, self.serial) {
+      Some(s) => pv_resumed_from.set(to.serial, s)
+      Option::None => pv_resumed_from.remove(to.serial)
+    }
+    pv_resumed_from.remove(self.serial)
+    if collections::ordered_map_contains_mapkey(pv_user_sought_zero, self.serial) {
+      pv_user_sought_zero.set(to.serial, true)
+    } else {
+      pv_user_sought_zero.remove(to.serial)
+    }
+    pv_user_sought_zero.remove(self.serial)
+    match collections::ordered_map_get_mapkey(pv_fallback_still, self.serial) {
+      Some(k) => pv_fallback_still.set(to.serial, k)
+      Option::None => pv_fallback_still.remove(to.serial)
+    }
+    pv_fallback_still.remove(self.serial)
+    to.start_at = -1.0
+  }
   to.media = self.media
   self.media = Option::None
   to.page = self.page

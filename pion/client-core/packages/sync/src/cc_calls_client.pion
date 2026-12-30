@@ -282,6 +282,87 @@ fn i18n_params_invalid(lang : String, what : String) -> String {
   i18n::tr(lang, "core-misc.params.invalid", [("error", what)])
 }
 
+struct PosterRetry {
+  id : Int64
+  epoch : Int64
+  gen : Int
+  st : String
+  key : String
+  name : String
+  path : String
+  budget_left_ms : Int
+}
+
+fn poster_retry_wait_ms(r : Result[HttpReply, FileFail], attempt : Int, budget_left_ms : Int) -> Option[Int] {
+  if budget_left_ms <= 0 {
+    return None
+  }
+  let wait_ms = match r {
+    Ok(reply) => match header_int(reply, "retry-after") {
+      Some(sec) => {
+        // Respect Retry-After up to 5s per retry and within total call budget; longer waits fail immediately.
+        if sec > 5L {
+          return None
+        }
+        let ms = (sec * 1000L).to_int()
+        if ms < 250 { 250 } else { ms }
+      }
+      None => if attempt == 0 { 250 } else { 750 }
+    }
+    Err(_) => if attempt == 0 { 250 } else { 750 }
+  }
+  if wait_ms > budget_left_ms { None } else { Some(wait_ms) }
+}
+
+fn should_retry_poster(r : Result[HttpReply, FileFail]) -> Bool {
+  match r {
+    Ok(reply) => reply.status == 503 || reply.status == 429 || reply.status == 408
+    Err(f) => f.retryable
+  }
+}
+
+fn ClientCore::send_station_poster(self : ClientCore, req : PosterRetry, attempt : Int) -> Unit {
+  let _ = self.station_file_request(req.st, "GET", req.path, Bytes::new(0), "station.poster", fn(r : Result[HttpReply, FileFail]) -> Unit {
+    if should_retry_poster(r) && attempt < 2 && self.file_fence_holds(req.epoch, req.gen, req.st) {
+      match poster_retry_wait_ms(r, attempt, req.budget_left_ms) {
+        Some(wait_ms) => {
+          let next_req = PosterRetry::{ ..req, budget_left_ms: req.budget_left_ms - wait_ms }
+          // timer: two bounded retries within a 5s total wait budget for transient station poster errors.
+          self.rt.after(wait_ms, fn() -> Unit {
+            if self.file_fence_holds(req.epoch, req.gen, req.st) {
+              self.send_station_poster(next_req, attempt + 1)
+            } else {
+              self.file_answer_later(req.epoch, req.gen, req.st, protocol::CoreEvent::Err(req.id, ClientCore::pending_confirm_err()))
+            }
+          })
+          return
+        }
+        None => ()
+      }
+    }
+    let ev = match r {
+      Err(f) => protocol::CoreEvent::Err(req.id, f.error)
+      Ok(reply) =>
+      if reply.status == 200 {
+        // (kept only while what it was asked under stands: never another account's, nor a station's no longer read)
+        if self.file_fence_holds(req.epoch, req.gen, req.st) && file_kept_fits(reply.body.length()) {
+          self.keep_file(req.st, req.key, req.name, "poster", "image/jpeg", file_base64(reply.body))
+        }
+        protocol::CoreEvent::Ok(req.id, base_codec::json_obj([("type", base_codec::json_str("image/jpeg"))]), Some(reply.body))
+      } else if reply.status == 404 {
+        protocol::CoreEvent::Ok(req.id, base_codec::Json::Null, None)
+      } else {
+        let said = match base_codec::json_parse(bytes_to_str(reply.body)) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+        }
+        protocol::CoreEvent::Err(req.id, self.station_refusal(reply.status, said))
+      }
+    }
+    self.file_answer_later(req.epoch, req.gen, req.st, ev)
+  })
+}
+
 /// `station.poster {station, key, name, refresh?}`: a video's poster, kept on the device as a thumbnail is; of its station
 /// (`GET /sessions/<key>/poster?name=`) on refresh or where none is kept; null where the station has none.
 fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
@@ -317,28 +398,7 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
   let epoch = self.account_epoch
   let gen = self.station_gen(st)
   let path = "/sessions/" + encode_uri_component(key) + "/poster?name=" + encode_uri_component(name)
-  let _ = self.station_file_request(st, "GET", path, Bytes::new(0), "station.poster", fn(r : Result[HttpReply, FileFail]) -> Unit {
-    let ev = match r {
-      Err(f) => protocol::CoreEvent::Err(id, f.error)
-      Ok(reply) =>
-      if reply.status == 200 {
-        // (kept only while what it was asked under stands: never another account's, nor a station's no longer read)
-        if self.file_fence_holds(epoch, gen, st) && file_kept_fits(reply.body.length()) {
-          self.keep_file(st, key, name, "poster", "image/jpeg", file_base64(reply.body))
-        }
-        protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str("image/jpeg"))]), Some(reply.body))
-      } else if reply.status == 404 {
-        protocol::CoreEvent::Ok(id, base_codec::Json::Null, None)
-      } else {
-        let said = match base_codec::json_parse(bytes_to_str(reply.body)) {
-          base_codec::JsonParseResult::Ok(j) => j
-          base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
-        }
-        protocol::CoreEvent::Err(id, self.station_refusal(reply.status, said))
-      }
-    }
-    self.file_answer_later(epoch, gen, st, ev)
-  })
+  self.send_station_poster(PosterRetry::{ id, epoch, gen, st, key, name, path, budget_left_ms: 5000 }, 0)
   None
 }
 

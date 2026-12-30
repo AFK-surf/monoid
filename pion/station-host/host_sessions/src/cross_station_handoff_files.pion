@@ -97,8 +97,9 @@ fn handoff_handle_file_read(
       return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
     }
     let dir = match poster_upload_dir(data, session, workspace, base) {
-      Some(d) => d
-      None => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
+      PosterSource::Found(d) => d
+      PosterSource::Missing => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("found", base_codec::json_bool(false))]), None))
+      PosterSource::IoError(code) => return Err("poster source stat failed: " + code.to_string())
     }
     let poster_path = match session_poster_known(poster_work(w, stop, flight, 0L), dir + "/" + base, data + "/thumbs")? {
       Some(p) => p

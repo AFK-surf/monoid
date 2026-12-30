@@ -60,6 +60,8 @@ struct PlayerNode {
   embedded : Bool
   inset : Double
   pl : PlayList
+  on_seek_zero : (Bool) -> Unit
+  on_retry : () -> Unit
   mut root : Option[view::View]
   mut ui_scrubs : Int
   mut lock_epoch : Int
@@ -87,7 +89,7 @@ struct PlayerNode {
 }
 
 ///|
-fn PlayerNode::new(p : player::Media, v : PlayerView, embedded : Bool, inset : Double, pl : PlayList) -> PlayerNode {
+fn PlayerNode::new(p : player::Media, v : PlayerView, embedded : Bool, inset : Double, pl : PlayList, on_seek_zero : (Bool) -> Unit, on_retry : () -> Unit) -> PlayerNode {
   let same_b = fn(a : Bool, b : Bool) { a == b }
   let same_d = fn(a : Double, b : Double) { a == b }
   let same_i = fn(a : Int, b : Int) { a == b }
@@ -121,6 +123,8 @@ fn PlayerNode::new(p : player::Media, v : PlayerView, embedded : Bool, inset : D
     embedded: embedded,
     inset: inset,
     pl: pl,
+    on_seek_zero: on_seek_zero,
+    on_retry: on_retry,
     root: Option::None,
     ui_scrubs: 0,
     lock_epoch: 0,
@@ -313,6 +317,9 @@ fn PlayerNode::show_note(self : PlayerNode, note : player::MediaNote, ms : Doubl
 /// Toggle play/pause without waking hidden controls: when hidden, stays hidden and shows 450 ms center feedback.
 fn PlayerNode::play_pause_quiet(self : PlayerNode) -> Unit {
   let was = signals::untracked(fn() { self.plays() })
+  if signals::untracked(fn() { self.status().ended }) {
+    (self.on_seek_zero)(true)
+  }
   self.act(fn() { self.p.play_pause() })
   // (what is seen: shown by a lock, they say it themselves)
   if !signals::untracked(fn() { self.wanted() }) {
@@ -402,6 +409,7 @@ fn PlayerNode::frames(self : PlayerNode) -> Frames {
 /// Paused at the frame `d` from the one shown (the old player's step_frame), at once: a key's, a press's.
 fn PlayerNode::step(self : PlayerNode, d : Int) -> Unit {
   let fr = signals::untracked(fn() { self.frames() })
+  (self.on_seek_zero)(fr.start_of(fr.at + d) <= 0.0)
   self.act(fn() {
     self.p.pause()
     self.p.seek(fr.start_of(fr.at + d))
@@ -413,6 +421,7 @@ fn PlayerNode::step(self : PlayerNode, d : Int) -> Unit {
 ///|
 /// `delta` ms on (back, below 0), at once, its controls woken.
 fn PlayerNode::jump(self : PlayerNode, delta : Double) -> Unit {
+  (self.on_seek_zero)(delta < 0.0 && signals::untracked(fn() { self.status().position }) + delta <= 0.0)
   self.act(fn() { self.p.seek_by(delta) })
   self.wake()
 }
@@ -420,6 +429,9 @@ fn PlayerNode::jump(self : PlayerNode, delta : Double) -> Unit {
 ///|
 /// Played or paused, its controls woken.
 fn PlayerNode::play_pause(self : PlayerNode) -> Unit {
+  if signals::untracked(fn() { self.status().ended }) {
+    (self.on_seek_zero)(true)
+  }
   self.act(fn() { self.p.play_pause() })
   self.wake()
 }
@@ -484,14 +496,19 @@ fn PlayerNode::tapped(self : PlayerNode, n : view::View, x : Double, w : Double)
     let third = w / 3.0
     let nudge = self.p.nudge_ms()
     let note : player::MediaNote = if x < third {
+      (self.on_seek_zero)(signals::untracked(fn() { self.status().position }) - nudge <= 0.0)
       self.act(fn() { self.p.seek_by(-nudge) })
       .Back(nudge)
     } else if x > third * 2.0 {
+      (self.on_seek_zero)(false)
       self.act(fn() { self.p.seek_by(nudge) })
       .Ahead(nudge)
     } else {
       // (at its end, whatever its host says of its playing: played again, as Media::play_pause does)
       let was = signals::untracked(fn() { self.plays() })
+      if signals::untracked(fn() { self.status().ended }) {
+        (self.on_seek_zero)(true)
+      }
       self.act(fn() { self.p.play_pause() })
       if was {
         .Paused
@@ -629,7 +646,7 @@ fn PlayerNode::follow(self : PlayerNode, n : view::View, name : String) -> Unit 
 /// to close it. `named` (true unless said): its file's name in its bar; a chat's attachment's says none, its name a
 /// stored file's and seldom of use to who looks at it (a song's still in its middle). The node.
 
-pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], copy_video? : () -> Unit, share? : () -> Unit, named? : Bool, loc~ : String = "") -> view::View {
+pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, stage : () -> (Double, Double), back_label~ : () -> String, on_back~ : () -> Unit, still~ : () -> String, flying~ : () -> Bool, going~ : () -> Bool, move_beside~ : () -> Option[() -> Unit], list? : () -> Array[String], on_go? : (String) -> Unit, embedded? : Bool, margin? : Double, window? : () -> Option[() -> Unit], back_to_main? : Option[() -> Unit], copy_video? : () -> Unit, share? : () -> Unit, named? : Bool, on_seek_zero? : (Bool) -> Unit, on_retry? : () -> Unit, loc~ : String = "") -> view::View {
   let back_to_main = match back_to_main { Some(v2) => v2, None => Option::None }
   let title = match named { Some(false) => "", _ => file.name }
   // (in a window of its own beside the app's: no way back in it, 移回主窗口 at its bar's end)
@@ -637,6 +654,8 @@ pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, st
   let list = match list { Some(v2) => v2, None => fn() { [] } }
   let window = match window { Some(v2) => v2, None => fn() { Option::None } }
   let on_go = match on_go { Some(v2) => v2, None => fn(_) { } }
+  let on_seek_zero = match on_seek_zero { Some(v2) => v2, None => fn(_) { } }
+  let on_retry = match on_retry { Some(v2) => v2, None => fn() { } }
   let embedded = match embedded { Some(v2) => v2, None => false }
   let margin = match margin { Some(v2) => v2, None => 0.0 }
 
@@ -651,7 +670,7 @@ pub fn player_node(parent : view::View, p : player::Media, file : ViewerFile, st
     v.zoom.fit_now(at=parent.cause_at())
     v.ended_off = ""
   }
-  let pn = PlayerNode::new(p, v, embedded, if embedded { margin } else { 0.0 }, PlayList::{ names: list, name: file.name, go: on_go })
+  let pn = PlayerNode::new(p, v, embedded, if embedded { margin } else { 0.0 }, PlayList::{ names: list, name: file.name, go: on_go }, on_seek_zero, on_retry)
   parent.box(made_for=loc, fn(n) {
     n.over(.Is(true), loc="src/controls/player_node.pion@ui") |> ignore
     pn.follow(n, file.name)
@@ -1049,6 +1068,7 @@ fn failed_card_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, 
   }
   night_card_node(parent, card_ink, title, note, fn(foot) {
     night_button_node(foot, fn() { t("android-misc.drive.player.retry") }, fn() {
+      (pn.on_retry)()
       pn.act(fn() { pn.p.retry() })
       pn.ready.set(pn.p.started())
     }, card_ink, loc="src/controls/player_node.pion@ui")
@@ -1445,6 +1465,7 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
         match at_x(x, w) {
           Some(ms) => {
             own_scrub.v = true
+            (pn.on_seek_zero)(ms <= 0.0)
             pn.act(fn() { pn.p.scrub_to(ms) })
             pn.wake()
           }
@@ -1495,11 +1516,16 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
             if dragging.v || own_scrub.v {
               own_scrub.v = false
               let target = at_x(e.x, e.w)
+              match target {
+                Some(ms) => (pn.on_seek_zero)(ms <= 0.0)
+                Option::None => ()
+              }
               pn.act(fn() { pn.p.scrub_done(at?=target) })
               pn.wake()
             } else if pending.v is Some(_) {
               match at_x(e.x, e.w) {
                 Some(ms) => {
+                  (pn.on_seek_zero)(ms <= 0.0)
                   pn.act(fn() { pn.p.seek_near(ms) })
                   pn.wake()
                 }
@@ -1532,7 +1558,9 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
             return
           }
           let fr = signals::untracked(fn() { pn.frames() })
-          pn.act(fn() { pn.p.seek_near(fr.snap(k * d)) })
+          let target = fr.snap(k * d)
+          (pn.on_seek_zero)(target <= 0.0)
+          pn.act(fn() { pn.p.seek_near(target) })
           pn.wake()
         }, thumb_room=2.0 * inset, disabled=fn() { !pn.on() || dur() <= 0.0 }, value_text=fn(k) { clock(k * signals::untracked(dur)) }, drag=drag, fn(v, sl) {
           node.v = Some(v)
@@ -3077,6 +3105,7 @@ fn along_time_step(pn : PlayerNode, x : Double, y : Double, stage_w : Double) ->
       pn.scrub_pos = dmax(0.0, dmin(dur, pn.scrub_pos + dx / sw * base_span))
       let target = fr.snap(pn.scrub_pos)
       pn.drag_to.set(target)
+      (pn.on_seek_zero)(target <= 0.0)
       pn.act(fn() { pn.p.scrub_to(target) })
     }
     1 => {
@@ -3084,6 +3113,7 @@ fn along_time_step(pn : PlayerNode, x : Double, y : Double, stage_w : Double) ->
       pn.scrub_pos = dmax(0.0, dmin(dur, pn.scrub_pos + dx / sw * span))
       let target = fr.snap(pn.scrub_pos)
       pn.drag_to.set(target)
+      (pn.on_seek_zero)(target <= 0.0)
       pn.act(fn() { pn.p.scrub_to(target) })
     }
     _ =>
@@ -3107,6 +3137,7 @@ fn along_time_step(pn : PlayerNode, x : Double, y : Double, stage_w : Double) ->
             let target = fr.start_of(next_idx)
             pn.scrub_pos = target
             pn.drag_to.set(target)
+            (pn.on_seek_zero)(target <= 0.0)
             pn.act(fn() { pn.p.scrub_to(target) })
             if next_idx != pn.scrub_last_frame {
               pn.scrub_last_frame = next_idx
@@ -3119,6 +3150,7 @@ fn along_time_step(pn : PlayerNode, x : Double, y : Double, stage_w : Double) ->
         let span = base_span / 16.0
         pn.scrub_pos = dmax(0.0, dmin(dur, pn.scrub_pos + dx / sw * span))
         pn.drag_to.set(pn.scrub_pos)
+        (pn.on_seek_zero)(pn.scrub_pos <= 0.0)
         pn.act(fn() { pn.p.scrub_to(pn.scrub_pos) })
       }
     }
@@ -3290,6 +3322,7 @@ fn stage_gesture(s : view::View, pn : PlayerNode, d : view::Drag, stage : () -> 
           let fr = signals::untracked(fn() { frames_of(pn.p, s0, pn.scrub_pos) })
           let target = fr.snap(pn.scrub_pos)
           pn.drag_to.set(target)
+          (pn.on_seek_zero)(target <= 0.0)
           pn.act(fn() { pn.p.scrub_to(target) })
           return
         }
@@ -3325,6 +3358,7 @@ fn stage_gesture(s : view::View, pn : PlayerNode, d : view::Drag, stage : () -> 
           if d.kind == view::DragIs::Up {
             along_time_step(pn, x, y, stage().0)
             let target = pn.drag_to.untracked()
+            (pn.on_seek_zero)(target <= 0.0)
             pn.act(fn() { pn.p.scrub_done(at=target) })
           } else {
             pn.act(fn() { pn.p.scrub_done() })

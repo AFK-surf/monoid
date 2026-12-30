@@ -689,3 +689,18 @@ test "tab_viewer_let_go releases detached t.near neighbors while preserving keys
   close_now()
   if ui::has_image(near_key) { panic("shared near image freed after close_now") }
 }
+
+test "ChatImages::keep_tracked does not allocate orphan told signals for unrequested posters" {
+  let images = ChatImages::new()
+  let pid = poster_image_id("st1", "s1", "clip.mp4")
+  images.keep_tracked(pid)
+  if collections::ordered_map_contains_mapkey(images.told, pid) {
+    panic("keep_tracked must not allocate orphan told signal for unrequested poster")
+  }
+  // Once present in keys, keep_tracked tracks it normally.
+  images.keys.set(pid, "mem:ci/known")
+  images.keep_tracked(pid)
+  if !collections::ordered_map_contains_mapkey(images.told, pid) {
+    panic("keep_tracked must track ids already present in keys")
+  }
+}

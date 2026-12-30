@@ -67,14 +67,66 @@ test "poster: deleting an attachment removes just the Node and Pion poster paths
   clone_rm_rf(data)
 }
 
-fn video_fixture_work(run : (Array[String], Int) -> Result[String, String]) -> PosterWork {
+fn video_fixture_run_bytes(run : (Array[String], Int) -> Result[String, String], args : Array[String], ms : Int) -> Result[Bytes, String] {
+  let out_idx = args.length() - 1
+  if out_idx < 0 || args[out_idx] != "pipe:1" {
+    return Err("unexpected ffmpeg output target")
+  }
+  let tmp_dir = scratch("poster-pipe")
+  let tmp = tmp_dir + "/out.jpg"
+  let mapped : Array[String] = []
+  for i in 0..<args.length() {
+    mapped.push(if i == out_idx { tmp } else { args[i] })
+  }
+  match run(mapped, ms) {
+    Err(e) => {
+      clone_rm_rf(tmp_dir)
+      Err(e)
+    }
+    Ok(_) => {
+      let b = match station_sys::read_file_strict(tmp) {
+        Ok(data) => data
+        Err(_) => Bytes::new(0)
+      }
+      clone_rm_rf(tmp_dir)
+      Ok(b)
+    }
+  }
+}
+
+fn video_fixture_work(run : (Array[String], Int) -> Result[String, String], run_bytes? : (Array[String], Int) -> Result[Bytes, String]) -> PosterWork {
   PosterWork::{
     flight: PosterFlight::new(),
     stop: host_runtime::CancelToken::new(),
     deadline: 0L,
     run,
+    run_bytes: match run_bytes {
+      Some(f) => f
+      None => fn(args : Array[String], ms : Int) -> Result[Bytes, String] { video_fixture_run_bytes(run, args, ms) }
+    },
     hash: fn(path : String, ms : Int) -> Option[String] { poster_hash(path, -1, ms) },
     thumb: fn(path : String, thumbs : String, ms : Int) -> Option[String] { image_thumb_meta(path, thumbs, -1, ms) },
+    wait_done: fn(_done : host_runtime::CancelToken, _cancel : host_runtime::CancelToken) -> Bool {
+      panic("concurrent poster wait requires video_fixture_work_on")
+    },
+  }
+}
+
+fn video_fixture_work_on(w : World, flight : PosterFlight, stop : host_runtime::CancelToken, deadline : Int64, run : (Array[String], Int) -> Result[String, String], run_bytes? : (Array[String], Int) -> Result[Bytes, String]) -> PosterWork {
+  PosterWork::{
+    flight,
+    stop,
+    deadline,
+    run,
+    run_bytes: match run_bytes {
+      Some(f) => f
+      None => fn(args : Array[String], ms : Int) -> Result[Bytes, String] { video_fixture_run_bytes(run, args, ms) }
+    },
+    hash: fn(path : String, ms : Int) -> Option[String] { poster_hash(path, -1, ms) },
+    thumb: fn(path : String, thumbs : String, ms : Int) -> Option[String] { image_thumb_meta(path, thumbs, -1, ms) },
+    wait_done: fn(done : host_runtime::CancelToken, cancel : host_runtime::CancelToken) -> Bool {
+      host_runtime::wait_for_done(w, done, cancel)
+    },
   }
 }
 
@@ -323,7 +375,7 @@ test "poster: agent and member share GET's verified upload directory through a d
   let paths = [agent, member]
   for path in paths {
     let base = basename_of(path)
-    let dir = match poster_upload_dir(data, "a", ws, base) { Some(d) => d; None => panic("GET") }
+    let dir = match poster_upload_dir(data, "a", ws, base) { PosterSource::Found(d) => d; _ => panic("GET") }
     let full = dir + "/" + base
     debug_assert(dir == actual && ensure_session_poster(work, full, thumbs) == Some(poster_path_for(full, thumbs)), "preheated")
     debug_assert(made == 2, "both GETs hit without making a poster")

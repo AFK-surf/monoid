@@ -18,7 +18,7 @@ fn pack_command(args : Array[String]) -> Result[String, String] {
   Ok(sb.to_string())
 }
 
-fn command_with_stdin_fd(args : Array[String], stdin_path : String, fd : Int, timeout : Int) -> Result[String,String] {
+fn command_bytes_with_stdin_fd(args : Array[String], stdin_path : String, fd : Int, timeout : Int) -> Result[Bytes,String] {
   if stdin_path.contains("\x00") { return Err("invalid stdin path") }
   let buf = pack_command(args)?
   let size = unsafe { ptr_alloc(4L) }
@@ -30,9 +30,16 @@ fn command_with_stdin_fd(args : Array[String], stdin_path : String, fd : Int, ti
     if n < -1000 { return Err("exit " + (-1000 - n).to_string()) }
     return Err(args[0] + " failed or was cancelled")
   }
-  let text = unsafe { bytes_from_ptr(p,n) }.to_string()
+  let out = unsafe { bytes_from_ptr(p,n) }
   unsafe { ptr_free(p) }
-  Ok(text)
+  Ok(out)
+}
+
+fn command_with_stdin_fd(args : Array[String], stdin_path : String, fd : Int, timeout : Int) -> Result[String,String] {
+  match command_bytes_with_stdin_fd(args, stdin_path, fd, timeout) {
+    Ok(b) => Ok(b.to_string())
+    Err(e) => Err(e)
+  }
 }
 
 fn command_with_fd(args : Array[String], fd : Int, timeout : Int) -> Result[String,String] {
@@ -70,6 +77,18 @@ fn background_argv(args : Array[String]) -> Array[String] {
 
 pub fn command(w : World, token : host_runtime::CancelToken, args : Array[String], timeout : Int) -> Result[String,String] {
   command_with_stdin(w, token, args, "", timeout)
+}
+
+pub fn command_bytes(w : World, token : host_runtime::CancelToken, args : Array[String], timeout : Int) -> Result[Bytes,String] {
+  if host_runtime::cancelled(token) {
+    let name = if args.length() > 0 { args[0] } else { "" }
+    return Err(name + " failed or was cancelled")
+  }
+  let fd = host_runtime::subscribe(token)
+  if fd < 0 { return Err("cannot subscribe to process cancellation") }
+  let res = command_bytes_with_stdin_fd(args, "", fd, timeout)
+  host_runtime::unsubscribe(w,token,fd)
+  res
 }
 
 pub fn command_with_stdin(w : World, token : host_runtime::CancelToken, args : Array[String], stdin_path : String, timeout : Int) -> Result[String,String] {

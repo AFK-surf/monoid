@@ -3,6 +3,36 @@ import "station_sys"
 // Single-flight deduplication on `PosterFlight` / `poster_ensure_with`, cache hit,
 // zero `.tmp.` leftovers, missing maker fallback, and missing video fallback.
 
+fn poster_ensure_with(
+  flight : PosterFlight,
+  video : String,
+  thumbs_dir : String,
+  make : (String) -> Unit,
+  wait : Bool = true,
+  can_continue : () -> Bool = fn() { true },
+  stop : Option[host_runtime::CancelToken] = None,
+  wait_done : Option[(host_runtime::CancelToken, host_runtime::CancelToken) -> Bool] = None,
+  on_wait : () -> Unit = fn() { () },
+) -> Option[String] {
+  match poster_ensure_outcome_with(
+    flight,
+    video,
+    thumbs_dir,
+    fn(p : String) -> PosterOutcome {
+      make(p)
+      if poster_ready(p) { PosterOutcome::Ready(p) } else { PosterOutcome::Takeover }
+    },
+    wait=wait,
+    can_continue=can_continue,
+    stop=stop,
+    wait_done=wait_done,
+    on_wait=on_wait,
+  ) {
+    PosterOutcome::Ready(p) => Some(p)
+    _ => None
+  }
+}
+
 test "parity(posters-waits): single-flight dedup, cache hit, clean temp files, and missing maker/video fallback" (w : World) {
   station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/poster-parity-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
@@ -52,7 +82,7 @@ test "parity(posters-waits): single-flight dedup, cache hit, clean temp files, a
   debug_assert(poster_ensure_with(flight, video2, thumbs, fn(_ : String) -> Unit { () }).is_none(), "missing maker returns None")
   // Lease was released after failed make, so a subsequent call becomes Leader again.
   match flight.acquire(poster_path_for(video2, thumbs)) {
-    PosterLease::Leader(ch) => flight.release(poster_path_for(video2, thumbs), ch)
+    PosterLease::Leader(slot) => flight.release(poster_path_for(video2, thumbs), slot)
     PosterLease::Waiter(_) => panic("failed make must release PosterFlight lease")
   }
   debug_assert(poster_ensure_with(flight, root + "/gone.mp4", thumbs, fn(_ : String) -> Unit {
