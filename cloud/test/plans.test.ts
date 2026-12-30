@@ -49,8 +49,12 @@ const referral = async (who: As) => {
 
 test("each plan holds at least the one before it in every bound: free ≤ standard ≤ pro ≤ team ≤ beta ≤ admin", () => {
   const order = [PLANS.free, PLANS.standard, PLANS.pro, PLANS.team, PLANS.beta, PLANS.admin];
-  for (const bound of ["workspaces", "members", "stations", "rigs"] as const) {
+  const sizeRank = (size: string | null) => (size === "large" ? 2 : size === "standard" ? 1 : 0);
+  for (const bound of ["workspaces", "members", "stations", "rigs", "cloud_stations"] as const) {
     for (let i = 1; i < order.length; i++) assert.ok(order[i - 1]![bound] <= order[i]![bound], `${bound}: ${order.map((p) => p[bound]).join(" ≤ ")}`);
+  }
+  for (let i = 1; i < order.length; i++) {
+    assert.ok(sizeRank(order[i - 1]!.cloud_station_size) <= sizeRank(order[i]!.cloud_station_size), `cloud_station_size: ${order.map((p) => String(p.cloud_station_size)).join(" ≤ ")}`);
   }
   assert.ok(PLANS.team.stations > PLANS.pro.stations && PLANS.team.members > PLANS.pro.members, "team is above pro");
   assert.ok(PLANS.beta.stations >= PLANS.team.stations && PLANS.beta.members >= PLANS.team.members, "beta is at least team");

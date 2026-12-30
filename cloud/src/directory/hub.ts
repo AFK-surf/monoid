@@ -174,7 +174,7 @@ export class DirectoryHub {
     const hasOrg = this.#db.enterprise.hasOrgSchema;
     const found = this.#db.rows(
       `SELECT w.id, ${hasOrg ? "w.org" : "NULL AS org"}, w.max_members, w.max_stations, u.sub, u.email,
-         EXISTS (SELECT 1 FROM managed_stations WHERE workspace = w.id) AS has_managed
+         EXISTS (SELECT 1 FROM managed_stations WHERE workspace = w.id AND COALESCE(pool, 'workspace') != 'platform') AS has_managed
        FROM workspaces w
        LEFT JOIN users u ON u.sub = w.created_by
        WHERE w.id IN (SELECT value FROM json_each(?))`,

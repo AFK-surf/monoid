@@ -55,8 +55,9 @@ function setup(t: TestContext) {
     removedStations: [] as string[],
     enrollmentSeq: 0,
     onEnrollment: null as null | (() => void),
+    onDelivered: null as null | (() => Promise<void> | void),
   };
-  const host: Pick<DirectoryHost, "hubUrlFor" | "hubUrlForWorkspace" | "hubChanged" | "enrollment" | "enableHub" | "changed"> = {
+  const host: Pick<DirectoryHost, "hubUrlFor" | "hubUrlForWorkspace" | "hubChanged" | "enrollment" | "enableHub" | "changed" | "sendState" | "delivered"> = {
     hubUrlFor: () => state.hubUrl,
     hubUrlForWorkspace: () => (state.hubUrl && db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", WS) ? state.hubUrl : undefined),
     hubChanged: (workspace) => { state.hubChangedCalls.push(workspace); },
@@ -81,6 +82,10 @@ function setup(t: TestContext) {
     changed() {
       state.changedCalls++;
       return null;
+    },
+    sendState() {},
+    async delivered() {
+      await state.onDelivered?.();
     },
   };
   const removeStation = async (_sub: string, workspace: string, station: string) => {
@@ -118,7 +123,7 @@ test("concurrent wakes use the first saved sandbox id and stop after deletion", 
   assert.equal(compute.recoverSandbox(WS, managed.id, station, 35), 35);
   assert.equal(compute.recoverSandbox(WS, managed.id, station, 36), 35);
   db.run("UPDATE managed_stations SET external_id = '' WHERE id = ?", managed.id);
-  assert.deepEqual(await compute.wakeTarget(WS, station), { url: "https://l4es.example", org_id: 21, token: "tok-initial", managed: managed.id, sandbox_id: null });
+  assert.deepEqual(await compute.wakeTarget(WS, station), { url: "https://l4es.example", org_id: 21, token: "tok-initial", pool: "workspace", managed: managed.id, sandbox_id: null });
   db.run("DELETE FROM managed_stations WHERE id = ?", managed.id);
   assert.equal(compute.recoverSandbox(WS, managed.id, station, 37), null);
 });
@@ -128,7 +133,7 @@ test("a sandbox id can arrive after enrollment", async (t) => {
   const { managed, token } = await compute.createManaged(OWNER, WS, "standard", "linux");
   const station = "d".repeat(64);
   compute.enrolled(await digest(token), station);
-  const target = { url: "https://l4es.example", org_id: 21, token: "tok-initial", managed: managed.id };
+  const target = { url: "https://l4es.example", org_id: 21, token: "tok-initial", pool: "workspace", managed: managed.id };
   assert.deepEqual(await compute.wakeTarget(WS, station), { ...target, sandbox_id: null });
   compute.managedMade(WS, managed.id, 34);
   assert.equal(compute.recoverSandbox(WS, managed.id, station, 35), 34);
@@ -257,4 +262,20 @@ test("isWorkspaceL4esAllowed admits org and enterprise workspaces while keeping 
   db.run("INSERT INTO workspaces (id, name, created_by, created_at, l4es_enabled, org) VALUES ('ws-org', 'Org', 'u1', ?, 0, 'org_1')", NOW);
   assert.equal(isWorkspaceL4esAllowed(db, "ws-org"), true);
   assert.equal(isWorkspaceL4esAllowed(db, "ws-personal"), false);
+});
+
+test("updateSleepMode returns the updated managed snapshot even if deleted during delivered()", async (t) => {
+  const { db, compute, state } = setup(t);
+  const { managed, token } = await compute.createManaged(OWNER, WS, "standard", "linux");
+  const station = "e".repeat(64);
+  compute.enrolled(await digest(token), station);
+
+  state.onDelivered = () => {
+    db.run("DELETE FROM managed_stations WHERE id = ?", managed.id);
+  };
+  const res = await compute.updateSleepMode(OWNER, WS, managed.id, "always_on");
+  assert.equal(res.managed.id, managed.id);
+  assert.equal(res.managed.sleep_mode, "always_on");
+  assert.equal(res.managed.station, station);
+  assert.equal(db.one("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", managed.id)?.n, 0);
 });

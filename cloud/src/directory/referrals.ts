@@ -1,5 +1,6 @@
 import { nowSeconds } from "../auth";
 import type { DirectoryDb, DirectoryHost } from "./db";
+import type { ManagedSize } from "./l4es";
 import { PLANS, fail, type Plan } from "./types";
 
 // ── referrals: give and get, up to the standard plan ────────────────────
@@ -56,7 +57,7 @@ export type ReferralView = {
    * while the admin has turned its standard plan off). */
   steps: number;
   plan: Plan;
-  limits: { workspaces: number; members: number; stations: number; rigs: number };
+  limits: { workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null };
   cap: typeof PLANS.standard;
 };
 
