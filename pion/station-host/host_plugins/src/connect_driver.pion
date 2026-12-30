@@ -24,8 +24,10 @@
 import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "plugin_proto" as proto
 import "plugin_registry" as reg
+import "wasm_vm"
 
 pub let MAX_WS_CONNS : Int = 2
 pub let MAX_TIMERS : Int = 16
@@ -101,14 +103,106 @@ pub struct ConnectDriver {
   signals : Bool
   // (the member's chat it runs for, chat_driver.pion; None for a workspace's own connect or signals)
   chat : Option[ChatSide]
+  /// Optional multi-instance identifier (`""` for default single instance).
+  pub instance_id : String
+  /// Instance config passed as `config` to op and continuation requests.
+  config : proto::Json
+  /// Optional structured event callback (`v1alpha2`). When `None`, `message` events bridge to `emit`.
+  on_event : Option[(ConnectEvent) -> Unit]
+  /// Optional zero-copy host media hooks (`v1alpha2`).
+  media : Option[ConnectMediaHooks]
+  // (resident Wasm instance for `v1alpha2` connects, owned strictly by the driver thread)
+  mut inst : Option[wasm_vm::WasmInstance]
+  pub mut compile_count : Int
+  pub mut init_count : Int
+  pub mut memory_released : Bool
+  // (non-blocking long-poll state for `run()`)
+  mut generation : Int64
+  mut inflight_async : Int
+  mut async_stop : host_runtime::CancelToken
+  mut async_inbox : Option[ConnectInbox]
+  mut in_drain : Bool
+  async_transport : Option[Channel[AsyncHttpJob]]
+  async_wake : Int
+  ca_pem : String
+  media_dir : String
+  // (status / auth stop liveness tracking for `v1alpha2`)
+  pub mut last_status : String
+  pub mut auth_stopped : Bool
   /// What the driver says for the log (a connect that cannot dial, a user over their rate).
   pub mut said : (String) -> Unit
 }
 
 /// A driver for plugin `id` of workspace `ws` (`m` its effective manifest, `wasm` its module hashing to `sha`).
-pub fn ConnectDriver::new(tools : PluginTools, ws : String, id : String, m : proto::Manifest, sha : String, wasm : Bytes, wire : Wire, env : CallEnv, emit : (ConnectMessage) -> Unit, chat~ : Option[ChatSide] = None) -> ConnectDriver {
+pub fn ConnectDriver::new(
+  tools : PluginTools,
+  ws : String,
+  id : String,
+  m : proto::Manifest,
+  sha : String,
+  wasm : Bytes,
+  wire : Wire,
+  env : CallEnv,
+  emit : (ConnectMessage) -> Unit,
+  chat~ : Option[ChatSide] = None,
+  instance_id~ : String = "",
+  config~ : proto::Json = proto::obj([]),
+  on_event~ : Option[(ConnectEvent) -> Unit] = None,
+  media~ : Option[ConnectMediaHooks] = None,
+  async_transport~ : Option[Channel[AsyncHttpJob]] = None,
+  async_wake~ : Int = -1,
+  ca_pem~ : String = "",
+  media_dir~ : String = "",
+) -> ConnectDriver {
   let signals = chat.is_none() && signals_alone(m)
-  ConnectDriver::{ signals, chat, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], pinned: Map::new(), conn_urls: Map::new(), conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, unreached: false, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
+  ConnectDriver::{
+    signals,
+    chat,
+    instance_id,
+    config,
+    on_event,
+    media,
+    inst: None,
+    compile_count: 0,
+    init_count: 0,
+    memory_released: false,
+    generation: 0L,
+    inflight_async: 0,
+    async_stop: host_runtime::CancelToken::new(),
+    async_inbox: None,
+    in_drain: false,
+    async_transport,
+    async_wake,
+    ca_pem,
+    media_dir,
+    last_status: "",
+    auth_stopped: false,
+    tools,
+    ws,
+    id,
+    m,
+    sha,
+    wasm,
+    wire,
+    env,
+    emit,
+    given: [],
+    pinned: Map::new(),
+    conn_urls: Map::new(),
+    conns: [],
+    timers: [],
+    seq: 0L,
+    started: false,
+    restart_at: -1L,
+    backoff: BACKOFF_FIRST_MS,
+    unreached: false,
+    quarantined: false,
+    frame: "",
+    emitted: 0,
+    recent: Map::new(),
+    all_recent: [],
+    said: fn(_s) { () },
+  }
 }
 
 fn ConnectDriver::now(self : ConnectDriver) -> Int64 {
@@ -126,6 +220,9 @@ pub fn ConnectDriver::pending_timers(self : ConnectDriver) -> Int {
 
 /// When the driver is next due (a timer, a restart), -1 for none.
 pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
+  if self.auth_stopped {
+    return -1L
+  }
   let mut due = self.restart_at
   for t in self.timers {
     if due < 0L || t.due < due {
@@ -137,6 +234,13 @@ pub fn ConnectDriver::next_due(self : ConnectDriver) -> Int64 {
 
 // One op of the plugin; what it came to (a trap counted, the plugin's own error said).
 fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, cls~ : proto::OpClass = proto::OpClass::Connect) -> Result[proto::Json, String] {
+  self.op_with_bg(op, req, budget, None, cls=cls)
+}
+
+fn ConnectDriver::op_with_bg(self : ConnectDriver, op : Int, req : proto::Json, budget : Int64, bg : Option[Scope], cls~ : proto::OpClass = proto::OpClass::Connect, allow_bg~ : Bool = false, max_media_bytes~ : Int64 = MAX_CONNECT_MEDIA_BYTES.to_int64(), create_inst~ : Bool = false) -> Result[proto::Json, String] {
+  if self.chat.is_none() && cls == proto::OpClass::Connect && self.is_v2() {
+    return self.op_v2(op, req, budget, bg, allow_bg=allow_bg, max_media_bytes=max_media_bytes, create_inst=create_inst)
+  }
   // (quarantined by its own traps here, or by those of the plugin's other surfaces: no op of it runs)
   if !self.quarantined && is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
     self.quarantine()
@@ -146,25 +250,8 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
   }
   self.emitted = 0
   self.trim_given()
-  let seat = match self.chat { Some(c) => Some(c.seat); None => None }
-  let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() } }
-  let run = Run::{ tools: self.tools, ws: self.ws, id: self.id, m: self.m, cls, op, env: CallEnv::{ ..self.env, secret: self.asking(), now_ms: self.now() }, given: self.given, deadline: self.now() + budget, signalled: 0, fx: Some(fx), chat: seat }
-  match self.counted(run.go(self.wasm, req)) {
-    Ran::Trapped(why) => {
-      // (whether it is quarantined now is the plugin's one state, every surface's runs in it: never a count of its own)
-      if self.stopped_by_faults() {
-        self.quarantine()
-      }
-      Err("the plugin failed: " + why)
-    }
-    Ran::Answered(r) => {
-      match r {
-        proto::InvokeResult::Done(j) => Ok(j)
-        proto::InvokeResult::Err(code, msg) => Err(code + ": " + msg)
-        proto::InvokeResult::Pending(_, _) => Err("the plugin did not answer")
-      }
-    }
-  }
+  let run = self.make_run(op, budget, cls=cls)
+  self.finish_op_ran(run.go(self.wasm, req))
 }
 
 // A chat's own runs are its own to count (chat_driver.pion), any other's the plugin's.
@@ -205,8 +292,11 @@ fn ConnectDriver::trim_given(self : ConnectDriver) -> Unit {
   }
 }
 
-// Every socket closed, every timer dropped.
+// Every socket closed, every timer dropped, in-flight long-polls cancelled and invalidated.
 fn ConnectDriver::let_go(self : ConnectDriver) -> Unit {
+  self.generation = self.generation + 1L
+  host_runtime::cancel(self.async_stop)
+  self.inflight_async = 0
   self.timers.clear()
   for c in self.conns.copy() {
     (self.wire.close)(c)
@@ -221,11 +311,19 @@ fn ConnectDriver::quarantine(self : ConnectDriver) -> Unit {
   self.started = false
   self.restart_at = -1L
   self.let_go()
+  self.release_instance()
 }
 
 // A connect's own effect, checked already against its effective manifest (`check_effect`).
 fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::AsyncResult {
   let failed = fn(id : Int64, code : String, msg : String) { proto::AsyncResult::Failed(id, code, msg) }
+  if self.auth_stopped {
+    match e {
+      proto::Effect::WsConnect(id, _, _) | proto::Effect::WsSend(id, _, _, _, _) | proto::Effect::SetTimer(id, _) | proto::Effect::EmitConnectMessage(id, _, _, _) | proto::Effect::EmitConnectEvent(id, _) =>
+      return failed(id, "auth_stopped", "connect stopped after authentication failure")
+      _ => ()
+    }
+  }
   match e {
     proto::Effect::WsConnect(id, url, secret_ref) => {
       if self.conns.length() >= MAX_WS_CONNS {
@@ -244,6 +342,7 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       match opened {
         Ok(conn) => {
           self.unreached = false
+          self.restart_at = -1L
           self.pinned.set(conn, own)
           self.conn_urls.set(conn, conn_url)
           self.conns.push(conn)
@@ -350,6 +449,7 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       }
       (Err(pe), _) | (_, Err(pe)) => failed(id, pe.code, pe.message)
     }
+    proto::Effect::EmitConnectEvent(id, ev) => self.perform_connect_event(id, ev)
     proto::Effect::ChatWake(id, key) =>
     match self.chat {
       Some(c) => c.woke(id, self.m, key)
@@ -425,8 +525,18 @@ fn ConnectDriver::forget(self : ConnectDriver, conn : Int64) -> Unit {
 
 /// Starts the connect (`OP_CONNECT_START`); one that holds no socket after it is started again after the backoff.
 pub fn ConnectDriver::start(self : ConnectDriver) -> Result[Unit, String] {
+  self.start_with_bg(None)
+}
+
+fn ConnectDriver::start_with_bg(self : ConnectDriver, bg : Option[Scope]) -> Result[Unit, String] {
   if self.quarantined {
     return Err("the plugin is quarantined here")
+  }
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
+  if host_runtime::cancelled(self.async_stop) {
+    self.async_stop = host_runtime::CancelToken::new()
   }
   self.started = true
   self.restart_at = -1L
@@ -434,11 +544,11 @@ pub fn ConnectDriver::start(self : ConnectDriver) -> Result[Unit, String] {
     Some(c) => return self.start_chat(c)
     None => ()
   }
-  let out = self.op(proto::OP_CONNECT_START, proto::obj([]), CONNECT_OP_MS)
+  let out = self.op_with_bg(proto::OP_CONNECT_START, proto::obj(self.with_instance_id([])), CONNECT_OP_MS, bg, allow_bg=true, create_inst=true)
   if self.signals {
     self.signalled(out)
-  } else if self.conns.length() == 0 {
-    self.down()
+  } else {
+    self.maybe_down()
   }
   match out {
     Ok(_) => Ok(())
@@ -457,6 +567,13 @@ fn ConnectDriver::signalled(self : ConnectDriver, out : Result[proto::Json, Stri
 
 // No socket left: its timers go, and it is started again after the backoff.
 fn ConnectDriver::down(self : ConnectDriver) -> Unit {
+  if self.auth_stopped {
+    self.restart_at = -1L
+    return
+  }
+  if self.restart_at >= 0L {
+    return
+  }
   self.timers.clear()
   if self.started && !self.quarantined {
     self.restart_at = self.now() + self.backoff
@@ -466,14 +583,29 @@ fn ConnectDriver::down(self : ConnectDriver) -> Unit {
 
 /// A message socket `conn` read (`OP_CONNECT_WS_FRAME`).
 pub fn ConnectDriver::frame(self : ConnectDriver, conn : Int64, text : String, binary~ : Bool = false) -> Result[Unit, String] {
+  self.frame_with_bg(conn, text, binary, None)
+}
+
+fn ConnectDriver::frame_with_bg(self : ConnectDriver, conn : Int64, text : String, binary : Bool, bg : Option[Scope]) -> Result[Unit, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started || !self.conns.contains(conn) {
     return Err("the connect is stopped")
   }
   if self.chat.is_some() {
     return self.chat_frame(conn, text, binary)
   }
+  if binary && !self.is_v2() {
+    return Ok(())
+  }
   self.frame = text
-  let out = self.op(proto::OP_CONNECT_WS_FRAME, proto::obj([("conn", proto::ji(conn)), ("frame", proto::js(text))]), CONNECT_OP_MS)
+  let fs = if self.is_v2() {
+    self.with_instance_id([("conn", proto::ji(conn)), ("frame", proto::js(text)), ("binary", proto::Json::Bool(binary))])
+  } else {
+    [("conn", proto::ji(conn)), ("frame", proto::js(text))]
+  }
+  let out = self.op_with_bg(proto::OP_CONNECT_WS_FRAME, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=true)
   self.frame = ""
   match out {
     Ok(_) => {
@@ -485,24 +617,34 @@ pub fn ConnectDriver::frame(self : ConnectDriver, conn : Int64, text : String, b
   }
 }
 
-/// Socket `conn` ended.
-pub fn ConnectDriver::dropped(self : ConnectDriver, conn : Int64) -> Unit {
+/// Socket `conn` ended (close `code` 0 when no close frame was received).
+pub fn ConnectDriver::dropped(self : ConnectDriver, conn : Int64, code~ : Int = 0, reason~ : String = "") -> Unit {
+  self.dropped_with_bg(conn, code, reason, None)
+}
+
+fn ConnectDriver::dropped_with_bg(self : ConnectDriver, conn : Int64, code : Int, reason : String, bg : Option[Scope]) -> Unit {
   if !self.conns.contains(conn) {
     return
   }
   self.forget(conn)
   (self.wire.close)(conn)
   self.lost()
-  if self.conns.length() == 0 {
-    self.down()
+  if self.chat.is_none() && self.is_v2() && self.started && !self.quarantined && !self.auth_stopped {
+    let fs = self.with_instance_id([("conn", proto::ji(conn)), ("code", proto::ji(code.to_int64())), ("reason", proto::js(reason))])
+    let _ = self.op_v2(proto::OP_CONNECT_WS_CLOSED, proto::obj(fs), CONNECT_OP_MS, bg, allow_bg=true)
   }
+  self.maybe_down()
 }
 
 /// Fires what is due by the clock: each timer due as it was called, in due order (`OP_CONNECT_TIMER`; one a timer
 /// sets is for a later call), then a restart.
 pub fn ConnectDriver::fire_due(self : ConnectDriver, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
+  self.fire_due_with_bg(stop, None)
+}
+
+fn ConnectDriver::fire_due_with_bg(self : ConnectDriver, stop : host_runtime::CancelToken, bg : Option[Scope]) -> Unit {
   let set_before = self.seq
-  while self.started && !host_runtime::cancelled(stop) {
+  while self.started && !self.auth_stopped && !host_runtime::cancelled(stop) {
     let now = self.now()
     let mut best = -1
     for i, t in self.timers {
@@ -521,23 +663,33 @@ pub fn ConnectDriver::fire_due(self : ConnectDriver, stop : host_runtime::Cancel
         self.timers.push(x)
       }
     }
-    let timer = proto::obj([("timer", proto::ji(t.id))])
+    let timer = proto::obj(self.with_instance_id([("timer", proto::ji(t.id))]))
     if self.chat.is_some() {
       self.chat_timer(timer)
       continue
     }
-    let out = self.op(proto::OP_CONNECT_TIMER, timer, CONNECT_OP_MS)
+    let out = self.op_with_bg(proto::OP_CONNECT_TIMER, timer, CONNECT_OP_MS, bg, allow_bg=true)
     if self.signals {
       self.signalled(out)
     }
   }
-  if self.restart_at >= 0L && self.now() >= self.restart_at {
-    let _ = self.start()
+  if self.chat.is_none() && self.is_v2() && self.started && !self.quarantined && !self.auth_stopped && self.restart_at < 0L {
+    self.maybe_down()
+  }
+  if !self.auth_stopped && self.restart_at >= 0L && self.now() >= self.restart_at {
+    let _ = self.start_with_bg(bg)
   }
 }
 
 /// A member's message sent out (`OP_CONNECT_POST`): `{"thread": channel, "text": ..., "card": ...}`.
 pub fn ConnectDriver::post(self : ConnectDriver, channel : String, text : String, card : String) -> Result[String, String] {
+  self.post_with_bg(channel, text, card, None)
+}
+
+fn ConnectDriver::post_with_bg(self : ConnectDriver, channel : String, text : String, card : String, bg : Option[Scope]) -> Result[String, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
   }
@@ -548,7 +700,7 @@ pub fn ConnectDriver::post(self : ConnectDriver, channel : String, text : String
       Err(e) => return Err("bad card: " + e)
     }
   }
-  match self.op(proto::OP_CONNECT_POST, proto::obj([("message", proto::obj(msg))]), CONNECT_OP_MS) {
+  match self.op_with_bg(proto::OP_CONNECT_POST, proto::obj(self.with_instance_id([("message", proto::obj(msg))])), CONNECT_OP_MS, bg, allow_bg=false) {
     Ok(_) => Ok("")
     Err(e) => Err(e)
   }
@@ -556,6 +708,13 @@ pub fn ConnectDriver::post(self : ConnectDriver, channel : String, text : String
 
 /// A card answered in one of the connect's chats (`OP_CONNECT_CARD`).
 pub fn ConnectDriver::card(self : ConnectDriver, channel : String, card : String, choice : String) -> Result[Unit, String] {
+  self.card_with_bg(channel, card, choice, None)
+}
+
+fn ConnectDriver::card_with_bg(self : ConnectDriver, channel : String, card : String, choice : String, bg : Option[Scope]) -> Result[Unit, String] {
+  if self.auth_stopped {
+    return Err("auth_stopped: connect stopped after authentication failure")
+  }
   if !self.started {
     return Err("the plugin's connect is not running here")
   }
@@ -563,7 +722,7 @@ pub fn ConnectDriver::card(self : ConnectDriver, channel : String, card : String
     Ok(j) => j
     Err(e) => return Err("bad card: " + e)
   }
-  match self.op(proto::OP_CONNECT_CARD, proto::obj([("card", proto::obj([("thread", proto::js(channel)), ("card", c), ("choice", proto::js(choice))]))]), CONNECT_OP_MS) {
+  match self.op_with_bg(proto::OP_CONNECT_CARD, proto::obj(self.with_instance_id([("card", proto::obj([("thread", proto::js(channel)), ("card", c), ("choice", proto::js(choice))]))])), CONNECT_OP_MS, bg, allow_bg=false) {
     Ok(_) => Ok(())
     Err(e) => Err(e)
   }
@@ -572,192 +731,16 @@ pub fn ConnectDriver::card(self : ConnectDriver, channel : String, card : String
 /// Ends the connect within `STOP_BUDGET_MS`: `OP_CONNECT_STOP` once (its socket closes made), then every socket still
 /// held closed and every timer dropped. A stopped connect takes no frame or timer.
 pub fn ConnectDriver::drain(self : ConnectDriver) -> Unit {
+  self.in_drain = true
   if self.started && !self.quarantined {
     let _ = match self.chat {
       Some(c) => self.op(proto::OP_CHAT_STOP, proto::obj([("reason", proto::js((c.reason)()))]), STOP_BUDGET_MS, cls=proto::OpClass::Chat)
-      None => self.op(proto::OP_CONNECT_STOP, proto::obj([]), STOP_BUDGET_MS)
+      None => self.op(proto::OP_CONNECT_STOP, proto::obj(self.with_instance_id([])), STOP_BUDGET_MS)
     }
   }
   self.started = false
   self.restart_at = -1L
   self.let_go()
-}
-
-fn ConnectDriver::take(self : ConnectDriver, it : InboxItem) -> Unit {
-  match it {
-    InboxItem::Frame(conn, text, binary) => {
-      let _ = self.frame(conn, text, binary=binary)
-    }
-    InboxItem::Tool(c) => {
-      let _ = c.reply.send(ChatSaid::Done(self.chat_tool(c)))
-    }
-    InboxItem::Ask(q) => self.chat_answer(q)
-    InboxItem::Dropped(conn, _) => self.dropped(conn)
-    InboxItem::Post(channel, text, card, reply) => {
-      let _ = reply.send(self.post(channel, text, card))
-    }
-    InboxItem::Card(channel, card, choice) => {
-      let _ = self.card(channel, card, choice)
-    }
-  }
-}
-
-/// Runs the connect on this thread until `stop`: started, then each thing the inbox brings and each deadline as it
-/// falls due; drained as it stops (no frame taken after the stop) and the inbox closed. `drained` is told once done.
-pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : host_runtime::CancelToken, drained : Channel[String]) -> Unit {
-  if !self.started && !host_runtime::cancelled(stop) {
-    let _ = self.start()
-  }
-  // (one quarantined here, by its own traps or another surface's, runs no more: it ends, so that once lifted a new
-  // driver is started for it)
-  while !host_runtime::cancelled(stop) && !self.quarantined {
-    if is_quarantined_here(self.tools.data, self.ws, self.id, self.sha) {
-      self.quarantine()
-      break
-    }
-    let due = self.next_due()
-    let wait = if due < 0L { -1L } else if due <= self.now() { 0L } else { due - self.now() }
-    if wait < 0L {
-      if !inbox.wake.wait() {
-        break
-      }
-    } else if wait > 0L {
-      // timer: a connect plugin's own timer, or its reconnect's backoff (a deadline: the inbox wakes it for the rest)
-      let _ = inbox.wake.wait_timeout(wait)
-    }
-    if host_runtime::cancelled(stop) {
-      break
-    }
-    for it in inbox.waiting() {
-      // (nothing more taken once stopped: a post left is answered as not taken as the inbox closes)
-      if host_runtime::cancelled(stop) {
-        match it {
-          InboxItem::Post(_, _, _, reply) => {
-            let _ = reply.send(Err("the plugin's connect stopped"))
-          }
-          InboxItem::Tool(c) => {
-            let _ = c.reply.send(ChatSaid::Done(chat_not_running()))
-          }
-          InboxItem::Ask(q) => chat_ask_refused(q)
-          _ => ()
-        }
-        continue
-      }
-      self.take(it)
-    }
-    if host_runtime::cancelled(stop) || self.quarantined {
-      break
-    }
-    self.fire_due(stop=stop)
-  }
-  // (`close` twice is once: the run's owner closes it again as the run ends)
-  inbox.close()
-  self.drain()
-  let _ = drained.send(self.id)
-}
-
-/// The plugins of workspace `ws` with a connect, or that signal alone (providers.pion; `true`), that may run here now,
-/// each with what it runs as (its module, manifest and grants: one granted otherwise since is started anew), from one
-/// reckoning, no module read.
-pub fn PluginTools::connect_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Array[(String, String, Bool)] {
-  let out : Array[(String, String, Bool)] = []
-  let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
-    Ok(rk) => rk
-    Err(_) => return out
-  }
-  for e in rk.registry.entries {
-    match effective_of(e) {
-      // (one of a connect API this station does not speak is left out: it would claim the connect from a station that runs it)
-      Some(m) if driven(m) && rk.usable(e.id) is Ok(_) => out.push((e.id, reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps), signals_alone(m)))
-      _ => ()
-    }
-  }
-  out
-}
-
-// Whether `m` has a connect this station runs at the version it says.
-fn connect_here(m : proto::Manifest) -> Bool {
-  m.contributes.connect.is_some() && api_refusal(m, "connect") == ""
-}
-
-fn driven(m : proto::Manifest) -> Bool {
-  connect_here(m) || signals_alone(m)
-}
-
-/// Plugin `id` of `ws` as its driver runs it here: its effective manifest, its module's hash and the module, read and
-/// checked (`load_entry`); one of a connect or signal API this station does not speak is refused before its module is read, never a
-/// trap.
-pub fn PluginTools::connect_module(self : PluginTools, ws : String, policy : reg::SafeModePolicy, id : String) -> Result[(proto::Manifest, String, Bytes), String] {
-  let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
-  match reg::find_entry(rk.registry, id) {
-    Some(e) =>
-    match effective_of(e) {
-      Some(m) => {
-        let api = api_refusal(m, if m.contributes.connect.is_some() { "connect" } else { "provider.signal" })
-        if api != "" {
-          return Err(id + " cannot run here: " + api)
-        }
-      }
-      None => ()
-    }
-    None => ()
-  }
-  let (e, wasm) = load_entry(self.data, rk, id)?
-  match effective_of(e) {
-    Some(m) if driven(m) => Ok((m, e.wasm_sha256, wasm))
-    _ => Err(id + " has no connect granted here")
-  }
-}
-
-/// Whether plugin `id`'s connect could run on this station now, its module here too.
-pub fn connect_runs(w : World, data : String, ws : String, id : String) -> Bool {
-  let store = store_of(w, data)
-  if !is_full_here(store, ws) {
-    return false
-  }
-  connect_runs_under(data, ws, id, policy_of(store, ws, now_secs()))
-}
-
-/// `connect_runs` under `policy`: whether the effective manifest's connect runs here (`connect_here`: granted, at a
-/// version this station speaks, experiments on for an alpha) is asked of the registry alone first, so one that does not
-/// has no module read, hashed or audited; then its module is checked (`load_entry`).
-pub fn connect_runs_under(data : String, ws : String, id : String, policy : reg::SafeModePolicy, tally~ : Option[DiskTally] = None) -> Bool {
-  let rk = match reckon(data, ws, policy, tally~) {
-    Ok(rk) => rk
-    Err(_) => return false
-  }
-  let runs = match rk.usable(id) {
-    Ok(e) =>
-    match effective_of(e) {
-      Some(m) => connect_here(m)
-      None => false
-    }
-    Err(_) => false
-  }
-  runs && load_entry(data, rk, id) is Ok(_)
-}
-
-// Woken as anything that decides which connects run here may have changed: a registry or a plugin's local state
-// written here (`save_registry`, `save_local`), a connect's claim settled (host_sessions). One for the process.
-let CONNECTS_WAKE : host_mesh::RosterLatch = host_mesh::RosterLatch::new()
-
-/// Tells whoever runs the connects to look again.
-pub fn connects_changed() -> Unit {
-  CONNECTS_WAKE.notify()
-  chats_changed()
-}
-
-/// Waits until told (`connects_changed`), at once where told meanwhile.
-pub fn connects_wait() -> Unit {
-  let _ = CONNECTS_WAKE.wait()
-}
-
-/// The workspaces this is a full station of now, each with the policy in force here.
-pub fn full_workspaces(w : World, data : String) -> Array[(String, reg::SafeModePolicy)] {
-  let store = store_of(w, data)
-  let out : Array[(String, reg::SafeModePolicy)] = []
-  for m in store.full_memberships(now_secs()) {
-    out.push((m.workspace, policy_of(store, m.workspace, now_secs())))
-  }
-  out
+  self.release_instance()
+  self.in_drain = false
 }

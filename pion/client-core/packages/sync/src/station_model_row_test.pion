@@ -83,6 +83,7 @@ test "station_model_head: equivalence, zero duplicate profiles, sentinels/inline
   mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '{\"profiles\":[', 0)", params=[base_codec::json_str(s_bad)])
   mt_run(db, "INSERT OR REPLACE INTO station(address, kind, json, made) VALUES(?, 'overview', '[1,2,3]', 0)", params=[base_codec::json_str(s_arr)])
   let addrs = [s1, s2, s3, s4, s5, s_nul, s_co1, s_co2, s_co3, s_co4, s_dup, s_dupp, s_inl, s_bad, s_arr]
+  mt_run(db, "DELETE FROM station_model_head")
   smh_compare(db, addrs, "pre-flush byte-exact")
   let fills = Some(core.overview_cache.model_row_fills)
   let gen0 = db.write_generation()
@@ -267,6 +268,7 @@ test "station_model_head: zero-write first view, dual-connection & raw-SQL safe 
   let s4 = pcs_address(4)
   let s5 = pcs_address(5)
   let _ = pcb_ok(db.flush_soon())
+  mt_run(db, "DELETE FROM station_model_head")
   ns_true_cold(core)
   let gen0 = db.write_generation()
   let _ = ce_page(core, topic)
@@ -330,7 +332,14 @@ test "station_model_head: zero-write first view, dual-connection & raw-SQL safe 
 test "station_model_head: 20-station cold newChat 4-SQL counters, unbound early-stop, and dedup/budget-eviction reuse" {
   let (core, dbs, topic) = ns_open(20)
   let db = core.db
-  // 1) Bound preset path (20 stations): cold miss -> 1 head_batch + 1 slice_batch, 0 serial SQL, 0 writes, 0 overviews_read.
+  // 0) Write-through: 20 stations are immediately hot with NO flush_all_md_stores().
+  ch_must(smh_count(core) == 20, "write-through seeded all 20 heads without flush: " + smh_count(core).to_string())
+  core.overview_cache.model_row_fills.clear()
+  ns_true_cold(core)
+  let (_, wt_full, wt_hb, wt_ho, wt_sb, wt_so, wt_ov, _, _) = ns_page_counts(core, dbs, topic, expect_pool=20)
+  ch_must(wt_full == 0 && wt_hb == 1 && wt_ho == 0 && wt_sb == 0 && wt_so == 0 && wt_ov == 0 && !core.overview_cache.model_row_fills.held(), "write-through cold newChat 4-SQL counts: " + wt_hb.to_string() + "/" + wt_ho.to_string() + "/" + wt_sb.to_string() + "/" + wt_so.to_string())
+  // 1) Bound preset path (20 stations): after explicit clear, cold miss -> 1 head_batch + 1 slice_batch, 0 serial SQL, 0 writes, 0 overviews_read.
+  mt_run(db, "DELETE FROM station_model_head")
   ns_true_cold(core)
   let gen_miss = db.write_generation()
   let (_, m_full, m_hb, m_ho, m_sb, m_so, m_ov, _, _) = ns_page_counts(core, dbs, topic, expect_pool=20)
@@ -400,5 +409,152 @@ test "station_model_head: 20-station cold newChat 4-SQL counters, unbound early-
     ch_must(smh_all_reads(dbs, s_mix) == 0, "mixed warm/cold prewarm mirrored s1 into scoped model before eviction (0 extra SQL)")
   })
   core.overview_cache.kept_budget = KEPT_TEXT_BUDGET
+  dbs.dispose()
+}
+
+test "station_model_head: write-through covers updates/skip_primary/clear_fields/no-profiles/reordered, fallbacks, and error rollback" {
+  let (core, dbs, topic) = ns_open(20)
+  let db = core.db
+  let s1 = pcs_address(1)
+  let s2 = pcs_address(2)
+  let s3 = pcs_address(3)
+  let s4 = pcs_address(4)
+  let s5 = pcs_address(5)
+  let addrs : Array[String] = []
+  for i in 1..<21 { addrs.push(pcs_address(i)) }
+  let wt_put = fn(st : String, raw : String, split : Bool, skip_primary : Bool, edited : Option[Map[String, Option[base_codec::Json]]]) -> sql::SqlResult[Int] {
+    let v = dk_parse(raw)
+    sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      store::upsert_overview_with_parts(b, st, v, raw, Map::new(), edited, None, sql_station_overview_upsert(), split~, skip_primary~)
+    })
+  }
+  // Normal non-model field update (counts.running) on s1 via ce_send keeps head hot.
+  let ov1_run = base_codec::json_stringify(present::cj_with(dk_parse(ns_overview(1, 0)), "counts", dk_parse("{\"sessions\":1,\"running\":9,\"warm\":0}")))
+  ce_send(core, s1, "overview", ov1_run)
+  // s2: updates overwrite & delete via skip_primary=true (fields>0, primary=0).
+  let ov2_base = dk_parse(ns_overview(2, 0))
+  let ov2_u_val = dk_parse("[{\"id\":\"wt-u1\"}]")
+  let ov2_u = present::cj_with(ov2_base, "updates", ov2_u_val)
+  let ed_u : Map[String, Option[base_codec::Json]] = Map::new()
+  ed_u.set("updates", Some(ov2_u_val))
+  ch_must(pcb_ok(wt_put(s2, base_codec::json_stringify(ov2_u), true, true, Some(ed_u))) > 0, "s2 updates overwrite")
+  ch_must(smh_row(db, s2).unwrap_or(("", -99)).0.contains("wt-u1"), "s2 head has wt-u1")
+  let ed_u_del : Map[String, Option[base_codec::Json]] = Map::new()
+  ed_u_del.set("updates", None)
+  let ov2_no_u = match ov2_base { base_codec::Json::Obj(fs) => { let out : Array[(String, base_codec::Json)] = []; for p in fs { if p.0 != "updates" { out.push(p) } }; base_codec::Json::Obj(out) }; x => x }
+  ch_must(pcb_ok(wt_put(s2, base_codec::json_stringify(ov2_no_u), true, true, Some(ed_u_del))) > 0, "s2 updates delete")
+  match smh_row(db, s2) {
+    Some((j, _)) => ch_must(!j.contains("\"updates\""), "s2 head dropped updates")
+    None => panic("s2 head missing after updates delete")
+  }
+  smh_compare(db, [s2], "s2 after updates delete byte-exact")
+  // Re-adding updates via skip_primary=true must match cold/backfill key order byte-for-byte.
+  ch_must(pcb_ok(wt_put(s2, base_codec::json_stringify(ov2_u), true, true, Some(ed_u))) > 0, "s2 updates re-add")
+  ch_must(smh_row(db, s2).is_some(), "s2 head present after updates re-add")
+  smh_compare(db, [s2], "s2 after updates re-add byte-exact")
+  // Key-order regression (would fail if fields-only reused station_model_head_of instead of SQL jsonb_set):
+  // initial snapshot has `updates` before `sharing`; delete then re-add with `updates` appended last.
+  let ord = "ws:ord/st"
+  let ord_val = dk_parse("{\"profiles\":[],\"updates\":[],\"sharing\":true}")
+  ch_must(pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::upsert_overview_with_parts(b, ord, ord_val, "{\"profiles\":0,\"updates\":[],\"sharing\":true}", Map::new(), None, None, sql_station_overview_upsert(), split=true)
+  })) > 0, "ord seed")
+  let ord_del : Map[String, Option[base_codec::Json]] = Map::new()
+  ord_del.set("updates", None)
+  ch_must(pcb_ok(wt_put(ord, "{\"profiles\":[],\"sharing\":true}", true, true, Some(ord_del))) > 0, "ord delete updates")
+  match smh_row(db, ord) {
+    Some((j, 0)) => ch_must(!j.contains("\"updates\""), "ord head dropped updates: " + j)
+    other => panic("ord head missing or bad profiles_n after delete: " + (match other { Some((j, n)) => j + ":" + n.to_string(); None => "None" }))
+  }
+  smh_compare(db, [ord], "ord after updates delete byte-exact")
+  let ord_add : Map[String, Option[base_codec::Json]] = Map::new()
+  ord_add.set("updates", Some(base_codec::json_arr([])))
+  ch_must(pcb_ok(wt_put(ord, "{\"profiles\":[],\"sharing\":true,\"updates\":[]}", true, true, Some(ord_add))) > 0, "ord re-add updates last")
+  match smh_row(db, ord) {
+    Some((j, 0)) => ch_must(j == "{\"profiles\":0,\"updates\":[],\"sharing\":true}", "ord keeps updates before sharing: " + j)
+    other => panic("ord head missing or bad profiles_n after re-add: " + (match other { Some((j, n)) => j + ":" + n.to_string(); None => "None" }))
+  }
+  smh_compare(db, [ord], "ord after updates re-add byte-exact")
+  mt_run(db, "DELETE FROM station_model_head WHERE address = ?", params=[base_codec::json_str(ord)])
+  // s2 non-updates field with skip_primary=true leaves existing head untouched (need_model_head == false).
+  let s2_before = smh_row(db, s2)
+  let ed_disk : Map[String, Option[base_codec::Json]] = Map::new()
+  ed_disk.set("disk", Some(dk_parse("{\"free\":55}")))
+  ch_must(pcb_ok(wt_put(s2, base_codec::json_stringify(ov2_no_u), true, true, Some(ed_disk))) > 0, "s2 non-updates skip_primary")
+  ch_must(smh_row(db, s2) == s2_before, "s2 non-updates skip_primary preserved head")
+  // Restore s2 full overview via primary>0 write (clears station_overview_field + writes head through).
+  ce_send(core, s2, "overview", ns_overview(2, 1))
+  // s3: clear_overview_fields path (primary==0, fields>0, skip_primary=false).
+  mt_run(db, "INSERT OR REPLACE INTO station_overview_field(address, field, present, json) VALUES(?, 'updates', 1, '[{\"id\":\"stale-u\"}]')", params=[base_codec::json_str(s3)])
+  ch_must(smh_row(db, s3).is_none(), "trigger cleared s3 head before clear_overview_fields")
+  let ov3_row = sql::col_text(mt_rows_p(db, "SELECT json FROM station WHERE address = ? AND kind = 'overview'", [base_codec::json_str(s3)])[0], 0)
+  let ov3_raw = ns_overview(3, 0)
+  // Write matching slim JSON with split=true while primary==0 clears station_overview_field and re-writes head!
+  let ov3_val = dk_parse(ov3_raw)
+  ch_must(pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::upsert_overview_with_parts(b, s3, ov3_val, ov3_row, Map::new(), None, None, sql_station_overview_upsert(), split=true)
+  })) > 0, "s3 clear_overview_fields wrote head")
+  ch_must(smh_row(db, s3).is_some() && !smh_row(db, s3).unwrap_or(("", -99)).0.contains("stale-u"), "s3 head restored after clear_overview_fields")
+  // s4: reordered keys in overview JSON keep byte-exact equivalence with SQLite json(jsonb(...)).
+  let reord = match dk_parse(ns_overview(4, 0)) {
+    base_codec::Json::Obj(fs) => { let r : Array[(String, base_codec::Json)] = []; for i in 0..<fs.length() { r.push(fs[fs.length() - 1 - i]) }; base_codec::Json::Obj(r) }
+    x => x
+  }
+  ce_send(core, s4, "overview", base_codec::json_stringify(reord))
+  // s5: no-profiles overview writes profiles_n == -1, then restore s5 with profiles for 20-station pool check.
+  ch_must(pcb_ok(wt_put(s5, "{\"sharing\":true,\"notes\":\"no-prof\"}", true, false, None)) > 0, "s5 no-profiles write")
+  ch_must(smh_row(db, s5) == Some(("{\"sharing\":true}", -1)), "s5 no-profiles head row")
+  ch_must(pcb_ok(wt_put(s5, "{\"notes\":\"empty\"}", false, false, None)) > 0, "s5 empty head write")
+  ch_must(smh_row(db, s5) == Some(("{}", -1)), "s5 empty head row")
+  ce_send(core, s5, "overview", ns_overview(5, 1))
+  // Verify all 20 heads hot WITHOUT flush_all_md_stores(), byte-exact vs miss, and cold newChat hits head batch only.
+  ch_must(smh_count(core) == 20, "all 20 hot without flush: " + smh_count(core).to_string())
+  smh_compare(db, addrs, "write-through 20-station byte-exact")
+  core.overview_cache.model_row_fills.clear()
+  ns_true_cold(core)
+  let (_, full, hb, ho, sb, so, ov_r, _, _) = ns_page_counts(core, dbs, topic, expect_pool=20)
+  ch_must(full == 0 && hb == 1 && ho == 0 && sb == 0 && so == 0 && ov_r == 0 && !core.overview_cache.model_row_fills.held(), "write-through newChat 4-SQL: " + hb.to_string() + "/" + ho.to_string() + "/" + sb.to_string() + "/" + so.to_string())
+  // Safe fallback boundaries: each must leave station_model_head empty (trigger dropped old row, write skipped).
+  let fb = "ws:fb/st"
+  let p0 = base_codec::json_arr([dk_parse("{\"id\":\"p0\"}")])
+  let p1 = base_codec::json_arr([dk_parse("{\"id\":\"p1\"}")])
+  let fb_cases : Array[(String, base_codec::Json, Bool)] = [
+    ("inline split=false", base_codec::json_obj([("sharing", base_codec::json_bool(true)), ("profiles", p0)]), false),
+    ("dup sharing", base_codec::Json::Obj([("sharing", base_codec::json_bool(false)), ("sharing", base_codec::json_bool(true))]), true),
+    ("dup profiles", base_codec::Json::Obj([("profiles", p0), ("profiles", p1)]), true),
+    ("profiles+nul", base_codec::Json::Obj([("profiles", p0), ("profiles\u{0}x", base_codec::json_int(0)), ("sharing", base_codec::json_bool(true))]), true),
+    ("nul+profiles", base_codec::Json::Obj([("profiles\u{0}x", base_codec::json_int(0)), ("profiles", p0), ("sharing", base_codec::json_bool(true))]), true),
+    ("non-array profiles", base_codec::json_obj([("profiles", base_codec::json_int(1)), ("sharing", base_codec::json_bool(true))]), true),
+  ]
+  for c in fb_cases {
+    ch_must(pcb_ok(wt_put(fb, "{\"sharing\":true}", true, false, None)) > 0, "seed fb head before fallback")
+    ch_must(smh_row(db, fb).is_some(), "fb head seeded")
+    let raw = base_codec::json_stringify(c.1)
+    ch_must(pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      store::upsert_overview_with_parts(b, fb, c.1, raw, Map::new(), None, None, sql_station_overview_upsert(), split=c.2)
+    })) > 0, "fallback write succeeded: " + c.0)
+    ch_must(smh_row(db, fb).is_none(), "fallback did not write head for: " + c.0)
+  }
+  // Unverified station_model_head and legacy station_overview_profiles guards.
+  ch_must(pcb_ok(wt_put(fb, "{\"sharing\":true}", true, false, None)) > 0 && smh_row(db, fb).is_some(), "seed fb head before guard checks")
+  db.verified_tables.remove("station_model_head")
+  let g1 = pcb_ok(wt_put(fb, "{\"sharing\":false}", true, false, None))
+  ch_must(g1 > 0 && smh_row(db, fb).is_none(), "unverified head skips write: g1=" + g1.to_string())
+  db.verified_tables.set("station_model_head", true)
+  ch_must(pcb_ok(wt_put(fb, "{\"sharing\":true}", true, false, None)) > 0 && smh_row(db, fb).is_some(), "re-seed fb head before legacy check")
+  db.verified_tables.set("station_overview_profiles", true)
+  let g2 = pcb_ok(wt_put(fb, "{\"sharing\":false}", true, false, None))
+  ch_must(g2 > 0 && smh_row(db, fb).is_none(), "legacy station_overview_profiles skips write: g2=" + g2.to_string())
+  db.verified_tables.remove("station_overview_profiles")
+  // Write error propagation & atomic rollback when STATION_MODEL_HEAD_PUT_SQL fails.
+  ch_must(pcb_ok(wt_put(fb, "{\"sharing\":true}", true, false, None)) > 0, "seed fb before error test")
+  let before_head = smh_row(db, fb)
+  let before_st = sql::col_text(mt_rows_p(db, "SELECT json FROM station WHERE address = ? AND kind = 'overview'", [base_codec::json_str(fb)])[0], 0)
+  mt_run(db, "CREATE TRIGGER test_fail_smh BEFORE INSERT ON station_model_head BEGIN SELECT RAISE(ABORT, 'smh boom'); END")
+  let err_res = wt_put(fb, "{\"sharing\":false}", true, false, None)
+  ch_must(err_res is sql::SqlResult::Err(_), "head write failure propagated as Err")
+  let after_st = sql::col_text(mt_rows_p(db, "SELECT json FROM station WHERE address = ? AND kind = 'overview'", [base_codec::json_str(fb)])[0], 0)
+  ch_must(after_st == before_st && smh_row(db, fb) == before_head, "entire Burst rolled back on head write error")
+  mt_run(db, "DROP TRIGGER test_fail_smh")
   dbs.dispose()
 }

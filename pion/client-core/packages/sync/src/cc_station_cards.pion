@@ -10,6 +10,7 @@
 
 import "base_codec"
 import "core_bus"
+import "effect"
 import "mesh"
 import "present"
 import "protocol"
@@ -62,6 +63,10 @@ pub struct StationCardsState {
   preview_places : Map[String, PreviewPlaces]
   // which of these topics are to be said again
   touched : Array[String]
+  // direct cloud wakes that returned "running" and wait for the station's link to come up: st -> (until_ms, epoch, seq)
+  direct_woken : Map[String, (Int64, Int64, Int64)]
+  direct_woken_timers : Map[String, effect::Fiber[Unit]]
+  mut direct_woken_seq : Int64
 }
 
 pub fn StationCardsState::new() -> StationCardsState {
@@ -84,6 +89,19 @@ pub fn StationCardsState::new() -> StationCardsState {
     next_load: 0,
     preview_places: Map::new(),
     touched: [],
+    direct_woken: Map::new(),
+    direct_woken_timers: Map::new(),
+    direct_woken_seq: 0L,
+  }
+}
+
+fn StationCardsState::cancel_direct_woken_timer(self : StationCardsState, st : String) -> Unit {
+  match self.direct_woken_timers.get(st) {
+    Some(f) => {
+      self.direct_woken_timers.remove(st)
+      f.interrupt()
+    }
+    None => ()
   }
 }
 
@@ -122,6 +140,8 @@ fn StationCardsState::drop_stations(self : StationCardsState, stations : Array[S
     self.net_last.remove(st)
     self.net_samples.remove(st)
     self.net_shown.remove(st)
+    self.direct_woken.remove(st)
+    self.cancel_direct_woken_timer(st)
     self.let_p2p_go(st)
   }
   let gone = sc_keys_of(self.page_order, stations, "\u{1}")
@@ -155,6 +175,11 @@ fn StationCardsState::clear(self : StationCardsState) -> Unit {
   }
   self.pages.clear()
   self.page_order.clear()
+  for st in self.direct_woken_timers.keys() {
+    self.cancel_direct_woken_timer(st)
+  }
+  self.direct_woken_timers.clear()
+  self.direct_woken.clear()
 }
 
 /// The topics of these to be said again since last asked.

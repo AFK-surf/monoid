@@ -454,6 +454,7 @@ fn retire_sign_out_routes(sess : RuntimeSession) -> Unit {
 }
 
 fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
+  settle_owner_asleep_calls(sess)
   // (approving face to face is the account's: its try given up, the new devices showing its code let go)
   sess.core.pair_let_go()
   take_account_routes(sess).close()
@@ -564,6 +565,7 @@ fn is_station_online(sess : RuntimeSession, addr : String) -> Bool {
 /// stop `ClientCore`, close SQLite and `secure.*`, stop the native shell and release `<dir>/.core.lock`.
 fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.stopped = true
+  cancel_all_asleep_calls(sess)
   flush_accounts_io_before_stop(sess)
   // (the other accounts' slots first: the device's own is let go of last, by the primary)
   stop_other_slots(sess)

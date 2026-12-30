@@ -90,6 +90,30 @@ test "a picture of some words of a chat, and of the accounts: 复制图片, then
 }
 
 ///|
+test "拒绝 beside 接受 as a device asks in, whose a folder of a plan is, 停止 of an agent at work: each where it was, one box, once pressed" {
+  // (接受, answered, stays: gone, it would leave its room to 拒绝)
+  for win in [("", 390.0, 844.0, 2, ""), ("", 1280.0, 800.0, 0, "")] {
+    let t = sfapptest::screen_in("settings-lock-prompt", win, "zh")
+    own_holds(t, ["拒绝"], "拒绝", "\{win.1}", fn() { t.click(.Button, label="接受") }, grows=true)
+  }
+  for lang in ["zh", "en", "ja", "ko"] {
+    let t = sfapptest::screen_in("place-remote-organize", ("", 1280.0, 800.0, 0, ""), lang)
+    t.click(.Button, label=sf::t("web-pages.remote.folders.organize"))
+    t.run_for(ui::move_most_ms)
+    let (team, mine) = (sf::t("web-pages.remote.folders.scopeTeam"), sf::t("web-pages.remote.folders.scopePersonal"))
+    // (the first of its folders: 个人, then 团队)
+    own_holds(t, [team, mine], team, lang, fn() {
+      let (x, y, w, h) = t.all(.Button, label=mine)[0].rect
+      t.tap(x + w / 2.0, y + h / 2.0)
+    })
+  }
+  let t = sfapptest::screen_in("chat-history-side-working", ("", 1280.0, 800.0, 0, ""), "zh", source=Some(fn(s) {
+    sfbase::Source::{ ..s, call: fn(name, params, done) { if name != "session.stop" { (s.call)(name, params, done) } } }
+  }))
+  own_holds(t, ["停止"], "停止", "an agent at work", fn() { t.click(.Button, label="停止") })
+}
+
+///|
 test "a chat handed out as a picture on a phone: 复制 and 已复制 at its foot, one box through both" {
   for lang in ["zh", "en"] {
     let t = sfapptest::screen_in("chat-publish", ("", 390.0, 844.0, 2, ""), lang)

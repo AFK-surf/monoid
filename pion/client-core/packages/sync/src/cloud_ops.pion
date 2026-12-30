@@ -121,6 +121,20 @@ fn cloud_error_key(code : String) -> Option[String] {
     "invalid_role" => Some("core-misc.cloud.invalid_role")
     "agent_station_single_workspace" => Some("core-misc.cloud.agent_station_single_workspace")
     "compute_station_pool_managed" => Some("core-misc.cloud.compute_station_pool_managed")
+    "l4es_platform_not_configured" => Some("core-misc.cloud.l4es_platform_not_configured")
+    "cloud_station_system_not_allowed" => Some("core-misc.cloud.cloud_station_system_not_allowed")
+    "cloud_station_size_not_allowed" => Some("core-misc.cloud.cloud_station_size_not_allowed")
+    "too_many_cloud_stations" => Some("core-misc.cloud.too_many_cloud_stations")
+    "platform_force_delete_forbidden" => Some("core-misc.cloud.platform_force_delete_forbidden")
+    "station_failed" => Some("core-misc.cloud.station_failed")
+    "station_starting" => Some("core-misc.cloud.station_starting")
+    "managed_not_found" => Some("core-misc.cloud.managed_not_found")
+    "storage_not_available" => Some("core-misc.cloud.storage_not_available")
+    "replica_not_configured" => Some("core-misc.cloud.replica_not_configured")
+    "replica_put_limit" => Some("core-misc.cloud.replica_put_limit")
+    "replica_storage_limit" => Some("core-misc.cloud.replica_storage_limit")
+    "key_conflict" => Some("core-misc.cloud.key_conflict")
+    "fence_busy" => Some("core-misc.cloud.fence_busy")
     _ => None
   }
 }
@@ -220,9 +234,23 @@ pub fn cloud_answer_of(reply : CloudReply, lang : String, origin : String) -> Re
   if reply.status >= 200 && reply.status < 300 {
     return Ok(reply.body)
   }
-  let code = match base_codec::json_get(reply.body, "error") {
-    Some(base_codec::Json::Str(c)) => c
-    _ => "http_" + reply.status.to_string()
+  let status_word = match base_codec::json_get(reply.body, "status") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let code = if status_word == "failed" || status_word == "retry" {
+    match base_codec::json_get(reply.body, "code") {
+      Some(base_codec::Json::Str(c)) if is_error_word(c) => c
+      _ => match base_codec::json_get(reply.body, "error") {
+        Some(base_codec::Json::Str(c)) => c
+        _ => "http_" + reply.status.to_string()
+      }
+    }
+  } else {
+    match base_codec::json_get(reply.body, "error") {
+      Some(base_codec::Json::Str(c)) => c
+      _ => "http_" + reply.status.to_string()
+    }
   }
   Err(cloud_error(lang, origin, code))
 }
@@ -248,6 +276,7 @@ fn cloud_op_send_k(
   span_factory : Option[() -> mesh::Span] = None,
   timeout_ms : Option[Int64] = None,
   called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let headers : Array[(String, String)] = [("authorization", "Bearer " + token)]
   match cloud_channel_header() {
@@ -277,7 +306,7 @@ fn cloud_op_send_k(
     }
     (span.end_fn)()
     k(ex)
-  }, timeout_ms=timeout_ms, called=called, traceparent_at_send=span.traceparent_at_send)
+  }, timeout_ms=timeout_ms, called=called, traceparent_at_send=span.traceparent_at_send, may_send=may_send)
 }
 
 /// One cloud request as an account (`cloud.ts` `request`), answered as it came (`CloudReply`, any status): the
@@ -317,6 +346,7 @@ pub fn cloud_raw_k(
     }
     let mut active_call = 0L
     let mut aborted = false
+    let mut dispatched = false
     let fiber = sh.rt.fork_quiet_named("cloud:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       // (looked at again as the task runs, just before the request goes: it may run after what it was for ended)
       if aborted || !(auth.still_current)() || !may_send() {
@@ -324,12 +354,16 @@ pub fn cloud_raw_k(
         sk(Err(if (auth.still_current)() { protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" } } else { stale }))
         return
       }
-      match on_dispatch {
-        Some(f) => f()
-        None => ()
-      }
       cloud_op_send_k(sh, origin, token, method, path, body, span_factory=span_factory, timeout_ms=timeout_ms,
+        may_send=fn() -> Bool { !aborted && (auth.still_current)() && may_send() },
         called=fn(id : Int64) -> Unit {
+          if !dispatched {
+            dispatched = true
+            match on_dispatch {
+              Some(f) => f()
+              None => ()
+            }
+          }
           active_call = id
           if aborted {
             active_call = 0L
@@ -345,6 +379,8 @@ pub fn cloud_raw_k(
           }
           match ex {
             effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
+            effect::Exit::Failed(effect::EffectError::Custom("request_dropped")) =>
+            sk(Err(if (auth.still_current)() { protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" } } else { stale }))
             effect::Exit::Failed(e) => {
               unanswered = true
               sk(Err(host_failure(lang, effect_error_text(e))))
@@ -586,8 +622,10 @@ pub fn cloud_op_rereads(
     None => ()
   }
   // A write inside a workspace still the account's that did not answer with its view (a bug report's
-  // answer is read by its own path).
-  if in_ws && p.length() > 3 && p[3] != "feedback" && view.is_none() && !reaches && owner_of(id) == sub {
+  // answer is read by its own path; direct wakes and replica token ops do not change the workspace view).
+  let is_serverless_wake = method == "POST" && p.length() == 6 && p[3] == "serverless-stations" && p[5] == "wake"
+  let is_replica = p.length() > 3 && p[3] == "replica"
+  if in_ws && p.length() > 3 && p[3] != "feedback" && !is_serverless_wake && !is_replica && view.is_none() && !reaches && owner_of(id) == sub {
     workspaces.push(id)
   }
   CloudOpRereads::{ me: reaches, workspaces: workspaces, took: took, sessions: at.starts_with("/v1/auth/") }

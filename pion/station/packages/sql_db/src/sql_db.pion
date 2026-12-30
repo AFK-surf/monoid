@@ -1199,7 +1199,86 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
 /// The log written into the database as far as no reader's snapshot holds it, waiting for no one
 /// (`SQLITE_CHECKPOINT_PASSIVE`): `(rc, log_frames, checkpointed_frames)` as `sqlite3_wal_checkpoint_v2` says them.
 pub fn Db::wal_checkpoint_passive(self : Db) -> (Int, Int, Int) {
+  if self.closed {
+    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
+  }
+  if self.sticky || self.stop_said() {
+    return (sqlite_ffi::SQLITE_INTERRUPT, -1, -1)
+  }
   let res = self.raw.wal_checkpoint(sqlite_ffi::CKPT_PASSIVE)
+  (res.rc, res.log_frames, res.checkpointed_frames)
+}
+
+fn run_wal_checkpoint_truncate_steps(
+  closed : Bool,
+  pre_stopped : Bool,
+  is_stopped : () -> Bool,
+  run_tracked : (() -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult,
+  run_native : () -> sqlite_ffi::CheckpointResult,
+) -> (Int, Int, Int) {
+  if closed {
+    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
+  }
+  if pre_stopped {
+    return (sqlite_ffi::SQLITE_INTERRUPT, -1, -1)
+  }
+  let res = run_tracked(fn() -> sqlite_ffi::CheckpointResult {
+    if is_stopped() {
+      return sqlite_ffi::CheckpointResult::{
+        rc: sqlite_ffi::SQLITE_INTERRUPT,
+        log_frames: -1,
+        checkpointed_frames: -1,
+      }
+    }
+    run_native()
+  })
+  (res.rc, res.log_frames, res.checkpointed_frames)
+}
+
+fn run_wal_checkpoint_truncate_nowait_steps(
+  closed : Bool,
+  pre_stopped : Bool,
+  bad_tx_state : Bool,
+  prev_ms : Int,
+  has_stop : Bool,
+  is_stopped : () -> Bool,
+  switch_zero : () -> Bool,
+  run_tracked : (() -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult,
+  run_native : () -> sqlite_ffi::CheckpointResult,
+  restore_busy : () -> Unit,
+  restore_stop : () -> Unit,
+) -> (Int, Int, Int) {
+  if closed {
+    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
+  }
+  if pre_stopped {
+    return (sqlite_ffi::SQLITE_INTERRUPT, -1, -1)
+  }
+  if bad_tx_state {
+    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
+  }
+  let need_switch = prev_ms != 0 || has_stop
+  if need_switch && !switch_zero() {
+    return (sqlite_ffi::SQLITE_BUSY, -1, -1)
+  }
+  let res = run_tracked(fn() -> sqlite_ffi::CheckpointResult {
+    if is_stopped() {
+      return sqlite_ffi::CheckpointResult::{
+        rc: sqlite_ffi::SQLITE_INTERRUPT,
+        log_frames: -1,
+        checkpointed_frames: -1,
+      }
+    }
+    run_native()
+  })
+  if need_switch {
+    if prev_ms != 0 {
+      restore_busy()
+    }
+    if has_stop {
+      restore_stop()
+    }
+  }
   (res.rc, res.log_frames, res.checkpointed_frames)
 }
 
@@ -1207,10 +1286,18 @@ pub fn Db::wal_checkpoint_passive(self : Db) -> (Int, Int, Int) {
 /// Bracketed with handle-bound stamp reads so a solo pure truncate preserves `ext_gen`
 /// while concurrent or external changes fail closed without reopening replaced paths.
 pub fn Db::wal_checkpoint_truncate(self : Db) -> (Int, Int, Int) {
-  let res = self.with_tracked_wal_truncate(fn() -> sqlite_ffi::CheckpointResult {
-    self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
-  })
-  (res.rc, res.log_frames, res.checkpointed_frames)
+  if self.closed {
+    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
+  }
+  run_wal_checkpoint_truncate_steps(
+    false,
+    self.sticky || self.stop_said(),
+    fn() -> Bool { self.stop_said() },
+    fn(body : () -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult {
+      self.with_tracked_wal_truncate(body)
+    },
+    fn() -> sqlite_ffi::CheckpointResult { self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE) },
+  )
 }
 
 /// Checkpoints and truncates the WAL file without waiting for busy locks (`busy_timeout = 0`).
@@ -1221,30 +1308,27 @@ pub fn Db::wal_checkpoint_truncate_nowait(self : Db) -> (Int, Int, Int) {
   if self.closed {
     return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
   }
-  if self.sticky || self.stop_said() {
-    return (sqlite_ffi::SQLITE_INTERRUPT, -1, -1)
-  }
-  if self.armed || self.strict_armed || !self.autocommit() {
-    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
-  }
   let prev_ms = self.busy_ms
   let saved_stop = self.stop_word
-  let need_switch = prev_ms != 0 || saved_stop.is_some()
-  if need_switch && self.raw.exec(busy_pragma(0)).is_err() {
-    return (sqlite_ffi::SQLITE_BUSY, -1, -1)
-  }
-  let res = self.with_tracked_wal_truncate(fn() -> sqlite_ffi::CheckpointResult {
-    self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
-  })
-  if need_switch {
-    if prev_ms != 0 {
-      let _ = self.raw.exec(busy_pragma(self.lock_most(prev_ms)))
-    }
-    if let Some(w) = saved_stop {
-      let _ = unsafe { self.raw.stop_on(w) }
-    }
-  }
-  (res.rc, res.log_frames, res.checkpointed_frames)
+  run_wal_checkpoint_truncate_nowait_steps(
+    false,
+    self.sticky || self.stop_said(),
+    self.armed || self.strict_armed || !self.autocommit(),
+    prev_ms,
+    saved_stop.is_some(),
+    fn() -> Bool { self.stop_said() },
+    fn() -> Bool { self.raw.exec(busy_pragma(0)).is_ok() },
+    fn(body : () -> sqlite_ffi::CheckpointResult) -> sqlite_ffi::CheckpointResult {
+      self.with_tracked_wal_truncate(body)
+    },
+    fn() -> sqlite_ffi::CheckpointResult { self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE) },
+    fn() -> Unit { let _ = self.raw.exec(busy_pragma(self.lock_most(prev_ms))) },
+    fn() -> Unit {
+      if let Some(w) = saved_stop {
+        let _ = unsafe { self.raw.stop_on(w) }
+      }
+    },
+  )
 }
 
 /// Brackets `body` with handle-bound stamp reads for a tracked WAL truncate on this open handle.
@@ -1335,6 +1419,20 @@ pub fn Db::sync_main(self : Db) -> Bool {
     return false
   }
   sqlite_ffi::sync_main(self.raw.handle)
+}
+
+/// Sequentially preheats this connection's main database file through SQLite's open VFS handle
+/// (`xFileSize` + `xRead`) with zero extra FDs opened or closed.
+pub fn Db::preheat_main(
+  self : Db,
+  max_bytes : Int64,
+  chunk_bytes : Int,
+  check_stop : () -> Option[String],
+) -> Result[Int64, String] {
+  if self.closed {
+    return Ok(0L)
+  }
+  self.raw.preheat_main(max_bytes, chunk_bytes, check_stop)
 }
 
 /// Reads the 256-bit file stamp for this open connection. On POSIX, binds to the handle's `(dev, ino)`
@@ -1588,8 +1686,9 @@ pub fn Db::close(self : Db) -> Unit {
   self.forget_cols()
   let parked = brief && keep_brief(self.raw, self.opened_file_key, self.path, self.norm_path)
   let closing_key = if !parked { self.opened_file_key } else { None }
+  let stop_no_ckpt = self.stop_said()
   let lost_dms = match closing_key {
-    Some(key) => file_open_conns_begin_close(key, no_ckpt_on_close=self.no_ckpt_on_close || self.raw_handle_exposed || NO_CKPT_ON_CLOSE_ALL.load() != 0)
+    Some(key) => file_open_conns_begin_close(key, no_ckpt_on_close=self.no_ckpt_on_close || stop_no_ckpt || self.raw_handle_exposed || NO_CKPT_ON_CLOSE_ALL.load() != 0)
     None => false
   }
   if !parked { let _ = self.raw.close() }
@@ -1630,9 +1729,10 @@ pub fn Db::close(self : Db) -> Unit {
   self.read_snap_usage_gen = None
   self.end_file_commit(false)
   match closing_key {
-    Some(key) => file_open_conns_end_close(key, lost_dms, drop_isolated=self.isolated_shared_writes)
+    Some(key) => file_open_conns_end_close(key, lost_dms, drop_isolated=self.isolated_shared_writes, late_no_ckpt=!lost_dms && self.stop_said())
     None => ()
   }
+  self.stop_word = None
   self.in_read_snapshot = false
   self.read_snap_ext_token = None
   self.iter_publish_on_exit = false
@@ -1848,7 +1948,7 @@ pub fn Db::stop_off(self : Db) -> Bool {
 }
 
 /// Whether the word this connection was stopped on was said: a statement is not begun then (`exec`, `prepared`).
-fn Db::stop_said(self : Db) -> Bool {
+pub fn Db::stop_said(self : Db) -> Bool {
   match self.stop_word { Some(w) => unsafe { stop_word_said(w) }; None => false }
 }
 

@@ -490,7 +490,11 @@ fn ReadIndexBuilder::step_worker_session(
     let _ = flush_workspace_activity_ready(self.db_path)
   }
   let has_stale = self.handover_open.load() != 0 && self.has_cancelled_said() && said_scans.length() > 0
-  let work = self.next_work()
+  let history_in_backoff = match history_sidecar_state {
+    Some(st) => st.backoff_until_ms > host_shim::now_ms()
+    None => false
+  }
+  let work = self.next_work(history_in_backoff=history_in_backoff)
   match work {
     NoneWork if !has_stale => return WorkerStepOutcome::Idle
     _ => ()
