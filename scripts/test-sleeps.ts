@@ -415,6 +415,8 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
     lead === "loop" ||
     (sawUnsafeOrAsync && toks[h]?.kind === "punct" && toks[h]?.text === "{") ||
     (!sawQual && toks[start]?.kind === "punct" && toks[start]?.text === "{");
+  const isCtrl = lead === "if" || lead === "while" || lead === "match" || lead === "for";
+  const ctrlContPunct = new Set(["{", ".", "?", "=", "!", "&", "|", "+", "-", "*", "/", "<", ">"]);
   let paren = 0;
   let bracket = 0;
   let brace = 0;
@@ -436,8 +438,17 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
       if (paren === 0 && bracket === 0 && brace === 0) return j - 1;
       if (brace > 0) {
         brace--;
-        if (brace === 0 && paren === 0 && bracket === 0 && isBlock) {
-          if (allowElse && toks[j + 1]?.kind === "word" && toks[j + 1]?.text === "else") {
+        if (brace === 0 && paren === 0 && bracket === 0 && angle === 0 && isBlock) {
+          const next = toks[j + 1];
+          if (
+            isCtrl &&
+            next &&
+            ((next.kind === "punct" && ctrlContPunct.has(next.text)) ||
+              (lead === "for" && next.kind === "word" && next.text === "in"))
+          ) {
+            continue;
+          }
+          if (allowElse && next?.kind === "word" && next.text === "else") {
             if (toks[j + 2]?.kind === "word" && toks[j + 2]?.text === "if") {
               allowElse = true;
               j += 2;
@@ -454,11 +465,12 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
       if (t.text === "<") {
         const next = toks[j + 1]?.text;
         const prev = toks[j - 1]?.text;
-        if (next !== "=" && next !== "<" && prev !== "<") angle++;
+        const isTurbofish = prev === ":" && toks[j - 2]?.text === ":";
+        if (next !== "=" && next !== "<" && prev !== "<" && (!isCtrl || isTurbofish)) angle++;
       } else if (t.text === ">") {
         const prev = toks[j - 1]?.text;
         if (angle > 0 && prev !== "-" && prev !== "=") angle--;
-      } else if (t.text === ";" && angle === 0) {
+      } else if (t.text === ";") {
         return j;
       } else if (t.text === "," && angle === 0 && !hasWhere && !semiOnly) {
         return j - 1;
