@@ -1,6 +1,6 @@
 // Unit tests for Pi model-level compat and Anthropic cacheControlFormat in build_pi_launch.
 
-fn pi_compat_setup(profile : Profile, model : String, effort : Option[String]) -> base_codec::Json {
+fn pi_compat_setup(profile : Profile, model : String, effort : Option[String], levels~ : Option[Array[String]] = None) -> base_codec::Json {
   let base_opts = OpenOptions::new(
     "s-pi-compat",
     profile,
@@ -11,7 +11,7 @@ fn pi_compat_setup(profile : Profile, model : String, effort : Option[String]) -
     fn(_ : String) -> Bool { true },
     fn() -> String { "11111111-2222-4333-8444-555555555555" },
   )
-  let opts = OpenOptions::{ ..base_opts, model: Some(model), effort: effort }
+  let opts = OpenOptions::{ ..base_opts, model: Some(model), effort: effort, model_efforts: levels }
   let spec = match build_pi_launch(opts) {
     Ok(s) => s
     Err(e) => panic("build_pi_launch failed: " + e)
@@ -114,6 +114,26 @@ test "build_pi_launch puts compat on model entry and enables anthropic cacheCont
   debug_assert(base_codec::json_get(a_compat, "supportsStore") is None, "anthropic-messages has no store field")
   let old_setup = pi_compat_setup(a_prof, "claude-haiku-4-5-20251001", Some("high"))
   debug_assert(base_codec::json_get(pi_compat_model0(old_setup), "compat") is None, "a budgeted Claude needs no compat")
+}
+
+test "provider efforts: Pi registers only the extended levels the model offers" {
+  let p = Profile::{ ..Profile::default("custom", None, "/tmp/pi"), access_kind: AccessKind::ApiProvider,
+    access_provider: Some("custom"), access_endpoint: Some("http://mock/v1") }
+  for protocol in ["chat_completions", "responses"] {
+    let prof = Profile::{ ..p, access_protocol: Some(protocol) }
+    let mapping = fn(levels : Option[Array[String]], effort : String) -> Option[base_codec::Json] {
+      let entry = pi_compat_model0(pi_compat_setup(prof, "example", Some(effort), levels~))
+      base_codec::json_get(entry, "thinkingLevelMap")
+    }
+    for level in ["xhigh", "max"] {
+      let both = mapping(Some(["high", "xhigh", "max"]), level).unwrap_or(base_codec::json_null())
+      debug_assert(pi_compat_str(both, "xhigh") == Some("xhigh") && pi_compat_str(both, "max") == Some("max"), protocol)
+      let one = mapping(Some([level]), level).unwrap_or(base_codec::json_null())
+      debug_assert(base_codec::json_stringify(one) == "{\"" + level + "\":\"" + level + "\"}", level)
+      debug_assert(mapping(None, level) is None, "do not infer support from the request")
+    }
+    debug_assert(mapping(Some(["low", "high"]), "high") is None)
+  }
 }
 
 test "thinks_adaptively says Claude 4.6 and later, however a gateway writes them" {

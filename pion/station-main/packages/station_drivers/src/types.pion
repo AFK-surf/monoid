@@ -363,6 +363,7 @@ pub struct OpenOptions {
   pub has_path : (String) -> Bool
   pub next_uuid : () -> String
   pub hermes_header_line : Option[String]
+  pub model_efforts : Option[Array[String]]
   pub model_context : Option[Int]
   pub model_output : Option[Int]
   pub model_sees_images : Option[Bool]
@@ -480,6 +481,7 @@ pub fn OpenOptions::new(
     has_path: has_path,
     next_uuid: next_uuid,
     hermes_header_line: None,
+    model_efforts: None,
     model_context: None,
     model_output: None,
     model_sees_images: None,

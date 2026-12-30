@@ -489,6 +489,7 @@ fn connect_efforts(matched : Array[base_codec::Json], profile_checks : Map[Strin
     let catalog = match profile_checks.get(field(p, "id")) { Some(c) if is_obj(prop(c, "modelEfforts")) => Some(prop(c, "modelEfforts")); _ => None }
     match reported_efforts_for_model(runtime, eff_model, catalog) {
       Some(levels) => said.push(levels)
+      None if runtime == "mar" => said.push(cmft_fallback_efforts(runtime))
       None => ()
     }
   }

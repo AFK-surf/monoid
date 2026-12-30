@@ -1452,6 +1452,14 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
           ]),
         ),
       ]
+      // Pi clamps --thinking to high unless the model opts in. With only max, Pi rounds xhigh up to max.
+      if opts.model_efforts is Some(levels) {
+        let extended : Array[(String, base_codec::Json)] = []
+        for level in ["xhigh", "max"] {
+          if levels.contains(level) { extended.push((level, base_codec::json_str(level))) }
+        }
+        if !extended.is_empty() { pi_model_fields.push(("thinkingLevelMap", base_codec::json_obj(extended))) }
+      }
       match opts.model_context {
         Some(w) => if w > 0 { pi_model_fields.push(("contextWindow", base_codec::json_int(w))) }
         None => ()

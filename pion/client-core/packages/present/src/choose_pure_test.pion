@@ -135,6 +135,20 @@ test "frequent combos are configurations: each context and effort counted on its
   cpt_must(mn_join(ftext, "|") == "High · 200K|High|Low", "fixed: " + mn_join(ftext, "|"))
 }
 
+test "provider efforts: MAR needs a level on each account and Pi respects an empty list" {
+  let one = "{\"id\":\"one\",\"runtimes\":[\"mar\",\"pi\"],\"models\":[\"a\"],\"check\":{\"modelEfforts\":{\"mar\":{\"a\":[\"high\",\"max\"]},\"pi\":{\"a\":[]}}}}"
+  let two = "{\"id\":\"two\",\"runtimes\":[\"mar\",\"pi\"],\"models\":[\"a\"],\"check\":{}}"
+  let options = station_models(cpj("{\"profiles\":[" + one + "," + two + "]}"), 0L, "en")
+  let levels = cj_at(options[0], "efforts")
+  cpt_must(cj_eq(cj_at(levels, "mar"), ch_str_arr(["high"])), "the second account does not offer max")
+  let choice = fn(rt : String) -> Option[String] {
+    resolve_choice(options, cpj("{\"runtime\":\"" + rt + "\",\"model\":\"a\",\"profile\":\"one\",\"effort\":\"max\"}"), "en").effort
+  }
+  cpt_must(choice("mar") == Some("max"), "the first account alone offers max")
+  cpt_must(choice("pi").is_none(), "an empty list does not mean the runtime defaults")
+  cpt_must(subset_efforts(cj_arr(cj_at(options[0], "accounts"), "pi"), "pi").is_empty(), "an empty list also counts in a subset")
+}
+
 test "a choice resolved: speed kept where its runtime has one; accounts' levels; context steps" {
   let options = cpj_arr("[{\"model\":\"gpt-6-astra\",\"runtimes\":[\"codex\",\"claude\",\"dsh\"],\"efforts\":{},\"accounts\":{}}]")
   cpt_must(resolve_choice(options, cpj("{\"runtime\":\"codex\",\"model\":\"gpt-6-astra\",\"fast\":false}"), "zh").fast == Some(false), "false kept")

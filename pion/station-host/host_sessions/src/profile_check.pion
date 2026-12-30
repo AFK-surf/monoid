@@ -109,39 +109,6 @@ fn check_result(w : World, state : String, detail : String, models : Option[Arra
   check_result_at(clock_now_ms(w), state, detail, models, plan, reason)
 }
 
-fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_parse(body) {
-    Ok(j) => {
-      let items = match prop(j, "data") {
-        Arr(a) => a
-        _ => match prop(j, "models") {
-          Arr(a) => a
-          _ => match prop(j, "items") {
-            Arr(a) => a
-            _ => match j { Arr(a) => a; _ => [] }
-          }
-        }
-      }
-      for m in items {
-        let id = match m {
-          Str(s) => s
-          _ => {
-            let v = field(m, "id")
-            if v != "" { v } else { field(m, "name") }
-          }
-        }
-        if id != "" && !(drop_batch && id.ends_with(":batch")) {
-          out.push(id)
-        }
-      }
-    }
-    Err(_) => ()
-  }
-  if sort_ids { out.sort() }
-  out
-}
-
 // One read of a status command's stream: what it said, nothing yet, or its end.
 enum StatusRead {
   Chunk(String)
@@ -461,8 +428,12 @@ fn check_api_provider_core(
         let models = filter_opencode_models(body, plan)
         return check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), plan)
       }
-      let models = parse_model_ids(body, true)
-      check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+      let levels : Array[(String, base_codec::Json)] = []
+      let models = parse_model_ids(body, true, efforts=if anthropic_only { None } else { Some(levels) })
+      let check = check_result_at(now, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+      if levels.is_empty() { return check }
+      let per_model = base_codec::json_obj(levels)
+      with_key(check, "modelEfforts", base_codec::json_obj([("mar", per_model), ("pi", per_model)]))
     }
     Err(e) => check_result_at(now, "failed", words.tr("station.profile.checkError", [("error", e)]), None, None)
   }

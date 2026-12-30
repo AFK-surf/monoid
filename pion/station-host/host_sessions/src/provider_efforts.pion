@@ -1,0 +1,69 @@
+import "base_codec"
+import "host_upkeep"
+import "station_common"
+import "station_drivers"
+
+fn parse_model_ids(body : String, drop_batch : Bool, sort_ids : Bool = true, efforts~ : Option[Array[(String, base_codec::Json)]] = None) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(body) {
+    Ok(j) => {
+      let items = match prop(j, "data") {
+        Arr(a) => a
+        _ => match prop(j, "models") {
+          Arr(a) => a
+          _ => match prop(j, "items") {
+            Arr(a) => a
+            _ => match j { Arr(a) => a; _ => [] }
+          }
+        }
+      }
+      for m in items {
+        let id = match m {
+          Str(s) => s
+          _ => {
+            let v = field(m, "id")
+            if v != "" { v } else { field(m, "name") }
+          }
+        }
+        if id != "" && !(drop_batch && id.ends_with(":batch")) {
+          out.push(id)
+          if efforts is Some(per_model) { read_provider_efforts(per_model, id, m) }
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  if sort_ids { out.sort() }
+  out
+}
+
+// A provider can list different levels for the same model on two accounts. Keep them in the
+// account check, not the station-wide model facts. An empty list means no effort selector.
+fn read_provider_efforts(per_model : Array[(String, base_codec::Json)], id : String, model : base_codec::Json) -> Unit {
+  let raw = match prop(model, "reasoning_efforts") { Arr(xs) => xs; _ => return }
+  let offered = string_items(base_codec::json_arr(raw))
+  let levels : Array[String] = []
+  for level in ["low", "medium", "high", "xhigh", "max"] {
+    if offered.contains(level) { levels.push(level) }
+  }
+  if !raw.is_empty() && levels.is_empty() { return }
+  base_codec::json_obj_set(per_model, id, station_common::json_str_arr(levels))
+}
+
+// A saved chat can move to another account, or a check can drop a level since the choice.
+// Use the same account and model spelling as the launch, not the first account to list the model.
+fn launch_efforts(runtime : String, model : Option[String], profile : station_drivers::Profile, check : base_codec::Json, effort : String, words : host_upkeep::Words) -> Result[Option[Array[String]], String] {
+  if (runtime != "pi" && runtime != "mar") || effort == "" { return Ok(None) }
+  let effective = match model { Some(_) => model; None => profile.model }
+  let levels = reported_efforts_for_model(runtime, effective, Some(prop(check, "modelEfforts")))
+  let allowed = match levels {
+    Some(xs) => xs
+    None if runtime == "mar" => cmft_fallback_efforts(runtime)
+    None => return Ok(None)
+  }
+  if !allowed.contains(effort) {
+    let names = if allowed.is_empty() { words.tr("station.notice.runDefaultEffort", []) } else { allowed.join(words.tr("station.list.separator", [])) }
+    return Err(words.tr("station.profile.efforts", [("runtime", runtime_title_of(runtime)), ("efforts", names)]))
+  }
+  Ok(levels)
+}

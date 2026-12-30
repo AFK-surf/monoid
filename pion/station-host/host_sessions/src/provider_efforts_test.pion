@@ -1,0 +1,76 @@
+import "base_codec"
+import "station_drivers"
+import "station_sys"
+
+test "provider efforts: MAR and Pi use the levels of each model on both OpenAI protocols" {
+  let body =
+  #|{"data":[
+  #|  {"id":"a","reasoning_efforts":["high","max","xhigh","low","medium","low","future"]},
+  #|  {"id":"b","reasoning_efforts":["low","high"]},
+  #|  {"id":"plain","reasoning_efforts":[]},
+  #|  {"id":"unknown"},
+  #|  {"id":"bad","reasoning_efforts":"max"},
+  #|  {"id":"other","reasoning_efforts":[null,42,"future"]},
+  #|  {"id":"a:batch","reasoning_efforts":["max"]}
+  #|]}
+  let get = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Ok((200, body)) }
+  for protocol in ["chat_completions", "responses"] {
+    let check = check_api_provider_core(1L, ac_source("custom"), Some("http://mock/v1"), Some(protocol), "k", false, ac_en(), None, None, get)
+    let efforts = prop(check, "modelEfforts")
+    for rt in ["mar", "pi"] {
+      let levels = prop(efforts, rt)
+      debug_assert(string_items(prop(levels, "a")) == ["low", "medium", "high", "xhigh", "max"], protocol + " levels for " + rt)
+      debug_assert(reported_efforts_for_model(rt, Some("b"), Some(efforts)) == Some(["low", "high"]), "a different model has its own levels")
+      debug_assert(base_codec::json_stringify(prop(levels, "plain")) == "[]", "no effort")
+      for id in ["unknown", "bad", "other", "a:batch"] { debug_assert(prop(levels, id) is Null, id) }
+    }
+    debug_assert(prop(efforts, "codex") is Null, "Codex reads its own catalog")
+  }
+}
+
+test "provider efforts: refreshing Codex does not replace MAR or Pi levels" {
+  let fresh = cc_json("{\"modelEfforts\":{\"mar\":{\"a\":[\"max\"]},\"pi\":{\"a\":[\"max\"]}}}")
+  let old = cc_json("{\"modelEfforts\":{\"mar\":{\"a\":[\"low\"]},\"codex\":{\"a\":[\"high\"]}}}")
+  let cat = CodexCatalog::new()
+  debug_assert(cat.extend(cc_json("{\"data\":[{\"id\":\"a\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"high\"}]}]}")) is Ok(_))
+  cat.finalize()
+  for check in [apply_codex_catalog(fresh, cat, false), preserve_codex_capabilities(fresh, Some(old), false)] {
+    let levels = prop(check, "modelEfforts")
+    debug_assert(string_items(prop(prop(levels, "codex"), "a")) == ["high"])
+    for rt in ["mar", "pi"] { debug_assert(string_items(prop(prop(levels, rt), "a")) == ["max"], rt) }
+  }
+}
+
+test "provider efforts: an account change or a new check can take max away" (w : World) {
+  station_sys::set_world(w)
+  let db = mar_lc_db()
+  let account = fn(id : String) -> String {
+    "{\"id\":\"" + id + "\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"custom\",\"endpoint\":\"http://mock/v1\",\"protocol\":\"chat_completions\",\"key\":\"k\"}}"
+  }
+  let cfg = cc_json("{\"profiles\":[" + account("one") + "," + account("two") + "]}")
+  let refresh = fn(id : String, levels : String) -> Unit {
+    let body = "{\"data\":[{\"id\":\"a\",\"reasoning_efforts\":" + levels + "}]}"
+    let get = fn(_m : String, _u : String, _h : Array[(String, String)], _b : String, _t : Int) -> Result[(Int, String), String] { Ok((200, body)) }
+    let check = check_api_provider_core(1L, ac_source("custom"), Some("http://mock/v1"), Some("chat_completions"), "k", false, ac_en(), None, None, get)
+    mar_lc_seed_status(db, id, base_codec::json_stringify(check), "{}")
+  }
+  refresh("one", "[\"high\",\"xhigh\",\"max\"]")
+  refresh("two", "[\"high\"]")
+  for rt in ["mar", "pi"] {
+    let allowed = fn(ids : Array[String]) -> Bool { new_effort_refusal(db, cfg, rt, Some("a"), "max", ids, "ws1", "ws1").is_none() }
+    debug_assert(allowed(["one"]) && !allowed(["two"]) && !allowed([]), rt + " checks the accounts in the pool")
+    let p = station_drivers::Profile::{ ..lo_profile("two", rt, ["a"]), model: Some("a") }
+    let check = stored_check_json(db, "two")
+    debug_assert(launch_efforts(rt, None, p, check, "max", ac_en()).is_err(), "the new account does not take max")
+    debug_assert(launch_efforts(rt, None, p, check, "", ac_en()).is_ok(), "no selection stays unset")
+  }
+  mar_lc_seed_status(db, "two", "{\"state\":\"ok\",\"models\":[\"a\"]}", "{}")
+  debug_assert(new_effort_refusal(db, cfg, "mar", Some("a"), "max", [], "ws1", "ws1").is_some(), "a silent account keeps the MAR fallback")
+  let profile = lo_profile("two", "mar", ["a"])
+  debug_assert(launch_efforts("mar", Some("a"), profile, stored_check_json(db, "two"), "max", ac_en()).is_err(), "a saved level needs support on the actual account")
+  refresh("one", "[]")
+  for rt in ["mar", "pi"] {
+    debug_assert(new_effort_refusal(db, cfg, rt, Some("a"), "high", ["one"], "ws1", "ws1").is_some(), "an empty list removes all levels")
+  }
+  db.close()
+}
