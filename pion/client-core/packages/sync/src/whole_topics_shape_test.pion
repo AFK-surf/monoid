@@ -651,3 +651,58 @@ test "a profile's models as sent are ProfileModels: bare states match as_shaped,
     }
   }
 }
+
+test "live agent output rates as sent are AgentRatesView: unavailable, connected empty, null chat, and capped rows" {
+  let sent = fn(v : core_bus::TypedAgentRatesView, what : String, full : Bool) {
+    ans_is("AgentRatesView", "agentRates", core_bus::TypedView::AgentRates(v), what, full=full)
+  }
+  let unavail = core_bus::TypedAgentRatesView::{
+    title: "实时输出速度",
+    total: "—",
+    total_rate: None,
+    status: "无法读取",
+    basis: "按模型输出估算",
+    rows: core_bus::Rows::of([]),
+    active_count: 0L,
+    more: "",
+    notes: core_bus::Rows::of([]),
+  }
+  sent(unavail, "unavailable", false)
+  let (_, unavail_wire) = core_bus::view_text(core_bus::TypedView::AgentRates(unavail))
+  if unavail_wire.contains("\"totalRate\"") {
+    panic("unavailable agentRates must omit totalRate: " + unavail_wire)
+  }
+  let empty = core_bus::TypedAgentRatesView::{
+    ..unavail,
+    total: "≈ 0 token/s",
+    total_rate: Some(0.0),
+    status: "暂无会话",
+  }
+  sent(empty, "connected empty", true)
+  let rows : Array[core_bus::TypedAgentRateRow] = []
+  for i in 0..<20 {
+    rows.push(core_bus::TypedAgentRateRow::{
+      key: "ws/st\nk" + i.to_string(),
+      title: "会话 " + i.to_string(),
+      sub: "Studio",
+      rate: "≈ " + (i + 1).to_string() + " token/s",
+      station: "ws/st",
+      chat: if i == 0 { None } else { Some("c" + i.to_string()) },
+    })
+  }
+  let full = core_bus::TypedAgentRatesView::{
+    ..empty,
+    total: "≈ 276 token/s",
+    total_rate: Some(276.0),
+    status: "23 个会话正在输出",
+    rows: core_bus::Rows::of(rows),
+    active_count: 23L,
+    more: "另有 3 个会话计入合计",
+    notes: core_bus::Rows::of(["1 台 station 未连接，未计入合计。"]),
+  }
+  sent(full, "capped rows with null chat", true)
+  let (_, full_wire) = core_bus::view_text(core_bus::TypedView::AgentRates(full))
+  if !full_wire.contains("\"chat\":null") {
+    panic("agentRates row with None chat must keep null on wire: " + full_wire)
+  }
+}

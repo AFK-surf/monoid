@@ -303,3 +303,8 @@ pub fn chat_list_plugin_data_of(v : Option[codec::Json]) -> Option[core_bus::Typ
 pub fn chat_watch_typed(v : TopicState) -> Option[core_bus::TypedChatWatchView] {
   match view_said("chatWatch", v.value) { Some(core_bus::TypedView::ChatWatch(x)) => Some(x); _ => Option::None }
 }
+
+/// Live workspace agent output rates (`agentRates`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn agent_rates_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentRatesView] {
+  match view_said("agentRates", v) { Some(core_bus::TypedView::AgentRates(x)) => Some(x); _ => Option::None }
+}
