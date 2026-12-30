@@ -1,0 +1,295 @@
+// Native typed-bus regression test for `draft` through a real `RuntimeSession` + `ClientCore`.
+
+import "core_bus"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "sync"
+
+fn rtdr_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtdr_collect_frames(errs : Array[String], phase : String, watch_ids : Array[String]) -> Array[core_bus::CoreBusFrame] {
+  let out : Array[core_bus::CoreBusFrame] = []
+  for full in emitted_text().split("\n") {
+    if full.length() == 0 { continue }
+    if full.code_unit_at(0) == 1 {
+      let tab = full.index_of("\t")
+      let line = full.slice(0, if tab >= 0 { tab } else { full.length() })
+      match core_bus::parse_marker(line) {
+        Some((g, s, _, _)) => match core_bus::take(g, s) {
+          Some(f) => out.push(f)
+          None => errs.push(phase + ": core_bus::take failed for marker " + line)
+        }
+        None => errs.push(phase + ": core_bus::parse_marker failed for line " + line)
+      }
+    } else {
+      for wid in watch_ids {
+        if full.contains("{\"id\":" + wid + ",") {
+          errs.push(phase + ": unexpected raw JSON for id " + wid + ": " + full)
+        }
+      }
+    }
+  }
+  out
+}
+
+fn rtdr_take(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedDraftView], String) {
+  let out : Array[core_bus::TypedDraftView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Draft(v)) => out.push(v)
+      core_bus::CoreFrameKind::Typed(_, _) => other.write_string("t")
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Waiting(_) => other.write_string("w")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+fn rtdr_take_ok_id(errs : Array[String], phase : String, frames : Array[core_bus::CoreBusFrame], id : Int64) -> String {
+  let mut oks = 0
+  let mut bad = 0
+  let mut out_id = ""
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Ok(_, raw) => {
+        oks += 1
+        match raw {
+          core_bus::BusJson::Obj(fields) => {
+            let mut found = 0
+            for kv in fields {
+              if kv.0 == "id" {
+                match kv.1 {
+                  core_bus::BusJson::Str(sv) => {
+                    found += 1
+                    out_id = sv
+                  }
+                  _ => errs.push(phase + ": Ok id " + id.to_string() + " has non-string id field")
+                }
+              }
+            }
+            if found != 1 {
+              errs.push(phase + ": Ok id " + id.to_string() + " expected 1 string id field, got " + found.to_string())
+            }
+          }
+          _ => errs.push(phase + ": Ok id " + id.to_string() + " expected JSON object payload")
+        }
+      }
+      _ => bad += 1
+    }
+  }
+  rtdr_check(errs, oks == 1 && bad == 0, phase + ": expected exactly 1 Ok for id " + id.to_string() + ", got oks=" + oks.to_string() + " bad=" + bad.to_string())
+  out_id
+}
+
+fn rtdr_no_unexpected_ok(frames : Array[core_bus::CoreBusFrame], allow_id : Int64) -> Bool {
+  for f in frames {
+    match f.kind {
+      core_bus::CoreFrameKind::Ok(_, _) => if core_bus::frame_id(f) != allow_id { return false }
+      _ => ()
+    }
+  }
+  true
+}
+
+fn rtdr_has_raw_null_value(id : Int64) -> Bool {
+  let needle = "{\"id\":" + id.to_string() + ",\"value\":null}"
+  emitted(needle) == 1
+}
+
+enum RtdrAccountsSnap {
+  Absent
+  Found(Bytes)
+  Unreadable
+}
+
+fn rtdr_snapshot_accounts(dir : String) -> RtdrAccountsSnap {
+  let bs = dir.to_bytes()
+  let st = unsafe { pion_core_accounts_read(bytes_data_ptr(bs), bs.length().to_int64()) }
+  let _ = bs.length()
+  if st == 0 {
+    return RtdrAccountsSnap::Absent
+  }
+  if st != 1 {
+    return RtdrAccountsSnap::Unreadable
+  }
+  let n = unsafe { pion_core_accounts_len() }
+  let raw = if n > 0L {
+    unsafe { bytes_from_ptr(pion_core_accounts_data(), n.to_int()) }
+  } else {
+    Bytes::new(0)
+  }
+  RtdrAccountsSnap::Found(raw)
+}
+
+fn rtdr_restore_accounts(dir : String, prev : RtdrAccountsSnap) -> Unit {
+  match prev {
+    RtdrAccountsSnap::Found(raw) => {
+      unsafe { pion_rt_test_accounts_set(bytes_data_ptr(raw), raw.length().to_int64()) }
+      let _ = raw.length()
+    }
+    RtdrAccountsSnap::Absent => {
+      let db = dir.to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(db), db.length().to_int64()) }
+      let _ = db.length()
+    }
+    RtdrAccountsSnap::Unreadable => ()
+  }
+}
+
+test "runtime: draft goes whole and typed on the bus, stays quiet when unchanged, updates on draft.put, reports invalid attachments as null, recovers, and clears" {
+  let errs : Array[String] = []
+  let base = Harness::new()
+  let sqlite = sqlite_shell::SqliteShell::new(base.rt,
+    asks=Some(fn(op, args) { base.sh.ask(op, args) }),
+    calls=Some(fn(id, op, args, b) { base.held.push(HeldCall::{ id, op, args, bytes: b, taken: false }) }))
+  let h = Harness::{ ..base, sh: sqlite.sh }
+  sqlite.seed_empty_account("account-u-a")
+  let db = match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(opened) => opened.db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  // Snapshot before signed_in_db (which overwrites `/it` accounts file).
+  let prev_accounts = rtdr_snapshot_accounts("/it")
+  let sess = signed_in_db(h, db, false)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let st = IT_WS1 + "/" + IT_ST1
+  rgn_settle(h, sess)
+  let _ = core_bus::enable(typed=true)
+
+  // 1) Initial subscribe delivers 1 native TypedView::Draft frame (empty draft with generated id).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":99,\"subscribe\":{\"topic\":\"draft\",\"station\":\"" + st + "\",\"chat\":\"s-c1\"}}")
+  let _ = drain_and_emit(sess)
+  let f0 = rtdr_collect_frames(errs, "initial", ["99", "100", "101", "102", "103"])
+  let (d0s, d0o) = rtdr_take(f0, 99L)
+  rtdr_check(errs, rtdr_no_unexpected_ok(f0, -1L), "initial draft emitted unexpected Ok")
+  rtdr_check(errs, d0s.length() == 1 && d0o == "", "initial draft must be exactly 1 Typed frame: len=" + d0s.length().to_string() + " other=" + d0o)
+  let mut first_id = ""
+  if d0s.length() == 1 {
+    let v0 = d0s[0]
+    first_id = v0.id.unwrap_or("")
+    rtdr_check(errs, v0.text == "" && v0.quotes.items.length() == 0 && v0.files.items.length() == 0 && v0.links.items.length() == 0 && first_id.length() > 0 && v0.encoding.is_none(), "initial draft fields mismatch")
+  }
+
+  // 2) Unchanged refresh emits 0 frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "draft")
+  let _ = drain_and_emit(sess)
+  let f_same = rtdr_collect_frames(errs, "unchanged-1", ["99", "100", "101", "102", "103"])
+  let (dsame, dsame_o) = rtdr_take(f_same, 99L)
+  rtdr_check(errs, rtdr_no_unexpected_ok(f_same, -1L), "unchanged draft emitted unexpected Ok")
+  rtdr_check(errs, dsame.length() == 0 && dsame_o == "", "unchanged draft must stay quiet: len=" + dsame.length().to_string() + " other=" + dsame_o)
+
+  // 3) draft.put with quotes, files (pv stripped), links, and encoding:1 emits exactly 1 Ok on 100 and 1 TypedView::Draft on 99 keeping first_id.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":100,\"call\":\"draft.put\",\"params\":{\"station\":\"" + st + "\",\"chat\":\"s-c1\",\"value\":{\"text\":\"hello typed\",\"quotes\":[{\"author\":\"Alice\",\"text\":\"quoted\",\"comment\":\"note\",\"ts\":\"10.1\",\"role\":\"agent\",\"mark\":\"m-strip\",\"file\":\"pic.png\"}],\"files\":[{\"name\":\"pic.png\",\"path\":\"/u/pic.png\",\"size\":99,\"width\":100,\"height\":80,\"pv\":\"pv-strip\"}],\"links\":[{\"url\":\"https://example.com\",\"title\":\"Example\",\"site\":\"example.com\"}],\"encoding\":1}}}")
+  let _ = drain_and_emit(sess)
+  let f1 = rtdr_collect_frames(errs, "put-100", ["99", "100", "101", "102", "103"])
+  let (d1s, d1o) = rtdr_take(f1, 99L)
+  let ok100_id = rtdr_take_ok_id(errs, "put-100", f1, 100L)
+  rtdr_check(errs, rtdr_no_unexpected_ok(f1, 100L), "draft.put id 100 emitted unexpected Ok")
+  rtdr_check(errs, d1s.length() == 1 && d1o == "", "draft.put must emit exactly 1 Typed draft: len=" + d1s.length().to_string() + " other=" + d1o)
+  if d1s.length() == 1 {
+    let v1 = d1s[0]
+    rtdr_check(errs,
+      v1.text == "hello typed" &&
+      v1.quotes.items.length() == 1 &&
+      v1.quotes.items[0].file == Some("pic.png") &&
+      v1.files.items.length() == 1 &&
+      v1.files.items[0].pv.is_none() &&
+      v1.links.items.length() == 1 &&
+      v1.links.items[0].url == "https://example.com" &&
+      v1.id == Some(first_id) &&
+      ok100_id == first_id &&
+      v1.encoding == Some(1L),
+      "draft.put TypedDraftView fields/id mismatch: got_id=" + v1.id.unwrap_or("") + " ok_id=" + ok100_id + " first_id=" + first_id)
+  }
+
+  // 4) Unchanged refresh after put stays quiet.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "draft")
+  let _ = drain_and_emit(sess)
+  let f_same2 = rtdr_collect_frames(errs, "unchanged-2", ["99", "100", "101", "102", "103"])
+  let (dsame2, dsame2_o) = rtdr_take(f_same2, 99L)
+  rtdr_check(errs, rtdr_no_unexpected_ok(f_same2, -1L), "unchanged draft after put emitted unexpected Ok")
+  rtdr_check(errs, dsame2.length() == 0 && dsame2_o == "", "unchanged draft after put must stay quiet: len=" + dsame2.length().to_string() + " other=" + dsame2_o)
+
+  // 5) Bad attachment (missing `size`) must emit Value(null) on 99 (never silently stay on old draft / Waiting).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":102,\"call\":\"draft.put\",\"params\":{\"station\":\"" + st + "\",\"chat\":\"s-c1\",\"value\":{\"text\":\"bad att\",\"quotes\":[],\"files\":[{\"name\":\"broken.png\",\"path\":\"/u/broken.png\"}],\"links\":[]}}}")
+  let _ = drain_and_emit(sess)
+  let f_bad = rtdr_collect_frames(errs, "bad-att-102", ["100", "101", "102", "103"])
+  let (dbads, dbado) = rtdr_take(f_bad, 99L)
+  let ok102_id = rtdr_take_ok_id(errs, "bad-att-102", f_bad, 102L)
+  rtdr_check(errs, rtdr_no_unexpected_ok(f_bad, 102L), "bad-att draft.put id 102 emitted unexpected Ok")
+  rtdr_check(errs, ok102_id == first_id, "bad-att ok id must keep first_id: got=" + ok102_id)
+  let bad_null_raw = rtdr_has_raw_null_value(99L)
+  rtdr_check(errs, (dbads.length() == 0 && dbado == "v" && !bad_null_raw) || (dbads.length() == 0 && dbado == "" && bad_null_raw),
+    "bad attachment must emit Value(null) for id 99: len=" + dbads.length().to_string() + " other=" + dbado + " raw_null=" + bad_null_raw.to_string())
+
+  // 6) Recovering with valid draft re-emits exactly 1 TypedView::Draft on 99 with first_id.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":103,\"call\":\"draft.put\",\"params\":{\"station\":\"" + st + "\",\"chat\":\"s-c1\",\"value\":{\"text\":\"recovered\",\"quotes\":[],\"files\":[{\"name\":\"ok.png\",\"path\":\"/u/ok.png\",\"size\":12}],\"links\":[],\"encoding\":1}}}")
+  let _ = drain_and_emit(sess)
+  let f_rec = rtdr_collect_frames(errs, "recover-103", ["99", "100", "101", "102", "103"])
+  let (drecs, dreco) = rtdr_take(f_rec, 99L)
+  let ok103_id = rtdr_take_ok_id(errs, "recover-103", f_rec, 103L)
+  rtdr_check(errs, rtdr_no_unexpected_ok(f_rec, 103L), "recover draft.put id 103 emitted unexpected Ok")
+  rtdr_check(errs, drecs.length() == 1 && dreco == "", "recover draft must emit exactly 1 Typed draft: len=" + drecs.length().to_string() + " other=" + dreco)
+  if drecs.length() == 1 {
+    let vr = drecs[0]
+    rtdr_check(errs, vr.text == "recovered" && vr.files.items.length() == 1 && vr.id == Some(first_id) && ok103_id == first_id,
+      "recovered draft fields/id mismatch")
+  }
+
+  // 7) Clearing draft emits exactly 1 Ok on 101 and exactly 1 empty TypedView::Draft with a fresh id != first_id.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":101,\"call\":\"draft.put\",\"params\":{\"station\":\"" + st + "\",\"chat\":\"s-c1\",\"value\":{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[]}}}")
+  let _ = drain_and_emit(sess)
+  let f2 = rtdr_collect_frames(errs, "clear-101", ["99", "100", "101", "102", "103"])
+  let (d2s, d2o) = rtdr_take(f2, 99L)
+  let ok101_id = rtdr_take_ok_id(errs, "clear-101", f2, 101L)
+  rtdr_check(errs, rtdr_no_unexpected_ok(f2, 101L), "clear draft.put id 101 emitted unexpected Ok")
+  rtdr_check(errs, d2s.length() == 1 && d2o == "", "clear draft must emit exactly 1 Typed draft: len=" + d2s.length().to_string() + " other=" + d2o)
+  if d2s.length() == 1 {
+    let last = d2s[0]
+    let cleared_id = last.id.unwrap_or("")
+    rtdr_check(errs,
+      last.text == "" &&
+      last.quotes.items.length() == 0 &&
+      last.files.items.length() == 0 &&
+      last.links.items.length() == 0 &&
+      cleared_id.length() > 0 &&
+      cleared_id != first_id &&
+      ok101_id == cleared_id &&
+      last.encoding.is_none(),
+      "cleared draft fields/id mismatch: cleared_id=" + cleared_id + " ok_id=" + ok101_id + " first_id=" + first_id)
+  }
+
+  // Always restore global state and release sqlite keep-alive before any assertion panic.
+  stop_runtime_session(sess)
+  sqlite.dispose()
+  core_bus::disable()
+  set_current_session(None)
+  rtdr_restore_accounts("/it", prev_accounts)
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}

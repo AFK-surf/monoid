@@ -131,6 +131,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::DrivePlace(_)) => "drivePlace;" + head.stringify()
     Some(core_bus::TypedView::Fonts(_)) => "fonts;" + head.stringify()
     Some(core_bus::TypedView::DriveBrowse(_)) => "driveBrowse;" + head.stringify()
+    Some(core_bus::TypedView::Draft(_)) => "draft;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1837,6 +1838,31 @@ test "driveBrowse typed view: native view_mark head round-trips through typed_of
       }
     }
     _ => panic("driveBrowse not found by head")
+  }
+  let dr_params = collections::ordered_map_from_array([
+    ("station", codec::Json::String("ws1/st1")),
+    ("chat", codec::Json::String("s-c1")),
+  ])
+  let drs = client.subscribe("draft", params=dr_params)
+  let dr_raw = "{\"text\":\"hi\",\"quotes\":[{\"author\":\"Alice\",\"text\":\"q\",\"comment\":\"c\",\"ts\":\"10.1\",\"role\":\"agent\"}],\"files\":[{\"name\":\"a.png\",\"path\":\"/u/a.png\",\"size\":99,\"width\":10,\"height\":20}],\"links\":[{\"url\":\"https://example.com\",\"title\":\"Ex\"}],\"id\":null,\"encoding\":1}"
+  guard core_bus::view_read("draft", dr_raw) is Some(core_bus::TypedView::Draft(dr_snap)) else { panic("bad draft view") }
+  let dr_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(drs.id.to_int64(), core_bus::TypedView::Draft(dr_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(dr_mark, Option::None) { panic("draft not taken") }
+  guard drs.value is Some(dr_head) else { panic("no draft value") }
+  guard dr_head is codec::Json::String(drtag) && drtag.starts_with("view ") else { panic("expected draft view_mark head") }
+  if tw_rows(drs.value) != "draft;" + dr_head.stringify() { panic("tw_rows draft") }
+  match typed_of(dr_head) {
+    Some(core_bus::TypedView::Draft(v)) => {
+      if !physical_equal(v, dr_snap) || v.text != "hi" || v.id.is_some() || v.encoding != Some(1L) || v.files.items.length() != 1 || v.links.items.length() != 1 {
+        panic("draft mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Draft(v))
+      if tname != "draft" || wire != dr_raw { panic("draft wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("draft", wire), Some(core_bus::TypedView::Draft(v))) {
+        panic("draft wire round-trip")
+      }
+    }
+    _ => panic("draft not found by head")
   }
   tw_off()
   serve_end()

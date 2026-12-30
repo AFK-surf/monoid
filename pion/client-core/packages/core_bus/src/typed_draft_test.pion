@@ -1,0 +1,132 @@
+test "draft round-trips exact DraftView contract, reuses Quote/Attachment/ComposerLink, and validates edge cases" {
+  let empty_raw = "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null}"
+  guard view_read("draft", empty_raw) is Some(TypedView::Draft(empty)) else {
+    panic("empty draft not read")
+  }
+  if !is_view_topic("draft") { panic("draft must be registered in is_view_topic") }
+  if view_is_sensitive(TypedView::Draft(empty)) { panic("draft must not be sensitive") }
+  if empty.text != "" || empty.quotes.items.length() != 0 || empty.files.items.length() != 0 || empty.links.items.length() != 0 || empty.id.is_some() || empty.encoding.is_some() {
+    panic("empty draft fields mismatch")
+  }
+  let (en, et) = view_text(TypedView::Draft(empty))
+  if en != "draft" || et != empty_raw {
+    panic("empty draft wire mismatch: " + en + " " + et)
+  }
+
+  // Missing `links` defaults to [], missing `id` decodes as None and emits `"id":null`, missing `encoding` is omitted.
+  let min_raw = "{\"text\":\"hi\",\"quotes\":[],\"files\":[]}"
+  guard view_read("draft", min_raw) is Some(TypedView::Draft(min_v)) else {
+    panic("minimal draft without links/id/encoding not read")
+  }
+  let min_out = view_text(TypedView::Draft(min_v)).1
+  if min_out != "{\"text\":\"hi\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null}" {
+    panic("minimal draft emit mismatch: " + min_out)
+  }
+
+  // Full draft with quotes (unknown `mark` stripped), attachments (`pv` stripped, no `null` optionals), links, id, encoding.
+  let full_raw = "{\"text\":\"hello @world\",\"quotes\":[{\"author\":\"Alice\",\"text\":\"line\",\"comment\":\"note\",\"ts\":\"10.1\",\"role\":\"agent\",\"file\":\"pic.png\",\"mark\":\"strip-me\"},{\"author\":\"Bob\",\"text\":\"q2\",\"comment\":\"\",\"ts\":null,\"role\":null,\"file\":null}],\"files\":[{\"name\":\"a.png\",\"path\":\"/u/a.png\",\"size\":123,\"width\":800,\"height\":600,\"thumbhash\":\"th\",\"duration\":null,\"frames\":null,\"owner\":\"ag1\",\"upload\":\"up1\",\"sub\":\"u1\",\"unsigned\":true,\"join\":false,\"oldStation\":true,\"held\":false,\"pv\":\"strip-pv\"}],\"links\":[{\"url\":\"https://example.com\",\"title\":\"Ex\",\"site\":\"example.com\",\"extraLink\":1},{\"url\":\"https://two.example\",\"title\":null,\"site\":null}],\"id\":\"draft-123\",\"encoding\":1,\"extraTop\":true}"
+  guard view_read("draft", full_raw) is Some(TypedView::Draft(full)) else {
+    panic("full draft not read")
+  }
+  let want_full = "{\"text\":\"hello @world\",\"quotes\":[{\"author\":\"Alice\",\"text\":\"line\",\"comment\":\"note\",\"ts\":\"10.1\",\"role\":\"agent\",\"file\":\"pic.png\"},{\"author\":\"Bob\",\"text\":\"q2\",\"comment\":\"\"}],\"files\":[{\"name\":\"a.png\",\"path\":\"/u/a.png\",\"size\":123,\"width\":800,\"height\":600,\"thumbhash\":\"th\",\"owner\":\"ag1\",\"upload\":\"up1\",\"sub\":\"u1\",\"unsigned\":true,\"join\":false,\"oldStation\":true,\"held\":false}],\"links\":[{\"url\":\"https://example.com\",\"title\":\"Ex\",\"site\":\"example.com\"},{\"url\":\"https://two.example\"}],\"id\":\"draft-123\",\"encoding\":1}"
+  let full_out = view_text(TypedView::Draft(full)).1
+  if full_out != want_full {
+    panic("full draft emit mismatch:\n got: " + full_out + "\nwant: " + want_full)
+  }
+  if full.files.items[0].pv.is_some() {
+    panic("Attachment contract must strip pv")
+  }
+  if !same_view(view_read("draft", want_full), Some(TypedView::Draft(full))) {
+    panic("full draft round-trip same_view mismatch")
+  }
+
+  // Exact Int64 encoding normalization and boundaries.
+  for pair in [
+    ("null", "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null}"),
+    ("0", "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null,\"encoding\":0}"),
+    ("-0", "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null,\"encoding\":0}"),
+    ("-0.0", "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null,\"encoding\":0}"),
+    ("10.0", "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null,\"encoding\":10}"),
+    ("1e1", "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null,\"encoding\":10}"),
+    ("9223372036854775807", "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null,\"encoding\":9223372036854775807}"),
+    ("-9223372036854775808", "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null,\"encoding\":-9223372036854775808}"),
+  ] {
+    let s = "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null,\"encoding\":" + pair.0 + "}"
+    guard view_read("draft", s) is Some(TypedView::Draft(vi)) else {
+      panic("valid encoding rejected: " + pair.0)
+    }
+    let got = view_text(TypedView::Draft(vi)).1
+    if got != pair.1 {
+      panic("encoding emit mismatch for " + pair.0 + ": " + got)
+    }
+  }
+
+  // Invalid shapes rejected.
+  for bad in [
+    "[]",
+    "{}",
+    "{\"quotes\":[],\"files\":[],\"id\":null}",
+    "{\"text\":1,\"quotes\":[],\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":null,\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":null,\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":null,\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":{},\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":123}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":\"1\"}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":true}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":1.5}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":1e-1}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":9223372036854775808}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":-9223372036854775809}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":1e20}",
+    "{\"text\":\"\",\"quotes\":[{\"author\":\"a\",\"text\":\"t\"}],\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[{\"name\":\"a\",\"path\":\"p\"}],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[{\"title\":\"no url\"}],\"id\":null}",
+    // Duplicate known keys: plain, \\uXXXX-escaped equivalent, and null followed by duplicate.
+    "{\"text\":\"a\",\"text\":\"b\",\"quotes\":[],\"files\":[],\"id\":null}",
+    "{\"text\":\"a\",\"\\u0074ext\":\"b\",\"quotes\":[],\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"quotes\":[],\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"links\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"id\":\"x\"}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"\\u0069d\":\"x\"}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":null,\"encoding\":1}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":null,\"enc\\u006fding\":1}",
+    "{\"text\":\"\",\"quotes\":[{\"author\":\"a\",\"author\":\"b\",\"text\":\"t\",\"comment\":\"c\"}],\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[{\"author\":\"a\",\"text\":\"t\",\"comment\":\"c\",\"ts\":null,\"\\u0074s\":\"1\"}],\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[{\"author\":\"a\",\"text\":\"t\",\"comment\":\"c\",\"role\":null,\"role\":\"user\"}],\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[{\"author\":\"a\",\"text\":\"t\",\"comment\":\"c\",\"file\":null,\"file\":\"f.png\"}],\"files\":[],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[{\"name\":\"a\",\"name\":\"b\",\"path\":\"p\",\"size\":1}],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[{\"name\":\"a\",\"path\":\"p\",\"size\":1,\"width\":null,\"\\u0077idth\":10}],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[{\"name\":\"a\",\"path\":\"p\",\"size\":1,\"held\":null,\"held\":true}],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[{\"url\":\"https://a\",\"url\":\"https://b\"}],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[{\"url\":\"https://a\",\"title\":null,\"\\u0074itle\":\"t\"}],\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[{\"url\":\"https://a\",\"site\":null,\"site\":\"s\"}],\"id\":null}",
+  ] {
+    if view_read("draft", bad) is Some(_) {
+      panic("invalid draft accepted: " + bad)
+    }
+  }
+
+  // Equality across all fields.
+  let base = full
+  for diff in [
+    TypedDraftView::{ ..base, text: "other" },
+    TypedDraftView::{ ..base, quotes: Rows::of([]) },
+    TypedDraftView::{ ..base, files: Rows::of([]) },
+    TypedDraftView::{ ..base, links: Rows::of([]) },
+    TypedDraftView::{ ..base, id: None },
+    TypedDraftView::{ ..base, id: Some("draft-456") },
+    TypedDraftView::{ ..base, encoding: None },
+    TypedDraftView::{ ..base, encoding: Some(2L) },
+  ] {
+    if same_view(Some(TypedView::Draft(base)), Some(TypedView::Draft(diff))) {
+      panic("changed draft equated")
+    }
+  }
+  if same_view(Some(TypedView::Draft(base)), Some(TypedView::Releases(TypedReleasesView::{ told: 0L }))) {
+    panic("draft equated with unrelated view")
+  }
+}

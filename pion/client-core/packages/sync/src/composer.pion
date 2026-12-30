@@ -705,28 +705,13 @@ pub fn ComposerManager::value(self : ComposerManager, key : String) -> base_code
   self.project_value(key, self.state_for(key))
 }
 
-/// `draft.get` (`composer.ts readDraft`): returns `None` when SQLite failed to read the draft so explicit callers
+// `draft.get` (`composer.ts readDraft`): returns `None` when SQLite failed to read the draft so explicit callers
 /// surface `sql_error` instead of mistaking an unreadable draft for an empty one.
 pub fn ComposerManager::try_read_draft(self : ComposerManager, station : String, chat : String, allow_uncommitted : Bool = false) -> Option[base_codec::Json] {
-  let key = draft_key_for(station, chat)
-  let (keys, resolved) = self.alias_keys_resolved(key)
-  let canon = keys[0]
-  let s = match self.try_state_for_keys(keys, resolved, allow_uncommitted=allow_uncommitted) {
+  let s = match self.load_draft_state(station, chat, allow_uncommitted) {
     Some(s) => s
-    None => {
-      self.unseen_read_err.set(canon, true)
-      return None
-    }
+    None => return None
   }
-  if self.unseen_read_err.contains(canon) {
-    let _ = self.unseen_read_err.remove(canon)
-    if !self.telling {
-      self.telling = true
-      (self.on_tell)(keys)
-      self.telling = false
-    }
-  }
-  let _ = self.ensure_id(s)
   let d = self.draft_json(s)
   let mut has_waiting = false
   for i in 0..<s.files.length() {

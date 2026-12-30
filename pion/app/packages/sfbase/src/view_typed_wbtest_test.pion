@@ -1058,3 +1058,33 @@ test "drive_browse_view is live non-lasting, decodes native mark and wire JSON w
   }
   if drive_browse_view(Option::None) is Some(_) || drive_browse_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "draft_view is live non-lasting, decodes native mark and wire JSON with null id and optional encoding, and rejects bad shapes" {
+  let raw = "{\"text\":\"hello\",\"quotes\":[{\"author\":\"Alice\",\"text\":\"q\",\"comment\":\"c\",\"ts\":\"10.1\",\"role\":\"agent\",\"file\":\"a.png\"}],\"files\":[{\"name\":\"a.png\",\"path\":\"/u/a.png\",\"size\":99,\"width\":10,\"height\":20}],\"links\":[{\"url\":\"https://example.com\",\"title\":\"Ex\"}],\"id\":\"draft-1\",\"encoding\":1}"
+  guard draft_view(Some(tt_codec(raw))) is Some(v) else { panic("wire draft not decoded") }
+  if v.text != "hello" || v.quotes.items.length() != 1 || v.files.items.length() != 1 || v.links.items.length() != 1 || v.id != Some("draft-1") || v.encoding != Some(1L) {
+    panic("decoded draft mismatch")
+  }
+  let params = collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("chat", codec::Json::String("s-c1"))])
+  if topic_policy_keep_by("draft", codec::Json::Object(params), true, true) != 0 || topic_policy_show_kept_by("draft", codec::Json::Object(params), true, true) || topic_policy_lasting_by("draft", codec::Json::Object(params), true) {
+    panic("draft must be live non-lasting")
+  }
+  let mark = codec::Json::String("draft mark 1")
+  guard core_bus::view_read("draft", raw) is Some(view) else { panic("draft view_read") }
+  if core_bus::view_is_sensitive(view) { panic("draft must not be sensitive") }
+  guard dl_marked(mark, view, fn() { draft_view(Some(mark)) }) == Some(v) else { panic("draft native mark mismatch") }
+  let min_raw = "{\"text\":\"\",\"quotes\":[],\"files\":[]}"
+  guard draft_view(Some(tt_codec(min_raw))) is Some(vm) else { panic("minimal draft not decoded") }
+  if vm.links.items.length() != 0 || vm.id.is_some() || vm.encoding.is_some() { panic("minimal draft defaults mismatch") }
+  for bad in [
+    "{}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":null,\"id\":null}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":12}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":1.5}",
+    "{\"text\":\"\",\"quotes\":[],\"files\":[],\"id\":null,\"encoding\":9223372036854775808}",
+  ] {
+    if draft_view(Some(tt_codec(bad))) is Some(_) { panic("invalid draft accepted: " + bad) }
+  }
+  if draft_view(Option::None) is Some(_) || draft_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

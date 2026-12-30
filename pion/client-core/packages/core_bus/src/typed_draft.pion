@@ -1,0 +1,356 @@
+// What is being written to a chat on this device (`draft`, `shared/shapes/composer.ts` `DraftView`), as the core makes it
+// and the app reads it, whole (`view_pipe.pion`).
+// - `quotes` (`0:*@Quote`) and `files` (`0:*@Attachment`) reuse `TypedQuote` and `TypedChatAttachment`.
+// - `files` reuse `write_image_near_att` on encode (`Attachment` 15-field contract, no `pv`, omitting `None`) and
+//   `read_draft_att` on decode so duplicate known keys are rejected without modifying `typed_image_near.pion`.
+// - `links` (`1:*@ComposerLink`) defaults to `[]` when absent on decode (rejects `null`) and is always emitted on encode.
+// - `id` (`0:?1`, `keepNone: true`) accepts missing, `null`, or `String` on decode and always emits `"id":null` for `None`.
+// - `encoding` (`2:?4`, `skipNone: true`) is exact `Int64` via `read_opt_exact_i64` (absent or `null` -> `None`, omitted when `None`).
+// - All object readers reject duplicate known keys (including `null` followed by a duplicate and `\uXXXX` escapes) via bitmaps.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedDraftView {
+  pub text : String
+  pub quotes : Rows[TypedQuote]
+  pub files : Rows[TypedChatAttachment]
+  pub links : Rows[TypedComposerLink]
+  pub id : Option[String]
+  pub encoding : Option[Int64]
+}
+
+fn write_draft_quote(sb : StringBuilder, q : TypedQuote) -> Unit {
+  sb.write_string("{\"author\":")
+  json::write_json_string(sb, q.author)
+  sb.write_string(",\"text\":")
+  json::write_json_string(sb, q.text)
+  sb.write_string(",\"comment\":")
+  json::write_json_string(sb, q.comment)
+  in_write_opt_str(sb, "ts", q.ts)
+  in_write_opt_str(sb, "role", q.role)
+  in_write_opt_str(sb, "file", q.file)
+  sb.write_char('}')
+}
+
+fn read_draft_quote(r : json::Reader) -> Result[TypedQuote, json::DecodeError] {
+  r.begin_object()?
+  let mut seen : Int64 = 0L
+  let mut author : Option[String] = None
+  let mut text : Option[String] = None
+  let mut comment : Option[String] = None
+  let mut ts : Option[String] = None
+  let mut role : Option[String] = None
+  let mut file : Option[String] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "author" => {
+        if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 1L
+        author = Some(json::at_key(r.read_string(), k)?)
+      }
+      "text" => {
+        if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 2L
+        text = Some(json::at_key(r.read_string(), k)?)
+      }
+      "comment" => {
+        if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 4L
+        comment = Some(json::at_key(r.read_string(), k)?)
+      }
+      "ts" => {
+        if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 8L
+        ts = read_opt_str(r, k)?
+      }
+      "role" => {
+        if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 16L
+        role = read_opt_str(r, k)?
+      }
+      "file" => {
+        if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 32L
+        file = read_opt_str(r, k)?
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let author = match author { Some(v) => v; None => return Err(r.missing_key("author")) }
+  let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+  let comment = match comment { Some(v) => v; None => return Err(r.missing_key("comment")) }
+  Ok(TypedQuote::{ author, text, comment, ts, role, file })
+}
+
+fn read_draft_att(r : json::Reader) -> Result[TypedChatAttachment, json::DecodeError] {
+  r.begin_object()?
+  let mut seen : Int64 = 0L
+  let mut name : Option[String] = None
+  let mut path : Option[String] = None
+  let mut size : Option[Int64] = None
+  let mut width : Option[Int64] = None
+  let mut height : Option[Int64] = None
+  let mut thumbhash : Option[String] = None
+  let mut duration : Option[Int64] = None
+  let mut frames : Option[Int64] = None
+  let mut owner : Option[String] = None
+  let mut upload : Option[String] = None
+  let mut sub : Option[String] = None
+  let mut unsigned : Option[Bool] = None
+  let mut join : Option[Bool] = None
+  let mut old_station : Option[Bool] = None
+  let mut held : Option[Bool] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "name" => {
+        if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 1L
+        name = Some(json::at_key(r.read_string(), k)?)
+      }
+      "path" => {
+        if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 2L
+        path = Some(json::at_key(r.read_string(), k)?)
+      }
+      "size" => {
+        if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 4L
+        size = Some(read_exact_i64_key(r, k)?)
+      }
+      "width" => {
+        if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 8L
+        width = read_opt_exact_i64(r, k)?
+      }
+      "height" => {
+        if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 16L
+        height = read_opt_exact_i64(r, k)?
+      }
+      "thumbhash" => {
+        if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 32L
+        thumbhash = read_opt_str(r, k)?
+      }
+      "duration" => {
+        if (seen & 64L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 64L
+        duration = read_opt_exact_i64(r, k)?
+      }
+      "frames" => {
+        if (seen & 128L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 128L
+        frames = read_opt_exact_i64(r, k)?
+      }
+      "owner" => {
+        if (seen & 256L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 256L
+        owner = read_opt_str(r, k)?
+      }
+      "upload" => {
+        if (seen & 512L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 512L
+        upload = read_opt_str(r, k)?
+      }
+      "sub" => {
+        if (seen & 1024L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 1024L
+        sub = read_opt_str(r, k)?
+      }
+      "unsigned" => {
+        if (seen & 2048L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 2048L
+        unsigned = read_opt_bool(r, k)?
+      }
+      "join" => {
+        if (seen & 4096L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 4096L
+        join = read_opt_bool(r, k)?
+      }
+      "oldStation" => {
+        if (seen & 8192L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 8192L
+        old_station = read_opt_bool(r, k)?
+      }
+      "held" => {
+        if (seen & 16384L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 16384L
+        held = read_opt_bool(r, k)?
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+  let path = match path { Some(v) => v; None => return Err(r.missing_key("path")) }
+  let size = match size { Some(v) => v; None => return Err(r.missing_key("size")) }
+  Ok(TypedChatAttachment::{
+    name,
+    path,
+    size,
+    width,
+    height,
+    thumbhash,
+    duration,
+    frames,
+    owner,
+    upload,
+    sub,
+    unsigned,
+    join,
+    old_station,
+    held,
+    pv: None,
+  })
+}
+
+fn write_draft_link(sb : StringBuilder, l : TypedComposerLink) -> Unit {
+  sb.write_string("{\"url\":")
+  json::write_json_string(sb, l.url)
+  in_write_opt_str(sb, "title", l.title)
+  in_write_opt_str(sb, "site", l.site)
+  sb.write_char('}')
+}
+
+fn read_draft_link(r : json::Reader) -> Result[TypedComposerLink, json::DecodeError] {
+  r.begin_object()?
+  let mut seen : Int64 = 0L
+  let mut url : Option[String] = None
+  let mut title : Option[String] = None
+  let mut site : Option[String] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "url" => {
+        if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 1L
+        url = Some(json::at_key(r.read_string(), k)?)
+      }
+      "title" => {
+        if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 2L
+        title = read_opt_str(r, k)?
+      }
+      "site" => {
+        if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+        seen = seen | 4L
+        site = read_opt_str(r, k)?
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let url = match url { Some(v) => v; None => return Err(r.missing_key("url")) }
+  Ok(TypedComposerLink::{ url, title, site })
+}
+
+fn read_draft_quotes(r : json::Reader) -> Result[Rows[TypedQuote], json::DecodeError] {
+  r.begin_array()?
+  let out : Array[TypedQuote] = []
+  while r.next_element()? {
+    out.push(read_draft_quote(r)?)
+  }
+  Ok(Rows::of(out))
+}
+
+fn read_draft_files(r : json::Reader) -> Result[Rows[TypedChatAttachment], json::DecodeError] {
+  r.begin_array()?
+  let out : Array[TypedChatAttachment] = []
+  while r.next_element()? {
+    out.push(read_draft_att(r)?)
+  }
+  Ok(Rows::of(out))
+}
+
+fn read_draft_links(r : json::Reader) -> Result[Rows[TypedComposerLink], json::DecodeError] {
+  r.begin_array()?
+  let out : Array[TypedComposerLink] = []
+  while r.next_element()? {
+    out.push(read_draft_link(r)?)
+  }
+  Ok(Rows::of(out))
+}
+
+pub impl json::WriteJson for TypedDraftView {
+  fn write_json(self : TypedDraftView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"text\":")
+    json::write_json_string(sb, self.text)
+    sb.write_string(",\"quotes\":[")
+    for i in 0..<self.quotes.items.length() {
+      if i > 0 { sb.write_char(',') }
+      write_draft_quote(sb, self.quotes.items[i])
+    }
+    sb.write_string("],\"files\":[")
+    for i in 0..<self.files.items.length() {
+      if i > 0 { sb.write_char(',') }
+      write_image_near_att(sb, self.files.items[i])
+    }
+    sb.write_string("],\"links\":[")
+    for i in 0..<self.links.items.length() {
+      if i > 0 { sb.write_char(',') }
+      write_draft_link(sb, self.links.items[i])
+    }
+    sb.write_string("],\"id\":")
+    match self.id {
+      Some(s) => json::write_json_string(sb, s)
+      None => sb.write_string("null")
+    }
+    in_write_opt_i64(sb, "encoding", self.encoding)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedDraftView {
+  fn read_json(r : json::Reader) -> Result[TypedDraftView, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int64 = 0L
+    let mut text : Option[String] = None
+    let mut quotes : Option[Rows[TypedQuote]] = None
+    let mut files : Option[Rows[TypedChatAttachment]] = None
+    let mut links : Option[Rows[TypedComposerLink]] = None
+    let mut id : Option[String] = None
+    let mut encoding : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "text" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          text = Some(json::at_key(r.read_string(), k)?)
+        }
+        "quotes" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          quotes = Some(json::at_key(read_draft_quotes(r), k)?)
+        }
+        "files" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          files = Some(json::at_key(read_draft_files(r), k)?)
+        }
+        "links" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          links = Some(json::at_key(read_draft_links(r), k)?)
+        }
+        "id" => {
+          if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16L
+          id = read_opt_str(r, k)?
+        }
+        "encoding" => {
+          if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 32L
+          encoding = read_opt_exact_i64(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    let quotes = match quotes { Some(v) => v; None => return Err(r.missing_key("quotes")) }
+    let files = match files { Some(v) => v; None => return Err(r.missing_key("files")) }
+    let links = match links { Some(v) => v; None => Rows::of([]) }
+    Ok(TypedDraftView::{ text, quotes, files, links, id, encoding })
+  }
+}

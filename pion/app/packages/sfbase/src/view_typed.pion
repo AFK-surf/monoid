@@ -493,3 +493,8 @@ pub fn settings_reply_suggest_seq(v : Option[codec::Json]) -> Option[Int64] {
 pub fn drive_browse_view(v : Option[codec::Json]) -> Option[core_bus::TypedDriveBrowseView] {
   match view_said("driveBrowse", v) { Some(core_bus::TypedView::DriveBrowse(x)) => Some(x); _ => Option::None }
 }
+
+/// What is being written to a chat on this device (`draft`, live, non-lasting) as its struct, from the native bus or JSON wire/fixture.
+pub fn draft_view(v : Option[codec::Json]) -> Option[core_bus::TypedDraftView] {
+  match view_said("draft", v) { Some(core_bus::TypedView::Draft(x)) => Some(x); _ => Option::None }
+}

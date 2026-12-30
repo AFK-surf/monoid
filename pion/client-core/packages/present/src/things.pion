@@ -910,7 +910,7 @@ fn image_att_opt_bool(f : base_codec::Json, k : String) -> Option[Option[Bool]] 
   }
 }
 
-fn image_att_of_json(f : base_codec::Json, upload_override : Option[String]) -> Option[core_bus::TypedChatAttachment] {
+pub fn image_att_of_json(f : base_codec::Json, upload_override : Option[String]) -> Option[core_bus::TypedChatAttachment] {
   match f { base_codec::Json::Obj(_) => (); _ => return None }
   let name = match cj_string(f, "name") { Some(s) => s; None => return None }
   let path = match cj_string(f, "path") { Some(s) => s; None => return None }

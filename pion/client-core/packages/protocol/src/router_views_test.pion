@@ -1932,3 +1932,78 @@ test "router views: driveBrowse normalizes keyed and unkeyed to Value without vi
     _ => rv_must(false, "native bus must receive TypedView::DriveBrowse")
   }
 }
+
+test "router views: draft normalizes keyed and unkeyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("draft", false), "draft must normalize unkeyed")
+  rv_must(wire_delta_view("draft", true), "draft must normalize keyed")
+  let make_draft = fn(text : String, id : Option[String], encoding : Option[Int64]) -> core_bus::TypedView {
+    core_bus::TypedView::Draft(core_bus::TypedDraftView::{
+      text,
+      quotes: core_bus::Rows::of([
+        core_bus::TypedQuote::{ author: "Alice", text: "quoted line", comment: "thought", ts: Some("10.1"), role: Some("agent"), file: None },
+      ]),
+      files: core_bus::Rows::of([
+        core_bus::TypedChatAttachment::{
+          name: "pic.png", path: "/u/pic.png", size: 42L,
+          width: Some(100L), height: Some(80L), thumbhash: None,
+          duration: None, frames: None, owner: None, upload: None, sub: None,
+          unsigned: None, join: None, old_station: None, held: None, pv: None,
+        },
+      ]),
+      links: core_bus::Rows::of([
+        core_bus::TypedComposerLink::{ url: "https://example.com", title: Some("Example"), site: None },
+      ]),
+      id,
+      encoding,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_draft("hello", Some("draft-1"), None)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "draft" }, fn(_) { () })
+  let want_before = "{\"text\":\"hello\",\"quotes\":[{\"author\":\"Alice\",\"text\":\"quoted line\",\"comment\":\"thought\",\"ts\":\"10.1\",\"role\":\"agent\"}],\"files\":[{\"name\":\"pic.png\",\"path\":\"/u/pic.png\",\"size\":42,\"width\":100,\"height\":80}],\"links\":[{\"url\":\"https://example.com\",\"title\":\"Example\"}],\"id\":\"draft-1\"}"
+  let want_after = "{\"text\":\"hello world\",\"quotes\":[{\"author\":\"Alice\",\"text\":\"quoted line\",\"comment\":\"thought\",\"ts\":\"10.1\",\"role\":\"agent\"}],\"files\":[{\"name\":\"pic.png\",\"path\":\"/u/pic.png\",\"size\":42,\"width\":100,\"height\":80}],\"links\":[{\"url\":\"https://example.com\",\"title\":\"Example\"}],\"id\":null,\"encoding\":1}"
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"draft\",\"station\":\"ws1/st1\",\"chat\":\"s-c1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing draft wire response for id " + id.to_string())
+    }
+  }
+  // unkeyed
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "draft unkeyed must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "draft unkeyed first frame mismatch: " + wire1)
+  cur[0] = make_draft("hello world", None, Some(1L))
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "draft unkeyed delta replay mismatch")
+    }
+    other => rv_must(false, "draft unkeyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed
+  cur[0] = make_draft("hello", Some("draft-1"), None)
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "draft keyed must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "draft keyed first frame mismatch: " + wire2)
+  cur[0] = make_draft("hello world", None, Some(1L))
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "draft keyed delta replay mismatch")
+    }
+    other => rv_must(false, "draft keyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // native bus stays TypedView::Draft
+  whole_flag[0] = true
+  let params = [("station", base_codec::json_str("ws1/st1")), ("chat", base_codec::json_str("s-c1"))]
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "draft", params }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Draft(v))) => {
+      rv_must(v.text == "hello world" && v.id.is_none() && v.encoding == Some(1L), "native draft mismatch")
+    }
+    _ => rv_must(false, "native bus must receive TypedView::Draft")
+  }
+}

@@ -2395,3 +2395,141 @@ test "driveBrowse as sent is DriveBrowseView: empty, columns with JS-ordered num
     }
   }
 }
+
+test "draft topic as sent is DraftView: empty, full with quotes/files/links/id/encoding, null id, absent encoding, and producer parity" {
+  let empty = core_bus::TypedDraftView::{
+    text: "",
+    quotes: core_bus::Rows::of([]),
+    files: core_bus::Rows::of([]),
+    links: core_bus::Rows::of([]),
+    id: None,
+    encoding: None,
+  }
+  ans_is("DraftView", "draft", core_bus::TypedView::Draft(empty), "empty null id", full=true)
+  let empty_wire = core_bus::view_text(core_bus::TypedView::Draft(empty)).1
+  if empty_wire != "{\"text\":\"\",\"quotes\":[],\"files\":[],\"links\":[],\"id\":null}" {
+    panic("empty draft wire mismatch: " + empty_wire)
+  }
+
+  let att = core_bus::TypedChatAttachment::{
+    name: "spec.png", path: "/uploads/spec.png", size: 2048L,
+    width: Some(1280L), height: Some(720L), thumbhash: Some("th-1"),
+    duration: None, frames: None, owner: Some("ag-1"), upload: Some("up-1"), sub: Some("u-1"),
+    unsigned: Some(false), join: Some(true), old_station: Some(false), held: Some(true), pv: None,
+  }
+  let full = core_bus::TypedDraftView::{
+    text: "Check [spec](https://example.com)",
+    quotes: core_bus::Rows::of([
+      core_bus::TypedQuote::{ author: "Alice", text: "first line", comment: "looks good", ts: Some("10.1"), role: Some("agent"), file: Some("spec.png") },
+      core_bus::TypedQuote::{ author: "Bob", text: "bare", comment: "", ts: None, role: None, file: None },
+    ]),
+    files: core_bus::Rows::of([att]),
+    links: core_bus::Rows::of([
+      core_bus::TypedComposerLink::{ url: "https://example.com", title: Some("Example"), site: Some("example.com") },
+      core_bus::TypedComposerLink::{ url: "https://bare.example", title: None, site: None },
+    ]),
+    id: Some("draft-abc"),
+    encoding: Some(1L),
+  }
+  ans_is("DraftView", "draft", core_bus::TypedView::Draft(full), "full draft", full=true)
+  let with_pv = core_bus::TypedDraftView::{ ..full, files: core_bus::Rows::of([core_bus::TypedChatAttachment::{ ..att, pv: Some("strip-pv") }]) }
+  if core_bus::view_text(core_bus::TypedView::Draft(with_pv)).1.contains("\"pv\"") {
+    panic("DraftView must omit pv from Attachment")
+  }
+
+  let no_enc = core_bus::TypedDraftView::{ ..full, id: Some("draft-no-enc"), encoding: None }
+  ans_is("DraftView", "draft", core_bus::TypedView::Draft(no_enc), "no encoding", full=true)
+  if core_bus::view_text(core_bus::TypedView::Draft(no_enc)).1.contains("\"encoding\"") {
+    panic("DraftView must omit None encoding")
+  }
+
+  // Producer parity: `try_read_draft_view` matches `present::as_shaped("DraftView", try_read_draft)` byte-for-byte.
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "draft-typed-shape")
+  let st = CF_WS + "/maple"
+  match core.composers.try_read_draft_view(st, "c1", allow_uncommitted=true) {
+    DraftViewRead::Valid(v0) => {
+      ans_is("DraftView", "draft", core_bus::TypedView::Draft(v0), "producer empty", full=true)
+      let j0 = present::as_shaped("DraftView", core.composers.try_read_draft(st, "c1", allow_uncommitted=true).unwrap_or(base_codec::Json::Null))
+      let s0 = core_bus::view_text(core_bus::TypedView::Draft(v0)).1
+      if s0 != base_codec::json_stringify(j0) {
+        panic("empty producer draft mismatch:\n  typed: " + s0 + "\n  shaped: " + base_codec::json_stringify(j0))
+      }
+    }
+    DraftViewRead::Invalid => panic("empty producer try_read_draft_view returned Invalid")
+    DraftViewRead::ReadErr => panic("empty producer try_read_draft_view returned ReadErr")
+  }
+  let put_doc = cst_parse("{\"text\":\"hello\",\"quotes\":[{\"author\":\"Alice\",\"text\":\"q\",\"comment\":\"c\",\"ts\":\"1.2\",\"role\":\"agent\",\"mark\":\"m-strip\",\"file\":\"a.png\"}],\"files\":[{\"name\":\"a.png\",\"path\":\"/u/a.png\",\"size\":99,\"width\":10,\"height\":20,\"pv\":\"pv-strip\"}],\"links\":[{\"url\":\"https://example.com\",\"title\":\"Ex\",\"site\":\"example.com\"}],\"encoding\":1}")
+  let _ = core.composers.put_draft(st, "c1", put_doc)
+  match core.composers.try_read_draft_view(st, "c1", allow_uncommitted=true) {
+    DraftViewRead::Valid(v1) => {
+      ans_is("DraftView", "draft", core_bus::TypedView::Draft(v1), "producer full", full=true)
+      let j1 = present::as_shaped("DraftView", core.composers.try_read_draft(st, "c1", allow_uncommitted=true).unwrap_or(base_codec::Json::Null))
+      let s1 = core_bus::view_text(core_bus::TypedView::Draft(v1)).1
+      if s1 != base_codec::json_stringify(j1) {
+        panic("full producer draft mismatch:\n  typed: " + s1 + "\n  shaped: " + base_codec::json_stringify(j1))
+      }
+      if v1.quotes.items.length() != 1 || v1.quotes.items[0].file != Some("a.png") || v1.files.items.length() != 1 || v1.files.items[0].pv.is_some() || v1.encoding != Some(1L) {
+        panic("producer draft fields mismatch: " + s1)
+      }
+    }
+    DraftViewRead::Invalid => panic("full producer try_read_draft_view returned Invalid")
+    DraftViewRead::ReadErr => panic("full producer try_read_draft_view returned ReadErr")
+  }
+  // Bad attachment (missing `size`) must yield DraftViewRead::Invalid (matching as_shaped -> null), not ReadErr/Waiting.
+  let bad_doc = cst_parse("{\"text\":\"bad att\",\"quotes\":[],\"files\":[{\"name\":\"broken.png\",\"path\":\"/u/broken.png\"}],\"links\":[]}")
+  let _ = core.composers.put_draft(st, "c1", bad_doc)
+  match core.composers.try_read_draft_view(st, "c1", allow_uncommitted=true) {
+    DraftViewRead::Invalid => {
+      let shaped_bad = present::as_shaped("DraftView", core.composers.try_read_draft(st, "c1", allow_uncommitted=true).unwrap_or(base_codec::Json::Null))
+      match shaped_bad {
+        base_codec::Json::Null => ()
+        other => panic("expected as_shaped null for bad attachment, got " + base_codec::json_stringify(other))
+      }
+    }
+    DraftViewRead::Valid(v) => panic("bad attachment unexpectedly valid: " + core_bus::view_text(core_bus::TypedView::Draft(v)).1)
+    DraftViewRead::ReadErr => panic("bad attachment must return Invalid, not ReadErr")
+  }
+  // Cold read from persisted draft JSON row with corrupt attachment must also return DraftViewRead::Invalid.
+  let _ = core.composers.put_draft(st, "c1", bad_doc)
+  let _ = core.composers.flush_draft_saves()
+  let core_cold = cf_core(rt, sh, "draft-typed-shape")
+  match core_cold.composers.try_read_draft_view(st, "c1", allow_uncommitted=true) {
+    DraftViewRead::Invalid => ()
+    DraftViewRead::Valid(v) => panic("cold bad attachment unexpectedly valid: " + core_bus::view_text(core_bus::TypedView::Draft(v)).1)
+    DraftViewRead::ReadErr => panic("cold bad attachment must return Invalid, not ReadErr")
+  }
+  // Good draft recovers cleanly after bad attachment.
+  let _ = core_cold.composers.put_draft(st, "c1", put_doc)
+  match core_cold.composers.try_read_draft_view(st, "c1", allow_uncommitted=true) {
+    DraftViewRead::Valid(v2) => {
+      if v2.text != "hello" || v2.files.items.length() != 1 {
+        panic("recovered draft mismatch: " + core_bus::view_text(core_bus::TypedView::Draft(v2)).1)
+      }
+    }
+    DraftViewRead::Invalid => panic("recovered draft returned Invalid")
+    DraftViewRead::ReadErr => panic("recovered draft returned ReadErr")
+  }
+  // Wire-level transition: good -> bad attachment (Value(null)) -> good (TypedView::Draft).
+  let draft_topic = protocol::Topic::{ name: "draft", params: [("station", base_codec::json_str(st)), ("chat", base_codec::json_str("c1"))] }
+  match core_cold.evaluate_draft_topic_view(55L, draft_topic) {
+    Some(protocol::CoreEvent::View(55L, core_bus::TypedView::Draft(vs))) => {
+      if vs.text != "hello" { panic("wire initial draft mismatch: " + vs.text) }
+    }
+    _ => panic("wire initial draft expected TypedView::Draft")
+  }
+  let _ = core_cold.composers.put_draft(st, "c1", bad_doc)
+  match core_cold.evaluate_draft_topic_view(55L, draft_topic) {
+    Some(protocol::CoreEvent::Value(55L, base_codec::Json::Null, None)) => ()
+    _ => panic("wire bad attachment expected Value(null)")
+  }
+  let _ = core_cold.composers.put_draft(st, "c1", put_doc)
+  match core_cold.evaluate_draft_topic_view(55L, draft_topic) {
+    Some(protocol::CoreEvent::View(55L, core_bus::TypedView::Draft(vr))) => {
+      if vr.text != "hello" { panic("wire recovered draft mismatch: " + vr.text) }
+    }
+    _ => panic("wire recovered draft expected TypedView::Draft")
+  }
+  sh.dispose()
+}

@@ -1,6 +1,7 @@
 // Composer, draft, place, markdown and link calls.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -146,9 +147,10 @@ fn ClientCore::evaluate_draft_topic_view(self : ClientCore, id : Int64, topic : 
     let canon = self.membership.canonicalize(raw_st, fallback_ws=self.workspace)
     if canon.length() > 0 { canon } else { raw_st }
   }
-  match self.composers.try_read_draft(target_st, ch, allow_uncommitted=true) {
-    Some(raw_draft) => Some(protocol::CoreEvent::Value(id, present::as_shaped("DraftView", raw_draft), None))
-    None => Some(protocol::CoreEvent::Waiting(id))
+  match self.composers.try_read_draft_view(target_st, ch, allow_uncommitted=true) {
+    DraftViewRead::Valid(draft_view) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Draft(draft_view)))
+    DraftViewRead::Invalid => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+    DraftViewRead::ReadErr => Some(protocol::CoreEvent::Waiting(id))
   }
 }
 
@@ -848,4 +850,109 @@ fn ClientCore::call_composer_starting(self : ClientCore, req : protocol::CoreReq
   let v = self.composers.starting(key, st_flag)
   return self.composer_version_reply(id, key, v)
   self.router.handle(req)
+}
+
+fn ComposerManager::load_draft_state(self : ComposerManager, station : String, chat : String, allow_uncommitted : Bool) -> Option[ComposerState] {
+  let key = draft_key_for(station, chat)
+  let (keys, resolved) = self.alias_keys_resolved(key)
+  let canon = keys[0]
+  let s = match self.try_state_for_keys(keys, resolved, allow_uncommitted=allow_uncommitted) {
+    Some(s) => s
+    None => {
+      self.unseen_read_err.set(canon, true)
+      return None
+    }
+  }
+  if self.unseen_read_err.contains(canon) {
+    let _ = self.unseen_read_err.remove(canon)
+    if !self.telling {
+      self.telling = true
+      (self.on_tell)(keys)
+      self.telling = false
+    }
+  }
+  let _ = self.ensure_id(s)
+  Some(s)
+}
+
+/// Outcome of projecting the `draft` topic into `TypedDraftView`.
+pub enum DraftViewRead {
+  ReadErr
+  Invalid
+  Valid(core_bus::TypedDraftView)
+}
+
+/// Typed `draft` topic projection (`DraftView` without `present::as_shaped` round-trip).
+pub fn ComposerManager::try_read_draft_view(self : ComposerManager, station : String, chat : String, allow_uncommitted : Bool = false) -> DraftViewRead {
+  let s = match self.load_draft_state(station, chat, allow_uncommitted) {
+    Some(s) => s
+    None => return DraftViewRead::ReadErr
+  }
+  let mut has_waiting = false
+  let mut has_any_done = false
+  let seen_paths : Map[String, Bool] = Map::new()
+  let files : Array[core_bus::TypedChatAttachment] = []
+  let links : Array[core_bus::TypedComposerLink] = []
+  for i in 0..<s.files.length() {
+    let f = s.files[i]
+    if f.waits { has_waiting = true }
+    let is_path = match f.ref_ { Some(r) => r.mode == "path"; None => false }
+    if f.done is Some(d) {
+      has_any_done = true
+      if !is_path {
+        let p = match cm_opt_str(d, "path") { Some(ps) => ps; None => f.id }
+        if seen_paths.get(p).is_none() {
+          seen_paths.set(p, true)
+          match present::image_att_of_json(d, None) {
+            Some(att) => files.push(att)
+            None => return DraftViewRead::Invalid
+          }
+        }
+      }
+    }
+    match f.link {
+      Some(l) => links.push(core_bus::TypedComposerLink::{ url: l.url, title: l.title, site: l.site })
+      None => ()
+    }
+  }
+  let id_opt = if s.id.length() > 0 { Some(s.id) } else { None }
+  if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && s.files.length() == 0 && !has_waiting && s.recall.length() == 0 {
+    return DraftViewRead::Valid(core_bus::TypedDraftView::{
+      text: "",
+      quotes: core_bus::Rows::of([]),
+      files: core_bus::Rows::of([]),
+      links: core_bus::Rows::of([]),
+      id: id_opt,
+      encoding: None,
+    })
+  }
+  let quotes : Array[core_bus::TypedQuote] = []
+  for i in 0..<s.quotes.length() {
+    let q = s.quotes[i]
+    let mut file_name : Option[String] = None
+    for j in 0..<s.files.length() {
+      match s.files[j].quote {
+        Some(qid) => if qid == q.id {
+          let fname = match s.files[j].done {
+            Some(d) => match cm_nonempty_str(d, "name") { Some(n) => n; None => s.files[j].name }
+            None => s.files[j].name
+          }
+          file_name = Some(fname)
+          break
+        }
+        None => ()
+      }
+    }
+    quotes.push(core_bus::TypedQuote::{ author: q.author, text: q.text, comment: q.comment, ts: q.ts, role: q.role, file: file_name })
+  }
+  let text = if trim_ws_cm(s.text).length() == 0 && s.quotes.length() == 0 && !has_any_done && !has_waiting { "" } else { s.text }
+  let encoding = if s.encoding >= DRAFT_ENCODING_SERIALIZED { Some(s.encoding.to_int64()) } else { None }
+  DraftViewRead::Valid(core_bus::TypedDraftView::{
+    text,
+    quotes: core_bus::Rows::of(quotes),
+    files: core_bus::Rows::of(files),
+    links: core_bus::Rows::of(links),
+    id: id_opt,
+    encoding,
+  })
 }
