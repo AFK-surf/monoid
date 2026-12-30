@@ -382,3 +382,42 @@ test "view_image_near reads native mark, last_said, and wire JSON, and rejects i
   if view_image_near(Some(tt_codec("{\"count\":1,\"before\":{\"path\":\"/a.png\",\"size\":10}}"))) is Some(_) { panic("missing before.name accepted") }
   if view_image_near(Option::None) is Some(_) || view_image_near(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "screen_card_view_of is live non-lasting, decodes wire JSON, reads native mark, validates u32 dims, and rejects invalid shapes" {
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let raw = "{\"kind\":\"browser\",\"title\":\"Docs\",\"line\":\"Browser · 1280×800\",\"link\":\"/w/ws1/s/st1/screen/browser%3At1\",\"gone\":false,\"peek\":true,\"width\":1280,\"height\":800}"
+  guard screen_card_view_of(Some(tt_codec(raw))) is Some(c) else { panic("wire screenCard not decoded") }
+  if c.kind != "browser" || c.title != "Docs" || c.line != "Browser · 1280×800" || c.link != "/w/ws1/s/st1/screen/browser%3At1" || c.gone || !c.peek || c.width != 1280L || c.height != 800L {
+    panic("fields mismatch")
+  }
+  let raw_extra = "{\"kind\":\"browser\",\"title\":\"Docs\",\"line\":\"Browser · 1280×800\",\"link\":\"/w/ws1/s/st1/screen/browser%3At1\",\"gone\":false,\"peek\":true,\"width\":1280,\"height\":800,\"extra\":true}"
+  guard screen_card_view_of(Some(tt_codec(raw_extra))) == Some(c) else { panic("extra key should be ignored") }
+  let raw_max = "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":4294967295,\"height\":0}"
+  guard screen_card_view_of(Some(tt_codec(raw_max))) is Some(cm) && cm.width == 4294967295L && cm.height == 0L else { panic("u32 bounds rejected") }
+  let mark = codec::Json::String("screenCard mark 1")
+  guard core_bus::view_read("screenCard", raw) is Some(view) else { panic("screenCard view_read") }
+  if core_bus::view_is_sensitive(view) { panic("screenCard must not be sensitive") }
+  guard dl_marked(mark, view, fn() { screen_card_view_of(Some(mark)) }) == Some(c) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "screenCard", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting screenCard kept in last_said") }
+  last_said_set([])
+  let bad = [
+    "{}",
+    "{\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":\"false\",\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":-1,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":-1}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":4294967296,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":4294967296}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":1.5,\"height\":0}",
+  ]
+  for s in bad {
+    if screen_card_view_of(Some(tt_codec(s))) is Some(_) { panic("invalid screenCard accepted: " + s) }
+  }
+  if screen_card_view_of(Option::None) is Some(_) || screen_card_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

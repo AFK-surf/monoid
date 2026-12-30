@@ -1362,3 +1362,45 @@ test "imageNear R2 regressions: empty path, empty agent author fallback, outbox 
     _ => panic("decimal/sci thread imageNear did not emit TypedView::ImageNear")
   }
 }
+
+test "screenCard as sent is ScreenCard: online, peek, gone, outdated, and remote" {
+  let env = views::ScreensEnv::{
+    control: true,
+    device: "dev-1",
+    my_names: [],
+    now_ms: 1791277200000L,
+    utc_offset_min: 0,
+    lang: "en",
+    link_of: fn(id : String) -> String { "/w/ws1/s/st1/screen/" + id },
+    chat_of: fn(_) -> Option[(String, String, String)] { None },
+  }
+  let sent = fn(v : core_bus::TypedScreenCardView, what : String, want : String) {
+    ans_is("ScreenCard", "screenCard", core_bus::TypedView::ScreenCard(v), what, full=true)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::ScreenCard(v))
+    if tname != "screenCard" || wire != want {
+      panic("screenCard wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  let held = views::ScreensHeld::{
+    screens: [
+      cst_parse("{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"Desktop\",\"width\":3024,\"height\":1964,\"peek\":false}"),
+      cst_parse("{\"id\":\"browser:t1\",\"kind\":\"browser\",\"title\":\"Docs\",\"width\":1280,\"height\":800,\"peek\":true}"),
+    ],
+    outdated: false,
+    browser: true,
+    phones: [],
+  }
+  guard views::screen_card(env, Some(held), true, "desktop") is Some(online) else { panic("expected online screenCard") }
+  sent(online, "online", "{\"kind\":\"desktop\",\"title\":\"Desktop\",\"line\":\"" + online.line + "\",\"link\":\"/w/ws1/s/st1/screen/desktop\",\"gone\":false,\"peek\":false,\"width\":3024,\"height\":1964}")
+  guard views::screen_card(env, Some(held), true, "browser:t1") is Some(peek) else { panic("expected peek screenCard") }
+  sent(peek, "peek", "{\"kind\":\"browser\",\"title\":\"Docs\",\"line\":\"" + peek.line + "\",\"link\":\"/w/ws1/s/st1/screen/browser:t1\",\"gone\":false,\"peek\":true,\"width\":1280,\"height\":800}")
+  guard views::screen_card(env, Some(held), true, "browser:missing") is Some(gone) else { panic("expected gone screenCard") }
+  sent(gone, "gone", "{\"kind\":\"browser\",\"title\":\"" + gone.title + "\",\"line\":\"" + gone.line + "\",\"link\":\"/w/ws1/s/st1/screen/browser:missing\",\"gone\":true,\"peek\":false,\"width\":0,\"height\":0}")
+  guard views::screen_card(env, Some(views::ScreensHeld::{ screens: [], outdated: true, browser: false, phones: [] }), true, "desktop") is Some(outdated) else { panic("expected outdated screenCard") }
+  sent(outdated, "outdated", "{\"kind\":\"desktop\",\"title\":\"" + outdated.title + "\",\"line\":\"" + outdated.line + "\",\"link\":\"/w/ws1/s/st1/screen/desktop\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}")
+  guard views::screen_card(env, None, true, "android:emu1") is Some(remote) else { panic("expected remote screenCard") }
+  sent(remote, "remote", "{\"kind\":\"simulator\",\"title\":\"" + remote.title + "\",\"line\":\"" + remote.line + "\",\"link\":\"/w/ws1/s/st1/screen/android:emu1\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}")
+  if core_bus::view_read("screenCard", "{}") is Some(_) { panic("empty screenCard accepted") }
+  if core_bus::view_read("screenCard", "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":-1,\"height\":0}") is Some(_) { panic("negative width accepted") }
+  if core_bus::view_read("screenCard", "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":4294967296,\"height\":0}") is Some(_) { panic("over-u32 width accepted") }
+}

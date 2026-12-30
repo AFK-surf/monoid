@@ -189,10 +189,17 @@ pub fn listed_names(names : Array[String], lang : String) -> String {
   }
 }
 
+fn screen_kind_of_name(s : String) -> String {
+  match s {
+    "browser" => "browser"
+    "simulator" => "simulator"
+    _ => "desktop"
+  }
+}
+
 fn screen_kind_of(v : Option[base_codec::Json]) -> String {
   match v {
-    Some(base_codec::Json::Str("browser")) => "browser"
-    Some(base_codec::Json::Str("simulator")) => "simulator"
+    Some(base_codec::Json::Str(s)) => screen_kind_of_name(s)
     _ => "desktop"
   }
 }
@@ -232,13 +239,18 @@ pub fn screen_access_of(v : Option[base_codec::Json]) -> Option[base_codec::Json
   Some(base_codec::json_obj(out))
 }
 
-/// `lacking` with `unavailable` (`permissions.ts`): what cannot be done now, in a line; None when nothing is.
-fn screen_lacking(access : base_codec::Json, lang : String) -> Option[String] {
+fn screen_access_lacking_raw(v : Option[base_codec::Json], lang : String) -> Option[String] {
+  let a = match v {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return None
+  }
+  let capture = match base_codec::json_get(a, "capture") { Some(base_codec::Json::Bool(false)) => false; _ => true }
+  let control = match base_codec::json_get(a, "control") { Some(base_codec::Json::Bool(false)) => false; _ => true }
   let features : Array[String] = []
-  if !sv_true(access, "capture") {
+  if !capture {
     features.push(i18n::tr(lang, "core-views.permissions.capture.feature"))
   }
-  if !sv_true(access, "control") {
+  if !control {
     features.push(i18n::tr(lang, "core-views.permissions.control.feature"))
   }
   if features.length() == 0 {
@@ -358,6 +370,36 @@ fn sv_size(j : base_codec::Json, k : String) -> Int64 {
     Some(n) => if n <= 0.0 { 0L } else { (n + 0.5).floor().to_int64() }
     None => 0L
   }
+}
+
+fn sv_size_u32_checked(j : base_codec::Json, k : String) -> Option[Int64] {
+  match sv_finite(j, k) {
+    Some(n) => {
+      if n <= 0.0 {
+        Some(0L)
+      } else {
+        let r = (n + 0.5).floor()
+        if r > 4294967295.0 { None } else { Some(r.to_int64()) }
+      }
+    }
+    None => Some(0L)
+  }
+}
+
+/// One screen's line as both `project_screens` and `screen_card` render it.
+fn screen_entry_line_parts(id : String, kind : String, title : String, model : Option[String], site : Option[String], width : Int64, height : Int64, chat_title : Option[String], viewers : Array[String], user_tab : Bool, access_raw : Option[base_codec::Json], lang : String) -> String {
+  match screen_access_lacking_raw(access_raw, lang) {
+    Some(l) => l
+    None => screen_item_line(id, kind, title, model, site, width, height, chat_title, viewers, user_tab, lang)
+  }
+}
+
+fn screen_entry_line(s : base_codec::Json, id : String, kind : String, title : String, width : Int64, height : Int64, chat_title : Option[String], lang : String) -> String {
+  let model = sv_nonempty(s, "model")
+  let site = sv_nonempty(s, "site")
+  let viewers = sv_names(base_codec::json_get(s, "viewers"))
+  let user_tab = sv_true(s, "userTab")
+  screen_entry_line_parts(id, kind, title, model, site, width, height, chat_title, viewers, user_tab, base_codec::json_get(s, "access"), lang)
 }
 
 /// The phones plugged into the station that nothing can open yet, each with what its person does about it: beside the
@@ -521,13 +563,7 @@ pub fn project_screens(env : ScreensEnv, held : Option[ScreensHeld], online : Bo
       None => ()
     }
     let chat_title = match chat { Some((_, t, _)) => Some(t); None => None }
-    let line = match access {
-      Some(a) => match screen_lacking(a, env.lang) {
-        Some(l) => l
-        None => screen_item_line(id, kind, title, model, site, width, height, chat_title, viewers, user_tab, env.lang)
-      }
-      None => screen_item_line(id, kind, title, model, site, width, height, chat_title, viewers, user_tab, env.lang)
-    }
+    let line = screen_entry_line_parts(id, kind, title, model, site, width, height, chat_title, viewers, user_tab, base_codec::json_get(s, "access"), env.lang)
     fields.push(("line", base_codec::json_str(line)))
     fields.push(("link", base_codec::json_str((env.link_of)(id))))
     // the machine's own display first: what a chat's screen button opens
@@ -630,31 +666,45 @@ pub fn project_terminals(held : Option[TerminalsHeld], open : Bool, confirmed : 
 
 /// What a link to one of a station's screens shows in a message (the `screenCard` topic, `screens.ts` `screenCard`):
 /// the screen as its station's list has it; one the list no longer has, as gone; one of a station not reached, as
-/// what its id says it is.
-pub fn screen_card(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, id : String) -> base_codec::Json {
-  let listed = project_screens(env, held, online, held.is_some(), false)
-  match base_codec::json_get(listed, "screens") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for s in xs {
-        if sv_str(s, "id") == Some(id) {
-          return base_codec::json_obj([
-            ("kind", match base_codec::json_get(s, "kind") { Some(k) => k; None => base_codec::json_str("desktop") }),
-            ("title", match base_codec::json_get(s, "title") { Some(k) => k; None => base_codec::json_str("") }),
-            ("line", match base_codec::json_get(s, "line") { Some(k) => k; None => base_codec::json_str("") }),
-            ("link", match base_codec::json_get(s, "link") { Some(k) => k; None => base_codec::json_str("") }),
-            ("gone", base_codec::json_bool(false)),
-            ("peek", base_codec::json_bool(sv_true(s, "peek"))),
-            ("width", match base_codec::json_get(s, "width") { Some(k) => k; None => base_codec::json_int(0) }),
-            ("height", match base_codec::json_get(s, "height") { Some(k) => k; None => base_codec::json_int(0) }),
-          ])
+/// what its id says it is. Returns `None` when a matched entry's rounded width or height exceeds `u32`.
+pub fn screen_card(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, id : String) -> Option[core_bus::TypedScreenCardView] {
+  if id.length() > 0 && online {
+    match held {
+      Some(h) if !h.outdated => {
+        for i in 0..<h.screens.length() {
+          let s = h.screens[i]
+          if sv_nonempty(s, "id") == Some(id) {
+            let kind = screen_kind_of(base_codec::json_get(s, "kind"))
+            let width = match sv_size_u32_checked(s, "width") { Some(w) => w; None => return None }
+            let height = match sv_size_u32_checked(s, "height") { Some(h) => h; None => return None }
+            let title = match sv_nonempty(s, "title") { Some(t) => t; None => screen_kind_words(kind, id, env.lang) }
+            let chat_title = match sv_nonempty(s, "openedBy") {
+              Some(by) => match (env.chat_of)(by) {
+                Some((_, t, _)) => Some(t)
+                None => None
+              }
+              None => None
+            }
+            let line = screen_entry_line(s, id, kind, title, width, height, chat_title, env.lang)
+            return Some(core_bus::TypedScreenCardView::{
+              kind,
+              title,
+              line,
+              link: (env.link_of)(id),
+              gone: false,
+              peek: sv_true(s, "peek"),
+              width,
+              height,
+            })
+          }
         }
       }
+      _ => ()
     }
-    _ => ()
   }
   let colon = id.index_of(":")
   let head = if colon < 0 { id } else { id.slice(0, colon) }
-  let kind = if id.starts_with("android:") { "simulator" } else { screen_kind_of(Some(base_codec::json_str(head))) }
+  let kind = if id.starts_with("android:") { "simulator" } else { screen_kind_of_name(head) }
   let outdated = match held { Some(h) => h.outdated; None => false }
   let gone = held.is_some() && !outdated && online
   let line = if gone {
@@ -664,16 +714,16 @@ pub fn screen_card(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, 
   } else {
     i18n::tr(env.lang, "core-views.screen.remote")
   }
-  base_codec::json_obj([
-    ("kind", base_codec::json_str(kind)),
-    ("title", base_codec::json_str(screen_kind_words(kind, id, env.lang))),
-    ("line", base_codec::json_str(line)),
-    ("link", base_codec::json_str((env.link_of)(id))),
-    ("gone", base_codec::json_bool(gone)),
-    ("peek", base_codec::json_bool(false)),
-    ("width", base_codec::json_int(0)),
-    ("height", base_codec::json_int(0)),
-  ])
+  Some(core_bus::TypedScreenCardView::{
+    kind,
+    title: screen_kind_words(kind, id, env.lang),
+    line,
+    link: (env.link_of)(id),
+    gone,
+    peek: false,
+    width: 0L,
+    height: 0L,
+  })
 }
 
 /// A terminal's folder's name (`terminals.ts` `folderName`): its last part, `/` for the top.

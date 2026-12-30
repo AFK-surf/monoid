@@ -78,6 +78,7 @@ pub enum TypedView {
   AdbCard(TypedAdbCardView)
   Status(TypedStatusView)
   ImageNear(TypedImageNearView)
+  ScreenCard(TypedScreenCardView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -604,6 +605,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::AdbCard(x), TypedView::AdbCard(y)) => x == y
     (TypedView::Status(x), TypedView::Status(y)) => x == y
     (TypedView::ImageNear(x), TypedView::ImageNear(y)) => x == y
+    (TypedView::ScreenCard(x), TypedView::ScreenCard(y)) => x == y
     _ => false
   }
 }
