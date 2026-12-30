@@ -17,8 +17,8 @@ test("each way of waiting on the wall is counted, a comment's and a test clock's
 });
 
 test("the tests in scope, and what scripts/side.sh runs left out", () => {
-  for (const f of ["station/test/a.test.ts", "cloud/test/a.test.ts", "test/b.test.ts", "e2e/peer.ts", "pion/station-host/tests/e2e/c.test.ts", "pion/station-host/host_connects/tests/src/d.pion", "client/shell/src/tests.rs"]) assert.ok(SCOPE.test(f), f);
-  for (const f of ["station/assets/a.mjs", "cloud/src/a.ts", "station/side/a.test.ts", "client/shell/src/lib.rs", "pion/station-host/host_main/src/a.pion"]) assert.ok(!SCOPE.test(f), f);
+  for (const f of ["station/test/a.test.ts", "cloud/test/a.test.ts", "test/b.test.ts", "e2e/peer.ts", "pion/station-host/tests/e2e/c.test.ts", "pion/client-core/test/fb241-core-pion-e2e.test.mjs", "pion/station-host/host_connects/tests/src/d.pion", "client/shell/src/tests.rs", "client/shell/src/net.rs"]) assert.ok(SCOPE.test(f), f);
+  for (const f of ["station/assets/a.mjs", "cloud/src/a.ts", "station/side/a.test.ts", "vendor/iroh/src/lib.rs", "pion/station-host/host_main/src/a.pion"]) assert.ok(!SCOPE.test(f), f);
   const side = sideFiles("run e2e/rigs.ts and pion/station-host/tests/steady/*.test.ts", ["e2e/rigs.ts", "e2e/peer.ts", "pion/station-host/tests/steady/load.test.ts", "pion/station-host/tests/e2e/x.test.ts"]);
   assert.deepEqual([...side].sort(), ["e2e/rigs.ts", "pion/station-host/tests/steady/load.test.ts"]);
 });
@@ -237,10 +237,20 @@ test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test
     "test/b.test.ts",
     "e2e/peer.ts",
     "pion/station-host/tests/e2e/c.test.ts",
+    "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
+    "pion/client-core/test/scale/asked.ts",
     "client/shell/src/tests.rs",
+    "client/shell/src/net.rs",
+    "client/shell/src/screen_dgram.rs",
+    "client/iroh-wasm/src/lib.rs",
     "client/shell/tests/iroh_transport_contract.rs",
+    "libs/mesh-transport/src/lib.rs",
     "libs/mesh-transport/tests/backup_timing_matrix.rs",
+    "station/native/mesh/src/lib.rs",
+    "station/native/rescue/src/direct.rs",
     "station/native/rescue/tests/direct_dial_security.rs",
+    "station/native/screen/src/encode.rs",
+    "station/native/screen-linux/src/x11.rs",
   ]) {
     assert.ok(SCOPE.test(f), `SCOPE matches ${f}`);
     assert.ok(sleepsMain.test(f), `sleeps_main matches ${f}`);
@@ -257,9 +267,9 @@ test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test
   for (const f of [
     "station/assets/a.mjs",
     "cloud/src/a.ts",
-    "client/shell/src/lib.rs",
-    "libs/mesh-transport/src/lib.rs",
-    "station/native/rescue/src/lib.rs",
+    "vendor/netwatch/src/lib.rs",
+    "vendor/iroh/src/endpoint.rs",
+    "pion/station-host/host_main/src/a.pion",
   ]) {
     assert.ok(!SCOPE.test(f), `SCOPE excludes ${f}`);
     assert.ok(!sleepsMain.test(f), `sleeps_main excludes ${f}`);
@@ -312,4 +322,105 @@ test("non-TS call prefilter keeps line splices, comments, raw idents, and avoids
   assert.equal(waits("SleepEx (10, 0);", "pion/app/native/a_test.c"), 1);
   assert.equal(waits("foo_sleep(10); let until_ok = true; // until", "pion/app/native/a_test.pion"), 0);
   assert.equal(waits("fn a() { let until = 1; assert(until == 1); }", "pion/app/native/a_test.pion"), 0);
+});
+
+test("first-party Rust production files scan only #[cfg(test)] / #[cfg(all(test, ...))] items", () => {
+  const prod = "client/shell/src/net.rs";
+  // Production waits outside #[cfg(test)] are ignored.
+  assert.equal(waits("fn prod() { std::thread::sleep(d); tokio::time::sleep(d).await; }", prod), 0);
+  // Pseudo #[cfg(test)] in comments, strings, or raw strings never triggers scanning.
+  assert.equal(
+    waits(
+      [
+        "// #[cfg(test)]",
+        "/* #[cfg(test)] */",
+        'let a = "#[cfg(test)] mod s { std::thread::sleep(d); }";',
+        'let b = r#"#[cfg(test)] mod r { tokio::time::sleep(d).await; }"#;',
+        "fn after() { std::thread::sleep(d); }",
+      ].join("\n"),
+      prod,
+    ),
+    0,
+  );
+  // Non-test-only cfg predicates are ignored.
+  assert.equal(
+    waits(
+      [
+        "#[cfg(not(test))] fn a() { std::thread::sleep(d); }",
+        "#[cfg(any(test, unix))] fn b() { std::thread::sleep(d); }",
+        "#[cfg(all(not(test), unix))] fn c() { std::thread::sleep(d); }",
+        "#[cfg_attr(test, allow(dead_code))] fn d() { std::thread::sleep(d); }",
+      ].join("\n"),
+      prod,
+    ),
+    0,
+  );
+  // Real #[cfg(test)] items, stacked attributes, cfg(all(test, ...)) with where clauses, and test-clock: exemptions.
+  assert.equal(
+    waits(
+      [
+        "fn prod_before() { std::thread::sleep(d); }",
+        "#[cfg(test)]",
+        "mod tests {",
+        "    fn sleep() {}",
+        "    fn one() {",
+        "        std::thread::sleep(d);",
+        "        tokio::time::sleep(d).await; // test-clock: paused",
+        "    }",
+        "}",
+        "#[cfg(test)]",
+        "#[allow(dead_code)]",
+        "mod t {",
+        "    fn two() { tokio::time::sleep(d); }",
+        "}",
+        "#[cfg(all(test, unix))]",
+        "async fn foo<T>(x: T)",
+        "where",
+        "    T: Send,",
+        "    T: Sync,",
+        "{",
+        "    tokio::time::sleep(d).await;",
+        "}",
+        "#[cfg(all(unix, test))] const SLEEP_ITEM: u32 = 1;",
+        "fn prod_after() { tokio::time::sleep(d).await; }",
+      ].join("\n"),
+      prod,
+    ),
+    3,
+  );
+  // Parameter / field attributes stop at `,` and never bleed into production function bodies.
+  assert.equal(
+    waits(
+      [
+        "fn with_param(a: i32, #[cfg(test)] parked: Option<()>) {",
+        "    std::thread::sleep(d);",
+        "}",
+        "struct S { #[cfg(test)] flag: bool, x: u8 }",
+        "impl S { fn run(&self) { tokio::time::sleep(d).await; } }",
+      ].join("\n"),
+      prod,
+    ),
+    0,
+  );
+  // Inline #[cfg(test)] if/else scans both branches and stops before subsequent production code.
+  assert.equal(
+    waits(
+      [
+        "fn paced(flag: bool) {",
+        "    #[cfg(test)]",
+        "    if flag {",
+        "        tokio::time::sleep(d).await;",
+        "    } else {",
+        "        std::thread::sleep(d);",
+        "    }",
+        "    tokio::time::sleep(d).await;",
+        "}",
+      ].join("\n"),
+      prod,
+    ),
+    2,
+  );
+  // Pure test Rust files still scan the whole file without #[cfg(test)].
+  assert.equal(waits("fn helper() { std::thread::sleep(d); }", "client/shell/src/tests.rs"), 1);
+  assert.equal(waits("fn helper() { std::thread::sleep(d); }", "client/shell/tests/a.rs"), 1);
 });
