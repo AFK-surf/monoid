@@ -65,7 +65,7 @@ fn plugin_claimed_event(db : sql_db::Db, ev : host_connects::ConnectInboundEvent
   let uid = ev.author.slice(prefix.length(), ev.author.length())
   match station_store::claimed_member(db, ws, id, uid) {
     "" => ev
-    email => host_connects::ConnectInboundEvent::{ ..ev, author: email, thread_ts: station_store::claimed_thread_ts(uid, email) }
+    email => host_connects::ConnectInboundEvent::{ ..ev, author: email, thread_ts: station_store::claimed_thread_ts(uid, email), card_choices: [] }
   }
 }
 

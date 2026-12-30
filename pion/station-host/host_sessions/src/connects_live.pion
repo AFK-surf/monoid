@@ -122,7 +122,7 @@ fn find_workspace_thread_in_tx(
   let coming_ws = if target_ws_str != "" { "coming:" + target_ws_str } else { "" }
   let owned_self = if connect_id != "" {
     t.first(
-      "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND t.thread_ts=?2 AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND m.connect=?7 AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?9)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?9 AND COALESCE(s.ws,'')<>?10) OR (?5='' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
+      "SELECT t.id, t.hidden_by FROM threads t WHERE t.channel=?1 AND (t.thread_ts=?2 OR (t.links LIKE '%\"pluginThreadId\"%' AND json_extract(t.links, '$.pluginThreadId')=?2)) AND (t.surface=?3 OR t.surface=?4 OR t.surface=?8) AND EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND m.connect=?7 AND ((?5<>'' AND (COALESCE(s.ws,?6)=?5 OR s.ws=?9)) OR ?5='')) AND NOT EXISTS (SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=t.id AND ((?5<>'' AND COALESCE(s.ws,?6)<>?5 AND COALESCE(s.ws,'')<>?9 AND COALESCE(s.ws,'')<>?10) OR (?5='' AND m.connect<>?7))) ORDER BY t.id DESC LIMIT 1",
       [
         base_codec::json_str(channel),
         base_codec::json_str(thread_ts),
@@ -450,7 +450,7 @@ fn handle_connect_inbound_in_db(
     return Ok(false)
   }
   let ev = if !ev.from_bot && (ev.kind == "slack" || ev.kind == "feishu") && is_known_remote_bot(data, target_ws_str, ev.kind, ev.author) {
-    host_connects::ConnectInboundEvent::{ ..ev, from_bot: true }
+    host_connects::ConnectInboundEvent::{ ..ev, from_bot: true, card_choices: [] }
   } else {
     ev
   }
@@ -1474,20 +1474,24 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
     Err(e) => Err(e.message)
     Ok(wdb) => {
       let letter_rows : Array[base_codec::Json] = []
+      let superseded_cards : Array[PluginCardAnswer] = []
       let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
         letter_rows.clear()
+        superseded_cards.clear()
         let out = connect_post_commit_in_tx(t, kept_job, parsed_args, posted_ts, attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position)?
         if job.is_plugin && posted.thread_id != "" && out.tid > 0L {
           let _ = station_store::merge_thread_links_in_tx(t, out.tid, base_codec::json_stringify(base_codec::json_obj([("pluginThreadId", base_codec::json_str(posted.thread_id))])))?
+        }
+        // Collect newly superseded open plugin cards inside the transaction BEFORE `wdb.close()` (P1-07).
+        if job.is_plugin && job.card_raw.is_some() && out.tid > 0L && out.n > 0L {
+          collect_plugin_superseded_cards_in_tx(t, job.home_ws, out.tid, out.n, "superseded", superseded_cards)
         }
         Ok(out)
       })
       wdb.close()
       match tx_out {
         Ok(c) => {
-          if job.is_plugin && job.card_raw.is_some() && c.tid > 0L && c.n > 0L {
-            plugin_supersede_previous_cards(wdb, job.home_ws, c.tid, c.n)
-          }
+          enqueue_plugin_cards(superseded_cards)
           if letter_rows.length() > 0 { rows_to_actor(Some(job.box), letter_rows) }
           Ok(c)
         }
@@ -1723,7 +1727,7 @@ fn try_post_connect_async(
       let cid = text_column(row, "connect")
       let ch = text_column(row, "channel")
       let tts = text_column(row, "thread_ts")
-      let eff_tts = if surf.starts_with("plugin:") && (tts == "" || tts == ch) {
+      let eff_tts = if surf.starts_with("plugin:") {
         let link_tid = station_store::thread_links_plugin_thread_id(text_column(row, "links"))
         if link_tid != "" { link_tid } else { tts }
       } else {

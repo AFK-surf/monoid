@@ -354,7 +354,7 @@ fn MoveHandle::move_rest(
     host_upkeep::connect_asking_end(data,id)
     // (its socket here closed, the other's opened: each station runs what its config.json says now)
     if box.send(Request::ConnectsChanged) { wake() }
-    match r { Ok(_) => done.push(base_codec::json_str("connects " + item)); Err(e) => return failed_item("connects",item,e) }
+    match r { Ok(_) => { cleanup_moved_plugin_media(data, ws, c); done.push(base_codec::json_str("connects " + item)) }; Err(e) => return failed_item("connects",item,e) }
   }
   // (and the plugins' connects this station holds)
   let (went,stayed) = self.move_plugin_connects(w,data,plane,box,ws,to)
@@ -478,6 +478,7 @@ fn MoveHandle::move_non_routed_connects(
     if box.send(Request::ConnectsChanged) { wake() }
     match r {
       Ok(_) => {
+        cleanup_moved_plugin_media(data, ws, c)
         done.push(base_codec::json_str("connects " + item))
         if !handled_connects.contains(id) { handled_connects.push(id) }
         if !moved_connects.contains(id) { moved_connects.push(id) }
@@ -536,31 +537,31 @@ fn MoveHandle::whole_room_refusal(self : MoveHandle, w : World, data : String, l
 
 // A whole move's routed connects of `ws` stopped taking what their platforms say, what they took before in the store
 // (the sessions actor says so): their ids; one not stopped in time fails the move before anything goes.
-fn MoveHandle::pause_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String) -> Result[Map[String,String],base_codec::Json] {
+fn MoveHandle::pause_connects(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], ws : String) -> Result[(String, Map[String,String]),base_codec::Json] {
   let _ = self
   let (_,home) = here_of(plane)
   let ids : Array[String] = []
   match host_upkeep::connects_in(w,data,home,ws) { Ok(cs) => { for c in cs { ids.push(field(c,"id")) } }; Err(e) => return Err(failed_item("connects",ws,e)) }
   let stopped : Map[String,String] = Map::new()
-  if ids.length() == 0 { return Ok(stopped) }
+  if ids.length() == 0 { return Ok(("", stopped)) }
+  let op_id = plugin_pause_op_id("batch")
   let ch : Channel[Bool] = Channel::new(1)
-  if !box.send(Request::ConnectsPause(ids.join("\n"),ch)) { return Err(failed_item("connects",ws,"the station is stopping")) }
+  if !box.send(Request::ConnectsPause(op_id,ids.to_imm(),ch)) { return Err(failed_item("connects",ws,"the station is stopping")) }
   wake()
   match ch.recv_timeout(30000L) {
     Ok(Some(true)) => {
-      // (each with the entry it has once stopped: an edit as it stopped goes with it, one changed after does not)
       for id in ids {
         let fp = host_upkeep::connect_fingerprint(w,data,id)
         if fp == "" {
-          if box.send(Request::ConnectsResume) { wake() }
+          if box.send(Request::ConnectsResume(op_id)) { wake() }
           return Err(failed_item("connects",id,"cannot read connect " + id + " after pausing"))
         }
         stopped.set(id,fp)
       }
-      Ok(stopped)
+      Ok((op_id, stopped))
     }
     _ => {
-      if box.send(Request::ConnectsResume) { wake() }
+      if box.send(Request::ConnectsResume(op_id)) { wake() }
       Err(failed_item("connects",ws,"its connects did not stop taking messages in time: nothing moved, try again"))
     }
   }

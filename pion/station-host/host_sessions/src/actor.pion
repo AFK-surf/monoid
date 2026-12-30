@@ -1710,8 +1710,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PostSaid(said)) => { said.answer(db,owner); hear(s, station_store::sessions_waiting_for(db, said.tid, said.n)) }
               Some(KeptWrite(receipt,step)) => kept_write_step(Some(w),db,receipt,step)
               Some(RelayOriginPosted(req)) => { let _ = req.reply.send(keep_relay_origin(w,db,req)) }
-              Some(ConnectsPause(ids,reply)) => pause_connects(w,s,data,home_workspace(w,data).unwrap_or(""),pausing,connects_reload,connect_inbound,ids,reply)
-              Some(ConnectsResume) => { resume_all_plugin_move_pauses(); let _ = connects_reload.send(host_connects::ConnectsCtl::Resume); host_plugins::connects_changed() }
+              Some(ConnectsPause(op_id,ids,reply)) => pause_connects(w,s,data,home_workspace(w,data).unwrap_or(""),pausing,connects_reload,connect_inbound,op_id,ids,reply)
+              Some(ConnectsResume(op_id)) => resume_connects_op(op_id, connects_reload)
               Some(ConnectsFenced) => start_connects(s)
               Some(PluginClaimsChanged) => end_reverted_claims(w,db,owner,jobs)
               Some(JobFenceReady) => match fence_probe.ready_result() {
@@ -1722,7 +1722,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 Cancelled | Pending => ()
               }
-              Some(ConnectsResumeOne(id)) => { resume_plugin_move_pause(id); let _ = connects_reload.send(host_connects::ConnectsCtl::ResumeOne(id)); host_plugins::connects_changed() }
               Some(LocalEventsOpen(query, last_id, out, ch)) => {
                 remoting.events.open_local_async(query, last_id, out, ch)
               }

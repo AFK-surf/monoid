@@ -187,6 +187,8 @@ pub fn connects_of_config(cfg : base_codec::Json, include_empty_id : Bool = fals
     // (one that says no kind, or one this station does not know, is Slack's: config.ts `connectsOf`)
     let kind = match http::ascii_lower(j_str(item, "kind").trim()) { "feishu" => "feishu"; "comma" => "comma"; "group" => "group"; "weixin" => "weixin"; "telegram" => "telegram"; "plugin" => "plugin"; _ => "slack" }
     if !has_str_id || (!include_empty_id && id == "") { continue }
+    // Explicit `kind: "plugin"` entries use bare config ids so they never collide with singleton `"plugin:<pid>"`.
+    if kind == "plugin" && id.starts_with("plugin:") { continue }
     let name = j_str(item, "name").trim()
     let connect_ws = connect_workspace(item)
     let enabled = j_bool(item, "enabled", true)

@@ -23,7 +23,7 @@ fn keep_for_awaited(data : String, ev : host_connects::ConnectInboundEvent) -> B
   let parent = if kind == "feishu" && !card { host_connects::feishu_take_inbound_parent(id, ts) } else { "" }
   // (a Telegram reply's too: its words and files, which its update alone carries)
   let snap = telegram_quoted_snap(ev)
-  let event = chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: kind, ack: None }, quoted=parent, quoted_text=snap.text, quoted_files_json=snap.files_json)
+  let event = chat_event_of(host_connects::ConnectInboundEvent::{ ..ev, kind: kind, ack: None, card_choices: [] }, quoted=parent, quoted_text=snap.text, quoted_files_json=snap.files_json)
   let kept = match host_upkeep::awaiting_keep_event(data, id, event) {
     Ok(true) => Some(true)
     // (its chats came meanwhile: taken now, as any)

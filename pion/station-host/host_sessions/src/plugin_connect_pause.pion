@@ -1,0 +1,218 @@
+// Explicit `op_id`-keyed move pause accounting and actor-safe drain dispatch for connect plugins (P1-02).
+//
+// Extracted from `plugin_connect_lifecycle.pion` to keep both files well under the 800-line guideline.
+
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+
+// Explicit `op_id`-keyed move pause accounting (P1-02). No `\n` / `one:` / `batch:` guessing.
+struct PluginMovePauseState {
+  by_op : Map[String, ImmArray[String]]
+  by_id : Map[String, Array[String]]
+  cancelled_ops : Map[String, Bool]
+}
+
+let PLUGIN_MOVE_PAUSES : Mutex[PluginMovePauseState] = Mutex::new(PluginMovePauseState::{
+  by_op: Map::new(),
+  by_id: Map::new(),
+  cancelled_ops: Map::new(),
+})
+
+// Combined built-in + plugin pause drain markers (`op_id -> (remaining, all_ok)`).
+let PAUSING_JOIN : Mutex[Map[String, (Int, Bool)]] = Mutex::new(Map::new())
+
+fn plugin_pause_op_id(prefix : String) -> String {
+  prefix + ":" + station_sys::random_hex(8).unwrap_or(plugin_claim_now().to_string())
+}
+
+fn plugin_move_pause_register_sync(op_id : String, ids : ImmArray[String]) -> Unit {
+  if op_id == "" { return }
+  PLUGIN_MOVE_PAUSES.with_lock(fn(st) {
+    if st.cancelled_ops.contains(op_id) { return }
+    st.by_op.set(op_id, ids)
+    for id in ids {
+      if id == "" { continue }
+      match st.by_id.get(id) {
+        Some(xs) => {
+          if !xs.contains(op_id) { xs.push(op_id) }
+          st.by_id.set(id, xs)
+        }
+        None => st.by_id.set(id, [op_id])
+      }
+    }
+  })
+}
+
+fn plugin_move_pause_add_ids(op_id : String, ids : Array[String]) -> Bool {
+  if op_id == "" || ids.length() == 0 { return true }
+  PLUGIN_MOVE_PAUSES.with_lock(fn(st) {
+    if st.cancelled_ops.contains(op_id) { return false }
+    let prev = match st.by_op.get(op_id) { Some(xs) => xs.to_array(); None => [] }
+    for id in ids {
+      if id == "" { continue }
+      if !prev.contains(id) { prev.push(id) }
+      match st.by_id.get(id) {
+        Some(xs) => {
+          if !xs.contains(op_id) { xs.push(op_id) }
+          st.by_id.set(id, xs)
+        }
+        None => st.by_id.set(id, [op_id])
+      }
+    }
+    st.by_op.set(op_id, prev.to_imm())
+    true
+  })
+}
+
+/// Releases ONLY `op_id` and marks it cancelled so a late drain worker can never re-register it.
+/// Returns `(released_ids, remaining_held_ids)`.
+fn plugin_move_pause_release_op(op_id : String) -> (Array[String], Array[String]) {
+  if op_id == "" { return ([], []) }
+  let (released, still_held) = PLUGIN_MOVE_PAUSES.with_lock(fn(st) {
+    if st.cancelled_ops.length() >= 4096 { st.cancelled_ops.clear() }
+    st.cancelled_ops.set(op_id, true)
+    let ids = match st.by_op.get(op_id) { Some(xs) => xs.to_array(); None => [] }
+    let _ = st.by_op.remove(op_id)
+    let rel : Array[String] = []
+    let held : Array[String] = []
+    for id in ids {
+      match st.by_id.get(id) {
+        Some(xs) => {
+          let kept : Array[String] = []
+          for t in xs { if t != op_id { kept.push(t) } }
+          if kept.length() == 0 {
+            let _ = st.by_id.remove(id)
+            rel.push(id)
+          } else {
+            st.by_id.set(id, kept)
+            held.push(id)
+          }
+        }
+        None => rel.push(id)
+      }
+    }
+    for k in st.by_id.keys() {
+      if !held.contains(k) { held.push(k) }
+    }
+    (rel, held)
+  })
+  (released, still_held)
+}
+
+fn is_plugin_move_paused(instance_id : String) -> Bool {
+  if instance_id == "" { return false }
+  PLUGIN_MOVE_PAUSES.with_lock(fn(st) {
+    match st.by_id.get(instance_id) {
+      Some(xs) => xs.length() > 0
+      None => false
+    }
+  })
+}
+
+fn resume_connects_op(op_id : String, reload : host_connects::ConnectsCtlQueue) -> Unit {
+  let (released, still_held) = plugin_move_pause_release_op(op_id)
+  if released.length() > 0 {
+    for id in released { let _ = reload.send(host_connects::ConnectsCtl::ResumeOne(id)) }
+  } else if still_held.length() == 0 {
+    let _ = reload.send(host_connects::ConnectsCtl::Resume)
+  }
+  host_plugins::connects_changed()
+}
+
+fn finish_pause_marker(pausing : Map[String, Channel[Bool]], token : String, ok : Bool) -> Unit {
+  let done = PAUSING_JOIN.with_lock(fn(m) {
+    match m.get(token) {
+      Some((rem, prev_ok)) => {
+        let next_ok = prev_ok && ok
+        if rem <= 1 {
+          let _ = m.remove(token)
+          Some(next_ok)
+        } else {
+          m.set(token, (rem - 1, next_ok))
+          None
+        }
+      }
+      None => Some(ok)
+    }
+  })
+  match done {
+    Some(all_ok) => match pausing.get(token) {
+      Some(reply) => {
+        let _ = pausing.remove(token)
+        let _ = reply.send(all_ok)
+      }
+      None => ()
+    }
+    None => ()
+  }
+}
+
+fn collect_plugin_runs_for_move_pause(data : String, ids : ImmArray[String], op_id : String) -> Array[PluginConnectRun] {
+  if ids.length() == 0 { return [] }
+  let want : Map[String, Bool] = Map::new()
+  for id in ids {
+    if id != "" { want.set(id, true) }
+  }
+  if want.keys().length() == 0 { return [] }
+  let plugin_ids : Array[String] = []
+  match host_connects::read_connects_config_path_strict(data) {
+    Ok(cs) => {
+      for c in cs {
+        if c.kind == "plugin" && want.contains(c.id) {
+          plugin_ids.push(c.id)
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  if !plugin_move_pause_add_ids(op_id, plugin_ids) {
+    PLUGIN_CONNECTS_SETTLING.unlock()
+    return []
+  }
+  let gone : Array[PluginConnectRun] = []
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if r.instance_id != "" && want.contains(r.instance_id) => {
+          plugin_connect_state_stopping(r.serial)
+          host_runtime::cancel(r.stop)
+          r.inbox.nudge()
+          gone.push(r)
+        }
+        _ => ()
+      }
+    }
+  })
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  gone
+}
+
+/// Actor-safe pause entry: registers `op_id` synchronously before spawning `plugin_move_drain`
+/// and never reads `config.json` or waits on `PLUGIN_CONNECTS_SETTLING` on the actor thread.
+fn pause_connects_with_plugins(w : World, s : Scope, data : String, _home : String, pausing : Map[String, Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : Channel[Bool]) -> Unit {
+  let tok = if op_id != "" { op_id } else { plugin_pause_op_id("pause") }
+  plugin_move_pause_register_sync(tok, ids)
+  pausing.set(tok, reply)
+  PAUSING_JOIN.with_lock(fn(m) { m.set(tok, (2, true)) })
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_move_drain", fn(_s : Scope) -> Unit {
+    let gone = collect_plugin_runs_for_move_pause(data, ids, tok)
+    let ok = if gone.length() == 0 { true } else { drained_in(gone, host_plugins::STOP_BUDGET_MS) }
+    let _ = inbound.send(host_connects::ConnectInboundEvent::{
+      kind: if ok { "drained" } else { "undrained" },
+      connect_id: tok, workspace: "", surface: "", channel: "", thread_ts: "", message_ts: "",
+      author: "", text: "", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
+      explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
+      from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
+    })
+  }) })
+  let joined = ids.to_array().join("\n")
+  if !reload.send(host_connects::ConnectsCtl::Pause(joined, tok)) {
+    PAUSING_JOIN.with_lock(fn(m) { let _ = m.remove(tok) })
+    let _ = pausing.remove(tok)
+    let _ = plugin_move_pause_release_op(tok)
+    let _ = reply.send(false)
+  }
+}

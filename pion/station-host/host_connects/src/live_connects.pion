@@ -27,6 +27,7 @@ pub struct ConnectInboundEvent {
   pub from_bot : Bool
   pub open_thread_id : String
   pub message_position : String
+  pub card_choices : ImmArray[String]
 }
 
 fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Bytes) {
@@ -549,7 +550,7 @@ pub fn connect_worker_fingerprint(data : String, cfg : LiveConnectConfig) -> Str
 
 // What tells the sessions actor a pause it asked for is done (`Pause`).
 pub fn drained_event(kind : String, token : String) -> ConnectInboundEvent {
-  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:"", quoted: "", from_bot: false, open_thread_id: "", message_position: "" }
+  ConnectInboundEvent::{kind:kind,connect_id:token,workspace:"",surface:"",channel:"",thread_ts:"",message_ts:"",author:"",text:"",attachments:None,is_mention:false,bind_runtime:"",bind_profile:"",explicit_runtime: "", explicit_model: "", ack:None,files_json:"", quoted: "", from_bot: false, open_thread_id: "", message_position: "", card_choices: [] }
 }
 
 // The connects the registry lists now, by id.

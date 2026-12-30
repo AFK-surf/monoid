@@ -27,6 +27,7 @@ pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage, trusted~ : Bool 
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
 }
 
@@ -383,7 +384,7 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
     let d = host_plugins::ConnectDriver::new(
       tools, ws, id, m, sha, wasm, wire, env,
       fn(msg) {
-        let _ = inbound.send(host_connects::ConnectInboundEvent::{ ..plugin_inbound_event(msg, trusted~), connect_id })
+        let _ = inbound.send(host_connects::ConnectInboundEvent::{ ..plugin_inbound_event(msg, trusted~), connect_id, card_choices: [] })
       },
       instance_id~,
       config=cfg_proto,
@@ -466,7 +467,7 @@ fn plugin_working_submit(pool : WaitPool, waits : WaitPool, ws : String, connect
   if plugin_id == "" { return }
   let status = if status_text == "" { "idle" } else { "typing" }
   let thread_id = if thread_ts == channel || thread_ts == station_store::WORKSPACE_THREAD { "" } else { thread_ts }
-  let cid = if connect_id.starts_with("plugin:") { connect_id } else { plugin_connect_id(plugin_id, instance_id) }
+  let cid = if connect_id != "" { connect_id } else { plugin_connect_id(plugin_id, instance_id) }
   let job = PluginTypingJob::{ ws, connect_id: cid, channel, thread_id, message_id, status }
   let _ = submit_routed_forward(pool, waits, Job::PluginTyping(job))
 }

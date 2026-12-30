@@ -76,7 +76,7 @@ fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[hos
   let here = field(remote_connects_here(data), "station")
   let d_kind = field(d, "kind")
   let is_plugin = held_by != "" || want_kind == "plugin" || d_kind == "plugin"
-  // Explicit plugin instances ALWAYS encode as `(raw_id, origin_station)` via `connect_known_of`,
+  // Explicit plugin instances use bare config ids and encode as `(raw_id, origin_station)` via `connect_known_of`,
   // never as `("pid@iid", "plugin")`, so A->B migrations resolve `bot-1@A` symmetrically on both ends (P1-01).
   let (id, origin) = match plugin_instance_of_connect(local) {
     Some((_, iid)) if iid != "" => connect_known_of(iid, here)
@@ -233,13 +233,14 @@ fn RemotePost::next(self : RemotePost, got : Result[host_mesh::PeerAnswer, Strin
     }
     AskedRoute => RemotePosted(match self.begun { Some(out) => Ok(out); None => Err("remote connect begin returned no thread") })
     // (a plugin's connect may return string ts or `{messageId, threadId}`, plus optional top-level `threadId`)
-    AskedPost if self.held => RemotePosted(match prop(answer.json(), "result") {
+    AskedPost if self.held || self.kind == "plugin" => RemotePosted(match prop(answer.json(), "result") {
       Str(ts) => Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: field(answer.json(), "threadId") })
       Obj(_) => {
         let r = prop(answer.json(), "result")
+        let has_id = base_codec::json_get(r, "messageId") is Some(Str(_)) || base_codec::json_get(r, "id") is Some(Str(_))
         let ts = if field(r, "messageId") != "" { field(r, "messageId") } else { field(r, "id") }
         let tid = if field(r, "threadId") != "" { field(r, "threadId") } else { field(answer.json(), "threadId") }
-        if ts != "" { Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: tid }) } else { Err("the station holding the connect did not say it was sent") }
+        if ts != "" || has_id { Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: tid }) } else { Err("the station holding the connect did not say it was sent") }
       }
       _ => Err("the station holding the connect did not say it was sent")
     })

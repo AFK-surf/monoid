@@ -228,12 +228,8 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   }
   // (stopped as it is now, or not taken as drained: one added or changed since the pause would hand on what it took)
   if drained != Some(entry_print(entry)) { return Err("this connect changed since it was stopped taking messages: move the station again") }
-  let alt_connect = if jstr(entry,"kind") == "plugin" {
-    let pid = jstr(jget(entry,"plugin"),"pluginId")
-    if pid != "" { "plugin:" + pid + "@" + id } else { "" }
-  } else { "" }
   let threads = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
-    Ok(db) => { let t = threads_of(db,id,here,to,alt_connect=alt_connect); db.close(); t? }
+    Ok(db) => { let t = threads_of(db,id,here,to); db.close(); t? }
     Err(e) => return Err(e.message)
   }
   let fields = match entry { Obj(f) => f; _ => return Err("unknown connect " + id) }

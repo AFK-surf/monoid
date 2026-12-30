@@ -20,6 +20,7 @@ pub enum InboxItem {
   Ask(ChatQuestion)
   // (v1alpha2 connect outbound operations and non-blocking async completions)
   PostV2(ConnectPostReq, Channel[Result[ConnectPostResult, String]])
+  PostV2WithMedia(ConnectPostReq, Channel[Result[ConnectPostResult, String]], String, ImmArray[String])
   Edit(String, String, String, Channel[Result[Unit, String]])
   Delete(String, String, Channel[Result[Unit, String]])
   Typing(ConnectTypingReq, Channel[Result[Unit, String]])
@@ -177,6 +178,24 @@ pub fn ConnectInbox::post_v2(self : ConnectInbox, req : ConnectPostReq, reply : 
   }
 }
 
+/// Releases staged outbound media handles in `media_dir` (idempotent best-effort).
+pub fn release_staged_media(media_dir : String, handles : ImmArray[String]) -> Unit {
+  if media_dir == "" || handles.length() == 0 { return }
+  for h in handles {
+    if safe_media_id(h) { let _ = station_sys::unlink(media_dir + "/" + h) }
+  }
+}
+
+/// A v1alpha2 message send whose staged `handles` in `media_dir` are released once the driver finishes
+/// the send, rejects it on inbox full/closed, or drops it while closing (`reply_inbox_stopped`).
+/// Uses pure `Send` data (`String`, `ImmArray[String]`) so `ConnectInbox` stays strictly `Send`.
+pub fn ConnectInbox::post_v2_with_media(self : ConnectInbox, req : ConnectPostReq, reply : Channel[Result[ConnectPostResult, String]], media_dir : String, handles : ImmArray[String]) -> Unit {
+  if !self.put(InboxItem::PostV2WithMedia(req, reply, media_dir, handles)) {
+    let _ = reply.send(Err("the plugin's connect is not running here"))
+    release_staged_media(media_dir, handles)
+  }
+}
+
 pub fn ConnectInbox::edit(self : ConnectInbox, channel : String, message_id : String, text : String, reply : Channel[Result[Unit, String]]) -> Unit {
   if !self.put(InboxItem::Edit(channel, message_id, text, reply)) {
     let _ = reply.send(Err("the plugin's connect is not running here"))
@@ -229,6 +248,10 @@ fn reply_inbox_stopped(it : InboxItem) -> Unit {
     }
     InboxItem::PostV2(_, reply) => {
       let _ = reply.send(Err("the plugin's connect stopped"))
+    }
+    InboxItem::PostV2WithMedia(_, reply, media_dir, handles) => {
+      let _ = reply.send(Err("the plugin's connect stopped"))
+      release_staged_media(media_dir, handles)
     }
     InboxItem::Edit(_, _, _, reply) => {
       let _ = reply.send(Err("the plugin's connect stopped"))

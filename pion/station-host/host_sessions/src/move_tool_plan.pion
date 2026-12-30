@@ -630,8 +630,9 @@ fn MoveHandle::move_single_connect(
   if !host_upkeep::connect_asking_begin(data, matched_id) {
     return failed_item("connects", item, "connect " + matched_id + " is moving already")
   }
+  let pause_op = plugin_pause_op_id("tool")
   let resume_one = fn() -> Unit {
-    if box.send(Request::ConnectsResumeOne(matched_id)) { wake() }
+    if box.send(Request::ConnectsResume(pause_op)) { wake() }
   }
   let max_resume_rounds = 6
   let mut catchup_round = 0
@@ -647,7 +648,7 @@ fn MoveHandle::move_single_connect(
       return failed_item("connects", item, "the station is stopping")
     }
     let pch : Channel[Bool] = Channel::new(1)
-    if !box.send(Request::ConnectsPause(matched_id, pch)) {
+    if !box.send(Request::ConnectsPause(pause_op, [matched_id].to_imm(), pch)) {
       host_upkeep::connect_asking_end(data, matched_id)
       return failed_item("connects", item, "the station is stopping")
     }
@@ -841,6 +842,7 @@ fn MoveHandle::move_single_connect(
   host_upkeep::connect_asking_end(data, matched_id)
   match r {
     Ok(_) => {
+      match raw_after { Some(entry) => cleanup_moved_plugin_media(data, ws, entry); None => () }
       match promised_root_members_out {
         Some(out) => {
           for rkey in snap_root_members.keys() {

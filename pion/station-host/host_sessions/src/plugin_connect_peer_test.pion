@@ -188,13 +188,13 @@ test "workspace channel: a refused chat gets a safe notice on the original plugi
   let owner = wt_test_owner(a.data)
   let pool = WaitPool::new(1, 4)
   owner.cmft.pool = Some(pool)
-  let ev = host_connects::ConnectInboundEvent::{ ..pcp_event("alice", "room-1", "hello", "msg"), thread_ts: station_store::WORKSPACE_THREAD, explicit_runtime: "", bind_runtime: "" }
+  let ev = host_connects::ConnectInboundEvent::{ ..pcp_event("alice", "room-1", "hello", "msg"), thread_ts: station_store::WORKSPACE_THREAD, explicit_runtime: "", bind_runtime: "", card_choices: [] }
   let _ = station_store::open_plugin_identities("ws_a", [], ["owner@example.com"], trusted=[PCP_ECHO])
   let cfg = "{\"language\":\"en\",\"pluginBinds\":{\"ws_a\":{\"plugin:" + PCP_ECHO + "\":{\"runtime\":\"agy\",\"profile\":\"deleted\"}}}}"
   pcx_ck(station_sys::write_file_atomic(a.data + "/config.json", cfg.to_bytes()), "config")
   pcx_ck(!handle_connect_inbound(Some(w), a.db, owner, ev), "refused")
   let job = match pool.queue.try_recv() { Ok(Some(Job::ConnectRefused(j))) => j; _ => panic("no notice") }
-  let again = host_connects::ConnectInboundEvent::{ ..ev, message_ts: "msg-2" }
+  let again = host_connects::ConnectInboundEvent::{ ..ev, message_ts: "msg-2", card_choices: [] }
   pcx_ck(!handle_connect_inbound(Some(w), a.db, owner, again) && !(pool.queue.try_recv() is Ok(Some(_))), "synthetic mentions do not repeat a refusal")
   job.run(w, a.stop) // No driver yet. A failed post must not suppress the next one.
   pcx_ck(!handle_connect_inbound(Some(w), a.db, owner, again), "still refused")
@@ -254,12 +254,12 @@ test "workspace channel: a forwarded event needs both local approval and the cur
   let root = station_sys::tmpdir() + "/host-sessions-plugin-workspace-" + clock_monotonic_us().to_string()
   let a = pcp_station(root, "st_a")
   pcp_claim(a.data, "st_b", 1L)
-  let ev = host_connects::ConnectInboundEvent::{ ..pcp_event("alice", "room-1", "hello", "p-ws"), thread_ts: station_store::WORKSPACE_THREAD, explicit_runtime: "", bind_runtime: "" }
+  let ev = host_connects::ConnectInboundEvent::{ ..pcp_event("alice", "room-1", "hello", "p-ws"), thread_ts: station_store::WORKSPACE_THREAD, explicit_runtime: "", bind_runtime: "", card_choices: [] }
   let owner = wt_test_owner(a.data)
   let cfg = acp_fixture_json(pcp_workspace_config())
   let mut picks = 0
   let take = fn(peer : String, ts : String) {
-    let rq = build_forward_connect_event("st_b", "ws_a", plugin_route_entry("ws_a", PCP_ECHO), "", host_connects::ConnectInboundEvent::{ ..ev, message_ts: ts })
+    let rq = build_forward_connect_event("st_b", "ws_a", plugin_route_entry("ws_a", PCP_ECHO), "", host_connects::ConnectInboundEvent::{ ..ev, message_ts: ts, card_choices: [] })
     handle_connect_event_db(a.db, a.data, "st_a", Some("ws_a"), 1L, peer, "ws_a", rq, account=Some(fn(e, _bind) {
       picks += 1
       workspace_channel_run(Some(w), a.db, owner, cfg, Some("ws_a"), e, 1L)

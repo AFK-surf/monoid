@@ -575,6 +575,7 @@ fn dispatch_group_local_inbound_cb(
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_ev, quoted=gl.quoted, quoted_text=gl.q_text, quoted_files_json=gl.q_files_j, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::Group(gl))) {
     Handled => Ok("ok")
@@ -638,6 +639,7 @@ fn dispatch_group_local_edit(
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_edit, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupEdit(ge))) {
     Handled => Ok("ok")
@@ -683,6 +685,7 @@ fn dispatch_group_local_stop(
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   match maybe_forward_connect_inbound(w, db, data, remoting, connects, plane, connect_pool, waits, stop, fwd_stop, owner_box=Some(owner.box), groups=Some(owner.group_bridge), local_override=Some(PendingInboundItem::GroupStop(gs))) {
     Handled => Ok("ok")
@@ -790,7 +793,7 @@ fn group_notify_live(
       let surface = text_column(r, "surface")
       let space = text_column(r, "channel")
       let raw_thread_ts = text_column(r, "thread_ts")
-      let thread_ts = if surface.starts_with("plugin:") && (raw_thread_ts == "" || raw_thread_ts == space) {
+      let thread_ts = if surface.starts_with("plugin:") {
         let link_tid = station_store::thread_links_plugin_thread_id(text_column(r, "links"))
         if link_tid != "" { link_tid } else { raw_thread_ts }
       } else {

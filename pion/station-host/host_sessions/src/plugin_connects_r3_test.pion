@@ -130,18 +130,18 @@ test "R3 P1-02 & P1-04: move pause blocks restart until ended and drain timeout 
   PLUGIN_CONNECTS.with_lock(fn(m) { m.set(k, r) })
 
   // Move pause returns false while driver has not closed `ended`
-  let gone_before = collect_plugin_runs_for_move_pause(data, "mv-1", "one:1")
+  let gone_before = collect_plugin_runs_for_move_pause(data, ["mv-1"].to_imm(), "one:1")
   let ok_before = gone_before.length() == 0 || drained_in(gone_before, 20L)
   r3_ck(!ok_before, "pause must not report drained before driver exits")
   r3_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.move", false, [], instance_id="mv-1", home="ws_a"), "move pause keeps restart blocked")
 
   // Once driver ends, subsequent pause succeeds; resume re-allows restart
   plugin_connect_ended(k, r)
-  let gone_after = collect_plugin_runs_for_move_pause(data, "mv-1", "one:2")
+  let gone_after = collect_plugin_runs_for_move_pause(data, ["mv-1"].to_imm(), "one:2")
   let ok_after = gone_after.length() == 0 || drained_in(gone_after, 50L)
   r3_ck(ok_after, "pause reports drained once exited")
-  resume_plugin_move_pause("mv-1")
-  resume_plugin_move_pause("mv-1")
+  let _ = plugin_move_pause_release_op("one:1")
+  let _ = plugin_move_pause_release_op("one:2")
   r3_ck(plugin_connect_may_run(data, "st_a", "ws_a", "acme.move", false, [], instance_id="mv-1", home="ws_a"), "resume clears move pause")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
@@ -208,8 +208,8 @@ test "R3 P1-06: ordinary options, text, multi-select card answers, dedup, multip
   let db = r3_db()
   let now = 1700001000000L
   r3_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','room-1','th-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
-  r3_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s-1','plugin:acme.chat@i1','s-1','plugin:acme.chat:u1','claude','cc','/w','ws_1','tk1',0,0)", []) is Ok(_), "s1")
-  r3_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-1','plugin:acme.chat@i1',0)", []) is Ok(_), "ts1")
+  r3_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s-1','i1','s-1','plugin:acme.chat:u1','claude','cc','/w','ws_1','tk1',0,0)", []) is Ok(_), "s1")
+  r3_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-1','i1',0)", []) is Ok(_), "ts1")
 
   // cards.multiple capability gate
   let multi_card = plugin_card_out("{\"type\":\"options\",\"multiple\":true,\"options\":[{\"label\":\"A\"},{\"label\":\"B\"}]}").unwrap_or("")
@@ -223,10 +223,11 @@ test "R3 P1-06: ordinary options, text, multi-select card answers, dedup, multip
   let ord_card = "{\"type\":\"options\",\"options\":[{\"label\":\"Continue\"},{\"label\":\"Stop\"}]}"
   r3_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','c-ord','agent','s-1','go?',?1,?2)", [base_codec::json_str(ord_card), sql_db::int64_to_json(now)]) is Ok(_), "c-ord")
   let ev_ord = host_connects::ConnectInboundEvent::{
-    kind: "plugin-card", connect_id: "plugin:acme.chat@i1", workspace: "ws_1", surface: "plugin:acme.chat",
+    kind: "plugin-card", connect_id: "i1", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "th-1", message_ts: "c-ord", author: "plugin:acme.chat:u1", text: "Continue",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    card_choices: [],
   }
   r3_ck(plugin_card_pressed(db, now + 1L, ev_ord, home_ws="ws_1"), "ordinary option wakes session")
   r3_ck(!plugin_card_pressed(db, now + 2L, ev_ord, home_ws="ws_1"), "duplicate ordinary option ignored")
@@ -234,15 +235,15 @@ test "R3 P1-06: ordinary options, text, multi-select card answers, dedup, multip
 
   // Text card answer
   r3_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,3,'message','c-txt','agent','s-1','why?','{\"type\":\"text\",\"placeholder\":\"reason\"}',?1)", [sql_db::int64_to_json(now + 3L)]) is Ok(_), "c-txt")
-  let ev_txt = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-txt", text: "ship it" }
+  let ev_txt = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-txt", text: "ship it", card_choices: [] }
   r3_ck(plugin_card_pressed(db, now + 4L, ev_txt, home_ws="ws_1"), "text card answer inserted")
   r3_ck(r3_count(db, "SELECT COUNT(*) AS n FROM entries WHERE author_kind='person' AND text='ship it'") == 1L, "text answer persisted")
 
   // Multi-select answer
   r3_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,5,'message','c-mul','agent','s-1','pick many',?1,?2)", [base_codec::json_str(multi_card), sql_db::int64_to_json(now + 5L)]) is Ok(_), "c-mul")
-  let ev_mul_bad = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "[\"A\",\"Nope\"]" }
+  let ev_mul_bad = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "", card_choices: ["A", "Nope"] }
   r3_ck(!plugin_card_pressed(db, now + 6L, ev_mul_bad, home_ws="ws_1"), "invalid multi option refused")
-  let ev_mul_ok = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "[\"A\",\"B\"]" }
+  let ev_mul_ok = host_connects::ConnectInboundEvent::{ ..ev_ord, message_ts: "c-mul", text: "A, B", card_choices: ["A", "B"] }
   r3_ck(plugin_card_pressed(db, now + 7L, ev_mul_ok, home_ws="ws_1"), "multi-select answer accepted")
 
   // Cross-station cardAnswered round-trip
@@ -262,8 +263,8 @@ test "R3 P1-07: card locator captures instance/thread/message and deduplicates q
   let now = 1700002000000L
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"}]}"
   r3_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','same-ch','th-a',?1),(2,'plugin:acme.chat','same-ch','th-b',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "threads")
-  r3_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('sa','plugin:acme.chat@inst-a','sa','plugin:acme.chat:u','claude','cc','/w','ws_1','ta',0,0),('sb','plugin:acme.chat@inst-b','sb','plugin:acme.chat:u','claude','cc','/w','ws_1','tb',0,0)", []) is Ok(_), "sessions")
-  r3_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'sa','plugin:acme.chat@inst-a',0),(2,'sb','plugin:acme.chat@inst-b',0)", []) is Ok(_), "joins")
+  r3_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('sa','inst-a','sa','plugin:acme.chat:u','claude','cc','/w','ws_1','ta',0,0),('sb','inst-b','sb','plugin:acme.chat:u','claude','cc','/w','ws_1','tb',0,0)", []) is Ok(_), "sessions")
+  r3_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'sa','inst-a',0),(2,'sb','inst-b',0)", []) is Ok(_), "joins")
   r3_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','m-a','agent','sa','q',?1,?2),(2,1,'message','m-b','agent','sb','q',?1,?2)", [base_codec::json_str(card), sql_db::int64_to_json(now)]) is Ok(_), "cards")
   PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
   plugin_card_answered(db, "ws_1", 1L, 1L, "Yes")

@@ -311,10 +311,10 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
         break
       }
     }
+    let del_plan = if del_plugin_ws != "" && del_plugin_id != "" { Some(begin_plugin_delete_cleanup(w, self.data, del_plugin_ws, del_plugin_id, cid)) } else { None }
     match remove_connect(w,self.data,asker_words,cid) {
-      Err(r) => return Some(refused_reply(r))
-      Ok(_) => {
-        if del_plugin_ws != "" { schedule_plugin_instance_cleanup(w, s, self.data, del_plugin_ws, del_plugin_id, cid) }
+      Err(r) => { match del_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }; return Some(refused_reply(r)) }
+      Ok(_) => { match del_plan { Some(plan) => finish_plugin_delete_cleanup(w, s, plan); None => () }
         owner.comma_bridge.clear_auth_failed(cid)
         owner.group_bridge.clear_auth_failed(cid)
         owner.group_bridge.mark_pending_delete(cid)
@@ -751,9 +751,9 @@ fn held_by(plane : Option[host_mesh::PlaneInbox], ws : String, kind : String, ow
   ""
 }
 
-// Stop `ids` (\n-joined) and reply once built-in workers and matching plugin drivers have drained (P1-02).
-fn pause_connects(w : World, s : Scope, data : String, home : String, pausing : Map[String,Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], ids : String, reply : Channel[Bool]) -> Unit {
-  pause_connects_with_plugins(w, s, data, home, pausing, reload, inbound, ids, reply)
+// Stop `ids` under explicit `op_id` and reply once built-in workers and matching plugin drivers have drained (P1-02).
+fn pause_connects(w : World, s : Scope, data : String, home : String, pausing : Map[String,Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], op_id : String, ids : ImmArray[String], reply : Channel[Bool]) -> Unit {
+  pause_connects_with_plugins(w, s, data, home, pausing, reload, inbound, op_id, ids, reply)
 }
 
 // The registrars started on the actor's scope (`run_registrar`, `run_weixin_registrar`).

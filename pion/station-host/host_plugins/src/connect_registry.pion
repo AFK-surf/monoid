@@ -26,6 +26,11 @@ fn ConnectDriver::take_with_bg(self : ConnectDriver, it : InboxItem, bg : Option
     InboxItem::PostV2(req, reply) => {
       let _ = reply.send(self.post_v2(req, bg=bg))
     }
+    InboxItem::PostV2WithMedia(req, reply, media_dir, handles) => {
+      let res = self.post_v2(req, bg=bg)
+      release_staged_media(media_dir, handles)
+      let _ = reply.send(res)
+    }
     InboxItem::Edit(channel, message_id, text, reply) => {
       let _ = reply.send(self.edit(channel, message_id, text, bg=bg))
     }

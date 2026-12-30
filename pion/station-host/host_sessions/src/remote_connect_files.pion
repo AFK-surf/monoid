@@ -241,20 +241,12 @@ fn remote_or_local_download_inbound_files(
                 if surface.starts_with("telegram:") {
                   telegram_download_file(w, data, connect_id, fname, url, stop)
                 } else if surface.starts_with("plugin:") {
-                  let (pid, iid) = match plugin_instance_of_connect(connect_id) {
+                  let (pid, iid) = match plugin_target_of(surface, connect_id) {
                     Some(x) => x
                     None => (surface.slice(7, surface.length()), connect_id)
                   }
                   let mdir = plugin_media_dir_for(data, eff_ws, pid, iid)
-                  let (local_handle, fallback_ref) = if url.starts_with("plugin-handle:") {
-                    let rest = url.slice(14, url.length())
-                    let sep = rest.index_of("|ref:")
-                    if sep >= 0 { (rest.slice(0, sep), rest.slice(sep + 5, rest.length())) } else { (rest, "") }
-                  } else if url.starts_with("plugin-media:") {
-                    ("", url.slice(13, url.length()))
-                  } else {
-                    ("", fid)
-                  }
+                  let (local_handle, fallback_ref) = parse_plugin_media_locator(fid, url)
                   let local_got : Option[Bytes] = if local_handle != "" && is_valid_media_handle(local_handle) {
                     match station_sys::read_file_strict_capped(mdir + "/" + local_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
                       Ok(b) => Some(b)

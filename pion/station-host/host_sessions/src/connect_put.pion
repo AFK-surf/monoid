@@ -769,6 +769,7 @@ fn put_new_connect(cfg : Array[(String,base_codec::Json)], asker : Asker, id : S
   let next : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id))]
   next.push(("enabled",base_codec::json_bool(match prop(input,"enabled") { Bool(b) => b; _ => true })))
   let kind = match prop(input,"kind") { Str(k) => k; _ => "slack" }
+  if kind == "plugin" && id.starts_with("plugin:") { return Err(refusal(400, "plugin connect id must not start with 'plugin:'")) }
   next.push(("kind",base_codec::json_str(kind)))
   next.push(("mode",base_codec::json_str(match field(input,"mode") { "multi-session" | "single-session" => field(input,"mode"); _ => "multi-session" })))
   next.push(("requireMention",base_codec::json_bool(match prop(input,"requireMention") { Bool(b) => b; _ => true })))

@@ -94,9 +94,11 @@ fn mscd_spawn_actor(
   let _ = w
   spawn(s, fn() -> Unit {
     let mut pause_n = 0
+    let op_ids : Map[String, ImmArray[String]] = Map::new()
     while true {
       match box.recv_timeout(5000L) {
-        Ok(Some(Request::ConnectsPause(_, ch))) => {
+        Ok(Some(Request::ConnectsPause(op_id, ids, ch))) => {
+          op_ids.set(op_id, ids)
           pause_n = pause_n + 1
           match pause_calls { Some(a) => { let _ = a.fetch_add(1) }; None => () }
           match seq_events { Some(m) => m.with_lock(fn(xs) { xs.push("pause") }); None => () }
@@ -118,14 +120,20 @@ fn mscd_spawn_actor(
           }
           let _ = ch.send(true)
         }
-        Ok(Some(Request::ConnectsResumeOne(rid))) => {
-          match seq_events { Some(m) => m.with_lock(fn(xs) { xs.push("resume:" + rid) }); None => () }
-          match resumed_calls { Some(a) => { let _ = a.fetch_add(1) }; None => () }
-          match resumed_one_ids { Some(m) => m.with_lock(fn(xs) { xs.push(rid) }); None => () }
-        }
-        Ok(Some(Request::ConnectsResume)) => {
-          match seq_events { Some(m) => m.with_lock(fn(xs) { xs.push("resume-global") }); None => () }
-          match global_resumes { Some(a) => { let _ = a.fetch_add(1) }; None => () }
+        Ok(Some(Request::ConnectsResume(op_id))) => {
+          match op_ids.get(op_id) {
+            Some(ids) if ids.length() == 1 => {
+              let rid = ids[0]
+              match seq_events { Some(m) => m.with_lock(fn(xs) { xs.push("resume:" + rid) }); None => () }
+              match resumed_calls { Some(a) => { let _ = a.fetch_add(1) }; None => () }
+              match resumed_one_ids { Some(m) => m.with_lock(fn(xs) { xs.push(rid) }); None => () }
+            }
+            _ => {
+              match seq_events { Some(m) => m.with_lock(fn(xs) { xs.push("resume-global") }); None => () }
+              match global_resumes { Some(a) => { let _ = a.fetch_add(1) }; None => () }
+            }
+          }
+          let _ = op_ids.remove(op_id)
         }
         Ok(Some(Request::Hold(_, ch))) => { let _ = ch.send(true) }
         Ok(Some(Request::HoldAllOrWait(_, ch))) => { let _ = ch.send(HoldOutcome::Held) }

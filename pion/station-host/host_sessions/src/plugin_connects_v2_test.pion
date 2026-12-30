@@ -129,7 +129,7 @@ test "connect v2: inbound message, edit, card_answered, status, reaction, and v1
     Some(e) => e
     None => panic("expected inbound message")
   }
-  pcv2_ck(iev.connect_id == "plugin:acme.chat@inst-a", "multi-instance connect_id")
+  pcv2_ck(iev.connect_id == "inst-a", "multi-instance connect_id is bare instance id")
   pcv2_ck(iev.surface == "plugin:acme.chat", "surface stays plugin:<plugin_id>")
   pcv2_ck(iev.thread_ts == "th-77", "independent threadId preserved")
   pcv2_ck(iev.quoted == "m-9", "replyTo mapped to quoted")
@@ -324,9 +324,9 @@ test "connect v2: multi-instance kind:plugin config validation, overview redacti
   pcv2_ck(parsed[0].plugin_id == "acme.echo" && parsed[0].plugin_bot_id == "bot-a" && parsed[0].plugin_secret_ref == "sec-a", "instance A fields")
   pcv2_ck(parsed[1].plugin_id == "acme.echo" && parsed[1].plugin_bot_id == "bot-b" && parsed[1].plugin_secret_ref == "sec-b", "instance B fields")
   pcv2_ck(plugin_connect_id("acme.echo", "") == "plugin:acme.echo", "singleton connect_id")
-  pcv2_ck(plugin_connect_id("acme.echo", "echo-a") == "plugin:acme.echo@echo-a", "multi-instance connect_id")
-  pcv2_ck(plugin_of_connect("plugin:acme.echo@echo-a") == Some("acme.echo"), "plugin_of_connect strips instance")
-  pcv2_ck(plugin_instance_of_connect("plugin:acme.echo@echo-b") == Some(("acme.echo", "echo-b")), "instance split")
+  pcv2_ck(plugin_connect_id("acme.echo", "echo-a") == "echo-a", "multi-instance connect_id is bare instance id")
+  pcv2_ck(plugin_target_of("plugin:acme.echo", "echo-a") == Some(("acme.echo", "echo-a")), "plugin_target_of resolves bare instance id")
+  pcv2_ck(plugin_target_of("plugin:acme.echo", "plugin:acme.echo") == Some(("acme.echo", "")), "plugin_target_of resolves singleton")
   // Surface & author isolation for multi-instance connect_id
   let db = pcv2_db()
   let now = 1700000200000L
@@ -395,6 +395,7 @@ test "connect v2: cross-station plugin_remote_event and chat_event_inbound prese
     channel: "room-1", thread_ts: "th-1", message_ts: "p-10", author: "", text: "updated",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    card_choices: [],
   })
   pcv2_ck(field(ce_edit, "type") == "changed", "plugin-edit serializes as changed")
   match chat_event_inbound(db, cfg, ce_edit) {
@@ -461,42 +462,43 @@ test "connect v2 R2 regressions: threadId guard, card isolation, id==pluginId + 
     let fallback = match plugin_event_to_inbound(mk_ev(typ, "", "m-3", ch), trusted=false, now_ms=now) { Some(e) => e; None => panic(typ + " empty threadId should fall back") }
     pcv2_ck(fallback.thread_ts == "room-1", typ + " empty threadId falls back to channel, got " + fallback.thread_ts)
   }
-  // Multi-choice card.answered preserves structured JSON array so comma-containing labels never split (P1-06)
+  // Multi-choice card.answered preserves structured card_choices so comma-containing labels never split (P1-06)
   let multi = match plugin_event_to_inbound(mk_ev("card.answered", "th-1", "m-4", [proto::js("A"), proto::js("B")]), trusted=false, now_ms=now) { Some(e) => e; None => panic("multi-choice card.answered preserved") }
-  pcv2_ck(multi.text == "[\"A\",\"B\"]", "multi-choice preserved as JSON array: " + multi.text)
+  pcv2_ck(multi.card_choices.length() == 2 && multi.card_choices[0] == "A" && multi.card_choices[1] == "B", "multi-choice preserved in card_choices")
 
   // 2) plugin_card_pressed isolates workspace and instance connect_id even on same surface/channel/ts/thread_ts
   let db = pcv2_db()
   let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Approve\",\"action\":\"close\"}]}"
   pcv2_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.chat','room-1','th-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
-  pcv2_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s-a','plugin:acme.chat@inst-a','s-a','plugin:acme.chat:u-1','claude','cc','/w','ws_1','t-a',0,0)", []) is Ok(_), "s-a")
-  pcv2_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-a','plugin:acme.chat@inst-a',0)", []) is Ok(_), "ts-a")
+  pcv2_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s-a','inst-a','s-a','plugin:acme.chat:u-1','claude','cc','/w','ws_1','t-a',0,0)", []) is Ok(_), "s-a")
+  pcv2_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s-a','inst-a',0)", []) is Ok(_), "ts-a")
   pcv2_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,10,'message','c-1','agent','s-a','pick',?1,?2)", [base_codec::json_str(card), sql_db::int64_to_json(now)]) is Ok(_), "e-a")
   let base_card_ev = host_connects::ConnectInboundEvent::{
-    kind: "plugin-card", connect_id: "plugin:acme.chat@inst-a", workspace: "ws_1", surface: "plugin:acme.chat",
+    kind: "plugin-card", connect_id: "inst-a", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "th-1", message_ts: "c-1", author: "plugin:acme.chat:u-1", text: "Approve",
     attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
     explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "",
+    card_choices: [],
   }
-  pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, connect_id: "plugin:acme.chat@inst-b" }, home_ws="ws_1"), "other instance cannot close card")
-  pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, workspace: "ws_other" }, home_ws="ws_1"), "other workspace cannot close card")
-  pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, thread_ts: "th-other" }, home_ws="ws_1"), "other thread_ts cannot close card")
+  pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, connect_id: "inst-b", card_choices: [] }, home_ws="ws_1"), "other instance cannot close card")
+  pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, workspace: "ws_other", card_choices: [] }, home_ws="ws_1"), "other workspace cannot close card")
+  pcv2_ck(!plugin_card_pressed(db, now + 1L, host_connects::ConnectInboundEvent::{ ..base_card_ev, thread_ts: "th-other", card_choices: [] }, home_ws="ws_1"), "other thread_ts cannot close card")
   pcv2_ck(pcv2_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=1 AND n=10") == 0L, "still open after cross-boundary attempts")
   pcv2_ck(plugin_card_pressed(db, now + 2L, base_card_ev, home_ws="ws_1"), "matching ws/instance/thread closes card")
   pcv2_ck(pcv2_count(db, "SELECT COUNT(*) AS n FROM closed_cards WHERE thread=1 AND n=10") == 1L, "closed once matched")
   db.close()
 
-  // 3) cfg.id == pluginId never collapses; secretRef merges cleanly; config lookup & connect_known_of preserve instance
-  pcv2_ck(plugin_connect_id("acme.echo", "acme.echo") == "plugin:acme.echo@acme.echo", "id==pluginId never collapses")
-  pcv2_ck(plugin_instance_of_connect("plugin:acme.echo@acme.echo") == Some(("acme.echo", "acme.echo")), "round-trip split")
+  // 3) cfg.id == pluginId never collides with singleton; secretRef merges cleanly; config lookup & connect_known_of preserve instance
+  pcv2_ck(plugin_connect_id("acme.echo", "acme.echo") == "acme.echo", "explicit id==pluginId uses bare id")
+  pcv2_ck(plugin_target_of("plugin:acme.echo", "acme.echo") == Some(("acme.echo", "acme.echo")), "round-trip target split")
   pcv2_ck(merge_plugin_secret_ref_str("{\"a\":1}", "sec-1").contains("\"secretRef\":\"sec-1\""), "secretRef merged into config")
   pcv2_ck(merge_plugin_secret_ref_str("{\"secretRef\":\"own\"}", "sec-1") == "{\"secretRef\":\"own\"}", "existing secretRef preserved")
-  pcv2_ck(config_connect_lookup_id("plugin:acme.echo@echo-a") == "echo-a", "lookup id extracts instance")
+  pcv2_ck(config_connect_lookup_id("echo-a") == "echo-a", "lookup id keeps bare instance id")
   // Singleton plugin_route_id keeps ("<pid>", "plugin") in connect_known_of without colliding with instance ids.
   pcv2_ck(connect_known_of(host_upkeep::plugin_route_id("ws_a", "acme.echo"), "st_a") == ("acme.echo", "plugin"), "connect_known_of keeps singleton plugin_route_id")
   let cfg_vis = match base_codec::json_parse("{\"connects\":[{\"id\":\"echo-a\",\"kind\":\"plugin\",\"defaultVisibility\":\"hide\",\"bind\":{\"auto\":{\"decisionModel\":\"m\",\"tiers\":{\"low\":{\"runtime\":\"claude\"},\"medium\":{\"runtime\":\"claude\"},\"high\":{\"runtime\":\"claude\"}}}}}]}") { Ok(j) => j; Err(e) => panic(e) }
-  pcv2_ck(connect_visibility(cfg_vis, "plugin:acme.echo@echo-a", false) == "hide", "connect_visibility resolves instance id")
-  pcv2_ck(connect_auto(cfg_vis, "plugin:acme.echo@echo-a", false).is_some(), "connect_auto resolves instance id")
+  pcv2_ck(connect_visibility(cfg_vis, "echo-a", false) == "hide", "connect_visibility resolves instance id")
+  pcv2_ck(connect_auto(cfg_vis, "echo-a", false).is_some(), "connect_auto resolves instance id")
 
   // 4) Activation block prevents kind:plugin start; stop_and_drain_plugin_instance drains before media cleanup
   let data = pcv2_mkdata("r2block")

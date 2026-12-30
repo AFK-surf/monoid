@@ -703,7 +703,7 @@ fn slack_pressed(
         ("session", sj(session)),
         ("turn", sj(tid)),
       ]))
-      let cap_ev = host_connects::ConnectInboundEvent::{ ..ev, kind: "cap-action", channel, thread_ts: thread, message_ts: asked, author: user, text: cap_payload, is_mention: false, files_json: "" }
+      let cap_ev = host_connects::ConnectInboundEvent::{ ..ev, kind: "cap-action", channel, thread_ts: thread, message_ts: asked, author: user, text: cap_payload, is_mention: false, files_json: "", card_choices: [] }
       let on_status = ForwardDone::Cap(pool, ok_job, stale_job, err_job, answered, asked)
       if maybe_forward_cap_action(w, db, data, remoting, connects, plane, pool, waits, stop, cap_ev, on_status) {
         return false
@@ -726,7 +726,7 @@ fn slack_pressed(
         tell_job(words.tr("station.feishu.answerEmpty", []))
         return false
       }
-      let login_ev = host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-login-code", channel: channel, thread_ts: thread, message_ts: asked, author: user, text: code, is_mention: false, files_json: "" }
+      let login_ev = host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-login-code", channel: channel, thread_ts: thread, message_ts: asked, author: user, text: code, is_mention: false, files_json: "", card_choices: [] }
       let here = sfield(remoting.cloud_state(), "station")
       let routed_target = match db.first(
         "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
@@ -776,7 +776,7 @@ fn slack_pressed(
   if said == "" { job(words.tr(if field { "station.feishu.answerEmpty" } else { "station.slack.chooseFirst" }, []), ""); return false }
   // (the press's own time, else now as Slack says a ts: `(wall.now() / 1000).toFixed(6)`, the wall clock's)
   let ts = { let t = slack_press_ts(payload); if t != "" { t } else { let ms = host_shim::wall_ms(); (ms / 1000L).to_string() + "." + (1000000L + (ms % 1000L) * 1000L).to_string().slice(1, 7) } }
-  let message = host_connects::ConnectInboundEvent::{ ..ev, kind: "slack", channel: channel, thread_ts: thread, message_ts: ts, author: user, text: said, is_mention: true }
+  let message = host_connects::ConnectInboundEvent::{ ..ev, kind: "slack", channel: channel, thread_ts: thread, message_ts: ts, author: user, text: said, is_mention: true, card_choices: [] }
   // If this thread is routed to another station, forward the press answer there instead of checking A's local pending_cards.
   let here = sfield(remoting.cloud_state(), "station")
   let routed_target = match db.first(
@@ -1587,6 +1587,18 @@ fn withdraw_card(db : sql_db::Db, bridge : host_connects::CommaBridge, session :
   let changed = db.run_thread_entry_json("INSERT OR IGNORE INTO closed_cards(thread,n,viewer,at) SELECT thread,n,?1,?2 FROM entries WHERE thread=?3 AND ts=?4 AND author_kind='agent' AND author=?1 AND (card IS NOT NULL OR options IS NOT NULL)", [sj(session), sql_db::int64_to_json(host_shim::wall_ms()), sql_db::row_val(thread, "id"), sj(ts)], sql_db::row_val(thread, "id"))
   match changed {
     Ok(n) if n > 0 => {
+      if text_column(thread, "surface").starts_with("plugin:") {
+        let tid_val = match sql_db::row_val(thread, "id") { Num(v, _) => v.to_int64(); _ => 0L }
+        if tid_val > 0L {
+          match db.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 AND author_kind='agent' AND author=?3 LIMIT 1", [sql_db::int64_to_json(tid_val), sj(ts), sj(session)]) {
+            Ok(Some(er)) => {
+              let card_n = match sql_db::row_val(er, "n") { Num(v, _) => v.to_int64(); _ => 0L }
+              if card_n > 0L { plugin_card_ended(db, "", tid_val, card_n, "withdrawn") }
+            }
+            _ => ()
+          }
+        }
+      }
       rows_or_index(on_rows, bridge, [comma_thread_row(sql_db::row_val(thread, "id"))])
       text_result("Card withdrawn.", false)
     }

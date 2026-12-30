@@ -625,7 +625,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
   let failed : Array[base_codec::Json] = []
   match self.pause_connects(w,data,plane,box,ws) {
     Err(e) => failed.push(base_codec::json_obj([("id",base_codec::json_str(ws)),("error",base_codec::json_str(field(e,"error")))]))
-    Ok(stopped) => {
+    Ok((pause_op, stopped)) => {
       let there = match host_upkeep::mapped_of(w,data,ws,to) { Ok(m) => m; Err(_) => Map::new() }
       let _ = host_upkeep::hosted_there(w,data,home,ws,to,there,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) })
       match host_upkeep::connects_in(w,data,home,ws) {
@@ -641,7 +641,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
             let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
             host_upkeep::connect_asking_end(data,id)
             match r {
-              Ok(_) => { moved.push(base_codec::json_str(id)); self.dir_changed() }
+              Ok(_) => { cleanup_moved_plugin_media(data, ws, c); moved.push(base_codec::json_str(id)); self.dir_changed() }
               Err(e) => failed.push(base_codec::json_obj([("id",base_codec::json_str(id)),("error",base_codec::json_str(e))]))
             }
           }
@@ -649,7 +649,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
         Err(e) => failed.push(base_codec::json_obj([("id",base_codec::json_str(ws)),("error",base_codec::json_str(e))]))
       }
       // (those left run again as config.json says; those gone are gone from it)
-      if box.send(Request::ConnectsResume) { wake() }
+      if pause_op != "" && box.send(Request::ConnectsResume(pause_op)) { wake() }
       if box.send(Request::ConnectsChanged) { wake() }
     }
   }

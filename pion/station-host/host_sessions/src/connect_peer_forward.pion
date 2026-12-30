@@ -391,7 +391,7 @@ fn maybe_forward_connect_inbound(
   let ws = if ev.workspace != "" { ev.workspace } else { home_str }
   maybe_broadcast_connect_bots(data, here, home_ws, remoting, connects, plane, connect_pool, stop, ws)
   // (a connect plugin's thread on another station: plugin_connect_peer.pion)
-  let plugin_inst = if ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" { plugin_instance_of_connect(ev.connect_id) } else { None }
+  let plugin_inst = if ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" { plugin_target_of(ev.surface, ev.connect_id) } else { None }
   // Only singleton plugin connects (`iid == ""`) use `plugin_route_id` / `plugin_route_entry`.
   // Explicit multi-instance `kind: "plugin"` entries (`iid != ""`) route as config.json connects by `iid`.
   let (plugin, route_id, entry_opt) = match plugin_inst {
@@ -439,6 +439,15 @@ fn maybe_forward_connect_inbound(
   )) {
     (Some(id), _) => plugin_thread_station(db, ws, id, ev)
     (None, Ok(Some(r))) => (text_column(r, "station"), ev.thread_ts)
+    (None, _) if ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" => {
+      match db.first(
+        "SELECT t.thread_ts AS tts, ct.station AS station FROM threads t JOIN connect_threads ct ON ct.connect=?1 AND ct.channel=t.channel AND ct.thread_ts=t.thread_ts WHERE t.channel=?2 AND t.links LIKE '%\"pluginThreadId\"%' AND json_extract(t.links, '$.pluginThreadId')=?3 LIMIT 1",
+        [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
+      ) {
+        Ok(Some(r)) => (text_column(r, "station"), text_column(r, "tts"))
+        _ => ("", ev.thread_ts)
+      }
+    }
     _ => ("", ev.thread_ts)
   }
   let raw_allow = connect_allowlist_of(entry)
@@ -744,7 +753,7 @@ fn dispatch_connect_inbound(
     return false
   }
   // (a Telegram message changed is an edit as a Slack one is)
-  let ev = if ev.kind == "telegram-edit" { host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-edit" } } else { ev }
+  let ev = if ev.kind == "telegram-edit" { host_connects::ConnectInboundEvent::{ ..ev, kind: "slack-edit", card_choices: [] } } else { ev }
   // (a message of someone else's is the thread's newest now: where it stands goes under none of the bot's before it)
   if ev.kind == "slack" { slack_heard_other(Some(remoting.connect_stands), ev.connect_id, ev.channel, ev.thread_ts) }
   let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")

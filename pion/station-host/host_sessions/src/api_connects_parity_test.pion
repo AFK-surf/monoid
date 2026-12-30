@@ -379,6 +379,7 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let card_cb = Some(ForwardDone::Ack(None))
   let ge = GroupLocalEdit::{
@@ -434,7 +435,7 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
   // and queued card callbacks are told so, for `answered.drop(asked)` to unlock the card.
   let pool = WaitPool::new(1, 8)
   let told : Channel[Bool] = Channel::new(4)
-  acp_unpinned(w, db, pool, host_connects::ConnectInboundEvent::{ ..dummy_ev, connect_id: "grp-1", channel: "sp-1", thread_ts: "top-2" }, [
+  acp_unpinned(w, db, pool, host_connects::ConnectInboundEvent::{ ..dummy_ev, connect_id: "grp-1", channel: "sp-1", thread_ts: "top-2", card_choices: [] }, [
     PendingInboundItem::Direct(dummy_ev, Some(ForwardDone::Ack(Some(told))), QuotedSnap::none()),
     PendingInboundItem::GroupEdit(GroupLocalEdit::{ ..ge, text: "must-not-write" }),
   ])
@@ -510,6 +511,7 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let slc = SlackLoginCodeLocal::{
     ev: login_ev, home: "ws1", channel: "C1", thread: "1.1", asked: "1.5", user: "U1", code: "998877",
@@ -550,7 +552,7 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
   }
 
   // Part B: Pin DB write failure only enqueues err_job on WaitPool (zero synchronous HTTP on actor).
-  acp_unpinned(w, db, pool, host_connects::ConnectInboundEvent::{ ..login_ev, thread_ts: "1.2" }, [PendingInboundItem::SlackLoginCode(slc)])
+  acp_unpinned(w, db, pool, host_connects::ConnectInboundEvent::{ ..login_ev, thread_ts: "1.2", card_choices: [] }, [PendingInboundItem::SlackLoginCode(slc)])
   match pool.queue.try_recv() {
     Ok(Some(Job::SlackPress(j))) => debug_assert(j.tell == "Unconfirmed", "pin-failure Slack card notice must be enqueued to WaitPool")
     _ => debug_assert(false, "expected err_job enqueued on WaitPool")

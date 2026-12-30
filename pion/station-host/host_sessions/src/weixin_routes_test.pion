@@ -398,6 +398,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   let accepted = handle_connect_inbound_in_db(db, dir, Some("ws1"), 1700001000000L, ev)
   debug_assert(accepted == Ok(true), "weixin inbound persisted in DB")
@@ -482,6 +483,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     ..ev,
     thread_ts: "u1@im.wechat.bind-old",
     message_ts: "msg-stale",
+    card_choices: [],
   }
   debug_assert(
     handle_connect_inbound_in_db(db, dir, Some("ws1"), 1700001001000L, stale_ev) == Ok(false),
@@ -580,6 +582,7 @@ test "weixin inbound durable ack, restart state persistence, delete cleanup, and
     from_bot: false,
     open_thread_id: "",
     message_position: "",
+    card_choices: [],
   }
   debug_assert(handle_connect_inbound_in_db(db, dir, Some("ws1"), 1700001001000L, ev_fail).is_err(), "closed DB fails inbound persistence")
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
