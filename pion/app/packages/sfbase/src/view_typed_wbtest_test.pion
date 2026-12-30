@@ -727,3 +727,125 @@ test "live_view_of reads native mark, last_said, and wire JSON, handles empty/nu
   }
   if live_view_of(Option::None) is Some(_) || live_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "files_tabs_view is live non-lasting, decodes wire JSON and native mark, preserves 3-state files_tabs, keeps Int64 front, and rejects bad shapes" {
+  let raw = "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"}],\"front\":0}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"}}"
+  guard files_tabs_view(Some(tt_codec(raw))) is Some(v) else { panic("wire filesTabs not decoded") }
+  if v.tabs.length() != 1 || v.current != "t0" || v.front.path != "src" { panic("decoded filesTabs mismatch") }
+  let params = collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])
+  if topic_policy_keep_by("filesTabs", codec::Json::Object(params), true, true) != 0 || topic_policy_show_kept_by("filesTabs", codec::Json::Object(params), true, true) {
+    panic("filesTabs must be live non-lasting")
+  }
+  let mark = codec::Json::String("filesTabs mark 1")
+  guard core_bus::view_read("filesTabs", raw) is Some(view) else { panic("filesTabs view_read") }
+  if core_bus::view_is_sensitive(view) { panic("filesTabs must not be sensitive") }
+  guard dl_marked(mark, view, fn() { files_tabs_view(Some(mark)) }) == Some(v) else { panic("native mark mismatch") }
+  let src_live : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src_live, "filesTabs", params) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting filesTabs kept in last_said") }
+  let src_none : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Option::None, error: Option::None, version: 0 } } }
+  if files_tabs(src_none, "ws1") is Some(_) { panic("expected None for unanswered filesTabs") }
+  let src_null : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(codec::Json::Null), error: Option::None, version: 1 } } }
+  guard files_tabs(src_null, "ws1") is Some(Option::None) else { panic("expected Some(None) for null filesTabs") }
+  dl_marked(mark, view, fn() {
+    guard files_tabs(src_live, "ws1") is Some(Some(ft)) else { panic("expected Some(Some(tabs))") }
+    if ft.current != "t0" || ft.tabs.length() != 1 || ft.front.path != "src" || ft.tabs[0].front != 0L { panic("files_tabs decoded mismatch") }
+  })
+  // u32 max front stays Int64 without truncation and tab_front_index safely returns 0.
+  let max_raw = "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"}],\"front\":4294967295}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"}}"
+  guard tabs_of(Some(tt_codec(max_raw))) is Some(mt) && mt.tabs[0].front == 4294967295L && tab_front_index(mt.tabs[0]) == 0 else {
+    panic("u32 max front truncated or bad index")
+  }
+  // Lightweight front reader on files.tabs RPC JSON.
+  guard files_tabs_front_of(tt_codec(raw)) is Some(fp) && fp.path == "src" && fp.station == "ws1/st1" else {
+    panic("files_tabs_front_of mismatch")
+  }
+  for bad in [
+    "{}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}],\"front\":-1}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}],\"front\":4294967296}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}],\"front\":1.5}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}}",
+  ] {
+    if files_tabs_view(Some(tt_codec(bad))) is Some(_) { panic("invalid filesTabs accepted: " + bad) }
+  }
+  // Exact fractional u32 rejection must preserve raw JSON text (`codec::parse_json` rounds IEEE-754 Double before `stringify`).
+  let frac_raw = "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}],\"front\":4294967295.0000001}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}}"
+  if core_bus::view_read("filesTabs", frac_raw) is Some(_) { panic("fractional u32 accepted by raw decoder") }
+  let frac_repr = codec::Json::Object(collections::ordered_map_from_array([
+    ("tabs", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String("t0")),
+      ("panes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+        ("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String("/")), ("path", codec::Json::String("")),
+      ]))])),
+      ("front", codec::Json::Number(Double::from_bits(0x41EFFFFFFFE00000UL.reinterpret_as_int64()), Some("4294967295.0000001"))),
+    ]))])),
+    ("current", codec::Json::String("t0")),
+    ("front", codec::Json::Object(collections::ordered_map_from_array([
+      ("station", codec::Json::String("ws1/st1")), ("root", codec::Json::String("/")), ("path", codec::Json::String("")),
+    ]))),
+  ]))
+  if files_tabs_view(Some(frac_repr)) is Some(_) { panic("fractional u32 with raw repr accepted by files_tabs_view") }
+  if files_tabs_view(Option::None) is Some(_) || files_tabs_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "drive_place_view is keep=24 show_kept=true, respects lasting=false, preserves drive_viewer place 3-state including native mark, and rejects bad shapes" {
+  let raw = "{\"at\":42.5,\"of\":100,\"changed\":1798619275483}"
+  guard drive_place_view(Some(tt_codec(raw))) is Some(p) else { panic("wire drivePlace not decoded") }
+  if p.at != 42.5 || p.of != Some(100.0) || p.changed != 1798619275483L { panic("decoded drivePlace mismatch") }
+  let params = drive_params("ws1/st1", "/", "book.txt")
+  if topic_policy_keep_by("drivePlace", codec::Json::Object(params), true, true) != 24 || !topic_policy_show_kept_by("drivePlace", codec::Json::Object(params), true, true) {
+    panic("drivePlace must be keep=24 show_kept=true")
+  }
+  let mark = codec::Json::String("drivePlace mark 1")
+  guard core_bus::view_read("drivePlace", raw) is Some(view) else { panic("drivePlace view_read") }
+  if core_bus::view_is_sensitive(view) { panic("drivePlace must not be sensitive") }
+  guard dl_marked(mark, view, fn() { drive_place_view(Some(mark)) }) == Some(p) else { panic("native mark mismatch") }
+  if topic_policy_lasting_by("drivePlace", codec::Json::Object(params), true) { panic("drivePlace lasting changed") }
+  let src_kept : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() {
+    read_topic_state(src_kept, "drivePlace", params) |> ignore
+    if last_said.v.length() != 0 { panic("non-lasting drivePlace should not enter last_said via read_topic_state") }
+    last_put(src_kept, "drivePlace", params, "drivePlace", mark)
+  })
+  guard drive_place_view(Some(mark)) == Some(p) else { panic("last_said lookup mismatch") }
+  last_said_set([])
+  let at = DriveAt::{ station: "ws1/st1", root: Some("/"), path: "book.txt" }
+  // Native view_mark fed directly into drive_viewer_file.place().
+  dl_marked(mark, view, fn() {
+    let vf_mark = drive_viewer_file(src_kept, at)
+    match (vf_mark.place)() {
+      .LeftAt(a, o) => if a != 42.5 || o != 100.0 { panic("native drive_viewer place wrong") }
+      _ => panic("expected LeftAt from native view_mark")
+    }
+  })
+  let check_place = fn(tv : Topic, want : String) {
+    let s : Source = Source::{ ..made_source(), topic_read: fn(n, _) { if n == "drivePlace" { tv } else { Topic::{ value: Option::None, error: Option::None, version: 0 } } } }
+    let vf = drive_viewer_file(s, at)
+    let got = match (vf.place)() {
+      .NotKnown => "not_known"
+      .NeverLeft => "never_left"
+      .LeftAt(a, o) => "left:" + a.to_string() + ":" + o.to_string()
+    }
+    if got != want { panic("drive_viewer place mismatch: got " + got + " want " + want) }
+  }
+  check_place(Topic::{ value: Option::None, error: Option::None, version: 0 }, "not_known")
+  check_place(Topic::{ value: Option::None, error: Some(codec::Json::String("err")), version: 1 }, "never_left")
+  check_place(Topic::{ value: Some(codec::Json::Null), error: Option::None, version: 1 }, "never_left")
+  check_place(Topic::{ value: Some(tt_codec("{\"at\":0,\"of\":100,\"changed\":1}")), error: Option::None, version: 1 }, "never_left")
+  check_place(Topic::{ value: Some(tt_codec("{\"at\":42,\"changed\":1}")), error: Option::None, version: 1 }, "left:42:0")
+  check_place(Topic::{ value: Some(tt_codec("{\"at\":42.5,\"of\":100,\"changed\":1}")), error: Option::None, version: 1 }, "left:42.5:100")
+  for bad in [
+    "{}",
+    "{\"at\":null,\"changed\":1}",
+    "{\"at\":\"42\",\"changed\":1}",
+    "{\"at\":42,\"changed\":1.5}",
+    "{\"at\":42,\"changed\":9223372036854775808}",
+  ] {
+    if drive_place_view(Some(tt_codec(bad))) is Some(_) { panic("invalid drivePlace accepted: " + bad) }
+  }
+  if drive_place_view(Option::None) is Some(_) || drive_place_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

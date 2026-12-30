@@ -425,3 +425,13 @@ pub fn project_detail_view_of(v : Option[codec::Json]) -> Option[core_bus::Typed
 pub fn live_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLiveView] {
   match view_said("live", v) { Some(core_bus::TypedView::Live(x)) => Some(x); _ => Option::None }
 }
+
+/// The files' page's tabs in a workspace (`filesTabs`, live, non-lasting) as its struct, from the native bus or JSON wire/fixture.
+pub fn files_tabs_view(v : Option[codec::Json]) -> Option[core_bus::TypedFilesTabsView] {
+  match view_said("filesTabs", v) { Some(core_bus::TypedView::FilesTabs(x)) => Some(x); _ => Option::None }
+}
+
+/// Where a file of a drive was left on this device (`drivePlace`, keep=24, show_kept=true) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn drive_place_view(v : Option[codec::Json]) -> Option[core_bus::TypedDrivePlace] {
+  match view_said("drivePlace", v) { Some(core_bus::TypedView::DrivePlace(x)) => Some(x); _ => Option::None }
+}

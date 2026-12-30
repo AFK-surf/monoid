@@ -411,11 +411,16 @@ fn read_share_node(parent : view::View, src : sfbase::Source, station : String, 
       return 0.0
     }
     let place = src.topic("drivePlace", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("root", codec::Json::String(root)), ("path", codec::Json::String(path))]; collections::ordered_map_from_array(pairs) })).get().value
-    let of = settings::number(place, "of")
+    match place {
+      Option::None | Some(codec::Json::Null) => return 0.0
+      _ => ()
+    }
+    guard sfbase::drive_place_view(place) is Some(p) else { return 0.0 }
+    let of = p.of.unwrap_or(0.0)
     if of <= 0.0 {
       return 0.0
     }
-    let at = settings::number(place, "at") / of
+    let at = p.at / of
     if at < 0.0 { 0.0 } else if at > 1.0 { 1.0 } else { at }
   }
   sf::words_node(parent, fn() {

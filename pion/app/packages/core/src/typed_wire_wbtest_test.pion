@@ -123,6 +123,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Projects(_)) => "projects;" + head.stringify()
     Some(core_bus::TypedView::Project(_)) => "project;" + head.stringify()
     Some(core_bus::TypedView::Live(_)) => "live;" + head.stringify()
+    Some(core_bus::TypedView::FilesTabs(_)) => "filesTabs;" + head.stringify()
+    Some(core_bus::TypedView::DrivePlace(_)) => "drivePlace;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1560,6 +1562,68 @@ test "live typed view: native view_mark head round-trips through typed_of preser
   }
   if core_bus::view_read("live", "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1.5}}}") is Some(_) { panic("fractional since accepted") }
   if core_bus::view_read("live", "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":9223372036854775808}}}") is Some(_) { panic("overflow since accepted") }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "filesTabs typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("filesTabs")
+  let raw = "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"}],\"front\":0},{\"id\":\"t1\",\"panes\":[{\"station\":\"ws1/st2\",\"root\":\"/\",\"path\":\"docs\"}],\"front\":4294967295}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"}}"
+  guard core_bus::view_read("filesTabs", raw) is Some(core_bus::TypedView::FilesTabs(snap)) else { panic("bad filesTabs view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::FilesTabs(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("filesTabs not taken") }
+  guard s.value is Some(head) else { panic("no filesTabs value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  let head_text = head.stringify()
+  if tw_rows(s.value) != "filesTabs;" + head_text { panic("tw_rows filesTabs") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::FilesTabs(v)) => {
+      if !physical_equal(v, snap) || v.tabs.length() != 2 || v.tabs.items[1].front != 4294967295L || v.current != "t0" || v.front.path != "src" {
+        panic("filesTabs mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::FilesTabs(v))
+      if tname != "filesTabs" || wire != raw { panic("filesTabs wire semantics wrong: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("filesTabs", wire), Some(core_bus::TypedView::FilesTabs(v))) {
+        panic("filesTabs wire round-trip")
+      }
+    }
+    _ => panic("filesTabs not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "drivePlace typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("drivePlace")
+  let raw = "{\"at\":1234.5,\"of\":9999.25,\"changed\":1798619275483}"
+  guard core_bus::view_read("drivePlace", raw) is Some(core_bus::TypedView::DrivePlace(snap)) else { panic("bad drivePlace view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::DrivePlace(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("drivePlace not taken") }
+  guard s.value is Some(head) else { panic("no drivePlace value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  let head_text = head.stringify()
+  if tw_rows(s.value) != "drivePlace;" + head_text { panic("tw_rows drivePlace") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::DrivePlace(v)) => {
+      if !physical_equal(v, snap) || v.at != 1234.5 || v.of != Some(9999.25) || v.changed != 1798619275483L {
+        panic("drivePlace mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::DrivePlace(v))
+      if tname != "drivePlace" || wire != raw { panic("drivePlace wire semantics wrong: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("drivePlace", wire), Some(core_bus::TypedView::DrivePlace(v))) {
+        panic("drivePlace wire round-trip")
+      }
+    }
+    _ => panic("drivePlace not found by head")
+  }
   tw_off()
   serve_end()
   client.reset()

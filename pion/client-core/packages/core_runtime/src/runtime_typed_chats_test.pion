@@ -111,6 +111,8 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Projects(_)) => other.write_string("pj")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Project(_)) => other.write_string("pd")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Live(_)) => other.write_string("lv")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::FilesTabs(_)) => other.write_string("ft")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::DrivePlace(_)) => other.write_string("dp")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")
@@ -567,4 +569,84 @@ test "runtime: connection goes whole and typed on the bus, updates on change, an
   rtc_must(end_v.length() >= 1 && end_o == "", "cleared connection must be Typed frame(s): " + end_o)
   rtc_must(end_v[end_v.length() - 1].tone is None && end_v[end_v.length() - 1].items.length() == 0, "cleared connection empty")
   core_bus::disable()
+}
+
+test "filesTabs and drivePlace on typed bus deliver native TypedView frames after RPC writes and Value(Null) when absent" {
+  let h = Harness::new()
+  let (sess, _st, station) = rgn_session(h)
+  let ws = IT_WS1
+  sess.core.set_device_drive_place(Some(base_codec::json_null()))
+  sess.core.set_on_device_drive_place_saved(fn(_) { Ok(()) })
+  let _ = core_bus::enable(typed=true)
+  let take_batch = fn(id : Int64) -> (String, Option[core_bus::TypedFilesTabsView], Option[core_bus::TypedDrivePlace]) {
+    let sb = StringBuilder::new()
+    let mut ft : Option[core_bus::TypedFilesTabsView] = None
+    let mut dp : Option[core_bus::TypedDrivePlace] = None
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::FilesTabs(v)) => {
+          sb.write_string("FT")
+          ft = Some(v)
+        }
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::DrivePlace(v)) => {
+          sb.write_string("DP")
+          dp = Some(v)
+        }
+        core_bus::CoreFrameKind::Value(_, core_bus::BusJson::Null) => sb.write_string("N")
+        core_bus::CoreFrameKind::Value(_, _) => sb.write_string("V")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => sb.write_string("D")
+        core_bus::CoreFrameKind::Waiting(_) => sb.write_string("W")
+        _ => sb.write_string("?")
+      }
+    }
+    (sb.to_string(), ft, dp)
+  }
+  // 1) Initial empty filesTabs -> Null Value
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":51,\"subscribe\":{\"topic\":\"filesTabs\",\"workspace\":\"" + ws + "\"}}")
+  let _ = drain_and_emit(sess)
+  let (k1, _, _) = take_batch(51L)
+  let mut err = ""
+  if k1 != "N" { err = "initial filesTabs must be Null: " + k1 }
+  // 2) files.tabs RPC updates prefs and pushes native TypedView::FilesTabs (never Value/Delta)
+  if err == "" {
+    unsafe { pion_rt_test_emitted_clear() }
+    send(h, sess, "{\"id\":52,\"call\":\"files.tabs\",\"params\":{\"workspace\":\"" + ws + "\",\"act\":\"arrive\",\"pane\":{\"station\":\"" + station + "\",\"root\":\"/\",\"path\":\"src\"}}}")
+    let _ = drain_and_emit(sess)
+    let (k2, ft2, _) = take_batch(51L)
+    if k2 != "FT" {
+      err = "filesTabs update must be native TypedView::FilesTabs: " + k2
+    } else {
+      match ft2 {
+        Some(v) => if v.front.path != "src" || v.tabs.length() != 1 { err = "filesTabs payload mismatch: " + v.front.path }
+        None => err = "missing TypedFilesTabsView payload"
+      }
+    }
+  }
+  // 3) Initial absent drivePlace -> Null Value
+  if err == "" {
+    unsafe { pion_rt_test_emitted_clear() }
+    send(h, sess, "{\"id\":53,\"subscribe\":{\"topic\":\"drivePlace\",\"station\":\"" + station + "\",\"root\":\"/\",\"path\":\"notes.md\"}}")
+    let _ = drain_and_emit(sess)
+    let (k3, _, _) = take_batch(53L)
+    if k3 != "N" { err = "initial drivePlace must be Null: " + k3 }
+  }
+  // 4) drive.place RPC stores record and pushes native TypedView::DrivePlace (never Value/Delta)
+  if err == "" {
+    unsafe { pion_rt_test_emitted_clear() }
+    send(h, sess, "{\"id\":54,\"call\":\"drive.place\",\"params\":{\"station\":\"" + station + "\",\"root\":\"/\",\"path\":\"notes.md\",\"at\":12.5,\"of\":100}}")
+    let _ = drain_and_emit(sess)
+    let (k4, _, dp4) = take_batch(53L)
+    if k4 != "DP" {
+      err = "drivePlace update must be native TypedView::DrivePlace: " + k4
+    } else {
+      match dp4 {
+        Some(v) => if v.at != 12.5 || v.of != Some(100.0) { err = "drivePlace payload mismatch" }
+        None => err = "missing TypedDrivePlace payload"
+      }
+    }
+  }
+  core_bus::disable()
+  rtc_must(err == "", err)
 }

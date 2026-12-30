@@ -165,7 +165,7 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
 ///|
 test "drivePlace kept state (version -2/-3) displays retained place and keep_place saves progress without extra topic read" {
   let place_ver : signals::Ref[Int] = signals::ref_new(-2)
-  let place_val : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))]))))
+  let place_val : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("changed", codec::Json::Number(1.0, Option::None))]))))
   let topic_reads : signals::Ref[Int] = signals::ref_new(0)
   let calls : Array[(String, codec::Json)] = []
   let base = made_source(call=fn(name, params, done) {

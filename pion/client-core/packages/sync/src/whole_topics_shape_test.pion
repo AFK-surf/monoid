@@ -1910,3 +1910,109 @@ test "live as sent is Live: empty, full activity.now, producer non-finite/fracti
     if core_bus::view_read("live", raw) is Some(_) { panic("core_bus accepted invalid Live: " + raw) }
   }
 }
+
+test "filesTabs and drivePlace as sent match present shapes and independent wire expectations, with ClientCore evaluator checks" {
+  let rt = effect::Runtime::new()
+  let core = dp_core(rt, HeldStation::new())
+  let ws_params = [("workspace", base_codec::json_str(OPS_WS))]
+  // filesTabs: empty -> Value(Null)
+  match core.evaluate_files_tabs_topic(21L, protocol::Topic::{ name: "filesTabs", params: ws_params }) {
+    Some(protocol::CoreEvent::Value(21L, base_codec::Json::Null, None)) => ()
+    _ => panic("expected Null Value for empty filesTabs")
+  }
+  let pane = "{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/\",\"path\":\"src\"}"
+  match core.handle_wire("{\"id\":22,\"call\":\"files.tabs\",\"params\":{\"workspace\":\"" + OPS_WS + "\",\"act\":\"arrive\",\"pane\":" + pane + "}}") {
+    Some((txt, _)) => if !txt.contains("\"ok\":") { panic("files.tabs arrive failed: " + txt) }
+    None => panic("files.tabs unanswered")
+  }
+  match core.evaluate_files_tabs_topic(23L, protocol::Topic::{ name: "filesTabs", params: ws_params }) {
+    Some(protocol::CoreEvent::View(23L, core_bus::TypedView::FilesTabs(v))) => {
+      ans_is("FilesTabsView", "filesTabs", core_bus::TypedView::FilesTabs(v), "evaluator", full=true)
+      let (_, wire) = core_bus::view_text(core_bus::TypedView::FilesTabs(v))
+      let raw = match base_codec::json_parse(wire) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => panic("invalid filesTabs wire json")
+      }
+      let shaped = base_codec::json_stringify(present::as_shaped("FilesTabsView", raw))
+      if wire != shaped { panic("filesTabs wire mismatch vs as_shaped:\n  got:  " + wire + "\n  want: " + shaped) }
+      guard core_bus::same_view(core_bus::view_read("filesTabs", wire), Some(core_bus::TypedView::FilesTabs(v))) else {
+        panic("filesTabs view_read mismatch")
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::FilesTabs)")
+  }
+  let high_tab = core_bus::TypedFilesTabsView::{
+    tabs: core_bus::Rows::of([
+      core_bus::TypedFilesTab::{
+        id: "t0",
+        panes: core_bus::Rows::of([core_bus::TypedFilesPane::{ station: OPS_WS + "/st1", root: "/", path: "" }]),
+        front: 4294967295L,
+      },
+    ]),
+    current: "t0",
+    front: core_bus::TypedFilesPane::{ station: OPS_WS + "/st1", root: "/", path: "" },
+  }
+  ans_is("FilesTabsView", "filesTabs", core_bus::TypedView::FilesTabs(high_tab), "u32 max front", full=true)
+
+  // Explicit independent normalized wire JSON checks: 1e2 -> 100, -0.0 -> 0, omitted `of` drops key.
+  guard core_bus::view_read("filesTabs", "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}],\"front\":1e2}],\"current\":\"t0\",\"front\":{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}}") is Some(ft_exp) else {
+    panic("1e2 front rejected")
+  }
+  if core_bus::view_text(ft_exp).1 != "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}],\"front\":100}],\"current\":\"t0\",\"front\":{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}}" {
+    panic("1e2 front emit mismatch: " + core_bus::view_text(ft_exp).1)
+  }
+  guard core_bus::view_read("drivePlace", "{\"at\":-0.0,\"changed\":1e2}") is Some(dp_norm) else {
+    panic("-0.0 / 1e2 drivePlace rejected")
+  }
+  if core_bus::view_text(dp_norm).1 != "{\"at\":0,\"changed\":100}" {
+    panic("independent normalized drivePlace mismatch: " + core_bus::view_text(dp_norm).1)
+  }
+  let dp_full = core_bus::TypedDrivePlace::{ at: 1234.5, of: Some(9999.0), changed: 1798619275483L }
+  ans_is("DrivePlace", "drivePlace", core_bus::TypedView::DrivePlace(dp_full), "full", full=true)
+  let dp_no_of = core_bus::TypedDrivePlace::{ at: 10.0, of: None, changed: 42L }
+  ans_is("DrivePlace", "drivePlace", core_bus::TypedView::DrivePlace(dp_no_of), "no of", full=true)
+  let no_of_wire = core_bus::view_text(core_bus::TypedView::DrivePlace(dp_no_of)).1
+  if no_of_wire != "{\"at\":10,\"changed\":42}" {
+    panic("independent omitted-of wire mismatch: " + no_of_wire)
+  }
+  let raw_no_of = base_codec::json_obj([("at", base_codec::json_num(10.0)), ("changed", base_codec::json_int(42))])
+  let shaped_no_of = base_codec::json_stringify(present::as_shaped("DrivePlace", raw_no_of))
+  if no_of_wire != shaped_no_of {
+    panic("drivePlace no-of wire mismatch vs as_shaped: " + no_of_wire + " vs " + shaped_no_of)
+  }
+  // drivePlace evaluator: owner missing -> Waiting
+  match core.evaluate_drive_place_topic(30L, protocol::Topic::{ name: "drivePlace", params: [("station", base_codec::json_str("elsewhere/st")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str("a.txt"))] }) {
+    Some(protocol::CoreEvent::Waiting(30L)) => ()
+    _ => panic("expected Waiting for unheld workspace")
+  }
+  // drivePlace evaluator: absent -> Value(Null)
+  core.set_device_drive_place(Some(base_codec::json_null()))
+  core.set_on_device_drive_place_saved(fn(_) { Ok(()) })
+  let dp_params = [("station", base_codec::json_str(OPS_WS + "/st1")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str("book.txt"))]
+  match core.evaluate_drive_place_topic(31L, protocol::Topic::{ name: "drivePlace", params: dp_params }) {
+    Some(protocol::CoreEvent::Value(31L, base_codec::Json::Null, None)) => ()
+    _ => panic("expected Null Value for absent drivePlace")
+  }
+  // Valid record via drive.place -> View(TypedDrivePlace)
+  match core.handle_wire("{\"id\":32,\"call\":\"drive.place\",\"params\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/\",\"path\":\"book.txt\",\"at\":55.5,\"of\":200}}") {
+    Some((txt, _)) => if !txt.contains("\"ok\":null") { panic("drive.place failed: " + txt) }
+    None => panic("drive.place unanswered")
+  }
+  match core.evaluate_drive_place_topic(33L, protocol::Topic::{ name: "drivePlace", params: dp_params }) {
+    Some(protocol::CoreEvent::View(33L, core_bus::TypedView::DrivePlace(p))) => {
+      if p.at != 55.5 || p.of != Some(200.0) { panic("drivePlace evaluator mismatch") }
+      ans_is("DrivePlace", "drivePlace", core_bus::TypedView::DrivePlace(p), "evaluator", full=true)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::DrivePlace)")
+  }
+  // Corrupt stored record -> Value(Null)
+  let owner = match core.drive_place_owner(OPS_WS + "/st1") { Some(o) => o; None => panic("missing owner") }
+  let bad_key = drive_place_key(owner, OPS_WS + "/st1", "/", "bad.txt")
+  core.set_device_drive_place(Some(base_codec::json_obj([
+    (bad_key, base_codec::json_obj([("at", base_codec::json_str("bad")), ("changed", base_codec::json_int(1))])),
+  ])))
+  match core.evaluate_drive_place_topic(34L, protocol::Topic::{ name: "drivePlace", params: [("station", base_codec::json_str(OPS_WS + "/st1")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str("bad.txt"))] }) {
+    Some(protocol::CoreEvent::Value(34L, base_codec::Json::Null, None)) => ()
+    _ => panic("expected Null Value for corrupt drivePlace record")
+  }
+}

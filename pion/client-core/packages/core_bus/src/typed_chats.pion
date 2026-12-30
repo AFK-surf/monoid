@@ -90,6 +90,8 @@ pub enum TypedView {
   Projects(TypedProjectsView)
   Project(TypedProjectDetailView)
   Live(TypedLiveView)
+  FilesTabs(TypedFilesTabsView)
+  DrivePlace(TypedDrivePlace)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -628,6 +630,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Projects(x), TypedView::Projects(y)) => x == y
     (TypedView::Project(x), TypedView::Project(y)) => x == y
     (TypedView::Live(x), TypedView::Live(y)) => x == y
+    (TypedView::FilesTabs(x), TypedView::FilesTabs(y)) => x == y
+    (TypedView::DrivePlace(x), TypedView::DrivePlace(y)) => x == y
     _ => false
   }
 }
