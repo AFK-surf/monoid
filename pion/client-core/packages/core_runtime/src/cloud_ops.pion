@@ -643,34 +643,22 @@ fn cloud_commit_told_soon(sess : RuntimeSession, ws : String) -> Unit {
 }
 
 /// The pages the views of `wss` committed change told, each once: what each workspace's alone would tell
-/// (`emit_refresh_for` of `CloudCommit`), a page of all of them or of none read again once, not once a workspace.
+/// (`refresh_scoped` of `CloudCommit`), a page of all of them or of none read again once, not once a workspace.
+/// Enqueued and coalesced onto the sliced frame refresh queue (`refresh_cloud_commit_later`) so background cloud
+/// commits yield between topics to foreground `client.focus` and user interactions without exceeding
+/// `FRAME_REFRESHES_MOST` across consecutive commits.
 fn cloud_committed_told(sess : RuntimeSession, wss : Array[String]) -> Unit {
-  if wss.length() == 1 {
-    emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(wss[0]))
-    return
-  }
-  let of : Map[String, Bool] = Map::new()
-  for ws in wss { of.set(ws, true) }
+  // `CloudCommit` already includes unfiltered `"search"` and `"chatSearch"`; consume the flip flag here.
+  let _ = sess.core.take_ui_config_changed_ws()
   for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
-    if name == "workspace" {
-      emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
-        match topic.param("workspace") {
-          Some(base_codec::Json::Str(ws)) => of.contains(ws)
-          _ => true
-        }
-      })
-    } else if name == "chats" {
-      emit_topic_refresh(sess, name, only=fn(topic : protocol::Topic) -> Bool {
-        match topic.param("scope") {
-          Some(base_codec::Json::Str(asked)) if asked != "" && asked != "all" => of.contains(asked)
-          _ => true
-        }
-      })
+    let ws_scope = if name == "workspace" || name == "chats" || name == "chatListPluginData" {
+      Some(wss)
     } else {
-      emit_topic_refresh(sess, name)
+      None
     }
+    refresh_cloud_commit_later(sess, name, wss=ws_scope)
   }
-  emit_archive_ui_config_changes(sess)
+  refresh_cloud_commit_later(sess, "archive", archive_moved=true)
 }
 
 /// `/v1/workspaces/<ws>` read again and committed as `cloud.sync` commits it; `done` once it ended. `told_soon`: a
