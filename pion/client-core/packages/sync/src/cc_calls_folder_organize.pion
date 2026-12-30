@@ -51,9 +51,9 @@ fn ClientCore::call_folder_organize(self : ClientCore,id : Int64,name : String,w
   let names : Map[String,String] = Map::new()
   let folders : Array[b::Json] = []
   for f in folder_summaries(doc,"") {
-    let label = j_str(f,"name")
+    let label = f.name
     if names.contains(label) { continue }
-    names.set(label,j_str(f,"id"))
+    names.set(label,f.id)
     folders.push(b::json_obj([("name",b::json_str(label))]))
   }
   if name == "folders.organizePlan" {

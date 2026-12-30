@@ -119,6 +119,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::BoardDrafts(_)) => "boardDrafts;" + head.stringify()
     Some(core_bus::TypedView::MessagePeek(_)) => "messagePeek;" + head.stringify()
     Some(core_bus::TypedView::WorkspaceWays(_)) => "workspaceWays;" + head.stringify()
+    Some(core_bus::TypedView::Folders(_)) => "folders;" + head.stringify()
+    Some(core_bus::TypedView::Folder(_)) => "folder;" + head.stringify()
     Some(core_bus::TypedView::ChatRow(_)) => "chatRow;" + head.stringify()
     Some(core_bus::TypedView::ChatPeek(_)) => "chatPeek;" + head.stringify()
     Some(core_bus::TypedView::Projects(_)) => "projects;" + head.stringify()
@@ -1569,6 +1571,47 @@ test "projects and project typed views: native view_mark heads round-trip throug
   client.reset()
 }
 
+test "folders and folder typed views: native view_mark head round-trips through typed_of" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let sl = client.subscribe("folders")
+  let sd = client.subscribe("folder")
+  let raw_list = "{\"items\":[{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:folder:blue\",\"rev\":2,\"updatedAt\":1791277200000}],\"nextCursor\":\"1\"}"
+  let raw_detail = "{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:folder:blue\",\"prompt\":\"Keep clean\",\"refs\":[\"https://example.com\"],\"rev\":2,\"updatedAt\":1791277200000,\"sessions\":[\"ws1/st1/s1\"]}"
+  guard core_bus::view_read("folders", raw_list) is Some(core_bus::TypedView::Folders(list_snap)) else { panic("bad folders view") }
+  guard core_bus::view_read("folder", raw_detail) is Some(core_bus::TypedView::Folder(detail_snap)) else { panic("bad folder view") }
+  let ml = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sl.id.to_int64(), core_bus::TypedView::Folders(list_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  let md = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sd.id.to_int64(), core_bus::TypedView::Folder(detail_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(ml, Option::None) || !receive_said(md, Option::None) { panic("folders/folder not taken") }
+  guard sl.value is Some(hl) && sd.value is Some(hd) else { panic("missing heads") }
+  guard hl is codec::Json::String(tl) && tl.starts_with("view ") && hd is codec::Json::String(td) && td.starts_with("view ") else {
+    panic("expected view_mark heads")
+  }
+  if tw_rows(sl.value) != "folders;" + hl.stringify() || tw_rows(sd.value) != "folder;" + hd.stringify() {
+    panic("tw_rows mismatch")
+  }
+  match (typed_of(hl), typed_of(hd)) {
+    (Some(core_bus::TypedView::Folders(vl)), Some(core_bus::TypedView::Folder(vd))) => {
+      if !physical_equal(vl, list_snap) || !physical_equal(vd, detail_snap) { panic("identity mismatch") }
+      if vl.items.length() != 1 || vd.prompt != Some("Keep clean") { panic("payload mismatch") }
+      let (nl, wl) = core_bus::view_text(core_bus::TypedView::Folders(vl))
+      let (nd, wd) = core_bus::view_text(core_bus::TypedView::Folder(vd))
+      if nl != "folders" || nd != "folder" || wl != raw_list || wd != raw_detail {
+        panic("wire mismatch: " + wl + " / " + wd)
+      }
+      if !core_bus::same_view(core_bus::view_read("folders", wl), Some(core_bus::TypedView::Folders(vl))) ||
+      !core_bus::same_view(core_bus::view_read("folder", wd), Some(core_bus::TypedView::Folder(vd))) {
+        panic("wire round-trip mismatch")
+      }
+    }
+    _ => panic("folders/folder not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
 ///|
 test "live typed view: native view_mark head round-trips through typed_of preserving all fields" {
   serve(fn(_) { }) |> ignore
@@ -1695,4 +1738,48 @@ test "fonts typed view: native view_mark head round-trips through typed_of prese
   tw_off()
   serve_end()
   client.reset()
+}
+
+test "folders and folder SWR kept: real Client caches by scope/id, shows version -2 immediately, sends have, and confirms Same" {
+  let sent : Array[String] = []
+  let c = Client::new(fn(x) { sent.push(x) })
+  c.keep(fn(name, _) {
+    if name == "folders" { 8 } else if name == "folder" { 16 } else { 0 }
+  })
+  c.show_kept(fn(name) { name == "folders" || name == "folder" })
+  tw_on()
+  if !c.receive("{\"auth\":{\"conn\":7,\"global\":2,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{},\"vaults\":{}}}") { panic("auth") }
+  let list_p = collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))])
+  let detail_p = collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("id", codec::Json::String("f_1"))])
+  let sl = c.subscribe("folders", params=list_p)
+  let sd = c.subscribe("folder", params=detail_p)
+  let raw_list = "{\"items\":[{\"id\":\"f_1\",\"name\":\"Design\",\"rev\":2,\"updatedAt\":100}]}"
+  let raw_detail = "{\"id\":\"f_1\",\"name\":\"Design\",\"prompt\":\"Keep\",\"refs\":[],\"rev\":2,\"updatedAt\":100,\"sessions\":[]}"
+  guard core_bus::view_read("folders", raw_list) is Some(core_bus::TypedView::Folders(lv)) else { panic("bad folders") }
+  guard core_bus::view_read("folder", raw_detail) is Some(core_bus::TypedView::Folder(dv)) else { panic("bad folder") }
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sl.id.to_int64(), core_bus::TypedView::Folders(lv)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("first folders") }
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(sd.id.to_int64(), core_bus::TypedView::Folder(dv)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("first folder") }
+  c.unsubscribe(sl)
+  c.unsubscribe(sd)
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(sl.id.to_int64(), Some("fl:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("receipt folders") }
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Unsubscribed(sd.id.to_int64(), Some("fd:1")), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("receipt folder") }
+  sent.clear()
+  let sl2 = c.subscribe("folders", params=list_p)
+  let sd2 = c.subscribe("folder", params=detail_p)
+  if sl2.version != -2 || sd2.version != -2 { panic("expected SWR version -2") }
+  if !tw_rows(sl2.value).starts_with("folders;") || !tw_rows(sd2.value).starts_with("folder;") { panic("expected cached typed views") }
+  if sent.length() != 2 || !sent[0].contains("\"have\":\"fl:1\"") || !sent[1].contains("\"have\":\"fd:1\"") {
+    panic("expected outgoing have tokens: " + sent.join(" | "))
+  }
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Same(sl2.id.to_int64()), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("same folders") }
+  if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Same(sd2.id.to_int64()), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("same folder") }
+  if sl2.version != 1 || sd2.version != 1 { panic("expected version 1 after Same") }
+  match (sl2.value, sd2.value) {
+    (Some(hl), Some(hd)) => {
+      guard typed_of(hl) is Some(core_bus::TypedView::Folders(back_l)) && back_l == lv else { panic("folders payload lost on Same") }
+      guard typed_of(hd) is Some(core_bus::TypedView::Folder(back_d)) && back_d == dv else { panic("folder payload lost on Same") }
+    }
+    _ => panic("missing heads after Same")
+  }
+  tw_off()
 }

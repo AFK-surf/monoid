@@ -1726,3 +1726,74 @@ test "router views: settings normalizes unkeyed and keyed to Value+Delta without
     _ => rv_must(false, "expected native TypedView::Settings update")
   }
 }
+
+test "router views: folders and folder normalize to Value without view tag and unkeyed Delta (keyed false and true), and stay TypedView on native bus" {
+  let mk_folders = fn(name : String) -> core_bus::TypedView {
+    core_bus::TypedView::Folders(core_bus::TypedPersonalFoldersView::{
+      items: core_bus::Rows::of([
+        core_bus::TypedPersonalFolderSummary::{ id: "f_1", name, icon: None, rev: 1L, updated_at: 100L },
+      ]),
+      next_cursor: None,
+    })
+  }
+  let mk_folder = fn(prompt : String) -> core_bus::TypedView {
+    core_bus::TypedView::Folder(core_bus::TypedPersonalFolderView::{
+      id: "f_1", name: Some("Design"), gone: None, icon: None, prompt: Some(prompt),
+      refs: Some(core_bus::Rows::of([])), rev: Some(1L), updated_at: Some(100L),
+      sessions: Some(core_bus::Rows::of([])), next_cursor: None,
+    })
+  }
+  let cases : Array[(String, Topic, () -> core_bus::TypedView, () -> core_bus::TypedView)] = [
+    ("folders", Topic::{ name: "folders", params: [("scope", base_codec::json_str("ws1"))] }, fn() { mk_folders("Design") }, fn() { mk_folders("Design 2") }),
+    ("folder", Topic::{ name: "folder", params: [("scope", base_codec::json_str("ws1")), ("id", base_codec::json_str("f_1"))] }, fn() { mk_folder("One") }, fn() { mk_folder("Two") }),
+  ]
+  for c in cases {
+    let (name, topic, make0, make1) = c
+    rv_must(wire_delta_view(name, false) && wire_delta_view(name, true), name + " must be in wire_delta_view")
+    let fake = ProtoFakeDb::new()
+    let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+    let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+    let cur = [make0()]
+    let whole_flag = [false]
+    r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+    r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == name }, fn(_) { () })
+    // Off-bus keyed=false and keyed=true: Value without `"view"` tag, then unkeyed Delta.
+    for keyed in [false, true] {
+      cur[0] = make0()
+      let sid = if keyed { 2L } else { 1L }
+      let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+      match r.handle(CoreRequest::Subscribe(sid, topic, keyed, None, None, SubGen::none())) {
+        Some(CoreEvent::Value(got_id, v, None)) => {
+          rv_must(got_id == sid, name + " first sub id")
+          rv_must(json_equal(v, j0), name + " first value")
+          let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(sid, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+          rv_must(!wire.contains("\"view\":"), name + " off-bus frame must omit view tag: " + wire)
+        }
+        _ => panic(name + " off-bus expected Value first")
+      }
+      rv_must(r.refresh_sub(sid) is None, name + " identical update must be silent")
+      cur[0] = make1()
+      let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+      match r.refresh_sub(sid) {
+        Some(CoreEvent::Delta(got_id, ops, None, false)) => {
+          rv_must(got_id == sid, name + " delta sub id")
+          rv_must(json_equal(apply_keyed(j0, ops), j1), name + " unkeyed delta mismatch")
+        }
+        _ => panic(name + " off-bus expected Delta")
+      }
+    }
+    // Native bus stays TypedView.
+    whole_flag[0] = true
+    cur[0] = make0()
+    match r.handle(CoreRequest::Subscribe(3L, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::View(3L, v)) => rv_must(core_bus::same_view(Some(v), Some(cur[0])), name + " native first TypedView")
+      _ => panic(name + " expected native TypedView first")
+    }
+    rv_must(r.refresh_sub(3L) is None, name + " native identical update is silent")
+    cur[0] = make1()
+    match r.refresh_sub(3L) {
+      Some(CoreEvent::View(3L, v)) => rv_must(core_bus::same_view(Some(v), Some(cur[0])), name + " native update stays TypedView")
+      _ => panic(name + " expected native TypedView update")
+    }
+  }
+}

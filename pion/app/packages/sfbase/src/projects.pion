@@ -693,10 +693,6 @@ pub struct FoldersSnapshot {
   pub error : Option[String]
 }
 
-fn folder_row_of(j : codec::Json) -> FolderRow {
-  let s = Some(j)
-  FolderRow::{ id: settings::text(s, "id"), name: settings::text(s, "name"), icon: settings::text(s, "icon") }
-}
 ///|
 /// Planned side-effect action for a paginated chain, computed purely from tracked topic reads and applied in `reacts`.
 
@@ -817,18 +813,15 @@ fn FolderListChain::plan(self : FolderListChain, src : Source) -> ChainAction {
       missing.push(cur)
     }
     let ts = src.topic("folders", self.page_params(cur)).get()
-    { let subject = (ts.value); match subject {
-      Option::Some(_) => { let v = subject; {
-        if settings::flag(v, "staleCursor") {
-          return ChainAction::Reset
-        }
-        let page_nc = settings::opt_text(v, "nextCursor")
+    match folders_view_of(ts.value) {
+      Some(fv) => {
+        let page_nc = fv.next_cursor
         if i < cs.length() - 1 && page_nc != cs[i + 1] {
           return ChainAction::SetCursors(collections::array_slice_clamp(cs, 0, i + 1), true)
         }
-      } }
+      }
       None => ()
-    } }
+    }
   }
   if !missing.is_empty() {
     ChainAction::Lease(missing)
@@ -891,13 +884,9 @@ pub fn FolderListChain::read(self : FolderListChain, src : Source) -> FoldersSna
   let cs = self.cursors.get()
   let out : Array[FolderRow] = []
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let mut total = 0
-  let mut unclassified_count = 0
-  let mut cross_count = 0
   let mut loading = false
   let mut error : Option[String] = Option::None
   let mut next_cursor : Option[String] = Option::None
-  let mut stale = false
   for i, cur in cs {
     let p = self.page_params(cur)
     let ts = src.topic("folders", p).get()
@@ -905,39 +894,30 @@ pub fn FolderListChain::read(self : FolderListChain, src : Source) -> FoldersSna
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let subject = (ts.value); match subject {
+    match ts.value {
       None => loading = true
-      Option::Some(_) => { let v = subject; {
-        if settings::flag(v, "staleCursor") {
-          stale = true
-          break
-        }
-        if i == 0 {
-          total = settings::number(v, "total").to_int()
-          unclassified_count = settings::number(v, "unclassifiedCount").to_int()
-          cross_count = settings::number(v, "crossCount").to_int()
-        }
-        for raw in settings::items(v, "items") {
-          let row = folder_row_of(raw)
-          if row.id != "" && !collections::ordered_map_contains_mapkey(seen, row.id) {
-            seen.set(row.id, true)
-            out.push(row)
+      Some(_) =>
+      match folders_view_of(ts.value) {
+        Some(fv) => {
+          for raw in fv.items.items {
+            if raw.id != "" && !collections::ordered_map_contains_mapkey(seen, raw.id) {
+              seen.set(raw.id, true)
+              out.push(FolderRow::{ id: raw.id, name: raw.name, icon: raw.icon.unwrap_or("") })
+            }
           }
-        }
-        let page_nc = settings::opt_text(v, "nextCursor")
-        if i < cs.length() - 1 {
-          if page_nc != cs[i + 1] {
+          let page_nc = fv.next_cursor
+          if i < cs.length() - 1 {
+            if page_nc != cs[i + 1] {
+              next_cursor = page_nc
+              break
+            }
+          } else {
             next_cursor = page_nc
-            break
           }
-        } else {
-          next_cursor = page_nc
         }
-      } }
-    } }
-  }
-  if stale {
-    return FoldersSnapshot::{ items: [], total: 0, unclassified_count: 0, cross_count: 0, has_more: false, loading: true, error: Option::None }
+        None => ()
+      }
+    }
   }
   let has_more = match next_cursor {
     Some(nc) if nc != "" => !cs.contains(Some(nc))
@@ -945,9 +925,9 @@ pub fn FolderListChain::read(self : FolderListChain, src : Source) -> FoldersSna
   }
   FoldersSnapshot::{
     items: out,
-    total: total,
-    unclassified_count: unclassified_count,
-    cross_count: cross_count,
+    total: 0,
+    unclassified_count: 0,
+    cross_count: 0,
     has_more: has_more,
     loading: loading,
     error: error,
@@ -963,7 +943,7 @@ pub fn FolderListChain::load_more(self : FolderListChain, src : Source) -> Unit 
   let cs = self.cursors.untracked()
   let last_cur = cs[cs.length() - 1]
   let ts = src.topic("folders", self.page_params(last_cur)).untracked()
-  match settings::opt_text(ts.value, "nextCursor") {
+  match collections::opt_bind(folders_view_of(ts.value), fn(fv) { fv.next_cursor }) {
     Some(nc) if nc != "" && !cs.contains(Some(nc)) => {
       let next = cs.copy()
       next.push(Some(nc))
