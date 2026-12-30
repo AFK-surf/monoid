@@ -370,84 +370,78 @@ test "opener stopped: a chat on its way to another station stays where what it w
 
 test "opener stopped: a chat that is stopped on its way to another station is over and told so once, and its leader, though its store is not read once as that is done" (w : World) {
   station_sys::set_world(w)
-  // ("its state": what its agent said of the turn that is held. "held": whether one is, which is looked at once what waited beside it
-  // is let go of. "over": whether that turn is over yet, as the move ends)
-  for why in ["rate_limit", "auth"] { for beside in [false, true] { for c in [("its state", "button"), ("its state", "hub"), ("its state", "thread"), ("held", ""), ("over", "button"), ("over", "hub"), ("over", "thread")] {
+  // ("its state": what its agent said of the turn that is held. "over": whether that turn is over yet, as the move ends)
+  for why in ["rate_limit", "auth"] { for c in [("its state", ""), ("over", "button"), ("over", "hub"), ("over", "thread")] {
     let (unread, by) = c
-    let at = why + ", " + unread + " not read" + (if by == "" { "" } else { ", by " + by }) + (if beside { ", a message beside it: " } else { ": " })
+    let at = why + ", " + unread + " not read" + (if by == "" { ": " } else { ", by " + by + ": " })
     let it = hco_on_its_way(w, why)
     let (db, owner) = (it.a.db, it.owner)
-    if beside { it.says(4, "and this, please") }
     scope(w, fn(s : Scope) -> Unit {
       let mut failed : Array[String] = []
-      match unread {
-        "its state" => { failed = co_fails_after(db, "SELECT * FROM turns WHERE session_key=?1 AND (kind!='title'"); it.stops(s, by, 5) }
-        "over" => it.stops(s, by, 5)
-        _ => {
-          // (the last that is done before that is read)
-          let last = fn() -> Unit { failed = co_fails_after(db, "SELECT 'the next'"); let _ = db.first("SELECT 'the next'", []) }
-          if beside {
-            sched_must(stop_session_at(db, owner, LR_KEY, waiting_jobs(it.a.dir), 10500L, fn() -> Result[Unit, (Int, String)] {
-              sched_must(post_session_notice(w, db, it.a.dir, LR_KEY, "station.notice.stopped").is_ok(), at + "said")
-              last()
-              Ok(())
-            }).is_ok(), at + "stopped")
-          } else {
-            sched_must(stop_moving_turn(owner, LR_KEY), at + "stopped")
-            last()
-            idle_stop_over(db, owner, LR_KEY, 10500L, tells=false, said=false)
-          }
-        }
-      }
+      if by == "" {
+        sched_must(stop_moving_turn(owner, LR_KEY), at + "stopped")
+        failed = ot_next_fails(db)
+        idle_stop_over(db, owner, LR_KEY, 10500L, tells=false, said=false)
+      } else { it.stops(s, by, 5) }
       let now = if unread == "over" { (it.told(), 1) } else { (it.told(), it.heard()) }
-      sched_must(now == (if unread == "held" && !beside { (0, 0) } else { (1, 1) }), at + "told at once " + hco_both(now))
+      sched_must(now == (1, 1), at + "told at once " + hco_both(now))
       if unread == "over" { failed = co_fails_after(db, "SELECT COALESCE(outcome || ', '") }
       let all = it.called_off(s, at)
-      let what = match unread { "its state" => "SELECT declared,need FROM turns"; "held" => "SELECT * FROM turns WHERE session_key=?1"; _ => "SELECT 1 FROM turns WHERE id=?1" }
+      let what = if unread == "over" { "SELECT 1 FROM turns WHERE id=?1" } else { "SELECT declared,need FROM turns" }
       sched_must(failed.join(" | ").contains(what), at + "not read: " + failed.join(" | "))
       sched_must(all == (1, 1), at + "in all " + hco_both(all))
     })
-  } } }
+  } }
 }
 
-test "opener stopped: a chat that is stopped twice as it goes to another station, its turns not read either time, is told so once for each time that it was on its way, and its leader" (w : World) {
+// The next that is asked of store `db` fails: what that was.
+fn ot_next_fails(db : sql_db::Db) -> Array[String] { let failed = co_fails_after(db, "SELECT 'the next'"); let _ = db.first("SELECT 'the next'", []); failed }
+
+test "opener stopped: a chat that is stopped on its way to another station is told so once, and its leader, whatever its store does not take or read then, and however it is stopped or archived again before that move ends" (w : World) {
   station_sys::set_world(w)
-  // (a message waits beside it the first time, so both are told then. "again": the same move is stopped twice; "later": the next)
-  for why in ["rate_limit", "auth"] { for second in ["again", "later"] {
-    let at = why + ", " + second + ": "
+  // (a message waits beside it, so its chat is told as that is let go of. `refused`: its store does not take those words. What is asked
+  // of the store next fails too, and (`unread`) the first as that move ends)
+  for why in ["rate_limit", "auth"] { for refused in [false, true] { for then in ["", "button", "hub", "thread", "archived", "archived by an agent"] { for unread in [false, true] {
+    let at = why + (if refused { ", not told then" } else { "" }) + (if then == "" { "" } else { ", then " + then }) + (if unread { ", not read as it ends: " } else { ": " })
     let it = hco_on_its_way(w, why)
     let (db, owner) = (it.a.db, it.owner)
-    // (the turn that is held is looked at next)
-    let unread = fn() -> Array[String] { let failed = co_fails_after(db, "SELECT 'the next'"); let _ = db.first("SELECT 'the next'", []); failed }
-    let was_unread = fn(failed : Array[String]) -> Unit { sched_must(failed.join(" | ").starts_with("SELECT * FROM turns WHERE session_key=?1"), at + "not read: " + failed.join(" | ")) }
     it.says(4, "and this, please")
+    if refused { it.full("not_said", "INSERT ON entries WHEN NEW.notice LIKE '%station.notice.stopped%'") }
     scope(w, fn(s : Scope) -> Unit {
       let mut failed : Array[String] = []
-      sched_must(stop_session_at(db, owner, LR_KEY, waiting_jobs(it.a.dir), 10500L, fn() -> Result[Unit, (Int, String)] {
-        sched_must(post_session_notice(w, db, it.a.dir, LR_KEY, "station.notice.stopped").is_ok(), at + "said")
-        failed = unread()
-        Ok(())
-      }).is_ok(), at + "stopped")
-      was_unread(failed)
-      let once = (it.told(), it.heard())
-      sched_must(once == (1, 1) && it.ended() == "", at + "told at once " + hco_both(once) + ", its turn " + it.ended())
-      let (token, turn) = if second == "again" { (7L, "t-1") } else { (8L, "t-2") }
-      if second == "later" {
-        it.moved(s, "stays")
-        lr_run(it.a, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-2',?1,'message',10600)")
-        owner.failover.handoff_in_flight.set(LR_KEY, token)
-        owner.failover.handoff_cancels.set(LR_KEY, (token, host_runtime::CancelToken::new()))
-      }
-      sched_must(stop_moving_turn(owner, LR_KEY), at + "stopped then")
-      let failed = unread()
-      idle_stop_over(db, owner, LR_KEY, 10700L, tells=false, said=false)
-      was_unread(failed)
-      it.moved(s, "stays", token~, turn~)
-      let all = (it.told(), it.heard())
-      sched_must(all == (if second == "again" { (1, 1) } else { (2, 2) }) && lr_one(it.a, "SELECT count(*) || '' AS v FROM turns WHERE session_key=?1 AND ended_at IS NULL") == "0", at + "in all " + hco_both(all))
+      let stopped = stop_session_at(db, owner, LR_KEY, waiting_jobs(it.a.dir), 10500L, fn() -> Result[Unit, (Int, String)] {
+        let said = post_session_notice(w, db, it.a.dir, LR_KEY, "station.notice.stopped")
+        failed = ot_next_fails(db)
+        match said { Ok(_) => Ok(()); Err(e) => Err((500, e.message)) }
+      })
+      sched_must(stopped.is_err() == refused && failed.length() == 1 && it.told() == (if refused { 0 } else { 1 }), at + "told then " + it.told().to_string() + ", not read: " + failed.join(" | "))
+      if refused { jno_must_run(db, "DROP TRIGGER not_said", []) }
+      if then.starts_with("archived") { it.archived(then != "archived") } else if then != "" { it.stops(s, then, 7) }
+      if unread { failed = co_fails_after(db, "SELECT COALESCE(outcome || ', '") }
+      let all = it.called_off(s, at)
+      sched_must(all == (1, 1) && failed.length() == 1, at + "in all " + hco_both(all) + ", not read: " + failed.join(" | "))
     })
-    it.closed(at)
-  } }
+  } } } }
+}
+
+test "opener stopped: a chat that is stopped on its way to another station, and on its next way again, is told so each time, and its leader" (w : World) {
+  station_sys::set_world(w)
+  for why in ["rate_limit", "auth"] {
+    let it = hco_on_its_way(w, why)
+    let held = it.owner.failover.handoff_rate_limit_runs[LR_KEY]
+    scope(w, fn(s : Scope) -> Unit {
+      it.stops(s, "button", 5)
+      it.moved(s, "stays")
+      lr_run(it.a, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t-2',?1,'message',10600)")
+      it.owner.failover.handoff_in_flight.set(LR_KEY, 8L)
+      it.owner.failover.handoff_rate_limit_runs.set(LR_KEY, HandoffParkedRun::{ ..held, token: 8L, run: r2_make_run("prof-1", "t-2", ["prof-1"]) })
+      it.stops(s, "button", 6)
+      it.moved(s, "stays", token=8L, turn="t-2")
+      let all = (it.told(), it.heard())
+      sched_must(all == (2, 2) && lr_one(it.a, "SELECT count(*) || '' AS v FROM turns WHERE session_key=?1 AND detail='other: stopped'") == "2", why + ": in all " + hco_both(all))
+    })
+    it.closed(why + ": ")
+  }
 }
 
 test "opener stopped: the turn of a chat that is stopped on its way to another station is over once the store takes that, though it took that neither then nor as the move ended, and both are told of it once" (w : World) {

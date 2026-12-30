@@ -93,7 +93,7 @@ fn co_fails_after(db : sql_db::Db, before : String) -> Array[String] {
   let failed : Array[String] = []
   let mut armed = false
   db.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], rows : Int, _steps : Int) -> Unit {
-    if rows < 0 { failed.push(sql); let _ = db.stop_off() }
+    if rows < 0 && armed && failed.length() == 0 { failed.push(sql); let _ = db.stop_off() }
     if !armed && sql.starts_with(before) { armed = true; cac_check(unsafe { db.stop_on(word) }, "the next one fails") }
   }))
   failed

@@ -337,13 +337,8 @@ fn on_its_way(owner : TurnOwner, key : String) -> Bool { owner.failover.handoff_
 /// handoff goes on with, is not taken up again here, nor there. False: it is on its way nowhere, or, after a restart, that is
 /// not known yet.
 fn stop_moving_turn(owner : TurnOwner, key : String) -> Bool {
-  let _ = owner.failover.handoff_rate_limit_runs.remove(key)
   match owner.failover.handoff_in_flight.get(key) {
-    Some(token) if token > 0L => {
-      if owner.failover.handoff_stopped_tokens.get(key) != Some(token) { let _ = owner.failover.handoff_stops_told.remove(key) }
-      owner.failover.handoff_stopped_tokens.set(key, token)
-      true
-    }
+    Some(token) if token > 0L => { owner.failover.handoff_stopped_tokens.set(key, token); true }
     _ => false
   }
 }
@@ -355,13 +350,11 @@ fn moving_wait_stopped(owner : TurnOwner, key : String) -> Unit {
   cancel_in_flight_handoff(owner, key)
 }
 
-/// The turn that is held of session `key` while it is on its way to another station: "" for none, or none that is not over.
-fn held_on_its_way(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[String, sql_db::SqlError] {
-  if !on_its_way(owner, key) || owner.active.contains(key) || owner.failover.owed.by.contains(key) { return Ok("") }
-  match standing_turn(db, key)? {
-    Some(last) if sql_db::row_val(last, "ended_at") is Null => Ok(text_column(last, "id"))
-    _ => Ok("")
-  }
+/// The turn that is held of session `key` while it is on its way to another station, taken out: who takes it ends it and tells of
+/// that, so both are done once. "": none is held, or that was done.
+fn take_held_turn(owner : TurnOwner, key : String) -> String {
+  let token = match owner.failover.handoff_in_flight.get(key) { Some(t) => t; None => return "" }
+  match take_parked_rate_limit_run(owner, key, token) { Some(p) => p.run.turn; None => "" }
 }
 
 /// That turn, `turn`, is over as a person stopped it. Its chat is told so now (`says`: not where it was as what waited beside it was
@@ -376,35 +369,26 @@ fn held_turn_over(db : sql_db::Db, owner : TurnOwner, key : String, turn : Strin
 }
 
 /// Session `key` was stopped with no turn at work: the turn that is held of it is over, its chat told so here unless it was as the rest
-/// was let go of (`said`), else its leader is told of that rest alone (`tells`). One that cannot be read now is over, and told of where
-/// that rest was not, as the handoff ends (`stopped_turn_settled`).
+/// was let go of (`said`), else its leader is told of that rest alone (`tells`).
 fn idle_stop_over(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, tells~ : Bool, said~ : Bool) -> Unit {
-  let held = held_on_its_way(db, owner, key)
-  if held is Err(_) && said { owner.failover.handoff_stops_told.set(key, true) }
-  match held {
-    Ok(turn) if turn != "" => held_turn_over(db, owner, key, turn, now_ms, says=!said)
-    _ => if tells { idle_stop_told(owner, key, now_ms) }
-  }
+  let turn = take_held_turn(owner, key)
+  if turn != "" { held_turn_over(db, owner, key, turn, now_ms, says=!said) } else if tells { idle_stop_told(owner, key, now_ms) }
 }
 
 /// The same as session `key` is archived: its leader is told where a person did that.
 fn held_turn_archived(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, by_person : Bool) -> Unit {
-  match held_on_its_way(db, owner, key) {
-    Ok(turn) if turn != "" => { let _ = stop_moving_turn(owner, key); held_turn_over(db, owner, key, turn, now_ms, says=false, tells=by_person) }
-    _ => ()
-  }
+  let turn = take_held_turn(owner, key)
+  if turn == "" { return }
+  let _ = stop_moving_turn(owner, key)
+  held_turn_over(db, owner, key, turn, now_ms, says=false, tells=by_person)
 }
 
-/// Turn `turn` of session `key`, which was held for a handoff that has ended now and which a person stopped before, is over at the
-/// latest now. Where it could not be read then that it was held, no end is owed of it (`held_turn_over`), nor written yet: its chat and
-/// its leader are told so now, unless they were (`handoff_stops_told`). `gone`: it went all the same, and nobody is told here.
-fn stopped_turn_settled(w : World, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, data : String, key : String, turn : String, now_ms : Int64, gone~ : Bool = false) -> Unit {
-  if db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)]) is Ok(Some(_)) {
-    let owed = owner.failover.owed.by.contains(key)
-    let untold = !owed && !gone && !owner.failover.handoff_stops_told.contains(key)
-    match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, say=untold, owe=!owed, tells=untold) { Err(e) => io_eprintln(w, e); Ok(_) => () }
-    owner.notices.look = true
-  }
+/// Turn `turn` of session `key`, which was held for a handoff that has failed now and which a person stopped before, is over at the
+/// latest now. Held till now (`parked`), the stop was cut short by an error before it was told of, so that is done here.
+fn stopped_turn_settled(w : World, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, data : String, key : String, turn : String, parked : Option[HandoffParkedRun], now_ms : Int64) -> Unit {
+  if parked.is_some() { held_turn_over(db, owner, key, turn, now_ms) }
+  // (its end is owed by now: one that is not taken here is written yet, as any)
+  match finish_stopped_with(Some(w), engine, db, data, key, turn, now_ms, say=false, owe=false) { Err(e) => io_eprintln(w, e); Ok(_) => () }
 }
 
 /// Whether a person stopped the turn held for handoff `token` of session `key`, the mark taken out.
@@ -433,13 +417,13 @@ fn rate_limit_handoff_failed_settle(
   error_msg : String,
   now_ms : Int64,
 ) -> Bool {
-  // (no station had one free: none is asked again for a while, `handoff_in_cooldown`)
-  if subscription_only && !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    stopped_turn_settled(w, engine, db, owner, data, key, turn, now_ms)
+    stopped_turn_settled(w, engine, db, owner, data, key, turn, parked, now_ms)
     return true
   }
   if !subscription_only || retain_in_flight { return false }
+  // (no station had one free: none is asked again for a while, `handoff_in_cooldown`)
+  owner.failover.handoff_failed_at.set(key, now_ms)
   match parked {
     Some(p) => rate_limit_paid_fallback(Some(w), Some(s), engine, db, owner, key, p.run, p.leaving_id, error_msg, now_ms, p.on_start)
     None => false
@@ -514,11 +498,11 @@ fn auth_handoff_failed_settle(
   retain_in_flight : Bool,
   now_ms : Int64,
 ) -> Bool {
-  if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if stopped {
-    stopped_turn_settled(w, engine, db, owner, data, key, turn, now_ms)
+    stopped_turn_settled(w, engine, db, owner, data, key, turn, parked, now_ms)
     return true
   }
+  if !retain_in_flight { owner.failover.handoff_failed_at.set(key, now_ms) }
   if !subscription_only || retain_in_flight { return false }
   match parked {
     Some(p) => auth_paid_fallback(Some(w), Some(s), engine, db, owner, key, p.run, p.tried, now_ms, p.on_start)

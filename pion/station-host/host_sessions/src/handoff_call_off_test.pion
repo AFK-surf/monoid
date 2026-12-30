@@ -157,7 +157,8 @@ fn hco_on_its_way(w : World, why : String) -> HcoOnItsWay {
   owner.failover.handoff_in_flight.set(LR_KEY, 7L)
   owner.failover.handoff_active_jobs.set(LR_KEY, true)
   owner.failover.handoff_cancels.set(LR_KEY, (7L, host_runtime::CancelToken::new()))
-  let engine = r2_test_engine(a.dir, owner.events)
+  if why == "rate_limit" || why == "auth" { owner.failover.handoff_rate_limit_runs.set(LR_KEY, HandoffParkedRun::{ token: 7L, run: r2_make_run("prof-1", "t-1", ["prof-1"]), leaving_id: "", tried: [], on_start: None }) }
+  let engine = hs_engine(a.dir)
   owner.failover.owed = engine.owed
   let _ = csh_chat_seed_native(a.db, a.dir, "p", "ws-1", 0)
   owner.active.set("p", r2_make_run("prof-1", "p-turn", ["prof-1"]))
@@ -369,7 +370,7 @@ test "handoff_call_off: a chat archived on its way to another station stops ther
 
 test "handoff_call_off: a chat at work that is archived as another station is asked for its new model is at work till its agent stops" (w : World) {
   station_sys::set_world(w)
-  let it = hco_on_its_way(w, "auth")
+  let it = hco_on_its_way(w, "model_change")
   it.owner.active.set(LR_KEY, r2_make_run("prof-1", "t-1", ["prof-1"]))
   scope(w, fn(s : Scope) -> Unit {
     it.archived(false)
