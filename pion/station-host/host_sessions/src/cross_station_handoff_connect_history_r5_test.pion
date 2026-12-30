@@ -132,6 +132,7 @@ test "cross_station_handoff_connect_history: (r5-p0-1) real A->B->C composes thr
   let bad_hop = with_key(with_key(values(prop(in_c_after, "chain"))[1], "activatedByOrigin", base_codec::json_bool(false)), "historyConfirmed", base_codec::json_bool(false))
   let bad_chain = [values(prop(in_c_after, "chain"))[0], bad_hop]
   chh_must(handoff_write_json(handoff_in_path(dir_c, key), with_key(in_c_after, "chain", base_codec::json_arr(bad_chain))), "reset hop unactivated")
+  chh_must(db_c.run("DELETE FROM handed_in WHERE session=?1 AND state='connect_done'", [base_codec::json_str(key)]).is_ok(), "clear connect_done for fail-closed check")
   let bad_res = handoff_handle_activate(db_c, owner_c, dir_c, "station-a", "ws-1", base_codec::json_obj([
     ("method", base_codec::json_str("session.handoff.activate")), ("workspace", base_codec::json_str("ws-1")),
     ("handoffId", base_codec::json_str(out_ab.handoff_id)), ("session", base_codec::json_str(key)),

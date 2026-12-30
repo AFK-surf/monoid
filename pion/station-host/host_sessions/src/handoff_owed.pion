@@ -356,7 +356,7 @@ fn handoff_threads_go(
   let mut going = rec
   handoff_connect_retire_in_actor(
     db, owner, key, ws, now_ms, w_opt~,
-    preserve_session~, to~, primary_thread_a~, primary_thread_b~, handoff_id~, remoting~, home_ws~,
+    preserve_session~, to~, primary_thread_a~, primary_thread_b~, handoff_id~, thread_map_json=prop(rec, "threadMap"), remoting~, home_ws~,
     first=fn(t : sql_db::Db) -> Result[Unit, String] {
       let msgs : Array[base_codec::Json] = []
       let kept : Map[String, Bool] = Map::new()

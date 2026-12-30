@@ -220,6 +220,7 @@ fn handoff_connect_apply_deltas_in_tx(
   hop_opt~ : Option[base_codec::Json] = None,
   dst_e_map~ : Map[String, Int64] = Map::new(),
   dst_l_map~ : Map[String, Int64] = Map::new(),
+  fref_id~ : String = "",
 ) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
   let mut cur_e = entry_n_map
   let mut cur_l = letter_n_map
@@ -274,13 +275,14 @@ fn handoff_connect_apply_deltas_in_tx(
     }
     let ins_e : Array[Int64] = []
     let ins_l : Array[Int64] = []
-    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l)?
+    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l, fref_id~)?
     cur_e = e_map
     cur_l = l_map
     if !touched.contains(dst) { touched.push(dst) }
     Ok(())
   }
   for item in delta_entries { apply_one("entries", item)? }
+  handoff_connect_flush_frefs_in_tx(t, session_key, 0L, 0L, cur_e, cur_l, [], force=true, fref_id~, touched~)?
   for item in delta_letters { apply_one("letters", item)? }
   Ok((cur_e, cur_l))
 }

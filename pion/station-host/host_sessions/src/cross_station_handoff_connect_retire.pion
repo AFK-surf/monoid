@@ -30,6 +30,7 @@ fn handoff_connect_finalize_source_db(
   primary_thread_a~ : Int64 = 0L,
   primary_thread_b~ : Int64 = 0L,
   handoff_id~ : String = "",
+  thread_map_json~ : base_codec::Json = base_codec::json_arr([]),
 ) -> Result[(Array[String], String, Bool), String] {
   let moved : Array[String] = []
   let mut next_anchor = ""
@@ -38,6 +39,18 @@ fn handoff_connect_finalize_source_db(
   let now = sql_db::int64_to_json(now_ms)
   handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     first(t)?
+    let went_tids : Array[Int64] = []
+    let seen_went : Map[Int64, Bool] = Map::new()
+    let add_went = fn(tid : Int64) -> Unit {
+      if tid > 0L && !seen_went.contains(tid) { seen_went.set(tid, true); went_tids.push(tid) }
+    }
+    if preserve_session && to != "" {
+      match t.all("SELECT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL", [k]) {
+        Ok(rs) => { for r in rs { add_went(int_column(r, "thread")) } }
+        Err(e) => return Err(e.message)
+      }
+      for pair in values(thread_map_json) { add_went(handoff_json_i64(pair, "from", 0L)) }
+    }
     match t.run("UPDATE thread_sessions SET left_at=COALESCE(left_at, ?1) WHERE session=?2", [now, k]) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -110,6 +123,16 @@ fn handoff_connect_finalize_source_db(
         ix(station_store::handed_in_left(t, key))?
         let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state='connect_edit'", [k]))?
       }
+      for wtid in went_tids {
+        let wrec = base_codec::json_obj([
+          ("thread", sql_db::int64_to_json(wtid)),
+          ("station", base_codec::json_str(to)),
+          ("ws", ws_col),
+          ("handoffId", nullable_text(handoff_id)),
+          ("at", now),
+        ])
+        ix(station_store::handed_in_keep(t, handoff_connect_went_key(wtid, key), key, HANDOFF_CONNECT_WENT_STATE, record=wrec))?
+      }
     }
     match t.run_opened_view_session(
       "UPDATE sessions SET ws=?1, came_from=NULL, conv=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
@@ -174,6 +197,7 @@ fn handoff_connect_retire_in_actor(
   primary_thread_a~ : Int64 = 0L,
   primary_thread_b~ : Int64 = 0L,
   handoff_id~ : String = "",
+  thread_map_json~ : base_codec::Json = base_codec::json_arr([]),
   remoting~ : Option[Remoting] = None,
   home_ws~ : String = "",
 ) -> Result[Unit, String] {
@@ -183,7 +207,7 @@ fn handoff_connect_retire_in_actor(
     Err(_) => ()
   }
   let (moved, heir, moved_pins) = match handoff_connect_finalize_source_db(
-    db, key, ws, now_ms, first~, preserve_session~, to~, primary_thread_a~, primary_thread_b~, handoff_id~,
+    db, key, ws, now_ms, first~, preserve_session~, to~, primary_thread_a~, primary_thread_b~, handoff_id~, thread_map_json~,
   ) {
     Ok(m) => m
     Err(e) => {

@@ -250,12 +250,19 @@ fn handoff_connect_restore_rebound_thread_in_tx(
   Ok(())
 }
 
-/// Clears `connect_undo`, `connect_marks`, and `connect_edit` staging rows for `handoff_id`.
-fn handoff_connect_undo_clear_in_tx(t : sql_db::Db, handoff_id : String) -> Result[Unit, String] {
-  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
-  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_undo'", [base_codec::json_str(handoff_connect_undo_key(handoff_id))]))?
-  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_marks'", [base_codec::json_str(handoff_connect_marks_key(handoff_id))]))?
-  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_edit'", [base_codec::json_str(handoff_connect_edit_key(handoff_id))]))?
+/// Clears `connect_undo`, `connect_marks`, `connect_edit`, `connect_done`, and `connect_fref` staging rows.
+fn handoff_connect_undo_clear_in_tx(t : sql_db::Db, handoff_id : String, session_key~ : String = "") -> Result[Unit, String] {
+  if !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  if handoff_id != "" {
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_undo'", [base_codec::json_str(handoff_connect_undo_key(handoff_id))]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_marks'", [base_codec::json_str(handoff_connect_marks_key(handoff_id))]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_edit'", [base_codec::json_str(handoff_connect_edit_key(handoff_id))]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_done'", [base_codec::json_str("connect_done:" + handoff_id + ":%")]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_fref'", [base_codec::json_str(handoff_connect_fref_key(handoff_id))]))?
+  }
+  if session_key != "" {
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_fref'", [base_codec::json_str(handoff_connect_fref_key(session_key))]))?
+  }
   Ok(())
 }
 
@@ -379,6 +386,22 @@ fn handoff_connect_apply_staged_marks_in_tx(
         ))?
       }
     }
+    if was_handed && prop(rb, "srcMeta") is Obj(_) {
+      let sm = prop(rb, "srcMeta")
+      let _ = ix(t.run(
+        "UPDATE threads SET project=COALESCE(project,?1), project_locked=CASE WHEN project_locked=0 THEN ?2 ELSE project_locked END, auto_project=CASE WHEN ?1 IS NOT NULL THEN ?3 ELSE auto_project END, tags=COALESCE(tags,?4), links=COALESCE(links,?5), created_by=COALESCE(created_by,?6), created_at=CASE WHEN ?7>0 AND ?7<created_at THEN ?7 ELSE created_at END WHERE id=?8",
+        [
+          handoff_json_opt_val(sm, "project"),
+          sql_db::int64_to_json(handoff_json_i64(sm, "project_locked", 0L)),
+          sql_db::int64_to_json(handoff_json_i64(sm, "auto_project", 1L)),
+          handoff_json_opt_val(sm, "tags"),
+          handoff_json_opt_val(sm, "links"),
+          handoff_json_opt_val(sm, "created_by"),
+          sql_db::int64_to_json(handoff_json_i64(sm, "created_at", 0L)),
+          tid_j,
+        ],
+      ))?
+    }
     for tbl in ["hidden_chats", "shown_chats", "muted_chats", "kept_chats"] {
       if align { handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j]))? }
       for v in values(prop(per_tbl, tbl)) {
@@ -426,23 +449,23 @@ fn handoff_out_is_switching(data : String, key : String) -> Bool {
   }
 }
 
-/// Queries live native `CHAT` home thread specs for `key` from a read-only SQLite connection.
-fn handoff_connect_query_native_threads_ro(data : String, key : String) -> Result[Array[HandoffThreadSpec], String] {
-  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-    Ok(d) => d
-    Err(e) => return Err("failed to open store for native thread check: " + e.message)
+/// Shared native-home-thread ownership query used by `handoff_check_eligibility`, pre-export refresh,
+/// and the `BEGIN IMMEDIATE` Dekker fence. Returns empty when a live `conv` sibling remains here.
+fn handoff_owned_native_home_threads_in_db(db : sql_db::Db, key : String) -> Result[Array[HandoffThreadSpec], String] {
+  let has_live_sibling = match db.first(
+    "SELECT 1 FROM sessions WHERE conv=?1 AND key<>?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e.message)
   }
-  match db.set_query_only(true) {
-    Ok(_) => ()
-    Err(e) => { db.close(); return Err(e.message) }
-  }
+  if has_live_sibling { return Ok([]) }
   let out : Array[HandoffThreadSpec] = []
-  let res = db.all(
+  match db.all(
     "SELECT id, surface, channel, thread_ts, title, auto_title FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') ORDER BY id ASC",
     [base_codec::json_str(key)],
-  )
-  db.close()
-  match res {
+  ) {
     Ok(rows) => {
       for hr in rows {
         out.push(HandoffThreadSpec::{
@@ -459,6 +482,38 @@ fn handoff_connect_query_native_threads_ro(data : String, key : String) -> Resul
     }
     Err(e) => Err(e.message)
   }
+}
+
+/// Queries live native `CHAT` home thread specs for `key` from a read-only SQLite connection.
+fn handoff_connect_query_native_threads_ro(data : String, key : String) -> Result[Array[HandoffThreadSpec], String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("failed to open store for native thread check: " + e.message)
+  }
+  match db.set_query_only(true) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let res = handoff_owned_native_home_threads_in_db(db, key)
+  db.close()
+  res
+}
+
+/// Queries live native `CHAT` home thread specs under `BEGIN IMMEDIATE` so it strictly serializes
+/// against any concurrent `POST /threads` `conversation_chat_in_tx` write transaction.
+fn handoff_connect_query_native_threads_fenced(data : String, key : String) -> Result[Array[HandoffThreadSpec], String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("failed to open store for fenced native thread check: " + e.message)
+  }
+  let mut out : Array[HandoffThreadSpec] = []
+  let res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+    out = handoff_owned_native_home_threads_in_db(t, key)?
+    Ok(())
+  })
+  db.close()
+  res?;
+  Ok(out)
 }
 
 /// Verifies every thread in `expected_tmap` appears in `delta_wms`, and every ending `n` was actually
@@ -548,4 +603,17 @@ fn handoff_merge_remote_described(existing : base_codec::Json, incoming : base_c
     }
   }
   merged
+}
+
+/// The session `request` is about: the one it names, else the one staged here by the hand-over it names ("": none).
+fn handoff_session_of(data : String, request : base_codec::Json) -> Result[String, String] {
+  let named = field(request, "session").trim()
+  let handoff_id = field(request, "handoffId").trim()
+  if named != "" || handoff_id == "" { return Ok(named) }
+  Ok(match handoff_record(handoff_id_path(data, handoff_id))? { Some(idx) => field(idx, "session"); None => "" })
+}
+
+/// Whether hand-over `handoff_id` began here as session `session_key`, as its record says.
+fn handoff_began(data : String, session_key : String, handoff_id : String) -> Result[Bool, String] {
+  Ok(match handoff_record(handoff_in_path(data, session_key))? { Some(m) => field(m, "handoffId") == handoff_id && field(m, "state") == "active"; None => false })
 }

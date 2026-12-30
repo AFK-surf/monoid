@@ -6,8 +6,70 @@ import "sql_db"
 import "station_store"
 
 let HANDOFF_CONNECT_EDIT_STATE : String = "connect_edit"
+let HANDOFF_CONNECT_DONE_STATE : String = "connect_done"
+let HANDOFF_CONNECT_WENT_STATE : String = "connect_went"
 
 fn handoff_connect_edit_key(handoff_id : String) -> String { "connect_edit:" + handoff_id }
+fn handoff_connect_done_key(rec_hid : String, arrived_hid : String) -> String { "connect_done:" + rec_hid + ":" + arrived_hid }
+fn handoff_connect_went_key(tid : Int64, session_key : String) -> String { "connect_went:" + tid.to_string() + ":" + session_key }
+
+fn handoff_connect_save_hop_done_in_tx(
+  t : sql_db::Db,
+  rec_hid : String,
+  arrived_hid : String,
+  session_key : String,
+  entry_map : Map[String, Int64],
+  letter_map : Map[String, Int64],
+) -> Result[Unit, String] {
+  if rec_hid == "" || arrived_hid == "" { return Ok(()) }
+  let rec = base_codec::json_obj([
+    ("entryNMap", handoff_n_map_to_json(entry_map)),
+    ("letterNMap", handoff_n_map_to_json(letter_map)),
+  ])
+  ix(station_store::handed_in_keep(t, handoff_connect_done_key(rec_hid, arrived_hid), session_key, HANDOFF_CONNECT_DONE_STATE, record=rec))
+}
+
+fn handoff_connect_load_hop_done(db : sql_db::Db, rec_hid : String, arrived_hid : String) -> Result[Option[(Map[String, Int64], Map[String, Int64])], String] {
+  if rec_hid == "" || arrived_hid == "" || !ix(db.has_schema("table", "handed_in"))? { return Ok(None) }
+  match ix(station_store::handed_in(db, handoff_connect_done_key(rec_hid, arrived_hid)))? {
+    Some(h) if h.state == HANDOFF_CONNECT_DONE_STATE => Ok(Some((handoff_n_map_load(prop(h.record, "entryNMap")), handoff_n_map_load(prop(h.record, "letterNMap")))))
+    _ => Ok(None)
+  }
+}
+
+fn handoff_connect_clear_done_for_session_in_tx(t : sql_db::Db, session_key : String) -> Result[Unit, String] {
+  if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state IN ('connect_done','connect_fref')", [base_codec::json_str(session_key)]))?
+  Ok(())
+}
+
+/// Finishes a `connect_done` replay hit: persists the updated `in-*.json`, replays any staged edits
+/// that became eligible once all hops confirmed (e.g., `BC` committed while `AB` was unconfirmed,
+/// then `AB` confirmed before `BC` retried), notifies rows, and returns the preserved active reply.
+fn handoff_connect_finish_hop_done(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  session_key : String,
+  record : Option[base_codec::Json],
+  at : Option[Int],
+  done_e : Map[String, Int64],
+  done_l : Map[String, Int64],
+) -> Result[base_codec::Json, String] {
+  let done_rec = handoff_connect_update_record_maps(record, at, done_e, done_l)
+  if done_rec is Some(r) && !handoff_write_json(handoff_in_path(data, session_key), r) {
+    return Err("the handoff could not be kept on the target station")
+  }
+  if done_rec is Some(r) && handoff_connect_all_confirmed(r) {
+    let touched : Array[Int64] = []
+    handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+      handoff_connect_replay_staged_edits_in_tx(t, field(r, "handoffId"), touched, drop_unmatched=true)
+    })?
+    for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
+  }
+  handoff_settle_prepared(owner, session_key)
+  Ok(handoff_connect_preserved_active_reply(db, session_key))
+}
 
 /// Returns `(session_key, handoff_id)` if thread `tid` has a preserved connect session whose history
 /// is not yet confirmed (either `coming:<stage_ws>` or already live `<stage_ws>` before `activate`,
@@ -324,8 +386,15 @@ fn handoff_connect_reclaim_own_out_edits_in_tx(
     let text = field(ed, "text")
     let at = handoff_json_i64(ed, "at", 0L)
     let mut dup = false
-    for ex in cur_edits {
-      if handoff_connect_edit_same(ex, dst_tid, ts, author, text, at, eff_hop) { dup = true; break }
+    for j in 0..<cur_edits.length() {
+      if handoff_connect_edit_same(cur_edits[j], dst_tid, ts, author, text, at, eff_hop) {
+        if field(cur_edits[j], "deliveredBy") != out_hid {
+          cur_edits[j] = with_key(cur_edits[j], "deliveredBy", base_codec::json_str(out_hid))
+          changed = true
+        }
+        dup = true
+        break
+      }
     }
     if !dup {
       cur_edits.push(handoff_connect_edit_json(dst_tid, ts, author, text, at, eff_hop, out_hid))

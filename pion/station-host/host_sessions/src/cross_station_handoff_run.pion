@@ -722,16 +722,22 @@ fn execute_cross_station_handoff_with(
     if !handoff_write_json(out_path, routing) { return called_off(not_kept, "", to_id) }
     if wall() - asked_at >= HANDOFF_PREPARED_TTL_MS { return called_off("route switch failed: this station was held up", "", to_id) }
     // Dekker fence #2: after `out-*.json` enters `routing` (blocking `POST /threads` with 409)
-    // and before switching routes, verify no new native `CHAT` home thread appeared since export.
+    // and before switching routes, take a short `BEGIN IMMEDIATE` snapshot to verify native `CHAT`
+    // home thread ownership did not gain a new room OR shrink due to a new live `conv` sibling.
     if use_preserve {
-      match handoff_connect_query_native_threads_ro(job.data, job.key) {
+      match handoff_connect_query_native_threads_fenced(job.data, job.key) {
         Ok(live_nt) => {
           let known_nt : Map[Int64, Bool] = Map::new()
           for nt in eff_native_threads { known_nt.set(nt.thread_id, true) }
+          let live_map : Map[Int64, Bool] = Map::new()
           for nt in live_nt {
+            live_map.set(nt.thread_id, true)
             if !known_nt.contains(nt.thread_id) {
               return called_off("native thread created during handoff", "", to_id)
             }
+          }
+          if live_map.length() != known_nt.length() {
+            return called_off("native thread ownership changed during handoff", "", to_id)
           }
         }
         Err(e) => return called_off("native thread check failed: " + e, "", to_id)

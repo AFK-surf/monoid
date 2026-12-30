@@ -358,3 +358,166 @@ fn handoff_connect_send_rows(
   }
   Ok(last_sent_at)
 }
+
+let HANDOFF_CONNECT_FREF_STATE : String = "connect_fref"
+
+fn handoff_connect_fref_key(fref_id : String) -> String { "connect_fref:" + fref_id }
+
+/// Stashes a forward-referencing edit row (`target > src_n`) whose target message has not yet been
+/// imported so a shared room never briefly observes a wrong remapped `target`.
+fn handoff_connect_stash_fref_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  tid : Int64,
+  src_n : Int64,
+  src_target : Int64,
+  row : base_codec::Json,
+  from : String,
+  here : String,
+  link : String,
+  fref_id~ : String = "",
+) -> Result[Unit, String] {
+  let key_id = if fref_id != "" { fref_id } else { session_key }
+  let fkey = handoff_connect_fref_key(key_id)
+  let prev = match ix(station_store::handed_in(t, fkey))? {
+    Some(h) => values(prop(h.record, "items"))
+    None => []
+  }
+  for ex in prev {
+    if handoff_json_i64(ex, "tid", 0L) == tid && handoff_json_i64(ex, "srcN", -1L) == src_n && handoff_json_i64(ex, "srcTarget", -1L) == src_target {
+      return Ok(())
+    }
+  }
+  prev.push(base_codec::json_obj([
+    ("tid", sql_db::int64_to_json(tid)),
+    ("srcN", sql_db::int64_to_json(src_n)),
+    ("srcTarget", sql_db::int64_to_json(src_target)),
+    ("row", row),
+    ("from", base_codec::json_str(from)),
+    ("here", base_codec::json_str(here)),
+    ("link", base_codec::json_str(link)),
+  ]))
+  ix(station_store::handed_in_keep(t, fkey, session_key, HANDOFF_CONNECT_FREF_STATE, record=base_codec::json_obj([("items", base_codec::json_arr(prev))])))
+}
+
+/// Flushes forward-referencing edits whose target message has now landed (or all when `force=true`).
+fn handoff_connect_flush_frefs_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  only_tid : Int64,
+  ready_src_n : Int64,
+  entry_n_map : Map[String, Int64],
+  letter_n_map : Map[String, Int64],
+  ins_entries : Array[Int64],
+  force~ : Bool = false,
+  fref_id~ : String = "",
+  touched~ : Array[Int64] = [],
+) -> Result[Unit, String] {
+  let key_id = if fref_id != "" { fref_id } else { session_key }
+  if key_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let fkey = handoff_connect_fref_key(key_id)
+  let items = match ix(station_store::handed_in(t, fkey))? {
+    Some(h) => values(prop(h.record, "items"))
+    None => return Ok(())
+  }
+  if items.length() == 0 { return Ok(()) }
+  let kept : Array[base_codec::Json] = []
+  let ready : Array[base_codec::Json] = []
+  for it in items {
+    let tid = handoff_json_i64(it, "tid", 0L)
+    let src_t = handoff_json_i64(it, "srcTarget", -1L)
+    let tid_s = tid.to_string()
+    let is_ready = force || (
+      (only_tid <= 0L || tid == only_tid) &&
+      ((ready_src_n > 0L && src_t == ready_src_n) ||
+        entry_n_map.contains(tid_s + ":" + src_t.to_string()) ||
+        entry_n_map.get(tid_s + ":_src_max").unwrap_or(0L) >= src_t)
+    )
+    if is_ready { ready.push(it) } else { kept.push(it) }
+  }
+  if ready.length() == 0 { return Ok(()) }
+  if kept.length() > 0 {
+    ix(station_store::handed_in_keep(t, fkey, session_key, HANDOFF_CONNECT_FREF_STATE, record=base_codec::json_obj([("items", base_codec::json_arr(kept))])))?
+  } else {
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_fref'", [base_codec::json_str(fkey)]))?
+  }
+  for it in ready {
+    let tid = handoff_json_i64(it, "tid", 0L)
+    let src_t = handoff_json_i64(it, "srcTarget", -1L)
+    let mapped_t = entry_n_map.get(tid.to_string() + ":" + src_t.to_string()).unwrap_or(src_t)
+    let row = with_key(prop(it, "row"), "target", sql_db::int64_to_json(mapped_t))
+    handoff_connect_insert_row_in_tx(
+      t, "entries", tid, session_key, row, entry_n_map, letter_n_map,
+      from=field(it, "from"), here=field(it, "here"), link=field(it, "link"),
+      ins_entries~, allow_fref=false, remap_target=false,
+    )?
+    if !touched.contains(tid) { touched.push(tid) }
+  }
+  Ok(())
+}
+
+fn handoff_connect_export_thread_ro(
+  db : sql_db::Db,
+  tid : Int64,
+  push_table_rows : (Array[base_codec::Json], String, Array[Map[String, base_codec::Json]]) -> Result[Unit, String],
+) -> Result[(Array[base_codec::Json], Int64, Int64), String] {
+  let pages : Array[base_codec::Json] = []
+  let mut max_n = 0L
+  let mut max_letter_n = 0L
+  let tid_j = sql_db::int64_to_json(tid)
+  let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
+  for table in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"] {
+    let optional_tbl = table != "entries"
+    let mut after_n = -1L
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM " + table + " WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3",
+        [tid_j, sql_db::int64_to_json(after_n), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => if optional_tbl && e.message.contains("no such table") { break } else { return Err(e.message) }
+      }
+      if rows.length() == 0 { break }
+      push_table_rows(pages, table, rows)?
+      let last_n = int_column(rows[rows.length() - 1], "n")
+      if table == "entries" && last_n > max_n { max_n = last_n }
+      if table == "letters" && last_n > max_letter_n { max_letter_n = last_n }
+      after_n = last_n
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+  }
+  for table in ["reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats"] {
+    let mut after_v = ""
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM " + table + " WHERE thread=?1 AND viewer>?2 ORDER BY viewer ASC LIMIT ?3",
+        [tid_j, base_codec::json_str(after_v), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      if rows.length() == 0 { break }
+      push_table_rows(pages, table, rows)?
+      after_v = text_column(rows[rows.length() - 1], "viewer")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+  }
+  let mut d_v = ""
+  let mut d_n = -1L
+  while true {
+    let rows = match db.all(
+      "SELECT * FROM dismissed WHERE thread=?1 AND (viewer>?2 OR (viewer=?2 AND n>?3)) ORDER BY viewer ASC, n ASC LIMIT ?4",
+      [tid_j, base_codec::json_str(d_v), sql_db::int64_to_json(d_n), lim_j],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    if rows.length() == 0 { break }
+    push_table_rows(pages, "dismissed", rows)?
+    let last = rows[rows.length() - 1]
+    d_v = text_column(last, "viewer")
+    d_n = int_column(last, "n")
+    if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+  }
+  Ok((pages, max_n, max_letter_n))
+}

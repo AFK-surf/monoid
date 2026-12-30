@@ -85,7 +85,7 @@ fn handoff_connect_unstage_in_tx(
       handoff_connect_replay_staged_edits_in_tx(t, handoff_id, [], only_tid=tid, only_local=true)?
     }
   }
-  handoff_connect_undo_clear_in_tx(t, handoff_id)?
+  handoff_connect_undo_clear_in_tx(t, handoff_id, session_key~)?
   for tid in created_tids {
     if tid <= 0L { continue }
     let tid_j = sql_db::int64_to_json(tid)
@@ -133,7 +133,7 @@ fn handoff_connect_drop_in_tx(
       handoff_connect_replay_staged_edits_in_tx(t, handoff_id, [], only_tid=tid, only_local=true)?
     }
   }
-  handoff_connect_undo_clear_in_tx(t, handoff_id)?
+  handoff_connect_undo_clear_in_tx(t, handoff_id, session_key~)?
   let threads : Array[Int64] = []
   for tid in created_tids {
     if tid > 0L && !threads.contains(tid) { threads.push(tid) }
@@ -233,7 +233,7 @@ fn handoff_connect_sync_ext_thread_meta_in_tx(
         tid_j,
       ],
     ))?
-  } else if was_handed {
+  } else if was_handed && !defer_title {
     let _ = ix(t.run(
       "UPDATE threads SET project=COALESCE(project,?1), project_locked=CASE WHEN project_locked=0 THEN ?2 ELSE project_locked END, auto_project=CASE WHEN ?1 IS NOT NULL THEN ?3 ELSE auto_project END, tags=COALESCE(tags,?4), links=COALESCE(links,?5), created_by=COALESCE(created_by,?6), created_at=CASE WHEN ?7>0 AND ?7<created_at THEN ?7 ELSE created_at END WHERE id=?8",
       [
@@ -372,9 +372,18 @@ fn handoff_connect_prepare_threads_in_tx(
       ("autoTitleN", handoff_json_opt_val(src_th, "auto_title_n")),
       ("autoTitleChanges", sql_db::int64_to_json(handoff_json_i64(src_th, "auto_title_changes", 0L))),
     ])
+    let src_meta = base_codec::json_obj([
+      ("project", handoff_json_opt_val(src_th, "project")),
+      ("project_locked", sql_db::int64_to_json(handoff_json_i64(src_th, "project_locked", 0L))),
+      ("auto_project", sql_db::int64_to_json(handoff_json_i64(src_th, "auto_project", 1L))),
+      ("tags", handoff_json_opt_val(src_th, "tags")),
+      ("links", handoff_json_opt_val(src_th, "links")),
+      ("created_by", handoff_json_opt_val(src_th, "created_by")),
+      ("created_at", sql_db::int64_to_json(handoff_json_i64(src_th, "created_at", 0L))),
+    ])
     rebound.push(base_codec::json_obj([
       ("thread", tid_j), ("leftAt", left_at), ("wasExclusive", base_codec::json_bool(!has_other_at_prepare)),
-      ("srcVisibility", src_vis), ("srcTitle", src_title),
+      ("srcVisibility", src_vis), ("srcTitle", src_title), ("srcMeta", src_meta),
       ("prevMaxN", sql_db::int64_to_json(prev_max_n)),
       ("prevMaxLetterN", sql_db::int64_to_json(prev_max_ln)), ("prevMeta", prev_meta),
       ("prevReads", base_codec::json_arr(prev_reads)), ("prevMentions", base_codec::json_arr(prev_mentions)),
@@ -567,7 +576,7 @@ fn handoff_connect_activate_ws_in_tx(
     ix(station_store::opened_chats_here(t, session_key))?
   }
   if ix(t.has_schema("table", "handed_in"))? {
-    let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state='connect_undo'", [k]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state IN ('connect_undo','connect_went')", [k]))?
   }
   Ok((was_coming, cleared_moved))
 }
@@ -595,7 +604,7 @@ fn find_staged_connect_session_in_tx(
   for r in rows {
     let sk = text_column(r, "session")
     match handoff_record(handoff_in_path(data, sk)) {
-      Ok(Some(m)) if field(m, "state") == "prepared" && handoff_is_preserved_connect(m) => return Ok(Some(sk))
+      Ok(Some(m)) if { let st = field(m, "state"); (st == "prepared" || st == "active") && handoff_is_preserved_connect(m) } => return Ok(Some(sk))
       _ => ()
     }
   }
@@ -628,7 +637,7 @@ fn find_staged_connect_thread_in_tx(
   for r in rows {
     let sk = text_column(r, "session")
     match handoff_record(handoff_in_path(data, sk)) {
-      Ok(Some(m)) if field(m, "state") == "prepared" && handoff_is_preserved_connect(m) => return Ok(Some((row_id(r, "thread")?, sk)))
+      Ok(Some(m)) if { let st = field(m, "state"); (st == "prepared" || st == "active") && handoff_is_preserved_connect(m) } => return Ok(Some((row_id(r, "thread")?, sk)))
       _ => ()
     }
   }

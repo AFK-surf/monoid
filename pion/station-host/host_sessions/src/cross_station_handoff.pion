@@ -484,37 +484,15 @@ fn handoff_check_eligibility(
     return Err("session has no active external threads")
   }
   // Collect any native home threads truly owned by this session unless a live `conv` sibling remains on this station.
-  let has_live_sibling = match db.first(
-    "SELECT 1 FROM sessions WHERE conv=?1 AND key<>?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) LIMIT 1",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(Some(_)) => true
-    Ok(None) => false
-    Err(e) => return Err(e.message)
-  }
-  if !has_live_sibling {
-    match db.all(
-      "SELECT id, surface, channel, thread_ts, title, auto_title FROM threads WHERE home=?1 AND surface IN ('chat','stillfail','ember') ORDER BY id ASC",
-      [base_codec::json_str(key)],
-    ) {
-      Ok(hrows) => {
-        for hr in hrows {
-          let htid = int_column(hr, "id")
-          if seen_native.contains(htid) { continue }
-          seen_native.set(htid, true)
-          match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='message' AND letter IS NULL", [sql_db::int64_to_json(htid)]) {
-            Ok(Some(cr)) => msg_count = msg_count + int_column(cr, "c")
-            Ok(None) => ()
-            Err(e) => return Err(e.message)
-          }
-          native_threads.push(HandoffThreadSpec::{
-            thread_id: htid, surface: text_column(hr, "surface"), channel: text_column(hr, "channel"), thread_ts: text_column(hr, "thread_ts"),
-            title: text_column(hr, "title"), auto_title: text_column(hr, "auto_title"), connect: "chat",
-          })
-        }
-      }
+  for nt in handoff_owned_native_home_threads_in_db(db, key)? {
+    if seen_native.contains(nt.thread_id) { continue }
+    seen_native.set(nt.thread_id, true)
+    match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='message' AND letter IS NULL", [sql_db::int64_to_json(nt.thread_id)]) {
+      Ok(Some(cr)) => msg_count = msg_count + int_column(cr, "c")
+      Ok(None) => ()
       Err(e) => return Err(e.message)
     }
+    native_threads.push(nt)
   }
   Ok(HandoffEligible::{ row, ws, threads, native_threads, origin_message_count: msg_count })
 }

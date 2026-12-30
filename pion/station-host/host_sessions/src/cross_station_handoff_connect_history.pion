@@ -41,72 +41,6 @@ fn handoff_connect_thread_meta_json(
   with_key(with_surf, "isNative", base_codec::json_bool(is_native))
 }
 
-fn handoff_connect_export_thread_ro(
-  db : sql_db::Db,
-  tid : Int64,
-  push_table_rows : (Array[base_codec::Json], String, Array[Map[String, base_codec::Json]]) -> Result[Unit, String],
-) -> Result[(Array[base_codec::Json], Int64, Int64), String] {
-  let pages : Array[base_codec::Json] = []
-  let mut max_n = 0L
-  let mut max_letter_n = 0L
-  let tid_j = sql_db::int64_to_json(tid)
-  let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
-  for table in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"] {
-    let optional_tbl = table != "entries"
-    let mut after_n = -1L
-    while true {
-      let rows = match db.all(
-        "SELECT * FROM " + table + " WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3",
-        [tid_j, sql_db::int64_to_json(after_n), lim_j],
-      ) {
-        Ok(rs) => rs
-        Err(e) => if optional_tbl && e.message.contains("no such table") { break } else { return Err(e.message) }
-      }
-      if rows.length() == 0 { break }
-      push_table_rows(pages, table, rows)?
-      let last_n = int_column(rows[rows.length() - 1], "n")
-      if table == "entries" && last_n > max_n { max_n = last_n }
-      if table == "letters" && last_n > max_letter_n { max_letter_n = last_n }
-      after_n = last_n
-      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
-    }
-  }
-  for table in ["reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats"] {
-    let mut after_v = ""
-    while true {
-      let rows = match db.all(
-        "SELECT * FROM " + table + " WHERE thread=?1 AND viewer>?2 ORDER BY viewer ASC LIMIT ?3",
-        [tid_j, base_codec::json_str(after_v), lim_j],
-      ) {
-        Ok(rs) => rs
-        Err(e) => return Err(e.message)
-      }
-      if rows.length() == 0 { break }
-      push_table_rows(pages, table, rows)?
-      after_v = text_column(rows[rows.length() - 1], "viewer")
-      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
-    }
-  }
-  let mut d_v = ""
-  let mut d_n = -1L
-  while true {
-    let rows = match db.all(
-      "SELECT * FROM dismissed WHERE thread=?1 AND (viewer>?2 OR (viewer=?2 AND n>?3)) ORDER BY viewer ASC, n ASC LIMIT ?4",
-      [tid_j, base_codec::json_str(d_v), sql_db::int64_to_json(d_n), lim_j],
-    ) {
-      Ok(rs) => rs
-      Err(e) => return Err(e.message)
-    }
-    if rows.length() == 0 { break }
-    push_table_rows(pages, "dismissed", rows)?
-    let last = rows[rows.length() - 1]
-    d_v = text_column(last, "viewer")
-    d_n = int_column(last, "n")
-    if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
-  }
-  Ok((pages, max_n, max_letter_n))
-}
-
 /// Off-actor read-only SQLite export (`PRAGMA query_only = ON`) for Phase 1 connect sessions:
 /// exports full thread metadata + thread-scoped history for external and native home threads,
 /// and session-scoped `pins`, `opened_chats`, `session_creators` once.
@@ -437,6 +371,9 @@ fn handoff_connect_insert_row_in_tx(
   changed_reads~ : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = [],
   changed_mentions~ : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = [],
   track_viewers~ : Bool = false,
+  allow_fref~ : Bool = true,
+  remap_target~ : Bool = true,
+  fref_id~ : String = "",
 ) -> Result[Unit, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let tid_s = tid.to_string()
@@ -455,15 +392,27 @@ fn handoff_connect_insert_row_in_tx(
     let src_n = handoff_json_i64(r, "n", -1L)
     let mut row = r
     if opt(row, "target") is Num(tn, _) {
-      if let Some(mt) = entry_n_map.get(tid_s + ":" + tn.to_int64().to_string()) {
-        row = with_key(row, "target", sql_db::int64_to_json(mt))
+      let src_t = tn.to_int64()
+      if allow_fref && src_t > src_n && !entry_n_map.contains(tid_s + ":" + src_t.to_string()) && entry_n_map.get(src_max_key).unwrap_or(0L) < src_t {
+        handoff_connect_stash_fref_in_tx(t, session_key, tid, src_n, src_t, row, from, here, link, fref_id~)?
+        note_src_max(entry_n_map, src_n)
+        return Ok(())
+      }
+      if remap_target {
+        if let Some(mt) = entry_n_map.get(tid_s + ":" + src_t.to_string()) {
+          row = with_key(row, "target", sql_db::int64_to_json(mt))
+        }
       }
     }
     let ts = field(row, "ts")
     if ts == "" { row = with_key(row, "ts", base_codec::json_null()) }
     if ts != "" {
       match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)]) {
-        Ok(Some(ex)) => { note_dedup(entry_n_map, src_n, int_column(ex, "n")); return Ok(()) }
+        Ok(Some(ex)) => {
+          note_dedup(entry_n_map, src_n, int_column(ex, "n"))
+          if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+          return Ok(())
+        }
         Ok(None) => ()
         Err(e) => return Err(e.message)
       }
@@ -477,7 +426,11 @@ fn handoff_connect_insert_row_in_tx(
           opt(row, "from_bot"), opt(row, "agy_text"), opt(row, "at"),
         ],
       ) {
-        Ok(Some(ex)) => { note_dedup(entry_n_map, src_n, int_column(ex, "n")); return Ok(()) }
+        Ok(Some(ex)) => {
+          note_dedup(entry_n_map, src_n, int_column(ex, "n"))
+          if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+          return Ok(())
+        }
         Ok(None) => ()
         Err(e) => return Err(e.message)
       }
@@ -491,7 +444,11 @@ fn handoff_connect_insert_row_in_tx(
         for col in ["kind", "target", "ts", "author_kind", "author", "text", "attachments", "quotes", "notice", "card", "proposal", "change", "letter", "declared", "options", "agent_identity", "from_bot", "agy_text", "at"] {
           if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
         }
-        if same { note_src_max(entry_n_map, src_n); return Ok(()) }
+        if same {
+          note_src_max(entry_n_map, src_n)
+          if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+          return Ok(())
+        }
         true
       }
       Err(e) => return Err(e.message)
@@ -513,6 +470,7 @@ fn handoff_connect_insert_row_in_tx(
       }
     }
     note_src_max(entry_n_map, src_n)
+    if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
     return Ok(())
   }
   if table == "letters" {
@@ -745,7 +703,7 @@ fn handoff_handle_connect_rows(
         continue
       }
       for r in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, ins_entries=ins_e, ins_letters=ins_l, changed_reads=chg_r, changed_mentions=chg_m, track_viewers=track_v)?
+        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, ins_entries=ins_e, ins_letters=ins_l, changed_reads=chg_r, changed_mentions=chg_m, track_viewers=track_v, fref_id=handoff_id)?
       }
     }
     if track_v {
