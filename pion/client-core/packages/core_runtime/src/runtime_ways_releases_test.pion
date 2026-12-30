@@ -21,8 +21,9 @@ test "runtime: releases told as still.fail says a release is out and as the even
   runtime_cloud_event(sess, "u-a", sync::CloudEvent::Release)
   rwr_must(emitted("\"id\":90,\"value\":{\"told\":1},\"view\":\"releases\"") == 1, "a release out: " + emitted_text())
   // (another event says nothing of releases)
+  unsafe { pion_rt_test_emitted_clear() }
   runtime_cloud_event(sess, "u-a", sync::CloudEvent::Relays)
-  rwr_must(emitted("\"told\":2") == 0, "nothing more: " + emitted_text())
+  rwr_must(emitted("\"id\":90,") == 0 && emitted("\"view\":\"releases\"") == 0 && emitted("\"told\":2") == 0, "nothing more: " + emitted_text())
   runtime_cloud_opened(sess)
   rwr_must(emitted("\"id\":90,\"value\":{\"told\":2},\"view\":\"releases\"") == 1, "the socket opened again: " + emitted_text())
   // the account let go of: the count is the run's

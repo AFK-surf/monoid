@@ -309,7 +309,7 @@ pub fn agent_rates_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentRat
   match view_said("agentRates", v) { Some(core_bus::TypedView::AgentRates(x)) => Some(x); _ => Option::None }
 }
 
-/// Newer app release count for this run (`releases`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+/// Newer app release count for this run (`releases`, non-lasting) as its struct (`told`), from the native bus or JSON wire/fixture.
 pub fn releases_of(v : Option[codec::Json]) -> Option[core_bus::TypedReleasesView] {
   match view_said("releases", v) { Some(core_bus::TypedView::Releases(x)) => Some(x); _ => Option::None }
 }

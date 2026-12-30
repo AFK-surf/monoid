@@ -51,7 +51,7 @@ pub fn update_reset() -> Unit {
   update.asked = false
   update_again_n.v = 0
   update_again_at.v = -1.0
-  update_told.v = -1
+  update_told.v = -1L
   update.checking.set(false)
   update.source = Option::None
   update_source_rev.set(0)
@@ -1281,10 +1281,10 @@ pub fn update_on_release(c : ui::Ctx, src : Source) -> Unit {
   guard releases_of(src.topic("releases", collections::ordered_map_new()).get().value) is Some(r) else {
     return
   }
-  let told = r.told.to_int()
+  let told = r.told
   if told != update_told.v {
     c.tell("update-release", fn() {
-      let first = update_told.v < 0
+      let first = update_told.v < 0L
       update_told.v = told
       if !first {
         update_check(src, false)
@@ -1304,14 +1304,14 @@ pub fn update_on_release_node(v : view::View, src : Source, active : () -> Bool)
     }
     let rv = src.topic("releases", collections::ordered_map_new()).get().value
     match releases_of(rv) {
-      Some(r) => Some(r.told.to_int())
+      Some(r) => Some(r.told)
       Option::None => Option::None
     }
   }, fn(told_opt) {
     match told_opt {
       Some(told) =>
       if told != update_told.v {
-        let first = update_told.v < 0
+        let first = update_told.v < 0L
         update_told.v = told
         if !first {
           update_check(src, false)
