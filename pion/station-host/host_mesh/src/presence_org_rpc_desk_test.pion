@@ -1,0 +1,374 @@
+import "base_codec"
+import "host_native"
+import "station_common"
+
+test "desk_parse_loopback_url and desk_config_from_values enforce strict loopback and key handling" {
+  // Missing / blank URL -> NotConfigured
+  match desk_config_from_values(None, None, None) {
+    NotConfigured => ()
+    _ => debug_assert(false, "None URL must be NotConfigured")
+  }
+  match desk_config_from_values(Some("   "), Some("k"), None) {
+    NotConfigured => ()
+    _ => debug_assert(false, "blank URL must be NotConfigured")
+  }
+  // Invalid URLs: non-loopback, non-http, userinfo, path, query, fragment, bad ports
+  let bad_urls : ImmArray[String] = [
+    "https://127.0.0.1:8787",
+    "https://localhost:8787",
+    "ftp://127.0.0.1:8787",
+    "http://10.0.0.1:8787",
+    "http://169.254.169.254:80",
+    "http://192.168.1.10:8787",
+    "http://example.com:8787",
+    "http://localhost.evil.com:8787",
+    "http://127.0.0.1",
+    "http://localhost",
+    "http://[::1]",
+    "http://127.0.0.1:0",
+    "http://127.0.0.1:65536",
+    "http://127.0.0.1:08080",
+    "http://127.0.0.1:-1",
+    "http://127.0.0.1:abc",
+    "http://127.0.0.1:8787/",
+    "http://127.0.0.1:8787/v1",
+    "http://127.0.0.1:8787?foo=1",
+    "http://127.0.0.1:8787#frag",
+    "http://user:pass@127.0.0.1:8787",
+    "http://127.0.0.1:8787@evil.com:80",
+    "http://0.0.0.0:8787",
+    "http://[::]:8787",
+  ]
+  for u in bad_urls {
+    debug_assert(desk_parse_loopback_url(u).is_none(), "must reject invalid URL: " + u)
+    match desk_config_from_values(Some(u), Some("secret"), None) {
+      InvalidUrl => ()
+      _ => debug_assert(false, "expected InvalidUrl for: " + u)
+    }
+  }
+  // Valid loopback URLs
+  match desk_parse_loopback_url("http://127.0.0.1:8787") {
+    Some(ep) => debug_assert(ep.host_header == "127.0.0.1:8787" && ep.dial_primary == "127.0.0.1" && ep.dial_fallback == "" && ep.port == 8787, "127.0.0.1 ok")
+    None => debug_assert(false, "expected valid 127.0.0.1")
+  }
+  match desk_parse_loopback_url("http://localhost:1") {
+    Some(ep) => debug_assert(ep.host_header == "localhost:1" && ep.dial_primary == "127.0.0.1" && ep.dial_fallback == "::1" && ep.port == 1, "localhost ok")
+    None => debug_assert(false, "expected valid localhost")
+  }
+  match desk_parse_loopback_url("http://[::1]:65535") {
+    Some(ep) => debug_assert(ep.host_header == "[::1]:65535" && ep.dial_primary == "::1" && ep.dial_fallback == "" && ep.port == 65535, "[::1] ok")
+    None => debug_assert(false, "expected valid [::1]")
+  }
+  // Key selection: admin preferred, staff fallback, CRLF stripped
+  match desk_config_from_values(Some("http://127.0.0.1:8787"), Some("adm-1"), Some("stf-1")) {
+    Ok(_, k) => debug_assert(k == "adm-1", "admin key preferred")
+    _ => debug_assert(false, "expected Ok")
+  }
+  match desk_config_from_values(Some("http://127.0.0.1:8787"), None, Some("stf-1")) {
+    Ok(_, k) => debug_assert(k == "stf-1", "staff key fallback")
+    _ => debug_assert(false, "expected Ok")
+  }
+  match desk_config_from_values(Some("http://127.0.0.1:8787"), Some("bad\r\nX-Injected: 1"), None) {
+    Ok(_, k) => debug_assert(k == "", "CRLF key rejected")
+    _ => debug_assert(false, "expected Ok")
+  }
+}
+
+test "desk_rpc_plan maps all 21 methods, encodes queries, rejects bad ids and non-rebind events" {
+  // 1. desk.status
+  match desk_rpc_plan("desk.status", None) {
+    Call(m, p, b) => debug_assert(m == "GET" && p == "/v1/console/me" && b is base_codec::Json::Null, "desk.status")
+    _ => debug_assert(false, "desk.status")
+  }
+  // 2. desk.health
+  match desk_rpc_plan("desk.health", None) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/healthz", "desk.health")
+    _ => debug_assert(false, "desk.health")
+  }
+  // 3. desk.sessions.list with encoded query params
+  let list_p = base_codec::json_obj([
+    ("q", base_codec::json_str("hello world&x=1")),
+    ("status", base_codec::json_str("open")),
+    ("cursor", base_codec::json_str("c/1+2")),
+    ("limit", base_codec::json_int(25)),
+  ])
+  match desk_rpc_plan("desk.sessions.list", Some(list_p)) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/sessions?q=hello%20world%26x%3D1&status=open&cursor=c%2F1%2B2&limit=25", "desk.sessions.list: " + p)
+    _ => debug_assert(false, "desk.sessions.list")
+  }
+  // 4. desk.sessions.get
+  match desk_rpc_plan("desk.sessions.get", Some(base_codec::json_obj([("session_id", base_codec::json_str("sess_01-a.b"))]))) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/sessions/sess_01-a.b", "desk.sessions.get")
+    _ => debug_assert(false, "desk.sessions.get")
+  }
+  // 5. desk.sessions.history
+  match desk_rpc_plan("desk.sessions.history", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1")), ("limit", base_codec::json_int(50))]))) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/sessions/s1/history?limit=50", "desk.sessions.history")
+    _ => debug_assert(false, "desk.sessions.history")
+  }
+  // 6. desk.escalations.list
+  match desk_rpc_plan("desk.escalations.list", None) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/escalations", "desk.escalations.list")
+    _ => debug_assert(false, "desk.escalations.list")
+  }
+  // 7. desk.kb.list
+  let kb_p = base_codec::json_obj([
+    ("status", base_codec::json_str("pending")),
+    ("scope", base_codec::json_str("global")),
+    ("customer_id", base_codec::json_str("cust 1")),
+    ("q", base_codec::json_str("refund?")),
+    ("limit", base_codec::json_int(10)),
+  ])
+  match desk_rpc_plan("desk.kb.list", Some(kb_p)) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/kb/entries?status=pending&scope=global&customer_id=cust%201&q=refund%3F&limit=10", "desk.kb.list: " + p)
+    _ => debug_assert(false, "desk.kb.list")
+  }
+  // 8. desk.kb.get
+  match desk_rpc_plan("desk.kb.get", Some(base_codec::json_obj([("entry_id", base_codec::json_str("kb-42"))]))) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/kb/entries/kb-42", "desk.kb.get")
+    _ => debug_assert(false, "desk.kb.get")
+  }
+  // 9. desk.settings.get
+  match desk_rpc_plan("desk.settings.get", None) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/settings", "desk.settings.get")
+    _ => debug_assert(false, "desk.settings.get")
+  }
+  // 10. desk.usage.summary
+  let us_p = base_codec::json_obj([
+    ("from_ms", base_codec::json_int64(1700000000000L)),
+    ("to_ms", base_codec::json_int64(1700086400000L)),
+    ("customer_id", base_codec::json_str("c1")),
+    ("session_id", base_codec::json_str("s1")),
+    ("model", base_codec::json_str("gpt-5")),
+    ("bucket", base_codec::json_str("hour")),
+  ])
+  match desk_rpc_plan("desk.usage.summary", Some(us_p)) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/usage/summary?from_ms=1700000000000&to_ms=1700086400000&customer_id=c1&session_id=s1&model=gpt-5&bucket=hour", "desk.usage.summary: " + p)
+    _ => debug_assert(false, "desk.usage.summary")
+  }
+  // 11. desk.usage.events
+  let ue_p = base_codec::json_obj([
+    ("from_ms", base_codec::json_int64(100L)),
+    ("to_ms", base_codec::json_int64(200L)),
+    ("customer_id", base_codec::json_str("c2")),
+    ("session_id", base_codec::json_str("s2")),
+    ("model", base_codec::json_str("claude")),
+    ("after_seq", base_codec::json_int(99)),
+    ("limit", base_codec::json_int(20)),
+  ])
+  match desk_rpc_plan("desk.usage.events", Some(ue_p)) {
+    Call(m, p, _) => debug_assert(m == "GET" && p == "/v1/usage/events?from_ms=100&to_ms=200&customer_id=c2&session_id=s2&model=claude&after_seq=99&limit=20", "desk.usage.events: " + p)
+    _ => debug_assert(false, "desk.usage.events")
+  }
+  // 12. desk.sessions.create
+  match desk_rpc_plan("desk.sessions.create", Some(base_codec::json_obj([("body", base_codec::json_obj([("title", base_codec::json_str("t1"))]))]))) {
+    Call(m, p, b) => debug_assert(m == "POST" && p == "/v1/sessions" && station_common::json_str_field(b, "title") == Some("t1"), "desk.sessions.create")
+    _ => debug_assert(false, "desk.sessions.create")
+  }
+  // 13. desk.sessions.rename
+  match desk_rpc_plan("desk.sessions.rename", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1")), ("body", base_codec::json_obj([("title", base_codec::json_str("new"))]))]))) {
+    Call(m, p, b) => debug_assert(m == "PATCH" && p == "/v1/sessions/s1" && station_common::json_str_field(b, "title") == Some("new"), "desk.sessions.rename")
+    _ => debug_assert(false, "desk.sessions.rename")
+  }
+  // 14. desk.sessions.rebind (accepts type=="rebind", rejects others)
+  match desk_rpc_plan("desk.sessions.rebind", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1")), ("body", base_codec::json_obj([("type", base_codec::json_str("rebind")), ("target", base_codec::json_str("t2"))]))]))) {
+    Call(m, p, b) => debug_assert(m == "POST" && p == "/v1/sessions/s1/events" && station_common::json_str_field(b, "type") == Some("rebind"), "desk.sessions.rebind ok")
+    _ => debug_assert(false, "desk.sessions.rebind ok")
+  }
+  match desk_rpc_plan("desk.sessions.rebind", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1")), ("body", base_codec::json_obj([("type", base_codec::json_str("customer_message"))]))]))) {
+    Refuse(st, err) => debug_assert(st == 400 && err == "invalid_rebind_event", "rebind rejects forged event")
+    _ => debug_assert(false, "expected invalid_rebind_event")
+  }
+  match desk_rpc_plan("desk.sessions.rebind", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1")), ("body", base_codec::json_obj([]))]))) {
+    Refuse(st, err) => debug_assert(st == 400 && err == "invalid_rebind_event", "rebind rejects missing type")
+    _ => debug_assert(false, "expected invalid_rebind_event")
+  }
+  // 15. desk.sessions.delete
+  match desk_rpc_plan("desk.sessions.delete", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1"))]))) {
+    Call(m, p, b) => debug_assert(m == "DELETE" && p == "/v1/sessions/s1" && b is base_codec::Json::Null, "desk.sessions.delete")
+    _ => debug_assert(false, "desk.sessions.delete")
+  }
+  // 16. desk.sessions.resume
+  match desk_rpc_plan("desk.sessions.resume", Some(base_codec::json_obj([("session_id", base_codec::json_str("s1")), ("body", base_codec::json_obj([("reason", base_codec::json_str("ok"))]))]))) {
+    Call(m, p, b) => debug_assert(m == "POST" && p == "/v1/sessions/s1/resume" && station_common::json_str_field(b, "reason") == Some("ok"), "desk.sessions.resume")
+    _ => debug_assert(false, "desk.sessions.resume")
+  }
+  // 17. desk.kb.patch
+  match desk_rpc_plan("desk.kb.patch", Some(base_codec::json_obj([("entry_id", base_codec::json_str("e1")), ("body", base_codec::json_obj([("title", base_codec::json_str("k"))]))]))) {
+    Call(m, p, _) => debug_assert(m == "PATCH" && p == "/v1/kb/entries/e1", "desk.kb.patch")
+    _ => debug_assert(false, "desk.kb.patch")
+  }
+  // 18. desk.kb.approve
+  match desk_rpc_plan("desk.kb.approve", Some(base_codec::json_obj([("entry_id", base_codec::json_str("e1")), ("body", base_codec::json_obj([]))]))) {
+    Call(m, p, _) => debug_assert(m == "POST" && p == "/v1/kb/entries/e1/approve", "desk.kb.approve")
+    _ => debug_assert(false, "desk.kb.approve")
+  }
+  // 19. desk.kb.reject
+  match desk_rpc_plan("desk.kb.reject", Some(base_codec::json_obj([("entry_id", base_codec::json_str("e1")), ("body", base_codec::json_obj([]))]))) {
+    Call(m, p, _) => debug_assert(m == "POST" && p == "/v1/kb/entries/e1/reject", "desk.kb.reject")
+    _ => debug_assert(false, "desk.kb.reject")
+  }
+  // 20. desk.kb.disable
+  match desk_rpc_plan("desk.kb.disable", Some(base_codec::json_obj([("entry_id", base_codec::json_str("e1")), ("body", base_codec::json_obj([]))]))) {
+    Call(m, p, _) => debug_assert(m == "POST" && p == "/v1/kb/entries/e1/disable", "desk.kb.disable")
+    _ => debug_assert(false, "desk.kb.disable")
+  }
+  // 21. desk.settings.put
+  match desk_rpc_plan("desk.settings.put", Some(base_codec::json_obj([("body", base_codec::json_obj([("mode", base_codec::json_str("auto"))]))]))) {
+    Call(m, p, b) => debug_assert(m == "PUT" && p == "/v1/settings" && station_common::json_str_field(b, "mode") == Some("auto"), "desk.settings.put")
+    _ => debug_assert(false, "desk.settings.put")
+  }
+  // ID injection rejected
+  for bad_id in ["../secrets", "a/b", "..", ".", "", "id?x=1", "id#frag", "id with space"] {
+    match desk_rpc_plan("desk.sessions.get", Some(base_codec::json_obj([("session_id", base_codec::json_str(bad_id))]))) {
+      Refuse(st, err) => debug_assert(st == 400 && err == "invalid_session_id", "reject bad session_id: " + bad_id)
+      _ => debug_assert(false, "expected refuse for bad session_id: " + bad_id)
+    }
+    match desk_rpc_plan("desk.kb.get", Some(base_codec::json_obj([("entry_id", base_codec::json_str(bad_id))]))) {
+      Refuse(st, err) => debug_assert(st == 400 && err == "invalid_entry_id", "reject bad entry_id: " + bad_id)
+      _ => debug_assert(false, "expected refuse for bad entry_id: " + bad_id)
+    }
+  }
+  // Unknown desk.* rejected
+  match desk_rpc_plan("desk.admin.drop_db", None) {
+    Refuse(st, err) => debug_assert(st == 400 && err == "unknown_rpc_method", "unknown desk method rejected")
+    _ => debug_assert(false, "expected unknown_rpc_method")
+  }
+}
+
+test "org_rpc_is_read_only_method allows all 11 read-only desk methods and rejects all 10 write methods" {
+  let ro_methods : ImmArray[String] = [
+    "accounts.list",
+    "desk.status",
+    "desk.health",
+    "desk.sessions.list",
+    "desk.sessions.get",
+    "desk.sessions.history",
+    "desk.escalations.list",
+    "desk.kb.list",
+    "desk.kb.get",
+    "desk.settings.get",
+    "desk.usage.summary",
+    "desk.usage.events",
+  ]
+  for m in ro_methods {
+    debug_assert(org_rpc_is_read_only_method(m), "must allow read-only: " + m)
+  }
+  let rw_methods : ImmArray[String] = [
+    "accounts.create",
+    "accounts.delete",
+    "desk.sessions.create",
+    "desk.sessions.rename",
+    "desk.sessions.rebind",
+    "desk.sessions.delete",
+    "desk.sessions.resume",
+    "desk.kb.patch",
+    "desk.kb.approve",
+    "desk.kb.reject",
+    "desk.kb.disable",
+    "desk.settings.put",
+    "desk.unknown",
+  ]
+  for m in rw_methods {
+    debug_assert(!org_rpc_is_read_only_method(m), "must reject write for read-only: " + m)
+  }
+}
+
+test "desk_forward_http end-to-end over real loopback server: auth, status passthrough, errors, size cap, timeout" (w : World) {
+  let (listener, port) = match host_native::sock_listen_local() {
+    Ok(pair) => pair
+    Err(e) => panic("sock_listen_local: " + e)
+  }
+  let ep = match desk_parse_loopback_url("http://127.0.0.1:" + port.to_string()) {
+    Some(v) => v
+    None => panic("expected valid loopback endpoint")
+  }
+  let release_stall : Channel[Bool] = Channel::new(1)
+  let captured : Channel[String] = Channel::new(4)
+  scope(w, fn(sc : Scope) -> Unit {
+    spawn(sc, fn() -> Unit {
+      for _ in 0..<5 {
+        let conn = match host_native::sock_accept(listener, -1, 5000) {
+          Ok(c) => c
+          Err(_) => break
+        }
+        let mut req_raw = ""
+        match host_native::sock_read(conn, -1, 2000) {
+          Ok(b) => req_raw = b.to_string()
+          Err(_) => ()
+        }
+        if req_raw.starts_with("GET /v1/console/me ") {
+          let _ = captured.send(req_raw)
+          let body = "{\"ok\":true,\"role\":\"admin\"}"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("POST /v1/sessions ") {
+          let _ = captured.send(req_raw)
+          let body = "{\"error\":\"validation_failed\"}"
+          let resp = "HTTP/1.1 422 Unprocessable Entity\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/bad-json ") {
+          let body = "<html>not json</html>"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/too-large ") {
+          let pad : Array[String] = []
+          for _ in 0..<600 { pad.push("a") }
+          let body = "{\"data\":\"" + pad.join("") + "\"}"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.to_bytes().length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = host_native::sock_write(conn, resp.to_bytes(), -1, 2000)
+        } else if req_raw.starts_with("GET /v1/stall ") {
+          let _ = release_stall.recv_timeout(3000L)
+        }
+        host_native::sock_close(conn)
+      }
+    })
+
+    // 1) 200 OK + Authorization: Bearer injection
+    let (st1, body1) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/console/me", "")
+    debug_assert(st1 == 200, "expected 200, got " + st1.to_string())
+    match base_codec::json_parse(body1) {
+      Ok(j) => debug_assert(station_common::json_str_field(j, "role") == Some("admin"), "json body ok")
+      Err(_) => debug_assert(false, "expected valid json")
+    }
+    match captured.recv_timeout(2000L) {
+      Ok(Some(req1)) => debug_assert(req1.contains("Authorization: Bearer desk-secret-token-xyz\r\n"), "bearer header injected")
+      _ => debug_assert(false, "expected captured request 1")
+    }
+
+    // 2) Non-2xx status code passthrough (422) + JSON POST body
+    let (st2, body2) = desk_forward_http(ep, "desk-secret-token-xyz", "POST", "/v1/sessions", "{\"title\":\"hello\"}")
+    debug_assert(st2 == 422, "expected 422 passthrough, got " + st2.to_string())
+    match base_codec::json_parse(body2) {
+      Ok(j) => debug_assert(station_common::json_str_field(j, "error") == Some("validation_failed"), "422 body passthrough")
+      Err(_) => debug_assert(false, "expected valid json")
+    }
+    match captured.recv_timeout(2000L) {
+      Ok(Some(req2)) => {
+        debug_assert(req2.contains("Content-Type: application/json\r\n"), "content-type set")
+        debug_assert(req2.contains("{\"title\":\"hello\"}"), "post body sent")
+      }
+      _ => debug_assert(false, "expected captured request 2")
+    }
+
+    // 3) Non-JSON response -> 502 desk_invalid_response (and secret never leaked)
+    let (st3, body3) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/bad-json", "")
+    debug_assert(st3 == 502 && body3 == "{\"error\":\"desk_invalid_response\"}", "bad json -> 502, got: " + st3.to_string() + " " + body3)
+    debug_assert(!body3.contains("desk-secret-token-xyz"), "secret not leaked")
+
+    // 4) Oversized response -> 502 desk_response_too_large
+    let (st4, body4) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/too-large", "", max_response_bytes=256)
+    debug_assert(st4 == 502 && body4 == "{\"error\":\"desk_response_too_large\"}", "too large -> 502, got: " + st4.to_string() + " " + body4)
+
+    // 5) Timeout -> 504 outcome_unknown
+    let (st5, body5) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/v1/stall", "", timeout_ms=150L)
+    let _ = release_stall.send(true)
+    debug_assert(st5 == 504 && body5 == "{\"error\":\"outcome_unknown\"}", "timeout -> 504, got: " + st5.to_string() + " " + body5)
+  })
+  host_native::sock_listen_close(listener)
+
+  // 6) Connection refused on closed port -> 503 desk_unreachable
+  let (st6, body6) = desk_forward_http(ep, "desk-secret-token-xyz", "GET", "/healthz", "")
+  debug_assert(st6 == 503 && body6 == "{\"error\":\"desk_unreachable\"}", "closed port -> 503, got: " + st6.to_string() + " " + body6)
+  debug_assert(!body6.contains("desk-secret-token-xyz"), "secret not leaked on unreachable")
+}
