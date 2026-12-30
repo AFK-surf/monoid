@@ -124,7 +124,7 @@ test "s3_wave10d: step reuse skips cold B-leaf scan across LIVE_STEP_YIELDED and
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   // Step 1: cold scan + upload 1 new file + yield at step boundary (not mid-inventory).
   let ss1 = S3StepStats::new()
@@ -222,7 +222,7 @@ test "s3_wave10d: single-bucket pin change hits hit:partial and adopts newly rep
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }) {
@@ -290,7 +290,7 @@ test "s3_wave10d: pure CAS sweep_seq change invalidates vp.step in prepare" (w :
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }) {
@@ -339,7 +339,7 @@ test "s3_wave10d: step reuse TTL does not slide and expires at exact boundary" (
     base_send(method, url, headers, body)
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let t0 = 1000L
 
   in_step = 1; saw_put = false
@@ -441,7 +441,7 @@ test "s3_wave10d: step.absent reuse skips leaf GET and P0-2 catches concurrent r
     resp
   })
   let pin_box = W10dPinBox::from_client(plain_level.client)
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
 
   match live_publish(level, rig.root, next_head, open_l, w10d_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
     step_ms=0L, step_staged=1L, has_newer_head=fn() { true }, verified_packs=Some(vp), now_mono_ms=fn() { 1000L }) {

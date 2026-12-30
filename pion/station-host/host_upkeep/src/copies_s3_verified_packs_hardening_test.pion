@@ -234,7 +234,7 @@ test "verified_packs R3 P1-4 & P1-6: sweep/PlanRetry clears disk, RetryKeepPacks
   vp.on_clear_disk = Some(fn() {
     let _ = s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, cur_mono, vp)
   })
-  let open_r = fn() { Ok(rig.open()) }
+  let open_r = fn() -> Result[Catalog, String] { Ok(rig.open()) }
   let init = live_ok(live_open_init(rig.level, "w1", ORIGIN, open_r, None))
   vp.prepare(init.sweep_seq)
   let _ = live_ok(live_build_plan(

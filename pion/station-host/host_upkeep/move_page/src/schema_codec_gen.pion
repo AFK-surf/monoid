@@ -67,7 +67,7 @@ fn MoveModulePage::_from_json_at(v : base_codec::Json, path : String) -> Result[
   let f_items = match base_codec::json_obj_get(_fs, "items") {
     None => return Err(path + "." + "items" + ": missing required field")
     Some(_raw) =>
-    match match codecgen_rt::as_arr(_raw, path + "." + "items") { Err(_ae0) => Err(_ae0); Ok(_xs0) => { let _out0 = []; let mut _aerr = ""; for _i0 in 0..<_xs0.length() { match Ok(_xs0[_i0]) { Ok(_it0) => _out0.push(_it0); Err(_ae0) => { _aerr = _ae0; break } } }; if _aerr.length() > 0 { Err(_aerr) } else { Ok(_out0) } } } {
+    match match codecgen_rt::as_arr(_raw, path + "." + "items") { Err(_ae0) => Err(_ae0); Ok(_xs0) => { let _out0 = []; let mut _aerr = ""; for _i0 in 0..<_xs0.length() { match codecgen_rt::as_json(_xs0[_i0], path + "." + "items" + "[" + _i0.to_string() + "]") { Ok(_it0) => _out0.push(_it0); Err(_ae0) => { _aerr = _ae0; break } } }; if _aerr.length() > 0 { Err(_aerr) } else { Ok(_out0) } } } {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }
@@ -75,7 +75,7 @@ fn MoveModulePage::_from_json_at(v : base_codec::Json, path : String) -> Result[
   let f_more = match base_codec::json_obj_get(_fs, "more") {
     None => return Err(path + "." + "more" + ": missing required field")
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "more") {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }
@@ -149,7 +149,7 @@ fn MovePage::_from_json_at(v : base_codec::Json, path : String) -> Result[MovePa
   let f_moving = match base_codec::json_obj_get(_fs, "moving") {
     None => return Err(path + "." + "moving" + ": missing required field")
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "moving") {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }
@@ -157,7 +157,7 @@ fn MovePage::_from_json_at(v : base_codec::Json, path : String) -> Result[MovePa
   let f_stopped = match base_codec::json_obj_get(_fs, "stopped") {
     None => return Err(path + "." + "stopped" + ": missing required field")
     Some(_raw) =>
-    match match codecgen_rt::as_arr(_raw, path + "." + "stopped") { Err(_ae0) => Err(_ae0); Ok(_xs0) => { let _out0 = []; let mut _aerr = ""; for _i0 in 0..<_xs0.length() { match Ok(_xs0[_i0]) { Ok(_it0) => _out0.push(_it0); Err(_ae0) => { _aerr = _ae0; break } } }; if _aerr.length() > 0 { Err(_aerr) } else { Ok(_out0) } } } {
+    match match codecgen_rt::as_arr(_raw, path + "." + "stopped") { Err(_ae0) => Err(_ae0); Ok(_xs0) => { let _out0 = []; let mut _aerr = ""; for _i0 in 0..<_xs0.length() { match codecgen_rt::as_json(_xs0[_i0], path + "." + "stopped" + "[" + _i0.to_string() + "]") { Ok(_it0) => _out0.push(_it0); Err(_ae0) => { _aerr = _ae0; break } } }; if _aerr.length() > 0 { Err(_aerr) } else { Ok(_out0) } } } {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }
@@ -165,7 +165,7 @@ fn MovePage::_from_json_at(v : base_codec::Json, path : String) -> Result[MovePa
   let f_last = match base_codec::json_obj_get(_fs, "last") {
     None => return Err(path + "." + "last" + ": missing required field")
     Some(_raw) =>
-    match Ok(_raw) {
+    match codecgen_rt::as_json(_raw, path + "." + "last") {
       Ok(_x) => _x
       Err(e) => return Err(e)
     }
