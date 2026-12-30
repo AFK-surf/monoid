@@ -1187,6 +1187,157 @@ test "web small video first frame times out when never shown and offers retry" {
   }
 }
 
+test "web small video slow download extends timeout until shown" {
+  sfbase::file_viewer_reset()
+  let images = sfbase::ChatImages::new()
+  let replies : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let shown = signals::signal(false)
+  let video = sfbase::Attachment::{ ..video_one(), size: 12.0 * 1024.0 * 1024.0, thumbhash: "" }
+  let file_key = "st/ag/" + video.path
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+    images.poster(station, owner, name, fn(_params, done) { replies.push(done) })
+  }, read_going: fn(_, _, _, _) { } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      ui::old_views_here(c)
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore
+      let col = v.box(fn(c) { c.width(.Is(Some(390.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail").padding(.Is((0.0, 200.0, 0.0, 0.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let popup = v.box(fn(p) { p.over(.Is(true), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { if shown.get() { [video] } else { [] } }, fn() { false }, fn() { Option::None }, fn() { "m:1/f" })
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=4, finish=true, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  let grab_count = fn() {
+    collections::arr_filter(t.views(), fn(l) { l.starts_with("control ") && l.ends_with(" 21 0") }).length()
+  }
+  shown.set(true)
+  t.run_for(ui::move_most_ms)
+  t.set_player(1, duration=42000.0, shown=false)
+  (replies[0])(Ok((codec::Json::Null, Option::None)))
+  t.draw()
+  if !t.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[-1,0,0,0,0,0,0,0,0,0]}}") {
+    panic("initial web download info")
+  }
+  t.draw()
+  // 8s: 4 MiB received, still shown=false.
+  t.advance(8000.0)
+  t.frame_at(t.time())
+  if !t.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[-1,0,0,0,0,4194304,0,0,0,0]}}") {
+    panic("4 MiB web progress info")
+  }
+  t.draw()
+  // 16s: 8 MiB received, still shown=false.
+  t.advance(8000.0)
+  t.frame_at(t.time())
+  if !t.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[-1,0,0,0,0,8388608,0,0,0,0]}}") {
+    panic("8 MiB web progress info")
+  }
+  t.draw()
+  // 21s (past original 20s): must remain alive with no premature grab.
+  t.advance(5000.0)
+  t.frame_at(t.time())
+  t.draw()
+  if t.views().contains("close 1") || !(collections::ordered_map_get_mapkey(sfbase::pv_first, file_key) is Some(f) && f.view is Some(_)) || grab_count() != 0 {
+    panic("web slow download must extend timeout past 20s without closing or grabbing")
+  }
+  // 24s: 12 MiB complete, then shown=true triggers exactly 1 grab.
+  t.advance(3000.0)
+  t.frame_at(t.time())
+  if !t.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[-1,0,0,0,0,12582912,0,0,0,0]}}") {
+    panic("12 MiB web complete info")
+  }
+  t.draw()
+  if !t.view_said("{\"info\":{\"view\":1,\"state\":1,\"at\":[-1,0,0,0,0,12582912,1,0,0,0]}}") {
+    panic("web shown=true info")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if grab_count() != 1 {
+    panic("expected exactly 1 grab_frame after 24s slow download reaches shown=true, got \{grab_count()}")
+  }
+  if !t.view_said("{\"still\":{\"view\":1},\"b\":\"\{pv_hex(pv_png())}\"}") {
+    panic("web slow download first frame reply")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.all(.ProgressBar).length() != 0 || t.query(.Button, label=sf::t("common.retry")) is Some(_) || pv_seen(t).length() != 1 {
+    panic("web slow download first frame must render cleanly with no retry button or spinner")
+  }
+}
+
+test "web small video slow download times out after progress stops" {
+  sfbase::file_viewer_reset()
+  let images = sfbase::ChatImages::new()
+  let replies : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let shown = signals::signal(false)
+  let video = sfbase::Attachment::{ ..video_one(), size: 12.0 * 1024.0 * 1024.0, thumbhash: "" }
+  let file_key = "st/ag/" + video.path
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+    images.poster(station, owner, name, fn(_params, done) { replies.push(done) })
+  }, read_going: fn(_, _, _, _) { } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      ui::old_views_here(c)
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore
+      let col = v.box(fn(c) { c.width(.Is(Some(390.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail").padding(.Is((0.0, 200.0, 0.0, 0.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let popup = v.box(fn(p) { p.over(.Is(true), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { if shown.get() { [video] } else { [] } }, fn() { false }, fn() { Option::None }, fn() { "m:1/f" })
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=4, finish=true, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  shown.set(true)
+  t.run_for(ui::move_most_ms)
+  t.set_player(1, duration=42000.0, shown=false)
+  (replies[0])(Ok((codec::Json::Null, Option::None)))
+  t.draw()
+  if !t.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[-1,0,0,0,0,0,0,0,0,0]}}") {
+    panic("initial web download info")
+  }
+  t.draw()
+  // 8s: 4 MiB progress refreshes the 20s stall window.
+  t.advance(8000.0)
+  t.frame_at(t.time())
+  if !t.view_said("{\"info\":{\"view\":1,\"state\":0,\"at\":[-1,0,0,0,0,4194304,0,0,0,0]}}") {
+    panic("4 MiB web progress info")
+  }
+  t.draw()
+  // 21s (13s since last progress): must still be open.
+  t.advance(13000.0)
+  t.frame_at(t.time())
+  t.draw()
+  if t.views().contains("close 1") || !(collections::ordered_map_get_mapkey(sfbase::pv_first, file_key) is Some(f) && f.view is Some(_)) {
+    panic("web download must not time out only 13s after last byte progress")
+  }
+  // 28.05s (20.05s since last progress): must close and show retry.
+  t.advance(7050.0)
+  t.frame_at(t.time())
+  t.draw()
+  if !(t.views().contains("close 1")) || !(collections::ordered_map_get_mapkey(sfbase::pv_first, file_key) is Some(f) && f.view is Option::None && f.picture == "!") {
+    panic("web stalled download must close and fail after 20s with no progress")
+  }
+  if t.all(.ProgressBar).length() != 0 || t.query(.Button, label=sf::t("common.retry")) is Option::None {
+    panic("expected retry button and no spinner after stalled web download timeout")
+  }
+}
+
 ///|
 test "a tall picture of a chat made as nodes, cut from its top in its box: the viewer flies from its top and back there" {
   let tall = files_one("pic.png", width=200.0, height=4000.0)

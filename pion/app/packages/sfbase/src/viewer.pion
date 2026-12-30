@@ -549,6 +549,15 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
   // (its decoder's wait, as it stands: let go as another is set or it is settled)
   let stall : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let stall_for : signals::Ref[Option[ui::NativeView]] = signals::ref_new(Option::None)
+  let stall_bytes : signals::Ref[Double] = signals::ref_new(-1.0)
+  let stall_decode : signals::Ref[Double] = signals::ref_new(-1.0)
+  let clear_stall = fn() {
+    (stall.v)()
+    stall.v = fn() { }
+    stall_for.v = Option::None
+    stall_bytes.v = -1.0
+    stall_decode.v = -1.0
+  }
   let waiting = fn() {
     pv_first_told.get() |> ignore
     match collections::ordered_map_get_mapkey(pv_first, id) {
@@ -556,23 +565,37 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
       Option::None => None
     }
   }
-  v.reacts(fn() { collections::opt_map(waiting(), fn(n) { (n.grabs_told(), n.state(), n.shown()) }) }, fn(told) {
-    guard told is Some(_) && collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) else { return }
+  v.reacts(fn() { collections::opt_map(waiting(), fn(n) { (n.grabs_told(), n.state(), n.shown(), n.bytes(), n.decode_since()) }) }, fn(told) {
+    guard told is Some(_) && collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) else {
+      clear_stall()
+      return
+    }
     match n.grabbed() {
-      Some(png) => first_settled(f, n, id, name, png)
+      Some(png) => {
+        clear_stall()
+        first_settled(f, n, id, name, png)
+      }
       Option::None =>
       if n.state() < 0 && !n.grabbing() {
+        clear_stall()
         first_settled(f, n, id, name, "".to_bytes())
       } else if ui::platform() == 4 {
         if n.shown() && !n.grabbing() {
           pv_first_arm(v, id)
         }
-        if !(stall_for.v is Some(prev) && physical_equal(prev, n)) {
+        let same = stall_for.v is Some(prev) && physical_equal(prev, n)
+        let bytes = n.bytes()
+        let dec = n.decode_since()
+        let dec_started = dec >= 0.0 && (!same || dec != stall_decode.v)
+        if !same || bytes > stall_bytes.v || dec_started {
           stall_for.v = Some(n)
+          stall_bytes.v = bytes
+          stall_decode.v = dec
           (stall.v)()
-          let start_ms = if n.decode_since() >= 0.0 { n.decode_since() } else { v.cause_at() }
-          stall.v = v.at_moment(start_ms + player::media_decode_wait_ms, fn() {
+          let base_ms = if dec_started { dec } else { v.cause_at() }
+          stall.v = v.at_moment(base_ms + player::media_decode_wait_ms, fn() {
             if f.view is Some(m) && physical_equal(m, n) {
+              clear_stall()
               first_settled(f, n, id, name, "".to_bytes())
             }
           }, loc="src/sfbase/viewer.pion@stillfail")
@@ -581,6 +604,7 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
         (stall.v)()
         stall.v = v.at_moment(n.decode_since() + player::media_decode_wait_ms, fn() {
           if f.view is Some(m) && physical_equal(m, n) {
+            clear_stall()
             first_settled(f, n, id, name, "".to_bytes())
           }
         }, loc="src/sfbase/viewer.pion@stillfail")
