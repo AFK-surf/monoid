@@ -1,0 +1,143 @@
+// A speech-to-text session this device began on a station or locally (`sttSession`), as the core makes it and the app
+// reads it, whole (`view_pipe.pion`). Names match `shared/shapes/plugins.ts` (`SttSessionView`, `SttSegment`,
+// `SttEnded`) 1:1. `segment` is a required `u32` (0..=4294967295) stored in `Int64`; `ended` is omitted when `None`
+// (`null` or absent decodes as `None`). Sensitive (`view_is_sensitive`): never kept past what holds it.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedSttEnded {
+  pub reason : String
+  pub code : String
+  pub message : String
+}
+
+pub impl json::WriteJson for TypedSttEnded {
+  fn write_json(self : TypedSttEnded, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"reason\":")
+    json::write_json_string(sb, self.reason)
+    sb.write_string(",\"code\":")
+    json::write_json_string(sb, self.code)
+    sb.write_string(",\"message\":")
+    json::write_json_string(sb, self.message)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSttEnded {
+  fn read_json(r : json::Reader) -> Result[TypedSttEnded, json::DecodeError] {
+    r.begin_object()?
+    let mut reason : Option[String] = None
+    let mut code : Option[String] = None
+    let mut message : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "reason" => reason = Some(json::at_key(r.read_string(), k)?)
+        "code" => code = Some(json::at_key(r.read_string(), k)?)
+        "message" => message = Some(json::at_key(r.read_string(), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let reason = match reason { Some(v) => v; None => return Err(r.missing_key("reason")) }
+    let code = match code { Some(v) => v; None => return Err(r.missing_key("code")) }
+    let message = match message { Some(v) => v; None => return Err(r.missing_key("message")) }
+    Ok(TypedSttEnded::{ reason, code, message })
+  }
+}
+
+#derive(Eq)
+pub struct TypedSttSegment {
+  pub segment : Int64
+  pub text : String
+  pub is_final : Bool
+}
+
+pub impl json::WriteJson for TypedSttSegment {
+  fn write_json(self : TypedSttSegment, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"segment\":")
+    self.segment.write_json(sb)
+    sb.write_string(",\"text\":")
+    json::write_json_string(sb, self.text)
+    sb.write_string(",\"final\":")
+    sb.write_string(if self.is_final { "true" } else { "false" })
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSttSegment {
+  fn read_json(r : json::Reader) -> Result[TypedSttSegment, json::DecodeError] {
+    r.begin_object()?
+    let mut segment : Option[Int64] = None
+    let mut text : Option[String] = None
+    let mut is_final : Option[Bool] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "segment" => {
+          let d = json::at_key(r.read_double(), k)?
+          if !d.is_finite() || d != d.floor() || d < 0.0 || d > 4294967295.0 {
+            return Err(json::key_error(r.type_error("u32 integer"), k))
+          }
+          segment = Some(d.to_int64())
+        }
+        "text" => text = Some(json::at_key(r.read_string(), k)?)
+        "final" => is_final = Some(json::at_key(r.read_bool(), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let segment = match segment { Some(v) => v; None => return Err(r.missing_key("segment")) }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    let is_final = match is_final { Some(v) => v; None => return Err(r.missing_key("final")) }
+    Ok(TypedSttSegment::{ segment, text, is_final })
+  }
+}
+
+#derive(Eq)
+pub struct TypedSttSessionView {
+  pub session_id : String
+  pub segments : Rows[TypedSttSegment]
+  pub ended : Option[TypedSttEnded]
+}
+
+pub impl json::WriteJson for TypedSttSessionView {
+  fn write_json(self : TypedSttSessionView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"sessionId\":")
+    json::write_json_string(sb, self.session_id)
+    sb.write_string(",\"segments\":")
+    self.segments.write_json(sb)
+    match self.ended {
+      Some(e) => {
+        sb.write_string(",\"ended\":")
+        e.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSttSessionView {
+  fn read_json(r : json::Reader) -> Result[TypedSttSessionView, json::DecodeError] {
+    r.begin_object()?
+    let mut session_id : Option[String] = None
+    let mut segments : Option[Rows[TypedSttSegment]] = None
+    let mut ended : Option[TypedSttEnded] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "sessionId" => session_id = Some(json::at_key(r.read_string(), k)?)
+        "segments" => segments = Some(json::at_key(Rows::read_json(r), k)?)
+        "ended" => ended = if r.take_null() {
+          None
+        } else {
+          Some(json::at_key(TypedSttEnded::read_json(r), k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let session_id = match session_id { Some(v) => v; None => return Err(r.missing_key("sessionId")) }
+    let segments = match segments { Some(v) => v; None => return Err(r.missing_key("segments")) }
+    Ok(TypedSttSessionView::{ session_id, segments, ended })
+  }
+}

@@ -313,3 +313,8 @@ pub fn agent_rates_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentRat
 pub fn releases_of(v : Option[codec::Json]) -> Option[core_bus::TypedReleasesView] {
   match view_said("releases", v) { Some(core_bus::TypedView::Releases(x)) => Some(x); _ => Option::None }
 }
+
+/// A speech-to-text session (`sttSession`, sensitive, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn stt_session_of(v : Option[codec::Json]) -> Option[core_bus::TypedSttSessionView] {
+  match view_said("sttSession", v) { Some(core_bus::TypedView::SttSession(x)) => Some(x); _ => Option::None }
+}
