@@ -10,6 +10,8 @@ extern "C" fn stq_write_file_atomic(path : Ptr, buf : Ptr, len : Int) -> Int
 extern "C" fn stq_file_stamp(path : Ptr, w0 : Ptr, w1 : Ptr, w2 : Ptr, w3 : Ptr) -> Int
 extern "C" fn stq_file_stamp_handle(db : Int64, path : Ptr, w0 : Ptr, w1 : Ptr, w2 : Ptr, w3 : Ptr) -> Int
 extern "C" fn stq_sync_main(db : Int64) -> Int
+extern "C" fn stq_main_file_size(db : Int64) -> Int64
+extern "C" fn stq_preheat_main_chunk(db : Int64, offset : Int64, len : Int, buf : Ptr) -> Int
 
 pub fn file_id(path : String) -> Option[String] {
   if path == "" || path.contains("\u{0}") { return None }
@@ -148,6 +150,75 @@ pub fn file_stamp_handle(handle : Int64, path : String) -> Option[(Int64, Int64,
 /// Flushes the main database file bound to `handle` via SQLite's open file handle (`xSync`).
 pub fn sync_main(handle : Int64) -> Bool {
   unsafe { stq_sync_main(handle) } != 0
+}
+
+/// Computes the exact chunk length for sequential preheat without reading past `limit` or 1 MiB.
+pub fn preheat_chunk_want(off : Int64, limit : Int64, chunk_bytes : Int) -> Int {
+  if off < 0L || limit <= off || chunk_bytes <= 0 {
+    return 0
+  }
+  let cap = if chunk_bytes > 1048576 { 1048576 } else { chunk_bytes }
+  let rem = limit - off
+  if rem < cap.to_int64() { rem.to_int() } else { cap }
+}
+
+/// Returns the main database file size through SQLite's open VFS handle (`xFileSize`), or `-1`.
+pub fn Db::main_file_size(self : Db) -> Int64 {
+  unsafe { stq_main_file_size(self.handle) }
+}
+
+/// Sequentially preheats the main database file into the OS page cache through SQLite's own open
+/// VFS handle (`xFileSize` + `xRead`) using one reusable buffer, with zero extra FDs opened or
+/// closed (preserving POSIX `fcntl` locks). Fails open on VFS errors and returns `Err(reason)`
+/// immediately when `check_stop()` fires before, during, or after the final chunk.
+pub fn Db::preheat_main(
+  self : Db,
+  max_bytes : Int64,
+  chunk_bytes : Int,
+  check_stop : () -> Option[String],
+) -> Result[Int64, String] {
+  if let Some(reason) = check_stop() {
+    return Err(reason)
+  }
+  if max_bytes <= 0L || chunk_bytes <= 0 {
+    return Ok(0L)
+  }
+  let raw_sz = self.main_file_size()
+  if raw_sz <= 0L {
+    return Ok(0L)
+  }
+  let limit = if raw_sz < max_bytes { raw_sz } else { max_bytes }
+  let buf_len = preheat_chunk_want(0L, limit, chunk_bytes)
+  if buf_len <= 0 {
+    return Ok(0L)
+  }
+  let buf = unsafe { ptr_alloc(buf_len.to_int64()) }
+  let mut off = 0L
+  let mut stop_err : Option[String] = None
+  while off < limit {
+    if let Some(reason) = check_stop() {
+      stop_err = Some(reason)
+      break
+    }
+    let want = preheat_chunk_want(off, limit, buf_len)
+    if want <= 0 {
+      break
+    }
+    let rc = unsafe { stq_preheat_main_chunk(self.handle, off, want, buf) }
+    if rc > 0 {
+      off = off + rc.to_int64()
+    } else {
+      break
+    }
+  }
+  unsafe { ptr_free(buf) }
+  if let Some(reason) = stop_err {
+    return Err(reason)
+  }
+  if let Some(reason) = check_stop() {
+    return Err(reason)
+  }
+  Ok(off)
 }
 
 extern "C" fn stq_disable_memstatus() -> Int
