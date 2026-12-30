@@ -94,3 +94,21 @@ test "updates serverless: update the image CLIs in the persistent home ahead of 
   }
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
+
+test "updates serverless: update the image's Antigravity CLI in the persistent home, one already there by itself" (w : World) {
+  station_sys::set_world(w)
+  let home = "/var/lib/stillfail/home"
+  let path = home + "/.local/bin:/usr/local/bin:/usr/bin"
+  let image = Found::{ on_path: "/usr/local/bin/agy", real: "/usr/local/bin/agy" }
+  let own = Found::{ on_path: home + "/.local/bin/agy", real: home + "/.local/bin/agy" }
+  let runs = fn(p : String, found : Found, home : String) -> (String, Array[String]) {
+    match how_to_update_for_os(p, "", "agy", found, "linux", serverless_home=home) {
+      Plan::Do(h) => (h.program, h.args.to_array())
+      Plan::Unable(why, _) => panic(why)
+    }
+  }
+  debug_assert(runs(path, image, home) == ("/bin/sh", ["-c", "curl -fsSL https://antigravity.google/cli | bash"]), "the image's: installed in the home")
+  debug_assert(runs(path, own, home) == (own.on_path, ["update"]), "the home's: updates itself")
+  debug_assert(runs(path, image, "") == (image.on_path, ["update"]), "no serverless station: updates itself")
+  debug_assert(runs("/usr/local/bin:" + home + "/.local/bin", image, home) == (image.on_path, ["update"]), "the image's would still run")
+}
