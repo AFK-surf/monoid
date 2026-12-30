@@ -165,16 +165,21 @@ fn remote_direct_target(first : String) -> (Double, Double) {
   if first == "tap" {
     t.touch(0, 816.0, 372.0)
     t.touch(2, 816.0, 372.0)
-  } else if first == "drag" {
+  } else if first == "drag" || first == "handoff" {
     t.touch(0, 744.0, 372.0)
     t.touch(1, 816.0, 372.0)
   }
   t.run_for(140.0)
-  if first != "drag" { t.touch(0, 816.0, 372.0) }
+  if first == "handoff" {
+    t.touch(4, 706.0, 372.0)
+    t.touch(6, 706.0, 372.0)
+  } else if first != "drag" {
+    t.touch(0, 816.0, 372.0)
+  }
   t.touch(2, 816.0, 372.0)
   let want = match first {
     "tap" => ["down", "up", "down", "up"]
-    "drag" => ["down", "move", "move", "up"]
+    "drag" | "handoff" => ["down", "move", "move", "up"]
     _ => ["down", "up"]
   }
   if inputs != want { panic("direct \{first}: \{inputs.join(",")}") }
@@ -191,6 +196,11 @@ test "touch sidebar: a second direct click hits the picture now under the finger
 ///|
 test "touch sidebar: a direct drag drops where the moving picture meets the resting finger" {
   if remote_direct_target("drag") != remote_direct_target("none") { panic("dropped at the last move") }
+}
+
+///|
+test "touch sidebar: adding a second finger ends the drag at the first finger's current target" {
+  if remote_direct_target("handoff") != remote_direct_target("drag") { panic("second finger changed the drop point") }
 }
 
 ///|
