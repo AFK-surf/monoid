@@ -1,0 +1,410 @@
+// Deterministic zero-sleep tests for bounded P1 catalog leaf disk cache (`catalog_leaf_cache.pion`):
+// 1. `Catalog::load("P1", id)` caches verified ciphertexts on disk; reopened Catalogs (`round_leaves=None`,
+//    evicted leaves) hit disk cache with 0 remote `P1` leaf GETs (`leaf_gets == 0` and 0 HTTP GETs).
+//    `C1` root pages are never stored in the leaf cache.
+// 2. `Catalog::write_page("P1", ...)` and `prewrite_dirty_leaves` populate disk cache; a subsequent
+//    `live_prewrite_pass` on a cold reopened Catalog hits 0 `pw_leaf_gets`.
+// 3. Corrupted or truncated cached files fail `sha256_hex != id`, get unlinked automatically, fall back
+//    to remote S3 GET, and self-heal back to valid bytes on disk.
+// 4. Write-lock safety: `forbid_remote_leaf_reads = true` returns `CATALOG_COLD_LEAF_DEFERRED` without
+//    reading or deleting disk cache files; holding `with_catalog_write_lock` prevents `put` and
+//    `write_page("P1", ...)` from writing to disk.
+// 5. Bounded eviction: `catalog_leaf_cache_prune` evicts oldest `<64-hex>.enc` entries by `mtime_ns`
+//    down to `prune_files`/`prune_bytes` while leaving unrelated files and directories untouched.
+// 6. End-to-end `live_publish` across >16 `P1` leaves (`LIVE_INVENTORY_LOADED_LIMIT=16` evicts leaves
+//    during scan) achieves 0 `pw_leaf_gets` and 0 leaf HTTP GETs on repeated publish and simulated restart.
+import "base_codec"
+import "builders_replica"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+fn clc_open(
+  client : station_replica::S3Client,
+  pin_ref : Array[Option[station_replica::FencePin]],
+  leaf_cache_dir : String,
+) -> Catalog {
+  let access = CatalogAccess::{
+    owner: ORIGIN,
+    formerly: false,
+    pin: pin_ref[0],
+    check: fn() { Ok(()) },
+    save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) },
+    replay: empty_catalog_replay,
+  }
+  live_ok(Catalog::open(client, "w1", ORIGIN, Some(access), leaf_cache_dir=leaf_cache_dir))
+}
+
+fn clc_hex2(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  let hi = (n / 16) % 16
+  let lo = n % 16
+  digits.slice(hi, hi + 1) + digits.slice(lo, lo + 1)
+}
+
+fn clc_expand_b_pages(cat : Catalog, count : Int) -> Array[String] {
+  let existing = cat.pages.keys()
+  let kept : Map[String, String] = Map::new()
+  for p in existing {
+    if p == "" || p.starts_with("B") {
+      let rows = live_ok(cat.page(p))
+      for k in rows.keys() { kept.set(k, rows[k]) }
+      cat.retired.set(cat.path(cat.pages[p]), true)
+      cat.remove_page(p)
+    }
+  }
+  cat.loaded.clear()
+  let buckets : Map[String, Map[String, String]] = Map::new()
+  let prefixes : Array[String] = []
+  for i in 0..<count {
+    let pfx = "B" + clc_hex2(i)
+    buckets.set(pfx, Map::new())
+    prefixes.push(pfx)
+  }
+  for k in kept.keys() {
+    let pfx = catalog_route(k).slice(0, 3)
+    let m = buckets.get(pfx).unwrap_or(Map::new())
+    m.set(k, kept[k])
+    buckets.set(pfx, m)
+  }
+  let ids : Array[String] = []
+  for pfx in prefixes {
+    let wire = live_ok(catalog_pack_page(catalog_encode("P1", buckets[pfx])))
+    let pid = live_ok(cat.write_page("P1", wire))
+    cat.set_page(pfx, pid)
+    ids.push(pid)
+  }
+  cat.root_dirty = true
+  live_ok(cat.commit([], 1700000000000L))
+  ids
+}
+
+fn clc_sources(rig : LpuRig) -> (Array[String]) -> Result[Map[String, String], String] {
+  fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    let out : Map[String, String] = Map::new()
+    for h in hs { if rig.paths.contains(h) { out.set(h, rig.paths[h]) } }
+    Ok(out)
+  }
+}
+
+fn clc_put_raw_file(path : String, body : Bytes, mtime_sec : Double) -> Unit {
+  debug_assert(station_sys::write_file_atomic(path, body), "write " + path)
+  debug_assert(builders_replica::c_utimes(path, mtime_sec) == 0, "utimes " + path)
+}
+
+test "catalog_leaf_cache: load caches P1 only, warm reopen hits 0 remote GETs, skips rewrite" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("clc-load-hit")
+  let cache_dir = catalog_leaf_cache_dir_of(rig.root)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let leaf_http_gets = AtomicInt::new(0)
+  let spy_send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    if m == "GET" && clean.contains("/idx/") && clean.ends_with(".enc") {
+      let _ = leaf_http_gets.fetch_add(1)
+    }
+    base_send(m, u, hs, b)
+  }
+  let seed_level = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let seed = clc_open(seed_level.client, pin_ref, "")
+  let k1 = "f:" + crypto::sha256_hex("clc-k1".to_bytes())
+  live_ok(seed.set(k1, Some("v1")))
+  live_ok(seed.commit([], 1700000000000L))
+  let leaf_id = seed.pages.get("").unwrap_or("")
+  debug_assert(leaf_id != "", "seeded leaf id")
+
+  // First open with cache_dir (cold disk): 1 remote P1 leaf GET populates disk cache.
+  let spy_level = lpu_level(rig.target, spy_send)
+  leaf_http_gets.store(0)
+  let cat1 = clc_open(spy_level.client, pin_ref, cache_dir)
+  let root_id = match cat1.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  debug_assert(root_id != "", "seeded root id")
+  debug_assert(cat1.last_stats.leaf_gets == 0, "C1 root load does not increment leaf_gets")
+  debug_assert(station_sys::entry_info(cache_dir + "/" + root_id + ".enc").kind == 0, "C1 root is not cached")
+  debug_assert(live_ok(cat1.get(k1)) == Some("v1"), "cold load reads v1")
+  debug_assert(cat1.last_stats.leaf_gets == 1, "cold P1 load increments leaf_gets")
+  debug_assert(station_sys::entry_info(cache_dir + "/" + leaf_id + ".enc").kind == 1, "P1 leaf written to disk cache")
+  debug_assert(leaf_http_gets.load() == 2, "cold open fetched C1 + P1: " + leaf_http_gets.load().to_string())
+
+  // Existing immutable file is not rewritten on duplicate put (mtime preserved).
+  let leaf_path = cache_dir + "/" + leaf_id + ".enc"
+  debug_assert(builders_replica::c_utimes(leaf_path, 1600000123.0) == 0, "set sentinel mtime")
+  let mtime_before = station_sys::entry_info(leaf_path).mtime_ns
+  let cached_bytes = live_ok(read_own(leaf_path, CATALOG_LEAF_CACHE_MAX_BLOB)).unwrap_or(Bytes::new(0))
+  catalog_leaf_cache_put(cache_dir, leaf_id, cached_bytes)
+  debug_assert(station_sys::entry_info(leaf_path).mtime_ns == mtime_before, "duplicate put skips rewrite")
+
+  // Invalid ids / empty dir fail closed cleanly without creating files.
+  debug_assert(catalog_leaf_cache_get("", leaf_id).is_none(), "empty dir get returns None")
+  debug_assert(catalog_leaf_cache_get(cache_dir, "../bad").is_none(), "bad id get returns None")
+  catalog_leaf_cache_put(cache_dir, "../bad", cached_bytes)
+  debug_assert(station_sys::entry_info(cache_dir + "/../bad.enc").kind == 0, "bad id put ignored")
+
+  // Fresh reopen with round_leaves=None simulates restart / loaded_limit eviction: 0 P1 leaf GETs!
+  leaf_http_gets.store(0)
+  let cat2 = clc_open(spy_level.client, pin_ref, cache_dir)
+  cat2.loaded_limit = 1
+  debug_assert(live_ok(cat2.get(k1)) == Some("v1"), "warm disk load reads v1")
+  debug_assert(cat2.last_stats.leaf_gets == 0, "warm disk hit records 0 leaf_gets")
+  debug_assert(leaf_http_gets.load() == 1, "only C1 root fetched on warm reopen: " + leaf_http_gets.load().to_string())
+  brd_rm_rf(rig.root)
+}
+
+test "catalog_leaf_cache: corrupt or truncated file is removed and self-heals from S3" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("clc-corrupt-heal")
+  let cache_dir = catalog_leaf_cache_dir_of(rig.root)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let seed = clc_open(level.client, pin_ref, "")
+  let k1 = "f:" + crypto::sha256_hex("clc-heal".to_bytes())
+  live_ok(seed.set(k1, Some("ok-value")))
+  live_ok(seed.commit([], 1700000000000L))
+  let leaf_id = seed.pages.get("").unwrap_or("")
+  let leaf_path = cache_dir + "/" + leaf_id + ".enc"
+
+  // Populate cache, then tamper with 1 byte.
+  let cat1 = clc_open(level.client, pin_ref, cache_dir)
+  debug_assert(live_ok(cat1.get(k1)) == Some("ok-value"), "initial load")
+  let orig = live_ok(read_own(leaf_path, CATALOG_LEAF_CACHE_MAX_BLOB)).unwrap_or(Bytes::new(0))
+  debug_assert(orig.length() > 4, "leaf bytes present")
+  let tampered = orig.slice(0, orig.length())
+  tampered[0] = ((tampered[0].to_int() ^ 0xff) & 255).to_byte()
+  debug_assert(station_sys::write_file_atomic(leaf_path, tampered), "write tampered leaf")
+
+  // Reopen detects hash mismatch, deletes corrupt file, falls back to S3 GET, and rewrites valid bytes.
+  let cat2 = clc_open(level.client, pin_ref, cache_dir)
+  debug_assert(live_ok(cat2.get(k1)) == Some("ok-value"), "self-heal from tampered leaf")
+  debug_assert(cat2.last_stats.leaf_gets == 1, "tampered leaf fell back to remote GET")
+  let healed = live_ok(read_own(leaf_path, CATALOG_LEAF_CACHE_MAX_BLOB)).unwrap_or(Bytes::new(0))
+  debug_assert(crypto::sha256_hex(healed) == leaf_id, "healed file matches expected sha256")
+
+  // Truncated file also self-heals.
+  debug_assert(station_sys::write_file_atomic(leaf_path, orig.slice(0, 3)), "write truncated leaf")
+  let cat3 = clc_open(level.client, pin_ref, cache_dir)
+  debug_assert(live_ok(cat3.get(k1)) == Some("ok-value"), "self-heal from truncated leaf")
+  debug_assert(cat3.last_stats.leaf_gets == 1, "truncated leaf fell back to remote GET")
+
+  // Direct get removes oversized/corrupt entry and returns None.
+  let bad_id = crypto::sha256_hex("clc-direct-bad".to_bytes())
+  let bad_path = cache_dir + "/" + bad_id + ".enc"
+  debug_assert(station_sys::write_file_atomic(bad_path, "not-matching".to_bytes()), "seed bad entry")
+  debug_assert(catalog_leaf_cache_get(cache_dir, bad_id).is_none(), "direct get rejects mismatch")
+  debug_assert(station_sys::entry_info(bad_path).kind == 0, "mismatched file deleted")
+  brd_rm_rf(rig.root)
+}
+
+test "catalog_leaf_cache: forbid_remote_leaf_reads skips disk cache and write lock blocks put" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("clc-lock-guard")
+  let cache_dir = catalog_leaf_cache_dir_of(rig.root)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let seed = clc_open(level.client, pin_ref, cache_dir)
+  let k1 = "f:" + crypto::sha256_hex("clc-lock-k1".to_bytes())
+  live_ok(seed.set(k1, Some("locked-test")))
+  live_ok(seed.commit([], 1700000000000L))
+  let leaf_id = seed.pages.get("").unwrap_or("")
+  let leaf_path = cache_dir + "/" + leaf_id + ".enc"
+
+  // Populate cache, then verify forbid_remote_leaf_reads returns deferred without touching disk.
+  let warm = clc_open(level.client, pin_ref, cache_dir)
+  debug_assert(live_ok(warm.get(k1)) == Some("locked-test"), "warm leaf")
+  debug_assert(station_sys::entry_info(leaf_path).kind == 1, "leaf cached")
+  let deferred_cat = clc_open(level.client, pin_ref, cache_dir)
+  deferred_cat.forbid_remote_leaf_reads = true
+  debug_assert(deferred_cat.get(k1) == Err(CATALOG_COLD_LEAF_DEFERRED), "deferred even when cached on disk")
+  // Corrupt sentinel must also remain untouched when forbid_remote_leaf_reads = true.
+  debug_assert(station_sys::write_file_atomic(leaf_path, "tamper".to_bytes()), "plant corrupt sentinel")
+  debug_assert(deferred_cat.get(k1) == Err(CATALOG_COLD_LEAF_DEFERRED), "deferred without touching corrupt file")
+  debug_assert(station_sys::entry_info(leaf_path).kind == 1, "corrupt file not deleted under forbid_remote_leaf_reads")
+
+  // Holding with_catalog_write_lock blocks both catalog_leaf_cache_put and Catalog::write_page("P1", ...).
+  let body = "immutable-p1-payload".to_bytes()
+  let h = crypto::sha256_hex(body)
+  let wp_cat = clc_open(level.client, pin_ref, cache_dir)
+  let wp_id_ref : Array[String] = [""]
+  let lock_res = with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    catalog_leaf_cache_put(cache_dir, h, body)
+    wp_id_ref[0] = wp_cat.write_page("P1", "P1\n[\"k\",\"v\"]".to_bytes())?
+    Ok(())
+  })
+  debug_assert(lock_res.is_ok(), "write lock callback ok")
+  debug_assert(station_sys::entry_info(cache_dir + "/" + h + ".enc").kind == 0, "put skipped under write lock")
+  debug_assert(wp_id_ref[0] != "" && station_sys::entry_info(cache_dir + "/" + wp_id_ref[0] + ".enc").kind == 0, "write_page skipped cache under write lock")
+
+  // Outside write lock, write_page("P1", ...) populates disk cache immediately.
+  let wp_unlocked = live_ok(wp_cat.write_page("P1", "P1\n[\"k2\",\"v2\"]".to_bytes()))
+  debug_assert(station_sys::entry_info(cache_dir + "/" + wp_unlocked + ".enc").kind == 1, "unlocked write_page caches P1")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "catalog_leaf_cache: prewrite_dirty_leaves caches new P1 leaves for next live_prewrite_pass" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("clc-prewrite")
+  let cache_dir = catalog_leaf_cache_dir_of(rig.root)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let level = lpu_level(rig.target, base_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let f0 = rig.parts("clc-pw-a0", 1)
+  let c0 = rig.parts("clc-pw-c0", 1)
+  let h1 = lps_head(2L, f0, c0)
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h1, fn() { Ok(clc_open(level.client, pin_ref, cache_dir)) }, clc_sources(rig),
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, allow_inv_yield=false,
+  )) == 0, "seed head1")
+
+  // Dirty a leaf via clone_readonly_snapshot + prewrite_dirty_leaves (unlocked) and assert P1 cached.
+  let c_dirty = clc_open(level.client, pin_ref, cache_dir)
+  let extra_k = "f:" + crypto::sha256_hex("clc-pw-extra".to_bytes())
+  live_ok(c_dirty.set(extra_k, Some("1")))
+  let snap = c_dirty.clone_readonly_snapshot()
+  debug_assert(snap.leaf_cache_dir == cache_dir, "clone_readonly_snapshot preserves leaf_cache_dir")
+  let uploaded : Array[String] = []
+  let pw_leaves = live_ok(snap.prewrite_dirty_leaves(fn(p) { uploaded.push(p) }, fn() { false }))
+  debug_assert(pw_leaves.length() == 1, "one dirty prewritten leaf")
+  let mut pw_leaf_id = ""
+  for p in pw_leaves.keys() {
+    for ch in pw_leaves[p].children { pw_leaf_id = ch.1 }
+  }
+  debug_assert(pw_leaf_id != "" && station_sys::entry_info(cache_dir + "/" + pw_leaf_id + ".enc").kind == 1, "prewrite_dirty_leaves cached P1")
+
+  // Commit the prewritten leaf, then reopen cold and run live_prewrite_pass: pw_leaf_gets must be 0.
+  live_ok(c_dirty.commit([], 1700000000005L, prewritten=Some(pw_leaves)))
+  let h2 = lps_head(3L, f0, c0)
+  let tf = h2.transcript_files.unwrap_or(Map::new())
+  let init = live_ok(live_open_init(level, "w1", ORIGIN, fn() { Ok(clc_open(level.client, pin_ref, cache_dir)) }, None))
+  let carry = LiveCarry::new()
+  let plan = match live_ok(live_build_plan(
+    level, h2, true, Map::new(), tf, false, fn(_) {}, fn() { Ok(clc_open(level.client, pin_ref, cache_dir)) },
+    None, "", Map::new(), 0, init, carry, None, LIVE_STEP_MS, fn() { false }, fn() { 1000L },
+    allow_inv_yield=false,
+  )) {
+    Planned(p) => p
+    PlanRetry(_) => panic("unexpected PlanRetry")
+  }
+  plan.cat.loaded.clear()
+  let stager = live_ok(live_run_stage(level, rig.root, h2, tf, plan, clc_sources(rig), carry, LIVE_STEP_MS, LIVE_STEP_STAGED))
+  let ss = S3StepStats::new()
+  let _ = live_ok(live_prewrite_pass(level, h2, tf, false, plan, stager, None, step_stats=Some(ss)))
+  debug_assert(ss.pw_leaf_gets == 0, "next live_prewrite_pass hits 0 pw_leaf_gets, got " + ss.pw_leaf_gets.to_string())
+  brd_rm_rf(rig.root)
+}
+
+test "catalog_leaf_cache: prune evicts oldest hex.enc entries by mtime and preserves others" (w : World) {
+  station_sys::set_world(w)
+  let rig_tmp = LpuRig::new("clc-prune")
+  let root = rig_tmp.root
+  let dir = root + "/idx-cache"
+  debug_assert(station_sys::mkdir_p(dir), "mkdir cache dir")
+  let ids : Array[String] = []
+  let payload = "0123456789abcdef0123456789abcdef".to_bytes() // 32 bytes each
+  for i in 0..<5 {
+    let h = crypto::sha256_hex(("clc-prune-" + i.to_string()).to_bytes())
+    ids.push(h)
+    clc_put_raw_file(dir + "/" + h + ".enc", payload, 1700000100.0 + (i * 10).to_double())
+  }
+  // Non-matching entries must never be counted or deleted.
+  let keep_txt = dir + "/notes.txt"
+  let keep_short = dir + "/abcd.enc"
+  let keep_dir_name = crypto::sha256_hex("clc-dir".to_bytes())
+  let keep_dir = dir + "/" + keep_dir_name + ".enc"
+  clc_put_raw_file(keep_txt, payload, 1600000000.0)
+  clc_put_raw_file(keep_short, payload, 1600000000.0)
+  debug_assert(station_sys::mkdir_p(keep_dir), "mkdir decoy dir")
+
+  // Under budget: nothing evicted.
+  catalog_leaf_cache_prune(dir, 5, 3, 200L, 100L)
+  for h in ids { debug_assert(station_sys::entry_info(dir + "/" + h + ".enc").kind == 1, "under budget keeps all") }
+
+  // Over max_files (5 > 4): evicts oldest 3 down to prune_files=2.
+  catalog_leaf_cache_prune(dir, 4, 2, 1024L, 1024L)
+  for i in 0..<3 {
+    debug_assert(station_sys::entry_info(dir + "/" + ids[i] + ".enc").kind == 0, "evicted oldest file " + i.to_string())
+  }
+  for i in 3..<5 {
+    debug_assert(station_sys::entry_info(dir + "/" + ids[i] + ".enc").kind == 1, "kept newer file " + i.to_string())
+  }
+  debug_assert(station_sys::entry_info(keep_txt).kind == 1, "unrelated txt kept")
+  debug_assert(station_sys::entry_info(keep_short).kind == 1, "short .enc kept")
+  debug_assert(station_sys::entry_info(keep_dir).kind == 2, "decoy dir kept")
+
+  // Over max_bytes (64 > 50): evicts oldest remaining (ids[3]) down to prune_bytes=40.
+  catalog_leaf_cache_prune(dir, 10, 10, 50L, 40L)
+  debug_assert(station_sys::entry_info(dir + "/" + ids[3] + ".enc").kind == 0, "evicted by bytes limit")
+  debug_assert(station_sys::entry_info(dir + "/" + ids[4] + ".enc").kind == 1, "newest kept after byte prune")
+  brd_rm_rf(root)
+}
+
+test "catalog_leaf_cache: end-to-end live_publish with >16 leaves has 0 pw_leaf_gets after eviction and restart" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("clc-e2e-live")
+  let cache_dir = catalog_leaf_cache_dir_of(rig.root)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let idx_ids : Mutex[Array[String]] = Mutex::new([])
+  let spy_send = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let clean = ca_unquote(u.split("?")[0])
+    if m == "GET" && clean.contains("/idx/") && clean.ends_with(".enc") {
+      let id = dcu_idx_id(clean)
+      idx_ids.with_lock(fn(xs) { xs.push(id) })
+    }
+    base_send(m, u, hs, b)
+  }
+  let level = lpu_level(rig.target, spy_send)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let open_cat = fn() { Ok(clc_open(level.client, pin_ref, cache_dir)) }
+
+  let f0 = rig.parts("clc-e2e-a0", 2)
+  let c0 = rig.parts("clc-e2e-c0", 1)
+  let h1 = lps_head(2L, f0, c0)
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h1, open_cat, clc_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    allow_inv_yield=false,
+  )) == 0, "seed initial live head")
+
+  // Split B* into 24 leaf pages (> LIVE_INVENTORY_LOADED_LIMIT=16) so scan evicts leaves.
+  let splitter = clc_open(level.client, pin_ref, cache_dir)
+  let leaf_ids = clc_expand_b_pages(splitter, 24)
+  debug_assert(leaf_ids.length() == 24, "created 24 B* leaf pages")
+  for id in leaf_ids {
+    debug_assert(station_sys::entry_info(cache_dir + "/" + id + ".enc").kind == 1, "expanded leaf cached on disk")
+  }
+
+  // Simulate process restart with fresh Catalog, no round_leaves, no verified_packs, new head h2.
+  let f1 = rig.parts("clc-e2e-a1", 1)
+  let files2 = f0.copy()
+  for h in f1.keys() { files2.set(h, f1[h]) }
+  let h2 = lps_head(3L, files2, c0)
+  let ss1 = S3StepStats::new()
+  idx_ids.with_lock(fn(xs) { xs.clear() })
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h2, open_cat, clc_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_stats=Some(ss1), allow_inv_yield=false,
+  )) == 0, "publish h2 after simulated restart")
+  debug_assert(ss1.pw_leaf_gets == 0, "restart publish h2 pw_leaf_gets == 0, got " + ss1.pw_leaf_gets.to_string())
+
+  // Repeat publish on h3 (new leaf versions also cached by prewrite_dirty_leaves): still 0 pw_leaf_gets and 0 P1 HTTP GETs.
+  let f2 = rig.parts("clc-e2e-a2", 1)
+  let files3 = files2.copy()
+  for h in f2.keys() { files3.set(h, f2[h]) }
+  let h3 = lps_head(4L, files3, c0)
+  let ss2 = S3StepStats::new()
+  let root_after_h2 = match clc_open(level.client, pin_ref, "").state { Some(s) => s.root.unwrap_or(""); None => "" }
+  idx_ids.with_lock(fn(xs) { xs.clear() })
+  debug_assert(live_ok(live_publish(
+    level, rig.root, h3, open_cat, clc_sources(rig), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    step_stats=Some(ss2), allow_inv_yield=false,
+  )) == 0, "publish h3 after simulated restart")
+  debug_assert(ss2.pw_leaf_gets == 0, "restart publish h3 pw_leaf_gets == 0, got " + ss2.pw_leaf_gets.to_string())
+  let mut p1_http_gets = 0
+  idx_ids.with_lock(fn(xs) {
+    for id in xs { if id != root_after_h2 { p1_http_gets += 1 } }
+  })
+  debug_assert(root_after_h2 != "" && p1_http_gets == 0, "0 P1 leaf HTTP GETs on restart publish h3, got " + p1_http_gets.to_string())
+  brd_rm_rf(rig.root)
+}

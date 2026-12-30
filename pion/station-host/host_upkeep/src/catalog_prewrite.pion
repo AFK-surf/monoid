@@ -406,6 +406,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     deferred_superseded: false,
     drained_previous_pin: "",
     forbid_remote_leaf_reads: false,
+    leaf_cache_dir: self.leaf_cache_dir,
     last_stats: CatalogCommitStats::new(),
   }
   snap.ensure_warm_loaded_capacity()
@@ -444,6 +445,7 @@ fn catalog_prewrite_split_page(
   children : Array[(String, String)],
   paths : Array[String],
   clear_on_split : Bool = true,
+  leaf_cache_dir : String = "",
 ) -> Result[Unit, String] {
   if rows.length() == 0 { return Ok(()) }
   if !oversized && catalog_leaf_fits(rows) {
@@ -457,6 +459,7 @@ fn catalog_prewrite_split_page(
       let path = base + "/idx/" + hash + ".enc"
       track_path(path)
       let _ = catalog_prewrite_upload_tracked(sink, client, path, body)?
+      catalog_leaf_cache_put(leaf_cache_dir, hash, body)
       children.push((prefix, hash))
       paths.push(path)
       return Ok(())
@@ -480,7 +483,7 @@ fn catalog_prewrite_split_page(
     catalog_prewrite_split_page(
       sink, client, key, ws, origin, base, p, child, unchanged,
       track_path, stop, stopped_err, before_put, children, paths,
-      clear_on_split=true,
+      clear_on_split=true, leaf_cache_dir=leaf_cache_dir,
     )?
   }
   Ok(())
@@ -515,7 +518,7 @@ fn Catalog::prewrite_dirty_leaves(
     let res = catalog_prewrite_split_page(
       self.sink, self.client, self.key, self.ws, self.origin, self.base, p, src, false,
       track_path, stop, stopped_err, before_put, children, paths,
-      clear_on_split=false,
+      clear_on_split=false, leaf_cache_dir=self.leaf_cache_dir,
     )
     match res {
       Ok(_) => {
