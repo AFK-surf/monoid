@@ -42,6 +42,7 @@ test "workspaces.join prepares /v1/stations/join with locks:true and preserves o
 
   assert_true(prep.bodies[0].contains("\"caps\":" + base_codec::json_stringify(str_arr_to_json(station_current_caps()))))
   assert_true(prep.bodies[0].contains("\"org-no-claude-artifacts\""))
+  assert_true(prep.bodies[0].contains("\"org-no-claude-artifacts-v2\""))
   let resp_json = "{\"workspace\":\"ws-second\",\"workspace_name\":\"Second WS\",\"name\":\"My Box\"}"
   match apply_join_workspace_response(data, cfs, prep, 200, resp_json, 1700000001L) {
     Ok(jr) => {

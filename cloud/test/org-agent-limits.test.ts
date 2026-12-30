@@ -9,7 +9,7 @@ import { NO_ENTERPRISE, type DirectoryEnterprise } from "../src/enterprise.ts";
 import type { Row } from "../src/directory/types.ts";
 import type { Env } from "../src/env.ts";
 import { MeshRelayEvents } from "../src/mesh-relay-events.ts";
-import { CAP_ORG_AGENT_LIMITS, CAP_ORG_DEVICE_POLICY, CAP_ORG_NO_CLAUDE_ARTIFACTS, CAP_ORG_ONEWAY, hasCap, stationCaps } from "../src/station-caps.ts";
+import { CAP_ORG_AGENT_LIMITS, CAP_ORG_DEVICE_POLICY, CAP_ORG_NO_CLAUDE_ARTIFACTS, CAP_ORG_NO_CLAUDE_ARTIFACTS_V2, CAP_ORG_ONEWAY, hasCap, stationCaps } from "../src/station-caps.ts";
 
 const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
 
@@ -297,17 +297,71 @@ test("online join reporting full station_current_caps preserves org-no-claude-ar
     const host = { enterprise } as unknown as DirectoryHost;
 
     const fullCaps = stationCaps(
-      "org-oneway,org-rpc,org-oneway-ctrl,schedule-due,org-agent-limits,org-no-claude-artifacts,org-device-policy",
+      "org-oneway,org-rpc,org-oneway-ctrl,schedule-due,org-agent-limits,org-no-claude-artifacts,org-no-claude-artifacts-v2,org-device-policy",
     );
     // Initial WS connect records full caps.
     db.recordStationCaps(st, fullCaps, host);
     assert.equal(db.stationHasCap(st, CAP_ORG_NO_CLAUDE_ARTIFACTS), true);
+    assert.equal(db.stationHasCap(st, CAP_ORG_NO_CLAUDE_ARTIFACTS_V2), true);
     const beforeCount = notified.length;
 
-    // Online join with the same full caps preserves org-no-claude-artifacts and causes no flip.
+    // Online join with the same full caps preserves org-no-claude-artifacts and v2 without a flip.
     assert.equal(db.recordStationCaps(st, fullCaps, host), false);
     assert.equal(db.stationHasCap(st, CAP_ORG_NO_CLAUDE_ARTIFACTS), true);
+    assert.equal(db.stationHasCap(st, CAP_ORG_NO_CLAUDE_ARTIFACTS_V2), true);
     assert.equal(notified.length, beforeCount);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("CAP_ORG_NO_CLAUDE_ARTIFACTS_V2 is recognized by stationCaps and hasCap", () => {
+  assert.equal(CAP_ORG_NO_CLAUDE_ARTIFACTS_V2, "org-no-claude-artifacts-v2");
+  assert.equal(
+    stationCaps("org-oneway, org-no-claude-artifacts, org-no-claude-artifacts-v2, org-agent-limits, unknown-cap"),
+    "org-agent-limits,org-no-claude-artifacts,org-no-claude-artifacts-v2,org-oneway",
+  );
+  assert.equal(hasCap("org-agent-limits,org-no-claude-artifacts,org-no-claude-artifacts-v2", CAP_ORG_NO_CLAUDE_ARTIFACTS_V2), true);
+  assert.equal(hasCap("org-agent-limits,org-no-claude-artifacts", CAP_ORG_NO_CLAUDE_ARTIFACTS_V2), false);
+  assert.equal(hasCap("org-no-claude-artifacts-v2", CAP_ORG_NO_CLAUDE_ARTIFACTS), false);
+});
+
+test("recordStationCaps notifies enterprise when upgrading from v1 to v2 org-no-claude-artifacts", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const env = await makeEnv();
+    const st = "1".repeat(64);
+    const notified: string[] = [];
+    const enterprise: DirectoryEnterprise = {
+      ...NO_ENTERPRISE,
+      onStationCapsChanged(station) {
+        notified.push(station);
+      },
+    };
+    const { db } = setupSockets(sqlite, env, enterprise);
+    const host = { enterprise } as unknown as DirectoryHost;
+
+    // Transitional beta station advertising v1 only.
+    assert.equal(db.recordStationCaps(st, "org-agent-limits,org-no-claude-artifacts", host), false);
+    assert.deepEqual(notified, [st]);
+
+    // Upgrading to v2 triggers enterprise notification while keeping oneway return semantics.
+    assert.equal(
+      db.recordStationCaps(st, "org-agent-limits,org-no-claude-artifacts,org-no-claude-artifacts-v2", host),
+      false,
+    );
+    assert.deepEqual(notified, [st, st]);
+
+    // Re-reporting identical v2 caps does not notify again.
+    assert.equal(
+      db.recordStationCaps(st, "org-agent-limits,org-no-claude-artifacts,org-no-claude-artifacts-v2", host),
+      false,
+    );
+    assert.deepEqual(notified, [st, st]);
+
+    // Downgrading back to v1 notifies enterprise.
+    assert.equal(db.recordStationCaps(st, "org-agent-limits,org-no-claude-artifacts", host), false);
+    assert.deepEqual(notified, [st, st, st]);
   } finally {
     sqlite.close();
   }

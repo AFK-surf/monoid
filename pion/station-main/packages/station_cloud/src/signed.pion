@@ -37,6 +37,7 @@ pub let STATION_CAP_ORG_RPC : String = "org-rpc"
 pub let STATION_CAP_ORG_ONEWAY_CTRL : String = "org-oneway-ctrl"
 pub let STATION_CAP_ORG_AGENT_LIMITS : String = "org-agent-limits"
 pub let STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS : String = "org-no-claude-artifacts"
+pub let STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS_V2 : String = "org-no-claude-artifacts-v2"
 pub let STATION_CAP_ORG_DEVICE_POLICY : String = "org-device-policy"
 
 /// Single source of truth for capabilities advertised by this station across WS connect, enroll, and join.
@@ -48,6 +49,7 @@ pub fn station_current_caps() -> Array[String] {
     "schedule-due",
     STATION_CAP_ORG_AGENT_LIMITS,
     STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS,
+    STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS_V2,
     STATION_CAP_ORG_DEVICE_POLICY,
   ]
 }
