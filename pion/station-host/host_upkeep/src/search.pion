@@ -295,7 +295,7 @@ fn search_query_with_meta(
                       file_deadline_truncated = if pre.cached_hit {
                         pre.cached_incomplete
                       } else {
-                        pre.cut || pre.spot_deadline_hit || helper_left || rank_deadline_hit || (helper_end_us > 0L && now_ms() >= deadline)
+                        !fstats.complete || pre.cut || pre.spot_deadline_hit || helper_left || rank_deadline_hit || (helper_end_us > 0L && now_ms() >= deadline)
                       }
                       file_stats = Some(fstats)
                       file_group_json = fg
