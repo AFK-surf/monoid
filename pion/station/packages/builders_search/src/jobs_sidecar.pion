@@ -27,7 +27,6 @@ import "sql_db"
 pub let JOBS_SIDECAR_FORMAT_VERSION : String = "2"
 pub let JOBS_SIDECAR_MAX_ROWID : Int64 = 2147483647L
 let JOBS_SIDECAR_MAX_CHUNK : Int64 = JOBS_SIDECAR_MAX_ROWID >> SIDECAR_CHUNK_SHIFT
-let JOBS_SIDECAR_MAX_GRAM : Int64 = 0xFFFFFFL
 pub let JOBS_SIDECAR_SAFE_INT_MAX : Int64 = 9007199254740991L
 pub let JOBS_SIDECAR_SAFE_INT_MIN : Int64 = -9007199254740991L
 pub let JOBS_SIDECAR_MAX_GRAMS_PER_ROW : Int = 16384
@@ -92,13 +91,6 @@ fn jobs_sealed_limit_for_rowid(has_last : Bool, last_rowid : Int64) -> Int64 {
     JOBS_SIDECAR_MAX_CHUNK
   } else {
     (last_rowid >> SIDECAR_CHUNK_SHIFT) - 1L
-  }
-}
-
-fn read_strict_gram(cur : sql_db::RowCursor, col : Int) -> Option[Int] {
-  match cur.strict_i64(col) {
-    Some(v) if v >= 0L && v <= JOBS_SIDECAR_MAX_GRAM => Some(v.to_int())
-    _ => None
   }
 }
 
@@ -398,7 +390,7 @@ pub fn verify_jobs_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, St
       let mut p_bad = false
       match sidecar_db.each_row_args("SELECT gram, chunk, data FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
         if p_bad { return }
-        let g = match read_strict_gram(cur, 0) { Some(v) => v; None => { p_bad = true; return } }
+        let g = match read_strict_trigram_col(cur, 0) { Some(v) => v; None => { p_bad = true; return } }
         let ch = match cur.strict_i64(1) { Some(v) => v; None => { p_bad = true; return } }
         if ch < 0L || ch > meta.sealed_max_chunk { p_bad = true; return }
         match posting_verify_crc(g, ch, cur.blob(2)) {
@@ -422,7 +414,7 @@ pub fn verify_jobs_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, St
       let mut ap_bad = false
       match sidecar_db.each_row_args("SELECT gram, chunk, data FROM active_postings", [], fn(cur : sql_db::RowCursor) -> Unit {
         if ap_bad { return }
-        let g = match read_strict_gram(cur, 0) { Some(v) => v; None => { ap_bad = true; return } }
+        let g = match read_strict_trigram_col(cur, 0) { Some(v) => v; None => { ap_bad = true; return } }
         let ch = match cur.strict_i64(1) { Some(v) => v; None => { ap_bad = true; return } }
         if !has_expected_active_chunk || ch <= meta.sealed_max_chunk || ch < 0L || ch > JOBS_SIDECAR_MAX_CHUNK || ch != expected_active_chunk {
           ap_bad = true
@@ -1190,7 +1182,7 @@ fn commit_jobs_batch_tx(
             [sql_db::SqlArg::I64(new_sealed)],
             fn(cur : sql_db::RowCursor) -> Unit {
               if seal_err.is_some() { return }
-              let g = match read_strict_gram(cur, 0) {
+              let g = match read_strict_trigram_col(cur, 0) {
                 Some(v) => v
                 None => { seal_err = Some(TxAbort::Rebuild("corrupt_posting")); return }
               }

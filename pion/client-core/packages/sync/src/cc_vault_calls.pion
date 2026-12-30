@@ -6,6 +6,7 @@
 // box key read is wiped as soon as it opened what it was read for. What later waves take up is refused, never faked.
 
 import "base_codec"
+import "core_bus"
 import "form"
 import "i18n"
 import "protocol"
@@ -176,7 +177,18 @@ fn ClientCore::vault_run(
     "vault.prompts" =>
     match self.vault_disk_refusal(None) {
       Some(e) => Some(protocol::CoreEvent::Err(id, e))
-      None => ok(base_codec::json_obj([("asks", base_codec::json_arr(self.vault_asks_rows()))]))
+      None => {
+        let j = protocol::view_as_json(core_bus::TypedView::LockPrompts(core_bus::TypedLockPromptsView::{
+          pairing: core_bus::Rows::of([]),
+          asks: core_bus::Rows::of(self.vault_asks_rows()),
+          pending_approvals: core_bus::Rows::of([]),
+        }))
+        let asks = match base_codec::json_get(j, "asks") {
+          Some(a) => a
+          None => base_codec::json_arr([])
+        }
+        ok(base_codec::json_obj([("asks", asks)]))
+      }
     }
     "vault.browseCandidates" =>
     match self.vault_disk_refusal(Some(ws)) {

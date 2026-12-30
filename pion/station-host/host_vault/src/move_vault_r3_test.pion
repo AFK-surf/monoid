@@ -1,0 +1,308 @@
+// R3 regression tests for Issue #18591:
+// - Astra P0-1: legacy 2-segment split checks exact version + content digest against DB before removing
+// - Opus P1-1 & Astra P1-2: unified rollback clears both 2-segment legacy entries and 4-segment batch entries
+// - Astra P1-1 & Opus P2-2: exclusive continuation & id-level ref-counting on interleaved plain overwrites
+// - Astra P1-3: 3-tuple plain content digest check on back + COMMIT-time failure restores move/vaults.json verbatim
+// - Astra P1-4: workspace-scoped ref-counting across plainSub email renames
+// - Astra P1-5: fail-closed on malformed current-key / workspace records (unrelated ws unaffected)
+
+import "base_codec"
+import "host_native"
+import "sql_db"
+import "station_rules_bridge"
+import "station_sys"
+import "station_vault"
+
+test "move_vault R3: Astra P0-1 legacyFilter never deletes newer A row from 2-segment tuple or bare legacy key" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w_mvb_r3_p01"
+  let owner = "alice@example.com"
+  let dir = mvb_dir("r3-p01")
+  let seed = test_seed32(401)
+  let (_, _, dev_a, _) = test_make_signed_genesis(ws, owner, owner, p_rep("41", 32), seed)
+  let vid = "v_01J0000000000000000000P01A"
+  let v1 = vp_vault_with_keys(ws, vid, 1.0, owner, "V1", [owner], 1.0, 100.0, seed, [vp_key_entry(ws, dev_a, p_box_pub(1), "w1", 100.0, seed)])
+  let v2 = vp_vault_with_keys(ws, vid, 2.0, owner, "V2", [owner], 2.0, 110.0, seed, [vp_key_entry(ws, dev_a, p_box_pub(1), "w2", 110.0, seed)])
+  let i1 = vp_make_item(ws, vid, "i_sh", 1.0, 1.0, p_rep("1", 24), "i1", 101.0, seed)
+  let i2 = vp_make_item(ws, vid, "i_sh", 2.0, 2.0, p_rep("2", 24), "i2", 111.0, seed)
+
+  let v1_body = base_codec::json_stringify(station_rules_bridge::form_to_base(v1))
+  let v2_body = base_codec::json_stringify(station_rules_bridge::form_to_base(v2))
+  let i1_body = base_codec::json_stringify(station_rules_bridge::form_to_base(i1))
+  let i2_body = base_codec::json_stringify(station_rules_bridge::form_to_base(i2))
+  let p_sh1 = mvb_plain(ws, owner, "pShared", 1L, "b-old")
+  let p_sh2 = mvb_plain(ws, owner, "pShared", 2L, "a-new")
+  let p_bare1 = mvb_plain(ws, owner, "pBare", 1L, "b-bare-old")
+  let p_bare2 = mvb_plain(ws, owner, "pBare", 2L, "a-bare-new")
+  let p_b = mvb_plain(ws, owner, "pBOnly", 1L, "b-only")
+  let p_sh1_s = base_codec::json_stringify(p_sh1)
+  let p_sh2_s = base_codec::json_stringify(p_sh2)
+  let p_bare1_s = base_codec::json_stringify(p_bare1)
+  let p_bare2_s = base_codec::json_stringify(p_bare2)
+  let p_b_s = base_codec::json_stringify(p_b)
+
+  let db0 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db0.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?1,'pShared',?2,2,?3)", [text(ws), text(owner), text(p_sh2_s)]).is_ok(), "seed pShared@2")
+  debug_assert(db0.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?1,'pBare',?2,2,?3)", [text(ws), text(owner), text(p_bare2_s)]).is_ok(), "seed pBare@2")
+  debug_assert(db0.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?1,'pBOnly',?2,1,?3)", [text(ws), text(owner), text(p_b_s)]).is_ok(), "seed pBOnly@1")
+  debug_assert(db0.run("INSERT INTO vaults(ws,id,seq,body) VALUES(?1,?2,2,?3)", [text(ws), text(vid), text(v2_body)]).is_ok(), "seed v2")
+  debug_assert(db0.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES(?1,?2,'i_sh',2,?3)", [text(ws), text(vid), text(i2_body)]).is_ok(), "seed i2")
+  db0.close()
+
+  let leg_key = move_vault_key(ws, owner)
+  let led = base_codec::json_obj([
+    (leg_key, base_codec::json_obj([
+      ("plain", base_codec::json_arr([
+        base_codec::json_arr([text("pShared"), base_codec::json_int(2)]),
+        text("pBare"),
+        base_codec::json_arr([text("pBOnly"), base_codec::json_int(1)]),
+      ])),
+      ("vaults", base_codec::json_arr([text(vid)])),
+      ("items", base_codec::json_arr([base_codec::json_arr([text(vid), text("i_sh")])])),
+    ])),
+  ])
+  let _ = station_sys::mkdir_p(dir + "/move")
+  debug_assert(station_sys::write_file_atomic(dir + "/move/vaults.json", (base_codec::json_stringify(led) + "\n").to_bytes()), "seed legacy")
+
+  // Also test stale 2-tuple [pShared, 2] with mismatched digest from B does NOT delete A's pShared@2.
+  let lf = base_codec::json_obj([
+    ("plain", base_codec::json_arr([
+      base_codec::json_arr([text("pShared"), base_codec::json_int(1), text(plain_content_digest(ws, "pShared", 1L, p_sh1_s))]),
+      base_codec::json_arr([text("pShared"), base_codec::json_int(2), text(plain_content_digest(ws, "pShared", 2L, p_sh1_s))]),
+      base_codec::json_arr([text("pBare"), base_codec::json_int(1), text(plain_content_digest(ws, "pBare", 1L, p_bare1_s))]),
+      base_codec::json_arr([text("pBOnly"), base_codec::json_int(1), text(plain_content_digest(ws, "pBOnly", 1L, p_b_s))]),
+    ])),
+    ("vaults", base_codec::json_arr([base_codec::json_arr([text(vid), text(vault_body_digest(v1_body))])])),
+    ("items", base_codec::json_arr([base_codec::json_arr([text(vid), text("i_sh"), text(vault_body_digest(i1_body))])])),
+  ])
+  let req = base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_b")), ("legacyFilter", lf)])
+  debug_assert(move_vault_back_local(dir, ws, req, peer="st-b").is_ok(), "legacyFilter back ok")
+
+  let db1 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvb_plain_ver(db1, ws, "pBOnly") == -1L, "pBOnly deleted")
+  debug_assert(mvb_plain_body(db1, ws, "pShared") == p_sh2_s, "A pShared@2 intact")
+  debug_assert(mvb_plain_body(db1, ws, "pBare") == p_bare2_s, "A pBare@2 intact")
+  debug_assert(mvb_vault_body(db1, ws, vid) == v2_body, "A v2 intact")
+  debug_assert(mvb_item_body(db1, ws, vid, "i_sh") == i2_body, "A i2 intact")
+  db1.close()
+
+  let leg_after = base_codec::json_get(mvb_ledger_obj(dir), leg_key).unwrap_or(base_codec::json_null())
+  debug_assert(json_plain_tuples(leg_after, "plain").length() == 1 && json_plain_tuples(leg_after, "plain")[0].0 == "pShared", "pShared@2 kept in legacy key")
+  debug_assert(json_legacy_strings(leg_after, "plain") == ["pBare"], "pBare kept in legacy key")
+  debug_assert(json_legacy_strings(leg_after, "vaults") == [vid], "vid kept in legacy key")
+  debug_assert(json_legacy_pairs(leg_after, "items").length() == 1, "i_sh kept in legacy key")
+  mvb_cleanup(dir)
+}
+
+test "move_vault R3: unified rollback clears row present in both legacy 2-segment and named or unnamed peer entry" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w_mvb_r3_both"
+  let owner = "alice@example.com"
+  let dir = mvb_dir("r3-both")
+  let p1 = mvb_plain(ws, owner, "pBoth", 1L, "both")
+  let p1_s = base_codec::json_stringify(p1)
+  let p1_dig = plain_content_digest(ws, "pBoth", 1L, p1_s)
+  let db0 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db0.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?1,'pBoth',?2,1,?3)", [text(ws), text(owner), text(p1_s)]).is_ok(), "seed pBoth")
+  db0.close()
+
+  let leg_key = move_vault_key(ws, owner)
+  let b1_key = move_vault_batch_key(ws, owner, "st-b", "mv_b1")
+  let led = base_codec::json_obj([
+    (leg_key, base_codec::json_obj([
+      ("plain", base_codec::json_arr([base_codec::json_arr([text("pBoth"), base_codec::json_int(1)])])),
+      ("vaults", base_codec::json_arr([])), ("items", base_codec::json_arr([])),
+    ])),
+    (b1_key, base_codec::json_obj([
+      ("plain", base_codec::json_arr([base_codec::json_arr([text("pBoth"), base_codec::json_int(1), text(p1_dig)])])),
+      ("vaults", base_codec::json_arr([])), ("items", base_codec::json_arr([])),
+    ])),
+  ])
+  let _ = station_sys::mkdir_p(dir + "/move")
+  debug_assert(station_sys::write_file_atomic(dir + "/move/vaults.json", (base_codec::json_stringify(led) + "\n").to_bytes()), "seed both")
+
+  let lf = base_codec::json_obj([("plain", base_codec::json_arr([base_codec::json_arr([text("pBoth"), base_codec::json_int(1), text(p1_dig)])]))])
+  let req = base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_b1")), ("finalPage", base_codec::json_bool(true)), ("legacyFilter", lf)])
+  debug_assert(move_vault_back_local(dir, ws, req, peer="st-b").is_ok(), "unified back ok")
+  let db1 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvb_plain_ver(db1, ws, "pBoth") == -1L, "pBoth removed")
+  db1.close()
+  let led_after = mvb_ledger_obj(dir)
+  debug_assert(!mvb_has_key(led_after, leg_key) && !mvb_has_key(led_after, b1_key), "both keys removed with zero residue")
+
+  // Unnamed peer entry (batch == "", peer != "") + matching legacy entry also both cleared when legacyFilter provided.
+  let p2 = mvb_plain(ws, owner, "pUn", 1L, "un")
+  let p2_s = base_codec::json_stringify(p2)
+  let p2_dig = plain_content_digest(ws, "pUn", 1L, p2_s)
+  let db2 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db2.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?1,'pUn',?2,1,?3)", [text(ws), text(owner), text(p2_s)]).is_ok(), "seed pUn")
+  db2.close()
+  let un_key = move_vault_batch_key(ws, owner, "st-b", "")
+  let led2 = base_codec::json_obj([
+    (leg_key, base_codec::json_obj([("plain", base_codec::json_arr([text("pUn")])), ("vaults", base_codec::json_arr([])), ("items", base_codec::json_arr([]))])),
+    (un_key, base_codec::json_obj([("plain", base_codec::json_arr([base_codec::json_arr([text("pUn"), base_codec::json_int(1), text(p2_dig)])])), ("vaults", base_codec::json_arr([])), ("items", base_codec::json_arr([]))])),
+  ])
+  debug_assert(station_sys::write_file_atomic(dir + "/move/vaults.json", (base_codec::json_stringify(led2) + "\n").to_bytes()), "seed unnamed + legacy")
+  let lf2 = base_codec::json_obj([("plain", base_codec::json_arr([base_codec::json_arr([text("pUn"), base_codec::json_int(1), text(p2_dig)])]))])
+  debug_assert(move_vault_back_local(dir, ws, base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("finalPage", base_codec::json_bool(true)), ("legacyFilter", lf2)]), peer="st-b").is_ok(), "unnamed legacyFilter back ok")
+  let db3 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvb_plain_ver(db3, ws, "pUn") == -1L, "pUn removed")
+  db3.close()
+  let led2_after = mvb_ledger_obj(dir)
+  debug_assert(!mvb_has_key(led2_after, leg_key) && !mvb_has_key(led2_after, un_key), "legacy and unnamed keys both cleared")
+  mvb_cleanup(dir)
+}
+
+test "move_vault R3: shared plain overwrite keeps row alive for peer A; exclusive retry rolls back cleanly" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w_mvb_r3_excl"
+  let owner = "alice@example.com"
+  let dir = mvb_dir("r3-excl")
+  let put = fn(b : String, id : String, ver : Int64, name : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("ws", text(ws)), ("owner", text(owner)), ("batch", text(b)), ("plainNone", base_codec::json_bool(true)),
+      ("plain", base_codec::json_arr([mvb_plain(ws, owner, id, ver, name)])),
+    ])
+  }
+  // Shared case: A writes p@1, B shares ref p@1, B retries p@2 -> neither rollback deletes p@2.
+  debug_assert(move_vault_put_local(dir, ws, put("mv_a", "pSh", 1L, "v1"), peer="st-a").is_ok(), "A pSh@1")
+  debug_assert(move_vault_put_local(dir, ws, put("mv_b", "pSh", 1L, "v1"), peer="st-b").is_ok(), "B pSh@1 shared")
+  debug_assert(move_vault_put_local(dir, ws, put("mv_b", "pSh", 2L, "v2"), peer="st-b").is_ok(), "B pSh@2 overwrite")
+  debug_assert(move_vault_back_local(dir, ws, base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_b"))]), peer="st-b").is_ok(), "B back")
+  let db1 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvb_plain_body(db1, ws, "pSh") == base_codec::json_stringify(mvb_plain(ws, owner, "pSh", 2L, "v2")), "pSh@2 kept after B back (A still references id)")
+  db1.close()
+  debug_assert(move_vault_back_local(dir, ws, base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_a"))]), peer="st-a").is_ok(), "A back")
+  let db2 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvb_plain_body(db2, ws, "pSh") == base_codec::json_stringify(mvb_plain(ws, owner, "pSh", 2L, "v2")), "pSh@2 still kept after A back (version mismatch)")
+  db2.close()
+
+  // Exclusive case: A alone writes pEx@1 then retries pEx@2 -> rolling back A removes pEx@2.
+  debug_assert(move_vault_put_local(dir, ws, put("mv_ex", "pEx", 1L, "e1"), peer="st-a").is_ok(), "A pEx@1")
+  debug_assert(move_vault_put_local(dir, ws, put("mv_ex", "pEx", 2L, "e2"), peer="st-a").is_ok(), "A pEx@2 exclusive")
+  debug_assert(move_vault_back_local(dir, ws, base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_ex"))]), peer="st-a").is_ok(), "A exclusive back")
+  let db3 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvb_plain_ver(db3, ws, "pEx") == -1L, "exclusive pEx@2 removed cleanly")
+  db3.close()
+  mvb_cleanup(dir)
+}
+
+test "move_vault R3: 3-tuple plain digest check and COMMIT-time failure restores move/vaults.json verbatim" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w_mvb_r3_dig"
+  let owner = "alice@example.com"
+  let dir = mvb_dir("r3-dig")
+  let p_a = mvb_plain(ws, owner, "pDig", 2L, "a-content")
+  let p_b = mvb_plain(ws, owner, "pDig", 2L, "b-content")
+  let p_a_s = base_codec::json_stringify(p_a)
+  let dig_b = plain_content_digest(ws, "pDig", 2L, base_codec::json_stringify(p_b))
+  let db0 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db0.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES(?1,'pDig',?2,2,?3)", [text(ws), text(owner), text(p_a_s)]).is_ok(), "seed pDig A")
+  db0.close()
+
+  let b_key = move_vault_batch_key(ws, owner, "st-b", "mv_b")
+  let led = base_codec::json_obj([
+    (b_key, base_codec::json_obj([
+      ("plain", base_codec::json_arr([base_codec::json_arr([text("pDig"), base_codec::json_int(2), text(dig_b)])])),
+      ("vaults", base_codec::json_arr([])), ("items", base_codec::json_arr([])),
+    ])),
+  ])
+  let _ = station_sys::mkdir_p(dir + "/move")
+  debug_assert(station_sys::write_file_atomic(dir + "/move/vaults.json", (base_codec::json_stringify(led) + "\n").to_bytes()), "seed digest mismatch")
+  debug_assert(move_vault_back_local(dir, ws, base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_b"))]), peer="st-b").is_ok(), "back digest mismatch")
+  let db1 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvb_plain_body(db1, ws, "pDig") == p_a_s, "A pDig@2 preserved when 3-tuple digest differs")
+
+  // COMMIT-time failure after save_move_vaults via DEFERRABLE INITIALLY DEFERRED FK restores old_raw (Some and None).
+  debug_assert(db1.exec("CREATE TABLE fk_parent (id TEXT PRIMARY KEY); CREATE TABLE fk_child (id TEXT PRIMARY KEY REFERENCES fk_parent(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER trig_commit_fail AFTER INSERT ON vault_plain WHEN NEW.id='pCommitFail' BEGIN INSERT INTO fk_child(id) VALUES('missing'); END").is_ok(), "install deferred FK trigger")
+  db1.close()
+  let prev_raw = "{\"sentinel\":{}}\n"
+  debug_assert(station_sys::write_file_atomic(dir + "/move/vaults.json", prev_raw.to_bytes()), "write sentinel")
+  let commit_fail_put = base_codec::json_obj([
+    ("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_cf")), ("plainNone", base_codec::json_bool(true)),
+    ("plain", base_codec::json_arr([mvb_plain(ws, owner, "pCommitFail", 1L, "cf")])),
+  ])
+  debug_assert(move_vault_put_local(dir, ws, commit_fail_put, peer="st-a") is Err(_), "COMMIT fails via deferred FK")
+  debug_assert(mvb_read_ledger(dir) == prev_raw, "move/vaults.json restored to previous bytes on COMMIT error")
+  debug_assert(station_sys::read_file_strict(dir + "/move/vaults.json.staging") is Err(NotFound), "staging cleaned on COMMIT error")
+  let _ = host_native::remove_file_strict(dir + "/move/vaults.json")
+  debug_assert(move_vault_put_local(dir, ws, commit_fail_put, peer="st-a") is Err(_), "COMMIT fails with absent ledger")
+  debug_assert(mvb_read_ledger(dir) == "", "absent move/vaults.json removed again on COMMIT error")
+  debug_assert(station_sys::read_file_strict(dir + "/move/vaults.json.staging") is Err(NotFound), "staging cleaned with absent ledger")
+  mvb_cleanup(dir)
+}
+
+test "move_vault R3: cross-owner plainSub ref-counting keeps shared row until both owners roll back" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w_mvb_r3_sub"
+  let owner_a = "old@example.com"
+  let owner_b = "new@example.com"
+  let sub = "sub-shared-r3"
+  let dir = mvb_dir("r3-sub")
+  let db_sub = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db_sub.exec(PLAIN_ACCOUNTS_DDL).is_ok(), "create plain account tables")
+  db_sub.close()
+  let put_sub = fn(owner : String, b : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("ws", text(ws)), ("owner", text(owner)), ("plainSub", text(sub)), ("batch", text(b)),
+      ("plain", base_codec::json_arr([mvb_plain(ws, owner, "pSub", 1L, "same-sub")])),
+    ])
+  }
+  match move_vault_put_local(dir, ws, put_sub(owner_a, "mv_a"), peer="st-a") { Ok(_) => (); Err(e) => panic("old@ put: " + e) }
+  match move_vault_put_local(dir, ws, put_sub(owner_b, "mv_b"), peer="st-b") { Ok(_) => (); Err(e) => panic("new@ put: " + e) }
+  let led = mvb_ledger_obj(dir)
+  debug_assert(mvb_has_key(led, move_vault_batch_key(ws, owner_a, "st-a", "mv_a")), "ledger tracks old@")
+  debug_assert(mvb_has_key(led, move_vault_batch_key(ws, owner_b, "st-b", "mv_b")), "ledger tracks new@")
+
+  debug_assert(move_vault_back_local(dir, ws, base_codec::json_obj([("ws", text(ws)), ("owner", text(owner_a)), ("batch", text("mv_a"))]), peer="st-a").is_ok(), "old@ back")
+  let db1 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvb_plain_ver(db1, ws, "pSub") == 1L, "pSub survives old@ rollback because new@ still tracks it")
+  db1.close()
+  debug_assert(move_vault_back_local(dir, ws, base_codec::json_obj([("ws", text(ws)), ("owner", text(owner_b)), ("batch", text("mv_b"))]), peer="st-b").is_ok(), "new@ back")
+  let db2 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvb_plain_ver(db2, ws, "pSub") == -1L, "pSub removed once new@ also rolls back")
+  db2.close()
+  mvb_cleanup(dir)
+}
+
+test "move_vault R3: Astra P1-5 malformed current key fails closed while unrelated workspace stays operable" (w : World) {
+  station_sys::set_world(w)
+  let ws = "w_mvb_r3_mal"
+  let ws_other = "w_mvb_r3_other"
+  let owner = "alice@example.com"
+  let dir = mvb_dir("r3-mal")
+  let k_cur = move_vault_batch_key(ws, owner, "st-a", "mv_a")
+  let k_other = move_vault_batch_key(ws_other, owner, "st-x", "mv_x")
+  let _ = station_sys::mkdir_p(dir + "/move")
+
+  for bad_plain in [
+    base_codec::json_arr([base_codec::json_arr([text("p"), text("1")])]),
+    base_codec::json_arr([base_codec::json_arr([text("p"), base_codec::json_num(1.5), text("abc")])]),
+  ] {
+    let raw = base_codec::json_stringify(base_codec::json_obj([
+      (k_cur, base_codec::json_obj([("plain", bad_plain), ("vaults", base_codec::json_arr([])), ("items", base_codec::json_arr([]))])),
+    ])) + "\n"
+    debug_assert(station_sys::write_file_atomic(dir + "/move/vaults.json", raw.to_bytes()), "write malformed current key")
+    let put = base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_a")), ("plainNone", base_codec::json_bool(true)), ("plain", base_codec::json_arr([mvb_plain(ws, owner, "pNew", 1L, "new")]))])
+    let back = base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_a"))])
+    match move_vault_put_local(dir, ws, put, peer="st-a") {
+      Err(e) => debug_assert(e.starts_with("corrupt move/vaults.json record") && e.contains("repair"), "put fails closed with hint: " + e)
+      Ok(_) => panic("put must fail closed")
+    }
+    match move_vault_back_local(dir, ws, back, peer="st-a") {
+      Err(e) => debug_assert(e.starts_with("corrupt move/vaults.json record") && e.contains("repair"), "back fails closed with hint: " + e)
+      Ok(_) => panic("back must fail closed")
+    }
+    debug_assert(mvb_read_ledger(dir) == raw, "malformed file untouched")
+  }
+
+  // Malformed record in ws_other must NOT block operations in ws.
+  let other_raw = base_codec::json_stringify(base_codec::json_obj([
+    (k_other, base_codec::json_obj([("plain", base_codec::json_arr([base_codec::json_arr([text("p"), text("1")])])), ("vaults", base_codec::json_arr([])), ("items", base_codec::json_arr([]))])),
+  ])) + "\n"
+  debug_assert(station_sys::write_file_atomic(dir + "/move/vaults.json", other_raw.to_bytes()), "write other-ws malformed")
+  let ok_put = base_codec::json_obj([("ws", text(ws)), ("owner", text(owner)), ("batch", text("mv_ok")), ("plainNone", base_codec::json_bool(true)), ("plain", base_codec::json_arr([mvb_plain(ws, owner, "pOk", 1L, "ok")]))])
+  debug_assert(move_vault_put_local(dir, ws, ok_put, peer="st-a").is_ok(), "unrelated ws unaffected")
+  debug_assert(mvb_has_key(mvb_ledger_obj(dir), k_other), "other ws malformed entry preserved")
+  mvb_cleanup(dir)
+}

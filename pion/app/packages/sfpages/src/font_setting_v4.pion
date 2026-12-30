@@ -358,7 +358,7 @@ fn font_presets_strip_node(parent : view::View, ctx : FontPageCtx) -> Unit {
         let title = fn() { sf::t("web-pages.appearance.fonts.preset." + preset.key) }
         let sub = fn() { sf::t("web-pages.appearance.fonts.preset." + preset.key + "Sub") }
         let need_size = fn() {
-          let bytes = preset_needed_bytes(preset, ctx.all(), settings::items(ctx.files_state(), "kept"), ctx.core.face_here)
+          let bytes = preset_needed_bytes(preset, ctx.all(), ctx.files_state(), ctx.core.face_here)
           if bytes > 0.0 { face_size(bytes) } else { "" }
         }
         pairs[i / 2].box(fn(slot) {

@@ -5,21 +5,11 @@
 import "base_codec"
 import "host_shim"
 
-/// How much of a transcript a frame holds (16 MiB).
-pub let SEGMENT : Int = 16777216
-
 /// How long the seek table's footer is: frames count (4), descriptor (1), seekable magic (4).
 pub let FOOTER : Int = 9
 
-/// Frame header descriptor of a segment stored as it is (0.1.6800-0.1.6802).
-let STORED_DESCRIPTOR : Int = 0xe0
-
 fn u32_const(hi : Int, lo : Int) -> Int64 {
   ((hi.to_int64() & 0xFFFF.to_int64()) << 16.to_int64()) | (lo.to_int64() & 0xFFFF.to_int64())
-}
-
-fn frame_magic() -> Int64 {
-  u32_const(0xfd2f, 0xb528)
 }
 
 fn skippable_magic() -> Int64 {
@@ -28,23 +18,6 @@ fn skippable_magic() -> Int64 {
 
 fn seekable_magic() -> Int64 {
   u32_const(0x8f92, 0xeab1)
-}
-
-/// A frame of a put-away transcript: where it is in the file (`at`, `packed` bytes) and what it
-/// holds of the transcript (`size` bytes from `from`).
-pub struct Frame {
-  pub at : Int64
-  pub packed : Int64
-  pub from : Int64
-  pub size : Int64
-}
-
-fn le32(b : Bytes, at : Int) -> Int64 {
-  let b0 = b[at].to_int().to_int64() & 0xFF.to_int64()
-  let b1 = b[at + 1].to_int().to_int64() & 0xFF.to_int64()
-  let b2 = b[at + 2].to_int().to_int64() & 0xFF.to_int64()
-  let b3 = b[at + 3].to_int().to_int64() & 0xFF.to_int64()
-  b0 | (b1 << 8.to_int64()) | (b2 << 16.to_int64()) | (b3 << 24.to_int64())
 }
 
 fn put32(out : Bytes, at : Int, v : Int64) -> Unit {
@@ -70,59 +43,6 @@ pub fn seek_table(frames : Array[(Int64, Int64)]) -> Bytes {
   out[end + 4] = 0 as Byte
   put32(out, end + 5, seekable_magic())
   out
-}
-
-/// How long the table at the end of a put-away transcript of `size` bytes is, and each entry of
-/// it, from its last `FOOTER` bytes: None without one.
-pub fn table_length(size : Int64, foot : Bytes) -> Option[(Int64, Int64)] {
-  let min_len = (8 + FOOTER).to_int64()
-  if size < min_len || foot.length() < FOOTER || le32(foot, 5) != seekable_magic() {
-    return None
-  }
-  let desc = foot[4].to_int() & 0xFF
-  if (desc & 0x7F) != 0 {
-    return None
-  }
-  let entry = if (desc & 0x80) != 0 { 12.to_int64() } else { 8.to_int64() }
-  let length = 8.to_int64() + le32(foot, 0) * entry + FOOTER.to_int64()
-  if length > size {
-    None
-  } else {
-    Some((length, entry))
-  }
-}
-
-/// The frames a table lists: None when they do not add up to the file of `size` bytes.
-pub fn frames_in(size : Int64, table : Bytes, entry : Int64) -> Option[Array[Frame]] {
-  let length = table.length().to_int64()
-  let min_len = (8 + FOOTER).to_int64()
-  if length < min_len || le32(table, 0) != skippable_magic() || le32(table, 4) != length - 8.to_int64() {
-    return None
-  }
-  let n = (length - 8.to_int64() - FOOTER.to_int64()) / entry
-  let frames : Array[Frame] = []
-  let mut at = 0.to_int64()
-  let mut from = 0.to_int64()
-  let mut i = 0.to_int64()
-  while i < n {
-    let off = (8.to_int64() + i * entry).to_int()
-    let packed = le32(table, off)
-    let each = le32(table, off + 4)
-    frames.push(Frame::{ at: at, packed: packed, from: from, size: each })
-    at = at + packed
-    from = from + each
-    i = i + 1.to_int64()
-  }
-  if at == size - length {
-    Some(frames)
-  } else {
-    None
-  }
-}
-
-/// Whether a frame whose first 5 bytes are `head` is a segment stored as it is (0.1.6800-0.1.6802).
-pub fn stored(head : Bytes) -> Bool {
-  head.length() >= 5 && le32(head, 0) == frame_magic() && (head[4].to_int() & 0xFF) == STORED_DESCRIPTOR
 }
 
 // ── JSON helpers, surrogate validation, and cross-platform Double -> Int64 saturation ──
@@ -375,318 +295,22 @@ fn shell_exec(
   Err("shell loop exited unexpectedly")
 }
 
-fn bytes_at(state : LoopState, path : String, at : Int64, length : Int64) -> Result[Bytes, String] {
-  let v = match shell_exec(
-    state,
-    "fs.bytes",
-    [
-      ("path", base_codec::json_str(path)),
-      ("from", base_codec::json_int64(at)),
-      ("length", base_codec::json_int64(length)),
-      ("exact", base_codec::json_bool(true)),
-    ],
-    None,
-  ) {
-    Ok(j) => j
-    Err(e) => return Err(e)
-  }
-  match v {
-    base_codec::Json::Str(hex) => {
-      match base_codec::hex_decode(hex) {
-        Some(b) => Ok(b)
-        None => Err(path + ": invalid hex")
-      }
-    }
-    _ => Err(path + ": not there")
-  }
-}
-
-fn frames_of(state : LoopState, path : String) -> Result[Option[Array[Frame]], String] {
-  let meta = match shell_exec(state, "fs.meta", [("path", base_codec::json_str(path))], None) {
-    Ok(j) => j
-    Err(e) => return Err(e)
-  }
-  let size = match base_codec::json_get(meta, "size") {
-    Some(base_codec::Json::Num(d, _)) => json_num_to_int64(d)
-    _ => return Err(path + ": not there")
-  }
-  if size < (8 + FOOTER).to_int64() {
-    return Ok(None)
-  }
-  let foot = match bytes_at(state, path, size - FOOTER.to_int64(), FOOTER.to_int64()) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  let (length, entry) = match table_length(size, foot) {
-    Some(pair) => pair
-    None => return Ok(None)
-  }
-  let tbl = match bytes_at(state, path, size - length, length) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  Ok(frames_in(size, tbl, entry))
-}
-
-fn segmented(state : LoopState, path : String) -> Bool {
-  let frames = match frames_of(state, path) {
-    Ok(Some(fs)) => fs
-    _ => return false
-  }
-  for i in 0..<frames.length() {
-    let f = frames[i]
-    if f.packed < 5.to_int64() {
-      continue
-    }
-    match bytes_at(state, path, f.at, 5.to_int64()) {
-      Ok(head) => {
-        if stored(head) {
-          return false
-        }
-      }
-      Err(_) => return false
-    }
-  }
-  true
-}
-
-fn segment_into(
-  state : LoopState,
-  path : String,
-  out : String,
-  unzstd : Bool,
-) -> Result[Array[Frame], String] {
-  let made = match shell_exec(
-    state,
-    "zstd.segments",
-    [
-      ("path", base_codec::json_str(path)),
-      ("out", base_codec::json_str(out)),
-      ("unzstd", base_codec::json_bool(unzstd)),
-      ("segment", base_codec::json_int64(SEGMENT.to_int64())),
-    ],
-    None,
-  ) {
-    Ok(j) => j
-    Err(e) => return Err(e)
-  }
-  let listed = match base_codec::json_get(made, "frames") {
-    Some(base_codec::Json::Arr(items)) => items
-    _ => return Err("no frames made of " + path)
-  }
-  let sizes : Array[(Int64, Int64)] = []
-  for i in 0..<listed.length() {
-    match listed[i] {
-      base_codec::Json::Arr(pair) => {
-        if pair.length() != 2 {
-          return Err("no frames made of " + path)
-        }
-        let packed = match pair[0] {
-          base_codec::Json::Num(d, _) => json_num_to_int64(d)
-          _ => return Err("no frames made of " + path)
-        }
-        let size = match pair[1] {
-          base_codec::Json::Num(d, _) => json_num_to_int64(d)
-          _ => return Err("no frames made of " + path)
-        }
-        sizes.push((packed, size))
-      }
-      _ => return Err("no frames made of " + path)
-    }
-  }
-  match shell_exec(
-    state,
-    "fs.put",
-    [("path", base_codec::json_str(out)), ("sync", base_codec::json_bool(true))],
-    Some(seek_table(sizes)),
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match frames_of(state, out) {
-    Ok(Some(frames)) => {
-      if frames.length() == sizes.length() {
-        Ok(frames)
-      } else {
-        Err(out + ": its table does not read back")
-      }
-    }
-    Ok(None) => Err(out + ": its table does not read back")
-    Err(e) => Err(e)
-  }
-}
-
-fn check_file(
-  state : LoopState,
-  path : String,
-  frames : Option[Array[Frame]],
-  into : Option[String],
-  same : Option[String],
+fn answer_with(
+  ask : base_codec::Json,
+  shell : (String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
 ) -> Result[base_codec::Json, String] {
-  let args : Array[(String, base_codec::Json)] = [("path", base_codec::json_str(path))]
-  match frames {
-    Some(fs) => {
-      let arr : Array[base_codec::Json] = []
-      for i in 0..<fs.length() {
-        let f = fs[i]
-        arr.push(
-          base_codec::json_arr([
-            base_codec::json_int64(f.at),
-            base_codec::json_int64(f.packed),
-            base_codec::json_int64(f.size),
-          ]),
-        )
-      }
-      args.push(("frames", base_codec::json_arr(arr)))
-    }
-    None => ()
-  }
-  match into {
-    Some(s) => args.push(("into", base_codec::json_str(s)))
-    None => ()
-  }
-  match same {
-    Some(s) => args.push(("same", base_codec::json_str(s)))
-    None => ()
-  }
-  shell_exec(state, "zstd.check", args, None)
-}
-
-fn answer(state : LoopState, ask : base_codec::Json) -> Result[base_codec::Json, String] {
   let op = match base_codec::json_get(ask, "op") {
     Some(base_codec::Json::Str(s)) => s
     _ => return Err("no such ask")
   }
-  if op == "pack" {
-    let path = match str_of(ask, "path") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let temp = match str_of(ask, "temp") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let frames = match segment_into(state, path, temp, false) {
-      Ok(fs) => fs
-      Err(e) => return Err(e)
-    }
-    let checked = match check_file(state, temp, Some(frames), None, Some(path)) {
-      Ok(j) => j
-      Err(e) => return Err(e)
-    }
-    match base_codec::json_get(checked, "differs") {
-      Some(base_codec::Json::Str("shortened")) => Err("transcript shortened while archiving")
-      Some(base_codec::Json::Str(_)) => Err("transcript changed while archiving " + path)
-      _ => Ok(base_codec::json_obj([]))
-    }
-  } else if op == "check" {
-    let path = match str_of(ask, "path") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let frames = match frames_of(state, path) {
-      Ok(fs) => fs
-      Err(e) => return Err(e)
-    }
-    match check_file(state, path, frames, None, None) {
-      Ok(_) => Ok(base_codec::json_obj([]))
-      Err(e) => Err(e)
-    }
-  } else if op == "segment" {
-    let source = match str_of(ask, "source") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    if segmented(state, source) {
-      return Ok(base_codec::json_obj([("segmented", base_codec::json_bool(false))]))
-    }
-    let theirs_frames = match frames_of(state, source) {
-      Ok(fs) => fs
-      Err(e) => return Err(e)
-    }
-    let theirs = match check_file(state, source, theirs_frames, None, None) {
-      Ok(j) => j
-      Err(e) => return Err(e)
-    }
-    let temp = match str_of(ask, "temp") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let frames = match segment_into(state, source, temp, true) {
-      Ok(fs) => fs
-      Err(e) => return Err(e)
-    }
-    let mine = match check_file(state, temp, Some(frames), None, None) {
-      Ok(j) => j
-      Err(e) => return Err(e)
-    }
-    let same_sha = match (base_codec::json_get(mine, "sha256"), base_codec::json_get(theirs, "sha256")) {
-      (Some(m), Some(t)) => base_codec::json_eq(m, t)
-      _ => false
-    }
-    if !same_sha {
-      let path = match str_of(ask, "path") {
-        Ok(v) => v
-        Err(e) => return Err(e)
-      }
-      return Err("transcript not the same in segments " + path)
-    }
-    Ok(base_codec::json_obj([("segmented", base_codec::json_bool(true))]))
-  } else if op == "restore" {
-    let source = match str_of(ask, "source") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let frames = match frames_of(state, source) {
-      Ok(fs) => fs
-      Err(e) => return Err(e)
-    }
-    let temp = match str_of(ask, "temp") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    match check_file(state, source, frames, Some(temp), None) {
-      Ok(_) => Ok(base_codec::json_obj([]))
-      Err(e) => Err(e)
-    }
-  } else if op == "segmented" {
-    let path = match str_of(ask, "path") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    Ok(base_codec::json_obj([("segmented", base_codec::json_bool(segmented(state, path)))]))
-  } else if op == "frames" {
-    let path = match str_of(ask, "path") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    match frames_of(state, path) {
-      Ok(Some(frames)) => {
-        let arr : Array[base_codec::Json] = []
-        for i in 0..<frames.length() {
-          let f = frames[i]
-          arr.push(
-            base_codec::json_arr([
-              base_codec::json_int64(f.at),
-              base_codec::json_int64(f.packed),
-              base_codec::json_int64(f.from),
-              base_codec::json_int64(f.size),
-            ]),
-          )
-        }
-        Ok(base_codec::json_obj([("frames", base_codec::json_arr(arr))]))
-      }
-      Ok(None) => Ok(base_codec::json_obj([("frames", base_codec::json_null())]))
-      Err(e) => Err(e)
-    }
-  } else if op == "table" {
+  if op == "table" {
     answer_table(ask)
   } else if op == "workspace.pack" {
     let (shell_op, args) = match workspace_call("workspace.pack", ask) {
       Ok(pair) => pair
       Err(e) => return Err(e)
     }
-    match shell_exec(state, shell_op, args, None) {
+    match shell(shell_op, args) {
       Ok(_) => Ok(base_codec::json_obj([]))
       Err(e) => Err(e)
     }
@@ -695,7 +319,7 @@ fn answer(state : LoopState, ask : base_codec::Json) -> Result[base_codec::Json,
       Ok(pair) => pair
       Err(e) => return Err(e)
     }
-    let res = match shell_exec(state, shell_op, args, None) {
+    let res = match shell(shell_op, args) {
       Ok(j) => j
       Err(e) => return Err(e)
     }
@@ -715,7 +339,7 @@ fn answer(state : LoopState, ask : base_codec::Json) -> Result[base_codec::Json,
       Ok(pair) => pair
       Err(e) => return Err(e)
     }
-    let res = match shell_exec(state, shell_op, args, None) {
+    let res = match shell(shell_op, args) {
       Ok(j) => j
       Err(e) => return Err(e)
     }
@@ -762,16 +386,23 @@ pub fn parse_ask_line(line : String) -> base_codec::Json {
   }
 }
 
-fn handle_line(state : LoopState, line : String) -> String {
+fn handle_line_with(
+  line : String,
+  shell : (String, Array[(String, base_codec::Json)]) -> Result[base_codec::Json, String],
+) -> String {
   let ask = parse_ask_line(line)
   let id = match base_codec::json_get(ask, "id") {
     Some(v) => v
     None => base_codec::json_null()
   }
-  match answer(state, ask) {
+  match answer_with(ask, shell) {
     Ok(payload) => ok_response(id, payload)
     Err(msg) => error_response(id, msg)
   }
+}
+
+fn handle_line(state : LoopState, line : String) -> String {
+  handle_line_with(line, fn(op, args) { shell_exec(state, op, args, None) })
 }
 
 /// Run the `--builder packed` line-JSON RPC loop until stdin EOF.

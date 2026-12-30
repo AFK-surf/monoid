@@ -149,6 +149,7 @@ fn make_opts(
     model_sees_images: None,
     git_identity: None,
     host_skills_off: [],
+    force_disable_claude_artifacts: false,
     self_exe: None,
   }
 }
@@ -2085,6 +2086,24 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
   }
   expect(!spec_term.settings_json.unwrap_or("").contains("\"enableArtifact\""), "terminal session leaves enableArtifact unset")
   expect(spec_term.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "terminal session leaves CLAUDE_CODE_DISABLE_ARTIFACT unset")
+
+  let opts_term_forced = OpenOptions::{ ..opts_on, key: "s-term-forced", instructions: "", force_disable_claude_artifacts: true }
+  let spec_term_forced = match build_claude_launch(opts_term_forced) {
+    Ok(s) => s
+    Err(e) => panic("forced terminal claude spec failed: " + e)
+  }
+  expect(spec_term_forced.opening_meta_json is None, "forced terminal takeover keeps opening_meta_json None")
+  expect(spec_term_forced.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "forced terminal takeover sets enableArtifact:false")
+  expect(spec_term_forced.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "forced terminal takeover sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+
+  let opts_term_forced_tui = OpenOptions::{ ..opts_term_forced, tui: true }
+  let spec_term_forced_tui = match build_claude_launch(opts_term_forced_tui) {
+    Ok(s) => s
+    Err(e) => panic("forced terminal TUI claude spec failed: " + e)
+  }
+  expect(spec_term_forced_tui.opening_meta_json is None, "forced terminal TUI takeover keeps opening_meta_json None")
+  expect(spec_term_forced_tui.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "forced terminal TUI takeover sets enableArtifact:false")
+  expect(spec_term_forced_tui.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "forced terminal TUI takeover sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
 }
 
 test "acp_rpc_frame and acp_mcp_servers_json encode ACP initialize and MCP endpoint" {

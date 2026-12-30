@@ -371,6 +371,7 @@ fn pt_settle(rt : effect::Runtime) -> Unit {
 fn pt_topic(core : ClientCore, name : String, ws : String) -> base_codec::Json {
   let params : Array[(String, base_codec::Json)] = if ws.length() > 0 { [("workspace", base_codec::json_str(ws))] } else { [] }
   match core.evaluate_view_topic(1L, protocol::Topic::{ name: name, params: params }) {
+    Some(protocol::CoreEvent::View(_, v)) => protocol::view_as_json(v)
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     _ => panic("topic " + name + " gave no value")
   }

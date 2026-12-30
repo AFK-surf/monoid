@@ -62,12 +62,13 @@ fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, 
   match self.members.tool_asks.get(token) {
     Some(ch) => {
       let _ = self.members.tool_asks.remove(token)
+      self.inbox.busy.note_activity()
       let _ = ch.send((status, body))
       return
     }
     None => ()
   }
-  if self.local_told(token, status, kind, body) { return }
+  if self.local_told(token, status, kind, body) { self.inbox.busy.note_activity(); return }
   match self.hub.members.get(token) {
     Some(id) => {
       self.hub_result(self.hub.streams[id], status, kind, body, true, true)
@@ -77,6 +78,7 @@ fn Plane::member_told(self : Plane, token : Int64, status : Int, kind : String, 
   }
   let asked = match self.members.asked.get(token) { Some(a) => a; None => return }
   let _ = self.members.asked.remove(token)
+  self.inbox.busy.note_activity()
   match self.members.doors.get(asked.conn) {
     Some(door) => self.member_reply(door, asked.stream, status, kind, body, zstd=asked.zstd)
     None => ()

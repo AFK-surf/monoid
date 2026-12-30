@@ -278,15 +278,145 @@ fn Sub::holds(self : Sub) -> Bool {
 }
 
 ///|
+/// Reusable O(1) lookup set of `codec::Json` values held by a `Client` (verified strictly by `physical_equal`).
+struct HeldValues {
+  by_str : Map[String, codec::Json]
+  other : Array[codec::Json]
+}
+
+fn HeldValues::new() -> HeldValues {
+  HeldValues::{ by_str: Map::new(), other: [] }
+}
+
+fn HeldValues::clear(self : HeldValues) -> Unit {
+  self.by_str.clear()
+  self.other.clear()
+}
+
+fn HeldValues::add(self : HeldValues, v : codec::Json, include_non_string : Bool) -> Unit {
+  match v {
+    codec::Json::String(s) =>
+    match self.by_str.get(s) {
+      Option::None => self.by_str.set(s, v)
+      Some(existing) =>
+      if !physical_equal(existing, v) {
+        self.other.push(v)
+      }
+    }
+    _ =>
+    if include_non_string {
+      self.other.push(v)
+    }
+  }
+}
+
+fn HeldValues::contains(self : HeldValues, v : codec::Json) -> Bool {
+  match v {
+    codec::Json::String(s) => {
+      match self.by_str.get(s) {
+        Some(existing) if physical_equal(existing, v) => return true
+        _ => ()
+      }
+      if !self.other.is_empty() {
+        for x in self.other {
+          if physical_equal(x, v) {
+            return true
+          }
+        }
+      }
+      false
+    }
+    _ => {
+      for x in self.other {
+        if physical_equal(x, v) {
+          return true
+        }
+      }
+      false
+    }
+  }
+}
+
+///|
+/// Populates `out` with every `codec::Json` value held by active subscriptions or kept entries (and optional `extra`).
+/// Iterates `subs` and `kept` slots directly with zero iterator allocations.
+fn Client::collect_held_values(self : Client, out : HeldValues, include_non_string : Bool, extra : Option[codec::Json]) -> Unit {
+  out.clear()
+  match extra {
+    Some(x) => out.add(x, include_non_string)
+    Option::None => ()
+  }
+  let sub_slots = self.subs.slot_len()
+  for i in 0..<sub_slots {
+    if !self.subs.slot_live(i) {
+      continue
+    }
+    let s = self.subs.slot_val(i)
+    match s.value {
+      Some(x) => out.add(x, include_non_string)
+      Option::None => ()
+    }
+    match s.held {
+      Some(h) => out.add(h, include_non_string)
+      Option::None => ()
+    }
+    match s.later {
+      Some(l) =>
+      match l.base {
+        Some(b) => out.add(b, include_non_string)
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+    match s.drag_later {
+      Some(d) =>
+      match d.base {
+        Some(b) => out.add(b, include_non_string)
+        Option::None => ()
+      }
+      Option::None => ()
+    }
+  }
+  let kept_slots = self.kept.slot_len()
+  for i in 0..<kept_slots {
+    if !self.kept.slot_live(i) {
+      continue
+    }
+    let k = self.kept.slot_val(i)
+    match k.0.base {
+      Some(b) => out.add(b, include_non_string)
+      Option::None => ()
+    }
+  }
+}
+
+///|
 /// Whether any subscription holds `v` as its value, what it shows as kept, or what it holds unread is read onto: a
 /// typed view that came with it is kept while one does (typed_prune).
 fn Client::holds_value(self : Client, v : codec::Json) -> Bool {
-  collections::ordered_map_values_iter(self.subs).any(fn(s) {
-    s.value is Some(x) && physical_equal(x, v) || s.held is Some(h) && physical_equal(h, v) ||
+  let sub_slots = self.subs.slot_len()
+  for i in 0..<sub_slots {
+    if !self.subs.slot_live(i) {
+      continue
+    }
+    let s = self.subs.slot_val(i)
+    if s.value is Some(x) && physical_equal(x, v) || s.held is Some(h) && physical_equal(h, v) ||
     s.later is Some(l) && l.base is Some(b) && physical_equal(b, v) ||
-    s.drag_later is Some(d) && d.base is Some(b) && physical_equal(b, v)
-  }) ||
-  collections::ordered_map_values_iter(self.kept).any(fn(k) { k.0.base is Some(b) && physical_equal(b, v) })
+    s.drag_later is Some(d) && d.base is Some(b) && physical_equal(b, v) {
+      return true
+    }
+  }
+  let kept_slots = self.kept.slot_len()
+  for i in 0..<kept_slots {
+    if !self.kept.slot_live(i) {
+      continue
+    }
+    let k = self.kept.slot_val(i)
+    if k.0.base is Some(b) && physical_equal(b, v) {
+      return true
+    }
+  }
+  false
 }
 
 ///|

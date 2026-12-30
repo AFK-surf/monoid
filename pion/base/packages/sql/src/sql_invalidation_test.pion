@@ -174,8 +174,8 @@ test "Sql::failed advances any_table_gen only when tx actually rolled back and s
   // Autocommit DML with inline comment does not falsely bump unrelated table_generation.
   let b_comment = db.table_generation("beta")
   let _ = unwrap_sql(db.run("INSERT INTO alpha VALUES (1) /*same row*/"))
-  if db.tx_open || db.table_generation("beta") != b_comment {
-    panic("autocommit commented DML must not set tx_open or bump unrelated table_generation")
+  if owner_is_active(db.tx_owner) || db.table_generation("beta") != b_comment {
+    panic("autocommit commented DML must not activate tx_owner or bump unrelated table_generation")
   }
   let a_comment_err = db.table_generation("alpha")
   let b_comment_err = db.table_generation("beta")
@@ -183,8 +183,8 @@ test "Sql::failed advances any_table_gen only when tx actually rolled back and s
     SqlResult::Ok(_) => panic("expected commented autocommit failure")
     SqlResult::Err(_) => ()
   }
-  if db.tx_open || db.table_generation("alpha") != a_comment_err || db.table_generation("beta") != b_comment_err {
-    panic("autocommit commented DML failure must not set tx_open or bump unrelated table_generation")
+  if owner_is_active(db.tx_owner) || db.table_generation("alpha") != a_comment_err || db.table_generation("beta") != b_comment_err {
+    panic("autocommit commented DML failure must not activate tx_owner or bump unrelated table_generation")
   }
   // Explicit transaction via BEGIN IMMEDIATE: non-rollback error keeps tx open and does not bump any_table_gen.
   let _ = unwrap_sql(db.exec("BEGIN IMMEDIATE"))
@@ -220,16 +220,12 @@ test "Sql::failed advances any_table_gen only when tx actually rolled back and s
     panic("transaction_state failure (check_tx=false) must not bump any_table_gen")
   }
   fail_tx[0] = false
-  // Plain COMMIT/END/ROLLBACK close tx_open; partial forms do not.
-  for end_sql in ["COMMIT", "COMMIT;", "COMMIT TRANSACTION", "END", "ROLLBACK", "ROLLBACK TRANSACTION;", "\u{000C}COMMIT\u{000C};", "\u{FEFF}ROLLBACK"] {
-    let e = sql_trim_one_semi(end_sql)
-    let st = sql_skip_tx_prefix(end_sql, e)
-    if !sql_plain_tx_end(end_sql, st, e) { panic("expected plain tx end: " + end_sql) }
+  // Plain COMMIT/END/ROLLBACK close Bare tx_owner; partial forms do not.
+  for end_sql in ["COMMIT", "COMMIT;", "COMMIT TRANSACTION", "END", "ROLLBACK", "ROLLBACK TRANSACTION;", "\u{000C}COMMIT\u{000C};", "\u{FEFF}ROLLBACK", "ROLLBACK; -- done", "COMMIT -- note"] {
+    if !sql_is_plain_tx_end(end_sql) { panic("expected plain tx end: " + end_sql) }
   }
-  for non_end in ["ROLLBACK TO SAVEPOINT s", "ROLLBACK TO s", "ROLLBACK /*x*/ TO s", "RELEASE SAVEPOINT s", "COMMIT; BEGIN", "COMMIT -- note", "COMMIT WORK"] {
-    let e = sql_trim_one_semi(non_end)
-    let st = sql_skip_tx_prefix(non_end, e)
-    if sql_plain_tx_end(non_end, st, e) { panic("must not treat as plain tx end: " + non_end) }
+  for non_end in ["ROLLBACK TO SAVEPOINT s", "ROLLBACK TO s", "ROLLBACK /*x*/ TO s", "RELEASE SAVEPOINT s", "COMMIT; BEGIN", "COMMIT WORK"] {
+    if sql_is_plain_tx_end(non_end) { panic("must not treat as plain tx end: " + non_end) }
   }
   // SAVEPOINT without outer BEGIN opens an implicit tx; ROLLBACK TO SAVEPOINT keeps it open.
   let _ = unwrap_sql(db.exec("SAVEPOINT s"))
@@ -271,31 +267,35 @@ test "Sql::failed advances any_table_gen only when tx actually rolled back and s
   if db.table_generation("alpha") != gen_all0 + 1L {
     panic("auto-rollback after db.all(BEGIN IMMEDIATE) must bump any_table_gen")
   }
-  // Prefix \f and BOM and leading comment do not evade tx_open tracking.
+  // Prefix \f and BOM and leading comment do not evade Bare tx_owner tracking.
   for open_sql in ["\u{000C}BEGIN", "\u{FEFF}SAVEPOINT s", "/*c*/ BEGIN", "--c\nBEGIN"] {
     db.note_tx_sql(open_sql)
-    if !db.tx_open { panic("expected tx_open for: " + open_sql) }
-    db.tx_open = false
+    if !(db.tx_owner is TxOwner::Bare(_)) { panic("expected Bare tx_owner for: " + open_sql) }
+    db.tx_owner = TxOwner::Idle
   }
   for benign in ["  SELECT 1", "WITH x AS (SELECT 1) SELECT * FROM x", "PRAGMA page_size", "INSERT INTO t VALUES (1) /*same row*/"] {
     db.note_tx_sql(benign)
-    if db.tx_open { panic("must not set tx_open for: " + benign) }
+    if owner_is_active(db.tx_owner) { panic("must not activate tx_owner for: " + benign) }
   }
   db.note_tx_sql("INSERT INTO t VALUES ('a;b')", allow_multi=false)
-  if db.tx_open { panic("single-stmt allow_multi=false must not set tx_open on embedded semicolon") }
+  if owner_is_active(db.tx_owner) { panic("single-stmt allow_multi=false must not activate tx_owner on embedded semicolon") }
   db.note_tx_sql("INSERT INTO t VALUES ('a;b')", allow_multi=true)
-  if !db.tx_open { panic("multi-stmt allow_multi=true must fail safe on embedded semicolon") }
-  db.tx_open = false
+  if owner_is_active(db.tx_owner) { panic("lexical scanner must not split embedded quoted semicolon") }
+  in_tx[0] = true
+  db.note_tx_sql("INSERT INTO t VALUES (1); BEGIN", allow_multi=true)
+  if !(db.tx_owner is TxOwner::Bare(_)) { panic("multi-stmt BEGIN must activate Bare tx_owner") }
+  db.tx_owner = TxOwner::Idle
+  in_tx[0] = false
   db.note_tx_sql("SELECT 1                                ", allow_multi=false)
-  if db.tx_open { panic("trailing-space SELECT allow_multi=false must keep tx_open false") }
-  db.tx_open = true
+  if owner_is_active(db.tx_owner) { panic("trailing-space SELECT allow_multi=false must keep Idle") }
+  db.tx_owner = TxOwner::Bare(999L)
   db.note_tx_sql("SELECT 1                                ", allow_multi=false)
-  if !db.tx_open { panic("trailing-space SELECT allow_multi=false must keep tx_open true") }
+  if !owner_is_active(db.tx_owner) { panic("trailing-space SELECT allow_multi=false must keep Bare") }
   db.note_tx_sql("COMMIT", allow_multi=false)
-  if db.tx_open { panic("COMMIT allow_multi=false must clear tx_open") }
-  db.tx_open = true
+  if owner_is_active(db.tx_owner) { panic("COMMIT allow_multi=false must clear tx_owner") }
+  db.tx_owner = TxOwner::Bare(1000L)
   db.note_tx_sql("ROLLBACK", allow_multi=false)
-  if db.tx_open { panic("ROLLBACK allow_multi=false must clear tx_open") }
+  if owner_is_active(db.tx_owner) { panic("ROLLBACK allow_multi=false must clear tx_owner") }
   db.close()
 }
 
@@ -385,8 +385,8 @@ test "all_within auto-rollback settles pending soon batch via note_within_error"
     Within::Failed(_) => ()
     _ => panic("expected Within::Failed from all_within auto-rollback")
   }
-  if db.has_soon_open() || db.soon_rollback_count() != rb_before + 1L || db.table_generation("beta") != gen_beta + 1L || db.write_generation() != wgen_before + 1L || db.occupied.is_some() || rollbacks[0] != 0 || errors[0] != 0 {
-    panic("note_within_error must settle soon batch once, bump generation, clear occupied, without extra ROLLBACK or on_failure")
+  if db.has_soon_open() || db.soon_rollback_count() != rb_before + 1L || db.table_generation("beta") != gen_beta + 1L || db.write_generation() != wgen_before + 2L || db.occupied.is_some() || rollbacks[0] != 0 || errors[0] != 0 {
+    panic("note_within_error must settle soon batch once, bump generation (write + rollback), clear occupied, without extra ROLLBACK or on_failure")
   }
   let _ = unwrap_sql(db.run_soon("INSERT INTO alpha VALUES (2)", [], schedule))
   if !in_tx[0] {

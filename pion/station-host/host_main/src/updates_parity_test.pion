@@ -20,6 +20,7 @@ fn up_test_state(door : host_upkeep::UpdatesDoor, current : String, latest : Opt
     station_only: false,
     door: door,
     stop: host_runtime::CancelToken::new(),
+    busy: None,
     works: Works::{ done: Mutex::new([]) },
     trusted: Map::new(),
     release: Some("stable"),

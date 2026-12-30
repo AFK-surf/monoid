@@ -1854,7 +1854,7 @@ fn drive_place_row_case(intermediate : Bool) -> Unit {
       let first_ask = match codec::parse_json(sent[0]) { Ok(v) => Some(v), Err(_) => None }
       if !(settings::text(settings::field(first_ask, "subscribe"), "topic") == "drivePlace") { panic("assert_eq failed at core_signal_wbtest.mbt:1837") }
       if !(settings::number(first_ask, "id") == first.id.to_double()) { panic("assert_eq failed at core_signal_wbtest.mbt:1838") }
-      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))])))
+      client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("changed", codec::Json::Number(1000.0, Option::None))])))])))
       t.frame()
       if t.shown_of("20%") is Some((_, _, w, h)) && w > 0.0 && h > 0.0 {
 
@@ -1884,7 +1884,7 @@ fn drive_place_row_case(intermediate : Bool) -> Unit {
             let again = match codec::parse_json(sent[2]) { Ok(v) => Some(v), Err(_) => None }
             if !(settings::text(settings::field(again, "subscribe"), "topic") == "drivePlace") { panic("assert_eq failed at core_signal_wbtest.mbt:1864") }
             if !(settings::number(again, "id") == current.id.to_double()) { panic("assert_eq failed at core_signal_wbtest.mbt:1865") }
-            client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(current.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4052C00000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))])))])))
+            client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(current.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4052C00000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("changed", codec::Json::Number(2000.0, Option::None))])))])))
             t.frame()
             if t.shown_of("75%") is Some((_, _, w, h)) && w > 0.0 && h > 0.0 {
 

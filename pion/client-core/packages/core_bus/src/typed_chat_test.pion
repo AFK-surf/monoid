@@ -218,6 +218,7 @@ test "chat_msg helpers match notice folding, in-place cards, and login cards" {
     assignee: None, assignee_text: None, card_type: "login", options: None, multiple: None, questions: None, placeholder: None,
     vault: None, phone_ask: None, plugin_ask: None, rig_ask: None, enroll_ask: None, folder_organize_ask: None,
     vault_ask: None, password_ask: None, signin_ask: None, login: Some("l1"), station: Some("st2"),
+    title: None, context: None, context_md: None, quote: None,
   }
   let with_login = TypedChatMessage::{ ..tch_sample_msg(6L, ""), card: Some(empty_card) }
   tch_must(chat_msg_opening_login(with_login) == Some(("st2", "l1")), "login card")

@@ -81,8 +81,8 @@ fn nc_item_to_json(n : views::NoticeItemInput) -> base_codec::Json {
     ("workspace", base_codec::json_str(n.workspace)),
     ("stationId", base_codec::json_str(n.station_id)),
     ("session", base_codec::json_str(n.session)),
-    ("thread", match n.thread { Some(v) => base_codec::json_int(v); None => base_codec::json_null() }),
-    ("seq", match n.seq { Some(v) => base_codec::json_int(v); None => base_codec::json_null() }),
+    ("thread", match n.thread { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }),
+    ("seq", match n.seq { Some(v) => base_codec::json_int64(v); None => base_codec::json_null() }),
     ("title", base_codec::json_str(n.title)),
     ("body", base_codec::json_str(n.body)),
     ("tag", base_codec::json_str(n.tag)),
@@ -108,10 +108,7 @@ fn nc_item_from_json(j : base_codec::Json) -> Option[views::NoticeItemInput] {
   let id = nc_str(j, "id")
   let kind = nc_str(j, "kind")
   if id.length() == 0 || kind.length() == 0 { return None }
-  let at = match base_codec::json_get(j, "at") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
-    _ => 0L
-  }
+  let at = j_opt_int64(j, "at").unwrap_or(0L)
   let sn = nc_str(j, "stationName")
   let target = match base_codec::json_get(j, "target") {
     Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
@@ -121,7 +118,7 @@ fn nc_item_from_json(j : base_codec::Json) -> Option[views::NoticeItemInput] {
     id, kind,
     station: nc_str(j, "station"), workspace: nc_str(j, "workspace"),
     station_id: nc_str(j, "stationId"), session: nc_str(j, "session"),
-    thread: cj_num_opt(j, "thread"), seq: cj_num_opt(j, "seq"),
+    thread: j_opt_int64(j, "thread"), seq: j_opt_int64(j, "seq"),
     title: nc_str(j, "title"), body: nc_str(j, "body"),
     tag: nc_str(j, "tag"), url: nc_str(j, "url"), at,
     station_name: if sn.length() > 0 { Some(sn) } else { None },

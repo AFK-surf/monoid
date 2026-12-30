@@ -59,6 +59,7 @@ fn fpr_post_job(
     files: none_files.to_imm(),
     card_raw: None,
     slack_card_raw: None,
+    quotes_raw: None,
     kind: kind,
     state: state,
     why: if kind == "need_human" { "need input" } else { "" },

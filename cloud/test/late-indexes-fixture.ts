@@ -24,4 +24,5 @@ export const FROM_BEFORE_LATE: string[] = [
   "INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES ('before', 'before', 'S', 1, 'dan')",
   "INSERT INTO devices (workspace, sub, device, first_seen, last_seen) VALUES ('before', 'dan', 'd', 1, 1)",
   "INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created) VALUES ('before', 'dan', 's', 'web', 'https://push.example.test/before', 'k', 'a', 1)",
+  "INSERT INTO managed_stations (id, workspace, provider, name, size, created_by, created_at) VALUES ('before', 'before', 'l4es', 'Before', 'standard', 'dan', 1)",
 ];

@@ -394,11 +394,12 @@ test "sql_table_gen_invalidation: on_write read_only, close, and run_soon settle
 test "sql_table_gen_invalidation: on_write read_only keeps tx open/close control semantics across reopen" {
   let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
 
-  // 1) flush_soon + on_write("COMMIT") calling set_read_only(true) must still commit to disk
+  // 1) flush_soon + on_write("COMMIT") calling set_read_only(true) must roll back and return Err
   let r1 = rig("-tbl-gen-ro-commit")
   let db1 = ok(sql::Sql::open(r1.sh, "acct"))
   let _ = ok(db1.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
   let commits_before = db1.soon_commit_count()
+  let losses_before = db1.soon_rollback_count()
   let _ = ok(db1.run_soon("INSERT INTO t (k, v) VALUES ('k1', 'yes')", [], schedule))
   let armed1 = [true]
   db1.observe_writes(fn(stmt : String) -> Unit {
@@ -407,12 +408,15 @@ test "sql_table_gen_invalidation: on_write read_only keeps tx open/close control
       db1.set_read_only(true)
     }
   })
-  let _ = ok(db1.flush_soon())
-  must(db1.soon_commit_count() == commits_before + 1L && !ok(db1.in_transaction()), "flush_soon committed despite read_only toggle")
+  let err1 = match db1.flush_soon() {
+    sql::SqlResult::Err(e) => e.message
+    sql::SqlResult::Ok(_) => panic("flush_soon must roll back and return Err when on_write sets read_only on COMMIT")
+  }
+  must(err1.contains("read-only") && db1.soon_commit_count() == commits_before && db1.soon_rollback_count() == losses_before + 1L && !db1.has_soon_open() && !ok(db1.in_transaction()), "flush_soon rolled back on read_only toggle")
   db1.close()
   let db1b = ok(sql::Sql::open(r1.sh, "acct"))
   let rows1 = ok(db1b.all("SELECT v FROM t WHERE k = 'k1'"))
-  must(rows1.length() == 1 && sql::col_text(rows1[0], 0) == "yes", "committed row persisted after reopen")
+  must(rows1.length() == 0, "tainted row absent after reopen")
   db1b.close()
   let _ = ok(sql::delete_db(r1.sh, "acct"))
   r1.done()
@@ -793,7 +797,7 @@ test "sql_table_gen_invalidation: R7 auto-rollback advances write_generation and
     sql::SqlResult::Err(_) => ()
     sql::SqlResult::Ok(_) => panic("expected PK conflict OR ROLLBACK failure")
   }
-  must(seen_wgen[0] == wgen0 + 1L && db.write_generation() == wgen0 + 1L, "auto-rollback bumped write_generation once before on_failure")
+  must(seen_wgen[0] == wgen0 + 2L && db.write_generation() == wgen0 + 2L, "auto-rollback bumped write_generation once for write-capable all and once for rollback before on_failure")
   must(seen_bytes[0] < bytes0 && db.local_used_bytes() < bytes0, "auto-rollback cleared occupied bytes cache before on_failure")
   db.close()
   let _ = ok(sql::delete_db(r.sh, "acct"))

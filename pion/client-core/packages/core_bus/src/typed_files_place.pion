@@ -1,0 +1,202 @@
+// The files' page's tabs (`filesTabs`, `shared/shapes/drive.ts` `FilesTabsView`) and where a drive's file was left on
+// this device (`drivePlace`, `shared/shapes/drive.ts` `DrivePlace`), as the core makes them and the app reads them,
+// whole (`view_pipe.pion`). Zero `base_codec::Json`, zero match guards.
+// - `FilesTab.front` is `u32` (`0L..=4294967295L`) carried in `Int64` via `read_exact_u32_key`.
+// - `DrivePlace.at` is a required finite `Double`; `of` is optional finite `Double` (omitted when `None`, accepts
+//   omitted or explicit `null` on decode); `changed` is exact `Int64` via `read_exact_i64_key`.
+
+import "json"
+
+fn write_clean_double(sb : StringBuilder, d : Double) -> Unit {
+  if !d.is_finite() {
+    sb.write_string("null")
+  } else if d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 {
+    d.to_int64().write_json(sb)
+  } else {
+    d.write_json(sb)
+  }
+}
+
+fn read_finite_double_key(r : json::Reader, k : String) -> Result[Double, json::DecodeError] {
+  let d = json::at_key(r.read_double(), k)?
+  if !d.is_finite() {
+    return Err(json::key_error(r.type_error("finite number"), k))
+  }
+  Ok(d)
+}
+
+fn read_exact_u32_key(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
+  let n = read_exact_i64_key(r, k)?
+  if n < 0L || n > 4294967295L {
+    return Err(json::key_error(r.type_error("u32 integer"), k))
+  }
+  Ok(n)
+}
+
+#derive(Eq)
+pub struct TypedFilesPane {
+  pub station : String
+  pub root : String
+  pub path : String
+}
+
+pub impl json::WriteJson for TypedFilesPane {
+  fn write_json(self : TypedFilesPane, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"station\":")
+    json::write_json_string(sb, self.station)
+    sb.write_string(",\"root\":")
+    json::write_json_string(sb, self.root)
+    sb.write_string(",\"path\":")
+    json::write_json_string(sb, self.path)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedFilesPane {
+  fn read_json(r : json::Reader) -> Result[TypedFilesPane, json::DecodeError] {
+    r.begin_object()?
+    let mut station : Option[String] = None
+    let mut root : Option[String] = None
+    let mut path : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "station" => station = Some(json::at_key(r.read_string(), k)?)
+        "root" => root = Some(json::at_key(r.read_string(), k)?)
+        "path" => path = Some(json::at_key(r.read_string(), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let station = match station { Some(v) => v; None => return Err(r.missing_key("station")) }
+    let root = match root { Some(v) => v; None => return Err(r.missing_key("root")) }
+    let path = match path { Some(v) => v; None => return Err(r.missing_key("path")) }
+    Ok(TypedFilesPane::{ station, root, path })
+  }
+}
+
+#derive(Eq)
+pub struct TypedFilesTab {
+  pub id : String
+  pub panes : Rows[TypedFilesPane]
+  pub front : Int64
+}
+
+pub impl json::WriteJson for TypedFilesTab {
+  fn write_json(self : TypedFilesTab, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"panes\":")
+    self.panes.write_json(sb)
+    sb.write_string(",\"front\":")
+    self.front.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedFilesTab {
+  fn read_json(r : json::Reader) -> Result[TypedFilesTab, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut panes : Option[Rows[TypedFilesPane]] = None
+    let mut front : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => id = Some(json::at_key(r.read_string(), k)?)
+        "panes" => panes = Some(json::at_key(Rows::read_json(r), k)?)
+        "front" => front = Some(read_exact_u32_key(r, k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let panes = match panes { Some(v) => v; None => return Err(r.missing_key("panes")) }
+    let front = match front { Some(v) => v; None => return Err(r.missing_key("front")) }
+    Ok(TypedFilesTab::{ id, panes, front })
+  }
+}
+
+#derive(Eq)
+pub struct TypedFilesTabsView {
+  pub tabs : Rows[TypedFilesTab]
+  pub current : String
+  pub front : TypedFilesPane
+}
+
+pub impl json::WriteJson for TypedFilesTabsView {
+  fn write_json(self : TypedFilesTabsView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"tabs\":")
+    self.tabs.write_json(sb)
+    sb.write_string(",\"current\":")
+    json::write_json_string(sb, self.current)
+    sb.write_string(",\"front\":")
+    self.front.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedFilesTabsView {
+  fn read_json(r : json::Reader) -> Result[TypedFilesTabsView, json::DecodeError] {
+    r.begin_object()?
+    let mut tabs : Option[Rows[TypedFilesTab]] = None
+    let mut current : Option[String] = None
+    let mut front : Option[TypedFilesPane] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "tabs" => tabs = Some(json::at_key(Rows::read_json(r), k)?)
+        "current" => current = Some(json::at_key(r.read_string(), k)?)
+        "front" => front = Some(json::at_key(TypedFilesPane::read_json(r), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let tabs = match tabs { Some(v) => v; None => return Err(r.missing_key("tabs")) }
+    let current = match current { Some(v) => v; None => return Err(r.missing_key("current")) }
+    let front = match front { Some(v) => v; None => return Err(r.missing_key("front")) }
+    Ok(TypedFilesTabsView::{ tabs, current, front })
+  }
+}
+
+#derive(Eq)
+pub struct TypedDrivePlace {
+  pub at : Double
+  pub of : Option[Double]
+  pub changed : Int64
+}
+
+pub impl json::WriteJson for TypedDrivePlace {
+  fn write_json(self : TypedDrivePlace, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"at\":")
+    write_clean_double(sb, self.at)
+    match self.of {
+      Some(v) => {
+        sb.write_string(",\"of\":")
+        write_clean_double(sb, v)
+      }
+      None => ()
+    }
+    sb.write_string(",\"changed\":")
+    self.changed.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedDrivePlace {
+  fn read_json(r : json::Reader) -> Result[TypedDrivePlace, json::DecodeError] {
+    r.begin_object()?
+    let mut at : Option[Double] = None
+    let mut of : Option[Double] = None
+    let mut changed : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "at" => at = Some(read_finite_double_key(r, k)?)
+        "of" => of = if r.take_null() { None } else { Some(read_finite_double_key(r, k)?) }
+        "changed" => changed = Some(read_exact_i64_key(r, k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let at = match at { Some(v) => v; None => return Err(r.missing_key("at")) }
+    let changed = match changed { Some(v) => v; None => return Err(r.missing_key("changed")) }
+    Ok(TypedDrivePlace::{ at, of, changed })
+  }
+}

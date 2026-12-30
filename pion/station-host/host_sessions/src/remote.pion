@@ -1135,7 +1135,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   if req.method().starts_with("login.") { self.login_request(req,request); return }
   // (a station moving its vault items here a page at a time, and taking back what it put: move/vault.ts `answer`)
   let method = req.method()
-  if method == "move.vault.put" {
+  if method == "move.vault.put" || method == "move.vault.batch.put" {
     let actor_opt = match self.vault { Some((runs, _)) => Some(runs.door.actor); None => None }
     let ev = self.events
     let ws_ev = req.workspace
@@ -1145,14 +1145,22 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     let grants_told = fn() -> Unit {
       ev.tell("vault-grants-changed", base_codec::json_obj([]), base_codec::json_obj([("workspace", base_codec::json_str(ws_ev))]), Some("vault-grants-changed\u{0}" + ws_ev))
     }
-    req.answer(match host_vault::move_vault_put(w, self.data, req.workspace, request, actor_opt=actor_opt, told=Some(told), grants_told=Some(grants_told)) {
+    let require_batch = method == "move.vault.batch.put"
+    req.answer(match host_vault::move_vault_put(w, self.data, req.workspace, request, actor_opt=actor_opt, told=Some(told), grants_told=Some(grants_told), peer=req.peer, require_batch=require_batch) {
       Ok(raw) => Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }, None))
       Err(e) => Err(e)
     })
     return
   }
-  if method == "move.vault.back" {
-    req.answer(match host_vault::move_vault_back(w, self.data, req.workspace, request) {
+  if method == "move.vault.back" || method == "move.vault.batch.back" || method == "move.vault.legacy.back" {
+    let mode = if method == "move.vault.batch.back" {
+      host_vault::MoveVaultBackMode::BatchOnly
+    } else if method == "move.vault.legacy.back" {
+      host_vault::MoveVaultBackMode::LegacyFilter
+    } else {
+      host_vault::MoveVaultBackMode::LegacyOrBatch
+    }
+    req.answer(match host_vault::move_vault_back(w, self.data, req.workspace, request, peer=req.peer, mode=mode) {
       Ok(raw) => Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }, None))
       Err(e) => Err(e)
     })

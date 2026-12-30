@@ -79,7 +79,7 @@ test "runtime: fonts, filesTabs, drivePlace, shareIn and preset answered, told a
   send(h, sess, "{\"id\":79,\"subscribe\":{\"topic\":\"shareIn\",\"scope\":\"" + IT_WS1 + "\",\"source\":\"x\"}}")
   let gone = emitted_text()
   rdp_must(!gone.contains("\"id\":77,\"value\"") && !gone.contains("\"id\":78,\"value\"") && !gone.contains("321"), "nothing of it once the workspace is gone: " + gone)
-  rdp_must(gone.contains("\"id\":79,\"value\":{\"site\":null,\"items\":[],\"stations\":[],\"loading\":true}"), "the sheet knows no chat of it: " + gone)
+  rdp_must(gone.contains("\"id\":79,\"value\":{\"items\":[],\"stations\":[],\"loading\":true}"), "the sheet knows no chat of it: " + gone)
 }
 
 fn rdp_take_storage(h : Harness, op : String, key : String) -> Option[HeldCall] {

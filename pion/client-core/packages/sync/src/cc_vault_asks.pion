@@ -293,7 +293,7 @@ fn vault_asked_for(h : VaultHeldEdit, vid : String) -> Bool {
 
 /// The `lockPrompts` topic's `asks` (`vaultAsks`): in every workspace of the person's, the members' devices that asked
 /// for a vault's key this device manages and holds, not put away; the latest asking first, bounded.
-fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
+fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[core_bus::TypedVaultKeyAsk] {
   vault_asks_shown(self.vault_asks_found(None))
 }
 
@@ -302,7 +302,7 @@ struct VaultAskFound {
   at : Int64
   device : String
   vault : String
-  row : base_codec::Json
+  row : core_bus::TypedVaultKeyAsk
 }
 
 /// The asks of this core's workspaces, in no order, of those `takes` takes alone (none: every one).
@@ -390,23 +390,6 @@ fn ClientCore::vault_asks_found(self : ClientCore, takes : Option[(String) -> Bo
         }
         let (owner_name, owner_email) = self.vault_member_info(ws, csub)
         let future = at > skew
-        let fs : Array[(String, base_codec::Json)] = [
-          ("workspace", base_codec::json_str(ws)),
-          ("workspaceName", base_codec::json_str(self.personal_workspace_name(ws))),
-          ("vault", base_codec::json_str(f.0)),
-          ("vaultName", base_codec::json_str(vj_text(v, "name"))),
-          ("device", base_codec::json_str(device)),
-          ("sub", base_codec::json_str(csub)),
-          ("box", base_codec::json_str(bx)),
-          ("deviceText", base_codec::json_str(self.vault_device_text(ws, device, csub))),
-          ("deviceCode", base_codec::json_str(pair_device_code(device))),
-          ("ownerName", base_codec::json_str(owner_name)),
-        ]
-        if owner_email.length() > 0 {
-          fs.push(("ownerEmail", base_codec::json_str(owner_email)))
-        }
-        fs.push(("isOwnDevice", base_codec::json_bool(csub == me_sub)))
-        fs.push(("vaultScope", base_codec::json_str(if vault_is_ws(v) { "workspace" } else { "personal" })))
         if n_items < 0 {
           n_items = 0
           for it in self.vault_items_or_none(ws, f.0) {
@@ -415,19 +398,48 @@ fn ClientCore::vault_asks_found(self : ClientCore, takes : Option[(String) -> Bo
             }
           }
         }
-        fs.push(("vaultItems", base_codec::json_int(n_items)))
-        fs.push(("safeMode", base_codec::json_bool(safe)))
-        fs.push(("at", base_codec::json_int64(at)))
-        fs.push(("atText", base_codec::json_str(self.vault_ago(if future { now_s } else { at }))))
-        rows.push(VaultAskFound::{ at: if future { 0L } else { at }, device, vault: f.0, row: base_codec::json_obj(fs) })
+        let code = pair_device_code(device)
+        rows.push(VaultAskFound::{
+          at: if future { 0L } else { at },
+          device,
+          vault: f.0,
+          row: core_bus::TypedVaultKeyAsk::{
+            workspace: ws,
+            workspace_name: self.personal_workspace_name(ws),
+            vault: f.0,
+            vault_name: vj_text(v, "name"),
+            device,
+            sub: Some(csub),
+            box: Some(bx),
+            device_text: self.vault_device_text(ws, device, csub),
+            device_code: Some(code),
+            owner_name: Some(owner_name),
+            owner_email: if owner_email.length() > 0 { Some(owner_email) } else { None },
+            is_own_device: Some(csub == me_sub),
+            vault_scope: Some(if vault_is_ws(v) { "workspace" } else { "personal" }),
+            vault_items: Some(n_items.to_int64()),
+            safe_mode: Some(safe),
+            at,
+            at_text: self.vault_ago(if future { now_s } else { at }),
+          },
+        })
       }
     }
   }
   rows
 }
 
+fn vault_ask_wire_bytes(row : core_bus::TypedVaultKeyAsk, empty_bytes : Int) -> Int {
+  let full = core_bus::view_text(core_bus::TypedView::LockPrompts(core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of([]),
+    asks: core_bus::Rows::of([row]),
+    pending_approvals: core_bus::Rows::of([]),
+  })).1.to_bytes().length()
+  if full > empty_bytes { full - empty_bytes } else { 0 }
+}
+
 /// The asks found, the latest asking first, bounded (`VAULT_ASKS_SHOWN`, `VAULT_ASKS_BYTES`).
-fn vault_asks_shown(found : Array[VaultAskFound]) -> Array[base_codec::Json] {
+fn vault_asks_shown(found : Array[VaultAskFound]) -> Array[core_bus::TypedVaultKeyAsk] {
   let rows = found.copy()
   for i in 1..<rows.length() {
     let cur = rows[i]
@@ -438,13 +450,21 @@ fn vault_asks_shown(found : Array[VaultAskFound]) -> Array[base_codec::Json] {
     }
     rows[j + 1] = cur
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedVaultKeyAsk] = []
+  if rows.length() == 0 {
+    return out
+  }
+  let empty_bytes = core_bus::view_text(core_bus::TypedView::LockPrompts(core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of([]),
+    asks: core_bus::Rows::of([]),
+    pending_approvals: core_bus::Rows::of([]),
+  })).1.to_bytes().length()
   let mut bytes = 2
   for r in rows {
     if out.length() >= VAULT_ASKS_SHOWN {
       break
     }
-    let cost = base_codec::json_stringify(r.row).to_bytes().length() + (if out.length() > 0 { 1 } else { 0 })
+    let cost = vault_ask_wire_bytes(r.row, empty_bytes) + (if out.length() > 0 { 1 } else { 0 })
     if out.length() > 0 && bytes + cost > VAULT_ASKS_BYTES {
       break
     }

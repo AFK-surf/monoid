@@ -99,6 +99,7 @@ pub fn question_options_rows_node(
   options : () -> Array[(String, String, Bool)],
   enabled : () -> Bool,
   multiple : Bool,
+  busy? : () -> Option[Int],
   picked? : () -> Array[Int],
   chosen? : () -> Array[Int],
   history? : Bool,
@@ -107,10 +108,11 @@ pub fn question_options_rows_node(
   on_toggle? : (Int) -> Unit,
   loc~ : String = "",
 ) -> view::View {
+  let busy = match busy { Some(x) => x, None => fn() { Option::None } }
   let chosen = match chosen { Some(x) => x, None => fn() { [] } }
   let history = match history { Some(x) => x, None => false }
   let multi_interactive = multiple && picked is Some(_) && on_toggle is Some(_) && !history
-  let free = fn() { enabled() && !history }
+  let free = fn() { enabled() && (multi_interactive || busy() is Option::None) && !history }
   let comma = !history && comma_look_set.untracked()
   parent.box(made_for=loc, fn(col) {
     col.width_share(.Is(1.0), loc="src/controls/options_card_node.pion@ui") |> ignore
@@ -118,7 +120,7 @@ pub fn question_options_rows_node(
       col.gap(.Is(comma_tokens::space_xs), loc="src/controls/options_card_node.pion@ui") |> ignore
     }
     col.each(fn() { collections::arr_mapi(options(), fn(i, o) { (i, o) }) }, fn(p) { p.0 }, fn(r, item) {
-      option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, fn() { Option::None }, chosen, free, history, multiple, multi_interactive, picked, on_pick, on_toggle, comma, pad_start)
+      option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, multiple, multi_interactive, picked, on_pick, on_toggle, comma, pad_start)
     }, loc="src/controls/options_card_node.pion@ui")
   }, loc="src/controls/options_card_node.pion@ui")
 }

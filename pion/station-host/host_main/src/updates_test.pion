@@ -280,6 +280,7 @@ test "override-replace parity: Updates::to_update_to_state holds override, gates
     station_only: false,
     door: host_upkeep::UpdatesDoor::new(),
     stop: host_runtime::CancelToken::new(),
+    busy: None,
     works: Works::{ done: Mutex::new([]) },
     trusted: Map::new(),
     release: Some("beta"),

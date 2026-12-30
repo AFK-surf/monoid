@@ -289,6 +289,9 @@ fn Workbench::card_key(self : Workbench, message : codec::Json, key : Int, mods 
 
 fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : cellbuf::Rect, message : codec::Json) -> Unit {
   let theme = self.theme
+  let card = field(message, "card")
+  let card_title = words(card, "title")
+  let card_ctx = words(card, "context")
   match message_card(message) {
     "questions" => {
       let qs = questions_of(message)
@@ -298,7 +301,11 @@ fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
       let q = qs[qi]
       let options = list(q, "options")
       let multi = flag(q, "multiple")
-      let pane = widgets::modal(screen, area, theme, tui_words::fill("tui.ui.cards.titleQuestions", [("count", qs.length().to_string())]), 76, 9 + options.length() * 2)
+      let ctx_rows = if card_ctx != "" { 1 } else { 0 }
+      let pane = widgets::modal(screen, area, theme, first(card_title, tui_words::fill("tui.ui.cards.titleQuestions", [("count", qs.length().to_string())])), 76, 9 + ctx_rows + options.length() * 2)
+      if card_ctx != "" {
+        widgets::label(screen, pane, 0, card_ctx, widgets::style(theme.muted, theme.panel, 0))
+      }
       let mut tx = 0
       for i in 0..<qs.length() {
         let done = self.card_answers[i].length() > 0
@@ -307,15 +314,15 @@ fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
         if tx < pane.w {
           let w = widgets::clamp(tab_w, 0, pane.w - tx)
           let st = if i == qi { widgets::style(theme.accent, theme.selection_bg, 1) } else { widgets::style(theme.muted, theme.panel, 0) }
-          widgets::label(screen, cellbuf::Rect::new(pane.x + tx, pane.y, w, 1), 0, tab, st)
+          widgets::label(screen, cellbuf::Rect::new(pane.x + tx, pane.y + ctx_rows, w, 1), 0, tab, st)
         }
         tx = tx + tab_w + 1
       }
-      widgets::label(screen, pane, 1, "\{qi + 1}. " + words(q, "question"), widgets::style(theme.text, theme.panel, 1))
+      widgets::label(screen, pane, 1 + ctx_rows, "\{qi + 1}. " + words(q, "question"), widgets::style(theme.text, theme.panel, 1))
       let picked = self.card_answers[qi]
-      let start = widgets::clamp(self.selection - (pane.h - 5) / 2 + 1, 0, options.length())
+      let start = widgets::clamp(self.selection - (pane.h - 5 - ctx_rows) / 2 + 1, 0, options.length())
       for i in start..<options.length() {
-        let y = 3 + (i - start) * 2
+        let y = 3 + ctx_rows + (i - start) * 2
         if y >= pane.h - 1 { break }
         let active = i == self.selection
         let is_picked = picked.contains(i)
@@ -333,10 +340,14 @@ fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
     "options" => {
       let options = options_of(message)
       let multi = card_multiple(message)
-      let pane = widgets::modal(screen, area, theme, if multi { tui_words::tr("tui.ui.cards.titleMulti") } else { tui_words::tr("tui.ui.cards.titleSingle") }, 76, 6 + options.length() * 2)
-      let start = widgets::clamp(self.selection - (pane.h - 3) / 2 + 1, 0, options.length())
+      let ctx_rows = if card_ctx != "" { 2 } else { 0 }
+      let pane = widgets::modal(screen, area, theme, first(card_title, if multi { tui_words::tr("tui.ui.cards.titleMulti") } else { tui_words::tr("tui.ui.cards.titleSingle") }), 76, 6 + ctx_rows + options.length() * 2)
+      if card_ctx != "" {
+        widgets::label(screen, pane, 0, card_ctx, widgets::style(theme.muted, theme.panel, 0))
+      }
+      let start = widgets::clamp(self.selection - (pane.h - 3 - ctx_rows) / 2 + 1, 0, options.length())
       for i in start..<options.length() {
-        let y = 1 + (i - start) * 2
+        let y = 1 + ctx_rows + (i - start) * 2
         if y >= pane.h - 1 { break }
         let active = i == self.selection
         let box_mark = if multi { if self.card_picks.contains(i) { "[x] " } else { "[ ] " } } else { "" }
@@ -351,8 +362,8 @@ fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
       widgets::label(screen, pane, pane.h - 1, foot, widgets::style(theme.muted, theme.panel, 0))
     }
     "text" => {
-      let pane = widgets::modal(screen, area, theme, tui_words::tr("tui.ui.cards.titleText"), 72, 8)
-      widgets::label(screen, pane, 0, words(message, "text"), widgets::style(theme.text, theme.panel, 0))
+      let pane = widgets::modal(screen, area, theme, first(card_title, tui_words::tr("tui.ui.cards.titleText")), 72, 8)
+      widgets::label(screen, pane, 0, first(card_ctx, words(message, "text")), widgets::style(theme.text, theme.panel, 0))
       self.field.draw(screen, cellbuf::Rect::new(pane.x, pane.y + 2, pane.w, if pane.h > 2 { 1 } else { 0 }), theme)
       widgets::label(screen, pane, 4, tui_words::tr("tui.ui.cards.footerText"), widgets::style(theme.muted, theme.panel, 0))
     }

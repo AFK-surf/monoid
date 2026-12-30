@@ -745,6 +745,10 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["signinAsk", opt("SignInAsk"), { doc: "An agent's ask to sign in to a site (station/src/vault/signin.ts): drawn in place of the post's words, answered\nwith `signin.fill` (from this device's password manager), `signin.self`, `signin.deny` (the chat's station)." }],
     ["login", opt("String"), { doc: "A login card: the login's id on its station (the `machineLogin` topic has the rest); absent where a later post of the chat\nasks for the same login (its card alone)." }],
     ["station", opt("String"), { doc: "A login card for a login on another station than the chat's: that station's key." }],
+    ["title", opt("String"), { said: true, doc: "Optional single-line human heading for options, questions, or text cards." }],
+    ["context", opt("String"), { said: true, doc: "Optional short background text for options, questions, or text cards (supports Markdown links)." }],
+    ["contextMd", opt("Value"), { doc: "Optional parsed Markdown AST for `context`, prepared by the core." }],
+    ["quote", opt("Quote"), { doc: "Optional quoted message this decision card responds to (clicking jumps to its message)." }],
   ], { doc: "What an agent's message asks people to answer it with (core decisions.ts): `type` options (`options`, as shown: the\nrecommended one last; a tap answers, `decision.answer`), questions (`questions`: 2–4 questions answered together in one\nreply, `decision.answer` with `answers`), or text (a field to write in; `decision.reply`). A type a UI does not know:\nanswered by writing in the chat." }),
   EnrollAsk: struct([
     ["request", "String", { doc: "Its id (`station.decideEnroll`)." }],

@@ -228,7 +228,7 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
   // Real-time org `no_claude_artifacts` check closes any watcher delay window before registering a self-started turn.
-  if text_column(row, "runtime") == "claude" && !slot.is_takeover && slot.claude_artifacts && owner.data != "" {
+  if text_column(row, "runtime") == "claude" && slot.claude_artifacts && owner.data != "" {
     let cloud = cloud_of(owner.data)
     let row_ws = text_column(row, "ws")
     let eff_ws = if row_ws != "" { row_ws } else { home_workspace(w, owner.data).unwrap_or("") }
@@ -252,7 +252,20 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   let made : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(4)
   let steer = match made { Ok(m) => m; Err(_) => return None }
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::int64_to_json(thread))])
+  let gated = match owner.notices.sleep_plane {
+    Some(p) => {
+      if !p.try_begin_work() {
+        steer.release(w)
+        return None
+      }
+      true
+    }
+    None => false
+  }
   if e.start_turn_for(owner.wall_ms(w),turn,target,"input",by).is_err() {
+    if gated {
+      match owner.notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+    }
     steer.release(w)
     return None
   }
@@ -265,6 +278,15 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   let profile = text_column(row,"profile")
   // `self_started` requires `r.signature != ""`, so it never matches pre-upgrade TUI runners lacking STILLFAIL_TUI_STEER=1.
   owner.active_put(key,Running::{queue: steer_queue("claude"),progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:true,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
+  if gated {
+    match owner.notices.sleep_plane {
+      Some(p) => {
+        p.note_turn_running()
+        p.end_begin_work()
+      }
+      None => ()
+    }
+  }
   record_turn_account_key(Some(w), db, owner, key, turn, profile, "claude")
   sync_owner_read_procs(owner)
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)

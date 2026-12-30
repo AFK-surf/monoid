@@ -369,6 +369,9 @@ pub struct OpenOptions {
   pub git_identity : Option[SessionGitIdentity]
   /// The host's own skills a Codex thread is opened with turned off (codex.ts `hostSkillsOff`), their SKILL.md paths.
   pub host_skills_off : Array[String]
+  /// Force-disable Claude Code Artifacts even for terminal takeover sessions (`instructions == ""`),
+  /// set when the session's workspace enforces org `agent_limits.no_claude_artifacts`.
+  pub force_disable_claude_artifacts : Bool
   /// Resolved path of the running `stillfail-station-pion` binary, used when `assets_dir` does not hold one.
   pub self_exe : Option[String]
 }
@@ -482,6 +485,7 @@ pub fn OpenOptions::new(
     model_sees_images: None,
     git_identity: None,
     host_skills_off: [],
+    force_disable_claude_artifacts: false,
     self_exe: None,
   }
 }

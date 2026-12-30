@@ -434,7 +434,12 @@ fn chat_piece_sought(rs : ChatBodyNow, k : String, row : ChatBodyRow, m : sfbase
   let n = rs.slices(k)
   guard n > 1 else { return 0 }
   if card {
-    return n - 1
+    let has_ctx = match m.card { Some(c) => sfbase::card_has_context(c); None => false }
+    return if has_ctx || utf16::trim(m.text, chars=" \n\t\r") == "" {
+      n - 1
+    } else {
+      0
+    }
   }
   guard passage != "" || words.length() > 0 else { return 0 }
   guard row.pieces() is Some(pieces) else { return 0 }

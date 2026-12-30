@@ -4120,20 +4120,17 @@ fn tool_image_node(v : view::View, part : Option[codec::Json], src : sfbase::Sou
   let params = file_peek_params(station, key, path, Option::None)
   let read = sfbase::hold(src, scope_, "filePeek", params)
   v.owns(fn() { sfbase::let_go(src, scope_) }) |> ignore
-  let value = fn() -> Option[codec::Json] {
-    match read.get().value {
-      peek_v if (match peek_v { Some(codec::Json::Object(_)) => true, _ => false }) => peek_v
-      _ => Option::None
-    }
+  let value = fn() -> Option[core_bus::TypedFilePeekView] {
+    sfbase::file_peek_view(read.get().value)
   }
   v.reacts(value, fn(peek_v) {
-    if peek_v is Some(_) {
-      sfbase::file_peek_picture_ask(src, station, key, path, Option::None, peek_v)
+    if peek_v is Some(fv) {
+      sfbase::file_peek_picture_typed_ask(src, station, key, path, Option::None, fv)
     }
   })
   let picture_key = fn() {
     match value() {
-      Some(_) => sfbase::file_peek_picture_told(src, station, key, path, Option::None, value())
+      Some(fv) => sfbase::file_peek_picture_typed_told(src, station, key, path, Option::None, fv)
       Option::None => ""
     }
   }
@@ -4154,15 +4151,15 @@ fn tool_image_node(v : view::View, part : Option[codec::Json], src : sfbase::Sou
           let drawn = fn() { sfbase::picture_drawn(picture_key()) }
           let meta = fn() {
             let parts_meta : Array[String] = []
-            let mime = match settings::text(settings::field(value(), "image"), "type") {
-              "" => fallback_mime
-              m => m
+            let mime = match value() {
+              Some(fv) => match fv.image { Some(im) if im.mime_type != "" => im.mime_type; _ => fallback_mime }
+              Option::None => fallback_mime
             }
             if mime != "" {
               parts_meta.push(mime)
             }
-            let sz = match settings::field(value(), "size") {
-              Some(codec::Json::Number(n, _)) => if n > 0.0 { sf::file_size(n) } else { "" }
+            let sz = match value() {
+              Some(fv) if fv.size > 0L => sf::file_size(fv.size.to_double())
               _ => ""
             }
             if sz != "" {

@@ -208,19 +208,21 @@ test "r23_guards: vault_personal_lock_checked and vault_ws_locked_checked handle
   })
   let saw_rb = [false]
   let epoch_valid_during = [true]
-  let reads_during = [0]
+  let rejected_during = [false]
   db1.observe_writes(fn(stmt : String) -> Unit {
     if stmt == "ROLLBACK" {
       saw_rb[0] = true
       epoch_valid_during[0] = core.vault.personal_lock_guard.same_epoch(db1)
-      let r0 = ws_reads[0]
-      let _ = core.vault_personal_lock_checked(LW_WS)
-      reads_during[0] = ws_reads[0] - r0
+      let (pr_during, _) = core.vault_personal_lock_checked(LW_WS)
+      rejected_during[0] = pr_during is Err(_)
     }
   })
   db1.rollback_soon()
   db1.observe_writes(fn(_ : String) -> Unit {})
-  vhf_must(saw_rb[0] && !epoch_valid_during[0] && reads_during[0] >= 1, "ROLLBACK observer invalidates personal_lock_guard and re-reads workspace")
+  let r0 = ws_reads[0]
+  let _ = core.vault_personal_lock_checked(LW_WS)
+  let reads_after = ws_reads[0] - r0
+  vhf_must(saw_rb[0] && !epoch_valid_during[0] && rejected_during[0] && reads_after >= 1, "ROLLBACK observer invalidates personal_lock_guard, rejects settling read, and re-reads workspace after rollback")
 
   // Read-only and closed handles return cacheable=false and clear cache.
   core.vault.clear_lock_views()

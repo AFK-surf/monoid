@@ -557,7 +557,7 @@ async function firstPass(key: string, t0: number, to: Name = "B"): Promise<J> {
     const o = outOf(key);
     if (o !== null && o.step === "files" && o.held === false && filesIn(to, o.id) > 0) return { o };
     return cannotCome(key, t0);
-  }, 180_000, () => `never in its first pass: ${brief(outOf(key))}`);
+  }, 180_000, () => `never in its first pass: ${brief(outOf(key))}`, 50);
   if ("why" in got) throw new Error(`no first pass can come: ${got.why}`);
   return got.o;
 }

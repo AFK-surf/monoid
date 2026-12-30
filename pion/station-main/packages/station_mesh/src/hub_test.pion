@@ -134,10 +134,10 @@ test "what goes by iroh alone, and what a failed ask by the hub becomes, are hub
   check(failure(hub_failure_route("no_link", "session.message", false)) == "tell", "a tell with no fallback: the mailbox")
   check(failure(hub_failure_route("sleeping", "session.message", true)) == "tell", "tell to the mailbox")
   check(failure(hub_failure_route("sleeping", "session.read", true)) == "nolink", "ask to one asleep")
-  // (the hub answers these two tells `sleeping` too: neither kept nor waking, so the second request is not sent)
+  // (the hub answers these three tells `sleeping` too: neither kept nor waking, so the second request is not sent)
   check(failure(hub_failure_route("sleeping", "comma.changed", true)) == "asleep", "a chat's change to one asleep: not told")
   check(failure(hub_failure_route("sleeping", "share.slots", false)) == "asleep", "slot counts to one asleep: not told")
-  check(failure(hub_failure_route("sleeping", "share.autoChats", true)) == "tell", "another tell to one asleep: the mailbox")
+  check(failure(hub_failure_route("sleeping", "share.autoChats", true)) == "asleep", "a station's word on itself to one asleep: not told")
   check(failure(hub_failure_route("no_link", "comma.changed", true)) == "iroh+tell", "one away, not asleep: as any tell")
   check(failure(hub_failure_route("no_link", "share.slots", false)) == "tell", "one away, no fallback: the mailbox")
   // Contract C: typed `code: "too_large"` only; never guess English error strings (missing code stays Other).

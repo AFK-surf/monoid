@@ -1792,3 +1792,997 @@ test "projects and project as sent are ProjectsView and ProjectDetailView: empty
     panic("core_bus accepted 2^63 overflow in ProjectDetailView")
   }
 }
+
+test "live as sent is Live: empty, full activity.now, producer non-finite/fractional/overflow Double handling, and evaluator check" {
+  let sent = fn(v : core_bus::TypedLiveView, what : String, want : String) {
+    ans_is("Live", "live", core_bus::TypedView::Live(v), what, full=true)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::Live(v))
+    if tname != "live" || wire != want {
+      panic("live wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  sent(core_bus::TypedLiveView::{ activity: None }, "empty", "{}")
+  let full = core_bus::TypedLiveView::{
+    activity: Some(core_bus::TypedActivity::{
+      now: core_bus::TypedActivityNow::{
+        key: "bash",
+        text: "npm test",
+        mono: Some(true),
+        important: Some(true),
+        since: Some(1791000000000L),
+        last_progress_at: Some(1791000040000L),
+        last_progress_clock: Some("14:20"),
+      },
+    }),
+  }
+  sent(full, "full", "{\"activity\":{\"now\":{\"key\":\"bash\",\"text\":\"npm test\",\"mono\":true,\"important\":true,\"since\":1791000000000,\"lastProgressAt\":1791000040000,\"lastProgressClock\":\"14:20\"}}}")
+  // Producer check: non-finite / fractional / out-of-range Double timestamps are omitted cleanly instead of overflowing or forging 0/00:00.
+  let base = present::history_activity_timeline([], [], "en")
+  let want_odd = "{\"activity\":{\"now\":{\"key\":\"requesting\",\"text\":\"Requesting\",\"mono\":null,\"important\":null,\"since\":null,\"lastProgressAt\":null,\"lastProgressClock\":null}}}"
+  let odd_since = [1.5, 1.0 / 0.0, 0.0 / 0.0, 9223372036854775808.0, 1e25]
+  for ts in odd_since {
+    let live_in = base_codec::json_obj([
+      ("phase", base_codec::json_obj([("phase", base_codec::json_str("requesting")), ("since", base_codec::Json::Num(ts, ""))])),
+    ])
+    let act = present::history_activity_typed(live_in, base, "en")
+    if act.now.since is Some(_) || act.now.last_progress_at is Some(_) || act.now.last_progress_clock is Some(_) {
+      panic("invalid timestamp must omit since/lastProgressAt/lastProgressClock")
+    }
+    sent(core_bus::TypedLiveView::{ activity: Some(act) }, "odd double", want_odd)
+  }
+  // Valid earlier progress is preserved when a later flight step carries a fractional startedAt=1.5.
+  let mixed_in = base_codec::json_obj([
+    ("steps", base_codec::json_arr([base_codec::json_obj([("step", base_codec::json_str("text")), ("startedAt", base_codec::json_num(1.5))])])),
+    ("phase", base_codec::json_obj([("phase", base_codec::json_str("starting")), ("since", base_codec::json_num(1791000010000.0))])),
+  ])
+  let mixed_act = present::history_activity_typed(mixed_in, base, "en", offset_min=0)
+  if mixed_act.now.since is Some(_) || mixed_act.now.last_progress_at != Some(1791000000000L) || mixed_act.now.last_progress_clock != Some("04:00") {
+    panic("valid progress must not be clobbered by fractional startedAt")
+  }
+  sent(core_bus::TypedLiveView::{ activity: Some(mixed_act) }, "mixed valid+fractional", "{\"activity\":{\"now\":{\"key\":\"write\",\"text\":\"Writing\",\"mono\":null,\"important\":null,\"since\":null,\"lastProgressAt\":1791000000000,\"lastProgressClock\":\"04:00\"}}}")
+  // Large Int64 near 2^63 with positive timezone offset uses pure Int64 floor + double day-modulo (no Double rounding, no overflow).
+  let big_act = present::history_activity_typed(base_codec::json_obj([
+    ("phase", base_codec::json_obj([("phase", base_codec::json_str("starting")), ("since", base_codec::json_num(9223372036854774784.0))])),
+  ]), base, "en", offset_min=480)
+  if big_act.now.since != Some(9223372036854774784L) || big_act.now.last_progress_at != Some(9223372036854720000L) || big_act.now.last_progress_clock != Some("15:12") {
+    panic("large Int64 minute/clock wrong")
+  }
+  sent(core_bus::TypedLiveView::{ activity: Some(big_act) }, "large Int64 +480", "{\"activity\":{\"now\":{\"key\":\"starting\",\"text\":\"Starting\",\"mono\":null,\"important\":null,\"since\":9223372036854774784,\"lastProgressAt\":9223372036854720000,\"lastProgressClock\":\"15:12\"}}}")
+  // Negative timestamps floor downward cleanly in Int64.
+  let neg_cases = [(-1.0, 0, -60000L, "23:59"), (-60000.0, 0, -60000L, "23:59"), (-60001.0, 480, -120000L, "07:58")]
+  for nc in neg_cases {
+    let na = present::history_activity_typed(base_codec::json_obj([
+      ("phase", base_codec::json_obj([("phase", base_codec::json_str("starting")), ("since", base_codec::json_num(nc.0))])),
+    ]), base, "en", offset_min=nc.1)
+    if na.now.last_progress_at != Some(nc.2) || na.now.last_progress_clock != Some(nc.3) {
+      panic("negative Int64 minute/clock wrong")
+    }
+  }
+  // Valid integer timestamp passes both present::conforms_shape and core_bus::view_read.
+  let ok_act = present::history_activity_typed(base_codec::json_obj([
+    ("phase", base_codec::json_obj([("phase", base_codec::json_str("starting")), ("since", base_codec::json_num(1791000010000.0))])),
+  ]), base, "en", offset_min=0)
+  if ok_act.now.since != Some(1791000010000L) || ok_act.now.last_progress_at != Some(1791000000000L) || ok_act.now.last_progress_clock != Some("04:00") {
+    panic("valid live activity timestamps wrong")
+  }
+  ans_is("Live", "live", core_bus::TypedView::Live(core_bus::TypedLiveView::{ activity: Some(ok_act) }), "producer", full=true)
+  // Evaluator check: absent transcript returns TypedView::Live(activity: None).
+  let r = cgk_rig(1, 1)
+  let st = r.addrs[0]
+  let t = gpu_test_topic(st, "missing", false, live=true)
+  match r.core.evaluate_live_topic(1L, t) {
+    Some(protocol::CoreEvent::View(1L, core_bus::TypedView::Live(v))) => {
+      if v.activity is Some(_) { panic("missing transcript must yield activity: None") }
+      ans_is("Live", "live", core_bus::TypedView::Live(v), "eval empty", full=true)
+    }
+    _ => panic("evaluate_live_topic must emit CoreEvent::View(_, TypedView::Live(_))")
+  }
+  let _ = r.core.transcript_view_or_new(st, "main")
+  let t2 = gpu_test_topic(st, "main", false, live=true)
+  match r.core.evaluate_live_topic(2L, t2) {
+    Some(protocol::CoreEvent::View(2L, core_bus::TypedView::Live(v))) => {
+      if v.activity is None { panic("present transcript must yield activity: Some(_)") }
+      ans_is("Live", "live", core_bus::TypedView::Live(v), "eval present", full=true)
+    }
+    _ => panic("evaluate_live_topic must emit CoreEvent::View(_, TypedView::Live(_))")
+  }
+  let accepted = [
+    "{}",
+    "{\"activity\":null}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"mono\":null,\"important\":null,\"since\":null,\"lastProgressAt\":null,\"lastProgressClock\":null}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":2.0,\"lastProgressAt\":1e2}}}",
+  ]
+  for raw in accepted {
+    if !present::conforms_shape("Live", cst_parse(raw)) { panic("present rejected valid Live: " + raw) }
+    if core_bus::view_read("live", raw) is None { panic("core_bus rejected valid Live: " + raw) }
+  }
+  let rejected = [
+    "{\"activity\":{}}",
+    "{\"activity\":{\"now\":{}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\"}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1.5}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1e20}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"lastProgressAt\":\"10\"}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"mono\":1}}}",
+  ]
+  for raw in rejected {
+    if present::conforms_shape("Live", cst_parse(raw)) { panic("present accepted invalid Live: " + raw) }
+    if core_bus::view_read("live", raw) is Some(_) { panic("core_bus accepted invalid Live: " + raw) }
+  }
+}
+
+test "filesTabs and drivePlace as sent match present shapes and independent wire expectations, with ClientCore evaluator checks" {
+  let rt = effect::Runtime::new()
+  let core = dp_core(rt, HeldStation::new())
+  let ws_params = [("workspace", base_codec::json_str(OPS_WS))]
+  // filesTabs: empty -> Value(Null)
+  match core.evaluate_files_tabs_topic(21L, protocol::Topic::{ name: "filesTabs", params: ws_params }) {
+    Some(protocol::CoreEvent::Value(21L, base_codec::Json::Null, None)) => ()
+    _ => panic("expected Null Value for empty filesTabs")
+  }
+  let pane = "{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/\",\"path\":\"src\"}"
+  match core.handle_wire("{\"id\":22,\"call\":\"files.tabs\",\"params\":{\"workspace\":\"" + OPS_WS + "\",\"act\":\"arrive\",\"pane\":" + pane + "}}") {
+    Some((txt, _)) => if !txt.contains("\"ok\":") { panic("files.tabs arrive failed: " + txt) }
+    None => panic("files.tabs unanswered")
+  }
+  match core.evaluate_files_tabs_topic(23L, protocol::Topic::{ name: "filesTabs", params: ws_params }) {
+    Some(protocol::CoreEvent::View(23L, core_bus::TypedView::FilesTabs(v))) => {
+      ans_is("FilesTabsView", "filesTabs", core_bus::TypedView::FilesTabs(v), "evaluator", full=true)
+      let (_, wire) = core_bus::view_text(core_bus::TypedView::FilesTabs(v))
+      let raw = match base_codec::json_parse(wire) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => panic("invalid filesTabs wire json")
+      }
+      let shaped = base_codec::json_stringify(present::as_shaped("FilesTabsView", raw))
+      if wire != shaped { panic("filesTabs wire mismatch vs as_shaped:\n  got:  " + wire + "\n  want: " + shaped) }
+      guard core_bus::same_view(core_bus::view_read("filesTabs", wire), Some(core_bus::TypedView::FilesTabs(v))) else {
+        panic("filesTabs view_read mismatch")
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::FilesTabs)")
+  }
+  let high_tab = core_bus::TypedFilesTabsView::{
+    tabs: core_bus::Rows::of([
+      core_bus::TypedFilesTab::{
+        id: "t0",
+        panes: core_bus::Rows::of([core_bus::TypedFilesPane::{ station: OPS_WS + "/st1", root: "/", path: "" }]),
+        front: 4294967295L,
+      },
+    ]),
+    current: "t0",
+    front: core_bus::TypedFilesPane::{ station: OPS_WS + "/st1", root: "/", path: "" },
+  }
+  ans_is("FilesTabsView", "filesTabs", core_bus::TypedView::FilesTabs(high_tab), "u32 max front", full=true)
+
+  // Explicit independent normalized wire JSON checks: 1e2 -> 100, -0.0 -> 0, omitted `of` drops key.
+  guard core_bus::view_read("filesTabs", "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}],\"front\":1e2}],\"current\":\"t0\",\"front\":{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}}") is Some(ft_exp) else {
+    panic("1e2 front rejected")
+  }
+  if core_bus::view_text(ft_exp).1 != "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}],\"front\":100}],\"current\":\"t0\",\"front\":{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}}" {
+    panic("1e2 front emit mismatch: " + core_bus::view_text(ft_exp).1)
+  }
+  guard core_bus::view_read("drivePlace", "{\"at\":-0.0,\"changed\":1e2}") is Some(dp_norm) else {
+    panic("-0.0 / 1e2 drivePlace rejected")
+  }
+  if core_bus::view_text(dp_norm).1 != "{\"at\":0,\"changed\":100}" {
+    panic("independent normalized drivePlace mismatch: " + core_bus::view_text(dp_norm).1)
+  }
+  let dp_full = core_bus::TypedDrivePlace::{ at: 1234.5, of: Some(9999.0), changed: 1798619275483L }
+  ans_is("DrivePlace", "drivePlace", core_bus::TypedView::DrivePlace(dp_full), "full", full=true)
+  let dp_no_of = core_bus::TypedDrivePlace::{ at: 10.0, of: None, changed: 42L }
+  ans_is("DrivePlace", "drivePlace", core_bus::TypedView::DrivePlace(dp_no_of), "no of", full=true)
+  let no_of_wire = core_bus::view_text(core_bus::TypedView::DrivePlace(dp_no_of)).1
+  if no_of_wire != "{\"at\":10,\"changed\":42}" {
+    panic("independent omitted-of wire mismatch: " + no_of_wire)
+  }
+  let raw_no_of = base_codec::json_obj([("at", base_codec::json_num(10.0)), ("changed", base_codec::json_int(42))])
+  let shaped_no_of = base_codec::json_stringify(present::as_shaped("DrivePlace", raw_no_of))
+  if no_of_wire != shaped_no_of {
+    panic("drivePlace no-of wire mismatch vs as_shaped: " + no_of_wire + " vs " + shaped_no_of)
+  }
+  // drivePlace evaluator: owner missing -> Waiting
+  match core.evaluate_drive_place_topic(30L, protocol::Topic::{ name: "drivePlace", params: [("station", base_codec::json_str("elsewhere/st")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str("a.txt"))] }) {
+    Some(protocol::CoreEvent::Waiting(30L)) => ()
+    _ => panic("expected Waiting for unheld workspace")
+  }
+  // drivePlace evaluator: absent -> Value(Null)
+  core.set_device_drive_place(Some(base_codec::json_null()))
+  core.set_on_device_drive_place_saved(fn(_) { Ok(()) })
+  let dp_params = [("station", base_codec::json_str(OPS_WS + "/st1")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str("book.txt"))]
+  match core.evaluate_drive_place_topic(31L, protocol::Topic::{ name: "drivePlace", params: dp_params }) {
+    Some(protocol::CoreEvent::Value(31L, base_codec::Json::Null, None)) => ()
+    _ => panic("expected Null Value for absent drivePlace")
+  }
+  // Valid record via drive.place -> View(TypedDrivePlace)
+  match core.handle_wire("{\"id\":32,\"call\":\"drive.place\",\"params\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/\",\"path\":\"book.txt\",\"at\":55.5,\"of\":200}}") {
+    Some((txt, _)) => if !txt.contains("\"ok\":null") { panic("drive.place failed: " + txt) }
+    None => panic("drive.place unanswered")
+  }
+  match core.evaluate_drive_place_topic(33L, protocol::Topic::{ name: "drivePlace", params: dp_params }) {
+    Some(protocol::CoreEvent::View(33L, core_bus::TypedView::DrivePlace(p))) => {
+      if p.at != 55.5 || p.of != Some(200.0) { panic("drivePlace evaluator mismatch") }
+      ans_is("DrivePlace", "drivePlace", core_bus::TypedView::DrivePlace(p), "evaluator", full=true)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::DrivePlace)")
+  }
+  // Corrupt stored record -> Value(Null)
+  let owner = match core.drive_place_owner(OPS_WS + "/st1") { Some(o) => o; None => panic("missing owner") }
+  let bad_key = drive_place_key(owner, OPS_WS + "/st1", "/", "bad.txt")
+  core.set_device_drive_place(Some(base_codec::json_obj([
+    (bad_key, base_codec::json_obj([("at", base_codec::json_str("bad")), ("changed", base_codec::json_int(1))])),
+  ])))
+  match core.evaluate_drive_place_topic(34L, protocol::Topic::{ name: "drivePlace", params: [("station", base_codec::json_str(OPS_WS + "/st1")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str("bad.txt"))] }) {
+    Some(protocol::CoreEvent::Value(34L, base_codec::Json::Null, None)) => ()
+    _ => panic("expected Null Value for corrupt drivePlace record")
+  }
+}
+
+test "settings as sent is SettingsView: fixed JSON conforms_shape + view_read parity and real evaluator" {
+  let cases = [
+    (
+      "defaults",
+      "{\"progressMinutes\":0,\"progressStrength\":\"\",\"progressDuringTurn\":false,\"progressSeq\":0,\"replySuggestAsk\":false,\"replySuggestSeq\":0}",
+    ),
+    (
+      "full",
+      "{\"progressMinutes\":4294967295,\"progressStrength\":\"remind\",\"progressDuringTurn\":true,\"progressSeq\":9223372036854775807,\"replySuggest\":true,\"replySuggestAsk\":false,\"replySuggestSeq\":3,\"gardenSuggests\":{\"origin\":\"https://monoid.garden\",\"tenant\":\"spark-lab\",\"on\":true},\"gitPersonal\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Elm\"],\"suggestName\":\"Ana\",\"suggestEmail\":\"ana@example.com\"}}",
+    ),
+  ]
+  for c in cases {
+    let (what, raw) = c
+    if !present::conforms_shape("SettingsView", cst_parse(raw)) {
+      panic(what + " failed conforms_shape: " + raw)
+    }
+    guard core_bus::view_read("settings", raw) is Some(core_bus::TypedView::Settings(sv)) else {
+      panic(what + " failed view_read: " + raw)
+    }
+    let (name, wire) = core_bus::view_text(core_bus::TypedView::Settings(sv))
+    if name != "settings" || wire != raw {
+      panic(what + " round-trip mismatch: " + wire)
+    }
+    ans_is("SettingsView", "settings", core_bus::TypedView::Settings(sv), what)
+  }
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  match core.evaluate_settings_topic(21L, protocol::Topic::{ name: "settings", params: [("scope", base_codec::json_str(OPS_WS))] }) {
+    Some(protocol::CoreEvent::View(21L, core_bus::TypedView::Settings(sv))) => {
+      ans_is("SettingsView", "settings", core_bus::TypedView::Settings(sv), "evaluator settings")
+      if sv.progress_minutes != 10L || sv.progress_strength != "require" || sv.progress_during_turn || sv.progress_seq != 1L ||
+      sv.reply_suggest != Some(false) || sv.reply_suggest_ask || sv.reply_suggest_seq != 1L || sv.garden_suggests is Some(_) || sv.git_personal is None {
+        panic("unexpected initial settings from evaluator: " + core_bus::view_text(core_bus::TypedView::Settings(sv)).1)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Settings) from evaluate_settings_topic")
+  }
+  dt_put_workspace(core)
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  match core.evaluate_settings_topic(22L, protocol::Topic::{ name: "settings", params: [("scope", base_codec::json_str(OPS_WS))] }) {
+    Some(protocol::CoreEvent::View(22L, core_bus::TypedView::Settings(sv))) => {
+      if !sv.reply_suggest_ask || sv.reply_suggest != Some(false) || sv.progress_minutes != 10L {
+        panic("unexpected held settings from evaluator: " + core_bus::view_text(core_bus::TypedView::Settings(sv)).1)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Settings) from evaluate_settings_topic (held)")
+  }
+}
+
+test "folders and folder as sent are PersonalFoldersView and PersonalFolderView: shape parity, evaluator, nulls, gone, and i64 bounds" {
+  let rt = effect::Runtime::new()
+  let core = gp_core(rt, FileStation::new())
+  let doc = cst_parse("{\"folders\":{\"f_1\":{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:folder:blue\",\"prompt\":\"Keep crisp\",\"refs\":[\"https://example.com/a\"],\"rev\":2,\"updatedAt\":1791277200000},\"f_2\":{\"id\":\"f_2\",\"name\":\"Build\",\"rev\":1,\"updatedAt\":100},\"f_del\":{\"id\":\"f_del\",\"gone\":true,\"rev\":3,\"updatedAt\":1791277200001}},\"order\":{\"top\":[\"folder:f_2\",\"folder:f_1\"],\"rev\":1,\"updatedAt\":100}}")
+  if core.folder_take(OPS_WS, doc).is_none() { panic("folder_take failed") }
+  // 1. Evaluate `folders` topic and check shape + ordering.
+  match core.evaluate_folders_topic(21L, protocol::Topic::{ name: "folders", params: [("scope", base_codec::json_str(OPS_WS))] }) {
+    Some(protocol::CoreEvent::View(21L, core_bus::TypedView::Folders(v))) => {
+      ans_is("PersonalFoldersView", "folders", core_bus::TypedView::Folders(v), "evaluator list", full=true)
+      if v.items.length() != 2 || v.items.items[0].id != "f_2" || v.items.items[1].id != "f_1" || v.items.items[1].icon != Some("glyph:folder:blue") || v.items.items[0].icon is Some(_) {
+        panic("folders order or fields wrong")
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Folders)")
+  }
+  // 2. Evaluate live `folder` detail (empty sessions still Some([])) and gone/missing folder.
+  match core.evaluate_folders_topic(22L, protocol::Topic::{ name: "folder", params: [("scope", base_codec::json_str(OPS_WS)), ("id", base_codec::json_str("f_1"))] }) {
+    Some(protocol::CoreEvent::View(22L, core_bus::TypedView::Folder(v))) => {
+      ans_is("PersonalFolderView", "folder", core_bus::TypedView::Folder(v), "evaluator detail", full=true)
+      guard v.refs is Some(rs) && rs.length() == 1 && v.sessions is Some(ss) && ss.length() == 0 else {
+        panic("live folder must include Some(refs) and Some(sessions)")
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Folder)")
+  }
+  match core.evaluate_folders_topic(23L, protocol::Topic::{ name: "folder", params: [("scope", base_codec::json_str(OPS_WS)), ("id", base_codec::json_str("f_del"))] }) {
+    Some(protocol::CoreEvent::View(23L, core_bus::TypedView::Folder(v))) => {
+      ans_is("PersonalFolderView", "folder", core_bus::TypedView::Folder(v), "evaluator gone", full=true)
+      if v.id != "f_del" || v.gone != Some(true) || v.name is Some(_) || v.refs is Some(_) || v.sessions is Some(_) {
+        panic("gone folder payload wrong")
+      }
+    }
+    _ => panic("expected gone TypedView::Folder")
+  }
+  // 3. Positive parity between present::conforms_shape and core_bus::view_read.
+  let list_ok = [
+    "{\"items\":[]}",
+    "{\"items\":[{\"id\":\"f_1\",\"name\":\"A\",\"icon\":null,\"rev\":-0.0,\"updatedAt\":2.0}],\"nextCursor\":null}",
+    "{\"items\":[{\"id\":\"f_2\",\"name\":\"B\",\"rev\":1e2,\"updatedAt\":9007199254740991}],\"nextCursor\":\"1\"}",
+  ]
+  for raw in list_ok {
+    if !present::conforms_shape("PersonalFoldersView", cst_parse(raw)) { panic("present rejected valid PersonalFoldersView: " + raw) }
+    if core_bus::view_read("folders", raw) is None { panic("core_bus rejected valid PersonalFoldersView: " + raw) }
+  }
+  let list_bad = [
+    "{}",
+    "{\"items\":null}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1.5,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1e20,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1,\"updatedAt\":-1e20}]}",
+  ]
+  for raw in list_bad {
+    if present::conforms_shape("PersonalFoldersView", cst_parse(raw)) { panic("present accepted invalid PersonalFoldersView: " + raw) }
+    if core_bus::view_read("folders", raw) is Some(_) { panic("core_bus accepted invalid PersonalFoldersView: " + raw) }
+  }
+  // Exact i64 boundary: Double-backed present::conforms_shape rounds 2^63-1 to 2^63, while core_bus rejects overflow strictly.
+  for raw in [
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":9223372036854775808,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1,\"updatedAt\":-9223372036854775809}]}",
+  ] {
+    if core_bus::view_read("folders", raw) is Some(_) { panic("core_bus accepted exact i64 overflow PersonalFoldersView: " + raw) }
+  }
+  let detail_ok = [
+    "{\"id\":\"f_del\",\"gone\":true}",
+    "{\"id\":\"f_n\",\"name\":null,\"gone\":null,\"icon\":null,\"prompt\":null,\"refs\":null,\"rev\":-0.0,\"updatedAt\":1e2,\"sessions\":null,\"nextCursor\":null}",
+    "{\"id\":\"f_e\",\"name\":\"Empty\",\"refs\":[],\"rev\":2.0,\"updatedAt\":9007199254740991,\"sessions\":[]}",
+  ]
+  for raw in detail_ok {
+    if !present::conforms_shape("PersonalFolderView", cst_parse(raw)) { panic("present rejected valid PersonalFolderView: " + raw) }
+    if core_bus::view_read("folder", raw) is None { panic("core_bus rejected valid PersonalFolderView: " + raw) }
+  }
+  let detail_bad = [
+    "{}",
+    "{\"id\":\"f\",\"refs\":\"bad\"}",
+    "{\"id\":\"f\",\"refs\":[1]}",
+    "{\"id\":\"f\",\"sessions\":\"bad\"}",
+    "{\"id\":\"f\",\"sessions\":[null]}",
+    "{\"id\":\"f\",\"rev\":1.5}",
+    "{\"id\":\"f\",\"rev\":1e20}",
+    "{\"id\":\"f\",\"updatedAt\":-1e20}",
+  ]
+  for raw in detail_bad {
+    if present::conforms_shape("PersonalFolderView", cst_parse(raw)) { panic("present accepted invalid PersonalFolderView: " + raw) }
+    if core_bus::view_read("folder", raw) is Some(_) { panic("core_bus accepted invalid PersonalFolderView: " + raw) }
+  }
+  for raw in [
+    "{\"id\":\"f\",\"rev\":9223372036854775808}",
+    "{\"id\":\"f\",\"updatedAt\":-9223372036854775809}",
+  ] {
+    if core_bus::view_read("folder", raw) is Some(_) { panic("core_bus accepted exact i64 overflow PersonalFolderView: " + raw) }
+  }
+  // folder_opt_i64 preserves exact i64::MAX decimals and rejects overflow/fractions via parse_exact_json_i64.
+  let max_rec = cst_parse("{\"rev\":9223372036854775807.0,\"updatedAt\":1e2}")
+  if folder_opt_i64(max_rec, "rev") != Some(9223372036854775807L) || folder_opt_i64(max_rec, "updatedAt") != Some(100L) {
+    panic("folder_opt_i64 lost exact i64::MAX or exponent")
+  }
+  let bad_rec = cst_parse("{\"over\":9223372036854775808,\"under\":-9223372036854775809,\"frac\":1.5}")
+  if folder_opt_i64(bad_rec, "over").is_some() || folder_opt_i64(bad_rec, "under").is_some() || folder_opt_i64(bad_rec, "frac").is_some() {
+    panic("folder_opt_i64 accepted overflow or fraction")
+  }
+}
+
+test "a file's peek as sent is FilePeek: text, image, dir, binary, and card_file_words_until" {
+  let c = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let sent = fn(raw : String, what : String, full : Bool) -> core_bus::TypedFilePeekView {
+    guard present::file_peek_typed(peek_shown(cst_parse(raw)), c) is Some(fv) else { panic("expected FilePeek for " + what) }
+    ans_is("FilePeek", "filePeek", core_bus::TypedView::FilePeek(fv), what, full=full)
+    fv
+  }
+  let text = sent("{\"kind\":\"text\",\"path\":\"/w/a.pion\",\"name\":\"a.pion\",\"size\":42,\"mtime\":1791277140000,\"type\":\"text/plain\",\"lines\":{\"start\":10,\"text\":[\"l1\",\"l2\"],\"at\":11}}", "text", false)
+  let until = card_file_words_until(text, c)
+  if !(until is Some(u) && u == (c.now / 60000L + 1L) * 60000L) {
+    panic("filePeek words until mismatch")
+  }
+  let img = sent("{\"kind\":\"image\",\"path\":\"/w/s.png\",\"name\":\"s.png\",\"size\":2,\"mtime\":1791277000000,\"type\":\"image/png\",\"image\":{\"type\":\"image/png\",\"width\":1,\"height\":1,\"data\":\"aGk=\"}}", "image", false)
+  guard img.image is Some(im) && im.mime_type == "image/png" && im.picture != "" && im.picture != "aGk=" else {
+    panic("image.data must become image.picture token")
+  }
+  let _ = sent("{\"kind\":\"dir\",\"path\":\"/w/src/\",\"name\":\"src\",\"size\":0,\"mtime\":0,\"type\":\"\",\"entries\":[\"a\",\"b/\"],\"count\":2}", "dir", false)
+  let _ = sent("{\"kind\":\"binary\",\"path\":\"/w/a.bin\",\"name\":\"a.bin\",\"size\":9,\"mtime\":0,\"type\":\"application/octet-stream\"}", "binary", false)
+  if present::file_peek_typed(peek_shown(cst_parse("{\"kind\":\"text\",\"name\":\"f\",\"text\":\"t0\"}")), c) is Some(_) { panic("incomplete filePeek must return None") }
+  let full = core_bus::TypedFilePeekView::{
+    kind: "text",
+    path: "/w/all.pion",
+    name: "all.pion",
+    size: 123L,
+    mtime: 1791277140000L,
+    mime_type: "text/plain",
+    lines: Some(core_bus::TypedFilePeekLines::{ start: 1L, text: core_bus::Rows::of(["a"]), at: Some(1L) }),
+    image: Some(core_bus::TypedFilePeekImage::{ mime_type: "image/png", picture: "tok" }),
+    entries: Some(core_bus::Rows::of(["x"])),
+    count: Some(1L),
+    time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{ key: "mtime", stamp: present::present_stamp_typed(1791277140000.0, c) }])),
+  }
+  ans_is("FilePeek", "filePeek", core_bus::TypedView::FilePeek(full), "full", full=true)
+}
+
+test "filePeek cache uses exact integer comparison (Int64 MAX vs MAX+1) and card_file_words_until uses raw Int64 mtime" {
+  let c = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  // P2-3: mtime == Int64::MAX must still produce a refresh deadline using raw v.mtime.
+  let max_mtime = 9223372036854775807L
+  let fp_max = core_bus::TypedFilePeekView::{
+    kind: "text",
+    path: "/w/max.txt",
+    name: "max.txt",
+    size: 1L,
+    mtime: max_mtime,
+    mime_type: "text/plain",
+    lines: None,
+    image: None,
+    entries: None,
+    count: None,
+    time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{ key: "mtime", stamp: present::present_stamp_typed(max_mtime.to_double(), c) }])),
+  }
+  let u = card_file_words_until(fp_max, c)
+  if !(u is Some(got_u) && got_u == stamp_words_until(max_mtime, c)) {
+    panic("card_file_words_until must not skip Int64::MAX mtime")
+  }
+
+  // P2-2: LinkCards::put must invalidate cached CardShown when size changes from Int64::MAX to Int64::MAX + 1.
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _) = sa_core(rt, st1)
+  let st = ch_st("st1")
+  let topic_s = "{\"topic\":\"filePeek\",\"station\":\"" + st + "\",\"key\":\"s1\",\"path\":\"big.bin\"}"
+  let _ = ch_topic(core, 1, topic_s)
+  let _ = rt.run_ready()
+  st1.answer("GET", "/sessions/s1/peek?path=big.bin", 200, "{\"kind\":\"binary\",\"path\":\"/w/big.bin\",\"name\":\"big.bin\",\"size\":9223372036854775807,\"mtime\":0,\"type\":\"application/octet-stream\"}")
+  let _ = rt.run_ready()
+  let told1 = core.drain_pending_wire_events()
+  let last1 = if told1.length() > 0 { told1[told1.length() - 1].0 } else { "" }
+  if !last1.contains("\"size\":9223372036854775807") {
+    panic("expected typed FilePeek with Int64::MAX size, got: " + last1)
+  }
+  // Re-subscribing issues GET #2 (seq=2) for the same card; answer with Int64::MAX + 1.
+  let _ = ch_topic(core, 2, topic_s)
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  st1.answer("GET", "/sessions/s1/peek?path=big.bin", 200, "{\"kind\":\"binary\",\"path\":\"/w/big.bin\",\"name\":\"big.bin\",\"size\":9223372036854775808,\"mtime\":0,\"type\":\"application/octet-stream\"}")
+  let _ = rt.run_ready()
+  let held_s = match core.card_now(st, file_peek_key("s1", "big.bin", None)) { Some(j) => bc_s(j); None => "NONE" }
+  if !held_s.contains("9223372036854775808") {
+    panic("expected held card updated to Int64::MAX + 1, got: " + held_s)
+  }
+  let told2 = core.drain_pending_wire_events()
+  let last2 = if told2.length() > 0 { told2[told2.length() - 1].0 } else { "" }
+  if last2.contains("9223372036854775807") || !last2.contains("\"value\":null") {
+    panic("expected value:null (cache invalidated) for Int64::MAX + 1 size, got: " + last2)
+  }
+  core.stop()
+}
+
+test "driveBrowse as sent is DriveBrowseView: empty, columns with JS-ordered numeric keys and u32 max width, tree with open folders, and invalid rejections" {
+  let empty = core_bus::TypedDriveBrowseView::{
+    arrangement: core_bus::TypedDriveArrangement::{ by: "name", down: false, hidden: false },
+    folders: core_bus::Rows::of([]),
+    count_text: None,
+    chosen: core_bus::TypedDriveChosen::{ folder: "", names: core_bus::Rows::of([]), anchor: None, lead: None },
+    open: core_bus::Rows::of([]),
+    widths: core_bus::Rows::of([]),
+    keys: core_bus::Rows::of([]),
+  }
+  ans_is("DriveBrowseView", "driveBrowse", core_bus::TypedView::DriveBrowse(empty), "empty", full=true)
+  let empty_wire = core_bus::view_text(core_bus::TypedView::DriveBrowse(empty)).1
+  if empty_wire.contains("countText") || empty_wire.contains("anchor") || empty_wire.contains("lead") {
+    panic("driveBrowse None optionals leaked: " + empty_wire)
+  }
+  let full = core_bus::TypedDriveBrowseView::{
+    arrangement: core_bus::TypedDriveArrangement::{ by: "size", down: true, hidden: true },
+    folders: core_bus::Rows::of([
+      core_bus::TypedDriveBrowseFolder::{ folder: "2", names: core_bus::Rows::of(["x.txt"]) },
+      core_bus::TypedDriveBrowseFolder::{ folder: "10", names: core_bus::Rows::of(["y.txt"]) },
+      core_bus::TypedDriveBrowseFolder::{ folder: "", names: core_bus::Rows::of(["2", "10", "src"]) },
+    ]),
+    count_text: Some("2 folders · 1 file"),
+    chosen: core_bus::TypedDriveChosen::{ folder: "", names: core_bus::Rows::of(["src"]), anchor: Some("src"), lead: Some("src") },
+    open: core_bus::Rows::of(["src"]),
+    widths: core_bus::Rows::of([
+      core_bus::TypedDriveBrowseWidth::{ folder: "2", width: 0L },
+      core_bus::TypedDriveBrowseWidth::{ folder: "", width: 4294967295L },
+    ]),
+    keys: core_bus::Rows::of(["ArrowDown", "mod+a"]),
+  }
+  ans_is("DriveBrowseView", "driveBrowse", core_bus::TypedView::DriveBrowse(full), "full", full=true)
+  // Verify BrowseHeld::view_typed matches present::as_shaped("DriveBrowseView", ...) byte-for-byte including JS key order.
+  let held = present::BrowseHeld::new()
+  let _ = held.call("drive.browse", cst_parse("{\"owner\":\"page\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"2\",\"act\":\"width\",\"width\":4294967295}"), present::BrowseDevice::{
+    views: base_codec::json_null(),
+    collate: fn(_) { None },
+    entries: fn(_, _, _) { None },
+    stations: fn(_) { [] },
+    now: 0.0,
+    count_text: fn(_, _, _) { "" },
+  })
+  let _ = held.call("drive.browse", cst_parse("{\"owner\":\"page\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\",\"act\":\"width\",\"width\":240}"), present::BrowseDevice::{
+    views: base_codec::json_null(),
+    collate: fn(_) { None },
+    entries: fn(_, _, _) { None },
+    stations: fn(_) { [] },
+    now: 0.0,
+    count_text: fn(_, _, _) { "" },
+  })
+  let d = present::BrowseDevice::{
+    views: base_codec::json_obj([("sort", base_codec::json_str("time-down")), ("hidden", base_codec::json_str("shown"))]),
+    collate: fn(_) { None },
+    entries: fn(_st : String, _root : String, path : String) -> Option[Array[present::BrowseEntry]] {
+      if path == "" {
+        Some([present::BrowseEntry::{ name: "2", dir: true, size: 0.0, mtime: 1.0, kind: "folder" }])
+      } else if path == "2" {
+        Some([present::BrowseEntry::{ name: "a.txt", dir: false, size: 12.0, mtime: 2.0, kind: "text" }])
+      } else {
+        None
+      }
+    },
+    stations: fn(_) { [] },
+    now: 0.0,
+    count_text: fn(dirs : Int, files : Int, _h : Bool) -> String { dirs.to_string() + "d/" + files.to_string() + "f" },
+  }
+  let projected = held.view_typed(cst_parse("{\"owner\":\"page\",\"place\":\"p1\",\"view\":\"columns\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"2\"}"), d)
+  ans_is("DriveBrowseView", "driveBrowse", core_bus::TypedView::DriveBrowse(projected), "projected columns", full=true)
+  let proj_wire = core_bus::view_text(core_bus::TypedView::DriveBrowse(projected)).1
+  let shaped_wire = base_codec::json_stringify(present::as_shaped("DriveBrowseView", cst_parse(proj_wire)))
+  if proj_wire != shaped_wire {
+    panic("driveBrowse byte-for-byte mismatch vs as_shaped:\nwire:   " + proj_wire + "\nshaped: " + shaped_wire)
+  }
+  if !proj_wire.contains("\"folders\":{\"2\":[\"a.txt\"],\"\":[\"2\"]}") {
+    panic("driveBrowse folders must be JS-ordered (array index before empty key): " + proj_wire)
+  }
+  if !proj_wire.contains("\"widths\":{\"2\":4294967295,\"\":240}") {
+    panic("driveBrowse widths must be JS-ordered with u32 max: " + proj_wire)
+  }
+  // Reject out-of-range u32 widths (4294967296 and 4294967295.5) without overwriting existing width 240.
+  match held.call("drive.browse", cst_parse("{\"owner\":\"page\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\",\"act\":\"width\",\"width\":4294967296}"), d) {
+    Err("width") => ()
+    _ => panic("drive.browse width 4294967296 must fail with width error")
+  }
+  match held.call("drive.browse", cst_parse("{\"owner\":\"page\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\",\"act\":\"width\",\"width\":4294967295.5}"), d) {
+    Err("width") => ()
+    _ => panic("drive.browse width 4294967295.5 must fail with width error")
+  }
+  let after_bad_w = held.view_typed(cst_parse("{\"owner\":\"page\",\"place\":\"p1\",\"view\":\"columns\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"2\"}"), d)
+  if after_bad_w.width_of("") != Some(240L) {
+    panic("drive.browse rejected widths must preserve existing width 240")
+  }
+  // Open two folders and multi-select, then project view_typed twice to prove .copy() protects internal state from Rows::of.
+  let d_multi = present::BrowseDevice::{
+    views: base_codec::json_obj([("sort", base_codec::json_str("name-up")), ("hidden", base_codec::json_str("shown"))]),
+    collate: fn(_) { None },
+    entries: fn(_st : String, _root : String, path : String) -> Option[Array[present::BrowseEntry]] {
+      if path == "" {
+        Some([
+          present::BrowseEntry::{ name: "alpha", dir: true, size: 0.0, mtime: 1.0, kind: "folder" },
+          present::BrowseEntry::{ name: "beta", dir: true, size: 0.0, mtime: 2.0, kind: "folder" },
+          present::BrowseEntry::{ name: "gamma.txt", dir: false, size: 3.0, mtime: 3.0, kind: "text" },
+        ])
+      } else {
+        Some([])
+      }
+    },
+    stations: fn(_) { [] },
+    now: 0.0,
+    count_text: fn(dirs : Int, files : Int, _h : Bool) -> String { dirs.to_string() + "d/" + files.to_string() + "f" },
+  }
+  let _ = held.call("drive.browse", cst_parse("{\"owner\":\"page\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\",\"act\":\"tree\",\"folder\":\"alpha\",\"open\":true}"), d_multi)
+  let _ = held.call("drive.browse", cst_parse("{\"owner\":\"page\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\",\"act\":\"tree\",\"folder\":\"beta\",\"open\":true}"), d_multi)
+  let _ = held.call("drive.browse", cst_parse("{\"owner\":\"page\",\"place\":\"p2\",\"view\":\"tree\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\",\"act\":\"press\",\"folder\":\"\",\"name\":\"alpha\"}"), d_multi)
+  let _ = held.call("drive.browse", cst_parse("{\"owner\":\"page\",\"place\":\"p2\",\"view\":\"tree\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\",\"act\":\"press\",\"folder\":\"\",\"name\":\"gamma.txt\",\"shift\":true}"), d_multi)
+  let tree_topic = cst_parse("{\"owner\":\"page\",\"place\":\"p2\",\"view\":\"tree\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}")
+  let proj1 = held.view_typed(tree_topic, d_multi)
+  let proj2 = held.view_typed(tree_topic, d_multi)
+  if proj1.open.items != ["alpha", "beta"] || proj2.open.items != ["alpha", "beta"] {
+    panic("view_typed must preserve open order across repeated projections")
+  }
+  if proj1.chosen.names.items != ["alpha", "beta", "gamma.txt"] || proj2.chosen.names.items != ["alpha", "beta", "gamma.txt"] {
+    panic("view_typed must preserve chosen.names order across repeated projections")
+  }
+  for bad in [
+    "{}",
+    "{\"arrangement\":{\"by\":\"bogus\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"\":4294967296},\"keys\":[]}",
+  ] {
+    if core_bus::view_read("driveBrowse", bad) is Some(_) {
+      panic("invalid driveBrowse accepted: " + bad)
+    }
+  }
+}
+
+test "lockDraft and lockLive as sent match LockDraftView and bool shapes" {
+  ans_is("LockDraftView", "lockDraft", core_bus::TypedView::LockDraft(lock_no_draft_typed()), "no draft")
+  let clock = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let stamp = present::present_stamp_typed(1791278100000.0, clock)
+  let full = core_bus::TypedLockDraftView::{
+    available: true,
+    loading: false,
+    can_sign: true,
+    owner: true,
+    ready: true,
+    members: core_bus::Rows::of([
+      core_bus::TypedLockDraftMember::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", name_text: "Lin", role_text: "Owner" },
+    ]),
+    devices: core_bus::Rows::of([
+      core_bus::TypedLockDraftDevice::{
+        id: "d1", person: "Lin", kind: "app", label: "Mac", older: false, current: true,
+        last_seen: 1791278100L, on: true, fixed: true, name_text: "Lin · This device", how_text: "App · Signs",
+        time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{ key: "last_seen", stamp }])),
+      },
+    ]),
+    stations: core_bus::Rows::of([
+      core_bus::TypedLockDraftStation::{ id: "st1", name: "Willow", version: Some("0.1.9"), state: "ok", on: true, fixed: false, state_text: None },
+      core_bus::TypedLockDraftStation::{ id: "st2", name: "Maple", version: None, state: "offline", on: false, fixed: true, state_text: Some("Offline") },
+    ]),
+  }
+  ans_is("LockDraftView", "lockDraft", core_bus::TypedView::LockDraft(full), "full draft with stamp", full=true)
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  match core.evaluate_lock_draft_topic(10L, protocol::Topic::{ name: "lockDraft", params: [("workspace", base_codec::json_str("ws1"))] }) {
+    Some(protocol::CoreEvent::View(10L, core_bus::TypedView::LockDraft(v))) => {
+      ans_is("LockDraftView", "lockDraft", core_bus::TypedView::LockDraft(v), "evaluate_lock_draft_topic")
+    }
+    _ => panic("evaluate_lock_draft_topic must emit CoreEvent::View(TypedView::LockDraft)")
+  }
+  match core.evaluate_view_topic(11L, protocol::Topic::{ name: "lockLive", params: [("workspace", base_codec::json_str("ws1"))] }) {
+    Some(protocol::CoreEvent::View(11L, core_bus::TypedView::LockLive(true))) => {
+      if core_bus::view_text(core_bus::TypedView::LockLive(true)) != ("lockLive", "true") {
+        panic("lockLive wire text mismatch")
+      }
+    }
+    _ => panic("lockLive must emit CoreEvent::View(TypedView::LockLive(true))")
+  }
+}
+
+test "shareIn as sent is ShareInView: conforms_shape, parity with present::share_in_view, and real evaluator" {
+  let raw_cases = [
+    ("loading", "{\"items\":[],\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":true}"),
+    ("empty", "{\"site\":\"youtube.com\",\"items\":[],\"stations\":[],\"loading\":false,\"note\":\"No chats\"}"),
+    (
+      "full",
+      "{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"thread\":9007199254740991,\"title\":\"Video\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"o3\",\"maker\":{\"id\":\"openai\"}}],\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}],\"kept\":{\"station\":\"ws1/st1\",\"id\":\"c1\",\"text\":\"last here\"},\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":false}",
+    ),
+  ]
+  for c in raw_cases {
+    let (what, raw) = c
+    if !present::conforms_shape("ShareInView", cst_parse(raw)) {
+      panic(what + " failed conforms_shape: " + raw)
+    }
+    guard core_bus::view_read("shareIn", raw) is Some(core_bus::TypedView::ShareIn(sv)) else {
+      panic(what + " failed view_read: " + raw)
+    }
+    let (name, wire) = core_bus::view_text(core_bus::TypedView::ShareIn(sv))
+    if name != "shareIn" || wire != raw {
+      panic(what + " round-trip mismatch: " + wire)
+    }
+    ans_is("ShareInView", "shareIn", core_bus::TypedView::ShareIn(sv), what, full=true)
+  }
+  // Parity between present::share_in_view and present::share_in_view_typed.
+  let st_rows = [cst_parse("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"online\":true}")]
+  let kept = cst_parse("{\"station\":\"ws1/st1\",\"id\":\"c1\"}")
+  let row_j = cst_parse("{\"id\":\"c1\",\"session\":\"s1\",\"thread\":7,\"title\":\"Video\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"o3\",\"maker\":{\"id\":\"openai\"}}],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}")
+  let row_t = present::ShareInRowInput::{
+    item: core_bus::TypedChatItem::{
+      ..core_bus::TypedChatItem::empty("c1", "s1", "ws1/st1", "Maple", "Video", false),
+      thread: Some(7L),
+      agents: core_bus::Rows::of([core_bus::TypedRowAgent::{ runtime: "codex", agent_text: "o3", maker: Some(core_bus::TypedMaker::{ id: "openai" }) }]),
+    },
+    open: true,
+    client_key: None,
+  }
+  let json_shaped = base_codec::json_stringify(present::as_shaped("ShareInView", present::share_in_view("en", "ws1", "https://youtu.be/x", Some([row_j]), None, st_rows, "st1", kept)))
+  let typed_wire = core_bus::view_text(core_bus::TypedView::ShareIn(present::share_in_view_typed("en", "ws1", "https://youtu.be/x", Some([row_t]), None, st_rows, "st1", kept))).1
+  if typed_wire != json_shaped {
+    panic("share_in_view parity mismatch:\n  typed: " + typed_wire + "\n  json : " + json_shaped)
+  }
+  // Real evaluator: empty note on confirmed empty workspace, loading on unconfirmed scope, then typed View with unknown runtime dropped.
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  let topic = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str(OPS_WS)), ("source", base_codec::json_str("https://youtu.be/abc"))] }
+  match core.evaluate_share_in_topic(40L, topic) {
+    Some(protocol::CoreEvent::View(40L, core_bus::TypedView::ShareIn(sv))) => {
+      if sv.loading || sv.site != Some("youtube.com") || sv.items.length() != 0 || sv.note.is_none() {
+        panic("unexpected empty shareIn: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+      ans_is("ShareInView", "shareIn", core_bus::TypedView::ShareIn(sv), "evaluator empty", full=true)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::ShareIn) empty")
+  }
+  let unconfirmed_topic = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str("")), ("source", base_codec::json_str("https://youtu.be/abc"))] }
+  match core.evaluate_share_in_topic(41L, unconfirmed_topic) {
+    Some(protocol::CoreEvent::View(41L, core_bus::TypedView::ShareIn(sv))) => {
+      if !sv.loading || sv.site != Some("youtube.com") || sv.items.length() != 0 {
+        panic("unexpected loading shareIn: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+      ans_is("ShareInView", "shareIn", core_bus::TypedView::ShareIn(sv), "evaluator loading", full=true)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::ShareIn) loading")
+  }
+  let sql_sh = sqlite_shell::SqliteShell::new(rt)
+  let sql_core = cfp_core(rt, sql_sh, "wts-share-in", 0)
+  let sql_topic = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str(CF_WS)), ("source", base_codec::json_str("https://youtu.be/abc"))] }
+  cfn_put(sql_core, CFN_A, 1, 500, Some(9), doc=Some("{\"id\":\"c-1\",\"session\":\"s-si-1\",\"title\":\"Share Target\",\"unread\":true,\"agents\":[null,{},{\"runtime\":\"\"},{\"runtime\":17},{\"runtime\":\"codex\",\"model\":\"o3\"}]}"))
+  match sql_core.evaluate_share_in_topic(42L, sql_topic) {
+    Some(protocol::CoreEvent::View(42L, core_bus::TypedView::ShareIn(sv))) => {
+      ans_is("ShareInView", "shareIn", core_bus::TypedView::ShareIn(sv), "evaluator rows", full=true)
+      if sv.loading || sv.items.length() != 1 || sv.items.items[0].title != "Share Target" || sv.items.items[0].agents.length() != 1 || sv.items.items[0].agents.items[0].runtime != "codex" {
+        panic("unexpected evaluator shareIn rows: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::ShareIn) rows")
+  }
+  sql_core.stop()
+
+  // P1-1: remembered target looked up by session alias ("s1") outside top 30 preserves canonical named.id ("c1").
+  let alias_sh = sqlite_shell::SqliteShell::new(rt)
+  let alias_core = cfp_core(rt, alias_sh, "wts-share-in-alias", 0)
+  match alias_core.db.run(SIM_CHAT_UPSERT, params=[
+    base_codec::json_str(CFN_A), base_codec::json_str("c1"), base_codec::json_int(0), base_codec::json_int(99),
+    base_codec::json_int(99), base_codec::json_str("s1"), base_codec::json_null(), base_codec::json_int(100),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+    base_codec::json_str("{\"id\":\"c1\",\"session\":\"s1\",\"thread\":99,\"title\":\"Alias Target\",\"unread\":false,\"agents\":[{\"runtime\":\"codex\",\"model\":\"o3\"}]}"),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+  ]) {
+    sql::SqlResult::Err(e) => panic("alias target insert failed: " + e.message)
+    _ => ()
+  }
+  for i in 0..<35 {
+    let fid = "c-" + (100 + i).to_string()
+    let title = if i == 34 { "Alias Target" } else { "Filler " + i.to_string() }
+    cfn_put(alias_core, CFN_A, 100 + i, 2000 + i, None, doc=Some("{\"id\":\"" + fid + "\",\"session\":\"" + fid + "\",\"title\":\"" + title + "\",\"unread\":false,\"agents\":[{\"runtime\":\"claude\"}]}"))
+  }
+  let _ = cf_made(alias_core)
+  alias_core.choose_put("ws:" + CF_WS + ":shareIn:youtube.com", Some(base_codec::json_obj([("station", base_codec::json_str(CFN_A)), ("id", base_codec::json_str("s1"))])))
+  let alias_no_q = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str(CF_WS)), ("source", base_codec::json_str("https://youtu.be/abc"))] }
+  match alias_core.evaluate_share_in_topic(43L, alias_no_q) {
+    Some(protocol::CoreEvent::View(43L, core_bus::TypedView::ShareIn(sv))) => {
+      guard sv.items.length() == 30 && sv.items.items[0].id == "c1" && sv.items.items[0].session == "s1" && sv.items.items[0].thread == Some(99L) else {
+        panic("alias target (no query) wrong items[0]: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+      guard sv.kept is Some(k) && k.id == "c1" && k.text.length() > 0 else {
+        panic("alias target (no query) wrong kept: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+    }
+    _ => panic("expected ShareInView for alias target (no query)")
+  }
+  let alias_with_q = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str(CF_WS)), ("source", base_codec::json_str("https://youtu.be/abc")), ("query", base_codec::json_str("Alias Target"))] }
+  match alias_core.evaluate_share_in_topic(44L, alias_with_q) {
+    Some(protocol::CoreEvent::View(44L, core_bus::TypedView::ShareIn(sv))) => {
+      guard sv.items.length() == 2 && sv.items.items[0].id == "c1" && sv.items.items[0].session == "s1" && sv.items.items[0].thread == Some(99L) && sv.items.items[1].id == "c-134" else {
+        panic("alias target (query) wrong order/dup: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+      guard sv.kept is Some(k) && k.id == "c1" && k.text.length() > 0 else {
+        panic("alias target (query) wrong kept: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+    }
+    _ => panic("expected ShareInView for alias target (query)")
+  }
+  alias_core.stop()
+}
+
+test "notify typed view matches NotifyView shape and evaluate_notify_topic emits TypedView::Notify" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let full = core_bus::TypedNotifyView::{
+    on: true,
+    asked: false,
+    push: true,
+    kinds: core_bus::TypedNotifyKinds::{ wait: true, failed: false, done: "always", message: true, billed: true },
+    preview: false,
+    muted: core_bus::Rows::of(["ws-muted"]),
+    workspaces: core_bus::Rows::of([
+      core_bus::TypedNotifyWorkspace::{ id: OPS_WS, name: "Studio", emoji: Some("🚀"), icon: Some("home"), on: true },
+      core_bus::TypedNotifyWorkspace::{ id: "ws-muted", name: "Muted", emoji: None, icon: None, on: false },
+    ]),
+    permission: "granted",
+    dnd_until: 1798628000000L,
+    suppress_when_active: false,
+    withdraw: core_bus::TypedNotifyWithdraw::{ seq: 3L, tags: core_bus::Rows::of(["ws/st/s1"]) },
+    show: core_bus::Rows::of([
+      core_bus::TypedNotice::{
+        id: "n1", kind: "wait", station: OPS_WS + "/st1", workspace: OPS_WS, station_id: "st1",
+        station_name: Some("Mini"), session: "s1", thread: Some(2L), seq: Some(9L),
+        title: "Need choice", body: "Pick one", tag: OPS_WS + "/st1/s1#urgent",
+        url: "/o/" + OPS_WS + "/st1/s1",
+        target: Some(core_bus::TypedInboxTarget::{ route: "chat", station: Some(OPS_WS + "/st1"), id: Some("s1") }),
+        at: 1798624400123L,
+      },
+      core_bus::TypedNotice::{
+        id: "n2", kind: "done", station: OPS_WS + "/st1", workspace: OPS_WS, station_id: "st1",
+        station_name: None, session: "s2", thread: None, seq: None,
+        title: "Done", body: "Finished", tag: OPS_WS + "/st1/s2",
+        url: "/o/" + OPS_WS + "/st1/s2", target: None, at: 1798624400456L,
+      },
+    ]),
+  }
+  ans_is("NotifyView", "notify", core_bus::TypedView::Notify(full), "full notify", full=true)
+  let raw_full = core_bus::view_text(core_bus::TypedView::Notify(full)).1
+  let parsed_full = match base_codec::json_parse(raw_full) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad notify json: " + e)
+  }
+  let shaped_full = base_codec::json_stringify(present::as_shaped("NotifyView", parsed_full))
+  if raw_full != shaped_full {
+    panic("notify wire mismatch vs as_shaped:\n  got:  " + raw_full + "\n  want: " + shaped_full)
+  }
+  // Minimal payload and partial kinds decode to exact as_shaped("NotifyView", ...) defaults.
+  for raw_case in [
+    ("minimal notify", "{\"on\":true,\"asked\":false,\"push\":true,\"show\":[]}"),
+    ("partial kinds notify", "{\"on\":true,\"asked\":false,\"push\":true,\"kinds\":{\"wait\":true},\"show\":[]}"),
+  ] {
+    guard core_bus::view_read("notify", raw_case.1) is Some(dec) else {
+      panic(raw_case.0 + " rejected by view_read")
+    }
+    let got_wire = core_bus::view_text(dec).1
+    let parsed_in = match base_codec::json_parse(raw_case.1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(raw_case.0 + " bad json: " + e)
+    }
+    let want_wire = base_codec::json_stringify(present::as_shaped("NotifyView", parsed_in))
+    if got_wire != want_wire {
+      panic(raw_case.0 + " mismatch vs as_shaped:\n  got:  " + got_wire + "\n  want: " + want_wire)
+    }
+    ans_is("NotifyView", "notify", dec, raw_case.0, full=true)
+  }
+  // Independent normalized numeric wire check (-0.0 / 1e2)
+  guard core_bus::view_read("notify", "{\"on\":true,\"asked\":true,\"push\":false,\"dndUntil\":1e2,\"withdraw\":{\"seq\":-0.0,\"tags\":[]},\"show\":[]}") is Some(norm) else {
+    panic("normalized notify rejected")
+  }
+  let norm_wire = core_bus::view_text(norm).1
+  if !norm_wire.contains("\"dndUntil\":100,") || !norm_wire.contains("\"withdraw\":{\"seq\":0,\"tags\":[]}") {
+    panic("normalized notify wire wrong: " + norm_wire)
+  }
+  match core.evaluate_notify_topic(40L, protocol::Topic::{ name: "notify", params: [] }) {
+    Some(protocol::CoreEvent::View(40L, core_bus::TypedView::Notify(v))) => {
+      ans_is("NotifyView", "notify", core_bus::TypedView::Notify(v), "evaluator", full=true)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Notify)")
+  }
+}
+
+test "whole topics: LockPromptsView matches its shape byte for byte" {
+  let empty = core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of([]),
+    asks: core_bus::Rows::of([]),
+    pending_approvals: core_bus::Rows::of([]),
+  }
+  ans_is("LockPromptsView", "lockPrompts", core_bus::TypedView::LockPrompts(empty), "empty", full=true)
+  let empty_wire = core_bus::view_text(core_bus::TypedView::LockPrompts(empty)).1
+  let empty_shaped = base_codec::json_stringify(present::as_shaped("LockPromptsView", cst_parse(empty_wire)))
+  if empty_wire != empty_shaped {
+    panic("lockPrompts empty mismatch:\nwire:   " + empty_wire + "\nshaped: " + empty_shaped)
+  }
+
+  let full = core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of([
+      core_bus::TypedLockPairing::{
+        device: "dev-1",
+        name: "Lin",
+        email: "lin@example.com",
+        kind: "app",
+        label: "Pixel 9",
+        code: "482915",
+        device_text: "Pixel 9",
+        device_code: Some("K7M-4PX"),
+        build: Some("0.1.12345"),
+        own_request: Some(true),
+        will_sign: Some(true),
+        handover_vaults: Some(core_bus::Rows::of([
+          core_bus::TypedLockPromptVault::{ id: "v1", name: "Keys", vault_scope: "personal", items: 5L, workspace: "ws1", workspace_name: "Studio" },
+        ])),
+        role_text: Some("admin"),
+        workspaces: core_bus::Rows::of([
+          core_bus::TypedLockPromptWorkspace::{ id: "ws1", name: "Studio", emoji: Some("🌲"), icon: Some("i1") },
+        ]),
+        created_at: 1700000000L,
+        time: Some(core_bus::Fields::of([
+          core_bus::TypedStampEntry::{
+            key: "created_at",
+            stamp: core_bus::TypedStamp::{ at: 1700000000000.0, ago: "1m", full: "full", until: "u", past: true },
+          },
+        ])),
+        until: 1700000300000L,
+        until_text: "14:05 前有效",
+      },
+    ]),
+    asks: core_bus::Rows::of([
+      core_bus::TypedVaultKeyAsk::{
+        workspace: "ws1",
+        workspace_name: "Studio",
+        vault: "v1",
+        vault_name: "Keys",
+        device: "dev-2",
+        sub: Some("u2"),
+        box: Some("b2"),
+        device_text: "MacBook Air",
+        device_code: Some("M5J-TK5"),
+        owner_name: Some("Kai"),
+        owner_email: Some("kai@example.com"),
+        is_own_device: Some(false),
+        vault_scope: Some("workspace"),
+        vault_items: Some(4294967295L),
+        safe_mode: Some(true),
+        at: 1700000100L,
+        at_text: "3 分钟前",
+      },
+    ]),
+    pending_approvals: core_bus::Rows::of([
+      core_bus::TypedLockPendingApproval::{
+        id: "pend-1",
+        device: "dev-3",
+        name: "Mei",
+        email: "mei@example.com",
+        kind: "app",
+        label: "iPad",
+        device_text: "iPad",
+        device_code: Some("ZZZ-111"),
+        own_request: Some(true),
+        will_sign: Some(true),
+        handover_vaults: Some(core_bus::Rows::of([
+          core_bus::TypedLockPromptVault::{ id: "v2", name: "Team", vault_scope: "workspace", items: 0L, workspace: "ws1", workspace_name: "Studio" },
+        ])),
+        role_text: Some("member"),
+        workspaces: core_bus::Rows::of([
+          core_bus::TypedLockPromptWorkspace::{ id: "ws1", name: "Studio", emoji: None, icon: None },
+        ]),
+        created_at: 1700000050L,
+        expires_at: 1700086450000L,
+        until_text: "12月12日 14:05 前有效",
+      },
+    ]),
+  }
+  ans_is("LockPromptsView", "lockPrompts", core_bus::TypedView::LockPrompts(full), "full", full=true)
+  let full_wire = core_bus::view_text(core_bus::TypedView::LockPrompts(full)).1
+  let full_shaped = base_codec::json_stringify(present::as_shaped("LockPromptsView", cst_parse(full_wire)))
+  if full_wire != full_shaped {
+    panic("lockPrompts full mismatch:\nwire:   " + full_wire + "\nshaped: " + full_shaped)
+  }
+}
+
+test "stationRates evaluates directly to TypedView::StationRates with byte-exact wire JSON" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let st = OPS_WS + "/st1"
+  let topic = protocol::Topic::{ name: "stationRates", params: [("station", base_codec::json_str(st))] }
+  match core.evaluate_station_rates_topic(50L, protocol::Topic::{ name: "stationRates", params: [("station", base_codec::json_str("st1"))] }) {
+    Some(protocol::CoreEvent::Err(50L, _)) => ()
+    _ => panic("bare station address must return CoreEvent::Err")
+  }
+  match core.evaluate_station_rates_topic(51L, topic) {
+    Some(protocol::CoreEvent::View(51L, core_bus::TypedView::StationRates(v))) => {
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::StationRates(v))
+      let want = "{\"online\":false,\"supported\":false,\"items\":[]}"
+      if tname != "stationRates" || wire != want {
+        panic("offline stationRates wire mismatch: " + wire)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::StationRates) when offline")
+  }
+  match core.station_events(st) {
+    Some(ev) => {
+      ev.set_state(ConnectionState::Connected)
+      ev.live_rates_supported = true
+      ev.live_rates.clear()
+      ev.live_rates.set("k1", 20.0)
+    }
+    None => panic("missing station events for " + st)
+  }
+  match core.evaluate_station_rates_topic(52L, topic) {
+    Some(protocol::CoreEvent::View(52L, core_bus::TypedView::StationRates(v))) => {
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::StationRates(v))
+      let want = "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":20}]}"
+      if tname != "stationRates" || wire != want {
+        panic("online stationRates wire mismatch: " + wire)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::StationRates) when online")
+  }
+}

@@ -804,7 +804,23 @@ export class DirectorySockets {
     const told = relays(this.#db.relays(this.#host.meshRelays()), true);
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
-    const hub = this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
+    let managed: ReturnType<DirectoryDb["one"]>;
+    for (const w of found) {
+      const candidate = this.#db.one(
+        "SELECT id, pool, sleep_mode FROM managed_stations WHERE workspace = ? AND station = ? LIMIT 1",
+        w.workspace,
+        station,
+      );
+      if (candidate?.pool === "platform") {
+        managed = candidate;
+        break;
+      }
+      if (!managed && candidate) managed = candidate;
+    }
+    // Platform cloud stations never receive plaintext Hub routing, regardless of workspace type, ordering, or mixed memberships.
+    const hub = managed?.pool === "platform"
+      ? null
+      : this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
     const [home, ...joined] = found.map(({ access, vault, relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => {
       const garden = rig !== 1 && access !== "oneway" && this.#host.lockAllowsStation(row.workspace as string, station) ? this.#host.stationGardenFor(row.workspace as string) : null;
       return {
@@ -853,6 +869,13 @@ export class DirectorySockets {
       lock,
       workspaces: joined,
       ...(hub ? { hub } : {}),
+      ...(managed ? {
+        managed: {
+          id: managed.id as string,
+          pool: managed.pool === "platform" ? "platform" : "workspace",
+          sleep_mode: managed.sleep_mode === "always_on" ? "always_on" : "auto",
+        },
+      } : {}),
     });
   }
 

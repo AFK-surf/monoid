@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -79,27 +80,50 @@ fn set_badge_kind(core : settings::Core, kind : String, on : Bool) -> Unit {
 ///|
 /// Whether `kind` comes as a banner now: notifications on, and the kind's own as the core keeps it (`kinds`, each said:
 /// attend.ts kindsOf) or as it was just chosen here; a done turn's unless off.
-fn kind_banner(notify : Option[codec::Json], kind : String) -> Bool {
-  if !settings::flag(notify, "on") {
-    return false
-  }
-  let now = match kinds_chosen.get(kind) {
-    Option::Some(v) => Some(v)
-    Option::None => settings::field(settings::field(notify, "kinds"), kind)
-  }
-  match now {
-    Some(codec::Json::String(v)) => v != "off"
-    Some(codec::Json::True) => true
-    _ => false
+fn kind_banner(notify : Option[core_bus::TypedNotifyView], kind : String) -> Bool {
+  guard notify is Some(n) && n.on else { return false }
+  match kinds_chosen.get(kind) {
+    Option::Some(codec::Json::String(v)) => v != "off"
+    Option::Some(codec::Json::True) => true
+    Option::Some(_) => false
+    Option::None => match kind {
+      "wait" => n.kinds.wait
+      "failed" => n.kinds.failed
+      "done" => n.kinds.done != "off"
+      "message" => n.kinds.message
+      "billed" => n.kinds.billed
+      _ => false
+    }
   }
 }
 
 ///|
 /// A done turn's banner: off, while away, or always (the core's `kinds.done`, or as just chosen here).
-fn done_banner(notify : Option[codec::Json]) -> String {
+fn done_banner(notify : Option[core_bus::TypedNotifyView]) -> String {
   match kinds_chosen.get("done") {
     Option::Some(String(v)) => v
-    _ => settings::text(settings::field(notify, "kinds"), "done")
+    _ => match notify { Some(n) => n.kinds.done; None => "" }
+  }
+}
+
+fn notify_kind_matches(notify : Option[core_bus::TypedNotifyView], k : String, chosen : Option[codec::Json]) -> Bool {
+  match (notify, chosen) {
+    (Some(n), Some(codec::Json::String(s))) if k == "done" => n.kinds.done == s
+    (Some(n), Some(codec::Json::True)) => match k {
+      "wait" => n.kinds.wait
+      "failed" => n.kinds.failed
+      "message" => n.kinds.message
+      "billed" => n.kinds.billed
+      _ => false
+    }
+    (Some(n), Some(codec::Json::False)) => match k {
+      "wait" => !n.kinds.wait
+      "failed" => !n.kinds.failed
+      "message" => !n.kinds.message
+      "billed" => !n.kinds.billed
+      _ => false
+    }
+    _ => false
   }
 }
 
@@ -127,16 +151,16 @@ fn set_kind(core : settings::Core, kind : String, value : codec::Json) -> Unit {
 /// `here`: who and where, as that changes; `stint`: the page's time on top, what a workspace's picture is asked for on.
 /// What it says of itself told `said`.
 pub fn notify_node(v : view::View, core : settings::Core, here : () -> settings::Here, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, stint~ : () -> Int, said? : (sf::PageSaid) -> Unit, width? : () -> Double) -> Unit {
-  let notify = fn() { (core.topic)("notify", collections::ordered_map_new()).get().value }
+  let notify_raw = fn() { (core.topic)("notify", collections::ordered_map_new()).get().value }
+  let notify = fn() { sfbase::notify_view(notify_raw()) }
   let kept_badge = fn() {
     settings::field((core.topic)("workspaceMarks", sfbase::marks_asked()).get().value, "badgeKinds")
   }
   // what was chosen, once the core says it: the core's word from then on
   for k in notify_kinds {
-    v.reacts(fn() { (kinds_chosen.get(k), settings::field(settings::field(notify(), "kinds"), k)) }, fn(now) {
-      match now {
-        (Some(a), Some(b)) if a == b => kinds_chosen.remove(k, loc="src/sfpages/notifications.pion@stillfail")
-        _ => ()
+    v.reacts(fn() { notify_kind_matches(notify(), k, kinds_chosen.get(k)) }, fn(matched) {
+      if matched {
+        kinds_chosen.remove(k, loc="src/sfpages/notifications.pion@stillfail")
       }
     })
   }
@@ -153,21 +177,36 @@ pub fn notify_node(v : view::View, core : settings::Core, here : () -> settings:
     Option::None => fn() { v.window_w() }
   }
   sf::page_node(v, fn() { sf::t("web-pages.settings.nav.notifications") }, fn() {
-    if notify() is None {
-      ["waiting"]
-    } else {
-      notify_blocks(settings::items(notify(), "workspaces").length() > 1)
+    match notify() {
+      None => ["waiting"]
+      Some(n) => notify_blocks(n.workspaces.length() > 1)
     }
   }, fn(b, key) {
     match key {
       "waiting" =>
       sf::waiting_node(b, fn(s) {
-        let sample = fn() -> Option[codec::Json] { Some(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("permission", codec::Json::String("granted"))]))) }
+        let sample_raw = fn() -> Option[codec::Json] { Some(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("permission", codec::Json::String("granted"))]))) }
+        let sample = fn() -> Option[core_bus::TypedNotifyView] {
+          Some(core_bus::TypedNotifyView::{
+            on: true,
+            asked: true,
+            push: true,
+            kinds: core_bus::TypedNotifyKinds::default(),
+            preview: true,
+            muted: core_bus::Rows::of([]),
+            workspaces: core_bus::Rows::of([]),
+            permission: "granted",
+            dnd_until: 0L,
+            suppress_when_active: true,
+            withdraw: core_bus::TypedNotifyWithdraw::empty(),
+            show: core_bus::Rows::of([]),
+          })
+        }
         for k in notify_blocks(false) {
-          notify_block_node(s, core.quiet(), here, sample, stint, page_w, k)
+          notify_block_node(s, core.quiet(), here, sample_raw, sample, stint, page_w, k)
         }
       }, loc="src/sfpages/notifications.pion@stillfail")
-      _ => notify_block_node(b, core, here, notify, stint, page_w, key)
+      _ => notify_block_node(b, core, here, notify_raw, notify, stint, page_w, key)
     }
   }, on_back=on_back, frame=frame, said?=said, width?=width)
 }
@@ -187,9 +226,9 @@ fn notify_blocks(_workspaces : Bool) -> Array[String] {
 /// One of 通知's blocks (`key`) as nodes in `b`, from `notify` (the core's view of how this device is told) as it
 /// changes: the preview (as wide as the page `page_w` wide leaves its blocks), the ways of telling, the kinds told of,
 /// each workspace heard of or not, the rest.
-fn notify_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify : () -> Option[codec::Json], stint : () -> Int, page_w : () -> Double, key : String) -> Unit {
+fn notify_block_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify_raw : () -> Option[codec::Json], notify : () -> Option[core_bus::TypedNotifyView], stint : () -> Int, page_w : () -> Double, key : String) -> Unit {
   let pending = fn() { settings::is_doing(core, ["notify.set"], []) || settings::notify_sending.get() }
-  let on = fn() { settings::notify_on(notify(), settings::flag(notify(), "on")) }
+  let on = fn() { settings::notify_on(notify_raw(), match notify() { Some(n) => n.on; None => false }) }
   let rest_until = fn() { sfbase::rest_until_of(notify(), sfbase::src_clock()) }
   let badge = fn(kind : String) { badge_kind(core, kind) }
   match key {
@@ -200,7 +239,7 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
     "ways" =>
     sf::section_node(b, fn() { sf::t("web-pages.notifications.ways.title") }, about=fn() { sf::t("web-pages.notifications.noteDevice") }, fn(sec) {
       sf::way_tiles_node(sec, fn(r) {
-        let permission = fn() { settings::text(notify(), "permission") }
+        let permission = fn() { match notify() { Some(n) => n.permission; None => "" } }
         // a banner: the system's word asked first, or its settings opened where it refused (a browser's, where
         // to allow it said: a page opens none)
         let action = fn() {
@@ -230,7 +269,7 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
         }
       }, loc="src/sfpages/notifications.pion@stillfail")
       // (a browser that refused: how to let it again, as a page can open no settings of the browser's)
-      sec.show(fn() { ui::platform() == 4 && settings::text(notify(), "permission") == "denied" }, fn(n) {
+      sec.show(fn() { ui::platform() == 4 && (match notify() { Some(nv) => nv.permission == "denied"; None => false }) }, fn(n) {
         sf::page_note_node(n, fn() { sf::t("web-pages.notifications.browserDenied") }, loc="src/sfpages/notifications.pion@stillfail")
       }, loc="src/sfpages/notifications.pion@stillfail")
     }, loc="src/sfpages/notifications.pion@stillfail")
@@ -252,16 +291,22 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
     // 空间静音与隐私: each workspace heard of or not (`notify.set {workspaces}`) where there is more than one, then
     // whether a notice says what was said
     sf::section_node(b, fn() { sf::t("web-pages.notifications.privacy.title") }, fn(sec) {
-      sec.show(fn() { settings::items(notify(), "workspaces").length() > 1 }, fn(ws) {
+      sec.show(fn() { match notify() { Some(n) => n.workspaces.length() > 1; None => false } }, fn(ws) {
         sf::group_node(ws, fn(k) {
-          k.each(fn() { settings::items(notify(), "workspaces") }, fn(w) { settings::text(Some(w), "id") }, fn(row, w) {
-            let wv = fn() { Some(w.get()) }
-            let name = fn() { settings::text(wv(), "name") }
-            let emoji = fn() { settings::text(wv(), "emoji") }
-            let icon = fn() { settings::text(wv(), "icon") }
+          k.each(fn() {
+            let out : Array[core_bus::TypedNotifyWorkspace] = []
+            match notify() {
+              Some(n) => { for item in n.workspaces.items { out.push(item) } }
+              None => ()
+            }
+            out
+          }, fn(w) { w.id }, fn(row, w) {
+            let name = fn() { w.get().name }
+            let emoji = fn() { w.get().emoji.unwrap_or("") }
+            let icon = fn() { w.get().icon.unwrap_or("") }
             row.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(r, marked) {
-              sf::switch_row_node(r, name, fn() { settings::flag(wv(), "on") }, fn(now) {
-                settings::act(core, signals::untracked(name), "notify.set", settings::obj([("workspaces", settings::obj([(settings::text(signals::untracked(wv), "id"), (if now { codec::Json::True } else { codec::Json::False }))]))]))
+              sf::switch_row_node(r, name, fn() { w.get().on }, fn(now) {
+                settings::act(core, signals::untracked(name), "notify.set", settings::obj([("workspaces", settings::obj([(signals::untracked(fn() { w.get().id }), (if now { codec::Json::True } else { codec::Json::False }))]))]))
               }, disabled=fn() { !on() }, lead?=if marked {
                 Some(fn(l) { sf::station_mark_node(l, emoji, icon, profile_ws_mark, fn() { sf::theme().p.text }, stint, loc="src/sfpages/notifications.pion@stillfail") })
               } else {
@@ -274,7 +319,7 @@ fn notify_block_node(b : view::View, core : settings::Core, here : () -> setting
         sf::page_note_node(ws, fn() { sf::t("web-pages.notifications.workspaces.note") }, loc="src/sfpages/notifications.pion@stillfail")
       }, loc="src/sfpages/notifications.pion@stillfail")
       sf::group_node(sec, fn(k) {
-        let preview = fn() { settings::flag(notify(), "preview") || settings::field(notify(), "preview") is Option::None }
+        let preview = fn() { match notify() { Some(n) => n.preview; None => true } }
         sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.preview") }, preview, fn(now) {
           settings::act(core, sf::t("web-pages.notifications.preview"), "notify.set", settings::obj([("preview", (if now { codec::Json::True } else { codec::Json::False }))]))
         }, note=fn() { sf::t("web-pages.notifications.previewNote") }, disabled=fn() { !on() }, loc="src/sfpages/notifications.pion@stillfail")
@@ -370,9 +415,9 @@ fn notify_rest_node(b : view::View, core : settings::Core, rest_until : () -> Do
 /// 多端策略 as one card: whether a push to this device waits while the person is at a desktop or the web (the core's
 /// `suppressWhenActive`); where the app opens its own windows, a notice's chat in a window of its own and that window
 /// on top; with more than one workspace, whether the others are kept in step too (`prefs.otherWorkspaces`).
-fn notify_devices_card_node(sec : view::View, core : settings::Core, notify : () -> Option[codec::Json], on : () -> Bool) -> Unit {
+fn notify_devices_card_node(sec : view::View, core : settings::Core, notify : () -> Option[core_bus::TypedNotifyView], on : () -> Bool) -> Unit {
   sf::group_node(sec, fn(k) {
-    let active = fn() { !(settings::field(notify(), "suppressWhenActive") is Some(codec::Json::False)) }
+    let active = fn() { match notify() { Some(n) => n.suppress_when_active; None => true } }
     sf::switch_row_node(k, fn() { sf::t("web-pages.notifications.devices.active") }, active, fn(now) {
       settings::act(core, sf::t("web-pages.notifications.devices.active"), "notify.set", settings::obj([("suppressWhenActive", (if now { codec::Json::True } else { codec::Json::False }))]))
     }, note=fn() { sf::t("web-pages.notifications.devices.activeNote") }, disabled=fn() { !on() }, loc="src/sfpages/notifications.pion@stillfail")
@@ -386,7 +431,7 @@ fn notify_devices_card_node(sec : view::View, core : settings::Core, notify : ()
         }, note=fn() { sf::t("web-pages.notifications.window.note") }, loc="src/sfpages/notifications.pion@stillfail")
       }
     }
-    k.show(fn() { settings::items(notify(), "workspaces").length() > 1 }, fn(w) {
+    k.show(fn() { match notify() { Some(n) => n.workspaces.length() > 1; None => false } }, fn(w) {
       sf::switch_row_node(w, fn() { sf::t("web-pages.network.otherWorkspaces.title") }, fn() { settings::pref(core, "otherWorkspaces") != "off" }, fn(now) {
         settings::set_pref(core, "otherWorkspaces", if now { "" } else { "off" })
       }, note=fn() { sf::t("web-pages.network.otherWorkspaces.note") }, loc="src/sfpages/notifications.pion@stillfail")
@@ -409,7 +454,7 @@ fn notice_look() -> sf::NoticeLook {
 /// The preview (Preview) as nodes: the banner of the kind looked at (the one opened, else the first that comes as a
 /// banner; the latest that came of it, else a sample; its words hidden where the settings say so) where one comes, the
 /// app's icon with what it carries now (IconMark), as they change.
-fn notify_preview_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify : () -> Option[codec::Json], on : () -> Bool, page_w : () -> Double) -> Unit {
+fn notify_preview_node(b : view::View, core : settings::Core, here : () -> settings::Here, notify : () -> Option[core_bus::TypedNotifyView], on : () -> Bool, page_w : () -> Double) -> Unit {
   let kind = fn() {
     let open = kind_open.get()
     if notify_kinds.contains(open) {
@@ -450,7 +495,7 @@ fn notify_preview_node(b : view::View, core : settings::Core, here : () -> setti
     }
   }
   let body = fn() {
-    let preview = settings::flag(notify(), "preview") || settings::field(notify(), "preview") is Option::None
+    let preview = match notify() { Some(n) => n.preview; None => true }
     if !preview {
       sf::t("web-pages.notifications.hidden." + kind())
     } else {
@@ -496,7 +541,7 @@ fn app_icon_name() -> String {
 /// A kind of thing that happens (KindRow) as nodes: what tells of it in a line, opened (kind_open), each way on or off (a
 /// done turn's banner: off, while away, always), as they change; the services left up long, what says where they are
 /// (the sidebar's foot's 运行中: never the bell).
-fn kind_row_node(k : view::View, core : settings::Core, notify : () -> Option[codec::Json], on : () -> Bool, kind : String) -> Unit {
+fn kind_row_node(k : view::View, core : settings::Core, notify : () -> Option[core_bus::TypedNotifyView], on : () -> Bool, kind : String) -> Unit {
   let bell = kind == "services"
   let banner_only = kind == "billed"
   let badge = fn(kind : String) { badge_kind(core, kind) }

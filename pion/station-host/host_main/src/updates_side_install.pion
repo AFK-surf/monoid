@@ -239,8 +239,19 @@ fn look_beside(w : World, logins : host_upkeep::MachineLogins, data : String, ap
 fn Updates::heal(self : Updates, w : World, s : Scope, kind : String, gen : Int, plan : How) -> Unit {
   let item = self.items.get(kind).unwrap_or(empty_item())
   if item.installed || item.updating is Some(_) || self.runtime_gen.get(kind).unwrap_or(0) != gen || self.items.get("station").unwrap_or(empty_item()).updating is Some(_) { return }
+  match self.busy {
+    Some(plane) => if !plane.try_begin_work() { return }
+    None => ()
+  }
   host_upkeep::station_log_warn(w, "updates", "a runtime's command is missing, its install stopped half way: installed again", [("runtime", base_codec::json_str(kind))])
   let (gen, task_stop, prev_done, done) = self.begin_runtime_task(kind)
   self.set(w, kind, fn(i : Item) -> Unit { i.updating = Some(clock_now_ms(w)); i.progress = None; i.percent = None; i.failed = None; i.done = None })
+  match self.busy {
+    Some(plane) => {
+      plane.busy_updates(true)
+      plane.end_begin_work()
+    }
+    None => ()
+  }
   self.run_runtime(w, s, kind, gen, task_stop, prev_done, done, plan, false, heal=true)
 }

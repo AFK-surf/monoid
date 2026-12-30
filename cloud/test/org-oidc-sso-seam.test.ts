@@ -397,7 +397,7 @@ test("push degrades unverified sid notifications without chat title/body while k
 
   const payloadBody = JSON.stringify({
     workspace: corp,
-    notices: [{ kind: "message", session: "s1", title: "Acme Q4 Secret Plan", text: "Top secret payload", by: "Ada", to: ["lin@example.com"], at: h.now() * 1000 }],
+    notices: [{ kind: "message", session: "s1", title: "Acme Q4 Secret Plan", text: "Top secret payload", by: "Ada Lovelace", to: ["lin@example.com"], at: h.now() * 1000 }],
   });
   const ts = h.now();
   const bodyHash = createHash("sha256").update(payloadBody).digest("hex");
@@ -426,7 +426,7 @@ test("push degrades unverified sid notifications without chat title/body while k
   assert.equal(msgVerified.title, "Acme Q4 Secret Plan");
   assert.match(msgVerified.body ?? "", /Top secret payload/);
   assert.equal(msgUnverified.title, "Company verification required");
-  assert.doesNotMatch(JSON.stringify(msgUnverified), /Secret Plan|Top secret|Ada/i);
+  assert.doesNotMatch(JSON.stringify(msgUnverified), /Secret Plan|Top secret|Ada Lovelace/i);
   assert.equal(msgUnverified.tag, msgVerified.tag, "degraded push must keep the exact same collapsing tag");
 
   // Missed-schedule push also degrades for unverified sid without leaking the station name.

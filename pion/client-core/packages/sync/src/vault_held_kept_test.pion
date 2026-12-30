@@ -110,10 +110,11 @@ test "vault held kept: one parse for each generation, any write of the table or 
   let n = w.sh.ran.length()
   let b = vhk_held(core)
   vt_must(physical_equal(a, b) && vhk_pref_reads(w, n) == 0, "the same generation read once")
-  // (a write of the table as raw SQL, of another key too, reads it again)
+  // (a write of the table as raw SQL, of another key too, reads `raw` again via `store::get_workspace_pref`,
+  // and skips re-parsing `vault_core::held_of` when the `(ws, "vault")` value itself is unchanged)
   mt_run(core.db, store::sql_pref_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str("other"), base_codec::json_str("1")])
   let c = vhk_held(core)
-  vt_must(!physical_equal(a, c) && c.text() == a.text(), "another key's write: read again, the same record")
+  vt_must(physical_equal(a, c) && c.text() == a.text(), "another key's write: same raw skips re-parse")
   vhk_put(core, "{\"keeps\":[\"b\"]}")
   vt_must(vhk_held(core).text() == "{\"keeps\":[\"b\"]}", "a raw write is read")
   // (a write rolled back: what is kept after is what was before)
@@ -138,7 +139,7 @@ test "vault held kept: never from a read-only or unverified handle, a failed rea
   let w = vhk_open("vhk-refused")
   let core = w.core
   vhk_put(core, "{\"keeps\":[\"a\"]}")
-  core.vault.held_kept.clear()
+  core.vault.held_clear()
   core.db.set_read_only(true)
   let _ = vhk_held(core)
   let n = w.sh.ran.length()
@@ -326,17 +327,45 @@ test "vault held kept: an ask to join of someone taken out is refused though one
   core.stop()
 }
 
-test "vault held kept: at most eight workspaces held, a ninth lets the rest go" {
+test "vault held kept: at most 64 workspaces held, a 65th evicts oldest FIFO" {
   let w = vhk_open("vhk-most")
   let core = w.core
-  for i in 0..<8 {
+  for i in 0..<64 {
     let _ = core.vault_held("ws-" + i.to_string())
   }
-  vt_must(core.vault.held_kept.length() == 8, "eight held")
+  vt_must(core.vault.held_kept.length() == 64 && core.vault.held_order.length() == 64, "64 held")
   let _ = core.vault_held("ws-3")
-  vt_must(core.vault.held_kept.length() == 8, "one held read again lets none go")
-  let _ = core.vault_held("ws-8")
-  vt_must(core.vault.held_kept.length() == 1 && core.vault.held_kept.contains("ws-8"), "a ninth: the rest let go")
+  vt_must(core.vault.held_kept.length() == 64, "one held read again lets none go")
+  let _ = core.vault_held("ws-64")
+  vt_must(core.vault.held_kept.length() == 64 && !core.vault.held_kept.contains("ws-0") && core.vault.held_kept.contains("ws-1") && core.vault.held_kept.contains("ws-64"), "a 65th evicts oldest ws-0 only")
+  core.stop()
+}
+
+test "vault held kept: byte budget evicts oldest FIFO and retains a single entry past 8 MB" {
+  let w = vhk_open("vhk-bytes")
+  let core = w.core
+  let guard_ = store::DbGuard::new(["workspace_pref"], require_trusted=true)
+  let _ = guard_.settle(core.db)
+  let empty = match vault_core::held_of("ws-b0", None) { Ok(h) => h; Err(e) => panic(e.to_string()) }
+  let mb5 = 5 * 1024 * 1024
+  core.vault.held_order.push("ws-b0")
+  core.vault.held_raw_bytes = mb5
+  core.vault.held_kept.set("ws-b0", VaultHeldKept::{ db: core.db, guard_, row: true, raw: None, raw_bytes: mb5, held: empty })
+  let mut chunk = "0123456789abcdef"
+  for _ in 0..<19 {
+    chunk = chunk + chunk
+  }
+  // chunk is 8 MiB (16 * 2^19 = 8,388,608 bytes); inserting ws-b1 must evict ws-b0.
+  core.vault_keep_held("ws-b1", guard_, true, Some(chunk), empty)
+  vt_must(!core.vault.held_kept.contains("ws-b0") && core.vault.held_kept.contains("ws-b1"), "8 MB budget evicts oldest entry")
+  vt_must(core.vault.held_raw_bytes == chunk.length(), "tracked bytes match retained entry")
+  // An entry larger than 8 MB still evicts older ones and retains itself.
+  let over = chunk + "x"
+  core.vault_keep_held("ws-b2", guard_, true, Some(over), empty)
+  vt_must(core.vault.held_kept.length() == 1 && core.vault.held_kept.contains("ws-b2"), "oversized single entry retained")
+  vt_must(core.vault.held_raw_bytes == over.length(), "tracked bytes match oversized entry")
+  core.vault.held_clear()
+  vt_must(core.vault.held_raw_bytes == 0 && core.vault.held_order.length() == 0, "clear resets byte count and order")
   core.stop()
 }
 
@@ -357,7 +386,10 @@ test "vault held kept: a record held of one database handle is never read of ano
   let guard_ = store::DbGuard::new(["workspace_pref"], require_trusted=true)
   let _ = guard_.settle(first)
   guard_.gens[0] = other.table_generation("workspace_pref")
-  core.vault.held_kept.set(LW_WS, VaultHeldKept::{ db: first, guard_, row: true, held: one })
+  core.vault.held_clear()
+  core.vault.held_order.push(LW_WS)
+  core.vault.held_raw_bytes = 17
+  core.vault.held_kept.set(LW_WS, VaultHeldKept::{ db: first, guard_, row: true, raw: Some("{\"keeps\":[\"one\"]}"), raw_bytes: 17, held: one })
   vt_must(vhk_held(core).text() == "{\"keeps\":[\"two\"]}", "the other handle's record read")
   core.db = first
   core.stop()

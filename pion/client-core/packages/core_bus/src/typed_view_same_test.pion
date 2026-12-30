@@ -446,3 +446,136 @@ test "boardDrafts round-trips exact fields, handles null/omitted optionals, vali
   }
   if same_view(Some(TypedView::BoardDrafts(view)), None) { panic("boardDrafts equated with None") }
 }
+
+test "filesTabs round-trips exact fields, validates exact u32 front bounds, ignores extra keys, and rejects bad shapes" {
+  let raw = "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"},{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs\"}],\"front\":1},{\"id\":\"t1\",\"panes\":[{\"station\":\"ws1/st2\",\"root\":\"/\",\"path\":\"\"}],\"front\":0}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs\"}}"
+  guard view_read("filesTabs", raw) is Some(TypedView::FilesTabs(view)) else {
+    panic("filesTabs not read")
+  }
+  if !is_view_topic("filesTabs") { panic("filesTabs must be a view topic") }
+  if view_is_sensitive(TypedView::FilesTabs(view)) { panic("filesTabs must not be sensitive") }
+  let (name, text) = view_text(TypedView::FilesTabs(view))
+  if name != "filesTabs" || text != raw {
+    panic("filesTabs round-trip mismatch:\ngot:  " + text + "\nwant: " + raw)
+  }
+  for pair in [
+    ("0", "0"),
+    ("-0.0", "0"),
+    ("1e2", "100"),
+    ("2147483648", "2147483648"),
+    ("4294967295", "4294967295"),
+  ] {
+    let s = "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}],\"front\":" + pair.0 + "}],\"current\":\"t0\",\"front\":{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}}"
+    guard view_read("filesTabs", s) is Some(TypedView::FilesTabs(vi)) else {
+      panic("valid u32 front rejected: " + pair.0)
+    }
+    let want = "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}],\"front\":" + pair.1 + "}],\"current\":\"t0\",\"front\":{\"station\":\"ws/s\",\"root\":\"/\",\"path\":\"\"}}"
+    if view_text(TypedView::FilesTabs(vi)).1 != want {
+      panic("front emit mismatch for " + pair.0 + ": " + view_text(TypedView::FilesTabs(vi)).1)
+    }
+  }
+  let with_extra = "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\",\"path\":\"\",\"ep\":1}],\"front\":0,\"et\":true}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\",\"ef\":2},\"ev\":[]}"
+  guard view_read("filesTabs", with_extra) is Some(TypedView::FilesTabs(vx)) else {
+    panic("filesTabs extra keys rejected")
+  }
+  if view_text(TypedView::FilesTabs(vx)).1 != "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}],\"front\":0}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}" {
+    panic("filesTabs extra keys leaked: " + view_text(TypedView::FilesTabs(vx)).1)
+  }
+  for bad in [
+    "{}",
+    "null",
+    "[]",
+    "{\"tabs\":null,\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[],\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[],\"current\":\"t0\"}",
+    "{\"tabs\":[],\"current\":null,\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}],\"front\":-1}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}],\"front\":4294967296}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}],\"front\":4294967295.0000001}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}],\"front\":0.0000001}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}],\"front\":1.5}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}],\"front\":\"0\"}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}],\"front\":null}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+    "{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"s\",\"root\":\"/\"}],\"front\":0}],\"current\":\"t0\",\"front\":{\"station\":\"s\",\"root\":\"/\",\"path\":\"\"}}",
+  ] {
+    if view_read("filesTabs", bad) is Some(_) { panic("invalid filesTabs accepted: " + bad) }
+  }
+  let t0 = view.tabs.items[0]
+  let t1 = view.tabs.items[1]
+  let same = TypedView::FilesTabs(TypedFilesTabsView::{ tabs: Rows::of([t0, t1]), current: view.current, front: view.front })
+  if !same_view(Some(TypedView::FilesTabs(view)), Some(same)) { panic("same filesTabs differed") }
+  if same_view(Some(TypedView::FilesTabs(view)), Some(TypedView::FilesTabs(TypedFilesTabsView::{ ..view, current: "t1" }))) { panic("changed current equated") }
+  if same_view(Some(TypedView::FilesTabs(view)), Some(TypedView::FilesTabs(TypedFilesTabsView::{ ..view, front: TypedFilesPane::{ ..view.front, path: "other" } }))) { panic("changed front pane equated") }
+  if same_view(Some(TypedView::FilesTabs(view)), Some(TypedView::FilesTabs(TypedFilesTabsView::{ ..view, tabs: Rows::of([TypedFilesTab::{ ..t0, front: 0L }, t1]) }))) { panic("changed tab front equated") }
+}
+
+test "drivePlace round-trips exact fields, omits None of, accepts null of, validates exact i64 changed and finite doubles" {
+  let raw = "{\"at\":1234.5,\"of\":9999.25,\"changed\":1798619275483}"
+  guard view_read("drivePlace", raw) is Some(TypedView::DrivePlace(view)) else {
+    panic("drivePlace not read")
+  }
+  if !is_view_topic("drivePlace") { panic("drivePlace must be a view topic") }
+  if view_is_sensitive(TypedView::DrivePlace(view)) { panic("drivePlace must not be sensitive") }
+  let (name, text) = view_text(TypedView::DrivePlace(view))
+  if name != "drivePlace" || text != raw {
+    panic("drivePlace round-trip mismatch:\ngot:  " + text + "\nwant: " + raw)
+  }
+  for s in [
+    "{\"at\":10,\"changed\":1}",
+    "{\"at\":10,\"of\":null,\"changed\":1,\"extra\":true}",
+  ] {
+    guard view_read("drivePlace", s) is Some(TypedView::DrivePlace(vo)) else {
+      panic("drivePlace optional of rejected: " + s)
+    }
+    if vo.of is Some(_) { panic("expected None of for: " + s) }
+    if view_text(TypedView::DrivePlace(vo)).1 != "{\"at\":10,\"changed\":1}" {
+      panic("omitted of emit mismatch: " + view_text(TypedView::DrivePlace(vo)).1)
+    }
+  }
+  for pair in [
+    ("0", "0"),
+    ("-0.0", "0"),
+    ("1e2", "100"),
+    ("-9223372036854775808", "-9223372036854775808"),
+    ("9223372036854775807", "9223372036854775807"),
+  ] {
+    let s = "{\"at\":0,\"changed\":" + pair.0 + "}"
+    guard view_read("drivePlace", s) is Some(TypedView::DrivePlace(vi)) else {
+      panic("valid i64 changed rejected: " + pair.0)
+    }
+    if view_text(TypedView::DrivePlace(vi)).1 != "{\"at\":0,\"changed\":" + pair.1 + "}" {
+      panic("changed emit mismatch for " + pair.0 + ": " + view_text(TypedView::DrivePlace(vi)).1)
+    }
+  }
+  for bad in [
+    "{}",
+    "null",
+    "[]",
+    "{\"changed\":1}",
+    "{\"at\":null,\"changed\":1}",
+    "{\"at\":\"10\",\"changed\":1}",
+    "{\"at\":1e400,\"changed\":1}",
+    "{\"at\":10,\"of\":\"99\",\"changed\":1}",
+    "{\"at\":10,\"of\":1e400,\"changed\":1}",
+    "{\"at\":10}",
+    "{\"at\":10,\"changed\":null}",
+    "{\"at\":10,\"changed\":\"1\"}",
+    "{\"at\":10,\"changed\":1.5}",
+    "{\"at\":10,\"changed\":1e-1}",
+    "{\"at\":10,\"changed\":9223372036854775808}",
+    "{\"at\":10,\"changed\":-9223372036854775809}",
+    "{\"at\":10,\"changed\":1e20}",
+  ] {
+    if view_read("drivePlace", bad) is Some(_) { panic("invalid drivePlace accepted: " + bad) }
+  }
+  let same = TypedView::DrivePlace(TypedDrivePlace::{ at: 1234.5, of: Some(9999.25), changed: 1798619275483L })
+  if !same_view(Some(TypedView::DrivePlace(view)), Some(same)) { panic("same drivePlace differed") }
+  for diff in [
+    TypedDrivePlace::{ ..view, at: 1235.0 },
+    TypedDrivePlace::{ ..view, of: None },
+    TypedDrivePlace::{ ..view, of: Some(10000.0) },
+    TypedDrivePlace::{ ..view, changed: 1798619275484L },
+  ] {
+    if same_view(Some(TypedView::DrivePlace(view)), Some(TypedView::DrivePlace(diff))) { panic("changed drivePlace equated") }
+  }
+}

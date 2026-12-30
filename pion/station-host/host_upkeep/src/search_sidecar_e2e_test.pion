@@ -769,13 +769,15 @@ test "search sidecar e2e: P2 same-connection append refreshes candidates and sca
   let rc = SearchReadConn::new()
   let client = builders_core::ShellClient::new()
   let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  // Non-ASCII cased word keeps chat_prefilter_term=None so the stepper walks full P2 windows
+  // (threads 1..128 -> P2 -> thread 129) while the message sidecar remains active.
   let stepper = builders_search::ReadingStepper::new(
-    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("windowneedle"), 10, 0,
+    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("caféwindowneedle"), 10, 0,
     sidecar_db=rc.acquire_sidecar(dir), expected_main_file_id=sql_db::file_id_of(path),
   )
   debug_assert(stepper.step(db, client) is Yielded, "P2 after 128 quiet threads")
   debug_assert(stepper.sidecar_telemetry().0 == "hit", "indexed window")
-  sse_add_entry(db, 129L, 1L, "message", None, "windowneedle", "[]", 2L)
+  sse_add_entry(db, 129L, 1L, "message", None, "caféwindowneedle", "[]", 2L)
   for _ in 0..<50 {
     match stepper.step(db, client) {
       builders_search::ReadStepResult::Finished => break
@@ -983,9 +985,8 @@ test "search sidecar e2e: one PRAGMA data_version a step outside savepoints, eac
     sse_cleanup(dir)
     (dv_calls, dv_after_pin, steps)
   }
-  // The candidates' first read (1) and the window's savepoint pin (1), which sets what the step's later checks take: no
-  // thread reads one of its own, however many the window holds (4 before: 3 and 6). Unbounded, each thread yields at
-  // P1 and its step resumed in ThreadsInThread reads once outside a savepoint (10 before).
+  // PR11 adds the `search_chat_cands` savepoint pin (1) and the post-P3 `ensure_cand_reval` check (1):
+  // still O(1) with respect to thread count inside a window (4 for both 1 and 4 bounded threads).
   let got = [run_quiet("dv-win-1", 1, true), run_quiet("dv-win-4", 4, true), run_quiet("dv-win-4-unb", 4, false)]
   let mut said = ""
   for g in got {
@@ -995,9 +996,9 @@ test "search sidecar e2e: one PRAGMA data_version a step outside savepoints, eac
   let (dv1, after1, _) = got[0]
   let (dv4, after4, _) = got[1]
   let (dvu, afteru, _) = got[2]
-  debug_assert(dv1 == 2 && after1 == 1, "bounded 1 thread: init + pin:" + said)
-  debug_assert(dv4 == 2 && after4 == 1, "bounded 4 threads: init + pin, none a thread:" + said)
-  debug_assert(dvu == 6 && afteru == 5, "unbounded 4 threads: init + pin + one a resumed step:" + said)
+  debug_assert(dv1 == 4 && after1 == 3, "bounded 1 thread: init + chat_cands pin + win pin + P3 reval:" + said)
+  debug_assert(dv4 == 4 && after4 == 3, "bounded 4 threads: init + chat_cands pin + win pin + P3 reval, none a thread:" + said)
+  debug_assert(dvu == 8 && afteru == 7, "unbounded 4 threads: init + chat_cands pin + win pin + one a resumed step + P3 reval:" + said)
 }
 
 test "search sidecar e2e: external append between P2 windows refreshes candidates at the savepoint pin" (w : World) {
@@ -1015,13 +1016,15 @@ test "search sidecar e2e: external append between P2 windows refreshes candidate
   let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
   let client = builders_core::ShellClient::new()
   let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  // Non-ASCII cased word keeps chat_prefilter_term=None so the stepper walks full P2 windows
+  // (threads 1..128 -> P2 -> thread 129) while the message sidecar remains active.
   let stepper = builders_search::ReadingStepper::new(
-    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("extwindowneedle"), 10, 0,
+    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("caféextwindowneedle"), 10, 0,
     sidecar_db=rc.acquire_sidecar(dir), expected_main_file_id=sql_db::file_id_of(path),
   )
   debug_assert(stepper.step(db, client) is Yielded, "P2 after 128 quiet threads")
   debug_assert(stepper.sidecar_telemetry().0 == "hit", "indexed window")
-  sse_add_entry(ext_db, 129L, 1L, "message", None, "extwindowneedle", "[]", 2L)
+  sse_add_entry(ext_db, 129L, 1L, "message", None, "caféextwindowneedle", "[]", 2L)
   for _ in 0..<50 {
     match stepper.step(db, client) {
       builders_search::ReadStepResult::Finished => break

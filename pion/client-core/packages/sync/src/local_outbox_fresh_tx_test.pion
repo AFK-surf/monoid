@@ -1,0 +1,1290 @@
+// Regression tests for `LocalOutbox` persistence over `in_fresh_outbox_tx` (`flush_soon` + `in_fresh_tx`)
+// and rollback/fail-closed behavior across writable, read-only, non-durable, outer tx, and mid-write failures.
+
+import "base_codec"
+import "effect"
+import "outbox"
+import "protocol"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn loft_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("local_outbox_fresh_tx_test: " + what)
+  }
+}
+
+struct LoftReq {
+  method_name : String
+  path : String
+  k : (effect::Exit[HttpReply]) -> Unit
+}
+
+struct LoftTransport {
+  reqs : Array[LoftReq]
+}
+
+fn LoftTransport::new() -> LoftTransport {
+  LoftTransport::{ reqs: [] }
+}
+
+fn LoftTransport::transport(self : LoftTransport) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      self.reqs.push(LoftReq::{ method_name: m, path: p, k: k })
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+fn LoftTransport::count(self : LoftTransport, method_name : String, path : String) -> Int {
+  let mut n = 0
+  for r in self.reqs {
+    if r.method_name == method_name && r.path == path { n += 1 }
+  }
+  n
+}
+
+fn LoftTransport::answer_last(self : LoftTransport, rt : effect::Runtime, method_name : String, path : String, status : Int, body : String) -> Unit {
+  let mut idx = -1
+  for i in 0..<self.reqs.length() {
+    if self.reqs[i].method_name == method_name && self.reqs[i].path == path {
+      idx = i
+    }
+  }
+  loft_must(idx >= 0, "missing request " + method_name + " " + path)
+  let r = self.reqs[idx]
+  let rest : Array[LoftReq] = []
+  for i in 0..<self.reqs.length() {
+    if i != idx { rest.push(self.reqs[i]) }
+  }
+  self.reqs.clear()
+  for item in rest { self.reqs.push(item) }
+  (r.k)(effect::Exit::Succeeded(HttpReply::{ status: status, headers: [], body: body.to_bytes() }))
+  let _ = rt.run_ready()
+}
+
+fn loft_sim_outbox(rt : effect::Runtime, name : String) -> (LocalOutbox, SimAccountDb, LoftTransport, outbox::FrameOutbox[CoreEvent]) {
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, name) {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("sql open failed: " + e.message)
+  }
+  let tr = LoftTransport::new()
+  let frames = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ob = LocalOutbox::new("st1", db, frames, tr.transport())
+  ob.set_online(true)
+  (ob, sim_db, tr, frames)
+}
+
+fn loft_real_outbox(rt : effect::Runtime, name : String) -> (LocalOutbox, sqlite_shell::SqliteShell, LoftTransport, outbox::FrameOutbox[CoreEvent]) {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name)
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("real sql open failed: " + e.message)
+  }
+  let tr = LoftTransport::new()
+  let frames = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ob = LocalOutbox::new("st1", db, frames, tr.transport())
+  ob.set_online(true)
+  (ob, sh, tr, frames)
+}
+
+fn loft_drain_events(frames : outbox::FrameOutbox[CoreEvent]) -> Array[CoreEvent] {
+  frames.take()
+}
+
+fn loft_entry(ob : LocalOutbox, st : String, th : Int, key : String) -> OutboxMessage {
+  match ob.outbox_entry(st, th, key) {
+    Some(m) => m
+    None => panic("missing outbox entry " + st + "/" + th.to_string() + "/" + key)
+  }
+}
+
+fn loft_is_bool(v : Option[base_codec::Json], want : Bool) -> Bool {
+  match v {
+    Some(base_codec::Json::Bool(b)) => b == want
+    _ => false
+  }
+}
+
+fn loft_has_rollback(events : Array[CoreEvent], client_key : String, code : String) -> Bool {
+  for ev in events {
+    match ev {
+      CoreEvent::OverlayRolledBack(_, ck, _, c, _) => if ck == client_key && c == code { return true }
+      _ => ()
+    }
+  }
+  false
+}
+
+fn loft_sched() -> (() -> Unit) -> (() -> Unit) {
+  fn(_fire : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+}
+
+fn loft_meta(db : sql::Sql, key : String) -> Option[String] {
+  match store::row_typed(db, "SELECT value FROM meta WHERE key = ?", [sql::SqlParam::Text(key)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("meta read failed: " + e.message)
+  }
+}
+
+fn loft_outbox_items(db : sql::Sql, st : String, th : Int) -> Array[base_codec::Json] {
+  match store::list_outbox_for_station(db, st) {
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        if row.thread == th {
+          match base_codec::json_parse(row.json) {
+            base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => return xs
+            _ => panic("outbox row is not json array")
+          }
+        }
+      }
+      []
+    }
+    sql::SqlResult::Err(e) => panic("outbox read failed: " + e.message)
+  }
+}
+
+fn loft_db_row_fresh(sh : sqlite_shell::SqliteShell, name : String, st : String, th : Int) -> Array[base_codec::Json] {
+  let db = match store::open_account_db(sh.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("reopen failed: " + e.message)
+  }
+  let items = loft_outbox_items(db, st, th)
+  db.close()
+  items
+}
+
+fn loft_seed_unreached_pair(ob : LocalOutbox, rt : effect::Runtime, st1 : String, st2 : String) -> (OutboxMessage, OutboxMessage, OutboxMessage) {
+  ob.set_online(false)
+  loft_must(ob.send_message(rt, 7, "u-1", "me", "first", 10L, station=Some(st1)) is sql::SqlResult::Ok(_), "seed u-1")
+  loft_must(ob.send_message(rt, 8, "u-2", "me", "second", 11L, station=Some(st2)) is sql::SqlResult::Ok(_), "seed u-2")
+  loft_must(ob.send_message(rt, 9, "f-1", "me", "final", 12L, station=Some(st1)) is sql::SqlResult::Ok(_), "seed f-1")
+  let m1 = loft_entry(ob, st1, 7, "u-1")
+  let m2 = loft_entry(ob, st2, 8, "u-2")
+  let mf = loft_entry(ob, st1, 9, "f-1")
+  ob.set_message_state(m1, "failed")
+  m1.unreached = true
+  m1.error = Some("net_1")
+  m1.raw_json = j_set_field(m1.raw_json, "errorCode", base_codec::json_obj([("key", base_codec::json_str("station.refused.readOnly"))]))
+  ob.set_message_state(m2, "failed")
+  m2.unreached = true
+  m2.error = Some("net_2")
+  m2.raw_json = j_set_field(m2.raw_json, "errorCode", base_codec::json_obj([("key", base_codec::json_str("station.refused.readOnly"))]))
+  ob.set_message_state(mf, "failed")
+  mf.unreached = false
+  mf.final_failed = true
+  mf.error = Some("bad")
+  (m1, m2, mf)
+}
+
+test "outbox fresh_tx [1]: keep_delivering refuses read-only, non-durable, and mid-write failure without posting" {
+  // (a) read-only handle
+  let rt = effect::Runtime::new()
+  let (ob, sim_db, tr, frames) = loft_sim_outbox(rt, "loft-kd-ro")
+  ob.set_online(false)
+  loft_must(ob.send_message(rt, 7, "kd-ro", "me", "hi", 100L) is sql::SqlResult::Ok(_), "queued")
+  let msg = loft_entry(ob, "st1", 7, "kd-ro")
+  loft_must(loft_is_bool(base_codec::json_get(msg.raw_json, "queued"), true), "starts queued")
+  ob.db.set_read_only(true)
+  let _ = loft_drain_events(frames)
+  ob.set_online(true)
+  let ok = ob.keep_delivering(msg)
+  loft_must(!ok, "read-only keep_delivering returns false")
+  loft_must(msg.state == "failed" && !msg.unreached, "marked non-unreached failed")
+  loft_must(msg.error == Some(OUTBOX_STORAGE + outbox_read_only_refusal().message), "read-only message: " + msg.error.unwrap_or(""))
+  loft_must(loft_is_bool(base_codec::json_get(msg.raw_json, "queued"), true), "queued restored to true")
+  loft_must(loft_has_rollback(loft_drain_events(frames), "kd-ro", "sql_error"), "emits rollback")
+  loft_must(tr.count("POST", "/threads/7/messages") == 0, "no POST on read-only")
+  ob.db.set_read_only(false)
+  // Retry then verify dispatch_message path also blocks POST when read-only.
+  loft_must(ob.retry_message(rt, "st1", 7, "kd-ro") is Ok(_), "retry while writable")
+  let _ = rt.run_ready()
+  loft_must(tr.count("POST", "/threads/7/messages") == 1, "writable retry sent")
+  sim_db.dispose()
+
+  // (b) non-durable handle
+  let rt2 = effect::Runtime::new()
+  let (ob2, sim2, tr2, frames2) = loft_sim_outbox(rt2, "loft-kd-nd")
+  ob2.set_online(false)
+  loft_must(ob2.send_message(rt2, 7, "kd-nd", "me", "hi", 100L) is sql::SqlResult::Ok(_), "queued nd")
+  let msg2 = loft_entry(ob2, "st1", 7, "kd-nd")
+  ob2.db.set_non_durable(true)
+  ob2.set_online(true)
+  let _ = loft_drain_events(frames2)
+  ob2.dispatch_message(rt2, msg2)
+  let _ = rt2.run_ready()
+  loft_must(msg2.state == "failed" && !msg2.unreached, "nd failed")
+  loft_must(msg2.error == Some(OUTBOX_STORAGE + outbox_non_durable_refusal().message), "nd message: " + msg2.error.unwrap_or(""))
+  loft_must(loft_is_bool(base_codec::json_get(msg2.raw_json, "queued"), true), "nd queued stays true")
+  loft_must(loft_has_rollback(loft_drain_events(frames2), "kd-nd", "sql_error"), "nd rollback event")
+  loft_must(tr2.count("POST", "/threads/7/messages") == 0, "no POST on non-durable")
+  loft_must(ob2.in_flight_thread_count() == 0, "flight slot cleared")
+  sim2.dispose()
+
+  // (c) mid-write failure restores original raw_json (queued: true, original after)
+  let rt3 = effect::Runtime::new()
+  let (ob3, sim3, tr3, frames3) = loft_sim_outbox(rt3, "loft-kd-mw")
+  ob3.set_online(false)
+  loft_must(ob3.send_message(rt3, 7, "kd-mw", "me", "hi", 100L) is sql::SqlResult::Ok(_), "queued mw")
+  let msg3 = loft_entry(ob3, "st1", 7, "kd-mw")
+  let before_raw = msg3.raw_json
+  sim3.fail_sql_contains = "INTO outbox"
+  ob3.set_online(true)
+  let _ = loft_drain_events(frames3)
+  ob3.dispatch_message(rt3, msg3)
+  let _ = rt3.run_ready()
+  sim3.fail_sql_contains = ""
+  loft_must(msg3.state == "failed" && !msg3.unreached, "mw failed")
+  loft_must(base_codec::json_eq(msg3.raw_json, before_raw), "mw raw_json restored")
+  loft_must(msg3.error.unwrap_or("").starts_with(OUTBOX_STORAGE), "mw storage prefix")
+  loft_must(loft_has_rollback(loft_drain_events(frames3), "kd-mw", "sql_error"), "mw rollback")
+  loft_must(tr3.count("POST", "/threads/7/messages") == 0, "no POST on mw")
+  loft_must(ob3.in_flight_thread_count() == 0, "mw slot released")
+  sim3.dispose()
+}
+
+test "outbox fresh_tx [2]: flush_offline and flush_station_offline restore snapshots on read-only and outer BEGIN" {
+  // (a) flush_offline under read_only=true and outer BEGIN
+  for mode in [0, 1] {
+    let rt = effect::Runtime::new()
+    let (ob, sim_db, tr, _) = loft_sim_outbox(rt, "loft-fo-" + mode.to_string())
+    let tr2 = LoftTransport::new()
+    ob.register_station_transport("st2", tr2.transport())
+    let (m1, m2, mf) = loft_seed_unreached_pair(ob, rt, "st1", "st2")
+    let raw1 = m1.raw_json
+    let raw2 = m2.raw_json
+    let failed_before = ob.failed_message_count
+    let errs : Array[(String, String)] = []
+    ob.on_error = fn(c : String, m : String) -> Unit { errs.push((c, m)) }
+    if mode == 0 {
+      ob.db.set_read_only(true)
+    } else {
+      loft_must(ob.db.exec("BEGIN") is sql::SqlResult::Ok(_), "outer BEGIN")
+    }
+    ob.set_online(true)
+    ob.flush_offline(rt)
+    let _ = rt.run_ready()
+    loft_must(m1.state == "failed" && m1.unreached && m1.error == Some("net_1") && base_codec::json_eq(m1.raw_json, raw1), "m1 restored")
+    loft_must(m2.state == "failed" && m2.unreached && m2.error == Some("net_2") && base_codec::json_eq(m2.raw_json, raw2), "m2 restored")
+    loft_must(mf.state == "failed" && mf.final_failed && mf.error == Some("bad"), "mf untouched")
+    loft_must(ob.failed_message_count == failed_before, "failed_message_count restored")
+    loft_must(errs.length() == 1 && errs[0].0 == "sql_error", "on_error called once with sql_error")
+    loft_must(tr.count("POST", "/threads/7/messages") == 0 && tr2.count("POST", "/threads/8/messages") == 0, "no POST on flush_offline failure")
+    if mode == 0 {
+      ob.db.set_read_only(false)
+    } else {
+      loft_must(ob.db.exec("ROLLBACK") is sql::SqlResult::Ok(_), "outer ROLLBACK")
+    }
+    ob.flush_offline(rt)
+    let _ = rt.run_ready()
+    loft_must(m1.state == "sending" && m2.state == "sending" && mf.final_failed, "recovered flush rearms")
+    loft_must(tr.count("POST", "/threads/7/messages") == 1 && tr2.count("POST", "/threads/8/messages") == 1, "recovered flush sends")
+    sim_db.dispose()
+  }
+
+  // (b) flush_station_offline under read_only=true and outer BEGIN
+  for mode in [0, 1] {
+    let rt = effect::Runtime::new()
+    let (ob, sim_db, tr, _) = loft_sim_outbox(rt, "loft-fso-" + mode.to_string())
+    let (m1, m2, mf) = loft_seed_unreached_pair(ob, rt, "st1", "st1")
+    let raw1 = m1.raw_json
+    let raw2 = m2.raw_json
+    let failed_before = ob.failed_message_count
+    let errs : Array[(String, String)] = []
+    ob.on_error = fn(c : String, m : String) -> Unit { errs.push((c, m)) }
+    if mode == 0 {
+      ob.db.set_read_only(true)
+    } else {
+      loft_must(ob.db.exec("BEGIN") is sql::SqlResult::Ok(_), "outer BEGIN st")
+    }
+    ob.flush_station_offline(rt, "st1")
+    let _ = rt.run_ready()
+    loft_must(m1.state == "failed" && m1.unreached && m1.error == Some("net_1") && base_codec::json_eq(m1.raw_json, raw1), "st m1 restored")
+    loft_must(m2.state == "failed" && m2.unreached && m2.error == Some("net_2") && base_codec::json_eq(m2.raw_json, raw2), "st m2 restored")
+    loft_must(mf.state == "failed" && mf.final_failed, "st mf untouched")
+    loft_must(ob.failed_message_count == failed_before, "st failed_message_count restored")
+    loft_must(errs.length() == 1 && errs[0].0 == "sql_error", "st on_error sql_error")
+    loft_must(tr.count("POST", "/threads/7/messages") == 0 && tr.count("POST", "/threads/8/messages") == 0, "no POST on flush_station_offline failure")
+    if mode == 0 {
+      ob.db.set_read_only(false)
+    } else {
+      loft_must(ob.db.exec("ROLLBACK") is sql::SqlResult::Ok(_), "outer ROLLBACK st")
+    }
+    ob.flush_station_offline(rt, "st1")
+    let _ = rt.run_ready()
+    loft_must(m1.state == "sending" && m2.state == "sending" && mf.final_failed, "st recovered rearms")
+    loft_must(tr.count("POST", "/threads/7/messages") == 1 && tr.count("POST", "/threads/8/messages") == 1, "st recovered sends")
+    sim_db.dispose()
+  }
+}
+
+test "outbox fresh_tx [3]: send/retry/discard/ack auto-flush top-level Soon and fail closed on Plain, Bare, and nested Soon" {
+  let rt = effect::Runtime::new()
+  let db_name = "loft-real-soon"
+  let (ob, sh, _, _) = loft_real_outbox(rt, db_name)
+  ob.set_online(false)
+
+  // (a) send_message with active top-level Soon commits both independently; later rollback_soon is a no-op.
+  let c0 = ob.db.soon_commit_count()
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('soon_1', 'v1')", [], loft_sched()) is sql::SqlResult::Ok(_), "run_soon 1")
+  loft_must(ob.db.has_soon_open(), "soon open 1")
+  loft_must(ob.send_message(rt, 7, "s-1", "me", "one", 10L) is sql::SqlResult::Ok(_), "send flushes soon")
+  loft_must(!ob.db.has_soon_open() && ob.db.soon_commit_count() == c0 + 1L, "soon flushed by send")
+  ob.db.rollback_soon()
+  loft_must(loft_meta(ob.db, "soon_1") == Some("v1"), "soon_1 physically committed")
+  loft_must(loft_db_row_fresh(sh, db_name, "st1", 7).length() == 1, "send persisted on disk")
+
+  // (b) keep_message_ack with active top-level Soon commits both independently.
+  let c1 = ob.db.soon_commit_count()
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('soon_2', 'v2')", [], loft_sched()) is sql::SqlResult::Ok(_), "run_soon 2")
+  loft_must(ob.keep_message_ack("st1", 7, "s-1", 42), "ack flushes soon")
+  loft_must(!ob.db.has_soon_open() && ob.db.soon_commit_count() == c1 + 1L, "soon flushed by ack")
+  ob.db.rollback_soon()
+  loft_must(loft_meta(ob.db, "soon_2") == Some("v2"), "soon_2 physically committed")
+  let ack_items = loft_db_row_fresh(sh, db_name, "st1", 7)
+  loft_must(ack_items.length() == 1 && j_opt_str(ack_items[0], "state") == Some("sent"), "ack persisted on disk")
+
+  // (c) retry_message with active top-level Soon commits both independently.
+  loft_must(ob.send_message(rt, 7, "s-2", "me", "two", 20L) is sql::SqlResult::Ok(_), "send s-2")
+  let m2 = loft_entry(ob, "st1", 7, "s-2")
+  ob.set_message_state(m2, "failed")
+  m2.unreached = true
+  m2.error = Some("temp")
+  let c2 = ob.db.soon_commit_count()
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('soon_3', 'v3')", [], loft_sched()) is sql::SqlResult::Ok(_), "run_soon 3")
+  loft_must(ob.retry_message(rt, "st1", 7, "s-2") is Ok(_), "retry flushes soon")
+  loft_must(!ob.db.has_soon_open() && ob.db.soon_commit_count() == c2 + 1L, "soon flushed by retry")
+  ob.db.rollback_soon()
+  loft_must(loft_meta(ob.db, "soon_3") == Some("v3"), "soon_3 physically committed")
+  let retry_items = loft_db_row_fresh(sh, db_name, "st1", 7)
+  loft_must(retry_items.length() == 2 && j_opt_str(retry_items[1], "state") == Some("sending"), "retry persisted on disk")
+
+  // (d) discard_message with active top-level Soon commits both independently.
+  let c3 = ob.db.soon_commit_count()
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('soon_4', 'v4')", [], loft_sched()) is sql::SqlResult::Ok(_), "run_soon 4")
+  loft_must(ob.discard_message(rt, "st1", 7, "s-2") is Ok(_), "discard flushes soon")
+  loft_must(!ob.db.has_soon_open() && ob.db.soon_commit_count() == c3 + 1L, "soon flushed by discard")
+  ob.db.rollback_soon()
+  loft_must(loft_meta(ob.db, "soon_4") == Some("v4"), "soon_4 physically committed")
+  loft_must(loft_db_row_fresh(sh, db_name, "st1", 7).length() == 1, "discard persisted on disk")
+
+  // (e) Outer Plain, Bare, and nested Soon reject all four and roll back memory and disk cleanly.
+  loft_must(ob.send_message(rt, 7, "s-3", "me", "three", 30L) is sql::SqlResult::Ok(_), "send s-3")
+  let m3 = loft_entry(ob, "st1", 7, "s-3")
+  ob.set_message_state(m3, "failed")
+  m3.unreached = true
+  m3.error = Some("orig")
+  loft_must(ob.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.write_thread_outbox_in_burst(b, "st1", 7)
+  }) is sql::SqlResult::Ok(_), "persist s-3 failed baseline")
+  let disk_before = loft_db_row_fresh(sh, db_name, "st1", 7)
+  loft_must(disk_before.length() == 2 && j_opt_str(disk_before[1], "state") == Some("failed"), "s-3 starts failed on disk")
+  let orig_raw = m3.raw_json
+  for mode in [0, 1, 2] {
+    let check_all = fn() -> Unit {
+      let count_before = ob.total_outbox_count()
+      let inline_called = [false]
+      ob.on_inline_uploaded = fn(_s : String, _p : String, _t : String) -> Unit { inline_called[0] = true }
+      loft_must(ob.send_message(rt, 7, "ghost-" + mode.to_string(), "me", "ghost", 40L) is sql::SqlResult::Err(_), "send refused in mode " + mode.to_string())
+      loft_must(ob.total_outbox_count() == count_before && ob.outbox_entry("st1", 7, "ghost-" + mode.to_string()).is_none(), "no ghost message")
+      loft_must(ob.retry_message(rt, "st1", 7, "s-3") is Err(_), "retry refused in mode " + mode.to_string())
+      loft_must(m3.state == "failed" && m3.unreached && m3.error == Some("orig") && base_codec::json_eq(m3.raw_json, orig_raw), "retry rolled back")
+      loft_must(ob.discard_message(rt, "st1", 7, "s-3") is Err(_), "discard refused in mode " + mode.to_string())
+      loft_must(ob.outbox_entry("st1", 7, "s-3").is_some(), "discard kept message")
+      loft_must(!ob.keep_message_ack("st1", 7, "s-3", 99), "ack refused in mode " + mode.to_string())
+      loft_must(m3.state == "failed" && m3.seq.is_none() && base_codec::json_eq(m3.raw_json, orig_raw) && !inline_called[0], "ack rolled back")
+    }
+    if mode == 0 {
+      let b = sql::Burst::new(ob.db)
+      loft_must(b.begin() is sql::SqlResult::Ok(_), "plain begin")
+      check_all()
+      b.rollback()
+    } else if mode == 1 {
+      loft_must(ob.db.exec("BEGIN") is sql::SqlResult::Ok(_), "bare begin")
+      check_all()
+      loft_must(ob.db.exec("ROLLBACK") is sql::SqlResult::Ok(_), "bare rollback")
+    } else {
+      loft_must(ob.db.in_soon_tx(loft_sched(), fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+        check_all()
+        sql::SqlResult::Ok(())
+      }) is sql::SqlResult::Ok(_), "nested soon ok")
+      ob.db.rollback_soon()
+    }
+  }
+  loft_must(ob.outbox_entry("st1", 7, "s-3").is_some() && ob.total_outbox_count() == 2, "final memory intact")
+  let disk_after = loft_db_row_fresh(sh, db_name, "st1", 7)
+  loft_must(disk_after.length() == 2 && j_opt_str(disk_after[1], "state") == Some("failed"), "s-3 stays failed on disk")
+  ob.db.close()
+}
+
+test "outbox fresh_tx [4]: uploads_done and inline_uploaded roll back on SQL failure without deleting uploads or posting" {
+  // (a) dispatch_uploads Ok path fails to persist
+  let rt = effect::Runtime::new()
+  let (ob, sim_db, tr, frames) = loft_sim_outbox(rt, "loft-up-done")
+  let released_ids : Array[String] = []
+  ob.on_uploads_sent = fn(ids : Array[String]) -> Unit {
+    for id in ids { released_ids.push(id) }
+  }
+  let finish_upload : Array[(Result[Array[base_codec::Json], protocol::CoreError]) -> Unit] = []
+  ob.uploads_k = fn(_st : String, _due : Array[(String, String)], k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+    finish_upload.push(k)
+  }
+  let uploads = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("u-1")), ("name", base_codec::json_str("a.png"))])])
+  loft_must(ob.send_message(rt, 7, "up-k", "me", "pic", 10L, extra=[("uploads", uploads)]) is sql::SqlResult::Ok(_), "send upload msg")
+  let _ = rt.run_ready()
+  loft_must(finish_upload.length() == 1, "upload started")
+  let _ = loft_drain_events(frames)
+  sim_db.fail_sql_contains = "INTO outbox"
+  (finish_upload[0])(Ok([base_codec::json_obj([("name", base_codec::json_str("a.png")), ("path", base_codec::json_str("/u/a.png"))])]))
+  let _ = rt.run_ready()
+  sim_db.fail_sql_contains = ""
+  loft_must(released_ids.length() == 0, "on_uploads_sent must NOT run on SQL failure")
+  loft_must(tr.count("POST", "/threads/7/messages") == 0, "no POST on uploads_done failure")
+  loft_must(ob.in_flight_thread_count() == 0, "flight slot released")
+  let m = loft_entry(ob, "st1", 7, "up-k")
+  loft_must(m.state == "failed" && !m.unreached && m.error.unwrap_or("").starts_with(OUTBOX_STORAGE), "storage failure recorded")
+  loft_must(uploads_due(m).length() == 1 && uploads_due(m)[0].0 == "u-1", "original uploads restored")
+  loft_must(!json_arr_nonempty(m.raw_json, "attachments"), "attachments restored empty")
+  loft_must(loft_has_rollback(loft_drain_events(frames), "up-k", "sql_error"), "uploads_done rollback emitted")
+  sim_db.dispose()
+
+  // (b) dispatch_inline_upload Ok path fails to persist
+  let rt2 = effect::Runtime::new()
+  let (ob2, sim2, tr2, frames2) = loft_sim_outbox(rt2, "loft-in-done")
+  let inline_cb : Array[String] = []
+  ob2.on_inline_uploaded = fn(_st : String, path : String, _txt : String) -> Unit { inline_cb.push(path) }
+  let inline_ups = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("agi-1")), ("name", base_codec::json_str("paste.txt"))])])
+  loft_must(ob2.send_message(rt2, 7, "in-k", "me", "long text body", 20L, extra=[("uploads", inline_ups), ("inlineUpload", base_codec::json_str("agi-1"))]) is sql::SqlResult::Ok(_), "send inline msg")
+  let _ = rt2.run_ready()
+  loft_must(tr2.reqs.length() == 1 && tr2.reqs[0].path.starts_with("/uploads/parts"), "inline upload requested")
+  let up_path = tr2.reqs[0].path
+  let _ = loft_drain_events(frames2)
+  sim2.fail_sql_contains = "INTO outbox"
+  tr2.answer_last(rt2, "POST", up_path, 200, "{\"file\":{\"name\":\"paste.txt\",\"path\":\"/u/paste.txt\"}}")
+  sim2.fail_sql_contains = ""
+  loft_must(inline_cb.length() == 0, "on_inline_uploaded must NOT run on SQL failure")
+  loft_must(tr2.count("POST", "/threads/7/messages") == 0, "no POST on inline_uploaded failure")
+  loft_must(ob2.in_flight_thread_count() == 0, "inline flight slot released")
+  let m2 = loft_entry(ob2, "st1", 7, "in-k")
+  loft_must(m2.state == "failed" && !m2.unreached && m2.error.unwrap_or("").starts_with(OUTBOX_STORAGE), "inline storage failure recorded")
+  loft_must(inline_upload_due(m2).is_some(), "inline upload restored as due")
+  loft_must(ob2.inline_text_for_name("st1", "paste.txt") == Some("long text body"), "inline text index restored")
+  loft_must(loft_has_rollback(loft_drain_events(frames2), "in-k", "sql_error"), "inline rollback emitted")
+  sim2.dispose()
+}
+
+test "outbox fresh_tx [5]: uploads_refused and restore_send_failed(refused) mark refusal_dirty and block pump until flushed" {
+  // (a) uploads_refused
+  let rt = effect::Runtime::new()
+  let (ob, sim_db, tr, frames) = loft_sim_outbox(rt, "loft-up-ref")
+  let finish_upload : Array[(Result[Array[base_codec::Json], protocol::CoreError]) -> Unit] = []
+  ob.uploads_k = fn(_st : String, _due : Array[(String, String)], k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+    finish_upload.push(k)
+  }
+  let uploads = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("u-r")), ("name", base_codec::json_str("a.png"))])])
+  loft_must(ob.send_message(rt, 7, "ur-1", "me", "first", 10L, extra=[("uploads", uploads)]) is sql::SqlResult::Ok(_), "send ur-1")
+  loft_must(ob.send_message(rt, 7, "ur-2", "me", "second", 11L) is sql::SqlResult::Ok(_), "send ur-2")
+  let _ = rt.run_ready()
+  loft_must(finish_upload.length() == 1, "ur-1 upload started")
+  let _ = loft_drain_events(frames)
+  sim_db.fail_sql_contains = "INTO outbox"
+  (finish_upload[0])(Err(protocol::CoreError::{ code: "http_400", message: "bad file" }))
+  let _ = rt.run_ready()
+  loft_must(ob.has_dirty_refusal("st1", 7), "uploads_refused sets refusal_dirty")
+  loft_must(tr.count("POST", "/threads/7/messages") == 0, "ur-2 blocked while refusal dirty")
+  loft_must(loft_has_rollback(loft_drain_events(frames), "ur-1", "http_400"), "ur-1 rollback emitted")
+  sim_db.fail_sql_contains = ""
+  loft_must(ob.flush_refusal_if_dirty("st1", 7), "flush_refusal_if_dirty persists refusal")
+  loft_must(!ob.has_dirty_refusal("st1", 7), "refusal_dirty cleared")
+  let persisted = loft_outbox_items(ob.db, "st1", 7)
+  loft_must(persisted.length() == 2 && j_opt_str(persisted[0], "state") == Some("failed"), "ur-1 refusal persisted")
+  ob.pump_thread(rt, "st1", 7)
+  let _ = rt.run_ready()
+  loft_must(tr.count("POST", "/threads/7/messages") == 1, "ur-2 sent once refusal persisted")
+  sim_db.dispose()
+
+  // (b) restore_send_failed(refused=true)
+  let rt2 = effect::Runtime::new()
+  let (ob2, sim2, tr2, frames2) = loft_sim_outbox(rt2, "loft-rst-ref")
+  ob2.set_online(false)
+  loft_must(ob2.send_message(rt2, 7, "rs-1", "me", "first", 10L) is sql::SqlResult::Ok(_), "send rs-1")
+  loft_must(ob2.send_message(rt2, 7, "rs-2", "me", "second", 11L) is sql::SqlResult::Ok(_), "send rs-2")
+  let rs1 = loft_entry(ob2, "st1", 7, "rs-1")
+  ob2.set_online(true)
+  let _ = loft_drain_events(frames2)
+  sim2.fail_sql_contains = "INTO outbox"
+  ob2.restore_send_failed(rt2, rs1, "http_403", "denied", refused=true)
+  let _ = rt2.run_ready()
+  loft_must(ob2.has_dirty_refusal("st1", 7), "restore refused sets refusal_dirty")
+  loft_must(tr2.count("POST", "/threads/7/messages") == 0, "rs-2 blocked while restore refusal dirty")
+  loft_must(loft_has_rollback(loft_drain_events(frames2), "rs-1", "http_403"), "rs-1 rollback emitted")
+  sim2.fail_sql_contains = ""
+  loft_must(ob2.flush_refusal_if_dirty("st1", 7), "restore refusal flushed")
+  loft_must(!ob2.has_dirty_refusal("st1", 7), "restore refusal_dirty cleared")
+  let persisted2 = loft_outbox_items(ob2.db, "st1", 7)
+  loft_must(persisted2.length() == 2 && j_bool(persisted2[0], "restoreFailed"), "restoreFailed persisted")
+  ob2.pump_thread(rt2, "st1", 7)
+  let _ = rt2.run_ready()
+  loft_must(tr2.count("POST", "/threads/7/messages") == 1, "rs-2 sent once restore refusal persisted")
+  sim2.dispose()
+}
+
+test "outbox fresh_tx [6]: pending 4xx delete keeps op in memory on SQL failure and deletes on success" {
+  let rt = effect::Runtime::new()
+  let (ob, sim_db, tr, _) = loft_sim_outbox(rt, "loft-pend-4xx")
+  loft_must(ob.create_pending_chat(rt, "new:t1", "Title", 10L, station=Some("st1")) is sql::SqlResult::Ok(_), "create title-only pending")
+  let _ = rt.run_ready()
+  loft_must(tr.count("POST", "/sessions") == 1, "POST /sessions sent")
+  sim_db.fail_sql_contains = "DELETE FROM pending"
+  tr.answer_last(rt, "POST", "/sessions", 403, "{\"error\":\"forbidden\"}")
+  sim_db.fail_sql_contains = ""
+  let op = match ob.pending_of("new:t1") {
+    Some(o) => o
+    None => panic("pending op must stay in memory when DELETE fails")
+  }
+  loft_must(op.failed.unwrap_or("").starts_with(OUTBOX_STORAGE), "pending_failed records storage error: " + op.failed.unwrap_or(""))
+  loft_must(!op.making && !op.unsent, "not making and not unsent")
+  match store::list_pending_for_station(ob.db, "st1") {
+    sql::SqlResult::Ok(rows) => loft_must(rows.length() == 1 && rows[0].key == "new:t1", "pending row still in sqlite")
+    sql::SqlResult::Err(e) => panic("pending list failed: " + e.message)
+  }
+  // Retry and succeed the 4xx delete once DB accepts DELETE.
+  loft_must(ob.make_pending_again(rt, "new:t1") is Ok(true), "retry pending")
+  let _ = rt.run_ready()
+  tr.answer_last(rt, "POST", "/sessions", 403, "{\"error\":\"forbidden\"}")
+  loft_must(ob.pending_of("new:t1").is_none(), "pending removed after DELETE commits")
+  match store::list_pending_for_station(ob.db, "st1") {
+    sql::SqlResult::Ok(rows) => loft_must(rows.length() == 0, "pending row deleted from sqlite")
+    sql::SqlResult::Err(e) => panic("pending list failed: " + e.message)
+  }
+  sim_db.dispose()
+}
+
+test "outbox fresh_tx [7]: mark_message_transient_failed sets refusal_dirty on SQL error without polluting refused_keys" {
+  let rt = effect::Runtime::new()
+  let (ob, sim_db, _, _) = loft_sim_outbox(rt, "loft-trans-dirty")
+  ob.set_online(false)
+  loft_must(ob.send_message(rt, 7, "tf-1", "me", "hello", 10L) is sql::SqlResult::Ok(_), "send tf-1")
+  let m1 = loft_entry(ob, "st1", 7, "tf-1")
+  sim_db.fail_sql_contains = "INTO outbox"
+  ob.mark_message_transient_failed(m1, "network_error", "offline", SendFailure::PostFailed)
+  sim_db.fail_sql_contains = ""
+  loft_must(ob.has_dirty_refusal("st1", 7), "transient fail marks refusal_dirty on SQL err")
+  loft_must(ob.refused_keys("st1", 7).length() == 0, "refused_keys unaffected")
+  loft_must(ob.flush_refusal_if_dirty("st1", 7), "flush clears transient dirty")
+  loft_must(!ob.has_dirty_refusal("st1", 7), "dirty cleared")
+  sim_db.dispose()
+}
+
+test "outbox fresh_tx [8]: in_fresh_outbox_tx latches db0 across flush_soon switch_db" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "loft-sw-a")
+  seed_empty_account(sh, "loft-sw-b")
+  let db_a = match store::open_account_db(sh.sh, "loft-sw-a") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open db_a: " + e.message)
+  }
+  let db_b = match store::open_account_db(sh.sh, "loft-sw-b") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open db_b: " + e.message)
+  }
+  let tr = LoftTransport::new()
+  let frames = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ob = LocalOutbox::new("st1", db_a, frames, tr.transport())
+  ob.set_online(false)
+  loft_must(db_a.run_soon("INSERT INTO meta VALUES ('sw_a', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon on db_a")
+  db_a.on_soon_before_commit("switch-to-b", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.switch_db(db_b)
+    sql::SqlResult::Ok(())
+  })
+  match ob.create_pending_chat(rt, "new:sw", "Switch Test", 10L, station=Some("st1")) {
+    sql::SqlResult::Err(e) => loft_must(e.message.contains("outbox database switched"), "unexpected err: " + e.message)
+    sql::SqlResult::Ok(_) => panic("must reject switched db")
+  }
+  loft_must(loft_meta(db_a, "sw_a") == Some("1"), "db_a soon committed on db_a")
+  match store::list_pending_for_station(db_a, "st1") {
+    sql::SqlResult::Ok(rows) => loft_must(rows.length() == 0, "db_a pending stays empty")
+    sql::SqlResult::Err(e) => panic("list db_a pending: " + e.message)
+  }
+  match store::list_pending_for_station(db_b, "st1") {
+    sql::SqlResult::Ok(rows) => loft_must(rows.length() == 0, "db_b must receive 0 pending rows")
+    sql::SqlResult::Err(e) => panic("list db_b pending: " + e.message)
+  }
+  db_a.close()
+  db_b.close()
+}
+
+test "outbox fresh_tx [9]: send_message keeps message out of memory until commit so flush_soon reentry cannot POST" {
+  let rt = effect::Runtime::new()
+  let db_name = "loft-send-reenter"
+  let (ob, sh, tr, _) = loft_real_outbox(rt, db_name)
+  ob.set_online(true)
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('sr_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon")
+  let reentered = [false]
+  ob.db.on_soon_before_commit("reenter-flush", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    reentered[0] = true
+    ob.flush_offline(rt)
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort soon" })
+  })
+  loft_must(ob.send_message(rt, 7, "ghost-reenter", "me", "nope", 10L) is sql::SqlResult::Err(_), "send fails when soon aborts")
+  let _ = rt.run_ready()
+  loft_must(reentered[0], "flush_soon callback ran")
+  loft_must(tr.count("POST", "/threads/7/messages") == 0, "no HTTP POST emitted during aborted send")
+  loft_must(ob.total_outbox_count() == 0 && ob.outbox_entry("st1", 7, "ghost-reenter").is_none(), "no ghost message in memory")
+  loft_must(loft_db_row_fresh(sh, db_name, "st1", 7).length() == 0, "no ghost message on disk")
+  ob.db.close()
+}
+
+test "outbox fresh_tx [10]: uploads and inline upload refuse non_durable and never overwrite switched or replaced slot" {
+  // (a) dispatch_uploads refuses non_durable before calling on_uploads_sent
+  let rt = effect::Runtime::new()
+  let (ob, sim_db, tr, frames) = loft_sim_outbox(rt, "loft-up-nd")
+  let released_ids : Array[String] = []
+  ob.on_uploads_sent = fn(ids : Array[String]) -> Unit {
+    for id in ids { released_ids.push(id) }
+  }
+  let finish_upload : Array[(Result[Array[base_codec::Json], protocol::CoreError]) -> Unit] = []
+  ob.uploads_k = fn(_st : String, _due : Array[(String, String)], k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+    finish_upload.push(k)
+  }
+  let uploads = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("u-nd")), ("name", base_codec::json_str("a.png"))])])
+  loft_must(ob.send_message(rt, 7, "up-nd", "me", "pic", 10L, extra=[("uploads", uploads)]) is sql::SqlResult::Ok(_), "send up-nd")
+  let _ = rt.run_ready()
+  loft_must(finish_upload.length() == 1, "up-nd started")
+  let _ = loft_drain_events(frames)
+  ob.db.set_non_durable(true)
+  (finish_upload[0])(Ok([base_codec::json_obj([("name", base_codec::json_str("a.png")), ("path", base_codec::json_str("/u/a.png"))])]))
+  let _ = rt.run_ready()
+  loft_must(released_ids.length() == 0, "on_uploads_sent must NOT run when non_durable")
+  loft_must(tr.count("POST", "/threads/7/messages") == 0, "no POST when non_durable")
+  loft_must(ob.in_flight_thread_count() == 0, "slot released on non_durable")
+  let m_nd = loft_entry(ob, "st1", 7, "up-nd")
+  loft_must(m_nd.state == "failed" && !m_nd.unreached && m_nd.error == Some(OUTBOX_STORAGE + outbox_non_durable_refusal().message), "non_durable error recorded")
+  sim_db.dispose()
+
+  // (b) dispatch_inline_upload refuses non_durable before calling on_inline_uploaded
+  let rt2 = effect::Runtime::new()
+  let (ob2, sim2, tr2, frames2) = loft_sim_outbox(rt2, "loft-in-nd")
+  let inline_cb : Array[String] = []
+  ob2.on_inline_uploaded = fn(_st : String, path : String, _txt : String) -> Unit { inline_cb.push(path) }
+  let inline_ups = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("agi-nd")), ("name", base_codec::json_str("paste.txt"))])])
+  loft_must(ob2.send_message(rt2, 7, "in-nd", "me", "long text body", 20L, extra=[("uploads", inline_ups), ("inlineUpload", base_codec::json_str("agi-nd"))]) is sql::SqlResult::Ok(_), "send in-nd")
+  let _ = rt2.run_ready()
+  let up_path = tr2.reqs[0].path
+  let _ = loft_drain_events(frames2)
+  ob2.db.set_non_durable(true)
+  tr2.answer_last(rt2, "POST", up_path, 200, "{\"file\":{\"name\":\"paste.txt\",\"path\":\"/u/paste.txt\"}}")
+  loft_must(inline_cb.length() == 0, "on_inline_uploaded must NOT run when non_durable")
+  loft_must(tr2.count("POST", "/threads/7/messages") == 0, "no inline POST when non_durable")
+  loft_must(ob2.in_flight_thread_count() == 0, "inline slot released on non_durable")
+  let m2_nd = loft_entry(ob2, "st1", 7, "in-nd")
+  loft_must(m2_nd.state == "failed" && !m2_nd.unreached && m2_nd.error == Some(OUTBOX_STORAGE + outbox_non_durable_refusal().message), "inline non_durable error recorded")
+  sim2.dispose()
+
+  // (c) dispatch_uploads failure callback after switch_db + new same-key slot leaves new slot intact
+  let rt3 = effect::Runtime::new()
+  let sh3 = sqlite_shell::SqliteShell::new(rt3)
+  seed_empty_account(sh3, "loft-up-sw-a")
+  seed_empty_account(sh3, "loft-up-sw-b")
+  let db3a = match store::open_account_db(sh3.sh, "loft-up-sw-a") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open db3a: " + e.message)
+  }
+  let db3b = match store::open_account_db(sh3.sh, "loft-up-sw-b") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open db3b: " + e.message)
+  }
+  let tr3 = LoftTransport::new()
+  let frames3 = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ob3 = LocalOutbox::new("st1", db3a, frames3, tr3.transport())
+  ob3.set_online(true)
+  let released3 : Array[String] = []
+  ob3.on_uploads_sent = fn(ids : Array[String]) -> Unit {
+    for id in ids { released3.push(id) }
+  }
+  let finish3 : Array[(Result[Array[base_codec::Json], protocol::CoreError]) -> Unit] = []
+  ob3.uploads_k = fn(_st : String, _due : Array[(String, String)], k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+    finish3.push(k)
+  }
+  let ups3 = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("u-sw")), ("name", base_codec::json_str("a.png"))])])
+  loft_must(ob3.send_message(rt3, 7, "up-rep", "me", "old-slot", 10L, extra=[("uploads", ups3)]) is sql::SqlResult::Ok(_), "send old up-rep")
+  let _ = rt3.run_ready()
+  loft_must(db3a.run_soon("INSERT INTO meta VALUES ('sw_u', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon db3a")
+  db3a.on_soon_before_commit("sw-replace", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob3.switch_db(db3b)
+    ob3.set_online(false)
+    loft_must(ob3.send_message(rt3, 7, "up-rep", "me", "new-slot", 99L) is sql::SqlResult::Ok(_), "seed replacement on db3b")
+    sql::SqlResult::Ok(())
+  })
+  (finish3[0])(Ok([base_codec::json_obj([("name", base_codec::json_str("a.png")), ("path", base_codec::json_str("/u/a.png"))])]))
+  let _ = rt3.run_ready()
+  loft_must(released3.length() == 0, "switched upload must not call on_uploads_sent")
+  loft_must(tr3.count("POST", "/threads/7/messages") == 0, "switched upload must not POST")
+  let kept3 = loft_entry(ob3, "st1", 7, "up-rep")
+  loft_must(kept3.text == "new-slot" && kept3.state == "sending", "new slot on db3b untouched: " + kept3.text + "/" + kept3.state)
+  db3a.close()
+  db3b.close()
+
+  // (d) dispatch_inline_upload failure callback after same-DB slot replacement leaves new slot intact
+  let rt4 = effect::Runtime::new()
+  let (ob4, sh4, tr4, _) = loft_real_outbox(rt4, "loft-in-rep")
+  let inline_cb4 : Array[String] = []
+  ob4.on_inline_uploaded = fn(_st : String, path : String, _txt : String) -> Unit { inline_cb4.push(path) }
+  let in_ups4 = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("agi-r")), ("name", base_codec::json_str("paste.txt"))])])
+  loft_must(ob4.send_message(rt4, 7, "in-rep", "me", "old-inline", 20L, extra=[("uploads", in_ups4), ("inlineUpload", base_codec::json_str("agi-r"))]) is sql::SqlResult::Ok(_), "send old inline")
+  let _ = rt4.run_ready()
+  let up_path4 = tr4.reqs[0].path
+  loft_must(ob4.db.run_soon("INSERT INTO meta VALUES ('rep_i', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon in-rep")
+  let replacement = OutboxMessage::{
+    station: "st1",
+    id: "in-rep-new",
+    client_key: "in-rep",
+    thread: 7,
+    author: "me",
+    text: "new-inline-slot",
+    created_at: 99L,
+    state: "sending",
+    seq: None,
+    final_failed: false,
+    unreached: false,
+    error: None,
+    raw_json: base_codec::json_obj([("clientKey", base_codec::json_str("in-rep")), ("text", base_codec::json_str("new-inline-slot"))]),
+  }
+  ob4.db.on_soon_before_commit("rep-inline", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = ob4.remove_queued_message_in_thread("st1", 7, "in-rep")
+    let _ = ob4.queue_message(replacement)
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort after replace" })
+  })
+  tr4.answer_last(rt4, "POST", up_path4, 200, "{\"file\":{\"name\":\"paste.txt\",\"path\":\"/u/paste.txt\"}}")
+  loft_must(inline_cb4.length() == 0, "replaced inline upload must not call on_inline_uploaded")
+  loft_must(tr4.count("POST", "/threads/7/messages") == 0, "replaced inline upload must not POST")
+  let kept4 = loft_entry(ob4, "st1", 7, "in-rep")
+  loft_must(kept4.text == "new-inline-slot" && kept4.state == "sending", "replaced same-DB slot untouched")
+  let _ = sh4
+  ob4.db.close()
+}
+
+test "outbox fresh_tx [11]: nested title-only 2xx rejection does not clear outer staged_pending_reconciles" {
+  let rt = effect::Runtime::new()
+  let (ob, sh, tr, _) = loft_real_outbox(rt, "loft-pend-stage")
+  loft_must(ob.create_pending_chat(rt, "new:inner", "Inner", 10L, station=Some("st1")) is sql::SqlResult::Ok(_), "create inner")
+  let _ = rt.run_ready()
+  loft_must(tr.count("POST", "/sessions") == 1, "inner POST sent")
+  ob.set_online(false)
+  loft_must(ob.create_pending_chat(rt, "new:outer", "Outer", 11L, station=Some("st1")) is sql::SqlResult::Ok(_), "create outer offline")
+  ob.set_online(true)
+  let b = sql::Burst::new(ob.db)
+  loft_must(b.begin() is sql::SqlResult::Ok(_), "outer plain begin")
+  loft_must(ob.reconcile_pending_chat_in_burst(b, "cid-outer", "new:outer", station=Some("st1")) is sql::SqlResult::Ok(_), "stage outer reconcile")
+  loft_must(ob.has_staged_pending(), "outer staged pending present")
+  tr.answer_last(rt, "POST", "/sessions", 200, "{\"key\":\"cid-inner\"}")
+  loft_must(ob.has_staged_pending(), "rejected nested 2xx must NOT clear outer staged pending")
+  loft_must(ob.pending_of("new:inner").is_some(), "inner pending stays uncommitted")
+  b.rollback()
+  ob.rollback_staged_pending()
+  loft_must(!ob.has_staged_pending(), "explicit outer rollback clears staged pending")
+  let _ = sh
+  ob.db.close()
+}
+
+test "outbox fresh_tx [12]: flush_offline and flush_station_offline still advance pending when rearm write fails" {
+  for is_station in [false, true] {
+    let rt = effect::Runtime::new()
+    let (ob, sim_db, tr, _) = loft_sim_outbox(rt, "loft-fo-cont-" + is_station.to_string())
+    let (m1, _, _) = loft_seed_unreached_pair(ob, rt, "st1", "st1")
+    ob.set_online(false)
+    loft_must(ob.create_pending_chat(rt, "new:p1", "Proceed", 20L, station=Some("st1")) is sql::SqlResult::Ok(_), "create offline pending")
+    let errs : Array[(String, String)] = []
+    ob.on_error = fn(c : String, m : String) -> Unit { errs.push((c, m)) }
+    sim_db.fail_sql_contains = "INTO outbox"
+    ob.set_online(true)
+    if is_station {
+      ob.flush_station_offline(rt, "st1")
+    } else {
+      ob.flush_offline(rt)
+    }
+    let _ = rt.run_ready()
+    sim_db.fail_sql_contains = ""
+    loft_must(m1.state == "failed" && m1.unreached && m1.error == Some("net_1"), "failed msg restored")
+    loft_must(errs.length() == 1 && errs[0].0 == "sql_error", "sql_error reported")
+    loft_must(tr.count("POST", "/threads/7/messages") == 0, "failed msg not posted")
+    loft_must(tr.count("POST", "/sessions") == 1, "pending chat still advanced")
+    sim_db.dispose()
+  }
+}
+
+fn loft_open_pair(rt : effect::Runtime, name_a : String, name_b : String) -> (LocalOutbox, sql::Sql, sql::Sql, LoftTransport) {
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, name_a)
+  seed_empty_account(sh, name_b)
+  let db_a = match store::open_account_db(sh.sh, name_a) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open db_a: " + e.message)
+  }
+  let db_b = match store::open_account_db(sh.sh, name_b) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open db_b: " + e.message)
+  }
+  let tr = LoftTransport::new()
+  let frames = outbox::FrameOutbox::new(fn() -> Unit {})
+  let ob = LocalOutbox::new("st1", db_a, frames, tr.transport())
+  ob.set_online(true)
+  (ob, db_a, db_b, tr)
+}
+
+test "outbox fresh_tx [13]: switch_db during flush_soon blocks writes and slot damage across first/upload/pending/restore" {
+  // (a) first_thread_made
+  let rt_a = effect::Runtime::new()
+  let (ob_a, db_a1, db_b1, tr_a) = loft_open_pair(rt_a, "loft-sw-ftm-a", "loft-sw-ftm-b")
+  let q_item = base_codec::json_obj([
+    ("id", base_codec::json_str("f1")),
+    ("clientKey", base_codec::json_str("f1")),
+    ("author", base_codec::json_str("me")),
+    ("text", base_codec::json_str("hello first")),
+    ("createdAt", base_codec::json_int(10)),
+  ])
+  let first = FirstChatSends::{ station: "st1", session: "s-ftm", queue: [q_item], making: true, failed: None, failed_code: None, thread: None }
+  loft_must(db_a1.run_soon("INSERT INTO meta VALUES ('sw_ftm', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon ftm")
+  db_a1.on_soon_before_commit("sw-ftm", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_a.switch_db(db_b1)
+    sql::SqlResult::Ok(())
+  })
+  ob_a.first_thread_made(rt_a, first, "{\"id\":42,\"session\":\"s-ftm\"}".to_bytes())
+  let _ = rt_a.run_ready()
+  loft_must(ob_a.first_sends.get(first_sends_key("st1", "s-ftm")).is_none(), "ftm must not publish into db_b memory")
+  loft_must(store::get_thread(db_b1, "st1", 42) is sql::SqlResult::Ok(None), "db_b must receive 0 threads rows")
+  loft_must(store::row_typed(db_b1, FIRST_ONE, [sql::SqlParam::Text("st1"), sql::SqlParam::Text("s-ftm")], fn(r : sql::SqlRow) -> String { r.col_text(0) }) is sql::SqlResult::Ok(None), "db_b must receive 0 first rows")
+  loft_must(tr_a.count("POST", "/threads/42/messages") == 0, "ftm must not POST")
+  db_a1.close()
+  db_b1.close()
+
+  // (b) promote_first_sends
+  let rt_b = effect::Runtime::new()
+  let (ob_b, db_a2, db_b2, tr_b) = loft_open_pair(rt_b, "loft-sw-pfs-a", "loft-sw-pfs-b")
+  let first_p = FirstChatSends::{ station: "st1", session: "s-pfs", queue: [q_item], making: true, failed: None, failed_code: None, thread: Some(42) }
+  loft_must(db_a2.run_soon("INSERT INTO meta VALUES ('sw_pfs', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pfs")
+  db_a2.on_soon_before_commit("sw-pfs", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_b.switch_db(db_b2)
+    sql::SqlResult::Ok(())
+  })
+  ob_b.promote_first_sends(rt_b, first_p, 42)
+  let _ = rt_b.run_ready()
+  loft_must(ob_b.outbox_entry("st1", 42, "f1").is_none(), "pfs must not leave slot on db_b")
+  loft_must(loft_outbox_items(db_b2, "st1", 42).length() == 0, "db_b must receive 0 outbox rows from pfs")
+  loft_must(store::row_typed(db_b2, FIRST_ONE, [sql::SqlParam::Text("st1"), sql::SqlParam::Text("s-pfs")], fn(r : sql::SqlRow) -> String { r.col_text(0) }) is sql::SqlResult::Ok(None), "db_b must receive 0 first rows from pfs")
+  loft_must(tr_b.count("POST", "/threads/42/messages") == 0, "pfs must not POST")
+  db_a2.close()
+  db_b2.close()
+
+  // (c) retry_inline_as_upload
+  let rt_c = effect::Runtime::new()
+  let (ob_c, db_a3, db_b3, tr_c) = loft_open_pair(rt_c, "loft-sw-ri-a", "loft-sw-ri-b")
+  ob_c.set_online(false)
+  let ri_ups = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("agi-ri")), ("name", base_codec::json_str("paste.txt"))])])
+  loft_must(ob_c.send_message(rt_c, 7, "ri-sw", "me", "db-a-inline", 10L, extra=[("uploads", ri_ups), ("inlineUpload", base_codec::json_str("agi-ri"))]) is sql::SqlResult::Ok(_), "seed ri-sw on db_a")
+  let msg_a = loft_entry(ob_c, "st1", 7, "ri-sw")
+  loft_must(db_a3.run_soon("INSERT INTO meta VALUES ('sw_ri', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon ri")
+  db_a3.on_soon_before_commit("sw-ri", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_c.switch_db(db_b3)
+    ob_c.set_online(false)
+    loft_must(ob_c.send_message(rt_c, 7, "ri-sw", "me", "db-b-slot", 99L) is sql::SqlResult::Ok(_), "seed same-key slot on db_b")
+    sql::SqlResult::Ok(())
+  })
+  let empty_reply = effect::Exit::Succeeded(HttpReply::{ status: 400, headers: [], body: "{\"errorCode\":{\"key\":\"station.admin.emptyMessage\"}}".to_bytes() })
+  let retried = ob_c.retry_inline_as_upload(rt_c, msg_a, Some("paste.txt"), empty_reply)
+  let _ = rt_c.run_ready()
+  loft_must(!retried, "retry_inline_as_upload must return false after switch_db")
+  loft_must(tr_c.count("POST", "/threads/7/messages") == 0, "retry_inline_as_upload must not POST")
+  let kept_c = loft_entry(ob_c, "st1", 7, "ri-sw")
+  loft_must(kept_c.text == "db-b-slot" && kept_c.state == "sending" && inline_fallback_key_of(kept_c.raw_json).is_none(), "db_b slot intact")
+  let b3_items = loft_outbox_items(db_b3, "st1", 7)
+  loft_must(b3_items.length() == 1 && proto_str(b3_items[0], "text") == Some("db-b-slot") && inline_fallback_key_of(b3_items[0]).is_none(), "db_b outbox row intact")
+  db_a3.close()
+  db_b3.close()
+
+  // (d) 4xx pending delete
+  let rt_d = effect::Runtime::new()
+  let (ob_d, db_a4, db_b4, tr_d) = loft_open_pair(rt_d, "loft-sw-p4-a", "loft-sw-p4-b")
+  loft_must(ob_d.create_pending_chat(rt_d, "new:p4", "Delete on A", 10L, station=Some("st1")) is sql::SqlResult::Ok(_), "create p4 on db_a")
+  let _ = rt_d.run_ready()
+  loft_must(tr_d.count("POST", "/sessions") == 1, "p4 POST sent")
+  loft_must(db_a4.run_soon("INSERT INTO meta VALUES ('sw_p4', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon p4")
+  db_a4.on_soon_before_commit("sw-p4", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_d.switch_db(db_b4)
+    ob_d.set_online(false)
+    loft_must(ob_d.create_pending_chat(rt_d, "new:p4", "Keep on B", 20L, station=Some("st1")) is sql::SqlResult::Ok(_), "seed same-key pending on db_b")
+    sql::SqlResult::Ok(())
+  })
+  tr_d.answer_last(rt_d, "POST", "/sessions", 400, "{\"error\":\"bad\"}")
+  match ob_d.pending_of("new:p4") {
+    Some(p) => loft_must(p.title == "Keep on B" && p.failed.is_none(), "db_b pending slot intact: " + p.title)
+    None => panic("db_b pending slot must not be removed")
+  }
+  match store::list_pending_for_station(db_b4, "st1") {
+    sql::SqlResult::Ok(rows) => loft_must(rows.length() == 1, "db_b pending row count must stay 1")
+    sql::SqlResult::Err(e) => panic("list db_b4 pending: " + e.message)
+  }
+  db_a4.close()
+  db_b4.close()
+
+  // (e) restore_for_send_done
+  let rt_e = effect::Runtime::new()
+  let (ob_e, db_a5, db_b5, tr_e) = loft_open_pair(rt_e, "loft-sw-rst-a", "loft-sw-rst-b")
+  ob_e.set_online(false)
+  loft_must(ob_e.send_message(rt_e, 7, "rst-sw", "me", "a-restore", 10L, extra=[("restore", base_codec::json_str("s-1"))]) is sql::SqlResult::Ok(_), "seed rst-sw on db_a")
+  let change = ChangingOverlay::{
+    order: 0L,
+    station: "st1",
+    op_id: 1,
+    chat_id: "c1",
+    op_kind: "chat.archive",
+    http_method: "DELETE",
+    http_path: "/sessions/s1/archive",
+    body_json: None,
+    fallback_method: None,
+    fallback_path: None,
+    changes_archive: true,
+    previous_chat_json: None,
+    done: true,
+    row_changed: false,
+    lane_key: "st1:7",
+    resolved_session: Some("s1"),
+    resolved_thread: Some(7),
+    is_restore: true,
+    restore_guard: false,
+    raw_json: "{\"sendAfterRestore\":\"rst-sw\"}",
+    done_watermark: None,
+    superseded: false,
+    done_reconcile_epoch: 0,
+    done_rev: None,
+    decision_seq: None,
+    held: false,
+    releasing: false,
+    on_before_undo_notify: None,
+    on_done: None,
+  }
+  loft_must(db_a5.run_soon("INSERT INTO meta VALUES ('sw_rst', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon rst")
+  db_a5.on_soon_before_commit("sw-rst", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob_e.switch_db(db_b5)
+    ob_e.set_online(false)
+    loft_must(ob_e.send_message(rt_e, 7, "rst-sw", "me", "b-restore-slot", 99L) is sql::SqlResult::Ok(_), "seed same-key slot on db_b")
+    sql::SqlResult::Ok(())
+  })
+  ob_e.restore_for_send_done(rt_e, change, None)
+  let _ = rt_e.run_ready()
+  let kept_e = loft_entry(ob_e, "st1", 7, "rst-sw")
+  loft_must(kept_e.text == "b-restore-slot" && kept_e.state == "sending" && kept_e.error.is_none(), "db_b restore slot intact")
+  loft_must(tr_e.count("POST", "/threads/7/messages") == 0, "restore_for_send_done must not POST on db_b")
+  db_a5.close()
+  db_b5.close()
+}
+
+test "outbox fresh_tx [14]: flush_offline and flush_station_offline stop after switch_db to offline db_b" {
+  for is_station in [false, true] {
+    let rt = effect::Runtime::new()
+    let tag = is_station.to_string()
+    let (ob, db_a, db_b, tr) = loft_open_pair(rt, "loft-fo-sw-a-" + tag, "loft-fo-sw-b-" + tag)
+    let _ = loft_seed_unreached_pair(ob, rt, "st1", "st1")
+    let errs : Array[(String, String)] = []
+    ob.on_error = fn(c : String, m : String) -> Unit { errs.push((c, m)) }
+    loft_must(db_a.run_soon("INSERT INTO meta VALUES ('fo_sw', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon fo_sw")
+    db_a.on_soon_before_commit("fo-sw", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+      ob.switch_db(db_b)
+      ob.set_online(false)
+      loft_must(ob.create_pending_chat(rt, "new:b-pend", "Stay Offline", 20L, station=Some("st1")) is sql::SqlResult::Ok(_), "seed pending on db_b")
+      sql::SqlResult::Ok(())
+    })
+    ob.set_online(true)
+    if is_station {
+      ob.flush_station_offline(rt, "st1")
+    } else {
+      ob.flush_offline(rt)
+    }
+    let _ = rt.run_ready()
+    loft_must(errs.length() == 0, "switched flush must not report db_a error")
+    loft_must(ob.pending_of("new:b-pend").is_some(), "db_b pending remains queued")
+    loft_must(tr.count("POST", "/sessions") == 0, "db_b pending must receive 0 POSTs")
+    loft_must(tr.count("POST", "/threads/7/messages") == 0, "no message POST after switch_db")
+    db_a.close()
+    db_b.close()
+  }
+}
+
+test "outbox fresh_tx [15]: send_message rejects clear_station during flush_soon with 0 disk and memory rows" {
+  let rt = effect::Runtime::new()
+  let db_name = "loft-send-clear"
+  let (ob, sh, tr, _) = loft_real_outbox(rt, db_name)
+  ob.set_online(true)
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('sc_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon clear")
+  ob.db.on_soon_before_commit("clear-st1", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.clear_station("st1")
+    sql::SqlResult::Ok(())
+  })
+  match ob.send_message(rt, 7, "cleared-send", "me", "nope", 10L) {
+    sql::SqlResult::Err(e) => loft_must(e.message.contains("outbox station cleared"), "unexpected err: " + e.message)
+    sql::SqlResult::Ok(_) => panic("send_message must fail after clear_station")
+  }
+  let _ = rt.run_ready()
+  loft_must(tr.count("POST", "/threads/7/messages") == 0, "no POST after clear_station")
+  loft_must(ob.total_outbox_count() == 0 && ob.outbox_entry("st1", 7, "cleared-send").is_none(), "no queued message in memory")
+  loft_must(loft_db_row_fresh(sh, db_name, "st1", 7).length() == 0, "no outbox row written to disk")
+  ob.db.close()
+}
+
+test "outbox fresh_tx [16]: create_pending_chat rejects clear_station during flush_soon with 0 disk/memory/POST" {
+  let rt = effect::Runtime::new()
+  let (ob, sh, tr, _) = loft_real_outbox(rt, "loft-pend-clear")
+  ob.set_online(true)
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('pc_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pc")
+  ob.db.on_soon_before_commit("clear-st1", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.clear_station("st1")
+    sql::SqlResult::Ok(())
+  })
+  match ob.create_pending_chat(rt, "new:cleared", "Nope", 10L, station=Some("st1")) {
+    sql::SqlResult::Err(e) => loft_must(e.message.contains("outbox station cleared"), "unexpected err: " + e.message)
+    sql::SqlResult::Ok(_) => panic("create_pending_chat must fail after clear_station")
+  }
+  let _ = rt.run_ready()
+  loft_must(ob.pending_of("new:cleared").is_none(), "pending must not stay in memory")
+  match store::list_pending_for_station(ob.db, "st1") {
+    sql::SqlResult::Ok(rows) => loft_must(rows.length() == 0, "pending must not write to disk")
+    sql::SqlResult::Err(e) => panic("list pending: " + e.message)
+  }
+  loft_must(tr.count("POST", "/sessions") == 0, "no POST after clear_station")
+  let _ = sh
+  ob.db.close()
+}
+
+test "outbox fresh_tx [17]: flush_offline skips writing cleared station so its SQLite outbox rows are not wiped" {
+  let rt = effect::Runtime::new()
+  let db_name = "loft-fo-clear"
+  let (ob, sh, tr, _) = loft_real_outbox(rt, db_name)
+  ob.set_online(false)
+  loft_must(ob.send_message(rt, 7, "fc-1", "me", "keep me on disk", 10L) is sql::SqlResult::Ok(_), "seed fc-1")
+  let m = loft_entry(ob, "st1", 7, "fc-1")
+  ob.set_message_state(m, "failed")
+  m.unreached = true
+  m.error = Some("net_drop")
+  loft_must(ob.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob.write_thread_outbox_in_burst(b, "st1", 7) }) is sql::SqlResult::Ok(_), "persist failed fc-1")
+  loft_must(loft_db_row_fresh(sh, db_name, "st1", 7).length() == 1, "disk starts with 1 row")
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('foc_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon foc")
+  ob.db.on_soon_before_commit("clear-st1", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.clear_station("st1")
+    sql::SqlResult::Ok(())
+  })
+  ob.set_online(true)
+  ob.flush_offline(rt)
+  let _ = rt.run_ready()
+  loft_must(loft_db_row_fresh(sh, db_name, "st1", 7).length() == 1, "cleared station SQLite outbox row must NOT be deleted")
+  loft_must(tr.count("POST", "/threads/7/messages") == 0, "no POST after clear_station")
+  ob.db.close()
+}
+
+test "outbox fresh_tx [18]: keep_delivering switch_db during flush_soon does not remove db_b in-flight attempt" {
+  let rt = effect::Runtime::new()
+  let (ob, db_a, db_b, tr) = loft_open_pair(rt, "loft-kd-sw-a", "loft-kd-sw-b")
+  ob.set_online(false)
+  loft_must(ob.send_message(rt, 7, "kd-sw", "me", "old on a", 10L) is sql::SqlResult::Ok(_), "seed kd-sw on db_a")
+  let msg_a = loft_entry(ob, "st1", 7, "kd-sw")
+  loft_must(db_a.run_soon("INSERT INTO meta VALUES ('kdsw_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon kdsw")
+  db_a.on_soon_before_commit("sw-b-flight", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.switch_db(db_b)
+    ob.set_online(true)
+    loft_must(ob.send_message(rt, 7, "b-flight", "me", "new on b", 99L) is sql::SqlResult::Ok(_), "send b-flight on db_b")
+    sql::SqlResult::Ok(())
+  })
+  ob.set_online(true)
+  ob.dispatch_message(rt, msg_a)
+  let _ = rt.run_ready()
+  match ob.in_flight_threads.get(thread_flight_key("st1", 7)) {
+    Some(cur) => loft_must(cur.key == "b-flight", "db_b in-flight attempt key mismatch: " + cur.key)
+    None => panic("db_b in-flight attempt must NOT be removed by db_a failed keep_delivering")
+  }
+  loft_must(loft_entry(ob, "st1", 7, "b-flight").state == "sending", "db_b message stays sending")
+  loft_must(tr.count("POST", "/threads/7/messages") == 1, "only db_b POST went out")
+  db_a.close()
+  db_b.close()
+}
+
+test "outbox fresh_tx [19]: retry_inline_as_upload holds lane across flush_soon reentry so old key never POSTs" {
+  let rt = effect::Runtime::new()
+  let (ob, sh, tr, _) = loft_real_outbox(rt, "loft-ri-reenter")
+  ob.set_online(false)
+  let att_arr = base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("paste.txt")), ("path", base_codec::json_str("/u/paste.txt"))])])
+  loft_must(ob.send_message(rt, 7, "ri-fb", "me", "long text", 10L, extra=[("inlineUpload", base_codec::json_str("agi-fb"))]) is sql::SqlResult::Ok(_), "seed ri-fb")
+  let msg = loft_entry(ob, "st1", 7, "ri-fb")
+  msg.raw_json = j_set_field(j_set_field(msg.raw_json, "attachments", att_arr), "queued", base_codec::json_bool(false))
+  loft_must(ob.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { ob.write_thread_outbox_in_burst(b, "st1", 7) }) is sql::SqlResult::Ok(_), "persist queued=false")
+  ob.set_online(true)
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('rir_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon rir")
+  let posts_during_reentry = [-1]
+  ob.db.on_soon_before_commit("reenter-ri", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.flush_offline(rt)
+    let _ = rt.run_ready()
+    posts_during_reentry[0] = tr.count("POST", "/threads/7/messages")
+    sql::SqlResult::Ok(())
+  })
+  let empty_reply = effect::Exit::Succeeded(HttpReply::{ status: 400, headers: [], body: "{\"errorCode\":{\"key\":\"station.admin.emptyMessage\"}}".to_bytes() })
+  let retried = ob.retry_inline_as_upload(rt, msg, None, empty_reply)
+  let _ = rt.run_ready()
+  loft_must(retried, "retry_inline_as_upload must succeed")
+  loft_must(posts_during_reentry[0] == 0, "flush_offline reentry must emit 0 old-key POSTs, got " + posts_during_reentry[0].to_string())
+  loft_must(tr.count("POST", "/threads/7/messages") == 1, "only 1 fallback POST must be emitted")
+  loft_must(inline_fallback_key_of(loft_entry(ob, "st1", 7, "ri-fb").raw_json).is_some(), "fallback key persisted")
+  let _ = sh
+  ob.db.close()
+}
+
+test "outbox fresh_tx [20]: flush_pending_queue re-checks context each iteration after synchronous uploads_k switch_db" {
+  let rt = effect::Runtime::new()
+  let (ob, db_a, db_b, tr) = loft_open_pair(rt, "loft-fpq-sw-a", "loft-fpq-sw-b")
+  ob.set_online(false)
+  loft_must(ob.create_pending_chat(rt, "new:fpq", "FPQ", 10L, station=Some("st1")) is sql::SqlResult::Ok(_), "create fpq pending")
+  let ups = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("u-fpq")), ("name", base_codec::json_str("a.png"))])])
+  let m1 = base_codec::json_obj([("idem", base_codec::json_str("fpq-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("first")), ("uploads", ups)])
+  let m2 = base_codec::json_obj([("idem", base_codec::json_str("fpq-2")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("second"))])
+  loft_must(ob.pending_queue("new:fpq", m1, 11L) is Ok(Some(_)), "queue fpq-1")
+  loft_must(ob.pending_queue("new:fpq", m2, 12L) is Ok(Some(_)), "queue fpq-2")
+  let op = match ob.pending_of("new:fpq") {
+    Some(o) => o
+    None => panic("missing fpq pending")
+  }
+  op.made = Some(("s-fpq", 42))
+  let uploads_called = [0]
+  ob.uploads_k = fn(_st : String, _due : Array[(String, String)], _k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+    uploads_called[0] += 1
+    ob.switch_db(db_b)
+    ob.set_online(false)
+  }
+  ob.set_online(true)
+  ob.flush_pending_queue(rt, op)
+  let _ = rt.run_ready()
+  loft_must(uploads_called[0] == 1, "first message triggered uploads_k synchronously")
+  loft_must(loft_outbox_items(db_b, "st1", 42).length() == 0, "db_b must receive 0 outbox rows from fpq-2")
+  loft_must(ob.outbox_entry("st1", 42, "fpq-2").is_none(), "fpq-2 must not be queued after switch_db")
+  loft_must(tr.count("POST", "/threads/42/messages") == 0, "no message POST sent")
+  db_a.close()
+  db_b.close()
+}
+
+test "outbox fresh_tx [21]: pending_queue and pending_discard stage copies so clear_station leaves no key count drift" {
+  // (a) pending_queue
+  let rt = effect::Runtime::new()
+  let (ob, sh, _, _) = loft_real_outbox(rt, "loft-pq-clr")
+  ob.set_online(false)
+  loft_must(ob.create_pending_chat(rt, "new:pq-clr", "PQ", 10L, station=Some("st1")) is sql::SqlResult::Ok(_), "create pq pending")
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('pqc_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pqc")
+  ob.db.on_soon_before_commit("clr-pq", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.clear_station("st1")
+    sql::SqlResult::Ok(())
+  })
+  let m = base_codec::json_obj([("idem", base_codec::json_str("pq-msg-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("hi"))])
+  loft_must(ob.pending_queue("new:pq-clr", m, 11L) is Err(_), "pending_queue must fail on clear_station")
+  loft_must(!ob.message_key_used("pq-msg-1") && ob.message_keys.get("pq-msg-1").is_none(), "pq-msg-1 must have no key count drift")
+  let _ = sh
+  ob.db.close()
+
+  // (b) pending_discard (non-empty kept branch)
+  let rt2 = effect::Runtime::new()
+  let (ob2, sh2, _, _) = loft_real_outbox(rt2, "loft-pd-clr")
+  ob2.set_online(false)
+  loft_must(ob2.create_pending_chat(rt2, "new:pd-clr", "PD", 10L, station=Some("st1")) is sql::SqlResult::Ok(_), "create pd pending")
+  let pm1 = base_codec::json_obj([("idem", base_codec::json_str("pd-msg-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("one"))])
+  let pm2 = base_codec::json_obj([("idem", base_codec::json_str("pd-msg-2")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("two"))])
+  loft_must(ob2.pending_queue("new:pd-clr", pm1, 11L) is Ok(Some(_)), "queue pd-msg-1")
+  loft_must(ob2.pending_queue("new:pd-clr", pm2, 12L) is Ok(Some(_)), "queue pd-msg-2")
+  loft_must(ob2.message_key_used("pd-msg-1") && ob2.message_key_used("pd-msg-2"), "both keys counted before discard")
+  loft_must(ob2.db.run_soon("INSERT INTO meta VALUES ('pdc_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pdc")
+  ob2.db.on_soon_before_commit("clr-pd", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob2.clear_station("st1")
+    sql::SqlResult::Ok(())
+  })
+  loft_must(ob2.pending_discard("new:pd-clr", "pd-msg-1") is Err(_), "pending_discard must fail on clear_station")
+  loft_must(!ob2.message_key_used("pd-msg-1") && ob2.message_keys.get("pd-msg-1").is_none(), "pd-msg-1 must have no key count drift")
+  loft_must(!ob2.message_key_used("pd-msg-2") && ob2.message_keys.get("pd-msg-2").is_none(), "pd-msg-2 must have no key count drift")
+  let _ = sh2
+  ob2.db.close()
+}
+
+test "outbox fresh_tx [22]: pending_queue and pending_discard preserve failed state written during flush_soon" {
+  // (a) pending_queue (no again)
+  let rt = effect::Runtime::new()
+  let (ob, sh, _, _) = loft_real_outbox(rt, "loft-pq-403")
+  ob.set_online(false)
+  let ask = base_codec::json_obj([("prompt", base_codec::json_str("hello"))])
+  loft_must(ob.ask_new_chat(rt, "new:pq-403", ask, 10L, "st1", dispatch=false) is Ok(()), "ask pq-403")
+  let op = match ob.pending_of("new:pq-403") {
+    Some(o) => o
+    None => panic("missing pq-403")
+  }
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('pq403_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pq403")
+  ob.db.on_soon_before_commit("fail-pq403", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.pending_failed(op, "forbidden", false)
+    sql::SqlResult::Ok(())
+  })
+  let m1 = base_codec::json_obj([("idem", base_codec::json_str("pq-403-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("hi"))])
+  loft_must(ob.pending_queue("new:pq-403", m1, 11L) is Ok(Some(_)), "pending_queue must succeed using live op")
+  loft_must(op.failed == Some("forbidden") && !op.making && !op.unsent, "live op must stay failed/!making/!unsent")
+  match ob.pending_row_from_db("st1", "new:pq-403") {
+    Some(row) => loft_must(row.failed == Some("forbidden") && !row.making && !row.unsent && row.queue.length() == 1, "disk row must stay failed/!making/!unsent")
+    None => panic("missing pq-403 disk row")
+  }
+  let _ = sh
+  ob.db.close()
+
+  // (b) pending_discard (non-empty kept branch preserves failed/!making/!unsent)
+  let rt2 = effect::Runtime::new()
+  let (ob2, sh2, _, _) = loft_real_outbox(rt2, "loft-pd-403")
+  ob2.set_online(false)
+  loft_must(ob2.ask_new_chat(rt2, "new:pd-403", ask, 10L, "st1", dispatch=false) is Ok(()), "ask pd-403")
+  let op2 = match ob2.pending_of("new:pd-403") {
+    Some(o) => o
+    None => panic("missing pd-403")
+  }
+  let dm1 = base_codec::json_obj([("idem", base_codec::json_str("pd-403-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("one"))])
+  let dm2 = base_codec::json_obj([("idem", base_codec::json_str("pd-403-2")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("two"))])
+  loft_must(ob2.pending_queue("new:pd-403", dm1, 11L) is Ok(Some(_)), "queue pd-403-1")
+  loft_must(ob2.pending_queue("new:pd-403", dm2, 12L) is Ok(Some(_)), "queue pd-403-2")
+  loft_must(ob2.db.run_soon("INSERT INTO meta VALUES ('pd403_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pd403")
+  ob2.db.on_soon_before_commit("fail-pd403", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob2.pending_failed(op2, "forbidden", false)
+    sql::SqlResult::Ok(())
+  })
+  loft_must(ob2.pending_discard("new:pd-403", "pd-403-1") is Ok(false), "pending_discard keeps remaining msg")
+  loft_must(op2.failed == Some("forbidden") && !op2.making && !op2.unsent && op2.queue.length() == 1, "live op2 must stay failed/!making/!unsent")
+  match ob2.pending_row_from_db("st1", "new:pd-403") {
+    Some(row) => loft_must(row.failed == Some("forbidden") && !row.making && !row.unsent && row.queue.length() == 1, "disk row2 must stay failed/!making/!unsent")
+    None => panic("missing pd-403 disk row")
+  }
+  let _ = sh2
+  ob2.db.close()
+
+  // (c) pending_discard (last msg discarded after failure in flush_soon deletes row and returns Ok(true))
+  let rt3 = effect::Runtime::new()
+  let (ob3, sh3, _, _) = loft_real_outbox(rt3, "loft-pd-gone-403")
+  ob3.set_online(false)
+  loft_must(ob3.ask_new_chat(rt3, "new:pd-gone", ask, 10L, "st1", dispatch=false) is Ok(()), "ask pd-gone")
+  let op3 = match ob3.pending_of("new:pd-gone") {
+    Some(o) => o
+    None => panic("missing pd-gone")
+  }
+  let gm1 = base_codec::json_obj([("idem", base_codec::json_str("pd-gone-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("only"))])
+  loft_must(ob3.pending_queue("new:pd-gone", gm1, 11L) is Ok(Some(_)), "queue pd-gone-1")
+  loft_must(ob3.db.run_soon("INSERT INTO meta VALUES ('pdg_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pdg")
+  ob3.db.on_soon_before_commit("fail-pdg", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob3.pending_failed(op3, "forbidden", false)
+    sql::SqlResult::Ok(())
+  })
+  loft_must(ob3.pending_discard("new:pd-gone", "pd-gone-1") is Ok(true), "pending_discard must delete failed last-msg row")
+  loft_must(ob3.pending_of("new:pd-gone").is_none() && ob3.pending_row_from_db("st1", "new:pd-gone").is_none(), "pd-gone removed from memory and disk")
+  let _ = sh3
+  ob3.db.close()
+}

@@ -241,7 +241,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   }
 
   if op == "sql.exec" {
-    if stmt.starts_with("SAVEPOINT chat_opened_install; ") && stmt.ends_with(" RELEASE chat_opened_install;") || stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() || stmt == sql_ensure_thread_digest() || stmt == sql_ensure_chat_marks_row() || stmt == sql_ensure_chat_opened_named() || stmt == sql_ensure_chat_opened_pack() || stmt == sql_drop_chat_opened_meta() || stmt == sql_ensure_sync_tag() {
+    if is_exact_chat_opened_install(stmt) || stmt == "SAVEPOINT burst_1" || stmt == "RELEASE SAVEPOINT burst_1" || stmt == "ROLLBACK TO SAVEPOINT burst_1" || stmt == "BEGIN IMMEDIATE" || stmt == "COMMIT" || stmt == "ROLLBACK" || stmt == sql_md_make() || stmt == sql_ensure_kept() || stmt == sql_ensure_moved() || stmt == sql_ensure_shared_sidecar() || stmt == sql_ensure_thread_digest() || stmt == sql_ensure_chat_marks_row() || stmt == sql_ensure_chat_opened_named() || stmt == sql_ensure_chat_opened_pack() || stmt == sql_drop_chat_opened_meta() || stmt == sql_ensure_sync_tag() {
       return shell::AskResult::Ok(base_codec::json_null())
     }
     if stmt == sql_budget_indexes() || stmt == sql_budget_small_indexes() || stmt == sql_budget_said_indexes() || stmt == sql_said_station_at_index() || stmt == sql_said_at_index() || stmt == SLACK_SAID_AT_DDL {
@@ -981,6 +981,65 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
   } else {
     shell::AskResult::Ok(base_codec::json_arr(rows))
   }
+}
+
+fn consume_exact(s : String, pos : Int, part : String) -> Int {
+  if pos + part.length() <= s.length() && s.slice(pos, pos + part.length()) == part {
+    pos + part.length()
+  } else {
+    -1
+  }
+}
+
+fn consume_exact_sep(s : String, pos : Int, part : String, has_prev : Bool) -> Int {
+  let start = if has_prev { consume_exact(s, pos, " ") } else { pos }
+  if start < 0 { -1 } else { consume_exact(s, start, part) }
+}
+
+/// Strictly match the exact ordered fragment sequence emitted by `schema_open.pion`'s `chat_opened_install` batch.
+fn is_exact_chat_opened_install(stmt : String) -> Bool {
+  if stmt.length() == 0 { return false }
+  let mut pos = 0
+  let ddl = OPENED_TABLE + "; DROP TRIGGER IF EXISTS chat_drop_opened; " + OPENED_DROP + ";"
+  let done = "INSERT INTO meta (key, value) VALUES ('chat_opened_split_done', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE meta.value IS NOT excluded.value;"
+  let p_ddl = consume_exact(stmt, pos, ddl)
+  if p_ddl >= 0 { pos = p_ddl }
+  let p_done = consume_exact(stmt, pos, done)
+  if p_done >= 0 { pos = p_done }
+  let mut joined_any = false
+  for pair in overview_profile_defs() {
+    let drop_sql = if pair.0 == "station_profile_pid" { "DROP INDEX station_profile_pid;" } else { "DROP TRIGGER " + pair.0 + ";" }
+    let p_drop = consume_exact_sep(stmt, pos, drop_sql, joined_any)
+    if p_drop >= 0 { pos = p_drop; joined_any = true }
+    let p_def = consume_exact_sep(stmt, pos, pair.1 + ";", joined_any)
+    if p_def >= 0 { pos = p_def; joined_any = true }
+  }
+  let migrate_sql = "INSERT INTO station_profile(address,ord,pid,json) SELECT op.address,CAST(j.key AS INTEGER),CASE WHEN j.type='object' THEN CASE WHEN json_type(j.value,'$.id')='text' THEN json_extract(j.value,'$.id') END END,CASE WHEN j.type IN ('object','array') THEN j.value ELSE op.json -> j.fullkey END FROM station s JOIN station_overview_profiles op ON op.address=s.address CROSS JOIN json_each(CASE WHEN json_valid(op.json) THEN CASE WHEN json_type(op.json)='array' THEN op.json END END) j WHERE s.kind='overview' AND s.made IN (2,-2); DROP TABLE station_overview_profiles;"
+  let p_mig = consume_exact_sep(stmt, pos, migrate_sql, joined_any)
+  if p_mig >= 0 { pos = p_mig; joined_any = true }
+  let mut fields_any = false
+  for pair in overview_field_defs() {
+    let p_drop = consume_exact_sep(stmt, pos, "DROP TRIGGER " + pair.0 + ";", fields_any)
+    if p_drop >= 0 { pos = p_drop; fields_any = true }
+    let p_def = consume_exact_sep(stmt, pos, pair.1 + ";", fields_any)
+    if p_def >= 0 { pos = p_def; fields_any = true }
+  }
+  if fields_any {
+    let p_del = consume_exact_sep(stmt, pos, "DELETE FROM station_overview_field WHERE address >= '';", true)
+    if p_del >= 0 { pos = p_del }
+  }
+  let mut delta_any = false
+  for pair in chat_opened_delta_defs() {
+    let p_drop = consume_exact_sep(stmt, pos, "DROP TRIGGER " + pair.0 + ";", delta_any)
+    if p_drop >= 0 { pos = p_drop; delta_any = true }
+    let p_def = consume_exact_sep(stmt, pos, pair.1 + ";", delta_any)
+    if p_def >= 0 { pos = p_def; delta_any = true }
+  }
+  if delta_any {
+    let p_del = consume_exact_sep(stmt, pos, "DELETE FROM chat_opened_delta;", true)
+    if p_del >= 0 { pos = p_del }
+  }
+  pos == stmt.length()
 }
 
 fn is_write_sql(stmt : String) -> Bool {

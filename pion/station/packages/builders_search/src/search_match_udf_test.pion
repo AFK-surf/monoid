@@ -45,3 +45,23 @@ test "message scans restrict the partial index to unedited threads without lette
   }
   expect_bs(message_scan_filter(SearchFilter::{ sql: "", args: [] }, "?1", true, true, false, edits_index=true, end_mark="?2").sql == "", "empty filter")
 }
+
+test "chat prefilter selects single strongest term and builds exact candidate SQL" {
+  expect_bs(chat_prefilter_term_with_udf(["IK", "KI", "II", "Ka", "zz", "12", "中文", "ka", "", "a\u{0}b", "é"], true) == Some("E6:中文"), "strongest exact CJK term")
+  expect_bs(chat_prefilter_term_with_udf(["café", "sidecar"], true) == Some("I7:sidecar"), "mixed skips non-ASCII cased word")
+  expect_bs(chat_prefilter_term_with_udf(["café", "Ω", "\u{0}", ""], true).is_none(), "no usable term")
+  expect_bs(chat_prefilter_term_with_udf(["sidecar"], false).is_none(), "udf unavailable")
+
+  let t_full = chat_candidate_threads_sql(true)
+  expect_bs(t_full.contains("stq_search_match(?2, 0, title, auto_title)"), t_full)
+  expect_bs(t_full.contains("surface COLLATE BINARY IN ('chat', 'ember', 'stillfail')"), t_full)
+  expect_bs(t_full.contains("typeof(surface) != 'text'"), t_full)
+  expect_bs(t_full.contains("id <= ?1"), t_full)
+
+  let t_old = chat_candidate_threads_sql(false)
+  expect_bs(t_old.contains("stq_search_match(?2, 0, title, NULL)") && !t_old.contains("auto_title"), t_old)
+
+  let s_idx = chat_candidate_session_threads_sql()
+  expect_bs(s_idx.contains("FROM sessions s CROSS JOIN thread_sessions ts INDEXED BY thread_sessions_session ON s.key = ts.session"), s_idx)
+  expect_bs(s_idx.contains("stq_search_match(?2, 0, s.title, s.model) = 1 AND ts.thread <= ?1"), s_idx)
+}

@@ -564,6 +564,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   stop_other_slots(sess)
   sess.core.auth.set_auth_epoch_bumper(None)
   sess.device_writes.on_conn_seq_floor_done = None
+  sess.refreshes.let_go()
   clear_chat_stamps(sess)
   wal_hidden_let_go(sess)
   sess.core.clear_call_wire_gens()

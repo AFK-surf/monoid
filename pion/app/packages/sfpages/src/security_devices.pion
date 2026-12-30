@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -49,11 +50,21 @@ fn trust_first_node(b : view::View, core : settings::Core, here : () -> settings
 }
 
 /// lockPrompts aggregates accounts. Only this account's own app can take over the instructions.
-fn my_new_device(prompts : Option[codec::Json], list : String, email : String) -> Option[codec::Json] {
-  for row in settings::items(prompts, list) {
-    let r = Some(row)
-    if email != "" && settings::flag(r, "ownRequest") && settings::text(r, "email") == email && settings::text(r, "kind") == "app" {
-      return r
+fn my_new_pairing(prompts : Option[core_bus::TypedLockPromptsView], email : String) -> Option[core_bus::TypedLockPairing] {
+  guard prompts is Some(lp) && email != "" else { return None }
+  for r in lp.pairing.items {
+    if r.own_request == Some(true) && r.email == email && r.kind == "app" {
+      return Some(r)
+    }
+  }
+  None
+}
+
+fn my_new_pending(prompts : Option[core_bus::TypedLockPromptsView], email : String) -> Option[core_bus::TypedLockPendingApproval] {
+  guard prompts is Some(lp) && email != "" else { return None }
+  for r in lp.pending_approvals.items {
+    if r.own_request == Some(true) && r.email == email && r.kind == "app" {
+      return Some(r)
     }
   }
   None
@@ -84,10 +95,13 @@ fn add_device_action(v : view::View, core : settings::Core, here : () -> setting
     let l = signals::untracked(lock)
     guard who.sub != "" && may_add_device(l) else { return }
     adding.set(Some((who.sub, trusted_keys(l))))
-    let find = fn(list : String) {
-      my_new_device((core.topic)("lockPrompts", collections::ordered_map_new()).get().value, list, who.email)
+    let find_pair = fn() {
+      my_new_pairing(settings::lock_prompts_now(core), who.email)
     }
-    match find("pairing") {
+    let find_pending = fn() {
+      my_new_pending(settings::lock_prompts_now(core), who.email)
+    }
+    match find_pair() {
       Some(r) => { settings::pair_sheet(core, r); return }
       None => ()
     }
@@ -96,14 +110,14 @@ fn add_device_action(v : view::View, core : settings::Core, here : () -> setting
       if !handed.v { adding.set(None) }
     }, fn(panel, close) {
       // The signed-in shell presents a new live code once this panel yields. Never reveal a code here.
-      panel.reacts(fn() { adding.get() is None || find("pairing") is Some(_) }, fn(done) {
+      panel.reacts(fn() { adding.get() is None || find_pair() is Some(_) }, fn(done) {
         if done { handed.v = true; close() }
       })
       sf::panel_note_node(panel, fn() { sf::t("web-pages.security.trustStepOne") }, loc="src/sfpages/security_devices.pion@stillfail")
       sf::panel_note_node(panel, fn() { sf::t("web-pages.security.trustStepTwo") }, loc="src/sfpages/security_devices.pion@stillfail")
-      panel.show(fn() { find("pendingApprovals") is Some(_) }, fn(h) {
+      panel.show(fn() { find_pending() is Some(_) }, fn(h) {
         sf::button_node(h, fn() { sf::t("web-pages.security.pendingApprove") }, fn() {
-          guard find("pendingApprovals") is Some(item) else { return }
+          guard find_pending() is Some(item) else { return }
           handed.v = true
           close()
           settings::open_pending_approval(core, item)

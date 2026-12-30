@@ -559,20 +559,26 @@ test "w222 KeptWorkspace: write, same-text re-arm, soon_rollback, read-only/clos
     fn() -> Bool { physical_equal(k_rb.db, db_rb) && k_rb.guard_.is_current(db_rb) },
     during_cb=fn() -> Unit {
       db_rb.row_caches.clear()
-      let at_during = sh_rb.ran.length()
-      let k_during = match core_rb.station_searches.workspace_kept(db_rb, ws) {
-        sql::SqlResult::Ok(k) => k
-        sql::SqlResult::Err(e) => panic("w222_r23_guards_test: during-rb workspace_kept: " + e.message)
+      match core_rb.station_searches.workspace_kept(db_rb, ws) {
+        sql::SqlResult::Err(e) => {
+          w222_must(e.message == "sql transaction settling", "during-rb workspace_kept rejected settling: " + e.message)
+          during_rb_ok[0] = true
+        }
+        sql::SqlResult::Ok(_) => panic("w222_r23_guards_test: during-rb workspace_kept must reject settling")
       }
-      w222_must(w222_ran_count(sh_rb, at_during, store::sql_workspace_one()) > 0, "during-rb workspace_kept ran SELECT")
-      w222_must(!physical_equal(k_during.guard_, old_rb_guard), "during-rb workspace_kept replaced guard instance")
-      w222_must(k_during.guard_.losses == db_rb.soon_rollback_count(), "during-rb guard carries new losses")
-      w222_must(k_during.guard_.is_current(db_rb), "during-rb guard is current")
-      during_rb_ok[0] = true
     },
   )
-  w222_must(during_rb_ok[0], "ROLLBACK observer workspace_kept re-read SQL and replaced guard with new losses")
+  w222_must(during_rb_ok[0], "ROLLBACK observer workspace_kept rejected re-entrant read while settling")
   w222_must(!old_rb_guard.is_current(db_rb), "old KeptWorkspace guard stays invalid after soon_rollback")
+  let at_after = sh_rb.ran.length()
+  let k_after = match core_rb.station_searches.workspace_kept(db_rb, ws) {
+    sql::SqlResult::Ok(k) => k
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: post-rb workspace_kept: " + e.message)
+  }
+  w222_must(w222_ran_count(sh_rb, at_after, store::sql_workspace_one()) > 0, "post-rb workspace_kept ran SELECT")
+  w222_must(!physical_equal(k_after.guard_, old_rb_guard), "post-rb workspace_kept replaced guard instance")
+  w222_must(k_after.guard_.losses == db_rb.soon_rollback_count(), "post-rb guard carries new losses")
+  w222_must(k_after.guard_.is_current(db_rb), "post-rb guard is current")
   core_rb.stop()
   db_rb.close()
   sh_rb.dispose()
@@ -886,6 +892,10 @@ test "w222 SharedMarkGuard and MarksKept: fast-path, write, soon_rollback, read-
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => panic("w222_r23_guards_test: rb seed marks: " + e.message)
   }
+  match db_rb.flush_soon() {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("w222_r23_guards_test: flush rb seed marks: " + e.message)
+  }
   // Confirm marks_kept is warm (0 shared_mark SQL) before rollback.
   let at_warm = sh_rb.ran.length()
   match c_rb.events.marks_replay(c_rb.events.answered_as(), tag_rb) {
@@ -897,7 +907,7 @@ test "w222 SharedMarkGuard and MarksKept: fast-path, write, soon_rollback, read-
     Some(g) => g
     None => panic("w222_r23_guards_test: expected g_rb")
   }
-  let replayed_from_disk = [false]
+  let replayed_during_none = [false]
   w222_rollback_check(
     db_rb,
     g_rb.guard_,
@@ -905,11 +915,14 @@ test "w222 SharedMarkGuard and MarksKept: fast-path, write, soon_rollback, read-
     fn() -> Bool { shared_mark_guard_matches(g_rb, db_rb) },
     during_cb=fn() -> Unit {
       let at_during = sh_rb.ran.length()
-      let _ = c_rb.events.marks_replay(c_rb.events.answered_as(), tag_rb)
-      replayed_from_disk[0] = w222_ran_count(sh_rb, at_during, "shared_mark") > 0
+      replayed_during_none[0] = c_rb.events.marks_replay(c_rb.events.answered_as(), tag_rb).is_none() &&
+      w222_ran_count(sh_rb, at_during, "shared_mark") == 0
     },
   )
-  w222_must(replayed_from_disk[0], "ROLLBACK observer marks_replay rejected stale marks_kept and read disk")
+  w222_must(replayed_during_none[0], "ROLLBACK observer marks_replay failed closed while settling")
+  let at_after = sh_rb.ran.length()
+  let _ = c_rb.events.marks_replay(c_rb.events.answered_as(), tag_rb)
+  w222_must(w222_ran_count(sh_rb, at_after, "shared_mark") > 0, "post-rollback marks_replay rejected stale marks_kept and read disk")
   let _ = cue_in(c_rb, fn(burst : sql::Burst) -> sql::SqlResult[MarkTargets] {
     c_rb.events.apply_whole_marks_in_burst(burst, w222_marks_payload([("s-1", 20)]), [], Map::new(), kept_guard=Some(g_rb))
   })

@@ -1066,17 +1066,21 @@ pub fn LocalOutbox::send_message(
   if immediate_deliver {
     msg.raw_json = j_set_field(msg.raw_json, "queued", base_codec::json_bool(false))
   }
-  let slot = self.queue_message(msg)
-  let burst = sql::Burst::new(self.db)
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    self.write_thread_outbox_in_burst(b, st, thread)
-  }) {
-    sql::SqlResult::Err(e) => {
-      self.drop_message(slot)
-      return sql::SqlResult::Err(e)
+  let (db0, ep0) = (self.db, self.station_epoch(st))
+  match self.in_fresh_station_tx(db0, st, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match self.keep_refused() {
+      Some(e) => return sql::SqlResult::Err(e)
+      None => ()
     }
-    sql::SqlResult::Ok(_) => ()
+    self.write_thread_outbox_in_burst(b, st, thread, append=Some(msg))
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) =>
+    if !self.same_outbox_ctx(db0, st, ep0) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "outbox station cleared" })
+    }
   }
+  let _ = self.queue_message(msg)
   on_kept()
   self.outbox.tell(CoreEvent::OutboxQueued(st, thread, client_key, text))
   // (the same reads in the same order as before: the first that holds is why its send ends)
@@ -1137,10 +1141,20 @@ fn LocalOutbox::mark_message_transient_failed(
   msg.unreached = true
   msg.error = Some(code)
   msg.raw_json = outbox_raw_coded(msg.raw_json, error_code)
-  let burst = sql::Burst::new(self.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let fk = thread_flight_key(msg.station, msg.thread)
+  let (db0, ep0) = (self.db, self.station_epoch(msg.station))
+  match self.in_fresh_station_tx(db0, msg.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
-  })
+  }) {
+    sql::SqlResult::Ok(_) => {
+      if !self.same_outbox_ctx(db0, msg.station, ep0) { return }
+      self.refusal_dirty.remove(fk)
+    }
+    sql::SqlResult::Err(_) => {
+      if !self.same_outbox_ctx(db0, msg.station, ep0) { return }
+      self.refusal_dirty.set(fk, true)
+    }
+  }
   self.tell_send_rollback(msg, code, recovery)
 }
 
@@ -1193,8 +1207,11 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
     None => ()
   }
   // (its POST about to go: kept so first, `outboxDelivering`; from then on it may be the station's, `outboxUnsure`)
+  let (kd_db0, kd_ep0) = (self.db, self.station_epoch(msg.station))
   if !self.keep_delivering(msg) {
-    self.in_flight_threads.remove(fk)
+    if physical_equal(self.db, kd_db0) {
+      let _ = self.release_thread_slot(fk, kd_ep0, msg.station, attempt)
+    }
     return
   }
   let req_fn = self.sending(transport.request_k)
@@ -1231,6 +1248,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         k(effect::Exit::Succeeded(()))
         return
       }
+      let db_cb = self.db
       match ex {
         effect::Exit::Interrupted => {
           k(effect::Exit::Interrupted)
@@ -1246,6 +1264,10 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         if let effect::Exit::Succeeded(reply) = ex { note_inline_agy_headers(self.inline_agy_stations, msg.station, reply.headers) }
       }
       if self.retry_inline_as_upload(rt, msg, inline_send, ex, same_transport=same_tr) {
+        k(effect::Exit::Succeeded(()))
+        return
+      }
+      if !self.same_outbox_ctx(db_cb, msg.station, send_epoch) {
         k(effect::Exit::Succeeded(()))
         return
       }
@@ -1305,6 +1327,10 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
               }
               base_codec::JsonParseResult::Err(_) => ()
             }
+            if !self.same_outbox_ctx(db_cb, msg.station, send_epoch) {
+              k(effect::Exit::Succeeded(()))
+              return
+            }
             if !reconciled {
               self.finish_inline_send_ack(msg, inline_send, reply.body)
             }
@@ -1337,34 +1363,12 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
     return
   }
   // Re-arm transient `unreached` failed messages (never `final_failed` or non-unreached failed!).
-  let rearmed : Array[(String, Int)] = []
-  let rearmed_seen : Map[String, Bool] = Map::new()
   let messages = self.queued_messages.values()
-  for m in messages {
-    if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
-      self.set_message_state(m, "sending")
-      m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
-      m.unreached = false
-      m.error = None
-      let fk = thread_flight_key(m.station, m.thread)
-      if rearmed_seen.get(fk).is_none() {
-        rearmed_seen.set(fk, true)
-        rearmed.push((m.station, m.thread))
-      }
-    }
-  }
-  if rearmed.length() > 0 {
-    let burst = sql::Burst::new(self.db)
-    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      for i in 0..<rearmed.length() {
-        match self.write_thread_outbox_in_burst(b, rearmed[i].0, rearmed[i].1) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-      }
-      sql::SqlResult::Ok(())
-    })
-  }
+  let (snaps, rearmed) = self.rearm_unreached_messages(messages)
+  let db0 = self.db
+  let msg_epochs = self.epochs_of_messages(messages)
+  self.persist_rearmed_in_ctx(db0, msg_epochs, snaps, rearmed)
+  if !physical_equal(self.db, db0) || !self.online { return }
   let seen_threads : Map[String, Bool] = Map::new()
   let targets : Array[(String, Int)] = []
   for m in messages {
@@ -1377,16 +1381,30 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
     }
   }
   for i in 0..<targets.length() {
-    self.pump_thread(rt, targets[i].0, targets[i].1)
+    if !physical_equal(self.db, db0) || !self.online { return }
+    let (st, th) = targets[i]
+    if !self.same_outbox_ctx(db0, st, msg_epochs.get(st).unwrap_or(-1L)) { continue }
+    self.pump_thread(rt, st, th)
   }
+  if !physical_equal(self.db, db0) || !self.online { return }
   self.flush_first_sends(rt, None)
+  if !physical_equal(self.db, db0) || !self.online { return }
   let pends = self.queued_pending.values()
+  let pend_epochs = self.epochs_of_pending(pends)
   for i in 0..<pends.length() {
-    self.pending_back(rt, pends[i])
+    if !physical_equal(self.db, db0) || !self.online { return }
+    let op = pends[i]
+    if !self.same_outbox_ctx(db0, op.station, pend_epochs.get(op.station).unwrap_or(-1L)) { continue }
+    if self.pending_of(op.client_key) is Some(cur) && physical_equal(cur, op) {
+      self.pending_back(rt, op)
+    }
   }
+  if !physical_equal(self.db, db0) || !self.online { return }
   self.release_held(None)
+  if !physical_equal(self.db, db0) || !self.online { return }
   let ovs = self.queued_overlays.values()
   for i in 0..<ovs.length() {
+    if !physical_equal(self.db, db0) || !self.online { return }
     self.dispatch_overlay(rt, ovs[i])
   }
 }
@@ -1398,40 +1416,13 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
     return
   }
   self.online = true
-  let rearmed : Array[Int] = []
-  let rearmed_seen : Map[Int, Bool] = Map::new()
   let messages = self.messages_at.values(station)
-  for m in messages {
-    if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
-      self.set_message_state(m, "sending")
-      m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
-      m.unreached = false
-      m.error = None
-      if rearmed_seen.get(m.thread).is_none() {
-        rearmed_seen.set(m.thread, true)
-        rearmed.push(m.thread)
-      }
-    }
-  }
-  if rearmed.length() > 0 {
-    let burst = sql::Burst::new(self.db)
-    match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      for i in 0..<rearmed.length() {
-        match self.write_thread_outbox_in_burst(b, station, rearmed[i]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-      }
-      sql::SqlResult::Ok(())
-    }) {
-      sql::SqlResult::Err(e) => {
-        let cb = self.on_error
-        cb("sql_error", e.to_string())
-        return
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
-  }
+  let (snaps, rearmed) = self.rearm_unreached_messages(messages)
+  let (db0, ep0) = (self.db, self.station_epoch(station))
+  let st_epochs : Map[String, Int64] = Map::new()
+  st_epochs.set(station, ep0)
+  self.persist_rearmed_in_ctx(db0, st_epochs, snaps, rearmed, only_station=Some(station))
+  if !self.station_flush_live(db0, station, ep0) { return }
   let seen_threads : Map[Int, Bool] = Map::new()
   let targets : Array[Int] = []
   for m in messages {
@@ -1443,17 +1434,28 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
     }
   }
   for i in 0..<targets.length() {
+    if !self.station_flush_live(db0, station, ep0) { return }
     self.pump_thread(rt, station, targets[i])
   }
+  if !self.station_flush_live(db0, station, ep0) { return }
   self.flush_first_sends(rt, Some(station))
+  if !self.station_flush_live(db0, station, ep0) { return }
   let pends = self.pending_at.values(station)
   for i in 0..<pends.length() {
-    self.pending_back(rt, pends[i])
+    if !self.station_flush_live(db0, station, ep0) { return }
+    let op = pends[i]
+    if self.pending_of(op.client_key) is Some(cur) && physical_equal(cur, op) {
+      self.pending_back(rt, op)
+    }
   }
+  if !self.station_flush_live(db0, station, ep0) { return }
   self.flush_place_pending_for_workspace(rt, choose_scope_of(station), skip_station=station)
+  if !self.station_flush_live(db0, station, ep0) { return }
   self.release_held(Some(station))
+  if !self.station_flush_live(db0, station, ep0) { return }
   let ovs = self.overlays_at.values(station)
   for i in 0..<ovs.length() {
+    if !self.station_flush_live(db0, station, ep0) { return }
     self.dispatch_overlay(rt, ovs[i])
   }
 }

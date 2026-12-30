@@ -519,9 +519,7 @@ struct SearchTerm {
   priority : Int
 }
 
-fn search_filter_with_udf(words : Array[String], jobs : Bool, offset : Int, use_udf : Bool) -> SearchFilter {
-  let empty = SearchFilter::{ sql: "", args: [] }
-  if !use_udf { return empty }
+fn search_filter_terms(words : Array[String], jobs : Bool) -> (Array[SearchTerm], Bool) {
   let parts : Array[SearchTerm] = []
   let seen : Map[String, Bool] = Map::new()
   let mut port = false
@@ -541,11 +539,18 @@ fn search_filter_with_udf(words : Array[String], jobs : Bool, offset : Int, use_
     parts.push(SearchTerm::{ record: record, size: n, priority: priority })
     if jobs && is_port_word(w) { port = true }
   }
-  if parts.length() == 0 { return empty }
   // Try long terms first, breaking ties in favor of fewer fallback scans.
   sort_by(parts, fn(a : SearchTerm, b : SearchTerm) -> Int {
     if a.size == b.size { a.priority - b.priority } else { b.size - a.size }
   })
+  (parts, port)
+}
+
+fn search_filter_with_udf(words : Array[String], jobs : Bool, offset : Int, use_udf : Bool) -> SearchFilter {
+  let empty = SearchFilter::{ sql: "", args: [] }
+  if !use_udf { return empty }
+  let (parts, port) = search_filter_terms(words, jobs)
+  if parts.length() == 0 { return empty }
   let spec = StringBuilder::new()
   for part in parts { spec.write_string(part.record) }
   let mark = "?" + (offset + 1).to_string()
@@ -553,6 +558,36 @@ fn search_filter_with_udf(words : Array[String], jobs : Bool, offset : Int, use_
     "0, name, command, cwd, (':' || port)"
   } else { "0, name, command, cwd" }
   SearchFilter::{ sql: "stq_search_match(" + mark + ", " + cols + ")", args: [base_codec::json_str(spec.to_string())] }
+}
+
+fn chat_prefilter_term_with_udf(words : Array[String], use_udf : Bool) -> Option[String] {
+  if !use_udf { return None }
+  let (parts, _) = search_filter_terms(words, false)
+  if parts.length() == 0 { None } else { Some(parts[0].record) }
+}
+
+/// Single strongest `stq_search_match` term for chat title/session metadata prefiltering.
+/// Multi-word chat hits can split across `threads.title` and different members' `sessions`, so only one term is used.
+pub fn chat_prefilter_term(words : Array[String]) -> Option[String] {
+  chat_prefilter_term_with_udf(words, sql_db::has_search_match())
+}
+
+/// Candidate threads for a `chat` + `message` search matching `spec_one` (`?2`) up to `end` (`?1`).
+/// Non-`chat`/`ember`/`stillfail` rows are kept so the caller can check `trimmed_title == ""` for `needs_first_text`.
+pub fn chat_candidate_threads_sql(has_auto_title : Bool) -> String {
+  let auto_title = if has_auto_title { "auto_title" } else { "NULL" }
+  "SELECT id, CASE WHEN typeof(surface) = 'text' AND surface COLLATE BINARY IN ('chat', 'ember', 'stillfail') THEN 1" +
+  " ELSE stq_search_match(?2, 0, title, " + auto_title + ") END, title, " + auto_title +
+  " FROM threads WHERE id <= ?1 AND (stq_search_match(?2, 0, title, " + auto_title + ") = 1" +
+  " OR typeof(surface) != 'text' OR surface COLLATE BINARY NOT IN ('chat', 'ember', 'stillfail'))"
+}
+
+/// Threads whose member session's `title` or `model` matches `spec_one` (`?2`) up to `end` (`?1`).
+/// `CROSS JOIN` scans `sessions` once and seeks `thread_sessions_session` only for matching rows.
+/// Callers must check that `thread_sessions_session` exists first (otherwise fall back to full scan).
+pub fn chat_candidate_session_threads_sql() -> String {
+  "SELECT ts.thread FROM sessions s CROSS JOIN thread_sessions ts INDEXED BY thread_sessions_session" +
+  " ON s.key = ts.session WHERE stq_search_match(?2, 0, s.title, s.model) = 1 AND ts.thread <= ?1"
 }
 
 fn search_filter(words : Array[String], jobs : Bool, offset : Int) -> SearchFilter {

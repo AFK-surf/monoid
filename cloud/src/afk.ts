@@ -116,6 +116,12 @@ export function afkConfigured(env: Env): boolean {
   return afkConfig(env) !== null;
 }
 
+export function afkPrimary(env: Env): boolean {
+  if (!afkConfigured(env)) return false;
+  const value = env.AFK_OIDC_PRIMARY?.trim().toLowerCase();
+  return value === "1" || value === "true";
+}
+
 function endpoint(value: unknown): URL {
   if (typeof value !== "string") throw new Error("invalid_afk_endpoint");
   const url = new URL(value);

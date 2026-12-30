@@ -1400,7 +1400,7 @@ pub let notice_state : NoticeState = NoticeState::{
   synced: false,
   token: "",
   src: Option::None,
-  withdrawn_seq: 0.0,
+  withdrawn_seq: 0L,
 }
 
 // monoid-process-global: the system answers a link opened for the app, not for a window. The ways to monoid not tried yet.
@@ -5985,4 +5985,5 @@ let init_station_reads : Unit = {
   settings::joinable_view_read.v = joinable_view_of
   settings::terminals_view_read.v = terminals_view
   settings::terminals_typed_only.v = terminals_typed_only
+  settings::lock_prompts_view_read.v = lock_prompts_view
 }

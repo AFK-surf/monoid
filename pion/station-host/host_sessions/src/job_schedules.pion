@@ -98,9 +98,21 @@ fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : In
       _ => jobs.schedule_backoff.remove(id)
     }
   }
+  if held.length() > 0 && !schedule_has_unheld_due(db, now, held) {
+    return cap(if retry_at > now { retry_at - now } else { SCHEDULE_RETRY_MS })
+  }
+  let gated = match notices.sleep_plane {
+    Some(p) => {
+      if !p.try_begin_work() {
+        return cap(SCHEDULE_RETRY_MS)
+      }
+      true
+    }
+    None => false
+  }
   let full = match job_runs::schedules_fire_due(w, db, now, held~, session_state=schedule_session_state) {
     Ok(r) => {
-      for f in r.fired { schedule_run_fired(db, jobs, notices, f, log_err~) }
+      for f in r.fired { schedule_run_fired(db, jobs, notices, f, log_err~, already_gated=gated) }
       for pair in r.updated { note_job_committed(jobs, pair.0, prev_running=Some(pair.1)) }
       for id in r.failed {
         jobs.schedule_backoff.set(id, now + SCHEDULE_RETRY_MS)
@@ -108,7 +120,15 @@ fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : In
       }
       r.full
     }
-    Err(_) => return SCHEDULE_RETRY_MS
+    Err(_) => {
+      if gated {
+        match notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+      }
+      return SCHEDULE_RETRY_MS
+    }
+  }
+  if gated {
+    match notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
   }
   match cache { Some(c) => c.valid = false; None => () }
   match next() {
@@ -130,9 +150,29 @@ fn schedules_wait(db : sql_db::Db, jobs : station_jobs::JobManager, notices : In
 // store, a row it cannot take) never spun the actor (a look a batch left more after is again at once).
 let SCHEDULE_RETRY_MS : Int64 = 1000L
 
+fn schedule_has_unheld_due(db : sql_db::Db, now : Int64, held : Array[String]) -> Bool {
+  let params : Array[base_codec::Json] = [sql_db::int64_to_json(now)]
+  let mut sql = "SELECT 1 AS n FROM jobs INDEXED BY jobs_schedule_due WHERE kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NOT NULL AND next_run_at <= ?1"
+  if held.length() > 0 {
+    sql = sql + " AND id NOT IN ("
+    for i in 0..<held.length() {
+      if i > 0 { sql = sql + "," }
+      sql = sql + "?" + (i + 2).to_string()
+      params.push(base_codec::json_str(held[i]))
+    }
+    sql = sql + ")"
+  }
+  sql = sql + " LIMIT 1"
+  match db.first(sql, params) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(_) => true
+  }
+}
+
 // What a fire started: its agent woken with the prompt, its run bound to the turn the notice wakes (`wake`); its
 // command run once, a run under way skipped as `noop` (`command`).
-fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, f : job_runs::ScheduleFired, prev_running~ : Bool = true, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Unit {
+fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, f : job_runs::ScheduleFired, prev_running~ : Bool = true, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}, already_gated~ : Bool = false) -> Unit {
   let now = host_shim::wall_ms()
   if f.missed {
     let _ = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -153,9 +193,29 @@ fn schedule_run_fired(db : sql_db::Db, jobs : station_jobs::JobManager, notices 
     return
   }
   let job = match station_store::get_job(db, f.job_id) { Ok(Some(r)) => stored_job(r); _ => return }
+  let gated = if already_gated {
+    false
+  } else {
+    match notices.sleep_plane {
+      Some(p) => {
+        if !p.try_begin_work() { return }
+        true
+      }
+      None => false
+    }
+  }
   match jobs.run_once(job, f.run_id, f.prompt, f.manual) {
-    Ok(_) => ()
+    Ok(_) => {
+      if already_gated {
+        match notices.sleep_plane { Some(p) => p.note_job_running(); None => () }
+      } else if gated {
+        match notices.sleep_plane { Some(p) => { p.note_job_running(); p.end_begin_work() }; None => () }
+      }
+    }
     Err(e) => {
+      if gated {
+        match notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+      }
       let words = job_runs::schedule_failed_text(f.name, f.job_id, 1L, e)
       let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
         job_runs::schedule_run_skipped_in_tx(t, f.run_id, "failed", e, now)?
@@ -400,21 +460,49 @@ fn schedule_manage(db : sql_db::Db, jobs : station_jobs::JobManager, notices : I
       db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_resume_in_tx(t, id, next, now) })
     }
     "trigger" => {
+      let gated = match notices.sleep_plane {
+        Some(p) => {
+          if !p.try_begin_work() {
+            return Err((503, "the station is going to sleep; try again shortly"))
+          }
+          true
+        }
+        None => false
+      }
       let mut not_live = false
-      match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
+      let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
         let (fired, blocked, v) = schedule_trigger_if_live_in_tx(t, id, now, receipt~)?
         not_live = blocked
         if let Some(j) = v { kept.push(j) }
         Ok(fired)
-      }) {
+      })
+      match tx_res {
         Ok(Some(f)) => {
-          schedule_run_fired(db, jobs, notices, f, prev_running=state == "running")
+          schedule_run_fired(db, jobs, notices, f, prev_running=state == "running", already_gated=gated)
+          if gated {
+            match notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+          }
           if kept.length() > 0 { return Ok(kept[0]) }
           Ok(true)
         }
-        Ok(None) if not_live => return Err((409, "this chat is not active on this station"))
-        Ok(None) => Ok(false)
-        Err(e) => Err(e)
+        Ok(None) if not_live => {
+          if gated {
+            match notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+          }
+          return Err((409, "this chat is not active on this station"))
+        }
+        Ok(None) => {
+          if gated {
+            match notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+          }
+          Ok(false)
+        }
+        Err(e) => {
+          if gated {
+            match notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+          }
+          Err(e)
+        }
       }
     }
     "update" => {

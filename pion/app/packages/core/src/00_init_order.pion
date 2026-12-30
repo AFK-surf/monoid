@@ -90,6 +90,24 @@ let typed_views_on : signals::Ref[Bool] = signals::ref_new(false)
 /// past `typed_kept_most`.
 let typed_heads : Array[(codec::Json, core_bus::TypedView)] = []
 
+/// O(1) index from view_mark string text to its newest typed view entry (always verified by `physical_equal`).
+let typed_by_mark : Map[String, (codec::Json, core_bus::TypedView)] = Map::new()
+
+/// Non-String heads or rare string-text collision entries kept in insertion order (searched newest-first).
+let typed_other : Array[(codec::Json, core_bus::TypedView)] = []
+
+/// Count of entries in `typed_heads` that are sensitive (`view_is_sensitive`) or unsanitized (`typed_view_unsanitized`).
+let typed_sensitive_count : signals::Ref[Int] = signals::ref_new(0)
+
+/// Reusable scratch buffers for `typed_prune`, `typed_prune_sensitive`, and `json_reads_prune`.
+let typed_held_scratch : HeldValues = HeldValues::new()
+
+let typed_held_flags : Array[Bool] = []
+
+let typed_rest_scratch : Array[(codec::Json, core_bus::TypedView)] = []
+
+let typed_json_rest_scratch : Array[(codec::Json, String, core_bus::TypedView)] = []
+
 /// How many values stand for a struct (view_mark).
 let view_marks : signals::Ref[Int] = signals::ref_new(0)
 

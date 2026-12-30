@@ -53,7 +53,8 @@ networks made up at random) is the side run's: `sh scripts/side.sh` (each packag
 `rigs-all`; the tasks two stations give each other, `run-all e2e/tasks.ts`; a station's things moved to another and back
 with faults, `move-all`: CI runs the parts of it that fit a job, `E2E_MOVE_ONLY`, the rest by hand, as they take hours),
 every four hours on main in CI (`.github/workflows/side.yml`, each
-part on a runner of its own; run it by hand with `gh workflow run side --ref <branch>`), blocking nothing. Part 2 checks
+part on a runner of its own; run it by hand with `gh workflow run side --ref <branch>`, or narrow to one part with
+`-f part=move -f move_only="3a 3e"`), blocking nothing. Part 2 checks
 the unshared-login refusal, part 2k moves its non-shareable login first, and each positive single-chat move part that
 needs the target station to borrow A's Claude login shares it first and unshares it on exit. CI runs `1 2 7`
 (including `2k`), and the remaining parts run by hand. A side failure goes to an agent, which reproduces it as a test CI runs, failing the same way every

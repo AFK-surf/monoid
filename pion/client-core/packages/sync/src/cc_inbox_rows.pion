@@ -206,7 +206,7 @@ fn InboxMoved::failure_changed(self : InboxMoved) -> Bool {
 
 /// The record of `ws` for `sub` kept as `next`, the rows that moved alone, with what `beside` writes in the same
 /// transaction (its answer handed back); what is held of the record in memory follows only once it is written.
-fn ClientCore::inbox_record_put[T](self : ClientCore, ws : String, sub : String, next : InboxHeld, beside : (sql::Burst) -> sql::SqlResult[T]) -> Result[(T, InboxMoved), String] {
+fn ClientCore::inbox_record_put[T](self : ClientCore, ws : String, sub : String, next : InboxHeld, beside : (sql::Burst) -> sql::SqlResult[T], immediate : Bool = false) -> Result[(T, InboxMoved), String] {
   let db = self.db
   let base = self.inbox_memo.record(db, ws, sub)?
   let moved = inbox_moved(sub, if base.whole { inbox_held_none() } else { base.held }, next)
@@ -218,8 +218,11 @@ fn ClientCore::inbox_record_put[T](self : ClientCore, ws : String, sub : String,
   }
   // (the other workspaces' records stand: every write of the table is this one)
   let wrote = self.inbox_memo.records.over_write(db, fn() -> sql::SqlResult[T] {
-    // (a transaction the host opened is its own: the write goes in it, whole or not at all)
-    if !db.has_soon_open() && !db.is_closed() && db.in_transaction() is sql::SqlResult::Ok(true) {
+    // When `immediate` is set, commit synchronously right now instead of deferring into `soon_tx`.
+    if immediate {
+      sql::Burst::new(db).in_tx(step)
+    } else if !db.has_soon_open() && !db.is_closed() && db.in_transaction() is sql::SqlResult::Ok(true) {
+      // (a transaction the host opened is its own: the write goes in it, whole or not at all)
       sql::Burst::in_host_tx(db, step)
     } else {
       self.cache_step_in_soon_tx(step)

@@ -370,9 +370,9 @@ fn Plane::handle_org_rpc_async(self : Plane, call_id : String, frame_j : base_co
         }
       }
     }
-    let _ = inflight.fetch_add(-1)
     let done = PlaneMessage::OrgRpcResult(call_id, ws_gen, status, resp_json)
     let _ = inbox.input.send(move done)
+    let _ = inflight.fetch_add(-1)
   })
   None
 }

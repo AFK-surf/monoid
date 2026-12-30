@@ -2,6 +2,7 @@
 // ascending before trimming to the latest `notices_keep()`, so older notices in a later workspace never crowd out
 // newer notices from an earlier workspace.
 
+import "base_codec"
 import "views"
 
 fn nho_item(ws : String, id : String, at : Int64) -> views::NoticeItemInput {
@@ -12,8 +13,8 @@ fn nho_item(ws : String, id : String, at : Int64) -> views::NoticeItemInput {
     workspace: ws,
     station_id: "st-1",
     session: id,
-    thread: Some(1),
-    seq: Some(1),
+    thread: Some(1L),
+    seq: Some(1L),
     title: id,
     body: "done",
     tag: ws + "/st-1/" + id + "/done",
@@ -73,5 +74,86 @@ test "notices: NoticesHeard::value(None) keeps the latest KEEP across workspaces
     if got[i].at < got[i - 1].at {
       panic("notices_heard_order: out of order at " + i.to_string())
     }
+  }
+}
+
+fn nho_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+}
+
+test "notices: exact Int64 parsing for thread, decision, mentioned_seq, and last.seq" {
+  // Exponential 2^53 + 1 and integer 2^53 + 1 preserve exact precision.
+  // Note: views::card_of_row (j_u64) caps card.seq at 2^53 - 1, so check decision with 42e0 / 42 here and
+  // check json_i64_of directly on 9007199254740993e0 / 9007199254740993.
+  let row_exp = nho_parse("{\"id\":\"s1\",\"title\":\"T\",\"thread\":9007199254740993e0,\"mentionedSeq\":9007199254740993e0,\"last\":{\"seq\":9007199254740993e0},\"card\":{\"seq\":42e0,\"card\":{}}}")
+  let seen_exp = notice_seen_of(row_exp)
+  if seen_exp.seq != 9007199254740993L || seen_exp.mentioned_seq != 9007199254740993L || seen_exp.decision != Some(42L) {
+    panic("exp seen mismatch: seq=" + seen_exp.seq.to_string() + " m=" + seen_exp.mentioned_seq.to_string())
+  }
+  let row_exact = nho_parse("{\"id\":\"s2\",\"title\":\"T\",\"thread\":9007199254740993,\"mentionedSeq\":9007199254740993,\"last\":{\"seq\":9007199254740993},\"card\":{\"seq\":42,\"card\":{}}}")
+  let seen_exact = notice_seen_of(row_exact)
+  if seen_exact.seq != 9007199254740993L || seen_exact.mentioned_seq != 9007199254740993L || seen_exact.decision != Some(42L) {
+    panic("exact 2^53+1 seen mismatch")
+  }
+  if json_i64_of(nho_parse("9007199254740993e0")) != Some(9007199254740993L) || json_i64_of(nho_parse("9007199254740993")) != Some(9007199254740993L) {
+    panic("json_i64_of exact 2^53+1 mismatch")
+  }
+  // Fractional and overflow values return None / 0L instead of truncating or clamping.
+  let row_frac = nho_parse("{\"id\":\"s3\",\"title\":\"T\",\"thread\":1.5,\"mentionedSeq\":1.5,\"last\":{\"seq\":1.5},\"card\":{\"seq\":1.5,\"card\":{}}}")
+  let seen_frac = notice_seen_of(row_frac)
+  if seen_frac.seq != 0L || seen_frac.mentioned_seq != 0L || seen_frac.decision != None {
+    panic("fractional values must not truncate")
+  }
+  let row_over = nho_parse("{\"id\":\"s4\",\"title\":\"T\",\"thread\":9223372036854775808,\"mentionedSeq\":9223372036854775808,\"last\":{\"seq\":9223372036854775808},\"card\":{\"seq\":9223372036854775808,\"card\":{}}}")
+  let seen_over = notice_seen_of(row_over)
+  if seen_over.seq != 0L || seen_over.mentioned_seq != 0L || seen_over.decision != None {
+    panic("overflow values must return None / 0L")
+  }
+  // Lost-repr fractional and out-of-range doubles are also rejected.
+  let row_norepr = base_codec::json_obj([
+    ("id", base_codec::Json::Str("s5")),
+    ("mentionedSeq", base_codec::Json::Num(1.5, "")),
+    ("last", base_codec::json_obj([("seq", base_codec::Json::Num(9223372036854775808.0, ""))])),
+    ("card", base_codec::json_obj([("seq", base_codec::Json::Num(9223372036854775808.0, "")), ("card", base_codec::json_obj([]))])),
+  ])
+  let seen_norepr = notice_seen_of(row_norepr)
+  if seen_norepr.seq != 0L || seen_norepr.mentioned_seq != 0L || seen_norepr.decision != None {
+    panic("lost-repr invalid doubles must be rejected")
+  }
+  // End-to-end generation through NoticesHeard::changed preserves exact thread/seq/url and drops invalid values.
+  let heard = NoticesHeard::new()
+  let mut seq_id = 0
+  let look = NoticesLook::{
+    email: Some("alice@example.com"),
+    members: views::Members::none(),
+    slack_users: [],
+    now: 1000L,
+    lang: "en",
+    new_id: fn() -> String { seq_id += 1; "nh-" + seq_id.to_string() },
+  }
+  let before_exp = nho_parse("{\"id\":\"s1\",\"title\":\"T\",\"thread\":9007199254740993e0,\"last\":{\"seq\":9007199254740992}}")
+  let after_exp = nho_parse("{\"id\":\"s1\",\"title\":\"T\",\"thread\":9007199254740993e0,\"last\":{\"seq\":9007199254740993},\"card\":{\"seq\":42,\"card\":{\"assignee\":\"alice@example.com\"},\"message\":{\"text\":\"pick\"}}}")
+  let emitted_exp = heard.changed("ws1/st1", [NoticeRow::{ id: "s1", before: Some(before_exp), after: Some(after_exp) }], false, look)
+  if emitted_exp.length() != 1 {
+    panic("expected 1 notice for exact row transition, got " + emitted_exp.length().to_string())
+  }
+  // For `wait` notices, `seq` / `?message=` comes from `card.seq` (42L); `thread` preserves exact Int64.
+  if emitted_exp[0].thread != Some(9007199254740993L) || emitted_exp[0].seq != Some(42L) {
+    panic("emitted notice lost Int64 precision")
+  }
+  if !emitted_exp[0].url.contains("?message=42") {
+    panic("emitted notice url mismatch: " + emitted_exp[0].url)
+  }
+  let before_bad = nho_parse("{\"id\":\"s2\",\"title\":\"T\",\"thread\":1.5,\"last\":{\"seq\":9223372036854775808}}")
+  let after_bad = nho_parse("{\"id\":\"s2\",\"title\":\"T\",\"thread\":1.5,\"last\":{\"seq\":9223372036854775808},\"card\":{\"seq\":43,\"card\":{\"assignee\":\"alice@example.com\"},\"message\":{\"text\":\"pick\"}}}")
+  let emitted_bad = heard.changed("ws1/st1", [NoticeRow::{ id: "s2", before: Some(before_bad), after: Some(after_bad) }], false, look)
+  if emitted_bad.length() != 1 {
+    panic("expected 1 notice for bad-num row transition, got " + emitted_bad.length().to_string())
+  }
+  if emitted_bad[0].thread != None || emitted_bad[0].seq != Some(43L) || !emitted_bad[0].url.contains("?message=43") {
+    panic("emitted notice kept invalid thread: url=" + emitted_bad[0].url)
   }
 }

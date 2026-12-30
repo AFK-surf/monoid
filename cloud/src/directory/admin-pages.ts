@@ -38,6 +38,7 @@ export type AdminOverview = {
   users: { total: number; active7d: number; new7d: number; stuck: number };
   workspaces: { total: number; active7d: number; bare: number };
   stations: { total: number; active24h: number; stale7d: number; outdated: number; newest_version: string | null };
+  cloud_stations: { total: number; platform: number; always_on: number };
   invite_codes: { expiring3d: number };
   feedback: { fresh: number; replied: number };
   /** The last twelve weeks, oldest first: accounts made in (start, end]. */
@@ -766,11 +767,16 @@ export class DirectoryAdminPages {
       COALESCE(SUM((SELECT r.author FROM feedback_replies r WHERE r.feedback = f.id ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) IS NOT 'team'
         AND EXISTS (SELECT 1 FROM feedback_replies r WHERE r.feedback = f.id)), 0) AS replied
       FROM (SELECT id, status FROM feedback ORDER BY number DESC LIMIT ${FEEDBACK_LISTED}) f`)!;
+    const ms = this.#db.one(`SELECT COUNT(*) AS total,
+      COALESCE(SUM(pool = 'platform'), 0) AS platform,
+      COALESCE(SUM(pool = 'platform' AND sleep_mode = 'always_on'), 0) AS always_on
+      FROM managed_stations`)!;
     return {
       now,
       users: { total: u.total as number, active7d: u.active as number, new7d: u.made as number, stuck: u.stuck as number },
       workspaces: { total: w.total as number, active7d: w.active as number, bare: w.bare as number },
       stations: { total: s.total as number, active24h: s.today as number, stale7d: s.stale as number, outdated: s.old as number, newest_version: newest },
+      cloud_stations: { total: ms.total as number, platform: ms.platform as number, always_on: ms.always_on as number },
       invite_codes: { expiring3d: c.n as number },
       feedback: { fresh: f.fresh as number, replied: f.replied as number },
       weeks: ends.map((end, i) => ({ start: end - 7 * DAY, end, count: u[`w${i}`] as number })),

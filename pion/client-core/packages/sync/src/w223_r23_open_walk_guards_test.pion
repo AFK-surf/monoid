@@ -185,13 +185,17 @@ test "w223 ChatOpenHeld entry_max and preload: hot hit, write, soon_rollback, re
   let rb_ok = [false]
   w223_rollback_observe(db, g_rb, "held_entry_max", fn() -> Unit {
     w223_must(h.last_entry_max(db, W223_ST, th).is_none(), "rb rejects last_entry_max")
-    let at_rb = s.ran.length()
-    w223_must(w223_ok_int(held_entry_max_read(db, Some(h), W223_ST, th), "rb max") == 21, "rb max 21")
-    w223_must(w223_ran_count(s, at_rb, w223_max_sql()) == 1, "rb max ran SQL")
-    w223_must(h.entry_max.length() == 1 && h.entry_max[0].3.losses == db.soon_rollback_count(), "rb refreshed guard")
+    match held_entry_max_read(db, Some(h), W223_ST, th) {
+      sql::SqlResult::Err(e) => w223_must(e.message == "sql transaction settling", "rb max settling err: " + e.message)
+      sql::SqlResult::Ok(_) => panic("w223_r23_open_walk_guards_test: rb max must reject settling")
+    }
     rb_ok[0] = true
   })
   w223_must(rb_ok[0], "rb callback ran")
+  let at_rb = s.ran.length()
+  w223_must(w223_ok_int(held_entry_max_read(db, Some(h), W223_ST, th), "post-rb max") == 21, "post-rb max 21")
+  w223_must(w223_ran_count(s, at_rb, w223_max_sql()) == 1, "post-rb max ran SQL")
+  w223_must(h.entry_max.length() == 1 && h.entry_max[0].3.losses == db.soon_rollback_count(), "post-rb refreshed guard")
 
   // preload_chat_open_head populates thread and guarded entry_max; hot hit costs 0 SQL.
   let hp = ChatOpenHeld::new()
@@ -668,19 +672,19 @@ test "w223 EntryWalk: handle isolation, hot hit, writes, soon_rollback, read-onl
   let rb_walk_ok = [false]
   w223_rollback_observe(db, old_top_g, "EntryWalk", fn() -> Unit {
     w223_must(!old_last_g.is_current(db), "old walk.last guard invalid during rb")
-    let at_rb = s.ran.length()
-    w223_must(core.entry_last(W223_ST, th, walk) == Some(12), "rb entry_last")
-    w223_must(core.entry_top(W223_ST, th, walk) == Some(11), "rb entry_top")
-    w223_must(w223_ran_count(s, at_rb, w223_last_sql()) == 1 && w223_ran_count(s, at_rb, w223_max_sql()) == 1, "rb re-ran SQL")
-    match (walk.last, walk.maximum) {
-      (Some((gl, _)), Some((gt, _))) => {
-        w223_must(gl.losses == db.soon_rollback_count() && gt.losses == db.soon_rollback_count(), "rb refreshed guard losses")
-        rb_walk_ok[0] = true
-      }
-      _ => ()
-    }
+    w223_must(core.entry_last(W223_ST, th, walk).is_none() && core.entry_top(W223_ST, th, walk).is_none(), "rb rejects settling reads")
+    rb_walk_ok[0] = true
   })
   w223_must(rb_walk_ok[0], "rb walk observer ran")
+  let at_rb = s.ran.length()
+  w223_must(core.entry_last(W223_ST, th, walk) == Some(12), "post-rb entry_last")
+  w223_must(core.entry_top(W223_ST, th, walk) == Some(11), "post-rb entry_top")
+  w223_must(w223_ran_count(s, at_rb, w223_last_sql()) == 1 && w223_ran_count(s, at_rb, w223_max_sql()) == 1, "post-rb re-ran SQL")
+  match (walk.last, walk.maximum) {
+    (Some((gl, _)), Some((gt, _))) =>
+    w223_must(gl.losses == db.soon_rollback_count() && gt.losses == db.soon_rollback_count(), "post-rb refreshed guard losses")
+    _ => panic("w223_r23_open_walk_guards_test: missing post-rb walk guards")
+  }
 
   // Read-only does not reuse or cache walk.last / walk.maximum.
   db.set_read_only(true)
@@ -828,11 +832,14 @@ test "w223 notice_entry_step re-checks entry_present after write, soon_rollback,
   w223_rollback_observe(db, g_rb, "notice_entry_step", fn() -> Unit {
     let at_rb = s.ran.length()
     let res_rb = core.notice_entry_step(Some((3L, None)), W223_ST, th, Some(8), 8, fence, walk_rb)
-    w223_must(res_rb is Some(protocol::CoreEvent::Ok(3L, _, None)), "rb found n=8")
-    w223_must(w223_ran_count(s, at_rb, present_sql) == 1, "rb re-checked entry_present")
+    w223_must(res_rb is Some(protocol::CoreEvent::Ok(3L, _, None)) && w223_ran_count(s, at_rb, present_sql) == 0, "rb settling fails closed without driver SQL")
     rb_notice_ok[0] = true
   })
   w223_must(rb_notice_ok[0], "rb notice observer ran")
+  let at_post_rb = s.ran.length()
+  let res_post_rb = core.notice_entry_step(Some((3L, None)), W223_ST, th, Some(8), 8, fence, walk_rb)
+  w223_must(res_post_rb is Some(protocol::CoreEvent::Ok(3L, _, None)), "post-rb found n=8")
+  w223_must(w223_ran_count(s, at_post_rb, present_sql) == 1, "post-rb re-checked entry_present")
 
   // 4) Independent SqliteShell handle switch causes notice_entry_step to reject stale walk with auth_stale.
   let (s2, core2, _) = w223_open_plain(rt, "w223-notice-2")

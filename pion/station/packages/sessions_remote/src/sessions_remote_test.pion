@@ -2727,11 +2727,11 @@ test "sessions_remote: again backoff, push_out/check re-entry, closer rounds, an
   let used_path = ctx.used_path("s-close")
   fs.add_file(used_path, "{\"session\":\"s-close\",\"workspace\":\"ws1\",\"stations\":[\"st-down\"],\"closing\":true,\"closed\":[],\"since\":10000}")
   let mut close_attempts = 0
-  let rpc_close = fn(f : String, _args : Array[base_codec::Json]) -> base_codec::Json {
+  let rpc_close = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
     if f == "store.now" {
       return sessions_core::jnum(10000.0)
     }
-    if f == "node.ask" {
+    if f == "node.ask" && sessions_core::text_of(args[1], "method") != "peers" {
       close_attempts = close_attempts + 1
       return base_codec::json_null()
     }
@@ -2750,6 +2750,59 @@ test "sessions_remote: again backoff, push_out/check re-entry, closer rounds, an
   assert(state.timers.length() == 0)
   assert(!ctx.handle_due(pending_tid))
   assert(host.hub_timers.length() == 0)
+  assert_holding_zero(host)
+}
+
+// ── Test 7b: the clean-up of an archived chat waits for a sleeping station and is done once it is up ──
+
+test "sessions_remote: closer keeps a sleeping station's clean-up, never marks it wake, and ends once the station answers" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  gen.resources.add_retire_hook(fn() -> Unit { state.retire() })
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let used_path = ctx.used_path("s-asleep")
+  fs.add_file(used_path, "{\"session\":\"s-asleep\",\"workspace\":\"ws1\",\"stations\":[\"st-asleep\"],\"closing\":true,\"closed\":[],\"since\":10000}")
+  let mut asleep = true
+  let mut asks = 0
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, base_codec::Json] {
+    if f == "store.now" {
+      return Ok(sessions_core::jnum(10000.0))
+    }
+    if f == "node.ask" && sessions_core::text_of(args[1], "method") != "peers" {
+      asks = asks + 1
+      assert(sessions_core::text_of(args[1], "method") == "session.close")
+      assert(sessions_core::field_of(args[1], "wake") is Null)
+      if asleep {
+        return Err(base_codec::json_obj([("message", sessions_core::jstr("station is sleeping"))]))
+      }
+      return Ok(base_codec::json_obj([("closed", sessions_core::jbool(true))]))
+    }
+    Ok(base_codec::json_null())
+  }
+  let next_round = fn() -> Unit {
+    let due = state.timers.keys()
+    assert(due.length() == 1)
+    assert(ctx.handle_due(due[0]))
+    pump_all_res(host, gen, mem, fs, cur, rpc)
+  }
+  ctx.closer(used_path)
+  pump_all_res(host, gen, mem, fs, cur, rpc)
+  next_round()
+  assert(asks == 2)
+  assert(fs.files.contains(used_path))
+  // Up for another reason: the next round reaches it, and the one after finds nothing left to ask.
+  asleep = false
+  next_round()
+  assert(asks == 3)
+  next_round()
+  assert(asks == 3)
+  assert(state.timers.length() == 0)
+  assert(!state.closing.contains(used_path))
   assert_holding_zero(host)
 }
 

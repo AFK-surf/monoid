@@ -6,6 +6,7 @@
 // host of other than ASCII is said as typed (`URL` would say it in Punycode).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "regex"
 import "views"
@@ -428,4 +429,162 @@ pub fn share_in_view(
     fields.push(("note", base_codec::json_str(i18n::tr(lang, "core-logic.shareIn.none"))))
   }
   base_codec::json_obj(fields)
+}
+
+/// One candidate chat row for `share_in_view_typed`, keeping `open` and `clientKey` out of `TypedChatItem`.
+pub struct ShareInRowInput {
+  pub item : core_bus::TypedChatItem
+  pub open : Bool
+  pub client_key : Option[String]
+}
+
+/// `keptRow` over typed `ShareInRowInput` rows (`{station, id}`, or `clientKey` while made).
+pub fn share_in_kept_at_typed(rows : Array[ShareInRowInput], kept : base_codec::Json) -> Int {
+  let station = match cj_get(kept, "station") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return -1
+  }
+  let id = cj_string(kept, "id")
+  let client_key = cj_string(kept, "clientKey")
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    if r.item.station != station {
+      continue
+    }
+    let by_id = match id {
+      Some(x) => r.item.id == x || r.item.session == x
+      None => false
+    }
+    let by_key = match client_key {
+      Some(x) => r.client_key == Some(x)
+      None => false
+    }
+    if by_id || by_key {
+      return i
+    }
+  }
+  -1
+}
+
+fn share_row_key_typed(r : core_bus::TypedChatItem) -> String {
+  r.station.length().to_string() + ":" + r.station + ":" + r.id
+}
+
+/// `#stations` as typed `TypedShareInStation` rows.
+pub fn share_in_stations_of_typed(rows : Array[base_codec::Json]) -> Array[core_bus::TypedShareInStation] {
+  let out : Array[core_bus::TypedShareInStation] = []
+  for s in rows {
+    if !cj_true(s, "online") {
+      continue
+    }
+    let station = match cj_string(s, "station") {
+      Some(x) => x
+      None => ""
+    }
+    let name = match cj_text(s, "name") {
+      Some(n) => n
+      None => match cj_string(s, "id") {
+        Some(x) => x
+        None => ""
+      }
+    }
+    out.push(core_bus::TypedShareInStation::{ station, name })
+  }
+  out
+}
+
+/// Direct `TypedShareInView` builder matching `share_in_view` and `shared/shapes/composer.ts` (`ShareInView`) 1:1.
+pub fn share_in_view_typed(
+  lang : String,
+  scope_ws : String,
+  source : String,
+  all_rows : Option[Array[ShareInRowInput]],
+  found_rows : Option[Array[ShareInRowInput]],
+  station_rows : Array[base_codec::Json],
+  last : String,
+  kept : base_codec::Json,
+) -> core_bus::TypedShareInView {
+  let site = share_site_of(source)
+  let stations_arr = share_in_stations_of_typed(station_rows)
+  let mut new_on : Option[String] = None
+  for s in stations_arr {
+    if new_on.is_none() && s.station == scope_ws + "/" + last {
+      new_on = Some(s.station)
+    }
+  }
+  if new_on.is_none() && stations_arr.length() > 0 {
+    new_on = Some(stations_arr[0].station)
+  }
+  let station_count = stations_arr.length()
+  let stations = core_bus::Rows::of(stations_arr)
+  let open_of = fn(xs : Array[ShareInRowInput]) -> Array[ShareInRowInput] {
+    let out : Array[ShareInRowInput] = []
+    for r in xs {
+      if r.open {
+        out.push(r)
+      }
+    }
+    out
+  }
+  let rows = match all_rows {
+    Some(xs) => open_of(xs)
+    None =>
+    return core_bus::TypedShareInView::{
+      site,
+      items: core_bus::Rows::of([]),
+      kept: None,
+      stations,
+      new_on,
+      loading: true,
+      note: None,
+    }
+  }
+  let found = match found_rows {
+    Some(xs) => open_of(xs)
+    None => rows
+  }
+  let k = share_in_kept_at_typed(rows, kept)
+  let kid = if k >= 0 { share_row_key_typed(rows[k].item) } else { "" }
+  let items_arr : Array[core_bus::TypedChatItem] = []
+  if k >= 0 {
+    for r in found {
+      if share_row_key_typed(r.item) == kid {
+        items_arr.push(rows[k].item)
+        break
+      }
+    }
+  }
+  for r in found {
+    if items_arr.length() >= SHARE_IN_LISTED {
+      break
+    }
+    if k >= 0 && share_row_key_typed(r.item) == kid {
+      continue
+    }
+    items_arr.push(r.item)
+  }
+  let kept_view = if k >= 0 {
+    let r = rows[k].item
+    let text = match site {
+      Some(s) => i18n::tr(lang, "core-logic.shareIn.kept", [("site", s)])
+      None => i18n::tr(lang, "core-logic.shareIn.kept_text")
+    }
+    Some(core_bus::TypedShareInKept::{ station: r.station, id: r.id, text })
+  } else {
+    None
+  }
+  let note = if station_count == 0 && rows.length() == 0 {
+    Some(i18n::tr(lang, "core-logic.shareIn.none"))
+  } else {
+    None
+  }
+  core_bus::TypedShareInView::{
+    site,
+    items: core_bus::Rows::of(items_arr),
+    kept: kept_view,
+    stations,
+    new_on,
+    loading: false,
+    note,
+  }
 }
