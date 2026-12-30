@@ -744,7 +744,7 @@ fn wide_people(parent : view::View, src : sfbase::Source, people : Array[sfbase:
 ///   click / tap and touch hold open its model picker above it (`sfpages::open_session_model_picker`).
 /// - With 经典模式's `workingStop` on (`sfbase::classic_on_station`): while an Agent works, a stop segment follows it
 ///   in the same capsule behind a hairline (`wide_agent_stop_segment`), gone as it rests.
-fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
+fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, agent_of : (Int, String, sfbase::Agent) -> () -> sfbase::Agent, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
   let side_pane = side_pane.unwrap_or(false)
   let n = group.agents.length()
   guard n > 0 else { return }
@@ -797,9 +797,11 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
       sf::segment_rule_node(t, segs, fn() { if working_stop() && sfpages::agent_stoppable(src, r, before) { (stop_at(i - 1), i + 1) } else { (i, i + 1) } }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     }
     // (said by its name and its speed, as its half shows them; one the core names no way yet, by what it runs as)
+    let a_now = agent_of(i, a.key, a)
     let said = fn() {
-      let who = if a.who != "" { a.who } else if a.model_name != "" { a.model_name } else { sf::t("web-main.skillMenu.source.agent") }
-      if a.fast_text == "" { who } else { who + " · " + a.fast_text }
+      let cur = a_now()
+      let who = if cur.who != "" { cur.who } else if cur.model_name != "" { cur.model_name } else { sf::t("web-main.skillMenu.source.agent") }
+      if cur.fast_text == "" { who } else { who + " · " + cur.fast_text }
     }
     let badge = badge_of(i, a.key)
     let badge_said = fn() { match sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), a.key) { Some(x) => x.session.badge_text.unwrap_or(""); _ => "" } }
@@ -855,11 +857,11 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
         let marked = marked_of(a.key)
         sf::hover_ground_node(g, extra=marked)
         hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, quiet=click_model, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
-        wide_agent_inline(g, a, badge, badge_said, marked=Some(marked))
+        wide_agent_inline(g, a, a_now, badge, badge_said, marked=Some(marked))
       } else {
         sf::hover_ground_node(g)
         hand.v = Some(sf::hover_card_node(tips, g, fn(c) { held.v = sfpages::agent_card_node(c, src, r, a.key, tips, card, close=close_card, open_history?=if side_pane { Option::None } else { Some(open_history) }) }, tile=true, side=view::Side::Top, held=fn() { (held.v)() }, pointed=fn() { g.pointed_in() }, quiet=click_model, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail"),)
-        wide_agent_inline(g, a, badge, badge_said)
+        wide_agent_inline(g, a, a_now, badge, badge_said)
       }
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
@@ -908,7 +910,7 @@ let wide_agent_stop_icon : Double = 12.0
 
 ///|
 /// Agent mark (15pt) + badge + readable agent name inside a composer-top liquid glass capsule.
-fn wide_agent_inline(parent : view::View, a : sfbase::Agent, badge : () -> String, said : () -> String, marked? : Option[() -> Bool]) -> Unit {
+fn wide_agent_inline(parent : view::View, a : sfbase::Agent, a_now : () -> sfbase::Agent, badge : () -> String, said : () -> String, marked? : Option[() -> Bool]) -> Unit {
   let marked = match marked { Some(v) => v, None => Option::None }
 
   parent.box(fn(m) {
@@ -929,7 +931,8 @@ fn wide_agent_inline(parent : view::View, a : sfbase::Agent, badge : () -> Strin
     Some(fn() { if is_marked() { sf::theme().p.accent_text } else { ui::style_ink(wide_subchats_words) } })
     Option::None => Option::None
   }
-  sfpages::model_agent_segments_static(parent, a.model_name, a.model_short, a.effort, a.who, fn() { wide_subchats_words }, nth=a.nth, fast_text=a.fast_text, ink=ink, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
+  let speed_icon = match a.fast_text { "Fast" => "zap-fast", "Ultrafast" => "zap-ultrafast", _ => "" }
+  sfpages::model_agent_segments_live(parent, a.model_name != "", a.model_short != "" && a.model_short != a.model_name, a.effort != "", a.who != "", a.nth, speed_icon, fn() { a_now().model_name }, fn() { a_now().model_short }, fn() { a_now().effort }, fn() { a_now().who }, fn() { a_now().fast_text }, fn() { wide_subchats_words }, ink=ink, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
 }
 
 ///|
@@ -1365,7 +1368,19 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   }, fn(item) {
     match item.0 {
       Some(g) => {
-        let ags = collections::arr_map(g.agents, fn(a) { "\{a.key}\u{1}\{a.maker}\u{1}\{a.runtime}\u{1}\{a.who}\u{1}\{a.model_name}\u{1}\{a.model_short}\u{1}\{a.effort}\u{1}\{a.fast_text}" }).join("\u{2}")
+        let ags = collections::arr_map(g.agents, fn(a) {
+          let shape = if a.model_name != "" {
+            let short = if a.model_short != "" && a.model_short != a.model_name { "1" } else { "0" }
+            let eff = if a.effort != "" { "1" } else { "0" }
+            "m\{short}\{eff}"
+          } else if a.who != "" {
+            "w"
+          } else {
+            "n"
+          }
+          let spd = match a.fast_text { "Fast" => "F", "Ultrafast" => "U", _ => "" }
+          "\{a.key}\u{1}\{a.maker}\u{1}\{a.runtime}\u{1}\{a.nth}\u{1}\{shape}\u{1}\{spd}"
+        }).join("\u{2}")
         "g\u{1}\{g.station}\u{1}\{ags}"
       }
       None => "s\u{1}\{item.1}"
@@ -1381,6 +1396,14 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
         Option::None => ()
       }
       Some(group) => {
+        let agent_of = fn(idx : Int, key : String, fallback : sfbase::Agent) {
+          fn() {
+            match it.get().0 {
+              Some(g) if idx < g.agents.length() && g.agents[idx].key == key => g.agents[idx]
+              _ => fallback
+            }
+          }
+        }
         let badge_of = fn(idx : Int, key : String) {
           fn() {
             match it.get().0 {
@@ -1390,7 +1413,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
           }
         }
         let marked_of = fn(key : String) { fn() { agents().length() > 1 && front() == key } }
-        wide_station_agents_capsule(k, src, r, group, station, via_now, is_offline, is_updating, offline_note, badge_of, marked_of, tips, stint, side_pane=side_pane)
+        wide_station_agents_capsule(k, src, r, group, station, via_now, is_offline, is_updating, offline_note, agent_of, badge_of, marked_of, tips, stint, side_pane=side_pane)
       }
     }
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")

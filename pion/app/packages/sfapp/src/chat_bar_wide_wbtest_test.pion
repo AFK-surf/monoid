@@ -2694,3 +2694,209 @@ test "wide and tape chat find bar: system back closes find without leaving the c
     }
   }
 }
+
+///|
+test "wide composer capsule updates agent effort and model text in place without rebuilding nodes" {
+  let effort = signals::signal("high")
+  let model_name = signals::signal("Gemini 4 Neon")
+  let model_short = signals::signal("Neon")
+  let speed = signals::signal("Fast")
+  let swap_order = signals::signal(false)
+  let with_crowd = signals::signal(false)
+  let calls : Array[Made] = []
+  let picked_ofs : Array[String] = []
+  let over = fn(name : String, topic : sfbase::Topic) -> sfbase::Topic {
+    let topic = wide_bar_both(wide_bar_working_stop(true), wide_bar_click_model(true))(name, topic)
+    let topic = if with_crowd.get() {
+      wide_bar_neon_over(extra_agents=2, with_subchats=true, with_jobs=true)(name, topic)
+    } else {
+      topic
+    }
+    if name != "chat" { return topic }
+    let next_val = match topic.value {
+      Some(codec::Json::Object(obj)) => {
+        let out = obj.copy()
+        match out.get("agents") {
+          Some(codec::Json::Array(xs)) if xs.length() >= 1 =>
+          match xs[0] {
+            codec::Json::Object(a0) => {
+              let a = a0.copy()
+              a.set("fastText", codec::Json::String(speed.get()))
+              a.set("status", codec::Json::String("running"))
+              match a.get("session") {
+                Some(codec::Json::Object(s0)) => {
+                  let s = s0.copy()
+                  s.set("modelName", codec::Json::String(model_name.get()))
+                  s.set("modelShort", codec::Json::String(model_short.get()))
+                  s.set("effort", codec::Json::String(effort.get()))
+                  s.set("agentText", codec::Json::String(model_name.get() + " · " + effort.get()))
+                  a.set("session", codec::Json::Object(s))
+                }
+                _ => ()
+              }
+              if swap_order.get() {
+                let b = a0.copy()
+                b.set("session", codec::Json::Object(collections::ordered_map_from_array([
+                  ("key", codec::Json::String("s-c2")),
+                  ("modelName", codec::Json::String("Claude Opus")),
+                  ("modelShort", codec::Json::String("Opus")),
+                  ("effort", codec::Json::String("high")),
+                  ("agentText", codec::Json::String("Claude Opus · high")),
+                ])))
+                b.set("key", codec::Json::String("s-c2"))
+                b.set("name", codec::Json::String("Opus"))
+                b.set("who", codec::Json::String("Opus"))
+                b.set("status", codec::Json::String("running"))
+                out.set("agents", codec::Json::Array([codec::Json::Object(b), codec::Json::Object(a)]))
+              } else {
+                let rest : Array[codec::Json] = [codec::Json::Object(a)]
+                for i in 1..<xs.length() {
+                  let extra = match xs[i] {
+                    codec::Json::Object(eo) => {
+                      let e = eo.copy()
+                      let ename = if i == 1 { "Claude Opus" } else { "Claude Sonnet" }
+                      let eshort = if i == 1 { "Opus" } else { "Sonnet" }
+                      match e.get("session") {
+                        Some(codec::Json::Object(es0)) => {
+                          let es = es0.copy()
+                          es.set("modelName", codec::Json::String(ename))
+                          es.set("modelShort", codec::Json::String(eshort))
+                          e.set("session", codec::Json::Object(es))
+                        }
+                        _ => ()
+                      }
+                      codec::Json::Object(e)
+                    }
+                    other => other
+                  }
+                  rest.push(extra)
+                }
+                out.set("agents", codec::Json::Array(rest))
+              }
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+        Some(codec::Json::Object(out))
+      }
+      other => other
+    }
+    sfbase::Topic::{ ..topic, value: next_val }
+  }
+  new_run()
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    done(Ok(codec::Json::Object(collections::ordered_map_new())))
+  }, topic_read: fn(name, params) {
+    if name == "pick" {
+      picked_ofs.push(settings::text(Some(codec::Json::Object(params)), "of"))
+    }
+    over(name, base.topic(name, params).get().snapshot())
+  } }
+  open_fixture_over("chat", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, nav_able=false, loc="src/sfapp/chat_bar_wide_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let bar_texts = fn(tester : ui::Tester) -> Array[String] {
+    collections::arr_map(collections::arr_filter(tester.text_runs(), fn(r) { r.top > 400.0 && r.bottom < 740.0 }), fn(r) { r.text })
+  }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  if !(t.find("Gemini 4 Neon") is Some(_) && t.find("· High") is Some(_)) {
+    panic("initial capsule text missing")
+  }
+  let btns0 = collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with(" · Fast") && b.rect.1 > 400.0 })
+  if btns0.length() != 1 { panic("initial screen-reader label missing Fast") }
+  let w0 = tree.work()
+  effort.set("max")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let w1 = tree.work()
+  if !(t.find("· Max") is Some(_)) { panic("updated effort text missing") }
+  if w1.made != w0.made || w1.let_go != w0.let_go {
+    panic("effort update rebuilt capsule nodes: made=\{w1.made - w0.made} let_go=\{w1.let_go - w0.let_go}")
+  }
+  model_name.set("Gemini 4 Argon")
+  model_short.set("Argon")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let w2 = tree.work()
+  if !(t.find("Gemini 4 Argon") is Some(_)) { panic("updated model text missing") }
+  if w2.made != w1.made || w2.let_go != w1.let_go {
+    panic("model update rebuilt capsule nodes: made=\{w2.made - w1.made} let_go=\{w2.let_go - w1.let_go}")
+  }
+  // Same wide-bar instance squeezed (stays > 600 wide, NOT Stacked): exact string equality check on bar_texts.
+  with_crowd.set(true)
+  t.resize(610.0, 800.0)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let crowded_words = bar_texts(t)
+  if !crowded_words.contains("Argon") {
+    panic("narrowed wide capsule lost short name Argon: \{repr_array(collections::arr_map(crowded_words, fn(x) { utf16::debug_quote(x) }))}")
+  }
+  if crowded_words.contains("Gemini 4 Argon") || crowded_words.contains("Gemini 4 Neon") || crowded_words.contains("Neon") {
+    panic("narrowed wide capsule still showed full or old model name: \{repr_array(collections::arr_map(crowded_words, fn(x) { utf16::debug_quote(x) }))}")
+  }
+  // Back to wide, toggle Fast -> Ultrafast and assert updated full screen-reader label.
+  with_crowd.set(false)
+  t.resize(1280.0, 800.0)
+  speed.set("Ultrafast")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.all(.Group, label="Ultrafast").length() != 1 { panic("Ultrafast mark missing after toggle") }
+  let ultra_btns = collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with(" · Ultrafast") && b.rect.1 > 400.0 })
+  if ultra_btns.length() != 1 || ultra_btns[0].label != "Gemini 4 Argon · max · Ultrafast" {
+    let got = collections::arr_map(ultra_btns, fn(b) { b.label }).join(" | ")
+    panic("screen-reader label did not update to expected full Ultrafast label: got '\{got}'")
+  }
+  let fast_left = collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with(" · Fast") && b.rect.1 > 400.0 })
+  if !fast_left.is_empty() { panic("old Fast screen-reader label remained after toggle") }
+  // Fixed two agents [A (s-c1), B (s-c2)] -> [B (s-c2), A (s-c1)]: verify model picker opens session:<key>
+  // and each stop button issues EXACTLY ONE session.stop (not chat.stop) with exact params.key.
+  swap_order.set(true)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let stop_btns = collections::arr_filter(t.all(.Button), fn(b) { b.label.contains(sf::t("web-pages.chat.stopTurn")) && b.rect.1 > 400.0 && b.rect.3 < 40.0 })
+  if stop_btns.length() != 2 { panic("expected 2 stop buttons after reorder, got \{stop_btns.length()}") }
+  let opus_btn = collections::arr_filter(t.all(.Button), fn(b) { b.label == "Claude Opus · high" && b.rect.1 > 400.0 })
+  let argon_btn = collections::arr_filter(t.all(.Button), fn(b) { b.label.ends_with(" · Ultrafast") && b.rect.1 > 400.0 })
+  if opus_btn.length() != 1 || argon_btn.length() != 1 {
+    let labels = collections::arr_map(collections::arr_filter(t.all(.Button), fn(b) { b.rect.1 > 400.0 }), fn(b) { b.label }).join(" | ")
+    panic("expected Opus and Ultrafast agent buttons after reorder, got: \{labels}")
+  }
+  if !(opus_btn[0].rect.0 < argon_btn[0].rect.0) {
+    panic("reordered capsule click targets out of order")
+  }
+  // Click left (Opus / s-c2) main button -> opens pick topic for session:s-c2.
+  let picks0 = picked_ofs.length()
+  wide_bar_click_at(t, opus_btn[0].rect)
+  if picked_ofs.length() <= picks0 || picked_ofs[picked_ofs.length() - 1] != "session:s-c2" {
+    panic("left agent button opened wrong model picker target: \{repr_array(picked_ofs)}")
+  }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  // Click right (Argon / s-c1) main button -> opens pick topic for session:s-c1.
+  let picks1 = picked_ofs.length()
+  wide_bar_click_at(t, argon_btn[0].rect)
+  if picked_ofs.length() <= picks1 || picked_ofs[picked_ofs.length() - 1] != "session:s-c1" {
+    panic("right agent button opened wrong model picker target: \{repr_array(picked_ofs)}")
+  }
+  t.key(ui::key_escape)
+  t.run_for(ui::move_most_ms)
+  // Click right (Argon / s-c1) stop button -> EXACTLY 1 new session.stop with key == "s-c1".
+  let right_stop = if stop_btns[0].rect.0 > stop_btns[1].rect.0 { stop_btns[0] } else { stop_btns[1] }
+  let stops_before1 = collections::arr_filter(calls, fn(c) { c.name == "session.stop" }).length()
+  wide_bar_click_at(t, right_stop.rect)
+  let stops_after1 = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
+  if stops_after1.length() != stops_before1 + 1 || settings::text(Some(stops_after1[stops_after1.length() - 1].params), "key") != "s-c1" {
+    panic("right stop button must emit exactly 1 session.stop for s-c1, got count=\{stops_after1.length() - stops_before1} params=\{stops_after1[stops_after1.length() - 1].params.stringify()}")
+  }
+  // Click left (Opus / s-c2) stop button -> EXACTLY 1 new session.stop with key == "s-c2".
+  let left_stop = if stop_btns[0].rect.0 < stop_btns[1].rect.0 { stop_btns[0] } else { stop_btns[1] }
+  let stops_before2 = stops_after1.length()
+  wide_bar_click_at(t, left_stop.rect)
+  let stops_after2 = collections::arr_filter(calls, fn(c) { c.name == "session.stop" })
+  if stops_after2.length() != stops_before2 + 1 || settings::text(Some(stops_after2[stops_after2.length() - 1].params), "key") != "s-c2" {
+    panic("left stop button must emit exactly 1 session.stop for s-c2, got count=\{stops_after2.length() - stops_before2} params=\{stops_after2[stops_after2.length() - 1].params.stringify()}")
+  }
+}

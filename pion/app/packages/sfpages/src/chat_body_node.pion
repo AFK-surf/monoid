@@ -448,7 +448,7 @@ fn chat_body_pieces(e : sfbase::Entry) -> Option[Array[sf::MdPiece]] {
 /// the blocks can also change as the Markdown reader supplies them.
 fn chat_body_dynamic_pieces(entry : sfbase::Entry) -> Bool {
   guard entry is .Said(m) else { return false }
-  (m.card is Some(card) && card.plugin is Some(_)) || (m.md is Some(tree) && !(tree is .Array(_)))
+  sfbase::chat_msg_dynamic_pieces(m)
 }
 
 ///|

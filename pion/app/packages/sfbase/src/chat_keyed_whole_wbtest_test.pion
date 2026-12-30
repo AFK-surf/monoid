@@ -389,3 +389,71 @@ test "a chat's openers no longer said, its value come whole anew, keyed and read
     chat_seeds_reset()
   }
 }
+
+///|
+test "ChatMessages sliding window drops departed said_read and slices_read caches" {
+  reset()
+  chat_seeds_reset()
+  let list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let msgs = chat_messages_of(list)
+  let mk = fn(seq : Int) -> (String, codec::Json) {
+    let j = kw_json("{\"seq\":\{seq},\"ts\":\"t\{seq}\",\"authorKind\":\"agent\",\"text\":\"hi \{seq}\",\"md\":[]}")
+    ("\{seq}", j)
+  }
+  let (ka, a) = mk(1)
+  let (kb, b) = mk(2)
+  let (kc, c) = mk(3)
+  list.reset([ka], collections::ordered_map_from_array([(ka, a)]))
+  if msgs.said_and_slices(ka).1 != 1 { panic("A slices") }
+  if msgs.said_read.length() != 1 || msgs.slices_read.length() != 1 { panic("A cache size") }
+  list.reset([kb], collections::ordered_map_from_array([(kb, b)]))
+  msgs.prune_caches([kb])
+  if msgs.said_and_slices(kb).1 != 1 { panic("B slices") }
+  if msgs.said_read.length() != 1 || msgs.slices_read.length() != 1 { panic("B cache size leaked A: \{msgs.said_read.length()}/\{msgs.slices_read.length()}") }
+  list.reset([kc], collections::ordered_map_from_array([(kc, c)]))
+  msgs.drop_caches(kb)
+  if msgs.said_and_slices(kc).1 != 1 { panic("C slices") }
+  if msgs.said_read.length() != 1 || msgs.slices_read.length() != 1 { panic("C cache size leaked B: \{msgs.said_read.length()}/\{msgs.slices_read.length()}") }
+  msgs.prune_caches([])
+  if msgs.said_read.length() != 0 || msgs.slices_read.length() != 0 { panic("empty prune failed") }
+}
+
+///|
+test "ChatMessages::slices skips and clears cache for pluginAsk and non-array md fallback" {
+  let saved = plugins_feature.untracked()
+  reset()
+  chat_seeds_reset()
+  plugins_feature.set(false)
+  let plain = kw_json("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"hello\",\"md\":[]}")
+  let fallback = kw_json("{\"seq\":2,\"ts\":\"t2\",\"authorKind\":\"agent\",\"text\":\"a\\n\\nb\",\"md\":{}}")
+  let plugin_card = kw_json("{\"seq\":3,\"ts\":\"t3\",\"authorKind\":\"agent\",\"text\":\"a\\n\\nb\",\"md\":[{\"kind\":\"p\"}],\"card\":{\"pluginAsk\":{\"ws\":\"w\"}}}")
+  let list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let vals = collections::ordered_map_from_array([("1", plain), ("2", fallback), ("3", plugin_card)])
+  list.reset(["1", "2", "3"], vals)
+  let msgs = chat_messages_of(list)
+  let n_plain = msgs.slices("1")
+  let n_fb = msgs.slices("2")
+  let n_pl_off = msgs.slices("3")
+  let has_plain_cached = collections::ordered_map_contains_mapkey(msgs.slices_read, "1")
+  let has_fb_cached = collections::ordered_map_contains_mapkey(msgs.slices_read, "2")
+  let has_pl_cached = collections::ordered_map_contains_mapkey(msgs.slices_read, "3")
+  // Turn a steady cached entry into non-array fallback and confirm stale cache entry is evicted immediately.
+  let plain_to_fb = kw_json("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"a\\n\\nb\",\"md\":{}}")
+  list.put("1", plain_to_fb)
+  let _ = msgs.slices("1")
+  let has_plain_after_fb = collections::ordered_map_contains_mapkey(msgs.slices_read, "1")
+  // Restore global state before assertions.
+  plugins_feature.set(true)
+  let n_pl_on = msgs.slices("3")
+  plugins_feature.set(false)
+  let n_pl_off2 = msgs.slices("3")
+  plugins_feature.set(saved)
+  if n_plain != 1 || !has_plain_cached { panic("plain should cache") }
+  if has_fb_cached { panic("non-array md fallback must not cache slices") }
+  if n_fb != chat_said_slices_raw(fallback) { panic("non-array md fallback slice mismatch") }
+  if has_pl_cached { panic("pluginAsk must not cache slices") }
+  if has_plain_after_fb { panic("transition to non-array md must clear old slices_read entry") }
+  if n_pl_off != chat_said_slices_raw(plugin_card) || n_pl_on != 1 || n_pl_off2 != n_pl_off {
+    panic("pluginAsk dynamic slices mismatch: off=\{n_pl_off} on=\{n_pl_on} off2=\{n_pl_off2}")
+  }
+}

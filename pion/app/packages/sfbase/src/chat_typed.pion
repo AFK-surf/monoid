@@ -965,49 +965,104 @@ pub fn chat_said_of_message(m : Message) -> ChatSaid {
 }
 
 ///|
+// monoid-process-global: monotonic counter of typed md_raw_facts scans in chat_said_slices_typed_info for regression tests
+pub let chat_typed_md_raw_scans : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// Return `(slice_count, cacheable)` for message JSON `j` in a single pass.
+/// `cacheable` is `false` when the slice count can change without changing `j`'s identity (a `pluginAsk` card or a
+/// non-array `md` fallback).
+pub fn chat_said_slices_raw_info(j : codec::Json) -> (Int, Bool) {
+  let s = Some(j)
+  let card = settings::field(s, "card")
+  let has_plugin = match card {
+    Some(codec::Json::Object(_)) => settings::field(card, "pluginAsk") is Some(codec::Json::Object(_))
+    _ => false
+  }
+  let in_place = match card {
+    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_iter(["vaultAsk", "phoneAsk", "signinAsk", "rigAsk", "passwordAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk"]).any(fn(n) { settings::field(c, n) is Some(codec::Json::Object(_)) && (n != "pluginAsk" || plugins_on(settings::text(settings::field(c, n), "ws"))) })
+    _ => false
+  }
+  if settings::flag(s, "mine") || settings::flag(s, "system") || settings::text(s, "authorKind") == "person" || in_place {
+    return (1, !has_plugin)
+  }
+  let md = settings::field(s, "md")
+  let non_array_md = match md {
+    Some(codec::Json::Array(_)) | Option::None => false
+    Some(_) => true
+  }
+  let n = match sf::markdown_pieces(settings::text(s, "text"), md) {
+    Some(ps) if ps.length() > 1 => ps.length()
+    _ => 1
+  }
+  (n, !has_plugin && !non_array_md)
+}
+
+///|
 /// How many slices message JSON `j`'s own row is drawn in (ChatBodyRow::slices' of it read as a Message), read of the few
 /// fields that say it alone: an agent's words in as many as sf's markdown_pieces cuts them into, but where a card is
 /// drawn in their place (message_cards_node's in_place_of); 1 for any other. Never the message read whole.
 pub fn chat_said_slices_raw(j : codec::Json) -> Int {
-  let s = Some(j)
-  let author_kind = settings::text(s, "authorKind")
-  let in_place = match settings::field(s, "card") {
-    c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => collections::arr_iter(["vaultAsk", "phoneAsk", "signinAsk", "rigAsk", "passwordAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk"]).any(fn(n) { settings::field(c, n) is Some(codec::Json::Object(_)) && (n != "pluginAsk" || plugins_on(settings::text(settings::field(c, n), "ws"))) })
-    _ => false
+  chat_said_slices_raw_info(j).0
+}
+
+///|
+/// Return `(slice_count, cacheable)` for typed message `m` in a single pass.
+/// Scans `core_bus::md_raw_facts` at most once and treats both `pluginAsk` cards and non-array `md` fallbacks
+/// (including empty `text` with non-array `md.raw`) as non-cacheable.
+pub fn chat_said_slices_typed_info(m : core_bus::TypedChatMessage) -> (Int, Bool) {
+  let has_plugin = m.card is Some(c) && c.plugin_ask is Some(_)
+  if core_bus::chat_msg_in_place_card(m) {
+    return (1, !has_plugin)
   }
-  guard !settings::flag(s, "mine") && !settings::flag(s, "system") && author_kind != "person" && !in_place else { return 1 }
-  match sf::markdown_pieces(settings::text(s, "text"), settings::field(s, "md")) {
-    Some(ps) if ps.length() > 1 => ps.length()
-    _ => 1
+  if m.card is Some(c) && c.plugin_ask is Some(pa) && plugins_on(pa.ws) {
+    return (1, false)
+  }
+  if m.mine || m.system || m.author_kind == "person" {
+    return (1, !has_plugin)
+  }
+  match m.md {
+    Some(md) if m.text != "" && md.raw != "[]" => {
+      chat_typed_md_raw_scans.v += 1
+      match core_bus::md_raw_facts(md.raw, false) {
+        Some((n, _)) => (if n > 1 { n } else { 1 }, !has_plugin)
+        Option::None => {
+          let tree = md_json_parse(md.raw)
+          let non_array_md = match tree {
+            Some(codec::Json::Array(_)) | Option::None => false
+            Some(_) => true
+          }
+          let n = match sf::markdown_pieces(m.text, tree) {
+            Some(ps) if ps.length() > 1 => ps.length()
+            _ => 1
+          }
+          (n, !has_plugin && !non_array_md)
+        }
+      }
+    }
+    Some(md) => {
+      let non_array_md = if md.raw == "[]" || md.raw == "" {
+        false
+      } else {
+        match md_json_parse(md.raw) {
+          Some(codec::Json::Array(_)) | Option::None => false
+          Some(_) => true
+        }
+      }
+      (1, !has_plugin && !non_array_md)
+    }
+    Option::None => {
+      let n = match sf::markdown_pieces(m.text, Option::None) {
+        Some(ps) if ps.length() > 1 => ps.length()
+        _ => 1
+      }
+      (n, !has_plugin)
+    }
   }
 }
 
 ///|
 /// `chat_said_slices_raw` of message `m` that came typed, reading its card and `TypedMd.raw` directly.
 pub fn chat_said_slices_typed(m : core_bus::TypedChatMessage) -> Int {
-  if core_bus::chat_msg_in_place_card(m) {
-    return 1
-  }
-  if m.card is Some(c) && c.plugin_ask is Some(pa) && plugins_on(pa.ws) {
-    return 1
-  }
-  if m.mine || m.system || m.author_kind == "person" {
-    return 1
-  }
-  match m.md {
-    Some(md) if m.text != "" && md.raw != "[]" =>
-    match core_bus::md_raw_facts(md.raw, false) {
-      Some((n, _)) => if n > 1 { n } else { 1 }
-      Option::None =>
-      match sf::markdown_pieces(m.text, md_json_parse(md.raw)) {
-        Some(ps) if ps.length() > 1 => ps.length()
-        _ => 1
-      }
-    }
-    Some(_) => 1
-    Option::None => match sf::markdown_pieces(m.text, Option::None) {
-      Some(ps) if ps.length() > 1 => ps.length()
-      _ => 1
-    }
-  }
+  chat_said_slices_typed_info(m).0
 }

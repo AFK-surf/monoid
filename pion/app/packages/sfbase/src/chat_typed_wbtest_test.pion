@@ -918,3 +918,51 @@ test "direct-read batch C drops empty-id switch_station targets without creating
   guard scv.switch_station is Some(scw) else { panic("expected 0-target skip/clock switch_station kept") }
   ct_must(switch_targets(scw).length() == 0 && scw.handoff_skip_reason == Some("single_station") && scw.reset_at == Some(9000000L), "0-target skip/clock fields preserved")
 }
+
+///|
+test "ChatMessages typed slice cache checks physical_equal before scanning md_raw_facts" {
+  reset()
+  chat_seeds_reset()
+  let typed_list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
+  let json_list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let order : Array[String] = []
+  let tmap : collections::OrderedMap[String, core_bus::TypedChatMessage] = collections::ordered_map_new()
+  let md_raw = "[[\"p\"],[\"p\"]]"
+  for i in 1..<65 {
+    let k = "k\{i}"
+    let m = ct_msg("{\"seq\":\{i},\"ts\":\"t\{i}\",\"authorKind\":\"agent\",\"text\":\"a\\n\\nb \{i}\",\"md\":\{md_raw}}")
+    order.push(k)
+    tmap.set(k, m)
+  }
+  typed_list.reset(order, tmap)
+  let msgs = chat_messages_typed_of(json_list, typed_list)
+  let s0 = chat_typed_md_raw_scans.v
+  for k in order {
+    if msgs.slices(k) != 2 { panic("initial typed slices for \{k}") }
+  }
+  let cold_scans = chat_typed_md_raw_scans.v - s0
+  // Re-reading all 64 unchanged typed messages must hit physical_equal FIRST: zero scans.
+  let s1 = chat_typed_md_raw_scans.v
+  for k in order {
+    if msgs.slices(k) != 2 { panic("cached typed slices for \{k}") }
+  }
+  let hit_scans = chat_typed_md_raw_scans.v - s1
+  // Mutating 1 message in a 64-message chunk scans only that 1 message.
+  let changed = ct_msg("{\"seq\":32,\"ts\":\"t32\",\"authorKind\":\"agent\",\"text\":\"a\\n\\nb\\n\\nc\",\"md\":[[\"p\"],[\"p\"],[\"p\"]]}")
+  typed_list.put("k32", changed)
+  let s2 = chat_typed_md_raw_scans.v
+  for k in order {
+    let want = if k == "k32" { 3 } else { 2 }
+    if msgs.slices(k) != want { panic("after 1 edit typed slices for \{k} != \{want}") }
+  }
+  let one_edit_scans = chat_typed_md_raw_scans.v - s2
+  // Typed empty text with non-array md.raw ("{}") must be treated as dynamic (never cached in slices_read).
+  let empty_fb = ct_msg("{\"seq\":99,\"ts\":\"t99\",\"authorKind\":\"agent\",\"text\":\"\",\"md\":{}}")
+  typed_list.put("k99", empty_fb)
+  let _ = msgs.slices("k99")
+  let empty_fb_cached = collections::ordered_map_contains_mapkey(msgs.slices_read, "k99")
+  if cold_scans != 64 { panic("expected 64 cold scans, got \{cold_scans}") }
+  if hit_scans != 0 { panic("expected 0 scans on physical_equal cache hit, got \{hit_scans}") }
+  if one_edit_scans != 1 { panic("expected 1 scan when 1 of 64 typed messages changes, got \{one_edit_scans}") }
+  if empty_fb_cached { panic("typed empty text with non-array md.raw must not be cached") }
+}

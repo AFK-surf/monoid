@@ -1860,8 +1860,7 @@ test "a keyed chat updates positions without rebuilding message keys and slices"
     let key_reader = reads[1]
     reads.clear()
     let slices = (body.slices)("m:t2")
-    if reads.length() != 1 { panic("card slice reader") }
-    let slice_reader = reads[0]
+    if reads.length() != 0 { panic("card slice should share chunk card reader") }
     let row = fn(k : String) {
       guard (body.row)(k) is Some(r) else { panic("missing row " + k) }
       r
@@ -1870,8 +1869,7 @@ test "a keyed chat updates positions without rebuilding message keys and slices"
       if (body.keys)() != keys { panic(why + " keys") }
       if (body.slices)("m:t2") != slices || row("m:t2").slices() != slices { panic(why + " slices") }
       let key_reads = collections::arr_filter(reads, fn(n) { n == key_reader }).length()
-      let slice_reads = collections::arr_filter(reads, fn(n) { n == slice_reader }).length()
-      if key_reads != changes || slice_reads != 0 { panic("\{why}: keys \{key_reads}, slices \{slice_reads}") }
+      if key_reads != changes { panic("\{why}: keys \{key_reads}") }
       reads.clear()
     }
     if row("m:t2").gap != .NoGap { panic("first gap") }
@@ -1917,8 +1915,7 @@ test "a keyed chat updates positions without rebuilding message keys and slices"
     reads.clear()
     card.set(Some((second, answer)))
     if !(body.keys)().contains("m:t3") || (body.slices)("m:t2") != slices { panic("card returned") }
-    if collections::arr_filter(reads, fn(n) { n == key_reader }).length() != 1 ||
-    collections::arr_filter(reads, fn(n) { n == slice_reader }).length() != 1 { panic("card readers did not move back") }
+    if collections::arr_filter(reads, fn(n) { n == key_reader }).length() != 1 { panic("card reader did not move back") }
   })
   watch.stop()
   (body.rest_unwatched)()
@@ -2184,10 +2181,13 @@ test "chat_body unread line metadata follows removal and return" {
 
 ///|
 test "chat_body empty chunk has no foldable boundary" {
-  let chunk = chat_key_chunk([], fn(_) { panic("empty chunk read a key") })
+  let next_id = signals::ref_new(0)
+  let chunk = chat_key_chunk(0, [], fn() { (Option::None, Option::None, 0, 0, 0) }, fn(_, _, _, _, _, _, _) { panic("empty chunk read a key") })
+  let _ = next_id
   let block = chunk.rows.get()
   if block.first_foldable || block.last_foldable { panic("empty boundary") }
   chunk.rows.dispose()
+  chunk.raw.dispose()
 }
 
 ///|
@@ -2275,5 +2275,519 @@ test "the way to another station is offered once: by the notice its agent stands
       if offered(keyed_stands(2, "s-c2", "refill"), since) != (true, true) { panic("another agent's notice takes it, " + at) }
       if !offered(keyed_said(2, [("authorKind", settings::str("agent")), ("text", settings::str("好"))]), since).1 { panic("offered nowhere, " + at) }
     }
+  }
+}
+
+extern "C" fn test_rt_trim_thread() -> Unit = "pion_rt_trim_thread"
+
+extern "C" fn test_rt_allocator_stats(out : Ptr, count : Int) -> Unit = "pion_rt_allocator_stats"
+
+fn test_live_slab_snapshot() -> (Int64, Int64) {
+  unsafe { test_rt_trim_thread() }
+  let buf = unsafe { ptr_alloc(120L) }
+  unsafe { test_rt_allocator_stats(buf, 15) }
+  let live_bytes = unsafe { ptr_read_i64(buf, 64L) }
+  let live_objs = unsafe { ptr_read_i64(buf, 72L) }
+  unsafe { ptr_free(buf) }
+  (live_bytes, live_objs)
+}
+
+///|
+test "chat_body chunk-shared slices update under stable keys and survive rest_unwatched" {
+  sfbase::reset()
+  reset()
+  let one = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str("hello")), ("md", body_md("hello"))])
+  let multi = rpc_message(1, false)
+  let base = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([one])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+  let items = keyed_of(base)
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(base), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let msgs = sfbase::chat_messages_of(items)
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, msgs, sending=fn() { [] })
+  let grown = keyed_with(multi, collections::ordered_map_from_array([("seq", nt_num(1.0)), ("ts", settings::str("t1"))]))
+  let expected = sfbase::chat_said_slices_raw(grown)
+  if expected <= 1 { panic("fixture must produce >1 slice, got \{expected}") }
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    let ks0 = (body.keys)()
+    let gv0 = (body.groups_ver)()
+    if ks0 != ["m:t1"] || (body.slices)("m:t1") != 1 { panic("initial single slice") }
+    let reads0 = sfbase::chat_messages_read.v
+    let asm0 = chat_keyed_assemblies.v
+    let full0 = chat_keyed_full_rebuilds.v
+    items.put(keyed_key(one), grown)
+    if (body.keys)() != ks0 || (body.groups_ver)() != gv0 { panic("slice growth must keep row keys and groups_ver stable") }
+    if (body.slices)("m:t1") != expected { panic("slice growth did not propagate through chunk: got \{(body.slices)("m:t1")}, want \{expected}") }
+    if sfbase::chat_messages_read.v != reads0 { panic("slice growth decoded whole message body") }
+    if chat_keyed_assemblies.v != asm0 || chat_keyed_full_rebuilds.v != full0 {
+      panic("slice growth woke groups: asm=\{chat_keyed_assemblies.v - asm0} full=\{chat_keyed_full_rebuilds.v - full0}")
+    }
+  })
+  watch.stop()
+  (body.rest_unwatched)()
+  let watch2 = signals::watch(fn() { })
+  watch2.read(fn() {
+    if (body.keys)() != ["m:t1"] || (body.slices)("m:t1") != expected { panic("reopen after rest_unwatched lost exact slices: got \{(body.slices)("m:t1")}, want \{expected}") }
+  })
+  watch2.stop()
+  (body.rest_unwatched)()
+}
+
+///|
+test "chat_body evicted chunks free memory without strong reference cycles" {
+  sfbase::reset()
+  reset()
+  let run_cycles = fn(n : Int) -> (Int64, Int64, Int) {
+    let base_nodes = signals::live_node_count()
+    let base_objs = test_live_slab_snapshot()
+    {
+      let chat0 = scale_chat(64)
+      let items = keyed_of(chat0)
+      let head = sfbase::ChatView::{ ..sfbase::chat_view_made(chat0), messages: [] }
+      let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+      let msgs = sfbase::chat_messages_of(items)
+      let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, msgs, sending=fn() { [] })
+      let watch = signals::watch(fn() { })
+      watch.read(fn() {
+        let _ = (body.keys)()
+      })
+      for c in 0..<n {
+        let off = (c + 1) * 100
+        let ks : Array[String] = []
+        let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        for i in 0..<64 {
+          let m = scale_message(off + i, "m-\{off + i}")
+          let k = keyed_key(m)
+          ks.push(k)
+          vals.set(k, m)
+        }
+        items.reset(ks, vals)
+        watch.read(fn() {
+          let _ = (body.keys)()
+          let _ = (body.slices)("m:t\{off}")
+        })
+      }
+      watch.stop()
+      (body.rest_unwatched)()
+    }
+    let after_objs = test_live_slab_snapshot()
+    let after_nodes = signals::live_node_count()
+    (after_objs.0 - base_objs.0, after_objs.1 - base_objs.1, after_nodes - base_nodes)
+  }
+  // Warm up once, then compare 20 vs 120 full chunk-eviction cycles (per-frame watch.read, matching app frames).
+  let _ = run_cycles(4)
+  let (b20, o20, n20) = run_cycles(20)
+  let (b120, o120, n120) = run_cycles(120)
+  if n120 > n20 + 16 {
+    panic("evicted chunks leaked signal nodes: 20->\{n20}, 120->\{n120}")
+  }
+  if test_live_slab_snapshot().1 > 0L && o120 > o20 + 256L {
+    panic("evicted chunks leaked RC objects (cycle?): objs 20->\{o20} (\{b20}B), 120->\{o120} (\{b120}B)")
+  }
+}
+
+///|
+test "chat_body slice-only growth triggers zero groups assemblies at 64 and 4096 messages" {
+  sfbase::reset()
+  reset()
+  for n in [64, 4096] {
+    let chat = scale_chat(n)
+    let items = keyed_of(chat)
+    let head = sfbase::ChatView::{ ..sfbase::chat_view_made(chat), messages: [] }
+    let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+    let msgs = sfbase::chat_messages_of(items)
+    let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, msgs, sending=fn() { [] })
+    let watch = signals::watch(fn() { })
+    watch.read(fn() {
+      let last_k = "m:t\{n}"
+      let ks0 = (body.keys)()
+      let gv0 = (body.groups_ver)()
+      let sc0 = (body.slices)(last_k)
+      if sc0 != 1 { panic("n=\{n}: initial slice must be 1, got \{sc0}") }
+      let last_msg = keyed_with(rpc_message(n, false), collections::ordered_map_from_array([("seq", nt_num(n.to_double())), ("ts", settings::str("t\{n}"))]))
+      let want = sfbase::chat_said_slices_raw(last_msg)
+      if want <= 1 { panic("n=\{n}: fixture must have >1 slice") }
+      let asm0 = chat_keyed_assemblies.v
+      let full0 = chat_keyed_full_rebuilds.v
+      items.put(keyed_key(last_msg), last_msg)
+      if (body.slices)(last_k) != want { panic("n=\{n}: slices not updated: got \{(body.slices)(last_k)}, want \{want}") }
+      if (body.keys)() != ks0 || (body.groups_ver)() != gv0 { panic("n=\{n}: keys or groups_ver changed") }
+      if chat_keyed_assemblies.v != asm0 || chat_keyed_full_rebuilds.v != full0 {
+        panic("n=\{n}: slice-only change woke groups: asm=\{chat_keyed_assemblies.v - asm0} full=\{chat_keyed_full_rebuilds.v - full0}")
+      }
+    })
+    watch.stop()
+    (body.rest_unwatched)()
+  }
+}
+
+///|
+test "chat_body duplicate row key keeps surviving owner row, seq, and slices consistent" {
+  sfbase::reset()
+  reset()
+  let m1 = keyed_with(keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str("one")), ("md", body_md("one"))]), collections::ordered_map_from_array([("ts", settings::str("t"))]))
+  let m2 = keyed_with(keyed_said(2, [("authorKind", settings::str("agent")), ("text", settings::str("two")), ("md", body_md("two"))]), collections::ordered_map_from_array([("ts", settings::str("t"))]))
+  let chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([m1, m2])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+  let items = keyed_of(chat)
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(chat), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let row_seq = signals::computed(fn(_) {
+    match (body.row)("m:t") {
+      Some(r) => match r.entry { .Said(m) => m.seq, _ => -1.0 }
+      None => -1.0
+    }
+  })
+  let slice_c = signals::computed(fn(_) { (body.slices)("m:t") })
+  let meta_c = signals::computed(fn(_) { (body.row_meta)("m:t") })
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    if (body.keys)() != ["m:t"] { panic("initial dup keys") }
+    if row_seq.get() != 2.0 || slice_c.get() != 1 || !(meta_c.get() is Some(_)) {
+      panic("initial dup owner must be seq 2")
+    }
+    let m1_multi = keyed_with(rpc_message(1, false), collections::ordered_map_from_array([("seq", nt_num(1.0)), ("ts", settings::str("t"))]))
+    let want_slices = sfbase::chat_said_slices_raw(m1_multi)
+    if want_slices <= 1 { panic("fixture must be multi-slice") }
+    signals::start_batch()
+    items.put(keyed_key(m1), m1_multi)
+    items.drop(keyed_key(m2))
+    signals::end_batch()
+    if (body.keys)() != ["m:t"] { panic("surviving keys mismatch") }
+    if row_seq.get() != 1.0 { panic("surviving row seq must be 1.0, got \{row_seq.get()}") }
+    if body.read().said_seqs("m:t") != Some((1.0, 1.0)) { panic("surviving said_seqs mismatch") }
+    if slice_c.get() != want_slices { panic("surviving slices mismatch: got \{slice_c.get()}, want \{want_slices}") }
+    if !(meta_c.get() is Some(_)) { panic("surviving row_meta missing") }
+  })
+  watch.stop()
+  row_seq.dispose()
+  slice_c.dispose()
+  meta_c.dispose()
+  (body.rest_unwatched)()
+}
+
+///|
+test "chat_body retained computed(slices) updates across chunk replacement and reads keys first" {
+  sfbase::reset()
+  reset()
+  let m1 = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str("a")), ("md", body_md("a"))])
+  let m2 = keyed_said(2, [("authorKind", settings::str("agent")), ("text", settings::str("b")), ("md", body_md("b"))])
+  let chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([m1, m2])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+  let items = keyed_of(chat)
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(chat), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let c = signals::computed(fn(_) { (body.slices)("m:t1") })
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    if (body.keys)() != ["m:t1", "m:t2"] || c.get() != 1 { panic("initial slice reader") }
+    let m1_grown = keyed_with(rpc_message(1, false), collections::ordered_map_from_array([("seq", nt_num(1.0)), ("ts", settings::str("t1"))]))
+    let want = sfbase::chat_said_slices_raw(m1_grown)
+    signals::start_batch()
+    items.drop(keyed_key(m2))
+    items.put(keyed_key(m1), m1_grown)
+    signals::end_batch()
+    // Explicitly read `keys` first (forcing chunk replacement & disposal scheduling), then read retained `c`.
+    if (body.keys)() != ["m:t1"] { panic("keys after neighbor delete") }
+    if c.get() != want { panic("retained computed(slices) stale after chunk replacement: got \{c.get()}, want \{want}") }
+  })
+  watch.stop()
+  c.dispose()
+  (body.rest_unwatched)()
+}
+
+///|
+test "chat_body taken updates row key when kept.sent[seq] changes with sent_as unchanged" {
+  sfbase::reset()
+  reset()
+  let m1 = keyed_said(1, [("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("hi"))])
+  let base_json = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([m1])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+  let base = sfbase::ChatView::{ ..sfbase::chat_view_made(base_json), messages: [] }
+  let head = signals::signal_ref(base)
+  let items = keyed_of(base_json)
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head.get() }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    if (body.keys)() != ["m:t1"] { panic("initial key") }
+    let outbox_row = sfbase::Outgoing::{ ..chat_body_no_out, id: "out-1", seq: 1.0, text: "hi", state: "sending" }
+    head.set(sfbase::ChatView::{ ..base, outbox: [outbox_row] })
+    if (body.keys)() != ["o:out-1"] { panic("kept.sent mapping change in taken did not update key: got \{(body.keys)().join(", ")}") }
+    if (body.taken)() != 0 { panic("sent_as length should remain 0") }
+  })
+  watch.stop()
+  (body.rest_unwatched)()
+}
+
+///|
+test "chat_body typed to JSON to delete to re-add stays consistent" {
+  sfbase::reset()
+  reset()
+  let m1_json = keyed_with(rpc_message(1, false), collections::ordered_map_from_array([("seq", nt_num(1.0)), ("ts", settings::str("t1"))]))
+  let want_multi = sfbase::chat_said_slices_raw(m1_json)
+  let m1_norm = match m1_json {
+    codec::Json::Object(fs) => {
+      let o = fs.copy()
+      if !collections::ordered_map_contains_mapkey(o, "author") { o.set("author", codec::Json::String("Claude")) }
+      if !collections::ordered_map_contains_mapkey(o, "attachments") { o.set("attachments", codec::Json::Array([])) }
+      if !collections::ordered_map_contains_mapkey(o, "quotes") { o.set("quotes", codec::Json::Array([])) }
+      if !collections::ordered_map_contains_mapkey(o, "createdAt") { o.set("createdAt", codec::Json::Number(0.0, Option::None)) }
+      if !collections::ordered_map_contains_mapkey(o, "mine") { o.set("mine", codec::Json::False) }
+      if !collections::ordered_map_contains_mapkey(o, "system") { o.set("system", codec::Json::False) }
+      if !collections::ordered_map_contains_mapkey(o, "waiting") { o.set("waiting", codec::Json::False) }
+      if !collections::ordered_map_contains_mapkey(o, "by") { o.set("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Claude"))]))) }
+      codec::Json::Object(o)
+    }
+    other => other
+  }
+  let wrapped = "{\"title\":\"T\",\"me\":{},\"thread\":{\"id\":1,\"surface\":\"chat\",\"unread\":0},\"people\":[],\"agents\":[],\"messages\":[" + m1_norm.stringify() + "],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false,\"opened\":[]}"
+  guard core_bus::view_read("chat", wrapped) is Some(core_bus::TypedView::Chat(snap)) else { panic("invalid typed fixture") }
+  let k1 = keyed_key(m1_json)
+  let json_list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  let typed_list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
+  typed_list.reset([k1], collections::ordered_map_from_array([(k1, snap.messages.items[0])]))
+  let chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([m1_json])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(chat), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_typed_of(json_list, typed_list), sending=fn() { [] })
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    if (body.keys)() != ["m:t1"] || (body.slices)("m:t1") != want_multi { panic("typed phase mismatch") }
+    // Same instance: drop typed, add single-slice JSON.
+    let one_json = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str("json")), ("md", body_md("json"))])
+    signals::start_batch()
+    typed_list.drop(k1)
+    json_list.put(k1, one_json)
+    signals::end_batch()
+    if (body.keys)() != ["m:t1"] || (body.slices)("m:t1") != 1 { panic("json phase mismatch: \{(body.slices)("m:t1")}") }
+    // Same instance: delete.
+    json_list.drop(k1)
+    if (body.keys)().contains("m:t1") || (body.row)("m:t1") is Some(_) { panic("delete phase mismatch: \{(body.keys)().join(", ")}") }
+    // Same instance: re-add multi-slice JSON.
+    json_list.put(k1, m1_json)
+    if (body.keys)() != ["m:t1"] || (body.slices)("m:t1") != want_multi { panic("re-add phase mismatch: \{(body.slices)("m:t1")}") }
+  })
+  watch.stop()
+  (body.rest_unwatched)()
+}
+
+///|
+test "ChatMessages::slices caches steady messages and skips cache for pluginAsk cards" {
+  let saved = sfbase::plugins_feature.untracked()
+  sfbase::reset()
+  reset()
+  let plain = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str("hi")), ("md", body_md("hi"))])
+  let card = codec::Json::Object(collections::ordered_map_from_array([("pluginAsk", codec::Json::Object(collections::ordered_map_new()))]))
+  let plugin_msg = keyed_with(rpc_message(2, false), collections::ordered_map_from_array([("card", card)]))
+  let chat = settings::obj([("messages", codec::Json::Array([plain, plugin_msg]))])
+  let msgs = sfbase::chat_messages_of(keyed_of(chat))
+  let plain1 = msgs.slices(keyed_key(plain))
+  let plain2 = msgs.slices(keyed_key(plain))
+  sfbase::plugins_feature.set(false)
+  let off1 = msgs.slices(keyed_key(plugin_msg))
+  let want_off = sfbase::chat_said_slices_raw(plugin_msg)
+  sfbase::plugins_feature.set(true)
+  let on1 = msgs.slices(keyed_key(plugin_msg))
+  sfbase::plugins_feature.set(false)
+  let off2 = msgs.slices(keyed_key(plugin_msg))
+  sfbase::plugins_feature.set(saved)
+  if plain1 != 1 || plain2 != 1 { panic("cached plain slices") }
+  if off1 != want_off || off1 <= 1 { panic("pluginAsk initial slices mismatch: \{off1} vs \{want_off}") }
+  if on1 != 1 { panic("pluginAsk slices must bypass cache when plugins_on toggles, got \{on1}") }
+  if off2 != want_off { panic("pluginAsk slices did not return to off count: \{off2} vs \{want_off}") }
+}
+
+///|
+test "chat_body tail append wakes zero old slices, wakes missing-to-present, and switches replaced middle chunk" {
+  sfbase::reset()
+  reset()
+  // (1) 4096 -> 4097 pure tail append: existing slice readers run 0 times; (2) missing key wakes on arrival.
+  let order : Array[String] = []
+  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for i in 1..<4097 {
+    let m = keyed_said(i, [("authorKind", settings::str("agent")), ("text", settings::str("m\{i}")), ("md", body_md("m\{i}"))])
+    let mk = keyed_key(m)
+    order.push(mk)
+    vals.set(mk, m)
+  }
+  let items : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  items.reset(order, vals)
+  let empty_chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(empty_chat), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let runs_1 = signals::ref_new(0)
+  let runs_4096 = signals::ref_new(0)
+  let c1 = signals::computed(fn(_) { runs_1.v += 1; (body.slices)("m:t1") })
+  let c4096 = signals::computed(fn(_) { runs_4096.v += 1; (body.slices)("m:t4096") })
+  let c_missing = signals::computed(fn(_) { (body.slices)("m:t4097") })
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    if (body.keys)().length() != 4096 { panic("expected 4096 keys") }
+    if c1.get() != 1 || c4096.get() != 1 || c_missing.get() != 1 { panic("initial slice readers") }
+    let before_1 = runs_1.v
+    let before_4096 = runs_4096.v
+    let m4097 = keyed_with(rpc_message(4097, false), collections::ordered_map_from_array([("seq", nt_num(4097.0)), ("ts", settings::str("t4097"))]))
+    let want_4097 = sfbase::chat_said_slices_raw(m4097)
+    if want_4097 <= 1 { panic("fixture m4097 must be multi-slice") }
+    items.put(keyed_key(m4097), m4097)
+    if (body.keys)().length() != 4097 { panic("expected 4097 keys") }
+    if c1.get() != 1 || c4096.get() != 1 { panic("old slices changed unexpectedly") }
+    if runs_1.v != before_1 || runs_4096.v != before_4096 {
+      panic("tail append woke old slice readers: r1=+\{runs_1.v - before_1} r4096=+\{runs_4096.v - before_4096}")
+    }
+    if c_missing.get() != want_4097 { panic("missing key reader did not wake on arrival: got \{c_missing.get()} want \{want_4097}") }
+  })
+  watch.stop()
+  c1.dispose()
+  c4096.dispose()
+  c_missing.dispose()
+  (body.rest_unwatched)()
+  // (3) Insert C between A and B keeping A and B physically identical: retained slice readers switch to new chunk.
+  let ma = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str("a")), ("md", body_md("a"))])
+  let mb = keyed_said(3, [("authorKind", settings::str("agent")), ("text", settings::str("b")), ("md", body_md("b"))])
+  let items2 : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  items2.reset([keyed_key(ma), keyed_key(mb)], collections::ordered_map_from_array([(keyed_key(ma), ma), (keyed_key(mb), mb)]))
+  let kept2 = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body2 = chat_body_keyed(kept2, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_of(items2), sending=fn() { [] })
+  let ca = signals::computed(fn(_) { (body2.slices)("m:t1") })
+  let cb = signals::computed(fn(_) { (body2.slices)("m:t3") })
+  let w2 = signals::watch(fn() { })
+  w2.read(fn() {
+    if (body2.keys)() != ["m:t1", "m:t3"] || ca.get() != 1 || cb.get() != 1 { panic("mid-insert init") }
+    let mc = keyed_said(2, [("authorKind", settings::str("agent")), ("text", settings::str("c")), ("md", body_md("c"))])
+    items2.put(keyed_key(mc), mc)
+    items2.move_before(keyed_key(mc), before=Some(keyed_key(mb)))
+    if (body2.keys)() != ["m:t1", "m:t2", "m:t3"] { panic("mid-insert keys") }
+    if ca.get() != 1 || cb.get() != 1 { panic("mid-insert slices before grow") }
+    // Grow A on the new chunk: retained ca must observe the update (proving it switched off the evicted chunk).
+    let ma_big = keyed_with(rpc_message(1, false), collections::ordered_map_from_array([("seq", nt_num(1.0)), ("ts", settings::str("t1"))]))
+    let want_a = sfbase::chat_said_slices_raw(ma_big)
+    items2.put(keyed_key(ma), ma_big)
+    if ca.get() != want_a { panic("retained ca stayed on evicted chunk after mid-insert: got \{ca.get()} want \{want_a}") }
+    if cb.get() != 1 { panic("cb mismatch after A grew") }
+  })
+  w2.stop()
+  ca.dispose()
+  cb.dispose()
+  (body2.rest_unwatched)()
+}
+
+///|
+test "chat_body dynamic non-array md fallback never caches stale slice count" {
+  sfbase::reset()
+  reset()
+  let text = "first paragraph\n\nsecond paragraph"
+  let fb = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str(text)), ("md", settings::obj([]))])
+  let full_tree = codec::Json::Array([body_para("first paragraph"), body_para("second paragraph")])
+  let saved_reader = sf::markdown_read.v
+  sf::markdown_read.v = Some(fn(_, _) { })
+  let items : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  items.reset([keyed_key(fb)], collections::ordered_map_from_array([(keyed_key(fb), fb)]))
+  let empty_chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(empty_chat), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let w = signals::watch(fn() { })
+  let mut first_s = 0
+  let mut retained_s = 0
+  let mut want = 0
+  w.read(fn() {
+    // Read keys FIRST while parsed cache has no tree for `text` (chunk sees 1, marked dynamic).
+    if (body.keys)() != ["m:t1"] { panic("fallback keys") }
+    // Populate parsed cache via sf::markdown_found_count.
+    let _ = sf::markdown_found_count(text, Some(full_tree), ["first"])
+    want = sfbase::chat_said_slices_raw(fb)
+    first_s = (body.slices)("m:t1")
+    let c = signals::computed(fn(_) { (body.slices)("m:t1") })
+    retained_s = c.get()
+    c.dispose()
+  })
+  w.stop()
+  (body.rest_unwatched)()
+  sf::markdown_read.v = saved_reader
+  if want != 2 { panic("expected fixture want=2, got \{want}") }
+  if first_s != 2 { panic("first body.slices returned stale cached count \{first_s}, expected 2") }
+  if retained_s != 2 { panic("retained computed(body.slices) returned stale count \{retained_s}, expected 2") }
+}
+
+///|
+test "chat_body rest_unwatched releases active snapshot tables while body remains alive" {
+  sfbase::reset()
+  reset()
+  let order : Array[String] = []
+  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for i in 1..<2001 {
+    let m = keyed_said(i, [("authorKind", settings::str("agent")), ("text", settings::str("msg \{i}")), ("md", body_md("msg \{i}"))])
+    let mk = keyed_key(m)
+    order.push(mk)
+    vals.set(mk, m)
+  }
+  let items : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  items.reset(order, vals)
+  let empty_chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(empty_chat), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let (_, base_objs) = test_live_slab_snapshot()
+  let w = signals::watch(fn() { })
+  w.read(fn() {
+    if (body.keys)().length() != 2000 { panic("park keys init") }
+    if (body.slices)("m:t1") != 1 || !((body.row)("m:t1") is Some(_)) { panic("park reads init") }
+  })
+  let (_, live_objs) = test_live_slab_snapshot()
+  w.stop()
+  (body.rest_unwatched)()
+  // `body` is STILL alive here, yet all active snapshot tables must be dropped.
+  let (_, parked_objs) = test_live_slab_snapshot()
+  // Re-reading after rest_unwatched must rebuild cleanly.
+  let w2 = signals::watch(fn() { })
+  w2.read(fn() {
+    if (body.keys)().length() != 2000 || (body.slices)("m:t2000") != 1 { panic("reopen after rest_unwatched") }
+  })
+  w2.stop()
+  (body.rest_unwatched)()
+  if live_objs <= base_objs { panic("expected live objects to grow while active: \{base_objs} -> \{live_objs}") }
+  if parked_objs >= live_objs {
+    panic("rest_unwatched did not drop active snapshot objects while body stayed alive: live=\{live_objs} parked=\{parked_objs}")
+  }
+}
+
+///|
+test "chat_body sparse read followed by delete prunes parts immediately" {
+  sfbase::reset()
+  reset()
+  let ma = keyed_said(1, [("authorKind", settings::str("agent")), ("text", settings::str("a")), ("md", body_md("a"))])
+  let mb = keyed_said(2, [("authorKind", settings::str("agent")), ("text", settings::str("b")), ("md", body_md("b"))])
+  let mc = keyed_said(3, [("authorKind", settings::str("agent")), ("text", settings::str("c")), ("md", body_md("c"))])
+  let items : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+  items.reset([keyed_key(ma), keyed_key(mb), keyed_key(mc)], collections::ordered_map_from_array([(keyed_key(ma), ma), (keyed_key(mb), mb), (keyed_key(mc), mc)]))
+  let empty_chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array([])), ("messages", codec::Json::Array([])), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(empty_chat), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_of(items), sending=fn() { [] })
+  let w_keys = signals::watch(fn() { })
+  w_keys.read(fn() {
+    if (body.keys)() != ["m:t1", "m:t2", "m:t3"] { panic("sparse init keys") }
+  })
+  let before_nodes = signals::live_node_count()
+  // Read ONLY A's row (parts.length() == 1 <= order.length() == 3), then stop watching A.
+  let w_a = signals::watch(fn() { })
+  w_a.read(fn() {
+    if !((body.row)("m:t1") is Some(_)) { panic("sparse row A missing") }
+  })
+  let with_a_nodes = signals::live_node_count()
+  w_a.stop()
+  // Delete A (parts.length() == 1 <= order.length() == 2) and re-read keys: A's parts Computed must be disposed!
+  items.drop(keyed_key(ma))
+  w_keys.read(fn() {
+    if (body.keys)() != ["m:t2", "m:t3"] { panic("sparse keys after delete A") }
+  })
+  let after_nodes = signals::live_node_count()
+  w_keys.stop()
+  (body.rest_unwatched)()
+  if with_a_nodes <= before_nodes { panic("reading row A should allocate its parts computed: \{before_nodes} -> \{with_a_nodes}") }
+  if after_nodes >= with_a_nodes {
+    panic("deleting sparsely-read A failed to prune parts computed: with_a=\{with_a_nodes} after=\{after_nodes}")
   }
 }

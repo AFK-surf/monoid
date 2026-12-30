@@ -33,6 +33,8 @@ pub struct ChatMessages {
   priv typed_read : collections::OrderedMap[String, (core_bus::TypedChatMessage, Message)]
   // (what the list read of each message beside its words (said), with what it was read of: its JSON or the core's)
   priv said_read : collections::OrderedMap[String, (SaidOf, ChatSaid)]
+  // (how many slices each message's own row is drawn in (slices), with what it was read of: its JSON or the core's)
+  priv slices_read : collections::OrderedMap[String, (SaidOf, Int)]
   priv mut ts_index : Option[ChatTsIndex]
 }
 
@@ -154,21 +156,134 @@ pub fn ChatMessages::peek_said(self : ChatMessages, k : String) -> Option[ChatSa
 }
 
 ///|
+/// Whether message `m`'s drawn pieces can change dynamically without changing the message object identity:
+/// a `pluginAsk` card depends on live `plugins_on`, and a non-array `md` fallback reads Markdown dynamically.
+pub fn chat_msg_dynamic_pieces(m : Message) -> Bool {
+  (m.card is Some(card) && card.plugin is Some(_)) || (m.md is Some(tree) && !(tree is codec::Json::Array(_)))
+}
+
+///|
+/// Return `(slice_count, is_dynamic)` for JSON message `j`.
+/// Checks `physical_equal` cache hit FIRST (only static cacheable entries are ever stored in `slices_read`), so a hit
+/// returns immediately with zero scanning. On a miss, computes `(n, cacheable)` in a single pass.
+fn ChatMessages::slices_json_info(self : ChatMessages, k : String, j : codec::Json) -> (Int, Bool) {
+  match collections::ordered_map_get_mapkey(self.slices_read, k) {
+    Some((SaidOf::Json(was), n)) if physical_equal(was, j) => (n, false)
+    _ => {
+      let (n, cacheable) = chat_said_slices_raw_info(j)
+      if cacheable {
+        self.slices_read.set(k, (SaidOf::Json(j), n))
+      } else {
+        self.slices_read.remove(k)
+      }
+      (n, !cacheable)
+    }
+  }
+}
+
+///|
+/// Return `(slice_count, is_dynamic)` for typed message `m`.
+/// Checks `physical_equal` cache hit FIRST (zero `md_raw_facts` scans on hit); on a miss, scans once to compute both
+/// `(n, cacheable)`, storing only static entries and clearing stale entries for dynamic ones.
+fn ChatMessages::slices_typed_info(self : ChatMessages, k : String, m : core_bus::TypedChatMessage) -> (Int, Bool) {
+  match collections::ordered_map_get_mapkey(self.slices_read, k) {
+    Some((SaidOf::Typed(was), n)) if physical_equal(was, m) => (n, false)
+    _ => {
+      let (n, cacheable) = chat_said_slices_typed_info(m)
+      if cacheable {
+        self.slices_read.set(k, (SaidOf::Typed(m), n))
+      } else {
+        self.slices_read.remove(k)
+      }
+      (n, !cacheable)
+    }
+  }
+}
+
+///|
+/// Drop cached `said` and `slices` entries for message key `k` when it leaves the active window.
+/// Note: only `said_read` and `slices_read` are managed here; `read` / `typed_read` keep their own lifecycle.
+pub fn ChatMessages::drop_caches(self : ChatMessages, k : String) -> Unit {
+  self.said_read.remove(k)
+  self.slices_read.remove(k)
+}
+
+///|
+/// Prune `said_read` and `slices_read` to retain only keys present in `keep`.
+/// Note: only `said_read` and `slices_read` are pruned here; `read` / `typed_read` keep their own lifecycle.
+pub fn ChatMessages::prune_caches(self : ChatMessages, keep : Array[String]) -> Unit {
+  if self.said_read.is_empty() && self.slices_read.is_empty() {
+    return
+  }
+  let here : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(keep.length())
+  for k in keep {
+    here.set(k, true)
+  }
+  let drop_said = collections::ordered_map_keys_iter(self.said_read).filter(fn(k) { !collections::ordered_map_contains_mapkey(here, k) }).collect()
+  for k in drop_said {
+    self.said_read.remove(k)
+  }
+  let drop_slices = collections::ordered_map_keys_iter(self.slices_read).filter(fn(k) { !collections::ordered_map_contains_mapkey(here, k) }).collect()
+  for k in drop_slices {
+    self.slices_read.remove(k)
+  }
+}
+
+///|
 /// How many slices message `k`'s own row is drawn in (chat_said_slices_raw's; 1 where it is not there), never reading
 /// it whole where it came typed with a tree: what reads it is told as that message changes, comes or goes.
 pub fn ChatMessages::slices(self : ChatMessages, k : String) -> Int {
   match self.typed {
     Some(t) =>
     match t.get(k) {
-      Some(m) => return chat_said_slices_typed(m)
+      Some(m) => return self.slices_typed_info(k, m).0
       Option::None => ()
     }
     Option::None => ()
   }
   match self.list.get(k) {
-    Some(j) => chat_said_slices_raw(j)
-    Option::None => 1
+    Some(j) => self.slices_json_info(k, j).0
+    Option::None => {
+      self.slices_read.remove(k)
+      1
+    }
   }
+}
+
+///|
+/// Message `k`'s `ChatSaid`, row slice count, and whether the slice count is dynamic (non-cacheable) in a single
+/// `KeyedList::get` lookup.
+pub fn ChatMessages::said_and_slices_checked(self : ChatMessages, k : String) -> (Option[ChatSaid], Int, Bool) {
+  match self.typed {
+    Some(t) =>
+    match t.get(k) {
+      Some(m) => {
+        let (n, is_dyn) = self.slices_typed_info(k, m)
+        return (Some(self.said_typed(k, m)), n, is_dyn)
+      }
+      Option::None => ()
+    }
+    Option::None => ()
+  }
+  match self.list.get(k) {
+    Some(j) => {
+      let (n, is_dyn) = self.slices_json_info(k, j)
+      (Some(self.said_json(k, j)), n, is_dyn)
+    }
+    Option::None => {
+      self.said_read.remove(k)
+      self.slices_read.remove(k)
+      (Option::None, 1, false)
+    }
+  }
+}
+
+///|
+/// Message `k`'s `ChatSaid` and row slice count in a single `KeyedList::get` lookup (avoids double signal
+/// subscription and double map hashing when a chunk already needs both).
+pub fn ChatMessages::said_and_slices(self : ChatMessages, k : String) -> (Option[ChatSaid], Int) {
+  let (s, n, _) = self.said_and_slices_checked(k)
+  (s, n)
 }
 
 ///|
@@ -350,7 +465,7 @@ pub fn chat_messages(src : Source, r : ChatRef) -> Option[ChatMessages] {
         }
       }
       // (its messages handed typed beside the list, where its chat comes so: the app's host's)
-      let m = ChatMessages::{ list, typed: (chat_typed_beside.v)(list), read, typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), ts_index: Option::None }
+      let m = ChatMessages::{ list, typed: (chat_typed_beside.v)(list), read, typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), slices_read: collections::ordered_map_new(), ts_index: Option::None }
       chat_messages_kept.set(key, m)
       Some(m)
     }
@@ -631,14 +746,14 @@ pub fn chat_keyed_now(r : ChatRef, ms : ChatMessages) -> Bool {
 /// A chat's messages by key of list `list` (a subscription's, Sub::keyed's; a test's own), each read as a Message as it
 /// is asked.
 pub fn chat_messages_of(list : signals::KeyedList[String, codec::Json]) -> ChatMessages {
-  ChatMessages::{ list, typed: Option::None, read: collections::ordered_map_new(), typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), ts_index: Option::None }
+  ChatMessages::{ list, typed: Option::None, read: collections::ordered_map_new(), typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), slices_read: collections::ordered_map_new(), ts_index: Option::None }
 }
 
 ///|
 /// A chat's messages by key of list `list` and, beside it, of `typed` (a subscription's Sub::typed_messages; a test's
 /// own): each read as a Message as it is asked, one handed typed read directly then.
 pub fn chat_messages_typed_of(list : signals::KeyedList[String, codec::Json], typed : signals::KeyedList[String, core_bus::TypedChatMessage]) -> ChatMessages {
-  ChatMessages::{ list, typed: Some(typed), read: collections::ordered_map_new(), typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), ts_index: Option::None }
+  ChatMessages::{ list, typed: Some(typed), read: collections::ordered_map_new(), typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), slices_read: collections::ordered_map_new(), ts_index: Option::None }
 }
 
 ///|
