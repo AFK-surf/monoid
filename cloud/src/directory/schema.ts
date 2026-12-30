@@ -201,15 +201,71 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       sha256 TEXT,
       etag TEXT,
       created_at INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      state TEXT NOT NULL DEFAULT 'committed',
+      expires_at INTEGER,
       PRIMARY KEY (workspace, key)
     );
     CREATE TABLE IF NOT EXISTS replica_monthly_usage (
-      workspace TEXT NOT NULL,
+      scope TEXT NOT NULL,
       month TEXT NOT NULL,
       puts INTEGER NOT NULL,
-      PRIMARY KEY (workspace, month)
+      PRIMARY KEY (scope, month)
     );
+    CREATE TABLE IF NOT EXISTS replica_workspace_totals (
+      workspace TEXT PRIMARY KEY,
+      committed_bytes INTEGER NOT NULL DEFAULT 0,
+      reserved_bytes INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS replica_seq (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      next_gen INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS replica_inflight_puts (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      delta_bytes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS replica_inflight_by_created ON replica_inflight_puts (created_at);
+    CREATE INDEX IF NOT EXISTS replica_inflight_by_workspace ON replica_inflight_puts (workspace);
+    CREATE TABLE IF NOT EXISTS replica_fence_locks (
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      op_id TEXT NOT NULL,
+      inflight_id TEXT,
+      source TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace, key)
+    );
+    CREATE TABLE IF NOT EXISTS replica_r2_cleanup (
+      workspace TEXT PRIMARY KEY,
+      created_by TEXT,
+      explicit_storage INTEGER NOT NULL,
+      pending_bytes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      next_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS replica_r2_cleanup_due ON replica_r2_cleanup (next_at);
   `);
+  const replicaObjCols = new Set(db.rows("PRAGMA table_info(replica_objects)").map((r) => r.name as string));
+  if (!replicaObjCols.has("generation")) db.run("ALTER TABLE replica_objects ADD COLUMN generation INTEGER NOT NULL DEFAULT 1");
+  if (!replicaObjCols.has("state")) db.run("ALTER TABLE replica_objects ADD COLUMN state TEXT NOT NULL DEFAULT 'committed'");
+  if (!replicaObjCols.has("expires_at")) db.run("ALTER TABLE replica_objects ADD COLUMN expires_at INTEGER");
+  db.run("CREATE INDEX IF NOT EXISTS replica_objects_presigned_expiry ON replica_objects (expires_at) WHERE state = 'presigned'");
+  const replicaUsageCols = new Set(db.rows("PRAGMA table_info(replica_monthly_usage)").map((r) => r.name as string));
+  if (replicaUsageCols.has("workspace") && !replicaUsageCols.has("scope")) {
+    db.ctx.storage.transactionSync(() => {
+      db.run("CREATE TABLE replica_monthly_usage_v2 (scope TEXT NOT NULL, month TEXT NOT NULL, puts INTEGER NOT NULL, PRIMARY KEY (scope, month))");
+      db.run("INSERT OR IGNORE INTO replica_monthly_usage_v2 (scope, month, puts) SELECT 'ws:' || workspace, month, puts FROM replica_monthly_usage");
+      db.run("DROP TABLE replica_monthly_usage");
+      db.run("ALTER TABLE replica_monthly_usage_v2 RENAME TO replica_monthly_usage");
+    });
+  }
+  db.run("CREATE INDEX IF NOT EXISTS replica_monthly_usage_by_month ON replica_monthly_usage (month)");
   db.ctx.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS hub_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),

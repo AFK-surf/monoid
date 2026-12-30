@@ -523,6 +523,19 @@ class ReplicaR2Secret(unittest.TestCase):
                 out_null_region = deploy.replica_r2()
                 self.assertEqual(json.loads(out_null_region["REPLICA_R2_JSON"])["region"], "auto")
 
+                for ep, expected in [
+                    ("https://192.0.2.1", "https://192.0.2.1"),
+                    ("https://[::1]:8443/", "https://[::1]:8443"),
+                    ("https://[2001:db8::1]", "https://[2001:db8::1]"),
+                ]:
+                    path.write_text(json.dumps({
+                        "endpoint": ep,
+                        "bucket": "monoid-replica-prod",
+                        "access_key_id": "key123",
+                        "secret_access_key": "sec456",
+                    }))
+                    self.assertEqual(json.loads(deploy.replica_r2()["REPLICA_R2_JSON"])["endpoint"], expected)
+
                 valid = {
                     "endpoint": "https://acct.r2.cloudflarestorage.com",
                     "bucket": "monoid-replica-prod",
@@ -543,6 +556,7 @@ class ReplicaR2Secret(unittest.TestCase):
                     json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com/."}),
                     json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com/x;p=1"}),
                     json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com/ path"}),
+                    json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com\\x"}),
                     json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com:abc"}),
                     json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com:0"}),
                     json.dumps({**valid, "endpoint": "https://acct.r2.cloudflarestorage.com:99999"}),
@@ -551,6 +565,13 @@ class ReplicaR2Secret(unittest.TestCase):
                     json.dumps({**valid, "endpoint": "https://1.2.3"}),
                     json.dumps({**valid, "endpoint": "https://01.2.3.4"}),
                     json.dumps({**valid, "endpoint": "https://[::1"}),
+                    json.dumps({**valid, "endpoint": "https://[::1]tail"}),
+                    json.dumps({**valid, "endpoint": "https://r2.invalid.123"}),
+                    json.dumps({**valid, "endpoint": "https://a|b.test"}),
+                    json.dumps({**valid, "endpoint": "https://r2.test%"}),
+                    json.dumps({**valid, "endpoint": "https://a..b.test"}),
+                    json.dumps({**valid, "endpoint": "https://-bad.test"}),
+                    json.dumps({**valid, "endpoint": "https://bad-.test"}),
                     json.dumps({**valid, "endpoint": ""}),
                     json.dumps({**valid, "endpoint": 123}),
                     json.dumps({**valid, "bucket": "ab"}),
@@ -566,14 +587,22 @@ class ReplicaR2Secret(unittest.TestCase):
                     json.dumps({**valid, "access_key_id": "   "}),
                     json.dumps({**valid, "access_key_id": "key with space"}),
                     json.dumps({**valid, "access_key_id": "key\n"}),
+                    json.dumps({**valid, "access_key_id": "key\u0085"}),
+                    json.dumps({**valid, "access_key_id": "\ufeffkey"}),
+                    json.dumps({**valid, "access_key_id": "key\x7f"}),
+                    json.dumps({**valid, "access_key_id": "clé"}),
                     json.dumps({**valid, "access_key_id": 42}),
                     json.dumps({**valid, "secret_access_key": ""}),
                     json.dumps({**valid, "secret_access_key": "   "}),
                     json.dumps({**valid, "secret_access_key": "sec with space"}),
                     json.dumps({**valid, "secret_access_key": "sec\t"}),
+                    json.dumps({**valid, "secret_access_key": "sec\u0085"}),
+                    json.dumps({**valid, "secret_access_key": "\ufeffsec"}),
                     json.dumps({**valid, "secret_access_key": 42}),
                     json.dumps({**valid, "region": ""}),
                     json.dumps({**valid, "region": "auto 1"}),
+                    json.dumps({**valid, "region": "auto\u0085"}),
+                    json.dumps({**valid, "region": "\ufeffauto"}),
                     json.dumps({**valid, "region": 123}),
                 ]
                 for invalid in invalids:

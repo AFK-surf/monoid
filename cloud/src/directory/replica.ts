@@ -1,23 +1,32 @@
 // Encrypted replica broker state stored inside the Directory Durable Object:
-// workspace broker tokens (SHA-256 hash only), conditional fence CAS pins, tracked object bytes,
-// and monthly PUT usage counters. The cloud never sees decryption keys or plaintext content.
+// workspace broker tokens (SHA-256 hex only), conditional fence CAS pins & locks,
+// O(1) tracked object/reserved byte totals, in-flight reservations, durable R2 deletion cleanup,
+// and quota-scoped monthly PUT usage counters. The cloud never sees decryption keys or plaintext content.
 import { clock, nowSeconds } from "../auth";
 import type { Env } from "../env";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { MANAGERS, fail, type Row } from "./types";
 
 export const MAX_REPLICA_OBJECT_BYTES = 64 * 1024 * 1024;
-export const MAX_REPLICA_CONTROL_BYTES = 4 * 1024 * 1024;
+export const MAX_REPLICA_CONTROL_BYTES = 16 * 1024 * 1024;
 export const MAX_REPLICA_FENCE_BYTES = 4096;
-export const MAX_REPLICA_GC_KEYS = 1000;
+export const MAX_REPLICA_GC_KEYS = 5000;
 export const REPLICA_TOKEN_PREFIX = "sfrk_";
 export const PRESIGN_TTL_MIN_SEC = 60;
 export const PRESIGN_TTL_MAX_SEC = 300;
 export const PRESIGN_TTL_DEFAULT_SEC = 180;
+export const PRESIGN_GRACE_SEC = 30;
+export const FENCE_PUBLISH_LOCK_SEC = 30;
+export const FENCE_GC_LOCK_SEC = 60;
+export const INFLIGHT_STALE_SEC = 120;
+export const CLEANUP_RETRY_BACKOFF_SEC = 60;
 const GIB_BYTES = 1024 * 1024 * 1024;
 const MAX_SAFE_INT = 9007199254740991;
 const S3_BUCKET_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
+const PRINTABLE_ASCII_RE = /^[\x21-\x7e]+$/;
+const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const STRICT_IPV4_PART_RE = /^(?:0|[1-9]\d{0,2})$/;
 
 export interface ReplicaR2Config {
   endpoint: string;
@@ -52,6 +61,11 @@ export interface ReplicaFenceSnapshot {
   root: string | null;
 }
 
+export interface ReplicaFenceHeadSnapshot extends ReplicaFenceSnapshot {
+  size: number;
+  sha256: string;
+}
+
 export interface ReplicaStatusView {
   configured: boolean;
   storage_gib: number;
@@ -70,13 +84,64 @@ export interface ReplicaIssuedToken {
   monthly_puts_limit: number;
 }
 
-function isStrictIpv4(host: string): boolean {
-  const parts = host.split(".");
-  if (parts.length !== 4) return false;
-  return parts.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255);
+export type PrepareFenceResult =
+  | { needsReconcile: true; workspace: string; lockOpId: string | null }
+  | { needsReconcile: false; workspace: string; opId: string; inflightId: string; old: ReplicaFenceSnapshot | null };
+
+export type BeginGcResult =
+  | { needsReconcile: true; workspace: string; lockOpId: string | null }
+  | { needsReconcile: false; workspace: string; opId: string; snapshotGen: number };
+
+export interface ExpiredPresignRow {
+  workspace: string;
+  key: string;
+  generation: number;
+  size: number;
 }
 
-/** Parses `REPLICA_R2_JSON` strictly; returns null when unset or invalid (fail-closed dark launch). */
+export interface StaleInflightRow {
+  id: string;
+  workspace: string;
+  key: string;
+  delta_bytes: number;
+  lock_key: string | null;
+  lock_op_id: string | null;
+  lock_kind: string | null;
+}
+
+interface QuotaScope {
+  createdBy: string | null;
+  explicitStorage: boolean;
+  explicitPuts: boolean;
+  storageShared: boolean;
+  putsShared: boolean;
+  storageScope: string;
+  putsScope: string;
+}
+
+function isStrictIpv4(host: string): boolean {
+  const parts = host.split(".");
+  return parts.length === 4 && parts.every((part) => STRICT_IPV4_PART_RE.test(part) && Number(part) <= 255);
+}
+
+function isValidStrictHost(host: string, isIpv6: boolean): boolean {
+  if (!host) return false;
+  if (isIpv6) {
+    try {
+      const u = new URL(`https://[${host}]/`);
+      return u.hostname.startsWith("[") && u.hostname.endsWith("]");
+    } catch {
+      return false;
+    }
+  }
+  if (/^[0-9.]+$/.test(host)) return isStrictIpv4(host);
+  if (host.length > 253 || host.startsWith(".") || host.endsWith(".")) return false;
+  const labels = host.split(".");
+  if (!labels.every((label) => DNS_LABEL_RE.test(label))) return false;
+  return !/^\d+$/.test(labels[labels.length - 1]!);
+}
+
+/** Parses `REPLICA_R2_JSON` strictly; matches `cloud/deploy.py` and fails closed with null. */
 export function parseReplicaR2(env: Pick<Env, "REPLICA_R2_JSON">): ReplicaR2Config | null {
   const raw = env.REPLICA_R2_JSON?.trim();
   if (!raw) return null;
@@ -98,43 +163,42 @@ export function parseReplicaR2(env: Pick<Env, "REPLICA_R2_JSON">): ReplicaR2Conf
   if (
     typeof rawEndpoint !== "string" ||
     !rawEndpoint ||
-    /\s/.test(rawEndpoint) ||
+    !PRINTABLE_ASCII_RE.test(rawEndpoint) ||
     rawEndpoint.includes("?") ||
     rawEndpoint.includes("#") ||
     rawEndpoint.includes(";") ||
+    rawEndpoint.includes("\\") ||
     !/^https:\/\/[^/]+\/*$/.test(rawEndpoint) ||
     /:\/*$/.test(rawEndpoint)
   ) {
     return null;
   }
   const authority = rawEndpoint.slice("https://".length).replace(/\/+$/, "");
-  const rawHost = authority.startsWith("[")
-    ? authority.slice(0, authority.indexOf("]") + 1)
-    : authority.replace(/:\d+$/, "");
-  if (/^[0-9.]+$/.test(rawHost) && !isStrictIpv4(rawHost)) return null;
-  let url: URL;
-  try {
-    url = new URL(rawEndpoint);
-  } catch {
-    return null;
+  if (!authority || authority.includes("@")) return null;
+  let portRaw: string | undefined;
+  if (authority.startsWith("[")) {
+    const m = /^\[([0-9A-Fa-f:.]+)\](?::([0-9]+))?$/.exec(authority);
+    if (!m || !isValidStrictHost(m[1]!, true)) return null;
+    portRaw = m[2];
+  } else {
+    const m = /^([^:\[\]]+)(?::([0-9]+))?$/.exec(authority);
+    if (!m || !isValidStrictHost(m[1]!, false)) return null;
+    portRaw = m[2];
   }
-  if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.search || url.hash || !/^\/+$/.test(url.pathname)) {
-    return null;
-  }
-  if (url.port !== "") {
-    const port = Number(url.port);
-    if (!/^\d+$/.test(url.port) || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  if (portRaw !== undefined) {
+    const port = Number(portRaw);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   }
   const endpoint = rawEndpoint.replace(/\/+$/, "");
   const bucket = data.bucket;
   if (typeof bucket !== "string" || !S3_BUCKET_RE.test(bucket)) return null;
   const accessKeyId = data.access_key_id;
-  if (typeof accessKeyId !== "string" || accessKeyId.length === 0 || /\s/.test(accessKeyId)) return null;
+  if (typeof accessKeyId !== "string" || !PRINTABLE_ASCII_RE.test(accessKeyId)) return null;
   const secretAccessKey = data.secret_access_key;
-  if (typeof secretAccessKey !== "string" || secretAccessKey.length === 0 || /\s/.test(secretAccessKey)) return null;
+  if (typeof secretAccessKey !== "string" || !PRINTABLE_ASCII_RE.test(secretAccessKey)) return null;
   let region = "auto";
   if (data.region !== undefined && data.region !== null) {
-    if (typeof data.region !== "string" || data.region.length === 0 || /\s/.test(data.region)) return null;
+    if (typeof data.region !== "string" || !PRINTABLE_ASCII_RE.test(data.region)) return null;
     region = data.region;
   }
   return {
@@ -177,8 +241,9 @@ export function isProtectedFenceKey(key: string): boolean {
   );
 }
 
+/** Clean relative key check aligned with `validate_presigned_url` (rejects `..` anywhere). */
 export function isCleanRelKey(key: string): boolean {
-  if (!key || hasBadKeyChars(key) || key.startsWith("/") || key.endsWith("/")) return false;
+  if (!key || hasBadKeyChars(key) || key.startsWith("/") || key.endsWith("/") || key.includes("..")) return false;
   for (const seg of key.split("/")) {
     if (!seg || seg === "." || seg === "..") return false;
   }
@@ -187,7 +252,7 @@ export function isCleanRelKey(key: string): boolean {
 
 export function isCleanListPrefix(prefix: string): boolean {
   if (prefix === "") return true;
-  if (hasBadKeyChars(prefix) || prefix.startsWith("/") || prefix.includes("//")) return false;
+  if (hasBadKeyChars(prefix) || prefix.startsWith("/") || prefix.includes("//") || prefix.includes("..")) return false;
   const trimmed = trimTrailingSlash(prefix);
   if (trimmed === "") return false;
   return isCleanRelKey(trimmed);
@@ -300,6 +365,13 @@ export function utcMonth(nowMs: number): string {
   return new Date(nowMs).toISOString().slice(0, 7);
 }
 
+/** Returns UTC `YYYY-MM` shifted back by `months` months. */
+export function utcMonthAgo(nowMs: number, months: number): string {
+  const d = new Date(nowMs);
+  const target = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - months, 1));
+  return target.toISOString().slice(0, 7);
+}
+
 function rowToFence(row: Row): ReplicaFenceRow {
   return {
     workspace: row.workspace as string,
@@ -338,41 +410,105 @@ export class DirectoryReplica {
     this.#host = host;
   }
 
-  #workspaceQuotaRow(workspace: string): { createdBy: string | null; explicitStorage: boolean; explicitPuts: boolean } {
-    const row = this.#db.one("SELECT created_by, storage_gib, replica_monthly_puts FROM workspaces WHERE id = ?", workspace)
+  #nextGen(): number {
+    const row = this.#db.one(
+      `INSERT INTO replica_seq (id, next_gen) VALUES (1, 1)
+       ON CONFLICT (id) DO UPDATE SET next_gen = next_gen + 1
+       RETURNING next_gen`,
+    );
+    return row!.next_gen as number;
+  }
+
+  #currentGen(): number {
+    const row = this.#db.one("SELECT next_gen FROM replica_seq WHERE id = 1");
+    return (row?.next_gen as number | undefined) ?? 0;
+  }
+
+  #addTotals(workspace: string, committedDelta: number, reservedDelta: number): void {
+    if (committedDelta === 0 && reservedDelta === 0) return;
+    this.#db.run(
+      `INSERT INTO replica_workspace_totals (workspace, committed_bytes, reserved_bytes) VALUES (?, MAX(0, ?), MAX(0, ?))
+       ON CONFLICT (workspace) DO UPDATE SET
+         committed_bytes = MAX(0, committed_bytes + ?),
+         reserved_bytes = MAX(0, reserved_bytes + ?)`,
+      workspace,
+      committedDelta,
+      reservedDelta,
+      committedDelta,
+      reservedDelta,
+    );
+  }
+
+  #isPersonalWithCreator(workspace: string, createdBy: string | null, maxMembers: unknown, maxStations: unknown): boolean {
+    if (!createdBy) return false;
+    if (maxMembers != null && maxStations != null) return false;
+    if (this.#db.enterprise.workspaceCaps(workspace) !== null) return false;
+    return Boolean(this.#db.one("SELECT 1 AS x FROM users WHERE sub = ?", createdBy));
+  }
+
+  #quotaScope(workspace: string): QuotaScope {
+    const row = this.#db.one("SELECT created_by, max_members, max_stations, storage_gib, replica_monthly_puts FROM workspaces WHERE id = ?", workspace)
       ?? fail(404, "workspace_not_found");
+    const createdBy = (row.created_by as string | null) ?? null;
+    const explicitStorage = typeof row.storage_gib === "number";
+    const explicitPuts = typeof row.replica_monthly_puts === "number";
+    const personal = this.#isPersonalWithCreator(workspace, createdBy, row.max_members, row.max_stations);
+    const storageShared = personal && !explicitStorage;
+    const putsShared = personal && !explicitPuts;
     return {
-      createdBy: (row.created_by as string | null) ?? null,
-      explicitStorage: typeof row.storage_gib === "number",
-      explicitPuts: typeof row.replica_monthly_puts === "number",
+      createdBy,
+      explicitStorage,
+      explicitPuts,
+      storageShared,
+      putsShared,
+      storageScope: storageShared ? `acct:${createdBy!}` : `ws:${workspace}`,
+      putsScope: putsShared ? `acct:${createdBy!}` : `ws:${workspace}`,
     };
   }
 
-  #usedBytes(workspace: string, createdBy: string | null, explicitStorage: boolean): number {
-    if (explicitStorage) {
-      return this.#db.one("SELECT COALESCE(SUM(size), 0) AS n FROM replica_objects WHERE workspace = ?", workspace)!.n as number;
-    }
-    if (!createdBy) return 0;
-    return this.#db.one(
-      `SELECT COALESCE(SUM(o.size), 0) AS n FROM replica_objects o
-       JOIN workspaces w ON w.id = o.workspace
-       WHERE w.created_by = ? AND w.storage_gib IS NULL`,
-      createdBy,
-    )!.n as number;
+  #workspaceExists(workspace: string): boolean {
+    return Boolean(this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace));
   }
 
-  #usedMonthlyPuts(workspace: string, createdBy: string | null, explicitPuts: boolean, month: string): number {
-    if (explicitPuts) {
-      return this.#db.one("SELECT COALESCE(puts, 0) AS n FROM replica_monthly_usage WHERE workspace = ? AND month = ?", workspace, month)?.n as number ?? 0;
+  /** O(1) per workspace byte accounting using `replica_workspace_totals` + pending R2 deletion bytes. */
+  #usedBytes(workspace: string, scope: QuotaScope): number {
+    if (!scope.storageShared) {
+      const row = this.#db.one("SELECT committed_bytes + reserved_bytes AS n FROM replica_workspace_totals WHERE workspace = ?", workspace);
+      return (row?.n as number | undefined) ?? 0;
     }
-    if (!createdBy) return 0;
-    return this.#db.one(
-      `SELECT COALESCE(SUM(u.puts), 0) AS n FROM replica_monthly_usage u
-       JOIN workspaces w ON w.id = u.workspace
-       WHERE w.created_by = ? AND w.replica_monthly_puts IS NULL AND u.month = ?`,
+    const createdBy = scope.createdBy!;
+    const wsRows = this.#db.rows(
+      "SELECT id, max_members, max_stations FROM workspaces WHERE created_by = ? AND storage_gib IS NULL",
       createdBy,
-      month,
-    )!.n as number;
+    );
+    let total = 0;
+    const sharedIds: string[] = [];
+    for (const w of wsRows) {
+      const id = w.id as string;
+      if (w.max_members != null && w.max_stations != null) continue;
+      if (this.#db.enterprise.workspaceCaps(id) !== null) continue;
+      sharedIds.push(id);
+    }
+    if (sharedIds.length > 0) {
+      const row = this.#db.one(
+        `SELECT COALESCE(SUM(committed_bytes + reserved_bytes), 0) AS n
+         FROM replica_workspace_totals
+         WHERE workspace IN (SELECT value FROM json_each(?))`,
+        JSON.stringify(sharedIds),
+      );
+      total += (row?.n as number | undefined) ?? 0;
+    }
+    const pending = this.#db.one(
+      "SELECT COALESCE(SUM(pending_bytes), 0) AS n FROM replica_r2_cleanup WHERE created_by = ? AND explicit_storage = 0",
+      createdBy,
+    );
+    total += (pending?.n as number | undefined) ?? 0;
+    return total;
+  }
+
+  #usedMonthlyPuts(scope: QuotaScope, month: string): number {
+    const row = this.#db.one("SELECT puts AS n FROM replica_monthly_usage WHERE scope = ? AND month = ?", scope.putsScope, month);
+    return (row?.n as number | undefined) ?? 0;
   }
 
   #resolveWorkspace(tokenHash: string, domain: string): string {
@@ -383,52 +519,79 @@ export class DirectoryReplica {
     return workspace;
   }
 
-  #incrementPuts(workspace: string, month: string): void {
+  #incrementPuts(scope: QuotaScope, month: string): void {
     this.#db.run(
-      `INSERT INTO replica_monthly_usage (workspace, month, puts) VALUES (?, ?, 1)
-       ON CONFLICT (workspace, month) DO UPDATE SET puts = puts + 1`,
-      workspace,
+      `INSERT INTO replica_monthly_usage (scope, month, puts) VALUES (?, ?, 1)
+       ON CONFLICT (scope, month) DO UPDATE SET puts = puts + 1`,
+      scope.putsScope,
       month,
     );
   }
 
-  #upsertObject(workspace: string, key: string, size: number, sha256: string, etag: string | null, nowSec: number): void {
+  #releaseInflight(workspace: string, inflightId: string | null): void {
+    if (!inflightId) return;
+    const row = this.#db.one("SELECT delta_bytes FROM replica_inflight_puts WHERE id = ? AND workspace = ?", inflightId, workspace);
+    if (!row) return;
+    this.#db.run("DELETE FROM replica_inflight_puts WHERE id = ? AND workspace = ?", inflightId, workspace);
+    this.#addTotals(workspace, 0, -(row.delta_bytes as number));
+  }
+
+  #insertInflight(workspace: string, key: string, deltaBytes: number, nowSec: number): string {
+    const opId = crypto.randomUUID();
     this.#db.run(
-      `INSERT INTO replica_objects (workspace, key, size, sha256, etag, created_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (workspace, key) DO UPDATE SET size = excluded.size, sha256 = excluded.sha256, etag = excluded.etag, created_at = excluded.created_at`,
+      "INSERT INTO replica_inflight_puts (id, workspace, key, delta_bytes, created_at) VALUES (?, ?, ?, ?, ?)",
+      opId,
+      workspace,
+      key,
+      deltaBytes,
+      nowSec,
+    );
+    this.#addTotals(workspace, 0, deltaBytes);
+    return opId;
+  }
+
+  #upsertCommittedObject(workspace: string, key: string, size: number, sha256: string | null, etag: string | null, nowSec: number): void {
+    const existing = this.#db.one("SELECT size FROM replica_objects WHERE workspace = ? AND key = ?", workspace, key);
+    const oldSize = existing ? (existing.size as number) : 0;
+    const gen = this.#nextGen();
+    this.#db.run(
+      `INSERT INTO replica_objects (workspace, key, size, sha256, etag, created_at, generation, state, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', NULL)
+       ON CONFLICT (workspace, key) DO UPDATE SET
+         size = excluded.size,
+         sha256 = excluded.sha256,
+         etag = excluded.etag,
+         created_at = excluded.created_at,
+         generation = excluded.generation,
+         state = 'committed',
+         expires_at = NULL`,
       workspace,
       key,
       size,
       sha256,
       etag,
       nowSec,
+      gen,
     );
+    this.#addTotals(workspace, size - oldSize, 0);
   }
 
-  #checkAndReserveQuota(workspace: string, key: string, sha256: string, size: number, nowMs: number, idempotentSameSha: boolean): { deltaBytes: number; sameSha: boolean; month: string } {
+  #checkPutCap(workspace: string, scope: QuotaScope, month: string): { storageGib: number; limitBytes: number } {
     const caps = this.#host.workspaceCaps(workspace);
     if (caps.storage_gib <= 0) fail(403, "storage_not_available");
-    const q = this.#workspaceQuotaRow(workspace);
-    const month = utcMonth(nowMs);
-    const usedPuts = this.#usedMonthlyPuts(workspace, q.createdBy, q.explicitPuts, month);
+    const usedPuts = this.#usedMonthlyPuts(scope, month);
     if (usedPuts + 1 > caps.replica_monthly_puts) fail(429, "replica_put_limit");
-    const existing = this.#db.one("SELECT size, sha256 FROM replica_objects WHERE workspace = ? AND key = ?", workspace, key);
-    const sameSha = Boolean(existing && idempotentSameSha && existing.sha256 === sha256);
-    const deltaBytes = sameSha ? 0 : (existing ? Math.max(0, size - (existing.size as number)) : size);
-    const usedBytes = this.#usedBytes(workspace, q.createdBy, q.explicitStorage);
-    const limitBytes = caps.storage_gib * GIB_BYTES;
-    if (usedBytes + deltaBytes > limitBytes) fail(429, "replica_storage_limit");
-    return { deltaBytes, sameSha, month };
+    return { storageGib: caps.storage_gib, limitBytes: caps.storage_gib * GIB_BYTES };
   }
 
   status(sub: string, workspace: string): ReplicaStatusView {
     this.#db.role(sub, workspace);
     const configured = parseReplicaR2(this.#db.env) !== null;
     const caps = this.#host.workspaceCaps(workspace);
-    const q = this.#workspaceQuotaRow(workspace);
+    const scope = this.#quotaScope(workspace);
     const month = utcMonth(clock.now());
-    const usedBytes = this.#usedBytes(workspace, q.createdBy, q.explicitStorage);
-    const monthlyPuts = this.#usedMonthlyPuts(workspace, q.createdBy, q.explicitPuts, month);
+    const usedBytes = this.#usedBytes(workspace, scope);
+    const monthlyPuts = this.#usedMonthlyPuts(scope, month);
     const hasToken = Boolean(this.#db.one("SELECT 1 AS x FROM replica_tokens WHERE workspace = ?", workspace));
     return {
       configured,
@@ -483,51 +646,140 @@ export class DirectoryReplica {
     return { workspace };
   }
 
-  /** Atomically checks quotas, increments monthly PUTs, and reserves object bytes before presigning a PUT. */
-  reservePut(tokenHash: string, domain: string, key: string, sha256: string, contentLength: number, nowMs: number): { workspace: string } {
+  /**
+   * Called inside `DirectoryWorkspaces.remove` transaction: enqueues durable R2 prefix cleanup,
+   * holds shared personal quota bytes until R2 is confirmed empty, and deletes workspace-scoped rows
+   * while preserving account-scoped monthly PUT counters (`acct:<sub`).
+   */
+  removeWorkspaceTx(workspace: string, nowSec = nowSeconds()): void {
+    const w = this.#db.one("SELECT created_by, max_members, max_stations, storage_gib FROM workspaces WHERE id = ?", workspace);
+    const createdBy = (w?.created_by as string | null) ?? null;
+    const explicitStorageFlag = w && typeof w.storage_gib !== "number" && this.#isPersonalWithCreator(workspace, createdBy, w.max_members, w.max_stations) ? 0 : 1;
+    const totals = this.#db.one("SELECT committed_bytes, reserved_bytes FROM replica_workspace_totals WHERE workspace = ?", workspace);
+    const pendingBytes = ((totals?.committed_bytes as number | undefined) ?? 0) + ((totals?.reserved_bytes as number | undefined) ?? 0);
+    const hasAny =
+      pendingBytes > 0 ||
+      Boolean(this.#db.one("SELECT 1 AS x FROM replica_tokens WHERE workspace = ?", workspace)) ||
+      Boolean(this.#db.one("SELECT 1 AS x FROM replica_fences WHERE workspace = ?", workspace)) ||
+      Boolean(this.#db.one("SELECT 1 AS x FROM replica_objects WHERE workspace = ? LIMIT 1", workspace)) ||
+      Boolean(this.#db.one("SELECT 1 AS x FROM replica_inflight_puts WHERE workspace = ? LIMIT 1", workspace)) ||
+      Boolean(this.#db.one("SELECT 1 AS x FROM replica_fence_locks WHERE workspace = ? LIMIT 1", workspace));
+    if (hasAny) {
+      const maxExpRow = this.#db.one("SELECT MAX(expires_at) AS m FROM replica_objects WHERE workspace = ? AND state = 'presigned'", workspace);
+      const maxExp = (maxExpRow?.m as number | null | undefined) ?? null;
+      const nextAt = maxExp ? Math.max(nowSec, maxExp + 15) : nowSec;
+      this.#db.run(
+        `INSERT INTO replica_r2_cleanup (workspace, created_by, explicit_storage, pending_bytes, created_at, next_at, attempts)
+         VALUES (?, ?, ?, ?, ?, ?, 0)
+         ON CONFLICT (workspace) DO UPDATE SET
+           created_by = excluded.created_by,
+           explicit_storage = excluded.explicit_storage,
+           pending_bytes = replica_r2_cleanup.pending_bytes + excluded.pending_bytes,
+           next_at = MAX(replica_r2_cleanup.next_at, excluded.next_at)`,
+        workspace,
+        createdBy,
+        explicitStorageFlag,
+        pendingBytes,
+        nowSec,
+        nextAt,
+      );
+    }
+    for (const table of ["replica_tokens", "replica_fences", "replica_fence_locks", "replica_objects", "replica_inflight_puts", "replica_workspace_totals"]) {
+      this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, workspace);
+    }
+    this.#db.run("DELETE FROM replica_monthly_usage WHERE scope = ?", `ws:${workspace}`);
+  }
+
+  /** Atomically checks quotas, enforces immutable key identity, increments monthly PUTs, and reserves object bytes. */
+  reservePut(tokenHash: string, domain: string, key: string, sha256: string, contentLength: number, ttlSec: number, nowMs: number): { workspace: string } {
     if (!isCleanRelKey(key) || isProtectedFenceKey(key)) fail(403, "protected_key");
     if (!isHex64(sha256) || !Number.isSafeInteger(contentLength) || contentLength <= 0 || contentLength > MAX_REPLICA_OBJECT_BYTES) {
       fail(400, "invalid_request");
     }
     return this.#db.ctx.storage.transactionSync(() => {
       const workspace = this.#resolveWorkspace(tokenHash, domain);
-      const { sameSha, month } = this.#checkAndReserveQuota(workspace, key, sha256, contentLength, nowMs, true);
-      this.#incrementPuts(workspace, month);
-      if (!sameSha) {
-        this.#upsertObject(workspace, key, contentLength, sha256, null, Math.floor(nowMs / 1000));
+      this.#db.enterprise.checkWorkspaceWritable(workspace);
+      const scope = this.#quotaScope(workspace);
+      const month = utcMonth(nowMs);
+      const { limitBytes } = this.#checkPutCap(workspace, scope, month);
+      const nowSec = Math.floor(nowMs / 1000);
+      const newExpiresAt = nowSec + ttlSec;
+      const existing = this.#db.one("SELECT size, sha256, state, expires_at FROM replica_objects WHERE workspace = ? AND key = ?", workspace, key);
+      if (existing) {
+        if (existing.sha256 !== sha256 || existing.size !== contentLength) {
+          fail(409, "key_conflict");
+        }
+        this.#incrementPuts(scope, month);
+        if (existing.state === "presigned") {
+          const curExp = (existing.expires_at as number | null) ?? 0;
+          this.#db.run(
+            "UPDATE replica_objects SET expires_at = ? WHERE workspace = ? AND key = ?",
+            Math.max(curExp, newExpiresAt),
+            workspace,
+            key,
+          );
+        }
+        return { workspace };
       }
+      const usedBytes = this.#usedBytes(workspace, scope);
+      if (usedBytes + contentLength > limitBytes) fail(429, "replica_storage_limit");
+      this.#incrementPuts(scope, month);
+      const gen = this.#nextGen();
+      this.#db.run(
+        `INSERT INTO replica_objects (workspace, key, size, sha256, etag, created_at, generation, state, expires_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, 'presigned', ?)`,
+        workspace,
+        key,
+        contentLength,
+        sha256,
+        nowSec,
+        gen,
+        newExpiresAt,
+      );
+      this.#addTotals(workspace, contentLength, 0);
       return { workspace };
     });
   }
 
-  /** Atomically checks quotas and increments monthly PUTs before a conditional control PUT. */
-  beginObjectPut(tokenHash: string, domain: string, key: string, sha256: string, size: number, nowMs: number): { workspace: string } {
+  /** Atomically checks quotas, records an in-flight byte reservation, and increments monthly PUTs for a control PUT. */
+  beginObjectPut(tokenHash: string, domain: string, key: string, sha256: string, size: number, nowMs: number): { workspace: string; opId: string } {
     if (!isCleanRelKey(key)) fail(400, "invalid_key");
     if (!isHex64(sha256) || !Number.isSafeInteger(size) || size < 0 || size > MAX_REPLICA_CONTROL_BYTES) {
       fail(400, "invalid_request");
     }
     return this.#db.ctx.storage.transactionSync(() => {
       const workspace = this.#resolveWorkspace(tokenHash, domain);
-      const { month } = this.#checkAndReserveQuota(workspace, key, sha256, size, nowMs, false);
-      this.#incrementPuts(workspace, month);
-      return { workspace };
+      this.#db.enterprise.checkWorkspaceWritable(workspace);
+      const scope = this.#quotaScope(workspace);
+      const month = utcMonth(nowMs);
+      const { limitBytes } = this.#checkPutCap(workspace, scope, month);
+      const existing = this.#db.one("SELECT size FROM replica_objects WHERE workspace = ? AND key = ?", workspace, key);
+      const deltaBytes = existing ? Math.max(0, size - (existing.size as number)) : size;
+      const usedBytes = this.#usedBytes(workspace, scope);
+      if (usedBytes + deltaBytes > limitBytes) fail(429, "replica_storage_limit");
+      this.#incrementPuts(scope, month);
+      const opId = this.#insertInflight(workspace, key, deltaBytes, Math.floor(nowMs / 1000));
+      return { workspace, opId };
     });
   }
 
-  commitObjectPut(workspace: string, key: string, sha256: string, size: number, etag: string, nowMs: number): void {
-    this.#db.run(
-      `INSERT INTO replica_objects (workspace, key, size, sha256, etag, created_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (workspace, key) DO UPDATE SET size = excluded.size, sha256 = excluded.sha256, etag = excluded.etag, created_at = excluded.created_at`,
-      workspace,
-      key,
-      size,
-      sha256,
-      etag,
-      Math.floor(nowMs / 1000),
-    );
+  /** Finalizes an in-flight control PUT if the workspace still exists (never leaves orphan rows after deletion). */
+  commitObjectPut(workspace: string, opId: string, key: string, sha256: string | null, size: number, etag: string, nowMs: number): void {
+    this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#workspaceExists(workspace)) return;
+      this.#releaseInflight(workspace, opId);
+      this.#upsertCommittedObject(workspace, key, size, sha256, etag, Math.floor(nowMs / 1000));
+    });
   }
 
-  /** Verifies fence CAS preconditions, checks quotas, and increments monthly PUTs before writing to R2. */
+  /** Releases an in-flight control PUT reservation on definite upstream rejection (4xx) or confirmed 404. */
+  abortObjectPut(workspace: string, opId: string): void {
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#releaseInflight(workspace, opId);
+    });
+  }
+
+  /** Verifies fence lock & CAS preconditions, checks quotas, acquires publish lock, and reserves bytes. */
   prepareFencePublish(
     tokenHash: string,
     domain: string,
@@ -540,13 +792,27 @@ export class DirectoryReplica {
     expectedPin: FencePin | null,
     expectedRoot: string | null,
     nowMs: number,
-  ): { workspace: string; old: ReplicaFenceSnapshot | null } {
+  ): PrepareFenceResult {
     return this.#db.ctx.storage.transactionSync(() => {
       const workspace = this.#resolveWorkspace(tokenHash, domain);
+      this.#db.enterprise.checkWorkspaceWritable(workspace);
+      const nowSec = Math.floor(nowMs / 1000);
+      const lock = this.#db.one("SELECT kind, op_id, expires_at FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, key);
+      if (lock) {
+        if (lock.kind === "gc") {
+          if ((lock.expires_at as number) > nowSec) fail(503, "fence_busy");
+          this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, key);
+        } else {
+          return { needsReconcile: true, workspace, lockOpId: lock.op_id as string };
+        }
+      }
       const oldRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, key);
       const old = oldRow ? rowToFence(oldRow) : null;
       if (old === null) {
-        if (ifNoneMatch !== "*" || ifMatch !== null || expectedPin !== null) fail(412, "fence_conflict");
+        if (ifMatch !== null) {
+          return { needsReconcile: true, workspace, lockOpId: null };
+        }
+        if (ifNoneMatch !== "*" || expectedPin !== null) fail(412, "fence_conflict");
       } else {
         if (
           ifMatch !== old.etag ||
@@ -558,18 +824,41 @@ export class DirectoryReplica {
           fail(412, "fence_conflict");
         }
       }
-      const { month } = this.#checkAndReserveQuota(workspace, key, sha256, size, nowMs, false);
-      this.#incrementPuts(workspace, month);
-      return {
+      const scope = this.#quotaScope(workspace);
+      const month = utcMonth(nowMs);
+      const { limitBytes } = this.#checkPutCap(workspace, scope, month);
+      const existing = this.#db.one("SELECT size FROM replica_objects WHERE workspace = ? AND key = ?", workspace, key);
+      const deltaBytes = existing ? Math.max(0, size - (existing.size as number)) : size;
+      const usedBytes = this.#usedBytes(workspace, scope);
+      if (usedBytes + deltaBytes > limitBytes) fail(429, "replica_storage_limit");
+      this.#incrementPuts(scope, month);
+      const inflightId = this.#insertInflight(workspace, key, deltaBytes, nowSec);
+      const opId = crypto.randomUUID();
+      this.#db.run(
+        `INSERT INTO replica_fence_locks (workspace, key, kind, op_id, inflight_id, source, expires_at)
+         VALUES (?, ?, 'publish', ?, ?, ?, ?)`,
         workspace,
+        key,
+        opId,
+        inflightId,
+        source,
+        nowSec + FENCE_PUBLISH_LOCK_SEC,
+      );
+      return {
+        needsReconcile: false,
+        workspace,
+        opId,
+        inflightId,
         old: old ? { etag: old.etag, source: old.source, pin: old.pin, root: old.root } : null,
       };
     });
   }
 
-  /** Atomically re-checks the expected previous fence snapshot and records the newly written fence version. */
+  /** Atomically commits a published fence if workspace, publish lock, and prior snapshot still match. */
   commitFencePublish(
     workspace: string,
+    opId: string,
+    inflightId: string,
     key: string,
     source: string,
     size: number,
@@ -581,10 +870,15 @@ export class DirectoryReplica {
     nowMs: number,
   ): void {
     this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#workspaceExists(workspace)) return;
+      const lock = this.#db.one("SELECT kind, op_id FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, key);
+      if (!lock || lock.kind !== "publish" || lock.op_id !== opId) fail(412, "fence_conflict");
       const curRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, key);
       const cur = curRow ? rowToFence(curRow) : null;
       if (!sameSnapshot(cur, expectedOld)) fail(412, "fence_conflict");
       const nowSec = Math.floor(nowMs / 1000);
+      this.#releaseInflight(workspace, inflightId);
+      this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ? AND op_id = ?", workspace, key, opId);
       this.#db.run(
         `INSERT INTO replica_fences (workspace, key, source, pin_owner, pin_epoch, pin_revision, pin_hash, pin_ledger, root, etag, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -610,12 +904,82 @@ export class DirectoryReplica {
         newEtag,
         nowSec,
       );
-      this.#upsertObject(workspace, key, size, sha256, newEtag, nowSec);
+      this.#upsertCommittedObject(workspace, key, size, sha256, newEtag, nowSec);
     });
   }
 
-  /** Verifies bearer token, domain binding, and current fence state before a GC delete batch. */
-  verifyFenceForGc(
+  /** Releases a publish lock and its in-flight reservation on definite R2 rejection (4xx). */
+  abortFencePublish(workspace: string, opId: string, key: string): void {
+    this.#db.ctx.storage.transactionSync(() => {
+      const lock = this.#db.one("SELECT inflight_id FROM replica_fence_locks WHERE workspace = ? AND key = ? AND kind = 'publish' AND op_id = ?", workspace, key, opId);
+      if (!lock) return;
+      this.#releaseInflight(workspace, (lock.inflight_id as string | null) ?? null);
+      this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ? AND op_id = ?", workspace, key, opId);
+    });
+  }
+
+  /**
+   * Reconciles `replica_fences` and any crashed/leftover `publish` lock from an authoritative R2 HEAD result.
+   * Refuses to clobber an active unexpired `publish` lock unless R2 already holds a newer fence object.
+   */
+  reconcileFence(
+    workspace: string,
+    key: string,
+    lockOpId: string | null,
+    snapshot: ReplicaFenceHeadSnapshot | null,
+    nowMs: number,
+  ): void {
+    this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#workspaceExists(workspace)) return;
+      const nowSec = Math.floor(nowMs / 1000);
+      const lock = this.#db.one("SELECT kind, op_id, inflight_id, expires_at FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, key);
+      const curRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, key);
+      const cur = curRow ? rowToFence(curRow) : null;
+      if (lock) {
+        if (lock.kind === "gc") {
+          if ((lock.expires_at as number) > nowSec) fail(503, "fence_busy");
+        } else {
+          if (lockOpId !== null && lock.op_id !== lockOpId) fail(503, "fence_busy");
+          const unexpired = (lock.expires_at as number) > nowSec;
+          const r2IsNewer = snapshot !== null && (cur === null || cur.etag !== snapshot.etag);
+          if (unexpired && !r2IsNewer) fail(503, "fence_busy");
+          this.#releaseInflight(workspace, (lock.inflight_id as string | null) ?? null);
+        }
+        this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ? AND op_id = ?", workspace, key, lock.op_id as string);
+      }
+      if (snapshot !== null) {
+        this.#db.run(
+          `INSERT INTO replica_fences (workspace, key, source, pin_owner, pin_epoch, pin_revision, pin_hash, pin_ledger, root, etag, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (workspace, key) DO UPDATE SET
+             source = excluded.source,
+             pin_owner = excluded.pin_owner,
+             pin_epoch = excluded.pin_epoch,
+             pin_revision = excluded.pin_revision,
+             pin_hash = excluded.pin_hash,
+             pin_ledger = excluded.pin_ledger,
+             root = excluded.root,
+             etag = excluded.etag,
+             updated_at = excluded.updated_at`,
+          workspace,
+          key,
+          snapshot.source,
+          snapshot.pin.owner,
+          snapshot.pin.epoch,
+          snapshot.pin.revision,
+          snapshot.pin.hash,
+          snapshot.pin.ledger,
+          snapshot.root,
+          snapshot.etag,
+          nowSec,
+        );
+        this.#upsertCommittedObject(workspace, key, snapshot.size, snapshot.sha256, snapshot.etag, nowSec);
+      }
+    });
+  }
+
+  /** Verifies fence state and acquires an exclusive GC lock in the same transaction. */
+  beginGcDelete(
     tokenHash: string,
     domain: string,
     fenceKey: string,
@@ -623,29 +987,170 @@ export class DirectoryReplica {
     ifMatch: string,
     expectedPin: FencePin,
     expectedRoot: string | null,
-  ): { workspace: string } {
-    const workspace = this.#resolveWorkspace(tokenHash, domain);
-    const curRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, fenceKey);
-    const cur = curRow ? rowToFence(curRow) : null;
-    if (
-      !cur ||
-      cur.source !== source ||
-      cur.etag !== ifMatch ||
-      !sameFencePin(cur.pin, expectedPin) ||
-      cur.root !== expectedRoot
-    ) {
-      fail(412, "stale_fence");
-    }
-    return { workspace };
+    nowMs: number,
+  ): BeginGcResult {
+    return this.#db.ctx.storage.transactionSync(() => {
+      const workspace = this.#resolveWorkspace(tokenHash, domain);
+      this.#db.enterprise.checkWorkspaceWritable(workspace);
+      const nowSec = Math.floor(nowMs / 1000);
+      const lock = this.#db.one("SELECT kind, op_id, expires_at FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, fenceKey);
+      if (lock) {
+        if (lock.kind === "publish") {
+          return { needsReconcile: true, workspace, lockOpId: lock.op_id as string };
+        }
+        if ((lock.expires_at as number) > nowSec) fail(503, "fence_busy");
+        this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, fenceKey);
+      }
+      const curRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, fenceKey);
+      const cur = curRow ? rowToFence(curRow) : null;
+      if (!cur) return { needsReconcile: true, workspace, lockOpId: null };
+      if (
+        cur.source !== source ||
+        cur.etag !== ifMatch ||
+        !sameFencePin(cur.pin, expectedPin) ||
+        cur.root !== expectedRoot
+      ) {
+        fail(412, "stale_fence");
+      }
+      const snapshotGen = this.#currentGen();
+      const opId = crypto.randomUUID();
+      this.#db.run(
+        `INSERT INTO replica_fence_locks (workspace, key, kind, op_id, inflight_id, source, expires_at)
+         VALUES (?, ?, 'gc', ?, NULL, ?, ?)`,
+        workspace,
+        fenceKey,
+        opId,
+        source,
+        nowSec + FENCE_GC_LOCK_SEC,
+      );
+      return { needsReconcile: false, workspace, opId, snapshotGen };
+    });
   }
 
-  /** Removes deleted object metadata rows so their bytes are freed from storage quota. */
-  deleteObjects(workspace: string, keys: readonly string[]): void {
-    if (keys.length === 0) return;
+  /**
+   * Releases the GC lock and removes deleted object rows only when they predate the GC snapshot
+   * and are not unexpired presigns (prevents deleting bytes for newer uploads or late presigned PUTs).
+   */
+  finishGcDelete(
+    workspace: string,
+    fenceKey: string,
+    opId: string,
+    deletedKeys: readonly string[],
+    snapshotGen: number,
+    nowMs: number,
+  ): void {
     this.#db.ctx.storage.transactionSync(() => {
-      for (const key of keys) {
+      this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ? AND kind = 'gc' AND op_id = ?", workspace, fenceKey, opId);
+      if (deletedKeys.length === 0 || !this.#workspaceExists(workspace)) return;
+      const nowSec = Math.floor(nowMs / 1000);
+      let reclaimed = 0;
+      for (const key of deletedKeys) {
+        const row = this.#db.one(
+          `SELECT size FROM replica_objects
+           WHERE workspace = ? AND key = ?
+             AND generation <= ?
+             AND (state = 'committed' OR expires_at <= ?)`,
+          workspace,
+          key,
+          snapshotGen,
+          nowSec,
+        );
+        if (!row) continue;
         this.#db.run("DELETE FROM replica_objects WHERE workspace = ? AND key = ?", workspace, key);
+        reclaimed += row.size as number;
       }
+      if (reclaimed > 0) this.#addTotals(workspace, -reclaimed, 0);
     });
+  }
+
+  cleanupDue(nowSec: number, limit = 10): string[] {
+    return this.#db.rows(
+      "SELECT workspace FROM replica_r2_cleanup WHERE next_at <= ? ORDER BY next_at LIMIT ?",
+      nowSec,
+      limit,
+    ).map((r) => r.workspace as string);
+  }
+
+  cleanupRetry(workspace: string, nextAt: number): void {
+    this.#db.run(
+      "UPDATE replica_r2_cleanup SET next_at = ?, attempts = attempts + 1 WHERE workspace = ?",
+      nextAt,
+      workspace,
+    );
+  }
+
+  cleanupDone(workspace: string): void {
+    this.#db.run("DELETE FROM replica_r2_cleanup WHERE workspace = ?", workspace);
+  }
+
+  expiredPresignsDue(nowSec: number, limit = 20): ExpiredPresignRow[] {
+    return this.#db.rows(
+      `SELECT workspace, key, generation, size FROM replica_objects
+       WHERE state = 'presigned' AND expires_at IS NOT NULL AND expires_at + ? <= ?
+       ORDER BY expires_at LIMIT ?`,
+      PRESIGN_GRACE_SEC,
+      nowSec,
+      limit,
+    ) as unknown as ExpiredPresignRow[];
+  }
+
+  confirmPresign(workspace: string, key: string, generation: number, actualSize: number, etag: string | null, nowSec: number): void {
+    this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#workspaceExists(workspace)) return;
+      const row = this.#db.one(
+        "SELECT size FROM replica_objects WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ?",
+        workspace,
+        key,
+        generation,
+      );
+      if (!row) return;
+      this.#db.run(
+        "UPDATE replica_objects SET state = 'committed', size = ?, etag = ?, expires_at = NULL, created_at = ? WHERE workspace = ? AND key = ? AND generation = ?",
+        actualSize,
+        etag,
+        nowSec,
+        workspace,
+        key,
+        generation,
+      );
+      const delta = actualSize - (row.size as number);
+      if (delta !== 0) this.#addTotals(workspace, delta, 0);
+    });
+  }
+
+  expirePresign(workspace: string, key: string, generation: number): void {
+    this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#workspaceExists(workspace)) return;
+      const row = this.#db.one(
+        "SELECT size FROM replica_objects WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ?",
+        workspace,
+        key,
+        generation,
+      );
+      if (!row) return;
+      this.#db.run(
+        "DELETE FROM replica_objects WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ?",
+        workspace,
+        key,
+        generation,
+      );
+      this.#addTotals(workspace, -(row.size as number), 0);
+    });
+  }
+
+  staleInflightDue(cutoffSec: number, limit = 20): StaleInflightRow[] {
+    return this.#db.rows(
+      `SELECT p.id, p.workspace, p.key, p.delta_bytes, l.key AS lock_key, l.op_id AS lock_op_id, l.kind AS lock_kind
+       FROM replica_inflight_puts p
+       LEFT JOIN replica_fence_locks l ON l.inflight_id = p.id
+       WHERE p.created_at <= ?
+       ORDER BY p.created_at LIMIT ?`,
+      cutoffSec,
+      limit,
+    ) as unknown as StaleInflightRow[];
+  }
+
+  pruneMonthlyUsage(beforeMonth: string): void {
+    this.#db.run("DELETE FROM replica_monthly_usage WHERE month < ?", beforeMonth);
   }
 }

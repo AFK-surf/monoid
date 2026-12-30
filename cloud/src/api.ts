@@ -85,7 +85,7 @@ const STATUS: Record<string, number> = {
   hub_not_configured: 404, hub_kick_cooldown: 503, credential_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_not_enabled: 403, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_platform_not_configured: 503, l4es_expired: 409, cloud_station_system_not_allowed: 403, cloud_station_size_not_allowed: 403, too_many_cloud_stations: 429, platform_force_delete_forbidden: 409, station_failed: 409, station_starting: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
   invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
   active_subscription: 409, account_deleting: 409, already_subscribed: 409, checkout_in_progress: 409, billing_env_changed: 409, no_billing_customer: 404, billing_customer_conflict: 409, billing_not_configured: 503, invalid_return_url: 400, invalid_plan: 400, invalid_billing_env: 400,
-  storage_not_available: 403, replica_not_configured: 503, replica_put_limit: 429, replica_storage_limit: 429,
+  storage_not_available: 403, replica_not_configured: 503, replica_put_limit: 429, replica_storage_limit: 429, key_conflict: 409, fence_busy: 503,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */

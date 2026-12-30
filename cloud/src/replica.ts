@@ -1,11 +1,14 @@
-// Cloud Replica Broker HTTP layer (`/v1/replica/*`): tenant-isolated proxy and SigV4 presigner
-// for encrypted SFB1 station backups stored in Cloudflare R2.
+// Cloud Replica Broker HTTP layer (`/v1/replica/*`): tenant-isolated proxy, SigV4 presigner,
+// R2 fence self-healing reconciliation, batch DeleteObjects GC, and background cleanup/reconcile cron tasks.
 // Zero-plaintext: the cloud never receives decryption keys or plaintext content.
 import { AwsClient } from "aws4fetch";
 import { bearerToken, clock, reply } from "./auth";
 import type { Directory } from "./directory";
 import {
+  CLEANUP_RETRY_BACKOFF_SEC,
   encodeS3Path,
+  formatFencePinHeader,
+  INFLIGHT_STALE_SEC,
   isCleanListPrefix,
   isCleanRelKey,
   isHex64,
@@ -25,16 +28,20 @@ import {
   sha256Hex,
   strongTag,
   trimTrailingSlash,
+  utcMonthAgo,
   type FencePin,
+  type ReplicaFenceHeadSnapshot,
   type ReplicaR2Config,
 } from "./directory/replica";
 import { DirectoryError } from "./directory/types";
+import { cloudEnterprise } from "./enterprise";
 import type { Env } from "./env";
 
 export { parseReplicaR2 };
 
 const REPLICA_JSON_MAX_BYTES = 16 * 1024;
-const REPLICA_GC_JSON_MAX_BYTES = 256 * 1024;
+const REPLICA_GC_JSON_MAX_BYTES = 2 * 1024 * 1024;
+const S3_DELETE_BATCH_SIZE = 1000;
 const REPLICA_TOKEN_RE = new RegExp(`^${REPLICA_TOKEN_PREFIX}[0-9a-f]{64}$`);
 
 const REPLICA_STATUS: Record<string, number> = {
@@ -45,28 +52,38 @@ const REPLICA_STATUS: Record<string, number> = {
   replica_not_configured: 503,
   replica_put_limit: 429,
   replica_storage_limit: 429,
+  key_conflict: 409,
   fence_conflict: 412,
   stale_fence: 412,
+  fence_busy: 503,
   invalid_key: 400,
   invalid_request: 400,
   workspace_not_found: 404,
 };
 
+function statusForCode(code: string): number | undefined {
+  if (Object.hasOwn(REPLICA_STATUS, code)) return REPLICA_STATUS[code];
+  const extra = cloudEnterprise().extraErrorStatus;
+  if (extra && Object.hasOwn(extra, code)) return extra[code];
+  return undefined;
+}
+
 function replicaError(error: unknown): Response {
   if (error instanceof DirectoryError) {
-    return reply({ error: error.code }, REPLICA_STATUS[error.code] ?? 500);
+    return reply({ error: error.code }, statusForCode(error.code) ?? error.status ?? 500);
   }
   if (error instanceof Error) {
     const code = (error as { code?: unknown }).code;
-    if (typeof code === "string" && Object.hasOwn(REPLICA_STATUS, code)) {
-      return reply({ error: code }, REPLICA_STATUS[code]!);
+    if (typeof code === "string") {
+      const s = statusForCode(code);
+      if (s !== undefined) return reply({ error: code }, s);
     }
-    if (Object.hasOwn(REPLICA_STATUS, error.message)) {
-      return reply({ error: error.message }, REPLICA_STATUS[error.message]!);
-    }
+    const fromMsg = statusForCode(error.message);
+    if (fromMsg !== undefined) return reply({ error: error.message }, fromMsg);
     const match = /^DirectoryError: ([a-z_]+)$/.exec(error.message);
-    if (match && match[1] && Object.hasOwn(REPLICA_STATUS, match[1])) {
-      return reply({ error: match[1] }, REPLICA_STATUS[match[1]]!);
+    if (match && match[1]) {
+      const s = statusForCode(match[1]);
+      if (s !== undefined) return reply({ error: match[1] }, s);
     }
   }
   throw error;
@@ -101,6 +118,77 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 function awsDatetime(nowMs: number): string {
   return new Date(nowMs).toISOString().replace(/[:-]|\.\d{3}/g, "");
+}
+
+// Pure TypeScript RFC 1321 MD5 digest for S3 DeleteObjects `Content-MD5` header (portable across Node & workerd).
+const MD5_S = [
+  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+  5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+];
+const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0);
+
+/** Computes base64-encoded RFC 1321 MD5 digest of `input`. */
+export function md5Base64(input: Uint8Array): string {
+  const bitLen = input.byteLength * 8;
+  const padLen = ((56 - ((input.byteLength + 1) % 64)) + 64) % 64;
+  const total = input.byteLength + 1 + padLen + 8;
+  const buf = new Uint8Array(total);
+  buf.set(input);
+  buf[input.byteLength] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(total - 8, bitLen >>> 0, true);
+  view.setUint32(total - 4, Math.floor(bitLen / 0x100000000) >>> 0, true);
+
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+  const m = new Uint32Array(16);
+
+  for (let offset = 0; offset < total; offset += 64) {
+    for (let j = 0; j < 16; j++) m[j] = view.getUint32(offset + j * 4, true);
+    let a = a0;
+    let b = b0;
+    let c = c0;
+    let d = d0;
+    for (let i = 0; i < 64; i++) {
+      let f = 0;
+      let g = 0;
+      if (i < 16) {
+        f = (b & c) | (~b & d);
+        g = i;
+      } else if (i < 32) {
+        f = (d & b) | (~d & c);
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = b ^ c ^ d;
+        g = (3 * i + 5) % 16;
+      } else {
+        f = c ^ (b | ~d);
+        g = (7 * i) % 16;
+      }
+      const sum = (a + f + MD5_K[i]! + m[g]!) >>> 0;
+      const rot = ((sum << MD5_S[i]!) | (sum >>> (32 - MD5_S[i]!))) >>> 0;
+      a = d;
+      d = c;
+      c = b;
+      b = (b + rot) >>> 0;
+    }
+    a0 = (a0 + a) >>> 0;
+    b0 = (b0 + b) >>> 0;
+    c0 = (c0 + c) >>> 0;
+    d0 = (d0 + d) >>> 0;
+  }
+
+  const out = new Uint8Array(16);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, a0, true);
+  outView.setUint32(4, b0, true);
+  outView.setUint32(8, c0, true);
+  outView.setUint32(12, d0, true);
+  return bytesToBase64(out);
 }
 
 async function readBoundedBytes(request: Request, maxBytes: number): Promise<Uint8Array | "too_large"> {
@@ -215,6 +303,22 @@ function rewriteListXml(xml: string, workspace: string): string | null {
   return leaked ? null : out;
 }
 
+function parseListPage(xml: string, workspace: string): { keys: string[]; isTruncated: boolean; nextToken: string | null } | null {
+  const truncMatch = /<IsTruncated>(true|false)<\/IsTruncated>/i.exec(xml);
+  if (!truncMatch) return null;
+  const isTruncated = truncMatch[1]!.toLowerCase() === "true";
+  const tenantPrefix = `${workspace}/`;
+  const keys: string[] = [];
+  for (const m of xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g)) {
+    const decoded = unescapeXml(m[1]!);
+    if (!decoded.startsWith(tenantPrefix)) return null;
+    keys.push(decoded.slice(tenantPrefix.length));
+  }
+  const tokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml);
+  const nextToken = tokenMatch ? unescapeXml(tokenMatch[1]!) : null;
+  return { keys, isTruncated, nextToken };
+}
+
 function resolveDomain(primary: string | null | undefined, headerDomain: string | null): string | null {
   const p = typeof primary === "string" ? primary.trim() : "";
   const h = headerDomain !== null ? headerDomain.trim() : "";
@@ -229,6 +333,144 @@ function validPinTransition(oldPin: FencePin, nextPin: FencePin): boolean {
   if (nextPin.revision - oldPin.revision < nextPin.epoch - oldPin.epoch) return false;
   if (nextPin.epoch === oldPin.epoch && nextPin.owner !== oldPin.owner) return false;
   return true;
+}
+
+function parseFenceHead(headers: Headers): ReplicaFenceHeadSnapshot | null {
+  const etag = strongTag(headers.get("etag")?.trim());
+  const source = headers.get("x-amz-meta-sf-source")?.trim() ?? "";
+  const pin = parseFencePinHeader(headers.get("x-amz-meta-sf-pin"));
+  const root = parseOptionalHash(headers.get("x-amz-meta-sf-root"));
+  const sha256 = headers.get("x-amz-meta-sf-sha256")?.trim() ?? "";
+  const lenRaw = headers.get("content-length")?.trim() ?? "";
+  if (!etag || !isHex64(source) || !pin || !root.ok || !isHex64(sha256) || pin.hash !== sha256 || !/^\d+$/.test(lenRaw)) {
+    return null;
+  }
+  const size = Number(lenRaw);
+  if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_REPLICA_FENCE_BYTES) return null;
+  return { etag, source, pin, root: root.value, size, sha256 };
+}
+
+async function reconcileFenceFromR2(
+  r2: ReplicaR2Config,
+  dir: DurableObjectStub<Directory>,
+  workspace: string,
+  fenceKey: string,
+  lockOpId: string | null,
+  nowMs: number,
+): Promise<Response | null> {
+  const client = r2Client(r2);
+  let head: Response;
+  try {
+    head = await client.fetch(r2ObjectUrl(r2, workspace, fenceKey), { method: "HEAD" });
+  } catch {
+    return reply({ error: "fence_busy" }, 503);
+  }
+  await head.body?.cancel().catch(() => {});
+  let snapshot: ReplicaFenceHeadSnapshot | null = null;
+  if (head.status === 404) {
+    snapshot = null;
+  } else if (head.ok) {
+    snapshot = parseFenceHead(head.headers);
+    if (!snapshot) return reply({ error: "invalid_r2_response" }, 502);
+  } else {
+    return reply({ error: "fence_busy" }, 503);
+  }
+  try {
+    await dir.replicaReconcileFence(workspace, fenceKey, lockOpId, snapshot, nowMs);
+  } catch (error) {
+    return replicaError(error);
+  }
+  return null;
+}
+
+async function deleteObjectsBatch(
+  client: AwsClient,
+  r2: ReplicaR2Config,
+  workspace: string,
+  batch: readonly string[],
+): Promise<{ deleted: string[]; errors: { key: string; code: string; message: string }[] }> {
+  const tenantPrefix = `${workspace}/`;
+  const xml =
+    `<?xml version="1.0" encoding="UTF-8"?>` +
+    `<Delete><Quiet>false</Quiet>` +
+    batch.map((k) => `<Object><Key>${escapeXml(tenantPrefix + k)}</Key></Object>`).join("") +
+    `</Delete>`;
+  const body = new TextEncoder().encode(xml);
+  const contentMd5 = md5Base64(body);
+  const deleted: string[] = [];
+  const errors: { key: string; code: string; message: string }[] = [];
+  const seen = new Set<string>();
+  const allowed = new Set(batch);
+
+  let upstream: Response;
+  try {
+    upstream = await client.fetch(`${r2.endpoint}/${r2.bucket}?delete`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/xml",
+        "content-md5": contentMd5,
+      },
+      body,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    for (const k of batch) errors.push({ key: k, code: "UpstreamError", message });
+    return { deleted, errors };
+  }
+
+  const respXml = await upstream.text().catch(() => "");
+  if (!upstream.ok) {
+    for (const k of batch) errors.push({ key: k, code: `Http${upstream.status}`, message: `R2 batch delete returned ${upstream.status}` });
+    return { deleted, errors };
+  }
+
+  let foreignLeak = false;
+  for (const m of respXml.matchAll(/<Deleted>([\s\S]*?)<\/Deleted>/g)) {
+    const km = /<Key>([\s\S]*?)<\/Key>/.exec(m[1]!);
+    if (!km) continue;
+    const raw = unescapeXml(km[1]!);
+    if (!raw.startsWith(tenantPrefix)) {
+      foreignLeak = true;
+      continue;
+    }
+    const rel = raw.slice(tenantPrefix.length);
+    if (allowed.has(rel) && !seen.has(rel)) {
+      seen.add(rel);
+      deleted.push(rel);
+    }
+  }
+  for (const m of respXml.matchAll(/<Error>([\s\S]*?)<\/Error>/g)) {
+    const block = m[1]!;
+    const km = /<Key>([\s\S]*?)<\/Key>/.exec(block);
+    const cm = /<Code>([\s\S]*?)<\/Code>/.exec(block);
+    const mm = /<Message>([\s\S]*?)<\/Message>/.exec(block);
+    if (!km) continue;
+    const raw = unescapeXml(km[1]!);
+    if (!raw.startsWith(tenantPrefix)) {
+      foreignLeak = true;
+      continue;
+    }
+    const rel = raw.slice(tenantPrefix.length);
+    if (allowed.has(rel) && !seen.has(rel)) {
+      seen.add(rel);
+      errors.push({
+        key: rel,
+        code: cm ? unescapeXml(cm[1]!) : "DeleteError",
+        message: mm ? unescapeXml(mm[1]!) : "R2 failed to delete object",
+      });
+    }
+  }
+
+  if (foreignLeak) {
+    return { deleted: [], errors: batch.map((k) => ({ key: k, code: "InvalidR2Response", message: "R2 returned unexpected tenant prefix" })) };
+  }
+
+  for (const k of batch) {
+    if (!seen.has(k)) {
+      errors.push({ key: k, code: "MissingResult", message: "R2 DeleteObjects omitted key from response" });
+    }
+  }
+  return { deleted, errors };
 }
 
 async function handlePresignPut(request: Request, dir: DurableObjectStub<Directory>, r2: ReplicaR2Config, tokenHash: string): Promise<Response> {
@@ -253,7 +495,7 @@ async function handlePresignPut(request: Request, dir: DurableObjectStub<Directo
   const nowMs = clock.now();
   let workspace: string;
   try {
-    ({ workspace } = await dir.replicaReservePut(tokenHash, domain, key, sha256, contentLength, nowMs));
+    ({ workspace } = await dir.replicaReservePut(tokenHash, domain, key, sha256, contentLength, ttlSec, nowMs));
   } catch (error) {
     return replicaError(error);
   }
@@ -364,6 +606,16 @@ async function handleGetOrHeadObject(request: Request, url: URL, dir: DurableObj
     headers: reqHeaders,
   });
 
+  const rawEncoding = upstream.headers.get("content-encoding");
+  if (rawEncoding !== null) {
+    const normalized = rawEncoding.trim().toLowerCase();
+    if (normalized !== "" && normalized !== "identity") {
+      await upstream.body?.cancel().catch(() => {});
+      return reply({ error: "invalid_r2_response" }, 502);
+    }
+  }
+
+  // Never forward internal `x-amz-meta-*` headers to clients.
   const outHeaders = new Headers({ "content-encoding": "identity", "cache-control": "no-store" });
   for (const name of ["etag", "content-length", "content-range", "content-type"]) {
     const v = upstream.headers.get(name);
@@ -426,29 +678,39 @@ async function handleControlPut(
 
   const nowMs = clock.now();
   let workspace: string;
+  let opId: string;
   try {
-    ({ workspace } = await dir.replicaBeginObjectPut(tokenHash, domain, key, expectedSha, body.byteLength, nowMs));
+    ({ workspace, opId } = await dir.replicaBeginObjectPut(tokenHash, domain, key, expectedSha, body.byteLength, nowMs));
   } catch (error) {
     return replicaError(error);
   }
 
-  const upstream = await r2Client(r2).fetch(r2ObjectUrl(r2, workspace, key), {
-    method: "PUT",
-    headers: {
-      "content-type": "application/octet-stream",
-      "content-length": String(body.byteLength),
-      [condHeader[0]]: condHeader[1],
-    },
-    body,
-  });
+  let upstream: Response;
+  try {
+    upstream = await r2Client(r2).fetch(r2ObjectUrl(r2, workspace, key), {
+      method: "PUT",
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-length": String(body.byteLength),
+        [condHeader[0]]: condHeader[1],
+      },
+      body,
+    });
+  } catch (error) {
+    // Outcome unknown on network error: keep inflight reservation for cron HEAD reconciliation.
+    throw error;
+  }
 
   if (!upstream.ok) {
+    if (upstream.status >= 400 && upstream.status < 500) {
+      await dir.replicaAbortObjectPut(workspace, opId).catch(() => {});
+    }
     const errText = await upstream.text().catch(() => "");
     return new Response(errText, { status: upstream.status, headers: { "content-type": upstream.headers.get("content-type") ?? "text/plain", "cache-control": "no-store" } });
   }
   const etag = strongTag(upstream.headers.get("etag")?.trim());
   if (!etag) return reply({ error: "missing_etag" }, 502);
-  await dir.replicaCommitObjectPut(workspace, key, expectedSha, body.byteLength, etag, nowMs);
+  await dir.replicaCommitObjectPut(workspace, opId, key, expectedSha, body.byteLength, etag, nowMs);
   return new Response(null, { status: 200, headers: { etag, "cache-control": "no-store" } });
 }
 
@@ -500,37 +762,48 @@ async function handleFencePublish(request: Request, dir: DurableObjectStub<Direc
   }
 
   const nowMs = clock.now();
-  let workspace: string;
-  let old: Awaited<ReturnType<Directory["replicaPrepareFencePublish"]>>["old"];
+  let prep: Awaited<ReturnType<Directory["replicaPrepareFencePublish"]>>;
   try {
-    ({ workspace, old } = await dir.replicaPrepareFencePublish(
-      tokenHash,
-      domain,
-      key,
-      source,
-      body.byteLength,
-      bodySha,
-      ifNoneMatch,
-      ifMatch,
-      expectedPin,
-      expectedRoot,
-      nowMs,
-    ));
+    prep = await dir.replicaPrepareFencePublish(tokenHash, domain, key, source, body.byteLength, bodySha, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs);
   } catch (error) {
     return replicaError(error);
   }
+  if (prep.needsReconcile) {
+    const errRes = await reconcileFenceFromR2(r2, dir, prep.workspace, key, prep.lockOpId, nowMs);
+    if (errRes) return errRes;
+    try {
+      prep = await dir.replicaPrepareFencePublish(tokenHash, domain, key, source, body.byteLength, bodySha, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs);
+    } catch (error) {
+      return replicaError(error);
+    }
+    if (prep.needsReconcile) return reply({ error: "fence_busy" }, 503);
+  }
 
-  const upstream = await r2Client(r2).fetch(r2ObjectUrl(r2, workspace, key), {
-    method: "PUT",
-    headers: {
-      "content-type": "application/octet-stream",
-      "content-length": String(body.byteLength),
-      ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : { "if-match": ifMatch! }),
-    },
-    body,
-  });
+  const { workspace, opId, inflightId, old } = prep;
+  let upstream: Response;
+  try {
+    upstream = await r2Client(r2).fetch(r2ObjectUrl(r2, workspace, key), {
+      method: "PUT",
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-length": String(body.byteLength),
+        "x-amz-meta-sf-source": source,
+        "x-amz-meta-sf-pin": formatFencePinHeader(nextPin),
+        "x-amz-meta-sf-root": nextRoot.value ?? "-",
+        "x-amz-meta-sf-sha256": bodySha,
+        ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : { "if-match": ifMatch! }),
+      },
+      body,
+    });
+  } catch (error) {
+    // Outcome unknown: retain publish lock & inflight reservation for R2 HEAD reconciliation.
+    throw error;
+  }
 
   if (!upstream.ok) {
+    if (upstream.status >= 400 && upstream.status < 500) {
+      await dir.replicaAbortFencePublish(workspace, opId, key).catch(() => {});
+    }
     const errText = await upstream.text().catch(() => "");
     return new Response(errText, { status: upstream.status, headers: { "content-type": upstream.headers.get("content-type") ?? "text/plain", "cache-control": "no-store" } });
   }
@@ -538,7 +811,7 @@ async function handleFencePublish(request: Request, dir: DurableObjectStub<Direc
   if (!newEtag) return reply({ error: "missing_etag" }, 502);
 
   try {
-    await dir.replicaCommitFencePublish(workspace, key, source, body.byteLength, bodySha, old, nextPin, nextRoot.value, newEtag, nowMs);
+    await dir.replicaCommitFencePublish(workspace, opId, inflightId, key, source, body.byteLength, bodySha, old, nextPin, nextRoot.value, newEtag, nowMs);
   } catch (error) {
     return replicaError(error);
   }
@@ -568,41 +841,67 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
   const body = await readJsonBody(request, REPLICA_GC_JSON_MAX_BYTES);
   if (body instanceof Response) return body;
   if (body.domain !== undefined && body.domain !== domain) return reply({ error: "wrong_domain" }, 403);
-  if (!Array.isArray(body.keys) || body.keys.length > MAX_REPLICA_GC_KEYS || !body.keys.every((k) => typeof k === "string")) {
+  if (body.source !== undefined && body.source !== source) return reply({ error: "invalid_request" }, 400);
+  if (body.base !== undefined && (typeof body.base !== "string" || trimTrailingSlash(body.base) !== base)) {
     return reply({ error: "invalid_request" }, 400);
   }
-  const keys = body.keys as string[];
-  for (const key of keys) {
-    if (!isImmutableStagingKey(base, key)) return reply({ error: "protected_key" }, 403);
-  }
-
-  let workspace: string;
-  try {
-    ({ workspace } = await dir.replicaVerifyFenceForGc(tokenHash, domain, `${base}/fence.enc`, source, ifMatch, pin, root.value));
-  } catch (error) {
-    return replicaError(error);
-  }
-
-  if (keys.length === 0) return reply({ deleted: [], errors: [] });
-
-  const client = r2Client(r2);
-  const deleted: string[] = [];
-  const errors: { key: string; code: string; message: string }[] = [];
-  for (const key of keys) {
-    try {
-      const upstream = await client.fetch(r2ObjectUrl(r2, workspace, key), { method: "DELETE" });
-      await upstream.body?.cancel().catch(() => {});
-      if (upstream.ok || upstream.status === 404) {
-        deleted.push(key);
-      } else {
-        errors.push({ key, code: `Http${upstream.status}`, message: `R2 delete returned ${upstream.status}` });
-      }
-    } catch (error) {
-      errors.push({ key, code: "UpstreamError", message: error instanceof Error ? error.message : String(error) });
+  if (body.etag !== undefined && body.etag !== ifMatch) return reply({ error: "stale_fence" }, 412);
+  if (body.root !== undefined) {
+    if (body.root === null) {
+      if (root.value !== null) return reply({ error: "stale_fence" }, 412);
+    } else if (typeof body.root !== "string" || body.root !== root.value) {
+      return reply({ error: "stale_fence" }, 412);
     }
   }
 
-  if (deleted.length > 0) await dir.replicaDeleteObjects(workspace, deleted);
+  if (!Array.isArray(body.keys) || body.keys.length > MAX_REPLICA_GC_KEYS || !body.keys.every((k) => typeof k === "string")) {
+    return reply({ error: "invalid_request" }, 400);
+  }
+  const uniqueKeys: string[] = [];
+  const seenInput = new Set<string>();
+  for (const key of body.keys as string[]) {
+    if (!isImmutableStagingKey(base, key)) return reply({ error: "protected_key" }, 403);
+    if (!seenInput.has(key)) {
+      seenInput.add(key);
+      uniqueKeys.push(key);
+    }
+  }
+
+  const fenceKey = `${base}/fence.enc`;
+  const nowMs = clock.now();
+  let lock: Awaited<ReturnType<Directory["replicaBeginGcDelete"]>>;
+  try {
+    lock = await dir.replicaBeginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, pin, root.value, nowMs);
+  } catch (error) {
+    return replicaError(error);
+  }
+  if (lock.needsReconcile) {
+    const errRes = await reconcileFenceFromR2(r2, dir, lock.workspace, fenceKey, lock.lockOpId, nowMs);
+    if (errRes) return errRes;
+    try {
+      lock = await dir.replicaBeginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, pin, root.value, nowMs);
+    } catch (error) {
+      return replicaError(error);
+    }
+    if (lock.needsReconcile) return reply({ error: "fence_busy" }, 503);
+  }
+
+  const { workspace, opId, snapshotGen } = lock;
+  const deleted: string[] = [];
+  const errors: { key: string; code: string; message: string }[] = [];
+  try {
+    if (uniqueKeys.length > 0) {
+      const client = r2Client(r2);
+      for (let i = 0; i < uniqueKeys.length; i += S3_DELETE_BATCH_SIZE) {
+        const batch = uniqueKeys.slice(i, i + S3_DELETE_BATCH_SIZE);
+        const res = await deleteObjectsBatch(client, r2, workspace, batch);
+        deleted.push(...res.deleted);
+        errors.push(...res.errors);
+      }
+    }
+  } finally {
+    await dir.replicaFinishGcDelete(workspace, fenceKey, opId, deleted, snapshotGen, clock.now());
+  }
   return reply({ deleted, errors });
 }
 
@@ -637,4 +936,112 @@ export async function handleReplicaRequest(request: Request, env: Env, url: URL)
     return handleGcDelete(request, dir, r2, tokenHash);
   }
   return reply({ error: "not_found" }, 404);
+}
+
+/**
+ * Cron task: empties R2 prefixes for deleted workspaces before releasing their held `pending_bytes`.
+ * Backs off 60s on failure so partial deletions are always retried safely.
+ */
+export async function reapReplicaCleanup(env: Env, limit = 10): Promise<void> {
+  const r2 = parseReplicaR2(env);
+  if (!r2) return;
+  const dir = env.DIRECTORY.getByName("primary");
+  const nowSec = Math.floor(clock.now() / 1000);
+  const due = await dir.replicaCleanupDue(nowSec, limit);
+  if (due.length === 0) return;
+
+  const client = r2Client(r2);
+  for (const workspace of due) {
+    try {
+      let continuation: string | null = null;
+      let complete = false;
+      for (;;) {
+        const target = new URL(`${r2.endpoint}/${r2.bucket}`);
+        target.searchParams.set("list-type", "2");
+        target.searchParams.set("prefix", `${workspace}/`);
+        target.searchParams.set("max-keys", String(S3_DELETE_BATCH_SIZE));
+        if (continuation) target.searchParams.set("continuation-token", continuation);
+        const listRes = await client.fetch(target.href, { method: "GET" });
+        if (!listRes.ok) {
+          await listRes.body?.cancel().catch(() => {});
+          throw new Error(`list failed with ${listRes.status}`);
+        }
+        const page = parseListPage(await listRes.text(), workspace);
+        if (!page) throw new Error("invalid list XML");
+        if (page.keys.length > 0) {
+          const del = await deleteObjectsBatch(client, r2, workspace, page.keys);
+          if (del.errors.length > 0) {
+            throw new Error(`batch delete had ${del.errors.length} error(s)`);
+          }
+        }
+        if (!page.isTruncated) {
+          complete = true;
+          break;
+        }
+        if (!page.nextToken) throw new Error("truncated list missing NextContinuationToken");
+        continuation = page.nextToken;
+      }
+      if (complete) {
+        await dir.replicaCleanupDone(workspace);
+      }
+    } catch {
+      await dir.replicaCleanupRetry(workspace, nowSec + CLEANUP_RETRY_BACKOFF_SEC).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Cron task: reconciles expired presigned objects (HEAD 200 commits actual size, 404 releases bytes),
+ * stale in-flight control/fence writes (>120s), and prunes monthly PUT rows older than 3 months.
+ */
+export async function reconcileReplicaState(env: Env, limit = 20): Promise<void> {
+  const r2 = parseReplicaR2(env);
+  if (!r2) return;
+  const dir = env.DIRECTORY.getByName("primary");
+  const nowMs = clock.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const client = r2Client(r2);
+
+  const expired = await dir.replicaExpiredPresignsDue(nowSec, limit);
+  for (const row of expired) {
+    try {
+      const head = await client.fetch(r2ObjectUrl(r2, row.workspace, row.key), { method: "HEAD" });
+      await head.body?.cancel().catch(() => {});
+      if (head.status === 404) {
+        await dir.replicaExpirePresign(row.workspace, row.key, row.generation);
+      } else if (head.ok) {
+        const lenRaw = head.headers.get("content-length")?.trim() ?? "";
+        const actualSize = /^\d+$/.test(lenRaw) ? Number(lenRaw) : row.size;
+        const etag = strongTag(head.headers.get("etag")?.trim());
+        await dir.replicaConfirmPresign(row.workspace, row.key, row.generation, actualSize, etag, nowSec);
+      }
+    } catch {
+      // Retry on the next cron tick.
+    }
+  }
+
+  const inflights = await dir.replicaStaleInflightDue(nowSec - INFLIGHT_STALE_SEC, limit);
+  for (const row of inflights) {
+    try {
+      if (row.lock_kind === "publish" && row.lock_key) {
+        await reconcileFenceFromR2(r2, dir, row.workspace, row.lock_key, row.lock_op_id, nowMs);
+        continue;
+      }
+      const head = await client.fetch(r2ObjectUrl(r2, row.workspace, row.key), { method: "HEAD" });
+      await head.body?.cancel().catch(() => {});
+      if (head.status === 404) {
+        await dir.replicaAbortObjectPut(row.workspace, row.id);
+      } else if (head.ok) {
+        const lenRaw = head.headers.get("content-length")?.trim() ?? "";
+        const etag = strongTag(head.headers.get("etag")?.trim());
+        if (/^\d+$/.test(lenRaw) && etag) {
+          await dir.replicaCommitObjectPut(row.workspace, row.id, row.key, null, Number(lenRaw), etag, nowMs);
+        }
+      }
+    } catch {
+      // Retry on the next cron tick.
+    }
+  }
+
+  await dir.replicaPruneMonthlyUsage(utcMonthAgo(nowMs, 3));
 }

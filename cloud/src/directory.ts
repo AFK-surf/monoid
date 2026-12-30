@@ -39,7 +39,7 @@ import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
 import { DirectoryCompute, SEALED, type ManagedPool, type ManagedSize, type ManagedSleepMode, type ManagedSystem, type Unstarted } from "./directory/l4es";
 import { DirectoryGarden } from "./directory/garden";
-import { DirectoryReplica, type FencePin, type ReplicaFenceSnapshot } from "./directory/replica";
+import { DirectoryReplica, type FencePin, type ReplicaFenceHeadSnapshot, type ReplicaFenceSnapshot } from "./directory/replica";
 import { seal, unseal } from "./sealed";
 
 /** What the Directory seals a workspace's L4ES token for (sealed.ts). */
@@ -197,6 +197,7 @@ export class CoreDirectory extends DurableObject<Env> {
       hubChanged: (workspace) => this.#hub.hubChanged(workspace),
       stationGardenFor: (workspace) => this.#garden.stationGarden(workspace),
       gardenRemoved: (workspace) => this.#garden.removed(workspace),
+      replicaRemoveWorkspaceTx: (workspace) => this.#replica.removeWorkspaceTx(workspace),
       scheduleExpiry: (at) => this.#sockets.activityExpiry(at * 1000),
     };
     this.#locks = new DirectoryLocks(this.#db, host, this.lockSeen);
@@ -1316,16 +1317,20 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#replica.resolveToken(tokenHash, domain);
   }
 
-  replicaReservePut(tokenHash: string, domain: string, key: string, sha256: string, contentLength: number, nowMs: number) {
-    return this.#replica.reservePut(tokenHash, domain, key, sha256, contentLength, nowMs);
+  replicaReservePut(tokenHash: string, domain: string, key: string, sha256: string, contentLength: number, ttlSec: number, nowMs: number) {
+    return this.#replica.reservePut(tokenHash, domain, key, sha256, contentLength, ttlSec, nowMs);
   }
 
   replicaBeginObjectPut(tokenHash: string, domain: string, key: string, sha256: string, size: number, nowMs: number) {
     return this.#replica.beginObjectPut(tokenHash, domain, key, sha256, size, nowMs);
   }
 
-  replicaCommitObjectPut(workspace: string, key: string, sha256: string, size: number, etag: string, nowMs: number) {
-    return this.#replica.commitObjectPut(workspace, key, sha256, size, etag, nowMs);
+  replicaCommitObjectPut(workspace: string, opId: string, key: string, sha256: string | null, size: number, etag: string, nowMs: number) {
+    return this.#replica.commitObjectPut(workspace, opId, key, sha256, size, etag, nowMs);
+  }
+
+  replicaAbortObjectPut(workspace: string, opId: string) {
+    return this.#replica.abortObjectPut(workspace, opId);
   }
 
   replicaPrepareFencePublish(
@@ -1346,6 +1351,8 @@ export class CoreDirectory extends DurableObject<Env> {
 
   replicaCommitFencePublish(
     workspace: string,
+    opId: string,
+    inflightId: string,
     key: string,
     source: string,
     size: number,
@@ -1356,10 +1363,24 @@ export class CoreDirectory extends DurableObject<Env> {
     newEtag: string,
     nowMs: number,
   ) {
-    return this.#replica.commitFencePublish(workspace, key, source, size, sha256, expectedOld, nextPin, nextRoot, newEtag, nowMs);
+    return this.#replica.commitFencePublish(workspace, opId, inflightId, key, source, size, sha256, expectedOld, nextPin, nextRoot, newEtag, nowMs);
   }
 
-  replicaVerifyFenceForGc(
+  replicaAbortFencePublish(workspace: string, opId: string, key: string) {
+    return this.#replica.abortFencePublish(workspace, opId, key);
+  }
+
+  replicaReconcileFence(
+    workspace: string,
+    key: string,
+    lockOpId: string | null,
+    snapshot: ReplicaFenceHeadSnapshot | null,
+    nowMs: number,
+  ) {
+    return this.#replica.reconcileFence(workspace, key, lockOpId, snapshot, nowMs);
+  }
+
+  replicaBeginGcDelete(
     tokenHash: string,
     domain: string,
     fenceKey: string,
@@ -1367,12 +1388,52 @@ export class CoreDirectory extends DurableObject<Env> {
     ifMatch: string,
     expectedPin: FencePin,
     expectedRoot: string | null,
+    nowMs: number,
   ) {
-    return this.#replica.verifyFenceForGc(tokenHash, domain, fenceKey, source, ifMatch, expectedPin, expectedRoot);
+    return this.#replica.beginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, expectedPin, expectedRoot, nowMs);
   }
 
-  replicaDeleteObjects(workspace: string, keys: readonly string[]) {
-    return this.#replica.deleteObjects(workspace, keys);
+  replicaFinishGcDelete(
+    workspace: string,
+    fenceKey: string,
+    opId: string,
+    deletedKeys: readonly string[],
+    snapshotGen: number,
+    nowMs: number,
+  ) {
+    return this.#replica.finishGcDelete(workspace, fenceKey, opId, deletedKeys, snapshotGen, nowMs);
+  }
+
+  replicaCleanupDue(nowSec: number, limit = 10) {
+    return this.#replica.cleanupDue(nowSec, limit);
+  }
+
+  replicaCleanupRetry(workspace: string, nextAt: number) {
+    return this.#replica.cleanupRetry(workspace, nextAt);
+  }
+
+  replicaCleanupDone(workspace: string) {
+    return this.#replica.cleanupDone(workspace);
+  }
+
+  replicaExpiredPresignsDue(nowSec: number, limit = 20) {
+    return this.#replica.expiredPresignsDue(nowSec, limit);
+  }
+
+  replicaConfirmPresign(workspace: string, key: string, generation: number, actualSize: number, etag: string | null, nowSec: number) {
+    return this.#replica.confirmPresign(workspace, key, generation, actualSize, etag, nowSec);
+  }
+
+  replicaExpirePresign(workspace: string, key: string, generation: number) {
+    return this.#replica.expirePresign(workspace, key, generation);
+  }
+
+  replicaStaleInflightDue(cutoffSec: number, limit = 20) {
+    return this.#replica.staleInflightDue(cutoffSec, limit);
+  }
+
+  replicaPruneMonthlyUsage(beforeMonth: string) {
+    return this.#replica.pruneMonthlyUsage(beforeMonth);
   }
 
   // ── bug reports (feedback) ──────────────────────────────────────────────

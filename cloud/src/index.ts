@@ -45,7 +45,7 @@ import { asProductOf } from "./here";
 import { strictTransport } from "./hsts";
 import type { Env } from "./env";
 import { revokeRetired, settleStarting } from "./l4es";
-import { handleReplicaRequest } from "./replica";
+import { handleReplicaRequest, reapReplicaCleanup, reconcileReplicaState } from "./replica";
 import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, revokeRetiredBestEffort, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
 import { cloudLogToTelemetry, errorMessage, noted, onceMore, parseTraceparent, recordCall, recordRootSpan, relayToTelemetry, route, takeNotes, unverifiedNotes, type SpanNotes, type TraceParent } from "./tracing";
 export { TelemetryLimiter } from "./tracing";
@@ -287,6 +287,9 @@ async function scheduled(controller: ScheduledController, env: Env, ctx: Executi
   ctx.waitUntil(runCron(env, ctx, "revokeRetired", undefined, () => revokeRetired(env)));
   // (serverless stations not joined yet whose sandbox L4ES gave up on: L4ES tells nobody)
   ctx.waitUntil(runCron(env, ctx, "settleStarting", undefined, () => settleStarting(env)));
+  // (encrypted replica broker: durable R2 prefix cleanup for deleted workspaces, expired presign & stale inflight reconciliation)
+  ctx.waitUntil(runCron(env, ctx, "reapReplicaCleanup", undefined, () => reapReplicaCleanup(env)));
+  ctx.waitUntil(runCron(env, ctx, "reconcileReplicaState", undefined, () => reconcileReplicaState(env)));
   if (minute % 60 === MODELS_MINUTE && !env.FORWARD_TO) ctx.waitUntil(runCron(env, ctx, "checkModels", undefined, () => checkModels(env)));
   if (minute % 60 === CLASSIC_ADOPTION_MINUTE && env.GCP_TELEMETRY) {
     ctx.waitUntil(runCron(env, ctx, "reportClassicAdoption", undefined, () => reportClassicAdoption(env)));

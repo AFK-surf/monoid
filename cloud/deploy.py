@@ -668,42 +668,66 @@ def l4es_platform() -> dict:
     return {"L4ES_PLATFORM_JSON": json.dumps({"url": clean_url, "org_id": org_id, "token": token})}
 
 
+_PRINTABLE_ASCII_RE = re.compile(r"^[\x21-\x7e]+$")
+_DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_STRICT_IPV4_PART_RE = re.compile(r"^(?:0|[1-9][0-9]{0,2})$")
+
+
+def _is_strict_ipv4(host: str) -> bool:
+    parts = host.split(".")
+    return len(parts) == 4 and all(_STRICT_IPV4_PART_RE.fullmatch(p) and int(p) <= 255 for p in parts)
+
+
+def _is_valid_strict_host(host: str, is_ipv6: bool) -> bool:
+    if not host:
+        return False
+    if is_ipv6:
+        try:
+            ipaddress.IPv6Address(host)
+            return True
+        except ValueError:
+            return False
+    if re.fullmatch(r"[0-9.]+", host):
+        return _is_strict_ipv4(host)
+    if len(host) > 253 or host.startswith(".") or host.endswith("."):
+        return False
+    labels = host.split(".")
+    if not all(_DNS_LABEL_RE.fullmatch(label) for label in labels):
+        return False
+    return not labels[-1].isdigit()
+
+
 def _validate_https_origin(raw_url: object, label: Path) -> str:
+    msg = f"{label}: url must be a valid https:// origin without path, userinfo, query, or hash"
     if (
         not isinstance(raw_url, str)
         or not raw_url
-        or any(c.isspace() for c in raw_url)
+        or not _PRINTABLE_ASCII_RE.fullmatch(raw_url)
         or "?" in raw_url
         or "#" in raw_url
         or ";" in raw_url
+        or "\\" in raw_url
         or not re.fullmatch(r"https://[^/]+/*", raw_url)
         or re.search(r":/*$", raw_url)
     ):
-        sys.exit(f"{label}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    try:
-        parsed = urllib.parse.urlparse(raw_url)
-        port = parsed.port
-    except ValueError:
-        sys.exit(f"{label}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    host = parsed.hostname
-    if not host:
-        sys.exit(f"{label}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    if ":" in host or re.fullmatch(r"[0-9.]+", host):
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            sys.exit(f"{label}: url must be a valid https:// origin without path, userinfo, query, or hash")
-    if (
-        parsed.scheme != "https"
-        or parsed.username
-        or parsed.password
-        or parsed.params
-        or parsed.query
-        or parsed.fragment
-        or parsed.path.rstrip("/") != ""
-        or (port is not None and not (1 <= port <= 65535))
-    ):
-        sys.exit(f"{label}: url must be a valid https:// origin without path, userinfo, query, or hash")
+        sys.exit(msg)
+    authority = raw_url[len("https://"):].rstrip("/")
+    if not authority or "@" in authority:
+        sys.exit(msg)
+    if authority.startswith("["):
+        m = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\](?::([0-9]+))?", authority)
+        if not m or not _is_valid_strict_host(m.group(1), True):
+            sys.exit(msg)
+        port_raw = m.group(2)
+    else:
+        m = re.fullmatch(r"([^:\[\]]+)(?::([0-9]+))?", authority)
+        if not m or not _is_valid_strict_host(m.group(1), False):
+            sys.exit(msg)
+        port_raw = m.group(2)
+    if port_raw is not None:
+        port = int(port_raw)
+        if not (1 <= port <= 65535):
+            sys.exit(msg)
     return raw_url.rstrip("/")
 
 
@@ -723,18 +747,18 @@ def replica_r2() -> dict:
     if not isinstance(bucket, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket):
         sys.exit(f"{REPLICA_R2}: bucket must match ^[a-z0-9][a-z0-9-]{{1,61}}[a-z0-9]$")
     access_key_id = data.get("access_key_id")
-    if not isinstance(access_key_id, str) or not access_key_id or any(c.isspace() for c in access_key_id):
-        sys.exit(f"{REPLICA_R2}: access_key_id must be a non-empty string without whitespace")
+    if not isinstance(access_key_id, str) or not _PRINTABLE_ASCII_RE.fullmatch(access_key_id):
+        sys.exit(f"{REPLICA_R2}: access_key_id must be a non-empty printable ASCII string")
     secret_access_key = data.get("secret_access_key")
-    if not isinstance(secret_access_key, str) or not secret_access_key or any(c.isspace() for c in secret_access_key):
-        sys.exit(f"{REPLICA_R2}: secret_access_key must be a non-empty string without whitespace")
+    if not isinstance(secret_access_key, str) or not _PRINTABLE_ASCII_RE.fullmatch(secret_access_key):
+        sys.exit(f"{REPLICA_R2}: secret_access_key must be a non-empty printable ASCII string")
     raw_region = data.get("region")
     if raw_region is None:
         region = "auto"
-    elif isinstance(raw_region, str) and raw_region and not any(c.isspace() for c in raw_region):
+    elif isinstance(raw_region, str) and _PRINTABLE_ASCII_RE.fullmatch(raw_region):
         region = raw_region
     else:
-        sys.exit(f"{REPLICA_R2}: region must be a non-empty string without whitespace")
+        sys.exit(f"{REPLICA_R2}: region must be a non-empty printable ASCII string")
     return {"REPLICA_R2_JSON": json.dumps({
         "endpoint": clean_endpoint,
         "bucket": bucket,
