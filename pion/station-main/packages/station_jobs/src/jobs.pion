@@ -854,8 +854,8 @@ fn JobManager::persist_job(self : JobManager, job : JobRecord, notify : Bool = t
   }
 }
 
-/// What job `job`'s command finds in its environment. Which run a schedule's is (`run`) stands in the token it speaks with
-/// (`job_bearer`), so whatever speaks for it says it too, however late.
+/// What job `job`'s command finds in its environment. Which run a schedule's is (`run`) stands in the address it speaks to
+/// (`?run=`), so whatever speaks for it says it too, however late; a station from before reads past it.
 pub fn JobManager::build_env(self : JobManager, job : JobRecord, run~ : String = "") -> Array[String] {
   let bin_dir = nodepath::join(self.fs.sep, [self.jobs_dir, "bin"])
   let is_win = self.fs.sep == "\\"
@@ -905,8 +905,8 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord, run~ : String =
     env.push("PATH=" + fallback)
   }
   env.push("STILLFAIL_JOB_ID=" + job.id)
-  env.push("STILLFAIL_JOB_TOKEN=" + job.token + (if run == "" { "" } else { "." + run }))
-  env.push("STILLFAIL_JOB_NOTIFY=" + self.notify_url)
+  env.push("STILLFAIL_JOB_TOKEN=" + job.token)
+  env.push("STILLFAIL_JOB_NOTIFY=" + self.notify_url + (if run == "" { "" } else { "?run=" + run }))
   if self.notify_url.length() > 0 {
     let peer_url = if station_common::str_has_suffix(self.notify_url, "/jobs/notify") {
       station_common::slice_bytes_str(self.notify_url.to_bytes(), 0, self.notify_url.length() - 12) + "/peer"

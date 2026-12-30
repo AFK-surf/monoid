@@ -74,6 +74,16 @@ grep -q 'the station answered 400: {"error":"unknown job"}' "$work/err" || fail 
 if STILLFAIL_JOB_NOTIFY= job notify x 2>"$work/err"; then fail "notify outside a job ended 0"; fi
 grep -q 'STILLFAIL_JOB_NOTIFY' "$work/err" || fail "no notify URL said: $(cat "$work/err")"
 
+# What came of a run, and what a schedule's command says, of the run its address names.
+station '{"screen":"yours"}'
+job report --outcome noop nothing new || fail "report"
+STILLFAIL_JOB_NOTIFY="http://127.0.0.1:$port/jobs/notify?run=9f0c" job report --outcome failed 'disk "full"' || fail "report of a run"
+STILLFAIL_JOB_NOTIFY="http://127.0.0.1:$port/jobs/notify?run=9f0c" job notify half way || fail "notify of a run"
+want="/jobs/report Bearer_tok-1 application/json $(hex '{"outcome":"noop","summary":"nothing new"}')
+/jobs/report?run=9f0c Bearer_tok-1 application/json $(hex '{"outcome":"failed","summary":"disk \"full\""}')
+/jobs/notify?run=9f0c Bearer_tok-1 text/plain;_charset=utf-8 $(hex 'half way')"
+[ "$(cat "$work/log")" = "$want" ] || fail "report bodies"
+
 usage="usage: stillfail-job notify <words> | stillfail-job report [--outcome changed|ok|noop|failed] <words> | stillfail-job screen <command>... | stillfail-job show <command>..."
 set +e
 job 2>"$work/err"; code=$?

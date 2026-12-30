@@ -82,5 +82,7 @@ test "report takes its outcome first and its words, sent as JSON beside notify's
   debug_assert(report_args(["--outcome", "ok"]) is Err(_), "no words")
   debug_assert(report_args(["--outcome"]) == Err("missing outcome"), "an outcome flag with none after it is no report")
   debug_assert(report_url("http://127.0.0.1:9/jobs/notify") == "http://127.0.0.1:9/jobs/report", "beside notify")
+  debug_assert(report_url("http://127.0.0.1:9/jobs/notify?run=9f0c") == "http://127.0.0.1:9/jobs/report?run=9f0c", "of the run it is")
+  debug_assert(report_url("http://127.0.0.1:9/fail") == "http://127.0.0.1:9/fail", "as it is given")
   debug_assert(json_quoted("a \"b\"\n\\ 中") == "\"a \\\"b\\\"\\n\\\\ 中\"", json_quoted("a \"b\"\n\\ 中"))
 }

@@ -564,7 +564,7 @@ test "rig mailbox accepts a job report only with its token" (w : World) {
   let requests = match box { Ok(v) => v; Err(e) => panic(e) }
   for token in ["tok-2", "nobody"] {
     let ch : Channel[host_http::Reply] = Channel::new(1)
-    debug_assert(requests.try_send(Request::Http(Command::JobReport("Bearer " + token, "build passed"), host_http::Pending::waiting(ch))), "queued")
+    debug_assert(requests.try_send(Request::Http(Command::JobReport("Bearer " + token, "", "build passed"), host_http::Pending::waiting(ch))), "queued")
     drain_rig_requests(requests, fn(_, _, _) { panic("unexpected notice") }, fn(_, _) {},
       on_report=fn(auth, text, done) { let _ = done.send(job_report_at(db, jobs, auth, text, 20L)) },
     )

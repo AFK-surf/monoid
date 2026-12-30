@@ -912,11 +912,11 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
 
 // `stillfail-job report [--outcome …] <words>` (`POST /jobs/report`, its token the job's as notify's): what came of its
 // run, `{outcome?, summary}` or its words as they are (job_manage's `report`). A schedule's command says which run it is
-// with its token, and wakes its agent as it says that it failed, told in the write that keeps it, unless its agent knows
-// (`job_run_failed_first_in_tx`) or it was stopped.
-fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, notices~ : Option[InboxNotices] = None, told~ : (String) -> Unit = fn(_) {}) -> host_http::Reply {
+// (`run`, the address's), and wakes its agent as it says that it failed, told in the write that keeps it, unless its agent
+// knows (`job_run_failed_first_in_tx`) or it was stopped.
+fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, run~ : String = "", notices~ : Option[InboxNotices] = None, told~ : (String) -> Unit = fn(_) {}) -> host_http::Reply {
   if body.length() > station_jobs::JOB_NOTIFY_BODY_LIMIT { return reply(400,"{\"error\":\"length limit exceeded\"}") }
-  let (token, run) = station_jobs::job_bearer(auth)
+  let token = if auth.starts_with("Bearer ") { auth.slice(7,auth.length()) } else { "" }
   let row = match db.first("SELECT id, session_key, name, state, kind = 'schedule' AND COALESCE(command, '') <> '' AS scheduled FROM jobs WHERE token=? AND token!=''",[base_codec::json_str(token)]) {
     Ok(Some(r)) => r
     Ok(None) => return reply(400,"{\"error\":\"unknown job token\"}")
@@ -974,7 +974,7 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
       None => return reply(answer.status,base_codec::json_stringify(answer.body))
     }
   }
-  let (token, _) = station_jobs::job_bearer(auth)
+  let token = auth.slice(7,auth.length())
   let text = station_store::job_notice_text(body)
   let was_running = job_store_state(db, job_id) == "running"
   let result = db.tx(fn(t : sql_db::Db) -> Result[(Bool,String,Bool),sql_db::SqlError] {
@@ -1067,7 +1067,7 @@ pub fn register_rig_job_notice(routes : host_http::Routes, requests : host_runti
     routes.add("POST", path, host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let auth = req.head.header("authorization").unwrap_or("")
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit {
-        let command = if path == "/jobs/report" { Command::JobReport(auth, text) } else { Command::JobNotify(auth, text) }
+        let command = if path == "/jobs/report" { Command::JobReport(auth, "", text) } else { Command::JobNotify(auth, text) }
         if requests.try_send(Request::Http(command, done)) { wake() }
         else { let _ = done.send(reply(503, "the rig cannot take a job notice now")) }
       })
@@ -1090,7 +1090,7 @@ fn drain_rig_requests(
 ) -> Unit {
   while true {
     match requests.receive() {
-      Some(Http(JobReport(auth, text), done)) => on_report(auth, text, done)
+      Some(Http(JobReport(auth, _, text), done)) => on_report(auth, text, done)
       Some(Http(JobNotify(auth, text), done)) => on_notice(auth, text, done)
       Some(Http(JobUpkeep, done)) => on_job_upkeep(done, false)
       Some(Http(JobUpkeepFresh, done)) => on_job_upkeep(done, true)

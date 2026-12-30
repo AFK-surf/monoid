@@ -233,10 +233,13 @@ pub fn json_quoted(s : String) -> String {
   sb.to_string()
 }
 
-/// Where `report` goes: notify's endpoint's `/jobs/report` beside it.
+/// Where `report` goes: notify's endpoint's `/jobs/report` beside it, with what that says after it (`?run=`: which run of a
+/// schedule this is).
 pub fn report_url(notify_url : String) -> String {
   let tail = "/jobs/notify"
-  if notify_url.ends_with(tail) { notify_url.slice(0, notify_url.length() - tail.length()) + "/jobs/report" } else { notify_url }
+  let asks = notify_url.index_of("?")
+  let at = if asks < 0 { notify_url } else { notify_url.slice(0, asks) }
+  if at.ends_with(tail) { at.slice(0, at.length() - tail.length()) + "/jobs/report" + notify_url.slice(at.length(), notify_url.length()) } else { notify_url }
 }
 
 /// `report`: what came of the job's run, its outcome and words.

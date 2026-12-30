@@ -1996,26 +1996,18 @@ test "FB-188: relaunch discards stale pre-boot 143 exit files and relaunches non
   }
 }
 
-test "a schedule's command says which run it is with its job's token, any other job the token alone" {
+test "a schedule's command says which run it is with the address it speaks to, any other job's names none" {
   let (backend, _, spawned, _) = make_test_backend(["PATH=/usr/bin:/bin", "STILLFAIL_JOB_TOKEN=stale"])
   let jm = JobManager::new("/data", MemFs::new().to_port(), backend, "http://127.0.0.1:4750/jobs/notify", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
   let req = JobStartRequest::{ session: "chat:s1", name: "nightly", command: "true", cwd: "/work", port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }
   let rec = match jm.start(req, 1L) { Ok(j) => j; Err(e) => panic(e) }
   expect(jm.run_once(rec, "run-7", "", false).is_ok(), "run once")
   expect(spawned.length() == 2, "both started: " + spawned.length().to_string())
-  let tokens = fn(i : Int) -> Array[String] {
-    let out : Array[String] = []
-    for e in spawned[i].env.unwrap_or([]) { if e.starts_with("STILLFAIL_JOB_TOKEN=") { out.push(e) } }
-    out
-  }
-  expect(tokens(0) == ["STILLFAIL_JOB_TOKEN=" + rec.token], "a job started as it is: " + tokens(0).join(" "))
-  expect(tokens(1) == ["STILLFAIL_JOB_TOKEN=" + rec.token + ".run-7"], "its run: " + tokens(1).join(" "))
-  for c in [("Bearer t", "t", ""), ("Bearer t.run-7", "t", "run-7"), ("Bearer .run-7", "", "run-7"), ("t.run-7", "", ""), ("", "", "")] {
-    expect(job_bearer(c.0) == (c.1, c.2), "whose word: " + c.0)
-  }
-  match jm.notify_said("Bearer " + rec.token + ".run-7", "half way".to_bytes()) {
-    Ok(said) => expect(said == (rec.id, "half way"), "heard as its job's")
-    Err(_) => panic("not heard")
+  for i, asks in ["", "?run=run-7"] {
+    let said : Array[String] = []
+    for e in spawned[i].env.unwrap_or([]) { if e.starts_with("STILLFAIL_JOB_") && !e.starts_with("STILLFAIL_JOB_ID=") { said.push(e) } }
+    let at = "http://127.0.0.1:4750/jobs/"
+    expect(said == ["STILLFAIL_JOB_TOKEN=" + rec.token, "STILLFAIL_JOB_NOTIFY=" + at + "notify" + asks, "STILLFAIL_JOB_SCREEN=" + at + "screen"], "it speaks with: " + said.join(" "))
   }
 }
 

@@ -53,7 +53,8 @@ pub enum Command {
   // Its session, what is asked, and the language it was asked in (`stillfail-lang`; "": none said).
   Settings(String,String,String)
   JobNotify(String,String)
-  JobReport(String,String)
+  // A job's `stillfail-job report`: its authorization header, which run of a schedule it is of ("": none said) and its body.
+  JobReport(String,String,String)
   // A job's `stillfail-job screen`: its authorization header and body.
   JobScreen(String,String)
   // `GET /admin-api/sessions/:key/files` or `/parts`: its key, which and its query.
@@ -619,7 +620,7 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
   }))
   routes.add("POST","/jobs/report",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
-    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobReport(auth,text), done) })
+    host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::JobReport(auth,req.params.get("run").unwrap_or(""),text), done) })
   }))
   routes.add("POST","/jobs/screen",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
