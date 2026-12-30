@@ -534,7 +534,7 @@ fn live_publish(
   on_oversized : (String) -> Unit = fn(_) {}, published_partial : Option[(Int64) -> Unit] = None,
   on_cold_unreadable : (String) -> Unit = fn(_) {},
   allow_inv_yield : Bool = true,
-  open_plan : Option[() -> Result[LiveInit,String]] = None, on_step_progress : () -> Unit = fn() {}, on_retry : (String, Int, Int64) -> Unit = fn(_, _, _) {},
+  open_plan : Option[() -> Result[LiveInit,String]] = None, on_step_progress : () -> Unit = fn() {}, on_retry : (String, Int, Int64) -> Unit = fn(_, _, _) {}, on_commit_ok : () -> Unit = fn() {},
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -690,6 +690,7 @@ fn live_publish(
               },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           }
           if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_lock0; ss.lock_commit_ms += if dt > 0L { dt } else { 0L } }
+          if outcome is Ok(Committed(_)) || outcome is Ok(Stepped(true)) { on_commit_ok() }
           for f in post_commit { f() }
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
