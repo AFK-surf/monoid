@@ -584,7 +584,7 @@ fn connect_post_commit_in_tx(
   }
   if links_patch != "" { let _ = station_store::merge_thread_links_in_tx(t, tid, links_patch)? }
   let n = if job.is_group {
-    persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now, attachments=posted_attachments)?
+    persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now, attachments=posted_attachments, quotes=job.quotes_raw)?
   } else {
     let msg = station_store::NewMessage::{
       thread: tid,

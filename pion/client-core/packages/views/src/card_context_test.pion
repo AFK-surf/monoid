@@ -146,3 +146,35 @@ test "row_state_line, row_state_what, row_asks, and row_decision_shown prefer ca
   let q_asks = row_asks(q_row, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
   ccx_must(q_asks.length() == 1 && q_asks[0].text == "Which region?", "questions card without title falls back to first question")
 }
+
+test "card.title wins over block+need across listed_row_state and chat_decisions; untitled cards keep need priority" {
+  // With explicit card.title and agent blocked with non-empty need: card.title wins everywhere.
+  let titled_block = ccx_json("{\"id\":\"k3\",\"session\":\"k3\",\"thread\":9,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"sess-c\",\"runtime\":\"claude\",\"status\":\"block\",\"statusText\":\"Waiting on need\",\"lastTurn\":{\"kind\":\"message\",\"ending\":\"need_help\",\"need\":\"Fallback need text\",\"endedAt\":2000}}],\"card\":{\"seq\":15,\"card\":{\"type\":\"options\",\"title\":\"Approve schema change\",\"options\":[{\"label\":\"Approve\"},{\"label\":\"Reject\"}]},\"message\":{\"seq\":15,\"text\":\"Detailed body text\",\"createdAt\":1500}}}")
+  let line_titled = match row_state_line(titled_block, "en") {
+    Some(l) => l
+    None => panic("expected titled_block row_state_line")
+  }
+  ccx_must(line_titled.what == "Approve schema change", "row_state_line.what prefers card.title over block+need, got " + line_titled.what)
+  let agents_titled = session_state::raw_sessions_of_row(titled_block)
+  ccx_must(row_state_what(titled_block, agents_titled, "en") == "Approve schema change", "row_state_what prefers card.title over block+need")
+  let asks_titled = row_asks(titled_block, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  ccx_must(asks_titled.length() == 1 && asks_titled[0].text == "Approve schema change", "row_asks prefers card.title over block+need")
+  let d_titled = base_codec::json_get(titled_block, "card").unwrap_or(base_codec::Json::Null)
+  ccx_must(lr_ask_text(titled_block, d_titled, "en") == "Approve schema change", "lr_ask_text prefers card.title over block+need")
+  ccx_must(card_decision_line(base_codec::json_get(d_titled, "card").unwrap_or(base_codec::Json::Null), "Detailed body text", "en").contains("Approve schema change"), "card_decision_line uses card.title")
+
+  // Without card.title and agent blocked with non-empty need: need retains priority.
+  let untitled_block = ccx_json("{\"id\":\"k4\",\"session\":\"k4\",\"thread\":10,\"mine\":true,\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"sess-d\",\"runtime\":\"claude\",\"status\":\"block\",\"statusText\":\"Waiting on need\",\"lastTurn\":{\"kind\":\"message\",\"ending\":\"need_help\",\"need\":\"Confirm migration window\",\"endedAt\":2000}}],\"card\":{\"seq\":16,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"Approve\"},{\"label\":\"Reject\"}]},\"message\":{\"seq\":16,\"text\":\"Detailed body text\",\"createdAt\":1500}}}")
+  let line_untitled = match row_state_line(untitled_block, "en") {
+    Some(l) => l
+    None => panic("expected untitled_block row_state_line")
+  }
+  ccx_must(line_untitled.text == "Waiting on need", "untitled card keeps block+need priority, got " + line_untitled.text)
+  let agents_untitled = session_state::raw_sessions_of_row(untitled_block)
+  let got_untitled_what = row_state_what(untitled_block, agents_untitled, "en")
+  ccx_must(got_untitled_what == "Confirm migration window", "row_state_what keeps untitled block+need priority, got " + got_untitled_what)
+  let asks_untitled = row_asks(untitled_block, ccx_json("{\"email\":\"lin@example.com\"}"), fn(_) { false }, "en")
+  ccx_must(asks_untitled.length() == 1 && asks_untitled[0].text == "Confirm migration window", "row_asks keeps untitled block+need priority")
+  let d_untitled = base_codec::json_get(untitled_block, "card").unwrap_or(base_codec::Json::Null)
+  ccx_must(lr_ask_text(untitled_block, d_untitled, "en") == "Confirm migration window", "lr_ask_text keeps untitled block+need priority")
+}

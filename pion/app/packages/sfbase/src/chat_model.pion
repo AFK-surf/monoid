@@ -383,6 +383,11 @@ fn msg_without_trees(m : codec::Json) -> codec::Json {
     nc.remove("saidMd")
     c.set("notice", codec::Json::Object(nc))
   }
+  if collections::ordered_map_get_mapkey(o, "card") is Some(.Object(cd)) {
+    let cdc = cd.copy()
+    cdc.remove("contextMd")
+    c.set("card", codec::Json::Object(cdc))
+  }
   codec::Json::Object(c)
 }
 

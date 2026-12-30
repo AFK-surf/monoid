@@ -228,15 +228,20 @@ fn quote_author_for_entry(
     let label = if agent_identity.trim() != "" {
       match base_codec::json_parse(agent_identity) {
         Ok(idj) => {
-          let model = field(idj, "model").trim()
-          if model != "" { model } else { author }
+          let name = field(idj, "name").trim()
+          if name != "" {
+            name
+          } else {
+            let model = field(idj, "model").trim()
+            if model != "" { model } else { "Agent" }
+          }
         }
-        Err(_) => author
+        Err(_) => "Agent"
       }
     } else {
-      author
+      "Agent"
     }
-    (if label.trim() != "" { truncate_utf8_chars(label.trim(), 100) } else { "agent" }, Some("agent"))
+    (truncate_utf8_chars(label, 100), Some("agent"))
   } else if author_kind == "person" {
     let eff_connect = if connect != "" { connect } else if surface == "chat" { "chat" } else { "" }
     let name = if eff_connect != "" {
@@ -251,6 +256,86 @@ fn quote_author_for_entry(
   } else {
     let clean = truncate_utf8_chars(author.trim(), 100)
     (if clean != "" { clean } else { "Message" }, None)
+  }
+}
+
+fn normalize_quote_ws(s : String) -> String {
+  let sb = StringBuilder()
+  let mut in_ws = false
+  let mut started = false
+  let bytes = s.to_bytes()
+  let mut i = 0
+  while i < bytes.length() {
+    let b = bytes[i].to_int() & 0xFF
+    let is_ws = b == 32 || b == 9 || b == 10 || b == 13 || b == 12 || b == 11
+    if is_ws {
+      if started { in_ws = true }
+    } else {
+      if in_ws {
+        sb.write_char(' ')
+        in_ws = false
+      }
+      let step = quote_utf8_char_step(s, i)
+      if i + step <= bytes.length() {
+        sb.write_string(s.slice(i, i + step))
+        started = true
+        i += step
+        continue
+      } else {
+        break
+      }
+    }
+    i += 1
+  }
+  sb.to_string()
+}
+
+fn strip_quote_ellipsis(s : String) -> String {
+  let mut t = s.trim()
+  let mut changed = true
+  while changed {
+    changed = false
+    if t.starts_with("...") {
+      t = t.slice(3, t.length()).trim()
+      changed = true
+    } else if t.starts_with("…") {
+      t = t.slice("…".length(), t.length()).trim()
+      changed = true
+    }
+    if t.ends_with("...") {
+      t = t.slice(0, t.length() - 3).trim()
+      changed = true
+    } else if t.ends_with("…") {
+      t = t.slice(0, t.length() - "…".length()).trim()
+      changed = true
+    }
+  }
+  t
+}
+
+fn verified_quote_excerpt(explicit_text : Option[String], msg_text : String, msg_atts : String) -> String {
+  let auto_from_text = quote_excerpt_from_text(msg_text, AGENT_QUOTE_AUTO_MAX)
+  let auto_fallback = if auto_from_text != "" {
+    auto_from_text
+  } else {
+    quote_excerpt_from_attachments(msg_atts, AGENT_QUOTE_AUTO_MAX)
+  }
+  match explicit_text {
+    None => auto_fallback
+    Some(et) => {
+      let trimmed = et.trim()
+      if trimmed == "" {
+        return auto_fallback
+      }
+      let needle = normalize_quote_ws(strip_quote_ellipsis(trimmed))
+      let hay_src = if msg_text.trim() != "" { msg_text } else { quote_excerpt_from_attachments(msg_atts, 4096) }
+      let hay = normalize_quote_ws(hay_src)
+      if needle != "" && hay.contains(needle) {
+        truncate_utf8_chars(trimmed, AGENT_QUOTE_TEXT_MAX)
+      } else {
+        auto_fallback
+      }
+    }
   }
 }
 
@@ -274,21 +359,23 @@ fn resolve_entry_quote_in_tx(
   let entry_n = sql_db::row_val(row, "n")
   let mut msg_text = text_column(row, "text")
   let mut msg_atts = text_column(row, "attachments")
-  match t.first(
-    "SELECT text, attachments FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1",
+  match t.all(
+    "SELECT text, attachments FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n ASC",
     [tid_j, entry_n],
   ) {
-    Ok(Some(er)) => {
-      match sql_db::row_val(er, "text") {
-        Str(et) => msg_text = et
-        _ => ()
-      }
-      match sql_db::row_val(er, "attachments") {
-        Str(ea) => msg_atts = ea
-        _ => ()
+    Ok(edits) => {
+      for er in edits {
+        match sql_db::row_val(er, "text") {
+          Str(et) => msg_text = et
+          _ => ()
+        }
+        match sql_db::row_val(er, "attachments") {
+          Str(ea) => msg_atts = ea
+          _ => ()
+        }
       }
     }
-    _ => ()
+    Err(e) => return Err(e.message)
   }
   let surface = match t.first("SELECT surface FROM threads WHERE id=?1 LIMIT 1", [tid_j]) {
     Ok(Some(tr)) => text_column(tr, "surface")
@@ -307,17 +394,7 @@ fn resolve_entry_quote_in_tx(
     data,
     people,
   )
-  let excerpt = match explicit_text {
-    Some(et) => truncate_utf8_chars(et.trim(), AGENT_QUOTE_TEXT_MAX)
-    None => {
-      let from_text = quote_excerpt_from_text(msg_text, AGENT_QUOTE_AUTO_MAX)
-      if from_text != "" {
-        from_text
-      } else {
-        quote_excerpt_from_attachments(msg_atts, AGENT_QUOTE_AUTO_MAX)
-      }
-    }
-  }
+  let excerpt = verified_quote_excerpt(explicit_text, msg_text, msg_atts)
   if excerpt == "" {
     return Err("quoted message has no text or attachments: " + ts)
   }
@@ -429,26 +506,60 @@ fn single_non_card_quote_ts(quotes_raw : Option[String]) -> Option[String] {
   }
 }
 
+fn format_external_quote_line(q : base_codec::Json) -> String {
+  let author = field(q, "author").trim()
+  let text = field(q, "text").trim()
+  if text == "" { return "" }
+  let one_line = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+  let clean_lines : Array[String] = []
+  for l in one_line {
+    let t = l.trim()
+    if t != "" { clean_lines.push(t) }
+  }
+  let excerpt = truncate_utf8_chars(clean_lines.join(" / "), AGENT_QUOTE_AUTO_MAX)
+  if excerpt == "" { return "" }
+  if author != "" {
+    "> " + author + ": " + excerpt
+  } else {
+    "> " + excerpt
+  }
+}
+
+fn quotes_raw_contains_ts(quotes_raw : Option[String], target_ts : String) -> Bool {
+  let want = target_ts.trim()
+  if want == "" { return false }
+  let raw = match quotes_raw { Some(s) => s; None => return false }
+  match base_codec::json_parse(raw) {
+    Ok(Arr(xs)) => {
+      for q in xs {
+        if field(q, "ts").trim() == want { return true }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn card_quote_fallback_line(card : base_codec::Json, quotes_raw : Option[String]) -> String {
+  let q = prop(card, "quote")
+  if !(q is Obj(_)) { return "" }
+  let qts = field(q, "ts").trim()
+  if qts != "" && quotes_raw_contains_ts(quotes_raw, qts) { return "" }
+  format_external_quote_line(q)
+}
+
+fn card_has_quote_raw(card : base_codec::Json) -> Bool {
+  let q = prop(card, "quote")
+  q is Obj(_) && field(q, "text").trim() != ""
+}
+
 fn external_quotes_prefix(quotes_raw : Option[String]) -> String {
   let raw = match quotes_raw { Some(s) => s; None => return "" }
   let xs = match base_codec::json_parse(raw) { Ok(Arr(a)) if a.length() > 0 => a; _ => return "" }
   let lines : Array[String] = []
   for q in xs {
-    let author = field(q, "author").trim()
-    let text = field(q, "text").trim()
-    if text == "" { continue }
-    let one_line = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    let clean_lines : Array[String] = []
-    for l in one_line {
-      let t = l.trim()
-      if t != "" { clean_lines.push(t) }
-    }
-    let excerpt = truncate_utf8_chars(clean_lines.join(" / "), AGENT_QUOTE_AUTO_MAX)
-    if author != "" {
-      lines.push("> " + author + ": " + excerpt)
-    } else {
-      lines.push("> " + excerpt)
-    }
+    let line = format_external_quote_line(q)
+    if line != "" { lines.push(line) }
   }
   lines.join("\n")
 }

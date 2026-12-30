@@ -273,5 +273,166 @@ test "external quotes and card context fallback: Feishu single reply_to vs multi
   debug_assert(q_job.card_raw.is_none(), "questions fallback clears card_raw")
   debug_assert(q_job.text.contains("**Release Plan**") && q_job.text.contains("Applies to v2"), "questions fallback includes title/context")
 
+  // Card quote fallback: included when ts is absent from quotes_raw, skipped when already in quotes_raw.
+  let card_with_q = "{\"type\":\"options\",\"title\":\"Deploy?\",\"quote\":{\"ts\":\"om_999\",\"author\":\"Kai\",\"text\":\"Hold until green\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}"
+  debug_assert(has_card_context_raw(Some("{\"type\":\"options\",\"quote\":{\"ts\":\"om_999\",\"author\":\"Kai\",\"text\":\"Hold until green\"}}")), "has_card_context_raw detects card.quote")
+  let cq_out = external_card_context_fallback(ConnectPostJob::{ ..base_job, card_raw: Some(card_with_q) })
+  debug_assert(cq_out.text.contains("> Kai: Hold until green"), "card.quote folded when absent from quotes_raw: " + cq_out.text)
+  let cq_dedup = external_card_context_fallback(ConnectPostJob::{
+    ..base_job,
+    card_raw: Some("{\"type\":\"options\",\"title\":\"Deploy?\",\"quote\":{\"ts\":\"om_123\",\"author\":\"Lin\",\"text\":\"Ship tonight?\"},\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}"),
+  })
+  debug_assert(!cq_dedup.text.contains("> Lin: Ship tonight?"), "card.quote skipped when ts already in quotes_raw: " + cq_dedup.text)
+
+  let q_with_card_q = external_questions_fallback(w, ConnectPostJob::{
+    ..base_job,
+    card_raw: Some("{\"type\":\"questions\",\"title\":\"Release Plan\",\"quote\":{\"ts\":\"om_999\",\"author\":\"Kai\",\"text\":\"Check region\"},\"questions\":[{\"question\":\"Env?\",\"options\":[{\"label\":\"Staging\"},{\"label\":\"Prod\"}]},{\"question\":\"Notify?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}]}"),
+  })
+  debug_assert(q_with_card_q.text.contains("> Kai: Check region"), "questions fallback folds card.quote: " + q_with_card_q.text)
+
+  // Hub remote post forwards replyTo in thread JSON.
+  let hub_thread_with_reply = hub_connect_thread_json("oc_1", "om_root", "om_target")
+  debug_assert(field(hub_thread_with_reply, "replyTo") == "om_target", "hub_connect_thread_json carries replyTo")
+  let hub_thread_plain = hub_connect_thread_json("oc_1", "om_root", "")
+  debug_assert(prop(hub_thread_plain, "replyTo") is Null, "hub_connect_thread_json omits empty replyTo")
+
+  aq_end(dir, store, db)
+}
+
+test "agent quotes R2: multi-round edit merge, explicit_text verification, agent author fallback, relay opening clear, and weixin partial delivery" (w : World) {
+  let (dir, store, db, _) = aq_fixture(w, "r2")
+  // Multi-round edit: first edit updates text (non-null), second edit is card-only (text IS NULL).
+  aq_insert_msg(db, 1L, 10L, "10.1", "agent", "chat:c-secret-session-id", "Original text", agent_identity="{}")
+  aq_insert_edit(db, 1L, 11L, 10L, "First edit body\nwith extra   spacing")
+  debug_assert(
+    db.run("INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, at) VALUES (1, 12, 'edit', 10, 'edit-12', 'agent', 'chat:c-secret-session-id', NULL, NULL, 1700000000012)", []).is_ok(),
+    "insert card-only edit",
+  )
+
+  // Auto excerpt reflects text edit even after a later card-only edit; author falls back to "Agent" (not session id).
+  let q_auto = match resolve_entry_quote_in_tx(db, 1L, "10.1", None) {
+    Ok(q) => q
+    Err(e) => panic("expected Ok quote: " + e)
+  }
+  debug_assert(q_auto.author == "Agent", "agent without name/model must use Agent, got " + q_auto.author)
+  debug_assert(q_auto.text == "First edit body\nwith extra   spacing", "card-only edit must not drop earlier text edit, got " + q_auto.text)
+
+  // Stale/fabricated explicit_text not in latest merged text is ignored and replaced by latest excerpt.
+  let q_stale = match resolve_entry_quote_in_tx(db, 1L, "10.1", Some("Original text")) {
+    Ok(q) => q
+    Err(e) => panic("expected Ok stale fallback: " + e)
+  }
+  debug_assert(q_stale.text == "First edit body\nwith extra   spacing", "stale explicit_text replaced with latest excerpt, got " + q_stale.text)
+
+  // Valid substring with normalized whitespace & ellipsis is preserved.
+  let q_sub = match resolve_entry_quote_in_tx(db, 1L, "10.1", Some("...body with extra spacing…")) {
+    Ok(q) => q
+    Err(e) => panic("expected Ok verified substring: " + e)
+  }
+  debug_assert(q_sub.text == "...body with extra spacing…", "valid normalized substring preserved, got " + q_sub.text)
+
+  // clear_relay_opening_for removes pending opening unconditionally.
+  register_relay_opening(77L, "s-quote", "77.1", "Opening", "")
+  clear_relay_opening_for(77L, "s-quote")
+  debug_assert(claim_relay_opening(77L, "s-quote").is_none(), "clear_relay_opening_for removed opening")
+
+  // WeChat partial delivery: chunk 2 failure stores only delivered_text_body with no card or quotes;
+  // media failure after all text delivered preserves job.text, card_raw, and quotes_raw.
+  let mbox = match host_runtime::Mailbox::new(8) { Ok(m) => m; Err(e) => panic("mailbox: " + e) }
+  let wx_job = ConnectPostJob::{
+    stop: host_runtime::CancelToken::new(),
+    plane: None,
+    stands: None,
+    drive_state: None,
+    data: dir,
+    box: mbox,
+    comma_bridge: host_connects::CommaBridge::new(),
+    group_bridge: host_connects::GroupBridge::new(),
+    session: "sess-wx",
+    connect_id: "wx1",
+    want_ws: "ws1",
+    home_ws: "ws1",
+    is_slack: false,
+    is_comma: false,
+    is_group: false,
+    is_weixin: true,
+    is_telegram: false,
+    is_plugin: false,
+    session_workspace: dir,
+    channel: "u1",
+    reply_ts_opt: Some("t1"),
+    explicit_reply_to: None,
+    edit_ts_opt: None,
+    can_fold_opening: false,
+    existing_tid: 1L,
+    to: "u1/t1",
+    text: "Full clean body",
+    files: ImmArray::new(),
+    card_raw: Some("{\"type\":\"options\",\"title\":\"Approve?\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}"),
+    slack_card_raw: None,
+    quotes_raw: Some("[{\"author\":\"Lin\",\"text\":\"Question\",\"ts\":\"10.1\",\"comment\":\"\",\"role\":\"person\"}]"),
+    kind: "",
+    state: "",
+    why: "",
+    about: None,
+    turn_id: "turn-wx",
+    held_id: "",
+    identity: "{}",
+    is_progress: true,
+    args_str: "{}",
+    signin: None,
+    runtime_settle: None,
+    asked: 0L,
+    rid: "wx-1",
+    done: host_http::Pending::waiting(Channel::new(1)),
+  }
+  let partial_txt_outcome = host_connects::WeixinSendOutcome::{
+    ..wx_session_failed_outcome("chunk 2 failed"),
+    last_id: "wx-msg-chunk1",
+    delivered_text: true,
+    all_text_delivered: false,
+    delivered_text_body: "First chunk only",
+  }
+  debug_assert(persist_weixin_partial_outbound(w, wx_job, partial_txt_outcome) > 0L, "persist partial text")
+  match db.first("SELECT text, card, quotes FROM entries WHERE thread=1 AND ts='wx-msg-chunk1' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "text") == "First chunk only", "partial text kept chunk1 only")
+      debug_assert(sql_db::row_val(r, "card") is Null, "partial text drops card")
+      debug_assert(sql_db::row_val(r, "quotes") is Null, "partial text drops quotes")
+    }
+    _ => panic("missing partial text entry")
+  }
+  let media_fail_outcome = host_connects::WeixinSendOutcome::{
+    ..wx_session_failed_outcome("media failed"),
+    last_id: "wx-msg-mediafail",
+    delivered_text: true,
+    all_text_delivered: true,
+    delivered_text_body: "Full formatted body",
+  }
+  debug_assert(persist_weixin_partial_outbound(w, wx_job, media_fail_outcome) > 0L, "persist media fail")
+  match db.first("SELECT text, card, quotes FROM entries WHERE thread=1 AND ts='wx-msg-mediafail' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "text") == "Full clean body", "all_text_delivered keeps clean job.text")
+      debug_assert(text_column(r, "card").contains("Approve?"), "all_text_delivered keeps card")
+      debug_assert(text_column(r, "quotes").contains("10.1"), "all_text_delivered keeps quotes")
+    }
+    _ => panic("missing media fail entry")
+  }
+
+  // Group outbound persists quotes_raw when non-edit.
+  let g_meta = host_connects::GroupPostMeta::{
+    session: "sess-g",
+    identity: "{}",
+    state: "",
+    db_text: Some("Group clean text"),
+    db_card_raw: None,
+    db_quotes_raw: Some("[{\"author\":\"Lin\",\"text\":\"Earlier\",\"ts\":\"10.1\",\"comment\":\"\"}]"),
+  }
+  debug_assert(persist_group_outbound_in_tx(db, 1L, "sess-g", "{}", "", None, None, "g-msg-1", "Group fallback text", 1700000009000L, quotes=g_meta.db_quotes_raw).is_ok(), "persist group outbound with quotes")
+  match db.first("SELECT quotes FROM entries WHERE thread=1 AND ts='g-msg-1' LIMIT 1", []) {
+    Ok(Some(r)) => debug_assert(text_column(r, "quotes").contains("10.1"), "group outbound kept quotes"),
+    _ => panic("missing group outbound entry")
+  }
+
   aq_end(dir, store, db)
 }

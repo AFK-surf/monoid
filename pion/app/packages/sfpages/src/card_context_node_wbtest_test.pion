@@ -139,3 +139,38 @@ test "decision_card_header_node renders title/context/quote and stays empty for 
   ccn_must(txt_ctx.contains("Ship tonight if green"), "header shows quote text: " + txt_ctx)
   ccn_must(t_ctx.audit().is_empty(), "contextual card audit faults: " + t_ctx.audit().join(" | "))
 }
+
+test "decision_card_header_node invokes on_before_jump and settled contextual text card exposes history" {
+  let ctx_text_card = ccn_msg(12.0, "Reply with target URL", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("text")),
+    ("title", codec::Json::String("Target URL")),
+    ("context", codec::Json::String("Staging only")),
+    ("quote", codec::Json::Object(collections::ordered_map_from_array([
+      ("ts", codec::Json::String("ts1")),
+      ("author", codec::Json::String("Lin")),
+      ("text", codec::Json::String("Which endpoint?")),
+      ("comment", codec::Json::String("")),
+    ]))),
+  ])))
+  let bare_text_card = ccn_msg(13.0, "Reply with target URL", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("text")),
+  ])))
+  ccn_must(decision_choices(ctx_text_card).length() == 0 && decision_questions(ctx_text_card).length() == 0 && decision_card_has_context(ctx_text_card), "contextual text card triggers history path")
+  ccn_must(decision_choices(bare_text_card).length() == 0 && decision_questions(bare_text_card).length() == 0 && !decision_card_has_context(bare_text_card), "bare text card stays plain")
+
+  // on_before_jump executes before jump callback when quote is clicked.
+  let events : Array[String] = []
+  let t = dec_new(390.0, fn() { dec_view() }, fn(v, base_here) {
+    let here = MessageNodeHere::{
+      ..base_here,
+      jump: Some(fn(ts, _) { events.push("jump:" + ts) }),
+    }
+    decision_card_header_node(v, Some(here), fn() { ctx_text_card }, false, true, false, on_before_jump=Some(fn() { events.push("close") }))
+  }, platform=2)
+  let _ = t.frame()
+  match t.find("Which endpoint?") {
+    Some(hit) => t.tap(hit.0, hit.1)
+    Option::None => panic("found quote node to tap")
+  }
+  ccn_must(events.length() == 2 && events[0] == "close" && events[1] == "jump:ts1", "on_before_jump fires before jump: " + events.join(","))
+}

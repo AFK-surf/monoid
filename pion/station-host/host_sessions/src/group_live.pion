@@ -131,7 +131,7 @@ fn append_group_edit_in_tx(
   )
 }
 
-fn persist_group_outbound_in_tx(t : sql_db::Db, tid : Int64, session : String, identity : String, state : String, card_raw : Option[String], edit_ts_opt : Option[String], posted_ts : String, text : String, now : Int64, attachments~ : Option[String] = None) -> Result[Int64, sql_db::SqlError] {
+fn persist_group_outbound_in_tx(t : sql_db::Db, tid : Int64, session : String, identity : String, state : String, card_raw : Option[String], edit_ts_opt : Option[String], posted_ts : String, text : String, now : Int64, attachments~ : Option[String] = None, quotes~ : Option[String] = None) -> Result[Int64, sql_db::SqlError] {
   match edit_ts_opt {
     Some(ets) if ets != "" => append_group_edit_in_tx(t, tid, ets, "agent", session, text, now)
     _ => {
@@ -149,7 +149,7 @@ fn persist_group_outbound_in_tx(t : sql_db::Db, tid : Int64, session : String, i
         agent_identity: if identity != "" { Some(identity) } else { None },
         text: Some(text),
         attachments,
-        quotes: None,
+        quotes,
         declared: optional(state),
         client: None,
         card: card_raw,
@@ -748,7 +748,8 @@ fn handle_group_rpc(
                 let edit_opt = if is_edit { Some(ts) } else { None }
                 let store_text = if !is_edit { meta.db_text.unwrap_or(text) } else { text }
                 let store_card = if !is_edit { match meta.db_card_raw { Some(c) => Some(c); None => card_raw } } else { card_raw }
-                if persist_group_outbound_in_tx(t, tid, meta.session, meta.identity, meta.state, store_card, edit_opt, ts, store_text, now)? > 0L { posted = tid }
+                let store_quotes = if !is_edit { meta.db_quotes_raw } else { None }
+                if persist_group_outbound_in_tx(t, tid, meta.session, meta.identity, meta.state, store_card, edit_opt, ts, store_text, now, quotes=store_quotes)? > 0L { posted = tid }
               }
               None => ()
             }

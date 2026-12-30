@@ -685,9 +685,14 @@ fn ask_question(text : String, lang : String) -> String {
   if first.length() == 0 { i18n::tr(lang, "core-logic.decisions.line.empty") } else { first }
 }
 
+/// Returns the explicit trimmed `card.title` when present and non-empty.
+pub fn card_explicit_title(card : base_codec::Json) -> Option[String] {
+  trimmed_str(card, "title")
+}
+
 /// Prefers `card.title` when present; for a `questions` card without a title falls back to its first question text.
-fn card_ask_summary(card : base_codec::Json, fallback_text : String, lang : String) -> String {
-  if let Some(t) = trimmed_str(card, "title") {
+pub fn card_ask_summary(card : base_codec::Json, fallback_text : String, lang : String) -> String {
+  if let Some(t) = card_explicit_title(card) {
     return t
   }
   if j_str(card, "type") == "questions" {
@@ -699,6 +704,14 @@ fn card_ask_summary(card : base_codec::Json, fallback_text : String, lang : Stri
     }
   }
   ask_question(fallback_text, lang)
+}
+
+/// Formats a pending card's one-line decision label, preferring explicit `card.title` when present.
+pub fn card_decision_line(card : base_codec::Json, fallback_text : String, lang : String) -> String {
+  match card_explicit_title(card) {
+    Some(t) => i18n::tr(lang, "core-logic.decisions.line", args=[("text", t)])
+    None => decision_line(fallback_text, lang)
+  }
 }
 
 /// What a chat asks that no one has decided and the viewer has not let go (`views.ts` `#chat`'s `asks`: of its row,
@@ -722,9 +735,12 @@ fn row_asks(row : base_codec::Json, me : base_codec::Json, answered : (Int) -> B
     }
     let message = base_codec::json_get(d, "message").unwrap_or(base_codec::Json::Null)
     let card = base_codec::json_get(d, "card").unwrap_or(base_codec::Json::Null)
-    let text = match need {
-      Some(n) => n
-      None => card_ask_summary(card, j_str(message, "text"), lang)
+    let text = match card_explicit_title(card) {
+      Some(t) => t
+      None => match need {
+        Some(n) => n
+        None => card_ask_summary(card, j_str(message, "text"), lang)
+      }
     }
     let creator = base_codec::json_get(row, "creator").unwrap_or(base_codec::Json::Null)
     let mine = match decider_of(card, creator) {
@@ -756,10 +772,7 @@ fn row_decision_shown(card : base_codec::Json, lang : String) -> core_bus::Typed
       None
     } else {
       let message = base_codec::json_get(card, "message").unwrap_or(base_codec::Json::Null)
-      match s.title {
-        Some(t) => Some(i18n::tr(lang, "core-logic.decisions.line", args=[("text", t)]))
-        None => Some(decision_line(j_str(message, "text"), lang))
-      }
+      Some(card_decision_line(card_obj, j_str(message, "text"), lang))
     },
   }
 }

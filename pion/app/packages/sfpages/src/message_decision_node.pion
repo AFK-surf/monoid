@@ -429,7 +429,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
         // (in their place: how it went, where the core says it)
         side.show(fn() { outcome() is Some(_) }, fn(s) {
           sf::style_node(s, fn() { under_post_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
-          s.pick(fn() { decision_choices(m()).length() > 0 || decision_questions(m()).length() > 0 }, fn(o, with_options) {
+          s.pick(fn() { decision_choices(m()).length() > 0 || decision_questions(m()).length() > 0 || decision_card_has_context(m()) }, fn(o, with_options) {
             let words = fn() { outcome().unwrap_or("") }
             if with_options {
               o.box(fn(r) {
@@ -484,8 +484,10 @@ fn decision_card_header_node(
   divider : Bool,
   pad_x_override? : () -> Double,
   pad_top? : Double,
+  on_before_jump? : Option[() -> Unit],
 ) -> Unit {
   let pad_top = match pad_top { Some(v) => v, None => if history { 4.0 } else if comma { 16.0 } else { 14.0 } }
+  let before_jump = match on_before_jump { Some(x) => x, None => Option::None }
   let card_of = fn() { m().card }
   let title_of = fn() { match card_of() { Some(c) => c.title; Option::None => "" } }
   let ctx_of = fn() { match card_of() { Some(c) => c.context; Option::None => "" } }
@@ -553,7 +555,13 @@ fn decision_card_header_node(
             (Some(h), Some(q)) => match h.jump {
               Some(go) => {
                 let ts = q.ts.unwrap_or("")
-                if ts != "" { go(ts, q.text) }
+                if ts != "" {
+                  match before_jump {
+                    Some(cb) => cb()
+                    Option::None => ()
+                  }
+                  go(ts, q.text)
+                }
               }
               Option::None => ()
             }
@@ -601,11 +609,12 @@ fn decision_card_header_node(
 /// A settled post's options or questions read again (card_history's, as nodes): the original card read-only in a panel (a sheet
 /// on a small screen) opened from `from`, the chosen option(s) checked.
 fn decision_history(here : MessageNodeHere, m : () -> sfbase::Message, from : view::View) -> Unit {
-  sf::panel_nodes(sf::t("web-main.history.details"), fn(p, _) {
-    decision_card_header_node(p, Some(here), m, false, true, true, pad_x_override=fn() { sf::panel_title_at_node(p) })
+  sf::panel_nodes(sf::t("web-main.history.details"), fn(p, close) {
+    let has_body = decision_questions(signals::untracked(m)).length() > 0 || decision_choices(signals::untracked(m)).length() > 0
+    decision_card_header_node(p, Some(here), m, false, true, has_body, pad_x_override=fn() { sf::panel_title_at_node(p) }, on_before_jump=Some(close))
     if decision_questions(signals::untracked(m)).length() > 0 {
       decision_questions_history_node(p, m)
-    } else {
+    } else if decision_choices(signals::untracked(m)).length() > 0 {
       let list = fn() { decision_choices(m()) }
       sf::options_card_node(p, fn() { decision_option_tuples(list()) }, fn() { false }, fn() { Option::None }, chosen=fn() {
         decision_chosen_indices(m(), list())
