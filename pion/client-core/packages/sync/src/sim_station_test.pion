@@ -1256,6 +1256,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     let active_only = stmt_id == queries.q_sql_chat_by_client_key
     let st = p_str(p, 0)
     let ck = p_str(p, 1)
+    let mut best : Option[SimChatRow] = None
     for i in 0..<self.chat_order.length() {
       let ok_key = self.chat_order[i]
       match self.chats.get(ok_key) {
@@ -1269,17 +1270,26 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
             }
           }
           if col_ck == Some(ck) {
-            rows.push(base_codec::json_arr([
-              base_codec::json_str(c.station),
-              base_codec::json_int(c.archived),
-              base_codec::json_str(c.id),
-              base_codec::json_str(c.json),
-            ]))
-            break
+            if c.archived == 0 {
+              best = Some(c)
+              break
+            }
+            if best.is_none() { best = Some(c) }
           }
         }
         _ => ()
       }
+    }
+    match best {
+      Some(c) => {
+        rows.push(base_codec::json_arr([
+          base_codec::json_str(c.station),
+          base_codec::json_int(c.archived),
+          base_codec::json_str(c.id),
+          base_codec::json_str(c.json),
+        ]))
+      }
+      None => ()
     }
   } else if stmt_id == queries.q_sql_chat_by_session_any {
     let st = p_str(p, 0)

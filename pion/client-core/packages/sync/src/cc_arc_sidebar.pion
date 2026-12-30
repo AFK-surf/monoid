@@ -104,6 +104,7 @@ fn ClientCore::chats_project(
     arc_pins~,
     arc_apart~,
     arc_prefetched=arc_pre,
+    moved_rows=self.moved_rows_if_held(brief_addresses(a.briefs)),
     answered=self.answered_fn(),
     answered_ahead=self.answered_ahead_fn(),
     personal_collapsed~,
@@ -203,14 +204,14 @@ fn ClientCore::personal_arc_list(
   // Include filed pins outside the recent window through the same filtered overlay read as named Arc pins.
   let threads : Array[String] = []
   let sessions : Array[String] = []
-  let doc = self.folder_doc_now(a.ws)
+  let stations : Array[String] = []
+  for st in brief_addresses(a.briefs) { if self.can_read_station(st) { stations.push(st) } }
+  let doc = self.folder_doc_now(a.ws, extra_stations=stations)
   let created : Map[String,Int64] = Map::new()
   let active : Map[String,Int64] = Map::new()
   let mut read : Option[Array[store::ArcApartRow]] = None
   // (each read apart once, with what the list's counts and rows read apart would read of it again: `arc_pre`)
   let pre : Array[store::ArcApartRow] = []
-  let stations : Array[String] = []
-  for st in brief_addresses(a.briefs) { if self.can_read_station(st) { stations.push(st) } }
   // Bring in only the named top pins that can occupy this window, including older pins.
   match self.arc_top_named(a,flat,doc,stations,window,threads,sessions,pre) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -699,8 +700,16 @@ fn ClientCore::arc_top_named(self : ClientCore, a : ChatsAsk, flat : views::Chat
   }
   let asked : Array[String] = []
   for h in hits { if !asked.contains(h.row.station) { asked.push(h.row.station) } }
-  // (each station's changes from here read once and made overlays once, as `arc_overlay` makes them a chat at a time)
-  let changing = match store::changing_for_chat_rows(self.db,asked) { sql::SqlResult::Ok(m) => Some(m); sql::SqlResult::Err(_) => None }
+  // (each station's changes from here read once and made overlays once; on a trusted handle include all list
+  // stations so `read_list_overlays_slot` hits `CACHE_CHANGING_STATION` with 0 extra SQL)
+  let changing_ask : Array[String] = []
+  if asked.length() > 0 && store::row_cache_trusted(self.db) {
+    for st in stations { if !changing_ask.contains(st) { changing_ask.push(st) } }
+    for st in asked { if !changing_ask.contains(st) { changing_ask.push(st) } }
+  } else {
+    for st in asked { changing_ask.push(st) }
+  }
+  let changing = match store::changing_for_chat_rows(self.db, changing_ask) { sql::SqlResult::Ok(m) => Some(m); sql::SqlResult::Err(_) => None }
   let overlays : Map[String, (Map[String, views::ChatChangeOverlay], Map[Int, views::ChatChangeOverlay])] = Map::new()
   let mut taken = 0
   for h in hits {

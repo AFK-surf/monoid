@@ -108,7 +108,7 @@ test "the language sweep drops what the prefix comparison dropped, no more, for 
       let current = if table == "chat_row" { store::LISTED_CHAT_KEY_PREFIX + lang + "/" } else { "pion/1/" + lang + "/" }
       gone.set(table, kli_texts(db, "SELECT key FROM " + table + " WHERE key GLOB 'pion/*' AND substr(key,1,length(?1))<>?1 ORDER BY key", params=[base_codec::json_str(current)]))
     }
-    db.verified_tables.remove("kept language/" + lang)
+    for table in ["chat_row", "profile_row"] { db.verified_tables.remove("kept language/" + table + "/" + lang) }
     store::kept_for_language(db, lang)
     for table in ["chat_row", "profile_row"] {
       let left = kli_texts(db, "SELECT key FROM " + table + " ORDER BY key")
@@ -187,5 +187,74 @@ test "an open makes the key indexes where their tables are empty, else after the
   let fourth = kli_open(s, "kli-upgrade")
   kli_must(kli_ran(s, steady, "FROM chat_row") == 0 && kli_ran(s, steady, "FROM profile_row") == 0 && kli_ran(s, steady, "_row_key ON") == 0, "a steady open reads neither table")
   let _ = fourth
+  s.dispose()
+}
+
+test "the language sweep scoped to chat_row leaves other kept tables for the default sweep" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kli-scoped")
+  let db = kli_open(s, "kli-scoped")
+  kli_run(db, "INSERT INTO chat_row (station, id, key, whole, sent) VALUES ('ws/a', 'c1', 'pion/3/en/old', '{}', '{}')")
+  kli_run(db, "INSERT INTO profile_row (address, key, rows) VALUES ('ws/a', 'pion/1/en/old', '[]')")
+  kli_run(db, "INSERT INTO profile_item (address, ord, key, digest, row) VALUES ('ws/a', 0, 'pion/1/en/old', 'd', '{}')")
+  kli_run(db, "INSERT INTO station_fit (address, shapes, readable) VALUES ('ws/a', 'pion/old', 1)")
+  let from = s.ran.length()
+  store::kept_for_language(db, "zh", tables=["chat_row"])
+  kli_must(kli_ran(s, from, "FROM chat_row WHERE") == 2, "sweeps chat_row (SELECT + DELETE)")
+  kli_must(kli_ran(s, from, "FROM profile_row WHERE") == 0, "skips profile_row")
+  kli_must(kli_ran(s, from, "FROM profile_item WHERE") == 0, "skips profile_item")
+  kli_must(kli_ran(s, from, "FROM station_fit WHERE") == 0, "skips station_fit")
+  kli_must(kli_texts(db, "SELECT count(*) FROM chat_row")[0] == "0", "chat_row cleared")
+  kli_must(kli_texts(db, "SELECT count(*) FROM profile_row")[0] == "1", "profile_row untouched")
+  let from2 = s.ran.length()
+  store::kept_for_language(db, "zh")
+  kli_must(kli_ran(s, from2, "FROM chat_row WHERE") == 0, "chat_row already swept for zh")
+  kli_must(kli_ran(s, from2, "FROM profile_row WHERE") == 2, "profile_row swept on default call")
+  kli_must(kli_ran(s, from2, "FROM profile_item WHERE") == 2, "profile_item swept on default call")
+  kli_must(kli_ran(s, from2, "FROM station_fit WHERE") == 2, "station_fit swept on default call")
+  kli_must(kli_texts(db, "SELECT count(*) FROM profile_row")[0] == "0", "profile_row cleared")
+  kli_must(kli_texts(db, "SELECT count(*) FROM profile_item")[0] == "0", "profile_item cleared")
+  kli_must(kli_texts(db, "SELECT count(*) FROM station_fit")[0] == "0", "station_fit cleared")
+  s.dispose()
+}
+
+test "get_chat_by_client_key uses chat_client index in one query and prefers active over archived" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kli_open(s, "kli-client-key")
+  let _ = store::ensure_chat_indexes_later(db, fn(n : String) -> Bool { n == "chat_client" })
+  let plans = match db.all("EXPLAIN QUERY PLAN " + store::sql_chat_by_client_key_any(), params=[base_codec::json_str("ws/a"), base_codec::json_str("ck-1")]) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let lines : Array[String] = []
+  for r in plans { lines.push(sql::col_text(r, 3)) }
+  let plan = lines.join(" | ")
+  kli_must(plan.contains("USING INDEX chat_client") && !plan.contains("SCAN chat") && !plan.contains("TEMP B-TREE"), "client_key plan: " + plan)
+  // Insert archived row BEFORE active row so archived has the smaller rowid.
+  kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 1, 'old', 1.0, 100, 'ck-both', '{\"id\":\"old\",\"clientKey\":\"ck-both\"}')")
+  kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 0, 'live', 2.0, 200, 'ck-both', '{\"id\":\"live\",\"clientKey\":\"ck-both\"}')")
+  kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 1, 'only-arch', 3.0, 300, 'ck-arch', '{\"id\":\"only-arch\",\"clientKey\":\"ck-arch\"}')")
+  let from = s.ran.length()
+  match store::get_chat_by_client_key(db, "ws/a", "ck-both") {
+    sql::SqlResult::Ok(Some(rec)) => kli_must(rec.id == "live" && rec.archived == 0, "active wins over archived")
+    _ => panic("expected live row")
+  }
+  kli_must(s.ran.length() - from == 1, "single query when active hit")
+  let from2 = s.ran.length()
+  match store::get_chat_by_client_key(db, "ws/a", "ck-arch") {
+    sql::SqlResult::Ok(Some(rec)) => kli_must(rec.id == "only-arch" && rec.archived == 1, "archived fallback")
+    _ => panic("expected archived row")
+  }
+  kli_must(s.ran.length() - from2 == 1, "single query on archived fallback")
+  let from3 = s.ran.length()
+  match store::get_chat_by_client_key(db, "ws/a", "ck-missing") {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("expected None on miss")
+  }
+  kli_must(s.ran.length() - from3 == 1, "single query on miss")
+  match store::get_chat_by_client_key(db, "ws/a", "ck-arch", active_only=true) {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("active_only excludes archived")
+  }
   s.dispose()
 }

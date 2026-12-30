@@ -610,6 +610,7 @@ pub fn project_chats(
   arc_pins : Option[Array[core_bus::TypedChatItem]] = None,
   arc_apart : (Array[String], Array[String]) = ([], []),
   arc_prefetched : Array[store::ArcApartRow] = [],
+  moved_rows~ : Option[(Int64, Array[(String, String)])] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
   // (what many rows ask read together ahead of `answered`: `answered_here.pion` `answered_ahead`)
   answered_ahead : Option[(Array[(String, Int, Int)]) -> Unit] = None,
@@ -740,7 +741,7 @@ pub fn project_chats(
   // (only moves with a listed row left on their origin are read apart: `chat_list_overlays.pion`)
   list.group_window = None
   if memo.stops() { return memo.stopped() }
-  let (sides, changing_parsed) = match read_list_overlays_parsed(memo.overlays, db, station_addrs, trusted) {
+  let (sides, changing_parsed) = match read_list_overlays_parsed(memo.overlays, db, station_addrs, trusted, pre_moved=moved_rows) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(o) => o
   }
@@ -998,7 +999,7 @@ pub fn project_chats(
   }
   memo.lap(ListLap::Pick)
   list.clear_told()
-  store::kept_for_language(db, lang)
+  store::kept_for_language(db, lang, tables=["chat_row"])
   let mut need = read_rows
   // Settle `mine_by_st` before reading `chat.json` payloads so rows already parsed for expanded folders seed the cache
   // (0 extra SQL when a folder is later folded), guarded by `is_current(db)` on write.

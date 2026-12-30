@@ -59,14 +59,31 @@ pub struct InboxItemRead {
   pub json : base_codec::Json
 }
 
+let INBOX_ITEM_ABSENT : String = "inbox_item_absent"
+
+/// Record that `inbox_item` did not exist at the current `sqlite_master` generation on an autocommit trusted handle.
+fn note_inbox_items_absent(db : sql::Sql) -> Unit {
+  if db.verified_tables.contains(INBOX_ITEM_TABLE) || !row_cache_trusted(db) || !db.confirmed_autocommit() { return }
+  let (gen, _) = row_cache_lookup_opt_str(db, INBOX_ITEM_ABSENT, "sqlite_master", "")
+  row_cache_put_opt_str_read(db, INBOX_ITEM_ABSENT, "sqlite_master", gen, "", Some("1"))
+}
+
 /// Whether the table stands: asked of SQLite till it is seen with no transaction open (one that made it may yet be rolled
-/// back), known from then on.
+/// back), known from then on; absence is held against `sqlite_master`'s generation so any DDL rechecks it.
 pub fn inbox_items_made(db : sql::Sql) -> sql::SqlResult[Bool] {
   if db.verified_tables.contains(INBOX_ITEM_TABLE) { return sql::SqlResult::Ok(true) }
+  let (gen, hit) = row_cache_lookup_opt_str(db, INBOX_ITEM_ABSENT, "sqlite_master", "")
+  if hit is Some((_, Some(_))) { return sql::SqlResult::Ok(false) }
   match db.all(INBOX_ITEM_MADE) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => {
-      if !rows.is_empty() && db.confirmed_autocommit() { db.verified_tables.set(INBOX_ITEM_TABLE, true) }
+      if db.confirmed_autocommit() {
+        if rows.is_empty() {
+          row_cache_put_opt_str_read(db, INBOX_ITEM_ABSENT, "sqlite_master", gen, "", Some("1"))
+        } else {
+          db.verified_tables.set(INBOX_ITEM_TABLE, true)
+        }
+      }
       sql::SqlResult::Ok(!rows.is_empty())
     }
   }
