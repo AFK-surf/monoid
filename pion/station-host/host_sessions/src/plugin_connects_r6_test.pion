@@ -1,13 +1,17 @@
 // Regression tests for PR #18809 R6 review findings (items 2–11).
 // Item 1 (`mcp_params_parity_test.pion`) is tested directly in `mcp_params_parity_test.pion`.
 
+import "base64"
 import "base_codec"
 import "crypto"
 import "host_connects"
+import "host_http"
 import "host_mesh"
 import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
 import "sql_db"
 import "station_jobs"
 import "station_store"
@@ -139,7 +143,28 @@ test "R6 #4: move-out from empty remote-connects persists pluginId route & singl
     }
     None => panic("handed_off must persist remote-connects.json entry before removing config")
   }
+  // Resume / settle_connect_moves path with epoch == 0 must still persist remote route and settle_connects cleans media_dir
+  let data2 = r6_mkdata("settle-epoch0")
+  let sdb2 = match sql_db::Db::create(data2 + "/stillfail.db") { Ok(d) => d; Err(e) => panic("stillfail2.db: " + e.message) }
+  r6_ck(sdb2.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "stillfail2 schema")
+  sdb2.close()
+  let cfg2 = "{\"connects\":[{\"id\":\"bot-e0\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.e0\",\"config\":{}}}]}"
+  r6_ck(station_sys::write_file_atomic(data2 + "/config.json", cfg2.to_bytes(), 384), "write cfg2")
+  r6_ck(station_sys::mkdir_p(data2 + "/replica/connects-moving"), "mkdir moving")
+  let mv_key = crypto::sha256_hex("bot-e0".to_bytes()).slice(0, 32)
+  let mv_json = "{\"id\":\"bot-e0\",\"to\":\"st-b\",\"ws\":\"ws_a\",\"localsTo\":\"st-a\",\"transferId\":\"tr-e0\",\"epoch\":0}"
+  r6_ck(station_sys::write_file_atomic(data2 + "/replica/connects-moving/" + mv_key + ".json", mv_json.to_bytes(), 384), "seed epoch-0 move")
+  let mdir_e0 = plugin_media_dir(data2, "ws_a", "bot-e0", is_singleton=false)
+  r6_ck(station_sys::mkdir_p(mdir_e0) && station_sys::write_file_atomic(mdir_e0 + "/a", "x".to_bytes(), 384), "seed mdir_e0")
+  let settled = host_upkeep::settle_connect_moves(w, data2, "st-a", "", fn(_to, _ws, _req) { Ok(base_codec::json_obj([("holds", base_codec::json_bool(true)), ("verified", base_codec::json_bool(true))])) }, fn(_p, _m) { () }, fn(_ws) { ["st-b"] })
+  r6_ck(settled, "epoch-0 settle_connect_moves succeeded")
+  match remote_connect_of(data2, "bot-e0") {
+    Some((st, desc)) => r6_ck(st == "st-b" && field(desc, "pluginId") == "acme.e0", "epoch-0 handed_off persisted remote pluginId route")
+    None => panic("epoch-0 handed_off must still persist remote-connects.json")
+  }
+  r6_ck(local_connect_entry(data2, "bot-e0").is_none(), "epoch-0 move removed config")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data2)
 }
 
 test "R6 #5: Hub retry op_id with transfer token + op_gen prevents built-in pause leak" {
@@ -250,6 +275,16 @@ test "R6 #8 & #9: authorless edit message routing, pluginThreadId route export, 
     r6_ck(station_store::thread_links_plugin_thread_id(merged) == "T2", "pluginThreadId preserved alongside pluginMsgIds")
     r6_ck(station_store::thread_links_external_msg_id(merged, fb_a) == raw_mid, "local_ts -> external_id")
     r6_ck(station_store::thread_links_local_msg_ts(merged, raw_mid) == fb_a, "external_id -> local_ts")
+    // Inbound replyTo with unsafe/fallback external id converts to the exact same site-independent fallback hash
+    let ev_rt = host_plugins::ConnectEvent::{
+      plugin: "acme.chat", instance_id: "bot-1", ws: "ws_1", event_type: "message", author: "plugin:acme.chat:u1",
+      payload: proto::obj([("type", proto::js("message")), ("channel", proto::js("room-1")), ("messageId", proto::js("ok-1")), ("replyTo", proto::js(raw_mid)), ("externalUid", proto::js("u1")), ("text", proto::js("re"))]),
+      ts: "p-ignored",
+    }
+    match plugin_event_to_inbound(ev_rt) {
+      Some(inb) => r6_ck(inb.quoted == fb_a, "inbound replyTo fallback converted for " + raw_mid.length().to_string())
+      None => panic("expected inbound message for replyTo fallback")
+    }
   }
   db.close()
 }
@@ -274,34 +309,193 @@ test "R6 #10: MediaDownloadSlot abandons late completion & quota ignores .tmp-* 
   let _ = (station_jobs::sys_fs().remove_dir_all)(qdir)
 }
 
+fn r6_verify_echo_wasm() -> Bytes {
+  let base = 1024
+  let init_b = "{\"status\":\"done\",\"data\":{}}".to_bytes()
+  let pre_b = "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":\"br1\",\"detail\":\"".to_bytes()
+  let suf_b = "\"}}".to_bytes()
+  let data_bytes : Array[Int] = []
+  for i in 0..<init_b.length() { data_bytes.push(init_b[i].to_int() & 0xFF) }
+  let pre_ptr = base + data_bytes.length()
+  for i in 0..<pre_b.length() { data_bytes.push(pre_b[i].to_int() & 0xFF) }
+  let suf_ptr = base + data_bytes.length()
+  for i in 0..<suf_b.length() { data_bytes.push(suf_b[i].to_int() & 0xFF) }
+  let out_ptr = 65536
+  let head = [0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
+  let body2 : Array[Int] = []
+  r5_section(body2, 1, [
+    5,
+    0x60, 1, 0x7F, 1, 0x7F,
+    0x60, 1, 0x7F, 0,
+    0x60, 0, 1, 0x7F,
+    0x60, 2, 0x7F, 0x7F, 1, 0x7E,
+    0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7E,
+  ])
+  r5_section(body2, 3, [5, 0, 1, 2, 3, 4])
+  r5_section(body2, 5, [1, 0, 2])
+  let ex : Array[Int] = []
+  r5_leb(ex, 6)
+  for i, n in ["memory", "pion_plugin_alloc", "pion_plugin_free", "monoid_plugin_abi", "monoid_plugin_init", "monoid_plugin_invoke"] {
+    r5_put_name(ex, n)
+    ex.push(if i == 0 { 2 } else { 0 })
+    r5_leb(ex, if i == 0 { 0 } else { i - 1 })
+  }
+  r5_section(body2, 7, ex)
+  let code : Array[Int] = []
+  r5_leb(code, 5)
+  let f0 : Array[Int] = [1, 1, 0x7F]
+  f0.push(0x41); f0.push(4); f0.push(0x28); f0.push(2); f0.push(0)
+  f0.push(0x22); f0.push(1); f0.push(0x45); f0.push(0x04); f0.push(0x40)
+  r5_push_i32(f0, 32768); f0.push(0x21); f0.push(1); f0.push(0x0B)
+  f0.push(0x41); f0.push(4); f0.push(0x20); f0.push(1); f0.push(0x20); f0.push(0); f0.push(0x6A); f0.push(0x36); f0.push(2); f0.push(0)
+  f0.push(0x20); f0.push(1); f0.push(0x0B)
+  r5_leb(code, f0.length()); for x in f0 { code.push(x) }
+  let f1 = [0, 0x0B]; r5_leb(code, f1.length()); for x in f1 { code.push(x) }
+  let f2 = [0, 0x41, 1, 0x0B]; r5_leb(code, f2.length()); for x in f2 { code.push(x) }
+  let f3 : Array[Int] = [0]; r5_push_pair(f3, base, init_b.length()); f3.push(0x0B)
+  r5_leb(code, f3.length()); for x in f3 { code.push(x) }
+  // f4(op=0, ptr=1, len=2) -> hex-encode input bytes into JSON `detail` at 65536
+  let f4 : Array[Int] = [1, 4, 0x7F] // locals 3=i, 4=w, 5=b, 6=nib
+  r5_push_i32(f4, out_ptr); f4.push(0x21); f4.push(4) // w = out_ptr
+  // copy pre
+  f4.push(0x41); f4.push(0); f4.push(0x21); f4.push(3)
+  f4.push(0x02); f4.push(0x40); f4.push(0x03); f4.push(0x40)
+  f4.push(0x20); f4.push(3); r5_push_i32(f4, pre_b.length()); f4.push(0x4E); f4.push(0x0D); f4.push(1)
+  f4.push(0x20); f4.push(4); f4.push(0x20); f4.push(3); r5_push_i32(f4, pre_ptr); f4.push(0x6A); f4.push(0x2D); f4.push(0); f4.push(0); f4.push(0x3A); f4.push(0); f4.push(0)
+  f4.push(0x20); f4.push(4); f4.push(0x41); f4.push(1); f4.push(0x6A); f4.push(0x21); f4.push(4)
+  f4.push(0x20); f4.push(3); f4.push(0x41); f4.push(1); f4.push(0x6A); f4.push(0x21); f4.push(3)
+  f4.push(0x0C); f4.push(0); f4.push(0x0B); f4.push(0x0B)
+  // hex-encode [ptr .. ptr+len)
+  f4.push(0x41); f4.push(0); f4.push(0x21); f4.push(3)
+  f4.push(0x02); f4.push(0x40); f4.push(0x03); f4.push(0x40)
+  f4.push(0x20); f4.push(3); f4.push(0x20); f4.push(2); f4.push(0x4E); f4.push(0x0D); f4.push(1)
+  f4.push(0x20); f4.push(1); f4.push(0x20); f4.push(3); f4.push(0x6A); f4.push(0x2D); f4.push(0); f4.push(0); f4.push(0x21); f4.push(5)
+  // high nibble
+  f4.push(0x20); f4.push(5); f4.push(0x41); f4.push(4); f4.push(0x76); f4.push(0x41); f4.push(15); f4.push(0x71); f4.push(0x21); f4.push(6)
+  f4.push(0x20); f4.push(4); f4.push(0x20); f4.push(6); f4.push(0x20); f4.push(6); f4.push(0x41); f4.push(10); f4.push(0x49); f4.push(0x04); f4.push(0x7F); f4.push(0x41); f4.push(48); f4.push(0x05); r5_push_i32(f4, 87); f4.push(0x0B); f4.push(0x6A); f4.push(0x3A); f4.push(0); f4.push(0)
+  f4.push(0x20); f4.push(4); f4.push(0x41); f4.push(1); f4.push(0x6A); f4.push(0x21); f4.push(4)
+  // low nibble
+  f4.push(0x20); f4.push(5); f4.push(0x41); f4.push(15); f4.push(0x71); f4.push(0x21); f4.push(6)
+  f4.push(0x20); f4.push(4); f4.push(0x20); f4.push(6); f4.push(0x20); f4.push(6); f4.push(0x41); f4.push(10); f4.push(0x49); f4.push(0x04); f4.push(0x7F); f4.push(0x41); f4.push(48); f4.push(0x05); r5_push_i32(f4, 87); f4.push(0x0B); f4.push(0x6A); f4.push(0x3A); f4.push(0); f4.push(0)
+  f4.push(0x20); f4.push(4); f4.push(0x41); f4.push(1); f4.push(0x6A); f4.push(0x21); f4.push(4)
+  f4.push(0x20); f4.push(3); f4.push(0x41); f4.push(1); f4.push(0x6A); f4.push(0x21); f4.push(3)
+  f4.push(0x0C); f4.push(0); f4.push(0x0B); f4.push(0x0B)
+  // copy suf
+  f4.push(0x41); f4.push(0); f4.push(0x21); f4.push(3)
+  f4.push(0x02); f4.push(0x40); f4.push(0x03); f4.push(0x40)
+  f4.push(0x20); f4.push(3); r5_push_i32(f4, suf_b.length()); f4.push(0x4E); f4.push(0x0D); f4.push(1)
+  f4.push(0x20); f4.push(4); f4.push(0x20); f4.push(3); r5_push_i32(f4, suf_ptr); f4.push(0x6A); f4.push(0x2D); f4.push(0); f4.push(0); f4.push(0x3A); f4.push(0); f4.push(0)
+  f4.push(0x20); f4.push(4); f4.push(0x41); f4.push(1); f4.push(0x6A); f4.push(0x21); f4.push(4)
+  f4.push(0x20); f4.push(3); f4.push(0x41); f4.push(1); f4.push(0x6A); f4.push(0x21); f4.push(3)
+  f4.push(0x0C); f4.push(0); f4.push(0x0B); f4.push(0x0B)
+  // return (out_ptr << 32) | (w - out_ptr)
+  r5_push_i32(f4, out_ptr); f4.push(0xAD); f4.push(0x42); f4.push(32); f4.push(0x86)
+  f4.push(0x20); f4.push(4); r5_push_i32(f4, out_ptr); f4.push(0x6B); f4.push(0xAD); f4.push(0x84)
+  f4.push(0x0B)
+  r5_leb(code, f4.length()); for x in f4 { code.push(x) }
+  r5_section(body2, 10, code)
+  let ds : Array[Int] = []
+  r5_leb(ds, 1); ds.push(0); r5_push_i32(ds, base); ds.push(0x0B)
+  r5_leb(ds, data_bytes.length()); for x in data_bytes { ds.push(x) }
+  r5_section(body2, 11, ds)
+  let total = head.length() + body2.length()
+  let out = Bytes::new(total)
+  for i, x in head { out[i] = x as Byte }
+  for i, x in body2 { out[head.length() + i] = x as Byte }
+  out
+}
+
+fn r6_hex_decode(hex : String) -> String {
+  let n = hex.length() / 2
+  let out = Bytes::new(n)
+  let nib = fn(c : Int) -> Int {
+    if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { 0 }
+  }
+  for i in 0..<n {
+    let hi = nib(hex.code_unit_at(i * 2) & 0xFF)
+    let lo = nib(hex.code_unit_at(i * 2 + 1) & 0xFF)
+    out[i] = ((hi << 4) | lo) as Byte
+  }
+  out.to_string()
+}
+
+fn r6_install_verify_wasm(data : String, ws : String, pid : String, wasm : Bytes) -> Unit {
+  r6_ck(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  let cloud_json = "{\"workspace\":\"" + ws + "\",\"station\":\"st-v\",\"peers\":[]}"
+  r6_ck(station_sys::write_file_atomic(data + "/mesh/cloud.json", cloud_json.to_bytes(), 384), "write cloud.json")
+  let sha = crypto::sha256_hex(wasm)
+  let manifest_json = "{\"schema\":1,\"id\":\"" + pid + "\",\"version\":\"0.1.0\",\"name\":\"VerifyEcho\"," +
+  "\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"connect\":\"v1alpha2\"}," +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + sha + "\",\"profile\":\"core1+bulk+signext\"}," +
+  "\"contributes\":{\"connect\":{\"kind\":\"bot\",\"transports\":[\"ws\"],\"capabilities\":[\"verify\"]}}," +
+  "\"capabilities\":{},\"limits\":{\"maxMemoryPages\":64,\"fuelPerCall\":2000000,\"maxAsyncSteps\":16,\"maxConcurrentOps\":4}}"
+  let parsed_m = match proto::parse_manifest(manifest_json) { Ok(m) => m; Err(xs) => panic(xs[0].message) }
+  let entry = reg::InstalledPlugin::{
+    id: pid, version: "0.1.0", enabled: true, manifest_json,
+    manifest_sha256: crypto::sha256_hex(manifest_json.to_bytes()), wasm_sha256: sha,
+    wasm_size: wasm.length().to_int64(), tier: proto::classify_tier(parsed_m),
+    granted_caps: proto::grants_text(proto::permissions(parsed_m)),
+    installed_by: "owner@example.com", installed_epoch: 1L, approval_sig: None,
+  }
+  let registry = reg::PluginRegistry::{ schema: reg::REGISTRY_SCHEMA, workspace: ws, epoch: 1L, entries: [entry], head_sig: None }
+  let blobs = base_codec::json_stringify(base_codec::json_obj([(sha, base_codec::json_str(base64::encode(wasm)))]))
+  match host_plugins::install_here(data, ws, reg::canonical_json(registry), blobs, 0L, fn() { reg::SafeModePolicy::Open }, fn() { Ok(()) }, host_plugins::BlobCache::new()) {
+    Ok(_) => ()
+    Err((_, msg)) => panic("install_here failed: " + msg)
+  }
+}
+
 test "R6 #11: POST /connects/plugin/verify route dispatch covers owner secretRef merge & locale" (w : World) {
   station_sys::set_world(w)
   host_plugins::set_station_alpha_for_test(Some(true))
   let data = r6_mkdata("verify-route")
-  r5_install_verify_plugin(data, "ws_vr", "acme.vr", "{\"status\":\"done\",\"data\":{\"ok\":true,\"botId\":\"br1\",\"botName\":\"RouteBot\",\"team\":\"TR\",\"detail\":\"\"}}")
-  // Verify merge rules: top-level fills missing secretRef, inner secretRef takes precedence
-  let merged_top = merge_plugin_secret_ref_obj(base_codec::json_obj([("mode", base_codec::json_str("ws"))]), "sec-top")
-  r6_ck(field(merged_top, "secretRef") == "sec-top", "top-level secretRef merged")
-  let merged_inner = merge_plugin_secret_ref_obj(base_codec::json_obj([("secretRef", base_codec::json_str("sec-inner"))]), "sec-top")
-  r6_ck(field(merged_inner, "secretRef") == "sec-inner", "inner secretRef takes precedence")
-  let merged_none = merge_plugin_secret_ref_obj(base_codec::json_obj([("mode", base_codec::json_str("ws"))]), "")
-  r6_ck(prop(merged_none, "secretRef") is Null, "missing secretRef stays absent")
-
-  // Drive through ConnectsDoor::take HTTP route entry with owner viewer -> queued onto pool (not 403/404)
+  r6_install_verify_wasm(data, "ws_vr", "acme.vr", r6_verify_echo_wasm())
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("stillfail.db: " + e.message) }
+  r6_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  let owner = wt_test_owner(data)
+  let engine = r2_test_engine(data, owner.events)
   let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(m) => m; Err(e) => panic(e) }
-  let door = ConnectsDoor::new(data, host_runtime::CancelToken::new(), box, WaitPool::new(1, 1), None, host_connects::GroupBridge::new())
   let tools = host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
-  let job = MemberConnects::{ ..door.registrar_job(), plugins: Some(tools) }
-  let owner = asker_as("owner", "ws_vr", "ws_vr")
-  let input = base_codec::json_obj([
-    ("pluginId", base_codec::json_str("acme.vr")),
-    ("secretRef", base_codec::json_str("sec-top")),
-    ("config", base_codec::json_obj([("a", base_codec::json_str("1"))])),
-  ])
-  match plugin_verify(w, job, owner, input) {
-    Ok(ans) => r6_ck(prop(ans.body, "ok") is Bool(true) && field(ans.body, "botId") == "br1", "route handler verified br1")
-    Err(r) => panic("expected 200 ok, got " + r.status.to_string() + " " + r.words)
+  let pool = WaitPool::new(1, 4)
+  let door = ConnectsDoor::new(data, host_runtime::CancelToken::new(), box, pool, None, host_connects::GroupBridge::new(), plugins=Some(tools))
+  let pending = PendingOverviews::new()
+  let run_route = fn(viewer : host_mesh::Viewer, body : String, lang : String) -> ConnectsDone {
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    scope(w, fn(s : Scope) {
+      door.route_local(w, s, engine, db, owner, viewer, "POST", "/connects/plugin/verify", "", body, lang, host_http::Pending::waiting(ch), pending)
+    })
+    match pool.queue.try_recv() {
+      Ok(Some(Job::ConnectsAsked(job))) => job.run(w)
+      _ => panic("expected ConnectsAsked queued by ConnectsDoor::route_local")
+    }
+    match box.try_recv() {
+      Ok(Some(Request::ConnectsDone(d))) => d
+      _ => panic("expected Request::ConnectsDone from pool job")
+    }
   }
+  let ws_owner = asker_as("owner", "ws_vr", "ws_vr").viewer
+  // 1) Top-level secretRef fills missing inner secretRef; default locale comes from call.lang
+  let d1 = run_route(ws_owner, "{\"pluginId\":\"acme.vr\",\"secretRef\":\"sec-top\",\"config\":{\"mode\":\"ws\"}}", "fr")
+  r6_ck(d1.status == 200, "top-level secretRef status 200, got " + d1.status.to_string() + " " + d1.body)
+  let b1 = match base_codec::json_parse(d1.body) { Ok(j) => j; Err(e) => panic(e) }
+  let env1 = match base_codec::json_parse(r6_hex_decode(field(b1, "detail"))) { Ok(j) => j; Err(e) => panic(e) }
+  r6_ck(field(prop(env1, "config"), "secretRef") == "sec-top" && field(prop(env1, "config"), "mode") == "ws" && field(env1, "locale") == "fr", "echoed top secretRef + default locale: " + r6_hex_decode(field(b1, "detail")))
+  // 2) Inner secretRef takes precedence over top-level secretRef
+  let d2 = run_route(ws_owner, "{\"pluginId\":\"acme.vr\",\"secretRef\":\"sec-top\",\"locale\":\"zh\",\"config\":{\"secretRef\":\"sec-inner\"}}", "en")
+  let b2 = match base_codec::json_parse(d2.body) { Ok(j) => j; Err(e) => panic(e) }
+  let env2 = match base_codec::json_parse(r6_hex_decode(field(b2, "detail"))) { Ok(j) => j; Err(e) => panic(e) }
+  r6_ck(d2.status == 200 && field(prop(env2, "config"), "secretRef") == "sec-inner" && field(env2, "locale") == "zh", "inner secretRef + explicit locale")
+  // 3) Missing secretRef stays absent
+  let d3 = run_route(ws_owner, "{\"pluginId\":\"acme.vr\",\"config\":{\"mode\":\"poll\"}}", "en")
+  let b3 = match base_codec::json_parse(d3.body) { Ok(j) => j; Err(e) => panic(e) }
+  let env3 = match base_codec::json_parse(r6_hex_decode(field(b3, "detail"))) { Ok(j) => j; Err(e) => panic(e) }
+  r6_ck(d3.status == 200 && prop(prop(env3, "config"), "secretRef") is Null, "missing secretRef absent")
+  // 4) Workspace isolation: owner of another workspace cannot verify acme.vr installed in ws_vr
+  let other_owner = asker_as("owner", "ws_other", "ws_other").viewer
+  let d4 = run_route(other_owner, "{\"pluginId\":\"acme.vr\",\"config\":{}}", "en")
+  r6_ck(d4.status == 403 || d4.status == 404, "cross-workspace verify refused, got " + d4.status.to_string())
+  engine.close()
+  db.close()
   host_plugins::set_station_alpha_for_test(None)
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

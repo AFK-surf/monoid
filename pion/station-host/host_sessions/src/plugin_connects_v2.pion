@@ -545,7 +545,8 @@ pub fn plugin_event_to_inbound(
       Some(att) => sanitize_plugin_attachments(media_dir, proto_to_codec_json(att))
       None => ""
     }
-    let quoted = proto::jstr_or(ev.payload, "replyTo", "")
+    let raw_reply_to = proto::jstr_or(ev.payload, "replyTo", "")
+    let quoted = if raw_reply_to != "" && !is_safe_external_msg_id(raw_reply_to) { plugin_fallback_msg_ts(ev.plugin, channel, raw_reply_to) } else { raw_reply_to }
     return Some(host_connects::ConnectInboundEvent::{
       kind: "plugin",
       connect_id: cid,

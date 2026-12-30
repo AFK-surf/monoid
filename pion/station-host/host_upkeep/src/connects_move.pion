@@ -327,17 +327,19 @@ fn persist_moved_plugin_remote(data : String, id : String, ws : String, to : Str
 fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell : (String,base_codec::Json) -> Unit, others : Array[String], drop_threads : Bool) -> Result[Unit,String] {
   // (the directory says the other holds it, in the term it was given, before its entry goes from here: never taken for a
   // delete; the taker tells it, a station pushing only claims it holds)
-  match (entry_of(w,data,m.id)?,m.epoch > 0L) {
-    (Some(e),true) => {
+  match entry_of(w,data,m.id)? {
+    Some(e) => {
       if jstr(e,"kind") == "plugin" && m.to != here {
         match persist_moved_plugin_remote(data,m.id,m.ws,m.to,e) {
           Ok(_) => ()
           Err(err) => io_eprintln(w,"connects: moved plugin remote route not kept here: " + err)
         }
       }
-      let _ = directory_merge(w,data,[moved_claim(e,m.id,here,m.ws,m.to,m.epoch)])?
+      if m.epoch > 0L {
+        let _ = directory_merge(w,data,[moved_claim(e,m.id,here,m.ws,m.to,m.epoch)])?
+      }
     }
-    _ => ()
+    None => ()
   }
   update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(fields,"connects") { Some(Arr(a)) => a; _ => return Ok(false) }
