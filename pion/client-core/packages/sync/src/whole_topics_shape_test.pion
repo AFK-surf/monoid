@@ -894,3 +894,37 @@ test "vault grants as sent are VaultGrantsView: empty, offline station, multi-gr
   let neg_count = "{\"workspace\":\"ws1\",\"loading\":false,\"canSign\":true,\"count\":-1,\"offlineStations\":[],\"items\":[]}"
   if core_bus::view_read("vaultGrants", neg_count) is Some(_) { panic("negative count accepted") }
 }
+
+test "terminalCard as sent is TerminalCard: online, typing, gone, and remote" {
+  let sent = fn(v : core_bus::TypedTerminalCardView, what : String, full : Bool, want : String) {
+    ans_is("TerminalCard", "terminalCard", core_bus::TypedView::TerminalCard(v), what, full=full)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::TerminalCard(v))
+    if tname != "terminalCard" || wire != want {
+      panic("terminalCard wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  sent(
+    core_bus::TypedTerminalCardView::{ id: "t9", title: "proj", line: "lin · /w/proj/", link: "/w/ws1/s/st1/terminal/t9", gone: false, cwd: "/w/proj/" },
+    "online",
+    true,
+    "{\"id\":\"t9\",\"title\":\"proj\",\"line\":\"lin · /w/proj/\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"/w/proj/\"}",
+  )
+  sent(
+    core_bus::TypedTerminalCardView::{ id: "t9", title: "proj", line: "Bo 正在输入 · /w/proj/", link: "/w/ws1/s/st1/terminal/t9", gone: false, cwd: "/w/proj/" }, // non-ui: fixture typing line
+    "typing",
+    true,
+    "{\"id\":\"t9\",\"title\":\"proj\",\"line\":\"Bo 正在输入 · /w/proj/\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"/w/proj/\"}", // non-ui: fixture typing line
+  )
+  sent(
+    core_bus::TypedTerminalCardView::{ id: "t9", title: "t9", line: "已结束", link: "/w/ws1/s/st1/terminal/t9", gone: true, cwd: "" }, // non-ui: fixture gone line
+    "gone",
+    true,
+    "{\"id\":\"t9\",\"title\":\"t9\",\"line\":\"已结束\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":true,\"cwd\":\"\"}", // non-ui: fixture gone line
+  )
+  sent(
+    core_bus::TypedTerminalCardView::{ id: "t9", title: "t9", line: "", link: "/w/ws1/s/st1/terminal/t9", gone: false, cwd: "" },
+    "remote",
+    true,
+    "{\"id\":\"t9\",\"title\":\"t9\",\"line\":\"\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"\"}",
+  )
+}

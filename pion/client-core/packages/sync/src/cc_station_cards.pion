@@ -217,7 +217,7 @@ fn ClientCore::evaluate_terminal_card_topic(self : ClientCore, id : Int64, topic
     None => None
   }
   let link = station_page(st, "terminal", terminal)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("TerminalCard", views::terminal_card(h, self.link_up(st), terminal, link, self.lang)), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::TerminalCard(views::terminal_card_typed(h, self.link_up(st), terminal, link, self.lang))))
 }
 
 fn ClientCore::missing_param(self : ClientCore, field : String) -> protocol::CoreError {

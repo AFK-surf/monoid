@@ -3,6 +3,7 @@
 // list them.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// What is held of a station's screens (`Held`): its list as last said, or that it has none to say (`outdated`: a
@@ -695,34 +696,37 @@ fn terminal_folder(cwd : String) -> String {
 }
 
 /// What a link to one of a station's terminals shows in a message (the `terminalCard` topic, `terminals.ts`
-/// `terminalCard`); `link` its page's path.
-pub fn terminal_card(held : Option[TerminalsHeld], online : Bool, id : String, link : String, lang : String) -> base_codec::Json {
+/// `terminalCard`), built directly as `TypedTerminalCardView` without building a JSON terminals list; `link` is its
+/// page's path.
+pub fn terminal_card_typed(held : Option[TerminalsHeld], online : Bool, id : String, link : String, lang : String) -> core_bus::TypedTerminalCardView {
   if online {
-    let listed = project_terminals(held, false, held.is_some(), false)
-    match base_codec::json_get(listed, "terminals") {
-      Some(base_codec::Json::Arr(xs)) => {
-        for t in xs {
-          if sv_str(t, "id") == Some(id) && !sv_true(t, "ended") {
-            let cwd = match sv_str(t, "cwd") { Some(c) => c; None => "" }
+    match held {
+      Some(h) => {
+        for i in 0..<h.terminals.length() {
+          let v = h.terminals[i]
+          let vid = match sv_str(v, "id") { Some(s) => s; None => continue }
+          if sv_str(v, "by").is_none() { continue }
+          let cwd = match sv_str(v, "cwd") { Some(s) => s; None => continue }
+          if vid == id && base_codec::json_get(v, "ended").is_none() {
             let parts : Array[String] = [cwd]
-            match sv_str(t, "typing") {
+            match sv_str(v, "typing") {
               Some(n) => if n.length() > 0 {
                 parts.push(i18n::tr(lang, "core-views.terminal.typing", args=[("name", n)]))
               }
               None => ()
             }
-            return base_codec::json_obj([
-              ("id", base_codec::json_str(id)),
-              ("title", base_codec::json_str(terminal_folder(cwd))),
-              ("line", base_codec::json_str(parts.join(" · "))),
-              ("link", base_codec::json_str(link)),
-              ("gone", base_codec::json_bool(false)),
-              ("cwd", base_codec::json_str(cwd)),
-            ])
+            return core_bus::TypedTerminalCardView::{
+              id,
+              title: terminal_folder(cwd),
+              line: parts.join(" · "),
+              link,
+              gone: false,
+              cwd,
+            }
           }
         }
       }
-      _ => ()
+      None => ()
     }
   }
   let outdated = match held { Some(h) => h.outdated; None => false }
@@ -734,12 +738,12 @@ pub fn terminal_card(held : Option[TerminalsHeld], online : Bool, id : String, l
   } else {
     i18n::tr(lang, "core-views.terminal.remote")
   }
-  base_codec::json_obj([
-    ("id", base_codec::json_str(id)),
-    ("title", base_codec::json_str(i18n::tr(lang, "core-views.terminal.title"))),
-    ("line", base_codec::json_str(line)),
-    ("link", base_codec::json_str(link)),
-    ("gone", base_codec::json_bool(gone)),
-    ("cwd", base_codec::json_str("")),
-  ])
+  core_bus::TypedTerminalCardView::{
+    id,
+    title: i18n::tr(lang, "core-views.terminal.title"),
+    line,
+    link,
+    gone,
+    cwd: "",
+  }
 }
