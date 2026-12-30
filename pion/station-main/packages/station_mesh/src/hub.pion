@@ -96,10 +96,10 @@ pub fn hub_is_tell(method : String) -> Bool {
   base_codec::string_in(HUB_TELL_METHODS, method)
 }
 
-/// Tells that say only "what I hold changed, read it again". The hub keeps none of them for a station that can wake,
+/// Tells that say only what a state is now, or that it changed. The hub keeps none of them for a station that can wake,
 /// and does not wake it for them: it answers the tell `sleeping` (monoid-hub `never_wakes`). So an ask of one answered
 /// `sleeping` is not told through the mailbox, which would be refused the same way: the teller keeps what was not taken.
-pub let HUB_UNKEPT_TELL_METHODS : ImmArray[String] = ["comma.changed", "share.slots"]
+pub let HUB_UNKEPT_TELL_METHODS : ImmArray[String] = ["comma.changed", "share.slots", "share.autoChats"]
 
 pub fn hub_tell_unkept(method : String) -> Bool {
   base_codec::string_in(HUB_UNKEPT_TELL_METHODS, method)
