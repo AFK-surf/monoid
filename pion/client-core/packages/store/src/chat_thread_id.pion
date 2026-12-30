@@ -12,6 +12,39 @@ pub fn sql_chat_id_by_thread() -> String {
   "SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"
 }
 
+pub fn sql_chat_ids_by_thread() -> String {
+  "SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id"
+}
+
+/// All valid live chat row IDs of `(station, thread)` via `chat_thread` (no `LIMIT 1`), plus whether any row had a blank ID.
+pub fn get_chat_ids_by_thread_checked(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[(Array[String], Bool)] {
+  match db.all(sql_chat_ids_by_thread(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let ids : Array[String] = []
+      let mut had_blank = false
+      for r in rows {
+        let id = sql::col_text(r, 0)
+        if id.length() == 0 {
+          had_blank = true
+        } else if !ids.contains(id) {
+          ids.push(id)
+        }
+      }
+      sql::SqlResult::Ok((ids, had_blank))
+    }
+  }
+}
+
+/// All live chat row IDs of `(station, thread)` via `chat_thread` (no `LIMIT 1`).
+/// Returns `Ok([])` if any row has a blank ID so callers invalidate the whole station's marks cache.
+pub fn get_chat_ids_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[String]] {
+  match get_chat_ids_by_thread_checked(db, station, thread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((ids, had_blank)) => sql::SqlResult::Ok(if had_blank { [] } else { ids })
+  }
+}
+
 /// The id of the listed chat of `(station, thread)` (`get_chat_by_thread`'s row's `id`), none where none is listed.
 pub fn get_chat_id_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[String]] {
   let key = station + "\u{0}" + thread.to_string()

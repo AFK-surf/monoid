@@ -2277,3 +2277,361 @@ test "the way to another station is offered once: by the notice its agent stands
     }
   }
 }
+
+///|
+test "in-place folding of a failed notice with note advances sight endSeq and seen" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let make_failed = fn(last_seq : Option[Int]) -> codec::Json {
+    let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("failed", codec::Json::True),
+      ("words", codec::Json::String("模型请求失败")),
+      ("note", codec::Json::String("请检查密钥设置")),
+    ])
+    match last_seq {
+      Some(ls) => {
+        notice.set("count", codec::Json::Number((ls - 2 + 1).to_double(), Option::None))
+        notice.set("lastSeq", codec::Json::Number(ls.to_double(), Option::None))
+      }
+      None => ()
+    }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(2.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("t2")),
+      ("authorKind", codec::Json::String("ember")),
+      ("author", codec::Json::String("ember")),
+      ("text", codec::Json::String("模型请求失败")),
+      ("system", codec::Json::True),
+      ("mine", codec::Json::False),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))),
+      ("notice", codec::Json::Object(notice)),
+    ]))
+  }
+  let n2_initial = make_failed(Option::None)
+  if sfbase::notice_fold_kind(sfbase::message_of(n2_initial)) != 0 {
+    panic("precondition: failed notice with note has notice_fold_kind == 0")
+  }
+  let end_seqs : Array[Double] = []
+  let seen_seqs : Array[Double] = []
+  let chat_j = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
+  ])))
+  let list = keyed_of(chat_j.untracked())
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-failed-note", title: "Failed", station_name: "Willow" }
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "client.focus" {
+      if settings::field(Some(params), "chat") is Some(c) {
+        if settings::field(Some(c), "endSeq") is Some(codec::Json::Number(e, _)) { end_seqs.push(e) }
+        if settings::field(Some(c), "seen") is Some(codec::Json::Number(s, _)) { seen_seqs.push(s) }
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat_j.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail") |> ignore
+      chat_page_body_node(f, src, ref_f, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let e0 = if end_seqs.length() > 0 { end_seqs[end_seqs.length() - 1] } else { -1.0 }
+  let s0 = if seen_seqs.length() > 0 { seen_seqs[seen_seqs.length() - 1] } else { -1.0 }
+  if e0 != 2.0 || s0 != 2.0 {
+    panic("expected initial endSeq/seen == 2.0, got end=" + e0.to_string() + " seen=" + s0.to_string())
+  }
+  // Fold in-place with higher lastSeq=5 while keeping the same row key.
+  list.put(keyed_key(n2_initial), make_failed(Some(5)))
+  // Must NOT advance before the next drawn frame (`after_drawn_frame`).
+  if end_seqs.contains(5.0) || seen_seqs.contains(5.0) {
+    panic("in-place folded failed notice must not report lastSeq=5.0 before after_drawn_frame")
+  }
+  t.run_for(ui::move_most_ms)
+  let e1 = if end_seqs.length() > 0 { end_seqs[end_seqs.length() - 1] } else { -1.0 }
+  let s1 = if seen_seqs.length() > 0 { seen_seqs[seen_seqs.length() - 1] } else { -1.0 }
+  if e1 != 5.0 || s1 != 5.0 {
+    panic("in-place folded failed notice with note must advance endSeq/seen to 5.0, got end=" + e1.to_string() + " seen=" + s1.to_string())
+  }
+  // Verify the real typed message path (`core_bus::TypedChatMessage` -> `chat_messages_typed_of`) as well.
+  let typed_chat_0 = keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
+  ]))
+  let typed_msgs_0 = typed_messages_of(typed_chat_0)
+  let n2_typed_k = keyed_key(n2_initial)
+  guard typed_msgs_0.said(n2_typed_k) is Some(said_0) else { panic("typed said missing for initial failed notice") }
+  if said_0.notice_fold_kind != 0 || !said_0.notice_failed || said_0.notice_last_seq != 2.0 {
+    panic("typed initial failed notice precondition mismatch")
+  }
+  let typed_chat_1 = keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), make_failed(Some(5))])),
+  ]))
+  let typed_msgs_1 = typed_messages_of(typed_chat_1)
+  guard typed_msgs_1.said(n2_typed_k) is Some(said_1) else { panic("typed said missing for folded failed notice") }
+  if said_1.notice_fold_kind != 0 || !said_1.notice_failed || said_1.notice_last_seq != 5.0 {
+    panic("typed folded failed notice must carry notice_failed=true and notice_last_seq=5.0")
+  }
+  let kept_1 = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let head_1 = sfbase::ChatView::{ ..sfbase::chat_view_made(typed_chat_1), messages: [] }
+  let body_1 = chat_body_keyed(kept_1, signals::computed(fn(_) { 0 }), fn() { head_1 }, typed_msgs_1, sending=fn() { [] })
+  let rs_1 = body_1.read()
+  let row_k = "m:t2"
+  match rs_1.index_of(row_k) {
+    Some(idx) => {
+      let (seq_1, gk_1) = chat_read_max_seq_and_group_through(rs_1, idx)
+      if seq_1 != 5.0 || gk_1 != row_k {
+        panic("typed folded failed notice must track group_key=" + row_k + " and seq=5.0, got seq=" + seq_1.to_string() + " key=" + gk_1)
+      }
+    }
+    Option::None => panic("typed row " + row_k + " missing from ChatBodyNow: " + rs_1.keys.join(","))
+  }
+  (body_1.rest_unwatched)()
+}
+
+///|
+test "quiet side chat waits for after_drawn_frame on focus after in-place folding of a failed notice with note" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let make_failed = fn(last_seq : Option[Int]) -> codec::Json {
+    let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("failed", codec::Json::True),
+      ("words", codec::Json::String("模型请求失败")),
+      ("note", codec::Json::String("请检查密钥设置")),
+    ])
+    match last_seq {
+      Some(ls) => {
+        notice.set("count", codec::Json::Number((ls - 2 + 1).to_double(), Option::None))
+        notice.set("lastSeq", codec::Json::Number(ls.to_double(), Option::None))
+      }
+      None => ()
+    }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(2.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("t2")),
+      ("authorKind", codec::Json::String("ember")),
+      ("author", codec::Json::String("ember")),
+      ("text", codec::Json::String("模型请求失败")),
+      ("system", codec::Json::True),
+      ("mine", codec::Json::False),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))),
+      ("notice", codec::Json::Object(notice)),
+    ]))
+  }
+  let n2_initial = make_failed(Option::None)
+  let read_seqs : Array[Double] = []
+  let count_5 = fn() -> Int {
+    let mut n = 0
+    for s in read_seqs { if s == 5.0 { n += 1 } }
+    n
+  }
+  let watch_focus = signals::ref_new(false)
+  let drawn_after_focus = signals::ref_new(false)
+  let read_5_before_draw = signals::ref_new(false)
+  let sync_read_5_on_focus = signals::ref_new(false)
+  let after_frame_read_5_on_focus = signals::ref_new(false)
+  let sync_whole_on_focus = signals::ref_new(-1.0)
+  let chat_j = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
+  ])))
+  let list = keyed_of(chat_j.untracked())
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-quiet-fold-note", title: "QuietFailed", station_name: "Willow" }
+  let read_key = chat_read_key(ref_f, true)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "chat.read" {
+      if settings::field(Some(params), "seq") is Some(codec::Json::Number(s, _)) {
+        if s == 5.0 && watch_focus.v && !drawn_after_focus.v {
+          read_5_before_draw.v = true
+        }
+        read_seqs.push(s)
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat_j.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail") |> ignore
+      side_quiet(f)
+      chat_page_body_node(f, src, ref_f, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+      // Observe focus synchronously right after chat_read_node's reacts (BEFORE Tester::set_window_state draws the frame).
+      f.reacts(fn() { ui::window_visible_of(0) && ui::window_focused_of(0) }, fn(on) {
+        if on && watch_focus.v {
+          drawn_after_focus.v = false
+          if count_5() > 0 { sync_read_5_on_focus.v = true }
+          if collections::ordered_map_get_mapkey(chat_reads, read_key) is Some(cr) {
+            sync_whole_on_focus.v = cr.whole
+          }
+          ui::after_frame(fn() {
+            if count_5() > 0 { after_frame_read_5_on_focus.v = true }
+          })
+          ui::after_drawn_frame(fn() {
+            drawn_after_focus.v = true
+          })
+        }
+      }, at_start=false)
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  }, w=960.0, h=800.0, windows_beside=true, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  // Lose focus, then fold m:t2 in-place to lastSeq=5 while unfocused.
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  list.put(keyed_key(n2_initial), make_failed(Some(5)))
+  // Arm pre-draw observers, then regain focus (`set_window_state` fires reacts first, then draws).
+  watch_focus.v = true
+  t.set_window_state(0, true, true)
+  if sync_read_5_on_focus.v {
+    panic("quiet side chat must not send chat.read(5) synchronously in window-ready reacts before draw")
+  }
+  if read_5_before_draw.v {
+    panic("quiet side chat must not send chat.read(5) via on_sight/after_frame before after_drawn_frame")
+  }
+  if sync_whole_on_focus.v >= 5.0 {
+    panic("quiet side chat must not advance a.whole synchronously before after_drawn_frame, got " + sync_whole_on_focus.v.to_string())
+  }
+  if after_frame_read_5_on_focus.v {
+    panic("quiet side chat must not send chat.read(5) in event-end after_frame before after_drawn_frame")
+  }
+  // Once the drawn frame completes, exactly one chat.read(5) is emitted.
+  t.run_for(ui::move_most_ms)
+  if count_5() != 1 {
+    panic("quiet side chat expected 1 chat.read(5) after drawn frame, got " + count_5().to_string())
+  }
+  // Unfocus then refocus without new messages: deduplicated (still 1).
+  watch_focus.v = false
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if count_5() != 1 {
+    panic("quiet side chat duplicated chat.read(5) on refocus, got " + count_5().to_string())
+  }
+}
+
+///|
+test "quiet side chat parked (on_rest) before after_drawn_frame does not read folded notice via refresh or covered" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let make_failed = fn(last_seq : Option[Int]) -> codec::Json {
+    let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("failed", codec::Json::True),
+      ("words", codec::Json::String("模型请求失败")),
+      ("note", codec::Json::String("请检查密钥设置")),
+    ])
+    match last_seq {
+      Some(ls) => {
+        notice.set("count", codec::Json::Number((ls - 2 + 1).to_double(), Option::None))
+        notice.set("lastSeq", codec::Json::Number(ls.to_double(), Option::None))
+      }
+      None => ()
+    }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(2.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("t2")),
+      ("authorKind", codec::Json::String("ember")),
+      ("author", codec::Json::String("ember")),
+      ("text", codec::Json::String("模型请求失败")),
+      ("system", codec::Json::True),
+      ("mine", codec::Json::False),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))),
+      ("notice", codec::Json::Object(notice)),
+    ]))
+  }
+  let n2_initial = make_failed(Option::None)
+  let read_seqs : Array[Double] = []
+  let count_5 = fn() -> Int {
+    let mut n = 0
+    for s in read_seqs { if s == 5.0 { n += 1 } }
+    n
+  }
+  let chat_j = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
+  ])))
+  let list = keyed_of(chat_j.untracked())
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-quiet-rest-before-draw", title: "QuietRest", station_name: "Willow" }
+  let read_key = chat_read_key(ref_f, true)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "chat.read" {
+      if settings::field(Some(params), "seq") is Some(codec::Json::Number(s, _)) {
+        read_seqs.push(s)
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat_j.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let shown_sig = signals::signal(true)
+  let park_on_focus = signals::ref_new(false)
+  let outer_active = signals::signal(true)
+  let park_state = sfbase::CoveredPark::{
+    left_gen: signals::ref_new(0),
+    on_active_stack: fn() { outer_active.untracked() },
+    stack_active: outer_active,
+    on_stack_active: fn(_cb) { fn() { } },
+  }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail") |> ignore
+      f.lends(sfbase::covered_park_lent, park_state) |> ignore
+      side_quiet(f)
+      f.each(fn() { if shown_sig.get() { [1] } else { [] } }, fn(k) { k }, fn(p, _) {
+        p.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail") |> ignore
+        chat_page_body_node(p, src, ref_f, tips=tips, stint=fn() { 0 }, shows=fn() { shown_sig.get() })
+        // Immediately park the page when focus flips true (BEFORE after_drawn_frame completes).
+        p.reacts(fn() { ui::window_visible_of(0) && ui::window_focused_of(0) }, fn(on) {
+          if on && park_on_focus.v {
+            park_on_focus.v = false
+            park_state.left_gen.v += 1
+            shown_sig.set(false)
+          }
+        }, at_start=false)
+      }, at_once=true, keeps=fn() { [1] }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  }, w=960.0, h=800.0, windows_beside=true, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  // Lose focus, fold m:t2 in-place to 5 while unfocused, perform a real wheel scroll movement, then regain focus
+  // and immediately park (triggering on_rest -> refresh + covered while quiet_awaiting_draw.v is still true).
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  list.put(keyed_key(n2_initial), make_failed(Some(5)))
+  t.wheel(480.0, 400.0, 80.0)
+  park_on_focus.v = true
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if count_5() != 0 {
+    panic("quiet side chat parked (on_rest) before draw must not emit chat.read(5), got " + count_5().to_string())
+  }
+  if collections::ordered_map_get_mapkey(chat_reads, read_key) is Some(cr) && cr.whole >= 5.0 {
+    panic("quiet side chat parked (on_rest) before draw must not advance a.whole to 5.0, got " + cr.whole.to_string())
+  }
+}

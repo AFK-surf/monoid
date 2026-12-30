@@ -303,51 +303,21 @@ fn ClientCore::inbox_auto_keep_created(
 /// front) or answering/resolving a pending decision/alert keeps the chat in `inboxState.kept` as read/handled until
 /// explicitly deleted (`×`, `清除已读`, or archived). Zero cost when `inbox` is OFF or the chat is already kept.
 /// Returns the active chat row id when `chat` was read, so callers can reuse it without re-querying SQLite.
-fn ClientCore::inbox_auto_keep_chat_id(
+fn ClientCore::inbox_auto_keep_plan_record(
   self : ClientCore,
   station : String,
   thread : Int,
+  ws : String,
+  shown : InboxState,
+  rec : store::ChatRecord,
+  raw : base_codec::Json,
   seq~ : Option[Int64] = None,
   only_if_marked~ : Bool = false,
   only_if_relevant~ : Bool = false,
   from_attend~ : Bool = false,
-  cache~ : Option[SendTargetCache] = None,
-  defer_marks_push : Bool = false,
-) -> Option[String] {
-  if !self.inbox_feature_enabled() {
-    return None
-  }
-  let ws = {
-    let from_addr = choose_scope_of(station)
-    if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(station, fallback_ws=self.workspace) }
-  }
-  if !self.inbox_keeps_in(ws) {
-    return None
-  }
-  let sub = match self.progress_who(ws) {
-    Some(s) => s
-    None => return None
-  }
-  let (rec, raw) = match cache {
-    Some(c) if c.station == station && c.thread == thread => match c.chat_active_json(self.db) {
-      sql::SqlResult::Ok(Some(pair)) => pair
-      _ => return None
-    }
-    _ => {
-      let rec = match store::get_chat_by_thread(self.db, station, thread) {
-        sql::SqlResult::Ok(Some(r)) => r
-        _ => return None
-      }
-      let raw = match base_codec::json_parse(rec.json) {
-        base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => return if rec.id.length() > 0 { Some(rec.id) } else { None }
-      }
-      (rec, raw)
-    }
-  }
-  let known_id = if rec.id.length() > 0 { Some(rec.id) } else { None }
+) -> Option[(String, String, Option[Int64], Int64, Bool)] {
   if views::json_is_archived(raw) || j_bool(raw, "muted") || views::is_led_subchat(raw) {
-    return known_id
+    return None
   }
   let key = if rec.id.length() > 0 {
     "chat:" + station + "/" + rec.id
@@ -355,11 +325,11 @@ fn ClientCore::inbox_auto_keep_chat_id(
     "chat:" + station + "/thread:" + thread.to_string()
   }
   if key.length() > INBOX_KEY_MOST {
-    return known_id
+    return None
   }
   // (a chat let go of here is never kept by handling it)
-  if inbox_is_dismissed(self.inbox_state_shown(ws), key, "") {
-    return known_id
+  if inbox_is_dismissed(shown, key, "") {
+    return None
   }
   // (when it is listed: its last activity, or later what it waits on them for or their failure, as 待处理 lists it)
   let me = self.viewer_me_json()
@@ -405,16 +375,15 @@ fn ClientCore::inbox_auto_keep_chat_id(
   let need_assigned = !mine && (has_wait || has_alert)
   // Idempotent 0-write short-circuit: already present in `kept`, but where it waits, is unread or was just answered by
   // an agent since a later time than kept (a notice missed while away), or needs upgrading to `assigned: true`, write it.
-  let shown = self.inbox_state_shown(ws)
   match shown.kept.get(key) {
-    Some(e) => if (!(mine_unread || has_wait || has_alert || live_agent_entry) || active_at <= e.at) && (!need_assigned || inbox_kept_is_assigned(e)) { return known_id }
+    Some(e) => if (!(mine_unread || has_wait || has_alert || live_agent_entry) || active_at <= e.at) && (!need_assigned || inbox_kept_is_assigned(e)) { return None }
     None => ()
   }
   if only_if_marked && !mine_unread && !has_wait && !has_alert && !live_agent_entry {
-    return known_id
+    return None
   }
   if only_if_relevant && !mine && !has_wait && !has_alert {
-    return known_id
+    return None
   }
   let eff_seq : Option[Int64] = match seq {
     Some(s) if s >= 0L => Some(s)
@@ -426,8 +395,255 @@ fn ClientCore::inbox_auto_keep_chat_id(
       None => None
     }
   }
-  let _ = self.inbox_keep_entry(ws, sub, key, eff_seq, false, at=Some(active_at), assigned=need_assigned, defer_marks_push=defer_marks_push)
-  known_id
+  let known_id = if rec.id.length() > 0 { rec.id } else { "" }
+  let _ = ws
+  Some((known_id, key, eff_seq, active_at, need_assigned))
+}
+
+/// Atomically keep all eligible pre-snapshotted `recs` together with `beside` in a single SQLite transaction
+/// via `inbox_record_put`. When `keep` is false or inbox is off/unheld, executes `beside` directly with 0 inbox I/O.
+/// `after_tx` runs immediately after the transaction commits and BEFORE any external notify/carry callbacks.
+fn ClientCore::inbox_auto_keep_records_with_tx[T](
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  recs : Array[(store::ChatRecord, base_codec::Json)],
+  beside : (sql::Burst) -> sql::SqlResult[T],
+  seq~ : Option[Int64] = None,
+  only_if_marked~ : Bool = false,
+  only_if_relevant~ : Bool = false,
+  from_attend~ : Bool = false,
+  defer_marks_push : Bool = false,
+  keep : Bool = true,
+  after_tx : Option[(T) -> Unit] = None,
+  immediate : Bool = false,
+) -> sql::SqlResult[(T, Array[String])] {
+  let run_plain = fn(kept_ids : Array[String]) -> sql::SqlResult[(T, Array[String])] {
+    let burst = sql::Burst::new(self.db)
+    match burst.in_tx(beside) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(out) => {
+        match after_tx {
+          Some(f) => f(out)
+          None => ()
+        }
+        sql::SqlResult::Ok((out, kept_ids))
+      }
+    }
+  }
+  if !keep || !self.inbox_feature_enabled() || recs.length() == 0 {
+    return run_plain([])
+  }
+  let ws = {
+    let from_addr = choose_scope_of(station)
+    if from_addr.length() > 0 { from_addr } else { self.membership.station_workspace(station, fallback_ws=self.workspace) }
+  }
+  if !self.inbox_keeps_in(ws) {
+    return run_plain([])
+  }
+  let sub = match self.progress_who(ws) {
+    Some(s) => s
+    None => return run_plain([])
+  }
+  let prev = match self.inbox_record(ws, sub) {
+    Ok(h) => h
+    Err(e) => return sql::SqlResult::Err(shell::ShellError::{ message: e })
+  }
+  let mut held_cur = prev
+  let mut cur : Option[InboxState] = None
+  let mut actor : String = ""
+  let mut dirty = false
+  let kept_ids : Array[String] = []
+  let shown = self.inbox_state_shown(ws)
+  for item in recs {
+    let (rec, raw) = item
+    match self.inbox_auto_keep_plan_record(station, thread, ws, shown, rec, raw, seq~, only_if_marked~, only_if_relevant~, from_attend~) {
+      None => ()
+      Some((known_id, key, eff_seq, active_at, need_assigned)) => {
+        if known_id.length() > 0 && !kept_ids.contains(known_id) {
+          kept_ids.push(known_id)
+        }
+        if !dirty {
+          dirty = true
+          cur = Some(inbox_state_copy(prev.state))
+          let (act, with_actor) = self.inbox_actor(prev)
+          actor = act
+          held_cur = with_actor
+        }
+        match cur {
+          Some(st_cur) => {
+            let counter = st_cur.kept_ctx.get(actor).unwrap_or(0L) + 1L
+            st_cur.kept_ctx.set(actor, counter)
+            let (at, eff_assigned) = match st_cur.kept.get(key) {
+              Some(e) => (if e.at > active_at { e.at } else { active_at }, need_assigned || inbox_kept_is_assigned(e))
+              None => (active_at, need_assigned)
+            }
+            st_cur.kept.set(key, inbox_kept_of_dots([KeptDot::{ actor, counter, at, seq: eff_seq, assigned: eff_assigned }]))
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  if !dirty {
+    return run_plain(kept_ids)
+  }
+  let st_final = match cur {
+    Some(s) => s
+    None => return run_plain(kept_ids)
+  }
+  let now_ms = self.choose_now()
+  let (held_merged, merged) = self.inbox_merge_with_woken_snoozes(ws, prev, held_cur, st_final, now_ms)
+  held_cur = held_merged
+  let prev_eq = match prev.state {
+    Some(w) => inbox_state_equal(merged, w)
+    None => false
+  }
+  if prev_eq {
+    return run_plain(kept_ids)
+  }
+  let owed = prev.owed.copy()
+  let unavailable : Array[String] = []
+  let reached : Array[String] = []
+  for s in self.stars_stations(ws) {
+    let (address, id) = s
+    if !self.stars_reached(address) {
+      unavailable.push(id)
+      if !owed.contains(id) { owed.push(id) }
+    } else {
+      reached.push(address)
+    }
+  }
+  let aside = match prev.state {
+    Some(_) => inbox_newly_aside_keys(prev.state, merged, now_ms)
+    None => []
+  }
+  let next_held = InboxHeld::{ state: Some(merged), owed, met: prev.met, actor: held_cur.actor }
+  match self.inbox_record_put(ws, sub, next_held, beside, immediate=immediate) {
+    Err(e) => sql::SqlResult::Err(shell::ShellError::{ message: e })
+    Ok((out, moved)) => {
+      match after_tx {
+        Some(f) => f(out)
+        None => ()
+      }
+      for id in unavailable {
+        self.inbox_carry_seq += 1L
+        self.inbox_carry_wanted.set(ws + "/" + id, self.inbox_carry_seq)
+      }
+      for address in reached {
+        self.inbox_carry_edit(ws, sub, address)
+      }
+      for key in aside {
+        self.notify_withdrew(key.slice(5, key.length()))
+      }
+      self.device_touch("workspaceMarks")
+      let push = !(defer_marks_push || self.inbox_memo.defer_marks_push)
+      if push { self.push_topic_changes("workspaceMarks") }
+      if moved.failure_changed() {
+        for name in ["chat", "chats", "chatRow"] {
+          self.device_touch(name)
+          if push { self.push_topic_changes(name) }
+        }
+      }
+      self.inbox_arm_wake()
+      sql::SqlResult::Ok((out, kept_ids))
+    }
+  }
+}
+
+/// Auto-keep all eligible live rows of `(station, thread)` when `experimental.inbox` is ON.
+/// Zero SQL when inbox is OFF. Uses `get_chat_ids_by_thread_checked` so a blank sibling ID never drops valid rows,
+/// and propagates SQL / inbox errors instead of swallowing them.
+fn ClientCore::inbox_auto_keep_thread_ids(
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  seq~ : Option[Int64] = None,
+  only_if_marked~ : Bool = false,
+  only_if_relevant~ : Bool = false,
+  from_attend~ : Bool = false,
+  defer_marks_push : Bool = false,
+) -> sql::SqlResult[Array[String]] {
+  if !self.inbox_feature_enabled() || self.db.is_closed() {
+    return sql::SqlResult::Ok([])
+  }
+  let (ids, _had_blank) = match store::get_chat_ids_by_thread_checked(self.db, station, thread) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((xs, hb)) => (xs, hb)
+  }
+  if ids.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let keys : Array[(String, Int, String)] = []
+  for id in ids { keys.push((station, 0, id)) }
+  let fetched = match store::get_chats_by_keys(self.db, keys) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(m) => m
+  }
+  let recs : Array[(store::ChatRecord, base_codec::Json)] = []
+  for id in ids {
+    match fetched.get(station + "\u{1}0\u{1}" + id) {
+      Some(rec) => match base_codec::json_parse(rec.json) {
+        base_codec::JsonParseResult::Ok(raw) => recs.push((rec, raw))
+        base_codec::JsonParseResult::Err(_) => ()
+      }
+      None => ()
+    }
+  }
+  if recs.length() == 0 { return sql::SqlResult::Ok([]) }
+  match self.inbox_auto_keep_records_with_tx(
+    station, thread, recs,
+    fn(_b : sql::Burst) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    seq~, only_if_marked~, only_if_relevant~, from_attend~,
+    defer_marks_push=defer_marks_push,
+    keep=true,
+  ) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((_, kept_ids)) => sql::SqlResult::Ok(kept_ids)
+  }
+}
+
+fn ClientCore::inbox_auto_keep_chat_id(
+  self : ClientCore,
+  station : String,
+  thread : Int,
+  seq~ : Option[Int64] = None,
+  only_if_marked~ : Bool = false,
+  only_if_relevant~ : Bool = false,
+  from_attend~ : Bool = false,
+  cache~ : Option[SendTargetCache] = None,
+  defer_marks_push : Bool = false,
+) -> Option[String] {
+  if !self.inbox_feature_enabled() {
+    return None
+  }
+  let (rec, raw) = match cache {
+    Some(c) if c.station == station && c.thread == thread => match c.chat_active_json(self.db) {
+      sql::SqlResult::Ok(Some(pair)) => pair
+      _ => return None
+    }
+    _ => {
+      let rec = match store::get_chat_by_thread(self.db, station, thread) {
+        sql::SqlResult::Ok(Some(r)) => r
+        _ => return None
+      }
+      let raw = match base_codec::json_parse(rec.json) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => return if rec.id.length() > 0 { Some(rec.id) } else { None }
+      }
+      (rec, raw)
+    }
+  }
+  match self.inbox_auto_keep_records_with_tx(
+    station, thread, [(rec, raw)],
+    fn(_b : sql::Burst) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    seq~, only_if_marked~, only_if_relevant~, from_attend~,
+    defer_marks_push=defer_marks_push,
+    keep=true,
+  ) {
+    sql::SqlResult::Ok(_) => if rec.id.length() > 0 { Some(rec.id) } else { None }
+    sql::SqlResult::Err(_) => if rec.id.length() > 0 { Some(rec.id) } else { None }
+  }
 }
 
 fn ClientCore::inbox_auto_keep_chat(
