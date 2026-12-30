@@ -80,11 +80,12 @@ test("the test host ignores other Wasm modules and refuses a second profile writ
   await assert.rejects(host.WebAssembly.instantiate(writer, {}), /Unexpected instrumented/);
 });
 
-test("capture includes the work between immediate core wakes and stops at the next timer", async () => {
-  const next = Promise.withResolvers<bigint>();
-  let step = () => next.promise;
-  const writer = { __write_profile() {}, pion_core_runtime_on_wake: () => step() };
-  const promising = (fn: () => Promise<bigint>) => fn;
+async function captureWake(onWake: (...args: bigint[]) => Promise<bigint>) {
+  const writer = { __write_profile() {}, pion_core_runtime_on_wake: onWake };
+  function promising(this: unknown, fn: typeof onWake): typeof onWake {
+    assert.equal(this, host.WebAssembly);
+    return fn;
+  }
   const host = {
     btoa,
     WebAssembly: { promising, instantiate: async (exports: object, _imports: object) => ({ exports }) },
@@ -96,6 +97,13 @@ test("capture includes the work between immediate core wakes and stops at the ne
   assert.equal(host.WebAssembly.promising(other), other);
   const wake = host.WebAssembly.promising(writer.pion_core_runtime_on_wake);
   assert.equal(host.WebAssembly.promising, promising);
+  return { wake, take };
+}
+
+test("capture includes the work between immediate core wakes and stops at the next timer", async () => {
+  const next = Promise.withResolvers<bigint>();
+  let step = () => next.promise;
+  const { wake, take } = await captureWake(() => step());
   const first = wake();
   assert.equal(take(), undefined);
   next.resolve(0n);
@@ -107,6 +115,32 @@ test("capture includes the work between immediate core wakes and stops at the ne
     if (delay === 0n) assert.equal(take(), undefined);
     else assert.deepEqual(Buffer.from(take()!, "base64"), profile(1));
   }
+});
+
+test("capture passes through a rejected wake and can read the profile again", async () => {
+  const error = Error("core trapped");
+  const { wake, take } = await captureWake(async (...args) => {
+    assert.deepEqual(args, [1n, 2n]);
+    throw error;
+  });
+  const pending = wake(1n, 2n);
+  assert.equal(take(), undefined);
+  await assert.rejects(pending, reason => reason === error);
+  assert.deepEqual(Buffer.from(take()!, "base64"), profile(1));
+});
+
+test("calibration leaves WebAssembly.promising alone even when the modules export a wake", async () => {
+  const wake = async () => 0n;
+  const promising = (fn: typeof wake) => fn;
+  const host = {
+    WebAssembly: { promising, Suspending: class {}, instantiate: async (exports: object, _imports: object) => ({ exports }) },
+  };
+  runInNewContext(`(${observeWasm})("calibrate")`, host);
+  const primary = { pion_core_runtime_on_wake: wake };
+  await host.WebAssembly.instantiate(primary, { "deferred.deferred": {} });
+  assert.equal(host.WebAssembly.promising, promising);
+  await host.WebAssembly.instantiate({ __write_profile() {}, pion_core_runtime_on_wake: wake }, { primary });
+  assert.equal(host.WebAssembly.promising, promising);
 });
 
 test("a module ID alone, no hits and a short write cannot pass", () => {
@@ -409,18 +443,27 @@ test("cold counters use the matching primary allocator and imported memory only 
   assert.deepEqual(Buffer.from(take()!, "base64"), profile(0));
 });
 
-test("a cold call in flight as the profile is read finishes first, and one that never does fails", async () => {
+async function runSnapshot(mode: "capture" | "calibrate", web: unknown[], core: unknown[], requests: string[] = []) {
   // Each host gives its next answer, then keeps the last one.
   const host = (...answers: unknown[]) => ({ evaluate: async () => answers.length > 1 ? answers.shift() : answers[0] });
-  async function run(web: unknown[], core: unknown[], requests: string[]) {
-    let time = 0;
-    const delay = async (ms: number) => { time += ms; };
-    const reports = await snapshot([host(...web), host(...core)], requests, { now: () => time, delay, limit: 1000 });
-    return { reports, time };
-  }
+  let time = 0;
+  const delay = async (ms: number) => { time += ms; };
+  const reports = await snapshot([host(...web), host(...core)], requests, mode, { now: () => time, delay, limit: 1000 });
+  return { reports, time };
+}
+
+test("capture waits for either or both profiles and names the module that timed out", async () => {
+  const run = (web: unknown[], core: unknown[]) => runSnapshot("capture", web, core);
+  assert.deepEqual(await run(["web"], [undefined, undefined, "core"]), { reports: ["web", "core"], time: 500 });
+  assert.deepEqual(await run([undefined, "web"], ["core"]), { reports: ["web", "core"], time: 250 });
+  assert.deepEqual(await run([undefined, "web"], [undefined, "core"]), { reports: ["web", "core"], time: 500 });
+  await assert.rejects(run(["web"], [undefined]), /core wake sequence did not finish in 1 s/);
+  await assert.rejects(run([undefined], ["core"]), /stillfail_web profile did not finish in 1 s/);
+});
+
+test("a cold call in flight as the profile is read finishes first, and one that never does fails", async () => {
+  const run = (web: unknown[], core: unknown[], requests: string[]) => runSnapshot("calibrate", web, core, requests);
   assert.deepEqual(await run([null], ["core"], []), { reports: [null, "core"], time: 0 });
-  assert.deepEqual(await run(["web"], [undefined, undefined, "core"], ["core.wasm"]), { reports: ["web", "core"], time: 500 });
-  await assert.rejects(run(["web"], [undefined], ["core.wasm"]), /core wake sequence did not finish in 1 s/);
   // The page has made the call, or the server has its request. Then 250 ms pass after the return.
   assert.deepEqual(await run([undefined, undefined, "early", "web"], ["core"], []), { reports: ["web", "core"], time: 750 });
   assert.deepEqual(await run(["web"], [null, "early", "core"], ["core.cold.wasm"]), { reports: ["web", "core"], time: 500 });

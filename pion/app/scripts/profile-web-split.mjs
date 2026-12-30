@@ -240,7 +240,7 @@ export async function visits(browser, dir, plain, variant, out, mode, record, gr
 
 // The worker can still have immediate work when the page is ready. In calibration
 // the first cold call can also start as we read the counters. Bound both waits.
-export async function snapshot(hosts, requests, { now = () => performance.now(), delay = delayFrame, limit = 30_000 } = {}) {
+export async function snapshot(hosts, requests, mode, { now = () => performance.now(), delay = delayFrame, limit = 30_000 } = {}) {
   const take = host => host.evaluate(() => globalThis.takeProfile());
   const reports = await Promise.all(hosts.map(take));
   const end = now() + limit;
@@ -249,11 +249,12 @@ export async function snapshot(hosts, requests, { now = () => performance.now(),
       reports[i] === null && requests.includes(name + ".cold.wasm"));
     // Return with no await after this check, so that no later call can come between.
     if (i < 0) return reports;
-    const capture = requests.includes(modules[i] + ".wasm");
-    const work = capture ? "The core wake sequence" : "The first cold call in " + modules[i];
+    const name = modules[i];
+    let work = "The first cold call in " + name;
+    if (mode === "capture") work = name === "core" ? "The core wake sequence" : "The " + name + " profile";
     assert(now() < end, `${work} did not finish in ${limit / 1000} s`);
     await delay(250);
-    if (capture) {
+    if (mode === "capture") {
       reports[i] = await take(hosts[i]);
       continue;
     }
@@ -392,7 +393,7 @@ async function visit(page, origin, fixture, state, sizes, out, mode, fail) {
         console.log(mode, "chat details", JSON.stringify({ summaryAt, detailJobs, detailAt, switchAt, switchedAt }));
       }
       // Snapshot both instances before any edits, search or cleanup.
-      const reports = await snapshot(hosts, state.requests);
+      const reports = await snapshot(hosts, state.requests, mode);
       const expected = [];
       for (const [i, name] of modules.entries()) {
         const calibrate = mode === "calibrate";

@@ -44,14 +44,19 @@ export function observeWasm(mode, readProfile) {
   function observeWake(wake) {
     const promising = WebAssembly.promising;
     WebAssembly.promising = fn => {
-      const call = promising(fn);
+      const call = promising.call(WebAssembly, fn);
       if (fn !== wake) return call;
       WebAssembly.promising = promising;
-      return async () => {
+      return async (...args) => {
+        let more = false;
         waking = true;
-        const delay = await call();
-        waking = delay === 0n;
-        return delay;
+        try {
+          const delay = await call(...args);
+          more = delay === 0n;
+          return delay;
+        } finally {
+          waking = more;
+        }
       };
     };
   }
