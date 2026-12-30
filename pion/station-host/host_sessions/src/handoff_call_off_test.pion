@@ -172,6 +172,11 @@ fn HcoOnItsWay::says(self : HcoOnItsWay, n : Int, text : String) -> Unit {
   lr_run(self.a, "UPDATE entries SET text='" + text + "' WHERE thread=(SELECT id FROM threads WHERE home=?1) AND n=" + n.to_string())
 }
 
+/// The store of it takes no write `what`, as trigger `name`, till that is dropped.
+fn HcoOnItsWay::full(self : HcoOnItsWay, name : String, what : String) -> Unit {
+  jno_must_run(self.a.db, "CREATE TRIGGER " + name + " BEFORE " + what + " BEGIN SELECT RAISE(ABORT,'database or disk is full'); END", [])
+}
+
 /// It is stopped: said in its thread as message `n`, its button pressed (or so, but the store does not take the words that
 /// say it: "button, not said"), or said in the thread a Monoid Hub has as message `n`.
 fn HcoOnItsWay::stops(self : HcoOnItsWay, s : Scope, by : String, n : Int) -> Unit {
@@ -183,7 +188,13 @@ fn HcoOnItsWay::stops(self : HcoOnItsWay, s : Scope, by : String, n : Int) -> Un
       cr_commands(self.w, s, self.engine, db, self.owner, self.a.dir)
     }
     "button" => debug_assert(stop_session(self.w, db, self.owner, LR_KEY, waiting_jobs(self.a.dir)).is_ok(), "stopped by its button")
-    "button, not said" => debug_assert(stop_session_at(db, self.owner, LR_KEY, waiting_jobs(self.a.dir), 10500L + n.to_int64(), fn() -> Result[Unit, (Int, String)] { Err((500, "disk full")) }).is_err(), "stopped, not said")
+    "button, not said" => {
+      // (who asked is told so of what waited alone: of a turn that is held it is said yet, as its end is written)
+      let waited = has_pending_delivery(db, LR_KEY) || self.out.reason == "pre_turn_exhausted"
+      self.full("not_said", "INSERT ON entries WHEN NEW.notice LIKE '%station.notice.stopped%'")
+      debug_assert(stop_session(self.w, db, self.owner, LR_KEY, waiting_jobs(self.a.dir)).is_err() == waited, "stopped, not said")
+      jno_must_run(db, "DROP TRIGGER not_said", [])
+    }
     _ => {
       let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: self.a.id, workspace_id: "ws-1", seq: n.to_int64(), msg_id: "stop " + n.to_string() }
       debug_assert(stop_remote_connect_sessions(db, self.owner, waiting_jobs(self.a.dir), "chat", "CHAT", "t-" + LR_KEY, "ws-1", 10500L + n.to_int64(), fn(_ : String) -> Result[Unit, (Int, String)] { panic("said in the write") }, hub_inbox_key=Some(inbox)).is_ok(), "stopped from the hub")
@@ -226,12 +237,12 @@ fn HcoOnItsWay::closed(self : HcoOnItsWay, at : String) -> Unit {
 
 /// The move ends as a platform's thread's does: no station has an account for it ("stays"), that one has not answered and its place
 /// there is kept ("kept"), or it went.
-fn HcoOnItsWay::moved(self : HcoOnItsWay, s : Scope, ends : String) -> Unit {
+fn HcoOnItsWay::moved(self : HcoOnItsWay, s : Scope, ends : String, token~ : Int64 = 7L, turn~ : String = "t-1") -> Unit {
   handle_cross_station_handoff_done(self.w, s, self.engine, self.a.db, self.owner, self.a.dir, None, CrossStationHandoffOutcome::{
-    token: 7L, key: LR_KEY, ws: "ws-1", reason: self.out.reason, ok: ends == "went", retain_in_flight: ends == "kept", to: "station-b", to_name: "B", target_session: "sb", target_link: "",
+    token, key: LR_KEY, ws: "ws-1", reason: self.out.reason, ok: ends == "went", retain_in_flight: ends == "kept", to: "station-b", to_name: "B", target_session: "sb", target_link: "",
     handoff_id: self.out.handoff_id, choice: None, deferred: false, resolved_runtime: "", error: if ends == "went" { "" } else { "timeout" }, failure_reason: "", threads: ImmArray::from_array([]),
     record: base_codec::json_stringify(csh_went(LR_KEY, self.out.handoff_id, "sb", "t-" + LR_KEY, [])),
-    turn: "t-1", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
+    turn, error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
   })
 }
 
@@ -239,7 +250,7 @@ fn HcoOnItsWay::moved(self : HcoOnItsWay, s : Scope, ends : String) -> Unit {
 fn HcoOnItsWay::end_owed(self : HcoOnItsWay) -> Unit {
   let db = self.a.db
   lr_run(self.a, "UPDATE turns SET ended_at=NULL,outcome=NULL,detail=NULL WHERE session_key=?1")
-  jno_must_run(db, "CREATE TRIGGER no_end BEFORE UPDATE OF ended_at ON turns BEGIN SELECT RAISE(ABORT,'database or disk is full'); END", [])
+  self.full("no_end", "UPDATE OF ended_at ON turns")
   settle_waiting_turn(db, self.owner, LR_KEY, "t-1", "aborted", GOES_ELSEWHERE, 9001L)
   jno_must_run(db, "DROP TRIGGER no_end", [])
   self.engine.owed.by[LR_KEY].due_mono_ms = 1000000000000000L
@@ -265,8 +276,8 @@ fn HcoOnItsWay::called_off(self : HcoOnItsWay, s : Scope, at : String) -> (Int, 
 
 test "handoff_call_off: a chat stopped on its way to another station is told so once, and its leader, as it is stopped, not as that move ends" (w : World) {
   station_sys::set_world(w)
-  // (where the words that say it are not taken, what it waits for is over all the same, its leader told so; but a turn that is held
-  // ends with its move then, and both are told as it does)
+  // (where the words that say it are not taken, what it waits for is over all the same, and its leader told so. The actor says them of a
+  // turn that is held, as it writes its end)
   for why in ["rate_limit", "auth", "pre_turn_exhausted", "its wait"] { for by in ["thread", "button", "hub", "button, not said"] { for said in ["", "and this, please", "-clear"] {
     let (held, not_said) = (why == "rate_limit" || why == "auth", by == "button, not said")
     let ends = if said == "" && why == "pre_turn_exhausted" { 0 } else { 1 }
@@ -277,10 +288,9 @@ test "handoff_call_off: a chat stopped on its way to another station is told so 
     scope(w, fn(s : Scope) -> Unit {
       it.stops(s, by, 5)
       let now = (it.told(), it.heard())
-      debug_assert((it.ended() == "") == (held && not_said), at + "its turn, at once: " + it.ended())
+      debug_assert(it.ended() != "", at + "its turn is over at once")
       let all = it.called_off(s, at)
-      let what = if not_said { (0, if held { 0 } else { 1 }) } else { (ends, ends) }
-      debug_assert(now == what && all == (if held { (1, 1) } else { what }), at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
+      debug_assert(now == (if not_said { 0 } else { ends }, ends) && all == (if not_said && !held { 0 } else { ends }, ends), at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
     })
   } } }
 }
@@ -288,7 +298,7 @@ test "handoff_call_off: a chat stopped on its way to another station is told so 
 test "handoff_call_off: a chat stopped again on its way to another station is told of that too, and its leader, only where that let go of what came since" (w : World) {
   station_sys::set_world(w)
   // (what came since is a notice, which only rests, or a message. The same message of the hub's come again stops nothing. "auth": the
-  // actor has gone round once by then. A turn held as its chat could not be told ends with the next stop that says so)
+  // actor has gone round once by then)
   for why in ["rate_limit", "auth", "its wait"] { for first in ["thread", "button", "hub", "button, not said"] { for since in ["a notice", "a message"] { for by in ["thread", "button", "button, not said", "hub", "the hub's come again"] {
     let same = by == "the hub's come again"
     let (held, unsaid_first, not_said) = (why != "its wait", first == "button, not said", by == "button, not said")
@@ -300,7 +310,8 @@ test "handoff_call_off: a chat stopped again on its way to another station is to
       if why == "auth" { let _ = it.heard() }
       if since == "a notice" { rwnp_add_notice(it.a.db, it.owner, LR_KEY, "the build", 10600L) } else { it.says(16, "wait") }
       it.stops(s, if same { "hub" } else { by }, if same { 5 } else { 17 })
-      let now = (it.told(), it.heard())
+      let heard = it.heard()
+      let now = (it.told(), heard)
       let all = it.called_off(s, at)
       let what = if since == "a message" { (if not_said { 1 } else { 2 }, 2) } else if unsaid_first && !held { (0, 1) } else { (1, 1) }
       debug_assert(now == what && all == what, at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
@@ -346,11 +357,11 @@ test "handoff_call_off: a chat archived on its way to another station stops ther
     scope(w, fn(s : Scope) -> Unit {
       if first != "" { it.stops(s, first, 5) }
       it.archived(by_agent)
-      let now = (it.told(), it.heard())
+      let heard = it.heard()
+      let now = (it.told(), heard)
       debug_assert(it.ended().starts_with("aborted, other: stopped"), at + "its turn: " + it.ended())
       let all = it.called_off(s, at)
-      let known = first != "" && !(first == "button, not said" && why != "its wait")
-      let what = (if first == "button" || first == "hub" { 1 } else { 0 }, if known || !by_agent { 1 } else { 0 })
+      let what = (if first == "" || first == "button, not said" && why == "its wait" { 0 } else { 1 }, if first != "" || !by_agent { 1 } else { 0 })
       debug_assert(now == what && all == what, at + "told at once " + hco_both(now) + ", in all " + hco_both(all))
     })
   } } }
@@ -373,10 +384,10 @@ test "handoff_call_off: a chat at work that is archived as another station is as
 
 test "handoff_call_off: a platform's thread stopped on its way to another station is told so, and its leader, as it is stopped, whether it stays, its place there is kept till that station answers, or it went" (w : World) {
   station_sys::set_world(w)
-  // ("not read": its turns could not be as it was stopped, so both are told as that move ends)
+  // ("not read": its turns could not be as it was stopped, so both are told as that move ends, unless it went all the same. One that
+  // was over by then, as it goes elsewhere, says so on where it did)
   for why in ["rate_limit", "auth", "its wait"] { for ends in ["stays", "kept", "went"] { for by in ["thread", "button", "hub", "not read"] {
     let unread = by == "not read"
-    if unread && ends == "went" { continue }
     let at = why + ", " + ends + ", by " + by + ": "
     let it = hco_on_its_way(w, why)
     scope(w, fn(s : Scope) -> Unit {
@@ -390,7 +401,7 @@ test "handoff_call_off: a platform's thread stopped on its way to another statio
       debug_assert(if unread { now == (0, 0) } else { now == (1, 1) && was != "" }, at + "told at once " + hco_both(now) + ", its turn " + was)
       it.moved(s, ends)
       let all = (it.told(), it.heard())
-      debug_assert(all == (1, 1) && (if unread { it.ended().starts_with("aborted, other: stopped") } else { it.ended() == was }) && moving_here(it.owner, LR_KEY) == (ends == "kept"), at + hco_both(all) + ", its turn " + was + ", then " + it.ended())
+      debug_assert(all == (if unread && ends == "went" { (0, 0) } else { (1, 1) }) && (if unread && (was == "" || ends != "went") { it.ended().starts_with("aborted, other: stopped") } else { it.ended() == was }) && moving_here(it.owner, LR_KEY) == (ends == "kept"), at + hco_both(all) + ", its turn " + was + ", then " + it.ended())
     })
     it.closed(at)
   } } }
@@ -423,9 +434,8 @@ test "handoff_call_off: a chat stopped or archived on its way to another station
     let at = why + ", by " + by + (if unkept { ", nothing kept: " } else { ": " })
     let it = hco_on_its_way(w, why)
     scope(w, fn(s : Scope) -> Unit {
-      let full = fn(name : String, what : String) -> Unit { jno_must_run(it.a.db, "CREATE TRIGGER " + name + " BEFORE " + what + " BEGIN SELECT RAISE(ABORT,'database or disk is full'); END", []) }
-      full("no_end", "UPDATE OF ended_at ON turns")
-      if unkept { full("no_word", "INSERT ON opener_owed") }
+      it.full("no_end", "UPDATE OF ended_at ON turns")
+      if unkept { it.full("no_word", "INSERT ON opener_owed") }
       if archives { it.archived(by == "an agent") } else { it.stops(s, by, 5) }
       let now = (it.told(), it.heard())
       let what = (if archives { 0 } else { 1 }, if by == "an agent" { 0 } else { 1 })

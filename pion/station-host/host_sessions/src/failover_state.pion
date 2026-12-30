@@ -201,6 +201,9 @@ struct FailoverState {
   handoff_unread : Map[String, (Int64, Bool)]
   // session_key -> the handoff whose held turn a person stopped: its end settles the turn as stopped, nothing more
   handoff_stopped_tokens : Map[String, Int64]
+  // The sessions of those whose held turn could not be read as they were stopped, though both were told of that then
+  // (handoff_subscription.pion `idle_stop_over`): neither is told again as that turn is settled.
+  handoff_stops_told : Map[String, Bool]
   handoff_batch_queue : Array[BatchHandoffItem]
   handoff_batch_active : Map[String, Int64]
   mut handoff_batch_retry_next_mono : Int64
@@ -364,6 +367,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_rate_limit_runs: Map::new(),
     handoff_unread: Map::new(),
     handoff_stopped_tokens: Map::new(),
+    handoff_stops_told: Map::new(),
     handoff_batch_queue: [],
     handoff_batch_active: Map::new(),
     handoff_batch_retry_next_mono: 0L,

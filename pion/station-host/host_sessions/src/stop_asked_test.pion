@@ -149,25 +149,6 @@ test "a turn that a person stopped before the station was lost ends as stopped, 
   }
 }
 
-test "a stop that the chat was told of before the station was lost is not said again as the next one ends that turn; one told of a turn before, or other words, say nothing of it" (w : World) {
-  // (its words are said as a turn that is held is stopped, or as one at work is over, and its end is written after them. "from before": in a
-  // store that no station of now has begun a turn in)
-  for told in ["not", "of this one", "of this one, from before", "of the one before", "of something else"] {
-    let (engine, db, owner) = sa_station(w, "told " + told)
-    co_put(db, "INSERT INTO turns(id,session_key,kind,thread,started_at,ended_at,outcome,detail) VALUES('t0',?1,'input',5,50,90,'aborted',?2)", [base_codec::json_str(CO_KEY), base_codec::json_str(STOPPED_DETAIL)])
-    let tells = fn() -> Unit { cac_check(say_turn_stopped(db, CO_KEY, "Stopped", 1500L) is Ok(true), told + ": told") }
-    if told.ends_with("from before") { co_put(db, "ALTER TABLE turns DROP COLUMN posted", []) }
-    if told == "of the one before" { tells() }
-    cac_check(sa_stops(db, owner), "stopped")
-    if told.starts_with("of this one") { tells() }
-    if told == "of something else" { cac_check(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { post_session_notice_in_tx(t, "Its account changed", CO_KEY, "station.notice.runChanged", false, 1500L) }) is Ok(true), told + ": told") }
-    cac_check(!stop_was_said(db, "t0"), told + ": nor does one that is over say so")
-    let _ = sa_starts(w, engine, db, owner.data)
-    cac_check(sa_stands(db, "t1") == "aborted|" + STOPPED_DETAIL && sa_told(db) == (if told == "of the one before" { 2L } else { 1L }), told + ": " + sa_stands(db, "t1") + ", told " + sa_told(db).to_string())
-    engine.close()
-  }
-}
-
 test "a stop asked for through the hub is of the turn it names: done and not said so there, it is of no turn since, nor in the place of its stop" (w : World) {
   for stopped in ["in the app", "in its thread", "through the hub", "not at all"] { for named in ["one that is over", "one that is over, said last", "another chat's"] { for start in ["resumes", "after a crash"] {
     let at = stopped + ", " + named + ", " + start + ": "

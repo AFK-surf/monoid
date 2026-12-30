@@ -909,9 +909,8 @@ fn handle_cross_station_handoff_done(
       }
       Err(err) => io_eprintln(w, "handoff: not let go of here yet session=" + outcome.key + " err=" + handoff_outcome_log_err(err))
     }
-    // (one that a person stopped was over then)
-    if outcome.turn != "" && !(stopped && turn_over(db, outcome.key, outcome.turn)) {
-      engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { TURN_HANDED_OFF }), now_ms)
+    if outcome.turn != "" {
+      if stopped { stopped_turn_settled(w, engine, db, owner, data, outcome.key, outcome.turn, now_ms, gone=true) } else { engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(TURN_HANDED_OFF), now_ms) }
     }
     let asked = match (gone, owner.failover.handoff_pool, owner.failover.handoff_plane) {
       (Ok(rec), Some(pool), Some(plane)) => pool.submit(Job::HandoffWork(HandoffPoolJob::Activate(HandoffActivateJob::{
@@ -1012,8 +1011,11 @@ fn handle_pre_turn_exhausted_failed(
   // (its person stopped it meanwhile: it is neither gone on with nor said to have failed)
   stopped~ : Bool = false,
 ) -> Unit {
-  owner.failover.handoff_failed_at.set(key, now_ms)
-  owner.failover.handoff_skip_preturn.set(key, "skip")
+  // (one that a person called off did not fail: what waits yet may go there after all)
+  if !stopped {
+    owner.failover.handoff_failed_at.set(key, now_ms)
+    owner.failover.handoff_skip_preturn.set(key, "skip")
+  }
   let has_pending = match station_store::has_pending_db(db, key) {
     Ok(v) => v
     Err(_) => true

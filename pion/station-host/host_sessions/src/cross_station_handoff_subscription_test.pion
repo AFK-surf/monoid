@@ -556,8 +556,9 @@ test "handoff subscription: a stopped turn whose handoff went through is not tak
   let tok_c = owner.failover.handoff_in_flight.get("s-cok").unwrap_or(-1L)
   debug_assert(stop_session_at(db, owner, "s-cok", jobs, now + 1L, fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), "stop")
   let tid = match db.first("SELECT id FROM threads WHERE thread_ts='om_cok'", []) { Ok(Some(r)) => int_column(r, "id"); _ => panic("tid") }
-  let _ = db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','m-after','person','lin@example.com','after the stop',3)", [sql_db::int64_to_json(tid)])
-  hs_message(db, "s-cok", n=2)
+  // (its second entry is the station's, which told it at once that it was stopped)
+  jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,3,'message','m-after','person','lin@example.com','after the stop',3)", [sql_db::int64_to_json(tid)])
+  hs_message(db, "s-cok", n=3)
   // (the test's engine has no Feishu to post the thread's live card to as the turn ends: the session ends as a chat's)
   let _ = db.run("UPDATE sessions SET connect='chat' WHERE key='s-cok'", [])
   scope(w, fn(s : Scope) -> Unit {

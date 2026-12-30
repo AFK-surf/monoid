@@ -281,8 +281,8 @@ fn wait_let_go(owner : TurnOwner, key : String, way~ : Bool = false) -> Unit {
   let _ = owner.failover.turn_ends.kept_waits.remove(key)
   // (nothing goes on by itself here any more, whatever the store says yet: own_start.pion)
   let _ = owner.failover.looked_after.remove(key)
-  // (nor does it wait once the end of its turn is written, where that is owed yet)
-  let _ = owner.failover.owed.wait_stopped(key, way~)
+  // (nor does it wait once the end of its turn is written, where that is owed yet, nor go on elsewhere)
+  if owner.failover.owed.wait_stopped(key, way~) { moving_wait_stopped(owner, key) }
   own_try_over(owner, key)
   let _ = owner.failover.cap_queue.remove(key)
   let _ = owner.failover.cap_queue.jumped_turns.remove(key)
@@ -296,7 +296,7 @@ fn wait_let_go(owner : TurnOwner, key : String, way~ : Bool = false) -> Unit {
 // it that is not settled yet is called off: the station it goes to was told that it waits, and would go on with it.
 fn wait_stopped(owner : TurnOwner, key : String, held~ : Bool) -> Unit {
   clear_pending_held_stamp(owner, key)
-  cancel_in_flight_handoff(owner, key)
+  moving_wait_stopped(owner, key)
   if held {
     clear_failed_input(owner, key)
     let _ = owner.failover.held_said.remove(key)
