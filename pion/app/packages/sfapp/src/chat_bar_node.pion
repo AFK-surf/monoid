@@ -604,7 +604,7 @@ fn bar_archivable(r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView]) ->
 
 ///|
 /// Whether a chat has current web services (its bar's key to them), its jobs' summary `jobs` as the core says it.
-fn bar_has_jobs(jobs : () -> Option[codec::Json]) -> Bool {
+fn bar_has_jobs(jobs : () -> Option[core_bus::TypedChatJobsView]) -> Bool {
   sfbase::chat_jobs_has_services(jobs())
 }
 
@@ -988,8 +988,8 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
   let view = fn() { sfbase::chat_view_now(src, r) }
   let station_held = sfbase::chat_station_held(src, r)
   let station_now = fn() { if shows() { station_held.get() } else { None } }
-  let jobs_held = sfbase::topic_value_held(src, "chatJobs", sfbase::chat_jobs_summary_params(r))
-  let jobs = fn() { if shows() { jobs_held.get() } else { None } }
+  let jobs_held = sfbase::topic_typed_held(src, "chatJobs", sfbase::chat_jobs_summary_params(r), sfbase::chat_jobs_view)
+  let jobs = fn() { if shows() { jobs_held.get() } else { Option::None } }
   let via = fn() {
     guard shows() else { return "" }
     match station_now() {

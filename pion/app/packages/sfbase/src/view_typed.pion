@@ -503,3 +503,177 @@ pub fn settings_reply_suggest_seq(v : Option[codec::Json]) -> Option[Int64] {
 pub fn drive_browse_view(v : Option[codec::Json]) -> Option[core_bus::TypedDriveBrowseView] {
   match view_said("driveBrowse", v) { Some(core_bus::TypedView::DriveBrowse(x)) => Some(x); _ => Option::None }
 }
+
+/// A chat's services and background jobs (`chatJobs`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+/// For legacy JSON summaries with explicit `"hasServices": null` (and no `serviceAlarm` / empty `jobs`), preserves an
+/// empty service alarm rather than falling back to `alarm`; omitted `"hasServices"` keeps the `alarm` fallback.
+pub fn chat_jobs_view(v : Option[codec::Json]) -> Option[core_bus::TypedChatJobsView] {
+  match view_said("chatJobs", v) {
+    Some(core_bus::TypedView::ChatJobs(x)) => {
+      if view_typed_existing(v) is Option::None {
+        match v {
+          Some(codec::Json::Object(fields)) =>
+          if x.service_alarm is Option::None && x.jobs.items.length() == 0 && x.alarm is Some(_) {
+            match collections::ordered_map_get_mapkey(fields, "hasServices") {
+              Some(codec::Json::Null) => return Some(core_bus::TypedChatJobsView::{ ..x, service_alarm: Some("") })
+              _ => ()
+            }
+          }
+          _ => ()
+        }
+      }
+      Some(x)
+    }
+    _ => Option::None
+  }
+}
+
+fn tj_opt_str(m : collections::OrderedMap[String, codec::Json], k : String, v : Option[String]) -> Unit {
+  match v { Some(s) => m.set(k, codec::Json::String(s)); Option::None => () }
+}
+
+fn tj_opt_bool(m : collections::OrderedMap[String, codec::Json], k : String, v : Option[Bool]) -> Unit {
+  match v { Some(b) => m.set(k, if b { codec::Json::True } else { codec::Json::False }); Option::None => () }
+}
+
+fn tj_opt_i64(m : collections::OrderedMap[String, codec::Json], k : String, v : Option[Int64]) -> Unit {
+  match v { Some(n) => m.set(k, codec::Json::Number(n.to_double(), Option::None)); Option::None => () }
+}
+
+/// Pure struct-to-`codec::Json` projection for a single `TypedJob` (zero `parse_json` / `to_string`), used where
+/// `chatJobs` rows share `sfpages` job detail nodes with still-untyped `longJobs`/`jobs` topics.
+pub fn typed_job_json(j : core_bus::TypedJob) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  m.set("id", codec::Json::String(j.id))
+  m.set("session", codec::Json::String(j.session))
+  m.set("name", codec::Json::String(j.name))
+  m.set("state", codec::Json::String(j.state))
+  tj_opt_i64(m, "port", j.port)
+  m.set("command", codec::Json::String(j.command))
+  m.set("restarts", codec::Json::Number(j.restarts.to_double(), Option::None))
+  let ns : Array[codec::Json] = []
+  for n in j.notices.items {
+    let nm : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    nm.set("at", codec::Json::Number(n.at.to_double(), Option::None))
+    nm.set("text", codec::Json::String(n.text))
+    tj_opt_str(nm, "ago", n.ago)
+    tj_opt_str(nm, "clock", n.clock)
+    ns.push(codec::Json::Object(nm))
+  }
+  m.set("notices", codec::Json::Array(ns))
+  tj_opt_bool(m, "watch", j.watch)
+  tj_opt_str(m, "tone", j.tone)
+  tj_opt_bool(m, "service", j.service)
+  tj_opt_bool(m, "open", j.open)
+  tj_opt_str(m, "word", j.word)
+  match j.meta {
+    Some(parts) => {
+      let ps : Array[codec::Json] = []
+      for p in parts.items {
+        let pm : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        pm.set("text", codec::Json::String(p.text))
+        tj_opt_str(pm, "kind", p.kind)
+        ps.push(codec::Json::Object(pm))
+      }
+      m.set("meta", codec::Json::Array(ps))
+    }
+    Option::None => ()
+  }
+  tj_opt_str(m, "detail", j.detail)
+  tj_opt_str(m, "outputSaid", j.output_said)
+  tj_opt_str(m, "outputAgo", j.output_ago)
+  tj_opt_str(m, "outputSpan", j.output_span)
+  tj_opt_bool(m, "outputStale", j.output_stale)
+  tj_opt_str(m, "age", j.age)
+  tj_opt_str(m, "station", j.station)
+  tj_opt_str(m, "stationName", j.station_name)
+  match j.chat {
+    Some(c) => {
+      let cm : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      cm.set("id", codec::Json::String(c.id))
+      tj_opt_str(cm, "title", c.title)
+      cm.set("archived", if c.archived { codec::Json::True } else { codec::Json::False })
+      tj_opt_str(cm, "station", c.station)
+      tj_opt_bool(cm, "working", c.working)
+      m.set("chat", codec::Json::Object(cm))
+    }
+    Option::None => ()
+  }
+  tj_opt_str(m, "whereText", j.where_text)
+  match j.stop {
+    Some(s) => {
+      let sm : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      sm.set("call", codec::Json::String(s.call))
+      tj_opt_str(sm, "screen", s.screen)
+      tj_opt_str(sm, "terminal", s.terminal)
+      tj_opt_str(sm, "view", s.view)
+      sm.set("word", codec::Json::String(s.word))
+      m.set("stop", codec::Json::Object(sm))
+    }
+    Option::None => ()
+  }
+  tj_opt_str(m, "kind", j.kind)
+  tj_opt_str(m, "summary", j.summary)
+  tj_opt_str(m, "pulse", j.pulse)
+  match j.runs {
+    Some(runs) => {
+      let rs : Array[codec::Json] = []
+      for r in runs.items {
+        let rm : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+        rm.set("id", codec::Json::String(r.id))
+        rm.set("triggerKind", codec::Json::String(r.trigger_kind))
+        rm.set("at", codec::Json::Number(r.at.to_double(), Option::None))
+        tj_opt_i64(rm, "endedAt", r.ended_at)
+        rm.set("outcome", codec::Json::String(r.outcome))
+        rm.set("summary", codec::Json::String(r.summary))
+        tj_opt_str(rm, "turnId", r.turn_id)
+        tj_opt_i64(rm, "historyEntry", r.history_entry)
+        tj_opt_i64(rm, "messageSeq", r.message_seq)
+        tj_opt_i64(rm, "exitCode", r.exit_code)
+        tj_opt_str(rm, "clock", r.clock)
+        tj_opt_str(rm, "ago", r.ago)
+        tj_opt_str(rm, "durationText", r.duration_text)
+        rs.push(codec::Json::Object(rm))
+      }
+      m.set("runs", codec::Json::Array(rs))
+    }
+    Option::None => ()
+  }
+  tj_opt_i64(m, "runCount", j.run_count)
+  match j.schedule {
+    Some(sc) => {
+      let scm : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      scm.set("type", codec::Json::String(sc.schedule_type))
+      tj_opt_str(scm, "expr", sc.expr)
+      tj_opt_i64(scm, "everySec", sc.every_sec)
+      tj_opt_i64(scm, "atMs", sc.at_ms)
+      scm.set("tz", codec::Json::String(sc.tz))
+      scm.set("mode", codec::Json::String(sc.mode))
+      tj_opt_bool(scm, "paused", sc.paused)
+      tj_opt_i64(scm, "nextRunAt", sc.next_run_at)
+      m.set("schedule", codec::Json::Object(scm))
+    }
+    Option::None => ()
+  }
+  match j.schedule_view {
+    Some(sv) => {
+      let svm : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      svm.set("cadenceText", codec::Json::String(sv.cadence_text))
+      svm.set("paused", if sv.paused { codec::Json::True } else { codec::Json::False })
+      svm.set("tz", codec::Json::String(sv.tz))
+      svm.set("mode", codec::Json::String(sv.mode))
+      svm.set("modeText", codec::Json::String(sv.mode_text))
+      tj_opt_i64(svm, "nextAt", sv.next_at)
+      tj_opt_str(svm, "nextText", sv.next_text)
+      tj_opt_str(svm, "nextInText", sv.next_in_text)
+      tj_opt_str(svm, "status", sv.status)
+      tj_opt_str(svm, "statusText", sv.status_text)
+      tj_opt_str(svm, "statusTone", sv.status_tone)
+      tj_opt_str(svm, "runsText", sv.runs_text)
+      m.set("scheduleView", codec::Json::Object(svm))
+    }
+    Option::None => ()
+  }
+  tj_opt_str(m, "prompt", j.prompt)
+  codec::Json::Object(m)
+}

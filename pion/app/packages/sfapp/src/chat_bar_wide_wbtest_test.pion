@@ -179,7 +179,7 @@ fn wide_bar_renaming(title : String, stage? : String, error? : String) -> (Strin
 /// The chat's services and jobs: some, one died lately (`alarm`).
 fn wide_bar_jobs(alarm : String) -> (String, sfbase::Topic) -> sfbase::Topic {
   wide_bar_edit("chatJobs", fn(_) {
-    Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::String(alarm)), ("serviceAlarm", codec::Json::String(alarm))])))
+    Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::String(alarm)), ("serviceAlarm", codec::Json::String(alarm)), ("servicesNote", codec::Json::String("")), ("jobsNote", codec::Json::String("")), ("allText", codec::Json::String(""))])))
   })
 }
 

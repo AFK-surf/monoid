@@ -901,6 +901,74 @@ test "router views: connection normalizes unkeyed to Value+Delta against fixed w
   }
 }
 
+test "router views: chatJobs normalizes keyed=false/true without view tag, replays Delta, and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let make_cj = fn(bg : Int64, alarm : Option[String]) -> core_bus::TypedView {
+    core_bus::TypedView::ChatJobs(core_bus::TypedChatJobsView::{
+      jobs: core_bus::Rows::of([]),
+      has_jobs: Some(true),
+      has_services: Some(true),
+      service_alarm: alarm,
+      background_count: Some(bg),
+      alarm,
+      services_note: "",
+      jobs_note: "",
+      all_text: "",
+    })
+  }
+  let cur = [make_cj(1L, None)]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "chatJobs", params: [("station", base_codec::json_str("ws1/st1")), ("session", base_codec::json_str("k1")), ("summary", base_codec::json_bool(true))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "chatJobs" }, fn(_) { () })
+  let want0 = rv_parse_json("{\"jobs\":[],\"hasJobs\":true,\"hasServices\":true,\"backgroundCount\":1,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}")
+  let want1 = rv_parse_json("{\"jobs\":[],\"hasJobs\":true,\"hasServices\":true,\"serviceAlarm\":\"fail\",\"backgroundCount\":2,\"alarm\":\"fail\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}")
+  // 1. keyed=false: Value without "view": tag + Delta replay.
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed=false chatJobs first mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed=false chatJobs must not include view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value for chatJobs")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical unkeyed chatJobs refresh stays silent")
+  cur[0] = make_cj(2L, Some("fail"))
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply(want0, ops), want1), "keyed=false chatJobs delta replay mismatch")
+    }
+    _ => rv_must(false, "expected Delta on keyed=false chatJobs update")
+  }
+  // 2. keyed=true: Value without "view": tag + keyed Delta replay.
+  cur[0] = make_cj(1L, None)
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed=true chatJobs first mismatch")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed=true chatJobs must not include view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value for chatJobs")
+  }
+  cur[0] = make_cj(2L, Some("fail"))
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(want0, ops), want1), "keyed=true chatJobs delta replay mismatch")
+    }
+    _ => rv_must(false, "expected Delta on keyed=true chatJobs update")
+  }
+  // 3. Native bus stays CoreEvent::View(_, TypedView::ChatJobs(_)).
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ChatJobs(v))) => {
+      rv_must(v.background_count == Some(2L) && v.alarm == Some("fail"), "native chatJobs fields mismatch")
+    }
+    _ => rv_must(false, "native bus must receive TypedView::ChatJobs")
+  }
+}
+
 test "boardDrafts off-bus normalizes to Value + unkeyed Delta (no view tag) while native bus stays TypedView::BoardDrafts" {
   rv_must(wire_delta_view("boardDrafts", false), "boardDrafts must normalize unkeyed")
   rv_must(wire_delta_view("boardDrafts", true), "boardDrafts must normalize keyed")

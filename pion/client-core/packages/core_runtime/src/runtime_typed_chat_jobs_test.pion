@@ -1,0 +1,213 @@
+// Native typed-bus regression test for `chatJobs` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn rtcj_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtcj_take(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedChatJobsView], Int, Array[String], String) {
+  let out : Array[core_bus::TypedChatJobsView] = []
+  let mut waits = 0
+  let err_codes : Array[String] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatJobs(v)) => out.push(v)
+      core_bus::CoreFrameKind::Waiting(_) => waits += 1
+      core_bus::CoreFrameKind::Err(_, e) => {
+        let code = match base_codec::json_get(bo_base(e), "code") {
+          Some(base_codec::Json::Str(s)) => s
+          _ => ""
+        }
+        err_codes.push(code)
+      }
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      _ => other.write_string("?")
+    }
+  }
+  (out, waits, err_codes, other.to_string())
+}
+
+/// Strictly parse every non-marker line and reject any raw JSON frame whose top-level `id` matches `ids`.
+fn rtcj_no_raw_for(errs : Array[String], ids : Array[Int64], label : String) -> Unit {
+  for full in emitted_text().split("\n") {
+    if full.length() == 0 || full.code_unit_at(0) == 1 { continue }
+    match base_codec::json_parse(full) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+        Some(base_codec::Json::Num(n, _)) => {
+          let got_id = n.to_int64()
+          for id in ids {
+            rtcj_check(errs, got_id != id, label + " emitted raw JSON line for id " + id.to_string() + ": " + full)
+          }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+}
+
+test "runtime: chatJobs goes typed on the native bus (wait, initial, quiet, update, missing chat http_404)" {
+  let errs : Array[String] = []
+  let snap_dir = "/it".to_bytes()
+  let prev_st = unsafe { pion_core_accounts_read(bytes_data_ptr(snap_dir), snap_dir.length().to_int64()) }
+  let prev_raw : Option[String] = if prev_st == 1 {
+    Some(unsafe { ptr_to_string(pion_core_accounts_data(), pion_core_accounts_len()) })
+  } else {
+    None
+  }
+  let _ = snap_dir.length()
+  let rt = effect::Runtime::new()
+  let sqlite = sqlite_shell::SqliteShell::new(rt)
+  let h = Harness::new(rt=rt, sql_shell=Some(sqlite.sh))
+  sqlite.seed_empty_account("account-u-a")
+  match store::open_account_db(h.sh, "account-u-a") {
+    sql::SqlResult::Ok(handle) => handle.db.close()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  let _ = h.rt.run_ready()
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let _ = h.rt.run_ready()
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let st = IT_WS1 + "/" + IT_ST1
+  let _ = core_bus::enable(typed=true)
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
+
+  // 1) Exactly one Waiting frame before chats/chatJobs are confirmed.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":131,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + st + "\",\"thread\":7,\"summary\":true}}")
+  let _ = drain_and_emit(sess)
+  let f1 = rtc_frames()
+  let (t1, w1, e1, o1) = rtcj_take(f1, 131L)
+  rtcj_no_raw_for(errs, [131L], "waiting chatJobs")
+  rtcj_check(errs, t1.length() == 0 && w1 == 1 && e1.length() == 0 && o1 == "", "expected exactly 1 waiting before confirm: t=" + t1.length().to_string() + " w=" + w1.to_string() + " e=" + e1.length().to_string() + " o=" + o1)
+
+  // 2) Seed chat + session + agent job, mark chats & chatJobs confirmed -> emits exactly 1 TypedView::ChatJobs.
+  let _ = sess.core.db.run(
+    "INSERT OR REPLACE INTO chat(station,archived,id,ord,session,thread,json) VALUES (?,0,'c7',1,'s7',7,?)",
+    params=[base_codec::json_str(st), base_codec::json_str("{\"id\":\"c7\",\"session\":\"s7\",\"thread\":7,\"agents\":[{\"key\":\"a1\"}]}")],
+  )
+  let _ = sess.core.db.run(
+    "INSERT OR REPLACE INTO session(station,key,listed,summary) VALUES (?,'a1',1,'{}')",
+    params=[base_codec::json_str(st)],
+  )
+  rtcj_check(errs, store::session_detail_put(sess.core.db, st, "a1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("j1")),
+        ("name", base_codec::json_str("dev")),
+        ("state", base_codec::json_str("running")),
+        ("port", base_codec::json_int(3000)),
+      ]),
+    ])),
+  ])), "seed initial session_detail failed")
+  sess.core.db.invalidate_caches()
+  sess.core.note_station_link(st, sync::ConnectionState::Connected)
+  // 2a) Confirming chats alone leaves chatJobs waiting (1 Waiting, 0 Typed).
+  unsafe { pion_rt_test_emitted_clear() }
+  let _ = sess.core.confirm_station_auth_key(IT_WS1, "chats:" + st, gen, 2L)
+  let _ = drain_and_emit(sess)
+  let f2a = rtc_frames()
+  let (t2a, w2a, e2a, o2a) = rtcj_take(f2a, 131L)
+  rtcj_no_raw_for(errs, [131L], "chats-only confirm")
+  rtcj_check(errs, t2a.length() == 0 && w2a == 1 && e2a.length() == 0 && o2a == "", "expected 1 waiting after chats-only confirm: len=" + t2a.length().to_string() + " w=" + w2a.to_string() + " e=" + e2a.length().to_string() + " o=" + o2a)
+
+  // 2b) Confirming chatJobs emits exactly 1 TypedView::ChatJobs (0 Waiting).
+  unsafe { pion_rt_test_emitted_clear() }
+  let _ = sess.core.confirm_station_auth_key(IT_WS1, "chatJobs:" + st + "/7", gen, 2L)
+  emit_topic_refresh(sess, "chatJobs")
+  let _ = drain_and_emit(sess)
+  let f2 = rtc_frames()
+  let (t2, w2, e2, o2) = rtcj_take(f2, 131L)
+  rtcj_no_raw_for(errs, [131L], "initial typed chatJobs")
+  rtcj_check(errs, t2.length() == 1 && w2 == 0 && e2.length() == 0 && o2 == "", "expected exactly 1 typed chatJobs frame: len=" + t2.length().to_string() + " w=" + w2.to_string() + " e=" + e2.length().to_string() + " o=" + o2)
+  if t2.length() == 1 {
+    rtcj_check(errs, t2[0].has_jobs == Some(true) && t2[0].has_services == Some(true) && t2[0].background_count == Some(0L), "initial summary mismatch")
+  }
+
+  // 3) Unchanged refresh stays completely quiet.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "chatJobs")
+  let _ = drain_and_emit(sess)
+  let f3 = rtc_frames()
+  let (t3, w3, e3, o3) = rtcj_take(f3, 131L)
+  rtcj_no_raw_for(errs, [131L], "unchanged chatJobs")
+  rtcj_check(errs, t3.length() == 0 && w3 == 0 && e3.length() == 0 && o3 == "", "unchanged chatJobs must stay quiet: len=" + t3.length().to_string() + " w=" + w3.to_string() + " e=" + e3.length().to_string() + " o=" + o3)
+
+  // 4) Updating jobs emits exactly 1 new TypedView::ChatJobs.
+  let _ = store::session_detail_put(sess.core.db, st, "a1", base_codec::json_obj([
+    ("jobs", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("j1")),
+        ("name", base_codec::json_str("dev")),
+        ("state", base_codec::json_str("running")),
+        ("port", base_codec::json_int(3000)),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("j2")),
+        ("name", base_codec::json_str("build")),
+        ("state", base_codec::json_str("running")),
+      ]),
+    ])),
+  ]))
+  sess.core.db.invalidate_caches()
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "chatJobs")
+  let _ = drain_and_emit(sess)
+  let f4 = rtc_frames()
+  let (t4, w4, e4, o4) = rtcj_take(f4, 131L)
+  rtcj_no_raw_for(errs, [131L], "updated chatJobs")
+  rtcj_check(errs, t4.length() == 1 && w4 == 0 && e4.length() == 0 && o4 == "", "expected exactly 1 updated typed chatJobs frame: len=" + t4.length().to_string() + " w=" + w4.to_string() + " e=" + e4.length().to_string() + " o=" + o4)
+  if t4.length() == 1 {
+    rtcj_check(errs, t4[0].has_jobs == Some(true) && t4[0].has_services == Some(true) && t4[0].background_count == Some(1L), "updated summary bg count mismatch")
+  }
+
+  // 5) Missing pending chat yields exactly 1 Err(http_404) on 132 while 131 stays quiet.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":132,\"subscribe\":{\"topic\":\"chatJobs\",\"station\":\"" + st + "\",\"session\":\"new:missing\"}}")
+  let _ = drain_and_emit(sess)
+  let f5 = rtc_frames()
+  let (t5, w5, e5, o5) = rtcj_take(f5, 132L)
+  let (q5, qw5, qe5, qo5) = rtcj_take(f5, 131L)
+  rtcj_no_raw_for(errs, [131L, 132L], "missing chatJobs")
+  rtcj_check(errs, t5.length() == 0 && w5 == 0 && e5.length() == 1 && e5[0] == "http_404" && o5 == "", "expected single http_404 Err for missing new chat: t=" + t5.length().to_string() + " w=" + w5.to_string() + " e=" + e5.join(",") + " o=" + o5)
+  rtcj_check(errs, q5.length() == 0 && qw5 == 0 && qe5.length() == 0 && qo5 == "", "id 131 must stay quiet during 132 subscribe")
+
+  // Unconditionally stop session, dispose sqlite shell, and restore global typed-bus, session, accounts, and emitted state before any panic.
+  stop_runtime_session(sess)
+  sqlite.dispose()
+  core_bus::disable()
+  set_current_session(None)
+  match prev_raw {
+    Some(raw) => {
+      let bs = raw.to_bytes()
+      unsafe { pion_rt_test_accounts_set(bytes_data_ptr(bs), bs.length().to_int64()) }
+      let _ = bs.length()
+    }
+    None => {
+      let dbs = "/it".to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(dbs), dbs.length().to_int64()) }
+      let _ = dbs.length()
+    }
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}

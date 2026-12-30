@@ -1072,3 +1072,42 @@ test "lock_draft_view and lock_live_view decode typed values and enforce sensiti
   }
   if core_bus::view_is_sensitive(core_bus::TypedView::LockLive(true)) { panic("lockLive must not be sensitive") }
 }
+
+test "chat_jobs_view decodes native mark and JSON wire and rejects invalid payloads" {
+  let raw = "{\"jobs\":[{\"id\":\"j1\",\"session\":\"s1\",\"name\":\"dev\",\"state\":\"running\",\"port\":3000,\"command\":\"npm dev\",\"restarts\":0,\"notices\":[],\"service\":true,\"tone\":\"up\"}],\"hasJobs\":true,\"hasServices\":true,\"serviceAlarm\":\"fail\",\"backgroundCount\":1,\"alarm\":\"fail\",\"servicesNote\":\"1 up\",\"jobsNote\":\"\",\"allText\":\"all 1\"}"
+  guard chat_jobs_view(Some(tt_codec(raw))) is Some(v) else { panic("chat_jobs_view wire failed") }
+  if !chat_jobs_has_services(Some(v)) || chat_jobs_service_alarm(Some(v)) != "fail" || chat_jobs_background_count(Some(v)) != 1L {
+    panic("chat_jobs summary helpers mismatch")
+  }
+  let mark = codec::Json::String("chatJobs mark 1")
+  guard core_bus::view_read("chatJobs", raw) is Some(view) else { panic("chatJobs view_read") }
+  if core_bus::view_is_sensitive(view) { panic("chatJobs must not be sensitive") }
+  guard dl_marked(mark, view, fn() { chat_jobs_view(Some(mark)) }) == Some(v) else { panic("chatJobs native mark mismatch") }
+  let j0 = typed_job_json(v.jobs.items[0])
+  if settings::text(Some(j0), "id") != "j1" || !settings::flag(Some(j0), "service") || settings::text(Some(j0), "tone") != "up" {
+    panic("typed_job_json mismatch")
+  }
+  if chat_jobs_view(Option::None).is_some() || chat_jobs_view(Some(codec::Json::Null)).is_some() || chat_jobs_view(Some(tt_codec("{\"jobs\":[]}"))).is_some() {
+    panic("invalid chatJobs accepted")
+  }
+  // P2-3: valid u32 counts above i32 max remain positive Int64 values (never truncated to negative).
+  for n_str in ["2147483648", "4294967295"] {
+    let big_raw = "{\"jobs\":[],\"hasJobs\":true,\"hasServices\":false,\"backgroundCount\":" + n_str + ",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+    guard chat_jobs_view(Some(tt_codec(big_raw))) is Some(bv) else { panic("big backgroundCount decode failed: " + n_str) }
+    let want = if n_str == "2147483648" { 2147483648L } else { 4294967295L }
+    if chat_jobs_background_count(Some(bv)) != want {
+      panic("big backgroundCount mismatch for " + n_str)
+    }
+  }
+  // P2-4: explicit "hasServices": null keeps empty service alarm; omitted "hasServices" falls back to alarm.
+  let null_hs_raw = "{\"jobs\":[],\"hasServices\":null,\"alarm\":\"fail\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+  guard chat_jobs_view(Some(tt_codec(null_hs_raw))) is Some(nh) else { panic("null hasServices decode failed") }
+  if chat_jobs_service_alarm(Some(nh)) != "" {
+    panic("explicit hasServices:null must preserve empty service alarm, got " + chat_jobs_service_alarm(Some(nh)))
+  }
+  let omit_hs_raw = "{\"jobs\":[],\"alarm\":\"fail\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+  guard chat_jobs_view(Some(tt_codec(omit_hs_raw))) is Some(oh) else { panic("omitted hasServices decode failed") }
+  if chat_jobs_service_alarm(Some(oh)) != "fail" {
+    panic("omitted hasServices must fall back to alarm, got " + chat_jobs_service_alarm(Some(oh)))
+  }
+}

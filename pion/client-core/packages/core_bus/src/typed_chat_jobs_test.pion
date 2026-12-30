@@ -1,0 +1,89 @@
+import "json"
+
+fn cj_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("typed_chat_jobs_test: " + msg) }
+}
+
+fn cj_reject(raw : String, expected_field : String, label : String) -> Unit {
+  let mut msg = ""
+  match view_read_or("chatJobs", raw, fn(e) { msg = e }) {
+    None => ()
+    Some(_) => panic("typed_chat_jobs_test: expected reject for " + label + " (" + raw + ")")
+  }
+  cj_must(msg == expected_field, label + ": expected field `" + expected_field + "`, got `" + msg + "`")
+}
+
+test "typed_chat_jobs: full and summary round-trip, key order, omitted None, explicit null, unknown keys" {
+  let summary_raw = "{\"jobs\":[],\"hasJobs\":true,\"hasServices\":true,\"serviceAlarm\":\"fail\",\"backgroundCount\":3,\"alarm\":\"fail\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+  guard view_read("chatJobs", summary_raw) is Some(TypedView::ChatJobs(sv)) else { panic("decode summary failed") }
+  cj_must(sv.jobs.items.length() == 0, "summary jobs empty")
+  cj_must(sv.has_jobs == Some(true) && sv.has_services == Some(true), "summary bools")
+  cj_must(sv.service_alarm == Some("fail") && sv.alarm == Some("fail"), "summary alarms")
+  cj_must(sv.background_count == Some(3L), "summary bg count")
+  let (tname, ttext) = view_text(TypedView::ChatJobs(sv))
+  cj_must(tname == "chatJobs" && ttext == summary_raw, "summary byte-for-byte mismatch: " + ttext)
+
+  let minimal_raw = "{\"jobs\":[],\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+  guard view_read("chatJobs", minimal_raw) is Some(TypedView::ChatJobs(mv)) else { panic("decode minimal failed") }
+  cj_must(mv.has_jobs is None && mv.has_services is None && mv.service_alarm is None && mv.background_count is None && mv.alarm is None, "minimal optionals none")
+  cj_must(view_text(TypedView::ChatJobs(mv)).1 == minimal_raw, "minimal omits None")
+
+  let explicit_nulls = "{\"jobs\":[],\"hasJobs\":null,\"hasServices\":null,\"serviceAlarm\":null,\"backgroundCount\":null,\"alarm\":null,\"servicesNote\":\"1 up\",\"jobsNote\":\"2 live\",\"allText\":\"all 3\",\"extraUnknown\":[1,{\"x\":true}]}"
+  guard view_read("chatJobs", explicit_nulls) is Some(TypedView::ChatJobs(nv)) else { panic("decode explicit nulls failed") }
+  cj_must(nv.has_jobs is None && nv.has_services is None && nv.service_alarm is None && nv.background_count is None && nv.alarm is None, "explicit nulls read as None")
+  cj_must(nv.services_note == "1 up" && nv.jobs_note == "2 live" && nv.all_text == "all 3", "notes preserved")
+  cj_must(view_text(TypedView::ChatJobs(nv)).1 == "{\"jobs\":[],\"servicesNote\":\"1 up\",\"jobsNote\":\"2 live\",\"allText\":\"all 3\"}", "unknown dropped and nulls omitted")
+
+  // Full job reusing core_bus::TypedJob.
+  let job_raw = "{\"jobs\":[{\"id\":\"j1\",\"session\":\"s1\",\"name\":\"dev\",\"state\":\"running\",\"port\":3000,\"command\":\"npm dev\",\"restarts\":1,\"notices\":[{\"at\":1791276000000,\"text\":\"ready\",\"ago\":\"1m\",\"clock\":\"12:00\"}],\"service\":true,\"tone\":\"up\"}],\"servicesNote\":\"1 up\",\"jobsNote\":\"\",\"allText\":\"all 1\"}"
+  guard view_read("chatJobs", job_raw) is Some(TypedView::ChatJobs(jv)) else { panic("decode full job failed") }
+  cj_must(jv.jobs.items.length() == 1, "one job")
+  let j0 = jv.jobs.items[0]
+  cj_must(j0.id == "j1" && j0.port == Some(3000L) && j0.restarts == 1L && j0.notices.items.length() == 1 && j0.notices.items[0].at == 1791276000000L, "job fields")
+  let reencoded = view_text(TypedView::ChatJobs(jv)).1
+  cj_must(!reencoded.contains(":null"), "view_text strips null fields inside TypedJob: " + reencoded)
+  guard view_read("chatJobs", reencoded) is Some(TypedView::ChatJobs(jv2)) else { panic("re-decode failed") }
+  cj_must(typed_view_same(TypedView::ChatJobs(jv), TypedView::ChatJobs(jv2)), "same after round-trip")
+  cj_must(!typed_view_same(TypedView::ChatJobs(jv), TypedView::ChatJobs(mv)), "different views not same")
+  cj_must(is_view_topic("chatJobs"), "is_view_topic(chatJobs)")
+  cj_must(!view_is_sensitive(TypedView::ChatJobs(jv)), "chatJobs is not sensitive")
+}
+
+test "typed_chat_jobs: backgroundCount exact u32 bounds and rejects float/exponent/negative/overflow" {
+  guard view_read("chatJobs", "{\"jobs\":[],\"backgroundCount\":0,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}") is Some(TypedView::ChatJobs(z)) else { panic("0 rejected") }
+  cj_must(z.background_count == Some(0L), "0 parsed")
+  guard view_read("chatJobs", "{\"jobs\":[],\"backgroundCount\":4294967295,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}") is Some(TypedView::ChatJobs(mx)) else { panic("u32 max rejected") }
+  cj_must(mx.background_count == Some(4294967295L), "u32 max parsed")
+  cj_must(view_text(TypedView::ChatJobs(mx)).1 == "{\"jobs\":[],\"backgroundCount\":4294967295,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}", "u32 max exact text")
+
+  for bad in ["-1", "4294967296", "1.0", "1e2", "1.0000000000000001", "4294967295.0000001", "\"1\"", "true"] {
+    cj_reject("{\"jobs\":[],\"backgroundCount\":" + bad + ",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}", "backgroundCount", "backgroundCount=" + bad)
+  }
+}
+
+test "typed_chat_jobs: duplicate keys (plain, unicode-escaped, null-then-value) and missing required keys" {
+  let dups = [
+    ("plain jobs", "{\"jobs\":[],\"jobs\":[],\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("plain alarm", "{\"jobs\":[],\"alarm\":\"fail\",\"alarm\":\"restart\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("plain backgroundCount", "{\"jobs\":[],\"backgroundCount\":1,\"backgroundCount\":2,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("plain servicesNote", "{\"jobs\":[],\"servicesNote\":\"a\",\"servicesNote\":\"b\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("escaped backgroundCount", "{\"jobs\":[],\"background\\u0043ount\":1,\"backgroundCount\":2,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("escaped alarm", "{\"jobs\":[],\"\\u0061larm\":\"fail\",\"alarm\":\"restart\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("null then hasJobs", "{\"jobs\":[],\"hasJobs\":null,\"hasJobs\":true,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("null then hasServices", "{\"jobs\":[],\"hasServices\":null,\"hasServices\":false,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("null then serviceAlarm", "{\"jobs\":[],\"serviceAlarm\":null,\"serviceAlarm\":\"fail\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("null then backgroundCount", "{\"jobs\":[],\"backgroundCount\":null,\"backgroundCount\":0,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+    ("null then alarm", "{\"jobs\":[],\"alarm\":null,\"alarm\":\"fail\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"),
+  ]
+  for pair in dups {
+    let res : Result[TypedChatJobsView, json::DecodeError] = json::from_str(pair.1)
+    match res {
+      Err(e) => cj_must(e.kind is json::DecodeErrorKind::Duplicate, pair.0 + " expected Duplicate, got " + e.reason)
+      Ok(_) => panic("typed_chat_jobs_test: duplicate not rejected: " + pair.0)
+    }
+  }
+  cj_reject("{\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}", "jobs", "missing jobs")
+  cj_reject("{\"jobs\":[],\"jobsNote\":\"\",\"allText\":\"\"}", "servicesNote", "missing servicesNote")
+  cj_reject("{\"jobs\":[],\"servicesNote\":\"\",\"allText\":\"\"}", "jobsNote", "missing jobsNote")
+  cj_reject("{\"jobs\":[],\"servicesNote\":\"\",\"jobsNote\":\"\"}", "allText", "missing allText")
+}

@@ -133,6 +133,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::DriveBrowse(_)) => "driveBrowse;" + head.stringify()
     Some(core_bus::TypedView::LockDraft(_)) => "lockDraft;" + head.stringify()
     Some(core_bus::TypedView::LockLive(_)) => "lockLive;" + head.stringify()
+    Some(core_bus::TypedView::ChatJobs(_)) => "chatJobs;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1775,6 +1776,33 @@ test "lockDraft and lockLive typed views: native view_mark heads round-trip thro
       }
     }
     _ => panic("lockLive not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "chatJobs typed view: native view_mark head round-trips through typed_of" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("chatJobs")
+  let raw = "{\"jobs\":[],\"hasJobs\":true,\"hasServices\":true,\"serviceAlarm\":\"fail\",\"backgroundCount\":2,\"alarm\":\"fail\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+  guard core_bus::view_read("chatJobs", raw) is Some(core_bus::TypedView::ChatJobs(snap)) else { panic("bad chatJobs view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::ChatJobs(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("chatJobs not taken") }
+  guard s.value is Some(head) else { panic("missing chatJobs head") }
+  if tw_rows(s.value) != "chatJobs;" + head.stringify() {
+    panic("tw_rows chatJobs mismatch")
+  }
+  match typed_of(head) {
+    Some(core_bus::TypedView::ChatJobs(v)) => {
+      if !physical_equal(v, snap) || core_bus::view_is_sensitive(core_bus::TypedView::ChatJobs(v)) || core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1 != raw {
+        panic("chatJobs round-trip mismatch")
+      }
+    }
+    _ => panic("chatJobs not found by head")
   }
   tw_off()
   serve_end()

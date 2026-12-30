@@ -236,7 +236,7 @@ test "大屏, 中屏: the services' popover shows only web services (a service a
 ///|
 test "大屏, 中屏: background-only chat hides the web services pill and shows 后台任务 in 对话信息" {
   let bg_only = wide_bar_edit("chatJobs", fn(_) {
-    Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::False), ("backgroundCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::Null), ("serviceAlarm", codec::Json::Null)])))
+    Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::False), ("backgroundCount", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("jobs", codec::Json::Array([])), ("alarm", codec::Json::Null), ("serviceAlarm", codec::Json::Null), ("servicesNote", codec::Json::String("")), ("jobsNote", codec::Json::String("")), ("allText", codec::Json::String(""))])))
   })
   for win in pops_windows {
     let calls : Array[Made] = []
@@ -383,7 +383,7 @@ test "agent card opens the desktop jobs tab with only a monitor" {
   let calls : Array[Made] = []
   let monitor = "正在监控：定时 · 每小时"
   let jobs = wide_bar_edit("chatJobs", fn(_) {
-    Some(codec::Json::Object(collections::ordered_map_from_array([("hasJobs", codec::Json::True), ("hasServices", codec::Json::False)])))
+    Some(codec::Json::Object(collections::ordered_map_from_array([("jobs", codec::Json::Array([])), ("hasJobs", codec::Json::True), ("hasServices", codec::Json::False), ("servicesNote", codec::Json::String("")), ("jobsNote", codec::Json::String("")), ("allText", codec::Json::String(""))])))
   })
   let agent = wide_bar_edit("agentCard", fn(card) {
     match card {

@@ -367,6 +367,72 @@ test "topic_typed_held retains decoded struct across native-bus eviction, dedupl
 }
 
 ///|
+test "chatJobs topic_typed_held survives native-bus eviction and disconnected re-read without last_said" {
+  kept_reset()
+  last_said_set([])
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/asked_again_wbtest_test.pion:368@stillfail")
+  let raw1 = "{\"jobs\":[],\"hasJobs\":true,\"hasServices\":true,\"serviceAlarm\":\"fail\",\"backgroundCount\":1,\"alarm\":\"fail\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+  let raw2 = "{\"jobs\":[],\"hasJobs\":true,\"hasServices\":false,\"backgroundCount\":2,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+  guard core_bus::view_read("chatJobs", raw1) is Some(view1) && view1 is core_bus::TypedView::ChatJobs(s1) else { panic("cj view1") }
+  guard core_bus::view_read("chatJobs", raw1) is Some(view1_dup) else { panic("cj view1_dup") }
+  guard core_bus::view_read("chatJobs", raw2) is Some(view2) && view2 is core_bus::TypedView::ChatJobs(s2) else { panic("cj view2") }
+  let mark1 = codec::Json::String("view 30")
+  let mark2 = codec::Json::String("view 31")
+  let mark3 = codec::Json::String("view 32")
+  let bus : signals::Ref[Array[(codec::Json, core_bus::TypedView)]] = signals::ref_new([(mark1, view1)])
+  let was_lookup = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    for p in bus.v {
+      if physical_equal(p.0, v) { return Some(p.1) }
+    }
+    was_lookup(v)
+  }
+  let val_ : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(mark1))
+  let err : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let rev = signals::signal(0)
+  let src = held_test_source(val_, err, rev)
+  let r = ChatRef::{ station: "ws1/st1", session: "s1", title: "demo", station_name: "Willow" }
+
+  let held = topic_typed_held(src, "chatJobs", chat_jobs_summary_params(r), chat_jobs_view)
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    held.get() |> ignore
+    runs.v += 1
+  }, loc="src/sfbase/asked_again_wbtest_test.pion:397@stillfail")
+  guard held.get() is Some(first) && runs.v == 1 && first == s1 && chat_jobs_has_services(Some(first)) && chat_jobs_service_alarm(Some(first)) == "fail" else { panic("initial chatJobs decode") }
+
+  // Evict native-bus handle and enter (None, None) re-ask while observed: retains decoded struct.
+  bus.v = []
+  val_.v = Option::None
+  rev.set(1)
+  guard held.get() is Some(retained) && runs.v == 1 && physical_equal(retained, first) && chat_jobs_has_services(Some(retained)) && chat_jobs_service_alarm(Some(retained)) == "fail" else { panic("evicted chatJobs handle must stay retained") }
+
+  // Disconnect observer, re-read (like leaving and re-entering a page), then re-attach.
+  stop()
+  guard held.get() is Some(again) && physical_equal(again, first) && chat_jobs_has_services(Some(again)) && chat_jobs_service_alarm(Some(again)) == "fail" else { panic("evicted chatJobs lost after disconnect") }
+  runs.v = 0
+  let stop = signals::effect(fn() {
+    held.get() |> ignore
+    runs.v += 1
+  }, loc="src/sfbase/asked_again_wbtest_test.pion:413@stillfail")
+
+  // Equal new mark deduplicates; distinct value updates.
+  bus.v = [(mark2, view1_dup)]
+  val_.v = Some(mark2)
+  rev.set(2)
+  if runs.v != 1 || held.get() != Some(s1) { panic("equal chatJobs handle re-ran downstream") }
+  bus.v = [(mark3, view2)]
+  val_.v = Some(mark3)
+  rev.set(3)
+  if runs.v != 2 || held.get() != Some(s2) { panic("distinct chatJobs update missing") }
+
+  stop()
+  chats_typed_lookup.v = was_lookup
+  last_said_set([])
+  kept_reset()
+}
+
+///|
 test "chat_feedback_held survives native-bus eviction across (None, None) re-asks without last_said" {
   kept_reset()
   last_said_set([])

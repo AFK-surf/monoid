@@ -2,6 +2,7 @@
 // 1:1 with `client/core-ts/src/jobs.ts` (`shown`, `chatJobs`, `longJobs`, `longNext`, `remoteOwner`, `nextChange`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 pub let JOB_NEWS_MS : Double = 86400000.0
@@ -465,8 +466,8 @@ pub fn job_pulse(runs : Array[base_codec::Json]) -> String {
   sb.to_string()
 }
 
-/// `jobs.ts` `chatJobs`: `(view_json, next_ms_opt)`.
-pub fn chat_jobs(chat : base_codec::Json, c : PresentClock, summary : Bool = false) -> (base_codec::Json, Option[Double]) {
+/// `jobs.ts` `chatJobs`: `(view, next_ms_opt)`.
+pub fn chat_jobs(chat : base_codec::Json, c : PresentClock, summary : Bool = false) -> (Option[core_bus::TypedChatJobsView], Option[Double]) {
   let all : Array[base_codec::Json] = []
   for agent in cj_arr(chat, "agents") {
     for job in cj_arr(agent, "jobs") { all.push(job) }
@@ -483,7 +484,7 @@ pub enum JobSummaryItem {
 fn chat_jobs_summary_build(
   items : Array[JobSummaryItem],
   now : Double,
-) -> (base_codec::Json, Option[Double]) {
+) -> (core_bus::TypedChatJobsView, Option[Double]) {
   let min_opt = fn(cur : Option[Double], v : Double) -> Option[Double] {
     match cur {
       None => Some(v)
@@ -532,25 +533,25 @@ fn chat_jobs_summary_build(
       }
     }
   }
-  let v = base_codec::json_obj([
-    ("jobs", base_codec::json_arr([])),
-    ("hasJobs", base_codec::json_bool(has_jobs)),
-    ("hasServices", base_codec::json_bool(has_services)),
-    ("backgroundCount", base_codec::json_int(bg_count)),
-    ("alarm", match alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-    ("serviceAlarm", match svc_alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-    ("servicesNote", base_codec::json_str("")),
-    ("jobsNote", base_codec::json_str("")),
-    ("allText", base_codec::json_str("")),
-  ])
+  let v = core_bus::TypedChatJobsView::{
+    jobs: core_bus::Rows::of([]),
+    has_jobs: Some(has_jobs),
+    has_services: Some(has_services),
+    service_alarm: svc_alarm,
+    background_count: Some(bg_count.to_int64()),
+    alarm,
+    services_note: "",
+    jobs_note: "",
+    all_text: "",
+  }
   (v, next)
 }
 
-pub fn chat_jobs_summary_of(items : Array[JobSummaryItem], c : PresentClock) -> (base_codec::Json, Option[Double]) {
+pub fn chat_jobs_summary_of(items : Array[JobSummaryItem], c : PresentClock) -> (core_bus::TypedChatJobsView, Option[Double]) {
   chat_jobs_summary_build(items, c.now.to_double())
 }
 
-pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : Bool = false) -> (base_codec::Json, Option[Double]) {
+pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : Bool = false) -> (Option[core_bus::TypedChatJobsView], Option[Double]) {
   let now = c.now.to_double()
   let lang = c.lang
   let min_opt = fn(cur : Option[Double], v : Double) -> Option[Double] {
@@ -562,7 +563,8 @@ pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : B
   if summary {
     let items : Array[JobSummaryItem] = []
     for job in all { items.push(JobSummaryItem::Full(job)) }
-    return chat_jobs_summary_build(items, now)
+    let (v, next) = chat_jobs_summary_build(items, now)
+    return (Some(v), next)
   }
   let mut next : Option[Double] = None
   for j in all {
@@ -619,21 +621,29 @@ pub fn chat_jobs_of(all : Array[base_codec::Json], c : PresentClock, summary : B
   }
   let services_note = pt_join(svc_parts, i18n::tr(lang, "core-logic.jobs.list_sep"))
   let jobs_note = if live_tasks == 0 { "" } else { i18n::tr(lang, "core-logic.jobs.live_count", [("n", live_tasks.to_string())]) }
-  let shown_jobs : Array[base_codec::Json] = []
+  let job_count = jobs.length()
+  let shown_jobs : Array[core_bus::TypedJob] = []
   for j in jobs {
     // Older station replies can identify the job's chat by a bare ID. The card schema uses a chat object.
     let input = if cj_is_obj(cj_at(j, "chat")) { j } else { cj_without(j, "chat") }
     // (a schedule's prompt is its own page's alone, never a list's, whatever a station's event carried)
-    shown_jobs.push(job_shown(job_listed(input), c))
+    match typed_job_shown(job_listed(input), c) {
+      Some(tj) => shown_jobs.push(tj)
+      None => return (None, next)
+    }
   }
-  let v = base_codec::json_obj([
-    ("alarm", match alarm { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-    ("servicesNote", base_codec::json_str(services_note)),
-    ("jobsNote", base_codec::json_str(jobs_note)),
-    ("allText", base_codec::json_str(i18n::tr(lang, "core-logic.jobs.all", [("n", jobs.length().to_string())]))),
-    ("jobs", base_codec::json_arr(shown_jobs)),
-  ])
-  (v, next)
+  let v = core_bus::TypedChatJobsView::{
+    jobs: core_bus::Rows::of(shown_jobs),
+    has_jobs: None,
+    has_services: None,
+    service_alarm: None,
+    background_count: None,
+    alarm,
+    services_note,
+    jobs_note,
+    all_text: i18n::tr(lang, "core-logic.jobs.all", [("n", job_count.to_string())]),
+  }
+  (Some(v), next)
 }
 
 /// `jobs.ts` `remoteOwner`: `remote:<workspace>:<station>:<session>` -> `Some((ws + "/" + station, session))`.

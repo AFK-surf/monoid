@@ -175,7 +175,7 @@ pub fn unified_jobs(every : Bool) -> codec::Json {
     ("meta", codec::Json::Array([js_obj([("text", js_str(running)), ("kind", js_str("word"))]), js_obj([("text", js_str("  " + age))])])),
   ])
   if !every {
-    return js_obj([("jobs", codec::Json::Array([web, first, task])), ("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("backgroundCount", js_num(2.0))])
+    return js_obj([("jobs", codec::Json::Array([web, first, task])), ("hasJobs", codec::Json::True), ("hasServices", codec::Json::True), ("backgroundCount", js_num(2.0)), ("servicesNote", js_str(js_w("1 个在线", "1 up"))), ("jobsNote", js_str(js_w("2 个运行中", "2 running"))), ("allText", js_str(js_w("全部 3 个", "All 3")))])
   }
   let first = if fix_schedule_manual.v > 0 {
     wf_with(first, [("notices", codec::Json::Array([js_obj([("text", js_str(js_w("构建通过", "Build passed"))), ("ago", js_str(js_w("刚刚", "now")))])]))])

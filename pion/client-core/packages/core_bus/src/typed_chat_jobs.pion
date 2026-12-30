@@ -1,0 +1,157 @@
+// A chat's services and background jobs (`chatJobs`, `shared/shapes/history.ts` `ChatJobsView`), as the core makes it
+// and the app reads it, whole (`view_pipe.pion`). Reuses `TypedJob` from `typed_chat.pion` directly; zero
+// `base_codec::Json`. All 5 optional fields (`hasJobs`, `hasServices`, `serviceAlarm`, `backgroundCount`, `alarm`)
+// omit `None` on write and accept both omitted keys and explicit `null` on read.
+// Duplicate known keys (plain, `\uXXXX` escaped equivalent, or explicit `null` followed by the same key) are rejected
+// via `seen` bitmask returning `r.duplicate_key()`. `backgroundCount` (`u32`) uses exact integer parsing via
+// `r.read_int_in(0L, 4294967295L, "u32")`.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedChatJobsView {
+  pub jobs : Rows[TypedJob]
+  pub has_jobs : Option[Bool]
+  pub has_services : Option[Bool]
+  pub service_alarm : Option[String]
+  pub background_count : Option[Int64]
+  pub alarm : Option[String]
+  pub services_note : String
+  pub jobs_note : String
+  pub all_text : String
+}
+
+pub impl json::WriteJson for TypedChatJobsView {
+  fn write_json(self : TypedChatJobsView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"jobs\":")
+    self.jobs.write_json(sb)
+    match self.has_jobs {
+      Some(b) => {
+        sb.write_string(",\"hasJobs\":")
+        sb.write_string(if b { "true" } else { "false" })
+      }
+      None => ()
+    }
+    match self.has_services {
+      Some(b) => {
+        sb.write_string(",\"hasServices\":")
+        sb.write_string(if b { "true" } else { "false" })
+      }
+      None => ()
+    }
+    match self.service_alarm {
+      Some(s) => {
+        sb.write_string(",\"serviceAlarm\":")
+        json::write_json_string(sb, s)
+      }
+      None => ()
+    }
+    match self.background_count {
+      Some(n) => {
+        sb.write_string(",\"backgroundCount\":")
+        n.write_json(sb)
+      }
+      None => ()
+    }
+    match self.alarm {
+      Some(s) => {
+        sb.write_string(",\"alarm\":")
+        json::write_json_string(sb, s)
+      }
+      None => ()
+    }
+    sb.write_string(",\"servicesNote\":")
+    json::write_json_string(sb, self.services_note)
+    sb.write_string(",\"jobsNote\":")
+    json::write_json_string(sb, self.jobs_note)
+    sb.write_string(",\"allText\":")
+    json::write_json_string(sb, self.all_text)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedChatJobsView {
+  fn read_json(r : json::Reader) -> Result[TypedChatJobsView, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int64 = 0L
+    let mut jobs : Option[Rows[TypedJob]] = None
+    let mut has_jobs : Option[Bool] = None
+    let mut has_services : Option[Bool] = None
+    let mut service_alarm : Option[String] = None
+    let mut background_count : Option[Int64] = None
+    let mut alarm : Option[String] = None
+    let mut services_note : String = ""
+    let mut jobs_note : String = ""
+    let mut all_text : String = ""
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "jobs" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          jobs = Some(json::at_key(Rows::read_json(r), k)?)
+        }
+        "hasJobs" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          has_jobs = read_opt_bool(r, k)?
+        }
+        "hasServices" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          has_services = read_opt_bool(r, k)?
+        }
+        "serviceAlarm" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          service_alarm = read_opt_str(r, k)?
+        }
+        "backgroundCount" => {
+          if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16L
+          background_count = if r.take_null() {
+            None
+          } else {
+            Some(json::at_key(r.read_int_in(0L, 4294967295L, "u32"), k)?)
+          }
+        }
+        "alarm" => {
+          if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 32L
+          alarm = read_opt_str(r, k)?
+        }
+        "servicesNote" => {
+          if (seen & 64L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 64L
+          services_note = json::at_key(r.read_string(), k)?
+        }
+        "jobsNote" => {
+          if (seen & 128L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 128L
+          jobs_note = json::at_key(r.read_string(), k)?
+        }
+        "allText" => {
+          if (seen & 256L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 256L
+          all_text = json::at_key(r.read_string(), k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let jobs = match jobs { Some(v) => v; None => return Err(r.missing_key("jobs")) }
+    if (seen & 64L) == 0L { return Err(r.missing_key("servicesNote")) }
+    if (seen & 128L) == 0L { return Err(r.missing_key("jobsNote")) }
+    if (seen & 256L) == 0L { return Err(r.missing_key("allText")) }
+    Ok(TypedChatJobsView::{
+      jobs,
+      has_jobs,
+      has_services,
+      service_alarm,
+      background_count,
+      alarm,
+      services_note,
+      jobs_note,
+      all_text,
+    })
+  }
+}

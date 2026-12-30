@@ -57,8 +57,14 @@ impl collections::MapKey for JobsTabRow {
 fn jobs_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, foot_card : () -> ui::Style, service : (String) -> Unit) -> Unit {
   let own = jobs_own_here()
   let station = sfbase::chat_live_station(src, r)
-  let view = fn() { src.topic("chatJobs", sfbase::chat_params(r)).get().value }
-  let jobs = fn() { settings::items(view(), "jobs") }
+  let view = fn() { sfbase::chat_jobs_view(src.topic("chatJobs", sfbase::chat_params(r)).get().value) }
+  let jobs_sig = signals::computed(fn(_) -> Array[codec::Json] {
+    match view() {
+      Some(tv) => collections::arr_map(tv.jobs.items.to_array(), sfbase::typed_job_json)
+      Option::None => []
+    }
+  }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+  let jobs = fn() -> Array[codec::Json] { jobs_sig.get() }
   let job_of = fn(id : String) { collections::arr_iter(jobs()).find_first(fn(j) { settings::text(Some(j), "id") == id }) }
   let of_kind = fn(group : String) {
     collections::arr_map(collections::arr_filter(jobs(), fn(j) { sfpages::job_group(Some(j)) == group }), fn(j) { settings::text(Some(j), "id") })

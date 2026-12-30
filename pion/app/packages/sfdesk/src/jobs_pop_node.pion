@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -20,25 +21,32 @@ import "view"
 /// bar's summary of it (`summary`: whether it has any) as `summary` says: a service pressed opens its tab (`service`),
 /// one that failed and the rest the 任务 tab at it (`tab`, "" none). Said to have none only where the core says so (the
 /// list come empty, or the summary saying none while it comes), never while nothing is said yet: nothing shows then.
-fn jobs_pop_node(v : view::View, src : sfbase::Source, station : String, view : () -> Option[codec::Json], summary : () -> Option[codec::Json], service : (String) -> Unit, tab : (String) -> Unit, services_only? : Bool) -> Unit {
+fn jobs_pop_node(v : view::View, src : sfbase::Source, station : String, view : () -> Option[core_bus::TypedChatJobsView], summary : () -> Option[core_bus::TypedChatJobsView], service : (String) -> Unit, tab : (String) -> Unit, services_only? : Bool) -> Unit {
   let services_only = match services_only { Some(x) => x, None => false }
 
   let tips = match sf::panel_tips_of(v) {
     Some(t) => t
     Option::None => sf::TipLayer::new(fn() { Option::None })
   }
-  let jobs = fn() { settings::items(view(), "jobs") }
-  let shown_jobs = fn() { if services_only { collections::arr_filter(jobs(), fn(j) { settings::flag(Some(j), "service") }) } else { jobs() } }
+  let jobs_sig = signals::computed(fn(_) -> Array[codec::Json] {
+    match view() {
+      Some(tv) => collections::arr_map(tv.jobs.items.to_array(), sfbase::typed_job_json)
+      Option::None => []
+    }
+  }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
+  let jobs = fn() -> Array[codec::Json] { jobs_sig.get() }
+  let shown_jobs = fn() {
+    match view() {
+      Some(tv) => if services_only { collections::arr_filter(tv.jobs.items.to_array(), fn(j) { j.service.unwrap_or(false) }).length() } else { tv.jobs.items.length() }
+      Option::None => 0
+    }
+  }
   // (0 nothing said yet, 1 none, 2 its jobs)
   let shows = fn() {
     match (view(), summary()) {
-      (Some(_), _) => if shown_jobs().length() == 0 { 1 } else { 2 }
-      (None, sum) if (match sum { Some(.Object(s)) => ((if services_only {
-        !sfbase::chat_jobs_has_services(sum)
-      } else {
-        collections::ordered_map_get_mapkey(s, "hasJobs") is Some(.False)
-      })), _ => false }) => match sum { Some(.Object(s)) => 1, _ => panic("unreachable") }
-      (None, _) => 0
+      (Some(_), _) => if shown_jobs() == 0 { 1 } else { 2 }
+      (Option::None, Some(sum)) if (if services_only { !sfbase::chat_jobs_has_services(Some(sum)) } else { sum.has_jobs == Some(false) }) => 1
+      (Option::None, _) => 0
     }
   }
   // (transitioning an open popover from its initial loading state (0) into its jobs or empty view grows smoothly within it)
@@ -74,7 +82,7 @@ fn jobs_pop_node(v : view::View, src : sfbase::Source, station : String, view : 
       let group = fn(kind : String) {
         list.show(fn() { of_kind(kind).length() > 0 }, fn(g) {
           sf::style_node(g, fn() { jobs_group() }, loc="src/sfdesk/jobs_pop_node.pion@stillfail")
-          jobs_pop_head(g, sfpages::job_group_title(kind), fn() { if kind == "services" { settings::text(view(), "servicesNote") } else { "" } })
+          jobs_pop_head(g, sfpages::job_group_title(kind), fn() { if kind == "services" { match view() { Some(tv) => tv.services_note; Option::None => "" } } else { "" } })
           g.each(fn() { of_kind(kind) }, fn(id) { id }, fn(row, said) {
             let id = said.untracked()
             let job = fn() { by_id.get(id) }
@@ -106,7 +114,7 @@ fn jobs_pop_node(v : view::View, src : sfbase::Source, station : String, view : 
         if services_only {
           sf::t("web-main.jobs.inPanel")
         } else {
-          settings::text(view(), "allText") + " · " + sf::t("web-main.jobs.inPanel")
+          (match view() { Some(tv) => tv.all_text; Option::None => "" }) + " · " + sf::t("web-main.jobs.inPanel")
         }
       }
       sf::action_box_node(foot, words, fn(_) { tab("") }, fn(b) {

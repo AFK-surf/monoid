@@ -2439,3 +2439,71 @@ test "lockDraft and lockLive as sent match LockDraftView and bool shapes" {
     _ => panic("lockLive must emit CoreEvent::View(TypedView::LockLive(true))")
   }
 }
+
+test "chatJobs as sent matches ChatJobsView shape byte-for-byte" {
+  let summary = core_bus::TypedChatJobsView::{
+    jobs: core_bus::Rows::of([]),
+    has_jobs: Some(true),
+    has_services: Some(true),
+    service_alarm: Some("fail"),
+    background_count: Some(2L),
+    alarm: Some("fail"),
+    services_note: "",
+    jobs_note: "",
+    all_text: "",
+  }
+  let want_summary = "{\"jobs\":[],\"hasJobs\":true,\"hasServices\":true,\"serviceAlarm\":\"fail\",\"backgroundCount\":2,\"alarm\":\"fail\",\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+  let got_summary = core_bus::view_text(core_bus::TypedView::ChatJobs(summary))
+  if got_summary != ("chatJobs", want_summary) {
+    panic("chatJobs summary byte mismatch: " + got_summary.1)
+  }
+  ans_is("ChatJobsView", "chatJobs", core_bus::TypedView::ChatJobs(summary), "summary full", full=true)
+
+  let minimal = core_bus::TypedChatJobsView::{
+    jobs: core_bus::Rows::of([]),
+    has_jobs: None,
+    has_services: None,
+    service_alarm: None,
+    background_count: None,
+    alarm: None,
+    services_note: "1 up",
+    jobs_note: "2 live",
+    all_text: "all 3",
+  }
+  let want_minimal = "{\"jobs\":[],\"servicesNote\":\"1 up\",\"jobsNote\":\"2 live\",\"allText\":\"all 3\"}"
+  let got_minimal = core_bus::view_text(core_bus::TypedView::ChatJobs(minimal))
+  if got_minimal != ("chatJobs", want_minimal) {
+    panic("chatJobs minimal byte mismatch: " + got_minimal.1)
+  }
+  ans_is("ChatJobsView", "chatJobs", core_bus::TypedView::ChatJobs(minimal), "minimal")
+
+  let clock = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let job = cst_parse("{\"id\":\"j1\",\"session\":\"s1\",\"name\":\"dev \\\"a\\\\b\\\"\",\"state\":\"running\",\"port\":3000,\"startedAt\":1791273600000,\"command\":\"npm dev\\n--watch\",\"notices\":[{\"at\":1791276000000,\"text\":\"ready \\\"ok\\\"\"}]}")
+  let full = match present::chat_jobs_of([job], clock).0 {
+    Some(v) => v
+    None => panic("present::chat_jobs_of returned None")
+  }
+  ans_is("ChatJobsView", "chatJobs", core_bus::TypedView::ChatJobs(full), "full presented job")
+  let got_full = core_bus::view_text(core_bus::TypedView::ChatJobs(full))
+  let want_full = "{\"jobs\":[{\"id\":\"j1\",\"session\":\"s1\",\"name\":\"dev \\\"a\\\\b\\\"\",\"state\":\"running\",\"port\":3000,\"command\":\"npm dev\\n--watch\",\"restarts\":0,\"notices\":[{\"at\":1791276000000,\"text\":\"ready \\\"ok\\\"\",\"ago\":\"20 min ago\",\"clock\":\"16:40\"}],\"tone\":\"up\",\"service\":true,\"open\":true,\"word\":\"Up\",\"meta\":[{\"text\":\"Up\",\"kind\":\"word\"},{\"text\":\" · 1 hr\"}],\"detail\":\"Up · 1 hr · 1 notice\",\"age\":\"1 hr\",\"kind\":\"service\"}],\"servicesNote\":\"1 up\",\"jobsNote\":\"\",\"allText\":\"All 1\"}"
+  if got_full != ("chatJobs", want_full) {
+    panic("chatJobs full byte mismatch:\ngot =" + got_full.1 + "\nwant=" + want_full)
+  }
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "wts-chat-jobs")
+  let _ = mt_run(core.db, "INSERT OR REPLACE INTO chat(station,archived,id,ord,session,thread,json) VALUES (?,0,'id',1,'sess',7,?)",
+    params=[base_codec::json_str(core.station), base_codec::json_str("{\"id\":\"id\",\"session\":\"sess\",\"thread\":7,\"agents\":[]}")])
+  match core.evaluate_chat_jobs_topic(12L, protocol::Topic::{ name: "chatJobs", params: [("station", base_codec::json_str(core.station)), ("thread", base_codec::json_int(7)), ("summary", base_codec::json_bool(true))] }) {
+    Some(protocol::CoreEvent::View(12L, core_bus::TypedView::ChatJobs(v))) => {
+      let want_eval = "{\"jobs\":[],\"hasJobs\":false,\"hasServices\":false,\"backgroundCount\":0,\"servicesNote\":\"\",\"jobsNote\":\"\",\"allText\":\"\"}"
+      if core_bus::view_text(core_bus::TypedView::ChatJobs(v)) != ("chatJobs", want_eval) {
+        panic("evaluate_chat_jobs_topic byte mismatch: " + core_bus::view_text(core_bus::TypedView::ChatJobs(v)).1)
+      }
+      ans_is("ChatJobsView", "chatJobs", core_bus::TypedView::ChatJobs(v), "evaluate_chat_jobs_topic")
+    }
+    _ => panic("evaluate_chat_jobs_topic must emit CoreEvent::View(TypedView::ChatJobs)")
+  }
+  core.stop()
+  sh.dispose()
+}

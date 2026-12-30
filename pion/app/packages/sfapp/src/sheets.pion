@@ -166,9 +166,9 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
   let tools = fn() { finds() || remote() }
   let holds = signals::computed(fn(_) { sfpages::chat_holds_said(src, r, chat()) }, loc="src/sfapp/sheets.pion@stillfail")
   let pulls = fn() { holds.get().pulls }
-  let jobs_summary = fn() { src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value }
+  let jobs_summary = fn() { sfbase::chat_jobs_view(src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value) }
   // (none where the workspace's org hid 后台任务 from the person)
-  let bg_count = fn() { if sfbase::jobs_allowed_at(r.station) { sfbase::chat_jobs_background_count(jobs_summary()) } else { 0 } }
+  let bg_count = fn() -> Int64 { if sfbase::jobs_allowed_at(r.station) { sfbase::chat_jobs_background_count(jobs_summary()) } else { 0L } }
   let gpus_val = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfapp/sheets.pion@stillfail")
   let has_gpus = fn() { gpus_val.get().items.length() > 0 }
   // (a card come or gone, or a row of one, a later answer's (what is in it told after the sheet came up): the sheet
@@ -258,7 +258,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     // (no tags' section, nor its rule, where the workspace's org hid tags from the person)
     let tags_on = fn() { sfpages::chat_tags_shown(r.station) && view() is Some(cv) && cv.projects }
     // divider between header/facts and the first visible section
-    info_rule_node(col, fn() { folders_on() || tags_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
+    info_rule_node(col, fn() { folders_on() || tags_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0L || has_gpus() })
     // The personal pin uses the same margins and chevron as the other sheet actions.
     col.show(folders_on, at_once=true, fn(p) {
       info_section_node(p, fn(k) {
@@ -266,11 +266,11 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
           if signals::untracked(folders_on) && signals::untracked(view) is Some(cv) { sfpages::open_info_pin_picker(src, r, cv) }
         }) |> ignore
       })
-      info_rule_node(p, fn() { tags_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
+      info_rule_node(p, fn() { tags_on() || agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0L || has_gpus() })
     }, loc="src/sfapp/sheets.pion@stillfail")
     col.show(tags_on, at_once=true, fn(p) {
       sfpages::chat_info_tags_node(p, src, r, view, in_sheet=true)
-      info_rule_node(p, fn() { agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0 || has_gpus() })
+      info_rule_node(p, fn() { agents().length() > 0 || opened_any() || tools() || holds.get().any() || bg_count() > 0L || has_gpus() })
     }, loc="src/sfapp/sheets.pion@stillfail")
     // its agents, each a flat row: its mark, its name, how it is and its allowance, a tap to its card
     // (kept by their session's key once, each row reading its own, told only as that one changes: an agent come or
@@ -384,7 +384,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
     // from what is done with it): its pull requests, what else was said, the stations' files, what its agents and other
     // chats' wrote, and its running background jobs (told only as it changes; each of its rows by what it shows: a thing
     // come or gone makes again only the row it changes)
-    col.show(fn() { holds.get().any() || bg_count() > 0 || has_gpus() }, fn(p) {
+    col.show(fn() { holds.get().any() || bg_count() > 0L || has_gpus() }, fn(p) {
       info_rule_node(p, fn() { agents().length() > 0 || opened_any() || tools() })
       info_section_node(p, fn(k) {
         // the pull requests linked in it, the latest 3 (the user, 2026-10-29: most chats have one or two, seen at a
@@ -446,7 +446,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
           |> ignore
         }, loc="src/sfapp/sheets.pion@stillfail")
         // current non-service background jobs (including watches and scheduled tasks): their own scoped sheet
-        k.show(fn() { bg_count() > 0 }, fn(m) {
+        k.show(fn() { bg_count() > 0L }, fn(m) {
           info_more_row_node(m, "boxes", fn() { sfbase::tr("android-misc.jobs.jobs") }, fn() { bg_count().to_string() }, fn() {
             close()
             open_chat_jobs(src, r, scope_=BackgroundOnly)
@@ -1491,9 +1491,7 @@ impl collections::MapKey for JobsRow {
 ///|
 /// The rows of services and jobs `jobs` within `scope`: none, words saying so; services, then background jobs, each
 /// group under its label (scoped sheets omit the redundant group title when its note is empty).
-fn jobs_rows(jobs : Array[codec::Json], scope_ : JobsScope, view? : Option[codec::Json]) -> Array[JobsRow] {
-  let view = match view { Some(v) => v, None => Option::None }
-
+fn jobs_rows(jobs : Array[codec::Json], scope_ : JobsScope, services_note~ : String = "") -> Array[JobsRow] {
   let out : Array[JobsRow] = []
   let kinds = match scope_ {
     JobsScope::All => ["services", "watches", "jobs"]
@@ -1503,7 +1501,7 @@ fn jobs_rows(jobs : Array[codec::Json], scope_ : JobsScope, view? : Option[codec
   for kind in kinds {
     let group = collections::arr_filter(jobs, fn(j) { sfpages::job_group(Some(j)) == kind })
     if group.length() > 0 {
-      if scope_ == JobsScope::All || group.length() < jobs.length() || (kind == "services" && settings::text(view, "servicesNote") != "") {
+      if scope_ == JobsScope::All || group.length() < jobs.length() || (kind == "services" && services_note != "") {
         out.push(.JobsHead(kind))
       }
       for j in group { out.push(.JobsOne(kind, settings::text(Some(j), "id"))) }
@@ -1525,24 +1523,29 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
   let scope_ = match scope_ { Some(x) => x, None => JobsScope::All }
 
   let topic = fn() { src.topic("chatJobs", sfbase::chat_params(r)).get() }
-  let view = fn() {
-    match topic().value {
-      j if (match j { Some(.Object(_)) => true, _ => false }) => j
-      _ => None
+  let view = signals::computed(fn(_) { sfbase::chat_jobs_view(topic().value) }, loc="src/sfapp/sheets.pion@stillfail")
+  let jobs_json = signals::computed(fn(_) -> Array[codec::Json] {
+    match view.get() {
+      Some(v) => collections::arr_map(v.jobs.items.to_array(), sfbase::typed_job_json)
+      Option::None => []
     }
-  }
+  }, loc="src/sfapp/sheets.pion@stillfail")
+  let view_note = fn() { match view.get() { Some(v) => v.services_note; Option::None => "" } }
   // (told at last, or a job come or gone: what it holds another height for that cause, the sheet going on from as tall
   // as it is seen then, @sf.panel_reshaped_node; made before what it shows, so it is said before that is made anew)
   v.reacts(at_start=false, fn() {
-    let count = match scope_ {
-      JobsScope::All => settings::items(view(), "jobs").length()
-      .ServicesOnly => collections::arr_filter(settings::items(view(), "jobs"), fn(j) { settings::flag(Some(j), "service") }).length()
-      .BackgroundOnly => collections::arr_filter(settings::items(view(), "jobs"), fn(j) { !settings::flag(Some(j), "service") }).length()
+    let count = match view.get() {
+      Some(v) => match scope_ {
+        JobsScope::All => v.jobs.items.length()
+        .ServicesOnly => collections::arr_filter(v.jobs.items.to_array(), fn(j) { j.service.unwrap_or(false) }).length()
+        .BackgroundOnly => collections::arr_filter(v.jobs.items.to_array(), fn(j) { !j.service.unwrap_or(false) }).length()
+      }
+      Option::None => 0
     }
-    (view() is Some(_), count)
+    (view.get() is Some(_), count)
   }, fn(_) { sf::panel_reshaped_node(v) })
   |> ignore
-  v.pick(fn() { view() is Some(_) }, fn(p, told) {
+  v.pick(fn() { view.get() is Some(_) }, fn(p, told) {
     p.grow(.Is(1.0), loc="src/sfapp/sheets.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/sheets.pion@stillfail") |> ignore
     if !told {
       // (its rows of made-up services and jobs, in their bones, what went wrong over them in red)
@@ -1554,7 +1557,7 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
           s.each_of(fn() { rows }, at_once=true, fn(row_at, row) {
             row_at.box(fn(b) {
               sf::style_node(b, fn() { info_fill() }, loc="src/sfapp/sheets.pion@stillfail")
-              jobs_row_node(b, src, r, row, fn() { Some(codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("jobs", codec::Json::Array(sample))]; collections::ordered_map_from_array(pairs) }))) }, fn() { }, scope_=scope_)
+              jobs_row_node(b, src, r, row, fn() { sample }, fn() { "" }, fn() { }, scope_=scope_)
             }, loc="src/sfapp/sheets.pion@stillfail")
             |> ignore
           }, loc="src/sfapp/sheets.pion@stillfail")
@@ -1568,9 +1571,9 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
       |> ignore
       return
     }
-    let rows = signals::computed(fn(_) { jobs_rows(settings::items(view(), "jobs"), scope_, view=view()) }, loc="src/sfapp/sheets.pion@stillfail")
+    let rows = signals::computed(fn(_) { jobs_rows(jobs_json.get(), scope_, services_note=view_note()) }, loc="src/sfapp/sheets.pion@stillfail")
     // (its rows on the panel's words' line, as tall as they come to up to the panel's share, scrolling in it past that)
-    sf::panel_list_node(p, fn() { rows.get() }, fn(b, row) { jobs_row_node(b, src, r, row, view, close, scope_=scope_) }, est=jobs_row_est, loc="src/sfapp/sheets.pion@stillfail")
+    sf::panel_list_node(p, fn() { rows.get() }, fn(b, row) { jobs_row_node(b, src, r, row, fn() { jobs_json.get() }, view_note, close, scope_=scope_) }, est=jobs_row_est, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     // (its last card at a dialog's foot, as far from it as from its sides)
     p.show(at_once=true, fn() { !(collections::arr_get(rows.get(), 0) is Option::Some(JobsNone)) }, fn(f) {
@@ -1589,9 +1592,9 @@ fn jobs_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : 
 // moved to 00_init_order.pion: jobs_waiting
 
 ///|
-/// Row `row` of the chat's services and jobs (jobs_node's) in `b`, the core's `chatJobs` as `view` has it now; a job's
+/// Row `row` of the chat's services and jobs (jobs_node's) in `b`, the core's `chatJobs` as `jobs` has them now; a job's
 /// row pressed leads where it does (job_press), `close` closing the panel first.
-fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row : JobsRow, view : () -> Option[codec::Json], close : () -> Unit, scope_? : JobsScope) -> Unit {
+fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row : JobsRow, jobs : () -> Array[codec::Json], services_note : () -> String, close : () -> Unit, scope_? : JobsScope) -> Unit {
   let scope_ = match scope_ { Some(v) => v, None => JobsScope::All }
 
   match row {
@@ -1607,7 +1610,7 @@ fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row 
     b.box(fn(h) {
       sf::style_node(h, fn() { sf::panel_words_in_node(h).then(jobs_head()) }, loc="src/sfapp/sheets.pion@stillfail")
       sf::words_node(h, fn() {
-        let note = if service == "services" { settings::text(view(), "servicesNote") } else { "" }
+        let note = if service == "services" { services_note() } else { "" }
         if scope_ == JobsScope::ServicesOnly { note } else {
           sfpages::job_group_title(service) + (if note != "" { "  " + note } else { "" })
         }
@@ -1616,7 +1619,7 @@ fn jobs_row_node(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, row 
     }, loc="src/sfapp/sheets.pion@stillfail")
     |> ignore
     .JobsOne(service, id) => {
-      let group = fn() { collections::arr_filter(settings::items(view(), "jobs"), fn(j) { sfpages::job_group(Some(j)) == service }) }
+      let group = fn() { collections::arr_filter(jobs(), fn(j) { sfpages::job_group(Some(j)) == service }) }
       // (its job and its piece told only as they change: what reads them not run again as another job does)
       let job_now = signals::computed(fn(_) {
         let g = group()
@@ -2680,15 +2683,21 @@ fn job_meta_node(parent : view::View, job : () -> Option[codec::Json], size : Do
 /// while it runs; while it is read, or once it is gone, words saying so. What it shows follows the core's `chatJobs` as
 /// it changes.
 fn job_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id : String, close~ : () -> Unit = fn() {}) -> Unit {
-  let topic = fn() { src.topic("chatJobs", sfbase::chat_params(r)).get().value }
-  let job = fn() -> Option[codec::Json] {
-    for j in settings::items(topic(), "jobs") {
-      if settings::text(Some(j), "id") == id {
-        return Some(j)
+  let topic = fn() { sfbase::chat_jobs_view(src.topic("chatJobs", sfbase::chat_params(r)).get().value) }
+  let job_sig = signals::computed(fn(_) -> Option[codec::Json] {
+    match topic() {
+      Some(tv) => {
+        for j in tv.jobs.items {
+          if j.id == id {
+            return Some(sfbase::typed_job_json(j))
+          }
+        }
+        Option::None
       }
+      Option::None => Option::None
     }
-    Option::None
-  }
+  }, loc="src/sfapp/sheets.pion@stillfail")
+  let job = fn() -> Option[codec::Json] { job_sig.get() }
   v.show(fn() { job() is Option::None }, fn(w) {
     sf::style_node(w, fn() { sf::panel_words_in_node(w) }, loc="src/sfapp/sheets.pion@stillfail")
     job_words_node(w, fn() { if topic() is Some(_) { sfbase::tr("android-misc.jobs.gone") } else { sfbase::tr("common.reading") } }, fn() { job_words(sf::theme().t.meta) }, fn() { sf::theme().p.muted })
@@ -3084,12 +3093,17 @@ fn job_stop_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id :
 /// while it is not there (read, or gone), its own head (its dot and name) once it is.
 fn open_job(src : sfbase::Source, r : sfbase::ChatRef, id : String) -> Unit {
   let missing = fn() -> Bool {
-    for j in settings::items(src.topic("chatJobs", sfbase::chat_params(r)).get().value, "jobs") {
-      if settings::text(Some(j), "id") == id {
-        return false
+    match sfbase::chat_jobs_view(src.topic("chatJobs", sfbase::chat_params(r)).get().value) {
+      Some(tv) => {
+        for j in tv.jobs.items {
+          if j.id == id {
+            return false
+          }
+        }
+        true
       }
+      Option::None => true
     }
-    true
   }
   sf::panel_nodes("", from=.Unanchored, tall=0.8, grows=true, live=fn() { (if missing() { sfbase::tr("android-misc.jobs.job") } else { "" }, "", "") }, fn(v, close) { job_node(v, src, r, id, close=close) })
 }

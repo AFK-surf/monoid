@@ -583,20 +583,28 @@ test "b6e3 jobs: span, ago, next_change, job_shown, chat_jobs full and summary a
       ]))]),
     ]),
   )])
-  let (vf, next_f) = chat_jobs(chat_full, clk)
-  let vf_jobs = cj_arr(vf, "jobs")
-  b6e3_pm_must(vf_jobs.length() == 4 && b6e3_pm_str(vf_jobs[0], "id") == "x" && b6e3_pm_str(vf_jobs[1], "id") == "r" && b6e3_pm_str(vf_jobs[2], "id") == "w" && b6e3_pm_str(vf_jobs[3], "id") == "s", "chat_jobs order x,r,w,s")
-  b6e3_pm_must(b6e3_pm_str(vf, "alarm") == "fail" && b6e3_pm_str(vf, "servicesNote") == "1 个在线，1 个在重启" && b6e3_pm_str(vf, "jobsNote") == "1 个运行中" && b6e3_pm_str(vf, "allText") == "全部 4 个", "chat_jobs notes")
+  let (vf_opt, next_f) = chat_jobs(chat_full, clk)
+  let vf = match vf_opt { Some(v) => v; None => panic("chat_jobs returned None") }
+  let vf_jobs = vf.jobs.items
+  b6e3_pm_must(vf_jobs.length() == 4 && vf_jobs[0].id == "x" && vf_jobs[1].id == "r" && vf_jobs[2].id == "w" && vf_jobs[3].id == "s", "chat_jobs order x,r,w,s")
+  b6e3_pm_must(vf.alarm == Some("fail") && vf.services_note == "1 个在线，1 个在重启" && vf.jobs_note == "1 个运行中" && vf.all_text == "全部 4 个", "chat_jobs notes")
   b6e3_pm_must(next_f.unwrap_or(9999.0) <= 1000.0, "next <= 1000")
-  let (v_none, next_none) = chat_jobs(b6e3_pm_parse("{\"agents\":[]}"), clk)
-  b6e3_pm_must(b6e3_pm_is_null(v_none, "alarm") && cj_arr(v_none, "jobs").length() == 0 && next_none.is_none(), "empty chat_jobs")
+  let (v_none_opt, next_none) = chat_jobs(b6e3_pm_parse("{\"agents\":[]}"), clk)
+  let v_none = match v_none_opt { Some(v) => v; None => panic("empty chat_jobs returned None") }
+  b6e3_pm_must(v_none.alarm is None && v_none.jobs.items.length() == 0 && next_none.is_none(), "empty chat_jobs")
 
   // Test 4 & 5: summary mode, service/bg split, ChatJobsView conform, and 24h NEWS expiry
-  let svc_only = chat_jobs(base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([b6e3_jb_make("web", now, [("port", base_codec::json_int(3000))])]))])]))]), clk, summary=true).0
-  b6e3_pm_must(cj_true(svc_only, "hasJobs") && cj_true(svc_only, "hasServices") && b6e3_pm_int(svc_only, "backgroundCount") == 0 && b6e3_conform_chat_jobs_view(svc_only), "svcOnly ChatJobsView conform")
+  let cj_json = fn(tv : core_bus::TypedChatJobsView) -> base_codec::Json {
+    match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::ChatJobs(tv)).1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("bad chatJobs json")
+    }
+  }
+  let svc_only = match chat_jobs(base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([b6e3_jb_make("web", now, [("port", base_codec::json_int(3000))])]))])]))]), clk, summary=true).0 { Some(v) => v; None => panic("svc_only None") }
+  b6e3_pm_must(svc_only.has_jobs == Some(true) && svc_only.has_services == Some(true) && svc_only.background_count == Some(0L) && b6e3_conform_chat_jobs_view(cj_json(svc_only)), "svcOnly ChatJobsView conform")
 
-  let bg_only = chat_jobs(base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([b6e3_jb_make("ci", now, [("watch", base_codec::json_bool(true))])]))])]))]), clk, summary=true).0
-  b6e3_pm_must(cj_true(bg_only, "hasJobs") && !cj_true(bg_only, "hasServices") && b6e3_pm_int(bg_only, "backgroundCount") == 1 && b6e3_conform_chat_jobs_view(bg_only), "bgOnly ChatJobsView conform")
+  let bg_only = match chat_jobs(base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([b6e3_jb_make("ci", now, [("watch", base_codec::json_bool(true))])]))])]))]), clk, summary=true).0 { Some(v) => v; None => panic("bg_only None") }
+  b6e3_pm_must(bg_only.has_jobs == Some(true) && bg_only.has_services == Some(false) && bg_only.background_count == Some(1L) && b6e3_conform_chat_jobs_view(cj_json(bg_only)), "bgOnly ChatJobsView conform")
 
   let mixed_chat = base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([
     b6e3_jb_make("failed-svc", now, [("port", base_codec::json_int(8080)), ("state", base_codec::json_str("failed")), ("endedAt", base_codec::json_int64(now - news + 5000L))]),
@@ -604,17 +612,18 @@ test "b6e3 jobs: span, ago, next_change, job_shown, chat_jobs full and summary a
     b6e3_jb_make("watch-ci", now, [("watch", base_codec::json_bool(true))]),
     b6e3_jb_make("bg-build", now),
   ]))])]))])
-  let (mixed, m_next) = chat_jobs(mixed_chat, clk, summary=true)
-  b6e3_pm_must(cj_true(mixed, "hasJobs") && cj_true(mixed, "hasServices") && b6e3_pm_int(mixed, "backgroundCount") == 2 && b6e3_pm_str(mixed, "alarm") == "fail" && b6e3_pm_str(mixed, "serviceAlarm") == "fail" && m_next == Some(5000.0) && b6e3_conform_chat_jobs_view(mixed), "mixed ChatJobsView")
-  let after_exp = chat_jobs(mixed_chat, b6e3_jb_clock(now + 5000L), summary=true).0
-  b6e3_pm_must(b6e3_pm_str(after_exp, "alarm") == "restart" && b6e3_pm_str(after_exp, "serviceAlarm") == "restart" && b6e3_pm_int(after_exp, "backgroundCount") == 2, "after expiry falls back to restart")
+  let (mixed_opt, m_next) = chat_jobs(mixed_chat, clk, summary=true)
+  let mixed = match mixed_opt { Some(v) => v; None => panic("mixed None") }
+  b6e3_pm_must(mixed.has_jobs == Some(true) && mixed.has_services == Some(true) && mixed.background_count == Some(2L) && mixed.alarm == Some("fail") && mixed.service_alarm == Some("fail") && m_next == Some(5000.0) && b6e3_conform_chat_jobs_view(cj_json(mixed)), "mixed ChatJobsView")
+  let after_exp = match chat_jobs(mixed_chat, b6e3_jb_clock(now + 5000L), summary=true).0 { Some(v) => v; None => panic("after_exp None") }
+  b6e3_pm_must(after_exp.alarm == Some("restart") && after_exp.service_alarm == Some("restart") && after_exp.background_count == Some(2L), "after expiry falls back to restart")
 
   let exp_only_svc = base_codec::json_obj([("agents", base_codec::json_arr([base_codec::json_obj([("jobs", base_codec::json_arr([
     b6e3_jb_make("failed-svc", now, [("port", base_codec::json_int(8080)), ("state", base_codec::json_str("failed")), ("endedAt", base_codec::json_int64(now - news + 5000L))]),
     b6e3_jb_make("bg-only", now),
   ]))])]))])
-  let after_only = chat_jobs(exp_only_svc, b6e3_jb_clock(now + 5000L), summary=true).0
-  b6e3_pm_must(cj_true(after_only, "hasJobs") && !cj_true(after_only, "hasServices") && b6e3_pm_is_null(after_only, "serviceAlarm") && b6e3_pm_int(after_only, "backgroundCount") == 1, "expired only svc clears hasServices")
+  let after_only = match chat_jobs(exp_only_svc, b6e3_jb_clock(now + 5000L), summary=true).0 { Some(v) => v; None => panic("after_only None") }
+  b6e3_pm_must(after_only.has_jobs == Some(true) && after_only.has_services == Some(false) && after_only.service_alarm is None && after_only.background_count == Some(1L), "expired only svc clears hasServices")
 }
 
 test "b6e3 jobs: long_jobs, long_next, remote_owner, bell seen/otherGroups, LongJobsView and JobLogView conform" {
