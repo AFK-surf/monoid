@@ -671,7 +671,7 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
       // A sandbox L4ES ran through the whole wake (Hub's last attempt is its first past the wake's deadline) with no
       // station connecting: a wake does nothing to a sandbox that runs, so one whose system or volume hangs would
       // stay so until someone stopped it by hand. Stopped here, after the read that says why, the next wake starts it
-      // anew. (One that began to run only as the deadline came is stopped as it boots: that wake starts it again.)
+      // anew. (One that began to run only as the deadline came is stopped as it boots: the next wake starts it again.)
       if (state === "running") await stopSandbox(found, found.managed, "serverless station not connecting", SANDBOX_STOP_MS);
       if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
     }
