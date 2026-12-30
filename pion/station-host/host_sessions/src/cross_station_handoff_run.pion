@@ -1033,7 +1033,7 @@ fn handle_pre_turn_exhausted_failed(
         }
       }
       let user_err = if is_missing_or_disabled_profile_error(error_msg) {
-        format_missing_profile_user_error(Some(w), data, key, text_column(full_srow, "runtime"), text_column(full_srow, "profile"), error_msg)
+        format_missing_profile_user_error_for_row(Some(w), owner, full_srow, key, error_msg)
       } else if error_msg != "" {
         error_msg
       } else {
