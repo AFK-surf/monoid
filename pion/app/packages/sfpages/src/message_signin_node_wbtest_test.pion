@@ -315,6 +315,11 @@ test "a sign-in on its card, made once as nodes: on screen, signin.self; 1Passwo
     } else {
       if !(named.length() == 1) { panic("assert_eq failed at message_signin_node_wbtest.mbt:347: " + c.0 + ": " + now.join(" | ")) }
       if !(named[0].starts_with(c.4 + " ")) { panic("assertion failed at message_signin_node_wbtest.mbt:348: " + c.0 + ": " + named[0]) }
+      // (a login kept or not as its menu says, a code alone saying nothing of it)
+      if c.4 == "signin.fill" {
+        let keep = if c.0.starts_with("a code") { "" } else if c.0.starts_with("not to keep") { "\"keep\":false" } else { "\"keep\":true" }
+        if named[0].contains("\"keep\"") != (keep != "") || !named[0].contains(keep) { panic("\{c.0}: \{named[0]}") }
+      }
     }
     (match card_audit(t, c.0, 0) { Ok(v2) => v2, Err(e) => panic((e).to_string()) })
   }
