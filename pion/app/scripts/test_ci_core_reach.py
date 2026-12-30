@@ -1179,7 +1179,9 @@ class EvictReachlessManifestsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cas = Path(tmp) / "cas"
             obj_dir = cas / "obj"
+            sig_dir = cas / "sig"
             ssa_dir = cas / "ssa"
+            sig_dir.mkdir(parents=True)
             ssa_dir.mkdir(parents=True)
 
             # Complete multi-chunk manifest (all .reach non-empty) -> kept.
@@ -1207,17 +1209,26 @@ class EvictReachlessManifestsTests(unittest.TestCase):
             m_bad = obj_dir / "p_bad.objs"
             m_bad.write_text(f"objs-v2\tother_key\t{'b' * 64}\nc1\t128\t{'a' * 64}\nc2\t128\t{'a' * 64}\n")
 
+            # Bare 64-bit hex multi-chunk test-object manifest (no p prefix, no .pionsig, no ssa/*.reach) -> kept.
+            m_test = self._write_manifest(obj_dir, "92952176387dac5b", ["c_t1", "c_t2"])
+
+            # Non-p-prefixed library manifest with sig/<key>.pionsig and missing ssa/*.reach -> evicted.
+            m_sig_miss = self._write_manifest(obj_dir, "deadbeef01234567", ["c_sm1", "c_sm2"])
+            (sig_dir / "deadbeef01234567.pionsig").write_bytes(b"sig")
+
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = ci_core_reach.main(["heal-manifests", str(cas)])
             self.assertEqual(rc, 0)
-            self.assertIn("[cas-heal] evicted 2 reach-less multi-chunk manifests", buf.getvalue())
+            self.assertIn("[cas-heal] evicted 3 reach-less multi-chunk manifests", buf.getvalue())
             self.assertTrue(m_ok.exists())
             self.assertFalse(m_miss.exists())
             self.assertFalse(m_empty.exists())
             self.assertTrue(m_single.exists())
             self.assertTrue(m_fb.exists())
             self.assertTrue(m_bad.exists())
+            self.assertTrue(m_test.exists())
+            self.assertFalse(m_sig_miss.exists())
 
     def test_missing_cas_dir_is_noop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

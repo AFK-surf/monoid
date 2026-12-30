@@ -6632,6 +6632,66 @@ class PlanLaneGatesTest(unittest.TestCase):
         self.assertIn("steps.reach-need.outputs.skip != 'true'", restore_step)
         # Heal reach-less multi-chunk objs-v2 manifests before running pionc with --write-reach.
         self.assertIn('ci_core_reach.py heal-manifests "${PION_CACHE_DIR:-$HOME/.cache/pion/cas}"', block)
+        # Job-level CAS budget stays 1024 MB for packing, while git-prune raises live run headroom to 4096 MB.
+        job_head = block.split("    steps:\n", 1)[0]
+        self.assertIn('PION_CACHE_MAX_MB: "1024"', job_head)
+        git_prune = block.split("        id: git-prune\n", 1)[1].split("      - name: ", 1)[0]
+        git_prune_env, git_prune_run = git_prune.split("        run: |\n", 1)
+        self.assertIn('PION_CACHE_MAX_MB: "4096"', git_prune_env)
+        # REACH_WRITE=1 runs only for merge_group and main push/workflow_dispatch/schedule,
+        # while pull_request still runs heal-manifests and REACH_USE_AFFECTED=1 on attempt 1.
+        guard = re.search(
+            r"(?m)^( +)(REACH_WRITE=0\n\1REACH_USE_AFFECTED=0\n\1if \[ \"\$\{GITHUB_RUN_ATTEMPT:-1\}\" = \"1\" \]; then\n.*?\n\1fi\n)",
+            git_prune_run,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(guard)
+        guard_lines = guard.group(2)
+        self.assertIn("heal-manifests", guard_lines)
+        self.assertIn("REACH_USE_AFFECTED=1", guard_lines)
+        self.assertIn('[ "${GITHUB_EVENT_NAME:-}" = "pull_request" ]', guard_lines)
+        # Execute the real shell guard with stubbed python3 to verify event/ref/attempt gating.
+        with tempfile.TemporaryDirectory() as tmp:
+            stub_bin = os.path.join(tmp, "bin")
+            os.makedirs(stub_bin)
+            stub_py = os.path.join(stub_bin, "python3")
+            with open(stub_py, "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\nif [ \"$2\" = \"pion/app/scripts/ci_core_reach.py\" ] && [ \"$3\" = \"pick\" ]; then echo picked; fi\nexit 0\n")
+            os.chmod(stub_py, 0o755)
+            probe = (
+                "set -euo pipefail\n"
+                f"REACH_IN={tmp}/in\nREACH_OUT={tmp}/out\nRUNNER_TEMP={tmp}\nHOME={tmp}\n"
+                + guard_lines
+                + "echo \"WRITE=$REACH_WRITE AFF=$REACH_USE_AFFECTED DIR=$([ -d \"$REACH_OUT/sf\" ] && echo 1 || echo 0)\"\n"
+            )
+            cases = [
+                ("pull_request", "refs/pull/1/merge", "1", "0", "1", "0"),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "1", "1", "1", "1"),
+                ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "2", "0", "0", "0"),
+                ("push", "refs/heads/main", "1", "1", "1", "1"),
+                ("push", "refs/heads/feature", "1", "0", "0", "0"),
+                ("workflow_dispatch", "refs/heads/main", "1", "1", "0", "1"),
+                ("workflow_dispatch", "refs/heads/feature", "1", "0", "0", "0"),
+                ("schedule", "refs/heads/main", "1", "1", "0", "1"),
+            ]
+            for event, ref, attempt, want_w, want_a, want_d in cases:
+                out_dir = os.path.join(tmp, "out")
+                if os.path.exists(out_dir):
+                    shutil.rmtree(out_dir)
+                env = dict(
+                    os.environ,
+                    PATH=stub_bin + os.pathsep + os.environ.get("PATH", ""),
+                    GITHUB_EVENT_NAME=event,
+                    GITHUB_REF=ref,
+                    GITHUB_RUN_ATTEMPT=attempt,
+                    CAS_CACHE_HIT="true",
+                )
+                res = subprocess.run(["bash", "-c", probe], env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(
+                    res.stdout.splitlines()[-1],
+                    f"WRITE={want_w} AFF={want_a} DIR={want_d}",
+                    f"event={event} ref={ref} attempt={attempt}",
+                )
         # pion-ui-cold-cas must pass --write-reach on all 3 sfapp --no-run prewarm commands.
         cold = _job_blocks(self.workflow)["pion-ui-cold-cas"]
         self.assertIn('--write-reach "$RUNNER_TEMP/no-run-reach-plain.json"', cold)

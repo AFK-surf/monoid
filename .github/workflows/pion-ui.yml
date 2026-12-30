@@ -1458,6 +1458,8 @@ jobs:
           CAS_CACHE_HIT: ${{ steps.cas-cache.outputs.cache-hit }}
           PY_SHARDED: ${{ needs.plan.outputs.py_sharded }}
           CORE_CALLS: ${{ needs.plan.outputs.core_calls }}
+          # Keep headroom so concurrent pionc processes do not LRU-evict unpinned testbin/*.reach mid-run.
+          PION_CACHE_MAX_MB: "4096"
         run: |
           set -euo pipefail
           # Mark the restored Pion CAS before any pionc build/test starts (save-budget checks files newer than this).
@@ -1470,8 +1472,10 @@ jobs:
           REACH_WRITE=0
           REACH_USE_AFFECTED=0
           if [ "${GITHUB_RUN_ATTEMPT:-1}" = "1" ]; then
-            REACH_WRITE=1
-            mkdir -p "$REACH_OUT/sf"
+            if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_REF:-}" = "refs/heads/main" ] && { [ "${GITHUB_EVENT_NAME:-}" = "push" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ] || [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; }; }; then
+              REACH_WRITE=1
+              mkdir -p "$REACH_OUT/sf"
+            fi
             python3 -B pion/app/scripts/ci_core_reach.py heal-manifests "${PION_CACHE_DIR:-$HOME/.cache/pion/cas}" || true
             if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ] && [ "${CAS_CACHE_HIT:-}" = "true" ]; }; then
               REACH_PICKED="$(python3 -B pion/app/scripts/ci_core_reach.py pick "$RUNNER_TEMP/ui-queue-reach" "$HOME/.cache/pion-reach/ui-check/bundle" || true)"

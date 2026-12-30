@@ -461,11 +461,16 @@ def pick(queue: Path, main: Path) -> Path | None:
 
 
 def evict_reachless_manifests(cache_dir: Path) -> int:
-    """Remove multi-chunk `objs-v2` unit manifests (`obj/<unit_key>.objs`) whose chunk set
+    """Remove multi-chunk library `objs-v2` unit manifests (`obj/<unit_key>.objs`) whose chunk set
     lacks any non-empty `ssa/<ckey>.reach` sidecar. This prevents pionc's `drv_reach_rebuild_pkg_no_qbe`
     from hitting `reach_mismatch` on legacy incrementally built `.reach`-less multi-unit packages
-    (such as `sfbase`), letting pionc cleanly miss and emit `.objs` + `.reach` together."""
+    (such as `sfbase`), letting pionc cleanly miss and emit `.objs` + `.reach` together.
+
+    Only check library manifests (`p`-prefixed keys or keys with a matching `sig/<unit_key>.pionsig`
+    sidecar). Multi-chunk test-object manifests (bare 64-bit hex `<okey>.objs`) store reach sidecars
+    under `testbin/<okey>.reach`, never `ssa/<ckey>.reach`."""
     obj_dir = cache_dir / "obj"
+    sig_dir = cache_dir / "sig"
     ssa_dir = cache_dir / "ssa"
     if not obj_dir.is_dir():
         return 0
@@ -474,6 +479,9 @@ def evict_reachless_manifests(cache_dir: Path) -> int:
         if mf.is_symlink() or not mf.is_file():
             continue
         unit_key = mf.stem
+        # Skip test-object manifests: their reach sidecars live under testbin/, never ssa/.
+        if not unit_key.startswith("p") and not (sig_dir / f"{unit_key}.pionsig").is_file():
+            continue
         # If a single-chunk fallback object exists for the same key, leave the manifest alone.
         if (obj_dir / f"{unit_key}.o").exists():
             continue
