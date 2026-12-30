@@ -370,7 +370,9 @@ pub struct ClientCore {
   pub stars_held : Array[views::StarEntry]
   pub board_drafts_held : Array[views::BoardDraftRecord]
   // A workspace's records written here and not yet answered, by `<workspace>\u{1f}<row key>` (cc_ws_records.pion).
-  pub ws_records_pending : Map[String, base_codec::Json]
+  pub ws_records_pending : Map[String, Array[(Int64, base_codec::Json)]]
+  /// Serialized per-key queue, in-flight locks, and recoverable unknown-outcome edits (cc_ws_records_views.pion).
+  pub ws_records_tx : WsRecordsTxState
   /// What the workspaces' records were let go of as (`cache.clearAll`, an account's end): a read begun under another
   /// takes nothing of what it is answered (cc_ws_records.pion).
   pub mut ws_records_gen : Int
@@ -934,6 +936,7 @@ pub fn ClientCore::new(
     stars_held: [],
     board_drafts_held: [],
     ws_records_pending: Map::new(),
+    ws_records_tx: WsRecordsTxState::new(),
     ws_records_gen: 0,
     ws_records_ws_gen: Map::new(),
     progress_seq: 1L,

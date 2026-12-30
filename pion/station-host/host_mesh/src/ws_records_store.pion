@@ -156,6 +156,40 @@ fn WsRecordsStore::batch(self : WsRecordsStore, ws : String, owner : String, me 
   let db = match self.open() { Ok(d) => d; Err(e) => return Err(Err(e)) }
   match db.tx_err(fn(tx : sql_db::Db) -> Result[(Int64, Array[ws_records::WireRow]), String] {
     let mut rev = match wsr_rev(tx, ws) { Ok(r) => r; Err(e) => return Err(e) }
+    // Enforce team chat_view cap (200) inside the write tx by net addition so full-cap updates/deletes always work.
+    let mut cv_live = 0
+    let mut cv_counted = false
+    let mut cv_delta = 0
+    let cv_planned : Map[String, Bool] = Map::new()
+    for op in ops {
+      if op.kind != "chat_view" { continue }
+      if !cv_counted {
+        cv_live = match tx.all(
+          "SELECT COUNT(*) AS n FROM ws_records WHERE ws = ? AND kind = 'chat_view' AND scope = 'team' AND owner = '' AND deleted_at IS NULL",
+          [base_codec::json_str(ws)],
+        ) {
+          Ok(rs) if rs.length() > 0 => wsr_int(rs[0], "n").unwrap_or(0L).to_int()
+          Ok(_) => 0
+          Err(e) => return Err(e.message)
+        }
+        cv_counted = true
+      }
+      let was_live = match cv_planned.get(op.id) {
+        Some(b) => b
+        None => match wsr_get(tx, ws, op.kind, op.realm, op.owner, op.id) {
+          Ok(Some(c)) => c.deleted_at.is_none()
+          Ok(None) => false
+          Err(e) => return Err(e)
+        }
+      }
+      let now_live = op.body_json.is_some()
+      if !was_live && now_live { cv_delta += 1 }
+      else if was_live && !now_live { cv_delta -= 1 }
+      cv_planned.set(op.id, now_live)
+    }
+    if cv_delta > 0 && cv_live + cv_delta > ws_records::CHAT_VIEW_TEAM_MAX {
+      return Err("teamChatViewLimit:team chat_view limit is " + ws_records::CHAT_VIEW_TEAM_MAX.to_string())
+    }
     let out : Array[ws_records::WireRow] = []
     for op in ops {
       let cur = match wsr_get(tx, ws, op.kind, op.realm, op.owner, op.id) { Ok(c) => c; Err(e) => return Err(e) }
@@ -172,6 +206,7 @@ fn WsRecordsStore::batch(self : WsRecordsStore, ws : String, owner : String, me 
     Ok((rev, out))
   }, wsr_err) {
     Ok(v) => Ok(v)
+    Err(e) if e.starts_with("teamChatViewLimit:") => Err(Ok(ws_records::Refusal::{ message: e.slice(18, e.length()), code: "station.refused.records.teamChatViewLimit" }))
     Err(e) => Err(Err(e))
   }
 }
@@ -220,6 +255,7 @@ fn WsRecordsStore::read(self : WsRecordsStore, ws : String, viewer : String, kin
         for raw in list {
           let r = wsr_row(raw)
           if !kinds.contains(r.kind) || !ws_records::record_seen(r.realm, r.owner, viewer) { continue }
+          if !ws_records::record_allowed(r.kind, r.realm, r.owner) { continue }
           rows.push(ws_records::row_json(r))
         }
       }
@@ -232,8 +268,13 @@ fn WsRecordsStore::read(self : WsRecordsStore, ws : String, viewer : String, kin
 }
 
 fn WsRecordsStore::get_row(self : WsRecordsStore, ws : String, kind : String, realm : String, owner : String, id : String) -> Result[Option[ws_records::WireRow], String] {
+  if !ws_records::record_allowed(kind, realm, owner) { return Ok(None) }
   let db = match self.open() { Ok(d) => d; Err(e) => return Err(e) }
-  wsr_get(db, ws, kind, realm, owner, id)
+  match wsr_get(db, ws, kind, realm, owner, id) {
+    Ok(Some(r)) if ws_records::record_allowed(r.kind, r.realm, r.owner) => Ok(Some(r))
+    Ok(_) => Ok(None)
+    Err(e) => Err(e)
+  }
 }
 
 /// Every row of `ws` said in short (`wsRecords.digest`).
@@ -246,8 +287,12 @@ fn WsRecordsStore::digest(self : WsRecordsStore, ws : String) -> Result[Array[Ws
     Ok(list) => {
       let out : Array[WsRecordDigest] = []
       for raw in list {
+        let kind = wsr_text(raw, "kind")
+        let realm = wsr_text(raw, "scope")
+        let owner = wsr_text(raw, "owner")
+        if !ws_records::record_allowed(kind, realm, owner) { continue }
         out.push(WsRecordDigest::{
-          kind: wsr_text(raw, "kind"), realm: wsr_text(raw, "scope"), owner: wsr_text(raw, "owner"), id: wsr_text(raw, "id"),
+          kind, realm, owner, id: wsr_text(raw, "id"),
           updated_at: wsr_int(raw, "updated_at").unwrap_or(0L), updated_by: wsr_text(raw, "updated_by"), deleted: wsr_int(raw, "deleted_at").is_some(),
         })
       }
@@ -280,8 +325,10 @@ fn WsRecordsStore::rows(self : WsRecordsStore, ws : String, keys : Array[base_co
     let strs : Array[String] = []
     for p in parts { match p { Str(s) => strs.push(s); _ => () } }
     if strs.length() != 4 { continue }
+    if !ws_records::record_allowed(strs[0], strs[1], strs[2]) { continue }
     match wsr_get(db, ws, strs[0], strs[1], strs[2], strs[3]) {
       Ok(Some(r)) => {
+        if !ws_records::record_allowed(r.kind, r.realm, r.owner) { continue }
         // (as JavaScript counts a body's length: near enough for a bound)
         bytes += r.body_json.length() + 256
         if bytes > 200 * 1024 { break }

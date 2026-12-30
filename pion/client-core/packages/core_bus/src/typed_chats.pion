@@ -26,6 +26,7 @@ pub enum TypedView {
   Usage(TypedUsageView)
   WsRecords(TypedWsRecordsView)
   StationRecords(TypedStationRecordsView)
+  ChatViews(TypedChatViewsView)
   Notices(TypedNoticesView)
   StationMove(TypedStationMoveView)
   ChatThings(TypedChatThingsView)
@@ -557,6 +558,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Usage(x), TypedView::Usage(y)) => x == y
     (TypedView::WsRecords(x), TypedView::WsRecords(y)) => x == y
     (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
+    (TypedView::ChatViews(x), TypedView::ChatViews(y)) => x == y
     (TypedView::Notices(x), TypedView::Notices(y)) => x == y
     (TypedView::StationMove(x), TypedView::StationMove(y)) => x == y
     (TypedView::ChatThings(x), TypedView::ChatThings(y)) => x == y

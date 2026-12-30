@@ -388,6 +388,12 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
           }
         }
       }
+      if event.0 == "wsRecords" {
+        match (self.on_ws_records.persist)(b, event.1) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
       notifications.push(event)
     }
     // Written down in the same write as what the events changed (`link.ts` `toKeep`): a core after this one takes up
@@ -395,7 +401,15 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     // Keep the old cursor while it would pass a shared row still waiting for marks in memory.
     let shared_not_saved = !(held_unwritten_now[0] is SharedUnwritten::Unheld) || self.heard_held()
     if !missed_flag[0] && !shared_not_saved {
-      match self.cursor.to_keep() {
+      let keep_id = self.cursor.to_keep()
+      if keep_id.is_some() && (self.on_ws_records.pending)() {
+        // Flush any unpersisted wsRecords catch-up obligation inside the same burst transaction before advancing the cursor.
+        match (self.on_ws_records.persist)(b, base_codec::json_null()) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      match keep_id {
         Some(id) if !b.is_open() && self.heard_commit_timer.is_some() => {
           // Consume the id even when skipping, so a later marks reply cannot write it over another mirror's position.
           if self.heard_can_skip() {
@@ -1413,6 +1427,28 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
     }
   })
+}
+
+/// Burst-scoped callbacks for keeping `wsRecords` sync obligations atomic with the SSE cursor.
+pub struct WsRecordsHooks {
+  pub persist : (sql::Burst, base_codec::Json) -> sql::SqlResult[Unit]
+  pub pending : () -> Bool
+}
+
+pub fn ws_records_hooks_none() -> WsRecordsHooks {
+  WsRecordsHooks::{
+    persist: fn(_b : sql::Burst, _d : base_codec::Json) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    pending: fn() -> Bool { false },
+  }
+}
+
+/// Install a burst-scoped callback that persists `wsRecords` sync obligations in the same transaction as the SSE cursor.
+pub fn StationEvents::set_on_ws_records_persist(
+  self : StationEvents,
+  cb : (sql::Burst, base_codec::Json) -> sql::SqlResult[Unit],
+  pending : () -> Bool = fn() -> Bool { false },
+) -> Unit {
+  self.on_ws_records = WsRecordsHooks::{ persist: cb, pending }
 }
 
 /// An event of what a station's searches find (`sync.ts` `SEARCHED`).

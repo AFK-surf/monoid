@@ -15,7 +15,7 @@ let BAR_SIZE : Int = 4
 fn is_allowed_pref_field(f : String) -> Bool {
   f == "onlyMine" || f == "onlyWatching" || f == "listFilter" || f == "listScope" || f == "groupCollapsed" ||
   f == "listDisplay" || f == "folderSort" || f == "folderStatusOrder" || f == "boardViews" ||
-  f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "appearance" ||
+  f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "chatViewOptions" || f == "appearance" ||
   f == "commaTheme" || f == "commaCustomHue" || f == "commaCustomChroma" ||
   f == "commaCustomLightness" || f == "commaCustomScheme" ||
   f == "accent" || f == "groundTint" || f == "noticeWindow" || f == "noticeWindowOnTop" || f == "snoozeFor" ||
@@ -51,7 +51,7 @@ fn is_valid_lone_windows(value : base_codec::Json) -> Bool {
 
 fn is_map_pref_field(f : String) -> Bool {
   f == "listFilter" || f == "listScope" || f == "groupCollapsed" || f == "boardViews" ||
-  f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
+  f == "boardGroups" || f == "boardShowEmpty" || f == "boardDrafts" || f == "chatViewOptions" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
   f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
   f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "gardenAsksClosed" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
@@ -783,6 +783,8 @@ pub fn apply_prefs_patch_checked(
         }
       }
       prefs.set("badgeKinds", badge_kinds_of(prefs, map_to_sorted_obj(merged_bk)))
+    } else if is_map_pref_field(field) && !is_null && !is_obj {
+      return Err("invalid:" + field)
     } else if is_obj && is_map_pref_field(field) {
       if prefs_single_map_update(prefs.get(field), field, value, fill, now, validated) is Some(res) {
         match res {
@@ -796,8 +798,7 @@ pub fn apply_prefs_patch_checked(
       }
       let prev_map_j = match prefs.get(field) {
         Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-        Some(_) => continue
-        None => base_codec::json_obj([])
+        _ => base_codec::json_obj([])
       }
       let (map_m, _) = obj_to_map(prev_map_j)
       let (val_m, _) = obj_to_map(value)
@@ -918,10 +919,12 @@ pub fn apply_prefs_patch_checked(
             }
           }
         }
-        if field == "boardViews" {
-          match entry {
-            base_codec::Json::Str("board") => ()
-            _ => return Err("invalid:boardViews." + sk)
+        if field == "boardViews" && !is_valid_board_view(entry) { return Err("invalid:boardViews." + sk) }
+        if field == "chatViewOptions" {
+          match merge_chat_view_options(sk, map_m.get(sk), entry) {
+            Ok(Some(m)) => entry = m
+            Ok(None) => { map_m.remove(sk); continue }
+            Err(e) => return Err("invalid:chatViewOptions." + sk + e)
           }
         }
         if field == "boardGroups" {
@@ -1005,7 +1008,7 @@ pub fn apply_prefs_patch_checked(
         }
         map_m.set(sk, entry)
       }
-      if (field == "experimental" || field == "classic") && map_m.length() == 0 {
+      if (field == "experimental" || field == "classic" || field == "chatViewOptions") && map_m.length() == 0 {
         prefs.remove(field)
       } else {
         prefs.set(field, map_to_sorted_obj(map_m))
@@ -1095,7 +1098,7 @@ pub fn apply_prefs_patch_checked(
     "screenKeyMap", "screenKeepCtrl",
   ])?
   if validated {
-    for fk in ["saveTo", "webPartitions", "qcc", "remoteTabs", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone"] {
+    for fk in HOT_CHECKED_MAP_FIELDS {
       if patch_m.contains(fk) && !fast_maps.contains(fk) && !check_kept_map_field(fk, prefs.get(fk)) {
         return Err("invalid:" + fk)
       }
