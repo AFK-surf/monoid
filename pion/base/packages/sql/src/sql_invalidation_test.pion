@@ -284,7 +284,12 @@ test "Sql::failed advances any_table_gen only when tx actually rolled back and s
   db.note_tx_sql("INSERT INTO t VALUES ('a;b')", allow_multi=false)
   if db.tx_open { panic("single-stmt allow_multi=false must not set tx_open on embedded semicolon") }
   db.note_tx_sql("INSERT INTO t VALUES ('a;b')", allow_multi=true)
-  if !db.tx_open { panic("multi-stmt allow_multi=true must fail safe on embedded semicolon") }
+  if db.tx_open { panic("multi-stmt allow_multi=true must not misparse semicolon inside string literal") }
+  db.note_tx_sql("INSERT INTO t VALUES ('a'); BEGIN", allow_multi=true)
+  if !db.tx_open { panic("multi-stmt allow_multi=true must fail safe on bare semicolon outside literal") }
+  db.tx_open = false
+  db.note_tx_sql("INSERT INTO t VALUES ('a;b", allow_multi=true)
+  if !db.tx_open { panic("multi-stmt allow_multi=true must fail safe on unclosed string literal") }
   db.tx_open = false
   db.note_tx_sql("SELECT 1                                ", allow_multi=false)
   if db.tx_open { panic("trailing-space SELECT allow_multi=false must keep tx_open false") }

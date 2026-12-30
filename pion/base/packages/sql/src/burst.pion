@@ -6,6 +6,10 @@ import "base_codec"
 pub struct Burst {
   pub db : Sql
   mut open : Bool
+  borrowed : Bool
+  mut owns_plain_tx : Bool
+  mut tx_gen : Int64
+  mut sp_open_gen : Int64
   mut savepoint : Option[String]
   mut savepoint_id : Int64
   soon_batch : Int64
@@ -16,13 +20,13 @@ pub struct Burst {
 }
 
 pub fn Burst::new(db : Sql) -> Burst {
-  Burst::{ db: db, open: false, savepoint: None, savepoint_id: 0L, soon_batch: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: false, borrowed: false, owns_plain_tx: false, tx_gen: 0L, sp_open_gen: 0L, savepoint: None, savepoint_id: 0L, soon_batch: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
 /// Initialize a newly opened connection in one synchronous transaction. Inner bursts own savepoints.
 /// A lost transaction closes the handle immediately, even if an optional step handles its own error.
 pub fn Sql::initialize[T](self : Sql, f : () -> SqlResult[T]) -> SqlResult[T] {
-  if self.closed || self.read_only || self.tx_open || self.soon_open || self.initializing {
+  if self.closed || self.undo_depth > 0 || self.read_only || self.tx_open || self.tx_opening || self.plain_tx_depth > 0 || self.savepoint_depth > 0 || self.soon_open || self.initializing {
     return SqlResult::Err(shell::ShellError::{ message: "expected a fresh writable connection" })
   }
   self.init_error = None
@@ -54,7 +58,7 @@ fn Sql::in_install_tx[T](self : Sql, f : () -> SqlResult[T]) -> SqlResult[T] {
 
 /// Borrow a transaction from a host step or in_soon_tx. Only the owner may end it.
 pub fn Burst::in_step(db : Sql) -> Burst {
-  Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, soon_batch: if db.soon_open { db.soon_batches } else { 0L }, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: true, borrowed: true, owns_plain_tx: false, tx_gen: db.tx_gen, sp_open_gen: 0L, savepoint: None, savepoint_id: 0L, soon_batch: if db.soon_open { db.soon_batches } else { 0L }, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
 /// `f`'s writes in a transaction the host opened itself, no deferred batch, as a savepoint of it: refused, they are taken
@@ -63,18 +67,34 @@ pub fn Burst::in_step(db : Sql) -> Burst {
 pub fn Burst::in_host_tx[T](db : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[T] {
   if db.exec("SAVEPOINT host_step") is SqlResult::Err(e) { return SqlResult::Err(e) }
   let e = match f(Burst::in_step(db)) {
-    SqlResult::Ok(out) => match db.exec("RELEASE SAVEPOINT host_step") {
-      SqlResult::Ok(_) => return SqlResult::Ok(out)
-      SqlResult::Err(e) => e
+    SqlResult::Ok(out) =>
+    if db.tx_tainted || db.read_only {
+      shell::ShellError::{ message: "transaction tainted by read-only transition" }
+    } else {
+      match db.exec("RELEASE SAVEPOINT host_step") {
+        SqlResult::Ok(_) => return SqlResult::Ok(out)
+        SqlResult::Err(e) => e
+      }
     }
     SqlResult::Err(e) => e
   }
   // (SQLite may have ended the whole of it already: a full disk)
   if !(db.in_transaction() is SqlResult::Ok(false)) &&
-  (db.exec("ROLLBACK TO SAVEPOINT host_step") is SqlResult::Err(_) || db.exec("RELEASE SAVEPOINT host_step") is SqlResult::Err(_)) {
-    let _ = db.exec("ROLLBACK")
+  (db.exec_now("ROLLBACK TO SAVEPOINT host_step", force_tx_close=true) is SqlResult::Err(_) || db.exec_now("RELEASE SAVEPOINT host_step", force_tx_close=true) is SqlResult::Err(_)) {
+    let _ = db.exec_now("ROLLBACK", force_tx_close=true)
+    db.tx_gen += 1L
+    if !db.in_unsettled_tx_raw() { db.tx_tainted = false }
   }
   SqlResult::Err(e)
+}
+
+fn Burst::release_plain_tx(self : Burst) -> Unit {
+  if self.owns_plain_tx {
+    self.owns_plain_tx = false
+    if !self.db.closed && self.db.plain_tx_depth > 0 {
+      self.db.plain_tx_depth -= 1
+    }
+  }
 }
 
 pub fn Burst::is_open(self : Burst) -> Bool {
@@ -92,7 +112,28 @@ pub fn Burst::committed(self : Burst) -> Int {
 /// Take the write lock before a read whose result determines a later write.
 pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
   if self.open {
+    if self.db.closed {
+      self.savepoint = None
+      self.savepoint_id = 0L
+      self.release_plain_tx()
+      self.open = false
+      self.tx_gen = -1L
+      return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+    }
+    if self.db.undo_depth > 0 {
+      return SqlResult::Err(shell::ShellError::{ message: "sql handle in rollback undo" })
+    }
+    if self.tx_gen != self.db.tx_gen {
+      self.savepoint = None
+      self.savepoint_id = 0L
+      self.release_plain_tx()
+      self.open = false
+      self.tx_gen = -1L
+      return SqlResult::Err(shell::ShellError::{ message: "transaction already ended" })
+    }
     if self.soon_batch != 0L && (!self.db.soon_open || self.db.soon_batches != self.soon_batch) {
+      self.open = false
+      self.tx_gen = -1L
       return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
     }
     match self.savepoint {
@@ -101,55 +142,94 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
         self.savepoint = None
         self.savepoint_id = 0L
         self.open = false
+        self.tx_gen = -1L
         return SqlResult::Err(shell::ShellError::{ message: "savepoint already closed: " + sp })
       }
       None => ()
     }
     return SqlResult::Ok(())
   }
+  if self.tx_gen < 0L {
+    return SqlResult::Err(shell::ShellError::{ message: "transaction already ended" })
+  }
+  if self.db.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.db.undo_depth > 0 {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
+  if self.db.read_only {
+    return SqlResult::Ok(())
+  }
+  if self.db.tx_opening {
+    return SqlResult::Err(shell::ShellError::{ message: "transaction is currently opening" })
+  }
+  let mut opened_soon_here = false
   match self.soon_schedule {
-    Some(schedule) if !self.db.read_only && !self.db.closed =>
+    Some(schedule) =>
     if !self.db.soon_open {
       match self.db.in_transaction() {
         SqlResult::Err(e) => return SqlResult::Err(e)
         SqlResult::Ok(true) => ()
         SqlResult::Ok(false) =>
-        match self.db.exec_now("BEGIN IMMEDIATE") {
+        match self.db.begin_tx_now(true) {
           SqlResult::Err(e) => return SqlResult::Err(e)
           SqlResult::Ok(_) => {
-            self.db.soon_open = true
-            self.db.soon_batches += 1L
-            self.db.arm_soon_timer(schedule, self.soon_deadline_ms, true)
+            opened_soon_here = true
+            if self.db.read_only {
+              self.db.do_rollback_soon(count_loss=self.db.soon_outer_dirty)
+              return SqlResult::Err(shell::ShellError::{ message: "transaction tainted by read-only transition" })
+            }
+            if !self.db.tx_tainted {
+              self.db.arm_soon_timer(schedule, self.soon_deadline_ms, true)
+            }
           }
         }
       }
-    } else {
+    } else if !self.db.tx_tainted {
       self.db.arm_soon_timer(schedule, self.soon_deadline_ms, false)
     }
-    _ => ()
+    None => ()
   }
   if self.db.soon_open || self.db.initializing {
     if self.db.savepoint_owners.length() == 0 { self.db.savepoint_undo.clear() }
     let depth = self.db.savepoint_owners.length() + 1
     let sp = "burst_" + depth.to_string()
+    let gen_before_sp = self.db.generation
     match self.db.exec_now("SAVEPOINT " + sp) {
-      SqlResult::Err(e) => SqlResult::Err(e)
+      SqlResult::Err(e) => {
+        if opened_soon_here && self.db.soon_open {
+          self.db.do_rollback_soon(count_loss=self.db.soon_outer_dirty)
+        }
+        SqlResult::Err(e)
+      }
       SqlResult::Ok(_) => {
+        if self.db.closed {
+          return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+        }
+        if self.db.generation != gen_before_sp + 1L {
+          self.db.soon_outer_dirty = true
+        }
         self.db.savepoint_seq += 1L
         let id = self.db.savepoint_seq
         self.db.savepoint_owners.push(id)
         self.db.savepoint_depth = self.db.savepoint_owners.length()
         self.savepoint = Some(sp)
         self.savepoint_id = id
+        self.tx_gen = self.db.tx_gen
+        self.sp_open_gen = self.db.generation
         self.open = true
         self.begun_count += 1
         SqlResult::Ok(())
       }
     }
   } else {
-    match self.db.exec("BEGIN IMMEDIATE") {
+    match self.db.begin_tx_now(false) {
       SqlResult::Err(e) => SqlResult::Err(e)
       SqlResult::Ok(_) => {
+        self.db.plain_tx_depth += 1
+        self.owns_plain_tx = true
+        self.tx_gen = self.db.tx_gen
         self.open = true
         self.begun_count += 1
         SqlResult::Ok(())
@@ -189,18 +269,43 @@ pub fn Burst::all(self : Burst, sql : String, params : Array[base_codec::Json] =
 }
 
 pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
+  if self.tx_gen < 0L {
+    return SqlResult::Err(shell::ShellError::{ message: "transaction already ended" })
+  }
   if !self.open {
     return SqlResult::Ok(())
   }
+  if self.db.closed {
+    self.savepoint = None
+    self.savepoint_id = 0L
+    self.release_plain_tx()
+    self.open = false
+    self.tx_gen = -1L
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.tx_gen != self.db.tx_gen {
+    self.savepoint = None
+    self.savepoint_id = 0L
+    self.release_plain_tx()
+    self.open = false
+    self.tx_gen = -1L
+    return SqlResult::Err(shell::ShellError::{ message: "transaction already ended" })
+  }
   match self.savepoint {
     Some(sp) => {
+      if self.db.tx_tainted || self.db.read_only {
+        self.rollback()
+        return SqlResult::Err(shell::ShellError::{ message: "transaction tainted by read-only transition" })
+      }
       let idx = self.db.find_savepoint_owner(self.savepoint_id)
       if idx < 0 {
         self.savepoint = None
         self.savepoint_id = 0L
         self.open = false
+        self.tx_gen = -1L
         return SqlResult::Err(shell::ShellError::{ message: "savepoint already closed: " + sp })
       }
+      let gen_before_rel = self.db.generation
       match self.db.exec_now("RELEASE SAVEPOINT " + sp) {
         SqlResult::Err(e) => {
           self.rollback()
@@ -210,6 +315,12 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
           self.savepoint = None
           self.savepoint_id = 0L
           self.open = false
+          if self.db.closed {
+            return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+          }
+          if idx == 0 && (gen_before_rel != self.sp_open_gen || self.db.generation != gen_before_rel + 1L) {
+            self.db.soon_outer_dirty = true
+          }
           let released = idx + 1
           self.db.truncate_savepoint_owners(idx)
           self.db.promote_savepoint_undo(released)
@@ -228,16 +339,36 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
         }
       }
     }
-    None =>
-    match self.db.exec("COMMIT") {
-      SqlResult::Err(e) => {
-        self.rollback()
-        SqlResult::Err(e)
-      }
-      SqlResult::Ok(_) => {
+    None => {
+      if self.borrowed {
         self.open = false
-        self.committed_count += 1
-        SqlResult::Ok(())
+        self.tx_gen = -1L
+        if self.db.tx_tainted || (self.db.read_only && self.db.in_unsettled_tx_raw()) {
+          self.db.tx_tainted = true
+          return SqlResult::Err(shell::ShellError::{ message: "transaction tainted by read-only transition" })
+        }
+        return SqlResult::Ok(())
+      }
+      if self.db.tx_tainted || self.db.read_only {
+        self.rollback()
+        return SqlResult::Err(shell::ShellError::{ message: "transaction tainted by read-only transition" })
+      }
+      match self.db.exec_now("COMMIT") {
+        SqlResult::Err(e) => {
+          self.rollback()
+          SqlResult::Err(e)
+        }
+        SqlResult::Ok(_) => {
+          self.open = false
+          self.release_plain_tx()
+          if self.db.closed {
+            return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+          }
+          self.db.tx_gen += 1L
+          if !self.db.in_unsettled_tx_raw() { self.db.tx_tainted = false }
+          self.committed_count += 1
+          SqlResult::Ok(())
+        }
       }
     }
   }
@@ -258,9 +389,22 @@ pub fn Burst::rollback(self : Burst) -> Unit {
         return
       }
       let rolled = idx + 1
+      let tx_gen_before = self.db.tx_gen
       if self.db.soon_open || self.db.initializing {
-        let undo = match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp) {
-          SqlResult::Ok(_) => self.db.exec_now("RELEASE SAVEPOINT " + sp)
+        let gen_before_rbt = self.db.generation
+        let rbt = self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp, force_tx_close=true)
+        if rbt is SqlResult::Ok(_) && self.db.generation != gen_before_rbt + 1L {
+          self.db.soon_outer_dirty = true
+        }
+        let undo = match rbt {
+          SqlResult::Ok(_) => {
+            let gen_before_rel = self.db.generation
+            let rel = self.db.exec_now("RELEASE SAVEPOINT " + sp, force_tx_close=true)
+            if rel is SqlResult::Ok(_) && self.db.generation != gen_before_rel + 1L {
+              self.db.soon_outer_dirty = true
+            }
+            rel
+          }
           err => err
         }
         if undo is SqlResult::Err(e) {
@@ -269,21 +413,45 @@ pub fn Burst::rollback(self : Burst) -> Unit {
             if self.db.init_error.is_none() { self.db.init_error = Some(e) }
             self.db.close()
           } else { self.db.rollback_soon() }
-        } else {
+        } else if self.db.tx_gen == tx_gen_before {
           self.db.truncate_savepoint_owners(idx)
           self.db.run_savepoint_undo(rolled)
         }
-      } else {
+      } else if !self.db.closed && self.db.tx_gen == tx_gen_before {
         self.db.truncate_savepoint_owners(idx)
       }
     }
     None => {
-      let _ = self.db.exec("ROLLBACK")
+      if self.borrowed {
+        self.tx_gen = -1L
+        self.db.tx_tainted = true
+        return
+      }
+      let gen = self.tx_gen
+      self.release_plain_tx()
+      if self.db.closed || self.db.tx_gen != gen {
+        self.tx_gen = -1L
+        return
+      }
+      if !self.db.read_only { self.db.soon_losses += 1L }
+      let _ = self.db.exec_now("ROLLBACK", force_tx_close=true)
+      if self.db.tx_gen == gen {
+        self.db.tx_gen += 1L
+      }
+      if !self.db.in_unsettled_tx_raw() {
+        self.db.tx_tainted = false
+      }
     }
   }
 }
 
 pub fn Burst::in_tx[T](self : Burst, f : (Burst) -> SqlResult[T]) -> SqlResult[T] {
+  if self.db.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.db.undo_depth > 0 {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
   let losses_before = self.db.soon_losses
   match f(self) {
     SqlResult::Err(e) => {
@@ -291,10 +459,26 @@ pub fn Burst::in_tx[T](self : Burst, f : (Burst) -> SqlResult[T]) -> SqlResult[T
       SqlResult::Err(e)
     }
     SqlResult::Ok(out) => {
+      if self.db.closed {
+        return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+      }
       if self.db.soon_losses != losses_before {
         self.rollback()
-        if self.db.soon_open { self.db.rollback_soon() }
+        if self.db.soon_open { self.db.do_rollback_soon(count_loss=true) }
         return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+      }
+      if (self.open || self.borrowed || self.tx_gen < 0L || (self.begun_count > 0 && self.committed_count == 0)) && self.tx_gen != self.db.tx_gen {
+        self.rollback()
+        return SqlResult::Err(shell::ShellError::{ message: "transaction already ended" })
+      }
+      if self.open && (self.db.tx_tainted || (self.db.read_only && self.db.in_unsettled_tx_raw())) {
+        if self.borrowed && self.savepoint.is_none() {
+          self.open = false
+          self.db.tx_tainted = true
+        } else {
+          self.rollback()
+        }
+        return SqlResult::Err(shell::ShellError::{ message: "transaction tainted by read-only transition" })
       }
       match self.commit() {
         SqlResult::Err(e) => {
@@ -302,11 +486,87 @@ pub fn Burst::in_tx[T](self : Burst, f : (Burst) -> SqlResult[T]) -> SqlResult[T
           SqlResult::Err(e)
         }
         SqlResult::Ok(_) =>
-        if self.db.soon_losses != losses_before {
-          if self.db.soon_open { self.db.rollback_soon() }
+        if self.db.closed {
+          SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+        } else if self.db.soon_losses != losses_before {
+          if self.db.soon_open { self.db.do_rollback_soon(count_loss=true) }
           SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
         } else {
           SqlResult::Ok(out)
+        }
+      }
+    }
+  }
+}
+
+/// Run `f` inside a fresh, standalone top-level physical transaction (`BEGIN IMMEDIATE` ... `COMMIT`),
+/// never as a savepoint of an outer transaction. Returns `Ok(v)` only after the physical `COMMIT` succeeds.
+pub fn Sql::in_fresh_tx[T](self : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[T] {
+  if self.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.undo_depth > 0 {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
+  if self.read_only {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle read-only" })
+  }
+  match self.flush_soon() {
+    SqlResult::Err(e) => return SqlResult::Err(e)
+    SqlResult::Ok(_) => ()
+  }
+  if self.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.undo_depth > 0 {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
+  if self.read_only {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle read-only" })
+  }
+  if self.in_unsettled_tx() {
+    return SqlResult::Err(shell::ShellError::{ message: "outer transaction active" })
+  }
+  let b = Burst::new(self)
+  match b.begin() {
+    SqlResult::Err(e) => return SqlResult::Err(e)
+    SqlResult::Ok(_) => ()
+  }
+  if !b.open || b.savepoint.is_some() {
+    b.rollback()
+    return SqlResult::Err(shell::ShellError::{ message: "outer transaction active" })
+  }
+  let tx_gen_at_open = b.tx_gen
+  match f(b) {
+    SqlResult::Err(e) => {
+      b.rollback()
+      SqlResult::Err(e)
+    }
+    SqlResult::Ok(out) => {
+      if self.closed {
+        return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+      }
+      if self.tx_gen != tx_gen_at_open && b.committed_count == 0 {
+        b.rollback()
+        return SqlResult::Err(shell::ShellError::{ message: "transaction already ended" })
+      }
+      if !b.open && b.committed_count == 0 {
+        return SqlResult::Err(shell::ShellError::{ message: "transaction already ended" })
+      }
+      if b.open && (self.tx_tainted || self.read_only) {
+        b.rollback()
+        return SqlResult::Err(shell::ShellError::{ message: "transaction tainted by read-only transition" })
+      }
+      match b.commit() {
+        SqlResult::Ok(_) =>
+        if self.closed {
+          SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+        } else {
+          SqlResult::Ok(out)
+        }
+        SqlResult::Err(e) => {
+          b.rollback()
+          SqlResult::Err(e)
         }
       }
     }
@@ -322,8 +582,11 @@ pub fn Burst::in_soon_tx[T](
   f : (Burst) -> SqlResult[T],
   deadline_ms : Option[Int64] = None,
 ) -> SqlResult[T] {
-  if self.db.read_only || self.db.closed {
-    return f(self)
+  if self.db.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.db.undo_depth > 0 {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle in rollback undo" })
   }
   let was_soon_open = self.db.soon_open
   let losses_before = self.db.soon_losses
@@ -338,21 +601,20 @@ pub fn Burst::in_soon_tx[T](
     SqlResult::Err(e) => {
       if self.db.soon_open {
         if self.db.soon_losses != losses_before || self.db.full_error.is_some() || !(self.db.in_transaction() is SqlResult::Ok(true)) {
-          self.db.rollback_soon()
-        } else if !was_soon_open {
-          self.db.stop_soon_timer()
-          self.db.soon_open = false
-          self.db.soon_before_commit.clear()
-          self.db.soon_flush_checks.clear()
-          self.db.savepoint_owners.clear()
-          self.db.savepoint_depth = 0
-          self.db.savepoint_undo.clear()
-          let _ = self.db.exec_now("ROLLBACK")
+          self.db.do_rollback_soon(count_loss=true)
+        } else if self.db.tx_tainted || self.db.read_only || !was_soon_open {
+          self.db.do_rollback_soon(count_loss=self.db.soon_outer_dirty)
         }
       }
       SqlResult::Err(e)
     }
-    SqlResult::Ok(out) => SqlResult::Ok(out)
+    SqlResult::Ok(out) => {
+      if self.db.soon_open && (self.db.tx_tainted || self.db.read_only) {
+        self.db.do_rollback_soon(count_loss=self.db.soon_outer_dirty)
+        return SqlResult::Err(shell::ShellError::{ message: "transaction tainted by read-only transition" })
+      }
+      SqlResult::Ok(out)
+    }
   }
 }
 

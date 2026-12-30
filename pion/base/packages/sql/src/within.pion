@@ -51,6 +51,10 @@ fn within_of[T](e : shell::ShellError) -> Within[T] {
 /// What a rollback the shell did behind a statement drops: every derived read.
 fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
   self.tx_open = false
+  self.tx_gen += 1L
+  if self.savepoint_depth == 0 && self.plain_tx_depth == 0 && !self.tx_opening {
+    self.tx_tainted = false
+  }
   self.generation += 1L
   self.any_table_gen += 1L
   self.occupied = None
@@ -62,7 +66,7 @@ fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
 }
 
 fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool) -> Unit {
-  let in_tx = self.soon_open || self.savepoint_depth > 0 || self.tx_open
+  let in_tx = self.soon_open || self.savepoint_depth > 0 || self.plain_tx_depth > 0 || self.tx_open
   let may_have_started = allow_multi && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql))
   if !self.closed && (in_tx || may_have_started) {
     let mut rolled_back = false
@@ -79,9 +83,11 @@ fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool) -> Unit 
       self.generation += 1L
       self.any_table_gen += 1L
       self.occupied = None
+      self.tx_gen += 1L
       if self.soon_open {
         self.clear_rolled_back_soon()
       }
+      if !self.in_unsettled_tx_raw() { self.tx_tainted = false }
     }
   }
 }
@@ -142,7 +148,7 @@ pub fn Sql::giving_way[T](self : Sql, read : () -> T) -> (T, Bool) {
 
 /// The budget a read asked now runs under: none but within `giving_way`, and none inside a transaction.
 fn Sql::read_budget(self : Sql) -> Option[Budget] {
-  if self.given_way.is_none() || self.soon_open || self.tx_open || self.savepoint_depth > 0 { return None }
+  if self.given_way.is_none() || self.soon_open || self.tx_open || self.tx_opening || self.plain_tx_depth > 0 || self.savepoint_depth > 0 { return None }
   Some(budget(give_way=true))
 }
 
@@ -160,12 +166,27 @@ fn Sql::read_gave_way(self : Sql, b : Option[Budget], e : shell::ShellError) -> 
 
 /// One write under budget `b`, outside any transaction (its pending commit settled first).
 pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base_codec::Json] = []) -> Within[Int] {
+  if self.closed {
+    return Within::Failed(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.undo_depth > 0 {
+    return Within::Failed(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
   if self.read_only {
     return Within::Done(0)
   }
   match self.flush_soon() {
     SqlResult::Err(e) => return Within::Failed(e)
     SqlResult::Ok(_) => ()
+  }
+  if self.closed {
+    return Within::Failed(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.undo_depth > 0 {
+    return Within::Failed(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
+  if self.read_only {
+    return Within::Done(0)
   }
   self.generation += 1L
   self.note_write(sql, false)
@@ -207,6 +228,12 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
 /// before). Out of its budget, the step rolled back whole, and every statement `f` asks after that refused till it
 /// returns. Refused while a transaction another opened is pending.
 pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) -> Within[T] {
+  if self.closed {
+    return Within::Failed(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.undo_depth > 0 {
+    return Within::Failed(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
   if self.read_only {
     return Within::Refused("read_only")
   }
@@ -214,21 +241,53 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
     SqlResult::Err(e) => return Within::Failed(e)
     SqlResult::Ok(_) => ()
   }
+  if self.closed {
+    return Within::Failed(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.undo_depth > 0 {
+    return Within::Failed(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
+  if self.read_only {
+    return Within::Refused("read_only")
+  }
+  if self.in_unsettled_tx() {
+    return Within::Refused("in_transaction")
+  }
   let id = base_codec::json_int(self.id)
+  self.tx_tainted = false
+  self.tx_opening = true
   // (the step's opening and its end are no statements the caller asked: not counted, `sql::statements`)
   let begun = if self.use_native { self.native_begin(b) } else { self.shell.ask("sql.begin", base_codec::json_obj([("id", id), ("budget", b.json())])) }
+  self.tx_opening = false
   match begun {
-    shell::AskResult::Err(e) => return within_of(e)
+    shell::AskResult::Err(e) => {
+      if !self.in_unsettled_tx_raw() { self.tx_tainted = false }
+      return within_of(e)
+    }
     shell::AskResult::Ok(_) => ()
+  }
+  if self.closed {
+    return Within::Failed(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.undo_depth > 0 {
+    return Within::Failed(shell::ShellError::{ message: "sql handle in rollback undo" })
   }
   // Like BEGIN IMMEDIATE, opening a step writes no table. Its statements name their
   // own targets, and rolled_back below still invalidates every table on failure.
   self.tx_open = true
+  self.plain_tx_depth += 1
   self.generation += 1L
   self.begin_watched_step()
   let body = f(self)
-  let commit = match body { SqlResult::Ok(_) => true; SqlResult::Err(_) => false }
+  if self.closed {
+    return Within::Failed(shell::ShellError::{ message: "sql handle closed" })
+  }
+  let tainted = self.tx_tainted || self.read_only
+  let commit = match body { SqlResult::Ok(_) => !tainted; SqlResult::Err(_) => false }
   let ended = if self.use_native { self.native_end(commit) } else { self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(commit))])) }
+  if !self.closed && self.plain_tx_depth > 0 {
+    self.plain_tx_depth -= 1
+  }
   match ended {
     shell::AskResult::Err(e) => {
       self.rolled_back()
@@ -242,8 +301,16 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
       }
       None =>
       match body {
-        SqlResult::Ok(v) => {
+        SqlResult::Ok(v) =>
+        if tainted {
+          self.rolled_back()
+          Within::Failed(shell::ShellError::{ message: "transaction tainted by read-only transition" })
+        } else if self.closed {
+          Within::Failed(shell::ShellError::{ message: "sql handle closed" })
+        } else {
           self.tx_open = false
+          self.tx_gen += 1L
+          if !self.in_unsettled_tx_raw() { self.tx_tainted = false }
           Within::Done(v)
         }
         SqlResult::Err(e) => {

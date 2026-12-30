@@ -8,7 +8,13 @@ pub fn Sql::run_soon(
   self : Sql, stmt : String, params : Array[base_codec::Json], schedule : (() -> Unit) -> (() -> Unit),
   deadline_ms : Option[Int64] = None,
 ) -> SqlResult[Int] {
-  if self.read_only || self.closed {
+  if self.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.undo_depth > 0 {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
+  if self.read_only {
     return SqlResult::Ok(0)
   }
   self.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
@@ -24,42 +30,70 @@ pub fn Sql::in_soon_tx[T](
   f : (Burst) -> SqlResult[T],
   deadline_ms : Option[Int64] = None,
 ) -> SqlResult[T] {
-  if self.read_only || self.closed {
-    return f(Burst::in_step(self))
+  if self.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if self.undo_depth > 0 {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle in rollback undo" })
+  }
+  if self.read_only {
+    return Burst::new(self).in_tx(f)
+  }
+  if self.tx_opening {
+    return SqlResult::Err(shell::ShellError::{ message: "transaction is currently opening" })
   }
   let mut opened = false
   if !self.soon_open {
+    if self.plain_tx_depth > 0 || self.savepoint_depth > 0 {
+      return f(Burst::in_step(self))
+    }
     match self.in_transaction() {
       SqlResult::Err(e) => return SqlResult::Err(e)
       SqlResult::Ok(true) => return f(Burst::in_step(self))
       SqlResult::Ok(false) =>
-      match self.exec_now("BEGIN IMMEDIATE") {
+      match self.begin_tx_now(true) {
         SqlResult::Err(e) => return SqlResult::Err(e)
-        SqlResult::Ok(_) => {
-          self.soon_open = true
-          self.soon_batches += 1L
-          opened = true
-        }
+        SqlResult::Ok(_) => opened = true
       }
     }
   }
   let batch_before = self.soon_batches
+  let tx_gen_before = self.tx_gen
   self.in_soon_depth += 1
   let losses_before = self.soon_losses
   let res = f(Burst::in_step(self))
   self.in_soon_depth -= 1
   match res {
     SqlResult::Ok(n) => {
-      if self.soon_losses != losses_before {
-        if self.soon_open { self.rollback_soon() }
+      if self.tx_tainted || (self.soon_open && self.read_only) {
+        if self.soon_open && self.soon_batches == batch_before {
+          self.do_rollback_soon(count_loss=self.soon_outer_dirty)
+        } else if self.soon_open {
+          self.rollback_soon()
+        }
+        SqlResult::Err(shell::ShellError::{ message: "transaction tainted by read-only transition" })
+      } else if self.soon_losses != losses_before || self.tx_gen != tx_gen_before || !self.soon_open || self.soon_batches != batch_before {
+        if self.soon_open {
+          if self.soon_losses != losses_before {
+            self.do_rollback_soon(count_loss=true)
+          } else {
+            self.rollback_soon()
+          }
+        }
         SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
       } else {
-        if self.soon_open { self.arm_soon_timer(schedule, deadline_ms, opened) }
+        self.arm_soon_timer(schedule, deadline_ms, opened)
         SqlResult::Ok(n)
       }
     }
     SqlResult::Err(e) => {
-      if self.soon_open && self.soon_batches == batch_before { self.rollback_soon() }
+      if self.soon_open && self.soon_batches == batch_before {
+        if self.soon_outer_dirty || self.soon_losses != losses_before || !opened {
+          self.do_rollback_soon(count_loss=true)
+        } else {
+          self.do_rollback_soon(count_loss=false)
+        }
+      }
       SqlResult::Err(e)
     }
   }
@@ -96,18 +130,22 @@ fn Sql::stop_soon_timer(self : Sql) -> Unit {
 /// Roll back and clear the pending deferred batch, cancelling its timer and callbacks.
 pub fn Sql::rollback_soon(self : Sql) -> Unit {
   if !self.soon_open { return }
-  self.do_rollback_soon()
+  self.do_rollback_soon(count_loss=self.soon_outer_dirty)
 }
 
-fn Sql::do_rollback_soon(self : Sql) -> Unit {
+fn Sql::do_rollback_soon(self : Sql, count_loss : Bool = true) -> Unit {
+  if self.closed { return }
   self.soon_open = false
+  self.soon_outer_dirty = false
   self.soon_before_commit.clear()
   self.soon_flush_checks.clear()
   self.savepoint_owners.clear()
   self.savepoint_depth = 0
   self.stop_soon_timer()
-  self.soon_losses += 1L
-  let _ = self.exec_now("ROLLBACK")
+  self.tx_gen += 1L
+  if count_loss { self.soon_losses += 1L }
+  let _ = self.exec_now("ROLLBACK", force_tx_close=true)
+  if !self.in_unsettled_tx_raw() { self.tx_tainted = false }
   self.run_savepoint_undo(1)
 }
 
@@ -196,7 +234,7 @@ fn Sql::soon_flush_due_drop(self : Sql, at : Int) -> Unit {
 }
 
 fn Sql::soon_flush_checks_due(self : Sql) -> Bool {
-  if self.checking_soon_flush_due || !self.soon_open || self.closed || self.in_soon_depth > 0 || self.in_savepoint() {
+  if self.checking_soon_flush_due || !self.soon_open || self.closed || self.undo_depth > 0 || self.tx_opening || self.plain_tx_depth > 0 || self.in_soon_depth > 0 || self.in_savepoint() {
     return false
   }
   if self.soon_flush_checks.length() == 0 { return false }
@@ -206,7 +244,7 @@ fn Sql::soon_flush_checks_due(self : Sql) -> Bool {
   self.checking_soon_flush_due = true
   let mut due = false
   for item in snap {
-    if !self.soon_open || self.closed || self.soon_batches != batch0 || self.in_soon_depth > 0 || self.in_savepoint() {
+    if !self.soon_open || self.closed || self.undo_depth > 0 || self.tx_opening || self.plain_tx_depth > 0 || self.soon_batches != batch0 || self.in_soon_depth > 0 || self.in_savepoint() {
       break
     }
     let mut live = false
@@ -216,7 +254,7 @@ fn Sql::soon_flush_checks_due(self : Sql) -> Bool {
     if !live { continue }
     let check = item.1
     if check(self) {
-      if self.soon_open && !self.closed && self.soon_batches == batch0 && self.in_soon_depth == 0 && !self.in_savepoint() {
+      if self.soon_open && !self.closed && self.undo_depth == 0 && !self.tx_opening && self.plain_tx_depth == 0 && self.soon_batches == batch0 && self.in_soon_depth == 0 && !self.in_savepoint() {
         due = true
       }
       break
@@ -230,7 +268,8 @@ fn Sql::soon_flush_checks_due(self : Sql) -> Bool {
 // themselves); one a callback registers runs after it.
 fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
   let losses_before = self.soon_losses
-  while self.soon_before_commit.length() > 0 && self.soon_open && self.soon_losses == losses_before {
+  let tx_gen_before = self.tx_gen
+  while self.soon_before_commit.length() > 0 && self.soon_open && !self.closed && self.soon_losses == losses_before && self.tx_gen == tx_gen_before && !self.tx_tainted {
     let cb = self.soon_before_commit[0].1
     self.soon_before_commit_drop(0)
     self.in_soon_depth += 1
@@ -241,7 +280,7 @@ fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
       SqlResult::Ok(_) => ()
     }
   }
-  if self.soon_open && self.soon_losses == losses_before {
+  if self.soon_open && !self.closed && self.soon_losses == losses_before && self.tx_gen == tx_gen_before && !self.tx_tainted {
     SqlResult::Ok(())
   } else {
     SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before it committed" })
@@ -250,16 +289,38 @@ fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
 
 /// Commit a pending batch synchronously. A timer for this batch cannot commit a later one.
 pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
-  if !self.soon_open {
+  if self.closed || !self.soon_open {
     return SqlResult::Ok(())
+  }
+  if self.in_soon_depth > 0 || self.in_savepoint() || self.in_unsettled_tx_excluding_soon() {
+    return SqlResult::Err(shell::ShellError::{ message: "cannot flush deferred batch inside active transaction or savepoint" })
+  }
+  if self.tx_tainted || self.read_only {
+    self.do_rollback_soon(count_loss=self.soon_outer_dirty)
+    return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back: read-only or tainted" })
   }
   match self.run_soon_before_commit() {
     SqlResult::Err(e) => {
-      if self.soon_open { self.rollback_soon() }
+      if self.soon_open { self.do_rollback_soon(count_loss=self.soon_outer_dirty) }
       return SqlResult::Err(e)
     }
     SqlResult::Ok(_) => ()
   }
+  if self.closed {
+    return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+  }
+  if !self.soon_open {
+    return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before it committed" })
+  }
+  if self.in_soon_depth > 0 || self.in_savepoint() || self.in_unsettled_tx_excluding_soon() {
+    self.do_rollback_soon(count_loss=self.soon_outer_dirty)
+    return SqlResult::Err(shell::ShellError::{ message: "deferred batch left an active savepoint or transaction" })
+  }
+  if self.tx_tainted || self.read_only {
+    self.do_rollback_soon(count_loss=self.soon_outer_dirty)
+    return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back: read-only or tainted" })
+  }
+  let had_write = self.soon_outer_dirty
   self.soon_open = false
   self.soon_flush_checks.clear()
   self.stop_soon_timer()
@@ -267,14 +328,22 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
   // so what was read and shared since, a page's first value among it, stands)
   match self.exec_now("COMMIT", seen=false) {
     SqlResult::Ok(_) => {
+      if self.closed {
+        return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+      }
+      self.soon_outer_dirty = false
       self.savepoint_owners.clear()
       self.savepoint_depth = 0
       self.savepoint_undo.clear()
+      if !self.in_unsettled_tx_raw() { self.tx_tainted = false }
+      self.tx_gen += 1L
       self.soon_commits += 1L
       SqlResult::Ok(())
     }
     SqlResult::Err(e) => {
-      self.do_rollback_soon()
+      if !self.closed {
+        self.do_rollback_soon(count_loss=had_write)
+      }
       SqlResult::Err(e)
     }
   }
@@ -292,10 +361,10 @@ pub fn Sql::soon_rollback_count(self : Sql) -> Int64 {
 
 /// Commit when this batch's deadline has been reached or a registered early-flush check asks for it, never inside a step.
 pub fn Sql::flush_due_soon(self : Sql) -> SqlResult[Unit] {
-  if self.checking_soon_flush_due || self.in_soon_depth > 0 || self.in_savepoint() { return SqlResult::Ok(()) }
+  if self.checking_soon_flush_due || self.undo_depth > 0 || self.tx_opening || self.plain_tx_depth > 0 || self.in_soon_depth > 0 || self.in_savepoint() { return SqlResult::Ok(()) }
   if self.soon_open {
     let due = self.soon_flush_checks_due()
-    if !self.soon_open || self.closed || self.in_soon_depth > 0 || self.in_savepoint() {
+    if !self.soon_open || self.closed || self.undo_depth > 0 || self.tx_opening || self.plain_tx_depth > 0 || self.in_soon_depth > 0 || self.in_savepoint() {
       return SqlResult::Ok(())
     }
     if due {
