@@ -71,24 +71,34 @@ fn remote_band_new_seen(t : ui::Tester) -> Bool {
 
 ///|
 /// A desktop under the floating list on an iPad mini. Record what the remote computer receives.
-fn remote_touch_preview(direct : Bool, peek? : Bool) -> (ui::Tester, Array[String]) {
+fn remote_touch_preview(direct : Bool, peek? : Bool, hold_menu? : Bool, moves? : Array[(Double, Double)]) -> (ui::Tester, Array[String]) {
   let base = fixture_app("place-remote-folders")
   let inputs : Array[String] = []
+  let menu = hold_menu.unwrap_or(false)
   let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     let topic = (base.topic_read)(name, params)
-    guard direct && name == "prefs" && topic.value is Some(codec::Json::Object(o)) else { return topic }
+    guard (direct || menu) && name == "prefs" && topic.value is Some(codec::Json::Object(o)) else { return topic }
     let prefs = o.copy()
-    prefs.set("screenTouch", codec::Json::String("direct"))
+    if direct { prefs.set("screenTouch", codec::Json::String("direct")) }
+    if menu { prefs.set("screenHoldMenu", codec::Json::String("on")) }
     sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(prefs)) }
   }, call: fn(name, params, done) {
     if name == "screen.input" {
       let input = settings::field(Some(params), "input")
       let kind = settings::text(input, "kind")
-      inputs.push(if settings::text(input, "t") == "key" { settings::text(input, "key") + " " + kind } else { kind })
+      if kind == "move" && moves is Some(points) {
+        points.push((settings::number(input, "x"), settings::number(input, "y")))
+      }
+      inputs.push(match settings::text(input, "t") {
+        "key" => settings::text(input, "key") + " " + kind
+        "wheel" => "wheel"
+        _ if settings::number(input, "buttons") == 2.0 => "right " + kind
+        _ => kind
+      })
     }
     (base.call)(name, params, done)
   } }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1133.0, h=744.0, platform=1, pointing=.Finger, native=.Finger, loc="src/sfapp/remote_wbtest_test.pion:91")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1133.0, h=744.0, platform=1, pointing=.Finger, native=.Finger, loc="src/sfapp/remote_wbtest_test.pion:101")
   t.post(hostapi::system_channel, "{\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}")
   t.run_for(first_page_ms + ui::move_most_ms)
   for id in t.stream_ids() { t.stream_shows(id, 1000.0, 1280, 720) }
@@ -116,16 +126,22 @@ test "touch sidebar: the first tap on the remote desktop dismisses the list and 
 }
 
 ///|
+/// Start another gesture while the stage still moves under the finger.
+fn remote_during_collapse(t : ui::Tester, inputs : Array[String]) -> Unit {
+  t.touch(0, 816.0, 372.0)
+  t.run_for(75.0)
+  t.touch(2, 816.0, 372.0)
+  if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("first tap clicked through") }
+  t.run_for(70.0)
+}
+
+///|
 test "touch sidebar: a second tap while the desktop slides into place is still a click" {
   for direct in [false, true] {
     for drift in [false, true] {
       let (t, inputs) = remote_touch_preview(direct)
-      t.touch(0, 816.0, 372.0)
-      t.run_for(75.0)
-      t.touch(2, 816.0, 372.0)
-      if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("first tap clicked through") }
       // The desktop moves more than the drag threshold between the next press and release.
-      t.run_for(70.0)
+      remote_during_collapse(t, inputs)
       t.touch(0, 816.0, 372.0)
       if drift {
         t.run_for(40.0)
@@ -137,6 +153,57 @@ test "touch sidebar: a second tap while the desktop slides into place is still a
       t.touch(2, 816.0, 372.0)
       if inputs != ["down", "up"] { panic("second tap during collapse: \{inputs.join(",")}, direct=\{direct}, drift=\{drift}") }
     }
+  }
+}
+
+///|
+test "touch sidebar: a still hold during collapse does not drag or choose a menu item" {
+  for menu in [true, false] {
+    for duration in [520.0, 950.0] {
+      let (t, inputs) = remote_touch_preview(false, hold_menu=menu)
+      remote_during_collapse(t, inputs)
+      t.touch(0, 816.0, 372.0)
+      t.run_for(duration)
+      t.touch(2, 816.0, 372.0)
+      let want = if menu { ["right down", "right up"] } else { ["down", "up"] }
+      if inputs != want { panic("hold \{duration}, menu=\{menu}: \{inputs.join(",")}") }
+    }
+  }
+}
+
+///|
+test "touch sidebar: the pointer follows a left or vertical swipe during collapse" {
+  for delta in [(-8.0, 0.0), (0.0, 8.0)] {
+    let (dx, dy) = delta
+    let moves : Array[(Double, Double)] = []
+    let (t, inputs) = remote_touch_preview(false, moves=moves)
+    remote_during_collapse(t, inputs)
+    t.touch(0, 816.0, 372.0)
+    t.run_for(20.0)
+    t.touch(1, 816.0 + 2.0 * dx, 372.0 + 2.0 * dy)
+    t.run_for(55.0)
+    t.touch(2, 816.0 + 3.0 * dx, 372.0 + 3.0 * dy)
+    if inputs != ["move"] || moves.length() != 1 { panic("expected one move") }
+    let (x, y) = moves[0]
+    if dx < 0.0 {
+      if x >= 0.5 || y != 0.5 { panic("left swipe: \{x}, \{y}") }
+    } else if x != 0.5 || y <= 0.5 { panic("vertical swipe: \{x}, \{y}") }
+  }
+}
+
+///|
+test "touch sidebar: a two-finger tap during collapse does not scroll" {
+  for direct in [false, true] {
+    let (t, inputs) = remote_touch_preview(direct)
+    remote_during_collapse(t, inputs)
+    t.touch(0, 790.0, 372.0)
+    t.touch(4, 890.0, 372.0)
+    t.run_for(75.0)
+    t.touch(1, 790.0, 372.0)
+    t.touch(5, 890.0, 372.0)
+    t.touch(6, 890.0, 372.0)
+    t.touch(2, 790.0, 372.0)
+    if inputs != (if direct { [] } else { ["right down", "right up"] }) { panic("two fingers: \{inputs.join(",")}") }
   }
 }
 
@@ -159,7 +226,7 @@ test "touch sidebar: a remote drag, canceled press or pinch leaves the list open
     t.touch(5, 950.0, 372.0)
     t.touch(6, 950.0, 372.0)
     t.touch(2, 750.0, 372.0)
-    if !sfdesk::wide.peeking.get() || inputs.contains("down") { panic("a pinch acted as a tap") }
+    if !sfdesk::wide.peeking.get() || inputs.contains("down") || inputs.contains("right down") { panic("a pinch acted as a tap") }
     inputs.clear()
     t.tap(816.0, 372.0)
     if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("the next tap should only dismiss the list") }
@@ -183,6 +250,17 @@ test "touch sidebar: the list closes or docks during a remote press, then the ne
 }
 
 ///|
+/// Hold the virtual left button with the iPad's pointer, then switch to a finger.
+fn remote_lock_left(t : ui::Tester) -> Unit {
+  t.host_says_finger(Some(false))
+  let (x, y, w, h) = t.get(.Button, label="左键").rect
+  t.press_at(x + w / 2.0, y + h / 2.0)
+  t.run_for(430.0)
+  t.release(x + w / 2.0, y + h / 2.0)
+  t.host_says_finger(Some(true))
+}
+
+///|
 test "touch sidebar: opening the list releases the held left button and its modifier before dismissal" {
   for shift in [false, true] {
     let (t, inputs) = remote_touch_preview(false, peek=false)
@@ -193,13 +271,7 @@ test "touch sidebar: opening the list releases the held left button and its modi
       t.run_for(ui::move_most_ms)
       t.act(.Button, .Activate, label=sf::t("android-misc.screen.key.shift"))
     }
-    // Hold the virtual left button with the iPad's pointer, then use a finger on the rail.
-    t.host_says_finger(Some(false))
-    let (x, y, w, h) = t.get(.Button, label="左键").rect
-    t.press_at(x + w / 2.0, y + h / 2.0)
-    t.run_for(430.0)
-    t.release(x + w / 2.0, y + h / 2.0)
-    t.host_says_finger(Some(true))
+    remote_lock_left(t)
     if inputs != (if shift { ["Shift down", "down"] } else { ["down"] }) { panic("left button did not lock") }
     inputs.clear()
     press_button(t, "远程")
@@ -212,6 +284,31 @@ test "touch sidebar: opening the list releases the held left button and its modi
     if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("dismissal sent input") }
     t.tap(816.0, 244.0)
     if inputs != ["down", "up"] { panic("left button or Shift stayed down") }
+  }
+}
+
+///|
+test "touch sidebar: opening the list ends a locked press or drag exactly once" {
+  for drag in [true, false] {
+    for end in [2, 3] {
+      let (t, inputs) = remote_touch_preview(true, peek=false)
+      remote_lock_left(t)
+      if inputs != ["down"] { panic("left button did not lock") }
+      t.touch(0, 816.0, 372.0)
+      if drag { t.touch(1, 744.0, 372.0) }
+      inputs.clear()
+      t.act(.Button, .Activate, label="远程")
+      if !sfdesk::wide.peeking.get() || inputs != ["up"] { panic("opening the list: \{inputs.join(",")}") }
+      t.run_for(520.0)
+      t.touch(1, 728.0, 372.0)
+      t.touch(end, 720.0, 372.0)
+      if inputs != ["up"] { panic("the old press sent more input: \{inputs.join(",")}") }
+      inputs.clear()
+      t.tap(816.0, 372.0)
+      if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("lost dismissal after unlock") }
+      t.tap(816.0, 372.0)
+      if inputs != ["down", "up"] { panic("lost click after unlock") }
+    }
   }
 }
 
