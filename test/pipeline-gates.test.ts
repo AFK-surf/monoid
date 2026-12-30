@@ -498,9 +498,11 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   const macStep = macJob.steps!.find((s) => s.name === "Run macOS host_sessions unit tests")!;
   const macRun = String(macStep.run ?? "");
   assert.match(macRun, /^use_aff=0$/m, "macOS host_sessions initializes use_aff=0 before affected-from check");
+  assert.match(macRun, /--package host_sessions pion\/station-host --jobs 2 --run-jobs 8 /, "macOS host_sessions caps build fork concurrency to 2 on 7 GiB macos-26 while keeping 8 test runners");
   assert.match(macRun, /reach_args\+=\(--affected-from "\$reach_in"\)\n\s+use_aff=1/, "macOS host_sessions sets use_aff=1 when affected-from matches");
   assert.match(macRun, /if \[ "\$use_aff" -eq 1 \]; then\n\s+bash scripts\/host-sessions-guards\.sh "\$hs_out" "\$guards_out"/, "macOS guards follow every affected run");
   const guards = readFileSync(new URL("../scripts/host-sessions-guards.sh", import.meta.url), "utf8");
+  assert.match(guards, /--package host_sessions pion\/station-host --jobs 2 --run-jobs 8 /, "macOS host_sessions guards cap build fork concurrency to 2 while keeping 8 test runners");
   assert.equal((guards.match(/--filter "/g) ?? []).length, 18, "all 18 Darwin runtime/frontmatter/keychain guards remain");
   assert.match(guards, /assert d\.get\("ok"\) is True and d\.get\("total", 0\) >= 18/, "macOS guard fails closed if fewer than 18 tests run");
   assert.match(guards, /assert found, "missing JSON summary line"/, "macOS guard fails closed if JSON summary is missing");

@@ -1752,7 +1752,8 @@ echo ${shellKey}
   // leaves the reach each queue job would make again.
   const compileTests = /^ {10}compile_tests\(\) \{\n([\s\S]*?)^ {10}\}$/m.exec(warmer)?.[1];
   assert.ok(compileTests, "compile_tests present in warm script");
-  assert.match(compileTests, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run "\$@" pion\/station-host --jobs 8 \\\n +--write-reach "\$RUNNER_TEMP\/tests-built\.json" /m);
+  assert.match(compileTests, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run "\$@" pion\/station-host --jobs 2 \\\n +--write-reach "\$RUNNER_TEMP\/tests-built\.json" /m);
+  assert.match(warmCombinedBlock, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion\/station-host --jobs 2 \\\n +--write-reach "\$RUNNER_TEMP\/tests-built-sessions\.json" /m);
   assert.equal([...compileTests.matchAll(/pionc test /g)].length, 1, "one compile, no test run");
   assert.equal(warmerSessionsBlock, "            macos-sessions)\n              compile_tests --package host_sessions\n              ;;\n", "every ref warms it alike");
   assert.match(warmerMacosBlock, /^ {14}if \[ -n "\$BRANCH_SHA" \]; then\n {16}compile_tests --exclude host_sessions\n {14}elif /m);
