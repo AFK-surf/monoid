@@ -188,7 +188,7 @@ let JOBS_CARD_CHECK_MANY : String = "SELECT s.key," + CARD_CHECK + "sdj.jobs FRO
 let META_FIELDS : String = CARD_COLS + ",fast_meta FROM (SELECT *,CASE WHEN fast_meta IS NOT NULL THEN 1 ELSE inline IS NULL AND d IS NOT NULL END AS split," +
 "CASE WHEN fast_meta IS NOT NULL THEN 0 WHEN json_valid(d) THEN json_type(d)='object' ELSE 0 END AS obj FROM (" +
 "SELECT *,CASE WHEN fast_meta IS NOT NULL THEN NULL ELSE coalesce((SELECT sd.detail FROM session_detail AS sd WHERE sd.station=st AND sd.key=agent_key),inline) END AS d FROM (" +
-"SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (overlay IS NOT NULL OR substr(meta,1,2) IN ('0','10','12')) AND (" + SM_SHALLOW + ") THEN meta END AS fast_meta FROM (" +
+"SELECT *,CASE WHEN inline IS NULL AND meta IS NOT NULL AND (overlay IS NOT NULL OR substr(meta,1,2) IN ('0','10','12','13','15','16','18')) AND (" + SM_SHALLOW + ") THEN meta END AS fast_meta FROM (" +
 "SELECT s.station AS st,s.key AS agent_key,s.summary AS sm,s.listed,s.detail AS inline,sdm.meta,"
 let META_JOIN : String = "session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station=s.station AND sdm.key=s.key"
 let META_END : String = " LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0) LIMIT -1 OFFSET 0)"
@@ -379,7 +379,7 @@ fn agent_projection(sm : String, listed : Bool, summary_connect : Option[String]
 fn meta_parts(meta : String, overlay : Option[String]) -> (Option[String], String, String) {
   if meta.starts_with("0") { return (None, "", "") }
   let sep = meta.index_of("\u{1e}")
-  let jobs = match overlay { Some(ov) => ov; None => if meta.starts_with("12") { "[]" } else { "" } }
+  let jobs = match overlay { Some(ov) => ov; None => if meta.length() >= 2 && (meta.code_unit_at(1) == 50 || meta.code_unit_at(1) == 53 || meta.code_unit_at(1) == 56) { "[]" } else { "" } }
   (Some(jobs), meta.slice(sep + 1, meta.length()), meta.slice(2, sep))
 }
 
@@ -633,17 +633,31 @@ let DETAIL_OUTLINE : String = "SELECT sm," + DETAIL_CHECK +
 "WHEN (d GLOB '*\"session\"*\"session\"*' OR d GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1) THEN '!'||d " +
 "ELSE " + DETAIL_IDS + "||char(30)||coalesce(d -> '$.session','null') END END END FROM (SELECT s.summary AS sm, coalesce(sd.detail,s.detail) AS d" + DETAIL_SOURCE
 
-pub fn sql_session_detail_threads_of(has_sd : Bool) -> String {
-  if has_sd { DETAIL_THREADS } else { "SELECT detail FROM session WHERE station = ? AND key = ?" }
+let DETAIL_META_JOIN : String = " FROM session AS s LEFT JOIN session_detail_meta AS sdm ON sdm.station = s.station AND sdm.key = s.key WHERE s.station = ?1 AND s.key = ?2"
+let DETAIL_META_IDS : String = "CASE WHEN instr(sdm.meta,char(30))=3 THEN '[]' ELSE substr(sdm.meta,3,instr(sdm.meta,char(30))-3) END"
+let DETAIL_LAZY : String = "coalesce((SELECT sd.detail FROM session_detail AS sd WHERE sd.station=s.station AND sd.key=s.key),s.detail)"
+let DETAIL_THREADS_META : String = "SELECT CASE WHEN s.detail IS NULL AND sdm.meta='0' THEN NULL WHEN s.detail IS NULL AND substr(sdm.meta,1,2) IN ('13','14','15') THEN " +
+DETAIL_META_IDS + " ELSE (SELECT " + DETAIL_CHECK + "ELSE " + DETAIL_IDS +
+" END END END FROM (SELECT " + DETAIL_LAZY + " AS d LIMIT -1 OFFSET 0)) END" + DETAIL_META_JOIN
+let DETAIL_OUTLINE_META : String = "SELECT s.summary,CASE WHEN s.detail IS NULL AND (sdm.meta='0' OR substr(sdm.meta,1,2) IN ('13','14','15')) AND (" +
+SM_SHALLOW.replace("sm", "s.summary") + ") THEN CASE WHEN sdm.meta='0' THEN NULL ELSE " + DETAIL_META_IDS +
+"||char(30) END ELSE (SELECT " + DETAIL_CHECK +
+"WHEN (d GLOB '*\"session\"*\"session\"*' OR d GLOB '*\\u*') AND EXISTS(SELECT 1 FROM json_each(d) WHERE key='session' LIMIT 1 OFFSET 1) THEN '!'||d " +
+"ELSE " + DETAIL_IDS + "||char(30)||coalesce(d -> '$.session','null') END END END FROM (SELECT " +
+DETAIL_LAZY + " AS d LIMIT -1 OFFSET 0)) END" + DETAIL_META_JOIN
+
+pub fn sql_session_detail_threads_of(has_sd : Bool, has_meta : Bool = true) -> String {
+  if !has_sd { "SELECT detail FROM session WHERE station = ? AND key = ?" } else if has_meta { DETAIL_THREADS_META } else { DETAIL_THREADS }
 }
 
-pub fn sql_session_detail_session_and_threads(has_sd : Bool) -> String {
-  if has_sd { DETAIL_OUTLINE } else { "SELECT summary, detail FROM session WHERE station = ? AND key = ?" }
+pub fn sql_session_detail_session_and_threads(has_sd : Bool, has_meta : Bool = true) -> String {
+  if !has_sd { "SELECT summary, detail FROM session WHERE station = ? AND key = ?" } else if has_meta { DETAIL_OUTLINE_META } else { DETAIL_OUTLINE }
 }
 
-fn detail_projection(db : sql::Sql, st : String, key : String, outline : Bool) -> Option[(base_codec::Json, Array[base_codec::Json])] {
+fn detail_projection_query(db : sql::Sql, st : String, key : String, outline : Bool, allow_meta : Bool) -> Option[(base_codec::Json, Array[base_codec::Json])] {
   let split = has_session_detail(db)
-  let q = if outline { sql_session_detail_session_and_threads(split) } else { sql_session_detail_threads_of(split) }
+  let use_meta = allow_meta && split && has_session_detail_meta(db)
+  let q = if outline { sql_session_detail_session_and_threads(split, has_meta=use_meta) } else { sql_session_detail_threads_of(split, has_meta=use_meta) }
   let (summary, raw) = match row_typed(db, q, tr_params_typed(st, key), fn(r : sql::SqlRow) -> (Option[String], Option[String]) {
     if outline { (r.col_opt_text(0), r.col_opt_text(1)) } else { (None, r.col_opt_text(0)) }
   }) {
@@ -662,11 +676,18 @@ fn detail_projection(db : sql::Sql, st : String, key : String, outline : Bool) -
   } else {
     let end = if outline { raw.index_of("\u{1e}") } else { raw.length() }
     if end < 0 { return None }
-    if outline && session.is_none() { session = parsed_opt(Some(raw.slice(end + 1, raw.length()))) }
+    if outline && session.is_none() {
+      if use_meta && end == raw.length() - 1 { return detail_projection_query(db, st, key, true, false) }
+      session = parsed_opt(Some(raw.slice(end + 1, raw.length())))
+    }
     let text = if outline { raw.slice(0, end) } else { raw }
     if text == "[]" { [] } else { card_array(parsed_opt(Some(text))).unwrap_or([]) }
   }
   Some((session.unwrap_or(base_codec::Json::Null), session_detail_threads(db, st, key, ids)))
+}
+
+fn detail_projection(db : sql::Sql, st : String, key : String, outline : Bool) -> Option[(base_codec::Json, Array[base_codec::Json])] {
+  detail_projection_query(db, st, key, outline, true)
 }
 
 /// The threads of a held detail, including membership and current marks.
