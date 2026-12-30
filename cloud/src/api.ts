@@ -85,6 +85,7 @@ const STATUS: Record<string, number> = {
   hub_not_configured: 404, hub_kick_cooldown: 503, credential_cooldown: 503, l4es_in_use: 409, l4es_not_connected: 409, l4es_not_enabled: 403, l4es_unreachable: 409, l4es_not_configured: 503, l4es_misconfigured: 503, l4es_platform_not_configured: 503, l4es_expired: 409, cloud_station_system_not_allowed: 403, cloud_station_size_not_allowed: 403, too_many_cloud_stations: 429, platform_force_delete_forbidden: 409, station_failed: 409, station_starting: 409, garden_not_started: 409, garden_not_connected: 409, garden_expired: 409, garden_upgrade_required: 409, garden_access_missing: 409, managed_not_found: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400, invalid_transport_mode: 400, transport_mode_requires_org: 400, transport_mode_requires_hub: 409, rotation_in_progress: 409,
   invalid_lock_entries: 400, invalid_moved_return: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, lock_role_required: 409, lock_member_required: 409, lock_station_required: 409, invalid_device: 400, invalid_kind: 400,
   active_subscription: 409, account_deleting: 409, already_subscribed: 409, checkout_in_progress: 409, billing_env_changed: 409, no_billing_customer: 404, billing_customer_conflict: 409, billing_not_configured: 503, invalid_return_url: 400, invalid_plan: 400, invalid_billing_env: 400,
+  storage_not_available: 403, replica_not_configured: 503, replica_put_limit: 429, replica_storage_limit: 429, key_conflict: 409, fence_busy: 503,
 };
 
 /** A provisioning key as directory/stations.ts makes it: `sfpk_` and 32 bytes, base64url. */
@@ -1600,6 +1601,12 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (kind === "garden" && target === "files" && parts.length === 3 && method === "PUT") return directory(() => dir.gardenFiles(sub, ws, input.files));
   if (kind === "garden" && target === "connect" && parts.length === 3 && method === "POST") return directory(() => beginGardenConnect(dir, sub, ws, env));
   if (kind === "garden" && target === "finish" && parts.length === 3 && method === "POST") return directory(() => finishGardenConnect(dir, sub, ws));
+  // Encrypted replica broker management (directory/replica.ts): member status, manager token issue/rotate/revoke.
+  if (kind === "replica" && parts.length === 2 && method === "GET") return directory(() => readDirectory(env, (d) => d.replicaStatus(sub, ws)));
+  if (kind === "replica" && target === "token" && parts.length === 3) {
+    if (method === "POST") return directory(() => dir.replicaIssueToken(sub, ws));
+    if (method === "DELETE") return directory(() => dir.replicaRevokeToken(sub, ws));
+  }
   if (kind === "serverless-stations" && !target && method === "POST") return directory(() => createServerlessStation(dir, sub, ws, input, env));
   if (kind === "serverless-stations" && target && action === "wake" && parts.length === 4 && method === "POST") return directory(() => wakeServerlessStation(dir, sub, ws, target, env));
   if (kind === "serverless-stations" && target && !action && parts.length === 3 && method === "PATCH") return directory(() => dir.updateManagedSleepMode(sub, ws, target, input.sleep_mode));
@@ -2267,10 +2274,10 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // `provision_key: true` (`provision_key_name`, `provision_key_days`) its first provisioning key, made in the same
   // transaction. That transaction notes `workspace.create`, then `workspace.provision_key_create` (the key itself in this answer alone).
   if (path === "/v1/admin/workspaces" && method === "POST") return directory(() => dir.adminCreateWorkspace(actor.sub, input, by));
-  // Its limits: { members?, stations?, cloud_stations?, cloud_station_size? }; { reset: true } back to its creator's plan.
+  // Its limits: { members?, stations?, cloud_stations?, cloud_station_size?, storage_gib?, replica_monthly_puts? }; { reset: true } back to its creator's plan.
   const limits = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/limits$/.exec(path);
   if (limits && method === "POST") {
-    const isReset = input.reset === true || (input.members === null && input.cloud_stations === undefined && input.cloud_station_size === undefined);
+    const isReset = input.reset === true || (input.members === null && input.cloud_stations === undefined && input.cloud_station_size === undefined && input.storage_gib === undefined && input.replica_monthly_puts === undefined);
     const detail = isReset
       ? "reset"
       : [
@@ -2278,6 +2285,8 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
           input.stations !== undefined ? `stations=${String(input.stations)}` : "",
           input.cloud_stations !== undefined ? `cloud_stations=${String(input.cloud_stations)}` : "",
           input.cloud_station_size !== undefined ? `cloud_station_size=${String(input.cloud_station_size)}` : "",
+          input.storage_gib !== undefined ? `storage_gib=${String(input.storage_gib)}` : "",
+          input.replica_monthly_puts !== undefined ? `replica_monthly_puts=${String(input.replica_monthly_puts)}` : "",
         ].filter(Boolean).join(" ");
     return audited(env, by, "workspace.limits", `workspace:${limits[1]!}`, detail, () => directory(() => dir.adminSetLimits(limits[1]!, input)));
   }
