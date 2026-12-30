@@ -1077,11 +1077,11 @@ class Loopback {
     // `cloud/src/api.ts`: encrypted replica broker status, token issue, and revoke
     if (method === "GET" && p === `/v1/workspaces/${WS}/replica`) {
       return this.#json(res, 200, {
-        configured: false,
-        storage_gib: 0,
+        configured: true,
+        storage_gib: 50,
         used_bytes: 0,
         monthly_puts: 0,
-        monthly_puts_limit: 0,
+        monthly_puts_limit: 30000,
         has_token: false,
         domain: WS,
       });
@@ -1090,9 +1090,9 @@ class Loopback {
       return this.#json(res, 200, {
         endpoint: this.origin,
         domain: WS,
-        token: "sfr_loopback_tok",
-        storage_gib: 10,
-        monthly_puts_limit: 1000,
+        token: "sfrk_" + "0".repeat(64),
+        storage_gib: 50,
+        monthly_puts_limit: 30000,
       });
     }
     if (method === "DELETE" && p === `/v1/workspaces/${WS}/replica/token`) {
@@ -1583,9 +1583,9 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     const sleepSrv = await core.call(67, "workspace.setServerlessSleepMode", { account: "u-live", workspace: WS, id: "m-contract", sleep_mode: "always_on" });
     assert.deepEqual(sleepSrv.ok?.managed?.sleep_mode, "always_on", JSON.stringify(sleepSrv));
     const repStatus = await core.call(68, "workspace.replicaStatus", { account: "u-live", workspace: WS });
-    assert.deepEqual(repStatus.ok, { configured: false, storage_gib: 0, used_bytes: 0, monthly_puts: 0, monthly_puts_limit: 0, has_token: false, domain: WS }, JSON.stringify(repStatus));
+    assert.deepEqual(repStatus.ok, { configured: true, storage_gib: 50, used_bytes: 0, monthly_puts: 0, monthly_puts_limit: 30000, has_token: false, domain: WS }, JSON.stringify(repStatus));
     const repIssue = await core.call(69, "workspace.issueReplicaToken", { account: "u-live", workspace: WS });
-    assert.deepEqual(repIssue.ok, { endpoint: cloud.origin, domain: WS, token: "sfr_loopback_tok", storage_gib: 10, monthly_puts_limit: 1000 }, JSON.stringify(repIssue));
+    assert.deepEqual(repIssue.ok, { endpoint: cloud.origin, domain: WS, token: "sfrk_" + "0".repeat(64), storage_gib: 50, monthly_puts_limit: 30000 }, JSON.stringify(repIssue));
     const repRevoke = await core.call(70, "workspace.revokeReplicaToken", { account: "u-live", workspace: WS });
     assert.deepEqual(repRevoke.ok, { revoked: true }, JSON.stringify(repRevoke));
     const seenCloudOps = cloud.seen.slice(fromCloudOps);

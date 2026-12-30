@@ -558,3 +558,57 @@ test "direct cloud wake: ws/m1 started before enrollment coalesces with ws/st1 o
   runtime_integration_must(rsg_frames(247).length() == 1 && retry_wake_answered(247, "ok"), "st1 waiter settled ok once")
   runtime_integration_must(sess.core.station_cards.direct_woken.contains(IT_WS1 + "/st1"), "direct_woken stored under enrolled station ws/st1")
 }
+
+test "direct cloud wake: Hub-routed managed station uses real station id for Hub wake and reconnect wake_gen" {
+  let ws_managed = "[{\"id\":\"m1\",\"provider\":\"l4es\",\"name\":\"WSCloud\",\"size\":\"standard\",\"station\":\"st1\",\"created_at\":1}]"
+  let (h, sess) = retry_wake_hub(retry_wake_asleep)
+  let _ = store::upsert_workspace(
+    sess.core.db,
+    IT_WS1,
+    "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-a\",\"email\":\"a@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"WSCloud\"}],\"managed\":" + ws_managed + "}",
+    confirmed=Some(1000L),
+  )
+  sess.core.station_searches.workspace_docs.clear()
+  let st1 = IT_WS1 + "/st1"
+  sess.core.attach_station_transport(st1, offline_transport(), workspace=IT_WS1)
+  let gen0 = rw_wake_gen(sess, st1)
+  runtime_integration_must(gen0 == 0, "wake_gen starts at 0")
+
+  // Case 1: ws/m1 starts first, then ws/st1 coalesces into the same Hub wake call.
+  unsafe { pion_rt_test_emitted_clear() }
+  dcw_ask(h, sess, 248, retry=false, asleep_sid="m1")
+  dcw_ask(h, sess, 249, retry=false, asleep_sid="st1")
+  let sent1 = retry_wakes_sent(h, "st1")
+  runtime_integration_must(sent1.length() == 1, "expected 1 Hub client.wake frame for st1 when m1 starts first")
+  runtime_integration_must(retry_wakes_sent(h, "m1").length() == 0, "Hub must never receive managed id m1")
+  runtime_integration_must(retry_wake_unanswered(248) && retry_wake_unanswered(249), "both waiters pending")
+  hub_ws_reply(h, "{\"type\":\"client.wake.ok\",\"id\":\"" + sent1[0] + "\",\"status\":\"online\"}")
+  let _ = h.rt.run_ready()
+  runtime_integration_must(rsg_frames(248).length() == 1 && retry_wake_answered(248, "ok"), "m1 waiter settled ok once")
+  runtime_integration_must(rsg_frames(249).length() == 1 && retry_wake_answered(249, "ok"), "st1 waiter settled ok once")
+  runtime_integration_must(rw_wake_gen(sess, st1) == gen0 + 1, "target ws/st1 wake_gen incremented once after m1-first Hub wake")
+  clear_hub_pool(sess)
+  let _ = h.rt.run_ready()
+
+  // Case 2: ws/st1 starts first on a fresh Hub sleeping state.
+  let (h2, sess2) = retry_wake_hub(retry_wake_asleep)
+  let _ = store::upsert_workspace(
+    sess2.core.db,
+    IT_WS1,
+    "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"rev\":1,\"members\":[{\"sub\":\"u-a\",\"email\":\"a@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"WSCloud\"}],\"managed\":" + ws_managed + "}",
+    confirmed=Some(1000L),
+  )
+  sess2.core.station_searches.workspace_docs.clear()
+  sess2.core.attach_station_transport(st1, offline_transport(), workspace=IT_WS1)
+  let gen2_0 = rw_wake_gen(sess2, st1)
+  unsafe { pion_rt_test_emitted_clear() }
+  dcw_ask(h2, sess2, 250, retry=false, asleep_sid="st1")
+  let sent2 = retry_wakes_sent(h2, "st1")
+  runtime_integration_must(sent2.length() == 1, "expected 1 Hub client.wake frame for st1 when st1 starts first")
+  hub_ws_reply(h2, "{\"type\":\"client.wake.ok\",\"id\":\"" + sent2[0] + "\",\"status\":\"online\"}")
+  let _ = h2.rt.run_ready()
+  runtime_integration_must(rsg_frames(250).length() == 1 && retry_wake_answered(250, "ok"), "st1 waiter settled ok once")
+  runtime_integration_must(rw_wake_gen(sess2, st1) == gen2_0 + 1, "target ws/st1 wake_gen incremented once after st1-first Hub wake")
+  clear_hub_pool(sess2)
+  let _ = h2.rt.run_ready()
+}

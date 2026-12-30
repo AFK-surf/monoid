@@ -352,11 +352,11 @@ fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
     Some(pool) => pool.route_url(ws).is_some()
     None => false
   }
+  let enrolled = match managed {
+    Some(item) => asleep_json_str(item, "station").unwrap_or("")
+    None => ""
+  }
   if is_platform || (managed.is_some() && !has_hub_route) {
-    let enrolled = match managed {
-      Some(item) => asleep_json_str(item, "station").unwrap_or("")
-      None => ""
-    }
     let target = if enrolled.length() > 0 { enrolled } else { lookup_id }
     let station_addr = resolve_direct_station_addr(sess, ws, lookup_id, wake.asleep)
     call.station_addr = station_addr
@@ -395,7 +395,10 @@ fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
     return
   }
   match sess.hub_pool {
-    Some(pool) => ask_asleep(sess, pool, Wake::{ ..wake, asleep: key }, ws, raw_station, call, sess.core.account_epoch, sess.sh.rt.now() + WAKE_ASLEEP_MS, WAKE_ASLEEP_ASKS)
+    Some(pool) => {
+      let hub_sid = if enrolled.length() > 0 { enrolled } else { raw_station }
+      ask_asleep(sess, pool, key, wake, ws, hub_sid, call, sess.core.account_epoch, sess.sh.rt.now() + WAKE_ASLEEP_MS, WAKE_ASLEEP_ASKS)
+    }
     None => asleep_answered(dev, key, call, None)
   }
 }
@@ -611,9 +614,11 @@ fn ask_asleep_cloud(
 
 /// One ask of the Hub to wake `station` of `ws`, `left` asks left before `until`: a wait that ended with the station
 /// still starting (`station_wake_timeout`), or on a socket let go of meanwhile (`station_wake_dropped`), asked again.
+/// `key` is the internal coalescing key for `asleep_calls`; `station` is the Hub station id (never the `managed:` key).
 fn ask_asleep(
   sess : RuntimeSession,
   pool : sync::HubClientPool,
+  key : String,
   wake : Wake,
   ws : String,
   station : String,
@@ -625,24 +630,24 @@ fn ask_asleep(
   pool.wake_asleep_k(ws, station, fn(woke : effect::Exit[Bool]) -> Unit {
     let dev = slot_dev(sess)
     if sess.stopped || sess.core.account_epoch != epoch {
-      asleep_answered(dev, wake.asleep, call, None)
+      asleep_answered(dev, key, call, None)
       return
     }
     match woke {
       effect::Exit::Succeeded(up) => {
-        let active = asleep_is_active(dev, wake.asleep, call)
-        asleep_answered(dev, wake.asleep, call, None)
+        let active = asleep_is_active(dev, key, call)
+        asleep_answered(dev, key, call, None)
         if active && up && !dev.stopped {
-          runtime_wake(sess, Wake::{ ..wake, at: sess.sh.rt.now(), away: 0L, network: false, retry: true, station: wake.asleep, asleep: "" }, device=false)
+          runtime_wake(sess, Wake::{ ..wake, at: sess.sh.rt.now(), away: 0L, network: false, retry: true, station: ws + "/" + station, asleep: "" }, device=false)
         }
       }
       effect::Exit::Failed(effect::EffectError::Custom(code)) if (code == "station_wake_timeout" || code == "station_wake_dropped") && left > 1 && sess.sh.rt.now() < until =>
-      if asleep_is_active(dev, wake.asleep, call) {
-        ask_asleep(sess, pool, wake, ws, station, call, epoch, until, left - 1)
+      if asleep_is_active(dev, key, call) {
+        ask_asleep(sess, pool, key, wake, ws, station, call, epoch, until, left - 1)
       }
       effect::Exit::Failed(effect::EffectError::Custom("station_wake_forbidden")) =>
-      asleep_answered(dev, wake.asleep, call, Some(("station_wake_forbidden", "station.core.wakeForbidden")))
-      _ => asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+      asleep_answered(dev, key, call, Some(("station_wake_forbidden", "station.core.wakeForbidden")))
+      _ => asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
     }
   })
 }
