@@ -130,6 +130,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::FilesTabs(_)) => "filesTabs;" + head.stringify()
     Some(core_bus::TypedView::DrivePlace(_)) => "drivePlace;" + head.stringify()
     Some(core_bus::TypedView::Fonts(_)) => "fonts;" + head.stringify()
+    Some(core_bus::TypedView::DriveBrowse(_)) => "driveBrowse;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1800,6 +1801,42 @@ test "filePeek native view_mark round-trips through tw_rows and typed_of without
   match typed_of(head) {
     Some(core_bus::TypedView::FilePeek(v)) => if !physical_equal(v, snap) || v.name != "a.pion" || v.size != 42L { panic("filePeek struct mismatch") }
     _ => panic("filePeek not found by view_mark")
+  }
+}
+
+///|
+test "driveBrowse typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let params = collections::ordered_map_from_array([
+    ("owner", codec::Json::String("page")),
+    ("place", codec::Json::String("p1")),
+    ("view", codec::Json::String("columns")),
+    ("station", codec::Json::String("ws1/st1")),
+    ("root", codec::Json::String("/")),
+    ("path", codec::Json::String("")),
+  ])
+  let ds = client.subscribe("driveBrowse", params=params)
+  let d_raw = "{\"arrangement\":{\"by\":\"size\",\"down\":true,\"hidden\":true},\"folders\":{\"\":[\"src\",\"a.txt\"]},\"countText\":\"1 folder · 1 file\",\"chosen\":{\"folder\":\"\",\"names\":[\"src\"],\"anchor\":\"src\",\"lead\":\"src\"},\"open\":[\"src\"],\"widths\":{\"\":4294967295},\"keys\":[\"ArrowDown\",\"mod+a\"]}"
+  guard core_bus::view_read("driveBrowse", d_raw) is Some(core_bus::TypedView::DriveBrowse(d_snap)) else { panic("bad driveBrowse view") }
+  let d_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ds.id.to_int64(), core_bus::TypedView::DriveBrowse(d_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(d_mark, Option::None) { panic("driveBrowse not taken") }
+  guard ds.value is Some(d_head) else { panic("no driveBrowse value") }
+  guard d_head is codec::Json::String(dtag) && dtag.starts_with("view ") else { panic("expected driveBrowse view_mark head") }
+  if tw_rows(ds.value) != "driveBrowse;" + d_head.stringify() { panic("tw_rows driveBrowse") }
+  match typed_of(d_head) {
+    Some(core_bus::TypedView::DriveBrowse(v)) => {
+      if !physical_equal(v, d_snap) || v.arrangement != (core_bus::TypedDriveArrangement::{ by: "size", down: true, hidden: true }) || v.count_text != Some("1 folder · 1 file") || v.width_of("") != Some(4294967295L) || !v.is_open("src") || !v.has_key("ArrowDown") {
+        panic("driveBrowse mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::DriveBrowse(v))
+      if tname != "driveBrowse" || wire != d_raw { panic("driveBrowse wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("driveBrowse", wire), Some(core_bus::TypedView::DriveBrowse(v))) {
+        panic("driveBrowse wire round-trip")
+      }
+    }
+    _ => panic("driveBrowse not found by head")
   }
   tw_off()
   serve_end()

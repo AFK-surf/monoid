@@ -1022,3 +1022,39 @@ test "file_peek_view decodes wire JSON, native view_mark, extra keys, nulls, and
   }
   if file_peek_view(Option::None) is Some(_) || file_peek_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "drive_browse_view is live non-lasting, decodes native mark and wire JSON with u32 max width, and rejects bad shapes" {
+  let raw = "{\"arrangement\":{\"by\":\"size\",\"down\":true,\"hidden\":true},\"folders\":{\"\":[\"src\",\"a.txt\"]},\"countText\":\"1 folder · 1 file\",\"chosen\":{\"folder\":\"\",\"names\":[\"src\"],\"anchor\":\"src\",\"lead\":\"src\"},\"open\":[\"src\"],\"widths\":{\"\":4294967295},\"keys\":[\"ArrowDown\",\"mod+a\"]}"
+  guard drive_browse_view(Some(tt_codec(raw))) is Some(v) else { panic("wire driveBrowse not decoded") }
+  if v.arrangement != (core_bus::TypedDriveArrangement::{ by: "size", down: true, hidden: true }) || v.count_text != Some("1 folder · 1 file") || v.width_of("") != Some(4294967295L) || !v.is_open("src") || !v.has_key("ArrowDown") {
+    panic("decoded driveBrowse mismatch")
+  }
+  let params = browse_where("page", "p1", "columns", "ws1/st1", "/", "")
+  if topic_policy_keep_by("driveBrowse", codec::Json::Object(params), true, true) != 0 || topic_policy_show_kept_by("driveBrowse", codec::Json::Object(params), true, true) || topic_policy_lasting_by("driveBrowse", codec::Json::Object(params), true) {
+    panic("driveBrowse must be live non-lasting")
+  }
+  let mark = codec::Json::String("driveBrowse mark 1")
+  guard core_bus::view_read("driveBrowse", raw) is Some(view) else { panic("driveBrowse view_read") }
+  if core_bus::view_is_sensitive(view) { panic("driveBrowse must not be sensitive") }
+  guard dl_marked(mark, view, fn() { drive_browse_view(Some(mark)) }) == Some(v) else { panic("driveBrowse native mark mismatch") }
+  guard dl_marked(mark, view, fn() { browse_view_of(Some(mark)) }) is Some(bv) else { panic("browse_view_of native mark mismatch") }
+  if collections::ordered_map_get_mapkey(bv.widths, "") != Some(4294967295.0) || bv.count_text != Some("1 folder · 1 file") || bv.arrangement.by != "size" {
+    panic("browse_view_of converted fields mismatch")
+  }
+  let src_live : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src_live, "driveBrowse", params) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting driveBrowse kept in last_said") }
+  for bad in [
+    "{}",
+    "{\"arrangement\":{\"by\":\"date\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"\":-1},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"\":4294967296},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"\":1.5},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{}}",
+  ] {
+    if drive_browse_view(Some(tt_codec(bad))) is Some(_) { panic("invalid driveBrowse accepted: " + bad) }
+  }
+  if drive_browse_view(Option::None) is Some(_) || drive_browse_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
