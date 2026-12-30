@@ -1,6 +1,7 @@
 import "collections"
 import "comma_ui"
 import "headless"
+import "motion"
 import "signals"
 import "ui"
 import "view"
@@ -19,8 +20,8 @@ import "view"
 /// it, then `choose` is given its value; Escape, back and a press outside close it alone, the focus back on the chooser.
 /// Read out a button named by its words, expanded while its menu is open. `press`: what it does as it is pressed (or
 /// Down given it), in place of opening a menu (a panel of its own it opens: chooser's `set_open(true)` with no entries).
-/// While `disabled()`: no press nor the focus, never lit, read out so (the old one's look kept: not faded). Opened by a
-/// finger with a field focused, that field keeps its keyboard (menu_node's `keep_field`).
+/// While `disabled()`: no press nor the focus, never lit, read out so, its words and its marks in off_ink as a button's
+/// are. Opened by a finger with a field focused, that field keeps its keyboard (menu_node's `keep_field`).
 
 pub fn chooser_node(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, press? : () -> Unit, disabled? : () -> Bool, loc~ : String = "") -> view::View {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
@@ -31,8 +32,8 @@ pub fn chooser_node(parent : view::View, words : () -> String, choices : () -> A
 ///|
 /// chooser_node's choice round as a capsule, its words as far in as a plain one's (a notice's over the composer,
 /// concentric in its round end, as the old one's `capsule` there): `disabled` as chooser_node's; its menu on `side` of
-/// it (a notice's over the composer: over it). `busy`: while what was chosen is on its way, `disabled` too, a spinner in
-/// its chevron's place.
+/// it (a notice's over the composer: over it). `busy`: while what was chosen is on its way, `disabled` too, but not
+/// faded, a spinner in its chevron's place.
 
 pub fn capsule_chooser_node(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, disabled? : () -> Bool, busy? : () -> Bool, side? : view::Side, on_open? : (Bool) -> Unit, loc~ : String = "") -> view::View {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
@@ -50,6 +51,8 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
   let at_foot = match at_foot { Some(v2) => v2, None => true }
   let side = match side { Some(v2) => v2, None => .Bottom }
   let compact = match compact { Some(v2) => v2, None => false }
+  // (at work it is not faded, whatever `disabled` says: a button's)
+  let off = match busy { Some(b) => fn() { disabled() && !b() }, None => disabled }
   let disabled = match busy { Some(b) => fn() { disabled() || b() }, None => disabled }
 
   let menu = ChooserMenu::new(parent)
@@ -70,7 +73,14 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
     let lit = fn() { !d.disabled() && (lit_node(b) || d.open() || d.focus_shown()) }
     menu.keys(b, fn() { !signals::untracked(disabled) }, fn() { opens(b, true) })
     // (disabled while its menu is open: closed, as the old one's)
-    b.reacts(disabled, fn(off) { if off { open.set(false) } })
+    b.reacts(disabled, fn(shut) { if shut { open.set(false) } })
+    let offed = motion::NodeWay::new(if signals::untracked(off) { 1.0 } else { 0.0 })
+    b.reacts(off, at_start=false, fn(on) { offed.go_ms(b, if on { 1.0 } else { 0.0 }, dur_ms, loc="src/controls/chooser_node.pion@ui") })
+    let ink = fn() {
+      let live = if lit() { theme().p.text } else { theme().p.muted }
+      let k = offed.shown(b)
+      if k <= 0.0 { live } else { mix_seen(off_ink(), k, live) }
+    }
     let row_h = fn() {
       b.words_redone() |> ignore
       let base_h = if compact { button_height() } else { chooser_h }
@@ -108,13 +118,12 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
     match icon_of {
       Some(f) =>
       b.show(fn() { f(chosen()) != "" }, fn(s) {
-        icon_node(s, signals::untracked(fn() { f(chosen()) }), chooser_icon, .By(fn() { if lit() { theme().p.text } else { theme().p.muted } }), name_now=fn() { f(chosen()) }) |> ignore
+        icon_node(s, signals::untracked(fn() { f(chosen()) }), chooser_icon, .By(ink), name_now=fn() { f(chosen()) }) |> ignore
       }) |> ignore
       Option::None => ()
     }
-    words_node(b, words, fn() { if lit() { chooser_words_lit } else { chooser_words } }, loc="src/controls/chooser_node.pion@ui") |> ignore
-    let quiet = fn() { if lit() { theme().p.text } else { theme().p.muted } }
-    mark_at_work_node(b, .Drawn(fn(at) { icon_node(at, "chevron-down", chooser_chevron, .By(quiet), loc="src/controls/chooser_node.pion@ui") }), chooser_chevron, quiet, busy, None, loc="src/controls/chooser_node.pion@ui")
+    words_node(b, words, fn() { chooser_words }, loc="src/controls/chooser_node.pion@ui").ink(.By(ink), loc="src/controls/chooser_node.pion@ui") |> ignore
+    mark_at_work_node(b, .Drawn(fn(at) { icon_node(at, "chevron-down", chooser_chevron, .By(ink), loc="src/controls/chooser_node.pion@ui") }), chooser_chevron, ink, busy, None, loc="src/controls/chooser_node.pion@ui")
     |> ignore
   }, loc="src/controls/chooser_node.pion@ui")
   if press is Option::None {

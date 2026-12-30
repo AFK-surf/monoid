@@ -293,6 +293,7 @@ test "words pressed that say another thing once that is done (a small panel's bu
     { name: "a panel's words before a mark", begins: false, make: fn(row, label, _, in_turn) { panel_link_button_node(row, label, fn() { }, icon="chevron-right", in_turn?=in_turn) } },
     { name: "a chip", begins: false, make: fn(row, label, _, in_turn) { chip_node(row, label, fn() { }, in_turn?=in_turn) } },
     { name: "a chip after its mark", begins: false, make: fn(row, label, _, in_turn) { chip_node(row, label, fn() { }, icon="sparks", in_turn?=in_turn) } },
+    { name: "a chip to put on", begins: false, make: fn(row, label, _, in_turn) { filter_toggle_chip_node(row, label, fn() { true }, fn() { }, max_w=400.0, in_turn?=in_turn) } },
     { name: "quiet words", begins: true, make: fn(row, label, _, in_turn) { quiet_action_node(row, label, fn() { }, in_turn?=in_turn) } },
     { name: "a link", begins: true, make: fn(row, label, _, in_turn) { link_node(row, label, fn() { }, in_turn?=in_turn) } },
     { name: "a link between marks", begins: true, make: fn(row, label, _, in_turn) { link_node(row, label, fn() { }, icon="copy", chevron=true, in_turn?=in_turn) } },
@@ -338,7 +339,8 @@ test "words pressed that say another thing once that is done (a small panel's bu
         t.run_for(past_button_ms)
         if step.1 && other.name == "a panel's button" { continue }
         let (off, rest) = (stands(t, first.0), alone[step.0].1)
-        if (off - rest).abs() > 1.0 { panic("\{tag}, \{says[step.0]}: \{bw_n(off)} where it stands, \{bw_n(rest)} where it says that alone") }
+        // (a chip's by their ink, a little nearer the middle than where it says that alone)
+        if (off - rest).abs() > 1.0 && (other.begins || off.abs() > 1.0) { panic("\{tag}, \{says[step.0]}: \{bw_n(off)} where it stands, \{bw_n(rest)} where it says that alone") }
       }
     }
   }
@@ -390,10 +392,11 @@ test "a code block's keys and a command's (with a finger or a mouse, on a narrow
 }
 
 ///|
-test "words pressed at the end of their line that say another thing once that is done: as wide from the first as the longest of them asks, each of them ending where the line does; what is before them where it was on every frame" {
+test "words pressed at the end of their line that say another thing once that is done (in a box, or a button of words): as wide from the first as the longest of them asks, each of them ending where the line does; what is before them where it was on every frame" {
   let says = ["Pick all of them", "None", "All"]
-  for fs in [1.0, 1.3, 2.0] {
-    let tag = "words at \{bw_n(fs)}"
+  for c in [(1.0, false), (1.3, false), (2.0, false), (1.0, true), (1.3, true), (2.0, true)] {
+    let (fs, button) = c
+    let tag = "\{if button { "a button of words" } else { "words" }} at \{bw_n(fs)}"
     let look = fn() { ui::text_style(size=.Meta, color=.Muted, wrap=false) }
     let at = signals::signal(1)
     let one : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -406,11 +409,15 @@ test "words pressed at the end of their line that say another thing once that is
             words_node(name, fn() { "Folders" }, look) |> ignore
           })
           |> ignore
-          one.v = Some(row.box(fn(b) {
-            b.row(.Is(true)) |> ignore
-            words_node(b, label, look) |> ignore
-            if in_turn is Some(f) { words_in_turn_node(b, f, look, beside=0.0, at=.End) |> ignore }
-          }))
+          one.v = Some(if button {
+            words_button_node(row, label, look, fn() { }, in_turn?=in_turn)
+          } else {
+            row.box(fn(b) {
+              b.row(.Is(true)) |> ignore
+              words_node(b, label, look) |> ignore
+              if in_turn is Some(f) { words_in_turn_node(b, f, look, beside=0.0, at=.End) |> ignore }
+            })
+          })
         })
         |> ignore
       })

@@ -119,17 +119,13 @@ fn ow_over(s : sfbase::Source, over : (String, Option[codec::Json]) -> Option[co
 }
 
 ///|
-test "an account signed in: 重新登录 as that failed, then 登录 once it is found signed out, the way on its machine shown and put away, its page opened in its station's browser, its code copied: each button one box through what it says" {
+test "an account signed in: the way on its machine shown and put away, its page opened in its station's browser, its code copied: each button one box through what it says" {
   for w in [390.0, 1280.0] {
     let page = fn(mode : String, over : (codec::Json) -> codec::Json) {
       fn(lang : String) { setting_tester(.Profile("ws1/st1", "cc"), w, platform=if w < 600.0 { 2 } else { 0 }, mode=mode, over=fn(s) { ow_over(s, fn(_, v) { collections::opt_map(v, over) }) }, env=[("STILLFAIL_LOCALE", lang)]) }
     }
     ow_holds("\{w}: the way on the machine", page("settings-profile-signin", fn(v) { v }), ow_t("android-settings.login.manualShort"), ow_t("web-pages.profiles.collapse"), ow_press("android-settings.login.manualShort"), at=.End)
     let open = signals::signal(false)
-    ow_holds("\{w}: found signed out", fn(lang) {
-      open.set(false)
-      page("settings-profile-login-failed", fn(v) { if open.get() { signing_in_page_made_over([("check", settings::obj([("state", settings::str("login"))]))], [("state", settings::str("failed"))], v) } else { v } })(lang)
-    }, ow_t("web-pages.signIn.again"), ow_t("web-pages.profiles.signIn"), fn(_) { open.set(true) })
     ow_holds("\{w}: in the station's browser", fn(lang) {
       open.set(false)
       page("settings-profile-login-station", fn(v) { if open.get() { accounts_with_open_screen(v) } else { v } })(lang)
@@ -137,6 +133,18 @@ test "an account signed in: 重新登录 as that failed, then 登录 once it is 
     let device = [("runtime", settings::str("copilot")), ("runtimes", codec::Json::Array([settings::str("copilot")])), ("signInProvider", settings::str("GitHub")), ("signInKind", settings::str("copilot"))]
     let job = [("state", settings::str("needs_approval")), ("url", settings::str("https://github.com/login/device")), ("userCode", settings::str("WXYZ-1234"))]
     ow_holds("\{w}: its code", page("settings-profile-login", fn(v) { signing_in_page_made_over(device, job, v) }), ow_t("web-pages.profiles.copyOpen"), ow_t("web-pages.profiles.copiedReopen"), ow_press("web-pages.profiles.copyOpen"))
+  }
+  sfbase::reset()
+}
+
+///|
+test "an account to sign in to, for the first time or as its last sign-in failed: 登录 and the way on its machine on one line of a phone, in English too" {
+  for mode in ["settings-profile-signin", "settings-profile-login-failed"] {
+    for lang in ["zh", "en"] {
+      let t = setting_tester(.Profile("ws1/st1", "cc"), 360.0, platform=2, mode=mode, env=[("STILLFAIL_LOCALE", lang)])
+      let at = ow_row(t, [sf::t("web-pages.profiles.signIn"), sf::t("android-settings.login.manualShort")])
+      if at[0].1 != at[1].1 || at[0].0 + at[0].2 > at[1].0 { panic("\{mode}, \{lang}: 登录 \{at[0].2} wide at \{at[0].0}, \{at[0].1}, the way on its machine at \{at[1].0}, \{at[1].1}") }
+    }
   }
   sfbase::reset()
 }
@@ -1099,21 +1107,23 @@ test "a list's folders: 一键整理, then 取消 while that is asked for: one b
 }
 
 ///|
-test "a folder picked to be kept: 收藏此文件夹, then 已收藏 in one that is kept already: one box through both" {
-  ow_holds("the picker", fn(lang) {
-    sf::set_words(sfbase::fill)
-    sf::presenters_reset()
-    dialogs_reset()
-    let src = sffixture::fixture("files-add-folder")
-    let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
-      ui::set_tree_theme(sf::ui_theme_now)
-      sf::presented_nodes(root)
-    }, w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", lang)])
-    t.draw()
-    add_favorite_folder(src, "ws1", [favorite_stations(src, "ws1")[0]])
-    t.run_for(ui::move_most_ms)
-    t
-  }, ow_t("web-pages.files.pickFavorite"), ow_t("web-pages.files.alreadyFavorite"), fn(t) { t.tap_text("文档") })
+test "a folder picked to be kept: 收藏此文件夹, then 已收藏 in one that is kept already: one box through both, on the line of 新建文件夹 in each language, on a phone 360 wide too" {
+  for w in [1280.0, 360.0] {
+    ow_holds("the picker \{w} wide", fn(lang) {
+      sf::set_words(sfbase::fill)
+      sf::presenters_reset()
+      dialogs_reset()
+      let src = sffixture::fixture("files-add-folder")
+      let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        sf::presented_nodes(root)
+      }, w=w, h=800.0, platform=if w < 600.0 { 2 } else { 0 }, env=[("STILLFAIL_LOCALE", lang)])
+      t.draw()
+      add_favorite_folder(src, "ws1", [favorite_stations(src, "ws1")[0]])
+      t.run_for(ui::move_most_ms)
+      t
+    }, ow_t("web-pages.files.pickFavorite"), ow_t("web-pages.files.alreadyFavorite"), fn(t) { t.tap_text("文档") }, by=ow_t("web-pages.drive.mkdir"), langs=["zh", "en", "ja", "ko"])
+  }
   sf::presenters_reset()
   dialogs_reset()
 }
@@ -1174,6 +1184,20 @@ test "a skill's change folded and shown whole, its copy's words shown and put aw
   ow_holds("the change", page, ow_t("web-main.memory.diff.expand"), ow_t("web-main.memory.diff.collapse"), ow_press("web-main.memory.diff.expand"), at=.Start)
   ow_holds("the copy", page, ow_t("web-main.memory.conflict.showText"), ow_t("web-main.memory.conflict.hideText"), ow_press("web-main.memory.conflict.showText"), at=.Start, langs=["zh", "ja"])
   sfbase::reset()
+}
+
+///|
+test "a widget whose program is refused: 查看详情, then 收起详情: one box and one start through both" {
+  let widget = collections::opt_unwrap(sfbase::viz_widget_parse("refused.mbui", "{\"wasm\":\"AGFzbQEAAAABBAFgAAACIwEWd2FzaV9zbmFwc2hvdF9wcmV2aWV3MQhmZF93cml0ZQAA\",\"root\":{\"type\":\"card\",\"title\":\"1\",\"children\":[]}}"))
+  ow_holds("the widget", fn(lang) {
+    sf::set_words(sfbase::fill)
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      sfbase::viz_widget_node(root, "refused:\{lang}", widget, fn() { codec::Json::Null }, sfbase::VizHears::{ keep: Option::None, failed: Option::None, follow_up: Option::None })
+    }, w=420.0, h=400.0, env=[("STILLFAIL_LOCALE", lang)])
+    t.run_for(ui::move_most_ms)
+    t
+  }, ow_t("web-pages.viz.wasmDetails"), ow_t("web-pages.viz.wasmDetailsHide"), ow_press("web-pages.viz.wasmDetails"), at=.Start, langs=["en", "ko"])
 }
 
 ///|

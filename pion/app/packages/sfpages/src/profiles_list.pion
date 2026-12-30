@@ -492,7 +492,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
               if !next {
                 key_order.set(Option::None)
               }
-            }, loc="src/sfpages/profiles_list.pion@stillfail")
+            }, in_turn=sort_keys_says, loc="src/sfpages/profiles_list.pion@stillfail")
             |> ignore
           }, loc="src/sfpages/profiles_list.pion@stillfail")
         } else {
@@ -619,6 +619,12 @@ fn pl_row_block(b : view::View, core : settings::Core, only : String, parts : si
     sf::card_sep_node(card, piece, lit=row_lit, key_now=key, prev_key=prev_key, loc="src/sfpages/profiles_list.pion@stillfail")
     pl_row_node(card, core, fn() { row_now.get() }, tips, pooled=pooled, own=only != "", group=group, lit=row_lit, key_now=key, sortable_key=sortable_key, sorting_keys=sorting_keys, can_sort_keys=can_sort_keys, key_keys=key_keys, move_key=move_key)
   }, loc="src/sfpages/profiles_list.pion@stillfail")
+}
+
+///|
+/// All that the word pressed to sort the keys comes to say while it stands there (sf's words_button_node).
+pub fn sort_keys_says() -> Array[String] {
+  [sf::t("web-pages.profiles.priority.sort"), sf::t("web-pages.profiles.priority.done")]
 }
 
 ///|

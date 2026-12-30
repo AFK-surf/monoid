@@ -123,16 +123,24 @@ pub fn empty_words_node(parent : view::View, words : () -> String, more? : (view
 /// A few words pressed to say them the other way (a message's time: how long ago, or when), in `style`, on the node
 /// of the button itself (no box of theirs in it): named by them, `press` done as it is pressed. While `shown` says not,
 /// none of them (no room across but its gap's) and nothing to press or focus: the button disabled, which its own
-/// bindings follow already (no structure and no binding more for it: a message's head has one each). The node (its
-/// tip hung on it by its caller).
+/// bindings follow already (no structure and no binding more for it: a message's head has one each). `in_turn`: all
+/// they come to say while they stand there at their line's end, as wide from the first as the widest of them, each
+/// ending where the line does (words_in_turn_node; in a box of their own then). The node (its tip hung on it by its
+/// caller).
 
-pub fn words_button_node(parent : view::View, words : () -> String, style : () -> ui::TextStyle, press : () -> Unit, shown? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn words_button_node(parent : view::View, words : () -> String, style : () -> ui::TextStyle, press : () -> Unit, shown? : () -> Bool, in_turn? : () -> Array[String], loc~ : String = "") -> view::View {
   let shown = match shown { Some(v) => v, None => fn() { true } }
 
   let said = fn() { if shown() { words() } else { "" } }
   headless::button(made_for=loc, parent, said, fn(_) { press() }, disabled=fn() { !shown() }, fn(b, _) {
     focus_ring_node(b)
-    styled_words(b, said, style) |> ignore
+    match in_turn {
+      Some(says) => {
+        words_in_turn_node(b.row(.Is(true), loc="src/controls/chat_notice_pill_node.pion@ui"), says, style, beside=0.0, at=.End, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+        words_node(b, said, style, loc="src/controls/chat_notice_pill_node.pion@ui") |> ignore
+      }
+      Option::None => styled_words(b, said, style) |> ignore
+    }
   }, loc="src/controls/chat_notice_pill_node.pion@ui")
 }
 
