@@ -228,7 +228,17 @@ fn assert_o1_indices_match_oracle(c : Client, step : String) -> Unit {
     panic("after_keep_by_target total drift at \{step}: got \{got_ak_total} exp \{exp_ak_total}")
   }
 
-  // 4. kept_by_name exact partition and order
+  // 4. kept_order and kept_by_name exact partition and order
+  let exp_kept_all = collections::ordered_map_keys_iter(c.kept).collect()
+  let got_kept_all = c.kept_order.to_array()
+  if got_kept_all.length() != exp_kept_all.length() {
+    panic("kept_order len drift at \{step}: got \{got_kept_all.length()} exp \{exp_kept_all.length()}")
+  }
+  for i in 0..<exp_kept_all.length() {
+    if got_kept_all[i] != exp_kept_all[i] {
+      panic("kept_order drift at \{step}[\{i}]")
+    }
+  }
   let exp_kept_names : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
   {
     let it = collections::ordered_map_iter_lazy(c.kept)
@@ -253,9 +263,9 @@ fn assert_o1_indices_match_oracle(c : Client, step : String) -> Unit {
     while true {
       match (it.next)() {
         Some((name, exp_looks)) =>
-        match collections::ordered_map_get_mapkey(c.kept_by_name, name) {
+        match c.kept_by_name.get(name) {
           Some(bucket) => {
-            let got_looks = collections::ordered_map_keys_iter(bucket).collect()
+            let got_looks = bucket.to_array()
             if got_looks.length() != exp_looks.length() {
               panic("kept_by_name bucket len drift for \{name} at \{step}")
             }
@@ -272,13 +282,17 @@ fn assert_o1_indices_match_oracle(c : Client, step : String) -> Unit {
     }
   }
 
-  // 5. drag_deferred_ids contains no duplicate keys (guaranteed by OrderedMap) and every live drag_later is tracked
+  // 5. drag_deferred_ids contains no duplicate keys, matches linked list length, and tracks every live drag_later
+  let dq_arr = c.drag_deferred_ids.to_array()
+  if dq_arr.length() != c.drag_deferred_ids.len {
+    panic("drag_deferred_ids len drift at \{step}: arr=\{dq_arr.length()} len=\{c.drag_deferred_ids.len}")
+  }
   {
     let it = collections::ordered_map_iter_lazy(c.subs)
     while true {
       match (it.next)() {
         Some((id, s)) =>
-        if s.drag_later is Some(_) && !collections::ordered_map_contains_mapkey(c.drag_deferred_ids, id) {
+        if s.drag_later is Some(_) && !(c.drag_deferred_ids.present.get(id) is Some(_)) {
           panic("drag_deferred_ids missing sub \{id} at \{step}")
         }
         None => break
@@ -440,10 +454,10 @@ test "PR-A kept_by_name: same-topic FIFO eviction and global kept_most eviction"
     assert_o1_indices_match_oracle(c, "after stations \{i}")
   }
   // Only ws1 and ws2 survive for stations (FIFO evicted ws0)
-  match collections::ordered_map_get_mapkey(c.kept_by_name, "stations") {
+  match c.kept_by_name.get("stations") {
     Some(b) => {
-      if b.length() != 2 { panic("expected 2 stations kept, got \{b.length()}") }
-      let ks = collections::ordered_map_keys_iter(b).collect()
+      if b.len != 2 { panic("expected 2 stations kept, got \{b.len}") }
+      let ks = b.to_array()
       if !ks[0].contains("ws1") || !ks[1].contains("ws2") { panic("wrong FIFO order in stations bucket") }
     }
     Option::None => panic("missing stations bucket")
@@ -460,6 +474,48 @@ test "PR-A kept_by_name: same-topic FIFO eviction and global kept_most eviction"
   assert_o1_indices_match_oracle(c, "after global eviction")
   c.forget_kept()
   if !c.kept_by_name.is_empty() { panic("expected kept_by_name empty after forget_kept") }
+  if !c.kept_order.is_empty() { panic("expected kept_order empty after forget_kept") }
+}
+
+///|
+test "PR-D IntFifo and StrFifo: head/mid/tail remove, reinsert to tail, dedup, drain to empty and reuse" {
+  let q = IntFifo::new()
+  if !q.is_empty() || !(q.pop_front() is Option::None) { panic("new IntFifo not empty") }
+  q.push_back(10)
+  q.push_back(20)
+  q.push_back(30)
+  q.push_back(40)
+  q.push_back(20) // dup: must keep original order
+  if q.to_array().length() != 4 { panic("dup push changed len") }
+  q.remove(10) // head
+  q.remove(30) // middle
+  q.remove(40) // tail
+  q.remove(99) // absent
+  let rem = q.to_array()
+  if rem.length() != 1 || rem[0] != 20 { panic("expected [20] remaining") }
+  q.push_back(10) // reinserted goes to tail
+  q.push_back(50)
+  if q.pop_front() != Some(20) { panic("expected 20") }
+  if q.pop_front() != Some(10) { panic("expected 10") }
+  if q.pop_front() != Some(50) { panic("expected 50") }
+  if !q.is_empty() || !(q.pop_front() is Option::None) { panic("expected empty after drain") }
+  q.push_back(77)
+  if q.head != Some(77) || q.tail != Some(77) || q.len != 1 { panic("reinsert after empty failed") }
+
+  let s = StrFifo::new()
+  if !s.is_empty() || !(s.peek_front() is Option::None) { panic("new StrFifo not empty") }
+  s.push_back("a")
+  s.push_back("b")
+  s.push_back("c")
+  s.push_back("b")
+  if s.peek_front() != Some("a") { panic("expected peek_front a") }
+  s.remove("a")
+  s.push_back("a") // now [b, c, a]
+  let sa = s.to_array()
+  if sa.length() != 3 || sa[0] != "b" || sa[1] != "c" || sa[2] != "a" { panic("wrong StrFifo order") }
+  if s.pop_front() != Some("b") || s.peek_front() != Some("c") { panic("StrFifo pop/peek mismatch") }
+  s.clear()
+  if !s.is_empty() || !(s.head is Option::None) || !(s.tail is Option::None) { panic("StrFifo clear failed") }
 }
 
 ///|
@@ -480,7 +536,7 @@ test "PR-A drag_deferred_ids: dedup, FIFO order, mid-queue discard, take_one_dra
       panic("expected deferred for \{id}")
     }
   }
-  if c.drag_deferred_ids.length() != 5 { panic("expected 5 unique deferred ids") }
+  if c.drag_deferred_ids.len != 5 { panic("expected 5 unique deferred ids") }
   // Discard middle element (ids[4])
   match collections::ordered_map_get_mapkey(c.subs, ids[4]) {
     Some(s) => c.discard_drag_later(s)
