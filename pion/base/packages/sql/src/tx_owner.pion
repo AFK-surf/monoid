@@ -336,13 +336,30 @@ fn Sql::keep_fatal_if_still_in_tx(self : Sql, expected : TxOwner) -> Bool {
   false
 }
 
+/// Abort a physical `BEGIN IMMEDIATE` whose ownership was cancelled in its callback.
+fn Sql::abort_unclaimed_begin(self : Sql) -> Unit {
+  if !self.driver_closed && (self.tx_owner is TxOwner::Idle) && !self.settling {
+    self.settling = true
+    let rb = self.driver_exec("ROLLBACK")
+    self.settling = false
+    if rb is shell::AskResult::Err(_) && !self.driver_closed && (self.tx_owner is TxOwner::Idle) && (self.probe_tx_open() is SqlResult::Ok(Some(true))) {
+      let g = self.enter_tx(fn(n : Int64) -> TxOwner { TxOwner::Bare(n) })
+      self.tx_fatal_gen = g
+    }
+    self.maybe_finish_close()
+  }
+}
+
 /// On a failed multi-statement tx-control call, bump `tx_gen` if the driver still holds a tx.
-fn Sql::note_failed_multi_ctrl(self : Sql, sql : String, kind : StmtKind, is_run : Bool, ro_before : Int64, err_msg : String) -> Bool {
-  let multi_ctrl = (if is_run { sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql)) } else { kind is StmtKind::MultiStmt }) && multi_stmt_has_kind(sql, false)
-  if multi_ctrl && ((self.tx_owner is TxOwner::Idle) || (self.tx_owner is TxOwner::Bare(_))) && !self.closed && !err_msg.starts_with(shell::ASK_PREEMPTED) && !(self.probe_tx_open() is SqlResult::Ok(Some(false))) {
-    let keep_taint = (self.tx_owner is TxOwner::Bare(_)) && self.is_tx_tainted()
+fn Sql::note_failed_multi_ctrl(self : Sql, sql : String, kind : StmtKind, ro_before : Int64, err_msg : String) -> Bool {
+  let multi_ctrl = (kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, false)
+  if multi_ctrl && ((self.tx_owner is TxOwner::Idle) || (self.tx_owner is TxOwner::Bare(_))) && self.host_sp_stack.length() == 0 && self.sp_depth() == 0 && !self.closed && !err_msg.starts_with(shell::ASK_PREEMPTED) && !(self.probe_tx_open() is SqlResult::Ok(Some(false))) {
+    let was_bare = self.tx_owner is TxOwner::Bare(_)
+    let keep_taint = was_bare && self.is_tx_tainted()
+    let keep_fatal = was_bare && self.tx_fatal_gen == owner_gen(self.tx_owner)
     self.enter_bare_tx(ro_before)
     if keep_taint { self.taint_current_tx() }
+    if keep_fatal { self.tx_fatal_gen = owner_gen(self.tx_owner) }
   }
   multi_ctrl
 }
@@ -414,7 +431,7 @@ fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_mult
           for sp in stmts {
             match classify_span(sql, sp.0, sp.1) {
               StmtKind::TxBegin => { sim_open = true; outer_tx = true; reentered = true }
-              StmtKind::Savepoint => { if !sim_open { reentered = true }; sim_open = true; sp_open += 1 }
+              StmtKind::Savepoint => { if !sim_open || saw_rel { reentered = true }; sim_open = true; sp_open += 1 }
               StmtKind::Release => { saw_rel = true; if sp_open > 0 { sp_open -= 1; if !outer_tx && sp_open == 0 { sim_open = false } } }
               StmtKind::TxCommit | StmtKind::TxRollback => { sim_open = false; outer_tx = false; sp_open = 0 }
               _ => ()

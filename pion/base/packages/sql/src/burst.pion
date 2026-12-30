@@ -91,12 +91,7 @@ pub fn Sql::in_fresh_tx[T](self : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult
     SqlResult::Ok(_) => ()
   }
   if self.closed || self.read_only || self.ro_epoch != ro_before || !(self.tx_owner is TxOwner::Idle) {
-    if !self.driver_closed && (self.tx_owner is TxOwner::Idle) && !self.settling {
-      self.settling = true
-      let _ = self.driver_exec("ROLLBACK")
-      self.settling = false
-      self.maybe_finish_close()
-    }
+    self.abort_unclaimed_begin()
     return SqlResult::Err(shell::ShellError::{ message: if self.closed { "sql handle closed" } else { "sql handle read-only" } })
   }
   let gen = self.enter_tx(fn(g : Int64) -> TxOwner { TxOwner::Plain(g, true) })
@@ -140,6 +135,7 @@ pub fn Sql::in_fresh_tx[T](self : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult
       }
     }
   }
+  let was_tainted = self.is_tx_tainted()
   if owner_same(self.tx_owner, owner) {
     self.settling = true
     self.abort_plain_settle(owner, b)
@@ -150,7 +146,7 @@ pub fn Sql::in_fresh_tx[T](self : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult
   }
   match body {
     SqlResult::Err(e) => SqlResult::Err(e)
-    SqlResult::Ok(_) => SqlResult::Err(shell::ShellError::{ message: if self.closed { "sql handle closed" } else if self.is_tx_tainted() { "sql transaction tainted read-only" } else { "fresh transaction rolled back" } })
+    SqlResult::Ok(_) => SqlResult::Err(shell::ShellError::{ message: if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else if self.tx_fatal_gen == gen { "sql transaction hit fatal error" } else if was_tainted { "sql transaction tainted read-only" } else { "fresh transaction rolled back" } })
   }
 }
 
@@ -229,7 +225,6 @@ pub fn Burst::in_host_tx[T](db : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[
     }
     SqlResult::Err(err) => err
   }
-  db.pop_host_sp(host_sp_id)
   if !db.closed && owner_same(db.tx_owner, entry_owner) && owner_gen(db.tx_owner) == entry_gen && !db.settling && db.undo_depth == 0 {
     if !(db.probe_tx_open() is SqlResult::Ok(Some(false))) && owner_same(db.tx_owner, entry_owner) && owner_gen(db.tx_owner) == entry_gen {
       let rb_ok = db.exec_now("ROLLBACK TO SAVEPOINT " + sp_name, expected=ExpectedOwner::Match(entry_owner), internal_sp=true) is SqlResult::Ok(_) &&
@@ -239,12 +234,16 @@ pub fn Burst::in_host_tx[T](db : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[
         if db.tx_owner is TxOwner::Soon(_, _) {
           db.do_rollback_soon(force_loss=true)
         } else {
-          let _ = db.exec_now("ROLLBACK", expected=ExpectedOwner::Match(entry_owner), allow_settle=true, internal_sp=true)
-          if owner_same(db.tx_owner, entry_owner) { db.tx_owner = TxOwner::Idle }
+          let rb = db.exec_now("ROLLBACK", expected=ExpectedOwner::Match(entry_owner), allow_settle=true, internal_sp=true)
+          if owner_same(db.tx_owner, entry_owner) {
+            let still_open = rb is SqlResult::Err(_) && db.keep_fatal_if_still_in_tx(entry_owner)
+            if !still_open { db.tx_owner = TxOwner::Idle }
+          }
         }
       }
     }
   }
+  db.pop_host_sp(host_sp_id)
   SqlResult::Err(e)
 }
 
@@ -305,12 +304,7 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
             SqlResult::Err(e) => return SqlResult::Err(e)
             SqlResult::Ok(_) => {
               if self.db.closed || self.db.read_only || self.db.ro_epoch != ro_before || !(self.db.tx_owner is TxOwner::Idle) {
-                if !self.db.driver_closed && (self.db.tx_owner is TxOwner::Idle) {
-                  self.db.settling = true
-                  let _ = self.db.driver_exec("ROLLBACK")
-                  self.db.settling = false
-                  self.db.maybe_finish_close()
-                }
+                self.db.abort_unclaimed_begin()
                 return SqlResult::Err(shell::ShellError::{ message: if self.db.closed { "sql handle closed" } else { "sql handle read-only" } })
               }
               self.db.soon_batches += 1L
@@ -367,12 +361,7 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
       SqlResult::Err(e) => SqlResult::Err(e)
       SqlResult::Ok(_) => {
         if self.db.closed || self.db.read_only || self.db.ro_epoch != ro_before || !(self.db.tx_owner is TxOwner::Idle) {
-          if !self.db.driver_closed && (self.db.tx_owner is TxOwner::Idle) {
-            self.db.settling = true
-            let _ = self.db.driver_exec("ROLLBACK")
-            self.db.settling = false
-            self.db.maybe_finish_close()
-          }
+          self.db.abort_unclaimed_begin()
           return SqlResult::Err(shell::ShellError::{ message: if self.db.closed { "sql handle closed" } else { "sql handle read-only" } })
         }
         let gen = self.db.enter_tx(fn(g : Int64) -> TxOwner { TxOwner::Plain(g, false) })
@@ -430,6 +419,7 @@ pub fn Burst::all(self : Burst, sql : String, params : Array[base_codec::Json] =
   if self.retired { return SqlResult::Err(self.retired_err()) }
   let k = classify_stmt(sql)
   if !(k is StmtKind::ReadOnly) && !(k is StmtKind::WalCheckpoint) {
+    if self.db.read_only { return SqlResult::Err(shell::ShellError::{ message: "sql handle read-only" }) }
     if self.begin() is SqlResult::Err(e) { return SqlResult::Err(e) }
   }
   self.db.all_checked(sql, params, self.expected_owner(), expected_sp_id=self.expected_sp_id())
@@ -457,7 +447,7 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
       let sp_id = self.savepoint_id
       match self.db.exec_now("RELEASE SAVEPOINT " + sp, expected=exp, internal_sp=true, expected_sp_id=sp_id) {
         SqlResult::Err(e) => {
-          self.rollback()
+          if self.savepoint_id == sp_id { self.rollback() }
           SqlResult::Err(e)
         }
         SqlResult::Ok(_) => {
@@ -505,8 +495,8 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
       }
       self.db.settling = true
       match self.db.on_write { Some(cb) => cb("COMMIT"); None => () }
-      if self.db.closed || self.db.read_only || self.db.is_tx_tainted() || !owner_same(self.db.tx_owner, owner) {
-        let msg = if self.db.closed { "sql handle closed" } else if self.db.read_only { "sql handle read-only" } else if self.db.is_tx_tainted() { "sql transaction tainted read-only" } else { "sql transaction owner changed" }
+      if self.db.closed || self.db.read_only || self.db.tx_fatal_gen == owner_gen(owner) || self.db.is_tx_tainted() || !owner_same(self.db.tx_owner, owner) {
+        let msg = if self.db.closed { "sql handle closed" } else if self.db.read_only { "sql handle read-only" } else if self.db.tx_fatal_gen == owner_gen(owner) { "sql transaction hit fatal error" } else if self.db.is_tx_tainted() { "sql transaction tainted read-only" } else { "sql transaction owner changed" }
         self.db.abort_plain_settle(owner, self)
         return SqlResult::Err(shell::ShellError::{ message: msg })
       }

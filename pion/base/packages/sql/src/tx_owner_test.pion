@@ -720,3 +720,183 @@ test "tx_owner R4: bare MultiStmt settling, Burst lazy DML, bare sp multi, faile
   txo_must(m9c.contains("fatal") && !txo_ok(db.in_transaction(), "p1-8c cleared on retry"), "p1-8c: " + m9c)
   db.close()
 }
+
+test "tx_owner R5: read-only trace_reads, multi-stmt savepoint re-entry, quoted rollback, host undo, commit guards, and taint messages" {
+  let st = TxoStand::new()
+  let db = txo_ok(Sql::open(st.shell, "txo-r5"), "open")
+  let b = budget(ms=Some(100L))
+
+  // Item 1: read_only=true + with_read_trace clearing read_only must NOT autocommit Burst::all / Burst::query_each.
+  db.set_read_only(true)
+  let ops_before_1 = st.ops.length()
+  let trace_fired = [false]
+  db.with_read_trace(fn(_ : String) -> Unit { trace_fired[0] = true; db.set_read_only(false) }, fn() -> Unit {
+    let m1a = txo_err(Burst::new(db).in_tx(fn(bx : Burst) -> SqlResult[Unit] {
+      let _ = txo_err(bx.all("INSERT INTO t VALUES (1) RETURNING *"), "r5-1 all")
+      SqlResult::Err(shell::ShellError::{ message: "abort" })
+    }), "r5-1 all in_tx")
+    let m1b = txo_err(Burst::new(db).in_tx(fn(bx : Burst) -> SqlResult[Unit] {
+      let _ = txo_err(bx.query_each("INSERT INTO t VALUES (2) RETURNING *", [], fn(_ : SqlRow) -> Bool { true }), "r5-1 query_each")
+      SqlResult::Err(shell::ShellError::{ message: "abort" })
+    }), "r5-1 query_each in_tx")
+    txo_must(m1a == "abort" && m1b == "abort", "r5-1 outer abort")
+  })
+  txo_must(!trace_fired[0] && db.is_read_only(), "r5-1 refused before trace_reads")
+  let mut sent_1 = false
+  for i in ops_before_1..<st.ops.length() {
+    if st.ops[i].0 == "sql.all" || st.ops[i].0 == "sql.exec" || st.ops[i].0 == "sql.run" { sent_1 = true }
+  }
+  txo_must(!sent_1 && !txo_ok(db.in_transaction(), "r5-1 idle"), "r5-1 zero driver calls")
+  db.set_read_only(false)
+
+  // Item 2: MultiStmt SAVEPOINT x; RELEASE a; SAVEPOINT b bumps tx_gen so stale borrowed Burst is rejected.
+  txo_ok(db.exec("SAVEPOINT a"), "r5-2 open a")
+  let old_b = Burst::in_step(db)
+  txo_ok(db.exec("SAVEPOINT x; RELEASE a; SAVEPOINT b"), "r5-2 release then savepoint")
+  let m2 = txo_err(old_b.run("INSERT INTO t VALUES (3)"), "r5-2 stale burst")
+  txo_must(m2.contains("owner changed"), "r5-2 err: " + m2)
+  txo_ok(db.exec("ROLLBACK"), "r5-2 cleanup")
+
+  // Item 3: Quoted semicolon inside ROLLBACK TO 'no;sp' in in_host_tx must not bump tx_gen or skip host_step undo.
+  txo_ok(db.exec("BEGIN"), "r5-3 begin")
+  let ops_before_3 = st.ops.length()
+  let m3 = txo_err(Burst::in_host_tx(db, fn(_ : Burst) -> SqlResult[Unit] {
+    st.fail_next_err = true
+    let _ = txo_err(db.run("ROLLBACK TO 'no;sp'"), "r5-3 quoted rollback to fails")
+    SqlResult::Err(shell::ShellError::{ message: "r5-3 abort" })
+  }), "r5-3 host tx abort")
+  txo_must(m3 == "r5-3 abort", "r5-3 err: " + m3)
+  let mut saw_rb_sp3 = false
+  let mut saw_rel_sp3 = false
+  for i in ops_before_3..<st.ops.length() {
+    if st.ops[i].0 == "sql.exec" && st.ops[i].1 == "ROLLBACK TO SAVEPOINT host_step" { saw_rb_sp3 = true }
+    if st.ops[i].0 == "sql.exec" && st.ops[i].1 == "RELEASE SAVEPOINT host_step" { saw_rel_sp3 = true }
+  }
+  txo_must(saw_rb_sp3 && saw_rel_sp3, "r5-3 rolled back host_step")
+  txo_ok(db.exec("ROLLBACK"), "r5-3 cleanup")
+
+  // Item 4: Failed multi-statement control on fatal Bare preserves tx_fatal_gen so COMMIT stays blocked.
+  txo_ok(db.exec("BEGIN"), "r5-4 begin")
+  st.fail_next_full = true
+  let _ = txo_err(db.run("INSERT INTO t VALUES (4)"), "r5-4 full")
+  st.fail_next_rb = true
+  let _ = txo_err(db.exec("COMMIT"), "r5-4 commit fails rollback")
+  txo_must(txo_ok(db.in_transaction(), "r5-4 still in tx"), "r5-4 still in tx")
+  st.fail_next_err = true
+  let _ = txo_err(db.exec("BEGIN; SELECT 1"), "r5-4 failed multi ctrl")
+  let m4 = txo_err(db.exec("COMMIT"), "r5-4 commit must stay fatal")
+  txo_must(m4.contains("fatal") && !txo_ok(db.in_transaction(), "r5-4 idle"), "r5-4 err: " + m4)
+
+  // Item 5: in_host_tx undo on_write attempting bare COMMIT is blocked while host_sp_stack is still live.
+  txo_ok(db.exec("BEGIN"), "r5-5 begin")
+  let commit_blocked_5 = [false]
+  let commit_before_5 = txo_driver_count(st, "COMMIT")
+  db.observe_writes(fn(s : String) -> Unit {
+    if s == "ROLLBACK TO SAVEPOINT host_step" && !commit_blocked_5[0] {
+      commit_blocked_5[0] = true
+      let m = txo_err(db.exec("COMMIT"), "r5-5 reentrant commit")
+      txo_must(m.contains("unmanaged transaction control"), "r5-5 block msg: " + m)
+    }
+  })
+  let m5 = txo_err(Burst::in_host_tx(db, fn(_ : Burst) -> SqlResult[Unit] {
+    SqlResult::Err(shell::ShellError::{ message: "r5-5 abort" })
+  }), "r5-5 host abort")
+  db.observe_writes(fn(_ : String) -> Unit {})
+  txo_must(commit_blocked_5[0] && m5 == "r5-5 abort" && txo_driver_count(st, "COMMIT") == commit_before_5, "r5-5 commit prevented")
+  txo_ok(db.exec("ROLLBACK"), "r5-5 cleanup")
+
+  // Item 6: standalone Burst::commit inside in_soon_tx must not roll back a newly opened savepoint from on_write.
+  let _ = txo_ok(db.in_soon_tx(txo_sched(), fn(_ : Burst) -> SqlResult[Int] {
+    let sb = Burst::new(db)
+    txo_ok(sb.begin(), "r5-6 sb begin 1")
+    let _ = txo_ok(sb.run("INSERT INTO t VALUES (6)"), "r5-6 insert 1")
+    let reentered_6 = [false]
+    let ops_before_6 = st.ops.length()
+    db.observe_writes(fn(s : String) -> Unit {
+      if s.starts_with("RELEASE SAVEPOINT burst_") && !reentered_6[0] {
+        reentered_6[0] = true
+        txo_ok(sb.commit(), "r5-6 inner commit")
+        let _ = txo_ok(sb.run("INSERT INTO t VALUES (7)"), "r5-6 reopen sp2")
+      }
+    })
+    let m6 = txo_err(sb.commit(), "r5-6 outer commit fails stale sp")
+    db.observe_writes(fn(_ : String) -> Unit {})
+    let mut rolled_back_6 = false
+    for i in ops_before_6..<st.ops.length() {
+      if st.ops[i].0 == "sql.exec" && st.ops[i].1.starts_with("ROLLBACK TO SAVEPOINT burst_") { rolled_back_6 = true }
+    }
+    txo_must(reentered_6[0] && m6.contains("savepoint already closed") && sb.is_open() && !rolled_back_6, "r5-6 kept new savepoint: " + m6)
+    txo_ok(sb.commit(), "r5-6 commit sp2")
+    SqlResult::Ok(1)
+  }), "r5-6 in_soon_tx")
+  db.rollback_soon()
+
+  // Item 7a: in_host_tx fallback ROLLBACK failure keeps fatal Bare owner instead of clearing to Idle.
+  txo_ok(db.exec("BEGIN"), "r5-7a begin")
+  let fired_7a = [false]
+  db.observe_writes(fn(s : String) -> Unit {
+    if s == "ROLLBACK TO SAVEPOINT host_step" && !fired_7a[0] {
+      fired_7a[0] = true
+      st.fail_next_err = true
+      st.fail_next_rb = true
+    }
+  })
+  let _ = txo_err(Burst::in_host_tx(db, fn(_ : Burst) -> SqlResult[Unit] {
+    SqlResult::Err(shell::ShellError::{ message: "r5-7a abort" })
+  }), "r5-7a host abort")
+  db.observe_writes(fn(_ : String) -> Unit {})
+  txo_must(fired_7a[0] && txo_ok(db.in_transaction(), "r5-7a still in tx"), "r5-7a still in tx")
+  let m7a = txo_err(db.exec("COMMIT"), "r5-7a fatal commit")
+  txo_must(m7a.contains("fatal") && !txo_ok(db.in_transaction(), "r5-7a cleared"), "r5-7a err: " + m7a)
+
+  // Item 7b: BEGIN IMMEDIATE aborted after driver exec with failed ROLLBACK keeps fatal Bare across all 4 call sites.
+  for case_id in [0, 1, 2, 3] {
+    let fired_7b = [false]
+    st.on_driver = fn(op : String, s : String) -> Unit {
+      if op == "sql.exec" && s == "BEGIN IMMEDIATE" && !fired_7b[0] {
+        fired_7b[0] = true
+        db.set_read_only(true)
+        st.fail_next_rb = true
+      }
+    }
+    let res_7b : SqlResult[Unit] = match case_id {
+      0 => db.in_fresh_tx(fn(_ : Burst) -> SqlResult[Unit] { SqlResult::Ok(()) })
+      1 => { let pb = Burst::new(db); pb.begin() }
+      2 => Burst::new(db).in_soon_tx(txo_sched(), fn(sb : Burst) -> SqlResult[Unit] { sb.begin() })
+      _ => match db.in_soon_tx(txo_sched(), fn(_ : Burst) -> SqlResult[Int] { SqlResult::Ok(0) }) {
+        SqlResult::Ok(_) => SqlResult::Ok(())
+        SqlResult::Err(e) => SqlResult::Err(e)
+      }
+    }
+    st.on_driver = fn(_ : String, _ : String) -> Unit {}
+    let _ = txo_err(res_7b, "r5-7b aborted begin " + case_id.to_string())
+    txo_must(fired_7b[0] && txo_ok(db.in_transaction(), "r5-7b still in tx"), "r5-7b still in tx " + case_id.to_string())
+    db.set_read_only(false)
+    let m7b = txo_err(db.exec("COMMIT"), "r5-7b fatal commit " + case_id.to_string())
+    txo_must(m7b.contains("fatal") && !txo_ok(db.in_transaction(), "r5-7b cleared"), "r5-7b err: " + m7b)
+  }
+
+  // Item 8: within_step and in_fresh_tx capture read-only taint before clearing tx_owner to Idle.
+  let wt8 = db.within_step(b, fn(wdb : Sql) -> SqlResult[Unit] {
+    wdb.set_read_only(true)
+    wdb.set_read_only(false)
+    SqlResult::Ok(())
+  })
+  match wt8 {
+    Within::Failed(e) => txo_must(e.message == "sql transaction tainted read-only", "r5-8 within taint msg: " + e.message)
+    _ => panic("tx_owner_test: expected Within::Failed for r5-8 within taint")
+  }
+  let m8f = txo_err(db.in_fresh_tx(fn(fb : Burst) -> SqlResult[Unit] {
+    fb.db.set_read_only(true)
+    fb.db.set_read_only(false)
+    SqlResult::Ok(())
+  }), "r5-8 fresh taint")
+  txo_must(m8f == "sql transaction tainted read-only", "r5-8 fresh taint msg: " + m8f)
+  let m8fatal = txo_err(db.in_fresh_tx(fn(fb : Burst) -> SqlResult[Unit] {
+    st.fail_next_full = true
+    let _ = txo_err(fb.run("INSERT INTO t VALUES (8)"), "r5-8 fresh full")
+    SqlResult::Ok(())
+  }), "r5-8 fresh fatal")
+  txo_must(m8fatal == "sql transaction hit fatal error", "r5-8 fresh fatal msg: " + m8fatal)
+  db.close()
+}

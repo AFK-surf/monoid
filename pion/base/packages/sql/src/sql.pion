@@ -684,7 +684,7 @@ fn Sql::exec_now(
   match asked {
     shell::AskResult::Err(e) => {
       if trimming { self.any_table_gen += 1L }
-      let multi_ctrl = self.note_failed_multi_ctrl(sql, kind2, false, ro_before, e.message)
+      let multi_ctrl = self.note_failed_multi_ctrl(sql, kind2, ro_before, e.message)
       if index_ddl && !e.message.starts_with(shell::ASK_PREEMPTED) { self.watches.clear() }
       let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release) || multi_ctrl)
       if settle_bare { self.settling = false; self.maybe_finish_close() }
@@ -795,7 +795,7 @@ fn Sql::run_ask(
   }
   match asked {
     shell::AskResult::Err(e) => {
-      let multi_ctrl = self.note_failed_multi_ctrl(sql, kind2, true, ro_before, e.message)
+      let multi_ctrl = self.note_failed_multi_ctrl(sql, kind2, ro_before, e.message)
       let res : SqlResult[Int] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release) || multi_ctrl)
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res

@@ -366,11 +366,12 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
           }
         }
       } else {
+        let was_tainted = self.is_tx_tainted()
         if owner_same(self.tx_owner, owner) { self.rolled_back() }
         self.maybe_finish_close()
         Within::Failed(match body {
           SqlResult::Err(e) => e
-          SqlResult::Ok(_) => shell::ShellError::{ message: if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else if self.is_tx_tainted() { "sql transaction tainted read-only" } else if self.tx_fatal_gen == gen { "sql transaction hit fatal error" } else { "sql transaction rolled back" } }
+          SqlResult::Ok(_) => shell::ShellError::{ message: if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else if was_tainted { "sql transaction tainted read-only" } else if self.tx_fatal_gen == gen { "sql transaction hit fatal error" } else { "sql transaction rolled back" } }
         })
       }
     }

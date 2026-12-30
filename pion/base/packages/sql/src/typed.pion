@@ -412,6 +412,7 @@ pub fn Burst::query_each(self : Burst, sql : String, params : Array[SqlParam], o
   if self.retired { return SqlResult::Err(self.retired_err()) }
   let k = classify_stmt(sql)
   if !(k is StmtKind::ReadOnly) && !(k is StmtKind::WalCheckpoint) {
+    if self.db.read_only { return SqlResult::Err(shell::ShellError::{ message: "sql handle read-only" }) }
     if self.begin() is SqlResult::Err(e) { return SqlResult::Err(e) }
   }
   self.db.query_each_checked(sql, params, on_row, self.expected_owner(), expected_sp_id=self.expected_sp_id())

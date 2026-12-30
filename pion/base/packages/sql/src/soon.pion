@@ -59,12 +59,7 @@ pub fn Sql::in_soon_tx[T](
           SqlResult::Err(e) => return SqlResult::Err(e)
           SqlResult::Ok(_) => {
             if self.closed || self.read_only || self.ro_epoch != ro_before || !(self.tx_owner is TxOwner::Idle) {
-              if !self.driver_closed && (self.tx_owner is TxOwner::Idle) {
-                self.settling = true
-                let _ = self.driver_exec("ROLLBACK")
-                self.settling = false
-                self.maybe_finish_close()
-              }
+              self.abort_unclaimed_begin()
               return SqlResult::Err(shell::ShellError::{ message: if self.closed { "sql handle closed" } else { "sql handle read-only" } })
             }
             self.soon_batches += 1L
