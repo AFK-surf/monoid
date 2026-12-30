@@ -483,6 +483,16 @@ pub fn settings_progress_seq(v : Option[codec::Json]) -> Option[Int64] {
   settings_seq_of(v, "progressSeq", fn(s) { s.progress_seq })
 }
 
+/// What turning a workspace's lock on would sign (`lockDraft`, sensitive) as its struct, from the native bus or JSON wire/fixture.
+pub fn lock_draft_view(v : Option[codec::Json]) -> Option[core_bus::TypedLockDraftView] {
+  match view_said("lockDraft", v) { Some(core_bus::TypedView::LockDraft(x)) => Some(x); _ => Option::None }
+}
+
+/// Whether a page deciding of a workspace's lock is shown (`lockLive`), from the native bus, `last_said`, or JSON wire/fixture.
+pub fn lock_live_view(v : Option[codec::Json]) -> Option[Bool] {
+  match view_said("lockLive", v) { Some(core_bus::TypedView::LockLive(x)) => Some(x); _ => Option::None }
+}
+
 /// `settings`' `replySuggestSeq`: present on native typed views (including `0L` and negatives); on JSON values, present
 /// only when the raw object contains a numeric `replySuggestSeq` key after `settings_view` validation.
 pub fn settings_reply_suggest_seq(v : Option[codec::Json]) -> Option[Int64] {

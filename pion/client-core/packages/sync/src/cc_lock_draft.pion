@@ -4,6 +4,7 @@
 // /lock/devices`, of the cloud only where none says), and what the owner left out (`excluded`), the account's alone.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "protocol"
@@ -550,18 +551,31 @@ fn ClientCore::lock_device_text(self : ClientCore, kind : String, label : String
   if kind == "web" { i18n::tr(self.lang, "web-pages.security.webDevice") } else { i18n::tr(self.lang, "web-pages.security.appDevice") }
 }
 
+/// Clamp/floor a finite timestamp to exact JS safe integer (`I54`) range for `TypedLockDraftDevice.last_seen`.
+fn lock_draft_i54(d : Double) -> Int64 {
+  if !d.is_finite() { return 0L }
+  let f = d.floor()
+  if f < -9007199254740991.0 {
+    -9007199254740991L
+  } else if f > 9007199254740991.0 {
+    9007199254740991L
+  } else {
+    f.to_int64()
+  }
+}
+
 /// What the `lockDraft` topic says where there is nothing to say (`NO_DRAFT`).
-fn lock_no_draft() -> base_codec::Json {
-  base_codec::json_obj([
-    ("available", base_codec::json_bool(false)),
-    ("loading", base_codec::json_bool(false)),
-    ("canSign", base_codec::json_bool(false)),
-    ("owner", base_codec::json_bool(false)),
-    ("ready", base_codec::json_bool(false)),
-    ("members", base_codec::json_arr([])),
-    ("devices", base_codec::json_arr([])),
-    ("stations", base_codec::json_arr([])),
-  ])
+fn lock_no_draft_typed() -> core_bus::TypedLockDraftView {
+  core_bus::TypedLockDraftView::{
+    available: false,
+    loading: false,
+    can_sign: false,
+    owner: false,
+    ready: false,
+    members: core_bus::Rows::of([]),
+    devices: core_bus::Rows::of([]),
+    stations: core_bus::Rows::of([]),
+  }
 }
 
 /// The `lockDraft` topic (`draftView`): the draft as read, the read begun where none was made yet (as the TypeScript
@@ -572,7 +586,7 @@ fn ClientCore::evaluate_lock_draft_topic(self : ClientCore, id : Int64, topic : 
     _ => self.workspace
   }
   if ws.length() == 0 || self.membership.is_unauthenticated() || !self.can_read_workspace(ws) || self.membership.role_of(ws).is_none() {
-    return Some(protocol::CoreEvent::Value(id, lock_no_draft(), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::LockDraft(lock_no_draft_typed())))
   }
   // (its roster and devices are the workspace's: none shown while its permissions are confirmed again)
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
@@ -582,35 +596,36 @@ fn ClientCore::evaluate_lock_draft_topic(self : ClientCore, id : Int64, topic : 
   if d.devices.is_none() && !d.reading {
     self.read_lock_draft_k(ws, self.membership.effective_sub(), fn() -> Unit { () })
   }
-  Some(protocol::CoreEvent::Value(id, self.lock_draft_view(ws), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::LockDraft(self.lock_draft_view_typed(ws))))
 }
 
-fn ClientCore::lock_draft_view(self : ClientCore, ws : String) -> base_codec::Json {
+fn ClientCore::lock_draft_view_typed(self : ClientCore, ws : String) -> core_bus::TypedLockDraftView {
   let d = self.lock_draft_of(ws)
   let v = match self.lock_workspace_view(ws) {
     Some(j) => j
     None => base_codec::json_obj([])
   }
   let ms = json_arr_of(v, "members")
-  let members : Array[base_codec::Json] = []
+  let members : Array[core_bus::TypedLockDraftMember] = []
   let names : Map[String, String] = Map::new()
   for i in 0..<ms.length() {
     let m = ms[i]
+    let sub = j_str(m, "sub")
     let name = j_str(m, "name")
     let email = j_str(m, "email")
     let role = j_str(m, "role")
     let shown = if name.length() > 0 { name } else { email }
-    names.set(j_str(m, "sub"), shown)
-    members.push(base_codec::json_obj([
-      ("sub", base_codec::json_str(j_str(m, "sub"))),
-      ("email", base_codec::json_str(email)),
-      ("name", base_codec::json_str(name)),
-      ("role", base_codec::json_str(role)),
-      ("nameText", base_codec::json_str(shown)),
-      ("roleText", base_codec::json_str(views::role_text(role, self.lang))),
-    ]))
+    names.set(sub, shown)
+    members.push(core_bus::TypedLockDraftMember::{
+      sub,
+      email,
+      name,
+      role,
+      name_text: shown,
+      role_text: views::role_text(role, self.lang),
+    })
   }
-  let devices : Array[base_codec::Json] = []
+  let devices : Array[core_bus::TypedLockDraftDevice] = []
   let ds = self.lock_draft_devices(ws)
   for i in 0..<ds.length() {
     let x = ds[i]
@@ -626,21 +641,22 @@ fn ClientCore::lock_draft_view(self : ClientCore, ws : String) -> base_codec::Js
     } else {
       i18n::tr(self.lang, "web-pages.security.app")
     }) + (if x.this && x.kind == "app" { " · " + i18n::tr(self.lang, "web-pages.security.signs") } else { "" })
-    devices.push(base_codec::json_obj([
-      ("id", base_codec::json_str(x.id)),
-      ("person", base_codec::json_str(person)),
-      ("kind", base_codec::json_str(x.kind)),
-      ("label", base_codec::json_str(x.label)),
-      ("older", base_codec::json_bool(x.older)),
-      ("current", base_codec::json_bool(x.this)),
-      ("last_seen", base_codec::json_num(x.seen)),
-      ("on", base_codec::json_bool(x.this || d.excluded.get(x.id).is_none())),
-      ("fixed", base_codec::json_bool(x.this)),
-      ("nameText", base_codec::json_str(person + " · " + what)),
-      ("howText", base_codec::json_str(how)),
-    ]))
+    devices.push(core_bus::TypedLockDraftDevice::{
+      id: x.id,
+      person,
+      kind: x.kind,
+      label: x.label,
+      older: x.older,
+      current: x.this,
+      last_seen: lock_draft_i54(x.seen),
+      on: x.this || d.excluded.get(x.id).is_none(),
+      fixed: x.this,
+      name_text: person + " · " + what,
+      how_text: how,
+      time: None,
+    })
   }
-  let stations : Array[base_codec::Json] = []
+  let stations : Array[core_bus::TypedLockDraftStation] = []
   let listed = list_workspace_stations(self.db, ws)
   let mut ready = self.device_id.length() > 0 && d.devices.is_some()
   for i in 0..<listed.length() {
@@ -652,31 +668,31 @@ fn ClientCore::lock_draft_view(self : ClientCore, ws : String) -> base_codec::Js
     if state == "asking" {
       ready = false
     }
-    let text = match state {
-      "ok" => base_codec::json_null()
-      "asking" => base_codec::json_str(i18n::tr(self.lang, "web-pages.security.asking"))
-      "old" => base_codec::json_str(i18n::tr(self.lang, "web-pages.security.tooOld"))
-      "other" => base_codec::json_str(i18n::tr_branded(self.lang, "core-misc.lock.stationOtherLock", self.cloud_origin))
-      _ => base_codec::json_str(i18n::tr(self.lang, "web-pages.security.offline"))
+    let state_text = match state {
+      "ok" => None
+      "asking" => Some(i18n::tr(self.lang, "web-pages.security.asking"))
+      "old" => Some(i18n::tr(self.lang, "web-pages.security.tooOld"))
+      "other" => Some(i18n::tr_branded(self.lang, "core-misc.lock.stationOtherLock", self.cloud_origin))
+      _ => Some(i18n::tr(self.lang, "web-pages.security.offline"))
     }
-    stations.push(base_codec::json_obj([
-      ("id", base_codec::json_str(s.id)),
-      ("name", base_codec::json_str(s.name)),
-      ("version", match s.version { Some(x) => base_codec::json_str(x); None => base_codec::json_null() }),
-      ("state", base_codec::json_str(state)),
-      ("on", base_codec::json_bool(state == "ok" && d.excluded.get(s.id).is_none())),
-      ("fixed", base_codec::json_bool(state != "ok")),
-      ("stateText", text),
-    ]))
+    stations.push(core_bus::TypedLockDraftStation::{
+      id: s.id,
+      name: s.name,
+      version: s.version,
+      state,
+      on: state == "ok" && d.excluded.get(s.id).is_none(),
+      fixed: state != "ok",
+      state_text,
+    })
   }
-  base_codec::json_obj([
-    ("available", base_codec::json_bool(true)),
-    ("loading", base_codec::json_bool(d.devices.is_none())),
-    ("canSign", base_codec::json_bool(self.device_kind == "app")),
-    ("owner", base_codec::json_bool(j_str(v, "role") == "owner" || self.membership.role_of(ws) == Some("owner"))),
-    ("members", base_codec::json_arr(members)),
-    ("devices", base_codec::json_arr(devices)),
-    ("stations", base_codec::json_arr(stations)),
-    ("ready", base_codec::json_bool(ready)),
-  ])
+  core_bus::TypedLockDraftView::{
+    available: true,
+    loading: d.devices.is_none(),
+    can_sign: self.device_kind == "app",
+    owner: j_str(v, "role") == "owner" || self.membership.role_of(ws) == Some("owner"),
+    ready,
+    members: core_bus::Rows::of(members),
+    devices: core_bus::Rows::of(devices),
+    stations: core_bus::Rows::of(stations),
+  }
 }

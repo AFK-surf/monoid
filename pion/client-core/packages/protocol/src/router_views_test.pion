@@ -1932,3 +1932,87 @@ test "router views: driveBrowse normalizes keyed and unkeyed to Value without vi
     _ => rv_must(false, "native bus must receive TypedView::DriveBrowse")
   }
 }
+
+test "router views: lockDraft and lockLive normalize keyed and unkeyed without view tag and stay TypedView on native bus" {
+  for name in ["lockDraft", "lockLive"] {
+    rv_must(wire_delta_view(name, false), name + " must normalize unkeyed")
+    rv_must(wire_delta_view(name, true), name + " must normalize keyed")
+  }
+  let make_draft = fn(ready : Bool) -> core_bus::TypedView {
+    core_bus::TypedView::LockDraft(core_bus::TypedLockDraftView::{
+      available: true,
+      loading: !ready,
+      can_sign: true,
+      owner: true,
+      ready,
+      members: core_bus::Rows::of([
+        core_bus::TypedLockDraftMember::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", name_text: "Lin", role_text: "Owner" },
+      ]),
+      devices: core_bus::Rows::of([
+        core_bus::TypedLockDraftDevice::{ id: "d1", person: "Lin", kind: "app", label: "Mac", older: false, current: true, last_seen: 100L, on: true, fixed: true, name_text: "Lin · This", how_text: "App", time: None },
+      ]),
+      stations: core_bus::Rows::of([
+        core_bus::TypedLockDraftStation::{ id: "st1", name: "Willow", version: Some("1.0"), state: if ready { "ok" } else { "asking" }, on: ready, fixed: !ready, state_text: if ready { None } else { Some("Asking") } },
+      ]),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur_draft = [make_draft(false)]
+  let cur_live = [core_bus::TypedView::LockLive(true)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, t : Topic) -> Option[CoreEvent] {
+    if t.name == "lockDraft" {
+      Some(CoreEvent::View(id, cur_draft[0]))
+    } else if t.name == "lockLive" {
+      Some(CoreEvent::View(id, cur_live[0]))
+    } else {
+      None
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && (t.name == "lockDraft" || t.name == "lockLive") }, fn(_) { () })
+  let draft_topic = Topic::{ name: "lockDraft", params: [("workspace", base_codec::json_str("ws1"))] }
+  let live_topic = Topic::{ name: "lockLive", params: [("workspace", base_codec::json_str("ws1"))] }
+  for keyed in [false, true] {
+    cur_draft[0] = make_draft(false)
+    let sid = if keyed { 2L } else { 1L }
+    let j0 = rv_parse_json(core_bus::view_text(cur_draft[0]).1)
+    match r.handle(CoreRequest::Subscribe(sid, draft_topic, keyed, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(got_id, v, None)) => {
+        rv_must(got_id == sid && json_equal(v, j0), "lockDraft off-bus Value mismatch")
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(sid, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), "lockDraft off-bus must omit view tag: " + wire)
+      }
+      _ => panic("lockDraft expected off-bus Value")
+    }
+    rv_must(r.refresh_sub(sid) is None, "lockDraft unchanged must be silent")
+    cur_draft[0] = make_draft(true)
+    let j1 = rv_parse_json(core_bus::view_text(cur_draft[0]).1)
+    match r.refresh_sub(sid) {
+      Some(CoreEvent::Delta(got_id, ops, None, false)) => rv_must(got_id == sid && json_equal(apply_keyed(j0, ops), j1), "lockDraft delta mismatch")
+      _ => panic("lockDraft expected Delta")
+    }
+    let lid = if keyed { 4L } else { 3L }
+    match r.handle(CoreRequest::Subscribe(lid, live_topic, keyed, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(got_id, v, None)) => {
+        rv_must(got_id == lid && json_equal(v, base_codec::Json::Bool(true)), "lockLive off-bus Value mismatch")
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(lid, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), "lockLive off-bus must omit view tag: " + wire)
+      }
+      _ => panic("lockLive expected off-bus Value")
+    }
+    rv_must(r.refresh_sub(lid) is None, "lockLive unchanged must be silent")
+  }
+  whole_flag[0] = true
+  cur_draft[0] = make_draft(true)
+  cur_live[0] = core_bus::TypedView::LockLive(true)
+  match r.handle(CoreRequest::Subscribe(5L, draft_topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::View(5L, core_bus::TypedView::LockDraft(v))) => rv_must(v.ready && v.stations.items[0].state == "ok", "native lockDraft mismatch")
+    _ => panic("native bus must receive TypedView::LockDraft")
+  }
+  match r.handle(CoreRequest::Subscribe(6L, live_topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::View(6L, core_bus::TypedView::LockLive(true))) => ()
+    _ => panic("native bus must receive TypedView::LockLive(true)")
+  }
+}

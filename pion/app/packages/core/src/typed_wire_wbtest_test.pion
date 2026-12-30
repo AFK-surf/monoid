@@ -131,6 +131,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::DrivePlace(_)) => "drivePlace;" + head.stringify()
     Some(core_bus::TypedView::Fonts(_)) => "fonts;" + head.stringify()
     Some(core_bus::TypedView::DriveBrowse(_)) => "driveBrowse;" + head.stringify()
+    Some(core_bus::TypedView::LockDraft(_)) => "lockDraft;" + head.stringify()
+    Some(core_bus::TypedView::LockLive(_)) => "lockLive;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1736,6 +1738,43 @@ test "fonts typed view: native view_mark head round-trips through typed_of prese
       }
     }
     _ => panic("fonts not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "lockDraft and lockLive typed views: native view_mark heads round-trip through typed_of" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let ds = client.subscribe("lockDraft")
+  let ls = client.subscribe("lockLive")
+  let d_raw = "{\"available\":true,\"loading\":false,\"canSign\":true,\"owner\":true,\"ready\":true,\"members\":[],\"devices\":[{\"id\":\"d1\",\"person\":\"Lin\",\"kind\":\"app\",\"label\":\"Mac\",\"older\":false,\"current\":true,\"last_seen\":100,\"on\":true,\"fixed\":true,\"nameText\":\"Lin · This\",\"howText\":\"App\"}],\"stations\":[]}"
+  guard core_bus::view_read("lockDraft", d_raw) is Some(core_bus::TypedView::LockDraft(d_snap)) else { panic("bad lockDraft view") }
+  let d_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ds.id.to_int64(), core_bus::TypedView::LockDraft(d_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  let l_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ls.id.to_int64(), core_bus::TypedView::LockLive(true)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(d_mark, Option::None) || !receive_said(l_mark, Option::None) { panic("lockDraft/lockLive not taken") }
+  guard ds.value is Some(d_head) && ls.value is Some(l_head) else { panic("missing lockDraft/lockLive heads") }
+  if tw_rows(ds.value) != "lockDraft;" + d_head.stringify() || tw_rows(ls.value) != "lockLive;" + l_head.stringify() {
+    panic("tw_rows lockDraft/lockLive mismatch")
+  }
+  match typed_of(d_head) {
+    Some(core_bus::TypedView::LockDraft(v)) => {
+      if !physical_equal(v, d_snap) || !core_bus::view_is_sensitive(core_bus::TypedView::LockDraft(v)) || core_bus::view_text(core_bus::TypedView::LockDraft(v)).1 != d_raw {
+        panic("lockDraft round-trip mismatch")
+      }
+    }
+    _ => panic("lockDraft not found by head")
+  }
+  match typed_of(l_head) {
+    Some(core_bus::TypedView::LockLive(v)) => {
+      if !v || core_bus::view_is_sensitive(core_bus::TypedView::LockLive(v)) || core_bus::view_text(core_bus::TypedView::LockLive(v)) != ("lockLive", "true") {
+        panic("lockLive round-trip mismatch")
+      }
+    }
+    _ => panic("lockLive not found by head")
   }
   tw_off()
   serve_end()

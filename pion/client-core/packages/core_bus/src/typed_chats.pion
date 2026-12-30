@@ -98,6 +98,8 @@ pub enum TypedView {
   Fonts(TypedFontsView)
   Settings(TypedSettingsView)
   DriveBrowse(TypedDriveBrowseView)
+  LockDraft(TypedLockDraftView)
+  LockLive(Bool)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -644,6 +646,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Fonts(x), TypedView::Fonts(y)) => x == y
     (TypedView::Settings(x), TypedView::Settings(y)) => x == y
     (TypedView::DriveBrowse(x), TypedView::DriveBrowse(y)) => x == y
+    (TypedView::LockDraft(x), TypedView::LockDraft(y)) => x == y
+    (TypedView::LockLive(x), TypedView::LockLive(y)) => x == y
     _ => false
   }
 }
