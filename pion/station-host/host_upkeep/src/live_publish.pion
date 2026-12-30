@@ -711,7 +711,7 @@ fn live_publish(
               Some(d)
             }
             Stepped(committed) => {
-              if let Some(ss) = step_stats { ss.commit_count += 1 }; if committed { cloud_archive_note_live_commit() }
+              live_note_stepped_commit(committed, step_stats)
               retries = 0; z_defer_once = false
               let retained_complete = match retained_logs {
                 Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
