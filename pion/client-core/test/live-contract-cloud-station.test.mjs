@@ -1041,7 +1041,20 @@ class Loopback {
     // `cloud/src/l4es.ts`: platform cloud station create, wake, and sleep_mode patch
     if (method === "POST" && p === `/v1/workspaces/${WS}/serverless-stations`) {
       const body = raw ? this.#readJson(req, raw) : {};
-      return this.#json(res, 201, { id: "m-contract", pool: body.pool ?? "workspace", sleep_mode: body.sleep_mode ?? "auto" });
+      if (body.size !== "standard" || body.system !== "linux" || body.pool !== "platform" || body.sleep_mode !== "auto") {
+        return this.#json(res, 400, { error: "invalid_request" });
+      }
+      return this.#json(res, 200, {
+        managed: {
+          id: "m-contract",
+          provider: "l4es",
+          name: "Cloud Station",
+          size: body.size,
+          pool: "platform",
+          sleep_mode: body.sleep_mode,
+          created_at: 1700000000,
+        },
+      });
     }
     if (method === "POST" && p === `/v1/workspaces/${WS}/serverless-stations/m-contract/wake`) {
       return this.#json(res, 200, { status: "running" });
@@ -1049,17 +1062,41 @@ class Loopback {
     if (method === "PATCH" && p === `/v1/workspaces/${WS}/serverless-stations/m-contract`) {
       const body = raw ? this.#readJson(req, raw) : {};
       if (body.sleep_mode !== "auto" && body.sleep_mode !== "always_on") return this.#json(res, 400, { error: "invalid_request" });
-      return this.#json(res, 200, { id: "m-contract", sleep_mode: body.sleep_mode });
+      return this.#json(res, 200, {
+        managed: {
+          id: "m-contract",
+          provider: "l4es",
+          name: "Cloud Station",
+          size: "standard",
+          pool: "platform",
+          sleep_mode: body.sleep_mode,
+          created_at: 1700000000,
+        },
+      });
     }
     // `cloud/src/api.ts`: encrypted replica broker status, token issue, and revoke
     if (method === "GET" && p === `/v1/workspaces/${WS}/replica`) {
-      return this.#json(res, 200, { enabled: false, used_bytes: 0, limit_bytes: 0 });
+      return this.#json(res, 200, {
+        configured: false,
+        storage_gib: 0,
+        used_bytes: 0,
+        monthly_puts: 0,
+        monthly_puts_limit: 0,
+        has_token: false,
+        domain: WS,
+      });
     }
     if (method === "POST" && p === `/v1/workspaces/${WS}/replica/token`) {
-      return this.#json(res, 201, { token: "rep_loopback_tok" });
+      return this.#json(res, 200, {
+        endpoint: this.origin,
+        domain: WS,
+        token: "sfr_loopback_tok",
+        storage_gib: 10,
+        monthly_puts_limit: 1000,
+      });
     }
     if (method === "DELETE" && p === `/v1/workspaces/${WS}/replica/token`) {
-      return this.#json(res, 204, {});
+      return this.#json(res, 200, { revoked: true });
     }
     const paired = p.includes("/pairings") && this.pairings?.(method, p, raw ? this.#readJson(req, raw) : null);
     if (paired) return this.#json(res, ...paired);
@@ -1538,22 +1575,26 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     const gardenAsk = await cloud.heard((e) => e.path === `/v1/workspaces/${WS}/garden/files`);
     assert.deepEqual([gardenAsk.method, JSON.parse(gardenAsk.raw)], ["PUT", { files: false }]);
     state.step = "cloud station and replica operations";
+    const fromCloudOps = cloud.seen.length;
     const addSrv = await core.call(65, "workspace.addServerless", { account: "u-live", workspace: WS, size: "standard", system: "linux", pool: "platform", sleep_mode: "auto" });
-    assert.ok(addSrv.ok !== undefined, JSON.stringify(addSrv));
-    const addAsk = await cloud.heard((e) => e.method === "POST" && e.path === `/v1/workspaces/${WS}/serverless-stations`);
-    assert.deepEqual(JSON.parse(addAsk.raw), { size: "standard", system: "linux", pool: "platform", sleep_mode: "auto" });
+    assert.deepEqual(addSrv.ok?.managed, { id: "m-contract", provider: "l4es", name: "Cloud Station", size: "standard", pool: "platform", sleep_mode: "auto", created_at: 1700000000 }, JSON.stringify(addSrv));
     const wakeSrv = await core.call(66, "workspace.wakeServerless", { account: "u-live", workspace: WS, id: "m-contract" });
-    assert.ok(wakeSrv.ok !== undefined, JSON.stringify(wakeSrv));
+    assert.deepEqual(wakeSrv.ok, { status: "running" }, JSON.stringify(wakeSrv));
     const sleepSrv = await core.call(67, "workspace.setServerlessSleepMode", { account: "u-live", workspace: WS, id: "m-contract", sleep_mode: "always_on" });
-    assert.ok(sleepSrv.ok !== undefined, JSON.stringify(sleepSrv));
-    const sleepAsk = await cloud.heard((e) => e.method === "PATCH" && e.path === `/v1/workspaces/${WS}/serverless-stations/m-contract`);
-    assert.deepEqual(JSON.parse(sleepAsk.raw), { sleep_mode: "always_on" });
+    assert.deepEqual(sleepSrv.ok?.managed?.sleep_mode, "always_on", JSON.stringify(sleepSrv));
     const repStatus = await core.call(68, "workspace.replicaStatus", { account: "u-live", workspace: WS });
-    assert.ok(repStatus.ok !== undefined, JSON.stringify(repStatus));
+    assert.deepEqual(repStatus.ok, { configured: false, storage_gib: 0, used_bytes: 0, monthly_puts: 0, monthly_puts_limit: 0, has_token: false, domain: WS }, JSON.stringify(repStatus));
     const repIssue = await core.call(69, "workspace.issueReplicaToken", { account: "u-live", workspace: WS });
-    assert.ok(repIssue.ok !== undefined, JSON.stringify(repIssue));
+    assert.deepEqual(repIssue.ok, { endpoint: cloud.origin, domain: WS, token: "sfr_loopback_tok", storage_gib: 10, monthly_puts_limit: 1000 }, JSON.stringify(repIssue));
     const repRevoke = await core.call(70, "workspace.revokeReplicaToken", { account: "u-live", workspace: WS });
-    assert.ok(repRevoke.ok !== undefined, JSON.stringify(repRevoke));
+    assert.deepEqual(repRevoke.ok, { revoked: true }, JSON.stringify(repRevoke));
+    const seenCloudOps = cloud.seen.slice(fromCloudOps);
+    assert.equal(seenCloudOps.filter((e) => e.method === "POST" && e.path === `/v1/workspaces/${WS}/serverless-stations`).length, 1, "addServerless called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "POST" && e.path === `/v1/workspaces/${WS}/serverless-stations/m-contract/wake`).length, 1, "wakeServerless called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "PATCH" && e.path === `/v1/workspaces/${WS}/serverless-stations/m-contract`).length, 1, "setServerlessSleepMode called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "GET" && e.path === `/v1/workspaces/${WS}/replica`).length, 1, "replicaStatus called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "POST" && e.path === `/v1/workspaces/${WS}/replica/token`).length, 1, "issueReplicaToken called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "DELETE" && e.path === `/v1/workspaces/${WS}/replica/token`).length, 1, "revokeReplicaToken called once");
     state.step = "push key";
     // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
     const key = await core.call(17, "push.key", {});

@@ -377,7 +377,7 @@ test "direct cloud wake: late 200 running at or past deadline fails and does not
   // Advance clock directly past deadline by jumping runtime clock via `advance` is paired with delivering response inside callback window:
   // use direct ask_asleep_cloud with already-expired `until` to simulate a late 200 running arriving at now >= until before deadline fiber settles.
   let key = IT_WS1 + "/st1"
-  let call = match sess.asleep_calls.get(key) { Some(c) => c; None => panic("missing asleep call") }
+  let call = match sess.asleep_calls.get(canonical_asleep_key(sess, key)) { Some(c) => c; None => panic("missing asleep call") }
   if call.deadline_fiber is Some(df) {
     call.deadline_fiber = None
     df.interrupt()
@@ -464,9 +464,11 @@ test "direct cloud wake: exhausting DIRECT_WAKE_ASKS settles station_wake_failed
   runtime_integration_must(retry_wake_answered(245, "error") && emitted("station_wake_failed") >= 1, "exhausted budget fails with station_wake_failed")
 }
 
-test "direct cloud wake: may_send false right before shell fetch dispatch sends zero POSTs" {
+test "direct cloud wake: may_send false right before shell fetch dispatch sends zero POSTs and fires zero on_dispatch" {
   let h = Harness::new(hub_key=false)
-  let allow : Array[Bool] = [true]
+  wire_request_wakes(h.sh)
+  let checks : Array[Int] = [0]
+  let dispatched : Array[Int] = [0]
   let got : Array[String] = []
   let auth = sync::CloudOpAuth::{
     token_k: fn(tk : (Result[String, protocol::CoreError]) -> Unit) -> Unit { tk(Ok("tok")) },
@@ -487,10 +489,72 @@ test "direct cloud wake: may_send false right before shell fetch dispatch sends 
         Ok(_) => got.push("ok")
       }
     },
-    may_send=fn() -> Bool { allow[0] },
-    on_dispatch=Some(fn() -> Unit { allow[0] = false }),
+    may_send=fn() -> Bool {
+      checks[0] += 1
+      // Pass pre-fork (1) and cloud fiber start (2); turn false right inside race a before sh.call_raw_k (3).
+      checks[0] < 3
+    },
+    on_dispatch=Some(fn() -> Unit { dispatched[0] += 1 }),
   )
   let _ = h.rt.run_ready()
   runtime_integration_must(h.take_fetch(dcw_wake_path("st1")).is_none(), "may_send turning false before shell fetch must send zero POSTs")
-  runtime_integration_must(got.length() == 1 && got[0] != "ok", "dropped cleanly without sending")
+  runtime_integration_must(dispatched[0] == 0, "on_dispatch must not fire when fetch was dropped before host submit")
+  runtime_integration_must(got.length() == 1 && got[0] == "cloud_request_dropped", "expected cloud_request_dropped, got: " + got.join(","))
+
+  // When still_current flips false before host submit, returns session_invalidated and fires zero on_dispatch.
+  let checks2 : Array[Int] = [0]
+  let dispatched2 : Array[Int] = [0]
+  let got2 : Array[String] = []
+  let auth2 = sync::CloudOpAuth::{
+    token_k: fn(tk : (Result[String, protocol::CoreError]) -> Unit) -> Unit { tk(Ok("tok")) },
+    refresh_k: fn(rk : (Result[String, protocol::CoreError]) -> Unit) -> Unit { rk(Ok("tok")) },
+    still_current: fn() -> Bool {
+      checks2[0] += 1
+      checks2[0] < 3
+    },
+  }
+  sync::cloud_raw_k(
+    h.sh,
+    IT_ORIGIN,
+    "en",
+    "POST",
+    "/v1/workspaces/" + IT_WS1 + "/serverless-stations/st1/wake",
+    None,
+    auth2,
+    fn(res : Result[sync::CloudReply, protocol::CoreError]) -> Unit {
+      match res {
+        Err(e) => got2.push(e.code)
+        Ok(_) => got2.push("ok")
+      }
+    },
+    on_dispatch=Some(fn() -> Unit { dispatched2[0] += 1 }),
+  )
+  let _ = h.rt.run_ready()
+  runtime_integration_must(h.take_fetch(dcw_wake_path("st1")).is_none(), "still_current=false before shell fetch must send zero POSTs")
+  runtime_integration_must(dispatched2[0] == 0, "on_dispatch must not fire when still_current flipped false")
+  runtime_integration_must(got2.length() == 1 && got2[0] == "session_invalidated", "expected session_invalidated, got: " + got2.join(","))
+}
+
+test "direct cloud wake: ws/m1 started before enrollment coalesces with ws/st1 once station is populated" {
+  let pre_enroll = "[{\"id\":\"m1\",\"provider\":\"l4es\",\"name\":\"Cloud1\",\"size\":\"standard\",\"pool\":\"platform\",\"sleep_mode\":\"auto\",\"created_at\":1}]"
+  let (h, sess) = dcw_session(pre_enroll)
+  unsafe { pion_rt_test_emitted_clear() }
+  dcw_ask(h, sess, 246, asleep_sid="m1")
+  let req = dcw_take(h, "m1")
+  // Workspace sync populates enrolled station id while wake is in flight.
+  let _ = store::upsert_workspace(
+    sess.core.db,
+    IT_WS1,
+    "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"rev\":2,\"members\":[{\"sub\":\"u-a\",\"email\":\"a@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Cloud1\"}],\"managed\":" + dcw_platform_auto + "}",
+    confirmed=Some(1001L),
+  )
+  sess.core.station_searches.workspace_docs.clear()
+  dcw_ask(h, sess, 247, retry=false, asleep_sid="st1")
+  runtime_integration_must(h.take_fetch(dcw_wake_path("st1")).is_none() && h.take_fetch(dcw_wake_path("m1")).is_none(), "ws/m1 and ws/st1 must coalesce into 1 POST")
+  h.reply(req, 200, "{\"status\":\"running\"}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(rsg_frames(246).length() == 1 && retry_wake_answered(246, "ok"), "m1 waiter settled ok once")
+  runtime_integration_must(rsg_frames(247).length() == 1 && retry_wake_answered(247, "ok"), "st1 waiter settled ok once")
+  runtime_integration_must(sess.core.station_cards.direct_woken.contains(IT_WS1 + "/st1"), "direct_woken stored under enrolled station ws/st1")
 }

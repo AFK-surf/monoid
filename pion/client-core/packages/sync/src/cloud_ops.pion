@@ -346,6 +346,7 @@ pub fn cloud_raw_k(
     }
     let mut active_call = 0L
     let mut aborted = false
+    let mut dispatched = false
     let fiber = sh.rt.fork_quiet_named("cloud:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
       // (looked at again as the task runs, just before the request goes: it may run after what it was for ended)
       if aborted || !(auth.still_current)() || !may_send() {
@@ -353,13 +354,16 @@ pub fn cloud_raw_k(
         sk(Err(if (auth.still_current)() { protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" } } else { stale }))
         return
       }
-      match on_dispatch {
-        Some(f) => f()
-        None => ()
-      }
       cloud_op_send_k(sh, origin, token, method, path, body, span_factory=span_factory, timeout_ms=timeout_ms,
         may_send=fn() -> Bool { !aborted && (auth.still_current)() && may_send() },
         called=fn(id : Int64) -> Unit {
+          if !dispatched {
+            dispatched = true
+            match on_dispatch {
+              Some(f) => f()
+              None => ()
+            }
+          }
           active_call = id
           if aborted {
             active_call = 0L
@@ -375,6 +379,8 @@ pub fn cloud_raw_k(
           }
           match ex {
             effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
+            effect::Exit::Failed(effect::EffectError::Custom("request_dropped")) =>
+            sk(Err(if (auth.still_current)() { protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" } } else { stale }))
             effect::Exit::Failed(e) => {
               unanswered = true
               sk(Err(host_failure(lang, effect_error_text(e))))
