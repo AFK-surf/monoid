@@ -126,14 +126,13 @@ pub fn pair_sheet(core : Core, r : core_bus::TypedLockPairing) -> Unit {
       close()
     }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
     |> ignore
-    sf::foot_place_node(v, fn() { !accepted.get() }, fn(actions) {
-      sf::button_node(actions, fn() { tr("web-pages.security.pairAccept") }, fn() {
-        if live() {
-          accepted.set(true)
-        }
-      }, tone=.Primary, disabled=fn() { !live() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
-      |> ignore
-    }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+    // (there still once pressed: 拒绝 would take its room, under the finger that pressed it)
+    sf::button_node(v, fn() { tr("web-pages.security.pairAccept") }, fn() {
+      if live() {
+        accepted.set(true)
+      }
+    }, tone=.Primary, disabled=fn() { accepted.get() || !live() }, loc="src/sfapp/settings/lock_prompts.pion@stillfail")
+    |> ignore
   }
   sf::panel_nodes(tr("web-pages.security.pairTitle"), from=.Unanchored, gone=fn() { finish(!accepted.get()) }, foot=foot, fn(v, close) {
     // done or turned away on another device: gone here too, as the core says so; asked in one more workspace

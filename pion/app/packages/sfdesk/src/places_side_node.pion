@@ -667,7 +667,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
               }
             }, fn() {
               if sorting_keys.get() {
-                ui::text_style(size=.Caption, weight=.Medium, color=.AccentText, wrap=false)
+                sf::theme().chat_list.heading_words.then(ui::text_style(color=.AccentText))
               } else {
                 sf::theme().chat_list.heading_words
               }
@@ -677,7 +677,7 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
               if !next {
                 key_order.set(Option::None)
               }
-            }, loc="src/sfdesk/places_side_node.pion@stillfail")
+            }, in_turn=sfpages::sort_keys_says, loc="src/sfdesk/places_side_node.pion@stillfail")
             |> ignore
           }, loc="src/sfdesk/places_side_node.pion@stillfail")
         }, loc="src/sfdesk/places_side_node.pion@stillfail")

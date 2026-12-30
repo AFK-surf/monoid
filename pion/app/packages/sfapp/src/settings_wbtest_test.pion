@@ -1555,12 +1555,12 @@ test "a subscription's page signed in: 重新登录 and the way by hand in its �
 }
 
 ///|
-test "a subscription's sign-in that failed: why, then 重新登录 with the way by hand beside it (Accounts.tsx SignIn)" {
+test "a subscription's sign-in that failed: why, then 登录 with the way by hand beside it (Accounts.tsx SignIn)" {
   let t = settings_tester("profile:ws1/st1#cc", shows="settings-profile-login-failed")
   shown_on_page(t, "在机器上手动登录")
   let (_, why_y) = collections::opt_unwrap(t.find("上次登录失败：授权码已过期"))
-  let (bx, by) = collections::opt_unwrap(t.find("重新登录"))
-  let (mx, my) = collections::opt_unwrap(t.find("在机器上手动登录"))
+  let (bx, by, _, _) = t.get(.Button, label="登录").rect
+  let (mx, my, _, _) = t.get(.Button, label="在机器上手动登录").rect
   if !(by > why_y) { panic("assertion failed at settings_wbtest.mbt:1510: expected true") }
   if !((my - by).abs() < 2.0 && mx > bx) { panic("assertion failed at settings_wbtest.mbt:1511: expected true") }
 }

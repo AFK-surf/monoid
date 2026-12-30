@@ -17,10 +17,15 @@ import "view"
 
 ///|
 /// Words pressed beside a row, quietly (清除、全选、推荐色): `label()` in the meta's 13 underlined, muted, in the words'
-/// ink under the pointer; read out a button by them, `press` done as they are pressed. The node.
+/// ink under the pointer; read out a button by them, `press` done as they are pressed. `in_turn`: all they come to say
+/// while they stand there, what is after them where it was through each, the words themselves at its start or `at`
+/// (words_in_turn_node). The node.
 
-pub fn quiet_action_node(parent : view::View, label : () -> String, press : () -> Unit, loc~ : String = "") -> view::View {
+pub fn quiet_action_node(parent : view::View, label : () -> String, press : () -> Unit, in_turn? : () -> Array[String], at? : view::Lies, loc~ : String = "") -> view::View {
   action_box_node(loc=loc, parent, label, fn(_) { press() }, fn(b) {
+    if in_turn is Some(says) {
+      words_in_turn_node(b.row(.Is(true), loc="src/controls/form_swatch_node.pion@ui"), says, fn() { quiet_action_words }, beside=0.0, at=at.unwrap_or(.Start), loc="src/controls/form_swatch_node.pion@ui") |> ignore
+    }
     b.box(fn(w) {
       w
       .words_runs(.By(fn() { [text::span(label(), underline=true)] }), loc="src/controls/form_swatch_node.pion@ui")
@@ -200,7 +205,7 @@ pub fn check_groups_node(parent : view::View, sections : () -> Array[CheckSectio
               for g in groups {
                 set(g.id, g.fixed || !was)
               }
-            })
+            }, in_turn=fn() { [(said.select_all)(), (said.select_none)()] }, at=.End)
             |> ignore
           }, loc="src/controls/form_swatch_node.pion@ui")
           |> ignore

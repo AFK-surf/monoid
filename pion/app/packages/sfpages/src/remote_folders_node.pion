@@ -1614,7 +1614,7 @@ fn rplan_dest_node(line : view::View, src : sfbase::Source, ws : () -> String, a
         sf::filter_toggle_chip_node(o, fn() { sf::t(if realm() == "team" { "web-pages.remote.folders.scopeTeam" } else { "web-pages.remote.folders.scopePersonal" }) }, fn() { realm() == "team" }, fn() {
           let to = if signals::untracked(realm) == "team" { "personal" } else { "team" }
           rplan_change(fn(p) { sfbase::RemotePlan::{ ..p, folders: collections::arr_map(p.folders, fn(f) { if f.temp == temp { sfbase::RemotePlanFolder::{ ..f, realm: to } } else { f } }) } })
-        }, loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
+        }, in_turn=fn() { [sf::t("web-pages.remote.folders.scopeTeam"), sf::t("web-pages.remote.folders.scopePersonal")] }, loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/remote_folders_node.pion@stillfail")
       |> ignore
     }
