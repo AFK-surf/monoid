@@ -807,12 +807,17 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
       |> ignore
     })
   }
-  let (replica, refresh) = replica_watch(v, core, here)
+  let (replica, refresh) = replica_watch(v, core, here, stint)
+  let coverage = signals::computed(fn(_) {
+    let domain = settings::text(replica(), "domain")
+    replica_coverage(online_targets(), if domain == "" { here().workspace } else { domain })
+  }, loc="src/sfpages/station_copies_node.pion@stillfail")
+  v.owns(fn() { coverage.dispose() })
   sf::page_node(v, fn() { sf::t("web-pages.backup.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.backup.description") }, fn() {
-    if replica_visible(replica(), online_targets) { ["replica", "stations", "s3"] } else { ["stations", "s3"] }
+    if replica_visible(replica(), coverage) { ["replica", "stations", "s3"] } else { ["stations", "s3"] }
   }, fn(b, key) {
     match key {
-      "replica" => replica_node(b, core, here, replica, refresh, online_targets, manager, applying, sync_s3_to_missing)
+      "replica" => replica_node(b, core, here, replica, refresh, coverage, manager, applying, sync_s3_to_missing)
       "stations" =>
       sf::section_node(b, fn() { sf::t("web-pages.backup.stations.title") }, about=fn() { sf::t("web-pages.backup.stations.description") }, ends=fn(e) {
         e.show(fn() { manager() && online_targets().length() >= 2 }, fn(slot) {

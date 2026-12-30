@@ -900,6 +900,7 @@ fn system_said(json : String) -> Unit {
           codec::Json::Object(collections::ordered_map_from_array([("away", codec::Json::Number(0.0, Option::None)), ("network", codec::Json::True)])),
           fn(_) { },
         )
+        network_generation.set(network_generation.untracked() + 1)
       }
       _ => ()
     }

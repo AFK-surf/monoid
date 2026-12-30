@@ -155,7 +155,12 @@ test "encrypted cloud backup: opt-in status gates the whole section, ignores lat
   refresh()
   (replies[4])(Err(settings::obj([])))
   t.run_for(ui::move_most_ms)
-  if t.find(title) is Some(_) { panic("status error left stale controls") }
+  if t.find(title) is None || t.find("已签发令牌，尚未配置到在线 Station") is None { panic("transient error erased the last status") }
+  sfbase::network_generation.set(sfbase::network_generation.get() + 1)
+  t.run_for(ui::move_most_ms)
+  if replies.length() != 6 || t.find(title) is None { panic("network wake must re-read once without clearing the last status") }
+  answer(5, true, 50.0, false, true)
+  if t.find("存储用量 0 B / 50 GiB") is None || t.find("撤销令牌") is Some(_) { panic("network wake did not update controls") }
   if !replica_limit_near(9.0, 10.0) || replica_limit_near(89.0, 100.0) || !replica_limit_near(100.0, 100.0) { panic("90% threshold") }
 }
 
@@ -216,7 +221,12 @@ test "encrypted cloud backup: enable sends a broker to each editable station and
   let label = "启用加密云存储"
   let before = t.get(.Button, label=label).rect
   t.click(.Button, label=label)
-  t.run_for(ui::move_most_ms)
+  presented_in(t)
+  if !issue.is_empty() || t.find("已有恢复密钥（可选）") is None || t.find(sf::t("web-pages.backup.replica.enableWarning")) is Some(_) {
+    panic("new storage must offer a key before issuing, with no existing token warning")
+  }
+  t.click(.Button, label="确认启用")
+  presented_in(t)
   let pending = t.get(.Button, label=label)
   if pending.rect.2 != before.2 || pending.rect.0 != before.0 || !pending.disabled { panic("enable moved or stayed clickable while issuing") }
   ws_press(t, .Button, label)
@@ -236,6 +246,67 @@ test "encrypted cloud backup: enable sends a broker to each editable station and
   }
   if t.find("保存端到端加密恢复密钥") is None || t.find(recovery) is None || t.find("synthetic-test-token") is Some(_) { panic("wrong recovery dialog") }
   sf::presenters_reset()
+}
+
+///|
+test "encrypted cloud backup: confirm replacement and validate the optional recovery key before issuing a token" {
+  let saved = sf::comma_look_now()
+  let key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  if replica_key_valid("g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") || replica_key_valid(key + "0") {
+    panic("invalid key accepted")
+  }
+  for token in [true, false] {
+    let messages : Array[String] = []
+    let writes : Array[codec::Json] = []
+    let t = setting_tester(.Backup, if token { 390.0 } else { 1280.0 }, h=if token { 844.0 } else { 800.0 },
+      platform=if token { 2 } else { 0 }, mode="settings-backup-cloud-recover", host=fn(_) { sf::set_comma_look(true) }, over=fn(s) {
+        sfbase::Source::{ ..s, call: fn(name, params, done) {
+          match name {
+            "workspace.replicaStatus" => {
+              let status = replica_test_status(true, 50.0, token)
+              done(Ok(if token { status } else { ws_said(Some(status), "used_bytes", codec::Json::Number(1.0, None)).unwrap_or(codec::Json::Null) }))
+            }
+            "workspace.issueReplicaToken" => {
+              replica_test_scope(params)
+              if params.stringify().contains("encryptionKey") || params.stringify().contains(key) { panic("sent recovery key to cloud") }
+              messages.push(name)
+              done(Ok(replica_test_token()))
+            }
+            "copies.setSettings" => { writes.push(params); done(Ok(settings::obj([]))) }
+            _ => (s.call)(name, params, done)
+          }
+        } }
+    })
+    let open = fn() {
+      t.click(.Button, label="启用加密云存储")
+      presented_in(t)
+      if !sf::presenting() || !messages.is_empty() || t.find(sf::t("web-pages.backup.replica.enableWarning")) is None ||
+      t.find(sf::t("web-pages.backup.replica.recoverNote")) is None { panic("missing warning before replacing a token or key") }
+    }
+    open()
+    cloud_audit(t, "existing cloud backups")
+    t.click(.Button, label=sf::t("common.cancel"))
+    presented_in(t)
+    if !messages.is_empty() || !writes.is_empty() { panic("cancel replaced the token") }
+    open()
+    t.click(.TextField, label="已有恢复密钥（可选）")
+    t.type_text(" 0123456789ABCDEF")
+    t.run_for(ui::move_most_ms)
+    if !t.get(.Button, label="确认启用").disabled || t.find("请输入 64 位十六进制恢复密钥。") is None { panic("invalid key could rotate token") }
+    t.type_text("0123456789abcdef0123456789abcdef0123456789abcdef ")
+    t.run_for(ui::move_most_ms)
+    if t.get(.Button, label="确认启用").disabled || !messages.is_empty() { panic("valid key not ready for confirmation") }
+    t.click(.Button, label="确认启用")
+    presented_in(t)
+    if messages != ["workspace.issueReplicaToken"] || writes.length() != 2 || sf::presenting() { panic("unexpected recovery flow") }
+    for params in writes {
+      let items = settings::items(Some(params), "s3")
+      let last = items[items.length() - 1]
+      replica_check_target(last, "monoid-cloud", true)
+      if settings::text(Some(last), "encryptionKey") != key { panic("station missing the original key") }
+    }
+  }
+  sf::set_comma_look(saved)
 }
 
 ///|
@@ -403,6 +474,7 @@ test "encrypted cloud backup: editing or deleting personal R2 preserves the brok
 ///|
 test "encrypted cloud backup: switching workspaces or accounts clears old usage and outstanding status replies" {
   let active = signals::signal(("alice", "ws1"))
+  let stint = signals::signal(0)
   let here = fn() {
     let (person, workspace) = active.get()
     settings::Here::{ sub: person, email: person + "@example.com", name: person, person, picture: "", workspace }
@@ -424,7 +496,7 @@ test "encrypted cloud backup: switching workspaces or accounts clears old usage 
   } }
   let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
-    backup_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: None, top: 0.0, foot: 0.0, named: false } }, stint=fn() { 0 })
+    backup_node(root, core, here, on_back=fn() { }, frame=fn() { sf::PageFrame::{ back: None, top: 0.0, foot: 0.0, named: false } }, stint=fn() { stint.get() })
   }, w=1280.0, h=800.0, platform=0)
   t.draw()
   t.run_for(ui::move_most_ms)
@@ -442,6 +514,12 @@ test "encrypted cloud backup: switching workspaces or accounts clears old usage 
   (replies[2])(Err(settings::obj([])))
   t.run_for(ui::move_most_ms)
   if t.find("存储用量 0 B / 16 GiB") is None { panic("late account reply overwrote current usage") }
+  stint.set(1)
+  t.run_for(ui::move_most_ms)
+  if replies.length() != 5 || t.find("存储用量 0 B / 16 GiB") is None { panic("did not refresh on return") }
+  (replies[4])(Ok(replica_test_status(false, 0.0, false)))
+  t.run_for(ui::move_most_ms)
+  if t.find("Monoid 加密云存储") is Some(_) { panic("a fresh unconfigured response must clear the section") }
 }
 
 ///|
@@ -459,6 +537,90 @@ test "encrypted cloud backup: configured is mandatory, but an existing broker st
       if t.get(.Button, label="停用").disabled || !t.get(.Button, label="轮换令牌").disabled || !t.get(.Button, label="同步到其余 1 台").disabled {
         panic("expired plan must allow cleanup only")
       }
+    }
+  }
+}
+
+///|
+test "encrypted cloud backup: show mismatched keys and station errors, ignore missing fingerprints" {
+  let saved = sf::comma_look_now()
+  for fp in ["", "8eb4ac92", "ba4f0052"] {
+    let t = setting_tester(.Backup, 390.0, h=844.0, platform=2, mode="settings-backup-cloud-on",
+      host=fn(_) { sf::set_comma_look(true) }, over=fn(s) {
+        sfbase::Source::{ ..s, topic_read: fn(name, params) {
+          let second = params.get("station") == Some(settings::str("ws1/st2"))
+          let query = params.copy()
+          if name == "stationPart" { query.set("station", settings::str("ws1/st1")) }
+          s3_targets_topic(s, name, query, fn(items) {
+            let target = if second {
+              let red = ws_said(Some(items[1]), "level", settings::str("red"))
+              let expired = ws_said(red, "statusLine", settings::str("token expired"))
+              ws_said(expired, "keyFingerprint", settings::str(fp))
+            } else { ws_said(Some(items[1]), "error", settings::str("quota exceeded")) }
+            [items[0], target.unwrap_or(codec::Json::Null)]
+          })
+        } }
+    })
+    t.run_for(ui::move_most_ms)
+    let words = collections::arr_map(t.words(), fn(w) { w.0 }).join(" ")
+    for message in ["已接入 2 / 2 台在线 Station", "Willow 备份失败", "quota exceeded", "Maple 备份失败", "token expired", "如果令牌已失效，请点「轮换令牌」。"] {
+      if !words.contains(message) { panic("missing broker detail " + message) }
+    }
+    let different = fp == "ba4f0052"
+    if words.contains("各 Station 加密密钥不一致，无法互相恢复备份。") != different || words.contains("密钥指纹 8eb4ac92") == different {
+      panic("wrong fingerprint warning for " + fp)
+    }
+    if different { cloud_audit(t, "divergent keys and failed cloud backups") }
+  }
+  sf::set_comma_look(saved)
+}
+
+///|
+test "encrypted cloud backup: only the status domain counts for coverage, rotation and removal" {
+  for action in ["轮换令牌", "停用", "hidden"] {
+    let writes : Array[codec::Json] = []
+    let domain = "storage-domain"
+    let t = setting_tester(.Backup, 1280.0, h=800.0, mode="settings-backup-cloud-on", over=fn(s) {
+      sfbase::Source::{ ..s, topic_read: fn(name, params) {
+        s3_targets_topic(s, name, params, fn(items) {
+          // ws1 is the workspace id, but the status names a different domain. Keep ws1's broker intact.
+          let foreign = ws_said(Some(items[1]), "error", settings::str("foreign error")).unwrap_or(codec::Json::Null)
+          let out = [items[0], foreign]
+          if action != "hidden" {
+            let own = ws_said(Some(items[1]), "brokerDomain", settings::str(domain))
+            out.push(ws_said(own, "id", settings::str("own-target")).unwrap_or(codec::Json::Null))
+          }
+          out
+        })
+      }, call: fn(name, params, done) {
+        match name {
+          "workspace.replicaStatus" => {
+            let status = replica_test_status(true, if action == "hidden" { 0.0 } else { 50.0 }, action != "hidden")
+            done(Ok(ws_said(Some(status), "domain", settings::str(domain)).unwrap_or(codec::Json::Null)))
+          }
+          "workspace.issueReplicaToken" => done(Ok(ws_said(Some(replica_test_token()), "domain", settings::str(domain)).unwrap_or(codec::Json::Null)))
+          "workspace.revokeReplicaToken" => done(Ok(settings::obj([])))
+          "copies.setSettings" => { writes.push(params); done(Ok(settings::obj([]))) }
+          _ => (s.call)(name, params, done)
+        }
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if collections::arr_iter(t.words()).any(fn(w) { w.0.contains("foreign error") }) { panic("foreign error in this workspace") }
+    if action == "hidden" {
+      if t.find("Monoid 加密云存储") is Some(_) { panic("another domain revealed the feature") }
+      continue
+    }
+    if t.find("已接入 1 / 2 台在线 Station") is None { panic("wrong coverage for this domain") }
+    replica_confirm(t, action)
+    if writes.length() != 1 { panic("wrong number of broker changes") }
+    let items = settings::items(Some(writes[0]), "s3")
+    if items.length() != (if action == "停用" { 2 } else { 3 }) { panic("unexpected domain removed") }
+    replica_check_target(items[1], "monoid-cloud", false)
+    if action == "轮换令牌" {
+      let own = Some(items[2])
+      if settings::text(own, "brokerDomain") != domain || settings::text(own, "brokerToken") != "synthetic-test-token" ||
+      settings::text(own, "id") != "own-target" || settings::field(own, "encryptionKey") is Some(_) { panic("wrong domain rotated") }
     }
   }
 }

@@ -585,15 +585,17 @@ fn station_overview_keys_by(online : Bool, silent : Bool, has_host : Bool, conso
 fn station_sleep_mode_node(b : view::View, core : settings::Core, here : () -> settings::Here, managed : () -> Option[codec::Json]) -> Unit {
   let id = fn() { settings::text(managed(), "id") }
   let title = fn() { sf::t("web-pages.settings.cloud.idle") }
-  let busy = fn() { settings::is_doing(core, ["workspace.setServerlessSleepMode"], [("workspace", here().workspace), ("id", id())]) }
+  let call = "workspace.setServerlessSleepMode"
+  let target = fn() { [("workspace", here().workspace), ("id", id())] }
+  let busy = fn() { settings::is_doing(core, [call], target()) }
   let disabled = fn() { id() == "" || !l4es_manager(core, here()) || busy() }
   sf::group_node(b, fn(g) {
     sf::switch_row_node(g, title, fn() { settings::text(managed(), "sleep_mode") != "always_on" }, fn(auto) {
       if disabled() { return }
-      settings::act(core, title(), "workspace.setServerlessSleepMode", l4es_params(here(), [
+      settings::act(core, title(), call, l4es_params(here(), [
         ("id", settings::str(id())), ("sleep_mode", settings::str(if auto { "auto" } else { "always_on" })),
       ]))
-    }, note=fn() { sf::t("web-pages.settings.cloud.idleNote") }, disabled=disabled, busy=busy, loc="src/sfpages/station_node.pion@stillfail")
+    }, note=fn() { sf::t("web-pages.settings.cloud.idleNote") }, disabled=disabled, busy=busy, refused=fn() { settings::refused_of(core, [call], target()) }, loc="src/sfpages/station_node.pion@stillfail")
   }, loc="src/sfpages/station_node.pion@stillfail")
 }
 

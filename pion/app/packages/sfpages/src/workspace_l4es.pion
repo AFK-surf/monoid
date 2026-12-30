@@ -218,10 +218,10 @@ fn serverless_group_node(body : view::View, core : settings::Core, here : settin
 /// (启动失败 where its create went wrong and what it may have made at L4ES is not deleted yet, or its sandbox ended
 /// before it joined: why is under it, serverless_why).
 fn serverless_state(m : codec::Json) -> String {
-  let mark = if settings::text(Some(m), "sleep_mode") == "always_on" { " · " + sf::t("web-pages.settings.cloud.mark") } else { "" }
   if settings::flag(Some(m), "failed") {
-    return sf::t("web-pages.settings.serverless.failedTitle") + mark
+    return sf::t("web-pages.settings.serverless.failedTitle")
   }
+  let mark = if settings::text(Some(m), "sleep_mode") == "always_on" { " · " + sf::t("web-pages.settings.cloud.mark") } else { "" }
   let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
   let size = if settings::text(Some(m), "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " · " + size } else { size }
   let state = if settings::text(Some(m), "station") == "" { size + " · " + sf::t("web-pages.settings.serverless.starting") } else { size }

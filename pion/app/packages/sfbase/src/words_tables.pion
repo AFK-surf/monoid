@@ -2818,10 +2818,14 @@ let words_keys : String =
 "web-pages.backup.originals\u{1e}" +
 "web-pages.backup.originalsNote\u{1e}" +
 "web-pages.backup.replica.about\u{1e}" +
+"web-pages.backup.replica.backupFailed\u{1e}" +
 "web-pages.backup.replica.coverage\u{1e}" +
 "web-pages.backup.replica.disable\u{1e}" +
 "web-pages.backup.replica.disableNote\u{1e}" +
+"web-pages.backup.replica.divergentKeys\u{1e}" +
 "web-pages.backup.replica.enable\u{1e}" +
+"web-pages.backup.replica.enableConfirm\u{1e}" +
+"web-pages.backup.replica.enableWarning\u{1e}" +
 "web-pages.backup.replica.idConflict\u{1e}" +
 "web-pages.backup.replica.issueFailed\u{1e}" +
 "web-pages.backup.replica.issued\u{1e}" +
@@ -2830,10 +2834,15 @@ let words_keys : String =
 "web-pages.backup.replica.off\u{1e}" +
 "web-pages.backup.replica.puts\u{1e}" +
 "web-pages.backup.replica.readOnly\u{1e}" +
+"web-pages.backup.replica.recoverNote\u{1e}" +
+"web-pages.backup.replica.recoveryError\u{1e}" +
+"web-pages.backup.replica.recoveryHint\u{1e}" +
+"web-pages.backup.replica.recoveryKey\u{1e}" +
 "web-pages.backup.replica.revoke\u{1e}" +
 "web-pages.backup.replica.revokeNote\u{1e}" +
 "web-pages.backup.replica.revoked\u{1e}" +
 "web-pages.backup.replica.rotate\u{1e}" +
+"web-pages.backup.replica.rotateHint\u{1e}" +
 "web-pages.backup.replica.rotateNeeded\u{1e}" +
 "web-pages.backup.replica.rotateNote\u{1e}" +
 "web-pages.backup.replica.sync\u{1e}" +
@@ -8744,11 +8753,15 @@ let zh_packed : String =
 "备份原始图片与大附件\u{1e}" +
 "聊天记录、缩略图和不超过 256 KB 的小附件不受此开关影响，跨网也能备份。原图和大附件只在同一局域网内备份。\u{1e}" +
 "端到端加密备份，密钥仅保存在你的设备与 Station，云端无法解密。\u{1e}" +
+"{station} 备份失败。\u{1e}" +
 "已接入 {n} / {total} 台在线 Station\u{1e}" +
 "停用\u{1e}" +
 "先从已接入的在线 Station 移除云存储设置，全部成功后再撤销令牌。离线 Station 的旧令牌也会失效。\u{1e}" +
+"各 Station 加密密钥不一致，无法互相恢复备份。\u{1e}" +
 "启用加密云存储\u{1e}" +
-"已有自有 S3 目标使用同一标识，请先检查备份设置。\u{1e}" +
+"确认启用\u{1e}" +
+"云端已有备份或已签发令牌。继续会让旧令牌立即失效。休眠或离线的 Station 上线后，请轮换令牌。\u{1e}" +
+"另一备份目标已使用同一标识，请先检查备份设置。\u{1e}" +
 "未能取得有效的云存储令牌，请重试。\u{1e}" +
 "已签发令牌，尚未配置到在线 Station\u{1e}" +
 "当前套餐没有云存储额度。\u{1e}" +
@@ -8756,10 +8769,15 @@ let zh_packed : String =
 "未启用\u{1e}" +
 "本月写入 {n} / {limit} 次\u{1e}" +
 "部分 Station 的备份设置只读，请先恢复编辑权限。\u{1e}" +
+"要读取旧备份，请粘贴原恢复密钥。也可以先唤醒原 Station，再点「同步到其余」。\u{1e}" +
+"请输入 64 位十六进制恢复密钥。\u{1e}" +
+"留空则由 Station 生成新密钥。\u{1e}" +
+"已有恢复密钥（可选）\u{1e}" +
 "撤销令牌\u{1e}" +
 "令牌会立即失效。使用该令牌的离线 Station 重新上线后也无法备份。\u{1e}" +
 "云存储令牌已撤销\u{1e}" +
 "轮换令牌\u{1e}" +
+"如果令牌已失效，请点「轮换令牌」。\u{1e}" +
 "令牌已失效，请轮换令牌以恢复备份。\u{1e}" +
 "旧令牌会立即失效，恢复密钥不变。仅更新已接入的在线 Station，离线的需要上线后再次轮换。\u{1e}" +
 "同步到其余 {n} 台\u{1e}" +
@@ -14670,22 +14688,31 @@ let zh_tw_packed : String =
 "備份原始圖片與大型附件\u{1e}" +
 "聊天記錄、縮圖和不超過 256 KB 的小型附件不受此開關影響，跨網也能備份。原圖和大型附件只在同一區域網路內備份。\u{1e}" +
 "備份採用端對端加密，金鑰只保存在你的裝置與 Station，雲端無法解密。\u{1e}" +
+"{station} 備份失敗。\u{1e}" +
 "已接入 {n} / {total} 台連線中的 Station\u{1e}" +
 "停用\u{1e}" +
 "先從已接入的連線中 Station 移除雲端儲存設定，全部成功後再撤銷權杖。離線 Station 的舊權杖也會失效。\u{1e}" +
+"各 Station 的加密金鑰不同，無法互相還原備份。\u{1e}" +
 "啟用加密雲端儲存空間\u{1e}" +
-"已有自有 S3 目標使用相同識別碼，請先檢查備份設定。\u{1e}" +
+"確認啟用\u{1e}" +
+"雲端已有備份或已核發權杖。繼續會讓舊權杖立即失效。休眠或離線的 Station 重新連線後，請輪替權杖。\u{1e}" +
+"其他備份目標已使用相同的識別碼，請先檢查備份設定。\u{1e}" +
 "未能取得有效的雲端儲存權杖，請重試。\u{1e}" +
-"已核發權杖，尚未設定到連線中的 Station\u{1e}" +
+"已核發權杖，尚無在線 Station 使用\u{1e}" +
 "目前的方案沒有雲端儲存空間。\u{1e}" +
 "請先連接一台可修改備份設定的 Station。\u{1e}" +
 "未啟用\u{1e}" +
 "本月寫入 {n} / {limit} 次\u{1e}" +
 "部分 Station 的備份設定唯讀，請先恢復編輯權限。\u{1e}" +
+"如要讀取舊備份，請貼上原復原金鑰。也可以先喚醒原 Station，再點選「同步到其餘」。\u{1e}" +
+"請輸入 64 位十六進位復原金鑰。\u{1e}" +
+"留空則由 Station 產生新金鑰。\u{1e}" +
+"現有的復原金鑰（選填）\u{1e}" +
 "撤銷權杖\u{1e}" +
 "權杖會立即失效。使用此權杖的離線 Station 重新連線後也無法備份。\u{1e}" +
 "雲端儲存權杖已撤銷\u{1e}" +
 "輪替權杖\u{1e}" +
+"如果權杖已失效，請點選「輪替權杖」。\u{1e}" +
 "權杖已失效，請輪替權杖以恢復備份。\u{1e}" +
 "舊權杖會立即失效，復原金鑰不變。只會更新已接入的連線中 Station，離線的需重新連線後再次輪替。\u{1e}" +
 "同步到其餘 {n} 台\u{1e}" +
@@ -20596,22 +20623,31 @@ let en_packed : String =
 "Back up original images and large files\u{1e}" +
 "This switch does not affect chats, thumbnails, and files up to 256 KB, which can back up across networks. Originals and large files back up only on the same LAN.\u{1e}" +
 "Backups use end-to-end encryption. Only your devices and stations hold the key. Monoid can’t decrypt your backups.\u{1e}" +
+"Backup failed on {station}.\u{1e}" +
 "{n} of {total} online stations connected\u{1e}" +
 "Disable\u{1e}" +
 "Monoid will remove cloud storage from connected online stations. Once all removals succeed, it will revoke the token for all stations, including offline ones.\u{1e}" +
+"The encryption keys differ. Stations cannot restore each other’s backups.\u{1e}" +
 "Enable encrypted storage\u{1e}" +
-"An S3 target has the same ID. Check your backup settings.\u{1e}" +
+"Enable\u{1e}" +
+"You already have a backup or a token. Continuing invalidates the old token immediately. Rotate the token when sleeping or offline stations come back online.\u{1e}" +
+"Another backup target has the same ID. Check your backup settings.\u{1e}" +
 "Couldn’t get a valid storage token. Try again.\u{1e}" +
-"Token issued. No online stations connected yet.\u{1e}" +
+"No online station uses this token.\u{1e}" +
 "Your plan has no cloud storage.\u{1e}" +
 "Connect a station whose backup settings you can edit.\u{1e}" +
 "Off\u{1e}" +
 "{n} of {limit} writes this month\u{1e}" +
 "Some stations have read-only backup settings. Restore edit access to continue.\u{1e}" +
+"Paste the original recovery key to read earlier backups. You can also wake the original station first and sync to the others.\u{1e}" +
+"Enter a recovery key with 64 hexadecimal digits.\u{1e}" +
+"Leave blank for the station to generate a new key.\u{1e}" +
+"Existing recovery key (optional)\u{1e}" +
 "Revoke token\u{1e}" +
 "The token will stop working immediately. Offline stations using it won’t be able to back up when they reconnect.\u{1e}" +
 "Storage token revoked\u{1e}" +
 "Rotate token\u{1e}" +
+"If the token is invalid, select Rotate token.\u{1e}" +
 "Rotate the expired token to resume backups.\u{1e}" +
 "The old token stops working immediately. Your recovery key stays the same. Only connected online stations get the new token. Rotate again when offline stations reconnect.\u{1e}" +
 "Sync to {n} more\u{1e}" +
@@ -26522,22 +26558,31 @@ let ja_packed : String =
 "元の画像と大きな添付ファイルをバックアップ\u{1e}" +
 "チャット、サムネイル、256 KB 以下の添付ファイルはこのスイッチに関係なく、ネットワークをまたいでバックアップできます。元の画像と大きな添付ファイルは同じ LAN 内でのみバックアップします。\u{1e}" +
 "バックアップはエンドツーエンドで暗号化されます。鍵はお使いの端末と Station にのみ保存され、クラウドでは復号できません。\u{1e}" +
+"{station} でバックアップに失敗しました。\u{1e}" +
 "オンラインの Station {total} 台中 {n} 台に設定済み\u{1e}" +
 "無効にする\u{1e}" +
 "設定済みでオンラインのすべての Station からクラウドストレージ設定を削除した後、オフラインの Station も含めてトークンを無効にします。\u{1e}" +
+"各 Station の暗号化キーが異なるため、互いのバックアップを復元できません。\u{1e}" +
 "暗号化ストレージを有効にする\u{1e}" +
-"同じ ID の S3 保存先があります。バックアップ設定を確認してください。\u{1e}" +
+"有効にする\u{1e}" +
+"クラウドにバックアップがあるか、トークンが発行済みです。続けると古いトークンはすぐに無効になります。スリープ中やオフラインの Station が再接続したら、トークンを更新してください。\u{1e}" +
+"同じ ID のバックアップ先があります。バックアップ設定を確認してください。\u{1e}" +
 "有効なストレージトークンを取得できませんでした。もう一度お試しください。\u{1e}" +
-"トークンは発行済みですが、オンラインの Station には未設定です。\u{1e}" +
+"トークン発行済み · 接続中 0 台\u{1e}" +
 "現在のプランにはクラウドストレージがありません。\u{1e}" +
 "バックアップ設定を変更できる Station を接続してください。\u{1e}" +
 "未設定\u{1e}" +
 "今月の書き込み {n} / {limit} 回\u{1e}" +
 "一部の Station のバックアップ設定は読み取り専用です。編集権限を復元してください。\u{1e}" +
+"既存のバックアップを読み取るには、元の復元キーを貼り付けてください。元の Station を先に起動して、残りの Station に同期することもできます。\u{1e}" +
+"復元キーは 64 桁の 16 進数で入力してください。\u{1e}" +
+"空欄にすると Station が新しいキーを生成します。\u{1e}" +
+"既存の復元キー（任意）\u{1e}" +
 "トークンを取り消す\u{1e}" +
 "トークンは直ちに無効になります。このトークンを使うオフラインの Station は再接続後もバックアップできません。\u{1e}" +
 "ストレージトークンを取り消しました\u{1e}" +
 "トークンを更新\u{1e}" +
+"トークンが無効な場合は「トークンを更新」を選択してください。\u{1e}" +
 "トークンが無効です。バックアップを再開するには更新してください。\u{1e}" +
 "古いトークンは直ちに無効になります。復元キーは変わりません。設定済みでオンラインの Station のみ更新します。オフラインの Station が再接続したら、再度更新してください。\u{1e}" +
 "残り {n} 台に同期\u{1e}" +
@@ -32448,22 +32493,31 @@ let ko_packed : String =
 "원본 이미지 및 큰 첨부 파일 백업\u{1e}" +
 "채팅, 썸네일, 256 KB 이하의 첨부 파일은 이 스위치와 관계없이 네트워크가 달라도 백업할 수 있습니다. 원본 이미지와 큰 파일은 같은 LAN에서만 백업됩니다.\u{1e}" +
 "백업은 종단 간 암호화됩니다. 키는 내 기기와 Station에만 저장되므로 클라우드에서는 복호화할 수 없습니다.\u{1e}" +
+"{station}에서 백업에 실패했습니다.\u{1e}" +
 "온라인 Station {total}대 중 {n}대 연결됨\u{1e}" +
 "사용 중지\u{1e}" +
 "연결된 온라인 Station에서 클라우드 저장소 설정을 모두 제거한 후 오프라인 Station을 포함한 모든 Station의 토큰을 취소합니다.\u{1e}" +
+"Station마다 암호화 키가 달라 서로의 백업을 복원할 수 없습니다.\u{1e}" +
 "암호화 저장소 켜기\u{1e}" +
-"같은 ID의 S3 대상이 있습니다. 백업 설정을 확인하세요.\u{1e}" +
+"사용 설정\u{1e}" +
+"클라우드에 백업이 있거나 토큰이 이미 발급되었습니다. 계속하면 기존 토큰이 즉시 무효화됩니다. 절전 중이거나 오프라인인 Station이 다시 연결되면 토큰을 교체하세요.\u{1e}" +
+"같은 ID를 사용하는 다른 백업 대상이 있습니다. 백업 설정을 확인하세요.\u{1e}" +
 "유효한 저장소 토큰을 받지 못했습니다. 다시 시도하세요.\u{1e}" +
-"토큰이 발급되었지만 연결된 온라인 Station이 없습니다.\u{1e}" +
+"토큰 발급됨 · 온라인 연결 0대\u{1e}" +
 "현재 요금제에는 클라우드 저장 공간이 없습니다.\u{1e}" +
 "백업 설정을 변경할 수 있는 Station을 연결하세요.\u{1e}" +
 "사용 안 함\u{1e}" +
 "이번 달 쓰기 {n} / {limit}회\u{1e}" +
 "일부 Station의 백업 설정이 읽기 전용입니다. 편집 권한을 복원하세요.\u{1e}" +
+"이전 백업을 읽으려면 기존 복구 키를 붙여넣으세요. 원래 Station을 먼저 깨운 다음 나머지 Station에 동기화해도 됩니다.\u{1e}" +
+"16진수 64자리로 된 복구 키를 입력하세요.\u{1e}" +
+"비워 두면 Station이 새 키를 생성합니다.\u{1e}" +
+"기존 복구 키(선택 사항)\u{1e}" +
 "토큰 취소\u{1e}" +
 "토큰이 즉시 무효화됩니다. 이 토큰을 사용하는 오프라인 Station은 다시 연결해도 백업할 수 없습니다.\u{1e}" +
 "저장소 토큰을 취소했습니다\u{1e}" +
 "토큰 교체\u{1e}" +
+"토큰이 무효화된 경우 ‘토큰 교체’를 선택하세요.\u{1e}" +
 "토큰이 무효화되었습니다. 백업을 재개하려면 토큰을 교체하세요.\u{1e}" +
 "기존 토큰이 즉시 무효화되며 복구 키는 유지됩니다. 연결된 온라인 Station만 업데이트됩니다. 오프라인 Station이 다시 연결되면 토큰을 다시 교체하세요.\u{1e}" +
 "나머지 {n}대에 동기화\u{1e}" +

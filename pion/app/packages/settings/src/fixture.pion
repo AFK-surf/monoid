@@ -1411,7 +1411,7 @@ pub fn fixture_page(mode : String) -> String {
       fx.copies = Some(fixture_copies_config())
       fx.mba_online = true
     }
-    "settings-backup-cloud" | "settings-backup-cloud-on" => {
+    "settings-backup-cloud" | "settings-backup-cloud-on" | "settings-backup-cloud-recover" => {
       let copies = fixture_copies_config()
       let backup = field(Some(copies), "backup")
       let targets = items(backup, "s3")
@@ -2179,7 +2179,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings" => "home"
     "settings-first-station-cloud" => "stations"
     "settings-station-cloud" => "station:ws1/st1"
-    "settings-backup-cloud" | "settings-backup-cloud-on" => "backup"
+    "settings-backup-cloud" | "settings-backup-cloud-on" | "settings-backup-cloud-recover" => "backup"
     _ if moves && (m == "settings-station-move-section" || m == "settings-station-move-offered") => "station:ws1/st1"
     _ if moves => "move:ws1/st1"
     "settings-backup" | "settings-backup-off" | "settings-backup-off-s3" | "settings-backup-declined" | "settings-backup-declined-two" | "settings-backup-joined" | "settings-backup-moved" | "settings-backup-held" => "backup"

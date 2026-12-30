@@ -4,6 +4,7 @@ import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
@@ -193,6 +194,8 @@ test "cloud station: a manager changes idle sleep through the cloud even while t
           let managed = settings::items(v, "managed")
           let m = ws_said(Some(managed[0]), "sleep_mode", settings::str("always_on")).unwrap_or(codec::Json::Null)
           if !serverless_state(m).contains(sf::t("web-pages.settings.cloud.mark")) { panic("missing 24/7 mark") }
+          let failed = ws_said(Some(m), "failed", codec::Json::True).unwrap_or(codec::Json::Null)
+          if serverless_state(failed) != sf::t("web-pages.settings.serverless.failedTitle") { panic("failed station advertised 24/7 uptime") }
           ws_said(v, "managed", codec::Json::Array([m]))
         }) })
       t.run_for(ui::move_most_ms)
@@ -212,6 +215,33 @@ test "cloud station: a manager changes idle sleep through the cloud even while t
     }
   }
   sf::set_comma_look(saved)
+}
+
+///|
+test "cloud station: a rejected sleep change immediately puts the switch back" {
+  let address = "ws1/st1"
+  let label = "空闲自动休眠"
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(None)
+  let calls : Array[codec::Json] = []
+  let call = "workspace.setServerlessSleepMode"
+  let t = setting_tester(.Station(address), 390.0, h=844.0, platform=2, mode="settings-station-cloud",
+    ready=fn() { settings::station_parts.put(address, "settings") },
+    over=fn(base) {
+      let source = ws_changing(base, [], doing=fn() { doing.get() })
+      sfbase::Source::{ ..source, call: fn(name, params, done) {
+        if name == call {
+          calls.push(params)
+          doing.set(aw_doing(call, params))
+        } else { (source.call)(name, params, done) }
+      } }
+  })
+  t.click(.Switch, label=label)
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || !(t.get(.Switch, label=label).check is Some(view::Check::Off)) { panic("missing optimistic sleep change") }
+  doing.set(aw_doing(call, calls[0], failed=true))
+  t.run_for(ui::move_most_ms)
+  let restored = t.get(.Switch, label=label)
+  if restored.disabled || !(restored.check is Some(view::Check::On)) { panic("refused change stayed on the optimistic value") }
 }
 
 ///|

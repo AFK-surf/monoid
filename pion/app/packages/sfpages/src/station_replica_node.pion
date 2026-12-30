@@ -6,10 +6,11 @@ import "sf"
 import "sfbase"
 import "signals"
 import "ui"
+import "utf16"
 import "view"
 
 /// Only the status belongs in the page. The token returned by issueReplicaToken lives in its write batch.
-fn replica_watch(v : view::View, core : settings::Core, here : () -> settings::Here) -> (() -> Option[codec::Json], () -> Unit) {
+fn replica_watch(v : view::View, core : settings::Core, here : () -> settings::Here, stint : () -> Int) -> (() -> Option[codec::Json], () -> Unit) {
   let status : signals::Signal[(String, String, Option[codec::Json])] = signals::signal(("", "", None))
   let seq = signals::ref_new(0)
   let refresh = fn() {
@@ -22,11 +23,13 @@ fn replica_watch(v : view::View, core : settings::Core, here : () -> settings::H
     }
     if h.sub == "" || h.workspace == "" { return }
     (core.call)("workspace.replicaStatus", replica_params(h), fn(result) {
-      if mine != seq.v { return }
-      status.set((h.sub, h.workspace, match result { Ok(value) => Some(value); Err(_) => None }))
+      // A failed read says nothing about the plan or token. Keep the last answer in this workspace.
+      if mine == seq.v && result is Ok(value) { status.set((h.sub, h.workspace, Some(value))) }
     })
   }
-  v.reacts(fn() { (here().sub, here().workspace, sfbase::billing_generation.get()) }, fn(_) { refresh() })
+  v.reacts(fn() {
+    (here().sub, here().workspace, stint(), sfbase::billing_generation.get(), sfbase::network_generation.get())
+  }, fn(_) { refresh() })
   (fn() {
     let (account, workspace, value) = status.get()
     if here().sub == account && here().workspace == workspace { value } else { None }
@@ -68,13 +71,50 @@ fn replica_disabled(action : String, status : Option[codec::Json], coverage : Re
   }
 }
 
+/// Validate before asking the cloud for a token. Issuing one immediately invalidates its predecessor.
+fn replica_key_valid(key : String) -> Bool {
+  if key == "" { return true }
+  if key.length() != 64 { return false }
+  for c in utf16::scalars(key) {
+    if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+  }
+  true
+}
+
+fn replica_enable_dialog(status : () -> Option[codec::Json], allowed : () -> Bool, run : (String) -> Unit) -> Unit {
+  let field = ui::Field::new(text="")
+  let key = fn() { utf16::to_lower(field.text().trim()) }
+  let invalid = fn() { !replica_key_valid(key()) }
+  let existing = fn() { settings::flag(status(), "has_token") || settings::number(status(), "used_bytes") > 0.0 }
+  open_dialog_nodes(sf::t("web-pages.backup.replica.enable"), fn(v, _) {
+    v.show(existing, fn(note) {
+      sf::words_node(note, fn() { sf::t("web-pages.backup.replica.enableWarning") }, fn() { me_warn }, loc="src/sfpages/station_replica_node.pion@stillfail") |> ignore
+      sf::panel_note_node(note, fn() { sf::t("web-pages.backup.replica.recoverNote") }, loc="src/sfpages/station_replica_node.pion@stillfail")
+    }, loc="src/sfpages/station_replica_node.pion@stillfail")
+    let label = fn() { sf::t("web-pages.backup.replica.recoveryKey") }
+    sf::field_node(v, label, hint=fn() { sf::t("web-pages.backup.replica.recoveryHint") }, error=fn() {
+      if invalid() { sf::t("web-pages.backup.replica.recoveryError") } else { "" }
+    }, fn(f) {
+      sf::input_node(f, field, secret=true, label=label(), invalid=invalid) |> ignore
+    }, loc="src/sfpages/station_replica_node.pion@stillfail")
+  }, fn(v, shut) {
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/station_replica_node.pion@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("web-pages.backup.replica.enableConfirm") }, fn() {
+      if invalid() || !allowed() { return }
+      let recovery = key()
+      shut()
+      run(recovery)
+    }, tone=.Primary, disabled=fn() { invalid() || !allowed() }, loc="src/sfpages/station_replica_node.pion@stillfail") |> ignore
+  })
+}
+
 fn replica_node(
   b : view::View,
   core : settings::Core,
   here : () -> settings::Here,
   status : () -> Option[codec::Json],
   refresh : () -> Unit,
-  targets : () -> Array[(String, String, String, core_bus::TypedCopyBackup)],
+  coverage : signals::Computed[ReplicaCoverage],
   manager : () -> Bool,
   applying : signals::Signal[Bool],
   sync : (String, String, Array[(String, String, String, core_bus::TypedCopyBackup)], () -> Unit) -> Unit,
@@ -87,7 +127,6 @@ fn replica_node(
     sf::t("web-pages.backup.replica.puts", args=[("n", puts().to_int64().to_string()), ("limit", limit().to_int64().to_string())])
   }
   let near = fn() { (replica_limit_near(used(), quota() * 1073741824.0), replica_limit_near(puts(), limit())) }
-  let coverage = signals::computed(fn(_) { replica_coverage(targets()) }, loc="src/sfpages/station_replica_node.pion@stillfail")
   // Keep the pressed control and its original label while the stations report their changes one by one.
   let pending : signals::Signal[(String, Array[String], Int)] = signals::signal(("", [], 0))
   let actions = fn() {
@@ -99,9 +138,14 @@ fn replica_node(
   let press = fn(action : String) {
     if disabled(action) { return }
     let h = here()
-    let current = fn() { h.sub == here().sub && h.workspace == here().workspace && manager() }
-    let run = fn() {
-      if !current() || disabled(action) || !actions().contains(action) { return }
+    let domain = coverage.get().domain
+    let current = fn() {
+      h.sub == here().sub && h.workspace == here().workspace && manager() &&
+      settings::flag(status(), "configured") && domain == coverage.get().domain
+    }
+    let allowed = fn() { current() && !disabled(action) && actions().contains(action) }
+    let run = fn(recovery : String) {
+      if !allowed() { return }
       let snap = coverage.get()
       pending.set((action, actions(), snap.missing.length()))
       let finish = fn() {
@@ -113,10 +157,10 @@ fn replica_node(
         sync(snap.holders[0].0, snap.target_id, snap.missing, finish)
       } else {
         applying.set(true)
-        replica_start(core, h, action, snap, current, finish)
+        replica_start(core, h, action, snap, recovery, current, finish)
       }
     }
-    if action == "enable" { run(); return }
+    if action == "enable" { replica_enable_dialog(status, allowed, run); return }
     let title = replica_label(action, coverage.get().missing.length())
     let note = match action {
       "sync" => sf::t("web-pages.backup.replica.syncNote")
@@ -124,7 +168,7 @@ fn replica_node(
       "revoke" => sf::t("web-pages.backup.replica.revokeNote")
       _ => sf::t("web-pages.backup.replica.disableNote")
     }
-    settings::confirm(title, note, title, run, danger=action != "sync")
+    settings::confirm(title, note, title, fn() { run("") }, danger=action != "sync")
   }
   let buttons = fn(c : view::View) {
     c.row(.Is(true)).gap(.Is(ui::Space::px(.S2))).lines_up(.Is(Some(.Middle))).wraps(.Is(Some(6.0))) |> ignore
@@ -149,15 +193,21 @@ fn replica_node(
       g.box(fn(row) {
         sf::row_box_node(row, fn() { replica_state(status(), coverage.get()) }, fn(s) {
           s.note(fn() {
-            let fp = coverage.get().fingerprint
-            let key = if fp == "" { "" } else { sf::t("web-pages.stations.copies.s3KeyFp", args=[("fp", fp)]) }
+            let state = coverage.get()
+            let fp = state.fingerprint
+            let key = if fp == "" || state.divergent_keys { "" } else { sf::t("web-pages.stations.copies.s3KeyFp", args=[("fp", fp)]) }
             if !manager() { return key }
-            let reason = replica_reason(status(), coverage.get())
-            if reason == "" && !coverage.get().holders.is_empty() && !settings::flag(status(), "has_token") {
+            let reason = replica_reason(status(), state)
+            if reason == "" && !state.holders.is_empty() && !settings::flag(status(), "has_token") {
               return copies_said_lines(key, sf::t("web-pages.backup.replica.rotateNeeded"))
             }
             copies_said_lines(key, reason)
           })
+          s.note(fn() {
+            let state = coverage.get()
+            let can_rotate = manager() && settings::flag(status(), "has_token") && !replica_disabled("rotate", status(), state)
+            replica_trouble(state, can_rotate)
+          }, tone=.NoteBad)
           if s.narrow {
             s.below(fn(c) {
               // Align a ghost button's words with the row and a filled button by its edge.
@@ -174,44 +224,72 @@ fn replica_node(
   }, loc="src/sfpages/station_replica_node.pion@stillfail")
 }
 
-fn replica_visible(status : Option[codec::Json], targets : () -> Array[(String, String, String, core_bus::TypedCopyBackup)]) -> Bool {
+fn replica_visible(status : Option[codec::Json], coverage : signals::Computed[ReplicaCoverage]) -> Bool {
   settings::flag(status, "configured") && (settings::number(status, "storage_gib") > 0.0 || settings::flag(status, "has_token") ||
-    collections::arr_iter(targets()).any(fn(t) { collections::arr_iter(t.3.s3.to_array()).any(fn(item) { item.kind == Some("broker") }) }))
+    !coverage.get().holders.is_empty())
+}
+
+fn replica_target(item : core_bus::TypedCopyS3Target, domain : String) -> Bool {
+  item.kind == Some("broker") && (domain == "" || item.broker_domain == Some(domain))
 }
 
 /// One station can hold both personal S3 and a broker. Count it once, and only sync to editable peers.
 #derive(Eq)
 struct ReplicaCoverage {
+  domain : String
   total : Int
   holders : Array[(String, String, String, core_bus::TypedCopyBackup)]
   missing : Array[(String, String, String, core_bus::TypedCopyBackup)]
   target_id : String
   fingerprint : String
+  divergent_keys : Bool
+  failures : Array[(String, String)]
   read_only : Bool
   conflict : Bool
 }
 
-fn replica_coverage(targets : Array[(String, String, String, core_bus::TypedCopyBackup)]) -> ReplicaCoverage {
+fn replica_coverage(targets : Array[(String, String, String, core_bus::TypedCopyBackup)], domain : String) -> ReplicaCoverage {
   let holders = []
   let missing = []
   let mut id = "monoid-cloud"
   let mut fp = ""
+  let mut divergent_keys = false
+  let failures = []
   let mut read_only = false
   for t in targets {
-    let items = collections::arr_filter(t.3.s3.to_array(), fn(item) { item.kind == Some("broker") })
+    let items = collections::arr_filter(t.3.s3.to_array(), fn(item) { replica_target(item, domain) })
     if items.is_empty() {
       if copies_s3_editable(t.3) { missing.push(t) }
     } else {
-      if holders.is_empty() {
-        id = items[0].id
-        fp = items[0].key_fingerprint
+      if holders.is_empty() { id = items[0].id }
+      for item in items {
+        if item.key_fingerprint != "" {
+          if fp == "" { fp = item.key_fingerprint }
+          else if fp != item.key_fingerprint { divergent_keys = true }
+        }
+        let error = item.error.unwrap_or("").trim()
+        if error != "" || item.level == "red" {
+          failures.push((t.2, if error != "" { error } else { item.status_line }))
+        }
       }
       holders.push(t)
       if !copies_s3_editable(t.3) { read_only = true }
     }
   }
   let conflict = collections::arr_iter(missing).any(fn(t) { collections::arr_iter(t.3.s3.to_array()).any(fn(item) { item.id == id }) })
-  ReplicaCoverage::{ total: targets.length(), holders, missing, target_id: id, fingerprint: fp, read_only, conflict }
+  ReplicaCoverage::{ domain, total: targets.length(), holders, missing, target_id: id, fingerprint: fp, divergent_keys, failures, read_only, conflict }
+}
+
+fn replica_trouble(state : ReplicaCoverage, can_rotate : Bool) -> String {
+  let lines : Array[String] = []
+  if state.divergent_keys { lines.push(sf::t("web-pages.backup.replica.divergentKeys")) }
+  for failure in state.failures {
+    let (station, error) = failure
+    let message = sf::t("web-pages.backup.replica.backupFailed", args=[("station", station)])
+    lines.push(copies_said_lines(message, error))
+  }
+  if !state.failures.is_empty() && can_rotate { lines.push(sf::t("web-pages.backup.replica.rotateHint")) }
+  lines.join("\n")
 }
 
 fn replica_limit_near(used : Double, limit : Double) -> Bool {
@@ -235,10 +313,10 @@ fn replica_state(status : Option[codec::Json], coverage : ReplicaCoverage) -> St
 
 /// Personal targets pass through unchanged. A rotation replaces only broker credentials, never the
 /// encryption key. Omitting that key keeps the station's existing one for this target id.
-fn replica_update(addr : String, bk : core_bus::TypedCopyBackup, issued : Option[codec::Json]) -> Array[(String, codec::Json)] {
+fn replica_update(addr : String, bk : core_bus::TypedCopyBackup, domain : String, issued : Option[codec::Json]) -> Array[(String, codec::Json)] {
   let next : Array[codec::Json] = []
   for item in bk.s3.to_array() {
-    if item.kind != Some("broker") {
+    if !replica_target(item, domain) {
       next.push(copies_s3_wire_item(item))
     } else if issued is Some(_) && copies_s3_wire_item(item) is codec::Json::Object(fields) {
       fields.set("endpoint", settings::str(settings::text(issued, "endpoint")))
@@ -255,6 +333,7 @@ fn replica_start(
   h : settings::Here,
   action : String,
   coverage : ReplicaCoverage,
+  recovery : String,
   current : () -> Bool,
   finish : () -> Unit,
 ) -> Unit {
@@ -273,7 +352,7 @@ fn replica_start(
   if action == "revoke" { revoke(); return }
   if action == "disable" {
     backup_node_run_step(core, coverage.holders, Some("Monoid Cloud"), fn(addr, _, bk) {
-      replica_update(addr, bk, None)
+      replica_update(addr, bk, coverage.domain, None)
     }, fn(ok, failed, error) {
       if failed == 0 { revoke() } else { report(ok, failed, error) }
     })
@@ -290,20 +369,20 @@ fn replica_start(
         let endpoint = settings::text(Some(body), "endpoint")
         let domain = settings::text(Some(body), "domain")
         let token = settings::text(Some(body), "token")
-        if endpoint == "" || domain != h.workspace || token == "" {
+        if endpoint == "" || domain == "" || domain != coverage.domain || token == "" {
           (core.say)(sf::t("web-pages.backup.replica.issueFailed"))
           finish()
           return
         }
         if action == "rotate" {
           backup_node_run_step(core, coverage.holders, Some("Monoid Cloud"), fn(addr, _, bk) {
-            replica_update(addr, bk, Some(body))
+            replica_update(addr, bk, coverage.domain, Some(body))
           }, report)
         } else {
           let entry = copies_s3_draft_wire(settings::obj([
             ("id", settings::str("monoid-cloud")), ("name", settings::str("Monoid Cloud")), ("kind", settings::str("broker")),
             ("endpoint", settings::str(endpoint)), ("brokerDomain", settings::str(domain)), ("brokerToken", settings::str(token)),
-            ("prefix", settings::str("stillfail-backup")),
+            ("prefix", settings::str("stillfail-backup")), ("encryptionKey", settings::str(recovery)),
           ]))
           backup_node_run_step_2(core, coverage.missing, signals::ref_new(entry), None, "", "Monoid Cloud", report)
         }
