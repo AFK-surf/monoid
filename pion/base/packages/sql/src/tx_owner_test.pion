@@ -786,8 +786,8 @@ test "tx_owner R5: read-only trace_reads, multi-stmt savepoint re-entry, quoted 
   st.fail_next_rb = true
   let _ = txo_err(db.exec("COMMIT"), "r5-4 commit fails rollback")
   txo_must(txo_ok(db.in_transaction(), "r5-4 still in tx"), "r5-4 still in tx")
-  st.fail_next_err = true
-  let _ = txo_err(db.exec("BEGIN; SELECT 1"), "r5-4 failed multi ctrl")
+  let m4_multi = txo_err(db.exec("BEGIN; SELECT 1"), "r5-4 failed multi ctrl")
+  txo_must(m4_multi.contains("fatal"), "r5-4 multi err: " + m4_multi)
   let m4 = txo_err(db.exec("COMMIT"), "r5-4 commit must stay fatal")
   txo_must(m4.contains("fatal") && !txo_ok(db.in_transaction(), "r5-4 idle"), "r5-4 err: " + m4)
 
@@ -1031,5 +1031,106 @@ test "tx_owner R6: nested savepoint commit guard, in_tx replacement guard, ambig
   let m4b = txo_err(borrowed_4b.run("INSERT INTO t VALUES (12)"), "r6-4 outer release invalidated borrowed")
   txo_must(m4b.contains("owner changed"), "r6-4 err: " + m4b)
   txo_ok(db.exec("ROLLBACK"), "r6-4 cleanup 2")
+  db.close()
+}
+
+test "tx_owner R7: non-ASCII savepoints, ROLLBACK TO stack pop, fatal Bare fail-closed, and savepoint undo execution" {
+  let st = TxoStand::new()
+  let db = txo_ok(Sql::open(st.shell, "txo-r7"), "open")
+  let b = budget(ms=Some(100L))
+
+  // P1-1a: ROLLBACK TO y pops inner savepoint x so RELEASE x hits outer savepoint x and SAVEPOINT z bumps tx_gen.
+  txo_ok(db.exec("SAVEPOINT x"), "r7-1a open x")
+  let old_1a = Burst::in_step(db)
+  txo_ok(db.exec("SAVEPOINT y; SAVEPOINT x; ROLLBACK TO y; RELEASE x; SAVEPOINT z"), "r7-1a rollback-to pop")
+  let m1a = txo_err(old_1a.run("INSERT INTO t VALUES (1)"), "r7-1a stale burst invalidated")
+  txo_must(m1a.contains("owner changed"), "r7-1a err: " + m1a)
+  txo_ok(db.exec("ROLLBACK"), "r7-1a cleanup")
+
+  // P1-1b: Non-ASCII quoted savepoint names do not collide into "?".
+  txo_ok(db.exec("SAVEPOINT \"甲\""), "r7-1b open non-ascii")
+  let old_1b = Burst::in_step(db)
+  txo_ok(db.exec("SAVEPOINT \"乙\"; RELEASE \"甲\"; SAVEPOINT \"丙\""), "r7-1b release distinct non-ascii")
+  let m1b = txo_err(old_1b.run("INSERT INTO t VALUES (2)"), "r7-1b stale burst invalidated")
+  txo_must(m1b.contains("owner changed"), "r7-1b err: " + m1b)
+  txo_ok(db.exec("ROLLBACK"), "r7-1b cleanup")
+
+  // P1-2: Fatal Bare(g) when driver is actually idle rejects all writes/borrows while allowing SELECT and recovery ROLLBACK.
+  txo_ok(db.exec("BEGIN"), "r7-2 begin")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  st.on_driver = fn(op : String, s : String) -> Unit {
+    if op == "sql.exec" && s == "ROLLBACK" {
+      st.in_tx = false
+      st.fail_next_rb = true
+      st.probe_mode = 1
+    }
+  }
+  let _ = txo_err(db.exec("COMMIT"), "r7-2 tainted commit rb fail with ambiguous probe")
+  st.on_driver = fn(_ : String, _ : String) -> Unit {}
+  st.probe_mode = 0
+  txo_must(!st.in_tx, "r7-2 driver actually idle")
+  let ops_2 = st.ops.length()
+  let m2_soon = txo_err(db.in_soon_tx(txo_sched(), fn(_ : Burst) -> SqlResult[Int] { SqlResult::Ok(1) }), "r7-2 sql in_soon_tx")
+  let m2_bsoon = txo_err(Burst::new(db).in_soon_tx(txo_sched(), fn(_ : Burst) -> SqlResult[Int] { SqlResult::Ok(1) }), "r7-2 burst in_soon_tx")
+  let m2_host = txo_err(Burst::in_host_tx(db, fn(_ : Burst) -> SqlResult[Int] { SqlResult::Ok(1) }), "r7-2 burst in_host_tx")
+  let m2_run = txo_err(db.run("INSERT INTO t VALUES (3)"), "r7-2 direct insert")
+  let m2_bbegin = txo_err(Burst::new(db).begin(), "r7-2 burst begin")
+  txo_must(
+    m2_soon == "sql transaction hit fatal error" &&
+    m2_bsoon == "sql transaction hit fatal error" &&
+    m2_host == "sql transaction hit fatal error" &&
+    m2_run == "sql transaction hit fatal error" &&
+    m2_bbegin == "sql transaction hit fatal error",
+    "r7-2 msgs: " + m2_soon + " | " + m2_bsoon + " | " + m2_host + " | " + m2_run + " | " + m2_bbegin,
+  )
+  for i in ops_2..<st.ops.length() {
+    txo_must(st.ops[i].0 != "sql.run" && st.ops[i].0 != "sql.exec", "r7-2 zero writes reached driver")
+  }
+  let _ = txo_ok(db.all("SELECT 1"), "r7-2 pure read still allowed")
+  txo_ok(db.exec("ROLLBACK"), "r7-2 recovery rollback allowed")
+  txo_ok(db.exec("INSERT INTO t VALUES (4)"), "r7-2 healthy after recovery")
+
+  // P2a: Soon rollback with failed physical ROLLBACK still runs registered on_savepoint_rollback exactly once.
+  let undo_soon = [0]
+  let m3a = txo_err(db.in_soon_tx(txo_sched(), fn(_ : Burst) -> SqlResult[Int] {
+    let nb = Burst::new(db)
+    txo_ok(nb.begin(), "r7-3a savepoint begin")
+    db.on_savepoint_rollback(fn() -> Unit { undo_soon[0] += 1 })
+    st.fail_next_rb = true
+    db.rollback_soon()
+    SqlResult::Ok(0)
+  }), "r7-3a in_soon_tx")
+  txo_must(m3a == "deferred batch rolled back", "r7-3a err: " + m3a)
+  txo_must(undo_soon[0] == 1, "r7-3a undo ran once, got " + undo_soon[0].to_string())
+  txo_ok(db.exec("ROLLBACK"), "r7-3a recovery")
+
+  // P2b: Within + nested savepoint + failed in_host_tx fallback ROLLBACK runs on_savepoint_rollback exactly once.
+  let undo_host = [0]
+  let wf3 = db.within_step(b, fn(wdb : Sql) -> SqlResult[Unit] {
+    let nb = Burst::new(wdb)
+    txo_ok(nb.begin(), "r7-3b savepoint begin")
+    wdb.on_savepoint_rollback(fn() -> Unit { undo_host[0] += 1 })
+    let fired_3b = [false]
+    wdb.observe_writes(fn(s : String) -> Unit {
+      if s == "ROLLBACK TO SAVEPOINT host_step" && !fired_3b[0] {
+        fired_3b[0] = true
+        st.fail_next_err = true
+        st.fail_next_rb = true
+      }
+    })
+    let _ = txo_err(Burst::in_host_tx(wdb, fn(_ : Burst) -> SqlResult[Unit] {
+      SqlResult::Err(shell::ShellError::{ message: "r7-3b host abort" })
+    }), "r7-3b host abort")
+    wdb.observe_writes(fn(_ : String) -> Unit {})
+    txo_must(fired_3b[0] && undo_host[0] == 1, "r7-3b undo ran once, got " + undo_host[0].to_string())
+    txo_ok(wdb.exec("ROLLBACK"), "r7-3b recovery")
+    SqlResult::Ok(())
+  })
+  match wf3 {
+    Within::Failed(_) => ()
+    _ => panic("tx_owner_test: expected Within::Failed for r7-3b")
+  }
+  txo_must(undo_host[0] == 1, "r7-3b undo still 1 after within_step end")
   db.close()
 }

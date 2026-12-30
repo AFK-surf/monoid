@@ -37,6 +37,9 @@ pub fn Sql::in_soon_tx[T](
   }
   if self.closed { return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" }) }
   if self.read_only { return f(Burst::in_step(self)) }
+  if owner_is_active(self.tx_owner) && self.tx_fatal_gen == owner_gen(self.tx_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "sql transaction hit fatal error" })
+  }
   let mut opened = false
   if !owner_is_soon(self.tx_owner) {
     if self.tx_owner is TxOwner::Plain(_, false) || self.tx_owner is TxOwner::Within(_) || self.tx_owner is TxOwner::Bare(_) {

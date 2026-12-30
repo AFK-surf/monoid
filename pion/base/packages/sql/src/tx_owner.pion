@@ -146,7 +146,7 @@ fn sql_scan_quoted(sql : String, start : Int, end : Int, collect : Bool) -> (Int
       }
       return (i + 1, if collect { sb.to_string() } else { "" })
     }
-    if collect { sb.write_byte(if c < 128 { sql_lower_char(c).to_byte() } else { 63 as Byte }) }
+    if collect { if c < 128 { sb.write_byte(sql_lower_char(c).to_byte()) } else { sb.write_string(sql.slice(i, i + 1)) } }
     i += 1
   }
   (-1, "")
@@ -330,7 +330,7 @@ fn Sql::keep_fatal_if_still_in_tx(self : Sql, expected : TxOwner) -> Bool {
     let keep_taint = self.is_tx_tainted()
     let g = self.enter_tx(fn(n : Int64) -> TxOwner { TxOwner::Bare(n) })
     self.tx_fatal_gen = g; if keep_taint { self.tx_tainted_gen = g }
-    self.savepoint_owners.clear(); self.savepoint_undo.clear()
+    self.savepoint_owners.clear()
     return true
   }
   false
@@ -351,11 +351,9 @@ fn Sql::note_failed_multi_ctrl(self : Sql, sql : String, kind : StmtKind, ro_bef
   let multi_ctrl = (kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, false)
   if multi_ctrl && ((self.tx_owner is TxOwner::Idle) || (self.tx_owner is TxOwner::Bare(_))) && self.host_sp_stack.length() == 0 && self.sp_depth() == 0 && !self.closed && !err_msg.starts_with(shell::ASK_PREEMPTED) && !(self.probe_tx_open() is SqlResult::Ok(Some(false))) {
     let was_bare = self.tx_owner is TxOwner::Bare(_)
-    let keep_taint = was_bare && self.is_tx_tainted()
-    let keep_fatal = was_bare && self.tx_fatal_gen == owner_gen(self.tx_owner)
+    let keep_taint = was_bare && self.is_tx_tainted(); let keep_fatal = was_bare && self.tx_fatal_gen == owner_gen(self.tx_owner)
     self.enter_bare_tx(ro_before)
-    if keep_taint { self.taint_current_tx() }
-    if keep_fatal { self.tx_fatal_gen = owner_gen(self.tx_owner) }
+    if keep_taint { self.taint_current_tx() }; if keep_fatal { self.tx_fatal_gen = owner_gen(self.tx_owner) }
   }
   multi_ctrl
 }
@@ -426,6 +424,12 @@ fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_mult
                 if hit >= 0 { while sp_names.length() > hit { let _ = sp_names.pop() }; if !outer_tx && sp_names.length() == 0 { sim_open = false } }
                 else { saw_outer_rel = true; sp_names.clear(); if !outer_tx { sim_open = false } }
               }
+              StmtKind::RollbackTo => {
+                let nm = match sql_sp_name(sql, sp.0, sp.1, StmtKind::RollbackTo) { Some(n) => n; None => "" }
+                let mut hit = -1; let mut j = sp_names.length() - 1
+                while j >= 0 { if nm != "" && sp_names[j] == nm { hit = j; break }; j -= 1 }
+                if hit >= 0 { while sp_names.length() > hit + 1 { let _ = sp_names.pop() } } else { sp_names.clear() }
+              }
               StmtKind::TxCommit | StmtKind::TxRollback => { sim_open = false; outer_tx = false; sp_names.clear() }
               _ => ()
             }
@@ -483,6 +487,11 @@ fn Sql::classify_and_gate(
     if (kind is StmtKind::TxRollback || kind is StmtKind::RollbackTo) &&
     (owner_is_active(self.tx_owner) || self.sp_depth() > 0) { return GateAction::Proceed(kind) }
     return if is_query { GateAction::Reject("sql handle read-only") } else { GateAction::SkipOk }
+  }
+  if (self.tx_owner is TxOwner::Bare(g)) && self.tx_fatal_gen == g {
+    if is_pure_read { return GateAction::Proceed(kind) }
+    if bare_commit { return GateAction::RollbackAndErr("sql transaction hit fatal error") }
+    return if kind is StmtKind::TxRollback { GateAction::Proceed(kind) } else { GateAction::Reject("sql transaction hit fatal error") }
   }
   if bare_commit && self.tx_fatal_gen == owner_gen(self.tx_owner) { return GateAction::RollbackAndErr("sql transaction hit fatal error") }
   if bare_commit && self.is_tx_tainted() { return GateAction::RollbackAndErr("sql transaction tainted read-only") }

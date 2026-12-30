@@ -162,16 +162,17 @@ fn Sql::abort_plain_settle(self : Sql, owner : TxOwner, b : Burst) -> Unit {
       }
     }
   }
-  if rb_failed_in_tx || owner_same(self.tx_owner, owner) {
+  let ran_abort = rb_failed_in_tx || owner_same(self.tx_owner, owner)
+  if ran_abort {
     if !rb_failed_in_tx { self.tx_owner = TxOwner::Idle }
     self.savepoint_owners.clear()
     self.host_sp_stack.clear()
-    self.savepoint_undo.clear()
     self.generation += 1L
     self.any_table_gen += 1L
     self.occupied = None
   }
   self.settling = false
+  if ran_abort { self.run_savepoint_undo(1) }
   b.open = false
   if b.in_scope || b.borrowed || b.swept || owner_is_fresh(owner) { b.retired = true }
   if b.in_scope && (owner_is_fresh(owner) || b.borrowed) { b.swept = true }
@@ -196,6 +197,9 @@ pub fn Burst::in_host_tx[T](db : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[
   let entry_owner = db.tx_owner
   if !owner_is_active(entry_owner) {
     return SqlResult::Err(shell::ShellError::{ message: "no active host transaction" })
+  }
+  if db.tx_fatal_gen == owner_gen(entry_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "sql transaction hit fatal error" })
   }
   let entry_gen = owner_gen(entry_owner)
   db.host_sp_seq += 1L
@@ -240,9 +244,9 @@ pub fn Burst::in_host_tx[T](db : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[
             if !still_open {
               db.tx_owner = TxOwner::Idle
               db.savepoint_owners.clear()
-              db.savepoint_undo.clear()
             }
           }
+          db.run_savepoint_undo(1)
         }
       }
     }
@@ -292,6 +296,9 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
       None => ()
     }
     return SqlResult::Ok(())
+  }
+  if owner_is_active(self.db.tx_owner) && self.db.tx_fatal_gen == owner_gen(self.db.tx_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "sql transaction hit fatal error" })
   }
   if self.db.read_only && !self.db.closed && !owner_is_active(self.db.tx_owner) {
     return SqlResult::Ok(())
@@ -676,6 +683,9 @@ pub fn Burst::in_soon_tx[T](
     return SqlResult::Err(shell::ShellError::{ message: "cannot start deferred transaction inside in_fresh_tx" })
   }
   if self.db.closed { return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" }) }
+  if owner_is_active(self.db.tx_owner) && self.db.tx_fatal_gen == owner_gen(self.db.tx_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "sql transaction hit fatal error" })
+  }
   if self.db.read_only { return f(self) }
   let was_soon_open = owner_is_soon(self.db.tx_owner)
   let entry_owner = self.db.tx_owner
