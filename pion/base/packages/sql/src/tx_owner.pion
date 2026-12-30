@@ -324,27 +324,23 @@ fn is_bare_settle_stmt(owner : TxOwner, sql : String, kind : StmtKind, allow_set
     ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, false)))
 }
 
-/// Handle a failed physical `ROLLBACK`: keep a fresh fatal `Bare` owner if SQLite is still in a tx.
+/// Handle a failed physical `ROLLBACK`: keep a fresh fatal `Bare` owner if SQLite may still hold a tx.
 fn Sql::keep_fatal_if_still_in_tx(self : Sql, expected : TxOwner) -> Bool {
-  if !self.driver_closed && owner_same(self.tx_owner, expected) && (self.probe_tx_open() is SqlResult::Ok(Some(true))) {
+  if !self.driver_closed && owner_same(self.tx_owner, expected) && !(self.probe_tx_open() is SqlResult::Ok(Some(false))) {
     let keep_taint = self.is_tx_tainted()
     let g = self.enter_tx(fn(n : Int64) -> TxOwner { TxOwner::Bare(n) })
-    self.tx_fatal_gen = g
-    if keep_taint { self.tx_tainted_gen = g }
+    self.tx_fatal_gen = g; if keep_taint { self.tx_tainted_gen = g }
+    self.savepoint_owners.clear(); self.savepoint_undo.clear()
     return true
   }
   false
 }
-
 /// Abort a physical `BEGIN IMMEDIATE` whose ownership was cancelled in its callback.
 fn Sql::abort_unclaimed_begin(self : Sql) -> Unit {
   if !self.driver_closed && (self.tx_owner is TxOwner::Idle) && !self.settling {
-    self.settling = true
-    let rb = self.driver_exec("ROLLBACK")
-    self.settling = false
-    if rb is shell::AskResult::Err(_) && !self.driver_closed && (self.tx_owner is TxOwner::Idle) && (self.probe_tx_open() is SqlResult::Ok(Some(true))) {
-      let g = self.enter_tx(fn(n : Int64) -> TxOwner { TxOwner::Bare(n) })
-      self.tx_fatal_gen = g
+    self.settling = true; let rb = self.driver_exec("ROLLBACK"); self.settling = false
+    if rb is shell::AskResult::Err(_) && !self.driver_closed && (self.tx_owner is TxOwner::Idle) && !(self.probe_tx_open() is SqlResult::Ok(Some(false))) {
+      let g = self.enter_tx(fn(n : Int64) -> TxOwner { TxOwner::Bare(n) }); self.tx_fatal_gen = g
     }
     self.maybe_finish_close()
   }
@@ -379,15 +375,19 @@ fn should_flush_soon_before_exec(sql : String) -> Bool {
   }
 }
 
-fn touches_managed_savepoint(sql : String, kind : StmtKind) -> Bool {
-  let (start, end) = match sql_scan_stmts(sql) { Some(s) if s.length() == 1 => s[0]; _ => return true }
+fn sql_sp_name(sql : String, start : Int, end : Int, kind : StmtKind) -> Option[String] {
   let mut p = sql_read_kw(sql, start, end).1
   if kind is StmtKind::Release { let (w1, p1) = sql_read_kw(sql, p, end); if w1 == "savepoint" { p = p1 } }
   else if kind is StmtKind::RollbackTo {
-    let (w1, p1) = sql_read_kw(sql, p, end); if w1 != "to" { return true }
+    let (w1, p1) = sql_read_kw(sql, p, end); if w1 != "to" { return None }
     let (w2, p2) = sql_read_kw(sql, p1, end); p = if w2 == "savepoint" { p2 } else { p1 }
   }
-  match sql_read_ident(sql, p, end) { Some((name, _)) => name.starts_with("burst_") || name == "host_step" || name.starts_with("host_step_"); None => true }
+  match sql_read_ident(sql, p, end) { Some((name, _)) => Some(name); None => None }
+}
+
+fn touches_managed_savepoint(sql : String, kind : StmtKind) -> Bool {
+  let (start, end) = match sql_scan_stmts(sql) { Some(s) if s.length() == 1 => s[0]; _ => return true }
+  match sql_sp_name(sql, start, end, kind) { Some(name) => name.starts_with("burst_") || name == "host_step" || name.starts_with("host_step_"); None => true }
 }
 
 fn sql_is_plain_tx_end(sql : String) -> Bool {
@@ -396,19 +396,6 @@ fn sql_is_plain_tx_end(sql : String) -> Bool {
   let tail = sql_skip_trivia(sql, p0, end); if tail < 0 { return false }; if tail >= end { return true }
   let (w1, p1) = sql_read_kw(sql, tail, end)
   w1 == "transaction" && sql_skip_trivia(sql, p1, end) >= end
-}
-
-fn sql_trim_one_semi(sql : String) -> Int {
-  let mut end = sql.length()
-  while end > 0 && sql_is_tx_space(sql.code_unit_at(end - 1)) { end -= 1 }
-  if end > 0 && sql.code_unit_at(end - 1) == 59 { end -= 1 }
-  while end > 0 && sql_is_tx_space(sql.code_unit_at(end - 1)) { end -= 1 }
-  end
-}
-
-fn sql_has_multi_stmt_or_nul(sql : String, end : Int) -> Bool {
-  for i in 0..<end { let c = sql.code_unit_at(i); if c == 59 || c == 0 { return true } }
-  false
 }
 
 /// Apply transaction ownership transition after a statement returned `Ok` from the driver.
@@ -427,13 +414,19 @@ fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_mult
       match sql_scan_stmts(sql) {
         None => self.enter_bare_tx(ro_before)
         Some(stmts) => {
-          let mut outer_tx = owner_is_active(self.tx_owner); let mut sim_open = outer_tx; let mut sp_open = 0; let mut reentered = false; let mut saw_rel = false
+          let mut outer_tx = owner_is_active(self.tx_owner); let mut sim_open = outer_tx; let sp_names : Array[String] = []; let mut reentered = false; let mut saw_rel = false; let mut saw_outer_rel = false
           for sp in stmts {
             match classify_span(sql, sp.0, sp.1) {
               StmtKind::TxBegin => { sim_open = true; outer_tx = true; reentered = true }
-              StmtKind::Savepoint => { if !sim_open || saw_rel { reentered = true }; sim_open = true; sp_open += 1 }
-              StmtKind::Release => { saw_rel = true; if sp_open > 0 { sp_open -= 1; if !outer_tx && sp_open == 0 { sim_open = false } } }
-              StmtKind::TxCommit | StmtKind::TxRollback => { sim_open = false; outer_tx = false; sp_open = 0 }
+              StmtKind::Savepoint => { if !sim_open || saw_outer_rel { reentered = true }; sim_open = true; sp_names.push(match sql_sp_name(sql, sp.0, sp.1, StmtKind::Savepoint) { Some(n) => n; None => "" }) }
+              StmtKind::Release => {
+                saw_rel = true; let nm = match sql_sp_name(sql, sp.0, sp.1, StmtKind::Release) { Some(n) => n; None => "" }
+                let mut hit = -1; let mut j = sp_names.length() - 1
+                while j >= 0 { if nm != "" && sp_names[j] == nm { hit = j; break }; j -= 1 }
+                if hit >= 0 { while sp_names.length() > hit { let _ = sp_names.pop() }; if !outer_tx && sp_names.length() == 0 { sim_open = false } }
+                else { saw_outer_rel = true; sp_names.clear(); if !outer_tx { sim_open = false } }
+              }
+              StmtKind::TxCommit | StmtKind::TxRollback => { sim_open = false; outer_tx = false; sp_names.clear() }
               _ => ()
             }
           }

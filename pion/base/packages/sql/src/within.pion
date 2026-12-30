@@ -60,7 +60,7 @@ fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
 
 fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool) -> Unit {
   let in_tx = owner_is_active(self.tx_owner) || self.sp_depth() > 0
-  let may_have_started = allow_multi && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql))
+  let may_have_started = allow_multi && (classify_stmt(sql) is StmtKind::MultiStmt)
   if !self.closed && (in_tx || may_have_started) {
     let rolled_back = self.probe_tx_open() is SqlResult::Ok(Some(false))
     if rolled_back && !self.closed {

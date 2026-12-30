@@ -237,7 +237,11 @@ pub fn Burst::in_host_tx[T](db : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[
           let rb = db.exec_now("ROLLBACK", expected=ExpectedOwner::Match(entry_owner), allow_settle=true, internal_sp=true)
           if owner_same(db.tx_owner, entry_owner) {
             let still_open = rb is SqlResult::Err(_) && db.keep_fatal_if_still_in_tx(entry_owner)
-            if !still_open { db.tx_owner = TxOwner::Idle }
+            if !still_open {
+              db.tx_owner = TxOwner::Idle
+              db.savepoint_owners.clear()
+              db.savepoint_undo.clear()
+            }
           }
         }
       }
@@ -488,6 +492,9 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
         self.retired = true
         return SqlResult::Err(shell::ShellError::{ message: "sql transaction owner changed" })
       }
+      if self.db.host_sp_stack.length() > 0 || self.db.sp_depth() > 0 {
+        return SqlResult::Err(shell::ShellError::{ message: "cannot commit with open nested savepoint" })
+      }
       if self.db.read_only || self.db.is_tx_tainted() || self.db.closed || self.db.tx_fatal_gen == owner_gen(owner) {
         let msg = if self.db.closed { "sql handle closed" } else if self.db.read_only { "sql handle read-only" } else if self.db.is_tx_tainted() { "sql transaction tainted read-only" } else { "transaction failed" }
         self.rollback()
@@ -495,8 +502,8 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
       }
       self.db.settling = true
       match self.db.on_write { Some(cb) => cb("COMMIT"); None => () }
-      if self.db.closed || self.db.read_only || self.db.tx_fatal_gen == owner_gen(owner) || self.db.is_tx_tainted() || !owner_same(self.db.tx_owner, owner) {
-        let msg = if self.db.closed { "sql handle closed" } else if self.db.read_only { "sql handle read-only" } else if self.db.tx_fatal_gen == owner_gen(owner) { "sql transaction hit fatal error" } else if self.db.is_tx_tainted() { "sql transaction tainted read-only" } else { "sql transaction owner changed" }
+      if self.db.closed || self.db.read_only || self.db.tx_fatal_gen == owner_gen(owner) || self.db.is_tx_tainted() || !owner_same(self.db.tx_owner, owner) || self.db.host_sp_stack.length() > 0 || self.db.sp_depth() > 0 {
+        let msg = if self.db.closed { "sql handle closed" } else if self.db.read_only { "sql handle read-only" } else if self.db.tx_fatal_gen == owner_gen(owner) { "sql transaction hit fatal error" } else if self.db.is_tx_tainted() { "sql transaction tainted read-only" } else if self.db.host_sp_stack.length() > 0 || self.db.sp_depth() > 0 { "cannot commit with open nested savepoint" } else { "sql transaction owner changed" }
         self.db.abort_plain_settle(owner, self)
         return SqlResult::Err(shell::ShellError::{ message: msg })
       }
@@ -631,9 +638,11 @@ pub fn Burst::in_tx[T](self : Burst, f : (Burst) -> SqlResult[T]) -> SqlResult[T
         if (was_soon || fatal_soon) && (self.db.tx_owner is TxOwner::Soon(_, _)) { self.db.do_rollback_soon(force_loss=true) }
         SqlResult::Err(shell::ShellError::{ message: if fatal_soon { "sql transaction hit fatal error" } else { "deferred batch rolled back" } })
       } else {
+        let sp_before = self.savepoint_id
+        let gen_before = self.bound_gen
         match self.commit() {
           SqlResult::Err(e) => {
-            self.rollback()
+            if self.savepoint_id == sp_before && self.bound_gen == gen_before { self.rollback() }
             SqlResult::Err(e)
           }
           SqlResult::Ok(_) =>
