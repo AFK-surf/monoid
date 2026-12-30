@@ -757,6 +757,7 @@ pub struct MarksMemo {
   mut changing_gen : Int64
   mut changing_loaded : Bool
   mut prefs_gen : Int64
+  mut prefs_losses : Int64
   mut prefs_loaded : Bool
   mut prefs_doc : base_codec::Json
   mut viewer : String
@@ -811,6 +812,7 @@ pub fn MarksMemo::new() -> MarksMemo {
     changing_gen: -1L,
     changing_loaded: false,
     prefs_gen: -1L,
+    prefs_losses: -1L,
     prefs_loaded: false,
     prefs_doc: base_codec::Json::Null,
     viewer: "",
@@ -865,6 +867,7 @@ pub fn MarksMemo::clear_projection(self : MarksMemo) -> Unit {
   self.station_names.clear()
   self.station_rank.clear()
   self.prefs_gen = -1L
+  self.prefs_losses = -1L
   self.prefs_loaded = false
   self.prefs_doc = base_codec::Json::Null
 }
@@ -1374,15 +1377,16 @@ pub fn marks_prefs_of(stored : base_codec::Json) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-/// `marks_prefs_of` of SQLite's prefs, cached by `account_doc` table generation.
+/// `marks_prefs_of` of SQLite's prefs, cached by scoped prefs `account_doc` generation.
 pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec::Json] {
-  if !db.is_read_only() {
+  if !db.is_read_only() && !db.is_closed() {
     if memo.db_id != db.id {
       memo.clear()
       memo.db_id = db.id
     }
-    let gen = db.table_generation("account_doc")
-    if memo.prefs_loaded && memo.prefs_gen == gen {
+    let gen = store::prefs_doc_gen(db)
+    let losses = db.soon_rollback_count()
+    if memo.prefs_loaded && memo.prefs_gen == gen && memo.prefs_losses == losses {
       return Some(memo.prefs_doc)
     }
   }
@@ -1390,9 +1394,10 @@ pub fn marks_prefs_cached(db : sql::Sql, memo : MarksMemo) -> Option[base_codec:
     sql::SqlResult::Ok(j) => marks_prefs_of(j)
     sql::SqlResult::Err(_) => return None
   }
-  if !db.is_read_only() {
+  if !db.is_read_only() && !db.is_closed() {
     memo.db_id = db.id
-    memo.prefs_gen = db.table_generation("account_doc")
+    memo.prefs_gen = store::prefs_doc_gen(db)
+    memo.prefs_losses = db.soon_rollback_count()
     memo.prefs_doc = doc
     memo.prefs_loaded = true
   }

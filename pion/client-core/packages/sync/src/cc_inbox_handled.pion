@@ -21,7 +21,9 @@ let INBOX_HANDLED_PREF : String = "inboxHandledSystem"
 
 /// What is kept of a workspace's handled system items, held as it was read (`inbox_handled_entries`).
 struct InboxHandledHeld {
-  guard_ : store::DbGuard
+  db_id : Int
+  losses : Int64
+  pref_gen : Int64
   sub : String
   staged : Option[String]
   entries : Array[base_codec::Json]
@@ -173,16 +175,18 @@ fn ClientCore::inbox_handled_kept(self : ClientCore, ws : String) -> Array[base_
   let staged = store::pref_pending_get(db, ws, INBOX_HANDLED_PREF)
   let keep = !db.is_read_only() && !db.is_closed() && store::heard_pending_get(db, ws, INBOX_HANDLED_PREF) is None
   if keep {
+    let cur_gen = store::inbox_handled_pref_gen(db)
+    let cur_losses = db.soon_rollback_count()
     match self.inbox_memo.handled.get(ws) {
-      Some(h) if h.sub == sub && (match staged {
-        Some(_) => h.guard_.same_db(db) && h.staged == staged
-        None => h.staged.is_none() && h.guard_.is_current(db)
+      Some(h) if h.sub == sub && h.db_id == db.id && (match staged {
+        Some(_) => h.staged == staged
+        None => h.staged.is_none() && h.losses == cur_losses && h.pref_gen == cur_gen
       }) => return h.entries
       _ => ()
     }
   }
-  let guard_ = store::DbGuard::new(["workspace_pref"], require_trusted=false)
-  if keep { let _ = guard_.settle(db) }
+  let before_gen = if keep { store::inbox_handled_pref_gen(db) } else { -1L }
+  let before_losses = if keep { db.soon_rollback_count() } else { -1L }
   let entries = match store::get_workspace_pref(db, ws, INBOX_HANDLED_PREF) {
     sql::SqlResult::Ok(raw) => inbox_handled_of(raw, sub)
     sql::SqlResult::Err(_) => {
@@ -190,8 +194,8 @@ fn ClientCore::inbox_handled_kept(self : ClientCore, ws : String) -> Array[base_
       return INBOX_NO_ITEMS
     }
   }
-  if keep && (staged.is_some() || guard_.is_current(db)) {
-    self.inbox_memo.handled.set(ws, InboxHandledHeld::{ guard_, sub, staged, entries })
+  if keep && !db.is_read_only() && !db.is_closed() && (staged.is_some() || (store::inbox_handled_pref_gen(db) == before_gen && db.soon_rollback_count() == before_losses)) {
+    self.inbox_memo.handled.set(ws, InboxHandledHeld::{ db_id: db.id, losses: before_losses, pref_gen: before_gen, sub, staged, entries })
   }
   entries
 }

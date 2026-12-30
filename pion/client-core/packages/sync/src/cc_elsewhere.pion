@@ -899,8 +899,7 @@ fn ClientCore::listed_owners(self : ClientCore, st : String) -> Array[base_codec
     }
     if store::session_listed_owners_cached(db, g.gens[0], st) is Some((rev_tag, owners)) {
       g.gens[0] = rev_tag
-      if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
-      cache.set(st, ListedOwners::{ db, guard_: g, owners })
+      map_fifo_put(cache, self.transcripts.listed_sessions_order, 128, st, ListedOwners::{ db, guard_: g, owners })
       return owners
     }
   }
@@ -908,8 +907,7 @@ fn ClientCore::listed_owners(self : ClientCore, st : String) -> Array[base_codec
     sql::SqlResult::Err(_) => store::sessions_listed(db, st)
     sql::SqlResult::Ok((entries, owners)) => {
       if guard_ok && physical_equal(db, self.db) && g.is_current(db) {
-        if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
-        cache.set(st, ListedOwners::{ db, guard_: g, owners })
+        map_fifo_put(cache, self.transcripts.listed_sessions_order, 128, st, ListedOwners::{ db, guard_: g, owners })
         store::session_listed_owners_store(db, g.gens[0], st, entries)
       }
       owners

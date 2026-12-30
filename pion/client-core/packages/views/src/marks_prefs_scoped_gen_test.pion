@@ -1,0 +1,76 @@
+// Scoped `prefs_doc_gen` invalidation tests for `marks_prefs_cached`.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn mps_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("marks_prefs_scoped_gen_test failed: " + msg)
+  }
+}
+
+fn mps_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("marks_prefs_scoped_gen_test sql error (" + what + "): " + e.message)
+  }
+}
+
+test "marks_prefs_cached: hits across me/notify/auth_epoch and refreshes on prefs/experimental_sync/classic_sync/rollback" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  s.seed_empty_account("marks-prefs-scoped")
+  let db = mps_ok(store::open_account_db(s.sh, "marks-prefs-scoped"), "open").db
+
+  mps_ok(store::put_account_doc(db, "prefs", "{\"badge\":\"count\"}"), "seed prefs")
+  let memo = MarksMemo::new()
+  let first = marks_prefs_cached(db, memo)
+  mps_must(first is Some(_), "initial load")
+
+  let reads = [0]
+  db.trace_reads = Some(fn(q : String) -> Unit {
+    if q.contains("account_doc") { reads[0] += 1 }
+  })
+
+  // Unrelated `account_doc` writes keep `marks_prefs_cached` warm (0 SQL reads).
+  for k in ["me", "notify", "auth_epoch"] {
+    mps_ok(store::put_account_doc(db, k, "{\"v\":1}"), "put " + k)
+    let hit = marks_prefs_cached(db, memo)
+    mps_must(hit is Some(_) && reads[0] == 0, "hit after unrelated " + k)
+  }
+
+  // `prefs` update immediately invalidates and returns new value (may hit `row_cache` with 0 SQL reads).
+  let g_before_prefs = memo.prefs_gen
+  mps_ok(store::put_account_doc(db, "prefs", "{\"badge\":\"dot\"}"), "update prefs")
+  let after_prefs = match marks_prefs_cached(db, memo) {
+    Some(j) => base_codec::json_stringify(j)
+    None => ""
+  }
+  mps_must(memo.prefs_gen > g_before_prefs && after_prefs.contains("\"badge\":\"dot\""), "prefs update refreshed: " + after_prefs)
+
+  // `experimental_sync` and `classic_sync` invalidate `marks_prefs_cached`.
+  for k in [store::EXPERIMENTAL_SYNC_DOC_NAME, store::CLASSIC_SYNC_DOC_NAME] {
+    let g0 = memo.prefs_gen
+    mps_ok(store::put_account_doc(db, k, "{\"v\":2}"), "put " + k)
+    let _ = marks_prefs_cached(db, memo)
+    mps_must(memo.prefs_gen > g0, k + " invalidated marks_prefs_cached")
+  }
+
+  // Deferred rollback invalidates `marks_prefs_cached`.
+  let g_rb = memo.prefs_gen
+  let noop_sched = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = db.in_soon_tx(noop_sched, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::put_account_doc_in_burst(b, "prefs", "{\"badge\":\"off\"}")
+  })
+  let _ = marks_prefs_cached(db, memo)
+  db.rollback_soon()
+  let post_rb = match marks_prefs_cached(db, memo) {
+    Some(j) => base_codec::json_stringify(j)
+    None => ""
+  }
+  mps_must(memo.prefs_gen > g_rb && post_rb.contains("\"badge\":\"dot\""), "rollback restored dot: " + post_rb)
+  s.dispose()
+}

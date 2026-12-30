@@ -182,6 +182,29 @@ fn row_cache_put_account_doc_read(db : sql::Sql, read_gen : Int64, name : String
   row_cache_put_opt_str_read(db, CACHE_ACCOUNT_DOC, "account_doc", read_gen, name, doc)
 }
 
+fn is_prefs_account_doc_name(name : String) -> Bool {
+  name == PREFS_DOC_NAME ||
+  name == PREFS_OVERLAY_DOC_NAME ||
+  name == PREFS_BASE_CACHE_NAME ||
+  name == PREFS_BASE_SIG_CACHE_NAME ||
+  name == PREFS_VALID_CACHE_NAME ||
+  name == EXPERIMENTAL_SYNC_DOC_NAME ||
+  name == CLASSIC_SYNC_DOC_NAME
+}
+
+fn is_usage_account_doc_name(name : String) -> Bool {
+  name.starts_with("usage:")
+}
+
+fn logical_account_doc_cache_preserved(db : sql::Sql, cache_name : String, before_gen : Int64, after_gen : Int64) -> Unit {
+  match db.row_caches.get(cache_name) {
+    Some((cached_gen, map)) if cached_gen == before_gen => {
+      db.row_caches.set(cache_name, (after_gen, map))
+    }
+    _ => ()
+  }
+}
+
 fn row_cache_on_account_doc_write(db : sql::Sql, before_gen : Int64, name : String, doc : Option[String]) -> Unit {
   row_cache_on_opt_str_write(db, CACHE_ACCOUNT_DOC, "account_doc", before_gen, name, doc)
   // A changed layer invalidates itself and its dependent view. Other rows survive this one known write.
@@ -197,6 +220,12 @@ fn row_cache_on_account_doc_write(db : sql::Sql, before_gen : Int64, name : Stri
   }
   let after_gen = db.table_generation("account_doc")
   if !row_cache_trusted(db) || db.is_closed() || after_gen != before_gen + 1L { return }
+  if !is_prefs_account_doc_name(name) {
+    logical_account_doc_cache_preserved(db, "prefs_doc_gen", before_gen, after_gen)
+  }
+  if !is_usage_account_doc_name(name) {
+    logical_account_doc_cache_preserved(db, "usage_doc_gen", before_gen, after_gen)
+  }
   for key in db.json_caches.keys() {
     if key.starts_with(CACHE_ACCOUNT_DOC_JSON_PREFIX) && db.json_caches.get(key) is Some((gen, cached)) && gen == before_gen {
       db.json_caches.set(key, (after_gen, cached))

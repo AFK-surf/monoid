@@ -8,7 +8,7 @@
 //
 // `ModelCacheMemo` guards cached `TypedModelCacheView` values on:
 // - physical + id equality of `self.db`
-// - `store::DbGuard` on `profile_pace`, `profile_pace_part`, and `workspace_pref` (table generations,
+// - `store::DbGuard` on `profile_pace` and `profile_pace_part` (table generations,
 //   `soon_rollback_count`, and trusted/writable/open handle state)
 // - `lang` and normalized `span`
 // - time bucket (`h6`: 15-minute quarter + 1-hour bucket for weekly tiebreak; `h24`/`d7`: 1-hour bucket)
@@ -60,7 +60,7 @@ struct ModelCacheMemo {
 
 fn ModelCacheMemo::new() -> ModelCacheMemo {
   ModelCacheMemo::{
-    guard_: store::DbGuard::new(["profile_pace", "profile_pace_part", "workspace_pref"]),
+    guard_: store::DbGuard::new(["profile_pace", "profile_pace_part"]),
     db_ref: None,
     entries: Map::new(),
     order: [],
@@ -307,7 +307,7 @@ fn ClientCore::model_cache_view(self : ClientCore, scope_ws : String, span : Str
     None => ()
   }
   let db0 = self.db
-  let eval_guard = store::DbGuard::new(["profile_pace", "profile_pace_part", "workspace_pref"])
+  let eval_guard = store::DbGuard::new(["profile_pace", "profile_pace_part"])
   if eval_guard.settle(db0) is store::DbSettle::Unusable {
     self.model_cache_memo.clear()
     let raw = self.pace_preload_cache(scope_ws, stations)
