@@ -93,8 +93,11 @@ test "cross_station_handoff_connect_history: (r14-p0-1,2,3) connect_keep, multi-
   }).is_ok(), "P0 #2: inline delta tail #3 + watermark ok")
   chh_must(chh_text(db_c, "SELECT text AS v FROM merged WHERE thread=?1 AND n=2", [sql_db::int64_to_json(tid_c)]) == "a-tail-3", "P0 #2: tail edit applied")
 
-  // P0 #3: reused room with 2 pre-existing rows copies B -> C -> B (at=100) + retry; late original via connect_edit (editId) -> pending_edit keeps B.
-  chh_must(db_c.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,10,'message','pre-2','person','lin@example.com','p2',51)", [sql_db::int64_to_json(tid_c)]).is_ok(), "seed 2nd pre row")
+  // P0 #3: dedicated reused room with exactly 2 pre-existing rows (#1, #2) copies B -> C -> B (at=100) + retry with hoisted empty map;
+  // late original via connect_edit (editId) -> pending_edit keeps B.
+  let tid_re = match station_store::open_thread(db_c, "feishu:feishu-1", "C_R14RE", "14.3", Some("lin@example.com"), 50L) { Ok(id) => id; Err(e) => panic(e.message) }
+  chh_must(db_c.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','re-1','person','lin@example.com','keep-1',50)", [sql_db::int64_to_json(tid_re)]).is_ok(), "seed re #1")
+  chh_must(db_c.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,2,'message','re-2','person','lin@example.com','keep-2',51)", [sql_db::int64_to_json(tid_re)]).is_ok(), "seed re #2")
   let bcb_rows = [
     base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-bcb")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(90))]),
     base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("B")), ("at", base_codec::json_int(100))]),
@@ -102,11 +105,15 @@ test "cross_station_handoff_connect_history: (r14-p0-1,2,3) connect_keep, multi-
     base_codec::json_obj([("n", base_codec::json_int(4)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("B")), ("at", base_codec::json_int(100))]),
   ]
   let em1 : Map[String, Int64] = Map::new()
-  chh_must(handoff_step(db_c, fn(t) { for r in bcb_rows { handoff_connect_insert_row_in_tx(t, "entries", tid_c, key_c, r, em1, Map::new())? }; Ok(()) }).is_ok(), "copy B->C->B reused")
-  let bcb_n = chh_int(db_c, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-bcb' LIMIT 1", [sql_db::int64_to_json(tid_c)])
-  chh_must(handoff_step(db_c, fn(t) { for r in bcb_rows { handoff_connect_insert_row_in_tx(t, "entries", tid_c, key_c, r, Map::new(), Map::new())? }; Ok(()) }).is_ok(), "retry B->C->B empty map")
-  chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND target=?2 AND kind='edit'", [sql_db::int64_to_json(tid_c), sql_db::int64_to_json(bcb_n)]) == 3L, "P0 #3A: 3 edits after copy + retry")
-  chh_must(chh_text(db_c, "SELECT text AS v FROM merged WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid_c), sql_db::int64_to_json(bcb_n)]) == "B", "P0 #3A: merged stays B")
+  chh_must(handoff_step(db_c, fn(t) { for r in bcb_rows { handoff_connect_insert_row_in_tx(t, "entries", tid_re, key_c, r, em1, Map::new())? }; Ok(()) }).is_ok(), "copy B->C->B reused")
+  let tot_after_copy = chh_int(db_c, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid_re)])
+  let bcb_n = chh_int(db_c, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-bcb' LIMIT 1", [sql_db::int64_to_json(tid_re)])
+  let em2 : Map[String, Int64] = Map::new()
+  chh_must(handoff_step(db_c, fn(t) { for r in bcb_rows { handoff_connect_insert_row_in_tx(t, "entries", tid_re, key_c, r, em2, Map::new())? }; Ok(()) }).is_ok(), "retry B->C->B empty map")
+  chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1", [sql_db::int64_to_json(tid_re)]) == tot_after_copy && tot_after_copy == 6L, "P0 #3A: total rows unchanged (2 pre + 4 copied)")
+  chh_must(chh_text(db_c, "SELECT text AS v FROM entries WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_re)]) == "keep-1" && chh_text(db_c, "SELECT text AS v FROM entries WHERE thread=?1 AND n=2", [sql_db::int64_to_json(tid_re)]) == "keep-2", "P0 #3A: pre-existing rows intact")
+  chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND target=?2 AND kind='edit'", [sql_db::int64_to_json(tid_re), sql_db::int64_to_json(bcb_n)]) == 3L, "P0 #3A: 3 edits after copy + retry")
+  chh_must(chh_text(db_c, "SELECT text AS v FROM merged WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid_re), sql_db::int64_to_json(bcb_n)]) == "B", "P0 #3A: merged stays B")
 
   chh_must(handoff_step(db_c, fn(t) {
     ix(handoff_connect_stash_edit_in_tx(t, "hid-e3", key_c, tid_c, "m-late", "lin@example.com", "B", 100L))?;

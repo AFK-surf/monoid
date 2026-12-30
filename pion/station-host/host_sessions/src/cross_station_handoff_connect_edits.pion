@@ -4,6 +4,7 @@
 import "base_codec"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 let HANDOFF_CONNECT_EDIT_STATE : String = "connect_edit"
 let HANDOFF_CONNECT_DONE_STATE : String = "connect_done"
@@ -272,18 +273,12 @@ fn handoff_connect_stash_edit_in_tx(
       } else if handoff_connect_edit_same(ex, tid, ts, author, text, at, origin_hop, 0L) { return Ok(()) }
     }
   }
-  let mut eff_id = edit_id
-  if eff_id == "" && origin_hop == "" {
-    let mut seq = prev.length()
-    let mut cand = handoff_id + ":" + seq.to_string()
-    while true {
-      let mut hit = false
-      for ex in prev { if field(ex, "editId") == cand { hit = true; break } }
-      if !hit { break }
-      seq = seq + 1
-      cand = handoff_id + ":" + seq.to_string()
-    }
-    eff_id = cand
+  let eff_id = if edit_id != "" {
+    edit_id
+  } else if origin_hop == "" {
+    "e:" + station_sys::random_hex(8).unwrap_or(handoff_id + ":" + at.to_string() + ":" + prev.length().to_string())
+  } else {
+    ""
   }
   let eff_deliv = if delivered_by != "" { delivered_by } else { origin_hop }
   prev.push(handoff_connect_edit_json(tid, ts, author, text, at, origin_hop, eff_deliv, event_at, edit_id=eff_id))
@@ -323,7 +318,7 @@ fn handoff_connect_read_staged_edits(db : sql_db::Db, session_key : String) -> R
               ("text", prop(ed, "text")),
               ("at", sql_db::int64_to_json(handoff_json_i64(ed, "at", 0L))),
               ("eventAt", sql_db::int64_to_json(handoff_json_i64(ed, "eventAt", 0L))),
-              ("originHop", base_codec::json_str("")),
+              ("originHop", base_codec::json_str(field(ed, "verHop"))),
             ]))
           }
         }
@@ -740,7 +735,7 @@ fn handoff_connect_replay_staged_edits_in_tx(
   for ed in edits {
     let tid = handoff_json_i64(ed, "tid", 0L)
     if only_tid > 0L && tid != only_tid { kept.push(ed); continue }
-    if only_local && field(ed, "originHop") != "" { kept.push(ed); continue }
+    if only_local && field(ed, "originHop") != "" && !field(ed, "originHop").starts_with("relay:") { kept.push(ed); continue }
     let ts = field(ed, "ts")
     if tid <= 0L || ts == "" { continue }
     let ed_at = handoff_json_i64(ed, "at", 0L)
@@ -749,7 +744,7 @@ fn handoff_connect_replay_staged_edits_in_tx(
       Some(r) => r
       None => {
         if drop_unmatched {
-          ix(stash_pending_edit_in_tx(t, tid, ts, field(ed, "author"), field(ed, "text"), ed_at, ed_ea, session_key=sess, edit_id=field(ed, "editId")))?
+          ix(stash_pending_edit_in_tx(t, tid, ts, field(ed, "author"), field(ed, "text"), ed_at, ed_ea, session_key=sess, edit_id=field(ed, "editId"), ver_hop=field(ed, "originHop")))?
         } else {
           kept.push(ed)
         }

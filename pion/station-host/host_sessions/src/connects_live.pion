@@ -652,15 +652,11 @@ fn handle_connect_inbound_in_db(
       } else {
         if is_feishu_card && origin_session != "" && went != "" {
           if t.first("SELECT 1 FROM sessions WHERE key=?1 AND ws='handed:' || ?2 LIMIT 1", [base_codec::json_str(origin_session), base_codec::json_str(card_stage_ws)])?.is_some() {
-            match t.first("SELECT station FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(origin_session)])? {
-              Some(hr) => {
-                let st = text_column(hr, "station")
-                if st != "" && !station_left(read_inbound_json_opt(None, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null()), card_stage_ws, st) {
-                  return Err(reject(went + ": " + st))
-                }
-                return Err(reject(went))
+            if let Some(hr) = t.first("SELECT station FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(origin_session)])? {
+              let st = text_column(hr, "station")
+              if st != "" && !station_left(read_inbound_json_opt(None, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null()), card_stage_ws, st) {
+                return Err(reject(went + ": " + st))
               }
-              None => return Err(reject(went))
             }
           }
         }
@@ -838,6 +834,9 @@ fn handle_connect_inbound_in_db(
         Some((existing_n, _)) => {
           if !use_staged_origin && !hit_staged_lookup {
             handoff_connect_protect_entry_in_tx(t, tid, existing_n)?
+            if ev.message_ts != "" {
+              let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, existing_n, now)?
+            }
           }
           let mut extra_files = ""
           if !record_only {

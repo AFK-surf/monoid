@@ -4,6 +4,7 @@
 import "base_codec"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 let HANDOFF_PENDING_EDIT_STATE : String = "pending_edit"
 let HANDOFF_CONNECT_EDIT_VER_STATE : String = "connect_edit_ver"
@@ -43,8 +44,11 @@ fn advance_connect_edit_ver_in_tx(
   if tid <= 0L || ts == "" || event_at <= 0L { return Ok(()) }
   let eff_rev = if rev > 0L { rev } else { 1L }
   let vkey = handoff_connect_edit_ver_key(tid, ts)
-  let (prev_ver, prev_rev, _, prev_has_text) = load_connect_edit_ver_meta_in_tx(t, tid, ts)?
-  let newer = event_at > prev_ver || (event_at == prev_ver && eff_rev > prev_rev) || (event_at == prev_ver && eff_rev == prev_rev && has_text && !prev_has_text)
+  let (prev_ver, prev_rev, prev_hop, prev_has_text) = load_connect_edit_ver_meta_in_tx(t, tid, ts)?
+  let newer = event_at > prev_ver ||
+  (event_at == prev_ver && eff_rev > prev_rev) ||
+  (event_at == prev_ver && eff_rev == prev_rev && hop == "" && prev_hop != "") ||
+  (event_at == prev_ver && eff_rev == prev_rev && has_text && !prev_has_text)
   if !newer { return Ok(()) }
   let fields : Array[(String, base_codec::Json)] = [
     ("tid", sql_db::int64_to_json(tid)),
@@ -122,6 +126,8 @@ fn handoff_connect_read_edit_versions_in_tx(t : sql_db::Db, session_key : String
         ("ver", sql_db::int64_to_json(ver)),
         ("rev", sql_db::int64_to_json(handoff_json_i64(rec, "rev", 1L))),
       ]
+      let hop_s = field(rec, "hop")
+      if hop_s != "" { fields.push(("hop", base_codec::json_str(hop_s))) }
       if prop(rec, "hasText") is Bool(true) {
         fields.push(("hasText", base_codec::json_bool(true)))
         fields.push(("text", base_codec::json_str(field(rec, "text"))))
@@ -189,7 +195,7 @@ fn handoff_connect_merge_edit_versions_in_tx(
     let ver = handoff_json_i64(v, "ver", 0L)
     if dst_tid <= 0L || ts == "" || ver <= 0L { continue }
     let has_text = prop(v, "hasText") is Bool(true)
-    ix(advance_connect_edit_ver_in_tx(t, dst_tid, ts, ver, session_key=session_key, text=field(v, "text"), has_text~, author=field(v, "author"), rev=handoff_json_i64(v, "rev", 1L)))?
+    ix(advance_connect_edit_ver_in_tx(t, dst_tid, ts, ver, session_key=session_key, text=field(v, "text"), has_text~, author=field(v, "author"), rev=handoff_json_i64(v, "rev", 1L), hop=field(v, "hop")))?
   }
   handoff_connect_reconcile_edit_versions_in_tx(t, session_key, touched, now_ms)
 }
@@ -208,6 +214,7 @@ fn stash_pending_edit_in_tx(
   event_at : Int64,
   session_key~ : String = "",
   edit_id~ : String = "",
+  ver_hop~ : String = "",
 ) -> Result[Unit, sql_db::SqlError] {
   if tid <= 0L || ts == "" { return Ok(()) }
   let pkey = handoff_pending_edit_key(tid, ts)
@@ -223,28 +230,23 @@ fn stash_pending_edit_in_tx(
     for ex in prev {
       if field(ex, "editId") == edit_id { return Ok(()) }
     }
-  } else if event_at > 0L {
-    for ex in prev {
-      if field(ex, "author") == author && field(ex, "text") == text && handoff_json_i64(ex, "eventAt", 0L) == event_at {
-        return Ok(())
-      }
-    }
   } else if prev.length() > 0 {
     let last = prev[prev.length() - 1]
     if field(last, "author") == author &&
     field(last, "text") == text &&
     handoff_json_i64(last, "at", 0L) == at &&
-    handoff_json_i64(last, "eventAt", 0L) == 0L {
+    handoff_json_i64(last, "eventAt", 0L) == event_at {
       return Ok(())
     }
   }
-  let eff_id = if edit_id != "" { edit_id } else { "p:" + tid.to_string() + ":" + ts + ":" + prev.length().to_string() }
+  let eff_id = if edit_id != "" { edit_id } else { "p:" + station_sys::random_hex(8).unwrap_or(tid.to_string() + ":" + at.to_string() + ":" + prev.length().to_string()) }
   let item = base_codec::json_obj([
     ("editId", base_codec::json_str(eff_id)),
     ("author", base_codec::json_str(author)),
     ("text", base_codec::json_str(text)),
     ("at", sql_db::int64_to_json(at)),
     ("eventAt", sql_db::int64_to_json(event_at)),
+    ("verHop", base_codec::json_str(ver_hop)),
   ])
   let sorted : Array[base_codec::Json] = []
   if event_at > 0L {
@@ -316,8 +318,12 @@ fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, en
     let ea = handoff_json_i64(ed, "eventAt", 0L)
     let ed_at = handoff_json_i64(ed, "at", 0L)
     let eff_now = if ed_at > 0L { ed_at } else { now }
-    if edit_message_in_tx(t, tid, orig, field(ed, "text"), eff_now, author=field(ed, "author"), event_at=ea)? {
+    let vh = field(ed, "verHop")
+    let ed_text = field(ed, "text")
+    if edit_message_in_tx(t, tid, orig, ed_text, eff_now, author=field(ed, "author"), event_at=ea, allow_equal_ver=(vh == ""), ver_hop=vh)? {
       applied = true
+    } else {
+      handoff_connect_protect_matching_edit_in_tx(t, tid, entry_n, text_column(orig, "text"), ed_text)?
     }
   }
   Ok(applied)

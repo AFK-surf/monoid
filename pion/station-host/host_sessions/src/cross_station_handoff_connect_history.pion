@@ -396,6 +396,7 @@ fn handoff_connect_insert_row_in_tx(
   }
   if table == "entries" {
     let src_n = handoff_json_i64(r, "n", -1L)
+    if allow_fref && src_n > 0L && src_n <= entry_n_map.get(src_max_key).unwrap_or(0L) { return Ok(()) }
     let mut row = r
     if opt(row, "target") is Num(tn, _) {
       let src_t = tn.to_int64()
@@ -517,6 +518,7 @@ fn handoff_connect_insert_row_in_tx(
   }
   if table == "letters" {
     let src_n = handoff_json_i64(r, "n", -1L)
+    if src_n > 0L && src_n <= letter_n_map.get(src_max_key).unwrap_or(0L) { return Ok(()) }
     let mut lrow = r
     let ts = field(lrow, "ts")
     let author = field(lrow, "author")

@@ -55,6 +55,58 @@ fn handoff_connect_keep_gc_in_tx(t : sql_db::Db, tid : Int64) -> Result[Unit, St
   Ok(())
 }
 
+/// True when `entries(tid, entry_n)` belongs solely to a staged `coming:%` handoff undo record
+/// and has not been protected or delivered to any live non-`coming:` session.
+fn handoff_connect_is_staged_only_entry_in_tx(t : sql_db::Db, tid : Int64, entry_n : Int64) -> Result[Bool, sql_db::SqlError] {
+  if tid <= 0L || entry_n <= 0L || !t.has_schema("table", "handed_in")? { return Ok(false) }
+  let has_coming = t.first(
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.ws LIKE 'coming:%' LIMIT 1",
+    [sql_db::int64_to_json(tid)],
+  )?.is_some()
+  if !has_coming { return Ok(false) }
+  match station_store::handed_in(t, handoff_connect_keep_key(tid))? {
+    Some(h) if handoff_connect_json_i64_list(h.record, "ns").unwrap_or([]).contains(entry_n) => return Ok(false)
+    _ => ()
+  }
+  if t.first(
+    "SELECT 1 FROM deliveries d JOIN sessions s ON s.key=d.session WHERE d.thread=?1 AND d.n=?2 AND (s.ws IS NULL OR s.ws NOT LIKE 'coming:%') LIMIT 1",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
+  )?.is_some() {
+    return Ok(false)
+  }
+  let tid_s = tid.to_string()
+  for r in t.all("SELECT record FROM handed_in WHERE state='connect_undo' ORDER BY handoff ASC", [])? {
+    match base_codec::json_parse(text_column(r, "record")) {
+      Ok(rec) => match handoff_connect_json_i64_list(prop(rec, "entries"), tid_s) {
+        Some(ns) if ns.contains(entry_n) => return Ok(true)
+        _ => ()
+      }
+      Err(_) => ()
+    }
+  }
+  Ok(false)
+}
+
+/// Protects `orig_n` and its latest edit row only when the live row's text actually matches `expected_text`,
+/// so stale rejected edits never pin an unreceived staged edit while matched same-text edits survive abort.
+fn handoff_connect_protect_matching_edit_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  orig_n : Int64,
+  orig_text : String,
+  expected_text : String,
+) -> Result[Unit, sql_db::SqlError] {
+  if let Some(lr) = t.first("SELECT n, text FROM entries WHERE thread=?1 AND target=?2 AND kind='edit' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)])? {
+    if text_column(lr, "text") == expected_text {
+      handoff_connect_protect_entry_in_tx(t, tid, orig_n)?
+      handoff_connect_protect_entry_in_tx(t, tid, row_id(lr, "n")?)?
+    }
+  } else if orig_text == expected_text {
+    handoff_connect_protect_entry_in_tx(t, tid, orig_n)?
+  }
+  Ok(())
+}
+
 fn handoff_connect_is_visibility_mark_table(table : String) -> Bool {
   table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "kept_chats"
 }

@@ -99,7 +99,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
     } else {
       // Equal event_at: advance `rev` only for sequential local edits or same-hop replays; reject stale cross-hop ties.
       if allow_equal_ver || (ver_hop != "" && prev_hop == ver_hop) {
-        if cur_text != next_text {
+        if cur_text != next_text || (allow_equal_ver && prev_hop != "") {
           advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, hop=ver_hop)?
         }
       } else {
@@ -178,11 +178,19 @@ fn edit_inbound_in_db(
           refuse_thread_gone(t, went, data, target_ws, tid, ev.connect_id, cid_head, if since > 0L { since } else { now }, left~)?
         }
       }
+      let in_edit_id = match hub_relay_key {
+        Some(rk) => "hr:" + rk.source_peer + ":" + rk.relay_key
+        None => match hub_inbox_key {
+          Some(ik) => "hi:" + ik.hub_id + ":" + ik.workspace_id + ":" + ik.seq.to_string() + ":" + ik.msg_id
+          None => ""
+        }
+      }
+      let stream_hop = match hub_relay_key { Some(rk) => "relay:" + rk.source_peer; None => "" }
       // During an unconfirmed preserved handoff window (`coming:<ws>` or self-activated without `historyConfirmed`),
       // durably stash inbound edits so they replay right after origin's tail edits land inside `activate`.
       if data != "" && stage_ws != "" {
         if let Some((sk, hid)) = handoff_connect_unconfirmed_for_thread_in_tx(t, data, ev.connect_id, tid, stage_ws, cid_head)? {
-          handoff_connect_stash_edit_in_tx(t, hid, sk, tid, ev.message_ts, ev.author, ev.text, now, event_at~)?
+          handoff_connect_stash_edit_in_tx(t, hid, sk, tid, ev.message_ts, ev.author, ev.text, now, origin_hop=stream_hop, event_at~, edit_id=in_edit_id)?
           return Ok(true)
         }
       }
@@ -193,12 +201,22 @@ fn edit_inbound_in_db(
         Some(r) => r
         None => {
           if ev.message_ts != "" {
-            stash_pending_edit_in_tx(t, tid, ev.message_ts, ev.author, ev.text, now, event_at)?
+            stash_pending_edit_in_tx(t, tid, ev.message_ts, ev.author, ev.text, now, event_at, edit_id=in_edit_id, ver_hop=stream_hop)?
           }
           return Ok(false)
         }
       }
-      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~, allow_equal_ver=hub_relay_key.is_none())? { return Ok(false) }
+      let orig_n = row_id(orig, "n")?
+      if handoff_connect_is_staged_only_entry_in_tx(t, tid, orig_n)? {
+        if ev.message_ts != "" {
+          stash_pending_edit_in_tx(t, tid, ev.message_ts, ev.author, ev.text, now, event_at, edit_id=in_edit_id, ver_hop=stream_hop)?
+        }
+        return Ok(false)
+      }
+      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~, allow_equal_ver=(stream_hop == ""), ver_hop=stream_hop)? {
+        handoff_connect_protect_matching_edit_in_tx(t, tid, orig_n, text_column(orig, "text"), ev.text)?
+        return Ok(false)
+      }
       edited = tid
       Ok(true)
     }
